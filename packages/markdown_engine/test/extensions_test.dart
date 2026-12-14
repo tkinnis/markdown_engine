@@ -2132,4 +2132,316 @@ Line 2</figcaption>
       },
     );
   });
+
+  group('figure caption position', () {
+    const MarkdownEngine defaultEngine = MarkdownEngine();
+
+    FigureBlockNode onlyFigure(String source) {
+      final MarkdownDocument doc = defaultEngine.parse(source);
+      return doc.blocks.whereType<FigureBlockNode>().single;
+    }
+
+    test('captionPosition equals the caption\'s place in source on every '
+        'extraction path', () {
+      // Mutations that must turn this red:
+      // - `figureCaptionIndex` returns null (every caption reads as last);
+      // - the parser records `inner.length` after the caption's chunk, not
+      //   when the caption slice is taken (a caption that leads its chunk
+      //   reads as following the chunk's content).
+      const List<
+        ({String path, String source, int position, int count, int? index})
+      >
+      cases =
+          <({String path, String source, int position, int count, int? index})>[
+            (
+              path: 'opening line, first',
+              source:
+                  '<figure><figcaption>Cap</figcaption>\n\n'
+                  '![a](a.png)\n\n</figure>\n',
+              position: 0,
+              count: 1,
+              index: 0,
+            ),
+            (
+              path: 'own chunk, first',
+              source:
+                  '<figure>\n\n<figcaption>Cap</figcaption>\n\n'
+                  '![a](a.png)\n\n</figure>\n',
+              position: 0,
+              count: 1,
+              index: 0,
+            ),
+            (
+              path: 'own chunk, between',
+              source:
+                  '<figure>\n\n![a](a.png)\n\n<figcaption>Cap</figcaption>\n\n'
+                  '![b](b.png)\n\n</figure>\n',
+              position: 1,
+              count: 2,
+              index: 1,
+            ),
+            (
+              path: 'own chunk, last',
+              source:
+                  '<figure>\n\n![a](a.png)\n\n<figcaption>Cap</figcaption>\n\n'
+                  '</figure>\n',
+              position: 1,
+              count: 1,
+              index: null,
+            ),
+            (
+              path: 'same chunk, first',
+              source:
+                  '<figure>\n\n<figcaption>Cap</figcaption>\n<p>After</p>\n\n'
+                  '</figure>\n',
+              position: 0,
+              count: 1,
+              index: 0,
+            ),
+            (
+              path: 'same chunk, between',
+              source:
+                  '<figure>\n\n<p>Before</p>\n<figcaption>Cap</figcaption>\n'
+                  '<p>After</p>\n\n</figure>\n',
+              position: 1,
+              count: 2,
+              index: 1,
+            ),
+            (
+              path: 'same chunk, last',
+              source:
+                  '<figure>\n\n<p>Before</p>\n<figcaption>Cap</figcaption>\n\n'
+                  '</figure>\n',
+              position: 1,
+              count: 1,
+              index: null,
+            ),
+            (
+              path: 'one chunk with the opening and closing lines, first',
+              source:
+                  '<figure>\n<figcaption>Cap</figcaption>\n<p>After</p>\n'
+                  '</figure>\n',
+              position: 0,
+              count: 1,
+              index: 0,
+            ),
+            (
+              path: 'one chunk with the opening and closing lines, between',
+              source:
+                  '<figure>\n<p>Before</p>\n<figcaption>Cap</figcaption>\n'
+                  '<p>After</p>\n</figure>\n',
+              position: 1,
+              count: 2,
+              index: 1,
+            ),
+            (
+              path: 'closing line, last',
+              source:
+                  '<figure>\n\n![a](a.png)\n\n'
+                  '<figcaption>Cap</figcaption></figure>\n',
+              position: 1,
+              count: 1,
+              index: null,
+            ),
+            (
+              path: 'closing line after content in its chunk, last',
+              source:
+                  '<figure>\n\n![a](a.png)\n\n<p>Before</p>\n'
+                  '<figcaption>Cap</figcaption></figure>\n',
+              position: 2,
+              count: 2,
+              index: null,
+            ),
+          ];
+      for (final ({
+            String path,
+            String source,
+            int position,
+            int count,
+            int? index,
+          })
+          c
+          in cases) {
+        final FigureBlockNode figure = onlyFigure(c.source);
+        expect(figure.caption, 'Cap', reason: c.path);
+        expect(figure.hasCaption, isTrue, reason: c.path);
+        expect(figure.children, hasLength(c.count), reason: c.path);
+        expect(figure.captionPosition, c.position, reason: c.path);
+        expect(figure.captionIndex, c.index, reason: c.path);
+      }
+    });
+
+    test('a figure without a caption reads its caption position as after '
+        'the last child', () {
+      final FigureBlockNode figure = onlyFigure(
+        '<figure>\n\n![a](a.png)\n\n![b](b.png)\n\n</figure>\n',
+      );
+      expect(figure.hasCaption, isFalse);
+      expect(figure.captionIndex, isNull);
+      expect(figure.captionPosition, 2);
+    });
+
+    test('an empty <figcaption> is a caption: it keeps its place', () {
+      // Mutation that must turn this red: `hasCaption` reads only the
+      // caption inlines (an empty caption has none, so it reads as last).
+      final FigureBlockNode figure = onlyFigure(
+        '<figure>\n\n<figcaption></figcaption>\n\n![a](a.png)\n\n'
+        '</figure>\n',
+      );
+      expect(figure.caption, '');
+      expect(figure.captionInlines, isEmpty);
+      expect(figure.hasCaption, isTrue);
+      expect(figure.captionIndex, 0);
+      expect(figure.captionPosition, 0);
+    });
+
+    test('two <figcaption>s: the first is the caption and the second stays '
+        'at its place as an HTML block, on every extraction path', () {
+      // Mutations that must turn this red:
+      // - a later `<figcaption>` slice overwrites the caption (the second
+      //   caption's text becomes the caption and the first's is lost);
+      // - the caption slice ends at the last `</figcaption>` on its line,
+      //   not the first (two captions on one line read as one caption).
+      const List<({String path, String source, int position, int secondAt})>
+      cases = <({String path, String source, int position, int secondAt})>[
+        (
+          path: 'opening line',
+          source:
+              '<figure><figcaption>One</figcaption>\n\n![a](a.png)\n\n'
+              '<figcaption>Two</figcaption>\n\n</figure>\n',
+          position: 0,
+          secondAt: 1,
+        ),
+        (
+          path: 'own chunk',
+          source:
+              '<figure>\n\n<figcaption>One</figcaption>\n\n![a](a.png)\n\n'
+              '<figcaption>Two</figcaption>\n\n</figure>\n',
+          position: 0,
+          secondAt: 1,
+        ),
+        (
+          path: 'own chunk, caption between',
+          source:
+              '<figure>\n\n![a](a.png)\n\n<figcaption>One</figcaption>\n\n'
+              '<figcaption>Two</figcaption>\n\n</figure>\n',
+          position: 1,
+          secondAt: 1,
+        ),
+        (
+          path: 'same chunk',
+          source:
+              '<figure>\n\n<figcaption>One</figcaption>\n<p>Mid</p>\n'
+              '<figcaption>Two</figcaption>\n\n</figure>\n',
+          position: 0,
+          secondAt: 1,
+        ),
+        (
+          path: 'same chunk, adjacent',
+          source:
+              '<figure>\n\n![a](a.png)\n\n<figcaption>One</figcaption>\n'
+              '<figcaption>Two</figcaption>\n\n</figure>\n',
+          position: 1,
+          secondAt: 1,
+        ),
+        (
+          path: 'one chunk with the opening and closing lines',
+          source:
+              '<figure>\n<figcaption>One</figcaption>\n'
+              '<figcaption>Two</figcaption>\n</figure>\n',
+          position: 0,
+          secondAt: 0,
+        ),
+        (
+          path: 'closing line',
+          source:
+              '<figure>\n\n<figcaption>One</figcaption>\n\n![a](a.png)\n\n'
+              '<figcaption>Two</figcaption></figure>\n',
+          position: 0,
+          secondAt: 1,
+        ),
+        (
+          path: 'opening line, both on one line',
+          source:
+              '<figure><figcaption>One</figcaption><figcaption>Two</figcaption>'
+              '\n\n![a](a.png)\n\n</figure>\n',
+          position: 0,
+          secondAt: 0,
+        ),
+        (
+          path: 'own chunk, both on one line',
+          source:
+              '<figure>\n\n![a](a.png)\n\n'
+              '<figcaption>One</figcaption><figcaption>Two</figcaption>\n\n'
+              '</figure>\n',
+          position: 1,
+          secondAt: 1,
+        ),
+        (
+          path: 'own chunk, both on one line with a space between',
+          source:
+              '<figure>\n\n![a](a.png)\n\n'
+              '<figcaption>One</figcaption> <figcaption>Two</figcaption>\n\n'
+              '</figure>\n',
+          position: 1,
+          secondAt: 1,
+        ),
+        (
+          path: 'same chunk, both on one line',
+          source:
+              '<figure>\n\n<p>Before</p>\n'
+              '<figcaption>One</figcaption><figcaption>Two</figcaption>\n'
+              '<p>After</p>\n\n</figure>\n',
+          position: 1,
+          secondAt: 1,
+        ),
+        (
+          path:
+              'one chunk with the opening and closing lines, both on one '
+              'line',
+          source:
+              '<figure>\n<figcaption>One</figcaption><figcaption>Two'
+              '</figcaption>\n</figure>\n',
+          position: 0,
+          secondAt: 0,
+        ),
+        (
+          path: 'closing line, both on one line',
+          source:
+              '<figure>\n\n![a](a.png)\n\n'
+              '<figcaption>One</figcaption><figcaption>Two</figcaption>'
+              '</figure>\n',
+          position: 1,
+          secondAt: 1,
+        ),
+      ];
+      for (final ({String path, String source, int position, int secondAt}) c
+          in cases) {
+        final FigureBlockNode figure = onlyFigure(c.source);
+        expect(figure.caption, 'One', reason: c.path);
+        expect(figure.captionPosition, c.position, reason: c.path);
+        final MarkdownBlockNode second = figure.children[c.secondAt];
+        expect(second, isA<HtmlBlockNode>(), reason: c.path);
+        expect(
+          (second as HtmlBlockNode).html.trim(),
+          '<figcaption>Two</figcaption>',
+          reason: c.path,
+        );
+        expect(
+          c.source.substring(second.span.startOffset, second.span.endOffset),
+          startsWith('<figcaption>Two</figcaption>'),
+          reason:
+              '${c.path}: the second caption\'s span starts at its open '
+              'tag',
+        );
+        expect(
+          figure.children.where(
+            (MarkdownBlockNode b) => b.toPlainText().contains('One'),
+          ),
+          isEmpty,
+          reason: '${c.path}: the first caption is not also a child',
+        );
+      }
+    });
+  });
 }

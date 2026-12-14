@@ -2529,4 +2529,157 @@ void main() {
       expect((legacyInlinePara.children[2] as TextNode).text, 'y z');
     });
   });
+
+  group('figure caption position in the HTML converter', () {
+    int nestedIdNumber(MarkdownBlockNode b) =>
+        int.parse(b.blockId.substring(b.blockId.lastIndexOf('-b') + 2));
+
+    const List<({String name, String figure, int position, int count})>
+    positions = <({String name, String figure, int position, int count})>[
+      (
+        name: 'first',
+        figure: '<figure>\n<figcaption>Cap</figcaption>\n<p>A</p>\n</figure>\n',
+        position: 0,
+        count: 1,
+      ),
+      (
+        name: 'between blocks',
+        figure:
+            '<figure>\n<p>A</p>\n<figcaption>Cap</figcaption>\n<p>B</p>\n'
+            '</figure>\n',
+        position: 1,
+        count: 2,
+      ),
+      (
+        name: 'between inline content',
+        figure:
+            '<figure>\n<img src="a.png" alt="a">\n'
+            '<figcaption>Cap</figcaption>\n<img src="b.png" alt="b">\n'
+            '</figure>\n',
+        position: 1,
+        count: 2,
+      ),
+      (
+        name: 'last',
+        figure: '<figure>\n<p>A</p>\n<figcaption>Cap</figcaption>\n</figure>\n',
+        position: 1,
+        count: 1,
+      ),
+    ];
+    const String twoCaptions =
+        '<figure>\n<figcaption>One</figcaption>\n<p>A</p>\n'
+        '<figcaption>Two</figcaption>\n</figure>\n';
+
+    // The configurations whose HTML converter builds a figure: `.gfm()`
+    // resolves a tight `<figure>` HTML block into `resolvedBlocks`, and the
+    // engine tag set keeps a `<figure>` inside other HTML.
+    final List<
+      ({String name, MarkdownOptions options, String wrapStart, String wrapEnd})
+    >
+    configurations =
+        <
+          ({
+            String name,
+            MarkdownOptions options,
+            String wrapStart,
+            String wrapEnd,
+          })
+        >[
+          (
+            name: 'gfm',
+            options: const MarkdownOptions.gfm(),
+            wrapStart: '',
+            wrapEnd: '',
+          ),
+          (
+            name: 'github with the engine tag set',
+            options: const MarkdownOptions.github().copyWith(
+              htmlTagSet: MarkdownHtmlTagSet.engine,
+            ),
+            wrapStart: '<div>\n',
+            wrapEnd: '</div>\n',
+          ),
+        ];
+
+    FigureBlockNode convertedFigure(String source, MarkdownOptions options) {
+      final MarkdownDocument doc = engine.parse(source, options: options);
+      final HtmlBlockNode html = doc.blocks.single as HtmlBlockNode;
+      return html.resolvedBlocks.single as FigureBlockNode;
+    }
+
+    test('captionPosition equals the caption\'s place in source, and the '
+        'children keep source order and sequential ids', () {
+      // Mutation that must turn this red: `_convertFigure` passes no caption
+      // index (every caption reads as last).
+      for (final c in configurations) {
+        for (final p in positions) {
+          final String label = '${c.name}, ${p.name}';
+          final FigureBlockNode figure = convertedFigure(
+            '${c.wrapStart}${p.figure}${c.wrapEnd}',
+            c.options,
+          );
+          expect(figure.caption, 'Cap', reason: label);
+          expect(figure.children, hasLength(p.count), reason: label);
+          expect(figure.captionPosition, p.position, reason: label);
+          expect(
+            figure.captionIndex,
+            p.position == p.count ? isNull : p.position,
+            reason: label,
+          );
+          for (int i = 1; i < figure.children.length; i++) {
+            expect(
+              nestedIdNumber(figure.children[i]),
+              greaterThan(nestedIdNumber(figure.children[i - 1])),
+              reason: '$label: child ids follow source order',
+            );
+          }
+        }
+      }
+    });
+
+    test('a caption that holds only an image is a caption: it keeps its '
+        'place', () {
+      // Mutation that must turn this red: `hasCaption` reads only the
+      // plain-text caption (an image-only caption has no text under
+      // `.gfm()`, so it reads as last).
+      for (final c in configurations) {
+        final FigureBlockNode figure = convertedFigure(
+          '${c.wrapStart}<figure>\n<figcaption><img src="x.png" alt="">'
+          '</figcaption>\n<p>A</p>\n</figure>\n${c.wrapEnd}',
+          c.options,
+        );
+        expect(figure.captionInlines, isNotEmpty, reason: c.name);
+        expect(figure.hasCaption, isTrue, reason: c.name);
+        expect(figure.captionIndex, 0, reason: c.name);
+        expect(figure.captionPosition, 0, reason: c.name);
+      }
+      final FigureBlockNode gfmFigure = convertedFigure(
+        '<figure>\n<figcaption><img src="x.png" alt=""></figcaption>\n'
+        '<p>A</p>\n</figure>\n',
+        const MarkdownOptions.gfm(),
+      );
+      expect(
+        gfmFigure.caption,
+        isNull,
+        reason: 'gfm: the case reaches the inline operand alone',
+      );
+    });
+
+    test('two <figcaption>s: the first is the caption and the second\'s text '
+        'stays at its place', () {
+      for (final c in configurations) {
+        final FigureBlockNode figure = convertedFigure(
+          '${c.wrapStart}$twoCaptions${c.wrapEnd}',
+          c.options,
+        );
+        expect(figure.caption, 'One', reason: c.name);
+        expect(figure.captionPosition, 0, reason: c.name);
+        expect(
+          figure.children.map((MarkdownBlockNode b) => b.toPlainText()),
+          <String>['A', 'Two'],
+          reason: c.name,
+        );
+      }
+    });
+  });
 }

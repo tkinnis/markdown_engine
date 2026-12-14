@@ -2878,16 +2878,24 @@ final class AlignedBlockNode extends MarkdownBlockNode {
 }
 
 /// Figure container (`<figure>` + optional `<figcaption>`).
+///
+/// The caption sits among [children] at [captionPosition], in source order.
 final class FigureBlockNode extends MarkdownBlockNode {
   /// Creates a [FigureBlockNode].
+  ///
+  /// [captionIndex] places the caption before `children[captionIndex]`;
+  /// `null`, or an index at or past the end of [children], places it after
+  /// the last child.
   const FigureBlockNode({
     required super.blockId,
     List<MarkdownBlockNode> children = const <MarkdownBlockNode>[],
     this.caption,
     List<MarkdownInlineNode> captionInlines = const <MarkdownInlineNode>[],
+    this.captionIndex,
     super.span,
     // ignore: prefer_initializing_formals
-  }) : _children = children,
+  }) : assert(captionIndex == null || captionIndex >= 0),
+       _children = children,
        _captionInlines = captionInlines,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
@@ -2898,9 +2906,11 @@ final class FigureBlockNode extends MarkdownBlockNode {
     required List<MarkdownBlockNode> children,
     required this.caption,
     required List<MarkdownInlineNode> captionInlines,
+    required this.captionIndex,
     required super.span,
     super.contentIdentity,
-  }) : _children = children,
+  }) : assert(captionIndex == null || captionIndex >= 0),
+       _children = children,
        _captionInlines = captionInlines,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
@@ -2911,11 +2921,13 @@ final class FigureBlockNode extends MarkdownBlockNode {
     required List<MarkdownBlockNode> children,
     required this.caption,
     required List<MarkdownInlineNode> captionInlines,
+    required this.captionIndex,
     required super.span,
     required int childOffsetDelta,
     required int childLineDelta,
     super.contentIdentity,
-  }) : _children = children,
+  }) : assert(captionIndex == null || captionIndex >= 0),
+       _children = children,
        _captionInlines = captionInlines,
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
@@ -2935,6 +2947,31 @@ final class FigureBlockNode extends MarkdownBlockNode {
 
   /// Plain-text figure caption, if present.
   final String? caption;
+
+  /// Where the caption sits among [children], as written: the caption comes
+  /// before `children[captionIndex]`.
+  ///
+  /// `null`, or an index at or past the end of [children], places the caption
+  /// after the last child. Read the position through [captionPosition], which
+  /// resolves both forms to one value.
+  final int? captionIndex;
+
+  /// Whether the figure has a caption: a plain-text [caption] or parsed
+  /// [captionInlines].
+  bool get hasCaption => caption != null || _captionInlines.isNotEmpty;
+
+  /// The index among [children] before which the caption sits, in source
+  /// order: `0` places it before the first child, `children.length` after the
+  /// last. A figure without a caption ([hasCaption] false) reads
+  /// `children.length`.
+  int get captionPosition {
+    final int count = _children.length;
+    if (!hasCaption) {
+      return count;
+    }
+    final int? index = captionIndex;
+    return index == null || index >= count ? count : index;
+  }
 
   final List<MarkdownInlineNode> _captionInlines;
   final int _childOffsetDelta;
@@ -2958,6 +2995,10 @@ final class FigureBlockNode extends MarkdownBlockNode {
     int h = _hashCombine(14, _nullableStringHash(caption));
     h = _hashCombine(h, _inlinesContentHash(_captionInlines));
     h = _hashCombine(h, _blocksContentHash(_children));
+    final int position = captionPosition;
+    if (position < _children.length) {
+      h = _hashCombine(h, position);
+    }
     return _hashFinish(h);
   }
 
@@ -2982,6 +3023,7 @@ final class FigureBlockNode extends MarkdownBlockNode {
       children: _children,
       caption: caption,
       captionInlines: _captionInlines,
+      captionIndex: captionIndex,
       span: span._shiftNonZero(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
@@ -2997,7 +3039,8 @@ final class FigureBlockNode extends MarkdownBlockNode {
     if (other is! FigureBlockNode ||
         blockId != other.blockId ||
         span != other.span ||
-        caption != other.caption) {
+        caption != other.caption ||
+        captionPosition != other.captionPosition) {
       return false;
     }
     if (_childOffsetDelta == other._childOffsetDelta &&
@@ -3016,6 +3059,7 @@ final class FigureBlockNode extends MarkdownBlockNode {
       blockId,
       span,
       caption,
+      captionPosition,
       Object.hashAll(unshifted ? _children : children),
       Object.hashAll(unshifted ? _captionInlines : captionInlines),
     );
@@ -5628,6 +5672,7 @@ FigureBlockNode createFrozenFigureBlockNode({
   required List<MarkdownBlockNode> children,
   required String? caption,
   required List<MarkdownInlineNode> captionInlines,
+  required int? captionIndex,
   required SourceSpan span,
   Object? contentIdentity,
 }) => FigureBlockNode._frozen(
@@ -5635,9 +5680,61 @@ FigureBlockNode createFrozenFigureBlockNode({
   children: children,
   caption: caption,
   captionInlines: captionInlines,
+  captionIndex: captionIndex,
   span: span,
   contentIdentity: contentIdentity,
 );
+
+/// Package-internal helper copying [source] with every field it is not
+/// given, so a rebuilt figure keeps its caption position.
+///
+/// With neither [children] nor [captionInlines] given, a shifted [source]
+/// stays shifted; otherwise the copy is frozen and reads the fields it is not
+/// given through [source]'s getters. A null [contentIdentity] gives the copy
+/// its own identity.
+FigureBlockNode rebindFrozenFigure(
+  FigureBlockNode source, {
+  List<MarkdownBlockNode>? children,
+  String? blockId,
+  SourceSpan? span,
+  List<MarkdownInlineNode>? captionInlines,
+  String? caption,
+  Object? contentIdentity,
+}) {
+  final String resolvedId = blockId ?? source.blockId;
+  final SourceSpan resolvedSpan = span ?? source.span;
+  final String? resolvedCaption = caption ?? source.caption;
+  if (children == null &&
+      captionInlines == null &&
+      (source._childOffsetDelta != 0 || source._childLineDelta != 0)) {
+    return FigureBlockNode._shifted(
+      blockId: resolvedId,
+      children: source._children,
+      caption: resolvedCaption,
+      captionInlines: source._captionInlines,
+      captionIndex: source.captionIndex,
+      span: resolvedSpan,
+      childOffsetDelta: source._childOffsetDelta,
+      childLineDelta: source._childLineDelta,
+      contentIdentity: contentIdentity,
+    );
+  }
+  return FigureBlockNode._frozen(
+    blockId: resolvedId,
+    children: children ?? source.children,
+    caption: resolvedCaption,
+    captionInlines: captionInlines ?? source.captionInlines,
+    captionIndex: source.captionIndex,
+    span: resolvedSpan,
+    contentIdentity: contentIdentity,
+  );
+}
+
+/// The caption index a parser records for a figure whose caption follows
+/// [blocksBeforeCaption] of its [blockCount] children: `null` when the
+/// caption follows every child, else [blocksBeforeCaption].
+int? figureCaptionIndex(int blocksBeforeCaption, int blockCount) =>
+    blocksBeforeCaption >= blockCount ? null : blocksBeforeCaption;
 
 DefinitionGroup createFrozenDefinitionGroup({
   required List<MarkdownInlineNode> term,
@@ -7497,6 +7594,7 @@ bool _blockFieldsContentEqual(
     case FigureBlockNode():
       return b is FigureBlockNode &&
           a.caption == b.caption &&
+          a.captionPosition == b.captionPosition &&
           _inlinesContentEqual(a._captionInlines, b._captionInlines) &&
           blocksEq(a._children, b._children);
     case MathBlockNode():
@@ -7964,18 +8062,18 @@ MarkdownBlockNode rebindMatchedBlock(
       final List<MarkdownInlineNode> nextCaption = next.captionInlines;
       if (identical(rebound, prevChildren) &&
           prev.span == next.span &&
+          prev.captionPosition == next.captionPosition &&
           _listEquals(prev.captionInlines, nextCaption)) {
         return prev;
       }
-      return FigureBlockNode._frozen(
+      return rebindFrozenFigure(
+        next,
         blockId: prev.blockId,
         children: rebound,
-        caption: next.caption,
         captionInlines: _toUniformFrozenList(
           nextCaption,
           emptyFrozenInlineList,
         ),
-        span: next.span,
         contentIdentity: _reboundListContainerIdentity(
           prev,
           next,
@@ -8489,15 +8587,14 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
       if (assignedId == node.blockId && identical(rebound, children)) {
         return node;
       }
-      return FigureBlockNode._frozen(
+      return rebindFrozenFigure(
+        node,
         blockId: assignedId,
         children: rebound,
-        caption: node.caption,
         captionInlines: _toUniformFrozenList(
           node.captionInlines,
           emptyFrozenInlineList,
         ),
-        span: node.span,
         contentIdentity: node.contentIdentity,
       );
     case DefinitionListNode():
@@ -8688,18 +8785,17 @@ MarkdownBlockNode rebindChangedBlock(
         contentIdentity: identity,
       );
     case FigureBlockNode():
-      return FigureBlockNode._frozen(
+      return rebindFrozenFigure(
+        next,
         blockId: id,
         children: frozenChildren(
           (prev as FigureBlockNode).children,
           next.children,
         ),
-        caption: next.caption,
         captionInlines: _toUniformFrozenList(
           next.captionInlines,
           emptyFrozenInlineList,
         ),
-        span: next.span,
         contentIdentity: identity,
       );
     case FootnoteDefinitionNode():

@@ -484,6 +484,20 @@ bool _rawDefGroupsMatch(
   return true;
 }
 
+/// The caption index of the figure [raw] resolves to: each raw child
+/// resolves to one block, so the raw count maps through
+/// [figureCaptionIndex] unchanged.
+int? _rawFigureCaptionIndex(RawFigureBlock raw) {
+  final int? index = raw.captionIndex;
+  return index == null ? null : figureCaptionIndex(index, raw.children.length);
+}
+
+/// The [FigureBlockNode.captionPosition] of the figure [raw] resolves to.
+int _rawFigureCaptionPosition(RawFigureBlock raw) {
+  final int count = raw.children.length;
+  return raw.captionRaw == null ? count : _rawFigureCaptionIndex(raw) ?? count;
+}
+
 bool _rawTreeMatchesBlock(RawBlock raw, MarkdownBlockNode prev) {
   switch (raw) {
     case RawFrontmatter():
@@ -551,6 +565,7 @@ bool _rawTreeMatchesBlock(RawBlock raw, MarkdownBlockNode prev) {
       final bool hasRawCap = raw.captionRaw != null;
       final bool hasPrevCap = prev.caption != null;
       return hasRawCap == hasPrevCap &&
+          _rawFigureCaptionPosition(raw) == prev.captionPosition &&
           _rawListMatchesBlocks(raw.children, rawFigureChildren(prev));
     case RawDefinitionList():
       return prev is DefinitionListNode &&
@@ -2648,6 +2663,7 @@ final class _InlineResolver {
         children: _resolveBlockListFresh(raw.children),
         caption: cap == null ? null : _extractPlainText(capInlines),
         captionInlines: capInlines,
+        captionIndex: _rawFigureCaptionIndex(raw),
       );
     }
     final bool capKept = cap == null || _carryKept;
@@ -2664,6 +2680,7 @@ final class _InlineResolver {
       children: ch,
       caption: cap == null ? null : _extractPlainText(capInlines),
       captionInlines: capInlines,
+      captionIndex: _rawFigureCaptionIndex(raw),
       contentIdentity: keepId ? prev.contentIdentity : null,
     );
   }

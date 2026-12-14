@@ -732,12 +732,10 @@ recomputeSlugsAndOutline(
             );
             return identical(nextC, prevC)
                 ? child
-                : createFrozenFigureBlockNode(
-                    blockId: child.blockId,
+                : rebindFrozenFigure(
+                    child,
                     children: nextC,
-                    caption: child.caption,
                     captionInlines: rawFigureCaptionInlines(child),
-                    span: child.span,
                   );
           }
           if (child is DefinitionListNode && blockContainsHeading(child)) {
@@ -941,12 +939,10 @@ recomputeSlugsAndOutline(
         if (identical(updated, prevChildren)) {
           return b;
         }
-        return createFrozenFigureBlockNode(
-          blockId: b.blockId,
+        return rebindFrozenFigure(
+          b,
           children: updated,
-          caption: b.caption,
           captionInlines: b.captionInlines,
-          span: b.span,
         );
       case DefinitionListNode():
         if (!blockContainsHeading(b)) {

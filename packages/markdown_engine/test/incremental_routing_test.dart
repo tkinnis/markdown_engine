@@ -3718,4 +3718,190 @@ Body 2
       },
     );
   });
+
+  group('figure caption position across incremental edits', () {
+    void expectFigureMatchesFullParse(
+      MarkdownDocument incrementalDoc,
+      MarkdownDocument full,
+      FigureBlockNode before, {
+      required String reason,
+    }) {
+      _assertFullDocumentParity(incrementalDoc, full, reason: reason);
+      final FigureBlockNode figure =
+          incrementalDoc.blocks.first as FigureBlockNode;
+      final FigureBlockNode fullFigure = full.blocks.first as FigureBlockNode;
+      expect(
+        figure.captionPosition,
+        fullFigure.captionPosition,
+        reason: reason,
+      );
+      expect(figure.contentHash, fullFigure.contentHash, reason: reason);
+      expect(figure, isNot(equals(before)), reason: reason);
+      expect(
+        identical(figure.contentIdentity, before.contentIdentity),
+        isFalse,
+        reason: '$reason: a moved caption keeps no earlier content identity',
+      );
+    }
+
+    test('an edit that moves a caption from first to last equals a full '
+        'parse', () {
+      const String head = '<figure>\n\n';
+      const String caption = '<figcaption>Cap</figcaption>';
+      const String image = '![a](a.png)';
+      const String tail = '\n\n</figure>\n\nAfter.\n';
+      const String s0 = '$head$caption\n\n$image$tail';
+      const String s1 = '$head$image\n\n$caption$tail';
+      final MarkdownDocument d0 = engine.parse(s0);
+      final FigureBlockNode before = d0.blocks.first as FigureBlockNode;
+      expect(before.captionPosition, 0);
+      before.contentHash;
+
+      final MarkdownTextEdit edit = MarkdownTextEdit(
+        startOffset: head.length,
+        oldEndOffset: s0.length - tail.length,
+        newEndOffset: s1.length - tail.length,
+      );
+      final MarkdownDocument full = engine.parse(s1);
+      expect((full.blocks.first as FigureBlockNode).captionPosition, 1);
+      expectFigureMatchesFullParse(
+        parser.parseIncremental(s1, previousDocument: d0, edit: edit).document,
+        full,
+        before,
+        reason: 'caption first to last, hinted',
+      );
+      expectFigureMatchesFullParse(
+        parser.parseIncremental(s1, previousDocument: d0).document,
+        full,
+        before,
+        reason: 'caption first to last, unhinted',
+      );
+    });
+
+    test('an edit after a caption-first figure that re-resolves it keeps '
+        'its caption position', () {
+      // The figure lies outside the edit, but a definition its caption
+      // references (or a footnote numbering after it) changes, so the
+      // incremental parse resolves the figure again from its raw block and
+      // the earlier node.
+      // Mutation that must turn this red: the carried rebuild in the figure
+      // resolver passes no caption index (the re-resolved caption reads as
+      // last while a full parse reads it as first).
+      const String figure =
+          '<figure>\n\n<figcaption>Cap [r][^1]</figcaption>\n\n'
+          '![a](a.png)\n\n</figure>\n\n';
+      const List<({String name, String before, String after})> edits =
+          <({String name, String before, String after})>[
+            (
+              name: 'a definition the caption references',
+              before: '${figure}Para.\n',
+              after: '${figure}Para.\n\n[r]: /u\n',
+            ),
+            (
+              name: 'a footnote reference after the figure',
+              before: '${figure}Para [^2].\n\n[^1]: One.\n\n[^2]: Two.\n',
+              after: '${figure}Para [^2] more.\n\n[^1]: One.\n\n[^2]: Two.\n',
+            ),
+          ];
+      for (final ({String name, String before, String after}) e in edits) {
+        final MarkdownDocument d0 = engine.parse(e.before);
+        final FigureBlockNode figure0 = d0.blocks.first as FigureBlockNode;
+        expect(figure0.captionPosition, 0, reason: e.name);
+        int prefix = 0;
+        while (prefix < e.before.length &&
+            e.before.codeUnitAt(prefix) == e.after.codeUnitAt(prefix)) {
+          prefix++;
+        }
+        int suffix = 0;
+        while (suffix < e.before.length - prefix &&
+            e.before.codeUnitAt(e.before.length - 1 - suffix) ==
+                e.after.codeUnitAt(e.after.length - 1 - suffix)) {
+          suffix++;
+        }
+        expect(prefix, greaterThan(figure.length), reason: e.name);
+        final MarkdownDocument full = engine.parse(e.after);
+        final FigureBlockNode fullFigure = full.blocks.first as FigureBlockNode;
+        expect(fullFigure.captionPosition, 0, reason: e.name);
+        for (final bool hinted in <bool>[true, false]) {
+          final String reason = '${e.name}, ${hinted ? 'hinted' : 'unhinted'}';
+          final IncrementalParseResult result = parser.parseIncremental(
+            e.after,
+            previousDocument: d0,
+            edit: hinted
+                ? MarkdownTextEdit(
+                    startOffset: prefix,
+                    oldEndOffset: e.before.length - suffix,
+                    newEndOffset: e.after.length - suffix,
+                  )
+                : null,
+          );
+          final FigureBlockNode incremental =
+              result.document.blocks.first as FigureBlockNode;
+          _assertFullDocumentParity(result.document, full, reason: reason);
+          expect(
+            identical(incremental, figure0),
+            isFalse,
+            reason: '$reason: the figure is resolved again',
+          );
+          expect(
+            incremental.captionIndex,
+            fullFigure.captionIndex,
+            reason: reason,
+          );
+          expect(
+            incremental.captionPosition,
+            fullFigure.captionPosition,
+            reason: reason,
+          );
+          expect(
+            incremental.contentHash,
+            fullFigure.contentHash,
+            reason: reason,
+          );
+        }
+      }
+    });
+
+    test('an edit that swaps a caption line and an image line of equal '
+        'length equals a full parse', () {
+      // The figure's span is unchanged, so only the caption position tells
+      // the old figure from the new one.
+      // Mutations that must turn this red: drop the caption position from
+      // the content hash and the reconciliation content check together (the
+      // moved figure keeps the earlier content identity).
+      const String head = '<figure>\n\n';
+      const String caption = '<figcaption>Captions</figcaption>';
+      const String image = '![alt](https://example.com/a.png)';
+      const String tail = '\n\n</figure>\n\nAfter.\n';
+      expect(caption.length, image.length);
+      const String s0 = '$head$caption\n\n$image$tail';
+      const String s1 = '$head$image\n\n$caption$tail';
+      final MarkdownDocument d0 = engine.parse(s0);
+      final FigureBlockNode before = d0.blocks.first as FigureBlockNode;
+      before.contentHash;
+
+      final MarkdownTextEdit edit = MarkdownTextEdit(
+        startOffset: head.length,
+        oldEndOffset: s0.length - tail.length,
+        newEndOffset: s1.length - tail.length,
+      );
+      final MarkdownDocument full = engine.parse(s1);
+      final FigureBlockNode fullFigure = full.blocks.first as FigureBlockNode;
+      expect(fullFigure.span, before.span);
+      expect(before.captionPosition, 0);
+      expect(fullFigure.captionPosition, 1);
+      expectFigureMatchesFullParse(
+        parser.parseIncremental(s1, previousDocument: d0, edit: edit).document,
+        full,
+        before,
+        reason: 'equal-length swap, hinted',
+      );
+      expectFigureMatchesFullParse(
+        parser.parseIncremental(s1, previousDocument: d0).document,
+        full,
+        before,
+        reason: 'equal-length swap, unhinted',
+      );
+    });
+  });
 }

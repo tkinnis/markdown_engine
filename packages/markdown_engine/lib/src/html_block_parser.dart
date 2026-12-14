@@ -4593,12 +4593,11 @@ final class _HtmlAstBuilder {
           span: node.span,
         );
       case FigureBlockNode():
-        return createFrozenFigureBlockNode(
+        return rebindFrozenFigure(
+          node,
           blockId: newId,
           children: rawFigureChildren(node),
-          caption: node.caption,
           captionInlines: rawFigureCaptionInlines(node),
-          span: node.span,
         );
       case DefinitionListNode():
         return createFrozenDefinitionListNode(
@@ -5172,15 +5171,13 @@ final class _HtmlAstBuilder {
             span: span,
           );
           if (first != null) {
-            return createFrozenFigureBlockNode(
-              blockId: block.blockId,
+            return rebindFrozenFigure(
+              block,
               children: _freezeBlocks(<MarkdownBlockNode>[
                 first,
                 ...children.skip(1),
               ]),
-              caption: block.caption,
               captionInlines: capInlines,
-              span: block.span,
             );
           }
         }
@@ -5189,15 +5186,13 @@ final class _HtmlAstBuilder {
           final List<MarkdownInlineNode> caption = capInlines.isNotEmpty
               ? capInlines
               : <MarkdownInlineNode>[TextNode(block.caption!)];
-          return createFrozenFigureBlockNode(
-            blockId: block.blockId,
+          return rebindFrozenFigure(
+            block,
             children: children,
-            caption: block.caption,
             captionInlines: _freezeInlines(<MarkdownInlineNode>[
               anchor,
               ...caption,
             ]),
-            span: block.span,
           );
         }
         return null;
@@ -5789,7 +5784,11 @@ final class _HtmlAstBuilder {
       return null;
     }
     List<MarkdownInlineNode> captionInlines = emptyFrozenInlineList;
-    final List<_HtmlNode> bodyNodes = <_HtmlNode>[];
+    // The first `<figcaption>` child is the caption; the children before and
+    // after it convert as two runs, in source order, so the caption keeps its
+    // place and a later `<figcaption>` stays content where it is written.
+    final List<_HtmlNode> beforeCaption = <_HtmlNode>[];
+    final List<_HtmlNode> afterCaption = <_HtmlNode>[];
     bool foundCaption = false;
 
     for (final _HtmlNode child in elem.children) {
@@ -5800,17 +5799,32 @@ final class _HtmlAstBuilder {
           activeLink: activeLink,
           depth: depth + 1,
         );
+      } else if (foundCaption) {
+        afterCaption.add(child);
       } else {
-        bodyNodes.add(child);
+        beforeCaption.add(child);
       }
     }
 
-    final List<MarkdownBlockNode> bodyBlocks = _convertBlockChildren(
-      bodyNodes,
+    final List<MarkdownBlockNode> blocksBefore = _convertBlockChildren(
+      beforeCaption,
       idPrefix: idPrefix,
       activeLink: activeLink,
       depth: depth + 1,
     );
+    final List<MarkdownBlockNode> blocksAfter = afterCaption.isEmpty
+        ? emptyFrozenBlockList
+        : _convertBlockChildren(
+            afterCaption,
+            idPrefix: idPrefix,
+            activeLink: activeLink,
+            depth: depth + 1,
+          );
+    final List<MarkdownBlockNode> bodyBlocks = blocksAfter.isEmpty
+        ? blocksBefore
+        : blocksBefore.isEmpty
+        ? blocksAfter
+        : _freezeBlocks(<MarkdownBlockNode>[...blocksBefore, ...blocksAfter]);
     final String captionText = captionInlines
         .map((MarkdownInlineNode n) => n.toPlainText())
         .join()
@@ -5822,6 +5836,9 @@ final class _HtmlAstBuilder {
         children: bodyBlocks,
         caption: captionText.isEmpty ? null : captionText,
         captionInlines: captionInlines,
+        captionIndex: foundCaption
+            ? figureCaptionIndex(blocksBefore.length, bodyBlocks.length)
+            : null,
         span: _spanForElement(elem),
       ),
     );
@@ -8562,12 +8579,10 @@ rebindCarriedHtmlFragmentHeadings(
         if (identical(updated, children)) {
           return block;
         }
-        return createFrozenFigureBlockNode(
-          blockId: block.blockId,
+        return rebindFrozenFigure(
+          block,
           children: updated,
-          caption: block.caption,
           captionInlines: rawFigureCaptionInlines(block),
-          span: block.span,
         );
       case DefinitionListNode():
         final List<DefinitionGroup> groups = rawDefinitionGroups(block);

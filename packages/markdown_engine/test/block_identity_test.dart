@@ -115,6 +115,7 @@ typedef _FigureBlockCtor =
       List<MarkdownBlockNode> children,
       String? caption,
       List<MarkdownInlineNode> captionInlines,
+      int? captionIndex,
       SourceSpan span,
     });
 typedef _MathBlockCtor =
@@ -2774,6 +2775,22 @@ Citation[^fn1].
                 ),
               ),
               _HashMutation(
+                label: 'drop FigureBlockNode.captionIndex',
+                variant: FigureBlockNode(
+                  blockId: 'fg-a',
+                  children: <MarkdownBlockNode>[childAlpha],
+                  caption: 'Diagram',
+                  captionInlines: <MarkdownInlineNode>[
+                    EmphasisNode(
+                      delimiter: '*',
+                      children: <MarkdownInlineNode>[TextNode('Diagram')],
+                    ),
+                  ],
+                  captionIndex: 0,
+                  span: spanA,
+                ),
+              ),
+              _HashMutation(
                 label: 'drop FigureBlockNode.children',
                 variant: FigureBlockNode(
                   blockId: 'fg-a',
@@ -4126,6 +4143,184 @@ New ![img](https://a.example/2.png), [ref], HTML, [^n1], and [^n2].
       expect(reconciled.toHtml(), equals(next.toHtml()));
       expect(reconciled.toPlainText(), equals(next.toPlainText()));
       expect(reconciled.toJson(), equals(next.toJson()));
+    });
+  });
+
+  group('FigureBlockNode caption position', () {
+    const SourceSpan span = SourceSpan(
+      startOffset: 0,
+      endOffset: 40,
+      startLine: 0,
+      endLine: 4,
+    );
+    const ParagraphNode child = ParagraphNode(
+      blockId: 'fg-child',
+      children: <MarkdownInlineNode>[TextNode('Body')],
+    );
+    const FigureBlockNode captionFirst = FigureBlockNode(
+      blockId: 'fg',
+      children: <MarkdownBlockNode>[child],
+      caption: 'Cap',
+      captionInlines: <MarkdownInlineNode>[TextNode('Cap')],
+      captionIndex: 0,
+      span: span,
+    );
+    const FigureBlockNode captionLast = FigureBlockNode(
+      blockId: 'fg',
+      children: <MarkdownBlockNode>[child],
+      caption: 'Cap',
+      captionInlines: <MarkdownInlineNode>[TextNode('Cap')],
+      span: span,
+    );
+
+    test('==, hashCode, contentHash and the reconciliation content check tell '
+        'a caption-first figure from a caption-last one', () {
+      // Mutations that must turn this red: drop `captionPosition` from `==`,
+      // from `hashCode`, from the content hash, or from the reconciliation
+      // content check (`blockContentEqualsNoHash` reads it without the hash).
+      expect(captionFirst.captionPosition, 0);
+      expect(captionLast.captionPosition, 1);
+      expect(captionFirst == captionLast, isFalse);
+      expect(captionFirst.hashCode, isNot(captionLast.hashCode));
+      expect(captionFirst.contentHash, isNot(captionLast.contentHash));
+      expect(blockContentEqualsNoHash(captionFirst, captionLast), isFalse);
+      expect(blockContentEquals(captionFirst, captionLast), isFalse);
+    });
+
+    test(
+      'figures that place the caption alike compare equal and hash alike',
+      () {
+        // An index at or past the end places the caption last, as null does;
+        // a figure without a caption has no position to differ in.
+        const FigureBlockNode pastEnd = FigureBlockNode(
+          blockId: 'fg',
+          children: <MarkdownBlockNode>[child],
+          caption: 'Cap',
+          captionInlines: <MarkdownInlineNode>[TextNode('Cap')],
+          captionIndex: 5,
+          span: span,
+        );
+        const FigureBlockNode bareNull = FigureBlockNode(
+          blockId: 'fg',
+          children: <MarkdownBlockNode>[child],
+          span: span,
+        );
+        const FigureBlockNode bareZero = FigureBlockNode(
+          blockId: 'fg',
+          children: <MarkdownBlockNode>[child],
+          captionIndex: 0,
+          span: span,
+        );
+        for (final (FigureBlockNode a, FigureBlockNode b)
+            in <(FigureBlockNode, FigureBlockNode)>[
+              (pastEnd, captionLast),
+              (bareZero, bareNull),
+            ]) {
+          expect(a.captionPosition, b.captionPosition);
+          expect(a, equals(b));
+          expect(a.hashCode, b.hashCode);
+          expect(a.contentHash, b.contentHash);
+          expect(blockContentEqualsNoHash(a, b), isTrue);
+        }
+        expect(bareZero.hasCaption, isFalse);
+        expect(bareZero.captionPosition, 1);
+      },
+    );
+
+    test('a caption-last figure hashes as one built without an index', () {
+      const FigureBlockNode explicitLast = FigureBlockNode(
+        blockId: 'fg',
+        children: <MarkdownBlockNode>[child],
+        caption: 'Cap',
+        captionInlines: <MarkdownInlineNode>[TextNode('Cap')],
+        captionIndex: 1,
+        span: span,
+      );
+      expect(explicitLast.contentHash, captionLast.contentHash);
+    });
+
+    test('shiftSpan and rebindFrozenFigure keep the caption index', () {
+      // Mutation that must turn this red: `rebindFrozenFigure` drops the
+      // caption index (the shifted copy and the frozen copy read last).
+      final FigureBlockNode parsed =
+          engine
+                  .parse(
+                    '<figure>\n\n<figcaption>Cap</figcaption>\n\n'
+                    '![a](a.png)\n\n</figure>\n',
+                  )
+                  .blocks
+                  .single
+              as FigureBlockNode;
+      expect(parsed.captionPosition, 0);
+      final FigureBlockNode shifted = parsed.shiftSpan(10, 2);
+      expect(shifted.captionIndex, 0);
+      expect(shifted.captionPosition, 0);
+
+      final FigureBlockNode renamed = rebindFrozenFigure(
+        shifted,
+        blockId: 'renamed',
+      );
+      expect(renamed.blockId, 'renamed');
+      expect(renamed.captionIndex, 0);
+      expect(renamed.children.single.span, shifted.children.single.span);
+      expect(renamed, equals(rebindFrozenFigure(shifted, blockId: 'renamed')));
+
+      final FigureBlockNode rebuilt = rebindFrozenFigure(
+        shifted,
+        children: shifted.children,
+      );
+      expect(rebuilt.captionIndex, 0);
+      expect(rebuilt.caption, 'Cap');
+      expect(rebuilt.captionInlines, shifted.captionInlines);
+      expect(rebuilt.span, shifted.span);
+    });
+
+    test(
+      'reconcileBlockIds keeps the caption index of a figure that moves',
+      () {
+        const String figure =
+            '<figure>\n\n<figcaption>Cap</figcaption>\n\n'
+            '![a](a.png)\n\n</figure>\n';
+        final MarkdownDocument prev = engine.parse(figure);
+        final MarkdownDocument next = engine.parse('Lead.\n\n$figure');
+        final MarkdownDocument reconciled = reconcileBlockIds(prev, next);
+        final FigureBlockNode prevFigure =
+            prev.blocks.single as FigureBlockNode;
+        final FigureBlockNode figureAfter =
+            reconciled.blocks.last as FigureBlockNode;
+        expect(figureAfter.blockId, prevFigure.blockId);
+        expect(figureAfter.span, next.blocks.last.span);
+        expect(figureAfter.captionIndex, 0);
+        expect(figureAfter.captionPosition, 0);
+      },
+    );
+
+    test('rebinding a matched figure whose caption moved keeps no stale '
+        'node', () {
+      // Mutation that must turn this red: drop the caption position from the
+      // rebind early return, which then hands back `prev` with its caption
+      // first although `next` places it last.
+      final FigureBlockNode prev =
+          engine
+                  .parse(
+                    '<figure>\n\n<figcaption>Cap</figcaption>\n\n'
+                    '![a](a.png)\n\n</figure>\n',
+                  )
+                  .blocks
+                  .single
+              as FigureBlockNode;
+      final FigureBlockNode next = createFrozenFigureBlockNode(
+        blockId: prev.blockId,
+        children: prev.children,
+        caption: prev.caption,
+        captionInlines: prev.captionInlines,
+        captionIndex: null,
+        span: prev.span,
+      );
+      final MarkdownBlockNode rebound = rebindMatchedBlock(prev, next);
+      expect(identical(rebound, prev), isFalse);
+      expect((rebound as FigureBlockNode).captionPosition, 1);
+      expect(rebound.blockId, prev.blockId);
     });
   });
 }

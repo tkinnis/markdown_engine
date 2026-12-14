@@ -3486,13 +3486,14 @@ final class NestedHtmlSubBlockNode extends MarkdownBlockNode {
         );
         // The one copy of the corpus count: the key checks above pass when a
         // corpus file and its golden entry are deleted together; this does not.
-        expect(rawGolden['entryCount'], 1609);
+        expect(rawGolden['entryCount'], 1610);
         // Each step that changes default output lists its keys here in its
         // own commit.
         expect(
           (rawGolden['intendedDifferences']! as Map<String, Object?>).keys,
           unorderedEquals(<String>[
             'corpus/extensions/definition_list_bodies.md',
+            'corpus/extensions/figure-two-captions.md',
           ]),
         );
 

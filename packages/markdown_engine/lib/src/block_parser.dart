@@ -555,12 +555,17 @@ final class RawFigureBlock extends RawBlock {
     required super.span,
     required this.children,
     required this.captionRaw,
+    required this.captionIndex,
     this.captionBody,
     super.endsWithBlankLine,
   });
 
   final List<RawBlock> children;
   final String? captionRaw;
+
+  /// The number of [children] before the caption, recorded when the caption
+  /// is taken; `null` when the figure has no caption.
+  final int? captionIndex;
 
   /// Source measurements of the caption text, read only when a diagnostic
   /// needs the caption's position.
@@ -7230,7 +7235,7 @@ final class _BlockEngine {
     }
 
     final List<RawBlock> inner = <RawBlock>[];
-    TagBodySlice? caption;
+    _FigureCaption? caption;
     bool closed = false;
     SourceSpan? closeSpan;
     RawHtmlBlock? trailing;
@@ -7292,8 +7297,9 @@ final class _BlockEngine {
         children: freezeFreshList(
           _topLevelAlertsOnly ? _demoteInnerAlerts(inner) : inner,
         ),
-        captionRaw: caption?.text,
-        captionBody: caption,
+        captionRaw: caption?.body.text,
+        captionIndex: caption?.index,
+        captionBody: caption?.body,
       ),
       nextBlockIndex: nextIndex,
       trailing: trailing,
@@ -7435,7 +7441,7 @@ final class _BlockEngine {
   _FigureChunkOutcome _consumeFigureHtmlBlock(
     RawHtmlBlock nb,
     List<RawBlock> inner,
-    TagBodySlice? currentCaption,
+    _FigureCaption? currentCaption,
   ) {
     final String lit = nb.literal;
     if (_isClosingTag(lit, '</figure>')) {
@@ -7452,17 +7458,20 @@ final class _BlockEngine {
       lit.length,
       nb.span.startLine,
     );
-    if (directCaption != null) {
+    if (directCaption != null && !_holdsTwoFigcaptionCloses(lit)) {
+      if (currentCaption != null) {
+        inner.add(nb);
+      }
       return _FigureChunkOutcome(
         closed: false,
         closeSpan: null,
         trailing: null,
-        caption: directCaption,
+        caption: currentCaption ?? (body: directCaption, index: inner.length),
       );
     }
 
     final List<_HtmlLineSpan> lines = _splitHtmlLinesWithOffsets(lit);
-    TagBodySlice? caption = currentCaption;
+    _FigureCaption? caption = currentCaption;
     for (int k = 0; k < lines.length; k++) {
       final _FigureLineCloseMatch closeMatch = _matchFigureCloseLine(
         lit,
@@ -7515,7 +7524,7 @@ final class _BlockEngine {
     RawHtmlBlock nb,
     List<_HtmlLineSpan> lines,
     int closeLineIndex,
-    TagBodySlice? caption,
+    _FigureCaption? caption,
   ) {
     final bool isLast = closeLineIndex == lines.length - 1;
     final SourceSpan closeSpan = isLast
@@ -7545,14 +7554,14 @@ final class _BlockEngine {
     );
   }
 
-  TagBodySlice? _extractPrefixBeforeInlineFigureClose(
+  _FigureCaption? _extractPrefixBeforeInlineFigureClose(
     RawHtmlBlock nb,
     List<_HtmlLineSpan> lines, {
     required int lineIndex,
     required int trimmedLineStart,
     required int beforeCloseEnd,
     required List<RawBlock> inner,
-    required TagBodySlice? currentCaption,
+    required _FigureCaption? currentCaption,
   }) {
     final String lit = nb.literal;
     final int trimmedOrigLineEnd = trimTrailingSpacesAndTabsEnd(
@@ -7605,17 +7614,21 @@ final class _BlockEngine {
     );
   }
 
-  TagBodySlice? _extractCaptionAndInnerFromHtmlLines(
+  /// Moves the lines [fromLine]..[toLine] of [nb] into [inner] as HTML
+  /// sub-blocks, taking the first `<figcaption>` element of the figure as
+  /// its caption: the caption is [currentCaption] when one is already taken,
+  /// and a later `<figcaption>` stays in [inner] at its place.
+  _FigureCaption? _extractCaptionAndInnerFromHtmlLines(
     RawHtmlBlock nb,
     List<_HtmlLineSpan> lines,
     int fromLine,
     int toLine,
     List<RawBlock> inner,
-    TagBodySlice? currentCaption, {
+    _FigureCaption? currentCaption, {
     int extraRightTrimmed = 0,
   }) {
     final String lit = nb.literal;
-    TagBodySlice? caption = currentCaption;
+    _FigureCaption? caption = currentCaption;
     int pos = fromLine;
     while (pos <= toLine) {
       int capStart = -1;
@@ -7648,16 +7661,38 @@ final class _BlockEngine {
         }
         break;
       }
-      final TagBodySlice? capBody = _extractFigcaptionBodySlice(
-        lit,
-        lines[capStart].start,
-        lines[capEnd].end,
-        nb.span.startLine,
-        extraRightTrimmed: extraRightTrimmed,
-      );
-      if (capBody != null) {
-        caption = capBody;
-      } else if (_hasNonWhitespaceLines(lit, lines, capStart, capEnd)) {
+      if (caption == null) {
+        // The caption element ends at its own `</figcaption>`; what follows
+        // it on the slice's lines (a later `<figcaption>`) stays in [inner].
+        final int captionEnd = _figcaptionElementEnd(
+          lit,
+          lines[capStart].start,
+          lines[capEnd].end,
+        );
+        final TagBodySlice? capBody = _extractFigcaptionBodySlice(
+          lit,
+          lines[capStart].start,
+          captionEnd,
+          nb.span.startLine,
+          extraRightTrimmed: extraRightTrimmed,
+        );
+        if (capBody != null) {
+          caption = (body: capBody, index: inner.length);
+          final int restStart = _trimmedSliceBounds(
+            lit,
+            captionEnd,
+            lines[capEnd].end,
+          ).start;
+          if (restStart < lines[capEnd].end) {
+            inner.add(
+              _sliceHtmlSubBlock(nb, lines, capStart, capEnd, from: restStart),
+            );
+          }
+          pos = capEnd + 1;
+          continue;
+        }
+      }
+      if (_hasNonWhitespaceLines(lit, lines, capStart, capEnd)) {
         inner.add(_sliceHtmlSubBlock(nb, lines, capStart, capEnd));
       }
       pos = capEnd + 1;
@@ -7665,29 +7700,51 @@ final class _BlockEngine {
     return caption;
   }
 
+  /// The lines [fromLine]..[toLine] of [nb] as an HTML sub-block, starting
+  /// at the literal offset [from] when given (an offset on one of those
+  /// lines) and at the start of [fromLine] otherwise.
   RawHtmlBlock _sliceHtmlSubBlock(
     RawHtmlBlock nb,
     List<_HtmlLineSpan> lines,
     int fromLine,
-    int toLine,
-  ) {
+    int toLine, {
+    int? from,
+  }) {
     final String lit = nb.literal;
-    final int start = lines[fromLine].start;
+    int firstLine = fromLine;
+    if (from != null) {
+      while (firstLine < toLine && lines[firstLine].nextOffset <= from) {
+        firstLine++;
+      }
+    }
+    final int start = from ?? lines[fromLine].start;
     final int endWithNl = lines[toLine].nextOffset;
     String subLit = lit.substring(start, endWithNl);
     if (!subLit.endsWith('\n')) {
       subLit = '$subLit\n';
     }
-    final bool isFullRange = fromLine == 0 && toLine == lines.length - 1;
-    final SourceSpan span = isFullRange
+    final bool isFullRange =
+        start == 0 && fromLine == 0 && toLine == lines.length - 1;
+    SourceSpan span = isFullRange
         ? nb.span
         : _spanForHtmlLineRange(
             nb.span,
             lines,
-            fromLine,
+            firstLine,
             toLine,
             isLastLine: toLine == lines.length - 1,
           );
+    if (start > lines[firstLine].start) {
+      final int startOffset = span.startOffset + start - lines[firstLine].start;
+      span = SourceSpan(
+        startOffset: startOffset > span.endOffset
+            ? span.endOffset
+            : startOffset,
+        endOffset: span.endOffset,
+        startLine: span.startLine,
+        endLine: span.endLine,
+      );
+    }
     return RawHtmlBlock(
       blockId: isFullRange ? nb.blockId : _nextId(),
       span: span,
@@ -9085,7 +9142,48 @@ final class _FigureChunkOutcome {
   final bool closed;
   final SourceSpan? closeSpan;
   final RawHtmlBlock? trailing;
-  final TagBodySlice? caption;
+  final _FigureCaption? caption;
+}
+
+/// A figure's caption: the body of its first `<figcaption>` element and the
+/// number of the figure's blocks that come before it.
+typedef _FigureCaption = ({TagBodySlice body, int index});
+
+/// Whether [literal] holds a `</figcaption` close tag followed by another,
+/// so it is not one `<figcaption>` element.
+bool _holdsTwoFigcaptionCloses(String literal) {
+  int found = 0;
+  int i = literal.indexOf('</', 0);
+  while (i >= 0) {
+    if (_startsWithAsciiIgnoreCase(literal, i, '</figcaption')) {
+      found++;
+      if (found == 2) {
+        return true;
+      }
+    }
+    i = literal.indexOf('</', i + 2);
+  }
+  return false;
+}
+
+/// The end of the `<figcaption>` element that opens the slice of [literal]
+/// from [start] to [end]: the offset after its first `</figcaption>` close
+/// tag, or [end] when the open tag does not end or no close follows it.
+int _figcaptionElementEnd(String literal, int start, int end) {
+  final int open = _trimmedSliceBounds(literal, start, end).start;
+  final int? openEnd = _findHtmlOpenTagEnd(literal, open, '<figcaption');
+  if (openEnd == null) {
+    return end;
+  }
+  const int closeLen = 13; // '</figcaption>'.length
+  int i = literal.indexOf('</', openEnd);
+  while (i >= 0 && i + closeLen <= end) {
+    if (_startsWithAsciiIgnoreCase(literal, i, '</figcaption>')) {
+      return i + closeLen;
+    }
+    i = literal.indexOf('</', i + 2);
+  }
+  return end;
 }
 
 int? _findHtmlOpenTagEnd(String s, int offset, String lowerTagName) {
