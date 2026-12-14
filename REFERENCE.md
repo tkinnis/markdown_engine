@@ -47,7 +47,7 @@ The official CommonMark 0.31.2 JSON test suite covers:
 
 | Suite | Path | Scope |
 | :--- | :--- | :--- |
-| **GitHub Renderer** | `corpus/github/` | `317` recorded GitHub renderer fixtures (the repository file view, read back through the contents API (`Accept: application/vnd.github.html`) for `file` rows and `POST /markdown` with `mode=gfm` for `gfm` rows) captured via `tool/capture_github_corpus.dart` and evaluated via `tool/verify_spec.dart --github`. |
+| **GitHub Renderer** | `corpus/github/` | `339` recorded GitHub renderer fixtures (the repository file view, read back through the contents API (`Accept: application/vnd.github.html`) for `file` rows and `POST /markdown` with `mode=gfm` for `gfm` rows) captured via `tool/capture_github_corpus.dart` and evaluated via `tool/verify_spec.dart --github`. |
 | **Extensions** | `corpus/extensions/` | GitHub alerts, YAML/TOML frontmatter, footnotes, definition lists, inline/display math in each math syntax, subscript/superscript/highlight/emoji/smartypants formatting, heading slugs, HTML blocks, and the tags and table captions each `htmlTagSet` keeps. |
 | **Security** | `corpus/security/` | XSS HTML injection vectors, unsafe URL schemes (`javascript:`, `vbscript:`, `data:`), deep block, Markdown inline and inline HTML nesting stress tests, large GFM (`large_table.md`) and HTML (`html_large_table.md`) table bounds, and handler, style and URL vectors on the tags `MarkdownHtmlTagSet.engine` adds. |
 | **Streaming** | `corpus/streaming/` | Chunked streaming response sequences and incremental editor diff updates. |
@@ -56,7 +56,7 @@ The official CommonMark 0.31.2 JSON test suite covers:
 
 ## GitHub Renderer Corpus (`corpus/github/`)
 
-`tool/capture_github_corpus.dart` records verbatim GitHub HTML — the repository file view, read back through the contents API (`Accept: application/vnd.github.html`) for `file` rows and `POST /markdown` with `mode=gfm` for `gfm` rows (`X-GitHub-Api-Version: 2022-11-28`) — across `317` fixtures (`317` captured, `0` pending), and `tool/sync_reference.dart --verify --require-github-captured` validates every captured digest below:
+`tool/capture_github_corpus.dart` records verbatim GitHub HTML — the repository file view, read back through the contents API (`Accept: application/vnd.github.html`) for `file` rows and `POST /markdown` with `mode=gfm` for `gfm` rows (`X-GitHub-Api-Version: 2022-11-28`) — across `339` fixtures (`339` captured, `0` pending), and `tool/sync_reference.dart --verify --require-github-captured` validates every captured digest below:
 
 | Fixture ID | Mode | Authority | Capture Date | Expected HTML SHA-256 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -377,6 +377,28 @@ The official CommonMark 0.31.2 JSON test suite covers:
 | `github-text-id-final-sigma-comment` | `gfm` | `github` | `2026-12-12` | `cd578eeeebbad8a633f74f8ce56471824e1e2a2631e1961cd7d6d7cdf0f311bf` |
 | `github-text-cr-entity-both` | `file` | `github` | `2026-12-14` | `d200a491612c2e926946b7d13f75d3573a18e3faa5fc9c082332b72cb01c06c2` |
 | `github-text-cr-entity-both-comment` | `gfm` | `github` | `2026-12-14` | `640b3b4111cced5de4bb980c9bd99453a554d543e597fa199afca2721fd4e1ae` |
+| `list-nesting-ten-per-kind` | `file` | `github` | `2026-12-14` | `f0b1cb17bf2e813e90119634e967c3205a35cdeb34bc22716dcedbc4636da085` |
+| `list-nesting-ten-per-kind-comment` | `gfm` | `github` | `2026-12-14` | `d9c216fd13b4250a1c623eab722c2ce185c8d2955581f1ac3c657e2cd26be8ee` |
+| `list-nesting-mixed-kinds-22` | `file` | `github` | `2026-12-14` | `f67bf8dd297969ea3741c94679c56a18d8d594e0975ada34711016f11121c996` |
+| `list-nesting-mixed-kinds-22-comment` | `gfm` | `github` | `2026-12-14` | `5ef6bbe6bc46810ebad689584dd9b6f4fe149e429a33e97594353143cc476ea8` |
+| `list-nesting-html-lists` | `file` | `github` | `2026-12-14` | `abbf74f949ecd90146c1cab36069a4536d63c3c44b1baa40e9380b7f91ca86b9` |
+| `list-nesting-html-lists-comment` | `gfm` | `github` | `2026-12-14` | `88a86b8f915418a94862ba07f5ac05f2e2c4cb2d28ed8c1a63cf832736e9104b` |
+| `list-nesting-html-in-markdown` | `file` | `github` | `2026-12-14` | `ea9dc7e15b4bb2783bab58b97420a48050e706acd0a4f982fc323c9132d95342` |
+| `list-nesting-html-in-markdown-comment` | `gfm` | `github` | `2026-12-14` | `085efd917cd69cb58b6fe030247e8477e31c6eef3a1ef6d11630fd6830439caf` |
+| `list-nesting-html-tail` | `file` | `github` | `2026-12-14` | `1c411bfa51da977c5d54d89eb8eff20da4b6f265d0b91b8653760301e54ec888` |
+| `list-nesting-html-tail-comment` | `gfm` | `github` | `2026-12-14` | `c3216e2ade9422fd093f25800bd41014f47e9dd61d5b96337f8c22d9dc356d3e` |
+| `list-nesting-through-quote` | `file` | `github` | `2026-12-14` | `3d155156ab6ed95a2cbac6bbda5d0d4f083c48e73627f8b079f8c28fbe32d3b7` |
+| `list-nesting-through-quote-comment` | `gfm` | `github` | `2026-12-14` | `7c466301ec7d7ebf4ef7164a0338b4ec4f0ba699a2927e08e352795c464c160f` |
+| `list-nesting-footnote-ordered` | `file` | `github` | `2026-12-14` | `e2cf97117167a2e231be599e13220faf5eb78afd1a92ef066a66cd957d927a46` |
+| `list-nesting-footnote-ordered-comment` | `gfm` | `github` | `2026-12-14` | `13cdeb7d4fda3325756bfddbcb7e4d1a48e8ce3607eea48b9a70a4c41d70d4a1` |
+| `list-nesting-parent-tail` | `file` | `github` | `2026-12-14` | `ec3100991ec1c65a218fa0257743588248fc33ad246c1fb924d3ce6db55c5e35` |
+| `list-nesting-parent-tail-comment` | `gfm` | `github` | `2026-12-14` | `28d1a6cdfbe958886a84d9c8a9a70be92670c26b8dd2233b383dc43b3b25a9b7` |
+| `list-nesting-quote-host` | `file` | `github` | `2026-12-14` | `505a11fdc5f2721c24919bdd8a535f38a64f1d1ddabeef08eedb7f7e277d49f3` |
+| `list-nesting-quote-host-comment` | `gfm` | `github` | `2026-12-14` | `d46a40c287e5d532a747ecbc6e648d8d8a0f7d40d7953c6317ff426db2dfeceb` |
+| `list-nesting-html-top-in-item` | `file` | `github` | `2026-12-14` | `27dcdf8729e6e8ecb834070873ed83ee44c3c3c469e0542c5301aa482f869741` |
+| `list-nesting-html-top-in-item-comment` | `gfm` | `github` | `2026-12-14` | `f6b3b35843df8addf65ed38774c21ee6de0eeb9e52cbd14d25ae4a0a1d6a5021` |
+| `list-nesting-loose-into-tight` | `file` | `github` | `2026-12-14` | `44bf281b600356d53f295a469230f941c7efde4c6946296665cd6d3ba8844b43` |
+| `list-nesting-loose-into-tight-comment` | `gfm` | `github` | `2026-12-14` | `d7058145887710e6282b0f5b465d175b5c503521c8571bcc49d6ac4aff18be26` |
 
 ### Recorded Exceptions
 
@@ -551,6 +573,28 @@ Fixtures whose engine output differs from GitHub's recording. Each carries its e
 | `html-tag-set-reach-root-img-then-b-comment` | `engine-html-semantics` | GitHub wraps the root `<img>` in its own paragraph and leaves the `<b>` line of the block bare; the engine leaves the image bare. |
 | `html-tag-set-reach-root-two-imgs` | `engine-html-semantics` | GitHub wraps each of the two root images in its own paragraph; the engine leaves both bare. |
 | `html-tag-set-reach-root-two-imgs-comment` | `engine-html-semantics` | GitHub wraps each of the two root images in its own paragraph; the engine leaves both bare. |
+| `list-nesting-ten-per-kind` | `engine-list-nesting` | GitHub draws levels eleven to fourteen of each fourteen-level list as items of the tenth list of its kind, right after `L10` and `O10`; the engine nests every level. |
+| `list-nesting-ten-per-kind-comment` | `engine-list-nesting` | GitHub draws levels eleven to fourteen of each fourteen-level list as items of the tenth list of its kind, right after `L10` and `O10`; the engine nests every level. |
+| `list-nesting-mixed-kinds-22` | `engine-list-nesting` | GitHub draws `M21` and `M22` as items of the tenth bullet list, right after `M20`, with no ordered list around `M21`; the engine nests every level. |
+| `list-nesting-mixed-kinds-22-comment` | `engine-list-nesting` | GitHub draws `M21` and `M22` as items of the tenth bullet list, right after `M20`, with no ordered list around `M21`; the engine nests every level. |
+| `list-nesting-html-lists` | `engine-list-nesting` | GitHub draws the raw HTML items `H11` to `H14` as items of the tenth `ul`, right after `H10`; the engine nests every raw `ul`. |
+| `list-nesting-html-lists-comment` | `engine-list-nesting` | GitHub draws the raw HTML items `H11` to `H14` as items of the tenth `ul`, right after `H10`; the engine nests every raw `ul`. |
+| `list-nesting-html-in-markdown` | `engine-list-nesting` | GitHub counts the nine Markdown lists around the raw HTML lists and draws `H2` and `H3` as items of the tenth list, right after `H1`; the engine nests every level. |
+| `list-nesting-html-in-markdown-comment` | `engine-list-nesting` | GitHub counts the nine Markdown lists around the raw HTML lists and draws `H2` and `H3` as items of the tenth list, right after `H1`; the engine nests every level. |
+| `list-nesting-html-tail` | `engine-list-nesting` | GitHub draws the raw `H11a` and `H11b` as items of the tenth `ul`, right after `H10`, and leaves `tail of H10` as bare text in that list before `H10b`; the engine keeps the eleventh `ul` and the text inside `H10`. |
+| `list-nesting-html-tail-comment` | `engine-list-nesting` | GitHub draws the raw `H11a` and `H11b` as items of the tenth `ul`, right after `H10`, and leaves `tail of H10` as bare text in that list before `H10b`; the engine keeps the eleventh `ul` and the text inside `H10`. |
+| `list-nesting-through-quote` | `engine-list-nesting` | GitHub counts the five lists around the quote and draws `Q6` and `Q7` as items of the list holding `Q5`, right after it; the engine nests every level. |
+| `list-nesting-through-quote-comment` | `engine-list-nesting` | GitHub counts the five lists around the quote and draws `Q6` and `Q7` as items of the list holding `Q5`, right after it; the engine nests every level. |
+| `list-nesting-footnote-ordered` | `engine-list-nesting` | GitHub counts the footnotes list as one ordered list and draws `O10` and `O11` as items of the list holding `O9`, right after it; the engine nests every level. |
+| `list-nesting-footnote-ordered-comment` | `engine-list-nesting` | GitHub counts the footnotes list as one ordered list and draws `O10` and `O11` as items of the list holding `O9`, right after it; the engine nests every level. |
+| `list-nesting-parent-tail` | `engine-list-nesting` | GitHub draws `L11` as an item of the tenth list, right after `L10`, and leaves `Tail of L10.` as a bare paragraph in that list after it; the engine keeps the list holding `L11` and the paragraph inside `L10`. |
+| `list-nesting-parent-tail-comment` | `engine-list-nesting` | GitHub draws `L11` as an item of the tenth list, right after `L10`, and leaves `Tail of L10.` as a bare paragraph in that list after it; the engine keeps the list holding `L11` and the paragraph inside `L10`. |
+| `list-nesting-quote-host` | `engine-list-nesting` | GitHub drops the eleventh list inside the quote in `L10` and draws `Q11` and `Q12` as bare items in the quote; the engine keeps the `ul` around them. |
+| `list-nesting-quote-host-comment` | `engine-list-nesting` | GitHub drops the eleventh list inside the quote in `L10` and draws `Q11` and `Q12` as bare items in the quote; the engine keeps the `ul` around them. |
+| `list-nesting-html-top-in-item` | `engine-list-nesting` | GitHub draws the raw `R1` and `R2` as items of the tenth list, right after `L10`; the engine keeps their `ul` inside `L10`. |
+| `list-nesting-html-top-in-item-comment` | `engine-list-nesting` | GitHub draws the raw `R1` and `R2` as items of the tenth list, right after `L10`; the engine keeps their `ul` inside `L10`. |
+| `list-nesting-loose-into-tight` | `engine-list-nesting` | GitHub draws the loose list's `K1` and `K2` as items of the tight tenth list, right after `L10`, each keeping its paragraph; the engine keeps the loose list inside `L10`. |
+| `list-nesting-loose-into-tight-comment` | `engine-list-nesting` | GitHub draws the loose list's `K1` and `K2` as items of the tight tenth list, right after `L10`, each keeping its paragraph; the engine keeps the loose list inside `L10`. |
 
 ### Comparison Normalizer Rules
 

@@ -97,12 +97,12 @@ void main() {
   final String manifestPath = '$repoRoot/corpus/github/manifest.json';
 
   group('GitHub corpus manifest, modes, inputs, and targetCards', () {
-    test('manifest declares 317 unique fixtures with existing inputs', () {
+    test('manifest declares 339 unique fixtures with existing inputs', () {
       // Mutation: drop a fixture, duplicate an ID, reference a missing .md file, or record a fixture in a mode other than file or gfm.
       final GithubCorpusManifest manifest = loadGithubCorpusManifest(
         manifestPath,
       );
-      expect(manifest.fixtures.length, 317);
+      expect(manifest.fixtures.length, 339);
       final Set<String> ids = <String>{};
       final Set<String> diffIds = <String>{};
       for (final GithubCorpusFixture f in manifest.fixtures) {
@@ -129,6 +129,7 @@ void main() {
           'html5-',
           'github-text-',
           'html-tag-set-',
+          'list-nesting-',
         ];
         // Imported `file` fixtures recorded once, each with the reason it has
         // no comment twin.
@@ -171,7 +172,7 @@ void main() {
           twins++;
         }
         expect(singleFileRecordings, 79);
-        expect(twins, 110);
+        expect(twins, 121);
         for (final String id in singleRecordingAllowlist.keys) {
           expect(byId[id]?.mode, 'file', reason: id);
         }
@@ -303,7 +304,7 @@ void main() {
           workspaceRoot: repoRoot,
           requireAllCaptured: true,
         );
-        expect(result.totalFixtures, 317);
+        expect(result.totalFixtures, 339);
         expect(result.pendingFixtures, 0);
         expect(result.errors, isEmpty);
       },
@@ -3533,7 +3534,7 @@ final class ExtraTableNode extends TableNode {
         );
         // The one copy of the corpus count: the key checks above pass when a
         // corpus file and its golden entry are deleted together; this does not.
-        expect(rawGolden['entryCount'], 1610);
+        expect(rawGolden['entryCount'], 1621);
         // Each step that changes default output lists its keys here in its
         // own commit.
         expect(
@@ -5283,7 +5284,7 @@ final class ExtraTableNode extends TableNode {
     });
 
     // Mutation: delete one recorded exception, or restore MarkdownOptions().
-    test('the corpus is green with 150 passed and 167 recorded exceptions', () {
+    test('the corpus is green with 150 passed and 189 recorded exceptions', () {
       final GithubCorpusEvaluation e = evaluateGithubCorpus(
         manifestPath: manifestPath,
         workspaceRoot: repoRoot,
@@ -5293,7 +5294,7 @@ final class ExtraTableNode extends TableNode {
       expect(e.failed, 0);
       expect(e.uncaptured, 0);
       expect(e.passed, 150);
-      expect(e.recordedExceptions, 167);
+      expect(e.recordedExceptions, 189);
     });
 
     // Mutation: add an exception with neither engine HTML nor a digest.
@@ -5337,7 +5338,7 @@ final class ExtraTableNode extends TableNode {
         expect(e.failed, 1);
         expect(e.failures.single.id, 'html-table-structure-and-rows');
         expect(e.failures.single.reason, 'recorded_exception_mismatch');
-        expect(e.recordedExceptions, 166);
+        expect(e.recordedExceptions, 188);
       } finally {
         temp.deleteSync(recursive: true);
       }
