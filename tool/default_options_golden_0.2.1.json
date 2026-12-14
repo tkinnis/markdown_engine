@@ -34,9 +34,29 @@
       "changelog": "A single-tilde or caret span whose content holds whitespace is not a subscript or superscript in any preset; `MarkdownScriptRule.any` keeps the earlier reading (Changed).",
       "output": "<p>Single-tilde <del>a phrase</del> and <sub><strong>marked</strong></sub> alongside double-tilde <del>struck text</del>.</p>\n"
     },
+    "corpus/spec/commonmark_0.31.2.json#343": {
+      "changelog": "Smart quotes after an inline element read the character before it, and text inside raw `<code>`, or `<tt>` under `resolveHtml`, with the elements they contain, is not smartened (Fixed).",
+      "output": "<p><code>&lt;a href=&quot;</code>”&gt;`</p>\n"
+    },
+    "corpus/spec/commonmark_0.31.2.json#395": {
+      "changelog": "Smart quotes after an inline element read the character before it, and text inside raw `<code>`, or `<tt>` under `resolveHtml`, with the elements they contain, is not smartened (Fixed).",
+      "output": "<p><strong>foo “<em>bar</em>” foo</strong></p>\n"
+    },
     "corpus/spec/gfm_0.29.0_extensions.txt#18": {
       "changelog": "A single-tilde or caret span whose content holds whitespace is not a subscript or superscript in any preset; `MarkdownScriptRule.any` keeps the earlier reading (Changed).",
       "output": "<p>These are ~not strikethroughs.</p>\n<p>No, they are not~</p>\n<p>This <del>is ~ legit</del> isn’t ~ legit.</p>\n<p>This is not ~~~~~one~~~~~ huge strikethrough.</p>\n<p><sub>one</sub> <del>two</del> ~~~three~~~</p>\n<p>No ~mismatch~~</p>\n"
+    },
+    "corpus/spec/gfm_0.29.0_extensions.txt#19": {
+      "changelog": "Smart quotes after an inline element read the character before it, and text inside raw `<code>`, or `<tt>` under `resolveHtml`, with the elements they contain, is not smartened (Fixed).",
+      "output": "<p>: <a href=\"http://google.com\">http://google.com</a> <a href=\"https://google.com\">https://google.com</a></p>\n<p><a href=\"http://google.com/%C3%A5\">http://google.com/å</a> <a href=\"http://google.com/%C3%A5\">http://google.com/å</a></p>\n<p><a href=\"mailto:scyther@pokemon.com\">scyther@pokemon.com</a></p>\n<p><a href=\"mailto:scy.the_rbe-edr+ill@pokemon.com\">scy.the_rbe-edr+ill@pokemon.com</a></p>\n<p><a href=\"mailto:scyther@pokemon.com\">scyther@pokemon.com</a>.</p>\n<p><a href=\"mailto:scyther@pokemon.com\">scyther@pokemon.com</a>/</p>\n<p><a href=\"mailto:scyther@pokemon.com\">scyther@pokemon.com</a>/<a href=\"mailto:beedrill@pokemon.com\">beedrill@pokemon.com</a></p>\n<p><a href=\"mailto:scyther@pokemon.com\">mailto:scyther@pokemon.com</a></p>\n<p>This is a <a href=\"mailto:scyther@pokemon.com\">mailto:scyther@pokemon.com</a></p>\n<p><a href=\"mailto:scyther@pokemon.com\">mailto:scyther@pokemon.com</a>.</p>\n<p>mmmmailto:<a href=\"mailto:scyther@pokemon.com\">scyther@pokemon.com</a></p>\n<p><a href=\"mailto:scyther@pokemon.com\">mailto:scyther@pokemon.com</a>/</p>\n<p><a href=\"mailto:scyther@pokemon.com\">mailto:scyther@pokemon.com</a>/message</p>\n<p><a href=\"mailto:scyther@pokemon.com\">mailto:scyther@pokemon.com</a>/<a href=\"mailto:beedrill@pokemon.com\">mailto:beedrill@pokemon.com</a></p>\n<p><a>xmpp:scyther@pokemon.com</a></p>\n<p><a>xmpp:scyther@pokemon.com</a>.</p>\n<p><a>xmpp:scyther@pokemon.com/message</a></p>\n<p><a>xmpp:scyther@pokemon.com/message</a>.</p>\n<p>Email me at:<a href=\"mailto:scyther@pokemon.com\">scyther@pokemon.com</a></p>\n<p><a href=\"http://www.github.com\">www.github.com</a> <a href=\"http://www.github.com/%C3%A1\">www.github.com/á</a></p>\n<p><a href=\"http://www.google.com/a_b\">www.google.com/a_b</a></p>\n<p>Underscores not allowed in host name www.xxx.yyy._zzz</p>\n<p>Underscores not allowed in host name www.xxx._yyy.zzz</p>\n<p>Underscores allowed in domain name <a href=\"http://www._xxx.yyy.zzz\">www._xxx.yyy.zzz</a></p>\n<p><strong>Autolink and <a href=\"http://inlines\">http://inlines</a></strong></p>\n<p><img src=\"http://inline.com/image\" alt=\"http://inline.com/image\" /></p>\n<p><a href=\"mailto:a.w@b.c\">a.w@b.c</a></p>\n<p>Full stop outside parens shouldn’t be included <a href=\"http://google.com/ok\">http://google.com/ok</a>.</p>\n<p>(Full stop inside parens shouldn’t be included <a href=\"http://google.com/ok\">http://google.com/ok</a>.)</p>\n<p>“<a href=\"http://google.com\">http://google.com</a>”</p>\n<p>‘<a href=\"http://google.com\">http://google.com</a>’</p>\n<p><a href=\"http://%F0%9F%8D%84.ga/\">http://🍄.ga/</a> <a href=\"http://x%F0%9F%8D%84.ga/\">http://x🍄.ga/</a></p>\n"
+    },
+    "corpus/spec/gfm_0.29.0_spec.txt#353": {
+      "changelog": "Smart quotes after an inline element read the character before it, and text inside raw `<code>`, or `<tt>` under `resolveHtml`, with the elements they contain, is not smartened (Fixed).",
+      "output": "<p><code>&lt;a href=&quot;</code>”&gt;`</p>\n"
+    },
+    "corpus/spec/gfm_0.29.0_spec.txt#404": {
+      "changelog": "Smart quotes after an inline element read the character before it, and text inside raw `<code>`, or `<tt>` under `resolveHtml`, with the elements they contain, is not smartened (Fixed).",
+      "output": "<p><strong>foo “<em>bar</em>” foo</strong></p>\n"
     }
   },
   "outputs": {

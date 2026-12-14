@@ -3546,7 +3546,12 @@ final class ExtraTableNode extends TableNode {
             'corpus/github/inputs/inline-kbd-bare-vs-attributed.md',
             'corpus/github/inputs/superscript-spaces-and-brackets.md',
             'corpus/github/inputs/tilde-spaced-strikethrough.md',
+            'corpus/spec/commonmark_0.31.2.json#343',
+            'corpus/spec/commonmark_0.31.2.json#395',
             'corpus/spec/gfm_0.29.0_extensions.txt#18',
+            'corpus/spec/gfm_0.29.0_extensions.txt#19',
+            'corpus/spec/gfm_0.29.0_spec.txt#353',
+            'corpus/spec/gfm_0.29.0_spec.txt#404',
           ]),
         );
 

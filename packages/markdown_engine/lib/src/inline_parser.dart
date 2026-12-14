@@ -13,6 +13,7 @@ import 'entities.dart';
 import 'html_block_parser.dart';
 import 'link_definitions.dart';
 import 'options.dart';
+import 'raw_inline_directive.dart';
 import 'security.dart';
 import 'slugs.dart';
 import 'text_source_map.dart';
@@ -1048,6 +1049,14 @@ bool _hasEmojiShortcodeCandidate(String input, int colonPos, int len) {
 
 /// An offset past every boundary record, marking that none is left to fill.
 const int _noRecordOffset = 0x7fffffff;
+
+/// The smart punctuation walk's reading of white space before a quote: the
+/// start of a block or a line break.
+const int _smartBeforeSpace = -1;
+
+/// The smart punctuation walk's reading of an atom before a quote, an
+/// element drawn as one unit, which is not white space.
+const int _smartBeforeAtom = -2;
 
 /// What the window-aware fallback knows when it resolves a block outside the
 /// edit window against the previous document's matching block.
@@ -4156,6 +4165,10 @@ final class _InlineScanner {
   /// Whether a pass that cuts text nodes reads the runs of the nodes the
   /// post pass at hand emits; set by [_finishPostPasses].
   bool _runsReadLater = false;
+
+  /// The character the smart punctuation walk reads before the next text it
+  /// meets: a code point, [_smartBeforeSpace] or [_smartBeforeAtom].
+  int _smartBefore = _smartBeforeSpace;
 
   /// Scanner-local starts of the unmatched `[^label]` references recorded
   /// for the math walk, parallel to the tail of the resolver's
@@ -8297,33 +8310,283 @@ final class _InlineScanner {
     return rewritten;
   }
 
-  /// Replaces dashes, ellipses and straight quotes in a text node by their
-  /// typographic forms. The dashes and dots it replaces are the edits
-  /// [_smartDashAndEllipsisEdits] finds, written by
+  /// Replaces dashes, ellipses and straight quotes in the text of [nodes],
+  /// the inlines of one block, by their typographic forms, in one walk over
+  /// the inline tree.
+  ///
+  /// The walk carries the character a reader sees before the next text
+  /// ([_smartBefore]) across every node of the block, the block's start
+  /// counting as white space, so a quote reads what precedes it whichever
+  /// inline element that is (see [_smartWalk]). Code is never rewritten: a
+  /// code span, and the text of a list while a raw `<code>` (or `<tt>` under
+  /// `resolveHtml`) is open in it or around it, read through the list's
+  /// [RawTagScope].
+  ///
+  /// The dashes and dots it replaces are the edits
+  /// [_smartDashAndEllipsisEdits] finds in one text node, written by
   /// [_writeSmartDashesAndEllipses], so the text and the runs it records come
-  /// from one list. The rewritten node keeps the node's span and, when the
+  /// from one list. A rewritten node keeps the node's span and, when the
   /// abbreviation pass reads runs after it, records each of those edits as a
   /// run (see [_rewriteRunsOf]); a quote becomes one unit and maps one to
-  /// one.
+  /// one. Only the nodes whose text changes, and the containers holding
+  /// them, are rebuilt.
   List<MarkdownInlineNode> _applySmartPunctuation(
     List<MarkdownInlineNode> nodes,
   ) {
-    return _mapTextNodes(nodes, (TextNode t) {
-      String s = t.text;
-      final List<int>? edits = _smartDashAndEllipsisEdits(s);
-      if (edits != null) {
-        s = _writeSmartDashesAndEllipses(s, edits);
+    _smartBefore = _smartBeforeSpace;
+    return _smartWalk(nodes, false, 0);
+  }
+
+  /// [nodes], one sibling list, with smart punctuation applied, or [nodes]
+  /// itself when nothing in it changes; [inCode] says whether the list is
+  /// inside code, and [kbdDepth] how many keycaps hold it.
+  ///
+  /// Each node moves [_smartBefore] as a reader sees it:
+  /// - text: its last character;
+  /// - a hard, soft or inline break: white space;
+  /// - an atom, which draws as one unit: a code span with content, inline
+  ///   math, an image, a picture, a footnote reference and a keycap drawn as
+  ///   a box (below [maxVisualKbdDepth]): a character that is not white
+  ///   space. An empty code span moves nothing;
+  /// - a container (emphasis, strong, strikethrough, highlight, a script, a
+  ///   link, an autolink, an abbreviation, an anchor with content and a
+  ///   keycap at or past [maxVisualKbdDepth]): what its children move it to,
+  ///   so an empty one (`[](u)`) moves nothing;
+  /// - a raw tag, a comment or an anchor with no content: nothing.
+  ///
+  /// Raw tags are read under every option set and pushed or popped on the
+  /// list's own [RawTagScope], made at the first raw tag. A node is in code
+  /// when [inCode] is set or the scope has a raw `<code>` open, and a
+  /// container walked then is walked with its children in code, so a raw
+  /// `<code>` reaches every element inside it.
+  ///
+  /// The text of an autolink is its address and is never rewritten; a
+  /// keycap's own text is rewritten only under `resolveHtml`, where a
+  /// keycap holds parsed inlines (a keycap read without it holds its text
+  /// as written), and a keycap drawn as a box reads its own start as white
+  /// space.
+  List<MarkdownInlineNode> _smartWalk(
+    List<MarkdownInlineNode> nodes,
+    bool inCode,
+    int kbdDepth,
+  ) {
+    List<MarkdownInlineNode>? out;
+    RawTagScope? scope;
+    bool code = inCode;
+    final int len = nodes.length;
+    for (int i = 0; i < len; i++) {
+      final MarkdownInlineNode node = nodes[i];
+      MarkdownInlineNode? rebuilt;
+      switch (node) {
+        case TextNode():
+          rebuilt = _smartText(node, code);
+        case SoftBreakNode() || HardBreakNode() || InlineBreakNode():
+          _smartBefore = _smartBeforeSpace;
+        case CodeSpanNode():
+          // A span parsed from Markdown always holds a character; the check
+          // keeps an empty one moving nothing, as the rule above states.
+          if (node.literal.isNotEmpty) {
+            _smartBefore = _smartBeforeAtom;
+          }
+        case MathInlineNode() ||
+            ImageNode() ||
+            PictureInlineNode() ||
+            FootnoteRefNode():
+          _smartBefore = _smartBeforeAtom;
+        case RawHtmlInlineNode():
+          final RawTagScope tags = scope ??= RawTagScope(
+            resolveHtml: options.resolveHtml,
+          );
+          final RawInlineDirective directive = tags.read(node.html);
+          if (tags.push(directive) == null) {
+            tags.pop(directive.kind);
+          }
+          code = tags.inPreserve(inCode);
+        case EmphasisNode():
+          final List<MarkdownInlineNode> ch = rawEmphasisChildren(node);
+          final List<MarkdownInlineNode> mapped = _smartWalk(
+            ch,
+            code,
+            kbdDepth,
+          );
+          if (!identical(mapped, ch)) {
+            rebuilt = createFrozenEmphasisNode(
+              children: freezeFreshList(mapped),
+              delimiter: node.delimiter,
+              span: node.span,
+            );
+          }
+        case StrongNode():
+          final List<MarkdownInlineNode> ch = rawStrongChildren(node);
+          final List<MarkdownInlineNode> mapped = _smartWalk(
+            ch,
+            code,
+            kbdDepth,
+          );
+          if (!identical(mapped, ch)) {
+            rebuilt = createFrozenStrongNode(
+              children: freezeFreshList(mapped),
+              delimiter: node.delimiter,
+              span: node.span,
+            );
+          }
+        case StrikethroughNode():
+          final List<MarkdownInlineNode> ch = rawStrikethroughChildren(node);
+          final List<MarkdownInlineNode> mapped = _smartWalk(
+            ch,
+            code,
+            kbdDepth,
+          );
+          if (!identical(mapped, ch)) {
+            rebuilt = createFrozenStrikethroughNode(
+              children: freezeFreshList(mapped),
+              span: node.span,
+            );
+          }
+        case HighlightNode():
+          final List<MarkdownInlineNode> ch = rawHighlightChildren(node);
+          final List<MarkdownInlineNode> mapped = _smartWalk(
+            ch,
+            code,
+            kbdDepth,
+          );
+          if (!identical(mapped, ch)) {
+            rebuilt = createFrozenHighlightNode(
+              children: freezeFreshList(mapped),
+              span: node.span,
+            );
+          }
+        case SubscriptNode():
+          final List<MarkdownInlineNode> ch = rawSubscriptChildren(node);
+          final List<MarkdownInlineNode> mapped = _smartWalk(
+            ch,
+            code,
+            kbdDepth,
+          );
+          if (!identical(mapped, ch)) {
+            rebuilt = createFrozenSubscriptNode(
+              children: freezeFreshList(mapped),
+              span: node.span,
+            );
+          }
+        case SuperscriptNode():
+          final List<MarkdownInlineNode> ch = rawSuperscriptChildren(node);
+          final List<MarkdownInlineNode> mapped = _smartWalk(
+            ch,
+            code,
+            kbdDepth,
+          );
+          if (!identical(mapped, ch)) {
+            rebuilt = createFrozenSuperscriptNode(
+              children: freezeFreshList(mapped),
+              span: node.span,
+            );
+          }
+        case LinkNode():
+          final List<MarkdownInlineNode> ch = rawLinkChildren(node);
+          final List<MarkdownInlineNode> mapped = _smartWalk(
+            ch,
+            code || node.isAutolink,
+            kbdDepth,
+          );
+          if (!identical(mapped, ch)) {
+            rebuilt = createBlockedLinkNodeFromExisting(
+              node,
+              children: freezeFreshList(mapped),
+            );
+          }
+        case AbbrInlineNode():
+          // The abbreviation pass runs after this one, so a block parsed
+          // from Markdown holds no abbreviation here; the arm keeps one a
+          // container, as the rule above states.
+          final List<MarkdownInlineNode> ch = rawAbbrChildren(node);
+          final List<MarkdownInlineNode> mapped = _smartWalk(
+            ch,
+            code,
+            kbdDepth,
+          );
+          if (!identical(mapped, ch)) {
+            rebuilt = createFrozenAbbrInlineNode(
+              title: node.title,
+              children: freezeFreshList(mapped),
+              span: node.span,
+            );
+          }
+        case AnchorInlineNode():
+          final List<MarkdownInlineNode> ch = rawAnchorChildren(node);
+          if (ch.isNotEmpty) {
+            final List<MarkdownInlineNode> mapped = _smartWalk(
+              ch,
+              code,
+              kbdDepth,
+            );
+            if (!identical(mapped, ch)) {
+              rebuilt = createFrozenAnchorInlineNode(
+                id: node.id,
+                name: node.name,
+                children: freezeFreshList(mapped),
+                hasExplicitId: rawAnchorHasExplicitId(node),
+                span: node.span,
+              );
+            }
+          }
+        case KbdInlineNode():
+          final bool box = kbdDepth < maxVisualKbdDepth;
+          if (options.resolveHtml) {
+            if (box) {
+              _smartBefore = _smartBeforeSpace;
+            }
+            final List<MarkdownInlineNode> ch = rawKbdChildren(node);
+            final List<MarkdownInlineNode> mapped = _smartWalk(
+              ch,
+              code,
+              kbdDepth + 1,
+            );
+            if (!identical(mapped, ch)) {
+              rebuilt = createFrozenKbdInlineNode(
+                children: freezeFreshList(mapped),
+                span: node.span,
+              );
+            }
+          }
+          if (box) {
+            _smartBefore = _smartBeforeAtom;
+          }
       }
-      final bool quoted = s.contains('"') || s.contains("'");
-      if (quoted) {
-        s = _smartQuotes(s);
-      } else if (edits == null) {
-        return null;
+      if (rebuilt != null) {
+        (out ??= nodes.sublist(0, i)).add(rebuilt);
+      } else {
+        out?.add(node);
       }
-      return freezeSingleton<MarkdownInlineNode>(
-        _rewriteRunsOf(t, TextNode(s, span: t.span), edits),
-      );
-    });
+    }
+    return out ?? nodes;
+  }
+
+  /// [node] with smart punctuation applied, or null when its text does not
+  /// change or [inCode] says it is code; moves [_smartBefore] to the last
+  /// character of its text.
+  TextNode? _smartText(TextNode node, bool inCode) {
+    final String text = node.text;
+    final int len = text.length;
+    if (len == 0) {
+      return null;
+    }
+    final int before = _smartBefore;
+    _smartBefore = codePointBefore(text, len);
+    if (inCode) {
+      return null;
+    }
+    String s = text;
+    final List<int>? edits = _smartDashAndEllipsisEdits(s);
+    if (edits != null) {
+      s = _writeSmartDashesAndEllipses(s, edits);
+    }
+    if (s.contains('"') || s.contains("'")) {
+      s = _smartQuotes(s, before);
+    } else if (edits == null) {
+      return null;
+    }
+    return _rewriteRunsOf(node, TextNode(s, span: node.span), edits);
   }
 
   /// The edits (see [_DecodedRuns.rewrite]) by which smart punctuation
@@ -8385,29 +8648,21 @@ final class _InlineScanner {
     return out.toString();
   }
 
-  String _smartQuotes(String s) {
+  /// [s] with each straight quote turned: one that opens where the
+  /// character before it is the start, white space, `(` or `[`, and one that
+  /// closes everywhere else, so an apostrophe between two letters closes.
+  /// [before] is the character before [s], as [_smartBefore] holds it.
+  static String _smartQuotes(String s, int before) {
     final StringBuffer out = StringBuffer();
     for (int i = 0; i < s.length; i++) {
       final int cu = s.codeUnitAt(i);
-      if (cu == 0x22) {
-        final bool open =
-            i == 0 ||
-            isUnicodeWhitespace(codePointBefore(s, i)) ||
-            s.codeUnitAt(i - 1) == 0x28 ||
-            s.codeUnitAt(i - 1) == 0x5B;
-        out.write(open ? '\u201C' : '\u201D');
-      } else if (cu == 0x27) {
-        final bool prevAlnum = i > 0 && isUnicodeAlnum(codePointBefore(s, i));
-        final bool nextAlnum =
-            i + 1 < s.length && isUnicodeAlnum(codePointAt(s, i + 1));
-        if (prevAlnum && nextAlnum) {
-          out.write('\u2019');
+      if (cu == 0x22 || cu == 0x27) {
+        final bool open = _smartQuoteOpensAfter(
+          i == 0 ? before : codePointBefore(s, i),
+        );
+        if (cu == 0x22) {
+          out.write(open ? '\u201C' : '\u201D');
         } else {
-          final bool open =
-              i == 0 ||
-              isUnicodeWhitespace(codePointBefore(s, i)) ||
-              s.codeUnitAt(i - 1) == 0x28 ||
-              s.codeUnitAt(i - 1) == 0x5B;
           out.write(open ? '\u2018' : '\u2019');
         }
       } else {
@@ -8416,6 +8671,14 @@ final class _InlineScanner {
     }
     return out.toString();
   }
+
+  /// Whether a straight quote after [before], a value of [_smartBefore],
+  /// opens.
+  static bool _smartQuoteOpensAfter(int before) =>
+      before == _smartBeforeSpace ||
+      before == 0x28 ||
+      before == 0x5B ||
+      (before >= 0 && isUnicodeWhitespace(before));
 
   List<MarkdownInlineNode> _applyAbbreviations(List<MarkdownInlineNode> nodes) {
     final RegExp? abbrPattern = resolver.abbrPattern;
