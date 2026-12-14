@@ -4309,4 +4309,312 @@ void main() {
       expect(decoded, greaterThan(0));
     });
   });
+
+  group('inline HTML pairs', () {
+    // Under `resolveHtml` the paragraph pass pairs raw inline tags into
+    // elements. A close tag the source writes spans itself; an element node
+    // (`<kbd>`, and the link, anchor or blocked link of an `<a>`) spans from
+    // its start tag to its end tag; an element the block end or an outer
+    // close ends spans from its start tag through its last child, and the
+    // end tag written for it carries that span. With `resolveHtml` off the
+    // tags stay as written, each spanning itself.
+    const MarkdownEngine engine = MarkdownEngine();
+    const List<(String, MarkdownOptions)> resolving =
+        <(String, MarkdownOptions)>[
+          ('resolveHtml', MarkdownOptions(resolveHtml: true)),
+          ('github', MarkdownOptions.github()),
+        ];
+    const List<(String, MarkdownOptions)> literal = <(String, MarkdownOptions)>[
+      ('default', MarkdownOptions()),
+      ('gfm', MarkdownOptions.gfm()),
+    ];
+
+    void expectSlices(Map<String, List<String>> rows) {
+      rows.forEach((String source, List<String> expected) {
+        for (final (String name, MarkdownOptions options) in resolving) {
+          expect(
+            _documentSlices(engine.parse(source, options: options), source),
+            expected,
+            reason: '$name: ${source.replaceAll('\n', r'\n')}',
+          );
+        }
+      });
+    }
+
+    /// Every node of each of [sources] covers exactly its own source under
+    /// each of [presets], both readings unless named: no node overlaps a
+    /// sibling.
+    void expectExact(
+      List<String> sources, [
+      List<(String, MarkdownOptions)> presets =
+          const <(String, MarkdownOptions)>[...resolving, ...literal],
+    ]) {
+      for (final String source in sources) {
+        for (final (String name, MarkdownOptions options) in presets) {
+          _expectDocumentExact(
+            engine.parse(source, options: options),
+            source,
+            '$name: $source',
+          );
+        }
+      }
+    }
+
+    /// The top-level nodes of [source]'s one block start in source order
+    /// under each resolving preset, none starting before the one before it
+    /// ends.
+    void expectTopLevelInOrder(String source) {
+      for (final (String name, MarkdownOptions options) in resolving) {
+        final List<MarkdownInlineNode> top = _blockInlines(
+          engine.parse(source, options: options),
+        ).single;
+        int previousEnd = -1;
+        for (final MarkdownInlineNode node in top) {
+          expect(
+            node.span.startOffset,
+            greaterThanOrEqualTo(previousEnd),
+            reason: '$name: ${node.runtimeType} overlaps the node before it',
+          );
+          previousEnd = node.span.endOffset;
+        }
+      }
+    }
+
+    test('a close tag spans its own source (mutation: the close takes the '
+        "start tag's span)", () {
+      expectExact(<String>['> x <span>s</span>', 'x <span>s</span> y']);
+      expectSlices(<String, List<String>>{
+        '> x <span>s</span>': <String>[
+          'TextNode:x ',
+          'RawHtmlInlineNode:<span>',
+          'TextNode:s',
+          'RawHtmlInlineNode:</span>',
+        ],
+        '> a <b>x\n> y</b> z': <String>[
+          'TextNode:a ',
+          'RawHtmlInlineNode:<b>',
+          'TextNode:x',
+          'SoftBreakNode:\n',
+          'TextNode:y',
+          'RawHtmlInlineNode:</b>',
+          'TextNode: z',
+        ],
+      });
+    });
+
+    test('a <kbd> element spans its start tag through its end tag (mutation: '
+        'the node spans its start tag)', () {
+      expectExact(<String>[
+        '> <kbd>K</kbd>',
+        '> a <kbd>Ctrl</kbd>+<kbd>C</kbd>',
+      ]);
+      expectSlices(<String, List<String>>{
+        '> <kbd>K</kbd>': <String>['KbdInlineNode:<kbd>K</kbd>', '.TextNode:K'],
+        '> a <kbd>Ctrl</kbd>+<kbd>C</kbd>': <String>[
+          'TextNode:a ',
+          'KbdInlineNode:<kbd>Ctrl</kbd>',
+          '.TextNode:Ctrl',
+          'TextNode:+',
+          'KbdInlineNode:<kbd>C</kbd>',
+          '.TextNode:C',
+        ],
+      });
+    });
+
+    test('the link, anchor and blocked link of an <a> each span its start tag '
+        'through its end tag (mutation: an <a> node spans its start tag)', () {
+      expectExact(<String>[
+        '> <a href="/u">t</a>',
+        '> <a id="k">t</a>',
+        '> <a href="javascript:x">t</a>',
+      ]);
+      expectSlices(<String, List<String>>{
+        '> <a href="/u">t</a>': <String>[
+          'LinkNode:<a href="/u">t</a>',
+          '.TextNode:t',
+        ],
+        '> <a id="k">t</a>': <String>[
+          'AnchorInlineNode:<a id="k">t</a>',
+          '.TextNode:t',
+        ],
+        '> <a href="javascript:x">t</a>': <String>[
+          'LinkNode:<a href="javascript:x">t</a>',
+          '.TextNode:t',
+        ],
+      });
+    });
+
+    test('an element the block end closes spans its start tag through its last '
+        'child, and the end tag written for it carries that span (mutation: '
+        'the written end tag gets an empty span)', () {
+      // The end tag written for an unclosed phrasing element overlaps its
+      // content, so only the literal reading is checked for overlaps there.
+      expectExact(<String>['> a <b>x y'], literal);
+      expectExact(<String>['> <kbd>K', '> <a href="/u">t']);
+      expectSlices(<String, List<String>>{
+        '> a <b>x y': <String>[
+          'TextNode:a ',
+          'RawHtmlInlineNode:<b>',
+          'TextNode:x y',
+          'RawHtmlInlineNode:<b>x y',
+        ],
+        '> a <b>x\n> y': <String>[
+          'TextNode:a ',
+          'RawHtmlInlineNode:<b>',
+          'TextNode:x',
+          'SoftBreakNode:\n',
+          'TextNode:y',
+          'RawHtmlInlineNode:<b>x\n> y',
+        ],
+        '> a <b>': <String>[
+          'TextNode:a ',
+          'RawHtmlInlineNode:<b>',
+          'RawHtmlInlineNode:<b>',
+        ],
+        '> <kbd>K': <String>['KbdInlineNode:<kbd>K', '.TextNode:K'],
+        '> <a href="/u">t': <String>['LinkNode:<a href="/u">t', '.TextNode:t'],
+      });
+    });
+
+    test('an element an outer close ends spans through its last child, and '
+        'only the element the end tag names takes the end tag\'s span '
+        '(mutation: every element the end tag closes takes its span)', () {
+      expectSlices(<String, List<String>>{
+        '> <b><i>x</b> y': <String>[
+          'RawHtmlInlineNode:<b>',
+          'RawHtmlInlineNode:<i>',
+          'TextNode:x',
+          'RawHtmlInlineNode:<i>x',
+          'RawHtmlInlineNode:</b>',
+          'TextNode: y',
+        ],
+        '> <b><kbd>K</b> y': <String>[
+          'RawHtmlInlineNode:<b>',
+          'KbdInlineNode:<kbd>K',
+          '.TextNode:K',
+          'RawHtmlInlineNode:</b>',
+          'TextNode: y',
+        ],
+      });
+    });
+
+    test('an element a nested <a> closes and reopens starts again where the '
+        'nested link starts, and the start tag written for it is the empty '
+        'span there (mutation: the reopened element keeps its first start '
+        "tag's span)", () {
+      // A nested `<a>` closes the open link and the elements inside it, then
+      // reopens those elements around the new link. The source writes no
+      // start tag for a reopened element, so it starts where the new link
+      // starts, after the closed link ends.
+      expectExact(<String>['> <a href="/u">x<kbd>K<a href="/v">y</kbd></a> z']);
+      // The end tag written for the `<b>` the nested link closes overlaps
+      // its content, so only the literal reading is checked for overlaps.
+      expectExact(<String>[
+        '> <a href="/u">x<b>K<a href="/v">y</b></a> z',
+        '> <a href="/u">x<b>K<a href="/v">y</a> w',
+      ], literal);
+      expectSlices(<String, List<String>>{
+        '> <a href="/u">x<kbd>K<a href="/v">y</kbd></a> z': <String>[
+          'LinkNode:<a href="/u">x<kbd>K',
+          '.TextNode:x',
+          '.KbdInlineNode:<kbd>K',
+          '..TextNode:K',
+          'KbdInlineNode:<a href="/v">y</kbd>',
+          '.LinkNode:<a href="/v">y',
+          '..TextNode:y',
+          'TextNode: z',
+        ],
+        '> <a href="/u">x<b>K<a href="/v">y</b></a> z': <String>[
+          'LinkNode:<a href="/u">x<b>K',
+          '.TextNode:x',
+          '.RawHtmlInlineNode:<b>',
+          '.TextNode:K',
+          '.RawHtmlInlineNode:<b>K',
+          'RawHtmlInlineNode:',
+          'LinkNode:<a href="/v">y',
+          '.TextNode:y',
+          'RawHtmlInlineNode:</b>',
+          'TextNode: z',
+        ],
+        '> <a href="/u">x<b>K<a href="/v">y</a> w': <String>[
+          'LinkNode:<a href="/u">x<b>K',
+          '.TextNode:x',
+          '.RawHtmlInlineNode:<b>',
+          '.TextNode:K',
+          '.RawHtmlInlineNode:<b>K',
+          'RawHtmlInlineNode:',
+          'LinkNode:<a href="/v">y</a>',
+          '.TextNode:y',
+          'TextNode: w',
+          'RawHtmlInlineNode:<a href="/v">y</a> w',
+        ],
+      });
+      expectTopLevelInOrder('> <a href="/u">x<b>K<a href="/v">y</b></a> z');
+    });
+
+    test('an element a Markdown link inside an open <a> closes and reopens '
+        'starts again where the Markdown link starts (mutation: the reopened '
+        'element starts anywhere else)', () {
+      // A Markdown link inside an open `<a>` closes that link and the
+      // elements inside it, then reopens those elements around itself, as a
+      // nested `<a>` does.
+      expectExact(<String>['> <a href="/u">x<kbd>K[y](/v)</kbd></a> z']);
+      // The end tag written for the `<b>` the Markdown link closes overlaps
+      // its content, so only the literal reading is checked for overlaps.
+      expectExact(<String>['> <a href="/u">x<b>K[y](/v)</b></a> z'], literal);
+      expectSlices(<String, List<String>>{
+        '> <a href="/u">x<kbd>K[y](/v)</kbd></a> z': <String>[
+          'LinkNode:<a href="/u">x<kbd>K',
+          '.TextNode:x',
+          '.KbdInlineNode:<kbd>K',
+          '..TextNode:K',
+          'KbdInlineNode:[y](/v)</kbd>',
+          '.LinkNode:[y](/v)',
+          '..TextNode:y',
+          'TextNode: z',
+        ],
+        '> <a href="/u">x<b>K[y](/v)</b></a> z': <String>[
+          'LinkNode:<a href="/u">x<b>K',
+          '.TextNode:x',
+          '.RawHtmlInlineNode:<b>',
+          '.TextNode:K',
+          '.RawHtmlInlineNode:<b>K',
+          'RawHtmlInlineNode:',
+          'LinkNode:[y](/v)',
+          '.TextNode:y',
+          'RawHtmlInlineNode:</b>',
+          'TextNode: z',
+        ],
+      });
+      // The in-order check pins the empty start tag written for the
+      // reopened `<b>` to the Markdown link's start, which its empty slice
+      // alone cannot show.
+      expectTopLevelInOrder('> <a href="/u">x<b>K[y](/v)</b></a> z');
+    });
+
+    test('a self-closing <span/> opens a span the block end closes (mutation: '
+        'the written end tag gets an empty span)', () {
+      // This states how the paragraph pass pairs a self-closing tag under
+      // `resolveHtml`: a non-void `<span/>` reads as an open `<span>`, as
+      // HTML5 reads it, and the block end closes it, so the end tag written
+      // for it spans the start tag through the last child. An HTML5 tree
+      // builder that pairs these tags reads it the same way and keeps the
+      // span rule.
+      expectSlices(<String, List<String>>{
+        '> <span/>x y': <String>[
+          'RawHtmlInlineNode:<span/>',
+          'TextNode:x y',
+          'RawHtmlInlineNode:<span/>x y',
+        ],
+      });
+      for (final (String name, MarkdownOptions options) in literal) {
+        const String source = '> <span/>x y';
+        expect(
+          _documentSlices(engine.parse(source, options: options), source),
+          <String>['RawHtmlInlineNode:<span/>', 'TextNode:x y'],
+          reason: name,
+        );
+      }
+    });
+  });
 }

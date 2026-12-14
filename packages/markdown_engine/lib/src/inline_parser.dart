@@ -9096,26 +9096,64 @@ final class _InlineHtmlStackBuilder {
     );
   }
 
-  /// Pops every frame from the top down to and including [index].
-  void _popDownTo(int index) {
-    while (_stack.length - 1 >= index) {
+  /// Pops every frame from the top down to and including [index]. The frame
+  /// at [index] closes at [endTag], the span of the end tag the source writes
+  /// for it, when there is one; the frames above it have no end tag of
+  /// their own.
+  void _popDownTo(int index, {SourceSpan? endTag}) {
+    while (_stack.length - 1 > index) {
       _popTop();
+    }
+    if (_stack.length - 1 == index) {
+      _popTop(endTag: endTag);
     }
   }
 
   /// Closes the nearest open frame of [kind] (and, for a phrasing element,
-  /// of [tagName]) with every frame above it. The caller checks that one is
-  /// open, so the search ends at it and every frame it passes is popped.
-  void _closeNearest(_InlineHtmlFrameKind kind, String tagName) {
+  /// of [tagName]) at the end tag spanning [endTag], with every frame above
+  /// it. The caller checks that one is open, so the search ends at it and
+  /// every frame it passes is popped.
+  void _closeNearest(
+    _InlineHtmlFrameKind kind,
+    String tagName,
+    SourceSpan endTag,
+  ) {
     for (int i = _stack.length - 1; i >= 1; i--) {
       _countInlineHtmlPairingSteps();
       final _InlineHtmlFrame frame = _stack[i];
       if (frame.kind == kind &&
           (kind != _InlineHtmlFrameKind.rawTag || frame.tagName == tagName)) {
-        _popDownTo(i);
+        _popDownTo(i, endTag: endTag);
         return;
       }
     }
+  }
+
+  /// The span of an element whose start tag spans [startTag]: from the start
+  /// tag's first unit to the last unit of [endTag], the end tag the source
+  /// writes for it, or, when the block end or an outer close ends it, to the
+  /// last unit of its last child, the last of [children] from
+  /// [contentStart], and to the start tag's last unit when it holds none.
+  /// An end tag the parser writes for an element the source does not close
+  /// carries this span. An inline node carries its block's lines, so the
+  /// span keeps the start tag's.
+  static SourceSpan _elementSpan(
+    SourceSpan startTag,
+    List<MarkdownInlineNode> children,
+    int contentStart,
+    SourceSpan? endTag,
+  ) {
+    final SourceSpan? last =
+        endTag ?? (children.length > contentStart ? children.last.span : null);
+    if (last == null || last.endOffset <= startTag.endOffset) {
+      return startTag;
+    }
+    return SourceSpan(
+      startOffset: startTag.startOffset,
+      endOffset: last.endOffset,
+      startLine: startTag.startLine,
+      endLine: startTag.endLine,
+    );
   }
 
   void _processNode(MarkdownInlineNode node) {
@@ -9135,7 +9173,7 @@ final class _InlineHtmlStackBuilder {
         processList(_mdContainerChildren(node));
         _closeMdFrame(fid);
       case LinkNode():
-        _closeEnclosingLink();
+        _closeEnclosingLink(node.span);
         final int fid = ++_nextFrameId;
         _push(_InlineHtmlFrame.mdLink(node, frameId: fid));
         processList(rawLinkChildren(node));
@@ -9187,7 +9225,13 @@ final class _InlineHtmlStackBuilder {
     }
   }
 
-  void _closeEnclosingLink() {
+  /// Closes the open link a link spanning [at] opens inside, with every
+  /// frame above it, and reopens the phrasing elements and Markdown
+  /// containers it closed, so the new link opens inside them. The source
+  /// writes no start tag for a reopened phrasing element: it starts where
+  /// the new link starts, and the start tag written for it is the empty
+  /// span there.
+  void _closeEnclosingLink(SourceSpan at) {
     if (_openLinks == 0) {
       return;
     }
@@ -9213,6 +9257,12 @@ final class _InlineHtmlStackBuilder {
       _popTop(skipEmptyContainer: true);
     }
     _popTop();
+    final SourceSpan reopenAt = SourceSpan(
+      startOffset: at.startOffset,
+      endOffset: at.startOffset,
+      startLine: at.startLine,
+      endLine: at.endLine,
+    );
     for (int i = reopen.length - 1; i >= 0; i--) {
       final _InlineHtmlFrame prev = reopen[i];
       if (prev.kind == _InlineHtmlFrameKind.mdContainer) {
@@ -9221,15 +9271,18 @@ final class _InlineHtmlStackBuilder {
         _pushRawTag(
           tagName: prev.tagName,
           sanitizedOpenTag: prev.sanitizedOpenTag,
-          span: prev.span,
+          span: reopenAt,
         );
       } else if (prev.kind == _InlineHtmlFrameKind.kbd) {
-        _push(_InlineHtmlFrame.kbd(span: prev.span));
+        _push(_InlineHtmlFrame.kbd(span: reopenAt));
       }
     }
   }
 
-  void _popTop({bool skipEmptyContainer = false}) {
+  /// Pops the top frame and writes what it builds into the frame below. A
+  /// frame an end tag closes closes at [endTag], that tag's span; a frame
+  /// with no [endTag] is one the block end or an outer close ends.
+  void _popTop({bool skipEmptyContainer = false, SourceSpan? endTag}) {
     if (_stack.length <= 1) {
       return;
     }
@@ -9367,6 +9420,7 @@ final class _InlineHtmlStackBuilder {
         final List<MarkdownInlineNode> frozen = ch.isEmpty
             ? emptyFrozenInlineList
             : freezeFreshList(ch);
+        final SourceSpan span = _elementSpan(frame.span, ch, 0, endTag);
         if (frame.hasHref && !frame.isBlocked) {
           if (frozen.isNotEmpty || hasAnchor) {
             parentOut.add(
@@ -9377,7 +9431,7 @@ final class _InlineHtmlStackBuilder {
                 isAutolink: false,
                 anchorId: frame.anchorId,
                 anchorName: frame.anchorName,
-                span: frame.span,
+                span: span,
               ),
             );
           }
@@ -9388,7 +9442,7 @@ final class _InlineHtmlStackBuilder {
               name: frame.anchorName,
               children: frozen,
               hasExplicitId: frame.anchorId != null,
-              span: frame.span,
+              span: span,
             ),
           );
         } else if (frame.hasHref && frame.isBlocked) {
@@ -9400,7 +9454,7 @@ final class _InlineHtmlStackBuilder {
                 isAutolink: false,
                 anchorId: null,
                 anchorName: null,
-                span: frame.span,
+                span: span,
                 frozen: true,
               ),
             );
@@ -9417,7 +9471,10 @@ final class _InlineHtmlStackBuilder {
             ? emptyFrozenInlineList
             : freezeFreshList(ch);
         parentOut.add(
-          createFrozenKbdInlineNode(children: frozen, span: frame.span),
+          createFrozenKbdInlineNode(
+            children: frozen,
+            span: _elementSpan(frame.span, ch, 0, endTag),
+          ),
         );
       case _InlineHtmlFrameKind.rawTag:
         // `ch` is `parentOut`, which holds the opening tag and the content.
@@ -9425,7 +9482,16 @@ final class _InlineHtmlStackBuilder {
           ch.removeLast();
           return;
         }
-        _emit(RawHtmlInlineNode('</${frame.tagName}>', span: frame.span));
+        // The end tag spans itself when the source writes it, and the
+        // element otherwise.
+        _emit(
+          RawHtmlInlineNode(
+            '</${frame.tagName}>',
+            span:
+                endTag ??
+                _elementSpan(frame.span, ch, frame.contentStart, null),
+          ),
+        );
     }
   }
 
@@ -9475,18 +9541,18 @@ final class _InlineHtmlStackBuilder {
     if (tag.isEnd) {
       if (tagName == 'a') {
         if (_openHtmlLinks > 0) {
-          _closeNearest(_InlineHtmlFrameKind.htmlLink, tagName);
+          _closeNearest(_InlineHtmlFrameKind.htmlLink, tagName, node.span);
         }
         return;
       }
       if (tagName == 'kbd') {
         if (_openKbd > 0) {
-          _closeNearest(_InlineHtmlFrameKind.kbd, tagName);
+          _closeNearest(_InlineHtmlFrameKind.kbd, tagName, node.span);
         }
         return;
       }
       if ((_openRawTags?[tagName] ?? 0) > 0) {
-        _closeNearest(_InlineHtmlFrameKind.rawTag, tagName);
+        _closeNearest(_InlineHtmlFrameKind.rawTag, tagName, node.span);
       }
       return;
     }
@@ -9511,7 +9577,7 @@ final class _InlineHtmlStackBuilder {
     }
 
     if (tagName == 'a') {
-      _closeEnclosingLink();
+      _closeEnclosingLink(node.span);
       String? rawHref;
       String? title;
       String? anchorId;
@@ -9604,6 +9670,8 @@ final class _InlineHtmlStackBuilder {
         sanitizedOpen = _formatSanitizedInlineOpenTag(tagName, attrs);
       }
       if (isEmpty) {
+        // A tag that closes itself is the whole element, so its end tag,
+        // which the source does not write, carries the tag's span.
         _emit(RawHtmlInlineNode(sanitizedOpen, span: node.span));
         _emit(RawHtmlInlineNode('</$tagName>', span: node.span));
         return;
