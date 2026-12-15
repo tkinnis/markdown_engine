@@ -862,13 +862,6 @@ void main() {
                   m.copyWith(cellPaddingVertical: v),
             ),
             _doubleField(
-              'maxCellWidth',
-              420.0,
-              500.0,
-              (MarkdownTableMetrics m) => m.maxCellWidth,
-              (MarkdownTableMetrics m, double v) => m.copyWith(maxCellWidth: v),
-            ),
-            _doubleField(
               'minColumnWidth',
               24.0,
               64.0,
@@ -915,7 +908,7 @@ void main() {
                   m.copyWith(captionFontScale: v),
             ),
           ];
-      expect(tableFields, hasLength(9));
+      expect(tableFields, hasLength(8));
       _verifyFieldContracts<MarkdownTableMetrics>(
         className: 'MarkdownTableMetrics',
         defaults: const MarkdownTableMetrics(),
@@ -3000,6 +2993,36 @@ Body
         );
       },
     );
+
+    test('toCss emits no max-width on table cells while keeping table overflow rules', () {
+      // Mutation that must fail this test: restoring a max-width declaration
+      // on `thead th` or `tbody td` in MarkdownThemeData.toCss.
+      final List<String> stylesheets = <String>[
+        const MarkdownThemeData.light().toCss(),
+        const MarkdownThemeData.light().toCss(
+          dark: const MarkdownThemeData.dark(),
+        ),
+      ];
+
+      for (final String css in stylesheets) {
+        final List<String> tableRule = _cssRuleBody(css, 'table');
+        expect(tableRule, contains('display: block;'));
+        expect(tableRule, contains('width: max-content;'));
+        expect(tableRule, contains('max-width: 100%;'));
+        expect(tableRule, contains('overflow-x: auto;'));
+
+        const List<String> cellSelectors = <String>['thead th', 'tbody td'];
+        for (final String cellSelector in cellSelectors) {
+          final List<String> cellRule = _cssRuleBody(css, cellSelector);
+          expect(cellRule, contains('min-width: 24px;'));
+          expect(
+            cellRule.where((String d) => d.startsWith('max-width:')),
+            isEmpty,
+            reason: '$cellSelector must not emit a max-width cap',
+          );
+        }
+      }
+    });
   });
 
   group('float export CSS', () {

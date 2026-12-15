@@ -1125,15 +1125,15 @@ final class MarkdownListMetrics {
   );
 }
 
-/// Cell padding, column width bounds, grid border, radius, and caption metrics
-/// for Markdown and HTML tables.
+/// Cell padding, minimum column width (columns otherwise size by automatic
+/// table layout), grid border, radius, and caption metrics for Markdown and
+/// HTML tables.
 @immutable
 final class MarkdownTableMetrics {
   /// Creates a [MarkdownTableMetrics] specification with built-in defaults.
   const MarkdownTableMetrics({
     this.cellPaddingHorizontal = 12.0,
     this.cellPaddingVertical = 8.0,
-    this.maxCellWidth = 420.0,
     this.minColumnWidth = 24.0,
     this.borderWidth = 1.0,
     this.borderRadius = 6.0,
@@ -1147,9 +1147,6 @@ final class MarkdownTableMetrics {
 
   /// Vertical inner padding inside each table cell.
   final double cellPaddingVertical;
-
-  /// Maximum width before table cell text wraps.
-  final double maxCellWidth;
 
   /// Minimum width reserved for each table column.
   final double minColumnWidth;
@@ -1177,7 +1174,6 @@ final class MarkdownTableMetrics {
   MarkdownTableMetrics copyWith({
     double? cellPaddingHorizontal,
     double? cellPaddingVertical,
-    double? maxCellWidth,
     double? minColumnWidth,
     double? borderWidth,
     double? borderRadius,
@@ -1189,7 +1185,6 @@ final class MarkdownTableMetrics {
       cellPaddingHorizontal:
           cellPaddingHorizontal ?? this.cellPaddingHorizontal,
       cellPaddingVertical: cellPaddingVertical ?? this.cellPaddingVertical,
-      maxCellWidth: maxCellWidth ?? this.maxCellWidth,
       minColumnWidth: minColumnWidth ?? this.minColumnWidth,
       borderWidth: borderWidth ?? this.borderWidth,
       borderRadius: borderRadius ?? this.borderRadius,
@@ -1222,7 +1217,6 @@ final class MarkdownTableMetrics {
         b.cellPaddingVertical,
         t,
       ),
-      maxCellWidth: _lerpDouble(a.maxCellWidth, b.maxCellWidth, t),
       minColumnWidth: _lerpDouble(a.minColumnWidth, b.minColumnWidth, t),
       borderWidth: _lerpDouble(a.borderWidth, b.borderWidth, t),
       borderRadius: _lerpDouble(a.borderRadius, b.borderRadius, t),
@@ -1246,7 +1240,6 @@ final class MarkdownTableMetrics {
       other is MarkdownTableMetrics &&
           cellPaddingHorizontal == other.cellPaddingHorizontal &&
           cellPaddingVertical == other.cellPaddingVertical &&
-          maxCellWidth == other.maxCellWidth &&
           minColumnWidth == other.minColumnWidth &&
           borderWidth == other.borderWidth &&
           borderRadius == other.borderRadius &&
@@ -1258,7 +1251,6 @@ final class MarkdownTableMetrics {
   int get hashCode => Object.hash(
     cellPaddingHorizontal,
     cellPaddingVertical,
-    maxCellWidth,
     minColumnWidth,
     borderWidth,
     borderRadius,
@@ -3335,7 +3327,7 @@ final class MarkdownThemeData {
   /// Ordered, unordered, and task-list marker and spacing geometry.
   final MarkdownListMetrics listMetrics;
 
-  /// Table cell padding, column bounds, border, and caption geometry.
+  /// Table cell padding, minimum column width, border, and caption geometry.
   final MarkdownTableMetrics tableMetrics;
 
   /// Code card, frontmatter, disclosure, figure, math, inline chip, image
@@ -3710,7 +3702,6 @@ final class MarkdownThemeData {
       '  border: ${_cssPx(tm.borderWidth)} solid var(--md-table-border);',
     );
     css.writeln('  min-width: ${_cssPx(tm.minColumnWidth)};');
-    css.writeln('  max-width: ${_cssPx(tm.maxCellWidth)};');
     css.writeln('  text-align: start;');
     css.writeln('}');
     css.writeln('tbody td {');
@@ -3722,7 +3713,6 @@ final class MarkdownThemeData {
       '  border: ${_cssPx(tm.borderWidth)} solid var(--md-table-border);',
     );
     css.writeln('  min-width: ${_cssPx(tm.minColumnWidth)};');
-    css.writeln('  max-width: ${_cssPx(tm.maxCellWidth)};');
     css.writeln('  text-align: start;');
     css.writeln('}');
     css.writeln(
