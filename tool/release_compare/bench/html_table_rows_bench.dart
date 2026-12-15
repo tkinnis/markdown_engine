@@ -9,7 +9,7 @@ import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/table_span_layout.dart'
-    show MarkdownSpanTable;
+    show MarkdownTable;
 
 const int _warmupSamples = int.fromEnvironment(
   'HTML_TABLE_WARMUP',
@@ -385,10 +385,7 @@ void main() {
               await tester.pump();
               expect(tester.takeException(), isNull);
               if (w == 0) {
-                expect(
-                  find.byType(shape.hasColspan ? MarkdownSpanTable : Table),
-                  findsOneWidget,
-                );
+                expect(find.byType(MarkdownTable), findsOneWidget);
               }
             }
 

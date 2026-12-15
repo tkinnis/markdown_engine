@@ -8,6 +8,9 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/table_span_layout.dart'
+    show MarkdownTable;
 import 'package:markdown_engine_studio/main.dart';
 import 'package:markdown_engine_studio/studio_presets.dart';
 
@@ -952,7 +955,7 @@ void main() {
         of: find.text('Collapsible disclosure card'),
         matching: find.descendant(
           of: find.byType(MarkdownView),
-          matching: find.byType(Table),
+          matching: find.byType(MarkdownTable),
         ),
       );
       await tester.scrollUntilVisible(
@@ -964,9 +967,11 @@ void main() {
       expect(tester.takeException(), isNull);
 
       expect(htmlTableFinder, findsOneWidget);
-      final Table htmlTable = tester.widget<Table>(htmlTableFinder);
-      expect(htmlTable.children, hasLength(3));
-      expect(htmlTable.children.first.children, hasLength(3));
+      final MarkdownTable htmlTable = tester.widget<MarkdownTable>(
+        htmlTableFinder,
+      );
+      expect(htmlTable.rowCount, 3);
+      expect(htmlTable.columnCount, 3);
       expect(
         find.descendant(of: htmlTableFinder, matching: find.text('Element')),
         findsOneWidget,

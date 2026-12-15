@@ -10,10 +10,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 // ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/fast_text.dart'
+    show RenderHorizontalOverflowBox;
+// ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/inline_renderer.dart'
     show buildMarkdownImageWidget;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/table_auto_layout.dart';
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/table_span_layout.dart'
+    show MarkdownTable, RenderMarkdownTable;
 
 /// A 1 by 1 PNG as a data URL.
 const String _png =
@@ -88,6 +94,65 @@ double _sum(List<double> widths) {
     total += w;
   }
   return total;
+}
+
+Future<void> _pumpTableView(
+  WidgetTester tester,
+  String markdown, {
+  required double width,
+  TextDirection textDirection = TextDirection.ltr,
+  MarkdownOptions options = const MarkdownOptions(
+    resolveHtml: true,
+    urlPolicy: MarkdownUrlPolicy.strict(allowSafeImageDataUrls: true),
+  ),
+  MarkdownThemeData theme = const MarkdownThemeData.light(),
+}) async {
+  tester.view.devicePixelRatio = 1.0;
+  tester.view.physicalSize = Size(math.max(1200.0, width + 100.0), 2400.0);
+  addTearDown(tester.view.reset);
+
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Directionality(
+        textDirection: textDirection,
+        child: Scaffold(
+          body: SingleChildScrollView(
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: width,
+                child: MarkdownView(
+                  markdown,
+                  options: options,
+                  theme: theme,
+                  scrollable: false,
+                  selectable: false,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pump();
+}
+
+Future<void> _precacheMountedImages(WidgetTester tester) async {
+  final List<(ImageProvider, BuildContext)> images =
+      <(ImageProvider, BuildContext)>[
+        for (final Element element in find.byType(Image).evaluate())
+          ((element.widget as Image).image, element),
+      ];
+  if (images.isEmpty) {
+    return;
+  }
+  await tester.runAsync(() async {
+    for (final (ImageProvider provider, BuildContext context) in images) {
+      await precacheImage(provider, context);
+    }
+  });
+  await tester.pump();
 }
 
 void main() {
@@ -535,5 +600,285 @@ void main() {
       expect(_sum(widths) <= 899.5, isTrue, reason: '$widths');
       expect(_sum(widths), closeTo(899.5, 1e-9));
     });
+  });
+
+  group('widget table automatic layout end-to-end', () {
+    // Mutations: cap cells at 420 px or lay out tables under the unbounded
+    // overflow policy -> Σmax > 900 overflows and pushes the fourth header
+    // past 900 px.
+    testWidgets(
+      'a four-column feature matrix wraps to fit 900 px without overflowing',
+      (WidgetTester tester) async {
+        const String matrix =
+            '| Feature | Category | Status | Description |\n'
+            '| :--- | :--- | :--- | :--- |\n'
+            '| Incremental parser | Parsing | Stable | '
+            'Parses edited regions and reconciles unchanged block identities across edits |\n'
+            '| Automatic table layout | Rendering | Stable | '
+            'Shares available width between min-content and max-content widths so text wraps |\n'
+            '| Horizontal overflow box | Scrolling | Stable | '
+            'Reserves a bottom scrollbar band only when minimum column widths exceed the view |\n';
+        await _pumpTableView(tester, matrix, width: 900.0);
+        expect(tester.takeException(), isNull);
+
+        final RenderHorizontalOverflowBox box = tester
+            .renderObject<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            );
+        final RenderMarkdownTable table = tester
+            .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
+
+        expect(table.getMinIntrinsicWidth(double.infinity), lessThan(900.0));
+        expect(table.getMaxIntrinsicWidth(double.infinity), greaterThan(900.0));
+        expect(box.debugIsOverflowing, isFalse);
+        expect(box.debugMaxScrollOffset, 0.0);
+        expect(table.size.width, lessThanOrEqualTo(900.0));
+        expect(table.size.width, closeTo(900.0, 1e-6));
+
+        final Rect fourthHeader = tester.getRect(find.text('Description'));
+        expect(fourthHeader.left, greaterThanOrEqualTo(0.0));
+        expect(fourthHeader.right, lessThanOrEqualTo(900.0));
+
+        // Description cell wraps taller than the single-line header row.
+        final Rect headerCell = tester.getRect(find.text('Feature'));
+        final Rect descCell = tester.getRect(
+          find.textContaining('Parses edited regions'),
+        );
+        expect(descCell.height, greaterThan(headerCell.height));
+      },
+    );
+
+    // Mutation: RenderPercentSizedImage reports child min intrinsic width
+    // (2400 / 1600) -> the table overflows at 900 px and the column exceeds
+    // 900 px.
+    testWidgets(
+      'a single-column table shrinks a wide data-URI image to 900 px without overflowing',
+      (WidgetTester tester) async {
+        for (final String imgTag in const <String>[
+          '<img src="$_png" width="2400" height="1600">',
+          '<img src="$_png" height="1600">',
+        ]) {
+          await _pumpTableView(
+            tester,
+            '| H |\n| --- |\n| $imgTag |\n',
+            width: 900.0,
+          );
+          await _precacheMountedImages(tester);
+          expect(tester.takeException(), isNull, reason: imgTag);
+
+          final RenderHorizontalOverflowBox box = tester
+              .renderObject<RenderHorizontalOverflowBox>(
+                find.byType(MarkdownHorizontalOverflowBox),
+              );
+          final RenderMarkdownTable table = tester
+              .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
+
+          expect(box.debugIsOverflowing, isFalse, reason: imgTag);
+          expect(box.debugMaxScrollOffset, 0.0, reason: imgTag);
+          expect(table.debugColumnWidths, hasLength(1), reason: imgTag);
+          expect(
+            table.debugColumnWidths.single,
+            closeTo(900.0, 1e-6),
+            reason: imgTag,
+          );
+          expect(table.size.width, closeTo(900.0, 1e-6), reason: imgTag);
+        }
+      },
+    );
+
+    // Mutations: image min intrinsic equals attribute width (table overflows
+    // at 899.5 px); dropping remainder trim in resolveAutoTableColumnWidths
+    // lets the column sum pass 899.5 px.
+    testWidgets(
+      'a two-image table fits 899.5 px with end border inside the view and no scrollbar band',
+      (WidgetTester tester) async {
+        const String md =
+            '| A | B |\n'
+            '| --- | --- |\n'
+            '| <img src="$_png" width="500" height="300"> '
+            '| <img src="$_png" width="750" height="300"> |\n';
+        await _pumpTableView(tester, md, width: 899.5);
+        await _precacheMountedImages(tester);
+        expect(tester.takeException(), isNull);
+
+        final RenderHorizontalOverflowBox box = tester
+            .renderObject<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            );
+        final RenderMarkdownTable table = tester
+            .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
+
+        expect(box.debugIsOverflowing, isFalse);
+        expect(box.debugMaxScrollOffset, 0.0);
+        expect(box.size.height, closeTo(table.size.height, 1e-6));
+        expect(
+          table.debugColumnWidths.fold<double>(
+            0,
+            (double a, double b) => a + b,
+          ),
+          lessThanOrEqualTo(899.5),
+        );
+        expect(table.size.width, lessThanOrEqualTo(899.5));
+        expect(table.size.width, closeTo(899.5, 1e-6));
+        expect(
+          tester.getRect(find.byType(MarkdownTable)).right,
+          lessThanOrEqualTo(899.5),
+        );
+      },
+    );
+
+    // Mutation: lay out at available without clamping up to Σmin -> columns
+    // shrink below min-content widths or the box fails to overflow.
+    testWidgets(
+      'a table whose minimum column widths exceed 420 px overflows at min widths and reserves the scrollbar band',
+      (WidgetTester tester) async {
+        const MarkdownThemeData theme = MarkdownThemeData.light();
+        const String md =
+            '| ColumnOneToken | ColumnTwoToken | ColumnThreeToken | ColumnFourToken |\n'
+            '| --- | --- | --- | --- |\n'
+            '| UnbreakableAlpha extra words | UnbreakableBeta | UnbreakableGamma | UnbreakableDelta |\n';
+        await _pumpTableView(tester, md, width: 420.0, theme: theme);
+        expect(tester.takeException(), isNull);
+
+        final RenderHorizontalOverflowBox box = tester
+            .renderObject<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            );
+        final RenderMarkdownTable table = tester
+            .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
+
+        final double minW = table.getMinIntrinsicWidth(double.infinity);
+        final double maxW = table.getMaxIntrinsicWidth(double.infinity);
+        expect(minW, greaterThan(420.0));
+        expect(maxW, greaterThan(minW));
+        expect(box.debugIsOverflowing, isTrue);
+        expect(box.debugMaxScrollOffset, closeTo(minW - 420.0, 1e-6));
+        expect(table.size.width, closeTo(minW, 1e-6));
+
+        // Compute expected min widths directly from each column's children via
+        // resolveAutoTableColumnWidths(available: 420.0).
+        final double floor = theme.tableMetrics.minColumnWidth;
+        final List<double> colMin = List<double>.filled(4, floor);
+        final List<double> colMax = List<double>.filled(4, floor);
+        int index = 0;
+        RenderBox? child = table.firstChild;
+        while (child != null) {
+          final int col = index % 4;
+          colMin[col] = math.max(
+            colMin[col],
+            child.getMinIntrinsicWidth(double.infinity),
+          );
+          colMax[col] = math.max(
+            colMax[col],
+            child.getMaxIntrinsicWidth(double.infinity),
+          );
+          child = table.childAfter(child);
+          index++;
+        }
+        final List<double> expected = resolveAutoTableColumnWidths(
+          columnMin: colMin,
+          columnMax: colMax,
+          spanning: const <SpanningCell>[],
+          available: 420.0,
+        );
+        expect(table.debugColumnWidths, equals(expected));
+
+        final MarkdownChromeMetrics cm = theme.chromeMetrics;
+        final double bandExtent =
+            cm.scrollbarTopSpacing +
+            cm.scrollbarThickness +
+            cm.scrollbarCrossAxisMargin;
+        expect(box.size.height, closeTo(table.size.height + bandExtent, 1e-6));
+      },
+    );
+
+    // Mutations: measure intrinsic heights at double.infinity (returns the
+    // shorter unwrapped height); reserve the scrollbar band whenever maxC > W
+    // instead of minC > W (adds extra band height).
+    testWidgets(
+      'a wrapping table between min-content and max-content matches intrinsic heights and dry layout without a scrollbar band',
+      (WidgetTester tester) async {
+        const String md =
+            '| Key | Details |\n'
+            '| --- | --- |\n'
+            '| Alpha | Several words wrapping neatly here |\n'
+            '| Beta | Another wrapping phrase goes here |\n';
+        const double width = 420.0;
+        await _pumpTableView(tester, md, width: width);
+        expect(tester.takeException(), isNull);
+
+        final RenderHorizontalOverflowBox box = tester
+            .renderObject<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            );
+        final RenderMarkdownTable table = tester
+            .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
+
+        expect(table.getMinIntrinsicWidth(double.infinity), lessThan(width));
+        expect(table.getMaxIntrinsicWidth(double.infinity), greaterThan(width));
+        expect(box.debugIsOverflowing, isFalse);
+        expect(box.size.height, closeTo(table.size.height, 1e-6));
+        expect(
+          box.size.height,
+          greaterThan(box.getMinIntrinsicHeight(double.infinity)),
+        );
+        expect(
+          box.getMinIntrinsicHeight(width),
+          closeTo(box.size.height, 1e-6),
+        );
+        expect(
+          box.getMaxIntrinsicHeight(width),
+          closeTo(box.size.height, 1e-6),
+        );
+
+        final Size dryLoose = box.getDryLayout(
+          const BoxConstraints(maxWidth: width),
+        );
+        expect(dryLoose.width, closeTo(table.size.width, 1e-6));
+        expect(dryLoose.height, closeTo(box.size.height, 1e-6));
+        expect(
+          box.getDryLayout(const BoxConstraints.tightFor(width: width)),
+          equals(box.size),
+        );
+      },
+    );
+
+    // Mutation: tight width constraints in shrinkToFit -> table stretches to
+    // 900 px instead of keeping its Σmax width.
+    testWidgets(
+      'a short table keeps its max-content width and aligns to start in LTR and end in RTL',
+      (WidgetTester tester) async {
+        const String md = '| A | B |\n| - | - |\n| 1 | 2 |\n';
+        for (final TextDirection dir in const <TextDirection>[
+          TextDirection.ltr,
+          TextDirection.rtl,
+        ]) {
+          await _pumpTableView(tester, md, width: 900.0, textDirection: dir);
+          expect(tester.takeException(), isNull, reason: '$dir');
+
+          final RenderHorizontalOverflowBox box = tester
+              .renderObject<RenderHorizontalOverflowBox>(
+                find.byType(MarkdownHorizontalOverflowBox),
+              );
+          final RenderMarkdownTable table = tester
+              .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
+
+          expect(box.debugIsOverflowing, isFalse, reason: '$dir');
+          expect(table.size.width, lessThan(200.0), reason: '$dir');
+          expect(
+            table.size.width,
+            closeTo(table.getMaxIntrinsicWidth(double.infinity), 1e-6),
+            reason: '$dir',
+          );
+
+          final Rect tableRect = tester.getRect(find.byType(MarkdownTable));
+          if (dir == TextDirection.ltr) {
+            expect(tableRect.left, closeTo(0.0, 1e-6));
+          } else {
+            expect(tableRect.right, closeTo(900.0, 1e-6));
+          }
+        }
+      },
+    );
   });
 }

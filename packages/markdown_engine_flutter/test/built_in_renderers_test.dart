@@ -15,6 +15,8 @@ import 'package:markdown_engine_flutter/src/diagram_view.dart'
         MarkdownDiagramViewport,
         RenderMarkdownDiagramViewport,
         controlRowMinHeight;
+import 'package:markdown_engine_flutter/src/table_span_layout.dart'
+    show MarkdownTable, RenderMarkdownTable;
 import 'package:pele_dart/pele_dart.dart' show PelePalette;
 import 'package:tex_math_flutter/tex_math_flutter.dart'
     show
@@ -191,7 +193,7 @@ void main() {
         await tester.pumpAndSettle();
 
         expect(tester.takeException(), isNull);
-        expect(find.byType(Table), findsOneWidget);
+        expect(find.byType(MarkdownTable), findsOneWidget);
         expect(find.byType(TexMath), findsNWidgets(3));
         expect(find.byType(TexMathErrorWidget), findsOneWidget);
       },
@@ -1652,6 +1654,8 @@ End of document.
         final Finder mathFinder = find.byType(TexMath);
         expect(mathFinder, findsNWidgets(2));
 
+        final RenderMarkdownTable tableRender = tester
+            .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
         final Rect firstMathRect = tester.getRect(mathFinder.at(0));
         final Rect secondMathRect = tester.getRect(mathFinder.at(1));
         final Rect nextHeaderRect = tester.getRect(find.text('Next'));
@@ -1663,10 +1667,16 @@ End of document.
         expect(firstMathRect.right, lessThanOrEqualTo(nextHeaderRect.left));
         expect(firstMathRect.right, lessThanOrEqualTo(valueCellRect.left));
 
-        // Ultra-wide inline math scales down within the 420px cell maxWidth and
-        // stays cleanly inside its column boundary.
-        expect(secondMathRect.width, lessThanOrEqualTo(420.0));
+        // Automatic column layout gives the wide formula its full intrinsic
+        // width within the 900px view while keeping it inside its column
+        // boundary and left of the "Next" column.
+        expect(secondMathRect.width, greaterThan(420.0));
+        expect(
+          secondMathRect.width,
+          lessThanOrEqualTo(tableRender.debugColumnWidths[1]),
+        );
         expect(secondMathRect.right, lessThanOrEqualTo(nextHeaderRect.left));
+        expect(tableRender.size.width, lessThanOrEqualTo(900.0));
         expect(tester.takeException(), isNull);
       },
     );

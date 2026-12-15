@@ -14,7 +14,7 @@ import 'package:markdown_engine_flutter/src/built_in_math.dart'
 import 'package:markdown_engine_flutter/src/delegates.dart'
     show bindDocumentImagePolicy, hasConsumerNodeBuilders;
 import 'package:markdown_engine_flutter/src/fast_text.dart'
-    show FastMarkdownText;
+    show FastMarkdownText, RenderHorizontalOverflowBox;
 import 'package:markdown_engine_flutter/src/image_sizing.dart'
     show MarkdownPercentSizedImage, RenderPercentSizedImage;
 import 'package:markdown_engine_flutter/src/inline_renderer.dart'
@@ -24,6 +24,8 @@ import 'package:markdown_engine_flutter/src/inline_renderer.dart'
         debugResetLinkTextBuilds;
 import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
     show canUseStreamingCanvasDelegates;
+import 'package:markdown_engine_flutter/src/table_span_layout.dart'
+    show MarkdownTable, RenderMarkdownTable;
 import 'package:tex_math_flutter/tex_math_flutter.dart' show TexMath;
 
 String _resolveRepoRoot() {
@@ -2189,6 +2191,123 @@ void main() {
         expect(box.getMinIntrinsicWidth(double.infinity), 0, reason: title);
       }
     });
+
+    // Mutation: wrap raw imageBuilder output in percentSizedImage -> the
+    // builder's SizedBox(width: 300) shrinks below 300 px and the table stops
+    // overflowing at 240 px.
+    testWidgets(
+      'raw imageBuilder output keeps its 300 px width inside a squeezed table and overflows',
+      (WidgetTester tester) async {
+        const ValueKey<String> key = ValueKey<String>('table-builder-img');
+        await _pump(
+          tester,
+          _View.scrollable,
+          '| A | B |\n| - | - |\n| ![x](a.png) | text |\n',
+          width: 240,
+          delegates: MarkdownBuilderDelegates(
+            imageBuilder: (BuildContext c, ImageNode n) =>
+                const SizedBox(key: key, width: 300, height: 20),
+          ),
+        );
+        expect(tester.takeException(), isNull);
+        final RenderHorizontalOverflowBox tableBox = tester
+            .renderObject<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            );
+        expect(tableBox.debugIsOverflowing, isTrue);
+        expect(tableBox.debugMaxScrollOffset, greaterThan(0.0));
+        expect(
+          tester.getSize(find.byKey(key, skipOffstage: false)).width,
+          closeTo(300.0, 1e-6),
+        );
+      },
+    );
+
+    // Mutation: sizeMarkdownImage returns its child unchanged when there is no
+    // percentage -> Image.memory(width: 2400) keeps min intrinsic 2400 and
+    // overflows the 900 px single-column table.
+    testWidgets(
+      'sizeMarkdownImage inside imageRequestBuilder shrinks a wide image to a 900 px single-column table',
+      (WidgetTester tester) async {
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.physicalSize = const Size(1000.0, 800.0);
+        addTearDown(tester.view.reset);
+
+        final Uint8List bytes = base64Decode(_png.split(',').last);
+        Widget? returned;
+        await _pump(
+          tester,
+          _View.scrollable,
+          '| H |\n| - |\n| ![x](a.png) |\n',
+          width: 900,
+          delegates: MarkdownBuilderDelegates(
+            imageRequestBuilder: (BuildContext c, MarkdownImageRequest r) =>
+                returned = sizeMarkdownImage(
+                  r.node,
+                  Image.memory(bytes, width: 2400, height: 1600),
+                ),
+          ),
+        );
+        await _decodeImages(tester);
+        expect(tester.takeException(), isNull);
+
+        final RenderHorizontalOverflowBox tableBox = tester
+            .renderObject<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            );
+        final RenderMarkdownTable table = tester
+            .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
+        final RenderBox imageBox = tester.renderObject<RenderBox>(
+          find.byWidget(returned!, skipOffstage: false),
+        );
+
+        expect(tableBox.debugIsOverflowing, isFalse);
+        expect(tableBox.debugMaxScrollOffset, 0.0);
+        expect(table.size.width, closeTo(900.0, 1e-6));
+        expect(imageBox.size.width, lessThanOrEqualTo(900.0));
+      },
+    );
+
+    // Mutation: return placeholder cards outside percentSizedImage -> card
+    // reports its longest word as min intrinsic width and overflows the 120 px
+    // table.
+    testWidgets(
+      'failed remote and refused local images without pixel width lay out in a 120 px single-column table without overflowing',
+      (WidgetTester tester) async {
+        for (final (String destination, String title)
+            in const <(String, String)>[
+              (
+                'https://x.test/a-long-remote-image-name.png',
+                'Image unavailable',
+              ),
+              ('images/a-long-local-image-name.png', 'Local image'),
+            ]) {
+          await _pump(
+            tester,
+            _View.scrollable,
+            '| H |\n| - |\n| ![]($destination) |\n',
+            width: 120,
+            delegates: const MarkdownBuilderDelegates(
+              imagePolicy: MarkdownImagePolicy.load,
+            ),
+          );
+          await _decodeImages(tester);
+          expect(tester.takeException(), isNull, reason: title);
+          expect(find.text(title), findsOneWidget, reason: title);
+
+          final RenderHorizontalOverflowBox tableBox = tester
+              .renderObject<RenderHorizontalOverflowBox>(
+                find.byType(MarkdownHorizontalOverflowBox),
+              );
+          final RenderMarkdownTable table = tester
+              .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
+
+          expect(tableBox.debugIsOverflowing, isFalse, reason: title);
+          expect(tableBox.debugMaxScrollOffset, 0.0, reason: title);
+          expect(table.size.width, closeTo(120.0, 1e-6), reason: title);
+        }
+      },
+    );
   });
 
   group('delegates value semantics', () {
@@ -2914,18 +3033,25 @@ void main() {
         expect(_spokenWith(tester, 'logo'), isSemantics(isLink: true));
       });
 
-      for (final (String name, String source, bool header)
-          in <(String, String, bool)>[
-            ('a heading', '# [![logo]($_png)]($u)', true),
+      for (final (
+            String name,
+            String source,
+            bool isHeading,
+            SemanticsRole? cellRole,
+          )
+          in <(String, String, bool, SemanticsRole?)>[
+            ('a heading', '# [![logo]($_png)]($u)', true, null),
             (
               'a header cell',
               '| [![logo]($_png)]($u) |\n| --- |\n| body |',
-              true,
+              false,
+              SemanticsRole.columnHeader,
             ),
             (
               'a body cell',
               '| head |\n| --- |\n| [![logo]($_png)]($u) |',
               false,
+              SemanticsRole.cell,
             ),
           ]) {
         testWidgets('the link node leaves $name around it alone in $view', (
@@ -2950,13 +3076,28 @@ void main() {
             ),
             isEmpty,
           );
-          if (header) {
+          if (isHeading) {
             expect(
               above.where(
                 (SemanticsNode a) =>
                     a.getSemanticsData().flagsCollection.isHeader,
               ),
               isNotEmpty,
+            );
+          }
+          if (cellRole != null) {
+            expect(
+              above.where(
+                (SemanticsNode a) => a.getSemanticsData().role == cellRole,
+              ),
+              isNotEmpty,
+            );
+            expect(
+              above.where(
+                (SemanticsNode a) =>
+                    a.getSemanticsData().flagsCollection.isHeader,
+              ),
+              isEmpty,
             );
           }
         });

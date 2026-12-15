@@ -6227,9 +6227,7 @@ sealed class _OverflowWidthPolicy {
 }
 
 final class _UnboundedOverflowPolicy extends _OverflowWidthPolicy {
-  const _UnboundedOverflowPolicy({this.fillMinWidth = true});
-
-  final bool fillMinWidth;
+  const _UnboundedOverflowPolicy();
 
   @override
   _ResolvedOverflowWidth resolve(
@@ -6258,7 +6256,7 @@ final class _UnboundedOverflowPolicy extends _OverflowWidthPolicy {
             0.0;
     return (
       layoutWidth: double.infinity,
-      minChildWidth: fillMinWidth ? availableWidth : 0.0,
+      minChildWidth: availableWidth,
       overflows: overflows,
     );
   }
@@ -6276,11 +6274,10 @@ final class _UnboundedOverflowPolicy extends _OverflowWidthPolicy {
   }
 
   @override
-  bool operator ==(Object other) =>
-      other is _UnboundedOverflowPolicy && other.fillMinWidth == fillMinWidth;
+  bool operator ==(Object other) => other is _UnboundedOverflowPolicy;
 
   @override
-  int get hashCode => Object.hash(_UnboundedOverflowPolicy, fillMinWidth);
+  int get hashCode => (_UnboundedOverflowPolicy).hashCode;
 }
 
 final class _ShrinkToFitOverflowPolicy extends _OverflowWidthPolicy {
@@ -6569,8 +6566,9 @@ MarkdownHorizontalOverflowBox shrinkToFitOverflowBox({
   );
 }
 
-/// Builds the [MarkdownHorizontalOverflowBox] that holds a table: [child] is
-/// laid out with loose unbounded width and scrolls sideways while it overflows.
+/// Builds the [MarkdownHorizontalOverflowBox] that holds a table: [child]
+/// shrinks to fit up to its max-content width under loose constraints and
+/// scrolls sideways when its min-content width exceeds the column.
 MarkdownHorizontalOverflowBox tableOverflowBox({
   Key? key,
   TextDirection? textDirection,
@@ -6585,7 +6583,7 @@ MarkdownHorizontalOverflowBox tableOverflowBox({
     theme: theme,
     showScrollbar: showScrollbar,
     focusBorderRadius: focusBorderRadius,
-    policy: const _UnboundedOverflowPolicy(fillMinWidth: false),
+    policy: const _ShrinkToFitOverflowPolicy(),
     child: child,
   );
 }

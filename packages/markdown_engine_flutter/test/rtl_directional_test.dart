@@ -12,6 +12,8 @@ import 'package:markdown_engine_flutter/src/fast_text.dart'
     show FastMarkdownText, MarkdownParagraphLeaf, RenderMarkdownParagraph;
 import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
     show MarkdownStreamingCanvasLeaf, RenderMarkdownStreamingCanvas;
+import 'package:markdown_engine_flutter/src/table_span_layout.dart'
+    show MarkdownTable;
 
 String _readGithubFixture(String fileName) {
   return File('../../corpus/github/inputs/$fileName').readAsStringSync();
@@ -446,7 +448,7 @@ void main() {
         );
         await tester.pump();
 
-        final Rect tableRect = tester.getRect(find.byType(Table));
+        final Rect tableRect = tester.getRect(find.byType(MarkdownTable));
         expect(tableRect.right, closeTo(800.0, 1e-6));
         expect(tableRect.left, greaterThan(0.0));
 
@@ -722,13 +724,15 @@ RightMulti2
         }
 
         // 5. Overflowing 10-column RTL table in MarkdownView anchors its right
-        // (start) edge to 800.0 instead of clipping at dx == 0.0.
+        // (start) edge to 800.0 instead of clipping at dx == 0.0. Words are
+        // joined with U+00A0 so every cell is one unbreakable run and the sum
+        // of minimum column widths exceeds 800.0.
         final String wideHeader = <String>[
-          for (int i = 0; i < 10; i++) 'عمود طويل رقم $i',
+          for (int i = 0; i < 10; i++) 'عمود\u00A0طويل\u00A0رقم\u00A0$i',
         ].join(' | ');
         final String wideSep = List<String>.filled(10, '---').join(' | ');
         final String wideRow = <String>[
-          for (int i = 0; i < 10; i++) 'قيمة طويلة رقم $i',
+          for (int i = 0; i < 10; i++) 'قيمة\u00A0طويلة\u00A0رقم\u00A0$i',
         ].join(' | ');
         final String wideTableMd =
             '| $wideHeader |\n| $wideSep |\n| $wideRow |\n';
@@ -742,7 +746,7 @@ RightMulti2
           ),
         );
         await tester.pump();
-        final Rect wideTableRect = tester.getRect(find.byType(Table));
+        final Rect wideTableRect = tester.getRect(find.byType(MarkdownTable));
         expect(wideTableRect.width, greaterThan(800.0));
         expect(wideTableRect.right, closeTo(800.0, 1e-6));
 
@@ -820,7 +824,7 @@ RightMulti2
               find.byType(MarkdownStreamingCanvasLeaf),
             );
         final double wideCol0Dx = wideCanvas.debugTextRuns
-            .firstWhere((r) => r.plainText == 'عمود طويل رقم 0')
+            .firstWhere((r) => r.plainText == 'عمود\u00A0طويل\u00A0رقم\u00A00')
             .offset
             .dx;
         expect(wideCol0Dx, greaterThan(0.0));

@@ -1762,9 +1762,8 @@ void main() {
       // The header and the three rows, four cells each.
       expect(first, hasLength(16));
       // The memo's min-content width is the longest word with the cell's
-      // padding, below the max-content width, which the cell's width cap
-      // holds. The padding is read from a body cell that stays under the
-      // cap. Mutation: the min reads the memo's max.
+      // padding, below the unwrapped max-content width. The padding is read
+      // from a single-word body cell. Mutation: the min reads the memo's max.
       final RenderMarkdownParagraph description = first.singleWhere(
         (RenderMarkdownParagraph leaf) => leaf.leafText.startsWith('Enables'),
       );

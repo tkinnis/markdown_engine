@@ -10,6 +10,9 @@ import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/fast_text.dart';
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/streaming_canvas.dart';
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/table_span_layout.dart'
+    show MarkdownTable, RenderMarkdownTable;
 
 final class _RecordedRRect {
   const _RecordedRRect({
@@ -1478,7 +1481,7 @@ void main() {
         final Rect boxRect = tester.getRect(boxFinder);
 
         // Column 0 starts flush right; resting scrollbar thumb is at right end.
-        final Rect tableRect = tester.getRect(find.byType(Table));
+        final Rect tableRect = tester.getRect(find.byType(MarkdownTable));
         expect(tableRect.right, closeTo(600.0, 1.0));
         final RRect restingThumb = _recordPaint(tableBox).rrects
             .where((_RecordedRRect r) => r.style == PaintingStyle.fill)
@@ -2049,10 +2052,20 @@ void main() {
         expect(codeBox.debugScrollOffset, greaterThan(scrollBeforeDir));
 
         // B. Rich-link table cell inside 400px MarkdownView.
+        // Under automatic column layout (16px Ahem = 16px/char + 24px
+        // horizontal cell padding per column):
+        //   Col 0 'Alpha' (5 chars) -> min 104 px
+        //   Col 1 'Beta' (4 chars) -> min 88 px (Col 2 starts at 192 px < 400)
+        //   Col 2 header 'RichColumnHeaderLong' (20 chars) -> min 344 px, so
+        //         the 19-char body cell stays single-line within 320 px inner
+        //         width and straddles the x = 400 px clip edge (192..536 px)
+        //   Col 3 'DeltaDelta' (10 chars) -> min 184 px
+        //   Col 4 'EpsilonEpsilon' (14 chars) -> min 248 px
+        //   Total Σmin = 968 px > 400 px (overflows by 568 px > 50 px).
         const String richTableMd =
-            '| ColA | ColB | RichCol | ColD | ColE |\n'
+            '| ColA | ColB | RichColumnHeaderLong | ColD | ColE |\n'
             '| --- | --- | --- | --- | --- |\n'
-            '| Alpha | Beta | Start [link_here](https://example.com) end | Delta | Epsilon |\n';
+            '| Alpha | Beta | Start [link_here](https://example.com) end | DeltaDelta | EpsilonEpsilon |\n';
         await tester.pumpWidget(
           _wrapViewport(
             size: const Size(400.0, 300.0),
@@ -3502,6 +3515,42 @@ void main() {
           closeTo(320.0, 1e-6),
         );
         expect(paddedShrinkProbe.minIntrinsicWidthCalls, 0);
+
+        // B2. Real MarkdownTable inside tableOverflowBox (shrinkToFit): both
+        // min and max intrinsic widths equal Σmax + hPad rather than Σmin.
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 200.0),
+            child: const MarkdownView(
+              '| Alpha | Beta |\n'
+              '| --- | --- |\n'
+              '| First multi word cell | Second multi word cell |\n',
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        final RenderHorizontalOverflowBox realTableBox = tester
+            .renderObject<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            );
+        final RenderMarkdownTable realTable = tester
+            .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
+        final double tableMinW = realTable.getMinIntrinsicWidth(
+          double.infinity,
+        );
+        final double tableMaxW = realTable.getMaxIntrinsicWidth(
+          double.infinity,
+        );
+        expect(tableMinW, lessThan(tableMaxW));
+        expect(
+          realTableBox.getMinIntrinsicWidth(double.infinity),
+          closeTo(tableMaxW, 0.01),
+        );
+        expect(
+          realTableBox.getMaxIntrinsicWidth(double.infinity),
+          closeTo(tableMaxW, 0.01),
+        );
 
         // C. threshold (nestedContainerOverflowBox) reports expandedChildWidth
         // + hPad for both min and max intrinsic width.

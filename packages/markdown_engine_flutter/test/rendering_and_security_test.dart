@@ -21,7 +21,7 @@ import 'package:markdown_engine_flutter/src/inline_renderer.dart'
 import 'package:markdown_engine_flutter/src/list_bullet.dart'
     show MarkdownBulletShape, MarkdownListBullet, RenderMarkdownListBullet;
 import 'package:markdown_engine_flutter/src/table_span_layout.dart'
-    show MarkdownSpanTable;
+    show MarkdownTable;
 import 'package:tex_math_flutter/tex_math_flutter.dart' show TexMath;
 
 void main() {
@@ -422,7 +422,7 @@ Term Alpha
         );
 
         // Table
-        expect(find.byType(Table), findsOneWidget);
+        expect(find.byType(MarkdownTable), findsOneWidget);
         expect(find.text('Feature'), findsOneWidget);
         expect(find.text('100'), findsOneWidget);
 
@@ -1148,21 +1148,38 @@ Hidden keyboard body[^k1].
           );
           expect(headingSem.properties.headingLevel, 3);
 
-          // Table header cell exposes Semantics(header: true, container: true).
-          final Semantics tableHeaderSem = tester.widget<Semantics>(
-            find
-                .ancestor(
-                  of: find.text('Name'),
-                  matching: find.byWidgetPredicate(
-                    (Widget w) =>
-                        w is Semantics &&
-                        w.properties.header == true &&
-                        w.container == true,
-                  ),
-                )
-                .first,
+          // Table exposes table/row/columnHeader semantics without the heading
+          // flag on header cells.
+          final SemanticsNode tableSem = tester.getSemantics(
+            find.byType(MarkdownTable),
           );
-          expect(tableHeaderSem.properties.header, isTrue);
+          expect(tableSem.getSemanticsData().role, SemanticsRole.table);
+          final List<SemanticsNode> tableRowNodes = <SemanticsNode>[];
+          tableSem.visitChildren((SemanticsNode child) {
+            tableRowNodes.add(child);
+            return true;
+          });
+          expect(tableRowNodes, hasLength(2));
+          expect(
+            tableRowNodes.first.getSemanticsData().role,
+            SemanticsRole.row,
+          );
+          final List<SemanticsNode> headerCells = <SemanticsNode>[];
+          tableRowNodes.first.visitChildren((SemanticsNode child) {
+            headerCells.add(child);
+            return true;
+          });
+          final SemanticsNode nameHeaderCell = headerCells.singleWhere(
+            (SemanticsNode n) => n.getSemanticsData().label == 'Name',
+          );
+          expect(
+            nameHeaderCell.getSemanticsData().role,
+            SemanticsRole.columnHeader,
+          );
+          expect(
+            nameHeaderCell.getSemanticsData().flagsCollection.isHeader,
+            isFalse,
+          );
 
           // Task checkbox exposes checked + readOnly.
           final Semantics taskSem = tester.widget<Semantics>(
@@ -2586,22 +2603,22 @@ Hidden keyboard body[^k1].
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
 
-        // First table contains colspan cells and renders via MarkdownSpanTable
-        // (1 promoted header + 1 extra thead + 3 tbody + 1 tfoot = 6 rows, 3 cols).
-        final Finder spanTables = find.byType(MarkdownSpanTable);
-        expect(spanTables, findsOneWidget);
-        final MarkdownSpanTable firstTable = tester.widget<MarkdownSpanTable>(
-          spanTables,
+        // Both tables render via MarkdownTable: the first with colspan cells
+        // (1 promoted header + 1 extra thead + 3 tbody + 1 tfoot = 6 rows,
+        // 3 cols), and the second headerless table (1 row, 2 cols).
+        final Finder tables = find.byType(MarkdownTable);
+        expect(tables, findsNWidgets(2));
+        final MarkdownTable firstTable = tester.widget<MarkdownTable>(
+          tables.at(0),
         );
         expect(firstTable.rowCount, 6);
         expect(firstTable.columnCount, 3);
 
-        // Second table has no colspan and stays on Flutter's Table (1 row, 2 cols).
-        final Finder tables = find.byType(Table);
-        expect(tables, findsOneWidget);
-        final Table secondTable = tester.widget<Table>(tables);
-        expect(secondTable.children, hasLength(1));
-        expect(secondTable.children.single.children, hasLength(2));
+        final MarkdownTable secondTable = tester.widget<MarkdownTable>(
+          tables.at(1),
+        );
+        expect(secondTable.rowCount, 1);
+        expect(secondTable.columnCount, 2);
         expect(find.text('Headerless Alpha'), findsOneWidget);
         expect(find.text('Headerless Beta'), findsOneWidget);
 
@@ -2617,7 +2634,7 @@ Hidden keyboard body[^k1].
         expect(captionWidget.textAlign, TextAlign.center);
         expect(
           tester.getBottomLeft(captionFinder).dy,
-          lessThanOrEqualTo(tester.getTopLeft(spanTables).dy),
+          lessThanOrEqualTo(tester.getTopLeft(tables.at(0)).dy),
         );
 
         // Alignment check on <th align="center"> and <td align="center">.
@@ -2919,7 +2936,7 @@ $deepUnclosedTable
         expect(find.text('<script>alert(1)</script>'), findsOneWidget);
         expect(find.text('Literal escaped <script> text'), findsOneWidget);
         expect(find.text('Deep surviving cell'), findsOneWidget);
-        expect(find.byType(Table), findsNWidgets(2));
+        expect(find.byType(MarkdownTable), findsNWidgets(2));
       },
     );
 

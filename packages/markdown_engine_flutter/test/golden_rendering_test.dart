@@ -9,6 +9,8 @@ import 'package:markdown_engine/markdown_engine.dart'
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/block_anchor_registry.dart'
     show MarkdownBlockAnchor, MarkdownRowDecorationAnchor;
+import 'package:markdown_engine_flutter/src/table_span_layout.dart'
+    show MarkdownTable;
 import 'package:tex_math_flutter/tex_math_flutter.dart'
     show TexMath, TexMathErrorWidget;
 import 'package:vector_graphics/vector_graphics.dart' show VectorGraphic;
@@ -614,7 +616,7 @@ void main() {
       expect(find.text('◂'), findsOneWidget);
       expect(find.text('▾'), findsOneWidget);
       expect(
-        tester.getRect(find.byType(Table)).right,
+        tester.getRect(find.byType(MarkdownTable)).right,
         closeTo(860.0 - 20.0, 1e-6),
       );
       await _expectGolden(
@@ -638,7 +640,7 @@ void main() {
       expect(find.text('◂'), findsOneWidget);
       expect(find.text('▾'), findsOneWidget);
       expect(
-        tester.getRect(find.byType(Table)).right,
+        tester.getRect(find.byType(MarkdownTable)).right,
         closeTo(860.0 - 20.0, 1e-6),
       );
       await _expectGolden(

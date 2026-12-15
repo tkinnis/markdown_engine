@@ -12,6 +12,8 @@ import 'package:markdown_engine_flutter/src/fast_text.dart'
     show FastMarkdownText;
 import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
     show MarkdownStreamingCanvasLeaf, RenderMarkdownStreamingCanvas;
+import 'package:markdown_engine_flutter/src/table_span_layout.dart'
+    show MarkdownTable;
 
 String _readGithubFixture(String fileName) {
   return File('../../corpus/github/inputs/$fileName').readAsStringSync();
@@ -2705,7 +2707,7 @@ Body
         expect(htmlMark.style?.fontWeight, FontWeight.w600);
 
         // Table minColumnWidth: 120.0 applies to 2-column widget table (>= 240).
-        final Size widgetTableSize = tester.getSize(find.byType(Table));
+        final Size widgetTableSize = tester.getSize(find.byType(MarkdownTable));
         expect(widgetTableSize.width, greaterThanOrEqualTo(240.0));
 
         // Chrome overrides: details chevron width = 28.0.

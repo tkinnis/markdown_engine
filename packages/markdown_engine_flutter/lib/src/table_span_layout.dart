@@ -1,16 +1,20 @@
+import 'dart:math' as math;
+
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
+import 'table_auto_layout.dart' show SpanningCell, resolveAutoTableColumnWidths;
 import 'theme.dart' show themeDrawsLine;
 
-/// Placement metadata for a single active cell inside [MarkdownSpanTable].
+/// Placement metadata for a single active cell inside [MarkdownTable].
 @immutable
-final class MarkdownSpanTableCell {
-  /// Creates a [MarkdownSpanTableCell].
-  const MarkdownSpanTableCell({
+final class MarkdownTableCell {
+  /// Creates a [MarkdownTableCell].
+  const MarkdownTableCell({
     required this.row,
     required this.column,
     required this.colspan,
+    this.isHeader = false,
     required this.child,
   }) : assert(row >= 0),
        assert(column >= 0),
@@ -25,18 +29,21 @@ final class MarkdownSpanTableCell {
   /// Number of columns spanned by this cell.
   final int colspan;
 
+  /// Whether this cell is a column header (`<th>` or promoted header row).
+  final bool isHeader;
+
   /// Cell subtree widget.
   final Widget child;
 }
 
-final class _SpanTableParentData extends ContainerBoxParentData<RenderBox> {
+final class _TableParentData extends ContainerBoxParentData<RenderBox> {
   int row = 0;
   int column = 0;
   int colspan = 1;
 }
 
-final class _SpanTableCellSlot extends ParentDataWidget<_SpanTableParentData> {
-  const _SpanTableCellSlot({
+final class _TableCellSlot extends ParentDataWidget<_TableParentData> {
+  const _TableCellSlot({
     required this.row,
     required this.column,
     required this.colspan,
@@ -49,8 +56,7 @@ final class _SpanTableCellSlot extends ParentDataWidget<_SpanTableParentData> {
 
   @override
   void applyParentData(RenderObject renderObject) {
-    final _SpanTableParentData pd =
-        renderObject.parentData! as _SpanTableParentData;
+    final _TableParentData pd = renderObject.parentData! as _TableParentData;
     if (pd.row != row || pd.column != column || pd.colspan != colspan) {
       pd.row = row;
       pd.column = column;
@@ -58,41 +64,102 @@ final class _SpanTableCellSlot extends ParentDataWidget<_SpanTableParentData> {
       final RenderObject? parent = renderObject.parent;
       if (parent is RenderObject) {
         parent.markNeedsLayout();
+        parent.markNeedsSemanticsUpdate();
       }
     }
   }
 
   @override
-  Type get debugTypicalAncestorWidgetClass => MarkdownSpanTable;
+  Type get debugTypicalAncestorWidgetClass => MarkdownTable;
 }
 
-/// Multi-column table layout supporting HTML `colspan` cells with per-row
-/// interior vertical border omission and all-spanning-column width
-/// distribution.
-final class MarkdownSpanTable extends MultiChildRenderObjectWidget {
-  /// Creates a [MarkdownSpanTable].
-  MarkdownSpanTable({
+final class _TableCellSemantics extends SingleChildRenderObjectWidget {
+  const _TableCellSemantics({required this.isHeader, required super.child});
+
+  final bool isHeader;
+
+  @override
+  _RenderTableCellSemantics createRenderObject(BuildContext context) =>
+      _RenderTableCellSemantics(isHeader);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderTableCellSemantics renderObject,
+  ) {
+    renderObject.isHeader = isHeader;
+  }
+}
+
+final class _RenderTableCellSemantics extends RenderProxyBox {
+  _RenderTableCellSemantics(this._isHeader);
+
+  bool _isHeader;
+  SemanticsNode? _semanticsNode;
+
+  bool get isHeader => _isHeader;
+  set isHeader(bool value) {
+    if (_isHeader == value) {
+      return;
+    }
+    _isHeader = value;
+    markNeedsSemanticsUpdate();
+  }
+
+  @override
+  void describeSemanticsConfiguration(SemanticsConfiguration config) {
+    super.describeSemanticsConfiguration(config);
+    config
+      ..isSemanticBoundary = true
+      ..role = _isHeader ? SemanticsRole.columnHeader : SemanticsRole.cell;
+  }
+
+  @override
+  void assembleSemanticsNode(
+    SemanticsNode node,
+    SemanticsConfiguration config,
+    Iterable<SemanticsNode> children,
+  ) {
+    _semanticsNode = node;
+    super.assembleSemanticsNode(node, config, children);
+  }
+
+  @override
+  void clearSemantics() {
+    _semanticsNode = null;
+    super.clearSemantics();
+  }
+}
+
+/// Multi-column table layout implementing automatic column widths, HTML
+/// `colspan` cells with per-row interior vertical border omission, and table
+/// semantics roles (`table`, `row`, `cell`, and `columnHeader`).
+final class MarkdownTable extends MultiChildRenderObjectWidget {
+  /// Creates a [MarkdownTable].
+  MarkdownTable({
     super.key,
     required this.columnCount,
     required this.rowCount,
     required this.hasHeaderRow,
     required this.textDirection,
     required this.minColumnWidth,
-    required this.maxCellWidth,
     required this.borderColor,
     required this.borderWidth,
     required this.borderRadius,
     required this.headerBackground,
     required this.stripeBackground,
-    required List<MarkdownSpanTableCell> cells,
+    required List<MarkdownTableCell> cells,
   }) : super(
          children: <Widget>[
-           for (final MarkdownSpanTableCell cell in cells)
-             _SpanTableCellSlot(
+           for (final MarkdownTableCell cell in cells)
+             _TableCellSlot(
                row: cell.row,
                column: cell.column,
                colspan: cell.colspan,
-               child: cell.child,
+               child: _TableCellSemantics(
+                 isHeader: cell.isHeader,
+                 child: cell.child,
+               ),
              ),
          ],
        );
@@ -113,9 +180,6 @@ final class MarkdownSpanTable extends MultiChildRenderObjectWidget {
   /// Minimum width reserved for each column, including unanchored columns.
   final double minColumnWidth;
 
-  /// Maximum natural width contribution per single column before wrapping.
-  final double maxCellWidth;
-
   /// Color of outer and interior grid borders.
   final Color borderColor;
 
@@ -133,14 +197,13 @@ final class MarkdownSpanTable extends MultiChildRenderObjectWidget {
   final Color? stripeBackground;
 
   @override
-  RenderMarkdownSpanTable createRenderObject(BuildContext context) {
-    return RenderMarkdownSpanTable(
+  RenderMarkdownTable createRenderObject(BuildContext context) {
+    return RenderMarkdownTable(
       columnCount: columnCount,
       rowCount: rowCount,
       hasHeaderRow: hasHeaderRow,
       textDirection: textDirection,
       minColumnWidth: minColumnWidth,
-      maxCellWidth: maxCellWidth,
       borderColor: borderColor,
       borderWidth: borderWidth,
       borderRadius: borderRadius,
@@ -152,7 +215,7 @@ final class MarkdownSpanTable extends MultiChildRenderObjectWidget {
   @override
   void updateRenderObject(
     BuildContext context,
-    RenderMarkdownSpanTable renderObject,
+    RenderMarkdownTable renderObject,
   ) {
     renderObject
       ..columnCount = columnCount
@@ -160,7 +223,6 @@ final class MarkdownSpanTable extends MultiChildRenderObjectWidget {
       ..hasHeaderRow = hasHeaderRow
       ..textDirection = textDirection
       ..minColumnWidth = minColumnWidth
-      ..maxCellWidth = maxCellWidth
       ..borderColor = borderColor
       ..borderWidth = borderWidth
       ..borderRadius = borderRadius
@@ -169,20 +231,19 @@ final class MarkdownSpanTable extends MultiChildRenderObjectWidget {
   }
 }
 
-/// Render object implementing two-pass column-width distribution and per-row
-/// border omission for [MarkdownSpanTable].
-final class RenderMarkdownSpanTable extends RenderBox
+/// Render object implementing automatic column layout, per-row border omission,
+/// and table semantics assembly for [MarkdownTable].
+final class RenderMarkdownTable extends RenderBox
     with
-        ContainerRenderObjectMixin<RenderBox, _SpanTableParentData>,
-        RenderBoxContainerDefaultsMixin<RenderBox, _SpanTableParentData> {
-  /// Creates a [RenderMarkdownSpanTable].
-  RenderMarkdownSpanTable({
+        ContainerRenderObjectMixin<RenderBox, _TableParentData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, _TableParentData> {
+  /// Creates a [RenderMarkdownTable].
+  RenderMarkdownTable({
     required int columnCount,
     required int rowCount,
     required bool hasHeaderRow,
     required TextDirection textDirection,
     required double minColumnWidth,
-    required double maxCellWidth,
     required Color borderColor,
     required double borderWidth,
     required double borderRadius,
@@ -199,8 +260,6 @@ final class RenderMarkdownSpanTable extends RenderBox
        // ignore: prefer_initializing_formals
        _minColumnWidth = minColumnWidth,
        // ignore: prefer_initializing_formals
-       _maxCellWidth = maxCellWidth,
-       // ignore: prefer_initializing_formals
        _borderColor = borderColor,
        // ignore: prefer_initializing_formals
        _borderWidth = borderWidth,
@@ -216,7 +275,6 @@ final class RenderMarkdownSpanTable extends RenderBox
   bool _hasHeaderRow;
   TextDirection _textDirection;
   double _minColumnWidth;
-  double _maxCellWidth;
   Color _borderColor;
   double _borderWidth;
   double _borderRadius;
@@ -229,6 +287,7 @@ final class RenderMarkdownSpanTable extends RenderBox
   List<double> _rowHeights = const <double>[];
   List<double> _rowTops = const <double>[];
   List<List<bool>> _skipVerticalBorder = const <List<bool>>[];
+  final List<SemanticsNode> _rowSemanticsNodes = <SemanticsNode>[];
 
   /// Number of columns in the grid.
   int get columnCount => _columnCount;
@@ -238,6 +297,7 @@ final class RenderMarkdownSpanTable extends RenderBox
     }
     _columnCount = value;
     markNeedsLayout();
+    markNeedsSemanticsUpdate();
   }
 
   /// Number of rows in the grid.
@@ -248,6 +308,7 @@ final class RenderMarkdownSpanTable extends RenderBox
     }
     _rowCount = value;
     markNeedsLayout();
+    markNeedsSemanticsUpdate();
   }
 
   /// Whether row `0` is a promoted header row.
@@ -268,6 +329,7 @@ final class RenderMarkdownSpanTable extends RenderBox
     }
     _textDirection = value;
     markNeedsLayout();
+    markNeedsSemanticsUpdate();
   }
 
   /// Minimum column width floor.
@@ -277,16 +339,6 @@ final class RenderMarkdownSpanTable extends RenderBox
       return;
     }
     _minColumnWidth = value;
-    markNeedsLayout();
-  }
-
-  /// Maximum per-column intrinsic cell width cap.
-  double get maxCellWidth => _maxCellWidth;
-  set maxCellWidth(double value) {
-    if (_maxCellWidth == value) {
-      return;
-    }
-    _maxCellWidth = value;
     markNeedsLayout();
   }
 
@@ -344,6 +396,14 @@ final class RenderMarkdownSpanTable extends RenderBox
   @visibleForTesting
   List<double> get debugColumnWidths => List<double>.unmodifiable(_colWidths);
 
+  /// Resolved top y-coordinates of every row from the most recent layout pass.
+  @visibleForTesting
+  List<double> get debugRowTops => List<double>.unmodifiable(_rowTops);
+
+  /// Resolved heights of every row from the most recent layout pass.
+  @visibleForTesting
+  List<double> get debugRowHeights => List<double>.unmodifiable(_rowHeights);
+
   /// Whether an interior vertical border is painted in [row] between column
   /// [afterColumn] and column `afterColumn + 1`.
   @visibleForTesting
@@ -359,111 +419,191 @@ final class RenderMarkdownSpanTable extends RenderBox
 
   @override
   void setupParentData(RenderBox child) {
-    if (child.parentData is! _SpanTableParentData) {
-      child.parentData = _SpanTableParentData();
+    if (child.parentData is! _TableParentData) {
+      child.parentData = _TableParentData();
     }
   }
 
-  List<double> _computeColumnWidths({double? minTotal, double? maxTotal}) {
+  List<double> _computeColumnWidths({
+    required double available,
+    double minTotal = 0.0,
+  }) {
     if (_columnCount <= 0) {
       return const <double>[];
     }
-    final List<double> colWidths = List<double>.filled(_columnCount, 0.0);
+    final double floor = math.max(0.0, _minColumnWidth);
     final List<bool> anchored = List<bool>.filled(_columnCount, false);
-    final List<({RenderBox box, int col, int span})> spanning =
-        <({RenderBox box, int col, int span})>[];
 
-    // Pass 1: anchor columns from colspan == 1 cells.
+    // Min-intrinsic query (available == 0, minTotal <= 0): resolve minimums
+    // directly without querying max intrinsics.
+    if (available <= 0.0 && minTotal <= 0.0) {
+      final List<double> columnMin = List<double>.filled(_columnCount, floor);
+      final List<({RenderBox box, int col, int span})> spanning =
+          <({RenderBox box, int col, int span})>[];
+      RenderBox? child = firstChild;
+      while (child != null) {
+        final _TableParentData pd = child.parentData! as _TableParentData;
+        final int col = pd.column;
+        if (col >= 0 &&
+            col < _columnCount &&
+            pd.row >= 0 &&
+            pd.row < _rowCount) {
+          final int span = pd.colspan.clamp(1, _columnCount - col);
+          if (span == 1) {
+            final double w = child.getMinIntrinsicWidth(double.infinity);
+            if (w > columnMin[col]) {
+              columnMin[col] = w;
+            }
+            anchored[col] = true;
+          } else {
+            spanning.add((box: child, col: col, span: span));
+          }
+        }
+        child = pd.nextSibling;
+      }
+      if (spanning.isEmpty) {
+        return columnMin;
+      }
+      final List<SpanningCell> spanningCells = <SpanningCell>[
+        for (final ({RenderBox box, int col, int span}) cell in spanning)
+          () {
+            final double minW = math.max(
+              0.0,
+              cell.box.getMinIntrinsicWidth(double.infinity),
+            );
+            return SpanningCell(
+              firstColumn: cell.col,
+              columnCount: cell.span,
+              minContentWidth: minW,
+              maxContentWidth: minW,
+              anchoredColumns: <bool>[
+                for (int k = cell.col; k < cell.col + cell.span; k++)
+                  anchored[k],
+              ],
+            );
+          }(),
+      ];
+      return resolveAutoTableColumnWidths(
+        columnMin: columnMin,
+        columnMax: columnMin,
+        spanning: spanningCells,
+        available: 0.0,
+        minTotal: 0.0,
+      );
+    }
+
+    // Pass 1: collect single-column max-content widths and spanning cells.
+    final List<double> columnMax = List<double>.filled(_columnCount, floor);
+    final List<({RenderBox box, int col, int span, double maxW})> spanning =
+        <({RenderBox box, int col, int span, double maxW})>[];
     RenderBox? child = firstChild;
     while (child != null) {
-      final _SpanTableParentData pd = child.parentData! as _SpanTableParentData;
+      final _TableParentData pd = child.parentData! as _TableParentData;
       final int col = pd.column;
       if (col >= 0 && col < _columnCount && pd.row >= 0 && pd.row < _rowCount) {
         final int span = pd.colspan.clamp(1, _columnCount - col);
+        final double maxW = math.max(
+          0.0,
+          child.getMaxIntrinsicWidth(double.infinity),
+        );
         if (span == 1) {
-          final double w = child
-              .getMaxIntrinsicWidth(double.infinity)
-              .clamp(_minColumnWidth, _maxCellWidth)
-              .toDouble();
-          if (w > colWidths[col]) {
-            colWidths[col] = w;
+          if (maxW > columnMax[col]) {
+            columnMax[col] = maxW;
           }
           anchored[col] = true;
         } else {
-          spanning.add((box: child, col: col, span: span));
+          spanning.add((box: child, col: col, span: span, maxW: maxW));
         }
       }
       child = pd.nextSibling;
     }
 
-    // Floor unanchored columns so no all-spanning column collapses to 0.
-    for (int c = 0; c < _columnCount; c++) {
-      if (!anchored[c]) {
-        colWidths[c] = _minColumnWidth;
+    // Unbounded max-content query without spanning cells: skip child min
+    // intrinsics. Tables with spanning cells fall through to pass 2 so
+    // spanning-min distribution can raise column maximums when needed.
+    if (!available.isFinite && spanning.isEmpty) {
+      double maxSum = 0.0;
+      for (int c = 0; c < _columnCount; c++) {
+        maxSum += columnMax[c];
       }
-    }
-
-    // Pass 2: distribute excess width of spanning cells in ascending span order.
-    if (spanning.length > 1) {
-      spanning.sort(
-        (
-          ({RenderBox box, int col, int span}) a,
-          ({RenderBox box, int col, int span}) b,
-        ) => a.span.compareTo(b.span),
+      if (minTotal <= maxSum) {
+        return columnMax;
+      }
+      return resolveAutoTableColumnWidths(
+        columnMin: columnMax,
+        columnMax: columnMax,
+        spanning: const <SpanningCell>[],
+        available: double.infinity,
+        minTotal: minTotal,
       );
     }
-    for (int i = 0; i < spanning.length; i++) {
-      final ({RenderBox box, int col, int span}) cell = spanning[i];
-      final int c = cell.col;
-      final int span = cell.span;
-      final double spanW = cell.box
-          .getMaxIntrinsicWidth(double.infinity)
-          .clamp(_minColumnWidth * span, _maxCellWidth * span)
-          .toDouble();
-      double currentSum = 0.0;
-      int unanchoredInSpan = 0;
-      for (int k = c; k < c + span; k++) {
-        currentSum += colWidths[k];
-        if (!anchored[k]) {
-          unanchoredInSpan++;
-        }
+
+    // Common fitting non-spanning table: skip every getMinIntrinsicWidth call.
+    if (spanning.isEmpty) {
+      double maxSum = 0.0;
+      for (int c = 0; c < _columnCount; c++) {
+        maxSum += columnMax[c];
       }
-      if (spanW > currentSum) {
-        final double excess = spanW - currentSum;
-        if (unanchoredInSpan > 0 && unanchoredInSpan < span) {
-          final double add = excess / unanchoredInSpan;
-          for (int k = c; k < c + span; k++) {
-            if (!anchored[k]) {
-              colWidths[k] += add;
-            }
-          }
-        } else {
-          final double add = excess / span;
-          for (int k = c; k < c + span; k++) {
-            colWidths[k] += add;
-          }
+      if (maxSum <= available) {
+        if (minTotal <= maxSum) {
+          return columnMax;
         }
+        return resolveAutoTableColumnWidths(
+          columnMin: columnMax,
+          columnMax: columnMax,
+          spanning: const <SpanningCell>[],
+          available: available,
+          minTotal: minTotal,
+        );
       }
     }
 
-    double total = 0.0;
-    for (int c = 0; c < _columnCount; c++) {
-      total += colWidths[c];
-    }
-    if (total > 0.0) {
-      if (maxTotal != null && maxTotal.isFinite && total > maxTotal) {
-        final double scale = maxTotal / total;
-        for (int c = 0; c < _columnCount; c++) {
-          colWidths[c] *= scale;
-        }
-      } else if (minTotal != null && total < minTotal) {
-        final double scale = minTotal / total;
-        for (int c = 0; c < _columnCount; c++) {
-          colWidths[c] *= scale;
+    // Pass 2: collect min-content widths only when Σmax exceeds available or
+    // spanning cells require min-width resolution.
+    final List<double> columnMin = List<double>.filled(_columnCount, floor);
+    child = firstChild;
+    while (child != null) {
+      final _TableParentData pd = child.parentData! as _TableParentData;
+      final int col = pd.column;
+      if (col >= 0 && col < _columnCount && pd.row >= 0 && pd.row < _rowCount) {
+        final int span = pd.colspan.clamp(1, _columnCount - col);
+        if (span == 1) {
+          final double minW = child.getMinIntrinsicWidth(double.infinity);
+          if (minW > columnMin[col]) {
+            columnMin[col] = minW;
+          }
         }
       }
+      child = pd.nextSibling;
     }
-    return colWidths;
+
+    final List<SpanningCell> spanningCells = spanning.isEmpty
+        ? const <SpanningCell>[]
+        : <SpanningCell>[
+            for (final ({RenderBox box, int col, int span, double maxW}) cell
+                in spanning)
+              SpanningCell(
+                firstColumn: cell.col,
+                columnCount: cell.span,
+                minContentWidth: math.max(
+                  0.0,
+                  cell.box.getMinIntrinsicWidth(double.infinity),
+                ),
+                maxContentWidth: cell.maxW,
+                anchoredColumns: <bool>[
+                  for (int k = cell.col; k < cell.col + cell.span; k++)
+                    anchored[k],
+                ],
+              ),
+          ];
+
+    return resolveAutoTableColumnWidths(
+      columnMin: columnMin,
+      columnMax: columnMax,
+      spanning: spanningCells,
+      available: available,
+      minTotal: minTotal,
+    );
   }
 
   double _sumRange(List<double> widths, int start, int span) {
@@ -477,7 +617,7 @@ final class RenderMarkdownSpanTable extends RenderBox
 
   @override
   double computeMinIntrinsicWidth(double height) {
-    final List<double> widths = _computeColumnWidths();
+    final List<double> widths = _computeColumnWidths(available: 0.0);
     double sum = 0.0;
     for (int c = 0; c < widths.length; c++) {
       sum += widths[c];
@@ -486,28 +626,35 @@ final class RenderMarkdownSpanTable extends RenderBox
   }
 
   @override
-  double computeMaxIntrinsicWidth(double height) =>
-      computeMinIntrinsicWidth(height);
+  double computeMaxIntrinsicWidth(double height) {
+    final List<double> widths = _computeColumnWidths(
+      available: double.infinity,
+    );
+    double sum = 0.0;
+    for (int c = 0; c < widths.length; c++) {
+      sum += widths[c];
+    }
+    return sum;
+  }
 
-  @override
-  double computeMinIntrinsicHeight(double width) {
+  double _computeIntrinsicHeight(double width, {required bool max}) {
     if (_columnCount <= 0 || _rowCount <= 0) {
       return 0.0;
     }
-    final List<double> widths = _computeColumnWidths(
-      maxTotal: width.isFinite ? width : null,
-    );
+    final List<double> widths = _computeColumnWidths(available: width);
     final List<double> rowHeights = List<double>.filled(_rowCount, 0.0);
     RenderBox? child = firstChild;
     while (child != null) {
-      final _SpanTableParentData pd = child.parentData! as _SpanTableParentData;
+      final _TableParentData pd = child.parentData! as _TableParentData;
       if (pd.row >= 0 &&
           pd.row < _rowCount &&
           pd.column >= 0 &&
           pd.column < _columnCount) {
         final int span = pd.colspan.clamp(1, _columnCount - pd.column);
         final double cellW = _sumRange(widths, pd.column, span);
-        final double h = child.getMaxIntrinsicHeight(cellW);
+        final double h = max
+            ? child.getMaxIntrinsicHeight(cellW)
+            : child.getMinIntrinsicHeight(cellW);
         if (h > rowHeights[pd.row]) {
           rowHeights[pd.row] = h;
         }
@@ -522,8 +669,12 @@ final class RenderMarkdownSpanTable extends RenderBox
   }
 
   @override
+  double computeMinIntrinsicHeight(double width) =>
+      _computeIntrinsicHeight(width, max: false);
+
+  @override
   double computeMaxIntrinsicHeight(double width) =>
-      computeMinIntrinsicHeight(width);
+      _computeIntrinsicHeight(width, max: true);
 
   @override
   Size computeDryLayout(BoxConstraints constraints) {
@@ -531,8 +682,8 @@ final class RenderMarkdownSpanTable extends RenderBox
       return constraints.constrain(Size.zero);
     }
     final List<double> widths = _computeColumnWidths(
+      available: constraints.maxWidth,
       minTotal: constraints.minWidth,
-      maxTotal: constraints.maxWidth,
     );
     double totalWidth = 0.0;
     for (int c = 0; c < widths.length; c++) {
@@ -541,7 +692,7 @@ final class RenderMarkdownSpanTable extends RenderBox
     final List<double> rowHeights = List<double>.filled(_rowCount, 0.0);
     RenderBox? child = firstChild;
     while (child != null) {
-      final _SpanTableParentData pd = child.parentData! as _SpanTableParentData;
+      final _TableParentData pd = child.parentData! as _TableParentData;
       if (pd.row >= 0 &&
           pd.row < _rowCount &&
           pd.column >= 0 &&
@@ -578,8 +729,8 @@ final class RenderMarkdownSpanTable extends RenderBox
     }
 
     final List<double> colWidths = _computeColumnWidths(
+      available: constraints.maxWidth,
       minTotal: constraints.minWidth,
-      maxTotal: constraints.maxWidth,
     );
     double totalWidth = 0.0;
     for (int c = 0; c < _columnCount; c++) {
@@ -606,7 +757,7 @@ final class RenderMarkdownSpanTable extends RenderBox
 
     RenderBox? child = firstChild;
     while (child != null) {
-      final _SpanTableParentData pd = child.parentData! as _SpanTableParentData;
+      final _TableParentData pd = child.parentData! as _TableParentData;
       final int row = pd.row;
       final int col = pd.column;
       if (row >= 0 && row < _rowCount && col >= 0 && col < _columnCount) {
@@ -639,7 +790,7 @@ final class RenderMarkdownSpanTable extends RenderBox
     final bool isRtl = _textDirection == TextDirection.rtl;
     child = firstChild;
     while (child != null) {
-      final _SpanTableParentData pd = child.parentData! as _SpanTableParentData;
+      final _TableParentData pd = child.parentData! as _TableParentData;
       final int row = pd.row;
       final int col = pd.column;
       if (row >= 0 && row < _rowCount && col >= 0 && col < _columnCount) {
@@ -673,6 +824,194 @@ final class RenderMarkdownSpanTable extends RenderBox
       defaultHitTestChildren(result, position: position);
 
   @override
+  void describeSemanticsConfiguration(SemanticsConfiguration config) {
+    super.describeSemanticsConfiguration(config);
+    if (_columnCount > 0 && _rowCount > 0) {
+      config
+        ..isSemanticBoundary = true
+        ..role = SemanticsRole.table;
+    }
+  }
+
+  @override
+  void visitChildrenForSemantics(RenderObjectVisitor visitor) {
+    RenderBox? child = firstChild;
+    while (child != null) {
+      final _TableParentData pd = child.parentData! as _TableParentData;
+      if (pd.row >= 0 &&
+          pd.row < _rowCount &&
+          pd.column >= 0 &&
+          pd.column < _columnCount) {
+        visitor(child);
+      }
+      child = pd.nextSibling;
+    }
+  }
+
+  void _clearRowSemanticsChildren() {
+    for (final SemanticsNode rowNode in _rowSemanticsNodes) {
+      if (rowNode.hasChildren) {
+        rowNode.updateWith(
+          config: null,
+          childrenInInversePaintOrder: const <SemanticsNode>[],
+        );
+      }
+    }
+  }
+
+  @override
+  void assembleSemanticsNode(
+    SemanticsNode node,
+    SemanticsConfiguration config,
+    Iterable<SemanticsNode> children,
+  ) {
+    if (_columnCount <= 0 ||
+        _rowCount <= 0 ||
+        _rowTops.length < _rowCount ||
+        _rowHeights.length < _rowCount) {
+      _clearRowSemanticsChildren();
+      _rowSemanticsNodes.clear();
+      super.assembleSemanticsNode(node, config, children);
+      return;
+    }
+
+    final Map<SemanticsNode, int> nodeToRow =
+        Map<SemanticsNode, int>.identity();
+    RenderBox? child = firstChild;
+    while (child != null) {
+      final _TableParentData pd = child.parentData! as _TableParentData;
+      if (child is _RenderTableCellSemantics) {
+        final SemanticsNode? cellNode = child._semanticsNode;
+        if (cellNode != null &&
+            pd.row >= 0 &&
+            pd.row < _rowCount &&
+            pd.column >= 0 &&
+            pd.column < _columnCount) {
+          nodeToRow[cellNode] = pd.row;
+        }
+      }
+      child = pd.nextSibling;
+    }
+
+    final List<List<SemanticsNode>> rowBuckets =
+        List<List<SemanticsNode>>.generate(_rowCount, (_) => <SemanticsNode>[]);
+    final List<SemanticsNode> unmapped = <SemanticsNode>[];
+    for (final SemanticsNode childNode in children) {
+      final int? row = nodeToRow[childNode];
+      if (row != null) {
+        rowBuckets[row].add(childNode);
+      } else {
+        unmapped.add(childNode);
+      }
+    }
+
+    for (int r = _rowCount; r < _rowSemanticsNodes.length; r++) {
+      final SemanticsNode stale = _rowSemanticsNodes[r];
+      if (stale.hasChildren) {
+        stale.updateWith(
+          config: null,
+          childrenInInversePaintOrder: const <SemanticsNode>[],
+        );
+      }
+    }
+    if (_rowSemanticsNodes.length > _rowCount) {
+      _rowSemanticsNodes.length = _rowCount;
+    }
+    while (_rowSemanticsNodes.length < _rowCount) {
+      _rowSemanticsNodes.add(SemanticsNode());
+    }
+
+    bool anyMoved = false;
+    bool anyAttachedToTable = false;
+    for (int r = 0; r < _rowCount; r++) {
+      final SemanticsNode rowNode = _rowSemanticsNodes[r];
+      final List<SemanticsNode> bucket = rowBuckets[r];
+      if (bucket.isEmpty) {
+        if (rowNode.hasChildren) {
+          rowNode.updateWith(
+            config: null,
+            childrenInInversePaintOrder: const <SemanticsNode>[],
+          );
+        }
+        continue;
+      }
+      for (final SemanticsNode cellNode in bucket) {
+        final SemanticsNode? currentParent = cellNode.parent;
+        if (currentParent != null && !identical(currentParent, rowNode)) {
+          if (identical(currentParent, node)) {
+            anyAttachedToTable = true;
+          } else {
+            anyMoved = true;
+          }
+        }
+      }
+    }
+    for (final SemanticsNode extraNode in unmapped) {
+      final SemanticsNode? currentParent = extraNode.parent;
+      if (currentParent != null && !identical(currentParent, node)) {
+        anyMoved = true;
+        break;
+      }
+    }
+    if (anyMoved) {
+      _clearRowSemanticsChildren();
+    }
+    if (anyAttachedToTable && node.hasChildren) {
+      node.updateWith(
+        config: config,
+        childrenInInversePaintOrder: const <SemanticsNode>[],
+      );
+    }
+
+    final List<SemanticsNode> activeChildren = <SemanticsNode>[];
+    for (int r = 0; r < _rowCount; r++) {
+      final List<SemanticsNode> bucket = rowBuckets[r];
+      if (bucket.isEmpty) {
+        continue;
+      }
+      final SemanticsNode rowNode = _rowSemanticsNodes[r];
+      rowNode.rect = Rect.fromLTWH(
+        0.0,
+        _rowTops[r],
+        size.width,
+        _rowHeights[r],
+      );
+      final SemanticsConfiguration rowConfig = SemanticsConfiguration()
+        ..isSemanticBoundary = true
+        ..role = SemanticsRole.row;
+      rowNode.updateWith(
+        config: rowConfig,
+        childrenInInversePaintOrder: bucket,
+      );
+      activeChildren.add(rowNode);
+    }
+    if (unmapped.isNotEmpty) {
+      activeChildren.addAll(unmapped);
+    }
+    node.updateWith(
+      config: config,
+      childrenInInversePaintOrder: activeChildren,
+    );
+  }
+
+  @override
+  void clearSemantics() {
+    _rowSemanticsNodes.clear();
+    super.clearSemantics();
+  }
+
+  Color? _cellFill({required int row}) {
+    if (_hasHeaderRow && row == 0) {
+      return _headerBackground;
+    }
+    final int bodyRow = row - (_hasHeaderRow ? 1 : 0);
+    if (bodyRow >= 0 && bodyRow.isOdd) {
+      return _stripeBackground;
+    }
+    return null;
+  }
+
+  @override
   void paint(PaintingContext context, Offset offset) {
     if (_columnCount <= 0 || _rowCount <= 0 || size.isEmpty) {
       return;
@@ -692,34 +1031,20 @@ final class RenderMarkdownSpanTable extends RenderBox
         bgCanvas.save();
         bgCanvas.clipRRect(outerRRect);
       }
-      if (hasHeaderFill) {
-        final Paint headerPaint = Paint()..color = _headerBackground!;
-        bgCanvas.drawRect(
-          Rect.fromLTWH(
-            offset.dx,
-            offset.dy + _rowTops[0],
-            size.width,
-            _rowHeights[0],
-          ),
-          headerPaint,
-        );
-      }
-      if (hasStripeFill) {
-        final Paint stripePaint = Paint()..color = _stripeBackground!;
-        final int firstBody = _hasHeaderRow ? 1 : 0;
-        for (int r = firstBody; r < _rowCount; r++) {
-          final int bodyIndex = r - firstBody;
-          if (bodyIndex.isOdd) {
-            bgCanvas.drawRect(
-              Rect.fromLTWH(
-                offset.dx,
-                offset.dy + _rowTops[r],
-                size.width,
-                _rowHeights[r],
-              ),
-              stripePaint,
-            );
-          }
+      final Paint rowPaint = Paint();
+      for (int r = 0; r < _rowCount; r++) {
+        final Color? fill = _cellFill(row: r);
+        if (fill != null) {
+          rowPaint.color = fill;
+          bgCanvas.drawRect(
+            Rect.fromLTWH(
+              offset.dx,
+              offset.dy + _rowTops[r],
+              size.width,
+              _rowHeights[r],
+            ),
+            rowPaint,
+          );
         }
       }
       if (outerRRect != null) {

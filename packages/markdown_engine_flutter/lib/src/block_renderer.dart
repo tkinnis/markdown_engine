@@ -19,8 +19,7 @@ import 'package:markdown_engine/src/ast.dart'
         rawPreResolvedHtmlFragment,
         rawTableCellIsHtmlHeader,
         resolveHtmlBlockFragment,
-        tableColumnCount,
-        tableHasColspan;
+        tableColumnCount;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/float_hosts.dart'
     show MarkdownFloatSide, floatSideOf;
@@ -1106,12 +1105,8 @@ const EdgeInsets _defaultTableCellPadding = EdgeInsets.symmetric(
   horizontal: 12.0,
   vertical: 8.0,
 );
-const BoxConstraints _defaultTableCellConstraints = BoxConstraints(
+const BoxConstraints _defaultTableRichCellConstraints = BoxConstraints(
   minWidth: 24.0,
-  maxWidth: 420.0,
-);
-const BorderRadius _defaultTableBorderRadius = BorderRadius.all(
-  Radius.circular(6.0),
 );
 const EdgeInsetsDirectional _defaultDefinitionIndent =
     EdgeInsetsDirectional.only(start: 16.0, top: 4.0);
@@ -3812,30 +3807,9 @@ Widget _buildTable(
   final List<TableCellNode> headers = node.headers;
   final List<List<TableCellNode>> rows = node.rows;
   final List<TableAlignment> alignments = node.alignments;
-  final bool hasColspan = tableHasColspan(node);
-  int columnCount;
-  if (hasColspan) {
-    columnCount = tableColumnCount(node);
-  } else {
-    columnCount = headers.length;
-    for (final List<TableCellNode> row in rows) {
-      if (row.length > columnCount) {
-        columnCount = row.length;
-      }
-    }
-  }
+  final int columnCount = tableColumnCount(node);
   if (columnCount == 0) {
     return const SizedBox.shrink();
-  }
-
-  TableCellNode cellAt(List<TableCellNode> row, int col) {
-    if (col < row.length) {
-      return row[col];
-    }
-    final TableAlignment fallbackAlign = col < alignments.length
-        ? alignments[col]
-        : TableAlignment.none;
-    return TableCellNode(alignment: fallbackAlign);
   }
 
   TableAlignment resolveAlignment(TableCellNode cell, int col) {
@@ -3862,12 +3836,7 @@ Widget _buildTable(
           vertical: tm.cellPaddingVertical,
         );
   final double minColW = tm.minColumnWidth;
-  final double maxCellW = math.max(minColW, tm.maxCellWidth);
   final double? fastMinW = minColW > cellPadding.horizontal ? minColW : null;
-  final BoxConstraints richCellConstraints =
-      minColW == 24.0 && maxCellW == 420.0
-      ? _defaultTableCellConstraints
-      : BoxConstraints(minWidth: minColW, maxWidth: maxCellW);
   final MarkdownRenderEnvironment? env = renderContext.environment;
   final TextStyle baseBody = theme.bodyTextStyle();
   final TextStyle headerStyle = baseBody.copyWith(
@@ -3885,16 +3854,14 @@ Widget _buildTable(
   }) {
     final TableAlignment alignment = resolveAlignment(cell, col);
     final TextAlign textAlign = _textAlignForTableAlignment(alignment);
-    final double effMaxW = span == 1 ? maxCellW : maxCellW * span;
     final double? effFastMinW = span == 1
         ? fastMinW
         : (minColW * span > cellPadding.horizontal ? minColW * span : null);
-    final BoxConstraints effRichConstraints = hasColspan
-        ? BoxConstraints(minWidth: minColW * span)
-        : richCellConstraints;
-    final Widget cellContent;
+    final BoxConstraints effRichConstraints = span == 1 && minColW == 24.0
+        ? _defaultTableRichCellConstraints
+        : BoxConstraints(minWidth: minColW * span);
     if (canBuildFastSimpleInlines(cell.children)) {
-      cellContent = buildFastOrRichInlineText(
+      return buildFastOrRichInlineText(
         context,
         nodes: cell.children,
         baseStyle: isHeader ? headerStyle : bodyStyle,
@@ -3912,51 +3879,45 @@ Widget _buildTable(
         chrome: FastTextChrome(
           contentPadding: cellPadding,
           minWidth: effFastMinW,
-          maxWidth: hasColspan ? null : effMaxW,
         ),
         positionSpan: renderContext.inlinePositionSpan,
         resolveHtml: renderContext.resolveHtml,
         softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
         selectionToken: _selectionTokenOf(node, renderContext),
       );
-    } else {
-      final AlignmentGeometry boxAlign = _boxAlignmentForTableAlignment(
-        alignment,
-      );
-      final Widget textWidget = buildFastOrRichInlineText(
-        context,
-        nodes: cell.children,
-        baseStyle: isHeader ? headerStyle : bodyStyle,
-        theme: theme,
-        delegates: renderContext.delegates,
-        urlPolicy: renderContext.urlPolicy,
-        controller: renderContext.controller,
-        textAlign: textAlign,
-        remoteImagesApproved: renderContext.remoteImagesApproved,
-        onRequestLoadRemoteImages: renderContext.onRequestLoadRemoteImages,
-        environment: env,
-        positionSpan: renderContext.inlinePositionSpan,
-        resolveHtml: renderContext.resolveHtml,
-        softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
-        selectionToken: _selectionTokenOf(node, renderContext),
-      );
-      cellContent = ConstrainedBox(
-        constraints: effRichConstraints,
-        child: Padding(
-          padding: cellPadding,
-          child: Align(
-            alignment: boxAlign,
-            widthFactor: 1.0,
-            heightFactor: 1.0,
-            child: textWidget,
-          ),
+    }
+    final AlignmentGeometry boxAlign = _boxAlignmentForTableAlignment(
+      alignment,
+    );
+    final Widget textWidget = buildFastOrRichInlineText(
+      context,
+      nodes: cell.children,
+      baseStyle: isHeader ? headerStyle : bodyStyle,
+      theme: theme,
+      delegates: renderContext.delegates,
+      urlPolicy: renderContext.urlPolicy,
+      controller: renderContext.controller,
+      textAlign: textAlign,
+      remoteImagesApproved: renderContext.remoteImagesApproved,
+      onRequestLoadRemoteImages: renderContext.onRequestLoadRemoteImages,
+      environment: env,
+      positionSpan: renderContext.inlinePositionSpan,
+      resolveHtml: renderContext.resolveHtml,
+      softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
+      selectionToken: _selectionTokenOf(node, renderContext),
+    );
+    return ConstrainedBox(
+      constraints: effRichConstraints,
+      child: Padding(
+        padding: cellPadding,
+        child: Align(
+          alignment: boxAlign,
+          widthFactor: 1.0,
+          heightFactor: 1.0,
+          child: textWidget,
         ),
-      );
-    }
-    if (!isHeader) {
-      return cellContent;
-    }
-    return Semantics(container: true, header: true, child: cellContent);
+      ),
+    );
   }
 
   final TextDirection resolvedDirection =
@@ -3964,103 +3925,66 @@ Widget _buildTable(
       Directionality.maybeOf(context) ??
       TextDirection.ltr;
 
-  final Widget tableWidget;
-  if (!hasColspan) {
-    final List<TableRow> tableRows = <TableRow>[
-      if (headers.isNotEmpty)
-        TableRow(
-          decoration: BoxDecoration(
-            color: theme.effectiveTableHeaderBackground,
-          ),
-          children: <Widget>[
-            for (int col = 0; col < columnCount; col++)
-              buildCell(cellAt(headers, col), col, isHeader: true),
-          ],
+  final List<MarkdownTableCell> tableCells = <MarkdownTableCell>[];
+  int rowIndex = 0;
+
+  void addRow(List<TableCellNode> rowCells, {required bool isHeaderRow}) {
+    int nextCol = 0;
+    forEachActiveTableCell(rowCells, (TableCellNode cell, int col, int span) {
+      tableCells.add(
+        MarkdownTableCell(
+          row: rowIndex,
+          column: col,
+          colspan: span,
+          isHeader: isHeaderRow || rawTableCellIsHtmlHeader(cell),
+          child: buildCell(cell, col, isHeader: isHeaderRow, span: span),
         ),
-      for (int r = 0; r < rows.length; r++)
-        TableRow(
-          decoration: r.isOdd
-              ? BoxDecoration(color: theme.effectiveTableStripeBackground)
-              : null,
-          children: <Widget>[
-            for (int col = 0; col < columnCount; col++)
-              buildCell(cellAt(rows[r], col), col, isHeader: false),
-          ],
+      );
+      nextCol = col + span;
+    }, maxColumns: columnCount);
+    while (nextCol < columnCount) {
+      final TableAlignment fallbackAlign = nextCol < alignments.length
+          ? alignments[nextCol]
+          : TableAlignment.none;
+      tableCells.add(
+        MarkdownTableCell(
+          row: rowIndex,
+          column: nextCol,
+          colspan: 1,
+          isHeader: isHeaderRow,
+          child: buildCell(
+            TableCellNode(alignment: fallbackAlign),
+            nextCol,
+            isHeader: isHeaderRow,
+            span: 1,
+          ),
         ),
-    ];
-    tableWidget = Table(
-      defaultColumnWidth: const IntrinsicColumnWidth(),
-      defaultVerticalAlignment: TableCellVerticalAlignment.middle,
-      border: themeTableBorder(
-        theme.effectiveTableBorder,
-        tm.borderWidth,
-        tm.borderRadius == 6.0
-            ? _defaultTableBorderRadius
-            : BorderRadius.circular(tm.borderRadius),
-      ),
-      children: tableRows,
-    );
-  } else {
-    final List<MarkdownSpanTableCell> spanCells = <MarkdownSpanTableCell>[];
-    int rowIndex = 0;
-
-    void addSpanRow(List<TableCellNode> rowCells, {required bool isHeader}) {
-      int nextCol = 0;
-      forEachActiveTableCell(rowCells, (TableCellNode cell, int col, int span) {
-        spanCells.add(
-          MarkdownSpanTableCell(
-            row: rowIndex,
-            column: col,
-            colspan: span,
-            child: buildCell(cell, col, isHeader: isHeader, span: span),
-          ),
-        );
-        nextCol = col + span;
-      }, maxColumns: columnCount);
-      while (nextCol < columnCount) {
-        final TableAlignment fallbackAlign = nextCol < alignments.length
-            ? alignments[nextCol]
-            : TableAlignment.none;
-        spanCells.add(
-          MarkdownSpanTableCell(
-            row: rowIndex,
-            column: nextCol,
-            colspan: 1,
-            child: buildCell(
-              TableCellNode(alignment: fallbackAlign),
-              nextCol,
-              isHeader: isHeader,
-              span: 1,
-            ),
-          ),
-        );
-        nextCol++;
-      }
-      rowIndex++;
+      );
+      nextCol++;
     }
-
-    if (headers.isNotEmpty) {
-      addSpanRow(headers, isHeader: true);
-    }
-    for (int r = 0; r < rows.length; r++) {
-      addSpanRow(rows[r], isHeader: false);
-    }
-
-    tableWidget = MarkdownSpanTable(
-      columnCount: columnCount,
-      rowCount: rowIndex,
-      hasHeaderRow: headers.isNotEmpty,
-      textDirection: resolvedDirection,
-      minColumnWidth: minColW,
-      maxCellWidth: maxCellW,
-      borderColor: theme.effectiveTableBorder,
-      borderWidth: tm.borderWidth,
-      borderRadius: tm.borderRadius,
-      headerBackground: theme.effectiveTableHeaderBackground,
-      stripeBackground: theme.effectiveTableStripeBackground,
-      cells: spanCells,
-    );
+    rowIndex++;
   }
+
+  if (headers.isNotEmpty) {
+    addRow(headers, isHeaderRow: true);
+  }
+  for (int r = 0; r < rows.length; r++) {
+    addRow(rows[r], isHeaderRow: false);
+  }
+
+  final Widget tableWidget = MarkdownTable(
+    columnCount: columnCount,
+    rowCount: rowIndex,
+    hasHeaderRow: headers.isNotEmpty,
+    textDirection: resolvedDirection,
+    minColumnWidth: minColW,
+    borderColor: theme.effectiveTableBorder,
+    borderWidth: tm.borderWidth,
+    borderRadius: tm.borderRadius,
+    headerBackground: theme.effectiveTableHeaderBackground,
+    stripeBackground: theme.effectiveTableStripeBackground,
+    cells: tableCells,
+  );
 
   final Widget overflowBox = tableOverflowBox(
     textDirection: resolvedDirection,

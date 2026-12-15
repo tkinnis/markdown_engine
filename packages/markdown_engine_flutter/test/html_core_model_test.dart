@@ -2,7 +2,9 @@ import 'dart:io';
 
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show ContainerLayer, PaintingContext;
+import 'package:flutter/rendering.dart'
+    show ContainerLayer, PaintingContext, SemanticsNode;
+import 'package:flutter/semantics.dart' show SemanticsData, SemanticsRole;
 import 'package:flutter/services.dart' show MethodCall, SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine/markdown_engine.dart'
@@ -20,7 +22,7 @@ import 'package:markdown_engine_flutter/src/fast_text.dart'
 import 'package:markdown_engine_flutter/src/inline_renderer.dart'
     show MarkdownAnchorTarget;
 import 'package:markdown_engine_flutter/src/table_span_layout.dart'
-    show MarkdownSpanTable, MarkdownSpanTableCell, RenderMarkdownSpanTable;
+    show MarkdownTable, MarkdownTableCell, RenderMarkdownTable;
 
 base class _SpyCanvas implements Canvas {
   final List<({Rect rect, Color color, PaintingStyle style})> rects =
@@ -131,6 +133,104 @@ final class _SplitCanvasPaintingContext extends PaintingContext {
       beforeChild.disposed = true;
       _paintedChild = true;
     }
+  }
+}
+
+final class _CompressibleCell extends LeafRenderObjectWidget {
+  const _CompressibleCell({
+    required this.minWidth,
+    required this.maxWidth,
+    required this.height,
+    this.onMinIntrinsicWidthQuery,
+  });
+
+  final double minWidth;
+  final double maxWidth;
+  final double height;
+  final VoidCallback? onMinIntrinsicWidthQuery;
+
+  @override
+  _RenderCompressibleCell createRenderObject(BuildContext context) =>
+      _RenderCompressibleCell(
+        minWidth,
+        maxWidth,
+        height,
+        onMinIntrinsicWidthQuery,
+      );
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderCompressibleCell renderObject,
+  ) {
+    renderObject
+      ..minWidth = minWidth
+      ..maxWidth = maxWidth
+      ..fixedHeight = height
+      ..onMinIntrinsicWidthQuery = onMinIntrinsicWidthQuery;
+  }
+}
+
+final class _RenderCompressibleCell extends RenderBox {
+  _RenderCompressibleCell(
+    this._minWidth,
+    this._maxWidth,
+    this._fixedHeight,
+    this._onMinIntrinsicWidthQuery,
+  );
+
+  double _minWidth;
+  double _maxWidth;
+  double _fixedHeight;
+  VoidCallback? _onMinIntrinsicWidthQuery;
+
+  set minWidth(double value) {
+    if (_minWidth != value) {
+      _minWidth = value;
+      markNeedsLayout();
+    }
+  }
+
+  set maxWidth(double value) {
+    if (_maxWidth != value) {
+      _maxWidth = value;
+      markNeedsLayout();
+    }
+  }
+
+  set fixedHeight(double value) {
+    if (_fixedHeight != value) {
+      _fixedHeight = value;
+      markNeedsLayout();
+    }
+  }
+
+  set onMinIntrinsicWidthQuery(VoidCallback? value) {
+    _onMinIntrinsicWidthQuery = value;
+  }
+
+  @override
+  double computeMinIntrinsicWidth(double height) {
+    _onMinIntrinsicWidthQuery?.call();
+    return _minWidth;
+  }
+
+  @override
+  double computeMaxIntrinsicWidth(double height) => _maxWidth;
+
+  @override
+  double computeMinIntrinsicHeight(double width) => _fixedHeight;
+
+  @override
+  double computeMaxIntrinsicHeight(double width) => _fixedHeight;
+
+  @override
+  Size computeDryLayout(BoxConstraints constraints) =>
+      constraints.constrain(Size(_maxWidth, _fixedHeight));
+
+  @override
+  void performLayout() {
+    size = constraints.constrain(Size(_maxWidth, _fixedHeight));
   }
 }
 
@@ -594,7 +694,7 @@ void main() {
         );
         expect(captionWidget.style?.color, theme.muted);
 
-        final Finder tableFinder = find.byType(Table);
+        final Finder tableFinder = find.byType(MarkdownTable);
         expect(tableFinder, findsOneWidget);
         final double captionToTableGap =
             tester.getTopLeft(tableFinder).dy -
@@ -1006,10 +1106,10 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
 
-        final Finder spanTableFinder = find.byType(MarkdownSpanTable);
+        final Finder spanTableFinder = find.byType(MarkdownTable);
         expect(spanTableFinder, findsOneWidget);
-        final RenderMarkdownSpanTable spanRender = tester
-            .renderObject<RenderMarkdownSpanTable>(spanTableFinder);
+        final RenderMarkdownTable spanRender = tester
+            .renderObject<RenderMarkdownTable>(spanTableFinder);
         expect(spanRender.debugHasInteriorVerticalBorder(0, 0), isFalse);
         expect(spanRender.debugHasInteriorVerticalBorder(1, 0), isTrue);
 
@@ -1221,10 +1321,10 @@ void main() {
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
 
-        final Finder midTableFinder = find.byType(MarkdownSpanTable);
+        final Finder midTableFinder = find.byType(MarkdownTable);
         expect(midTableFinder, findsOneWidget);
-        final RenderMarkdownSpanTable midRender = tester
-            .renderObject<RenderMarkdownSpanTable>(midTableFinder);
+        final RenderMarkdownTable midRender = tester
+            .renderObject<RenderMarkdownTable>(midTableFinder);
         final List<double> colWidths = midRender.debugColumnWidths;
         expect(colWidths, hasLength(3));
         for (int c = 0; c < 3; c++) {
@@ -1469,19 +1569,13 @@ void main() {
       },
     );
 
-    // Mutation: pass `maxWidth: effMaxW` into `FastMarkdownText` or
-    // `effRichConstraints` when `hasColspan` is true (`block_renderer.dart:2606`)
-    // -> columns widened past `maxCellWidth` clamp text layout to `effMaxW`,
-    // shifting centered cells left and pulling right/RTL-start cells away from
-    // the right border.
+    // Mutation: clamp a table cell's layout width below its assigned column
+    // width -> centered cells shift left and right/RTL-start cells pull away
+    // from the right border.
     testWidgets(
-      'MarkdownSpanTable cells widened past maxCellWidth align across their '
-      'full assigned column width in LTR and RTL',
+      "a cell's text fills its assigned column width in LTR and RTL",
       (WidgetTester tester) async {
-        final MarkdownThemeData theme = const MarkdownThemeData.light()
-            .copyWith(
-              tableMetrics: const MarkdownTableMetrics(maxCellWidth: 100.0),
-            );
+        const MarkdownThemeData theme = MarkdownThemeData.light();
         const String widenedTable =
             '<table>'
             '<tr><th colspan="2">SuperWideSpanningBannerText</th></tr>'
@@ -1517,14 +1611,12 @@ void main() {
           await tester.pumpAndSettle();
           expect(tester.takeException(), isNull, reason: '$dir');
 
-          final RenderMarkdownSpanTable spanRender = tester
-              .renderObject<RenderMarkdownSpanTable>(
-                find.byType(MarkdownSpanTable),
-              );
+          final RenderMarkdownTable tableRender = tester
+              .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
           expect(
-            spanRender.debugColumnWidths[0],
+            tableRender.debugColumnWidths[0],
             greaterThan(115.0),
-            reason: 'col 0 widened past maxCellWidth=100 in $dir',
+            reason: 'col 0 widened by spanning banner in $dir',
           );
 
           RenderMarkdownParagraph leafOf(String text) =>
@@ -1561,8 +1653,7 @@ void main() {
             );
           }
 
-          // Rich cell (`<kbd>`) widened past maxCellWidth aligns against full
-          // cell width rather than clamping to 100 px.
+          // Rich cell (<kbd>) aligns against the full assigned column width.
           final Rect endCellRect = tester.getRect(find.text('End'));
           final Rect kbdRect = tester.getRect(find.text('KbdEnd'));
           expect(
@@ -1575,173 +1666,363 @@ void main() {
     );
 
     // Mutations:
-    // (a) Delete `spanning.sort((a, b) => a.span.compareTo(b.span))`
-    //     (`table_span_layout.dart:406`) -> colspan="3" widens col 2 before
+    // (a) Distribute spans in unsorted order -> colspan="3" widens col 2 before
     //     colspan="2" runs, bloating col 2 and total table width.
-    // (b) Omit `Semantics(container: true, header: true)` when `hasColspan` is
-    //     true (`block_renderer.dart:2649`) -> header semantics missing.
+    // (b) Assign SemanticsRole.cell to header cells or retain Semantics(header:
+    //     true) around header cells -> columnHeader / !isHeader checks fail.
     // (c) Advance `c += cell.colspan` blindly instead of `forEachActiveTableCell`
     //     in `_buildTable` -> drops `'Tail'` on manually constructed unpadded
     //     `TableNode`.
     testWidgets(
-      'MarkdownSpanTable sorts spanning passes by span, annotates header '
-      'semantics, and renders unpadded public TableNode rows',
+      'MarkdownTable sorts spanning passes by span, exposes columnHeader '
+      'semantics without heading flag, and renders unpadded public TableNode rows',
       (WidgetTester tester) async {
-        const MarkdownThemeData theme = MarkdownThemeData.light();
+        final SemanticsHandle semHandle = tester.ensureSemantics();
+        try {
+          const MarkdownThemeData theme = MarkdownThemeData.light();
 
-        // 1. Mixed colspan="3" above colspan="2" + header semantics.
-        const String mixedSpans =
-            '<table>'
-            '<thead><tr><th colspan="3">SpanThreeWideLabel</th></tr></thead>'
-            '<tbody>'
-            '<tr><td colspan="2">SpanTwoWideVal</td><td>C</td></tr>'
-            '<tr><td>A</td><td>B</td><td>C</td></tr>'
-            '</tbody>'
-            '</table>\n';
-        await tester.pumpWidget(
-          const MaterialApp(
-            home: Scaffold(
-              body: MarkdownTheme(
-                data: theme,
-                child: MarkdownView(
-                  mixedSpans,
-                  scrollable: false,
-                  selectable: false,
-                ),
-              ),
-            ),
-          ),
-        );
-        await tester.pumpAndSettle();
-        expect(tester.takeException(), isNull);
-
-        final RenderMarkdownSpanTable mixedRender = tester
-            .renderObject<RenderMarkdownSpanTable>(
-              find.byType(MarkdownSpanTable),
-            );
-        expect(mixedRender.debugColumnWidths, hasLength(3));
-        expect(mixedRender.debugColumnWidths[2], lessThan(70.0));
-        expect(mixedRender.size.width, lessThan(330.0));
-
-        final Finder headerSemantics = find.ancestor(
-          of: find.text('SpanThreeWideLabel'),
-          matching: find.byWidgetPredicate(
-            (Widget w) =>
-                w is Semantics && w.container && w.properties.header == true,
-          ),
-        );
-        expect(headerSemantics, findsOneWidget);
-        final Finder bodySemantics = find.ancestor(
-          of: find.text('SpanTwoWideVal'),
-          matching: find.byWidgetPredicate(
-            (Widget w) => w is Semantics && w.properties.header == true,
-          ),
-        );
-        expect(bodySemantics, findsNothing);
-
-        // 2. Publicly constructed unpadded TableNode without filler slots.
-        const TableNode manualTable = TableNode(
-          blockId: 't-manual',
-          headers: <TableCellNode>[
-            TableCellNode(
-              children: <MarkdownInlineNode>[TextNode('Span')],
-              colspan: 2,
-            ),
-            TableCellNode(children: <MarkdownInlineNode>[TextNode('Tail')]),
-          ],
-          rows: <List<TableCellNode>>[
-            <TableCellNode>[
-              TableCellNode(children: <MarkdownInlineNode>[TextNode('A')]),
-              TableCellNode(children: <MarkdownInlineNode>[TextNode('B')]),
-              TableCellNode(children: <MarkdownInlineNode>[TextNode('C')]),
-            ],
-          ],
-        );
-        await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
-              body: MarkdownTheme(
-                data: theme,
-                child: MarkdownView.document(
-                  document: MarkdownDocument(
-                    source: '',
-                    blocks: const <MarkdownBlockNode>[manualTable],
+          // 1. Mixed colspan="3" above colspan="2" + table/row/cell semantics.
+          const String mixedSpans =
+              '<table>'
+              '<thead><tr><th colspan="3">SpanThreeWideLabel</th></tr></thead>'
+              '<tbody>'
+              '<tr><td colspan="2">SpanTwoWideVal</td><td>C</td></tr>'
+              '<tr><td>A</td><td>B</td><td>C</td></tr>'
+              '</tbody>'
+              '</table>\n';
+          await tester.pumpWidget(
+            const MaterialApp(
+              home: Scaffold(
+                body: MarkdownTheme(
+                  data: theme,
+                  child: MarkdownView(
+                    mixedSpans,
+                    scrollable: false,
+                    selectable: false,
                   ),
-                  scrollable: false,
-                  selectable: false,
                 ),
               ),
             ),
-          ),
-        );
-        await tester.pumpAndSettle();
-        expect(tester.takeException(), isNull);
-        final MarkdownSpanTable manualWidget = tester.widget<MarkdownSpanTable>(
-          find.byType(MarkdownSpanTable),
-        );
-        expect(manualWidget.columnCount, 3);
-        expect(find.text('Span'), findsOneWidget);
-        expect(find.text('Tail'), findsOneWidget);
-        expect(find.text('A'), findsOneWidget);
-        expect(find.text('B'), findsOneWidget);
-        expect(find.text('C'), findsOneWidget);
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+
+          final RenderMarkdownTable mixedRender = tester
+              .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
+          expect(mixedRender.debugColumnWidths, hasLength(3));
+          expect(mixedRender.debugColumnWidths[2], lessThan(70.0));
+          expect(mixedRender.size.width, lessThan(330.0));
+
+          final SemanticsNode tableSem = tester.getSemantics(
+            find.byType(MarkdownTable),
+          );
+          expect(tableSem.getSemanticsData().role, SemanticsRole.table);
+          final List<SemanticsNode> rowNodes = <SemanticsNode>[];
+          tableSem.visitChildren((SemanticsNode child) {
+            rowNodes.add(child);
+            return true;
+          });
+          expect(rowNodes, hasLength(3));
+          final List<SemanticsNode> cellNodes = <SemanticsNode>[];
+          for (final SemanticsNode rowNode in rowNodes) {
+            expect(rowNode.getSemanticsData().role, SemanticsRole.row);
+            rowNode.visitChildren((SemanticsNode cell) {
+              cellNodes.add(cell);
+              return true;
+            });
+          }
+          final SemanticsNode headerCell = cellNodes.singleWhere(
+            (SemanticsNode n) =>
+                n.getSemanticsData().label == 'SpanThreeWideLabel',
+          );
+          expect(
+            headerCell.getSemanticsData().role,
+            SemanticsRole.columnHeader,
+          );
+          final SemanticsNode bodyCell = cellNodes.singleWhere(
+            (SemanticsNode n) => n.getSemanticsData().label == 'SpanTwoWideVal',
+          );
+          expect(bodyCell.getSemanticsData().role, SemanticsRole.cell);
+          for (final SemanticsNode cell in cellNodes) {
+            expect(cell.getSemanticsData().flagsCollection.isHeader, isFalse);
+          }
+
+          // 2. Publicly constructed unpadded TableNode without filler slots.
+          const TableNode manualTable = TableNode(
+            blockId: 't-manual',
+            headers: <TableCellNode>[
+              TableCellNode(
+                children: <MarkdownInlineNode>[TextNode('Span')],
+                colspan: 2,
+              ),
+              TableCellNode(children: <MarkdownInlineNode>[TextNode('Tail')]),
+            ],
+            rows: <List<TableCellNode>>[
+              <TableCellNode>[
+                TableCellNode(children: <MarkdownInlineNode>[TextNode('A')]),
+                TableCellNode(children: <MarkdownInlineNode>[TextNode('B')]),
+                TableCellNode(children: <MarkdownInlineNode>[TextNode('C')]),
+              ],
+            ],
+          );
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: MarkdownTheme(
+                  data: theme,
+                  child: MarkdownView.document(
+                    document: MarkdownDocument(
+                      source: '',
+                      blocks: const <MarkdownBlockNode>[manualTable],
+                    ),
+                    scrollable: false,
+                    selectable: false,
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          final MarkdownTable manualWidget = tester.widget<MarkdownTable>(
+            find.byType(MarkdownTable),
+          );
+          expect(manualWidget.columnCount, 3);
+          expect(find.text('Span'), findsOneWidget);
+          expect(find.text('Tail'), findsOneWidget);
+          expect(find.text('A'), findsOneWidget);
+          expect(find.text('B'), findsOneWidget);
+          expect(find.text('C'), findsOneWidget);
+        } finally {
+          semHandle.dispose();
+        }
+      },
+    );
+
+    // Mutations:
+    // (a) Omit assembleSemanticsNode on RenderMarkdownTable -> table/row roles
+    //     disappear.
+    // (b) Assign SemanticsRole.cell to header cells -> columnHeader check fails.
+    // (c) Wrap header cells in Semantics(container: true, header: true) ->
+    //     flagsCollection.isHeader becomes true.
+    // (d) Build row rects from the wrong row index, from size.height, or with
+    //     Rect.fromLTWH(0, 0, ...) for every row -> exact row rect check fails.
+    testWidgets(
+      'GFM pipe tables and HTML colspan tables expose table, row, cell, and '
+      'columnHeader semantics roles without the heading flag',
+      (WidgetTester tester) async {
+        final SemanticsHandle semHandle = tester.ensureSemantics();
+        try {
+          const MarkdownThemeData theme = MarkdownThemeData.light();
+
+          Future<void> verifyTableSemantics({
+            required String markdown,
+            required int expectedRows,
+            required Set<String> expectedHeaders,
+            required Set<String> expectedBodyCells,
+          }) async {
+            await tester.pumpWidget(
+              MaterialApp(
+                home: Scaffold(
+                  body: MarkdownTheme(
+                    data: theme,
+                    child: MarkdownView(
+                      markdown,
+                      scrollable: false,
+                      selectable: false,
+                    ),
+                  ),
+                ),
+              ),
+            );
+            await tester.pumpAndSettle();
+            expect(tester.takeException(), isNull);
+
+            final Finder tableFinder = find.byType(MarkdownTable);
+            expect(tableFinder, findsOneWidget);
+            expect(
+              find.descendant(
+                of: tableFinder,
+                matching: find.byWidgetPredicate(
+                  (Widget w) => w is Semantics && w.properties.header == true,
+                ),
+              ),
+              findsNothing,
+            );
+
+            final RenderMarkdownTable tableRender = tester
+                .renderObject<RenderMarkdownTable>(tableFinder);
+            final List<double> rowTops = tableRender.debugRowTops;
+            final List<double> rowHeights = tableRender.debugRowHeights;
+            expect(rowTops, hasLength(expectedRows));
+            expect(rowHeights, hasLength(expectedRows));
+            expect(tableRender.size.width, greaterThan(0.0));
+
+            final SemanticsNode tableSem = tester.getSemantics(tableFinder);
+            expect(tableSem.getSemanticsData().role, SemanticsRole.table);
+
+            final List<SemanticsNode> rowNodes = <SemanticsNode>[];
+            tableSem.visitChildren((SemanticsNode child) {
+              rowNodes.add(child);
+              return true;
+            });
+            expect(rowNodes, hasLength(expectedRows));
+
+            final Set<String> seenHeaders = <String>{};
+            final Set<String> seenBody = <String>{};
+            for (int r = 0; r < rowNodes.length; r++) {
+              final SemanticsNode rowNode = rowNodes[r];
+              final SemanticsData rowData = rowNode.getSemanticsData();
+              expect(rowData.role, SemanticsRole.row);
+              expect(rowHeights[r], greaterThan(0.0));
+              expect(
+                rowNode.rect,
+                Rect.fromLTWH(
+                  0.0,
+                  rowTops[r],
+                  tableRender.size.width,
+                  rowHeights[r],
+                ),
+              );
+              rowNode.visitChildren((SemanticsNode cellNode) {
+                final SemanticsData cellData = cellNode.getSemanticsData();
+                expect(cellData.flagsCollection.isHeader, isFalse);
+                if (cellData.role == SemanticsRole.columnHeader) {
+                  seenHeaders.add(cellData.label);
+                } else if (cellData.role == SemanticsRole.cell) {
+                  seenBody.add(cellData.label);
+                } else {
+                  fail('Unexpected cell semantics role: ${cellData.role}');
+                }
+                return true;
+              });
+            }
+            expect(seenHeaders, expectedHeaders);
+            expect(seenBody, expectedBodyCells);
+          }
+
+          await verifyTableSemantics(
+            markdown:
+                '| Name | Role |\n'
+                '| --- | --- |\n'
+                '| Ada | Maintainer |\n'
+                '| Bob | Reviewer |\n',
+            expectedRows: 3,
+            expectedHeaders: const <String>{'Name', 'Role'},
+            expectedBodyCells: const <String>{
+              'Ada',
+              'Maintainer',
+              'Bob',
+              'Reviewer',
+            },
+          );
+
+          await verifyTableSemantics(
+            markdown:
+                '<table>'
+                '<thead><tr><th colspan="2">Summary</th></tr></thead>'
+                '<tbody>'
+                '<tr><th>Metric</th><th>Value</th></tr>'
+                '<tr><td>Latency</td><td>12 ms</td></tr>'
+                '</tbody>'
+                '</table>\n',
+            expectedRows: 3,
+            expectedHeaders: const <String>{'Summary', 'Metric', 'Value'},
+            expectedBodyCells: const <String>{'Latency', '12 ms'},
+          );
+        } finally {
+          semHandle.dispose();
+        }
       },
     );
 
     // Mutations:
     // (a) Replace `(isRtl ? _colEnds[c + 1] : _colStarts[c + 1])` with
-    //     `_colStarts[c + 1]` (`table_span_layout.dart:757`), or delete header /
-    //     stripe fills (`688-726`), horizontal dividers (`739-746`), or outer
-    //     border (`768-772`) -> canvas paint assertions fail.
-    // (b) Delete `maxTotal` / `minTotal` scaling (`452-462`),
-    //     `computeMinIntrinsicHeight` (`491`), `computeMaxIntrinsicHeight` (`523`),
-    //     or `computeDryLayout` (`527`) -> constraint scaling and intrinsic/dry
-    //     layout queries fail.
+    //     `_colStarts[c + 1]`, or delete header / stripe fills, horizontal
+    //     dividers, or outer border -> canvas paint assertions fail.
+    // (b) Ignore available/minTotal in _computeColumnWidths, or omit
+    //     computeMinIntrinsicWidth / computeMaxIntrinsicWidth /
+    //     computeMinIntrinsicHeight / computeMaxIntrinsicHeight /
+    //     computeDryLayout -> column resolution and intrinsic/dry queries fail.
     // (c) Remove `markNeedsLayout()` / `markNeedsPaint()` from any
-    //     `RenderMarkdownSpanTable` setter (`155-339`) or
-    //     `_SpanTableCellSlot.applyParentData` (`58`) -> dirty flags or live
-    //     colspan updates fail.
+    //     `RenderMarkdownTable` setter or `_TableCellSlot.applyParentData` ->
+    //     dirty flags or live colspan updates fail.
     testWidgets(
-      'RenderMarkdownSpanTable paints RTL/LTR borders and fills, scales '
-      'minTotal/maxTotal and intrinsics/dry layout, and marks setters dirty',
+      'RenderMarkdownTable paints RTL/LTR borders and fills, resolves '
+      'automatic column widths and intrinsics/dry layout, and marks setters dirty',
       (WidgetTester tester) async {
         const Color headerBg = Color(0xFF112233);
         const Color stripeBg = Color(0xFF445566);
         const Color borderCol = Color(0xFF778899);
 
-        List<MarkdownSpanTableCell> asymmetricCells() =>
-            const <MarkdownSpanTableCell>[
-              MarkdownSpanTableCell(
-                row: 0,
-                column: 0,
-                colspan: 2,
-                child: SizedBox(width: 240, height: 20),
-              ),
-              MarkdownSpanTableCell(
-                row: 1,
-                column: 0,
-                colspan: 1,
-                child: SizedBox(width: 60, height: 20),
-              ),
-              MarkdownSpanTableCell(
-                row: 1,
-                column: 1,
-                colspan: 1,
-                child: SizedBox(width: 180, height: 20),
-              ),
-              MarkdownSpanTableCell(
-                row: 2,
-                column: 0,
-                colspan: 1,
-                child: SizedBox(width: 60, height: 20),
-              ),
-              MarkdownSpanTableCell(
-                row: 2,
-                column: 1,
-                colspan: 1,
-                child: SizedBox(width: 180, height: 20),
-              ),
-            ];
+        List<MarkdownTableCell> asymmetricCells() => const <MarkdownTableCell>[
+          MarkdownTableCell(
+            row: 0,
+            column: 0,
+            colspan: 2,
+            isHeader: true,
+            child: SizedBox(width: 240, height: 20),
+          ),
+          MarkdownTableCell(
+            row: 1,
+            column: 0,
+            colspan: 1,
+            child: SizedBox(width: 60, height: 20),
+          ),
+          MarkdownTableCell(
+            row: 1,
+            column: 1,
+            colspan: 1,
+            child: SizedBox(width: 180, height: 20),
+          ),
+          MarkdownTableCell(
+            row: 2,
+            column: 0,
+            colspan: 1,
+            child: SizedBox(width: 60, height: 20),
+          ),
+          MarkdownTableCell(
+            row: 2,
+            column: 1,
+            colspan: 1,
+            child: SizedBox(width: 180, height: 20),
+          ),
+        ];
+
+        List<MarkdownTableCell>
+        compressibleCells() => const <MarkdownTableCell>[
+          MarkdownTableCell(
+            row: 0,
+            column: 0,
+            colspan: 2,
+            isHeader: true,
+            child: _CompressibleCell(minWidth: 150, maxWidth: 240, height: 20),
+          ),
+          MarkdownTableCell(
+            row: 1,
+            column: 0,
+            colspan: 1,
+            child: _CompressibleCell(minWidth: 30, maxWidth: 60, height: 20),
+          ),
+          MarkdownTableCell(
+            row: 1,
+            column: 1,
+            colspan: 1,
+            child: _CompressibleCell(minWidth: 60, maxWidth: 180, height: 20),
+          ),
+          MarkdownTableCell(
+            row: 2,
+            column: 0,
+            colspan: 1,
+            child: _CompressibleCell(minWidth: 30, maxWidth: 60, height: 20),
+          ),
+          MarkdownTableCell(
+            row: 2,
+            column: 1,
+            colspan: 1,
+            child: _CompressibleCell(minWidth: 60, maxWidth: 180, height: 20),
+          ),
+        ];
 
         // 1. Canvas paint inspection in LTR & RTL, rounded and square border.
         for (final TextDirection dir in <TextDirection>[
@@ -1754,13 +2035,12 @@ void main() {
                 textDirection: dir,
                 child: Align(
                   alignment: Alignment.topLeft,
-                  child: MarkdownSpanTable(
+                  child: MarkdownTable(
                     columnCount: 2,
                     rowCount: 3,
                     hasHeaderRow: true,
                     textDirection: dir,
                     minColumnWidth: 24.0,
-                    maxCellWidth: 420.0,
                     borderColor: borderCol,
                     borderWidth: 1.0,
                     borderRadius: radius,
@@ -1771,15 +2051,25 @@ void main() {
                 ),
               ),
             );
-            final RenderMarkdownSpanTable render = tester
-                .renderObject<RenderMarkdownSpanTable>(
-                  find.byType(MarkdownSpanTable),
-                );
+            final RenderMarkdownTable render = tester
+                .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
             final _SpyCanvas spy = _SpyCanvas();
             render.paint(_RecordingPaintingContext(spy), Offset.zero);
 
+            final List<({Rect rect, Color color, PaintingStyle style})> fills =
+                spy.rects
+                    .where(
+                      (({Rect rect, Color color, PaintingStyle style}) r) =>
+                          r.style == PaintingStyle.fill,
+                    )
+                    .toList();
             expect(
-              spy.rects.any(
+              fills,
+              hasLength(2),
+              reason: 'header + odd body row only in $dir radius=$radius',
+            );
+            expect(
+              fills.any(
                 (({Rect rect, Color color, PaintingStyle style}) r) =>
                     r.color.toARGB32() == headerBg.toARGB32() &&
                     r.rect == const Rect.fromLTWH(0, 0, 240, 20),
@@ -1788,7 +2078,7 @@ void main() {
               reason: 'header fill in $dir radius=$radius',
             );
             expect(
-              spy.rects.any(
+              fills.any(
                 (({Rect rect, Color color, PaintingStyle style}) r) =>
                     r.color.toARGB32() == stripeBg.toARGB32() &&
                     r.rect == const Rect.fromLTWH(0, 40, 240, 20),
@@ -1851,7 +2141,100 @@ void main() {
           }
         }
 
-        // 2. maxTotal scaling, minTotal scaling, intrinsic heights, dry layout.
+        // 2. Spanning minimum excess and automatic interpolation for
+        //    compressibleCells(), fixed-min clamping for asymmetricCells
+        //    ([60, 180]), minTotal scaling, intrinsic widths/heights, and dry
+        //    layout.
+        //    Arithmetic from resolveAutoTableColumnWidths:
+        //    - Single-column mins [30, 60] (sum 90) and maxes [60, 180] (sum
+        //      240), both columns anchored (floor 24).
+        //    - Spanning cell (col 0, span 2, min 150, max 240): min excess
+        //      150 - 90 = 60 splits equally (+30 each) -> resolved mins
+        //      [60, 90] (Σmin = 150). Max excess 240 - 240 = 0 -> resolved
+        //      maxes [60, 180] (Σmax = 240).
+        //    - At available = 195: t = (195 - 150) / (240 - 150) = 0.5 ->
+        //      col 0 = 60 + 0.5 * (60 - 60) = 60, col 1 = 195 - 60 = 135.
+        //    - At narrow available = 90 (<= Σmin = 150): columns take resolved
+        //      mins [60, 90] (sum 150); size.width constrains to 90.
+        //    Mutation: replacing spanning cell.box.getMinIntrinsicWidth(...)
+        //    with 0.0 leaves resolved mins at [30, 60] (sum 90), giving
+        //    [51, 144] at available = 195 and [30, 60] at available = 90.
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 195.0),
+                child: MarkdownTable(
+                  columnCount: 2,
+                  rowCount: 3,
+                  hasHeaderRow: true,
+                  textDirection: TextDirection.ltr,
+                  minColumnWidth: 24.0,
+                  borderColor: borderCol,
+                  borderWidth: 1.0,
+                  borderRadius: 0.0,
+                  headerBackground: headerBg,
+                  stripeBackground: stripeBg,
+                  cells: compressibleCells(),
+                ),
+              ),
+            ),
+          ),
+        );
+        final RenderMarkdownTable interpolated = tester
+            .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
+        expect(interpolated.getMinIntrinsicWidth(double.infinity), 150.0);
+        expect(interpolated.getMaxIntrinsicWidth(double.infinity), 240.0);
+        expect(interpolated.size.width, closeTo(195.0, 1e-6));
+        expect(interpolated.debugColumnWidths[0], closeTo(60.0, 1e-6));
+        expect(interpolated.debugColumnWidths[1], closeTo(135.0, 1e-6));
+        expect(interpolated.getMinIntrinsicHeight(195.0), 60.0);
+        expect(interpolated.getMaxIntrinsicHeight(195.0), 60.0);
+        expect(
+          interpolated.getDryLayout(
+            const BoxConstraints.tightFor(width: 195.0),
+          ),
+          const Size(195.0, 60.0),
+        );
+
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 90.0),
+                child: MarkdownTable(
+                  columnCount: 2,
+                  rowCount: 3,
+                  hasHeaderRow: true,
+                  textDirection: TextDirection.ltr,
+                  minColumnWidth: 24.0,
+                  borderColor: borderCol,
+                  borderWidth: 1.0,
+                  borderRadius: 0.0,
+                  headerBackground: headerBg,
+                  stripeBackground: stripeBg,
+                  cells: compressibleCells(),
+                ),
+              ),
+            ),
+          ),
+        );
+        final RenderMarkdownTable narrowSpan = tester
+            .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
+        expect(narrowSpan.debugColumnWidths, const <double>[60.0, 90.0]);
+        expect(
+          narrowSpan.debugColumnWidths.fold<double>(
+            0.0,
+            (double a, double b) => a + b,
+          ),
+          closeTo(150.0, 1e-6),
+        );
+        expect(narrowSpan.size.width, closeTo(90.0, 1e-6));
+
         await tester.pumpWidget(
           Directionality(
             textDirection: TextDirection.ltr,
@@ -1859,13 +2242,12 @@ void main() {
               alignment: Alignment.topLeft,
               child: ConstrainedBox(
                 constraints: const BoxConstraints(maxWidth: 150.0),
-                child: MarkdownSpanTable(
+                child: MarkdownTable(
                   columnCount: 2,
                   rowCount: 3,
                   hasHeaderRow: true,
                   textDirection: TextDirection.ltr,
                   minColumnWidth: 24.0,
-                  maxCellWidth: 420.0,
                   borderColor: borderCol,
                   borderWidth: 1.0,
                   borderRadius: 0.0,
@@ -1877,21 +2259,10 @@ void main() {
             ),
           ),
         );
-        final RenderMarkdownSpanTable maxScaled = tester
-            .renderObject<RenderMarkdownSpanTable>(
-              find.byType(MarkdownSpanTable),
-            );
-        expect(maxScaled.size.width, closeTo(150.0, 0.5));
-        expect(
-          maxScaled.debugColumnWidths.reduce((double a, double b) => a + b),
-          closeTo(150.0, 0.5),
-        );
-        expect(maxScaled.getMinIntrinsicHeight(150.0), 60.0);
-        expect(maxScaled.getMaxIntrinsicHeight(150.0), 60.0);
-        expect(
-          maxScaled.getDryLayout(const BoxConstraints.tightFor(width: 150.0)),
-          const Size(150.0, 60.0),
-        );
+        final RenderMarkdownTable clampedMins = tester
+            .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
+        expect(clampedMins.debugColumnWidths, const <double>[60.0, 180.0]);
+        expect(clampedMins.size.width, closeTo(150.0, 0.5));
 
         await tester.pumpWidget(
           Directionality(
@@ -1900,13 +2271,12 @@ void main() {
               alignment: Alignment.topLeft,
               child: ConstrainedBox(
                 constraints: const BoxConstraints.tightFor(width: 480.0),
-                child: MarkdownSpanTable(
+                child: MarkdownTable(
                   columnCount: 2,
                   rowCount: 3,
                   hasHeaderRow: true,
                   textDirection: TextDirection.ltr,
                   minColumnWidth: 24.0,
-                  maxCellWidth: 420.0,
                   borderColor: borderCol,
                   borderWidth: 1.0,
                   borderRadius: 0.0,
@@ -1918,18 +2288,16 @@ void main() {
             ),
           ),
         );
-        final RenderMarkdownSpanTable minScaled = tester
-            .renderObject<RenderMarkdownSpanTable>(
-              find.byType(MarkdownSpanTable),
-            );
+        final RenderMarkdownTable minScaled = tester
+            .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
         expect(minScaled.size.width, closeTo(480.0, 0.5));
         expect(
           minScaled.debugColumnWidths.reduce((double a, double b) => a + b),
           closeTo(480.0, 0.5),
         );
 
-        // 3. Every RenderMarkdownSpanTable setter marks layout/paint dirty,
-        //    and _SpanTableCellSlot.applyParentData updates a live cell's span
+        // 3. Every RenderMarkdownTable setter marks layout/paint dirty,
+        //    and _TableCellSlot.applyParentData updates a live cell's span
         //    without adding or removing sibling children.
         final GlobalKey cell0Key = GlobalKey();
         final GlobalKey cell10Key = GlobalKey();
@@ -1944,32 +2312,32 @@ void main() {
               child: StatefulBuilder(
                 builder: (BuildContext context, StateSetter setState) {
                   rebuildTable = setState;
-                  return MarkdownSpanTable(
+                  return MarkdownTable(
                     columnCount: 2,
                     rowCount: 2,
                     hasHeaderRow: true,
                     textDirection: TextDirection.ltr,
                     minColumnWidth: 24.0,
-                    maxCellWidth: 420.0,
                     borderColor: borderCol,
                     borderWidth: 1.0,
                     borderRadius: 4.0,
                     headerBackground: headerBg,
                     stripeBackground: stripeBg,
-                    cells: <MarkdownSpanTableCell>[
-                      MarkdownSpanTableCell(
+                    cells: <MarkdownTableCell>[
+                      MarkdownTableCell(
                         row: 0,
                         column: 0,
                         colspan: liveColspan,
+                        isHeader: true,
                         child: SizedBox(key: cell0Key, width: 60, height: 20),
                       ),
-                      MarkdownSpanTableCell(
+                      MarkdownTableCell(
                         row: 1,
                         column: 0,
                         colspan: 1,
                         child: SizedBox(key: cell10Key, width: 60, height: 20),
                       ),
-                      MarkdownSpanTableCell(
+                      MarkdownTableCell(
                         row: 1,
                         column: 1,
                         colspan: 1,
@@ -1982,10 +2350,8 @@ void main() {
             ),
           ),
         );
-        final RenderMarkdownSpanTable liveRender = tester
-            .renderObject<RenderMarkdownSpanTable>(
-              find.byType(MarkdownSpanTable),
-            );
+        final RenderMarkdownTable liveRender = tester
+            .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
         expect(liveRender.debugHasInteriorVerticalBorder(0, 0), isTrue);
         expect(tester.getSize(find.byKey(cell0Key)).width, closeTo(60.0, 0.5));
 
@@ -2014,7 +2380,7 @@ void main() {
         expect(liveRender.debugNeedsLayout, isTrue);
         await tester.pump();
         expect(liveRender.debugNeedsLayout, isFalse);
-        liveRender.maxCellWidth = 300.0;
+        liveRender.minColumnWidth = 48.0;
         expect(liveRender.debugNeedsLayout, isTrue);
         await tester.pump();
 
@@ -2047,67 +2413,249 @@ void main() {
     );
 
     // Mutation: cache `final Canvas canvas = context.canvas;` before
-    // `defaultPaint(context, offset)` and reuse it for borders
-    // (`table_span_layout.dart:688,736`) -> painting a composited cell (such as
-    // a `RepaintBoundary` or a selected paragraph pushing handle
-    // `LeaderLayer`s) stops recording and disposes the pre-child `Canvas`,
-    // throwing `StateError` on border paint.
-    testWidgets(
-      'RenderMarkdownSpanTable obtains a fresh Canvas after painting a '
-      'composited child',
-      (WidgetTester tester) async {
-        const Color headerBg = Color(0xFF112233);
-        const Color stripeBg = Color(0xFF445566);
-        const Color borderCol = Color(0xFF778899);
+    // `defaultPaint(context, offset)` and reuse it for borders -> painting a
+    // composited cell (such as a `RepaintBoundary` or a selected paragraph
+    // pushing handle `LeaderLayer`s) stops recording and disposes the
+    // pre-child `Canvas`, throwing `StateError` on border paint.
+    testWidgets('RenderMarkdownTable obtains a fresh Canvas after painting a '
+        'composited child', (WidgetTester tester) async {
+      const Color headerBg = Color(0xFF112233);
+      const Color stripeBg = Color(0xFF445566);
+      const Color borderCol = Color(0xFF778899);
 
-        // 1. Real Flutter PaintingContext with a RepaintBoundary cell:
-        //    PaintingContext.paintChild calls stopRecordingIfNeeded(),
-        //    disposing the pre-child dart:ui Canvas before borders paint.
+      // 1. Real Flutter PaintingContext with a RepaintBoundary cell:
+      //    PaintingContext.paintChild calls stopRecordingIfNeeded(),
+      //    disposing the pre-child dart:ui Canvas before borders paint.
+      await tester.pumpWidget(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: Align(
+            alignment: Alignment.topLeft,
+            child: MarkdownTable(
+              columnCount: 2,
+              rowCount: 3,
+              hasHeaderRow: true,
+              textDirection: TextDirection.ltr,
+              minColumnWidth: 24.0,
+              borderColor: borderCol,
+              borderWidth: 1.0,
+              borderRadius: 6.0,
+              headerBackground: headerBg,
+              stripeBackground: stripeBg,
+              cells: const <MarkdownTableCell>[
+                MarkdownTableCell(
+                  row: 0,
+                  column: 0,
+                  colspan: 2,
+                  isHeader: true,
+                  child: RepaintBoundary(
+                    child: SizedBox(width: 240, height: 20),
+                  ),
+                ),
+                MarkdownTableCell(
+                  row: 1,
+                  column: 0,
+                  colspan: 1,
+                  child: SizedBox(width: 60, height: 20),
+                ),
+                MarkdownTableCell(
+                  row: 1,
+                  column: 1,
+                  colspan: 1,
+                  child: SizedBox(width: 180, height: 20),
+                ),
+                MarkdownTableCell(
+                  row: 2,
+                  column: 0,
+                  colspan: 1,
+                  child: SizedBox(width: 60, height: 20),
+                ),
+                MarkdownTableCell(
+                  row: 2,
+                  column: 1,
+                  colspan: 1,
+                  child: SizedBox(width: 180, height: 20),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+
+      // 2. Split spy context marking the pre-child Canvas disposed during
+      //    paintChild, confirming backgrounds paint before child painting
+      //    and all borders paint on a fresh post-child Canvas.
+      final RenderMarkdownTable render = tester
+          .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
+      final _DisposingSpyCanvas before = _DisposingSpyCanvas();
+      final _DisposingSpyCanvas after = _DisposingSpyCanvas();
+      render.paint(_SplitCanvasPaintingContext(before, after), Offset.zero);
+      expect(before.disposed, isTrue);
+      expect(
+        before.rects.any(
+          (({Rect rect, Color color, PaintingStyle style}) r) =>
+              r.color.toARGB32() == headerBg.toARGB32(),
+        ),
+        isTrue,
+      );
+      expect(before.lines, isEmpty);
+      expect(after.lines, hasLength(4));
+      expect(
+        after.rrects.any(
+          (({RRect rrect, Color color, PaintingStyle style}) r) =>
+              r.color.toARGB32() == borderCol.toARGB32() &&
+              r.style == PaintingStyle.stroke,
+        ),
+        isTrue,
+      );
+    });
+
+    // Mutation: skip child getMinIntrinsicWidth queries when !available.isFinite
+    // on tables with spanning cells (passing minContentWidth: 0.0) ->
+    // getMaxIntrinsicWidth(double.infinity) returns 310.0 instead of 450.0,
+    // failing equality against the laid-out column sum at maxWidth: 600.
+    testWidgets(
+      'RenderMarkdownTable spanning max intrinsic width matches laid-out width '
+      'when spanning minimum raises an unanchored column maximum',
+      (WidgetTester tester) async {
+        // Column 0 is anchored (min 50, max 200); column 1 is unanchored
+        // (floor 20 for both min and max). The colspan-2 cell (min 300, max
+        // 310) puts its min excess 300 - (50 + 20) = 230 onto unanchored
+        // column 1 -> mins = [50, 250]. Its max excess 310 - (200 + 20) = 90
+        // also goes to column 1 -> maxes = [200, 110]. Raising maxes to mins
+        // gives [200, 250] (sum 450), which fits available = 600 and equals
+        // the unbounded max-content width.
         await tester.pumpWidget(
           Directionality(
             textDirection: TextDirection.ltr,
             child: Align(
               alignment: Alignment.topLeft,
-              child: MarkdownSpanTable(
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 600.0),
+                child: MarkdownTable(
+                  columnCount: 2,
+                  rowCount: 2,
+                  hasHeaderRow: true,
+                  textDirection: TextDirection.ltr,
+                  minColumnWidth: 20.0,
+                  borderColor: const Color(0xFF778899),
+                  borderWidth: 1.0,
+                  borderRadius: 0.0,
+                  headerBackground: null,
+                  stripeBackground: null,
+                  cells: const <MarkdownTableCell>[
+                    MarkdownTableCell(
+                      row: 0,
+                      column: 0,
+                      colspan: 2,
+                      isHeader: true,
+                      child: _CompressibleCell(
+                        minWidth: 300,
+                        maxWidth: 310,
+                        height: 20,
+                      ),
+                    ),
+                    MarkdownTableCell(
+                      row: 1,
+                      column: 0,
+                      colspan: 1,
+                      child: _CompressibleCell(
+                        minWidth: 50,
+                        maxWidth: 200,
+                        height: 20,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(tester.takeException(), isNull);
+
+        final RenderMarkdownTable table = tester
+            .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
+        expect(table.debugColumnWidths, const <double>[200.0, 250.0]);
+        final double laidOutSum = table.debugColumnWidths.fold<double>(
+          0.0,
+          (double a, double b) => a + b,
+        );
+        expect(laidOutSum, closeTo(450.0, 1e-6));
+        expect(table.size.width, closeTo(450.0, 1e-6));
+
+        final double intrinsicMax = table.getMaxIntrinsicWidth(double.infinity);
+        expect(intrinsicMax, closeTo(laidOutSum, 1e-6));
+        expect(intrinsicMax, greaterThanOrEqualTo(300.0));
+        expect(
+          table.getMinIntrinsicWidth(double.infinity),
+          closeTo(300.0, 1e-6),
+        );
+      },
+    );
+
+    // Mutations:
+    // (a) Treat row == 0 as header when _hasHeaderRow is false -> row 0 paints
+    //     headerBg instead of no fill.
+    // (b) Offset bodyRow by 1 regardless of _hasHeaderRow -> row 2 paints
+    //     stripeBg instead of row 1.
+    testWidgets(
+      'RenderMarkdownTable with hasHeaderRow: false paints only odd body row '
+      '1 with stripeBackground and no headerBackground',
+      (WidgetTester tester) async {
+        const Color headerBg = Color(0xFF112233);
+        const Color stripeBg = Color(0xFF445566);
+        const Color borderCol = Color(0xFF778899);
+
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: MarkdownTable(
                 columnCount: 2,
                 rowCount: 3,
-                hasHeaderRow: true,
+                hasHeaderRow: false,
                 textDirection: TextDirection.ltr,
                 minColumnWidth: 24.0,
-                maxCellWidth: 420.0,
                 borderColor: borderCol,
                 borderWidth: 1.0,
-                borderRadius: 6.0,
+                borderRadius: 0.0,
                 headerBackground: headerBg,
                 stripeBackground: stripeBg,
-                cells: const <MarkdownSpanTableCell>[
-                  MarkdownSpanTableCell(
+                cells: const <MarkdownTableCell>[
+                  MarkdownTableCell(
                     row: 0,
                     column: 0,
-                    colspan: 2,
-                    child: RepaintBoundary(
-                      child: SizedBox(width: 240, height: 20),
-                    ),
+                    colspan: 1,
+                    child: SizedBox(width: 60, height: 20),
                   ),
-                  MarkdownSpanTableCell(
+                  MarkdownTableCell(
+                    row: 0,
+                    column: 1,
+                    colspan: 1,
+                    child: SizedBox(width: 180, height: 20),
+                  ),
+                  MarkdownTableCell(
                     row: 1,
                     column: 0,
                     colspan: 1,
                     child: SizedBox(width: 60, height: 20),
                   ),
-                  MarkdownSpanTableCell(
+                  MarkdownTableCell(
                     row: 1,
                     column: 1,
                     colspan: 1,
                     child: SizedBox(width: 180, height: 20),
                   ),
-                  MarkdownSpanTableCell(
+                  MarkdownTableCell(
                     row: 2,
                     column: 0,
                     colspan: 1,
                     child: SizedBox(width: 60, height: 20),
                   ),
-                  MarkdownSpanTableCell(
+                  MarkdownTableCell(
                     row: 2,
                     column: 1,
                     colspan: 1,
@@ -2118,37 +2666,395 @@ void main() {
             ),
           ),
         );
-        await tester.pump();
-        expect(tester.takeException(), isNull);
+        final RenderMarkdownTable render = tester
+            .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
+        final _SpyCanvas spy = _SpyCanvas();
+        render.paint(_RecordingPaintingContext(spy), Offset.zero);
 
-        // 2. Split spy context marking the pre-child Canvas disposed during
-        //    paintChild, confirming backgrounds paint before child painting
-        //    and all borders paint on a fresh post-child Canvas.
-        final RenderMarkdownSpanTable render = tester
-            .renderObject<RenderMarkdownSpanTable>(
-              find.byType(MarkdownSpanTable),
-            );
-        final _DisposingSpyCanvas before = _DisposingSpyCanvas();
-        final _DisposingSpyCanvas after = _DisposingSpyCanvas();
-        render.paint(_SplitCanvasPaintingContext(before, after), Offset.zero);
-        expect(before.disposed, isTrue);
+        final List<({Rect rect, Color color, PaintingStyle style})> fills = spy
+            .rects
+            .where(
+              (({Rect rect, Color color, PaintingStyle style}) r) =>
+                  r.style == PaintingStyle.fill,
+            )
+            .toList();
+        expect(fills, hasLength(1));
+        expect(fills.single.color.toARGB32(), stripeBg.toARGB32());
+        expect(fills.single.rect, const Rect.fromLTWH(0, 20, 240, 20));
         expect(
-          before.rects.any(
+          fills.any(
             (({Rect rect, Color color, PaintingStyle style}) r) =>
                 r.color.toARGB32() == headerBg.toARGB32(),
           ),
-          isTrue,
+          isFalse,
         );
-        expect(before.lines, isEmpty);
-        expect(after.lines, hasLength(4));
-        expect(
-          after.rrects.any(
-            (({RRect rrect, Color color, PaintingStyle style}) r) =>
-                r.color.toARGB32() == borderCol.toARGB32() &&
-                r.style == PaintingStyle.stroke,
+      },
+    );
+
+    // Mutations:
+    // (a) Query child getMinIntrinsicWidth unconditionally in pass 1 ->
+    //     minQueries > 0.
+    // (b) Return columnMax without honouring minTotal -> widths stay
+    //     [50, 100, 150] (sum 300) instead of [80, 160, 240] (sum 480).
+    testWidgets(
+      'fitting non-spanning RenderMarkdownTable honours minTotal > Σmax '
+      'proportionally without querying child min intrinsic widths',
+      (WidgetTester tester) async {
+        // Arithmetic from resolveAutoTableColumnWidths(columnMin: [50, 100,
+        // 150], columnMax: [50, 100, 150], spanning: [], available: 480,
+        // minTotal: 480):
+        // - Σmax = 50 + 100 + 150 = 300 <= 480, so pass 1 short-circuits with
+        //   zero getMinIntrinsicWidth calls.
+        // - Excess minTotal - Σmax = 480 - 300 = 180 distributes in proportion
+        //   to columnMax / Σmax:
+        //   col 0: 50  + 180 * (50  / 300) = 50  + 30 = 80
+        //   col 1: 100 + 180 * (100 / 300) = 100 + 60 = 160
+        //   col 2: 150 + 180 * (150 / 300) = 150 + 90 = 240
+        //   Sum = 80 + 160 + 240 = 480.
+        int minQueries = 0;
+        void onMinQuery() {
+          minQueries++;
+        }
+
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints.tightFor(width: 480.0),
+                child: MarkdownTable(
+                  columnCount: 3,
+                  rowCount: 1,
+                  hasHeaderRow: false,
+                  textDirection: TextDirection.ltr,
+                  minColumnWidth: 20.0,
+                  borderColor: const Color(0xFF778899),
+                  borderWidth: 1.0,
+                  borderRadius: 0.0,
+                  headerBackground: null,
+                  stripeBackground: null,
+                  cells: <MarkdownTableCell>[
+                    MarkdownTableCell(
+                      row: 0,
+                      column: 0,
+                      colspan: 1,
+                      child: _CompressibleCell(
+                        minWidth: 20,
+                        maxWidth: 50,
+                        height: 20,
+                        onMinIntrinsicWidthQuery: onMinQuery,
+                      ),
+                    ),
+                    MarkdownTableCell(
+                      row: 0,
+                      column: 1,
+                      colspan: 1,
+                      child: _CompressibleCell(
+                        minWidth: 20,
+                        maxWidth: 100,
+                        height: 20,
+                        onMinIntrinsicWidthQuery: onMinQuery,
+                      ),
+                    ),
+                    MarkdownTableCell(
+                      row: 0,
+                      column: 2,
+                      colspan: 1,
+                      child: _CompressibleCell(
+                        minWidth: 20,
+                        maxWidth: 150,
+                        height: 20,
+                        onMinIntrinsicWidthQuery: onMinQuery,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
           ),
-          isTrue,
         );
+        expect(tester.takeException(), isNull);
+
+        final RenderMarkdownTable table = tester
+            .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
+        expect(minQueries, 0);
+        expect(table.debugColumnWidths, const <double>[80.0, 160.0, 240.0]);
+        expect(
+          table.debugColumnWidths.fold<double>(
+            0.0,
+            (double a, double b) => a + b,
+          ),
+          closeTo(480.0, 1e-6),
+        );
+        expect(table.size.width, closeTo(480.0, 1e-6));
+        expect(
+          table.getMaxIntrinsicWidth(double.infinity),
+          closeTo(300.0, 1e-6),
+        );
+        expect(minQueries, 0);
+      },
+    );
+
+    // Mutations:
+    // (a) Allocate a fresh SemanticsNode per row on every assemble -> the
+    //     first row node id changes after shrinking to 2 rows.
+    // (b) Retain stale _rowSemanticsNodes entries past _rowCount -> 3 row
+    //     nodes remain after shrinking to 2 rows.
+    // (c) Emit a row SemanticsNode for a row with no cells -> 3 row nodes
+    //     appear when row 1 has no cells.
+    testWidgets(
+      'RenderMarkdownTable.assembleSemanticsNode preserves row nodes across '
+      'in-place shrinks, prunes stale rows, and skips empty rows',
+      (WidgetTester tester) async {
+        final SemanticsHandle semHandle = tester.ensureSemantics();
+        try {
+          Widget buildTable({
+            required int rowCount,
+            required List<MarkdownTableCell> cells,
+          }) {
+            return MaterialApp(
+              home: Scaffold(
+                body: Align(
+                  alignment: Alignment.topLeft,
+                  child: MarkdownTable(
+                    columnCount: 2,
+                    rowCount: rowCount,
+                    hasHeaderRow: true,
+                    textDirection: TextDirection.ltr,
+                    minColumnWidth: 24.0,
+                    borderColor: const Color(0xFF778899),
+                    borderWidth: 1.0,
+                    borderRadius: 0.0,
+                    headerBackground: null,
+                    stripeBackground: null,
+                    cells: cells,
+                  ),
+                ),
+              ),
+            );
+          }
+
+          List<SemanticsNode> childrenOf(SemanticsNode node) {
+            final List<SemanticsNode> result = <SemanticsNode>[];
+            node.visitChildren((SemanticsNode child) {
+              result.add(child);
+              return true;
+            });
+            return result;
+          }
+
+          // 1. Initial 3-row table.
+          await tester.pumpWidget(
+            buildTable(
+              rowCount: 3,
+              cells: const <MarkdownTableCell>[
+                MarkdownTableCell(
+                  row: 0,
+                  column: 0,
+                  colspan: 1,
+                  isHeader: true,
+                  child: SizedBox(width: 100, height: 24, child: Text('H0')),
+                ),
+                MarkdownTableCell(
+                  row: 0,
+                  column: 1,
+                  colspan: 1,
+                  isHeader: true,
+                  child: SizedBox(width: 120, height: 24, child: Text('H1')),
+                ),
+                MarkdownTableCell(
+                  row: 1,
+                  column: 0,
+                  colspan: 1,
+                  child: SizedBox(width: 100, height: 32, child: Text('A1')),
+                ),
+                MarkdownTableCell(
+                  row: 1,
+                  column: 1,
+                  colspan: 1,
+                  child: SizedBox(width: 120, height: 32, child: Text('B1')),
+                ),
+                MarkdownTableCell(
+                  row: 2,
+                  column: 0,
+                  colspan: 1,
+                  child: SizedBox(width: 100, height: 40, child: Text('A2')),
+                ),
+                MarkdownTableCell(
+                  row: 2,
+                  column: 1,
+                  colspan: 1,
+                  child: SizedBox(width: 120, height: 40, child: Text('B2')),
+                ),
+              ],
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+
+          final Finder tableFinder = find.byType(MarkdownTable);
+          final RenderMarkdownTable render = tester
+              .renderObject<RenderMarkdownTable>(tableFinder);
+          final SemanticsNode tableSem1 = tester.getSemantics(tableFinder);
+          expect(tableSem1.getSemanticsData().role, SemanticsRole.table);
+          final List<SemanticsNode> rows1 = childrenOf(tableSem1);
+          expect(rows1, hasLength(3));
+          for (int r = 0; r < 3; r++) {
+            expect(rows1[r].getSemanticsData().role, SemanticsRole.row);
+            expect(childrenOf(rows1[r]), isNotEmpty);
+            expect(
+              rows1[r].rect,
+              Rect.fromLTWH(
+                0.0,
+                render.debugRowTops[r],
+                render.size.width,
+                render.debugRowHeights[r],
+              ),
+            );
+          }
+          final int firstRowId = rows1[0].id;
+
+          // 2. Shrink in place to 2 rows with distinct dimensions.
+          await tester.pumpWidget(
+            buildTable(
+              rowCount: 2,
+              cells: const <MarkdownTableCell>[
+                MarkdownTableCell(
+                  row: 0,
+                  column: 0,
+                  colspan: 1,
+                  isHeader: true,
+                  child: SizedBox(width: 110, height: 28, child: Text('H0')),
+                ),
+                MarkdownTableCell(
+                  row: 0,
+                  column: 1,
+                  colspan: 1,
+                  isHeader: true,
+                  child: SizedBox(width: 130, height: 28, child: Text('H1')),
+                ),
+                MarkdownTableCell(
+                  row: 1,
+                  column: 0,
+                  colspan: 1,
+                  child: SizedBox(width: 110, height: 36, child: Text('A1')),
+                ),
+                MarkdownTableCell(
+                  row: 1,
+                  column: 1,
+                  colspan: 1,
+                  child: SizedBox(width: 130, height: 36, child: Text('B1')),
+                ),
+              ],
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+
+          expect(
+            identical(
+              tester.renderObject<RenderMarkdownTable>(tableFinder),
+              render,
+            ),
+            isTrue,
+          );
+          final SemanticsNode tableSem2 = tester.getSemantics(tableFinder);
+          expect(tableSem2.getSemanticsData().role, SemanticsRole.table);
+          final List<SemanticsNode> rows2 = childrenOf(tableSem2);
+          expect(rows2, hasLength(2));
+          expect(rows2[0].id, firstRowId);
+          expect(render.size.width, closeTo(240.0, 1e-6));
+          expect(render.debugRowTops, const <double>[0.0, 28.0]);
+          expect(render.debugRowHeights, const <double>[28.0, 36.0]);
+          for (int r = 0; r < 2; r++) {
+            expect(rows2[r].getSemanticsData().role, SemanticsRole.row);
+            expect(childrenOf(rows2[r]), isNotEmpty);
+            expect(
+              rows2[r].rect,
+              Rect.fromLTWH(
+                0.0,
+                render.debugRowTops[r],
+                render.size.width,
+                render.debugRowHeights[r],
+              ),
+            );
+          }
+
+          // 3. Re-pump with 3 rows where row 1 has no cells.
+          await tester.pumpWidget(
+            buildTable(
+              rowCount: 3,
+              cells: const <MarkdownTableCell>[
+                MarkdownTableCell(
+                  row: 0,
+                  column: 0,
+                  colspan: 1,
+                  isHeader: true,
+                  child: SizedBox(width: 110, height: 24, child: Text('H0')),
+                ),
+                MarkdownTableCell(
+                  row: 0,
+                  column: 1,
+                  colspan: 1,
+                  isHeader: true,
+                  child: SizedBox(width: 130, height: 24, child: Text('H1')),
+                ),
+                MarkdownTableCell(
+                  row: 2,
+                  column: 0,
+                  colspan: 1,
+                  child: SizedBox(width: 110, height: 34, child: Text('A2')),
+                ),
+                MarkdownTableCell(
+                  row: 2,
+                  column: 1,
+                  colspan: 1,
+                  child: SizedBox(width: 130, height: 34, child: Text('B2')),
+                ),
+              ],
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+
+          expect(
+            identical(
+              tester.renderObject<RenderMarkdownTable>(tableFinder),
+              render,
+            ),
+            isTrue,
+          );
+          final SemanticsNode tableSem3 = tester.getSemantics(tableFinder);
+          expect(tableSem3.getSemanticsData().role, SemanticsRole.table);
+          final List<SemanticsNode> rows3 = childrenOf(tableSem3);
+          expect(rows3, hasLength(2));
+          expect(rows3[0].id, firstRowId);
+          expect(rows3[0].getSemanticsData().role, SemanticsRole.row);
+          expect(rows3[1].getSemanticsData().role, SemanticsRole.row);
+          expect(childrenOf(rows3[0]), isNotEmpty);
+          expect(childrenOf(rows3[1]), isNotEmpty);
+          expect(
+            rows3[0].rect,
+            Rect.fromLTWH(
+              0.0,
+              render.debugRowTops[0],
+              render.size.width,
+              render.debugRowHeights[0],
+            ),
+          );
+          expect(
+            rows3[1].rect,
+            Rect.fromLTWH(
+              0.0,
+              render.debugRowTops[2],
+              render.size.width,
+              render.debugRowHeights[2],
+            ),
+          );
+        } finally {
+          semHandle.dispose();
+        }
       },
     );
   });
