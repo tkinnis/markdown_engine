@@ -1710,6 +1710,7 @@ _executeGateSuites(
 }) async {
   final ReleaseCompareCliOptions options = plan.options;
   final LayoutPurpose purpose = options.purpose;
+  final AcceptedRun acceptedRun = AcceptedRun(purpose, card: options.card);
   final (String, String)? presetPair =
       plan.selected.githubPresetWorkloads.isEmpty
       ? null
@@ -1764,6 +1765,7 @@ _executeGateSuites(
     ];
     core = await runLayoutSuite(
       purpose: purpose,
+      card: options.card,
       workloads: ids,
       gated: <String>{
         for (final String id in ids)
@@ -1795,6 +1797,7 @@ _executeGateSuites(
       ...core,
       ...await runGithubPresetRows(
         purpose: purpose,
+        card: options.card,
         pair: presetPair,
         workloads: <String>[
           for (final CoreWorkloadSpec w in plan.selected.githubPresetWorkloads)
@@ -1835,7 +1838,7 @@ _executeGateSuites(
       rounds: options.rounds,
       tiny: options.tiny,
       jsonOutput: options.jsonOutput,
-      applyAcceptedRows: acceptedMeasureApplies(AcceptedMeasure.time, purpose),
+      acceptedRun: acceptedRun,
       acceptedRowTable: acceptedRowTable,
       invokeFlutterBench: invokeFlutterBench,
       cpu: plan.runner,
@@ -1861,10 +1864,12 @@ const String githubPresetShowcaseSource = 'doc/SHOWCASE.md';
 /// counts each row's work on the preset count builds [countAotOf] of the two
 /// sides through [run] ([measureInstructionDelta], the counting every core
 /// row's work uses), and decides it with [decideWorkRule] as a counted row,
-/// reading owner-accepted work entries from [acceptedRowTable] when the
-/// purpose applies them. Every row is gated.
+/// reading the owner-accepted work entries of [acceptedRowTable] that apply to
+/// the run of [purpose] and [card] ([AcceptedRun.applies]). Every row is
+/// gated.
 Future<List<CoreLayoutResult>> runGithubPresetRows({
   required LayoutPurpose purpose,
+  String? card,
   required (String, String) pair,
   required List<String> workloads,
   required String Function(String side, int slot) countAotOf,
@@ -1904,13 +1909,12 @@ Future<List<CoreLayoutResult>> runGithubPresetRows({
             time: const <String, PooledStats>{},
             work: work,
             countedOnly: true,
-            acceptedWork: acceptedMeasureApplies(AcceptedMeasure.work, purpose)
-                ? acceptedAllowanceOf(
-                    w,
-                    AcceptedMeasure.work,
-                    table: acceptedRowTable,
-                  )
-                : null,
+            acceptedWork: acceptedAllowanceOf(
+              w,
+              AcceptedMeasure.work,
+              run: AcceptedRun(purpose, card: card),
+              table: acceptedRowTable,
+            ),
           ),
         );
       }(),
@@ -2212,7 +2216,7 @@ _runFlutterInterleavedSuite({
   required int rounds,
   required bool tiny,
   required bool jsonOutput,
-  bool applyAcceptedRows = false,
+  AcceptedRun? acceptedRun,
   List<AcceptedRow> acceptedRowTable = acceptedRows,
   FlutterBenchInvoker? invokeFlutterBench,
   CpuUnitRunner? cpu,
@@ -2287,7 +2291,7 @@ _runFlutterInterleavedSuite({
     workloads: workloads,
     referencePayloadsByWorkload: executed.referenceByTarget,
     candidatePayloadsByWorkload: executed.candidateByTarget,
-    applyAcceptedRows: applyAcceptedRows,
+    acceptedRun: acceptedRun,
     acceptedRowTable: acceptedRowTable,
   );
   return (workloads: aggregated.workloads, rssChecks: aggregated.rssChecks);
@@ -2327,7 +2331,9 @@ Future<WorkerRoundPayload> _invokeFlutterBench({
 }
 
 /// Aggregates per-workload latency and per-workload peak RSS across rounds from
-/// isolated `flutter_tester` processes (`RELEASE_COMPARE_WORKLOAD=<id>`).
+/// isolated `flutter_tester` processes (`RELEASE_COMPARE_WORKLOAD=<id>`),
+/// reading owner-accepted time entries from [acceptedRowTable] that apply to
+/// [acceptedRun] (none when it is `null`).
 ({
   List<WorkloadComparisonResult> workloads,
   List<RssComparisonResult> rssChecks,
@@ -2336,7 +2342,7 @@ aggregateFlutterWorkloadRounds({
   required List<FlutterWorkloadDescriptor> workloads,
   required Map<String, List<WorkerRoundPayload>> referencePayloadsByWorkload,
   required Map<String, List<WorkerRoundPayload>> candidatePayloadsByWorkload,
-  bool applyAcceptedRows = false,
+  AcceptedRun? acceptedRun,
   List<AcceptedRow> acceptedRowTable = acceptedRows,
 }) {
   final List<WorkloadComparisonResult> comparisons =
@@ -2385,13 +2391,14 @@ aggregateFlutterWorkloadRounds({
         referenceRoundSamples: refTimedSamples,
         candidateRoundSamples: candTimedSamples,
         schedule: buildRoundOrderSchedule(refMedians.length),
-        acceptedTime: applyAcceptedRows
-            ? acceptedAllowanceOf(
+        acceptedTime: acceptedRun == null
+            ? null
+            : acceptedAllowanceOf(
                 descriptor.id,
                 AcceptedMeasure.time,
+                run: acceptedRun,
                 table: acceptedRowTable,
-              )
-            : null,
+              ),
       ),
     );
 
@@ -2411,7 +2418,9 @@ aggregateFlutterWorkloadRounds({
 
 /// Aggregates Flutter widget benchmark medians and per-workload peak RSS across
 /// interleaved `flutter test` rounds (ordered smallest-to-largest footprint so
-/// heavy `550 KB` guide builds never mask smaller workloads' peak RSS).
+/// heavy `550 KB` guide builds never mask smaller workloads' peak RSS),
+/// reading owner-accepted time entries from [acceptedRowTable] that apply to
+/// [acceptedRun] (none when it is `null`).
 ({
   List<WorkloadComparisonResult> workloads,
   List<RssComparisonResult> rssChecks,
@@ -2421,7 +2430,7 @@ aggregateFlutterSuiteRounds({
   required List<WorkerRoundPayload> refRounds,
   required List<WorkerRoundPayload> candRounds,
   List<RoundExecutionOrder>? schedule,
-  bool applyAcceptedRows = false,
+  AcceptedRun? acceptedRun,
   List<AcceptedRow> acceptedRowTable = acceptedRows,
 }) {
   final List<WorkloadComparisonResult> comparisons =
@@ -2465,13 +2474,14 @@ aggregateFlutterSuiteRounds({
         referenceRoundSamples: refTimedSamples,
         candidateRoundSamples: candTimedSamples,
         schedule: schedule,
-        acceptedTime: applyAcceptedRows
-            ? acceptedAllowanceOf(
+        acceptedTime: acceptedRun == null
+            ? null
+            : acceptedAllowanceOf(
                 descriptor.id,
                 AcceptedMeasure.time,
+                run: acceptedRun,
                 table: acceptedRowTable,
-              )
-            : null,
+              ),
       ),
     );
 

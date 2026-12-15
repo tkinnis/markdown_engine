@@ -411,8 +411,7 @@ final class CoreWorkRuleDecision {
     this.acceptedLabel,
     this.acceptedCauses = const <String>[],
     this.baseDebt = const <BaseDebt>[],
-    bool? workCountsFinite,
-  }) : _workCountsFiniteOverride = workCountsFinite;
+  });
 
   /// Work deltas per pair (`H/R`, `H/B`, `B/R`, `R'/R`).
   final Map<String, WorkDelta> work;
@@ -428,12 +427,11 @@ final class CoreWorkRuleDecision {
   final bool workBlocks;
 
   /// Whether the work result is void: R′/R work lies outside
-  /// `±`[workVoidBand], the H/R, H/B or R′/R delta (or B/R on a card row with
-  /// an owner-accepted work entry) is not finite (a count that read nothing),
-  /// or a steady sample of a row in `countRuntimeFlags` lies more than
-  /// [steadySpreadLimit] from its run's steady median ([WorkDelta.spreadVoid])
-  /// or a run did not see the step before its steady samples
-  /// ([WorkDelta.stepMissing]).
+  /// `±`[workVoidBand], the H/R, H/B or R′/R delta is not finite (a count
+  /// that read nothing), or a steady sample of a row in `countRuntimeFlags`
+  /// lies more than [steadySpreadLimit] from its run's steady median
+  /// ([WorkDelta.spreadVoid]) or a run did not see the step before its steady
+  /// samples ([WorkDelta.stepMissing]).
   final bool workVoid;
 
   /// `card` for a work block in a card run.
@@ -472,15 +470,11 @@ final class CoreWorkRuleDecision {
   /// The row's verdict.
   final WorkloadVerdict verdict;
 
-  final bool? _workCountsFiniteOverride;
-
   /// Whether the RSS ratio exceeds `1.10`.
   bool get rssBlocks => rssRatio > defaultMaxRssRatio + 1e-12;
 
-  /// Whether the H/R, H/B and R′/R work deltas present (and B/R on a card row
-  /// with an owner-accepted work entry) are all finite.
-  bool get workCountsFinite =>
-      _workCountsFiniteOverride ?? _workCountsFinite(work);
+  /// Whether the H/R, H/B and R′/R work deltas present are all finite.
+  bool get workCountsFinite => _workCountsFinite(work);
 
   /// Whether a pair's steady samples spread more than [steadySpreadLimit].
   bool get workSpreadVoid => _workSpreadVoid(work);
@@ -569,16 +563,14 @@ final class CoreWorkRuleDecision {
 /// (a void row never has the same work); RSS above `1.10` blocks; and the
 /// verdict is BLOCK, then REVIEW, then LISTED, then PASS.
 ///
-/// When [acceptedWork] is provided, a release run blocks at
-/// `[workLine] + acceptedWork.allowance` and a card run blocks at
-/// `[workLine] + remaining` (where
-/// `remaining = max(0, acceptedWork.allowance - max(0, B/R))`), listing a
-/// gated work delta in `[[workLine], ceiling)` with `acceptedWork.label`;
-/// because B/R sets the card ceiling, a non-finite B/R delta on a card row
-/// with [acceptedWork] voids the row's work (`REVIEW`), and card-run base debt
-/// counts B/R and H/R work at the line at or above
-/// `[workLine] + acceptedWork.allowance` and H/B work at the line it is judged
-/// against (`[workLine] + remaining`). When [acceptedTime] is provided on a
+/// When [acceptedWork] is provided, the gated work delta (H/R in a release
+/// run, the card's own H/B in a card run) blocks at
+/// `[workLine] + acceptedWork.allowance` and is listed with
+/// `acceptedWork.label` in `[[workLine], [workLine] + acceptedWork.allowance)`.
+/// A card run's entry accepts the card's cost and none of the base's, so its
+/// base debt counts H/R and H/B work at or above
+/// `[workLine] + acceptedWork.allowance` and B/R work at [workLine]. When
+/// [acceptedTime] is provided on a
 /// release run, `timeBlocks` uses `acceptedTime.allowance` in place of
 /// [timeBlockRatio], and an H/R estimate in
 /// `([timeBlockRatio], acceptedTime.allowance]` carries `acceptedTime.label`
@@ -588,8 +580,7 @@ final class CoreWorkRuleDecision {
 /// With [countedOnly] the row is a counted row (a GitHub-preset row): [work]
 /// holds its gated pair alone (`H/B` in a card run, `H/R` otherwise) and
 /// [time] is empty, so the work line, the non-finite void and [acceptedWork]
-/// decide it, with no A/A, time, base-debt or RSS measure; with no `0.2.1`
-/// figure a card's base has spent none of [acceptedWork]. Any other shape
+/// decide it, with no A/A, time, base-debt or RSS measure. Any other shape
 /// throws an [ArgumentError].
 CoreWorkRuleDecision decideWorkRule({
   required Map<String, PooledStats> time,
@@ -621,27 +612,15 @@ CoreWorkRuleDecision decideWorkRule({
   }
   bool atLine(String pair, [double line = workLine]) =>
       work[pair]!.delta >= line - 1e-12;
-  final bool countsFinite = _workCountsFinite(
-    work,
-    includeBaseVsRef: card && acceptedWork != null && !countedOnly,
-  );
+  final bool countsFinite = _workCountsFinite(work);
   final bool workVoid =
       !countsFinite ||
       _workSpreadVoid(work) ||
       work.values.any((WorkDelta d) => d.stepMissing) ||
       (!countedOnly && work["R'/R"]!.delta.abs() > workVoidBand + 1e-12);
-  final double workAllowance = acceptedWork?.allowance ?? 0.0;
-  final double refWorkLine = workLine + workAllowance;
-  final double gatedWorkLine;
-  if (card && acceptedWork != null) {
-    final double spent = countedOnly ? 0.0 : math.max(0.0, work['B/R']!.delta);
-    final double remaining = math.max(0.0, workAllowance - spent);
-    gatedWorkLine = workLine + remaining;
-  } else {
-    gatedWorkLine = refWorkLine;
-  }
+  final double acceptedWorkLine = workLine + (acceptedWork?.allowance ?? 0.0);
   final String gatedPair = card ? 'H/B' : 'H/R';
-  final bool workBlocks = !workVoid && atLine(gatedPair, gatedWorkLine);
+  final bool workBlocks = !workVoid && atLine(gatedPair, acceptedWorkLine);
   final bool workWithinAccepted =
       !workVoid &&
       !workBlocks &&
@@ -668,9 +647,9 @@ CoreWorkRuleDecision decideWorkRule({
     final String? workDebt = workVoid
         ? null
         : baseDebtCause(
-            headVsRef: atLine('H/R', refWorkLine),
-            headVsBase: atLine('H/B', gatedWorkLine),
-            baseVsRef: atLine('B/R', refWorkLine),
+            headVsRef: atLine('H/R', acceptedWorkLine),
+            headVsBase: atLine('H/B', acceptedWorkLine),
+            baseVsRef: atLine('B/R'),
           );
     if (workDebt != null) {
       baseDebt.add(
@@ -726,7 +705,6 @@ CoreWorkRuleDecision decideWorkRule({
     rssRatio: rssRatio,
     workBlocks: workBlocks,
     workVoid: workVoid,
-    workCountsFinite: countsFinite,
     workCause: workBlocks && card ? 'card' : null,
     timeBlocks: timeBlocks,
     timeOverReference: timeOverReference,
@@ -743,14 +721,10 @@ CoreWorkRuleDecision decideWorkRule({
 bool _workSpreadVoid(Map<String, WorkDelta> work) =>
     work.values.any((WorkDelta d) => d.spreadVoid);
 
-bool _workCountsFinite(
-  Map<String, WorkDelta> work, {
-  bool includeBaseVsRef = false,
-}) => <String>[
+bool _workCountsFinite(Map<String, WorkDelta> work) => <String>[
   'H/R',
   'H/B',
   "R'/R",
-  if (includeBaseVsRef) 'B/R',
 ].every((String p) => work[p]?.logDelta.isFinite ?? true);
 
 double? _r6(double v) =>

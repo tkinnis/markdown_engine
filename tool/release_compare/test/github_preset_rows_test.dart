@@ -1083,6 +1083,7 @@ void main() {
         acceptedRowTable: const <AcceptedRow>[
           AcceptedRow(
             workload: acceptedRow,
+            scope: AcceptedScope.card('gh'),
             measure: AcceptedMeasure.work,
             allowance: 0.005,
             decision: 'owner test decision',

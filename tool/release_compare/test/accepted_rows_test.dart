@@ -8,6 +8,9 @@ import 'package:markdown_engine_release_compare/release_compare.dart';
 const String _coreId = 'core_guide_550kb_parse_html_gfm';
 const String _coreTimeId = 'core_html_heavy_parse_html_default';
 const String _flutterId = 'flutter_html_heavy_view_first_build';
+const String _card = 'w2';
+const AcceptedRun _releaseRun = AcceptedRun(LayoutPurpose.release);
+const AcceptedRun _cardRun = AcceptedRun(LayoutPurpose.card, card: _card);
 
 final class _SteadyFlutterClock implements CpuClock {
   int _reads = 0;
@@ -148,6 +151,15 @@ void main() {
     const List<AcceptedRow> singleWorkTable = <AcceptedRow>[
       AcceptedRow(
         workload: _coreId,
+        scope: AcceptedScope.release(),
+        measure: AcceptedMeasure.work,
+        allowance: 0.0008,
+        decision: 'test decision',
+        cause: 'test cause',
+      ),
+      AcceptedRow(
+        workload: _coreId,
+        scope: AcceptedScope.card(_card),
         measure: AcceptedMeasure.work,
         allowance: 0.0008,
         decision: 'test decision',
@@ -162,6 +174,7 @@ void main() {
       final AcceptedAllowance allowance = acceptedAllowanceOf(
         _coreId,
         AcceptedMeasure.work,
+        run: _releaseRun,
         table: singleWorkTable,
       )!;
 
@@ -214,72 +227,80 @@ void main() {
       expect(_coreReport(LayoutPurpose.release, passed).exitCode, 0);
     });
 
-    test(
-      '2. card run deducts B/R from the work allowance: B/R 0.0% with '
-      'H/B +0.12% is LISTED, B/R +0.08% with H/B +0.10% is BLOCK, and '
-      'B/R +0.08% with H/B +0.03% is PASS without base debt '
-      '(Mutation: apply workLine + allowance to H/B without deducting B/R)',
-      () {
-        final AcceptedAllowance allowance = acceptedAllowanceOf(
-          _coreId,
-          AcceptedMeasure.work,
-          table: singleWorkTable,
-        )!;
+    test("2. card run judges the card's own H/B work against workLine + "
+        'allowance whatever B/R is: B/R 0.0% or +0.08% with H/B +0.12% is '
+        'LISTED, H/B +0.18% is BLOCK, and H/B +0.03% is PASS without base debt '
+        '(Mutation: deduct a positive B/R from the allowance)', () {
+      final AcceptedAllowance allowance = acceptedAllowanceOf(
+        _coreId,
+        AcceptedMeasure.work,
+        run: _cardRun,
+        table: singleWorkTable,
+      )!;
 
-        final CoreWorkRuleDecision addsCost = _cardWorkDecision(
-          brWork: 0.0,
-          hbWork: 0.0012,
-          acceptedWork: allowance,
-        );
-        expect(addsCost.verdict, WorkloadVerdict.listed);
-        expect(addsCost.acceptedLabel, 'listed: accepted (test decision)');
-        expect(addsCost.labels, <String>['listed: accepted (test decision)']);
-        expect(addsCost.baseDebt, isEmpty);
-        final GateRunReport addsReport = _coreReport(
-          LayoutPurpose.card,
-          addsCost,
-        );
-        expect(addsReport.exitCode, 4);
-        expect(
-          addsReport.formatText(referenceSummary: 'r', candidateSummary: 'c'),
-          contains(
-            'listed: accepted (test decision): work H/B +0.120% (test cause)',
-          ),
-        );
+      final CoreWorkRuleDecision addsCost = _cardWorkDecision(
+        brWork: 0.0,
+        hbWork: 0.0012,
+        acceptedWork: allowance,
+      );
+      expect(addsCost.verdict, WorkloadVerdict.listed);
+      expect(addsCost.acceptedLabel, 'listed: accepted (test decision)');
+      expect(addsCost.labels, <String>['listed: accepted (test decision)']);
+      expect(addsCost.baseDebt, isEmpty);
+      final GateRunReport addsReport = _coreReport(
+        LayoutPurpose.card,
+        addsCost,
+      );
+      expect(addsReport.exitCode, 4);
+      expect(
+        addsReport.formatText(referenceSummary: 'r', candidateSummary: 'c'),
+        contains(
+          'listed: accepted (test decision): work H/B +0.120% (test cause)',
+        ),
+      );
 
-        final CoreWorkRuleDecision spentBase = _cardWorkDecision(
-          brWork: 0.0008,
-          hbWork: 0.0010,
-          acceptedWork: allowance,
-        );
-        expect(spentBase.verdict, WorkloadVerdict.block);
-        expect(spentBase.workCause, 'card');
-        expect(spentBase.acceptedLabel, isNull);
-        expect(spentBase.labels, <String>['work (card)']);
-        expect(_coreReport(LayoutPurpose.card, spentBase).exitCode, 1);
+      final CoreWorkRuleDecision baseOverRef = _cardWorkDecision(
+        brWork: 0.0008,
+        hbWork: 0.0012,
+        acceptedWork: allowance,
+      );
+      expect(baseOverRef.verdict, WorkloadVerdict.listed);
+      expect(baseOverRef.acceptedLabel, 'listed: accepted (test decision)');
+      expect(_coreReport(LayoutPurpose.card, baseOverRef).exitCode, 4);
 
-        final CoreWorkRuleDecision underLine = _cardWorkDecision(
-          brWork: 0.0008,
-          hbWork: 0.0003,
-          acceptedWork: allowance,
-        );
-        expect(underLine.verdict, WorkloadVerdict.pass);
-        expect(underLine.acceptedLabel, isNull);
-        expect(underLine.labels, isEmpty);
-        expect(underLine.baseDebt, isEmpty);
-        expect(_coreReport(LayoutPurpose.card, underLine).exitCode, 0);
-      },
-    );
+      final CoreWorkRuleDecision overAllowance = _cardWorkDecision(
+        brWork: 0.0,
+        hbWork: 0.0018,
+        acceptedWork: allowance,
+      );
+      expect(overAllowance.verdict, WorkloadVerdict.block);
+      expect(overAllowance.workCause, 'card');
+      expect(overAllowance.acceptedLabel, isNull);
+      expect(overAllowance.labels, <String>['work (card)']);
+      expect(_coreReport(LayoutPurpose.card, overAllowance).exitCode, 1);
+
+      final CoreWorkRuleDecision underLine = _cardWorkDecision(
+        brWork: 0.0008,
+        hbWork: 0.0003,
+        acceptedWork: allowance,
+      );
+      expect(underLine.verdict, WorkloadVerdict.pass);
+      expect(underLine.acceptedLabel, isNull);
+      expect(underLine.labels, isEmpty);
+      expect(underLine.baseDebt, isEmpty);
+      expect(_coreReport(LayoutPurpose.card, underLine).exitCode, 0);
+    });
 
     test(
       '3. two work entries on one row sum their allowances (0.0005 + 0.0003): '
       'release line is workLine + 0.0008, and card run with B/R +0.05% lists '
-      'H/B +0.12% and blocks H/B +0.14% '
+      'H/B +0.17% and blocks H/B +0.18% '
       '(Mutation: use only the newest entry\'s allowance in the release run)',
       () {
         const List<AcceptedRow> twoEntries = <AcceptedRow>[
           AcceptedRow(
             workload: _coreId,
+            scope: AcceptedScope.release(),
             measure: AcceptedMeasure.work,
             allowance: 0.0005,
             decision: 'test decision 1',
@@ -287,6 +308,7 @@ void main() {
           ),
           AcceptedRow(
             workload: _coreId,
+            scope: AcceptedScope.release(),
             measure: AcceptedMeasure.work,
             allowance: 0.0003,
             decision: 'test decision 2',
@@ -296,6 +318,7 @@ void main() {
         final AcceptedAllowance sum = acceptedAllowanceOf(
           _coreId,
           AcceptedMeasure.work,
+          run: _releaseRun,
           table: twoEntries,
         )!;
         expect(sum.allowance, closeTo(0.0008, 1e-12));
@@ -326,7 +349,7 @@ void main() {
 
         final CoreWorkRuleDecision cardListed = _cardWorkDecision(
           brWork: 0.0005,
-          hbWork: 0.0012,
+          hbWork: 0.0017,
           acceptedWork: sum,
         );
         expect(cardListed.verdict, WorkloadVerdict.listed);
@@ -337,7 +360,7 @@ void main() {
 
         final CoreWorkRuleDecision cardBlocked = _cardWorkDecision(
           brWork: 0.0005,
-          hbWork: 0.0014,
+          hbWork: 0.0018,
           acceptedWork: sum,
         );
         expect(cardBlocked.verdict, WorkloadVerdict.block);
@@ -354,6 +377,7 @@ void main() {
         const List<AcceptedRow> flutterTable = <AcceptedRow>[
           AcceptedRow(
             workload: _flutterId,
+            scope: AcceptedScope.release(),
             measure: AcceptedMeasure.time,
             allowance: 1.043,
             decision: 'test decision',
@@ -363,6 +387,7 @@ void main() {
         final AcceptedAllowance accepted = acceptedAllowanceOf(
           _flutterId,
           AcceptedMeasure.time,
+          run: _releaseRun,
           table: flutterTable,
         )!;
 
@@ -428,10 +453,12 @@ void main() {
 
         final WorkloadComparisonResult cardBlocked = _evaluateFlutter(
           1.035,
-          acceptedTime:
-              acceptedMeasureApplies(AcceptedMeasure.time, LayoutPurpose.card)
-              ? accepted
-              : null,
+          acceptedTime: acceptedAllowanceOf(
+            _flutterId,
+            AcceptedMeasure.time,
+            run: _cardRun,
+            table: flutterTable,
+          ),
         );
         expect(cardBlocked.verdict, WorkloadVerdict.block);
         expect(cardBlocked.acceptedLabel, isNull);
@@ -446,6 +473,7 @@ void main() {
         acceptedAllowanceOf(
           _coreId,
           AcceptedMeasure.work,
+          run: _releaseRun,
           table: const <AcceptedRow>[],
         ),
         isNull,
@@ -454,6 +482,7 @@ void main() {
         acceptedAllowanceOf(
           _flutterId,
           AcceptedMeasure.time,
+          run: _releaseRun,
           table: const <AcceptedRow>[],
         ),
         isNull,
@@ -484,10 +513,11 @@ void main() {
           )
           in <(double, double, WorkloadVerdict, int)>[
             (0.0, 0.0012, WorkloadVerdict.block, 1),
-            (0.0008, 0.0010, WorkloadVerdict.block, 1),
+            (0.0008, 0.0012, WorkloadVerdict.block, 1),
+            (0.0, 0.0018, WorkloadVerdict.block, 1),
             (0.0008, 0.0003, WorkloadVerdict.pass, 0),
-            (0.0005, 0.0012, WorkloadVerdict.block, 1),
-            (0.0005, 0.0014, WorkloadVerdict.block, 1),
+            (0.0005, 0.0017, WorkloadVerdict.block, 1),
+            (0.0005, 0.0018, WorkloadVerdict.block, 1),
           ]) {
         final CoreWorkRuleDecision d = _cardWorkDecision(
           brWork: brWork,
@@ -523,33 +553,297 @@ void main() {
     });
 
     test(
-      'the shipped table accepts +0.29% of work on both GitHub-preset '
-      'mid-edit rows and nothing else '
-      '(Mutation: drop either entry, or change its allowance or measure)',
+      'the shipped table holds the card w1 mid-edit entries, one card w2 work '
+      'entry per row the wave-2 card run blocked on and five release work '
+      'entries, each applying to its own scope only '
+      '(Mutation: drop an entry, or change its scope, allowance, measure or '
+      'decision)',
       () {
-        for (final String id in <String>[
-          'core_div_paragraphs_mid_edit_github',
-          'core_div_paragraphs_mid_edit_github_comment',
-        ]) {
-          final AcceptedAllowance? work = acceptedAllowanceOf(
-            id,
-            AcceptedMeasure.work,
-          );
-          expect(work, isNotNull, reason: id);
-          expect(work!.allowance, closeTo(0.0029, 1e-12), reason: id);
-          expect(
-            acceptedAllowanceOf(id, AcceptedMeasure.time),
-            isNull,
-            reason: id,
-          );
-        }
+        const List<(String, String, double, String)> expected =
+            <(String, String, double, String)>[
+              (
+                'card w1',
+                'core_div_paragraphs_mid_edit_github',
+                0.0029,
+                'owner: mid-edit median on a collection sample',
+              ),
+              (
+                'card w1',
+                'core_div_paragraphs_mid_edit_github_comment',
+                0.0029,
+                'owner: mid-edit median on a collection sample',
+              ),
+              (
+                'card w2',
+                'core_small_parse_html_default',
+                0.0062,
+                'owner: exact source positions and recorded runs',
+              ),
+              (
+                'card w2',
+                'core_small_parse_html_gfm',
+                0.0027,
+                'owner: exact source positions and recorded runs',
+              ),
+              (
+                'card w2',
+                'core_small_parse_html_extended',
+                0.0058,
+                'owner: exact source positions and recorded runs',
+              ),
+              (
+                'card w2',
+                'core_medium_parse_html_default',
+                0.0117,
+                'owner: exact source positions and recorded runs',
+              ),
+              (
+                'card w2',
+                'core_medium_parse_html_commonmark',
+                0.0024,
+                'owner: exact source positions and recorded runs',
+              ),
+              (
+                'card w2',
+                'core_medium_parse_html_gfm',
+                0.0124,
+                'owner: exact source positions and recorded runs',
+              ),
+              (
+                'card w2',
+                'core_medium_parse_html_extended',
+                0.0118,
+                'owner: exact source positions and recorded runs',
+              ),
+              (
+                'card w2',
+                'core_html_heavy_parse_html_default',
+                0.0111,
+                'owner: exact source positions and recorded runs',
+              ),
+              (
+                'card w2',
+                'core_html_heavy_parse_html_gfm',
+                0.0048,
+                'owner: exact source positions and recorded runs',
+              ),
+              (
+                'card w2',
+                'core_html_heavy_parse_html_extended',
+                0.0078,
+                'owner: exact source positions and recorded runs',
+              ),
+              (
+                'card w2',
+                'core_5000_lines_parse_html_default',
+                0.0124,
+                'owner: exact source positions and recorded runs',
+              ),
+              (
+                'card w2',
+                'core_5000_lines_parse_html_gfm',
+                0.0116,
+                'owner: exact source positions and recorded runs',
+              ),
+              (
+                'card w2',
+                'core_5000_lines_parse_html_extended',
+                0.0123,
+                'owner: exact source positions and recorded runs',
+              ),
+              (
+                'card w2',
+                'core_guide_550kb_parse_html_default',
+                0.0129,
+                'owner: exact source positions and recorded runs',
+              ),
+              (
+                'card w2',
+                'core_guide_550kb_parse_html_gfm',
+                0.0331,
+                'owner: exact source positions and recorded runs',
+              ),
+              (
+                'card w2',
+                'core_guide_550kb_parse_html_extended',
+                0.0022,
+                'owner: exact source positions and recorded runs',
+              ),
+              (
+                'card w2',
+                'core_incremental_edit_middle',
+                0.0011,
+                'owner: exact source positions and recorded runs',
+              ),
+              (
+                'card w2',
+                'core_incremental_edit_end',
+                0.0011,
+                'owner: exact source positions and recorded runs',
+              ),
+              (
+                'card w2',
+                'core_incremental_linkdefs_prefix',
+                0.0011,
+                'owner: exact source positions and recorded runs',
+              ),
+              (
+                'card w2',
+                'core_incremental_footnote_reparse_edit',
+                0.0175,
+                'owner: exact source positions and recorded runs',
+              ),
+              (
+                'card w2',
+                'core_streaming_50_chunks',
+                0.0160,
+                'owner: exact source positions and recorded runs',
+              ),
+              (
+                'card w2',
+                'core_incremental_first_edit_only',
+                0.0030,
+                'owner: exact source positions and recorded runs',
+              ),
+              (
+                'card w2',
+                'core_streamed_then_edited',
+                0.0137,
+                'owner: exact source positions and recorded runs',
+              ),
+              (
+                'card w2',
+                'core_html_heavy_parse_html_github',
+                0.0839,
+                'owner: HTML5 tree builder cost',
+              ),
+              (
+                'card w2',
+                'core_html_heavy_parse_html_github_comment',
+                0.0875,
+                'owner: HTML5 tree builder cost',
+              ),
+              (
+                'card w2',
+                'core_showcase_parse_html_github',
+                0.0778,
+                'owner: HTML5 tree builder cost',
+              ),
+              (
+                'card w2',
+                'core_showcase_parse_html_github_comment',
+                0.0838,
+                'owner: HTML5 tree builder cost',
+              ),
+              (
+                'card w2',
+                'core_5000_lines_parse_html_github',
+                0.0121,
+                'owner: exact source positions and recorded runs',
+              ),
+              (
+                'card w2',
+                'core_5000_lines_parse_html_github_comment',
+                0.0125,
+                'owner: exact source positions and recorded runs',
+              ),
+              (
+                'card w2',
+                'core_stray_bold_stream_200_chunks_github',
+                0.0197,
+                'owner: exact source positions and recorded runs',
+              ),
+              (
+                'card w2',
+                'core_stray_bold_stream_200_chunks_github_comment',
+                0.0199,
+                'owner: exact source positions and recorded runs',
+              ),
+              (
+                'release',
+                'core_5000_lines_parse_html_default',
+                0.0131,
+                'owner: wave-2 cost over 0.2.1 accepted',
+              ),
+              (
+                'release',
+                'core_5000_lines_parse_html_gfm',
+                0.0152,
+                'owner: wave-2 cost over 0.2.1 accepted',
+              ),
+              (
+                'release',
+                'core_5000_lines_parse_html_extended',
+                0.0176,
+                'owner: wave-2 cost over 0.2.1 accepted',
+              ),
+              (
+                'release',
+                'core_medium_parse_html_commonmark',
+                0.0058,
+                'owner: wave-2 cost over 0.2.1 accepted',
+              ),
+              (
+                'release',
+                'core_guide_550kb_parse_html_gfm',
+                0.0032,
+                'owner: wave-2 cost over 0.2.1 accepted',
+              ),
+            ];
+        expect(<(String, String, double, String)>[
+          for (final AcceptedRow row in acceptedRows)
+            (row.scope.toString(), row.workload, row.allowance, row.decision),
+        ], expected);
         expect(
-          <String>{for (final AcceptedRow row in acceptedRows) row.workload},
-          <String>{
-            'core_div_paragraphs_mid_edit_github',
-            'core_div_paragraphs_mid_edit_github_comment',
-          },
+          acceptedRows.every(
+            (AcceptedRow row) => row.measure == AcceptedMeasure.work,
+          ),
+          isTrue,
         );
+
+        const Map<String, AcceptedRun> runs = <String, AcceptedRun>{
+          'card w1': AcceptedRun(LayoutPurpose.card, card: 'w1'),
+          'card w2': AcceptedRun(LayoutPurpose.card, card: 'w2'),
+          'release': AcceptedRun(LayoutPurpose.release),
+        };
+        const List<AcceptedRun> otherRuns = <AcceptedRun>[
+          AcceptedRun(LayoutPurpose.card, card: 'w3'),
+          AcceptedRun(LayoutPurpose.calibration),
+        ];
+        for (final (String scope, String id, double allowance, String _)
+            in expected) {
+          for (final MapEntry<String, AcceptedRun> run in runs.entries) {
+            final AcceptedAllowance? work = acceptedAllowanceOf(
+              id,
+              AcceptedMeasure.work,
+              run: run.value,
+            );
+            if (run.key == scope) {
+              expect(work?.allowance, allowance, reason: '$scope $id');
+            } else {
+              expect(
+                expected.any(
+                  ((String, String, double, String) e) =>
+                      e.$1 == run.key && e.$2 == id,
+                ),
+                work != null,
+                reason: '${run.key} $id',
+              );
+            }
+            expect(
+              acceptedAllowanceOf(id, AcceptedMeasure.time, run: run.value),
+              isNull,
+              reason: '${run.key} $id',
+            );
+          }
+          for (final AcceptedRun run in otherRuns) {
+            expect(
+              acceptedAllowanceOf(id, AcceptedMeasure.work, run: run),
+              isNull,
+              reason: '${run.purpose.name} ${run.card} $id',
+            );
+          }
+        }
       },
     );
 
@@ -589,6 +883,7 @@ void main() {
           check(const <AcceptedRow>[
             AcceptedRow(
               workload: 'core_showcase_parse_html_github',
+              scope: AcceptedScope.release(),
               measure: AcceptedMeasure.work,
               allowance: 0.05,
               decision: 'test decision',
@@ -601,6 +896,7 @@ void main() {
           check(const <AcceptedRow>[
             AcceptedRow(
               workload: 'core_showcase_parse_html_github',
+              scope: AcceptedScope.release(),
               measure: AcceptedMeasure.time,
               allowance: 1.05,
               decision: 'test decision',
@@ -617,6 +913,7 @@ void main() {
           check(const <AcceptedRow>[
             AcceptedRow(
               workload: _coreId,
+              scope: AcceptedScope.release(),
               measure: AcceptedMeasure.work,
               allowance: 0.0005,
               decision: 'test decision 1',
@@ -624,6 +921,7 @@ void main() {
             ),
             AcceptedRow(
               workload: _coreId,
+              scope: AcceptedScope.release(),
               measure: AcceptedMeasure.work,
               allowance: 0.0003,
               decision: 'test decision 2',
@@ -631,6 +929,7 @@ void main() {
             ),
             AcceptedRow(
               workload: _flutterId,
+              scope: AcceptedScope.release(),
               measure: AcceptedMeasure.time,
               allowance: 1.043,
               decision: 'test decision',
@@ -644,6 +943,36 @@ void main() {
           check(const <AcceptedRow>[
             AcceptedRow(
               workload: _coreId,
+              scope: AcceptedScope.card(' '),
+              measure: AcceptedMeasure.work,
+              allowance: 0.0008,
+              decision: 'test decision',
+              cause: 'test cause',
+            ),
+          ]),
+          <String>['acceptedRows[0] ($_coreId, work): empty card scope'],
+        );
+        expect(
+          check(const <AcceptedRow>[
+            AcceptedRow(
+              workload: _flutterId,
+              scope: AcceptedScope.card('w2'),
+              measure: AcceptedMeasure.time,
+              allowance: 1.043,
+              decision: 'test decision',
+              cause: 'test cause',
+            ),
+          ]),
+          <String>[
+            'acceptedRows[0] ($_flutterId, time): time entry scoped to card '
+                '"w2" (time entries apply to release runs only)',
+          ],
+        );
+        expect(
+          check(const <AcceptedRow>[
+            AcceptedRow(
+              workload: _coreId,
+              scope: AcceptedScope.release(),
               measure: AcceptedMeasure.work,
               allowance: 0.0008,
               decision: '   ',
@@ -656,6 +985,7 @@ void main() {
           check(const <AcceptedRow>[
             AcceptedRow(
               workload: _coreId,
+              scope: AcceptedScope.release(),
               measure: AcceptedMeasure.work,
               allowance: 0.0008,
               decision: 'test decision',
@@ -668,6 +998,7 @@ void main() {
           check(const <AcceptedRow>[
             AcceptedRow(
               workload: _coreId,
+              scope: AcceptedScope.release(),
               measure: AcceptedMeasure.work,
               allowance: 0.0,
               decision: 'test decision',
@@ -680,6 +1011,7 @@ void main() {
           check(const <AcceptedRow>[
             AcceptedRow(
               workload: _flutterId,
+              scope: AcceptedScope.release(),
               measure: AcceptedMeasure.time,
               allowance: -1.0,
               decision: 'test decision',
@@ -692,6 +1024,7 @@ void main() {
           check(const <AcceptedRow>[
             AcceptedRow(
               workload: _coreTimeId,
+              scope: AcceptedScope.release(),
               measure: AcceptedMeasure.time,
               allowance: timeBlockRatio,
               decision: 'test decision',
@@ -704,6 +1037,7 @@ void main() {
           check(const <AcceptedRow>[
             AcceptedRow(
               workload: _flutterId,
+              scope: AcceptedScope.release(),
               measure: AcceptedMeasure.time,
               allowance: flutterBlockRatio,
               decision: 'test decision',
@@ -716,6 +1050,7 @@ void main() {
           check(const <AcceptedRow>[
             AcceptedRow(
               workload: 'unknown_workload_id',
+              scope: AcceptedScope.release(),
               measure: AcceptedMeasure.work,
               allowance: 0.0008,
               decision: 'test decision',
@@ -728,6 +1063,7 @@ void main() {
           check(const <AcceptedRow>[
             AcceptedRow(
               workload: _flutterId,
+              scope: AcceptedScope.release(),
               measure: AcceptedMeasure.work,
               allowance: 0.0008,
               decision: 'test decision',
@@ -740,6 +1076,7 @@ void main() {
           check(const <AcceptedRow>[
             AcceptedRow(
               workload: _flutterId,
+              scope: AcceptedScope.release(),
               measure: AcceptedMeasure.time,
               allowance: 1.043,
               decision: 'test decision 1',
@@ -747,6 +1084,7 @@ void main() {
             ),
             AcceptedRow(
               workload: _flutterId,
+              scope: AcceptedScope.release(),
               measure: AcceptedMeasure.time,
               allowance: 1.050,
               decision: 'test decision 2',
@@ -758,213 +1096,216 @@ void main() {
       },
     );
 
-    test(
-      '7. suite wiring applies injected accepted rows on release Flutter '
-      'aggregations and core card/release runs, while keeping card Flutter '
-      'and calibration unadjusted '
-      '(Mutation: the driver passes applyAcceptedRows: true for card runs)',
-      () async {
-        const List<AcceptedRow> injected = <AcceptedRow>[
-          AcceptedRow(
-            workload: _flutterId,
-            measure: AcceptedMeasure.time,
-            allowance: 1.043,
-            decision: 'test decision',
-            cause: 'test cause',
-          ),
-          AcceptedRow(
-            workload: _coreId,
-            measure: AcceptedMeasure.work,
-            allowance: 0.0008,
-            decision: 'test decision',
-            cause: 'test cause',
-          ),
-          AcceptedRow(
-            workload: _coreTimeId,
-            measure: AcceptedMeasure.time,
-            allowance: 1.043,
-            decision: 'test decision',
-            cause: 'test cause',
-          ),
-        ];
+    test('7. suite wiring applies injected accepted rows on release Flutter '
+        'aggregations and core card/release runs of their scope, while keeping '
+        'card Flutter, another card and calibration unadjusted '
+        '(Mutation: runLayoutSuite matches entries without its card, or applies '
+        'time entries on card runs)', () async {
+      const List<AcceptedRow> injected = <AcceptedRow>[
+        AcceptedRow(
+          workload: _flutterId,
+          scope: AcceptedScope.release(),
+          measure: AcceptedMeasure.time,
+          allowance: 1.043,
+          decision: 'test decision',
+          cause: 'test cause',
+        ),
+        AcceptedRow(
+          workload: _coreId,
+          scope: AcceptedScope.release(),
+          measure: AcceptedMeasure.work,
+          allowance: 0.0008,
+          decision: 'test decision',
+          cause: 'test cause',
+        ),
+        AcceptedRow(
+          workload: _coreId,
+          scope: AcceptedScope.card(_card),
+          measure: AcceptedMeasure.work,
+          allowance: 0.0008,
+          decision: 'test decision',
+          cause: 'test cause',
+        ),
+        AcceptedRow(
+          workload: _coreTimeId,
+          scope: AcceptedScope.release(),
+          measure: AcceptedMeasure.time,
+          allowance: 1.043,
+          decision: 'test decision',
+          cause: 'test cause',
+        ),
+      ];
 
-        const List<FlutterWorkloadDescriptor> descriptors =
-            <FlutterWorkloadDescriptor>[
-              FlutterWorkloadDescriptor(id: _flutterId, label: _flutterId),
-            ];
-        final List<WorkerRoundPayload> refRounds =
-            List<WorkerRoundPayload>.filled(
-              10,
-              _flutterPayload(_flutterId, 100.0),
-            );
-        final List<WorkerRoundPayload> candRounds =
-            List<WorkerRoundPayload>.filled(
-              10,
-              _flutterPayload(_flutterId, 103.5),
-            );
+      const List<FlutterWorkloadDescriptor> descriptors =
+          <FlutterWorkloadDescriptor>[
+            FlutterWorkloadDescriptor(id: _flutterId, label: _flutterId),
+          ];
+      final List<WorkerRoundPayload> refRounds =
+          List<WorkerRoundPayload>.filled(
+            10,
+            _flutterPayload(_flutterId, 100.0),
+          );
+      final List<WorkerRoundPayload> candRounds =
+          List<WorkerRoundPayload>.filled(
+            10,
+            _flutterPayload(_flutterId, 103.5),
+          );
 
-        final WorkloadComparisonResult releaseFlutter =
-            aggregateFlutterWorkloadRounds(
-              workloads: descriptors,
-              referencePayloadsByWorkload: <String, List<WorkerRoundPayload>>{
-                _flutterId: refRounds,
-              },
-              candidatePayloadsByWorkload: <String, List<WorkerRoundPayload>>{
-                _flutterId: candRounds,
-              },
-              applyAcceptedRows: acceptedMeasureApplies(
-                AcceptedMeasure.time,
-                LayoutPurpose.release,
-              ),
-              acceptedRowTable: injected,
-            ).workloads.single;
-        expect(releaseFlutter.verdict, WorkloadVerdict.listed);
-        expect(
-          releaseFlutter.acceptedLabel,
-          'listed: accepted (test decision)',
-        );
-        expect(
-          _flutterReport(LayoutPurpose.release, releaseFlutter).exitCode,
-          4,
-        );
+      final WorkloadComparisonResult releaseFlutter =
+          aggregateFlutterWorkloadRounds(
+            workloads: descriptors,
+            referencePayloadsByWorkload: <String, List<WorkerRoundPayload>>{
+              _flutterId: refRounds,
+            },
+            candidatePayloadsByWorkload: <String, List<WorkerRoundPayload>>{
+              _flutterId: candRounds,
+            },
+            acceptedRun: _releaseRun,
+            acceptedRowTable: injected,
+          ).workloads.single;
+      expect(releaseFlutter.verdict, WorkloadVerdict.listed);
+      expect(releaseFlutter.acceptedLabel, 'listed: accepted (test decision)');
+      expect(_flutterReport(LayoutPurpose.release, releaseFlutter).exitCode, 4);
 
-        final WorkloadComparisonResult releaseSuiteFlutter =
-            aggregateFlutterSuiteRounds(
-              workloads: descriptors,
-              refRounds: refRounds,
-              candRounds: candRounds,
-              applyAcceptedRows: acceptedMeasureApplies(
-                AcceptedMeasure.time,
-                LayoutPurpose.release,
-              ),
-              acceptedRowTable: injected,
-            ).workloads.single;
-        expect(releaseSuiteFlutter.verdict, WorkloadVerdict.listed);
-        expect(
-          releaseSuiteFlutter.acceptedLabel,
-          'listed: accepted (test decision)',
-        );
+      final WorkloadComparisonResult releaseSuiteFlutter =
+          aggregateFlutterSuiteRounds(
+            workloads: descriptors,
+            refRounds: refRounds,
+            candRounds: candRounds,
+            acceptedRun: _releaseRun,
+            acceptedRowTable: injected,
+          ).workloads.single;
+      expect(releaseSuiteFlutter.verdict, WorkloadVerdict.listed);
+      expect(
+        releaseSuiteFlutter.acceptedLabel,
+        'listed: accepted (test decision)',
+      );
 
-        final WorkloadComparisonResult cardSuiteFlutter =
-            aggregateFlutterSuiteRounds(
-              workloads: descriptors,
-              refRounds: refRounds,
-              candRounds: candRounds,
-              applyAcceptedRows: false,
-              acceptedRowTable: injected,
-            ).workloads.single;
-        expect(cardSuiteFlutter.verdict, WorkloadVerdict.block);
-        expect(cardSuiteFlutter.acceptedLabel, isNull);
+      final WorkloadComparisonResult cardSuiteFlutter =
+          aggregateFlutterSuiteRounds(
+            workloads: descriptors,
+            refRounds: refRounds,
+            candRounds: candRounds,
+            acceptedRun: _cardRun,
+            acceptedRowTable: injected,
+          ).workloads.single;
+      expect(cardSuiteFlutter.verdict, WorkloadVerdict.block);
+      expect(cardSuiteFlutter.acceptedLabel, isNull);
 
-        final WorkloadComparisonResult cardFlutter =
-            aggregateFlutterWorkloadRounds(
-              workloads: descriptors,
-              referencePayloadsByWorkload: <String, List<WorkerRoundPayload>>{
-                _flutterId: refRounds,
-              },
-              candidatePayloadsByWorkload: <String, List<WorkerRoundPayload>>{
-                _flutterId: candRounds,
-              },
-              applyAcceptedRows: acceptedMeasureApplies(
-                AcceptedMeasure.time,
-                LayoutPurpose.card,
-              ),
-              acceptedRowTable: injected,
-            ).workloads.single;
-        expect(cardFlutter.verdict, WorkloadVerdict.block);
-        expect(cardFlutter.acceptedLabel, isNull);
-        expect(_flutterReport(LayoutPurpose.card, cardFlutter).exitCode, 1);
+      final WorkloadComparisonResult cardFlutter =
+          aggregateFlutterWorkloadRounds(
+            workloads: descriptors,
+            referencePayloadsByWorkload: <String, List<WorkerRoundPayload>>{
+              _flutterId: refRounds,
+            },
+            candidatePayloadsByWorkload: <String, List<WorkerRoundPayload>>{
+              _flutterId: candRounds,
+            },
+            acceptedRun: _cardRun,
+            acceptedRowTable: injected,
+          ).workloads.single;
+      expect(cardFlutter.verdict, WorkloadVerdict.block);
+      expect(cardFlutter.acceptedLabel, isNull);
+      expect(_flutterReport(LayoutPurpose.card, cardFlutter).exitCode, 1);
 
-        expect(
-          acceptedMeasureApplies(
-            AcceptedMeasure.time,
-            LayoutPurpose.calibration,
-          ),
-          isFalse,
-        );
+      expect(
+        acceptedMeasureApplies(AcceptedMeasure.time, LayoutPurpose.calibration),
+        isFalse,
+      );
 
-        Future<List<CoreLayoutResult>> runCore(LayoutPurpose purpose) =>
-            runLayoutSuite(
-              purpose: purpose,
-              workloads: const <String>[_coreId, _coreTimeId],
-              gated: const <String>{_coreId, _coreTimeId},
-              aotRuntime: 'dartaotruntime',
-              aotPathOf: (String side, int slot) => '/run/$side/L$slot.aot',
-              acceptedRowTable: injected,
-              invoke:
-                  ({
-                    required String side,
-                    required int slot,
-                    String? workload,
-                  }) async {
-                    final bool slowSide = side == 'H' || side == 'B';
-                    final bool slow = workload == _coreTimeId && slowSide;
-                    final double us = slow ? 103.5 : 100.0;
-                    return WorkerRoundPayload(
-                      suite: 'core',
-                      maxRssBytes: 1000,
-                      samples: <WorkloadRoundSample>[
-                        if (workload != null)
-                          WorkloadRoundSample(
-                            id: workload,
-                            label: workload,
-                            medianUs: us,
-                            samplesUs: <double>[us],
-                            peakRssBytes: 1000,
-                          ),
-                      ],
-                    );
-                  },
-              countWork: (String w) async => <String, WorkDelta>{
-                for (final (String, String) p in layoutPairs(purpose))
-                  '${p.$1}/${p.$2}': _work(
-                    w == _coreId && (p == ('H', 'R') || p == ('H', 'B'))
-                        ? 0.0012
-                        : 0.0,
-                  ),
-              },
-            );
+      Future<List<CoreLayoutResult>> runCore(
+        LayoutPurpose purpose, {
+        String? card,
+      }) => runLayoutSuite(
+        purpose: purpose,
+        card: card,
+        workloads: const <String>[_coreId, _coreTimeId],
+        gated: const <String>{_coreId, _coreTimeId},
+        aotRuntime: 'dartaotruntime',
+        aotPathOf: (String side, int slot) => '/run/$side/L$slot.aot',
+        acceptedRowTable: injected,
+        invoke:
+            ({
+              required String side,
+              required int slot,
+              String? workload,
+            }) async {
+              final bool slowSide = side == 'H' || side == 'B';
+              final bool slow = workload == _coreTimeId && slowSide;
+              final double us = slow ? 103.5 : 100.0;
+              return WorkerRoundPayload(
+                suite: 'core',
+                maxRssBytes: 1000,
+                samples: <WorkloadRoundSample>[
+                  if (workload != null)
+                    WorkloadRoundSample(
+                      id: workload,
+                      label: workload,
+                      medianUs: us,
+                      samplesUs: <double>[us],
+                      peakRssBytes: 1000,
+                    ),
+                ],
+              );
+            },
+        countWork: (String w) async => <String, WorkDelta>{
+          for (final (String, String) p in layoutPairs(purpose))
+            '${p.$1}/${p.$2}': _work(
+              w == _coreId && (p == ('H', 'R') || p == ('H', 'B'))
+                  ? 0.0012
+                  : 0.0,
+            ),
+        },
+      );
 
-        final List<CoreLayoutResult> releaseCore = await runCore(
-          LayoutPurpose.release,
-        );
-        expect(releaseCore[0].verdict, WorkloadVerdict.listed);
-        expect(
-          releaseCore[0].decision.acceptedLabel,
-          'listed: accepted (test decision)',
-        );
-        expect(releaseCore[1].verdict, WorkloadVerdict.listed);
-        expect(
-          releaseCore[1].decision.acceptedLabel,
-          'listed: accepted (test decision)',
-        );
-        expect(releaseCore[1].decision.labels, <String>[
-          'listed: accepted (test decision)',
-        ]);
+      final List<CoreLayoutResult> releaseCore = await runCore(
+        LayoutPurpose.release,
+      );
+      expect(releaseCore[0].verdict, WorkloadVerdict.listed);
+      expect(
+        releaseCore[0].decision.acceptedLabel,
+        'listed: accepted (test decision)',
+      );
+      expect(releaseCore[1].verdict, WorkloadVerdict.listed);
+      expect(
+        releaseCore[1].decision.acceptedLabel,
+        'listed: accepted (test decision)',
+      );
+      expect(releaseCore[1].decision.labels, <String>[
+        'listed: accepted (test decision)',
+      ]);
 
-        final List<CoreLayoutResult> cardCore = await runCore(
-          LayoutPurpose.card,
-        );
-        expect(cardCore[0].verdict, WorkloadVerdict.listed);
-        expect(
-          cardCore[0].decision.acceptedLabel,
-          'listed: accepted (test decision)',
-        );
-        expect(cardCore[1].verdict, WorkloadVerdict.listed);
-        expect(cardCore[1].decision.acceptedLabel, isNull);
-        expect(cardCore[1].decision.labels, <String>[cardOverReferenceLabel]);
+      final List<CoreLayoutResult> cardCore = await runCore(
+        LayoutPurpose.card,
+        card: _card,
+      );
+      expect(cardCore[0].verdict, WorkloadVerdict.listed);
+      expect(
+        cardCore[0].decision.acceptedLabel,
+        'listed: accepted (test decision)',
+      );
+      expect(cardCore[1].verdict, WorkloadVerdict.listed);
+      expect(cardCore[1].decision.acceptedLabel, isNull);
+      expect(cardCore[1].decision.labels, <String>[cardOverReferenceLabel]);
 
-        final List<CoreLayoutResult> calibrationCore = await runCore(
-          LayoutPurpose.calibration,
-        );
-        expect(calibrationCore[0].verdict, WorkloadVerdict.block);
-        expect(calibrationCore[0].decision.acceptedLabel, isNull);
-        final CoreWorkRuleDecision calTime = calibrationCore[1].decision;
-        expect(calTime.verdict, WorkloadVerdict.listed);
-        expect(calTime.acceptedLabel, isNull);
-        expect(calTime.labels, <String>[overReferenceLabel]);
-      },
-    );
+      final List<CoreLayoutResult> otherCardCore = await runCore(
+        LayoutPurpose.card,
+        card: 'w3',
+      );
+      expect(otherCardCore[0].verdict, WorkloadVerdict.block);
+      expect(otherCardCore[0].decision.workCause, 'card');
+      expect(otherCardCore[0].decision.acceptedLabel, isNull);
+
+      final List<CoreLayoutResult> calibrationCore = await runCore(
+        LayoutPurpose.calibration,
+      );
+      expect(calibrationCore[0].verdict, WorkloadVerdict.block);
+      expect(calibrationCore[0].decision.acceptedLabel, isNull);
+      final CoreWorkRuleDecision calTime = calibrationCore[1].decision;
+      expect(calTime.verdict, WorkloadVerdict.listed);
+      expect(calTime.acceptedLabel, isNull);
+      expect(calTime.labels, <String>[overReferenceLabel]);
+    });
 
     test(
       '8. acceptedMeasureApplies owns purpose routing across calibration, card '
@@ -1026,7 +1367,8 @@ void main() {
       'Flutter time entry on release runs (exit 4, LISTED, ledger '
       'acceptedLabel) and keep card runs unadjusted (exit 1, BLOCK, no ledger '
       'acceptedLabel) '
-      '(Mutation: _executeGateSuites passes applyAcceptedRows: true)',
+      '(Mutation: _executeGateSuites hands the Flutter suite a release run on '
+      'card runs)',
       () async {
         final Directory tmp = Directory.systemTemp.createTempSync(
           'rc_accepted_cli_',
@@ -1071,6 +1413,7 @@ void main() {
         const List<AcceptedRow> flutterInjected = <AcceptedRow>[
           AcceptedRow(
             workload: _flutterId,
+            scope: AcceptedScope.release(),
             measure: AcceptedMeasure.time,
             allowance: 1.043,
             decision: 'test decision',
@@ -1256,13 +1599,16 @@ void main() {
     );
 
     test(
-      '10. card run with a work entry voids on non-finite B/R (while an '
-      'unadjusted row keeps its verdict) and clamps negative B/R at zero spent '
-      '(Mutation: drop the B/R finiteness void, or use spent = B/R unclamped)',
+      '10. a card row with a work entry is judged on H/B alone: a non-finite '
+      'B/R neither voids it nor a row without an entry, and a negative or '
+      'positive B/R leaves the line at workLine + allowance '
+      '(Mutation: void a card row with a work entry on a non-finite B/R, or '
+      'move its line by B/R)',
       () {
         final AcceptedAllowance allowance = acceptedAllowanceOf(
           _coreId,
           AcceptedMeasure.work,
+          run: _cardRun,
           table: singleWorkTable,
         )!;
         final WorkDelta nanWork = WorkDelta(
@@ -1295,14 +1641,11 @@ void main() {
           hbWork: 0.0012,
           acceptedWork: allowance,
         );
-        expect(entryNan.verdict, WorkloadVerdict.review);
-        expect(entryNan.workVoid, isTrue);
-        expect(entryNan.workCountsFinite, isFalse);
-        expect(entryNan.acceptedLabel, isNull);
-        expect(entryNan.labels, <String>[
-          'work void: a work count is not finite',
-        ]);
-        expect(_coreReport(LayoutPurpose.card, entryNan).exitCode, 3);
+        expect(entryNan.verdict, WorkloadVerdict.listed);
+        expect(entryNan.workVoid, isFalse);
+        expect(entryNan.workCountsFinite, isTrue);
+        expect(entryNan.acceptedLabel, 'listed: accepted (test decision)');
+        expect(_coreReport(LayoutPurpose.card, entryNan).exitCode, 4);
 
         final CoreWorkRuleDecision withoutEntryBlock = cardWithCustomBr(
           br: nanWork,
@@ -1339,56 +1682,69 @@ void main() {
         expect(negBrBlocked.workCause, 'card');
         expect(negBrBlocked.acceptedLabel, isNull);
         expect(_coreReport(LayoutPurpose.card, negBrBlocked).exitCode, 1);
+
+        final CoreWorkRuleDecision posBrListed = _cardWorkDecision(
+          brWork: 0.0008,
+          hbWork: 0.0017,
+          acceptedWork: allowance,
+        );
+        expect(posBrListed.verdict, WorkloadVerdict.listed);
+        expect(posBrListed.acceptedLabel, 'listed: accepted (test decision)');
       },
     );
 
-    test('11. card base debt with a work entry judges B/R and H/R against '
-        'workLine + allowance and H/B against workLine + remaining '
-        '(Mutation: judge B/R at workLine, or judge H/B at workLine)', () {
-      final AcceptedAllowance allowance = acceptedAllowanceOf(
-        _coreId,
-        AcceptedMeasure.work,
-        table: singleWorkTable,
-      )!;
+    test(
+      '11. card base debt with a work entry judges H/R and H/B against '
+      'workLine + allowance and B/R against workLine, since the entry '
+      "accepts the card's cost and none of the base's "
+      '(Mutation: judge B/R at workLine + allowance, or H/R at workLine)',
+      () {
+        final AcceptedAllowance allowance = acceptedAllowanceOf(
+          _coreId,
+          AcceptedMeasure.work,
+          run: _cardRun,
+          table: singleWorkTable,
+        )!;
 
-      final CoreWorkRuleDecision withinAllowance = _cardWorkDecision(
-        brWork: 0.0012,
-        hbWork: 0.0,
-        hrWork: 0.0012,
-        acceptedWork: allowance,
-      );
-      expect(withinAllowance.verdict, WorkloadVerdict.pass);
-      expect(withinAllowance.baseDebt, isEmpty);
+        final CoreWorkRuleDecision baseOverRef = _cardWorkDecision(
+          brWork: 0.0012,
+          hbWork: 0.0,
+          hrWork: 0.0012,
+          acceptedWork: allowance,
+        );
+        expect(baseOverRef.verdict, WorkloadVerdict.pass);
+        expect(baseOverRef.baseDebt.single.measure, 'work');
+        expect(baseOverRef.baseDebt.single.cause, 'base');
 
-      final CoreWorkRuleDecision withoutAllowance = _cardWorkDecision(
-        brWork: 0.0012,
-        hbWork: 0.0,
-        hrWork: 0.0012,
-      );
-      expect(withoutAllowance.baseDebt.single.measure, 'work');
-      expect(withoutAllowance.baseDebt.single.cause, 'base');
+        final CoreWorkRuleDecision withoutAllowance = _cardWorkDecision(
+          brWork: 0.0012,
+          hbWork: 0.0,
+          hrWork: 0.0012,
+        );
+        expect(withoutAllowance.baseDebt.single.measure, 'work');
+        expect(withoutAllowance.baseDebt.single.cause, 'base');
 
-      final CoreWorkRuleDecision overAllowance = _cardWorkDecision(
-        brWork: 0.0019,
-        hbWork: 0.0,
-        hrWork: 0.0019,
-        acceptedWork: allowance,
-      );
-      expect(overAllowance.verdict, WorkloadVerdict.pass);
-      expect(overAllowance.baseDebt.single.measure, 'work');
-      expect(overAllowance.baseDebt.single.cause, 'base');
+        final CoreWorkRuleDecision acceptedCardCost = _cardWorkDecision(
+          brWork: 0.0,
+          hbWork: 0.0012,
+          hrWork: 0.0012,
+          acceptedWork: allowance,
+        );
+        expect(acceptedCardCost.verdict, WorkloadVerdict.listed);
+        expect(acceptedCardCost.baseDebt, isEmpty);
 
-      final CoreWorkRuleDecision cardPlusBase = _cardWorkDecision(
-        brWork: 0.0005,
-        hbWork: 0.0012,
-        hrWork: 0.0019,
-        acceptedWork: allowance,
-      );
-      expect(cardPlusBase.verdict, WorkloadVerdict.listed);
-      expect(cardPlusBase.acceptedLabel, 'listed: accepted (test decision)');
-      expect(cardPlusBase.baseDebt.single.measure, 'work');
-      expect(cardPlusBase.baseDebt.single.cause, 'card + base');
-    });
+        final CoreWorkRuleDecision cardPlusBase = _cardWorkDecision(
+          brWork: 0.0005,
+          hbWork: 0.0012,
+          hrWork: 0.0019,
+          acceptedWork: allowance,
+        );
+        expect(cardPlusBase.verdict, WorkloadVerdict.listed);
+        expect(cardPlusBase.acceptedLabel, 'listed: accepted (test decision)');
+        expect(cardPlusBase.baseDebt.single.measure, 'work');
+        expect(cardPlusBase.baseDebt.single.cause, 'card + base');
+      },
+    );
 
     test(
       '12. time entries below or at the standard line change nothing on '
@@ -1608,6 +1964,7 @@ void main() {
           <AcceptedRow>[
             AcceptedRow(
               workload: _coreId,
+              scope: AcceptedScope.release(),
               measure: AcceptedMeasure.work,
               allowance: nonFinite,
               decision: 'test decision',
@@ -1630,6 +1987,7 @@ void main() {
         const <AcceptedRow>[
           AcceptedRow(
             workload: sharedId,
+            scope: AcceptedScope.release(),
             measure: AcceptedMeasure.time,
             allowance: 1.043,
             decision: 'test decision',
@@ -1648,6 +2006,7 @@ void main() {
       const List<AcceptedRow> twoTimeEntries = <AcceptedRow>[
         AcceptedRow(
           workload: _flutterId,
+          scope: AcceptedScope.release(),
           measure: AcceptedMeasure.time,
           allowance: 1.043,
           decision: 'test decision 1',
@@ -1655,6 +2014,7 @@ void main() {
         ),
         AcceptedRow(
           workload: _flutterId,
+          scope: AcceptedScope.release(),
           measure: AcceptedMeasure.time,
           allowance: 1.050,
           decision: 'test decision 2',
@@ -1665,6 +2025,7 @@ void main() {
         () => acceptedAllowanceOf(
           _flutterId,
           AcceptedMeasure.time,
+          run: _releaseRun,
           table: twoTimeEntries,
         ),
         throwsStateError,
@@ -1674,5 +2035,80 @@ void main() {
         'listed: accepted (d1, d2)',
       );
     });
+
+    test(
+      '15. a card entry applies to a card run given its card and to no other '
+      'card, release or calibration run; a release entry applies to release '
+      'runs and to no card run '
+      '(Mutation: match a card entry on purpose alone, apply a card entry on '
+      'release runs, or apply a release entry on card runs)',
+      () {
+        const AcceptedRow cardEntry = AcceptedRow(
+          workload: _coreId,
+          scope: AcceptedScope.card('w2'),
+          measure: AcceptedMeasure.work,
+          allowance: 0.0008,
+          decision: 'card decision',
+          cause: 'card cause',
+        );
+        const AcceptedRow releaseEntry = AcceptedRow(
+          workload: _coreId,
+          scope: AcceptedScope.release(),
+          measure: AcceptedMeasure.work,
+          allowance: 0.0005,
+          decision: 'release decision',
+          cause: 'release cause',
+        );
+        const AcceptedRun w2 = AcceptedRun(LayoutPurpose.card, card: 'w2');
+        const AcceptedRun w3 = AcceptedRun(LayoutPurpose.card, card: 'w3');
+        const AcceptedRun release = AcceptedRun(LayoutPurpose.release);
+        const AcceptedRun calibration = AcceptedRun(LayoutPurpose.calibration);
+
+        expect(w2.applies(cardEntry), isTrue);
+        expect(w3.applies(cardEntry), isFalse);
+        expect(release.applies(cardEntry), isFalse);
+        expect(calibration.applies(cardEntry), isFalse);
+
+        expect(release.applies(releaseEntry), isTrue);
+        expect(w2.applies(releaseEntry), isFalse);
+        expect(w3.applies(releaseEntry), isFalse);
+        expect(calibration.applies(releaseEntry), isFalse);
+
+        const List<AcceptedRow> table = <AcceptedRow>[cardEntry, releaseEntry];
+        AcceptedAllowance? workOf(AcceptedRun run) => acceptedAllowanceOf(
+          _coreId,
+          AcceptedMeasure.work,
+          run: run,
+          table: table,
+        );
+        expect(workOf(w2)?.decisions, <String>['card decision']);
+        expect(workOf(w2)?.allowance, 0.0008);
+        expect(workOf(w3), isNull);
+        expect(workOf(release)?.decisions, <String>['release decision']);
+        expect(workOf(release)?.allowance, 0.0005);
+        expect(workOf(calibration), isNull);
+
+        final CoreWorkRuleDecision w3Card = _cardWorkDecision(
+          brWork: 0.0,
+          hbWork: 0.0012,
+          acceptedWork: workOf(w3),
+        );
+        expect(w3Card.verdict, WorkloadVerdict.block);
+        expect(w3Card.acceptedLabel, isNull);
+        final CoreWorkRuleDecision w2Card = _cardWorkDecision(
+          brWork: 0.0,
+          hbWork: 0.0012,
+          acceptedWork: workOf(w2),
+        );
+        expect(w2Card.verdict, WorkloadVerdict.listed);
+        expect(w2Card.acceptedLabel, 'listed: accepted (card decision)');
+        final CoreWorkRuleDecision releaseRow = _releaseWorkDecision(
+          0.0014,
+          acceptedWork: workOf(release),
+        );
+        expect(releaseRow.verdict, WorkloadVerdict.listed);
+        expect(releaseRow.acceptedLabel, 'listed: accepted (release decision)');
+      },
+    );
   });
 }

@@ -785,8 +785,9 @@ typedef _CoreKeptOccurrence = ({
 /// Runs the layouts-mode core suite: the base layouts for every workload and
 /// the extension for the workloads whose H/R (or card H/B) SE exceeds
 /// `0.25%`; then counts each workload's work with [countWork] and decides it
-/// with [decideWorkRule] (reading owner-accepted allowances from
-/// [acceptedRowTable] on card and release runs).
+/// with [decideWorkRule] (reading the owner-accepted allowances of
+/// [acceptedRowTable] that apply to the run of [purpose] and [card],
+/// [AcceptedRun.applies]).
 ///
 /// Each palindrome of one workload runs back to back as one CPU unit through
 /// [rssLog] (defaulting to [RssSampleLog.memory] for in-memory runs). Each
@@ -794,6 +795,7 @@ typedef _CoreKeptOccurrence = ({
 /// [CoreLayoutResult.rssSpread] are computed over the kept occurrences only.
 Future<List<CoreLayoutResult>> runLayoutSuite({
   required LayoutPurpose purpose,
+  String? card,
   required List<String> workloads,
   required Set<String> gated,
   required LayoutWorkerInvoker invoke,
@@ -806,6 +808,7 @@ Future<List<CoreLayoutResult>> runLayoutSuite({
   List<AcceptedRow> acceptedRowTable = acceptedRows,
 }) async {
   final RssSampleLog sampleLog = rssLog ?? RssSampleLog.memory();
+  final AcceptedRun acceptedRun = AcceptedRun(purpose, card: card);
   final List<String> sides = layoutSides(purpose);
   final int k = sides.length;
   final int seedBase = layoutSeedBase(purpose, LayoutRole.gate);
@@ -1012,20 +1015,18 @@ Future<List<CoreLayoutResult>> runLayoutSuite({
           time: pools,
           work: work,
           rssRatio: den > 0 ? num / den : 1.0,
-          acceptedWork: acceptedMeasureApplies(AcceptedMeasure.work, purpose)
-              ? acceptedAllowanceOf(
-                  w,
-                  AcceptedMeasure.work,
-                  table: acceptedRowTable,
-                )
-              : null,
-          acceptedTime: acceptedMeasureApplies(AcceptedMeasure.time, purpose)
-              ? acceptedAllowanceOf(
-                  w,
-                  AcceptedMeasure.time,
-                  table: acceptedRowTable,
-                )
-              : null,
+          acceptedWork: acceptedAllowanceOf(
+            w,
+            AcceptedMeasure.work,
+            run: acceptedRun,
+            table: acceptedRowTable,
+          ),
+          acceptedTime: acceptedAllowanceOf(
+            w,
+            AcceptedMeasure.time,
+            run: acceptedRun,
+            table: acceptedRowTable,
+          ),
         ),
         worstLayout: worst,
       ),
