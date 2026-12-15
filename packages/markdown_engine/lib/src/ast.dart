@@ -6,6 +6,7 @@ import 'package:meta/meta.dart';
 
 import 'block_direction.dart';
 import 'debug_counters.dart';
+import 'drawn_inline.dart';
 import 'html_block_parser.dart';
 import 'options.dart';
 import 'slugs.dart';
@@ -6712,6 +6713,42 @@ List<MarkdownBlockNode> rawDetailsChildren(DetailsBlockNode n) => n._children;
 bool rawDetailsHasSummaryElement(DetailsBlockNode n) => n._hasSummaryElement;
 HtmlDirection rawDetailsSummaryDirection(DetailsBlockNode n) =>
     htmlDirectionOfCode(n._summaryDirectionCode);
+
+/// Default summary label drawn for a `<details>` block that has no `<summary>`
+/// element under `MarkdownOptions.resolveHtml`.
+const String detailsDefaultSummaryLabel = 'Details';
+
+/// Resolves what a [DetailsBlockNode]'s summary draws under [resolveHtml]:
+/// its summary inlines, an optional fallback label used when those inlines draw
+/// no line, and the plain semantic label describing the disclosure.
+///
+/// When [inlinesDrawLine] holds for the summary inlines, the returned `label`
+/// is `null` and `semanticLabel` is `node.summary`. Otherwise the summary
+/// inlines stay intact (so any anchor targets they hold remain mountable) and
+/// the fallback text is [detailsDefaultSummaryLabel] when [resolveHtml] is
+/// `true` and [node] has no `<summary>` element, or `node.summary` otherwise;
+/// `label` is `null` when that fallback is empty.
+///
+/// An explicit empty `<summary></summary>` element stores `'Details'` in
+/// `node.summary` when converted from HTML, so `detailsSummaryOf` returns
+/// `label: 'Details'` under `resolveHtml: true`. This is an intentional
+/// difference from GitHub's file view, which draws an empty summary.
+({List<MarkdownInlineNode> inlines, String? label, String semanticLabel})
+detailsSummaryOf(DetailsBlockNode node, {required bool resolveHtml}) {
+  final List<MarkdownInlineNode> inlines = rawDetailsSummaryInlines(node);
+  if (inlinesDrawLine(inlines, resolveHtml: resolveHtml)) {
+    return (inlines: inlines, label: null, semanticLabel: node.summary);
+  }
+  final String fallback = resolveHtml && !rawDetailsHasSummaryElement(node)
+      ? detailsDefaultSummaryLabel
+      : node.summary;
+  return (
+    inlines: inlines,
+    label: fallback.isEmpty ? null : fallback,
+    semanticLabel: fallback,
+  );
+}
+
 List<MarkdownBlockNode> rawAlignedChildren(AlignedBlockNode n) => n._children;
 String? rawAlignedAnchorId(AlignedBlockNode n) => n._anchorId;
 bool rawAlignedIsCenterTag(AlignedBlockNode n) => n._isCenterTag;
