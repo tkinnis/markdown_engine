@@ -1,5 +1,6 @@
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show precisionErrorTolerance;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
@@ -4639,6 +4640,160 @@ void main() {
         expect(probe.lastConstraints!.minWidth, closeTo(300.0, 1e-6));
         expect(probe.lastConstraints!.maxWidth, closeTo(300.0, 1e-6));
         expect(restoredBox.size.height, closeTo(40.0, 1e-6));
+      },
+    );
+
+    testWidgets(
+      '19. streaming canvas table suppresses horizontal overflow within precisionErrorTolerance and overflows past it',
+      (WidgetTester tester) async {
+        // Mutations that must redden this test: replacing
+        // horizontalOverflowExtent(totalWidth, maxWidth) with raw subtraction
+        // in _CanvasTableLayout.hasHorizontalOverflow / _layoutTable (reserves
+        // scrollbar band height at sub-epsilon width), in
+        // _collectHorizontalScrollRegionsRecursive (retains a bogus scroll
+        // region when resizing from overflowing back to sub-epsilon width), or
+        // in _paintLayout (paints a scrollbar thumb RRect at sub-epsilon
+        // width).
+        tester.view.devicePixelRatio = 1.0;
+        tester.view.physicalSize = const Size(1000.0, 600.0);
+        addTearDown(tester.view.reset);
+
+        const MarkdownThemeData lightTheme = MarkdownThemeData.light();
+        final MarkdownChromeMetrics cm = lightTheme.chromeMetrics;
+        final double bandExtent =
+            cm.scrollbarTopSpacing +
+            cm.scrollbarThickness +
+            cm.scrollbarCrossAxisMargin;
+        const String tableMd =
+            '# Tol\n\n'
+            '| Alpha1 | Beta22 | Gamma3 |\n'
+            '| --- | --- | --- |\n'
+            '| Delta4 | Eps555 | Zeta66 |\n';
+
+        final StreamingMarkdownController stream =
+            StreamingMarkdownController();
+        addTearDown(stream.dispose);
+        stream.append(tableMd);
+
+        Future<RenderMarkdownStreamingCanvas> pumpAtWidth(double width) async {
+          await tester.pumpWidget(
+            _wrapViewport(
+              size: Size(width, 400.0),
+              child: MarkdownView.streaming(
+                controller: stream,
+                theme: lightTheme,
+                padding: EdgeInsets.zero,
+                selectable: false,
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(tester.takeException(), isNull);
+          expect(find.byType(MarkdownStreamingCanvasLeaf), findsOneWidget);
+          expect(find.byType(SliverMarkdownDocument), findsNothing);
+          return tester.renderObject<RenderMarkdownStreamingCanvas>(
+            find.byType(MarkdownStreamingCanvasLeaf),
+          );
+        }
+
+        // Measure the single-token table's natural width (Σmin == Σmax).
+        final RenderMarkdownStreamingCanvas wideCanvas = await pumpAtWidth(
+          800.0,
+        );
+        final ({
+          double totalWidth,
+          double gridHeight,
+          double height,
+          bool hasHorizontalOverflow,
+        })
+        wideMetrics = wideCanvas.debugTableMetrics(1)!;
+        final double naturalWidth = wideMetrics.totalWidth;
+        final double baseGridHeight = wideMetrics.gridHeight;
+        expect(naturalWidth, greaterThan(100.0));
+        expect(wideMetrics.hasHorizontalOverflow, isFalse);
+        expect(wideMetrics.height, closeTo(baseGridHeight, 1e-6));
+        expect(wideCanvas.debugHorizontalScrollRegions, isEmpty);
+
+        // At ΣcolWidths - 1e-10 (within precisionErrorTolerance), no scroll
+        // region is registered, no scrollbar thumb paints, and no band height
+        // is reserved.
+        double subEpsilonWidth = naturalWidth - 1e-10;
+        if (naturalWidth - subEpsilonWidth > precisionErrorTolerance) {
+          subEpsilonWidth = naturalWidth - precisionErrorTolerance * 0.5;
+        }
+        expect(naturalWidth - subEpsilonWidth, greaterThan(0.0));
+        expect(
+          naturalWidth - subEpsilonWidth,
+          lessThanOrEqualTo(precisionErrorTolerance),
+        );
+
+        final RenderMarkdownStreamingCanvas epsCanvas = await pumpAtWidth(
+          subEpsilonWidth,
+        );
+        final ({
+          double totalWidth,
+          double gridHeight,
+          double height,
+          bool hasHorizontalOverflow,
+        })
+        epsMetrics = epsCanvas.debugTableMetrics(1)!;
+        expect(epsMetrics.totalWidth, closeTo(naturalWidth, 1e-12));
+        expect(epsMetrics.hasHorizontalOverflow, isFalse);
+        expect(epsCanvas.debugHorizontalScrollRegions, isEmpty);
+        expect(epsMetrics.height, closeTo(baseGridHeight, 1e-6));
+        final _RecordingCanvas epsRecorder = _RecordingCanvas();
+        epsCanvas.debugPaintDirect(epsRecorder);
+        expect(epsRecorder.rrects, isEmpty);
+
+        // At ΣcolWidths - 1.0, the table overflows, registers one horizontal
+        // scroll region, draws a scrollbar thumb RRect, and reserves the
+        // scrollbar band height.
+        final RenderMarkdownStreamingCanvas overCanvas = await pumpAtWidth(
+          naturalWidth - 1.0,
+        );
+        final ({
+          double totalWidth,
+          double gridHeight,
+          double height,
+          bool hasHorizontalOverflow,
+        })
+        overMetrics = overCanvas.debugTableMetrics(1)!;
+        expect(overMetrics.hasHorizontalOverflow, isTrue);
+        expect(overMetrics.height, closeTo(baseGridHeight + bandExtent, 1e-6));
+        expect(overCanvas.debugHorizontalScrollRegions, hasLength(1));
+        expect(
+          overCanvas.debugHorizontalScrollRegions.single.maxScrollOffset,
+          closeTo(1.0, 1e-6),
+        );
+        expect(
+          overCanvas.debugHorizontalScrollRegions.single.scrollbarRect.height,
+          closeTo(bandExtent, 1e-6),
+        );
+        final _RecordingCanvas overRecorder = _RecordingCanvas();
+        overCanvas.debugPaintDirect(overRecorder);
+        expect(overRecorder.rrects, hasLength(1));
+
+        // Transitioning from overflowing back to sub-epsilon width keeps the
+        // same render object with non-empty prior regions, exercising both
+        // _collectHorizontalScrollRegionsRecursive and _paintLayout at the
+        // tolerance boundary.
+        final RenderMarkdownStreamingCanvas settledEpsCanvas =
+            await pumpAtWidth(subEpsilonWidth);
+        expect(identical(settledEpsCanvas, overCanvas), isTrue);
+        final ({
+          double totalWidth,
+          double gridHeight,
+          double height,
+          bool hasHorizontalOverflow,
+        })
+        settledEpsMetrics = settledEpsCanvas.debugTableMetrics(1)!;
+        expect(settledEpsMetrics.totalWidth, closeTo(naturalWidth, 1e-12));
+        expect(settledEpsMetrics.hasHorizontalOverflow, isFalse);
+        expect(settledEpsMetrics.height, closeTo(baseGridHeight, 1e-6));
+        expect(settledEpsCanvas.debugHorizontalScrollRegions, isEmpty);
+        final _RecordingCanvas settledEpsRecorder = _RecordingCanvas();
+        settledEpsCanvas.debugPaintDirect(settledEpsRecorder);
+        expect(settledEpsRecorder.rrects, isEmpty);
       },
     );
   });

@@ -31,6 +31,13 @@ import 'package:flutter/services.dart'
         SystemMouseCursors;
 import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart';
+// ignore: implementation_imports
+import 'package:markdown_engine/src/ast.dart'
+    show
+        forEachActiveTableCell,
+        rawTableCellIsHtmlHeader,
+        tableColumnCount,
+        tableHasColspan;
 
 import 'block_renderer.dart'
     show containerOwnHorizontalInset, resolveCanvasNestedContainerOverflow;
@@ -51,6 +58,7 @@ import 'list_bullet.dart'
         taskCheckboxTopOffset;
 import 'render_options.dart';
 import 'row_repaint.dart' show alignBaselinePair;
+import 'table_auto_layout.dart' show SpanningCell, resolveAutoTableColumnWidths;
 import 'theme.dart';
 
 /// Immutable snapshot delivered to [MarkdownStreamingCanvasLeaf] during
@@ -160,6 +168,25 @@ int debugCanvasSameListItemChecks = 0;
 @visibleForTesting
 int debugCanvasSliceBuilds = 0;
 
+/// Table cell [InlineSpan] builds performed in `_layoutTable` since the last
+/// [debugResetStreamingCanvasCounters]. Counted only while asserts are
+/// enabled. Package-internal.
+@visibleForTesting
+int debugCanvasTableSpanBuilds = 0;
+
+/// Table cell [TextPainter.layout] re-layouts performed in Pass 3 of
+/// `_layoutTable` when a cell's target wrap width changes since the last
+/// [debugResetStreamingCanvasCounters]. Counted only while asserts are
+/// enabled. Package-internal.
+@visibleForTesting
+int debugCanvasTablePainterRelayouts = 0;
+
+/// Per-row background fill decisions made by `_resolveCanvasTableRowFill`
+/// since the last [debugResetStreamingCanvasCounters]. Counted only while
+/// asserts are enabled. Package-internal.
+@visibleForTesting
+int debugCanvasTableRowFillCalls = 0;
+
 /// Resets all streaming canvas debug counters to `0`. Package-internal.
 @visibleForTesting
 void debugResetStreamingCanvasCounters() {
@@ -168,6 +195,30 @@ void debugResetStreamingCanvasCounters() {
   debugCanvasSupportItemChecks = 0;
   debugCanvasPaintedListItems = 0;
   debugCanvasSameListItemChecks = 0;
+  debugCanvasTableSpanBuilds = 0;
+  debugCanvasTablePainterRelayouts = 0;
+  debugCanvasTableRowFillCalls = 0;
+}
+
+/// Resolves the background fill color for row [rowIndex] of a canvas table
+/// under [theme], returning `null` when the row carries no background fill.
+Color? _resolveCanvasTableRowFill(
+  MarkdownThemeData theme, {
+  required bool hasHeaderRow,
+  required int rowIndex,
+}) {
+  assert(() {
+    debugCanvasTableRowFillCalls++;
+    return true;
+  }());
+  if (hasHeaderRow && rowIndex == 0) {
+    return theme.effectiveTableHeaderBackground;
+  }
+  final int bodyRow = rowIndex - (hasHeaderRow ? 1 : 0);
+  if (bodyRow >= 0 && bodyRow.isOdd) {
+    return theme.effectiveTableStripeBackground;
+  }
+  return null;
 }
 
 /// Returns the length of the leading prefix of [prev] and [next] whose
@@ -599,7 +650,8 @@ final class _CanvasBlockQuoteLayout extends _CanvasNodeLayout {
   @override
   final bool hasHorizontalOverflow;
 
-  bool get overflowsHorizontally => contentWidth > width;
+  bool get overflowsHorizontally =>
+      horizontalOverflowExtent(contentWidth, width) > 0.0;
 
   @override
   double? get firstBaseline {
@@ -703,7 +755,8 @@ final class _CanvasListLayout extends _CanvasNodeLayout {
   final bool hasHorizontalOverflow;
   List<_CanvasTextRun>? _cachedTextRuns;
 
-  bool get overflowsHorizontally => contentWidth > viewportWidth;
+  bool get overflowsHorizontally =>
+      horizontalOverflowExtent(contentWidth, viewportWidth) > 0.0;
 
   @override
   double? get firstBaseline {
@@ -850,36 +903,46 @@ final class _CanvasTableRowLayout {
   const _CanvasTableRowLayout({
     required this.top,
     required this.height,
-    required this.isHeader,
-    required this.isOddData,
+    required this.fill,
     required this.cells,
+    this.skipVerticalBorder = const <bool>[],
   });
 
   final double top;
   final double height;
-  final bool isHeader;
-  final bool isOddData;
+  final Color? fill;
   final List<_CanvasTableCellLayout> cells;
+  final List<bool> skipVerticalBorder;
 }
 
 final class _TableCellCache {
-  const _TableCellCache({
+  _TableCellCache({
     required this.node,
+    required this.col,
+    required this.colspan,
+    required this.isHeader,
     required this.alignment,
     required this.theme,
-    required this.painter,
-    required this.intrinsicW,
+    required this.span,
     required this.plainText,
-    required this.narrowWrapped,
+    required this.painter,
+    required this.minW,
+    required this.maxW,
+    this.wrapWidth = double.infinity,
   });
 
   final TableCellNode node;
+  final int col;
+  final int colspan;
+  final bool isHeader;
   final TableAlignment alignment;
   final MarkdownThemeData theme;
-  final TextPainter painter;
-  final double intrinsicW;
+  final InlineSpan span;
   final String plainText;
-  final bool narrowWrapped;
+  final TextPainter painter;
+  final double minW;
+  final double maxW;
+  double wrapWidth;
 }
 
 final class _CanvasTableLayout extends _CanvasNodeLayout {
@@ -894,6 +957,7 @@ final class _CanvasTableLayout extends _CanvasNodeLayout {
     required this.rows,
     required this.cellCaches,
     this.tableStartX = 0.0,
+    this.hasColspan = false,
   }) : super(
          totalRunCount: textRuns.length,
          totalCharCount: _CanvasTopBlockEntry._sumRunChars(textRuns),
@@ -909,9 +973,11 @@ final class _CanvasTableLayout extends _CanvasNodeLayout {
   final List<_CanvasTableRowLayout> rows;
   final List<List<_TableCellCache>> cellCaches;
   final double tableStartX;
+  final bool hasColspan;
 
   @override
-  bool get hasHorizontalOverflow => totalWidth > maxAvailableWidth;
+  bool get hasHorizontalOverflow =>
+      horizontalOverflowExtent(totalWidth, maxAvailableWidth) > 0.0;
 }
 
 final class _CanvasTopBlockEntry {
@@ -1288,6 +1354,94 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         _totalHeight,
       );
     }
+  }
+
+  /// Resolved column widths of the laid-out table at top-level [slotIndex], or
+  /// an empty list when [slotIndex] is out of range or does not hold a table.
+  @visibleForTesting
+  List<double> debugTableColumnWidths(int slotIndex) {
+    if (slotIndex < 0 || slotIndex >= _entries.length) {
+      return const <double>[];
+    }
+    final _CanvasNodeLayout layout = _entries[slotIndex].layout;
+    if (layout is! _CanvasTableLayout) {
+      return const <double>[];
+    }
+    return List<double>.unmodifiable(layout.colWidths);
+  }
+
+  /// Resolved row heights of the laid-out table at top-level [slotIndex], or
+  /// an empty list when [slotIndex] is out of range or does not hold a table.
+  @visibleForTesting
+  List<double> debugTableRowHeights(int slotIndex) {
+    if (slotIndex < 0 || slotIndex >= _entries.length) {
+      return const <double>[];
+    }
+    final _CanvasNodeLayout layout = _entries[slotIndex].layout;
+    if (layout is! _CanvasTableLayout) {
+      return const <double>[];
+    }
+    return List<double>.unmodifiable(<double>[
+      for (final _CanvasTableRowLayout row in layout.rows) row.height,
+    ]);
+  }
+
+  /// Laid-out table summary metrics at top-level [slotIndex], or `null` when
+  /// [slotIndex] is out of range or does not hold a table.
+  @visibleForTesting
+  ({
+    double totalWidth,
+    double gridHeight,
+    double height,
+    bool hasHorizontalOverflow,
+  })?
+  debugTableMetrics(int slotIndex) {
+    if (slotIndex < 0 || slotIndex >= _entries.length) {
+      return null;
+    }
+    final _CanvasNodeLayout layout = _entries[slotIndex].layout;
+    if (layout is! _CanvasTableLayout) {
+      return null;
+    }
+    return (
+      totalWidth: layout.totalWidth,
+      gridHeight: layout.gridHeight,
+      height: layout.height,
+      hasHorizontalOverflow: layout.hasHorizontalOverflow,
+    );
+  }
+
+  /// Laid-out per-cell painter widths and target wrap widths for each row of
+  /// the table at top-level [slotIndex], or an empty list when [slotIndex] is
+  /// out of range or does not hold a table.
+  @visibleForTesting
+  List<List<({double painterWidth, double wrapWidth, int col, int colspan})>>
+  debugTableCellLayoutMetrics(int slotIndex) {
+    if (slotIndex < 0 || slotIndex >= _entries.length) {
+      return const <
+        List<({double painterWidth, double wrapWidth, int col, int colspan})>
+      >[];
+    }
+    final _CanvasNodeLayout layout = _entries[slotIndex].layout;
+    if (layout is! _CanvasTableLayout) {
+      return const <
+        List<({double painterWidth, double wrapWidth, int col, int colspan})>
+      >[];
+    }
+    return <
+      List<({double painterWidth, double wrapWidth, int col, int colspan})>
+    >[
+      for (final List<_TableCellCache> row in layout.cellCaches)
+        <({double painterWidth, double wrapWidth, int col, int colspan})>[
+          for (final _TableCellCache cell in row)
+            (
+              painterWidth: cell.painter.width,
+              wrapWidth: cell.wrapWidth,
+              col: cell.col,
+              colspan: cell.colspan,
+            ),
+        ],
+    ];
   }
 
   /// Internal text runs (plain text, span, canvas offset, width, and line
@@ -1679,15 +1833,17 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         payload.document.options.softBreakAsHardBreak;
     final bool horizontalScrollbar = payload.renderOptions.horizontalScrollbar;
 
-    final bool configInvalid =
-        _laidOutContentWidth != contentWidth ||
-        _laidOutPadding != pad ||
+    final bool stylesInvalid =
         _laidOutTheme != theme ||
         _laidOutEnv != env ||
         _laidOutSoftBreakAsHardBreak != softBreakAsHardBreak ||
         _laidOutHorizontalScrollbar != horizontalScrollbar;
+    final bool configInvalid =
+        stylesInvalid ||
+        _laidOutContentWidth != contentWidth ||
+        _laidOutPadding != pad;
 
-    if (configInvalid || _styles == null) {
+    if (stylesInvalid || _styles == null) {
       _styles?.dispose();
       _styles = _ResolvedCanvasStyles(
         theme: theme,
@@ -1730,9 +1886,12 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
       return;
     }
 
-    if (configInvalid) {
+    if (stylesInvalid) {
       _disposeAllEntries();
       _entriesById.clear();
+      _invalidateViewportPicture();
+    } else if (configInvalid) {
+      _resetVerifiedSettledPrefix();
       _invalidateViewportPicture();
     }
 
@@ -1833,8 +1992,8 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
           b,
           contentWidth,
           listDepth: 0,
-          previousNode: configInvalid ? null : prev?.block,
-          previousLayout: configInvalid ? null : prev?.layout,
+          previousNode: stylesInvalid ? null : prev?.block,
+          previousLayout: stylesInvalid ? null : prev?.layout,
         );
       }
 
@@ -2349,7 +2508,10 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
       return;
     }
     if (layout is _CanvasTableLayout) {
-      final double maxScroll = layout.totalWidth - layout.maxAvailableWidth;
+      final double maxScroll = horizontalOverflowExtent(
+        layout.totalWidth,
+        layout.maxAvailableWidth,
+      );
       if (maxScroll > 0.0) {
         Rect blockRect = Rect.fromLTWH(
           dx,
@@ -2436,7 +2598,10 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         );
       }
       if (overflows) {
-        final double maxScroll = layout.contentWidth - layout.width;
+        final double maxScroll = horizontalOverflowExtent(
+          layout.contentWidth,
+          layout.width,
+        );
         final Rect blockRect = Rect.fromLTWH(
           dx,
           dy,
@@ -2508,7 +2673,10 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         }
       }
       if (overflows) {
-        final double maxScroll = layout.contentWidth - layout.viewportWidth;
+        final double maxScroll = horizontalOverflowExtent(
+          layout.contentWidth,
+          layout.viewportWidth,
+        );
         final Rect blockRect = Rect.fromLTWH(
           dx,
           dy,
@@ -3499,7 +3667,10 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
               blockId: layout.blockId,
               bandRect: bandRect,
               viewportWidth: layout.width,
-              maxScrollOffset: layout.contentWidth - layout.width,
+              maxScrollOffset: horizontalOverflowExtent(
+                layout.contentWidth,
+                layout.width,
+              ),
               scrollOffset: scrollX,
               theme: styles.theme,
             );
@@ -3639,7 +3810,10 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
               blockId: layout.blockId,
               bandRect: bandRect,
               viewportWidth: layout.viewportWidth,
-              maxScrollOffset: layout.contentWidth - layout.viewportWidth,
+              maxScrollOffset: horizontalOverflowExtent(
+                layout.contentWidth,
+                layout.viewportWidth,
+              ),
               scrollOffset: scrollX,
               theme: styles.theme,
             );
@@ -3759,9 +3933,9 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         }
       case _CanvasTableLayout():
         final bool isRtl = _textDirection == TextDirection.rtl;
-        final double maxScroll = math.max(
-          0.0,
-          layout.totalWidth - layout.maxAvailableWidth,
+        final double maxScroll = horizontalOverflowExtent(
+          layout.totalWidth,
+          layout.maxAvailableWidth,
         );
         final bool clipH = maxScroll > 0.0;
         final double scrollX = clipH ? _scrollOffsetOf(layout.blockId) : 0.0;
@@ -3783,16 +3957,16 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
 
         for (int r = 0; r < layout.rows.length; r++) {
           final _CanvasTableRowLayout row = layout.rows[r];
-          final Rect rowRect = Rect.fromLTWH(
-            tx,
-            topLeft.dy + row.top,
-            layout.totalWidth,
-            row.height,
-          );
-          if (row.isHeader) {
-            canvas.drawRect(rowRect, styles.tableHeaderBgPaint);
-          } else if (row.isOddData) {
-            canvas.drawRect(rowRect, styles.tableStripeBgPaint);
+          final Color? fill = row.fill;
+          if (fill != null) {
+            final Rect rowRect = Rect.fromLTWH(
+              tx,
+              topLeft.dy + row.top,
+              layout.totalWidth,
+              row.height,
+            );
+            final Paint fillPaint = styles.tableRowFillPaint..color = fill;
+            canvas.drawRect(rowRect, fillPaint);
           }
           for (int c = 0; c < row.cells.length; c++) {
             final _CanvasTableCellLayout cell = row.cells[c];
@@ -3815,15 +3989,47 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
             ),
             borderPaint,
           );
-          double colX = 0.0;
-          for (int k = 0; k < layout.colWidths.length - 1; k++) {
-            final int colIdx = isRtl ? layout.colWidths.length - 1 - k : k;
-            colX += layout.colWidths[colIdx];
-            canvas.drawLine(
-              Offset(tx + colX, topLeft.dy),
-              Offset(tx + colX, topLeft.dy + gridH),
-              borderPaint,
-            );
+          if (layout.colWidths.length > 1) {
+            if (!layout.hasColspan) {
+              double colX = 0.0;
+              for (int k = 0; k < layout.colWidths.length - 1; k++) {
+                final int colIdx = isRtl ? layout.colWidths.length - 1 - k : k;
+                colX += layout.colWidths[colIdx];
+                canvas.drawLine(
+                  Offset(tx + colX, topLeft.dy),
+                  Offset(tx + colX, topLeft.dy + gridH),
+                  borderPaint,
+                );
+              }
+            } else {
+              final int dividerCols = layout.colWidths.length - 1;
+              final List<double> dividerXs = List<double>.filled(
+                dividerCols,
+                0.0,
+              );
+              double acc = 0.0;
+              for (int k = 0; k < dividerCols; k++) {
+                acc += layout.colWidths[k];
+                dividerXs[k] = isRtl
+                    ? (tx + layout.totalWidth - acc)
+                    : (tx + acc);
+              }
+              for (int r = 0; r < layout.rows.length; r++) {
+                final _CanvasTableRowLayout row = layout.rows[r];
+                final double rowTop = topLeft.dy + row.top;
+                final double rowBottom = rowTop + row.height;
+                for (int k = 0; k < dividerCols; k++) {
+                  if (!row.skipVerticalBorder[k]) {
+                    final double dividerX = dividerXs[k];
+                    canvas.drawLine(
+                      Offset(dividerX, rowTop),
+                      Offset(dividerX, rowBottom),
+                      borderPaint,
+                    );
+                  }
+                }
+              }
+            }
           }
           for (int r = 1; r < layout.rows.length; r++) {
             final double lineY = topLeft.dy + layout.rows[r].top;
@@ -4035,6 +4241,9 @@ bool _sameCanvasBlock(MarkdownBlockNode a, MarkdownBlockNode b) {
       }
       for (int c = 0; c < a.headers.length; c++) {
         if (a.headers[c].alignment != other.headers[c].alignment ||
+            a.headers[c].colspan != other.headers[c].colspan ||
+            rawTableCellIsHtmlHeader(a.headers[c]) !=
+                rawTableCellIsHtmlHeader(other.headers[c]) ||
             !_sameSimpleInlines(
               a.headers[c].children,
               other.headers[c].children,
@@ -4050,6 +4259,9 @@ bool _sameCanvasBlock(MarkdownBlockNode a, MarkdownBlockNode b) {
         }
         for (int c = 0; c < ra.length; c++) {
           if (ra[c].alignment != rb[c].alignment ||
+              ra[c].colspan != rb[c].colspan ||
+              rawTableCellIsHtmlHeader(ra[c]) !=
+                  rawTableCellIsHtmlHeader(rb[c]) ||
               !_sameSimpleInlines(ra[c].children, rb[c].children)) {
             return false;
           }
@@ -4302,15 +4514,9 @@ final class _ResolvedCanvasStyles {
     return null;
   }
 
-  Paint? _tableHeaderBgPaint;
-  Paint get tableHeaderBgPaint => _tableHeaderBgPaint ??= Paint()
-    ..color = theme.effectiveTableHeaderBackground
-    ..isAntiAlias = false;
-
-  Paint? _tableStripeBgPaint;
-  Paint get tableStripeBgPaint => _tableStripeBgPaint ??= Paint()
-    ..color = theme.effectiveTableStripeBackground
-    ..isAntiAlias = false;
+  Paint? _tableRowFillPaint;
+  Paint get tableRowFillPaint =>
+      _tableRowFillPaint ??= Paint()..isAntiAlias = false;
 
   TextStyle? _copyTextStyle;
   TextStyle get _resolvedCopyStyle => _copyTextStyle ??= env.resolveTextStyle(
@@ -4661,7 +4867,9 @@ final class _ResolvedCanvasStyles {
           children: childLayouts,
           backgroundColor: activeTheme.effectiveBlockquoteBackground,
           borderColor: activeTheme.effectiveBlockquoteBorder,
-          hasHorizontalOverflow: contentWidth > maxWidth || hasChildOverflow,
+          hasHorizontalOverflow:
+              horizontalOverflowExtent(contentWidth, maxWidth) > 0.0 ||
+              hasChildOverflow,
         );
 
       case ListNode():
@@ -5114,7 +5322,9 @@ final class _ResolvedCanvasStyles {
       contentHeight: y,
       isRtl: isRtl,
       hasHorizontalOverflow:
-          layoutWidth > maxWidth || prefixHasOverflow || tailHasOverflow,
+          horizontalOverflowExtent(layoutWidth, maxWidth) > 0.0 ||
+          prefixHasOverflow ||
+          tailHasOverflow,
       totalRunCount: totalRuns,
       totalCharCount: totalChars,
     );
@@ -5186,7 +5396,10 @@ final class _ResolvedCanvasStyles {
     final double codeTop = bw + headerHeight + bw + bodyPad;
     final double innerCodeLeft = bw + bodyPad;
     final double innerCodeW = math.max(0.0, maxWidth - innerCodeLeft * 2.0);
-    final double codeMaxScroll = math.max(0.0, codePainter.width - innerCodeW);
+    final double codeMaxScroll = horizontalOverflowExtent(
+      codePainter.width,
+      innerCodeW,
+    );
     final bool clipCode = codeMaxScroll > 0.0;
     final double bandExtent =
         cm.scrollbarTopSpacing +
@@ -5241,14 +5454,22 @@ final class _ResolvedCanvasStyles {
     final List<TableCellNode> headers = node.headers;
     final List<List<TableCellNode>> rows = node.rows;
     final List<TableAlignment> alignments = node.alignments;
-
-    int columnCount = headers.length;
-    for (int r = 0; r < rows.length; r++) {
-      if (rows[r].length > columnCount) {
-        columnCount = rows[r].length;
+    final bool hasColspan = tableHasColspan(node);
+    final int columnCount;
+    if (hasColspan) {
+      columnCount = tableColumnCount(node);
+    } else {
+      int maxCols = headers.length;
+      for (int r = 0; r < rows.length; r++) {
+        if (rows[r].length > maxCols) {
+          maxCols = rows[r].length;
+        }
       }
+      columnCount = maxCols;
     }
-    if (columnCount == 0) {
+    final bool hasHeaderRow = headers.isNotEmpty;
+    final int totalRows = (hasHeaderRow ? 1 : 0) + rows.length;
+    if (columnCount == 0 || totalRows == 0) {
       return _CanvasTableLayout(
         height: 0.0,
         blockId: node.blockId,
@@ -5267,21 +5488,28 @@ final class _ResolvedCanvasStyles {
     final double cellPadV = tm.cellPaddingVertical;
     final double twoCellPadH = cellPadH * 2.0;
     final double twoCellPadV = cellPadV * 2.0;
-    final double minColW = tm.minColumnWidth;
-    final double maxCellW = math.max(minColW, tm.maxCellWidth);
+    final double minColW = math.max(0.0, tm.minColumnWidth);
     final bool isRtl = env.textDirection == TextDirection.rtl;
 
-    final int totalRows = 1 + rows.length;
-    final List<double> colWidths = List<double>.filled(columnCount, minColW);
+    final List<double> columnMin = List<double>.filled(columnCount, minColW);
+    final List<double> columnMax = List<double>.filled(columnCount, minColW);
+    final List<bool> anchored = List<bool>.filled(columnCount, false);
+    final List<({int col, int span, double minW, double maxW})> rawSpanning =
+        <({int col, int span, double minW, double maxW})>[];
     final List<List<_TableCellCache>> nextCaches = <List<_TableCellCache>>[];
     final List<List<_TableCellCache>>? prevCaches =
         (previousNode != null && previousLayout != null)
         ? previousLayout.cellCaches
         : null;
 
-    TableAlignment resolveAlign(TableCellNode cell, int col) {
+    TableAlignment resolveAlign(TableCellNode cell, int col, int span) {
       if (cell.alignment != TableAlignment.none) {
         return cell.alignment;
+      }
+      if (span > 1) {
+        return rawTableCellIsHtmlHeader(cell)
+            ? TableAlignment.center
+            : TableAlignment.none;
       }
       return col < alignments.length ? alignments[col] : TableAlignment.none;
     }
@@ -5341,129 +5569,226 @@ final class _ResolvedCanvasStyles {
                   keepForeground: false,
                 ));
 
+    // Pass 1: reuse width-independent cell caches or build & measure unbounded.
     for (int r = 0; r < totalRows; r++) {
-      final bool isHeader = r == 0;
-      final List<TableCellNode> sourceRow = isHeader ? headers : rows[r - 1];
-      final TextStyle style = isHeader
+      final bool isHeaderRow = hasHeaderRow && r == 0;
+      final List<TableCellNode> sourceRow = isHeaderRow
+          ? headers
+          : rows[r - (hasHeaderRow ? 1 : 0)];
+      final TextStyle style = isHeaderRow
           ? resolvedHeaderStyle
           : resolvedBodyStyle;
-      final TextStyle codeSpanStyle = isHeader
+      final TextStyle codeSpanStyle = isHeaderRow
           ? resolvedHeaderCodeSpanStyle
           : resolvedBodyCodeSpanStyle;
       final List<_TableCellCache>? prevRow =
           (prevCaches != null && r < prevCaches.length) ? prevCaches[r] : null;
       final List<_TableCellCache> rowCache = <_TableCellCache>[];
+      int cellSlot = 0;
 
-      for (int c = 0; c < columnCount; c++) {
-        final TableCellNode cell = c < sourceRow.length
-            ? sourceRow[c]
-            : TableCellNode(
-                alignment: c < alignments.length
-                    ? alignments[c]
-                    : TableAlignment.none,
-              );
-        final TableAlignment align = resolveAlign(cell, c);
-        final _TableCellCache? cached = (prevRow != null && c < prevRow.length)
-            ? prevRow[c]
+      void measureCell(TableCellNode cell, int col, int span) {
+        final TableAlignment align = resolveAlign(cell, col, span);
+        final _TableCellCache? cached =
+            (prevRow != null && cellSlot < prevRow.length)
+            ? prevRow[cellSlot]
             : null;
+        cellSlot++;
+
+        final _TableCellCache entry;
         if (cached != null &&
-            !cached.narrowWrapped &&
+            cached.col == col &&
+            cached.colspan == span &&
+            cached.isHeader == isHeaderRow &&
             cached.alignment == align &&
             (identical(cached.theme, activeTheme) ||
                 cached.theme == activeTheme) &&
             (identical(cached.node, cell) ||
                 _sameSimpleInlines(cached.node.children, cell.children))) {
-          rowCache.add(cached);
-          if (cached.intrinsicW > colWidths[c]) {
-            colWidths[c] = cached.intrinsicW;
-          }
-          continue;
-        }
-        final ({InlineSpan span, String plainText}) built =
-            buildFastSimpleInlineSpan(
-              cell.children,
-              style,
-              activeTheme,
-              cachedCodeSpanStyle: codeSpanStyle,
-              softBreakAsHardBreak: softBreakAsHardBreak,
-            );
-        final TextPainter tp;
-        if (cached != null && cached.alignment == align) {
-          tp = cached.painter
-            ..text = built.span
-            ..layout(maxWidth: maxCellW);
+          entry = cached;
         } else {
-          tp = _newPainter(span: built.span, textAlign: textAlignFor(align))
-            ..layout(maxWidth: maxCellW);
-        }
-        final double intrinsicW =
-            math.min(tp.maxIntrinsicWidth, maxCellW) + twoCellPadH;
-        if (intrinsicW > colWidths[c]) {
-          colWidths[c] = intrinsicW;
-        }
-        rowCache.add(
-          _TableCellCache(
+          assert(() {
+            debugCanvasTableSpanBuilds++;
+            return true;
+          }());
+          final ({InlineSpan span, String plainText}) built =
+              buildFastSimpleInlineSpan(
+                cell.children,
+                style,
+                activeTheme,
+                cachedCodeSpanStyle: codeSpanStyle,
+                softBreakAsHardBreak: softBreakAsHardBreak,
+              );
+          final TextPainter tp;
+          if (cached != null && cached.alignment == align) {
+            tp = cached.painter
+              ..text = built.span
+              ..layout();
+          } else {
+            tp = _newPainter(span: built.span, textAlign: textAlignFor(align))
+              ..layout();
+          }
+          final double minW = tp.minIntrinsicWidth + twoCellPadH;
+          final double maxW = tp.maxIntrinsicWidth + twoCellPadH;
+          entry = _TableCellCache(
             node: cell,
+            col: col,
+            colspan: span,
+            isHeader: isHeaderRow,
             alignment: align,
             theme: activeTheme,
-            painter: tp,
-            intrinsicW: intrinsicW,
+            span: built.span,
             plainText: built.plainText,
-            narrowWrapped: false,
-          ),
-        );
+            painter: tp,
+            minW: minW,
+            maxW: maxW,
+            wrapWidth: double.infinity,
+          );
+        }
+
+        rowCache.add(entry);
+        if (span == 1) {
+          anchored[col] = true;
+          if (entry.minW > columnMin[col]) {
+            columnMin[col] = entry.minW;
+          }
+          if (entry.maxW > columnMax[col]) {
+            columnMax[col] = entry.maxW;
+          }
+        } else {
+          rawSpanning.add((
+            col: col,
+            span: span,
+            minW: entry.minW,
+            maxW: entry.maxW,
+          ));
+        }
+      }
+
+      int nextCol = 0;
+      forEachActiveTableCell(sourceRow, (
+        TableCellNode cell,
+        int col,
+        int span,
+      ) {
+        measureCell(cell, col, span);
+        nextCol = col + span;
+      }, maxColumns: columnCount);
+      while (nextCol < columnCount) {
+        final TableAlignment fallbackAlign = nextCol < alignments.length
+            ? alignments[nextCol]
+            : TableAlignment.none;
+        measureCell(TableCellNode(alignment: fallbackAlign), nextCol, 1);
+        nextCol++;
       }
       nextCaches.add(rowCache);
     }
+
+    // Pass 2: resolve automatic column widths.
+    final List<SpanningCell> spanningCells = rawSpanning.isEmpty
+        ? const <SpanningCell>[]
+        : <SpanningCell>[
+            for (final ({int col, int span, double minW, double maxW}) cell
+                in rawSpanning)
+              SpanningCell(
+                firstColumn: cell.col,
+                columnCount: cell.span,
+                minContentWidth: cell.minW,
+                maxContentWidth: cell.maxW,
+                anchoredColumns: <bool>[
+                  for (int k = cell.col; k < cell.col + cell.span; k++)
+                    anchored[k],
+                ],
+              ),
+          ];
+    final List<double> colWidths = resolveAutoTableColumnWidths(
+      columnMin: columnMin,
+      columnMax: columnMax,
+      spanning: spanningCells,
+      available: maxWidth,
+    );
 
     double totalWidth = 0.0;
     for (int c = 0; c < columnCount; c++) {
       totalWidth += colWidths[c];
     }
+    final List<double> colStarts = List<double>.filled(columnCount, 0.0);
+    final List<double> colEnds = List<double>.filled(columnCount, 0.0);
+    double ltrX = 0.0;
+    double rtlX = totalWidth;
+    for (int c = 0; c < columnCount; c++) {
+      colStarts[c] = ltrX;
+      ltrX += colWidths[c];
+      colEnds[c] = rtlX;
+      rtlX -= colWidths[c];
+    }
     final double tableStartX = isRtl ? maxWidth - totalWidth : 0.0;
-    final bool tableOverflows = totalWidth > maxWidth;
+    final double maxScroll = horizontalOverflowExtent(totalWidth, maxWidth);
+    final bool tableOverflows = maxScroll > 0.0;
     final String? overflowBlockId = tableOverflows ? node.blockId : null;
 
+    // Pass 3: update cell painter wrap widths only when targetWrapW changes,
+    // position cells, record skipped interior borders, and resolve one fill
+    // per row.
     final List<_CanvasTableRowLayout> rowLayouts = <_CanvasTableRowLayout>[];
     final List<_CanvasTextRun> allRuns = <_CanvasTextRun>[];
+    final int dividerCols = columnCount > 1 ? columnCount - 1 : 0;
     double y = 0.0;
 
     for (int r = 0; r < totalRows; r++) {
       final List<_TableCellCache> rowCache = nextCaches[r];
+      final List<double> cellSpanWidths = List<double>.filled(
+        rowCache.length,
+        0.0,
+      );
+      final List<bool> skipVerticalBorder = (hasColspan && dividerCols > 0)
+          ? List<bool>.filled(dividerCols, false)
+          : const <bool>[];
       double maxCellH = 0.0;
-      for (int c = 0; c < columnCount; c++) {
-        final double cellMaxW = math.max(0.0, colWidths[c] - twoCellPadH);
-        final _TableCellCache item = rowCache[c];
-        final TextPainter tp = item.painter;
-        if (tp.width > cellMaxW) {
-          tp.layout(maxWidth: cellMaxW);
-          rowCache[c] = _TableCellCache(
-            node: item.node,
-            alignment: item.alignment,
-            theme: item.theme,
-            painter: tp,
-            intrinsicW: item.intrinsicW,
-            plainText: item.plainText,
-            narrowWrapped: true,
-          );
+
+      for (int i = 0; i < rowCache.length; i++) {
+        final _TableCellCache entry = rowCache[i];
+        final int col = entry.col;
+        final int span = entry.colspan;
+        double spanW = 0.0;
+        for (int k = col; k < col + span; k++) {
+          spanW += colWidths[k];
+        }
+        cellSpanWidths[i] = spanW;
+        if (hasColspan && span > 1) {
+          for (int k = col; k < col + span - 1; k++) {
+            skipVerticalBorder[k] = true;
+          }
+        }
+        final double innerW = math.max(0.0, spanW - twoCellPadH);
+        final double unwrappedTextW = entry.maxW - twoCellPadH;
+        final double targetWrapW = innerW >= unwrappedTextW
+            ? double.infinity
+            : innerW;
+        final TextPainter tp = entry.painter;
+        if (targetWrapW != entry.wrapWidth) {
+          tp.layout(maxWidth: targetWrapW);
+          entry.wrapWidth = targetWrapW;
+          assert(() {
+            debugCanvasTablePainterRelayouts++;
+            return true;
+          }());
         }
         if (tp.height > maxCellH) {
           maxCellH = tp.height;
         }
       }
+
       final double rowHeight = maxCellH + twoCellPadV;
       final List<_CanvasTableCellLayout> rowCells = <_CanvasTableCellLayout>[];
-      double x = isRtl ? tableStartX + totalWidth : tableStartX;
-      for (int c = 0; c < columnCount; c++) {
-        final double cw = colWidths[c];
-        final double colLeft = isRtl ? (x -= cw) : x;
-        if (!isRtl) {
-          x += cw;
-        }
-        final _TableCellCache item = rowCache[c];
-        final TextPainter tp = item.painter;
-        final double innerW = math.max(0.0, cw - twoCellPadH);
-        final double alignOffsetX = switch (item.alignment) {
+      for (int i = 0; i < rowCache.length; i++) {
+        final _TableCellCache entry = rowCache[i];
+        final double spanW = cellSpanWidths[i];
+        final double colLeft =
+            tableStartX +
+            (isRtl ? colEnds[entry.col] - spanW : colStarts[entry.col]);
+        final TextPainter tp = entry.painter;
+        final double innerW = math.max(0.0, spanW - twoCellPadH);
+        final double alignOffsetX = switch (entry.alignment) {
           TableAlignment.center => math.max(0.0, (innerW - tp.width) * 0.5),
           TableAlignment.right => math.max(0.0, innerW - tp.width),
           TableAlignment.left => 0.0,
@@ -5477,18 +5802,24 @@ final class _ResolvedCanvasStyles {
             painter: tp,
             dx: dx,
             dy: dy,
-            plainText: item.plainText,
+            plainText: entry.plainText,
             overflowBlockId: overflowBlockId,
           ),
         );
       }
+
+      final Color? rowFill = _resolveCanvasTableRowFill(
+        activeTheme,
+        hasHeaderRow: hasHeaderRow,
+        rowIndex: r,
+      );
       rowLayouts.add(
         _CanvasTableRowLayout(
           top: y,
           height: rowHeight,
-          isHeader: r == 0,
-          isOddData: r > 0 && (r - 1).isOdd,
+          fill: rowFill,
           cells: rowCells,
+          skipVerticalBorder: skipVerticalBorder,
         ),
       );
       y += rowHeight;
@@ -5514,6 +5845,7 @@ final class _ResolvedCanvasStyles {
       rows: rowLayouts,
       cellCaches: nextCaches,
       tableStartX: tableStartX,
+      hasColspan: hasColspan,
     );
   }
 }
