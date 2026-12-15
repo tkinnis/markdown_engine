@@ -1645,7 +1645,7 @@ void main() {
         isTrue,
       );
 
-      // Per-field contract over all 15 new MarkdownThemeData fields.
+      // Per-field contract over all 16 MarkdownThemeData fields listed here.
       const TextStyle altHighlightStyle = TextStyle(color: Color(0xFF112233));
       const MarkdownBlockMetrics altBlockMetrics = MarkdownBlockMetrics(
         blockquoteBorderWidth: 8.0,
@@ -1760,6 +1760,19 @@ void main() {
                   t.copyWith(inlineCodeBackground: const Color(0xFFEEEEEE)),
             ),
             _FieldContract<MarkdownThemeData>(
+              name: 'imageBackground',
+              defaultValue: null,
+              altValue: const Color(0xFF113355),
+              expectedMid: Color.lerp(
+                const Color(0xFFF1F5F9),
+                const Color(0xFF113355),
+                0.5,
+              ),
+              read: (MarkdownThemeData t) => t.imageBackground,
+              copyWithAlt: (MarkdownThemeData t) =>
+                  t.copyWith(imageBackground: const Color(0xFF113355)),
+            ),
+            _FieldContract<MarkdownThemeData>(
               name: 'inheritInlineCodeForeground',
               defaultValue: false,
               altValue: true,
@@ -1833,7 +1846,7 @@ void main() {
                   t.copyWith(chromeMetrics: altChromeMetrics),
             ),
           ];
-      expect(themeFields, hasLength(15));
+      expect(themeFields, hasLength(16));
       _verifyFieldContracts<MarkdownThemeData>(
         className: 'MarkdownThemeData',
         defaults: const MarkdownThemeData.light(),
@@ -1937,6 +1950,125 @@ void main() {
       expect(derived.effectivePageBackground, scaffold);
       expect(overridden.effectivePageBackground, const Color(0xFF405060));
     });
+
+    testWidgets(
+      'imageBackground defaults to null across all five constructors and falls back to codeBackground',
+      (WidgetTester tester) async {
+        // Mutations that must fail this test:
+        // - setting a non-null default on any constructor;
+        // - omitting imageBackground from ==, hashCode, copyWith, or lerp;
+        // - taking imageBackground in _copy without `?? source.imageBackground`;
+        // - falling back to a color other than codeBackground.
+        const Color explicitColor = Color(0xFF224466);
+        const MarkdownThemeData custom = MarkdownThemeData(
+          foreground: Color(0xFF111111),
+          muted: Color(0xFF555555),
+          accent: Color(0xFF0055CC),
+          codeBackground: Color(0xFFE0E5EC),
+          border: Color(0xFFCCCCCC),
+        );
+        expect(custom.imageBackground, isNull);
+        expect(custom.effectiveImageBackground, custom.codeBackground);
+        expect(
+          const MarkdownThemeData(
+            foreground: Color(0xFF111111),
+            muted: Color(0xFF555555),
+            accent: Color(0xFF0055CC),
+            codeBackground: Color(0xFFE0E5EC),
+            border: Color(0xFFCCCCCC),
+            imageBackground: explicitColor,
+          ).effectiveImageBackground,
+          explicitColor,
+        );
+
+        const MarkdownThemeData light = MarkdownThemeData.light();
+        const MarkdownThemeData dark = MarkdownThemeData.dark();
+        expect(light.imageBackground, isNull);
+        expect(light.effectiveImageBackground, light.codeBackground);
+        expect(
+          const MarkdownThemeData.light(imageBackground: explicitColor)
+              .effectiveImageBackground,
+          explicitColor,
+        );
+        expect(dark.imageBackground, isNull);
+        expect(dark.effectiveImageBackground, dark.codeBackground);
+        expect(
+          const MarkdownThemeData.dark(imageBackground: explicitColor)
+              .effectiveImageBackground,
+          explicitColor,
+        );
+
+        final ColorScheme scheme = ColorScheme.fromSeed(
+          seedColor: const Color(0xFF6750A4),
+        );
+        final MarkdownThemeData fromScheme = MarkdownThemeData.fromColorScheme(
+          scheme,
+        );
+        expect(fromScheme.imageBackground, isNull);
+        expect(fromScheme.effectiveImageBackground, fromScheme.codeBackground);
+        expect(
+          MarkdownThemeData.fromColorScheme(
+            scheme,
+            imageBackground: explicitColor,
+          ).effectiveImageBackground,
+          explicitColor,
+        );
+
+        late MarkdownThemeData fromThemeDefault;
+        late MarkdownThemeData fromThemeOverride;
+        await tester.pumpWidget(
+          MaterialApp(
+            theme: ThemeData(colorScheme: scheme),
+            home: Builder(
+              builder: (BuildContext context) {
+                fromThemeDefault = MarkdownThemeData.fromTheme(context);
+                fromThemeOverride = MarkdownThemeData.fromTheme(
+                  context,
+                  imageBackground: explicitColor,
+                );
+                return const SizedBox.shrink();
+              },
+            ),
+          ),
+        );
+        expect(fromThemeDefault.imageBackground, isNull);
+        expect(
+          fromThemeDefault.effectiveImageBackground,
+          fromThemeDefault.codeBackground,
+        );
+        expect(fromThemeOverride.imageBackground, explicitColor);
+        expect(fromThemeOverride.effectiveImageBackground, explicitColor);
+
+        // copyWith preserves explicit imageBackground when copying other
+        // fields; ==, hashCode, and lerp interpolate effective colours when
+        // one side is null.
+        const MarkdownThemeData lightWithExplicitImageBg =
+            MarkdownThemeData.light(imageBackground: explicitColor);
+        expect(
+          lightWithExplicitImageBg.copyWith(fontSize: 18.0).imageBackground,
+          explicitColor,
+        );
+        final MarkdownThemeData lightWithImageBg = light.copyWith(
+          imageBackground: explicitColor,
+        );
+        expect(lightWithImageBg.imageBackground, explicitColor);
+        expect(lightWithImageBg.effectiveImageBackground, explicitColor);
+        expect(lightWithImageBg, isNot(equals(light)));
+        expect(lightWithImageBg.hashCode, isNot(equals(light.hashCode)));
+        expect(
+          MarkdownThemeData.lerp(light, dark, 0.5).imageBackground,
+          isNull,
+        );
+        expect(
+          MarkdownThemeData.lerp(light, lightWithImageBg, 0.5).imageBackground,
+          Color.lerp(light.codeBackground, explicitColor, 0.5),
+        );
+        expect(
+          MarkdownThemeData.lerp(lightWithImageBg, dark, 0.5).imageBackground,
+          Color.lerp(explicitColor, dark.codeBackground, 0.5),
+        );
+      },
+    );
 
     test('the task checkmark draws in the page colour unless taskCheckColor '
         'is set', () {
@@ -3022,6 +3154,50 @@ Body
           );
         }
       }
+    });
+
+    test('toCss emits --md-image-bg in light and dark blocks and img content-box rule', () {
+      // Mutations that must fail this test:
+      // - omitting --md-image-bg from _writeCssColorVars;
+      // - omitting box-sizing: content-box from the img rule;
+      // - writing max-height, aspect-ratio, or background on img.
+      const MarkdownThemeData lightDefault = MarkdownThemeData.light();
+      const MarkdownThemeData darkDefault = MarkdownThemeData.dark();
+      final String defaultDualCss = lightDefault.toCss(dark: darkDefault);
+      expect(defaultDualCss, contains('  --md-image-bg: #f1f5f9;'));
+      expect(defaultDualCss, contains('    --md-image-bg: #1e293b;'));
+
+      const MarkdownThemeData lightCustom = MarkdownThemeData.light(
+        imageBackground: Color(0xFF123456),
+      );
+      const MarkdownThemeData darkCustom = MarkdownThemeData.dark(
+        imageBackground: Color(0xFF654321),
+      );
+      final String customDualCss = lightCustom.toCss(dark: darkCustom);
+      expect(customDualCss, contains('  --md-image-bg: #123456;'));
+      expect(customDualCss, contains('    --md-image-bg: #654321;'));
+
+      expect(
+        customDualCss,
+        contains(
+          'img { max-width: 100%; height: auto; box-sizing: content-box; }',
+        ),
+      );
+      final List<String> imgRule = _cssRuleBody(customDualCss, 'img');
+      expect(imgRule, <String>[
+        'max-width: 100%;',
+        'height: auto;',
+        'box-sizing: content-box;',
+      ]);
+      expect(
+        imgRule.where(
+          (String d) =>
+              d.startsWith('max-height:') ||
+              d.startsWith('aspect-ratio:') ||
+              d.startsWith('background'),
+        ),
+        isEmpty,
+      );
     });
   });
 

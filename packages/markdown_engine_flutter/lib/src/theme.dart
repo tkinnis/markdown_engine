@@ -2762,6 +2762,7 @@ final class MarkdownThemeData {
     this.pageBackground,
     this.inlineCodeForeground,
     this.inlineCodeBackground,
+    this.imageBackground,
     this.inheritInlineCodeForeground = _defaultInheritInlineCodeForeground,
     this.blockquoteForeground,
     this.footnoteForeground,
@@ -2801,6 +2802,7 @@ final class MarkdownThemeData {
     this.pageBackground,
     this.inlineCodeForeground,
     this.inlineCodeBackground = const Color(0x1F818B98),
+    this.imageBackground,
     this.inheritInlineCodeForeground = _defaultInheritInlineCodeForeground,
     this.blockquoteForeground,
     this.footnoteForeground,
@@ -2855,6 +2857,7 @@ final class MarkdownThemeData {
     this.pageBackground,
     this.inlineCodeForeground,
     this.inlineCodeBackground = const Color(0x33656C76),
+    this.imageBackground,
     this.inheritInlineCodeForeground = _defaultInheritInlineCodeForeground,
     this.blockquoteForeground,
     this.footnoteForeground,
@@ -2897,6 +2900,7 @@ final class MarkdownThemeData {
     Color? pageBackground,
     Color? inlineCodeForeground,
     Color? inlineCodeBackground,
+    Color? imageBackground,
     bool inheritInlineCodeForeground = _defaultInheritInlineCodeForeground,
     Color? blockquoteForeground,
     Color? footnoteForeground,
@@ -2948,6 +2952,7 @@ final class MarkdownThemeData {
       pageBackground: pageBackground ?? scheme.surface,
       inlineCodeForeground: inlineCodeForeground,
       inlineCodeBackground: inlineCodeBackground,
+      imageBackground: imageBackground,
       inheritInlineCodeForeground: inheritInlineCodeForeground,
       blockquoteForeground: blockquoteForeground,
       footnoteForeground: footnoteForeground,
@@ -2978,6 +2983,7 @@ final class MarkdownThemeData {
     Color? pageBackground,
     Color? inlineCodeForeground,
     Color? inlineCodeBackground,
+    Color? imageBackground,
     bool inheritInlineCodeForeground = _defaultInheritInlineCodeForeground,
     Color? blockquoteForeground,
     Color? footnoteForeground,
@@ -3007,6 +3013,7 @@ final class MarkdownThemeData {
       pageBackground: pageBackground ?? themeData.scaffoldBackgroundColor,
       inlineCodeForeground: inlineCodeForeground,
       inlineCodeBackground: inlineCodeBackground,
+      imageBackground: imageBackground,
       inheritInlineCodeForeground: inheritInlineCodeForeground,
       blockquoteForeground: blockquoteForeground,
       footnoteForeground: footnoteForeground,
@@ -3063,6 +3070,7 @@ final class MarkdownThemeData {
     Color? pageBackground,
     Color? inlineCodeForeground,
     Color? inlineCodeBackground,
+    Color? imageBackground,
     bool? inheritInlineCodeForeground,
     Color? blockquoteForeground,
     Color? footnoteForeground,
@@ -3116,6 +3124,7 @@ final class MarkdownThemeData {
            inlineCodeForeground ?? source.inlineCodeForeground,
        inlineCodeBackground =
            inlineCodeBackground ?? source.inlineCodeBackground,
+       imageBackground = imageBackground ?? source.imageBackground,
        inheritInlineCodeForeground =
            inheritInlineCodeForeground ?? source.inheritInlineCodeForeground,
        blockquoteForeground =
@@ -3301,6 +3310,14 @@ final class MarkdownThemeData {
   /// on [codeBackground].
   final Color? inlineCodeBackground;
 
+  /// Optional background fill painted behind an external-host or
+  /// user-attachment image that carries whole-number pixel `width` and
+  /// `height` attributes, overriding [codeBackground].
+  ///
+  /// Defaults to `null`, falling back to [codeBackground] via
+  /// [effectiveImageBackground].
+  final Color? imageBackground;
+
   /// Whether inline code spans inherit their enclosing run color when
   /// [inlineCodeForeground] is `null`.
   final bool inheritInlineCodeForeground;
@@ -3386,6 +3403,11 @@ final class MarkdownThemeData {
   /// [codeBackground]).
   Color get effectiveInlineCodeBackground =>
       inlineCodeBackground ?? codeBackground;
+
+  /// Resolved background fill painted behind an external-host or
+  /// user-attachment image that carries whole-number pixel `width` and
+  /// `height` attributes ([imageBackground], else [codeBackground]).
+  Color get effectiveImageBackground => imageBackground ?? codeBackground;
 
   /// Resolved text foreground color for blockquote prose.
   Color get effectiveBlockquoteForeground => blockquoteForeground ?? muted;
@@ -3843,7 +3865,9 @@ final class MarkdownThemeData {
     css.writeln('  font-size: ${_cssNum(cm.scriptFontScale)}em;');
     css.writeln('  line-height: 0;');
     css.writeln('}');
-    css.writeln('img { max-width: 100%; height: auto; }');
+    css.writeln(
+      'img { max-width: 100%; height: auto; box-sizing: content-box; }',
+    );
     css.writeln(
       'img[align="right"] { padding-left: ${_cssPx(defaultFloatGap)}; }',
     );
@@ -3916,6 +3940,9 @@ final class MarkdownThemeData {
       '$indent--md-inline-code-bg: ${_formatCssColor(theme.effectiveInlineCodeBackground)};',
     );
     css.writeln('$indent--md-inline-code-fg: $inlineCodeFg;');
+    css.writeln(
+      '$indent--md-image-bg: ${_formatCssColor(theme.effectiveImageBackground)};',
+    );
     css.writeln('$indent--md-border: ${_formatCssColor(theme.border)};');
     css.writeln(
       '$indent--md-quote-border: ${_formatCssColor(theme.effectiveBlockquoteBorder)};',
@@ -4088,6 +4115,7 @@ final class MarkdownThemeData {
     Color? pageBackground,
     Color? inlineCodeForeground,
     Color? inlineCodeBackground,
+    Color? imageBackground,
     bool? inheritInlineCodeForeground,
     Color? blockquoteForeground,
     Color? footnoteForeground,
@@ -4137,6 +4165,7 @@ final class MarkdownThemeData {
       pageBackground: pageBackground,
       inlineCodeForeground: inlineCodeForeground,
       inlineCodeBackground: inlineCodeBackground,
+      imageBackground: imageBackground,
       inheritInlineCodeForeground: inheritInlineCodeForeground,
       blockquoteForeground: blockquoteForeground,
       footnoteForeground: footnoteForeground,
@@ -4269,6 +4298,13 @@ final class MarkdownThemeData {
         b.effectiveInlineCodeBackground,
         t,
       ),
+      imageBackground: _lerpNullableColor(
+        a.imageBackground,
+        b.imageBackground,
+        a.effectiveImageBackground,
+        b.effectiveImageBackground,
+        t,
+      ),
       inheritInlineCodeForeground: t < 0.5
           ? a.inheritInlineCodeForeground
           : b.inheritInlineCodeForeground,
@@ -4360,6 +4396,7 @@ final class MarkdownThemeData {
           pageBackground == other.pageBackground &&
           inlineCodeForeground == other.inlineCodeForeground &&
           inlineCodeBackground == other.inlineCodeBackground &&
+          imageBackground == other.imageBackground &&
           inheritInlineCodeForeground == other.inheritInlineCodeForeground &&
           blockquoteForeground == other.blockquoteForeground &&
           footnoteForeground == other.footnoteForeground &&
@@ -4423,6 +4460,7 @@ final class MarkdownThemeData {
     tableMetrics,
     chromeMetrics,
     pageBackground,
+    imageBackground,
     _markForeground,
   );
 }

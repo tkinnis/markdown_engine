@@ -7,7 +7,335 @@ import 'package:flutter/rendering.dart' show RenderProxyBox;
 import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart' show ImageNode;
 
-final RegExp _percentPattern = RegExp(r'^\s*(\d+(?:\.\d+)?)\s*%$');
+const String _unsignedNumberSource = r'(\d+(?:\.\d+)?)';
+const String _numberSource = '\\+?$_unsignedNumberSource';
+final RegExp _percentPattern = RegExp('^\\s*$_unsignedNumberSource\\s*%\$');
+final RegExp _percentDimensionPattern = RegExp('^\\s*$_numberSource\\s*%');
+final RegExp _leadingNumberPattern = RegExp('^\\s*$_numberSource');
+
+// Same 2000-pixel clamp limit in int and double forms.
+const int _maxImageDimensionInt = 2000;
+const double _maxImageDimension = 2000.0;
+const String _githubUserAttachmentsAssetsPrefix = '/user-attachments/assets/';
+
+/// Returns the [BoxFit] (`BoxFit.contain`) the engine draws [node] with inside
+/// its resolved image box.
+BoxFit markdownImageFit(ImageNode node) => BoxFit.contain;
+
+/// Resolved HTML image dimensions and fill-form classification for an
+/// [ImageNode], after applying GitHub's 2000-pixel clamp.
+@immutable
+final class MarkdownImageAttributes {
+  /// Creates a [MarkdownImageAttributes] value.
+  const MarkdownImageAttributes({
+    this.widthFraction,
+    this.pixelWidth,
+    this.maxHeight,
+    this.bothBarePixelSizes = false,
+    this.usesFillForm = false,
+  });
+
+  /// Percentage width share in `(0, 1]`, or `null` when width is not a
+  /// percentage.
+  final double? widthFraction;
+
+  /// Resolved pixel width after the 2000-pixel clamp, or `null` when absent or
+  /// percentage-driven.
+  final double? pixelWidth;
+
+  /// Resolved maximum pixel height after the 2000-pixel clamp, or `null` when
+  /// absent or a percentage.
+  final double? maxHeight;
+
+  /// Whether both width and height are bare whole-number pixel digit strings
+  /// after the 2000-pixel clamp.
+  final bool bothBarePixelSizes;
+
+  /// Whether [bothBarePixelSizes] is `true` and the destination satisfies
+  /// [isMarkdownFillFormDestination].
+  final bool usesFillForm;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MarkdownImageAttributes &&
+          widthFraction == other.widthFraction &&
+          pixelWidth == other.pixelWidth &&
+          maxHeight == other.maxHeight &&
+          bothBarePixelSizes == other.bothBarePixelSizes &&
+          usesFillForm == other.usesFillForm;
+
+  @override
+  int get hashCode => Object.hash(
+    widthFraction,
+    pixelWidth,
+    maxHeight,
+    bothBarePixelSizes,
+    usesFillForm,
+  );
+
+  @override
+  String toString() =>
+      'MarkdownImageAttributes('
+      'widthFraction: $widthFraction, '
+      'pixelWidth: $pixelWidth, '
+      'maxHeight: $maxHeight, '
+      'bothBarePixelSizes: $bothBarePixelSizes, '
+      'usesFillForm: $usesFillForm)';
+}
+
+int _httpSchemeAuthorityStart(String destination) {
+  if (destination.length < 7) {
+    return -1;
+  }
+  final int c0 = destination.codeUnitAt(0) | 0x20;
+  final int c1 = destination.codeUnitAt(1) | 0x20;
+  final int c2 = destination.codeUnitAt(2) | 0x20;
+  final int c3 = destination.codeUnitAt(3) | 0x20;
+  if (c0 != 0x68 || c1 != 0x74 || c2 != 0x74 || c3 != 0x70) {
+    return -1;
+  }
+  final int c4 = destination.codeUnitAt(4);
+  if (c4 == 0x3A) {
+    return destination.codeUnitAt(5) == 0x2F &&
+            destination.codeUnitAt(6) == 0x2F
+        ? 7
+        : -1;
+  }
+  if ((c4 | 0x20) == 0x73 && destination.length >= 8) {
+    return destination.codeUnitAt(5) == 0x3A &&
+            destination.codeUnitAt(6) == 0x2F &&
+            destination.codeUnitAt(7) == 0x2F
+        ? 8
+        : -1;
+  }
+  return -1;
+}
+
+/// Reports whether [destination] is in GitHub's fill form: an `http:` or
+/// `https:` URL whose literal, non-case-folded host is neither `github.com`
+/// nor `gist.github.com`, or whose literal `github.com` path starts with
+/// `/user-attachments/assets/` followed by a further segment.
+bool isMarkdownFillFormDestination(String destination) {
+  final int authorityStart = _httpSchemeAuthorityStart(destination);
+  if (authorityStart < 0) {
+    return false;
+  }
+  int authorityEnd = destination.length;
+  for (int i = authorityStart; i < destination.length; i++) {
+    final int cu = destination.codeUnitAt(i);
+    if (cu == 0x2F || cu == 0x5C || cu == 0x3F || cu == 0x23) {
+      authorityEnd = i;
+      break;
+    }
+  }
+  if (authorityEnd == authorityStart) {
+    return false;
+  }
+  final String authority = destination.substring(authorityStart, authorityEnd);
+  final int atIndex = authority.lastIndexOf('@');
+  final String hostPort = atIndex >= 0
+      ? authority.substring(atIndex + 1)
+      : authority;
+  if (hostPort.isEmpty) {
+    return false;
+  }
+  final String host;
+  if (hostPort.codeUnitAt(0) == 0x5B) {
+    final int closeBracket = hostPort.indexOf(']');
+    if (closeBracket <= 1) {
+      return false;
+    }
+    final int afterBracket = closeBracket + 1;
+    if (afterBracket < hostPort.length &&
+        hostPort.codeUnitAt(afterBracket) != 0x3A) {
+      return false;
+    }
+    host = hostPort.substring(0, afterBracket);
+  } else {
+    final int colonIndex = hostPort.indexOf(':');
+    host = colonIndex >= 0 ? hostPort.substring(0, colonIndex) : hostPort;
+  }
+  if (host.isEmpty) {
+    return false;
+  }
+  if (host == 'gist.github.com') {
+    return false;
+  }
+  if (host == 'github.com') {
+    if (authorityEnd >= destination.length ||
+        destination.codeUnitAt(authorityEnd) != 0x2F) {
+      return false;
+    }
+    int pathEnd = destination.length;
+    for (int i = authorityEnd; i < destination.length; i++) {
+      final int cu = destination.codeUnitAt(i);
+      if (cu == 0x3F || cu == 0x23) {
+        pathEnd = i;
+        break;
+      }
+    }
+    final String path = destination.substring(authorityEnd, pathEnd);
+    return path.startsWith(_githubUserAttachmentsAssetsPrefix) &&
+        path.length > _githubUserAttachmentsAssetsPrefix.length;
+  }
+  return true;
+}
+
+bool _isBareDigits(String text) {
+  if (text.isEmpty) {
+    return false;
+  }
+  for (int i = 0; i < text.length; i++) {
+    final int cu = text.codeUnitAt(i);
+    if (cu < 0x30 || cu > 0x39) {
+      return false;
+    }
+  }
+  return true;
+}
+
+double? _parseLeadingPositiveNumber(String text) {
+  if (_percentDimensionPattern.hasMatch(text)) {
+    return null;
+  }
+  final RegExpMatch? match = _leadingNumberPattern.firstMatch(text);
+  if (match == null) {
+    return null;
+  }
+  final double? value = double.tryParse(match.group(1)!);
+  if (value == null || value.isNaN || value <= 0) {
+    return null;
+  }
+  return value;
+}
+
+String _stripLeadingZeros(String digits) {
+  int start = 0;
+  while (start < digits.length - 1 && digits.codeUnitAt(start) == 0x30) {
+    start++;
+  }
+  return start == 0 ? digits : digits.substring(start);
+}
+
+double _scaleBareBigInt(BigInt smaller, BigInt larger) {
+  final BigInt twoNumerator = smaller * BigInt.from(_maxImageDimensionInt * 2);
+  final BigInt rounded = (twoNumerator + larger) ~/ (larger * BigInt.two);
+  return rounded.toInt().clamp(1, _maxImageDimensionInt).toDouble();
+}
+
+(double, double) _scaleOverflowBarePair(String rawW, String rawH) {
+  final String wDigits = _stripLeadingZeros(rawW);
+  final String hDigits = _stripLeadingZeros(rawH);
+  if (wDigits.length > hDigits.length + 4) {
+    return (_maxImageDimension, 1.0);
+  }
+  if (hDigits.length > wDigits.length + 4) {
+    return (1.0, _maxImageDimension);
+  }
+  final int minLen = math.min(wDigits.length, hDigits.length);
+  final int drop = minLen > 50 ? minLen - 50 : 0;
+  final BigInt w = BigInt.parse(wDigits.substring(0, wDigits.length - drop));
+  final BigInt h = BigInt.parse(hDigits.substring(0, hDigits.length - drop));
+  if (w >= h) {
+    return (_maxImageDimension, _scaleBareBigInt(h, w));
+  }
+  return (_scaleBareBigInt(w, h), _maxImageDimension);
+}
+
+/// Parses and clamps the HTML dimension attributes of [node] under GitHub's
+/// 2000-pixel clamp and bare-digit rules.
+MarkdownImageAttributes resolveMarkdownImageAttributes(ImageNode node) {
+  final String? rawW =
+      node.widthText ??
+      (node.width != null && node.width! > 0 ? node.width.toString() : null);
+  final String? rawH =
+      node.heightText ??
+      (node.height != null && node.height! > 0 ? node.height.toString() : null);
+
+  final double? widthFraction = markdownPercentFraction(node.widthText);
+  final double? rawWNum = widthFraction != null || rawW == null
+      ? null
+      : _parseLeadingPositiveNumber(rawW);
+  final double? rawHNum = rawH == null
+      ? null
+      : _parseLeadingPositiveNumber(rawH);
+
+  final bool isBareW =
+      widthFraction == null &&
+      rawW != null &&
+      rawWNum != null &&
+      _isBareDigits(rawW);
+  final bool isBareH = rawH != null && rawHNum != null && _isBareDigits(rawH);
+
+  double? pixelWidth;
+  double? maxHeight;
+  bool postClampBareW = false;
+  bool postClampBareH = false;
+
+  if (isBareW && isBareH) {
+    final double w0 = rawWNum;
+    final double h0 = rawHNum;
+    if (!w0.isFinite || !h0.isFinite) {
+      final (double scaledW, double scaledH) = _scaleOverflowBarePair(
+        rawW,
+        rawH,
+      );
+      pixelWidth = scaledW;
+      maxHeight = scaledH;
+    } else if (w0 > _maxImageDimension || h0 > _maxImageDimension) {
+      if (w0 >= h0) {
+        pixelWidth = _maxImageDimension;
+        final double scaledH = h0 <= 1e12
+            ? (h0 * _maxImageDimension) / w0
+            : h0 * (_maxImageDimension / w0);
+        maxHeight = scaledH.round().clamp(1, _maxImageDimensionInt).toDouble();
+      } else {
+        maxHeight = _maxImageDimension;
+        final double scaledW = w0 <= 1e12
+            ? (w0 * _maxImageDimension) / h0
+            : w0 * (_maxImageDimension / h0);
+        pixelWidth = scaledW.round().clamp(1, _maxImageDimensionInt).toDouble();
+      }
+    } else {
+      pixelWidth = w0;
+      maxHeight = h0;
+    }
+    postClampBareW = true;
+    postClampBareH = true;
+  } else {
+    if (rawWNum != null) {
+      if (rawWNum > _maxImageDimension) {
+        pixelWidth = _maxImageDimension;
+        postClampBareW = true;
+      } else {
+        pixelWidth = rawWNum;
+        postClampBareW = isBareW;
+      }
+    }
+    if (rawHNum != null) {
+      if (rawHNum > _maxImageDimension) {
+        maxHeight = _maxImageDimension;
+        postClampBareH = true;
+      } else {
+        maxHeight = rawHNum;
+        postClampBareH = isBareH;
+      }
+    }
+  }
+
+  final bool bothBarePixelSizes = postClampBareW && postClampBareH;
+  final bool usesFillForm =
+      bothBarePixelSizes && isMarkdownFillFormDestination(node.destination);
+
+  return MarkdownImageAttributes(
+    widthFraction: widthFraction,
+    pixelWidth: pixelWidth,
+    maxHeight: maxHeight,
+    bothBarePixelSizes: bothBarePixelSizes,
+    usesFillForm: usesFillForm,
+  );
+}
 
 /// Parses a percentage dimension such as `50%` into a fraction in `(0, 1]`.
 ///

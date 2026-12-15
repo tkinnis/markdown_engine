@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter/widgets.dart'
     show
+        BoxFit,
         BuildContext,
         Canvas,
         Color,
@@ -72,6 +73,12 @@ void main() {
         same(child),
       ),
     );
+  });
+
+  test('the barrel exports markdownImageFit', () {
+    // Mutation: omit markdownImageFit from the image_sizing.dart show list.
+    final BoxFit Function(ImageNode node) fit = markdownImageFit;
+    expect(fit(const ImageNode(destination: 'a.png', alt: '')), BoxFit.contain);
   });
 
   test('the barrel exports the text-on-fill rule', () {
