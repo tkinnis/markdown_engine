@@ -651,7 +651,6 @@ Phase2Result parseInlines(
     seedSlugs: slugGenerator,
     seedHeadingTexts: seedHeadingTexts,
     seedHeadingCount: seedHeadingCount,
-    idCarryOver: idCarryOver,
     githubControlSite: phase1.githubControlSite,
     mayHoistLists: phase1.mayHoistLists,
   );
@@ -659,6 +658,7 @@ Phase2Result parseInlines(
     phase1.blocks,
     phase1.boundaryRecords,
     phase1.boundaryRecordCount,
+    idCarryOver,
   );
 }
 
@@ -1079,9 +1079,10 @@ final class _CarryContext {
 }
 
 /// Source-position context an [_InlineResolver] tracks while resolving a block,
-/// read when an unmatched `[^label]` token needs its span, and with it
-/// [controlFree], read where final text is made, and [mayHoistLists] and
-/// [htmlListsDue], read where a top-level block is finished.
+/// read when an unmatched `[^label]` token needs its span or a table cell
+/// holding an unescaped pipe its map, and with it [controlFree], read where
+/// final text is made, and [mayHoistLists] and [htmlListsDue], read where a
+/// top-level block is finished.
 final class _SpanContext {
   _SpanContext(
     this.normalizedSource,
@@ -1116,6 +1117,38 @@ final class _SpanContext {
   String? _undefCachedSource;
   int _undefCursorLine = 1;
   int _undefCursorOffset = 0;
+
+  /// The builder [_InlineResolver._resolveTableCell] forms the map of a
+  /// table cell holding an unescaped pipe with.
+  TextSourceMapBuilder? tableCellMapBuilder;
+}
+
+/// The footnote citations an [_InlineResolver] tracks: the cited labels in
+/// order of first citation, the number and the citation count of each, made
+/// at the first citation, and the bodies resolved for the cited definitions,
+/// made when a document defines a footnote. The resolver makes this object
+/// when it first needs one of them and keeps it, cleared, for each document
+/// after.
+final class _FootnoteCitations {
+  /// The cited labels, in order of first citation.
+  List<String>? order;
+
+  /// The number of each cited label: its place in [order], from 1.
+  Map<String, int>? indexByLabel;
+
+  /// How many times each cited label is cited.
+  Map<String, int>? refCountByLabel;
+
+  /// The body resolved for each cited definition.
+  Map<String, List<MarkdownBlockNode>>? bodies;
+
+  /// Empties each of the collections made so far.
+  void clear() {
+    order?.clear();
+    indexByLabel?.clear();
+    refCountByLabel?.clear();
+    bodies?.clear();
+  }
 }
 
 final class _InlineResolver {
@@ -1131,7 +1164,6 @@ final class _InlineResolver {
     HeadingSlugGenerator? seedSlugs,
     List<String>? seedHeadingTexts,
     int seedHeadingCount = 0,
-    this.idCarryOver,
     int githubControlSite = 0,
     bool mayHoistLists = false,
   }) : _sc = _SpanContext(
@@ -1183,14 +1215,14 @@ final class _InlineResolver {
 
   Map<String, String> _abbreviations;
   String idPrefix;
-  FallbackIdCarryOver? idCarryOver;
   final Uint8List structuralLut;
   _InlineScanner? _scanner;
   List<int>? _scratchBtSpans;
 
   /// Source-position context read when an unmatched `[^label]` token needs
-  /// its span, and the document's [_controlFree]. One object keeps this
-  /// resolver within the instance size the VM allocates inline.
+  /// its span or a table cell holding an unescaped pipe its map, and the
+  /// document's [_controlFree]. One object keeps this resolver within the
+  /// instance size the VM allocates inline.
   final _SpanContext _sc;
 
   HeadingSlugGenerator? _seedSlugs;
@@ -1198,11 +1230,9 @@ final class _InlineResolver {
   int _seedHeadingCount;
   HeadingSlugBatch? _slugBatch;
 
-  // Footnote citation tracking in order of first reference (lazy).
-  List<String>? _citedFootnoteOrder;
-  Map<String, int>? _footnoteIndexByLabel;
-  Map<String, int>? _footnoteRefCountByLabel;
-  Map<String, List<MarkdownBlockNode>>? _resolvedFootnoteBodies;
+  /// The footnote citations, made when a document first cites or defines a
+  /// footnote.
+  _FootnoteCitations? _footnotes;
 
   int _synthCounter = 0;
   int _totalTokens = 0;
@@ -1254,7 +1284,6 @@ final class _InlineResolver {
     rawFootnotes = phase1.footnoteDefinitions;
     abbreviations = phase1.abbreviations;
     idPrefix = phase1.idPrefix;
-    idCarryOver = null;
     _sc.controlFree = phase1.githubControlSite < 0;
     _sc.mayHoistLists =
         phase1.mayHoistLists &&
@@ -1266,10 +1295,7 @@ final class _InlineResolver {
     _seedHeadingTexts = seedHeadingTexts ?? _emptySeedHeadingTexts;
     _seedHeadingCount = seedHeadingCount;
     _slugBatch = null;
-    _citedFootnoteOrder?.clear();
-    _footnoteIndexByLabel?.clear();
-    _footnoteRefCountByLabel?.clear();
-    _resolvedFootnoteBodies?.clear();
+    _footnotes?.clear();
     _cachedAbbrPattern = null;
     _resolvedHeadingCount = 0;
     _resetUndefinedFootnoteContext();
@@ -1281,7 +1307,6 @@ final class _InlineResolver {
     rawFootnotes = const <String, RawFootnoteDef>{};
     abbreviations = const <String, String>{};
     idPrefix = '';
-    idCarryOver = null;
     _sc.controlFree = false;
     _sc.mayHoistLists = false;
     _sc.htmlListsDue = false;
@@ -1355,12 +1380,15 @@ final class _InlineResolver {
 
   /// Resolves [rawBlocks] and the footnotes, filling the token and
   /// expanded-byte slots of the first [recordCount] boundary [records] with
-  /// the totals before each record's block.
+  /// the totals before each record's block. With [idCarryOver], the
+  /// top-level blocks and footnote definitions outside its window take their
+  /// previous ids as they are made.
   Phase2Result resolveDocument(
     List<RawBlock> rawBlocks,
     Int32List? records,
-    int recordCount,
-  ) {
+    int recordCount, [
+    FallbackIdCarryOver? idCarryOver,
+  ]) {
     final FallbackIdCarryOver? carry = idCarryOver;
     final List<MarkdownBlockNode> resolvedBlocks;
     _CarryContext? suffixCarry;
@@ -1395,12 +1423,12 @@ final class _InlineResolver {
     }
 
     _headingsStable = false;
-    final List<String>? citedOrder = _citedFootnoteOrder;
-    final Map<String, int>? indexByLabel = _footnoteIndexByLabel;
-    final Map<String, int>? refCountByLabel = _footnoteRefCountByLabel;
-    _resolvedFootnoteBodies ??= <String, List<MarkdownBlockNode>>{};
+    final _FootnoteCitations footnotes = _footnotes ??= _FootnoteCitations();
+    final List<String>? citedOrder = footnotes.order;
+    final Map<String, int>? indexByLabel = footnotes.indexByLabel;
+    final Map<String, int>? refCountByLabel = footnotes.refCountByLabel;
     final Map<String, List<MarkdownBlockNode>> resolvedBodies =
-        _resolvedFootnoteBodies!;
+        footnotes.bodies ??= <String, List<MarkdownBlockNode>>{};
     Map<String, bool>? bodyKeptIdentityByLabel;
 
     // Resolve cited footnotes iteratively so footnote-in-footnote references
@@ -2604,10 +2632,6 @@ final class _InlineResolver {
   /// resolved last ends.
   int _tableCellEnd = 0;
 
-  /// The builder [_resolveTableCell] forms the map of a cell holding an
-  /// unescaped pipe with.
-  TextSourceMapBuilder? _tableCellMapBuilder;
-
   /// Resolves [text], the cell at entry [cell] of [cellSources], into a cell
   /// aligned to [alignment] that spans its own source on document line
   /// [line]: the source run from the cell's start, one unit longer than
@@ -2716,7 +2740,7 @@ final class _InlineResolver {
       return _resolveSourceRunCell(text, alignment, line, start, carry);
     }
     final TextSourceMapBuilder builder =
-        (_tableCellMapBuilder ??= TextSourceMapBuilder())..reset();
+        (_sc.tableCellMapBuilder ??= TextSourceMapBuilder())..reset();
     int src = start;
     int mapped = 0;
     while (at < pipeCount && cellSources.pipeCellAt(at) == cell) {
@@ -3497,10 +3521,11 @@ final class _InlineResolver {
       return null;
     }
     _leafResolvedFootnoteRef = true;
-    final List<String> citedOrder = _citedFootnoteOrder ??= <String>[];
-    final Map<String, int> indexByLabel = _footnoteIndexByLabel ??=
+    final _FootnoteCitations footnotes = _footnotes ??= _FootnoteCitations();
+    final List<String> citedOrder = footnotes.order ??= <String>[];
+    final Map<String, int> indexByLabel = footnotes.indexByLabel ??=
         <String, int>{};
-    final Map<String, int> refCountByLabel = _footnoteRefCountByLabel ??=
+    final Map<String, int> refCountByLabel = footnotes.refCountByLabel ??=
         <String, int>{};
     int? index = indexByLabel[key];
     if (index == null) {

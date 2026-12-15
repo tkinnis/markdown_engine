@@ -3186,9 +3186,11 @@ final class _BlockEngine {
   /// The open blocks below the root when the line [_loopLineNumber]
   /// started and their ends then, two integers each, kept by
   /// [_recordLineForRefusal]: a refusal of that line ends every container
-  /// it continued where it ended before it ([_dropRefusedLine]).
-  final List<_OpenBlock> _lineStartStack = <_OpenBlock>[];
-  final List<int> _lineStartEnds = <int>[];
+  /// it continued where it ended before it ([_dropRefusedLine]). Made at the
+  /// first line recorded for a refusal, so a parse that never comes within
+  /// reach of the block budget makes neither list.
+  List<_OpenBlock>? _lineStartStack;
+  List<int>? _lineStartEnds;
 
   /// The ids the line loop gave, which [finalize] keeps before it builds
   /// the top-level blocks, as building takes ids of its own for the
@@ -3579,11 +3581,12 @@ final class _BlockEngine {
       if (block.endLine == line && block.startLine < line) {
         // Only matching a container extends it over the line, so the block
         // was open when the line started.
-        final int at = _lineStartStack.indexOf(block);
+        final int at = _lineStartStack?.indexOf(block) ?? -1;
         assert(at >= 0, 'a container the line continued was open before it');
         if (at >= 0) {
-          block.endOffset = _lineStartEnds[2 * at];
-          block.endLine = _lineStartEnds[2 * at + 1];
+          final List<int> ends = _lineStartEnds!;
+          block.endOffset = ends[2 * at];
+          block.endLine = ends[2 * at + 1];
         }
       }
     }
@@ -3604,9 +3607,10 @@ final class _BlockEngine {
   void _endLineLoop() {
     _inLineLoop = false;
     _loopLineOffset = -1;
-    if (_lineStartStack.isNotEmpty) {
-      _lineStartStack.clear();
-      _lineStartEnds.clear();
+    final List<_OpenBlock>? starts = _lineStartStack;
+    if (starts != null && starts.isNotEmpty) {
+      starts.clear();
+      _lineStartEnds!.clear();
     }
   }
 
@@ -3626,8 +3630,9 @@ final class _BlockEngine {
     _loopLineOffset = offset;
     _loopLineNumber = line;
     final List<_OpenBlock> stack = _stack;
-    final List<_OpenBlock> starts = _lineStartStack..clear();
-    final List<int> ends = _lineStartEnds..clear();
+    final List<_OpenBlock> starts = (_lineStartStack ??= <_OpenBlock>[])
+      ..clear();
+    final List<int> ends = (_lineStartEnds ??= <int>[])..clear();
     for (int d = 1; d < stack.length; d++) {
       final _OpenBlock block = stack[d];
       starts.add(block);
