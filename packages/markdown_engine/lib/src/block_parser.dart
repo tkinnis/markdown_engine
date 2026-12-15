@@ -6415,11 +6415,6 @@ final class _BlockEngine {
       }
       final int kind = state & 7;
       final int depth = state >> 3;
-      if (kind == 1) {
-        final int nextDepth =
-            depth + _netHtmlTagDepth(literal, pos, len, 'details');
-        return nextDepth <= 0 ? 0 : (nextDepth << 3) | 1;
-      }
       if (kind == 2) {
         if (_isClosingTagSlice(literal, pos, len, '</figure>')) {
           return 0;
@@ -6461,16 +6456,23 @@ final class _BlockEngine {
         pos = trailingStart;
         continue;
       }
-      if (kind == 3) {
-        final int nextDepth =
-            depth + _netHtmlTagDepth(literal, pos, len, 'div');
-        return nextDepth <= 0 ? 0 : (nextDepth << 3) | 3;
-      }
-      if (kind == 4) {
+      if (kind == 1 || kind == 3 || kind == 4) {
+        // The end tag that closes the container ends it where it stands:
+        // the HTML after it on the block's lines starts a new state.
         final ({int depth, int closeStart, int closeEnd}) scan =
-            _scanHtmlTagClose(literal, pos, len, 'center', depth);
+            _scanHtmlTagClose(
+              literal,
+              pos,
+              len,
+              kind == 1
+                  ? 'details'
+                  : kind == 3
+                  ? 'div'
+                  : 'center',
+              depth,
+            );
         if (scan.depth > 0) {
-          return (scan.depth << 3) | 4;
+          return (scan.depth << 3) | kind;
         }
         int trailStart = scan.closeEnd;
         while (trailStart < len &&
@@ -7972,6 +7974,8 @@ final class _BlockEngine {
           final List<RawBlock> inner = <RawBlock>[];
           int j = nextListIdx;
           bool closed = false;
+          SourceSpan? closeSpan;
+          RawHtmlBlock? trailingBlock;
           if (resolveHtml) {
             int nestDepth = 1;
             while (j < blocks.length) {
@@ -7990,22 +7994,34 @@ final class _BlockEngine {
                     continue;
                   }
                 }
-                final int delta = _netHtmlTagDepth(
-                  nb.literal,
-                  0,
-                  nb.literal.length,
-                  'details',
-                );
-                if (nestDepth + delta <= 0 &&
-                    _isClosingTag(nb.literal, '</details>')) {
+                if (nestDepth == 1 && _isClosingTag(nb.literal, '</details>')) {
                   closed = true;
+                  closeSpan = nb.span;
                   break;
                 }
-                nestDepth += delta;
-                if (nestDepth <= 0) {
+                final ({int depth, int closeStart, int closeEnd}) scan =
+                    _scanHtmlTagClose(
+                      nb.literal,
+                      0,
+                      nb.literal.length,
+                      'details',
+                      nestDepth,
+                    );
+                if (scan.depth <= 0) {
+                  final _ContainerEndSplit split = _splitAtContainerEndTag(
+                    nb,
+                    scan.closeStart,
+                    scan.closeEnd,
+                  );
+                  if (split.before != null) {
+                    inner.add(split.before!);
+                  }
                   closed = true;
+                  closeSpan = split.closeSpan;
+                  trailingBlock = split.after;
                   break;
                 }
+                nestDepth = scan.depth;
               }
               inner.add(nb);
               j++;
@@ -8016,6 +8032,7 @@ final class _BlockEngine {
               if (nb is RawHtmlBlock &&
                   _isClosingTag(nb.literal, '</details>')) {
                 closed = true;
+                closeSpan = nb.span;
                 break;
               }
               if (summary.text.isEmpty && nb is RawHtmlBlock) {
@@ -8036,7 +8053,7 @@ final class _BlockEngine {
               j++;
             }
           }
-          if (closed) {
+          if (closed && closeSpan != null) {
             final List<RawBlock> resolvedInner =
                 resolveHtml && depth < options.maxNestingDepth
                 ? _extractHtmlContainerExtensions(inner, depth: depth + 1)
@@ -8046,9 +8063,9 @@ final class _BlockEngine {
                 blockId: _nextId(),
                 span: SourceSpan(
                   startOffset: b.span.startOffset,
-                  endOffset: blocks[j].span.endOffset,
+                  endOffset: closeSpan.endOffset,
                   startLine: b.span.startLine,
-                  endLine: blocks[j].span.endLine,
+                  endLine: closeSpan.endLine,
                 ),
                 summaryRaw: summary.text,
                 initiallyOpen: open,
@@ -8061,6 +8078,7 @@ final class _BlockEngine {
                 summaryBody: summary,
               ),
             );
+            pendingBlock = trailingBlock;
             i = j + 1;
             continue;
           }
@@ -8096,31 +8114,42 @@ final class _BlockEngine {
             final List<RawBlock> inner = <RawBlock>[];
             int j = nextListIdx;
             int nestDepth = 1;
-            bool closed = false;
+            SourceSpan? closeSpan;
+            RawHtmlBlock? trailingBlock;
             while (j < blocks.length) {
               final RawBlock nb = blocks[j];
               if (nb is RawHtmlBlock) {
-                final int delta = _netHtmlTagDepth(
-                  nb.literal,
-                  0,
-                  nb.literal.length,
-                  'div',
-                );
-                if (nestDepth + delta <= 0 &&
-                    _isClosingTag(nb.literal, '</div>')) {
-                  closed = true;
+                if (nestDepth == 1 && _isClosingTag(nb.literal, '</div>')) {
+                  closeSpan = nb.span;
                   break;
                 }
-                nestDepth += delta;
-                if (nestDepth <= 0) {
-                  closed = true;
+                final ({int depth, int closeStart, int closeEnd}) scan =
+                    _scanHtmlTagClose(
+                      nb.literal,
+                      0,
+                      nb.literal.length,
+                      'div',
+                      nestDepth,
+                    );
+                if (scan.depth <= 0) {
+                  final _ContainerEndSplit split = _splitAtContainerEndTag(
+                    nb,
+                    scan.closeStart,
+                    scan.closeEnd,
+                  );
+                  if (split.before != null) {
+                    inner.add(split.before!);
+                  }
+                  closeSpan = split.closeSpan;
+                  trailingBlock = split.after;
                   break;
                 }
+                nestDepth = scan.depth;
               }
               inner.add(nb);
               j++;
             }
-            if (closed) {
+            if (closeSpan != null) {
               final List<RawBlock> resolvedInner =
                   depth < options.maxNestingDepth
                   ? _extractHtmlContainerExtensions(inner, depth: depth + 1)
@@ -8130,9 +8159,9 @@ final class _BlockEngine {
                   blockId: _nextId(),
                   span: SourceSpan(
                     startOffset: b.span.startOffset,
-                    endOffset: blocks[j].span.endOffset,
+                    endOffset: closeSpan.endOffset,
                     startLine: b.span.startLine,
-                    endLine: blocks[j].span.endLine,
+                    endLine: closeSpan.endLine,
                   ),
                   alignment: divOpen.alignment,
                   hasExplicitAlign: true,
@@ -8144,6 +8173,7 @@ final class _BlockEngine {
                   ),
                 ),
               );
+              pendingBlock = trailingBlock;
               i = j + 1;
               continue;
             }
@@ -8178,115 +8208,26 @@ final class _BlockEngine {
                     closeSpan = nb.span;
                     break;
                   }
-                  final String lit = nb.literal;
                   final ({int depth, int closeStart, int closeEnd}) scan =
                       _scanHtmlTagClose(
-                        lit,
+                        nb.literal,
                         0,
-                        lit.length,
+                        nb.literal.length,
                         'center',
                         nestDepth,
                       );
                   if (scan.depth <= 0) {
-                    closed = true;
-                    final ({int start, int end}) preTrim = _trimmedSliceBounds(
-                      lit,
-                      0,
+                    final _ContainerEndSplit split = _splitAtContainerEndTag(
+                      nb,
                       scan.closeStart,
+                      scan.closeEnd,
                     );
-                    if (preTrim.start < preTrim.end) {
-                      final int lastPreNl = lit.lastIndexOf(
-                        '\n',
-                        scan.closeStart - 1,
-                      );
-                      final bool hasFullPreLine = lastPreNl >= preTrim.end;
-                      final int preEnd = hasFullPreLine
-                          ? lastPreNl + 1
-                          : preTrim.end;
-                      final String preLit = hasFullPreLine
-                          ? lit.substring(0, preEnd)
-                          : '${lit.substring(0, preEnd)}\n';
-                      final SourceSpan preSpan = _htmlSubBlockSpan(
-                        nb,
-                        0,
-                        preEnd,
-                        startLine: nb.span.startLine,
-                        endLine:
-                            nb.span.startLine +
-                            _countNewlines(lit, 0, preTrim.end),
-                      );
-                      inner.add(
-                        RawHtmlBlock(
-                          blockId: _nextId(),
-                          span: preSpan,
-                          literal: preLit,
-                          literalMap: _htmlSubBlockMap(
-                            nb,
-                            preSpan.startOffset,
-                            0,
-                            preEnd,
-                            addsLineEnd: !hasFullPreLine,
-                          ),
-                          blockType: nb.blockType,
-                          listAncestry: nb.listAncestry,
-                          endsWithBlankLine: false,
-                        ),
-                      );
+                    if (split.before != null) {
+                      inner.add(split.before!);
                     }
-                    int trailStart = scan.closeEnd;
-                    while (trailStart < lit.length &&
-                        (lit.codeUnitAt(trailStart) == 0x20 ||
-                            lit.codeUnitAt(trailStart) == 0x09)) {
-                      trailStart++;
-                    }
-                    int closeEndInLit = trailStart;
-                    if (trailStart < lit.length &&
-                        lit.codeUnitAt(trailStart) == 0x0A) {
-                      trailStart++;
-                      closeEndInLit = trailStart;
-                    }
-                    final ({int start, int end}) trailTrim =
-                        _trimmedSliceBounds(lit, trailStart, lit.length);
-                    if (trailTrim.start < trailTrim.end) {
-                      assert(
-                        lit.endsWith('\n'),
-                        'an HTML block literal ends with a line end',
-                      );
-                      final SourceSpan trailSpan = _htmlSubBlockSpan(
-                        nb,
-                        trailStart,
-                        null,
-                        startLine:
-                            nb.span.startLine +
-                            _countNewlines(lit, 0, trailStart),
-                        endLine: nb.span.endLine,
-                      );
-                      trailingBlock = RawHtmlBlock(
-                        blockId: _nextId(),
-                        span: trailSpan,
-                        literal: lit.substring(trailStart),
-                        literalMap: _htmlSubBlockMap(
-                          nb,
-                          trailSpan.startOffset,
-                          trailStart,
-                          lit.length,
-                        ),
-                        blockType: nb.blockType,
-                        listAncestry: nb.listAncestry,
-                        endsWithBlankLine: nb.endsWithBlankLine,
-                      );
-                      closeSpan = _htmlSubBlockSpan(
-                        nb,
-                        0,
-                        closeEndInLit,
-                        startLine: nb.span.startLine,
-                        endLine:
-                            nb.span.startLine +
-                            _countNewlines(lit, 0, scan.closeEnd),
-                      );
-                    } else {
-                      closeSpan = nb.span;
-                    }
+                    closed = true;
+                    closeSpan = split.closeSpan;
+                    trailingBlock = split.after;
                     break;
                   }
                   nestDepth = scan.depth;
@@ -8879,6 +8820,105 @@ final class _BlockEngine {
       listAncestry: nb.listAncestry,
       endsWithBlankLine: isLastLine ? nb.endsWithBlankLine : false,
     );
+  }
+
+  /// [block], an HTML block whose literal holds the end tag that closes a
+  /// folded container from [closeStart] to [closeEnd], split at that tag:
+  /// the HTML on the lines before it, which stays inside the container
+  /// (null when blank; a line end is added when the tag shares its line);
+  /// the span the container ends with, through the end tag's line; and the
+  /// HTML after the end tag's line end, which follows the container (null
+  /// when blank). A split part takes the next block id, the part before the
+  /// tag first.
+  _ContainerEndSplit _splitAtContainerEndTag(
+    RawHtmlBlock block,
+    int closeStart,
+    int closeEnd,
+  ) {
+    final String lit = block.literal;
+    final SourceSpan span = block.span;
+    RawHtmlBlock? before;
+    final ({int start, int end}) preTrim = _trimmedSliceBounds(
+      lit,
+      0,
+      closeStart,
+    );
+    if (preTrim.start < preTrim.end) {
+      final int lastPreNl = lit.lastIndexOf('\n', closeStart - 1);
+      final bool hasFullPreLine = lastPreNl >= preTrim.end;
+      final int preEnd = hasFullPreLine ? lastPreNl + 1 : preTrim.end;
+      final SourceSpan preSpan = _htmlSubBlockSpan(
+        block,
+        0,
+        preEnd,
+        startLine: span.startLine,
+        endLine: span.startLine + _countNewlines(lit, 0, preTrim.end),
+      );
+      before = RawHtmlBlock(
+        blockId: _nextId(),
+        span: preSpan,
+        literal: hasFullPreLine
+            ? lit.substring(0, preEnd)
+            : '${lit.substring(0, preEnd)}\n',
+        literalMap: _htmlSubBlockMap(
+          block,
+          preSpan.startOffset,
+          0,
+          preEnd,
+          addsLineEnd: !hasFullPreLine,
+        ),
+        blockType: block.blockType,
+        listAncestry: block.listAncestry,
+        endsWithBlankLine: false,
+      );
+    }
+    int trailStart = closeEnd;
+    while (trailStart < lit.length &&
+        (lit.codeUnitAt(trailStart) == 0x20 ||
+            lit.codeUnitAt(trailStart) == 0x09)) {
+      trailStart++;
+    }
+    if (trailStart < lit.length && lit.codeUnitAt(trailStart) == 0x0A) {
+      trailStart++;
+    }
+    final ({int start, int end}) trailTrim = _trimmedSliceBounds(
+      lit,
+      trailStart,
+      lit.length,
+    );
+    if (trailTrim.start >= trailTrim.end) {
+      return (before: before, closeSpan: span, after: null);
+    }
+    assert(lit.endsWith('\n'), 'an HTML block literal ends with a line end');
+    final SourceSpan trailSpan = _htmlSubBlockSpan(
+      block,
+      trailStart,
+      null,
+      startLine: span.startLine + _countNewlines(lit, 0, trailStart),
+      endLine: span.endLine,
+    );
+    final RawHtmlBlock after = RawHtmlBlock(
+      blockId: _nextId(),
+      span: trailSpan,
+      literal: lit.substring(trailStart),
+      literalMap: _htmlSubBlockMap(
+        block,
+        trailSpan.startOffset,
+        trailStart,
+        lit.length,
+      ),
+      blockType: block.blockType,
+      listAncestry: block.listAncestry,
+      endsWithBlankLine: block.endsWithBlankLine,
+    );
+    final SourceSpan closeSpan = _htmlSubBlockSpan(
+      block,
+      0,
+      trailStart,
+      startLine: span.startLine,
+      endLine: span.startLine + _countNewlines(lit, 0, closeEnd),
+    );
+    return (before: before, closeSpan: closeSpan, after: after);
   }
 
   /// [body], the positions of a tag body in [holder]'s literal, as a
@@ -10014,6 +10054,15 @@ int countNewlinesSlice(String s, int start, int end) {
   return count;
 }
 
+/// An HTML block split at the end tag that closes a folded container: the
+/// HTML before the tag, the span the container ends with, and the HTML
+/// after the tag's line.
+typedef _ContainerEndSplit = ({
+  RawHtmlBlock? before,
+  SourceSpan closeSpan,
+  RawHtmlBlock? after,
+});
+
 /// The text between a tag pair inside an HTML literal, and the map from its
 /// positions to the source.
 final class TagBodySlice {
@@ -10814,68 +10863,10 @@ _parseCenterOpenSlice(
   );
 }
 
-int _netHtmlTagDepth(String literal, int start, int end, String lowerTag) {
-  final int tagLen = lowerTag.length;
-  int delta = 0;
-  int i = start;
-  while (i < end) {
-    final int lt = literal.indexOf('<', i);
-    if (lt == -1 || lt >= end) {
-      break;
-    }
-    if (lt + 1 >= end) {
-      break;
-    }
-    final int next = literal.codeUnitAt(lt + 1);
-    if (next == 0x2F) {
-      // Closing tag `</tag>`.
-      final int nameStart = lt + 2;
-      if (nameStart + tagLen <= end &&
-          _startsWithAsciiIgnoreCase(literal, nameStart, lowerTag)) {
-        int after = nameStart + tagLen;
-        while (after < end && _isRegExpWs(literal.codeUnitAt(after))) {
-          after++;
-        }
-        if (after < end && literal.codeUnitAt(after) == 0x3E) {
-          delta--;
-          i = after + 1;
-          continue;
-        }
-      }
-    } else if (lt + 1 + tagLen < end &&
-        _startsWithAsciiIgnoreCase(literal, lt + 1, lowerTag)) {
-      final int afterName = literal.codeUnitAt(lt + 1 + tagLen);
-      if (afterName == 0x3E || _isRegExpWs(afterName) || afterName == 0x2F) {
-        int gt = lt + 1 + tagLen;
-        int quote = 0;
-        while (gt < end) {
-          final int c = literal.codeUnitAt(gt);
-          if (quote != 0) {
-            if (c == quote) {
-              quote = 0;
-            }
-          } else if (c == 0x22 || c == 0x27) {
-            quote = c;
-          } else if (c == 0x3E) {
-            break;
-          }
-          gt++;
-        }
-        if (gt < end) {
-          final bool selfClosing = literal.codeUnitAt(gt - 1) == 0x2F;
-          if (!selfClosing) {
-            delta++;
-          }
-          i = gt + 1;
-          continue;
-        }
-      }
-    }
-    i = lt + 1;
-  }
-  return delta;
-}
-
+/// The depth of [lowerTag] elements open after the range [start] to [end]
+/// of [literal], starting from [initialDepth], and the positions of the end
+/// tag that brings it to zero (`-1` when none does); the scan stops at that
+/// end tag.
 ({int depth, int closeStart, int closeEnd}) _scanHtmlTagClose(
   String literal,
   int start,

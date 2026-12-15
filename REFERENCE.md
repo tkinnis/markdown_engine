@@ -469,8 +469,6 @@ Fixtures whose engine output differs from GitHub's recording. Each carries its e
 | `html5-open-b-block-table-comment` | `engine-html-semantics` | GitHub carries the `<b>` left open in the HTML block over the GFM table and the paragraph after it; the engine closes it at the end of its HTML block. |
 | `html5-raw-end-blockquote` | `engine-html-semantics` | GitHub closes the quote at the raw `</blockquote>`, so `still` follows at the top level; the engine keeps `still` inside the quote. |
 | `html5-raw-end-blockquote-comment` | `engine-html-semantics` | GitHub closes the quote at the raw `</blockquote>`, so `still` follows at the top level; the engine keeps `still` inside the quote. |
-| `html5-raw-end-div-align` | `engine-html-semantics` | GitHub closes the aligned `div` at the stray `</div>` and keeps `two` at the top level after it; the engine drops `two`. |
-| `html5-raw-end-div-align-comment` | `engine-html-semantics` | GitHub closes the aligned `div` at the stray `</div>` and keeps `two` at the top level after it; the engine drops `two`. |
 | `html5-raw-end-li` | `engine-html-semantics` | GitHub closes the item at the raw `</li>`, leaving `still` a bare child of the list between the items; the engine keeps `still` inside the first item. |
 | `html5-raw-end-li-comment` | `engine-html-semantics` | GitHub closes the item at the raw `</li>`, leaving `still` a bare child of the list between the items; the engine keeps `still` inside the first item. |
 | `html5-raw-end-ul` | `engine-html-semantics` | GitHub closes the inner list at the raw `</ul>`, and cmark's own end tags then close the outer item and list, so `<li>next</li>` stands bare at the top level; the engine keeps `still` in the inner item and `next` in the outer list. |
