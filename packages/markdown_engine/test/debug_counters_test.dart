@@ -16,6 +16,8 @@ import 'package:markdown_engine/src/block_parser.dart'
 import 'package:markdown_engine/src/debug_counters.dart';
 import 'package:markdown_engine/src/document.dart'
     show countCrOffsetIndexBuilds;
+import 'package:markdown_engine/src/float_hosts.dart'
+    show countFloatHostBlockWalks, floatHostIndicesOf;
 import 'package:markdown_engine/src/inline_parser.dart'
     show
         ReusableParagraphInlineResolver,
@@ -190,6 +192,38 @@ void main() {
         () => doc.renderedTextOf(doc.blocks.single),
       );
       expect(visits, greaterThan(0));
+    });
+
+    // Mutation: remove `_floatHostBlockWalks.current?.count++` in
+    // `float_hosts.dart` (red: both outer and inner walk counts stay 0).
+    test('float host block walks', () {
+      const MarkdownOptions options = MarkdownOptions.github();
+      final MarkdownDocument doc1 = _engine.parse(
+        'a <img align="left" src="a.png">\n',
+        options: options,
+      );
+      final MarkdownDocument doc2 = _engine.parse(
+        'b <img align="right" src="b.png">\n',
+        options: options,
+      );
+      final MarkdownDocument doc3 = _engine.parse('c\n', options: options);
+
+      int innerWalks = -1;
+      final (_, int outerWalks) = countFloatHostBlockWalks(() {
+        expect(floatHostIndicesOf(doc1), <int>[0]);
+        final (List<int> nestedHosts, int nested) = countFloatHostBlockWalks(
+          () => floatHostIndicesOf(doc2),
+        );
+        expect(nestedHosts, <int>[0]);
+        innerWalks = nested;
+        expect(
+          () => countFloatHostBlockWalks<void>(() => throw StateError('boom')),
+          throwsStateError,
+        );
+        expect(floatHostIndicesOf(doc3), isEmpty);
+      });
+      expect(innerWalks, 1);
+      expect(outerWalks, 2);
     });
   });
 

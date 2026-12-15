@@ -35,6 +35,10 @@ const FontWeight codeBadgeFontWeight = FontWeight.w600;
 /// diagram card's other text actions.
 const FontWeight codeCopyFontWeight = FontWeight.w600;
 
+/// Horizontal gap in logical pixels between a floated image and wrapping
+/// content, matching GitHub's 20 px float padding.
+const double defaultFloatGap = 20.0;
+
 /// The style of an inline code run drawn over [base].
 ///
 /// The run takes the theme's code family with

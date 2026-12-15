@@ -2999,6 +2999,27 @@ Body
       },
     );
   });
+
+  group('float export CSS', () {
+    // Mutations: drop `img[align="right"]`, drop `img[align="left"]`, or drop
+    // `body::after, .markdown-body::after` / `clear: both;` from `toCss()`.
+    test('toCss writes float image padding rules and root clearfix', () {
+      expect(defaultFloatGap, 20.0);
+      final String css = const MarkdownThemeData.light().toCss();
+      expect(css, contains('img[align="right"] { padding-left: 20px; }'));
+      expect(css, contains('img[align="left"] { padding-right: 20px; }'));
+      expect(
+        css,
+        contains(
+          'body::after, .markdown-body::after {\n'
+          '  display: table;\n'
+          '  clear: both;\n'
+          '  content: "";\n'
+          '}',
+        ),
+      );
+    });
+  });
 }
 
 /// The declarations of the `toCss` rule whose selector is exactly [selector],

@@ -3561,6 +3561,11 @@ final class MarkdownThemeData {
     css.writeln('  font-size: ${_cssPx(fontSize)};');
     css.writeln('  line-height: ${_cssNum(lineHeight)};');
     css.writeln('}');
+    css.writeln('body::after, .markdown-body::after {');
+    css.writeln('  display: table;');
+    css.writeln('  clear: both;');
+    css.writeln('  content: "";');
+    css.writeln('}');
 
     css.writeln('h1, h2, h3, h4, h5, h6 {');
     css.writeln('  color: var(--md-fg);');
@@ -3849,6 +3854,12 @@ final class MarkdownThemeData {
     css.writeln('  line-height: 0;');
     css.writeln('}');
     css.writeln('img { max-width: 100%; height: auto; }');
+    css.writeln(
+      'img[align="right"] { padding-left: ${_cssPx(defaultFloatGap)}; }',
+    );
+    css.writeln(
+      'img[align="left"] { padding-right: ${_cssPx(defaultFloatGap)}; }',
+    );
 
     css.writeln('.math-inline {');
     css.writeln('  font-family: $codeFont;');
