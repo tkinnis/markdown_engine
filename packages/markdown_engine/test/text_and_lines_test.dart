@@ -1332,12 +1332,14 @@ Cite[^1].
         expect(hbAfterWrapRt.text, equals('foo\nbar'));
         expect(hbAfterWrapRt.inlineAt(3), isA<HardBreakNode>());
 
+        // Mutation: omit phase-two space trimming before a hard break in
+        // DrawnInline (keeps 'foo  \nbar' and places HardBreakNode at 5).
         const String hbBackslashSrc = 'foo  \\\nbar\n';
         final MarkdownDocument hbBackslashDoc = engine.parse(hbBackslashSrc);
         final MarkdownRenderedText hbBackslashRt = hbBackslashDoc
             .renderedTextOf(hbBackslashDoc.blocks.single);
-        expect(hbBackslashRt.text, equals('foo  \nbar'));
-        expect(hbBackslashRt.inlineAt(5), isA<HardBreakNode>());
+        expect(hbBackslashRt.text, equals('foo\nbar'));
+        expect(hbBackslashRt.inlineAt(3), isA<HardBreakNode>());
 
         const String imgAltEntitySrc = '![a &amp; -- :rocket:](u.png)\n';
         final MarkdownDocument imgAltDoc = engine.parse(imgAltEntitySrc);

@@ -2,6 +2,7 @@ import 'package:meta/meta.dart';
 
 import 'ast.dart';
 import 'debug_counters.dart';
+import 'drawn_inline.dart';
 import 'html_block_parser.dart';
 import 'options.dart';
 import 'raw_inline_directive.dart';
@@ -28,8 +29,9 @@ final class MarkdownRenderedSpan {
   final int renderedEnd;
 
   /// Leaf [MarkdownInlineNode] that produced this slice, or `null` for block
-  /// literals, synthesized alert titles, back-link arrows, HTML-block fallback
-  /// plain text, and structural separators.
+  /// literals, synthesized alert titles, back-link arrows, `<q>` marks,
+  /// HTML-block fallback plain text, the fallback `<details>` summary label,
+  /// and structural separators.
   ///
   /// For a node the parser produced from source, `inline.span` is its
   /// parse-time span in document coordinates. A node built through a public
@@ -394,6 +396,10 @@ final class _BlockRange {
   int end;
 }
 
+/// Snapshot of all active recorder lengths on [_RenderedTextAstBuilder] for
+/// rolling back a tentative separator when a body writes no text.
+typedef _RenderedTextMark = ({int chunks, int spans, int blockRanges, int len});
+
 /// The one walk that decides the `.rendered` text of a block. With
 /// [withSpans] it also records, for each run, the leaf inline node that
 /// produced it; without, it builds the text alone, for `toPlainText`.
@@ -414,9 +420,6 @@ final class _RenderedTextAstBuilder {
   final List<String> _chunks = <String>[];
   final List<MarkdownRenderedSpan> _spans = <MarkdownRenderedSpan>[];
   int _renderedLen = 0;
-  bool _afterLineBreak = false;
-  bool _spaceBeforeDroppedHtml = false;
-  bool _trailingAsciiWs = false;
   bool _inTrackedHtmlFragment = false;
 
   bool get inTrackedHtmlFragment => _inTrackedHtmlFragment;
@@ -460,17 +463,27 @@ final class _RenderedTextAstBuilder {
     }
   }
 
+  _RenderedTextMark _mark() => (
+    chunks: _chunks.length,
+    spans: _spans.length,
+    blockRanges: _blockRanges.length,
+    len: _renderedLen,
+  );
+
+  void _rollback(_RenderedTextMark mark) {
+    _chunks.length = mark.chunks;
+    _spans.length = mark.spans;
+    _blockRanges.length = mark.blockRanges;
+    _renderedLen = mark.len;
+  }
+
   void _writeWithTentativeSep(String sep, void Function() writeBody) {
-    final int savedChunks = _chunks.length;
-    final int savedSpans = _spans.length;
-    final int savedLen = _renderedLen;
+    final _RenderedTextMark mark = _mark();
     _emitRun(sep);
     final int afterSepLen = _renderedLen;
     writeBody();
     if (_renderedLen == afterSepLen) {
-      _chunks.length = savedChunks;
-      _spans.length = savedSpans;
-      _renderedLen = savedLen;
+      _rollback(mark);
     }
   }
 
@@ -658,14 +671,19 @@ final class _RenderedTextAstBuilder {
       case DetailsBlockNode():
         final int nextOffD = offD + rawDetailsChildOffsetDelta(block);
         final int nextLineD = lineD + rawDetailsChildLineDelta(block);
-        final List<MarkdownInlineNode> sumInlines = rawDetailsSummaryInlines(
-          block,
-        );
+        final ({
+          List<MarkdownInlineNode> inlines,
+          String? label,
+          String semanticLabel,
+        })
+        summary = detailsSummaryOf(block, resolveHtml: rules.resolveHtml);
         final int beforeHeader = _renderedLen;
-        if (sumInlines.isNotEmpty) {
-          _writeInlines(sumInlines, nextOffD, nextLineD);
-        } else if (block.summary.isNotEmpty) {
-          _emitRun(block.summary);
+        if (summary.inlines.isNotEmpty) {
+          _writeInlines(summary.inlines, nextOffD, nextLineD);
+        }
+        final String? label = summary.label;
+        if (label != null) {
+          _emitRun(label);
         }
         final List<MarkdownBlockNode> children = rawDetailsChildren(block);
         if (_renderedLen > beforeHeader) {
@@ -776,76 +794,58 @@ final class _RenderedTextAstBuilder {
     }
   }
 
-  void _clearInlineWsState() {
-    _afterLineBreak = false;
-    _spaceBeforeDroppedHtml = false;
-    _trailingAsciiWs = false;
-  }
-
-  void _recordDroppedRawHtml() {
-    if (_trailingAsciiWs) {
-      _spaceBeforeDroppedHtml = true;
-    }
-  }
-
   void _writeInlines(List<MarkdownInlineNode> nodes, int offD, int lineD) {
-    _clearInlineWsState();
-    _writeInlineRange(nodes, offD, lineD);
-  }
-
-  void _writeWidgetInlineRange(
-    List<MarkdownInlineNode> nodes,
-    int offD,
-    int lineD, {
-    int start = 0,
-    int? end,
-    Map<int, int>? rawPairCloseByOpen,
-    int inlineHtmlDepth = 0,
-    int kbdDepth = 0,
-  }) {
-    _clearInlineWsState();
+    if (nodes.isEmpty) {
+      return;
+    }
+    final DrawnInline walker = DrawnInline(
+      resolveHtml: rules.resolveHtml,
+      softBreakAsHardBreak: rules.softBreakAsHardBreak,
+    );
     _writeInlineRange(
+      walker,
       nodes,
+      0,
+      nodes.length,
       offD,
       lineD,
-      start: start,
-      end: end,
-      rawPairCloseByOpen: rawPairCloseByOpen,
-      inlineHtmlDepth: inlineHtmlDepth,
-      kbdDepth: kbdDepth,
+      parentIndex: null,
     );
-    _clearInlineWsState();
   }
 
   void _writeInlineRange(
+    DrawnInline walker,
     List<MarkdownInlineNode> nodes,
+    int start,
+    int end,
     int offD,
     int lineD, {
-    int start = 0,
-    int? end,
-    Map<int, int>? rawPairCloseByOpen,
+    required int? parentIndex,
+    bool ownContext = false,
     int inlineHtmlDepth = 0,
     int kbdDepth = 0,
   }) {
-    final int limit = end ?? nodes.length;
-    RawTagScope? scope;
-    for (int i = start; i < limit; i++) {
+    walker.enterList(
+      nodes,
+      start,
+      end,
+      parentIndex: parentIndex,
+      ownContext: ownContext,
+      inlineHtmlDepth: inlineHtmlDepth,
+      kbdDepth: kbdDepth,
+    );
+    for (int i = start; i < end; i++) {
       final MarkdownInlineNode node = nodes[i];
       if (node is RawHtmlInlineNode) {
         _countVisit();
-        final RawTagScope tags = scope ??= RawTagScope(
-          resolveHtml: rules.options.resolveHtml,
-        );
-        final RawInlineDirective directive = tags.read(node.html);
+        final RawInlineDirective directive = walker.readRawTag(node.html);
         switch (directive.kind) {
           case RawInlineDirectiveKind.openQuote:
-            tags.push(directive);
-            _writeQuoteMark(quoteOpenMark);
+            walker.pushRawTag(directive);
+            _emitRun(quoteOpenMark);
           case RawInlineDirectiveKind.closeQuote:
-            if (tags.pop(directive.kind) != null) {
-              _writeQuoteMark(quoteCloseMark);
-            } else {
-              _recordDroppedRawHtml();
+            if (walker.popRawTag(directive.kind) != null) {
+              _emitRun(quoteCloseMark);
             }
           case RawInlineDirectiveKind.openUnderline:
           case RawInlineDirectiveKind.openStrikethrough:
@@ -858,8 +858,7 @@ final class _RenderedTextAstBuilder {
           case RawInlineDirectiveKind.openSamp:
           case RawInlineDirectiveKind.openVar:
           case RawInlineDirectiveKind.openHighlight:
-            tags.push(directive);
-            _recordDroppedRawHtml();
+            walker.pushRawTag(directive);
           case RawInlineDirectiveKind.closeUnderline:
           case RawInlineDirectiveKind.closeStrikethrough:
           case RawInlineDirectiveKind.closeStrong:
@@ -871,329 +870,288 @@ final class _RenderedTextAstBuilder {
           case RawInlineDirectiveKind.closeSamp:
           case RawInlineDirectiveKind.closeVar:
           case RawInlineDirectiveKind.closeHighlight:
-            tags.pop(directive.kind);
-            _recordDroppedRawHtml();
+            walker.popRawTag(directive.kind);
           case RawInlineDirectiveKind.openSubscript:
           case RawInlineDirectiveKind.openSuperscript:
-            if (inlineHtmlDepth >= maxInlineHtmlWidgetDepth) {
-              _recordDroppedRawHtml();
-              break;
-            }
-            rawPairCloseByOpen ??= rawWidgetPairCloses(
-              nodes,
-              start,
-              limit,
-              resolveHtml: rules.options.resolveHtml,
-            );
-            final int? closeIndex = rawPairCloseByOpen[i];
-            if (closeIndex != null && closeIndex < limit) {
+          case RawInlineDirectiveKind.openAbbr:
+            final int? closeIndex = walker.widgetPairCloseAt(i);
+            if (closeIndex != null) {
               if (i + 1 < closeIndex) {
-                _writeWidgetInlineRange(
+                _writeInlineRange(
+                  walker,
                   nodes,
+                  i + 1,
+                  closeIndex,
                   offD,
                   lineD,
-                  start: i + 1,
-                  end: closeIndex,
-                  rawPairCloseByOpen: rawPairCloseByOpen,
+                  parentIndex: closeIndex,
                   inlineHtmlDepth: inlineHtmlDepth + 1,
                   kbdDepth: kbdDepth,
                 );
-              } else {
-                _recordDroppedRawHtml();
               }
               _countVisit();
               i = closeIndex;
-            } else {
-              _recordDroppedRawHtml();
-            }
-          case RawInlineDirectiveKind.openAbbr:
-            if (inlineHtmlDepth >= maxInlineHtmlWidgetDepth) {
-              _recordDroppedRawHtml();
-              break;
-            }
-            rawPairCloseByOpen ??= rawWidgetPairCloses(
-              nodes,
-              start,
-              limit,
-              resolveHtml: rules.options.resolveHtml,
-            );
-            final int? closeIndex = rawPairCloseByOpen[i];
-            if (closeIndex != null && closeIndex < limit) {
-              if (i + 1 < closeIndex) {
-                final String? title = directive.value;
-                if (title != null && title.isNotEmpty) {
-                  _writeWidgetInlineRange(
-                    nodes,
-                    offD,
-                    lineD,
-                    start: i + 1,
-                    end: closeIndex,
-                    rawPairCloseByOpen: rawPairCloseByOpen,
-                    inlineHtmlDepth: inlineHtmlDepth + 1,
-                    kbdDepth: kbdDepth,
-                  );
-                } else {
-                  _recordDroppedRawHtml();
-                  _writeInlineRange(
-                    nodes,
-                    offD,
-                    lineD,
-                    start: i + 1,
-                    end: closeIndex,
-                    rawPairCloseByOpen: rawPairCloseByOpen,
-                    inlineHtmlDepth: inlineHtmlDepth + 1,
-                    kbdDepth: kbdDepth,
-                  );
-                  _recordDroppedRawHtml();
-                }
-              } else {
-                _recordDroppedRawHtml();
-              }
-              _countVisit();
-              i = closeIndex;
-            } else {
-              _recordDroppedRawHtml();
             }
           case RawInlineDirectiveKind.closeSubscript:
           case RawInlineDirectiveKind.closeSuperscript:
           case RawInlineDirectiveKind.closeAbbr:
           case RawInlineDirectiveKind.anchor:
           case RawInlineDirectiveKind.none:
-            _recordDroppedRawHtml();
+            break;
         }
         continue;
       }
       _writeInline(
-        node,
+        walker,
+        nodes,
+        i,
         offD,
         lineD,
         inlineHtmlDepth: inlineHtmlDepth,
         kbdDepth: kbdDepth,
       );
     }
-    if (scope != null && scope.hasOpenTags) {
-      for (final RawOpenTag closed in scope.closeAll()) {
+    if (walker.hasOpenRawTags) {
+      for (final RawOpenTag closed in walker.closeOpenRawTags()) {
         if (closed.kind == RawInlineDirectiveKind.openQuote) {
-          _writeQuoteMark(quoteCloseMark);
+          _emitRun(quoteCloseMark);
         }
       }
     }
-  }
-
-  /// Writes the mark a raw `<q>` draws where it opens or closes: drawn
-  /// content, mapped to no inline node, that ends any run of white space.
-  void _writeQuoteMark(String mark) {
-    _emitRun(mark);
-    _clearInlineWsState();
+    walker.exitList();
   }
 
   void _writeInline(
-    MarkdownInlineNode node,
+    DrawnInline walker,
+    List<MarkdownInlineNode> nodes,
+    int index,
     int offD,
     int lineD, {
     int inlineHtmlDepth = 0,
     int kbdDepth = 0,
   }) {
     _countVisit();
+    final MarkdownInlineNode node = nodes[index];
     switch (node) {
       case TextNode():
-        final String text = (_afterLineBreak || _spaceBeforeDroppedHtml)
-            ? _stripLeadingAsciiSpaceOrTab(node.text)
-            : node.text;
-        if (text.isNotEmpty) {
-          _emitRun(text, node, offD, lineD);
-          _afterLineBreak = false;
-          _spaceBeforeDroppedHtml = false;
-          _trailingAsciiWs = _endsWithAsciiSpaceOrTab(text);
+        final String drawn = walker.text(nodes, index);
+        if (drawn.isNotEmpty) {
+          _emitRun(drawn, node, offD, lineD);
         }
       case SoftBreakNode():
-        if (rules.softBreakAsHardBreak) {
-          _emitRun('\n', node, offD, lineD);
-          _afterLineBreak = true;
-          _spaceBeforeDroppedHtml = false;
-          _trailingAsciiWs = false;
-        } else if (!_afterLineBreak && !_spaceBeforeDroppedHtml) {
-          _emitRun(' ', node, offD, lineD);
-          _trailingAsciiWs = true;
+        final String drawn = walker.softBreak(nodes, index);
+        if (drawn.isNotEmpty) {
+          _emitRun(drawn, node, offD, lineD);
         }
       case HardBreakNode():
       case InlineBreakNode():
-        _emitRun('\n', node, offD, lineD);
-        _afterLineBreak = true;
-        _spaceBeforeDroppedHtml = false;
-        _trailingAsciiWs = false;
+        if (walker.forcedBreak(nodes, index)) {
+          _emitRun('\n', node, offD, lineD);
+        }
       case CodeSpanNode():
-        _emitRun(node.literal, node, offD, lineD);
-        _clearInlineWsState();
+        final String literal = node.literal;
+        walker.atom(nonEmpty: literal.isNotEmpty);
+        if (literal.isNotEmpty) {
+          _emitRun(literal, node, offD, lineD);
+        }
       case EmphasisNode():
-        _writeInlineRange(
-          rawEmphasisChildren(node),
-          offD,
-          lineD,
-          inlineHtmlDepth: inlineHtmlDepth,
-          kbdDepth: kbdDepth,
-        );
-      case StrongNode():
-        _writeInlineRange(
-          rawStrongChildren(node),
-          offD,
-          lineD,
-          inlineHtmlDepth: inlineHtmlDepth,
-          kbdDepth: kbdDepth,
-        );
-      case StrikethroughNode():
-        _writeInlineRange(
-          rawStrikethroughChildren(node),
-          offD,
-          lineD,
-          inlineHtmlDepth: inlineHtmlDepth,
-          kbdDepth: kbdDepth,
-        );
-      case HighlightNode():
-        _writeInlineRange(
-          rawHighlightChildren(node),
-          offD,
-          lineD,
-          inlineHtmlDepth: inlineHtmlDepth,
-          kbdDepth: kbdDepth,
-        );
-      case SubscriptNode():
-        if (inlineHtmlDepth >= maxInlineHtmlWidgetDepth) {
+        final List<MarkdownInlineNode> children = rawEmphasisChildren(node);
+        if (children.isNotEmpty) {
           _writeInlineRange(
-            rawSubscriptChildren(node),
+            walker,
+            children,
+            0,
+            children.length,
             offD,
             lineD,
+            parentIndex: index,
             inlineHtmlDepth: inlineHtmlDepth,
             kbdDepth: kbdDepth,
           );
-        } else {
-          _writeWidgetInlineRange(
-            rawSubscriptChildren(node),
+        }
+      case StrongNode():
+        final List<MarkdownInlineNode> children = rawStrongChildren(node);
+        if (children.isNotEmpty) {
+          _writeInlineRange(
+            walker,
+            children,
+            0,
+            children.length,
             offD,
             lineD,
-            inlineHtmlDepth: inlineHtmlDepth + 1,
+            parentIndex: index,
+            inlineHtmlDepth: inlineHtmlDepth,
+            kbdDepth: kbdDepth,
+          );
+        }
+      case StrikethroughNode():
+        final List<MarkdownInlineNode> children = rawStrikethroughChildren(
+          node,
+        );
+        if (children.isNotEmpty) {
+          _writeInlineRange(
+            walker,
+            children,
+            0,
+            children.length,
+            offD,
+            lineD,
+            parentIndex: index,
+            inlineHtmlDepth: inlineHtmlDepth,
+            kbdDepth: kbdDepth,
+          );
+        }
+      case HighlightNode():
+        final List<MarkdownInlineNode> children = rawHighlightChildren(node);
+        if (children.isNotEmpty) {
+          _writeInlineRange(
+            walker,
+            children,
+            0,
+            children.length,
+            offD,
+            lineD,
+            parentIndex: index,
+            inlineHtmlDepth: inlineHtmlDepth,
+            kbdDepth: kbdDepth,
+          );
+        }
+      case SubscriptNode():
+        final List<MarkdownInlineNode> children = rawSubscriptChildren(node);
+        if (children.isNotEmpty) {
+          _writeInlineRange(
+            walker,
+            children,
+            0,
+            children.length,
+            offD,
+            lineD,
+            parentIndex: index,
+            inlineHtmlDepth: inlineHtmlDepth < maxInlineHtmlWidgetDepth
+                ? inlineHtmlDepth + 1
+                : inlineHtmlDepth,
             kbdDepth: kbdDepth,
           );
         }
       case SuperscriptNode():
-        if (inlineHtmlDepth >= maxInlineHtmlWidgetDepth) {
+        final List<MarkdownInlineNode> children = rawSuperscriptChildren(node);
+        if (children.isNotEmpty) {
           _writeInlineRange(
-            rawSuperscriptChildren(node),
+            walker,
+            children,
+            0,
+            children.length,
             offD,
             lineD,
-            inlineHtmlDepth: inlineHtmlDepth,
-            kbdDepth: kbdDepth,
-          );
-        } else {
-          _writeWidgetInlineRange(
-            rawSuperscriptChildren(node),
-            offD,
-            lineD,
-            inlineHtmlDepth: inlineHtmlDepth + 1,
+            parentIndex: index,
+            inlineHtmlDepth: inlineHtmlDepth < maxInlineHtmlWidgetDepth
+                ? inlineHtmlDepth + 1
+                : inlineHtmlDepth,
             kbdDepth: kbdDepth,
           );
         }
       case LinkNode():
+        final List<MarkdownInlineNode> children = rawLinkChildren(node);
+        if (children.isEmpty) {
+          break;
+        }
         if (node.isAutolink) {
-          final _RenderedTextAstBuilder inner = _RenderedTextAstBuilder(
-            withSpans: false,
-            rules: rules,
-          ).._writeInlines(rawLinkChildren(node), offD, lineD);
-          _emitRun(inner.text, node, offD, lineD);
-          if (inner.text.isNotEmpty) {
-            _afterLineBreak = false;
-            _spaceBeforeDroppedHtml = false;
-            _trailingAsciiWs = _endsWithAsciiSpaceOrTab(inner.text);
+          final int startSpan = _spans.length;
+          final int startLen = _renderedLen;
+          _writeInlineRange(
+            walker,
+            children,
+            0,
+            children.length,
+            offD,
+            lineD,
+            parentIndex: index,
+            inlineHtmlDepth: inlineHtmlDepth,
+            kbdDepth: kbdDepth,
+          );
+          if (withSpans && _renderedLen > startLen) {
+            _spans.length = startSpan;
+            _spans.add(
+              MarkdownRenderedSpan(
+                renderedStart: startLen,
+                renderedEnd: _renderedLen,
+                inline: node.shiftSpan(offD, lineD),
+              ),
+            );
           }
         } else {
           _writeInlineRange(
-            rawLinkChildren(node),
+            walker,
+            children,
+            0,
+            children.length,
             offD,
             lineD,
+            parentIndex: index,
             inlineHtmlDepth: inlineHtmlDepth,
             kbdDepth: kbdDepth,
           );
         }
       case ImageNode():
+        walker.atom();
         _emitRun(node.alt, node, offD, lineD);
-        _clearInlineWsState();
       case PictureInlineNode():
+        walker.atom();
         _emitRun(node.alt, node, offD, lineD);
-        _clearInlineWsState();
       case MathInlineNode():
+        walker.atom();
         _emitRun(node.latex, node, offD, lineD);
-        _clearInlineWsState();
       case FootnoteRefNode():
+        walker.atom();
         _emitRun('[${node.index}]', node, offD, lineD);
-        _clearInlineWsState();
       case KbdInlineNode():
-        if (kbdDepth >= maxVisualKbdDepth) {
-          _writeInlineRange(
-            rawKbdChildren(node),
-            offD,
-            lineD,
-            inlineHtmlDepth: inlineHtmlDepth,
-            kbdDepth: kbdDepth + 1,
-          );
-        } else {
-          _writeWidgetInlineRange(
-            rawKbdChildren(node),
-            offD,
-            lineD,
-            inlineHtmlDepth: inlineHtmlDepth,
-            kbdDepth: kbdDepth + 1,
-          );
-        }
+        final List<MarkdownInlineNode> children = rawKbdChildren(node);
+        _writeInlineRange(
+          walker,
+          children,
+          0,
+          children.length,
+          offD,
+          lineD,
+          parentIndex: index,
+          ownContext: kbdDepth < maxVisualKbdDepth,
+          inlineHtmlDepth: inlineHtmlDepth,
+          kbdDepth: kbdDepth + 1,
+        );
       case AbbrInlineNode():
-        if (inlineHtmlDepth >= maxInlineHtmlWidgetDepth) {
+        final List<MarkdownInlineNode> children = rawAbbrChildren(node);
+        if (children.isNotEmpty) {
           _writeInlineRange(
-            rawAbbrChildren(node),
+            walker,
+            children,
+            0,
+            children.length,
             offD,
             lineD,
-            inlineHtmlDepth: inlineHtmlDepth,
-            kbdDepth: kbdDepth,
-          );
-        } else {
-          _writeWidgetInlineRange(
-            rawAbbrChildren(node),
-            offD,
-            lineD,
-            inlineHtmlDepth: inlineHtmlDepth + 1,
+            parentIndex: index,
+            inlineHtmlDepth: inlineHtmlDepth < maxInlineHtmlWidgetDepth
+                ? inlineHtmlDepth + 1
+                : inlineHtmlDepth,
             kbdDepth: kbdDepth,
           );
         }
       case AnchorInlineNode():
-        _recordDroppedRawHtml();
-        _writeInlineRange(
-          rawAnchorChildren(node),
-          offD,
-          lineD,
-          inlineHtmlDepth: inlineHtmlDepth,
-          kbdDepth: kbdDepth,
-        );
+        final List<MarkdownInlineNode> children = rawAnchorChildren(node);
+        if (children.isNotEmpty) {
+          _writeInlineRange(
+            walker,
+            children,
+            0,
+            children.length,
+            offD,
+            lineD,
+            parentIndex: index,
+            inlineHtmlDepth: inlineHtmlDepth,
+            kbdDepth: kbdDepth,
+          );
+        }
       case RawHtmlInlineNode():
-        _recordDroppedRawHtml();
+        break;
     }
   }
-}
-
-String _stripLeadingAsciiSpaceOrTab(String text) {
-  final int len = text.length;
-  int i = 0;
-  while (i < len) {
-    final int cu = text.codeUnitAt(i);
-    if (cu != 0x20 && cu != 0x09) {
-      break;
-    }
-    i++;
-  }
-  return i == 0 ? text : text.substring(i);
-}
-
-bool _endsWithAsciiSpaceOrTab(String text) {
-  if (text.isEmpty) {
-    return false;
-  }
-  final int cu = text.codeUnitAt(text.length - 1);
-  return cu == 0x20 || cu == 0x09;
 }

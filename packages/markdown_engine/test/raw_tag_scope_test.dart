@@ -143,9 +143,11 @@ void main() {
 
     // The scope facts of `*<code>a  b*  c</code>`: the `<code>` opens in
     // the emphasis's list and closes at its end, and the `</code>` after
-    // `c` pops nothing in the paragraph's list. The rendered text keeps the
-    // white space as the walk writes it; collapsing the run before `c` is a
-    // rule of its own.
+    // `c` pops nothing in the paragraph's list. Inside the emphasis the
+    // preserved text keeps both spaces; outside it the run before `c`
+    // collapses to one space (`a  b c`).
+    // Mutation: keep the `<code>` preserve region open past the emphasis
+    // end (`a  b  c`), or drop preserve inside the emphasis (`a b c`).
     test('a raw <code> left open in emphasis closes at its end', () {
       final MarkdownDocument doc = _parse('*<code>a  b*  c</code>', defaults);
       final ParagraphNode paragraph = doc.blocks.single as ParagraphNode;
@@ -174,7 +176,7 @@ void main() {
       expect(paragraphScope.pop(paragraphScope.read(close.html).kind), isNull);
 
       final MarkdownRenderedText rendered = doc.renderedTextOf(paragraph);
-      expect(rendered.text, 'a  b  c');
+      expect(rendered.text, 'a  b c');
       expect(
         <(int, int, String?)>[
           for (final MarkdownRenderedSpan span in rendered.spans)
@@ -184,7 +186,7 @@ void main() {
               (span.inline as TextNode?)?.text,
             ),
         ],
-        <(int, int, String?)>[(0, 4, 'a  b'), (4, 7, '  c')],
+        <(int, int, String?)>[(0, 4, 'a  b'), (4, 6, '  c')],
       );
     });
   });

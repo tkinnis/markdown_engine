@@ -212,16 +212,16 @@ String _renderedText(String source, MarkdownOptions options) {
 }
 
 /// For each raw tag that makes an inline widget: `outer` nested tags of it
-/// around `a `, one more holding ` 1 `, and ` b`, so the innermost one is
+/// around one more pair crossed with `<q>...</q>`, so the innermost pair is
 /// at depth `outer`.
 final Map<String, String Function(int outer)> _rawWidgetNests =
     <String, String Function(int outer)>{
       'raw <sub>': (int outer) =>
-          '${'<sub>' * outer}a <sub> 1 </sub> b${'</sub>' * outer}',
+          '${'<sub>' * outer}<sub><q>x</sub>y</q>z${'</sub>' * outer}',
       'raw <sup>': (int outer) =>
-          '${'<sup>' * outer}a <sup> 1 </sup> b${'</sup>' * outer}',
+          '${'<sup>' * outer}<sup><q>x</sup>y</q>z${'</sup>' * outer}',
       'raw titled <abbr>': (int outer) =>
-          '${'<abbr title="t">' * outer}a <abbr title="t"> 1 </abbr> b'
+          '${'<abbr title="t">' * outer}<abbr title="t"><q>x</abbr>y</q>z'
           '${'</abbr>' * outer}',
     };
 
@@ -238,24 +238,22 @@ _parsedWidgets =
           AbbrInlineNode(title: 't', children: children),
     };
 
-/// A document of one paragraph that nests the parsed widget [wrap] as
-/// [_rawWidgetNests] nests a raw tag: [outer] nodes around `a `, one more
-/// holding ` 1 ` between a raw `<span>` and `</span>`, which draw nothing,
-/// and ` b`. It is built without parsing, so that the innermost node holds
-/// white space and raw tags at the ends of its content as a raw pair does.
+/// A document of one paragraph that nests [outer] parsed widgets built with
+/// [wrap] around raw `<sub><q>x</sub>y</q>z`, so the innermost raw `<sub>`
+/// pair sits at depth [outer].
 MarkdownDocument _parsedWidgetNest(
   MarkdownInlineNode Function(List<MarkdownInlineNode>) wrap,
   int outer,
 ) {
-  List<MarkdownInlineNode> children = <MarkdownInlineNode>[
-    const TextNode('a '),
-    wrap(const <MarkdownInlineNode>[
-      RawHtmlInlineNode('<span>'),
-      TextNode(' 1 '),
-      RawHtmlInlineNode('</span>'),
-    ]),
-    const TextNode(' b'),
-  ];
+  List<MarkdownInlineNode> children = _nodes(const <String>[
+    '<sub>',
+    '<q>',
+    'x',
+    '</sub>',
+    'y',
+    '</q>',
+    'z',
+  ]);
   for (int i = 0; i < outer; i++) {
     children = <MarkdownInlineNode>[wrap(children)];
   }
@@ -267,14 +265,15 @@ MarkdownDocument _parsedWidgetNest(
   );
 }
 
-/// The rendered text of the nests when the innermost node is a widget,
-/// which keeps the white space at both ends of its content.
-const String _drawnAsWidget = 'a  1  b';
+/// The rendered text of the nests when the innermost raw pair sits below
+/// [maxInlineHtmlWidgetDepth]: it opens a sub-frame whose scope closes `<q>`
+/// at its end tag, leaving the later `</q>` unmatched.
+const String _quotedInWidgetScope = '${quoteOpenMark}x${quoteCloseMark}yz';
 
-/// The rendered text of the nests when the innermost node is drawn in line
-/// with the text around it, where white space on both sides of a tag that
-/// draws nothing is drawn once.
-const String _drawnInLine = 'a 1 b';
+/// The rendered text of the nests when the innermost raw pair sits at or past
+/// [maxInlineHtmlWidgetDepth]: it is transparent, so `<q>` stays open across
+/// the raw close tag and closes at `</q>`.
+const String _quotedInLine = '${quoteOpenMark}xy${quoteCloseMark}z';
 
 void main() {
   group('parseRawInlineDirective', () {
@@ -624,28 +623,35 @@ void main() {
 
     test('rendered text draws a keycap at the kbd bound flat', () {
       String nested(int outer) =>
-          '${'<kbd>' * outer}a<br><kbd> b</kbd>${'</kbd>' * outer}';
-      // A box keeps its own leading space; flat text shares the white space
-      // of the box around it, after a line break.
+          '${'<kbd>' * outer}a<kbd> b</kbd>${'</kbd>' * outer}';
+      // A keycap below the bound is its own context and trims its edges; at
+      // the bound it is flat text and shares white space with its neighbours.
       expect(
         _renderedText(
           nested(maxVisualKbdDepth - 1),
           const MarkdownOptions.github(),
         ),
-        'a\n b',
+        'ab',
       );
       expect(
         _renderedText(
           nested(maxVisualKbdDepth),
           const MarkdownOptions.github(),
         ),
-        'a\nb',
+        'a b',
       );
     });
 
-    // Mutation: compare the depth with a literal 3 in any one of the six
-    // rendered-text callers, or with 33 at a raw tag's; that kind then
-    // draws in line below the bound, or as a widget at it.
+    // Mutations:
+    // - change `frame.inlineHtmlDepth >= maxInlineHtmlWidgetDepth` to `>` in
+    //   `DrawnInline.widgetPairCloseAt` (or `<` to `<=` in
+    //   `_classifyRawDirective`), so depth `maxInlineHtmlWidgetDepth` still
+    //   opens a sub-frame and closes `<q>` early (`“x”yz` instead of `“xy”z`);
+    // - change `inlineHtmlDepth + 1` to `inlineHtmlDepth` in the raw pair or
+    //   parsed `SubscriptNode`/`SuperscriptNode`/`AbbrInlineNode` rendered-text
+    //   callers, so depth never reaches the bound (`“x”yz` at the bound);
+    // - reset the `: inlineHtmlDepth` cap branch to `0`, so depth
+    //   `maxInlineHtmlWidgetDepth + 1` opens a sub-frame (`“x”yz`).
     for (final MapEntry<String, String Function(int outer)> kind
         in _rawWidgetNests.entries) {
       test('rendered text stops making ${kind.key} widgets at the bound', () {
@@ -654,14 +660,21 @@ void main() {
             kind.value(maxInlineHtmlWidgetDepth - 1),
             const MarkdownOptions(),
           ),
-          _drawnAsWidget,
+          _quotedInWidgetScope,
         );
         expect(
           _renderedText(
             kind.value(maxInlineHtmlWidgetDepth),
             const MarkdownOptions(),
           ),
-          _drawnInLine,
+          _quotedInLine,
+        );
+        expect(
+          _renderedText(
+            kind.value(maxInlineHtmlWidgetDepth + 1),
+            const MarkdownOptions(),
+          ),
+          _quotedInLine,
         );
       });
     }
@@ -677,8 +690,9 @@ void main() {
           return doc.renderedTextOf(doc.blocks.single).text;
         }
 
-        expect(rendered(maxInlineHtmlWidgetDepth - 1), _drawnAsWidget);
-        expect(rendered(maxInlineHtmlWidgetDepth), _drawnInLine);
+        expect(rendered(maxInlineHtmlWidgetDepth - 1), _quotedInWidgetScope);
+        expect(rendered(maxInlineHtmlWidgetDepth), _quotedInLine);
+        expect(rendered(maxInlineHtmlWidgetDepth + 1), _quotedInLine);
       });
     }
   });

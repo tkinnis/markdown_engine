@@ -69,15 +69,15 @@ void main() {
       );
     });
 
-    // The keycap keeps its inner spaces in rendered text; dropping them, as
-    // GitHub draws `xKy` for an inline-block, is the rendered-text walk's
-    // own-context rule, not the scanner's.
-    test('rendered text keeps the keycap inner spaces', () {
+    // Mutation: treat `KbdInlineNode` below `maxVisualKbdDepth` as a shared
+    // container rather than an own-context atom in `DrawnInline` -> keeps the
+    // leading and trailing spaces (`'x K y'` instead of `'xKy'`).
+    test('rendered text trims the keycap inner spaces', () {
       final MarkdownDocument doc = const MarkdownEngine().parse(
         'x<kbd class="k"> K </kbd>y',
         options: defaults,
       );
-      expect(doc.renderedTextOf(doc.blocks.single).text, 'x K y');
+      expect(doc.renderedTextOf(doc.blocks.single).text, 'xKy');
     });
 
     // Mutation: drop the self-closing check, or end the name at the first

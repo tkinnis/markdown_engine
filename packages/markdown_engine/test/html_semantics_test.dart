@@ -2220,7 +2220,7 @@ void main() {
         expect(doc.renderedTextOf(piBlock).text, '0; ?>');
         expect(
           doc.renderedTextOf(inlinePara).text,
-          'Inline  d ]]> and  f ?> and  end.',
+          'Inline d ]]> and f ?> and end.',
         );
 
         for (final String abruptComment in <String>[
@@ -2241,7 +2241,7 @@ void main() {
         );
         expect(
           decodedDoc.renderedTextOf(decodedDoc.blocks.single).text,
-          'a  <b> ?> z',
+          'a <b> ?> z',
         );
       }
 
@@ -2277,7 +2277,7 @@ void main() {
           options: opts,
         );
         expect(doc.toHtml(), '<p>a  <b>bold</b> ?&gt; z</p>\n');
-        expect(doc.renderedTextOf(doc.blocks.single).text, 'a  bold ?> z');
+        expect(doc.renderedTextOf(doc.blocks.single).text, 'a bold ?> z');
 
         final MarkdownDocument kbdDoc = engine.parse(
           'a <![CDATA[ > <kbd>k</kbd> <!-- c --> d ]]> z\n',
@@ -2288,7 +2288,7 @@ void main() {
             .whereType<KbdInlineNode>()
             .single;
         expect((kbd.children.single as TextNode).text, 'k');
-        expect(kbdDoc.renderedTextOf(kbdPara).text, 'a  k  d ]]> z');
+        expect(kbdDoc.renderedTextOf(kbdPara).text, 'a k d ]]> z');
 
         final MarkdownDocument blockDoc = engine.parse(
           '<div><![CDATA[ a > <b>x</b> ]]></div>\n',
@@ -2349,7 +2349,7 @@ void main() {
         );
         final ParagraphNode picPara = picture.blocks.single as ParagraphNode;
         expect(picPara.children.whereType<PictureInlineNode>(), hasLength(1));
-        expect(picture.renderedTextOf(picPara).text, 'a  i ]]> z');
+        expect(picture.renderedTextOf(picPara).text, 'a i ]]> z');
 
         // A `<picture>` the tail opens and later text closes reads as the
         // same `<picture>` read where the bogus comment is not.

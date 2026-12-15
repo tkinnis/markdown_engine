@@ -102,9 +102,8 @@ void main() {
   });
 
   group('inline whitespace collapse in rendered text', () {
-    // Mutation: omit `_spaceBeforeDroppedHtml` tracking on `RawHtmlInlineNode`
-    // in `_RenderedTextAstBuilder._writeInline`, leaving double spaces around
-    // dropped PI/declaration/CDATA nodes.
+    // Mutation: omit transparent-HTML whitespace collapse in `DrawnInline`,
+    // leaving double spaces around dropped PI/declaration/CDATA nodes.
     test(
       'collapses spaces around dropped inline HTML while preserving source plain text',
       () {
@@ -138,9 +137,10 @@ void main() {
       },
     );
 
-    // Mutation: omit `_afterLineBreak` leading-space stripping after
-    // `InlineBreakNode` / `HardBreakNode` / hard `SoftBreakNode`, leaving
-    // leading spaces after newlines.
+    // Mutation: omit line-start leading-space stripping or phase-two space
+    // trimming around `InlineBreakNode` / `HardBreakNode` / hard
+    // `SoftBreakNode` in `DrawnInline`, leaving spaces before or after
+    // newlines.
     test('strips leading ASCII spaces and tabs after inline and hard breaks', () {
       final String fixture = File(
         '../../corpus/github/inputs/comment-extensions-alerts-math-details-kbd.md',
@@ -156,7 +156,7 @@ void main() {
         final MarkdownBlockNode alert = doc.blocks.first;
         expect(
           doc.renderedTextOf(alert).text,
-          'Tip\nComment alert with inline math x + 1, Enter, and \nbreak.',
+          'Tip\nComment alert with inline math x + 1, Enter, and\nbreak.',
         );
       }
 
@@ -188,17 +188,18 @@ void main() {
       );
     });
 
-    // Mutation: strip spaces unconditionally in prose or inside `CodeSpanNode`,
-    // emit empty `MarkdownRenderedSpan`s when a whitespace-only `TextNode` is
-    // stripped, or leak `_afterLineBreak` across sibling blocks.
+    // Mutation: skip collapsing prose double spaces in `DrawnInline`, strip
+    // spaces inside `CodeSpanNode`, emit empty `MarkdownRenderedSpan`s when a
+    // whitespace-only `TextNode` is trimmed, or fail to drop a dangling break
+    // and leading space at the start of a sibling block.
     test(
-      'preserves plain double spaces, code spans, NBSP, empty-node span partitions, and block boundaries',
+      'collapses plain double spaces while preserving code spans, NBSP, empty-node span partitions, and block boundaries',
       () {
         const MarkdownEngine engine = MarkdownEngine();
         final MarkdownDocument plainDoc = engine.parse('keep  two');
         expect(
           plainDoc.renderedTextOf(plainDoc.blocks.single).text,
-          'keep  two',
+          'keep two',
         );
 
         final MarkdownDocument codeDoc = engine.parse('a `  code  ` b');
@@ -244,11 +245,11 @@ void main() {
           source: '',
           blocks: <MarkdownBlockNode>[quote],
         );
-        expect(synthDoc.renderedTextOf(quote).text, 'One\n\n\n Two');
+        expect(synthDoc.renderedTextOf(quote).text, 'One\n\nTwo');
 
-        // Mutation: strip leading spaces on `CodeSpanNode.literal` when
-        // `_afterLineBreak` or `_spaceBeforeDroppedHtml` is active -> loses
-        // the two leading spaces inside `` `  code` ``.
+        // Mutation: strip leading spaces on `CodeSpanNode.literal` after a
+        // line break or transparent HTML -> loses the two leading spaces
+        // inside `` `  code` ``.
         final MarkdownDocument brCodeDoc = engine.parse('a<br>`  code`');
         expect(
           brCodeDoc.renderedTextOf(brCodeDoc.blocks.single).text,
@@ -263,39 +264,37 @@ void main() {
     );
 
     // Mutations:
-    // (a) treat paired raw `<sup>`/`<sub>`/`<abbr title="...">` as flat
-    //     dropped HTML in `_RenderedTextAstBuilder` -> strips `' b'` in
-    //     `'a <sup>1\t</sup> b'`, `'a <sup>x<br></sup> b'`, and
+    // (a) treat paired raw `<sup>`/`<sub>`/`<abbr title="...">` as own-context
+    //     containers rather than shared containers in `DrawnInline` -> leaves
+    //     double spaces or a post-break space in `'a <sup>1\t</sup> b'`,
+    //     `'a <sup>x<br></sup> b'`, `'a <sub>1 </sub> b'`, and
     //     `'a <abbr title="Hypertext">H </abbr> b'`;
-    // (b) ignore `kbdDepth >= 2` in `_RenderedTextAstBuilder` -> keeps `' b'`
-    //     in `'<kbd><kbd>a<br><kbd> b</kbd></kbd></kbd>'` (`'a\n b'` instead
-    //     of `'a\nb'`).
+    // (b) ignore `maxVisualKbdDepth` in `_RenderedTextAstBuilder` -> trims
+    //     `' b'` in `'<kbd><kbd>a<kbd> b</kbd></kbd></kbd>'` (`'ab'` instead
+    //     of `'a b'`).
     test(
-      'isolates paired raw sup/sub/titled abbr atoms and shares whitespace state at kbd depth >= 2',
+      'threads whitespace through paired raw sup/sub/titled abbr and shares state at kbd depth >= 2',
       () {
         const MarkdownEngine engine = MarkdownEngine();
 
         final MarkdownDocument supTabDoc = engine.parse('a <sup>1\t</sup> b');
-        expect(
-          supTabDoc.renderedTextOf(supTabDoc.blocks.single).text,
-          'a 1\t b',
-        );
+        expect(supTabDoc.renderedTextOf(supTabDoc.blocks.single).text, 'a 1 b');
         final MarkdownDocument supBrDoc = engine.parse('a <sup>x<br></sup> b');
-        expect(supBrDoc.renderedTextOf(supBrDoc.blocks.single).text, 'a x\n b');
+        expect(supBrDoc.renderedTextOf(supBrDoc.blocks.single).text, 'a x\nb');
         final MarkdownDocument subSpaceDoc = engine.parse('a <sub>1 </sub> b');
         expect(
           subSpaceDoc.renderedTextOf(subSpaceDoc.blocks.single).text,
-          'a 1  b',
+          'a 1 b',
         );
         final MarkdownDocument abbrTitledDoc = engine.parse(
           'a <abbr title="Hypertext">H </abbr> b',
         );
         expect(
           abbrTitledDoc.renderedTextOf(abbrTitledDoc.blocks.single).text,
-          'a H  b',
+          'a H b',
         );
 
-        // Untitled `<abbr>` and empty `<sup></sup>` are not widget atoms.
+        // Untitled `<abbr>` and empty `<sup></sup>` share state as well.
         final MarkdownDocument untitledAbbrDoc = engine.parse(
           'a <abbr>H </abbr> b',
         );
@@ -309,24 +308,34 @@ void main() {
           'a b',
         );
 
-        // Depth-1 `<kbd>` isolates whitespace; depth-2 `<kbd>` shares outer
-        // whitespace collapse state with its enclosing span.
-        final MarkdownDocument kbdDepth1Doc = engine.parse(
+        // Depth-1 `<kbd>` starts its own formatting context and trims its
+        // leading space; depth-2 `<kbd>` shares outer whitespace state with
+        // its enclosing span.
+        final MarkdownDocument kbdDepth1BrDoc = engine.parse(
           '<kbd>a<br><kbd> b</kbd></kbd>',
           options: const MarkdownOptions.github(),
         );
         expect(
+          kbdDepth1BrDoc.renderedTextOf(kbdDepth1BrDoc.blocks.single).text,
+          'a\nb',
+        );
+
+        final MarkdownDocument kbdDepth1Doc = engine.parse(
+          '<kbd>a<kbd> b</kbd></kbd>',
+          options: const MarkdownOptions.github(),
+        );
+        expect(
           kbdDepth1Doc.renderedTextOf(kbdDepth1Doc.blocks.single).text,
-          'a\n b',
+          'ab',
         );
 
         final MarkdownDocument kbdDepth2Doc = engine.parse(
-          '<kbd><kbd>a<br><kbd> b</kbd></kbd></kbd>',
+          '<kbd><kbd>a<kbd> b</kbd></kbd></kbd>',
           options: const MarkdownOptions.github(),
         );
         expect(
           kbdDepth2Doc.renderedTextOf(kbdDepth2Doc.blocks.single).text,
-          'a\nb',
+          'a b',
         );
 
         // An HTML block under default options resolves transiently to the same
