@@ -533,6 +533,21 @@ final DebugCounterSlot<DebugStepCount> _htmlLiteralMapBuilds =
   return (result, counter.count);
 }
 
+final DebugCounterSlot<DebugStepCount> _linesRecordedForRefusal =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of lines
+/// the block parser's line loops inside [action] recorded for a block
+/// budget refusal: only a line that starts within reach of
+/// `budgets.maxBlocks` keeps its position and the ends of the open blocks.
+/// Counted in debug builds only.
+@visibleForTesting
+(T, int) countLinesRecordedForRefusal<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _linesRecordedForRefusal.run(counter, action);
+  return (result, counter.count);
+}
+
 final DebugCounterSlot<DebugStepCount> _tableCellStartArrays =
     DebugCounterSlot<DebugStepCount>();
 
@@ -2015,17 +2030,6 @@ sealed class _OpenBlock {
 
   bool endsWithBlank = false;
 
-  /// The ids the parse had given when this block last closed as a
-  /// top-level block, or -1 before then: the ids of the blocks opened
-  /// before the next top-level block, as the parse of the source before
-  /// that block gives them.
-  int idCountAtClose = -1;
-
-  /// The blocks the parse had opened when this block last closed as a
-  /// top-level block, or -1 before then: the blocks the parse of the
-  /// source before the next top-level block opens.
-  int blockCountAtClose = -1;
-
   /// Whether a list inside this top-level block or footnote definition sits
   /// inside ten lists of its own kind, so GitHub's list nesting may move it
   /// ([rawBlockMayHoistLists]). Set only under [MarkdownListNesting.github].
@@ -2033,22 +2037,7 @@ sealed class _OpenBlock {
 
   bool get acceptsLines => false;
 
-  /// The end this container had before the line that last continued it
-  /// ([continueSpan]); a refused line restores it.
-  int endOffsetBeforeLine = 0;
-  int endLineBeforeLine = 0;
-
   void extendSpan(int nextEndOffset, int nextEndLine) {
-    endOffset = nextEndOffset;
-    endLine = nextEndLine;
-  }
-
-  /// Extends this container over the line that continues it, keeping the
-  /// end it had before that line.
-  @pragma('vm:prefer-inline')
-  void continueSpan(int nextEndOffset, int nextEndLine) {
-    endOffsetBeforeLine = endOffset;
-    endLineBeforeLine = endLine;
     endOffset = nextEndOffset;
     endLine = nextEndLine;
   }
@@ -2339,7 +2328,12 @@ final class _ParagraphOpenBlock extends _OpenBlock {
 /// confirms it, so a paragraph that stays one holds a single null field for
 /// it.
 final class _OpenTable {
-  _OpenTable(this.alignments, this.headerCells, this.cellSources);
+  _OpenTable(
+    this.alignments,
+    this.headerCells,
+    this.cellSources, {
+    this.tookId = false,
+  });
 
   final List<TableAlignment> alignments;
   final List<String> headerCells;
@@ -2347,6 +2341,10 @@ final class _OpenTable {
 
   /// Where the cells of [headerCells] and [rows] start in the source.
   final TableCellSources cellSources;
+
+  /// Whether the paragraph took a new id as it became this table in place,
+  /// an id past the one it opened with ([_BlockEngine._loopCounts]).
+  final bool tookId;
 }
 
 final class _HeadingOpenBlock extends _OpenBlock {
@@ -3126,13 +3124,36 @@ final class _BlockEngine {
 
   /// Where the line the line loop is incorporating starts, which a refusal
   /// in [_canOpenBlock] records, in the coordinates
-  /// [Phase1Result.omittedFromOffset] gives; -1 outside the line loop, where
-  /// [_canOpenBlock] records nothing.
+  /// [Phase1Result.omittedFromOffset] gives, when the block budget is
+  /// within reach of that line ([_recordLineForRefusal]); -1 otherwise and
+  /// outside the line loop, where [_canOpenBlock] records nothing.
   int _loopLineOffset = -1;
 
   /// The line of the line the line loop is incorporating, in the
-  /// coordinates [Phase1Result.omittedFromLine] gives.
+  /// coordinates [Phase1Result.omittedFromLine] gives, when
+  /// [_loopLineOffset] is set.
   int _loopLineNumber = 0;
+
+  /// The block count from which a line can reach the block budget: the
+  /// line loop records a line for a refusal ([_recordLineForRefusal]) and
+  /// checks whether it stops only at a line that starts with at least this
+  /// many blocks opened. A line charges at most two blocks for each
+  /// container it opens, and opens a container only below
+  /// `budgets.maxNestingDepth`, plus one leaf, so a line that starts below
+  /// it never meets a refusal. A refusal sets it to 0, so the loop checks
+  /// every line after one.
+  int _refusalReachFrom = 0;
+
+  /// Whether a line loop is running, which a refusal in [_canOpenBlock]
+  /// asserts only a line recorded for a refusal meets.
+  bool _inLineLoop = false;
+
+  /// The open blocks below the root when the line [_loopLineNumber]
+  /// started and their ends then, two integers each, kept by
+  /// [_recordLineForRefusal]: a refusal of that line ends every container
+  /// it continued where it ended before it ([_dropRefusedLine]).
+  final List<_OpenBlock> _lineStartStack = <_OpenBlock>[];
+  final List<int> _lineStartEnds = <int>[];
 
   /// The ids the line loop gave, which [finalize] keeps before it builds
   /// the top-level blocks, as building takes ids of its own for the
@@ -3273,6 +3294,7 @@ final class _BlockEngine {
     _refusedOffset = -1;
     _refusedLine = 0;
     _loopLineOffset = -1;
+    _inLineLoop = false;
     _lineOpenLine = 0;
     _lineOpenParent = null;
     _defListUseCount = 0;
@@ -3445,6 +3467,11 @@ final class _BlockEngine {
   bool _canOpenBlock([int count = 1]) {
     if (_blockCount + count > budgets.maxBlocks) {
       _budgetExceeded = true;
+      _refusalReachFrom = 0;
+      assert(
+        _loopLineOffset >= 0 || !_inLineLoop,
+        'a line that meets a refusal starts within reach of the budget',
+      );
       if (_loopLineOffset >= 0) {
         _refuseAt(_loopLineOffset, _loopLineNumber);
         _dropRefusedLine(_loopLineNumber);
@@ -3458,10 +3485,11 @@ final class _BlockEngine {
   /// so the open blocks are those the lines before it left: the blocks it
   /// opened leave their parents and the block count and ids, the parent it
   /// first added to (or the list it reopened) gets back the flag closing it
-  /// reads ([_noteLineOpen]), and every container it continued ends where it ended
-  /// before it. The blocks it closed stay closed, as the end of the source
-  /// would close them; a list it reopened closes again there, which its
-  /// first close already decided.
+  /// reads ([_noteLineOpen]), and every container it continued ends where
+  /// it ended when the line started ([_recordLineForRefusal]). The blocks
+  /// it closed stay closed, as the end of the source would close them; a
+  /// list it reopened closes again there, which its first close already
+  /// decided.
   @pragma('vm:never-inline')
   void _dropRefusedLine(int line) {
     int dropped = 0;
@@ -3506,14 +3534,69 @@ final class _BlockEngine {
     for (int d = 1; d < _stack.length; d++) {
       final _OpenBlock block = _stack[d];
       if (block.endLine == line && block.startLine < line) {
-        block.endOffset = block.endOffsetBeforeLine;
-        block.endLine = block.endLineBeforeLine;
+        // Only matching a container extends it over the line, so the block
+        // was open when the line started.
+        final int at = _lineStartStack.indexOf(block);
+        assert(at >= 0, 'a container the line continued was open before it');
+        if (at >= 0) {
+          block.endOffset = _lineStartEnds[2 * at];
+          block.endLine = _lineStartEnds[2 * at + 1];
+        }
       }
     }
   }
 
-  /// Keeps what [_dropRefusedLine] restores when the line it is given opens
-  /// its first block into [parent]: [parent] and the flag a block open sets
+  /// Starts a line loop: a line is recorded for a refusal, and checked for
+  /// a stop at the budget, only from [_refusalReachFrom] blocks on.
+  void _beginLineLoop() {
+    _inLineLoop = true;
+    final int maxBlocks = budgets.maxBlocks;
+    final int depth = budgets.maxNestingDepth < 0 ? 0 : budgets.maxNestingDepth;
+    _refusalReachFrom = _budgetExceeded || depth >= maxBlocks
+        ? 0
+        : maxBlocks - 2 * depth - 2;
+  }
+
+  /// Ends a line loop, after which a refusal records no line.
+  void _endLineLoop() {
+    _inLineLoop = false;
+    _loopLineOffset = -1;
+    if (_lineStartStack.isNotEmpty) {
+      _lineStartStack.clear();
+      _lineStartEnds.clear();
+    }
+  }
+
+  /// Records the line the line loop is about to incorporate, which starts
+  /// at [offset] on [line], for a refusal it may meet: where it starts, and
+  /// the open blocks with their ends, which a refusal restores for the
+  /// containers the line continued ([_dropRefusedLine]). Runs only for a
+  /// line that starts within reach of the block budget
+  /// ([_refusalReachFrom]); from then on [_noteLineOpen] keeps the first
+  /// block open of each line.
+  @pragma('vm:never-inline')
+  void _recordLineForRefusal(int offset, int line) {
+    assert(() {
+      _linesRecordedForRefusal.current?.count++;
+      return true;
+    }());
+    _loopLineOffset = offset;
+    _loopLineNumber = line;
+    final List<_OpenBlock> stack = _stack;
+    final List<_OpenBlock> starts = _lineStartStack..clear();
+    final List<int> ends = _lineStartEnds..clear();
+    for (int d = 1; d < stack.length; d++) {
+      final _OpenBlock block = stack[d];
+      starts.add(block);
+      ends
+        ..add(block.endOffset)
+        ..add(block.endLine);
+    }
+  }
+
+  /// Keeps what [_dropRefusedLine] restores when the line it is given, a
+  /// line recorded for a refusal ([_recordLineForRefusal]), opens its first
+  /// block into [parent]: [parent] and the flag a block open sets
   /// on it that closing it reads, an item's blank line between children or
   /// a list's tightness. The flags a block open sets for the lines after it
   /// need nothing, as no line follows a refusal. Later opens on the same
@@ -3675,25 +3758,30 @@ final class _BlockEngine {
     _stack.add(_root);
     final int srcLen = source.length;
     final int baseOff = baseOffset;
+    _beginLineLoop();
     if (!recordBoundaries) {
       final TextSourceMap? map = sourceMap;
       for (int lineIdx = 0; lineIdx < lineCount; lineIdx++) {
-        if (_budgetExceeded ||
-            (_blockCount >= budgets.maxBlocks && _stack.length == 1)) {
-          _budgetExceeded = true;
-          _noteStop(lineRanges, lineIdx);
-          if (_refusedOffset < 0) {
-            _refuseFirstTextLineFrom(lineRanges, lineIdx);
-          }
-          break;
-        }
         final int pairIdx = lineIdx * 2;
         final int lineStart = lineRanges[pairIdx];
+        if (_blockCount >= _refusalReachFrom) {
+          if (_budgetExceeded ||
+              (_blockCount >= budgets.maxBlocks && _stack.length == 1)) {
+            _budgetExceeded = true;
+            _noteStop(lineRanges, lineIdx);
+            if (_refusedOffset < 0) {
+              _refuseFirstTextLineFrom(lineRanges, lineIdx);
+            }
+            break;
+          }
+          _recordLineForRefusal(
+            _mappedStartOf(map, baseOff, lineStart),
+            startLine + lineIdx,
+          );
+        }
         final int lineEnd = lineRanges[pairIdx + 1];
         final int spanEnd = lineEnd < srcLen ? lineEnd + 1 : lineEnd;
         final int spanStart = _mappedStartOf(map, baseOff, lineStart);
-        _loopLineOffset = spanStart;
-        _loopLineNumber = startLine + lineIdx;
         _incorporateLine(
           lineIdx,
           lineStart,
@@ -3703,7 +3791,7 @@ final class _BlockEngine {
           lineRanges,
         );
       }
-      _loopLineOffset = -1;
+      _endLineLoop();
       _closeStackDownTo(0);
       return;
     }
@@ -3720,17 +3808,20 @@ final class _BlockEngine {
     int cacheLine = -1;
     bool cacheBlank = false;
     for (int lineIdx = 0; lineIdx < lineCount; lineIdx++) {
-      if (_budgetExceeded ||
-          (_blockCount >= budgets.maxBlocks && _stack.length == 1)) {
-        _budgetExceeded = true;
-        _noteStop(lineRanges, lineIdx);
-        if (_refusedOffset < 0) {
-          _refuseFirstTextLineFrom(lineRanges, lineIdx);
-        }
-        break;
-      }
       final int pairIdx = lineIdx * 2;
       final int lineStart = lineRanges[pairIdx];
+      if (_blockCount >= _refusalReachFrom) {
+        if (_budgetExceeded ||
+            (_blockCount >= budgets.maxBlocks && _stack.length == 1)) {
+          _budgetExceeded = true;
+          _noteStop(lineRanges, lineIdx);
+          if (_refusedOffset < 0) {
+            _refuseFirstTextLineFrom(lineRanges, lineIdx);
+          }
+          break;
+        }
+        _recordLineForRefusal(baseOff + lineStart, startLine + lineIdx);
+      }
       final int lineEnd = lineRanges[pairIdx + 1];
       if (_stack.length == 1) {
         final bool afterBlank;
@@ -3757,8 +3848,6 @@ final class _BlockEngine {
           );
         }
       }
-      _loopLineOffset = baseOff + lineStart;
-      _loopLineNumber = startLine + lineIdx;
       _incorporateLine(
         lineIdx,
         lineStart,
@@ -3768,7 +3857,7 @@ final class _BlockEngine {
         lineRanges,
       );
     }
-    _loopLineOffset = -1;
+    _endLineLoop();
     final bool afterBlankAtEof;
     if (lineCount == 0) {
       afterBlankAtEof = seedAfterBlank;
@@ -3881,6 +3970,7 @@ final class _BlockEngine {
     lineCount = 0;
 
     int lineIdx = 0;
+    _beginLineLoop();
     while (true) {
       if (lineIdx >= lineCount) {
         final int step = _lazyScanStep;
@@ -3891,21 +3981,24 @@ final class _BlockEngine {
           break;
         }
       }
-      if (_budgetExceeded ||
-          (_blockCount >= budgets.maxBlocks && _stack.length == 1)) {
-        _budgetExceeded = true;
-        if (_refusedOffset < 0) {
-          _refuseFirstTextLineFrom(null, lineIdx);
-        }
-        break;
-      }
-
       final Int32List ranges = _lazyLineRanges!;
       final int pairIdx = lineIdx * 2;
       final int lineStart = ranges[pairIdx];
+      final int lineNum = engineStartLine + lineIdx;
+      if (_blockCount >= _refusalReachFrom) {
+        if (_budgetExceeded ||
+            (_blockCount >= budgets.maxBlocks && _stack.length == 1)) {
+          _budgetExceeded = true;
+          if (_refusedOffset < 0) {
+            _refuseFirstTextLineFrom(null, lineIdx);
+          }
+          break;
+        }
+        _recordLineForRefusal(_src(lineStart), lineNum);
+      }
+
       final int lineEnd = ranges[pairIdx + 1];
       final int docOff = lineStart;
-      final int lineNum = engineStartLine + lineIdx;
       bool afterBlank = false;
       if (_stack.length == 1) {
         if (lineIdx == 0) {
@@ -3936,7 +4029,7 @@ final class _BlockEngine {
         if (oldBoundaryIdx < prevBoundaryCount &&
             prevBoundaries.offsetAt(oldBoundaryIdx) == targetOldOff) {
           _lazyScanningActive = false;
-          _loopLineOffset = -1;
+          _endLineLoop();
           final Phase1Result partial = finalize(
             normalizedSource: source,
             frontmatter: frontmatter,
@@ -3974,8 +4067,6 @@ final class _BlockEngine {
 
       final int spanEndOffset = lineEnd < srcLen ? lineEnd + 1 : lineEnd;
       final int spanStartOffset = _src(lineStart);
-      _loopLineOffset = spanStartOffset;
-      _loopLineNumber = lineNum;
       _incorporateLine(
         lineIdx,
         lineStart,
@@ -3987,7 +4078,7 @@ final class _BlockEngine {
       lineIdx++;
     }
 
-    _loopLineOffset = -1;
+    _endLineLoop();
     _lazyScanningActive = false;
     final int eofOff = srcLen;
     final int eofLine = engineStartLine + lineIdx;
@@ -4076,6 +4167,11 @@ final class _BlockEngine {
     required FrontmatterNode? frontmatter,
     bool buildBoundaryTable = true,
   }) {
+    assert(() {
+      final ({int ids, int blocks}) counts = _loopCounts(_root.children.length);
+      return counts.ids == _idCounter &&
+          counts.blocks == _blockCount - _blockCountStart;
+    }(), 'the open blocks account for every id and block the line loop gave');
     _idCountAfterLoop = _idCounter;
     _blockCountAfterLoop = _blockCount;
     _anyMayHoistLists = false;
@@ -4869,7 +4965,7 @@ final class _BlockEngine {
               }
             }
           }
-          container.continueSpan(cursor.spanEndOffset, cursor.lineNumber);
+          container.extendSpan(cursor.spanEndOffset, cursor.lineNumber);
           matchedDepth = d;
         } else {
           allMatched = false;
@@ -4885,7 +4981,7 @@ final class _BlockEngine {
           matchedDepth = d;
         } else if (cursor.indent >= container.contentIndent) {
           cursor.advanceColumns(container.contentIndent);
-          container.continueSpan(cursor.spanEndOffset, cursor.lineNumber);
+          container.extendSpan(cursor.spanEndOffset, cursor.lineNumber);
           matchedDepth = d;
         } else {
           allMatched = false;
@@ -4897,7 +4993,7 @@ final class _BlockEngine {
           matchedDepth = d;
         } else if (cursor.indent >= 4) {
           cursor.advanceColumns(4);
-          container.continueSpan(cursor.spanEndOffset, cursor.lineNumber);
+          container.extendSpan(cursor.spanEndOffset, cursor.lineNumber);
           matchedDepth = d;
         } else {
           allMatched = false;
@@ -5093,8 +5189,10 @@ final class _BlockEngine {
         lastChild.bulletChar == _listBulletChar) {
       // Reopen immediately preceding list of the same marker type. A block
       // a line opens has no children, so the reopen is the line's first open.
-      assert(_lineOpenLine != cursor.lineNumber);
-      _noteLineOpen(lastChild, cursor.lineNumber);
+      if (_loopLineOffset >= 0) {
+        assert(_lineOpenLine != cursor.lineNumber);
+        _noteLineOpen(lastChild, cursor.lineNumber);
+      }
       if (lastChild.items.isNotEmpty &&
           lastChild.items[lastChild.items.length - 1].endsWithBlank) {
         lastChild.tight = false;
@@ -5537,10 +5635,16 @@ final class _BlockEngine {
       // Convert the paragraph block to a table in place. A paragraph holding
       // the engine's first block id keeps it, as the block it replaces holds
       // that id.
-      if (!identical(para.blockId, firstBlockId)) {
+      final bool tookId = !identical(para.blockId, firstBlockId);
+      if (tookId) {
         para.blockId = _nextId();
       }
-      para.table = _OpenTable(alignments, headerCells, cellSources);
+      para.table = _OpenTable(
+        alignments,
+        headerCells,
+        cellSources,
+        tookId: tookId,
+      );
       para.endsWithBlank = false;
       para.extendSpan(
         delimiterCursor.spanEndOffset,
@@ -5700,7 +5804,9 @@ final class _BlockEngine {
 
   void _addChild(_OpenBlock child, _LineCursor cursor) {
     final _OpenBlock parent = _stack[_stack.length - 1];
-    _noteLineOpen(parent, cursor.lineNumber);
+    if (_loopLineOffset >= 0) {
+      _noteLineOpen(parent, cursor.lineNumber);
+    }
     if (parent is _ListItemOpenBlock) {
       if ((parent.hadBlankBeforeChild ||
               (parent.children.isNotEmpty &&
@@ -5765,12 +5871,8 @@ final class _BlockEngine {
     }
     final _OpenBlock closed = _stack.removeLast();
     _finalizeOpenBlock(closed);
-    if (_stack.length == 1) {
-      closed.idCountAtClose = _idCounter;
-      closed.blockCountAtClose = _blockCount;
-      if (topCloseLog != null) {
-        _logTopClose();
-      }
+    if (topCloseLog != null && _stack.length == 1) {
+      _logTopClose();
     }
   }
 
@@ -5780,42 +5882,70 @@ final class _BlockEngine {
     }
     final _OpenBlock closed = _stack.removeLast();
     _finalizeOpenBlock(closed);
-    if (_stack.length == 1) {
-      closed.idCountAtClose = _idCounter;
-      closed.blockCountAtClose = _blockCount;
-      if (topCloseLog != null) {
-        _logTopClose();
-      }
+    if (topCloseLog != null && _stack.length == 1) {
+      _logTopClose();
     }
   }
 
   /// The ids the parse of the source before the document offset [offset]
-  /// gives the blocks its line loop opens: the count when the last
-  /// top-level block starting before [offset] closed, as no block opens
-  /// past that close before the next top-level block. [offset] is the
-  /// start of a top-level block, or of a line in a top-level paragraph or
-  /// code block, whose lines from [offset] on opened nothing.
-  int _idCountBefore(int offset) =>
-      _lastSlotBefore(offset)?.idCountAtClose ?? 0;
+  /// gives the blocks its line loop opens: those the line loop gave the
+  /// top-level blocks that start before [offset], as no block opens past
+  /// the close of the last of them before the next top-level block.
+  /// [offset] is the start of a top-level block, or of a line in a
+  /// top-level paragraph or code block, whose lines from [offset] on opened
+  /// nothing. Read only for a refusal.
+  int _idCountBefore(int offset) => _loopCounts(_slotsBefore(offset)).ids;
 
   /// The blocks the parse of the source before the document offset
   /// [offset] opens in its line loop, for an [offset] as [_idCountBefore]
   /// takes it.
   int _blockCountBefore(int offset) =>
-      _lastSlotBefore(offset)?.blockCountAtClose ?? _blockCountStart;
+      _blockCountStart + _loopCounts(_slotsBefore(offset)).blocks;
 
-  /// The last top-level block that starts before the document offset
-  /// [offset], which the line loop has closed, or null when none does.
-  _OpenBlock? _lastSlotBefore(int offset) {
+  /// The number of top-level blocks that start before the document offset
+  /// [offset].
+  int _slotsBefore(int offset) {
     final List<_OpenBlock> slots = _root.children;
-    for (int k = slots.length - 1; k >= 0; k--) {
-      final _OpenBlock slot = slots[k];
-      if (slot.startOffset < offset) {
-        assert(slot.idCountAtClose >= 0, 'a top-level block left open');
-        return slot;
+    int k = slots.length;
+    while (k > 0 && slots[k - 1].startOffset >= offset) {
+      k--;
+    }
+    return k;
+  }
+
+  /// The ids and the blocks the line loop gave the first [slotCount]
+  /// top-level blocks, read from them and the blocks inside them: each
+  /// took one id and one block of the budget as it opened, a setext
+  /// heading one more of each for the paragraph it replaced, and a table a
+  /// paragraph became in place one more id when it took one
+  /// ([_OpenTable.tookId]).
+  ({int ids, int blocks}) _loopCounts(int slotCount) {
+    int ids = 0;
+    int blocks = 0;
+    final List<_OpenBlock> pending = _root.children.sublist(0, slotCount);
+    while (pending.isNotEmpty) {
+      final _OpenBlock block = pending.removeLast();
+      ids++;
+      blocks++;
+      switch (block) {
+        case _HeadingOpenBlock(isSetext: true):
+          ids++;
+          blocks++;
+        case _ParagraphOpenBlock(table: _OpenTable(tookId: true)):
+          ids++;
+        case _ListOpenBlock(:final List<_ListItemOpenBlock> items):
+          pending.addAll(items);
+        case _ListItemOpenBlock(:final List<_OpenBlock> children):
+          pending.addAll(children);
+        case _BlockQuoteOpenBlock(:final List<_OpenBlock> children):
+          pending.addAll(children);
+        case _FootnoteDefOpenBlock(:final List<_OpenBlock> children):
+          pending.addAll(children);
+        default:
+          break;
       }
     }
-    return null;
+    return (ids: ids, blocks: blocks);
   }
 
   void _closeStackDownTo(int targetDepth) {
@@ -6675,11 +6805,7 @@ final class _BlockEngine {
           isTopLevel &&
           text.contains('*[')) {
         final ({String text, Int32List? keptLines})? extracted =
-            _extractAbbreviationDefs(
-              text,
-              recordedTextSourceMap(span, textStartRel, textSegs),
-              span.startOffset,
-            );
+            _extractAbbreviationDefs(text, span, textStartRel, textSegs);
         if (extracted == null) {
           return null;
         }
@@ -7019,18 +7145,20 @@ final class _BlockEngine {
 
   /// Records the abbreviation definitions among the lines of [text] and
   /// returns the text of the other lines, or null when every line is one.
-  /// [map] maps [text] to the source, or is null when the paragraph that
-  /// holds it, starting at the document offset [blockStart], records no
-  /// map; each definition is logged with where its line starts
-  /// ([_abbreviationLog]).
+  /// [text] is the text of the paragraph spanning [span] whose recorded map
+  /// is [textStartRel] and [textSegs] ([recordedTextSourceMap]); while
+  /// [_logsAbbreviations], each definition is logged with where its line
+  /// starts, read through that map, or the paragraph's start when it
+  /// records none ([_abbreviationLog]).
   ///
   /// When a line was removed, `keptLines` holds the `(start, end)` positions
   /// in [text] of each kept line, line end excluded; it is null when [text]
   /// is kept whole.
   ({String text, Int32List? keptLines})? _extractAbbreviationDefs(
     String text,
-    TextSourceMap? map,
-    int blockStart,
+    SourceSpan span,
+    int textStartRel,
+    Int32List? textSegs,
   ) {
     final List<String> lines = text.split('\n');
     final List<String> remaining = <String>[];
@@ -7053,7 +7181,12 @@ final class _BlockEngine {
               (_abbreviationLog ??= <(String, String, int)>[]).add((
                 abbr,
                 title,
-                map == null ? blockStart : map.sourceStartOf(start),
+                recordedTextSourceMap(
+                      span,
+                      textStartRel,
+                      textSegs,
+                    )?.sourceStartOf(start) ??
+                    span.startOffset,
               ));
             }
             if (!strippedAny) {

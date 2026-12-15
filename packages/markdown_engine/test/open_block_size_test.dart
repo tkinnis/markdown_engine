@@ -67,15 +67,18 @@ void main() {
     repoPath('packages/markdown_engine/lib/src/block_parser.dart'),
   ).readAsStringSync();
 
-  // Mutations: keep the table's fields on the paragraph (red: 28 fields,
-  // 240 bytes); add any field to the open paragraph or to every open block
-  // (red: the count moves, and with it the size this test states).
-  test('an open paragraph declares 24 fields, 208 bytes, under the inline '
+  // Mutations: keep the table's fields on the paragraph (red: 24 fields,
+  // 208 bytes); keep a block budget refusal's bookkeeping on every open
+  // block, the ends a refused line restores or the counts at a top-level
+  // close (red: 22 or 24 fields); add any field to the open paragraph or
+  // to every open block (red: the count moves, and with it the size this
+  // test states).
+  test('an open paragraph declares 20 fields, 176 bytes, under the inline '
       'allocation limit', () {
     final List<String> fields = _declaredFields(source, '_ParagraphOpenBlock');
-    expect(fields, hasLength(24), reason: fields.join(', '));
+    expect(fields, hasLength(20), reason: fields.join(', '));
     expect(fields, containsAll(<String>['table', 'blockId', 'mayHoistLists']));
-    expect(_instanceSize(fields.length), 208);
+    expect(_instanceSize(fields.length), 176);
     expect(
       _instanceSize(fields.length),
       lessThanOrEqualTo(_inlineAllocationLimit - 32),
@@ -86,9 +89,14 @@ void main() {
     );
   });
 
-  // Mutations: count getters or methods as fields (red: `acceptsLines` or
-  // `extendSpan` joins the list); skip a field with an initializer (red:
-  // `endOffsetBeforeLine` leaves it).
+  // Every open block holds its id, span, kind and the flags closing it
+  // reads; what a block budget refusal needs is recomputed when one
+  // happens, from the line loop's record of a line within reach of the
+  // budget and from the top-level blocks. Mutations: count getters or
+  // methods as fields (red: `acceptsLines` or `extendSpan` joins the
+  // list); skip a field with an initializer (red: `endsWithBlank` leaves
+  // it); keep a refusal's bookkeeping on every open block (red: its fields
+  // join the list).
   test('the field reader reads the fields every open block holds', () {
     expect(_declaredFields(source, '_OpenBlock'), <String>[
       'blockId',
@@ -98,11 +106,7 @@ void main() {
       'endLine',
       'isContainer',
       'endsWithBlank',
-      'idCountAtClose',
-      'blockCountAtClose',
       'mayHoistLists',
-      'endOffsetBeforeLine',
-      'endLineBeforeLine',
     ]);
   });
 }

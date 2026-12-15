@@ -15,6 +15,7 @@ import 'package:markdown_engine/src/block_parser.dart'
         Phase1Result,
         RawDefinitionList,
         ReusableNormalizedBlockParser,
+        countLinesRecordedForRefusal,
         parseBlocksWithConvergence,
         parseNormalizedBlocks;
 import 'package:markdown_engine/src/document.dart'
@@ -1266,6 +1267,103 @@ void main() {
       }
     });
 
+    // A line loop records a line for a refusal, its start and the ends of
+    // the open blocks, only from where the budget is within reach: a line
+    // charges at most two blocks per container it opens below
+    // maxNestingDepth, plus one leaf. Forty paragraphs under maxBlocks 20
+    // and maxNestingDepth 2 record the lines that start with at least 14
+    // blocks opened, lines 28 to 40, and stop at line 41; a default parse
+    // of nested containers records none. Mutations: record every line in
+    // one loop (40 lines there); leave the nesting term out of the reach
+    // (19 blocks on: 3 lines); record no line (the refusal cases below
+    // assert, and the rest falls to the stop scan).
+    test('a line loop records lines for a refusal only within reach of the '
+        'budget', () {
+      final String source = <String>[
+        for (int k = 1; k <= 40; k++) 'p$k\n',
+      ].join('\n');
+      final MarkdownOptions options = MarkdownOptions(
+        budgets: MarkdownBudgets(maxBlocks: 20, maxNestingDepth: 2),
+      );
+      final Map<String, Phase1Result Function()> loops =
+          <String, Phase1Result Function()>{
+            'no boundaries': () =>
+                parseNormalizedBlocks(source, options, recordBoundaries: false),
+            'boundaries': () => parseNormalizedBlocks(source, options),
+            'convergence': () => parseBlocksWithConvergence(
+              newNorm: source,
+              options: options,
+              resumeOffset: 0,
+              resumeLine: 1,
+              minConvergeNewOffset: 0,
+              offsetDelta: 0,
+              prevBoundaries: ResumableBoundaryTable.flat(Int32List(0), 0),
+              idPrefix: '',
+            ).phase1,
+          };
+      for (final MapEntry<String, Phase1Result Function()> loop
+          in loops.entries) {
+        final (Phase1Result result, int recorded) =
+            countLinesRecordedForRefusal(loop.value);
+        expect(recorded, 13, reason: loop.key);
+        expect(result.omittedFrom, (
+          offset: source.indexOf('p21'),
+          line: 41,
+          lineCount: 79,
+        ), reason: loop.key);
+      }
+      final (MarkdownDocument doc, int recorded) = countLinesRecordedForRefusal(
+        () => MarkdownEngine().parse(
+          '> - a\n>   > b\n\n1. x\n   - y\n\n[^f]: z\n',
+        ),
+      );
+      expect(recorded, 0);
+      expect(doc.omittedRest, isNull);
+    });
+
+    // A refused line that starts within reach of the budget, after lines
+    // that started out of reach, gets back what it changed: the quote it
+    // continued ends where it ended when the line started, the list it
+    // reopened is tight again, and the item it added a quote to has no
+    // blank line between children again. Mutations: restore no container
+    // ends (the quote keeps the end the refused line gave it, line 15,
+    // past the rest); take no first-open note at the list reopen or at a
+    // child's add (that list turns loose).
+    test('a refusal on a line within reach restores what the line '
+        'changed', () {
+      MarkdownEngine engine(int maxBlocks, int maxNestingDepth) =>
+          MarkdownEngine(
+            defaultOptions: MarkdownOptions(
+              budgets: MarkdownBudgets(
+                maxBlocks: maxBlocks,
+                maxNestingDepth: maxNestingDepth,
+              ),
+            ),
+          );
+      const String paragraphs = 'p1\n\np2\n\np3\n\np4\n\np5\n\n';
+
+      final MarkdownEngine quoteEngine = engine(8, 2);
+      const String quote = '$paragraphs> q1\n>\n> q2\n>\n> q3\n\nafter\n';
+      final MarkdownDocument quoted = quoteEngine.parse(quote);
+      _expectRest(quoted, offset: quote.indexOf('> q3'), line: 15);
+      expect(quoted.blocks.last.span.endLine, 14);
+      _expectPrefixOracle(quoteEngine, quoted);
+
+      final MarkdownEngine reopenEngine = engine(9, 2);
+      const String reopened = 'p1\n\np2\n\np3\n\n- a\n- b\n\n- c\n';
+      final MarkdownDocument relisted = reopenEngine.parse(reopened);
+      _expectRest(relisted, offset: reopened.indexOf('- c'), line: 10);
+      expect((relisted.blocks.last as ListNode).tight, isTrue);
+      _expectPrefixOracle(reopenEngine, relisted);
+
+      final MarkdownEngine itemEngine = engine(9, 3);
+      const String item = '$paragraphs- a\n\n  > b\n';
+      final MarkdownDocument itemDoc = itemEngine.parse(item);
+      _expectRest(itemDoc, offset: item.indexOf('  > b'), line: 13);
+      expect((itemDoc.blocks.last as ListNode).tight, isTrue);
+      _expectPrefixOracle(itemEngine, itemDoc);
+    });
+
     // The definition-list pass runs after each of those loops and records
     // its own refusals, with no loop line. Mutation: drop the reset of the
     // loop line position after one loop, or on the convergence loop's
@@ -1869,6 +1967,30 @@ void main() {
         restLine: ': c',
         kept: <String>['b'],
       );
+    });
+
+    // The ids and blocks before the rest are read from the top-level blocks
+    // the line loop opened: a setext heading took an id and a block for the
+    // paragraph it replaced, and a table a paragraph became in place took a
+    // second id. Mutations: count one id and block for the setext heading
+    // (the list takes `b-5`, one below the prefix parse's `b-6`); count no
+    // id for the table's conversion (the same); count the conversion as a
+    // block too (the cut leaves 3 blocks counted, the prefix's 4).
+    test('the counts before the rest take a setext heading and a table a '
+        'paragraph became', () {
+      const String source =
+          'Setext\n===\n\n| a |\n| - |\n\nT1\n: a\n: b\n\nafter\n\nmore\n';
+      for (final int maxBlocks in <int>[4, 6]) {
+        expectListCut(source, maxBlocks, restLine: ': b', kept: <String>['a']);
+        final MarkdownDocument doc = _engine(maxBlocks).parse(source);
+        expect(
+          <String>[
+            for (final MarkdownBlockNode block in doc.blocks) block.blockId,
+          ],
+          <String>['b-2', 'b-4', 'b-6'],
+        );
+        expect(documentTotalBlockCount(doc), 4);
+      }
     });
 
     // Mutation: leave the ids of the dropped top-level slots counted; the
