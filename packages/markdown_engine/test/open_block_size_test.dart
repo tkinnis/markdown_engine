@@ -1,5 +1,7 @@
 // The block parser's open paragraph, the block it opens for most lines, stays
-// small enough for the VM to allocate inline.
+// small enough for the VM to allocate inline, and the inline scanner's item,
+// the object it makes for every text run, delimiter and node it reads, holds
+// only what every item reads.
 //
 // Each test names the mutation that fails it.
 import 'dart:io';
@@ -87,6 +89,37 @@ void main() {
           'a paragraph rarely needs belongs on a lazily allocated side '
           'object, as the table does',
     );
+  });
+
+  // An inline item holds its node or delimiter run, its text range and the
+  // links of the active and delimiter lists; a fact only some blocks need,
+  // such as the escaped smart punctuation smart punctuation keeps, lives on
+  // the scanner, made when a block needs it. Mutation: put that fact back
+  // on every item (red: `smartLiteral` joins the list).
+  test('an inline item declares only the fields every item reads', () {
+    final String inlineSource = File(
+      repoPath('packages/markdown_engine/lib/src/inline_parser.dart'),
+    ).readAsStringSync();
+    expect(_declaredFields(inlineSource, '_InlineItem'), <String>[
+      '_node',
+      'textStart',
+      'textEnd',
+      'isText',
+      'delimChar',
+      'delimCount',
+      'origCount',
+      'canOpen',
+      'canClose',
+      'isDelimiter',
+      'isBracket',
+      'bracketIsImage',
+      'bracketActive',
+      'delimStackLen',
+      'savedDelimTail',
+      'inlineDepth',
+      'prevActive',
+      'nextActive',
+    ]);
   });
 
   // Every open block holds its id, span, kind and the flags closing it

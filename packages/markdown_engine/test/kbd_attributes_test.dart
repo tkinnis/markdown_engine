@@ -6,6 +6,8 @@
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/html_block_parser.dart'
     show HtmlTagRead, HtmlTokenProfile, readHtmlTag;
+import 'package:markdown_engine/src/inline_parser.dart'
+    show countKeycapTagCursorReads;
 import 'package:test/test.dart';
 
 List<MarkdownInlineNode> _inlines(String source, MarkdownOptions options) {
@@ -115,6 +117,42 @@ void main() {
           opens ? isA<KbdInlineNode>() : isA<RawHtmlInlineNode>(),
           reason: tag,
         );
+      }
+    });
+
+    // A plain `<kbd>` answers from its five code units; only a tag with
+    // more takes the tag cursor. Mutation: read every `kbd` tag through the
+    // cursor (red: the plain tags count), or answer the fast test for a tag
+    // other than `<kbd>` (red: `<kbdx>` opens a keycap).
+    test('a plain <kbd> opens a keycap with no tag cursor read', () {
+      for (final String tag in const <String>['<kbd>', '<KBD>', '<kBd>']) {
+        final (
+          List<MarkdownInlineNode> inlines,
+          int reads,
+        ) = countKeycapTagCursorReads(
+          () => _inlines('${tag}K</kbd>', defaults),
+        );
+        expect(inlines.single, isA<KbdInlineNode>(), reason: tag);
+        expect(reads, 0, reason: tag);
+      }
+      for (final (String tag, bool opens) in const <(String, bool)>[
+        ('<kbd class="k">', true),
+        ('<kbd >', true),
+        ('<kbdx>', false),
+        ('<kbd/>', false),
+      ]) {
+        final (
+          List<MarkdownInlineNode> inlines,
+          int reads,
+        ) = countKeycapTagCursorReads(
+          () => _inlines('${tag}K</kbd>', defaults),
+        );
+        expect(
+          inlines.first,
+          opens ? isA<KbdInlineNode>() : isA<RawHtmlInlineNode>(),
+          reason: tag,
+        );
+        expect(reads, 1, reason: tag);
       }
     });
 

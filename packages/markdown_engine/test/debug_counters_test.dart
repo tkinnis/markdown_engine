@@ -22,7 +22,8 @@ import 'package:markdown_engine/src/inline_parser.dart'
         countInlineHtmlScanSteps,
         countDecodedRunScratchAllocations,
         countMappedSpans,
-        countParenMathScanSteps;
+        countParenMathScanSteps,
+        countWhitespaceFreeScriptSets;
 import 'package:markdown_engine/src/rendered_text.dart'
     show countRenderedTextNodeVisits;
 import 'package:markdown_engine/src/text_source_map.dart'
@@ -155,6 +156,13 @@ void main() {
       expect(mapped, greaterThan(0));
     });
 
+    test('sets of whitespace-free scripts', () {
+      final (_, int sets) = countWhitespaceFreeScriptSets(
+        () => _engine.parse('2^10^'),
+      );
+      expect(sets, greaterThan(0));
+    });
+
     test('records of decoded runs', () {
       final (_, int records) = countDecodedRunScratchAllocations(
         () => _engine.parse('a &amp; www.x.com'),
@@ -208,6 +216,26 @@ void main() {
       expect(
         _engine.parse('x^a x^a x^a ').toHtml().trim(),
         '<p>x^a x^a x^a</p>',
+      );
+    });
+
+    // The set of whitespace-free scripts is made once in the scanner's
+    // life and emptied for each block; a block forming no script reads
+    // nothing of it. Mutation: drop the set at each block (red: one set
+    // per block with a script).
+    test('one set of whitespace-free scripts serves every block', () {
+      final (MarkdownDocument doc, int sets) = countWhitespaceFreeScriptSets(
+        () => _engine.parse('2^10^\n\nH~2~O\n\nplain\n\nx^a^ y^b^\n'),
+      );
+      expect(sets, 1);
+      expect(
+        doc.toHtml(),
+        '<p>2<sup>10</sup></p>\n<p>H<sub>2</sub>O</p>\n<p>plain</p>\n'
+        '<p>x<sup>a</sup> y<sup>b</sup></p>\n',
+      );
+      expect(
+        countWhitespaceFreeScriptSets(() => _engine.parse('plain *a*')).$2,
+        0,
       );
     });
   });

@@ -4695,6 +4695,30 @@ void main() {
       );
       expect(decoded, greaterThan(0));
     });
+
+    // An escape or a character reference is recorded as one run over its
+    // whole span with no list of its own; the collection writes that run
+    // into the merged text's runs. Mutation: record a list of runs per
+    // escape or reference (red: the count grows with them).
+    test('an escape or a character reference allocates no record of its '
+        'own', () {
+      int records(int n) => countDecodedRunScratchAllocations(
+        () => engine.parse(
+          '> a ${r'\* &amp; ' * n}www.x.com\n> ${r'b \. ' * n}c',
+          options: github,
+        ),
+      ).$2;
+      expect(records(40), records(1));
+      final MarkdownDocument doc = engine.parse(
+        '> a ${r'\* &amp; ' * 3}www.x.com',
+        options: github,
+      );
+      expect(_documentSlices(doc, '> a ${r'\* &amp; ' * 3}www.x.com'), <String>[
+        'TextNode:a \\* &amp; \\* &amp; \\* &amp; ',
+        'LinkNode:www.x.com',
+        '.TextNode:www.x.com',
+      ]);
+    });
   });
 
   group('inline HTML pairs', () {

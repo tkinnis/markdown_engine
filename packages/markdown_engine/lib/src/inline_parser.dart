@@ -3725,6 +3725,50 @@ void _countSmartLiteralTable() {
   }());
 }
 
+final DebugCounterSlot<DebugStepCount> _keycapTagCursorReads =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of raw tags
+/// the inline scanner read through its tag cursor inside [action] to tell
+/// whether they open a keycap: every `kbd` tag but a plain `<kbd>`. Counted
+/// in debug builds only.
+@visibleForTesting
+(T, int) countKeycapTagCursorReads<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _keycapTagCursorReads.run(counter, action);
+  return (result, counter.count);
+}
+
+@pragma('vm:prefer-inline')
+void _countKeycapTagCursorRead() {
+  assert(() {
+    _keycapTagCursorReads.current?.count++;
+    return true;
+  }());
+}
+
+final DebugCounterSlot<DebugStepCount> _whitespaceFreeScriptSets =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of sets of
+/// whitespace-free tight scripts the inline scanner made inside [action]:
+/// one per scanner whose blocks form a tight subscript or superscript.
+/// Counted in debug builds only.
+@visibleForTesting
+(T, int) countWhitespaceFreeScriptSets<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _whitespaceFreeScriptSets.run(counter, action);
+  return (result, counter.count);
+}
+
+@pragma('vm:prefer-inline')
+void _countWhitespaceFreeScriptSet() {
+  assert(() {
+    _whitespaceFreeScriptSets.current?.count++;
+    return true;
+  }());
+}
+
 final DebugCounterSlot<DebugStepCount> _parenMathScanSteps =
     DebugCounterSlot<DebugStepCount>();
 
@@ -3975,12 +4019,6 @@ final class _InlineItem {
   int prevActive = -1;
   int nextActive = -1;
 
-  /// Whether this text item is a backslash escape or a character reference
-  /// whose text holds a `'`, `"`, `-` or `.`, read under `smartPunctuation`:
-  /// smart punctuation keeps its text as written (see
-  /// [_InlineScanner._smartLiterals]).
-  bool smartLiteral = false;
-
   /// For a deferred `\(` item ([delimChar] `0x28`): the scanner-local offset
   /// of the `\)` the engine closer rule found. Stored in [delimCount], which
   /// such an item never uses as a run length.
@@ -4085,8 +4123,13 @@ final class _InlineScanner {
 
   /// The tight subscripts and superscripts of the current block, by
   /// identity, whose decoded content was found to hold no whitespace when
-  /// they were formed; null until the first one forms.
+  /// they were formed. Made when the first one forms in the scanner's life
+  /// and emptied by [reset]; [_hasWhitespaceFreeScripts] says whether it
+  /// holds one.
   Set<MarkdownInlineNode>? _whitespaceFreeScripts;
+
+  /// Whether [_whitespaceFreeScripts] holds a script of the current block.
+  bool _hasWhitespaceFreeScripts = false;
 
   /// The decoded runs of this scan's text nodes, by node identity: for each
   /// text node whose text is not a copy of its span's source, the runs of
@@ -4097,6 +4140,12 @@ final class _InlineScanner {
 
   /// Whether [_runsByNode] holds an entry.
   bool _hasRuns = false;
+
+  /// Whether this scan records decoded runs: whether a pass may cut its
+  /// text nodes into pieces, the extended autolink pass or the abbreviation
+  /// pass with an abbreviation defined. Set by [reset], so each record site
+  /// reads one field.
+  bool _recordsRuns = false;
 
   /// Whether a pass that cuts text nodes reads the runs of the nodes the
   /// post pass at hand emits; set by [_finishPostPasses].
@@ -4110,12 +4159,20 @@ final class _InlineScanner {
   /// written as a backslash escape or a character reference, by node
   /// identity: the ascending positions of those characters in the node's
   /// text, which smart punctuation keeps as written. Made by the first
-  /// collection that takes in such an item ([_InlineItem.smartLiteral])
-  /// while the block holds a smart candidate (see [_keepsSmartLiterals]),
+  /// collection that takes in such an item ([_smartLiteralItems]) while the
+  /// block holds a smart candidate (see [_keepsSmartLiterals]),
   /// carried through every collection, cut and rewrite of a text node before
   /// the smart punctuation walk, and dropped after the walk and by [reset];
   /// null when none is kept.
   Map<TextNode, Int32List>? _smartLiterals;
+
+  /// The text items of this block that are a backslash escape or a
+  /// character reference whose text holds a `'`, `"`, `-` or `.`, read
+  /// under `smartPunctuation`: smart punctuation keeps their text as
+  /// written (see [_smartLiterals]). Made by the first such item and
+  /// dropped by [reset]; null when the block holds none, and always with
+  /// smart punctuation off, so a collection then reads no item for it.
+  Set<_InlineItem>? _smartLiteralItems;
 
   /// While the scan collects a link's content, the offset after the link,
   /// its destination, title or reference label included, from which
@@ -4228,13 +4285,20 @@ final class _InlineScanner {
     _depthCappedFnClose = -1;
     _needsMathWalk = false;
     _lastWsOffset = -1;
-    _whitespaceFreeScripts = null;
+    if (_hasWhitespaceFreeScripts) {
+      _whitespaceFreeScripts!.clear();
+      _hasWhitespaceFreeScripts = false;
+    }
     _ghUndefFnLocalStarts = null;
     if (_hasRuns) {
       _runsByNode!.clear();
       _hasRuns = false;
     }
+    _recordsRuns =
+        options.gfmAutolinks ||
+        (options.abbreviations && resolver.abbreviations.isNotEmpty);
     _smartLiterals = null;
+    _smartLiteralItems = null;
     _unscannedFrom = -1;
     _smartAhead = -1;
     _pictureClose.reset();
@@ -4849,8 +4913,8 @@ final class _InlineScanner {
   /// [textStart] to [textEnd] (exclusive), whose source is [span]: an escape
   /// or a character reference, recorded as one run. Under
   /// `smartPunctuation`, an item whose text holds a `'`, `"`, `-` or `.` is
-  /// marked as kept as written ([_InlineItem.smartLiteral]); its own item
-  /// holds nothing else that smart punctuation could rewrite.
+  /// kept as written ([_smartLiteralItems]); its own item holds nothing else
+  /// that smart punctuation could rewrite.
   void _appendDecodedText(
     String text,
     SourceSpan span,
@@ -4865,7 +4929,7 @@ final class _InlineScanner {
       textEnd: textEnd,
     );
     if (options.smartPunctuation && _holdsSmartPunctuation(text)) {
-      item.smartLiteral = true;
+      (_smartLiteralItems ??= Set<_InlineItem>.identity()).add(item);
     }
     _appendActiveItem(item);
   }
@@ -5705,12 +5769,10 @@ final class _InlineScanner {
   /// Whether [node]'s decoded inline content holds whitespace or a line break,
   /// recording [itemStart], the text start of the active item that holds
   /// [node], in [_lastWsOffset] when it does. A subscript or superscript in
-  /// [_whitespaceFreeScripts] answers without reading its children.
+  /// [_whitespaceFreeScripts] answers without reading its children; no other
+  /// node is looked up there.
   bool _nodeHasDecodedWhitespace(MarkdownInlineNode node, int itemStart) {
     _countInlineRuleSteps();
-    if (_whitespaceFreeScripts?.contains(node) ?? false) {
-      return false;
-    }
     switch (node) {
       case SoftBreakNode() || HardBreakNode() || InlineBreakNode():
         _lastWsOffset = itemStart;
@@ -5736,9 +5798,11 @@ final class _InlineScanner {
       case HighlightNode(:final List<MarkdownInlineNode> children):
         return _childrenHaveWhitespace(children, itemStart);
       case SubscriptNode(:final List<MarkdownInlineNode> children):
-        return _childrenHaveWhitespace(children, itemStart);
+        return !_isWhitespaceFreeScript(node) &&
+            _childrenHaveWhitespace(children, itemStart);
       case SuperscriptNode(:final List<MarkdownInlineNode> children):
-        return _childrenHaveWhitespace(children, itemStart);
+        return !_isWhitespaceFreeScript(node) &&
+            _childrenHaveWhitespace(children, itemStart);
       case LinkNode(:final List<MarkdownInlineNode> children):
         return _childrenHaveWhitespace(children, itemStart);
       case KbdInlineNode(:final List<MarkdownInlineNode> children):
@@ -5746,6 +5810,24 @@ final class _InlineScanner {
       case AbbrInlineNode(:final List<MarkdownInlineNode> children):
         return _childrenHaveWhitespace(children, itemStart);
     }
+  }
+
+  /// Whether [script], a subscript or superscript, is in
+  /// [_whitespaceFreeScripts].
+  @pragma('vm:prefer-inline')
+  bool _isWhitespaceFreeScript(MarkdownInlineNode script) =>
+      _hasWhitespaceFreeScripts && _whitespaceFreeScripts!.contains(script);
+
+  /// Adds [script], a tight subscript or superscript just formed, to
+  /// [_whitespaceFreeScripts], making the set when the scanner has none.
+  void _noteWhitespaceFreeScript(MarkdownInlineNode script) {
+    Set<MarkdownInlineNode>? scripts = _whitespaceFreeScripts;
+    if (scripts == null) {
+      _countWhitespaceFreeScriptSet();
+      scripts = _whitespaceFreeScripts = Set<MarkdownInlineNode>.identity();
+    }
+    scripts.add(script);
+    _hasWhitespaceFreeScripts = true;
   }
 
   int _handleOpenAngle(int pos) {
@@ -6090,8 +6172,26 @@ final class _InlineScanner {
   /// `>` and no self-closing slash, whatever its attributes, read in place
   /// by the tag cursor as [readHtmlTag] reads it. The keycap keeps none of
   /// the attributes. The scanner reads keycaps only under
-  /// `resolveHtml: false`, so the cursor reads under the legacy profile.
-  bool _opensKeycap(String rawHtml) {
+  /// `resolveHtml: false`, so the cursor reads under the legacy profile. A
+  /// plain `<kbd>`, in any case, answers from its five code units before
+  /// the cursor reads anything.
+  @pragma('vm:prefer-inline')
+  bool _opensKeycap(String rawHtml) =>
+      _isPlainKbdStartTag(rawHtml) || _opensKeycapWithCursor(rawHtml);
+
+  /// Whether [rawHtml] is `<kbd>`, ignoring the case of the name.
+  static bool _isPlainKbdStartTag(String rawHtml) =>
+      rawHtml.length == 5 &&
+      rawHtml.codeUnitAt(4) == 0x3E &&
+      (rawHtml.codeUnitAt(1) | 0x20) == 0x6B &&
+      (rawHtml.codeUnitAt(2) | 0x20) == 0x62 &&
+      (rawHtml.codeUnitAt(3) | 0x20) == 0x64;
+
+  /// [_opensKeycap] of a tag that is no plain `<kbd>`, read by the tag
+  /// cursor.
+  @pragma('vm:never-inline')
+  bool _opensKeycapWithCursor(String rawHtml) {
+    _countKeycapTagCursorRead();
     final HtmlTagCursor tag = _tagCursor..controlFree = resolver._controlFree;
     return tag.start(rawHtml, 0) &&
         !tag.isEnd &&
@@ -7067,6 +7167,14 @@ final class _InlineScanner {
       int openerPos = _prevDelim[currentPos];
       int foundOpenerPos = -1;
 
+      // Whether the span this closer closes must hold no whitespace: a tilde
+      // closer under the tight subscript rule with strikethrough off, or a
+      // caret closer under the tight rule. Read once per closer, so the
+      // opener search for any other closer makes no script test.
+      final bool closesTight = closer.delimChar == 0x7E
+          ? resolver._tightSubscriptNoStrike
+          : closer.delimChar == 0x5E && resolver._tightScripts;
+
       if (closer.delimChar == 0x7E &&
           closer.origCount != 1 &&
           resolver._tightSubscriptNoStrike) {
@@ -7101,17 +7209,9 @@ final class _InlineScanner {
           continue;
         }
 
-        if (closer.delimChar == 0x7E &&
-            resolver._tightSubscriptNoStrike &&
-            _activeRangeHasWhitespace(opener, closerItemIdx)) {
-          break;
-        }
-
-        // A caret span holding whitespace is not a superscript: the closer
-        // stays literal and may still open a later span.
-        if (closer.delimChar == 0x5E &&
-            resolver._tightScripts &&
-            _activeRangeHasWhitespace(opener, closerItemIdx)) {
+        // A tight tilde or caret span holding whitespace is not a script:
+        // the closer stays literal and may still open a later span.
+        if (closesTight && _activeRangeHasWhitespace(opener, closerItemIdx)) {
           break;
         }
 
@@ -7236,9 +7336,7 @@ final class _InlineScanner {
                 !_activeRangeHasWhitespace(opener, closerItemIdx))) {
           wrapped = createFrozenSubscriptNode(children: children, span: emSpan);
           if (resolver._tightSubscript) {
-            (_whitespaceFreeScripts ??= Set<MarkdownInlineNode>.identity()).add(
-              wrapped,
-            );
+            _noteWhitespaceFreeScript(wrapped);
           }
         } else {
           wrapped = createFrozenStrikethroughNode(
@@ -7251,9 +7349,7 @@ final class _InlineScanner {
       } else if (opener.delimChar == 0x5E) {
         wrapped = createFrozenSuperscriptNode(children: children, span: emSpan);
         if (resolver._tightScripts) {
-          (_whitespaceFreeScripts ??= Set<MarkdownInlineNode>.identity()).add(
-            wrapped,
-          );
+          _noteWhitespaceFreeScript(wrapped);
         }
       } else if (useCount == 2) {
         wrapped = createFrozenStrongNode(
@@ -7311,10 +7407,10 @@ final class _InlineScanner {
   /// each run of adjacent text merged into one text node spanning the union
   /// of their spans, which meet in the source. A merged node's runs are its
   /// parts' runs, moved to their place in its text. When the block keeps
-  /// escaped smart punctuation ([_keepsSmartLiterals]), each item marked
-  /// [_InlineItem.smartLiteral] is recorded in [_smartLiterals], at its
-  /// place in the merged node or over the whole text of the node it gives
-  /// alone.
+  /// escaped smart punctuation ([_keepsSmartLiterals]), each item in
+  /// [_smartLiteralItems] is recorded in [_smartLiterals], at its place in
+  /// the merged node or over the whole text of the node it gives alone; a
+  /// block with no such item reads none of this.
   List<MarkdownInlineNode> _collectActiveSliceCoalesced(
     int startIdx,
     int stopIdx, {
@@ -7328,8 +7424,10 @@ final class _InlineScanner {
     // The runs of the merged text so far, and its length.
     List<int>? mergedRuns;
     int mergedLength = 0;
-    // The positions of escaped smart punctuation in the merged text so far,
-    // and whether this block keeps them, asked at the first marked item.
+    // The block's items of escaped smart punctuation, the positions of
+    // those in the merged text so far, and whether this block keeps them,
+    // asked at the first such item.
+    final Set<_InlineItem>? literalItems = _smartLiteralItems;
     List<int>? mergedLiterals;
     bool? keepLiterals;
 
@@ -7365,10 +7463,10 @@ final class _InlineScanner {
           final SourceSpan prev = pendingSpan!;
           if (pending != null) {
             buf = StringBuffer(pending.text);
-            final List<int>? pendingRuns = _runsOf(pending);
+            final List<int>? pendingRuns = _recordedRunsOf(pending);
             mergedRuns = pendingRuns == null
                 ? null
-                : (_newRuns()..addAll(pendingRuns));
+                : _appendRuns(_newRuns(), pending, pendingRuns, 0);
             pending = null;
           }
           // Each scanned unit belongs to an item and a line end is a break,
@@ -7376,18 +7474,18 @@ final class _InlineScanner {
           assert(span.startOffset == prev.endOffset);
           final List<int>? addRuns = addTextNode == null
               ? null
-              : _runsOf(addTextNode);
+              : _recordedRunsOf(addTextNode);
           if (addRuns != null) {
-            mergedRuns ??= _newRuns();
-            for (int k = 0; k < addRuns.length; k += _DecodedRuns.stride) {
-              mergedRuns
-                ..add(addRuns[k] + mergedLength)
-                ..add(addRuns[k + 1] + mergedLength)
-                ..add(addRuns[k + 2])
-                ..add(addRuns[k + 3]);
-            }
+            mergedRuns = _appendRuns(
+              mergedRuns ?? _newRuns(),
+              addTextNode!,
+              addRuns,
+              mergedLength,
+            );
           }
-          if (item.smartLiteral && (keepLiterals ??= _keepsSmartLiterals())) {
+          if (literalItems != null &&
+              literalItems.contains(item) &&
+              (keepLiterals ??= _keepsSmartLiterals())) {
             final List<int> literals = mergedLiterals ??= <int>[];
             for (int k = 0; k < addText.length; k++) {
               literals.add(mergedLength + k);
@@ -7407,7 +7505,9 @@ final class _InlineScanner {
           pendingSpan = span;
           mergedLength = addText.length;
           mergedLiterals =
-              item.smartLiteral && (keepLiterals ??= _keepsSmartLiterals())
+              literalItems != null &&
+                  literalItems.contains(item) &&
+                  (keepLiterals ??= _keepsSmartLiterals())
               ? <int>[for (int k = 0; k < addText.length; k++) k]
               : null;
         }
@@ -7474,6 +7574,7 @@ final class _InlineScanner {
 
   /// The text node of the merged text [buf] over [span], with [runs]
   /// recorded as its runs when there are any.
+  @pragma('vm:prefer-inline')
   TextNode _mergedText(StringBuffer buf, SourceSpan span, List<int>? runs) {
     final TextNode node = TextNode(buf.toString(), span: span);
     if (runs != null) {
@@ -7488,6 +7589,7 @@ final class _InlineScanner {
 
   /// [node], with [literals], the positions of escaped smart punctuation in
   /// its text, recorded in [_smartLiterals] when there are any.
+  @pragma('vm:prefer-inline')
   TextNode _keptLiterals(TextNode node, List<int>? literals) {
     if (literals != null) {
       _recordSmartLiterals(node, Int32List.fromList(literals));
@@ -7621,12 +7723,12 @@ final class _InlineScanner {
   // Decoded runs: where the text of a text node came from
   // ===========================================================================
 
-  /// Whether a pass may cut this scan's text nodes into pieces: the
-  /// extended autolink pass, or the abbreviation pass with an abbreviation
-  /// defined. Only then are runs recorded.
-  bool get _recordsRuns =>
-      options.gfmAutolinks ||
-      (options.abbreviations && resolver.abbreviations.isNotEmpty);
+  /// What [_recordWholeRun] records for a node whose whole text is one run
+  /// read from its whole span, in place of a list of its own: [_runsOf]
+  /// writes that run out for a reader, and a collection writes it in place
+  /// into the runs of the node it merges. Told apart by identity; no list
+  /// of runs holds a negative offset.
+  static const List<int> _wholeRun = <int>[-1, -1, -1, -1];
 
   /// A new, empty list of runs (see [_DecodedRuns]).
   static List<int> _newRuns() {
@@ -7635,6 +7737,7 @@ final class _InlineScanner {
   }
 
   /// Records [runs] as the decoded runs of [node].
+  @pragma('vm:never-inline')
   void _recordRuns(TextNode node, List<int> runs) {
     Map<TextNode, List<int>>? map = _runsByNode;
     if (map == null) {
@@ -7645,27 +7748,58 @@ final class _InlineScanner {
     _hasRuns = true;
   }
 
-  /// The decoded runs recorded for [node], or null when its text is a copy
-  /// of its span's source.
+  /// The decoded runs recorded for [node] as [_recordRuns] holds them,
+  /// [_wholeRun] included, or null when its text is a copy of its span's
+  /// source.
   @pragma('vm:prefer-inline')
-  List<int>? _runsOf(TextNode node) => _hasRuns ? _runsByNode![node] : null;
+  List<int>? _recordedRunsOf(TextNode node) =>
+      _hasRuns ? _runsByNode![node] : null;
+
+  /// The decoded runs recorded for [node], with a [_wholeRun] written out,
+  /// or null when its text is a copy of its span's source.
+  List<int>? _runsOf(TextNode node) {
+    final List<int>? runs = _recordedRunsOf(node);
+    return identical(runs, _wholeRun)
+        ? _appendRuns(_newRuns(), node, runs!, 0)
+        : runs;
+  }
+
+  /// [into] with [runs], the runs recorded for [node], appended as the runs
+  /// of a text holding [node]'s text from the position [at]; a [_wholeRun]
+  /// is written as the one run of [node]'s whole text and span.
+  static List<int> _appendRuns(
+    List<int> into,
+    TextNode node,
+    List<int> runs,
+    int at,
+  ) {
+    if (identical(runs, _wholeRun)) {
+      final SourceSpan span = node.span;
+      return into
+        ..add(at)
+        ..add(at + node.text.length)
+        ..add(span.startOffset)
+        ..add(span.endOffset);
+    }
+    for (int k = 0; k < runs.length; k += _DecodedRuns.stride) {
+      into
+        ..add(runs[k] + at)
+        ..add(runs[k + 1] + at)
+        ..add(runs[k + 2])
+        ..add(runs[k + 3]);
+    }
+    return into;
+  }
 
   /// Records the whole text of [node] as one run read from its whole span:
   /// an escape, a character reference or the `(` of a backslash math
-  /// opener, which a cut never splits.
+  /// opener, which a cut never splits. It records [_wholeRun], so the
+  /// record allocates no list of runs.
+  @pragma('vm:prefer-inline')
   void _recordWholeRun(TextNode node) {
-    if (!_recordsRuns) {
-      return;
+    if (_recordsRuns) {
+      _recordRuns(node, _wholeRun);
     }
-    final SourceSpan span = node.span;
-    _recordRuns(
-      node,
-      _newRuns()
-        ..add(0)
-        ..add(node.text.length)
-        ..add(span.startOffset)
-        ..add(span.endOffset),
-    );
   }
 
   /// Records the runs of [node], whose text copies the text positions
@@ -7758,7 +7892,7 @@ final class _InlineScanner {
   /// holds the range.
   @pragma('vm:prefer-inline')
   void _noteTableRuns(TextNode node, int start, int end) {
-    if (_runBase < 0 && !_inCursorSegment(start, end)) {
+    if (_recordsRuns && _runBase < 0 && !_inCursorSegment(start, end)) {
       _recordTableRuns(node, _mapBase, _mapSegs!, _segCursor, start, end);
     }
   }
@@ -8484,8 +8618,10 @@ final class _InlineScanner {
     if (!_runsReadLater) {
       return rewritten;
     }
-    final List<int>? runs = _runsOf(node);
     if (edits == null) {
+      // The text keeps its length and span, so the runs recorded for [node]
+      // hold for [rewritten] as recorded.
+      final List<int>? runs = _recordedRunsOf(node);
       if (runs != null) {
         _recordRuns(rewritten, runs);
       }
@@ -8494,7 +8630,7 @@ final class _InlineScanner {
     _countDecodedRunScratchAllocation();
     _recordRuns(
       rewritten,
-      _DecodedRuns.rewrite(runs, node.span.startOffset, edits),
+      _DecodedRuns.rewrite(_runsOf(node), node.span.startOffset, edits),
     );
     return rewritten;
   }
