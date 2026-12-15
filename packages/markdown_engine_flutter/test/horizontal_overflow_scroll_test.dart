@@ -253,6 +253,154 @@ Offset _visibleLeafCenterIn(WidgetTester tester, Finder boxFinder) {
   throw StateError('No visible MarkdownParagraphLeaf inside $boxFinder');
 }
 
+final class _IntrinsicProbeBox extends LeafRenderObjectWidget {
+  const _IntrinsicProbeBox({
+    super.key,
+    required this.minIntrinsicW,
+    required this.maxIntrinsicW,
+    this.fixedHeight = 40.0,
+  });
+
+  final double minIntrinsicW;
+  final double maxIntrinsicW;
+  final double fixedHeight;
+
+  @override
+  _RenderIntrinsicProbeBox createRenderObject(BuildContext context) {
+    return _RenderIntrinsicProbeBox(
+      minIntrinsicW: minIntrinsicW,
+      maxIntrinsicW: maxIntrinsicW,
+      fixedHeight: fixedHeight,
+    );
+  }
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderIntrinsicProbeBox renderObject,
+  ) {
+    renderObject
+      ..minIntrinsicW = minIntrinsicW
+      ..maxIntrinsicW = maxIntrinsicW
+      ..fixedHeight = fixedHeight;
+  }
+}
+
+final class _RenderIntrinsicProbeBox extends RenderBox {
+  _RenderIntrinsicProbeBox({
+    required this._minIntrinsicW,
+    required this._maxIntrinsicW,
+    required this._fixedHeight,
+  });
+
+  double _minIntrinsicW;
+  double _maxIntrinsicW;
+  double _fixedHeight;
+
+  int minIntrinsicWidthCalls = 0;
+  int maxIntrinsicWidthCalls = 0;
+  BoxConstraints? lastConstraints;
+  double? lastMinIntrinsicHeightQueryWidth;
+  double? lastMaxIntrinsicHeightQueryWidth;
+
+  set minIntrinsicW(double value) {
+    if (_minIntrinsicW == value) {
+      return;
+    }
+    _minIntrinsicW = value;
+    markNeedsLayout();
+  }
+
+  set maxIntrinsicW(double value) {
+    if (_maxIntrinsicW == value) {
+      return;
+    }
+    _maxIntrinsicW = value;
+    markNeedsLayout();
+  }
+
+  set fixedHeight(double value) {
+    if (_fixedHeight == value) {
+      return;
+    }
+    _fixedHeight = value;
+    markNeedsLayout();
+  }
+
+  double _preferredWidthFor(BoxConstraints constraints) =>
+      constraints.constrainWidth(_maxIntrinsicW);
+
+  @override
+  double computeMinIntrinsicWidth(double height) {
+    minIntrinsicWidthCalls++;
+    return _minIntrinsicW;
+  }
+
+  @override
+  double computeMaxIntrinsicWidth(double height) {
+    maxIntrinsicWidthCalls++;
+    return _maxIntrinsicW;
+  }
+
+  @override
+  double computeMinIntrinsicHeight(double width) {
+    lastMinIntrinsicHeightQueryWidth = width;
+    return _fixedHeight;
+  }
+
+  @override
+  double computeMaxIntrinsicHeight(double width) {
+    lastMaxIntrinsicHeightQueryWidth = width;
+    return _fixedHeight;
+  }
+
+  @override
+  Size computeDryLayout(covariant BoxConstraints constraints) {
+    return constraints.constrain(
+      Size(_preferredWidthFor(constraints), _fixedHeight),
+    );
+  }
+
+  @override
+  double? computeDryBaseline(
+    covariant BoxConstraints constraints,
+    TextBaseline baseline,
+  ) {
+    return _preferredWidthFor(constraints) / 10.0;
+  }
+
+  @override
+  double? computeDistanceToActualBaseline(TextBaseline baseline) {
+    return size.width / 10.0;
+  }
+
+  @override
+  void performLayout() {
+    lastConstraints = constraints;
+    size = constraints.constrain(
+      Size(_preferredWidthFor(constraints), _fixedHeight),
+    );
+  }
+}
+
+final class _BaselineProbeBox extends SingleChildRenderObjectWidget {
+  const _BaselineProbeBox({super.key, required super.child});
+
+  @override
+  _RenderBaselineProbeBox createRenderObject(BuildContext context) =>
+      _RenderBaselineProbeBox();
+}
+
+final class _RenderBaselineProbeBox extends RenderProxyBox {
+  double? lastActualBaseline;
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    lastActualBaseline = child?.getDistanceToBaseline(TextBaseline.alphabetic);
+  }
+}
+
 void main() {
   group('Horizontal overflow scrolling', () {
     testWidgets(
@@ -2885,5 +3033,1564 @@ void main() {
       expect(tableRule, contains('max-width: 100%;'));
       expect(tableRule, contains('overflow-x: auto;'));
     });
+
+    testWidgets(
+      '11. unbounded overflow box passes inner viewport minWidth under bounded parents, 0 under unbounded parents, and keeps fitting code glyphs at codeBodyPadding',
+      (WidgetTester tester) async {
+        // Mutations that must redden this test: passing minWidth 0.0 under a
+        // bounded parent (probe child sees minWidth 0.0 instead of 420 - hPad);
+        // passing parent.maxWidth without subtracting horizontal padding (the
+        // padded fitting box overflows by hPad); or returning minWidth from
+        // computeMinIntrinsicWidth instead of natural + hPad (intrinsic width
+        // equals the viewport width instead of content width).
+        const MarkdownThemeData lightTheme = MarkdownThemeData.light();
+        final double codeBodyPad = lightTheme.chromeMetrics.codeBodyPadding;
+
+        // A. Short fenced code block in MarkdownView at 420 px.
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 300.0),
+            child: DefaultTextStyle.merge(
+              style: const TextStyle(letterSpacing: 0.0, wordSpacing: 0.0),
+              child: const MarkdownView(
+                '```dart\nfinal int x = 1;\n```\n',
+                theme: lightTheme,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        final Finder codeBoxFinder = find.byType(MarkdownHorizontalOverflowBox);
+        final RenderHorizontalOverflowBox codeBox = tester
+            .renderObject<RenderHorizontalOverflowBox>(codeBoxFinder);
+        final RenderMarkdownParagraph codePara = tester
+            .renderObject<RenderMarkdownParagraph>(
+              find.descendant(
+                of: codeBoxFinder,
+                matching: find.byType(MarkdownParagraphLeaf),
+              ),
+            );
+        expect(codeBox.debugMaxScrollOffset, 0.0);
+        expect(codeBox.debugIsOverflowing, isFalse);
+        expect(codeBox.debugHasFocusNode, isFalse);
+
+        final Rect firstGlyphLocal = codePara.textRangeRect(0, 1)!;
+        final Rect firstGlyphInBox = MatrixUtils.transformRect(
+          codePara.getTransformTo(codeBox),
+          firstGlyphLocal,
+        );
+        expect(firstGlyphInBox.left, closeTo(codeBodyPad, 0.01));
+
+        final double codeHPad = codeBodyPad * 2.0;
+        final double codeNaturalW = codePara.getMaxIntrinsicWidth(
+          double.infinity,
+        );
+        expect(codeNaturalW + codeHPad, lessThan(codeBox.size.width));
+        expect(
+          codeBox.getMinIntrinsicWidth(double.infinity),
+          closeTo(codeNaturalW + codeHPad, 0.01),
+        );
+        expect(
+          codeBox.getMaxIntrinsicWidth(double.infinity),
+          closeTo(codeNaturalW + codeHPad, 0.01),
+        );
+
+        // B. Direct probe child inside MarkdownHorizontalOverflowBox at 420 px
+        // with horizontal padding hPad = 32.0.
+        const Key probeKey = ValueKey<String>('bounded-probe');
+        const EdgeInsets hPadding = EdgeInsets.symmetric(horizontal: 16.0);
+        const double hPad = 32.0;
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 200.0),
+            child: const MarkdownHorizontalOverflowBox(
+              padding: hPadding,
+              theme: lightTheme,
+              showScrollbar: true,
+              child: _IntrinsicProbeBox(
+                key: probeKey,
+                minIntrinsicW: 80.0,
+                maxIntrinsicW: 140.0,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        final RenderHorizontalOverflowBox probeBox = tester
+            .renderObject<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            );
+        final _RenderIntrinsicProbeBox probe = tester
+            .renderObject<_RenderIntrinsicProbeBox>(find.byKey(probeKey));
+        expect(probe.lastConstraints!.minWidth, closeTo(420.0 - hPad, 1e-6));
+        expect(probe.lastConstraints!.maxWidth, double.infinity);
+        expect(probeBox.debugMaxScrollOffset, 0.0);
+        expect(probeBox.debugIsOverflowing, isFalse);
+        expect(probeBox.debugHasFocusNode, isFalse);
+        expect(
+          probeBox.getMinIntrinsicWidth(double.infinity),
+          closeTo(140.0 + hPad, 1e-6),
+        );
+        expect(
+          probeBox.getMaxIntrinsicWidth(double.infinity),
+          closeTo(140.0 + hPad, 1e-6),
+        );
+
+        // C. Under an unbounded Row and under IntrinsicWidth.
+        const Key rowProbeKey = ValueKey<String>('row-probe');
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 200.0),
+            child: const Align(
+              alignment: Alignment.topLeft,
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: <Widget>[
+                  MarkdownHorizontalOverflowBox(
+                    padding: hPadding,
+                    theme: lightTheme,
+                    showScrollbar: true,
+                    child: _IntrinsicProbeBox(
+                      key: rowProbeKey,
+                      minIntrinsicW: 80.0,
+                      maxIntrinsicW: 140.0,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final _RenderIntrinsicProbeBox rowProbe = tester
+            .renderObject<_RenderIntrinsicProbeBox>(find.byKey(rowProbeKey));
+        expect(rowProbe.lastConstraints!.minWidth, 0.0);
+        expect(rowProbe.lastConstraints!.maxWidth, double.infinity);
+
+        const Key intrinsicRowProbeKey = ValueKey<String>(
+          'intrinsic-row-probe',
+        );
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 200.0),
+            child: const Align(
+              alignment: Alignment.topLeft,
+              child: IntrinsicWidth(
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: <Widget>[
+                    MarkdownHorizontalOverflowBox(
+                      padding: hPadding,
+                      theme: lightTheme,
+                      showScrollbar: true,
+                      child: _IntrinsicProbeBox(
+                        key: intrinsicRowProbeKey,
+                        minIntrinsicW: 80.0,
+                        maxIntrinsicW: 140.0,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final RenderHorizontalOverflowBox intrinsicRowBox = tester
+            .renderObject<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            );
+        final _RenderIntrinsicProbeBox intrinsicRowProbe = tester
+            .renderObject<_RenderIntrinsicProbeBox>(
+              find.byKey(intrinsicRowProbeKey),
+            );
+        expect(intrinsicRowProbe.lastConstraints!.minWidth, 0.0);
+        expect(intrinsicRowProbe.lastConstraints!.maxWidth, double.infinity);
+        expect(intrinsicRowBox.size.width, closeTo(140.0 + hPad, 1e-6));
+
+        const Key directIntrinsicProbeKey = ValueKey<String>(
+          'direct-intrinsic-probe',
+        );
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 200.0),
+            child: const Align(
+              alignment: Alignment.topLeft,
+              child: IntrinsicWidth(
+                child: MarkdownHorizontalOverflowBox(
+                  padding: hPadding,
+                  theme: lightTheme,
+                  showScrollbar: true,
+                  child: _IntrinsicProbeBox(
+                    key: directIntrinsicProbeKey,
+                    minIntrinsicW: 80.0,
+                    maxIntrinsicW: 140.0,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final RenderHorizontalOverflowBox directIntrinsicBox = tester
+            .renderObject<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            );
+        expect(directIntrinsicBox.size.width, closeTo(140.0 + hPad, 1e-6));
+        expect(directIntrinsicBox.debugMaxScrollOffset, 0.0);
+
+        // D. Public MarkdownHorizontalOverflowBox returned by codeBlockBuilder.
+        const Key builderProbeKey = ValueKey<String>('builder-probe');
+        const EdgeInsets builderPadding = EdgeInsets.symmetric(
+          horizontal: 10.0,
+        );
+        const double builderHPad = 20.0;
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 200.0),
+            child: MarkdownView(
+              '```\nshort\n```\n',
+              theme: lightTheme,
+              delegates: MarkdownBuilderDelegates(
+                codeBlockBuilder: (BuildContext context, CodeBlockNode node) {
+                  return const MarkdownHorizontalOverflowBox(
+                    padding: builderPadding,
+                    theme: lightTheme,
+                    showScrollbar: true,
+                    child: _IntrinsicProbeBox(
+                      key: builderProbeKey,
+                      minIntrinsicW: 60.0,
+                      maxIntrinsicW: 110.0,
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        final RenderHorizontalOverflowBox builderBox = tester
+            .renderObject<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            );
+        final _RenderIntrinsicProbeBox builderProbe = tester
+            .renderObject<_RenderIntrinsicProbeBox>(
+              find.byKey(builderProbeKey),
+            );
+        expect(
+          builderProbe.lastConstraints!.minWidth,
+          closeTo(420.0 - builderHPad, 1e-6),
+        );
+        expect(builderProbe.lastConstraints!.maxWidth, double.infinity);
+        expect(builderBox.debugMaxScrollOffset, 0.0);
+        expect(builderBox.debugHasFocusNode, isFalse);
+        expect(
+          builderBox.getMinIntrinsicWidth(double.infinity),
+          closeTo(110.0 + builderHPad, 1e-6),
+        );
+        expect(
+          builderBox.getMaxIntrinsicWidth(double.infinity),
+          closeTo(110.0 + builderHPad, 1e-6),
+        );
+      },
+    );
+
+    testWidgets(
+      '12. overflow box intrinsic widths and layout constraints across unbounded, shrinkToFit, and threshold policies',
+      (WidgetTester tester) async {
+        // Mutation that must redden this test: forwarding
+        // child.getMinIntrinsicWidth(innerH) + hPad from
+        // RenderHorizontalOverflowBox.computeMinIntrinsicWidth (unbounded and
+        // shrinkToFit return 120 + hPad instead of 300 + hPad, and the multi-
+        // word code block returns its longest word instead of its full line).
+        const MarkdownThemeData lightTheme = MarkdownThemeData.light();
+        final MarkdownChromeMetrics cm = lightTheme.chromeMetrics;
+        final double bandExtent =
+            cm.scrollbarTopSpacing +
+            cm.scrollbarThickness +
+            cm.scrollbarCrossAxisMargin;
+
+        // A. Unbounded code box: min and max intrinsic width both equal the
+        // unwrapped line width + hPad even when min < max on the child leaf.
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 200.0),
+            child: const MarkdownView(
+              '```dart\nalpha beta gamma delta epsilon zeta\n```\n',
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final Finder codeBoxFinder = find.byType(MarkdownHorizontalOverflowBox);
+        final RenderHorizontalOverflowBox codeBox = tester
+            .renderObject<RenderHorizontalOverflowBox>(codeBoxFinder);
+        final RenderMarkdownParagraph codePara = tester
+            .renderObject<RenderMarkdownParagraph>(
+              find.descendant(
+                of: codeBoxFinder,
+                matching: find.byType(MarkdownParagraphLeaf),
+              ),
+            );
+        final double codeHPad = cm.codeBodyPadding * 2.0;
+        final double childMin = codePara.getMinIntrinsicWidth(double.infinity);
+        final double childMax = codePara.getMaxIntrinsicWidth(double.infinity);
+        expect(childMin, lessThan(childMax));
+        expect(
+          codeBox.getMinIntrinsicWidth(double.infinity),
+          closeTo(childMax + codeHPad, 0.01),
+        );
+        expect(
+          codeBox.getMaxIntrinsicWidth(double.infinity),
+          closeTo(childMax + codeHPad, 0.01),
+        );
+
+        // B. shrinkToFit box around a probe with min=120, max=300 across
+        // fitting (400), wrapping (200), and overflowing (100) widths.
+        double hostWidth = 400.0;
+        late StateSetter setHostState;
+        const Key shrinkProbeKey = ValueKey<String>('shrink-probe');
+
+        await tester.pumpWidget(
+          MaterialApp(
+            debugShowCheckedModeBanner: false,
+            home: Scaffold(
+              body: StatefulBuilder(
+                builder: (BuildContext context, StateSetter setState) {
+                  setHostState = setState;
+                  return Align(
+                    alignment: Alignment.topLeft,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: hostWidth),
+                      child: shrinkToFitOverflowBox(
+                        theme: lightTheme,
+                        showScrollbar: true,
+                        child: const _IntrinsicProbeBox(
+                          key: shrinkProbeKey,
+                          minIntrinsicW: 120.0,
+                          maxIntrinsicW: 300.0,
+                          fixedHeight: 40.0,
+                        ),
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final RenderHorizontalOverflowBox shrinkBox = tester
+            .renderObject<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            );
+        final _RenderIntrinsicProbeBox shrinkProbe = tester
+            .renderObject<_RenderIntrinsicProbeBox>(find.byKey(shrinkProbeKey));
+
+        expect(
+          shrinkBox.getMinIntrinsicWidth(double.infinity),
+          closeTo(300.0, 1e-6),
+        );
+        expect(
+          shrinkBox.getMaxIntrinsicWidth(double.infinity),
+          closeTo(300.0, 1e-6),
+        );
+        expect(shrinkProbe.minIntrinsicWidthCalls, 0);
+        expect(shrinkProbe.lastConstraints!.minWidth, 0.0);
+        expect(shrinkProbe.lastConstraints!.maxWidth, closeTo(400.0, 1e-6));
+        expect(shrinkProbe.size.width, closeTo(300.0, 1e-6));
+        expect(shrinkBox.size.width, closeTo(300.0, 1e-6));
+        expect(shrinkBox.debugMaxScrollOffset, 0.0);
+        expect(shrinkBox.debugIsOverflowing, isFalse);
+        expect(shrinkBox.getMinIntrinsicHeight(400.0), closeTo(40.0, 1e-6));
+        expect(shrinkBox.getMaxIntrinsicHeight(400.0), closeTo(40.0, 1e-6));
+
+        // Narrow to 200 px (between min=120 and max=300): queries min, passes
+        // loose 0..200, wraps without overflowing or reserving scrollbar band.
+        setHostState(() {
+          hostWidth = 200.0;
+        });
+        await tester.pump();
+        expect(shrinkProbe.minIntrinsicWidthCalls, greaterThan(0));
+        expect(shrinkProbe.lastConstraints!.minWidth, 0.0);
+        expect(shrinkProbe.lastConstraints!.maxWidth, closeTo(200.0, 1e-6));
+        expect(shrinkProbe.size.width, closeTo(200.0, 1e-6));
+        expect(shrinkBox.size.width, closeTo(200.0, 1e-6));
+        expect(shrinkBox.debugMaxScrollOffset, 0.0);
+        expect(shrinkBox.debugIsOverflowing, isFalse);
+        expect(shrinkBox.size.height, closeTo(40.0, 1e-6));
+        expect(shrinkBox.getMinIntrinsicHeight(200.0), closeTo(40.0, 1e-6));
+        expect(
+          shrinkProbe.lastMinIntrinsicHeightQueryWidth,
+          closeTo(200.0, 1e-6),
+        );
+
+        // Narrow to 100 px (below min=120): passes loose 0..120 and overflows
+        // by 20 px, reserving the scrollbar band in layout, dry layout, and
+        // intrinsic heights.
+        setHostState(() {
+          hostWidth = 100.0;
+        });
+        await tester.pump();
+        expect(shrinkProbe.lastConstraints!.minWidth, 0.0);
+        expect(shrinkProbe.lastConstraints!.maxWidth, closeTo(120.0, 1e-6));
+        expect(shrinkProbe.size.width, closeTo(120.0, 1e-6));
+        expect(shrinkBox.size.width, closeTo(100.0, 1e-6));
+        expect(shrinkBox.debugMaxScrollOffset, closeTo(20.0, 1e-6));
+        expect(shrinkBox.debugIsOverflowing, isTrue);
+        expect(shrinkBox.size.height, closeTo(40.0 + bandExtent, 1e-6));
+        expect(
+          shrinkBox.getMinIntrinsicHeight(100.0),
+          closeTo(40.0 + bandExtent, 1e-6),
+        );
+        expect(
+          shrinkProbe.lastMinIntrinsicHeightQueryWidth,
+          closeTo(120.0, 1e-6),
+        );
+        expect(
+          shrinkBox.getMaxIntrinsicHeight(100.0),
+          closeTo(40.0 + bandExtent, 1e-6),
+        );
+        expect(
+          shrinkBox.getDryLayout(const BoxConstraints(maxWidth: 100.0)).height,
+          closeTo(40.0 + bandExtent, 1e-6),
+        );
+
+        // Padded shrinkToFit box adds horizontal padding to both intrinsics.
+        const Key paddedShrinkKey = ValueKey<String>('padded-shrink-probe');
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 200.0),
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: shrinkToFitOverflowBox(
+                padding: const EdgeInsets.symmetric(horizontal: 10.0),
+                theme: lightTheme,
+                showScrollbar: true,
+                child: const _IntrinsicProbeBox(
+                  key: paddedShrinkKey,
+                  minIntrinsicW: 120.0,
+                  maxIntrinsicW: 300.0,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final RenderHorizontalOverflowBox paddedShrinkBox = tester
+            .renderObject<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            );
+        final _RenderIntrinsicProbeBox paddedShrinkProbe = tester
+            .renderObject<_RenderIntrinsicProbeBox>(
+              find.byKey(paddedShrinkKey),
+            );
+        expect(
+          paddedShrinkBox.getMinIntrinsicWidth(double.infinity),
+          closeTo(320.0, 1e-6),
+        );
+        expect(
+          paddedShrinkBox.getMaxIntrinsicWidth(double.infinity),
+          closeTo(320.0, 1e-6),
+        );
+        expect(paddedShrinkProbe.minIntrinsicWidthCalls, 0);
+
+        // C. threshold (nestedContainerOverflowBox) reports expandedChildWidth
+        // + hPad for both min and max intrinsic width.
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(300.0, 200.0),
+            child: nestedContainerOverflowBox(
+              triggerWidth: 220.0,
+              expandedChildWidth: 360.0,
+              theme: lightTheme,
+              showScrollbar: true,
+              child: const _IntrinsicProbeBox(
+                minIntrinsicW: 120.0,
+                maxIntrinsicW: 300.0,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final RenderHorizontalOverflowBox thresholdBox = tester
+            .renderObject<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            );
+        expect(
+          thresholdBox.getMinIntrinsicWidth(double.infinity),
+          closeTo(360.0, 1e-6),
+        );
+        expect(
+          thresholdBox.getMaxIntrinsicWidth(double.infinity),
+          closeTo(360.0, 1e-6),
+        );
+      },
+    );
+
+    testWidgets(
+      '13. sub-epsilon child width excess within precisionErrorTolerance does not overflow, reserve scrollbar clearance, or attach a focus node',
+      (WidgetTester tester) async {
+        // Mutation that must redden this test: using raw totalW > constrainedW
+        // without precisionErrorTolerance in horizontalOverflowExtent (the
+        // 400.0 + 1e-10 child overflows, reserves the scrollbar band, and
+        // attaches a FocusNode).
+        const MarkdownThemeData lightTheme = MarkdownThemeData.light();
+        final MarkdownChromeMetrics cm = lightTheme.chromeMetrics;
+        final double bandExtent =
+            cm.scrollbarTopSpacing +
+            cm.scrollbarThickness +
+            cm.scrollbarCrossAxisMargin;
+        const double viewportW = 400.0;
+        const double childH = 40.0;
+
+        expect(horizontalOverflowExtent(viewportW + 1e-10, viewportW), 0.0);
+        expect(
+          horizontalOverflowExtent(viewportW + 1e-3, viewportW),
+          closeTo(1e-3, 1e-9),
+        );
+
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(viewportW, 200.0),
+            child: const Align(
+              alignment: Alignment.topLeft,
+              child: MarkdownHorizontalOverflowBox(
+                theme: lightTheme,
+                showScrollbar: true,
+                child: _IntrinsicProbeBox(
+                  minIntrinsicW: viewportW + 1e-10,
+                  maxIntrinsicW: viewportW + 1e-10,
+                  fixedHeight: childH,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        final RenderHorizontalOverflowBox epsilonBox = tester
+            .renderObject<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            );
+        expect(epsilonBox.debugMaxScrollOffset, 0.0);
+        expect(epsilonBox.debugIsOverflowing, isFalse);
+        expect(epsilonBox.debugHasFocusNode, isFalse);
+        expect(epsilonBox.size.height, closeTo(childH, 1e-6));
+        expect(
+          epsilonBox
+              .getDryLayout(const BoxConstraints(maxWidth: viewportW))
+              .height,
+          closeTo(childH, 1e-6),
+        );
+        expect(
+          epsilonBox.getMinIntrinsicHeight(viewportW),
+          closeTo(childH, 1e-6),
+        );
+        expect(
+          epsilonBox.getMaxIntrinsicHeight(viewportW),
+          closeTo(childH, 1e-6),
+        );
+
+        // Exceeding precisionErrorTolerance (400.0 + 1e-3) overflows, reserves
+        // the scrollbar band, and attaches a FocusNode post-frame.
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(viewportW, 200.0),
+            child: const Align(
+              alignment: Alignment.topLeft,
+              child: MarkdownHorizontalOverflowBox(
+                theme: lightTheme,
+                showScrollbar: true,
+                child: _IntrinsicProbeBox(
+                  minIntrinsicW: viewportW + 1e-3,
+                  maxIntrinsicW: viewportW + 1e-3,
+                  fixedHeight: childH,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        await tester.pump();
+
+        final RenderHorizontalOverflowBox overflowBox = tester
+            .renderObject<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            );
+        expect(overflowBox.debugIsOverflowing, isTrue);
+        expect(overflowBox.debugMaxScrollOffset, closeTo(1e-3, 1e-6));
+        expect(overflowBox.debugHasFocusNode, isTrue);
+        expect(overflowBox.size.height, closeTo(childH + bandExtent, 1e-6));
+        expect(
+          overflowBox
+              .getDryLayout(const BoxConstraints(maxWidth: viewportW))
+              .height,
+          closeTo(childH + bandExtent, 1e-6),
+        );
+        expect(
+          overflowBox.getMinIntrinsicHeight(viewportW),
+          closeTo(childH + bandExtent, 1e-6),
+        );
+        expect(
+          overflowBox.getMaxIntrinsicHeight(viewportW),
+          closeTo(childH + bandExtent, 1e-6),
+        );
+      },
+    );
+
+    testWidgets(
+      '14. revealSelectionEdgeInHorizontalOverflow reveals start and end edges identically across fast-leaf and rich-text selectables and ignores non-edge events',
+      (WidgetTester tester) async {
+        // Mutation that must redden this test: reverting either selectable to
+        // pick endSelectionPoint when isEnd is false (start-edge updates and
+        // extensions fail to scroll back toward 0.0).
+        const MarkdownThemeData lightTheme = MarkdownThemeData.light();
+        const Key leafBoxKey = ValueKey<String>('reveal-leaf-box');
+        const Key richBoxKey = ValueKey<String>('reveal-rich-box');
+        final String lineText = <String>[
+          for (int i = 1; i <= 30; i++) 'tok${i.toString().padLeft(2, '0')}',
+        ].join(' ');
+        final TextStyle codeStyle = lightTheme.codeTextStyle();
+        final TextSpan codeSpan = TextSpan(text: lineText, style: codeStyle);
+
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(400.0, 300.0),
+            child: SelectionArea(
+              child: Builder(
+                builder: (BuildContext context) {
+                  final SelectionRegistrar? registrar =
+                      SelectionContainer.maybeOf(context);
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
+                      MarkdownHorizontalOverflowBox(
+                        key: leafBoxKey,
+                        padding: const EdgeInsets.all(12.0),
+                        theme: lightTheme,
+                        showScrollbar: true,
+                        child: FastMarkdownText(
+                          span: codeSpan,
+                          plainText: lineText,
+                          effectiveStyle: codeStyle,
+                          resolvedTextAlign: TextAlign.start,
+                          resolvedTextDirection: TextDirection.ltr,
+                          resolvedTextScaler: TextScaler.noScaling,
+                          resolvedLocale: null,
+                          selectionRegistrar: registrar,
+                          useLeafRenderBox: true,
+                        ),
+                      ),
+                      MarkdownHorizontalOverflowBox(
+                        key: richBoxKey,
+                        padding: const EdgeInsets.all(12.0),
+                        theme: lightTheme,
+                        showScrollbar: true,
+                        child: FastMarkdownText(
+                          span: codeSpan,
+                          plainText: lineText,
+                          effectiveStyle: codeStyle,
+                          resolvedTextAlign: TextAlign.start,
+                          resolvedTextDirection: TextDirection.ltr,
+                          resolvedTextScaler: TextScaler.noScaling,
+                          resolvedLocale: null,
+                          selectionRegistrar: registrar,
+                          useLeafRenderBox: false,
+                        ),
+                      ),
+                    ],
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final Finder leafBoxFinder = find.byKey(leafBoxKey);
+        final Finder richBoxFinder = find.byKey(richBoxKey);
+        final RenderHorizontalOverflowBox leafBox = tester
+            .renderObject<RenderHorizontalOverflowBox>(leafBoxFinder);
+        final RenderHorizontalOverflowBox richBox = tester
+            .renderObject<RenderHorizontalOverflowBox>(richBoxFinder);
+        expect(leafBox.debugMaxScrollOffset, greaterThan(400.0));
+        expect(
+          leafBox.debugMaxScrollOffset,
+          closeTo(richBox.debugMaxScrollOffset, 0.5),
+        );
+
+        final RenderMarkdownParagraph leafPara = tester
+            .renderObject<RenderMarkdownParagraph>(
+              find.descendant(
+                of: leafBoxFinder,
+                matching: find.byType(MarkdownParagraphLeaf),
+              ),
+            );
+        final Selectable leafSelectable = leafPara.debugSelectable!;
+
+        final Finder richContainerFinder = find.descendant(
+          of: richBoxFinder,
+          matching: find.byType(SelectionContainer),
+        );
+        expect(richContainerFinder, findsOneWidget);
+        final SelectionContainerDelegate richDelegate = tester
+            .widget<SelectionContainer>(richContainerFinder)
+            .delegate!;
+        final RenderBox richPara = tester.renderObject<RenderBox>(
+          richContainerFinder,
+        );
+
+        double pointDxInBox(
+          RenderBox host,
+          RenderHorizontalOverflowBox box,
+          SelectionPoint point,
+        ) {
+          return MatrixUtils.transformPoint(
+            host.getTransformTo(box),
+            point.localPosition,
+          ).dx;
+        }
+
+        Future<void> resetAndSelectMidWord() async {
+          leafBox.scrollBy(-leafBox.debugScrollOffset);
+          richBox.scrollBy(-richBox.debugScrollOffset);
+          leafSelectable.dispatchSelectionEvent(const ClearSelectionEvent());
+          richDelegate.dispatchSelectionEvent(const ClearSelectionEvent());
+          await tester.pump();
+          expect(leafBox.debugScrollOffset, 0.0);
+          expect(richBox.debugScrollOffset, 0.0);
+
+          leafSelectable.dispatchSelectionEvent(
+            SelectWordSelectionEvent(
+              globalPosition: leafPara.localToGlobal(
+                Offset(120.0, leafPara.size.height * 0.5),
+              ),
+            ),
+          );
+          richDelegate.dispatchSelectionEvent(
+            SelectWordSelectionEvent(
+              globalPosition: richPara.localToGlobal(
+                Offset(120.0, richPara.size.height * 0.5),
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(leafBox.debugScrollOffset, 0.0);
+          expect(richBox.debugScrollOffset, 0.0);
+          expect(
+            leafSelectable.getSelectedContent()?.plainText,
+            isNot(isEmpty),
+          );
+          expect(
+            richDelegate.getSelectedContent()?.plainText,
+            leafSelectable.getSelectedContent()?.plainText,
+          );
+        }
+
+        void expectRevealedMatch({required bool isEnd}) {
+          expect(
+            leafBox.debugScrollOffset,
+            closeTo(richBox.debugScrollOffset, 0.5),
+          );
+          final SelectionPoint leafPt = isEnd
+              ? leafSelectable.value.endSelectionPoint!
+              : leafSelectable.value.startSelectionPoint!;
+          final SelectionPoint richPt = isEnd
+              ? richDelegate.value.endSelectionPoint!
+              : richDelegate.value.startSelectionPoint!;
+          final double leafDx = pointDxInBox(leafPara, leafBox, leafPt);
+          final double richDx = pointDxInBox(richPara, richBox, richPt);
+          expect(leafDx, greaterThanOrEqualTo(leafBox.visibleLeft - 1.0));
+          expect(leafDx, lessThanOrEqualTo(leafBox.visibleRight + 1.0));
+          expect(richDx, greaterThanOrEqualTo(richBox.visibleLeft - 1.0));
+          expect(richDx, lessThanOrEqualTo(richBox.visibleRight + 1.0));
+          expect(leafDx, closeTo(richDx, 0.5));
+        }
+
+        // 1. SelectionEdgeUpdateEvent: end edge scrolls right, then start edge
+        // scrolls back to 0.0 identically on both paths.
+        await resetAndSelectMidWord();
+        leafSelectable.dispatchSelectionEvent(
+          SelectionEdgeUpdateEvent.forEnd(
+            globalPosition: leafPara.localToGlobal(
+              Offset(leafPara.size.width - 2.0, leafPara.size.height * 0.5),
+            ),
+            granularity: TextGranularity.character,
+          ),
+        );
+        richDelegate.dispatchSelectionEvent(
+          SelectionEdgeUpdateEvent.forEnd(
+            globalPosition: richPara.localToGlobal(
+              Offset(richPara.size.width - 2.0, richPara.size.height * 0.5),
+            ),
+            granularity: TextGranularity.character,
+          ),
+        );
+        await tester.pump();
+        expect(leafBox.debugScrollOffset, greaterThan(200.0));
+        expectRevealedMatch(isEnd: true);
+
+        leafSelectable.dispatchSelectionEvent(
+          SelectionEdgeUpdateEvent.forStart(
+            globalPosition: leafPara.localToGlobal(
+              Offset(2.0, leafPara.size.height * 0.5),
+            ),
+            granularity: TextGranularity.character,
+          ),
+        );
+        richDelegate.dispatchSelectionEvent(
+          SelectionEdgeUpdateEvent.forStart(
+            globalPosition: richPara.localToGlobal(
+              Offset(2.0, richPara.size.height * 0.5),
+            ),
+            granularity: TextGranularity.character,
+          ),
+        );
+        await tester.pump();
+        expect(leafBox.debugScrollOffset, closeTo(0.0, 0.5));
+        expect(richBox.debugScrollOffset, closeTo(0.0, 0.5));
+        expectRevealedMatch(isEnd: false);
+
+        // 2. GranularlyExtendSelectionEvent: isEnd true scrolls to far end,
+        // then isEnd false scrolls back to 0.0 identically on both paths.
+        await resetAndSelectMidWord();
+        const GranularlyExtendSelectionEvent granularEnd =
+            GranularlyExtendSelectionEvent(
+              forward: true,
+              isEnd: true,
+              granularity: TextGranularity.line,
+            );
+        leafSelectable.dispatchSelectionEvent(granularEnd);
+        richDelegate.dispatchSelectionEvent(granularEnd);
+        await tester.pump();
+        expect(leafBox.debugScrollOffset, greaterThan(200.0));
+        expectRevealedMatch(isEnd: true);
+
+        const GranularlyExtendSelectionEvent granularStart =
+            GranularlyExtendSelectionEvent(
+              forward: false,
+              isEnd: false,
+              granularity: TextGranularity.line,
+            );
+        leafSelectable.dispatchSelectionEvent(granularStart);
+        richDelegate.dispatchSelectionEvent(granularStart);
+        await tester.pump();
+        expect(leafBox.debugScrollOffset, closeTo(0.0, 0.5));
+        expect(richBox.debugScrollOffset, closeTo(0.0, 0.5));
+        expectRevealedMatch(isEnd: false);
+
+        // 3. DirectionallyExtendSelectionEvent: isEnd true scrolls to far end,
+        // then isEnd false scrolls back to 0.0 identically on both paths.
+        await resetAndSelectMidWord();
+        leafSelectable.dispatchSelectionEvent(
+          DirectionallyExtendSelectionEvent(
+            dx: leafPara.localToGlobal(Offset(leafPara.size.width, 0.0)).dx,
+            isEnd: true,
+            direction: SelectionExtendDirection.forward,
+          ),
+        );
+        richDelegate.dispatchSelectionEvent(
+          DirectionallyExtendSelectionEvent(
+            dx: richPara.localToGlobal(Offset(richPara.size.width, 0.0)).dx,
+            isEnd: true,
+            direction: SelectionExtendDirection.forward,
+          ),
+        );
+        await tester.pump();
+        expect(leafBox.debugScrollOffset, greaterThan(200.0));
+        expectRevealedMatch(isEnd: true);
+
+        leafSelectable.dispatchSelectionEvent(
+          DirectionallyExtendSelectionEvent(
+            dx: leafPara.localToGlobal(Offset.zero).dx,
+            isEnd: false,
+            direction: SelectionExtendDirection.backward,
+          ),
+        );
+        richDelegate.dispatchSelectionEvent(
+          DirectionallyExtendSelectionEvent(
+            dx: richPara.localToGlobal(Offset.zero).dx,
+            isEnd: false,
+            direction: SelectionExtendDirection.backward,
+          ),
+        );
+        await tester.pump();
+        expect(leafBox.debugScrollOffset, closeTo(0.0, 0.5));
+        expect(richBox.debugScrollOffset, closeTo(0.0, 0.5));
+        expectRevealedMatch(isEnd: false);
+
+        // 4. Non-edge events and null endpoints return false and do not scroll.
+        leafBox.scrollBy(-leafBox.debugScrollOffset);
+        richBox.scrollBy(-richBox.debugScrollOffset);
+        leafSelectable.dispatchSelectionEvent(const ClearSelectionEvent());
+        richDelegate.dispatchSelectionEvent(const ClearSelectionEvent());
+        await tester.pump();
+
+        leafSelectable.dispatchSelectionEvent(const SelectAllSelectionEvent());
+        richDelegate.dispatchSelectionEvent(const SelectAllSelectionEvent());
+        await tester.pump();
+        expect(leafBox.debugScrollOffset, 0.0);
+        expect(richBox.debugScrollOffset, 0.0);
+
+        expect(
+          revealSelectionEdgeInHorizontalOverflow(
+            leafPara,
+            const SelectAllSelectionEvent(),
+            leafSelectable.value,
+          ),
+          isFalse,
+        );
+        expect(
+          revealSelectionEdgeInHorizontalOverflow(
+            richPara,
+            const ClearSelectionEvent(),
+            richDelegate.value,
+          ),
+          isFalse,
+        );
+        expect(
+          revealSelectionEdgeInHorizontalOverflow(
+            leafPara,
+            const SelectWordSelectionEvent(globalPosition: Offset.zero),
+            leafSelectable.value,
+          ),
+          isFalse,
+        );
+        expect(
+          revealSelectionEdgeInHorizontalOverflow(
+            leafPara,
+            SelectionEdgeUpdateEvent.forEnd(
+              globalPosition: Offset.zero,
+              granularity: TextGranularity.character,
+            ),
+            const SelectionGeometry(
+              status: SelectionStatus.none,
+              hasContent: true,
+            ),
+          ),
+          isFalse,
+        );
+        expect(leafBox.debugScrollOffset, 0.0);
+        expect(richBox.debugScrollOffset, 0.0);
+      },
+    );
+
+    testWidgets(
+      '15. unbounded-parent arms of shrinkToFit and threshold policies lay out without overflowing or reserving scrollbar clearance',
+      (WidgetTester tester) async {
+        // Mutations that must redden this test: _ShrinkToFitOverflowPolicy's
+        // unbounded arm returning overflows: true (intrinsic heights gain the
+        // scrollbar band); _ShrinkToFitOverflowPolicy's unbounded arm falling
+        // through to the bounded arm (the probe sees a finite maxWidth or a
+        // getMinIntrinsicWidth call); _ThresholdOverflowPolicy dropping
+        // expandedChildWidth in its unbounded arm (the probe receives tight
+        // infinite width and layout throws); or _ThresholdOverflowPolicy using
+        // 0.0 for avail (intrinsic heights gain the scrollbar band).
+        const MarkdownThemeData lightTheme = MarkdownThemeData.light();
+
+        // A. Padded shrinkToFit box under unbounded incoming maxWidth.
+        const Key shrinkBoxKey = ValueKey<String>('unbounded-shrink-box');
+        const Key shrinkProbeKey = ValueKey<String>('unbounded-shrink-probe');
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 200.0),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                shrinkToFitOverflowBox(
+                  key: shrinkBoxKey,
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 10.0,
+                    vertical: 4.0,
+                  ),
+                  theme: lightTheme,
+                  showScrollbar: true,
+                  child: _IntrinsicProbeBox(
+                    key: shrinkProbeKey,
+                    minIntrinsicW: 120.0,
+                    maxIntrinsicW: 300.0,
+                    fixedHeight: 40.0,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final RenderHorizontalOverflowBox shrinkBox = tester
+            .renderObject<RenderHorizontalOverflowBox>(
+              find.byKey(shrinkBoxKey),
+            );
+        final _RenderIntrinsicProbeBox shrinkProbe = tester
+            .renderObject<_RenderIntrinsicProbeBox>(find.byKey(shrinkProbeKey));
+
+        expect(shrinkProbe.lastConstraints!.minWidth, 0.0);
+        expect(shrinkProbe.lastConstraints!.maxWidth, double.infinity);
+        expect(shrinkProbe.minIntrinsicWidthCalls, 0);
+        expect(shrinkBox.size, const Size(320.0, 48.0));
+        expect(shrinkBox.debugMaxScrollOffset, 0.0);
+        expect(shrinkBox.debugIsOverflowing, isFalse);
+        expect(
+          shrinkBox.getMinIntrinsicHeight(double.infinity),
+          closeTo(48.0, 1e-6),
+        );
+        expect(
+          shrinkBox.getMaxIntrinsicHeight(double.infinity),
+          closeTo(48.0, 1e-6),
+        );
+        expect(shrinkProbe.lastMinIntrinsicHeightQueryWidth, double.infinity);
+        expect(shrinkProbe.lastMaxIntrinsicHeightQueryWidth, double.infinity);
+        expect(shrinkBox.getDryLayout(const BoxConstraints()), shrinkBox.size);
+
+        // B. Threshold (nestedContainerOverflowBox) under unbounded incoming
+        // maxWidth.
+        const Key thresholdBoxKey = ValueKey<String>('unbounded-threshold-box');
+        const Key thresholdProbeKey = ValueKey<String>(
+          'unbounded-threshold-probe',
+        );
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 200.0),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                nestedContainerOverflowBox(
+                  key: thresholdBoxKey,
+                  triggerWidth: 220.0,
+                  expandedChildWidth: 360.0,
+                  theme: lightTheme,
+                  showScrollbar: true,
+                  child: _IntrinsicProbeBox(
+                    key: thresholdProbeKey,
+                    minIntrinsicW: 120.0,
+                    maxIntrinsicW: 300.0,
+                    fixedHeight: 40.0,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final RenderHorizontalOverflowBox thresholdBox = tester
+            .renderObject<RenderHorizontalOverflowBox>(
+              find.byKey(thresholdBoxKey),
+            );
+        final _RenderIntrinsicProbeBox thresholdProbe = tester
+            .renderObject<_RenderIntrinsicProbeBox>(
+              find.byKey(thresholdProbeKey),
+            );
+
+        expect(thresholdProbe.lastConstraints!.minWidth, closeTo(360.0, 1e-6));
+        expect(thresholdProbe.lastConstraints!.maxWidth, closeTo(360.0, 1e-6));
+        expect(thresholdBox.size, const Size(360.0, 40.0));
+        expect(thresholdBox.debugMaxScrollOffset, 0.0);
+        expect(thresholdBox.debugIsOverflowing, isFalse);
+        expect(
+          thresholdBox.getMinIntrinsicHeight(double.infinity),
+          closeTo(40.0, 1e-6),
+        );
+        expect(
+          thresholdBox.getMaxIntrinsicHeight(double.infinity),
+          closeTo(40.0, 1e-6),
+        );
+        expect(
+          thresholdProbe.lastMinIntrinsicHeightQueryWidth,
+          closeTo(360.0, 1e-6),
+        );
+        expect(
+          thresholdProbe.lastMaxIntrinsicHeightQueryWidth,
+          closeTo(360.0, 1e-6),
+        );
+        expect(
+          thresholdBox.getDryLayout(const BoxConstraints()),
+          thresholdBox.size,
+        );
+      },
+    );
+
+    testWidgets(
+      '16. padded shrinkToFit across exact-fit, wrapping, overflowing, and sub-padding widths, plus sub-padding unbounded and threshold boxes',
+      (WidgetTester tester) async {
+        // Mutations that must redden this test: omitting - horizontalPadding
+        // from availableWidth in _ShrinkToFitOverflowPolicy.resolve (the 310
+        // case gives maxWidth 310 instead of 290); changing maxC <=
+        // availableWidth to < (the 320 case counts a getMinIntrinsicWidth
+        // call); or removing math.max(0.0, ...) from
+        // _UnboundedOverflowPolicy.resolve or _ThresholdOverflowPolicy.resolve
+        // (the 10 case builds negative constraints and throws).
+        const MarkdownThemeData lightTheme = MarkdownThemeData.light();
+        final MarkdownChromeMetrics cm = lightTheme.chromeMetrics;
+        final double bandExtent =
+            cm.scrollbarTopSpacing +
+            cm.scrollbarThickness +
+            cm.scrollbarCrossAxisMargin;
+        const EdgeInsets hPadding = EdgeInsets.symmetric(horizontal: 10.0);
+
+        Future<
+          ({RenderHorizontalOverflowBox box, _RenderIntrinsicProbeBox probe})
+        >
+        pumpShrinkAt(double w) async {
+          final Key boxKey = UniqueKey();
+          final Key probeKey = UniqueKey();
+          await tester.pumpWidget(
+            _wrapViewport(
+              size: const Size(420.0, 200.0),
+              child: Align(
+                alignment: Alignment.topLeft,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: w),
+                  child: shrinkToFitOverflowBox(
+                    key: boxKey,
+                    padding: hPadding,
+                    theme: lightTheme,
+                    showScrollbar: true,
+                    child: _IntrinsicProbeBox(
+                      key: probeKey,
+                      minIntrinsicW: 120.0,
+                      maxIntrinsicW: 300.0,
+                      fixedHeight: 40.0,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+          return (
+            box: tester.renderObject<RenderHorizontalOverflowBox>(
+              find.byKey(boxKey),
+            ),
+            probe: tester.renderObject<_RenderIntrinsicProbeBox>(
+              find.byKey(probeKey),
+            ),
+          );
+        }
+
+        void expectIntrinsicHeightsMatch(
+          RenderHorizontalOverflowBox box,
+          _RenderIntrinsicProbeBox probe,
+          double w,
+        ) {
+          final double expectedQueryW = probe.lastConstraints!.maxWidth;
+          expect(box.getMinIntrinsicHeight(w), closeTo(box.size.height, 1e-6));
+          expect(
+            probe.lastMinIntrinsicHeightQueryWidth,
+            closeTo(expectedQueryW, 1e-6),
+          );
+          expect(box.getMaxIntrinsicHeight(w), closeTo(box.size.height, 1e-6));
+          expect(
+            probe.lastMaxIntrinsicHeightQueryWidth,
+            closeTo(expectedQueryW, 1e-6),
+          );
+        }
+
+        // w = 320.0 (exact fit: 300 content + 20 horizontal padding).
+        final ({
+          RenderHorizontalOverflowBox box,
+          _RenderIntrinsicProbeBox probe,
+        })
+        at320 = await pumpShrinkAt(320.0);
+        expect(at320.probe.minIntrinsicWidthCalls, 0);
+        expect(at320.probe.lastConstraints!.minWidth, 0.0);
+        expect(at320.probe.lastConstraints!.maxWidth, closeTo(300.0, 1e-6));
+        expect(at320.box.size.width, closeTo(320.0, 1e-6));
+        expect(at320.box.debugMaxScrollOffset, 0.0);
+        expect(at320.box.debugIsOverflowing, isFalse);
+        expect(at320.box.size.height, closeTo(40.0, 1e-6));
+        expectIntrinsicHeightsMatch(at320.box, at320.probe, 320.0);
+
+        // w = 310.0 (wraps inside 290 inner width without overflowing).
+        final ({
+          RenderHorizontalOverflowBox box,
+          _RenderIntrinsicProbeBox probe,
+        })
+        at310 = await pumpShrinkAt(310.0);
+        expect(at310.probe.lastConstraints!.maxWidth, closeTo(290.0, 1e-6));
+        expect(at310.probe.size.width, closeTo(290.0, 1e-6));
+        expect(at310.box.size.width, closeTo(310.0, 1e-6));
+        expect(at310.box.debugMaxScrollOffset, 0.0);
+        expect(at310.box.debugIsOverflowing, isFalse);
+        expect(at310.box.size.height, closeTo(40.0, 1e-6));
+        expectIntrinsicHeightsMatch(at310.box, at310.probe, 310.0);
+
+        // w = 130.0 (110 inner width < 120 minIntrinsicW: overflows by 10 px).
+        final ({
+          RenderHorizontalOverflowBox box,
+          _RenderIntrinsicProbeBox probe,
+        })
+        at130 = await pumpShrinkAt(130.0);
+        expect(at130.probe.lastConstraints!.maxWidth, closeTo(120.0, 1e-6));
+        expect(at130.probe.size.width, closeTo(120.0, 1e-6));
+        expect(at130.box.size.width, closeTo(130.0, 1e-6));
+        expect(at130.box.debugMaxScrollOffset, closeTo(10.0, 1e-6));
+        expect(at130.box.debugIsOverflowing, isTrue);
+        expect(at130.box.size.height, closeTo(40.0 + bandExtent, 1e-6));
+        expectIntrinsicHeightsMatch(at130.box, at130.probe, 130.0);
+
+        // w = 10.0 (parent narrower than the 20 px horizontal padding).
+        final ({
+          RenderHorizontalOverflowBox box,
+          _RenderIntrinsicProbeBox probe,
+        })
+        at10 = await pumpShrinkAt(10.0);
+        expect(tester.takeException(), isNull);
+        expect(at10.probe.lastConstraints!.maxWidth, closeTo(120.0, 1e-6));
+        expect(at10.box.size.width, closeTo(10.0, 1e-6));
+        expect(at10.box.debugMaxScrollOffset, closeTo(130.0, 1e-6));
+        expect(at10.box.size.height, closeTo(40.0 + bandExtent, 1e-6));
+        expectIntrinsicHeightsMatch(at10.box, at10.probe, 10.0);
+
+        // Padded public unbounded box at w = 10.0 (narrower than padding).
+        final Key unboundedProbeKey = UniqueKey();
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 200.0),
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 10.0),
+                child: MarkdownHorizontalOverflowBox(
+                  padding: hPadding,
+                  theme: lightTheme,
+                  showScrollbar: true,
+                  child: _IntrinsicProbeBox(
+                    key: unboundedProbeKey,
+                    minIntrinsicW: 120.0,
+                    maxIntrinsicW: 300.0,
+                    fixedHeight: 40.0,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        final _RenderIntrinsicProbeBox unboundedProbe = tester
+            .renderObject<_RenderIntrinsicProbeBox>(
+              find.byKey(unboundedProbeKey),
+            );
+        expect(unboundedProbe.lastConstraints!.minWidth, 0.0);
+        expect(unboundedProbe.lastConstraints!.maxWidth, double.infinity);
+
+        // Threshold box at w = 10.0.
+        final Key thresholdProbeKey = UniqueKey();
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 200.0),
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 10.0),
+                child: nestedContainerOverflowBox(
+                  triggerWidth: 220.0,
+                  expandedChildWidth: 360.0,
+                  theme: lightTheme,
+                  showScrollbar: true,
+                  child: _IntrinsicProbeBox(
+                    key: thresholdProbeKey,
+                    minIntrinsicW: 120.0,
+                    maxIntrinsicW: 300.0,
+                    fixedHeight: 40.0,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        final _RenderIntrinsicProbeBox thresholdProbe = tester
+            .renderObject<_RenderIntrinsicProbeBox>(
+              find.byKey(thresholdProbeKey),
+            );
+        expect(thresholdProbe.lastConstraints!.minWidth, closeTo(360.0, 1e-6));
+        expect(thresholdProbe.lastConstraints!.maxWidth, closeTo(360.0, 1e-6));
+      },
+    );
+
+    testWidgets(
+      '17. dry layout, dry baseline, and intrinsic-height query widths agree across unbounded, shrinkToFit, and threshold policies',
+      (WidgetTester tester) async {
+        // Mutations that must redden this test: computeMaxIntrinsicHeight or
+        // computeMinIntrinsicHeight querying the child at double.infinity or
+        // parent width instead of resolved.layoutWidth (shrinkToFit recorded
+        // query width mismatches); computeDryLayout omitting + hPad or + vPad
+        // or returning constraints.maxWidth as the width (dry size disagrees
+        // with size); or computeDryBaseline omitting + _padTop or forwarding
+        // parent constraints instead of _childConstraints (dry baseline
+        // disagrees with probe.size.width / 10 + padTop).
+        const MarkdownThemeData lightTheme = MarkdownThemeData.light();
+        const EdgeInsets asymmetricPadding = EdgeInsets.fromLTRB(
+          10.0,
+          6.0,
+          14.0,
+          8.0,
+        );
+
+        Future<void> verifyCase({
+          required double width,
+          required double padTop,
+          required Widget Function(Key boxKey, Key probeKey) buildBox,
+          required double Function(_RenderIntrinsicProbeBox probe)
+          expectedQueryWidth,
+          required bool expectQueryDiffersFromParentWidth,
+        }) async {
+          final Key baselineProbeKey = UniqueKey();
+          final Key boxKey = UniqueKey();
+          final Key probeKey = UniqueKey();
+          await tester.pumpWidget(
+            _wrapViewport(
+              size: const Size(640.0, 200.0),
+              child: Align(
+                alignment: Alignment.topLeft,
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(maxWidth: width),
+                  child: _BaselineProbeBox(
+                    key: baselineProbeKey,
+                    child: buildBox(boxKey, probeKey),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+
+          final _RenderBaselineProbeBox baselineProbe = tester
+              .renderObject<_RenderBaselineProbeBox>(
+                find.byKey(baselineProbeKey),
+              );
+          final RenderHorizontalOverflowBox box = tester
+              .renderObject<RenderHorizontalOverflowBox>(find.byKey(boxKey));
+          final _RenderIntrinsicProbeBox probe = tester
+              .renderObject<_RenderIntrinsicProbeBox>(find.byKey(probeKey));
+
+          final BoxConstraints parentConstraints = BoxConstraints(
+            maxWidth: width,
+          );
+          final Size drySize = box.getDryLayout(parentConstraints);
+          expect(drySize.width, closeTo(box.size.width, 1e-6));
+          expect(drySize.height, closeTo(box.size.height, 1e-6));
+
+          final double expectedBaseline = probe.size.width / 10.0 + padTop;
+          final double? dryBaseline = box.getDryBaseline(
+            parentConstraints,
+            TextBaseline.alphabetic,
+          );
+          final double? actualBaseline = baselineProbe.lastActualBaseline;
+          expect(dryBaseline, closeTo(expectedBaseline, 1e-6));
+          expect(actualBaseline, closeTo(expectedBaseline, 1e-6));
+          expect(dryBaseline, closeTo(actualBaseline!, 1e-6));
+
+          final double queryW = expectedQueryWidth(probe);
+          expect(
+            box.getMaxIntrinsicHeight(width),
+            closeTo(box.size.height, 1e-6),
+          );
+          expect(probe.lastMaxIntrinsicHeightQueryWidth, queryW);
+          expect(
+            box.getMinIntrinsicHeight(width),
+            closeTo(box.size.height, 1e-6),
+          );
+          expect(probe.lastMinIntrinsicHeightQueryWidth, queryW);
+          if (expectQueryDiffersFromParentWidth) {
+            expect(probe.lastMaxIntrinsicHeightQueryWidth, isNot(width));
+            expect(probe.lastMinIntrinsicHeightQueryWidth, isNot(width));
+          }
+        }
+
+        // Unbounded policy (fitting 600 and overflowing 150).
+        for (final double w in <double>[600.0, 150.0]) {
+          await verifyCase(
+            width: w,
+            padTop: asymmetricPadding.top,
+            buildBox: (Key boxKey, Key probeKey) =>
+                MarkdownHorizontalOverflowBox(
+                  key: boxKey,
+                  padding: asymmetricPadding,
+                  theme: lightTheme,
+                  showScrollbar: true,
+                  child: _IntrinsicProbeBox(
+                    key: probeKey,
+                    minIntrinsicW: 120.0,
+                    maxIntrinsicW: 300.0,
+                    fixedHeight: 40.0,
+                  ),
+                ),
+            expectedQueryWidth: (_RenderIntrinsicProbeBox _) => double.infinity,
+            expectQueryDiffersFromParentWidth: true,
+          );
+        }
+
+        // shrinkToFit policy (fitting 400, wrapping 200, and overflowing 100).
+        for (final double w in <double>[400.0, 200.0, 100.0]) {
+          await verifyCase(
+            width: w,
+            padTop: asymmetricPadding.top,
+            buildBox: (Key boxKey, Key probeKey) => shrinkToFitOverflowBox(
+              key: boxKey,
+              padding: asymmetricPadding,
+              theme: lightTheme,
+              showScrollbar: true,
+              child: _IntrinsicProbeBox(
+                key: probeKey,
+                minIntrinsicW: 120.0,
+                maxIntrinsicW: 300.0,
+                fixedHeight: 40.0,
+              ),
+            ),
+            expectedQueryWidth: (_RenderIntrinsicProbeBox p) =>
+                p.lastConstraints!.maxWidth,
+            expectQueryDiffersFromParentWidth: true,
+          );
+        }
+
+        // Threshold policy (fitting 300 and overflowing 200).
+        for (final double w in <double>[300.0, 200.0]) {
+          await verifyCase(
+            width: w,
+            padTop: 0.0,
+            buildBox: (Key boxKey, Key probeKey) => nestedContainerOverflowBox(
+              key: boxKey,
+              triggerWidth: 220.0,
+              expandedChildWidth: 360.0,
+              theme: lightTheme,
+              showScrollbar: true,
+              child: _IntrinsicProbeBox(
+                key: probeKey,
+                minIntrinsicW: 120.0,
+                maxIntrinsicW: 300.0,
+                fixedHeight: 40.0,
+              ),
+            ),
+            expectedQueryWidth: (_RenderIntrinsicProbeBox p) => p.size.width,
+            expectQueryDiffersFromParentWidth: w < 220.0,
+          );
+        }
+      },
+    );
+
+    testWidgets(
+      '18. updating nestedContainerOverflowBox policy parameters on a mounted box relayouts in place',
+      (WidgetTester tester) async {
+        // Mutations that must redden this test: making
+        // RenderHorizontalOverflowBox._setPolicy a no-op (the probe stays at
+        // 300 px); or loosening _ThresholdOverflowPolicy.operator == to ignore
+        // expandedChildWidth (updating expandedChildWidth alone from 500 to
+        // 520 leaves the probe stuck at 500 px).
+        const MarkdownThemeData lightTheme = MarkdownThemeData.light();
+        final MarkdownChromeMetrics cm = lightTheme.chromeMetrics;
+        final double bandExtent =
+            cm.scrollbarTopSpacing +
+            cm.scrollbarThickness +
+            cm.scrollbarCrossAxisMargin;
+
+        const Key boxKey = ValueKey<String>('mounted-policy-box');
+        const Key probeKey = ValueKey<String>('mounted-policy-probe');
+        double triggerWidth = 220.0;
+        double expandedChildWidth = 360.0;
+        late StateSetter setPolicyState;
+
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(300.0, 200.0),
+            child: StatefulBuilder(
+              builder: (BuildContext context, StateSetter setState) {
+                setPolicyState = setState;
+                return Align(
+                  alignment: Alignment.topLeft,
+                  child: nestedContainerOverflowBox(
+                    key: boxKey,
+                    triggerWidth: triggerWidth,
+                    expandedChildWidth: expandedChildWidth,
+                    theme: lightTheme,
+                    showScrollbar: true,
+                    child: _IntrinsicProbeBox(
+                      key: probeKey,
+                      minIntrinsicW: 120.0,
+                      maxIntrinsicW: 300.0,
+                      fixedHeight: 40.0,
+                    ),
+                  ),
+                );
+              },
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final RenderHorizontalOverflowBox initialBox = tester
+            .renderObject<RenderHorizontalOverflowBox>(find.byKey(boxKey));
+        final _RenderIntrinsicProbeBox probe = tester
+            .renderObject<_RenderIntrinsicProbeBox>(find.byKey(probeKey));
+
+        expect(initialBox.debugMaxScrollOffset, 0.0);
+        expect(initialBox.debugIsOverflowing, isFalse);
+        expect(probe.lastConstraints!.minWidth, closeTo(300.0, 1e-6));
+        expect(probe.lastConstraints!.maxWidth, closeTo(300.0, 1e-6));
+        expect(initialBox.size.height, closeTo(40.0, 1e-6));
+
+        // Raise triggerWidth and expandedChildWidth so the mounted box
+        // overflows at the same 300 px viewport width.
+        setPolicyState(() {
+          triggerWidth = 400.0;
+          expandedChildWidth = 500.0;
+        });
+        await tester.pump();
+
+        final RenderHorizontalOverflowBox expandedBox = tester
+            .renderObject<RenderHorizontalOverflowBox>(find.byKey(boxKey));
+        expect(identical(expandedBox, initialBox), isTrue);
+        expect(expandedBox.debugIsOverflowing, isTrue);
+        expect(expandedBox.debugMaxScrollOffset, closeTo(200.0, 1e-6));
+        expect(probe.lastConstraints!.minWidth, closeTo(500.0, 1e-6));
+        expect(probe.lastConstraints!.maxWidth, closeTo(500.0, 1e-6));
+        expect(expandedBox.size.height, closeTo(40.0 + bandExtent, 1e-6));
+
+        // Change expandedChildWidth alone while keeping triggerWidth constant.
+        setPolicyState(() {
+          expandedChildWidth = 520.0;
+        });
+        await tester.pump();
+
+        final RenderHorizontalOverflowBox widenedBox = tester
+            .renderObject<RenderHorizontalOverflowBox>(find.byKey(boxKey));
+        expect(identical(widenedBox, initialBox), isTrue);
+        expect(probe.lastConstraints!.minWidth, closeTo(520.0, 1e-6));
+        expect(probe.lastConstraints!.maxWidth, closeTo(520.0, 1e-6));
+        expect(widenedBox.debugMaxScrollOffset, closeTo(220.0, 1e-6));
+        expect(widenedBox.size.height, closeTo(40.0 + bandExtent, 1e-6));
+
+        // Restore original thresholds and confirm overflow clears in place.
+        setPolicyState(() {
+          triggerWidth = 220.0;
+          expandedChildWidth = 360.0;
+        });
+        await tester.pump();
+
+        final RenderHorizontalOverflowBox restoredBox = tester
+            .renderObject<RenderHorizontalOverflowBox>(find.byKey(boxKey));
+        expect(identical(restoredBox, initialBox), isTrue);
+        expect(restoredBox.debugIsOverflowing, isFalse);
+        expect(restoredBox.debugMaxScrollOffset, 0.0);
+        expect(probe.lastConstraints!.minWidth, closeTo(300.0, 1e-6));
+        expect(probe.lastConstraints!.maxWidth, closeTo(300.0, 1e-6));
+        expect(restoredBox.size.height, closeTo(40.0, 1e-6));
+      },
+    );
   });
 }

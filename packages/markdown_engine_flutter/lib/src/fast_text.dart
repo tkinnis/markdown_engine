@@ -3309,26 +3309,12 @@ final class _SafeRichTextSelectionContainerDelegate
     final SelectionResult result = super.dispatchSelectionEvent(event);
     final SelectionGeometry nextValue = value;
     final bool valueChanged = nextValue != prevValue;
-    if ((valueChanged ||
-            (event is SelectionEdgeUpdateEvent && nextValue.hasSelection)) &&
-        (event is SelectionEdgeUpdateEvent ||
-            event is GranularlyExtendSelectionEvent ||
-            event is DirectionallyExtendSelectionEvent)) {
-      final bool isEnd = switch (event) {
-        final SelectionEdgeUpdateEvent e =>
-          e.type == SelectionEventType.endEdgeUpdate,
-        final GranularlyExtendSelectionEvent e => e.isEnd,
-        final DirectionallyExtendSelectionEvent e => e.isEnd,
-        _ => true,
-      };
-      final SelectionPoint? endpoint = isEnd
-          ? nextValue.endSelectionPoint
-          : nextValue.startSelectionPoint;
+    if (valueChanged ||
+        (event is SelectionEdgeUpdateEvent && nextValue.hasSelection)) {
       final _SafeRenderParagraph? host = _paragraph;
-      if (host != null && endpoint != null) {
-        if (revealSelectionEndpointInHorizontalOverflow(host, endpoint)) {
-          layoutDidChange();
-        }
+      if (host != null &&
+          revealSelectionEdgeInHorizontalOverflow(host, event, nextValue)) {
+        layoutDidChange();
       }
     }
     return result;
@@ -5506,22 +5492,8 @@ final class _MarkdownTextSelectable extends ChangeNotifier
         _box.markNeedsPaint();
         _updateGeometry();
       }
-      if (event is SelectionEdgeUpdateEvent ||
-          event is GranularlyExtendSelectionEvent ||
-          event is DirectionallyExtendSelectionEvent) {
-        final bool isEnd = switch (event) {
-          final SelectionEdgeUpdateEvent e =>
-            e.type == SelectionEventType.endEdgeUpdate,
-          final GranularlyExtendSelectionEvent e => e.isEnd,
-          final DirectionallyExtendSelectionEvent e => e.isEnd,
-          _ => true,
-        };
-        final SelectionPoint? endpoint = isEnd
-            ? _geometry.endSelectionPoint
-            : _geometry.startSelectionPoint;
-        if (revealSelectionEndpointInHorizontalOverflow(_box, endpoint)) {
-          _notifyGeometryChanged();
-        }
+      if (revealSelectionEdgeInHorizontalOverflow(_box, event, _geometry)) {
+        _notifyGeometryChanged();
       }
     }
     return result;
@@ -6119,6 +6091,33 @@ bool revealSelectionEndpointInHorizontalOverflow(
   return scrolled;
 }
 
+/// Scrolls any overflowing [RenderHorizontalOverflowBox] ancestor of [host]
+/// horizontally to reveal the edge moved by [event] in [geometry].
+///
+/// Returns `true` when at least one ancestor overflow box scrolled, and
+/// `false` for non-edge events or when the moved endpoint is `null`.
+bool revealSelectionEdgeInHorizontalOverflow(
+  RenderBox host,
+  SelectionEvent event,
+  SelectionGeometry geometry,
+) {
+  final bool isEnd;
+  switch (event) {
+    case final SelectionEdgeUpdateEvent e:
+      isEnd = e.type == SelectionEventType.endEdgeUpdate;
+    case final GranularlyExtendSelectionEvent e:
+      isEnd = e.isEnd;
+    case final DirectionallyExtendSelectionEvent e:
+      isEnd = e.isEnd;
+    default:
+      return false;
+  }
+  final SelectionPoint? endpoint = isEnd
+      ? geometry.endSelectionPoint
+      : geometry.startSelectionPoint;
+  return revealSelectionEndpointInHorizontalOverflow(host, endpoint);
+}
+
 /// Returns `true` when [leafBox] sits beneath at least one overflowing
 /// [RenderHorizontalOverflowBox] within the same sliver or viewport.
 bool _hasOverflowingHorizontalAncestor(RenderBox leafBox) {
@@ -6180,6 +6179,13 @@ bool isSelectionPointInHorizontalBand(RenderBox leafBox, SelectionPoint point) {
   return isLocalPointInHorizontalBand(leafBox, point.localPosition);
 }
 
+/// Returns the horizontal overflow extent when [contentWidth] exceeds
+/// [viewportWidth] by more than [precisionErrorTolerance], or `0.0` otherwise.
+double horizontalOverflowExtent(double contentWidth, double viewportWidth) {
+  final double excess = contentWidth - viewportWidth;
+  return excess > precisionErrorTolerance ? excess : 0.0;
+}
+
 /// Resolves whether a nested container at [availableWidth] activates horizontal
 /// scrolling and the finite layout width handed to its children.
 ({bool overflows, double layoutWidth}) resolveNestedContainerOverflowWidth({
@@ -6188,7 +6194,7 @@ bool isSelectionPointInHorizontalBand(RenderBox leafBox, SelectionPoint point) {
   required double expandedChildWidth,
 }) {
   final bool overflows =
-      availableWidth + precisionErrorTolerance < triggerWidth;
+      horizontalOverflowExtent(triggerWidth, availableWidth) > 0.0;
   return (
     overflows: overflows,
     layoutWidth: overflows
@@ -6197,13 +6203,213 @@ bool isSelectionPointInHorizontalBand(RenderBox leafBox, SelectionPoint point) {
   );
 }
 
+typedef _ResolvedOverflowWidth = ({
+  double layoutWidth,
+  double minChildWidth,
+  bool overflows,
+});
+
+sealed class _OverflowWidthPolicy {
+  const _OverflowWidthPolicy();
+
+  _ResolvedOverflowWidth resolve(
+    RenderBox child,
+    BoxConstraints parent, {
+    required double horizontalPadding,
+    bool computeOverflows = true,
+  });
+
+  double intrinsicWidth(
+    RenderBox? child,
+    double innerHeight, {
+    required double horizontalPadding,
+  });
+}
+
+final class _UnboundedOverflowPolicy extends _OverflowWidthPolicy {
+  const _UnboundedOverflowPolicy({this.fillMinWidth = true});
+
+  final bool fillMinWidth;
+
+  @override
+  _ResolvedOverflowWidth resolve(
+    RenderBox child,
+    BoxConstraints parent, {
+    required double horizontalPadding,
+    bool computeOverflows = true,
+  }) {
+    if (!parent.maxWidth.isFinite) {
+      return (
+        layoutWidth: double.infinity,
+        minChildWidth: 0.0,
+        overflows: false,
+      );
+    }
+    final double availableWidth = math.max(
+      0.0,
+      parent.maxWidth - horizontalPadding,
+    );
+    final bool overflows =
+        computeOverflows &&
+        horizontalOverflowExtent(
+              child.getMaxIntrinsicWidth(double.infinity) + horizontalPadding,
+              parent.maxWidth,
+            ) >
+            0.0;
+    return (
+      layoutWidth: double.infinity,
+      minChildWidth: fillMinWidth ? availableWidth : 0.0,
+      overflows: overflows,
+    );
+  }
+
+  @override
+  double intrinsicWidth(
+    RenderBox? child,
+    double innerHeight, {
+    required double horizontalPadding,
+  }) {
+    if (child == null) {
+      return horizontalPadding;
+    }
+    return child.getMaxIntrinsicWidth(innerHeight) + horizontalPadding;
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is _UnboundedOverflowPolicy && other.fillMinWidth == fillMinWidth;
+
+  @override
+  int get hashCode => Object.hash(_UnboundedOverflowPolicy, fillMinWidth);
+}
+
+final class _ShrinkToFitOverflowPolicy extends _OverflowWidthPolicy {
+  const _ShrinkToFitOverflowPolicy();
+
+  @override
+  _ResolvedOverflowWidth resolve(
+    RenderBox child,
+    BoxConstraints parent, {
+    required double horizontalPadding,
+    bool computeOverflows = true,
+  }) {
+    if (!parent.maxWidth.isFinite) {
+      return (
+        layoutWidth: double.infinity,
+        minChildWidth: 0.0,
+        overflows: false,
+      );
+    }
+    final double availableWidth = math.max(
+      0.0,
+      parent.maxWidth - horizontalPadding,
+    );
+    final double maxC = child.getMaxIntrinsicWidth(double.infinity);
+    if (maxC <= availableWidth) {
+      final bool overflows =
+          horizontalOverflowExtent(maxC + horizontalPadding, parent.maxWidth) >
+          0.0;
+      return (
+        layoutWidth: availableWidth,
+        minChildWidth: 0.0,
+        overflows: overflows,
+      );
+    }
+    final double minC = child.getMinIntrinsicWidth(double.infinity);
+    final double layoutWidth = math.max(availableWidth, minC);
+    final bool overflows =
+        horizontalOverflowExtent(minC + horizontalPadding, parent.maxWidth) >
+        0.0;
+    return (layoutWidth: layoutWidth, minChildWidth: 0.0, overflows: overflows);
+  }
+
+  @override
+  double intrinsicWidth(
+    RenderBox? child,
+    double innerHeight, {
+    required double horizontalPadding,
+  }) {
+    if (child == null) {
+      return horizontalPadding;
+    }
+    return child.getMaxIntrinsicWidth(innerHeight) + horizontalPadding;
+  }
+
+  @override
+  bool operator ==(Object other) => other is _ShrinkToFitOverflowPolicy;
+
+  @override
+  int get hashCode => (_ShrinkToFitOverflowPolicy).hashCode;
+}
+
+final class _ThresholdOverflowPolicy extends _OverflowWidthPolicy {
+  const _ThresholdOverflowPolicy({
+    required this.triggerWidth,
+    required this.expandedChildWidth,
+  });
+
+  final double triggerWidth;
+  final double expandedChildWidth;
+
+  @override
+  _ResolvedOverflowWidth resolve(
+    RenderBox child,
+    BoxConstraints parent, {
+    required double horizontalPadding,
+    bool computeOverflows = true,
+  }) {
+    final double avail = parent.maxWidth.isFinite
+        ? math.max(0.0, parent.maxWidth - horizontalPadding)
+        : expandedChildWidth;
+    final ({bool overflows, double layoutWidth}) resolved =
+        resolveNestedContainerOverflowWidth(
+          availableWidth: avail,
+          triggerWidth: triggerWidth,
+          expandedChildWidth: expandedChildWidth,
+        );
+    return (
+      layoutWidth: resolved.layoutWidth,
+      minChildWidth: resolved.layoutWidth,
+      overflows: resolved.overflows,
+    );
+  }
+
+  @override
+  double intrinsicWidth(
+    RenderBox? child,
+    double innerHeight, {
+    required double horizontalPadding,
+  }) {
+    return expandedChildWidth + horizontalPadding;
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is _ThresholdOverflowPolicy &&
+      other.triggerWidth == triggerWidth &&
+      other.expandedChildWidth == expandedChildWidth;
+
+  @override
+  int get hashCode =>
+      Object.hash(_ThresholdOverflowPolicy, triggerWidth, expandedChildWidth);
+}
+
 /// Single-child box that scrolls content wider than its column sideways,
 /// without mounting an inner `Scrollable` or `Viewport`.
 ///
 /// The engine draws its code blocks in this box, and a builder (for example a
 /// `MarkdownCodeBlockBuilder`) can draw a body wider than the column in it.
 /// The box lays out [child] with unbounded width, so each line keeps its full
-/// width and the box scrolls instead of wrapping.
+/// width and the box scrolls instead of wrapping. Under a bounded parent
+/// width, [child] receives the box's padded inner width as `minWidth` (and
+/// `0` under an unbounded parent), so content aligned to the end edge meets
+/// that edge without widening intrinsic-width queries. Both
+/// `minIntrinsicWidth` and `maxIntrinsicWidth` equal [child]'s unwrapped
+/// max-content width plus horizontal padding, so a box inside a table cell
+/// widens its column rather than wrapping.
+///
+/// The box takes the [textDirection] its [child] lays out in, defaulting to
+/// the ambient [Directionality] when `null`, then [TextDirection.ltr].
 ///
 /// While [child] fits, the box paints it with no clip layer, no scrollbar, no
 /// focus node and no gesture recognizer. While [child] overflows, the box:
@@ -6235,10 +6441,9 @@ final class MarkdownHorizontalOverflowBox
   /// view's theme and its `renderOptions.horizontalScrollbar`, so the box
   /// matches the view that holds it.
   ///
-  /// [padding] insets [child] inside the box, [textDirection] anchors the
-  /// content and sets the scroll direction (the ambient [Directionality] when
-  /// `null`, then [TextDirection.ltr]), and [focusBorderRadius] rounds the
-  /// focus ring.
+  /// [padding] insets [child] inside the box, [textDirection] takes the text
+  /// direction [child] lays out in (the ambient [Directionality] when `null`,
+  /// then [TextDirection.ltr]), and [focusBorderRadius] rounds the focus ring.
   const MarkdownHorizontalOverflowBox({
     super.key,
     this.padding,
@@ -6247,19 +6452,18 @@ final class MarkdownHorizontalOverflowBox
     required this.showScrollbar,
     this.focusBorderRadius,
     required super.child,
-  }) : _triggerWidth = null,
-       _expandedChildWidth = null;
+  }) : _policy = const _UnboundedOverflowPolicy();
 
   const MarkdownHorizontalOverflowBox._withPolicy({
     super.key,
+    this.padding,
     this.textDirection,
     required this.theme,
     required this.showScrollbar,
     this.focusBorderRadius,
-    this._triggerWidth,
-    this._expandedChildWidth,
+    required this._policy,
     required super.child,
-  }) : padding = null;
+  });
 
   /// Optional padding around [child].
   final EdgeInsetsGeometry? padding;
@@ -6278,18 +6482,7 @@ final class MarkdownHorizontalOverflowBox
   /// Optional corner radius for the keyboard focus ring.
   final double? focusBorderRadius;
 
-  /// Threshold width for nested-container overflow mode.
-  ///
-  /// When both [_triggerWidth] and [_expandedChildWidth] are non-null, [child]
-  /// receives finite bounded width constraints: the available parent width
-  /// when it meets [_triggerWidth] (zero overflow), or [_expandedChildWidth]
-  /// when the available width falls below [_triggerWidth] (activating
-  /// horizontal scrolling at this container level only).
-  final double? _triggerWidth;
-
-  /// Finite width handed to [child] when available width falls below
-  /// [_triggerWidth].
-  final double? _expandedChildWidth;
+  final _OverflowWidthPolicy _policy;
 
   @override
   SingleChildRenderObjectElement createElement() =>
@@ -6297,15 +6490,14 @@ final class MarkdownHorizontalOverflowBox
 
   @override
   RenderBox createRenderObject(BuildContext context) {
-    return RenderHorizontalOverflowBox(
+    return RenderHorizontalOverflowBox._withPolicy(
       padding: padding,
       textDirection:
           textDirection ?? Directionality.maybeOf(context) ?? TextDirection.ltr,
       theme: theme,
       showScrollbar: showScrollbar,
       focusBorderRadius: focusBorderRadius,
-      triggerWidth: _triggerWidth,
-      expandedChildWidth: _expandedChildWidth,
+      policy: _policy,
     );
   }
 
@@ -6321,8 +6513,7 @@ final class MarkdownHorizontalOverflowBox
       ..theme = theme
       ..showScrollbar = showScrollbar
       ..focusBorderRadius = focusBorderRadius
-      ..triggerWidth = _triggerWidth
-      ..expandedChildWidth = _expandedChildWidth;
+      .._setPolicy(_policy);
   }
 }
 
@@ -6344,14 +6535,42 @@ MarkdownHorizontalOverflowBox nestedContainerOverflowBox({
     textDirection: textDirection,
     theme: theme,
     showScrollbar: showScrollbar,
-    triggerWidth: triggerWidth,
-    expandedChildWidth: expandedChildWidth,
+    policy: _ThresholdOverflowPolicy(
+      triggerWidth: triggerWidth,
+      expandedChildWidth: expandedChildWidth,
+    ),
+    child: child,
+  );
+}
+
+/// Builds a [MarkdownHorizontalOverflowBox] with the shrink-to-fit child-width
+/// policy: [child] receives loose constraints up to the available width while
+/// its max-content width fits, wraps between its min-content and max-content
+/// widths, and scrolls sideways only when its min-content width exceeds the
+/// available width.
+MarkdownHorizontalOverflowBox shrinkToFitOverflowBox({
+  Key? key,
+  EdgeInsetsGeometry? padding,
+  TextDirection? textDirection,
+  required MarkdownThemeData theme,
+  required bool showScrollbar,
+  double? focusBorderRadius,
+  required Widget child,
+}) {
+  return MarkdownHorizontalOverflowBox._withPolicy(
+    key: key,
+    padding: padding,
+    textDirection: textDirection,
+    theme: theme,
+    showScrollbar: showScrollbar,
+    focusBorderRadius: focusBorderRadius,
+    policy: const _ShrinkToFitOverflowPolicy(),
     child: child,
   );
 }
 
 /// Builds the [MarkdownHorizontalOverflowBox] that holds a table: [child] is
-/// laid out with unbounded width and scrolls sideways while it overflows.
+/// laid out with loose unbounded width and scrolls sideways while it overflows.
 MarkdownHorizontalOverflowBox tableOverflowBox({
   Key? key,
   TextDirection? textDirection,
@@ -6366,6 +6585,7 @@ MarkdownHorizontalOverflowBox tableOverflowBox({
     theme: theme,
     showScrollbar: showScrollbar,
     focusBorderRadius: focusBorderRadius,
+    policy: const _UnboundedOverflowPolicy(fillMinWidth: false),
     child: child,
   );
 }
@@ -6542,15 +6762,30 @@ final class _HorizontalOverflowElement extends SingleChildRenderObjectElement {
 /// RenderBox backing [MarkdownHorizontalOverflowBox].
 final class RenderHorizontalOverflowBox extends RenderShiftedBox
     implements MouseTrackerAnnotation {
-  /// Creates a [RenderHorizontalOverflowBox].
+  /// Creates a [RenderHorizontalOverflowBox] using the unbounded child-width
+  /// policy.
   RenderHorizontalOverflowBox({
     EdgeInsetsGeometry? padding,
     TextDirection textDirection = TextDirection.ltr,
     MarkdownThemeData theme = MarkdownThemeData.fallback,
     bool showScrollbar = true,
     double? focusBorderRadius,
-    double? triggerWidth,
-    double? expandedChildWidth,
+  }) : this._withPolicy(
+         padding: padding,
+         textDirection: textDirection,
+         theme: theme,
+         showScrollbar: showScrollbar,
+         focusBorderRadius: focusBorderRadius,
+         policy: const _UnboundedOverflowPolicy(),
+       );
+
+  RenderHorizontalOverflowBox._withPolicy({
+    EdgeInsetsGeometry? padding,
+    TextDirection textDirection = TextDirection.ltr,
+    MarkdownThemeData theme = MarkdownThemeData.fallback,
+    bool showScrollbar = true,
+    double? focusBorderRadius,
+    required this._policy,
     // ignore: prefer_initializing_formals
   }) : _padding = padding,
        // ignore: prefer_initializing_formals
@@ -6562,10 +6797,6 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
        _showScrollbar = showScrollbar,
        // ignore: prefer_initializing_formals
        _focusBorderRadius = focusBorderRadius,
-       // ignore: prefer_initializing_formals
-       _triggerWidth = triggerWidth,
-       // ignore: prefer_initializing_formals
-       _expandedChildWidth = expandedChildWidth,
        super(null);
 
   static EdgeInsets? _resolveInsets(
@@ -6584,8 +6815,7 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
   MarkdownThemeData _theme;
   bool _showScrollbar;
   double? _focusBorderRadius;
-  double? _triggerWidth;
-  double? _expandedChildWidth;
+  _OverflowWidthPolicy _policy;
 
   static int _activeOverflowingBoxCount = 0;
 
@@ -6780,24 +7010,11 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
     }
   }
 
-  /// Optional threshold width for nested-container overflow mode.
-  double? get triggerWidth => _triggerWidth;
-  set triggerWidth(double? value) {
-    if (_triggerWidth == value) {
+  void _setPolicy(_OverflowWidthPolicy value) {
+    if (_policy == value) {
       return;
     }
-    _triggerWidth = value;
-    markNeedsLayout();
-  }
-
-  /// Finite width handed to the child when available width falls below
-  /// [triggerWidth].
-  double? get expandedChildWidth => _expandedChildWidth;
-  set expandedChildWidth(double? value) {
-    if (_expandedChildWidth == value) {
-      return;
-    }
-    _expandedChildWidth = value;
+    _policy = value;
     markNeedsLayout();
   }
 
@@ -7174,41 +7391,30 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
 
   @override
   double computeMinIntrinsicWidth(double height) {
-    final double hPad = _hPad;
-    if (_triggerWidth != null && _expandedChildWidth != null) {
-      return _expandedChildWidth! + hPad;
-    }
-    final RenderBox? c = child;
-    if (c == null) {
-      return hPad;
-    }
     final double innerH = height.isFinite
         ? math.max(0.0, height - _vPad)
         : double.infinity;
-    return c.getMinIntrinsicWidth(innerH) + hPad;
+    return _policy.intrinsicWidth(child, innerH, horizontalPadding: _hPad);
   }
 
   @override
   double computeMaxIntrinsicWidth(double height) {
-    final double hPad = _hPad;
-    if (_triggerWidth != null && _expandedChildWidth != null) {
-      return _expandedChildWidth! + hPad;
-    }
-    final RenderBox? c = child;
-    if (c == null) {
-      return hPad;
-    }
     final double innerH = height.isFinite
         ? math.max(0.0, height - _vPad)
         : double.infinity;
-    return c.getMaxIntrinsicWidth(innerH) + hPad;
+    return _policy.intrinsicWidth(child, innerH, horizontalPadding: _hPad);
   }
 
-  double _intrinsicExtraBottom(RenderBox c, double width) {
-    if (!width.isFinite || !_showScrollbar) {
-      return 0.0;
-    }
-    if (c.getMaxIntrinsicWidth(double.infinity) + _hPad <= width) {
+  _ResolvedOverflowWidth _resolveForWidth(RenderBox c, double width) {
+    return _policy.resolve(
+      c,
+      BoxConstraints(maxWidth: width),
+      horizontalPadding: _hPad,
+    );
+  }
+
+  double _extraBottomFor(bool overflows) {
+    if (!overflows || !_showScrollbar) {
       return 0.0;
     }
     return math.max(0.0, _scrollbarBandExtent - _padBottom);
@@ -7221,26 +7427,10 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
     if (c == null) {
       return vPad;
     }
-    final double? trigger = _triggerWidth;
-    final double? expanded = _expandedChildWidth;
-    if (trigger != null && expanded != null) {
-      final double avail = width.isFinite
-          ? math.max(0.0, width - _hPad)
-          : expanded;
-      final ({bool overflows, double layoutWidth}) resolved =
-          resolveNestedContainerOverflowWidth(
-            availableWidth: avail,
-            triggerWidth: trigger,
-            expandedChildWidth: expanded,
-          );
-      final double extraBottom = (resolved.overflows && _showScrollbar)
-          ? math.max(0.0, _scrollbarBandExtent - _padBottom)
-          : 0.0;
-      return c.getMinIntrinsicHeight(resolved.layoutWidth) + vPad + extraBottom;
-    }
-    return c.getMinIntrinsicHeight(double.infinity) +
+    final _ResolvedOverflowWidth resolved = _resolveForWidth(c, width);
+    return c.getMinIntrinsicHeight(resolved.layoutWidth) +
         vPad +
-        _intrinsicExtraBottom(c, width);
+        _extraBottomFor(resolved.overflows);
   }
 
   @override
@@ -7250,63 +7440,33 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
     if (c == null) {
       return vPad;
     }
-    final double? trigger = _triggerWidth;
-    final double? expanded = _expandedChildWidth;
-    if (trigger != null && expanded != null) {
-      final double avail = width.isFinite
-          ? math.max(0.0, width - _hPad)
-          : expanded;
-      final ({bool overflows, double layoutWidth}) resolved =
-          resolveNestedContainerOverflowWidth(
-            availableWidth: avail,
-            triggerWidth: trigger,
-            expandedChildWidth: expanded,
-          );
-      final double extraBottom = (resolved.overflows && _showScrollbar)
-          ? math.max(0.0, _scrollbarBandExtent - _padBottom)
-          : 0.0;
-      return c.getMaxIntrinsicHeight(resolved.layoutWidth) + vPad + extraBottom;
-    }
-    return c.getMaxIntrinsicHeight(double.infinity) +
+    final _ResolvedOverflowWidth resolved = _resolveForWidth(c, width);
+    return c.getMaxIntrinsicHeight(resolved.layoutWidth) +
         vPad +
-        _intrinsicExtraBottom(c, width);
+        _extraBottomFor(resolved.overflows);
   }
 
-  BoxConstraints _childConstraints(BoxConstraints parent) {
-    final double? trigger = _triggerWidth;
-    final double? expanded = _expandedChildWidth;
-    if (trigger == null || expanded == null) {
-      if (parent.minHeight == 0.0 && !parent.maxHeight.isFinite) {
-        return const BoxConstraints();
-      }
-      final double vPad = _vPad;
-      final double minH = math.max(0.0, parent.minHeight - vPad);
-      final double maxH = parent.maxHeight.isFinite
-          ? math.max(0.0, parent.maxHeight - vPad)
-          : double.infinity;
-      return BoxConstraints(
-        minWidth: 0.0,
-        maxWidth: double.infinity,
-        minHeight: minH,
-        maxHeight: maxH,
-      );
+  BoxConstraints _childConstraints(RenderBox c, BoxConstraints parent) {
+    final _ResolvedOverflowWidth resolved = _policy.resolve(
+      c,
+      parent,
+      horizontalPadding: _hPad,
+      computeOverflows: false,
+    );
+    if (resolved.minChildWidth == 0.0 &&
+        !resolved.layoutWidth.isFinite &&
+        parent.minHeight == 0.0 &&
+        !parent.maxHeight.isFinite) {
+      return const BoxConstraints();
     }
     final double vPad = _vPad;
     final double minH = math.max(0.0, parent.minHeight - vPad);
     final double maxH = parent.maxHeight.isFinite
         ? math.max(0.0, parent.maxHeight - vPad)
         : double.infinity;
-    final double avail = parent.maxWidth.isFinite
-        ? math.max(0.0, parent.maxWidth - _hPad)
-        : expanded;
-    final double childW = resolveNestedContainerOverflowWidth(
-      availableWidth: avail,
-      triggerWidth: trigger,
-      expandedChildWidth: expanded,
-    ).layoutWidth;
     return BoxConstraints(
-      minWidth: childW,
-      maxWidth: childW,
+      minWidth: resolved.minChildWidth,
+      maxWidth: resolved.layoutWidth,
       minHeight: minH,
       maxHeight: maxH,
     );
@@ -7322,7 +7482,7 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
       return null;
     }
     final double? result = c.getDryBaseline(
-      _childConstraints(constraints),
+      _childConstraints(c, constraints),
       baseline,
     );
     return result == null ? null : result + _padTop;
@@ -7336,13 +7496,11 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
     if (c == null) {
       return constraints.constrain(Size(hPad, vPad));
     }
-    final Size dry = c.getDryLayout(_childConstraints(constraints));
+    final Size dry = c.getDryLayout(_childConstraints(c, constraints));
     final double totalW = dry.width + hPad;
     final double constrainedW = constraints.constrainWidth(totalW);
-    final double maxScroll = math.max(0.0, totalW - constrainedW);
-    final double extraBottom = (maxScroll > 0.0 && _showScrollbar)
-        ? math.max(0.0, _scrollbarBandExtent - _padBottom)
-        : 0.0;
+    final double maxScroll = horizontalOverflowExtent(totalW, constrainedW);
+    final double extraBottom = _extraBottomFor(maxScroll > 0.0);
     return constraints.constrain(Size(totalW, dry.height + vPad + extraBottom));
   }
 
@@ -7357,17 +7515,13 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
       _updateOverflowMetrics(0.0);
       return;
     }
-    c.layout(_childConstraints(constraints), parentUsesSize: true);
+    c.layout(_childConstraints(c, constraints), parentUsesSize: true);
     final double childW = c.size.width;
     final double totalW = childW + hPad;
     final double constrainedW = constraints.constrainWidth(totalW);
-    final double maxScroll = totalW > constrainedW
-        ? totalW - constrainedW
-        : 0.0;
+    final double maxScroll = horizontalOverflowExtent(totalW, constrainedW);
     final double padTop = pad?.top ?? 0.0;
-    final double extraBottom = (maxScroll > 0.0 && _showScrollbar)
-        ? math.max(0.0, _scrollbarBandExtent - (pad?.bottom ?? 0.0))
-        : 0.0;
+    final double extraBottom = _extraBottomFor(maxScroll > 0.0);
     final double totalH = c.size.height + vPad + extraBottom;
     size = constraints.constrain(Size(totalW, totalH));
     _updateOverflowMetrics(maxScroll);

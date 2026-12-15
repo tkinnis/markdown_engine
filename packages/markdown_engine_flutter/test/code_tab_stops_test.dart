@@ -1673,16 +1673,20 @@ void main() {
             'start edge to its stop in ${site.label}$label', (
           WidgetTester tester,
         ) async {
-          // Mutation, one per layout owner: the fast leaf or the canvas's code
-          // painter laid out without layoutCodeTabStopsText (the line that
-          // fills the text's own width keeps its inset, so the tab starts past
-          // the start edge).
+          // Mutation, one per layout owner: omitting layoutCodeTabStopsText
+          // for right-to-left in RenderMarkdownParagraph._layoutFor or the
+          // canvas's code painter (the overflowing line keeps its inset, so
+          // the tab starts past the start edge).
           final _CodeText laid = await _pumpSite(
             tester,
             site,
             '\tab\nxyz',
             overrides: overrides,
             direction: TextDirection.rtl,
+            // Wide enough for the code block header row (including spacing
+            // overrides) while narrower than the tabbed line so the code body
+            // overflows and keeps its own width.
+            width: 150,
           );
           final double edge = laid.width;
           final TextBox tab = laid.box(0, 1);
@@ -1694,6 +1698,32 @@ void main() {
           expect(laid.maxIntrinsicWidth, closeTo(edge, 1e-6));
           expect(laid.dryWidth, closeTo(edge, 1e-6));
         });
+
+        if (site == _Site.codeBlock) {
+          testWidgets('a fitting right-to-left fenced code block fills its '
+              'overflow box inner width$label', (WidgetTester tester) async {
+            // Mutation: dropping minChildWidth fill from
+            // _UnboundedOverflowPolicy.resolve (the right-to-left code leaf
+            // shrinks to its content width instead of filling the box's inner
+            // width).
+            final _CodeText laid = await _pumpSite(
+              tester,
+              site,
+              '\tab\nxyz',
+              overrides: overrides,
+              direction: TextDirection.rtl,
+            );
+            final RenderHorizontalOverflowBox box = tester
+                .renderObject<RenderHorizontalOverflowBox>(
+                  find.byType(MarkdownHorizontalOverflowBox),
+                );
+            expect(
+              laid.width,
+              closeTo(box.size.width - 2 * chrome.codeBodyPadding, 1e-3),
+            );
+            expect(box.debugMaxScrollOffset, 0.0);
+          });
+        }
       }
 
       testWidgets('the min intrinsic width of a fenced code block holds a '
