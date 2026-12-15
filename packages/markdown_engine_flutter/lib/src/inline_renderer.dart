@@ -3502,23 +3502,25 @@ Widget _drawImage({
       return percentSizedImage(
         null,
         node,
-        _ImagePlaceholderCard(
+        _buildImagePlaceholder(
+          node: node,
           theme: theme,
-          title: node.alt.isNotEmpty ? node.alt : 'Image blocked',
+          fallbackTitle: 'Image blocked',
           subtitle: 'Disallowed URL scheme',
-          allowLoadAction: false,
         ),
+        theme: theme,
       );
     case MarkdownImageRefusal.remoteBlocked:
       return percentSizedImage(
         null,
         node,
-        _ImagePlaceholderCard(
+        _buildImagePlaceholder(
+          node: node,
           theme: theme,
-          title: node.alt.isNotEmpty ? node.alt : 'Remote image blocked',
+          fallbackTitle: 'Remote image blocked',
           subtitle: _displayHostOrPath(destination),
-          allowLoadAction: false,
         ),
+        theme: theme,
       );
     case MarkdownImageRefusal.remoteNeedsApproval:
       return percentSizedImage(
@@ -3537,6 +3539,7 @@ Widget _drawImage({
             }
           },
         ),
+        theme: theme,
       );
     case null:
       break;
@@ -3551,8 +3554,7 @@ Widget _drawImage({
   }
 
   final double? fraction = markdownPercentFraction(node.widthText);
-  final double? explicitWidth = imagePixelWidth(fraction, node);
-  final double? explicitHeight = imagePixelHeight(fraction, node);
+  final BoxFit fit = markdownImageFit(node);
   final String? semanticLabel = link != null || node.alt.isEmpty
       ? null
       : node.alt;
@@ -3567,22 +3569,20 @@ Widget _drawImage({
     if (bytes != null) {
       final Image image = Image.memory(
         bytes,
-        width: explicitWidth,
-        height: explicitHeight,
-        fit: BoxFit.contain,
+        fit: fit,
         semanticLabel: semanticLabel,
         excludeFromSemantics: link != null,
         frameBuilder: linkedFrame,
         errorBuilder:
             (BuildContext ctx, Object error, StackTrace? stackTrace) =>
-                _ImagePlaceholderCard(
+                _buildImagePlaceholder(
+                  node: node,
                   theme: theme,
-                  title: node.alt.isNotEmpty ? node.alt : 'Invalid image data',
+                  fallbackTitle: 'Invalid image data',
                   subtitle: 'Unable to decode inline image',
-                  allowLoadAction: false,
                 ),
       );
-      return percentSizedImage(fraction, node, image);
+      return percentSizedImage(fraction, node, image, theme: theme);
     }
   }
 
@@ -3592,32 +3592,31 @@ Widget _drawImage({
         : destination;
     final Image image = Image.network(
       normalizedUrl,
-      width: explicitWidth,
-      height: explicitHeight,
-      fit: BoxFit.contain,
+      fit: fit,
       semanticLabel: semanticLabel,
       excludeFromSemantics: link != null,
       frameBuilder: linkedFrame,
       errorBuilder: (BuildContext ctx, Object error, StackTrace? stackTrace) =>
-          _ImagePlaceholderCard(
+          _buildImagePlaceholder(
+            node: node,
             theme: theme,
-            title: node.alt.isNotEmpty ? node.alt : 'Image unavailable',
+            fallbackTitle: 'Image unavailable',
             subtitle: _displayHostOrPath(normalizedUrl),
-            allowLoadAction: false,
           ),
     );
-    return percentSizedImage(fraction, node, image);
+    return percentSizedImage(fraction, node, image, theme: theme);
   }
 
   return percentSizedImage(
     null,
     node,
-    _ImagePlaceholderCard(
+    _buildImagePlaceholder(
+      node: node,
       theme: theme,
-      title: node.alt.isNotEmpty ? node.alt : 'Local image',
+      fallbackTitle: 'Local image',
       subtitle: destination,
-      allowLoadAction: false,
     ),
+    theme: theme,
   );
 }
 
@@ -3697,6 +3696,110 @@ ImageFrameBuilder _linkedImageFrame(String name) =>
 /// widget, with the focus node of the link's [FocusableActionDetector].
 typedef _SiblingLink = ({_EnclosingLink link, FocusNode? focusNode});
 
+Widget _buildImagePlaceholder({
+  required ImageNode node,
+  required MarkdownThemeData theme,
+  required String fallbackTitle,
+  required String subtitle,
+}) {
+  if (node.alt.isNotEmpty && node.alt.trim().isEmpty) {
+    return _BrokenImageGlyph(theme: theme);
+  }
+  return _ImagePlaceholderCard(
+    theme: theme,
+    title: node.alt.isNotEmpty ? node.alt : fallbackTitle,
+    subtitle: subtitle,
+    allowLoadAction: false,
+  );
+}
+
+final class _BrokenImageGlyph extends StatelessWidget {
+  const _BrokenImageGlyph({required this.theme});
+
+  final MarkdownThemeData theme;
+
+  @override
+  Widget build(BuildContext context) {
+    return MarkdownImagePlaceholderBox(
+      child: SelectionContainer.disabled(
+        child: SizedBox(
+          width: 16.0,
+          height: 16.0,
+          child: CustomPaint(
+            painter: _BrokenImageGlyphPainter(
+              strokeColor: theme.muted,
+              borderColor: theme.border,
+              borderWidth: theme.chromeMetrics.cardBorderWidth,
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+}
+
+final class _BrokenImageGlyphPainter extends CustomPainter {
+  const _BrokenImageGlyphPainter({
+    required this.strokeColor,
+    required this.borderColor,
+    required this.borderWidth,
+  });
+
+  static const double _glyphStrokeWidth = 1.2;
+
+  final Color strokeColor;
+  final Color borderColor;
+  final double borderWidth;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (themeDrawsLine(borderWidth)) {
+      final Paint framePaint = Paint()
+        ..color = borderColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = borderWidth;
+      final double inset = borderWidth * 0.5;
+      final double frameWidth = size.width > borderWidth
+          ? size.width - borderWidth
+          : 0.0;
+      final double frameHeight = size.height > borderWidth
+          ? size.height - borderWidth
+          : 0.0;
+      final Rect frame = Rect.fromLTWH(inset, inset, frameWidth, frameHeight);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(frame, const Radius.circular(2.0)),
+        framePaint,
+      );
+    }
+    if (themeDrawsLine(_glyphStrokeWidth)) {
+      final Paint glyphPaint = Paint()
+        ..color = strokeColor
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = _glyphStrokeWidth
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round;
+      final Path mountain = Path()
+        ..moveTo(3.0, size.height - 3.5)
+        ..lineTo(6.2, size.height - 7.5)
+        ..lineTo(9.0, size.height - 5.0)
+        ..lineTo(11.0, size.height - 6.8)
+        ..lineTo(size.width - 3.0, size.height - 3.5);
+      canvas.drawPath(mountain, glyphPaint);
+      canvas.drawLine(
+        Offset(size.width - 3.0, 3.0),
+        Offset(3.0, size.height - 3.0),
+        glyphPaint,
+      );
+    }
+  }
+
+  @override
+  bool shouldRepaint(_BrokenImageGlyphPainter oldDelegate) =>
+      strokeColor != oldDelegate.strokeColor ||
+      borderColor != oldDelegate.borderColor ||
+      borderWidth != oldDelegate.borderWidth;
+}
+
 final class _ImagePlaceholderCard extends StatelessWidget {
   const _ImagePlaceholderCard({
     required this.theme,
@@ -3722,110 +3825,113 @@ final class _ImagePlaceholderCard extends StatelessWidget {
   Widget build(BuildContext context) {
     final MarkdownChromeMetrics chrome = theme.chromeMetrics;
     final _SiblingLink? link = this.link;
-    return SelectionContainer.disabled(
-      child: Semantics(
-        container: link == null,
-        label: link == null ? title : null,
-        child: Container(
-          padding:
-              chrome.imagePlaceholderPaddingHorizontal == 12.0 &&
-                  chrome.imagePlaceholderPaddingVertical == 10.0
-              ? const EdgeInsets.symmetric(horizontal: 12.0, vertical: 10.0)
-              : EdgeInsets.symmetric(
-                  horizontal: chrome.imagePlaceholderPaddingHorizontal,
-                  vertical: chrome.imagePlaceholderPaddingVertical,
-                ),
-          decoration: BoxDecoration(
-            color: theme.codeBackground,
-            borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
-            border: themeBorderAll(theme.border, chrome.cardBorderWidth),
-          ),
-          child: Wrap(
-            spacing: chrome.imagePlaceholderWrapSpacing,
-            runSpacing: chrome.imagePlaceholderWrapRunSpacing,
-            crossAxisAlignment: WrapCrossAlignment.center,
-            children: <Widget>[
-              _titleNode(
-                Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: <Widget>[
-                    Text(
-                      title,
-                      style: TextStyle(
-                        color: theme.foreground,
-                        fontSize:
-                            theme.fontSize *
-                            chrome.imagePlaceholderTitleFontScale,
-                        fontWeight: FontWeight.w600,
-                        fontFamily: theme.fontFamily,
-                      ),
-                    ),
-                    if (subtitle.isNotEmpty)
+    return MarkdownImagePlaceholderBox(
+      child: SelectionContainer.disabled(
+        child: Semantics(
+          container: link == null,
+          label: link == null ? title : null,
+          child: Container(
+            padding:
+                chrome.imagePlaceholderPaddingHorizontal == 12.0 &&
+                    chrome.imagePlaceholderPaddingVertical == 10.0
+                ? const EdgeInsets.symmetric(horizontal: 12.0, vertical: 10.0)
+                : EdgeInsets.symmetric(
+                    horizontal: chrome.imagePlaceholderPaddingHorizontal,
+                    vertical: chrome.imagePlaceholderPaddingVertical,
+                  ),
+            decoration: BoxDecoration(
+              color: theme.codeBackground,
+              borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
+              border: themeBorderAll(theme.border, chrome.cardBorderWidth),
+            ),
+            child: Wrap(
+              spacing: chrome.imagePlaceholderWrapSpacing,
+              runSpacing: chrome.imagePlaceholderWrapRunSpacing,
+              crossAxisAlignment: WrapCrossAlignment.center,
+              children: <Widget>[
+                _titleNode(
+                  Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    mainAxisSize: MainAxisSize.min,
+                    children: <Widget>[
                       Text(
-                        subtitle,
+                        title,
                         style: TextStyle(
-                          color: theme.muted,
+                          color: theme.foreground,
                           fontSize:
                               theme.fontSize *
-                              chrome.imagePlaceholderSubtitleFontScale,
+                              chrome.imagePlaceholderTitleFontScale,
+                          fontWeight: FontWeight.w600,
                           fontFamily: theme.fontFamily,
                         ),
                       ),
-                  ],
-                ),
-              ),
-              if (allowLoadAction)
-                MarkdownInteractiveAction(
-                  onActivate: onLoadPressed,
-                  semanticLabel: 'Load remote images',
-                  focusBorderColor: theme.accent,
-                  focusBorderWidth: chrome.focusBorderWidth,
-                  borderRadius: BorderRadius.circular(
-                    chrome.imagePlaceholderActionBorderRadius,
-                  ),
-                  child: Container(
-                    padding:
-                        chrome.imagePlaceholderActionPaddingHorizontal ==
-                                10.0 &&
-                            chrome.imagePlaceholderActionPaddingVertical == 5.0
-                        ? const EdgeInsets.symmetric(
-                            horizontal: 10.0,
-                            vertical: 5.0,
-                          )
-                        : EdgeInsets.symmetric(
-                            horizontal:
-                                chrome.imagePlaceholderActionPaddingHorizontal,
-                            vertical:
-                                chrome.imagePlaceholderActionPaddingVertical,
+                      if (subtitle.isNotEmpty)
+                        Text(
+                          subtitle,
+                          style: TextStyle(
+                            color: theme.muted,
+                            fontSize:
+                                theme.fontSize *
+                                chrome.imagePlaceholderSubtitleFontScale,
+                            fontFamily: theme.fontFamily,
                           ),
-                    decoration: BoxDecoration(
-                      color: theme.accent.withValues(
-                        alpha: chrome.imagePlaceholderActionFillAlpha,
-                      ),
-                      borderRadius: BorderRadius.circular(
-                        chrome.imagePlaceholderActionBorderRadius,
-                      ),
-                      border: Border.all(
+                        ),
+                    ],
+                  ),
+                ),
+                if (allowLoadAction)
+                  MarkdownInteractiveAction(
+                    onActivate: onLoadPressed,
+                    semanticLabel: 'Load remote images',
+                    focusBorderColor: theme.accent,
+                    focusBorderWidth: chrome.focusBorderWidth,
+                    borderRadius: BorderRadius.circular(
+                      chrome.imagePlaceholderActionBorderRadius,
+                    ),
+                    child: Container(
+                      padding:
+                          chrome.imagePlaceholderActionPaddingHorizontal ==
+                                  10.0 &&
+                              chrome.imagePlaceholderActionPaddingVertical ==
+                                  5.0
+                          ? const EdgeInsets.symmetric(
+                              horizontal: 10.0,
+                              vertical: 5.0,
+                            )
+                          : EdgeInsets.symmetric(
+                              horizontal: chrome
+                                  .imagePlaceholderActionPaddingHorizontal,
+                              vertical:
+                                  chrome.imagePlaceholderActionPaddingVertical,
+                            ),
+                      decoration: BoxDecoration(
                         color: theme.accent.withValues(
-                          alpha: chrome.imagePlaceholderActionBorderAlpha,
+                          alpha: chrome.imagePlaceholderActionFillAlpha,
+                        ),
+                        borderRadius: BorderRadius.circular(
+                          chrome.imagePlaceholderActionBorderRadius,
+                        ),
+                        border: Border.all(
+                          color: theme.accent.withValues(
+                            alpha: chrome.imagePlaceholderActionBorderAlpha,
+                          ),
+                        ),
+                      ),
+                      child: Text(
+                        'Load remote images',
+                        style: TextStyle(
+                          color: theme.accent,
+                          fontSize:
+                              theme.fontSize *
+                              chrome.imagePlaceholderActionFontScale,
+                          fontWeight: FontWeight.w600,
+                          fontFamily: theme.fontFamily,
                         ),
                       ),
                     ),
-                    child: Text(
-                      'Load remote images',
-                      style: TextStyle(
-                        color: theme.accent,
-                        fontSize:
-                            theme.fontSize *
-                            chrome.imagePlaceholderActionFontScale,
-                        fontWeight: FontWeight.w600,
-                        fontFamily: theme.fontFamily,
-                      ),
-                    ),
                   ),
-                ),
-            ],
+              ],
+            ),
           ),
         ),
       ),

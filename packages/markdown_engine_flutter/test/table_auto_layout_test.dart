@@ -4,9 +4,14 @@
 // excess over the columns they cover and the sum never above the available
 // width in floating point.
 
+import 'dart:async' show Completer;
+import 'dart:convert' show base64Encode;
+import 'dart:io' show zlib;
 import 'dart:math' as math;
+import 'dart:typed_data' show ByteData, BytesBuilder, Uint8List;
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show SynchronousFuture;
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine/markdown_engine.dart'
@@ -21,6 +26,9 @@ import 'package:markdown_engine_flutter/src/design_values.dart'
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show MarkdownRenderEnvironment, RenderHorizontalOverflowBox;
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/image_sizing.dart'
+    show MarkdownPercentSizedImage, RenderPercentSizedImage;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/inline_renderer.dart'
     show buildMarkdownImageWidget;
@@ -110,6 +118,97 @@ const String _png =
     'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADU'
     'lEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
 
+final Map<(int, int), Uint8List> _pngCache = <(int, int), Uint8List>{};
+
+Uint8List _makePngBytes(int width, int height) {
+  final (int, int) key = (width, height);
+  final Uint8List? cached = _pngCache[key];
+  if (cached != null) {
+    return cached;
+  }
+  final int stride = 1 + ((width + 7) >> 3);
+  final Uint8List raw = Uint8List(height * stride);
+  final List<int> compressed = zlib.encode(raw);
+
+  int crc32(List<int> type, List<int> data) {
+    int crc = 0xFFFFFFFF;
+    for (final int byte in type) {
+      crc ^= byte;
+      for (int k = 0; k < 8; k++) {
+        crc = (crc & 1) != 0 ? (crc >>> 1) ^ 0xEDB88320 : (crc >>> 1);
+      }
+    }
+    for (final int byte in data) {
+      crc ^= byte;
+      for (int k = 0; k < 8; k++) {
+        crc = (crc & 1) != 0 ? (crc >>> 1) ^ 0xEDB88320 : (crc >>> 1);
+      }
+    }
+    return (crc ^ 0xFFFFFFFF) & 0xFFFFFFFF;
+  }
+
+  void writeUint32(BytesBuilder out, int value) {
+    out.add(<int>[
+      (value >> 24) & 0xFF,
+      (value >> 16) & 0xFF,
+      (value >> 8) & 0xFF,
+      value & 0xFF,
+    ]);
+  }
+
+  void writeChunk(BytesBuilder out, String typeName, List<int> data) {
+    final List<int> type = typeName.codeUnits;
+    writeUint32(out, data.length);
+    out.add(type);
+    out.add(data);
+    writeUint32(out, crc32(type, data));
+  }
+
+  final BytesBuilder out = BytesBuilder(copy: false);
+  out.add(const <int>[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+  final ByteData ihdr = ByteData(13)
+    ..setUint32(0, width)
+    ..setUint32(4, height)
+    ..setUint8(8, 1)
+    ..setUint8(9, 0)
+    ..setUint8(10, 0)
+    ..setUint8(11, 0)
+    ..setUint8(12, 0);
+  writeChunk(out, 'IHDR', ihdr.buffer.asUint8List());
+  writeChunk(out, 'IDAT', compressed);
+  writeChunk(out, 'IEND', const <int>[]);
+  final Uint8List bytes = out.toBytes();
+  _pngCache[key] = bytes;
+  return bytes;
+}
+
+String _makePngDataUri(int width, int height) =>
+    'data:image/png;base64,${base64Encode(_makePngBytes(width, height))}';
+
+void _clearImageCache() {
+  imageCache
+    ..clear()
+    ..clearLiveImages();
+}
+
+final class _ControlledTableImageProvider
+    extends ImageProvider<_ControlledTableImageProvider> {
+  const _ControlledTableImageProvider(this.completer);
+
+  final OneFrameImageStreamCompleter completer;
+
+  @override
+  Future<_ControlledTableImageProvider> obtainKey(
+    ImageConfiguration configuration,
+  ) => SynchronousFuture<_ControlledTableImageProvider>(this);
+
+  @override
+  ImageStreamCompleter loadImage(
+    _ControlledTableImageProvider key,
+    ImageDecoderCallback decode,
+  ) => completer;
+}
+
 /// The min-content and max-content widths of the box the engine draws for
 /// [node], read once its image is decoded.
 Future<({double min, double max})> _engineImageWidths(
@@ -190,6 +289,7 @@ Future<void> _pumpTableView(
     urlPolicy: MarkdownUrlPolicy.strict(allowSafeImageDataUrls: true),
   ),
   MarkdownThemeData theme = const MarkdownThemeData.light(),
+  MarkdownBuilderDelegates delegates = const MarkdownBuilderDelegates(),
 }) async {
   tester.view.devicePixelRatio = 1.0;
   tester.view.physicalSize = Size(math.max(1200.0, width + 100.0), 2400.0);
@@ -209,6 +309,7 @@ Future<void> _pumpTableView(
                   markdown,
                   options: options,
                   theme: theme,
+                  delegates: delegates,
                   scrollable: false,
                   selectable: false,
                 ),
@@ -233,7 +334,11 @@ Future<void> _precacheMountedImages(WidgetTester tester) async {
   }
   await tester.runAsync(() async {
     for (final (ImageProvider provider, BuildContext context) in images) {
-      await precacheImage(provider, context);
+      await precacheImage(
+        provider,
+        context,
+        onError: (Object _, StackTrace? _) {},
+      );
     }
   });
   await tester.pump();
@@ -629,30 +734,43 @@ void main() {
     );
   });
   group('engine images in table columns', () {
-    // An image's pixel width is its max-content width, never its
-    // min-content width, so a table column shrinks an image to the
-    // available width. Mutation: the engine's image box reports its child's
-    // min intrinsic width -> the min is 2400 (1600 for the height-only
-    // image, decoded at 1600 x 1600), and the column is that plus the
-    // padding, wider than the available width.
+    // An image's clamped pixel width is its max-content width, never its
+    // min-content width, so a table column shrinks an image to the available
+    // width. A height attribute acts as a maximum height rather than scaling a
+    // smaller natural image up. Mutation: reporting the child's min intrinsic
+    // width or skipping the 2000 clamp -> min is non-zero or max is 2400;
+    // treating height as a fixed height -> 1x1 image reports max 1600.
     testWidgets('a wide image reports no min-content width and its column '
         'takes the available width', (WidgetTester tester) async {
+      addTearDown(_clearImageCache);
       final ({double min, double max}) both = await _engineImageWidths(
         tester,
         const ImageNode(destination: _png, alt: '', width: 2400, height: 1600),
       );
-      expect(both, (min: 0.0, max: 2400.0));
+      expect(both, (min: 0.0, max: 2000.0));
       expect(_imageColumns(<({double min, double max})>[both], 900), <double>[
         900,
       ]);
 
-      final ({double min, double max}) heightOnly = await _engineImageWidths(
-        tester,
-        const ImageNode(destination: _png, alt: '', height: 1600),
-      );
-      expect(heightOnly, (min: 0.0, max: 1600.0));
+      final ({double min, double max}) smallHeightOnly =
+          await _engineImageWidths(
+            tester,
+            const ImageNode(destination: _png, alt: '', height: 1600),
+          );
+      expect(smallHeightOnly, (min: 0.0, max: 1.0));
+
+      final ({double min, double max}) largeHeightOnly =
+          await _engineImageWidths(
+            tester,
+            ImageNode(
+              destination: _makePngDataUri(2400, 2400),
+              alt: '',
+              height: 1600,
+            ),
+          );
+      expect(largeHeightOnly, (min: 0.0, max: 1600.0));
       expect(
-        _imageColumns(<({double min, double max})>[heightOnly], 900),
+        _imageColumns(<({double min, double max})>[largeHeightOnly], 900),
         <double>[900],
       );
     });
@@ -733,14 +851,16 @@ void main() {
     );
 
     // Mutation: RenderPercentSizedImage reports child min intrinsic width
-    // (2400 / 1600) -> the table overflows at 900 px and the column exceeds
+    // (2000 / 1600) -> the table overflows at 900 px and the column exceeds
     // 900 px.
     testWidgets(
       'a single-column table shrinks a wide data-URI image to 900 px without overflowing',
       (WidgetTester tester) async {
-        for (final String imgTag in const <String>[
-          '<img src="$_png" width="2400" height="1600">',
-          '<img src="$_png" height="1600">',
+        addTearDown(_clearImageCache);
+        final String widePng = _makePngDataUri(2400, 2400);
+        for (final String imgTag in <String>[
+          '<img src="$widePng" width="2400" height="1600">',
+          '<img src="$widePng" height="1600">',
         ]) {
           await _pumpTableView(
             tester,
@@ -2595,6 +2715,427 @@ void main() {
           closeTo(refRightLines[1].left, 1e-6),
         );
         expect(wrappedAfter.lines[1].left, greaterThan(innerW0 * 0.5));
+      },
+    );
+  });
+
+  group('single-column table image boxes and alt-driven placeholders', () {
+    const double tableHostWidth = 900.0;
+    const double cellInnerWidth = tableHostWidth - 2 * 12.0; // 876.0
+    const Color sentinelFill = Color(0xFF1A2B3C);
+    const MarkdownThemeData themedFill = MarkdownThemeData.light(
+      imageBackground: sentinelFill,
+    );
+
+    // Mutations that must fail this test:
+    // - keeping attribute ratio after decode on relative images ((a) becomes
+    //   876 x 583.85 instead of 876 x 876);
+    // - using natural ratio after decode on fill-form images ((e) becomes
+    //   876 x 876 and (f) becomes 876 x 1333);
+    // - painting fill on every image ((a) paints it) or on none ((e) omits it);
+    // - painting fill on height-only external URL ((g) paints it);
+    // - deciding fill by http(s) scheme alone ((i) and (j) paint it);
+    // - lower-casing the host compare ((h) omits fill) or path compare ((i)
+    //   paints fill);
+    // - treating height as fixed height ((a) gives 876 x 1333, (b) 876 x 1600);
+    // - failing to shrink width when height alone binds ((c) gives 876 x 1600);
+    // - skipping the 2000 clamp ((d) gives 876 x 1600).
+    testWidgets(
+      'single-column table image boxes match GitHub file-view sizing and host rules across cases (a)-(k)',
+      (WidgetTester tester) async {
+        addTearDown(_clearImageCache);
+        final Uint8List square2400 = _makePngBytes(2400, 2400);
+        final Uint8List tall2400x4800 = _makePngBytes(2400, 4800);
+        final double attrRatioHeight = cellInnerWidth * (1333.0 / 2000.0);
+        final double radius = themedFill.chromeMetrics.cardBorderRadius;
+
+        Future<
+          ({
+            RenderPercentSizedImage imageBox,
+            RenderMarkdownTable table,
+            RenderHorizontalOverflowBox overflow,
+            Future<void> Function() completeDecode,
+          })
+        >
+        pumpControlledTableImage({
+          required String imgTag,
+          required Uint8List bytes,
+        }) async {
+          _clearImageCache();
+          await tester.pumpWidget(const SizedBox.shrink());
+          final Completer<ImageInfo> pending = Completer<ImageInfo>();
+          final OneFrameImageStreamCompleter stream =
+              OneFrameImageStreamCompleter(pending.future);
+          await _pumpTableView(
+            tester,
+            '| H |\n| --- |\n| $imgTag |\n',
+            width: tableHostWidth,
+            theme: themedFill,
+            delegates: MarkdownBuilderDelegates(
+              imageRequestBuilder:
+                  (BuildContext context, MarkdownImageRequest request) =>
+                      sizeMarkdownImage(
+                        request.node,
+                        Image(
+                          image: _ControlledTableImageProvider(stream),
+                          fit: markdownImageFit(request.node),
+                        ),
+                        theme: themedFill,
+                      ),
+            ),
+          );
+          expect(tester.takeException(), isNull, reason: imgTag);
+          return (
+            imageBox: tester.renderObject<RenderPercentSizedImage>(
+              find.byType(MarkdownPercentSizedImage),
+            ),
+            table: tester.renderObject<RenderMarkdownTable>(
+              find.byType(MarkdownTable),
+            ),
+            overflow: tester.renderObject<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            ),
+            completeDecode: () async {
+              final ui.Image decoded = await tester.runAsync(() async {
+                final ui.Codec codec = await ui.instantiateImageCodec(bytes);
+                try {
+                  final ui.FrameInfo frame = await codec.getNextFrame();
+                  return frame.image;
+                } finally {
+                  codec.dispose();
+                }
+              }) as ui.Image;
+              pending.complete(ImageInfo(image: decoded));
+              // Flush the Completer microtask so Image schedules a rebuild,
+              // then pump the scheduled frame.
+              await tester.pump();
+              await tester.pump();
+            },
+          );
+        }
+
+        Future<
+          ({
+            RenderPercentSizedImage imageBox,
+            RenderMarkdownTable table,
+            RenderHorizontalOverflowBox overflow,
+          })
+        >
+        pumpTableImage({
+          required String imgTag,
+          required Uint8List bytes,
+        }) async {
+          _clearImageCache();
+          await tester.pumpWidget(const SizedBox.shrink());
+          await _pumpTableView(
+            tester,
+            '| H |\n| --- |\n| $imgTag |\n',
+            width: tableHostWidth,
+            theme: themedFill,
+            delegates: MarkdownBuilderDelegates(
+              imageRequestBuilder:
+                  (BuildContext context, MarkdownImageRequest request) =>
+                      sizeMarkdownImage(
+                        request.node,
+                        Image.memory(
+                          Uint8List.fromList(bytes),
+                          fit: markdownImageFit(request.node),
+                        ),
+                        theme: themedFill,
+                      ),
+            ),
+          );
+          await _precacheMountedImages(tester);
+          expect(tester.takeException(), isNull, reason: imgTag);
+          return (
+            imageBox: tester.renderObject<RenderPercentSizedImage>(
+              find.byType(MarkdownPercentSizedImage),
+            ),
+            table: tester.renderObject<RenderMarkdownTable>(
+              find.byType(MarkdownTable),
+            ),
+            overflow: tester.renderObject<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            ),
+          );
+        }
+
+        // (a) Relative 2400x2400 with width="2400" height="1600": attribute
+        // ratio before decode, natural ratio W x W after decode, no fill.
+        final varA = await pumpControlledTableImage(
+          imgTag: '<img src="img/a.png" width="2400" height="1600">',
+          bytes: square2400,
+        );
+        expect(varA.overflow.debugIsOverflowing, isFalse);
+        expect(varA.imageBox.size.width, closeTo(cellInnerWidth, 1e-2));
+        expect(varA.imageBox.size.height, closeTo(attrRatioHeight, 1e-2));
+        expect(varA.imageBox, isNot(paints..rrect(color: sentinelFill)));
+
+        await varA.completeDecode();
+        expect(varA.overflow.debugIsOverflowing, isFalse);
+        expect(varA.imageBox.size.width, closeTo(cellInnerWidth, 1e-2));
+        expect(varA.imageBox.size.height, closeTo(cellInnerWidth, 1e-2));
+        expect(varA.imageBox, isNot(paints..rrect(color: sentinelFill)));
+
+        // (b) Relative 2400x2400 with height="1600": W x W, no fill.
+        final varB = await pumpTableImage(
+          imgTag: '<img src="img/b.png" height="1600">',
+          bytes: square2400,
+        );
+        expect(varB.overflow.debugIsOverflowing, isFalse);
+        expect(varB.imageBox.size.width, closeTo(cellInnerWidth, 1e-2));
+        expect(varB.imageBox.size.height, closeTo(cellInnerWidth, 1e-2));
+        expect(varB.imageBox, isNot(paints..rrect(color: sentinelFill)));
+
+        // (c) Relative 2400x4800 with height="1600": 800 x 1600, maxIntrinsic
+        // 800, table width 824, no fill.
+        final varC = await pumpTableImage(
+          imgTag: '<img src="img/c.png" height="1600">',
+          bytes: tall2400x4800,
+        );
+        expect(varC.overflow.debugIsOverflowing, isFalse);
+        expect(
+          varC.imageBox.getMaxIntrinsicWidth(double.infinity),
+          closeTo(800.0, 1e-6),
+        );
+        expect(varC.imageBox.size.width, closeTo(800.0, 1e-2));
+        expect(varC.imageBox.size.height, closeTo(1600.0, 1e-2));
+        expect(varC.table.size.width, closeTo(824.0, 1e-2));
+        expect(varC.imageBox, isNot(paints..rrect(color: sentinelFill)));
+
+        // (d) Relative 2400x4800 with width="2400" height="1600": W x 1333,
+        // contained, no fill.
+        final varD = await pumpTableImage(
+          imgTag: '<img src="img/d.png" width="2400" height="1600">',
+          bytes: tall2400x4800,
+        );
+        expect(varD.overflow.debugIsOverflowing, isFalse);
+        expect(varD.imageBox.size.width, closeTo(cellInnerWidth, 1e-2));
+        expect(varD.imageBox.size.height, closeTo(1333.0, 1e-2));
+        expect(tester.widget<Image>(find.byType(Image)).fit, BoxFit.contain);
+        expect(varD.imageBox, isNot(paints..rrect(color: sentinelFill)));
+
+        // (e) Fill-form 2400x2400 with width="2400" height="1600": attribute
+        // ratio before and after decode on rounded effectiveImageBackground.
+        final varE = await pumpControlledTableImage(
+          imgTag: '<img src="https://example.invalid/x.png" width="2400" height="1600">',
+          bytes: square2400,
+        );
+        expect(varE.overflow.debugIsOverflowing, isFalse);
+        expect(varE.imageBox.size.width, closeTo(cellInnerWidth, 1e-2));
+        expect(varE.imageBox.size.height, closeTo(attrRatioHeight, 1e-2));
+        final RRect expectedRRectE = RRect.fromRectAndRadius(
+          Offset.zero & varE.imageBox.size,
+          Radius.circular(radius),
+        );
+        expect(
+          varE.imageBox,
+          paints
+            ..rrect(rrect: expectedRRectE, color: sentinelFill)
+            ..clipRRect(rrect: expectedRRectE),
+        );
+        await varE.completeDecode();
+        expect(varE.imageBox.size.width, closeTo(cellInnerWidth, 1e-2));
+        expect(varE.imageBox.size.height, closeTo(attrRatioHeight, 1e-2));
+        expect(varE.imageBox, paints..rrect(color: sentinelFill));
+
+        // (f) Fill-form 2400x4800 with width="2400" height="1600": attribute
+        // ratio on fill, picture contained.
+        final varF = await pumpTableImage(
+          imgTag: '<img src="https://example.invalid/x.png" width="2400" height="1600">',
+          bytes: tall2400x4800,
+        );
+        expect(varF.overflow.debugIsOverflowing, isFalse);
+        expect(varF.imageBox.size.width, closeTo(cellInnerWidth, 1e-2));
+        expect(varF.imageBox.size.height, closeTo(attrRatioHeight, 1e-2));
+        expect(tester.widget<Image>(find.byType(Image)).fit, BoxFit.contain);
+        expect(varF.imageBox, paints..rrect(color: sentinelFill));
+
+        // (g) Fill-form URL 2400x4800 with height="1600" alone: 800 x 1600,
+        // table width 824, no fill.
+        final varG = await pumpTableImage(
+          imgTag: '<img src="https://example.invalid/x.png" height="1600">',
+          bytes: tall2400x4800,
+        );
+        expect(varG.overflow.debugIsOverflowing, isFalse);
+        expect(varG.imageBox.size.width, closeTo(800.0, 1e-2));
+        expect(varG.imageBox.size.height, closeTo(1600.0, 1e-2));
+        expect(varG.table.size.width, closeTo(824.0, 1e-2));
+        expect(varG.imageBox, isNot(paints..rrect(color: sentinelFill)));
+
+        // (h) Uppercase host GitHub.com -> fill form, attribute ratio on fill.
+        final varH = await pumpTableImage(
+          imgTag:
+              '<img src="https://GitHub.com/x.png" width="2400" height="1600">',
+          bytes: square2400,
+        );
+        expect(varH.imageBox.size.width, closeTo(cellInnerWidth, 1e-2));
+        expect(varH.imageBox.size.height, closeTo(attrRatioHeight, 1e-2));
+        expect(varH.imageBox, paints..rrect(color: sentinelFill));
+
+        // (i) Uppercase path USER-ATTACHMENTS -> non-fill, W x W, no fill.
+        final varI = await pumpTableImage(
+          imgTag: '<img src="https://github.com/USER-ATTACHMENTS/assets/x" width="2400" height="1600">',
+          bytes: square2400,
+        );
+        expect(varI.imageBox.size.width, closeTo(cellInnerWidth, 1e-2));
+        expect(varI.imageBox.size.height, closeTo(cellInnerWidth, 1e-2));
+        expect(varI.imageBox, isNot(paints..rrect(color: sentinelFill)));
+
+        // (j) Bare prefix /user-attachments/assets -> non-fill, W x W, no fill.
+        final varJ = await pumpTableImage(
+          imgTag: '<img src="https://github.com/user-attachments/assets" width="2400" height="1600">',
+          bytes: square2400,
+        );
+        expect(varJ.imageBox.size.width, closeTo(cellInnerWidth, 1e-2));
+        expect(varJ.imageBox.size.height, closeTo(cellInnerWidth, 1e-2));
+        expect(varJ.imageBox, isNot(paints..rrect(color: sentinelFill)));
+
+        // (k) Lowercase /user-attachments/assets/x -> fill form, attribute
+        // ratio on fill.
+        final varK = await pumpTableImage(
+          imgTag: '<img src="https://github.com/user-attachments/assets/x" width="2400" height="1600">',
+          bytes: square2400,
+        );
+        expect(varK.imageBox.size.width, closeTo(cellInnerWidth, 1e-2));
+        expect(varK.imageBox.size.height, closeTo(attrRatioHeight, 1e-2));
+        expect(varK.imageBox, paints..rrect(color: sentinelFill));
+      },
+    );
+
+    // Mutations that must fail this test:
+    // - keeping placeholders always compressible (no-alt table fits at 900);
+    // - capping empty-alt placeholders at available width (876 instead of 2000);
+    // - skipping the 2000 clamp on placeholders (2400 wide);
+    // - sizing non-empty alt placeholders to attribute dimensions (alt="x"
+    //   table overflows);
+    // - omitting the fill behind a failed fill-form alt="x" card;
+    // - trimming alt before the non-empty check (alt=" " gets 2000 x 1333 and
+    //   overflows).
+    testWidgets(
+      'failed remote and refused local image placeholders size by alt and overflow tables only for empty alt with pixel width',
+      (WidgetTester tester) async {
+        addTearDown(_clearImageCache);
+        final double radius = themedFill.chromeMetrics.cardBorderRadius;
+
+        Future<
+          ({
+            RenderPercentSizedImage imageBox,
+            RenderHorizontalOverflowBox overflow,
+          })
+        >
+        pumpPlaceholderTable(String imgTag) async {
+          _clearImageCache();
+          await tester.pumpWidget(const SizedBox.shrink());
+          await _pumpTableView(
+            tester,
+            '| H |\n| --- |\n| $imgTag |\n',
+            width: tableHostWidth,
+            theme: themedFill,
+            delegates: const MarkdownBuilderDelegates(
+              imagePolicy: MarkdownImagePolicy.load,
+            ),
+          );
+          await _precacheMountedImages(tester);
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull, reason: imgTag);
+          return (
+            imageBox: tester.renderObject<RenderPercentSizedImage>(
+              find.byType(MarkdownPercentSizedImage),
+            ),
+            overflow: tester.renderObject<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            ),
+          );
+        }
+
+        // 1. Failed remote fill-form with width="2000" height="1333" and no
+        // alt: 2000 x 1333 box, minIntrinsic 2000, painted on image fill under
+        // cardBorderRadius, table overflows.
+        final varEmpty = await pumpPlaceholderTable(
+          '<img src="https://example.invalid/x.png" width="2000" height="1333">',
+        );
+        expect(varEmpty.imageBox.size.width, closeTo(2000.0, 1e-2));
+        expect(varEmpty.imageBox.size.height, closeTo(1333.0, 1e-2));
+        expect(
+          varEmpty.imageBox.getMinIntrinsicWidth(double.infinity),
+          closeTo(2000.0, 1e-6),
+        );
+        expect(varEmpty.overflow.debugIsOverflowing, isTrue);
+        final RRect expectedEmptyRRect = RRect.fromRectAndRadius(
+          Offset.zero & varEmpty.imageBox.size,
+          Radius.circular(radius),
+        );
+        expect(
+          varEmpty.imageBox,
+          paints
+            ..rrect(rrect: expectedEmptyRRect, color: sentinelFill)
+            ..clipRRect(rrect: expectedEmptyRRect),
+        );
+
+        // 2. Failed remote with width="2400" height="1600" and no alt: clamped
+        // to 2000 x 1333, table overflows.
+        final varClamped = await pumpPlaceholderTable(
+          '<img src="https://example.invalid/x.png" width="2400" height="1600">',
+        );
+        expect(varClamped.imageBox.size.width, closeTo(2000.0, 1e-2));
+        expect(varClamped.imageBox.size.height, closeTo(1333.0, 1e-2));
+        expect(
+          varClamped.imageBox.getMinIntrinsicWidth(double.infinity),
+          closeTo(2000.0, 1e-6),
+        );
+        expect(varClamped.overflow.debugIsOverflowing, isTrue);
+
+        // 3. Refused local relative image with width="2000" height="1333"
+        // alt="": 2000 x 1333 box, no image fill, table overflows.
+        final varLocal = await pumpPlaceholderTable(
+          '<img src="img/missing.png" width="2000" height="1333" alt="">',
+        );
+        expect(varLocal.imageBox.size.width, closeTo(2000.0, 1e-2));
+        expect(varLocal.imageBox.size.height, closeTo(1333.0, 1e-2));
+        expect(
+          varLocal.imageBox.getMinIntrinsicWidth(double.infinity),
+          closeTo(2000.0, 1e-6),
+        );
+        expect(varLocal.overflow.debugIsOverflowing, isTrue);
+        expect(varLocal.imageBox, isNot(paints..rrect(color: sentinelFill)));
+
+        // 4. Failed remote fill-form with width="2000" height="1333" alt="x":
+        // compressible alt card, fill + rounded corners painted behind it,
+        // table fits.
+        final varAlt = await pumpPlaceholderTable(
+          '<img src="https://example.invalid/x.png" width="2000" height="1333" alt="x">',
+        );
+        expect(varAlt.imageBox.size.width, lessThan(tableHostWidth));
+        expect(varAlt.imageBox.getMinIntrinsicWidth(double.infinity), 0.0);
+        expect(varAlt.overflow.debugIsOverflowing, isFalse);
+        expect(find.text('x'), findsOneWidget);
+        final RRect expectedAltRRect = RRect.fromRectAndRadius(
+          Offset.zero & varAlt.imageBox.size,
+          Radius.circular(radius),
+        );
+        expect(
+          varAlt.imageBox,
+          paints
+            ..rrect(rrect: expectedAltRRect, color: sentinelFill)
+            ..clipRRect(rrect: expectedAltRRect),
+        );
+
+        // 5. Failed remote fill-form with width="2000" height="1333" alt=" ":
+        // 16 x 16 broken-image glyph alone with no visible text, table fits.
+        final varSpace = await pumpPlaceholderTable(
+          '<img src="https://example.invalid/x.png" width="2000" height="1333" alt=" ">',
+        );
+        expect(varSpace.imageBox.size, const Size(16.0, 16.0));
+        expect(varSpace.imageBox.getMinIntrinsicWidth(double.infinity), 0.0);
+        expect(varSpace.overflow.debugIsOverflowing, isFalse);
+        expect(
+          find.descendant(
+            of: find.byType(MarkdownPercentSizedImage),
+            matching: find.byType(Text),
+          ),
+          findsNothing,
+        );
       },
     );
   });

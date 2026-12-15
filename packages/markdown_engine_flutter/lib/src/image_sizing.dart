@@ -1,11 +1,15 @@
 /// @docImport 'delegates.dart';
+/// @docImport 'theme.dart';
 library;
 
 import 'dart:math' as math;
+import 'dart:ui' as ui;
 
-import 'package:flutter/rendering.dart' show RenderProxyBox;
+import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart' show ImageNode;
+
+import 'theme.dart' show MarkdownThemeData;
 
 const String _unsignedNumberSource = r'(\d+(?:\.\d+)?)';
 const String _numberSource = '\\+?$_unsignedNumberSource';
@@ -356,107 +360,214 @@ double? markdownPercentFraction(String? text) {
   return value >= 100 ? 1.0 : value / 100;
 }
 
-// The image box rule. Every image and image placeholder the engine draws
-// sits in the box built by `percentSizedImage`, which reports no min-content
-// width, so a table column shrinks it as a browser shrinks an image with a
-// percentage `max-width`. When an image's width is a percentage, the image
-// takes that share of the width its parent offers, and its pixel height is a
-// maximum height, not a fixed one: the box applies both, and the image widget
-// inside it takes no pixel width or height of its own, because a pixel width
-// would override the share and a pixel height would turn the cap into a
-// fixed height. Without a percentage, the pixel width and height go to the
-// image widget and the box lays it out as it is.
+// The image box rule. Every engine image, engine image placeholder, and
+// builder child wrapped in `sizeMarkdownImage` sits in the box built by
+// `percentSizedImage` (`MarkdownPercentSizedImage` / `RenderPercentSizedImage`),
+// which owns GitHub's file-view image box:
+// - Pixel attributes are clamped to at most 2000 (bare-integer pairs scaled
+//   proportionally, rounded; single or unit sides clamped independently).
+// - Fill-form images (`isMarkdownFillFormDestination` with two bare pixel
+//   sizes after the clamp) keep their attribute aspect ratio before and after
+//   decode, painted on `theme.effectiveImageBackground` under
+//   `theme.chromeMetrics.cardBorderRadius` rounded corners with the child
+//   clipped to the same rounded rectangle.
+// - Non-fill images take the attribute aspect ratio before decode when both
+//   pixel sizes are set, and their natural aspect ratio once decoded, with
+//   `height` acting as a maximum height (shrinking width proportionally when
+//   `height` alone binds).
+// - Images always report a min-content width of 0 so table columns shrink
+//   them. Engine placeholders wrapped in `MarkdownImagePlaceholderBox` follow
+//   the image's `alt`: with empty `alt` and a pixel width they take their
+//   clamped pixel size as both min-content and max-content width (uncapped by
+//   available width so tables scroll); with non-empty `alt` or without a pixel
+//   width they stay compressible (`minIntrinsicWidth == 0`).
 
-/// The pixel width the image widget takes for [node]: [ImageNode.width], or
-/// `null` when [fraction] is set.
-double? imagePixelWidth(double? fraction, ImageNode node) =>
-    fraction == null ? node.width?.toDouble() : null;
+/// Package-internal render-object marker wrapping engine image placeholders so
+/// an enclosing [RenderPercentSizedImage] distinguishes failed, local, or
+/// refused stand-ins from loading or decoded images and relayouts when an
+/// async `Image.errorBuilder` swaps a loading image for a placeholder.
+final class MarkdownImagePlaceholderBox extends SingleChildRenderObjectWidget {
+  /// Creates a [MarkdownImagePlaceholderBox].
+  const MarkdownImagePlaceholderBox({super.key, required Widget super.child});
 
-/// The pixel height the image widget takes for [node]: [ImageNode.height], or
-/// `null` when [fraction] is set, where the height is the box's cap.
-double? imagePixelHeight(double? fraction, ImageNode node) =>
-    fraction == null ? node.height?.toDouble() : null;
+  @override
+  RenderMarkdownImagePlaceholder createRenderObject(BuildContext context) =>
+      RenderMarkdownImagePlaceholder();
+}
 
-/// Wraps [child] in the engine's image box, a [MarkdownPercentSizedImage]: at
-/// [fraction] of the width its parent offers with [node]'s pixel height as
-/// the cap when [fraction] is set, and laid out as it is otherwise. Either
-/// way the box reports no min-content width.
-Widget percentSizedImage(double? fraction, ImageNode node, Widget child) =>
-    MarkdownPercentSizedImage(
-      fraction: fraction,
-      maxHeight: fraction == null ? null : node.height?.toDouble(),
-      child: child,
-    );
+/// Render object behind [MarkdownImagePlaceholderBox].
+final class RenderMarkdownImagePlaceholder extends RenderProxyBox {
+  RenderPercentSizedImage? _enclosingImageBox;
 
-/// Sizes [child] as the engine sizes an image it draws for [node], through
+  RenderPercentSizedImage? _findEnclosingImageBox() {
+    RenderObject? cursor = parent;
+    for (int hops = 0; cursor != null && hops < 16; hops++) {
+      if (cursor is RenderPercentSizedImage) {
+        return cursor;
+      }
+      cursor = cursor.parent;
+    }
+    return null;
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    final RenderPercentSizedImage? box = _findEnclosingImageBox();
+    _enclosingImageBox = box;
+    box?.markNeedsLayout();
+  }
+
+  @override
+  void detach() {
+    final RenderPercentSizedImage? box = _enclosingImageBox;
+    _enclosingImageBox = null;
+    super.detach();
+    if (box != null && box.attached) {
+      box.markNeedsLayout();
+    }
+  }
+}
+
+/// Wraps [child] in the engine's image box, a [MarkdownPercentSizedImage],
+/// applying GitHub's file-view image box geometry for [node] and painting
+/// [MarkdownThemeData.effectiveImageBackground] under
+/// [MarkdownChromeMetrics.cardBorderRadius] corners for fill-form images when
+/// [theme] is supplied.
+Widget percentSizedImage(
+  double? fraction,
+  ImageNode node,
+  Widget child, {
+  MarkdownThemeData? theme,
+}) {
+  final MarkdownImageAttributes attrs = resolveMarkdownImageAttributes(node);
+  return MarkdownPercentSizedImage(
+    fraction: fraction,
+    pixelWidth: attrs.pixelWidth,
+    maxHeight: attrs.maxHeight,
+    usesFillForm: attrs.usesFillForm,
+    hasEmptyAlt: node.alt.isEmpty,
+    theme: theme,
+    child: child,
+  );
+}
+
+/// Sizes [child] in the whole GitHub file-view image box for [node], through
 /// the same render box the engine uses for its own images.
 ///
-/// The sized child reports no min-content width, so it shrinks to a table
-/// column, as a browser shrinks an image with a percentage `max-width`; its
-/// max-content width is the child's own.
+/// The box owns every dimension of [node]:
 ///
-/// When [node]'s `width` is a percentage ([MarkdownImageRequest.widthFraction]
-/// is non-null), [child] takes that share of the width its parent offers, with
-/// [ImageNode.height] as a maximum height: under an unbounded width the child
-/// keeps its natural size, and dry-layout queries answer with the child's
-/// own, so the result is safe in table cells. Without a percentage width the
-/// box lays [child] out as it is.
+/// * Pixel widths and heights above 2000 are scaled down first (two bare
+///   whole-number sides scale together, rounded; a single side or a side with
+///   units clamps to 2000 independently), and percentage widths take that share
+///   of the width the parent offers (clamped to the container).
+/// * For an `http:` or `https:` address outside `github.com` and
+///   `gist.github.com`, or a `github.com/user-attachments/assets/` file, with
+///   both width and height as bare whole-number pixel values after the clamp,
+///   the box keeps the attribute aspect ratio before and after decode and, when
+///   [theme] is supplied, paints [MarkdownThemeData.effectiveImageBackground]
+///   under [MarkdownChromeMetrics.cardBorderRadius] rounded corners and clips
+///   [child] to the same rounded rectangle. Without [theme], no fill is drawn.
+/// * For any other image, the box takes the attribute ratio before decode when
+///   both pixel attributes are set, and the image's natural aspect ratio once
+///   decoded; `height` acts as a maximum height rather than a fixed height,
+///   shrinking the width to preserve the aspect ratio when `height` alone
+///   binds. Under an unbounded width, a percentage width keeps the natural
+///   width.
+/// * Every image box caps its width at the available width (`max-width: 100%`)
+///   and reports a min-content width of `0`, so a table column shrinks it as a
+///   browser shrinks an image with a percentage `max-width`; max-content width
+///   is the clamped pixel width when set, else the box's unbounded width.
 ///
-/// When [node] has a percentage width, [child] takes no pixel width or height
-/// of its own, because this function applies [ImageNode.height] as a cap: a
-/// child sized from `node.width` or `node.height` overrides the percentage or
-/// turns the cap into a fixed height. A 4:1 image at `width="50%" height="60"`
-/// in a 400-pixel column is 200x50 here, as the engine draws it, and 200x60 if
-/// [child] takes `height: 60`. Without a percentage, [child] takes
-/// `node.width` and `node.height` as it likes.
+/// Pass [child] with no pixel `width` or `height` of its own and with
+/// `fit: markdownImageFit(node)`: [child] should size under its incoming
+/// constraints like [RenderImage] (`constraints.smallest` until its natural
+/// size is known, then
+/// [BoxConstraints.constrainSizeAndAttemptToPreserveAspectRatio]).
 ///
-/// It sizes only. A standalone image paragraph already places builder output
-/// by the image's `align`; wrapping the child in an [Align] as well is not
-/// needed. Wrap a child once: two calls nest two boxes, a share of a share.
-/// The engine applies a percentage width only to the images it draws, not to
-/// its refusal placeholders: a builder that wants the same result wraps only
-/// the image it draws ([MarkdownImageRequest.refusal] is `null`).
+/// This helper sizes only. A standalone image paragraph already places builder
+/// output by the image's `align`; wrapping [child] in an [Align] is not needed.
+/// Wrap a child once, and only the image the builder draws
+/// ([MarkdownImageRequest.refusal] is `null`) to match the engine's refusal
+/// placeholder sizing.
 ///
 /// ```dart
 /// imageRequestBuilder: (BuildContext context, MarkdownImageRequest request) =>
 ///     request.refusal != null
 ///         ? null
-///         : sizeMarkdownImage(request.node, MyImage(request.destination)),
+///         : sizeMarkdownImage(
+///             request.node,
+///             Image.network(
+///               request.destination,
+///               fit: markdownImageFit(request.node),
+///             ),
+///             theme: MarkdownTheme.of(context),
+///           ),
 /// ```
-Widget sizeMarkdownImage(ImageNode node, Widget child) =>
-    percentSizedImage(markdownPercentFraction(node.widthText), node, child);
+Widget sizeMarkdownImage(
+  ImageNode node,
+  Widget child, {
+  MarkdownThemeData? theme,
+}) {
+  final MarkdownImageAttributes attrs = resolveMarkdownImageAttributes(node);
+  return MarkdownPercentSizedImage(
+    fraction: attrs.widthFraction,
+    pixelWidth: attrs.pixelWidth,
+    maxHeight: attrs.maxHeight,
+    usesFillForm: attrs.usesFillForm,
+    hasEmptyAlt: node.alt.isEmpty,
+    theme: theme,
+    child: child,
+  );
+}
 
-/// The engine's image box: it sizes [child] to [fraction] of the width its
-/// parent offers, as an HTML `width="50%"` image with `height: auto` does,
-/// and caps its height at [maxHeight] when set; with no [fraction] it lays
-/// [child] out as it is and [maxHeight] does not apply.
-///
-/// The box reports no min-content width in either mode, so a table column
-/// shrinks it. Under an unbounded width there is no container to take a
-/// percentage of, so the child keeps its natural size; the max-content width
-/// is the child's natural width for the same reason. The engine applies it
-/// only through [percentSizedImage].
+/// The engine's image box implementing GitHub's file-view image sizing,
+/// fill-form background painting, and `alt`-driven placeholder sizing.
 @visibleForTesting
 final class MarkdownPercentSizedImage extends SingleChildRenderObjectWidget {
   /// Creates a [MarkdownPercentSizedImage].
   const MarkdownPercentSizedImage({
     super.key,
     required this.fraction,
+    this.pixelWidth,
     this.maxHeight,
+    this.usesFillForm = false,
+    this.hasEmptyAlt = false,
+    this.theme,
     required Widget super.child,
   });
 
-  /// Share of the available width, in `(0, 1]`, or `null` to lay the child
-  /// out as it is.
+  /// Share of the available width, in `(0, 1]`, or `null` when width is not
+  /// percentage-driven.
   final double? fraction;
 
-  /// Largest height the child may take under a [fraction], or `null` for no
-  /// cap.
+  /// Clamped pixel or unit width, or `null` when absent or percentage-driven.
+  final double? pixelWidth;
+
+  /// Clamped maximum pixel height, or `null` when absent or a percentage.
   final double? maxHeight;
+
+  /// Whether both pixel sizes are bare whole-number digit strings after the
+  /// 2000-pixel clamp and the destination is in GitHub's fill form.
+  final bool usesFillForm;
+
+  /// Whether the image node's `alt` attribute is empty (`node.alt.isEmpty`).
+  final bool hasEmptyAlt;
+
+  /// Optional theme supplying [MarkdownThemeData.effectiveImageBackground] and
+  /// [MarkdownChromeMetrics.cardBorderRadius] for fill-form images.
+  final MarkdownThemeData? theme;
 
   @override
   RenderObject createRenderObject(BuildContext context) =>
-      RenderPercentSizedImage(fraction, maxHeight);
+      RenderPercentSizedImage(
+        fraction,
+        maxHeight,
+        pixelWidth: pixelWidth,
+        usesFillForm: usesFillForm,
+        hasEmptyAlt: hasEmptyAlt,
+        theme: theme,
+      );
 
   @override
   void updateRenderObject(
@@ -465,20 +576,44 @@ final class MarkdownPercentSizedImage extends SingleChildRenderObjectWidget {
   ) {
     renderObject
       ..fraction = fraction
-      ..maxHeight = maxHeight;
+      ..pixelWidth = pixelWidth
+      ..maxHeight = maxHeight
+      ..usesFillForm = usesFillForm
+      ..hasEmptyAlt = hasEmptyAlt
+      ..theme = theme;
   }
 }
 
 /// Render object behind [MarkdownPercentSizedImage].
 final class RenderPercentSizedImage extends RenderProxyBox {
-  RenderPercentSizedImage(this._fraction, this._maxHeight);
+  /// Creates a [RenderPercentSizedImage].
+  RenderPercentSizedImage(
+    this._fraction,
+    this._maxHeight, {
+    this._pixelWidth,
+    this._usesFillForm = false,
+    this._hasEmptyAlt = false,
+    this._theme,
+  });
 
   double? _fraction;
+  double? _pixelWidth;
   double? _maxHeight;
+  bool _usesFillForm;
+  bool _hasEmptyAlt;
+  MarkdownThemeData? _theme;
+  final LayerHandle<ClipRRectLayer> _clipLayer = LayerHandle<ClipRRectLayer>();
 
   set fraction(double? value) {
     if (_fraction != value) {
       _fraction = value;
+      markNeedsLayout();
+    }
+  }
+
+  set pixelWidth(double? value) {
+    if (_pixelWidth != value) {
+      _pixelWidth = value;
       markNeedsLayout();
     }
   }
@@ -490,33 +625,405 @@ final class RenderPercentSizedImage extends RenderProxyBox {
     }
   }
 
-  BoxConstraints _childConstraints(BoxConstraints c) {
-    final double? fraction = _fraction;
-    if (fraction == null) {
-      return c;
+  set usesFillForm(bool value) {
+    if (_usesFillForm != value) {
+      _usesFillForm = value;
+      markNeedsLayout();
     }
-    final double cap = _maxHeight == null
-        ? c.maxHeight
-        : math.min(c.maxHeight, _maxHeight!);
-    final double minHeight = math.min(c.minHeight, cap);
-    if (!c.hasBoundedWidth) {
-      return BoxConstraints(
-        minWidth: c.minWidth,
-        minHeight: minHeight,
-        maxHeight: cap,
-      );
+  }
+
+  set hasEmptyAlt(bool value) {
+    if (_hasEmptyAlt != value) {
+      _hasEmptyAlt = value;
+      markNeedsLayout();
     }
-    final double width = (c.maxWidth * fraction).clamp(c.minWidth, c.maxWidth);
-    return BoxConstraints(
-      minWidth: width,
-      maxWidth: width,
-      minHeight: minHeight,
-      maxHeight: cap,
-    );
+  }
+
+  set theme(MarkdownThemeData? value) {
+    if (_theme == value) {
+      return;
+    }
+    _theme = value;
+    if (_usesFillForm) {
+      markNeedsPaint();
+    }
   }
 
   @override
-  double computeMinIntrinsicWidth(double height) => 0.0;
+  void dispose() {
+    _clipLayer.layer = null;
+    super.dispose();
+  }
+
+  ({bool isPlaceholder, RenderImage? renderImage, bool isAspectRatio})
+  _inspectChild(RenderBox root) {
+    RenderBox? cursor = root;
+    for (int hops = 0; cursor != null && hops < 16; hops++) {
+      if (cursor is RenderMarkdownImagePlaceholder) {
+        return (isPlaceholder: true, renderImage: null, isAspectRatio: false);
+      }
+      if (cursor is RenderImage) {
+        return (
+          isPlaceholder: false,
+          renderImage: cursor,
+          isAspectRatio: false,
+        );
+      }
+      if (cursor is RenderAspectRatio) {
+        return (isPlaceholder: false, renderImage: null, isAspectRatio: true);
+      }
+      if (cursor is RenderProxyBox &&
+          cursor is! RenderConstrainedBox &&
+          cursor is! RenderLimitedBox &&
+          cursor is! RenderFittedBox) {
+        cursor = cursor.child;
+      } else {
+        break;
+      }
+    }
+    return (isPlaceholder: false, renderImage: null, isAspectRatio: false);
+  }
+
+  ({double w, double h})? _naturalSize(
+    RenderBox child,
+    RenderImage? renderImage,
+    BoxConstraints c, {
+    bool isAspectRatio = false,
+  }) {
+    if (renderImage != null) {
+      final ui.Image? img = renderImage.image;
+      if (img != null && img.width > 0 && img.height > 0) {
+        final double scale = renderImage.scale > 0.0 ? renderImage.scale : 1.0;
+        return (
+          w: img.width.toDouble() / scale,
+          h: img.height.toDouble() / scale,
+        );
+      }
+      return null;
+    }
+    if (!isAspectRatio) {
+      try {
+        final Size unconstrained = child.getDryLayout(const BoxConstraints());
+        if (unconstrained.width.isFinite &&
+            unconstrained.height.isFinite &&
+            unconstrained.width > 0.0 &&
+            unconstrained.height > 0.0) {
+          return (w: unconstrained.width, h: unconstrained.height);
+        }
+      } on Object {
+        // Child rejects unbounded dry layout; fall through to bounded-width
+        // probe below.
+      }
+    }
+    if (c.hasBoundedWidth && c.maxWidth > 0.0) {
+      final double probeWidth = c.maxWidth;
+      try {
+        final Size atWidth = child.getDryLayout(
+          BoxConstraints(minWidth: probeWidth, maxWidth: probeWidth),
+        );
+        if (atWidth.height.isFinite && atWidth.height > 0.0) {
+          return (w: probeWidth, h: atWidth.height);
+        }
+      } on Object {
+        return null;
+      }
+    }
+    return null;
+  }
+
+  ({BoxConstraints childConstraints, Size? boxSize}) _resolveLayout(
+    RenderBox child,
+    BoxConstraints c,
+  ) {
+    final ({bool isPlaceholder, RenderImage? renderImage, bool isAspectRatio})
+    info = _inspectChild(child);
+
+    if (info.isPlaceholder) {
+      if (_hasEmptyAlt && _pixelWidth != null) {
+        final double w = _pixelWidth!;
+        final double? h = _maxHeight;
+        if (h != null) {
+          final Size box = c.constrain(Size(w, h));
+          return (childConstraints: BoxConstraints.tight(box), boxSize: box);
+        }
+        final double boxW = c.constrainWidth(w);
+        return (
+          childConstraints: BoxConstraints(
+            minWidth: boxW,
+            maxWidth: boxW,
+            minHeight: c.minHeight,
+            maxHeight: c.maxHeight,
+          ),
+          boxSize: null,
+        );
+      }
+      return (childConstraints: c, boxSize: null);
+    }
+
+    final double avail = c.maxWidth;
+    final RenderImage? renderImage = info.renderImage;
+
+    // Fill-form image with two bare pixel sizes: attribute aspect ratio before
+    // and after decode.
+    if (_usesFillForm && _pixelWidth != null && _maxHeight != null) {
+      final double wAttr = _pixelWidth!;
+      final double hAttr = _maxHeight!;
+      final double w = c.constrainWidth(
+        avail.isFinite ? math.min(wAttr, avail) : wAttr,
+      );
+      final double h = w * (hAttr / wAttr);
+      final Size box = c.constrain(Size(w, h));
+      final BoxConstraints childC =
+          renderImage != null && renderImage.image == null
+          ? BoxConstraints(
+              minWidth: box.width,
+              maxWidth: box.width,
+              minHeight: box.height,
+            )
+          : BoxConstraints.tight(box);
+      return (childConstraints: childC, boxSize: box);
+    }
+
+    final ({double w, double h})? nat = _naturalSize(
+      child,
+      renderImage,
+      c,
+      isAspectRatio: info.isAspectRatio,
+    );
+
+    // Pre-decode (natural size unknown).
+    if (nat == null) {
+      if (_pixelWidth != null && _maxHeight != null) {
+        final double wAttr = _pixelWidth!;
+        final double hAttr = _maxHeight!;
+        final double w = c.constrainWidth(
+          avail.isFinite ? math.min(wAttr, avail) : wAttr,
+        );
+        final double h = w * (hAttr / wAttr);
+        final Size box = c.constrain(Size(w, h));
+        // Keep maxHeight unbounded for pre-decode RenderImage so it does not
+        // become a tight relayout boundary and notifies this box on decode.
+        final BoxConstraints childC = renderImage != null
+            ? BoxConstraints(
+                minWidth: box.width,
+                maxWidth: box.width,
+                minHeight: box.height,
+              )
+            : BoxConstraints.tight(box);
+        return (childConstraints: childC, boxSize: box);
+      }
+      if (_pixelWidth != null) {
+        final double w = c.constrainWidth(
+          avail.isFinite ? math.min(_pixelWidth!, avail) : _pixelWidth!,
+        );
+        return (
+          childConstraints: BoxConstraints(
+            minWidth: w,
+            maxWidth: w,
+            minHeight: c.minHeight,
+            maxHeight: c.maxHeight,
+          ),
+          boxSize: null,
+        );
+      }
+      if (_fraction != null) {
+        final double cap = _maxHeight == null
+            ? c.maxHeight
+            : math.min(c.maxHeight, math.max(_maxHeight!, c.minHeight));
+        final double minH = math.min(c.minHeight, cap);
+        if (avail.isFinite) {
+          final double w = (avail * _fraction!).clamp(c.minWidth, avail);
+          return (
+            childConstraints: BoxConstraints(
+              minWidth: w,
+              maxWidth: w,
+              minHeight: minH,
+              maxHeight: cap,
+            ),
+            boxSize: null,
+          );
+        }
+        return (
+          childConstraints: BoxConstraints(
+            minWidth: c.minWidth,
+            maxWidth: c.maxWidth,
+            minHeight: minH,
+            maxHeight: cap,
+          ),
+          boxSize: null,
+        );
+      }
+      if (_maxHeight != null) {
+        final double cap = math.min(
+          c.maxHeight,
+          math.max(_maxHeight!, c.minHeight),
+        );
+        final double minH = math.min(c.minHeight, cap);
+        return (
+          childConstraints: BoxConstraints(
+            minWidth: c.minWidth,
+            maxWidth: c.maxWidth,
+            minHeight: minH,
+            maxHeight: cap,
+          ),
+          boxSize: null,
+        );
+      }
+      return (childConstraints: c, boxSize: null);
+    }
+
+    // Decoded non-fill image with a set width (pixel/unit width, or bounded
+    // percentage share).
+    final bool hasPixelWidth = _pixelWidth != null;
+    final bool hasBoundedFraction = _fraction != null && avail.isFinite;
+    if (hasPixelWidth || hasBoundedFraction) {
+      final double w = hasPixelWidth
+          ? c.constrainWidth(
+              avail.isFinite ? math.min(_pixelWidth!, avail) : _pixelWidth!,
+            )
+          : (avail * _fraction!).clamp(c.minWidth, avail);
+      double h = w * (nat.h / nat.w);
+      if (_maxHeight != null && h > _maxHeight!) {
+        h = _maxHeight!;
+      }
+      final Size box = c.constrain(Size(w, h));
+      if (renderImage == null) {
+        return (childConstraints: BoxConstraints.tight(box), boxSize: box);
+      }
+      final double cap = _maxHeight == null
+          ? c.maxHeight
+          : math.min(c.maxHeight, math.max(_maxHeight!, c.minHeight));
+      final double minH = math.min(c.minHeight, cap);
+      return (
+        childConstraints: BoxConstraints(
+          minWidth: box.width,
+          maxWidth: box.width,
+          minHeight: minH,
+          maxHeight: cap,
+        ),
+        boxSize: box,
+      );
+    }
+
+    // Decoded non-fill image with maxHeight alone (or unbounded percentage with
+    // maxHeight): shrink width proportionally when maxHeight binds.
+    if (_maxHeight != null) {
+      final double widthScale = avail.isFinite ? avail / nat.w : 1.0;
+      final double heightScale = _maxHeight! / nat.h;
+      final double scale = math.min(1.0, math.min(widthScale, heightScale));
+      final Size box = c.constrain(Size(nat.w * scale, nat.h * scale));
+      if (renderImage == null) {
+        return (childConstraints: BoxConstraints.tight(box), boxSize: box);
+      }
+      final double cap = math.min(
+        c.maxHeight,
+        math.max(_maxHeight!, c.minHeight),
+      );
+      final double minH = math.min(c.minHeight, cap);
+      return (
+        childConstraints: BoxConstraints(
+          minWidth: c.minWidth,
+          maxWidth: c.maxWidth,
+          minHeight: minH,
+          maxHeight: cap,
+        ),
+        boxSize: box,
+      );
+    }
+
+    // Decoded image with neither width nor height attributes (or unbounded
+    // percentage without maxHeight).
+    final double scale = avail.isFinite ? math.min(1.0, avail / nat.w) : 1.0;
+    final Size box = c.constrain(Size(nat.w * scale, nat.h * scale));
+    if (renderImage == null) {
+      return (childConstraints: BoxConstraints.tight(box), boxSize: box);
+    }
+    return (childConstraints: c, boxSize: box);
+  }
+
+  @override
+  double computeMinIntrinsicWidth(double height) {
+    final RenderBox? child = this.child;
+    if (child == null) {
+      return 0.0;
+    }
+    final ({bool isPlaceholder, RenderImage? renderImage, bool isAspectRatio})
+    info = _inspectChild(child);
+    if (info.isPlaceholder && _hasEmptyAlt && _pixelWidth != null) {
+      return _pixelWidth!;
+    }
+    return 0.0;
+  }
+
+  @override
+  double computeMaxIntrinsicWidth(double height) {
+    final RenderBox? child = this.child;
+    if (child == null) {
+      return 0.0;
+    }
+    final ({bool isPlaceholder, RenderImage? renderImage, bool isAspectRatio})
+    info = _inspectChild(child);
+    if (info.isPlaceholder) {
+      if (_hasEmptyAlt && _pixelWidth != null) {
+        return _pixelWidth!;
+      }
+      return child.getMaxIntrinsicWidth(height);
+    }
+    if (_pixelWidth != null) {
+      return _pixelWidth!;
+    }
+    if (_maxHeight != null) {
+      final ({double w, double h})? nat = _naturalSize(
+        child,
+        info.renderImage,
+        const BoxConstraints(),
+        isAspectRatio: info.isAspectRatio,
+      );
+      if (nat != null) {
+        final double scale = math.min(1.0, _maxHeight! / nat.h);
+        return nat.w * scale;
+      }
+    }
+    return child.getMaxIntrinsicWidth(height);
+  }
+
+  @override
+  double computeMinIntrinsicHeight(double width) {
+    final RenderBox? child = this.child;
+    if (child == null) {
+      return 0.0;
+    }
+    final ({BoxConstraints childConstraints, Size? boxSize}) resolved =
+        _resolveLayout(child, BoxConstraints(maxWidth: width));
+    if (resolved.boxSize != null) {
+      return resolved.boxSize!.height;
+    }
+    final double childH = child.getMinIntrinsicHeight(
+      resolved.childConstraints.maxWidth,
+    );
+    return resolved.childConstraints.maxHeight.isFinite
+        ? math.min(childH, resolved.childConstraints.maxHeight)
+        : childH;
+  }
+
+  @override
+  double computeMaxIntrinsicHeight(double width) {
+    final RenderBox? child = this.child;
+    if (child == null) {
+      return 0.0;
+    }
+    final ({BoxConstraints childConstraints, Size? boxSize}) resolved =
+        _resolveLayout(child, BoxConstraints(maxWidth: width));
+    if (resolved.boxSize != null) {
+      return resolved.boxSize!.height;
+    }
+    final double childH = child.getMaxIntrinsicHeight(
+      resolved.childConstraints.maxWidth,
+    );
+    return resolved.childConstraints.maxHeight.isFinite
+        ? math.min(childH, resolved.childConstraints.maxHeight)
+        : childH;
+  }
 
   @override
   void performLayout() {
@@ -525,8 +1032,10 @@ final class RenderPercentSizedImage extends RenderProxyBox {
       size = constraints.smallest;
       return;
     }
-    child.layout(_childConstraints(constraints), parentUsesSize: true);
-    size = constraints.constrain(child.size);
+    final ({BoxConstraints childConstraints, Size? boxSize}) resolved =
+        _resolveLayout(child, constraints);
+    child.layout(resolved.childConstraints, parentUsesSize: true);
+    size = resolved.boxSize ?? constraints.constrain(child.size);
   }
 
   @override
@@ -535,14 +1044,56 @@ final class RenderPercentSizedImage extends RenderProxyBox {
     if (child == null) {
       return constraints.smallest;
     }
-    return constraints.constrain(
-      child.getDryLayout(_childConstraints(constraints)),
-    );
+    final ({BoxConstraints childConstraints, Size? boxSize}) resolved =
+        _resolveLayout(child, constraints);
+    return resolved.boxSize ??
+        constraints.constrain(child.getDryLayout(resolved.childConstraints));
   }
 
   @override
   double? computeDryBaseline(
     BoxConstraints constraints,
     TextBaseline baseline,
-  ) => child?.getDryBaseline(_childConstraints(constraints), baseline);
+  ) {
+    final RenderBox? child = this.child;
+    if (child == null) {
+      return null;
+    }
+    final ({BoxConstraints childConstraints, Size? boxSize}) resolved =
+        _resolveLayout(child, constraints);
+    return child.getDryBaseline(resolved.childConstraints, baseline);
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final MarkdownThemeData? theme = _theme;
+    if (!_usesFillForm || theme == null || size.isEmpty) {
+      _clipLayer.layer = null;
+      super.paint(context, offset);
+      return;
+    }
+    final double radius = theme.chromeMetrics.cardBorderRadius;
+    final Paint fillPaint = Paint()..color = theme.effectiveImageBackground;
+    final Rect localRect = Offset.zero & size;
+    final Rect paintRect = offset & size;
+    if (radius > 0.0) {
+      final Radius corner = Radius.circular(radius);
+      context.canvas.drawRRect(
+        RRect.fromRectAndRadius(paintRect, corner),
+        fillPaint,
+      );
+      _clipLayer.layer = context.pushClipRRect(
+        needsCompositing,
+        offset,
+        localRect,
+        RRect.fromRectAndRadius(localRect, corner),
+        super.paint,
+        oldLayer: _clipLayer.layer,
+      );
+    } else {
+      _clipLayer.layer = null;
+      context.canvas.drawRect(paintRect, fillPaint);
+      super.paint(context, offset);
+    }
+  }
 }

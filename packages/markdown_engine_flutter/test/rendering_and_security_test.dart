@@ -1354,8 +1354,10 @@ Hidden keyboard body[^k1].
 
         // Verify <img width="72" height="48"> dimensions and decoded bytes.
         final Image imgWidget = tester.widget<Image>(find.byType(Image));
-        expect(imgWidget.width, 72.0);
-        expect(imgWidget.height, 48.0);
+        expect(imgWidget.width, isNull);
+        expect(imgWidget.height, isNull);
+        expect(imgWidget.fit, BoxFit.contain);
+        expect(tester.getSize(find.byType(Image)), const Size(72.0, 48.0));
         final Uint8List firstBytes = (imgWidget.image as MemoryImage).bytes;
 
         // Verify #fragment link triggers BOTH automatic controller scroll AND onTapLink.
@@ -2807,8 +2809,10 @@ Hidden keyboard body[^k1].
         // Only the safe data:image renders as an Image; remote <picture> is blocked.
         expect(find.byType(Image), findsOneWidget);
         final Image sizedDataImg = tester.widget<Image>(find.byType(Image));
-        expect(sizedDataImg.width, 72.0);
-        expect(sizedDataImg.height, 48.0);
+        expect(sizedDataImg.width, isNull);
+        expect(sizedDataImg.height, isNull);
+        expect(sizedDataImg.fit, BoxFit.contain);
+        expect(tester.getSize(find.byType(Image)), const Size(72.0, 48.0));
 
         // Centered bold text has TextAlign.center and FontWeight.w700.
         final Text centeredBold = tester.widget<Text>(

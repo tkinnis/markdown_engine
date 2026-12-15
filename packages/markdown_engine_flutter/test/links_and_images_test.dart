@@ -1132,21 +1132,31 @@ void main() {
       });
     }
 
-    testWidgets('a numeric width keeps the plain Image', (
-      WidgetTester tester,
-    ) async {
-      await _pump(
-        tester,
-        _View.scrollable,
-        '<img src="$_png" width="240" alt="x">',
-        options: htmlData,
-      );
-      expect(percentWrappers(), findsNothing);
-      expect(
-        tester.widget<Image>(find.byType(Image, skipOffstage: false)).width,
-        240,
-      );
-    });
+    testWidgets(
+      'a numeric width sizes through the image box without Image.width',
+      (WidgetTester tester) async {
+        await _pump(
+          tester,
+          _View.scrollable,
+          '<img src="$_png" width="240" alt="x">',
+          options: htmlData,
+        );
+        expect(percentWrappers(), findsNothing);
+        final Image img = tester.widget<Image>(
+          find.byType(Image, skipOffstage: false),
+        );
+        expect(img.width, isNull);
+        expect(img.height, isNull);
+        expect(img.fit, BoxFit.contain);
+        final MarkdownPercentSizedImage box = tester
+            .widget<MarkdownPercentSizedImage>(
+              find.byType(MarkdownPercentSizedImage, skipOffstage: false),
+            );
+        expect(box.fraction, isNull);
+        expect(box.pixelWidth, 240.0);
+        expect((await imageSize(tester)).width, 240.0);
+      },
+    );
 
     const List<(String?, double?)> grammar = <(String?, double?)>[
       ('50%', 0.5),
@@ -1290,6 +1300,9 @@ void main() {
       WidgetTester tester,
     ) async {
       // Mutation: swap the render box for a LayoutBuilder.
+      // Under Center (800 px wide), IntrinsicHeight queries
+      // getMaxIntrinsicHeight(800) = 800 * 0.5 * (20 / 80) = 100 while
+      // IntrinsicWidth queries getMaxIntrinsicWidth(100) = 80.
       await tester.pumpWidget(
         const Directionality(
           textDirection: TextDirection.ltr,
@@ -1310,7 +1323,77 @@ void main() {
         tester.getSize(
           find.byType(MarkdownPercentSizedImage, skipOffstage: false),
         ),
+        const Size(80, 100),
+      );
+      // Under an unbounded IntrinsicHeight alone, getMaxIntrinsicHeight(inf)
+      // has no bounded container width and keeps the natural 80 x 20 size.
+      await tester.pumpWidget(
+        const Directionality(
+          textDirection: TextDirection.ltr,
+          child: UnconstrainedBox(
+            child: IntrinsicHeight(
+              child: MarkdownPercentSizedImage(
+                fraction: 0.5,
+                child: SizedBox(width: 80, height: 20),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(tester.takeException(), isNull);
+      expect(
+        tester.getSize(
+          find.byType(MarkdownPercentSizedImage, skipOffstage: false),
+        ),
         const Size(80, 20),
+      );
+      // Under an unbounded IntrinsicWidth alone, getMaxIntrinsicWidth(inf) is
+      // 80 and tightening width to 80 keeps the natural 80 x 20 size.
+      await tester.pumpWidget(
+        const Directionality(
+          textDirection: TextDirection.ltr,
+          child: UnconstrainedBox(
+            child: IntrinsicWidth(
+              child: MarkdownPercentSizedImage(
+                fraction: 0.5,
+                child: SizedBox(width: 80, height: 20),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(tester.takeException(), isNull);
+      expect(
+        tester.getSize(
+          find.byType(MarkdownPercentSizedImage, skipOffstage: false),
+        ),
+        const Size(80, 20),
+      );
+      // Under UnconstrainedBox -> IntrinsicHeight -> IntrinsicWidth,
+      // IntrinsicWidth resolves !width.isFinite via getMaxIntrinsicWidth(inf)
+      // = 80 before querying getMaxIntrinsicHeight(80) = 80 * 0.5 * (20 / 80)
+      // = 10.
+      await tester.pumpWidget(
+        const Directionality(
+          textDirection: TextDirection.ltr,
+          child: UnconstrainedBox(
+            child: IntrinsicHeight(
+              child: IntrinsicWidth(
+                child: MarkdownPercentSizedImage(
+                  fraction: 0.5,
+                  child: SizedBox(width: 80, height: 20),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(tester.takeException(), isNull);
+      expect(
+        tester.getSize(
+          find.byType(MarkdownPercentSizedImage, skipOffstage: false),
+        ),
+        const Size(80, 10),
       );
     });
 
@@ -1577,19 +1660,20 @@ void main() {
           );
 
       test('a node without a percentage width returns the box with no '
-          'fraction around the child', () {
-        // Mutations: a default fraction of 1.0; the height cap applied
-        // without a fraction; the child returned itself.
+          'fraction and keeps pixel sizing around the child', () {
+        // Mutations: a default fraction of 1.0; dropping maxHeight or
+        // pixelWidth on non-percentage nodes; returning the child itself.
         const SizedBox child = SizedBox();
-        for (final String? text in <String?>[
-          null,
-          '240',
-          '240px',
-          '0%',
-          '+50%',
-          '50',
-          'abc%',
-        ]) {
+        const List<(String?, double?)> cases = <(String?, double?)>[
+          (null, null),
+          ('240', 240.0),
+          ('240px', 240.0),
+          ('0%', null),
+          ('+50%', null),
+          ('50', 50.0),
+          ('abc%', null),
+        ];
+        for (final (String? text, double? expectedWidth) in cases) {
           final Widget sized = sizeMarkdownImage(
             node(widthText: text, height: 60),
             child,
@@ -1598,7 +1682,8 @@ void main() {
           final MarkdownPercentSizedImage box =
               sized as MarkdownPercentSizedImage;
           expect(box.fraction, isNull, reason: '$text');
-          expect(box.maxHeight, isNull, reason: '$text');
+          expect(box.pixelWidth, expectedWidth, reason: '$text');
+          expect(box.maxHeight, 60.0, reason: '$text');
           expect(box.child, same(child), reason: '$text');
         }
       });
@@ -1673,7 +1758,9 @@ void main() {
             const SizedBox(),
           ) as MarkdownPercentSizedImage;
           expect(helper.fraction, engine.fraction, reason: '$i');
+          expect(helper.pixelWidth, engine.pixelWidth, reason: '$i');
           expect(helper.maxHeight, engine.maxHeight, reason: '$i');
+          expect(helper.usesFillForm, engine.usesFillForm, reason: '$i');
         }
         expect(
           <double?>[
@@ -1848,9 +1935,8 @@ void main() {
         testWidgets('a percent width owns both pixel dimensions in $view', (
           WidgetTester tester,
         ) async {
-          // Mutations: imagePixelHeight ignores the fraction, so the drawn
-          // Image takes height 60; the builder's child takes
-          // height: node.height.
+          // Mutations: passing node.width or node.height directly to the drawn
+          // Image; ignoring maxHeight on the image box.
           for (final String source in <String>[
             '<img src="$wide" width="50%" height="60" alt="w">\n',
             'text <img src="$wide" width="50%" height="60" alt="w"> text\n',
@@ -1902,8 +1988,7 @@ void main() {
 
       testWidgets('a hand-built node with a percent and a pixel width draws '
           'the Image without either pixel size', (WidgetTester tester) async {
-        // Mutations: imagePixelWidth or imagePixelHeight ignores the
-        // fraction.
+        // Mutation: passing node.width or node.height directly to Image.memory.
         late Widget drawn;
         await tester.pumpWidget(
           MaterialApp(
@@ -1988,6 +2073,84 @@ void main() {
           tester.getSize(find.byKey(const ValueKey<String>('child'))),
           const Size(80, 20),
         );
+        // Under an unbounded IntrinsicHeight or IntrinsicWidth parent, the
+        // percentage share has no bounded container width and keeps the
+        // natural 80 x 20 size.
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: UnconstrainedBox(
+              child: IntrinsicHeight(
+                child: sizeMarkdownImage(
+                  node(widthText: '50%'),
+                  const SizedBox(
+                    key: ValueKey<String>('child'),
+                    width: 80,
+                    height: 20,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(tester.takeException(), isNull);
+        expect(
+          tester.getSize(find.byKey(const ValueKey<String>('child'))),
+          const Size(80, 20),
+        );
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: UnconstrainedBox(
+              child: IntrinsicWidth(
+                child: sizeMarkdownImage(
+                  node(widthText: '50%'),
+                  const SizedBox(
+                    key: ValueKey<String>('child'),
+                    width: 80,
+                    height: 20,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(tester.takeException(), isNull);
+        expect(
+          tester.getSize(find.byKey(const ValueKey<String>('child'))),
+          const Size(80, 20),
+        );
+        // Under UnconstrainedBox -> IntrinsicHeight -> IntrinsicWidth,
+        // IntrinsicWidth resolves !width.isFinite via getMaxIntrinsicWidth(inf)
+        // = 80 before querying getMaxIntrinsicHeight(80) = 80 * 0.5 * (20 / 80)
+        // = 10.
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: UnconstrainedBox(
+              child: IntrinsicHeight(
+                child: IntrinsicWidth(
+                  child: sizeMarkdownImage(
+                    node(widthText: '50%'),
+                    const SizedBox(
+                      key: ValueKey<String>('child'),
+                      width: 80,
+                      height: 20,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        expect(tester.takeException(), isNull);
+        expect(
+          tester.getSize(find.byKey(const ValueKey<String>('child'))),
+          const Size(80, 10),
+        );
+        // Under Center (800 px wide), IntrinsicHeight queries
+        // getMaxIntrinsicHeight(800) = 800 * 0.5 * (20 / 80) = 100 while
+        // IntrinsicWidth queries getMaxIntrinsicWidth(100) = 80.
         await tester.pumpWidget(
           Directionality(
             textDirection: TextDirection.ltr,
@@ -2010,7 +2173,7 @@ void main() {
         expect(tester.takeException(), isNull);
         expect(
           tester.getSize(find.byKey(const ValueKey<String>('child'))),
-          const Size(80, 20),
+          const Size(80, 100),
         );
       });
 
@@ -2097,9 +2260,10 @@ void main() {
     });
 
     // A builder child sized through sizeMarkdownImage reports no min-content
-    // width, so a table column shrinks it. Mutation: sizeMarkdownImage
-    // returns its child unchanged when there is no fraction -> the box is
-    // the Image's, whose min intrinsic width is 2400.
+    // width and clamps pixel widths to 2000, so a table column shrinks it.
+    // Mutation: sizeMarkdownImage returns its child unchanged when there is no
+    // fraction, or skips the 2000 clamp -> max intrinsic width diverges or the
+    // box reports a non-zero min intrinsic width.
     testWidgets('a sized builder image reports no min-content width', (
       WidgetTester tester,
     ) async {
@@ -2108,13 +2272,14 @@ void main() {
       await _pump(
         tester,
         _View.scrollable,
-        '![x](a.png)\n',
+        '<img src="a.png" width="2400" height="1600" alt="x">\n',
+        options: _html,
         width: 900,
         delegates: MarkdownBuilderDelegates(
           imageRequestBuilder: (BuildContext c, MarkdownImageRequest r) =>
               returned = sizeMarkdownImage(
                 r.node,
-                Image.memory(bytes, width: 2400, height: 1600),
+                Image.memory(bytes, fit: markdownImageFit(r.node)),
               ),
         ),
       );
@@ -2123,7 +2288,7 @@ void main() {
         find.byWidget(returned!, skipOffstage: false),
       );
       expect(box.getMinIntrinsicWidth(double.infinity), 0);
-      expect(box.getMaxIntrinsicWidth(double.infinity), 2400);
+      expect(box.getMaxIntrinsicWidth(double.infinity), 2000);
       expect(box.size.width, lessThanOrEqualTo(900));
     });
 
@@ -2224,8 +2389,8 @@ void main() {
     );
 
     // Mutation: sizeMarkdownImage returns its child unchanged when there is no
-    // percentage -> Image.memory(width: 2400) keeps min intrinsic 2400 and
-    // overflows the 900 px single-column table.
+    // percentage, or reports non-zero min intrinsic width -> the 2400x1600
+    // image does not shrink to the 900 px single-column table.
     testWidgets(
       'sizeMarkdownImage inside imageRequestBuilder shrinks a wide image to a 900 px single-column table',
       (WidgetTester tester) async {
@@ -2238,13 +2403,14 @@ void main() {
         await _pump(
           tester,
           _View.scrollable,
-          '| H |\n| - |\n| ![x](a.png) |\n',
+          '| H |\n| - |\n| <img src="a.png" width="2400" height="1600" alt="x"> |\n',
+          options: _html,
           width: 900,
           delegates: MarkdownBuilderDelegates(
             imageRequestBuilder: (BuildContext c, MarkdownImageRequest r) =>
                 returned = sizeMarkdownImage(
                   r.node,
-                  Image.memory(bytes, width: 2400, height: 1600),
+                  Image.memory(bytes, fit: markdownImageFit(r.node)),
                 ),
           ),
         );
@@ -2264,6 +2430,8 @@ void main() {
         expect(tableBox.debugIsOverflowing, isFalse);
         expect(tableBox.debugMaxScrollOffset, 0.0);
         expect(table.size.width, closeTo(900.0, 1e-6));
+        expect(imageBox.getMinIntrinsicWidth(double.infinity), 0.0);
+        expect(imageBox.getMaxIntrinsicWidth(double.infinity), 2000.0);
         expect(imageBox.size.width, lessThanOrEqualTo(900.0));
       },
     );
