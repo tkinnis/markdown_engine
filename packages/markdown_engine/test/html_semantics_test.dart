@@ -1325,11 +1325,11 @@ void main() {
       expect(htmlDetailsPathDoc.lineOf(path), 4);
     });
 
-    test('Test 6: all 96 targetCard engine-html-semantics GitHub corpus '
+    test('Test 6: all 98 targetCard engine-html-semantics GitHub corpus '
         'fixtures without a recorded exception match normalized expected '
         'HTML', () {
       // Mutations that must fail this test:
-      // Any divergence from the 94 recorded GitHub corpus fixtures on tag/attribute
+      // Any divergence from the recorded GitHub corpus fixtures on tag/attribute
       // allowlisting, <center>/style/<caption>/<svg>/<fieldset>/<abbr>/<cite>/<dfn>/<u>,
       // <details> summary omission, <tbody> wrapping, or crossed/unclosed inline tags.
       final Map<String, Object?> rawManifest =
@@ -1347,7 +1347,7 @@ void main() {
                 f.recordedException == null,
           )
           .toList();
-      expect(targetFixtures, hasLength(96));
+      expect(targetFixtures, hasLength(98));
 
       for (final GithubCorpusFixture fixture in targetFixtures) {
         final String input = readRepoFile(fixture.inputPath);
