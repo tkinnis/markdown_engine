@@ -759,7 +759,7 @@ void main() {
         // consumer position builder and reuses its cached MarkdownInlineText
         // across shifts, while `_nodeContainsVisualMedia` still keeps
         // TextDecoration.underline off the outer LinkNode span and on the
-        // `'click '` leaf TextSpan.
+        // `'click'` leaf TextSpan.
         const MarkdownOptions commonMark = MarkdownOptions.commonMark();
         final MarkdownDocument cmDoc0 = engine.parse(
           cmBaseSource,
@@ -810,7 +810,7 @@ void main() {
             in rootSpan.children ?? const <InlineSpan>[]) {
           if (child is TextSpan && child.children != null) {
             for (final InlineSpan nested in child.children!) {
-              if (nested is TextSpan && nested.text == 'click ') {
+              if (nested is TextSpan && nested.text == 'click') {
                 outerLinkSpan = child;
                 clickLeafSpan = nested;
               }

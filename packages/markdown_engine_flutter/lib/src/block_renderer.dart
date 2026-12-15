@@ -10,11 +10,11 @@ import 'package:markdown_engine/markdown_engine.dart';
 // ignore: implementation_imports
 import 'package:markdown_engine/src/ast.dart'
     show
+        detailsSummaryOf,
         forEachActiveTableCell,
         forEachFigurePart,
         htmlBlockResolutionOptions,
         rawAlignedAnchorId,
-        rawDetailsHasSummaryElement,
         rawHtmlBlockOptions,
         rawPreResolvedHtmlFragment,
         rawTableCellIsHtmlHeader,
@@ -4132,17 +4132,27 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
         widget.renderContext.environment?.textDirection ??
         Directionality.maybeOf(context) ??
         TextDirection.ltr;
-    final bool useFallbackDetailsLabel =
-        widget.renderContext.resolveHtml &&
-        !rawDetailsHasSummaryElement(widget.node);
-    final List<MarkdownInlineNode> summaryNodes = useFallbackDetailsLabel
-        ? const <MarkdownInlineNode>[TextNode('Details')]
-        : (widget.node.summaryInlines.isNotEmpty
-              ? widget.node.summaryInlines
-              : <MarkdownInlineNode>[TextNode(widget.node.summary)]);
-    final String summarySemanticLabel = useFallbackDetailsLabel
-        ? 'Details'
-        : widget.node.summary;
+    final ({
+      List<MarkdownInlineNode> inlines,
+      String? label,
+      String semanticLabel,
+    })
+    summary = detailsSummaryOf(
+      widget.node,
+      resolveHtml: widget.renderContext.resolveHtml,
+    );
+    final List<MarkdownInlineNode> summaryInlines = widget.node.summaryInlines;
+    final List<MarkdownInlineNode> summaryNodes;
+    if (summary.label == null) {
+      summaryNodes = summaryInlines;
+    } else if (summaryInlines.isEmpty) {
+      summaryNodes = <MarkdownInlineNode>[TextNode(summary.label!)];
+    } else {
+      summaryNodes = <MarkdownInlineNode>[
+        ...summaryInlines,
+        TextNode(summary.label!),
+      ];
+    }
 
     return Container(
       width: double.infinity,
@@ -4156,7 +4166,7 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
         children: <Widget>[
           MarkdownInteractiveAction(
             onActivate: _toggle,
-            semanticLabel: summarySemanticLabel,
+            semanticLabel: summary.semanticLabel,
             expanded: isOpen,
             focusBorderColor: theme.accent,
             focusBorderWidth: chrome.focusBorderWidth,

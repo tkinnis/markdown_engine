@@ -2582,12 +2582,12 @@ void main() {
     );
 
     // Mutations:
-    // (a) omit `afterLineBreak` stripping in `buildFastSimpleInlineSpan` or
-    //     `_buildInline` -> leaf text keeps `'\n break.'`;
-    // (b) omit matching strip in `rendered_text.dart` -> `find('break.')`
+    // (a) omit `DrawnInline` collapsing in `buildFastSimpleInlineSpan` or
+    //     `_buildInline` -> leaf text keeps `'\n break.'` or `'keep  two'`;
+    // (b) omit matching collapse in `rendered_text.dart` -> `find('break.')`
     //     fails to align and paints nothing.
     testWidgets(
-      'strips leading spaces after <br> across fast and rich paths and preserves plain double spaces',
+      'strips leading spaces after <br> across fast and rich paths and collapses plain double spaces',
       (WidgetTester tester) async {
         final MarkdownController fastController = MarkdownController();
         addTearDown(fastController.dispose);
@@ -2611,7 +2611,7 @@ void main() {
 
         final List<String> fastLeaves = _leafTexts(tester);
         expect(fastLeaves, contains('Line with\nbreak.'));
-        expect(fastLeaves, contains('keep  two'));
+        expect(fastLeaves, contains('keep two'));
 
         final List<MarkdownTextMatch> fastBreak = fastController.find('break.');
         expect(fastBreak, hasLength(1));
@@ -2645,7 +2645,7 @@ void main() {
 
         final List<String> richLeaves = _leafTexts(tester);
         expect(
-          richLeaves.any((String t) => t.endsWith(', and \nbreak.')),
+          richLeaves.any((String t) => t.endsWith(', and\nbreak.')),
           isTrue,
           reason: 'Expected collapsed break leaf in $richLeaves',
         );
@@ -2665,9 +2665,9 @@ void main() {
     //     returns null and `setHighlights` paints nothing on `'tail'`;
     // (b) isolate `<kbd>` at `kbdDepth >= 2` in `rendered_text.dart` ->
     //     `renderedTextOf` diverges from the Flutter `<kbd>` leaf `'a\ntail'`;
-    // (c) replace `_stripLeadingAsciiSpaceOrTab` with `trimLeft()` or strip
-    //     `CodeSpanNode.literal` spaces in `inline_renderer.dart` -> NBSP or
-    //     code-span leading spaces disappear from `_leafTexts`.
+    // (c) collapse non-breaking space or strip `CodeSpanNode.literal` spaces
+    //     in `DrawnInline` -> NBSP or code-span leading spaces disappear from
+    //     `_leafTexts`.
     testWidgets(
       'aligns find highlights across raw sup/sub/titled abbr, depth-2 kbd, code spans after breaks, and NBSP',
       (WidgetTester tester) async {

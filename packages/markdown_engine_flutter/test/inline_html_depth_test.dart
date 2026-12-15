@@ -352,9 +352,9 @@ void main() {
       return paragraphs;
     }
 
-    // A widget draws ` 1 ` in a paragraph of its own; in line, the white
-    // space on both sides of each tag that draws nothing is drawn once.
-    const List<String> drawnAsWidget = <String>[' 1 '];
+    // A widget draws `1 ` in a paragraph of its own, its leading white space
+    // collapsing with the outer one; in line, the white space on both sides of each tag that draws nothing is drawn once.
+    const List<String> drawnAsWidget = <String>['1 '];
     const List<String> drawnInLine = <String>['a 1 b'];
 
     for (final MapEntry<String, String Function(int outer)> kind

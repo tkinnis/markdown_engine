@@ -59,19 +59,17 @@ void main() {
     });
   }
 
-  // The keycap draws its inner spaces and the rendered text keeps them;
-  // dropping them, as GitHub draws `xKy` for an inline-block, is the
-  // own-context rule of the rendered-text walk and the drawing, not the
-  // scanner's.
-  testWidgets('x<kbd class="k"> K </kbd>y draws " K " in its keycap', (
+  // As an own-context box, a keycap drops leading and trailing collapsible
+  // spaces in both its drawn text and its rendered text.
+  testWidgets('x<kbd class="k"> K </kbd>y draws "K" in its keycap', (
     WidgetTester tester,
   ) async {
     const String source = 'x<kbd class="k"> K </kbd>y';
     await _pump(tester, source);
     expect(_borderedBoxes(), findsOneWidget);
-    expect(_keycapTexts(tester), <String>[' K ']);
+    expect(_keycapTexts(tester), <String>['K']);
     final MarkdownDocument doc = const MarkdownEngine().parse(source);
-    expect(doc.renderedTextOf(doc.blocks.single).text, 'x K y');
+    expect(doc.renderedTextOf(doc.blocks.single).text, 'xKy');
   });
 
   // Mutation: drop the self-closing check (`<kbd/>` opens a keycap that

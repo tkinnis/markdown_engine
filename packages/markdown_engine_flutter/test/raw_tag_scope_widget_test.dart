@@ -153,11 +153,13 @@ void main() {
       WidgetTester tester,
     ) async {
       await _pump(tester, '*<code>a  b*  c</code>', const MarkdownOptions());
+      expect(_drawnTexts(tester), <String>['a  b c']);
       final List<TextSpan> spans = _paintedSpans(tester);
       final TextSpan code = spans.singleWhere((TextSpan s) => s.text == 'a  b');
       final TextSpan after = spans.singleWhere(
         (TextSpan s) => s.text!.endsWith('c'),
       );
+      expect(after.text, ' c');
       expect(code.style?.fontFamily, _theme.effectiveCodeFontFamily);
       expect(code.style?.backgroundColor, _theme.effectiveInlineCodeBackground);
       expect(after.style?.fontFamily, isNot(_theme.effectiveCodeFontFamily));
