@@ -1192,11 +1192,19 @@ final class _LazyRemoteImageCollector {
       case AlignedBlockNode():
         walkBlocks(rawAlignedChildren(b));
       case FigureBlockNode():
-        forEachFigurePart(
-          b,
-          onChild: walkBlock,
-          onCaption: () => walkInlines(rawFigureCaptionInlines(b)),
-        );
+        // Source order: the children before
+        // [FigureBlockNode.captionPosition], the caption, the rest.
+        final List<MarkdownBlockNode> children = rawFigureChildren(b);
+        final int split = b.captionPosition;
+        for (int j = 0; j < split; j++) {
+          walkBlock(children[j]);
+        }
+        if (b.hasCaption) {
+          walkInlines(rawFigureCaptionInlines(b));
+        }
+        for (int j = split; j < children.length; j++) {
+          walkBlock(children[j]);
+        }
       case DefinitionListNode():
         final List<DefinitionGroup> groups = rawDefinitionGroups(b);
         for (int j = 0; j < groups.length; j++) {

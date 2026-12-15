@@ -2894,22 +2894,16 @@ final class _InlineResolver {
     final List<MarkdownBlockNode>? prevChildren = prev == null
         ? null
         : rawFigureChildren(prev as FigureBlockNode);
-    List<MarkdownBlockNode> resolveChildren(int start, int end) {
-      if (start == 0 && end == count) {
-        return prevChildren == null
-            ? _resolveBlockListFresh(rawChildren)
-            : _resolveBlockList(rawChildren, carry, prevChildren);
-      }
-      final List<RawBlock> slice = rawChildren.sublist(start, end);
-      return prevChildren == null
-          ? _resolveBlockListFresh(slice)
-          : _resolveBlockList(slice, carry, prevChildren.sublist(start, end));
-    }
-
     List<MarkdownBlockNode> before = emptyFrozenBlockList;
     bool beforeKept = true;
     if (position > 0) {
-      before = resolveChildren(0, position);
+      before = _resolveFigureChildren(
+        rawChildren,
+        0,
+        position,
+        carry,
+        prevChildren,
+      );
       beforeKept = _carryKept;
     }
     final TagBodySlice? capBody = raw.captionBody;
@@ -2930,7 +2924,13 @@ final class _InlineResolver {
     List<MarkdownBlockNode> after = emptyFrozenBlockList;
     bool afterKept = true;
     if (position < count) {
-      after = resolveChildren(position, count);
+      after = _resolveFigureChildren(
+        rawChildren,
+        position,
+        count,
+        carry,
+        prevChildren,
+      );
       afterKept = _carryKept;
     }
     final List<MarkdownBlockNode> children = after.isEmpty
@@ -2961,6 +2961,28 @@ final class _InlineResolver {
       contentIdentity: keepId ? prev.contentIdentity : null,
       captionDirection: HtmlDirection.none,
     );
+  }
+
+  /// The figure children [rawChildren] from [start] to [end], resolved
+  /// fresh when [prevChildren] is null and against the previous figure's
+  /// children at the same indices otherwise; the whole list resolves with
+  /// no copy.
+  List<MarkdownBlockNode> _resolveFigureChildren(
+    List<RawBlock> rawChildren,
+    int start,
+    int end,
+    _CarryContext? carry,
+    List<MarkdownBlockNode>? prevChildren,
+  ) {
+    if (start == 0 && end == rawChildren.length) {
+      return prevChildren == null
+          ? _resolveBlockListFresh(rawChildren)
+          : _resolveBlockList(rawChildren, carry, prevChildren);
+    }
+    final List<RawBlock> slice = rawChildren.sublist(start, end);
+    return prevChildren == null
+        ? _resolveBlockListFresh(slice)
+        : _resolveBlockList(slice, carry, prevChildren.sublist(start, end));
   }
 
   @pragma('vm:never-inline')

@@ -5729,6 +5729,23 @@ final class _HtmlAstBuilder {
     }
   }
 
+  /// [figure] with [anchor] before its caption's inlines, or before a text
+  /// node of its plain caption when it has no caption inlines.
+  FigureBlockNode _figureWithAnchorOnCaption(
+    FigureBlockNode figure,
+    AnchorInlineNode anchor,
+  ) {
+    final List<MarkdownInlineNode> capInlines = rawFigureCaptionInlines(figure);
+    return rebindFrozenFigure(
+      figure,
+      children: rawFigureChildren(figure),
+      captionInlines: _freezeInlines(<MarkdownInlineNode>[
+        anchor,
+        if (capInlines.isNotEmpty) ...capInlines else TextNode(figure.caption!),
+      ]),
+    );
+  }
+
   MarkdownBlockNode? _prependAnchorToBlock(
     MarkdownBlockNode block,
     String anchorId, {
@@ -5812,19 +5829,8 @@ final class _HtmlAstBuilder {
         final bool captionTakesAnchor =
             capInlines.isNotEmpty ||
             (captionText != null && captionText.isNotEmpty);
-        FigureBlockNode anchorOnCaption() => rebindFrozenFigure(
-          block,
-          children: children,
-          captionInlines: _freezeInlines(<MarkdownInlineNode>[
-            anchor,
-            if (capInlines.isNotEmpty)
-              ...capInlines
-            else
-              TextNode(captionText!),
-          ]),
-        );
         if (captionTakesAnchor && block.captionPosition == 0) {
-          return anchorOnCaption();
+          return _figureWithAnchorOnCaption(block, anchor);
         }
         if (children.isNotEmpty) {
           final MarkdownBlockNode? first = _prependAnchorToBlock(
@@ -5843,7 +5849,9 @@ final class _HtmlAstBuilder {
             );
           }
         }
-        return captionTakesAnchor ? anchorOnCaption() : null;
+        return captionTakesAnchor
+            ? _figureWithAnchorOnCaption(block, anchor)
+            : null;
       case DetailsBlockNode():
         final List<MarkdownInlineNode> rawSummary = rawDetailsSummaryInlines(
           block,

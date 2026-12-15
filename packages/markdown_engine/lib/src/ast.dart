@@ -3320,31 +3320,39 @@ final class FigureBlockNode extends MarkdownBlockNode {
     if (cap == null || cap.isEmpty) {
       return _blocksToPlainText(_children);
     }
+    // The parts are written in source order: the children before
+    // [captionPosition], each after a blank line, the caption after a line
+    // break, then the rest, the first child that writes text after a line
+    // break and each later one after a blank line.
+    final List<MarkdownBlockNode> children = _children;
+    final int split = captionPosition;
     final StringBuffer out = StringBuffer();
     bool written = false;
-    bool lastWasCaption = false;
-    forEachFigurePart(
-      this,
-      onChild: (MarkdownBlockNode child) {
-        if (_writeBlockPlainTextIfNonEmpty(
-          out,
-          child,
-          hasWritten: written,
-          separator: lastWasCaption ? '\n' : '\n\n',
-        )) {
-          written = true;
-          lastWasCaption = false;
-        }
-      },
-      onCaption: () {
-        if (written) {
-          out.write('\n');
-        }
-        out.write(cap);
+    for (int i = 0; i < split; i++) {
+      if (_writeBlockPlainTextIfNonEmpty(
+        out,
+        children[i],
+        hasWritten: written,
+        separator: '\n\n',
+      )) {
         written = true;
-        lastWasCaption = true;
-      },
-    );
+      }
+    }
+    if (written) {
+      out.write('\n');
+    }
+    out.write(cap);
+    bool lastWasCaption = true;
+    for (int i = split; i < children.length; i++) {
+      if (_writeBlockPlainTextIfNonEmpty(
+        out,
+        children[i],
+        hasWritten: true,
+        separator: lastWasCaption ? '\n' : '\n\n',
+      )) {
+        lastWasCaption = false;
+      }
+    }
     return out.toString();
   }
 
@@ -6385,12 +6393,15 @@ FigureBlockNode rebindFrozenFigure(
 int? figureCaptionIndex(int blocksBeforeCaption, int blockCount) =>
     blocksBeforeCaption >= blockCount ? null : blocksBeforeCaption;
 
-/// Package-internal: visits the parts of [figure] in source order, the one
-/// walk order over a figure's children and its caption.
+/// Package-internal: visits the parts of [figure] in source order: the
+/// children before [FigureBlockNode.captionPosition], the caption, then the
+/// rest of the children.
 ///
 /// Calls [onChild] for each stored child (unshifted, as `rawFigureChildren`
 /// returns them) and [onCaption] at [FigureBlockNode.captionPosition], only
-/// when [FigureBlockNode.hasCaption] holds.
+/// when [FigureBlockNode.hasCaption] holds. A walk that runs for every
+/// figure of an export reads the same split from
+/// [FigureBlockNode.captionPosition] in its own loops, with no callback.
 @pragma('vm:prefer-inline')
 void forEachFigurePart(
   FigureBlockNode figure, {

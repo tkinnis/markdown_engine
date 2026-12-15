@@ -548,6 +548,28 @@ final DebugCounterSlot<DebugStepCount> _linesRecordedForRefusal =
   return (result, counter.count);
 }
 
+final DebugCounterSlot<DebugStepCount> _figcaptionStartTagReads =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of
+/// `<figcaption>` start tags the figure extraction read to their end inside
+/// [action]: one for each caption a figure takes, read with its body and its
+/// close tag in one pass. Counted in debug builds only.
+@visibleForTesting
+(T, int) countFigcaptionStartTagReads<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _figcaptionStartTagReads.run(counter, action);
+  return (result, counter.count);
+}
+
+@pragma('vm:prefer-inline')
+void _countFigcaptionStartTagRead() {
+  assert(() {
+    _figcaptionStartTagReads.current?.count++;
+    return true;
+  }());
+}
+
 final DebugCounterSlot<DebugStepCount> _tableCellStartArrays =
     DebugCounterSlot<DebugStepCount>();
 
@@ -8583,12 +8605,8 @@ final class _BlockEngine {
         caption: currentCaption,
       );
     }
-    final ({int start, int end})? directCaption = _figcaptionBodyRange(
-      lit,
-      0,
-      lit.length,
-    );
-    if (directCaption != null && !_holdsTwoFigcaptionCloses(lit)) {
+    final ({int start, int end})? directCaption = _soleFigcaptionBodyRange(lit);
+    if (directCaption != null) {
       if (currentCaption != null) {
         inner.add(nb);
       }
@@ -8790,21 +8808,17 @@ final class _BlockEngine {
       if (caption == null) {
         // The caption element ends at its own `</figcaption>`; what follows
         // it on the slice's lines (a later `<figcaption>`) stays in [inner].
-        final int captionEnd = _figcaptionElementEnd(
-          lit,
-          lines[capStart].start,
-          lines[capEnd].end,
-        );
-        final ({int start, int end})? capBody = _figcaptionBodyRange(
-          lit,
-          lines[capStart].start,
-          captionEnd,
-        );
-        if (capBody != null) {
-          caption = (body: _tagBodyOf(nb, capBody), index: inner.length);
+        final ({({int start, int end}) body, int end})? element =
+            _leadingFigcaptionElement(
+              lit,
+              lines[capStart].start,
+              lines[capEnd].end,
+            );
+        if (element != null) {
+          caption = (body: _tagBodyOf(nb, element.body), index: inner.length);
           final int restStart = _trimmedSliceBounds(
             lit,
-            captionEnd,
+            element.end,
             lines[capEnd].end,
           ).start;
           if (restStart < lines[capEnd].end) {
@@ -10249,43 +10263,6 @@ final class _FigureChunkOutcome {
 /// number of the figure's blocks that come before it.
 typedef _FigureCaption = ({TagBodySlice body, int index});
 
-/// Whether [literal] holds a `</figcaption` close tag followed by another,
-/// so it is not one `<figcaption>` element.
-bool _holdsTwoFigcaptionCloses(String literal) {
-  int found = 0;
-  int i = literal.indexOf('</', 0);
-  while (i >= 0) {
-    if (_startsWithAsciiIgnoreCase(literal, i, '</figcaption')) {
-      found++;
-      if (found == 2) {
-        return true;
-      }
-    }
-    i = literal.indexOf('</', i + 2);
-  }
-  return false;
-}
-
-/// The end of the `<figcaption>` element that opens the slice of [literal]
-/// from [start] to [end]: the offset after its first `</figcaption>` close
-/// tag, or [end] when the open tag does not end or no close follows it.
-int _figcaptionElementEnd(String literal, int start, int end) {
-  final int open = _trimmedSliceBounds(literal, start, end).start;
-  final int? openEnd = _findHtmlOpenTagEnd(literal, open, '<figcaption');
-  if (openEnd == null) {
-    return end;
-  }
-  const int closeLen = 13; // '</figcaption>'.length
-  int i = literal.indexOf('</', openEnd);
-  while (i >= 0 && i + closeLen <= end) {
-    if (_startsWithAsciiIgnoreCase(literal, i, '</figcaption>')) {
-      return i + closeLen;
-    }
-    i = literal.indexOf('</', i + 2);
-  }
-  return end;
-}
-
 int? _findHtmlOpenTagEnd(String s, int offset, String lowerTagName) {
   final int nameEnd = offset + lowerTagName.length;
   if (nameEnd >= s.length ||
@@ -10339,26 +10316,76 @@ bool _isFigcaptionBodySlice(String literal, int start, int end) {
       _startsWithAsciiIgnoreCase(literal, t.end - closeLen, '</figcaption>');
 }
 
-/// The positions of the trimmed caption body when the trimmed range [start]
-/// to [end] of [literal] is a `<figcaption>` element, its start tag allowed
-/// attributes; null when it is not.
-({int start, int end})? _figcaptionBodyRange(
-  String literal,
-  int start,
-  int end,
-) {
-  final ({int start, int end}) t = _trimmedSliceBounds(literal, start, end);
+/// The end of the `<figcaption` start tag at [offset] of [s], as
+/// [_findHtmlOpenTagEnd] reads it, for a figure's caption: counted in debug
+/// builds by [countFigcaptionStartTagReads] when the tag ends.
+int? _readFigcaptionStartTag(String s, int offset) {
+  final int? end = _findHtmlOpenTagEnd(s, offset, '<figcaption');
+  if (end != null) {
+    _countFigcaptionStartTagRead();
+  }
+  return end;
+}
+
+/// The positions of the trimmed caption body when [literal], trimmed, is
+/// one `<figcaption>` element, its start tag allowed attributes: it ends
+/// with `</figcaption>` and holds no other `</figcaption` before that close
+/// tag, the start tag's quoted attribute values included. Null when it is
+/// not; one pass reads the start tag and the code units up to the close
+/// tag.
+({int start, int end})? _soleFigcaptionBodyRange(String literal) {
+  final ({int start, int end}) t = _trimmedSliceBounds(
+    literal,
+    0,
+    literal.length,
+  );
   const int closeLen = 13; // '</figcaption>'.length
   if (t.end - t.start < 12 + closeLen) {
     return null;
   }
-  final int? openEnd = _findHtmlOpenTagEnd(literal, t.start, '<figcaption');
-  if (openEnd == null ||
-      openEnd > t.end - closeLen ||
-      !_startsWithAsciiIgnoreCase(literal, t.end - closeLen, '</figcaption>')) {
+  final int closeStart = t.end - closeLen;
+  if (!_startsWithAsciiIgnoreCase(literal, closeStart, '</figcaption>')) {
     return null;
   }
-  return _trimmedSliceBounds(literal, openEnd, t.end - closeLen);
+  final int? openEnd = _readFigcaptionStartTag(literal, t.start);
+  if (openEnd == null || openEnd > closeStart) {
+    return null;
+  }
+  for (int i = t.start; i < closeStart; i++) {
+    if (literal.codeUnitAt(i) == 0x3C &&
+        _startsWithAsciiIgnoreCase(literal, i, '</figcaption')) {
+      return null;
+    }
+  }
+  return _trimmedSliceBounds(literal, openEnd, closeStart);
+}
+
+/// The `<figcaption>` element that opens the trimmed slice of [literal]
+/// from [start] to [end]: the positions of its trimmed body and the offset
+/// after its first `</figcaption>` close tag, which one pass over the code
+/// units after the start tag finds. Null when the start tag does not end or
+/// no close tag ends within the slice.
+({({int start, int end}) body, int end})? _leadingFigcaptionElement(
+  String literal,
+  int start,
+  int end,
+) {
+  final int open = _trimmedSliceBounds(literal, start, end).start;
+  final int? openEnd = _readFigcaptionStartTag(literal, open);
+  if (openEnd == null) {
+    return null;
+  }
+  const int closeLen = 13; // '</figcaption>'.length
+  for (int i = openEnd; i + closeLen <= end; i++) {
+    if (literal.codeUnitAt(i) == 0x3C &&
+        _startsWithAsciiIgnoreCase(literal, i, '</figcaption>')) {
+      return (
+        body: _trimmedSliceBounds(literal, openEnd, i),
+        end: i + closeLen,
+      );
+    }
+  }
+  return null;
 }
 
 List<_HtmlLineSpan> _splitHtmlLinesWithOffsets(String literal) {

@@ -11,6 +11,8 @@ import 'package:markdown_engine/src/ast.dart'
         countBlockContentHashCacheTouches,
         countBlockContentHashComputations,
         countLineQueryWork;
+import 'package:markdown_engine/src/block_parser.dart'
+    show countFigcaptionStartTagReads;
 import 'package:markdown_engine/src/debug_counters.dart';
 import 'package:markdown_engine/src/document.dart'
     show countCrOffsetIndexBuilds;
@@ -163,6 +165,15 @@ void main() {
       expect(sets, greaterThan(0));
     });
 
+    test('figcaption start tags read', () {
+      final (_, int reads) = countFigcaptionStartTagReads(
+        () => _engine.parse(
+          '<figure>\n<figcaption>Cap</figcaption>\n</figure>\n',
+        ),
+      );
+      expect(reads, greaterThan(0));
+    });
+
     test('records of decoded runs', () {
       final (_, int records) = countDecodedRunScratchAllocations(
         () => _engine.parse('a &amp; www.x.com'),
@@ -236,6 +247,46 @@ void main() {
       expect(
         countWhitespaceFreeScriptSets(() => _engine.parse('plain *a*')).$2,
         0,
+      );
+    });
+  });
+
+  // A figure reads the start tag of the caption it takes once, with the
+  // caption's body and its close tag in the same pass, on the path where
+  // the caption shares a chunk with other lines and on the path where it is
+  // a chunk of its own. Mutation: read the start tag again to find the body
+  // after finding the element's end (red: two reads per caption).
+  group('a figure reads its caption once', () {
+    test('a caption between an image line and the close tag', () {
+      const String source =
+          '<figure>\n'
+          '  <img src="a.png" alt="A">\n'
+          '  <figcaption>Figure 1: <em>one</em> pass.</figcaption>\n'
+          '</figure>\n';
+      final (MarkdownDocument doc, int reads) = countFigcaptionStartTagReads(
+        () => _engine.parse(source),
+      );
+      expect(reads, 1);
+      expect(
+        doc.toHtml(),
+        '<figure>\n  <img src="a.png" alt="A">\n'
+        '<figcaption>Figure 1: <em>one</em> pass.</figcaption>\n'
+        '</figure>\n',
+      );
+    });
+
+    test('a caption in a chunk of its own', () {
+      const String source =
+          '<figure>\n\n![a](a.png)\n\n'
+          '<figcaption title="x">Cap</figcaption>\n\n</figure>\n';
+      final (MarkdownDocument doc, int reads) = countFigcaptionStartTagReads(
+        () => _engine.parse(source),
+      );
+      expect(reads, 1);
+      expect(
+        doc.toHtml(),
+        '<figure>\n<p><img src="a.png" alt="a" /></p>\n'
+        '<figcaption>Cap</figcaption>\n</figure>\n',
       );
     });
   });
