@@ -649,11 +649,24 @@ final class TableCellSources {
     _pipeLength = 0;
   }
 
-  /// Records the start [offset] of the next cell.
+  /// Records the start [offset] of the next cell: in place, or through
+  /// [_addStartGrowing] when the array is full.
+  @pragma('vm:prefer-inline')
   void _addStart(int offset) {
-    if (_cellCount == _starts.length) {
-      _starts = _newStarts(_cellCount * 2)..setRange(0, _cellCount, _starts);
+    final int count = _cellCount;
+    final Int32List starts = _starts;
+    if (count < starts.length) {
+      starts[count] = offset;
+      _cellCount = count + 1;
+    } else {
+      _addStartGrowing(offset);
     }
+  }
+
+  /// [_addStart] into an array twice as long as the full one.
+  @pragma('vm:never-inline')
+  void _addStartGrowing(int offset) {
+    _starts = _newStarts(_cellCount * 2)..setRange(0, _cellCount, _starts);
     _starts[_cellCount++] = offset;
   }
 
@@ -3485,22 +3498,30 @@ final class _BlockEngine {
   /// the line loop records the line being incorporated as the first omitted
   /// line and drops what that line did before the refusal
   /// ([_dropRefusedLine]); every caller then returns without adding the
-  /// line anywhere.
+  /// line anywhere. The test is made in place and a refusal out of line
+  /// ([_refuseBlock]).
+  @pragma('vm:prefer-inline')
   bool _canOpenBlock([int count = 1]) {
     if (_blockCount + count > budgets.maxBlocks) {
-      _budgetExceeded = true;
-      _refusalReachFrom = 0;
-      assert(
-        _loopLineOffset >= 0 || !_inLineLoop,
-        'a line that meets a refusal starts within reach of the budget',
-      );
-      if (_loopLineOffset >= 0) {
-        _refuseAt(_loopLineOffset, _loopLineNumber);
-        _dropRefusedLine(_loopLineNumber);
-      }
+      _refuseBlock();
       return false;
     }
     return true;
+  }
+
+  /// Records a refusal of [_canOpenBlock].
+  @pragma('vm:never-inline')
+  void _refuseBlock() {
+    _budgetExceeded = true;
+    _refusalReachFrom = 0;
+    assert(
+      _loopLineOffset >= 0 || !_inLineLoop,
+      'a line that meets a refusal starts within reach of the budget',
+    );
+    if (_loopLineOffset >= 0) {
+      _refuseAt(_loopLineOffset, _loopLineNumber);
+      _dropRefusedLine(_loopLineNumber);
+    }
   }
 
   /// Undoes what the refused document line [line] did before its refusal,

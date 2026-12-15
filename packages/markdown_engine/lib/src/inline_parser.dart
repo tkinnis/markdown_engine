@@ -1124,7 +1124,7 @@ final class _InlineResolver {
     required this.budgets,
     required this.linkDefinitions,
     required this.rawFootnotes,
-    required this.abbreviations,
+    required Map<String, String> abbreviations,
     required this.idPrefix,
     String normalizedSource = '',
     int sourceBaseOffset = 0,
@@ -1140,6 +1140,7 @@ final class _InlineResolver {
          githubControlSite < 0,
          mayHoistLists && options.listNesting == MarkdownListNesting.github,
        ),
+       _abbreviations = abbreviations,
        _seedSlugs = seedSlugs,
        _seedHeadingTexts = seedHeadingTexts ?? _emptySeedHeadingTexts,
        _seedHeadingCount = seedHeadingCount,
@@ -1170,7 +1171,17 @@ final class _InlineResolver {
       _tightSubscript && !options.gfmStrikethrough;
   Map<String, MarkdownLinkDefinition> linkDefinitions;
   Map<String, RawFootnoteDef> rawFootnotes;
-  Map<String, String> abbreviations;
+
+  /// The document's abbreviation definitions. Setting them tells the
+  /// scanner whether it records decoded runs
+  /// ([_InlineScanner._readRunRecording]).
+  Map<String, String> get abbreviations => _abbreviations;
+  set abbreviations(Map<String, String> value) {
+    _abbreviations = value;
+    _scanner?._readRunRecording();
+  }
+
+  Map<String, String> _abbreviations;
   String idPrefix;
   FallbackIdCarryOver? idCarryOver;
   final Uint8List structuralLut;
@@ -2607,6 +2618,11 @@ final class _InlineResolver {
   /// the end of the cell before it in its row. With a [carry] context, also
   /// records in [_carryKept] whether the previous document's content
   /// identity holds for it.
+  ///
+  /// A cell with a start whose table's next unescaped pipe lies in a later
+  /// cell, or that has none left, is resolved in place
+  /// ([_resolveSourceRunCell]); any other cell out of line.
+  @pragma('vm:prefer-inline')
   TableCellNode _resolveTableCell(
     String text,
     TableAlignment alignment,
@@ -2615,6 +2631,60 @@ final class _InlineResolver {
     int cell,
     _CarryContext? carry,
   ) {
+    final int start = cellSources.startOf(cell);
+    final int at = _tablePipeAt;
+    if (start >= 0 &&
+        (at == cellSources.pipeCount || cellSources.pipeCellAt(at) > cell)) {
+      return _resolveSourceRunCell(text, alignment, line, start, carry);
+    }
+    return _resolveRecordedTableCell(
+      text,
+      alignment,
+      line,
+      cellSources,
+      cell,
+      carry,
+    );
+  }
+
+  /// The cell of [text], aligned to [alignment], whose text is the source
+  /// run from [start] on document line [line], with no unescaped pipe.
+  @pragma('vm:prefer-inline')
+  TableCellNode _resolveSourceRunCell(
+    String text,
+    TableAlignment alignment,
+    int line,
+    int start,
+    _CarryContext? carry,
+  ) {
+    final int end = _tableCellEnd = start + text.length;
+    final SourceSpan span = createUncheckedSpan(
+      startOffset: start,
+      endOffset: end,
+      startLine: line,
+      endLine: line,
+    );
+    return createFrozenTableCellNode(
+      children: carry == null
+          ? _parseMapFreeTableCell(text, span)
+          : _parseInlineStringWithCarry(text, span, carry, start, null),
+      alignment: alignment,
+      span: span,
+    );
+  }
+
+  /// [_resolveTableCell] of a cell its row lacks or a cell the table's next
+  /// unescaped pipe is in or before.
+  @pragma('vm:never-inline')
+  TableCellNode _resolveRecordedTableCell(
+    String text,
+    TableAlignment alignment,
+    int line,
+    TableCellSources cellSources,
+    int cell,
+    _CarryContext? carry,
+  ) {
+    _countOutOfLineTableCell();
     final int start = cellSources.startOf(cell);
     if (start < 0) {
       assert(text.isEmpty, 'a cell its row lacks holds no text');
@@ -2643,20 +2713,7 @@ final class _InlineResolver {
     }
     if (at == pipeCount || cellSources.pipeCellAt(at) != cell) {
       _tablePipeAt = at;
-      final int end = _tableCellEnd = start + text.length;
-      final SourceSpan span = createUncheckedSpan(
-        startOffset: start,
-        endOffset: end,
-        startLine: line,
-        endLine: line,
-      );
-      return createFrozenTableCellNode(
-        children: carry == null
-            ? _parseMapFreeTableCell(text, span)
-            : _parseInlineStringWithCarry(text, span, carry, start, null),
-        alignment: alignment,
-        span: span,
-      );
+      return _resolveSourceRunCell(text, alignment, line, start, carry);
     }
     final TextSourceMapBuilder builder =
         (_tableCellMapBuilder ??= TextSourceMapBuilder())..reset();
@@ -3945,6 +4002,67 @@ void _countMapFreeTableCell() {
   }());
 }
 
+final DebugCounterSlot<DebugStepCount> _outOfLineTableCells =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of table
+/// cells resolved inside [action] out of line: a cell its row lacks, and a
+/// cell the table's next unescaped pipe is in or before. A cell with a
+/// start and no unescaped pipe is resolved in place. Counted in debug
+/// builds only.
+@visibleForTesting
+(T, int) countOutOfLineTableCells<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _outOfLineTableCells.run(counter, action);
+  return (result, counter.count);
+}
+
+@pragma('vm:prefer-inline')
+void _countOutOfLineTableCell() {
+  assert(() {
+    _outOfLineTableCells.current?.count++;
+    return true;
+  }());
+}
+
+final DebugCounterSlot<DebugStepCount> _trackedCollections =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of
+/// collections of active inline items inside [action] that kept the runs
+/// and escaped smart punctuation of the text they merge: those of a block
+/// with recorded runs or an item of escaped smart punctuation. Every other
+/// collection reads neither. Counted in debug builds only.
+@visibleForTesting
+(T, int) countTrackedCollections<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _trackedCollections.run(counter, action);
+  return (result, counter.count);
+}
+
+@pragma('vm:prefer-inline')
+void _countTrackedCollection() {
+  assert(() {
+    _trackedCollections.current?.count++;
+    return true;
+  }());
+}
+
+final DebugCounterSlot<DebugStepCount> _runRecordingReads =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of times
+/// the inline scanners inside [action] read whether they record decoded
+/// runs from the options and the abbreviations: once when a scanner is made
+/// and once each time its resolver takes a document's abbreviations, never
+/// per block. Counted in debug builds only.
+@visibleForTesting
+(T, int) countRunRecordingReads<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _runRecordingReads.run(counter, action);
+  return (result, counter.count);
+}
+
 final DebugCounterSlot<DebugStepCount> _mappedSpans =
     DebugCounterSlot<DebugStepCount>();
 
@@ -4050,6 +4168,93 @@ final class _InlineItem {
   }
 }
 
+/// The runs and the positions of escaped smart punctuation of the text one
+/// collection of [_InlineScanner._collectActiveSliceCoalesced] merges from
+/// adjacent text items, for a block that has recorded runs or holds an item
+/// of escaped smart punctuation; a block with neither reads none of this.
+final class _TextMerge {
+  _TextMerge(this._scanner);
+
+  final _InlineScanner _scanner;
+
+  /// The runs of the merged text so far, or null while it has none.
+  List<int>? _runs;
+
+  /// The length of the merged text so far.
+  int _length = 0;
+
+  /// The positions of escaped smart punctuation in the merged text so far,
+  /// or null while it has none.
+  List<int>? _literals;
+
+  /// Starts a text with [text], the text of [item]; the node of that text
+  /// keeps its own runs unless [open] takes it into a merged text.
+  void start(_InlineItem item, String text) {
+    _runs = null;
+    _length = text.length;
+    _literals = _keepsLiteral(item)
+        ? <int>[for (int k = 0; k < text.length; k++) k]
+        : null;
+  }
+
+  /// Takes [first], the node of the text [start] began, into a merged text
+  /// as its first part.
+  void open(TextNode first) {
+    final List<int>? runs = _scanner._recordedRunsOf(first);
+    _runs = runs == null
+        ? null
+        : _InlineScanner._appendRuns(_InlineScanner._newRuns(), first, runs, 0);
+  }
+
+  /// Appends [text], the text of [item], to the merged text: [node], when
+  /// the item holds a text node, gives the runs of [text].
+  void add(_InlineItem item, TextNode? node, String text) {
+    final List<int>? runs = node == null
+        ? null
+        : _scanner._recordedRunsOf(node);
+    if (runs != null) {
+      _runs = _InlineScanner._appendRuns(
+        _runs ?? _InlineScanner._newRuns(),
+        node!,
+        runs,
+        _length,
+      );
+    }
+    if (_keepsLiteral(item)) {
+      final List<int> literals = _literals ??= <int>[];
+      for (int k = 0; k < text.length; k++) {
+        literals.add(_length + k);
+      }
+    }
+    _length += text.length;
+  }
+
+  /// [node], the node of the text so far, with the runs of a merged text and
+  /// the positions of its escaped smart punctuation recorded; ends the text.
+  TextNode keep(TextNode node) {
+    final List<int>? runs = _runs;
+    if (runs != null) {
+      _scanner._recordRuns(node, runs);
+      _runs = null;
+    }
+    final List<int>? literals = _literals;
+    if (literals != null) {
+      _scanner._recordSmartLiterals(node, Int32List.fromList(literals));
+      _literals = null;
+    }
+    return node;
+  }
+
+  /// Whether [item] is escaped smart punctuation the block keeps (see
+  /// [_InlineScanner._keepsSmartLiterals]), which no collection changes.
+  bool _keepsLiteral(_InlineItem item) {
+    final Set<_InlineItem>? items = _scanner._smartLiteralItems;
+    return items != null &&
+        items.contains(item) &&
+        _scanner._keepsSmartLiterals();
+  }
+}
+
 String _repeatDelimChar(int delimChar, int count) {
   if (count <= 0) {
     return '';
@@ -4083,7 +4288,9 @@ String _repeatDelimChar(int delimChar, int count) {
 }
 
 final class _InlineScanner {
-  _InlineScanner({required this.resolver});
+  _InlineScanner({required this.resolver}) {
+    _readRunRecording();
+  }
 
   final _InlineResolver resolver;
 
@@ -4163,11 +4370,24 @@ final class _InlineScanner {
   /// Whether [_runsByNode] holds an entry.
   bool _hasRuns = false;
 
-  /// Whether this scan records decoded runs: whether a pass may cut its
-  /// text nodes into pieces, the extended autolink pass or the abbreviation
-  /// pass with an abbreviation defined. Set by [reset], so each record site
-  /// reads one field.
+  /// Whether a scan records decoded runs: whether a pass may cut its text
+  /// nodes into pieces, the extended autolink pass or the abbreviation pass
+  /// with an abbreviation defined. Read from the options and the resolver's
+  /// abbreviations when the scanner is made and whenever those change
+  /// ([_readRunRecording]), so each record site reads one field and a reset
+  /// reads none.
   bool _recordsRuns = false;
+
+  /// Sets [_recordsRuns] from the options and the resolver's abbreviations.
+  void _readRunRecording() {
+    assert(() {
+      _runRecordingReads.current?.count++;
+      return true;
+    }());
+    _recordsRuns =
+        options.gfmAutolinks ||
+        (options.abbreviations && resolver.abbreviations.isNotEmpty);
+  }
 
   /// Whether a pass that cuts text nodes reads the runs of the nodes the
   /// post pass at hand emits; set by [_finishPostPasses].
@@ -4316,13 +4536,13 @@ final class _InlineScanner {
       _runsByNode!.clear();
       _hasRuns = false;
     }
-    _recordsRuns =
-        options.gfmAutolinks ||
-        (options.abbreviations && resolver.abbreviations.isNotEmpty);
-    _smartLiterals = null;
-    _smartLiteralItems = null;
+    // Only a block holding escaped smart punctuation makes any of these.
+    if (_smartLiteralItems != null) {
+      _smartLiteralItems = null;
+      _smartLiterals = null;
+      _smartAhead = -1;
+    }
     _unscannedFrom = -1;
-    _smartAhead = -1;
     _pictureClose.reset();
     _kbdClose.reset();
     _pictureRun = null;
@@ -7431,27 +7651,62 @@ final class _InlineScanner {
   /// parts' runs, moved to their place in its text. When the block keeps
   /// escaped smart punctuation ([_keepsSmartLiterals]), each item in
   /// [_smartLiteralItems] is recorded in [_smartLiterals], at its place in
-  /// the merged node or over the whole text of the node it gives alone; a
-  /// block with no such item reads none of this.
+  /// the merged node or over the whole text of the node it gives alone.
+  ///
+  /// A block that has recorded runs or holds such an item collects through
+  /// [_collectTrackedSlice], which keeps both with a [_TextMerge]; any other
+  /// block through [_collectPlainSlice], the same loop compiled with no
+  /// merge, which reads neither.
+  @pragma('vm:prefer-inline')
   List<MarkdownInlineNode> _collectActiveSliceCoalesced(
     int startIdx,
     int stopIdx, {
     required bool freezeResult,
-  }) {
+  }) => _hasRuns || _smartLiteralItems != null
+      ? _collectTrackedSlice(startIdx, stopIdx, freezeResult)
+      : _collectPlainSlice(startIdx, stopIdx, freezeResult);
+
+  /// [_collectSlice] for a block with no recorded runs and no escaped smart
+  /// punctuation.
+  @pragma('vm:never-inline')
+  List<MarkdownInlineNode> _collectPlainSlice(
+    int startIdx,
+    int stopIdx,
+    bool freezeResult,
+  ) => _collectSlice(startIdx, stopIdx, freezeResult, null);
+
+  /// [_collectSlice] through the scanner's [_TextMerge].
+  @pragma('vm:never-inline')
+  List<MarkdownInlineNode> _collectTrackedSlice(
+    int startIdx,
+    int stopIdx,
+    bool freezeResult,
+  ) {
+    _countTrackedCollection();
+    return _collectSlice(
+      startIdx,
+      stopIdx,
+      freezeResult,
+      _merge ??= _TextMerge(this),
+    );
+  }
+
+  /// The loop of [_collectActiveSliceCoalesced], inlined into each of its
+  /// two callers: with [merge], each merged text's runs and escaped smart
+  /// punctuation are recorded through it; with none, the loop compiles
+  /// without them.
+  @pragma('vm:prefer-inline')
+  List<MarkdownInlineNode> _collectSlice(
+    int startIdx,
+    int stopIdx,
+    bool freezeResult,
+    _TextMerge? merge,
+  ) {
     int maxDepth = 0;
     TextNode? pending;
     StringBuffer? buf;
     SourceSpan? pendingSpan;
     List<MarkdownInlineNode>? out;
-    // The runs of the merged text so far, and its length.
-    List<int>? mergedRuns;
-    int mergedLength = 0;
-    // The block's items of escaped smart punctuation, the positions of
-    // those in the merged text so far, and whether this block keeps them,
-    // asked at the first such item.
-    final Set<_InlineItem>? literalItems = _smartLiteralItems;
-    List<int>? mergedLiterals;
-    bool? keepLiterals;
 
     int cur = startIdx;
     while (cur != -1 && cur != stopIdx) {
@@ -7481,40 +7736,15 @@ final class _InlineScanner {
       }
       if (addText != null) {
         final SourceSpan span = addSpan!;
-        if (buf != null || pending != null) {
+        // Each scanned unit belongs to an item and a line end is a break,
+        // so adjacent text items are adjacent in the source too.
+        assert(
+          pendingSpan == null || span.startOffset == pendingSpan.endOffset,
+        );
+        if (buf != null) {
+          merge?.add(item, addTextNode, addText);
+          buf.write(addText);
           final SourceSpan prev = pendingSpan!;
-          if (pending != null) {
-            buf = StringBuffer(pending.text);
-            final List<int>? pendingRuns = _recordedRunsOf(pending);
-            mergedRuns = pendingRuns == null
-                ? null
-                : _appendRuns(_newRuns(), pending, pendingRuns, 0);
-            pending = null;
-          }
-          // Each scanned unit belongs to an item and a line end is a break,
-          // so adjacent text items are adjacent in the source too.
-          assert(span.startOffset == prev.endOffset);
-          final List<int>? addRuns = addTextNode == null
-              ? null
-              : _recordedRunsOf(addTextNode);
-          if (addRuns != null) {
-            mergedRuns = _appendRuns(
-              mergedRuns ?? _newRuns(),
-              addTextNode!,
-              addRuns,
-              mergedLength,
-            );
-          }
-          if (literalItems != null &&
-              literalItems.contains(item) &&
-              (keepLiterals ??= _keepsSmartLiterals())) {
-            final List<int> literals = mergedLiterals ??= <int>[];
-            for (int k = 0; k < addText.length; k++) {
-              literals.add(mergedLength + k);
-            }
-          }
-          buf!.write(addText);
-          mergedLength += addText.length;
           _countInlineSpanAllocation();
           pendingSpan = createUncheckedSpan(
             startOffset: prev.startOffset,
@@ -7522,35 +7752,35 @@ final class _InlineScanner {
             startLine: prev.startLine,
             endLine: span.endLine,
           );
+        } else if (pending != null) {
+          merge
+            ?..open(pending)
+            ..add(item, addTextNode, addText);
+          buf = StringBuffer(pending.text)..write(addText);
+          final SourceSpan prev = pendingSpan!;
+          _countInlineSpanAllocation();
+          pendingSpan = createUncheckedSpan(
+            startOffset: prev.startOffset,
+            endOffset: span.endOffset,
+            startLine: prev.startLine,
+            endLine: span.endLine,
+          );
+          pending = null;
         } else {
           pending = addTextNode ?? TextNode(addText, span: span);
           pendingSpan = span;
-          mergedLength = addText.length;
-          mergedLiterals =
-              literalItems != null &&
-                  literalItems.contains(item) &&
-                  (keepLiterals ??= _keepsSmartLiterals())
-              ? <int>[for (int k = 0; k < addText.length; k++) k]
-              : null;
+          merge?.start(item, addText);
         }
       } else if (nonTextNode != null) {
         if (buf != null) {
           out ??= <MarkdownInlineNode>[];
-          out.add(
-            _keptLiterals(
-              _mergedText(buf, pendingSpan!, mergedRuns),
-              mergedLiterals,
-            ),
-          );
+          out.add(_mergedText(buf, pendingSpan!, merge));
           buf = null;
-          mergedRuns = null;
-          mergedLiterals = null;
           pending = null;
           pendingSpan = null;
         } else if (pending != null) {
           out ??= <MarkdownInlineNode>[];
-          out.add(_keptLiterals(pending, mergedLiterals));
-          mergedLiterals = null;
+          out.add(merge == null ? pending : merge.keep(pending));
           pending = null;
           pendingSpan = null;
         }
@@ -7564,26 +7794,22 @@ final class _InlineScanner {
 
     if (out == null) {
       final TextNode? only = buf != null
-          ? _mergedText(buf, pendingSpan!, mergedRuns)
-          : pending;
+          ? _mergedText(buf, pendingSpan!, merge)
+          : pending == null || merge == null
+          ? pending
+          : merge.keep(pending);
       if (only == null) {
         return emptyFrozenInlineList;
       }
-      _keptLiterals(only, mergedLiterals);
       return freezeResult
           ? freezeSingleton<MarkdownInlineNode>(only)
           : <MarkdownInlineNode>[only];
     }
 
     if (buf != null) {
-      out.add(
-        _keptLiterals(
-          _mergedText(buf, pendingSpan!, mergedRuns),
-          mergedLiterals,
-        ),
-      );
+      out.add(_mergedText(buf, pendingSpan!, merge));
     } else if (pending != null) {
-      out.add(_keptLiterals(pending, mergedLiterals));
+      out.add(merge == null ? pending : merge.keep(pending));
     }
     if (!freezeResult) {
       return out;
@@ -7594,30 +7820,22 @@ final class _InlineScanner {
     return freezeFreshList<MarkdownInlineNode>(out);
   }
 
-  /// The text node of the merged text [buf] over [span], with [runs]
-  /// recorded as its runs when there are any.
+  /// The bookkeeping of the text merge in [_collectActiveSliceCoalesced]
+  /// that runs or escaped smart punctuation need; made by the first
+  /// collection that needs it and kept for the scanner's life.
+  _TextMerge? _merge;
+
+  /// The text node of the merged text [buf] over [span], with the runs and
+  /// escaped smart punctuation [merge] gathered for it recorded.
   @pragma('vm:prefer-inline')
-  TextNode _mergedText(StringBuffer buf, SourceSpan span, List<int>? runs) {
+  TextNode _mergedText(StringBuffer buf, SourceSpan span, _TextMerge? merge) {
     final TextNode node = TextNode(buf.toString(), span: span);
-    if (runs != null) {
-      _recordRuns(node, runs);
-    }
-    return node;
+    return merge == null ? node : merge.keep(node);
   }
 
   // ===========================================================================
   // Escaped smart punctuation: the characters smart punctuation keeps
   // ===========================================================================
-
-  /// [node], with [literals], the positions of escaped smart punctuation in
-  /// its text, recorded in [_smartLiterals] when there are any.
-  @pragma('vm:prefer-inline')
-  TextNode _keptLiterals(TextNode node, List<int>? literals) {
-    if (literals != null) {
-      _recordSmartLiterals(node, Int32List.fromList(literals));
-    }
-    return node;
-  }
 
   /// Records [literals] as the positions of escaped smart punctuation in
   /// [node]'s text, making [_smartLiterals] when it is null.
@@ -7912,9 +8130,20 @@ final class _InlineScanner {
   /// the copy segment at the cursor. Read right after [_span] of the same
   /// range, which leaves the cursor at that segment when one copy segment
   /// holds the range.
+  ///
+  /// The two field tests are made in place, and the rest out of line, so a
+  /// text appended with no segment table bound takes no more than those.
   @pragma('vm:prefer-inline')
   void _noteTableRuns(TextNode node, int start, int end) {
-    if (_recordsRuns && _runBase < 0 && !_inCursorSegment(start, end)) {
+    if (_recordsRuns && _runBase < 0) {
+      _noteSegmentTableRuns(node, start, end);
+    }
+  }
+
+  /// [_noteTableRuns] past its two field tests.
+  @pragma('vm:never-inline')
+  void _noteSegmentTableRuns(TextNode node, int start, int end) {
+    if (!_inCursorSegment(start, end)) {
       _recordTableRuns(node, _mapBase, _mapSegs!, _segCursor, start, end);
     }
   }

@@ -24,7 +24,10 @@ import 'package:markdown_engine/src/inline_parser.dart'
         countInlineHtmlScanSteps,
         countDecodedRunScratchAllocations,
         countMappedSpans,
+        countOutOfLineTableCells,
         countParenMathScanSteps,
+        countRunRecordingReads,
+        countTrackedCollections,
         countWhitespaceFreeScriptSets;
 import 'package:markdown_engine/src/rendered_text.dart'
     show countRenderedTextNodeVisits;
@@ -187,6 +190,77 @@ void main() {
         () => doc.renderedTextOf(doc.blocks.single),
       );
       expect(visits, greaterThan(0));
+    });
+  });
+
+  // A block with no recorded runs and no escaped smart punctuation merges
+  // its text with no bookkeeping, whether the scanner records runs is read
+  // when the options or abbreviations change rather than at each block, and
+  // a table cell that is its own source run with no unescaped pipe is
+  // resolved in place.
+  group('inline collection, run recording and table cells', () {
+    // Mutation: collect every block through the tracked loop (red: the
+    // plain inputs count collections).
+    test('only a block with runs or escaped smart punctuation tracks its '
+        'merges', () {
+      const MarkdownOptions commonMark = MarkdownOptions.commonMark();
+      int tracked(String source, [MarkdownOptions? options]) =>
+          countTrackedCollections(
+            () => _engine.parse(source, options: options),
+          ).$2;
+      expect(tracked('*a* b **c** [d](e) `f` _g_ ~~h~~'), 0);
+      expect(tracked(r'\*x\* *b* c', commonMark), 0);
+      expect(tracked(r'\"a\" *b*', commonMark), 0);
+      // An escape records a run under the default options, which cut text
+      // in the extended autolink pass, and an escaped quote is kept as
+      // written under smart punctuation.
+      final (MarkdownDocument escaped, int escapedTracked) =
+          countTrackedCollections(() => _engine.parse(r'\*x\* *b* c'));
+      expect(escapedTracked, greaterThan(0));
+      expect(escaped.toHtml(), '<p>*x* <em>b</em> c</p>\n');
+      final (MarkdownDocument quoted, int quotedTracked) =
+          countTrackedCollections(() => _engine.parse(r'\"a\" *b* "c"'));
+      expect(quotedTracked, greaterThan(0));
+      expect(
+        quoted.toHtml(),
+        '<p>&quot;a&quot; <em>b</em> \u201cc\u201d</p>\n',
+      );
+    });
+
+    // Mutation: read the options and abbreviations at each scanner reset
+    // (red: one read per block).
+    test('whether a scanner records runs is read per document', () {
+      int reads(int blocks, MarkdownOptions options) => countRunRecordingReads(
+        () => _engine.parse(
+          List<String>.filled(blocks, 'a *b* c').join('\n\n'),
+          options: options,
+        ),
+      ).$2;
+      for (final MarkdownOptions options in <MarkdownOptions>[
+        const MarkdownOptions(),
+        const MarkdownOptions.commonMark(),
+      ]) {
+        final int few = reads(10, options);
+        expect(few, inInclusiveRange(1, 3));
+        expect(reads(400, options), few);
+      }
+      // A document's abbreviations still turn recording on for its blocks.
+      final MarkdownDocument doc = _engine.parse(
+        '*[HTML]: Hyper Text\n\nHTML \\*x\\* www.a.com',
+        options: const MarkdownOptions.extended(),
+      );
+      expect(doc.toHtml(), contains('<abbr title="Hyper Text">HTML</abbr>'));
+    });
+
+    // Mutation: resolve every cell out of line (red: the plain table counts
+    // its six cells).
+    test('a table cell with no unescaped pipe resolves in place', () {
+      int outOfLine(String source) => countOutOfLineTableCells(
+        () => _engine.parse(source, options: const MarkdownOptions.gfm()),
+      ).$2;
+      expect(outOfLine('| a | `b` |\n|---|---|\n| *c* | d |\n| e | f |'), 0);
+      // The cell holding `\|` and the cell the last row lacks.
+      expect(outOfLine('| a | b \\| c |\n|---|---|\n| d | e |\n| f |'), 2);
     });
   });
 
