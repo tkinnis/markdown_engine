@@ -18,8 +18,10 @@ import 'package:markdown_engine/src/ast.dart'
 // ignore: implementation_imports
 import 'package:markdown_engine/src/entities.dart' show decodeRawHtmlEntities;
 // ignore: implementation_imports
+import 'package:markdown_engine/src/float_hosts.dart' show floatSideOf;
+// ignore: implementation_imports
 import 'package:markdown_engine/src/html_block_parser.dart'
-    show HtmlTokenProfile, htmlTokenProfileFor;
+    show HtmlTokenProfile, htmlImgAlignOf, htmlTokenProfileFor;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/raw_inline_directive.dart';
 // ignore: implementation_imports
@@ -2464,17 +2466,14 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           acc: acc,
         );
       case ImageNode():
-        acc.hasWidgetSpan = true;
-        return _flankVisibleWidgetSpan(
-          WidgetSpan(
-            alignment: PlaceholderAlignment.middle,
-            style: const TextStyle(decoration: TextDecoration.none),
-            child: _buildInlineImage(context, node, isLink: isLink),
-          ),
-          acc,
+        return _buildInlineImageSpan(
+          context,
+          node,
+          style,
+          isLink: isLink,
+          acc: acc,
         );
       case PictureInlineNode():
-        acc.hasWidgetSpan = true;
         final ImageNode syntheticImage;
         if (widget.resolveHtml) {
           final String chosen = selectPictureSource(node, theme.brightness);
@@ -2503,13 +2502,12 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
             span: node.span,
           );
         }
-        return _flankVisibleWidgetSpan(
-          WidgetSpan(
-            alignment: PlaceholderAlignment.middle,
-            style: const TextStyle(decoration: TextDecoration.none),
-            child: _buildInlineImage(context, syntheticImage, isLink: isLink),
-          ),
-          acc,
+        return _buildInlineImageSpan(
+          context,
+          syntheticImage,
+          style,
+          isLink: isLink,
+          acc: acc,
         );
       case MathInlineNode():
         final MarkdownMathInlineBuilder? builder = delegates.mathInlineBuilder;
@@ -3186,6 +3184,41 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     );
   }
 
+  InlineSpan _buildInlineImageSpan(
+    BuildContext context,
+    ImageNode node,
+    TextStyle style, {
+    required bool isLink,
+    required _InlineBuildAccumulator acc,
+  }) {
+    acc.hasWidgetSpan = true;
+    Widget child = _buildInlineImage(context, node, isLink: isLink);
+    final InlineMediaVAlign vAlign = inlineMediaVAlignOf(
+      node.align,
+      resolveHtml: widget.resolveHtml,
+    );
+    if (vAlign != InlineMediaVAlign.baseline) {
+      final TextStyle metricsStyle = style.fontSize != null
+          ? style
+          : style.copyWith(fontSize: widget.theme.fontSize);
+      child = _InlineMediaBaselineBox(
+        vAlign: vAlign,
+        textStyle: metricsStyle,
+        textScaler: acc.env.textScaler,
+        child: child,
+      );
+    }
+    return _flankVisibleWidgetSpan(
+      WidgetSpan(
+        alignment: PlaceholderAlignment.baseline,
+        baseline: TextBaseline.alphabetic,
+        style: const TextStyle(decoration: TextDecoration.none),
+        child: child,
+      ),
+      acc,
+    );
+  }
+
   /// Builds the inline image [node]: wrapped in the enclosing link when it is
   /// the outermost widget of a live link, else the image alone.
   ///
@@ -3242,6 +3275,62 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       delegates: widget.delegates,
       onRequestLoadRemoteImages: widget.onRequestLoadRemoteImages,
     );
+  }
+}
+
+/// Maps an HTML `<img>` `align` attribute value to its inline vertical
+/// alignment when [resolveHtml] is `true` and the value does not float.
+///
+/// Matches the eleven HTML `img` `align` keywords without regard to ASCII case
+/// through [htmlImgAlignOf] and [floatSideOf]. Non-standalone float keywords
+/// (`left`, `right`) fall back to [InlineMediaVAlign.baseline] on the inline
+/// span path.
+InlineMediaVAlign inlineMediaVAlignOf(
+  String? rawAlign, {
+  required bool resolveHtml,
+}) {
+  if (!resolveHtml || floatSideOf(rawAlign) != null) {
+    return InlineMediaVAlign.baseline;
+  }
+  return switch (htmlImgAlignOf(rawAlign)) {
+    'texttop' => InlineMediaVAlign.textTop,
+    'top' => InlineMediaVAlign.lineTop,
+    'absbottom' => InlineMediaVAlign.lineBottom,
+    'middle' || 'center' => InlineMediaVAlign.midOnBaseline,
+    'absmiddle' || 'abscenter' => InlineMediaVAlign.cssMiddle,
+    _ => InlineMediaVAlign.baseline,
+  };
+}
+
+final class _InlineMediaBaselineBox extends SingleChildRenderObjectWidget {
+  const _InlineMediaBaselineBox({
+    required this.vAlign,
+    required this.textStyle,
+    required this.textScaler,
+    required Widget super.child,
+  });
+
+  final InlineMediaVAlign vAlign;
+  final TextStyle textStyle;
+  final TextScaler textScaler;
+
+  @override
+  RenderInlineMediaBaselineBox createRenderObject(BuildContext context) =>
+      RenderInlineMediaBaselineBox(
+        vAlign: vAlign,
+        textStyle: textStyle,
+        textScaler: textScaler,
+      );
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    covariant RenderInlineMediaBaselineBox renderObject,
+  ) {
+    renderObject
+      ..vAlign = vAlign
+      ..textStyle = textStyle
+      ..textScaler = textScaler;
   }
 }
 

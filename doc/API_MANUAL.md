@@ -759,4 +759,20 @@ MarkdownBuilderDelegates(
 )
 ```
 
+#### Inline Image Vertical Alignment & HTML `align`
+
+`ImageNode.align` and `PictureInlineNode.align` keep the author's `align` attribute value as written (including case, unknown values, surrounding spaces, and `""`). By default, an inline raster image or `<picture>` sits with its bottom edge on the text line's alphabetic baseline, while an alt-text placeholder card forwards its text baseline so its label aligns with the surrounding line. Under `MarkdownOptions.resolveHtml`, the Flutter views match the eleven HTML `<img>` `align` keywords without regard to ASCII case (with no trimming):
+
+| `align` Keyword | Placement |
+| :--- | :--- |
+| Unset, unknown, `baseline`, `bottom` | Bottom edge on the alphabetic baseline (alt-text cards keep their text baseline). |
+| `texttop` | Top edge at the run font's ascent (`baseline - ascent`). |
+| `middle`, `center` | Vertical midpoint on the alphabetic baseline. |
+| `absmiddle`, `abscenter` | Vertical midpoint half an x-height (`0.25em`, taking `1ex = 0.5em`) above the alphabetic baseline. |
+| `top` | Top edge at the line box's top. |
+| `absbottom` | Bottom edge at the line box's bottom. |
+| `left`, `right` | Standalone image paragraphs place the image physically at that edge; non-standalone inline occurrences fall back to baseline placement. |
+
+When a line holds `top` or `absbottom` images, the paragraph runs a two-pass line-box probe and grows each line's baseline-relative ascent `A` and descent `D` to its aligned boxes, with the tallest box claiming the line first and boxes of equal height claiming it in document order: a `top` box of height `h` sets `D = h - A` when `A + D < h`, and an `absbottom` box sets `A = h - D` when `A + D < h`, before placing each `top` box at `baseline - A` and each `absbottom` box at `baseline + D - h`. Paragraphs without `top` or `absbottom` images skip the probe.
+
 See [`packages/markdown_engine_flutter/README.md`](../packages/markdown_engine_flutter/README.md) and the [Flutter example app](https://github.com/tkinnis/markdown_engine/blob/main/packages/markdown_engine_flutter/example/lib/main.dart) for complete interactive Flutter examples.

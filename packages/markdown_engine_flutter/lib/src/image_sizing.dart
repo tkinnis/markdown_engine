@@ -1051,6 +1051,10 @@ final class RenderPercentSizedImage extends RenderProxyBox {
   }
 
   @override
+  double? computeDistanceToActualBaseline(TextBaseline baseline) =>
+      child?.getDistanceToActualBaseline(baseline);
+
+  @override
   double? computeDryBaseline(
     BoxConstraints constraints,
     TextBaseline baseline,
@@ -1059,9 +1063,18 @@ final class RenderPercentSizedImage extends RenderProxyBox {
     if (child == null) {
       return null;
     }
+    final ({bool isPlaceholder, RenderImage? renderImage, bool isAspectRatio})
+    info = _inspectChild(child);
+    if (info.renderImage != null) {
+      return null;
+    }
     final ({BoxConstraints childConstraints, Size? boxSize}) resolved =
         _resolveLayout(child, constraints);
-    return child.getDryBaseline(resolved.childConstraints, baseline);
+    try {
+      return child.getDryBaseline(resolved.childConstraints, baseline);
+    } on FlutterError {
+      return null;
+    }
   }
 
   @override

@@ -68,6 +68,7 @@ import 'code_tab_stops.dart'
 import 'find_highlight.dart';
 import 'row_repaint.dart'
     show DirectAlphabeticBaselineBox, paintInsideHorizontalScroll;
+import 'text_metrics.dart' show FontVerticalMetrics;
 import 'theme.dart';
 
 /// Ambient Flutter environment values resolved once at `SliverMarkdownDocument`
@@ -584,11 +585,18 @@ final class _SafeRenderParagraph extends RenderParagraph
   // Per-performLayout transient state bridging layoutInlineChildren and
   // positionInlineChildren.
   bool _inPerformLayout = false;
+  bool _inHorizontalIntrinsic = false;
   bool _isRefiningRtlWrap = false;
   bool _needsRtlWrapRefine = false;
   List<int>? _activeRtlPermutation;
   List<PlaceholderDimensions>? _activeRtlLogicalDims;
   List<int>? _activeRtlPlaceholderOffsets;
+  bool _pendingRtlLineBoxResolve = false;
+  List<PlaceholderDimensions>? _savedTrueLogicalDims;
+  List<PlaceholderDimensions>? _savedProbeLogicalDims;
+  List<RenderInlineMediaBaselineBox?>? _savedMediaBoxes;
+  List<PlaceholderDimensions>? _lineBoxResolvedDims;
+  List<int>? _lineBoxFinalSigma;
 
   bool get isLayoutClean =>
       attached && hasSize && !_needsLayoutFlag && !debugNeedsLayout;
@@ -855,20 +863,10 @@ final class _SafeRenderParagraph extends RenderParagraph
     _cachedRtlLineBottoms = result.lineBottoms;
   }
 
-  @override
-  List<PlaceholderDimensions> layoutInlineChildren(
-    double maxWidth,
-    ChildLayouter layoutChild,
-    ChildBaselineGetter getChildBaseline,
-  ) {
-    final List<PlaceholderDimensions> logicalDims = super.layoutInlineChildren(
-      maxWidth,
-      layoutChild,
-      getChildBaseline,
-    );
-    if (!_inPerformLayout) {
-      return logicalDims;
-    }
+  List<int>? _resolveRtlPermutationForDims({
+    required double maxWidth,
+    required List<PlaceholderDimensions> logicalDims,
+  }) {
     if (logicalDims.length < 2) {
       if (_hasCachedRtlPermutation) {
         _invalidateRtlPermutationCache();
@@ -876,7 +874,7 @@ final class _SafeRenderParagraph extends RenderParagraph
       _activeRtlPermutation = null;
       _activeRtlLogicalDims = null;
       _activeRtlPlaceholderOffsets = null;
-      return logicalDims;
+      return null;
     }
 
     final String plainText = text.toPlainText(includeSemanticsLabels: false);
@@ -888,7 +886,7 @@ final class _SafeRenderParagraph extends RenderParagraph
       _activeRtlPermutation = null;
       _activeRtlLogicalDims = null;
       _activeRtlPlaceholderOffsets = null;
-      return logicalDims;
+      return null;
     }
 
     final List<int> placeholderOffsets = _collectPlaceholderOffsets(plainText);
@@ -899,12 +897,12 @@ final class _SafeRenderParagraph extends RenderParagraph
       _activeRtlPermutation = null;
       _activeRtlLogicalDims = null;
       _activeRtlPlaceholderOffsets = null;
-      return logicalDims;
+      return null;
     }
 
     final double effectiveMaxWidth = _effectiveMaxLayoutWidth(maxWidth);
     final double effectiveMinWidth = constraints.minWidth;
-    List<int>? sigma;
+    final List<int>? sigma;
     if (_matchesRtlPermutationCache(
       minWidth: effectiveMinWidth,
       maxWidth: effectiveMaxWidth,
@@ -931,7 +929,176 @@ final class _SafeRenderParagraph extends RenderParagraph
     _activeRtlPermutation = sigma;
     _activeRtlLogicalDims = logicalDims;
     _activeRtlPlaceholderOffsets = placeholderOffsets;
+    return sigma;
+  }
 
+  List<int>? _dryRtlPermutation({
+    required double maxWidth,
+    required List<PlaceholderDimensions> logicalDims,
+  }) {
+    if (logicalDims.length < 2) {
+      return null;
+    }
+    final String plainText = text.toPlainText(includeSemanticsLabels: false);
+    if ((textDirection != TextDirection.rtl && !_hasRtlCodeUnit(plainText)) ||
+        !_hasHardLineWithMultiplePlaceholders(plainText)) {
+      return null;
+    }
+    final List<int> placeholderOffsets = _collectPlaceholderOffsets(plainText);
+    if (placeholderOffsets.length != logicalDims.length) {
+      return null;
+    }
+    return _probeRtlPermutation(
+      plainText: plainText,
+      placeholderOffsets: placeholderOffsets,
+      probeDims: logicalDims,
+      minWidth: 0.0,
+      maxWidth: _effectiveMaxLayoutWidth(maxWidth),
+    ).permutation;
+  }
+
+  bool _hasLineBoxAlignedInlineMedia() {
+    RenderBox? child = firstChild;
+    while (child != null) {
+      final RenderInlineMediaBaselineBox? mediaBox =
+          _findInlineMediaBaselineBox(child);
+      if (mediaBox != null && mediaBox.isLineBoxAligned) {
+        return true;
+      }
+      child = childAfter(child);
+    }
+    return false;
+  }
+
+  static double? _noChildBaseline(
+    RenderBox child,
+    BoxConstraints constraints,
+    TextBaseline baseline,
+  ) => null;
+
+  double _superMaxIntrinsicWidth(double height) {
+    final bool outer = _inHorizontalIntrinsic;
+    _inHorizontalIntrinsic = true;
+    try {
+      return super.computeMaxIntrinsicWidth(height);
+    } finally {
+      _inHorizontalIntrinsic = outer;
+    }
+  }
+
+  @override
+  List<PlaceholderDimensions> layoutInlineChildren(
+    double maxWidth,
+    ChildLayouter layoutChild,
+    ChildBaselineGetter getChildBaseline,
+  ) {
+    if (_inPerformLayout && _lineBoxResolvedDims != null) {
+      final List<PlaceholderDimensions> resolved = _lineBoxResolvedDims!;
+      final List<int>? sigma = _lineBoxFinalSigma;
+      _activeRtlPermutation = sigma;
+      _activeRtlLogicalDims = resolved;
+      return sigma == null
+          ? resolved
+          : _permutePlaceholderDimensions(resolved, sigma);
+    }
+
+    final ChildBaselineGetter effectiveBaselineGetter;
+    if (_inPerformLayout) {
+      effectiveBaselineGetter = getChildBaseline;
+    } else if (_inHorizontalIntrinsic) {
+      effectiveBaselineGetter = _noChildBaseline;
+    } else {
+      effectiveBaselineGetter =
+          (RenderBox child, BoxConstraints constraints, TextBaseline baseline) {
+            try {
+              return getChildBaseline(child, constraints, baseline);
+            } on FlutterError {
+              return null;
+            }
+          };
+    }
+
+    final List<PlaceholderDimensions> logicalDims = super.layoutInlineChildren(
+      maxWidth,
+      layoutChild,
+      effectiveBaselineGetter,
+    );
+    if (!_inPerformLayout && _inHorizontalIntrinsic) {
+      return logicalDims;
+    }
+
+    if (logicalDims.isNotEmpty && _hasLineBoxAlignedInlineMedia()) {
+      final int count = logicalDims.length;
+      final List<RenderInlineMediaBaselineBox?> mediaBoxes =
+          List<RenderInlineMediaBaselineBox?>.filled(count, null);
+      final List<PlaceholderDimensions> probeDims =
+          List<PlaceholderDimensions>.of(logicalDims, growable: false);
+      RenderBox? child = firstChild;
+      for (int i = 0; i < count && child != null; i++) {
+        final RenderInlineMediaBaselineBox? mediaBox =
+            _findInlineMediaBaselineBox(child);
+        mediaBoxes[i] = mediaBox;
+        if (mediaBox != null && mediaBox.isLineBoxAligned) {
+          probeDims[i] = PlaceholderDimensions(
+            size: Size(logicalDims[i].size.width, 0.0),
+            alignment: ui.PlaceholderAlignment.baseline,
+            baseline: TextBaseline.alphabetic,
+            baselineOffset: 0.0,
+          );
+        }
+        child = childAfter(child);
+      }
+
+      if (!_inPerformLayout) {
+        final List<int>? sigma = _dryRtlPermutation(
+          maxWidth: maxWidth,
+          logicalDims: probeDims,
+        );
+        final List<PlaceholderDimensions> resolved = _resolveLineBoxDimensions(
+          trueDims: logicalDims,
+          probeDims: probeDims,
+          mediaBoxes: mediaBoxes,
+          sigma: sigma,
+          minWidth: 0.0,
+          maxWidth: _effectiveMaxLayoutWidth(maxWidth),
+          commit: false,
+        );
+        return sigma == null
+            ? resolved
+            : _permutePlaceholderDimensions(resolved, sigma);
+      }
+
+      final List<int>? sigma = _resolveRtlPermutationForDims(
+        maxWidth: maxWidth,
+        logicalDims: probeDims,
+      );
+      if (sigma == null) {
+        return _resolveLineBoxDimensions(
+          trueDims: logicalDims,
+          probeDims: probeDims,
+          mediaBoxes: mediaBoxes,
+          sigma: null,
+          minWidth: constraints.minWidth,
+          maxWidth: _effectiveMaxLayoutWidth(maxWidth),
+          commit: true,
+        );
+      }
+
+      _pendingRtlLineBoxResolve = true;
+      _savedTrueLogicalDims = logicalDims;
+      _savedProbeLogicalDims = probeDims;
+      _savedMediaBoxes = mediaBoxes;
+      return _permutePlaceholderDimensions(probeDims, sigma);
+    }
+
+    if (!_inPerformLayout) {
+      return logicalDims;
+    }
+
+    final List<int>? sigma = _resolveRtlPermutationForDims(
+      maxWidth: maxWidth,
+      logicalDims: logicalDims,
+    );
     if (sigma == null) {
       return logicalDims;
     }
@@ -1018,7 +1185,7 @@ final class _SafeRenderParagraph extends RenderParagraph
       _layoutParagraph();
       return;
     }
-    final double extent = super.computeMaxIntrinsicWidth(double.infinity);
+    final double extent = _superMaxIntrinsicWidth(double.infinity);
     final double? width = codeTabStopsClearWidth(
       lineExtent: extent,
       minWidth: given.minWidth,
@@ -1078,39 +1245,51 @@ final class _SafeRenderParagraph extends RenderParagraph
 
   @override
   double computeMaxIntrinsicWidth(double height) {
-    final double width = super.computeMaxIntrinsicWidth(height);
-    final TextPainter? probe = _codeTabStopsPainter();
-    if (probe == null) {
-      return width;
+    final bool outer = _inHorizontalIntrinsic;
+    _inHorizontalIntrinsic = true;
+    try {
+      final double width = super.computeMaxIntrinsicWidth(height);
+      final TextPainter? probe = _codeTabStopsPainter();
+      if (probe == null) {
+        return width;
+      }
+      probe.setPlaceholderDimensions(
+        layoutInlineChildren(
+          double.infinity,
+          (RenderBox child, BoxConstraints constraints) =>
+              Size(child.getMaxIntrinsicWidth(double.infinity), 0.0),
+          _noChildBaseline,
+        ),
+      );
+      layoutCodeTabStopsText(probe, lineExtent: () => width);
+      return math.max(width, probe.width);
+    } finally {
+      _inHorizontalIntrinsic = outer;
     }
-    probe.setPlaceholderDimensions(
-      layoutInlineChildren(
-        double.infinity,
-        (RenderBox child, BoxConstraints constraints) =>
-            Size(child.getMaxIntrinsicWidth(double.infinity), 0.0),
-        ChildLayoutHelper.getDryBaseline,
-      ),
-    );
-    layoutCodeTabStopsText(probe, lineExtent: () => width);
-    return math.max(width, probe.width);
   }
 
   @override
   double computeMinIntrinsicWidth(double height) {
-    final double width = super.computeMinIntrinsicWidth(height);
-    final TextPainter? probe = _codeTabStopsPainter();
-    if (probe == null) {
-      return width;
+    final bool outer = _inHorizontalIntrinsic;
+    _inHorizontalIntrinsic = true;
+    try {
+      final double width = super.computeMinIntrinsicWidth(height);
+      final TextPainter? probe = _codeTabStopsPainter();
+      if (probe == null) {
+        return width;
+      }
+      probe.setPlaceholderDimensions(
+        layoutInlineChildren(
+          double.infinity,
+          (RenderBox child, BoxConstraints constraints) =>
+              Size(child.getMinIntrinsicWidth(double.infinity), 0.0),
+          _noChildBaseline,
+        ),
+      );
+      return codeTabStopsMinIntrinsicWidth(probe, width);
+    } finally {
+      _inHorizontalIntrinsic = outer;
     }
-    probe.setPlaceholderDimensions(
-      layoutInlineChildren(
-        double.infinity,
-        (RenderBox child, BoxConstraints constraints) =>
-            Size(child.getMinIntrinsicWidth(double.infinity), 0.0),
-        ChildLayoutHelper.getDryBaseline,
-      ),
-    );
-    return codeTabStopsMinIntrinsicWidth(probe, width);
   }
 
   @override
@@ -1133,7 +1312,7 @@ final class _SafeRenderParagraph extends RenderParagraph
       maxWidth: super.softWrap || overflow == TextOverflow.ellipsis
           ? constraints.maxWidth
           : double.infinity,
-      lineExtent: () => super.computeMaxIntrinsicWidth(double.infinity),
+      lineExtent: () => _superMaxIntrinsicWidth(double.infinity),
     );
     return constraints.constrain(probe.size);
   }
@@ -1147,6 +1326,12 @@ final class _SafeRenderParagraph extends RenderParagraph
     _activeRtlPlaceholderOffsets = null;
     _needsRtlWrapRefine = false;
     _isRefiningRtlWrap = false;
+    _pendingRtlLineBoxResolve = false;
+    _savedTrueLogicalDims = null;
+    _savedProbeLogicalDims = null;
+    _savedMediaBoxes = null;
+    _lineBoxResolvedDims = null;
+    _lineBoxFinalSigma = null;
     _inPerformLayout = true;
     try {
       super.performLayout();
@@ -1180,6 +1365,28 @@ final class _SafeRenderParagraph extends RenderParagraph
           logicalDims: logicalDims,
           result: refined,
         );
+        if (_pendingRtlLineBoxResolve) {
+          _activeRtlPermutation = refined.permutation;
+        } else {
+          super.performLayout();
+        }
+      }
+      if (_pendingRtlLineBoxResolve) {
+        final List<int>? finalSigma = _activeRtlPermutation;
+        final List<PlaceholderDimensions> resolvedDims =
+            _resolveLineBoxDimensions(
+              trueDims: _savedTrueLogicalDims!,
+              probeDims: _savedProbeLogicalDims!,
+              mediaBoxes: _savedMediaBoxes!,
+              sigma: finalSigma,
+              minWidth: constraints.minWidth,
+              maxWidth: _effectiveMaxLayoutWidth(constraints.maxWidth),
+              commit: true,
+            );
+        _pendingRtlLineBoxResolve = false;
+        _lineBoxResolvedDims = resolvedDims;
+        _lineBoxFinalSigma = finalSigma;
+        _isRefiningRtlWrap = true;
         super.performLayout();
       }
     } finally {
@@ -1189,6 +1396,181 @@ final class _SafeRenderParagraph extends RenderParagraph
       _activeRtlPermutation = null;
       _activeRtlLogicalDims = null;
       _activeRtlPlaceholderOffsets = null;
+      _pendingRtlLineBoxResolve = false;
+      _savedTrueLogicalDims = null;
+      _savedProbeLogicalDims = null;
+      _savedMediaBoxes = null;
+      _lineBoxResolvedDims = null;
+      _lineBoxFinalSigma = null;
+    }
+  }
+
+  /// Runs one temporary [TextPainter] probe with zero-height placeholders for
+  /// `top` and `absbottom` inline images, grows each line's ascent and descent
+  /// to the aligned boxes tallest first (breaking equal-height ties in
+  /// document order), updates each [RenderInlineMediaBaselineBox] when
+  /// [commit] is `true`, and returns the resolved [PlaceholderDimensions].
+  List<PlaceholderDimensions> _resolveLineBoxDimensions({
+    required List<PlaceholderDimensions> trueDims,
+    required List<PlaceholderDimensions> probeDims,
+    required List<RenderInlineMediaBaselineBox?> mediaBoxes,
+    required List<int>? sigma,
+    required double minWidth,
+    required double maxWidth,
+    required bool commit,
+  }) {
+    assert(() {
+      _debugLineBoxProbeLayoutCount++;
+      return true;
+    }());
+    final List<PlaceholderDimensions> skiaProbeDims = sigma == null
+        ? probeDims
+        : _permutePlaceholderDimensions(probeDims, sigma);
+    final TextPainter probe = TextPainter(
+      text: text,
+      textAlign: textAlign,
+      textDirection: textDirection,
+      textScaler: textScaler,
+      maxLines: maxLines,
+      ellipsis: overflow == TextOverflow.ellipsis ? '\u2026' : null,
+      locale: locale,
+      strutStyle: strutStyle,
+      textWidthBasis: textWidthBasis,
+      textHeightBehavior: textHeightBehavior,
+    );
+    try {
+      probe.setPlaceholderDimensions(skiaProbeDims);
+      probe.layout(minWidth: minWidth, maxWidth: maxWidth);
+
+      final List<ui.LineMetrics> lineMetrics = probe.computeLineMetrics();
+      final List<ui.TextBox>? rawInlineBoxes = probe.inlinePlaceholderBoxes;
+      if (lineMetrics.isEmpty ||
+          rawInlineBoxes == null ||
+          rawInlineBoxes.isEmpty) {
+        return trueDims;
+      }
+
+      final int lineCount = lineMetrics.length;
+      final List<double> lineAscent = List<double>.generate(
+        lineCount,
+        (int l) => lineMetrics[l].ascent,
+        growable: false,
+      );
+      final List<double> lineDescent = List<double>.generate(
+        lineCount,
+        (int l) => lineMetrics[l].descent,
+        growable: false,
+      );
+      final List<double> lineTops = List<double>.generate(
+        lineCount,
+        (int l) => lineMetrics[l].baseline - lineMetrics[l].ascent,
+        growable: false,
+      );
+      final List<double> lineBottoms = List<double>.generate(
+        lineCount,
+        (int l) =>
+            lineMetrics[l].baseline -
+            lineMetrics[l].ascent +
+            lineMetrics[l].height,
+        growable: false,
+      );
+
+      final int slotCount = rawInlineBoxes.length;
+      final List<int> slotLines = List<int>.filled(slotCount, 0);
+      if (lineCount > 1) {
+        for (int s = 0; s < slotCount; s++) {
+          final ui.TextBox box = rawInlineBoxes[s];
+          final double midY = (box.top + box.bottom) * 0.5;
+          int bestLine = 0;
+          double bestScore = double.infinity;
+          bool foundContaining = false;
+          for (int l = 0; l < lineCount; l++) {
+            final bool contains =
+                midY >= lineTops[l] - 0.5 && midY <= lineBottoms[l] + 0.5;
+            final double distToBaseline = (midY - lineMetrics[l].baseline)
+                .abs();
+            if (contains) {
+              if (!foundContaining || distToBaseline < bestScore) {
+                foundContaining = true;
+                bestScore = distToBaseline;
+                bestLine = l;
+              }
+            } else if (!foundContaining) {
+              final double distToBand = midY < lineTops[l]
+                  ? lineTops[l] - midY
+                  : midY - lineBottoms[l];
+              if (distToBand < bestScore) {
+                bestScore = distToBand;
+                bestLine = l;
+              }
+            }
+          }
+          slotLines[s] = bestLine;
+        }
+      }
+
+      final int count = math.min(trueDims.length, mediaBoxes.length);
+      final List<int> aligned = <int>[
+        for (int i = 0; i < count; i++)
+          if (mediaBoxes[i] != null && mediaBoxes[i]!.isLineBoxAligned) i,
+      ];
+      // The tallest box claims the line first, and boxes of equal height claim
+      // it in document order (the first one in the document first), as Chrome
+      // does.
+      aligned.sort((int a, int b) {
+        final int byHeight = trueDims[b].size.height.compareTo(
+          trueDims[a].size.height,
+        );
+        return byHeight != 0 ? byHeight : a.compareTo(b);
+      });
+      for (final int i in aligned) {
+        final RenderInlineMediaBaselineBox box = mediaBoxes[i]!;
+        final int slot = sigma != null && i < sigma.length ? sigma[i] : i;
+        if (slot < 0 || slot >= slotCount) {
+          continue;
+        }
+        final int line = slotLines[slot];
+        final double h = trueDims[i].size.height;
+        if (box.vAlign == InlineMediaVAlign.lineTop) {
+          if (lineAscent[line] + lineDescent[line] < h) {
+            lineDescent[line] = h - lineAscent[line];
+          }
+        } else {
+          if (lineAscent[line] + lineDescent[line] < h) {
+            lineAscent[line] = h - lineDescent[line];
+          }
+        }
+      }
+
+      final List<PlaceholderDimensions> resolved =
+          List<PlaceholderDimensions>.of(trueDims, growable: false);
+      for (int i = 0; i < count; i++) {
+        final RenderInlineMediaBaselineBox? box = mediaBoxes[i];
+        if (box == null || !box.isLineBoxAligned) {
+          continue;
+        }
+        final int slot = sigma != null && i < sigma.length ? sigma[i] : i;
+        if (slot < 0 || slot >= slotCount) {
+          continue;
+        }
+        final int line = slotLines[slot];
+        final double h = trueDims[i].size.height;
+        final double baselineOffset = box.vAlign == InlineMediaVAlign.lineTop
+            ? lineAscent[line]
+            : h - lineDescent[line];
+        if (commit) {
+          box.setResolvedLineBoxBaseline(baselineOffset);
+        }
+        resolved[i] = PlaceholderDimensions(
+          size: trueDims[i].size,
+          alignment: ui.PlaceholderAlignment.baseline,
+          baseline: TextBaseline.alphabetic,
+          baselineOffset: baselineOffset,
+        );
+      }
+      return resolved;
+    } finally {
+      probe.dispose();
     }
   }
 
@@ -1908,6 +2290,199 @@ final class _HorizontalHandleFilteringPaintingContext
 @visibleForTesting
 int debugRtlPlaceholderProbeCount(RenderParagraph paragraph) =>
     paragraph is _SafeRenderParagraph ? paragraph._debugRtlProbeCount : 0;
+
+int _debugLineBoxProbeLayoutCount = 0;
+
+/// Number of two-pass line-box probe layouts performed by
+/// [_SafeRenderParagraph] in assert-enabled builds since the last
+/// [debugResetLineBoxProbeLayoutCount] call.
+@visibleForTesting
+int get debugLineBoxProbeLayoutCount => _debugLineBoxProbeLayoutCount;
+
+/// Resets [debugLineBoxProbeLayoutCount] to `0`.
+@visibleForTesting
+void debugResetLineBoxProbeLayoutCount() {
+  _debugLineBoxProbeLayoutCount = 0;
+}
+
+/// Returns the first-line alphabetic baseline of [paragraph].
+@visibleForTesting
+double? debugParagraphAlphabeticBaseline(RenderParagraph paragraph) {
+  // ignore: invalid_use_of_protected_member
+  return paragraph.computeDistanceToActualBaseline(TextBaseline.alphabetic);
+}
+
+/// Vertical alignment mode for an inline image or `<picture>` placeholder.
+enum InlineMediaVAlign {
+  /// Bottom of a raster image on the alphabetic baseline; an alt-text card
+  /// forwards its text baseline (`baseline`, `bottom`, or unset).
+  baseline,
+
+  /// Top edge aligned with the run font's ascent (`texttop`).
+  textTop,
+
+  /// Top edge aligned with the line box's top (`top`).
+  lineTop,
+
+  /// Bottom edge aligned with the line box's bottom (`absbottom`).
+  lineBottom,
+
+  /// Vertical midpoint on the alphabetic baseline (`middle`, `center`).
+  midOnBaseline,
+
+  /// Vertical midpoint half an x-height (`0.25em`, taking `1ex = 0.5em`) above
+  /// the alphabetic baseline (`absmiddle`, `abscenter`).
+  cssMiddle,
+}
+
+/// Package-internal [RenderProxyBox] reporting a computed baseline offset for
+/// non-default inline image vertical alignments (`texttop`, `top`, `absbottom`,
+/// `middle`, `center`, `absmiddle`, `abscenter`).
+final class RenderInlineMediaBaselineBox extends RenderProxyBox {
+  /// Creates a [RenderInlineMediaBaselineBox].
+  RenderInlineMediaBaselineBox({
+    required this._vAlign,
+    required this._textStyle,
+    required this._textScaler,
+  });
+
+  InlineMediaVAlign _vAlign;
+  TextStyle _textStyle;
+  TextScaler _textScaler;
+  double? _resolvedBaselineOffset;
+
+  /// Active vertical alignment mode.
+  InlineMediaVAlign get vAlign => _vAlign;
+  set vAlign(InlineMediaVAlign value) {
+    if (_vAlign == value) {
+      return;
+    }
+    _vAlign = value;
+    _resolvedBaselineOffset = null;
+    markNeedsLayout();
+  }
+
+  /// Resolved run [TextStyle] used for font ascent and `0.5em` x-height.
+  TextStyle get textStyle => _textStyle;
+  set textStyle(TextStyle value) {
+    if (_textStyle == value) {
+      return;
+    }
+    _textStyle = value;
+    _resolvedBaselineOffset = null;
+    markNeedsLayout();
+  }
+
+  /// Active [TextScaler] used to scale font metrics.
+  TextScaler get textScaler => _textScaler;
+  set textScaler(TextScaler value) {
+    if (_textScaler == value) {
+      return;
+    }
+    _textScaler = value;
+    _resolvedBaselineOffset = null;
+    markNeedsLayout();
+  }
+
+  /// Whether this box requires the paragraph's two-pass line-box probe.
+  bool get isLineBoxAligned =>
+      _vAlign == InlineMediaVAlign.lineTop ||
+      _vAlign == InlineMediaVAlign.lineBottom;
+
+  /// Stores the line-box baseline offset resolved by [_SafeRenderParagraph].
+  void setResolvedLineBoxBaseline(double? offset) {
+    _resolvedBaselineOffset = offset;
+  }
+
+  double get _xHeight => 0.5 * _textScaler.scale(_textStyle.fontSize ?? 16.0);
+
+  double get _widgetSpanScale {
+    final double fontSize = _textStyle.fontSize ?? 16.0;
+    if (!fontSize.isFinite || fontSize <= 0.0) {
+      return 1.0;
+    }
+    final double scaled = _textScaler.scale(fontSize);
+    if (!scaled.isFinite || scaled <= 0.0) {
+      return 1.0;
+    }
+    return scaled / fontSize;
+  }
+
+  @override
+  double? computeDistanceToActualBaseline(TextBaseline baseline) {
+    switch (_vAlign) {
+      case InlineMediaVAlign.baseline:
+        return child?.getDistanceToActualBaseline(baseline);
+      case InlineMediaVAlign.textTop:
+        return FontVerticalMetrics.of(_textStyle, _textScaler).ascent /
+            _widgetSpanScale;
+      case InlineMediaVAlign.midOnBaseline:
+        return size.height * 0.5;
+      case InlineMediaVAlign.cssMiddle:
+        return size.height * 0.5 + (_xHeight * 0.5) / _widgetSpanScale;
+      case InlineMediaVAlign.lineTop:
+        return (_resolvedBaselineOffset ??
+                FontVerticalMetrics.of(_textStyle, _textScaler).ascent) /
+            _widgetSpanScale;
+      case InlineMediaVAlign.lineBottom:
+        return _resolvedBaselineOffset != null
+            ? _resolvedBaselineOffset! / _widgetSpanScale
+            : (size.height -
+                  FontVerticalMetrics.of(_textStyle, _textScaler).descent /
+                      _widgetSpanScale);
+    }
+  }
+
+  @override
+  double? computeDryBaseline(
+    BoxConstraints constraints,
+    TextBaseline baseline,
+  ) {
+    switch (_vAlign) {
+      case InlineMediaVAlign.baseline:
+        try {
+          return child?.getDryBaseline(constraints, baseline);
+        } on FlutterError {
+          return null;
+        }
+      case InlineMediaVAlign.textTop:
+        return FontVerticalMetrics.of(_textStyle, _textScaler).ascent /
+            _widgetSpanScale;
+      case InlineMediaVAlign.midOnBaseline:
+        final Size drySize =
+            child?.getDryLayout(constraints) ?? constraints.smallest;
+        return drySize.height * 0.5;
+      case InlineMediaVAlign.cssMiddle:
+        final Size drySize =
+            child?.getDryLayout(constraints) ?? constraints.smallest;
+        return drySize.height * 0.5 + (_xHeight * 0.5) / _widgetSpanScale;
+      case InlineMediaVAlign.lineTop:
+        return FontVerticalMetrics.of(_textStyle, _textScaler).ascent /
+            _widgetSpanScale;
+      case InlineMediaVAlign.lineBottom:
+        final Size drySize =
+            child?.getDryLayout(constraints) ?? constraints.smallest;
+        return drySize.height -
+            FontVerticalMetrics.of(_textStyle, _textScaler).descent /
+                _widgetSpanScale;
+    }
+  }
+}
+
+RenderInlineMediaBaselineBox? _findInlineMediaBaselineBox(RenderBox root) {
+  RenderBox? cursor = root;
+  for (int hops = 0; cursor != null && hops < 8; hops++) {
+    if (cursor is RenderInlineMediaBaselineBox) {
+      return cursor;
+    }
+    if (cursor case final RenderObjectWithChildMixin<RenderBox> wrapper) {
+      cursor = wrapper.child;
+    } else {
+      break;
+    }
+  }
+  return null;
+}
 
 /// [WidgetSpan] subclass that forwards [PlaceholderDimensions.alignment] to
 /// [ui.ParagraphBuilder.addPlaceholder] so permuted placeholder dimensions

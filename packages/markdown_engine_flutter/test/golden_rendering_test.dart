@@ -1,3 +1,4 @@
+import 'dart:convert' show base64Encode;
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -427,6 +428,98 @@ invalid_diagram_header
 ```
 ''';
 
+Future<void> _decodeGoldenImages(WidgetTester tester) async {
+  final List<(ImageProvider, BuildContext)> images =
+      <(ImageProvider, BuildContext)>[
+        for (final Element element in find.byType(Image).evaluate())
+          ((element.widget as Image).image, element),
+      ];
+  await tester.runAsync(() async {
+    for (final (ImageProvider provider, BuildContext context) in images) {
+      await precacheImage(
+        provider,
+        context,
+        onError: (Object _, StackTrace? _) {},
+      );
+    }
+  });
+  await tester.pumpAndSettle();
+}
+
+String _makeSolidPngDataUri(int r, int g, int b) {
+  int crc32(List<int> type, List<int> data) {
+    int crc = 0xFFFFFFFF;
+    for (final int byte in type) {
+      crc ^= byte;
+      for (int k = 0; k < 8; k++) {
+        crc = (crc & 1) != 0 ? (crc >>> 1) ^ 0xEDB88320 : (crc >>> 1);
+      }
+    }
+    for (final int byte in data) {
+      crc ^= byte;
+      for (int k = 0; k < 8; k++) {
+        crc = (crc & 1) != 0 ? (crc >>> 1) ^ 0xEDB88320 : (crc >>> 1);
+      }
+    }
+    return (crc ^ 0xFFFFFFFF) & 0xFFFFFFFF;
+  }
+
+  void writeUint32(BytesBuilder out, int value) {
+    out.add(<int>[
+      (value >> 24) & 0xFF,
+      (value >> 16) & 0xFF,
+      (value >> 8) & 0xFF,
+      value & 0xFF,
+    ]);
+  }
+
+  void writeChunk(BytesBuilder out, String typeName, List<int> data) {
+    final List<int> type = typeName.codeUnits;
+    writeUint32(out, data.length);
+    out.add(type);
+    out.add(data);
+    writeUint32(out, crc32(type, data));
+  }
+
+  final BytesBuilder out = BytesBuilder(copy: false);
+  out.add(const <int>[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
+  final ByteData ihdr = ByteData(13)
+    ..setUint32(0, 1)
+    ..setUint32(4, 1)
+    ..setUint8(8, 8)
+    ..setUint8(9, 2)
+    ..setUint8(10, 0)
+    ..setUint8(11, 0)
+    ..setUint8(12, 0);
+  writeChunk(out, 'IHDR', ihdr.buffer.asUint8List());
+  writeChunk(out, 'IDAT', zlib.encode(<int>[0, r, g, b]));
+  writeChunk(out, 'IEND', const <int>[]);
+  return 'data:image/png;base64,${base64Encode(out.toBytes())}';
+}
+
+String _buildInlineImagesVAlignGoldenMarkdown() {
+  final String ref = _makeSolidPngDataUri(0x3B, 0x82, 0xF6);
+  final String accent = _makeSolidPngDataUri(0xEF, 0x44, 0x44);
+  final String teal = _makeSolidPngDataUri(0x14, 0xB8, 0xA6);
+  return '''
+# Inline Image Vertical Alignment
+
+baseline & bottom: <img src="$accent" width="20" height="20" align="baseline" alt="baseline"> <img src="$teal" width="20" height="20" align="bottom" alt="bottom"> <img src="$ref" width="56" height="56" alt="ref"> text
+
+texttop: <img src="$accent" width="16" height="16" align="texttop" alt="texttop"> <img src="$ref" width="56" height="56" alt="ref"> text
+
+middle & center: <img src="$accent" width="20" height="20" align="middle" alt="middle"> <img src="$teal" width="20" height="20" align="center" alt="center"> <img src="$ref" width="56" height="56" alt="ref"> text
+
+absmiddle & abscenter: <img src="$accent" width="20" height="20" align="absmiddle" alt="absmiddle"> <img src="$teal" width="20" height="20" align="abscenter" alt="abscenter"> <img src="$ref" width="56" height="56" alt="ref"> text
+
+top & absbottom: <img src="$accent" width="20" height="20" align="top" alt="top"> <img src="$teal" width="20" height="20" align="absbottom" alt="absbottom"> <img src="$ref" width="56" height="56" alt="ref"> text
+
+top then absbottom: <img src="$accent" width="56" height="56" align="top" alt="top80"> <img src="$teal" width="84" height="84" align="absbottom" alt="bot120"> text
+
+absbottom then top: <img src="$teal" width="84" height="84" align="absbottom" alt="bot120"> <img src="$accent" width="56" height="56" align="top" alt="top80"> text
+''';
+}
+
 const String _rtlDirectionalGoldenMarkdown = r'''
 # RTL Directional Layout Showcase
 
@@ -646,6 +739,48 @@ void main() {
       await _expectGolden(
         find.byKey(const Key('golden-root')),
         'goldens/rtl_directional_dark.png',
+      );
+    });
+
+    testWidgets('inline_images_valign_light', (WidgetTester tester) async {
+      addTearDown(MarkdownBuiltInRenderers.clearCaches);
+      addTearDown(MarkdownBuiltInRenderers.dispose);
+
+      await _pumpGoldenDocument(
+        tester,
+        markdown: _buildInlineImagesVAlignGoldenMarkdown(),
+        viewportSize: const Size(760.0, 680.0),
+        isDark: false,
+        options: const MarkdownOptions(
+          resolveHtml: true,
+          urlPolicy: MarkdownUrlPolicy.strict(allowSafeImageDataUrls: true),
+        ),
+      );
+      await _decodeGoldenImages(tester);
+      await _expectGolden(
+        find.byKey(const Key('golden-root')),
+        'goldens/inline_images_valign_light.png',
+      );
+    });
+
+    testWidgets('inline_images_valign_dark', (WidgetTester tester) async {
+      addTearDown(MarkdownBuiltInRenderers.clearCaches);
+      addTearDown(MarkdownBuiltInRenderers.dispose);
+
+      await _pumpGoldenDocument(
+        tester,
+        markdown: _buildInlineImagesVAlignGoldenMarkdown(),
+        viewportSize: const Size(760.0, 680.0),
+        isDark: true,
+        options: const MarkdownOptions(
+          resolveHtml: true,
+          urlPolicy: MarkdownUrlPolicy.strict(allowSafeImageDataUrls: true),
+        ),
+      );
+      await _decodeGoldenImages(tester);
+      await _expectGolden(
+        find.byKey(const Key('golden-root')),
+        'goldens/inline_images_valign_dark.png',
       );
     });
   });
