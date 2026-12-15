@@ -17,7 +17,7 @@ import 'package:markdown_engine/markdown_engine.dart'
         TextNode;
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/fast_text.dart'
-    show MarkdownTextLeaf, RenderMarkdownParagraph;
+    show LinelessMarkdownInlines, MarkdownTextLeaf, RenderMarkdownParagraph;
 import 'package:markdown_engine_flutter/src/inline_renderer.dart'
     show MarkdownInlineText, MarkdownInteractiveAction;
 import 'package:markdown_engine_flutter/src/rendered_alignment.dart'
@@ -218,6 +218,7 @@ typedef _SingleFastNodeCase = ({
   String id,
   List<MarkdownInlineNode> nodes,
   MarkdownOptions options,
+  bool expectLineless,
 });
 
 typedef _FastSourceCase = ({String source, String expected});
@@ -1342,34 +1343,42 @@ void main() {
   });
 
   group('fast-path inline arms', () {
+    // Mutation: swap expectLineless on any case or hardcode
+    // softBreakAsHardBreak in inlineLeafFor -> the mismatched case fails its
+    // LinelessMarkdownInlines / RenderMarkdownParagraph assertion.
     testWidgets(
-      'single break and empty code span lists draw empty on fast path',
+      'single break and empty code span lists mount lineless or empty paragraph as specified',
       (WidgetTester tester) async {
         const List<_SingleFastNodeCase> cases = <_SingleFastNodeCase>[
           (
             id: 'p-single-inline-break',
             nodes: <MarkdownInlineNode>[InlineBreakNode()],
             options: MarkdownOptions(),
+            expectLineless: false,
           ),
           (
             id: 'p-single-hard-break',
             nodes: <MarkdownInlineNode>[HardBreakNode()],
             options: MarkdownOptions(),
+            expectLineless: false,
           ),
           (
             id: 'p-single-soft-break-false',
             nodes: <MarkdownInlineNode>[SoftBreakNode()],
             options: MarkdownOptions(softBreakAsHardBreak: false),
+            expectLineless: true,
           ),
           (
             id: 'p-single-soft-break-true',
             nodes: <MarkdownInlineNode>[SoftBreakNode()],
             options: MarkdownOptions(softBreakAsHardBreak: true),
+            expectLineless: false,
           ),
           (
             id: 'p-single-empty-code-span',
             nodes: <MarkdownInlineNode>[CodeSpanNode('')],
             options: MarkdownOptions(),
+            expectLineless: true,
           ),
         ];
         for (final _SingleFastNodeCase tc in cases) {
@@ -1396,9 +1405,29 @@ void main() {
           await tester.pump();
 
           expect(find.byType(MarkdownInlineText), findsNothing, reason: tc.id);
-          final MarkdownTextLeaf leaf = _topContentLeaves(tester).single;
-          expect(leaf, isA<RenderMarkdownParagraph>(), reason: tc.id);
-          expect(leaf.leafText, '', reason: tc.id);
+          final List<MarkdownTextLeaf> leaves = _topContentLeaves(tester);
+          if (tc.expectLineless) {
+            expect(
+              find.byType(LinelessMarkdownInlines),
+              findsOneWidget,
+              reason: tc.id,
+            );
+            expect(leaves, isEmpty, reason: tc.id);
+            expect(
+              _uniqueRenderObjects(tester).whereType<RenderMarkdownParagraph>(),
+              isEmpty,
+              reason: tc.id,
+            );
+          } else {
+            expect(
+              find.byType(LinelessMarkdownInlines),
+              findsNothing,
+              reason: tc.id,
+            );
+            final MarkdownTextLeaf leaf = leaves.single;
+            expect(leaf, isA<RenderMarkdownParagraph>(), reason: tc.id);
+            expect(leaf.leafText, '', reason: tc.id);
+          }
         }
       },
     );

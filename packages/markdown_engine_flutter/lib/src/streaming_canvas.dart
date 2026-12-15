@@ -38,6 +38,8 @@ import 'package:markdown_engine/src/ast.dart'
         rawTableCellIsHtmlHeader,
         tableColumnCount,
         tableHasColspan;
+// ignore: implementation_imports
+import 'package:markdown_engine/src/drawn_inline.dart' show inlinesDrawLine;
 
 import 'block_renderer.dart'
     show containerOwnHorizontalInset, resolveCanvasNestedContainerOverflow;
@@ -554,6 +556,7 @@ final class _CanvasHeadingLayout extends _CanvasNodeLayout {
     required this.textRuns,
     required this.level,
     required this.painter,
+    required this.width,
     required this.topPad,
     required this.dividerY,
     required this.dividerThickness,
@@ -565,7 +568,8 @@ final class _CanvasHeadingLayout extends _CanvasNodeLayout {
   @override
   final List<_CanvasTextRun> textRuns;
   final int level;
-  final TextPainter painter;
+  final TextPainter? painter;
+  final double width;
   final double topPad;
 
   /// The top of the heading rule, or null when the heading draws none.
@@ -576,8 +580,12 @@ final class _CanvasHeadingLayout extends _CanvasNodeLayout {
   final double dividerThickness;
 
   @override
-  double? get firstBaseline =>
-      topPad + painter.computeDistanceToActualBaseline(TextBaseline.alphabetic);
+  double? get firstBaseline {
+    final TextPainter? tp = painter;
+    return tp == null
+        ? null
+        : topPad + tp.computeDistanceToActualBaseline(TextBaseline.alphabetic);
+  }
 }
 
 final class _CanvasParagraphLayout extends _CanvasNodeLayout {
@@ -592,12 +600,15 @@ final class _CanvasParagraphLayout extends _CanvasNodeLayout {
 
   @override
   final List<_CanvasTextRun> textRuns;
-  final TextPainter painter;
+  final TextPainter? painter;
 
   @override
-  double? get firstBaseline => textRuns.isEmpty
-      ? null
-      : painter.computeDistanceToActualBaseline(TextBaseline.alphabetic);
+  double? get firstBaseline {
+    final TextPainter? tp = painter;
+    return (tp == null || textRuns.isEmpty)
+        ? null
+        : tp.computeDistanceToActualBaseline(TextBaseline.alphabetic);
+  }
 }
 
 final class _CanvasThematicBreakLayout extends _CanvasNodeLayout {
@@ -894,7 +905,7 @@ final class _CanvasTableCellLayout {
     required this.dy,
   });
 
-  final TextPainter painter;
+  final TextPainter? painter;
   final double dx;
   final double dy;
 }
@@ -939,7 +950,7 @@ final class _TableCellCache {
   final MarkdownThemeData theme;
   final InlineSpan span;
   final String plainText;
-  final TextPainter painter;
+  final TextPainter? painter;
   final double minW;
   final double maxW;
   double wrapWidth;
@@ -1435,7 +1446,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         <({double painterWidth, double wrapWidth, int col, int colspan})>[
           for (final _TableCellCache cell in row)
             (
-              painterWidth: cell.painter.width,
+              painterWidth: cell.painter?.width ?? 0.0,
               wrapWidth: cell.wrapWidth,
               col: cell.col,
               colspan: cell.colspan,
@@ -1489,9 +1500,15 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
   ) {
     switch (layout) {
       case _CanvasHeadingLayout():
-        out.add(layout.painter);
+        final TextPainter? tp = layout.painter;
+        if (tp != null) {
+          out.add(tp);
+        }
       case _CanvasParagraphLayout():
-        out.add(layout.painter);
+        final TextPainter? tp = layout.painter;
+        if (tp != null) {
+          out.add(tp);
+        }
       case _CanvasThematicBreakLayout():
         return;
       case _CanvasBlockQuoteLayout():
@@ -1512,7 +1529,10 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         for (int r = 0; r < layout.cellCaches.length; r++) {
           final List<_TableCellCache> row = layout.cellCaches[r];
           for (int c = 0; c < row.length; c++) {
-            out.add(row[c].painter);
+            final TextPainter? tp = row[c].painter;
+            if (tp != null) {
+              out.add(tp);
+            }
           }
         }
     }
@@ -1524,12 +1544,14 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
   }) {
     switch (layout) {
       case _CanvasHeadingLayout():
-        if (keep == null || keep.add(layout.painter)) {
-          layout.painter.dispose();
+        final TextPainter? tp = layout.painter;
+        if (tp != null && (keep == null || keep.add(tp))) {
+          tp.dispose();
         }
       case _CanvasParagraphLayout():
-        if (keep == null || keep.add(layout.painter)) {
-          layout.painter.dispose();
+        final TextPainter? tp = layout.painter;
+        if (tp != null && (keep == null || keep.add(tp))) {
+          tp.dispose();
         }
       case _CanvasThematicBreakLayout():
         return;
@@ -1553,8 +1575,8 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         for (int r = 0; r < layout.cellCaches.length; r++) {
           final List<_TableCellCache> row = layout.cellCaches[r];
           for (int c = 0; c < row.length; c++) {
-            final TextPainter tp = row[c].painter;
-            if (keep == null || keep.add(tp)) {
+            final TextPainter? tp = row[c].painter;
+            if (tp != null && (keep == null || keep.add(tp))) {
               tp.dispose();
             }
           }
@@ -2039,10 +2061,12 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
                   identical(prev, oldSlot) &&
                   ((oldLayout is _CanvasParagraphLayout &&
                           layout is _CanvasParagraphLayout &&
-                          identical(oldLayout.painter, layout.painter)) ||
+                          (oldLayout.painter == null ||
+                              identical(oldLayout.painter, layout.painter))) ||
                       (oldLayout is _CanvasHeadingLayout &&
                           layout is _CanvasHeadingLayout &&
-                          identical(oldLayout.painter, layout.painter)) ||
+                          (oldLayout.painter == null ||
+                              identical(oldLayout.painter, layout.painter))) ||
                       (oldLayout is _CanvasCodeBlockLayout &&
                           layout is _CanvasCodeBlockLayout &&
                           identical(
@@ -3575,13 +3599,13 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
   ) {
     switch (layout) {
       case _CanvasHeadingLayout():
-        layout.painter.paint(
-          canvas,
-          Offset(topLeft.dx, topLeft.dy + layout.topPad),
-        );
+        final TextPainter? tp = layout.painter;
+        if (tp != null) {
+          tp.paint(canvas, Offset(topLeft.dx, topLeft.dy + layout.topPad));
+        }
         final double? divY = layout.dividerY;
         if (divY != null) {
-          final double width = layout.painter.width;
+          final double width = tp?.width ?? layout.width;
           final double thickness = layout.dividerThickness;
           if (thickness > 0.0) {
             canvas.drawRect(
@@ -3591,7 +3615,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
           }
         }
       case _CanvasParagraphLayout():
-        layout.painter.paint(canvas, topLeft);
+        layout.painter?.paint(canvas, topLeft);
       case _CanvasThematicBreakLayout():
         if (layout.thickness > 0.0) {
           canvas.drawRect(
@@ -3970,7 +3994,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
           }
           for (int c = 0; c < row.cells.length; c++) {
             final _CanvasTableCellLayout cell = row.cells[c];
-            cell.painter.paint(
+            cell.painter?.paint(
               canvas,
               Offset(topLeft.dx + cell.dx + shiftDx, topLeft.dy + cell.dy),
             );
@@ -4627,6 +4651,36 @@ final class _ResolvedCanvasStyles {
     switch (node) {
       case HeadingNode():
         final MarkdownBlockMetrics bm = activeTheme.blockMetrics;
+        final FastTextChrome chrome = headingChromeOf(
+          node.level,
+          bm,
+          activeTheme,
+        );
+        final double topPad = chrome.topPadding;
+        final bool hasDivider = chrome.dividerColor != null;
+        if (!inlinesDrawLine(
+          node.children,
+          softBreakAsHardBreak: softBreakAsHardBreak,
+        )) {
+          final double? dividerY = hasDivider
+              ? topPad + chrome.dividerSpacing
+              : null;
+          final double totalHeight =
+              topPad +
+              (hasDivider
+                  ? chrome.dividerSpacing + chrome.dividerThickness
+                  : 0.0);
+          return _CanvasHeadingLayout(
+            height: totalHeight,
+            textRuns: const <_CanvasTextRun>[],
+            level: node.level,
+            painter: null,
+            width: maxWidth,
+            topPad: topPad,
+            dividerY: dividerY,
+            dividerThickness: chrome.dividerThickness,
+          );
+        }
         final TextStyle effectiveStyle = themeOverride == null
             ? headingStyleFor(node.level)
             : env.resolveTextStyle(activeTheme.headingTextStyle(node.level));
@@ -4637,9 +4691,12 @@ final class _ResolvedCanvasStyles {
               activeTheme,
               softBreakAsHardBreak: softBreakAsHardBreak,
             );
+        final TextPainter? prevPainter = previousLayout is _CanvasHeadingLayout
+            ? previousLayout.painter
+            : null;
         final TextPainter tp;
-        if (previousLayout is _CanvasHeadingLayout) {
-          tp = previousLayout.painter
+        if (prevPainter != null) {
+          tp = prevPainter
             ..text = built.span
             ..textAlign = textAlign
             ..layout(minWidth: maxWidth, maxWidth: maxWidth);
@@ -4647,13 +4704,6 @@ final class _ResolvedCanvasStyles {
           tp = _newPainter(span: built.span, textAlign: textAlign)
             ..layout(minWidth: maxWidth, maxWidth: maxWidth);
         }
-        final FastTextChrome chrome = headingChromeOf(
-          node.level,
-          bm,
-          activeTheme,
-        );
-        final double topPad = chrome.topPadding;
-        final bool hasDivider = chrome.dividerColor != null;
         final double? dividerY = hasDivider
             ? topPad + tp.height + chrome.dividerSpacing
             : null;
@@ -4675,12 +4725,23 @@ final class _ResolvedCanvasStyles {
           ],
           level: node.level,
           painter: tp,
+          width: maxWidth,
           topPad: topPad,
           dividerY: dividerY,
           dividerThickness: chrome.dividerThickness,
         );
 
       case ParagraphNode():
+        if (!inlinesDrawLine(
+          node.children,
+          softBreakAsHardBreak: softBreakAsHardBreak,
+        )) {
+          return _CanvasParagraphLayout(
+            height: 0.0,
+            textRuns: const <_CanvasTextRun>[],
+            painter: null,
+          );
+        }
         final TextStyle effStyle =
             paragraphStyleOverride ??
             (identical(activeTheme, theme) || activeTheme == theme
@@ -4701,9 +4762,13 @@ final class _ResolvedCanvasStyles {
               cachedCodeSpanStyle: cachedCodeStyle,
               softBreakAsHardBreak: softBreakAsHardBreak,
             );
+        final TextPainter? prevPainter =
+            previousLayout is _CanvasParagraphLayout
+            ? previousLayout.painter
+            : null;
         final TextPainter tp;
-        if (previousLayout is _CanvasParagraphLayout) {
-          tp = previousLayout.painter
+        if (prevPainter != null) {
+          tp = prevPainter
             ..text = built.span
             ..textAlign = textAlign
             ..layout(minWidth: maxWidth, maxWidth: maxWidth);
@@ -5605,6 +5670,23 @@ final class _ResolvedCanvasStyles {
             (identical(cached.node, cell) ||
                 _sameSimpleInlines(cached.node.children, cell.children))) {
           entry = cached;
+        } else if (!inlinesDrawLine(
+          cell.children,
+          softBreakAsHardBreak: softBreakAsHardBreak,
+        )) {
+          entry = _TableCellCache(
+            node: cell,
+            col: col,
+            colspan: span,
+            isHeader: isHeaderRow,
+            alignment: align,
+            theme: activeTheme,
+            span: const TextSpan(),
+            plainText: '',
+            painter: null,
+            minW: twoCellPadH,
+            maxW: twoCellPadH,
+          );
         } else {
           assert(() {
             debugCanvasTableSpanBuilds++;
@@ -5618,9 +5700,12 @@ final class _ResolvedCanvasStyles {
                 cachedCodeSpanStyle: codeSpanStyle,
                 softBreakAsHardBreak: softBreakAsHardBreak,
               );
+          final TextPainter? cachedPainter = cached?.painter;
           final TextPainter tp;
-          if (cached != null && cached.alignment == align) {
-            tp = cached.painter
+          if (cached != null &&
+              cached.alignment == align &&
+              cachedPainter != null) {
+            tp = cachedPainter
               ..text = built.span
               ..layout();
           } else {
@@ -5764,7 +5849,10 @@ final class _ResolvedCanvasStyles {
         final double targetWrapW = innerW >= unwrappedTextW
             ? double.infinity
             : innerW;
-        final TextPainter tp = entry.painter;
+        final TextPainter? tp = entry.painter;
+        if (tp == null) {
+          continue;
+        }
         if (targetWrapW != entry.wrapWidth) {
           tp.layout(maxWidth: targetWrapW);
           entry.wrapWidth = targetWrapW;
@@ -5786,7 +5874,17 @@ final class _ResolvedCanvasStyles {
         final double colLeft =
             tableStartX +
             (isRtl ? colEnds[entry.col] - spanW : colStarts[entry.col]);
-        final TextPainter tp = entry.painter;
+        final TextPainter? tp = entry.painter;
+        if (tp == null) {
+          rowCells.add(
+            _CanvasTableCellLayout(
+              painter: null,
+              dx: colLeft + cellPadH,
+              dy: y + cellPadV,
+            ),
+          );
+          continue;
+        }
         final double innerW = math.max(0.0, spanW - twoCellPadH);
         final double alignOffsetX = switch (entry.alignment) {
           TableAlignment.center => math.max(0.0, (innerW - tp.width) * 0.5),

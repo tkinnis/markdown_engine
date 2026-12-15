@@ -16,7 +16,8 @@ import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart'
     show rawAnchorHasExplicitId, rawLinkAnchorId, rawLinkAnchorName;
 // ignore: implementation_imports
-import 'package:markdown_engine/src/drawn_inline.dart' show DrawnInline;
+import 'package:markdown_engine/src/drawn_inline.dart'
+    show DrawnInline, inlinesDrawLine;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/entities.dart' show decodeRawHtmlEntities;
 // ignore: implementation_imports
@@ -863,11 +864,159 @@ String selectPictureSource(PictureInlineNode node, Brightness brightness) {
   return firstUrlOf(node.darkSource);
 }
 
-/// Renders a list of [MarkdownInlineNode]s using [FastMarkdownText] when
-/// [nodes] contains only simple text/style inlines and [trailingSpans] is empty,
-/// or falls back to [MarkdownInlineText].
+/// Returns a chrome-only [LinelessMarkdownInlines] box (wrapped directly in
+/// [MarkdownAnchorTarget] when [controller] is non-null and [nodes] contain
+/// inline anchor targets) when [nodes] and [trailingSpans] draw no text line,
+/// or `null` when the caller should build its text leaf.
+Widget? inlineLeafFor(
+  BuildContext context, {
+  required List<MarkdownInlineNode> nodes,
+  FastTextChrome chrome = FastTextChrome.none,
+  List<InlineSpan>? trailingSpans,
+  MarkdownController? controller,
+  MarkdownRenderEnvironment? environment,
+  bool resolveHtml = false,
+  bool softBreakAsHardBreak = false,
+}) {
+  if ((trailingSpans != null && trailingSpans.isNotEmpty) ||
+      inlinesDrawLine(
+        nodes,
+        resolveHtml: resolveHtml,
+        softBreakAsHardBreak: softBreakAsHardBreak,
+      )) {
+    return null;
+  }
+  final TextDirection textDirection =
+      environment?.textDirection ??
+      Directionality.maybeOf(context) ??
+      TextDirection.ltr;
+  final Widget box = LinelessMarkdownInlines(
+    chrome: chrome,
+    textDirection: textDirection,
+  );
+  if (controller == null || nodes.isEmpty) {
+    return box;
+  }
+  final List<String> slugs = <String>[];
+  _collectLinelessAnchorSlugs(nodes, slugs, resolveHtml: resolveHtml);
+  if (slugs.isEmpty) {
+    return box;
+  }
+  return MarkdownAnchorTarget(slugs: slugs, controller: controller, child: box);
+}
+
+/// Returns the anchor slugs registered for [node] (`id` when explicit and
+/// non-empty, plus non-empty `name` when distinct from an explicit `id`).
+List<String> anchorInlineNodeSlugs(AnchorInlineNode node) {
+  final bool hasExplicitId = rawAnchorHasExplicitId(node);
+  final String? name = node.name;
+  return <String>[
+    if (hasExplicitId && node.id.isNotEmpty) node.id,
+    if (name != null && name.isNotEmpty && (!hasExplicitId || name != node.id))
+      name,
+  ];
+}
+
+/// Returns the non-empty anchor slug carried by [directive] when its kind is
+/// [RawInlineDirectiveKind.anchor], or `null` otherwise.
+String? rawAnchorDirectiveSlug(RawInlineDirective directive) {
+  if (directive.kind != RawInlineDirectiveKind.anchor) {
+    return null;
+  }
+  final String? value = directive.value;
+  return (value != null && value.isNotEmpty) ? value : null;
+}
+
+/// Returns the anchor slugs registered for [node] under [resolveHtml] (`id` and
+/// distinct `name` attributes from a resolved HTML `<a>` link), or an empty
+/// list when [resolveHtml] is `false` or neither attribute is set.
+List<String> linkNodeAnchorSlugs(LinkNode node, {required bool resolveHtml}) {
+  if (!resolveHtml) {
+    return const <String>[];
+  }
+  final String? anchorId = rawLinkAnchorId(node);
+  final String? anchorName = rawLinkAnchorName(node);
+  final bool hasId = anchorId != null && anchorId.isNotEmpty;
+  final bool hasName =
+      anchorName != null && anchorName.isNotEmpty && anchorName != anchorId;
+  if (!hasId && !hasName) {
+    return const <String>[];
+  }
+  return <String>[if (hasId) anchorId, if (hasName) anchorName];
+}
+
+void _collectLinelessAnchorSlugs(
+  List<MarkdownInlineNode> nodes,
+  List<String> out, {
+  required bool resolveHtml,
+}) {
+  for (int i = 0; i < nodes.length; i++) {
+    final MarkdownInlineNode node = nodes[i];
+    switch (node) {
+      case AnchorInlineNode():
+        final List<String> slugs = anchorInlineNodeSlugs(node);
+        if (slugs.isNotEmpty) {
+          out.addAll(slugs);
+        }
+        if (node.children.isNotEmpty) {
+          _collectLinelessAnchorSlugs(
+            node.children,
+            out,
+            resolveHtml: resolveHtml,
+          );
+        }
+      case RawHtmlInlineNode():
+        final String? anchorId = rawAnchorDirectiveSlug(
+          parseRawInlineDirective(node.html, resolveHtml: resolveHtml),
+        );
+        if (anchorId != null) {
+          out.add(anchorId);
+        }
+      case LinkNode():
+        final List<String> linkSlugs = linkNodeAnchorSlugs(
+          node,
+          resolveHtml: resolveHtml,
+        );
+        if (linkSlugs.isNotEmpty) {
+          out.addAll(linkSlugs);
+        }
+        if (node.children.isNotEmpty) {
+          _collectLinelessAnchorSlugs(
+            node.children,
+            out,
+            resolveHtml: resolveHtml,
+          );
+        }
+      case EmphasisNode(:final List<MarkdownInlineNode> children) ||
+          StrongNode(:final List<MarkdownInlineNode> children) ||
+          StrikethroughNode(:final List<MarkdownInlineNode> children) ||
+          HighlightNode(:final List<MarkdownInlineNode> children) ||
+          SubscriptNode(:final List<MarkdownInlineNode> children) ||
+          SuperscriptNode(:final List<MarkdownInlineNode> children) ||
+          KbdInlineNode(:final List<MarkdownInlineNode> children) ||
+          AbbrInlineNode(:final List<MarkdownInlineNode> children):
+        if (children.isNotEmpty) {
+          _collectLinelessAnchorSlugs(children, out, resolveHtml: resolveHtml);
+        }
+      case TextNode() ||
+          SoftBreakNode() ||
+          HardBreakNode() ||
+          InlineBreakNode() ||
+          CodeSpanNode() ||
+          ImageNode() ||
+          PictureInlineNode() ||
+          MathInlineNode() ||
+          FootnoteRefNode():
+        break;
+    }
+  }
+}
+
+/// Renders a list of [MarkdownInlineNode]s using [inlineLeafFor] when no line
+/// is drawn, [FastMarkdownText] when [nodes] contains only simple text/style
+/// inlines and [trailingSpans] is empty, or [MarkdownInlineText] otherwise.
 ///
-/// [chrome] is what the fast leaf draws around the text; the
+/// [chrome] is what the lineless or fast leaf draws around the text; the
 /// [MarkdownInlineText] fallback applies only its content padding and its
 /// minimum and maximum width.
 Widget buildFastOrRichInlineText(
@@ -890,6 +1039,19 @@ Widget buildFastOrRichInlineText(
   bool softBreakAsHardBreak = false,
   Object? selectionToken,
 }) {
+  final Widget? lineless = inlineLeafFor(
+    context,
+    nodes: nodes,
+    chrome: chrome,
+    trailingSpans: trailingSpans,
+    controller: controller,
+    environment: environment,
+    resolveHtml: resolveHtml,
+    softBreakAsHardBreak: softBreakAsHardBreak,
+  );
+  if (lineless != null) {
+    return lineless;
+  }
   if ((trailingSpans == null || trailingSpans.isEmpty) &&
       canBuildFastSimpleInlines(nodes)) {
     final MarkdownRenderEnvironment env =
@@ -2179,8 +2341,8 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           case RawInlineDirectiveKind.closeAbbr:
             break;
           case RawInlineDirectiveKind.anchor:
-            final String? anchorId = directive.value;
-            if (anchorId != null && anchorId.isNotEmpty) {
+            final String? anchorId = rawAnchorDirectiveSlug(directive);
+            if (anchorId != null) {
               acc.hasWidgetSpan = true;
               result.add(
                 WidgetSpan(
@@ -2750,14 +2912,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         );
       case AnchorInlineNode():
         acc.hasWidgetSpan = true;
-        final bool hasExplicitId = rawAnchorHasExplicitId(node);
-        final List<String> slugs = <String>[
-          if (hasExplicitId && node.id.isNotEmpty) node.id,
-          if (node.name != null &&
-              node.name!.isNotEmpty &&
-              (!hasExplicitId || node.name != node.id))
-            node.name!,
-        ];
+        final List<String> slugs = anchorInlineNodeSlugs(node);
         final WidgetSpan anchorSpan = WidgetSpan(
           alignment: PlaceholderAlignment.middle,
           child: ExcludeSemantics(
@@ -3061,18 +3216,12 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     );
 
     InlineSpan? anchorSpan;
-    if (widget.resolveHtml && widget.controller != null) {
-      final String? anchorId = rawLinkAnchorId(node);
-      final String? anchorName = rawLinkAnchorName(node);
-      if ((anchorId != null && anchorId.isNotEmpty) ||
-          (anchorName != null && anchorName.isNotEmpty)) {
-        final List<String> anchorSlugs = <String>[
-          if (anchorId != null && anchorId.isNotEmpty) anchorId,
-          if (anchorName != null &&
-              anchorName.isNotEmpty &&
-              anchorName != anchorId)
-            anchorName,
-        ];
+    if (widget.controller != null) {
+      final List<String> anchorSlugs = linkNodeAnchorSlugs(
+        node,
+        resolveHtml: widget.resolveHtml,
+      );
+      if (anchorSlugs.isNotEmpty) {
         acc.hasWidgetSpan = true;
         anchorSpan = WidgetSpan(
           alignment: PlaceholderAlignment.middle,

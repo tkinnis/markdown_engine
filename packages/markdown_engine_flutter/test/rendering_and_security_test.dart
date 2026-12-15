@@ -2045,14 +2045,15 @@ Hidden keyboard body[^k1].
         }
         expect(tester.takeException(), isNull);
 
-        // Also test direct dispatch on RenderMarkdownParagraph's empty #
-        // selectable and padded blockquote selectable.
+        // Empty headings draw no line and register no selectable, so only the
+        // padded blockquote's text leaf is mounted; the events above still
+        // cross the empty headings at both document bounds.
         final List<RenderMarkdownParagraph> paragraphs = tester
             .renderObjectList<RenderMarkdownParagraph>(
               find.byType(MarkdownParagraphLeaf),
             )
             .toList(growable: false);
-        expect(paragraphs.length, greaterThanOrEqualTo(3));
+        expect(paragraphs, isNotEmpty);
 
         // SelectAll then extend across empty headings, padded blockquote lines,
         // and document bounds.

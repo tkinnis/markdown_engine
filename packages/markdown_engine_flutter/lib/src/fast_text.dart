@@ -4479,6 +4479,245 @@ FastTextChrome headingChromeOf(
   );
 }
 
+/// Chrome-only leaf widget mounted when an inline block draws no text line.
+///
+/// Lays out and paints [chrome] around zero text width and height, registers
+/// no `Selectable`, emits no semantics configuration, and reports a `null`
+/// alphabetic baseline directly through [DirectAlphabeticBaselineBox].
+final class LinelessMarkdownInlines extends LeafRenderObjectWidget {
+  /// Creates a [LinelessMarkdownInlines].
+  const LinelessMarkdownInlines({
+    super.key,
+    this.chrome = FastTextChrome.none,
+    required this.textDirection,
+  });
+
+  /// Chrome drawn around the empty inline area.
+  final FastTextChrome chrome;
+
+  /// Resolved direction used for directional padding and start borders.
+  final TextDirection textDirection;
+
+  @override
+  RenderLinelessInlines createRenderObject(BuildContext context) =>
+      RenderLinelessInlines(chrome: chrome, textDirection: textDirection);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    RenderLinelessInlines renderObject,
+  ) {
+    renderObject.update(chrome: chrome, textDirection: textDirection);
+  }
+}
+
+/// Render box backing [LinelessMarkdownInlines].
+///
+/// Matches [RenderMarkdownParagraph]'s chrome sizing, intrinsics, dry layout,
+/// and painting around zero text dimensions without allocating a [TextPainter],
+/// registering a `Selectable`, implementing [MarkdownTextLeaf], or emitting a
+/// semantics configuration.
+final class RenderLinelessInlines extends RenderBox
+    implements DirectAlphabeticBaselineBox {
+  /// Creates a [RenderLinelessInlines].
+  RenderLinelessInlines({
+    FastTextChrome chrome = FastTextChrome.none,
+    required TextDirection textDirection,
+  }) : _chrome = chrome,
+       _textDirection = textDirection,
+       _resolvedContentPadding = _resolveInsets(
+         chrome.contentPadding,
+         textDirection,
+       );
+
+  static EdgeInsets? _resolveInsets(
+    EdgeInsetsGeometry? insets,
+    TextDirection direction,
+  ) {
+    if (insets == null) {
+      return null;
+    }
+    return insets is EdgeInsets ? insets : insets.resolve(direction);
+  }
+
+  FastTextChrome _chrome;
+  TextDirection _textDirection;
+  EdgeInsets? _resolvedContentPadding;
+
+  /// Chrome drawn around the empty inline area.
+  FastTextChrome get chrome => _chrome;
+
+  /// Effective direction used for padding resolution and start borders.
+  TextDirection get textDirection => _textDirection;
+
+  /// Updates [chrome] and [textDirection] in place, scheduling layout or paint
+  /// only for properties that changed.
+  void update({
+    required FastTextChrome chrome,
+    required TextDirection textDirection,
+  }) {
+    bool needsLayout = false;
+    bool needsPaint = false;
+    final bool directionChanged = _textDirection != textDirection;
+    if (directionChanged) {
+      _textDirection = textDirection;
+      needsLayout = true;
+      needsPaint = true;
+    }
+    final FastTextChrome previous = _chrome;
+    if (chrome != previous) {
+      _chrome = chrome;
+      if (previous.topPadding != chrome.topPadding ||
+          previous.dividerSpacing != chrome.dividerSpacing) {
+        needsLayout = true;
+      }
+      final bool hadRule = previous.dividerColor != null;
+      final bool hasRule = chrome.dividerColor != null;
+      if (previous.dividerThickness != chrome.dividerThickness &&
+          (hadRule || hasRule)) {
+        needsLayout = true;
+      }
+      if (previous.dividerColor != chrome.dividerColor) {
+        if (hadRule != hasRule) {
+          needsLayout = true;
+        } else {
+          needsPaint = true;
+        }
+      }
+      if (previous.backgroundColor != chrome.backgroundColor ||
+          previous.startBorderColor != chrome.startBorderColor ||
+          previous.startBorderWidth != chrome.startBorderWidth) {
+        needsPaint = true;
+      }
+      if (previous.expandWidth != chrome.expandWidth ||
+          previous.minWidth != chrome.minWidth ||
+          previous.maxWidth != chrome.maxWidth) {
+        needsLayout = true;
+      }
+    }
+    if (previous.contentPadding != chrome.contentPadding || directionChanged) {
+      _resolvedContentPadding = _resolveInsets(
+        chrome.contentPadding,
+        textDirection,
+      );
+      needsLayout = true;
+    }
+    if (needsLayout) {
+      markNeedsLayout();
+    } else if (needsPaint) {
+      markNeedsPaint();
+    }
+  }
+
+  double get _horizontalPad => _resolvedContentPadding?.horizontal ?? 0.0;
+
+  double get _chromeHeight =>
+      _chrome.topPadding +
+      (_resolvedContentPadding?.vertical ?? 0.0) +
+      (_chrome.dividerColor != null
+          ? _chrome.dividerSpacing + _chrome.dividerThickness
+          : 0.0);
+
+  double _capIntrinsicWidth(double raw) {
+    final double w = _chrome.minWidth != null
+        ? math.max(raw, _chrome.minWidth!)
+        : raw;
+    return _chrome.maxWidth != null ? math.min(w, _chrome.maxWidth!) : w;
+  }
+
+  Size _sizeFor(BoxConstraints constraints) {
+    final double? cap = _chrome.maxWidth;
+    final double cappedMaxW = cap != null
+        ? math.min(constraints.maxWidth, cap)
+        : constraints.maxWidth;
+    final bool fillWidth =
+        (_chrome.expandWidth || _chrome.dividerColor != null) &&
+        cappedMaxW.isFinite;
+    final double contentW = _chrome.minWidth != null
+        ? math.max(_chrome.minWidth!, _horizontalPad)
+        : _horizontalPad;
+    final double rawW = fillWidth
+        ? cappedMaxW
+        : math.min(cap ?? double.infinity, contentW);
+    return Size(
+      constraints.constrainWidth(rawW),
+      constraints.constrainHeight(_chromeHeight),
+    );
+  }
+
+  @override
+  double computeMinIntrinsicWidth(double height) =>
+      _capIntrinsicWidth(_horizontalPad);
+
+  @override
+  double computeMaxIntrinsicWidth(double height) =>
+      _capIntrinsicWidth(_horizontalPad);
+
+  @override
+  double computeMinIntrinsicHeight(double width) => _chromeHeight;
+
+  @override
+  double computeMaxIntrinsicHeight(double width) => _chromeHeight;
+
+  @override
+  double? get directAlphabeticBaseline => null;
+
+  @override
+  double? computeDistanceToActualBaseline(TextBaseline baseline) => null;
+
+  @override
+  double? computeDryBaseline(
+    covariant BoxConstraints constraints,
+    TextBaseline baseline,
+  ) => null;
+
+  @override
+  Size computeDryLayout(covariant BoxConstraints constraints) =>
+      _sizeFor(constraints);
+
+  @override
+  void performLayout() {
+    size = _sizeFor(constraints);
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final Color? bgColor = _chrome.backgroundColor;
+    final Color? barColor = _chrome.startBorderColor;
+    final bool drawBar =
+        barColor != null && themeDrawsLine(_chrome.startBorderWidth);
+    final Color? ruleColor = _chrome.dividerColor;
+    final bool drawRule = ruleColor != null && _chrome.dividerThickness > 0.0;
+    if (bgColor == null && !drawBar && !drawRule) {
+      return;
+    }
+    final Canvas canvas = context.canvas;
+    if (bgColor != null) {
+      canvas.drawRect(offset & size, Paint()..color = bgColor);
+    }
+    if (drawBar) {
+      final double barX = _textDirection == TextDirection.rtl
+          ? offset.dx + size.width - _chrome.startBorderWidth
+          : offset.dx;
+      canvas.drawRect(
+        Rect.fromLTWH(barX, offset.dy, _chrome.startBorderWidth, size.height),
+        Paint()..color = barColor,
+      );
+    }
+    if (drawRule) {
+      canvas.drawRect(
+        Rect.fromLTWH(
+          offset.dx,
+          offset.dy + size.height - _chrome.dividerThickness,
+          size.width,
+          _chrome.dividerThickness,
+        ),
+        Paint()..color = ruleColor,
+      );
+    }
+  }
+}
+
 /// Fast [Text] subclass bypassing `Text.build`'s per-instance inherited-widget
 /// lookups, `MouseRegion`, and `_SelectableTextContainer` wrapper bloat.
 ///

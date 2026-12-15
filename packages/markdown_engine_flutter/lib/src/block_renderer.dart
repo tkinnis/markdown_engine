@@ -2685,8 +2685,19 @@ Widget _buildHeading(
     MarkdownHeadingSemantics.none => false,
   };
   final FastTextChrome chrome = headingChromeOf(node.level, bm, theme);
+  final Widget? linelessHeading = inlineLeafFor(
+    context,
+    nodes: node.children,
+    chrome: chrome,
+    controller: renderContext.controller,
+    environment: renderContext.environment,
+    resolveHtml: renderContext.resolveHtml,
+    softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
+  );
   final Widget headingCore;
-  if (canBuildFastSimpleInlines(node.children)) {
+  if (linelessHeading != null) {
+    headingCore = linelessHeading;
+  } else if (canBuildFastSimpleInlines(node.children)) {
     final MarkdownRenderEnvironment env =
         renderContext.environment ?? MarkdownRenderEnvironment.resolve(context);
     final TextStyle effectiveStyle = env.resolveTextStyle(
@@ -3230,6 +3241,60 @@ Widget _buildBlockQuote(
       node.children.length == 1 &&
       node.children.first is ParagraphNode) {
     final ParagraphNode para = node.children.first as ParagraphNode;
+    final TextDirection direction =
+        effectiveContext.environment?.textDirection ??
+        Directionality.maybeOf(context) ??
+        TextDirection.ltr;
+    final EdgeInsetsGeometry fastPadding =
+        bm.blockquoteBorderWidth == 4.0 &&
+            bm.blockquotePaddingStart == 14.0 &&
+            bm.blockquotePaddingEnd == 12.0 &&
+            bm.blockquotePaddingVertical == 10.0
+        ? (direction == TextDirection.rtl
+              ? _defaultBlockQuoteFastPaddingRtl
+              : _defaultBlockQuoteFastPaddingLtr)
+        : EdgeInsetsDirectional.fromSTEB(
+            bm.blockquoteBorderWidth + bm.blockquotePaddingStart,
+            bm.blockquotePaddingVertical,
+            bm.blockquotePaddingEnd,
+            bm.blockquotePaddingVertical,
+          );
+    final FastTextChrome quoteChrome = FastTextChrome(
+      contentPadding: fastPadding,
+      backgroundColor: theme.effectiveBlockquoteBackground,
+      startBorderColor: theme.effectiveBlockquoteBorder,
+      startBorderWidth: bm.blockquoteBorderWidth,
+      expandWidth: true,
+    );
+    final Widget? linelessQuote = inlineLeafFor(
+      context,
+      nodes: para.children,
+      chrome: quoteChrome,
+      controller: effectiveContext.controller,
+      environment: effectiveContext.environment,
+      resolveHtml: effectiveContext.resolveHtml,
+      softBreakAsHardBreak: effectiveContext.softBreakAsHardBreak,
+    );
+    if (linelessQuote != null) {
+      if (effectiveContext.nestedInsetMemo == null) {
+        return linelessQuote;
+      }
+      return _maybeWrapNestedContainerOverflow(
+        context,
+        node,
+        effectiveContext,
+        ownInset: containerOwnHorizontalInset(
+          node,
+          theme,
+          theme.fontSize,
+          TextScaler.noScaling,
+        ),
+        env:
+            effectiveContext.environment ??
+            MarkdownRenderEnvironment.resolve(context),
+        child: linelessQuote,
+      );
+    }
     if (canBuildFastSimpleInlines(para.children)) {
       final MarkdownRenderEnvironment env =
           effectiveContext.environment ??
@@ -3244,20 +3309,6 @@ Widget _buildBlockQuote(
             quoteTheme,
             softBreakAsHardBreak: effectiveContext.softBreakAsHardBreak,
           );
-      final EdgeInsetsGeometry fastPadding =
-          bm.blockquoteBorderWidth == 4.0 &&
-              bm.blockquotePaddingStart == 14.0 &&
-              bm.blockquotePaddingEnd == 12.0 &&
-              bm.blockquotePaddingVertical == 10.0
-          ? (env.textDirection == TextDirection.rtl
-                ? _defaultBlockQuoteFastPaddingRtl
-                : _defaultBlockQuoteFastPaddingLtr)
-          : EdgeInsetsDirectional.fromSTEB(
-              bm.blockquoteBorderWidth + bm.blockquotePaddingStart,
-              bm.blockquotePaddingVertical,
-              bm.blockquotePaddingEnd,
-              bm.blockquotePaddingVertical,
-            );
       final Widget fastQuote = FastMarkdownText(
         span: built.span,
         plainText: built.plainText,
@@ -3269,13 +3320,7 @@ Widget _buildBlockQuote(
         selectionRegistrar: env.selectionRegistrar,
         selectionColor: env.selectionColor,
         selectionMouseCursor: env.selectionMouseCursor,
-        chrome: FastTextChrome(
-          contentPadding: fastPadding,
-          backgroundColor: theme.effectiveBlockquoteBackground,
-          startBorderColor: theme.effectiveBlockquoteBorder,
-          startBorderWidth: bm.blockquoteBorderWidth,
-          expandWidth: true,
-        ),
+        chrome: quoteChrome,
         selectionToken: _selectionTokenOf(node, effectiveContext),
       );
       if (effectiveContext.nestedInsetMemo == null) {
