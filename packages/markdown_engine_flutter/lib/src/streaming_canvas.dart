@@ -51,6 +51,7 @@ import 'code_tab_stops.dart'
 import 'delegates.dart';
 import 'design_values.dart';
 import 'fast_text.dart';
+import 'find_highlight.dart' show markdownTableRowFill;
 import 'inline_renderer.dart';
 import 'list_bullet.dart'
     show
@@ -216,14 +217,12 @@ Color? _resolveCanvasTableRowFill(
     debugCanvasTableRowFillCalls++;
     return true;
   }());
-  if (hasHeaderRow && rowIndex == 0) {
-    return theme.effectiveTableHeaderBackground;
-  }
-  final int bodyRow = rowIndex - (hasHeaderRow ? 1 : 0);
-  if (bodyRow >= 0 && bodyRow.isOdd) {
-    return theme.effectiveTableStripeBackground;
-  }
-  return null;
+  return markdownTableRowFill(
+    header: theme.effectiveTableHeaderBackground,
+    stripe: theme.effectiveTableStripeBackground,
+    isHeader: hasHeaderRow && rowIndex == 0,
+    bodyRow: rowIndex - (hasHeaderRow ? 1 : 0),
+  );
 }
 
 /// Returns the length of the leading prefix of [prev] and [next] whose

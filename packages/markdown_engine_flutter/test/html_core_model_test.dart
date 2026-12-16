@@ -2065,8 +2065,8 @@ void main() {
                     .toList();
             expect(
               fills,
-              hasLength(2),
-              reason: 'header + odd body row only in $dir radius=$radius',
+              hasLength(3),
+              reason: 'header cell + two odd body cells in $dir radius=$radius',
             );
             expect(
               fills.any(
@@ -2077,14 +2077,24 @@ void main() {
               isTrue,
               reason: 'header fill in $dir radius=$radius',
             );
+            final List<Rect> stripeRects = <Rect>[
+              for (final r in fills)
+                if (r.color.toARGB32() == stripeBg.toARGB32()) r.rect,
+            ];
             expect(
-              fills.any(
-                (({Rect rect, Color color, PaintingStyle style}) r) =>
-                    r.color.toARGB32() == stripeBg.toARGB32() &&
-                    r.rect == const Rect.fromLTWH(0, 40, 240, 20),
+              stripeRects,
+              unorderedEquals(
+                dir == TextDirection.ltr
+                    ? const <Rect>[
+                        Rect.fromLTWH(0, 40, 60, 20),
+                        Rect.fromLTWH(60, 40, 180, 20),
+                      ]
+                    : const <Rect>[
+                        Rect.fromLTWH(180, 40, 60, 20),
+                        Rect.fromLTWH(0, 40, 180, 20),
+                      ],
               ),
-              isTrue,
-              reason: 'odd body stripe fill in $dir radius=$radius',
+              reason: 'odd body stripe cell fills in $dir radius=$radius',
             );
             // Two horizontal dividers at y=20 and y=40.
             final List<({Offset p1, Offset p2, Color color})> hLines = spy.lines
@@ -2678,9 +2688,23 @@ void main() {
                   r.style == PaintingStyle.fill,
             )
             .toList();
-        expect(fills, hasLength(1));
-        expect(fills.single.color.toARGB32(), stripeBg.toARGB32());
-        expect(fills.single.rect, const Rect.fromLTWH(0, 20, 240, 20));
+        expect(fills, hasLength(2));
+        expect(
+          fills.every(
+            (({Rect rect, Color color, PaintingStyle style}) r) =>
+                r.color.toARGB32() == stripeBg.toARGB32(),
+          ),
+          isTrue,
+        );
+        expect(
+          fills.map(
+            (({Rect rect, Color color, PaintingStyle style}) r) => r.rect,
+          ),
+          unorderedEquals(const <Rect>[
+            Rect.fromLTWH(0, 20, 60, 20),
+            Rect.fromLTWH(60, 20, 180, 20),
+          ]),
+        );
         expect(
           fills.any(
             (({Rect rect, Color color, PaintingStyle style}) r) =>

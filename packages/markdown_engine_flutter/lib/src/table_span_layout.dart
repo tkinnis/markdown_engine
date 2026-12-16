@@ -3,6 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
+import 'find_highlight.dart' show markdownTableRowFill;
 import 'table_auto_layout.dart' show SpanningCell, resolveAutoTableColumnWidths;
 import 'theme.dart' show themeDrawsLine;
 
@@ -1000,16 +1001,12 @@ final class RenderMarkdownTable extends RenderBox
     super.clearSemantics();
   }
 
-  Color? _cellFill({required int row}) {
-    if (_hasHeaderRow && row == 0) {
-      return _headerBackground;
-    }
-    final int bodyRow = row - (_hasHeaderRow ? 1 : 0);
-    if (bodyRow >= 0 && bodyRow.isOdd) {
-      return _stripeBackground;
-    }
-    return null;
-  }
+  Color? _cellFill({required int row}) => markdownTableRowFill(
+    header: _headerBackground,
+    stripe: _stripeBackground,
+    isHeader: _hasHeaderRow && row == 0,
+    bodyRow: row - (_hasHeaderRow ? 1 : 0),
+  );
 
   @override
   void paint(PaintingContext context, Offset offset) {
@@ -1022,7 +1019,7 @@ final class RenderMarkdownTable extends RenderBox
         ? RRect.fromRectAndRadius(tableRect, Radius.circular(_borderRadius))
         : null;
 
-    // 1. Row backgrounds clipped inside outer corner radius.
+    // 1. Per-cell grid-slot backgrounds clipped inside outer corner radius.
     final bool hasHeaderFill = _hasHeaderRow && _headerBackground != null;
     final bool hasStripeFill = _stripeBackground != null;
     if (hasHeaderFill || hasStripeFill) {
@@ -1031,21 +1028,27 @@ final class RenderMarkdownTable extends RenderBox
         bgCanvas.save();
         bgCanvas.clipRRect(outerRRect);
       }
+      final bool isRtl = _textDirection == TextDirection.rtl;
       final Paint rowPaint = Paint();
-      for (int r = 0; r < _rowCount; r++) {
-        final Color? fill = _cellFill(row: r);
-        if (fill != null) {
-          rowPaint.color = fill;
-          bgCanvas.drawRect(
-            Rect.fromLTWH(
-              offset.dx,
-              offset.dy + _rowTops[r],
-              size.width,
-              _rowHeights[r],
-            ),
-            rowPaint,
-          );
+      RenderBox? child = firstChild;
+      while (child != null) {
+        final _TableParentData pd = child.parentData! as _TableParentData;
+        final int row = pd.row;
+        final int col = pd.column;
+        if (row >= 0 && row < _rowCount && col >= 0 && col < _columnCount) {
+          final Color? fill = _cellFill(row: row);
+          if (fill != null) {
+            final int span = pd.colspan.clamp(1, _columnCount - col);
+            final double w = _sumRange(_colWidths, col, span);
+            final double x =
+                offset.dx + (isRtl ? _colEnds[col] - w : _colStarts[col]);
+            final double y = offset.dy + _rowTops[row];
+            final double h = _rowHeights[row];
+            rowPaint.color = fill;
+            bgCanvas.drawRect(Rect.fromLTWH(x, y, w, h), rowPaint);
+          }
         }
+        child = pd.nextSibling;
       }
       if (outerRRect != null) {
         bgCanvas.restore();

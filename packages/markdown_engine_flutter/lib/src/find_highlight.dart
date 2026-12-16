@@ -26,6 +26,26 @@ Color markdownTextOnFill({required Color fill, required Color surface}) {
       : const Color(0xFFFFFFFF);
 }
 
+/// Resolves the background fill painted behind a cell in a table row.
+///
+/// Header rows ([isHeader]) take [header]; 0-based [bodyRow] indices take
+/// [stripe] on odd rows (the second, fourth, ... body row, matching CSS
+/// `tbody tr:nth-child(2n)`) and `null` on even rows.
+Color? markdownTableRowFill({
+  required Color? header,
+  required Color? stripe,
+  required bool isHeader,
+  required int bodyRow,
+}) {
+  if (isHeader) {
+    return header;
+  }
+  if (bodyRow >= 0 && bodyRow.isOdd) {
+    return stripe;
+  }
+  return null;
+}
+
 /// Returns [base] with `backgroundColor` painted behind [ranges], where each
 /// range is a `[start, end)` pair of offsets in the text of [base] (an inline
 /// widget counts as one unit). A span that carries a `semanticsLabel` is kept

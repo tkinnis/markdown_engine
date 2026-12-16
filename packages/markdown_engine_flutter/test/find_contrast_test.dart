@@ -1,12 +1,22 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show ContainerLayer, PaintingContext;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:markdown_engine/markdown_engine.dart'
+    show HeadingNode, TableCellNode, TableNode, TextNode;
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/fast_text.dart'
-    show FastMarkdownText;
+    show FastMarkdownText, MarkdownRenderEnvironment;
+import 'package:markdown_engine_flutter/src/find_highlight.dart'
+    show markdownTableRowFill;
 import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
-    show MarkdownStreamingCanvasLeaf, RenderMarkdownStreamingCanvas;
+    show
+        MarkdownStreamingCanvasLeaf,
+        MarkdownStreamingCanvasPayload,
+        RenderMarkdownStreamingCanvas;
+import 'package:markdown_engine_flutter/src/table_span_layout.dart'
+    show MarkdownTable, MarkdownTableCell, RenderMarkdownTable;
 import 'package:markdown_engine_flutter/src/theme.dart'
     show markdownContainerTheme;
 
@@ -266,6 +276,77 @@ void _expectLeaves(
     expect(leaf.span.style?.color, color, reason: 'colour of "$text"');
   }
 }
+
+final class _FillSpyCanvas implements Canvas {
+  final List<({Rect rect, Color color})> fills = <({Rect rect, Color color})>[];
+  final List<RRect> clipRRects = <RRect>[];
+  int clipRRectsBeforeFirstFill = 0;
+
+  @override
+  void clipRRect(RRect rrect, {bool doAntiAlias = true}) {
+    clipRRects.add(rrect);
+    if (fills.isEmpty) {
+      clipRRectsBeforeFirstFill++;
+    }
+  }
+
+  @override
+  void drawRect(Rect rect, Paint paint) {
+    if (paint.style == PaintingStyle.fill) {
+      fills.add((rect: rect, color: paint.color));
+    }
+  }
+
+  @override
+  Rect getLocalClipBounds() => const Rect.fromLTWH(0.0, 0.0, 4000.0, 4000.0);
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => null;
+}
+
+final class _FillSpyPaintingContext extends PaintingContext {
+  _FillSpyPaintingContext(this._canvas, Rect bounds)
+    : super(ContainerLayer(), bounds);
+
+  final _FillSpyCanvas _canvas;
+
+  @override
+  Canvas get canvas => _canvas;
+
+  @override
+  void paintChild(RenderObject child, Offset offset) {}
+}
+
+_FillSpyCanvas _recordFillPaint(RenderBox box, {Offset offset = Offset.zero}) {
+  final _FillSpyCanvas canvas = _FillSpyCanvas();
+  final _FillSpyPaintingContext ctx = _FillSpyPaintingContext(
+    canvas,
+    offset & box.size,
+  );
+  box.paint(ctx, offset);
+  return canvas;
+}
+
+List<({Rect rect, Color color})> _recordFillRects(
+  RenderBox box, {
+  Offset offset = Offset.zero,
+}) => _recordFillPaint(box, offset: offset).fills;
+
+List<({Rect rect, Color color})> _fillsForRow(
+  List<({Rect rect, Color color})> fills, {
+  required double rowTop,
+  required double rowHeight,
+}) => fills
+    .where(
+      (({Rect rect, Color color}) f) =>
+          f.rect.bottom > rowTop + 0.5 && f.rect.top < rowTop + rowHeight - 0.5,
+    )
+    .toList();
+
+int _compareFillLeft(
+  ({Rect rect, Color color}) a,
+  ({Rect rect, Color color}) b,
+) => a.rect.left.compareTo(b.rect.left);
 
 void main() {
   group('markdownTextOnFill', () {
@@ -755,5 +836,1285 @@ void main() {
       );
       _expectLeaves(tester, 'styled', path: _TextPath.fast, color: custom);
     });
+  });
+
+  group('table row fills', () {
+    const Color headerBg = Color(0xFF112233);
+    const Color stripeBg = Color(0xFF445566);
+    const Color borderCol = Color(0xFF778899);
+    final MarkdownThemeData tableTheme = const MarkdownThemeData.light()
+        .copyWith(
+          tableHeaderBackground: headerBg,
+          tableStripeBackground: stripeBg,
+        );
+
+    test(
+      'markdownTableRowFill resolves header, odd-body stripe, and null rows',
+      () {
+        // Mutation: check bodyRow.isEven instead of bodyRow.isOdd (red on
+        // bodyRow: 0 and bodyRow: 1).
+        for (final int bodyRow in const <int>[-1, 0, 1]) {
+          expect(
+            markdownTableRowFill(
+              header: headerBg,
+              stripe: stripeBg,
+              isHeader: true,
+              bodyRow: bodyRow,
+            ),
+            headerBg,
+            reason: 'header row with bodyRow=$bodyRow returns header',
+          );
+        }
+        expect(
+          markdownTableRowFill(
+            header: null,
+            stripe: stripeBg,
+            isHeader: true,
+            bodyRow: -1,
+          ),
+          isNull,
+        );
+        for (final int bodyRow in const <int>[-1, 0, 2, 4]) {
+          expect(
+            markdownTableRowFill(
+              header: headerBg,
+              stripe: stripeBg,
+              isHeader: false,
+              bodyRow: bodyRow,
+            ),
+            isNull,
+            reason: 'bodyRow=$bodyRow stays unfilled',
+          );
+        }
+        for (final int bodyRow in const <int>[1, 3]) {
+          expect(
+            markdownTableRowFill(
+              header: headerBg,
+              stripe: stripeBg,
+              isHeader: false,
+              bodyRow: bodyRow,
+            ),
+            stripeBg,
+            reason: 'odd bodyRow=$bodyRow takes stripe',
+          );
+          expect(
+            markdownTableRowFill(
+              header: headerBg,
+              stripe: null,
+              isHeader: false,
+              bodyRow: bodyRow,
+            ),
+            isNull,
+            reason: 'odd bodyRow=$bodyRow with null stripe returns null',
+          );
+        }
+      },
+    );
+
+    testWidgets(
+      'GFM widget table, HTML colspan table with body th, and streaming '
+      'canvas table agree on row fills',
+      (WidgetTester tester) async {
+        // Mutations:
+        // (a) Subtract nothing when hasHeaderRow is true in
+        //     RenderMarkdownTable._cellFill or _resolveCanvasTableRowFill
+        //     (stripe shifts to row == 1 and row == 3, red).
+        // (b) Check child is _RenderTableCellSemantics && child.isHeader
+        //     instead of _hasHeaderRow && row == 0 in RenderMarkdownTable
+        //     (body <th scope="row"> cells paint headerBg instead of their
+        //     body row's parity, red).
+        const String gfmTable =
+            '| H1 | H2 | H3 |\n'
+            '| --- | --- | --- |\n'
+            '| Row0 | a0 | b0 |\n'
+            '| Row1 | a1 | b1 |\n'
+            '| Row2 | a2 | b2 |\n';
+
+        await _pumpView(tester, gfmTable, theme: tableTheme);
+        final RenderMarkdownTable gfmRender = tester
+            .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
+        expect(gfmRender.debugRowTops, hasLength(4));
+        expect(gfmRender.debugRowHeights, hasLength(4));
+        final List<({Rect rect, Color color})> gfmFills = _recordFillRects(
+          gfmRender,
+        );
+        final List<({Rect rect, Color color})> gfmRow0 = _fillsForRow(
+          gfmFills,
+          rowTop: gfmRender.debugRowTops[0],
+          rowHeight: gfmRender.debugRowHeights[0],
+        );
+        final List<({Rect rect, Color color})> gfmRow1 = _fillsForRow(
+          gfmFills,
+          rowTop: gfmRender.debugRowTops[1],
+          rowHeight: gfmRender.debugRowHeights[1],
+        );
+        final List<({Rect rect, Color color})> gfmRow2 = _fillsForRow(
+          gfmFills,
+          rowTop: gfmRender.debugRowTops[2],
+          rowHeight: gfmRender.debugRowHeights[2],
+        );
+        final List<({Rect rect, Color color})> gfmRow3 = _fillsForRow(
+          gfmFills,
+          rowTop: gfmRender.debugRowTops[3],
+          rowHeight: gfmRender.debugRowHeights[3],
+        );
+        expect(gfmRow0, hasLength(3));
+        expect(
+          gfmRow0.every(
+            (({Rect rect, Color color}) f) =>
+                f.color.toARGB32() == headerBg.toARGB32(),
+          ),
+          isTrue,
+        );
+        expect(gfmRow1, isEmpty);
+        expect(gfmRow2, hasLength(3));
+        expect(
+          gfmRow2.every(
+            (({Rect rect, Color color}) f) =>
+                f.color.toARGB32() == stripeBg.toARGB32(),
+          ),
+          isTrue,
+        );
+        expect(gfmRow3, isEmpty);
+        expect(gfmFills, hasLength(6));
+
+        const String htmlTable =
+            '<table>\n'
+            '  <thead><tr><th>H1</th><th>H2</th><th>H3</th></tr></thead>\n'
+            '  <tbody>\n'
+            '    <tr><th scope="row">Row0</th><td>a0</td><td>b0</td></tr>\n'
+            '    <tr><th scope="row">Row1</th><td colspan="2">span1</td></tr>\n'
+            '    <tr><td>Row2</td><td>a2</td><td>b2</td></tr>\n'
+            '  </tbody>\n'
+            '</table>\n';
+
+        await _pumpView(
+          tester,
+          htmlTable,
+          theme: tableTheme,
+          options: const MarkdownOptions(resolveHtml: true),
+        );
+        final RenderMarkdownTable htmlRender = tester
+            .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
+        expect(htmlRender.debugRowTops, hasLength(4));
+        expect(htmlRender.debugRowHeights, hasLength(4));
+        final List<({Rect rect, Color color})> htmlFills = _recordFillRects(
+          htmlRender,
+        );
+        final List<({Rect rect, Color color})> htmlRow0 = _fillsForRow(
+          htmlFills,
+          rowTop: htmlRender.debugRowTops[0],
+          rowHeight: htmlRender.debugRowHeights[0],
+        );
+        final List<({Rect rect, Color color})> htmlRow1 = _fillsForRow(
+          htmlFills,
+          rowTop: htmlRender.debugRowTops[1],
+          rowHeight: htmlRender.debugRowHeights[1],
+        );
+        final List<({Rect rect, Color color})> htmlRow2 = _fillsForRow(
+          htmlFills,
+          rowTop: htmlRender.debugRowTops[2],
+          rowHeight: htmlRender.debugRowHeights[2],
+        );
+        final List<({Rect rect, Color color})> htmlRow3 = _fillsForRow(
+          htmlFills,
+          rowTop: htmlRender.debugRowTops[3],
+          rowHeight: htmlRender.debugRowHeights[3],
+        );
+        expect(htmlRow0, hasLength(3));
+        expect(
+          htmlRow0.every(
+            (({Rect rect, Color color}) f) =>
+                f.color.toARGB32() == headerBg.toARGB32(),
+          ),
+          isTrue,
+        );
+        expect(
+          htmlRow1,
+          isEmpty,
+          reason: 'even body row with <th scope="row"> stays unfilled',
+        );
+        expect(htmlRow2, hasLength(2));
+        expect(
+          htmlRow2.every(
+            (({Rect rect, Color color}) f) =>
+                f.color.toARGB32() == stripeBg.toARGB32(),
+          ),
+          isTrue,
+          reason: 'odd body row with <th scope="row"> takes stripe, not header',
+        );
+        expect(htmlRow3, isEmpty);
+        expect(htmlFills, hasLength(5));
+
+        await _pumpStreaming(
+          tester,
+          '# Heading\n\n$gfmTable',
+          theme: tableTheme,
+        );
+        expect(find.byType(MarkdownStreamingCanvasLeaf), findsOneWidget);
+        final RenderMarkdownStreamingCanvas canvasRender = tester
+            .renderObject<RenderMarkdownStreamingCanvas>(
+              find.byType(MarkdownStreamingCanvasLeaf),
+            );
+        final List<({Rect rect, Color color})> canvasTableFills =
+            _recordFillRects(canvasRender)
+                .where(
+                  (({Rect rect, Color color}) f) =>
+                      f.color.toARGB32() == headerBg.toARGB32() ||
+                      f.color.toARGB32() == stripeBg.toARGB32(),
+                )
+                .toList();
+        expect(canvasTableFills, hasLength(2));
+
+        Offset runOffsetOf(String label) => canvasRender.debugTextRuns
+            .singleWhere(
+              (
+                ({
+                  String plainText,
+                  InlineSpan? span,
+                  Offset offset,
+                  double width,
+                  int lineCount,
+                })
+                r,
+              ) => r.plainText == label,
+            )
+            .offset;
+
+        final List<({Rect rect, Color color})> canvasRow0 = canvasTableFills
+            .where(
+              (({Rect rect, Color color}) f) =>
+                  f.rect.contains(runOffsetOf('H1')),
+            )
+            .toList();
+        final List<({Rect rect, Color color})> canvasRow1 = canvasTableFills
+            .where(
+              (({Rect rect, Color color}) f) =>
+                  f.rect.contains(runOffsetOf('Row0')),
+            )
+            .toList();
+        final List<({Rect rect, Color color})> canvasRow2 = canvasTableFills
+            .where(
+              (({Rect rect, Color color}) f) =>
+                  f.rect.contains(runOffsetOf('Row1')),
+            )
+            .toList();
+        final List<({Rect rect, Color color})> canvasRow3 = canvasTableFills
+            .where(
+              (({Rect rect, Color color}) f) =>
+                  f.rect.contains(runOffsetOf('Row2')),
+            )
+            .toList();
+        expect(canvasRow0, hasLength(1));
+        expect(canvasRow0.single.color.toARGB32(), headerBg.toARGB32());
+        expect(canvasRow1, isEmpty);
+        expect(canvasRow2, hasLength(1));
+        expect(canvasRow2.single.color.toARGB32(), stripeBg.toARGB32());
+        expect(canvasRow3, isEmpty);
+      },
+    );
+
+    testWidgets('short cell in a tall striped row fills the full row height', (
+      WidgetTester tester,
+    ) async {
+      // Mutation: paint child.size.height at offset.dy + pd.offset.dy
+      // (column 1 fill height is smaller than row2Height, red).
+      const String tableMd =
+          '| Long | Short |\n'
+          '| --- | --- |\n'
+          '| alpha | beta |\n'
+          '| one two three four five six seven eight nine ten eleven twelve '
+          'thirteen fourteen fifteen sixteen | hi |\n';
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 260.0,
+              child: MarkdownView(
+                tableMd,
+                theme: tableTheme,
+                padding: EdgeInsets.zero,
+                selectable: false,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final RenderMarkdownTable table = tester
+          .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
+      expect(table.debugRowTops, hasLength(3));
+      expect(table.debugRowHeights, hasLength(3));
+      final double row2Top = table.debugRowTops[2];
+      final double row2Height = table.debugRowHeights[2];
+
+      final List<RenderBox> children = <RenderBox>[];
+      table.visitChildren((RenderObject child) {
+        children.add(child as RenderBox);
+      });
+      expect(children, hasLength(6));
+      final RenderBox tallCell = children[4];
+      final RenderBox shortCell = children[5];
+      expect(tallCell.size.height, closeTo(row2Height, 0.01));
+      expect(shortCell.size.height, lessThan(row2Height - 10.0));
+
+      final List<({Rect rect, Color color})> fills = _recordFillRects(table);
+      final List<({Rect rect, Color color})> row2Fills = _fillsForRow(
+        fills,
+        rowTop: row2Top,
+        rowHeight: row2Height,
+      );
+      row2Fills.sort(_compareFillLeft);
+      expect(row2Fills, hasLength(2));
+      final ({Rect rect, Color color}) col0Fill = row2Fills[0];
+      final ({Rect rect, Color color}) col1Fill = row2Fills[1];
+      expect(col0Fill.color.toARGB32(), stripeBg.toARGB32());
+      expect(col1Fill.color.toARGB32(), stripeBg.toARGB32());
+      expect(col0Fill.rect.top, closeTo(row2Top, 0.01));
+      expect(col0Fill.rect.height, closeTo(row2Height, 0.01));
+      expect(col1Fill.rect.top, closeTo(row2Top, 0.01));
+      expect(col1Fill.rect.height, closeTo(row2Height, 0.01));
+      expect(col1Fill.rect.height, greaterThan(shortCell.size.height));
+      expect(col1Fill.rect.top, closeTo(col0Fill.rect.top, 0.01));
+      expect(col1Fill.rect.height, closeTo(col0Fill.rect.height, 0.01));
+    });
+
+    testWidgets('colspan and uncovered trailing slot fill exact grid slots in '
+        'LTR and RTL', (WidgetTester tester) async {
+      // Mutations:
+      // (a) Paint full-width 0..size.width bands per row in
+      //     RenderMarkdownTable.paint (the direct MarkdownTable uncovered slot
+      //     in bodyRow == 1 is painted in both LTR and RTL, red; end-to-end
+      //     HTML short rows are padded with an empty cell so the HTML path
+      //     paints all 3 column slots).
+      // (b) Compute horizontal extent from _colStarts[col] to
+      //     _colEnds[col + span - 1] (RTL rects cover the wrong X range or
+      //     negative width, red).
+      const double colW = 100.0;
+      const double rowH = 24.0;
+
+      // 1. Direct MarkdownTable exercising an uncovered 3rd slot on striped
+      //    bodyRow == 1 and a colspan: 2 cell on striped bodyRow == 3.
+      const List<MarkdownTableCell> cells = <MarkdownTableCell>[
+        // row 0 (header)
+        MarkdownTableCell(
+          row: 0,
+          column: 0,
+          colspan: 1,
+          isHeader: true,
+          child: SizedBox(width: colW, height: rowH),
+        ),
+        MarkdownTableCell(
+          row: 0,
+          column: 1,
+          colspan: 1,
+          isHeader: true,
+          child: SizedBox(width: colW, height: rowH),
+        ),
+        MarkdownTableCell(
+          row: 0,
+          column: 2,
+          colspan: 1,
+          isHeader: true,
+          child: SizedBox(width: colW, height: rowH),
+        ),
+        // row 1 (bodyRow == 0, unstriped)
+        MarkdownTableCell(
+          row: 1,
+          column: 0,
+          colspan: 1,
+          child: SizedBox(width: colW, height: rowH),
+        ),
+        MarkdownTableCell(
+          row: 1,
+          column: 1,
+          colspan: 1,
+          child: SizedBox(width: colW, height: rowH),
+        ),
+        MarkdownTableCell(
+          row: 1,
+          column: 2,
+          colspan: 1,
+          child: SizedBox(width: colW, height: rowH),
+        ),
+        // row 2 (bodyRow == 1, striped, only 2 cells -> column 2 uncovered)
+        MarkdownTableCell(
+          row: 2,
+          column: 0,
+          colspan: 1,
+          child: SizedBox(width: colW, height: rowH),
+        ),
+        MarkdownTableCell(
+          row: 2,
+          column: 1,
+          colspan: 1,
+          child: SizedBox(width: colW, height: rowH),
+        ),
+        // row 3 (bodyRow == 2, unstriped)
+        MarkdownTableCell(
+          row: 3,
+          column: 0,
+          colspan: 1,
+          child: SizedBox(width: colW, height: rowH),
+        ),
+        MarkdownTableCell(
+          row: 3,
+          column: 1,
+          colspan: 1,
+          child: SizedBox(width: colW, height: rowH),
+        ),
+        MarkdownTableCell(
+          row: 3,
+          column: 2,
+          colspan: 1,
+          child: SizedBox(width: colW, height: rowH),
+        ),
+        // row 4 (bodyRow == 3, striped, colspan: 2 + colspan: 1)
+        MarkdownTableCell(
+          row: 4,
+          column: 0,
+          colspan: 2,
+          child: SizedBox(width: 2 * colW, height: rowH),
+        ),
+        MarkdownTableCell(
+          row: 4,
+          column: 2,
+          colspan: 1,
+          child: SizedBox(width: colW, height: rowH),
+        ),
+      ];
+
+      for (final TextDirection dir in const <TextDirection>[
+        TextDirection.ltr,
+        TextDirection.rtl,
+      ]) {
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: dir,
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: MarkdownTable(
+                columnCount: 3,
+                rowCount: 5,
+                hasHeaderRow: true,
+                textDirection: dir,
+                minColumnWidth: 24.0,
+                borderColor: borderCol,
+                borderWidth: 1.0,
+                borderRadius: 0.0,
+                headerBackground: headerBg,
+                stripeBackground: stripeBg,
+                cells: cells,
+              ),
+            ),
+          ),
+        );
+
+        final RenderMarkdownTable table = tester
+            .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
+        expect(table.debugColumnWidths, const <double>[colW, colW, colW]);
+        final List<({Rect rect, Color color})> fills = _recordFillRects(table);
+
+        final List<({Rect rect, Color color})> bodyRow1Fills = _fillsForRow(
+          fills,
+          rowTop: table.debugRowTops[2],
+          rowHeight: table.debugRowHeights[2],
+        );
+        final List<({Rect rect, Color color})> bodyRow3Fills = _fillsForRow(
+          fills,
+          rowTop: table.debugRowTops[4],
+          rowHeight: table.debugRowHeights[4],
+        );
+
+        expect(bodyRow1Fills, hasLength(2), reason: 'bodyRow 1 in $dir');
+        expect(
+          bodyRow1Fills.every(
+            (({Rect rect, Color color}) f) =>
+                f.color.toARGB32() == stripeBg.toARGB32(),
+          ),
+          isTrue,
+        );
+        expect(bodyRow3Fills, hasLength(2), reason: 'bodyRow 3 in $dir');
+        expect(
+          bodyRow3Fills.every(
+            (({Rect rect, Color color}) f) =>
+                f.color.toARGB32() == stripeBg.toARGB32(),
+          ),
+          isTrue,
+        );
+
+        if (dir == TextDirection.ltr) {
+          expect(
+            bodyRow1Fills.map((({Rect rect, Color color}) f) => f.rect),
+            unorderedEquals(<Rect>[
+              Rect.fromLTWH(0.0, table.debugRowTops[2], colW, rowH),
+              Rect.fromLTWH(colW, table.debugRowTops[2], colW, rowH),
+            ]),
+          );
+          expect(
+            bodyRow1Fills.any(
+              (({Rect rect, Color color}) f) =>
+                  f.rect.right > 2 * colW + 0.5 && f.rect.left < 3 * colW,
+            ),
+            isFalse,
+            reason: 'uncovered 3rd slot stays unpainted in LTR',
+          );
+          expect(
+            bodyRow3Fills.map((({Rect rect, Color color}) f) => f.rect),
+            unorderedEquals(<Rect>[
+              Rect.fromLTWH(0.0, table.debugRowTops[4], 2 * colW, rowH),
+              Rect.fromLTWH(2 * colW, table.debugRowTops[4], colW, rowH),
+            ]),
+          );
+        } else {
+          expect(
+            bodyRow1Fills.map((({Rect rect, Color color}) f) => f.rect),
+            unorderedEquals(<Rect>[
+              Rect.fromLTWH(2 * colW, table.debugRowTops[2], colW, rowH),
+              Rect.fromLTWH(colW, table.debugRowTops[2], colW, rowH),
+            ]),
+          );
+          expect(
+            bodyRow1Fills.any(
+              (({Rect rect, Color color}) f) =>
+                  f.rect.left < colW - 0.5 && f.rect.right > 0.0,
+            ),
+            isFalse,
+            reason: 'uncovered 3rd slot stays unpainted in RTL',
+          );
+          expect(
+            bodyRow3Fills.map((({Rect rect, Color color}) f) => f.rect),
+            unorderedEquals(<Rect>[
+              Rect.fromLTWH(colW, table.debugRowTops[4], 2 * colW, rowH),
+              Rect.fromLTWH(0.0, table.debugRowTops[4], colW, rowH),
+            ]),
+          );
+        }
+      }
+
+      // 2. End-to-end HTML table under resolveHtml: true with a 2-cell short
+      //    striped row (padded with an empty cell to 3 equal-width slots) and
+      //    a colspan="2" striped row in both LTR and RTL.
+      const String htmlSpanTable =
+          '<table>\n'
+          '  <thead><tr><th>MMMMMM</th><th>MMMMMM</th>'
+          '<th>MMMMMM</th></tr></thead>\n'
+          '  <tbody>\n'
+          '    <tr><td>a</td><td>b</td><td>c</td></tr>\n'
+          '    <tr><td>d</td><td>e</td></tr>\n'
+          '    <tr><td>f</td><td>g</td><td>h</td></tr>\n'
+          '    <tr><td colspan="2">ab</td><td>c</td></tr>\n'
+          '  </tbody>\n'
+          '</table>\n';
+
+      for (final TextDirection dir in const <TextDirection>[
+        TextDirection.ltr,
+        TextDirection.rtl,
+      ]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Directionality(
+                textDirection: dir,
+                child: MarkdownView(
+                  htmlSpanTable,
+                  theme: tableTheme,
+                  options: const MarkdownOptions(resolveHtml: true),
+                  selectable: false,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final RenderMarkdownTable table = tester
+            .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
+        expect(table.debugRowTops, hasLength(5));
+        expect(table.debugRowHeights, hasLength(5));
+        final List<double> widths = table.debugColumnWidths;
+        expect(widths, hasLength(3));
+        final double w = widths[0];
+        expect(widths[1], closeTo(w, 0.01));
+        expect(widths[2], closeTo(w, 0.01));
+
+        final List<({Rect rect, Color color})> fills = _recordFillRects(table);
+        expect(
+          _fillsForRow(
+            fills,
+            rowTop: table.debugRowTops[1],
+            rowHeight: table.debugRowHeights[1],
+          ),
+          isEmpty,
+          reason: 'HTML unstriped bodyRow 0 in $dir',
+        );
+        expect(
+          _fillsForRow(
+            fills,
+            rowTop: table.debugRowTops[3],
+            rowHeight: table.debugRowHeights[3],
+          ),
+          isEmpty,
+          reason: 'HTML unstriped bodyRow 2 in $dir',
+        );
+
+        final List<({Rect rect, Color color})> row2Fills = _fillsForRow(
+          fills,
+          rowTop: table.debugRowTops[2],
+          rowHeight: table.debugRowHeights[2],
+        );
+        row2Fills.sort(_compareFillLeft);
+        expect(
+          row2Fills,
+          hasLength(3),
+          reason: 'HTML 2-cell short row padded to 3 stripe slots in $dir',
+        );
+        expect(
+          row2Fills.every(
+            (({Rect rect, Color color}) f) =>
+                f.color.toARGB32() == stripeBg.toARGB32(),
+          ),
+          isTrue,
+        );
+        expect(row2Fills[0].rect.left, closeTo(0.0, 0.01));
+        expect(row2Fills[0].rect.right, closeTo(w, 0.01));
+        expect(row2Fills[1].rect.left, closeTo(w, 0.01));
+        expect(row2Fills[1].rect.right, closeTo(2 * w, 0.01));
+        expect(row2Fills[2].rect.left, closeTo(2 * w, 0.01));
+        expect(row2Fills[2].rect.right, closeTo(3 * w, 0.01));
+
+        final List<({Rect rect, Color color})> row4Fills = _fillsForRow(
+          fills,
+          rowTop: table.debugRowTops[4],
+          rowHeight: table.debugRowHeights[4],
+        );
+        row4Fills.sort(_compareFillLeft);
+        expect(row4Fills, hasLength(2), reason: 'HTML colspan row in $dir');
+        expect(
+          row4Fills.every(
+            (({Rect rect, Color color}) f) =>
+                f.color.toARGB32() == stripeBg.toARGB32(),
+          ),
+          isTrue,
+        );
+        if (dir == TextDirection.ltr) {
+          expect(row4Fills[0].rect.left, closeTo(0.0, 0.01));
+          expect(row4Fills[0].rect.width, closeTo(2 * w, 0.01));
+          expect(row4Fills[1].rect.left, closeTo(2 * w, 0.01));
+          expect(row4Fills[1].rect.width, closeTo(w, 0.01));
+        } else {
+          expect(row4Fills[0].rect.left, closeTo(0.0, 0.01));
+          expect(row4Fills[0].rect.width, closeTo(w, 0.01));
+          expect(row4Fills[1].rect.left, closeTo(w, 0.01));
+          expect(row4Fills[1].rect.width, closeTo(2 * w, 0.01));
+        }
+      }
+    });
+
+    testWidgets('headerless table fills follow body parity', (
+      WidgetTester tester,
+    ) async {
+      // Mutations:
+      // (a) Change `isHeader: _hasHeaderRow && row == 0` to `row == 0` in
+      //     RenderMarkdownTable._cellFill, or `isHeader: hasHeaderRow &&
+      //     rowIndex == 0` to `rowIndex == 0` in _resolveCanvasTableRowFill
+      //     (row 0 paints headerBg, red on widget / canvas path).
+      // (b) Change `bodyRow: row - (_hasHeaderRow ? 1 : 0)` to `row - 1` in
+      //     RenderMarkdownTable._cellFill, or `rowIndex - (hasHeaderRow ? 1
+      //     : 0)` to `rowIndex - 1` in _resolveCanvasTableRowFill (row 1
+      //     loses its stripe and row 0 gets bodyRow -1, red on widget / canvas
+      //     path).
+      const String headerlessHtml =
+          '<table>\n'
+          '  <tbody>\n'
+          '    <tr><td>R0C0</td><td>R0C1</td></tr>\n'
+          '    <tr><td>R1C0</td><td>R1C1</td></tr>\n'
+          '    <tr><td>R2C0</td><td>R2C1</td></tr>\n'
+          '  </tbody>\n'
+          '</table>\n';
+
+      await _pumpView(
+        tester,
+        headerlessHtml,
+        theme: tableTheme,
+        options: const MarkdownOptions(resolveHtml: true),
+      );
+      final RenderMarkdownTable widgetTable = tester
+          .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
+      expect(widgetTable.hasHeaderRow, isFalse);
+      expect(widgetTable.debugRowTops, hasLength(3));
+      expect(widgetTable.debugRowHeights, hasLength(3));
+      final List<({Rect rect, Color color})> widgetFills = _recordFillRects(
+        widgetTable,
+      );
+      expect(
+        widgetFills.any(
+          (({Rect rect, Color color}) f) =>
+              f.color.toARGB32() == headerBg.toARGB32(),
+        ),
+        isFalse,
+        reason: 'headerless widget table paints no headerBg',
+      );
+      expect(
+        _fillsForRow(
+          widgetFills,
+          rowTop: widgetTable.debugRowTops[0],
+          rowHeight: widgetTable.debugRowHeights[0],
+        ),
+        isEmpty,
+        reason: 'headerless widget row 0 (bodyRow 0) stays unfilled',
+      );
+      final List<({Rect rect, Color color})> widgetRow1 = _fillsForRow(
+        widgetFills,
+        rowTop: widgetTable.debugRowTops[1],
+        rowHeight: widgetTable.debugRowHeights[1],
+      );
+      expect(widgetRow1, hasLength(2));
+      expect(
+        widgetRow1.every(
+          (({Rect rect, Color color}) f) =>
+              f.color.toARGB32() == stripeBg.toARGB32(),
+        ),
+        isTrue,
+        reason:
+            'headerless widget row 1 (bodyRow 1) paints stripeBg on both slots',
+      );
+      expect(
+        _fillsForRow(
+          widgetFills,
+          rowTop: widgetTable.debugRowTops[2],
+          rowHeight: widgetTable.debugRowHeights[2],
+        ),
+        isEmpty,
+        reason: 'headerless widget row 2 (bodyRow 2) stays unfilled',
+      );
+      expect(widgetFills, hasLength(2));
+
+      // Streaming canvas path: GFM pipe tables parsed from Markdown source
+      // always carry a header row and HtmlBlockNode falls back to widgets, so
+      // mount MarkdownStreamingCanvasLeaf directly with a headerless TableNode
+      // (headers: const <TableCellNode>[]) following a HeadingNode.
+      final MarkdownDocument headerlessDoc = MarkdownDocument(
+        source: '',
+        blocks: const <MarkdownBlockNode>[
+          HeadingNode(
+            blockId: 'h0',
+            level: 1,
+            text: 'Heading',
+            children: <MarkdownInlineNode>[TextNode('Heading')],
+          ),
+          TableNode(
+            blockId: 't0',
+            alignments: <TableAlignment>[
+              TableAlignment.none,
+              TableAlignment.none,
+            ],
+            headers: <TableCellNode>[],
+            rows: <List<TableCellNode>>[
+              <TableCellNode>[
+                TableCellNode(children: <MarkdownInlineNode>[TextNode('R0C0')]),
+                TableCellNode(children: <MarkdownInlineNode>[TextNode('R0C1')]),
+              ],
+              <TableCellNode>[
+                TableCellNode(children: <MarkdownInlineNode>[TextNode('R1C0')]),
+                TableCellNode(children: <MarkdownInlineNode>[TextNode('R1C1')]),
+              ],
+              <TableCellNode>[
+                TableCellNode(children: <MarkdownInlineNode>[TextNode('R2C0')]),
+                TableCellNode(children: <MarkdownInlineNode>[TextNode('R2C1')]),
+              ],
+            ],
+          ),
+        ],
+      );
+      final ValueNotifier<MarkdownStreamingCanvasPayload> payload =
+          ValueNotifier<MarkdownStreamingCanvasPayload>(
+            MarkdownStreamingCanvasPayload(
+              document: headerlessDoc,
+              themeOverride: tableTheme,
+              padding: EdgeInsets.zero,
+              showFrontmatter: false,
+              revision: 1,
+            ),
+          );
+      addTearDown(payload.dispose);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: 400.0,
+                child: Builder(
+                  builder: (BuildContext context) =>
+                      MarkdownStreamingCanvasLeaf(
+                        listenable: payload,
+                        ambientTheme: tableTheme,
+                        environment: MarkdownRenderEnvironment.resolve(context),
+                      ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      expect(find.byType(MarkdownStreamingCanvasLeaf), findsOneWidget);
+      final RenderMarkdownStreamingCanvas canvasRender = tester
+          .renderObject<RenderMarkdownStreamingCanvas>(
+            find.byType(MarkdownStreamingCanvasLeaf),
+          );
+      final List<({Rect rect, Color color})> canvasTableFills =
+          _recordFillRects(canvasRender)
+              .where(
+                (({Rect rect, Color color}) f) =>
+                    f.color.toARGB32() == headerBg.toARGB32() ||
+                    f.color.toARGB32() == stripeBg.toARGB32(),
+              )
+              .toList();
+      expect(canvasTableFills, hasLength(1));
+      expect(
+        canvasTableFills.any(
+          (({Rect rect, Color color}) f) =>
+              f.color.toARGB32() == headerBg.toARGB32(),
+        ),
+        isFalse,
+        reason: 'headerless canvas table paints no headerBg',
+      );
+
+      Offset runOffsetOf(String label) => canvasRender.debugTextRuns
+          .singleWhere(
+            (
+              ({
+                String plainText,
+                InlineSpan? span,
+                Offset offset,
+                double width,
+                int lineCount,
+              })
+              r,
+            ) => r.plainText == label,
+          )
+          .offset;
+
+      expect(
+        canvasTableFills.where(
+          (({Rect rect, Color color}) f) =>
+              f.rect.contains(runOffsetOf('R0C0')),
+        ),
+        isEmpty,
+        reason: 'headerless canvas row 0 (bodyRow 0) stays unfilled',
+      );
+      final List<({Rect rect, Color color})> canvasRow1C0 = canvasTableFills
+          .where(
+            (({Rect rect, Color color}) f) =>
+                f.rect.contains(runOffsetOf('R1C0')),
+          )
+          .toList();
+      final List<({Rect rect, Color color})> canvasRow1C1 = canvasTableFills
+          .where(
+            (({Rect rect, Color color}) f) =>
+                f.rect.contains(runOffsetOf('R1C1')),
+          )
+          .toList();
+      expect(canvasRow1C0, hasLength(1));
+      expect(canvasRow1C0.single.color.toARGB32(), stripeBg.toARGB32());
+      expect(canvasRow1C1, hasLength(1));
+      expect(canvasRow1C1.single.color.toARGB32(), stripeBg.toARGB32());
+      expect(
+        canvasTableFills.where(
+          (({Rect rect, Color color}) f) =>
+              f.rect.contains(runOffsetOf('R2C0')),
+        ),
+        isEmpty,
+        reason: 'headerless canvas row 2 (bodyRow 2) stays unfilled',
+      );
+    });
+
+    testWidgets('table fills honour the paint offset and the rounded clip', (
+      WidgetTester tester,
+    ) async {
+      // Mutations:
+      // (a) Drop `offset.dx` from RenderMarkdownTable.paint fill rect x
+      //     (shifted fill rects stay at x=0 instead of x+7, red).
+      // (b) Drop `offset.dy` from RenderMarkdownTable.paint fill rect y
+      //     (shifted fill rects stay at y=0 instead of y+11, red).
+      // (c) Drop `bgCanvas.clipRRect(outerRRect)` in RenderMarkdownTable.paint
+      //     (clipRRectsBeforeFirstFill is 0 instead of 1, red).
+      const String tableMd =
+          '| H1 | H2 |\n'
+          '| --- | --- |\n'
+          '| a0 | b0 |\n'
+          '| a1 | b1 |\n';
+      const double radius = 6.0;
+      const Offset shift = Offset(7.0, 11.0);
+
+      await _pumpView(
+        tester,
+        tableMd,
+        theme: tableTheme.copyWith(
+          tableMetrics: const MarkdownTableMetrics(borderRadius: radius),
+        ),
+      );
+      final RenderMarkdownTable roundedTable = tester
+          .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
+      final _FillSpyCanvas origin = _recordFillPaint(roundedTable);
+      final _FillSpyCanvas shifted = _recordFillPaint(
+        roundedTable,
+        offset: shift,
+      );
+
+      expect(origin.fills, hasLength(4));
+      expect(shifted.fills, hasLength(4));
+      for (int i = 0; i < origin.fills.length; i++) {
+        expect(
+          shifted.fills[i].color.toARGB32(),
+          origin.fills[i].color.toARGB32(),
+        );
+        expect(
+          shifted.fills[i].rect.left,
+          closeTo(origin.fills[i].rect.left + shift.dx, 0.01),
+          reason: 'fill $i translated by offset.dx',
+        );
+        expect(
+          shifted.fills[i].rect.top,
+          closeTo(origin.fills[i].rect.top + shift.dy, 0.01),
+          reason: 'fill $i translated by offset.dy',
+        );
+        expect(
+          shifted.fills[i].rect.width,
+          closeTo(origin.fills[i].rect.width, 0.01),
+        );
+        expect(
+          shifted.fills[i].rect.height,
+          closeTo(origin.fills[i].rect.height, 0.01),
+        );
+      }
+      expect(
+        shifted.clipRRectsBeforeFirstFill,
+        1,
+        reason: 'rounded table clips with clipRRect before the first fill',
+      );
+      expect(shifted.clipRRects, hasLength(1));
+      expect(
+        shifted.clipRRects.single,
+        RRect.fromRectAndRadius(
+          shift & roundedTable.size,
+          const Radius.circular(radius),
+        ),
+      );
+
+      await _pumpView(
+        tester,
+        tableMd,
+        theme: tableTheme.copyWith(
+          tableMetrics: const MarkdownTableMetrics(borderRadius: 0.0),
+        ),
+      );
+      final RenderMarkdownTable squareTable = tester
+          .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
+      final _FillSpyCanvas squareShifted = _recordFillPaint(
+        squareTable,
+        offset: shift,
+      );
+      expect(squareShifted.fills, hasLength(4));
+      expect(squareShifted.clipRRects, isEmpty);
+    });
+
+    testWidgets(
+      'table fills handle null fill colours, out-of-grid cells, and clamped '
+      'colspan',
+      (WidgetTester tester) async {
+        // Mutations:
+        // (a) Remove the `hasHeaderFill || hasStripeFill` guard in
+        //     RenderMarkdownTable.paint (null-fill rounded table calls
+        //     clipRRect even when no fills are painted, red).
+        // (b) Drop the `row < _rowCount` or `col < _columnCount` bounds check
+        //     in RenderMarkdownTable.paint (out-of-grid cell throws RangeError,
+        //     red).
+        // (c) Drop `.clamp(1, _columnCount - col)` in RenderMarkdownTable.paint
+        //     (colspan: 5 at column 1 of a 3-column table throws RangeError or
+        //     paints past table.size.width, red).
+        const double colW = 100.0;
+        const double rowH = 24.0;
+
+        // 1. Null fill colours on MarkdownTable paint zero fill rects and skip
+        //    the fill clip pass (effectiveTableHeaderBackground and
+        //    effectiveTableStripeBackground are non-nullable theme fallbacks,
+        //    so null fills reach RenderMarkdownTable via direct MarkdownTable).
+        const List<MarkdownTableCell> twoByThreeCells = <MarkdownTableCell>[
+          MarkdownTableCell(
+            row: 0,
+            column: 0,
+            colspan: 1,
+            isHeader: true,
+            child: SizedBox(width: colW, height: rowH),
+          ),
+          MarkdownTableCell(
+            row: 0,
+            column: 1,
+            colspan: 1,
+            isHeader: true,
+            child: SizedBox(width: colW, height: rowH),
+          ),
+          MarkdownTableCell(
+            row: 1,
+            column: 0,
+            colspan: 1,
+            child: SizedBox(width: colW, height: rowH),
+          ),
+          MarkdownTableCell(
+            row: 1,
+            column: 1,
+            colspan: 1,
+            child: SizedBox(width: colW, height: rowH),
+          ),
+          MarkdownTableCell(
+            row: 2,
+            column: 0,
+            colspan: 1,
+            child: SizedBox(width: colW, height: rowH),
+          ),
+          MarkdownTableCell(
+            row: 2,
+            column: 1,
+            colspan: 1,
+            child: SizedBox(width: colW, height: rowH),
+          ),
+        ];
+
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: MarkdownTable(
+                columnCount: 2,
+                rowCount: 3,
+                hasHeaderRow: true,
+                textDirection: TextDirection.ltr,
+                minColumnWidth: 24.0,
+                borderColor: borderCol,
+                borderWidth: 1.0,
+                borderRadius: 6.0,
+                headerBackground: null,
+                stripeBackground: null,
+                cells: twoByThreeCells,
+              ),
+            ),
+          ),
+        );
+        final RenderMarkdownTable nullFillTable = tester
+            .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
+        final _FillSpyCanvas nullFillSpy = _recordFillPaint(nullFillTable);
+        expect(nullFillSpy.fills, isEmpty);
+        expect(nullFillSpy.clipRRects, isEmpty);
+
+        // 2. Cells whose column or row lies outside the grid must not throw
+        //    and must paint nothing for those cells.
+        final List<MarkdownTableCell> outOfGridCells = <MarkdownTableCell>[
+          ...twoByThreeCells,
+          const MarkdownTableCell(
+            row: 0,
+            column: 2,
+            colspan: 1,
+            isHeader: true,
+            child: SizedBox(width: colW, height: rowH),
+          ),
+          const MarkdownTableCell(
+            row: 2,
+            column: 2,
+            colspan: 1,
+            child: SizedBox(width: colW, height: rowH),
+          ),
+          const MarkdownTableCell(
+            row: 3,
+            column: 0,
+            colspan: 1,
+            child: SizedBox(width: colW, height: rowH),
+          ),
+        ];
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: MarkdownTable(
+                columnCount: 2,
+                rowCount: 3,
+                hasHeaderRow: true,
+                textDirection: TextDirection.ltr,
+                minColumnWidth: 24.0,
+                borderColor: borderCol,
+                borderWidth: 1.0,
+                borderRadius: 0.0,
+                headerBackground: headerBg,
+                stripeBackground: stripeBg,
+                cells: outOfGridCells,
+              ),
+            ),
+          ),
+        );
+        expect(tester.takeException(), isNull);
+        final RenderMarkdownTable outOfGridTable = tester
+            .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
+        final List<({Rect rect, Color color})> outOfGridFills =
+            _recordFillRects(outOfGridTable);
+        expect(outOfGridFills, hasLength(4));
+        expect(
+          outOfGridFills.every(
+            (({Rect rect, Color color}) f) =>
+                f.rect.right <= outOfGridTable.size.width + 0.01 &&
+                f.rect.bottom <= outOfGridTable.size.height + 0.01,
+          ),
+          isTrue,
+        );
+
+        // 3. A colspan wider than the remaining columns (colspan: 5 starting
+        //    at column 1 of a 3-column table) paints one rect clamped to the
+        //    table's right edge in LTR and left edge in RTL.
+        const List<MarkdownTableCell> clampedSpanCells = <MarkdownTableCell>[
+          MarkdownTableCell(
+            row: 0,
+            column: 0,
+            colspan: 1,
+            isHeader: true,
+            child: SizedBox(width: colW, height: rowH),
+          ),
+          MarkdownTableCell(
+            row: 0,
+            column: 1,
+            colspan: 1,
+            isHeader: true,
+            child: SizedBox(width: colW, height: rowH),
+          ),
+          MarkdownTableCell(
+            row: 0,
+            column: 2,
+            colspan: 1,
+            isHeader: true,
+            child: SizedBox(width: colW, height: rowH),
+          ),
+          MarkdownTableCell(
+            row: 1,
+            column: 0,
+            colspan: 1,
+            child: SizedBox(width: colW, height: rowH),
+          ),
+          MarkdownTableCell(
+            row: 1,
+            column: 1,
+            colspan: 1,
+            child: SizedBox(width: colW, height: rowH),
+          ),
+          MarkdownTableCell(
+            row: 1,
+            column: 2,
+            colspan: 1,
+            child: SizedBox(width: colW, height: rowH),
+          ),
+          MarkdownTableCell(
+            row: 2,
+            column: 0,
+            colspan: 1,
+            child: SizedBox(width: colW, height: rowH),
+          ),
+          MarkdownTableCell(
+            row: 2,
+            column: 1,
+            colspan: 5,
+            child: SizedBox(width: 2 * colW, height: rowH),
+          ),
+        ];
+
+        for (final TextDirection dir in const <TextDirection>[
+          TextDirection.ltr,
+          TextDirection.rtl,
+        ]) {
+          await tester.pumpWidget(
+            Directionality(
+              textDirection: dir,
+              child: Align(
+                alignment: Alignment.topLeft,
+                child: MarkdownTable(
+                  columnCount: 3,
+                  rowCount: 3,
+                  hasHeaderRow: true,
+                  textDirection: dir,
+                  minColumnWidth: 24.0,
+                  borderColor: borderCol,
+                  borderWidth: 1.0,
+                  borderRadius: 0.0,
+                  headerBackground: headerBg,
+                  stripeBackground: stripeBg,
+                  cells: clampedSpanCells,
+                ),
+              ),
+            ),
+          );
+          expect(tester.takeException(), isNull);
+          final RenderMarkdownTable spanTable = tester
+              .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
+          expect(spanTable.debugColumnWidths, const <double>[colW, colW, colW]);
+          expect(spanTable.size.width, closeTo(3 * colW, 0.01));
+
+          final List<({Rect rect, Color color})> row2Fills = _fillsForRow(
+            _recordFillRects(spanTable),
+            rowTop: spanTable.debugRowTops[2],
+            rowHeight: spanTable.debugRowHeights[2],
+          );
+          expect(
+            row2Fills,
+            hasLength(2),
+            reason: 'clamped colspan row in $dir',
+          );
+          expect(
+            row2Fills.every(
+              (({Rect rect, Color color}) f) =>
+                  f.color.toARGB32() == stripeBg.toARGB32(),
+            ),
+            isTrue,
+          );
+          if (dir == TextDirection.ltr) {
+            expect(
+              row2Fills.map((({Rect rect, Color color}) f) => f.rect),
+              unorderedEquals(<Rect>[
+                Rect.fromLTWH(0.0, spanTable.debugRowTops[2], colW, rowH),
+                Rect.fromLTWH(colW, spanTable.debugRowTops[2], 2 * colW, rowH),
+              ]),
+            );
+            expect(
+              row2Fills.every(
+                (({Rect rect, Color color}) f) =>
+                    f.rect.right <= spanTable.size.width + 0.01,
+              ),
+              isTrue,
+              reason: 'clamped colspan does not paint past table right edge',
+            );
+          } else {
+            expect(
+              row2Fills.map((({Rect rect, Color color}) f) => f.rect),
+              unorderedEquals(<Rect>[
+                Rect.fromLTWH(2 * colW, spanTable.debugRowTops[2], colW, rowH),
+                Rect.fromLTWH(0.0, spanTable.debugRowTops[2], 2 * colW, rowH),
+              ]),
+            );
+            expect(
+              row2Fills.every(
+                (({Rect rect, Color color}) f) =>
+                    f.rect.left >= -0.01 &&
+                    f.rect.right <= spanTable.size.width + 0.01,
+              ),
+              isTrue,
+              reason: 'clamped colspan stays within table bounds in RTL',
+            );
+          }
+        }
+      },
+    );
   });
 }
