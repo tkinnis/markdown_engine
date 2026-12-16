@@ -21,7 +21,7 @@ import 'built_in_mermaid_worker.dart';
 import 'delegates.dart' show MarkdownMermaidDiagram, MarkdownMermaidTapCallback;
 import 'design_values.dart';
 import 'diagram_view.dart';
-import 'fast_text.dart' show MarkdownRichText, resolveBlockArrowKey;
+import 'fast_text.dart' show MarkdownRichText;
 import 'inline_renderer.dart' show MarkdownInteractiveAction;
 import 'theme.dart';
 
@@ -47,6 +47,281 @@ bool debugDiagramHasGlobalPointerRoute(State state) =>
 @visibleForTesting
 bool debugDiagramHasPanRecognizer(State state) =>
     state is _BuiltInMermaidDiagramState && state._hasPanRecognizer;
+
+/// Returns the mounted [BuiltInMermaidDiagram] [state]'s control visibility
+/// flags for hover, focus within the card, and open expanded view.
+@visibleForTesting
+({bool hovered, bool focusWithin, bool expandedOpen})
+debugDiagramVisibilityState(State state) {
+  if (state is! _BuiltInMermaidDiagramState) {
+    return (hovered: false, focusWithin: false, expandedOpen: false);
+  }
+  return (
+    hovered: state._isHovered,
+    focusWithin: state._focusWithin,
+    expandedOpen: state._expandedOpen,
+  );
+}
+
+/// Key attached to the inset card surface of the built-in expanded Mermaid
+/// viewer route for layout verification in tests.
+@visibleForTesting
+const Key debugExpandedMermaidSurfaceKey = ValueKey<String>(
+  'markdown_expanded_mermaid_surface',
+);
+
+/// Key attached to the focusable viewport of the built-in expanded Mermaid
+/// viewer route for focus and layout verification in tests.
+@visibleForTesting
+const Key debugExpandedMermaidViewportKey = ValueKey<String>(
+  'markdown_expanded_mermaid_viewport',
+);
+
+const CustomSemanticsAction _expandSemanticsAction = CustomSemanticsAction(
+  label: 'Expand diagram',
+);
+const CustomSemanticsAction _copySemanticsAction = CustomSemanticsAction(
+  label: 'Copy Mermaid source',
+);
+const CustomSemanticsAction _resetSemanticsAction = CustomSemanticsAction(
+  label: 'Reset view',
+);
+
+bool _isPanArrowControl(DiagramControlKind kind) =>
+    kind == DiagramControlKind.panLeft ||
+    kind == DiagramControlKind.panUp ||
+    kind == DiagramControlKind.panDown ||
+    kind == DiagramControlKind.panRight;
+
+Widget _buildDiagramControlsChrome({
+  required MarkdownThemeData theme,
+  required Color cardBackground,
+  required MarkdownChromeMetrics chrome,
+  required Widget child,
+}) {
+  final EdgeInsets padding =
+      chrome.mermaidToolbarPaddingHorizontal == 4.0 &&
+          chrome.mermaidToolbarPaddingVertical == 3.0
+      ? const EdgeInsets.symmetric(horizontal: 4.0, vertical: 3.0)
+      : EdgeInsets.symmetric(
+          horizontal: chrome.mermaidToolbarPaddingHorizontal,
+          vertical: chrome.mermaidToolbarPaddingVertical,
+        );
+  return SelectionContainer.disabled(
+    child: MouseRegion(
+      cursor: SystemMouseCursors.basic,
+      child: Listener(
+        behavior: HitTestBehavior.opaque,
+        child: Container(
+          padding: padding,
+          decoration: BoxDecoration(
+            color: cardBackground.withValues(
+              alpha: chrome.mermaidToolbarBackgroundAlpha,
+            ),
+            borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
+            border: themeBorderAll(theme.border, chrome.cardBorderWidth),
+          ),
+          child: child,
+        ),
+      ),
+    ),
+  );
+}
+
+Widget _buildDiagramControlRow(
+  List<DiagramControlKind> controls, {
+  required MarkdownChromeMetrics chrome,
+  required Widget Function(DiagramControlKind kind) buildButton,
+}) {
+  final List<Widget> children = <Widget>[];
+  int index = 0;
+  while (index < controls.length) {
+    if (_isPanArrowControl(controls[index])) {
+      final List<Widget> arrowGroup = <Widget>[];
+      while (index < controls.length && _isPanArrowControl(controls[index])) {
+        arrowGroup.add(buildButton(controls[index]));
+        index++;
+      }
+      children.add(
+        Directionality(
+          textDirection: TextDirection.ltr,
+          child: Row(
+            mainAxisSize: MainAxisSize.min,
+            spacing: chrome.mermaidControlGap,
+            children: arrowGroup,
+          ),
+        ),
+      );
+    } else {
+      children.add(buildButton(controls[index]));
+      index++;
+    }
+  }
+  return Row(
+    mainAxisSize: MainAxisSize.min,
+    spacing: chrome.mermaidControlGap,
+    children: children,
+  );
+}
+
+Widget _buildDiagramPadGrid(
+  List<List<DiagramControlKind?>> rows, {
+  required MarkdownChromeMetrics chrome,
+  required Widget Function(DiagramControlKind kind) buildButton,
+}) {
+  return Directionality(
+    textDirection: TextDirection.ltr,
+    child: Column(
+      mainAxisSize: MainAxisSize.min,
+      spacing: chrome.mermaidControlGap,
+      children: <Widget>[
+        for (final List<DiagramControlKind?> row in rows)
+          Row(
+            mainAxisSize: MainAxisSize.min,
+            spacing: chrome.mermaidControlGap,
+            children: <Widget>[
+              for (final DiagramControlKind? cell in row)
+                if (cell != null)
+                  buildButton(cell)
+                else
+                  SizedBox.square(dimension: chrome.mermaidControlSize),
+            ],
+          ),
+      ],
+    ),
+  );
+}
+
+Widget _buildDiagramControlButton(
+  DiagramControlKind kind, {
+  required DiagramViewGeometry view,
+  required MarkdownThemeData theme,
+  required MarkdownChromeMetrics chrome,
+  required ValueChanged<double> onZoomBy,
+  required VoidCallback onReset,
+  required ValueChanged<Offset> onPanBy,
+  VoidCallback? onExpand,
+  FocusNode? expandFocusNode,
+  VoidCallback? onCopy,
+  bool copied = false,
+  VoidCallback? onClose,
+}) {
+  final String label;
+  final DiagramGlyph glyph;
+  final VoidCallback? onActivate;
+  final Color color;
+  final bool skipTraversal;
+  FocusNode? focusNode;
+  double? traversalOrder;
+
+  switch (kind) {
+    case DiagramControlKind.expand:
+      label = 'Expand diagram';
+      glyph = DiagramGlyph.expand;
+      onActivate = onExpand;
+      color = onExpand != null ? theme.foreground : theme.muted;
+      skipTraversal = onExpand == null;
+      focusNode = expandFocusNode;
+      traversalOrder = onExpand != null ? 1.0 : null;
+    case DiagramControlKind.copy:
+    case DiagramControlKind.copied:
+      label = copied ? 'Copied' : 'Copy Mermaid source';
+      glyph = copied ? DiagramGlyph.check : DiagramGlyph.copy;
+      onActivate = onCopy;
+      color = onCopy == null
+          ? theme.muted
+          : (copied ? theme.accent : theme.foreground);
+      skipTraversal = onCopy == null;
+      traversalOrder = onCopy != null ? 2.0 : null;
+    case DiagramControlKind.zoomIn:
+      label = 'Zoom in';
+      glyph = DiagramGlyph.plus;
+      onActivate = view.canZoomIn
+          ? () => onZoomBy(chrome.mermaidZoomStep)
+          : null;
+      color = view.canZoomIn ? theme.foreground : theme.muted;
+      skipTraversal = true;
+    case DiagramControlKind.zoomOut:
+      label = 'Zoom out';
+      glyph = DiagramGlyph.minus;
+      onActivate = view.canZoomOut
+          ? () => onZoomBy(1.0 / chrome.mermaidZoomStep)
+          : null;
+      color = view.canZoomOut ? theme.foreground : theme.muted;
+      skipTraversal = true;
+    case DiagramControlKind.reset:
+      label = 'Reset view';
+      glyph = DiagramGlyph.reset;
+      onActivate = view.canReset ? onReset : null;
+      color = view.canReset ? theme.foreground : theme.muted;
+      skipTraversal = true;
+    case DiagramControlKind.panUp:
+      label = 'Pan up';
+      glyph = DiagramGlyph.chevronUp;
+      onActivate = view.canPanUp
+          ? () => onPanBy(Offset(0.0, chrome.scrollbarKeyboardStep))
+          : null;
+      color = view.canPanUp ? theme.foreground : theme.muted;
+      skipTraversal = true;
+    case DiagramControlKind.panDown:
+      label = 'Pan down';
+      glyph = DiagramGlyph.chevronDown;
+      onActivate = view.canPanDown
+          ? () => onPanBy(Offset(0.0, -chrome.scrollbarKeyboardStep))
+          : null;
+      color = view.canPanDown ? theme.foreground : theme.muted;
+      skipTraversal = true;
+    case DiagramControlKind.panLeft:
+      label = 'Pan left';
+      glyph = DiagramGlyph.chevronLeft;
+      onActivate = view.canPanLeft
+          ? () => onPanBy(Offset(chrome.scrollbarKeyboardStep, 0.0))
+          : null;
+      color = view.canPanLeft ? theme.foreground : theme.muted;
+      skipTraversal = true;
+    case DiagramControlKind.panRight:
+      label = 'Pan right';
+      glyph = DiagramGlyph.chevronRight;
+      onActivate = view.canPanRight
+          ? () => onPanBy(Offset(-chrome.scrollbarKeyboardStep, 0.0))
+          : null;
+      color = view.canPanRight ? theme.foreground : theme.muted;
+      skipTraversal = true;
+    case DiagramControlKind.close:
+      label = 'Close diagram';
+      glyph = DiagramGlyph.close;
+      onActivate = onClose;
+      color = onClose != null ? theme.foreground : theme.muted;
+      skipTraversal = onClose == null;
+  }
+
+  Widget button = MarkdownInteractiveAction(
+    onActivate: onActivate,
+    semanticLabel: label,
+    focusBorderColor: theme.accent,
+    focusBorderRadius: chrome.focusBorderRadius,
+    focusBorderWidth: chrome.focusBorderWidth,
+    skipTraversal: skipTraversal,
+    focusNode: focusNode,
+    child: SizedBox.square(
+      dimension: chrome.mermaidControlSize,
+      child: CustomPaint(
+        painter: DiagramGlyphPainter(
+          glyph: glyph,
+          color: color,
+          controlSize: chrome.mermaidControlSize,
+        ),
+      ),
+    ),
+  );
+  if (traversalOrder != null) {
+    button = FocusTraversalOrder(
+      order: NumericFocusOrder(traversalOrder),
+      child: button,
+    );
+  }
+  return button;
+}
 
 /// Compiled or failed Mermaid diagram render outcome cached by [BuiltInMermaidCache].
 @immutable
@@ -676,31 +951,13 @@ final class BuiltInMermaidDiagram extends StatefulWidget {
 }
 
 final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
-  static const CharacterActivator _zoomInPlusActivator = CharacterActivator(
-    '+',
-  );
-  static const CharacterActivator _zoomInEqualActivator = CharacterActivator(
-    '=',
-  );
-  static const CharacterActivator _zoomOutMinusActivator = CharacterActivator(
-    '-',
-  );
-  static const CharacterActivator _resetZeroActivator = CharacterActivator('0');
-
-  static const CustomSemanticsAction _expandSemanticsAction =
-      CustomSemanticsAction(label: 'Expand diagram');
-  static const CustomSemanticsAction _copySemanticsAction =
-      CustomSemanticsAction(label: 'Copy Mermaid source');
-  static const CustomSemanticsAction _resetSemanticsAction =
-      CustomSemanticsAction(label: 'Reset view');
-
   BuiltInMermaidResult? _result;
   int _generation = 0;
   late DerivedMermaidTheme _mermaidTheme;
   bool _isHovered = false;
   bool _focusWithin = false;
   bool _touchRevealed = false;
-  final bool _expandedOpen = false;
+  bool _expandedOpen = false;
   bool _hasRootNavigator = false;
   bool _hasGlobalPointerRoute = false;
   bool _hasPanRecognizer = false;
@@ -1099,7 +1356,81 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
   }
 
   void _openBuiltInExpandedView(BuiltInMermaidSuccess result) {
-    // Modal expanded viewer presentation attaches here.
+    if (_expandedOpen) {
+      return;
+    }
+    if (Navigator.maybeOf(context, rootNavigator: true) == null) {
+      return;
+    }
+
+    final FocusNode? primary = FocusManager.instance.primaryFocus;
+    final FocusNode opener =
+        (_focusWithin && primary != null && primary.context != null)
+        ? primary
+        : _ensureDiagramFocusNode();
+
+    final BuiltInMermaidSuccess snapshotResult = result;
+    final String snapshotCopyText = fencedBlockCopyText(widget.node);
+    final MarkdownThemeData snapshotTheme = widget.theme;
+    final DerivedMermaidTheme snapshotMermaidTheme = _mermaidTheme;
+    final TextDirection snapshotDirection =
+        Directionality.maybeOf(context) ?? TextDirection.ltr;
+
+    if (_touchRevealed) {
+      _touchRevealed = false;
+      _detachGlobalPointerRoute();
+    }
+    setState(() {
+      _expandedOpen = true;
+    });
+
+    final MarkdownChromeMetrics chrome = snapshotTheme.chromeMetrics;
+    final Future<void> routeFuture = showGeneralDialog<void>(
+      context: context,
+      useRootNavigator: true,
+      barrierDismissible: true,
+      barrierLabel: 'Close diagram',
+      barrierColor: snapshotTheme.effectivePageBackground.withValues(
+        alpha: chrome.mermaidViewerBarrierAlpha,
+      ),
+      transitionDuration: Duration.zero,
+      pageBuilder:
+          (
+            BuildContext dialogContext,
+            Animation<double> animation,
+            Animation<double> secondaryAnimation,
+          ) => _ExpandedMermaidDialog(
+            result: snapshotResult,
+            copyText: snapshotCopyText,
+            theme: snapshotTheme,
+            mermaidTheme: snapshotMermaidTheme,
+            textDirection: snapshotDirection,
+          ),
+    );
+    unawaited(
+      routeFuture.whenComplete(() {
+        WidgetsBinding.instance.addPostFrameCallback((Duration _) {
+          if (!mounted) {
+            return;
+          }
+          if (_offersAnyControls) {
+            if (opener.context != null && opener.canRequestFocus) {
+              opener.requestFocus();
+            } else {
+              final FocusNode? fallback = _diagramFocusNode;
+              if (fallback != null &&
+                  fallback.context != null &&
+                  fallback.canRequestFocus) {
+                fallback.requestFocus();
+              }
+            }
+          }
+          setState(() {
+            _expandedOpen = false;
+          });
+        });
+      }),
+    );
   }
 
   void _invokeOnTapMermaid(BuiltInMermaidSuccess result) {
@@ -1213,45 +1544,16 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
     if (!widget.diagramViewer) {
       return KeyEventResult.ignored;
     }
-    final MarkdownChromeMetrics chrome = widget.theme.chromeMetrics;
-    if (_zoomInPlusActivator.accepts(event, kb) ||
-        _zoomInEqualActivator.accepts(event, kb)) {
-      _zoomBy(chrome.mermaidZoomStep);
-      return KeyEventResult.handled;
-    }
-    if (_zoomOutMinusActivator.accepts(event, kb)) {
-      _zoomBy(1.0 / chrome.mermaidZoomStep);
-      return KeyEventResult.handled;
-    }
-    if (_resetZeroActivator.accepts(event, kb)) {
-      _resetView();
-      return KeyEventResult.handled;
-    }
     final DiagramViewInputs? inputs = _lastInputs;
-    if (inputs != null) {
-      final DiagramViewGeometry view = inputs.resolve(_currentViewState);
-      final AxisDirection? dir = resolveBlockArrowKey(
-        event,
-        canMoveHorizontally: view.pansHorizontally,
-        canMoveVertically: view.pansVertically,
-      );
-      if (dir != null) {
-        final double step = chrome.scrollbarKeyboardStep;
-        final Offset delta = switch (dir) {
-          AxisDirection.left => Offset(step, 0.0),
-          AxisDirection.right => Offset(-step, 0.0),
-          AxisDirection.up => Offset(0.0, step),
-          AxisDirection.down => Offset(0.0, -step),
-        };
-        _panBy(delta);
-        return KeyEventResult.handled;
-      }
-    }
-    return KeyEventResult.ignored;
+    return handleDiagramViewKeyEvent(
+      event,
+      chrome: widget.theme.chromeMetrics,
+      view: inputs?.resolve(_currentViewState),
+      onZoomBy: _zoomBy,
+      onReset: _resetView,
+      onPanBy: _panBy,
+    );
   }
-
-  static String _formatZoomPercent(double scale, double fit) =>
-      '${((fit > 0 ? scale / fit : 1.0) * 100).round()}%';
 
   @override
   Widget build(BuildContext context) {
@@ -1279,11 +1581,9 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
 
   Widget _buildSuccessDiagram(BuiltInMermaidSuccess result) {
     final MarkdownThemeData theme = widget.theme;
-    final Size logicalSize = result.logicalSize;
-    final double scaleFactor = (theme.fontSize / 16.0).clamp(0.75, 2.5);
-    final Size targetSize = Size(
-      logicalSize.width * scaleFactor,
-      logicalSize.height * scaleFactor,
+    final Size targetSize = diagramNaturalSize(
+      result.logicalSize,
+      theme.fontSize,
     );
 
     final Widget graphic = createCompatVectorGraphic(
@@ -1390,7 +1690,6 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
                 )
               : null;
 
-          final double maxScale = math.max(view.fit, chrome.mermaidMaxZoom);
           final Map<CustomSemanticsAction, VoidCallback> customActions =
               <CustomSemanticsAction, VoidCallback>{
                 if (_hasExpandTarget)
@@ -1400,42 +1699,13 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
                   _resetSemanticsAction: _resetView,
               };
 
-          final Widget diagramBody = Semantics(
-            container: true,
+          final Widget diagramBody = buildDiagramViewportSemantics(
             label: result.semanticsLabel,
-            value: widget.diagramViewer
-                ? _formatZoomPercent(view.scale, view.fit)
-                : null,
-            increasedValue: widget.diagramViewer && view.canZoomIn
-                ? _formatZoomPercent(
-                    math.min(maxScale, view.scale * chrome.mermaidZoomStep),
-                    view.fit,
-                  )
-                : null,
-            decreasedValue: widget.diagramViewer && view.canZoomOut
-                ? _formatZoomPercent(
-                    math.max(view.fit, view.scale / chrome.mermaidZoomStep),
-                    view.fit,
-                  )
-                : null,
-            onIncrease: widget.diagramViewer && view.canZoomIn
-                ? () => _zoomBy(chrome.mermaidZoomStep)
-                : null,
-            onDecrease: widget.diagramViewer && view.canZoomOut
-                ? () => _zoomBy(1.0 / chrome.mermaidZoomStep)
-                : null,
-            onScrollLeft: widget.diagramViewer && view.canPanRight
-                ? () => _panBy(Offset(-chrome.scrollbarKeyboardStep, 0.0))
-                : null,
-            onScrollRight: widget.diagramViewer && view.canPanLeft
-                ? () => _panBy(Offset(chrome.scrollbarKeyboardStep, 0.0))
-                : null,
-            onScrollUp: widget.diagramViewer && view.canPanDown
-                ? () => _panBy(Offset(0.0, -chrome.scrollbarKeyboardStep))
-                : null,
-            onScrollDown: widget.diagramViewer && view.canPanUp
-                ? () => _panBy(Offset(0.0, chrome.scrollbarKeyboardStep))
-                : null,
+            view: view,
+            chrome: chrome,
+            viewerEnabled: widget.diagramViewer,
+            onZoomBy: _zoomBy,
+            onPanBy: _panBy,
             customSemanticsActions: customActions,
             child: FocusTraversalOrder(
               order: const NumericFocusOrder(0.0),
@@ -1530,15 +1800,21 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
                       PositionedDirectional(
                         top: chrome.mermaidToolbarOffset,
                         end: chrome.mermaidToolbarOffset,
-                        child: _buildControlsChrome(
+                        child: _buildDiagramControlsChrome(
                           theme: theme,
+                          cardBackground: _mermaidTheme.cardBackground,
                           chrome: chrome,
-                          child: _buildToolbarRow(
+                          child: _buildDiagramControlRow(
                             controlsLayout.toolbarControls,
-                            result: result,
-                            view: view,
-                            theme: theme,
                             chrome: chrome,
+                            buildButton: (DiagramControlKind kind) =>
+                                _buildInlineControlButton(
+                                  kind,
+                                  result: result,
+                                  view: view,
+                                  theme: theme,
+                                  chrome: chrome,
+                                ),
                           ),
                         ),
                       ),
@@ -1546,15 +1822,21 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
                       PositionedDirectional(
                         bottom: chrome.mermaidToolbarOffset,
                         end: chrome.mermaidToolbarOffset,
-                        child: _buildControlsChrome(
+                        child: _buildDiagramControlsChrome(
                           theme: theme,
+                          cardBackground: _mermaidTheme.cardBackground,
                           chrome: chrome,
-                          child: _buildPadGrid(
+                          child: _buildDiagramPadGrid(
                             controlsLayout.padRows,
-                            result: result,
-                            view: view,
-                            theme: theme,
                             chrome: chrome,
+                            buildButton: (DiagramControlKind kind) =>
+                                _buildInlineControlButton(
+                                  kind,
+                                  result: result,
+                                  view: view,
+                                  theme: theme,
+                                  chrome: chrome,
+                                ),
                           ),
                         ),
                       ),
@@ -1568,257 +1850,27 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
     );
   }
 
-  Widget _buildControlsChrome({
-    required MarkdownThemeData theme,
-    required MarkdownChromeMetrics chrome,
-    required Widget child,
-  }) {
-    final EdgeInsets padding =
-        chrome.mermaidToolbarPaddingHorizontal == 4.0 &&
-            chrome.mermaidToolbarPaddingVertical == 3.0
-        ? const EdgeInsets.symmetric(horizontal: 4.0, vertical: 3.0)
-        : EdgeInsets.symmetric(
-            horizontal: chrome.mermaidToolbarPaddingHorizontal,
-            vertical: chrome.mermaidToolbarPaddingVertical,
-          );
-    return SelectionContainer.disabled(
-      child: MouseRegion(
-        cursor: SystemMouseCursors.basic,
-        child: Listener(
-          behavior: HitTestBehavior.opaque,
-          child: Container(
-            padding: padding,
-            decoration: BoxDecoration(
-              color: _mermaidTheme.cardBackground.withValues(
-                alpha: chrome.mermaidToolbarBackgroundAlpha,
-              ),
-              borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
-              border: themeBorderAll(theme.border, chrome.cardBorderWidth),
-            ),
-            child: child,
-          ),
-        ),
-      ),
-    );
-  }
-
-  static bool _isPanArrowControl(DiagramControlKind kind) =>
-      kind == DiagramControlKind.panLeft ||
-      kind == DiagramControlKind.panUp ||
-      kind == DiagramControlKind.panDown ||
-      kind == DiagramControlKind.panRight;
-
-  Widget _buildToolbarRow(
-    List<DiagramControlKind> controls, {
-    required BuiltInMermaidSuccess result,
-    required DiagramViewGeometry view,
-    required MarkdownThemeData theme,
-    required MarkdownChromeMetrics chrome,
-  }) {
-    final List<Widget> children = <Widget>[];
-    int index = 0;
-    while (index < controls.length) {
-      if (_isPanArrowControl(controls[index])) {
-        final List<Widget> arrowGroup = <Widget>[];
-        while (index < controls.length && _isPanArrowControl(controls[index])) {
-          arrowGroup.add(
-            _buildControlButton(
-              controls[index],
-              result: result,
-              view: view,
-              theme: theme,
-              chrome: chrome,
-            ),
-          );
-          index++;
-        }
-        children.add(
-          Directionality(
-            textDirection: TextDirection.ltr,
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              spacing: chrome.mermaidControlGap,
-              children: arrowGroup,
-            ),
-          ),
-        );
-      } else {
-        children.add(
-          _buildControlButton(
-            controls[index],
-            result: result,
-            view: view,
-            theme: theme,
-            chrome: chrome,
-          ),
-        );
-        index++;
-      }
-    }
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      spacing: chrome.mermaidControlGap,
-      children: children,
-    );
-  }
-
-  Widget _buildPadGrid(
-    List<List<DiagramControlKind?>> rows, {
-    required BuiltInMermaidSuccess result,
-    required DiagramViewGeometry view,
-    required MarkdownThemeData theme,
-    required MarkdownChromeMetrics chrome,
-  }) {
-    return Directionality(
-      textDirection: TextDirection.ltr,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        spacing: chrome.mermaidControlGap,
-        children: <Widget>[
-          for (final List<DiagramControlKind?> row in rows)
-            Row(
-              mainAxisSize: MainAxisSize.min,
-              spacing: chrome.mermaidControlGap,
-              children: <Widget>[
-                for (final DiagramControlKind? cell in row)
-                  if (cell != null)
-                    _buildControlButton(
-                      cell,
-                      result: result,
-                      view: view,
-                      theme: theme,
-                      chrome: chrome,
-                    )
-                  else
-                    SizedBox.square(dimension: chrome.mermaidControlSize),
-              ],
-            ),
-        ],
-      ),
-    );
-  }
-
-  Widget _buildControlButton(
+  Widget _buildInlineControlButton(
     DiagramControlKind kind, {
     required BuiltInMermaidSuccess result,
     required DiagramViewGeometry view,
     required MarkdownThemeData theme,
     required MarkdownChromeMetrics chrome,
-  }) {
-    final String label;
-    final DiagramGlyph glyph;
-    final VoidCallback? onActivate;
-    final Color color;
-    final bool skipTraversal;
-    FocusNode? focusNode;
-    double? traversalOrder;
-
-    switch (kind) {
-      case DiagramControlKind.expand:
-        label = 'Expand diagram';
-        glyph = DiagramGlyph.expand;
-        onActivate = () => _activateExpand(result);
-        color = theme.foreground;
-        skipTraversal = false;
-        focusNode = _ensureExpandFocusNode();
-        traversalOrder = 1.0;
-      case DiagramControlKind.copy:
-      case DiagramControlKind.copied:
-        label = _copied ? 'Copied' : 'Copy Mermaid source';
-        glyph = _copied ? DiagramGlyph.check : DiagramGlyph.copy;
-        onActivate = _copySource;
-        color = _copied ? theme.accent : theme.foreground;
-        skipTraversal = false;
-        traversalOrder = 2.0;
-      case DiagramControlKind.zoomIn:
-        label = 'Zoom in';
-        glyph = DiagramGlyph.plus;
-        onActivate = view.canZoomIn
-            ? () => _zoomBy(chrome.mermaidZoomStep)
-            : null;
-        color = view.canZoomIn ? theme.foreground : theme.muted;
-        skipTraversal = true;
-      case DiagramControlKind.zoomOut:
-        label = 'Zoom out';
-        glyph = DiagramGlyph.minus;
-        onActivate = view.canZoomOut
-            ? () => _zoomBy(1.0 / chrome.mermaidZoomStep)
-            : null;
-        color = view.canZoomOut ? theme.foreground : theme.muted;
-        skipTraversal = true;
-      case DiagramControlKind.reset:
-        label = 'Reset view';
-        glyph = DiagramGlyph.reset;
-        onActivate = view.canReset ? _resetView : null;
-        color = view.canReset ? theme.foreground : theme.muted;
-        skipTraversal = true;
-      case DiagramControlKind.panUp:
-        label = 'Pan up';
-        glyph = DiagramGlyph.chevronUp;
-        onActivate = view.canPanUp
-            ? () => _panBy(Offset(0.0, chrome.scrollbarKeyboardStep))
-            : null;
-        color = view.canPanUp ? theme.foreground : theme.muted;
-        skipTraversal = true;
-      case DiagramControlKind.panDown:
-        label = 'Pan down';
-        glyph = DiagramGlyph.chevronDown;
-        onActivate = view.canPanDown
-            ? () => _panBy(Offset(0.0, -chrome.scrollbarKeyboardStep))
-            : null;
-        color = view.canPanDown ? theme.foreground : theme.muted;
-        skipTraversal = true;
-      case DiagramControlKind.panLeft:
-        label = 'Pan left';
-        glyph = DiagramGlyph.chevronLeft;
-        onActivate = view.canPanLeft
-            ? () => _panBy(Offset(chrome.scrollbarKeyboardStep, 0.0))
-            : null;
-        color = view.canPanLeft ? theme.foreground : theme.muted;
-        skipTraversal = true;
-      case DiagramControlKind.panRight:
-        label = 'Pan right';
-        glyph = DiagramGlyph.chevronRight;
-        onActivate = view.canPanRight
-            ? () => _panBy(Offset(-chrome.scrollbarKeyboardStep, 0.0))
-            : null;
-        color = view.canPanRight ? theme.foreground : theme.muted;
-        skipTraversal = true;
-      case DiagramControlKind.close:
-        label = 'Close diagram';
-        glyph = DiagramGlyph.close;
-        onActivate = null;
-        color = theme.muted;
-        skipTraversal = true;
-    }
-
-    Widget button = MarkdownInteractiveAction(
-      onActivate: onActivate,
-      semanticLabel: label,
-      focusBorderColor: theme.accent,
-      focusBorderRadius: chrome.focusBorderRadius,
-      focusBorderWidth: chrome.focusBorderWidth,
-      skipTraversal: skipTraversal,
-      focusNode: focusNode,
-      child: SizedBox.square(
-        dimension: chrome.mermaidControlSize,
-        child: CustomPaint(
-          painter: DiagramGlyphPainter(
-            glyph: glyph,
-            color: color,
-            controlSize: chrome.mermaidControlSize,
-          ),
-        ),
-      ),
-    );
-    if (traversalOrder != null) {
-      button = FocusTraversalOrder(
-        order: NumericFocusOrder(traversalOrder),
-        child: button,
-      );
-    }
-    return button;
-  }
+  }) => _buildDiagramControlButton(
+    kind,
+    view: view,
+    theme: theme,
+    chrome: chrome,
+    onZoomBy: _zoomBy,
+    onReset: _resetView,
+    onPanBy: _panBy,
+    onExpand: () => _activateExpand(result),
+    expandFocusNode: kind == DiagramControlKind.expand
+        ? _ensureExpandFocusNode()
+        : null,
+    onCopy: _copySource,
+    copied: _copied,
+  );
 
   Widget _buildLoadingCard() {
     final MarkdownThemeData theme = widget.theme;
@@ -2130,6 +2182,580 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
               ),
             ),
           ],
+        ),
+      ),
+    );
+  }
+}
+
+final class _ExpandedMermaidDialog extends StatefulWidget {
+  const _ExpandedMermaidDialog({
+    required this.result,
+    required this.copyText,
+    required this.theme,
+    required this.mermaidTheme,
+    required this.textDirection,
+  });
+
+  final BuiltInMermaidSuccess result;
+  final String copyText;
+  final MarkdownThemeData theme;
+  final DerivedMermaidTheme mermaidTheme;
+  final TextDirection textDirection;
+
+  @override
+  State<_ExpandedMermaidDialog> createState() => _ExpandedMermaidDialogState();
+}
+
+final class _ExpandedMermaidDialogState extends State<_ExpandedMermaidDialog> {
+  static const Map<ShortcutActivator, Intent> _dialogShortcuts =
+      <ShortcutActivator, Intent>{
+        SingleActivator(LogicalKeyboardKey.escape): DismissIntent(),
+      };
+
+  late final DiagramViewController _controller;
+  late final FocusNode _viewportFocusNode;
+  DiagramViewInputs? _lastInputs;
+  bool _isDragging = false;
+  double _lastGestureScale = 1.0;
+  bool _viewportFocusRingVisible = false;
+  bool _highlightModeListenerAttached = false;
+  bool _copied = false;
+  Timer? _copiedResetTimer;
+
+  @override
+  void initState() {
+    super.initState();
+    _controller = DiagramViewController()..addListener(_onControllerChanged);
+    _viewportFocusNode = FocusNode(debugLabel: 'ExpandedMermaidViewport');
+  }
+
+  @override
+  void dispose() {
+    _detachHighlightModeListener();
+    _controller.removeListener(_onControllerChanged);
+    _controller.dispose();
+    _viewportFocusNode.dispose();
+    _copiedResetTimer?.cancel();
+    super.dispose();
+  }
+
+  void _onControllerChanged() {
+    if (!mounted) {
+      return;
+    }
+    setState(() {});
+  }
+
+  void _attachHighlightModeListener() {
+    if (_highlightModeListenerAttached) {
+      return;
+    }
+    FocusManager.instance.addHighlightModeListener(_handleHighlightModeChange);
+    _highlightModeListenerAttached = true;
+  }
+
+  void _detachHighlightModeListener() {
+    if (!_highlightModeListenerAttached) {
+      return;
+    }
+    FocusManager.instance.removeHighlightModeListener(
+      _handleHighlightModeChange,
+    );
+    _highlightModeListenerAttached = false;
+  }
+
+  void _handleHighlightModeChange(FocusHighlightMode mode) {
+    if (!mounted) {
+      return;
+    }
+    final bool showRing =
+        _viewportFocusNode.hasPrimaryFocus &&
+        mode == FocusHighlightMode.traditional;
+    if (_viewportFocusRingVisible != showRing) {
+      setState(() {
+        _viewportFocusRingVisible = showRing;
+      });
+    }
+  }
+
+  void _onViewportFocusChange(bool hasFocus) {
+    final bool hasPrimary = _viewportFocusNode.hasPrimaryFocus;
+    if (hasPrimary) {
+      _attachHighlightModeListener();
+    } else {
+      _detachHighlightModeListener();
+    }
+    final bool showRing =
+        hasPrimary &&
+        FocusManager.instance.highlightMode == FocusHighlightMode.traditional;
+    if (_viewportFocusRingVisible != showRing && mounted) {
+      setState(() {
+        _viewportFocusRingVisible = showRing;
+      });
+    }
+  }
+
+  void _setDragging(bool dragging) {
+    if (_isDragging == dragging || !mounted) {
+      return;
+    }
+    setState(() {
+      _isDragging = dragging;
+    });
+  }
+
+  void _zoomBy(double factor, {Offset? anchor}) {
+    final DiagramViewInputs? inputs = _lastInputs;
+    if (inputs == null) {
+      return;
+    }
+    _controller.zoomBy(factor, inputs, anchor: anchor);
+  }
+
+  void _panBy(Offset delta) {
+    final DiagramViewInputs? inputs = _lastInputs;
+    if (inputs == null) {
+      return;
+    }
+    _controller.panBy(delta, inputs);
+  }
+
+  void _resetView() {
+    _controller.reset();
+  }
+
+  void _copySource() {
+    unawaited(Clipboard.setData(ClipboardData(text: widget.copyText)));
+    _copiedResetTimer?.cancel();
+    setState(() {
+      _copied = true;
+    });
+    _copiedResetTimer = Timer(
+      widget.theme.chromeMetrics.codeCopyFeedbackDuration,
+      () {
+        if (mounted) {
+          setState(() {
+            _copied = false;
+          });
+        }
+      },
+    );
+  }
+
+  void _closeDialog() {
+    unawaited(Navigator.of(context).maybePop());
+  }
+
+  void _handlePointerSignal(PointerSignalEvent event) {
+    if (event is! PointerScrollEvent || event.scrollDelta.dy == 0.0) {
+      return;
+    }
+    GestureBinding.instance.pointerSignalResolver.register(event, (
+      PointerSignalEvent resolved,
+    ) {
+      if (!mounted) {
+        return;
+      }
+      final DiagramViewInputs? inputs = _lastInputs;
+      if (inputs == null) {
+        return;
+      }
+      final double step = widget.theme.chromeMetrics.mermaidZoomStep;
+      final double factor = event.scrollDelta.dy < 0.0 ? step : 1.0 / step;
+      _controller.zoomBy(factor, inputs, anchor: event.localPosition);
+    });
+  }
+
+  void _handleScaleStart(ScaleStartDetails details) {
+    _lastGestureScale = 1.0;
+    _setDragging(true);
+  }
+
+  void _handleScaleUpdate(ScaleUpdateDetails details) {
+    final DiagramViewInputs? inputs = _lastInputs;
+    if (inputs == null) {
+      return;
+    }
+    final double gestureScale = details.scale;
+    final Offset prevFocal = details.localFocalPoint - details.focalPointDelta;
+    if (gestureScale.isFinite &&
+        gestureScale > 0.0 &&
+        _lastGestureScale > 0.0) {
+      final double stepFactor = gestureScale / _lastGestureScale;
+      if ((stepFactor - 1.0).abs() > 1e-6) {
+        _controller.zoomBy(stepFactor, inputs, anchor: prevFocal);
+        _lastGestureScale = gestureScale;
+      }
+    }
+    if (details.focalPointDelta != Offset.zero) {
+      _controller.panBy(details.focalPointDelta, inputs);
+    }
+  }
+
+  void _handleScaleEnd(ScaleEndDetails details) {
+    _lastGestureScale = 1.0;
+    _setDragging(false);
+  }
+
+  KeyEventResult _handleViewportKeyEvent(FocusNode node, KeyEvent event) {
+    final DiagramViewInputs? inputs = _lastInputs;
+    return handleDiagramViewKeyEvent(
+      event,
+      chrome: widget.theme.chromeMetrics,
+      view: inputs?.resolve(_controller.value),
+      onZoomBy: _zoomBy,
+      onReset: _resetView,
+      onPanBy: _panBy,
+    );
+  }
+
+  Widget _buildExpandedPadButton(
+    DiagramControlKind kind, {
+    required DiagramViewGeometry view,
+    required MarkdownThemeData theme,
+    required MarkdownChromeMetrics chrome,
+  }) => _buildDiagramControlButton(
+    kind,
+    view: view,
+    theme: theme,
+    chrome: chrome,
+    onZoomBy: _zoomBy,
+    onReset: _resetView,
+    onPanBy: _panBy,
+  );
+
+  @override
+  Widget build(BuildContext context) {
+    final MarkdownThemeData theme = widget.theme;
+    final MarkdownChromeMetrics chrome = theme.chromeMetrics;
+    final EdgeInsets outerInset =
+        MediaQuery.paddingOf(context) +
+        EdgeInsets.all(chrome.mermaidViewerInset);
+    final double borderInset = themeDrawsLine(chrome.cardBorderWidth)
+        ? chrome.cardBorderWidth
+        : 0.0;
+    final double innerCornerRadius = math.max(
+      0.0,
+      chrome.cardBorderRadius - borderInset,
+    );
+
+    final Size natural = diagramNaturalSize(
+      widget.result.logicalSize,
+      theme.fontSize,
+    );
+
+    final Widget graphic = createCompatVectorGraphic(
+      loader: _CompiledMermaidBytesLoader(widget.result.compiledBytes),
+      width: natural.width,
+      height: natural.height,
+      fit: BoxFit.contain,
+      strategy: RenderingStrategy.picture,
+      excludeFromSemantics: true,
+    );
+    final Widget naturalGraphic = SizedBox.fromSize(
+      size: natural,
+      child: graphic,
+    );
+
+    final Widget header = SelectionContainer.disabled(
+      child: Container(
+        padding:
+            chrome.codeHeaderPaddingHorizontal == 12.0 &&
+                chrome.codeHeaderPaddingVertical == 6.0
+            ? const EdgeInsets.symmetric(horizontal: 12.0, vertical: 6.0)
+            : EdgeInsets.symmetric(
+                horizontal: chrome.codeHeaderPaddingHorizontal,
+                vertical: chrome.codeHeaderPaddingVertical,
+              ),
+        decoration: BoxDecoration(
+          border: Border(
+            bottom: themeBorderSide(theme.border, chrome.cardBorderWidth),
+          ),
+        ),
+        child: Row(
+          children: <Widget>[
+            Expanded(
+              child: ExcludeSemantics(
+                child: Text(
+                  widget.result.semanticsLabel,
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(
+                    color: theme.muted,
+                    fontSize: theme.fontSize * chrome.codeCopyFontScale,
+                    fontFamily: theme.fontFamily,
+                    decoration: TextDecoration.none,
+                  ),
+                ),
+              ),
+            ),
+            SizedBox(width: chrome.mermaidToolbarOffset),
+            FocusTraversalOrder(
+              order: const NumericFocusOrder(1.0),
+              child: MarkdownInteractiveAction(
+                onActivate: _copySource,
+                semanticLabel: _copied ? 'Copied' : 'Copy Mermaid source',
+                focusBorderColor: theme.accent,
+                focusBorderRadius: chrome.focusBorderRadius,
+                focusBorderWidth: chrome.focusBorderWidth,
+                child: SizedBox.square(
+                  dimension: chrome.mermaidControlSize,
+                  child: CustomPaint(
+                    painter: DiagramGlyphPainter(
+                      glyph: _copied ? DiagramGlyph.check : DiagramGlyph.copy,
+                      color: _copied ? theme.accent : theme.foreground,
+                      controlSize: chrome.mermaidControlSize,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            SizedBox(width: chrome.mermaidControlGap),
+            FocusTraversalOrder(
+              order: const NumericFocusOrder(2.0),
+              child: MarkdownInteractiveAction(
+                onActivate: _closeDialog,
+                semanticLabel: 'Close diagram',
+                focusBorderColor: theme.accent,
+                focusBorderRadius: chrome.focusBorderRadius,
+                focusBorderWidth: chrome.focusBorderWidth,
+                child: SizedBox.square(
+                  dimension: chrome.mermaidControlSize,
+                  child: CustomPaint(
+                    painter: DiagramGlyphPainter(
+                      glyph: DiagramGlyph.close,
+                      color: theme.foreground,
+                      controlSize: chrome.mermaidControlSize,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+
+    final Widget body = LayoutBuilder(
+      builder: (BuildContext ctx, BoxConstraints constraints) {
+        final Size viewportSize = constraints.biggest;
+        final DiagramViewInputs inputs = DiagramViewInputs(
+          natural: natural,
+          viewport: viewportSize,
+          fitHeight: true,
+          maxZoom: chrome.mermaidMaxZoom,
+        );
+        _lastInputs = inputs;
+        final DiagramViewGeometry view = inputs.resolve(_controller.value);
+        final DiagramControlsLayout padLayout = resolveDiagramControls(
+          card: viewportSize,
+          metrics: DiagramControlMetrics.fromChrome(chrome),
+          padOffered: true,
+          expandOffered: false,
+        );
+        final List<DiagramControlKind> compactPadControls = padLayout.hasPad
+            ? const <DiagramControlKind>[]
+            : <DiagramControlKind>[
+                for (final DiagramControlKind kind in padLayout.toolbarControls)
+                  if (kind != DiagramControlKind.expand &&
+                      kind != DiagramControlKind.copy)
+                    kind,
+              ];
+
+        final bool canPan = view.pansHorizontally || view.pansVertically;
+        final MouseCursor cursor = _isDragging && canPan
+            ? SystemMouseCursors.grabbing
+            : canPan
+            ? SystemMouseCursors.grab
+            : SystemMouseCursors.basic;
+
+        final Map<CustomSemanticsAction, VoidCallback> customActions =
+            <CustomSemanticsAction, VoidCallback>{
+              _copySemanticsAction: _copySource,
+              if (view.canReset) _resetSemanticsAction: _resetView,
+            };
+
+        return Stack(
+          children: <Widget>[
+            Positioned.fill(
+              child: buildDiagramViewportSemantics(
+                label: widget.result.semanticsLabel,
+                view: view,
+                chrome: chrome,
+                viewerEnabled: true,
+                onZoomBy: _zoomBy,
+                onPanBy: _panBy,
+                customSemanticsActions: customActions,
+                child: FocusTraversalOrder(
+                  order: const NumericFocusOrder(0.0),
+                  child: Focus(
+                    key: debugExpandedMermaidViewportKey,
+                    autofocus: true,
+                    focusNode: _viewportFocusNode,
+                    onFocusChange: _onViewportFocusChange,
+                    onKeyEvent: _handleViewportKeyEvent,
+                    child: MouseRegion(
+                      cursor: cursor,
+                      child: Listener(
+                        behavior: HitTestBehavior.opaque,
+                        onPointerSignal: _handlePointerSignal,
+                        child: GestureDetector(
+                          behavior: HitTestBehavior.opaque,
+                          excludeFromSemantics: true,
+                          dragStartBehavior: DragStartBehavior.down,
+                          onScaleStart: _handleScaleStart,
+                          onScaleUpdate: _handleScaleUpdate,
+                          onScaleEnd: _handleScaleEnd,
+                          child: RepaintBoundary(
+                            child: MarkdownDiagramViewport(
+                              natural: natural,
+                              viewport: viewportSize,
+                              geometry: view,
+                              child: naturalGraphic,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            if (_viewportFocusRingVisible && _viewportFocusNode.hasPrimaryFocus)
+              Positioned.fill(
+                child: IgnorePointer(
+                  child: DecoratedBox(
+                    decoration: BoxDecoration(
+                      borderRadius: BorderRadius.vertical(
+                        bottom: Radius.circular(innerCornerRadius),
+                      ),
+                      border: themeBorderAll(
+                        theme.accent,
+                        chrome.focusBorderWidth,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            if (padLayout.hasPad)
+              PositionedDirectional(
+                bottom: chrome.mermaidToolbarOffset,
+                end: chrome.mermaidToolbarOffset,
+                child: _buildDiagramControlsChrome(
+                  theme: theme,
+                  cardBackground: widget.mermaidTheme.cardBackground,
+                  chrome: chrome,
+                  child: _buildDiagramPadGrid(
+                    padLayout.padRows,
+                    chrome: chrome,
+                    buildButton: (DiagramControlKind kind) =>
+                        _buildExpandedPadButton(
+                          kind,
+                          view: view,
+                          theme: theme,
+                          chrome: chrome,
+                        ),
+                  ),
+                ),
+              )
+            else if (compactPadControls.isNotEmpty)
+              PositionedDirectional(
+                top: chrome.mermaidToolbarOffset,
+                end: chrome.mermaidToolbarOffset,
+                child: _buildDiagramControlsChrome(
+                  theme: theme,
+                  cardBackground: widget.mermaidTheme.cardBackground,
+                  chrome: chrome,
+                  child: _buildDiagramControlRow(
+                    compactPadControls,
+                    chrome: chrome,
+                    buildButton: (DiagramControlKind kind) =>
+                        _buildExpandedPadButton(
+                          kind,
+                          view: view,
+                          theme: theme,
+                          chrome: chrome,
+                        ),
+                  ),
+                ),
+              ),
+          ],
+        );
+      },
+    );
+
+    return Directionality(
+      textDirection: widget.textDirection,
+      child: Shortcuts(
+        shortcuts: _dialogShortcuts,
+        child: Actions(
+          actions: <Type, Action<Intent>>{
+            DismissIntent: CallbackAction<DismissIntent>(
+              onInvoke: (DismissIntent _) {
+                _closeDialog();
+                return null;
+              },
+            ),
+          },
+          child: Padding(
+            padding: outerInset,
+            child: Semantics(
+              key: debugExpandedMermaidSurfaceKey,
+              scopesRoute: true,
+              namesRoute: true,
+              explicitChildNodes: true,
+              label: widget.result.semanticsLabel,
+              child: FocusTraversalGroup(
+                policy: OrderedTraversalPolicy(),
+                child: DefaultTextStyle(
+                  style: TextStyle(
+                    color: theme.foreground,
+                    fontSize: theme.fontSize,
+                    fontFamily: theme.fontFamily,
+                    decoration: TextDecoration.none,
+                  ),
+                  child: Listener(
+                    behavior: HitTestBehavior.opaque,
+                    child: SizedBox.expand(
+                      child: ClipRRect(
+                        borderRadius: BorderRadius.circular(
+                          chrome.cardBorderRadius,
+                        ),
+                        child: DecoratedBox(
+                          decoration: BoxDecoration(
+                            color: widget.mermaidTheme.cardBackground,
+                          ),
+                          child: DecoratedBox(
+                            position: DecorationPosition.foreground,
+                            decoration: BoxDecoration(
+                              borderRadius: BorderRadius.circular(
+                                chrome.cardBorderRadius,
+                              ),
+                              border: themeBorderAll(
+                                theme.border,
+                                chrome.cardBorderWidth,
+                              ),
+                            ),
+                            child: Padding(
+                              padding: EdgeInsets.all(borderInset),
+                              child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.stretch,
+                                children: <Widget>[
+                                  header,
+                                  Expanded(child: body),
+                                ],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
         ),
       ),
     );

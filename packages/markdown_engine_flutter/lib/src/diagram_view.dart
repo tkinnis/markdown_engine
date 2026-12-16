@@ -3,14 +3,212 @@ import 'dart:math' as math;
 import 'package:flutter/foundation.dart'
     show immutable, precisionErrorTolerance, visibleForTesting;
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart' show HardwareKeyboard;
 import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart' show CodeBlockNode;
 
+import 'fast_text.dart' show resolveBlockArrowKey;
 import 'theme.dart' show MarkdownChromeMetrics, themeDrawsLine;
+
+const CharacterActivator _diagramZoomInPlusActivator = CharacterActivator('+');
+const CharacterActivator _diagramZoomInEqualActivator = CharacterActivator('=');
+const CharacterActivator _diagramZoomOutMinusActivator = CharacterActivator(
+  '-',
+);
+const CharacterActivator _diagramResetZeroActivator = CharacterActivator('0');
 
 /// Returns the verbatim clipboard text copied for a fenced or indented
 /// [CodeBlockNode], shared across code blocks and built-in Mermaid views.
 String fencedBlockCopyText(CodeBlockNode node) => node.literal;
+
+/// Computes a diagram's natural display size by scaling [logicalSize] from the
+/// reference 16 px body font size using [fontSize], clamped to `[0.75, 2.5]`.
+Size diagramNaturalSize(Size logicalSize, double fontSize) {
+  final double scaleFactor = (fontSize / 16.0).clamp(0.75, 2.5);
+  return Size(
+    logicalSize.width * scaleFactor,
+    logicalSize.height * scaleFactor,
+  );
+}
+
+/// Formats a diagram's [scale] relative to its [fit] scale as a rounded
+/// percentage label (for example `'100%'` at fit and `'125%'` after one step).
+String formatDiagramZoomPercent(double scale, double fit) =>
+    '${((fit > 0 ? scale / fit : 1.0) * 100).round()}%';
+
+/// Returns the physical viewport pan offset in logical pixels for a keyboard
+/// or control move toward [direction] by [step].
+Offset diagramPanDeltaForDirection(AxisDirection direction, double step) =>
+    switch (direction) {
+      AxisDirection.left => Offset(step, 0.0),
+      AxisDirection.right => Offset(-step, 0.0),
+      AxisDirection.up => Offset(0.0, step),
+      AxisDirection.down => Offset(0.0, -step),
+    };
+
+/// Handles diagram viewer zoom (`+`, `=`, `-`), reset (`0`), and arrow-key pan
+/// events against [chrome] and [view], returning [KeyEventResult.handled] when
+/// a viewer shortcut or an active pan axis consumes [event].
+///
+/// Ignores events while Control, Meta, or Alt is held so host shortcuts retain
+/// priority. When [view] is `null`, zoom and reset keys still invoke their
+/// callbacks while arrow panning is skipped.
+KeyEventResult handleDiagramViewKeyEvent(
+  KeyEvent event, {
+  required MarkdownChromeMetrics chrome,
+  required DiagramViewGeometry? view,
+  required ValueChanged<double> onZoomBy,
+  required VoidCallback onReset,
+  required ValueChanged<Offset> onPanBy,
+}) {
+  final HardwareKeyboard kb = HardwareKeyboard.instance;
+  if (kb.isControlPressed || kb.isMetaPressed || kb.isAltPressed) {
+    return KeyEventResult.ignored;
+  }
+  if (_diagramZoomInPlusActivator.accepts(event, kb) ||
+      _diagramZoomInEqualActivator.accepts(event, kb)) {
+    onZoomBy(chrome.mermaidZoomStep);
+    return KeyEventResult.handled;
+  }
+  if (_diagramZoomOutMinusActivator.accepts(event, kb)) {
+    onZoomBy(1.0 / chrome.mermaidZoomStep);
+    return KeyEventResult.handled;
+  }
+  if (_diagramResetZeroActivator.accepts(event, kb)) {
+    onReset();
+    return KeyEventResult.handled;
+  }
+  if (view != null) {
+    final AxisDirection? dir = resolveBlockArrowKey(
+      event,
+      canMoveHorizontally: view.pansHorizontally,
+      canMoveVertically: view.pansVertically,
+    );
+    if (dir != null) {
+      onPanBy(diagramPanDeltaForDirection(dir, chrome.scrollbarKeyboardStep));
+      return KeyEventResult.handled;
+    }
+  }
+  return KeyEventResult.ignored;
+}
+
+/// Resolved zoom semantics labels for a diagram viewer's [Semantics] node.
+@immutable
+final class DiagramZoomSemantics {
+  /// Creates resolved zoom semantics labels.
+  const DiagramZoomSemantics({
+    required this.value,
+    required this.increasedValue,
+    required this.decreasedValue,
+  });
+
+  /// The current zoom percentage label, or `null` when viewer zoom is disabled.
+  final String? value;
+
+  /// The next zoom-in percentage label, or `null` at maximum zoom or when
+  /// viewer zoom is disabled.
+  final String? increasedValue;
+
+  /// The next zoom-out percentage label, or `null` at fit or when viewer zoom
+  /// is disabled.
+  final String? decreasedValue;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DiagramZoomSemantics &&
+          value == other.value &&
+          increasedValue == other.increasedValue &&
+          decreasedValue == other.decreasedValue;
+
+  @override
+  int get hashCode => Object.hash(value, increasedValue, decreasedValue);
+
+  @override
+  String toString() =>
+      'DiagramZoomSemantics(value: $value, increasedValue: $increasedValue, '
+      'decreasedValue: $decreasedValue)';
+}
+
+/// Computes `value`, `increasedValue`, and `decreasedValue` semantics labels
+/// for [view] under [chrome], returning `null` labels when [enabled] is
+/// `false`.
+DiagramZoomSemantics resolveDiagramZoomSemantics(
+  DiagramViewGeometry view,
+  MarkdownChromeMetrics chrome, {
+  bool enabled = true,
+}) {
+  if (!enabled) {
+    return const DiagramZoomSemantics(
+      value: null,
+      increasedValue: null,
+      decreasedValue: null,
+    );
+  }
+  final double maxScale = math.max(view.fit, chrome.mermaidMaxZoom);
+  return DiagramZoomSemantics(
+    value: formatDiagramZoomPercent(view.scale, view.fit),
+    increasedValue: view.canZoomIn
+        ? formatDiagramZoomPercent(
+            math.min(maxScale, view.scale * chrome.mermaidZoomStep),
+            view.fit,
+          )
+        : null,
+    decreasedValue: view.canZoomOut
+        ? formatDiagramZoomPercent(
+            math.max(view.fit, view.scale / chrome.mermaidZoomStep),
+            view.fit,
+          )
+        : null,
+  );
+}
+
+/// Wraps [child] in a diagram viewer [Semantics] container with resolved zoom
+/// labels, zoom increase/decrease actions, pan scroll actions, and
+/// [customSemanticsActions].
+Widget buildDiagramViewportSemantics({
+  required String label,
+  required DiagramViewGeometry view,
+  required MarkdownChromeMetrics chrome,
+  required bool viewerEnabled,
+  required ValueChanged<double> onZoomBy,
+  required ValueChanged<Offset> onPanBy,
+  required Map<CustomSemanticsAction, VoidCallback> customSemanticsActions,
+  required Widget child,
+}) {
+  final DiagramZoomSemantics zoom = resolveDiagramZoomSemantics(
+    view,
+    chrome,
+    enabled: viewerEnabled,
+  );
+  return Semantics(
+    container: true,
+    label: label,
+    value: zoom.value,
+    increasedValue: zoom.increasedValue,
+    decreasedValue: zoom.decreasedValue,
+    onIncrease: viewerEnabled && view.canZoomIn
+        ? () => onZoomBy(chrome.mermaidZoomStep)
+        : null,
+    onDecrease: viewerEnabled && view.canZoomOut
+        ? () => onZoomBy(1.0 / chrome.mermaidZoomStep)
+        : null,
+    onScrollLeft: viewerEnabled && view.canPanRight
+        ? () => onPanBy(Offset(-chrome.scrollbarKeyboardStep, 0.0))
+        : null,
+    onScrollRight: viewerEnabled && view.canPanLeft
+        ? () => onPanBy(Offset(chrome.scrollbarKeyboardStep, 0.0))
+        : null,
+    onScrollUp: viewerEnabled && view.canPanDown
+        ? () => onPanBy(Offset(0.0, -chrome.scrollbarKeyboardStep))
+        : null,
+    onScrollDown: viewerEnabled && view.canPanUp
+        ? () => onPanBy(Offset(0.0, chrome.scrollbarKeyboardStep))
+        : null,
+    customSemanticsActions: customSemanticsActions,
+    child: child,
+  );
+}
 
 /// What a reader looks at in a diagram: how far it is zoomed past the fit,
 /// and which diagram point sits at the centre of the viewport.

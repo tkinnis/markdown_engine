@@ -1,15 +1,20 @@
 import 'dart:convert' show base64Encode;
 import 'dart:io';
 import 'dart:typed_data';
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart' show FontLoader, rootBundle;
+import 'package:flutter/rendering.dart' show RenderRepaintBoundary;
+import 'package:flutter/services.dart'
+    show FontLoader, LogicalKeyboardKey, PhysicalKeyboardKey, rootBundle;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine/markdown_engine.dart'
     show BlockQuoteNode, ListNode, MarkdownDocument;
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/block_anchor_registry.dart'
     show MarkdownBlockAnchor, MarkdownRowDecorationAnchor;
+import 'package:markdown_engine_flutter/src/built_in_mermaid.dart'
+    show BuiltInMermaidDiagram, debugExpandedMermaidSurfaceKey;
 import 'package:markdown_engine_flutter/src/table_span_layout.dart'
     show MarkdownTable;
 import 'package:tex_math_flutter/tex_math_flutter.dart'
@@ -568,6 +573,283 @@ Term Label
 [^1]: Footnote definition with right-side gutter and inline back-link.
 ''';
 
+const String _mermaidViewerMultiRankMarkdown = '''
+```mermaid
+flowchart LR
+  R0A[A0] --> R0B[B0] --> R0C[C0] --> R0D[D0] --> R0E[E0]
+  R1A[A1] --> R1B[B1] --> R1C[C1] --> R1D[D1] --> R1E[E1]
+  R2A[A2] --> R2B[B2] --> R2C[C2] --> R2D[D2] --> R2E[E2]
+```
+''';
+
+const String _mermaidViewerCompactMarkdown = '''
+```mermaid
+flowchart LR
+  N0 --> N1 --> N2 --> N3 --> N4 --> N5 --> N6 --> N7 --> N8 --> N9
+```
+''';
+
+Future<void> _expectMermaidViewerGolden(
+  WidgetTester tester, {
+  required bool isDark,
+  required String goldenPath,
+}) async {
+  tester.view.devicePixelRatio = 1.0;
+  addTearDown(tester.view.reset);
+
+  FocusManager.instance.highlightStrategy =
+      FocusHighlightStrategy.alwaysTraditional;
+  addTearDown(() {
+    FocusManager.instance.highlightStrategy = FocusHighlightStrategy.automatic;
+  });
+
+  await _ensureGoldenFontsLoaded(tester);
+  await tester.runAsync(MarkdownBuiltInRenderers.warmUp);
+
+  final Color canvasColor = isDark
+      ? const Color(0xFF0B1120)
+      : const Color(0xFFFFFFFF);
+  final MarkdownThemeData mdTheme = isDark
+      ? const MarkdownThemeData.dark(
+          fontSize: 15.0,
+          blockSpacing: 10.0,
+          fontFamily: 'Roboto',
+        )
+      : const MarkdownThemeData.light(
+          fontSize: 15.0,
+          blockSpacing: 10.0,
+          fontFamily: 'Roboto',
+        );
+
+  ThemeData appTheme() => ThemeData(
+    brightness: isDark ? Brightness.dark : Brightness.light,
+    fontFamily: 'Roboto',
+    fontFamilyFallback: const <String>['NewCMMath'],
+    platform: TargetPlatform.macOS,
+    useMaterial3: true,
+  );
+
+  bool hasFocusInside(Finder finder) {
+    final FocusNode? primary = FocusManager.instance.primaryFocus;
+    if (primary == null || primary.context == null) {
+      return false;
+    }
+    final Element target = tester.element(finder);
+    if (primary.context == target) {
+      return true;
+    }
+    bool found = false;
+    primary.context!.visitAncestorElements((Element ancestor) {
+      if (ancestor == target) {
+        found = true;
+        return false;
+      }
+      return true;
+    });
+    return found;
+  }
+
+  Future<void> focusDiagramByTab() async {
+    final Finder diagram = find.byType(BuiltInMermaidDiagram);
+    for (int i = 0; i < 3 && !hasFocusInside(diagram); i++) {
+      await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+      await tester.pump();
+    }
+    expect(hasFocusInside(diagram), isTrue);
+  }
+
+  Future<ui.Image> captureBoundary(Key key) async {
+    final RenderRepaintBoundary boundary = tester
+        .renderObject<RenderRepaintBoundary>(find.byKey(key));
+    final ui.Image? image = await tester.runAsync<ui.Image>(
+      () => boundary.toImage(pixelRatio: 1.0),
+    );
+    expect(image, isNotNull);
+    addTearDown(image!.dispose);
+    return image;
+  }
+
+  // Scene 1 (420x300): focused inline wide flowchart, zoomed two steps and
+  // panned right, showing focus ring and full layout (top-end [Expand, Copy]
+  // plus bottom-end 3x3 pad).
+  const Key scene1Key = Key('mermaid-viewer-scene-1');
+  tester.view.physicalSize = const Size(420.0, 300.0);
+  await tester.pumpWidget(
+    MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: appTheme(),
+      home: Scaffold(
+        backgroundColor: canvasColor,
+        body: RepaintBoundary(
+          key: scene1Key,
+          child: Container(
+            width: 420.0,
+            height: 300.0,
+            color: canvasColor,
+            child: DefaultTextStyle(
+              style: TextStyle(
+                fontFamily: 'Roboto',
+                fontFamilyFallback: const <String>['NewCMMath'],
+                fontSize: mdTheme.fontSize,
+                color: mdTheme.foreground,
+              ),
+              child: MarkdownTheme(
+                data: mdTheme,
+                child: const MarkdownView(
+                  _mermaidViewerMultiRankMarkdown,
+                  selectable: false,
+                  scrollable: false,
+                  padding: EdgeInsets.all(16.0),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  await focusDiagramByTab();
+  await tester.sendKeyEvent(
+    LogicalKeyboardKey.add,
+    physicalKey: PhysicalKeyboardKey.equal,
+  );
+  await tester.pump();
+  await tester.sendKeyEvent(
+    LogicalKeyboardKey.add,
+    physicalKey: PhysicalKeyboardKey.equal,
+  );
+  await tester.pump();
+  await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+  await tester.pump();
+  expect(
+    tester.getRect(find.bySemanticsLabel('Pan down')).top,
+    greaterThan(tester.getRect(find.bySemanticsLabel('Expand diagram')).bottom),
+  );
+  final ui.Image scene1 = await captureBoundary(scene1Key);
+
+  // Scene 2 (420x140): focused short-wide single-row flowchart in compact
+  // top-end layout with focus ring.
+  const Key scene2Key = Key('mermaid-viewer-scene-2');
+  tester.view.physicalSize = const Size(420.0, 140.0);
+  await tester.pumpWidget(
+    MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: appTheme(),
+      home: Scaffold(
+        backgroundColor: canvasColor,
+        body: RepaintBoundary(
+          key: scene2Key,
+          child: Container(
+            width: 420.0,
+            height: 140.0,
+            color: canvasColor,
+            child: DefaultTextStyle(
+              style: TextStyle(
+                fontFamily: 'Roboto',
+                fontFamilyFallback: const <String>['NewCMMath'],
+                fontSize: mdTheme.fontSize,
+                color: mdTheme.foreground,
+              ),
+              child: MarkdownTheme(
+                data: mdTheme,
+                child: const MarkdownView(
+                  _mermaidViewerCompactMarkdown,
+                  selectable: false,
+                  scrollable: false,
+                  padding: EdgeInsets.all(16.0),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  await focusDiagramByTab();
+  expect(
+    tester.getRect(find.bySemanticsLabel('Zoom in')).top,
+    closeTo(tester.getRect(find.bySemanticsLabel('Expand diagram')).top, 0.5),
+  );
+  final ui.Image scene2 = await captureBoundary(scene2Key);
+
+  // Scene 3 (800x600): expanded modal viewer open over the themed page
+  // background barrier, showing the 24 px inset surface, header (muted label,
+  // Copy, Close), fitHeight diagram, and bottom-end 3x3 pad.
+  const Key scene3Key = Key('mermaid-viewer-scene-3');
+  tester.view.physicalSize = const Size(800.0, 600.0);
+  await tester.pumpWidget(
+    RepaintBoundary(
+      key: scene3Key,
+      child: MaterialApp(
+        debugShowCheckedModeBanner: false,
+        theme: appTheme(),
+        home: Scaffold(
+          backgroundColor: canvasColor,
+          body: DefaultTextStyle(
+            style: TextStyle(
+              fontFamily: 'Roboto',
+              fontFamilyFallback: const <String>['NewCMMath'],
+              fontSize: mdTheme.fontSize,
+              color: mdTheme.foreground,
+            ),
+            child: MarkdownTheme(
+              data: mdTheme,
+              child: const MarkdownView(
+                _mermaidViewerMultiRankMarkdown,
+                selectable: false,
+                padding: EdgeInsets.all(20.0),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  await focusDiagramByTab();
+  await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+  await tester.pumpAndSettle();
+  expect(find.byKey(debugExpandedMermaidSurfaceKey), findsOneWidget);
+  expect(
+    find.descendant(
+      of: find.byKey(debugExpandedMermaidSurfaceKey),
+      matching: find.bySemanticsLabel('Close diagram'),
+    ),
+    findsOneWidget,
+  );
+  final ui.Image scene3 = await captureBoundary(scene3Key);
+
+  // Stack the three scenes vertically (800x1040, left-aligned on canvasColor).
+  tester.view.physicalSize = const Size(800.0, 1040.0);
+  await tester.pumpWidget(
+    Directionality(
+      textDirection: TextDirection.ltr,
+      child: RepaintBoundary(
+        key: const Key('golden-root'),
+        child: Container(
+          width: 800.0,
+          height: 1040.0,
+          color: canvasColor,
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              RawImage(image: scene1, width: 420.0, height: 300.0),
+              RawImage(image: scene2, width: 420.0, height: 140.0),
+              RawImage(image: scene3, width: 800.0, height: 600.0),
+            ],
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pump();
+  expect(tester.takeException(), isNull);
+  await _expectGolden(find.byKey(const Key('golden-root')), goldenPath);
+  await tester.pumpWidget(const SizedBox.shrink());
+}
+
 void main() {
   setUp(() {
     MarkdownBuiltInRenderers.clearCaches();
@@ -781,6 +1063,33 @@ void main() {
       await _expectGolden(
         find.byKey(const Key('golden-root')),
         'goldens/inline_images_valign_dark.png',
+      );
+    });
+
+    testWidgets('mermaid_viewer_light', (WidgetTester tester) async {
+      // Mutation that must redden this golden: omit the expanded modal route
+      // barrier, drop compact top-end layout on short diagrams, or hide the
+      // keyboard focus ring.
+      addTearDown(MarkdownBuiltInRenderers.clearCaches);
+      addTearDown(MarkdownBuiltInRenderers.dispose);
+
+      await _expectMermaidViewerGolden(
+        tester,
+        isDark: false,
+        goldenPath: 'goldens/mermaid_viewer_light.png',
+      );
+    });
+
+    testWidgets('mermaid_viewer_dark', (WidgetTester tester) async {
+      // Mutation that must redden this golden: hardcode light barrier or
+      // control colours in dark mode, or drop the expanded modal layout.
+      addTearDown(MarkdownBuiltInRenderers.clearCaches);
+      addTearDown(MarkdownBuiltInRenderers.dispose);
+
+      await _expectMermaidViewerGolden(
+        tester,
+        isDark: true,
+        goldenPath: 'goldens/mermaid_viewer_dark.png',
       );
     });
   });

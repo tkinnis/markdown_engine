@@ -31,6 +31,9 @@ import 'package:markdown_engine_flutter/src/built_in_mermaid.dart'
         BuiltInMermaidSuccess,
         debugDiagramHasGlobalPointerRoute,
         debugDiagramHasPanRecognizer,
+        debugDiagramVisibilityState,
+        debugExpandedMermaidSurfaceKey,
+        debugExpandedMermaidViewportKey,
         deriveMermaidTheme;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/diagram_view.dart';
@@ -4373,6 +4376,1364 @@ void main() {
       },
     );
   });
+
+  group('shared viewer helpers', () {
+    test('diagramNaturalSize scales from 16 px and clamps to 0.75..2.5', () {
+      // Mutation that must redden this test: lower the clamp floor from 0.75
+      // to 0.5 in diagramNaturalSize.
+      const Size base = Size(200.0, 100.0);
+      expect(diagramNaturalSize(base, 8.0), const Size(150.0, 75.0));
+      expect(diagramNaturalSize(base, 12.0), const Size(150.0, 75.0));
+      expect(diagramNaturalSize(base, 16.0), const Size(200.0, 100.0));
+      expect(diagramNaturalSize(base, 24.0), const Size(300.0, 150.0));
+      expect(diagramNaturalSize(base, 40.0), const Size(500.0, 250.0));
+      expect(diagramNaturalSize(base, 64.0), const Size(500.0, 250.0));
+    });
+
+    testWidgets(
+      'handleDiagramViewKeyEvent handles zoom, reset, and active pan axes and ignores Ctrl, Meta, and Alt',
+      (WidgetTester tester) async {
+        // Mutation that must redden this test: drop the Control/Meta/Alt guard
+        // in handleDiagramViewKeyEvent (and match keys without rejecting those
+        // modifiers).
+        const MarkdownChromeMetrics chrome = MarkdownChromeMetrics();
+        final DiagramViewGeometry horizOnly = resolveDiagramView(
+          natural: const Size(400.0, 100.0),
+          viewport: const Size(200.0, 100.0),
+          fitHeight: false,
+          state: const DiagramViewState(zoom: 1.5, focus: Offset(0.5, 0.5)),
+          maxZoom: chrome.mermaidMaxZoom,
+        );
+        final DiagramViewGeometry vertOnly = resolveDiagramView(
+          natural: const Size(100.0, 400.0),
+          viewport: const Size(200.0, 200.0),
+          fitHeight: true,
+          state: const DiagramViewState(zoom: 1.5, focus: Offset(0.5, 0.5)),
+          maxZoom: chrome.mermaidMaxZoom,
+        );
+        final DiagramViewGeometry bothAxes = resolveDiagramView(
+          natural: const Size(400.0, 400.0),
+          viewport: const Size(200.0, 200.0),
+          fitHeight: true,
+          state: const DiagramViewState(zoom: 2.0, focus: Offset(0.5, 0.5)),
+          maxZoom: chrome.mermaidMaxZoom,
+        );
+        expect(horizOnly.pansHorizontally, isTrue);
+        expect(horizOnly.pansVertically, isFalse);
+        expect(vertOnly.pansHorizontally, isFalse);
+        expect(vertOnly.pansVertically, isTrue);
+        expect(bothAxes.pansHorizontally, isTrue);
+        expect(bothAxes.pansVertically, isTrue);
+
+        final List<double> zooms = <double>[];
+        final List<Offset> pans = <Offset>[];
+        int resets = 0;
+
+        KeyEventResult dispatch(KeyEvent event, DiagramViewGeometry? view) {
+          return handleDiagramViewKeyEvent(
+            event,
+            chrome: chrome,
+            view: view,
+            onZoomBy: zooms.add,
+            onReset: () => resets++,
+            onPanBy: pans.add,
+          );
+        }
+
+        const KeyDownEvent plusKey = KeyDownEvent(
+          physicalKey: PhysicalKeyboardKey.equal,
+          logicalKey: LogicalKeyboardKey.add,
+          character: '+',
+          timeStamp: Duration.zero,
+        );
+        const KeyDownEvent equalKey = KeyDownEvent(
+          physicalKey: PhysicalKeyboardKey.equal,
+          logicalKey: LogicalKeyboardKey.equal,
+          character: '=',
+          timeStamp: Duration.zero,
+        );
+        const KeyDownEvent minusKey = KeyDownEvent(
+          physicalKey: PhysicalKeyboardKey.minus,
+          logicalKey: LogicalKeyboardKey.minus,
+          character: '-',
+          timeStamp: Duration.zero,
+        );
+        const KeyDownEvent zeroKey = KeyDownEvent(
+          physicalKey: PhysicalKeyboardKey.digit0,
+          logicalKey: LogicalKeyboardKey.digit0,
+          character: '0',
+          timeStamp: Duration.zero,
+        );
+        const KeyDownEvent arrowLeft = KeyDownEvent(
+          physicalKey: PhysicalKeyboardKey.arrowLeft,
+          logicalKey: LogicalKeyboardKey.arrowLeft,
+          timeStamp: Duration.zero,
+        );
+        const KeyDownEvent arrowRight = KeyDownEvent(
+          physicalKey: PhysicalKeyboardKey.arrowRight,
+          logicalKey: LogicalKeyboardKey.arrowRight,
+          timeStamp: Duration.zero,
+        );
+        const KeyDownEvent arrowUp = KeyDownEvent(
+          physicalKey: PhysicalKeyboardKey.arrowUp,
+          logicalKey: LogicalKeyboardKey.arrowUp,
+          timeStamp: Duration.zero,
+        );
+        const KeyDownEvent arrowDown = KeyDownEvent(
+          physicalKey: PhysicalKeyboardKey.arrowDown,
+          logicalKey: LogicalKeyboardKey.arrowDown,
+          timeStamp: Duration.zero,
+        );
+
+        expect(dispatch(plusKey, bothAxes), KeyEventResult.handled);
+        expect(dispatch(equalKey, bothAxes), KeyEventResult.handled);
+        expect(dispatch(minusKey, bothAxes), KeyEventResult.handled);
+        expect(dispatch(zeroKey, bothAxes), KeyEventResult.handled);
+        expect(zooms, <double>[
+          chrome.mermaidZoomStep,
+          chrome.mermaidZoomStep,
+          1.0 / chrome.mermaidZoomStep,
+        ]);
+        expect(resets, 1);
+
+        // Unmodified arrows handle only the axes that pan.
+        expect(dispatch(arrowLeft, horizOnly), KeyEventResult.handled);
+        expect(dispatch(arrowRight, horizOnly), KeyEventResult.handled);
+        expect(dispatch(arrowUp, horizOnly), KeyEventResult.ignored);
+        expect(dispatch(arrowDown, horizOnly), KeyEventResult.ignored);
+        expect(pans, <Offset>[
+          Offset(chrome.scrollbarKeyboardStep, 0.0),
+          Offset(-chrome.scrollbarKeyboardStep, 0.0),
+        ]);
+
+        pans.clear();
+        expect(dispatch(arrowUp, vertOnly), KeyEventResult.handled);
+        expect(dispatch(arrowDown, vertOnly), KeyEventResult.handled);
+        expect(dispatch(arrowLeft, vertOnly), KeyEventResult.ignored);
+        expect(dispatch(arrowRight, vertOnly), KeyEventResult.ignored);
+        expect(pans, <Offset>[
+          Offset(0.0, chrome.scrollbarKeyboardStep),
+          Offset(0.0, -chrome.scrollbarKeyboardStep),
+        ]);
+
+        // Shift+arrow is ignored while Shift+'+' still zooms in.
+        zooms.clear();
+        pans.clear();
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+        try {
+          expect(dispatch(arrowRight, bothAxes), KeyEventResult.ignored);
+          expect(dispatch(plusKey, bothAxes), KeyEventResult.handled);
+        } finally {
+          await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+        }
+        expect(pans, isEmpty);
+        expect(zooms, <double>[chrome.mermaidZoomStep]);
+
+        // Control, Meta, and Alt modifiers cause every viewer key to be ignored.
+        for (final LogicalKeyboardKey modifier in const <LogicalKeyboardKey>[
+          LogicalKeyboardKey.controlLeft,
+          LogicalKeyboardKey.metaLeft,
+          LogicalKeyboardKey.altLeft,
+        ]) {
+          zooms.clear();
+          pans.clear();
+          resets = 0;
+          await tester.sendKeyDownEvent(modifier);
+          try {
+            for (final KeyDownEvent event in const <KeyDownEvent>[
+              plusKey,
+              equalKey,
+              minusKey,
+              zeroKey,
+              arrowRight,
+              arrowDown,
+            ]) {
+              expect(
+                dispatch(event, bothAxes),
+                KeyEventResult.ignored,
+                reason: 'expected ignored for $event with $modifier held',
+              );
+            }
+          } finally {
+            await tester.sendKeyUpEvent(modifier);
+          }
+          expect(zooms, isEmpty);
+          expect(pans, isEmpty);
+          expect(resets, 0);
+        }
+      },
+    );
+
+    test('resolveDiagramZoomSemantics clamps steps and omits unavailable directions', () {
+      const MarkdownChromeMetrics chrome = MarkdownChromeMetrics();
+      const DiagramViewInputs inputs = DiagramViewInputs(
+        natural: Size(400.0, 200.0),
+        viewport: Size(200.0, 200.0),
+        fitHeight: false,
+        maxZoom: 4.0,
+      );
+
+      final DiagramZoomSemantics atFit = resolveDiagramZoomSemantics(
+        inputs.resolve(DiagramViewState.fit),
+        chrome,
+      );
+      expect(atFit.value, '100%');
+      expect(atFit.increasedValue, '125%');
+      expect(atFit.decreasedValue, isNull);
+
+      final DiagramZoomSemantics midZoom = resolveDiagramZoomSemantics(
+        inputs.resolve(
+          const DiagramViewState(zoom: 2.0, focus: Offset(0.5, 0.5)),
+        ),
+        chrome,
+      );
+      expect(midZoom.value, '200%');
+      expect(midZoom.increasedValue, '250%');
+      expect(midZoom.decreasedValue, '160%');
+
+      final DiagramZoomSemantics nearFit = resolveDiagramZoomSemantics(
+        inputs.resolve(
+          const DiagramViewState(zoom: 1.1, focus: Offset(0.5, 0.5)),
+        ),
+        chrome,
+      );
+      expect(nearFit.decreasedValue, '100%');
+
+      final DiagramZoomSemantics nearMax = resolveDiagramZoomSemantics(
+        inputs.resolve(
+          const DiagramViewState(zoom: 7.5, focus: Offset(0.5, 0.5)),
+        ),
+        chrome,
+      );
+      expect(nearMax.increasedValue, '800%');
+
+      final DiagramZoomSemantics atMax = resolveDiagramZoomSemantics(
+        inputs.resolve(
+          const DiagramViewState(zoom: 8.0, focus: Offset(0.5, 0.5)),
+        ),
+        chrome,
+      );
+      expect(atMax.value, '800%');
+      expect(atMax.increasedValue, isNull);
+      expect(atMax.decreasedValue, '640%');
+
+      final DiagramZoomSemantics disabled = resolveDiagramZoomSemantics(
+        inputs.resolve(
+          const DiagramViewState(zoom: 2.0, focus: Offset(0.5, 0.5)),
+        ),
+        chrome,
+        enabled: false,
+      );
+      expect(disabled.value, isNull);
+      expect(disabled.increasedValue, isNull);
+      expect(disabled.decreasedValue, isNull);
+    });
+  });
+
+  group('expanded viewer', () {
+    String flatFlowchart(int nodes) =>
+        'flowchart LR\n  ${List<String>.generate(nodes, (int i) => 'N$i').join(' --> ')}\n';
+
+    String tallTopDownFlowchart(int nodes) =>
+        'flowchart TD\n  ${List<String>.generate(nodes, (int i) => 'Step$i[Step $i]').join(' --> ')}\n';
+
+    String largeGridFlowchart() {
+      final StringBuffer buf = StringBuffer('flowchart LR\n');
+      for (int row = 0; row < 8; row++) {
+        final String chain = List<String>.generate(
+          6,
+          (int col) => 'G${row}C$col[Row $row Col $col]',
+        ).join(' --> ');
+        buf.writeln('  $chain');
+      }
+      return buf.toString();
+    }
+
+    String expectedLabelFor(
+      String source, [
+      MarkdownThemeData theme = const MarkdownThemeData.light(),
+    ]) {
+      final BuiltInMermaidSuccess result =
+          BuiltInMermaidCache.instance.renderSync(
+            source,
+            deriveMermaidTheme(theme),
+          ) as BuiltInMermaidSuccess;
+      return result.semanticsLabel;
+    }
+
+    bool hasFocusInside(WidgetTester tester, Finder finder) {
+      final FocusNode? primary = FocusManager.instance.primaryFocus;
+      if (primary == null || primary.context == null) {
+        return false;
+      }
+      final Element target = tester.element(finder);
+      if (primary.context == target) {
+        return true;
+      }
+      bool found = false;
+      primary.context!.visitAncestorElements((Element ancestor) {
+        if (ancestor == target) {
+          found = true;
+          return false;
+        }
+        return true;
+      });
+      return found;
+    }
+
+    List<String> customActionLabels(SemanticsData data) {
+      final List<int>? ids = data.customSemanticsActionIds;
+      if (ids == null) {
+        return const <String>[];
+      }
+      return <String>[
+        for (final int id in ids)
+          if (CustomSemanticsAction.getAction(id)?.label case final String l) l,
+      ];
+    }
+
+    Future<TestGesture> hoverInlineDiagram(
+      WidgetTester tester, {
+      TestGesture? mouse,
+    }) async {
+      final TestGesture activeMouse =
+          mouse ??
+          await tester.createGesture(kind: PointerDeviceKind.mouse, pointer: 1);
+      if (mouse == null) {
+        addTearDown(activeMouse.removePointer);
+        await activeMouse.addPointer(location: Offset.zero);
+        await tester.pump();
+      } else {
+        await activeMouse.moveTo(Offset.zero);
+        await tester.pump();
+      }
+      final Rect cardRect = tester.getRect(find.byType(BuiltInMermaidDiagram));
+      await activeMouse.moveTo(
+        Offset(
+          cardRect.left + 20.0,
+          cardRect.top + math.min(cardRect.height / 2, 40.0),
+        ),
+      );
+      await tester.pump();
+      return activeMouse;
+    }
+
+    Finder expandedSurfaceFinder() =>
+        find.byKey(debugExpandedMermaidSurfaceKey);
+
+    Finder expandedViewportFocusFinder() =>
+        find.byKey(debugExpandedMermaidViewportKey);
+
+    Finder expandedViewportFinder() => find.descendant(
+      of: expandedSurfaceFinder(),
+      matching: find.byType(MarkdownDiagramViewport),
+    );
+
+    Finder expandedGraphicFinder() => find.descendant(
+      of: expandedSurfaceFinder(),
+      matching: find.byType(VectorGraphic),
+    );
+
+    testWidgets(
+      'opens at fitHeight inside MediaQuery padding plus mermaidViewerInset',
+      (WidgetTester tester) async {
+        // Mutations that must redden this test: size the dialog to 90% width
+        // ignoring MediaQuery.paddingOf and mermaidViewerInset; set fitHeight
+        // to false so a tall diagram overflows vertically at fit.
+        tester.view.physicalSize = const Size(800.0, 600.0);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        const EdgeInsets safePadding = EdgeInsets.fromLTRB(
+          10.0,
+          20.0,
+          10.0,
+          16.0,
+        );
+        final String source = tallTopDownFlowchart(12);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            builder: (BuildContext context, Widget? child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(padding: safePadding),
+              child: child!,
+            ),
+            home: Scaffold(body: MarkdownView('```mermaid\n$source```\n')),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await hoverInlineDiagram(tester);
+        await tester.tap(find.bySemanticsLabel('Expand diagram'));
+        await tester.pumpAndSettle();
+
+        expect(expandedSurfaceFinder(), findsOneWidget);
+        final Rect surfaceRect = tester.getRect(expandedSurfaceFinder());
+        expect(
+          surfaceRect,
+          const Rect.fromLTRB(
+            10.0 + 24.0,
+            20.0 + 24.0,
+            800.0 - 10.0 - 24.0,
+            600.0 - 16.0 - 24.0,
+          ),
+        );
+
+        final RenderMarkdownDiagramViewport expandedViewport = tester
+            .renderObject<RenderMarkdownDiagramViewport>(
+              expandedViewportFinder(),
+            );
+        final DiagramViewGeometry view = expandedViewport.geometry;
+        final double paintedWidth = expandedViewport.natural.width * view.scale;
+        final double paintedHeight =
+            expandedViewport.natural.height * view.scale;
+
+        expect(view.scale, closeTo(view.fit, 1e-9));
+        expect(
+          paintedHeight,
+          lessThanOrEqualTo(expandedViewport.viewport.height + 0.5),
+        );
+        expect(paintedWidth, lessThan(expandedViewport.viewport.width - 1.0));
+      },
+    );
+
+    testWidgets(
+      'respects a custom mermaidViewerInset combined with MediaQuery padding',
+      (WidgetTester tester) async {
+        // Mutation that must redden this test: hardcode EdgeInsets.all(24.0)
+        // in the expanded viewer dialog instead of chrome.mermaidViewerInset.
+        tester.view.physicalSize = const Size(800.0, 600.0);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        const EdgeInsets safePadding = EdgeInsets.fromLTRB(
+          10.0,
+          20.0,
+          10.0,
+          16.0,
+        );
+        const MarkdownThemeData customTheme = MarkdownThemeData.light(
+          chromeMetrics: MarkdownChromeMetrics(mermaidViewerInset: 36.0),
+        );
+        final String source = tallTopDownFlowchart(12);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            builder: (BuildContext context, Widget? child) => MediaQuery(
+              data: MediaQuery.of(context).copyWith(padding: safePadding),
+              child: child!,
+            ),
+            home: Scaffold(
+              body: MarkdownView(
+                '```mermaid\n$source```\n',
+                theme: customTheme,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await hoverInlineDiagram(tester);
+        await tester.tap(find.bySemanticsLabel('Expand diagram'));
+        await tester.pumpAndSettle();
+
+        expect(expandedSurfaceFinder(), findsOneWidget);
+        expect(
+          tester.getRect(expandedSurfaceFinder()),
+          const Rect.fromLTRB(
+            10.0 + 36.0,
+            20.0 + 36.0,
+            800.0 - 10.0 - 36.0,
+            600.0 - 16.0 - 36.0,
+          ),
+        );
+      },
+    );
+
+    testWidgets(
+      'expanded viewport focus ring follows the card inner bottom corner radius',
+      (WidgetTester tester) async {
+        // Mutation that must redden this test: omit borderRadius from the
+        // expanded viewport focus ring BoxDecoration.
+        tester.view.physicalSize = const Size(800.0, 600.0);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        FocusManager.instance.highlightStrategy =
+            FocusHighlightStrategy.alwaysTraditional;
+        addTearDown(() {
+          FocusManager.instance.highlightStrategy =
+              FocusHighlightStrategy.automatic;
+        });
+
+        const MarkdownThemeData customTheme = MarkdownThemeData.light(
+          chromeMetrics: MarkdownChromeMetrics(
+            cardBorderRadius: 12.0,
+            cardBorderWidth: 1.0,
+          ),
+        );
+        final String source = flatFlowchart(8);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MarkdownView(
+                '```mermaid\n$source```\n',
+                theme: customTheme,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await hoverInlineDiagram(tester);
+        await tester.tap(find.bySemanticsLabel('Expand diagram'));
+        await tester.pumpAndSettle();
+
+        expect(expandedSurfaceFinder(), findsOneWidget);
+        final Finder ringFinder = find.descendant(
+          of: expandedSurfaceFinder(),
+          matching: find.byWidgetPredicate((Widget widget) {
+            if (widget is! DecoratedBox) {
+              return false;
+            }
+            final Decoration decoration = widget.decoration;
+            if (decoration is! BoxDecoration) {
+              return false;
+            }
+            final BoxBorder? border = decoration.border;
+            if (border is! Border) {
+              return false;
+            }
+            return border.top.color == customTheme.accent &&
+                border.top.width == customTheme.chromeMetrics.focusBorderWidth;
+          }),
+        );
+        expect(ringFinder, findsOneWidget);
+
+        final DecoratedBox ringBox = tester.widget<DecoratedBox>(ringFinder);
+        final BoxDecoration ringDecoration =
+            ringBox.decoration as BoxDecoration;
+        expect(ringDecoration.borderRadius, isNotNull);
+        expect(
+          ringDecoration.borderRadius,
+          const BorderRadius.vertical(bottom: Radius.circular(11.0)),
+        );
+      },
+    );
+
+    testWidgets(
+      'header exposes Copy and Close without Expand, route semantics name the route, and expanded Copy matches inline and code block Copy',
+      (WidgetTester tester) async {
+        // Mutations that must redden this test: omit Copy from the expanded
+        // header; trim copied text in expanded Copy; expose Expand diagram
+        // inside the expanded route.
+        tester.view.physicalSize = const Size(800.0, 600.0);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final SemanticsHandle semHandle = tester.ensureSemantics();
+        try {
+          final List<String?> clipboardWrites = <String?>[];
+          tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+            SystemChannels.platform,
+            (MethodCall call) async {
+              if (call.method == 'Clipboard.setData') {
+                final Map<Object?, Object?>? args =
+                    call.arguments as Map<Object?, Object?>?;
+                clipboardWrites.add(args?['text'] as String?);
+              }
+              return null;
+            },
+          );
+          addTearDown(() {
+            tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+              SystemChannels.platform,
+              null,
+            );
+          });
+
+          const String body = 'flowchart LR\n  Alpha --> Beta  \n';
+          final String expectedLabel = expectedLabelFor(body);
+          final MarkdownDocument parsed = MarkdownEngine().parse(
+            '```mermaid\n$body```\n',
+          );
+          final CodeBlockNode expectedNode =
+              parsed.blocks.single as CodeBlockNode;
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: MarkdownView(
+                  '```text\n$body```\n\n```mermaid\n$body```\n',
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          // Code block Copy.
+          await tester.tap(find.bySemanticsLabel('Copy code'));
+          await tester.pump();
+          expect(clipboardWrites, hasLength(1));
+
+          // Inline Mermaid Copy.
+          await hoverInlineDiagram(tester);
+          await tester.tap(find.bySemanticsLabel('Copy Mermaid source'));
+          await tester.pump();
+          expect(clipboardWrites, hasLength(2));
+
+          // Open expanded view and inspect header controls and route semantics.
+          await tester.tap(find.bySemanticsLabel('Expand diagram'));
+          await tester.pumpAndSettle();
+
+          final Finder expandedCopy = find.descendant(
+            of: expandedSurfaceFinder(),
+            matching: find.bySemanticsLabel('Copy Mermaid source'),
+          );
+          final Finder expandedClose = find.descendant(
+            of: expandedSurfaceFinder(),
+            matching: find.bySemanticsLabel('Close diagram'),
+          );
+          final Finder expandedExpand = find.descendant(
+            of: expandedSurfaceFinder(),
+            matching: find.bySemanticsLabel('Expand diagram'),
+          );
+          expect(expandedCopy, findsOneWidget);
+          expect(expandedClose, findsOneWidget);
+          expect(expandedExpand, findsNothing);
+
+          final SemanticsData routeData = tester
+              .getSemantics(expandedSurfaceFinder())
+              .getSemanticsData();
+          expect(routeData.flagsCollection.scopesRoute, isTrue);
+          expect(routeData.flagsCollection.namesRoute, isTrue);
+          expect(routeData.label, expectedLabel);
+
+          final SemanticsData viewportData = tester
+              .getSemantics(expandedViewportFinder())
+              .getSemanticsData();
+          expect(viewportData.label, expectedLabel);
+          expect(viewportData.value, '100%');
+          expect(
+            customActionLabels(viewportData),
+            contains('Copy Mermaid source'),
+          );
+          expect(
+            customActionLabels(viewportData),
+            isNot(contains('Expand diagram')),
+          );
+
+          await tester.tap(expandedCopy);
+          await tester.pump();
+          expect(clipboardWrites, hasLength(3));
+          expect(
+            find.descendant(
+              of: expandedSurfaceFinder(),
+              matching: find.bySemanticsLabel('Copied'),
+            ),
+            findsOneWidget,
+          );
+
+          expect(clipboardWrites[2], fencedBlockCopyText(expectedNode));
+          expect(clipboardWrites[2], clipboardWrites[1]);
+          expect(clipboardWrites[2], clipboardWrites[0]);
+        } finally {
+          semHandle.dispose();
+        }
+      },
+    );
+
+    testWidgets(
+      'barrier colour uses effectivePageBackground at mermaidViewerBarrierAlpha',
+      (WidgetTester tester) async {
+        // Mutation that must redden this test: hardcode barrierColor instead of
+        // using theme.effectivePageBackground with mermaidViewerBarrierAlpha.
+        tester.view.physicalSize = const Size(800.0, 600.0);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final _RouteRecorder observer = _RouteRecorder();
+        final MarkdownThemeData customTheme = const MarkdownThemeData.light(
+          pageBackground: Color(0xFF123456),
+          chromeMetrics: MarkdownChromeMetrics(mermaidViewerBarrierAlpha: 0.7),
+        );
+        final String source = flatFlowchart(8);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            navigatorObservers: <NavigatorObserver>[observer],
+            home: Scaffold(
+              body: MarkdownView(
+                '```mermaid\n$source```\n',
+                theme: customTheme,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await hoverInlineDiagram(tester);
+        await tester.tap(find.bySemanticsLabel('Expand diagram'));
+        await tester.pumpAndSettle();
+
+        expect(observer.lastPushed, isA<RawDialogRoute<void>>());
+        final RawDialogRoute<void> route =
+            observer.lastPushed! as RawDialogRoute<void>;
+        expect(route.barrierDismissible, isTrue);
+        expect(route.barrierLabel, 'Close diagram');
+        expect(
+          route.barrierColor,
+          isSameColorAs(const Color(0xFF123456).withValues(alpha: 0.7)),
+        );
+      },
+    );
+
+    testWidgets(
+      'wheel scroll zooms one mermaidZoomStep about the pointer location',
+      (WidgetTester tester) async {
+        // Mutation that must redden this test: zoom on PointerScrollEvent
+        // without passing anchor: event.localPosition.
+        tester.view.physicalSize = const Size(800.0, 600.0);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final String source = largeGridFlowchart();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(body: MarkdownView('```mermaid\n$source```\n')),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await hoverInlineDiagram(tester);
+        await tester.tap(find.bySemanticsLabel('Expand diagram'));
+        await tester.pumpAndSettle();
+
+        final RenderMarkdownDiagramViewport viewport = tester
+            .renderObject<RenderMarkdownDiagramViewport>(
+              expandedViewportFinder(),
+            );
+        final RenderBox graphic = tester.renderObject<RenderBox>(
+          expandedGraphicFinder(),
+        );
+        final double fit = viewport.geometry.fit;
+        final Rect viewportRect = tester.getRect(expandedViewportFinder());
+        final Offset localAnchor = Offset(
+          viewportRect.width * 0.28,
+          viewportRect.height * 0.32,
+        );
+        final Offset globalAnchor = viewportRect.topLeft + localAnchor;
+
+        final DiagramViewGeometry before = viewport.geometry;
+        final Offset diagramPoint = Offset(
+          (localAnchor.dx - before.offset.dx) / before.scale,
+          (localAnchor.dy - before.offset.dy) / before.scale,
+        );
+        final Offset beforeGlobal = graphic.localToGlobal(diagramPoint);
+        expect(beforeGlobal.dx, closeTo(globalAnchor.dx, 0.5));
+        expect(beforeGlobal.dy, closeTo(globalAnchor.dy, 0.5));
+
+        await tester.sendEventToBinding(
+          PointerScrollEvent(
+            position: globalAnchor,
+            scrollDelta: const Offset(0.0, -120.0),
+          ),
+        );
+        await tester.pump();
+
+        expect(viewport.geometry.scale, closeTo(fit * 1.25, 1e-9));
+        expect(viewport.geometry.pansHorizontally, isTrue);
+        expect(viewport.geometry.pansVertically, isTrue);
+
+        final Offset afterGlobal = graphic.localToGlobal(diagramPoint);
+        expect(afterGlobal.dx, closeTo(globalAnchor.dx, 0.5));
+        expect(afterGlobal.dy, closeTo(globalAnchor.dy, 0.5));
+      },
+    );
+
+    testWidgets(
+      'drag pans zoomed expanded viewport and two-pointer pinch zooms about its focal point',
+      (WidgetTester tester) async {
+        // Mutations that must redden this test: omit ScaleGestureRecognizer on
+        // the expanded viewport; apply absolute details.scale instead of
+        // incremental scale or ignore localFocalPoint.
+        tester.view.physicalSize = const Size(800.0, 600.0);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final String source = largeGridFlowchart();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(body: MarkdownView('```mermaid\n$source```\n')),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await hoverInlineDiagram(tester);
+        await tester.tap(find.bySemanticsLabel('Expand diagram'));
+        await tester.pumpAndSettle();
+
+        final RenderMarkdownDiagramViewport viewport = tester
+            .renderObject<RenderMarkdownDiagramViewport>(
+              expandedViewportFinder(),
+            );
+        final RenderBox graphic = tester.renderObject<RenderBox>(
+          expandedGraphicFinder(),
+        );
+
+        // Zoom in two steps via keyboard so both axes have generous pan room.
+        await tester.sendKeyEvent(
+          LogicalKeyboardKey.add,
+          physicalKey: PhysicalKeyboardKey.equal,
+        );
+        await tester.pump();
+        await tester.sendKeyEvent(
+          LogicalKeyboardKey.add,
+          physicalKey: PhysicalKeyboardKey.equal,
+        );
+        await tester.pump();
+        expect(viewport.geometry.pansHorizontally, isTrue);
+        expect(viewport.geometry.pansVertically, isTrue);
+
+        final Rect viewportRect = tester.getRect(expandedViewportFinder());
+        final Offset offsetBeforeDrag = viewport.geometry.offset;
+        final TestGesture drag = await tester.startGesture(viewportRect.center);
+        await tester.pump();
+        await drag.moveBy(const Offset(-60.0, -40.0));
+        await tester.pump();
+        await drag.up();
+        await tester.pump();
+
+        expect(
+          viewport.geometry.offset.dx,
+          closeTo(offsetBeforeDrag.dx - 60.0, 0.5),
+        );
+        expect(
+          viewport.geometry.offset.dy,
+          closeTo(offsetBeforeDrag.dy - 40.0, 0.5),
+        );
+
+        // Two-pointer pinch around an off-centre focal point.
+        final Offset localFocal = Offset(
+          viewportRect.width * 0.34,
+          viewportRect.height * 0.38,
+        );
+        final Offset focalGlobal = viewportRect.topLeft + localFocal;
+        final DiagramViewGeometry beforePinch = viewport.geometry;
+        final Offset diagramPoint = Offset(
+          (localFocal.dx - beforePinch.offset.dx) / beforePinch.scale,
+          (localFocal.dy - beforePinch.offset.dy) / beforePinch.scale,
+        );
+        expect(
+          graphic.localToGlobal(diagramPoint).dx,
+          closeTo(focalGlobal.dx, 0.5),
+        );
+        expect(
+          graphic.localToGlobal(diagramPoint).dy,
+          closeTo(focalGlobal.dy, 0.5),
+        );
+
+        final TestGesture g1 = await tester.startGesture(
+          focalGlobal - const Offset(50.0, 0.0),
+        );
+        final TestGesture g2 = await tester.startGesture(
+          focalGlobal + const Offset(50.0, 0.0),
+        );
+        await tester.pump();
+        await g1.moveBy(const Offset(-25.0, 0.0));
+        await g2.moveBy(const Offset(25.0, 0.0));
+        await tester.pump();
+        await g1.up();
+        await g2.up();
+        await tester.pump();
+
+        expect(viewport.geometry.scale, closeTo(beforePinch.scale * 1.5, 1e-6));
+        final Offset afterPinchGlobal = graphic.localToGlobal(diagramPoint);
+        expect(afterPinchGlobal.dx, closeTo(focalGlobal.dx, 1.0));
+        expect(afterPinchGlobal.dy, closeTo(focalGlobal.dy, 1.0));
+      },
+    );
+
+    testWidgets(
+      'dismisses via Escape under a bare Navigator without WidgetsApp, via barrier tap, and via Close, and cycles Tab over viewport, Copy, and Close',
+      (WidgetTester tester) async {
+        // Mutation that must redden this test: rely on WidgetsApp default
+        // Shortcuts for Escape instead of binding DismissIntent inside the
+        // expanded view.
+        tester.view.physicalSize = const Size(800.0, 600.0);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final String source = flatFlowchart(10);
+        final MarkdownDocument doc = MarkdownEngine().parse(
+          '```mermaid\n$source```\n',
+        );
+        final CodeBlockNode codeNode = doc.blocks.single as CodeBlockNode;
+
+        // Bare Directionality + MediaQuery + Navigator host (no WidgetsApp).
+        await tester.pumpWidget(
+          MediaQuery(
+            data: const MediaQueryData(size: Size(800.0, 600.0)),
+            child: Directionality(
+              textDirection: TextDirection.ltr,
+              child: Navigator(
+                onGenerateRoute: (RouteSettings settings) =>
+                    PageRouteBuilder<void>(
+                      transitionDuration: Duration.zero,
+                      reverseTransitionDuration: Duration.zero,
+                      pageBuilder:
+                          (
+                            BuildContext ctx,
+                            Animation<double> a,
+                            Animation<double> b,
+                          ) => Align(
+                            alignment: Alignment.topLeft,
+                            child: SizedBox(
+                              width: 420.0,
+                              child: BuiltInMermaidDiagram(
+                                node: codeNode,
+                                theme: const MarkdownThemeData.light(),
+                              ),
+                            ),
+                          ),
+                    ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final TestGesture mouse = await hoverInlineDiagram(tester);
+        await tester.tap(find.bySemanticsLabel('Expand diagram'));
+        await tester.pumpAndSettle();
+        expect(expandedSurfaceFinder(), findsOneWidget);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(expandedSurfaceFinder(), findsNothing);
+
+        // MaterialApp host: Tab cycle, barrier tap, and Close button.
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(body: MarkdownView('```mermaid\n$source```\n')),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await hoverInlineDiagram(tester, mouse: mouse);
+        await tester.tap(find.bySemanticsLabel('Expand diagram'));
+        await tester.pumpAndSettle();
+        expect(expandedSurfaceFinder(), findsOneWidget);
+
+        final Finder expandedCopy = find.descendant(
+          of: expandedSurfaceFinder(),
+          matching: find.bySemanticsLabel('Copy Mermaid source'),
+        );
+        final Finder expandedClose = find.descendant(
+          of: expandedSurfaceFinder(),
+          matching: find.bySemanticsLabel('Close diagram'),
+        );
+        const List<String> padLabels = <String>[
+          'Zoom in',
+          'Zoom out',
+          'Reset view',
+          'Pan up',
+          'Pan down',
+          'Pan left',
+          'Pan right',
+        ];
+        final List<Finder> expandedPadButtons = <Finder>[
+          for (final String label in padLabels)
+            find.descendant(
+              of: expandedSurfaceFinder(),
+              matching: find.bySemanticsLabel(label),
+            ),
+        ];
+        for (final Finder padButton in expandedPadButtons) {
+          expect(padButton, findsOneWidget);
+        }
+
+        final Focus viewportFocus = tester.widget<Focus>(
+          expandedViewportFocusFinder(),
+        );
+        final FocusNode viewportFocusNode = viewportFocus.focusNode!;
+
+        void expectNoPadFocus() {
+          for (final Finder padButton in expandedPadButtons) {
+            expect(hasFocusInside(tester, padButton), isFalse);
+          }
+        }
+
+        // Autofocus lands on the expanded viewport; Tab visits Copy -> Close ->
+        // viewport (skipping all pad buttons).
+        expect(FocusManager.instance.primaryFocus, same(viewportFocusNode));
+        expect(hasFocusInside(tester, expandedViewportFocusFinder()), isTrue);
+        expect(hasFocusInside(tester, expandedCopy), isFalse);
+        expect(hasFocusInside(tester, expandedClose), isFalse);
+        expectNoPadFocus();
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+        expect(hasFocusInside(tester, expandedCopy), isTrue);
+        expect(
+          FocusManager.instance.primaryFocus,
+          isNot(same(viewportFocusNode)),
+        );
+        expect(hasFocusInside(tester, expandedViewportFocusFinder()), isFalse);
+        expect(hasFocusInside(tester, expandedClose), isFalse);
+        expectNoPadFocus();
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+        expect(hasFocusInside(tester, expandedClose), isTrue);
+        expect(
+          FocusManager.instance.primaryFocus,
+          isNot(same(viewportFocusNode)),
+        );
+        expect(hasFocusInside(tester, expandedViewportFocusFinder()), isFalse);
+        expect(hasFocusInside(tester, expandedCopy), isFalse);
+        expectNoPadFocus();
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+        expect(FocusManager.instance.primaryFocus, same(viewportFocusNode));
+        expect(hasFocusInside(tester, expandedViewportFocusFinder()), isTrue);
+        expect(hasFocusInside(tester, expandedCopy), isFalse);
+        expect(hasFocusInside(tester, expandedClose), isFalse);
+        expectNoPadFocus();
+
+        // Tap outside the inset card surface on the barrier.
+        await tester.tapAt(const Offset(4.0, 4.0));
+        await tester.pumpAndSettle();
+        expect(expandedSurfaceFinder(), findsNothing);
+
+        // Reopen and dismiss via Close button.
+        await hoverInlineDiagram(tester, mouse: mouse);
+        await tester.tap(find.bySemanticsLabel('Expand diagram'));
+        await tester.pumpAndSettle();
+        expect(expandedSurfaceFinder(), findsOneWidget);
+
+        await tester.tap(expandedClose);
+        await tester.pumpAndSettle();
+        expect(expandedSurfaceFinder(), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'returns focus to Expand after keyboard Expand, to diagram after Enter on diagram, and to diagram after mouse click on Expand',
+      (WidgetTester tester) async {
+        // Mutation that must redden this test: allow inline controls to unmount
+        // while the modal route is open so the Expand FocusNode detaches and
+        // loses focus on pop.
+        tester.view.physicalSize = const Size(800.0, 600.0);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final FocusNode beforeNode = FocusNode(debugLabel: 'before');
+        addTearDown(beforeNode.dispose);
+        final String source = flatFlowchart(10);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  Focus(
+                    focusNode: beforeNode,
+                    child: const SizedBox(width: 40.0, height: 20.0),
+                  ),
+                  SizedBox(
+                    width: 420.0,
+                    child: MarkdownView(
+                      '```mermaid\n$source```\n',
+                      scrollable: false,
+                      selectable: false,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final Finder inlineDiagram = find.byType(BuiltInMermaidDiagram);
+        final Finder inlineExpand = find.descendant(
+          of: inlineDiagram,
+          matching: find.bySemanticsLabel('Expand diagram'),
+        );
+        final Finder inlineCopy = find.descendant(
+          of: inlineDiagram,
+          matching: find.bySemanticsLabel('Copy Mermaid source'),
+        );
+
+        // Path (a): Tab to inline Expand -> Enter -> Escape leaves Expand focused.
+        beforeNode.requestFocus();
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+        expect(hasFocusInside(tester, inlineExpand), isTrue);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(expandedSurfaceFinder(), findsOneWidget);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(expandedSurfaceFinder(), findsNothing);
+        expect(hasFocusInside(tester, inlineExpand), isTrue);
+
+        // Path (b): Tab to inline diagram -> Enter -> Escape leaves diagram focused.
+        beforeNode.requestFocus();
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+        expect(hasFocusInside(tester, inlineDiagram), isTrue);
+        expect(hasFocusInside(tester, inlineExpand), isFalse);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(expandedSurfaceFinder(), findsOneWidget);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(expandedSurfaceFinder(), findsNothing);
+        expect(hasFocusInside(tester, inlineDiagram), isTrue);
+        expect(hasFocusInside(tester, inlineExpand), isFalse);
+        expect(hasFocusInside(tester, inlineCopy), isFalse);
+
+        // Path (c): Mouse click on inline Expand (unfocused) -> click Close
+        // leaves inline diagram focused.
+        beforeNode.requestFocus();
+        await tester.pump();
+        expect(beforeNode.hasPrimaryFocus, isTrue);
+
+        final TestGesture mouse = await hoverInlineDiagram(tester);
+        expect(inlineExpand, findsOneWidget);
+        final Offset expandCenter = tester.getCenter(inlineExpand);
+        await mouse.moveTo(expandCenter);
+        await tester.pump();
+        await mouse.down(expandCenter);
+        await tester.pump();
+        await mouse.up();
+        await tester.pumpAndSettle();
+        expect(expandedSurfaceFinder(), findsOneWidget);
+
+        final Finder expandedClose = find.descendant(
+          of: expandedSurfaceFinder(),
+          matching: find.bySemanticsLabel('Close diagram'),
+        );
+        final Offset closeCenter = tester.getCenter(expandedClose);
+        await mouse.moveTo(closeCenter);
+        await tester.pump();
+        await mouse.down(closeCenter);
+        await tester.pump();
+        await mouse.up();
+        await tester.pumpAndSettle();
+
+        expect(expandedSurfaceFinder(), findsNothing);
+        expect(hasFocusInside(tester, inlineDiagram), isTrue);
+        expect(hasFocusInside(tester, inlineExpand), isFalse);
+        expect(hasFocusInside(tester, inlineCopy), isFalse);
+      },
+    );
+
+    testWidgets(
+      'snapshot stays unchanged across live MarkdownView source edits while expanded view is open',
+      (WidgetTester tester) async {
+        // Mutation that must redden this test: read live widget.node inside the
+        // expanded route builder instead of the activation snapshot.
+        tester.view.physicalSize = const Size(800.0, 600.0);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final List<String?> clipboardWrites = <String?>[];
+        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+          SystemChannels.platform,
+          (MethodCall call) async {
+            if (call.method == 'Clipboard.setData') {
+              final Map<Object?, Object?>? args =
+                  call.arguments as Map<Object?, Object?>?;
+              clipboardWrites.add(args?['text'] as String?);
+            }
+            return null;
+          },
+        );
+        addTearDown(() {
+          tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+            SystemChannels.platform,
+            null,
+          );
+        });
+
+        const String sourceA = 'flowchart LR\n  AlphaNode --> BetaNode\n';
+        const String sourceB =
+            'sequenceDiagram\n  Alice->>Bob: Updated while dialog open\n';
+        final String labelA = expectedLabelFor(sourceA);
+        final String labelB = expectedLabelFor(sourceB);
+        expect(labelA, isNot(labelB));
+
+        String currentSource = sourceA;
+        late StateSetter setHostState;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: StatefulBuilder(
+                builder: (BuildContext context, StateSetter setState) {
+                  setHostState = setState;
+                  return MarkdownView('```mermaid\n$currentSource```\n');
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        await hoverInlineDiagram(tester);
+        await tester.tap(find.bySemanticsLabel('Expand diagram'));
+        await tester.pumpAndSettle();
+        expect(expandedSurfaceFinder(), findsOneWidget);
+
+        // Live edit underlying MarkdownView to completely different diagram B.
+        setHostState(() {
+          currentSource = sourceB;
+        });
+        await tester.pumpAndSettle();
+
+        expect(
+          find.descendant(
+            of: expandedSurfaceFinder(),
+            matching: find.text(labelA),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.descendant(
+            of: expandedSurfaceFinder(),
+            matching: find.text(labelB),
+          ),
+          findsNothing,
+        );
+
+        await tester.tap(
+          find.descendant(
+            of: expandedSurfaceFinder(),
+            matching: find.bySemanticsLabel('Copy Mermaid source'),
+          ),
+        );
+        await tester.pump();
+        expect(clipboardWrites, <String>[sourceA]);
+      },
+    );
+
+    testWidgets(
+      'null onTapMermaid pushes built-in route on Expand only, keeps inline controls mounted while open without hover or focus, and hides them after close',
+      (WidgetTester tester) async {
+        // Mutations that must redden this test: omit expandedOpen from inline
+        // control visibility; open the built-in route on a body tap when
+        // onTapMermaid is null.
+        tester.view.physicalSize = const Size(800.0, 600.0);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final FocusNode outsideFocus = FocusNode(debugLabel: 'outside');
+        addTearDown(outsideFocus.dispose);
+        final String source = flatFlowchart(10);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: <Widget>[
+                  SizedBox(
+                    width: 420.0,
+                    child: MarkdownView(
+                      '```mermaid\n$source```\n',
+                      scrollable: false,
+                      selectable: false,
+                    ),
+                  ),
+                  Focus(
+                    focusNode: outsideFocus,
+                    child: const SizedBox(width: 40.0, height: 40.0),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final Finder inlineDiagram = find.byType(BuiltInMermaidDiagram);
+        final Finder inlineExpand = find.descendant(
+          of: inlineDiagram,
+          matching: find.bySemanticsLabel('Expand diagram'),
+        );
+        final Finder inlineCopy = find.descendant(
+          of: inlineDiagram,
+          matching: find.bySemanticsLabel('Copy Mermaid source'),
+        );
+
+        // Tapping the diagram body at fit with onTapMermaid == null pushes
+        // nothing.
+        await tester.tap(inlineDiagram);
+        await tester.pumpAndSettle();
+        expect(expandedSurfaceFinder(), findsNothing);
+
+        // Hover inline card, tap Expand -> pushes built-in modal route.
+        final TestGesture mouse = await hoverInlineDiagram(tester);
+        await tester.tap(inlineExpand);
+        await tester.pumpAndSettle();
+        expect(expandedSurfaceFinder(), findsOneWidget);
+
+        // Move mouse completely outside inline card while dialog is open.
+        await mouse.moveTo(const Offset(790.0, 590.0));
+        await tester.pump();
+
+        final State inlineState = tester.state(inlineDiagram);
+        final ({bool hovered, bool focusWithin, bool expandedOpen}) visOpen =
+            debugDiagramVisibilityState(inlineState);
+        expect(visOpen.hovered, isFalse);
+        expect(visOpen.focusWithin, isFalse);
+        expect(visOpen.expandedOpen, isTrue);
+        expect(inlineExpand, findsOneWidget);
+        expect(inlineCopy, findsOneWidget);
+
+        // Close expanded view, then move focus outside with pointer outside ->
+        // inline controls unmount.
+        await tester.sendKeyEvent(LogicalKeyboardKey.escape);
+        await tester.pumpAndSettle();
+        expect(expandedSurfaceFinder(), findsNothing);
+
+        outsideFocus.requestFocus();
+        await tester.pumpAndSettle();
+
+        final ({bool hovered, bool focusWithin, bool expandedOpen}) visClosed =
+            debugDiagramVisibilityState(inlineState);
+        expect(visClosed.hovered, isFalse);
+        expect(visClosed.focusWithin, isFalse);
+        expect(visClosed.expandedOpen, isFalse);
+        expect(debugDiagramHasGlobalPointerRoute(inlineState), isFalse);
+        expect(inlineExpand, findsNothing);
+        expect(inlineCopy, findsNothing);
+      },
+    );
+  });
+}
+
+final class _RouteRecorder extends NavigatorObserver {
+  Route<dynamic>? lastPushed;
+
+  @override
+  void didPush(Route<dynamic> route, Route<dynamic>? previousRoute) {
+    lastPushed = route;
+  }
 }
 
 final class _HostCtrlEqualIntent extends Intent {

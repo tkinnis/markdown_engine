@@ -774,7 +774,7 @@ pie title Shares
 this is not a valid diagram
 ```
 
-Some diagram layouts have known limitations ([differences](API_MANUAL.md#differences-from-github)).
+A diagram wider than the column is scaled to fit it; its viewer shows it at full size. Some diagram layouts have known limitations ([differences](API_MANUAL.md#differences-from-github)).
 
 ## 15. Deep nesting
 
