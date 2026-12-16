@@ -62,6 +62,7 @@ final class MarkdownInteractiveAction extends StatefulWidget {
     this.focusBorderWidth = 1.5,
     this.isButton = true,
     this.isLink = false,
+    this.skipTraversal = false,
   });
 
   /// Callback invoked on tap, keyboard Enter/Space, or semantic activation.
@@ -94,6 +95,10 @@ final class MarkdownInteractiveAction extends StatefulWidget {
   /// Whether to expose `Semantics(link: true)`.
   final bool isLink;
 
+  /// Whether keyboard focus traversal skips this action while keeping pointer
+  /// and semantic activation available.
+  final bool skipTraversal;
+
   @override
   State<MarkdownInteractiveAction> createState() =>
       _MarkdownInteractiveActionState();
@@ -108,6 +113,27 @@ final class _MarkdownInteractiveActionState
       };
 
   bool _isFocusHighlighted = false;
+  late final FocusNode _focusNode;
+
+  @override
+  void initState() {
+    super.initState();
+    _focusNode = FocusNode(skipTraversal: widget.skipTraversal);
+  }
+
+  @override
+  void didUpdateWidget(covariant MarkdownInteractiveAction oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.skipTraversal != widget.skipTraversal) {
+      _focusNode.skipTraversal = widget.skipTraversal;
+    }
+  }
+
+  @override
+  void dispose() {
+    _focusNode.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -119,6 +145,7 @@ final class _MarkdownInteractiveActionState
       expanded: widget.expanded,
       label: widget.semanticLabel,
       child: FocusableActionDetector(
+        focusNode: _focusNode,
         enabled: onActivate != null,
         mouseCursor: onActivate != null
             ? SystemMouseCursors.click

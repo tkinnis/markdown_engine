@@ -5,7 +5,7 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
-import 'theme.dart' show MarkdownChromeMetrics;
+import 'theme.dart' show MarkdownChromeMetrics, themeDrawsLine;
 
 /// What a reader looks at in a diagram: how far it is zoomed past the fit,
 /// and which diagram point sits at the centre of the viewport.
@@ -122,10 +122,10 @@ final class DiagramViewGeometry {
 /// The minimum height of a diagram card that can show controls: one control
 /// row, the toolbar with its padding and border, inset from the card's top
 /// and bottom by the toolbar offset.
-double controlRowMinHeight(MarkdownChromeMetrics m) =>
-    2 * m.mermaidToolbarOffset +
-    m.mermaidControlSize +
-    2 * (m.mermaidToolbarPaddingVertical + m.cardBorderWidth);
+double controlRowMinHeight(MarkdownChromeMetrics m) {
+  final DiagramControlMetrics metrics = DiagramControlMetrics.fromChrome(m);
+  return 2 * metrics.offset + metrics.toolbarHeight;
+}
 
 /// The size of a diagram card and its viewport for a diagram of [natural]
 /// size in at most [maxWidth].
@@ -653,3 +653,672 @@ Size _finite(Size size) => Size(
   size.width.isFinite ? size.width : 0,
   size.height.isFinite ? size.height : 0,
 );
+
+/// Layout inputs used to resolve a [DiagramViewState] through
+/// [resolveDiagramView].
+///
+/// The diagram card's [LayoutBuilder] stores these once per build so the
+/// controls, semantics, cursor, gestures, and keyboard handler all resolve
+/// against the same natural size, viewport size, and zoom ceiling.
+@immutable
+final class DiagramViewInputs {
+  /// Creates diagram view resolution inputs.
+  const DiagramViewInputs({
+    required this.natural,
+    required this.viewport,
+    required this.fitHeight,
+    required this.maxZoom,
+  });
+
+  /// The diagram's natural size.
+  final Size natural;
+
+  /// The viewport's inner size.
+  final Size viewport;
+
+  /// Whether the fit constrains both width and height.
+  final bool fitHeight;
+
+  /// The largest allowed scale, in natural-size units.
+  final double maxZoom;
+
+  /// Resolves [state] against these inputs via [resolveDiagramView].
+  DiagramViewGeometry resolve(DiagramViewState state) => resolveDiagramView(
+    natural: natural,
+    viewport: viewport,
+    fitHeight: fitHeight,
+    state: state,
+    maxZoom: maxZoom,
+  );
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DiagramViewInputs &&
+          natural == other.natural &&
+          viewport == other.viewport &&
+          fitHeight == other.fitHeight &&
+          maxZoom == other.maxZoom;
+
+  @override
+  int get hashCode => Object.hash(natural, viewport, fitHeight, maxZoom);
+
+  @override
+  String toString() =>
+      'DiagramViewInputs(natural: $natural, viewport: $viewport, '
+      'fitHeight: $fitHeight, maxZoom: $maxZoom)';
+}
+
+/// State controller for a diagram viewer's zoom and focal point.
+///
+/// Every command resolves against the caller's [DiagramViewInputs] through
+/// [resolveDiagramView] and stores the clamped [DiagramViewState] back.
+/// Commands whose resolved geometry does not change make no change and notify
+/// no listener.
+final class DiagramViewController extends ValueNotifier<DiagramViewState> {
+  /// Creates a controller starting at [DiagramViewState.fit].
+  DiagramViewController() : super(DiagramViewState.fit);
+
+  /// Multiplies the current scale by [factor], clamped to `[fit, maxScale]`,
+  /// keeping the diagram point under [anchor] (or the viewport centre when
+  /// omitted) fixed whenever the resulting offset is unclamped.
+  void zoomBy(double factor, DiagramViewInputs inputs, {Offset? anchor}) {
+    if (!factor.isFinite ||
+        factor <= 0 ||
+        (anchor != null && (!anchor.dx.isFinite || !anchor.dy.isFinite)) ||
+        _isEmpty(inputs.natural) ||
+        _isEmpty(inputs.viewport)) {
+      return;
+    }
+    final DiagramViewGeometry cur = inputs.resolve(value);
+    if (cur.fit <= 0) {
+      return;
+    }
+    final double maxScale = math.max(cur.fit, inputs.maxZoom);
+    final double nextScale = (cur.scale * factor).clamp(cur.fit, maxScale);
+    if ((nextScale - cur.scale).abs() <= precisionErrorTolerance) {
+      return;
+    }
+    if (nextScale <= cur.fit + precisionErrorTolerance) {
+      value = DiagramViewState.fit;
+      return;
+    }
+    final Offset a =
+        anchor ?? Offset(inputs.viewport.width / 2, inputs.viewport.height / 2);
+    final double uX =
+        (a.dx - cur.offset.dx) / (inputs.natural.width * cur.scale);
+    final double uY =
+        (a.dy - cur.offset.dy) / (inputs.natural.height * cur.scale);
+    final Size nextContent = inputs.natural * nextScale;
+    final double w = inputs.viewport.width;
+    final double h = inputs.viewport.height;
+    final double cw = nextContent.width;
+    final double ch = nextContent.height;
+    final double focusX;
+    if (cw > w + precisionErrorTolerance) {
+      final double clampedDx = (a.dx - uX * cw).clamp(w - cw, 0.0);
+      focusX = ((w / 2 - clampedDx) / cw).clamp(0.0, 1.0);
+    } else {
+      focusX = uX.clamp(0.0, 1.0);
+    }
+    final double focusY;
+    if (ch > h + precisionErrorTolerance) {
+      final double clampedDy = (a.dy - uY * ch).clamp(h - ch, 0.0);
+      focusY = ((h / 2 - clampedDy) / ch).clamp(0.0, 1.0);
+    } else {
+      focusY = uY.clamp(0.0, 1.0);
+    }
+    final DiagramViewState nextState = DiagramViewState(
+      zoom: math.max(1.0, nextScale / cur.fit),
+      focus: Offset(focusX, focusY),
+    );
+    final DiagramViewGeometry nextGeom = inputs.resolve(nextState);
+    if ((nextGeom.scale - cur.scale).abs() <= precisionErrorTolerance &&
+        (nextGeom.offset - cur.offset).distance <= precisionErrorTolerance) {
+      return;
+    }
+    value = nextState;
+  }
+
+  /// Shifts the diagram's painted offset by [delta] in viewport pixels,
+  /// clamped on each panning axis so no gap opens at either edge.
+  void panBy(Offset delta, DiagramViewInputs inputs) {
+    if (!delta.dx.isFinite ||
+        !delta.dy.isFinite ||
+        _isEmpty(inputs.natural) ||
+        _isEmpty(inputs.viewport)) {
+      return;
+    }
+    final DiagramViewGeometry cur = inputs.resolve(value);
+    final Size content = inputs.natural * cur.scale;
+    final double nextDx = cur.pansHorizontally
+        ? (cur.offset.dx + delta.dx).clamp(
+            inputs.viewport.width - content.width,
+            0.0,
+          )
+        : cur.offset.dx;
+    final double nextDy = cur.pansVertically
+        ? (cur.offset.dy + delta.dy).clamp(
+            inputs.viewport.height - content.height,
+            0.0,
+          )
+        : cur.offset.dy;
+    if ((nextDx - cur.offset.dx).abs() <= precisionErrorTolerance &&
+        (nextDy - cur.offset.dy).abs() <= precisionErrorTolerance) {
+      return;
+    }
+    final Offset nextFocus = Offset(
+      cur.pansHorizontally
+          ? ((inputs.viewport.width / 2 - nextDx) / content.width).clamp(
+              0.0,
+              1.0,
+            )
+          : value.focus.dx,
+      cur.pansVertically
+          ? ((inputs.viewport.height / 2 - nextDy) / content.height).clamp(
+              0.0,
+              1.0,
+            )
+          : value.focus.dy,
+    );
+    value = DiagramViewState(zoom: value.zoom, focus: nextFocus);
+  }
+
+  /// Resets the view to [DiagramViewState.fit], notifying only if the state
+  /// changes.
+  void reset() {
+    if (value == DiagramViewState.fit) {
+      return;
+    }
+    value = DiagramViewState.fit;
+  }
+}
+
+/// Vector glyph shapes drawn by [DiagramGlyphPainter] for diagram viewer
+/// controls.
+enum DiagramGlyph {
+  /// Plus sign for zoom in.
+  plus,
+
+  /// Minus sign for zoom out.
+  minus,
+
+  /// Circular arrow for reset view.
+  reset,
+
+  /// Upward chevron for pan up.
+  chevronUp,
+
+  /// Downward chevron for pan down.
+  chevronDown,
+
+  /// Leftward chevron for pan left.
+  chevronLeft,
+
+  /// Rightward chevron for pan right.
+  chevronRight,
+
+  /// Outward corner arrows for expand diagram.
+  expand,
+
+  /// Overlapping sheets for copy source.
+  copy,
+
+  /// Checkmark for copied confirmation.
+  check,
+
+  /// Cross mark for closing the expanded view.
+  close,
+}
+
+/// Interactive controls offered by the diagram viewer toolbar and pad.
+enum DiagramControlKind {
+  /// Zoom in one step.
+  zoomIn(DiagramGlyph.plus),
+
+  /// Zoom out one step.
+  zoomOut(DiagramGlyph.minus),
+
+  /// Reset zoom and pan to fit.
+  reset(DiagramGlyph.reset),
+
+  /// Pan toward the top of the diagram.
+  panUp(DiagramGlyph.chevronUp),
+
+  /// Pan toward the bottom of the diagram.
+  panDown(DiagramGlyph.chevronDown),
+
+  /// Pan toward the left of the diagram.
+  panLeft(DiagramGlyph.chevronLeft),
+
+  /// Pan toward the right of the diagram.
+  panRight(DiagramGlyph.chevronRight),
+
+  /// Open the expanded view or invoke the host expand callback.
+  expand(DiagramGlyph.expand),
+
+  /// Copy the diagram source to the clipboard.
+  copy(DiagramGlyph.copy),
+
+  /// Confirmation state shown briefly after copying.
+  copied(DiagramGlyph.check),
+
+  /// Close the expanded diagram view.
+  close(DiagramGlyph.close);
+
+  const DiagramControlKind(this.glyph);
+
+  /// The vector glyph painted for this control.
+  final DiagramGlyph glyph;
+}
+
+/// Geometry metrics consumed by [resolveDiagramControls].
+@immutable
+final class DiagramControlMetrics {
+  /// Creates diagram control geometry metrics.
+  const DiagramControlMetrics({
+    required this.size,
+    required this.gap,
+    required this.offset,
+    required this.paddingHorizontal,
+    required this.paddingVertical,
+    required this.borderWidth,
+  });
+
+  /// Extracts viewer control metrics from [MarkdownChromeMetrics], zeroing
+  /// [borderWidth] when [MarkdownChromeMetrics.cardBorderWidth] draws no line.
+  factory DiagramControlMetrics.fromChrome(MarkdownChromeMetrics m) =>
+      DiagramControlMetrics(
+        size: m.mermaidControlSize,
+        gap: m.mermaidControlGap,
+        offset: m.mermaidToolbarOffset,
+        paddingHorizontal: m.mermaidToolbarPaddingHorizontal,
+        paddingVertical: m.mermaidToolbarPaddingVertical,
+        borderWidth: themeDrawsLine(m.cardBorderWidth)
+            ? m.cardBorderWidth
+            : 0.0,
+      );
+
+  /// Side length of each square control button.
+  final double size;
+
+  /// Gap between adjacent control buttons.
+  final double gap;
+
+  /// Inset of control groups from the card edges.
+  final double offset;
+
+  /// Horizontal inner padding of control containers.
+  final double paddingHorizontal;
+
+  /// Vertical inner padding of control containers.
+  final double paddingVertical;
+
+  /// Border width of control containers (`0` when no border line is drawn).
+  final double borderWidth;
+
+  /// Outer height (including vertical padding and border) of a single-row
+  /// control toolbar.
+  double get toolbarHeight => size + 2 * (paddingVertical + borderWidth);
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is DiagramControlMetrics &&
+          size == other.size &&
+          gap == other.gap &&
+          offset == other.offset &&
+          paddingHorizontal == other.paddingHorizontal &&
+          paddingVertical == other.paddingVertical &&
+          borderWidth == other.borderWidth;
+
+  @override
+  int get hashCode => Object.hash(
+    size,
+    gap,
+    offset,
+    paddingHorizontal,
+    paddingVertical,
+    borderWidth,
+  );
+}
+
+/// Control placement returned by [resolveDiagramControls].
+@immutable
+final class DiagramControlsLayout {
+  const DiagramControlsLayout._({
+    required this.isCompact,
+    required this.toolbarControls,
+    required this.padRows,
+    required this.toolbarSize,
+    required this.padSize,
+  });
+
+  /// Whether the controls collapsed into one top-end row instead of a separate
+  /// top-end toolbar and bottom-end 3×3 pad.
+  final bool isCompact;
+
+  /// Controls placed in the top-end row, in logical start-to-end order.
+  final List<DiagramControlKind> toolbarControls;
+
+  /// The 3×3 pad grid at the bottom-end corner in full layout, or empty when
+  /// no pad is placed. Empty grid cells are `null`.
+  final List<List<DiagramControlKind?>> padRows;
+
+  /// Whether a bottom-end 3×3 pad is placed.
+  bool get hasPad => padRows.isNotEmpty;
+
+  /// Outer size (including padding and border) of the top-end toolbar row.
+  final Size toolbarSize;
+
+  /// Outer size (including padding and border) of the bottom-end 3×3 pad, or
+  /// [Size.zero] when [hasPad] is `false`.
+  final Size padSize;
+}
+
+const List<List<DiagramControlKind?>> _fullPadRows =
+    <List<DiagramControlKind?>>[
+      <DiagramControlKind?>[
+        DiagramControlKind.zoomIn,
+        DiagramControlKind.panUp,
+        DiagramControlKind.zoomOut,
+      ],
+      <DiagramControlKind?>[
+        DiagramControlKind.panLeft,
+        DiagramControlKind.reset,
+        DiagramControlKind.panRight,
+      ],
+      <DiagramControlKind?>[null, DiagramControlKind.panDown, null],
+    ];
+
+/// Resolves whether a diagram card of [card] size uses the full two-group
+/// control layout (top-end toolbar plus bottom-end 3×3 pad) or a single
+/// compact top-end row with progressive pruning as width narrows.
+///
+/// When [padOffered] is `false`, returns a non-compact layout with only the
+/// top-end toolbar and no pad. When compact mode narrows below the full row,
+/// pan arrows drop first, then zoom and reset, while Expand (when
+/// [expandOffered]) and Copy always remain.
+DiagramControlsLayout resolveDiagramControls({
+  required Size card,
+  required DiagramControlMetrics metrics,
+  required bool padOffered,
+  required bool expandOffered,
+}) {
+  final double size = metrics.size;
+  final double gap = metrics.gap;
+  final double offset = metrics.offset;
+  final double padH = metrics.paddingHorizontal;
+  final double padV = metrics.paddingVertical;
+  final double border = metrics.borderWidth;
+
+  double rowWidth(int count) =>
+      count == 0 ? 0.0 : count * size + (count - 1) * gap + 2 * (padH + border);
+
+  final double toolbarHeight = metrics.toolbarHeight;
+  final List<DiagramControlKind> baseToolbar =
+      List<DiagramControlKind>.unmodifiable(<DiagramControlKind>[
+        if (expandOffered) DiagramControlKind.expand,
+        DiagramControlKind.copy,
+      ]);
+  final double baseToolbarWidth = rowWidth(baseToolbar.length);
+
+  if (!padOffered) {
+    return DiagramControlsLayout._(
+      isCompact: false,
+      toolbarControls: baseToolbar,
+      padRows: const <List<DiagramControlKind?>>[],
+      toolbarSize: Size(baseToolbarWidth, toolbarHeight),
+      padSize: Size.zero,
+    );
+  }
+
+  final double padHeight = 3 * size + 2 * gap + 2 * (padV + border);
+  final double padWidth = 3 * size + 2 * gap + 2 * (padH + border);
+  final bool fullFits =
+      card.height >=
+          3 * offset + toolbarHeight + padHeight - precisionErrorTolerance &&
+      card.width >=
+          2 * offset +
+              math.max(baseToolbarWidth, padWidth) -
+              precisionErrorTolerance;
+
+  if (fullFits) {
+    return DiagramControlsLayout._(
+      isCompact: false,
+      toolbarControls: baseToolbar,
+      padRows: _fullPadRows,
+      toolbarSize: Size(baseToolbarWidth, toolbarHeight),
+      padSize: Size(padWidth, padHeight),
+    );
+  }
+
+  final List<DiagramControlKind> allCompact =
+      List<DiagramControlKind>.unmodifiable(<DiagramControlKind>[
+        DiagramControlKind.zoomOut,
+        DiagramControlKind.zoomIn,
+        DiagramControlKind.reset,
+        DiagramControlKind.panLeft,
+        DiagramControlKind.panUp,
+        DiagramControlKind.panDown,
+        DiagramControlKind.panRight,
+        ...baseToolbar,
+      ]);
+  final double allCompactWidth = rowWidth(allCompact.length);
+  if (2 * offset + allCompactWidth <= card.width + precisionErrorTolerance) {
+    return DiagramControlsLayout._(
+      isCompact: true,
+      toolbarControls: allCompact,
+      padRows: const <List<DiagramControlKind?>>[],
+      toolbarSize: Size(allCompactWidth, toolbarHeight),
+      padSize: Size.zero,
+    );
+  }
+
+  final List<DiagramControlKind> zoomOnlyCompact =
+      List<DiagramControlKind>.unmodifiable(<DiagramControlKind>[
+        DiagramControlKind.zoomOut,
+        DiagramControlKind.zoomIn,
+        DiagramControlKind.reset,
+        ...baseToolbar,
+      ]);
+  final double zoomOnlyWidth = rowWidth(zoomOnlyCompact.length);
+  if (2 * offset + zoomOnlyWidth <= card.width + precisionErrorTolerance) {
+    return DiagramControlsLayout._(
+      isCompact: true,
+      toolbarControls: zoomOnlyCompact,
+      padRows: const <List<DiagramControlKind?>>[],
+      toolbarSize: Size(zoomOnlyWidth, toolbarHeight),
+      padSize: Size.zero,
+    );
+  }
+
+  return DiagramControlsLayout._(
+    isCompact: true,
+    toolbarControls: baseToolbar,
+    padRows: const <List<DiagramControlKind?>>[],
+    toolbarSize: Size(baseToolbarWidth, toolbarHeight),
+    padSize: Size.zero,
+  );
+}
+
+/// Paints crisp stroke-based vector glyphs for diagram viewer controls without
+/// any icon-font dependency.
+final class DiagramGlyphPainter extends CustomPainter {
+  /// Creates a painter for [glyph] in [color], scaling stroke weight from
+  /// [controlSize] (or the painted box's shortest side when omitted).
+  const DiagramGlyphPainter({
+    required this.glyph,
+    required this.color,
+    this.controlSize,
+  });
+
+  /// Which viewer glyph to paint.
+  final DiagramGlyph glyph;
+
+  /// Stroke colour for the glyph.
+  final Color color;
+
+  /// Reference control size (`mermaidControlSize`) used for proportional
+  /// stroke thickness; falls back to `size.shortestSide` when `null`.
+  final double? controlSize;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (_isEmpty(size)) {
+      return;
+    }
+    final double side = size.shortestSide;
+    final double refSize = controlSize ?? side;
+    final double weight = refSize.isFinite && refSize > 0
+        ? (refSize * 0.062).clamp(1.25, 2.5)
+        : 0.0;
+    if (themeDrawsLine(weight)) {
+      final Paint paint = Paint()
+        ..color = color
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = weight
+        ..strokeCap = StrokeCap.round
+        ..strokeJoin = StrokeJoin.round;
+
+      final double cx = size.width / 2;
+      final double cy = size.height / 2;
+      final double r = side * 0.24;
+
+      switch (glyph) {
+        case DiagramGlyph.plus:
+          canvas.drawLine(Offset(cx - r, cy), Offset(cx + r, cy), paint);
+          canvas.drawLine(Offset(cx, cy - r), Offset(cx, cy + r), paint);
+        case DiagramGlyph.minus:
+          canvas.drawLine(Offset(cx - r, cy), Offset(cx + r, cy), paint);
+        case DiagramGlyph.reset:
+          final double arcR = r * 0.92;
+          const double startAngle = math.pi * 0.22;
+          const double sweepAngle = math.pi * 1.52;
+          const double endAngle = startAngle + sweepAngle;
+          final Path path = Path()
+            ..addArc(
+              Rect.fromCircle(center: Offset(cx, cy), radius: arcR),
+              startAngle,
+              sweepAngle,
+            );
+          final double ex = cx + arcR * math.cos(endAngle);
+          final double ey = cy + arcR * math.sin(endAngle);
+          const double backAngle = endAngle - math.pi / 2;
+          final double head = r * 0.5;
+          path
+            ..moveTo(
+              ex + head * math.cos(backAngle - 0.55),
+              ey + head * math.sin(backAngle - 0.55),
+            )
+            ..lineTo(ex, ey)
+            ..lineTo(
+              ex + head * math.cos(backAngle + 0.55),
+              ey + head * math.sin(backAngle + 0.55),
+            );
+          canvas.drawPath(path, paint);
+        case DiagramGlyph.chevronUp:
+          final double w = r * 0.92;
+          final double h = r * 0.48;
+          final Path path = Path()
+            ..moveTo(cx - w, cy + h)
+            ..lineTo(cx, cy - h)
+            ..lineTo(cx + w, cy + h);
+          canvas.drawPath(path, paint);
+        case DiagramGlyph.chevronDown:
+          final double w = r * 0.92;
+          final double h = r * 0.48;
+          final Path path = Path()
+            ..moveTo(cx - w, cy - h)
+            ..lineTo(cx, cy + h)
+            ..lineTo(cx + w, cy - h);
+          canvas.drawPath(path, paint);
+        case DiagramGlyph.chevronLeft:
+          final double w = r * 0.48;
+          final double h = r * 0.92;
+          final Path path = Path()
+            ..moveTo(cx + w, cy - h)
+            ..lineTo(cx - w, cy)
+            ..lineTo(cx + w, cy + h);
+          canvas.drawPath(path, paint);
+        case DiagramGlyph.chevronRight:
+          final double w = r * 0.48;
+          final double h = r * 0.92;
+          final Path path = Path()
+            ..moveTo(cx - w, cy - h)
+            ..lineTo(cx + w, cy)
+            ..lineTo(cx - w, cy + h);
+          canvas.drawPath(path, paint);
+        case DiagramGlyph.expand:
+          final Path path = Path()
+            ..moveTo(cx + r * 0.25, cy - r)
+            ..lineTo(cx + r, cy - r)
+            ..lineTo(cx + r, cy - r * 0.25)
+            ..moveTo(cx + r, cy - r)
+            ..lineTo(cx + r * 0.22, cy - r * 0.22)
+            ..moveTo(cx - r * 0.25, cy + r)
+            ..lineTo(cx - r, cy + r)
+            ..lineTo(cx - r, cy + r * 0.25)
+            ..moveTo(cx - r, cy + r)
+            ..lineTo(cx - r * 0.22, cy + r * 0.22);
+          canvas.drawPath(path, paint);
+        case DiagramGlyph.copy:
+          final double radius = r * 0.22;
+          final Rect front = Rect.fromLTRB(
+            cx - r * 0.32,
+            cy - r * 0.32,
+            cx + r,
+            cy + r,
+          );
+          canvas.drawRRect(
+            RRect.fromRectAndRadius(front, Radius.circular(radius)),
+            paint,
+          );
+          final Path back = Path()
+            ..moveTo(cx - r * 0.32, cy + r * 0.36)
+            ..lineTo(cx - r + radius, cy + r * 0.36)
+            ..quadraticBezierTo(
+              cx - r,
+              cy + r * 0.36,
+              cx - r,
+              cy + r * 0.36 - radius,
+            )
+            ..lineTo(cx - r, cy - r + radius)
+            ..quadraticBezierTo(cx - r, cy - r, cx - r + radius, cy - r)
+            ..lineTo(cx + r * 0.36 - radius, cy - r)
+            ..quadraticBezierTo(
+              cx + r * 0.36,
+              cy - r,
+              cx + r * 0.36,
+              cy - r + radius,
+            )
+            ..lineTo(cx + r * 0.36, cy - r * 0.32);
+          canvas.drawPath(back, paint);
+        case DiagramGlyph.check:
+          final Path path = Path()
+            ..moveTo(cx - r * 0.95, cy + r * 0.05)
+            ..lineTo(cx - r * 0.22, cy + r * 0.78)
+            ..lineTo(cx + r * 0.98, cy - r * 0.68);
+          canvas.drawPath(path, paint);
+        case DiagramGlyph.close:
+          final double d = r * 0.85;
+          canvas.drawLine(
+            Offset(cx - d, cy - d),
+            Offset(cx + d, cy + d),
+            paint,
+          );
+          canvas.drawLine(
+            Offset(cx + d, cy - d),
+            Offset(cx - d, cy + d),
+            paint,
+          );
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant DiagramGlyphPainter oldDelegate) =>
+      oldDelegate.glyph != glyph ||
+      oldDelegate.color != color ||
+      oldDelegate.controlSize != controlSize;
+}

@@ -1628,8 +1628,48 @@ void main() {
               (MarkdownChromeMetrics m, double v) =>
                   m.copyWith(mermaidControlSize: v),
             ),
+            _doubleField(
+              'mermaidZoomStep',
+              1.25,
+              1.5,
+              (MarkdownChromeMetrics m) => m.mermaidZoomStep,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(mermaidZoomStep: v),
+            ),
+            _doubleField(
+              'mermaidMaxZoom',
+              4.0,
+              8.0,
+              (MarkdownChromeMetrics m) => m.mermaidMaxZoom,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(mermaidMaxZoom: v),
+            ),
+            _doubleField(
+              'mermaidControlGap',
+              2.0,
+              6.0,
+              (MarkdownChromeMetrics m) => m.mermaidControlGap,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(mermaidControlGap: v),
+            ),
+            _doubleField(
+              'mermaidViewerInset',
+              24.0,
+              40.0,
+              (MarkdownChromeMetrics m) => m.mermaidViewerInset,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(mermaidViewerInset: v),
+            ),
+            _doubleField(
+              'mermaidViewerBarrierAlpha',
+              0.85,
+              0.65,
+              (MarkdownChromeMetrics m) => m.mermaidViewerBarrierAlpha,
+              (MarkdownChromeMetrics m, double v) =>
+                  m.copyWith(mermaidViewerBarrierAlpha: v),
+            ),
           ];
-      expect(chromeFields, hasLength(88));
+      expect(chromeFields, hasLength(93));
       _verifyFieldContracts<MarkdownChromeMetrics>(
         className: 'MarkdownChromeMetrics',
         defaults: const MarkdownChromeMetrics(),

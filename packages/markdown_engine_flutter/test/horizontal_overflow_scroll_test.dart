@@ -1903,6 +1903,411 @@ void main() {
     );
 
     testWidgets(
+      '7b. nested overflowing boxes hand ArrowRight at the inner bound to the nearest enclosing box and keep focus at the outermost bound',
+      (WidgetTester tester) async {
+        // Mutations that must redden this test: inner box consumes ArrowRight
+        // at its bound without walking ancestor RenderHorizontalOverflowBoxes
+        // (outer box stays at 0.0); or inner box returns KeyEventResult.ignored
+        // at the outermost bound (outer key spy sees ArrowRight or directional
+        // focus traversal moves focus off the inner box).
+        tester.view.physicalSize = const Size(600.0, 600.0);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final List<LogicalKeyboardKey> outerDocumentKeys =
+            <LogicalKeyboardKey>[];
+        final FocusNode siblingFocusNode = FocusNode(debugLabel: 'after-view');
+        addTearDown(siblingFocusNode.dispose);
+
+        // 10 nested blockquotes trigger nestedContainerOverflowBox at 320 px
+        // (level 4 gets 200 px < 30 + 192 = 222 px, expanding to 372 px with
+        // maxScrollOffset 172 px), while the innermost 192 px holds an
+        // overflowing link-free GFM table whose own box also overflows.
+        final String prefix = List<String>.filled(10, '>').join(' ');
+        final String md =
+            '$prefix | ColumnAlphaAlphaAlpha | ColumnBetaBetaBeta | ColumnGammaGammaGamma | ColumnDeltaDeltaDelta |\n'
+            '$prefix | --- | --- | --- | --- |\n'
+            '$prefix | CellValueAlphaAlphaAlpha | CellValueBetaBetaBeta | CellValueGammaGammaGamma | CellValueDeltaDeltaDelta |\n';
+
+        await tester.pumpWidget(
+          MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: ThemeData(
+              platform: TargetPlatform.macOS,
+              useMaterial3: true,
+            ),
+            home: Scaffold(
+              body: Focus(
+                canRequestFocus: false,
+                skipTraversal: true,
+                onKeyEvent: (FocusNode node, KeyEvent event) {
+                  if (event is KeyDownEvent) {
+                    outerDocumentKeys.add(event.logicalKey);
+                  }
+                  return KeyEventResult.ignored;
+                },
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: <Widget>[
+                    SizedBox(
+                      width: 320.0,
+                      height: 450.0,
+                      child: MarkdownView(
+                        md,
+                        selectable: false,
+                        theme: const MarkdownThemeData.light(),
+                      ),
+                    ),
+                    Focus(
+                      focusNode: siblingFocusNode,
+                      child: const SizedBox(width: 80.0, height: 32.0),
+                    ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final List<RenderHorizontalOverflowBox> overflowing = tester
+            .renderObjectList<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            )
+            .where((RenderHorizontalOverflowBox b) => b.debugIsOverflowing)
+            .toList();
+        expect(overflowing, hasLength(2));
+        final RenderHorizontalOverflowBox outerBox = overflowing[0];
+        final RenderHorizontalOverflowBox innerBox = overflowing[1];
+        expect(outerBox.debugMaxScrollOffset, greaterThan(48.0));
+        expect(innerBox.debugMaxScrollOffset, greaterThan(48.0));
+
+        bool outerIsAncestor = false;
+        for (RenderObject? p = innerBox.parent; p != null; p = p.parent) {
+          if (identical(p, outerBox)) {
+            outerIsAncestor = true;
+            break;
+          }
+        }
+        expect(outerIsAncestor, isTrue);
+
+        // Tab-focus the inner box.
+        for (int i = 0; i < 3 && !innerBox.debugHasKeyboardFocus; i++) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pump();
+        }
+        expect(innerBox.debugHasKeyboardFocus, isTrue);
+        final FocusNode? innerPrimaryFocus = FocusManager.instance.primaryFocus;
+        expect(innerPrimaryFocus, isNotNull);
+        expect(outerBox.debugScrollOffset, closeTo(0.0, 1e-6));
+
+        // Scroll inner box to its end bound; ArrowRight advances the outer box
+        // by scrollbarKeyboardStep (48.0) while keeping focus on the inner box.
+        innerBox.scrollBy(innerBox.debugMaxScrollOffset);
+        await tester.pump();
+        expect(
+          innerBox.debugScrollOffset,
+          closeTo(innerBox.debugMaxScrollOffset, 1e-6),
+        );
+
+        outerDocumentKeys.clear();
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        expect(
+          innerBox.debugScrollOffset,
+          closeTo(innerBox.debugMaxScrollOffset, 1e-6),
+        );
+        expect(outerBox.debugScrollOffset, closeTo(48.0, 1e-6));
+        expect(outerBox.debugIsKeyboardScrolling, isTrue);
+        expect(innerBox.debugHasKeyboardFocus, isTrue);
+        expect(FocusManager.instance.primaryFocus, same(innerPrimaryFocus));
+        expect(
+          outerDocumentKeys,
+          isNot(contains(LogicalKeyboardKey.arrowRight)),
+        );
+
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        expect(outerBox.debugIsKeyboardScrolling, isFalse);
+
+        // Scroll the outer box to its end bound too; ArrowRight moves neither
+        // box, is consumed before reaching the outer handler, and keeps primary
+        // focus on the inner box.
+        outerBox.scrollBy(outerBox.debugMaxScrollOffset);
+        await tester.pump();
+        expect(
+          outerBox.debugScrollOffset,
+          closeTo(outerBox.debugMaxScrollOffset, 1e-6),
+        );
+
+        outerDocumentKeys.clear();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        expect(
+          innerBox.debugScrollOffset,
+          closeTo(innerBox.debugMaxScrollOffset, 1e-6),
+        );
+        expect(
+          outerBox.debugScrollOffset,
+          closeTo(outerBox.debugMaxScrollOffset, 1e-6),
+        );
+        expect(innerBox.debugHasKeyboardFocus, isTrue);
+        expect(FocusManager.instance.primaryFocus, same(innerPrimaryFocus));
+        expect(siblingFocusNode.hasPrimaryFocus, isFalse);
+        expect(
+          outerDocumentKeys,
+          isNot(contains(LogicalKeyboardKey.arrowRight)),
+        );
+      },
+    );
+
+    testWidgets(
+      '7c. RTL nested overflowing boxes hand ArrowRight at the inner bound to the enclosing box with the RTL-negated step',
+      (WidgetTester tester) async {
+        // Mutation that must redden this test: drop the RTL sign negation for
+        // the ancestor's ancSignedDelta in _HorizontalOverflowElement
+        // ._handleKeyEvent (outerBox stays at outerStart instead of stepping
+        // down by 48.0).
+        tester.view.physicalSize = const Size(600.0, 600.0);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final List<LogicalKeyboardKey> outerDocumentKeys =
+            <LogicalKeyboardKey>[];
+        final FocusNode siblingFocusNode = FocusNode(
+          debugLabel: 'rtl-after-view',
+        );
+        addTearDown(siblingFocusNode.dispose);
+
+        final String prefix = List<String>.filled(10, '>').join(' ');
+        final String md =
+            '$prefix | ColumnAlphaAlphaAlpha | ColumnBetaBetaBeta | ColumnGammaGammaGamma | ColumnDeltaDeltaDelta |\n'
+            '$prefix | --- | --- | --- | --- |\n'
+            '$prefix | CellValueAlphaAlphaAlpha | CellValueBetaBetaBeta | CellValueGammaGammaGamma | CellValueDeltaDeltaDelta |\n';
+
+        await tester.pumpWidget(
+          MaterialApp(
+            debugShowCheckedModeBanner: false,
+            theme: ThemeData(
+              platform: TargetPlatform.macOS,
+              useMaterial3: true,
+            ),
+            home: Directionality(
+              textDirection: TextDirection.rtl,
+              child: Scaffold(
+                body: Focus(
+                  canRequestFocus: false,
+                  skipTraversal: true,
+                  onKeyEvent: (FocusNode node, KeyEvent event) {
+                    if (event is KeyDownEvent) {
+                      outerDocumentKeys.add(event.logicalKey);
+                    }
+                    return KeyEventResult.ignored;
+                  },
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: <Widget>[
+                      SizedBox(
+                        width: 320.0,
+                        height: 450.0,
+                        child: MarkdownView(
+                          md,
+                          selectable: false,
+                          theme: const MarkdownThemeData.light(),
+                        ),
+                      ),
+                      Focus(
+                        focusNode: siblingFocusNode,
+                        child: const SizedBox(width: 80.0, height: 32.0),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final List<RenderHorizontalOverflowBox> overflowing = tester
+            .renderObjectList<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            )
+            .where((RenderHorizontalOverflowBox b) => b.debugIsOverflowing)
+            .toList();
+        expect(overflowing, hasLength(2));
+        final RenderHorizontalOverflowBox outerBox = overflowing[0];
+        final RenderHorizontalOverflowBox innerBox = overflowing[1];
+        expect(outerBox.textDirection, TextDirection.rtl);
+        expect(innerBox.textDirection, TextDirection.rtl);
+        expect(outerBox.debugMaxScrollOffset, greaterThan(48.0));
+        expect(innerBox.debugMaxScrollOffset, greaterThan(48.0));
+
+        bool outerIsAncestor = false;
+        for (RenderObject? p = innerBox.parent; p != null; p = p.parent) {
+          if (identical(p, outerBox)) {
+            outerIsAncestor = true;
+            break;
+          }
+        }
+        expect(outerIsAncestor, isTrue);
+
+        for (int i = 0; i < 4 && !innerBox.debugHasKeyboardFocus; i++) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pump();
+        }
+        expect(innerBox.debugHasKeyboardFocus, isTrue);
+        final FocusNode? innerPrimaryFocus = FocusManager.instance.primaryFocus;
+        expect(innerPrimaryFocus, isNotNull);
+
+        // In RTL, scrollOffset == 0.0 is the rightmost bound, so innerBox is
+        // already at its bound in the direction of ArrowRight (-48.0). Scroll
+        // outerBox away from 0.0 so the ancestor walk has travel in that
+        // RTL-negated direction.
+        expect(innerBox.debugScrollOffset, closeTo(0.0, 1e-6));
+        final double outerStart = outerBox.debugMaxScrollOffset;
+        outerBox.scrollBy(outerStart);
+        await tester.pump();
+        expect(outerBox.debugScrollOffset, closeTo(outerStart, 1e-6));
+
+        outerDocumentKeys.clear();
+        await tester.sendKeyDownEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        expect(innerBox.debugScrollOffset, closeTo(0.0, 1e-6));
+        expect(outerBox.debugScrollOffset, closeTo(outerStart - 48.0, 1e-6));
+        expect(outerBox.debugIsKeyboardScrolling, isTrue);
+        expect(innerBox.debugHasKeyboardFocus, isTrue);
+        expect(FocusManager.instance.primaryFocus, same(innerPrimaryFocus));
+        expect(
+          outerDocumentKeys,
+          isNot(contains(LogicalKeyboardKey.arrowRight)),
+        );
+
+        await tester.sendKeyUpEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        expect(outerBox.debugIsKeyboardScrolling, isFalse);
+
+        // With outerBox at 0.0 too, ArrowRight moves neither box and keeps
+        // primary focus on innerBox.
+        outerBox.scrollBy(-outerBox.debugScrollOffset);
+        await tester.pump();
+        expect(outerBox.debugScrollOffset, closeTo(0.0, 1e-6));
+
+        outerDocumentKeys.clear();
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+        await tester.pump();
+        expect(innerBox.debugScrollOffset, closeTo(0.0, 1e-6));
+        expect(outerBox.debugScrollOffset, closeTo(0.0, 1e-6));
+        expect(innerBox.debugHasKeyboardFocus, isTrue);
+        expect(FocusManager.instance.primaryFocus, same(innerPrimaryFocus));
+        expect(siblingFocusNode.hasPrimaryFocus, isFalse);
+        expect(
+          outerDocumentKeys,
+          isNot(contains(LogicalKeyboardKey.arrowRight)),
+        );
+      },
+    );
+
+    testWidgets(
+      '7d. resolveBlockArrowKey handles repeat and key-up events and honours canMoveVertically',
+      (WidgetTester tester) async {
+        // Mutations that must redden this test: drop KeyRepeatEvent from the
+        // event-type check (fails the repeatRight assertion); or ignore
+        // canMoveVertically (fails the arrowUp / arrowDown assertions).
+        const KeyRepeatEvent repeatRight = KeyRepeatEvent(
+          physicalKey: PhysicalKeyboardKey.arrowRight,
+          logicalKey: LogicalKeyboardKey.arrowRight,
+          timeStamp: Duration.zero,
+        );
+        const KeyUpEvent upRight = KeyUpEvent(
+          physicalKey: PhysicalKeyboardKey.arrowRight,
+          logicalKey: LogicalKeyboardKey.arrowRight,
+          timeStamp: Duration.zero,
+        );
+        const KeyDownEvent downUp = KeyDownEvent(
+          physicalKey: PhysicalKeyboardKey.arrowUp,
+          logicalKey: LogicalKeyboardKey.arrowUp,
+          timeStamp: Duration.zero,
+        );
+        const KeyDownEvent downDown = KeyDownEvent(
+          physicalKey: PhysicalKeyboardKey.arrowDown,
+          logicalKey: LogicalKeyboardKey.arrowDown,
+          timeStamp: Duration.zero,
+        );
+        const KeyRepeatEvent repeatDown = KeyRepeatEvent(
+          physicalKey: PhysicalKeyboardKey.arrowDown,
+          logicalKey: LogicalKeyboardKey.arrowDown,
+          timeStamp: Duration.zero,
+        );
+
+        expect(
+          resolveBlockArrowKey(
+            repeatRight,
+            canMoveHorizontally: true,
+            canMoveVertically: false,
+          ),
+          AxisDirection.right,
+        );
+        expect(
+          resolveBlockArrowKey(
+            upRight,
+            canMoveHorizontally: true,
+            canMoveVertically: true,
+          ),
+          isNull,
+        );
+        expect(
+          resolveBlockArrowKey(
+            downUp,
+            canMoveHorizontally: false,
+            canMoveVertically: true,
+          ),
+          AxisDirection.up,
+        );
+        expect(
+          resolveBlockArrowKey(
+            downDown,
+            canMoveHorizontally: false,
+            canMoveVertically: true,
+          ),
+          AxisDirection.down,
+        );
+        expect(
+          resolveBlockArrowKey(
+            repeatDown,
+            canMoveHorizontally: false,
+            canMoveVertically: true,
+          ),
+          AxisDirection.down,
+        );
+        expect(
+          resolveBlockArrowKey(
+            downUp,
+            canMoveHorizontally: true,
+            canMoveVertically: false,
+          ),
+          isNull,
+        );
+        expect(
+          resolveBlockArrowKey(
+            downDown,
+            canMoveHorizontally: true,
+            canMoveVertically: false,
+          ),
+          isNull,
+        );
+        expect(
+          resolveBlockArrowKey(
+            repeatRight,
+            canMoveHorizontally: false,
+            canMoveVertically: true,
+          ),
+          isNull,
+        );
+      },
+    );
+
+    testWidgets(
       '8. touch selection handle, same-offset edge update, granular/directional extend crossing clip scroll endpoint into view across code block, rich cell, and streaming canvas, and hide off-band handles',
       (WidgetTester tester) async {
         // Mutations that must redden this test: omitting

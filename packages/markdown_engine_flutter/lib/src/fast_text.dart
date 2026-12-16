@@ -7402,6 +7402,45 @@ MarkdownHorizontalOverflowBox tableOverflowBox({
   );
 }
 
+/// Resolves an unmodified arrow key down or repeat [event] to a physical
+/// [AxisDirection] when movement on that axis is enabled, returning `null`
+/// for key-up events, modified keys (Shift, Control, Meta, Alt), non-arrow
+/// keys, and disabled axes.
+AxisDirection? resolveBlockArrowKey(
+  KeyEvent event, {
+  required bool canMoveHorizontally,
+  required bool canMoveVertically,
+}) {
+  if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+    return null;
+  }
+  final HardwareKeyboard kb = HardwareKeyboard.instance;
+  if (kb.isShiftPressed ||
+      kb.isControlPressed ||
+      kb.isMetaPressed ||
+      kb.isAltPressed) {
+    return null;
+  }
+  final LogicalKeyboardKey key = event.logicalKey;
+  if (canMoveHorizontally) {
+    if (key == LogicalKeyboardKey.arrowLeft) {
+      return AxisDirection.left;
+    }
+    if (key == LogicalKeyboardKey.arrowRight) {
+      return AxisDirection.right;
+    }
+  }
+  if (canMoveVertically) {
+    if (key == LogicalKeyboardKey.arrowUp) {
+      return AxisDirection.up;
+    }
+    if (key == LogicalKeyboardKey.arrowDown) {
+      return AxisDirection.down;
+    }
+  }
+  return null;
+}
+
 final class _HorizontalOverflowElement extends SingleChildRenderObjectElement {
   _HorizontalOverflowElement(super.widget);
 
@@ -7499,7 +7538,7 @@ final class _HorizontalOverflowElement extends SingleChildRenderObjectElement {
     final RenderHorizontalOverflowBox ro = renderObject;
     final bool focused = _focusNode?.hasPrimaryFocus ?? false;
     if (!focused) {
-      ro.setKeyboardScrolling(false);
+      _clearKeyboardScrollingChain(ro);
     }
     final bool showRing =
         focused &&
@@ -7514,45 +7553,74 @@ final class _HorizontalOverflowElement extends SingleChildRenderObjectElement {
     _handleFocusChange();
   }
 
+  static double _signedScrollStep(
+    RenderHorizontalOverflowBox box,
+    AxisDirection direction,
+  ) {
+    final double step = box.theme.chromeMetrics.scrollbarKeyboardStep;
+    final double rawDelta = direction == AxisDirection.right ? step : -step;
+    return box.textDirection == TextDirection.rtl ? -rawDelta : rawDelta;
+  }
+
+  static bool _clearKeyboardScrollingChain(RenderHorizontalOverflowBox ro) {
+    bool cleared = false;
+    if (ro.isKeyboardScrolling) {
+      ro.setKeyboardScrolling(false);
+      cleared = true;
+    }
+    RenderObject? anc = ro.parent;
+    while (anc != null && anc is! RenderSliver && anc is! RenderViewportBase) {
+      if (anc is RenderHorizontalOverflowBox && anc.isKeyboardScrolling) {
+        anc.setKeyboardScrolling(false);
+        cleared = true;
+      }
+      anc = anc.parent;
+    }
+    return cleared;
+  }
+
   KeyEventResult _handleKeyEvent(FocusNode node, KeyEvent event) {
     if (!mounted) {
       return KeyEventResult.ignored;
     }
-    final LogicalKeyboardKey key = event.logicalKey;
-    final bool isLeft = key == LogicalKeyboardKey.arrowLeft;
-    final bool isRight = key == LogicalKeyboardKey.arrowRight;
-    if (!isLeft && !isRight) {
-      return KeyEventResult.ignored;
-    }
     final RenderHorizontalOverflowBox ro = renderObject;
     if (event is KeyUpEvent) {
-      if (ro.isKeyboardScrolling) {
-        ro.setKeyboardScrolling(false);
-        return KeyEventResult.handled;
+      final LogicalKeyboardKey key = event.logicalKey;
+      if (key == LogicalKeyboardKey.arrowLeft ||
+          key == LogicalKeyboardKey.arrowRight) {
+        return _clearKeyboardScrollingChain(ro)
+            ? KeyEventResult.handled
+            : KeyEventResult.ignored;
       }
       return KeyEventResult.ignored;
     }
-    final HardwareKeyboard kb = HardwareKeyboard.instance;
-    if (kb.isShiftPressed ||
-        kb.isControlPressed ||
-        kb.isMetaPressed ||
-        kb.isAltPressed) {
+    final AxisDirection? dir = resolveBlockArrowKey(
+      event,
+      canMoveHorizontally: ro.isOverflowing,
+      canMoveVertically: false,
+    );
+    if (dir == null) {
       return KeyEventResult.ignored;
     }
-    if (!ro.isOverflowing) {
-      return KeyEventResult.ignored;
-    }
-    if (event is KeyDownEvent || event is KeyRepeatEvent) {
-      final double step = ro.theme.chromeMetrics.scrollbarKeyboardStep;
-      final double rawDelta = isRight ? step : -step;
-      final double signedDelta = ro.textDirection == TextDirection.rtl
-          ? -rawDelta
-          : rawDelta;
+    final double signedDelta = _signedScrollStep(ro, dir);
+    if (ro._hasTravelInDirection(signedDelta)) {
       ro.setKeyboardScrolling(true);
       ro.scrollBy(signedDelta);
       return KeyEventResult.handled;
     }
-    return KeyEventResult.ignored;
+    RenderObject? anc = ro.parent;
+    while (anc != null && anc is! RenderSliver && anc is! RenderViewportBase) {
+      if (anc is RenderHorizontalOverflowBox && anc.isOverflowing) {
+        final double ancSignedDelta = _signedScrollStep(anc, dir);
+        if (anc._hasTravelInDirection(ancSignedDelta)) {
+          anc.setKeyboardScrolling(true);
+          anc.scrollBy(ancSignedDelta);
+          return KeyEventResult.handled;
+        }
+      }
+      anc = anc.parent;
+    }
+    return KeyEventResult.handled;
   }
 
   void _disposeFocusNode() {

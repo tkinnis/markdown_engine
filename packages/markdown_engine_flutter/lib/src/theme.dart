@@ -1354,6 +1354,11 @@ final class MarkdownChromeMetrics {
     this.mermaidToolbarBackgroundAlpha = 0.94,
     this.mermaidToolbarDividerHeight = 12.0,
     this.mermaidControlSize = 28.0,
+    this.mermaidZoomStep = 1.25,
+    this.mermaidMaxZoom = 4.0,
+    this.mermaidControlGap = 2.0,
+    this.mermaidViewerInset = 24.0,
+    this.mermaidViewerBarrierAlpha = 0.85,
     this.scrollbarThickness = 6.0,
     this.scrollbarRadius = 3.0,
     this.scrollbarMinThumbLength = 24.0,
@@ -1665,6 +1670,23 @@ final class MarkdownChromeMetrics {
   /// height with controls is one control row.
   final double mermaidControlSize;
 
+  /// Factor of one zoom-in step in the diagram viewer; zoom out uses its
+  /// inverse.
+  final double mermaidZoomStep;
+
+  /// Largest diagram viewer scale, in natural-size units.
+  final double mermaidMaxZoom;
+
+  /// Gap between adjacent controls in the diagram viewer toolbar and pad.
+  final double mermaidControlGap;
+
+  /// Inset of the expanded diagram viewer surface from the window safe area.
+  final double mermaidViewerInset;
+
+  /// Opacity of the expanded diagram viewer barrier over
+  /// [MarkdownThemeData.effectivePageBackground].
+  final double mermaidViewerBarrierAlpha;
+
   /// Cross-axis thickness of the horizontal overflow scrollbar thumb and track.
   final double scrollbarThickness;
 
@@ -1695,7 +1717,8 @@ final class MarkdownChromeMetrics {
   /// Opacity applied to the scrollbar track pill while hovering or dragging.
   final double scrollbarTrackHoverAlpha;
 
-  /// Horizontal scroll distance moved per unmodified ArrowLeft/ArrowRight key.
+  /// Distance moved per unmodified arrow key or pan control in a block that
+  /// scrolls or pans.
   final double scrollbarKeyboardStep;
 
   /// Returns a copy with selected metrics replaced.
@@ -1788,6 +1811,11 @@ final class MarkdownChromeMetrics {
     double? mermaidToolbarBackgroundAlpha,
     double? mermaidToolbarDividerHeight,
     double? mermaidControlSize,
+    double? mermaidZoomStep,
+    double? mermaidMaxZoom,
+    double? mermaidControlGap,
+    double? mermaidViewerInset,
+    double? mermaidViewerBarrierAlpha,
     double? scrollbarThickness,
     double? scrollbarRadius,
     double? scrollbarMinThumbLength,
@@ -1966,6 +1994,12 @@ final class MarkdownChromeMetrics {
       mermaidToolbarDividerHeight:
           mermaidToolbarDividerHeight ?? this.mermaidToolbarDividerHeight,
       mermaidControlSize: mermaidControlSize ?? this.mermaidControlSize,
+      mermaidZoomStep: mermaidZoomStep ?? this.mermaidZoomStep,
+      mermaidMaxZoom: mermaidMaxZoom ?? this.mermaidMaxZoom,
+      mermaidControlGap: mermaidControlGap ?? this.mermaidControlGap,
+      mermaidViewerInset: mermaidViewerInset ?? this.mermaidViewerInset,
+      mermaidViewerBarrierAlpha:
+          mermaidViewerBarrierAlpha ?? this.mermaidViewerBarrierAlpha,
       scrollbarThickness: scrollbarThickness ?? this.scrollbarThickness,
       scrollbarRadius: scrollbarRadius ?? this.scrollbarRadius,
       scrollbarMinThumbLength:
@@ -2401,6 +2435,23 @@ final class MarkdownChromeMetrics {
         b.mermaidControlSize,
         t,
       ),
+      mermaidZoomStep: _lerpDouble(a.mermaidZoomStep, b.mermaidZoomStep, t),
+      mermaidMaxZoom: _lerpDouble(a.mermaidMaxZoom, b.mermaidMaxZoom, t),
+      mermaidControlGap: _lerpDouble(
+        a.mermaidControlGap,
+        b.mermaidControlGap,
+        t,
+      ),
+      mermaidViewerInset: _lerpDouble(
+        a.mermaidViewerInset,
+        b.mermaidViewerInset,
+        t,
+      ),
+      mermaidViewerBarrierAlpha: _lerpDouble(
+        a.mermaidViewerBarrierAlpha,
+        b.mermaidViewerBarrierAlpha,
+        t,
+      ),
       scrollbarThickness: _lerpDouble(
         a.scrollbarThickness,
         b.scrollbarThickness,
@@ -2574,6 +2625,11 @@ final class MarkdownChromeMetrics {
               other.mermaidToolbarBackgroundAlpha &&
           mermaidToolbarDividerHeight == other.mermaidToolbarDividerHeight &&
           mermaidControlSize == other.mermaidControlSize &&
+          mermaidZoomStep == other.mermaidZoomStep &&
+          mermaidMaxZoom == other.mermaidMaxZoom &&
+          mermaidControlGap == other.mermaidControlGap &&
+          mermaidViewerInset == other.mermaidViewerInset &&
+          mermaidViewerBarrierAlpha == other.mermaidViewerBarrierAlpha &&
           scrollbarThickness == other.scrollbarThickness &&
           scrollbarRadius == other.scrollbarRadius &&
           scrollbarMinThumbLength == other.scrollbarMinThumbLength &&
@@ -2696,6 +2752,13 @@ final class MarkdownChromeMetrics {
       scrollbarThumbDragAlpha,
       scrollbarTrackHoverAlpha,
       scrollbarKeyboardStep,
+    ),
+    Object.hash(
+      mermaidZoomStep,
+      mermaidMaxZoom,
+      mermaidControlGap,
+      mermaidViewerInset,
+      mermaidViewerBarrierAlpha,
     ),
   );
 }

@@ -34,6 +34,7 @@ final class MarkdownRenderOptions {
     this.followStreamEnd = false,
     this.alignNestedBlocks = false,
     this.horizontalScrollbar = true,
+    this.diagramViewer = true,
   });
 
   /// Controls which headings emit `Semantics(header: true)` nodes.
@@ -165,6 +166,33 @@ final class MarkdownRenderOptions {
   /// Defaults to `true`.
   final bool horizontalScrollbar;
 
+  /// Whether built-in Mermaid diagrams enable the interactive zoom, pan, and
+  /// expanded-view controls.
+  ///
+  /// Built-in Mermaid diagrams scale down to fit their column under every
+  /// setting. Interaction with `MarkdownBuilderDelegates.onTapMermaid`:
+  ///
+  /// - `diagramViewer: true` (default) with `onTapMermaid == null`: enables
+  ///   inline zoom, pan, reset, and copy controls (shown on hover, keyboard
+  ///   focus, touch tap, or while the expanded view is open), keyboard focus
+  ///   and shortcuts (`+`/`=`, `-`, `0`, arrows while zoomed, and Enter/Space),
+  ///   zoom and pan semantics, and the built-in expanded view when a root
+  ///   [Navigator] is present (tapping the diagram body does nothing).
+  /// - `diagramViewer: true` with `onTapMermaid != null`: keeps all inline
+  ///   viewer controls, keyboard shortcuts, and semantics while routing both
+  ///   diagram taps and the Expand action to `onTapMermaid` in place of the
+  ///   built-in expanded view.
+  /// - `diagramViewer: false` with `onTapMermaid == null`: draws a static
+  ///   diagram card fitted to its column with no toolbar, pad, keyboard focus
+  ///   stop, or minimum control-row height.
+  /// - `diagramViewer: false` with `onTapMermaid != null`: keeps tap-to-expand,
+  ///   the Expand and Copy toolbar controls (with minimum control-row height),
+  ///   and keyboard focus and Enter/Space activation without inline zoom or pan
+  ///   controls or zoom shortcuts.
+  ///
+  /// Defaults to `true`.
+  final bool diagramViewer;
+
   /// Returns a copy with selected fields replaced.
   MarkdownRenderOptions copyWith({
     MarkdownHeadingSemantics? headingSemantics,
@@ -173,6 +201,7 @@ final class MarkdownRenderOptions {
     bool? followStreamEnd,
     bool? alignNestedBlocks,
     bool? horizontalScrollbar,
+    bool? diagramViewer,
   }) {
     return MarkdownRenderOptions(
       headingSemantics: headingSemantics ?? this.headingSemantics,
@@ -182,6 +211,7 @@ final class MarkdownRenderOptions {
       followStreamEnd: followStreamEnd ?? this.followStreamEnd,
       alignNestedBlocks: alignNestedBlocks ?? this.alignNestedBlocks,
       horizontalScrollbar: horizontalScrollbar ?? this.horizontalScrollbar,
+      diagramViewer: diagramViewer ?? this.diagramViewer,
     );
   }
 
@@ -194,7 +224,8 @@ final class MarkdownRenderOptions {
           virtualizeContainerItems == other.virtualizeContainerItems &&
           followStreamEnd == other.followStreamEnd &&
           alignNestedBlocks == other.alignNestedBlocks &&
-          horizontalScrollbar == other.horizontalScrollbar;
+          horizontalScrollbar == other.horizontalScrollbar &&
+          diagramViewer == other.diagramViewer;
 
   @override
   int get hashCode => Object.hash(
@@ -204,6 +235,7 @@ final class MarkdownRenderOptions {
     followStreamEnd,
     alignNestedBlocks,
     horizontalScrollbar,
+    diagramViewer,
   );
 
   @override
@@ -214,7 +246,8 @@ final class MarkdownRenderOptions {
       'virtualizeContainerItems: $virtualizeContainerItems, '
       'followStreamEnd: $followStreamEnd'
       '${alignNestedBlocks ? ', alignNestedBlocks: true' : ''}'
-      '${!horizontalScrollbar ? ', horizontalScrollbar: false' : ''})';
+      '${!horizontalScrollbar ? ', horizontalScrollbar: false' : ''}'
+      '${!diagramViewer ? ', diagramViewer: false' : ''})';
 }
 
 /// Package-internal state machine keeping a scrollable Markdown viewport pinned

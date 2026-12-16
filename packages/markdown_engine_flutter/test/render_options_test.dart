@@ -51,8 +51,10 @@ void main() {
       expect(defaults.copyTextStyle, MarkdownTextStyle.source);
       expect(defaults.virtualizeContainerItems, isTrue);
       expect(defaults.followStreamEnd, isFalse);
+      expect(defaults.diagramViewer, isTrue);
       expect(defaults, equals(const MarkdownRenderOptions()));
       expect(defaults.hashCode, const MarkdownRenderOptions().hashCode);
+      expect(defaults.toString(), isNot(contains('diagramViewer: false')));
 
       final MarkdownRenderOptions topLevel = defaults.copyWith(
         headingSemantics: MarkdownHeadingSemantics.topLevel,
@@ -82,11 +84,20 @@ void main() {
       expect(following, isNot(defaults));
       expect(following.hashCode, isNot(defaults.hashCode));
 
+      final MarkdownRenderOptions staticDiagrams = defaults.copyWith(
+        diagramViewer: false,
+      );
+      expect(staticDiagrams.diagramViewer, isFalse);
+      expect(staticDiagrams, isNot(defaults));
+      expect(staticDiagrams.hashCode, isNot(defaults.hashCode));
+      expect(staticDiagrams.toString(), contains('diagramViewer: false'));
+
       final MarkdownRenderOptions allChanged = defaults.copyWith(
         headingSemantics: MarkdownHeadingSemantics.none,
         copyTextStyle: MarkdownTextStyle.rendered,
         virtualizeContainerItems: false,
         followStreamEnd: true,
+        diagramViewer: false,
       );
       expect(
         allChanged,
@@ -96,6 +107,7 @@ void main() {
             copyTextStyle: MarkdownTextStyle.rendered,
             virtualizeContainerItems: false,
             followStreamEnd: true,
+            diagramViewer: false,
           ),
         ),
       );
@@ -103,6 +115,7 @@ void main() {
       expect(allChanged.toString(), contains('copyTextStyle'));
       expect(allChanged.toString(), contains('virtualizeContainerItems'));
       expect(allChanged.toString(), contains('followStreamEnd'));
+      expect(allChanged.toString(), contains('diagramViewer: false'));
     });
 
     testWidgets(
