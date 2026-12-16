@@ -5887,6 +5887,9 @@ final class _HtmlAstBuilder {
         }
         return;
       }
+      if (!holdsChildBlockLists(block)) {
+        return;
+      }
       int childIdx = 0;
       for (final List<MarkdownBlockNode> list in childBlockListsOf(block)) {
         for (int i = 0; i < list.length; i++) {
@@ -8465,6 +8468,14 @@ final class _HtmlAstBuilder {
         ? const <List<MarkdownBlockNode>>[]
         : freezeFreshList<List<MarkdownBlockNode>>(captions);
 
+    bool captionsHoldBlocks = false;
+    for (int c = 0; c < frozenCaptions.length; c++) {
+      if (frozenCaptions[c].isNotEmpty) {
+        captionsHoldBlocks = true;
+        break;
+      }
+    }
+
     if (maxCols == 0) {
       if (frozenCaptions.isNotEmpty) {
         return createFrozenTableNode(
@@ -8475,6 +8486,7 @@ final class _HtmlAstBuilder {
           captions: frozenCaptions,
           span: _spanForElement(tableElem),
           omittedRowCount: omittedRowCount,
+          holdsBlocks: captionsHoldBlocks,
         );
       }
       _blockCount = savedBlockCount;
@@ -8496,6 +8508,8 @@ final class _HtmlAstBuilder {
       promoteFirstRowToHeaders = false;
     }
 
+    bool hasRowSpans = false;
+    bool holdsBlocks = captionsHoldBlocks;
     List<TableCellNode> materializeRow(
       List<HtmlTablePlacedCell<_ParsedCell>> placedRow, {
       required bool boldTh,
@@ -8510,6 +8524,9 @@ final class _HtmlAstBuilder {
         final _ParsedCell cell = p.cell;
         final bool isHeaderCell = forceHeaderFlag || cell.isTh;
         final int effectiveRowspan = clampRowspanToOne ? 1 : p.rowspan;
+        if (effectiveRowspan > 1) {
+          hasRowSpans = true;
+        }
         final List<MarkdownInlineNode> children =
             (boldTh && isHeaderCell && cell.children.isNotEmpty)
             ? _freezeInlines(<MarkdownInlineNode>[
@@ -8521,6 +8538,7 @@ final class _HtmlAstBuilder {
               ])
             : cell.children;
         if (cell.blocks.isNotEmpty) {
+          holdsBlocks = true;
           final List<MarkdownBlockNode> cellBlocks = (boldTh && isHeaderCell)
               ? _boldBlockCellBlocks(cell.blocks, cell.span)
               : cell.blocks;
@@ -8595,6 +8613,8 @@ final class _HtmlAstBuilder {
       captions: frozenCaptions,
       span: _spanForElement(tableElem),
       omittedRowCount: omittedRowCount,
+      hasRowSpans: hasRowSpans,
+      holdsBlocks: holdsBlocks,
     );
   }
 
@@ -11548,6 +11568,9 @@ List<String?> collectResolvedHtmlHeadingSlugs(ResolvedHtmlFragment? fragment) {
       final MarkdownBlockNode b = blocks[i];
       if (b is HeadingNode) {
         out.add(b.slug);
+        continue;
+      }
+      if (!holdsChildBlockLists(b)) {
         continue;
       }
       for (final List<MarkdownBlockNode> list in childBlockListsOf(b)) {

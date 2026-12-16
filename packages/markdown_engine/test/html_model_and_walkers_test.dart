@@ -12,7 +12,7 @@ import 'package:markdown_engine/src/html_block_parser.dart'
 import 'package:markdown_engine/src/inline_parser.dart'
     show FallbackIdCarryOver, Phase2Result, parseInlines;
 import 'package:markdown_engine/src/reconcile.dart'
-    show reconcileBlockIds, reconcileFallbackWindow;
+    show maxIdGenerationInBlock, reconcileBlockIds, reconcileFallbackWindow;
 import 'package:test/test.dart';
 
 SourceSpan _lineSpan(int startLine, int endLine, [int offsetBase = 0]) =>
@@ -185,6 +185,8 @@ void main() {
           ]),
           span: _lineSpan(1, 5),
           rowScopes: rowScopes,
+          hasRowSpans: true,
+          holdsBlocks: true,
         );
 
         final TableNode noCaptionTable = createHtmlTableNode(
@@ -194,6 +196,8 @@ void main() {
           rows: htmlTable.rows,
           span: _lineSpan(1, 5),
           rowScopes: rowScopes,
+          hasRowSpans: true,
+          holdsBlocks: true,
         );
         final TableNode diffRowspanTable = createHtmlTableNode(
           blockId: 't1',
@@ -206,6 +210,8 @@ void main() {
           captions: htmlTable.captions,
           span: _lineSpan(1, 5),
           rowScopes: rowScopes,
+          hasRowSpans: true,
+          holdsBlocks: true,
         );
         final TableNode diffBlockCellTable = createHtmlTableNode(
           blockId: 't1',
@@ -218,6 +224,8 @@ void main() {
           captions: htmlTable.captions,
           span: _lineSpan(1, 5),
           rowScopes: rowScopes,
+          hasRowSpans: true,
+          holdsBlocks: true,
         );
 
         expect(htmlTable.captions, hasLength(1));
@@ -719,6 +727,7 @@ void main() {
             ]),
           ]),
           span: _lineSpan(1, 3),
+          hasRowSpans: true,
         );
         expect(tableHasRowspan(paddedRowspan), isTrue);
         final HtmlTableGrid<TableCellNode> grid = htmlTableGrid(paddedRowspan);
@@ -756,6 +765,7 @@ void main() {
             ]),
           ]),
           span: _lineSpan(1, 3),
+          hasRowSpans: true,
         );
         expect(paddedRowspan.toPlainText(), 'H0\tH1\nA\tB\nC');
       },
@@ -788,6 +798,7 @@ void main() {
             ]),
           ]),
           span: _lineSpan(1, 3),
+          hasRowSpans: true,
         );
         // Include a second (empty) block so `blocksToPlainText` routes through
         // `_writeBlockPlainTextIfNonEmpty` rather than the single-block shortcut.
@@ -1152,6 +1163,7 @@ void main() {
             freezeFreshList(<MarkdownBlockNode>[dupCaption]),
           ]),
           span: _lineSpan(2, 3),
+          holdsBlocks: true,
         );
         attachHtmlRunAttachment(
           tableWithHeadings,
@@ -1427,6 +1439,7 @@ void main() {
             freezeFreshList(<MarkdownBlockNode>[capHeading, capImgPara]),
           ]),
           span: _lineSpan(1, 5),
+          holdsBlocks: true,
         );
 
         expect(childBlockListsOf(table).toList(), hasLength(3));
@@ -1514,6 +1527,7 @@ void main() {
             freezeFreshList(<MarkdownBlockNode>[capBlock]),
           ]),
           span: _lineSpan(1, 4),
+          holdsBlocks: true,
         );
         final MarkdownDocument doc = createFrozenDocument(
           source: 'table',
@@ -2561,5 +2575,194 @@ void main() {
         );
       },
     );
+  });
+
+  group('recorded table facts and leaf-first walkers', () {
+    const MarkdownEngine engine = MarkdownEngine();
+    const MarkdownOptions github = MarkdownOptions.github();
+
+    TableNode htmlTable(String html, {MarkdownOptions options = github}) =>
+        (engine.parse(html, options: options).blocks.single as HtmlBlockNode)
+                .resolvedBlocks
+                .single
+            as TableNode;
+
+    // Mutation: give Markdown tables the unrecorded bit, as the public
+    // constructor does (red: one scan per fact read).
+    test('a Markdown table records no row span and no block, and its plain '
+        'text scans nothing', () {
+      final MarkdownDocument doc = engine.parse(
+        '| a | b |\n|---|---|\n| 1 | 2 |\n|  | x |\n',
+      );
+      final TableNode table = doc.blocks.single as TableNode;
+      final ((bool, bool, String, String), int) read = countTableFactScans(
+        () => (
+          tableHasRowspan(table),
+          tableHoldsBlocks(table),
+          table.toPlainText(),
+          doc.toPlainText(),
+        ),
+      );
+      expect(read.$1, (false, false, 'a\tb\n1\t2\n\tx', 'a\tb\n1\t2\n\tx'));
+      expect(read.$2, 0);
+    });
+
+    // Mutations: drop `hasRowSpans` or `holdsBlocks` from the converter's
+    // `createFrozenTableNode` call (red: the fact reads false, and the
+    // build's assert that the facts match the cells fails); record them on
+    // every HTML table (red: the plain table reads true).
+    test('the HTML converter records a row span and a block cell, and a '
+        'shifted or rebound copy keeps them', () {
+      final TableNode spans = htmlTable(
+        '<table>\n<tr><td rowspan="2">A</td><td>B</td></tr>\n'
+        '<tr><td>C</td></tr>\n</table>\n',
+      );
+      final TableNode blocks = htmlTable(
+        '<table>\n<tr><td><p>A</p></td><td>B</td></tr>\n</table>\n',
+      );
+      final TableNode captioned = htmlTable(
+        '<table>\n<caption><p>Cap</p></caption>\n'
+        '<tr><td>A</td></tr>\n</table>\n',
+        options: github.copyWith(htmlTagSet: MarkdownHtmlTagSet.engine),
+      );
+      final TableNode plain = htmlTable(
+        '<table>\n<tr><td>A</td><td>B</td></tr>\n</table>\n',
+      );
+      final (List<(bool, bool)>, int) facts = countTableFactScans(
+        () => <(bool, bool)>[
+          for (final TableNode t in <TableNode>[
+            spans,
+            blocks,
+            captioned,
+            plain,
+            spans.shiftSpan(7, 1),
+            blocks.shiftSpan(7, 1),
+            rebindFrozenTable(spans, blockId: 'other', contentIdentity: null),
+            rebindFrozenTable(
+              blocks,
+              headers: rawTableHeaders(blocks),
+              rows: rawTableRows(blocks),
+              captions: rawTableCaptions(blocks),
+              contentIdentity: null,
+            ),
+          ])
+            (tableHasRowspan(t), tableHoldsBlocks(t)),
+        ],
+      );
+      expect(facts.$1, <(bool, bool)>[
+        (true, false),
+        (false, true),
+        (false, true),
+        (false, false),
+        (true, false),
+        (false, true),
+        (true, false),
+        (false, true),
+      ]);
+      expect(facts.$2, 0);
+    });
+
+    // Mutation: read the recorded bits on a table from the public
+    // constructor (red: its row span and caption read false).
+    test('a table from the public constructor scans its cells', () {
+      const TableNode spans = TableNode(
+        blockId: 't1',
+        rows: <List<TableCellNode>>[
+          <TableCellNode>[
+            TableCellNode(
+              children: <MarkdownInlineNode>[TextNode('A')],
+              rowspan: 2,
+            ),
+            TableCellNode(children: <MarkdownInlineNode>[TextNode('B')]),
+          ],
+          <TableCellNode>[
+            TableCellNode(),
+            TableCellNode(children: <MarkdownInlineNode>[TextNode('C')]),
+          ],
+        ],
+      );
+      final TableNode captioned = TableNode(
+        blockId: 't2',
+        rows: const <List<TableCellNode>>[
+          <TableCellNode>[
+            TableCellNode(children: <MarkdownInlineNode>[TextNode('A')]),
+          ],
+        ],
+        captions: <List<MarkdownBlockNode>>[
+          <MarkdownBlockNode>[_para('cap', 'Cap')],
+        ],
+      );
+      final ((bool, bool, bool, String, String), int) read =
+          countTableFactScans(
+            () => (
+              tableHasRowspan(spans),
+              tableHoldsBlocks(spans),
+              tableHoldsBlocks(captioned),
+              spans.toPlainText(),
+              captioned.toPlainText(),
+            ),
+          );
+      expect(read.$1, (true, false, true, 'A\tB\nC', 'Cap\nA'));
+      expect(read.$2, greaterThanOrEqualTo(3));
+    });
+
+    // Mutation: drop the `holdsChildBlockLists` test from any one walker
+    // named below (red: that walker's visit count is above zero).
+    test('every block walker skips leaves and inline-only tables without a '
+        'child-list visit', () {
+      final MarkdownDocument doc = engine.parse(
+        '# Title\n\npara\n\n```\ncode\n```\n\n---\n\n'
+        '| a | b |\n|---|---|\n| 1 | 2 |\n\n## End\n',
+      );
+      final List<MarkdownBlockNode> blocks = doc.blocks;
+      final Map<String, Object? Function()> walkers =
+          <String, Object? Function()>{
+            'countTotalBlocks': () => countTotalBlocks(blocks),
+            'containsHeadingInBlocks': () =>
+                blocks.map(blockContainsHeading).toList(),
+            'collectOutlineFromBlocks': () => collectOutlineFromBlocks(
+              blocks,
+              options: const MarkdownOptions(),
+            ).length,
+            'everyDocumentHeading': () => everyDocumentHeading(
+              blocks,
+              const <FootnoteDefinitionNode>[],
+              (HeadingNode h) => true,
+            ),
+            'maxIdGenerationInBlock': () =>
+                blocks.map(maxIdGenerationInBlock).toList(),
+          };
+      for (final MapEntry<String, Object? Function()> walker
+          in walkers.entries) {
+        final (Object?, int) run = countChildBlockListVisits(walker.value);
+        expect(run.$2, 0, reason: walker.key);
+      }
+      expect(countTotalBlocks(blocks), 6);
+      expect(
+        collectOutlineFromBlocks(
+          blocks,
+          options: const MarkdownOptions(),
+        ).map((MarkdownOutlineItem o) => o.text),
+        <String>['Title', 'End'],
+      );
+
+      // A heading inside a block cell is still found, through one visit of
+      // the table and one of its cell's paragraph-free list.
+      final TableNode cellHeading = htmlTable(
+        '<table>\n<tr><td><h3>Inner</h3></td><td>B</td></tr>\n</table>\n',
+      );
+      final (List<MarkdownOutlineItem>, int) outline =
+          countChildBlockListVisits(
+            () => collectOutlineFromBlocks(<MarkdownBlockNode>[
+              cellHeading,
+            ], options: const MarkdownOptions()),
+          );
+      expect(outline.$1.map((MarkdownOutlineItem o) => o.text), <String>[
+        'Inner',
+      ]);
+      expect(outline.$2, 1);
+      expect(blockContainsHeading(cellHeading), isTrue);
+      expect(countTotalBlocks(<MarkdownBlockNode>[cellHeading]), 2);
+    });
   });
 }

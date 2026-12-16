@@ -11,7 +11,10 @@ int countTotalBlocks(List<MarkdownBlockNode> blocks) {
   void walk(List<MarkdownBlockNode> list) {
     for (int i = 0; i < list.length; i++) {
       total++;
-      forEachChildBlockList(list[i], walk);
+      final MarkdownBlockNode b = list[i];
+      if (holdsChildBlockLists(b)) {
+        forEachChildBlockList(b, walk);
+      }
     }
   }
 
@@ -27,13 +30,10 @@ bool blockContainsHeading(MarkdownBlockNode block) {
   if (block is HtmlBlockNode) {
     return rawPreResolvedHtmlFragment(block)?.hasHeadings ?? false;
   }
-  bool found = false;
-  forEachChildBlockList(block, (List<MarkdownBlockNode> children) {
-    if (!found && containsHeadingInBlocks(children)) {
-      found = true;
-    }
-  });
-  return found;
+  if (!holdsChildBlockLists(block)) {
+    return false;
+  }
+  return _HeadingSearch().inBlock(block);
 }
 
 /// Returns whether any block in [blocks] or its nested containers is a
@@ -45,6 +45,43 @@ bool containsHeadingInBlocks(List<MarkdownBlockNode> blocks) {
     }
   }
   return false;
+}
+
+/// One search for a heading below a container, with one visitor closure,
+/// torn off once, for every container it descends.
+final class _HeadingSearch {
+  /// Whether a heading was found; once set, every enclosing container
+  /// reports it.
+  bool _found = false;
+
+  late final void Function(List<MarkdownBlockNode>) _visitChildren = _visit;
+
+  void _visit(List<MarkdownBlockNode> children) {
+    if (_found) {
+      return;
+    }
+    for (int i = 0; i < children.length; i++) {
+      if (inBlock(children[i])) {
+        _found = true;
+        return;
+      }
+    }
+  }
+
+  /// Whether [block] or a block nested in it is a heading.
+  bool inBlock(MarkdownBlockNode block) {
+    if (block is HeadingNode) {
+      return true;
+    }
+    if (block is HtmlBlockNode) {
+      return rawPreResolvedHtmlFragment(block)?.hasHeadings ?? false;
+    }
+    if (!holdsChildBlockLists(block)) {
+      return false;
+    }
+    forEachChildBlockList(block, _visitChildren);
+    return _found;
+  }
 }
 
 /// Returns whether normalized `text[start..end)` contains a `[...]:` token
@@ -189,7 +226,7 @@ List<MarkdownOutlineItem> collectOutlineFromBlocks(
   required MarkdownOptions options,
 }) {
   final List<MarkdownOutlineItem> out = <MarkdownOutlineItem>[];
-  _collectOutlineInto(blocks, 0, 0, options, out);
+  _OutlineCollector(options, out).collect(blocks, 0, 0);
   return freezeFreshList(out);
 }
 
@@ -226,66 +263,77 @@ List<MarkdownOutlineItem>? collectTopLevelOutline(
   return null;
 }
 
-/// Appends the outline entries of [list] to [out] in document order, shifting
-/// each heading's span by the accumulated container child deltas
-/// [offsetDelta] and [lineDelta].
-void _collectOutlineInto(
-  List<MarkdownBlockNode> list,
-  int offsetDelta,
-  int lineDelta,
-  MarkdownOptions options,
-  List<MarkdownOutlineItem> out, {
-  bool inHtmlBlock = false,
-}) {
-  for (int i = 0; i < list.length; i++) {
-    final MarkdownBlockNode b = list[i];
-    if (b is HeadingNode) {
-      final bool hasExplicit =
-          (options.explicitHeadingIds ||
-              (inHtmlBlock && options.resolveHtml)) &&
-          b.explicitId != null;
-      if (options.headingSlugs || hasExplicit) {
-        final SourceSpan span = (offsetDelta == 0 && lineDelta == 0)
-            ? b.span
-            : b.span.shift(offsetDelta, lineDelta);
-        out.add(
-          MarkdownOutlineItem(
-            text: b.text,
-            level: b.level,
-            line: span.startLine,
-            slug:
-                b.slug ??
-                slugifyHeadingText(
-                  htmlHeadingGroupSlugTextOf(b) ?? b.text,
-                  style: options.headingSlugStyle,
-                ),
-            span: span,
-          ),
-        );
-      }
-      continue;
-    }
-    final bool childInHtmlBlock = inHtmlBlock || b is HtmlBlockNode;
-    if (b is HtmlBlockNode) {
-      final ResolvedHtmlFragment? pre = rawPreResolvedHtmlFragment(b);
-      if (pre == null || !pre.hasHeadings) {
+/// Appends the outline entries of a block list to [out] in document order,
+/// shifting each heading's span by the accumulated container child deltas.
+///
+/// One collector walks a whole tree with one visitor closure, torn off once,
+/// so a container's descent allocates neither a closure nor its context.
+final class _OutlineCollector {
+  _OutlineCollector(this.options, this.out);
+
+  final MarkdownOptions options;
+  final List<MarkdownOutlineItem> out;
+
+  /// Whether the list being walked sits inside an HTML block.
+  bool _inHtmlBlock = false;
+
+  late final void Function(List<MarkdownBlockNode>, int, int) _visitChildren =
+      collect;
+
+  /// Appends the entries of [list], whose blocks are stored with the deltas
+  /// [offsetDelta] and [lineDelta].
+  void collect(List<MarkdownBlockNode> list, int offsetDelta, int lineDelta) {
+    for (int i = 0; i < list.length; i++) {
+      final MarkdownBlockNode b = list[i];
+      if (b is HeadingNode) {
+        _add(b, offsetDelta, lineDelta);
         continue;
       }
-    }
-    forEachChildBlockListWithDeltas(b, offsetDelta, lineDelta, (
-      List<MarkdownBlockNode> children,
-      int childOffD,
-      int childLineD,
-    ) {
-      _collectOutlineInto(
-        children,
-        childOffD,
-        childLineD,
-        options,
-        out,
-        inHtmlBlock: childInHtmlBlock,
+      final bool isHtmlBlock = b is HtmlBlockNode;
+      if (isHtmlBlock) {
+        final ResolvedHtmlFragment? pre = rawPreResolvedHtmlFragment(b);
+        if (pre == null || !pre.hasHeadings) {
+          continue;
+        }
+      } else if (!holdsChildBlockLists(b)) {
+        continue;
+      }
+      final bool outer = _inHtmlBlock;
+      _inHtmlBlock = outer || isHtmlBlock;
+      forEachChildBlockListWithDeltas(
+        b,
+        offsetDelta,
+        lineDelta,
+        _visitChildren,
       );
-    });
+      _inHtmlBlock = outer;
+    }
+  }
+
+  void _add(HeadingNode b, int offsetDelta, int lineDelta) {
+    final bool hasExplicit =
+        (options.explicitHeadingIds || (_inHtmlBlock && options.resolveHtml)) &&
+        b.explicitId != null;
+    if (!options.headingSlugs && !hasExplicit) {
+      return;
+    }
+    final SourceSpan span = (offsetDelta == 0 && lineDelta == 0)
+        ? b.span
+        : b.span.shift(offsetDelta, lineDelta);
+    out.add(
+      MarkdownOutlineItem(
+        text: b.text,
+        level: b.level,
+        line: span.startLine,
+        slug:
+            b.slug ??
+            slugifyHeadingText(
+              htmlHeadingGroupSlugTextOf(b) ?? b.text,
+              style: options.headingSlugStyle,
+            ),
+        span: span,
+      ),
+    );
   }
 }
 
@@ -1170,11 +1218,24 @@ final class _LazyRemoteImageCollector {
       case ListItemNode():
         walkBlocks(rawListItemChildren(b));
       case TableNode():
+        final List<TableCellNode> headers = rawTableHeaders(b);
+        final List<List<TableCellNode>> rows = rawTableRows(b);
+        if (!tableHoldsBlocks(b)) {
+          for (int j = 0; j < headers.length; j++) {
+            walkInlines(rawTableCellInlines(headers[j]));
+          }
+          for (int r = 0; r < rows.length; r++) {
+            final List<TableCellNode> row = rows[r];
+            for (int c = 0; c < row.length; c++) {
+              walkInlines(rawTableCellInlines(row[c]));
+            }
+          }
+          return;
+        }
         final List<List<MarkdownBlockNode>> captions = rawTableCaptions(b);
         for (int c = 0; c < captions.length; c++) {
           walkBlocks(captions[c]);
         }
-        final List<TableCellNode> headers = rawTableHeaders(b);
         for (int j = 0; j < headers.length; j++) {
           final List<MarkdownBlockNode> cellBlocks = rawTableCellBlocks(
             headers[j],
@@ -1184,7 +1245,6 @@ final class _LazyRemoteImageCollector {
           }
           walkInlines(rawTableCellInlines(headers[j]));
         }
-        final List<List<TableCellNode>> rows = rawTableRows(b);
         for (int r = 0; r < rows.length; r++) {
           final List<TableCellNode> row = rows[r];
           for (int c = 0; c < row.length; c++) {
@@ -1258,6 +1318,39 @@ bool everyDocumentHeading(
   List<FootnoteDefinitionNode> footnotes,
   bool Function(HeadingNode) predicate,
 ) {
+  final _EveryHeadingWalk walk = _EveryHeadingWalk(predicate);
+  if (!walk.walkList(blocks)) {
+    return false;
+  }
+  for (int i = 0; i < footnotes.length; i++) {
+    final FootnoteDefinitionNode fn = footnotes[i];
+    if (fn.index == 0 && !walk.walkList(rawFootnoteDefChildren(fn))) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// One [everyDocumentHeading] walk, with one visitor closure, torn off once,
+/// for every container it descends.
+final class _EveryHeadingWalk {
+  _EveryHeadingWalk(this.predicate);
+
+  final bool Function(HeadingNode) predicate;
+
+  /// Cleared once [predicate] returns `false`; the walk then stops.
+  bool _ok = true;
+
+  late final void Function(List<MarkdownBlockNode>) _visitChildren = _visit;
+
+  void _visit(List<MarkdownBlockNode> children) {
+    if (_ok && !walkList(children)) {
+      _ok = false;
+    }
+  }
+
+  /// Visits the headings of [list] and its nested containers in document
+  /// order, returning `false` once [predicate] does.
   bool walkList(List<MarkdownBlockNode> list) {
     for (int i = 0; i < list.length; i++) {
       final MarkdownBlockNode b = list[i];
@@ -1267,29 +1360,16 @@ bool everyDocumentHeading(
         }
         continue;
       }
-      bool ok = true;
-      forEachChildBlockList(b, (List<MarkdownBlockNode> children) {
-        if (ok && !walkList(children)) {
-          ok = false;
-        }
-      });
-      if (!ok) {
+      if (!holdsChildBlockLists(b)) {
+        continue;
+      }
+      forEachChildBlockList(b, _visitChildren);
+      if (!_ok) {
         return false;
       }
     }
     return true;
   }
-
-  if (!walkList(blocks)) {
-    return false;
-  }
-  for (int i = 0; i < footnotes.length; i++) {
-    final FootnoteDefinitionNode fn = footnotes[i];
-    if (fn.index == 0 && !walkList(rawFootnoteDefChildren(fn))) {
-      return false;
-    }
-  }
-  return true;
 }
 
 /// Materializes lazy [HeadingNode.slug] values across [blocks] and uncited

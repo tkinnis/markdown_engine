@@ -619,6 +619,26 @@ const int _tableCellHtmlHeaderBit = 2;
 /// Where the cell's `rowspan` count starts in [TableCellNode._flags].
 const int _tableCellRowspanShift = 2;
 
+/// The frozen-lists bit of [TableNode._flags].
+const int _tableFrozenBit = 1;
+
+/// The bit of [TableNode._flags] recording that a cell spans more than one
+/// row.
+const int _tableHasRowSpansBit = 2;
+
+/// The bit of [TableNode._flags] recording that a caption or a cell holds
+/// blocks.
+const int _tableHoldsBlocksBit = 4;
+
+/// The bit of [TableNode._flags] marking a table whose row-span and
+/// block facts are not recorded, so readers scan its cells.
+const int _tableFactsUnrecordedBit = 8;
+
+/// The recorded-fact bits of [TableNode._flags], which every copy of a table
+/// keeps.
+const int _tableFactBits =
+    _tableHasRowSpansBit | _tableHoldsBlocksBit | _tableFactsUnrecordedBit;
+
 /// Single cell within a [TableNode] header or body row.
 @immutable
 final class TableCellNode {
@@ -1749,7 +1769,8 @@ final class HeadingNode extends MarkdownBlockNode {
   }
 }
 
-/// The frozen-children bit of [ParagraphNode._flags].
+/// The frozen-children bit of [ParagraphNode._flags]: the children list is
+/// unmodifiable, so a read at zero deltas may return it as it is.
 const int _paragraphFrozenBit = 1;
 
 /// Where the paragraph kind code starts in [ParagraphNode._flags].
@@ -1788,6 +1809,9 @@ final class ParagraphNode extends MarkdownBlockNode {
        _childLineDelta = 0,
        _flags = _paragraphFrozenBit | (kind << _paragraphKindShift);
 
+  /// A paragraph over [children] with the child deltas given; [flags] are
+  /// those of the paragraph whose children list it shares, so the frozen bit
+  /// still describes that list.
   const ParagraphNode._shifted({
     required super.blockId,
     required List<MarkdownInlineNode> children,
@@ -1799,7 +1823,7 @@ final class ParagraphNode extends MarkdownBlockNode {
   }) : _children = children,
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
-       _flags = flags & ~_paragraphFrozenBit;
+       _flags = flags;
 
   final List<MarkdownInlineNode> _children;
   final int _childOffsetDelta;
@@ -2643,8 +2667,10 @@ final class TableNode extends MarkdownBlockNode {
        _omittedRowCount = 0,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
-       _frozen = false;
+       _flags = _tableFactsUnrecordedBit;
 
+  /// A frozen table whose [facts] record its row spans and block cells, as
+  /// the [TableNode._flags] fact bits.
   const TableNode._frozen({
     required super.blockId,
     required List<TableAlignment> alignments,
@@ -2652,6 +2678,7 @@ final class TableNode extends MarkdownBlockNode {
     required List<List<TableCellNode>> rows,
     List<List<MarkdownBlockNode>> captions = const <List<MarkdownBlockNode>>[],
     required super.span,
+    required int facts,
     int omittedRowCount = 0,
     super.contentIdentity,
   }) : _alignments = alignments,
@@ -2661,8 +2688,11 @@ final class TableNode extends MarkdownBlockNode {
        _omittedRowCount = omittedRowCount,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
-       _frozen = true;
+       _flags = _tableFrozenBit | facts;
 
+  /// A table over the given lists with the child deltas given; [flags]
+  /// carry the table's facts, and the frozen bit only when the lists are
+  /// frozen ones another table shares.
   const TableNode._shifted({
     required super.blockId,
     required List<TableAlignment> alignments,
@@ -2672,6 +2702,7 @@ final class TableNode extends MarkdownBlockNode {
     required super.span,
     required int childOffsetDelta,
     required int childLineDelta,
+    required int flags,
     int omittedRowCount = 0,
     super.contentIdentity,
   }) : _alignments = alignments,
@@ -2681,11 +2712,12 @@ final class TableNode extends MarkdownBlockNode {
        _omittedRowCount = omittedRowCount,
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
-       _frozen = false;
+       _flags = flags;
 
   /// A copy of [source] with [span], child deltas and [contentIdentity]
   /// replaced. The copied fields are read after the copy is allocated, so a
-  /// shift holds none of them across the allocation.
+  /// shift holds none of them across the allocation; the copy shares
+  /// [source]'s lists and so keeps its flags, frozen bit included.
   @pragma('vm:prefer-inline')
   TableNode._shiftedCopy(
     TableNode source, {
@@ -2700,7 +2732,7 @@ final class TableNode extends MarkdownBlockNode {
        _omittedRowCount = source._omittedRowCount,
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
-       _frozen = false,
+       _flags = source._flags,
        super(blockId: source.blockId);
 
   final List<TableAlignment> _alignments;
@@ -2710,7 +2742,21 @@ final class TableNode extends MarkdownBlockNode {
   final int _omittedRowCount;
   final int _childOffsetDelta;
   final int _childLineDelta;
-  final bool _frozen;
+
+  /// Packed table facts:
+  ///
+  /// - bit 0 (value `1`): the lists are unmodifiable, so a read at zero
+  ///   deltas may return them as they are;
+  /// - bit 1 (value `2`): some cell spans more than one row;
+  /// - bit 2 (value `4`): some caption or cell holds blocks;
+  /// - bit 3 (value `8`): bits 1 and 2 are not recorded, as for a table
+  ///   built through the public constructor, so readers scan the cells.
+  ///
+  /// Only the HTML converter records bits 1 and 2 as set; a Markdown table
+  /// records both clear, and every copy keeps the bits of its source.
+  final int _flags;
+
+  bool get _frozen => (_flags & _tableFrozenBit) != 0;
 
   /// Number of trailing rows omitted after reaching
   /// `MarkdownBudgets.maxHtmlTableRows` (`0` when no rows were omitted).
@@ -2807,10 +2853,11 @@ final class TableNode extends MarkdownBlockNode {
     for (int i = 0; i < _alignments.length; i++) {
       h = _hashCombine(h, _alignments[i].index);
     }
-    h = _hashCombine(h, _tableRowContentHash(_headers));
+    final bool holdsBlocks = tableHoldsBlocks(this);
+    h = _hashCombine(h, _tableRowContentHash(_headers, holdsBlocks));
     h = _hashCombine(h, _rows.length);
     for (int r = 0; r < _rows.length; r++) {
-      h = _hashCombine(h, _tableRowContentHash(_rows[r]));
+      h = _hashCombine(h, _tableRowContentHash(_rows[r], holdsBlocks));
     }
     if (_captions.isNotEmpty) {
       h = _hashCombine(h, 47 ^ _captions.length);
@@ -2827,6 +2874,10 @@ final class TableNode extends MarkdownBlockNode {
   @override
   String toPlainText() {
     final StringBuffer out = StringBuffer();
+    if (!tableHoldsBlocks(this) && !tableHasRowspan(this)) {
+      _writeInlineTablePlainText(out, _headers, _rows);
+      return out.toString();
+    }
     bool wroteAny = false;
     for (int c = 0; c < _captions.length; c++) {
       final String capText = _blocksToPlainText(_captions[c]);
@@ -2979,6 +3030,7 @@ final class _HtmlTableNode extends TableNode {
     super.captions,
     required super.span,
     required this.rowScopes,
+    required super.facts,
     super.omittedRowCount,
     super.contentIdentity,
   }) : super._frozen();
@@ -2993,6 +3045,7 @@ final class _HtmlTableNode extends TableNode {
     required super.childOffsetDelta,
     required super.childLineDelta,
     required this.rowScopes,
+    required super.flags,
     super.omittedRowCount,
     super.contentIdentity,
   }) : super._shifted();
@@ -6030,6 +6083,202 @@ String _inlinesToPlainText(List<MarkdownInlineNode> nodes) {
   return out.toString();
 }
 
+/// Writes [block], a table whose captions or cells hold blocks or whose
+/// cells span rows, to [out] when it has text, as
+/// [_writeBlockPlainTextIfNonEmpty] does.
+bool _writeHtmlTablePlainTextIfNonEmpty(
+  StringBuffer out,
+  TableNode block, {
+  required bool hasWritten,
+  required String separator,
+}) {
+  final List<List<MarkdownBlockNode>> captions = block._captions;
+  final List<TableCellNode> headers = block._headers;
+  final List<List<TableCellNode>> rows = block._rows;
+  bool hasCaptionText = false;
+  for (int c = 0; c < captions.length; c++) {
+    if (_blocksToPlainText(captions[c]).isNotEmpty) {
+      hasCaptionText = true;
+      break;
+    }
+  }
+  bool cellHasText(TableCellNode cell) {
+    final List<MarkdownBlockNode> cellBlocks = rawTableCellBlocks(cell);
+    if (cell._children.isEmpty && cellBlocks.isNotEmpty) {
+      return _blocksToPlainText(cellBlocks).isNotEmpty;
+    }
+    return _hasNonEmptyInlinePlainText(cell._children);
+  }
+
+  void writeCell(TableCellNode cell) {
+    final List<MarkdownBlockNode> cellBlocks = rawTableCellBlocks(cell);
+    if (cell._children.isEmpty && cellBlocks.isNotEmpty) {
+      out.write(_blocksToPlainText(cellBlocks));
+    } else {
+      _writeInlinesPlainText(out, cell._children);
+    }
+  }
+
+  if (tableHasRowspan(block)) {
+    final HtmlTableGrid<TableCellNode> grid = htmlTableGrid(block);
+    final List<List<HtmlTablePlacedCell<TableCellNode>>> gridRows = grid.rows;
+    bool gridRowHasText(List<HtmlTablePlacedCell<TableCellNode>> row) {
+      if (row.length > 1) {
+        return true;
+      }
+      return row.length == 1 && cellHasText(row[0].cell);
+    }
+
+    final bool nonEmpty =
+        hasCaptionText ||
+        gridRows.length > 1 ||
+        (gridRows.length == 1 && gridRowHasText(gridRows[0]));
+    if (!nonEmpty) {
+      return false;
+    }
+    if (hasWritten) {
+      out.write(separator);
+    }
+    bool wroteAny = false;
+    for (int c = 0; c < captions.length; c++) {
+      final String capText = _blocksToPlainText(captions[c]);
+      if (capText.isNotEmpty) {
+        if (wroteAny) {
+          out.write('\n');
+        }
+        out.write(capText);
+        wroteAny = true;
+      }
+    }
+    for (int r = 0; r < gridRows.length; r++) {
+      if (wroteAny) {
+        out.write('\n');
+      }
+      final List<HtmlTablePlacedCell<TableCellNode>> rowCells = gridRows[r];
+      for (int i = 0; i < rowCells.length; i++) {
+        if (i > 0) {
+          out.write('\t');
+        }
+        writeCell(rowCells[i].cell);
+      }
+      wroteAny = true;
+    }
+    return true;
+  }
+
+  bool rowHasText(List<TableCellNode> row) {
+    int activeCells = 0;
+    bool hasNonEmpty = false;
+    forEachActiveTableCell(row, (TableCellNode cell, int col, int span) {
+      activeCells++;
+      if (!hasNonEmpty && cellHasText(cell)) {
+        hasNonEmpty = true;
+      }
+    });
+    return activeCells > 1 || hasNonEmpty;
+  }
+
+  final bool nonEmpty =
+      hasCaptionText ||
+      (headers.isNotEmpty && (rows.isNotEmpty || rowHasText(headers))) ||
+      rows.length > 1 ||
+      (rows.length == 1 && rowHasText(rows[0]));
+  if (!nonEmpty) {
+    return false;
+  }
+  if (hasWritten) {
+    out.write(separator);
+  }
+  bool wroteAny = false;
+  for (int c = 0; c < captions.length; c++) {
+    final String capText = _blocksToPlainText(captions[c]);
+    if (capText.isNotEmpty) {
+      if (wroteAny) {
+        out.write('\n');
+      }
+      out.write(capText);
+      wroteAny = true;
+    }
+  }
+  void writeRow(List<TableCellNode> row) {
+    bool first = true;
+    forEachActiveTableCell(row, (TableCellNode cell, int col, int span) {
+      if (!first) {
+        out.write('\t');
+      }
+      first = false;
+      writeCell(cell);
+    });
+  }
+
+  if (headers.isNotEmpty) {
+    if (wroteAny) {
+      out.write('\n');
+    }
+    writeRow(headers);
+    wroteAny = true;
+  }
+  for (int r = 0; r < rows.length; r++) {
+    if (wroteAny) {
+      out.write('\n');
+    }
+    writeRow(rows[r]);
+    wroteAny = true;
+  }
+  return true;
+}
+
+/// Writes the header row [headers] and the body [rows] of a table whose
+/// cells hold inlines only and span one row, one line per row with the
+/// active cells tab-separated.
+void _writeInlineTablePlainText(
+  StringBuffer out,
+  List<TableCellNode> headers,
+  List<List<TableCellNode>> rows,
+) {
+  if (headers.isNotEmpty) {
+    _writeInlineTableRowPlainText(out, headers);
+  }
+  for (int r = 0; r < rows.length; r++) {
+    if (headers.isNotEmpty || r > 0) {
+      out.write('\n');
+    }
+    _writeInlineTableRowPlainText(out, rows[r]);
+  }
+}
+
+/// Writes the active cells of [row], whose cells hold inlines only, to [out]
+/// tab-separated, visiting the cells [forEachActiveTableCell] visits.
+void _writeInlineTableRowPlainText(StringBuffer out, List<TableCellNode> row) {
+  final int length = row.length;
+  int i = 0;
+  while (i < length) {
+    final TableCellNode cell = row[i];
+    if (i > 0) {
+      out.write('\t');
+    }
+    _writeInlinesPlainText(out, cell._children);
+    final int span = cell.colspan;
+    i++;
+    if (span > 1) {
+      i = _afterCoveredFillers(row, i, span, length);
+    }
+  }
+}
+
+/// Whether [row], whose cells hold inlines only, writes plain text: it has
+/// more than one active cell, or its one active cell has text.
+bool _inlineTableRowHasText(List<TableCellNode> row) {
+  final int length = row.length;
+  if (length == 0) {
+    return false;
+  }
+  final TableCellNode first = row[0];
+  final int span = first.colspan;
+  final int next = span > 1 ? _afterCoveredFillers(row, 1, span, length) : 1;
+  return next < length || _hasNonEmptyInlinePlainText(first._children);
+}
+
 bool _writeBlockPlainTextIfNonEmpty(
   StringBuffer out,
   MarkdownBlockNode block, {
@@ -6090,140 +6339,28 @@ bool _writeBlockPlainTextIfNonEmpty(
       out.write(block.latex);
       return true;
     case TableNode():
-      final List<List<MarkdownBlockNode>> captions = block._captions;
+      if (tableHoldsBlocks(block) || tableHasRowspan(block)) {
+        return _writeHtmlTablePlainTextIfNonEmpty(
+          out,
+          block,
+          hasWritten: hasWritten,
+          separator: separator,
+        );
+      }
       final List<TableCellNode> headers = block._headers;
       final List<List<TableCellNode>> rows = block._rows;
-      bool hasCaptionText = false;
-      for (int c = 0; c < captions.length; c++) {
-        if (_blocksToPlainText(captions[c]).isNotEmpty) {
-          hasCaptionText = true;
-          break;
-        }
-      }
-      bool cellHasText(TableCellNode cell) {
-        final List<MarkdownBlockNode> cellBlocks = rawTableCellBlocks(cell);
-        if (cell._children.isEmpty && cellBlocks.isNotEmpty) {
-          return _blocksToPlainText(cellBlocks).isNotEmpty;
-        }
-        return _hasNonEmptyInlinePlainText(cell._children);
-      }
-
-      void writeCell(TableCellNode cell) {
-        final List<MarkdownBlockNode> cellBlocks = rawTableCellBlocks(cell);
-        if (cell._children.isEmpty && cellBlocks.isNotEmpty) {
-          out.write(_blocksToPlainText(cellBlocks));
-        } else {
-          _writeInlinesPlainText(out, cell._children);
-        }
-      }
-
-      if (tableHasRowspan(block)) {
-        final HtmlTableGrid<TableCellNode> grid = htmlTableGrid(block);
-        final List<List<HtmlTablePlacedCell<TableCellNode>>> gridRows =
-            grid.rows;
-        bool gridRowHasText(List<HtmlTablePlacedCell<TableCellNode>> row) {
-          if (row.length > 1) {
-            return true;
-          }
-          return row.length == 1 && cellHasText(row[0].cell);
-        }
-
-        final bool nonEmpty =
-            hasCaptionText ||
-            gridRows.length > 1 ||
-            (gridRows.length == 1 && gridRowHasText(gridRows[0]));
-        if (!nonEmpty) {
-          return false;
-        }
-        if (hasWritten) {
-          out.write(separator);
-        }
-        bool wroteAny = false;
-        for (int c = 0; c < captions.length; c++) {
-          final String capText = _blocksToPlainText(captions[c]);
-          if (capText.isNotEmpty) {
-            if (wroteAny) {
-              out.write('\n');
-            }
-            out.write(capText);
-            wroteAny = true;
-          }
-        }
-        for (int r = 0; r < gridRows.length; r++) {
-          if (wroteAny) {
-            out.write('\n');
-          }
-          final List<HtmlTablePlacedCell<TableCellNode>> rowCells = gridRows[r];
-          for (int i = 0; i < rowCells.length; i++) {
-            if (i > 0) {
-              out.write('\t');
-            }
-            writeCell(rowCells[i].cell);
-          }
-          wroteAny = true;
-        }
-        return true;
-      }
-
-      bool rowHasText(List<TableCellNode> row) {
-        int activeCells = 0;
-        bool hasNonEmpty = false;
-        forEachActiveTableCell(row, (TableCellNode cell, int col, int span) {
-          activeCells++;
-          if (!hasNonEmpty && cellHasText(cell)) {
-            hasNonEmpty = true;
-          }
-        });
-        return activeCells > 1 || hasNonEmpty;
-      }
-
       final bool nonEmpty =
-          hasCaptionText ||
-          (headers.isNotEmpty && (rows.isNotEmpty || rowHasText(headers))) ||
+          (headers.isNotEmpty &&
+              (rows.isNotEmpty || _inlineTableRowHasText(headers))) ||
           rows.length > 1 ||
-          (rows.length == 1 && rowHasText(rows[0]));
+          (rows.length == 1 && _inlineTableRowHasText(rows[0]));
       if (!nonEmpty) {
         return false;
       }
       if (hasWritten) {
         out.write(separator);
       }
-      bool wroteAny = false;
-      for (int c = 0; c < captions.length; c++) {
-        final String capText = _blocksToPlainText(captions[c]);
-        if (capText.isNotEmpty) {
-          if (wroteAny) {
-            out.write('\n');
-          }
-          out.write(capText);
-          wroteAny = true;
-        }
-      }
-      void writeRow(List<TableCellNode> row) {
-        bool first = true;
-        forEachActiveTableCell(row, (TableCellNode cell, int col, int span) {
-          if (!first) {
-            out.write('\t');
-          }
-          first = false;
-          writeCell(cell);
-        });
-      }
-
-      if (headers.isNotEmpty) {
-        if (wroteAny) {
-          out.write('\n');
-        }
-        writeRow(headers);
-        wroteAny = true;
-      }
-      for (int r = 0; r < rows.length; r++) {
-        if (wroteAny) {
-          out.write('\n');
-        }
-        writeRow(rows[r]);
-        wroteAny = true;
-      }
+      _writeInlineTablePlainText(out, headers, rows);
       return true;
     case ListNode():
       final List<ListItemNode> items = block._items;
@@ -7053,6 +7190,11 @@ TableCellNode rebindFrozenTableCell(
   );
 }
 
+/// Package-internal: builds a frozen [TableNode] that records
+/// [hasRowSpans] and [holdsBlocks] as its row-span and block facts.
+///
+/// A Markdown table passes neither: its cells span one row and hold inlines
+/// only. The HTML converter passes what its placement found.
 TableNode createFrozenTableNode({
   required String blockId,
   required List<TableAlignment> alignments,
@@ -7062,16 +7204,41 @@ TableNode createFrozenTableNode({
   required SourceSpan span,
   int omittedRowCount = 0,
   Object? contentIdentity,
-}) => TableNode._frozen(
-  blockId: blockId,
-  alignments: alignments,
-  headers: headers,
-  rows: rows,
-  captions: captions,
-  span: span,
-  omittedRowCount: omittedRowCount,
-  contentIdentity: contentIdentity,
-);
+  bool hasRowSpans = false,
+  bool holdsBlocks = false,
+}) {
+  final TableNode table = TableNode._frozen(
+    blockId: blockId,
+    alignments: alignments,
+    headers: headers,
+    rows: rows,
+    captions: captions,
+    span: span,
+    facts: _tableFacts(hasRowSpans: hasRowSpans, holdsBlocks: holdsBlocks),
+    omittedRowCount: omittedRowCount,
+    contentIdentity: contentIdentity,
+  );
+  assert(_tableFactsMatchCells(table));
+  return table;
+}
+
+/// The [TableNode._flags] fact bits recording [hasRowSpans] and
+/// [holdsBlocks].
+@pragma('vm:prefer-inline')
+int _tableFacts({required bool hasRowSpans, required bool holdsBlocks}) =>
+    (hasRowSpans ? _tableHasRowSpansBit : 0) |
+    (holdsBlocks ? _tableHoldsBlocksBit : 0);
+
+/// Whether [table]'s recorded facts, when it records them, equal what a
+/// scan of its captions and cells finds.
+bool _tableFactsMatchCells(TableNode table) {
+  final int flags = table._flags;
+  if ((flags & _tableFactsUnrecordedBit) != 0) {
+    return true;
+  }
+  return ((flags & _tableHasRowSpansBit) != 0) == _cellsHaveRowSpans(table) &&
+      ((flags & _tableHoldsBlocksBit) != 0) == _cellsHoldBlocks(table);
+}
 
 /// Package-internal: builds the [TableNode] of an HTML `<table>`, the one
 /// creator of the HTML table class.
@@ -7092,9 +7259,11 @@ TableNode createHtmlTableNode({
   required Int32List? rowScopes,
   int omittedRowCount = 0,
   Object? contentIdentity,
+  bool hasRowSpans = false,
+  bool holdsBlocks = false,
 }) {
   assert(rowScopes == null || rowScopes.length % 3 == 0);
-  return _HtmlTableNode._frozen(
+  final TableNode table = _HtmlTableNode._frozen(
     blockId: blockId,
     alignments: alignments,
     headers: headers,
@@ -7102,9 +7271,12 @@ TableNode createHtmlTableNode({
     captions: captions,
     span: span,
     rowScopes: rowScopes,
+    facts: _tableFacts(hasRowSpans: hasRowSpans, holdsBlocks: holdsBlocks),
     omittedRowCount: omittedRowCount,
     contentIdentity: contentIdentity,
   );
+  assert(_tableFactsMatchCells(table));
+  return table;
 }
 
 /// Package-internal helper copying [source] with every field it is not
@@ -7115,6 +7287,10 @@ TableNode createHtmlTableNode({
 /// stays shifted; otherwise the copy is frozen and reads the fields it is not
 /// given through [source]'s getters. A null [contentIdentity] gives the copy
 /// its own identity.
+///
+/// The copy keeps [source]'s row-span and block facts, so given [headers],
+/// [rows] and [captions] keep [source]'s row spans and block-holding cells
+/// and captions: they rebind ids, spans or inlines, never the table's shape.
 TableNode rebindFrozenTable(
   TableNode source, {
   String? blockId,
@@ -7127,6 +7303,7 @@ TableNode rebindFrozenTable(
 }) {
   final String resolvedId = blockId ?? source.blockId;
   final SourceSpan resolvedSpan = span ?? source.span;
+  final int facts = source._flags & _tableFactBits;
   if (headers == null &&
       rows == null &&
       captions == null &&
@@ -7144,6 +7321,7 @@ TableNode rebindFrozenTable(
         childOffsetDelta: source._childOffsetDelta,
         childLineDelta: source._childLineDelta,
         rowScopes: source.rowScopes,
+        flags: facts,
         omittedRowCount: source._omittedRowCount,
         contentIdentity: contentIdentity,
       );
@@ -7157,6 +7335,7 @@ TableNode rebindFrozenTable(
       span: resolvedSpan,
       childOffsetDelta: source._childOffsetDelta,
       childLineDelta: source._childLineDelta,
+      flags: facts,
       omittedRowCount: source._omittedRowCount,
       contentIdentity: contentIdentity,
     );
@@ -7167,29 +7346,32 @@ TableNode rebindFrozenTable(
   final List<List<TableCellNode>> resolvedRows = rows ?? source.rows;
   final List<List<MarkdownBlockNode>> resolvedCaptions =
       captions ?? source.captions;
-  if (source is _HtmlTableNode) {
-    return _HtmlTableNode._frozen(
-      blockId: resolvedId,
-      alignments: resolvedAlignments,
-      headers: resolvedHeaders,
-      rows: resolvedRows,
-      captions: resolvedCaptions,
-      span: resolvedSpan,
-      rowScopes: source.rowScopes,
-      omittedRowCount: source._omittedRowCount,
-      contentIdentity: contentIdentity,
-    );
-  }
-  return TableNode._frozen(
-    blockId: resolvedId,
-    alignments: resolvedAlignments,
-    headers: resolvedHeaders,
-    rows: resolvedRows,
-    captions: resolvedCaptions,
-    span: resolvedSpan,
-    omittedRowCount: source._omittedRowCount,
-    contentIdentity: contentIdentity,
-  );
+  final TableNode table = source is _HtmlTableNode
+      ? _HtmlTableNode._frozen(
+          blockId: resolvedId,
+          alignments: resolvedAlignments,
+          headers: resolvedHeaders,
+          rows: resolvedRows,
+          captions: resolvedCaptions,
+          span: resolvedSpan,
+          rowScopes: source.rowScopes,
+          facts: facts,
+          omittedRowCount: source._omittedRowCount,
+          contentIdentity: contentIdentity,
+        )
+      : TableNode._frozen(
+          blockId: resolvedId,
+          alignments: resolvedAlignments,
+          headers: resolvedHeaders,
+          rows: resolvedRows,
+          captions: resolvedCaptions,
+          span: resolvedSpan,
+          facts: facts,
+          omittedRowCount: source._omittedRowCount,
+          contentIdentity: contentIdentity,
+        );
+  assert(_tableFactsMatchCells(table));
+  return table;
 }
 
 /// Returns whether [cell] is an empty covered filler slot appended for a
@@ -7235,7 +7417,42 @@ int tableRowColumnCount(List<TableCellNode> row) {
 }
 
 /// Returns whether any cell in [table] spans more than one row.
+///
+/// Reads the fact [table] records; only a table built through the public
+/// constructor scans its cells.
+@pragma('vm:prefer-inline')
 bool tableHasRowspan(TableNode table) {
+  final int flags = table._flags;
+  if ((flags & _tableFactsUnrecordedBit) == 0) {
+    return (flags & _tableHasRowSpansBit) != 0;
+  }
+  _countTableFactScan();
+  return _cellsHaveRowSpans(table);
+}
+
+final DebugCounterSlot<DebugStepCount> _tableFactScans =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of scans of
+/// a table's captions and cells for its row-span or block facts inside
+/// [action]. Counted in debug builds only.
+@visibleForTesting
+(T, int) countTableFactScans<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _tableFactScans.run(counter, action);
+  return (result, counter.count);
+}
+
+@pragma('vm:prefer-inline')
+void _countTableFactScan() {
+  assert(() {
+    _tableFactScans.current?.count++;
+    return true;
+  }());
+}
+
+/// Whether a cell of [table] spans more than one row, scanning its cells.
+bool _cellsHaveRowSpans(TableNode table) {
   for (int c = 0; c < table._headers.length; c++) {
     if (table._headers[c].rowspan > 1) {
       return true;
@@ -8239,7 +8456,21 @@ bool rawTableCellIsHtmlHeader(TableCellNode n) => n._isHtmlHeaderCell;
 
 /// Package-internal check returning whether [table] holds any block-level
 /// captions or block-holding cells.
+///
+/// Reads the fact [table] records; only a table built through the public
+/// constructor scans its captions and cells.
+@pragma('vm:prefer-inline')
 bool tableHoldsBlocks(TableNode table) {
+  final int flags = table._flags;
+  if ((flags & _tableFactsUnrecordedBit) == 0) {
+    return (flags & _tableHoldsBlocksBit) != 0;
+  }
+  _countTableFactScan();
+  return _cellsHoldBlocks(table);
+}
+
+/// Whether a caption or cell of [table] holds blocks, scanning them.
+bool _cellsHoldBlocks(TableNode table) {
   for (int i = 0; i < table._captions.length; i++) {
     if (table._captions[i].isNotEmpty) {
       return true;
@@ -8261,6 +8492,60 @@ bool tableHoldsBlocks(TableNode table) {
   return false;
 }
 
+/// Package-internal test, cheaper than a visit, of whether [block] holds a
+/// child block list: `false` for the leaf kinds, for a table whose captions
+/// and cells hold no blocks, and for an HTML block with no pre-resolved
+/// blocks.
+///
+/// It is the one owner of the leaf set. Every kind it does not list holds
+/// child block lists, so a kind added later is visited until it is listed;
+/// the leaf kinds are tested first because they are the common case. A
+/// walker tests it before it builds the closure it passes to
+/// [forEachChildBlockList] or [forEachChildBlockListWithDeltas], so a leaf
+/// costs neither the closure nor the call, and a line lookup's descent stops
+/// at exactly these blocks, which therefore never hold a footnote definition
+/// the parse moved to the footnote section.
+@pragma('vm:prefer-inline')
+bool holdsChildBlockLists(MarkdownBlockNode block) {
+  if (block is ParagraphNode ||
+      block is HeadingNode ||
+      block is CodeBlockNode ||
+      block is ThematicBreakNode ||
+      block is MathBlockNode ||
+      block is FrontmatterNode) {
+    return false;
+  }
+  if (block is TableNode) {
+    return tableHoldsBlocks(block);
+  }
+  if (block is HtmlBlockNode) {
+    final ResolvedHtmlFragment? pre = block._preResolved;
+    return pre != null && pre.blocks.isNotEmpty;
+  }
+  return true;
+}
+
+final DebugCounterSlot<DebugStepCount> _childBlockListVisits =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of calls to
+/// [forEachChildBlockList] and [forEachChildBlockListWithDeltas] inside
+/// [action]. Counted in debug builds only.
+@visibleForTesting
+(T, int) countChildBlockListVisits<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _childBlockListVisits.run(counter, action);
+  return (result, counter.count);
+}
+
+@pragma('vm:prefer-inline')
+void _countChildBlockListVisit() {
+  assert(() {
+    _childBlockListVisits.current?.count++;
+    return true;
+  }());
+}
+
 /// Package-internal zero-allocation visitor invoking [visit] for every direct
 /// raw child block list held by [block], including [TableNode.captions],
 /// active block-holding table cells, and pre-resolved [HtmlBlockNode] blocks.
@@ -8268,6 +8553,7 @@ void forEachChildBlockList(
   MarkdownBlockNode block,
   void Function(List<MarkdownBlockNode> children) visit,
 ) {
+  _countChildBlockListVisit();
   switch (block) {
     case FrontmatterNode():
     case HeadingNode():
@@ -8303,6 +8589,9 @@ void forEachChildBlockList(
     case FootnoteSectionNode():
       visit(block._definitions);
     case TableNode():
+      if (!tableHoldsBlocks(block)) {
+        return;
+      }
       final List<List<MarkdownBlockNode>> captions = block._captions;
       for (int i = 0; i < captions.length; i++) {
         if (captions[i].isNotEmpty) {
@@ -8349,6 +8638,7 @@ void forEachChildBlockListWithDeltas(
   )
   visit,
 ) {
+  _countChildBlockListVisit();
   switch (block) {
     case FrontmatterNode():
     case HeadingNode():
@@ -8425,6 +8715,9 @@ void forEachChildBlockListWithDeltas(
         lineDelta + block._childLineDelta,
       );
     case TableNode():
+      if (!tableHoldsBlocks(block)) {
+        return;
+      }
       final int tOff = offsetDelta + block._childOffsetDelta;
       final int tLine = lineDelta + block._childLineDelta;
       final List<List<MarkdownBlockNode>> captions = block._captions;
@@ -8511,6 +8804,9 @@ Iterable<List<MarkdownBlockNode>> childBlockListsOf(
     case FootnoteSectionNode():
       yield block._definitions;
     case TableNode():
+      if (!tableHoldsBlocks(block)) {
+        return;
+      }
       for (final List<MarkdownBlockNode> caption in block._captions) {
         if (caption.isNotEmpty) {
           yield caption;
@@ -9077,31 +9373,6 @@ bool _holdsContent(FootnoteDefinitionNode def) {
   return kids.isNotEmpty;
 }
 
-/// Whether a block of [b]'s type can hold blocks, and so can have a
-/// footnote definition on its first line that the parse moved to the
-/// footnote section. The one owner of the leaf set: the descent stops at
-/// exactly these blocks.
-bool _holdsBlocks(MarkdownBlockNode b) => switch (b) {
-  FrontmatterNode() ||
-  HeadingNode() ||
-  ParagraphNode() ||
-  CodeBlockNode() ||
-  ThematicBreakNode() ||
-  MathBlockNode() => false,
-  TableNode() => tableHoldsBlocks(b),
-  HtmlBlockNode() => b._preResolved != null && b._preResolved.blocks.isNotEmpty,
-  BlockQuoteNode() ||
-  AlertNode() ||
-  ListNode() ||
-  ListItemNode() ||
-  DetailsBlockNode() ||
-  AlignedBlockNode() ||
-  FigureBlockNode() ||
-  DefinitionListNode() ||
-  FootnoteDefinitionNode() ||
-  FootnoteSectionNode() => true,
-};
-
 void _redirectToFootnote(
   List<MarkdownBlockNode> path,
   FootnoteDefinitionNode fn,
@@ -9144,7 +9415,7 @@ void _descendBlockListAtLine<T extends MarkdownBlockNode>(
     return;
   }
   if (line < firstStart) {
-    final int upper = _holdsBlocks(rawChildren.first)
+    final int upper = holdsChildBlockLists(rawChildren.first)
         ? firstStart
         : firstStart - 1;
     if (allowLeadingGapFootnote && fnCtx != null && upper > line) {
@@ -9194,7 +9465,7 @@ void _descendBlockListAtLine<T extends MarkdownBlockNode>(
   if (fnCtx != null && childStart > line) {
     final FootnoteDefinitionNode? gapFn = fnCtx.findFirstInRange(
       line + 1,
-      _holdsBlocks(raw) ? childStart : childStart - 1,
+      holdsChildBlockLists(raw) ? childStart : childStart - 1,
     );
     if (gapFn != null) {
       _redirectToFootnote(path, gapFn, fnCtx);
@@ -9254,7 +9525,7 @@ bool _descendByRunAttachmentPartToPath(
         parent,
         parts.first.path,
       );
-      final int upper = firstTarget != null && _holdsBlocks(firstTarget)
+      final int upper = firstTarget != null && holdsChildBlockLists(firstTarget)
           ? firstStart
           : firstStart - 1;
       if (upper > line) {
@@ -9302,7 +9573,7 @@ bool _descendByRunAttachmentPartToPath(
   final int entryStart = _shiftedLine(entry.span.startLine, delta);
   if (fnCtx != null && entryStart > line) {
     final MarkdownBlockNode? target = _targetOfPartPath(parent, entry.path);
-    final int upper = target != null && _holdsBlocks(target)
+    final int upper = target != null && holdsChildBlockLists(target)
         ? entryStart
         : entryStart - 1;
     if (upper > line) {
@@ -9334,7 +9605,7 @@ bool _descendByRunAttachmentPartToPath(
   }
   if (entry.path.isNotEmpty) {
     final MarkdownBlockNode leaf = path.last;
-    if (leaf is! FootnoteSectionNode && _holdsBlocks(leaf)) {
+    if (leaf is! FootnoteSectionNode && holdsChildBlockLists(leaf)) {
       _descendBlockAtLine(
         path,
         leaf,
@@ -9414,7 +9685,7 @@ void _descendBlockAtLine(
       return;
     }
   }
-  if (!_holdsBlocks(parent)) {
+  if (!holdsChildBlockLists(parent)) {
     return;
   }
   switch (parent) {
@@ -9535,9 +9806,12 @@ void _descendBlockAtLine(
     case FootnoteSectionNode():
       return;
     default:
-      // [_holdsBlocks] owns the set of blocks that hold none; every other
+      // [holdsChildBlockLists] owns the set of blocks that hold none; every other
       // type has its arm above.
-      assert(!_holdsBlocks(parent), 'a block that holds blocks has no arm');
+      assert(
+        !holdsChildBlockLists(parent),
+        'a block that holds blocks has no arm',
+      );
   }
 }
 
@@ -9623,7 +9897,7 @@ void _descendDefinitionListAtLine(
   if (fnCtx != null && (dIdx > 0 || bIdx > 0) && childStart > defLookupLine) {
     final FootnoteDefinitionNode? gapFn = fnCtx.findFirstInRange(
       defLookupLine + 1,
-      _holdsBlocks(targetDef[bIdx]) ? childStart : childStart - 1,
+      holdsChildBlockLists(targetDef[bIdx]) ? childStart : childStart - 1,
     );
     if (gapFn != null) {
       _redirectToFootnote(path, gapFn, fnCtx);
@@ -9647,7 +9921,7 @@ void _descendDefinitionListAtLine(
 /// to the block whose [MarkdownBlockNode.blockId] is [blockId], or `null`
 /// when neither [root] nor a block below it has that id.
 ///
-/// The walk descends exactly the blocks [_holdsBlocks] accepts, reading their
+/// The walk descends exactly the blocks [holdsChildBlockLists] accepts, reading their
 /// stored children with the offset and line deltas accumulated from [root],
 /// so a visited block is never copied. Only the entries of the found path
 /// are shifted, each with the deltas [resolveBlockPathAtLine] gives it, so
@@ -9679,7 +9953,7 @@ List<MarkdownBlockNode>? _pathToIdFrom(
   if (raw.blockId == id) {
     return <MarkdownBlockNode>[raw.shiftSpan(offD, lineD)];
   }
-  if (!_holdsBlocks(raw)) {
+  if (!holdsChildBlockLists(raw)) {
     return null;
   }
   List<MarkdownBlockNode>? found;
@@ -9770,7 +10044,7 @@ List<MarkdownBlockNode> resolveBlockPathAtLine(
     if (fnCtx != null && cSpan.startLine > 0) {
       final FootnoteDefinitionNode? gapFn = fnCtx.findFirstInRange(
         targetLine + 1,
-        _holdsBlocks(candidate) ? cSpan.startLine : cSpan.startLine - 1,
+        holdsChildBlockLists(candidate) ? cSpan.startLine : cSpan.startLine - 1,
       );
       if (gapFn != null) {
         path
@@ -10003,7 +10277,9 @@ int _blocksContentHash(List<MarkdownBlockNode> blocks) {
   return _hashFinish(h);
 }
 
-int _tableRowContentHash(List<TableCellNode> cells) {
+/// The content hash of a table row's [cells]; [holdsBlocks] says whether
+/// the table's cells may hold blocks, which then join the hash.
+int _tableRowContentHash(List<TableCellNode> cells, bool holdsBlocks) {
   int h = cells.length;
   for (int i = 0; i < cells.length; i++) {
     final TableCellNode cell = cells[i];
@@ -10018,9 +10294,11 @@ int _tableRowContentHash(List<TableCellNode> cells) {
       h = _hashCombine(h, 1);
     }
     h = _hashCombine(h, _inlinesContentHash(cell._children));
-    final List<MarkdownBlockNode> cellBlocks = rawTableCellBlocks(cell);
-    if (cellBlocks.isNotEmpty) {
-      h = _hashCombine(h, _blocksContentHash(cellBlocks));
+    if (holdsBlocks) {
+      final List<MarkdownBlockNode> cellBlocks = rawTableCellBlocks(cell);
+      if (cellBlocks.isNotEmpty) {
+        h = _hashCombine(h, _blocksContentHash(cellBlocks));
+      }
     }
   }
   return _hashFinish(h);

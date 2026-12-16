@@ -434,6 +434,9 @@ final class FallbackIdCarryOver {
       case MathBlockNode():
         return false;
     }
+    if (!holdsChildBlockLists(block)) {
+      return false;
+    }
     bool found = false;
     forEachChildBlockList(block, (List<MarkdownBlockNode> children) {
       if (!found && _blocksCiteLabelOutside(children, labels)) {

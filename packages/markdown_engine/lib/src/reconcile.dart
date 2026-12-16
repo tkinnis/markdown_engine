@@ -616,14 +616,27 @@ final class _IdReservationState {
 
   String Function(String) get allocator => _allocator ??= _allocate;
 
+  /// Reserves the id of [b] and of every block nested in it.
+  @pragma('vm:prefer-inline')
   void collect(MarkdownBlockNode b) {
-    reservedIds.add(b.blockId);
-    final int gen = _parseIncGeneration(b.blockId);
+    _reserve(b.blockId);
+    if (holdsChildBlockLists(b)) {
+      forEachChildBlockList(b, _collectChildren);
+    }
+  }
+
+  void _reserve(String id) {
+    reservedIds.add(id);
+    final int gen = _parseIncGeneration(id);
     if (gen > maxGen) {
       maxGen = gen;
     }
-    forEachChildBlockList(b, _collectList);
   }
+
+  /// [_collectList] torn off once, so a container's visit allocates no
+  /// closure.
+  late final void Function(List<MarkdownBlockNode>) _collectChildren =
+      _collectList;
 
   void _collectList(List<MarkdownBlockNode> list) {
     for (int i = 0; i < list.length; i++) {
@@ -2983,17 +2996,40 @@ int maxIdGenerationInBlock(MarkdownBlockNode block) =>
     _scanMaxIdGenInBlock(block, 0);
 
 int _scanMaxIdGenInBlock(MarkdownBlockNode block, int currentMax) {
-  int maxGen = currentMax;
   final int g = _parseIncGeneration(block.blockId);
-  if (g > maxGen) {
-    maxGen = g;
+  final int maxGen = g > currentMax ? g : currentMax;
+  if (!holdsChildBlockLists(block)) {
+    return maxGen;
   }
-  forEachChildBlockList(block, (List<MarkdownBlockNode> children) {
+  return (_IdGenerationScan(maxGen)..block(block)).maxGen;
+}
+
+/// One scan for the highest id generation below a container, with one
+/// visitor closure, torn off once, for every container it descends.
+final class _IdGenerationScan {
+  _IdGenerationScan(this.maxGen);
+
+  int maxGen;
+
+  late final void Function(List<MarkdownBlockNode>) _visitChildren = _list;
+
+  /// Scans the blocks nested in [b], whose own id is already counted.
+  void block(MarkdownBlockNode b) {
+    forEachChildBlockList(b, _visitChildren);
+  }
+
+  void _list(List<MarkdownBlockNode> children) {
     for (int i = 0; i < children.length; i++) {
-      maxGen = _scanMaxIdGenInBlock(children[i], maxGen);
+      final MarkdownBlockNode child = children[i];
+      final int g = _parseIncGeneration(child.blockId);
+      if (g > maxGen) {
+        maxGen = g;
+      }
+      if (holdsChildBlockLists(child)) {
+        forEachChildBlockList(child, _visitChildren);
+      }
     }
-  });
-  return maxGen;
+  }
 }
 
 int _maxGeneration(MarkdownDocument a, MarkdownDocument b) {
