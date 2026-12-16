@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import 'package:meta/meta.dart';
 
 import 'ast.dart';
@@ -6,6 +8,37 @@ import 'drawn_inline.dart';
 import 'html_block_parser.dart';
 import 'options.dart';
 import 'raw_inline_directive.dart';
+
+/// Descendant block node and its non-empty rendered UTF-16 range (`start < end`)
+/// within a [MarkdownRenderedText].
+@immutable
+final class RenderedBlockRange {
+  /// Creates a [RenderedBlockRange].
+  const RenderedBlockRange({
+    required this.node,
+    required this.start,
+    required this.end,
+  }) : assert(start >= 0, 'start must be non-negative'),
+       assert(end > start, 'end must be > start');
+
+  /// The descendant [MarkdownBlockNode].
+  final MarkdownBlockNode node;
+
+  /// Inclusive UTF-16 start offset within [MarkdownRenderedText.text].
+  final int start;
+
+  /// Exclusive UTF-16 end offset within [MarkdownRenderedText.text].
+  final int end;
+}
+
+/// Returns the packed `(start, end, kind.index)` atom triples recorded for [r]
+/// in rendered UTF-16 offsets, pre-order sorted by `(start, -end)`.
+Int32List renderedAtomsOf(MarkdownRenderedText r) => r._atoms;
+
+/// Returns the non-empty descendant block ranges (`start < end`) recorded for
+/// [r] in pre-order.
+List<RenderedBlockRange> renderedBlockRangesOf(MarkdownRenderedText r) =>
+    r._blockRanges;
 
 /// Contiguous slice of [MarkdownRenderedText.text] mapped to the
 /// [MarkdownInlineNode] that produced it.
@@ -82,17 +115,25 @@ final class MarkdownRenderedText {
     this.blockSpan = SourceSpan.zero,
   }) : _spans = freezeList(spans),
        _block = null,
-       _rules = null;
+       _atoms = _emptyInt32,
+       _blockRanges = const <RenderedBlockRange>[],
+       _packedBlockRanges = _emptyInt32;
 
   const MarkdownRenderedText._frozen({
     required this.text,
     required List<MarkdownRenderedSpan> spans,
     required this.blockSpan,
-    required RenderedTextRules rules,
+    required Int32List atoms,
+    required List<RenderedBlockRange> blockRanges,
+    required Int32List packedBlockRanges,
     MarkdownBlockNode? block,
   }) : _spans = spans,
        _block = block,
-       _rules = rules;
+       _atoms = atoms,
+       _blockRanges = blockRanges,
+       _packedBlockRanges = packedBlockRanges;
+
+  static final Int32List _emptyInt32 = Int32List(0);
 
   /// Rendered plain text of this block following [MarkdownTextStyle.rendered]
   /// semantics.
@@ -103,7 +144,9 @@ final class MarkdownRenderedText {
 
   final List<MarkdownRenderedSpan> _spans;
   final MarkdownBlockNode? _block;
-  final RenderedTextRules? _rules;
+  final Int32List _atoms;
+  final List<RenderedBlockRange> _blockRanges;
+  final Int32List _packedBlockRanges;
 
   /// Returns the block nodes whose rendered range contains [renderedOffset],
   /// outermost first, or an empty list when [renderedOffset] is outside
@@ -112,25 +155,18 @@ final class MarkdownRenderedText {
   ///
   /// A match in a `<details>` summary yields a path ending at the details
   /// node; a match in its body yields a path that continues into the child
-  /// block. The ranges are produced by one walk of the block's subtree per
-  /// call, so `MarkdownDocument.renderedTextOf` itself records none.
+  /// block. The ranges are recorded during `MarkdownDocument.renderedTextOf`'s
+  /// single subtree walk, and this call filters them without re-walking.
   List<MarkdownBlockNode> blockPathAt(int renderedOffset) {
     final MarkdownBlockNode? block = _block;
-    final RenderedTextRules? rules = _rules;
-    if (block == null ||
-        rules == null ||
-        renderedOffset < 0 ||
-        renderedOffset >= text.length) {
+    if (block == null || renderedOffset < 0 || renderedOffset >= text.length) {
       return const <MarkdownBlockNode>[];
     }
-    final _RenderedTextAstBuilder builder = _RenderedTextAstBuilder(
-      withSpans: false,
-      rules: rules,
-      recordBlocks: true,
-    );
-    builder._writeBlock(block, 0, 0);
-    final List<MarkdownBlockNode> path = <MarkdownBlockNode>[];
-    for (final _BlockRange range in builder._blockRanges) {
+    if (_blockRanges.isEmpty) {
+      return freezeSingleton(block);
+    }
+    final List<MarkdownBlockNode> path = <MarkdownBlockNode>[block];
+    for (final RenderedBlockRange range in _blockRanges) {
       if (range.start <= renderedOffset && renderedOffset < range.end) {
         path.add(range.node);
       }
@@ -228,7 +264,9 @@ final class MarkdownRenderedText {
     if (other is! MarkdownRenderedText ||
         text != other.text ||
         blockSpan != other.blockSpan ||
-        _spans.length != other._spans.length) {
+        _spans.length != other._spans.length ||
+        _atoms.length != other._atoms.length ||
+        _packedBlockRanges.length != other._packedBlockRanges.length) {
       return false;
     }
     for (int i = 0; i < _spans.length; i++) {
@@ -236,11 +274,27 @@ final class MarkdownRenderedText {
         return false;
       }
     }
+    for (int i = 0; i < _atoms.length; i++) {
+      if (_atoms[i] != other._atoms[i]) {
+        return false;
+      }
+    }
+    for (int i = 0; i < _packedBlockRanges.length; i++) {
+      if (_packedBlockRanges[i] != other._packedBlockRanges[i]) {
+        return false;
+      }
+    }
     return true;
   }
 
   @override
-  int get hashCode => Object.hash(text, blockSpan, Object.hashAll(_spans));
+  int get hashCode => Object.hash(
+    text,
+    blockSpan,
+    Object.hashAll(_spans),
+    Object.hashAll(_atoms),
+    Object.hashAll(_packedBlockRanges),
+  );
 
   @override
   String toString() =>
@@ -374,11 +428,21 @@ _htmlFragmentForText(
       return (fragment: memo, tracksSpans: false, offD: offD, lineD: lineD);
     }
   }
-  final SourceSpan baseSpan = withSpans ? block.span : SourceSpan.zero;
+  final MarkdownOptions effectiveOptions = htmlBlockResolutionOptions(
+    block,
+    rules.options,
+  );
+  // Under `resolveHtml: false`, `HtmlBlockNode.resolvedBlocks` resolves with
+  // `SourceSpan.zero` and legacy inline conversion carries no source spans, so
+  // keeping `SourceSpan.zero` here preserves equality between `blockPathAt`
+  // results and `HtmlBlockNode.resolvedBlocks`.
+  final SourceSpan baseSpan = withSpans && effectiveOptions.resolveHtml
+      ? block.span
+      : SourceSpan.zero;
   return (
     fragment: resolveHtmlBlockFragmentTransient(
       block,
-      options: htmlBlockResolutionOptions(block, rules.options),
+      options: effectiveOptions,
       baseSpan: baseSpan,
       literalMap: htmlBlockLiteralMapOf(block),
     ),
@@ -388,38 +452,41 @@ _htmlFragmentForText(
   );
 }
 
-/// The rendered range of one block node, recorded by a walk that asks for it.
-final class _BlockRange {
-  _BlockRange(this.node, this.start) : end = start;
+/// Mutable descendant block range accumulated during a `withSpans` walk.
+final class _MutableBlockRange {
+  _MutableBlockRange(this.node, this.start, this.depth) : end = start;
   final MarkdownBlockNode node;
   final int start;
+  final int depth;
   int end;
 }
 
 /// Snapshot of all active recorder lengths on [_RenderedTextAstBuilder] for
 /// rolling back a tentative separator when a body writes no text.
-typedef _RenderedTextMark = ({int chunks, int spans, int blockRanges, int len});
+typedef _RenderedTextMark = ({
+  int chunks,
+  int spans,
+  int atoms,
+  int blockRanges,
+  int len,
+});
 
 /// The one walk that decides the `.rendered` text of a block. With
-/// [withSpans] it also records, for each run, the leaf inline node that
-/// produced it; without, it builds the text alone, for `toPlainText`.
+/// [withSpans] it also records leaf inline spans, rendered atoms, and
+/// non-empty descendant block ranges; without, it builds the text alone, for
+/// `toPlainText`.
 final class _RenderedTextAstBuilder {
-  _RenderedTextAstBuilder({
-    required this.withSpans,
-    required this.rules,
-    this.recordBlocks = false,
-  });
+  _RenderedTextAstBuilder({required this.withSpans, required this.rules});
 
   final bool withSpans;
   final RenderedTextRules rules;
 
-  /// Whether [_writeBlock] records each block's rendered range in
-  /// [_blockRanges], pre-order.
-  final bool recordBlocks;
-  final List<_BlockRange> _blockRanges = <_BlockRange>[];
   final List<String> _chunks = <String>[];
   final List<MarkdownRenderedSpan> _spans = <MarkdownRenderedSpan>[];
+  List<int>? _atoms;
+  List<_MutableBlockRange>? _blockRanges;
   int _renderedLen = 0;
+  int _blockDepth = 0;
   bool _inTrackedHtmlFragment = false;
 
   bool get inTrackedHtmlFragment => _inTrackedHtmlFragment;
@@ -429,13 +496,48 @@ final class _RenderedTextAstBuilder {
   MarkdownRenderedText finish(
     SourceSpan blockSpan, {
     MarkdownBlockNode? block,
-  }) => MarkdownRenderedText._frozen(
-    text: text,
-    spans: freezeFreshList(_spans),
-    blockSpan: blockSpan,
-    rules: rules,
-    block: block,
-  );
+  }) {
+    final List<int>? rawAtoms = _atoms;
+    final Int32List atoms = rawAtoms == null || rawAtoms.isEmpty
+        ? MarkdownRenderedText._emptyInt32
+        : Int32List.fromList(rawAtoms);
+    final List<_MutableBlockRange>? rawRanges = _blockRanges;
+    final List<RenderedBlockRange> blockRanges;
+    final Int32List packedBlockRanges;
+    if (rawRanges == null || rawRanges.isEmpty) {
+      blockRanges = const <RenderedBlockRange>[];
+      packedBlockRanges = MarkdownRenderedText._emptyInt32;
+    } else {
+      final int count = rawRanges.length;
+      final List<RenderedBlockRange> ranges = List<RenderedBlockRange>.generate(
+        count,
+        (int i) {
+          final _MutableBlockRange r = rawRanges[i];
+          return RenderedBlockRange(node: r.node, start: r.start, end: r.end);
+        },
+        growable: false,
+      );
+      final Int32List packed = Int32List(count * 3);
+      for (int i = 0; i < count; i++) {
+        final _MutableBlockRange r = rawRanges[i];
+        final int base = i * 3;
+        packed[base] = r.start;
+        packed[base + 1] = r.end;
+        packed[base + 2] = r.depth;
+      }
+      blockRanges = freezeFreshList(ranges);
+      packedBlockRanges = packed;
+    }
+    return MarkdownRenderedText._frozen(
+      text: text,
+      spans: freezeFreshList(_spans),
+      blockSpan: blockSpan,
+      atoms: atoms,
+      blockRanges: blockRanges,
+      packedBlockRanges: packedBlockRanges,
+      block: block,
+    );
+  }
 
   /// Appends [text]; with [withSpans], maps it to [inline] shifted by the
   /// accumulated deltas (none for synthesized text).
@@ -463,17 +565,32 @@ final class _RenderedTextAstBuilder {
     }
   }
 
+  void _recordAtom(int start, int end, AtomKind kind) {
+    (_atoms ??= <int>[])
+      ..add(start)
+      ..add(end)
+      ..add(kind.index);
+  }
+
   _RenderedTextMark _mark() => (
     chunks: _chunks.length,
     spans: _spans.length,
-    blockRanges: _blockRanges.length,
+    atoms: _atoms?.length ?? 0,
+    blockRanges: _blockRanges?.length ?? 0,
     len: _renderedLen,
   );
 
   void _rollback(_RenderedTextMark mark) {
     _chunks.length = mark.chunks;
     _spans.length = mark.spans;
-    _blockRanges.length = mark.blockRanges;
+    final List<int>? atoms = _atoms;
+    if (atoms != null) {
+      atoms.length = mark.atoms;
+    }
+    final List<_MutableBlockRange>? ranges = _blockRanges;
+    if (ranges != null) {
+      ranges.length = mark.blockRanges;
+    }
     _renderedLen = mark.len;
   }
 
@@ -553,14 +670,30 @@ final class _RenderedTextAstBuilder {
   }
 
   void _writeBlock(MarkdownBlockNode block, int offD, int lineD) {
-    if (!recordBlocks) {
+    if (!withSpans) {
       _writeBlockBody(block, offD, lineD);
       return;
     }
-    final _BlockRange range = _BlockRange(block, _renderedLen);
-    _blockRanges.add(range);
+    final int depth = _blockDepth;
+    _blockDepth = depth + 1;
+    if (depth == 0) {
+      _writeBlockBody(block, offD, lineD);
+      _blockDepth = 0;
+      return;
+    }
+    final int start = _renderedLen;
+    final _MutableBlockRange range = _MutableBlockRange(block, start, depth);
+    final List<_MutableBlockRange> ranges = _blockRanges ??=
+        <_MutableBlockRange>[];
+    ranges.add(range);
     _writeBlockBody(block, offD, lineD);
-    range.end = _renderedLen;
+    _blockDepth = depth;
+    if (_renderedLen > start) {
+      range.end = _renderedLen;
+    } else {
+      assert(identical(ranges.last, range));
+      ranges.removeLast();
+    }
   }
 
   void _writeBlockBody(MarkdownBlockNode block, int offD, int lineD) {
@@ -582,10 +715,22 @@ final class _RenderedTextAstBuilder {
         );
       case CodeBlockNode():
         final String lit = block.literal;
-        _emitRun(
-          lit.endsWith('\n') ? lit.substring(0, lit.length - 1) : lit,
-          null,
-        );
+        final String text = lit.endsWith('\n')
+            ? lit.substring(0, lit.length - 1)
+            : lit;
+        if (text.isNotEmpty) {
+          final int start = _renderedLen;
+          _emitRun(text, null);
+          if (withSpans && isMermaidFence(block, options: rules.options)) {
+            _recordAtom(
+              start,
+              _renderedLen,
+              block.isFenced && !block.isFenceClosed
+                  ? AtomKind.unclosedMermaidFence
+                  : AtomKind.mermaidFence,
+            );
+          }
+        }
       case ThematicBreakNode():
         break;
       case HtmlBlockNode():
@@ -618,7 +763,13 @@ final class _RenderedTextAstBuilder {
           _emitRun(fragment.fallbackPlainText);
         }
       case MathBlockNode():
-        _emitRun(block.latex);
+        if (block.latex.isNotEmpty) {
+          final int start = _renderedLen;
+          _emitRun(block.latex);
+          if (withSpans) {
+            _recordAtom(start, _renderedLen, AtomKind.displayMath);
+          }
+        }
       case BlockQuoteNode():
         _writeBlockList(
           rawBlockQuoteChildren(block),
@@ -842,10 +993,18 @@ final class _RenderedTextAstBuilder {
         switch (directive.kind) {
           case RawInlineDirectiveKind.openQuote:
             walker.pushRawTag(directive);
+            final int start = _renderedLen;
             _emitRun(quoteOpenMark);
+            if (withSpans) {
+              _recordAtom(start, _renderedLen, AtomKind.quoteMark);
+            }
           case RawInlineDirectiveKind.closeQuote:
             if (walker.popRawTag(directive.kind) != null) {
+              final int start = _renderedLen;
               _emitRun(quoteCloseMark);
+              if (withSpans) {
+                _recordAtom(start, _renderedLen, AtomKind.quoteMark);
+              }
             }
           case RawInlineDirectiveKind.openUnderline:
           case RawInlineDirectiveKind.openStrikethrough:
@@ -914,7 +1073,11 @@ final class _RenderedTextAstBuilder {
     if (walker.hasOpenRawTags) {
       for (final RawOpenTag closed in walker.closeOpenRawTags()) {
         if (closed.kind == RawInlineDirectiveKind.openQuote) {
+          final int start = _renderedLen;
           _emitRun(quoteCloseMark);
+          if (withSpans) {
+            _recordAtom(start, _renderedLen, AtomKind.quoteMark);
+          }
         }
       }
     }
@@ -1093,19 +1256,86 @@ final class _RenderedTextAstBuilder {
           );
         }
       case ImageNode():
+        final int start = _renderedLen;
         walker.mediaAtom(node.align);
         _emitRun(node.alt, node, offD, lineD);
+        if (withSpans) {
+          final AtomKind kind = atomKindOf(
+            classify(
+              node,
+              resolveHtml: rules.resolveHtml,
+              inlineHtmlDepth: inlineHtmlDepth,
+              kbdDepth: kbdDepth,
+            ),
+            node,
+          );
+          if (kind != AtomKind.none) {
+            _recordAtom(start, _renderedLen, kind);
+          }
+        }
       case PictureInlineNode():
+        final int start = _renderedLen;
         walker.mediaAtom(node.align);
         _emitRun(node.alt, node, offD, lineD);
+        if (withSpans) {
+          final AtomKind kind = atomKindOf(
+            classify(
+              node,
+              resolveHtml: rules.resolveHtml,
+              inlineHtmlDepth: inlineHtmlDepth,
+              kbdDepth: kbdDepth,
+            ),
+            node,
+          );
+          if (kind != AtomKind.none) {
+            _recordAtom(start, _renderedLen, kind);
+          }
+        }
       case MathInlineNode():
+        final int start = _renderedLen;
         walker.atom();
         _emitRun(node.latex, node, offD, lineD);
+        if (withSpans) {
+          final AtomKind kind = atomKindOf(
+            classify(
+              node,
+              resolveHtml: rules.resolveHtml,
+              inlineHtmlDepth: inlineHtmlDepth,
+              kbdDepth: kbdDepth,
+            ),
+            node,
+          );
+          if (kind != AtomKind.none) {
+            _recordAtom(start, _renderedLen, kind);
+          }
+        }
       case FootnoteRefNode():
         walker.atom();
         _emitRun('[${node.index}]', node, offD, lineD);
       case KbdInlineNode():
         final List<MarkdownInlineNode> children = rawKbdChildren(node);
+        final AtomKind kind = withSpans
+            ? atomKindOf(
+                classify(
+                  node,
+                  resolveHtml: rules.resolveHtml,
+                  inlineHtmlDepth: inlineHtmlDepth,
+                  kbdDepth: kbdDepth,
+                ),
+                node,
+              )
+            : AtomKind.none;
+        final int slot;
+        if (kind != AtomKind.none) {
+          final List<int> atoms = _atoms ??= <int>[];
+          slot = atoms.length;
+          atoms
+            ..add(_renderedLen)
+            ..add(_renderedLen)
+            ..add(kind.index);
+        } else {
+          slot = -1;
+        }
         _writeInlineRange(
           walker,
           children,
@@ -1118,6 +1348,9 @@ final class _RenderedTextAstBuilder {
           inlineHtmlDepth: inlineHtmlDepth,
           kbdDepth: kbdDepth + 1,
         );
+        if (slot >= 0) {
+          _atoms![slot + 1] = _renderedLen;
+        }
       case AbbrInlineNode():
         final List<MarkdownInlineNode> children = rawAbbrChildren(node);
         if (children.isNotEmpty) {

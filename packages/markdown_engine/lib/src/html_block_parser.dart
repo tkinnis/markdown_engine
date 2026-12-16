@@ -6085,9 +6085,10 @@ final class _HtmlAstBuilder {
     }
 
     if (tag == 'pre') {
-      // Under resolveHtml the sanitizer has dropped `class`, so GitHub
-      // reads no language from it.
-      final String? language = _resolveHtml ? null : _extractPreLanguage(elem);
+      // Under resolveHtml the sanitizer has dropped `class` while retaining
+      // `lang`, so `_extractPreLanguage` reads `<pre lang="...">` there and
+      // `language-`/`lang-` classes before `lang` when `resolveHtml` is false.
+      final String? language = _extractPreLanguage(elem);
       final String literal = _extractVerbatimPreText(
         elem,
         maxDepth: budgets.maxHtmlBlockDepth,
@@ -8465,10 +8466,12 @@ String _extractFirstSrcsetUrl(String srcset) {
   return firstEntry;
 }
 
-/// The language the `class` of [preElem] or of a `code` child names, read
-/// from a tree no sanitizer has filtered: under `resolveHtml` GitHub's
-/// sanitizer drops `class` before a language is read, so the converter
-/// reads none there.
+/// The language named by the `class` of [preElem] or of a `code` child, or by
+/// [preElem]'s `lang` attribute.
+///
+/// Under `resolveHtml` the sanitizer drops `class` before conversion while
+/// retaining `lang` on `<pre>`, so only `<pre lang="...">` names a language
+/// there. A `lang` attribute on a child `<code>` is never read.
 String? _extractPreLanguage(HtmlElement preElem) {
   final String? onPre = _extractLanguageClass(preElem.attr('class'));
   if (onPre != null) {
@@ -8483,6 +8486,10 @@ String? _extractPreLanguage(HtmlElement preElem) {
         return onCode;
       }
     }
+  }
+  final String? preLang = preElem.attr('lang');
+  if (preLang != null && preLang.isNotEmpty) {
+    return preLang;
   }
   return null;
 }

@@ -1,6 +1,8 @@
 import 'dart:io';
 
 import 'package:markdown_engine/markdown_engine.dart';
+import 'package:markdown_engine/src/rendered_text.dart'
+    show countRenderedTextNodeVisits;
 import 'package:test/test.dart';
 
 MarkdownDocument _parse(String source, {bool resolveHtml = false}) =>
@@ -84,8 +86,9 @@ void main() {
       ]);
     });
 
+    // Mutation: re-walk the subtree inside blockPathAt -> visits > 0.
     test(
-      'renderedTextOf records no ranges and the text matches toPlainText',
+      'renderedTextOf text matches toPlainText and blockPathAt performs no second AST walk',
       () {
         final MarkdownDocument doc = _parse('> - one\n> - two\n\npara\n');
         final String joined = doc.blocks
@@ -93,12 +96,71 @@ void main() {
             .where((String t) => t.isNotEmpty)
             .join('\n\n');
         expect(joined, doc.toPlainText(style: MarkdownTextStyle.rendered));
+
+        final MarkdownRenderedText quoteRendered = doc.renderedTextOf(
+          doc.blocks.first,
+        );
+        final int twoOffset = quoteRendered.text.indexOf('two');
+        List<MarkdownBlockNode> queryAll() {
+          List<MarkdownBlockNode> target = const <MarkdownBlockNode>[];
+          for (int i = 0; i < quoteRendered.length; i++) {
+            final List<MarkdownBlockNode> p = quoteRendered.blockPathAt(i);
+            if (i == twoOffset) {
+              target = p;
+            }
+          }
+          return target;
+        }
+
+        final (List<MarkdownBlockNode>, int) lookup =
+            countRenderedTextNodeVisits(queryAll);
+        expect(lookup.$2, 0);
+        expect(_types(lookup.$1), <Type>[
+          BlockQuoteNode,
+          ListNode,
+          ListItemNode,
+          ParagraphNode,
+        ]);
       },
     );
 
     test('an instance built by hand has no path', () {
       expect(MarkdownRenderedText(text: 'abc').blockPathAt(1), isEmpty);
     });
+
+    // Mutation: resolve an HTML block with `baseSpan: block.span` when
+    // `resolveHtml` is false -> recorded blocks carry document spans while
+    // `HtmlBlockNode.resolvedBlocks` carries `SourceSpan.zero`, breaking
+    // equality between `blockPathAt` and `resolvedBlocks`.
+    test(
+      'unresolved HTML block blockPathAt matches resolvedBlocks with zero second walk',
+      () {
+        final MarkdownDocument doc = const MarkdownEngine().parse(
+          '<figure>\n<figcaption>Cap</figcaption>\n<p>Body</p>\n</figure>\n',
+          options: const MarkdownOptions.gfm(),
+        );
+        final HtmlBlockNode html = doc.blocks.single as HtmlBlockNode;
+        final FigureBlockNode figure =
+            html.resolvedBlocks.single as FigureBlockNode;
+        final MarkdownRenderedText rendered = doc.renderedTextOf(html);
+        final int capOffset = rendered.text.indexOf('Cap');
+        final int bodyOffset = rendered.text.indexOf('Body');
+
+        final (List<MarkdownBlockNode>, int) capLookup =
+            countRenderedTextNodeVisits(() => rendered.blockPathAt(capOffset));
+        expect(capLookup.$2, 0);
+        expect(capLookup.$1, <MarkdownBlockNode>[html, figure]);
+
+        final (List<MarkdownBlockNode>, int) bodyLookup =
+            countRenderedTextNodeVisits(() => rendered.blockPathAt(bodyOffset));
+        expect(bodyLookup.$2, 0);
+        expect(bodyLookup.$1, <MarkdownBlockNode>[
+          html,
+          figure,
+          figure.children.single,
+        ]);
+      },
+    );
   });
 
   group('inline whitespace collapse in rendered text', () {

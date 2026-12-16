@@ -300,11 +300,11 @@ void main() {
 
   group('step table totality and classify', () {
     test(
-      'every InlineStepClass value maps through all three total column switches',
+      'every InlineStepClass value maps through all four total column switches',
       () {
         // Mutation: adding a value to InlineStepClass without adding a branch
-        // to whitespaceEffectOf, lineDrawingOf, or lineBreakingOf is a compile
-        // error in those exhaustive switches (no default clause).
+        // to whitespaceEffectOf, lineDrawingOf, lineBreakingOf, or atomKindOf
+        // is a compile error in those exhaustive switches (no default clause).
         final Map<InlineStepClass, InlineWhitespaceEffect>
         expectedWs = <InlineStepClass, InlineWhitespaceEffect>{
           InlineStepClass.text: InlineWhitespaceEffect.collapse,
@@ -344,14 +344,29 @@ void main() {
               InlineStepClass.transparent: InlineLineBreaking.inRun,
               InlineStepClass.outOfFlow: InlineLineBreaking.outOfFlow,
             };
+        final Map<InlineStepClass, AtomKind> expectedAtom =
+            <InlineStepClass, AtomKind>{
+              InlineStepClass.text: AtomKind.none,
+              InlineStepClass.preserveRegion: AtomKind.none,
+              InlineStepClass.preserveAtom: AtomKind.none,
+              InlineStepClass.ownContextAtom: AtomKind.none,
+              InlineStepClass.sharedContainer: AtomKind.none,
+              InlineStepClass.quoteContainer: AtomKind.none,
+              InlineStepClass.forcedBreak: AtomKind.none,
+              InlineStepClass.softBreak: AtomKind.none,
+              InlineStepClass.transparent: AtomKind.none,
+              InlineStepClass.outOfFlow: AtomKind.floatedImage,
+            };
 
         expect(expectedWs.length, InlineStepClass.values.length);
         expect(expectedLine.length, InlineStepClass.values.length);
         expect(expectedBreak.length, InlineStepClass.values.length);
+        expect(expectedAtom.length, InlineStepClass.values.length);
         for (final InlineStepClass step in InlineStepClass.values) {
           expect(whitespaceEffectOf(step), expectedWs[step]);
           expect(lineDrawingOf(step), expectedLine[step]);
           expect(lineBreakingOf(step), expectedBreak[step]);
+          expect(atomKindOf(step), expectedAtom[step]);
         }
 
         // Mutations:
@@ -359,8 +374,10 @@ void main() {
         //     whitespaceEffectOf and lineDrawingOf;
         // (b) return atomic for FootnoteRefNode in lineBreakingOf -> fails
         //     inRun check;
-        // (c) return atomic for KbdInlineNode at depth >= maxVisualKbdDepth ->
-        //     fails inRun check.
+        // (c) return a non-none AtomKind for FootnoteRefNode in atomKindOf ->
+        //     fails AtomKind.none check;
+        // (d) return atomic or AtomKind.kbd for KbdInlineNode at
+        //     depth >= maxVisualKbdDepth -> fails inRun and AtomKind.none checks.
         const FootnoteRefNode ref = FootnoteRefNode(label: '1', index: 1);
         final InlineStepClass refStep = classify(ref);
         expect(refStep, InlineStepClass.ownContextAtom);
@@ -370,29 +387,74 @@ void main() {
         );
         expect(lineDrawingOf(refStep), InlineLineDrawing.always);
         expect(lineBreakingOf(refStep, ref), InlineLineBreaking.inRun);
+        expect(atomKindOf(refStep, ref), AtomKind.none);
 
         const MathInlineNode math = MathInlineNode('x');
         expect(lineBreakingOf(classify(math), math), InlineLineBreaking.atomic);
+        expect(atomKindOf(classify(math), math), AtomKind.inlineMath);
+
         const ImageNode img = ImageNode(destination: 'i.png', alt: '');
         expect(lineBreakingOf(classify(img), img), InlineLineBreaking.atomic);
+        expect(atomKindOf(classify(img), img), AtomKind.image);
+
+        const ImageNode floatedImg = ImageNode(
+          destination: 'i.png',
+          alt: '',
+          align: 'left',
+        );
+        expect(
+          atomKindOf(classify(floatedImg, resolveHtml: false), floatedImg),
+          AtomKind.image,
+        );
+        expect(
+          atomKindOf(classify(floatedImg, resolveHtml: true), floatedImg),
+          AtomKind.floatedImage,
+        );
+
         const PictureInlineNode pic = PictureInlineNode(
           lightSource: 'l.png',
           darkSource: 'd.png',
           alt: '',
         );
         expect(lineBreakingOf(classify(pic), pic), InlineLineBreaking.atomic);
+        expect(atomKindOf(classify(pic), pic), AtomKind.picture);
+
+        const PictureInlineNode floatedPic = PictureInlineNode(
+          lightSource: 'l.png',
+          darkSource: 'd.png',
+          alt: '',
+          align: 'right',
+        );
+        expect(
+          atomKindOf(classify(floatedPic, resolveHtml: false), floatedPic),
+          AtomKind.picture,
+        );
+        expect(
+          atomKindOf(classify(floatedPic, resolveHtml: true), floatedPic),
+          AtomKind.floatedImage,
+        );
+
         const KbdInlineNode kbd = KbdInlineNode();
         expect(
           lineBreakingOf(classify(kbd, kbdDepth: 0), kbd),
           InlineLineBreaking.atomic,
         );
+        expect(atomKindOf(classify(kbd, kbdDepth: 0), kbd), AtomKind.kbd);
         expect(
           lineBreakingOf(classify(kbd, kbdDepth: maxVisualKbdDepth - 1), kbd),
           InlineLineBreaking.atomic,
         );
         expect(
+          atomKindOf(classify(kbd, kbdDepth: maxVisualKbdDepth - 1), kbd),
+          AtomKind.kbd,
+        );
+        expect(
           lineBreakingOf(classify(kbd, kbdDepth: maxVisualKbdDepth), kbd),
           InlineLineBreaking.inRun,
+        );
+        expect(
+          atomKindOf(classify(kbd, kbdDepth: maxVisualKbdDepth), kbd),
+          AtomKind.none,
         );
       },
     );
@@ -2431,6 +2493,132 @@ void main() {
         expect(handBuiltResult.inlines, isEmpty);
         expect(handBuiltResult.label, 'More');
         expect(handBuiltResult.semanticLabel, 'More');
+      },
+    );
+  });
+
+  group('isMermaidFence and pre lang resolution', () {
+    CodeBlockNode parseSingleCodeBlock(
+      String source, {
+      required MarkdownOptions options,
+    }) {
+      final MarkdownDocument doc = const MarkdownEngine().parse(
+        source,
+        options: options,
+      );
+      expect(doc.blocks, hasLength(1), reason: source);
+      final MarkdownBlockNode root = doc.blocks.single;
+      if (root is CodeBlockNode) {
+        return root;
+      }
+      expect(root, isA<HtmlBlockNode>(), reason: source);
+      final List<MarkdownBlockNode> resolved =
+          (root as HtmlBlockNode).resolvedBlocks;
+      expect(resolved, hasLength(1), reason: source);
+      expect(resolved.single, isA<CodeBlockNode>(), reason: source);
+      return resolved.single as CodeBlockNode;
+    }
+
+    test(
+      'matches lowercase fences and raw pre lang under GitHub presets and rejects uppercase or code lang',
+      () {
+        // Mutations:
+        // (a) match fenced MERMAID case-insensitively under GitHub presets ->
+        //     fails uppercase fence assertions;
+        // (b) skip _extractPreLanguage under resolveHtml -> fails raw pre lang
+        //     assertions;
+        // (c) read lang from a child <code> element -> fails <code lang> check.
+        for (final MarkdownOptions options in const <MarkdownOptions>[
+          MarkdownOptions.github(),
+          MarkdownOptions.githubComment(),
+        ]) {
+          for (final String source in const <String>[
+            '```mermaid\ngraph TD; A-->B\n```\n',
+            '```mermaid extra\ngraph TD; A-->B\n```\n',
+            '~~~mermaid\ngraph TD; A-->B\n~~~\n',
+            '<pre lang="mermaid">graph TD; A-->B</pre>\n',
+            '<pre lang="mermaid"><code>graph TD; A-->B</code></pre>\n',
+          ]) {
+            final CodeBlockNode code = parseSingleCodeBlock(
+              source,
+              options: options,
+            );
+            expect(
+              isMermaidFence(code, options: options),
+              isTrue,
+              reason: '$options: $source',
+            );
+          }
+
+          for (final String source in const <String>[
+            '```MERMAID\ngraph TD; A-->B\n```\n',
+            '```Mermaid\ngraph TD; A-->B\n```\n',
+            '<pre lang="MERMAID">graph TD; A-->B</pre>\n',
+            '<pre><code lang="mermaid">graph TD; A-->B</code></pre>\n',
+            '<pre><code class="language-mermaid">graph TD; A-->B</code></pre>\n',
+          ]) {
+            final CodeBlockNode code = parseSingleCodeBlock(
+              source,
+              options: options,
+            );
+            expect(
+              isMermaidFence(code, options: options),
+              isFalse,
+              reason: '$options: $source',
+            );
+          }
+
+          final CodeBlockNode codeLang = parseSingleCodeBlock(
+            '<pre><code lang="mermaid">graph TD; A-->B</code></pre>\n',
+            options: options,
+          );
+          expect(codeLang.language, isNull);
+        }
+      },
+    );
+
+    test(
+      'keeps case-insensitive fenced Mermaid and exact lowercase raw pre under default options',
+      () {
+        const MarkdownOptions options = MarkdownOptions();
+
+        for (final String source in const <String>[
+          '```MERMAID\ngraph TD; A-->B\n```\n',
+          '```Mermaid\ngraph TD; A-->B\n```\n',
+          '<pre lang="mermaid">graph TD; A-->B</pre>\n',
+          '<pre><code class="language-mermaid">graph TD; A-->B</code></pre>\n',
+        ]) {
+          final CodeBlockNode code = parseSingleCodeBlock(
+            source,
+            options: options,
+          );
+          expect(
+            isMermaidFence(code, options: options),
+            isTrue,
+            reason: source,
+          );
+        }
+
+        for (final String source in const <String>[
+          '<pre lang="MERMAID">graph TD; A-->B</pre>\n',
+          '<pre><code lang="mermaid">graph TD; A-->B</code></pre>\n',
+        ]) {
+          final CodeBlockNode code = parseSingleCodeBlock(
+            source,
+            options: options,
+          );
+          expect(
+            isMermaidFence(code, options: options),
+            isFalse,
+            reason: source,
+          );
+        }
+
+        final CodeBlockNode codeLang = parseSingleCodeBlock(
+          '<pre><code lang="mermaid">graph TD; A-->B</code></pre>\n',
+          options: options,
+        );
+        expect(codeLang.language, isNull);
       },
     );
   });

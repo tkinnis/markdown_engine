@@ -1,14 +1,21 @@
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart'
     show LineQueryWork, countLineQueryWork, rawPreResolvedHtmlFragment;
 import 'package:markdown_engine/src/document.dart'
     show countCrOffsetIndexBuilds;
+import 'package:markdown_engine/src/drawn_inline.dart' show AtomKind;
 import 'package:markdown_engine/src/rendered_text.dart'
-    show renderBlockPlainText, renderedTextRulesOf;
+    show
+        RenderedBlockRange,
+        renderBlockPlainText,
+        renderedAtomsOf,
+        renderedBlockRangesOf,
+        renderedTextRulesOf;
 import 'package:test/test.dart';
 
 import 'support/repo_root.dart';
@@ -3235,6 +3242,388 @@ continued line 31.
           _pathTypes(alignDoc.blockPathAtLine(9)),
           equals(<Type>[AlignedBlockNode]),
         );
+      },
+    );
+  });
+
+  group('rendered atoms, descendant block ranges, rollback, and equality', () {
+    MarkdownRenderedText renderSingle(
+      String source, {
+      MarkdownOptions options = const MarkdownOptions(),
+    }) {
+      final MarkdownDocument doc = const MarkdownEngine().parse(
+        source,
+        options: options,
+      );
+      return doc.renderedTextOf(doc.blocks.single);
+    }
+
+    List<(int, int, AtomKind)> unpackAtoms(MarkdownRenderedText rt) {
+      final Int32List raw = renderedAtomsOf(rt);
+      expect(raw.length % 3, 0);
+      final List<(int, int, AtomKind)> out = <(int, int, AtomKind)>[];
+      int prevStart = 0;
+      for (int i = 0; i < raw.length; i += 3) {
+        final int start = raw[i];
+        final int end = raw[i + 1];
+        final AtomKind kind = AtomKind.values[raw[i + 2]];
+        expect(start, greaterThanOrEqualTo(0));
+        expect(end, greaterThanOrEqualTo(start));
+        expect(end, lessThanOrEqualTo(rt.length));
+        if (i > 0) {
+          expect(start, greaterThanOrEqualTo(prevStart));
+        }
+        prevStart = start;
+        out.add((start, end, kind));
+      }
+      return out;
+    }
+
+    test(
+      'records nested atoms inside kbd in pre-order (start, -end) and respects depth cap',
+      () {
+        // Mutation: appending the kbd atom after _writeInlineRange puts inner
+        // atoms ahead of their enclosing kbd and fails the pre-order assertions.
+        const MarkdownOptions github = MarkdownOptions.github();
+
+        final MarkdownRenderedText nestedRt = renderSingle(
+          '<kbd>A <kbd>B</kbd></kbd>',
+          options: github,
+        );
+        expect(nestedRt.text, 'A B');
+        expect(unpackAtoms(nestedRt), <(int, int, AtomKind)>[
+          (0, 3, AtomKind.kbd),
+          (2, 3, AtomKind.kbd),
+        ]);
+
+        final MarkdownRenderedText kbdMathRt = renderSingle(
+          '<kbd>Press \$x^2\$</kbd>',
+          options: github,
+        );
+        expect(kbdMathRt.text, 'Press x^2');
+        expect(unpackAtoms(kbdMathRt), <(int, int, AtomKind)>[
+          (0, 9, AtomKind.kbd),
+          (6, 9, AtomKind.inlineMath),
+        ]);
+
+        final MarkdownRenderedText kbdImgRt = renderSingle(
+          '<kbd>![](x.png)K</kbd>',
+          options: github,
+        );
+        expect(kbdImgRt.text, 'K');
+        expect(unpackAtoms(kbdImgRt), <(int, int, AtomKind)>[
+          (0, 1, AtomKind.kbd),
+          (0, 0, AtomKind.image),
+        ]);
+
+        final MarkdownRenderedText cappedRt = renderSingle(
+          '<kbd><kbd><kbd>C</kbd></kbd></kbd>',
+          options: github,
+        );
+        expect(cappedRt.text, 'C');
+        expect(unpackAtoms(cappedRt), <(int, int, AtomKind)>[
+          (0, 1, AtomKind.kbd),
+          (0, 1, AtomKind.kbd),
+        ]);
+      },
+    );
+
+    test(
+      'records zero-length images, picture atoms, floated images, and raw quote marks',
+      () {
+        const MarkdownOptions github = MarkdownOptions.github();
+
+        final MarkdownRenderedText emptyAltRt = renderSingle('a![](x.png)b');
+        expect(emptyAltRt.text, 'ab');
+        expect(unpackAtoms(emptyAltRt), <(int, int, AtomKind)>[
+          (1, 1, AtomKind.image),
+        ]);
+
+        final MarkdownRenderedText picRt = renderSingle(
+          '<picture><source media="(prefers-color-scheme: dark)" srcset="d.png">'
+          '<img alt="pic" src="l.png"></picture>',
+          options: github,
+        );
+        expect(picRt.text, 'pic');
+        expect(unpackAtoms(picRt), <(int, int, AtomKind)>[
+          (0, 3, AtomKind.picture),
+        ]);
+
+        final MarkdownRenderedText floatGithubRt = renderSingle(
+          'a<img align="left" src="x.png">b',
+          options: github,
+        );
+        expect(floatGithubRt.text, 'ab');
+        expect(unpackAtoms(floatGithubRt), <(int, int, AtomKind)>[
+          (1, 1, AtomKind.floatedImage),
+        ]);
+
+        final MarkdownRenderedText floatDefaultRt = renderSingle(
+          'a<img align="left" src="x.png">b',
+        );
+        expect(floatDefaultRt.text, 'ab');
+        expect(unpackAtoms(floatDefaultRt), <(int, int, AtomKind)>[
+          (1, 1, AtomKind.image),
+        ]);
+
+        final MarkdownRenderedText closedQuoteRt = renderSingle(
+          'He said <q>hi</q>!',
+        );
+        expect(closedQuoteRt.text, 'He said \u201Chi\u201D!');
+        expect(unpackAtoms(closedQuoteRt), <(int, int, AtomKind)>[
+          (8, 9, AtomKind.quoteMark),
+          (11, 12, AtomKind.quoteMark),
+        ]);
+
+        final MarkdownRenderedText unclosedQuoteRt = renderSingle(
+          'He said <q>hi',
+        );
+        expect(unclosedQuoteRt.text, 'He said \u201Chi\u201D');
+        expect(unpackAtoms(unclosedQuoteRt), <(int, int, AtomKind)>[
+          (8, 9, AtomKind.quoteMark),
+          (11, 12, AtomKind.quoteMark),
+        ]);
+      },
+    );
+
+    test(
+      'records display math and closed, unclosed, and case-sensitive Mermaid atoms',
+      () {
+        const MarkdownOptions github = MarkdownOptions.github();
+
+        final MarkdownRenderedText mathRt = renderSingle('\$\$\nx + 1\n\$\$\n');
+        expect(mathRt.text, 'x + 1');
+        expect(unpackAtoms(mathRt), <(int, int, AtomKind)>[
+          (0, 5, AtomKind.displayMath),
+        ]);
+
+        final MarkdownDocument emptyMathDoc = MarkdownDocument(
+          source: '',
+          blocks: const <MarkdownBlockNode>[
+            MathBlockNode(blockId: 'm0', latex: ''),
+          ],
+        );
+        final MarkdownRenderedText emptyMathRt = emptyMathDoc.renderedTextOf(
+          emptyMathDoc.blocks.single,
+        );
+        expect(emptyMathRt.text, '');
+        expect(unpackAtoms(emptyMathRt), isEmpty);
+
+        final MarkdownRenderedText closedMermaidRt = renderSingle(
+          '```mermaid\ngraph LR\n```\n',
+          options: github,
+        );
+        expect(closedMermaidRt.text, 'graph LR');
+        expect(unpackAtoms(closedMermaidRt), <(int, int, AtomKind)>[
+          (0, 8, AtomKind.mermaidFence),
+        ]);
+
+        final MarkdownRenderedText unclosedMermaidRt = renderSingle(
+          '```mermaid\ngraph LR',
+          options: github,
+        );
+        expect(unclosedMermaidRt.text, 'graph LR');
+        expect(unpackAtoms(unclosedMermaidRt), <(int, int, AtomKind)>[
+          (0, 8, AtomKind.unclosedMermaidFence),
+        ]);
+
+        final MarkdownRenderedText emptyMermaidRt = renderSingle(
+          '```mermaid\n```\n',
+          options: github,
+        );
+        expect(unpackAtoms(emptyMermaidRt), isEmpty);
+
+        final MarkdownRenderedText upperGithubRt = renderSingle(
+          '```MERMAID\ngraph LR\n```\n',
+          options: github,
+        );
+        expect(unpackAtoms(upperGithubRt), isEmpty);
+
+        final MarkdownRenderedText upperDefaultRt = renderSingle(
+          '```MERMAID\ngraph LR\n```\n',
+        );
+        expect(unpackAtoms(upperDefaultRt), <(int, int, AtomKind)>[
+          (0, 8, AtomKind.mermaidFence),
+        ]);
+
+        final MarkdownRenderedText preLangRt = renderSingle(
+          '<pre lang="mermaid">graph TD; A-->B</pre>\n',
+          options: github,
+        );
+        expect(preLangRt.text, 'graph TD; A-->B');
+        expect(unpackAtoms(preLangRt), <(int, int, AtomKind)>[
+          (0, 15, AtomKind.mermaidFence),
+        ]);
+      },
+    );
+
+    test(
+      'rolls back atoms and block ranges on tentative separators and records descendant ranges',
+      () {
+        // Mutation: omit atoms or blockRanges from _mark() / _rollback() ->
+        // leaves a zero-length image atom at offset 7 past text.length (5).
+        final MarkdownRenderedText rollbackRt = renderSingle(
+          '> Hello\n>\n> ![](x.png)\n',
+        );
+        expect(rollbackRt.text, 'Hello');
+        expect(unpackAtoms(rollbackRt), isEmpty);
+        final List<RenderedBlockRange> rollbackRanges = renderedBlockRangesOf(
+          rollbackRt,
+        );
+        expect(rollbackRanges, hasLength(1));
+        expect(rollbackRanges.single.node, isA<ParagraphNode>());
+        expect(rollbackRanges.single.start, 0);
+        expect(rollbackRanges.single.end, 5);
+
+        final MarkdownRenderedText nestedRollbackRt = renderSingle(
+          '> Hello\n>\n> > ![](x.png)\n',
+        );
+        expect(nestedRollbackRt.text, 'Hello');
+        expect(unpackAtoms(nestedRollbackRt), isEmpty);
+        expect(renderedBlockRangesOf(nestedRollbackRt), hasLength(1));
+
+        // Leaf prose paragraph records zero descendant block ranges.
+        final MarkdownRenderedText proseRt = renderSingle(
+          'Plain prose paragraph.',
+        );
+        expect(renderedBlockRangesOf(proseRt), isEmpty);
+
+        // Container blocks record non-empty descendant ranges in pre-order.
+        final MarkdownRenderedText listRt = renderSingle('- one\n- two\n');
+        final List<RenderedBlockRange> listRanges = renderedBlockRangesOf(
+          listRt,
+        );
+        expect(listRanges, hasLength(4));
+        expect(
+          listRanges.map((RenderedBlockRange r) => r.node.runtimeType),
+          <Type>[ListItemNode, ParagraphNode, ListItemNode, ParagraphNode],
+        );
+        for (final RenderedBlockRange range in listRanges) {
+          expect(range.start, greaterThanOrEqualTo(0));
+          expect(range.end, greaterThan(range.start));
+          expect(range.end, lessThanOrEqualTo(listRt.length));
+        }
+
+        final MarkdownRenderedText detailsRt = renderSingle(
+          '<details>\n<summary>Title</summary>\n\nBody\n\n</details>\n',
+          options: const MarkdownOptions.github(),
+        );
+        final List<RenderedBlockRange> detailsRanges = renderedBlockRangesOf(
+          detailsRt,
+        );
+        expect(detailsRanges, hasLength(1));
+        expect(detailsRanges.single.node, isA<ParagraphNode>());
+        expect(
+          detailsRt.text.substring(
+            detailsRanges.single.start,
+            detailsRanges.single.end,
+          ),
+          'Body',
+        );
+      },
+    );
+
+    test(
+      'MarkdownRenderedText equality includes atoms and range structure while ignoring blockId',
+      () {
+        // Mutations:
+        // (a) compare MarkdownBlockNode references in MarkdownRenderedText.== ->
+        //     fresh parse and incremental parse with different blockIds become !=;
+        // (b) omit _atoms from MarkdownRenderedText.== -> <kbd>x</kbd> equals
+        //     <del>x</del> (and hand-built <kbd>x</kbd> equals <em>x</em>).
+        const MarkdownEngine engine = MarkdownEngine();
+        const IncrementalMarkdownParser inc = IncrementalMarkdownParser();
+
+        const String before = 'Lead\n\n> - one\n> - <kbd>two</kbd>\n';
+        const String after = 'Lead\n\nMiddle\n\n> - one\n> - <kbd>two</kbd>\n';
+        final MarkdownDocument initialDoc = engine.parse(before);
+        final MarkdownDocument incrementalDoc = inc
+            .parseIncremental(
+              after,
+              previousDocument: initialDoc,
+              edit: const MarkdownTextEdit(
+                startOffset: 6,
+                oldEndOffset: 6,
+                newEndOffset: 14,
+              ),
+            )
+            .document;
+        final MarkdownDocument freshDoc = engine.parse(after);
+
+        final MarkdownBlockNode incQuote = incrementalDoc.blocks.last;
+        final MarkdownBlockNode freshQuote = freshDoc.blocks.last;
+        expect(incQuote.blockId, isNot(equals(freshQuote.blockId)));
+
+        final MarkdownRenderedText rtInc = incrementalDoc.renderedTextOf(
+          incQuote,
+        );
+        final MarkdownRenderedText rtFresh = freshDoc.renderedTextOf(
+          freshQuote,
+        );
+        expect(rtInc, equals(rtFresh));
+        expect(rtInc.hashCode, equals(rtFresh.hashCode));
+
+        final MarkdownRenderedText rtKbd = renderSingle('<kbd>x</kbd>');
+        final MarkdownRenderedText rtDel = renderSingle('<del>x</del>');
+        expect(rtKbd.text, rtDel.text);
+        expect(rtKbd.blockSpan, rtDel.blockSpan);
+        expect(rtKbd.spans, rtDel.spans);
+        expect(rtKbd, isNot(equals(rtDel)));
+
+        final MarkdownDocument synthKbdDoc = MarkdownDocument(
+          source: '',
+          blocks: const <MarkdownBlockNode>[
+            ParagraphNode(
+              blockId: 'p0',
+              children: <MarkdownInlineNode>[
+                KbdInlineNode(children: <MarkdownInlineNode>[TextNode('x')]),
+              ],
+            ),
+          ],
+        );
+        final MarkdownDocument synthEmDoc = MarkdownDocument(
+          source: '',
+          blocks: const <MarkdownBlockNode>[
+            ParagraphNode(
+              blockId: 'p0',
+              children: <MarkdownInlineNode>[
+                EmphasisNode(children: <MarkdownInlineNode>[TextNode('x')]),
+              ],
+            ),
+          ],
+        );
+        final MarkdownRenderedText rtSynthKbd = synthKbdDoc.renderedTextOf(
+          synthKbdDoc.blocks.single,
+        );
+        final MarkdownRenderedText rtSynthEm = synthEmDoc.renderedTextOf(
+          synthEmDoc.blocks.single,
+        );
+        expect(rtSynthKbd.text, rtSynthEm.text);
+        expect(rtSynthKbd.blockSpan, rtSynthEm.blockSpan);
+        expect(rtSynthKbd.spans, rtSynthEm.spans);
+        expect(rtSynthKbd, isNot(equals(rtSynthEm)));
+
+        final MarkdownDocument synthQuoteDoc = MarkdownDocument(
+          source: '',
+          blocks: const <MarkdownBlockNode>[
+            BlockQuoteNode(
+              blockId: 'q0',
+              children: <MarkdownBlockNode>[
+                ParagraphNode(
+                  blockId: 'p0',
+                  children: <MarkdownInlineNode>[TextNode('x')],
+                ),
+              ],
+            ),
+          ],
+        );
+        final MarkdownRenderedText rtSynthQuote = synthQuoteDoc.renderedTextOf(
+          synthQuoteDoc.blocks.single,
+        );
+        expect(rtSynthQuote.text, rtSynthEm.text);
+        expect(rtSynthQuote.blockSpan, rtSynthEm.blockSpan);
+        expect(rtSynthQuote.spans, rtSynthEm.spans);
+        expect(rtSynthQuote, isNot(equals(rtSynthEm)));
       },
     );
   });

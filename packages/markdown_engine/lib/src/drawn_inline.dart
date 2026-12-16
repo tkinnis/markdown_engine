@@ -2,7 +2,9 @@ import 'package:meta/meta.dart';
 
 import 'ast.dart';
 import 'float_hosts.dart' show floatSideOf;
+import 'options.dart';
 import 'raw_inline_directive.dart';
+import 'security.dart' show lowercasesAuthorIds;
 
 /// Number of steps visited by [DrawnInline] and its lookahead in assert-enabled
 /// builds.
@@ -139,6 +141,39 @@ enum InlineLineBreaking {
   inRun,
 }
 
+/// Kind of atomic inline or block range recorded in rendered text.
+enum AtomKind {
+  /// Non-atomic step.
+  none,
+
+  /// Keycap (`<kbd>`) below [maxVisualKbdDepth].
+  kbd,
+
+  /// Inline math formula ([MathInlineNode]).
+  inlineMath,
+
+  /// Non-floated inline image ([ImageNode]).
+  image,
+
+  /// Non-floated inline `<picture>` ([PictureInlineNode]).
+  picture,
+
+  /// Out-of-flow floated image or `<picture>`.
+  floatedImage,
+
+  /// Display math block ([MathBlockNode]).
+  displayMath,
+
+  /// Closed fenced or raw-HTML Mermaid diagram block.
+  mermaidFence,
+
+  /// Unclosed fenced Mermaid diagram block.
+  unclosedMermaidFence,
+
+  /// Quotation mark (`“` or `”`) emitted for a raw `<q>` element.
+  quoteMark,
+}
+
 /// Returns the white-space collapsing rule for [step].
 InlineWhitespaceEffect whitespaceEffectOf(InlineStepClass step) =>
     switch (step) {
@@ -191,6 +226,51 @@ InlineLineBreaking lineBreakingOf(
   InlineStepClass.softBreak ||
   InlineStepClass.transparent => InlineLineBreaking.inRun,
 };
+
+/// Returns the [AtomKind] for [step] (and optional [node]).
+///
+/// [FootnoteRefNode] keeps [InlineStepClass.ownContextAtom] for white-space
+/// and line-drawing rules while returning [AtomKind.none] because footnote
+/// references sit in the inline run.
+AtomKind atomKindOf(InlineStepClass step, [MarkdownInlineNode? node]) =>
+    switch (step) {
+      InlineStepClass.ownContextAtom => switch (node) {
+        KbdInlineNode() => AtomKind.kbd,
+        MathInlineNode() => AtomKind.inlineMath,
+        ImageNode() => AtomKind.image,
+        PictureInlineNode() => AtomKind.picture,
+        _ => AtomKind.none,
+      },
+      InlineStepClass.outOfFlow => AtomKind.floatedImage,
+      InlineStepClass.text ||
+      InlineStepClass.preserveRegion ||
+      InlineStepClass.preserveAtom ||
+      InlineStepClass.sharedContainer ||
+      InlineStepClass.quoteContainer ||
+      InlineStepClass.forcedBreak ||
+      InlineStepClass.softBreak ||
+      InlineStepClass.transparent => AtomKind.none,
+    };
+
+/// Whether [node] is a Mermaid diagram block under [options].
+///
+/// Unfenced code blocks (including resolved `<pre>` HTML blocks) match only
+/// exact lowercase `'mermaid'`. Fenced code blocks match exact lowercase
+/// `'mermaid'` under GitHub presets (where [lowercasesAuthorIds] holds) and
+/// match `'mermaid'` case-insensitively under other option sets.
+bool isMermaidFence(CodeBlockNode node, {MarkdownOptions? options}) {
+  final String? lang = node.language;
+  if (lang == null) {
+    return false;
+  }
+  if (!node.isFenced) {
+    return lang == 'mermaid';
+  }
+  if (options != null && lowercasesAuthorIds(options)) {
+    return lang == 'mermaid';
+  }
+  return lang.toLowerCase() == 'mermaid';
+}
 
 /// Classifies one inline AST [node] into its [InlineStepClass].
 ///
