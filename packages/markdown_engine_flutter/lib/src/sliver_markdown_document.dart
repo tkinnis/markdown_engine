@@ -283,9 +283,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
         BlockAnchorHostDebug {
   late List<MarkdownBlockNode> _visibleBlocks;
   Map<String, int>? _idToIndex;
-  int? _lastVisibleBlockIndex;
-  bool? _lastVisibleShowFrontmatter;
-  MarkdownOptions? _lastVisibleOptions;
+  VisibleBlocks? _visibleBlocksReader;
   MarkdownThemeData? _ambientTheme;
   MarkdownRenderEnvironment? _ambientEnvironment;
 
@@ -624,6 +622,10 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
         oldWidget.showFrontmatter != widget.showFrontmatter ||
         oldWidget.startBlockIndex != widget.startBlockIndex ||
         oldWidget.endBlockIndex != widget.endBlockIndex) {
+      if (oldWidget.showFrontmatter != widget.showFrontmatter ||
+          oldWidget.document.options != widget.document.options) {
+        _visibleBlocksReader = null;
+      }
       final List<MarkdownBlockNode> nextBlocks =
           SliverMarkdownDocument.visibleBlocksFor(
             widget.document,
@@ -635,7 +637,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
         final List<MarkdownBlockNode> prevBlocks = _visibleBlocks;
         _visibleBlocks = nextBlocks;
         _idToIndex = null;
-        _lastVisibleBlockIndex = null;
+        _visibleBlocksReader = null;
         _cachedSliver = null;
         if (_rows != null) {
           _reconcileContainerRows();
@@ -732,6 +734,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     _standaloneStreamEndFollower = null;
     _standaloneFollowActive = false;
     _cachedSliver = null;
+    _visibleBlocksReader = null;
     _clearPerBlockCache();
     final Map<String, RootBlockSpanHandle>? handles = _spanHandles;
     if (handles != null) {
@@ -846,7 +849,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       endBlockIndex: widget.endBlockIndex,
     );
     _idToIndex = null;
-    _lastVisibleBlockIndex = null;
+    _visibleBlocksReader = null;
     _rows = null;
     _cachedSliver = null;
     _clearPerBlockCache();
@@ -919,16 +922,15 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     return plan;
   }
 
-  int _resolvedLastVisibleBlockIndex() {
-    final int? cached = _lastVisibleBlockIndex;
+  VisibleBlocks _resolvedVisibleBlocks() {
+    final VisibleBlocks? cached = _visibleBlocksReader;
     if (cached != null &&
-        _lastVisibleShowFrontmatter == widget.showFrontmatter &&
-        _lastVisibleOptions == widget.document.options) {
+        identical(cached.blocks, _visibleBlocks) &&
+        cached.showFrontmatter == widget.showFrontmatter &&
+        cached.fallbackOptions == widget.document.options) {
       return cached;
     }
-    _lastVisibleShowFrontmatter = widget.showFrontmatter;
-    _lastVisibleOptions = widget.document.options;
-    return _lastVisibleBlockIndex = findLastVisibleBlockIndex(
+    return _visibleBlocksReader = VisibleBlocks(
       _visibleBlocks,
       showFrontmatter: widget.showFrontmatter,
       fallbackOptions: widget.document.options,
@@ -947,7 +949,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     required double blockSpacing,
     required bool anyConsumerBuilder,
     required bool baseNeedsScope,
-    required int lastVisibleIndex,
+    required VisibleBlocks visible,
   }) {
     final Map<String, _ItemCacheEntry> cache = _cachedItemNodes ??=
         <String, _ItemCacheEntry>{};
@@ -975,13 +977,9 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       final double bottomSpacing = _itemRowBottomSpacing(
         lastItem: index == list.items.length - 1,
         itemGap: plan.itemGap,
-        hasBottomSpacing: blockIndexHasBottomSpacing(
-          blocks,
+        hasBottomSpacing: visible.takesGapAfter(
           blockIndex,
-          lastVisibleIndex: lastVisibleIndex,
-          showFrontmatter: widget.showFrontmatter,
           trailingSpacing: trailingSpacing,
-          fallbackOptions: widget.document.options,
         ),
         blockSpacing: blockSpacing,
       );
@@ -1105,7 +1103,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     required bool trailingSpacing,
     required double blockSpacing,
     required bool repaintBoundary,
-    required int lastVisibleIndex,
+    required VisibleBlocks visible,
   }) {
     return (BuildContext itemContext, int row) {
       final Widget? child = base(itemContext, row);
@@ -1115,13 +1113,9 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       final int blockIndex = rows?.blockIndexOfRow(row) ?? row;
       final int? itemIndex = rows?.itemIndexOfRow(row);
       final MarkdownBlockNode block = blocks[blockIndex];
-      final bool hasBottomSpacing = blockIndexHasBottomSpacing(
-        blocks,
+      final bool hasBottomSpacing = visible.takesGapAfter(
         blockIndex,
-        lastVisibleIndex: lastVisibleIndex,
-        showFrontmatter: widget.showFrontmatter,
         trailingSpacing: trailingSpacing,
-        fallbackOptions: widget.document.options,
       );
       if (itemIndex == null) {
         return MarkdownRowDecorationAnchor(
@@ -1270,18 +1264,14 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     final bool latePositions = widget.delegates.buildersReadPositionsLate;
     final bool anyConsumerBuilder = hasConsumerNodeBuilders(widget.delegates);
     final bool baseNeedsScope = latePositions || anyConsumerBuilder;
-    final int lastVisibleIndex = _resolvedLastVisibleBlockIndex();
+    final VisibleBlocks visible = _resolvedVisibleBlocks();
 
     Widget? buildBlock(BuildContext itemContext, int index) {
       final MarkdownBlockNode block = blocks[index];
       final String blockId = block.blockId;
-      final bool hasBottomSpacing = blockIndexHasBottomSpacing(
-        blocks,
+      final bool hasBottomSpacing = visible.takesGapAfter(
         index,
-        lastVisibleIndex: lastVisibleIndex,
-        showFrontmatter: widget.showFrontmatter,
         trailingSpacing: trailingSpacing,
-        fallbackOptions: widget.document.options,
       );
       final bool needsBlockScope =
           baseNeedsScope ||
@@ -1468,7 +1458,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
             blockSpacing: blockSpacing,
             anyConsumerBuilder: anyConsumerBuilder,
             baseNeedsScope: baseNeedsScope,
-            lastVisibleIndex: lastVisibleIndex,
+            visible: visible,
           );
     final MarkdownBlockAnchorRegistry? anchors = _anchorRegistry;
     final NullableIndexedWidgetBuilder decoratedRow =
@@ -1483,7 +1473,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
             trailingSpacing: trailingSpacing,
             blockSpacing: blockSpacing,
             repaintBoundary: !delegateBoundaries,
-            lastVisibleIndex: lastVisibleIndex,
+            visible: visible,
           );
     final NullableIndexedWidgetBuilder rowBuilder = decoratedRow;
 
@@ -1936,6 +1926,10 @@ final class _MarkdownSliverList extends SliverList {
   final VoidCallback? onScrollExtentIncreased;
 
   @override
+  SliverMultiBoxAdaptorElement createElement() =>
+      _MarkdownSliverListElement(this);
+
+  @override
   _RenderMarkdownSliverList createRenderObject(BuildContext context) {
     return _RenderMarkdownSliverList(
       extentCache,
@@ -1973,6 +1967,46 @@ final class _MarkdownSliverList extends SliverList {
       trailingScrollOffset,
       delegate.estimatedChildCount,
     );
+  }
+}
+
+/// [SliverMultiBoxAdaptorElement] that keeps zero-extent rows positioned at the
+/// leading edge of the painted viewport (`layoutOffset == scrollOffset` while
+/// `remainingPaintExtent > 0`) onstage during debug child visits.
+final class _MarkdownSliverListElement extends SliverMultiBoxAdaptorElement {
+  _MarkdownSliverListElement(super.widget) : super(replaceMovedChildren: true);
+
+  @override
+  void debugVisitOnstageChildren(ElementVisitor visitor) {
+    final SliverConstraints constraints = renderObject.constraints;
+    final double start = constraints.scrollOffset;
+    final double end = start + constraints.remainingPaintExtent;
+    if (end <= start) {
+      return;
+    }
+    final Axis axis = constraints.axis;
+    visitChildren((Element child) {
+      final RenderObject? childRenderObject = child.renderObject;
+      if (childRenderObject is! RenderBox || !childRenderObject.hasSize) {
+        return;
+      }
+      final ParentData? parentData = childRenderObject.parentData;
+      if (parentData is! SliverMultiBoxAdaptorParentData) {
+        return;
+      }
+      final double? layoutOffset = parentData.layoutOffset;
+      if (layoutOffset == null || layoutOffset >= end) {
+        return;
+      }
+      final double itemExtent = axis == Axis.horizontal
+          ? childRenderObject.paintBounds.width
+          : childRenderObject.paintBounds.height;
+      if (layoutOffset + itemExtent > start ||
+          (itemExtent == 0.0 &&
+              layoutOffset >= start - precisionErrorTolerance)) {
+        visitor(child);
+      }
+    });
   }
 }
 

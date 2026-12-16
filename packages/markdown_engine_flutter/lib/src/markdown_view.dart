@@ -523,28 +523,11 @@ final class _MarkdownViewState extends State<MarkdownView>
     int end,
     bool showFrontmatter, {
     MarkdownOptions? fallbackOptions,
-  }) {
-    final int clampedStart = start.clamp(0, blocks.length);
-    final int clampedEnd = end.clamp(clampedStart, blocks.length);
-    if (clampedStart >= clampedEnd) {
-      return false;
-    }
-    for (int i = clampedStart; i < clampedEnd; i++) {
-      final MarkdownBlockNode block = blocks[i];
-      if (block is! HtmlBlockNode &&
-          (showFrontmatter || block is! FrontmatterNode)) {
-        return true;
-      }
-      if (!isVisuallyEmptyBlock(
-        block,
-        showFrontmatter: showFrontmatter,
-        fallbackOptions: fallbackOptions,
-      )) {
-        return true;
-      }
-    }
-    return false;
-  }
+  }) => VisibleBlocks(
+    blocks,
+    showFrontmatter: showFrontmatter,
+    fallbackOptions: fallbackOptions,
+  ).anyVisible(start, end);
 
   bool _isTailCanvasSupported(
     List<MarkdownBlockNode> blocks,
@@ -2858,7 +2841,7 @@ final class _NonScrollingPayloadHostState
     final bool latePositions = p.delegates.buildersReadPositionsLate;
     final bool anyConsumerBuilder = hasConsumerNodeBuilders(p.delegates);
     final bool baseNeedsScope = latePositions || anyConsumerBuilder;
-    final int lastVisibleIndex = findLastVisibleBlockIndex(
+    final VisibleBlocks visible = VisibleBlocks(
       visibleBlocks,
       showFrontmatter: p.showFrontmatter,
       fallbackOptions: p.document.options,
@@ -2869,13 +2852,9 @@ final class _NonScrollingPayloadHostState
     ) {
       final MarkdownBlockNode block = visibleBlocks[index];
       final String blockId = block.blockId;
-      final bool hasBottomSpacing = blockIndexHasBottomSpacing(
-        visibleBlocks,
+      final bool hasBottomSpacing = visible.takesGapAfter(
         index,
-        lastVisibleIndex: lastVisibleIndex,
-        showFrontmatter: p.showFrontmatter,
         trailingSpacing: false,
-        fallbackOptions: p.document.options,
       );
       final bool needsBlockScope =
           baseNeedsScope ||
@@ -3023,14 +3002,7 @@ final class _NonScrollingPayloadHostState
           registry: anchors,
           blockId: visibleBlocks[i].blockId,
           bottomSpacing: blockBottomSpacing(
-            hasBottomSpacing: blockIndexHasBottomSpacing(
-              visibleBlocks,
-              i,
-              lastVisibleIndex: lastVisibleIndex,
-              showFrontmatter: p.showFrontmatter,
-              trailingSpacing: false,
-              fallbackOptions: p.document.options,
-            ),
+            hasBottomSpacing: visible.takesGapAfter(i, trailingSpacing: false),
             blockSpacing: blockSpacing,
           ),
           isRepaintBoundary: true,

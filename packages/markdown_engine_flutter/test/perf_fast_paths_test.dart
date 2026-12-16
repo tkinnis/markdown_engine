@@ -12,8 +12,10 @@ import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/block_renderer.dart'
     show
+        VisibleBlocks,
         debugDeepNestingCheckCount,
         debugNestedInsetPrePassCount,
+        debugVisibleBlocksGateCount,
         debugVisuallyEmptyCheckCount;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/code_tab_stops.dart'
@@ -39,7 +41,11 @@ import 'package:markdown_engine_flutter/src/list_bullet.dart'
         measureBodyAlphabeticBaseline;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/row_repaint.dart'
-    show MarkdownItemRow, MarkdownSuppressBaseline, RenderMarkdownItemRow;
+    show
+        MarkdownItemRow,
+        MarkdownRowPadding,
+        MarkdownSuppressBaseline,
+        RenderMarkdownItemRow;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
     show
@@ -455,12 +461,19 @@ void main() {
     },
   );
 
-  // Mutation: call `isVisuallyEmptyBlock` unconditionally in
-  // `blockIndexHasBottomSpacing` or `findLastVisibleBlockIndex` (or revert
-  // sliver/column hosts to per-block `listIndexHasBottomSpacing` scans).
+  // Mutations:
+  // A: call `lastVisibleIndex` or scan all blocks eagerly in
+  //    `SliverMarkdownDocument.build` or `VisibleBlocks` constructor (runs
+  //    5,000 gate checks on initial build and incremental edit).
+  // B: omit the `firstStepDraws` gate on `ParagraphNode` in
+  //    `canBeVisuallyEmptyBlock` (`debugVisuallyEmptyCheckCount > 0` on prose).
+  // C: do not cache `lastVisibleIndex` on `VisibleBlocks` (every mounted row
+  //    re-scans the trailing empty run, multiplying the 3 checks and 4 gates).
   testWidgets(
-    'bottom-spacing lookup runs zero isVisuallyEmptyBlock checks on non-HTML documents across build and scroll',
+    'VisibleBlocks runs zero empty checks on prose, stays lazy on 5000-block slivers, and caches trailing empty runs',
     (WidgetTester tester) async {
+      // (a) 30-section prose-and-list build and scroll in sliver and
+      // non-scrolling hosts runs zero full empty checks.
       final StringBuffer sb = StringBuffer();
       for (int i = 1; i <= 30; i++) {
         sb
@@ -507,7 +520,184 @@ void main() {
       await tester.pump();
       expect(debugVisuallyEmptyCheckCount, 0);
 
-      // Empty HTML blocks still suppress spacing cleanly.
+      // (b) 5,000-paragraph prose document in a 600-px sliver, followed by a
+      // 1-character incremental edit at offset 0: zero full empty checks and
+      // at most (mounted rows + 1) gate calls per pump.
+      final StringBuffer proseBuffer = StringBuffer();
+      for (int i = 0; i < 5000; i++) {
+        proseBuffer
+          ..writeln('Paragraph $i with plain prose.')
+          ..writeln();
+      }
+      final String proseSource = proseBuffer.toString();
+      const MarkdownEngine engine = MarkdownEngine();
+      const IncrementalMarkdownParser incremental = IncrementalMarkdownParser();
+      final MarkdownDocument proseDoc = engine.parse(proseSource);
+      expect(proseDoc.blocks.length, 5000);
+
+      debugVisuallyEmptyCheckCount = 0;
+      debugVisibleBlocksGateCount = 0;
+      await tester.pumpWidget(
+        _wrapViewport(
+          child: MarkdownView.document(
+            key: const ValueKey<String>('sliver-prose-5000'),
+            document: proseDoc,
+            padding: EdgeInsets.zero,
+            theme: lightTheme,
+          ),
+        ),
+      );
+      await tester.pump();
+      final int mountedInitial = tester
+          .widgetList(find.byType(MarkdownRowPadding, skipOffstage: false))
+          .length;
+      expect(mountedInitial, greaterThan(5));
+      expect(mountedInitial, lessThan(60));
+      expect(debugVisuallyEmptyCheckCount, 0);
+      expect(
+        debugVisibleBlocksGateCount,
+        lessThanOrEqualTo(mountedInitial + 1),
+      );
+
+      final MarkdownDocument editedProseDoc = incremental
+          .parseIncremental(
+            'X$proseSource',
+            previousDocument: proseDoc,
+            edit: const MarkdownTextEdit(
+              startOffset: 0,
+              oldEndOffset: 0,
+              newEndOffset: 1,
+            ),
+          )
+          .document;
+      expect(editedProseDoc.blocks.length, 5000);
+
+      debugVisuallyEmptyCheckCount = 0;
+      debugVisibleBlocksGateCount = 0;
+      await tester.pumpWidget(
+        _wrapViewport(
+          child: MarkdownView.document(
+            key: const ValueKey<String>('sliver-prose-5000'),
+            document: editedProseDoc,
+            padding: EdgeInsets.zero,
+            theme: lightTheme,
+          ),
+        ),
+      );
+      await tester.pump();
+      final int mountedAfterEdit = tester
+          .widgetList(find.byType(MarkdownRowPadding, skipOffstage: false))
+          .length;
+      expect(debugVisuallyEmptyCheckCount, 0);
+      expect(
+        debugVisibleBlocksGateCount,
+        lessThanOrEqualTo(mountedAfterEdit + 1),
+      );
+
+      // (c) Append three whitespace-only paragraphs (`&#32;`) and repeat both
+      // pumps at scroll offset 0: each pump runs exactly 3 full checks and
+      // adds exactly 4 gate calls for the trailing run (three empty blocks +
+      // the last visible block) beyond the mounted top rows.
+      final String trailingSource = '$proseSource&#32;\n\n&#32;\n\n&#32;\n';
+      final MarkdownDocument trailingDoc = engine.parse(trailingSource);
+      expect(trailingDoc.blocks.length, 5003);
+      expect(trailingDoc.blocks.last, isA<ParagraphNode>());
+
+      debugVisuallyEmptyCheckCount = 0;
+      debugVisibleBlocksGateCount = 0;
+      await tester.pumpWidget(
+        _wrapViewport(
+          child: MarkdownView.document(
+            key: const ValueKey<String>('sliver-trailing-5000'),
+            document: trailingDoc,
+            padding: EdgeInsets.zero,
+            theme: lightTheme,
+          ),
+        ),
+      );
+      await tester.pump();
+      final int mountedTrailingInitial = tester
+          .widgetList(find.byType(MarkdownRowPadding, skipOffstage: false))
+          .length;
+      expect(debugVisuallyEmptyCheckCount, 3);
+      expect(debugVisibleBlocksGateCount, mountedTrailingInitial + 4);
+
+      final MarkdownDocument editedTrailingDoc = incremental
+          .parseIncremental(
+            'X$trailingSource',
+            previousDocument: trailingDoc,
+            edit: const MarkdownTextEdit(
+              startOffset: 0,
+              oldEndOffset: 0,
+              newEndOffset: 1,
+            ),
+          )
+          .document;
+      expect(editedTrailingDoc.blocks.length, 5003);
+
+      debugVisuallyEmptyCheckCount = 0;
+      debugVisibleBlocksGateCount = 0;
+      await tester.pumpWidget(
+        _wrapViewport(
+          child: MarkdownView.document(
+            key: const ValueKey<String>('sliver-trailing-5000'),
+            document: editedTrailingDoc,
+            padding: EdgeInsets.zero,
+            theme: lightTheme,
+          ),
+        ),
+      );
+      await tester.pump();
+      final int mountedTrailingAfterEdit = tester
+          .widgetList(find.byType(MarkdownRowPadding, skipOffstage: false))
+          .length;
+      expect(debugVisuallyEmptyCheckCount, 3);
+      expect(debugVisibleBlocksGateCount, mountedTrailingAfterEdit + 4);
+
+      // Constructing `VisibleBlocks` performs no eager scan over the block
+      // list.
+      debugVisuallyEmptyCheckCount = 0;
+      debugVisibleBlocksGateCount = 0;
+      final VisibleBlocks lazyReader = VisibleBlocks(
+        trailingDoc.blocks,
+        showFrontmatter: false,
+        fallbackOptions: trailingDoc.options,
+      );
+      expect(debugVisibleBlocksGateCount, 0);
+      expect(debugVisuallyEmptyCheckCount, 0);
+      expect(lazyReader.isEmptyAt(0), isFalse);
+      expect(debugVisibleBlocksGateCount, 1);
+      expect(debugVisuallyEmptyCheckCount, 0);
+
+      // With `trailingBlockSpacing: true`, mounted prose rows short-circuit
+      // `takesGapAfter` without reading `lastVisibleIndex`, so the trailing
+      // empty run stays uninspected.
+      debugVisuallyEmptyCheckCount = 0;
+      debugVisibleBlocksGateCount = 0;
+      await tester.pumpWidget(
+        _wrapViewport(
+          child: CustomScrollView(
+            slivers: <Widget>[
+              SliverMarkdownDocument(
+                document: trailingDoc,
+                trailingBlockSpacing: true,
+                padding: EdgeInsets.zero,
+                theme: lightTheme,
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pump();
+      final int mountedWithTrailingSpacing = tester
+          .widgetList(find.byType(MarkdownRowPadding, skipOffstage: false))
+          .length;
+      expect(mountedWithTrailingSpacing, greaterThan(5));
+      expect(mountedWithTrailingSpacing, lessThan(60));
+      expect(debugVisuallyEmptyCheckCount, 0);
+      expect(debugVisibleBlocksGateCount, mountedWithTrailingSpacing);
+
+      // (d) Empty HTML blocks still suppress spacing cleanly.
       const String emptyHtmlMd =
           'Alpha\n\n<!-- c1 -->\n\n<!-- c2 -->\n\nBeta\n\n<!-- trailing -->';
       debugVisuallyEmptyCheckCount = 0;

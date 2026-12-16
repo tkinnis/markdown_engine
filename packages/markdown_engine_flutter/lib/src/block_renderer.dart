@@ -21,6 +21,9 @@ import 'package:markdown_engine/src/ast.dart'
         resolveHtmlBlockFragment,
         tableColumnCount;
 // ignore: implementation_imports
+import 'package:markdown_engine/src/drawn_inline.dart'
+    show firstStepDraws, inlinesDrawLine;
+// ignore: implementation_imports
 import 'package:markdown_engine/src/float_hosts.dart'
     show MarkdownFloatSide, floatSideOf;
 // ignore: implementation_imports
@@ -1372,6 +1375,10 @@ int debugDeepNestingCheckCount = 0;
 @visibleForTesting
 int debugVisuallyEmptyCheckCount = 0;
 
+/// Count of [canBeVisuallyEmptyBlock] gate checks executed in debug builds.
+@visibleForTesting
+int debugVisibleBlocksGateCount = 0;
+
 final Expando<
   ({String blockId, MarkdownOptions options, ResolvedHtmlFragment fragment})
 >
@@ -1429,12 +1436,65 @@ ResolvedHtmlFragment resolveHtmlBlockForRender(
   return parsed;
 }
 
-bool _canBeVisuallyEmpty(MarkdownBlockNode block, bool showFrontmatter) =>
-    block is HtmlBlockNode || (!showFrontmatter && block is FrontmatterNode);
+bool _canBeEmptyChild(MarkdownBlockNode block) => switch (block) {
+  FrontmatterNode() => true,
+  HtmlBlockNode() => true,
+  ParagraphNode() => !firstStepDraws(block.children),
+  AlignedBlockNode() =>
+    block.children.isEmpty || _canBeEmptyChild(block.children.first),
+  HeadingNode() ||
+  BlockQuoteNode() ||
+  AlertNode() ||
+  ListNode() ||
+  ListItemNode() ||
+  TableNode() ||
+  DetailsBlockNode() ||
+  FigureBlockNode() ||
+  CodeBlockNode() ||
+  ThematicBreakNode() ||
+  MathBlockNode() ||
+  DefinitionListNode() ||
+  FootnoteDefinitionNode() ||
+  FootnoteSectionNode() => false,
+};
 
-/// Returns whether [block] renders no visible content (for example a hidden
-/// [FrontmatterNode] or an [HtmlBlockNode] whose resolved fragment has no
-/// entries, blocks, or fallback plain text).
+/// Constant-time gate returning whether [block] could take no visible room
+/// under [showFrontmatter].
+///
+/// Returning `false` guarantees [block] draws visible content; returning `true`
+/// means [isVisuallyEmptyBlock] must inspect [block] to decide.
+bool canBeVisuallyEmptyBlock(MarkdownBlockNode block, bool showFrontmatter) {
+  assert(() {
+    debugVisibleBlocksGateCount++;
+    return true;
+  }());
+  return switch (block) {
+    FrontmatterNode() => !showFrontmatter,
+    HtmlBlockNode() => true,
+    ParagraphNode() => !firstStepDraws(block.children),
+    AlignedBlockNode() =>
+      block.children.isEmpty || _canBeEmptyChild(block.children.first),
+    HeadingNode() ||
+    BlockQuoteNode() ||
+    AlertNode() ||
+    ListNode() ||
+    ListItemNode() ||
+    TableNode() ||
+    DetailsBlockNode() ||
+    FigureBlockNode() ||
+    CodeBlockNode() ||
+    ThematicBreakNode() ||
+    MathBlockNode() ||
+    DefinitionListNode() ||
+    FootnoteDefinitionNode() ||
+    FootnoteSectionNode() => false,
+  };
+}
+
+/// Returns whether [block] renders no visible content (a hidden
+/// [FrontmatterNode], a [ParagraphNode] whose inlines draw no line, an
+/// [AlignedBlockNode] whose children are all visually empty, or an
+/// [HtmlBlockNode] whose resolved fragment draws no content).
 bool isVisuallyEmptyBlock(
   MarkdownBlockNode block, {
   required bool showFrontmatter,
@@ -1444,107 +1504,185 @@ bool isVisuallyEmptyBlock(
     debugVisuallyEmptyCheckCount++;
     return true;
   }());
-  if (block is FrontmatterNode) {
-    return !showFrontmatter;
+  switch (block) {
+    case FrontmatterNode():
+      return !showFrontmatter;
+    case ParagraphNode():
+      return !inlinesDrawLine(
+        block.children,
+        resolveHtml: fallbackOptions?.resolveHtml ?? false,
+        softBreakAsHardBreak: fallbackOptions?.softBreakAsHardBreak ?? false,
+      );
+    case AlignedBlockNode():
+      return !VisibleBlocks(
+        block.children,
+        showFrontmatter: false,
+        fallbackOptions: fallbackOptions,
+      ).anyVisible(0, block.children.length);
+    case HtmlBlockNode():
+      final ResolvedHtmlFragment fragment = resolveHtmlBlockForRender(
+        block,
+        fallbackOptions: fallbackOptions,
+      );
+      if (fragment.fallbackPlainText.isNotEmpty) {
+        return false;
+      }
+      final MarkdownOptions effectiveOptions = htmlBlockResolutionOptions(
+        block,
+        fallbackOptions ?? const MarkdownOptions(),
+      );
+      final List<HtmlBlockEntry>? entries = fragment.entries;
+      if (entries != null) {
+        return !entries.any((HtmlBlockEntry entry) {
+          final VisibleBlocks single = VisibleBlocks(
+            <MarkdownBlockNode>[entry.block],
+            showFrontmatter: false,
+            fallbackOptions: effectiveOptions,
+          );
+          if (!single.isEmptyAt(0)) {
+            return true;
+          }
+          final List<MarkdownInlineNode>? caption = entry.tableCaption;
+          return caption != null &&
+              inlinesDrawLine(
+                caption,
+                resolveHtml: effectiveOptions.resolveHtml,
+                softBreakAsHardBreak: effectiveOptions.softBreakAsHardBreak,
+              );
+        });
+      }
+      return !VisibleBlocks(
+        fragment.blocks,
+        showFrontmatter: false,
+        fallbackOptions: effectiveOptions,
+      ).anyVisible(0, fragment.blocks.length);
+    case HeadingNode():
+    case BlockQuoteNode():
+    case AlertNode():
+    case ListNode():
+    case ListItemNode():
+    case TableNode():
+    case DetailsBlockNode():
+    case FigureBlockNode():
+    case CodeBlockNode():
+    case ThematicBreakNode():
+    case MathBlockNode():
+    case DefinitionListNode():
+    case FootnoteDefinitionNode():
+    case FootnoteSectionNode():
+      return false;
   }
-  if (block is HtmlBlockNode) {
-    final ResolvedHtmlFragment fragment = resolveHtmlBlockForRender(
+}
+
+/// Lazy reader of which blocks in a sibling list draw content and face each
+/// other for spacing.
+///
+/// Allocates no per-block table and scans no blocks at construction; each
+/// query inspects only the blocks it needs through [canBeVisuallyEmptyBlock]
+/// and caches evaluated candidate results lazily.
+final class VisibleBlocks {
+  /// Creates a lazy [VisibleBlocks] reader over [blocks].
+  VisibleBlocks(
+    this.blocks, {
+    required this.showFrontmatter,
+    this.fallbackOptions,
+  });
+
+  /// Sibling blocks read by this instance.
+  final List<MarkdownBlockNode> blocks;
+
+  /// Whether a [FrontmatterNode] in [blocks] counts as visible content.
+  final bool showFrontmatter;
+
+  /// Optional document options used when evaluating candidate blocks.
+  final MarkdownOptions? fallbackOptions;
+
+  Map<int, bool>? _checkedCandidates;
+  int? _firstVisibleIndex;
+  int? _lastVisibleIndex;
+
+  /// Whether the block at [index] renders no visible content.
+  bool isEmptyAt(int index) {
+    final Map<int, bool>? checked = _checkedCandidates;
+    if (checked != null && checked.containsKey(index)) {
+      return checked[index]!;
+    }
+    final MarkdownBlockNode block = blocks[index];
+    if (!canBeVisuallyEmptyBlock(block, showFrontmatter)) {
+      return false;
+    }
+    final bool empty = isVisuallyEmptyBlock(
       block,
+      showFrontmatter: showFrontmatter,
       fallbackOptions: fallbackOptions,
     );
-    return fragment.entries == null &&
-        fragment.blocks.isEmpty &&
-        fragment.fallbackPlainText.isEmpty;
+    return (_checkedCandidates ??= <int, bool>{})[index] = empty;
   }
-  return false;
-}
 
-/// Returns the index of the last block in [blocks] that is not visually empty,
-/// or `-1` when every block in [blocks] is visually empty.
-///
-/// Scans backwards from the end so documents whose final block is visible
-/// finish in a single check.
-int findLastVisibleBlockIndex(
-  List<MarkdownBlockNode> blocks, {
-  required bool showFrontmatter,
-  MarkdownOptions? fallbackOptions,
-}) {
-  for (int i = blocks.length - 1; i >= 0; i--) {
-    final MarkdownBlockNode block = blocks[i];
-    if (!_canBeVisuallyEmpty(block, showFrontmatter) ||
-        !isVisuallyEmptyBlock(
-          block,
-          showFrontmatter: showFrontmatter,
-          fallbackOptions: fallbackOptions,
-        )) {
-      return i;
+  /// Index of the first block in [blocks] that draws content, or `-1` when
+  /// every block is visually empty.
+  int get firstVisibleIndex {
+    final int? cached = _firstVisibleIndex;
+    if (cached != null) {
+      return cached;
     }
+    for (int i = 0; i < blocks.length; i++) {
+      if (!isEmptyAt(i)) {
+        return _firstVisibleIndex = i;
+      }
+    }
+    return _firstVisibleIndex = -1;
   }
-  return -1;
-}
 
-/// Returns whether the top-level block at [index] of [blocks] receives bottom
-/// block spacing, using a precomputed [lastVisibleIndex] from
-/// [findLastVisibleBlockIndex] in `O(1)` time.
-bool blockIndexHasBottomSpacing(
-  List<MarkdownBlockNode> blocks,
-  int index, {
-  required int lastVisibleIndex,
-  required bool showFrontmatter,
-  required bool trailingSpacing,
-  MarkdownOptions? fallbackOptions,
-}) {
-  if (!trailingSpacing && index >= lastVisibleIndex) {
+  /// Index of the last block in [blocks] that draws content, or `-1` when
+  /// every block is visually empty.
+  int get lastVisibleIndex {
+    final int? cached = _lastVisibleIndex;
+    if (cached != null) {
+      return cached;
+    }
+    for (int i = blocks.length - 1; i >= 0; i--) {
+      if (!isEmptyAt(i)) {
+        return _lastVisibleIndex = i;
+      }
+    }
+    return _lastVisibleIndex = -1;
+  }
+
+  /// Index of the first visible block strictly after [index], or
+  /// `blocks.length` when none follows.
+  int nextVisibleIndex(int index) {
+    final int start = index < -1 ? 0 : index + 1;
+    for (int j = start; j < blocks.length; j++) {
+      if (!isEmptyAt(j)) {
+        return j;
+      }
+    }
+    return blocks.length;
+  }
+
+  /// Whether the block at [index] takes bottom spacing.
+  ///
+  /// Evaluates [isEmptyAt] before [lastVisibleIndex] so visually empty blocks
+  /// never trigger a trailing scan.
+  bool takesGapAfter(int index, {required bool trailingSpacing}) =>
+      !isEmptyAt(index) && (trailingSpacing || index < lastVisibleIndex);
+
+  /// Whether any block in `[start, end)` draws content.
+  ///
+  /// Both bounds are clamped to `[0, blocks.length]`; omitting [end] scans
+  /// through `blocks.length`.
+  bool anyVisible([int start = 0, int? end]) {
+    final int length = blocks.length;
+    final int clampedStart = start.clamp(0, length);
+    final int clampedEnd = (end ?? length).clamp(clampedStart, length);
+    for (int i = clampedStart; i < clampedEnd; i++) {
+      if (!isEmptyAt(i)) {
+        return true;
+      }
+    }
     return false;
   }
-  final MarkdownBlockNode block = blocks[index];
-  if (!_canBeVisuallyEmpty(block, showFrontmatter)) {
-    return true;
-  }
-  return !isVisuallyEmptyBlock(
-    block,
-    showFrontmatter: showFrontmatter,
-    fallbackOptions: fallbackOptions,
-  );
-}
-
-/// Returns whether the top-level block at [index] of [blocks] receives bottom
-/// block spacing.
-///
-/// Visually empty blocks receive no bottom spacing, and a visible block
-/// receives bottom spacing when [trailingSpacing] is `true` or at least one
-/// subsequent block in [blocks] is not visually empty.
-bool listIndexHasBottomSpacing(
-  List<MarkdownBlockNode> blocks,
-  int index, {
-  required bool showFrontmatter,
-  required bool trailingSpacing,
-  MarkdownOptions? fallbackOptions,
-}) {
-  final MarkdownBlockNode current = blocks[index];
-  if (_canBeVisuallyEmpty(current, showFrontmatter) &&
-      isVisuallyEmptyBlock(
-        current,
-        showFrontmatter: showFrontmatter,
-        fallbackOptions: fallbackOptions,
-      )) {
-    return false;
-  }
-  if (trailingSpacing) {
-    return true;
-  }
-  for (int j = index + 1; j < blocks.length; j++) {
-    final MarkdownBlockNode next = blocks[j];
-    if (!_canBeVisuallyEmpty(next, showFrontmatter) ||
-        !isVisuallyEmptyBlock(
-          next,
-          showFrontmatter: showFrontmatter,
-          fallbackOptions: fallbackOptions,
-        )) {
-      return true;
-    }
-  }
-  return false;
 }
 
 bool _isPotentialNestedContainer(MarkdownBlockNode node) =>
@@ -2302,45 +2440,38 @@ Widget _buildBlockColumn(
   double? spacing,
   CrossAxisAlignment crossAxisAlignment = CrossAxisAlignment.stretch,
   TextDirection? textDirection,
+  MarkdownOptions? fallbackOptions,
+  Widget Function(BuildContext context, MarkdownBlockNode block)? childBuilder,
+  Object? reuseFacts,
 }) {
   if (blocks.isEmpty) {
     return const SizedBox.shrink();
   }
+  Widget buildChild(MarkdownBlockNode block) => _buildNestedBlock(
+    renderContext,
+    block,
+    reuseFacts,
+    () => childBuilder != null
+        ? childBuilder(context, block)
+        : buildMarkdownBlockWidget(context, block, renderContext),
+  );
   if (blocks.length == 1 && textDirection == null) {
-    return _buildNestedBlock(
-      renderContext,
-      blocks.first,
-      null,
-      () => buildMarkdownBlockWidget(context, blocks.first, renderContext),
-    );
+    return buildChild(blocks.first);
   }
   final double gap =
       spacing ??
       renderContext.theme.blockSpacing *
           renderContext.theme.blockMetrics.nestedBlockSpacingFactor;
-  final MarkdownOptions? fallbackOptions = renderContext.documentOptions;
+  final VisibleBlocks visible = VisibleBlocks(
+    blocks,
+    showFrontmatter: false,
+    fallbackOptions: fallbackOptions ?? renderContext.documentOptions,
+  );
   bool hasEmpty = false;
-  int firstVisibleBlockIndex = -1;
-  int lastVisibleBlockIndex = -1;
-  List<bool>? emptyFlags;
   for (int i = 0; i < blocks.length; i++) {
-    final MarkdownBlockNode block = blocks[i];
-    final bool empty =
-        _canBeVisuallyEmpty(block, false) &&
-        isVisuallyEmptyBlock(
-          block,
-          showFrontmatter: false,
-          fallbackOptions: fallbackOptions,
-        );
-    if (empty) {
+    if (visible.isEmptyAt(i)) {
       hasEmpty = true;
-      emptyFlags ??= List<bool>.filled(blocks.length, false);
-      emptyFlags[i] = true;
-    } else {
-      if (firstVisibleBlockIndex < 0) {
-        firstVisibleBlockIndex = i;
-      }
-      lastVisibleBlockIndex = i;
+      break;
     }
   }
   if (!hasEmpty) {
@@ -2353,16 +2484,12 @@ Widget _buildBlockColumn(
         for (int i = 0; i < blocks.length; i++)
           KeyedSubtree(
             key: ValueKey<String>(blocks[i].blockId),
-            child: _buildNestedBlock(
-              renderContext,
-              blocks[i],
-              null,
-              () => buildMarkdownBlockWidget(context, blocks[i], renderContext),
-            ),
+            child: buildChild(blocks[i]),
           ),
       ],
     );
   }
+  final int firstVisibleBlockIndex = visible.firstVisibleIndex;
   final List<Widget> children = <Widget>[];
   int firstBaselineChildIndex = 0;
   for (int i = 0; i < blocks.length; i++) {
@@ -2372,15 +2499,10 @@ Widget _buildBlockColumn(
     children.add(
       KeyedSubtree(
         key: ValueKey<String>(blocks[i].blockId),
-        child: _buildNestedBlock(
-          renderContext,
-          blocks[i],
-          null,
-          () => buildMarkdownBlockWidget(context, blocks[i], renderContext),
-        ),
+        child: buildChild(blocks[i]),
       ),
     );
-    if (gap > 0.0 && i < lastVisibleBlockIndex && !emptyFlags![i]) {
+    if (gap > 0.0 && visible.takesGapAfter(i, trailingSpacing: false)) {
       children.add(SizedBox(height: gap));
     }
   }
@@ -3497,9 +3619,14 @@ Widget _buildAlert(
             ),
           ),
           if (node.children.isNotEmpty) ...<Widget>[
-            bm.alertBodySpacing == 8.0
-                ? const SizedBox(height: 8.0)
-                : SizedBox(height: bm.alertBodySpacing),
+            if (VisibleBlocks(
+              node.children,
+              showFrontmatter: false,
+              fallbackOptions: effectiveContext.documentOptions,
+            ).anyVisible())
+              bm.alertBodySpacing == 8.0
+                  ? const SizedBox(height: 8.0)
+                  : SizedBox(height: bm.alertBodySpacing),
             _buildBlockColumn(context, node.children, effectiveContext),
           ],
         ],
@@ -4336,26 +4463,6 @@ Widget _buildAlignedBlock(
   return alignedWidget;
 }
 
-/// Whether any block of [run] draws: a block takes room unless
-/// [isVisuallyEmptyBlock] holds for it.
-bool _figureRunDraws(
-  List<MarkdownBlockNode> run,
-  MarkdownOptions? fallbackOptions,
-) {
-  for (int i = 0; i < run.length; i++) {
-    final MarkdownBlockNode block = run[i];
-    if (!_canBeVisuallyEmpty(block, false) ||
-        !isVisuallyEmptyBlock(
-          block,
-          showFrontmatter: false,
-          fallbackOptions: fallbackOptions,
-        )) {
-      return true;
-    }
-  }
-  return false;
-}
-
 Widget _buildFigureBlock(
   BuildContext context,
   FigureBlockNode node,
@@ -4400,6 +4507,27 @@ Widget _buildFigureBlock(
       ? const <MarkdownBlockNode>[]
       : children.sublist(split);
   final MarkdownOptions? fallbackOptions = renderContext.documentOptions;
+  final bool beforeDraws =
+      before.isNotEmpty &&
+      VisibleBlocks(
+        before,
+        showFrontmatter: false,
+        fallbackOptions: fallbackOptions,
+      ).anyVisible();
+  final bool afterDraws =
+      after.isNotEmpty &&
+      VisibleBlocks(
+        after,
+        showFrontmatter: false,
+        fallbackOptions: fallbackOptions,
+      ).anyVisible();
+  final bool captionDraws = inlinesDrawLine(
+    captionNodes,
+    resolveHtml: renderContext.resolveHtml,
+    softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
+  );
+  final double bodyGapHeight =
+      theme.blockSpacing * theme.blockMetrics.nestedBlockSpacingFactor;
   final Widget gap = chrome.figureCaptionTopSpacing == 8.0
       ? const SizedBox(height: 8.0)
       : SizedBox(height: chrome.figureCaptionTopSpacing);
@@ -4412,9 +4540,13 @@ Widget _buildFigureBlock(
 
   return _buildFigureCard(chrome, theme, <Widget>[
     if (before.isNotEmpty) column(before),
-    // The caption gap sits between the caption and a part beside it that
-    // draws, never above a leading caption or below a trailing one.
-    if (_figureRunDraws(before, fallbackOptions)) gap,
+    // The caption gap sits between a drawing caption and a drawing body run
+    // beside it; a lineless caption between two drawing body runs keeps one
+    // nested body gap between them while still mounting its anchors.
+    if (captionDraws && beforeDraws)
+      gap
+    else if (!captionDraws && beforeDraws && afterDraws && bodyGapHeight > 0.0)
+      SizedBox(height: bodyGapHeight),
     buildFastOrRichInlineText(
       context,
       nodes: captionNodes,
@@ -4437,7 +4569,7 @@ Widget _buildFigureBlock(
       softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
       selectionToken: _selectionTokenOf(node, renderContext),
     ),
-    if (_figureRunDraws(after, fallbackOptions)) gap,
+    if (captionDraws && afterDraws) gap,
     if (after.isNotEmpty) column(after),
   ]);
 }
@@ -4903,15 +5035,11 @@ Widget _buildFootnoteDefinition(
         0,
         node.children.length - 1,
       );
-      final bool hasVisibleLeading = leadingBlocks.any(
-        (MarkdownBlockNode b) =>
-            !_canBeVisuallyEmpty(b, false) ||
-            !isVisuallyEmptyBlock(
-              b,
-              showFrontmatter: false,
-              fallbackOptions: noteContext.documentOptions,
-            ),
-      );
+      final bool hasVisibleLeading = VisibleBlocks(
+        leadingBlocks,
+        showFrontmatter: false,
+        fallbackOptions: noteContext.documentOptions,
+      ).anyVisible();
       bodyContent = Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
@@ -5038,33 +5166,43 @@ Widget _buildHtmlBlockEntry(
   if (entry.block is TableNode && caption != null && caption.isNotEmpty) {
     final MarkdownThemeData theme = renderContext.theme;
     final MarkdownTableMetrics tm = theme.tableMetrics;
+    final bool captionDraws = inlinesDrawLine(
+      caption,
+      resolveHtml: renderContext.resolveHtml,
+      softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
+    );
+    final Widget captionWidget = buildFastOrRichInlineText(
+      context,
+      nodes: caption,
+      baseStyle: theme
+          .bodyTextStyle(color: theme.muted)
+          .copyWith(fontSize: theme.fontSize * tm.captionFontScale),
+      theme: theme,
+      delegates: renderContext.delegates,
+      urlPolicy: renderContext.urlPolicy,
+      controller: renderContext.controller,
+      textAlign: TextAlign.center,
+      remoteImagesApproved: renderContext.remoteImagesApproved,
+      onRequestLoadRemoteImages: renderContext.onRequestLoadRemoteImages,
+      environment: renderContext.environment,
+      positionSpan: renderContext.inlinePositionSpan,
+      resolveHtml: renderContext.resolveHtml,
+      softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
+      selectionToken: captionSelectionToken,
+    );
     return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: <Widget>[
-        Padding(
-          padding: tm.captionBottomSpacing == 6.0
-              ? const EdgeInsets.only(bottom: 6.0)
-              : EdgeInsets.only(bottom: tm.captionBottomSpacing),
-          child: buildFastOrRichInlineText(
-            context,
-            nodes: caption,
-            baseStyle: theme
-                .bodyTextStyle(color: theme.muted)
-                .copyWith(fontSize: theme.fontSize * tm.captionFontScale),
-            theme: theme,
-            delegates: renderContext.delegates,
-            urlPolicy: renderContext.urlPolicy,
-            controller: renderContext.controller,
-            textAlign: TextAlign.center,
-            remoteImagesApproved: renderContext.remoteImagesApproved,
-            onRequestLoadRemoteImages: renderContext.onRequestLoadRemoteImages,
-            environment: renderContext.environment,
-            positionSpan: renderContext.inlinePositionSpan,
-            resolveHtml: renderContext.resolveHtml,
-            selectionToken: captionSelectionToken,
-          ),
-        ),
+        if (captionDraws)
+          Padding(
+            padding: tm.captionBottomSpacing == 6.0
+                ? const EdgeInsets.only(bottom: 6.0)
+                : EdgeInsets.only(bottom: tm.captionBottomSpacing),
+            child: captionWidget,
+          )
+        else
+          captionWidget,
         blockWidget,
       ],
     );
@@ -5104,30 +5242,86 @@ Widget _buildHtmlBlockFallback(
         emitTopLevelSemantics: emitTopLevelSemantics,
       );
     }
-    return Column(
+    final MarkdownOptions effectiveOptions = htmlBlockResolutionOptions(
+      node,
+      renderContext.documentOptions ?? const MarkdownOptions(),
+    );
+    final VisibleBlocks entryBlocksVisible = VisibleBlocks(
+      <MarkdownBlockNode>[
+        for (final HtmlBlockEntry entry in captionedEntries) entry.block,
+      ],
+      showFrontmatter: false,
+      fallbackOptions: effectiveOptions,
+    );
+    bool entryDraws(int index) {
+      if (!entryBlocksVisible.isEmptyAt(index)) {
+        return true;
+      }
+      final List<MarkdownInlineNode>? caption =
+          captionedEntries[index].tableCaption;
+      return caption != null &&
+          caption.isNotEmpty &&
+          inlinesDrawLine(
+            caption,
+            resolveHtml: effectiveOptions.resolveHtml,
+            softBreakAsHardBreak: effectiveOptions.softBreakAsHardBreak,
+          );
+    }
+
+    int firstDrawingEntry = -1;
+    int lastDrawingEntry = -1;
+    bool hasEmptyEntry = false;
+    for (int i = 0; i < captionedEntries.length; i++) {
+      if (entryDraws(i)) {
+        if (firstDrawingEntry < 0) {
+          firstDrawingEntry = i;
+        }
+        lastDrawingEntry = i;
+      } else {
+        hasEmptyEntry = true;
+      }
+    }
+    if (!hasEmptyEntry) {
+      return FirstChildBaselineColumn(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        spacing: theme.blockSpacing,
+        children: <Widget>[
+          for (int i = 0; i < captionedEntries.length; i++)
+            _buildHtmlBlockEntry(
+              context,
+              captionedEntries[i],
+              htmlRenderContext,
+              captionSelectionToken: captionSelectionToken,
+              emitTopLevelSemantics: emitTopLevelSemantics,
+            ),
+        ],
+      );
+    }
+    final List<Widget> children = <Widget>[];
+    int firstBaselineChildIndex = 0;
+    for (int i = 0; i < captionedEntries.length; i++) {
+      if (i == firstDrawingEntry) {
+        firstBaselineChildIndex = children.length;
+      }
+      children.add(
+        _buildHtmlBlockEntry(
+          context,
+          captionedEntries[i],
+          htmlRenderContext,
+          captionSelectionToken: captionSelectionToken,
+          emitTopLevelSemantics: emitTopLevelSemantics,
+        ),
+      );
+      if (theme.blockSpacing > 0.0 && i < lastDrawingEntry && entryDraws(i)) {
+        children.add(SizedBox(height: theme.blockSpacing));
+      }
+    }
+    return FirstChildBaselineColumn(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        for (int i = 0; i < captionedEntries.length; i++)
-          i < captionedEntries.length - 1
-              ? Padding(
-                  padding: EdgeInsets.only(bottom: theme.blockSpacing),
-                  child: _buildHtmlBlockEntry(
-                    context,
-                    captionedEntries[i],
-                    htmlRenderContext,
-                    captionSelectionToken: captionSelectionToken,
-                    emitTopLevelSemantics: emitTopLevelSemantics,
-                  ),
-                )
-              : _buildHtmlBlockEntry(
-                  context,
-                  captionedEntries[i],
-                  htmlRenderContext,
-                  captionSelectionToken: captionSelectionToken,
-                  emitTopLevelSemantics: emitTopLevelSemantics,
-                ),
-      ],
+      firstBaselineChildIndex: firstBaselineChildIndex,
+      children: children,
     );
   }
   final List<MarkdownBlockNode> blocks = fragment.blocks;
@@ -5140,28 +5334,24 @@ Widget _buildHtmlBlockFallback(
         emitTopLevelSemantics: emitTopLevelSemantics,
       );
     }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        for (int i = 0; i < blocks.length; i++)
-          i < blocks.length - 1
-              ? Padding(
-                  padding: EdgeInsets.only(bottom: theme.blockSpacing),
-                  child: _buildHtmlChildBlock(
-                    context,
-                    blocks[i],
-                    htmlRenderContext,
-                    emitTopLevelSemantics: emitTopLevelSemantics,
-                  ),
-                )
-              : _buildHtmlChildBlock(
-                  context,
-                  blocks[i],
-                  htmlRenderContext,
-                  emitTopLevelSemantics: emitTopLevelSemantics,
-                ),
-      ],
+    final MarkdownOptions effectiveOptions = htmlBlockResolutionOptions(
+      node,
+      renderContext.documentOptions ?? const MarkdownOptions(),
+    );
+    return _buildBlockColumn(
+      context,
+      blocks,
+      htmlRenderContext,
+      spacing: theme.blockSpacing,
+      fallbackOptions: effectiveOptions,
+      childBuilder: (BuildContext ctx, MarkdownBlockNode block) =>
+          _buildHtmlChildBlock(
+            ctx,
+            block,
+            htmlRenderContext,
+            emitTopLevelSemantics: emitTopLevelSemantics,
+          ),
+      reuseFacts: emitTopLevelSemantics,
     );
   }
   final String plain = fragment.fallbackPlainText;

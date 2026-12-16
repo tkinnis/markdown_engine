@@ -23,10 +23,7 @@ import 'package:markdown_engine/src/html_block_parser.dart'
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/block_renderer.dart'
-    show
-        debugNestedInsetPrePassCount,
-        isVisuallyEmptyBlock,
-        listIndexHasBottomSpacing;
+    show VisibleBlocks, debugNestedInsetPrePassCount, isVisuallyEmptyBlock;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show
@@ -2565,7 +2562,7 @@ void main() {
         await tester.pump();
         expect(debugHtmlFragmentParseCount, 2);
 
-        // Direct unit checks on isVisuallyEmptyBlock & listIndexHasBottomSpacing.
+        // Direct unit checks on isVisuallyEmptyBlock & VisibleBlocks.
         expect(
           isVisuallyEmptyBlock(
             const FrontmatterNode(
@@ -2581,18 +2578,13 @@ void main() {
           isTrue,
         );
         expect(
-          listIndexHasBottomSpacing(
-            const <MarkdownBlockNode>[
-              ParagraphNode(
-                blockId: 'a',
-                children: <MarkdownInlineNode>[TextNode('A')],
-              ),
-              HtmlBlockNode(blockId: 'e', literal: '<!-- end -->'),
-            ],
-            0,
-            showFrontmatter: false,
-            trailingSpacing: false,
-          ),
+          VisibleBlocks(const <MarkdownBlockNode>[
+            ParagraphNode(
+              blockId: 'a',
+              children: <MarkdownInlineNode>[TextNode('A')],
+            ),
+            HtmlBlockNode(blockId: 'e', literal: '<!-- end -->'),
+          ], showFrontmatter: false).takesGapAfter(0, trailingSpacing: false),
           isFalse,
         );
       },
