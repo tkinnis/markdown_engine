@@ -1400,7 +1400,7 @@ void main() {
             );
         final double canvas3Height = canvas3.size.height;
         expect(
-          canvas3Height - theme.blockSpacing,
+          canvas3Height,
           closeTo(widgetTableHeight, 0.5),
         );
         final List<String> runTexts = canvas3.debugTextRuns

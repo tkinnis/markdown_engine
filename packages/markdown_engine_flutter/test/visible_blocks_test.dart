@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderSliverList;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine/markdown_engine.dart'
     show ParagraphNode, RawHtmlInlineNode, TextNode;
@@ -6,6 +7,12 @@ import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/block_renderer.dart'
     show VisibleBlocks;
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/list_bullet.dart'
+    show MarkdownListBullet;
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
+    show MarkdownStreamingCanvasLeaf, RenderMarkdownStreamingCanvas;
 
 Widget _wrapViewport({
   required Widget child,
@@ -677,6 +684,428 @@ void main() {
         '<figure><p>First</p><figcaption><a id="mid"></a></figcaption><p>Second</p></figure>',
         htmlFigureOptions,
         'HTML figure mid-body lineless caption anchor',
+      );
+    },
+  );
+
+  // Mutations:
+  // A: keep unconditional `+ blockSpacing` in the streaming canvas top-level
+  //    loop (tail and mid-document empty paragraph heights inflate by
+  //    blockSpacing).
+  // B: seed `y` at `firstDirty > 0` with `+ blockSpacing` (chunked empty-tail
+  //    and subsequent visible appends inflate by blockSpacing).
+  // C: keep `if (i > 0) cy += gap` or `children.first.firstBaseline` in
+  //    BlockQuoteNode layout (blockquote height, following block top, and
+  //    leading-empty-child blockquote baseline alignment fail).
+  // D: keep `if (j > 0) cy += childGap` or `childLayouts.first.firstBaseline`
+  //    in _layoutList (list-item height, following item top, and leading-empty
+  //    child marker baseline alignment fail).
+  testWidgets(
+    'streaming canvas matches sliver geometry for empty paragraphs and headings across top-level, blockquotes, and list items',
+    (WidgetTester tester) async {
+      const Size viewportSize = Size(600.0, 800.0);
+
+      Future<
+        ({
+          double height,
+          Map<String, double> labelTops,
+          List<double> bulletTops,
+        })
+      >
+      measureSliverGeometry(
+        String source, {
+        required List<String> labels,
+        Set<String> majorHeadingLabels = const <String>{},
+        int expectedBullets = 0,
+      }) async {
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: viewportSize,
+            child: MarkdownView(
+              source,
+              key: UniqueKey(),
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+              selectable: false,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        final Set<RenderObject> uniqueRenderObjects =
+            Set<RenderObject>.identity()..addAll(tester.allRenderObjects);
+        final List<RenderSliverList> slivers = uniqueRenderObjects
+            .whereType<RenderSliverList>()
+            .toList();
+        expect(slivers, hasLength(1));
+        final double height = slivers.single.geometry!.scrollExtent;
+        final double originY = tester.getTopLeft(find.byType(MarkdownView)).dy;
+        final Map<String, double> labelTops = <String, double>{};
+        for (final String label in labels) {
+          final double chromeTop = majorHeadingLabels.contains(label)
+              ? lightTheme.blockMetrics.majorHeadingTopPadding
+              : 0.0;
+          labelTops[label] =
+              tester.getRect(find.text(label)).top - originY + chromeTop;
+        }
+        final List<double> bulletTops = <double>[];
+        if (expectedBullets > 0) {
+          final Finder bullets = find.byType(MarkdownListBullet);
+          expect(bullets, findsNWidgets(expectedBullets));
+          for (int i = 0; i < expectedBullets; i++) {
+            bulletTops.add(tester.getRect(bullets.at(i)).top - originY);
+          }
+        }
+        return (height: height, labelTops: labelTops, bulletTops: bulletTops);
+      }
+
+      void assertCanvasMatchesSliver(
+        RenderMarkdownStreamingCanvas canvas,
+        ({
+          double height,
+          Map<String, double> labelTops,
+          List<double> bulletTops,
+        })
+        sliver, {
+        required List<String> labels,
+        required String label,
+        bool expectShiftedFirstMarker = false,
+      }) {
+        expect(
+          canvas.size.height,
+          closeTo(sliver.height, 0.01),
+          reason: '$label total height',
+        );
+        expect(
+          canvas.debugTextRuns.length,
+          labels.length,
+          reason: '$label drawn run count',
+        );
+        for (int i = 0; i < labels.length; i++) {
+          expect(
+            canvas.debugTextRuns[i].plainText,
+            labels[i],
+            reason: '$label run $i text',
+          );
+          expect(
+            canvas.debugTextRuns[i].offset.dy,
+            closeTo(sliver.labelTops[labels[i]]!, 0.01),
+            reason: '$label run "${labels[i]}" top',
+          );
+        }
+        if (sliver.bulletTops.isNotEmpty) {
+          expect(
+            canvas.debugListItemBaselines,
+            hasLength(sliver.bulletTops.length),
+            reason: '$label list item count',
+          );
+          expect(
+            canvas.debugListItemBaselines.first.markerDy,
+            closeTo(sliver.bulletTops.first, 0.01),
+            reason: '$label leading marker vertical alignment',
+          );
+          if (expectShiftedFirstMarker) {
+            expect(
+              canvas.debugListItemBaselines.first.markerDy,
+              greaterThan(0.0),
+              reason: '$label leading marker shifts to first visible baseline',
+            );
+            expect(
+              canvas.debugListItemBaselines.first.firstBlockBaseline,
+              closeTo(canvas.debugListItemBaselines.first.markerBaseline, 0.01),
+              reason: '$label leading marker aligns with first visible block',
+            );
+          }
+        }
+      }
+
+      Future<void> expectSingleChunkParity(
+        String source, {
+        required List<String> labels,
+        required String label,
+        Set<String> majorHeadingLabels = const <String>{},
+        int expectedBullets = 0,
+        bool expectShiftedFirstMarker = false,
+      }) async {
+        final ({
+          double height,
+          Map<String, double> labelTops,
+          List<double> bulletTops,
+        })
+        sliver = await measureSliverGeometry(
+          source,
+          labels: labels,
+          majorHeadingLabels: majorHeadingLabels,
+          expectedBullets: expectedBullets,
+        );
+        final StreamingMarkdownController stream =
+            StreamingMarkdownController();
+        addTearDown(stream.dispose);
+        stream.append(source);
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: viewportSize,
+            child: MarkdownView.streaming(
+              key: UniqueKey(),
+              controller: stream,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+              selectable: false,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        expect(
+          find.byType(MarkdownStreamingCanvasLeaf),
+          findsOneWidget,
+          reason: '$label mounts streaming canvas',
+        );
+        final RenderMarkdownStreamingCanvas canvas = tester
+            .renderObject<RenderMarkdownStreamingCanvas>(
+              find.byType(MarkdownStreamingCanvasLeaf),
+            );
+        assertCanvasMatchesSliver(
+          canvas,
+          sliver,
+          labels: labels,
+          label: label,
+          expectShiftedFirstMarker: expectShiftedFirstMarker,
+        );
+      }
+
+      // 1a. Chunked tail empty paragraph followed by a visible paragraph:
+      // 'Alpha\n\n' -> '&#32;' -> '\n\nBeta'.
+      final ({
+        double height,
+        Map<String, double> labelTops,
+        List<double> bulletTops,
+      })
+      sliverTailEmpty = await measureSliverGeometry(
+        'Alpha\n\n&#32;',
+        labels: const <String>['Alpha'],
+      );
+      final ({
+        double height,
+        Map<String, double> labelTops,
+        List<double> bulletTops,
+      })
+      sliverTailEmptyThenBeta = await measureSliverGeometry(
+        'Alpha\n\n&#32;\n\nBeta',
+        labels: const <String>['Alpha', 'Beta'],
+      );
+      final StreamingMarkdownController twoBlockStream =
+          StreamingMarkdownController();
+      addTearDown(twoBlockStream.dispose);
+      twoBlockStream.append('Alpha\n\n');
+      await tester.pumpWidget(
+        _wrapViewport(
+          size: viewportSize,
+          child: MarkdownView.streaming(
+            key: UniqueKey(),
+            controller: twoBlockStream,
+            padding: EdgeInsets.zero,
+            theme: lightTheme,
+            selectable: false,
+          ),
+        ),
+      );
+      await tester.pump();
+      twoBlockStream.append('&#32;');
+      await tester.pump();
+      expect(find.byType(MarkdownStreamingCanvasLeaf), findsOneWidget);
+      final RenderMarkdownStreamingCanvas tailCanvasChunk2 = tester
+          .renderObject<RenderMarkdownStreamingCanvas>(
+            find.byType(MarkdownStreamingCanvasLeaf),
+          );
+      assertCanvasMatchesSliver(
+        tailCanvasChunk2,
+        sliverTailEmpty,
+        labels: const <String>['Alpha'],
+        label: 'chunked tail empty paragraph (2 chunks)',
+      );
+      twoBlockStream.append('\n\nBeta');
+      await tester.pump();
+      expect(find.byType(MarkdownStreamingCanvasLeaf), findsOneWidget);
+      final RenderMarkdownStreamingCanvas tailCanvasChunk3 = tester
+          .renderObject<RenderMarkdownStreamingCanvas>(
+            find.byType(MarkdownStreamingCanvasLeaf),
+          );
+      expect(identical(tailCanvasChunk3, tailCanvasChunk2), isTrue);
+      assertCanvasMatchesSliver(
+        tailCanvasChunk3,
+        sliverTailEmptyThenBeta,
+        labels: const <String>['Alpha', 'Beta'],
+        label: 'chunked tail empty paragraph then Beta (3 chunks)',
+      );
+
+      // 1b. Chunked empty-tail append onto an already mounted canvas so
+      // firstDirty > 0 executes on the empty-tail chunk itself.
+      final ({
+        double height,
+        Map<String, double> labelTops,
+        List<double> bulletTops,
+      })
+      sliverLeadTailEmpty = await measureSliverGeometry(
+        'Lead\n\nAlpha\n\n&#32;',
+        labels: const <String>['Lead', 'Alpha'],
+      );
+      final ({
+        double height,
+        Map<String, double> labelTops,
+        List<double> bulletTops,
+      })
+      sliverLeadTailEmptyThenBeta = await measureSliverGeometry(
+        'Lead\n\nAlpha\n\n&#32;\n\nBeta',
+        labels: const <String>['Lead', 'Alpha', 'Beta'],
+      );
+      final StreamingMarkdownController incrementalStream =
+          StreamingMarkdownController();
+      addTearDown(incrementalStream.dispose);
+      incrementalStream.append('Lead\n\nAlpha\n\n');
+      await tester.pumpWidget(
+        _wrapViewport(
+          size: viewportSize,
+          child: MarkdownView.streaming(
+            key: UniqueKey(),
+            controller: incrementalStream,
+            padding: EdgeInsets.zero,
+            theme: lightTheme,
+            selectable: false,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(find.byType(MarkdownStreamingCanvasLeaf), findsOneWidget);
+      final RenderMarkdownStreamingCanvas incCanvasChunk1 = tester
+          .renderObject<RenderMarkdownStreamingCanvas>(
+            find.byType(MarkdownStreamingCanvasLeaf),
+          );
+      incrementalStream.append('&#32;');
+      await tester.pump();
+      expect(find.byType(MarkdownStreamingCanvasLeaf), findsOneWidget);
+      final RenderMarkdownStreamingCanvas incCanvasChunk2 = tester
+          .renderObject<RenderMarkdownStreamingCanvas>(
+            find.byType(MarkdownStreamingCanvasLeaf),
+          );
+      expect(identical(incCanvasChunk2, incCanvasChunk1), isTrue);
+      assertCanvasMatchesSliver(
+        incCanvasChunk2,
+        sliverLeadTailEmpty,
+        labels: const <String>['Lead', 'Alpha'],
+        label: 'incremental firstDirty > 0 empty tail',
+      );
+      incrementalStream.append('\n\nBeta');
+      await tester.pump();
+      expect(find.byType(MarkdownStreamingCanvasLeaf), findsOneWidget);
+      final RenderMarkdownStreamingCanvas incCanvasChunk3 = tester
+          .renderObject<RenderMarkdownStreamingCanvas>(
+            find.byType(MarkdownStreamingCanvasLeaf),
+          );
+      expect(identical(incCanvasChunk3, incCanvasChunk1), isTrue);
+      assertCanvasMatchesSliver(
+        incCanvasChunk3,
+        sliverLeadTailEmptyThenBeta,
+        labels: const <String>['Lead', 'Alpha', 'Beta'],
+        label: 'incremental firstDirty > 0 empty tail then Beta',
+      );
+
+      // 1c. Empty headings at the streamed tail.
+      await expectSingleChunkParity(
+        'Alpha\n\n#',
+        labels: const <String>['Alpha'],
+        label: 'tail empty h1',
+      );
+      await expectSingleChunkParity(
+        'Alpha\n\n###',
+        labels: const <String>['Alpha'],
+        label: 'tail empty h3',
+      );
+
+      // 2. Empty paragraphs and empty headings mid-document.
+      await expectSingleChunkParity(
+        'Alpha\n\n&#32;\n\nBeta',
+        labels: const <String>['Alpha', 'Beta'],
+        label: 'mid-document empty paragraph',
+      );
+      await expectSingleChunkParity(
+        'Alpha\n\n&#32;\n\n&#32;\n\nBeta',
+        labels: const <String>['Alpha', 'Beta'],
+        label: 'mid-document consecutive empty paragraphs',
+      );
+      await expectSingleChunkParity(
+        'Alpha\n\n#\n\nBeta',
+        labels: const <String>['Alpha', 'Beta'],
+        label: 'mid-document empty h1',
+      );
+      await expectSingleChunkParity(
+        'Alpha\n\n###\n\nBeta',
+        labels: const <String>['Alpha', 'Beta'],
+        label: 'mid-document empty h3',
+      );
+
+      // 3. Inside a blockquote (paired with a trailing top-level paragraph so
+      // streaming selects full-canvas mode and verifies following-block top).
+      await expectSingleChunkParity(
+        '> Alpha\n>\n> &#32;\n\nTail',
+        labels: const <String>['Alpha', 'Tail'],
+        label: 'blockquote trailing empty paragraph',
+      );
+      await expectSingleChunkParity(
+        '> &#32;\n>\n> Alpha\n\nTail',
+        labels: const <String>['Alpha', 'Tail'],
+        label: 'blockquote leading empty paragraph',
+      );
+      await expectSingleChunkParity(
+        '> Alpha\n>\n> &#32;\n>\n> Beta\n\nTail',
+        labels: const <String>['Alpha', 'Beta', 'Tail'],
+        label: 'blockquote mid empty paragraph',
+      );
+      await expectSingleChunkParity(
+        '> Alpha\n>\n> #\n\nBeta',
+        labels: const <String>['Alpha', 'Beta'],
+        label: 'blockquote trailing empty h1',
+      );
+      await expectSingleChunkParity(
+        '- > &#32;\n  >\n  > Alpha\n- Beta',
+        labels: const <String>['Alpha', 'Beta'],
+        label: 'list item with leading-empty blockquote baseline alignment',
+        expectedBullets: 2,
+        expectShiftedFirstMarker: true,
+      );
+
+      // 4. Inside a list item.
+      await expectSingleChunkParity(
+        '- Alpha\n\n  &#32;\n- Beta',
+        labels: const <String>['Alpha', 'Beta'],
+        label: 'list item trailing empty paragraph',
+        expectedBullets: 2,
+      );
+      await expectSingleChunkParity(
+        '- &#32;\n\n  Alpha\n- Beta',
+        labels: const <String>['Alpha', 'Beta'],
+        label: 'list item leading empty paragraph',
+        expectedBullets: 2,
+      );
+      await expectSingleChunkParity(
+        '- &#32;\n\n  # H1\n- Beta',
+        labels: const <String>['H1', 'Beta'],
+        majorHeadingLabels: const <String>{'H1'},
+        label: 'list item leading empty paragraph before h1 baseline alignment',
+        expectedBullets: 2,
+        expectShiftedFirstMarker: true,
+      );
+      await expectSingleChunkParity(
+        '- Alpha\n\n  &#32;\n\n  Gamma\n- Beta',
+        labels: const <String>['Alpha', 'Gamma', 'Beta'],
+        label: 'list item mid empty paragraph',
+        expectedBullets: 2,
+      );
+      await expectSingleChunkParity(
+        '- Alpha\n\n  ###\n- Beta',
+        labels: const <String>['Alpha', 'Beta'],
+        label: 'list item trailing empty h3',
+        expectedBullets: 2,
       );
     },
   );

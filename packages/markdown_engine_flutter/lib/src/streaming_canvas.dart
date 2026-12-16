@@ -42,7 +42,10 @@ import 'package:markdown_engine/src/ast.dart'
 import 'package:markdown_engine/src/drawn_inline.dart' show inlinesDrawLine;
 
 import 'block_renderer.dart'
-    show containerOwnHorizontalInset, resolveCanvasNestedContainerOverflow;
+    show
+        VisibleBlocks,
+        containerOwnHorizontalInset,
+        resolveCanvasNestedContainerOverflow;
 import 'code_tab_stops.dart'
     show applyMarkdownCodeTabStops, layoutCodeTabStopsText;
 import 'delegates.dart';
@@ -638,6 +641,7 @@ final class _CanvasBlockQuoteLayout extends _CanvasNodeLayout {
     required this.childDx,
     required this.childOffsetsY,
     required this.children,
+    required this.firstVisibleChildIndex,
     required this.backgroundColor,
     required this.borderColor,
     required this.hasHorizontalOverflow,
@@ -655,6 +659,7 @@ final class _CanvasBlockQuoteLayout extends _CanvasNodeLayout {
   final double childDx;
   final List<double> childOffsetsY;
   final List<_CanvasNodeLayout> children;
+  final int firstVisibleChildIndex;
   final Color backgroundColor;
   final Color borderColor;
 
@@ -666,11 +671,14 @@ final class _CanvasBlockQuoteLayout extends _CanvasNodeLayout {
 
   @override
   double? get firstBaseline {
-    if (children.isEmpty) {
+    if (firstVisibleChildIndex < 0 ||
+        firstVisibleChildIndex >= children.length) {
       return null;
     }
-    final double? childBase = children.first.firstBaseline;
-    return childBase == null ? null : childOffsetsY.first + childBase;
+    final double? childBase = children[firstVisibleChildIndex].firstBaseline;
+    return childBase == null
+        ? null
+        : childOffsetsY[firstVisibleChildIndex] + childBase;
   }
 }
 
@@ -691,6 +699,7 @@ final class _CanvasListItemLayout {
     required this.contentDx,
     required this.childOffsetsY,
     required this.children,
+    required this.firstVisibleChildIndex,
     required this.runCount,
     required this.charCount,
     this.alignedBaseline,
@@ -712,6 +721,7 @@ final class _CanvasListItemLayout {
   final double contentDx;
   final List<double> childOffsetsY;
   final List<_CanvasNodeLayout> children;
+  final int firstVisibleChildIndex;
   final int runCount;
   final int charCount;
   final double? alignedBaseline;
@@ -1299,12 +1309,15 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         final int count = layout.itemCount;
         for (int i = 0; i < count; i++) {
           final _CanvasListItemLayout item = layout.itemAt(i);
-          final double contentDy = item.childOffsetsY.isEmpty
-              ? 0.0
-              : item.childOffsetsY.first;
-          final double? childBase = item.children.isEmpty
-              ? null
-              : item.children.first.firstBaseline;
+          final int firstVis = item.firstVisibleChildIndex;
+          final double contentDy =
+              firstVis >= 0 && firstVis < item.childOffsetsY.length
+              ? item.childOffsetsY[firstVis]
+              : (item.childOffsetsY.isEmpty ? 0.0 : item.childOffsetsY.first);
+          final double? childBase =
+              firstVis >= 0 && firstVis < item.children.length
+              ? item.children[firstVis].firstBaseline
+              : null;
           final double? firstBase = childBase == null
               ? null
               : contentDy + childBase;
@@ -1971,12 +1984,17 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
     }
 
     final double blockSpacing = theme.blockSpacing;
+    final VisibleBlocks visible = VisibleBlocks(
+      rawBlocks,
+      showFrontmatter: payload.showFrontmatter,
+      fallbackOptions: payload.document.options,
+    );
     final int prevEntriesLen = _entries.length;
     double y = firstDirty == 0
         ? pad.top
-        : _entries[firstDirty - 1].top +
-              _entries[firstDirty - 1].layout.height +
-              blockSpacing;
+        : _entries[firstDirty - 1].top + _entries[firstDirty - 1].layout.height;
+    bool hasVisibleBefore =
+        firstDirty > 0 && visible.anyVisible(startIdx, firstDirtyRawIdx);
     int totalLen = firstDirty == 0
         ? 0
         : _entries[firstDirty - 1].cumulativeEndChars;
@@ -1991,6 +2009,10 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
       final MarkdownBlockNode b = rawBlocks[i];
       if (!payload.showFrontmatter && b is FrontmatterNode) {
         continue;
+      }
+      final bool isEmpty = visible.isEmptyAt(i);
+      if (!isEmpty && hasVisibleBefore) {
+        y += blockSpacing;
       }
       final _CanvasTopBlockEntry? oldSlot = visibleIdx < prevEntriesLen
           ? _entries[visibleIdx]
@@ -2102,7 +2124,10 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
           _entriesById[b.blockId] = entry;
         }
       }
-      y += layout.height + blockSpacing;
+      y += layout.height;
+      if (!isEmpty) {
+        hasVisibleBefore = true;
+      }
       visibleIdx++;
     }
 
@@ -2149,12 +2174,11 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
       showFrontmatter: payload.showFrontmatter,
     );
 
-    if (_entries.isEmpty) {
+    if (_entries.isEmpty || !hasVisibleBefore) {
       _totalHeight = pad.vertical;
       _totalSelectableLength = 0;
     } else {
-      final _CanvasTopBlockEntry last = _entries.last;
-      _totalHeight = last.top + last.layout.height + pad.bottom;
+      _totalHeight = y + pad.bottom;
       _totalSelectableLength = totalLen;
     }
 
@@ -4314,6 +4338,10 @@ final class _ResolvedCanvasStyles {
     required this.horizontalScrollbar,
   });
 
+  static const MarkdownOptions _softBreakHardOptions = MarkdownOptions(
+    softBreakAsHardBreak: true,
+  );
+
   final MarkdownThemeData theme;
   final MarkdownRenderEnvironment env;
   final bool softBreakAsHardBreak;
@@ -4852,9 +4880,16 @@ final class _ResolvedCanvasStyles {
         final double baseShiftX = (startsHScroll && isRtl)
             ? (maxWidth - contentWidth)
             : 0.0;
+        final VisibleBlocks visible = VisibleBlocks(
+          node.children,
+          showFrontmatter: true,
+          fallbackOptions: softBreakAsHardBreak ? _softBreakHardOptions : null,
+        );
         double cy = padV;
+        bool hasVisibleBefore = false;
         for (int i = 0; i < node.children.length; i++) {
-          if (i > 0) {
+          final bool isEmpty = visible.isEmptyAt(i);
+          if (!isEmpty && hasVisibleBefore) {
             cy += gap;
           }
           final MarkdownBlockNode child = node.children[i];
@@ -4907,6 +4942,9 @@ final class _ResolvedCanvasStyles {
             );
           }
           cy += cl.height;
+          if (!isEmpty) {
+            hasVisibleBefore = true;
+          }
         }
         final double contentHeight = math.max(padV * 2.0, cy + padV);
         final double barExtent = (startsHScroll && horizontalScrollbar)
@@ -4930,6 +4968,7 @@ final class _ResolvedCanvasStyles {
           childDx: childDx,
           childOffsetsY: childOffsetsY,
           children: childLayouts,
+          firstVisibleChildIndex: visible.firstVisibleIndex,
           backgroundColor: activeTheme.effectiveBlockquoteBackground,
           borderColor: activeTheme.effectiveBlockquoteBorder,
           hasHorizontalOverflow:
@@ -5180,6 +5219,7 @@ final class _ResolvedCanvasStyles {
                 contentDx: prevItem.contentDx,
                 childOffsetsY: prevItem.childOffsetsY,
                 children: prevItem.children,
+                firstVisibleChildIndex: prevItem.firstVisibleChildIndex,
                 runCount: prevItem.runCount,
                 charCount: prevItem.charCount,
                 alignedBaseline: prevItem.alignedBaseline,
@@ -5243,12 +5283,19 @@ final class _ResolvedCanvasStyles {
       final _CanvasListItemLayout? prevItemLayout = hasPrevItem
           ? previousLayout.itemAt(i)
           : null;
+      final VisibleBlocks visible = VisibleBlocks(
+        item.children,
+        showFrontmatter: true,
+        fallbackOptions: softBreakAsHardBreak ? _softBreakHardOptions : null,
+      );
       double cy = 0.0;
+      bool hasVisibleBefore = false;
       int itemRuns = 0;
       int itemChars = 0;
 
       for (int j = 0; j < item.children.length; j++) {
-        if (j > 0) {
+        final bool isEmpty = visible.isEmptyAt(j);
+        if (!isEmpty && hasVisibleBefore) {
           cy += childGap;
         }
         final _CanvasNodeLayout cl = layoutBlock(
@@ -5277,11 +5324,18 @@ final class _ResolvedCanvasStyles {
           itemRuns += cl.totalRunCount;
         }
         cy += cl.height;
+        if (!isEmpty) {
+          hasVisibleBefore = true;
+        }
       }
 
-      final double? child0Baseline = childLayouts.isEmpty
+      final int firstVis = visible.firstVisibleIndex;
+      final double? rawChild0Baseline = firstVis < 0
           ? null
-          : childLayouts.first.firstBaseline;
+          : childLayouts[firstVis].firstBaseline;
+      final double? child0Baseline = rawChild0Baseline == null
+          ? null
+          : childOffsetsY[firstVis] + rawChild0Baseline;
       final double markerBaseline = markerPainter != null
           ? markerPainter.computeDistanceToActualBaseline(
               TextBaseline.alphabetic,
@@ -5352,6 +5406,7 @@ final class _ResolvedCanvasStyles {
           contentDx: contentDx,
           childOffsetsY: childOffsetsY,
           children: childLayouts,
+          firstVisibleChildIndex: firstVis,
           runCount: itemRuns,
           charCount: itemChars,
           alignedBaseline: alignedBaseline,
