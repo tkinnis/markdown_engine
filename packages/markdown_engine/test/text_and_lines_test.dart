@@ -5,7 +5,7 @@ import 'dart:typed_data';
 
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart'
-    show LineQueryWork, countLineQueryWork, rawPreResolvedHtmlFragment;
+    show LineQueryWork, countLineQueryWork;
 import 'package:markdown_engine/src/document.dart'
     show countCrOffsetIndexBuilds;
 import 'package:markdown_engine/src/drawn_inline.dart' show AtomKind;
@@ -215,20 +215,6 @@ void _assertRenderedTextProperty(
       }
       final MarkdownInlineNode? inline = sp.inline;
       if (inline == null) {
-        continue;
-      }
-      // A leaf of an HTML block fragment that rendered text resolves for the
-      // call carries the span the HTML converter gives it, which is
-      // `SourceSpan.zero` for a leaf the converter builds without one; the
-      // property checks every other leaf, those of fragments attached at
-      // parse time included.
-      if (inline.span == SourceSpan.zero &&
-          rt
-              .blockPathAt(sp.renderedStart)
-              .any(
-                (MarkdownBlockNode b) =>
-                    b is HtmlBlockNode && rawPreResolvedHtmlFragment(b) == null,
-              )) {
         continue;
       }
       expect(
@@ -1771,7 +1757,7 @@ Cite[^1].
     );
 
     test(
-      'property: renderedTextOf partitions every block text into inline spans across corpus and spec fixtures under default, gfm, and extended presets, and matches a fresh parse after shifts',
+      'property: renderedTextOf partitions every block text into inline spans across corpus and spec fixtures under default, gfm, extended, github, and githubComment presets, and matches a fresh parse after shifts',
       () {
         // Mutation: leave a gap or overlap in the span partition, attach a synthesized run to an inline node, or give a shifted block a rendered map that differs from a fresh parse's.
         final String root = corpusRoot;
@@ -1841,6 +1827,8 @@ Cite[^1].
               ('default', MarkdownOptions()),
               ('gfm', MarkdownOptions.gfm()),
               ('extended', MarkdownOptions.extended()),
+              ('github', MarkdownOptions.github()),
+              ('githubComment', MarkdownOptions.githubComment()),
             ];
 
         final List<_CorpusEntry> corpusInputs = <_CorpusEntry>[
@@ -1852,7 +1840,7 @@ Cite[^1].
               _CorpusEntry('$id@$presetName', md, presetOpts),
         ];
 
-        // 1. Verify every block of every corpus document across default, gfm, and extended presets.
+        // 1. Verify every block of every corpus document across default, gfm, extended, github, and githubComment presets.
         for (final _CorpusEntry item in corpusInputs) {
           final MarkdownDocument doc = engine.parse(
             item.markdown,

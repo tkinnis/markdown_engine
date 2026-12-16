@@ -2748,9 +2748,11 @@ void main() {
             html,
             figure,
           ], reason: '$label: the caption belongs to the figure itself');
+          final MarkdownInlineNode? capInline = rendered.inlineAt(capAt);
+          expect(capInline, isA<TextNode>(), reason: label);
           expect(
-            rendered.inlineAt(capAt),
-            equals(figure.captionInlines.first),
+            (capInline! as TextNode).text,
+            (figure.captionInlines.first as TextNode).text,
             reason: '$label: a match in the caption is the caption\'s text',
           );
           // The first child's image alt, `a`, starts the text or a line.
@@ -2762,13 +2764,15 @@ void main() {
             figure.children.first,
             reason: label,
           );
+          final MarkdownInlineNode? imageInline = rendered.inlineAt(aAt);
+          expect(imageInline, isA<ImageNode>(), reason: label);
+          final ImageNode firstImage = (figure.children.first as ParagraphNode)
+              .children
+              .whereType<ImageNode>()
+              .first;
           expect(
-            rendered.inlineAt(aAt),
-            equals(
-              (figure.children.first as ParagraphNode).children
-                  .whereType<ImageNode>()
-                  .first,
-            ),
+            (imageInline! as ImageNode).destination,
+            firstImage.destination,
             reason: '$label: a match in the first child is its image',
           );
           expect(

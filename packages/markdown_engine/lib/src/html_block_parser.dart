@@ -6,8 +6,10 @@ import 'ast.dart';
 import 'block_direction.dart';
 import 'budgets.dart';
 import 'debug_counters.dart';
+import 'drawn_inline.dart';
 import 'entities.dart';
 import 'options.dart';
+import 'raw_inline_directive.dart';
 import 'security.dart';
 import 'text_source_map.dart';
 import 'unicode.dart';
@@ -233,9 +235,8 @@ ResolvedHtmlFragment _parseHtmlBlockFragmentBody(
   if (budgets.maxHtmlBlockDepth > 0 && budgets.maxHtmlBlocks > 0) {
     // Under resolveHtml GitHub's pipeline builds and filters the tree; with
     // it off the legacy profile builds it, with no filter. Every node
-    // records its literal offsets, which the converter reads a text's
-    // written form through ([_HtmlAstBuilder._drawnTextOf]), and its lines
-    // when the fragment's spans are tracked.
+    // records its literal offsets, and its lines when the fragment's spans
+    // are tracked.
     final HtmlTree tree = options.resolveHtml
         ? resolveHtmlTree(
             trimmed,
@@ -4848,18 +4849,22 @@ final class _HtmlLinkContext {
   final String? anchorName;
 }
 
+typedef _MappedTextRange = ({int start, int end, int startLine, int endLine});
+
 final class _ParsedCell {
   const _ParsedCell({
     required this.children,
     required this.alignment,
     required this.colspan,
     required this.isTh,
+    this.span = SourceSpan.zero,
   });
 
   final List<MarkdownInlineNode> children;
   final TableAlignment alignment;
   final int colspan;
   final bool isTh;
+  final SourceSpan span;
 }
 
 final class _ParsedRow {
@@ -4965,38 +4970,19 @@ final class _HtmlAstBuilder {
   HtmlTokenProfile get _profile => htmlTokenProfileOf(options);
   MarkdownUrlPolicy get _imageUrlPolicy => options.effectiveImageUrlPolicy;
 
-  /// The text of [node] with its written white space collapsed: each run of
-  /// white space written in the source becomes one space, while white space
-  /// a character reference writes (`&#13;`, `&#32;`) stays as it decodes.
-  ///
-  /// The tree holds decoded text, so a text that holds a reference is read
-  /// again from its written form at its literal offsets, when that form
-  /// decodes to it; a text the builder joined or moved from elsewhere is
-  /// collapsed as it is.
-  String _drawnTextOf(HtmlText node) {
-    final String text = node.text;
-    final int start = node.literalStart;
-    final int end = node.literalEnd;
-    if (end <= literal.length && _holdsAmpersand(literal, start, end)) {
-      final String written = literal.substring(start, end);
-      if (written != text &&
-          decodeRawHtmlText(
-                written,
-                _profile,
-                attribute: false,
-                controlFree: controlFree,
-              ) ==
-              text) {
-        return decodeRawHtmlText(
-          _collapseAsciiWhitespace(written),
-          _profile,
-          attribute: false,
-          controlFree: controlFree,
-        );
-      }
-    }
-    return _collapseAsciiWhitespace(text);
-  }
+  /// For tracked HTML blocks with a non-identity [TextSourceMap] (inside a
+  /// container prefix such as a blockquote or list item), records each raw
+  /// [TextNode]'s literal offsets in [literal] so leading/trailing whitespace
+  /// trimming maps back through [spans]. Stays `null` for untracked blocks and
+  /// top-level blocks.
+  Map<TextNode, _MappedTextRange>? _mappedTextRanges;
+
+  /// For raw [TextNode]s built from HTML text holding character references
+  /// whose written slice in [literal] decodes to the node's text, maps the
+  /// temporary written-form [TextNode] fed to [DrawnInline] back to its
+  /// decoded text so written white space collapses while referenced white
+  /// space stays decoded. Stays `null` when no text node holds `&`.
+  Map<TextNode, String>? _decodedTextForWritten;
 
   /// The name of [element], lowercase for an HTML element.
   String _nameOf(HtmlElement element) => htmlTagNameOf(element.tagId, names);
@@ -5026,16 +5012,234 @@ final class _HtmlAstBuilder {
     return '$prefix-b$id';
   }
 
-  SourceSpan _spanForElement(HtmlElement elem) {
+  SourceSpan _spanForLiteralRange(
+    int start,
+    int end,
+    int startLineDelta,
+    int endLineDelta,
+  ) {
     final _HtmlLiteralSpans? spans = this.spans;
     if (spans == null) {
       return SourceSpan.zero;
     }
-    final int sOff = elem.literalStart;
-    final int eOff = elem.literalEnd >= sOff ? elem.literalEnd : sOff;
-    final int sLine = elem.startLineDelta;
-    final int eLine = elem.endLineDelta >= sLine ? elem.endLineDelta : sLine;
+    final int sOff = start;
+    final int eOff = end >= sOff ? end : sOff;
+    final int sLine = startLineDelta;
+    final int eLine = endLineDelta >= sLine ? endLineDelta : sLine;
     return spans.spanOf(sOff, eOff, sLine, eLine);
+  }
+
+  SourceSpan _spanForElement(HtmlElement elem) => _spanForLiteralRange(
+    elem.literalStart,
+    elem.literalEnd,
+    elem.startLineDelta,
+    elem.endLineDelta,
+  );
+
+  SourceSpan _spanForTextNode(HtmlText node) => _spanForLiteralRange(
+    node.literalStart,
+    node.literalEnd,
+    node.startLineDelta,
+    node.endLineDelta,
+  );
+
+  SourceSpan _spanForLiteralSubRange(
+    int subStart,
+    int subEnd,
+    int nodeStart,
+    int nodeStartLineDelta,
+    int nodeEndLineDelta,
+  ) {
+    final _HtmlLiteralSpans? spans = this.spans;
+    if (spans == null) {
+      return SourceSpan.zero;
+    }
+    if (nodeStartLineDelta == nodeEndLineDelta) {
+      return spans.spanOf(
+        subStart,
+        subEnd,
+        nodeStartLineDelta,
+        nodeEndLineDelta,
+      );
+    }
+    int startLineDelta = nodeStartLineDelta;
+    final int litLen = literal.length;
+    for (int i = nodeStart; i < subStart && i < litLen; i++) {
+      if (literal.codeUnitAt(i) == 0x0A) {
+        startLineDelta++;
+      }
+    }
+    int endLineDelta = startLineDelta;
+    final int lineEndLimit = subEnd > subStart ? subEnd - 1 : subEnd;
+    for (int i = subStart; i < lineEndLimit && i < litLen; i++) {
+      if (literal.codeUnitAt(i) == 0x0A) {
+        endLineDelta++;
+      }
+    }
+    if (endLineDelta > nodeEndLineDelta) {
+      endLineDelta = nodeEndLineDelta;
+    }
+    return spans.spanOf(subStart, subEnd, startLineDelta, endLineDelta);
+  }
+
+  TextNode _buildTextNode(
+    String text,
+    int literalStart,
+    int literalEnd,
+    int startLineDelta,
+    int endLineDelta,
+  ) {
+    String? written;
+    if (literalEnd <= literal.length &&
+        _holdsAmpersand(literal, literalStart, literalEnd)) {
+      final String candidate = literal.substring(literalStart, literalEnd);
+      if (candidate != text &&
+          decodeRawHtmlText(
+                candidate,
+                _profile,
+                attribute: false,
+                controlFree: controlFree,
+              ) ==
+              text) {
+        written = candidate;
+      }
+    }
+    final _HtmlLiteralSpans? spans = this.spans;
+    final TextNode node = TextNode(
+      written ?? text,
+      span: spans == null
+          ? SourceSpan.zero
+          : _spanForLiteralRange(
+              literalStart,
+              literalEnd,
+              startLineDelta,
+              endLineDelta,
+            ),
+    );
+    if (written != null) {
+      final Map<TextNode, String> map = _decodedTextForWritten ??=
+          Map<TextNode, String>.identity();
+      map[node] = text;
+    }
+    if (spans != null && spans.map.segs != null) {
+      final Map<TextNode, _MappedTextRange> ranges = _mappedTextRanges ??=
+          Map<TextNode, _MappedTextRange>.identity();
+      ranges[node] = (
+        start: literalStart,
+        end: literalEnd,
+        startLine: startLineDelta,
+        endLine: endLineDelta,
+      );
+    }
+    return node;
+  }
+
+  TextNode _buildTextSliceNode(
+    String sliceText,
+    HtmlText sourceNode,
+    int sliceStart,
+    int sliceEnd,
+    List<int>? entityEdits,
+    bool exactWrittenMatch,
+  ) {
+    final _HtmlLiteralSpans? spans = this.spans;
+    if (spans == null && entityEdits == null) {
+      return TextNode(sliceText);
+    }
+    final ({int start, int end, SourceSpan span}) mapped = _mapTextSlice(
+      sourceNode,
+      sliceStart,
+      sliceEnd,
+      entityEdits,
+      exactWrittenMatch,
+    );
+    String? written;
+    if (entityEdits != null &&
+        exactWrittenMatch &&
+        mapped.end <= literal.length &&
+        _holdsAmpersand(literal, mapped.start, mapped.end)) {
+      final String candidate = literal.substring(mapped.start, mapped.end);
+      if (candidate != sliceText &&
+          decodeRawHtmlText(
+                candidate,
+                _profile,
+                attribute: false,
+                controlFree: controlFree,
+              ) ==
+              sliceText) {
+        written = candidate;
+      }
+    }
+    final TextNode node = TextNode(written ?? sliceText, span: mapped.span);
+    if (written != null) {
+      final Map<TextNode, String> map = _decodedTextForWritten ??=
+          Map<TextNode, String>.identity();
+      map[node] = sliceText;
+    }
+    if (spans != null && spans.map.segs != null) {
+      final Map<TextNode, _MappedTextRange> ranges = _mappedTextRanges ??=
+          Map<TextNode, _MappedTextRange>.identity();
+      ranges[node] = (
+        start: mapped.start,
+        end: mapped.end,
+        startLine: mapped.span.startLine - spans.startLine,
+        endLine: mapped.span.endLine - spans.startLine,
+      );
+    }
+    return node;
+  }
+
+  ({int start, int end, SourceSpan span}) _mapTextSlice(
+    HtmlText sourceNode,
+    int sliceStart,
+    int sliceEnd,
+    List<int>? entityEdits,
+    bool exactWrittenMatch,
+  ) {
+    final _HtmlLiteralSpans? spans = this.spans;
+    final int litStart = sourceNode.literalStart;
+    final int litEnd = sourceNode.literalEnd;
+    if (entityEdits != null && exactWrittenMatch) {
+      final int subStart =
+          litStart + _mapDecodedStartToWritten(sliceStart, entityEdits);
+      final int subEnd =
+          litStart + _mapDecodedEndToWritten(sliceEnd, entityEdits);
+      return (
+        start: subStart,
+        end: subEnd,
+        span: spans == null
+            ? SourceSpan.zero
+            : _spanForLiteralSubRange(
+                subStart,
+                subEnd,
+                litStart,
+                sourceNode.startLineDelta,
+                sourceNode.endLineDelta,
+              ),
+      );
+    }
+    if (exactWrittenMatch && entityEdits == null) {
+      final int subStart = litStart + sliceStart;
+      final int subEnd = litStart + sliceEnd;
+      return (
+        start: subStart,
+        end: subEnd,
+        span: spans == null
+            ? SourceSpan.zero
+            : _spanForLiteralSubRange(
+                subStart,
+                subEnd,
+                litStart,
+                sourceNode.startLineDelta,
+                sourceNode.endLineDelta,
+              ),
+      );
+    }
+    return (
+      start: litStart,
+      end: litEnd,
+      span: spans == null ? SourceSpan.zero : _spanForTextNode(sourceNode),
+    );
   }
 
   SourceSpan _spanForNodes(List<HtmlNode> nodes) {
@@ -5046,7 +5250,7 @@ final class _HtmlAstBuilder {
     int firstIdx = 0;
     while (firstIdx < nodes.length) {
       final HtmlNode n = nodes[firstIdx];
-      if (n is HtmlText && _isAllAsciiWhitespace(n.text)) {
+      if (n is HtmlText && _isAllCollapsibleWhitespace(n.text)) {
         firstIdx++;
       } else {
         break;
@@ -5058,7 +5262,7 @@ final class _HtmlAstBuilder {
     int lastIdx = nodes.length - 1;
     while (lastIdx > firstIdx) {
       final HtmlNode n = nodes[lastIdx];
-      if (n is HtmlText && _isAllAsciiWhitespace(n.text)) {
+      if (n is HtmlText && _isAllCollapsibleWhitespace(n.text)) {
         lastIdx--;
       } else {
         break;
@@ -5583,11 +5787,11 @@ final class _HtmlAstBuilder {
                         createFrozenParagraphNode(
                           blockId: _nextNestedBlockId(idPrefix),
                           children: entry.tableCaption!,
-                          span: SourceSpan.zero,
+                          span: entry.block.span,
                         ),
                       ]),
                       anchorId: null,
-                      span: SourceSpan.zero,
+                      span: entry.block.span,
                       scope: AlignedBlockScope.div,
                       direction: HtmlDirection.none,
                     ),
@@ -5741,7 +5945,10 @@ final class _HtmlAstBuilder {
       children: rawFigureChildren(figure),
       captionInlines: _freezeInlines(<MarkdownInlineNode>[
         anchor,
-        if (capInlines.isNotEmpty) ...capInlines else TextNode(figure.caption!),
+        if (capInlines.isNotEmpty)
+          ...capInlines
+        else
+          TextNode(figure.caption!, span: anchor.span),
       ]),
     );
   }
@@ -5856,14 +6063,11 @@ final class _HtmlAstBuilder {
         final List<MarkdownInlineNode> rawSummary = rawDetailsSummaryInlines(
           block,
         );
-        final List<MarkdownInlineNode> summary = rawSummary.isNotEmpty
-            ? rawSummary
-            : <MarkdownInlineNode>[TextNode(block.summary)];
         return rebindFrozenDetailsBlock(
           block,
           summaryInlines: _freezeInlines(<MarkdownInlineNode>[
             anchor,
-            ...summary,
+            ...rawSummary,
           ]),
           children: rawDetailsChildren(block),
         );
@@ -6414,7 +6618,7 @@ final class _HtmlAstBuilder {
       createFrozenDetailsBlockNode(
         blockId: _nextNestedBlockId(idPrefix),
         summary: summaryText.isEmpty
-            ? (_resolveHtml && !foundSummary ? '' : 'Details')
+            ? (_resolveHtml && !foundSummary ? '' : detailsDefaultSummaryLabel)
             : summaryText,
         summaryInlines: summaryInlines,
         initiallyOpen: initiallyOpen,
@@ -6532,7 +6736,7 @@ final class _HtmlAstBuilder {
         case HtmlElement():
           break;
         case HtmlText():
-          if (_isAllAsciiWhitespace(child.text)) {
+          if (_isAllCollapsibleWhitespace(child.text)) {
             continue;
           }
           final List<MarkdownInlineNode> looseInlines = _buildNormalizedInlines(
@@ -6778,6 +6982,7 @@ final class _HtmlAstBuilder {
           TableAlignment alignment,
           int colspan,
           bool isTh,
+          SourceSpan span,
         })
       >
       rawCells =
@@ -6788,6 +6993,7 @@ final class _HtmlAstBuilder {
               TableAlignment alignment,
               int colspan,
               bool isTh,
+              SourceSpan span,
             })
           >[];
       final List<HtmlNode> leadingStrayNodes = <HtmlNode>[];
@@ -6821,6 +7027,7 @@ final class _HtmlAstBuilder {
             alignment: _elemAlignment(child),
             colspan: colspan,
             isTh: _nameOf(child) == 'th',
+            span: _spanForElement(child),
           ));
           rowColCount += colspan;
           lastCellIncluded = true;
@@ -6843,6 +7050,7 @@ final class _HtmlAstBuilder {
               alignment: last.alignment,
               colspan: last.colspan,
               isTh: last.isTh,
+              span: last.span,
             );
           }
           if (pendingTrailingWs.isNotEmpty) {
@@ -6869,6 +7077,7 @@ final class _HtmlAstBuilder {
             alignment: raw.alignment,
             colspan: raw.colspan,
             isTh: raw.isTh,
+            span: raw.span,
           ),
         );
       }
@@ -6889,6 +7098,7 @@ final class _HtmlAstBuilder {
               alignment: TableAlignment.none,
               colspan: 1,
               isTh: false,
+              span: _spanForNodes(leadingStrayNodes),
             ),
           );
         }
@@ -6930,6 +7140,7 @@ final class _HtmlAstBuilder {
                     maxColspan: maxColspan,
                   ),
                   isTh: _nameOf(child) == 'th',
+                  span: _spanForElement(child),
                 ),
               );
             }
@@ -7007,6 +7218,7 @@ final class _HtmlAstBuilder {
                       maxColspan: maxColspan,
                     ),
                     isTh: _nameOf(child) == 'th',
+                    span: _spanForElement(child),
                   ),
                 );
               }
@@ -7048,6 +7260,7 @@ final class _HtmlAstBuilder {
                 alignment: c.alignment,
                 colspan: c.colspan,
                 isTh: true,
+                span: c.span,
               ),
           ]),
         );
@@ -7079,7 +7292,7 @@ final class _HtmlAstBuilder {
                 createFrozenStrongNode(
                   children: cell.children,
                   delimiter: '**',
-                  span: SourceSpan.zero,
+                  span: cell.span,
                 ),
               ])
             : cell.children;
@@ -7087,7 +7300,7 @@ final class _HtmlAstBuilder {
           createFrozenTableCellNode(
             children: children,
             alignment: cell.alignment,
-            span: SourceSpan.zero,
+            span: cell.span,
             colspan: span,
             isHtmlHeaderCell: cell.isTh,
           ),
@@ -7150,11 +7363,11 @@ final class _HtmlAstBuilder {
               createFrozenParagraphNode(
                 blockId: _nextNestedBlockId(idPrefix),
                 children: resolvedCaption,
-                span: SourceSpan.zero,
+                span: tSpan,
               ),
             ]),
             anchorId: null,
-            span: SourceSpan.zero,
+            span: tSpan,
             scope: AlignedBlockScope.div,
             direction: HtmlDirection.none,
           ),
@@ -7225,8 +7438,14 @@ final class _HtmlAstBuilder {
     required int depth,
   }) {
     final List<MarkdownInlineNode> raw = <MarkdownInlineNode>[];
-    _appendCellInlines(nodes, out: raw, activeLink: null, depth: depth);
-    return _applyActiveLink(_normalizeInlineList(raw), activeLink);
+    _appendCellInlines(
+      nodes,
+      out: raw,
+      activeLink: null,
+      depth: depth,
+      skipAutolinks: activeLink != null,
+    );
+    return _applyActiveLink(_normalizeHtmlInlines(raw), activeLink);
   }
 
   void _appendCellInlines(
@@ -7234,6 +7453,7 @@ final class _HtmlAstBuilder {
     required List<MarkdownInlineNode> out,
     required _HtmlLinkContext? activeLink,
     required int depth,
+    bool skipAutolinks = false,
   }) {
     if (depth >= _inlineWalkBound || !_canAddInline) {
       return;
@@ -7252,6 +7472,7 @@ final class _HtmlAstBuilder {
             out: out,
             activeLink: activeLink,
             depth: depth,
+            skipAutolinks: skipAutolinks,
           );
           continue;
         case HtmlElement():
@@ -7264,11 +7485,14 @@ final class _HtmlAstBuilder {
           writtenIn: _resolveHtml ? null : literal,
         );
         if (text.isNotEmpty) {
-          final CodeSpanNode code = CodeSpanNode(text);
+          final SourceSpan preSpan = _spanForElement(node);
+          final CodeSpanNode code = CodeSpanNode(text, span: preSpan);
           out.add(
             activeLink == null
                 ? code
-                : _buildHtmlLinkNode(activeLink, <MarkdownInlineNode>[code]),
+                : _buildHtmlLinkNode(activeLink, <MarkdownInlineNode>[
+                    code,
+                  ], span: preSpan),
           );
           _inlineCount++;
         }
@@ -7278,30 +7502,52 @@ final class _HtmlAstBuilder {
           node,
           activeLink: activeLink,
           depth: depth + 1,
+          skipAutolinks: skipAutolinks,
         );
         if (nested.isNotEmpty) {
           if (out.isNotEmpty && out.last is! InlineBreakNode) {
-            out.add(const InlineBreakNode());
+            final SourceSpan brSpan = _spanForElement(node);
+            out.add(
+              brSpan == SourceSpan.zero
+                  ? const InlineBreakNode()
+                  : InlineBreakNode(span: brSpan),
+            );
           }
           out.addAll(nested);
         }
       } else if (_isBlockElement(node) && _nameOf(node) != 'a') {
+        final SourceSpan blockSpan = _spanForElement(node);
         if (out.isNotEmpty && out.last is! InlineBreakNode) {
-          out.add(const InlineBreakNode());
+          out.add(
+            blockSpan == SourceSpan.zero
+                ? const InlineBreakNode()
+                : InlineBreakNode(span: blockSpan),
+          );
         }
         _appendCellInlines(
           node.children,
           out: out,
           activeLink: activeLink,
           depth: depth + 1,
+          skipAutolinks: skipAutolinks,
         );
         if (i + 1 < nodes.length &&
             out.isNotEmpty &&
             out.last is! InlineBreakNode) {
-          out.add(const InlineBreakNode());
+          out.add(
+            blockSpan == SourceSpan.zero
+                ? const InlineBreakNode()
+                : InlineBreakNode(span: blockSpan),
+          );
         }
       } else {
-        _appendInlineNode(node, out: out, activeLink: activeLink, depth: depth);
+        _appendInlineNode(
+          node,
+          out: out,
+          activeLink: activeLink,
+          depth: depth,
+          skipAutolinks: skipAutolinks,
+        );
       }
     }
   }
@@ -7310,6 +7556,7 @@ final class _HtmlAstBuilder {
     HtmlElement tableElem, {
     required _HtmlLinkContext? activeLink,
     required int depth,
+    bool skipAutolinks = false,
   }) {
     if (depth >= budgets.maxHtmlBlockDepth || !_canAddInline) {
       return emptyFrozenInlineList;
@@ -7328,19 +7575,35 @@ final class _HtmlAstBuilder {
           case _HtmlSkippedTag():
             continue;
           case HtmlText():
-            _appendInlineNode(n, out: out, activeLink: activeLink, depth: d);
+            _appendInlineNode(
+              n,
+              out: out,
+              activeLink: activeLink,
+              depth: d,
+              skipAutolinks: skipAutolinks,
+            );
             continue;
           case HtmlElement():
             break;
         }
         if (_nameOf(n) == 'td' || _nameOf(n) == 'th') {
           if (out.isNotEmpty && out.last is! InlineBreakNode) {
-            out.add(const TextNode(' '));
+            final SourceSpan sepSpan = _spanForElement(n);
+            out.add(
+              sepSpan == SourceSpan.zero
+                  ? const TextNode(' ')
+                  : TextNode(' ', span: sepSpan),
+            );
           }
           walk(n.children, d + 1);
         } else if (_nameOf(n) == 'tr') {
           if (out.isNotEmpty && out.last is! InlineBreakNode) {
-            out.add(const InlineBreakNode());
+            final SourceSpan rowSpan = _spanForElement(n);
+            out.add(
+              rowSpan == SourceSpan.zero
+                  ? const InlineBreakNode()
+                  : InlineBreakNode(span: rowSpan),
+            );
           }
           walk(n.children, d + 1);
         } else {
@@ -7359,13 +7622,20 @@ final class _HtmlAstBuilder {
     required int depth,
   }) {
     final List<MarkdownInlineNode> raw = <MarkdownInlineNode>[];
+    final bool skipAutolinks = activeLink != null;
     for (final HtmlNode node in nodes) {
       if (!_canAddInline) {
         break;
       }
-      _appendInlineNode(node, out: raw, activeLink: null, depth: depth);
+      _appendInlineNode(
+        node,
+        out: raw,
+        activeLink: null,
+        depth: depth,
+        skipAutolinks: skipAutolinks,
+      );
     }
-    return _applyActiveLink(_normalizeInlineList(raw), activeLink);
+    return _applyActiveLink(_normalizeHtmlInlines(raw), activeLink);
   }
 
   List<MarkdownInlineNode> _applyActiveLink(
@@ -7383,7 +7653,13 @@ final class _HtmlAstBuilder {
         return;
       }
       _inlineCount++;
-      out.add(_buildHtmlLinkNode(activeLink, List<MarkdownInlineNode>.of(run)));
+      out.add(
+        _buildHtmlLinkNode(
+          activeLink,
+          List<MarkdownInlineNode>.of(run),
+          span: _unionInlineListSpan(run),
+        ),
+      );
       run.clear();
     }
 
@@ -7404,7 +7680,7 @@ final class _HtmlAstBuilder {
     required List<MarkdownInlineNode> out,
     required _HtmlLinkContext? activeLink,
     required int depth,
-    bool preserveWhitespace = false,
+    bool skipAutolinks = false,
   }) {
     if (depth >= _inlineWalkBound || !_canAddInline) {
       return;
@@ -7415,7 +7691,7 @@ final class _HtmlAstBuilder {
       case HtmlElement():
         break;
       case HtmlText():
-        final String text = preserveWhitespace ? node.text : _drawnTextOf(node);
+        final String text = node.text;
         if (text.isEmpty) {
           return;
         }
@@ -7423,13 +7699,42 @@ final class _HtmlAstBuilder {
             options.gfmAutolinks &&
             githubSurfaceFacts(options.githubSurface).autolinksRawHtmlText &&
             activeLink == null &&
-            !preserveWhitespace) {
+            !skipAutolinks) {
           final List<TextAutolinkMatch> links = findGithubTextAutolinks(
             text,
             sanitizeUrls: sanitizeUrls,
             urlPolicy: urlPolicy,
           );
           if (links.isNotEmpty) {
+            List<int>? entityEdits;
+            bool exactWrittenMatch = false;
+            if (node.literalEnd <= literal.length) {
+              final int litLen = node.literalEnd - node.literalStart;
+              if (_holdsAmpersand(
+                literal,
+                node.literalStart,
+                node.literalEnd,
+              )) {
+                final List<int> edits = <int>[];
+                final String written = literal.substring(
+                  node.literalStart,
+                  node.literalEnd,
+                );
+                if (decodeRawHtmlText(
+                      written,
+                      _profile,
+                      attribute: false,
+                      controlFree: controlFree,
+                      edits: edits,
+                    ) ==
+                    text) {
+                  entityEdits = edits;
+                  exactWrittenMatch = true;
+                }
+              } else if (litLen == text.length) {
+                exactWrittenMatch = true;
+              }
+            }
             int cursor = 0;
             for (final TextAutolinkMatch link in links) {
               if (!_canAddInline) {
@@ -7437,37 +7742,70 @@ final class _HtmlAstBuilder {
               }
               if (link.start > cursor) {
                 _inlineCount++;
-                out.add(TextNode(text.substring(cursor, link.start)));
+                out.add(
+                  _buildTextSliceNode(
+                    text.substring(cursor, link.start),
+                    node,
+                    cursor,
+                    link.start,
+                    entityEdits,
+                    exactWrittenMatch,
+                  ),
+                );
               }
+              final SourceSpan linkSpan = _mapTextSlice(
+                node,
+                link.start,
+                link.end,
+                entityEdits,
+                exactWrittenMatch,
+              ).span;
               _inlineCount++;
               out.add(
                 createFrozenLinkNode(
                   destination: link.href,
                   title: null,
                   children: _freezeInlines(<MarkdownInlineNode>[
-                    TextNode(link.label),
+                    TextNode(link.label, span: linkSpan),
                   ]),
                   isAutolink: true,
                   anchorId: null,
                   anchorName: null,
-                  span: SourceSpan.zero,
+                  span: linkSpan,
                 ),
               );
               cursor = link.end;
             }
             if (cursor < text.length && _canAddInline) {
               _inlineCount++;
-              out.add(TextNode(text.substring(cursor)));
+              out.add(
+                _buildTextSliceNode(
+                  text.substring(cursor),
+                  node,
+                  cursor,
+                  text.length,
+                  entityEdits,
+                  exactWrittenMatch,
+                ),
+              );
             }
             return;
           }
         }
-        final TextNode textNode = TextNode(text);
+        final TextNode textNode = _buildTextNode(
+          text,
+          node.literalStart,
+          node.literalEnd,
+          node.startLineDelta,
+          node.endLineDelta,
+        );
         _inlineCount++;
         out.add(
           activeLink == null
               ? textNode
-              : _buildHtmlLinkNode(activeLink, <MarkdownInlineNode>[textNode]),
+              : _buildHtmlLinkNode(activeLink, <MarkdownInlineNode>[
+                  textNode,
+                ], span: textNode.span),
         );
         return;
     }
@@ -7475,57 +7813,71 @@ final class _HtmlAstBuilder {
 
     if (tag == 'br') {
       _inlineCount++;
-      out.add(const InlineBreakNode());
+      final SourceSpan brSpan = _spanForElement(node);
+      out.add(
+        brSpan == SourceSpan.zero
+            ? const InlineBreakNode()
+            : InlineBreakNode(span: brSpan),
+      );
       return;
     }
 
     if (tag == 'img') {
+      final SourceSpan imgSpan = _spanForElement(node);
       final ImageNode? img = _parseImageElement(
         node.attr,
         resolveHtml: _resolveHtml,
         sanitizeUrls: sanitizeUrls,
         imageUrlPolicy: _imageUrlPolicy,
-        span: _spanForElement(node),
+        span: imgSpan,
       );
       if (img != null) {
         _inlineCount++;
         out.add(
           activeLink == null
               ? img
-              : _buildHtmlLinkNode(activeLink, <MarkdownInlineNode>[img]),
+              : _buildHtmlLinkNode(activeLink, <MarkdownInlineNode>[
+                  img,
+                ], span: imgSpan),
         );
       }
       return;
     }
 
     if (tag == 'picture') {
+      final SourceSpan picSpan = _spanForElement(node);
       final MarkdownInlineNode? pic = _parsePictureElement(
         node,
         resolveHtml: _resolveHtml,
         sanitizeUrls: sanitizeUrls,
         imageUrlPolicy: _imageUrlPolicy,
-        span: _spanForElement(node),
+        span: picSpan,
       );
       if (pic != null) {
         _inlineCount++;
         out.add(
           activeLink == null
               ? pic
-              : _buildHtmlLinkNode(activeLink, <MarkdownInlineNode>[pic]),
+              : _buildHtmlLinkNode(activeLink, <MarkdownInlineNode>[
+                  pic,
+                ], span: picSpan),
         );
       }
       return;
     }
 
     if (tag == 'code' || (_resolveHtml && tag == 'tt')) {
+      final SourceSpan codeSpan = _spanForElement(node);
       if (_containsOnlySimpleCodeChildren(node.children)) {
         final String codeText = _extractCodeLiteral(node.children);
-        final CodeSpanNode span = CodeSpanNode(codeText);
+        final CodeSpanNode span = CodeSpanNode(codeText, span: codeSpan);
         _inlineCount++;
         out.add(
           activeLink == null
               ? span
-              : _buildHtmlLinkNode(activeLink, <MarkdownInlineNode>[span]),
+              : _buildHtmlLinkNode(activeLink, <MarkdownInlineNode>[
+                  span,
+                ], span: codeSpan),
         );
       } else {
         final List<MarkdownInlineNode> inner = <MarkdownInlineNode>[];
@@ -7535,14 +7887,14 @@ final class _HtmlAstBuilder {
             out: inner,
             activeLink: activeLink,
             depth: depth + 1,
-            preserveWhitespace: true,
+            skipAutolinks: true,
           );
         }
         if (inner.isNotEmpty) {
           out
-            ..add(RawHtmlInlineNode('<$tag>'))
+            ..add(RawHtmlInlineNode('<$tag>', span: codeSpan))
             ..addAll(inner)
-            ..add(RawHtmlInlineNode('</$tag>'));
+            ..add(RawHtmlInlineNode('</$tag>', span: codeSpan));
           _inlineCount += 2;
         }
       }
@@ -7550,6 +7902,7 @@ final class _HtmlAstBuilder {
     }
 
     if (tag == 'a') {
+      final SourceSpan aSpan = _spanForElement(node);
       if (_resolveHtml) {
         final String? id = _extractCleanId(node);
         final String? name = _extractCleanName(node);
@@ -7565,10 +7918,9 @@ final class _HtmlAstBuilder {
             out: inner,
             activeLink: null,
             depth: depth + 1,
-            preserveWhitespace: preserveWhitespace,
+            skipAutolinks: true,
           );
         }
-        final SourceSpan aSpan = _spanForElement(node);
         if (ownLink != null && !ownLink.isBlocked) {
           if (inner.isNotEmpty || id != null || name != null) {
             _inlineCount++;
@@ -7616,7 +7968,7 @@ final class _HtmlAstBuilder {
             name: null,
             children: emptyFrozenInlineList,
             hasExplicitId: true,
-            span: SourceSpan.zero,
+            span: aSpan,
           ),
         );
       }
@@ -7628,7 +7980,7 @@ final class _HtmlAstBuilder {
           out: inner,
           activeLink: null,
           depth: depth + 1,
-          preserveWhitespace: preserveWhitespace,
+          skipAutolinks: true,
         );
       }
       if (inner.isEmpty) {
@@ -7636,13 +7988,15 @@ final class _HtmlAstBuilder {
       }
       if (linkCtx != null) {
         _inlineCount++;
-        out.add(_buildHtmlLinkNode(linkCtx, inner));
+        out.add(_buildHtmlLinkNode(linkCtx, inner, span: aSpan));
       } else {
         out.addAll(inner);
       }
       return;
     }
 
+    final bool childSkipAutolinks =
+        skipAutolinks || _htmlAutolinkSkipTags.contains(tag);
     final List<MarkdownInlineNode> children = <MarkdownInlineNode>[];
     for (final HtmlNode child in node.children) {
       if (!_canAddInline) {
@@ -7653,31 +8007,30 @@ final class _HtmlAstBuilder {
         out: children,
         activeLink: null,
         depth: depth + 1,
-        preserveWhitespace: preserveWhitespace,
+        skipAutolinks: childSkipAutolinks,
       );
     }
 
     if (tag == 'kbd') {
-      final List<MarkdownInlineNode> normalized = _freezeInlines(
-        _normalizeInlineList(children),
-      );
+      final SourceSpan kbdSpan = _spanForElement(node);
       _inlineCount++;
       final KbdInlineNode kbd = createFrozenKbdInlineNode(
-        children: normalized,
-        span: SourceSpan.zero,
+        children: _freezeInlines(children),
+        span: kbdSpan,
       );
       out.add(
         activeLink == null
             ? kbd
-            : _buildHtmlLinkNode(activeLink, <MarkdownInlineNode>[kbd]),
+            : _buildHtmlLinkNode(activeLink, <MarkdownInlineNode>[
+                kbd,
+              ], span: kbdSpan),
       );
       return;
     }
 
     if (tag == 'abbr') {
-      final List<MarkdownInlineNode> normalized = _freezeInlines(
-        _normalizeInlineList(children),
-      );
+      final SourceSpan abbrSpan = _spanForElement(node);
+      final List<MarkdownInlineNode> frozen = _freezeInlines(children);
       if (_resolveHtml) {
         _appendElementIdAnchor(node, out);
       }
@@ -7686,21 +8039,28 @@ final class _HtmlAstBuilder {
         _inlineCount++;
         final AbbrInlineNode abbr = createFrozenAbbrInlineNode(
           title: title,
-          children: normalized,
-          span: SourceSpan.zero,
+          children: frozen,
+          span: abbrSpan,
         );
         out.add(
           activeLink == null
               ? abbr
-              : _buildHtmlLinkNode(activeLink, <MarkdownInlineNode>[abbr]),
+              : _buildHtmlLinkNode(activeLink, <MarkdownInlineNode>[
+                  abbr,
+                ], span: abbrSpan),
         );
       } else {
-        _wrapOrAddInlines(normalized, out: out, activeLink: activeLink);
+        _wrapOrAddInlines(
+          frozen,
+          out: out,
+          activeLink: activeLink,
+          span: abbrSpan,
+        );
       }
       return;
     }
 
-    if (children.isEmpty) {
+    if (children.isEmpty && tag != 'q') {
       final String? anchorId = _resolveHtml
           ? _extractCleanId(node)
           : _extractAnchorId(node);
@@ -7723,12 +8083,18 @@ final class _HtmlAstBuilder {
     // tree: an engine-set phrasing element keeps its id as an anchor, and a
     // `center` met in inline content or a `video` the comment view keeps is
     // transparent, its content drawn as ordinary content.
+    final SourceSpan elemSpan = _spanForElement(node);
     if (_resolveHtml) {
       if (engineHtmlPhrasingTags.contains(tag)) {
         _appendElementIdAnchor(node, out);
       } else if (tag == 'center' || tag == 'video') {
         _appendElementIdAnchor(node, out);
-        _wrapOrAddInlines(children, out: out, activeLink: activeLink);
+        _wrapOrAddInlines(
+          children,
+          out: out,
+          activeLink: activeLink,
+          span: elemSpan,
+        );
         return;
       }
     }
@@ -7740,7 +8106,7 @@ final class _HtmlAstBuilder {
         final StrongNode strong = createFrozenStrongNode(
           children: _freezeInlines(children),
           delimiter: '**',
-          span: SourceSpan.zero,
+          span: elemSpan,
         );
         _wrapOrAddInline(strong, out: out, activeLink: activeLink);
       case 'em':
@@ -7751,7 +8117,7 @@ final class _HtmlAstBuilder {
         final EmphasisNode em = createFrozenEmphasisNode(
           children: _freezeInlines(children),
           delimiter: '*',
-          span: SourceSpan.zero,
+          span: elemSpan,
         );
         _wrapOrAddInline(em, out: out, activeLink: activeLink);
       case 'del':
@@ -7760,28 +8126,28 @@ final class _HtmlAstBuilder {
         _inlineCount++;
         final StrikethroughNode del = createFrozenStrikethroughNode(
           children: _freezeInlines(children),
-          span: SourceSpan.zero,
+          span: elemSpan,
         );
         _wrapOrAddInline(del, out: out, activeLink: activeLink);
       case 'mark':
         _inlineCount++;
         final HighlightNode mark = createFrozenHighlightNode(
           children: _freezeInlines(children),
-          span: SourceSpan.zero,
+          span: elemSpan,
         );
         _wrapOrAddInline(mark, out: out, activeLink: activeLink);
       case 'sub':
         _inlineCount++;
         final SubscriptNode sub = createFrozenSubscriptNode(
           children: _freezeInlines(children),
-          span: SourceSpan.zero,
+          span: elemSpan,
         );
         _wrapOrAddInline(sub, out: out, activeLink: activeLink);
       case 'sup':
         _inlineCount++;
         final SuperscriptNode sup = createFrozenSuperscriptNode(
           children: _freezeInlines(children),
-          span: SourceSpan.zero,
+          span: elemSpan,
         );
         _wrapOrAddInline(sup, out: out, activeLink: activeLink);
       case 'u':
@@ -7792,6 +8158,7 @@ final class _HtmlAstBuilder {
           children: children,
           out: out,
           activeLink: activeLink,
+          span: elemSpan,
         );
       case 'small':
         _emitRawTagPair(
@@ -7800,6 +8167,7 @@ final class _HtmlAstBuilder {
           children: children,
           out: out,
           activeLink: activeLink,
+          span: elemSpan,
         );
       case 'q':
         _emitRawTagPair(
@@ -7808,6 +8176,7 @@ final class _HtmlAstBuilder {
           children: children,
           out: out,
           activeLink: activeLink,
+          span: elemSpan,
         );
       case 'samp':
         _emitRawTagPair(
@@ -7816,6 +8185,7 @@ final class _HtmlAstBuilder {
           children: children,
           out: out,
           activeLink: activeLink,
+          span: elemSpan,
         );
       case 'var':
         _emitRawTagPair(
@@ -7824,6 +8194,7 @@ final class _HtmlAstBuilder {
           children: children,
           out: out,
           activeLink: activeLink,
+          span: elemSpan,
         );
       default:
         final String? anchorId = _resolveHtml
@@ -7837,12 +8208,535 @@ final class _HtmlAstBuilder {
               name: null,
               children: emptyFrozenInlineList,
               hasExplicitId: true,
-              span: _spanForElement(node),
+              span: elemSpan,
             ),
           );
         }
-        _wrapOrAddInlines(children, out: out, activeLink: activeLink);
+        _wrapOrAddInlines(
+          children,
+          out: out,
+          activeLink: activeLink,
+          span: elemSpan,
+        );
     }
+  }
+
+  /// Normalizes white space, drops empty inline nodes and containers, and
+  /// coalesces adjacent text nodes across one block inline list in a single
+  /// forward pass driven by [DrawnInline] and [RawTagScope].
+  List<MarkdownInlineNode> _normalizeHtmlInlines(List<MarkdownInlineNode> raw) {
+    if (raw.isEmpty) {
+      return emptyFrozenInlineList;
+    }
+    final DrawnInline walker = DrawnInline(
+      resolveHtml: _resolveHtml,
+      softBreakAsHardBreak: options.softBreakAsHardBreak,
+    );
+    final List<MarkdownInlineNode> out = _normalizeInlineRange(
+      walker,
+      raw,
+      0,
+      raw.length,
+      parentIndex: null,
+    );
+    _mappedTextRanges?.clear();
+    _decodedTextForWritten?.clear();
+    return out;
+  }
+
+  List<MarkdownInlineNode> _normalizeInlineRange(
+    DrawnInline walker,
+    List<MarkdownInlineNode> nodes,
+    int start,
+    int end, {
+    required int? parentIndex,
+    bool ownContext = false,
+    int inlineHtmlDepth = 0,
+    int kbdDepth = 0,
+  }) {
+    walker.enterList(
+      nodes,
+      start,
+      end,
+      parentIndex: parentIndex,
+      ownContext: ownContext,
+      inlineHtmlDepth: inlineHtmlDepth,
+      kbdDepth: kbdDepth,
+    );
+    final List<MarkdownInlineNode> out = <MarkdownInlineNode>[];
+    for (int i = start; i < end; i++) {
+      _countHtmlInlineTrimSteps();
+      final MarkdownInlineNode node = nodes[i];
+      switch (node) {
+        case TextNode():
+          final String raw = node.text;
+          final String drawn = walker.text(nodes, i);
+          if (drawn.isEmpty) {
+            continue;
+          }
+          final String? preDecoded = _decodedTextForWritten?[node];
+          final String finalText;
+          if (preDecoded != null) {
+            finalText = identical(drawn, raw)
+                ? preDecoded
+                : decodeRawHtmlText(
+                    drawn,
+                    _profile,
+                    attribute: false,
+                    controlFree: controlFree,
+                  );
+          } else {
+            finalText = drawn;
+          }
+          final TextNode nextNode = preDecoded == null && identical(drawn, raw)
+              ? node
+              : TextNode(
+                  finalText,
+                  span: identical(drawn, raw)
+                      ? node.span
+                      : _trimmedTextSpan(
+                          node,
+                          raw,
+                          drawn,
+                          isWritten: preDecoded != null,
+                        ),
+                );
+          _appendNormalizedText(out, nextNode);
+        case SoftBreakNode():
+          final String drawn = walker.softBreak(nodes, i);
+          if (drawn == '\n') {
+            out.add(node);
+          } else if (drawn.isNotEmpty) {
+            _appendNormalizedText(out, TextNode(drawn, span: node.span));
+          }
+        case HardBreakNode():
+        case InlineBreakNode():
+          walker.forcedBreak(nodes, i);
+          out.add(node);
+        case CodeSpanNode():
+          walker.atom(nonEmpty: node.literal.isNotEmpty);
+          out.add(node);
+        case ImageNode():
+        case PictureInlineNode():
+        case MathInlineNode():
+        case FootnoteRefNode():
+          walker.atom();
+          out.add(node);
+        case KbdInlineNode():
+          final List<MarkdownInlineNode> rawChildren = rawKbdChildren(node);
+          final List<MarkdownInlineNode> normChildren = _normalizeInlineRange(
+            walker,
+            rawChildren,
+            0,
+            rawChildren.length,
+            parentIndex: i,
+            ownContext: kbdDepth < maxVisualKbdDepth,
+            inlineHtmlDepth: inlineHtmlDepth,
+            kbdDepth: kbdDepth + 1,
+          );
+          out.add(
+            createFrozenKbdInlineNode(
+              children: _freezeInlines(normChildren),
+              span: node.span,
+            ),
+          );
+        case AbbrInlineNode():
+          final List<MarkdownInlineNode> rawChildren = rawAbbrChildren(node);
+          final List<MarkdownInlineNode> normChildren = rawChildren.isEmpty
+              ? emptyFrozenInlineList
+              : _normalizeInlineRange(
+                  walker,
+                  rawChildren,
+                  0,
+                  rawChildren.length,
+                  parentIndex: i,
+                  inlineHtmlDepth: inlineHtmlDepth < maxInlineHtmlWidgetDepth
+                      ? inlineHtmlDepth + 1
+                      : inlineHtmlDepth,
+                  kbdDepth: kbdDepth,
+                );
+          out.add(
+            createFrozenAbbrInlineNode(
+              title: node.title,
+              children: _freezeInlines(normChildren),
+              span: node.span,
+            ),
+          );
+        case AnchorInlineNode():
+          final List<MarkdownInlineNode> rawChildren = rawAnchorChildren(node);
+          if (rawChildren.isEmpty) {
+            out.add(node);
+          } else {
+            final List<MarkdownInlineNode> normChildren = _normalizeInlineRange(
+              walker,
+              rawChildren,
+              0,
+              rawChildren.length,
+              parentIndex: i,
+              inlineHtmlDepth: inlineHtmlDepth,
+              kbdDepth: kbdDepth,
+            );
+            out.add(
+              createFrozenAnchorInlineNode(
+                id: node.id,
+                name: node.name,
+                children: _freezeInlines(normChildren),
+                hasExplicitId: rawAnchorHasExplicitId(node),
+                span: node.span,
+              ),
+            );
+          }
+        case StrongNode():
+          final List<MarkdownInlineNode> rawChildren = rawStrongChildren(node);
+          if (rawChildren.isEmpty) {
+            continue;
+          }
+          final List<MarkdownInlineNode> normChildren = _normalizeInlineRange(
+            walker,
+            rawChildren,
+            0,
+            rawChildren.length,
+            parentIndex: i,
+            inlineHtmlDepth: inlineHtmlDepth,
+            kbdDepth: kbdDepth,
+          );
+          if (normChildren.isNotEmpty) {
+            out.add(
+              createFrozenStrongNode(
+                children: _freezeInlines(normChildren),
+                delimiter: node.delimiter,
+                span: node.span,
+              ),
+            );
+          }
+        case EmphasisNode():
+          final List<MarkdownInlineNode> rawChildren = rawEmphasisChildren(
+            node,
+          );
+          if (rawChildren.isEmpty) {
+            continue;
+          }
+          final List<MarkdownInlineNode> normChildren = _normalizeInlineRange(
+            walker,
+            rawChildren,
+            0,
+            rawChildren.length,
+            parentIndex: i,
+            inlineHtmlDepth: inlineHtmlDepth,
+            kbdDepth: kbdDepth,
+          );
+          if (normChildren.isNotEmpty) {
+            out.add(
+              createFrozenEmphasisNode(
+                children: _freezeInlines(normChildren),
+                delimiter: node.delimiter,
+                span: node.span,
+              ),
+            );
+          }
+        case StrikethroughNode():
+          final List<MarkdownInlineNode> rawChildren = rawStrikethroughChildren(
+            node,
+          );
+          if (rawChildren.isEmpty) {
+            continue;
+          }
+          final List<MarkdownInlineNode> normChildren = _normalizeInlineRange(
+            walker,
+            rawChildren,
+            0,
+            rawChildren.length,
+            parentIndex: i,
+            inlineHtmlDepth: inlineHtmlDepth,
+            kbdDepth: kbdDepth,
+          );
+          if (normChildren.isNotEmpty) {
+            out.add(
+              createFrozenStrikethroughNode(
+                children: _freezeInlines(normChildren),
+                span: node.span,
+              ),
+            );
+          }
+        case HighlightNode():
+          final List<MarkdownInlineNode> rawChildren = rawHighlightChildren(
+            node,
+          );
+          if (rawChildren.isEmpty) {
+            continue;
+          }
+          final List<MarkdownInlineNode> normChildren = _normalizeInlineRange(
+            walker,
+            rawChildren,
+            0,
+            rawChildren.length,
+            parentIndex: i,
+            inlineHtmlDepth: inlineHtmlDepth,
+            kbdDepth: kbdDepth,
+          );
+          if (normChildren.isNotEmpty) {
+            out.add(
+              createFrozenHighlightNode(
+                children: _freezeInlines(normChildren),
+                span: node.span,
+              ),
+            );
+          }
+        case SubscriptNode():
+          final List<MarkdownInlineNode> rawChildren = rawSubscriptChildren(
+            node,
+          );
+          if (rawChildren.isEmpty) {
+            continue;
+          }
+          final List<MarkdownInlineNode> normChildren = _normalizeInlineRange(
+            walker,
+            rawChildren,
+            0,
+            rawChildren.length,
+            parentIndex: i,
+            inlineHtmlDepth: inlineHtmlDepth < maxInlineHtmlWidgetDepth
+                ? inlineHtmlDepth + 1
+                : inlineHtmlDepth,
+            kbdDepth: kbdDepth,
+          );
+          if (normChildren.isNotEmpty) {
+            out.add(
+              createFrozenSubscriptNode(
+                children: _freezeInlines(normChildren),
+                span: node.span,
+              ),
+            );
+          }
+        case SuperscriptNode():
+          final List<MarkdownInlineNode> rawChildren = rawSuperscriptChildren(
+            node,
+          );
+          if (rawChildren.isEmpty) {
+            continue;
+          }
+          final List<MarkdownInlineNode> normChildren = _normalizeInlineRange(
+            walker,
+            rawChildren,
+            0,
+            rawChildren.length,
+            parentIndex: i,
+            inlineHtmlDepth: inlineHtmlDepth < maxInlineHtmlWidgetDepth
+                ? inlineHtmlDepth + 1
+                : inlineHtmlDepth,
+            kbdDepth: kbdDepth,
+          );
+          if (normChildren.isNotEmpty) {
+            out.add(
+              createFrozenSuperscriptNode(
+                children: _freezeInlines(normChildren),
+                span: node.span,
+              ),
+            );
+          }
+        case LinkNode():
+          final bool hasAnchor =
+              rawLinkAnchorId(node) != null || rawLinkAnchorName(node) != null;
+          final List<MarkdownInlineNode> rawChildren = rawLinkChildren(node);
+          if (rawChildren.isEmpty) {
+            if (hasAnchor) {
+              out.add(node);
+            }
+            continue;
+          }
+          final List<MarkdownInlineNode> normChildren = _normalizeInlineRange(
+            walker,
+            rawChildren,
+            0,
+            rawChildren.length,
+            parentIndex: i,
+            inlineHtmlDepth: inlineHtmlDepth,
+            kbdDepth: kbdDepth,
+          );
+          if (normChildren.isNotEmpty || hasAnchor) {
+            out.add(_rebuildLinkNode(node, normChildren));
+          }
+        case RawHtmlInlineNode():
+          final RawInlineDirective directive = walker.readRawTag(node.html);
+          switch (directive.kind) {
+            case RawInlineDirectiveKind.openUnderline:
+            case RawInlineDirectiveKind.openStrikethrough:
+            case RawInlineDirectiveKind.openStrong:
+            case RawInlineDirectiveKind.openEmphasis:
+            case RawInlineDirectiveKind.openCite:
+            case RawInlineDirectiveKind.openDfn:
+            case RawInlineDirectiveKind.openSmall:
+            case RawInlineDirectiveKind.openQuote:
+            case RawInlineDirectiveKind.openCode:
+            case RawInlineDirectiveKind.openSamp:
+            case RawInlineDirectiveKind.openVar:
+            case RawInlineDirectiveKind.openHighlight:
+              walker.pushRawTag(directive);
+              out.add(node);
+            case RawInlineDirectiveKind.closeUnderline:
+            case RawInlineDirectiveKind.closeStrikethrough:
+            case RawInlineDirectiveKind.closeStrong:
+            case RawInlineDirectiveKind.closeEmphasis:
+            case RawInlineDirectiveKind.closeCite:
+            case RawInlineDirectiveKind.closeDfn:
+            case RawInlineDirectiveKind.closeSmall:
+            case RawInlineDirectiveKind.closeQuote:
+            case RawInlineDirectiveKind.closeCode:
+            case RawInlineDirectiveKind.closeSamp:
+            case RawInlineDirectiveKind.closeVar:
+            case RawInlineDirectiveKind.closeHighlight:
+              walker.popRawTag(directive.kind);
+              if (directive.kind != RawInlineDirectiveKind.closeQuote &&
+                  node.html.startsWith('</') &&
+                  out.isNotEmpty &&
+                  out.last is RawHtmlInlineNode &&
+                  (out.last as RawHtmlInlineNode).html ==
+                      '<${node.html.substring(2)}') {
+                out.removeLast();
+              } else {
+                out.add(node);
+              }
+            case RawInlineDirectiveKind.openSubscript:
+            case RawInlineDirectiveKind.openSuperscript:
+            case RawInlineDirectiveKind.openAbbr:
+              final int? closeIndex = walker.widgetPairCloseAt(i);
+              if (closeIndex != null) {
+                final List<MarkdownInlineNode> inner = i + 1 < closeIndex
+                    ? _normalizeInlineRange(
+                        walker,
+                        nodes,
+                        i + 1,
+                        closeIndex,
+                        parentIndex: closeIndex,
+                        inlineHtmlDepth: inlineHtmlDepth + 1,
+                        kbdDepth: kbdDepth,
+                      )
+                    : emptyFrozenInlineList;
+                if (inner.isNotEmpty) {
+                  out
+                    ..add(node)
+                    ..addAll(inner)
+                    ..add(nodes[closeIndex]);
+                }
+                i = closeIndex;
+              } else {
+                out.add(node);
+              }
+            case RawInlineDirectiveKind.closeSubscript:
+            case RawInlineDirectiveKind.closeSuperscript:
+            case RawInlineDirectiveKind.closeAbbr:
+            case RawInlineDirectiveKind.anchor:
+            case RawInlineDirectiveKind.none:
+              out.add(node);
+          }
+      }
+    }
+    if (walker.hasOpenRawTags) {
+      walker.closeOpenRawTags();
+    }
+    walker.exitList();
+    return out;
+  }
+
+  void _appendNormalizedText(List<MarkdownInlineNode> out, TextNode next) {
+    if (out.isNotEmpty && out.last is TextNode) {
+      final TextNode prev = out.last as TextNode;
+      out[out.length - 1] = TextNode(
+        prev.text + next.text,
+        span: _unionSpans(prev.span, next.span),
+      );
+    } else {
+      out.add(next);
+    }
+  }
+
+  SourceSpan _trimmedTextSpan(
+    TextNode node,
+    String raw,
+    String drawn, {
+    required bool isWritten,
+  }) {
+    final SourceSpan span = node.span;
+    if (span == SourceSpan.zero) {
+      return SourceSpan.zero;
+    }
+    int leadRaw = 0;
+    while (leadRaw < raw.length &&
+        isCollapsibleInlineWhitespace(raw.codeUnitAt(leadRaw))) {
+      leadRaw++;
+    }
+    int trailRaw = 0;
+    while (trailRaw < raw.length - leadRaw &&
+        isCollapsibleInlineWhitespace(
+          raw.codeUnitAt(raw.length - 1 - trailRaw),
+        )) {
+      trailRaw++;
+    }
+    final int startAdvance = leadRaw == 0
+        ? 0
+        : (drawn.codeUnitAt(0) == 0x20 ? leadRaw - 1 : leadRaw);
+    final int endRetract = trailRaw == 0
+        ? 0
+        : (drawn.codeUnitAt(drawn.length - 1) == 0x20
+              ? trailRaw - 1
+              : trailRaw);
+    if (startAdvance == 0 && endRetract == 0) {
+      return span;
+    }
+    final _MappedTextRange? mapped = _mappedTextRanges?[node];
+    if (mapped != null) {
+      final int litStart = mapped.start;
+      final int litEnd = mapped.end;
+      if (litEnd <= literal.length &&
+          litEnd - litStart == raw.length &&
+          (isWritten || !_holdsAmpersand(literal, litStart, litEnd))) {
+        final int newLitStart = litStart + startAdvance;
+        final int newLitEnd = litEnd - endRetract;
+        if (newLitStart < newLitEnd) {
+          return _spanForLiteralSubRange(
+            newLitStart,
+            newLitEnd,
+            litStart,
+            mapped.startLine,
+            mapped.endLine,
+          );
+        }
+      }
+      return span;
+    }
+    if (span.endOffset - span.startOffset == raw.length) {
+      final int newStart = span.startOffset + startAdvance;
+      final int newEnd = span.endOffset - endRetract;
+      if (newStart < newEnd) {
+        int newStartLine = span.startLine;
+        int newEndLine = span.endLine;
+        if (newStartLine != newEndLine) {
+          for (int i = 0; i < startAdvance; i++) {
+            if (raw.codeUnitAt(i) == 0x0A) {
+              newStartLine++;
+            }
+          }
+          newEndLine = newStartLine;
+          final int keptEnd = raw.length - endRetract;
+          final int lineLimit = keptEnd > startAdvance ? keptEnd - 1 : keptEnd;
+          for (int i = startAdvance; i < lineLimit; i++) {
+            if (raw.codeUnitAt(i) == 0x0A) {
+              newEndLine++;
+            }
+          }
+          if (newEndLine > span.endLine) {
+            newEndLine = span.endLine;
+          }
+        }
+        return createUncheckedSpan(
+          startOffset: newStart,
+          endOffset: newEnd,
+          startLine: newStartLine,
+          endLine: newEndLine,
+        );
+      }
+    }
+    return span;
   }
 
   /// Adds an anchor for [node]'s clean `id`, when it has one, to [out].
@@ -7870,7 +8764,11 @@ final class _HtmlAstBuilder {
     if (activeLink == null) {
       out.add(node);
     } else {
-      out.add(_buildHtmlLinkNode(activeLink, <MarkdownInlineNode>[node]));
+      out.add(
+        _buildHtmlLinkNode(activeLink, <MarkdownInlineNode>[
+          node,
+        ], span: node.span),
+      );
     }
   }
 
@@ -7878,11 +8776,12 @@ final class _HtmlAstBuilder {
     List<MarkdownInlineNode> nodes, {
     required List<MarkdownInlineNode> out,
     required _HtmlLinkContext? activeLink,
+    SourceSpan span = SourceSpan.zero,
   }) {
     if (activeLink == null) {
       out.addAll(nodes);
     } else {
-      out.add(_buildHtmlLinkNode(activeLink, nodes));
+      out.add(_buildHtmlLinkNode(activeLink, nodes, span: span));
     }
   }
 
@@ -7892,14 +8791,15 @@ final class _HtmlAstBuilder {
     required List<MarkdownInlineNode> children,
     required List<MarkdownInlineNode> out,
     required _HtmlLinkContext? activeLink,
+    required SourceSpan span,
   }) {
     _inlineCount += 2;
     final List<MarkdownInlineNode> wrapped = <MarkdownInlineNode>[
-      RawHtmlInlineNode(open),
+      RawHtmlInlineNode(open, span: span),
       ...children,
-      RawHtmlInlineNode(close),
+      RawHtmlInlineNode(close, span: span),
     ];
-    _wrapOrAddInlines(wrapped, out: out, activeLink: activeLink);
+    _wrapOrAddInlines(wrapped, out: out, activeLink: activeLink, span: span);
   }
 
   _HtmlLinkContext? _extractLinkContext(
@@ -8205,7 +9105,7 @@ ImageNode? _parseImageElement(
       heightText: null,
       align: null,
       children: emptyFrozenInlineList,
-      span: SourceSpan.zero,
+      span: span,
     );
   }
   final String? widthText = _nonEmptyOrNull(img('width'));
@@ -8277,7 +9177,7 @@ MarkdownInlineNode? _parsePictureElement(
           lightFallback = candidate;
         }
       } else if (child.tagId == _HtmlTag.img.index && fallbackImg == null) {
-        fallbackImg = _parseImageElement(child.attr);
+        fallbackImg = _parseImageElement(child.attr, span: span);
       }
     }
 
@@ -8290,6 +9190,7 @@ MarkdownInlineNode? _parsePictureElement(
         lightSource: effectiveLight,
         darkSource: darkSource,
         alt: fallbackImg?.alt ?? '',
+        span: span,
       );
     }
     return fallbackImg;
@@ -8627,416 +9528,102 @@ String _extractCodeLiteral(List<HtmlNode> nodes) {
   return out.toString();
 }
 
-bool _isAllAsciiWhitespace(String input) {
+/// HTML elements whose descendants suppress raw-HTML extended autolinking.
+const Set<String> _htmlAutolinkSkipTags = <String>{
+  'a',
+  'code',
+  'pre',
+  'tt',
+  'kbd',
+  'samp',
+  'var',
+};
+
+bool _isAllCollapsibleWhitespace(String input) {
   for (int i = 0; i < input.length; i++) {
-    if (!isHtmlAsciiWhitespace(input.codeUnitAt(i))) {
+    if (!isCollapsibleInlineWhitespace(input.codeUnitAt(i))) {
       return false;
     }
   }
   return true;
 }
 
-String _collapseAsciiWhitespace(String input) {
-  StringBuffer? out;
-  int last = 0;
-  int i = 0;
-  final int len = input.length;
-
-  while (i < len) {
-    final int cu = input.codeUnitAt(i);
-    if (!isHtmlAsciiWhitespace(cu)) {
-      i++;
-      continue;
+/// Maps a decoded-text start offset [dPos] to its start offset in the
+/// pre-decode string using [edits] triples `(srcStart, srcEnd, decodedLen)`.
+int _mapDecodedStartToWritten(int dPos, List<int> edits) {
+  int decodedCursor = 0;
+  int writtenCursor = 0;
+  for (int i = 0; i < edits.length; i += 3) {
+    final int srcStart = edits[i];
+    final int srcEnd = edits[i + 1];
+    final int decLen = edits[i + 2];
+    final int gap = srcStart - writtenCursor;
+    if (dPos < decodedCursor + gap) {
+      return writtenCursor + (dPos - decodedCursor);
     }
-    int end = i + 1;
-    while (end < len && isHtmlAsciiWhitespace(input.codeUnitAt(end))) {
-      end++;
+    decodedCursor += gap;
+    writtenCursor = srcStart;
+    if (dPos < decodedCursor + decLen) {
+      return srcStart;
     }
-    if (end - i > 1 || cu != 0x20) {
-      out ??= StringBuffer();
-      if (i > last) {
-        out.write(input.substring(last, i));
-      }
-      out.writeCharCode(0x20);
-      last = end;
-    }
-    i = end;
+    decodedCursor += decLen;
+    writtenCursor = srcEnd;
   }
-
-  if (out == null) {
-    return input;
-  }
-  if (last < len) {
-    out.write(input.substring(last));
-  }
-  return out.toString();
+  return writtenCursor + (dPos - decodedCursor);
 }
 
-List<MarkdownInlineNode> _normalizeInlineList(List<MarkdownInlineNode> raw) {
-  if (raw.isEmpty) {
-    return emptyFrozenInlineList;
+/// Maps a decoded-text exclusive end offset [dEnd] to its exclusive end
+/// offset in the pre-decode string using [edits] triples
+/// `(srcStart, srcEnd, decodedLen)`.
+int _mapDecodedEndToWritten(int dEnd, List<int> edits) {
+  int decodedCursor = 0;
+  int writtenCursor = 0;
+  for (int i = 0; i < edits.length; i += 3) {
+    final int srcStart = edits[i];
+    final int srcEnd = edits[i + 1];
+    final int decLen = edits[i + 2];
+    final int gap = srcStart - writtenCursor;
+    if (dEnd <= decodedCursor + gap) {
+      return writtenCursor + (dEnd - decodedCursor);
+    }
+    decodedCursor += gap;
+    writtenCursor = srcStart;
+    if (dEnd <= decodedCursor + decLen) {
+      return srcEnd;
+    }
+    decodedCursor += decLen;
+    writtenCursor = srcEnd;
   }
-  final _InlineSpaceNormalizer normalizer = _InlineSpaceNormalizer();
-  final List<MarkdownInlineNode> pass1 = normalizer.normalizeList(raw);
-  return _trimTrailingSpaces(pass1);
+  return writtenCursor + (dEnd - decodedCursor);
 }
 
-final class _InlineSpaceNormalizer {
-  bool atStartOrAfterSpace = true;
-
-  List<MarkdownInlineNode> normalizeList(List<MarkdownInlineNode> nodes) {
-    final List<MarkdownInlineNode> out = <MarkdownInlineNode>[];
-    for (final MarkdownInlineNode node in nodes) {
-      final MarkdownInlineNode? normalized = _normalizeNode(node);
-      if (normalized == null) {
-        continue;
-      }
-      if (normalized is InlineBreakNode || normalized is HardBreakNode) {
-        _trimTrailingSpacesInPlace(out);
-        out.add(normalized);
-        continue;
-      }
-      if (normalized is RawHtmlInlineNode &&
-          normalized.html.startsWith('</') &&
-          out.isNotEmpty &&
-          out.last is RawHtmlInlineNode &&
-          (out.last as RawHtmlInlineNode).html ==
-              '<${normalized.html.substring(2)}') {
-        out.removeLast();
-        continue;
-      }
-      if (normalized is TextNode && out.isNotEmpty && out.last is TextNode) {
-        final TextNode prev = out.last as TextNode;
-        out[out.length - 1] = TextNode(prev.text + normalized.text);
-      } else {
-        out.add(normalized);
-      }
-    }
-    return out;
+SourceSpan _unionSpans(SourceSpan a, SourceSpan b) {
+  if (a == SourceSpan.zero) {
+    return b;
   }
-
-  MarkdownInlineNode? _normalizeNode(MarkdownInlineNode node) {
-    switch (node) {
-      case TextNode():
-        String s = node.text;
-        if (atStartOrAfterSpace && s.startsWith(' ')) {
-          s = s.substring(1);
-        }
-        if (s.isEmpty) {
-          return null;
-        }
-        atStartOrAfterSpace = s.endsWith(' ');
-        return TextNode(s);
-      case InlineBreakNode():
-      case HardBreakNode():
-        atStartOrAfterSpace = true;
-        return node;
-      case SoftBreakNode():
-        if (atStartOrAfterSpace) {
-          return null;
-        }
-        atStartOrAfterSpace = true;
-        return const TextNode(' ');
-      case CodeSpanNode():
-      case ImageNode():
-      case PictureInlineNode():
-      case MathInlineNode():
-      case FootnoteRefNode():
-      case KbdInlineNode():
-      case AbbrInlineNode():
-        atStartOrAfterSpace = false;
-        return node;
-      case AnchorInlineNode():
-        final List<MarkdownInlineNode> rawChildren = rawAnchorChildren(node);
-        if (rawChildren.isEmpty) {
-          return node;
-        }
-        final List<MarkdownInlineNode> children = normalizeList(rawChildren);
-        return createFrozenAnchorInlineNode(
-          id: node.id,
-          name: node.name,
-          children: _freezeInlines(children),
-          hasExplicitId: rawAnchorHasExplicitId(node),
-          span: node.span,
-        );
-      case RawHtmlInlineNode():
-        if (node.html == '<q>') {
-          atStartOrAfterSpace = true;
-        } else if (node.html == '</q>') {
-          atStartOrAfterSpace = false;
-        }
-        return node;
-      case StrongNode():
-        final List<MarkdownInlineNode> children = normalizeList(
-          rawStrongChildren(node),
-        );
-        return children.isEmpty
-            ? null
-            : createFrozenStrongNode(
-                children: _freezeInlines(children),
-                delimiter: node.delimiter,
-                span: node.span,
-              );
-      case EmphasisNode():
-        final List<MarkdownInlineNode> children = normalizeList(
-          rawEmphasisChildren(node),
-        );
-        return children.isEmpty
-            ? null
-            : createFrozenEmphasisNode(
-                children: _freezeInlines(children),
-                delimiter: node.delimiter,
-                span: node.span,
-              );
-      case StrikethroughNode():
-        final List<MarkdownInlineNode> children = normalizeList(
-          rawStrikethroughChildren(node),
-        );
-        return children.isEmpty
-            ? null
-            : createFrozenStrikethroughNode(
-                children: _freezeInlines(children),
-                span: node.span,
-              );
-      case HighlightNode():
-        final List<MarkdownInlineNode> children = normalizeList(
-          rawHighlightChildren(node),
-        );
-        return children.isEmpty
-            ? null
-            : createFrozenHighlightNode(
-                children: _freezeInlines(children),
-                span: node.span,
-              );
-      case SubscriptNode():
-        final List<MarkdownInlineNode> children = normalizeList(
-          rawSubscriptChildren(node),
-        );
-        return children.isEmpty
-            ? null
-            : createFrozenSubscriptNode(
-                children: _freezeInlines(children),
-                span: node.span,
-              );
-      case SuperscriptNode():
-        final List<MarkdownInlineNode> children = normalizeList(
-          rawSuperscriptChildren(node),
-        );
-        return children.isEmpty
-            ? null
-            : createFrozenSuperscriptNode(
-                children: _freezeInlines(children),
-                span: node.span,
-              );
-      case LinkNode():
-        final bool hasAnchor =
-            rawLinkAnchorId(node) != null || rawLinkAnchorName(node) != null;
-        final List<MarkdownInlineNode> rawChildren = rawLinkChildren(node);
-        if (rawChildren.isEmpty) {
-          return hasAnchor ? node : null;
-        }
-        final List<MarkdownInlineNode> children = normalizeList(rawChildren);
-        if (children.isEmpty && !hasAnchor) {
-          return null;
-        }
-        return _rebuildLinkNode(node, children);
-    }
+  if (b == SourceSpan.zero) {
+    return a;
   }
+  final int startOffset = a.startOffset <= b.startOffset
+      ? a.startOffset
+      : b.startOffset;
+  final int endOffset = a.endOffset >= b.endOffset ? a.endOffset : b.endOffset;
+  final int startLine = a.startLine <= b.startLine ? a.startLine : b.startLine;
+  final int endLine = a.endLine >= b.endLine ? a.endLine : b.endLine;
+  return createUncheckedSpan(
+    startOffset: startOffset,
+    endOffset: endOffset,
+    startLine: startLine,
+    endLine: endLine,
+  );
 }
 
-List<MarkdownInlineNode> _trimTrailingSpaces(List<MarkdownInlineNode> nodes) {
-  if (nodes.isEmpty) {
-    return emptyFrozenInlineList;
+SourceSpan _unionInlineListSpan(List<MarkdownInlineNode> nodes) {
+  SourceSpan acc = SourceSpan.zero;
+  for (final MarkdownInlineNode n in nodes) {
+    acc = _unionSpans(acc, n.span);
   }
-  _countHtmlInlineTrimSteps(nodes.length);
-  final List<MarkdownInlineNode> copy = List<MarkdownInlineNode>.of(nodes);
-  _trimTrailingSpacesInPlace(copy);
-  return _freezeInlines(copy);
-}
-
-/// Removes the trailing space of [copy]'s last text, in place, looking
-/// through the containers that end it.
-///
-/// An anchor, an empty link that names an anchor, and a raw tag (other than
-/// `</q>`) at the end, when something stands before it, are set aside while
-/// the rest is trimmed and are put back after it, a raw tag only when
-/// something is left before it. The run of such nodes is walked once, so
-/// the work grows with the nodes the trim passes, however long the run.
-void _trimTrailingSpacesInPlace(List<MarkdownInlineNode> copy) {
-  // Nodes set aside, the last node of the list first.
-  List<MarkdownInlineNode>? setAside;
-  while (copy.isNotEmpty) {
-    _countHtmlInlineTrimSteps();
-    final MarkdownInlineNode last = copy.last;
-    if (last is TextNode) {
-      final String trimmed = last.text.endsWith(' ')
-          ? last.text.substring(0, last.text.length - 1)
-          : last.text;
-      if (trimmed.isEmpty) {
-        copy.removeLast();
-        continue;
-      }
-      copy[copy.length - 1] = TextNode(trimmed);
-      break;
-    }
-    if (last is StrongNode) {
-      final List<MarkdownInlineNode> inner = _trimTrailingSpaces(
-        rawStrongChildren(last),
-      );
-      if (inner.isEmpty) {
-        copy.removeLast();
-        continue;
-      }
-      copy[copy.length - 1] = createFrozenStrongNode(
-        children: _freezeInlines(inner),
-        delimiter: last.delimiter,
-        span: last.span,
-      );
-      break;
-    }
-    if (last is EmphasisNode) {
-      final List<MarkdownInlineNode> inner = _trimTrailingSpaces(
-        rawEmphasisChildren(last),
-      );
-      if (inner.isEmpty) {
-        copy.removeLast();
-        continue;
-      }
-      copy[copy.length - 1] = createFrozenEmphasisNode(
-        children: _freezeInlines(inner),
-        delimiter: last.delimiter,
-        span: last.span,
-      );
-      break;
-    }
-    if (last is StrikethroughNode) {
-      final List<MarkdownInlineNode> inner = _trimTrailingSpaces(
-        rawStrikethroughChildren(last),
-      );
-      if (inner.isEmpty) {
-        copy.removeLast();
-        continue;
-      }
-      copy[copy.length - 1] = createFrozenStrikethroughNode(
-        children: _freezeInlines(inner),
-        span: last.span,
-      );
-      break;
-    }
-    if (last is HighlightNode) {
-      final List<MarkdownInlineNode> inner = _trimTrailingSpaces(
-        rawHighlightChildren(last),
-      );
-      if (inner.isEmpty) {
-        copy.removeLast();
-        continue;
-      }
-      copy[copy.length - 1] = createFrozenHighlightNode(
-        children: _freezeInlines(inner),
-        span: last.span,
-      );
-      break;
-    }
-    if (last is SubscriptNode) {
-      final List<MarkdownInlineNode> inner = _trimTrailingSpaces(
-        rawSubscriptChildren(last),
-      );
-      if (inner.isEmpty) {
-        copy.removeLast();
-        continue;
-      }
-      copy[copy.length - 1] = createFrozenSubscriptNode(
-        children: _freezeInlines(inner),
-        span: last.span,
-      );
-      break;
-    }
-    if (last is SuperscriptNode) {
-      final List<MarkdownInlineNode> inner = _trimTrailingSpaces(
-        rawSuperscriptChildren(last),
-      );
-      if (inner.isEmpty) {
-        copy.removeLast();
-        continue;
-      }
-      copy[copy.length - 1] = createFrozenSuperscriptNode(
-        children: _freezeInlines(inner),
-        span: last.span,
-      );
-      break;
-    }
-    if (last is AnchorInlineNode) {
-      final List<MarkdownInlineNode> rawChildren = rawAnchorChildren(last);
-      if (rawChildren.isEmpty) {
-        if (copy.length >= 2) {
-          (setAside ??= <MarkdownInlineNode>[]).add(copy.removeLast());
-          continue;
-        }
-        break;
-      }
-      final List<MarkdownInlineNode> inner = _trimTrailingSpaces(rawChildren);
-      final AnchorInlineNode updated = createFrozenAnchorInlineNode(
-        id: last.id,
-        name: last.name,
-        children: _freezeInlines(inner),
-        hasExplicitId: rawAnchorHasExplicitId(last),
-        span: last.span,
-      );
-      if (inner.isEmpty && copy.length >= 2) {
-        copy.removeLast();
-        (setAside ??= <MarkdownInlineNode>[]).add(updated);
-        continue;
-      }
-      copy[copy.length - 1] = updated;
-      break;
-    }
-    if (last is LinkNode) {
-      final bool hasAnchor =
-          rawLinkAnchorId(last) != null || rawLinkAnchorName(last) != null;
-      final List<MarkdownInlineNode> inner = _trimTrailingSpaces(
-        rawLinkChildren(last),
-      );
-      if (inner.isEmpty) {
-        if (!hasAnchor) {
-          copy.removeLast();
-          continue;
-        }
-        final LinkNode emptyLink = _rebuildLinkNode(
-          last,
-          emptyFrozenInlineList,
-        );
-        if (copy.length >= 2) {
-          copy.removeLast();
-          (setAside ??= <MarkdownInlineNode>[]).add(emptyLink);
-          continue;
-        }
-        copy[copy.length - 1] = emptyLink;
-        break;
-      }
-      copy[copy.length - 1] = _rebuildLinkNode(last, inner);
-      break;
-    }
-    if (last is RawHtmlInlineNode && last.html != '</q>') {
-      // Trim trailing space inside transparent wrapper tags (e.g. `<u>hi </u>`),
-      // but keep the raw tag token itself.
-      if (copy.length >= 2) {
-        (setAside ??= <MarkdownInlineNode>[]).add(copy.removeLast());
-        continue;
-      }
-    }
-    break;
-  }
-  if (setAside == null) {
-    return;
-  }
-  _countHtmlInlineTrimSteps(setAside.length);
-  for (int i = setAside.length - 1; i >= 0; i--) {
-    final MarkdownInlineNode node = setAside[i];
-    if (copy.isEmpty && node is RawHtmlInlineNode) {
-      continue;
-    }
-    copy.add(node);
-  }
+  return acc;
 }
 
 /// Shifts all block and caption spans inside [fragment] by
@@ -12940,7 +13527,13 @@ final class HtmlTreeBuilder {
         }
       }
       if (furthestAt < 0) {
-        while (!identical(_pop(), formatting)) {}
+        while (true) {
+          final bool matched = identical(_stack.last, formatting);
+          final HtmlElement popped = _pop(matched ? endTag : null);
+          if (identical(popped, formatting)) {
+            break;
+          }
+        }
         _formatting.remove(formatting);
         return true;
       }
