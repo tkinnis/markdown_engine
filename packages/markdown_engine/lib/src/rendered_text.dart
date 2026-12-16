@@ -1093,10 +1093,10 @@ final class _RenderedTextAstBuilder {
           );
         }
       case ImageNode():
-        walker.atom();
+        walker.mediaAtom(node.align);
         _emitRun(node.alt, node, offD, lineD);
       case PictureInlineNode():
-        walker.atom();
+        walker.mediaAtom(node.align);
         _emitRun(node.alt, node, offD, lineD);
       case MathInlineNode():
         walker.atom();

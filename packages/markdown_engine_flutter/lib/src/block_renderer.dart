@@ -25,7 +25,7 @@ import 'package:markdown_engine/src/drawn_inline.dart'
     show firstStepDraws, inlinesDrawLine;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/float_hosts.dart'
-    show MarkdownFloatSide, floatSideOf;
+    show MarkdownFloatSide, floatCountOf, floatSideOf;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/html_block_parser.dart'
     show HtmlBlockEntry, ResolvedHtmlFragment, parseHtmlBlockFragment;
@@ -1493,8 +1493,8 @@ bool canBeVisuallyEmptyBlock(MarkdownBlockNode block, bool showFrontmatter) {
 }
 
 /// Returns whether [block] renders no visible content (a hidden
-/// [FrontmatterNode], a [ParagraphNode] whose inlines draw no line, an
-/// [AlignedBlockNode] whose children are all visually empty, or an
+/// [FrontmatterNode], a [ParagraphNode] whose inlines draw no line and host no
+/// float, an [AlignedBlockNode] whose children are all visually empty, or an
 /// [HtmlBlockNode] whose resolved fragment draws no content).
 bool isVisuallyEmptyBlock(
   MarkdownBlockNode block, {
@@ -1509,6 +1509,11 @@ bool isVisuallyEmptyBlock(
     case FrontmatterNode():
       return !showFrontmatter;
     case ParagraphNode():
+      if (fallbackOptions != null &&
+          fallbackOptions.resolveHtml &&
+          floatCountOf(block, fallbackOptions: fallbackOptions) > 0) {
+        return false;
+      }
       return !inlinesDrawLine(
         block.children,
         resolveHtml: fallbackOptions?.resolveHtml ?? false,

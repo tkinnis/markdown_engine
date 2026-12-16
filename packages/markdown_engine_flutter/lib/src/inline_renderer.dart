@@ -913,6 +913,40 @@ String selectPictureSource(PictureInlineNode node, Brightness brightness) {
   return firstUrlOf(node.darkSource);
 }
 
+bool _containsFloatedMediaInline(List<MarkdownInlineNode> nodes) {
+  for (final MarkdownInlineNode node in nodes) {
+    if (_nodeContainsFloatedMedia(node)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool _nodeContainsFloatedMedia(MarkdownInlineNode node) => switch (node) {
+  ImageNode(:final String? align) ||
+  PictureInlineNode(:final String? align) => floatSideOf(align) != null,
+  EmphasisNode(:final List<MarkdownInlineNode> children) ||
+  StrongNode(:final List<MarkdownInlineNode> children) ||
+  StrikethroughNode(:final List<MarkdownInlineNode> children) ||
+  HighlightNode(:final List<MarkdownInlineNode> children) ||
+  SubscriptNode(:final List<MarkdownInlineNode> children) ||
+  SuperscriptNode(:final List<MarkdownInlineNode> children) ||
+  LinkNode(:final List<MarkdownInlineNode> children) ||
+  KbdInlineNode(:final List<MarkdownInlineNode> children) ||
+  AbbrInlineNode(:final List<MarkdownInlineNode> children) ||
+  AnchorInlineNode(
+    :final List<MarkdownInlineNode> children,
+  ) => _containsFloatedMediaInline(children),
+  TextNode() ||
+  SoftBreakNode() ||
+  HardBreakNode() ||
+  InlineBreakNode() ||
+  CodeSpanNode() ||
+  MathInlineNode() ||
+  FootnoteRefNode() ||
+  RawHtmlInlineNode() => false,
+};
+
 /// Returns a chrome-only [LinelessMarkdownInlines] box (wrapped directly in
 /// [MarkdownAnchorTarget] when [controller] is non-null and [nodes] contain
 /// inline anchor targets) when [nodes] and [trailingSpans] draw no text line,
@@ -932,7 +966,8 @@ Widget? inlineLeafFor(
         nodes,
         resolveHtml: resolveHtml,
         softBreakAsHardBreak: softBreakAsHardBreak,
-      )) {
+      ) ||
+      (resolveHtml && _containsFloatedMediaInline(nodes))) {
     return null;
   }
   final TextDirection textDirection =
@@ -1277,6 +1312,7 @@ final class _InlineBuildAccumulator {
   final MarkdownRenderEnvironment env;
   final DrawnInline walker;
   bool hasWidgetSpan = false;
+  bool hasFloatedMedia = false;
 
   /// The direction the text since the line start gives a neutral after it
   /// under rule N1: +1, -1, or 0 when the paragraph direction decides.
@@ -2721,7 +2757,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           acc: acc,
         );
       case ImageNode():
-        walker.atom();
+        walker.mediaAtom(node.align);
         return _buildInlineImageSpan(
           context,
           node,
@@ -2730,7 +2766,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           acc: acc,
         );
       case PictureInlineNode():
-        walker.atom();
+        walker.mediaAtom(node.align);
         final ImageNode syntheticImage;
         if (widget.resolveHtml) {
           final String chosen = selectPictureSource(node, theme.brightness);
@@ -3066,7 +3102,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           nextRecognizers: nextRecognizers,
           acc: childAcc,
         );
-    if (!built.drewContent) {
+    if (!built.drewContent && !childAcc.hasFloatedMedia) {
       if (childAcc.hasWidgetSpan) {
         acc.hasWidgetSpan = true;
         return TextSpan(children: built.spans);
@@ -3074,6 +3110,9 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       return const TextSpan();
     }
     acc.hasWidgetSpan = true;
+    if (childAcc.hasFloatedMedia) {
+      acc.hasFloatedMedia = true;
+    }
     childAcc.finish();
     acc.recordAtomContent(childAcc);
     final double dy = isSuperscript
@@ -3182,7 +3221,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           nextRecognizers: nextRecognizers,
           acc: childAcc,
         );
-    if (!built.drewContent) {
+    if (!built.drewContent && !childAcc.hasFloatedMedia) {
       if (childAcc.hasWidgetSpan) {
         acc.hasWidgetSpan = true;
         return TextSpan(children: built.spans);
@@ -3190,6 +3229,9 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       return const TextSpan();
     }
     acc.hasWidgetSpan = true;
+    if (childAcc.hasFloatedMedia) {
+      acc.hasFloatedMedia = true;
+    }
     childAcc.finish();
     acc.recordAtomContent(childAcc);
     Widget labelWidget = MarkdownRichText.rich(
@@ -3467,6 +3509,9 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     required _InlineBuildAccumulator acc,
   }) {
     acc.hasWidgetSpan = true;
+    if (widget.resolveHtml && floatSideOf(node.align) != null) {
+      acc.hasFloatedMedia = true;
+    }
     Widget child = _buildInlineImage(context, node, style, isLink: isLink);
     final InlineMediaVAlign vAlign = inlineMediaVAlignOf(
       node.align,

@@ -70,10 +70,10 @@ typedef _DetailsSummary = ({
           walker.atom(nonEmpty: node.literal.isNotEmpty);
           emit(node.literal);
         case ImageNode():
-          walker.atom();
+          walker.mediaAtom(node.align);
           emit(node.alt);
         case PictureInlineNode():
-          walker.atom();
+          walker.mediaAtom(node.align);
           emit(node.alt);
         case MathInlineNode():
           walker.atom();
@@ -300,11 +300,11 @@ void main() {
 
   group('step table totality and classify', () {
     test(
-      'every InlineStepClass value maps through both total column switches',
+      'every InlineStepClass value maps through all three total column switches',
       () {
         // Mutation: adding a value to InlineStepClass without adding a branch
-        // to whitespaceEffectOf or lineDrawingOf is a compile error in those
-        // exhaustive switches (no default clause).
+        // to whitespaceEffectOf, lineDrawingOf, or lineBreakingOf is a compile
+        // error in those exhaustive switches (no default clause).
         final Map<InlineStepClass, InlineWhitespaceEffect>
         expectedWs = <InlineStepClass, InlineWhitespaceEffect>{
           InlineStepClass.text: InlineWhitespaceEffect.collapse,
@@ -316,6 +316,7 @@ void main() {
           InlineStepClass.forcedBreak: InlineWhitespaceEffect.forcedBreak,
           InlineStepClass.softBreak: InlineWhitespaceEffect.softBreak,
           InlineStepClass.transparent: InlineWhitespaceEffect.none,
+          InlineStepClass.outOfFlow: InlineWhitespaceEffect.none,
         };
         final Map<InlineStepClass, InlineLineDrawing>
         expectedLine = <InlineStepClass, InlineLineDrawing>{
@@ -328,14 +329,71 @@ void main() {
           InlineStepClass.forcedBreak: InlineLineDrawing.always,
           InlineStepClass.softBreak: InlineLineDrawing.asSoftBreak,
           InlineStepClass.transparent: InlineLineDrawing.never,
+          InlineStepClass.outOfFlow: InlineLineDrawing.never,
         };
+        final Map<InlineStepClass, InlineLineBreaking> expectedBreak =
+            <InlineStepClass, InlineLineBreaking>{
+              InlineStepClass.text: InlineLineBreaking.inRun,
+              InlineStepClass.preserveRegion: InlineLineBreaking.inRun,
+              InlineStepClass.preserveAtom: InlineLineBreaking.inRun,
+              InlineStepClass.ownContextAtom: InlineLineBreaking.atomic,
+              InlineStepClass.sharedContainer: InlineLineBreaking.inRun,
+              InlineStepClass.quoteContainer: InlineLineBreaking.inRun,
+              InlineStepClass.forcedBreak: InlineLineBreaking.inRun,
+              InlineStepClass.softBreak: InlineLineBreaking.inRun,
+              InlineStepClass.transparent: InlineLineBreaking.inRun,
+              InlineStepClass.outOfFlow: InlineLineBreaking.outOfFlow,
+            };
 
         expect(expectedWs.length, InlineStepClass.values.length);
         expect(expectedLine.length, InlineStepClass.values.length);
+        expect(expectedBreak.length, InlineStepClass.values.length);
         for (final InlineStepClass step in InlineStepClass.values) {
           expect(whitespaceEffectOf(step), expectedWs[step]);
           expect(lineDrawingOf(step), expectedLine[step]);
+          expect(lineBreakingOf(step), expectedBreak[step]);
         }
+
+        // Mutations:
+        // (a) classify FootnoteRefNode as sharedContainer -> fails
+        //     whitespaceEffectOf and lineDrawingOf;
+        // (b) return atomic for FootnoteRefNode in lineBreakingOf -> fails
+        //     inRun check;
+        // (c) return atomic for KbdInlineNode at depth >= maxVisualKbdDepth ->
+        //     fails inRun check.
+        const FootnoteRefNode ref = FootnoteRefNode(label: '1', index: 1);
+        final InlineStepClass refStep = classify(ref);
+        expect(refStep, InlineStepClass.ownContextAtom);
+        expect(
+          whitespaceEffectOf(refStep),
+          InlineWhitespaceEffect.ownContextAtom,
+        );
+        expect(lineDrawingOf(refStep), InlineLineDrawing.always);
+        expect(lineBreakingOf(refStep, ref), InlineLineBreaking.inRun);
+
+        const MathInlineNode math = MathInlineNode('x');
+        expect(lineBreakingOf(classify(math), math), InlineLineBreaking.atomic);
+        const ImageNode img = ImageNode(destination: 'i.png', alt: '');
+        expect(lineBreakingOf(classify(img), img), InlineLineBreaking.atomic);
+        const PictureInlineNode pic = PictureInlineNode(
+          lightSource: 'l.png',
+          darkSource: 'd.png',
+          alt: '',
+        );
+        expect(lineBreakingOf(classify(pic), pic), InlineLineBreaking.atomic);
+        const KbdInlineNode kbd = KbdInlineNode();
+        expect(
+          lineBreakingOf(classify(kbd, kbdDepth: 0), kbd),
+          InlineLineBreaking.atomic,
+        );
+        expect(
+          lineBreakingOf(classify(kbd, kbdDepth: maxVisualKbdDepth - 1), kbd),
+          InlineLineBreaking.atomic,
+        );
+        expect(
+          lineBreakingOf(classify(kbd, kbdDepth: maxVisualKbdDepth), kbd),
+          InlineLineBreaking.inRun,
+        );
       },
     );
 
@@ -1766,7 +1824,7 @@ void main() {
     });
 
     test(
-      'firstStepDraws agrees with classify and implies inlinesDrawLine across all 20 subtypes',
+      'firstStepDraws agrees with classify and implies inlinesDrawLine across all 20 subtypes and media align variants',
       () {
         const List<MarkdownInlineNode> allSubtypes = <MarkdownInlineNode>[
           TextNode('a'),
@@ -1778,7 +1836,28 @@ void main() {
           CodeSpanNode('x'),
           CodeSpanNode(''),
           ImageNode(destination: 'i.png', alt: ''),
+          ImageNode(destination: 'i.png', alt: 'a', align: 'left'),
+          ImageNode(destination: 'i.png', alt: 'a', align: 'center'),
+          ImageNode(destination: 'i.png', alt: 'a', align: 'middle'),
           PictureInlineNode(lightSource: 'l.png', darkSource: 'd.png', alt: ''),
+          PictureInlineNode(
+            lightSource: 'l.png',
+            darkSource: 'd.png',
+            alt: 'a',
+            align: 'RIGHT',
+          ),
+          PictureInlineNode(
+            lightSource: 'l.png',
+            darkSource: 'd.png',
+            alt: 'a',
+            align: 'center',
+          ),
+          PictureInlineNode(
+            lightSource: 'l.png',
+            darkSource: 'd.png',
+            alt: 'a',
+            align: 'middle',
+          ),
           MathInlineNode('x'),
           FootnoteRefNode(label: '1', index: 1),
           KbdInlineNode(),
@@ -1806,12 +1885,16 @@ void main() {
         for (final MarkdownInlineNode node in allSubtypes) {
           final List<MarkdownInlineNode> list = <MarkdownInlineNode>[node];
           final bool gate = firstStepDraws(list);
+          final InlineStepClass rawStep = classify(node, resolveHtml: false);
+          final InlineStepClass htmlStep = classify(node, resolveHtml: true);
+          final bool raw = lineDrawingOf(rawStep) == InlineLineDrawing.always;
+          final bool html = lineDrawingOf(htmlStep) == InlineLineDrawing.always;
           final bool expectedGate = switch (node) {
             TextNode() =>
               node.text.isNotEmpty &&
                   !isCollapsibleInlineWhitespace(node.text.codeUnitAt(0)),
             RawHtmlInlineNode() => false,
-            _ => lineDrawingOf(classify(node)) == InlineLineDrawing.always,
+            _ => raw && html,
           };
           expect(gate, expectedGate, reason: node.runtimeType.toString());
           if (gate) {
@@ -1826,6 +1909,106 @@ void main() {
               reason: '${node.runtimeType} (resolveHtml: true)',
             );
           }
+        }
+      },
+    );
+
+    test(
+      'floated media classifies as outOfFlow only under resolveHtml while non-float align stays atomic',
+      () {
+        // Mutations:
+        // (a) ignore resolveHtml in classify for align: 'left' -> resolveHtml:
+        //     false checks fail;
+        // (b) treat align: 'center' or padded ' left ' as outOfFlow ->
+        //     non-float align checks fail;
+        // (c) leave firstStepDraws returning true for floated media ->
+        //     firstStepDraws([floated]) fails;
+        // (d) set drewContent in mediaAtom when floated ->
+        //     _walkDrawn(single, resolveHtml: true).drewContent fails.
+        const List<MarkdownInlineNode> floatedMedia = <MarkdownInlineNode>[
+          ImageNode(destination: 'i.png', alt: 'a', align: 'left'),
+          PictureInlineNode(
+            lightSource: 'l.png',
+            darkSource: 'd.png',
+            alt: 'a',
+            align: 'RIGHT',
+          ),
+        ];
+
+        for (final MarkdownInlineNode floated in floatedMedia) {
+          final List<MarkdownInlineNode> single = <MarkdownInlineNode>[floated];
+          final List<MarkdownInlineNode> afterBreak = <MarkdownInlineNode>[
+            const TextNode('x'),
+            const InlineBreakNode(),
+            floated,
+          ];
+          final List<MarkdownInlineNode> spaced = <MarkdownInlineNode>[
+            const TextNode('a '),
+            floated,
+            const TextNode(' b'),
+          ];
+
+          final InlineStepClass htmlStep = classify(floated, resolveHtml: true);
+          expect(htmlStep, InlineStepClass.outOfFlow);
+          expect(
+            lineBreakingOf(htmlStep, floated),
+            InlineLineBreaking.outOfFlow,
+          );
+          expect(whitespaceEffectOf(htmlStep), InlineWhitespaceEffect.none);
+          expect(lineDrawingOf(htmlStep), InlineLineDrawing.never);
+          expect(inlinesDrawLine(single, resolveHtml: true), isFalse);
+          expect(blockEndOf(afterBreak, resolveHtml: true), isTrue);
+          expect(firstStepDraws(single), isFalse);
+          expect(_walkDrawn(single, resolveHtml: true).drewContent, isFalse);
+
+          final InlineStepClass rawStep = classify(floated, resolveHtml: false);
+          expect(rawStep, InlineStepClass.ownContextAtom);
+          expect(lineBreakingOf(rawStep, floated), InlineLineBreaking.atomic);
+          expect(inlinesDrawLine(single, resolveHtml: false), isTrue);
+          expect(blockEndOf(afterBreak, resolveHtml: false), isFalse);
+          expect(_walkDrawn(single, resolveHtml: false).drewContent, isTrue);
+
+          final ({String text, List<String> chunks, bool drewContent}) r1 =
+              _walkDrawn(spaced, resolveHtml: true);
+          expect(r1.chunks, <String>['a ', 'a', 'b']);
+          final ({String text, List<String> chunks, bool drewContent}) r2 =
+              _walkDrawn(spaced, resolveHtml: false);
+          expect(r2.chunks, <String>['a ', 'a', ' b']);
+        }
+
+        // Whitespace around align is part of the value (htmlImgAlignOf does not
+        // trim), so ' left ' stays an ordinary atomic inline image.
+        const List<MarkdownInlineNode> nonFloatAligned = <MarkdownInlineNode>[
+          ImageNode(destination: 'i.png', alt: 'a', align: 'center'),
+          ImageNode(destination: 'i.png', alt: 'a', align: 'middle'),
+          ImageNode(destination: 'i.png', alt: 'a', align: ' left '),
+          PictureInlineNode(
+            lightSource: 'l.png',
+            darkSource: 'd.png',
+            alt: 'a',
+            align: 'center',
+          ),
+          PictureInlineNode(
+            lightSource: 'l.png',
+            darkSource: 'd.png',
+            alt: 'a',
+            align: 'middle',
+          ),
+        ];
+
+        for (final MarkdownInlineNode media in nonFloatAligned) {
+          final List<MarkdownInlineNode> single = <MarkdownInlineNode>[media];
+          for (final bool resolve in const <bool>[false, true]) {
+            final InlineStepClass step = classify(media, resolveHtml: resolve);
+            expect(step, InlineStepClass.ownContextAtom);
+            expect(lineBreakingOf(step, media), InlineLineBreaking.atomic);
+            expect(inlinesDrawLine(single, resolveHtml: resolve), isTrue);
+            expect(
+              _walkDrawn(single, resolveHtml: resolve).drewContent,
+              isTrue,
+            );
+          }
+          expect(firstStepDraws(single), isTrue);
         }
       },
     );

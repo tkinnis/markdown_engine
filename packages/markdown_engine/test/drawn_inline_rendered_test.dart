@@ -817,4 +817,47 @@ void main() {
       _expectSpanPartition(withHeaderRt);
     });
   });
+
+  group('out-of-flow floated media whitespace collapsing', () {
+    // Mutations:
+    // (a) call walker.atom() instead of walker.mediaAtom(node.align) on
+    //     ImageNode / PictureInlineNode in rendered_text.dart -> spaces around
+    //     a floated image fail to collapse under MarkdownOptions.github()
+    //     (e.g. 'a <img src="x.png" align="left"> b' renders 'a  b');
+    // (b) skip the alt emit for floated media -> alt="pic" case drops 'pic';
+    // (c) trim whitespace in align matching -> align=" left " collapses spaces
+    //     instead of staying atomic as htmlImgAlignOf specifies.
+    test(
+      'collapses spaces across floated media under MarkdownOptions.github() and keeps atomic spacing under default options',
+      () {
+        const List<(String, String, String)> cases = <(String, String, String)>[
+          ('a <img src="x.png" align="left"> b', 'a b', 'a  b'),
+          ('a <img src="x.png" alt="pic" align="left"> b', 'a picb', 'a pic b'),
+          ('a <img src="x.png" align=" left "> b', 'a  b', 'a  b'),
+          (' <img src="x.png" align="right"> b', 'b', ' b'),
+          ('a <img src="x.png" align="left"> ', 'a', 'a '),
+          ('a<br><img src="x.png" align="left"> b', 'a\nb', 'a\n b'),
+          (
+            'a <picture><source media="(prefers-color-scheme: dark)" srcset="d.png"><img src="l.png" align="left"></picture> b',
+            'a b',
+            'a  b',
+          ),
+        ];
+
+        for (final (String source, String githubText, String defaultText)
+            in cases) {
+          final MarkdownRenderedText ghRt = _rendered(source, options: _github);
+          expect(ghRt.text, githubText, reason: 'github: $source');
+          _expectSpanPartition(ghRt);
+
+          final MarkdownRenderedText defaultRt = _rendered(
+            source,
+            options: _defaults,
+          );
+          expect(defaultRt.text, defaultText, reason: 'default: $source');
+          _expectSpanPartition(defaultRt);
+        }
+      },
+    );
+  });
 }

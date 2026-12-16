@@ -1,6 +1,7 @@
 import 'package:meta/meta.dart';
 
 import 'ast.dart';
+import 'float_hosts.dart' show floatSideOf;
 import 'raw_inline_directive.dart';
 
 /// Number of steps visited by [DrawnInline] and its lookahead in assert-enabled
@@ -33,9 +34,10 @@ enum InlineStepClass {
   /// Non-empty [CodeSpanNode] whose literal is preserved verbatim.
   preserveAtom,
 
-  /// Atomic inline box (`ImageNode`, `PictureInlineNode`, `MathInlineNode`,
-  /// `FootnoteRefNode`, or [KbdInlineNode] below [maxVisualKbdDepth]) with its
-  /// own formatting context.
+  /// Atomic inline box (non-floated `ImageNode`, non-floated
+  /// `PictureInlineNode`, `MathInlineNode`, `FootnoteRefNode`, or
+  /// [KbdInlineNode] below [maxVisualKbdDepth]) with its own formatting
+  /// context.
   ownContextAtom,
 
   /// Inline container whose formatting-context white-space state threads in
@@ -60,6 +62,12 @@ enum InlineStepClass {
   /// tags, unmatched closing tags, empty `AnchorInlineNode`, raw `<a id>`, and
   /// empty `CodeSpanNode`).
   transparent,
+
+  /// Out-of-flow floated media element ([ImageNode] or [PictureInlineNode]
+  /// when `resolveHtml` is `true` and `floatSideOf(node.align) != null`).
+  ///
+  /// Leaves white-space state unchanged and never draws an inline line.
+  outOfFlow,
 }
 
 /// How an [InlineStepClass] affects white-space collapsing in its formatting
@@ -118,6 +126,19 @@ enum InlineLineDrawing {
   never,
 }
 
+/// How a line may break around an [InlineStepClass].
+enum InlineLineBreaking {
+  /// Atomic inline box with break opportunities before and after, never inside.
+  atomic,
+
+  /// Out-of-flow floated media element that adds no line box and no break
+  /// opportunity.
+  outOfFlow,
+
+  /// Inline run content that breaks only where the run's own text allows.
+  inRun,
+}
+
 /// Returns the white-space collapsing rule for [step].
 InlineWhitespaceEffect whitespaceEffectOf(InlineStepClass step) =>
     switch (step) {
@@ -130,6 +151,7 @@ InlineWhitespaceEffect whitespaceEffectOf(InlineStepClass step) =>
       InlineStepClass.forcedBreak => InlineWhitespaceEffect.forcedBreak,
       InlineStepClass.softBreak => InlineWhitespaceEffect.softBreak,
       InlineStepClass.transparent => InlineWhitespaceEffect.none,
+      InlineStepClass.outOfFlow => InlineWhitespaceEffect.none,
     };
 
 /// Returns the line-drawing rule for [step].
@@ -143,6 +165,31 @@ InlineLineDrawing lineDrawingOf(InlineStepClass step) => switch (step) {
   InlineStepClass.forcedBreak => InlineLineDrawing.always,
   InlineStepClass.softBreak => InlineLineDrawing.asSoftBreak,
   InlineStepClass.transparent => InlineLineDrawing.never,
+  InlineStepClass.outOfFlow => InlineLineDrawing.never,
+};
+
+/// Returns the line-breaking rule for [step] (and optional [node]).
+///
+/// [FootnoteRefNode] keeps [InlineStepClass.ownContextAtom] for white-space
+/// and line-drawing rules while returning [InlineLineBreaking.inRun] so
+/// footnote references wrap with their preceding word.
+InlineLineBreaking lineBreakingOf(
+  InlineStepClass step, [
+  MarkdownInlineNode? node,
+]) => switch (step) {
+  InlineStepClass.ownContextAtom =>
+    node is FootnoteRefNode
+        ? InlineLineBreaking.inRun
+        : InlineLineBreaking.atomic,
+  InlineStepClass.outOfFlow => InlineLineBreaking.outOfFlow,
+  InlineStepClass.text ||
+  InlineStepClass.preserveRegion ||
+  InlineStepClass.preserveAtom ||
+  InlineStepClass.sharedContainer ||
+  InlineStepClass.quoteContainer ||
+  InlineStepClass.forcedBreak ||
+  InlineStepClass.softBreak ||
+  InlineStepClass.transparent => InlineLineBreaking.inRun,
 };
 
 /// Classifies one inline AST [node] into its [InlineStepClass].
@@ -171,10 +218,11 @@ InlineStepClass classify(
     node.literal.isEmpty
         ? InlineStepClass.transparent
         : InlineStepClass.preserveAtom,
-  ImageNode() ||
-  PictureInlineNode() ||
-  MathInlineNode() ||
-  FootnoteRefNode() => InlineStepClass.ownContextAtom,
+  ImageNode(:final String? align) || PictureInlineNode(:final String? align) =>
+    resolveHtml && floatSideOf(align) != null
+        ? InlineStepClass.outOfFlow
+        : InlineStepClass.ownContextAtom,
+  MathInlineNode() || FootnoteRefNode() => InlineStepClass.ownContextAtom,
   KbdInlineNode() =>
     kbdDepth < maxVisualKbdDepth
         ? InlineStepClass.ownContextAtom
@@ -698,8 +746,8 @@ final class DrawnInline {
     return true;
   }
 
-  /// Records a non-container atom (`CodeSpanNode`, `ImageNode`,
-  /// `PictureInlineNode`, `MathInlineNode`, or `FootnoteRefNode`).
+  /// Records a non-container atom (`CodeSpanNode`, non-floated `ImageNode`,
+  /// non-floated `PictureInlineNode`, `MathInlineNode`, or `FootnoteRefNode`).
   ///
   /// Passing `nonEmpty: false` (for an empty `CodeSpanNode('')`) leaves the
   /// walker's state unchanged.
@@ -711,6 +759,22 @@ final class DrawnInline {
     if (nonEmpty) {
       _markNonSpaceDrawn();
     }
+  }
+
+  /// Records a media element (`ImageNode` or `PictureInlineNode`).
+  ///
+  /// When [resolveHtml] is `true` and `floatSideOf(align)` is non-null, the
+  /// element is out of flow and leaves white-space and line-drawing state
+  /// unchanged; otherwise delegates to [atom].
+  void mediaAtom(String? align) {
+    if (resolveHtml && floatSideOf(align) != null) {
+      assert(() {
+        debugDrawnInlineSteps++;
+        return true;
+      }());
+      return;
+    }
+    atom();
   }
 
   void _markNonSpaceDrawn() {
@@ -1083,8 +1147,8 @@ bool firstStepDraws(List<MarkdownInlineNode> nodes) {
       first.text.isNotEmpty &&
           !isCollapsibleInlineWhitespace(first.text.codeUnitAt(0)),
     CodeSpanNode() => first.literal.isNotEmpty,
-    ImageNode() ||
-    PictureInlineNode() ||
+    ImageNode(:final String? align) ||
+    PictureInlineNode(:final String? align) => floatSideOf(align) == null,
     MathInlineNode() ||
     FootnoteRefNode() ||
     KbdInlineNode() ||
