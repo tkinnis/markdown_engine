@@ -432,13 +432,12 @@ _htmlFragmentForText(
     block,
     rules.options,
   );
-  // Under `resolveHtml: false`, `HtmlBlockNode.resolvedBlocks` resolves with
-  // `SourceSpan.zero` and legacy inline conversion carries no source spans, so
-  // keeping `SourceSpan.zero` here preserves equality between `blockPathAt`
-  // results and `HtmlBlockNode.resolvedBlocks`.
-  final SourceSpan baseSpan = withSpans && effectiveOptions.resolveHtml
-      ? block.span
-      : SourceSpan.zero;
+  // A walk with spans resolves the block at its document span under either
+  // `resolveHtml` value, so every inline leaf it writes maps to source. Under
+  // `resolveHtml: false` the blocks it records carry those spans, while
+  // `HtmlBlockNode.resolvedBlocks`, resolved without tracking, holds the same
+  // blocks (by type and `blockId`) at `SourceSpan.zero`.
+  final SourceSpan baseSpan = withSpans ? block.span : SourceSpan.zero;
   return (
     fragment: resolveHtmlBlockFragmentTransient(
       block,

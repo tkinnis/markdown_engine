@@ -2724,12 +2724,22 @@ void main() {
             o.text,
             reason: label,
           );
+          // The path's blocks are the resolved blocks by type and `blockId`;
+          // under `resolveHtml: false` they carry the document spans rendered
+          // text resolves them at, and `resolvedBlocks` carries none.
+          List<(Type, String)> identities(List<MarkdownBlockNode> path) => path
+              .map((MarkdownBlockNode n) => (n.runtimeType, n.blockId))
+              .toList();
           final int capAt = rendered.text.indexOf('Cap');
-          expect(rendered.blockPathAt(capAt), <MarkdownBlockNode>[
-            html,
-            if (firstResolved is AlignedBlockNode) firstResolved,
-            figure,
-          ], reason: '$label: the caption belongs to the figure itself');
+          expect(
+            identities(rendered.blockPathAt(capAt)),
+            identities(<MarkdownBlockNode>[
+              html,
+              if (firstResolved is AlignedBlockNode) firstResolved,
+              figure,
+            ]),
+            reason: '$label: the caption belongs to the figure itself',
+          );
           final MarkdownInlineNode? capInline = rendered.inlineAt(capAt);
           expect(capInline, isA<TextNode>(), reason: label);
           expect(
@@ -2742,8 +2752,8 @@ void main() {
               ? 0
               : rendered.text.indexOf('\na\n') + 1;
           expect(
-            rendered.blockPathAt(aAt).last,
-            figure.children.first,
+            identities(<MarkdownBlockNode>[rendered.blockPathAt(aAt).last]),
+            identities(<MarkdownBlockNode>[figure.children.first]),
             reason: label,
           );
           final MarkdownInlineNode? imageInline = rendered.inlineAt(aAt);
