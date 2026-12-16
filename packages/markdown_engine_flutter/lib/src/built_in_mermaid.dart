@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/rendering.dart' show RenderMouseRegion;
 import 'package:flutter/semantics.dart' show CustomSemanticsAction;
 import 'package:flutter/services.dart'
     show
@@ -11,7 +12,9 @@ import 'package:flutter/services.dart'
         ClipboardData,
         HardwareKeyboard,
         KeyDownEvent,
-        LogicalKeyboardKey;
+        LogicalKeyboardKey,
+        PointerEnterEventListener,
+        PointerExitEventListener;
 import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart' show CodeBlockNode;
 import 'package:pele_dart/pele_dart.dart' as pele;
@@ -98,6 +101,7 @@ Widget _buildDiagramControlsChrome({
   required Color cardBackground,
   required MarkdownChromeMetrics chrome,
   required Widget child,
+  PointerDownEventListener? onPointerDown,
 }) {
   final EdgeInsets padding =
       chrome.mermaidToolbarPaddingHorizontal == 4.0 &&
@@ -112,6 +116,7 @@ Widget _buildDiagramControlsChrome({
       cursor: SystemMouseCursors.basic,
       child: Listener(
         behavior: HitTestBehavior.opaque,
+        onPointerDown: onPointerDown,
         child: Container(
           padding: padding,
           decoration: BoxDecoration(
@@ -321,6 +326,65 @@ Widget _buildDiagramControlButton(
     );
   }
   return button;
+}
+
+/// The diagram card's mouse region, which also receives the card's own
+/// pointer events, so the card at rest needs no separate listener for taps.
+final class _DiagramPointerRegion extends SingleChildRenderObjectWidget {
+  const _DiagramPointerRegion({
+    required this.cursor,
+    required this.onEnter,
+    required this.onExit,
+    required this.onPointerEvent,
+    super.child,
+  });
+
+  final MouseCursor cursor;
+  final PointerEnterEventListener onEnter;
+  final PointerExitEventListener onExit;
+
+  /// Called with every pointer event that hits the card, after the controls
+  /// drawn over it have seen it.
+  final ValueChanged<PointerEvent> onPointerEvent;
+
+  @override
+  _RenderDiagramPointerRegion createRenderObject(BuildContext context) {
+    return _RenderDiagramPointerRegion(
+      cursor: cursor,
+      onEnter: onEnter,
+      onExit: onExit,
+      onPointerEvent: onPointerEvent,
+    );
+  }
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderDiagramPointerRegion renderObject,
+  ) {
+    renderObject
+      ..cursor = cursor
+      ..onEnter = onEnter
+      ..onExit = onExit
+      ..onPointerEvent = onPointerEvent;
+  }
+}
+
+final class _RenderDiagramPointerRegion extends RenderMouseRegion {
+  _RenderDiagramPointerRegion({
+    required super.cursor,
+    required super.onEnter,
+    required super.onExit,
+    required this.onPointerEvent,
+  });
+
+  ValueChanged<PointerEvent> onPointerEvent;
+
+  @override
+  void handleEvent(PointerEvent event, HitTestEntry entry) {
+    super.handleEvent(event, entry);
+    onPointerEvent(event);
+  }
 }
 
 /// Compiled or failed Mermaid diagram render outcome cached by [BuiltInMermaidCache].
@@ -958,7 +1022,11 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
   bool _focusWithin = false;
   bool _touchRevealed = false;
   bool _expandedOpen = false;
-  bool _hasRootNavigator = false;
+  bool? _rootNavigatorFound;
+  bool _chromeMounted = false;
+  int? _overlayPointer;
+  BuiltInMermaidSuccess? _shownResult;
+  bool _shownCanReset = false;
   bool _hasGlobalPointerRoute = false;
   bool _hasPanRecognizer = false;
   bool _isMouseDragging = false;
@@ -972,6 +1040,22 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
   DiagramViewInputs? _lastInputs;
   FocusNode? _diagramFocusNode;
   FocusNode? _expandFocusNode;
+
+  // The diagram's semantics, focus and card move under the focus group and
+  // the control stack when the chrome mounts; the key carries them there, so
+  // the card keeps its render objects, its layout and its semantics node.
+  late final GlobalKey _diagramBodyKey = GlobalKey();
+  late final ValueGetter<Map<CustomSemanticsAction, VoidCallback>>
+  _describeCustomSemanticsActionsCallback = _describeCustomSemanticsActions;
+  late final FocusOnKeyEventCallback _diagramKeyEventCallback =
+      _handleShownDiagramKeyEvent;
+  late final ValueChanged<PointerEvent> _regionPointerCallback =
+      _handleRegionPointerEvent;
+  late final PointerEnterEventListener _regionEnterCallback =
+      _handleRegionEnter;
+  late final PointerExitEventListener _regionExitCallback = _handleRegionExit;
+  late final PointerDownEventListener _overlayPointerDownCallback =
+      _handleOverlayPointerDown;
 
   int? _tapPointer;
   Offset _tapDownPosition = Offset.zero;
@@ -1024,16 +1108,23 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
     setState(() {});
   }
 
-  void _refreshRootNavigator() {
+  /// Whether a root [Navigator] can host the built-in expanded view.
+  ///
+  /// The lookup runs the first time something needs the answer (the
+  /// controls, a key, a semantics description or an activation) and is kept
+  /// until the dependencies or the viewer options change, so a diagram that
+  /// is only drawn makes none.
+  bool get _hasRootNavigator => _rootNavigatorFound ??= _lookUpRootNavigator();
+
+  bool _lookUpRootNavigator() {
     if (!widget.diagramViewer || widget.onTapMermaid != null) {
-      _hasRootNavigator = false;
-      return;
+      return false;
     }
     assert(() {
       debugDiagramNavigatorLookups++;
       return true;
     }());
-    _hasRootNavigator = Navigator.maybeOf(context, rootNavigator: true) != null;
+    return Navigator.maybeOf(context, rootNavigator: true) != null;
   }
 
   void _attachGlobalPointerRoute() {
@@ -1123,6 +1214,11 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
   }
 
   void _onDiagramFocusChange(bool hasFocus) {
+    if (!_chromeMounted) {
+      // Before the chrome mounts there is no enclosing focus to report focus
+      // within the card, and the diagram is the card's only focusable node.
+      _setFocusWithin(hasFocus);
+    }
     final bool hasPrimary = _diagramFocusNode?.hasPrimaryFocus ?? false;
     if (hasPrimary) {
       _attachHighlightModeListener();
@@ -1155,6 +1251,7 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
   }
 
   void _clearViewerChromeState() {
+    _chromeMounted = false;
     _isHovered = false;
     _focusWithin = false;
     _diagramFocusRingVisible = false;
@@ -1227,7 +1324,7 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
   @override
   void didChangeDependencies() {
     super.didChangeDependencies();
-    _refreshRootNavigator();
+    _rootNavigatorFound = null;
   }
 
   @override
@@ -1248,7 +1345,7 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
 
     if (oldWidget.diagramViewer != widget.diagramViewer ||
         (oldWidget.onTapMermaid == null) != (widget.onTapMermaid == null)) {
-      _refreshRootNavigator();
+      _rootNavigatorFound = null;
     }
     if (codeChanged || !widget.diagramViewer) {
       _controller?.reset();
@@ -1471,7 +1568,37 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
     );
   }
 
+  void _handleRegionEnter(PointerEnterEvent event) => _setHovered(true);
+
+  void _handleRegionExit(PointerExitEvent event) => _setHovered(false);
+
+  /// Records a pointer that went down on a control, which reaches the
+  /// control first and the card's region after it, so the card does not
+  /// treat it as a tap on the diagram.
+  void _handleOverlayPointerDown(PointerDownEvent event) {
+    _overlayPointer = event.pointer;
+  }
+
+  void _handleRegionPointerEvent(PointerEvent event) {
+    switch (event) {
+      case PointerDownEvent():
+        _handleBodyPointerDown(event);
+      case PointerMoveEvent():
+        _handleBodyPointerMove(event);
+      case PointerUpEvent():
+        _handleBodyPointerUp(event);
+      case PointerCancelEvent():
+        _handleBodyPointerCancel(event);
+      default:
+        break;
+    }
+  }
+
   void _handleBodyPointerDown(PointerDownEvent event) {
+    if (event.pointer == _overlayPointer) {
+      _overlayPointer = null;
+      return;
+    }
     if (event.kind != PointerDeviceKind.touch &&
         event.buttons != kPrimaryButton) {
       return;
@@ -1497,11 +1624,9 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
     }
   }
 
-  void _handleBodyPointerUp(
-    PointerUpEvent event,
-    BuiltInMermaidSuccess result,
-  ) {
-    if (event.pointer != _tapPointer) {
+  void _handleBodyPointerUp(PointerUpEvent event) {
+    final BuiltInMermaidSuccess? result = _shownResult;
+    if (event.pointer != _tapPointer || result == null) {
       return;
     }
     final bool tapped = !_tapExceededSlop;
@@ -1521,6 +1646,26 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
     if (kind == PointerDeviceKind.touch && _offersAnyControls) {
       _setTouchRevealed(true);
     }
+  }
+
+  KeyEventResult _handleShownDiagramKeyEvent(FocusNode node, KeyEvent event) {
+    final BuiltInMermaidSuccess? result = _shownResult;
+    if (result == null) {
+      return KeyEventResult.ignored;
+    }
+    return _handleDiagramKeyEvent(node, event, result);
+  }
+
+  /// The diagram's custom semantics actions, built when its semantics are
+  /// described rather than with each layout.
+  Map<CustomSemanticsAction, VoidCallback> _describeCustomSemanticsActions() {
+    final BuiltInMermaidSuccess? result = _shownResult;
+    return <CustomSemanticsAction, VoidCallback>{
+      if (result != null && _hasExpandTarget)
+        _expandSemanticsAction: () => _activateExpand(result),
+      _copySemanticsAction: _copySource,
+      if (_shownCanReset) _resetSemanticsAction: _resetView,
+    };
   }
 
   KeyEventResult _handleDiagramKeyEvent(
@@ -1690,57 +1835,66 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
                 )
               : null;
 
-          final Map<CustomSemanticsAction, VoidCallback> customActions =
-              <CustomSemanticsAction, VoidCallback>{
-                if (_hasExpandTarget)
-                  _expandSemanticsAction: () => _activateExpand(result),
-                _copySemanticsAction: _copySource,
-                if (widget.diagramViewer && view.canReset)
-                  _resetSemanticsAction: _resetView,
-              };
+          _shownResult = result;
+          _shownCanReset = widget.diagramViewer && view.canReset;
+          final bool focusRingShown =
+              _diagramFocusRingVisible &&
+              (_diagramFocusNode?.hasPrimaryFocus ?? false);
+          // The chrome (focus-within, the ordered focus group and the control
+          // stack) mounts the first time anything needs it and then stays.
+          if (showControls || canDragPan || focusRingShown) {
+            _chromeMounted = true;
+          }
 
           final Widget diagramBody = buildDiagramViewportSemantics(
+            key: _diagramBodyKey,
             label: result.semanticsLabel,
             view: view,
             chrome: chrome,
             viewerEnabled: widget.diagramViewer,
             onZoomBy: _zoomBy,
             onPanBy: _panBy,
-            customSemanticsActions: customActions,
-            child: FocusTraversalOrder(
-              order: const NumericFocusOrder(0.0),
-              child: Focus(
-                focusNode: _ensureDiagramFocusNode(),
-                onFocusChange: _onDiagramFocusChange,
-                onKeyEvent: (FocusNode node, KeyEvent event) =>
-                    _handleDiagramKeyEvent(node, event, result),
-                child: Listener(
-                  behavior: HitTestBehavior.opaque,
-                  onPointerDown: _handleBodyPointerDown,
-                  onPointerMove: _handleBodyPointerMove,
-                  onPointerUp: (PointerUpEvent event) =>
-                      _handleBodyPointerUp(event, result),
-                  onPointerCancel: _handleBodyPointerCancel,
-                  child: cardContent,
-                ),
-              ),
+            describeCustomSemanticsActions:
+                _describeCustomSemanticsActionsCallback,
+            child: Focus(
+              focusNode: _ensureDiagramFocusNode(),
+              onFocusChange: _onDiagramFocusChange,
+              onKeyEvent: _diagramKeyEventCallback,
+              child: cardContent,
             ),
           );
 
-          return Focus(
-            canRequestFocus: false,
-            skipTraversal: true,
-            includeSemantics: false,
-            onFocusChange: _setFocusWithin,
-            child: FocusTraversalGroup(
-              policy: OrderedTraversalPolicy(),
-              child: MouseRegion(
-                cursor: cursor,
-                onEnter: (_) => _setHovered(true),
-                onExit: (_) => _setHovered(false),
+          if (!_chromeMounted) {
+            return _DiagramPointerRegion(
+              cursor: cursor,
+              onEnter: _regionEnterCallback,
+              onExit: _regionExitCallback,
+              onPointerEvent: _regionPointerCallback,
+              child: diagramBody,
+            );
+          }
+
+          return _DiagramPointerRegion(
+            cursor: cursor,
+            onEnter: _regionEnterCallback,
+            onExit: _regionExitCallback,
+            onPointerEvent: _regionPointerCallback,
+            child: Focus(
+              canRequestFocus: false,
+              skipTraversal: true,
+              includeSemantics: false,
+              onFocusChange: _setFocusWithin,
+              child: FocusTraversalGroup(
+                policy: OrderedTraversalPolicy(),
                 child: Stack(
+                  // The card keeps the constraints it had at rest, so mounting
+                  // the chrome does not lay the card out again.
+                  fit: StackFit.passthrough,
                   children: <Widget>[
-                    diagramBody,
+                    FocusTraversalOrder(
+                      order: const NumericFocusOrder(0.0),
+                      child: diagramBody,
+                    ),
                     if (canDragPan)
                       Positioned.fill(
                         child: RawGestureDetector(
@@ -1778,8 +1932,7 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
                           },
                         ),
                       ),
-                    if (_diagramFocusRingVisible &&
-                        (_diagramFocusNode?.hasPrimaryFocus ?? false))
+                    if (focusRingShown)
                       Positioned.fill(
                         child: IgnorePointer(
                           child: DecoratedBox(
@@ -1804,6 +1957,7 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
                           theme: theme,
                           cardBackground: _mermaidTheme.cardBackground,
                           chrome: chrome,
+                          onPointerDown: _overlayPointerDownCallback,
                           child: _buildDiagramControlRow(
                             controlsLayout.toolbarControls,
                             chrome: chrome,
@@ -1826,6 +1980,7 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
                           theme: theme,
                           cardBackground: _mermaidTheme.cardBackground,
                           chrome: chrome,
+                          onPointerDown: _overlayPointerDownCallback,
                           child: _buildDiagramPadGrid(
                             controlsLayout.padRows,
                             chrome: chrome,

@@ -1,7 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart'
-    show immutable, precisionErrorTolerance, visibleForTesting;
+    show ValueGetter, immutable, precisionErrorTolerance, visibleForTesting;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart' show HardwareKeyboard;
 import 'package:flutter/widgets.dart';
@@ -164,25 +164,38 @@ DiagramZoomSemantics resolveDiagramZoomSemantics(
 }
 
 /// Wraps [child] in a diagram viewer [Semantics] container with resolved zoom
-/// labels, zoom increase/decrease actions, pan scroll actions, and
-/// [customSemanticsActions].
+/// labels, zoom increase/decrease actions, pan scroll actions, and the custom
+/// actions.
+///
+/// The custom actions come either from [customSemanticsActions], a map built
+/// with the widget, or from [describeCustomSemanticsActions], which the render
+/// object calls only when it describes its semantics for a semantics owner,
+/// so a view with semantics off builds no map and runs none of the lookups
+/// the map needs. Exactly one of the two is given.
 Widget buildDiagramViewportSemantics({
+  Key? key,
   required String label,
   required DiagramViewGeometry view,
   required MarkdownChromeMetrics chrome,
   required bool viewerEnabled,
   required ValueChanged<double> onZoomBy,
   required ValueChanged<Offset> onPanBy,
-  required Map<CustomSemanticsAction, VoidCallback> customSemanticsActions,
+  Map<CustomSemanticsAction, VoidCallback>? customSemanticsActions,
+  ValueGetter<Map<CustomSemanticsAction, VoidCallback>>?
+  describeCustomSemanticsActions,
   required Widget child,
 }) {
+  assert(
+    (customSemanticsActions == null) !=
+        (describeCustomSemanticsActions == null),
+    'Give either customSemanticsActions or describeCustomSemanticsActions.',
+  );
   final DiagramZoomSemantics zoom = resolveDiagramZoomSemantics(
     view,
     chrome,
     enabled: viewerEnabled,
   );
-  return Semantics(
-    container: true,
+  final SemanticsProperties properties = SemanticsProperties(
     label: label,
     value: zoom.value,
     increasedValue: zoom.increasedValue,
@@ -206,8 +219,103 @@ Widget buildDiagramViewportSemantics({
         ? () => onPanBy(Offset(0.0, chrome.scrollbarKeyboardStep))
         : null,
     customSemanticsActions: customSemanticsActions,
+  );
+  if (describeCustomSemanticsActions == null) {
+    return Semantics.fromProperties(
+      key: key,
+      container: true,
+      properties: properties,
+      child: child,
+    );
+  }
+  return _DescribedActionsSemantics(
+    key: key,
+    properties: properties,
+    describeCustomSemanticsActions: describeCustomSemanticsActions,
     child: child,
   );
+}
+
+/// A container [Semantics] whose custom actions are produced by
+/// [describeCustomSemanticsActions] when its render object describes its
+/// semantics, rather than by a map held in [properties].
+final class _DescribedActionsSemantics extends Semantics {
+  const _DescribedActionsSemantics({
+    super.key,
+    required super.properties,
+    required this.describeCustomSemanticsActions,
+    super.child,
+  }) : super.fromProperties(container: true);
+
+  final ValueGetter<Map<CustomSemanticsAction, VoidCallback>>
+  describeCustomSemanticsActions;
+
+  @override
+  RenderSemanticsAnnotations createRenderObject(BuildContext context) {
+    return _RenderDescribedActionsSemantics(
+      properties: properties,
+      container: container,
+      explicitChildNodes: explicitChildNodes,
+      excludeSemantics: excludeSemantics,
+      blockUserActions: blockUserActions,
+      localeForSubtree: localeForSubtree,
+      // The label is always set, so the text direction is the ambient one,
+      // as for any Semantics that carries text.
+      textDirection:
+          properties.textDirection ?? Directionality.maybeOf(context),
+      describeCustomSemanticsActions: describeCustomSemanticsActions,
+    );
+  }
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    RenderSemanticsAnnotations renderObject,
+  ) {
+    super.updateRenderObject(context, renderObject);
+    (renderObject as _RenderDescribedActionsSemantics)
+            .describeCustomSemanticsActions =
+        describeCustomSemanticsActions;
+  }
+}
+
+final class _RenderDescribedActionsSemantics
+    extends RenderSemanticsAnnotations {
+  _RenderDescribedActionsSemantics({
+    required super.properties,
+    required super.container,
+    required super.explicitChildNodes,
+    required super.excludeSemantics,
+    required super.blockUserActions,
+    required super.localeForSubtree,
+    required super.textDirection,
+    required this._describeCustomSemanticsActions,
+  });
+
+  ValueGetter<Map<CustomSemanticsAction, VoidCallback>>
+  _describeCustomSemanticsActions;
+  set describeCustomSemanticsActions(
+    ValueGetter<Map<CustomSemanticsAction, VoidCallback>> value,
+  ) {
+    if (identical(_describeCustomSemanticsActions, value)) {
+      return;
+    }
+    _describeCustomSemanticsActions = value;
+    markNeedsSemanticsUpdate();
+  }
+
+  @override
+  void describeSemanticsConfiguration(SemanticsConfiguration config) {
+    super.describeSemanticsConfiguration(config);
+    // A render object describes itself when it attaches, with semantics on
+    // or off. With no semantics owner nothing reads the actions, and turning
+    // semantics on clears every description, so this one is described again
+    // with its actions.
+    if (owner?.semanticsOwner == null) {
+      return;
+    }
+    config.customSemanticsActions = _describeCustomSemanticsActions();
+  }
 }
 
 /// What a reader looks at in a diagram: how far it is zoomed past the fit,

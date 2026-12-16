@@ -2384,6 +2384,282 @@ void main() {
   });
 
   group('Built-in Mermaid viewer cost', () {
+    Widget wideDiagramApp({MarkdownMermaidTapCallback? onTapMermaid}) {
+      final String chain = List<String>.generate(
+        15,
+        (int i) => 'M$i',
+      ).join(' --> ');
+      return _wrapViewport(
+        size: const Size(420.0, 500.0),
+        child: MarkdownView(
+          '```mermaid\nflowchart LR\n  $chain\n```\n',
+          theme: lightTheme,
+          delegates: MarkdownBuilderDelegates(onTapMermaid: onTapMermaid),
+        ),
+      );
+    }
+
+    int countUnderDiagram<T extends RenderObject>(WidgetTester tester) {
+      int count = 0;
+      void visit(RenderObject node) {
+        if (node is T) {
+          count++;
+        }
+        node.visitChildren(visit);
+      }
+
+      visit(tester.renderObject(find.byType(BuiltInMermaidDiagram)));
+      return count;
+    }
+
+    Future<void> hoverDiagram(WidgetTester tester) async {
+      final TestGesture mouse = await tester.createGesture(
+        kind: PointerDeviceKind.mouse,
+        pointer: 1,
+      );
+      addTearDown(mouse.removePointer);
+      await mouse.addPointer(location: Offset.zero);
+      await tester.pump();
+      final Rect cardRect = tester.getRect(find.byType(BuiltInMermaidDiagram));
+      await mouse.moveTo(Offset(cardRect.left + 20.0, cardRect.center.dy));
+      await tester.pump();
+    }
+
+    // At rest a diagram builds one focus, one mouse region that also takes
+    // its taps, and one semantics node whose custom actions are described
+    // only when semantics are on. Mutations that must redden this test:
+    // (a) build the focus group, the outer focus or the control stack before
+    //     hover, focus or a gesture;
+    // (b) wrap the card in a separate pointer Listener;
+    // (c) build the custom-action map with the widget, or look up the root
+    //     Navigator when the card mounts.
+    testWidgets(
+      'a diagram at rest builds one focus and one region with no focus group, stack, listener, action map or Navigator lookup',
+      semanticsEnabled: false,
+      (WidgetTester tester) async {
+        resetDebugDiagramNavigatorLookups();
+        addTearDown(resetDebugDiagramNavigatorLookups);
+        await tester.pumpWidget(wideDiagramApp());
+        await tester.pumpAndSettle();
+
+        Finder under(Type type) => find.descendant(
+          of: find.byType(BuiltInMermaidDiagram),
+          matching: find.byType(type),
+        );
+        expect(under(Focus), findsOneWidget);
+        expect(under(FocusTraversalGroup), findsNothing);
+        expect(under(FocusTraversalOrder), findsNothing);
+        expect(under(Stack), findsNothing);
+        expect(under(Listener), findsNothing);
+        expect(countUnderDiagram<RenderMouseRegion>(tester), 1);
+        expect(countUnderDiagram<RenderPointerListener>(tester), 0);
+        for (final Semantics semantics in tester.widgetList<Semantics>(
+          under(Semantics),
+        )) {
+          expect(semantics.properties.customSemanticsActions, isNull);
+        }
+        expect(debugDiagramNavigatorLookups, 0);
+
+        await hoverDiagram(tester);
+
+        expect(under(FocusTraversalGroup), findsOneWidget);
+        expect(under(Stack), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(BuiltInMermaidDiagram),
+            matching: find.byType(MarkdownInteractiveAction),
+          ),
+          findsWidgets,
+        );
+        expect(debugDiagramNavigatorLookups, 1);
+      },
+    );
+
+    // With semantics on, the custom actions are described from the state the
+    // card holds, so the screen reader sees Expand and Copy at rest. Mutation
+    // that must redden this test: describe no custom actions until the chrome
+    // mounts.
+    testWidgets(
+      'a diagram at rest describes its Expand and Copy actions to semantics with one Navigator lookup',
+      (WidgetTester tester) async {
+        resetDebugDiagramNavigatorLookups();
+        addTearDown(resetDebugDiagramNavigatorLookups);
+        await tester.pumpWidget(wideDiagramApp());
+        await tester.pumpAndSettle();
+
+        expect(
+          find.descendant(
+            of: find.byType(BuiltInMermaidDiagram),
+            matching: find.byType(FocusTraversalGroup),
+          ),
+          findsNothing,
+        );
+        final SemanticsNode node = tester.getSemantics(
+          find
+              .descendant(
+                of: find.byType(BuiltInMermaidDiagram),
+                matching: find.byType(Semantics),
+              )
+              .first,
+        );
+        final List<String> labels = <String>[
+          for (final int id
+              in node.getSemanticsData().customSemanticsActionIds ??
+                  const <int>[])
+            if (CustomSemanticsAction.getAction(id)?.label
+                case final String label)
+              label,
+        ];
+        expect(labels, <String>['Expand diagram', 'Copy Mermaid source']);
+        expect(debugDiagramNavigatorLookups, 1);
+
+        // The chrome mounting on hover keeps the diagram's semantics node.
+        await hoverDiagram(tester);
+        expect(
+          find.descendant(
+            of: find.byType(BuiltInMermaidDiagram),
+            matching: find.byType(FocusTraversalGroup),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          tester
+              .getSemantics(
+                find
+                    .descendant(
+                      of: find.byType(BuiltInMermaidDiagram),
+                      matching: find.byType(Semantics),
+                    )
+                    .first,
+              )
+              .id,
+          node.id,
+        );
+      },
+    );
+
+    // A focus that reaches the diagram at rest mounts the chrome; the diagram
+    // keeps that focus, and its card moves under the focus group without
+    // being built or laid out again. Mutation that must redden this test:
+    // drop the key that carries the diagram's body into the chrome (the card
+    // gets a new viewport, laid out afresh).
+    testWidgets(
+      'a focus that arrives at rest stays on the diagram and keeps its card while the chrome mounts, and Tab then reaches Expand',
+      semanticsEnabled: false,
+      (WidgetTester tester) async {
+        await tester.pumpWidget(wideDiagramApp());
+        await tester.pumpAndSettle();
+        expect(
+          find.descendant(
+            of: find.byType(BuiltInMermaidDiagram),
+            matching: find.byType(FocusTraversalGroup),
+          ),
+          findsNothing,
+        );
+        final RenderMarkdownDiagramViewport viewportAtRest = tester
+            .renderObject<RenderMarkdownDiagramViewport>(
+              find.byType(MarkdownDiagramViewport),
+            );
+        final int layoutsAtRest = viewportAtRest.debugLayoutCount;
+
+        FocusNode? diagramNode;
+        for (int i = 0; i < 6 && diagramNode == null; i++) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pump();
+          final FocusNode? primary = FocusManager.instance.primaryFocus;
+          if (primary?.debugLabel == 'BuiltInMermaidDiagram') {
+            diagramNode = primary;
+          }
+        }
+        expect(diagramNode, isNotNull);
+        await tester.pump();
+
+        expect(
+          find.descendant(
+            of: find.byType(BuiltInMermaidDiagram),
+            matching: find.byType(FocusTraversalGroup),
+          ),
+          findsOneWidget,
+        );
+        expect(FocusManager.instance.primaryFocus, same(diagramNode));
+        expect(diagramNode!.hasPrimaryFocus, isTrue);
+        expect(
+          tester.renderObject(find.byType(MarkdownDiagramViewport)),
+          same(viewportAtRest),
+        );
+        expect(viewportAtRest.debugLayoutCount, layoutsAtRest);
+
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+        expect(
+          FocusManager.instance.primaryFocus?.debugLabel,
+          'BuiltInMermaidDiagramExpand',
+        );
+      },
+    );
+
+    // The card's region sees every pointer that hits it, the controls' too,
+    // so a press that starts on a control is not a tap on the diagram.
+    // Mutation that must redden this test: drop the controls' pointer-down
+    // record (a click on Zoom in also calls onTapMermaid).
+    testWidgets(
+      'a click on a control does not reach the diagram tap, and a click on the diagram does',
+      semanticsEnabled: false,
+      (WidgetTester tester) async {
+        int taps = 0;
+        await tester.pumpWidget(
+          wideDiagramApp(
+            onTapMermaid: (BuildContext context, MarkdownMermaidDiagram d) {
+              taps++;
+            },
+          ),
+        );
+        await tester.pumpAndSettle();
+        await hoverDiagram(tester);
+
+        await tester.tap(
+          find.descendant(
+            of: find.byType(MarkdownInteractiveAction),
+            matching: find.byWidgetPredicate(
+              (Widget w) => w is Semantics && w.properties.label == 'Zoom in',
+            ),
+          ),
+          kind: PointerDeviceKind.mouse,
+        );
+        await tester.pump();
+        expect(taps, 0);
+        final RenderMarkdownDiagramViewport viewport = tester
+            .renderObject<RenderMarkdownDiagramViewport>(
+              find.byType(MarkdownDiagramViewport),
+            );
+        expect(viewport.geometry.scale, greaterThan(viewport.geometry.fit));
+
+        await tester.tap(
+          find.descendant(
+            of: find.byType(MarkdownInteractiveAction),
+            matching: find.byWidgetPredicate(
+              (Widget w) =>
+                  w is Semantics && w.properties.label == 'Reset view',
+            ),
+          ),
+          kind: PointerDeviceKind.mouse,
+        );
+        await tester.pump();
+        expect(taps, 0);
+        expect(viewport.geometry.scale, viewport.geometry.fit);
+
+        final Rect cardRect = tester.getRect(
+          find.byType(BuiltInMermaidDiagram),
+        );
+        await tester.tapAt(
+          Offset(cardRect.left + 20.0, cardRect.bottom - 8.0),
+          kind: PointerDeviceKind.mouse,
+        );
+        await tester.pump();
+        expect(taps, 1);
+      },
+    );
+
     // Mutations that must redden this test:
     // (a) look up root Navigator inside build() or LayoutBuilder (counter
     //     grows beyond 1 across rebuilds or resize);
