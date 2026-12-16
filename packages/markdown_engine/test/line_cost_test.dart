@@ -13,7 +13,7 @@ import 'package:markdown_engine/src/ast.dart'
         rawPreResolvedHtmlFragment,
         resolveHtmlBlockFragmentTransient;
 import 'package:markdown_engine/src/html_block_parser.dart'
-    show HtmlBlockEntry, ResolvedHtmlFragment;
+    show ResolvedHtmlFragment;
 import 'package:markdown_engine/src/rendered_text.dart'
     show countRenderedTextNodeVisits;
 import 'package:test/test.dart';
@@ -100,6 +100,12 @@ int subtreeNodeCount(
     for (final List<MarkdownInlineNode> list in blockInlines(node)) {
       list.forEach(inline);
     }
+    if (node is TableNode) {
+      for (final List<MarkdownBlockNode> caption in node.captions) {
+        caption.forEach(fragmentBlock);
+      }
+      return;
+    }
     if (node is! HtmlBlockNode) {
       return;
     }
@@ -110,18 +116,7 @@ int subtreeNodeCount(
           options: htmlBlockResolutionOptions(node, options),
           baseSpan: SourceSpan.zero,
         );
-    final List<HtmlBlockEntry>? entries = fragment.entries;
-    if (entries == null) {
-      fragment.blocks.forEach(fragmentBlock);
-      return;
-    }
-    for (final HtmlBlockEntry entry in entries) {
-      final List<MarkdownInlineNode>? caption = entry.tableCaption;
-      if (entry.block is TableNode && caption != null) {
-        caption.forEach(inline);
-      }
-      fragmentBlock(entry.block);
-    }
+    fragment.blocks.forEach(fragmentBlock);
   }
 
   fragmentBlock = (MarkdownBlockNode node) {

@@ -30,7 +30,7 @@ import 'package:markdown_engine/src/float_hosts.dart'
     show MarkdownFloatSide, floatCountOf, floatSideOf;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/html_block_parser.dart'
-    show HtmlBlockEntry, ResolvedHtmlFragment, parseHtmlBlockFragment;
+    show ResolvedHtmlFragment, parseHtmlBlockFragment;
 
 import 'block_anchor_registry.dart';
 import 'block_scope.dart';
@@ -1465,12 +1465,12 @@ bool _canBeEmptyChild(MarkdownBlockNode block) => switch (block) {
   ParagraphNode() => !firstStepDraws(block.children),
   AlignedBlockNode() =>
     block.children.isEmpty || _canBeEmptyChild(block.children.first),
+  TableNode() => block.headers.isEmpty && block.rows.isEmpty,
   HeadingNode() ||
   BlockQuoteNode() ||
   AlertNode() ||
   ListNode() ||
   ListItemNode() ||
-  TableNode() ||
   DetailsBlockNode() ||
   FigureBlockNode() ||
   CodeBlockNode() ||
@@ -1497,12 +1497,12 @@ bool canBeVisuallyEmptyBlock(MarkdownBlockNode block, bool showFrontmatter) {
     ParagraphNode() => !firstStepDraws(block.children),
     AlignedBlockNode() =>
       block.children.isEmpty || _canBeEmptyChild(block.children.first),
+    TableNode() => block.headers.isEmpty && block.rows.isEmpty,
     HeadingNode() ||
     BlockQuoteNode() ||
     AlertNode() ||
     ListNode() ||
     ListItemNode() ||
-    TableNode() ||
     DetailsBlockNode() ||
     FigureBlockNode() ||
     CodeBlockNode() ||
@@ -1559,37 +1559,34 @@ bool isVisuallyEmptyBlock(
         block,
         fallbackOptions ?? const MarkdownOptions(),
       );
-      final List<HtmlBlockEntry>? entries = fragment.entries;
-      if (entries != null) {
-        return !entries.any((HtmlBlockEntry entry) {
-          final VisibleBlocks single = VisibleBlocks(
-            <MarkdownBlockNode>[entry.block],
-            showFrontmatter: false,
-            fallbackOptions: effectiveOptions,
-          );
-          if (!single.isEmptyAt(0)) {
-            return true;
-          }
-          final List<MarkdownInlineNode>? caption = entry.tableCaption;
-          return caption != null &&
-              inlinesDrawLine(
-                caption,
-                resolveHtml: effectiveOptions.resolveHtml,
-                softBreakAsHardBreak: effectiveOptions.softBreakAsHardBreak,
-              );
-        });
-      }
       return !VisibleBlocks(
         fragment.blocks,
         showFrontmatter: false,
         fallbackOptions: effectiveOptions,
       ).anyVisible(0, fragment.blocks.length);
+    case TableNode():
+      if (tableColumnCount(block) > 0) {
+        return false;
+      }
+      final List<List<MarkdownBlockNode>> captions = block.captions;
+      if (captions.isEmpty) {
+        return true;
+      }
+      for (final List<MarkdownBlockNode> caption in captions) {
+        if (VisibleBlocks(
+          caption,
+          showFrontmatter: false,
+          fallbackOptions: fallbackOptions,
+        ).anyVisible(0, caption.length)) {
+          return false;
+        }
+      }
+      return true;
     case HeadingNode():
     case BlockQuoteNode():
     case AlertNode():
     case ListNode():
     case ListItemNode():
-    case TableNode():
     case DetailsBlockNode():
     case FigureBlockNode():
     case CodeBlockNode():
@@ -4075,9 +4072,96 @@ Widget _buildTable(
   final List<TableCellNode> headers = node.headers;
   final List<List<TableCellNode>> rows = node.rows;
   final List<TableAlignment> alignments = node.alignments;
+  final List<List<MarkdownBlockNode>> captions = node.captions;
   final int columnCount = tableColumnCount(node);
+  final MarkdownTableMetrics tm = theme.tableMetrics;
+
+  List<Widget>? captionWidgets;
+  if (captions.isNotEmpty) {
+    final TextStyle captionStyle = theme
+        .bodyTextStyle(color: theme.muted)
+        .copyWith(fontSize: theme.fontSize * tm.captionFontScale);
+    final Object? captionSelectionToken = _selectionTokenOf(
+      node,
+      renderContext,
+    );
+    final List<bool> captionDraws = List<bool>.filled(captions.length, false);
+    int lastDrawingCaption = -1;
+    for (int i = 0; i < captions.length; i++) {
+      final List<MarkdownBlockNode> cap = captions[i];
+      final bool draws = cap.length == 1 && cap.first is ParagraphNode
+          ? inlinesDrawLine(
+              (cap.first as ParagraphNode).children,
+              resolveHtml: renderContext.resolveHtml,
+              softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
+            )
+          : VisibleBlocks(
+              cap,
+              showFrontmatter: false,
+              fallbackOptions: renderContext.documentOptions,
+            ).anyVisible(0, cap.length);
+      captionDraws[i] = draws;
+      if (draws) {
+        lastDrawingCaption = i;
+      }
+    }
+    final EdgeInsets captionPadding = tm.captionBottomSpacing == 6.0
+        ? const EdgeInsets.only(bottom: 6.0)
+        : EdgeInsets.only(bottom: tm.captionBottomSpacing);
+    captionWidgets = <Widget>[];
+    for (int i = 0; i < captions.length; i++) {
+      final List<MarkdownBlockNode> cap = captions[i];
+      final Widget capWidget = cap.length == 1 && cap.first is ParagraphNode
+          ? buildFastOrRichInlineText(
+              context,
+              nodes: (cap.first as ParagraphNode).children,
+              baseStyle: captionStyle,
+              theme: theme,
+              delegates: renderContext.delegates,
+              urlPolicy: renderContext.urlPolicy,
+              controller: renderContext.controller,
+              textAlign: TextAlign.center,
+              remoteImagesApproved: renderContext.remoteImagesApproved,
+              onRequestLoadRemoteImages:
+                  renderContext.onRequestLoadRemoteImages,
+              environment: renderContext.environment,
+              positionSpan: renderContext.inlinePositionSpan,
+              resolveHtml: renderContext.resolveHtml,
+              softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
+              selectionToken: captionSelectionToken,
+            )
+          : DefaultTextStyle.merge(
+              style: captionStyle,
+              textAlign: TextAlign.center,
+              child: _buildBlockColumn(
+                context,
+                cap,
+                renderContext.copyWith(textAlign: TextAlign.center),
+                spacing: theme.blockSpacing,
+              ),
+            );
+      final bool addBottomSpace =
+          captionDraws[i] && (columnCount > 0 || i < lastDrawingCaption);
+      captionWidgets.add(
+        addBottomSpace
+            ? Padding(padding: captionPadding, child: capWidget)
+            : capWidget,
+      );
+    }
+  }
+
   if (columnCount == 0) {
-    return const SizedBox.shrink();
+    if (captionWidgets == null) {
+      return const SizedBox.shrink();
+    }
+    if (captionWidgets.length == 1) {
+      return captionWidgets.single;
+    }
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: captionWidgets,
+    );
   }
 
   TableAlignment resolveAlignment(TableCellNode cell, int col) {
@@ -4095,7 +4179,6 @@ Widget _buildTable(
     return TableAlignment.none;
   }
 
-  final MarkdownTableMetrics tm = theme.tableMetrics;
   final EdgeInsets cellPadding =
       tm.cellPaddingHorizontal == 12.0 && tm.cellPaddingVertical == 8.0
       ? _defaultTableCellPadding
@@ -4263,42 +4346,51 @@ Widget _buildTable(
   );
 
   final int omitted = node.omittedRowCount;
+  final Widget gridWidget;
   if (omitted <= 0) {
-    return overflowBox;
-  }
-
-  final String noticeText =
-      '… $omitted more ${omitted == 1 ? 'row' : 'rows'} omitted';
-  final TextStyle noticeStyle = theme
-      .bodyTextStyle(color: theme.muted)
-      .copyWith(fontSize: theme.fontSize * tm.captionFontScale);
-  final TextStyle effectiveNoticeStyle =
-      env?.resolveTextStyle(noticeStyle) ??
-      DefaultTextStyle.of(context).style.merge(noticeStyle);
-  final TextScaler resolvedTextScaler =
-      env?.textScaler ?? MediaQuery.textScalerOf(context);
-  final Locale? resolvedLocale =
-      env?.locale ?? Localizations.maybeLocaleOf(context);
-  return Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    mainAxisSize: MainAxisSize.min,
-    children: <Widget>[
-      overflowBox,
-      Padding(
-        padding: EdgeInsets.only(top: tm.captionBottomSpacing),
-        child: FastMarkdownText(
-          span: TextSpan(text: noticeText, style: effectiveNoticeStyle),
-          plainText: noticeText,
-          effectiveStyle: effectiveNoticeStyle,
-          resolvedTextAlign: TextAlign.start,
-          resolvedTextDirection: resolvedDirection,
-          resolvedTextScaler: resolvedTextScaler,
-          resolvedLocale: resolvedLocale,
-          selectionRegistrar: null,
-          findable: false,
+    gridWidget = overflowBox;
+  } else {
+    final String noticeText =
+        '… $omitted more ${omitted == 1 ? 'row' : 'rows'} omitted';
+    final TextStyle noticeStyle = theme
+        .bodyTextStyle(color: theme.muted)
+        .copyWith(fontSize: theme.fontSize * tm.captionFontScale);
+    final TextStyle effectiveNoticeStyle =
+        env?.resolveTextStyle(noticeStyle) ??
+        DefaultTextStyle.of(context).style.merge(noticeStyle);
+    final TextScaler resolvedTextScaler =
+        env?.textScaler ?? MediaQuery.textScalerOf(context);
+    final Locale? resolvedLocale =
+        env?.locale ?? Localizations.maybeLocaleOf(context);
+    gridWidget = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        overflowBox,
+        Padding(
+          padding: EdgeInsets.only(top: tm.captionBottomSpacing),
+          child: FastMarkdownText(
+            span: TextSpan(text: noticeText, style: effectiveNoticeStyle),
+            plainText: noticeText,
+            effectiveStyle: effectiveNoticeStyle,
+            resolvedTextAlign: TextAlign.start,
+            resolvedTextDirection: resolvedDirection,
+            resolvedTextScaler: resolvedTextScaler,
+            resolvedLocale: resolvedLocale,
+            selectionRegistrar: null,
+            findable: false,
+          ),
         ),
-      ),
-    ],
+      ],
+    );
+  }
+  if (captionWidgets == null) {
+    return gridWidget;
+  }
+  return Column(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    mainAxisSize: MainAxisSize.min,
+    children: <Widget>[...captionWidgets, gridWidget],
   );
 }
 
@@ -5245,67 +5337,6 @@ Widget _buildHtmlChildBlock(
   return buildMarkdownBlockWidget(context, block, childContext);
 }
 
-Widget _buildHtmlBlockEntry(
-  BuildContext context,
-  HtmlBlockEntry entry,
-  MarkdownBlockRenderContext renderContext, {
-  required Object? captionSelectionToken,
-  bool emitTopLevelSemantics = false,
-}) {
-  final Widget blockWidget = _buildHtmlChildBlock(
-    context,
-    entry.block,
-    renderContext,
-    emitTopLevelSemantics: emitTopLevelSemantics,
-  );
-  final List<MarkdownInlineNode>? caption = entry.tableCaption;
-  if (entry.block is TableNode && caption != null && caption.isNotEmpty) {
-    final MarkdownThemeData theme = renderContext.theme;
-    final MarkdownTableMetrics tm = theme.tableMetrics;
-    final bool captionDraws = inlinesDrawLine(
-      caption,
-      resolveHtml: renderContext.resolveHtml,
-      softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
-    );
-    final Widget captionWidget = buildFastOrRichInlineText(
-      context,
-      nodes: caption,
-      baseStyle: theme
-          .bodyTextStyle(color: theme.muted)
-          .copyWith(fontSize: theme.fontSize * tm.captionFontScale),
-      theme: theme,
-      delegates: renderContext.delegates,
-      urlPolicy: renderContext.urlPolicy,
-      controller: renderContext.controller,
-      textAlign: TextAlign.center,
-      remoteImagesApproved: renderContext.remoteImagesApproved,
-      onRequestLoadRemoteImages: renderContext.onRequestLoadRemoteImages,
-      environment: renderContext.environment,
-      positionSpan: renderContext.inlinePositionSpan,
-      resolveHtml: renderContext.resolveHtml,
-      softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
-      selectionToken: captionSelectionToken,
-    );
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        if (captionDraws)
-          Padding(
-            padding: tm.captionBottomSpacing == 6.0
-                ? const EdgeInsets.only(bottom: 6.0)
-                : EdgeInsets.only(bottom: tm.captionBottomSpacing),
-            child: captionWidget,
-          )
-        else
-          captionWidget,
-        blockWidget,
-      ],
-    );
-  }
-  return blockWidget;
-}
-
 Widget _buildHtmlBlockFallback(
   BuildContext context,
   HtmlBlockNode node,
@@ -5323,103 +5354,6 @@ Widget _buildHtmlBlockFallback(
     node,
     fallbackOptions: renderContext.documentOptions,
   );
-  final List<HtmlBlockEntry>? captionedEntries = fragment.entries;
-  if (captionedEntries != null) {
-    final Object? captionSelectionToken = _selectionTokenOf(
-      node,
-      renderContext,
-    );
-    if (captionedEntries.length == 1) {
-      return _buildHtmlBlockEntry(
-        context,
-        captionedEntries.first,
-        htmlRenderContext,
-        captionSelectionToken: captionSelectionToken,
-        emitTopLevelSemantics: emitTopLevelSemantics,
-      );
-    }
-    final MarkdownOptions effectiveOptions = htmlBlockResolutionOptions(
-      node,
-      renderContext.documentOptions ?? const MarkdownOptions(),
-    );
-    final VisibleBlocks entryBlocksVisible = VisibleBlocks(
-      <MarkdownBlockNode>[
-        for (final HtmlBlockEntry entry in captionedEntries) entry.block,
-      ],
-      showFrontmatter: false,
-      fallbackOptions: effectiveOptions,
-    );
-    bool entryDraws(int index) {
-      if (!entryBlocksVisible.isEmptyAt(index)) {
-        return true;
-      }
-      final List<MarkdownInlineNode>? caption =
-          captionedEntries[index].tableCaption;
-      return caption != null &&
-          caption.isNotEmpty &&
-          inlinesDrawLine(
-            caption,
-            resolveHtml: effectiveOptions.resolveHtml,
-            softBreakAsHardBreak: effectiveOptions.softBreakAsHardBreak,
-          );
-    }
-
-    int firstDrawingEntry = -1;
-    int lastDrawingEntry = -1;
-    bool hasEmptyEntry = false;
-    for (int i = 0; i < captionedEntries.length; i++) {
-      if (entryDraws(i)) {
-        if (firstDrawingEntry < 0) {
-          firstDrawingEntry = i;
-        }
-        lastDrawingEntry = i;
-      } else {
-        hasEmptyEntry = true;
-      }
-    }
-    if (!hasEmptyEntry) {
-      return FirstChildBaselineColumn(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
-        mainAxisSize: MainAxisSize.min,
-        spacing: theme.blockSpacing,
-        children: <Widget>[
-          for (int i = 0; i < captionedEntries.length; i++)
-            _buildHtmlBlockEntry(
-              context,
-              captionedEntries[i],
-              htmlRenderContext,
-              captionSelectionToken: captionSelectionToken,
-              emitTopLevelSemantics: emitTopLevelSemantics,
-            ),
-        ],
-      );
-    }
-    final List<Widget> children = <Widget>[];
-    int firstBaselineChildIndex = 0;
-    for (int i = 0; i < captionedEntries.length; i++) {
-      if (i == firstDrawingEntry) {
-        firstBaselineChildIndex = children.length;
-      }
-      children.add(
-        _buildHtmlBlockEntry(
-          context,
-          captionedEntries[i],
-          htmlRenderContext,
-          captionSelectionToken: captionSelectionToken,
-          emitTopLevelSemantics: emitTopLevelSemantics,
-        ),
-      );
-      if (theme.blockSpacing > 0.0 && i < lastDrawingEntry && entryDraws(i)) {
-        children.add(SizedBox(height: theme.blockSpacing));
-      }
-    }
-    return FirstChildBaselineColumn(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      firstBaselineChildIndex: firstBaselineChildIndex,
-      children: children,
-    );
-  }
   final List<MarkdownBlockNode> blocks = fragment.blocks;
   if (blocks.isNotEmpty) {
     if (blocks.length == 1) {

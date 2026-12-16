@@ -10,8 +10,6 @@ import 'package:meta/meta.dart';
 
 import 'ast.dart';
 import 'debug_counters.dart';
-import 'html_block_parser.dart'
-    show ResolvedHtmlFragment, withResolvedHtmlFragmentBlocks;
 
 /// How many lists of one kind a list may sit inside before it is over-deep.
 const int _limit = 10;
@@ -136,9 +134,7 @@ bool isListNestingRebuilt(MarkdownBlockNode block) {
 ///
 /// A footnote definition starts at [ListAncestry.footnote], every other
 /// block at [ListAncestry.none]. Every list adds to the count; block quotes,
-/// alerts, disclosures, figures and aligned blocks pass it on, and so does
-/// an HTML block resolved at parse time to the lists among its resolved
-/// blocks, which count as Markdown lists do. Inner lists
+/// alerts, disclosures, figures and aligned blocks pass it on. Inner lists
 /// are placed first, so a list hoisted from deep inside moves up one list at
 /// a time. A node the pass leaves unchanged is returned as the same
 /// instance; a node whose items or children change is rebuilt with its block
@@ -217,8 +213,6 @@ MarkdownBlockNode _nestBlock(MarkdownBlockNode node, ListAncestry around) {
       return children == null
           ? node
           : rebindFrozenFigure(node, children: children);
-    case HtmlBlockNode():
-      return _nestHtmlBlock(node, around);
     case FootnoteDefinitionNode():
       final List<MarkdownBlockNode>? children = _nestChildren(
         node.children,
@@ -237,39 +231,6 @@ MarkdownBlockNode _nestBlock(MarkdownBlockNode node, ListAncestry around) {
     default:
       return node;
   }
-}
-
-/// [block] with the over-deep lists among its resolved blocks placed, given
-/// the lists [around] it, or [block] itself when it was not resolved at
-/// parse time or its fragment's recorded list depths cannot reach the limit
-/// (one check, with no walk).
-///
-/// The fragment's top-level blocks are not an item's children, so a list
-/// among them stays in place ([ListPlacement.keepAsHost]), also when the
-/// block sits in a list item. A rebuilt block keeps every field through
-/// [rebindFrozenHtmlBlock], its fragment every field but its blocks through
-/// [withResolvedHtmlFragmentBlocks], and takes its own content identity.
-MarkdownBlockNode _nestHtmlBlock(HtmlBlockNode block, ListAncestry around) {
-  final ResolvedHtmlFragment? pre = rawPreResolvedHtmlFragment(block);
-  if (pre == null ||
-      !around.reachesLimit(ulDepth: pre.maxUlDepth, olDepth: pre.maxOlDepth)) {
-    return block;
-  }
-  final ResolvedHtmlFragment fragment = resolveHtmlBlockFragment(block);
-  final List<MarkdownBlockNode>? blocks = _nestChildren(
-    fragment.blocks,
-    around,
-  );
-  if (blocks == null) {
-    return block;
-  }
-  return rebindFrozenHtmlBlock(
-    block,
-    preResolved: withResolvedHtmlFragmentBlocks(fragment, blocks),
-    childOffsetDelta: 0,
-    childLineDelta: 0,
-    contentIdentity: null,
-  );
 }
 
 /// [children] of a block that is not a list item, with the over-deep lists
@@ -428,6 +389,94 @@ List<ListItemNode>? _nestItem(
     return <ListItemNode>[
       rebindFrozenListItem(item, children: freezeFreshList(currentChildren)),
     ];
+  }
+  if (currentGrew) {
+    final SourceSpan s = current.span;
+    out.add(
+      rebindFrozenListItem(
+        current,
+        children: freezeFreshList(currentChildren!),
+        span: SourceSpan(
+          startOffset: s.startOffset,
+          endOffset: item.span.endOffset,
+          startLine: s.startLine,
+          endLine: item.span.endLine,
+        ),
+        tight: !itemTight ? (hostTight ? false : null) : current.tight,
+      ),
+    );
+  } else {
+    out.add(current);
+  }
+  return out;
+}
+
+/// Splices any over-deep direct-child [ListNode]s out of [item] when its
+/// nested lists have already been placed bottom-up (during HTML conversion),
+/// returning the resulting sibling items in the enclosing list whose ancestry
+/// is [inside] and tightness is [hostTight], or `null` when no child list
+/// splices.
+List<ListItemNode>? spliceDirectOverDeepLists(
+  ListItemNode item,
+  ListAncestry inside, {
+  required bool hostTight,
+}) {
+  final List<MarkdownBlockNode> children = item.children;
+  final bool itemTight = item.tight ?? hostTight;
+  List<ListItemNode>? out;
+  ListItemNode current = item;
+  List<MarkdownBlockNode>? currentChildren;
+  bool currentGrew = false;
+  for (int i = 0; i < children.length; i++) {
+    final MarkdownBlockNode child = children[i];
+    if (child is ListNode &&
+        inside.overDeep(ordered: child.ordered) &&
+        placementOf(parentIsItem: true) == ListPlacement.spliceIntoParentList) {
+      out ??= <ListItemNode>[];
+      if (identical(current, item)) {
+        out.add(
+          _close(
+            item,
+            currentChildren ?? children.sublist(0, i),
+            child.span,
+            tight: item.tight,
+          ),
+        );
+      } else if (currentGrew) {
+        out.add(
+          _close(
+            current,
+            currentChildren!,
+            child.span,
+            tight: !itemTight ? (hostTight ? false : null) : current.tight,
+          ),
+        );
+      } else {
+        out.add(current);
+      }
+      final List<ListItemNode> hoisted = child.items;
+      for (int k = 0; k < hoisted.length - 1; k++) {
+        out.add(
+          _hoistItemTightness(hoisted[k], child.isItemTight(k), hostTight),
+        );
+      }
+      final int lastIndex = hoisted.length - 1;
+      current = _hoistItemTightness(
+        hoisted[lastIndex],
+        child.isItemTight(lastIndex),
+        hostTight,
+      );
+      currentChildren = null;
+      currentGrew = false;
+      continue;
+    }
+    if (!identical(current, item)) {
+      (currentChildren ??= <MarkdownBlockNode>[...current.children]).add(child);
+      currentGrew = true;
+    }
+  }
+  if (out == null) {
+    return null;
   }
   if (currentGrew) {
     final SourceSpan s = current.span;

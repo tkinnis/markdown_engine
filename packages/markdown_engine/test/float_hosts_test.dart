@@ -232,9 +232,9 @@ void main() {
       expect(floatHostIndicesOf(htmlDoc), isEmpty);
       expect(hasFloatHosts(htmlDoc), isFalse);
 
-      // Under MarkdownHtmlTagSet.engine with default budgets, a table caption
-      // resolves to a sibling AlignedBlockNode before the TableNode (outside
-      // any table cell), so a floated image in the caption is an outer float.
+      // Under MarkdownHtmlTagSet.engine a table caption lives on the
+      // TableNode, so a floated image in the caption is contained by the table
+      // like a floated image in a cell.
       final MarkdownOptions engineTags = _github.copyWith(
         htmlTagSet: MarkdownHtmlTagSet.engine,
       );
@@ -247,34 +247,27 @@ void main() {
       );
       final HtmlBlockNode captionedBlock =
           captionedDoc.blocks.single as HtmlBlockNode;
-      expect(captionedBlock.resolvedBlocks, hasLength(2));
-      expect(captionedBlock.resolvedBlocks[0], isA<AlignedBlockNode>());
-      expect(captionedBlock.resolvedBlocks[1], isA<TableNode>());
-      expect(floatHostIndicesOf(captionedDoc), <int>[0]);
+      expect(captionedBlock.resolvedBlocks, hasLength(1));
+      final TableNode captionedTableNode =
+          captionedBlock.resolvedBlocks.single as TableNode;
+      expect(captionedTableNode.captions, hasLength(1));
+      expect(floatHostIndicesOf(captionedDoc), isEmpty);
 
-      // When maxHtmlBlocks keeps a caption on HtmlBlockEntry.tableCaption
-      // instead of splitting out a sibling block, floatCountOf does not walk
-      // entry.tableCaption and reports 0.
+      // The block budget does not move a caption out of its table.
       final MarkdownOptions singleBlockEngineTags = engineTags.copyWith(
         budgets: const MarkdownBudgets(maxHtmlBlocks: 1),
       );
-      final MarkdownDocument entryCaptionDoc = _engine.parse(
+      final MarkdownDocument singleBlockDoc = _engine.parse(
         captionedTable,
         options: singleBlockEngineTags,
       );
-      final HtmlBlockNode entryCaptionBlock =
-          entryCaptionDoc.blocks.single as HtmlBlockNode;
+      final HtmlBlockNode singleBlock =
+          singleBlockDoc.blocks.single as HtmlBlockNode;
       expect(
-        floatCountOf(entryCaptionBlock, fallbackOptions: singleBlockEngineTags),
+        floatCountOf(singleBlock, fallbackOptions: singleBlockEngineTags),
         0,
       );
-      expect(floatHostIndicesOf(entryCaptionDoc), isEmpty);
-      expect(
-        resolveHtmlBlockFragment(
-          entryCaptionBlock,
-        ).entries?.single.tableCaption,
-        isNotEmpty,
-      );
+      expect(floatHostIndicesOf(singleBlockDoc), isEmpty);
     });
 
     // Mutation: test `node.align != null` instead of `floatSideOf(node.align) != null`

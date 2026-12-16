@@ -629,31 +629,6 @@ final class _RenderedTextAstBuilder {
     );
   }
 
-  void _writeHtmlEntries(List<HtmlBlockEntry> entries, int offD, int lineD) {
-    _writeJoined(
-      entries.length,
-      (int i) => _writeHtmlEntry(entries[i], offD, lineD),
-    );
-  }
-
-  void _writeHtmlEntry(HtmlBlockEntry entry, int offD, int lineD) {
-    final List<MarkdownInlineNode>? caption = entry.tableCaption;
-    if (entry.block is TableNode && caption != null && caption.isNotEmpty) {
-      final int beforeCaption = _renderedLen;
-      _writeInlines(caption, offD, lineD);
-      if (_renderedLen > beforeCaption) {
-        _writeWithTentativeSep(
-          '\n',
-          () => _writeBlock(entry.block, offD, lineD),
-        );
-      } else {
-        _writeBlock(entry.block, offD, lineD);
-      }
-      return;
-    }
-    _writeBlock(entry.block, offD, lineD);
-  }
-
   void _writeTableRow(List<TableCellNode> cells, int offD, int lineD) {
     bool first = true;
     forEachActiveTableCell(cells, (TableCellNode cell, int col, int span) {
@@ -748,13 +723,7 @@ final class _RenderedTextAstBuilder {
           lineD: lineD,
         );
         final ResolvedHtmlFragment fragment = resolved.fragment;
-        final List<HtmlBlockEntry>? entries = fragment.entries;
-        if (entries != null) {
-          final bool prevTracked = _inTrackedHtmlFragment;
-          _inTrackedHtmlFragment = resolved.tracksSpans;
-          _writeHtmlEntries(entries, resolved.offD, resolved.lineD);
-          _inTrackedHtmlFragment = prevTracked;
-        } else if (fragment.blocks.isNotEmpty) {
+        if (fragment.blocks.isNotEmpty) {
           final bool prevTracked = _inTrackedHtmlFragment;
           _inTrackedHtmlFragment = resolved.tracksSpans;
           _writeBlockList(fragment.blocks, resolved.offD, resolved.lineD);
@@ -808,16 +777,31 @@ final class _RenderedTextAstBuilder {
       case TableNode():
         final int nextOffD = offD + rawTableChildOffsetDelta(block);
         final int nextLineD = lineD + rawTableChildLineDelta(block);
-        final List<TableCellNode> headers = rawTableHeaders(block);
-        if (headers.isNotEmpty) {
-          _writeTableRow(headers, nextOffD, nextLineD);
+        final List<List<MarkdownBlockNode>> captions = rawTableCaptions(block);
+        final int beforeCaptions = _renderedLen;
+        if (captions.isNotEmpty) {
+          _writeJoined(
+            captions.length,
+            (int i) => _writeBlockList(captions[i], nextOffD, nextLineD),
+          );
         }
+        final List<TableCellNode> headers = rawTableHeaders(block);
         final List<List<TableCellNode>> rows = rawTableRows(block);
-        for (int r = 0; r < rows.length; r++) {
-          if (headers.isNotEmpty || r > 0) {
-            _emitRun('\n');
+        void writeGrid() {
+          if (headers.isNotEmpty) {
+            _writeTableRow(headers, nextOffD, nextLineD);
           }
-          _writeTableRow(rows[r], nextOffD, nextLineD);
+          for (int r = 0; r < rows.length; r++) {
+            if (headers.isNotEmpty || r > 0) {
+              _emitRun('\n');
+            }
+            _writeTableRow(rows[r], nextOffD, nextLineD);
+          }
+        }
+        if (_renderedLen > beforeCaptions) {
+          _writeWithTentativeSep('\n', writeGrid);
+        } else {
+          writeGrid();
         }
       case DetailsBlockNode():
         final int nextOffD = offD + rawDetailsChildOffsetDelta(block);

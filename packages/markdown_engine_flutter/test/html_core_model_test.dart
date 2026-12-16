@@ -979,12 +979,12 @@ void main() {
         await pumpAcrossAllViews(
           deepFixture,
           verify: (String label) {
-            final Finder fallbackFinder = find.text(
+            final Finder paraFinder = find.text(
               'Deeply nested HTML block content past 32 levels',
             );
-            expect(fallbackFinder, findsOneWidget, reason: label);
-            final Text fallbackText = tester.widget<Text>(fallbackFinder);
-            expect(fallbackText.style?.color, theme.muted, reason: label);
+            expect(paraFinder, findsOneWidget, reason: label);
+            final Text paraText = tester.widget<Text>(paraFinder);
+            expect(paraText.style?.color, theme.foreground, reason: label);
           },
         );
 

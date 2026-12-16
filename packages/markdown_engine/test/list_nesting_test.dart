@@ -1112,49 +1112,48 @@ void main() {
     int walks(String source, [MarkdownOptions options = _github]) =>
         countListNestingWalks(() => _engine.parse(source, options: options)).$2;
 
-    // Mutations: walk a block holding any HTML block (red: the flat and
-    // shallow blocks walk one each); check the fragment against no lists
-    // (red: the block two lists deep inside nine walks none and its lists
-    // stay nested); drop the check from finishing a top-level block (red:
-    // every deep block, the disclosure's too, walks none); record a
-    // definition's HTML block for that check instead of marking the
-    // definition (red: the definition holding one list walks none).
-    test('an HTML block walks only when its lists can reach the limit', () {
-      expect(walks('<div>\n<p>text</p>\n</div>\n'), 0);
-      expect(walks('${rawLists(10, 'ul', 'U')}\n'), 0);
-      expect(walks('${rawLists(11, 'ul', 'U')}\n'), 1);
-      final String upper = '${rawLists(11, 'UL', 'U')}\n';
-      expect(walks(upper), 1);
-      expect(
-        _siblingsOf(_engine.parse(upper, options: _github).blocks, 'U11'),
-        <String>['U10', 'U11'],
-      );
-      String inNine(int levels) =>
-          '${_bulletLevels(9)}\n${' ' * 18}${rawLists(levels, 'ul', 'H')}\n';
-      expect(walks(inNine(1)), 0);
-      expect(walks(inNine(2)), 1);
-      expect(
-        _siblingsOf(_engine.parse(inNine(2), options: _github).blocks, 'H2'),
-        <String>['H1', 'H2'],
-      );
-      final String disclosure =
-          '<details>\n<summary>S</summary>\n\n'
-          '${rawLists(11, 'ul', 'D')}\n\n</details>\n';
-      final MarkdownOptions folding = _github.copyWith(detailsBlocks: true);
-      final MarkdownDocument folded = _engine.parse(
-        disclosure,
-        options: folding,
-      );
-      expect(folded.blocks.single, isA<DetailsBlockNode>());
-      expect(walks(disclosure, folding), 1);
-      expect(_siblingsOf(folded.blocks, 'D11'), <String>['D10', 'D11']);
-      // A footnote definition holding an HTML block is walked whatever the
-      // block holds.
-      String inDefinition(int levels) =>
-          'x[^1]\n\n[^1]: Note\n\n    ${rawLists(levels, 'ol', 'O')}\n';
-      expect(walks(inDefinition(1)), 1);
-      expect(walks(inDefinition(10)), 1);
-    });
+    // Mutations: walk a finished HTML block a second time in the top-level
+    // pass (red: the deep blocks walk one each); skip the nesting rule while
+    // converting an HTML list (red: the sibling lists stay nested).
+    test(
+      'an HTML block nests its lists while converting, never in a second walk',
+      () {
+        expect(walks('<div>\n<p>text</p>\n</div>\n'), 0);
+        expect(walks('${rawLists(10, 'ul', 'U')}\n'), 0);
+        expect(walks('${rawLists(11, 'ul', 'U')}\n'), 0);
+        final String upper = '${rawLists(11, 'UL', 'U')}\n';
+        expect(walks(upper), 0);
+        expect(
+          _siblingsOf(_engine.parse(upper, options: _github).blocks, 'U11'),
+          <String>['U10', 'U11'],
+        );
+        String inNine(int levels) =>
+            '${_bulletLevels(9)}\n${' ' * 18}${rawLists(levels, 'ul', 'H')}\n';
+        expect(walks(inNine(1)), 0);
+        expect(walks(inNine(2)), 0);
+        expect(
+          _siblingsOf(_engine.parse(inNine(2), options: _github).blocks, 'H2'),
+          <String>['H1', 'H2'],
+        );
+        final String disclosure =
+            '<details>\n<summary>S</summary>\n\n'
+            '${rawLists(11, 'ul', 'D')}\n\n</details>\n';
+        final MarkdownOptions folding = _github.copyWith(detailsBlocks: true);
+        final MarkdownDocument folded = _engine.parse(
+          disclosure,
+          options: folding,
+        );
+        expect(folded.blocks.single, isA<DetailsBlockNode>());
+        expect(walks(disclosure, folding), 0);
+        expect(_siblingsOf(folded.blocks, 'D11'), <String>['D10', 'D11']);
+        // A footnote definition holding an HTML block is walked whatever the
+        // block holds.
+        String inDefinition(int levels) =>
+            'x[^1]\n\n[^1]: Note\n\n    ${rawLists(levels, 'ol', 'O')}\n';
+        expect(walks(inDefinition(1)), 1);
+        expect(walks(inDefinition(10)), 1);
+      },
+    );
 
     // Mutations: read every block's mark whatever the document's bit says
     // (red: the workload reads one per top-level block); read a carried

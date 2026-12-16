@@ -10,7 +10,6 @@ import 'package:markdown_engine/src/ast.dart'
         rawAlignedHasExplicitAlign,
         rawAlignedIsCenterTag,
         rawHtmlBlockOptions,
-        resolveHtmlBlockFragment,
         sameHtmlResolutionOptions;
 import 'package:markdown_engine/src/security.dart'
     show
@@ -82,11 +81,27 @@ String _describe(MarkdownBlockNode b, String base) {
       'Aligned(${b.alignment.name}, ${rawAlignedAnchorId(b)}, ${_spanOf(b)})'
           '$id[${list(b.children)}]',
     ParagraphNode() => 'P(${_inlineText(b.children)}, ${_spanOf(b)})$id',
-    TableNode() =>
-      'Table(${b.rows.map((List<TableCellNode> r) => r.map((TableCellNode c) => _inlineText(c.children)).join('|')).join('/')})$id',
+    TableNode() => _describeTable(b, id, list),
     BlockQuoteNode() => 'Quote$id[${list(b.children)}]',
     _ => '${b.runtimeType}$id',
   };
+}
+
+String _describeTable(
+  TableNode b,
+  String id,
+  String Function(List<MarkdownBlockNode>) list,
+) {
+  final String rows = b.rows
+      .map(
+        (List<TableCellNode> r) =>
+            r.map((TableCellNode c) => _inlineText(c.children)).join('|'),
+      )
+      .join('/');
+  final String caps = b.captions.isEmpty
+      ? ''
+      : '{${b.captions.map(list).join('; ')}}';
+  return 'Table($rows)$caps$id';
 }
 
 HtmlBlockNode _htmlBlock(String source, MarkdownOptions options) =>
@@ -545,20 +560,16 @@ void main() {
   });
 
   group('captions in the AST', () {
-    const String engineInner =
-        'Aligned(center, null, L1)-b1[P(Cap, L1)-b2], Table(a)-b0';
+    const String engineInner = 'Table(a){P(Cap, L1)-b0}-b1';
 
-    // Mutations: leave the engine nested arm on the paragraph (the
-    // <blockquote> case fails); leave the engine row-less arm
-    // on the paragraph (the row-less cases fail); route the engine top-level
-    // table through `_convertBlockElement` (the top-level and <div> cases
-    // fail); build the paragraph before the aligned block in
-    // `_engineCaptionBlock` (the <blockquote> ids fail).
+    // Mutations: drop TableNode.captions in `_convertTable` (the engine-set
+    // cases lose `{P(Cap, L1)-b0}`); drop rowless captioned tables when
+    // `maxCols == 0` (the rowless cases fail).
     test('one case per resolver branch', () {
       for (final String name in <String>['caption-top', 'caption-div']) {
         expect(
           _resolved(_case(name), _engineSet),
-          'Aligned(center, null, L1)-h0[P(Cap, L1)-b2], Table(a)-h1',
+          'Table(a){P(Cap, L1)-b0}-h0',
           reason: name,
         );
         expect(
@@ -571,7 +582,7 @@ void main() {
       // table resolves as a top-level one.
       expect(
         _resolved(_case('caption-section'), _engineSet),
-        'Aligned(center, null, L1)-h0[P(Cap, L1)-b2], Table(a)-h1',
+        'Table(a){P(Cap, L1)-b0}-h0',
       );
       expect(
         _resolved(_case('caption-section'), _github),
@@ -589,7 +600,7 @@ void main() {
       );
       expect(
         _resolved(_case('caption-rowless-blockquote'), _engineSet),
-        'Quote-h0[Aligned(center, null, L1)-b0[P(Cap, L1)-b1]]',
+        'Quote-h0[Table(){P(Cap, L1)-b0}-b1]',
       );
       expect(
         _resolved(_case('caption-rowless-blockquote'), _github),
@@ -597,15 +608,14 @@ void main() {
       );
       expect(
         _resolved(_case('caption-rowless'), _engineSet),
-        'Aligned(center, null, L1)-h0[P(Cap, L1)-b1]',
+        'Table(){P(Cap, L1)-b0}-h0',
       );
       expect(_resolved(_case('caption-rowless'), _github), 'P(Cap, L1)-h0');
     });
 
-    // Mutation: route the engine top-level table through
-    // `_convertBlockElement` (the caption moves to `entries`, and the
-    // rendered text and block path lose it).
-    test('the caption has the table span and is read in reading order', () {
+    // Mutation: omit TableNode.captions from childBlockListsOf or renderedText
+    // (the rendered text and block path lose the caption).
+    test('caption lives on TableNode.captions in reading order', () {
       for (final String name in <String>[
         'caption-top',
         'caption-section',
@@ -616,7 +626,8 @@ void main() {
           options: _engineSet,
         );
         final HtmlBlockNode node = doc.blocks.single as HtmlBlockNode;
-        expect(resolveHtmlBlockFragment(node).entries, isNull, reason: name);
+        final TableNode table = node.resolvedBlocks.single as TableNode;
+        expect(table.captions, hasLength(1), reason: name);
         expect(
           doc.toPlainText(style: MarkdownTextStyle.rendered),
           startsWith('Cap'),
@@ -629,19 +640,16 @@ void main() {
           'Cap',
           reason: name,
         );
-        final AlignedBlockNode caption =
-            path[path.length - 2] as AlignedBlockNode;
-        expect(caption.alignment, TableAlignment.center, reason: name);
-        expect(caption.span, path.last.span, reason: name);
-        expect(caption.span.startLine, 1, reason: name);
+        expect(path[path.length - 2], same(table), reason: name);
+        expect(table.span.startLine, 1, reason: name);
         // The table's own span: from `<table` to the end of `</table>`.
         expect(
-          caption.span.startOffset,
+          table.span.startOffset,
           _case(name).indexOf('<table'),
           reason: name,
         );
         expect(
-          caption.span.endOffset,
+          table.span.endOffset,
           _case(name).indexOf('</table>') + '</table>'.length,
           reason: name,
         );
@@ -673,22 +681,22 @@ void main() {
     });
 
     // Mutation: do not count caption frames as cells.
-    test('a heading inside a caption takes no slug', () {
+    test('heading inside caption keeps block node while export skips id', () {
       final MarkdownDocument doc = _engine.parse(
         _case('caption-heading'),
         options: _engineSet,
       );
       final String out = doc.toHtml();
       expect(doc.outline.map((MarkdownOutlineItem o) => o.slug), <String>[
+        'caption-heading',
         'after',
       ]);
       expect(out, contains('<caption><h2>Caption heading</h2></caption>'));
       expect(out, contains('<h2 id="user-content-after">After</h2>'));
     });
 
-    // Mutation: the table reader keeping the last caption in place of the
-    // first.
-    test('every caption is kept in the export, the first in the AST', () {
+    // Mutation: keep only the first caption in `_convertTable`.
+    test('every caption is kept in DOM order in both export and AST', () {
       expect(
         html(_case('caption-two')),
         '<table><caption>One</caption><caption>Two</caption>'
@@ -696,7 +704,7 @@ void main() {
       );
       expect(
         _resolved(_case('caption-two'), _engineSet),
-        'Aligned(center, null, L1)-h0[P(One, L1)-b2], Table(a)-h1',
+        'Table(a){P(One, L1)-b0; P(Two, L1)-b1}-h0',
       );
     });
 
@@ -714,7 +722,7 @@ void main() {
       // writes into the caption.
       expect(
         _resolved(_case('caption-unclosed-tr'), _engineSet),
-        'Aligned(center, null, L1)-h0[P(Cap, L1)-b2], Table(a)-h1',
+        'Table(a){P(Cap, L1)-b0}-h0',
       );
       expect(
         html(_case('caption-unclosed-tr')),
@@ -722,7 +730,7 @@ void main() {
       );
       expect(
         _resolved(_case('caption-unclosed-cell-tbody'), _engineSet),
-        'Aligned(center, null, L1)-h0[P(A, L1)-b2], Table(x/a)-h1',
+        'Table(x/a){P(A, L1)-b0}-h0',
       );
       expect(
         html(_case('caption-unclosed-cell-tbody')),
@@ -734,17 +742,18 @@ void main() {
       // row `a`) or add `'caption'` (breaks `caption-unclosed-tr` above).
       expect(
         _resolved(_case('caption-unclosed-colgroup'), _engineSet),
-        'Aligned(center, null, L1)-h0[P(Cap, L1)-b2], Table(a)-h1',
+        'Table(a){P(Cap, L1)-b0}-h0',
       );
       expect(
         html(_case('caption-unclosed-colgroup')),
         '<table><caption>Cap</caption><tbody><tr><td>a</td></tr></tbody></table>',
       );
-      // A table inside the caption keeps its rows; once it closes, the row
-      // after it is the caption's again, as in the tree builder.
+      // A table inside the caption keeps its rows as a real nested TableNode;
+      // once it closes, the row after it is the caption's again, as in the
+      // tree builder.
       expect(
         _resolved(_case('caption-nested-table'), _engineSet),
-        'Aligned(center, null, L1)-h0[P(AxB, L1)-b2], Table(c/a)-h1',
+        'Table(c/a){P(A, L1)-b0, Table(x)-b1, P(B, L1)-b2}-h0',
       );
       expect(
         html(_case('caption-nested-table')),
@@ -786,13 +795,12 @@ void main() {
       // before the table and `z` starts a row of its own.
       expect(
         _resolved(_case('caption-in-cell'), _engineSet),
-        'P(y, L1)-h0, Aligned(center, null, L1)-h1[P(Cap, L1)-b3], '
-        'Table(x/z)-h2',
+        'P(y, L1)-h0, Table(x/z){P(Cap, L1)-b1}-h1',
       );
 
       expect(
         _resolved(_case('caption-row-before-cell'), _engineSet),
-        'Aligned(center, null, L1)-h0[P(Cap, L1)-b2], Table(a)-h1',
+        'Table(a){P(Cap, L1)-b0}-h0',
       );
       expect(
         html(_case('caption-row-before-cell')),
@@ -801,16 +809,16 @@ void main() {
 
       expect(
         _resolved(_case('caption-after-rows'), _engineSet),
-        'Aligned(center, null, L1)-h0[P(Cap, L1)-b2], Table(a)-h1',
+        'Table(a){P(Cap, L1)-b0}-h0',
       );
       expect(
         html(_case('caption-after-rows')),
         '<table><tbody><tr><td>a</td></tr></tbody><caption>Cap</caption></table>',
       );
 
-      // Unlisted wrapper elements inside `<table>` are traversed bounded by
-      // `maxHtmlBlockDepth`, resolving the nested caption under `_engineSet`
-      // and foster-parenting its text as a preceding paragraph under `_github`.
+      // Unlisted wrapper elements inside `<table>` resolve the nested caption
+      // under `_engineSet` and foster-parent its text as a preceding paragraph
+      // under `_github`.
       expect(
         html(_case('caption-in-unlisted-wrapper')),
         '<table><caption>X</caption><tbody><tr><td>a</td></tr></tbody></table>',
@@ -821,7 +829,7 @@ void main() {
       );
       expect(
         _resolved(_case('caption-in-unlisted-wrapper'), _engineSet),
-        'Aligned(center, null, L1)-h0[P(X, L1)-b2], Table(a)-h1',
+        'Table(a){P(X, L1)-b0}-h0',
       );
       expect(
         _resolved(_case('caption-in-unlisted-wrapper'), _github),
@@ -848,7 +856,7 @@ void main() {
       // so the view keeps every row.
       expect(
         _resolved(colgroupInCaptionTr, _engineSet),
-        'Aligned(center, null, L1)-h0[P(A, L1)-b2], Table(x/B/C)-h1',
+        'Table(x/B/C){P(A, L1)-b0}-h0',
       );
 
       const String colgroupInCaptionTd =
@@ -860,7 +868,7 @@ void main() {
       );
       expect(
         _resolved(colgroupInCaptionTd, _engineSet),
-        'Aligned(center, null, L1)-h0[P(A, L1)-b2], Table(x/B/C)-h1',
+        'Table(x/B/C){P(A, L1)-b0}-h0',
       );
 
       const String colgroupThenDirectCell =
@@ -871,15 +879,15 @@ void main() {
       );
       expect(
         _resolved(colgroupThenDirectCell, _engineSet),
-        'Aligned(center, null, L1)-h0[P(Cap, L1)-b2], Table(a)-h1',
+        'Table(a){P(Cap, L1)-b0}-h0',
       );
 
       // A `<div>` or `<blockquote>` met in a table is fostered before it, and
       // HTML5 clears the stack back to the table at `<caption>`, so the
-      // caption is the table's: centred under the engine set, its text
-      // fostered by the second pass under GitHub's, which unwraps it. The
-      // export, read by its frames, writes the wrapper's text before the
-      // table.
+      // caption is the table's: kept in TableNode.captions under the engine
+      // set, its text fostered by the second pass under GitHub's, which
+      // unwraps it. The export, read by its frames, writes the wrapper's text
+      // before the table.
       const String captionInAllowedDiv =
           '<table><div><caption>X</caption></div><tr><td>a</td></tr></table>';
       expect(
@@ -892,7 +900,7 @@ void main() {
       );
       expect(
         _resolved(captionInAllowedDiv, _engineSet),
-        'Aligned(center, null, L1)-h0[P(X, L1)-b2], Table(a)-h1',
+        'Table(a){P(X, L1)-b0}-h0',
       );
       expect(
         _resolved(captionInAllowedDiv, _github),
@@ -904,7 +912,7 @@ void main() {
           '<tr><td>a</td></tr></table>';
       expect(
         _resolved(captionInAllowedQuote, _engineSet),
-        'Aligned(center, null, L1)-h0[P(X, L1)-b2], Table(a)-h1',
+        'Table(a){P(X, L1)-b0}-h0',
       );
     });
   });
@@ -2054,7 +2062,7 @@ void main() {
           if (tag == 'caption') {
             expect(
               shape.first,
-              engine ? 'Aligned(center, null)[P(Cap)]' : 'Text(Cap)',
+              engine ? 'Table(a){P(Cap)}' : 'Text(Cap)',
               reason: '$tag $set',
             );
           } else {
@@ -2099,7 +2107,8 @@ void main() {
       final MarkdownDocument next = _engine.parse(_t, options: _engineSet);
       final MarkdownDocument reconciled = reconcileBlockIds(previous, next);
       final HtmlBlockNode block = reconciled.blocks.single as HtmlBlockNode;
-      expect(block.resolvedBlocks.first, isA<AlignedBlockNode>());
+      expect(block.resolvedBlocks.single, isA<TableNode>());
+      expect((block.resolvedBlocks.single as TableNode).captions, hasLength(1));
     });
   });
 
@@ -2111,18 +2120,15 @@ void main() {
       'extended': MarkdownOptions.extended(),
     };
 
-    // Mutations: build the paragraph before the aligned block in the nested
-    // `resolveHtml: false` branch (the <section> and <blockquote> ids swap)
-    // or in the row-less branch (the row-less ids swap); have the nested
-    // default branch emit the `resolveHtml` paragraph shape.
+    // Mutations: drop TableNode.captions when resolveHtml is false, or return
+    // null for rowless captioned tables.
     for (final MapEntry<String, MarkdownOptions> preset in presets.entries) {
       test('${preset.key}: nested, row-less and top-level captions', () {
         final MarkdownOptions options = preset.value;
-        const String inner =
-            'Aligned(center, null, zero)-b1[P(Cap, zero)-b2], Table(a)-b0';
+        const String inner = 'Table(a){P(Cap, zero)-b0}-b1';
         expect(
           _resolved('<section>$_t</section>', options),
-          'Aligned(none, null, zero)-h0[$inner]',
+          'Table(a){P(Cap, zero)-b0}-h0',
         );
         expect(
           _resolved('<blockquote>$_t</blockquote>', options),
@@ -2130,19 +2136,24 @@ void main() {
         );
         expect(
           _resolved('<blockquote>$_r</blockquote>', options),
-          'Quote-h0[Aligned(center, null, zero)-b0[P(Cap, zero)-b1]]',
+          'Quote-h0[Table(){P(Cap, zero)-b0}-b1]',
         );
         final HtmlBlockNode top = _htmlBlock('<div>$_t</div>', options);
-        expect(_resolved('<div>$_t</div>', options), 'Table(a)-h0');
+        expect(
+          _resolved('<div>$_t</div>', options),
+          'Table(a){P(Cap, zero)-b0}-h0',
+        );
+        final TableNode topTable = top.resolvedBlocks.single as TableNode;
+        expect(topTable.captions, hasLength(1));
         expect(
           _inlineText(
-            resolveHtmlBlockFragment(top).entries!.single.tableCaption!,
+            (topTable.captions.single.single as ParagraphNode).children,
           ),
           'Cap',
         );
         expect(
           _resolved('<div>$_r</div>', options),
-          'Aligned(center, null, zero)-h0[P(Cap, zero)-b1]',
+          'Table(){P(Cap, zero)-b0}-h0',
         );
       });
     }

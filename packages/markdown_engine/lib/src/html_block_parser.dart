@@ -8,33 +8,12 @@ import 'budgets.dart';
 import 'debug_counters.dart';
 import 'drawn_inline.dart';
 import 'entities.dart';
+import 'list_nesting.dart' show ListAncestry, spliceDirectOverDeepLists;
 import 'options.dart';
 import 'raw_inline_directive.dart';
 import 'security.dart';
 import 'text_source_map.dart';
 import 'unicode.dart';
-
-/// Single parsed top-level block emitted from an [HtmlBlockNode] fragment.
-@immutable
-final class HtmlBlockEntry {
-  /// Creates an [HtmlBlockEntry].
-  const HtmlBlockEntry(
-    this.block, {
-    this.tableCaption,
-    this.captionIsFostered = false,
-  });
-
-  /// Converted AST block node.
-  final MarkdownBlockNode block;
-
-  /// Optional parsed `<caption>` inline nodes when [block] is a [TableNode].
-  final List<MarkdownInlineNode>? tableCaption;
-
-  /// Whether [tableCaption] came from inside an allowed non-table wrapper
-  /// under `resolveHtml`, so it foster-parents as an uncentered paragraph
-  /// rather than attaching as the table's centered caption.
-  final bool captionIsFostered;
-}
 
 /// Cached result of resolving an [HtmlBlockNode] fragment in a single pass.
 @immutable
@@ -42,11 +21,11 @@ final class ResolvedHtmlFragment {
   /// Creates a [ResolvedHtmlFragment].
   const ResolvedHtmlFragment({
     required this.blocks,
-    this.entries,
     this.fallbackPlainText = '',
     this.hasHeadings = false,
     this.maxUlDepth = 0,
     this.maxOlDepth = 0,
+    this.inheritedListAncestry = ListAncestry.none,
   });
 
   /// Shared empty result for whitespace, comment, or stripped HTML fragments.
@@ -57,11 +36,6 @@ final class ResolvedHtmlFragment {
   /// Frozen top-level AST blocks (`HtmlBlockNode.resolvedBlocks`).
   final List<MarkdownBlockNode> blocks;
 
-  /// Frozen top-level entries populated solely when at least one top-level
-  /// [TableNode] carries a non-empty [HtmlBlockEntry.tableCaption], or `null`
-  /// when every top-level block renders directly from [blocks].
-  final List<HtmlBlockEntry>? entries;
-
   /// Trimmed entity-decoded plain text from post-comment/post-dangerous-tag
   /// text tokens when [blocks] is empty, or `''` otherwise.
   final String fallbackPlainText;
@@ -71,16 +45,15 @@ final class ResolvedHtmlFragment {
 
   /// The deepest nesting of `ul` elements the converter read in the
   /// fragment: 1 for a `ul` inside no other `ul`, 0 when it read none.
-  ///
-  /// A property of the literal, recorded whatever
-  /// `MarkdownOptions.listNesting` is, so a fragment carried from one parse
-  /// to the next keeps it. GitHub's list nesting reads it to skip a fragment
-  /// whose lists cannot reach the limit.
   final int maxUlDepth;
 
   /// The deepest nesting of `ol` elements the converter read in the
   /// fragment, as [maxUlDepth] counts `ul` elements.
   final int maxOlDepth;
+
+  /// The surrounding list ancestry under which this fragment was resolved
+  /// when GitHub list nesting is active.
+  final ListAncestry inheritedListAncestry;
 }
 
 int _debugHtmlFragmentParseCount = 0;
@@ -151,6 +124,7 @@ ResolvedHtmlFragment parseHtmlBlockFragment(
   MarkdownOptions options = const MarkdownOptions(),
   SourceSpan baseSpan = SourceSpan.zero,
   Int32List? literalMap,
+  ListAncestry inheritedListAncestry = ListAncestry.none,
   HeadingSlugBatch Function()? obtainSlugBatch,
   void Function()? onHeadingCreated,
   bool controlFree = false,
@@ -165,6 +139,7 @@ ResolvedHtmlFragment parseHtmlBlockFragment(
     options: options,
     baseSpan: baseSpan,
     literalMap: literalMap,
+    inheritedListAncestry: inheritedListAncestry,
     obtainSlugBatch: obtainSlugBatch,
     onHeadingCreated: onHeadingCreated,
     controlFree: controlFree,
@@ -185,6 +160,7 @@ ResolvedHtmlFragment parseHtmlBlockFragmentTransient(
   required MarkdownOptions options,
   required SourceSpan baseSpan,
   Int32List? literalMap,
+  ListAncestry inheritedListAncestry = ListAncestry.none,
 }) {
   assert(() {
     _debugTransientHtmlFragmentParseCount++;
@@ -196,6 +172,7 @@ ResolvedHtmlFragment parseHtmlBlockFragmentTransient(
     options: options,
     baseSpan: baseSpan,
     literalMap: literalMap,
+    inheritedListAncestry: inheritedListAncestry,
   );
 }
 
@@ -205,6 +182,7 @@ ResolvedHtmlFragment _parseHtmlBlockFragmentBody(
   required MarkdownOptions options,
   required SourceSpan baseSpan,
   Int32List? literalMap,
+  ListAncestry inheritedListAncestry = ListAncestry.none,
   HeadingSlugBatch Function()? obtainSlugBatch,
   void Function()? onHeadingCreated,
   bool controlFree = false,
@@ -264,6 +242,7 @@ ResolvedHtmlFragment _parseHtmlBlockFragmentBody(
       literal: trimmed,
       names: tree.names,
       spans: spans,
+      inheritedListAncestry: inheritedListAncestry,
       obtainSlugBatch: obtainSlugBatch,
       onHeadingCreated: onHeadingCreated,
       controlFree: controlFree,
@@ -4851,18 +4830,45 @@ final class _HtmlLinkContext {
 
 typedef _MappedTextRange = ({int start, int end, int startLine, int endLine});
 
+typedef _PendingListItem = ({
+  HtmlElement elem,
+  List<HtmlNode> contentNodes,
+  List<HtmlNode> attachedBare,
+  bool hasDirectP,
+});
+
+typedef _ConvertedListItem = ({
+  HtmlElement elem,
+  List<MarkdownBlockNode> blocks,
+  bool tight,
+});
+
+typedef _RawTableCell = ({
+  List<HtmlNode> nodes,
+  bool copied,
+  TableAlignment alignment,
+  int colspan,
+  int rowspan,
+  bool isTh,
+  SourceSpan span,
+});
+
 final class _ParsedCell {
   const _ParsedCell({
     required this.children,
     required this.alignment,
     required this.colspan,
+    required this.rowspan,
     required this.isTh,
+    this.blocks = const <MarkdownBlockNode>[],
     this.span = SourceSpan.zero,
   });
 
   final List<MarkdownInlineNode> children;
+  final List<MarkdownBlockNode> blocks;
   final TableAlignment alignment;
   final int colspan;
+  final int rowspan;
   final bool isTh;
   final SourceSpan span;
 }
@@ -4915,8 +4921,9 @@ final class _HtmlLiteralSpans {
 /// builds under the legacy profile, unfiltered.
 ///
 /// The marker of a tag met past an HTML depth bound ([htmlSkippedTagOf])
-/// draws nothing: every walk skips it, and the text past a bound is in the
-/// deepest open element, where the walk draws it.
+/// ends the current inline run in flow content when it stands for a
+/// non-phrasing element, inserts a word boundary in phrasing walks, and adds
+/// nothing when it stands for a phrasing element.
 final class _HtmlAstBuilder {
   _HtmlAstBuilder({
     required this.parentBlockId,
@@ -4925,14 +4932,12 @@ final class _HtmlAstBuilder {
     required this.literal,
     required this.names,
     required this.spans,
+    required this.inheritedListAncestry,
     this.obtainSlugBatch,
     this.onHeadingCreated,
     required this.controlFree,
   }) : sanitizeUrls = options.sanitizeUrls,
-       urlPolicy = options.urlPolicy,
-       _inlineWalkBound = options.resolveHtml
-           ? 2 * budgets.maxHtmlBlockDepth + budgets.maxHtmlInlineDepth
-           : budgets.maxHtmlBlockDepth;
+       urlPolicy = options.urlPolicy;
 
   final String parentBlockId;
 
@@ -4943,13 +4948,8 @@ final class _HtmlAstBuilder {
   /// The names of the converted tree's elements by tag id.
   final HtmlTagNames names;
 
-  /// How deep an inline walk goes. Under [MarkdownOptions.resolveHtml] it
-  /// is past the deepest a tree the builder bounds can nest, where each
-  /// block level takes at most two steps of the walk and each inline level
-  /// one, so no text the tree holds is left undrawn; with it off it is
-  /// [MarkdownBudgets.maxHtmlBlockDepth], the walk's bound for every level,
-  /// as 0.2.1's view counts it.
-  final int _inlineWalkBound;
+  /// The surrounding list ancestry for GitHub list nesting.
+  final ListAncestry inheritedListAncestry;
 
   /// Whether the fragment comes from a document whose normalized source has
   /// no control site ([firstGithubControlSite]), so the text and author ids
@@ -4993,6 +4993,10 @@ final class _HtmlAstBuilder {
   /// The `ul` and `ol` elements open around the list being converted.
   int _ulDepth = 0;
   int _olDepth = 0;
+
+  /// Ordered flags of enclosing HTML lists so a standalone `<li>` inherits the
+  /// nearest enclosing list's kind (`false` when none).
+  final List<bool> _enclosingListOrdered = <bool>[];
 
   /// The deepest [_ulDepth] and [_olDepth] the conversion reached
   /// ([ResolvedHtmlFragment.maxUlDepth], [ResolvedHtmlFragment.maxOlDepth]).
@@ -5042,6 +5046,35 @@ final class _HtmlAstBuilder {
     node.startLineDelta,
     node.endLineDelta,
   );
+
+  SourceSpan _spanForNode(HtmlNode node) => _spanForLiteralRange(
+    node.literalStart,
+    node.literalEnd,
+    node.startLineDelta,
+    node.endLineDelta,
+  );
+
+  bool _isBlockLevelSkippedTag(_HtmlSkippedTag marker) =>
+      (_htmlTagFactsOf(marker.tagId) & _phrasingFact) == 0;
+
+  void _appendSkippedWordBoundary(
+    _HtmlSkippedTag marker,
+    List<MarkdownInlineNode> out,
+  ) {
+    if (!_isBlockLevelSkippedTag(marker) || out.isEmpty || !_canAddInline) {
+      return;
+    }
+    if (_inlineEndsWithBoundarySpace(out.last)) {
+      return;
+    }
+    final SourceSpan markerSpan = _spanForNode(marker);
+    _inlineCount++;
+    out.add(
+      markerSpan == SourceSpan.zero
+          ? const TextNode(' ')
+          : TextNode(' ', span: markerSpan),
+    );
+  }
 
   SourceSpan _spanForLiteralSubRange(
     int subStart,
@@ -5332,62 +5365,31 @@ final class _HtmlAstBuilder {
   );
 
   ResolvedHtmlFragment? convertRoot(HtmlElement root) {
-    final List<HtmlBlockEntry> rawEntries = <HtmlBlockEntry>[];
-    _collectTopLevelEntries(
-      root.children,
-      out: rawEntries,
-      activeLink: null,
-      depth: 0,
-    );
-    if (rawEntries.isEmpty) {
+    final List<MarkdownBlockNode> rawBlocks = <MarkdownBlockNode>[];
+    _collectTopLevelBlocks(root.children, out: rawBlocks, activeLink: null);
+    if (rawBlocks.isEmpty) {
       return null;
     }
-    bool hasAnyTopCaption = false;
-    final List<MarkdownBlockNode> blocks = <MarkdownBlockNode>[];
-    for (int idx = 0; idx < rawEntries.length; idx++) {
-      final HtmlBlockEntry entry = rawEntries[idx];
-      final String topId = '$parentBlockId-h$idx';
-      final MarkdownBlockNode rebound = _withBlockId(entry.block, topId);
-      blocks.add(rebound);
-      if (!hasAnyTopCaption &&
-          rebound is TableNode &&
-          entry.tableCaption != null &&
-          entry.tableCaption!.isNotEmpty) {
-        hasAnyTopCaption = true;
-      }
-    }
-    final List<MarkdownBlockNode> frozenBlocks = _freezeBlocks(blocks);
-    if (!hasAnyTopCaption) {
-      return ResolvedHtmlFragment(
-        blocks: frozenBlocks,
-        hasHeadings: _hasHeadings,
-        maxUlDepth: _maxUlDepth,
-        maxOlDepth: _maxOlDepth,
-      );
-    }
-    final List<HtmlBlockEntry> indexed = <HtmlBlockEntry>[
-      for (int idx = 0; idx < rawEntries.length; idx++)
-        HtmlBlockEntry(
-          frozenBlocks[idx],
-          tableCaption: rawEntries[idx].tableCaption,
-        ),
+    final List<MarkdownBlockNode> blocks = <MarkdownBlockNode>[
+      for (int idx = 0; idx < rawBlocks.length; idx++)
+        _withBlockId(rawBlocks[idx], '$parentBlockId-h$idx'),
     ];
     return ResolvedHtmlFragment(
-      blocks: frozenBlocks,
-      entries: freezeFreshList<HtmlBlockEntry>(indexed),
+      blocks: _freezeBlocks(blocks),
       hasHeadings: _hasHeadings,
       maxUlDepth: _maxUlDepth,
       maxOlDepth: _maxOlDepth,
+      inheritedListAncestry: inheritedListAncestry,
     );
   }
 
   MarkdownBlockNode _withBlockId(MarkdownBlockNode node, String newId) {
     switch (node) {
       case ParagraphNode():
-        return createFrozenParagraphNode(
+        return rebindFrozenParagraphNode(
+          node,
           blockId: newId,
           children: rawParagraphInlines(node),
-          span: node.span,
         );
       case HeadingNode():
         return rebindFrozenHeadingNode(node, blockId: newId);
@@ -5424,6 +5426,7 @@ final class _HtmlAstBuilder {
           blockId: newId,
           headers: rawTableHeaders(node),
           rows: rawTableRows(node),
+          captions: rawTableCaptions(node),
         );
       case ThematicBreakNode():
         return createFrozenThematicBreakNode(blockId: newId, span: node.span);
@@ -5464,13 +5467,12 @@ final class _HtmlAstBuilder {
     }
   }
 
-  void _collectTopLevelEntries(
+  void _collectTopLevelBlocks(
     List<HtmlNode> nodes, {
-    required List<HtmlBlockEntry> out,
+    required List<MarkdownBlockNode> out,
     required _HtmlLinkContext? activeLink,
-    required int depth,
   }) {
-    if (depth >= budgets.maxHtmlBlockDepth || !_canAddBlock) {
+    if (!_canAddBlock) {
       return;
     }
     final List<HtmlNode> pendingInlines = <HtmlNode>[];
@@ -5484,18 +5486,15 @@ final class _HtmlAstBuilder {
       final List<MarkdownInlineNode> inlines = _buildNormalizedInlines(
         pendingInlines,
         activeLink: activeLink,
-        depth: depth + 1,
       );
       pendingInlines.clear();
       if (inlines.isNotEmpty) {
         _blockCount++;
         out.add(
-          HtmlBlockEntry(
-            createFrozenParagraphNode(
-              blockId: _nextNestedBlockId(parentBlockId),
-              children: inlines,
-              span: span,
-            ),
+          createAnonymousParagraphNode(
+            blockId: _nextNestedBlockId(parentBlockId),
+            children: inlines,
+            span: span,
           ),
         );
       }
@@ -5507,6 +5506,9 @@ final class _HtmlAstBuilder {
       }
       switch (node) {
         case _HtmlSkippedTag():
+          if (_isBlockLevelSkippedTag(node)) {
+            flushPendingInlines();
+          }
           continue;
         case HtmlElement() when _isBlockElement(node):
           flushPendingInlines();
@@ -5514,14 +5516,13 @@ final class _HtmlAstBuilder {
               _elemAlignment(node) == TableAlignment.none) {
             final String? elemId = _resolveHtml ? _extractCleanId(node) : null;
             final int beforeCount = out.length;
-            _collectTopLevelEntries(
+            _collectTopLevelBlocks(
               node.children,
               out: out,
               activeLink: activeLink,
-              depth: depth + 1,
             );
             if (elemId != null) {
-              _attachAnchorToEntries(
+              _attachAnchorToBlocks(
                 out,
                 startIndex: beforeCount,
                 anchorId: elemId,
@@ -5536,14 +5537,13 @@ final class _HtmlAstBuilder {
                 ? (_extractCleanId(node) ?? _extractCleanName(node))
                 : _extractAnchorId(node);
             final int beforeCount = out.length;
-            _collectTopLevelEntries(
+            _collectTopLevelBlocks(
               node.children,
               out: out,
               activeLink: childLink,
-              depth: depth + 1,
             );
             if (anchorId != null) {
-              _attachAnchorToEntries(
+              _attachAnchorToBlocks(
                 out,
                 startIndex: beforeCount,
                 anchorId: anchorId,
@@ -5553,29 +5553,16 @@ final class _HtmlAstBuilder {
             }
           } else {
             final int beforeCount = out.length;
-            if (_resolveHtml && _nameOf(node) == 'table') {
-              _emitTableTopEntries(
-                node,
-                out: out,
-                idPrefix: parentBlockId,
-                activeLink: activeLink,
-                depth: depth + 1,
-              );
-            } else {
-              final HtmlBlockEntry? entry = _convertBlockElement(
-                node,
-                idPrefix: parentBlockId,
-                activeLink: activeLink,
-                depth: depth + 1,
-              );
-              if (entry != null) {
-                out.add(entry);
-              }
-            }
+            _appendBlockElement(
+              node,
+              out: out,
+              idPrefix: parentBlockId,
+              activeLink: activeLink,
+            );
             if (_resolveHtml && !_headingTags.contains(_nameOf(node))) {
               final String? elemId = _extractCleanId(node);
               if (elemId != null) {
-                _attachElementIdToEntries(
+                _attachElementIdToBlocks(
                   out,
                   startIndex: beforeCount,
                   elemId: elemId,
@@ -5591,37 +5578,6 @@ final class _HtmlAstBuilder {
       }
     }
     flushPendingInlines();
-  }
-
-  void _attachElementIdToEntries(
-    List<HtmlBlockEntry> out, {
-    required int startIndex,
-    required String elemId,
-    required String idPrefix,
-    required SourceSpan span,
-  }) {
-    if (out.length == startIndex + 1) {
-      final HtmlBlockEntry only = out[startIndex];
-      final MarkdownBlockNode block = only.block;
-      if (block is AlignedBlockNode && rawAlignedAnchorId(block) == null) {
-        out[startIndex] = HtmlBlockEntry(
-          rebindFrozenAlignedBlock(
-            block,
-            children: rawAlignedChildren(block),
-            anchorId: elemId,
-          ),
-          tableCaption: only.tableCaption,
-        );
-        return;
-      }
-    }
-    _attachAnchorToEntries(
-      out,
-      startIndex: startIndex,
-      anchorId: elemId,
-      idPrefix: idPrefix,
-      span: span,
-    );
   }
 
   void _attachElementIdToBlocks(
@@ -5655,9 +5611,8 @@ final class _HtmlAstBuilder {
     List<HtmlNode> nodes, {
     required String idPrefix,
     required _HtmlLinkContext? activeLink,
-    required int depth,
   }) {
-    if (depth >= budgets.maxHtmlBlockDepth || !_canAddBlock) {
+    if (!_canAddBlock) {
       return emptyFrozenBlockList;
     }
     final List<MarkdownBlockNode> out = <MarkdownBlockNode>[];
@@ -5672,13 +5627,12 @@ final class _HtmlAstBuilder {
       final List<MarkdownInlineNode> inlines = _buildNormalizedInlines(
         pendingInlines,
         activeLink: activeLink,
-        depth: depth + 1,
       );
       pendingInlines.clear();
       if (inlines.isNotEmpty) {
         _blockCount++;
         out.add(
-          createFrozenParagraphNode(
+          createAnonymousParagraphNode(
             blockId: _nextNestedBlockId(idPrefix),
             children: inlines,
             span: span,
@@ -5693,6 +5647,9 @@ final class _HtmlAstBuilder {
       }
       switch (node) {
         case _HtmlSkippedTag():
+          if (_isBlockLevelSkippedTag(node)) {
+            flushPendingInlines();
+          }
           continue;
         case HtmlElement() when _isBlockElement(node):
           flushPendingInlines();
@@ -5714,7 +5671,6 @@ final class _HtmlAstBuilder {
                 node.children,
                 idPrefix: idPrefix,
                 activeLink: activeLink,
-                depth: depth + 1,
               ),
             );
             if (elemId != null) {
@@ -5738,7 +5694,6 @@ final class _HtmlAstBuilder {
                 node.children,
                 idPrefix: idPrefix,
                 activeLink: childLink,
-                depth: depth + 1,
               ),
             );
             if (anchorId != null) {
@@ -5752,54 +5707,12 @@ final class _HtmlAstBuilder {
             }
           } else {
             final int beforeCount = out.length;
-            final HtmlBlockEntry? entry = _convertBlockElement(
+            _appendBlockElement(
               node,
+              out: out,
               idPrefix: idPrefix,
               activeLink: activeLink,
-              depth: depth + 1,
             );
-            if (entry != null) {
-              if (entry.block is TableNode &&
-                  entry.tableCaption != null &&
-                  entry.tableCaption!.isNotEmpty &&
-                  _canAddBlock) {
-                _blockCount++;
-                if (_resolveHtml) {
-                  out.add(
-                    !entry.captionIsFostered
-                        ? _engineCaptionBlock(
-                            entry.tableCaption!,
-                            span: entry.block.span,
-                            idPrefix: idPrefix,
-                          )
-                        : createFrozenParagraphNode(
-                            blockId: _nextNestedBlockId(idPrefix),
-                            children: entry.tableCaption!,
-                            span: entry.block.span,
-                          ),
-                  );
-                } else {
-                  out.add(
-                    createFrozenAlignedBlockNode(
-                      blockId: _nextNestedBlockId(idPrefix),
-                      alignment: TableAlignment.center,
-                      children: _freezeBlocks(<MarkdownBlockNode>[
-                        createFrozenParagraphNode(
-                          blockId: _nextNestedBlockId(idPrefix),
-                          children: entry.tableCaption!,
-                          span: entry.block.span,
-                        ),
-                      ]),
-                      anchorId: null,
-                      span: entry.block.span,
-                      scope: AlignedBlockScope.div,
-                      direction: HtmlDirection.none,
-                    ),
-                  );
-                }
-              }
-              out.add(entry.block);
-            }
             if (_resolveHtml && !_headingTags.contains(_nameOf(node))) {
               final String? elemId = _extractCleanId(node);
               if (elemId != null) {
@@ -5845,51 +5758,6 @@ final class _HtmlAstBuilder {
       ]),
       span: span,
     );
-  }
-
-  void _attachAnchorToEntries(
-    List<HtmlBlockEntry> out, {
-    required int startIndex,
-    required String anchorId,
-    required String idPrefix,
-    SourceSpan span = SourceSpan.zero,
-  }) {
-    if (!_canAddInline) {
-      return;
-    }
-    if (out.length > startIndex) {
-      final HtmlBlockEntry firstEntry = out[startIndex];
-      final MarkdownBlockNode? attached = _prependAnchorToBlock(
-        firstEntry.block,
-        anchorId,
-        span: span,
-      );
-      if (attached != null) {
-        _inlineCount++;
-        out[startIndex] = HtmlBlockEntry(
-          attached,
-          tableCaption: firstEntry.tableCaption,
-        );
-        return;
-      }
-      final ParagraphNode? fallback = _createAnchorFallbackParagraph(
-        idPrefix,
-        anchorId,
-        span: span,
-      );
-      if (fallback != null) {
-        out.insert(startIndex, HtmlBlockEntry(fallback));
-      }
-      return;
-    }
-    final ParagraphNode? fallback = _createAnchorFallbackParagraph(
-      idPrefix,
-      anchorId,
-      span: span,
-    );
-    if (fallback != null) {
-      out.add(HtmlBlockEntry(fallback));
-    }
   }
 
   void _attachAnchorToBlocks(
@@ -5967,13 +5835,12 @@ final class _HtmlAstBuilder {
     );
     switch (block) {
       case ParagraphNode():
-        return createFrozenParagraphNode(
-          blockId: block.blockId,
+        return rebindFrozenParagraphNode(
+          block,
           children: _freezeInlines(<MarkdownInlineNode>[
             anchor,
             ...rawParagraphInlines(block),
           ]),
-          span: block.span,
         );
       case HeadingNode():
         return rebindFrozenHeadingNode(
@@ -6119,39 +5986,35 @@ final class _HtmlAstBuilder {
       case TableNode():
         final List<TableCellNode> headers = rawTableHeaders(block);
         final List<List<TableCellNode>> rows = rawTableRows(block);
+        final List<List<MarkdownBlockNode>> captions = rawTableCaptions(block);
         if (headers.isNotEmpty) {
           final TableCellNode first = headers.first;
           return rebindFrozenTable(
             block,
             headers: _freezeCells(<TableCellNode>[
-              createFrozenTableCellNode(
+              rebindFrozenTableCell(
+                first,
                 children: _freezeInlines(<MarkdownInlineNode>[
                   anchor,
                   ...rawTableCellInlines(first),
                 ]),
-                alignment: first.alignment,
-                span: first.span,
-                colspan: first.colspan,
-                isHtmlHeaderCell: rawTableCellIsHtmlHeader(first),
               ),
               ...headers.skip(1),
             ]),
             rows: rows,
+            captions: captions,
           );
         }
         if (rows.isNotEmpty && rows.first.isNotEmpty) {
           final List<TableCellNode> firstRow = rows.first;
           final TableCellNode firstCell = firstRow.first;
           final List<TableCellNode> updatedRow = _freezeCells(<TableCellNode>[
-            createFrozenTableCellNode(
+            rebindFrozenTableCell(
+              firstCell,
               children: _freezeInlines(<MarkdownInlineNode>[
                 anchor,
                 ...rawTableCellInlines(firstCell),
               ]),
-              alignment: firstCell.alignment,
-              span: firstCell.span,
-              colspan: firstCell.colspan,
-              isHtmlHeaderCell: rawTableCellIsHtmlHeader(firstCell),
             ),
             ...firstRow.skip(1),
           ]);
@@ -6162,7 +6025,31 @@ final class _HtmlAstBuilder {
               updatedRow,
               ...rows.skip(1),
             ]),
+            captions: captions,
           );
+        }
+        if (captions.isNotEmpty && captions.first.isNotEmpty) {
+          final MarkdownBlockNode? attached = _prependAnchorToBlock(
+            captions.first.first,
+            anchorId,
+            span: span,
+          );
+          if (attached != null) {
+            return rebindFrozenTable(
+              block,
+              headers: headers,
+              rows: rows,
+              captions: freezeFreshList<List<MarkdownBlockNode>>(
+                <List<MarkdownBlockNode>>[
+                  _freezeBlocks(<MarkdownBlockNode>[
+                    attached,
+                    ...captions.first.skip(1),
+                  ]),
+                  ...captions.skip(1),
+                ],
+              ),
+            );
+          }
         }
         return null;
       case DefinitionListNode():
@@ -6197,95 +6084,27 @@ final class _HtmlAstBuilder {
     }
   }
 
-  void _emitTableTopEntries(
-    HtmlElement tableElem, {
-    required List<HtmlBlockEntry> out,
-    required String idPrefix,
-    required _HtmlLinkContext? activeLink,
-    required int depth,
-  }) {
-    final HtmlBlockEntry? entry = _convertTable(
-      tableElem,
-      idPrefix: idPrefix,
-      activeLink: activeLink,
-      depth: depth,
-    );
-    if (entry == null) {
-      return;
-    }
-    if (entry.block is TableNode &&
-        entry.tableCaption != null &&
-        entry.tableCaption!.isNotEmpty &&
-        _canAddBlock) {
-      _blockCount++;
-      out.add(
-        HtmlBlockEntry(
-          !entry.captionIsFostered
-              ? _engineCaptionBlock(
-                  entry.tableCaption!,
-                  span: entry.block.span,
-                  idPrefix: idPrefix,
-                )
-              : createFrozenParagraphNode(
-                  blockId: _nextNestedBlockId(idPrefix),
-                  children: entry.tableCaption!,
-                  span: entry.block.span,
-                ),
-        ),
-      );
-      out.add(HtmlBlockEntry(entry.block));
-      return;
-    }
-    out.add(entry);
-  }
-
-  /// The block a table's caption [caption] resolves to under the engine tag
-  /// set: a centred block holding one paragraph, both over the table's
-  /// [span], the block's id allocated before the paragraph's. A caption's
-  /// attributes have no place in the AST, so the block has no anchor.
-  AlignedBlockNode _engineCaptionBlock(
-    List<MarkdownInlineNode> caption, {
-    required SourceSpan span,
-    required String idPrefix,
-  }) {
-    final String blockId = _nextNestedBlockId(idPrefix);
-    return createFrozenAlignedBlockNode(
-      blockId: blockId,
-      alignment: TableAlignment.center,
-      children: _freezeBlocks(<MarkdownBlockNode>[
-        createFrozenParagraphNode(
-          blockId: _nextNestedBlockId(idPrefix),
-          children: caption,
-          span: span,
-        ),
-      ]),
-      anchorId: null,
-      span: span,
-      scope: AlignedBlockScope.div,
-      direction: HtmlDirection.none,
-    );
-  }
-
-  HtmlBlockEntry? _convertBlockElement(
+  void _appendBlockElement(
     HtmlElement elem, {
+    required List<MarkdownBlockNode> out,
     required String idPrefix,
     required _HtmlLinkContext? activeLink,
-    required int depth,
   }) {
-    if (depth >= budgets.maxHtmlBlockDepth || !_canAddBlock) {
-      return null;
+    if (!_canAddBlock) {
+      return;
     }
     final String tag = _nameOf(elem);
     final SourceSpan elemSpan = _spanForElement(elem);
 
     if (tag == 'hr') {
       _blockCount++;
-      return HtmlBlockEntry(
+      out.add(
         createFrozenThematicBreakNode(
           blockId: _nextNestedBlockId(idPrefix),
           span: elemSpan,
         ),
       );
+      return;
     }
 
     if (tag == 'pre') {
@@ -6295,11 +6114,10 @@ final class _HtmlAstBuilder {
       final String? language = _extractPreLanguage(elem);
       final String literal = _extractVerbatimPreText(
         elem,
-        maxDepth: budgets.maxHtmlBlockDepth,
         writtenIn: _resolveHtml ? null : this.literal,
       );
       _blockCount++;
-      return HtmlBlockEntry(
+      out.add(
         createFrozenCodeBlockNode(
           blockId: _nextNestedBlockId(idPrefix),
           literal: literal,
@@ -6308,35 +6126,46 @@ final class _HtmlAstBuilder {
           span: elemSpan,
         ),
       );
+      return;
     }
 
     if (tag == 'table') {
-      return _convertTable(
+      final TableNode? table = _convertTable(
         elem,
         idPrefix: idPrefix,
         activeLink: activeLink,
-        depth: depth,
       );
+      if (table != null) {
+        out.add(table);
+      }
+      return;
     }
 
     if (tag == 'dl') {
-      final DefinitionListNode? dl = _convertDefinitionList(
+      _appendDefinitionList(
         elem,
+        out: out,
         idPrefix: idPrefix,
         activeLink: activeLink,
-        depth: depth,
       );
-      return dl == null ? null : HtmlBlockEntry(dl);
+      return;
     }
 
     if (tag == 'ul' || tag == 'ol') {
-      final ListNode? list = _convertList(
+      _appendList(elem, out: out, idPrefix: idPrefix, activeLink: activeLink);
+      return;
+    }
+
+    if (tag == 'li') {
+      final ListNode? list = _convertStandaloneListItem(
         elem,
         idPrefix: idPrefix,
         activeLink: activeLink,
-        depth: depth,
       );
-      return list == null ? null : HtmlBlockEntry(list);
+      if (list != null) {
+        out.add(list);
+      }
+      return;
     }
 
     if (tag == 'blockquote') {
@@ -6344,37 +6173,43 @@ final class _HtmlAstBuilder {
         elem.children,
         idPrefix: idPrefix,
         activeLink: activeLink,
-        depth: depth + 1,
       );
       if (children.isEmpty || !_canAddBlock) {
-        return null;
+        return;
       }
       _blockCount++;
-      return HtmlBlockEntry(
+      out.add(
         createFrozenBlockQuoteNode(
           blockId: _nextNestedBlockId(idPrefix),
           children: children,
           span: elemSpan,
         ),
       );
+      return;
     }
 
     if (tag == 'details') {
-      return _convertDetails(
+      final DetailsBlockNode? details = _convertDetails(
         elem,
         idPrefix: idPrefix,
         activeLink: activeLink,
-        depth: depth,
       );
+      if (details != null) {
+        out.add(details);
+      }
+      return;
     }
 
     if (tag == 'figure') {
-      return _convertFigure(
+      final FigureBlockNode? figure = _convertFigure(
         elem,
         idPrefix: idPrefix,
         activeLink: activeLink,
-        depth: depth,
       );
+      if (figure != null) {
+        out.add(figure);
+      }
+      return;
     }
 
     if (_headingTags.contains(tag)) {
@@ -6382,10 +6217,9 @@ final class _HtmlAstBuilder {
       final List<MarkdownInlineNode> inlines = _buildNormalizedInlines(
         elem.children,
         activeLink: activeLink,
-        depth: depth + 1,
       );
       if (!_canAddBlock) {
-        return null;
+        return;
       }
       final String? explicitId = _resolveHtml
           ? _extractCleanId(elem)
@@ -6430,7 +6264,7 @@ final class _HtmlAstBuilder {
       final TableAlignment align = _elemAlignment(elem);
       if (align != TableAlignment.none && _canAddBlock) {
         _blockCount++;
-        return HtmlBlockEntry(
+        out.add(
           _alignedByAttribute(
             align: align,
             children: _freezeBlocks(<MarkdownBlockNode>[heading]),
@@ -6438,8 +6272,10 @@ final class _HtmlAstBuilder {
             idPrefix: idPrefix,
           ),
         );
+        return;
       }
-      return HtmlBlockEntry(heading);
+      out.add(heading);
+      return;
     }
 
     if (tag == 'p') {
@@ -6451,14 +6287,13 @@ final class _HtmlAstBuilder {
           elem.children,
           idPrefix: idPrefix,
           activeLink: activeLink,
-          depth: depth + 1,
         );
         if (children.isEmpty || !_canAddBlock) {
-          return null;
+          return;
         }
         if (align != TableAlignment.none) {
           _blockCount++;
-          return HtmlBlockEntry(
+          out.add(
             _alignedByAttribute(
               align: align,
               children: children,
@@ -6466,12 +6301,14 @@ final class _HtmlAstBuilder {
               idPrefix: idPrefix,
             ),
           );
+          return;
         }
         if (children.length == 1) {
-          return HtmlBlockEntry(children.first);
+          out.add(children.first);
+          return;
         }
         _blockCount++;
-        return HtmlBlockEntry(
+        out.add(
           createFrozenAlignedBlockNode(
             blockId: _nextNestedBlockId(idPrefix),
             alignment: TableAlignment.left,
@@ -6482,14 +6319,14 @@ final class _HtmlAstBuilder {
             direction: HtmlDirection.none,
           ),
         );
+        return;
       }
       final List<MarkdownInlineNode> inlines = _buildNormalizedInlines(
         elem.children,
         activeLink: activeLink,
-        depth: depth + 1,
       );
       if (inlines.isEmpty || !_canAddBlock) {
-        return null;
+        return;
       }
       _blockCount++;
       final ParagraphNode para = createFrozenParagraphNode(
@@ -6499,7 +6336,7 @@ final class _HtmlAstBuilder {
       );
       if (align != TableAlignment.none && _canAddBlock) {
         _blockCount++;
-        return HtmlBlockEntry(
+        out.add(
           _alignedByAttribute(
             align: align,
             children: _freezeBlocks(<MarkdownBlockNode>[para]),
@@ -6507,8 +6344,10 @@ final class _HtmlAstBuilder {
             idPrefix: idPrefix,
           ),
         );
+        return;
       }
-      return HtmlBlockEntry(para);
+      out.add(para);
+      return;
     }
 
     if (tag == 'center') {
@@ -6516,13 +6355,12 @@ final class _HtmlAstBuilder {
         elem.children,
         idPrefix: idPrefix,
         activeLink: activeLink,
-        depth: depth + 1,
       );
       if (children.isEmpty || !_canAddBlock) {
-        return null;
+        return;
       }
       _blockCount++;
-      return HtmlBlockEntry(
+      out.add(
         createFrozenAlignedBlockNode(
           blockId: _nextNestedBlockId(idPrefix),
           alignment: TableAlignment.center,
@@ -6533,6 +6371,7 @@ final class _HtmlAstBuilder {
           direction: HtmlDirection.none,
         ),
       );
+      return;
     }
 
     // `div`, `section`, `article`, `header`, `footer`, `main`, `aside`, etc.
@@ -6541,14 +6380,13 @@ final class _HtmlAstBuilder {
       elem.children,
       idPrefix: idPrefix,
       activeLink: activeLink,
-      depth: depth + 1,
     );
     if (children.isEmpty || !_canAddBlock) {
-      return null;
+      return;
     }
     if (align != TableAlignment.none) {
       _blockCount++;
-      return HtmlBlockEntry(
+      out.add(
         _alignedByAttribute(
           align: align,
           children: children,
@@ -6556,12 +6394,14 @@ final class _HtmlAstBuilder {
           idPrefix: idPrefix,
         ),
       );
+      return;
     }
     if (children.length == 1) {
-      return HtmlBlockEntry(children.first);
+      out.add(children.first);
+      return;
     }
     _blockCount++;
-    return HtmlBlockEntry(
+    out.add(
       createFrozenAlignedBlockNode(
         blockId: _nextNestedBlockId(idPrefix),
         alignment: TableAlignment.none,
@@ -6574,18 +6414,18 @@ final class _HtmlAstBuilder {
     );
   }
 
-  HtmlBlockEntry? _convertDetails(
+  DetailsBlockNode? _convertDetails(
     HtmlElement elem, {
     required String idPrefix,
     required _HtmlLinkContext? activeLink,
-    required int depth,
   }) {
     if (!_canAddBlock) {
       return null;
     }
     final bool initiallyOpen = elem.attr('open') != null;
     List<MarkdownInlineNode> summaryInlines = emptyFrozenInlineList;
-    final List<HtmlNode> bodyNodes = <HtmlNode>[];
+    final List<HtmlNode> beforeSummary = <HtmlNode>[];
+    final List<HtmlNode> afterSummary = <HtmlNode>[];
     bool foundSummary = false;
 
     for (final HtmlNode child in elem.children) {
@@ -6596,10 +6436,11 @@ final class _HtmlAstBuilder {
         summaryInlines = _buildNormalizedInlines(
           child.children,
           activeLink: activeLink,
-          depth: depth + 1,
         );
+      } else if (foundSummary) {
+        afterSummary.add(child);
       } else {
-        bodyNodes.add(child);
+        beforeSummary.add(child);
       }
     }
 
@@ -6607,34 +6448,44 @@ final class _HtmlAstBuilder {
         .map((MarkdownInlineNode n) => n.toPlainText())
         .join()
         .trim();
-    final List<MarkdownBlockNode> bodyBlocks = _convertBlockChildren(
-      bodyNodes,
-      idPrefix: idPrefix,
-      activeLink: activeLink,
-      depth: depth + 1,
-    );
+    final List<MarkdownBlockNode> blocksBefore = beforeSummary.isEmpty
+        ? emptyFrozenBlockList
+        : _convertBlockChildren(
+            beforeSummary,
+            idPrefix: idPrefix,
+            activeLink: activeLink,
+          );
+    final List<MarkdownBlockNode> blocksAfter = afterSummary.isEmpty
+        ? emptyFrozenBlockList
+        : _convertBlockChildren(
+            afterSummary,
+            idPrefix: idPrefix,
+            activeLink: activeLink,
+          );
+    final List<MarkdownBlockNode> bodyBlocks = blocksAfter.isEmpty
+        ? blocksBefore
+        : blocksBefore.isEmpty
+        ? blocksAfter
+        : _freezeBlocks(<MarkdownBlockNode>[...blocksBefore, ...blocksAfter]);
     _blockCount++;
-    return HtmlBlockEntry(
-      createFrozenDetailsBlockNode(
-        blockId: _nextNestedBlockId(idPrefix),
-        summary: summaryText.isEmpty
-            ? (_resolveHtml && !foundSummary ? '' : detailsDefaultSummaryLabel)
-            : summaryText,
-        summaryInlines: summaryInlines,
-        initiallyOpen: initiallyOpen,
-        children: bodyBlocks,
-        hasSummaryElement: !_resolveHtml || foundSummary,
-        summaryDirection: HtmlDirection.none,
-        span: _spanForElement(elem),
-      ),
+    return createFrozenDetailsBlockNode(
+      blockId: _nextNestedBlockId(idPrefix),
+      summary: summaryText.isEmpty
+          ? (_resolveHtml && !foundSummary ? '' : detailsDefaultSummaryLabel)
+          : summaryText,
+      summaryInlines: summaryInlines,
+      initiallyOpen: initiallyOpen,
+      children: bodyBlocks,
+      hasSummaryElement: !_resolveHtml || foundSummary,
+      summaryDirection: HtmlDirection.none,
+      span: _spanForElement(elem),
     );
   }
 
-  HtmlBlockEntry? _convertFigure(
+  FigureBlockNode? _convertFigure(
     HtmlElement elem, {
     required String idPrefix,
     required _HtmlLinkContext? activeLink,
-    required int depth,
   }) {
     if (!_canAddBlock) {
       return null;
@@ -6655,7 +6506,6 @@ final class _HtmlAstBuilder {
         captionInlines = _buildNormalizedInlines(
           child.children,
           activeLink: activeLink,
-          depth: depth + 1,
         );
       } else if (foundCaption) {
         afterCaption.add(child);
@@ -6668,7 +6518,6 @@ final class _HtmlAstBuilder {
       beforeCaption,
       idPrefix: idPrefix,
       activeLink: activeLink,
-      depth: depth + 1,
     );
     final List<MarkdownBlockNode> blocksAfter = afterCaption.isEmpty
         ? emptyFrozenBlockList
@@ -6676,7 +6525,6 @@ final class _HtmlAstBuilder {
             afterCaption,
             idPrefix: idPrefix,
             activeLink: activeLink,
-            depth: depth + 1,
           );
     final List<MarkdownBlockNode> bodyBlocks = blocksAfter.isEmpty
         ? blocksBefore
@@ -6688,36 +6536,101 @@ final class _HtmlAstBuilder {
         .join()
         .trim();
     _blockCount++;
-    return HtmlBlockEntry(
-      createFrozenFigureBlockNode(
-        blockId: _nextNestedBlockId(idPrefix),
-        children: bodyBlocks,
-        caption: captionText.isEmpty ? null : captionText,
-        captionInlines: captionInlines,
-        captionIndex: foundCaption
-            ? figureCaptionIndex(blocksBefore.length, bodyBlocks.length)
-            : null,
-        span: _spanForElement(elem),
-        captionDirection: HtmlDirection.none,
-      ),
+    return createFrozenFigureBlockNode(
+      blockId: _nextNestedBlockId(idPrefix),
+      children: bodyBlocks,
+      caption: captionText.isEmpty ? null : captionText,
+      captionInlines: captionInlines,
+      captionIndex: foundCaption
+          ? figureCaptionIndex(blocksBefore.length, bodyBlocks.length)
+          : null,
+      span: _spanForElement(elem),
+      captionDirection: HtmlDirection.none,
     );
   }
 
-  ListNode? _convertList(
+  bool _containsDirectListItem(HtmlElement elem) {
+    for (final HtmlNode c in elem.children) {
+      if (c is HtmlElement) {
+        if (c.tagId == _HtmlTag.li.index) {
+          return true;
+        }
+        if (!_isBlockElement(c) && _containsDirectListItem(c)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  List<HtmlNode> _wrapNodesWithInlineShells(
+    List<HtmlNode> nodes,
+    List<HtmlElement> shells,
+  ) {
+    if (shells.isEmpty || nodes.isEmpty) {
+      return nodes;
+    }
+    final List<HtmlNode> out = <HtmlNode>[];
+    final List<HtmlNode> inlineRun = <HtmlNode>[];
+
+    void flushInlineRun() {
+      if (inlineRun.isEmpty) {
+        return;
+      }
+      List<HtmlNode> wrapped = List<HtmlNode>.of(inlineRun);
+      final HtmlNode first = inlineRun.first;
+      final HtmlNode last = inlineRun.last;
+      for (int s = shells.length - 1; s >= 0; s--) {
+        final HtmlElement shell = shells[s];
+        final HtmlElement clone = HtmlElement(
+          shell.tagId,
+          shell.attrs,
+          literalStart: first.literalStart,
+          literalEnd: last.literalEnd,
+          startLineDelta: first.startLineDelta,
+          endLineDelta: last.endLineDelta,
+        )..children.addAll(wrapped);
+        wrapped = <HtmlNode>[clone];
+      }
+      out.addAll(wrapped);
+      inlineRun.clear();
+    }
+
+    for (final HtmlNode n in nodes) {
+      if (n is HtmlElement && _isBlockElement(n)) {
+        flushInlineRun();
+        if (n.tagId == _HtmlTag.p.index) {
+          out.add(
+            HtmlElement(
+              n.tagId,
+              n.attrs,
+              literalStart: n.literalStart,
+              literalEnd: n.literalEnd,
+              startLineDelta: n.startLineDelta,
+              endLineDelta: n.endLineDelta,
+            )..children.addAll(_wrapNodesWithInlineShells(n.children, shells)),
+          );
+        } else {
+          out.add(n);
+        }
+      } else {
+        inlineRun.add(n);
+      }
+    }
+    flushInlineRun();
+    return out;
+  }
+
+  ListNode? _convertStandaloneListItem(
     HtmlElement elem, {
     required String idPrefix,
     required _HtmlLinkContext? activeLink,
-    required int depth,
   }) {
-    if (depth >= budgets.maxHtmlBlockDepth || !_canAddBlock) {
+    if (_listItemCount >= budgets.maxHtmlListItems || !_canAddBlock) {
       return null;
     }
-    final bool ordered = _nameOf(elem) == 'ol';
-    final int start = ordered
-        ? (_parseHtmlInteger(elem.attr('start')) ?? 1)
-        : 1;
-    final List<ListItemNode> items = <ListItemNode>[];
-    bool tight = true;
+    final bool ordered =
+        _enclosingListOrdered.isNotEmpty && _enclosingListOrdered.last;
     if (ordered) {
       if (++_olDepth > _maxOlDepth) {
         _maxOlDepth = _olDepth;
@@ -6725,193 +6638,504 @@ final class _HtmlAstBuilder {
     } else if (++_ulDepth > _maxUlDepth) {
       _maxUlDepth = _ulDepth;
     }
-
-    for (final HtmlNode child in elem.children) {
-      if (_listItemCount >= budgets.maxHtmlListItems || !_canAddBlock) {
-        break;
-      }
-      switch (child) {
-        case _HtmlSkippedTag():
-          continue;
-        case HtmlElement():
-          break;
-        case HtmlText():
-          if (_isAllCollapsibleWhitespace(child.text)) {
-            continue;
-          }
-          final List<MarkdownInlineNode> looseInlines = _buildNormalizedInlines(
-            <HtmlNode>[child],
-            activeLink: activeLink,
-            depth: depth + 1,
-          );
-          if (looseInlines.isNotEmpty && _canAddBlock) {
-            _listItemCount++;
-            _blockCount++;
-            final SourceSpan looseSpan = _spanForNodes(<HtmlNode>[child]);
-            items.add(
-              createFrozenListItemNode(
-                blockId: _nextNestedBlockId(idPrefix),
-                taskState: null,
-                children: _freezeBlocks(<MarkdownBlockNode>[
-                  createFrozenParagraphNode(
-                    blockId: _nextNestedBlockId(idPrefix),
-                    children: looseInlines,
-                    span: looseSpan,
-                  ),
-                ]),
-                span: looseSpan,
-                direction: HtmlDirection.none,
-              ),
-            );
-          }
-          continue;
-      }
-      if (_nameOf(child) == 'li') {
-        _listItemCount++;
-        if (child.children.any(
-          (HtmlNode c) => c is HtmlElement && _nameOf(c) == 'p',
-        )) {
-          tight = false;
-        }
-        final List<MarkdownBlockNode> itemBlocks = _convertBlockChildren(
-          child.children,
-          idPrefix: idPrefix,
-          activeLink: activeLink,
-          depth: depth + 1,
-        );
-        if (!_canAddBlock) {
-          break;
-        }
-        _blockCount++;
-        items.add(
-          createFrozenListItemNode(
-            blockId: _nextNestedBlockId(idPrefix),
-            taskState: null,
-            children: itemBlocks,
-            span: _spanForElement(child),
-            direction: HtmlDirection.none,
-          ),
-        );
-      }
-    }
+    _enclosingListOrdered.add(ordered);
+    _listItemCount++;
+    final bool itemTight = !elem.children.any(
+      (HtmlNode c) => c is HtmlElement && _nameOf(c) == 'p',
+    );
+    final List<MarkdownBlockNode> itemBlocks = _convertBlockChildren(
+      elem.children,
+      idPrefix: idPrefix,
+      activeLink: activeLink,
+    );
+    final ListAncestry inside = ListAncestry(
+      inheritedListAncestry.ul + _ulDepth,
+      inheritedListAncestry.ol + _olDepth,
+    );
+    _enclosingListOrdered.removeLast();
     if (ordered) {
       _olDepth--;
     } else {
       _ulDepth--;
     }
-
-    if (items.isEmpty || !_canAddBlock) {
+    if (!_canAddBlock) {
+      return null;
+    }
+    final SourceSpan elemSpan = _spanForElement(elem);
+    _blockCount++;
+    final ListItemNode item = createFrozenListItemNode(
+      blockId: _nextNestedBlockId(idPrefix),
+      taskState: null,
+      children: itemBlocks,
+      span: elemSpan,
+      direction: HtmlDirection.none,
+    );
+    List<ListItemNode> finalItems = <ListItemNode>[item];
+    if (_resolveHtml &&
+        options.listNesting == MarkdownListNesting.github &&
+        (inside.overDeep(ordered: false) || inside.overDeep(ordered: true))) {
+      final List<ListItemNode>? spliced = spliceDirectOverDeepLists(
+        item,
+        inside,
+        hostTight: itemTight,
+      );
+      if (spliced != null) {
+        finalItems = spliced;
+      }
+    }
+    if (!_canAddBlock) {
       return null;
     }
     _blockCount++;
     return createFrozenListNode(
       blockId: _nextNestedBlockId(idPrefix),
       ordered: ordered,
-      start: start,
-      tight: tight,
+      start: 1,
+      tight: itemTight,
       delimiter: ordered ? '.' : '-',
-      items: freezeFreshList<ListItemNode>(items),
-      span: _spanForElement(elem),
+      items: freezeFreshList<ListItemNode>(finalItems),
+      span: elemSpan,
     );
   }
 
-  DefinitionListNode? _convertDefinitionList(
+  void _appendList(
     HtmlElement elem, {
+    required List<MarkdownBlockNode> out,
     required String idPrefix,
     required _HtmlLinkContext? activeLink,
-    required int depth,
   }) {
-    if (depth >= budgets.maxHtmlBlockDepth || !_canAddBlock) {
-      return null;
+    if (!_canAddBlock) {
+      return;
     }
+    final bool ordered = _nameOf(elem) == 'ol';
+    final int start = ordered
+        ? (_parseHtmlInteger(elem.attr('start')) ?? 1)
+        : 1;
+
+    final List<HtmlNode> leadingBare = <HtmlNode>[];
+    final List<_PendingListItem> pendingItems = <_PendingListItem>[];
+
+    void addBareNode(HtmlNode bareNode, List<HtmlElement> shells) {
+      final List<HtmlNode> wrapped = shells.isEmpty
+          ? <HtmlNode>[bareNode]
+          : _wrapNodesWithInlineShells(<HtmlNode>[bareNode], shells);
+      if (pendingItems.isEmpty) {
+        leadingBare.addAll(wrapped);
+      } else {
+        final last = pendingItems.last;
+        last.attachedBare.addAll(wrapped);
+        if (!last.hasDirectP &&
+            wrapped.any(
+              (HtmlNode n) => n is HtmlElement && _nameOf(n) == 'p',
+            )) {
+          pendingItems[pendingItems.length - 1] = (
+            elem: last.elem,
+            contentNodes: last.contentNodes,
+            attachedBare: last.attachedBare,
+            hasDirectP: true,
+          );
+        }
+      }
+    }
+
+    void collectListNodes(List<HtmlNode> nodes, List<HtmlElement> shells) {
+      for (final HtmlNode child in nodes) {
+        if (child is HtmlElement) {
+          if (child.tagId == _HtmlTag.li.index) {
+            final List<HtmlNode> itemContent = shells.isEmpty
+                ? child.children
+                : _wrapNodesWithInlineShells(child.children, shells);
+            final bool hasP = itemContent.any(
+              (HtmlNode c) => c is HtmlElement && _nameOf(c) == 'p',
+            );
+            pendingItems.add((
+              elem: child,
+              contentNodes: itemContent,
+              attachedBare: <HtmlNode>[],
+              hasDirectP: hasP,
+            ));
+            continue;
+          }
+          if ((!_isBlockElement(child) || child.tagId == _HtmlTag.a.index) &&
+              _containsDirectListItem(child)) {
+            shells.add(child);
+            collectListNodes(child.children, shells);
+            shells.removeLast();
+            continue;
+          }
+        }
+        addBareNode(child, shells);
+      }
+    }
+
+    collectListNodes(elem.children, <HtmlElement>[]);
+
+    if (leadingBare.isNotEmpty) {
+      final List<MarkdownBlockNode> leadingBlocks = _convertBlockChildren(
+        leadingBare,
+        idPrefix: idPrefix,
+        activeLink: activeLink,
+      );
+      if (leadingBlocks.isNotEmpty) {
+        out.addAll(leadingBlocks);
+      }
+    }
+
+    if (pendingItems.isEmpty || !_canAddBlock) {
+      return;
+    }
+
+    if (ordered) {
+      if (++_olDepth > _maxOlDepth) {
+        _maxOlDepth = _olDepth;
+      }
+    } else if (++_ulDepth > _maxUlDepth) {
+      _maxUlDepth = _ulDepth;
+    }
+    _enclosingListOrdered.add(ordered);
+
+    final List<_ConvertedListItem> convertedItems = <_ConvertedListItem>[];
+    bool allTight = true;
+
+    for (final rawItem in pendingItems) {
+      if (_listItemCount >= budgets.maxHtmlListItems || !_canAddBlock) {
+        break;
+      }
+      _listItemCount++;
+      List<MarkdownBlockNode> itemBlocks = _convertBlockChildren(
+        rawItem.contentNodes,
+        idPrefix: idPrefix,
+        activeLink: activeLink,
+      );
+      if (rawItem.attachedBare.isNotEmpty && _canAddBlock) {
+        final List<MarkdownBlockNode> attached = _convertBlockChildren(
+          rawItem.attachedBare,
+          idPrefix: idPrefix,
+          activeLink: activeLink,
+        );
+        if (attached.isNotEmpty) {
+          itemBlocks = itemBlocks.isEmpty
+              ? attached
+              : _freezeBlocks(<MarkdownBlockNode>[...itemBlocks, ...attached]);
+        }
+      }
+      if (!_canAddBlock) {
+        break;
+      }
+      final bool itemTight = !rawItem.hasDirectP;
+      if (!itemTight) {
+        allTight = false;
+      }
+      convertedItems.add((
+        elem: rawItem.elem,
+        blocks: itemBlocks,
+        tight: itemTight,
+      ));
+    }
+
+    final ListAncestry inside = ListAncestry(
+      inheritedListAncestry.ul + _ulDepth,
+      inheritedListAncestry.ol + _olDepth,
+    );
+
+    _enclosingListOrdered.removeLast();
+    if (ordered) {
+      _olDepth--;
+    } else {
+      _ulDepth--;
+    }
+
+    if (convertedItems.isEmpty || !_canAddBlock) {
+      return;
+    }
+
+    final bool shouldNest =
+        _resolveHtml &&
+        options.listNesting == MarkdownListNesting.github &&
+        (inside.overDeep(ordered: false) || inside.overDeep(ordered: true));
+
+    final List<ListItemNode> finalItems = <ListItemNode>[];
+    for (int i = 0; i < convertedItems.length; i++) {
+      if (!_canAddBlock) {
+        break;
+      }
+      final entry = convertedItems[i];
+      _blockCount++;
+      final ListItemNode item = createFrozenListItemNode(
+        blockId: _nextNestedBlockId(idPrefix),
+        taskState: null,
+        children: entry.blocks,
+        span: _spanForElement(entry.elem),
+        tight: entry.tight == allTight ? null : entry.tight,
+        direction: HtmlDirection.none,
+      );
+      if (shouldNest) {
+        final List<ListItemNode>? spliced = spliceDirectOverDeepLists(
+          item,
+          inside,
+          hostTight: allTight,
+        );
+        if (spliced != null) {
+          finalItems.addAll(spliced);
+          continue;
+        }
+      }
+      finalItems.add(item);
+    }
+
+    if (finalItems.isEmpty || !_canAddBlock) {
+      return;
+    }
+    _blockCount++;
+    out.add(
+      createFrozenListNode(
+        blockId: _nextNestedBlockId(idPrefix),
+        ordered: ordered,
+        start: start,
+        tight: allTight,
+        delimiter: ordered ? '.' : '-',
+        items: freezeFreshList<ListItemNode>(finalItems),
+        span: _spanForElement(elem),
+      ),
+    );
+  }
+
+  void _appendDefinitionList(
+    HtmlElement elem, {
+    required List<MarkdownBlockNode> out,
+    required String idPrefix,
+    required _HtmlLinkContext? activeLink,
+  }) {
+    if (!_canAddBlock) {
+      return;
+    }
+    final List<HtmlNode> leadingBare = <HtmlNode>[];
     final List<DefinitionGroup> groups = <DefinitionGroup>[];
     List<MarkdownInlineNode>? currentTerm;
     List<List<MarkdownBlockNode>> currentDefs = <List<MarkdownBlockNode>>[];
+    final List<HtmlNode> pendingBare = <HtmlNode>[];
+    HtmlNode? groupFirstNode;
+    HtmlNode? groupLastNode;
+    HtmlElement? groupWrapperDiv;
+
+    void flushPendingBareIntoGroup() {
+      if (pendingBare.isEmpty) {
+        return;
+      }
+      final List<MarkdownBlockNode> bareBlocks = _convertBlockChildren(
+        pendingBare,
+        idPrefix: idPrefix,
+        activeLink: activeLink,
+      );
+      pendingBare.clear();
+      if (bareBlocks.isEmpty) {
+        return;
+      }
+      if (currentDefs.isNotEmpty) {
+        final List<MarkdownBlockNode> merged = _freezeBlocks(
+          <MarkdownBlockNode>[...currentDefs.last, ...bareBlocks],
+        );
+        currentDefs[currentDefs.length - 1] = merged;
+      } else {
+        currentDefs.add(bareBlocks);
+      }
+    }
 
     void flushGroup() {
       if (currentTerm != null) {
+        flushPendingBareIntoGroup();
+        final SourceSpan groupSpan;
+        if (groupWrapperDiv != null) {
+          groupSpan = _spanForElement(groupWrapperDiv!);
+        } else if (groupFirstNode != null && groupLastNode != null) {
+          groupSpan = _spanForLiteralRange(
+            groupFirstNode!.literalStart,
+            groupLastNode!.literalEnd,
+            groupFirstNode!.startLineDelta,
+            groupLastNode!.endLineDelta,
+          );
+        } else {
+          groupSpan = SourceSpan.zero;
+        }
         groups.add(
           createFrozenDefinitionGroup(
             term: currentTerm!,
             definitions: freezeFreshList<List<MarkdownBlockNode>>(currentDefs),
             termDirection: HtmlDirection.none,
             definitionDirections: null,
-            span: SourceSpan.zero,
+            span: groupSpan,
           ),
         );
         currentTerm = null;
         currentDefs = <List<MarkdownBlockNode>>[];
+        groupFirstNode = null;
+        groupLastNode = null;
+        groupWrapperDiv = null;
       }
     }
 
-    void visitDlChildren(List<HtmlNode> children, int currentDepth) {
-      if (currentDepth >= budgets.maxHtmlBlockDepth) {
-        return;
-      }
+    void visitDlChildren(List<HtmlNode> children, HtmlElement? wrapperDiv) {
       for (final HtmlNode child in children) {
         if (!_canAddBlock) {
           return;
         }
-        if (child is! HtmlElement) {
-          continue;
+        if (child is HtmlElement) {
+          final String childTag = _nameOf(child);
+          if (childTag == 'div') {
+            final int groupsBefore = groups.length;
+            final bool hadOpenTerm = currentTerm != null;
+            visitDlChildren(child.children, child);
+            if (!hadOpenTerm &&
+                currentTerm != null &&
+                groups.length == groupsBefore) {
+              groupWrapperDiv = child;
+              flushGroup();
+            }
+            continue;
+          }
+          if (childTag == 'dt') {
+            flushGroup();
+            currentTerm = _buildNormalizedInlines(
+              child.children,
+              activeLink: activeLink,
+            );
+            groupFirstNode = child;
+            groupLastNode = child;
+            groupWrapperDiv = wrapperDiv;
+            continue;
+          }
+          if (childTag == 'dd') {
+            if (currentTerm == null) {
+              currentTerm = emptyFrozenInlineList;
+              groupFirstNode = child;
+              groupWrapperDiv = wrapperDiv;
+            } else {
+              flushPendingBareIntoGroup();
+            }
+            groupLastNode = child;
+            final List<MarkdownBlockNode> defBlocks = _convertBlockChildren(
+              child.children,
+              idPrefix: idPrefix,
+              activeLink: activeLink,
+            );
+            if (defBlocks.isNotEmpty) {
+              currentDefs.add(defBlocks);
+            }
+            continue;
+          }
         }
-        if (_nameOf(child) == 'div') {
-          visitDlChildren(child.children, currentDepth + 1);
-        } else if (_nameOf(child) == 'dt') {
-          flushGroup();
-          currentTerm = _buildNormalizedInlines(
-            child.children,
-            activeLink: activeLink,
-            depth: currentDepth + 1,
-          );
-        } else if (_nameOf(child) == 'dd') {
-          currentTerm ??= emptyFrozenInlineList;
-          final List<MarkdownBlockNode> defBlocks = _convertBlockChildren(
-            child.children,
-            idPrefix: idPrefix,
-            activeLink: activeLink,
-            depth: currentDepth + 1,
-          );
-          if (defBlocks.isNotEmpty) {
-            currentDefs.add(defBlocks);
+        if (currentTerm == null && groups.isEmpty) {
+          leadingBare.add(child);
+        } else {
+          final bool isWs =
+              child is HtmlText && _isAllCollapsibleWhitespace(child.text);
+          if (!isWs) {
+            currentTerm ??= emptyFrozenInlineList;
+            groupFirstNode ??= child;
+            groupLastNode = child;
+          }
+          if (!isWs || currentTerm != null) {
+            pendingBare.add(child);
           }
         }
       }
     }
 
-    visitDlChildren(elem.children, depth + 1);
+    visitDlChildren(elem.children, null);
     flushGroup();
 
+    if (leadingBare.isNotEmpty) {
+      final List<MarkdownBlockNode> leadingBlocks = _convertBlockChildren(
+        leadingBare,
+        idPrefix: idPrefix,
+        activeLink: activeLink,
+      );
+      if (leadingBlocks.isNotEmpty) {
+        out.addAll(leadingBlocks);
+      }
+    }
+
     if (groups.isEmpty || !_canAddBlock) {
-      return null;
+      return;
     }
     _blockCount++;
-    return createFrozenDefinitionListNode(
-      blockId: _nextNestedBlockId(idPrefix),
-      groups: freezeFreshList<DefinitionGroup>(groups),
-      fromHtml: false,
-      divScopes: null,
-      span: _spanForElement(elem),
+    out.add(
+      createFrozenDefinitionListNode(
+        blockId: _nextNestedBlockId(idPrefix),
+        groups: freezeFreshList<DefinitionGroup>(groups),
+        fromHtml: true,
+        divScopes: null,
+        span: _spanForElement(elem),
+      ),
     );
   }
 
-  HtmlBlockEntry? _convertTable(
+  bool _containsBlockElement(List<HtmlNode> nodes) {
+    for (final HtmlNode node in nodes) {
+      if (node is HtmlElement) {
+        if (_isBlockElement(node)) {
+          return true;
+        }
+        if (node.children.isNotEmpty && _containsBlockElement(node.children)) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  List<MarkdownBlockNode> _boldBlockCellBlocks(
+    List<MarkdownBlockNode> blocks,
+    SourceSpan fallbackSpan,
+  ) {
+    bool changed = false;
+    final List<MarkdownBlockNode> out = <MarkdownBlockNode>[];
+    for (final MarkdownBlockNode block in blocks) {
+      if (block is ParagraphNode && rawParagraphInlines(block).isNotEmpty) {
+        changed = true;
+        final SourceSpan paraSpan = block.span == SourceSpan.zero
+            ? fallbackSpan
+            : block.span;
+        out.add(
+          rebindFrozenParagraphNode(
+            block,
+            children: _freezeInlines(<MarkdownInlineNode>[
+              createFrozenStrongNode(
+                children: rawParagraphInlines(block),
+                delimiter: '**',
+                span: paraSpan,
+              ),
+            ]),
+          ),
+        );
+      } else {
+        out.add(block);
+      }
+    }
+    return changed ? _freezeBlocks(out) : blocks;
+  }
+
+  TableNode? _convertTable(
     HtmlElement tableElem, {
     required String idPrefix,
     required _HtmlLinkContext? activeLink,
-    required int depth,
   }) {
-    if (depth >= budgets.maxHtmlBlockDepth || !_canAddBlock) {
+    if (!_canAddBlock) {
       return null;
     }
+    final int savedBlockCount = _blockCount;
+    _blockCount++;
+
     final int maxRows = budgets.maxHtmlTableRows;
     final int maxColsBudget = budgets.maxHtmlTableColumns;
     final int maxColspan = budgets.maxHtmlColspan;
-    List<MarkdownInlineNode>? captionInlines;
-    bool captionIsFostered = false;
-    final List<_ParsedRow> theadRows = <_ParsedRow>[];
-    final List<_ParsedRow> bodyRows = <_ParsedRow>[];
-    final List<_ParsedRow> tfootRows = <_ParsedRow>[];
+    final bool keepCaptions =
+        !_resolveHtml || keepsHtmlElement(options, 'caption');
+    final List<List<MarkdownBlockNode>> captions = <List<MarkdownBlockNode>>[];
+    final List<List<_ParsedRow>> theadGroups = <List<_ParsedRow>>[];
+    final List<List<_ParsedRow>> bodyGroups = <List<_ParsedRow>>[];
+    final List<List<_ParsedRow>> tfootGroups = <List<_ParsedRow>>[];
+    final List<_ParsedRow> implicitBodyRows = <_ParsedRow>[];
     final List<_ParsedCell> looseCells = <_ParsedCell>[];
 
     int totalRows = 0;
@@ -6932,6 +7156,44 @@ final class _HtmlAstBuilder {
         omittedRowCount++;
         pendingOmittedLooseCells = false;
       }
+    }
+
+    void flushImplicitBodyGroup() {
+      flushLooseCells(implicitBodyRows);
+      if (implicitBodyRows.isNotEmpty) {
+        bodyGroups.add(List<_ParsedRow>.of(implicitBodyRows));
+        implicitBodyRows.clear();
+      }
+    }
+
+    _ParsedCell buildParsedCell(
+      List<HtmlNode> cellNodes, {
+      required TableAlignment alignment,
+      required int colspan,
+      required int rowspan,
+      required bool isTh,
+      required SourceSpan span,
+    }) {
+      final List<MarkdownBlockNode> blocks = _containsBlockElement(cellNodes)
+          ? _convertBlockChildren(
+              cellNodes,
+              idPrefix: idPrefix,
+              activeLink: activeLink,
+            )
+          : emptyFrozenBlockList;
+      final List<MarkdownInlineNode> inlines = _buildNormalizedInlineCell(
+        cellNodes,
+        activeLink: activeLink,
+      );
+      return _ParsedCell(
+        children: inlines,
+        blocks: blocks,
+        alignment: alignment,
+        colspan: colspan,
+        rowspan: rowspan,
+        isTh: isTh,
+        span: span,
+      );
     }
 
     bool trWouldProduceRow(HtmlElement trElem) {
@@ -6968,34 +7230,13 @@ final class _HtmlAstBuilder {
       final bool nonEmpty = _buildNormalizedInlineCell(
         trElem.children,
         activeLink: activeLink,
-        depth: depth + 2,
       ).isNotEmpty;
       _inlineCount = savedInlineCount;
       return nonEmpty;
     }
 
     _ParsedRow? parseTr(HtmlElement trElem) {
-      final List<
-        ({
-          List<HtmlNode> nodes,
-          bool copied,
-          TableAlignment alignment,
-          int colspan,
-          bool isTh,
-          SourceSpan span,
-        })
-      >
-      rawCells =
-          <
-            ({
-              List<HtmlNode> nodes,
-              bool copied,
-              TableAlignment alignment,
-              int colspan,
-              bool isTh,
-              SourceSpan span,
-            })
-          >[];
+      final List<_RawTableCell> rawCells = <_RawTableCell>[];
       final List<HtmlNode> leadingStrayNodes = <HtmlNode>[];
       final List<HtmlNode> pendingTrailingWs = <HtmlNode>[];
       int rowColCount = 0;
@@ -7018,14 +7259,16 @@ final class _HtmlAstBuilder {
           }
           final int colspan = _parseColspan(
             child.attr('colspan'),
-            remainingCols: maxColsBudget - rowColCount,
+            remainingCols: maxColspan,
             maxColspan: maxColspan,
           );
+          final int rowspan = _parseRowspan(child.attr('rowspan'));
           rawCells.add((
             nodes: child.children,
             copied: false,
             alignment: _elemAlignment(child),
             colspan: colspan,
+            rowspan: rowspan,
             isTh: _nameOf(child) == 'th',
             span: _spanForElement(child),
           ));
@@ -7049,6 +7292,7 @@ final class _HtmlAstBuilder {
               copied: true,
               alignment: last.alignment,
               colspan: last.colspan,
+              rowspan: last.rowspan,
               isTh: last.isTh,
               span: last.span,
             );
@@ -7066,16 +7310,12 @@ final class _HtmlAstBuilder {
       final List<_ParsedCell> cells = <_ParsedCell>[];
       for (int i = 0; i < rawCells.length; i++) {
         final raw = rawCells[i];
-        final List<MarkdownInlineNode> cellInlines = _buildNormalizedInlineCell(
-          raw.nodes,
-          activeLink: activeLink,
-          depth: depth + 2,
-        );
         cells.add(
-          _ParsedCell(
-            children: cellInlines,
+          buildParsedCell(
+            raw.nodes,
             alignment: raw.alignment,
             colspan: raw.colspan,
+            rowspan: raw.rowspan,
             isTh: raw.isTh,
             span: raw.span,
           ),
@@ -7089,7 +7329,6 @@ final class _HtmlAstBuilder {
             _buildNormalizedInlineCell(
               leadingStrayNodes,
               activeLink: activeLink,
-              depth: depth + 2,
             );
         if (fallbackInlines.isNotEmpty) {
           cells.add(
@@ -7097,6 +7336,7 @@ final class _HtmlAstBuilder {
               children: fallbackInlines,
               alignment: TableAlignment.none,
               colspan: 1,
+              rowspan: 1,
               isTh: false,
               span: _spanForNodes(leadingStrayNodes),
             ),
@@ -7107,17 +7347,21 @@ final class _HtmlAstBuilder {
       return cells.isEmpty ? null : _ParsedRow(cells);
     }
 
-    void collectSectionRows(List<HtmlNode> children, List<_ParsedRow> target) {
+    void collectSectionRows(
+      List<HtmlNode> children,
+      List<List<_ParsedRow>> groupList,
+    ) {
+      final List<_ParsedRow> sectionRows = <_ParsedRow>[];
       for (final HtmlNode child in children) {
         if (child is! HtmlElement) {
           continue;
         }
         if (_nameOf(child) == 'tr') {
-          flushLooseCells(target);
+          flushLooseCells(sectionRows);
           if (totalRows < maxRows) {
             final _ParsedRow? row = parseTr(child);
             if (row != null) {
-              target.add(row);
+              sectionRows.add(row);
               totalRows++;
             }
           } else if (trWouldProduceRow(child)) {
@@ -7127,18 +7371,15 @@ final class _HtmlAstBuilder {
           if (totalRows < maxRows) {
             if (looseCells.length < maxColsBudget) {
               looseCells.add(
-                _ParsedCell(
-                  children: _buildNormalizedInlineCell(
-                    child.children,
-                    activeLink: activeLink,
-                    depth: depth + 2,
-                  ),
+                buildParsedCell(
+                  child.children,
                   alignment: _elemAlignment(child),
                   colspan: _parseColspan(
                     child.attr('colspan'),
-                    remainingCols: maxColsBudget,
+                    remainingCols: maxColspan,
                     maxColspan: maxColspan,
                   ),
+                  rowspan: _parseRowspan(child.attr('rowspan')),
                   isTh: _nameOf(child) == 'th',
                   span: _spanForElement(child),
                 ),
@@ -7149,34 +7390,27 @@ final class _HtmlAstBuilder {
           }
         }
       }
-      flushLooseCells(target);
+      flushLooseCells(sectionRows);
+      if (sectionRows.isNotEmpty) {
+        groupList.add(sectionRows);
+      }
     }
 
-    void walkTableChildren(
-      List<HtmlNode> children,
-      int walkDepth, {
-      bool insideAllowedWrapper = false,
-    }) {
-      if (walkDepth >= budgets.maxHtmlBlockDepth) {
-        return;
-      }
+    void walkTableChildren(List<HtmlNode> children) {
       for (final HtmlNode child in children) {
         if (child is! HtmlElement) {
           continue;
         }
         switch (_nameOf(child)) {
           case 'caption':
-            if (captionInlines == null ||
-                (captionIsFostered && !insideAllowedWrapper)) {
-              final List<MarkdownInlineNode> parsedCap =
-                  _buildNormalizedInlines(
-                    child.children,
-                    activeLink: activeLink,
-                    depth: depth + 1,
-                  );
-              if (parsedCap.isNotEmpty) {
-                captionInlines = parsedCap;
-                captionIsFostered = insideAllowedWrapper;
+            if (keepCaptions) {
+              final List<MarkdownBlockNode> capBlocks = _convertBlockChildren(
+                child.children,
+                idPrefix: idPrefix,
+                activeLink: activeLink,
+              );
+              if (capBlocks.isNotEmpty) {
+                captions.add(capBlocks);
               }
             }
           case 'colgroup':
@@ -7184,17 +7418,20 @@ final class _HtmlAstBuilder {
           case 'table':
             break;
           case 'thead':
-            collectSectionRows(child.children, theadRows);
+            flushImplicitBodyGroup();
+            collectSectionRows(child.children, theadGroups);
           case 'tbody':
-            collectSectionRows(child.children, bodyRows);
+            flushImplicitBodyGroup();
+            collectSectionRows(child.children, bodyGroups);
           case 'tfoot':
-            collectSectionRows(child.children, tfootRows);
+            flushImplicitBodyGroup();
+            collectSectionRows(child.children, tfootGroups);
           case 'tr':
-            flushLooseCells(bodyRows);
+            flushLooseCells(implicitBodyRows);
             if (totalRows < maxRows) {
               final _ParsedRow? row = parseTr(child);
               if (row != null) {
-                bodyRows.add(row);
+                implicitBodyRows.add(row);
                 totalRows++;
               }
             } else if (trWouldProduceRow(child)) {
@@ -7205,18 +7442,15 @@ final class _HtmlAstBuilder {
             if (totalRows < maxRows) {
               if (looseCells.length < maxColsBudget) {
                 looseCells.add(
-                  _ParsedCell(
-                    children: _buildNormalizedInlineCell(
-                      child.children,
-                      activeLink: activeLink,
-                      depth: depth + 2,
-                    ),
+                  buildParsedCell(
+                    child.children,
                     alignment: _elemAlignment(child),
                     colspan: _parseColspan(
                       child.attr('colspan'),
-                      remainingCols: maxColsBudget,
+                      remainingCols: maxColspan,
                       maxColspan: maxColspan,
                     ),
+                    rowspan: _parseRowspan(child.attr('rowspan')),
                     isTh: _nameOf(child) == 'th',
                     span: _spanForElement(child),
                   ),
@@ -7226,68 +7460,97 @@ final class _HtmlAstBuilder {
               pendingOmittedLooseCells = true;
             }
           default:
-            // Under resolveHtml the sanitizer has kept every element left
-            // in the tree, so a wrapper here is one the tag set allows.
-            walkTableChildren(
-              child.children,
-              walkDepth + 1,
-              insideAllowedWrapper: insideAllowedWrapper || _resolveHtml,
-            );
+            walkTableChildren(child.children);
         }
       }
     }
 
-    walkTableChildren(tableElem.children, depth);
-    flushLooseCells(bodyRows);
+    walkTableChildren(tableElem.children);
+    flushImplicitBodyGroup();
 
-    final List<_ParsedRow> nonHeaderPool = <_ParsedRow>[
-      ...bodyRows,
-      ...tfootRows,
-    ];
+    int theadRowCount = 0;
+    for (final List<_ParsedRow> g in theadGroups) {
+      theadRowCount += g.length;
+    }
 
-    _ParsedRow? promotedHeaderRow;
-    final List<_ParsedRow> remainingRows = <_ParsedRow>[];
+    final List<HtmlTableRawGroup<_ParsedCell>> rawGroups =
+        <HtmlTableRawGroup<_ParsedCell>>[
+          for (final List<_ParsedRow> group in <List<_ParsedRow>>[
+            ...theadGroups,
+            ...bodyGroups,
+            ...tfootGroups,
+          ])
+            HtmlTableRawGroup<_ParsedCell>(
+              rows: <List<({_ParsedCell cell, int colspan, int rowspan})>>[
+                for (final _ParsedRow row in group)
+                  <({_ParsedCell cell, int colspan, int rowspan})>[
+                    for (final _ParsedCell cell in row.cells)
+                      (
+                        cell: cell,
+                        colspan: cell.colspan,
+                        rowspan: cell.rowspan,
+                      ),
+                  ],
+              ],
+            ),
+        ];
 
-    if (theadRows.isNotEmpty) {
-      promotedHeaderRow = theadRows.first;
-      for (int i = 1; i < theadRows.length; i++) {
-        // Extra <thead> rows render in body with bolded cells.
-        remainingRows.add(
-          _ParsedRow(<_ParsedCell>[
-            for (final _ParsedCell c in theadRows[i].cells)
-              _ParsedCell(
-                children: c.children,
-                alignment: c.alignment,
-                colspan: c.colspan,
-                isTh: true,
-                span: c.span,
-              ),
-          ]),
+    final HtmlTableGrid<_ParsedCell> grid = buildHtmlTableGrid<_ParsedCell>(
+      rawGroups,
+      maxColumns: maxColsBudget,
+    );
+    final int maxCols = grid.columnCount;
+    final List<List<MarkdownBlockNode>> frozenCaptions = captions.isEmpty
+        ? const <List<MarkdownBlockNode>>[]
+        : freezeFreshList<List<MarkdownBlockNode>>(captions);
+
+    if (maxCols == 0) {
+      if (frozenCaptions.isNotEmpty) {
+        return createFrozenTableNode(
+          blockId: _nextNestedBlockId(idPrefix),
+          alignments: const <TableAlignment>[],
+          headers: emptyFrozenTableCellList,
+          rows: emptyFrozenTableRowList,
+          captions: frozenCaptions,
+          span: _spanForElement(tableElem),
+          omittedRowCount: omittedRowCount,
         );
       }
-      remainingRows.addAll(nonHeaderPool);
-    } else if (nonHeaderPool.isNotEmpty) {
-      final _ParsedRow first = nonHeaderPool.first;
-      final bool isLeadingAllTh =
-          first.cells.isNotEmpty &&
-          first.cells.every((_ParsedCell cell) => cell.isTh);
-      if (isLeadingAllTh) {
-        promotedHeaderRow = first;
-        remainingRows.addAll(nonHeaderPool.skip(1));
-      } else {
-        remainingRows.addAll(nonHeaderPool);
-      }
+      _blockCount = savedBlockCount;
+      return null;
     }
 
-    List<TableCellNode> expandRow(_ParsedRow row, {required bool boldTh}) {
-      final List<TableCellNode> expanded = <TableCellNode>[];
-      for (final _ParsedCell cell in row.cells) {
-        if (expanded.length >= maxColsBudget) {
-          break;
-        }
-        final int span = cell.colspan.clamp(1, maxColsBudget - expanded.length);
+    final bool promoteFirstRowToHeaders;
+    if (theadRowCount > 0) {
+      promoteFirstRowToHeaders = true;
+    } else if (grid.rows.isNotEmpty) {
+      final List<HtmlTablePlacedCell<_ParsedCell>> firstRow = grid.rows.first;
+      promoteFirstRowToHeaders =
+          firstRow.isNotEmpty &&
+          firstRow.every(
+            (HtmlTablePlacedCell<_ParsedCell> p) =>
+                p.cell.isTh && p.rowspan == 1,
+          );
+    } else {
+      promoteFirstRowToHeaders = false;
+    }
+
+    List<TableCellNode> materializeRow(
+      List<HtmlTablePlacedCell<_ParsedCell>> placedRow, {
+      required bool boldTh,
+      required bool forceHeaderFlag,
+      required bool clampRowspanToOne,
+    }) {
+      final List<TableCellNode> rowCells = List<TableCellNode>.filled(
+        maxCols,
+        _emptyFrozenTableCell,
+      );
+      for (final HtmlTablePlacedCell<_ParsedCell> p in placedRow) {
+        final _ParsedCell cell = p.cell;
+        final bool isHeaderCell = forceHeaderFlag || cell.isTh;
+        final int effectiveRowspan = clampRowspanToOne ? 1 : p.rowspan;
         final List<MarkdownInlineNode> children =
-            (boldTh && cell.isTh && cell.children.isNotEmpty)
+            (boldTh && isHeaderCell && cell.children.isNotEmpty)
             ? _freezeInlines(<MarkdownInlineNode>[
                 createFrozenStrongNode(
                   children: cell.children,
@@ -7296,104 +7559,53 @@ final class _HtmlAstBuilder {
                 ),
               ])
             : cell.children;
-        expanded.add(
-          createFrozenTableCellNode(
+        if (cell.blocks.isNotEmpty) {
+          final List<MarkdownBlockNode> cellBlocks = (boldTh && isHeaderCell)
+              ? _boldBlockCellBlocks(cell.blocks, cell.span)
+              : cell.blocks;
+          rowCells[p.col] = createHtmlTableCellNode(
+            children: children,
+            blocks: cellBlocks,
+            alignment: cell.alignment,
+            span: cell.span,
+            colspan: p.colspan,
+            rowspan: effectiveRowspan,
+            isHtmlHeaderCell: isHeaderCell,
+          );
+        } else {
+          rowCells[p.col] = createFrozenTableCellNode(
             children: children,
             alignment: cell.alignment,
             span: cell.span,
-            colspan: span,
-            isHtmlHeaderCell: cell.isTh,
-          ),
-        );
-        for (int p = 1; p < span; p++) {
-          expanded.add(
-            createFrozenTableCellNode(
-              children: emptyFrozenInlineList,
-              alignment: TableAlignment.none,
-              span: SourceSpan.zero,
+            colspan: p.colspan,
+            rowspan: effectiveRowspan,
+            isHtmlHeaderCell: isHeaderCell,
+          );
+        }
+      }
+      return _freezeCells(rowCells);
+    }
+
+    final List<TableCellNode> finalHeaders = promoteFirstRowToHeaders
+        ? materializeRow(
+            grid.rows.first,
+            boldTh: false,
+            forceHeaderFlag: theadRowCount > 0,
+            clampRowspanToOne: true,
+          )
+        : emptyFrozenTableCellList;
+
+    final int bodyStartRow = promoteFirstRowToHeaders ? 1 : 0;
+    final List<List<TableCellNode>> finalRows =
+        _freezeRows(<List<TableCellNode>>[
+          for (int r = bodyStartRow; r < grid.rows.length; r++)
+            materializeRow(
+              grid.rows[r],
+              boldTh: true,
+              forceHeaderFlag: r < theadRowCount,
+              clampRowspanToOne: false,
             ),
-          );
-        }
-      }
-      return expanded;
-    }
-
-    final List<TableCellNode> expandedHeaders = promotedHeaderRow == null
-        ? const <TableCellNode>[]
-        : expandRow(promotedHeaderRow, boldTh: false);
-
-    final List<List<TableCellNode>> expandedRows = <List<TableCellNode>>[
-      for (final _ParsedRow row in remainingRows) expandRow(row, boldTh: true),
-    ];
-
-    int maxCols = expandedHeaders.length;
-    for (final List<TableCellNode> row in expandedRows) {
-      if (row.length > maxCols) {
-        maxCols = row.length;
-      }
-    }
-
-    if (maxCols == 0) {
-      final List<MarkdownInlineNode>? resolvedCaption = captionInlines;
-      if (resolvedCaption != null &&
-          resolvedCaption.isNotEmpty &&
-          _canAddBlock) {
-        _blockCount++;
-        final SourceSpan tSpan = _spanForElement(tableElem);
-        if (_resolveHtml) {
-          return HtmlBlockEntry(
-            !captionIsFostered
-                ? _engineCaptionBlock(
-                    resolvedCaption,
-                    span: tSpan,
-                    idPrefix: idPrefix,
-                  )
-                : createFrozenParagraphNode(
-                    blockId: _nextNestedBlockId(idPrefix),
-                    children: resolvedCaption,
-                    span: tSpan,
-                  ),
-          );
-        }
-        return HtmlBlockEntry(
-          createFrozenAlignedBlockNode(
-            blockId: _nextNestedBlockId(idPrefix),
-            alignment: TableAlignment.center,
-            children: _freezeBlocks(<MarkdownBlockNode>[
-              createFrozenParagraphNode(
-                blockId: _nextNestedBlockId(idPrefix),
-                children: resolvedCaption,
-                span: tSpan,
-              ),
-            ]),
-            anchorId: null,
-            span: tSpan,
-            scope: AlignedBlockScope.div,
-            direction: HtmlDirection.none,
-          ),
-        );
-      }
-      return null;
-    }
-
-    List<TableCellNode> padRow(List<TableCellNode> row) {
-      if (row.length >= maxCols) {
-        return _freezeCells(row);
-      }
-      return _freezeCells(<TableCellNode>[
-        ...row,
-        for (int c = row.length; c < maxCols; c++) _emptyFrozenTableCell,
-      ]);
-    }
-
-    final List<TableCellNode> finalHeaders = expandedHeaders.isEmpty
-        ? emptyFrozenTableCellList
-        : padRow(expandedHeaders);
-    final List<List<TableCellNode>> finalRows = _freezeRows(
-      <List<TableCellNode>>[
-        for (final List<TableCellNode> row in expandedRows) padRow(row),
-      ],
-    );
+        ]);
 
     final List<TableAlignment> alignmentList = List<TableAlignment>.filled(
       maxCols,
@@ -7414,35 +7626,26 @@ final class _HtmlAstBuilder {
       alignmentList,
     );
 
-    if (!_canAddBlock) {
-      return null;
-    }
-    _blockCount++;
-    return HtmlBlockEntry(
-      createFrozenTableNode(
-        blockId: _nextNestedBlockId(idPrefix),
-        alignments: alignments,
-        headers: finalHeaders,
-        rows: finalRows,
-        span: _spanForElement(tableElem),
-        omittedRowCount: omittedRowCount,
-      ),
-      tableCaption: captionInlines,
-      captionIsFostered: captionIsFostered,
+    return createFrozenTableNode(
+      blockId: _nextNestedBlockId(idPrefix),
+      alignments: alignments,
+      headers: finalHeaders,
+      rows: finalRows,
+      captions: frozenCaptions,
+      span: _spanForElement(tableElem),
+      omittedRowCount: omittedRowCount,
     );
   }
 
   List<MarkdownInlineNode> _buildNormalizedInlineCell(
     List<HtmlNode> nodes, {
     required _HtmlLinkContext? activeLink,
-    required int depth,
   }) {
     final List<MarkdownInlineNode> raw = <MarkdownInlineNode>[];
     _appendCellInlines(
       nodes,
       out: raw,
       activeLink: null,
-      depth: depth,
       skipAutolinks: activeLink != null,
     );
     return _applyActiveLink(_normalizeHtmlInlines(raw), activeLink);
@@ -7452,10 +7655,9 @@ final class _HtmlAstBuilder {
     List<HtmlNode> nodes, {
     required List<MarkdownInlineNode> out,
     required _HtmlLinkContext? activeLink,
-    required int depth,
     bool skipAutolinks = false,
   }) {
-    if (depth >= _inlineWalkBound || !_canAddInline) {
+    if (!_canAddInline) {
       return;
     }
     for (int i = 0; i < nodes.length; i++) {
@@ -7465,13 +7667,13 @@ final class _HtmlAstBuilder {
       final HtmlNode node = nodes[i];
       switch (node) {
         case _HtmlSkippedTag():
+          _appendSkippedWordBoundary(node, out);
           continue;
         case HtmlText():
           _appendInlineNode(
             node,
             out: out,
             activeLink: activeLink,
-            depth: depth,
             skipAutolinks: skipAutolinks,
           );
           continue;
@@ -7481,7 +7683,6 @@ final class _HtmlAstBuilder {
       if (_nameOf(node) == 'pre') {
         final String text = _extractVerbatimPreText(
           node,
-          maxDepth: budgets.maxHtmlBlockDepth,
           writtenIn: _resolveHtml ? null : literal,
         );
         if (text.isNotEmpty) {
@@ -7497,11 +7698,10 @@ final class _HtmlAstBuilder {
           _inlineCount++;
         }
       } else if (_nameOf(node) == 'table') {
-        // Flatten nested tables inside a cell safely without recursion blowup.
+        // Flatten nested tables inside a cell for the inline projection.
         final List<MarkdownInlineNode> nested = _flattenTableInlines(
           node,
           activeLink: activeLink,
-          depth: depth + 1,
           skipAutolinks: skipAutolinks,
         );
         if (nested.isNotEmpty) {
@@ -7528,7 +7728,6 @@ final class _HtmlAstBuilder {
           node.children,
           out: out,
           activeLink: activeLink,
-          depth: depth + 1,
           skipAutolinks: skipAutolinks,
         );
         if (i + 1 < nodes.length &&
@@ -7545,7 +7744,6 @@ final class _HtmlAstBuilder {
           node,
           out: out,
           activeLink: activeLink,
-          depth: depth,
           skipAutolinks: skipAutolinks,
         );
       }
@@ -7555,16 +7753,15 @@ final class _HtmlAstBuilder {
   List<MarkdownInlineNode> _flattenTableInlines(
     HtmlElement tableElem, {
     required _HtmlLinkContext? activeLink,
-    required int depth,
     bool skipAutolinks = false,
   }) {
-    if (depth >= budgets.maxHtmlBlockDepth || !_canAddInline) {
+    if (!_canAddInline) {
       return emptyFrozenInlineList;
     }
     final List<MarkdownInlineNode> out = <MarkdownInlineNode>[];
 
-    void walk(List<HtmlNode> nodes, int d) {
-      if (d >= budgets.maxHtmlBlockDepth || !_canAddInline) {
+    void walk(List<HtmlNode> nodes) {
+      if (!_canAddInline) {
         return;
       }
       for (final HtmlNode n in nodes) {
@@ -7573,13 +7770,13 @@ final class _HtmlAstBuilder {
         }
         switch (n) {
           case _HtmlSkippedTag():
+            _appendSkippedWordBoundary(n, out);
             continue;
           case HtmlText():
             _appendInlineNode(
               n,
               out: out,
               activeLink: activeLink,
-              depth: d,
               skipAutolinks: skipAutolinks,
             );
             continue;
@@ -7595,7 +7792,7 @@ final class _HtmlAstBuilder {
                   : TextNode(' ', span: sepSpan),
             );
           }
-          walk(n.children, d + 1);
+          walk(n.children);
         } else if (_nameOf(n) == 'tr') {
           if (out.isNotEmpty && out.last is! InlineBreakNode) {
             final SourceSpan rowSpan = _spanForElement(n);
@@ -7605,21 +7802,20 @@ final class _HtmlAstBuilder {
                   : InlineBreakNode(span: rowSpan),
             );
           }
-          walk(n.children, d + 1);
+          walk(n.children);
         } else {
-          walk(n.children, d + 1);
+          walk(n.children);
         }
       }
     }
 
-    walk(tableElem.children, depth);
+    walk(tableElem.children);
     return out;
   }
 
   List<MarkdownInlineNode> _buildNormalizedInlines(
     List<HtmlNode> nodes, {
     required _HtmlLinkContext? activeLink,
-    required int depth,
   }) {
     final List<MarkdownInlineNode> raw = <MarkdownInlineNode>[];
     final bool skipAutolinks = activeLink != null;
@@ -7631,7 +7827,6 @@ final class _HtmlAstBuilder {
         node,
         out: raw,
         activeLink: null,
-        depth: depth,
         skipAutolinks: skipAutolinks,
       );
     }
@@ -7679,14 +7874,14 @@ final class _HtmlAstBuilder {
     HtmlNode node, {
     required List<MarkdownInlineNode> out,
     required _HtmlLinkContext? activeLink,
-    required int depth,
     bool skipAutolinks = false,
   }) {
-    if (depth >= _inlineWalkBound || !_canAddInline) {
+    if (!_canAddInline) {
       return;
     }
     switch (node) {
       case _HtmlSkippedTag():
+        _appendSkippedWordBoundary(node, out);
         return;
       case HtmlElement():
         break;
@@ -7886,7 +8081,6 @@ final class _HtmlAstBuilder {
             child,
             out: inner,
             activeLink: activeLink,
-            depth: depth + 1,
             skipAutolinks: true,
           );
         }
@@ -7917,7 +8111,6 @@ final class _HtmlAstBuilder {
             child,
             out: inner,
             activeLink: null,
-            depth: depth + 1,
             skipAutolinks: true,
           );
         }
@@ -7979,7 +8172,6 @@ final class _HtmlAstBuilder {
           child,
           out: inner,
           activeLink: null,
-          depth: depth + 1,
           skipAutolinks: true,
         );
       }
@@ -8006,7 +8198,6 @@ final class _HtmlAstBuilder {
         child,
         out: children,
         activeLink: null,
-        depth: depth + 1,
         skipAutolinks: childSkipAutolinks,
       );
     }
@@ -8909,6 +9100,7 @@ bool _isBlockElement(HtmlElement elem) => switch (_modelTagOf(elem.tagId)) {
   _HtmlTag.h6 ||
   _HtmlTag.header ||
   _HtmlTag.hr ||
+  _HtmlTag.li ||
   _HtmlTag.main ||
   _HtmlTag.nav ||
   _HtmlTag.ol ||
@@ -9006,6 +9198,58 @@ int _parseColspan(
     return 1;
   }
   return value > cap ? cap : value;
+}
+
+/// Parses an HTML5 `rowspan` attribute value per HTML5 §4.9.11: returns `0`
+/// for explicit zero ("span to end of row group"), a positive integer clamped
+/// to the HTML5 `65534` cap, or `1` when missing, negative, or non-numeric.
+int _parseRowspan(String? raw) {
+  if (raw == null || raw.isEmpty) {
+    return 1;
+  }
+  const int maxHtml5Rowspan = 65534;
+  final int len = raw.length;
+  int i = 0;
+  while (i < len && isHtmlAsciiWhitespace(raw.codeUnitAt(i))) {
+    i++;
+  }
+  if (i < len && raw.codeUnitAt(i) == 0x2B) {
+    i++;
+  }
+  final int digitsStart = i;
+  int value = 0;
+  while (i < len) {
+    final int cu = raw.codeUnitAt(i);
+    if (!_isAsciiDigit(cu)) {
+      break;
+    }
+    if (value <= maxHtml5Rowspan) {
+      value = value * 10 + (cu - 0x30);
+    }
+    i++;
+  }
+  if (i == digitsStart) {
+    return 1;
+  }
+  if (value == 0) {
+    return 0;
+  }
+  return value > maxHtml5Rowspan ? maxHtml5Rowspan : value;
+}
+
+bool _inlineEndsWithBoundarySpace(MarkdownInlineNode node) {
+  switch (node) {
+    case InlineBreakNode():
+    case HardBreakNode():
+    case SoftBreakNode():
+      return true;
+    case TextNode():
+      final String t = node.text;
+      return t.isNotEmpty &&
+          isCollapsibleInlineWhitespace(t.codeUnitAt(t.length - 1));
+    default:
+      return false;
+  }
 }
 
 /// Parses a signed integer from the leading ASCII digits of [raw] per HTML5
@@ -9438,15 +9682,27 @@ String? _extractLanguageClass(String? classAttr) {
 /// writes (`&#10;`) stays, as 0.2.1's view keeps it; without it, as under
 /// `resolveHtml`, where GitHub writes the text out and a reader drops the
 /// line feed whatever wrote it.
-String _extractVerbatimPreText(
-  HtmlElement preElem, {
-  required int maxDepth,
-  String? writtenIn,
-}) {
-  if (maxDepth <= 0) {
-    return '';
-  }
+String _extractVerbatimPreText(HtmlElement preElem, {String? writtenIn}) {
   final StringBuffer out = StringBuffer();
+  int lastCu = -1;
+  bool pendingWordBoundary = false;
+
+  void writeText(String text) {
+    if (text.isEmpty) {
+      return;
+    }
+    if (pendingWordBoundary) {
+      if (lastCu >= 0 &&
+          !isCollapsibleInlineWhitespace(lastCu) &&
+          !isCollapsibleInlineWhitespace(text.codeUnitAt(0))) {
+        out.write(' ');
+      }
+      pendingWordBoundary = false;
+    }
+    out.write(text);
+    lastCu = text.codeUnitAt(text.length - 1);
+  }
+
   final List<HtmlNode> topChildren = preElem.children;
   int startIndex = 0;
   if (topChildren.isNotEmpty && topChildren.first is HtmlText) {
@@ -9456,39 +9712,41 @@ String _extractVerbatimPreText(
     if (writtenIn != null &&
         !writtenIn.startsWith('\n', at) &&
         !writtenIn.startsWith('\r', at)) {
-      out.write(first);
+      writeText(first);
     } else if (first.startsWith('\r\n')) {
-      out.write(first.substring(2));
+      writeText(first.substring(2));
     } else if (first.startsWith('\n') || first.startsWith('\r')) {
-      out.write(first.substring(1));
+      writeText(first.substring(1));
     } else {
-      out.write(first);
+      writeText(first);
     }
     startIndex = 1;
   }
 
-  void walk(List<HtmlNode> nodes, int start, int depth) {
-    if (depth >= maxDepth) {
-      return;
-    }
+  void walk(List<HtmlNode> nodes, int start) {
     for (int i = start; i < nodes.length; i++) {
       final HtmlNode node = nodes[i];
       switch (node) {
         case HtmlText():
-          out.write(node.text);
+          writeText(node.text);
         case HtmlElement():
           if (node.tagId == _HtmlTag.br.index) {
             out.write('\n');
+            lastCu = 0x0A;
+            pendingWordBoundary = false;
           } else {
-            walk(node.children, 0, depth + 1);
+            walk(node.children, 0);
           }
         case _HtmlSkippedTag():
-          break;
+          if ((_htmlTagFactsOf(node.tagId) & _phrasingFact) == 0 &&
+              lastCu >= 0) {
+            pendingWordBoundary = true;
+          }
       }
     }
   }
 
-  walk(topChildren, startIndex, 0);
+  walk(topChildren, startIndex);
   return out.toString();
 }
 
@@ -9510,19 +9768,38 @@ bool _containsOnlySimpleCodeChildren(List<HtmlNode> nodes) {
 }
 
 /// The literal of a code span holding [nodes]: their texts, a `br` as a
-/// line feed.
+/// line feed, and a space between words separated by a skipped block tag.
 String _extractCodeLiteral(List<HtmlNode> nodes) {
   final StringBuffer out = StringBuffer();
+  int lastCu = -1;
+  bool pendingWordBoundary = false;
   for (final HtmlNode node in nodes) {
     switch (node) {
       case HtmlText():
-        out.write(node.text);
+        final String text = node.text;
+        if (text.isEmpty) {
+          continue;
+        }
+        if (pendingWordBoundary) {
+          if (lastCu >= 0 &&
+              !isCollapsibleInlineWhitespace(lastCu) &&
+              !isCollapsibleInlineWhitespace(text.codeUnitAt(0))) {
+            out.write(' ');
+          }
+          pendingWordBoundary = false;
+        }
+        out.write(text);
+        lastCu = text.codeUnitAt(text.length - 1);
       case HtmlElement():
         if (node.tagId == _HtmlTag.br.index) {
           out.write('\n');
+          lastCu = 0x0A;
+          pendingWordBoundary = false;
         }
       case _HtmlSkippedTag():
-        break;
+        if ((_htmlTagFactsOf(node.tagId) & _phrasingFact) == 0 && lastCu >= 0) {
+          pendingWordBoundary = true;
+        }
     }
   }
   return out.toString();
@@ -9646,59 +9923,31 @@ ResolvedHtmlFragment shiftResolvedHtmlFragment(
     shiftedBlocks[i] = blocks[i].shiftSpan(offsetDelta, lineDelta);
   }
   final List<MarkdownBlockNode> frozenBlocks = _freezeBlocks(shiftedBlocks);
-  final List<HtmlBlockEntry>? rawEntries = fragment.entries;
-  List<HtmlBlockEntry>? shiftedEntries;
-  if (rawEntries != null) {
-    final List<HtmlBlockEntry> list = <HtmlBlockEntry>[
-      for (int i = 0; i < rawEntries.length; i++)
-        HtmlBlockEntry(
-          frozenBlocks[i],
-          tableCaption: rawEntries[i].tableCaption == null
-              ? null
-              : _freezeInlines(<MarkdownInlineNode>[
-                  for (final MarkdownInlineNode n
-                      in rawEntries[i].tableCaption!)
-                    n.shiftSpan(offsetDelta, lineDelta),
-                ]),
-        ),
-    ];
-    shiftedEntries = freezeFreshList<HtmlBlockEntry>(list);
-  }
   return ResolvedHtmlFragment(
     blocks: frozenBlocks,
-    entries: shiftedEntries,
     fallbackPlainText: fragment.fallbackPlainText,
     hasHeadings: fragment.hasHeadings,
     maxUlDepth: fragment.maxUlDepth,
     maxOlDepth: fragment.maxOlDepth,
+    inheritedListAncestry: fragment.inheritedListAncestry,
   );
 }
 
 /// [fragment] holding [blocks] in place of its own blocks, one for one, with
-/// every other field kept: each entry's caption, the fallback text, the
-/// heading flag and the list depths.
+/// every other field kept: the fallback text, the heading flag, the list
+/// depths, and the inherited list ancestry.
 ResolvedHtmlFragment withResolvedHtmlFragmentBlocks(
   ResolvedHtmlFragment fragment,
   List<MarkdownBlockNode> blocks,
 ) {
   assert(blocks.length == fragment.blocks.length);
-  final List<HtmlBlockEntry>? rawEntries = fragment.entries;
   return ResolvedHtmlFragment(
     blocks: blocks,
-    entries: rawEntries == null
-        ? null
-        : freezeFreshList<HtmlBlockEntry>(<HtmlBlockEntry>[
-            for (int i = 0; i < rawEntries.length; i++)
-              HtmlBlockEntry(
-                blocks[i],
-                tableCaption: rawEntries[i].tableCaption,
-                captionIsFostered: rawEntries[i].captionIsFostered,
-              ),
-          ]),
     fallbackPlainText: fragment.fallbackPlainText,
     hasHeadings: fragment.hasHeadings,
     maxUlDepth: fragment.maxUlDepth,
     maxOlDepth: fragment.maxOlDepth,
+    inheritedListAncestry: fragment.inheritedListAncestry,
   );
 }
 
@@ -9913,10 +10162,60 @@ rebindCarriedHtmlFragmentHeadings(
           block,
           groups: freezeFreshList<DefinitionGroup>(outGroups),
         );
+      case TableNode():
+        List<TableCellNode> walkCells(List<TableCellNode> cells) {
+          List<TableCellNode>? outCells;
+          for (int c = 0; c < cells.length; c++) {
+            final TableCellNode cell = cells[c];
+            final List<MarkdownBlockNode> cellBlocks = rawTableCellBlocks(cell);
+            if (cellBlocks.isEmpty) {
+              continue;
+            }
+            final List<MarkdownBlockNode> updated = walkList(cellBlocks);
+            if (!identical(updated, cellBlocks)) {
+              outCells ??= List<TableCellNode>.of(cells);
+              outCells[c] = rebindFrozenTableCell(cell, blocks: updated);
+            }
+          }
+          return outCells == null ? cells : _freezeCells(outCells);
+        }
+
+        final List<List<MarkdownBlockNode>> captions = rawTableCaptions(block);
+        List<List<MarkdownBlockNode>>? outCaptions;
+        for (int c = 0; c < captions.length; c++) {
+          final List<MarkdownBlockNode> updated = walkList(captions[c]);
+          if (!identical(updated, captions[c])) {
+            outCaptions ??= List<List<MarkdownBlockNode>>.of(captions);
+            outCaptions[c] = updated;
+          }
+        }
+        final List<TableCellNode> headers = rawTableHeaders(block);
+        final List<TableCellNode> updatedHeaders = walkCells(headers);
+        final List<List<TableCellNode>> rows = rawTableRows(block);
+        List<List<TableCellNode>>? outRows;
+        for (int r = 0; r < rows.length; r++) {
+          final List<TableCellNode> updatedRow = walkCells(rows[r]);
+          if (!identical(updatedRow, rows[r])) {
+            outRows ??= List<List<TableCellNode>>.of(rows);
+            outRows[r] = updatedRow;
+          }
+        }
+        if (outCaptions == null &&
+            identical(updatedHeaders, headers) &&
+            outRows == null) {
+          return block;
+        }
+        return rebindFrozenTable(
+          block,
+          headers: updatedHeaders,
+          rows: outRows == null ? rows : _freezeRows(outRows),
+          captions: outCaptions == null
+              ? captions
+              : freezeFreshList<List<MarkdownBlockNode>>(outCaptions),
+        );
       case FrontmatterNode():
       case ParagraphNode():
       case CodeBlockNode():
-      case TableNode():
       case ThematicBreakNode():
       case HtmlBlockNode():
       case MathBlockNode():

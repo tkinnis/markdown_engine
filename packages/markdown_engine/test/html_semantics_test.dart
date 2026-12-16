@@ -5,11 +5,7 @@ import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart';
 import 'package:markdown_engine/src/block_direction.dart';
 import 'package:markdown_engine/src/html_block_parser.dart'
-    show
-        HtmlBlockEntry,
-        ResolvedHtmlFragment,
-        debugHtmlFragmentParseCount,
-        debugResetHtmlFragmentParseCount;
+    show debugHtmlFragmentParseCount, debugResetHtmlFragmentParseCount;
 import 'package:test/test.dart';
 
 import '../../../tool/src/github_corpus.dart';
@@ -226,40 +222,6 @@ void _assertDocumentsParity(
       _normalizeBlockIds(rResolved),
       reason: '$label: HtmlBlock[$i].resolvedBlocks deep equality',
     );
-    final ResolvedHtmlFragment cFrag = resolveHtmlBlockFragment(c);
-    final ResolvedHtmlFragment rFrag = resolveHtmlBlockFragment(r);
-    final List<HtmlBlockEntry>? cEntries = cFrag.entries;
-    final List<HtmlBlockEntry>? rEntries = rFrag.entries;
-    expect(
-      cEntries == null,
-      rEntries == null,
-      reason: '$label: HtmlBlock[$i].entries nullability',
-    );
-    if (cEntries != null && rEntries != null) {
-      expect(
-        cEntries.length,
-        rEntries.length,
-        reason: '$label: HtmlBlock[$i].entries length',
-      );
-      final List<MarkdownBlockNode> cEntryBlocks = _normalizeBlockIds(
-        <MarkdownBlockNode>[for (final HtmlBlockEntry e in cEntries) e.block],
-      );
-      final List<MarkdownBlockNode> rEntryBlocks = _normalizeBlockIds(
-        <MarkdownBlockNode>[for (final HtmlBlockEntry e in rEntries) e.block],
-      );
-      expect(
-        cEntryBlocks,
-        rEntryBlocks,
-        reason: '$label: HtmlBlock[$i].entries blocks',
-      );
-      for (int e = 0; e < rEntries.length; e++) {
-        expect(
-          cEntries[e].tableCaption,
-          rEntries[e].tableCaption,
-          reason: '$label: HtmlBlock[$i].entries[$e].tableCaption',
-        );
-      }
-    }
   }
   expect(
     debugHtmlFragmentParseCount,
@@ -544,7 +506,8 @@ void main() {
         );
       }
 
-      // (c) Indented HTML heading, table-cell heading, and empty slug heading.
+      // (c) Indented HTML heading, table-cell heading (a block cell's blocks are
+      // outlined), and empty slug heading.
       final MarkdownDocument indentedDoc = engine.parse(
         '  <h2>Indented</h2>\n',
         options: githubOpts,
@@ -568,7 +531,7 @@ void main() {
       );
       expect(
         cellAndEmptyDoc.outline.map((MarkdownOutlineItem o) => o.slug).toList(),
-        <String>['after', ''],
+        <String>['cell', 'after', ''],
       );
       final String cellHtml = cellAndEmptyDoc.toHtml();
       expect(cellHtml, contains('<td><h2>Cell</h2></td>'));
@@ -1917,11 +1880,13 @@ void main() {
   group('Raw-HTML decode sites distinguish html5 from legacy profile', () {
     test('fallback plain-text token extraction uses the active profile', () {
       // Mutation: pass HtmlTokenProfile.legacy in _extractPlainTextFromTokens.
+      // With the HTML block budget at zero the block draws its source text.
+      const MarkdownBudgets noHtml = MarkdownBudgets(maxHtmlBlocks: 0);
       const String input = '<dl>&copy &#x80;</dl>\n';
 
       final MarkdownDocument html5Doc = engine.parse(
         input,
-        options: const MarkdownOptions.github(),
+        options: const MarkdownOptions.github(budgets: noHtml),
       );
       final HtmlBlockNode html5Block = html5Doc.blocks.single as HtmlBlockNode;
       expect(html5Doc.renderedTextOf(html5Block).text, '\u00A9 \u20AC');
@@ -1931,8 +1896,8 @@ void main() {
       );
 
       for (final MarkdownOptions legacyOpts in <MarkdownOptions>[
-        const MarkdownOptions.gfm(),
-        const MarkdownOptions(),
+        const MarkdownOptions.gfm(budgets: noHtml),
+        const MarkdownOptions(budgets: noHtml),
       ]) {
         final MarkdownDocument legacyDoc = engine.parse(
           input,

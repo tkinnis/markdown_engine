@@ -6,7 +6,7 @@ import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart';
 // ignore: implementation_imports
 import 'package:markdown_engine/src/html_block_parser.dart'
-    show HtmlBlockEntry, ResolvedHtmlFragment;
+    show ResolvedHtmlFragment;
 
 import 'block_renderer.dart';
 import 'delegates.dart';
@@ -101,8 +101,12 @@ bool blockNeedsOwnSelectionContainer(
       showFrontmatter,
       fallbackOptions: fallbackOptions,
     ),
-    TableNode() =>
-      block.headers.length + block.rows.fold<int>(0, _addRowCells) >= 2,
+    TableNode() => _tableNeedsContainer(
+      block,
+      delegates,
+      showFrontmatter,
+      fallbackOptions: fallbackOptions,
+    ),
     DetailsBlockNode() => block.children.isNotEmpty,
     AlignedBlockNode() => _blockListNeedsContainer(
       block.children,
@@ -228,6 +232,31 @@ bool _figureNeedsContainer(
   return false;
 }
 
+bool _tableNeedsContainer(
+  TableNode block,
+  MarkdownBuilderDelegates delegates,
+  bool showFrontmatter, {
+  MarkdownOptions? fallbackOptions,
+}) {
+  final int cellCount =
+      block.headers.length + block.rows.fold<int>(0, _addRowCells);
+  if (cellCount >= 2) {
+    return true;
+  }
+  if (block.captions.isEmpty) {
+    return false;
+  }
+  if (cellCount > 0 || block.captions.length > 1) {
+    return true;
+  }
+  return _blockListNeedsContainer(
+    block.captions.single,
+    delegates,
+    showFrontmatter,
+    fallbackOptions: fallbackOptions,
+  );
+}
+
 bool _htmlNeedsContainer(
   HtmlBlockNode block,
   MarkdownBuilderDelegates delegates,
@@ -238,21 +267,6 @@ bool _htmlNeedsContainer(
     block,
     fallbackOptions: fallbackOptions,
   );
-  final List<HtmlBlockEntry>? entries = fragment.entries;
-  if (entries != null) {
-    if (entries.length != 1) {
-      return entries.length > 1;
-    }
-    final HtmlBlockEntry only = entries.first;
-    return ((only.tableCaption?.isNotEmpty ?? false) &&
-            !_blockRegistersNothing(only.block, delegates, showFrontmatter)) ||
-        blockNeedsOwnSelectionContainer(
-          only.block,
-          delegates,
-          showFrontmatter: showFrontmatter,
-          fallbackOptions: fallbackOptions,
-        );
-  }
   return _blockListNeedsContainer(
     fragment.blocks,
     delegates,

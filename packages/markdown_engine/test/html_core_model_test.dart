@@ -716,7 +716,7 @@ void main() {
 
       // Default maxHtmlTableRows (1000) resolves all 1 header + 505 body rows
       // of html-table-structure-and-rows.md with omittedRowCount == 0; caption
-      // stays attached to HtmlBlockEntry.tableCaption (1 block slot).
+      // stays attached on TableNode.captions (1 block slot).
       final MarkdownDocument defaultTableDoc = engine.parse(tableFixture);
       final HtmlBlockNode defaultTableHtml =
           defaultTableDoc.blocks.single as HtmlBlockNode;
@@ -730,15 +730,15 @@ void main() {
       expect(defaultTable.rows.last[0].toPlainText(), 'Row 505');
       expect(defaultTable.rows.last[1].toPlainText(), '505 ms');
       expect(
-        defaultTable.toPlainText().startsWith('Measurements\nRow 1\t1 ms'),
+        defaultTable.toPlainText().startsWith(
+          'Latency Summary\nMeasurements\nRow 1\t1 ms',
+        ),
         isTrue,
       );
-      final ResolvedHtmlFragment defaultFrag = resolveHtmlBlockFragment(
-        defaultTableHtml,
-      );
-      expect(defaultFrag.entries, hasLength(1));
+      expect(defaultTable.captions, hasLength(1));
+      expect(defaultTable.captions.single, hasLength(1));
       expect(
-        defaultFrag.entries!.single.tableCaption,
+        (defaultTable.captions.single.single as ParagraphNode).children,
         const <MarkdownInlineNode>[TextNode('Latency Summary')],
       );
 
@@ -824,26 +824,30 @@ void main() {
         anchoredTable.rows.first.first.children.first,
         const AnchorInlineNode('tbl'),
       );
+      expect(anchoredTable.captions, hasLength(1));
       expect(
-        resolveHtmlBlockFragment(anchoredCaption).entries!.first.tableCaption,
+        (anchoredTable.captions.single.single as ParagraphNode).children,
         const <MarkdownInlineNode>[TextNode('Cap')],
       );
 
-      // html-deep-fragment-cap (40 nested <div>s) caps under default 32 with
-      // fallbackPlainText and resolves ParagraphNode under maxHtmlBlockDepth: 48.
+      // html-deep-fragment-cap (40 nested <div>s) caps tree construction at
+      // maxHtmlBlockDepth (32) while keeping the leaf <p> intact rather than
+      // falling back to plain text; under default resolveHtml: false, plain
+      // <div> elements unwrap to the preserved ParagraphNode.
       final String deepFixture = _readGithubFixture(
         'html-deep-fragment-cap.md',
       );
       final HtmlBlockNode deepDefaultHtml =
           engine.parse(deepFixture).blocks.single as HtmlBlockNode;
-      expect(deepDefaultHtml.resolvedBlocks, isEmpty);
+      expect(deepDefaultHtml.resolvedBlocks, hasLength(1));
+      expect(deepDefaultHtml.resolvedBlocks.single, isA<ParagraphNode>());
       expect(
-        identical(deepDefaultHtml.resolvedBlocks, emptyFrozenBlockList),
-        isTrue,
+        deepDefaultHtml.resolvedBlocks.single.toPlainText(),
+        'Deeply nested HTML block content past 32 levels',
       );
       expect(
         resolveHtmlBlockFragment(deepDefaultHtml).fallbackPlainText,
-        'Deeply nested HTML block content past 32 levels',
+        isEmpty,
       );
 
       final HtmlBlockNode deepRaisedHtml =
@@ -864,9 +868,9 @@ void main() {
         'Deeply nested HTML block content past 32 levels',
       );
 
-      // Exact cbf0758 blockquote depth thresholds: 14 succeed under 32,
-      // 15 and 20 cap under 32 with fallbackPlainText == 'inner', and 20
-      // resolve all 20 nested BlockQuoteNodes under maxHtmlBlockDepth: 48.
+      // Tree construction owns maxHtmlBlockDepth (32): 14, 15, and 20 nested
+      // <blockquote>s all preserve their exact BlockQuoteNode depth without
+      // converter-level cutoffs, and 40 cap at 32 with inner <p> preserved.
       String nestedQuotes(int count) =>
           '${'<blockquote>' * count}<p>inner</p>${'</blockquote>' * count}';
 
@@ -888,13 +892,15 @@ void main() {
 
       final HtmlBlockNode q15 =
           engine.parse(nestedQuotes(15)).blocks.single as HtmlBlockNode;
-      expect(q15.resolvedBlocks, isEmpty);
-      expect(resolveHtmlBlockFragment(q15).fallbackPlainText, 'inner');
+      expect(countQuoteDepth(q15.resolvedBlocks.single), 15);
 
       final HtmlBlockNode q20Default =
           engine.parse(nestedQuotes(20)).blocks.single as HtmlBlockNode;
-      expect(q20Default.resolvedBlocks, isEmpty);
-      expect(resolveHtmlBlockFragment(q20Default).fallbackPlainText, 'inner');
+      expect(countQuoteDepth(q20Default.resolvedBlocks.single), 20);
+
+      final HtmlBlockNode q40Default =
+          engine.parse(nestedQuotes(40)).blocks.single as HtmlBlockNode;
+      expect(countQuoteDepth(q40Default.resolvedBlocks.single), 32);
 
       final HtmlBlockNode q20Raised =
           engine
@@ -1878,7 +1884,31 @@ void main() {
                   .blocks
                   .single
               as HtmlBlockNode;
-      expect(cappedDepth.resolvedBlocks, isEmpty);
+      expect(cappedDepth.resolvedBlocks, hasLength(1));
+      expect(cappedDepth.resolvedBlocks.single.toPlainText(), 'Deep');
+
+      // When maxHtmlBlockDepth leaves no room for table + tbody + tr + td
+      // (4 + 3 >= 5), tree construction skips the table structure and flows
+      // the text into the 4th blockquote without dropping it.
+      final HtmlBlockNode pastRoomDepth =
+          engine
+                  .parse(
+                    deepWrapped,
+                    options: const MarkdownOptions(
+                      budgets: MarkdownBudgets(maxHtmlBlockDepth: 5),
+                    ),
+                  )
+                  .blocks
+                  .single
+              as HtmlBlockNode;
+      expect(pastRoomDepth.resolvedBlocks, hasLength(1));
+      MarkdownBlockNode innerMost = pastRoomDepth.resolvedBlocks.single;
+      for (int i = 0; i < 4; i++) {
+        expect(innerMost, isA<BlockQuoteNode>());
+        innerMost = (innerMost as BlockQuoteNode).children.single;
+      }
+      expect(innerMost, isA<ParagraphNode>());
+      expect(innerMost.toPlainText(), 'Deep');
 
       final HtmlBlockNode allowedDepth =
           engine

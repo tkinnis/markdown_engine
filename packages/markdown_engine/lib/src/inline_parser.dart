@@ -1112,8 +1112,8 @@ final class _CarryContext {
 /// Source-position context an [_InlineResolver] tracks while resolving a block,
 /// read when an unmatched `[^label]` token needs its span or a table cell
 /// holding an unescaped pipe its map, and with it [controlFree], read where
-/// final text is made, and [mayHoistLists] and [htmlListsDue], read where a
-/// top-level block is finished.
+/// final text is made, and [mayHoistLists], read where a top-level block is
+/// finished.
 final class _SpanContext {
   _SpanContext(
     this.normalizedSource,
@@ -1131,11 +1131,10 @@ final class _SpanContext {
   /// ([Phase1Result.mayHoistLists]); while false, no block's mark is read.
   bool mayHoistLists;
 
-  /// Whether an HTML block resolved since the last top-level block was
-  /// finished holds a list GitHub's list nesting may move: its fragment's
-  /// recorded list depths reach the limit with the lists around it
-  /// ([RawHtmlBlock.listAncestry]). Finishing a top-level block clears it.
-  bool htmlListsDue = false;
+  /// List ancestry active while resolving a footnote definition's body
+  /// (starts at [ListAncestry.footnote] and advances through nested Markdown
+  /// lists), or `null` outside a footnote definition.
+  ListAncestry? footnoteListAncestry;
 
   String normalizedSource;
   int sourceBaseOffset;
@@ -1319,7 +1318,7 @@ final class _InlineResolver {
     _sc.mayHoistLists =
         phase1.mayHoistLists &&
         options.listNesting == MarkdownListNesting.github;
-    _sc.htmlListsDue = false;
+    _sc.footnoteListAncestry = null;
     _sc.normalizedSource = phase1.normalizedSource;
     _sc.sourceBaseOffset = phase1.baseOffset;
     _seedSlugs = seedSlugs;
@@ -1340,7 +1339,7 @@ final class _InlineResolver {
     idPrefix = '';
     _sc.controlFree = false;
     _sc.mayHoistLists = false;
-    _sc.htmlListsDue = false;
+    _sc.footnoteListAncestry = null;
     _sc.normalizedSource = '';
     _sc.sourceBaseOffset = 0;
     _seedSlugs = null;
@@ -1477,6 +1476,10 @@ final class _InlineResolver {
           rawDef,
           nestsLists: _nestsLists,
         );
+        final ListAncestry? prevFnAncestry = _sc.footnoteListAncestry;
+        if (_nestsLists && options.resolveHtml) {
+          _sc.footnoteListAncestry = ListAncestry.footnote;
+        }
         if (prevDef != null) {
           final List<MarkdownBlockNode> body = _resolveBlockList(
             rawDef.children,
@@ -1489,6 +1492,7 @@ final class _InlineResolver {
         } else {
           resolvedBodies[label] = _resolveBlockListFresh(rawDef.children);
         }
+        _sc.footnoteListAncestry = prevFnAncestry;
       }
     }
 
@@ -1622,12 +1626,17 @@ final class _InlineResolver {
           rawDef,
           nestsLists: _nestsLists,
         );
+        final ListAncestry? prevFnAncestry = _sc.footnoteListAncestry;
+        if (_nestsLists && options.resolveHtml) {
+          _sc.footnoteListAncestry = ListAncestry.footnote;
+        }
         if (prevDef != null) {
           final List<MarkdownBlockNode> body = _resolveBlockList(
             rawDef.children,
             suffixCarry,
             rawFootnoteDefChildren(prevDef),
           );
+          _sc.footnoteListAncestry = prevFnAncestry;
           final bool keepDefId =
               _carryKept && prevDef.index == 0 && prevDef.referenceCount == 0;
           carry!._markFootnoteCarried(rawDef.label);
@@ -1646,6 +1655,10 @@ final class _InlineResolver {
             ),
           );
         } else {
+          final List<MarkdownBlockNode> body = _resolveBlockListFresh(
+            rawDef.children,
+          );
+          _sc.footnoteListAncestry = prevFnAncestry;
           if (carry != null) {
             carry.uncarriedFootnoteCount++;
           }
@@ -1658,7 +1671,7 @@ final class _InlineResolver {
                 label: rawDef.label,
                 index: 0,
                 referenceCount: 0,
-                children: _resolveBlockListFresh(rawDef.children),
+                children: body,
               ),
             ),
           );
@@ -1680,21 +1693,16 @@ final class _InlineResolver {
   /// [resolved], the block the top-level raw block or footnote definition
   /// [raw] resolved to, with GitHub's list nesting applied when the options
   /// select it ([MarkdownListNesting.github]) and [raw] holds a list it may
-  /// move ([rawBlockMayHoistLists]) or an HTML block resolved fresh in it
-  /// does ([_SpanContext.htmlListsDue]); otherwise [resolved] itself. A
+  /// move ([rawBlockMayHoistLists]); otherwise [resolved] itself. A
   /// document whose Phase 1 marked no block ([_SpanContext.mayHoistLists])
   /// reads no block's mark.
   ///
   /// Every top-level block and footnote definition a parse resolves passes
-  /// through here once, fresh or carried. A carried block needs no HTML
-  /// check: it lies outside the edit, and the pass left the block it carries
-  /// from unchanged ([isListNestingRebuilt]).
+  /// through here once, fresh or carried.
   @pragma('vm:prefer-inline')
   MarkdownBlockNode _finishTopLevel(RawBlock raw, MarkdownBlockNode resolved) {
     final _SpanContext sc = _sc;
-    if (sc.htmlListsDue) {
-      sc.htmlListsDue = false;
-    } else if (!sc.mayHoistLists || !rawBlockMayHoistLists(raw)) {
+    if (!sc.mayHoistLists || !rawBlockMayHoistLists(raw)) {
       return resolved;
     }
     return applyGitHubListNesting(resolved);
@@ -2149,6 +2157,11 @@ final class _InlineResolver {
           span: raw.span,
         );
       case RawHtmlBlock():
+        final ListAncestry inheritedAncestry = _nestsLists
+            ? (raw.listAncestry ??
+                  _sc.footnoteListAncestry ??
+                  ListAncestry.none)
+            : ListAncestry.none;
         final ResolvedHtmlFragment? preResolved = options.resolveHtml
             ? parseHtmlBlockFragment(
                 raw.literal,
@@ -2156,20 +2169,12 @@ final class _InlineResolver {
                 options: options,
                 baseSpan: raw.span,
                 literalMap: raw.literalMap,
+                inheritedListAncestry: inheritedAncestry,
                 obtainSlugBatch: _obtainSlugBatch,
                 onHeadingCreated: _onHtmlHeadingCreated,
                 controlFree: _controlFree,
               )
             : null;
-        final ListAncestry? around = raw.listAncestry;
-        if (around != null &&
-            preResolved != null &&
-            around.reachesLimit(
-              ulDepth: preResolved.maxUlDepth,
-              olDepth: preResolved.maxOlDepth,
-            )) {
-          _sc.htmlListsDue = true;
-        }
         return createFrozenHtmlBlockNode(
           blockId: raw.blockId,
           span: raw.span,
@@ -2200,6 +2205,23 @@ final class _InlineResolver {
           children: _resolveBlockListFresh(raw.children),
         );
       case RawList():
+        final ListAncestry? prevFnAncestry = _sc.footnoteListAncestry;
+        if (prevFnAncestry != null) {
+          _sc.footnoteListAncestry = prevFnAncestry.enter(ordered: raw.ordered);
+        }
+        final List<ListItemNode> items = freezeFreshList(<ListItemNode>[
+          for (int i = 0; i < raw.items.length; i++)
+            createFrozenListItemNode(
+              blockId: raw.items[i].blockId,
+              span: raw.items[i].span,
+              taskState: raw.items[i].taskStateCode < 0
+                  ? null
+                  : raw.items[i].taskStateCode != 0,
+              children: _resolveBlockListFresh(raw.items[i].children),
+              direction: HtmlDirection.none,
+            ),
+        ]);
+        _sc.footnoteListAncestry = prevFnAncestry;
         return createFrozenListNode(
           blockId: raw.blockId,
           span: raw.span,
@@ -2207,18 +2229,7 @@ final class _InlineResolver {
           start: raw.start,
           tight: raw.tight,
           delimiter: raw.delimiter,
-          items: freezeFreshList(<ListItemNode>[
-            for (int i = 0; i < raw.items.length; i++)
-              createFrozenListItemNode(
-                blockId: raw.items[i].blockId,
-                span: raw.items[i].span,
-                taskState: raw.items[i].taskStateCode < 0
-                    ? null
-                    : raw.items[i].taskStateCode != 0,
-                children: _resolveBlockListFresh(raw.items[i].children),
-                direction: HtmlDirection.none,
-              ),
-          ]),
+          items: items,
         );
       case RawListItem():
         return createFrozenListItemNode(
@@ -2233,13 +2244,21 @@ final class _InlineResolver {
       case RawDefinitionList():
         return _resolveDefinitionList(raw, null, null);
       case RawFootnoteDef():
+        final ListAncestry? prevFnAncestry = _sc.footnoteListAncestry;
+        if (_nestsLists && options.resolveHtml) {
+          _sc.footnoteListAncestry = ListAncestry.footnote;
+        }
+        final List<MarkdownBlockNode> children = _resolveBlockListFresh(
+          raw.children,
+        );
+        _sc.footnoteListAncestry = prevFnAncestry;
         return createFrozenFootnoteDefinitionNode(
           blockId: raw.blockId,
           span: raw.span,
           label: raw.label,
           index: 0,
           referenceCount: 0,
-          children: _resolveBlockListFresh(raw.children),
+          children: children,
         );
       case RawDetailsBlock():
         return _resolveDetailsBlock(raw, null, null);
@@ -2337,8 +2356,19 @@ final class _InlineResolver {
           htmlBlockLiteralMapOf(prev),
           raw.literalMap,
         );
+        final ListAncestry inheritedAncestry = _nestsLists
+            ? (raw.listAncestry ??
+                  _sc.footnoteListAncestry ??
+                  ListAncestry.none)
+            : ListAncestry.none;
+        final bool sameAncestry =
+            !options.resolveHtml ||
+            !_nestsLists ||
+            (prevPre != null &&
+                prevPre.inheritedListAncestry == inheritedAncestry);
         if (!sameConfig ||
             !sameMap ||
+            !sameAncestry ||
             (options.resolveHtml && prevPre == null)) {
           _carryKept = false;
           final ResolvedHtmlFragment? freshPre = options.resolveHtml
@@ -2348,6 +2378,7 @@ final class _InlineResolver {
                   options: options,
                   baseSpan: raw.span,
                   literalMap: raw.literalMap,
+                  inheritedListAncestry: inheritedAncestry,
                   obtainSlugBatch: _obtainSlugBatch,
                   onHeadingCreated: _onHtmlHeadingCreated,
                   controlFree: _controlFree,
@@ -2468,11 +2499,16 @@ final class _InlineResolver {
         return _resolveDefinitionList(raw, carry, prev);
       case RawFootnoteDef():
         _headingsStable = false;
+        final ListAncestry? prevFnAncestry = _sc.footnoteListAncestry;
+        if (_nestsLists && options.resolveHtml) {
+          _sc.footnoteListAncestry = ListAncestry.footnote;
+        }
         final List<MarkdownBlockNode> ch = _resolveBlockList(
           raw.children,
           carry.footnoteBody,
           rawFootnoteDefChildren(prev as FootnoteDefinitionNode),
         );
+        _sc.footnoteListAncestry = prevFnAncestry;
         return createFrozenFootnoteDefinitionNode(
           blockId: prev.blockId,
           span: raw.span,
@@ -2523,6 +2559,10 @@ final class _InlineResolver {
     ListNode prev,
   ) {
     final List<ListItemNode> prevItems = rawListItems(prev);
+    final ListAncestry? prevFnAncestry = _sc.footnoteListAncestry;
+    if (prevFnAncestry != null) {
+      _sc.footnoteListAncestry = prevFnAncestry.enter(ordered: raw.ordered);
+    }
     bool allItemsKept = true;
     final List<ListItemNode> items = <ListItemNode>[];
     for (int i = 0; i < raw.items.length; i++) {
@@ -2549,6 +2589,7 @@ final class _InlineResolver {
         ),
       );
     }
+    _sc.footnoteListAncestry = prevFnAncestry;
     _carryKept = allItemsKept;
     return createFrozenListNode(
       blockId: prev.blockId,
