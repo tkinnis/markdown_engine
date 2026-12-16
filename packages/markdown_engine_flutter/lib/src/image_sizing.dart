@@ -438,10 +438,12 @@ Widget percentSizedImage(
   double? fraction,
   ImageNode node,
   Widget child, {
+  Key? key,
   MarkdownThemeData? theme,
 }) {
   final MarkdownImageAttributes attrs = resolveMarkdownImageAttributes(node);
   return MarkdownPercentSizedImage(
+    key: key,
     fraction: fraction,
     pixelWidth: attrs.pixelWidth,
     maxHeight: attrs.maxHeight,

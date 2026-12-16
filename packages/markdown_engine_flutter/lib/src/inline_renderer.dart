@@ -17,7 +17,7 @@ import 'package:markdown_engine/src/ast.dart'
     show rawAnchorHasExplicitId, rawLinkAnchorId, rawLinkAnchorName;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/drawn_inline.dart'
-    show DrawnInline, inlinesDrawLine;
+    show AtomKind, DrawnInline, atomKindOf, classify, inlinesDrawLine;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/entities.dart' show decodeRawHtmlEntities;
 // ignore: implementation_imports
@@ -44,6 +44,7 @@ import 'design_values.dart';
 import 'fast_text.dart';
 import 'image_sizing.dart';
 import 'link_resolver.dart';
+import 'rendered_alignment.dart' show MarkdownAtomKey;
 import 'theme.dart';
 
 /// Package-internal keyboard- and pointer-accessible interactive wrapper used
@@ -312,7 +313,7 @@ typedef _LinkContentBuilder = ({Widget child, _LinkNodeMode mode}) Function(
 /// output changing) changes only properties: the [FocusableActionDetector]
 /// and its focus node stay mounted, and keyboard focus on the link survives.
 final class _InlineLink extends StatefulWidget {
-  const _InlineLink({required this.link, required this.content});
+  const _InlineLink({super.key, required this.link, required this.content});
 
   final _EnclosingLink link;
   final _LinkContentBuilder content;
@@ -2758,15 +2759,34 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         );
       case ImageNode():
         walker.mediaAtom(node.align);
+        final AtomKind atomKind = atomKindOf(
+          classify(
+            node,
+            resolveHtml: widget.resolveHtml,
+            inlineHtmlDepth: inlineHtmlDepth,
+            kbdDepth: kbdDepth,
+          ),
+          node,
+        );
         return _buildInlineImageSpan(
           context,
           node,
           style,
+          atomKind: atomKind,
           isLink: isLink,
           acc: acc,
         );
       case PictureInlineNode():
         walker.mediaAtom(node.align);
+        final AtomKind atomKind = atomKindOf(
+          classify(
+            node,
+            resolveHtml: widget.resolveHtml,
+            inlineHtmlDepth: inlineHtmlDepth,
+            kbdDepth: kbdDepth,
+          ),
+          node,
+        );
         final ImageNode syntheticImage;
         if (widget.resolveHtml) {
           final String chosen = selectPictureSource(node, theme.brightness);
@@ -2799,11 +2819,24 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           context,
           syntheticImage,
           style,
+          atomKind: atomKind,
           isLink: isLink,
           acc: acc,
         );
       case MathInlineNode():
         walker.atom();
+        final AtomKind atomKind = atomKindOf(
+          classify(
+            node,
+            resolveHtml: widget.resolveHtml,
+            inlineHtmlDepth: inlineHtmlDepth,
+            kbdDepth: kbdDepth,
+          ),
+          node,
+        );
+        final Key? atomKey = atomKind == AtomKind.none
+            ? null
+            : MarkdownAtomKey(atomKind);
         final MarkdownMathInlineBuilder? builder = delegates.mathInlineBuilder;
         if (builder != null) {
           final InlineSpan custom = builder(
@@ -2814,7 +2847,16 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           );
           if (custom is WidgetSpan) {
             acc.hasWidgetSpan = true;
-            return _flankVisibleWidgetSpan(custom, acc);
+            final WidgetSpan keyedSpan =
+                atomKey == null || custom.child.key is MarkdownAtomKey
+                ? custom
+                : WidgetSpan(
+                    alignment: custom.alignment,
+                    baseline: custom.baseline,
+                    style: custom.style,
+                    child: KeyedSubtree(key: atomKey, child: custom.child),
+                  );
+            return _flankVisibleWidgetSpan(keyedSpan, acc);
           }
           acc.recordVisibleAtom(bidiText: node.latex);
           return custom;
@@ -2822,6 +2864,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         acc.hasWidgetSpan = true;
         if (delegates.enableBuiltInMath) {
           final Widget builtInMath = buildBuiltInInlineMathWidget(
+            key: isLink ? null : atomKey,
             context: context,
             node: node,
             style: style,
@@ -2837,7 +2880,11 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
               alignment: PlaceholderAlignment.baseline,
               baseline: TextBaseline.alphabetic,
               style: style,
-              child: _wrapAtomInLink(builtInMath, isLink: isLink),
+              child: _wrapAtomInLink(
+                builtInMath,
+                isLink: isLink,
+                key: isLink ? atomKey : null,
+              ),
             ),
             acc,
           );
@@ -2845,6 +2892,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         final double baseSize = style.fontSize ?? theme.fontSize;
         final MarkdownChromeMetrics chrome = theme.chromeMetrics;
         final Widget mathChip = Semantics(
+          key: isLink ? null : atomKey,
           label: 'Math: ${node.latex}',
           excludeSemantics: true,
           child: Container(
@@ -2878,7 +2926,11 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           WidgetSpan(
             alignment: PlaceholderAlignment.baseline,
             baseline: TextBaseline.alphabetic,
-            child: _wrapAtomInLink(mathChip, isLink: isLink),
+            child: _wrapAtomInLink(
+              mathChip,
+              isLink: isLink,
+              key: isLink ? atomKey : null,
+            ),
           ),
           acc,
         );
@@ -2941,7 +2993,20 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         );
         childAcc.finish();
         acc.recordAtomContent(childAcc);
+        final AtomKind atomKind = atomKindOf(
+          classify(
+            node,
+            resolveHtml: widget.resolveHtml,
+            inlineHtmlDepth: inlineHtmlDepth,
+            kbdDepth: kbdDepth,
+          ),
+          node,
+        );
+        final Key? atomKey = atomKind == AtomKind.none
+            ? null
+            : MarkdownAtomKey(atomKind);
         final Widget keycap = Semantics(
+          key: isLink ? null : atomKey,
           label: 'Key ${node.toPlainText()}',
           excludeSemantics: true,
           child: Container(
@@ -2975,7 +3040,11 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           WidgetSpan(
             alignment: PlaceholderAlignment.baseline,
             baseline: TextBaseline.alphabetic,
-            child: _wrapAtomInLink(keycap, isLink: isLink),
+            child: _wrapAtomInLink(
+              keycap,
+              isLink: isLink,
+              key: isLink ? atomKey : null,
+            ),
           ),
           acc,
         );
@@ -3489,12 +3558,13 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
 
   /// Wraps [atom], an inline widget with no control of its own, in the
   /// enclosing link when it is the outermost widget of a live link.
-  Widget _wrapAtomInLink(Widget atom, {required bool isLink}) {
+  Widget _wrapAtomInLink(Widget atom, {required bool isLink, Key? key}) {
     if (!isLink) {
       return atom;
     }
     assert(_enclosingLink != null);
     return _InlineLink(
+      key: key,
       link: _enclosingLink!,
       content: (BuildContext _, FocusNode? _) =>
           (child: atom, mode: _LinkNodeMode.merged),
@@ -3505,6 +3575,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     BuildContext context,
     ImageNode node,
     TextStyle style, {
+    required AtomKind atomKind,
     required bool isLink,
     required _InlineBuildAccumulator acc,
   }) {
@@ -3512,16 +3583,26 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     if (widget.resolveHtml && floatSideOf(node.align) != null) {
       acc.hasFloatedMedia = true;
     }
-    Widget child = _buildInlineImage(context, node, style, isLink: isLink);
+    final Key? atomKey = atomKind == AtomKind.none
+        ? null
+        : MarkdownAtomKey(atomKind);
     final InlineMediaVAlign vAlign = inlineMediaVAlignOf(
       node.align,
       resolveHtml: widget.resolveHtml,
+    );
+    Widget child = _buildInlineImage(
+      context,
+      node,
+      style,
+      isLink: isLink,
+      key: vAlign == InlineMediaVAlign.baseline ? atomKey : null,
     );
     if (vAlign != InlineMediaVAlign.baseline) {
       final TextStyle metricsStyle = style.fontSize != null
           ? style
           : style.copyWith(fontSize: widget.theme.fontSize);
       child = _InlineMediaBaselineBox(
+        key: atomKey,
         vAlign: vAlign,
         textStyle: metricsStyle,
         textScaler: acc.env.textScaler,
@@ -3551,11 +3632,13 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     ImageNode node,
     TextStyle style, {
     required bool isLink,
+    Key? key,
   }) {
     final _EnclosingLink? link = _enclosingLink;
     if (isLink) {
       assert(link != null);
       return _buildLinkedImageWidget(
+        key: key,
         node: node,
         link: link!,
         theme: widget.theme,
@@ -3568,6 +3651,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     }
     if (link == null) {
       return buildMarkdownImageWidget(
+        key: key,
         context: context,
         node: node,
         theme: widget.theme,
@@ -3591,6 +3675,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       _controlsBuilt++;
     }
     return _drawLinkedImage(
+      key: key,
       context: context,
       node: node,
       link: link,
@@ -3628,6 +3713,7 @@ InlineMediaVAlign inlineMediaVAlignOf(
 
 final class _InlineMediaBaselineBox extends SingleChildRenderObjectWidget {
   const _InlineMediaBaselineBox({
+    super.key,
     required this.vAlign,
     required this.textStyle,
     required this.textScaler,
@@ -3662,6 +3748,7 @@ final class _InlineMediaBaselineBox extends SingleChildRenderObjectWidget {
 /// [MarkdownImagePolicy], and optional [MarkdownBuilderDelegates.imageBuilder],
 /// for an image outside any live link.
 Widget buildMarkdownImageWidget({
+  Key? key,
   required BuildContext context,
   required ImageNode node,
   required MarkdownThemeData theme,
@@ -3685,6 +3772,7 @@ Widget buildMarkdownImageWidget({
       delegates.imageRequestBuilder;
   if (requestBuilder == null) {
     return _drawImage(
+      key: key,
       context: context,
       node: node,
       theme: theme,
@@ -3703,6 +3791,7 @@ Widget buildMarkdownImageWidget({
     textStyle: textStyle,
   );
   return Builder(
+    key: key,
     builder: (BuildContext scopedContext) =>
         requestBuilder(scopedContext, request) ??
         _drawImage(
@@ -3781,6 +3870,7 @@ bool _drawsHeldBackCard(_LinkedImage image) =>
 /// The widget for a linked [image]: the request builder's, else the
 /// engine's own drawing inside [link].
 Widget _drawLinkedImage({
+  Key? key,
   required BuildContext context,
   required ImageNode node,
   required _EnclosingLink link,
@@ -3789,20 +3879,27 @@ Widget _drawLinkedImage({
   required MarkdownBuilderDelegates delegates,
   VoidCallback? onRequestLoadRemoteImages,
   _SiblingLink? siblingLink,
-}) =>
-    image.custom ??
-    _drawImage(
-      context: context,
-      node: node,
-      theme: theme,
-      delegates: delegates,
-      destination: image.destination,
-      isRemote: image.isRemote,
-      refusal: image.refusal,
-      onRequestLoadRemoteImages: onRequestLoadRemoteImages,
-      link: link,
-      siblingLink: siblingLink,
-    );
+}) {
+  final Widget? custom = image.custom;
+  if (custom != null) {
+    return key == null || custom.key is MarkdownAtomKey
+        ? custom
+        : KeyedSubtree(key: key, child: custom);
+  }
+  return _drawImage(
+    key: key,
+    context: context,
+    node: node,
+    theme: theme,
+    delegates: delegates,
+    destination: image.destination,
+    isRemote: image.isRemote,
+    refusal: image.refusal,
+    onRequestLoadRemoteImages: onRequestLoadRemoteImages,
+    link: link,
+    siblingLink: siblingLink,
+  );
+}
 
 /// Builds the inline image [node] as the outermost widget of the live [link]:
 /// one [_InlineLink] whose content is the image.
@@ -3811,6 +3908,7 @@ Widget _drawLinkedImage({
 /// ([_LinkNodeMode.siblings]), so its Load button keeps a node of its own;
 /// everything else, a builder's widget included, is part of the link's node.
 Widget _buildLinkedImageWidget({
+  Key? key,
   required ImageNode node,
   required _EnclosingLink link,
   required MarkdownThemeData theme,
@@ -3821,6 +3919,7 @@ Widget _buildLinkedImageWidget({
   TextStyle? textStyle,
 }) {
   return _InlineLink(
+    key: key,
     link: link,
     content: (BuildContext context, FocusNode? focusNode) {
       final _LinkedImage image = _requestLinkedImage(
@@ -3905,6 +4004,7 @@ MarkdownImageRefusal? _remoteRefusal(
 /// link. [siblingLink] is set only for the held-back card that is the link's
 /// outermost widget, which then carries the link itself.
 Widget _drawImage({
+  Key? key,
   required BuildContext context,
   required ImageNode node,
   required MarkdownThemeData theme,
@@ -3927,6 +4027,7 @@ Widget _drawImage({
           fallbackTitle: 'Image blocked',
           subtitle: 'Disallowed URL scheme',
         ),
+        key: key,
         theme: theme,
       );
     case MarkdownImageRefusal.remoteBlocked:
@@ -3939,6 +4040,7 @@ Widget _drawImage({
           fallbackTitle: 'Remote image blocked',
           subtitle: _displayHostOrPath(destination),
         ),
+        key: key,
         theme: theme,
       );
     case MarkdownImageRefusal.remoteNeedsApproval:
@@ -3958,6 +4060,7 @@ Widget _drawImage({
             }
           },
         ),
+        key: key,
         theme: theme,
       );
     case null:
@@ -3967,6 +4070,7 @@ Widget _drawImage({
   final MarkdownImageBuilder? customBuilder = delegates.imageBuilder;
   if (customBuilder != null) {
     return Builder(
+      key: key,
       builder: (BuildContext scopedContext) =>
           customBuilder(scopedContext, node),
     );
@@ -4001,7 +4105,7 @@ Widget _drawImage({
                   subtitle: 'Unable to decode inline image',
                 ),
       );
-      return percentSizedImage(fraction, node, image, theme: theme);
+      return percentSizedImage(fraction, node, image, key: key, theme: theme);
     }
   }
 
@@ -4023,7 +4127,7 @@ Widget _drawImage({
             subtitle: _displayHostOrPath(normalizedUrl),
           ),
     );
-    return percentSizedImage(fraction, node, image, theme: theme);
+    return percentSizedImage(fraction, node, image, key: key, theme: theme);
   }
 
   return percentSizedImage(
@@ -4035,6 +4139,7 @@ Widget _drawImage({
       fallbackTitle: 'Local image',
       subtitle: destination,
     ),
+    key: key,
     theme: theme,
   );
 }

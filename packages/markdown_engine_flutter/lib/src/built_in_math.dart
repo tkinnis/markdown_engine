@@ -261,6 +261,7 @@ ValueChanged<String>? resolveMathLinkTapCallback({
 /// [TexMath.displayList]; while cold, [TexMath.inline] loads the bundled font
 /// asynchronously and renders without throwing on invalid LaTeX.
 Widget buildBuiltInInlineMathWidget({
+  Key? key,
   required BuildContext context,
   required MathInlineNode node,
   required TextStyle style,
@@ -286,6 +287,7 @@ Widget buildBuiltInInlineMathWidget({
   final MathFont? cachedFont = TexMathFontBundle.cachedMathFont;
   if (cachedFont == null) {
     return TexMathTheme(
+      key: key,
       data: mathTheme,
       child: _ColdInlineMath(
         latex: node.latex,
@@ -299,6 +301,7 @@ Widget buildBuiltInInlineMathWidget({
   }
 
   return TexMathTheme(
+    key: key,
     data: mathTheme,
     child: _buildWarmInlineMath(
       context: context,
