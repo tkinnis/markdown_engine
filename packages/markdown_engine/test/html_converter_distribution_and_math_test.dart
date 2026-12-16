@@ -1978,4 +1978,72 @@ void main() {
       },
     );
   });
+
+  group('floated media in converted inline runs', () {
+    List<String> describe(List<MarkdownInlineNode> inlines) => inlines
+        .map(
+          (MarkdownInlineNode n) => switch (n) {
+            TextNode(:final String text) => 'text:$text',
+            ImageNode(:final String? align) => 'img:$align',
+            PictureInlineNode(:final String? align) => 'picture:$align',
+            _ => n.runtimeType.toString(),
+          },
+        )
+        .toList();
+
+    // Mutations: drop the floated-media case from the content check that
+    // keeps a converted inline run (the run holding only a floated image
+    // emits no paragraph, and a heading group's leading floated image is
+    // lost); call `walker.atom()` instead of `walker.mediaAtom(node.align)`
+    // for an `ImageNode` or `PictureInlineNode` in the converter's
+    // whitespace pass (the space after a floated image is kept).
+    test(
+      'a run holding only a floated image or picture keeps its paragraph, and white space collapses across it',
+      () {
+        const MarkdownOptions opts = MarkdownOptions.github();
+        for (final (String source, List<String> expected)
+            in <(String, List<String>)>[
+              (
+                '<div><img align="right" src="a.png"></div>\n',
+                <String>['img:right'],
+              ),
+              (
+                '<div> <img align="LEFT" src="a.png"> </div>\n',
+                <String>['img:LEFT'],
+              ),
+              (
+                '<div><picture><source media="(prefers-color-scheme: dark)" '
+                    'srcset="d.png"><img align="left" src="a.png"></picture>'
+                    '</div>\n',
+                <String>['picture:left'],
+              ),
+              (
+                '<div>a <img src="a.png" align="left"> b</div>\n',
+                <String>['text:a ', 'img:left', 'text:b'],
+              ),
+              (
+                '<div>a <img src="a.png" align="middle"> b</div>\n',
+                <String>['text:a ', 'img:middle', 'text: b'],
+              ),
+            ]) {
+          final HtmlBlockNode block =
+              _engine.parse(source, options: opts).blocks.single
+                  as HtmlBlockNode;
+          final AlignedBlockNode div =
+              block.resolvedBlocks.single as AlignedBlockNode;
+          final ParagraphNode para = div.children.single as ParagraphNode;
+          expect(describe(para.children), expected, reason: source);
+        }
+
+        const String headingSrc =
+            '<h2><img align="left" src="a.png"><p>Body</p></h2>\n';
+        final HtmlBlockNode headingBlock =
+            _engine.parse(headingSrc, options: opts).blocks.single
+                as HtmlBlockNode;
+        final HeadingNode heading =
+            headingBlock.resolvedBlocks.first as HeadingNode;
+        expect(describe(heading.children), <String>['img:left']);
+      },
+    );
+  });
 }

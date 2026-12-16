@@ -6041,13 +6041,7 @@ final class _HtmlAstBuilder {
     if (normalized.isEmpty) {
       return;
     }
-    if (_resolveHtml &&
-        !inlinesDrawLine(
-          normalized,
-          resolveHtml: true,
-          softBreakAsHardBreak: options.softBreakAsHardBreak,
-        ) &&
-        !_inlinesHaveAnchor(normalized)) {
+    if (_resolveHtml && !_inlinesHoldContent(normalized)) {
       return;
     }
     final List<MarkdownInlineNode> wrapped = _applyActiveWrappers(normalized);
@@ -7072,12 +7066,7 @@ final class _HtmlAstBuilder {
               _buildNormalizedInlinesUnwrapped(leadingNodes);
           final bool keepLeading =
               leadingNormalized.isNotEmpty &&
-              (inlinesDrawLine(
-                    leadingNormalized,
-                    resolveHtml: true,
-                    softBreakAsHardBreak: options.softBreakAsHardBreak,
-                  ) ||
-                  _inlinesHaveAnchor(leadingNormalized));
+              _inlinesHoldContent(leadingNormalized);
           if (keepLeading) {
             headingInlines = _applyActiveWrappers(leadingNormalized);
             if (leadingNodes.isNotEmpty) {
@@ -8820,7 +8809,21 @@ final class _HtmlAstBuilder {
   List<MarkdownInlineNode> _buildNormalizedInlines(List<HtmlNode> nodes) =>
       _applyActiveWrappers(_buildNormalizedInlinesUnwrapped(nodes));
 
-  bool _inlinesHaveAnchor(List<MarkdownInlineNode> nodes) {
+  /// Whether [nodes], read under `resolveHtml`, hold content a paragraph or
+  /// heading keeps: they draw a line box, hold an anchor target, or hold a
+  /// floated image or picture, which draws no line box of its own and is
+  /// drawn beside the lines around it.
+  bool _inlinesHoldContent(List<MarkdownInlineNode> nodes) =>
+      inlinesDrawLine(
+        nodes,
+        resolveHtml: true,
+        softBreakAsHardBreak: options.softBreakAsHardBreak,
+      ) ||
+      _inlinesHaveAnchorOrFloat(nodes);
+
+  /// Whether [nodes] hold an anchor target or an out-of-flow floated image or
+  /// picture under `resolveHtml`, at any inline depth.
+  bool _inlinesHaveAnchorOrFloat(List<MarkdownInlineNode> nodes) {
     for (int i = 0; i < nodes.length; i++) {
       final MarkdownInlineNode n = nodes[i];
       switch (n) {
@@ -8829,45 +8832,48 @@ final class _HtmlAstBuilder {
         case LinkNode():
           if (rawLinkAnchorId(n) != null ||
               rawLinkAnchorName(n) != null ||
-              _inlinesHaveAnchor(n.children)) {
+              _inlinesHaveAnchorOrFloat(n.children)) {
             return true;
           }
         case EmphasisNode():
-          if (_inlinesHaveAnchor(n.children)) {
+          if (_inlinesHaveAnchorOrFloat(n.children)) {
             return true;
           }
         case StrongNode():
-          if (_inlinesHaveAnchor(n.children)) {
+          if (_inlinesHaveAnchorOrFloat(n.children)) {
             return true;
           }
         case StrikethroughNode():
-          if (_inlinesHaveAnchor(n.children)) {
+          if (_inlinesHaveAnchorOrFloat(n.children)) {
             return true;
           }
         case HighlightNode():
-          if (_inlinesHaveAnchor(n.children)) {
+          if (_inlinesHaveAnchorOrFloat(n.children)) {
             return true;
           }
         case SubscriptNode():
-          if (_inlinesHaveAnchor(n.children)) {
+          if (_inlinesHaveAnchorOrFloat(n.children)) {
             return true;
           }
         case SuperscriptNode():
-          if (_inlinesHaveAnchor(n.children)) {
+          if (_inlinesHaveAnchorOrFloat(n.children)) {
             return true;
           }
         case KbdInlineNode():
-          if (_inlinesHaveAnchor(n.children)) {
+          if (_inlinesHaveAnchorOrFloat(n.children)) {
             return true;
           }
         case AbbrInlineNode():
-          if (_inlinesHaveAnchor(n.children)) {
+          if (_inlinesHaveAnchorOrFloat(n.children)) {
+            return true;
+          }
+        case ImageNode():
+        case PictureInlineNode():
+          if (classify(n, resolveHtml: true) == InlineStepClass.outOfFlow) {
             return true;
           }
         case TextNode():
         case CodeSpanNode():
-        case ImageNode():
-        case PictureInlineNode():
         case SoftBreakNode():
         case HardBreakNode():
         case InlineBreakNode():
@@ -9793,7 +9799,11 @@ final class _HtmlAstBuilder {
           walker.atom(nonEmpty: node.literal.isNotEmpty);
           out.add(node);
         case ImageNode():
+          walker.mediaAtom(node.align);
+          out.add(node);
         case PictureInlineNode():
+          walker.mediaAtom(node.align);
+          out.add(node);
         case MathInlineNode():
         case FootnoteRefNode():
           walker.atom();
