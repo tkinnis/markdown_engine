@@ -13,6 +13,9 @@ import 'package:markdown_engine_flutter/src/list_bullet.dart'
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
     show MarkdownStreamingCanvasLeaf, RenderMarkdownStreamingCanvas;
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/table_span_layout.dart'
+    show MarkdownTable;
 
 Widget _wrapViewport({
   required Widget child,
@@ -375,7 +378,7 @@ void main() {
         ),
       );
       await tester.pump();
-      final Rect rectTable = tester.getRect(find.byType(Table));
+      final Rect rectTable = tester.getRect(find.byType(MarkdownTable));
       final Rect rectAfter = tester.getRect(find.text('after'));
       expect(
         rectAfter.top - rectTable.bottom,
@@ -470,7 +473,7 @@ void main() {
       final double figureChromeVertical =
           2.0 * (chrome.figurePadding + chrome.cardBorderWidth);
 
-      // Lineless table caption: Table top aligns with block top.
+      // Lineless table caption: the table top aligns with the block top.
       const String tableWithLinelessCaption =
           '<table><caption><a id="c"></a></caption><tr><td>x</td></tr></table>';
       await tester.pumpWidget(
@@ -488,7 +491,7 @@ void main() {
       );
       await tester.pump();
       final Rect viewRectTable = tester.getRect(find.byType(MarkdownView));
-      final Rect tableRect = tester.getRect(find.byType(Table));
+      final Rect tableRect = tester.getRect(find.byType(MarkdownTable));
       expect(tableRect.top, closeTo(viewRectTable.top, 0.5));
       await expectAnchorScrolls(
         tester,

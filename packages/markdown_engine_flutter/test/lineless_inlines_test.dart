@@ -35,6 +35,9 @@ import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
         MarkdownStreamingCanvasLeaf,
         MarkdownStreamingCanvasPayload,
         RenderMarkdownStreamingCanvas;
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/table_span_layout.dart'
+    show MarkdownTable;
 
 final class _DrawRectSpyCanvas extends Fake implements Canvas {
   final List<Rect> rects = <Rect>[];
@@ -1363,7 +1366,7 @@ void main() {
         );
         await tester.pump();
 
-        expect(find.byType(Table), findsOneWidget);
+        expect(find.byType(MarkdownTable), findsOneWidget);
         expect(find.byType(LinelessMarkdownInlines), findsNWidgets(3));
         final List<RenderLinelessInlines> emptyCells = tester
             .renderObjectList<RenderLinelessInlines>(
@@ -1379,7 +1382,7 @@ void main() {
         final double xRowHeight = tester.getSize(find.text('x')).height;
         expect(xRowHeight, greaterThan(2.0 * tm.cellPaddingVertical));
         final double widgetTableHeight = tester
-            .getSize(find.byType(Table))
+            .getSize(find.byType(MarkdownTable))
             .height;
         expect(
           widgetTableHeight,
@@ -1507,7 +1510,7 @@ void main() {
         expect(controller.scrollController!.offset, greaterThan(0.0));
         expect(find.byType(LinelessMarkdownInlines), findsNWidgets(2));
         expect(
-          tester.getSize(find.byType(Table)).height,
+          tester.getSize(find.byType(MarkdownTable)).height,
           closeTo(headerRowHeight + 2.0 * tm.cellPaddingVertical, 0.01),
         );
       },
