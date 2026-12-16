@@ -13,6 +13,48 @@ import 'package:test/test.dart';
 
 import 'support/repo_root.dart';
 
+/// Whether [node] reads [memo], the blocks a copy with its content identity
+/// resolved, without converting its literal again: [memo] itself where that
+/// copy sat, or [memo] shifted to [node]'s own span, each block keeping its
+/// content identity and equal to a conversion at [node]'s span.
+bool _readsMemo(HtmlBlockNode node, List<MarkdownBlockNode> memo) {
+  final List<MarkdownBlockNode> read = node.resolvedBlocks;
+  if (identical(read, memo)) {
+    return true;
+  }
+  final List<MarkdownBlockNode> atOwnSpan = resolveHtmlBlockFragmentTransient(
+    node,
+    options: htmlBlockResolutionOptions(node, const MarkdownOptions()),
+    trackSpans: true,
+  ).blocks;
+  if (read.length != memo.length || read.length != atOwnSpan.length) {
+    return false;
+  }
+  for (int i = 0; i < read.length; i++) {
+    if (!identical(read[i].contentIdentity, memo[i].contentIdentity) ||
+        read[i] != atOwnSpan[i]) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// The span a node built from the first [slice] of [source] carries in
+/// [block]'s resolved blocks: that slice's offsets, on the lines it sits on.
+SourceSpan _spanIn(HtmlBlockNode block, String source, String slice) {
+  final int start = source.indexOf(slice);
+  final int end = start + slice.length;
+  int lineAt(int offset) =>
+      block.span.startLine +
+      '\n'.allMatches(source.substring(block.span.startOffset, offset)).length;
+  return SourceSpan(
+    startOffset: start,
+    endOffset: end,
+    startLine: lineAt(start),
+    endLine: lineAt(end),
+  );
+}
+
 String _readGithubFixture(String fileName) {
   return readCorpusFile('github/inputs/$fileName');
 }
@@ -85,7 +127,7 @@ void main() {
         shiftedTable.span.startOffset,
         greaterThan(tableHtmlBlock.span.startOffset),
       );
-      expect(identical(shiftedTable.resolvedBlocks, resolved1), isTrue);
+      expect(_readsMemo(shiftedTable, resolved1), isTrue);
       expect(
         identical(shiftedComment.resolvedBlocks, emptyFrozenBlockList),
         isTrue,
@@ -128,7 +170,7 @@ void main() {
         identical(matchedSame.contentIdentity, prevTable.contentIdentity),
         isTrue,
       );
-      expect(identical(matchedSame.resolvedBlocks, prevResolved), isTrue);
+      expect(_readsMemo(matchedSame, prevResolved), isTrue);
       expect(debugHtmlFragmentParseCount, 1);
       for (final MarkdownBlockNode b in reconciledSame.blocks) {
         expect(hasCachedBlockContentHash(b), isTrue);
@@ -229,10 +271,7 @@ void main() {
         ),
         isTrue,
       );
-      expect(
-        identical(shiftedQuoteHtml.resolvedBlocks, prevQuoteResolved),
-        isTrue,
-      );
+      expect(_readsMemo(shiftedQuoteHtml, prevQuoteResolved), isTrue);
       expect(debugHtmlFragmentParseCount, 1);
 
       final MarkdownDocument nextQuoteCapped = engine.parse(
@@ -337,10 +376,7 @@ void main() {
         identical(shiftedItem.contentIdentity, prevItem.contentIdentity),
         isTrue,
       );
-      expect(
-        identical(shiftedItemHtml.resolvedBlocks, prevItemResolved),
-        isTrue,
-      );
+      expect(_readsMemo(shiftedItemHtml, prevItemResolved), isTrue);
       expect(debugHtmlFragmentParseCount, 1);
 
       final MarkdownDocument nextListCapped = engine.parse(
@@ -455,7 +491,7 @@ void main() {
         identical(shiftedFnDef.contentIdentity, prevFnDef.contentIdentity),
         isTrue,
       );
-      expect(identical(shiftedFnHtml.resolvedBlocks, prevFnResolved), isTrue);
+      expect(_readsMemo(shiftedFnHtml, prevFnResolved), isTrue);
       expect(debugHtmlFragmentParseCount, 1);
 
       final MarkdownDocument nextFnCapped = engine.parse(
@@ -564,7 +600,7 @@ void main() {
         identical(shiftedDl.contentIdentity, prevDl.contentIdentity),
         isTrue,
       );
-      expect(identical(shiftedDlHtml.resolvedBlocks, prevDlResolved), isTrue);
+      expect(_readsMemo(shiftedDlHtml, prevDlResolved), isTrue);
       expect(debugHtmlFragmentParseCount, 1);
 
       final MarkdownDocument nextDlCapped = engine.parse(
@@ -739,7 +775,12 @@ void main() {
       expect(defaultTable.captions.single, hasLength(1));
       expect(
         (defaultTable.captions.single.single as ParagraphNode).children,
-        const <MarkdownInlineNode>[TextNode('Latency Summary')],
+        <MarkdownInlineNode>[
+          TextNode(
+            'Latency Summary',
+            span: _spanIn(defaultTableHtml, tableFixture, 'Latency Summary'),
+          ),
+        ],
       );
 
       // Captioned top-level <table> consumes 1 maxHtmlBlocks slot.
@@ -1142,8 +1183,11 @@ void main() {
           engine.parse('<p><code>foo').blocks.single as HtmlBlockNode;
       final ParagraphNode codePara =
           unclosedCode.resolvedBlocks.single as ParagraphNode;
-      expect(codePara.children, const <MarkdownInlineNode>[
-        CodeSpanNode('foo'),
+      expect(codePara.children, <MarkdownInlineNode>[
+        CodeSpanNode(
+          'foo',
+          span: _spanIn(unclosedCode, '<p><code>foo', '<code>foo'),
+        ),
       ]);
 
       final HtmlBlockNode unclosedPre =
@@ -1165,7 +1209,9 @@ void main() {
               as HtmlBlockNode;
       final ParagraphNode cappedPara =
           paddedInlineCap.resolvedBlocks.single as ParagraphNode;
-      expect(cappedPara.children, const <MarkdownInlineNode>[TextNode('a')]);
+      expect(cappedPara.children, <MarkdownInlineNode>[
+        TextNode('a', span: _spanIn(paddedInlineCap, '  <p>a</p>\n', 'a')),
+      ]);
     });
 
     test('agrees on HtmlBlockNode.resolvedBlocks across full parse, streaming '
@@ -1337,7 +1383,7 @@ void main() {
         identical(carriedRead.contentIdentity, prevReadHtml.contentIdentity),
         isTrue,
       );
-      expect(identical(carriedRead.resolvedBlocks, preReadBlocks), isTrue);
+      expect(_readsMemo(carriedRead, preReadBlocks), isTrue);
       expect(debugHtmlFragmentParseCount, 1);
 
       // 5. Isolate.run transfers MarkdownDocument cleanly and resolves equal blocks.

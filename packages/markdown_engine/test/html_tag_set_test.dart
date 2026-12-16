@@ -952,10 +952,7 @@ void main() {
       );
       expect(
         _resolved(_case('center-align'), _engineSet),
-        _resolved(
-          _case('center-align'),
-          const MarkdownOptions(),
-        ).replaceAll('zero', 'L1'),
+        _resolved(_case('center-align'), const MarkdownOptions()),
       );
       expect(_resolved(_case('center-id'), _github), 'P(Mid, L1)-h0');
     });
@@ -2169,10 +2166,10 @@ void main() {
     for (final MapEntry<String, MarkdownOptions> preset in presets.entries) {
       test('${preset.key}: nested, row-less and top-level captions', () {
         final MarkdownOptions options = preset.value;
-        const String inner = 'Table(a){P(Cap, zero)-b0}-b1';
+        const String inner = 'Table(a){P(Cap, L1)-b0}-b1';
         expect(
           _resolved('<section>$_t</section>', options),
-          'Table(a){P(Cap, zero)-b0}-h0',
+          'Table(a){P(Cap, L1)-b0}-h0',
         );
         expect(
           _resolved('<blockquote>$_t</blockquote>', options),
@@ -2180,12 +2177,12 @@ void main() {
         );
         expect(
           _resolved('<blockquote>$_r</blockquote>', options),
-          'Quote-h0[Table(){P(Cap, zero)-b0}-b1]',
+          'Quote-h0[Table(){P(Cap, L1)-b0}-b1]',
         );
         final HtmlBlockNode top = _htmlBlock('<div>$_t</div>', options);
         expect(
           _resolved('<div>$_t</div>', options),
-          'Table(a){P(Cap, zero)-b0}-h0',
+          'Table(a){P(Cap, L1)-b0}-h0',
         );
         final TableNode topTable = top.resolvedBlocks.single as TableNode;
         expect(topTable.captions, hasLength(1));
@@ -2197,7 +2194,7 @@ void main() {
         );
         expect(
           _resolved('<div>$_r</div>', options),
-          'Table(){P(Cap, zero)-b0}-h0',
+          'Table(){P(Cap, L1)-b0}-h0',
         );
       });
     }
