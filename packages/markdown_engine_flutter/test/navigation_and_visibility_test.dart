@@ -1615,6 +1615,83 @@ void detailsAndAnchorTests() {
     );
 
     testWidgets(
+      '[difference: export-footnote-ids] hand-written #fn-<label> link scrolls to the footnote definition',
+      (WidgetTester tester) async {
+        final StringBuffer source = StringBuffer(
+          '[jump](#fn-1)\n\nCitations[^first] and [^1].\n\n',
+        )..write(_spacers(30));
+        source.writeln('[^first]: Tall first footnote.\n');
+        for (int i = 0; i < 16; i++) {
+          source.writeln('    Continuation paragraph $i.\n');
+        }
+        source.writeln('[^1]: Target footnote body.');
+        final MarkdownDocument doc = engine.parse(
+          source.toString(),
+          options: const MarkdownOptions.github(),
+        );
+        final MarkdownController controller = MarkdownController();
+        addTearDown(controller.dispose);
+        final ScrollController scroll = ScrollController();
+        addTearDown(scroll.dispose);
+        final List<String> tapped = <String>[];
+        await tester.pumpWidget(
+          _app(
+            MarkdownView.document(
+              document: doc,
+              controller: controller,
+              scrollController: scroll,
+              delegates: MarkdownBuilderDelegates(
+                onTapLink: (String destination, String? title) =>
+                    tapped.add(destination),
+              ),
+            ),
+          ),
+        );
+        await _settle(tester);
+        expect(scroll.offset, 0.0);
+
+        final RenderParagraph jumpParagraph = tester
+            .renderObject<RenderParagraph>(
+              find.descendant(
+                of: find.text('jump'),
+                matching: find.byWidgetPredicate((Widget w) => w is RichText),
+              ),
+            );
+        final Offset linkTap = jumpParagraph.localToGlobal(
+          jumpParagraph
+              .getBoxesForSelection(
+                const TextSelection(baseOffset: 0, extentOffset: 4),
+              )
+              .first
+              .toRect()
+              .center,
+        );
+        await tester.tapAt(linkTap);
+        await tester.pump(const Duration(milliseconds: 500));
+        await _settle(tester);
+
+        expect(tapped, <String>['#fn-1']);
+        expect(find.textContaining('Target footnote body.'), findsOneWidget);
+        final Rect viewRect = tester.getRect(find.byType(MarkdownView));
+        final Rect targetRect = tester.getRect(
+          find.textContaining('Target footnote body.'),
+        );
+        expect(targetRect.top, lessThan(viewRect.bottom));
+        expect(targetRect.bottom, greaterThan(viewRect.top));
+
+        scroll.jumpTo(0.0);
+        await _settle(tester);
+        expect(await _anchor(tester, controller, 'fn-1'), isTrue);
+        // Mutation that fails this test: dropping `'fn-${node.label}'` from
+        // `MarkdownAnchorTarget.slugs` in `_buildFootnoteDefinition`
+        // (`block_renderer.dart`), which stops at the top of the footnote
+        // section above the tall first footnote and leaves `Target footnote
+        // body.` below the viewport while returning `false` from
+        // `scrollToAnchor('fn-1')`.
+      },
+    );
+
+    testWidgets(
       'a closed disclosure ahead of a mounted duplicate wins in document order',
       (WidgetTester tester) async {
         final MarkdownDocument doc = MarkdownDocument(

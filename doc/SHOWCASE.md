@@ -33,7 +33,7 @@ final MarkdownOptions options = const MarkdownOptions.github().copyWith(
 );
 ```
 
-A construct that needs one of these options names it. GitHub draws those as literal text, so viewing this file on GitHub shows which constructs are the engine's own. The frontmatter above draws as a table of its fields.
+A construct that needs one of these options names it; GitHub, which has none of them, reads that syntax as the [option reference](API_MANUAL.md#complete-option-reference) describes. Where the engine draws a construct in its own style or reads it differently from GitHub, the section links to [the differences](API_MANUAL.md#differences-from-github), which also name the theme setting that draws GitHub's look. The frontmatter above draws as a card of its fields.
 
 ## 1. Headings
 
@@ -72,6 +72,8 @@ The heading above takes the id `custom-id` and does not show `{#custom-id}` (`ex
 
 \# An escaped hash is a paragraph
 
+Headings are drawn in the engine's style ([differences](API_MANUAL.md#differences-from-github)).
+
 ## 2. Paragraphs, breaks and rules
 
 A paragraph with a soft
@@ -90,6 +92,8 @@ Thematic breaks in three forms:
 ***
 
 ___
+
+The rules and the space between blocks are drawn in the engine's style ([differences](API_MANUAL.md#differences-from-github)).
 
 ## 3. Inline formatting
 
@@ -229,6 +233,8 @@ A bullet list nested eleven levels; the eleventh level draws as an item of the t
                   - 10
                     - 11
 
+List markers are drawn in the engine's style ([differences](API_MANUAL.md#differences-from-github)).
+
 ## 6. Block quotes and alerts
 
 > A block quote with **formatting**.
@@ -321,6 +327,8 @@ A bullet list nested eleven levels; the eleventh level draws as an item of the t
   | A | B |
   |---|---|
   | 1 | 2 |
+
+Alerts and block quotes are drawn in the engine's style ([differences](API_MANUAL.md#differences-from-github)).
 
 ## 7. Tables
 
@@ -471,6 +479,8 @@ name	value	note
 a	bb	ccc
 ```
 
+Code blocks are drawn in the engine's style ([differences](API_MANUAL.md#differences-from-github)).
+
 ```text
 A code line that is far too long to fit in the view and must scroll sideways rather than wrap or be clipped: 0123456789 0123456789 0123456789 0123456789 0123456789
 	A line starting with a tab.
@@ -500,6 +510,8 @@ An HTML image at half width: <img src="showcase/gradient.png" width="50%" alt="H
 </picture>
 
 A local SVG image: ![Vector shape](showcase/shape.svg)
+
+Local, SVG and remote images draw as the image settings allow, and an image is not a link ([differences](API_MANUAL.md#differences-from-github)).
 
 ## 10. HTML
 
@@ -619,6 +631,8 @@ Inline tags (`<abbr>`, `<mark>`, `<u>`, `<small>`, `<cite>`, `<dfn>`, `<caption>
 
 <iframe src="https://example.org"></iframe>
 
+Disclosures, figure cards, `<samp>` and nested `<kbd>` are drawn in the engine's style ([differences](API_MANUAL.md#differences-from-github)).
+
 ## 11. Footnotes
 
 A footnote reference[^1], a named one[^named], the same one again[^1], and one with blocks[^blocks].
@@ -673,6 +687,8 @@ Term with a code block
 Term with a list
 :   - a list
     - in a definition
+
+An HTML description list, drawn by the same builder as the Markdown one ([differences](API_MANUAL.md#differences-from-github)):
 
 <dl>
 <dt>HTML term</dt>
@@ -757,6 +773,8 @@ pie title Shares
 ```mermaid
 this is not a valid diagram
 ```
+
+Some diagram layouts have known limitations ([differences](API_MANUAL.md#differences-from-github)).
 
 ## 15. Deep nesting
 

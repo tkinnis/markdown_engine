@@ -755,10 +755,12 @@ Body
       );
     });
 
-    test('parses structured TOML frontmatter tables, scalars, and arrays', () {
-      // Mutation: skip header lines without '=' -> drops [owner] and flattens
-      // name to the top-level map instead of nesting under owner.
-      const String showcaseToml = '''
+    test(
+      '[difference: toml-frontmatter] parses structured TOML frontmatter tables, scalars, and arrays',
+      () {
+        // Mutation: skip header lines without '=' -> drops [owner] and flattens
+        // name to the top-level map instead of nesting under owner.
+        const String showcaseToml = '''
 +++
 title = "TOML frontmatter"
 draft = false
@@ -772,31 +774,43 @@ name = "Test"
 
 A document whose frontmatter is TOML.
 ''';
-      for (final MarkdownOptions options in <MarkdownOptions>[
-        const MarkdownOptions(),
-        const MarkdownOptions.extended(),
-        const MarkdownOptions.github(),
-      ]) {
-        final MarkdownDocument doc = engine.parse(
-          showcaseToml,
-          options: options,
+        for (final MarkdownOptions options in <MarkdownOptions>[
+          const MarkdownOptions(),
+          const MarkdownOptions.extended(),
+          const MarkdownOptions.github(),
+        ]) {
+          final MarkdownDocument doc = engine.parse(
+            showcaseToml,
+            options: options,
+          );
+          expect(doc.frontmatter, isNotNull);
+          expect(doc.frontmatter!.format, 'toml');
+          expect(doc.frontmatter!.entries.keys.toList(), <String>[
+            'title',
+            'draft',
+            'tags',
+            'owner',
+          ]);
+          expect(doc.frontmatter!.entries, <String, Object?>{
+            'title': 'TOML frontmatter',
+            'draft': false,
+            'tags': <Object?>['a', 'b'],
+            'owner': <String, Object?>{'name': 'Test'},
+          });
+        }
+        // Mutation: enable frontmatter in `MarkdownOptions.githubComment()` ->
+        // parses TOML frontmatter instead of returning null.
+        expect(
+          engine
+              .parse(
+                showcaseToml,
+                options: const MarkdownOptions.githubComment(),
+              )
+              .frontmatter,
+          isNull,
         );
-        expect(doc.frontmatter, isNotNull);
-        expect(doc.frontmatter!.format, 'toml');
-        expect(doc.frontmatter!.entries.keys.toList(), <String>[
-          'title',
-          'draft',
-          'tags',
-          'owner',
-        ]);
-        expect(doc.frontmatter!.entries, <String, Object?>{
-          'title': 'TOML frontmatter',
-          'draft': false,
-          'tags': <Object?>['a', 'b'],
-          'owner': <String, Object?>{'name': 'Test'},
-        });
-      }
-    });
+      },
+    );
 
     test('parses every TOML v1.0.0 construct with source order preserved', () {
       // Dotted keys (bare and quoted segments):

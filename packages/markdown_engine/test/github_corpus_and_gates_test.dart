@@ -806,7 +806,7 @@ void main() {
 
   group('GitHub HTML normalizer chrome rules and diff preservation', () {
     test(
-      'Rule 1 (stripHeadingPermalinkChrome) drops empty anchor id and trims heading newline',
+      '[difference: export-page-chrome] Rule 1 (stripHeadingPermalinkChrome) drops empty anchor id and trims heading newline',
       () {
         // Mutation: emit <h1 id=""></h1> on empty heading slugs or leave trailing newline before </h2>.
         final String emptyHeadingHtml = File(
@@ -834,7 +834,7 @@ void main() {
     );
 
     test(
-      'Rule 2 (stripAlertTitleOcticonAndWhitespace) removes Octicon SVG and normalizes alert newlines',
+      '[difference: export-page-chrome] Rule 2 (stripAlertTitleOcticonAndWhitespace) removes Octicon SVG and normalizes alert newlines',
       () {
         // Mutation: leave <svg class="octicon"> inside <p class="markdown-alert-title">.
         const String ghAlert =
@@ -890,7 +890,7 @@ void main() {
     );
 
     test(
-      'Rule 3 (stripMathRendererChrome) strips <math-renderer> and data-run-id while keeping dollar delimiters',
+      '[difference: export-page-chrome] Rule 3 (stripMathRendererChrome) strips <math-renderer> and data-run-id while keeping dollar delimiters',
       () {
         // Mutation: strip outer $ delimiters from <math-renderer> or keep data-run-id.
         const String ghMath =
@@ -909,7 +909,7 @@ void main() {
     );
 
     test(
-      'Rule 4 (stripHighlightCodeFenceChrome) unwraps PrettyLights spans and preserves trailing newline',
+      '[difference: export-page-chrome] Rule 4 (stripHighlightCodeFenceChrome) unwraps PrettyLights spans and preserves trailing newline',
       () {
         // Mutation: omit trailing newline before </code></pre> or keep <span class="pl-*"> tags.
         final String captured = File(
@@ -931,7 +931,7 @@ void main() {
     );
 
     test(
-      'Rule 5 (stripCamoAndLightboxChrome) unwraps Camo lightbox links, restores <source srcset>, and strips responsive img style',
+      '[difference: image-link] Rule 5 (stripCamoAndLightboxChrome) unwraps Camo lightbox links, restores <source srcset>, and strips responsive img style',
       () {
         // Mutation: rewrite <img src> before comparing <a href> == <img src>, keep Camo <source srcset>, or keep GitHub max-width style on <img>.
         final String percentImgHtml = File(
@@ -974,7 +974,7 @@ void main() {
     );
 
     test(
-      'Rule 6 (footnote chrome) strips sr-only heading, footnote-ref/backref classes, and data-footnote-backref-idx',
+      '[difference: export-page-chrome] Rule 6 (footnote chrome) strips sr-only heading, footnote-ref/backref classes, and data-footnote-backref-idx',
       () {
         // Mutation: omit footnote-ref, footnote-backref, or data-footnote-backref-idx from scoped footnote chrome stripping.
         final String ghFootnote = File(
@@ -995,7 +995,7 @@ void main() {
     );
 
     test(
-      'Rule 6 (task-list checkbox chrome) strips injected id="" and aria-label on captured gfm task-list fixtures',
+      '[difference: export-page-chrome] Rule 6 (task-list checkbox chrome) strips injected id="" and aria-label on captured gfm task-list fixtures',
       () {
         // Mutation: omit isTaskCheckboxInput id="" or Completed/Incomplete task aria-label stripping in _shouldStripScopedChromeAttr.
         final GithubCorpusManifest manifest = loadGithubCorpusManifest(
@@ -1243,7 +1243,7 @@ void main() {
     );
 
     test(
-      'Rule 8 (stripFileViewPageWrapper) strips outer file-view div/article wrapper and keeps author articles',
+      '[difference: export-page-chrome] Rule 8 (stripFileViewPageWrapper) strips outer file-view div/article wrapper and keeps author articles',
       () {
         // Mutation: remove stripFileViewPageWrapper (positive red), match any <div><article> wrapper (negative red), or delete the <article> depth loop (closed-wrapper-then-author-article depth == 0 and unclosed-inner-article depth != 1 negatives red).
         const String fileViewWrapped =
@@ -1331,7 +1331,7 @@ void main() {
     );
 
     test(
-      'Rule 9 (stripAccessibilityTableChrome) unwraps <markdown-accessiblity-table> and strips role="table" while keeping other roles',
+      '[difference: export-page-chrome] Rule 9 (stripAccessibilityTableChrome) unwraps <markdown-accessiblity-table> and strips role="table" while keeping other roles',
       () {
         // Mutation: remove stripAccessibilityTableChrome (positive red), strip every role attribute on <table> (negative red), or scan raw <table> attributes with a regex so role='table' inside a quoted attribute value is stripped (quoted-substring negative red).
         const String ghWrappedTable =
@@ -1414,7 +1414,7 @@ void main() {
     );
 
     test(
-      'Rule 4 (stripHighlightCodeFenceChrome) unwraps snippet-clipboard-content plain fences and keeps unwrapped <pre lang>',
+      '[difference: export-page-chrome] Rule 4 (stripHighlightCodeFenceChrome) unwraps snippet-clipboard-content plain fences and keeps unwrapped <pre lang>',
       () {
         // Mutation: remove the clipboard-fence step, drop class="language-..." for every fence, rewrite unwrapped <pre lang>, append a trailing newline to the clipboard wrapper's code, or delete the snippet-clipboard-content / data-snippet-clipboard-copy-content guard (wrapped-div negatives red).
         const String ghTaggedPlainFence =
@@ -1519,7 +1519,7 @@ void main() {
     );
 
     test(
-      'Rule 6 and 7b (footnote chrome) canonicalizes file-view prefixed hrefs and 32-hex suffixes on footnote elements only',
+      '[difference: export-footnote-ids] Rule 6 and 7b (footnote chrome) canonicalizes file-view prefixed hrefs and 32-hex suffixes on footnote elements only',
       () {
         // Mutation: strip user-content- and -[0-9a-f]{32} on every element (all three negatives red), strip the suffix greedily (repeat -2 red), strip -[0-9a-f]{32} without the user-content- prefix check (32-hex label red), remove isFootnoteBackrefLink || from the id condition (backref id red), or drop the # check in _canonicalizeFootnoteHref (non-fragment href red).
         const String hex = '1e89d7ac812d74fbcd235d955ba71b0d';
@@ -1646,7 +1646,7 @@ void main() {
     );
 
     test(
-      'Rule 1 (stripHeadingPermalinkChrome) removes file-view permalink <svg> octicon and keeps non-permalink <svg>',
+      '[difference: export-page-chrome] Rule 1 (stripHeadingPermalinkChrome) removes file-view permalink <svg> octicon and keeps non-permalink <svg>',
       () {
         // Mutation: narrow stripHeadingPermalinkChrome to a <span> anchor body (positive red).
         const String fileViewHeading =
@@ -1682,7 +1682,7 @@ void main() {
     );
 
     test(
-      'Rule 5 (stripCamoAndLightboxChrome) strips image fallback chrome on sized <img> only',
+      '[difference: export-page-chrome] Rule 5 (stripCamoAndLightboxChrome) strips image fallback chrome on sized <img> only',
       () {
         // Mutation: strip image fallback style/class on every <img> regardless of width and height, scan raw <img> attributes with regexes (quoted-substring negatives red), return true from _isSizedImgFallbackStyleDecl (mixed author+fallback style red), or drop _applyOutsidePre around the image step (<pre> negative red).
         const String sizedWithCamoAndFallback =

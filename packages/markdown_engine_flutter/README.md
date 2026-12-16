@@ -12,7 +12,7 @@ Add `markdown_engine_flutter` with the Flutter CLI (requires Dart `^3.13.0` and 
 flutter pub add markdown_engine_flutter
 ```
 
-Importing `package:markdown_engine_flutter/markdown_engine_flutter.dart` also re-exports core parser, options, streaming, security, and AST types from `markdown_engine` (checked for non-breaking API compatibility against `0.2.1` in the [repository](https://github.com/tkinnis/markdown_engine)); `MarkdownOptions.github()` and `MarkdownOptions.githubComment()` render GitHub files and comments through every view; see the [API Manual](https://github.com/tkinnis/markdown_engine/blob/main/doc/API_MANUAL.md) for the complete symbol list.
+Importing `package:markdown_engine_flutter/markdown_engine_flutter.dart` also re-exports core parser, options, streaming, security, and AST types from `markdown_engine` (checked for non-breaking API compatibility against `0.2.1` in the [repository](https://github.com/tkinnis/markdown_engine)); `MarkdownOptions.github()` and `MarkdownOptions.githubComment()` render GitHub files and comments through every view; see the [API Manual](https://github.com/tkinnis/markdown_engine/blob/main/doc/API_MANUAL.md) for the complete symbol list and [Differences From GitHub](https://github.com/tkinnis/markdown_engine/blob/main/doc/API_MANUAL.md#differences-from-github) for theme recipes and documented differences.
 
 ## Quick Start
 

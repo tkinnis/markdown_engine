@@ -390,7 +390,7 @@ void main() {
     // (b) leave visual keycap boxes uncapped -> 3-level nesting mounts 3
     //     bordered containers instead of 2.
     testWidgets(
-      'preserves two-level keycap combos and caps deeper nesting at two boxes',
+      '[difference: kbd-box-cap] preserves two-level keycap combos and caps deeper nesting at two boxes',
       (WidgetTester tester) async {
         const MarkdownThemeData theme = MarkdownThemeData.light(fontSize: 15.0);
         final double expectedFontSize =

@@ -84,6 +84,8 @@ final class GithubCorpusFixture {
     this.recordedException,
     this.expectedEngineHtml,
     this.expectedEngineSha256,
+    this.manualDifference,
+    this.fixedBy,
     this.capturedAt,
     this.capturedMode,
     this.inputSha256,
@@ -108,6 +110,8 @@ final class GithubCorpusFixture {
       recordedException: json['recordedException'] as String?,
       expectedEngineHtml: json['expectedEngineHtml'] as String?,
       expectedEngineSha256: json['expectedEngineSha256'] as String?,
+      manualDifference: json['manualDifference'] as String?,
+      fixedBy: json['fixedBy'] as String?,
       capturedAt: json['capturedAt'] as String?,
       capturedMode: json['capturedMode'] as String?,
       inputSha256: json['inputSha256'] as String?,
@@ -156,6 +160,14 @@ final class GithubCorpusFixture {
   /// null.
   final String? expectedEngineSha256;
 
+  /// Row identifier in the API manual's Differences From GitHub tables when
+  /// [recordedException] documents a deliberate permanent difference.
+  final String? manualDifference;
+
+  /// Tracking code naming the upcoming change scheduled to remove
+  /// [recordedException]; empty once all scheduled exceptions are resolved.
+  final String? fixedBy;
+
   /// ISO-8601 UTC date (`YYYY-MM-DD`) when [expectedPath] was captured.
   final String? capturedAt;
 
@@ -179,6 +191,8 @@ final class GithubCorpusFixture {
     String? recordedException,
     String? expectedEngineHtml,
     String? expectedEngineSha256,
+    String? manualDifference,
+    String? fixedBy,
     String? capturedAt,
     String? capturedMode,
     String? inputSha256,
@@ -198,6 +212,8 @@ final class GithubCorpusFixture {
       recordedException: recordedException ?? this.recordedException,
       expectedEngineHtml: expectedEngineHtml ?? this.expectedEngineHtml,
       expectedEngineSha256: expectedEngineSha256 ?? this.expectedEngineSha256,
+      manualDifference: manualDifference ?? this.manualDifference,
+      fixedBy: fixedBy ?? this.fixedBy,
       capturedAt: capturedAt ?? this.capturedAt,
       capturedMode: capturedMode ?? this.capturedMode,
       inputSha256: inputSha256 ?? this.inputSha256,
@@ -216,6 +232,8 @@ final class GithubCorpusFixture {
       if (expectedEngineHtml != null) 'expectedEngineHtml': expectedEngineHtml,
       if (expectedEngineSha256 != null)
         'expectedEngineSha256': expectedEngineSha256,
+      if (manualDifference != null) 'manualDifference': manualDifference,
+      if (fixedBy != null) 'fixedBy': fixedBy,
       'section': section,
       'targetCard': targetCard,
       'inputPath': inputPath,
