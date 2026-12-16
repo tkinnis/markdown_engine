@@ -13,21 +13,12 @@ final MarkdownOptions _engineSet = const MarkdownOptions.github().copyWith(
 HtmlBlockNode _htmlBlock(String source, {MarkdownOptions options = _github}) =>
     _engine.parse(source, options: options).blocks.single as HtmlBlockNode;
 
+/// The resolved blocks of [source]'s one HTML block, whose spans are the
+/// document spans under either `resolveHtml` value.
 List<MarkdownBlockNode> _trackedBlocks(
   String source, {
   MarkdownOptions options = _github,
-}) {
-  final HtmlBlockNode html = _htmlBlock(source, options: options);
-  if (options.resolveHtml) {
-    return html.resolvedBlocks;
-  }
-  return resolveHtmlBlockFragmentTransient(
-    html,
-    options: options,
-    baseSpan: html.span,
-    literalMap: htmlBlockLiteralMapOf(html),
-  ).blocks;
-}
+}) => _htmlBlock(source, options: options).resolvedBlocks;
 
 void _assertAllInlineLeavesNonZeroSpan(
   List<MarkdownInlineNode> nodes, {

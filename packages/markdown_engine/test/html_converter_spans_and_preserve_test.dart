@@ -1,10 +1,6 @@
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart'
-    show
-        detailsDefaultSummaryLabel,
-        detailsSummaryOf,
-        htmlBlockLiteralMapOf,
-        resolveHtmlBlockFragmentTransient;
+    show detailsDefaultSummaryLabel, detailsSummaryOf, htmlBlockLiteralMapOf;
 import 'package:markdown_engine/src/drawn_inline.dart'
     show debugDrawnInlineSteps, inlinesDrawLine;
 import 'package:markdown_engine/src/html_block_parser.dart'
@@ -27,19 +23,13 @@ MarkdownBlockNode _unwrapSingleDiv(List<MarkdownBlockNode> blocks) {
   return cur;
 }
 
-List<MarkdownBlockNode> _trackedResolvedBlocks(
-  HtmlBlockNode block,
-  MarkdownOptions options,
-) {
-  if (options.resolveHtml) {
-    return block.resolvedBlocks;
-  }
-  return resolveHtmlBlockFragmentTransient(
-    block,
-    options: options,
-    baseSpan: block.span,
-    literalMap: htmlBlockLiteralMapOf(block),
-  ).blocks;
+/// The slice of [source] each node of [nodes] spans, in pre-order.
+List<String> _sourceTexts(List<MarkdownInlineNode> nodes, String source) {
+  final List<MarkdownInlineNode> all = <MarkdownInlineNode>[];
+  _collectInlines(nodes, all);
+  return <String>[
+    for (final MarkdownInlineNode n in all) _slice(source, n.span),
+  ];
 }
 
 void _collectInlines(
@@ -172,8 +162,7 @@ void main() {
           final MarkdownDocument doc = _engine.parse(source, options: options);
           final HtmlBlockNode htmlBlock = doc.blocks.single as HtmlBlockNode;
           final ParagraphNode para =
-              _unwrapSingleDiv(_trackedResolvedBlocks(htmlBlock, options))
-                  as ParagraphNode;
+              _unwrapSingleDiv(htmlBlock.resolvedBlocks) as ParagraphNode;
 
           final List<MarkdownInlineNode> all = <MarkdownInlineNode>[];
           _collectInlines(para.children, all);
@@ -405,18 +394,23 @@ void main() {
           );
         }
 
-        // Untracked view memo leaves SourceSpan.zero on leaves.
-        final MarkdownDocument untrackedDoc = _engine.parse(imgSource);
-        final HtmlBlockNode untrackedBlock =
-            untrackedDoc.blocks.single as HtmlBlockNode;
-        final List<MarkdownInlineNode> untrackedInlines =
-            <MarkdownInlineNode>[];
+        // The lazily resolved blocks hold the leaves rendered text maps.
+        final MarkdownDocument lazyDoc = _engine.parse(imgSource);
+        final HtmlBlockNode lazyBlock = lazyDoc.blocks.single as HtmlBlockNode;
+        final List<MarkdownInlineNode> lazyInlines = <MarkdownInlineNode>[];
         _collectInlines(
-          (untrackedBlock.resolvedBlocks.single as ParagraphNode).children,
-          untrackedInlines,
+          (lazyBlock.resolvedBlocks.single as ParagraphNode).children,
+          lazyInlines,
         );
-        for (final MarkdownInlineNode inline in untrackedInlines) {
-          expect(inline.span, SourceSpan.zero);
+        final MarkdownRenderedText lazyRt = lazyDoc.renderedTextOf(lazyBlock);
+        expect(
+          lazyInlines,
+          containsAll(<MarkdownInlineNode>[
+            for (final MarkdownRenderedSpan s in lazyRt.spans) ?s.inline,
+          ]),
+        );
+        for (final MarkdownInlineNode inline in lazyInlines) {
+          expect(inline.span, isNot(SourceSpan.zero));
         }
       },
     );
@@ -554,8 +548,7 @@ void main() {
         ]) {
           final MarkdownDocument doc = _engine.parse(source, options: options);
           final HtmlBlockNode htmlBlock = doc.blocks.single as HtmlBlockNode;
-          final TableNode table =
-              _trackedResolvedBlocks(htmlBlock, options).single as TableNode;
+          final TableNode table = htmlBlock.resolvedBlocks.single as TableNode;
 
           // Extra <thead> row wraps cell content in StrongNode with cell span.
           final StrongNode subStrong =
@@ -718,8 +711,7 @@ void main() {
           );
           final HtmlBlockNode block = doc.blocks.single as HtmlBlockNode;
           final DetailsBlockNode details =
-              _trackedResolvedBlocks(block, _defaults).single
-                  as DetailsBlockNode;
+              block.resolvedBlocks.single as DetailsBlockNode;
 
           expect(details.summaryInlines, hasLength(1));
           expect(details.summaryInlines.single, isA<AnchorInlineNode>());
@@ -924,16 +916,15 @@ void main() {
             IncrementalMarkdownParser();
 
         final MarkdownDocument warmBase = _engine.parse(base);
-        // Untracked memo attaches SourceSpan.zero on every leaf.
+        // The lazily resolved memo carries every leaf's document span.
         final HtmlBlockNode baseHtml = warmBase.blocks[1] as HtmlBlockNode;
-        final List<MarkdownInlineNode> memoInlines = <MarkdownInlineNode>[];
-        _collectInlines(
-          (baseHtml.resolvedBlocks.single as ParagraphNode).children,
-          memoInlines,
+        expect(
+          _sourceTexts(
+            (baseHtml.resolvedBlocks.single as ParagraphNode).children,
+            base,
+          ),
+          <String>['<b>bold</b>', 'bold', ' ', '<i>ital</i>', 'ital'],
         );
-        for (final MarkdownInlineNode n in memoInlines) {
-          expect(n.span, SourceSpan.zero);
-        }
 
         final IncrementalParseResult shifted = incremental.parseIncremental(
           edited,
@@ -957,6 +948,14 @@ void main() {
         expect(_slice(edited, shiftedRt.spans[0].inline!.span), 'bold');
         expect(_slice(edited, shiftedRt.spans[1].inline!.span), ' ');
         expect(_slice(edited, shiftedRt.spans[2].inline!.span), 'ital');
+        // The shifted copy reads the memo at its own position.
+        expect(
+          _sourceTexts(
+            (shiftedBlock.resolvedBlocks.single as ParagraphNode).children,
+            edited,
+          ),
+          <String>['<b>bold</b>', 'bold', ' ', '<i>ital</i>', 'ital'],
+        );
 
         // Nested quoted HTML block across warm, cold, and reconciled shifts.
         const String nestedBase = 'x\n\n> <div>a <b>y</b></div>\n';
@@ -1042,8 +1041,7 @@ void main() {
           );
           final HtmlBlockNode htmlBlock = doc.blocks.single as HtmlBlockNode;
           final ParagraphNode para =
-              _unwrapSingleDiv(_trackedResolvedBlocks(htmlBlock, options))
-                  as ParagraphNode;
+              _unwrapSingleDiv(htmlBlock.resolvedBlocks) as ParagraphNode;
           final List<MarkdownInlineNode> all = <MarkdownInlineNode>[];
           _collectInlines(para.children, all);
 
@@ -1073,8 +1071,7 @@ void main() {
           );
           final HtmlBlockNode htmlBlock = doc.blocks.single as HtmlBlockNode;
           final ParagraphNode para =
-              _unwrapSingleDiv(_trackedResolvedBlocks(htmlBlock, options))
-                  as ParagraphNode;
+              _unwrapSingleDiv(htmlBlock.resolvedBlocks) as ParagraphNode;
           final List<MarkdownInlineNode> all = <MarkdownInlineNode>[];
           _collectInlines(para.children, all);
 
@@ -1100,8 +1097,7 @@ void main() {
         final HtmlBlockNode defaultTtBlock =
             defaultTtDoc.blocks.single as HtmlBlockNode;
         final ParagraphNode defaultTtPara =
-            _trackedResolvedBlocks(defaultTtBlock, _defaults).single
-                as ParagraphNode;
+            defaultTtBlock.resolvedBlocks.single as ParagraphNode;
         final List<MarkdownInlineNode> defaultTtAll = <MarkdownInlineNode>[];
         _collectInlines(defaultTtPara.children, defaultTtAll);
         expect(defaultTtAll.whereType<RawHtmlInlineNode>(), isEmpty);
@@ -1145,8 +1141,7 @@ void main() {
             );
             final HtmlBlockNode htmlBlock = doc.blocks.single as HtmlBlockNode;
             final ParagraphNode para =
-                _trackedResolvedBlocks(htmlBlock, options).single
-                    as ParagraphNode;
+                htmlBlock.resolvedBlocks.single as ParagraphNode;
             final List<MarkdownInlineNode> all = <MarkdownInlineNode>[];
             _collectInlines(para.children, all);
 
@@ -1200,8 +1195,7 @@ void main() {
             );
             final HtmlBlockNode htmlBlock = doc.blocks.single as HtmlBlockNode;
             final ParagraphNode para =
-                _trackedResolvedBlocks(htmlBlock, options).single
-                    as ParagraphNode;
+                htmlBlock.resolvedBlocks.single as ParagraphNode;
             final List<MarkdownInlineNode> all = <MarkdownInlineNode>[];
             _collectInlines(para.children, all);
 
@@ -1301,8 +1295,7 @@ void main() {
           final HtmlBlockNode plainBlock =
               plainDoc.blocks.single as HtmlBlockNode;
           final ParagraphNode plainPara =
-              _trackedResolvedBlocks(plainBlock, options).single
-                  as ParagraphNode;
+              plainBlock.resolvedBlocks.single as ParagraphNode;
           final List<MarkdownInlineNode> plainAll = <MarkdownInlineNode>[];
           _collectInlines(plainPara.children, plainAll);
           final LinkNode plainLink = plainAll.whereType<LinkNode>().single;
@@ -1320,7 +1313,7 @@ void main() {
           );
           final HtmlBlockNode fmtBlock = fmtDoc.blocks.single as HtmlBlockNode;
           final ParagraphNode fmtPara =
-              _trackedResolvedBlocks(fmtBlock, options).single as ParagraphNode;
+              fmtBlock.resolvedBlocks.single as ParagraphNode;
           final List<MarkdownInlineNode> fmtAll = <MarkdownInlineNode>[];
           _collectInlines(fmtPara.children, fmtAll);
           final LinkNode fmtLink = fmtAll.whereType<LinkNode>().single;
@@ -1342,8 +1335,7 @@ void main() {
           final HtmlBlockNode emptyBlock =
               emptyDoc.blocks.single as HtmlBlockNode;
           final ParagraphNode emptyPara =
-              _trackedResolvedBlocks(emptyBlock, options).single
-                  as ParagraphNode;
+              emptyBlock.resolvedBlocks.single as ParagraphNode;
           final List<MarkdownInlineNode> emptyAll = <MarkdownInlineNode>[];
           _collectInlines(emptyPara.children, emptyAll);
           expect(emptyAll.whereType<LinkNode>(), isEmpty);
@@ -1354,10 +1346,7 @@ void main() {
             options: options,
           );
           final HtmlBlockNode wsBlock = wsDoc.blocks.single as HtmlBlockNode;
-          final List<MarkdownBlockNode> wsResolved = _trackedResolvedBlocks(
-            wsBlock,
-            options,
-          );
+          final List<MarkdownBlockNode> wsResolved = wsBlock.resolvedBlocks;
           if (options.resolveHtml) {
             final ParagraphNode wsPara = wsResolved.single as ParagraphNode;
             expect(wsPara.children, isEmpty);
@@ -1372,8 +1361,7 @@ void main() {
           final HtmlBlockNode anchoredBlock =
               anchoredDoc.blocks.single as HtmlBlockNode;
           final ParagraphNode anchoredPara =
-              _trackedResolvedBlocks(anchoredBlock, options).single
-                  as ParagraphNode;
+              anchoredBlock.resolvedBlocks.single as ParagraphNode;
           final List<MarkdownInlineNode> anchoredAll = <MarkdownInlineNode>[];
           _collectInlines(anchoredPara.children, anchoredAll);
           if (options.resolveHtml) {
@@ -1405,8 +1393,7 @@ void main() {
           final HtmlBlockNode anchoredWsBlock =
               anchoredWsDoc.blocks.single as HtmlBlockNode;
           final ParagraphNode anchoredWsPara =
-              _trackedResolvedBlocks(anchoredWsBlock, options).single
-                  as ParagraphNode;
+              anchoredWsBlock.resolvedBlocks.single as ParagraphNode;
           final List<MarkdownInlineNode> anchoredWsAll = <MarkdownInlineNode>[];
           _collectInlines(anchoredWsPara.children, anchoredWsAll);
           if (options.resolveHtml) {
@@ -1482,7 +1469,7 @@ void main() {
             );
             final HtmlBlockNode htmlBlock = doc.blocks.single as HtmlBlockNode;
             final TableNode table =
-                _trackedResolvedBlocks(htmlBlock, options).single as TableNode;
+                htmlBlock.resolvedBlocks.single as TableNode;
             final List<MarkdownInlineNode> all = <MarkdownInlineNode>[];
             _collectInlines(table.rows[0][0].children, all);
 
@@ -1736,7 +1723,7 @@ void main() {
           expect(doc.renderedTextOf(block).text, 'hello');
 
           final ParagraphNode para =
-              _trackedResolvedBlocks(block, options).single as ParagraphNode;
+              block.resolvedBlocks.single as ParagraphNode;
           expect(para.children, hasLength(3));
           final AnchorInlineNode firstAnchor =
               para.children[0] as AnchorInlineNode;

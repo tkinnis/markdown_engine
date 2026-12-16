@@ -432,20 +432,16 @@ _htmlFragmentForText(
     block,
     rules.options,
   );
-  // A walk with spans resolves the block at its document span under either
-  // `resolveHtml` value, so every inline leaf it writes maps to source. Under
-  // `resolveHtml: false` the blocks it records carry those spans, while
-  // `HtmlBlockNode.resolvedBlocks`, resolved without tracking, holds the same
-  // blocks (by type and `blockId`) at `SourceSpan.zero`.
-  final SourceSpan baseSpan = withSpans ? block.span : SourceSpan.zero;
+  // A walk with spans converts the block with the spans
+  // `HtmlBlockNode.resolvedBlocks` gives it, so every inline leaf it writes
+  // maps to source and the blocks it records equal the resolved blocks.
   return (
     fragment: resolveHtmlBlockFragmentTransient(
       block,
       options: effectiveOptions,
-      baseSpan: baseSpan,
-      literalMap: htmlBlockLiteralMapOf(block),
+      trackSpans: withSpans,
     ),
-    tracksSpans: baseSpan != SourceSpan.zero,
+    tracksSpans: withSpans && block.span != SourceSpan.zero,
     offD: offD,
     lineD: lineD,
   );

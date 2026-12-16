@@ -114,7 +114,7 @@ int subtreeNodeCount(
         resolveHtmlBlockFragmentTransient(
           node,
           options: htmlBlockResolutionOptions(node, options),
-          baseSpan: SourceSpan.zero,
+          trackSpans: false,
         );
     fragment.blocks.forEach(fragmentBlock);
   }

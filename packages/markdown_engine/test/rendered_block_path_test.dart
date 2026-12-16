@@ -13,11 +13,6 @@ MarkdownDocument _parse(String source, {bool resolveHtml = false}) =>
 List<Type> _types(List<MarkdownBlockNode> path) =>
     path.map((MarkdownBlockNode n) => n.runtimeType).toList();
 
-/// The type and `blockId` of each block in [path], the identity a block path
-/// and `HtmlBlockNode.resolvedBlocks` share whatever spans each carries.
-List<(Type, String)> _identities(List<MarkdownBlockNode> path) =>
-    path.map((MarkdownBlockNode n) => (n.runtimeType, n.blockId)).toList();
-
 void main() {
   group('MarkdownRenderedText.blockPathAt', () {
     test('a details summary ends at the details node, its body continues', () {
@@ -135,11 +130,11 @@ void main() {
 
     // Mutations: drop a figure's caption or body range from the recorded
     // block ranges -> the path stops short of the figure or its child; re-walk
-    // the subtree inside blockPathAt -> visits > 0; resolve the block with
-    // `SourceSpan.zero` under `resolveHtml: false` -> the recorded figure and
-    // the body's inline leaf carry no document span.
+    // the subtree inside blockPathAt -> visits > 0; resolve `resolvedBlocks`
+    // with `SourceSpan.zero` under `resolveHtml: false` -> the path's figure
+    // and body differ from the resolved ones by their spans.
     test(
-      'unresolved HTML block blockPathAt reaches the resolvedBlocks blocks at document spans with zero second walk',
+      'unresolved HTML block blockPathAt matches resolvedBlocks at document spans with zero second walk',
       () {
         const String source =
             '<figure>\n<figcaption>Cap</figcaption>\n<p>Body</p>\n</figure>\n';
@@ -157,23 +152,17 @@ void main() {
         final (List<MarkdownBlockNode>, int) capLookup =
             countRenderedTextNodeVisits(() => rendered.blockPathAt(capOffset));
         expect(capLookup.$2, 0);
-        expect(
-          _identities(capLookup.$1),
-          _identities(<MarkdownBlockNode>[html, figure]),
-        );
+        expect(capLookup.$1, <MarkdownBlockNode>[html, figure]);
         expect(capLookup.$1.first, same(html));
 
         final (List<MarkdownBlockNode>, int) bodyLookup =
             countRenderedTextNodeVisits(() => rendered.blockPathAt(bodyOffset));
         expect(bodyLookup.$2, 0);
-        expect(
-          _identities(bodyLookup.$1),
-          _identities(<MarkdownBlockNode>[
-            html,
-            figure,
-            figure.children.single,
-          ]),
-        );
+        expect(bodyLookup.$1, <MarkdownBlockNode>[
+          html,
+          figure,
+          figure.children.single,
+        ]);
 
         final MarkdownBlockNode recordedFigure = bodyLookup.$1[1];
         expect(

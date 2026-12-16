@@ -198,12 +198,7 @@ int _countHtmlBlockFloats(HtmlBlockNode block, MarkdownOptions eff) {
   final ResolvedHtmlFragment fragment =
       rawPreResolvedHtmlFragment(block) ??
       peekHtmlBlockFragment(block, eff) ??
-      resolveHtmlBlockFragmentTransient(
-        block,
-        options: eff,
-        baseSpan: SourceSpan.zero,
-        literalMap: htmlBlockLiteralMapOf(block),
-      );
+      resolveHtmlBlockFragmentTransient(block, options: eff, trackSpans: false);
   return _sumBlockFloats(fragment.blocks, eff);
 }
 

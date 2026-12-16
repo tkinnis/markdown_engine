@@ -3111,11 +3111,20 @@ final class _CachedHtmlFragment {
   const _CachedHtmlFragment({
     required this.blockId,
     required this.options,
+    required this.span,
+    required this.literalMap,
     required this.fragment,
   });
 
   final String blockId;
   final MarkdownOptions options;
+
+  /// The span of the block [fragment] was resolved for, which every span in
+  /// [fragment] is computed from.
+  final SourceSpan span;
+
+  /// The literal map of the block [fragment] was resolved for.
+  final Int32List? literalMap;
   final ResolvedHtmlFragment fragment;
 }
 
@@ -3224,6 +3233,10 @@ ResolvedHtmlFragment resolveHtmlBlockFragment(HtmlBlockNode node) =>
 /// the options [block] resolves under in a document with [documentOptions]
 /// ([htmlBlockResolutionOptions]), with no parse and no write, or `null` when
 /// absent or when [block] carries a fragment attached at parse time.
+///
+/// The memo is shared by every block with [block]'s `contentIdentity`, so its
+/// spans are those of the block it was resolved for; a reader that needs
+/// [block]'s own spans reads [HtmlBlockNode.resolvedBlocks].
 ResolvedHtmlFragment? peekHtmlBlockFragment(
   HtmlBlockNode block,
   MarkdownOptions documentOptions,
@@ -3234,14 +3247,14 @@ ResolvedHtmlFragment? peekHtmlBlockFragment(
   return _validHtmlMemo(
     block,
     htmlBlockResolutionOptions(block, documentOptions),
-  );
+  )?.fragment;
 }
 
 /// The one validity check of [block]'s view memo: the `Expando` entry keyed by
 /// [block]'s `contentIdentity` when it was resolved for [block]'s `blockId`
 /// under options with the same HTML resolution config as [effectiveOptions],
 /// or `null`.
-ResolvedHtmlFragment? _validHtmlMemo(
+_CachedHtmlFragment? _validHtmlMemo(
   HtmlBlockNode block,
   MarkdownOptions effectiveOptions,
 ) {
@@ -3251,32 +3264,58 @@ ResolvedHtmlFragment? _validHtmlMemo(
   if (cached != null &&
       cached.blockId == block.blockId &&
       _sameHtmlResolutionConfig(cached.options, effectiveOptions)) {
-    return cached.fragment;
+    return cached;
   }
   return null;
 }
 
-/// Package-internal resolver parsing [block]'s literal for one call under
-/// [options] and [baseSpan] without reading or writing any memo.
+/// The one conversion of an [HtmlBlockNode] that has no fragment attached at
+/// parse time: [block]'s literal under [options], with every span computed
+/// from [block]'s own span through its literal map ([htmlBlockLiteralMapOf]),
+/// or with no spans when [trackSpans] is false or [block]'s span is
+/// [SourceSpan.zero].
+///
+/// [HtmlBlockNode.resolvedBlocks] and [resolveHtmlBlockFragmentTransient] both
+/// convert through it, so a block's lazily resolved children and the ones
+/// rendered text resolves for a call carry the same spans.
+ResolvedHtmlFragment _convertHtmlBlock(
+  HtmlBlockNode block,
+  MarkdownOptions options, {
+  required bool transient,
+  bool trackSpans = true,
+}) {
+  final SourceSpan baseSpan = trackSpans ? block.span : SourceSpan.zero;
+  return transient
+      ? parseHtmlBlockFragmentTransient(
+          block.literal,
+          parentBlockId: block.blockId,
+          options: options,
+          baseSpan: baseSpan,
+          literalMap: block._literalMap,
+        )
+      : parseHtmlBlockFragment(
+          block.literal,
+          parentBlockId: block.blockId,
+          options: options,
+          baseSpan: baseSpan,
+          literalMap: block._literalMap,
+        );
+}
+
+/// Package-internal resolver converting [block]'s literal for one call under
+/// [options] without reading or writing any memo.
 ///
 /// Counted in [debugTransientHtmlFragmentParseCount], never in
-/// [debugHtmlFragmentParseCount]. [literalMap] is [block]'s map from literal
-/// positions to source offsets ([htmlBlockLiteralMapOf]), relative to
-/// [baseSpan]'s start offset: every span the converter computes from a
-/// literal offset maps through it, and null maps each offset to [baseSpan]'s
-/// start plus that offset.
+/// [debugHtmlFragmentParseCount]. With [trackSpans], every node carries the
+/// span [HtmlBlockNode.resolvedBlocks] gives it: the source of its element or
+/// text, mapped from [block]'s span through [block]'s literal map. Without,
+/// the conversion computes no span and every node carries [SourceSpan.zero].
 ResolvedHtmlFragment resolveHtmlBlockFragmentTransient(
   HtmlBlockNode block, {
   required MarkdownOptions options,
-  required SourceSpan baseSpan,
-  Int32List? literalMap,
-}) => parseHtmlBlockFragmentTransient(
-  block.literal,
-  parentBlockId: block.blockId,
-  options: options,
-  baseSpan: baseSpan,
-  literalMap: literalMap,
-);
+  required bool trackSpans,
+}) =>
+    _convertHtmlBlock(block, options, transient: true, trackSpans: trackSpans);
 
 /// Raw CommonMark HTML block (types 1 through 7).
 final class HtmlBlockNode extends MarkdownBlockNode {
@@ -3346,10 +3385,14 @@ final class HtmlBlockNode extends MarkdownBlockNode {
   /// Structured AST blocks parsed from [literal] under the active HTML budgets
   /// and URL policy.
   ///
-  /// Computed once at parse time (including inside background isolates) with
-  /// 1-based document [SourceSpan]s when `MarkdownOptions.resolveHtml` is
-  /// `true`, and lazily on first read otherwise. Returned as an unmodifiable
-  /// list.
+  /// Computed once at parse time (including inside background isolates) when
+  /// `MarkdownOptions.resolveHtml` is `true`, and lazily on first read
+  /// otherwise, at most once per [contentIdentity]. Under either value every
+  /// node carries the source of its element or text as a 1-based document
+  /// [SourceSpan], mapped from [span]; a copy shifted by an incremental edit
+  /// reads them shifted with it. A node whose [span] is [SourceSpan.zero], as
+  /// one built through the public constructor has by default, resolves with
+  /// [SourceSpan.zero] children. Returned as an unmodifiable list.
   List<MarkdownBlockNode> get resolvedBlocks => _resolveFragment().blocks;
 
   ResolvedHtmlFragment _resolveFragment() {
@@ -3372,24 +3415,64 @@ final class HtmlBlockNode extends MarkdownBlockNode {
     }
     final MarkdownOptions effectiveOptions =
         _options ?? const MarkdownOptions();
-    final ResolvedHtmlFragment? memo = _validHtmlMemo(this, effectiveOptions);
+    final _CachedHtmlFragment? memo = _validHtmlMemo(this, effectiveOptions);
     if (memo != null) {
-      return memo;
+      final ResolvedHtmlFragment? atOwnSpan = _memoAtOwnSpan(memo);
+      if (atOwnSpan != null) {
+        return atOwnSpan;
+      }
     }
-    final ResolvedHtmlFragment parsed = parseHtmlBlockFragment(
-      literal,
-      parentBlockId: blockId,
-      options: effectiveOptions,
+    final ResolvedHtmlFragment parsed = _convertHtmlBlock(
+      this,
+      effectiveOptions,
+      transient: false,
     );
     _writeResolvedHtmlExpando(
       contentIdentity,
       _CachedHtmlFragment(
         blockId: blockId,
         options: effectiveOptions,
+        span: span,
+        literalMap: _literalMap,
         fragment: parsed,
       ),
     );
     return parsed;
+  }
+
+  /// [memo]'s fragment at this node's spans: the fragment itself when it was
+  /// resolved at this node's start offset and line, the fragment shifted by
+  /// the difference (once per node) when it was resolved for a copy at
+  /// another position with the same literal map, or `null` when it cannot
+  /// stand for a conversion of this node.
+  ResolvedHtmlFragment? _memoAtOwnSpan(_CachedHtmlFragment memo) {
+    final SourceSpan at = memo.span;
+    final bool memoTracks = at != SourceSpan.zero;
+    if (memoTracks != (span != SourceSpan.zero)) {
+      return null;
+    }
+    if (!memoTracks) {
+      return memo.fragment;
+    }
+    if (!literalMapsEqual(memo.literalMap, _literalMap)) {
+      return null;
+    }
+    final int offsetDelta = span.startOffset - at.startOffset;
+    final int lineDelta = span.startLine - at.startLine;
+    if (offsetDelta == 0 && lineDelta == 0) {
+      return memo.fragment;
+    }
+    final ResolvedHtmlFragment? cached = _readShiftedHtmlExpando(this);
+    if (cached != null) {
+      return cached;
+    }
+    final ResolvedHtmlFragment shifted = shiftResolvedHtmlFragment(
+      memo.fragment,
+      offsetDelta,
+      lineDelta,
+    );
+    _writeShiftedHtmlExpando(this, shifted);
+    return shifted;
   }
 
   @override

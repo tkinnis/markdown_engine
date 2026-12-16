@@ -479,6 +479,30 @@ List<String> _characterChunks(String source) => <String>[
 String _sliceOf(String source, SourceSpan span) =>
     source.substring(span.startOffset, span.endOffset);
 
+/// Describes [blocks] in pre-order, one entry per block: a `.` per nesting
+/// level, the block's type, a colon and the slice of [source] its span covers,
+/// then for a paragraph the [_sourceSlices] of its inlines.
+List<String> _resolvedSlices(List<MarkdownBlockNode> blocks, String source) {
+  final List<String> out = <String>[];
+  void walk(List<MarkdownBlockNode> level, int depth) {
+    for (final MarkdownBlockNode block in level) {
+      final String inlines = block is ParagraphNode
+          ? ' ${_sourceSlices(block.children, source)}'
+          : '';
+      out.add(
+        '${'.' * depth}${block.runtimeType}:'
+        '${_sliceOf(source, block.span)}$inlines',
+      );
+      if (block is AlignedBlockNode) {
+        walk(block.children, depth + 1);
+      }
+    }
+  }
+
+  walk(blocks, 0);
+  return out;
+}
+
 /// The first [HtmlBlockNode] in [blocks], searching quotes and list items in
 /// document order.
 HtmlBlockNode? _firstHtmlBlock(List<MarkdownBlockNode> blocks) {
@@ -3759,8 +3783,8 @@ void main() {
     });
 
     test('a transient resolution maps the converted block holding an image '
-        'through the literal map it is given (mutation: the transient entry '
-        'drops the map)', () {
+        "through the block's literal map (mutation: the conversion drops the "
+        'map)', () {
       // Each row: the source and the source of the converted block holding
       // the image. Under these options the converter gives the image no
       // span of its own.
@@ -3787,14 +3811,95 @@ void main() {
             resolveHtmlBlockFragmentTransient(
               block,
               options: options,
-              baseSpan: block.span,
-              literalMap: htmlBlockLiteralMapOf(block),
+              trackSpans: true,
             ).blocks;
         final (ImageNode, MarkdownBlockNode)? found = _imageAndHolder(
           converted,
         );
         expect(found, isNotNull, reason: why);
         expect(_sliceOf(source, found!.$2.span), holder, reason: why);
+      }
+    });
+
+    test('resolvedBlocks gives every node built from an HTML block the '
+        'source of its element or text under either resolveHtml value, in a '
+        'container and after an incremental shift (mutations: the lazy '
+        'resolution converts at SourceSpan.zero; a shifted copy reads the '
+        'memo unshifted)', () {
+      // Each row: the source, then its `<div>` and the paragraph inside it.
+      final List<(String, String, String)> rows = <(String, String, String)>[
+        (
+          '<div>a <b>y</b>\n<img src="i.png" alt="P"></div>\n',
+          '<div>a <b>y</b>\n<img src="i.png" alt="P"></div>',
+          'a <b>y</b>\n<img src="i.png" alt="P">',
+        ),
+        (
+          '> <div>a <b>y</b>\n> <img src="i.png" alt="P"></div>\n',
+          '<div>a <b>y</b>\n> <img src="i.png" alt="P"></div>',
+          'a <b>y</b>\n> <img src="i.png" alt="P">',
+        ),
+      ];
+      const MarkdownEngine engine = MarkdownEngine();
+      const IncrementalMarkdownParser incremental = IncrementalMarkdownParser();
+      for (final bool resolveHtml in <bool>[false, true]) {
+        final MarkdownOptions options = MarkdownOptions(
+          resolveHtml: resolveHtml,
+        );
+        for (final (String source, String div, String paragraph) in rows) {
+          final String why =
+              '${source.replaceAll('\n', r'\n')}, resolveHtml: $resolveHtml';
+          final String paragraphSlices =
+              '[TextNode:a , StrongNode:<b>y</b>, .TextNode:y, TextNode:\n, '
+              'ImageNode:<img src="i.png" alt="P">]';
+          // Under `resolveHtml` the `<div>` is an aligned block holding the
+          // paragraph; without it the paragraph stands alone.
+          final List<String> expected = resolveHtml
+              ? <String>[
+                  'AlignedBlockNode:$div',
+                  '.ParagraphNode:$paragraph $paragraphSlices',
+                ]
+              : <String>['ParagraphNode:$paragraph $paragraphSlices'];
+          final MarkdownDocument doc = engine.parse(source, options: options);
+          final HtmlBlockNode html = _firstHtmlBlock(doc.blocks)!;
+          expect(
+            _resolvedSlices(html.resolvedBlocks, source),
+            expected,
+            reason: why,
+          );
+          // An edit before the block shifts it after its children were read;
+          // the shifted copy's children span what a fresh parse's do and
+          // equal those rendered text converts the shifted copy into.
+          final String edited = 'Lead text\n\n$source';
+          final HtmlBlockNode shifted = _firstHtmlBlock(
+            incremental
+                .parseIncremental(edited, previousDocument: doc)
+                .document
+                .blocks,
+          )!;
+          final HtmlBlockNode fresh = _firstHtmlBlock(
+            engine.parse(edited, options: options).blocks,
+          )!;
+          expect(shifted.span, isNot(html.span), reason: why);
+          expect(
+            _resolvedSlices(shifted.resolvedBlocks, edited),
+            expected,
+            reason: '$why: shifted',
+          );
+          expect(
+            _resolvedSlices(fresh.resolvedBlocks, edited),
+            expected,
+            reason: '$why: fresh',
+          );
+          expect(
+            shifted.resolvedBlocks,
+            resolveHtmlBlockFragmentTransient(
+              shifted,
+              options: options,
+              trackSpans: true,
+            ).blocks,
+            reason: '$why: shifted',
+          );
+        }
       }
     });
 
