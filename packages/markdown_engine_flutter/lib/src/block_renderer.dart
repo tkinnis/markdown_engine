@@ -3591,8 +3591,12 @@ Widget _buildAlert(
             ),
       decoration: BoxDecoration(
         color: colors.background,
+        // Omit borderRadius at 0 so BorderDirectional.paint does not assert
+        // borderRadius == null for a non-uniform start-only border.
         borderRadius: bm.alertBorderRadius == 8.0
             ? _defaultAlertBorderRadius
+            : bm.alertBorderRadius <= 0.0
+            ? null
             : BorderRadiusDirectional.only(
                 topEnd: Radius.circular(bm.alertBorderRadius),
                 bottomEnd: Radius.circular(bm.alertBorderRadius),
