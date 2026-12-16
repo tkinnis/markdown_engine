@@ -4818,7 +4818,11 @@ sealed class MarkdownInlineNode {
   ///
   /// That rule does not bind nodes built from HTML, or nodes a later pass
   /// cuts from a text (an extended autolink and its label, an abbreviation
-  /// and the text around them).
+  /// and the text around them). A node built from an HTML block spans the
+  /// source of its element or text on the lines of the converted block that
+  /// holds it: its paragraph or heading, the details block of a summary,
+  /// the figure of a caption, the definition group of a term, or its table
+  /// cell.
   final SourceSpan span;
 
   /// Extracts plain text content from this inline node.

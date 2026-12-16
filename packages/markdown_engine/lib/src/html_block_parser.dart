@@ -4983,7 +4983,7 @@ final class _HtmlLinkContext {
   final String? anchorName;
 }
 
-typedef _MappedTextRange = ({int start, int end, int startLine, int endLine});
+typedef _MappedTextRange = ({int start, int end});
 
 typedef _BareListNode = ({HtmlNode node, List<HtmlElement> shells});
 
@@ -5046,14 +5046,20 @@ final class _HtmlLiteralSpans {
   /// (exclusive) on the line deltas [startDelta] to [endDelta]: its start
   /// is the source of its first unit, its end the end of its last unit's
   /// source, and an empty range sits at the source of its position.
-  SourceSpan spanOf(int start, int end, int startDelta, int endDelta) {
+  SourceSpan spanOf(int start, int end, int startDelta, int endDelta) =>
+      spanOnLines(start, end, startLine + startDelta, startLine + endDelta);
+
+  /// The source span of the trimmed literal's range [start] to [end]
+  /// (exclusive), as [spanOf] maps it, on the source lines [firstLine] to
+  /// [lastLine].
+  SourceSpan spanOnLines(int start, int end, int firstLine, int lastLine) {
     final int s = leadOffset + start;
     final int startOffset = map.sourceStartOf(s);
     return createUncheckedSpan(
       startOffset: startOffset,
       endOffset: end > start ? map.sourceEndOf(leadOffset + end) : startOffset,
-      startLine: startLine + startDelta,
-      endLine: startLine + endDelta,
+      startLine: firstLine,
+      endLine: lastLine,
     );
   }
 }
@@ -5108,6 +5114,29 @@ final class _HtmlAstBuilder {
   /// The one mapping from the fragment's literal to source spans, or null
   /// when the fragment tracks no spans.
   final _HtmlLiteralSpans? spans;
+
+  /// While the inlines of one holder are built, the holder's span, whose
+  /// lines every span built takes: an inline carries its block's lines, and
+  /// a table cell's inline its cell's. The holder is the paragraph or
+  /// heading of the inlines, the details block of a summary, the figure of
+  /// a caption, the definition group of a term, or the cell. Null between
+  /// such builds, where a block's span takes the lines its offsets fall on.
+  SourceSpan? _inlineLines;
+
+  /// Starts building inlines [holder] holds ([_inlineLines]); [_endInlines]
+  /// ends it. Inline builds do not nest: building inlines converts no block.
+  void _beginInlines(SourceSpan holder) {
+    assert(_inlineLines == null, 'an inline build is already running');
+    if (spans != null) {
+      _inlineLines = holder;
+    }
+  }
+
+  /// Ends the inline build [_beginInlines] started.
+  void _endInlines() {
+    _inlineLines = null;
+  }
+
   final HeadingSlugBatch Function()? obtainSlugBatch;
   final void Function()? onHeadingCreated;
   final bool sanitizeUrls;
@@ -5192,6 +5221,10 @@ final class _HtmlAstBuilder {
     }
     final int sOff = start;
     final int eOff = end >= sOff ? end : sOff;
+    final SourceSpan? holder = _inlineLines;
+    if (holder != null) {
+      return spans.spanOnLines(sOff, eOff, holder.startLine, holder.endLine);
+    }
     final int sLine = startLineDelta;
     final int eLine = endLineDelta >= sLine ? endLineDelta : sLine;
     return spans.spanOf(sOff, eOff, sLine, eLine);
@@ -5240,45 +5273,6 @@ final class _HtmlAstBuilder {
     );
   }
 
-  SourceSpan _spanForLiteralSubRange(
-    int subStart,
-    int subEnd,
-    int nodeStart,
-    int nodeStartLineDelta,
-    int nodeEndLineDelta,
-  ) {
-    final _HtmlLiteralSpans? spans = this.spans;
-    if (spans == null) {
-      return SourceSpan.zero;
-    }
-    if (nodeStartLineDelta == nodeEndLineDelta) {
-      return spans.spanOf(
-        subStart,
-        subEnd,
-        nodeStartLineDelta,
-        nodeEndLineDelta,
-      );
-    }
-    int startLineDelta = nodeStartLineDelta;
-    final int litLen = literal.length;
-    for (int i = nodeStart; i < subStart && i < litLen; i++) {
-      if (literal.codeUnitAt(i) == 0x0A) {
-        startLineDelta++;
-      }
-    }
-    int endLineDelta = startLineDelta;
-    final int lineEndLimit = subEnd > subStart ? subEnd - 1 : subEnd;
-    for (int i = subStart; i < lineEndLimit && i < litLen; i++) {
-      if (literal.codeUnitAt(i) == 0x0A) {
-        endLineDelta++;
-      }
-    }
-    if (endLineDelta > nodeEndLineDelta) {
-      endLineDelta = nodeEndLineDelta;
-    }
-    return spans.spanOf(subStart, subEnd, startLineDelta, endLineDelta);
-  }
-
   TextNode _buildTextNode(
     String text,
     int literalStart,
@@ -5321,12 +5315,7 @@ final class _HtmlAstBuilder {
     if (spans != null && spans.map.segs != null) {
       final Map<TextNode, _MappedTextRange> ranges = _mappedTextRanges ??=
           Map<TextNode, _MappedTextRange>.identity();
-      ranges[node] = (
-        start: literalStart,
-        end: literalEnd,
-        startLine: startLineDelta,
-        endLine: endLineDelta,
-      );
+      ranges[node] = (start: literalStart, end: literalEnd);
     }
     return node;
   }
@@ -5376,14 +5365,50 @@ final class _HtmlAstBuilder {
     if (spans != null && spans.map.segs != null) {
       final Map<TextNode, _MappedTextRange> ranges = _mappedTextRanges ??=
           Map<TextNode, _MappedTextRange>.identity();
-      ranges[node] = (
-        start: mapped.start,
-        end: mapped.end,
-        startLine: mapped.span.startLine - spans.startLine,
-        endLine: mapped.span.endLine - spans.startLine,
-      );
+      ranges[node] = (start: mapped.start, end: mapped.end);
     }
     return node;
+  }
+
+  /// The span of the literal range [subStart] to [subEnd] (exclusive) inside
+  /// [node]: during an inline build on its holder's lines, and outside one,
+  /// where the range is a block's own source, on the lines the range covers.
+  SourceSpan _spanForTextSubRange(HtmlText node, int subStart, int subEnd) {
+    final _HtmlLiteralSpans? spans = this.spans;
+    if (spans == null) {
+      return SourceSpan.zero;
+    }
+    final SourceSpan? holder = _inlineLines;
+    if (holder != null) {
+      return spans.spanOnLines(
+        subStart,
+        subEnd,
+        holder.startLine,
+        holder.endLine,
+      );
+    }
+    final int nodeEndDelta = node.endLineDelta;
+    int startDelta = node.startLineDelta;
+    if (startDelta == nodeEndDelta) {
+      return spans.spanOf(subStart, subEnd, startDelta, startDelta);
+    }
+    final int litLen = literal.length;
+    for (int i = node.literalStart; i < subStart && i < litLen; i++) {
+      if (literal.codeUnitAt(i) == 0x0A) {
+        startDelta++;
+      }
+    }
+    int endDelta = startDelta;
+    final int lineEndLimit = subEnd > subStart ? subEnd - 1 : subEnd;
+    for (int i = subStart; i < lineEndLimit && i < litLen; i++) {
+      if (literal.codeUnitAt(i) == 0x0A) {
+        endDelta++;
+      }
+    }
+    if (endDelta > nodeEndDelta) {
+      endDelta = nodeEndDelta;
+    }
+    return spans.spanOf(subStart, subEnd, startDelta, endDelta);
   }
 
   ({int start, int end, SourceSpan span}) _mapTextSlice(
@@ -5406,13 +5431,7 @@ final class _HtmlAstBuilder {
         end: subEnd,
         span: spans == null
             ? SourceSpan.zero
-            : _spanForLiteralSubRange(
-                subStart,
-                subEnd,
-                litStart,
-                sourceNode.startLineDelta,
-                sourceNode.endLineDelta,
-              ),
+            : _spanForTextSubRange(sourceNode, subStart, subEnd),
       );
     }
     if (exactWrittenMatch && entityEdits == null) {
@@ -5423,13 +5442,7 @@ final class _HtmlAstBuilder {
         end: subEnd,
         span: spans == null
             ? SourceSpan.zero
-            : _spanForLiteralSubRange(
-                subStart,
-                subEnd,
-                litStart,
-                sourceNode.startLineDelta,
-                sourceNode.endLineDelta,
-              ),
+            : _spanForTextSubRange(sourceNode, subStart, subEnd),
       );
     }
     return (
@@ -6112,8 +6125,10 @@ final class _HtmlAstBuilder {
     }
     final List<HtmlNode> coalesced = _coalesceHtmlTextNodes(pendingInlines);
     final SourceSpan span = _spanForNodes(coalesced);
+    _beginInlines(span);
     final List<MarkdownInlineNode> normalized =
         _buildNormalizedInlinesUnwrapped(coalesced);
+    _endInlines();
     pendingInlines.clear();
     if (normalized.isEmpty) {
       return;
@@ -6662,18 +6677,30 @@ final class _HtmlAstBuilder {
     String anchorId, {
     SourceSpan span = SourceSpan.zero,
   }) {
-    final AnchorInlineNode anchor = createFrozenAnchorInlineNode(
-      id: anchorId,
-      name: null,
-      children: emptyFrozenInlineList,
-      hasExplicitId: true,
-      span: span,
-    );
+    // The anchor takes the lines of the holder whose inlines it joins:
+    // [block] for a paragraph, heading, figure caption or summary, the first
+    // cell for a table and the first group for a definition list. The arms
+    // that recurse pass [span] on.
+    AnchorInlineNode anchorOn(SourceSpan holder) =>
+        createFrozenAnchorInlineNode(
+          id: anchorId,
+          name: null,
+          children: emptyFrozenInlineList,
+          hasExplicitId: true,
+          span: span == SourceSpan.zero || holder == SourceSpan.zero
+              ? span
+              : createUncheckedSpan(
+                  startOffset: span.startOffset,
+                  endOffset: span.endOffset,
+                  startLine: holder.startLine,
+                  endLine: holder.endLine,
+                ),
+        );
     final MarkdownBlockNode? rebuilt = switch (block) {
       ParagraphNode() => rebindFrozenParagraphNode(
         block,
         children: _freezeInlines(<MarkdownInlineNode>[
-          anchor,
+          anchorOn(block.span),
           ...rawParagraphInlines(block),
         ]),
       ),
@@ -6681,7 +6708,7 @@ final class _HtmlAstBuilder {
         final HeadingNode next = rebindFrozenHeadingNode(
           block,
           children: _freezeInlines(<MarkdownInlineNode>[
-            anchor,
+            anchorOn(block.span),
             ...rawHeadingInlines(block),
           ]),
         );
@@ -6744,7 +6771,7 @@ final class _HtmlAstBuilder {
             capInlines.isNotEmpty ||
             (captionText != null && captionText.isNotEmpty);
         if (captionTakesAnchor && block.captionPosition == 0) {
-          return _figureWithAnchorOnCaption(block, anchor);
+          return _figureWithAnchorOnCaption(block, anchorOn(block.span));
         }
         if (children.isNotEmpty) {
           final MarkdownBlockNode? first = _prependAnchorToBlock(
@@ -6764,13 +6791,13 @@ final class _HtmlAstBuilder {
           }
         }
         return captionTakesAnchor
-            ? _figureWithAnchorOnCaption(block, anchor)
+            ? _figureWithAnchorOnCaption(block, anchorOn(block.span))
             : null;
       }(),
       DetailsBlockNode() => rebindFrozenDetailsBlock(
         block,
         summaryInlines: _freezeInlines(<MarkdownInlineNode>[
-          anchor,
+          anchorOn(block.span),
           ...rawDetailsSummaryInlines(block),
         ]),
         children: rawDetailsChildren(block),
@@ -6834,7 +6861,7 @@ final class _HtmlAstBuilder {
               rebindFrozenTableCell(
                 first,
                 children: _freezeInlines(<MarkdownInlineNode>[
-                  anchor,
+                  anchorOn(first.span),
                   ...rawTableCellInlines(first),
                 ]),
               ),
@@ -6851,7 +6878,7 @@ final class _HtmlAstBuilder {
             rebindFrozenTableCell(
               firstCell,
               children: _freezeInlines(<MarkdownInlineNode>[
-                anchor,
+                anchorOn(firstCell.span),
                 ...rawTableCellInlines(firstCell),
               ]),
             ),
@@ -6904,7 +6931,7 @@ final class _HtmlAstBuilder {
             rebindFrozenDefinitionGroup(
               first,
               term: _freezeInlines(<MarkdownInlineNode>[
-                anchor,
+                anchorOn(first.span),
                 ...rawDefinitionTerm(first),
               ]),
               definitions: rawDefinitionBodies(first),
@@ -7139,16 +7166,19 @@ final class _HtmlAstBuilder {
           final List<HtmlNode> leadingNodes = _coalesceHtmlTextNodes(
             elem.children.sublist(0, splitIndex),
           );
+          final SourceSpan leadingSpan = leadingNodes.isNotEmpty
+              ? _spanForNodes(leadingNodes)
+              : elemSpan;
+          _beginInlines(leadingSpan);
           final List<MarkdownInlineNode> leadingNormalized =
               _buildNormalizedInlinesUnwrapped(leadingNodes);
+          _endInlines();
           final bool keepLeading =
               leadingNormalized.isNotEmpty &&
               _inlinesHoldContent(leadingNormalized);
           if (keepLeading) {
             headingInlines = _applyActiveWrappers(leadingNormalized);
-            if (leadingNodes.isNotEmpty) {
-              headingSpan = _spanForNodes(leadingNodes);
-            }
+            headingSpan = leadingSpan;
           }
         }
         if (_canAddBlock) {
@@ -7219,9 +7249,11 @@ final class _HtmlAstBuilder {
         return;
       }
 
+      _beginInlines(elemSpan);
       final List<MarkdownInlineNode> inlines = _buildNormalizedInlines(
         elem.children,
       );
+      _endInlines();
       if (!_canAddBlock) {
         return;
       }
@@ -7315,10 +7347,12 @@ final class _HtmlAstBuilder {
         out.add(aligned);
         return;
       }
+      _beginInlines(elemSpan);
       final List<MarkdownInlineNode> normalized =
           _buildNormalizedInlinesUnwrapped(
             _coalesceHtmlTextNodes(elem.children),
           );
+      _endInlines();
       if (!_canAddBlock) {
         return;
       }
@@ -7466,6 +7500,7 @@ final class _HtmlAstBuilder {
       return null;
     }
     final bool initiallyOpen = elem.attr('open') != null;
+    final SourceSpan span = _spanForElement(elem);
     List<MarkdownInlineNode> summaryInlines = emptyFrozenInlineList;
     final List<HtmlNode> beforeSummary = <HtmlNode>[];
     final List<HtmlNode> afterSummary = <HtmlNode>[];
@@ -7476,7 +7511,9 @@ final class _HtmlAstBuilder {
           child is HtmlElement &&
           _nameOf(child) == 'summary') {
         foundSummary = true;
+        _beginInlines(span);
         summaryInlines = _buildNormalizedInlines(child.children);
+        _endInlines();
       } else if (foundSummary) {
         afterSummary.add(child);
       } else {
@@ -7510,7 +7547,7 @@ final class _HtmlAstBuilder {
       children: bodyBlocks,
       hasSummaryElement: !_resolveHtml || foundSummary,
       summaryDirection: HtmlDirection.none,
-      span: _spanForElement(elem),
+      span: span,
     );
   }
 
@@ -7521,6 +7558,7 @@ final class _HtmlAstBuilder {
     if (!_canAddBlock) {
       return null;
     }
+    final SourceSpan span = _spanForElement(elem);
     List<MarkdownInlineNode> captionInlines = emptyFrozenInlineList;
     // The first `<figcaption>` child is the caption; the children before and
     // after it convert as two runs, in source order, so the caption keeps its
@@ -7534,7 +7572,9 @@ final class _HtmlAstBuilder {
           child is HtmlElement &&
           _nameOf(child) == 'figcaption') {
         foundCaption = true;
+        _beginInlines(span);
         captionInlines = _buildNormalizedInlines(child.children);
+        _endInlines();
       } else if (foundCaption) {
         afterCaption.add(child);
       } else {
@@ -7567,7 +7607,7 @@ final class _HtmlAstBuilder {
       captionIndex: foundCaption
           ? figureCaptionIndex(blocksBefore.length, bodyBlocks.length)
           : null,
-      span: _spanForElement(elem),
+      span: span,
       captionDirection: HtmlDirection.none,
     );
   }
@@ -7971,6 +8011,62 @@ final class _HtmlAstBuilder {
     HtmlNode? groupFirstNode;
     HtmlNode? groupLastNode;
     HtmlElement? groupWrapperDiv;
+    // The span of the open group when a `dt` opened it, read before its
+    // term's inlines are built so they take the group's lines; null for a
+    // group a `dd` or other node opened, whose term holds no inline.
+    SourceSpan? termGroupSpan;
+
+    SourceSpan groupSpanOf(
+      HtmlNode? first,
+      HtmlNode? last,
+      HtmlElement? wrapperDiv,
+    ) {
+      if (wrapperDiv != null) {
+        return _spanForElement(wrapperDiv);
+      }
+      if (first != null && last != null) {
+        return _spanForLiteralRange(
+          first.literalStart,
+          last.literalEnd,
+          first.startLineDelta,
+          last.endLineDelta,
+        );
+      }
+      return SourceSpan.zero;
+    }
+
+    // The last node of the group the `dt` at [termIndex] of the list's own
+    // children opens, as the visit below records it: the last `dd`, or other
+    // node that is not white space, before the next `dt`, reading each `div`
+    // in place. A `dt` inside a `div` takes that `div` as its group's extent
+    // and never reads this.
+    HtmlNode termGroupLastNode(List<HtmlNode> children, int termIndex) {
+      HtmlNode last = children[termIndex];
+      bool read(List<HtmlNode> nodes, int from) {
+        for (int i = from; i < nodes.length; i++) {
+          final HtmlNode node = nodes[i];
+          if (node is HtmlElement) {
+            final String tag = _nameOf(node);
+            if (tag == 'dt') {
+              return false;
+            }
+            if (tag == 'div') {
+              if (!read(node.children, 0)) {
+                return false;
+              }
+              continue;
+            }
+          }
+          if (node is! HtmlText || !_isAllCollapsibleWhitespace(node.text)) {
+            last = node;
+          }
+        }
+        return true;
+      }
+
+      read(children, termIndex + 1);
+      return last;
+    }
 
     void flushPendingBareIntoGroup() {
       if (pendingBare.isEmpty) {
@@ -7997,19 +8093,18 @@ final class _HtmlAstBuilder {
     void flushGroup() {
       if (currentTerm != null) {
         flushPendingBareIntoGroup();
-        final SourceSpan groupSpan;
-        if (groupWrapperDiv != null) {
-          groupSpan = _spanForElement(groupWrapperDiv!);
-        } else if (groupFirstNode != null && groupLastNode != null) {
-          groupSpan = _spanForLiteralRange(
-            groupFirstNode!.literalStart,
-            groupLastNode!.literalEnd,
-            groupFirstNode!.startLineDelta,
-            groupLastNode!.endLineDelta,
-          );
-        } else {
-          groupSpan = SourceSpan.zero;
-        }
+        final SourceSpan groupSpan =
+            termGroupSpan ??
+            groupSpanOf(groupFirstNode, groupLastNode, groupWrapperDiv);
+        // A list the budget cut short is dropped, so only a complete visit
+        // has to agree with the span its term read.
+        assert(
+          termGroupSpan == null ||
+              !_canAddBlock ||
+              termGroupSpan ==
+                  groupSpanOf(groupFirstNode, groupLastNode, groupWrapperDiv),
+          'a term read the span its group ends with',
+        );
         groups.add(
           createFrozenDefinitionGroup(
             term: currentTerm!,
@@ -8024,11 +8119,13 @@ final class _HtmlAstBuilder {
         groupFirstNode = null;
         groupLastNode = null;
         groupWrapperDiv = null;
+        termGroupSpan = null;
       }
     }
 
     void visitDlChildren(List<HtmlNode> children, HtmlElement? wrapperDiv) {
-      for (final HtmlNode child in children) {
+      for (int i = 0; i < children.length; i++) {
+        final HtmlNode child = children[i];
         if (!_canAddBlock) {
           return;
         }
@@ -8048,10 +8145,20 @@ final class _HtmlAstBuilder {
           }
           if (childTag == 'dt') {
             flushGroup();
-            currentTerm = _buildNormalizedInlines(child.children);
             groupFirstNode = child;
             groupLastNode = child;
             groupWrapperDiv = wrapperDiv;
+            if (spans != null) {
+              final SourceSpan termSpan = groupSpanOf(
+                child,
+                wrapperDiv == null ? termGroupLastNode(children, i) : null,
+                wrapperDiv,
+              );
+              termGroupSpan = termSpan;
+              _beginInlines(termSpan);
+            }
+            currentTerm = _buildNormalizedInlines(child.children);
+            _endInlines();
             continue;
           }
           if (childTag == 'dd') {
@@ -8225,9 +8332,11 @@ final class _HtmlAstBuilder {
           (_containsBlockElement(cellNodes) || _isWholeDisplayMath(cellNodes))
           ? _convertBlockChildren(cellNodes, idPrefix: idPrefix)
           : emptyFrozenBlockList;
+      _beginInlines(span);
       final List<MarkdownInlineNode> inlines = _buildNormalizedInlineCell(
         cellNodes,
       );
+      _endInlines();
       return _ParsedCell(
         children: inlines,
         blocks: blocks,
@@ -10288,8 +10397,10 @@ final class _HtmlAstBuilder {
     if (startAdvance == 0 && endRetract == 0) {
       return span;
     }
+    // A trimmed text keeps the lines of the text it trims: its holder's.
     final _MappedTextRange? mapped = _mappedTextRanges?[node];
-    if (mapped != null) {
+    final _HtmlLiteralSpans? spans = this.spans;
+    if (mapped != null && spans != null) {
       final int litStart = mapped.start;
       final int litEnd = mapped.end;
       if (litEnd <= literal.length &&
@@ -10298,12 +10409,11 @@ final class _HtmlAstBuilder {
         final int newLitStart = litStart + startAdvance;
         final int newLitEnd = litEnd - endRetract;
         if (newLitStart < newLitEnd) {
-          return _spanForLiteralSubRange(
+          return spans.spanOnLines(
             newLitStart,
             newLitEnd,
-            litStart,
-            mapped.startLine,
-            mapped.endLine,
+            span.startLine,
+            span.endLine,
           );
         }
       }
@@ -10313,31 +10423,11 @@ final class _HtmlAstBuilder {
       final int newStart = span.startOffset + startAdvance;
       final int newEnd = span.endOffset - endRetract;
       if (newStart < newEnd) {
-        int newStartLine = span.startLine;
-        int newEndLine = span.endLine;
-        if (newStartLine != newEndLine) {
-          for (int i = 0; i < startAdvance; i++) {
-            if (raw.codeUnitAt(i) == 0x0A) {
-              newStartLine++;
-            }
-          }
-          newEndLine = newStartLine;
-          final int keptEnd = raw.length - endRetract;
-          final int lineLimit = keptEnd > startAdvance ? keptEnd - 1 : keptEnd;
-          for (int i = startAdvance; i < lineLimit; i++) {
-            if (raw.codeUnitAt(i) == 0x0A) {
-              newEndLine++;
-            }
-          }
-          if (newEndLine > span.endLine) {
-            newEndLine = span.endLine;
-          }
-        }
         return createUncheckedSpan(
           startOffset: newStart,
           endOffset: newEnd,
-          startLine: newStartLine,
-          endLine: newEndLine,
+          startLine: span.startLine,
+          endLine: span.endLine,
         );
       }
     }
