@@ -12,6 +12,7 @@ import 'package:markdown_engine/src/ast.dart'
     show
         detailsSummaryOf,
         forEachActiveTableCell,
+        forEachChildBlockList,
         forEachFigurePart,
         htmlBlockResolutionOptions,
         rawAlignedAnchorId,
@@ -19,7 +20,8 @@ import 'package:markdown_engine/src/ast.dart'
         rawPreResolvedHtmlFragment,
         rawTableCellIsHtmlHeader,
         resolveHtmlBlockFragment,
-        tableColumnCount;
+        tableColumnCount,
+        tableHoldsBlocks;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/drawn_inline.dart'
     show firstStepDraws, inlinesDrawLine, isMermaidFence;
@@ -1715,7 +1717,7 @@ bool _isPotentialNestedContainer(MarkdownBlockNode node) =>
     node is! ParagraphNode &&
     node is! HeadingNode &&
     node is! CodeBlockNode &&
-    node is! TableNode &&
+    (node is! TableNode || tableHoldsBlocks(node)) &&
     node is! ThematicBreakNode &&
     node is! MathBlockNode &&
     node is! FrontmatterNode;
@@ -1731,29 +1733,6 @@ bool _listHasPotentialContainer(List<MarkdownBlockNode> blocks) {
 
 bool _containerHasPotentialChildContainer(MarkdownBlockNode node) {
   switch (node) {
-    case BlockQuoteNode():
-      return _listHasPotentialContainer(node.children);
-    case AlertNode():
-      return _listHasPotentialContainer(node.children);
-    case ListNode():
-      for (int i = 0; i < node.items.length; i++) {
-        if (_listHasPotentialContainer(node.items[i].children)) {
-          return true;
-        }
-      }
-      return false;
-    case ListItemNode():
-      return _listHasPotentialContainer(node.children);
-    case DefinitionListNode():
-      for (int g = 0; g < node.groups.length; g++) {
-        final List<List<MarkdownBlockNode>> defs = node.groups[g].definitions;
-        for (int d = 0; d < defs.length; d++) {
-          if (_listHasPotentialContainer(defs[d])) {
-            return true;
-          }
-        }
-      }
-      return false;
     case DetailsBlockNode():
     case AlignedBlockNode():
     case FigureBlockNode():
@@ -1765,11 +1744,45 @@ bool _containerHasPotentialChildContainer(MarkdownBlockNode node) {
     case HeadingNode():
     case ParagraphNode():
     case CodeBlockNode():
-    case TableNode():
     case ThematicBreakNode():
     case MathBlockNode():
       return false;
+    case TableNode():
+      if (!tableHoldsBlocks(node)) {
+        return false;
+      }
+      break;
+    case ListNode():
+      bool found = false;
+      forEachChildBlockList(node, (List<MarkdownBlockNode> items) {
+        if (found) {
+          return;
+        }
+        for (int i = 0; i < items.length; i++) {
+          forEachChildBlockList(items[i], (List<MarkdownBlockNode> children) {
+            if (!found && _listHasPotentialContainer(children)) {
+              found = true;
+            }
+          });
+          if (found) {
+            return;
+          }
+        }
+      });
+      return found;
+    case BlockQuoteNode():
+    case AlertNode():
+    case ListItemNode():
+    case DefinitionListNode():
+      break;
   }
+  bool found = false;
+  forEachChildBlockList(node, (List<MarkdownBlockNode> list) {
+    if (!found && _listHasPotentialContainer(list)) {
+      found = true;
+    }
+  });
+  return found;
 }
 
 final Expando<({MarkdownOptions? options, bool deep})> _deepNestingExpando =
@@ -1957,11 +1970,31 @@ bool _hasDeepNesting(
         }
       }
       return false;
+    case TableNode():
+      if (!tableHoldsBlocks(node)) {
+        return false;
+      }
+      bool found = false;
+      forEachChildBlockList(node, (List<MarkdownBlockNode> children) {
+        if (found) {
+          return;
+        }
+        for (int i = 0; i < children.length; i++) {
+          if (_hasDeepNesting(
+            children[i],
+            remaining: remaining,
+            fallbackOptions: fallbackOptions,
+          )) {
+            found = true;
+            return;
+          }
+        }
+      });
+      return found;
     case FrontmatterNode():
     case HeadingNode():
     case ParagraphNode():
     case CodeBlockNode():
-    case TableNode():
     case ThematicBreakNode():
     case MathBlockNode():
       return false;
@@ -2280,11 +2313,32 @@ double populateNestedInsetMemo(
         }
       }
       total = own + childMax;
+    case TableNode():
+      if (!tableHoldsBlocks(node)) {
+        total = 0.0;
+      } else {
+        double childMax = 0.0;
+        forEachChildBlockList(node, (List<MarkdownBlockNode> children) {
+          for (int i = 0; i < children.length; i++) {
+            final double c = populateNestedInsetMemo(
+              children[i],
+              theme,
+              fontSize,
+              textScaler,
+              memo,
+              fallbackOptions: fallbackOptions,
+            );
+            if (c > childMax) {
+              childMax = c;
+            }
+          }
+        });
+        total = childMax;
+      }
     case FrontmatterNode():
     case HeadingNode():
     case ParagraphNode():
     case CodeBlockNode():
-    case TableNode():
     case ThematicBreakNode():
     case MathBlockNode():
       total = 0.0;
@@ -5506,65 +5560,6 @@ bool _blockUsesConsumerBuilder(
       return _inlinesUseConsumerBuilder(block.children, delegates);
     case ParagraphNode():
       return _inlinesUseConsumerBuilder(block.children, delegates);
-    case BlockQuoteNode():
-      return _blocksUseConsumerBuilder(block.children, delegates);
-    case AlertNode():
-      return delegates.alertBuilder != null ||
-          _blocksUseConsumerBuilder(block.children, delegates);
-    case AlignedBlockNode():
-      return _blocksUseConsumerBuilder(block.children, delegates);
-    case ListItemNode():
-      return _blocksUseConsumerBuilder(block.children, delegates);
-    case FootnoteDefinitionNode():
-      return _blocksUseConsumerBuilder(block.children, delegates);
-    case ListNode():
-      for (final ListItemNode item in block.items) {
-        if (_blocksUseConsumerBuilder(item.children, delegates)) {
-          return true;
-        }
-      }
-      return false;
-    case TableNode():
-      if (_tableRowUsesConsumerBuilder(block.headers, delegates)) {
-        return true;
-      }
-      for (final List<TableCellNode> row in block.rows) {
-        if (_tableRowUsesConsumerBuilder(row, delegates)) {
-          return true;
-        }
-      }
-      return false;
-    case DetailsBlockNode():
-      return _inlinesUseConsumerBuilder(block.summaryInlines, delegates) ||
-          _blocksUseConsumerBuilder(block.children, delegates);
-    case FigureBlockNode():
-      return _inlinesUseConsumerBuilder(block.captionInlines, delegates) ||
-          _blocksUseConsumerBuilder(block.children, delegates);
-    case DefinitionListNode():
-      if (delegates.definitionListBuilder != null) {
-        return true;
-      }
-      for (final DefinitionGroup group in block.groups) {
-        if (_inlinesUseConsumerBuilder(group.term, delegates)) {
-          return true;
-        }
-        for (final List<MarkdownBlockNode> def in group.definitions) {
-          if (_blocksUseConsumerBuilder(def, delegates)) {
-            return true;
-          }
-        }
-      }
-      return false;
-    case FootnoteSectionNode():
-      if (delegates.footnoteSectionBuilder != null) {
-        return true;
-      }
-      for (final FootnoteDefinitionNode def in block.definitions) {
-        if (_blocksUseConsumerBuilder(def.children, delegates)) {
-          return true;
-        }
-      }
-      return false;
     case HtmlBlockNode():
       final String lit = block.literal;
       return (delegates.hasImageBuilder &&
@@ -5575,7 +5570,57 @@ bool _blockUsesConsumerBuilder(
               _containsAsciiIgnoreCase(lit, '<pre')) ||
           (delegates.abbrBuilder != null &&
               _containsAsciiIgnoreCase(lit, '<abbr'));
+    case AlertNode():
+      if (delegates.alertBuilder != null) {
+        return true;
+      }
+    case TableNode():
+      if (_tableRowUsesConsumerBuilder(block.headers, delegates)) {
+        return true;
+      }
+      for (final List<TableCellNode> row in block.rows) {
+        if (_tableRowUsesConsumerBuilder(row, delegates)) {
+          return true;
+        }
+      }
+      if (!tableHoldsBlocks(block)) {
+        return false;
+      }
+    case DetailsBlockNode():
+      if (_inlinesUseConsumerBuilder(block.summaryInlines, delegates)) {
+        return true;
+      }
+    case FigureBlockNode():
+      if (_inlinesUseConsumerBuilder(block.captionInlines, delegates)) {
+        return true;
+      }
+    case DefinitionListNode():
+      if (delegates.definitionListBuilder != null) {
+        return true;
+      }
+      for (final DefinitionGroup group in block.groups) {
+        if (_inlinesUseConsumerBuilder(group.term, delegates)) {
+          return true;
+        }
+      }
+    case FootnoteSectionNode():
+      if (delegates.footnoteSectionBuilder != null) {
+        return true;
+      }
+    case BlockQuoteNode():
+    case AlignedBlockNode():
+    case ListNode():
+    case ListItemNode():
+    case FootnoteDefinitionNode():
+      break;
   }
+  bool found = false;
+  forEachChildBlockList(block, (List<MarkdownBlockNode> children) {
+    if (!found && _blocksUseConsumerBuilder(children, delegates)) {
+      found = true;
+    }
+  });
+  return found;
 }
 
 bool _blocksUseConsumerBuilder(

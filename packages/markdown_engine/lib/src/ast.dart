@@ -610,6 +610,15 @@ final class MarkdownLinkDefinition {
       Object.hash(label, normalizedLabel, destination, title, span);
 }
 
+/// The frozen-children bit of [TableCellNode._flags].
+const int _tableCellFrozenBit = 1;
+
+/// The HTML header (`<th>`) bit of [TableCellNode._flags].
+const int _tableCellHtmlHeaderBit = 2;
+
+/// Where the cell's `rowspan` count starts in [TableCellNode._flags].
+const int _tableCellRowspanShift = 2;
+
 /// Single cell within a [TableNode] header or body row.
 @immutable
 final class TableCellNode {
@@ -618,27 +627,32 @@ final class TableCellNode {
     List<MarkdownInlineNode> children = const <MarkdownInlineNode>[],
     this.alignment = TableAlignment.none,
     this.colspan = 1,
+    int rowspan = 1,
     this.span = SourceSpan.zero,
     // ignore: prefer_initializing_formals
   }) : assert(colspan >= 1, 'colspan must be at least 1'),
+       assert(rowspan >= 1, 'rowspan must be at least 1'),
        _children = children,
-       _isHtmlHeaderCell = false,
+       _flags = rowspan << _tableCellRowspanShift,
        _childOffsetDelta = 0,
-       _childLineDelta = 0,
-       _frozen = false;
+       _childLineDelta = 0;
 
   const TableCellNode._frozen({
     required List<MarkdownInlineNode> children,
     required this.alignment,
     required this.span,
     this.colspan = 1,
+    int rowspan = 1,
     bool isHtmlHeaderCell = false,
   }) : assert(colspan >= 1, 'colspan must be at least 1'),
+       assert(rowspan >= 1, 'rowspan must be at least 1'),
        _children = children,
-       _isHtmlHeaderCell = isHtmlHeaderCell,
+       _flags =
+           _tableCellFrozenBit |
+           (isHtmlHeaderCell ? _tableCellHtmlHeaderBit : 0) |
+           (rowspan << _tableCellRowspanShift),
        _childOffsetDelta = 0,
-       _childLineDelta = 0,
-       _frozen = true;
+       _childLineDelta = 0;
 
   const TableCellNode._shifted({
     required List<MarkdownInlineNode> children,
@@ -647,19 +661,33 @@ final class TableCellNode {
     required int childOffsetDelta,
     required int childLineDelta,
     this.colspan = 1,
+    int rowspan = 1,
     bool isHtmlHeaderCell = false,
   }) : assert(colspan >= 1, 'colspan must be at least 1'),
+       assert(rowspan >= 1, 'rowspan must be at least 1'),
        _children = children,
-       _isHtmlHeaderCell = isHtmlHeaderCell,
+       _flags =
+           (isHtmlHeaderCell ? _tableCellHtmlHeaderBit : 0) |
+           (rowspan << _tableCellRowspanShift),
        _childOffsetDelta = childOffsetDelta,
-       _childLineDelta = childLineDelta,
-       _frozen = false;
+       _childLineDelta = childLineDelta;
 
   final List<MarkdownInlineNode> _children;
-  final bool _isHtmlHeaderCell;
+
+  /// Packed cell facts:
+  ///
+  /// - bit 0 (value `1`): frozen-children flag;
+  /// - bit 1 (value `2`): HTML `<th>` header cell flag;
+  /// - bits 2 and up: positive [rowspan] count.
+  final int _flags;
   final int _childOffsetDelta;
   final int _childLineDelta;
-  final bool _frozen;
+
+  bool get _frozen => (_flags & _tableCellFrozenBit) != 0;
+
+  bool get _isHtmlHeaderCell => (_flags & _tableCellHtmlHeaderBit) != 0;
+
+  int get _flagFacts => _flags & ~_tableCellFrozenBit;
 
   /// Parsed inline children within this cell.
   List<MarkdownInlineNode> get children {
@@ -670,6 +698,9 @@ final class TableCellNode {
       _shiftInlines(_children, _childOffsetDelta, _childLineDelta),
     );
   }
+
+  /// Block-level children within this cell (`const []` for inline cells).
+  List<MarkdownBlockNode> get blocks => emptyFrozenBlockList;
 
   /// Column alignment assigned to this cell.
   final TableAlignment alignment;
@@ -682,6 +713,9 @@ final class TableCellNode {
   /// empty filler slots while still visiting non-empty, aligned, or spanning
   /// sibling cells in manually constructed unpadded rows.
   final int colspan;
+
+  /// Number of rows spanned by this cell (`1` for normal cells).
+  int get rowspan => _flags >> _tableCellRowspanShift;
 
   /// Source span of this cell. A cell of a parsed pipe table spans its own
   /// source, from its first unit after its padding to its last before it, on
@@ -704,6 +738,7 @@ final class TableCellNode {
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
       colspan: colspan,
+      rowspan: rowspan,
       isHtmlHeaderCell: _isHtmlHeaderCell,
     );
   }
@@ -714,9 +749,10 @@ final class TableCellNode {
       return true;
     }
     if (other is! TableCellNode ||
+        (this is _HtmlTableCellNode) != (other is _HtmlTableCellNode) ||
         alignment != other.alignment ||
         colspan != other.colspan ||
-        _isHtmlHeaderCell != other._isHtmlHeaderCell ||
+        _flagFacts != other._flagFacts ||
         span != other.span) {
       return false;
     }
@@ -734,10 +770,95 @@ final class TableCellNode {
     return Object.hash(
       alignment,
       colspan,
-      _isHtmlHeaderCell,
+      _flagFacts,
       span,
       Object.hashAll(resolved),
     );
+  }
+}
+
+/// Package-internal block-holding [TableCellNode] subclass created through
+/// [createHtmlTableCellNode].
+final class _HtmlTableCellNode extends TableCellNode {
+  const _HtmlTableCellNode._frozen({
+    required super.children,
+    required List<MarkdownBlockNode> blocks,
+    required super.alignment,
+    required super.span,
+    super.colspan = 1,
+    super.rowspan = 1,
+    super.isHtmlHeaderCell = false,
+  }) : _blocks = blocks,
+       super._frozen();
+
+  const _HtmlTableCellNode._shifted({
+    required super.children,
+    required List<MarkdownBlockNode> blocks,
+    required super.alignment,
+    required super.span,
+    required super.childOffsetDelta,
+    required super.childLineDelta,
+    super.colspan = 1,
+    super.rowspan = 1,
+    super.isHtmlHeaderCell = false,
+  }) : _blocks = blocks,
+       super._shifted();
+
+  final List<MarkdownBlockNode> _blocks;
+
+  @override
+  List<MarkdownBlockNode> get blocks {
+    if (_childOffsetDelta == 0 && _childLineDelta == 0) {
+      return _frozen ? _blocks : _asUnmodifiableListView(_blocks);
+    }
+    return freezeFreshList(
+      _shiftBlocks(_blocks, _childOffsetDelta, _childLineDelta),
+    );
+  }
+
+  @override
+  String toPlainText() => _children.isNotEmpty
+      ? _inlinesToPlainText(_children)
+      : _blocksToPlainText(_blocks);
+
+  @override
+  TableCellNode shiftSpan(int offsetDelta, int lineDelta) {
+    if (offsetDelta == 0 && lineDelta == 0) {
+      return this;
+    }
+    return _HtmlTableCellNode._shifted(
+      children: _children,
+      blocks: _blocks,
+      alignment: alignment,
+      span: span.shift(offsetDelta, lineDelta),
+      childOffsetDelta: _childOffsetDelta + offsetDelta,
+      childLineDelta: _childLineDelta + lineDelta,
+      colspan: colspan,
+      rowspan: rowspan,
+      isHtmlHeaderCell: _isHtmlHeaderCell,
+    );
+  }
+
+  @override
+  bool operator ==(Object other) {
+    if (identical(this, other)) {
+      return true;
+    }
+    if (other is! _HtmlTableCellNode || super != other) {
+      return false;
+    }
+    if (_childOffsetDelta == other._childOffsetDelta &&
+        _childLineDelta == other._childLineDelta) {
+      return _listEquals(_blocks, other._blocks);
+    }
+    return _listEquals(blocks, other.blocks);
+  }
+
+  @override
+  int get hashCode {
+    final List<MarkdownBlockNode> resolvedBlocks =
+        (_childOffsetDelta == 0 && _childLineDelta == 0) ? _blocks : blocks;
+    return Object.hash(super.hashCode, Object.hashAll(resolvedBlocks));
   }
 }
 
@@ -1016,6 +1137,304 @@ bool hasCachedBlockContentHash(MarkdownBlockNode node) =>
   return (result, counter.count);
 }
 
+/// Kind of enclosing HTML inline wrapper carried in [HtmlWrapperEntry].
+enum HtmlWrapperKind {
+  bold,
+  italic,
+  underline,
+  strikethrough,
+  link,
+  span,
+  kbd,
+  font,
+  other,
+}
+
+/// One enclosing HTML inline wrapper distributed over a block node.
+@immutable
+final class HtmlWrapperEntry {
+  const HtmlWrapperEntry({
+    required this.kind,
+    required this.tagName,
+    this.destination,
+    this.title,
+    this.isBlocked = false,
+    this.anchorId,
+    this.anchorName,
+  });
+
+  final HtmlWrapperKind kind;
+  final String tagName;
+  final String? destination;
+  final String? title;
+  final bool isBlocked;
+  final String? anchorId;
+  final String? anchorName;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is HtmlWrapperEntry &&
+          kind == other.kind &&
+          tagName == other.tagName &&
+          destination == other.destination &&
+          title == other.title &&
+          isBlocked == other.isBlocked &&
+          anchorId == other.anchorId &&
+          anchorName == other.anchorName;
+
+  @override
+  int get hashCode => Object.hash(
+    kind,
+    tagName,
+    destination,
+    title,
+    isBlocked,
+    anchorId,
+    anchorName,
+  );
+}
+
+/// Content-keyed HTML context inherited by a block distributed from an inline
+/// wrapper or heading group, or carrying an admission rest omission.
+@immutable
+final class HtmlInheritedContext {
+  const HtmlInheritedContext({
+    this.wrappers = const <HtmlWrapperEntry>[],
+    this.headingLevel,
+    this.endsHeadingGroup = false,
+    this.restOmitted = false,
+  });
+
+  final List<HtmlWrapperEntry> wrappers;
+  final int? headingLevel;
+  final bool endsHeadingGroup;
+  final bool restOmitted;
+
+  bool get isEmpty =>
+      wrappers.isEmpty &&
+      headingLevel == null &&
+      !endsHeadingGroup &&
+      !restOmitted;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is HtmlInheritedContext &&
+          headingLevel == other.headingLevel &&
+          endsHeadingGroup == other.endsHeadingGroup &&
+          restOmitted == other.restOmitted &&
+          _listEquals(wrappers, other.wrappers);
+
+  @override
+  int get hashCode => Object.hash(
+    Object.hashAll(wrappers),
+    headingLevel,
+    endsHeadingGroup,
+    restOmitted,
+  );
+}
+
+/// Instance-keyed placement binding connecting a fold-layer block node to its
+/// HTML run tree, child-index paths, and source-order part lookup.
+@immutable
+final class HtmlRunAttachment {
+  const HtmlRunAttachment({
+    this.runTree,
+    this.startNodeIndex = 0,
+    this.endNodeIndex = 0,
+    this.footnoteSectionPath,
+    this.partToPath,
+    this.headingBindings,
+    this.offsetDelta = 0,
+    this.lineDelta = 0,
+  });
+
+  final Object? runTree;
+  final int startNodeIndex;
+  final int endNodeIndex;
+  final List<int>? footnoteSectionPath;
+  final List<({SourceSpan span, List<int> path})>? partToPath;
+  final List<({Object element, List<int> path})>? headingBindings;
+  final int offsetDelta;
+  final int lineDelta;
+
+  /// Returns a copy whose [offsetDelta] and [lineDelta] advance by
+  /// [addOffsetDelta] and [addLineDelta] without copying [partToPath] or other
+  /// tables.
+  HtmlRunAttachment shift(int addOffsetDelta, int addLineDelta) {
+    if (addOffsetDelta == 0 && addLineDelta == 0) {
+      return this;
+    }
+    return HtmlRunAttachment(
+      runTree: runTree,
+      startNodeIndex: startNodeIndex,
+      endNodeIndex: endNodeIndex,
+      footnoteSectionPath: footnoteSectionPath,
+      partToPath: partToPath,
+      headingBindings: headingBindings,
+      offsetDelta: offsetDelta + addOffsetDelta,
+      lineDelta: lineDelta + addLineDelta,
+    );
+  }
+}
+
+bool _anyInheritedContextWritten = false;
+final Expando<HtmlInheritedContext> _htmlInheritedContextExpando =
+    Expando<HtmlInheritedContext>('HtmlInheritedContext');
+
+bool _anyRunAttachmentWritten = false;
+final Expando<HtmlRunAttachment> _htmlRunAttachmentExpando =
+    Expando<HtmlRunAttachment>('HtmlRunAttachment');
+
+/// Package-internal reader returning the [HtmlInheritedContext] bound to
+/// [block]'s [MarkdownBlockNode.contentIdentity], or `null` when absent.
+@pragma('vm:prefer-inline')
+HtmlInheritedContext? htmlInheritedContextOf(MarkdownBlockNode block) {
+  if (!_anyInheritedContextWritten) {
+    return null;
+  }
+  try {
+    return _htmlInheritedContextExpando[block.contentIdentity];
+  } on ArgumentError {
+    return null;
+  }
+}
+
+/// Package-internal writer binding [context] to [block]'s
+/// [MarkdownBlockNode.contentIdentity].
+void attachHtmlInheritedContext(
+  MarkdownBlockNode block,
+  HtmlInheritedContext context,
+) {
+  if (context.isEmpty) {
+    return;
+  }
+  // A content hash read earlier would go stale once the inherited context changes it.
+  assert(
+    _contentHashCache[block.contentIdentity] == null,
+    'attachHtmlInheritedContext must run before contentHash is read',
+  );
+  _anyInheritedContextWritten = true;
+  _htmlInheritedContextExpando[block.contentIdentity] = context;
+}
+
+/// Package-internal reader returning the [HtmlRunAttachment] bound to the
+/// [block] instance, or `null` when absent.
+@pragma('vm:prefer-inline')
+HtmlRunAttachment? htmlRunAttachmentOf(MarkdownBlockNode block) {
+  if (!_anyRunAttachmentWritten) {
+    return null;
+  }
+  try {
+    return _htmlRunAttachmentExpando[block];
+  } on ArgumentError {
+    return null;
+  }
+}
+
+/// Package-internal writer binding [attachment] to the [block] instance.
+void attachHtmlRunAttachment(
+  MarkdownBlockNode block,
+  HtmlRunAttachment attachment,
+) {
+  _anyRunAttachmentWritten = true;
+  _htmlRunAttachmentExpando[block] = attachment;
+}
+
+@pragma('vm:prefer-inline')
+bool _sameHtmlInheritedContext(MarkdownBlockNode a, MarkdownBlockNode b) {
+  if (!_anyInheritedContextWritten) {
+    return true;
+  }
+  return htmlInheritedContextOf(a) == htmlInheritedContextOf(b);
+}
+
+@pragma('vm:prefer-inline')
+int _mixInheritedContextHash(int baseHash, MarkdownBlockNode node) {
+  if (!_anyInheritedContextWritten) {
+    return baseHash;
+  }
+  final HtmlInheritedContext? ctx = htmlInheritedContextOf(node);
+  return ctx == null ? baseHash : Object.hash(baseHash, ctx);
+}
+
+@pragma('vm:prefer-inline')
+T _carryShiftedRunAttachment<T extends MarkdownBlockNode>(
+  MarkdownBlockNode source,
+  T shifted,
+  int offsetDelta,
+  int lineDelta,
+) {
+  if (!_anyRunAttachmentWritten) {
+    return shifted;
+  }
+  final HtmlRunAttachment? att = htmlRunAttachmentOf(source);
+  if (att != null) {
+    _htmlRunAttachmentExpando[shifted] = att.shift(offsetDelta, lineDelta);
+  }
+  return shifted;
+}
+
+/// Package-internal helper carrying [next]'s [HtmlRunAttachment] onto [out]
+/// and, when [out] received a distinct [MarkdownBlockNode.contentIdentity],
+/// copying [next]'s [HtmlInheritedContext] onto `out.contentIdentity` before
+/// any `contentHash` lookup.
+@pragma('vm:prefer-inline')
+T carryRunAttachment<T extends MarkdownBlockNode>(
+  MarkdownBlockNode next,
+  T out,
+) {
+  if (!_anyRunAttachmentWritten && !_anyInheritedContextWritten) {
+    return out;
+  }
+  if (identical(next, out)) {
+    return out;
+  }
+  if (_anyRunAttachmentWritten) {
+    final HtmlRunAttachment? att = htmlRunAttachmentOf(next);
+    if (att != null) {
+      _htmlRunAttachmentExpando[out] = att;
+    }
+  }
+  if (_anyInheritedContextWritten &&
+      !identical(next.contentIdentity, out.contentIdentity)) {
+    final HtmlInheritedContext? ctx = htmlInheritedContextOf(next);
+    if (ctx != null) {
+      _htmlInheritedContextExpando[out.contentIdentity] = ctx;
+    }
+  }
+  return out;
+}
+
+/// Debug-only verification that every block in [outputBlocks] whose
+/// corresponding block in [inputBlocks] carried an [HtmlRunAttachment] or
+/// [HtmlInheritedContext] preserves that attachment and an equal context.
+bool debugVerifyAttachmentsCarried(
+  List<MarkdownBlockNode> inputBlocks,
+  List<MarkdownBlockNode> outputBlocks,
+) {
+  if (!_anyRunAttachmentWritten && !_anyInheritedContextWritten) {
+    return true;
+  }
+  if (inputBlocks.length != outputBlocks.length) {
+    return false;
+  }
+  for (int i = 0; i < inputBlocks.length; i++) {
+    final MarkdownBlockNode src = inputBlocks[i];
+    final MarkdownBlockNode dst = outputBlocks[i];
+    final HtmlRunAttachment? srcAtt = htmlRunAttachmentOf(src);
+    if (srcAtt != null && !identical(htmlRunAttachmentOf(dst), srcAtt)) {
+      return false;
+    }
+    final HtmlInheritedContext? srcCtx = htmlInheritedContextOf(src);
+    if (srcCtx != null && htmlInheritedContextOf(dst) != srcCtx) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /// Base class for all immutable block-level Markdown AST nodes.
 @immutable
 sealed class MarkdownBlockNode {
@@ -1070,7 +1489,12 @@ sealed class MarkdownBlockNode {
       _contentHashComputations.current?.count++;
       return true;
     }());
-    return _computeContentHash();
+    final int base = _computeContentHash();
+    if (!_anyInheritedContextWritten) {
+      return base;
+    }
+    final HtmlInheritedContext? ctx = htmlInheritedContextOf(this);
+    return ctx == null ? base : _hashFinish(_hashCombine(base, ctx.hashCode));
   }
 
   int _computeContentHash();
@@ -1123,11 +1547,16 @@ final class FrontmatterNode extends MarkdownBlockNode {
       return this;
     }
     final Object id = contentIdentity;
-    return FrontmatterNode._frozen(
-      blockId: blockId,
-      frontmatter: frontmatter,
-      span: span._shiftNonZero(offsetDelta, lineDelta),
-      contentIdentity: id,
+    return _carryShiftedRunAttachment(
+      this,
+      FrontmatterNode._frozen(
+        blockId: blockId,
+        frontmatter: frontmatter,
+        span: span._shiftNonZero(offsetDelta, lineDelta),
+        contentIdentity: id,
+      ),
+      offsetDelta,
+      lineDelta,
     );
   }
 
@@ -1137,10 +1566,12 @@ final class FrontmatterNode extends MarkdownBlockNode {
       other is FrontmatterNode &&
           blockId == other.blockId &&
           span == other.span &&
-          frontmatter == other.frontmatter;
+          frontmatter == other.frontmatter &&
+          _sameHtmlInheritedContext(this, other);
 
   @override
-  int get hashCode => Object.hash(blockId, span, frontmatter);
+  int get hashCode =>
+      _mixInheritedContextHash(Object.hash(blockId, span, frontmatter), this);
 }
 
 /// ATX or setext heading block (`<h1>`..`<h6>`).
@@ -1254,19 +1685,24 @@ final class HeadingNode extends MarkdownBlockNode {
       return this;
     }
     final Object id = contentIdentity;
-    return HeadingNode._shifted(
-      blockId: blockId,
-      level: level,
-      text: text,
-      slug: _slug,
-      lazySlug: _lazySlug,
-      explicitId: explicitId,
-      children: _children,
-      isSetext: isSetext,
-      span: span._shiftNonZero(offsetDelta, lineDelta),
-      childOffsetDelta: _childOffsetDelta + offsetDelta,
-      childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: id,
+    return _carryShiftedRunAttachment(
+      this,
+      HeadingNode._shifted(
+        blockId: blockId,
+        level: level,
+        text: text,
+        slug: _slug,
+        lazySlug: _lazySlug,
+        explicitId: explicitId,
+        children: _children,
+        isSetext: isSetext,
+        span: span._shiftNonZero(offsetDelta, lineDelta),
+        childOffsetDelta: _childOffsetDelta + offsetDelta,
+        childLineDelta: _childLineDelta + lineDelta,
+        contentIdentity: id,
+      ),
+      offsetDelta,
+      lineDelta,
     );
   }
 
@@ -1282,7 +1718,8 @@ final class HeadingNode extends MarkdownBlockNode {
         text != other.text ||
         slug != other.slug ||
         explicitId != other.explicitId ||
-        isSetext != other.isSetext) {
+        isSetext != other.isSetext ||
+        !_sameHtmlInheritedContext(this, other)) {
       return false;
     }
     if (_childOffsetDelta == other._childOffsetDelta &&
@@ -1296,18 +1733,36 @@ final class HeadingNode extends MarkdownBlockNode {
   int get hashCode {
     final List<MarkdownInlineNode> resolved =
         (_childOffsetDelta == 0 && _childLineDelta == 0) ? _children : children;
-    return Object.hash(
-      blockId,
-      span,
-      level,
-      text,
-      slug,
-      explicitId,
-      isSetext,
-      Object.hashAll(resolved),
+    return _mixInheritedContextHash(
+      Object.hash(
+        blockId,
+        span,
+        level,
+        text,
+        slug,
+        explicitId,
+        isSetext,
+        Object.hashAll(resolved),
+      ),
+      this,
     );
   }
 }
+
+/// The frozen-children bit of [ParagraphNode._flags].
+const int _paragraphFrozenBit = 1;
+
+/// Where the paragraph kind code starts in [ParagraphNode._flags].
+const int _paragraphKindShift = 1;
+
+/// Plain `<p>` paragraph kind code.
+const int _paragraphKindPlain = 0;
+
+/// Anonymous block box paragraph kind code (bare inline run).
+const int _paragraphKindAnonymous = 1;
+
+/// Explicit empty `<p></p>` paragraph kind code.
+const int _paragraphKindEmpty = 2;
 
 /// Paragraph block (`<p>`).
 final class ParagraphNode extends MarkdownBlockNode {
@@ -1320,17 +1775,18 @@ final class ParagraphNode extends MarkdownBlockNode {
   }) : _children = children,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
-       _frozen = false;
+       _flags = 0;
 
   const ParagraphNode._frozen({
     required super.blockId,
     required List<MarkdownInlineNode> children,
     required super.span,
+    int kind = _paragraphKindPlain,
     super.contentIdentity,
   }) : _children = children,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
-       _frozen = true;
+       _flags = _paragraphFrozenBit | (kind << _paragraphKindShift);
 
   const ParagraphNode._shifted({
     required super.blockId,
@@ -1338,16 +1794,28 @@ final class ParagraphNode extends MarkdownBlockNode {
     required super.span,
     required int childOffsetDelta,
     required int childLineDelta,
+    required int flags,
     super.contentIdentity,
   }) : _children = children,
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
-       _frozen = false;
+       _flags = flags & ~_paragraphFrozenBit;
 
   final List<MarkdownInlineNode> _children;
   final int _childOffsetDelta;
   final int _childLineDelta;
-  final bool _frozen;
+
+  /// Packed paragraph facts:
+  ///
+  /// - bit 0 (value `1`): frozen-children flag;
+  /// - bits 1-2: kind (`0` plain, `1` anonymous, `2` empty).
+  final int _flags;
+
+  bool get _frozen => (_flags & _paragraphFrozenBit) != 0;
+
+  int get _kindCode => (_flags >> _paragraphKindShift) & 3;
+
+  int get _flagFacts => _flags & ~_paragraphFrozenBit;
 
   /// Parsed inline children within this paragraph.
   List<MarkdownInlineNode> get children {
@@ -1360,8 +1828,14 @@ final class ParagraphNode extends MarkdownBlockNode {
   }
 
   @override
-  int _computeContentHash() =>
-      _hashFinish(_hashCombine(3, _inlinesContentHash(_children)));
+  int _computeContentHash() {
+    int h = _hashCombine(3, _inlinesContentHash(_children));
+    final int kind = _kindCode;
+    if (kind != 0) {
+      h = _hashCombine(h, 24 + kind);
+    }
+    return _hashFinish(h);
+  }
 
   @override
   String toPlainText() => _inlinesToPlainText(_children);
@@ -1372,13 +1846,19 @@ final class ParagraphNode extends MarkdownBlockNode {
       return this;
     }
     final Object id = contentIdentity;
-    return ParagraphNode._shifted(
-      blockId: blockId,
-      children: _children,
-      span: span._shiftNonZero(offsetDelta, lineDelta),
-      childOffsetDelta: _childOffsetDelta + offsetDelta,
-      childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: id,
+    return _carryShiftedRunAttachment(
+      this,
+      ParagraphNode._shifted(
+        blockId: blockId,
+        children: _children,
+        span: span._shiftNonZero(offsetDelta, lineDelta),
+        childOffsetDelta: _childOffsetDelta + offsetDelta,
+        childLineDelta: _childLineDelta + lineDelta,
+        flags: _flags,
+        contentIdentity: id,
+      ),
+      offsetDelta,
+      lineDelta,
     );
   }
 
@@ -1389,7 +1869,9 @@ final class ParagraphNode extends MarkdownBlockNode {
     }
     if (other is! ParagraphNode ||
         blockId != other.blockId ||
-        span != other.span) {
+        span != other.span ||
+        _flagFacts != other._flagFacts ||
+        !_sameHtmlInheritedContext(this, other)) {
       return false;
     }
     if (_childOffsetDelta == other._childOffsetDelta &&
@@ -1403,7 +1885,10 @@ final class ParagraphNode extends MarkdownBlockNode {
   int get hashCode {
     final List<MarkdownInlineNode> resolved =
         (_childOffsetDelta == 0 && _childLineDelta == 0) ? _children : children;
-    return Object.hash(blockId, span, Object.hashAll(resolved));
+    final int base = _flagFacts == 0
+        ? Object.hash(blockId, span, Object.hashAll(resolved))
+        : Object.hash(blockId, span, _flagFacts, Object.hashAll(resolved));
+    return _mixInheritedContextHash(base, this);
   }
 }
 
@@ -1475,16 +1960,21 @@ final class CodeBlockNode extends MarkdownBlockNode {
       return this;
     }
     final Object id = contentIdentity;
-    return CodeBlockNode._frozen(
-      blockId: blockId,
-      literal: literal,
-      info: info,
-      language: language,
-      isFenced: isFenced,
-      isFenceClosed: isFenceClosed,
-      codeUnitOffset: codeUnitOffset + offsetDelta,
-      span: span._shiftNonZero(offsetDelta, lineDelta),
-      contentIdentity: id,
+    return _carryShiftedRunAttachment(
+      this,
+      CodeBlockNode._frozen(
+        blockId: blockId,
+        literal: literal,
+        info: info,
+        language: language,
+        isFenced: isFenced,
+        isFenceClosed: isFenceClosed,
+        codeUnitOffset: codeUnitOffset + offsetDelta,
+        span: span._shiftNonZero(offsetDelta, lineDelta),
+        contentIdentity: id,
+      ),
+      offsetDelta,
+      lineDelta,
     );
   }
 
@@ -1499,18 +1989,22 @@ final class CodeBlockNode extends MarkdownBlockNode {
           literal == other.literal &&
           isFenced == other.isFenced &&
           isFenceClosed == other.isFenceClosed &&
-          codeUnitOffset == other.codeUnitOffset;
+          codeUnitOffset == other.codeUnitOffset &&
+          _sameHtmlInheritedContext(this, other);
 
   @override
-  int get hashCode => Object.hash(
-    blockId,
-    span,
-    info,
-    language,
-    literal,
-    isFenced,
-    isFenceClosed,
-    codeUnitOffset,
+  int get hashCode => _mixInheritedContextHash(
+    Object.hash(
+      blockId,
+      span,
+      info,
+      language,
+      literal,
+      isFenced,
+      isFenceClosed,
+      codeUnitOffset,
+    ),
+    this,
   );
 }
 
@@ -1577,13 +2071,18 @@ final class BlockQuoteNode extends MarkdownBlockNode {
       return this;
     }
     final Object id = contentIdentity;
-    return BlockQuoteNode._shifted(
-      blockId: blockId,
-      children: _children,
-      span: span._shiftNonZero(offsetDelta, lineDelta),
-      childOffsetDelta: _childOffsetDelta + offsetDelta,
-      childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: id,
+    return _carryShiftedRunAttachment(
+      this,
+      BlockQuoteNode._shifted(
+        blockId: blockId,
+        children: _children,
+        span: span._shiftNonZero(offsetDelta, lineDelta),
+        childOffsetDelta: _childOffsetDelta + offsetDelta,
+        childLineDelta: _childLineDelta + lineDelta,
+        contentIdentity: id,
+      ),
+      offsetDelta,
+      lineDelta,
     );
   }
 
@@ -1594,7 +2093,8 @@ final class BlockQuoteNode extends MarkdownBlockNode {
     }
     if (other is! BlockQuoteNode ||
         blockId != other.blockId ||
-        span != other.span) {
+        span != other.span ||
+        !_sameHtmlInheritedContext(this, other)) {
       return false;
     }
     if (_childOffsetDelta == other._childOffsetDelta &&
@@ -1608,7 +2108,10 @@ final class BlockQuoteNode extends MarkdownBlockNode {
   int get hashCode {
     final List<MarkdownBlockNode> resolved =
         (_childOffsetDelta == 0 && _childLineDelta == 0) ? _children : children;
-    return Object.hash(blockId, span, Object.hashAll(resolved));
+    return _mixInheritedContextHash(
+      Object.hash(blockId, span, Object.hashAll(resolved)),
+      this,
+    );
   }
 }
 
@@ -1695,15 +2198,20 @@ final class AlertNode extends MarkdownBlockNode {
       return this;
     }
     final Object id = contentIdentity;
-    return AlertNode._shifted(
-      blockId: blockId,
-      kind: kind,
-      title: title,
-      children: _children,
-      span: span._shiftNonZero(offsetDelta, lineDelta),
-      childOffsetDelta: _childOffsetDelta + offsetDelta,
-      childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: id,
+    return _carryShiftedRunAttachment(
+      this,
+      AlertNode._shifted(
+        blockId: blockId,
+        kind: kind,
+        title: title,
+        children: _children,
+        span: span._shiftNonZero(offsetDelta, lineDelta),
+        childOffsetDelta: _childOffsetDelta + offsetDelta,
+        childLineDelta: _childLineDelta + lineDelta,
+        contentIdentity: id,
+      ),
+      offsetDelta,
+      lineDelta,
     );
   }
 
@@ -1716,7 +2224,8 @@ final class AlertNode extends MarkdownBlockNode {
         blockId != other.blockId ||
         span != other.span ||
         kind != other.kind ||
-        title != other.title) {
+        title != other.title ||
+        !_sameHtmlInheritedContext(this, other)) {
       return false;
     }
     if (_childOffsetDelta == other._childOffsetDelta &&
@@ -1730,7 +2239,10 @@ final class AlertNode extends MarkdownBlockNode {
   int get hashCode {
     final List<MarkdownBlockNode> resolved =
         (_childOffsetDelta == 0 && _childLineDelta == 0) ? _children : children;
-    return Object.hash(blockId, span, kind, title, Object.hashAll(resolved));
+    return _mixInheritedContextHash(
+      Object.hash(blockId, span, kind, title, Object.hashAll(resolved)),
+      this,
+    );
   }
 }
 
@@ -1814,6 +2326,10 @@ final class ListNode extends MarkdownBlockNode {
     );
   }
 
+  /// Returns the effective tightness of the item at [index], falling back to
+  /// [tight] when that item's [ListItemNode.tight] is `null`.
+  bool isItemTight(int index) => _items[index].tight ?? tight;
+
   @override
   int _computeContentHash() {
     int h = _hashCombine(7, ordered ? 1 : 0);
@@ -1849,17 +2365,22 @@ final class ListNode extends MarkdownBlockNode {
       return this;
     }
     final Object id = contentIdentity;
-    return ListNode._shifted(
-      blockId: blockId,
-      ordered: ordered,
-      start: start,
-      tight: tight,
-      delimiter: delimiter,
-      items: _items,
-      span: span._shiftNonZero(offsetDelta, lineDelta),
-      childOffsetDelta: _childOffsetDelta + offsetDelta,
-      childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: id,
+    return _carryShiftedRunAttachment(
+      this,
+      ListNode._shifted(
+        blockId: blockId,
+        ordered: ordered,
+        start: start,
+        tight: tight,
+        delimiter: delimiter,
+        items: _items,
+        span: span._shiftNonZero(offsetDelta, lineDelta),
+        childOffsetDelta: _childOffsetDelta + offsetDelta,
+        childLineDelta: _childLineDelta + lineDelta,
+        contentIdentity: id,
+      ),
+      offsetDelta,
+      lineDelta,
     );
   }
 
@@ -1874,7 +2395,8 @@ final class ListNode extends MarkdownBlockNode {
         ordered != other.ordered ||
         start != other.start ||
         tight != other.tight ||
-        delimiter != other.delimiter) {
+        delimiter != other.delimiter ||
+        !_sameHtmlInheritedContext(this, other)) {
       return false;
     }
     if (_childOffsetDelta == other._childOffsetDelta &&
@@ -1888,14 +2410,17 @@ final class ListNode extends MarkdownBlockNode {
   int get hashCode {
     final List<ListItemNode> resolved =
         (_childOffsetDelta == 0 && _childLineDelta == 0) ? _items : items;
-    return Object.hash(
-      blockId,
-      span,
-      ordered,
-      start,
-      tight,
-      delimiter,
-      Object.hashAll(resolved),
+    return _mixInheritedContextHash(
+      Object.hash(
+        blockId,
+        span,
+        ordered,
+        start,
+        tight,
+        delimiter,
+        Object.hashAll(resolved),
+      ),
+      this,
     );
   }
 }
@@ -1903,13 +2428,23 @@ final class ListNode extends MarkdownBlockNode {
 /// The frozen-children bit of [ListItemNode._state].
 const int _listItemFrozenBit = 4;
 
+/// Where the per-item tightness code starts in [ListItemNode._state].
+const int _listItemTightShift = 3;
+
+/// Bit mask covering the per-item tightness bits (bits 3-4) of
+/// [ListItemNode._state].
+const int _listItemTightMask = 3 << _listItemTightShift;
+
 /// Where the [HtmlDirection] code starts in [ListItemNode._state].
 const int _listItemDirectionShift = 5;
 
-/// The packed [ListItemNode._state] of an item with [taskState] and
-/// [direction], without the frozen bit and with the tightness bits zero.
-int _listItemStateOf(bool? taskState, HtmlDirection direction) =>
+int _listItemTightCodeOf(bool? tight) => tight == null ? 0 : (tight ? 1 : 2);
+
+/// The packed [ListItemNode._state] of an item with [taskState], [direction],
+/// and optional per-item [tight], without the frozen bit.
+int _listItemStateOf(bool? taskState, HtmlDirection direction, [bool? tight]) =>
     (taskState == null ? 1 : (taskState ? 3 : 2)) |
+    (_listItemTightCodeOf(tight) << _listItemTightShift) |
     (direction.index << _listItemDirectionShift);
 
 /// Single list item (`<li>`), optionally carrying a GFM task checkbox state.
@@ -1918,10 +2453,13 @@ final class ListItemNode extends MarkdownBlockNode {
   const ListItemNode({
     required super.blockId,
     bool? taskState,
+    bool? tight,
     List<MarkdownBlockNode> children = const <MarkdownBlockNode>[],
     super.span,
     // ignore: prefer_initializing_formals
-  }) : _state = taskState == null ? 1 : (taskState ? 3 : 2),
+  }) : _state =
+           (taskState == null ? 1 : (taskState ? 3 : 2)) |
+           ((tight == null ? 0 : (tight ? 1 : 2)) << _listItemTightShift),
        _children = children,
        _childOffsetDelta = 0,
        _childLineDelta = 0;
@@ -1958,7 +2496,7 @@ final class ListItemNode extends MarkdownBlockNode {
   ///
   /// - bits 0-1: the task state (`1` none, `2` unchecked, `3` checked);
   /// - bit 2 (value `4`): the frozen-children flag;
-  /// - bits 3-4: reserved for the item's tightness, always zero here;
+  /// - bits 3-4: per-item tightness (`0` inherit, `1` tight, `2` loose);
   /// - bits 5-6: the item's direction, an [HtmlDirection] code.
   ///
   /// Every value lies below `128`, so the bit operations are exact on the VM
@@ -1971,6 +2509,9 @@ final class ListItemNode extends MarkdownBlockNode {
   /// `-1` for no task, `0` unchecked, `1` checked.
   int get _taskStateCode => (_state & 3) - 2;
 
+  /// `0` inherit, `1` tight, `2` loose.
+  int get _tightCode => (_state >> _listItemTightShift) & 3;
+
   /// The [HtmlDirection] code in bits 5-6 of [_state].
   int get _directionCode => (_state >> _listItemDirectionShift) & 3;
 
@@ -1979,6 +2520,13 @@ final class ListItemNode extends MarkdownBlockNode {
 
   /// GFM task checkbox state (`true` checked, `false` unchecked, `null` normal).
   bool? get taskState => _taskStateCode < 0 ? null : _taskStateCode != 0;
+
+  /// Whether this item's paragraphs are written without `<p>`; `null` follows
+  /// [ListNode.tight].
+  bool? get tight {
+    final int code = _tightCode;
+    return code == 0 ? null : code == 1;
+  }
 
   /// Alias for [taskState] indicating whether a task item is checked.
   bool? get isChecked => taskState;
@@ -2003,6 +2551,10 @@ final class ListItemNode extends MarkdownBlockNode {
   @override
   int _computeContentHash() {
     int h = _hashCombine(8, _taskStateCode + 2);
+    final int tightCode = _tightCode;
+    if (tightCode != 0) {
+      h = _hashCombine(h, 24 + tightCode);
+    }
     final int direction = _directionCode;
     if (direction != 0) {
       h = _hashCombine(h, 16 + direction);
@@ -2019,14 +2571,19 @@ final class ListItemNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
-    return ListItemNode._shifted(
-      blockId: blockId,
-      state: _state,
-      children: _children,
-      span: span._shiftNonZero(offsetDelta, lineDelta),
-      childOffsetDelta: _childOffsetDelta + offsetDelta,
-      childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: contentIdentity,
+    return _carryShiftedRunAttachment(
+      this,
+      ListItemNode._shifted(
+        blockId: blockId,
+        state: _state,
+        children: _children,
+        span: span._shiftNonZero(offsetDelta, lineDelta),
+        childOffsetDelta: _childOffsetDelta + offsetDelta,
+        childLineDelta: _childLineDelta + lineDelta,
+        contentIdentity: contentIdentity,
+      ),
+      offsetDelta,
+      lineDelta,
     );
   }
 
@@ -2038,7 +2595,8 @@ final class ListItemNode extends MarkdownBlockNode {
     if (other is! ListItemNode ||
         blockId != other.blockId ||
         span != other.span ||
-        _stateFacts != other._stateFacts) {
+        _stateFacts != other._stateFacts ||
+        !_sameHtmlInheritedContext(this, other)) {
       return false;
     }
     if (_childOffsetDelta == other._childOffsetDelta &&
@@ -2052,7 +2610,10 @@ final class ListItemNode extends MarkdownBlockNode {
   int get hashCode {
     final List<MarkdownBlockNode> resolved =
         (_childOffsetDelta == 0 && _childLineDelta == 0) ? _children : children;
-    return Object.hash(blockId, span, _stateFacts, Object.hashAll(resolved));
+    return _mixInheritedContextHash(
+      Object.hash(blockId, span, _stateFacts, Object.hashAll(resolved)),
+      this,
+    );
   }
 }
 
@@ -2072,11 +2633,13 @@ final class TableNode extends MarkdownBlockNode {
     List<TableAlignment> alignments = const <TableAlignment>[],
     List<TableCellNode> headers = const <TableCellNode>[],
     List<List<TableCellNode>> rows = const <List<TableCellNode>>[],
+    List<List<MarkdownBlockNode>> captions = const <List<MarkdownBlockNode>>[],
     super.span,
     // ignore: prefer_initializing_formals
   }) : _alignments = alignments,
        _headers = headers,
        _rows = rows,
+       _captions = captions,
        _omittedRowCount = 0,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
@@ -2087,12 +2650,14 @@ final class TableNode extends MarkdownBlockNode {
     required List<TableAlignment> alignments,
     required List<TableCellNode> headers,
     required List<List<TableCellNode>> rows,
+    List<List<MarkdownBlockNode>> captions = const <List<MarkdownBlockNode>>[],
     required super.span,
     int omittedRowCount = 0,
     super.contentIdentity,
   }) : _alignments = alignments,
        _headers = headers,
        _rows = rows,
+       _captions = captions,
        _omittedRowCount = omittedRowCount,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
@@ -2103,6 +2668,7 @@ final class TableNode extends MarkdownBlockNode {
     required List<TableAlignment> alignments,
     required List<TableCellNode> headers,
     required List<List<TableCellNode>> rows,
+    List<List<MarkdownBlockNode>> captions = const <List<MarkdownBlockNode>>[],
     required super.span,
     required int childOffsetDelta,
     required int childLineDelta,
@@ -2111,6 +2677,7 @@ final class TableNode extends MarkdownBlockNode {
   }) : _alignments = alignments,
        _headers = headers,
        _rows = rows,
+       _captions = captions,
        _omittedRowCount = omittedRowCount,
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
@@ -2129,6 +2696,7 @@ final class TableNode extends MarkdownBlockNode {
   }) : _alignments = source._alignments,
        _headers = source._headers,
        _rows = source._rows,
+       _captions = source._captions,
        _omittedRowCount = source._omittedRowCount,
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
@@ -2138,6 +2706,7 @@ final class TableNode extends MarkdownBlockNode {
   final List<TableAlignment> _alignments;
   final List<TableCellNode> _headers;
   final List<List<TableCellNode>> _rows;
+  final List<List<MarkdownBlockNode>> _captions;
   final int _omittedRowCount;
   final int _childOffsetDelta;
   final int _childLineDelta;
@@ -2150,6 +2719,38 @@ final class TableNode extends MarkdownBlockNode {
   /// Column alignment specifications from the delimiter row.
   List<TableAlignment> get alignments =>
       _frozen ? _alignments : _asUnmodifiableListView(_alignments);
+
+  /// Block-level `<caption>` entries attached to this table in DOM order.
+  List<List<MarkdownBlockNode>> get captions {
+    if (_childOffsetDelta == 0 && _childLineDelta == 0) {
+      if (_frozen) {
+        return _captions;
+      }
+      if (_captions.isEmpty) {
+        return const <List<MarkdownBlockNode>>[];
+      }
+      if (_captions is UnmodifiableListView<List<MarkdownBlockNode>>) {
+        return _captions;
+      }
+      return UnmodifiableListView<List<MarkdownBlockNode>>(
+        _captions
+            .map((List<MarkdownBlockNode> c) => _asUnmodifiableListView(c))
+            .toList(growable: false),
+      );
+    }
+    if (_captions.isEmpty) {
+      return const <List<MarkdownBlockNode>>[];
+    }
+    return UnmodifiableListView<List<MarkdownBlockNode>>(
+      _captions
+          .map(
+            (List<MarkdownBlockNode> c) => freezeFreshList(
+              _shiftBlocks(c, _childOffsetDelta, _childLineDelta),
+            ),
+          )
+          .toList(growable: false),
+    );
+  }
 
   /// Header cells (`<thead><tr><th>`).
   List<TableCellNode> get headers {
@@ -2211,6 +2812,12 @@ final class TableNode extends MarkdownBlockNode {
     for (int r = 0; r < _rows.length; r++) {
       h = _hashCombine(h, _tableRowContentHash(_rows[r]));
     }
+    if (_captions.isNotEmpty) {
+      h = _hashCombine(h, 47 ^ _captions.length);
+      for (int c = 0; c < _captions.length; c++) {
+        h = _hashCombine(h, _blocksContentHash(_captions[c]));
+      }
+    }
     if (_omittedRowCount != 0) {
       h = _hashCombine(h, _omittedRowCount);
     }
@@ -2220,6 +2827,44 @@ final class TableNode extends MarkdownBlockNode {
   @override
   String toPlainText() {
     final StringBuffer out = StringBuffer();
+    bool wroteAny = false;
+    for (int c = 0; c < _captions.length; c++) {
+      final String capText = _blocksToPlainText(_captions[c]);
+      if (capText.isNotEmpty) {
+        if (wroteAny) {
+          out.write('\n');
+        }
+        out.write(capText);
+        wroteAny = true;
+      }
+    }
+    void writeCell(TableCellNode cell) {
+      final List<MarkdownBlockNode> cellBlocks = rawTableCellBlocks(cell);
+      if (cell._children.isEmpty && cellBlocks.isNotEmpty) {
+        out.write(_blocksToPlainText(cellBlocks));
+      } else {
+        _writeInlinesPlainText(out, cell._children);
+      }
+    }
+
+    if (tableHasRowspan(this)) {
+      final HtmlTableGrid<TableCellNode> grid = htmlTableGrid(this);
+      for (int r = 0; r < grid.rows.length; r++) {
+        if (wroteAny) {
+          out.write('\n');
+        }
+        final List<HtmlTablePlacedCell<TableCellNode>> rowCells = grid.rows[r];
+        for (int i = 0; i < rowCells.length; i++) {
+          if (i > 0) {
+            out.write('\t');
+          }
+          writeCell(rowCells[i].cell);
+        }
+        wroteAny = true;
+      }
+      return out.toString();
+    }
+
     void writeRow(List<TableCellNode> row) {
       bool first = true;
       forEachActiveTableCell(row, (TableCellNode cell, int col, int span) {
@@ -2227,18 +2872,23 @@ final class TableNode extends MarkdownBlockNode {
           out.write('\t');
         }
         first = false;
-        _writeInlinesPlainText(out, cell._children);
+        writeCell(cell);
       });
     }
 
     if (_headers.isNotEmpty) {
+      if (wroteAny) {
+        out.write('\n');
+      }
       writeRow(_headers);
+      wroteAny = true;
     }
     for (int r = 0; r < _rows.length; r++) {
-      if (_headers.isNotEmpty || r > 0) {
+      if (wroteAny) {
         out.write('\n');
       }
       writeRow(_rows[r]);
+      wroteAny = true;
     }
     return out.toString();
   }
@@ -2248,12 +2898,17 @@ final class TableNode extends MarkdownBlockNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
-    return TableNode._shiftedCopy(
+    return _carryShiftedRunAttachment(
       this,
-      span: span._shiftNonZero(offsetDelta, lineDelta),
-      childOffsetDelta: _childOffsetDelta + offsetDelta,
-      childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: contentIdentity,
+      TableNode._shiftedCopy(
+        this,
+        span: span._shiftNonZero(offsetDelta, lineDelta),
+        childOffsetDelta: _childOffsetDelta + offsetDelta,
+        childLineDelta: _childLineDelta + lineDelta,
+        contentIdentity: contentIdentity,
+      ),
+      offsetDelta,
+      lineDelta,
     );
   }
 
@@ -2267,16 +2922,19 @@ final class TableNode extends MarkdownBlockNode {
         blockId != other.blockId ||
         span != other.span ||
         _omittedRowCount != other._omittedRowCount ||
-        !_listEquals(_alignments, other._alignments)) {
+        !_listEquals(_alignments, other._alignments) ||
+        !_sameHtmlInheritedContext(this, other)) {
       return false;
     }
     if (_childOffsetDelta == other._childOffsetDelta &&
         _childLineDelta == other._childLineDelta) {
       return _listEquals(_headers, other._headers) &&
-          _nestedCellListEquals(_rows, other._rows);
+          _nestedCellListEquals(_rows, other._rows) &&
+          _nestedBlockListEquals(_captions, other._captions);
     }
     return _listEquals(headers, other.headers) &&
-        _nestedCellListEquals(rows, other.rows);
+        _nestedCellListEquals(rows, other.rows) &&
+        _nestedBlockListEquals(captions, other.captions);
   }
 
   @override
@@ -2284,7 +2942,10 @@ final class TableNode extends MarkdownBlockNode {
     final bool unshifted = _childOffsetDelta == 0 && _childLineDelta == 0;
     final List<TableCellNode> resolvedHeaders = unshifted ? _headers : headers;
     final List<List<TableCellNode>> resolvedRows = unshifted ? _rows : rows;
-    return Object.hash(
+    final List<List<MarkdownBlockNode>> resolvedCaptions = unshifted
+        ? _captions
+        : captions;
+    final int base = Object.hash(
       blockId,
       span,
       _omittedRowCount,
@@ -2293,7 +2954,11 @@ final class TableNode extends MarkdownBlockNode {
       Object.hashAll(
         resolvedRows.map((List<TableCellNode> r) => Object.hashAll(r)),
       ),
+      Object.hashAll(
+        resolvedCaptions.map((List<MarkdownBlockNode> c) => Object.hashAll(c)),
+      ),
     );
+    return _mixInheritedContextHash(base, this);
   }
 }
 
@@ -2311,6 +2976,7 @@ final class _HtmlTableNode extends TableNode {
     required super.alignments,
     required super.headers,
     required super.rows,
+    super.captions,
     required super.span,
     required this.rowScopes,
     super.omittedRowCount,
@@ -2322,6 +2988,7 @@ final class _HtmlTableNode extends TableNode {
     required super.alignments,
     required super.headers,
     required super.rows,
+    super.captions,
     required super.span,
     required super.childOffsetDelta,
     required super.childLineDelta,
@@ -2361,12 +3028,17 @@ final class _HtmlTableNode extends TableNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
-    return _HtmlTableNode._shiftedCopy(
+    return _carryShiftedRunAttachment(
       this,
-      span: span._shiftNonZero(offsetDelta, lineDelta),
-      childOffsetDelta: _childOffsetDelta + offsetDelta,
-      childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: contentIdentity,
+      _HtmlTableNode._shiftedCopy(
+        this,
+        span: span._shiftNonZero(offsetDelta, lineDelta),
+        childOffsetDelta: _childOffsetDelta + offsetDelta,
+        childLineDelta: _childLineDelta + lineDelta,
+        contentIdentity: contentIdentity,
+      ),
+      offsetDelta,
+      lineDelta,
     );
   }
 
@@ -2410,10 +3082,15 @@ final class ThematicBreakNode extends MarkdownBlockNode {
       return this;
     }
     final Object id = contentIdentity;
-    return ThematicBreakNode._frozen(
-      blockId: blockId,
-      span: span._shiftNonZero(offsetDelta, lineDelta),
-      contentIdentity: id,
+    return _carryShiftedRunAttachment(
+      this,
+      ThematicBreakNode._frozen(
+        blockId: blockId,
+        span: span._shiftNonZero(offsetDelta, lineDelta),
+        contentIdentity: id,
+      ),
+      offsetDelta,
+      lineDelta,
     );
   }
 
@@ -2422,10 +3099,12 @@ final class ThematicBreakNode extends MarkdownBlockNode {
       identical(this, other) ||
       other is ThematicBreakNode &&
           blockId == other.blockId &&
-          span == other.span;
+          span == other.span &&
+          _sameHtmlInheritedContext(this, other);
 
   @override
-  int get hashCode => Object.hash(blockId, span);
+  int get hashCode =>
+      _mixInheritedContextHash(Object.hash(blockId, span), this);
 }
 
 final class _CachedHtmlFragment {
@@ -2733,12 +3412,17 @@ final class HtmlBlockNode extends MarkdownBlockNode {
       return this;
     }
     final Object id = contentIdentity;
-    return rebindFrozenHtmlBlock(
+    return _carryShiftedRunAttachment(
       this,
-      span: span._shiftNonZero(offsetDelta, lineDelta),
-      childOffsetDelta: _childOffsetDelta + offsetDelta,
-      childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: id,
+      rebindFrozenHtmlBlock(
+        this,
+        span: span._shiftNonZero(offsetDelta, lineDelta),
+        childOffsetDelta: _childOffsetDelta + offsetDelta,
+        childLineDelta: _childLineDelta + lineDelta,
+        contentIdentity: id,
+      ),
+      offsetDelta,
+      lineDelta,
     );
   }
 
@@ -2750,10 +3434,14 @@ final class HtmlBlockNode extends MarkdownBlockNode {
           span == other.span &&
           literal == other.literal &&
           literalMapsEqual(_literalMap, other._literalMap) &&
-          blockType == other.blockType;
+          blockType == other.blockType &&
+          _sameHtmlInheritedContext(this, other);
 
   @override
-  int get hashCode => Object.hash(blockId, span, literal, blockType);
+  int get hashCode => _mixInheritedContextHash(
+    Object.hash(blockId, span, literal, blockType),
+    this,
+  );
 }
 
 /// The has-`<summary>`-element bit of [DetailsBlockNode._summaryFlags].
@@ -2894,17 +3582,22 @@ final class DetailsBlockNode extends MarkdownBlockNode {
       return this;
     }
     final Object id = contentIdentity;
-    return DetailsBlockNode._shifted(
-      blockId: blockId,
-      summary: summary,
-      summaryInlines: _summaryInlines,
-      initiallyOpen: initiallyOpen,
-      children: _children,
-      summaryFlags: _summaryFlags,
-      span: span._shiftNonZero(offsetDelta, lineDelta),
-      childOffsetDelta: _childOffsetDelta + offsetDelta,
-      childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: id,
+    return _carryShiftedRunAttachment(
+      this,
+      DetailsBlockNode._shifted(
+        blockId: blockId,
+        summary: summary,
+        summaryInlines: _summaryInlines,
+        initiallyOpen: initiallyOpen,
+        children: _children,
+        summaryFlags: _summaryFlags,
+        span: span._shiftNonZero(offsetDelta, lineDelta),
+        childOffsetDelta: _childOffsetDelta + offsetDelta,
+        childLineDelta: _childLineDelta + lineDelta,
+        contentIdentity: id,
+      ),
+      offsetDelta,
+      lineDelta,
     );
   }
 
@@ -2918,7 +3611,8 @@ final class DetailsBlockNode extends MarkdownBlockNode {
         span != other.span ||
         summary != other.summary ||
         initiallyOpen != other.initiallyOpen ||
-        _summaryFlags != other._summaryFlags) {
+        _summaryFlags != other._summaryFlags ||
+        !_sameHtmlInheritedContext(this, other)) {
       return false;
     }
     if (_childOffsetDelta == other._childOffsetDelta &&
@@ -2933,14 +3627,17 @@ final class DetailsBlockNode extends MarkdownBlockNode {
   @override
   int get hashCode {
     final bool unshifted = _childOffsetDelta == 0 && _childLineDelta == 0;
-    return Object.hash(
-      blockId,
-      span,
-      summary,
-      initiallyOpen,
-      _summaryFlags,
-      Object.hashAll(unshifted ? _summaryInlines : summaryInlines),
-      Object.hashAll(unshifted ? _children : children),
+    return _mixInheritedContextHash(
+      Object.hash(
+        blockId,
+        span,
+        summary,
+        initiallyOpen,
+        _summaryFlags,
+        Object.hashAll(unshifted ? _summaryInlines : summaryInlines),
+        Object.hashAll(unshifted ? _children : children),
+      ),
+      this,
     );
   }
 }
@@ -3113,16 +3810,21 @@ final class AlignedBlockNode extends MarkdownBlockNode {
       return this;
     }
     final Object id = contentIdentity;
-    return AlignedBlockNode._shifted(
-      blockId: blockId,
-      alignment: alignment,
-      children: _children,
-      anchorId: _anchorId,
-      flags: _flags,
-      span: span._shiftNonZero(offsetDelta, lineDelta),
-      childOffsetDelta: _childOffsetDelta + offsetDelta,
-      childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: id,
+    return _carryShiftedRunAttachment(
+      this,
+      AlignedBlockNode._shifted(
+        blockId: blockId,
+        alignment: alignment,
+        children: _children,
+        anchorId: _anchorId,
+        flags: _flags,
+        span: span._shiftNonZero(offsetDelta, lineDelta),
+        childOffsetDelta: _childOffsetDelta + offsetDelta,
+        childLineDelta: _childLineDelta + lineDelta,
+        contentIdentity: id,
+      ),
+      offsetDelta,
+      lineDelta,
     );
   }
 
@@ -3136,7 +3838,8 @@ final class AlignedBlockNode extends MarkdownBlockNode {
         span != other.span ||
         alignment != other.alignment ||
         _anchorId != other._anchorId ||
-        _flagFacts != other._flagFacts) {
+        _flagFacts != other._flagFacts ||
+        !_sameHtmlInheritedContext(this, other)) {
       return false;
     }
     if (_childOffsetDelta == other._childOffsetDelta &&
@@ -3150,13 +3853,16 @@ final class AlignedBlockNode extends MarkdownBlockNode {
   int get hashCode {
     final List<MarkdownBlockNode> resolved =
         (_childOffsetDelta == 0 && _childLineDelta == 0) ? _children : children;
-    return Object.hash(
-      blockId,
-      span,
-      alignment,
-      _anchorId,
-      _flagFacts,
-      Object.hashAll(resolved),
+    return _mixInheritedContextHash(
+      Object.hash(
+        blockId,
+        span,
+        alignment,
+        _anchorId,
+        _flagFacts,
+        Object.hashAll(resolved),
+      ),
+      this,
     );
   }
 }
@@ -3363,17 +4069,22 @@ final class FigureBlockNode extends MarkdownBlockNode {
       return this;
     }
     final Object id = contentIdentity;
-    return FigureBlockNode._shifted(
-      blockId: blockId,
-      children: _children,
-      caption: caption,
-      captionInlines: _captionInlines,
-      captionIndex: captionIndex,
-      flags: _flags,
-      span: span._shiftNonZero(offsetDelta, lineDelta),
-      childOffsetDelta: _childOffsetDelta + offsetDelta,
-      childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: id,
+    return _carryShiftedRunAttachment(
+      this,
+      FigureBlockNode._shifted(
+        blockId: blockId,
+        children: _children,
+        caption: caption,
+        captionInlines: _captionInlines,
+        captionIndex: captionIndex,
+        flags: _flags,
+        span: span._shiftNonZero(offsetDelta, lineDelta),
+        childOffsetDelta: _childOffsetDelta + offsetDelta,
+        childLineDelta: _childLineDelta + lineDelta,
+        contentIdentity: id,
+      ),
+      offsetDelta,
+      lineDelta,
     );
   }
 
@@ -3387,7 +4098,8 @@ final class FigureBlockNode extends MarkdownBlockNode {
         span != other.span ||
         caption != other.caption ||
         captionPosition != other.captionPosition ||
-        _flagFacts != other._flagFacts) {
+        _flagFacts != other._flagFacts ||
+        !_sameHtmlInheritedContext(this, other)) {
       return false;
     }
     if (_childOffsetDelta == other._childOffsetDelta &&
@@ -3402,14 +4114,17 @@ final class FigureBlockNode extends MarkdownBlockNode {
   @override
   int get hashCode {
     final bool unshifted = _childOffsetDelta == 0 && _childLineDelta == 0;
-    return Object.hash(
-      blockId,
-      span,
-      caption,
-      captionPosition,
-      _flagFacts,
-      Object.hashAll(unshifted ? _children : children),
-      Object.hashAll(unshifted ? _captionInlines : captionInlines),
+    return _mixInheritedContextHash(
+      Object.hash(
+        blockId,
+        span,
+        caption,
+        captionPosition,
+        _flagFacts,
+        Object.hashAll(unshifted ? _children : children),
+        Object.hashAll(unshifted ? _captionInlines : captionInlines),
+      ),
+      this,
     );
   }
 }
@@ -3445,11 +4160,16 @@ final class MathBlockNode extends MarkdownBlockNode {
       return this;
     }
     final Object id = contentIdentity;
-    return MathBlockNode._frozen(
-      blockId: blockId,
-      latex: latex,
-      span: span._shiftNonZero(offsetDelta, lineDelta),
-      contentIdentity: id,
+    return _carryShiftedRunAttachment(
+      this,
+      MathBlockNode._frozen(
+        blockId: blockId,
+        latex: latex,
+        span: span._shiftNonZero(offsetDelta, lineDelta),
+        contentIdentity: id,
+      ),
+      offsetDelta,
+      lineDelta,
     );
   }
 
@@ -3459,10 +4179,12 @@ final class MathBlockNode extends MarkdownBlockNode {
       other is MathBlockNode &&
           blockId == other.blockId &&
           span == other.span &&
-          latex == other.latex;
+          latex == other.latex &&
+          _sameHtmlInheritedContext(this, other);
 
   @override
-  int get hashCode => Object.hash(blockId, span, latex);
+  int get hashCode =>
+      _mixInheritedContextHash(Object.hash(blockId, span, latex), this);
 }
 
 /// The frozen-children bit of [DefinitionListNode._flags].
@@ -3609,15 +4331,20 @@ final class DefinitionListNode extends MarkdownBlockNode {
       return this;
     }
     final Object id = contentIdentity;
-    return DefinitionListNode._shifted(
-      blockId: blockId,
-      groups: _groups,
-      flags: _flags,
-      divScopes: _divScopes,
-      span: span._shiftNonZero(offsetDelta, lineDelta),
-      childOffsetDelta: _childOffsetDelta + offsetDelta,
-      childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: id,
+    return _carryShiftedRunAttachment(
+      this,
+      DefinitionListNode._shifted(
+        blockId: blockId,
+        groups: _groups,
+        flags: _flags,
+        divScopes: _divScopes,
+        span: span._shiftNonZero(offsetDelta, lineDelta),
+        childOffsetDelta: _childOffsetDelta + offsetDelta,
+        childLineDelta: _childLineDelta + lineDelta,
+        contentIdentity: id,
+      ),
+      offsetDelta,
+      lineDelta,
     );
   }
 
@@ -3630,7 +4357,8 @@ final class DefinitionListNode extends MarkdownBlockNode {
         blockId != other.blockId ||
         span != other.span ||
         _flagFacts != other._flagFacts ||
-        !_intListsEqual(_divScopes, other._divScopes)) {
+        !_intListsEqual(_divScopes, other._divScopes) ||
+        !_sameHtmlInheritedContext(this, other)) {
       return false;
     }
     if (_childOffsetDelta == other._childOffsetDelta &&
@@ -3644,12 +4372,15 @@ final class DefinitionListNode extends MarkdownBlockNode {
   int get hashCode {
     final List<DefinitionGroup> resolved =
         (_childOffsetDelta == 0 && _childLineDelta == 0) ? _groups : groups;
-    return Object.hash(
-      blockId,
-      span,
-      _flagFacts,
-      _intListHash(_divScopes),
-      Object.hashAll(resolved),
+    return _mixInheritedContextHash(
+      Object.hash(
+        blockId,
+        span,
+        _flagFacts,
+        _intListHash(_divScopes),
+        Object.hashAll(resolved),
+      ),
+      this,
     );
   }
 }
@@ -3740,16 +4471,21 @@ final class FootnoteDefinitionNode extends MarkdownBlockNode {
       return this;
     }
     final Object id = contentIdentity;
-    return FootnoteDefinitionNode._shifted(
-      blockId: blockId,
-      label: label,
-      index: index,
-      referenceCount: referenceCount,
-      children: _children,
-      span: span._shiftNonZero(offsetDelta, lineDelta),
-      childOffsetDelta: _childOffsetDelta + offsetDelta,
-      childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: id,
+    return _carryShiftedRunAttachment(
+      this,
+      FootnoteDefinitionNode._shifted(
+        blockId: blockId,
+        label: label,
+        index: index,
+        referenceCount: referenceCount,
+        children: _children,
+        span: span._shiftNonZero(offsetDelta, lineDelta),
+        childOffsetDelta: _childOffsetDelta + offsetDelta,
+        childLineDelta: _childLineDelta + lineDelta,
+        contentIdentity: id,
+      ),
+      offsetDelta,
+      lineDelta,
     );
   }
 
@@ -3763,7 +4499,8 @@ final class FootnoteDefinitionNode extends MarkdownBlockNode {
         span != other.span ||
         label != other.label ||
         index != other.index ||
-        referenceCount != other.referenceCount) {
+        referenceCount != other.referenceCount ||
+        !_sameHtmlInheritedContext(this, other)) {
       return false;
     }
     if (_childOffsetDelta == other._childOffsetDelta &&
@@ -3777,13 +4514,16 @@ final class FootnoteDefinitionNode extends MarkdownBlockNode {
   int get hashCode {
     final List<MarkdownBlockNode> resolved =
         (_childOffsetDelta == 0 && _childLineDelta == 0) ? _children : children;
-    return Object.hash(
-      blockId,
-      span,
-      label,
-      index,
-      referenceCount,
-      Object.hashAll(resolved),
+    return _mixInheritedContextHash(
+      Object.hash(
+        blockId,
+        span,
+        label,
+        index,
+        referenceCount,
+        Object.hashAll(resolved),
+      ),
+      this,
     );
   }
 }
@@ -3874,13 +4614,18 @@ final class FootnoteSectionNode extends MarkdownBlockNode {
       return this;
     }
     final Object id = contentIdentity;
-    return FootnoteSectionNode._shifted(
-      blockId: blockId,
-      definitions: _definitions,
-      span: span._shiftNonZero(offsetDelta, lineDelta),
-      childOffsetDelta: _childOffsetDelta + offsetDelta,
-      childLineDelta: _childLineDelta + lineDelta,
-      contentIdentity: id,
+    return _carryShiftedRunAttachment(
+      this,
+      FootnoteSectionNode._shifted(
+        blockId: blockId,
+        definitions: _definitions,
+        span: span._shiftNonZero(offsetDelta, lineDelta),
+        childOffsetDelta: _childOffsetDelta + offsetDelta,
+        childLineDelta: _childLineDelta + lineDelta,
+        contentIdentity: id,
+      ),
+      offsetDelta,
+      lineDelta,
     );
   }
 
@@ -3891,7 +4636,8 @@ final class FootnoteSectionNode extends MarkdownBlockNode {
     }
     if (other is! FootnoteSectionNode ||
         blockId != other.blockId ||
-        span != other.span) {
+        span != other.span ||
+        !_sameHtmlInheritedContext(this, other)) {
       return false;
     }
     if (_childOffsetDelta == other._childOffsetDelta &&
@@ -3907,7 +4653,10 @@ final class FootnoteSectionNode extends MarkdownBlockNode {
         (_childOffsetDelta == 0 && _childLineDelta == 0)
         ? _definitions
         : definitions;
-    return Object.hash(blockId, span, Object.hashAll(resolved));
+    return _mixInheritedContextHash(
+      Object.hash(blockId, span, Object.hashAll(resolved)),
+      this,
+    );
   }
 }
 
@@ -5258,14 +6007,87 @@ bool _writeBlockPlainTextIfNonEmpty(
       out.write(block.latex);
       return true;
     case TableNode():
+      final List<List<MarkdownBlockNode>> captions = block._captions;
       final List<TableCellNode> headers = block._headers;
       final List<List<TableCellNode>> rows = block._rows;
+      bool hasCaptionText = false;
+      for (int c = 0; c < captions.length; c++) {
+        if (_blocksToPlainText(captions[c]).isNotEmpty) {
+          hasCaptionText = true;
+          break;
+        }
+      }
+      bool cellHasText(TableCellNode cell) {
+        final List<MarkdownBlockNode> cellBlocks = rawTableCellBlocks(cell);
+        if (cell._children.isEmpty && cellBlocks.isNotEmpty) {
+          return _blocksToPlainText(cellBlocks).isNotEmpty;
+        }
+        return _hasNonEmptyInlinePlainText(cell._children);
+      }
+
+      void writeCell(TableCellNode cell) {
+        final List<MarkdownBlockNode> cellBlocks = rawTableCellBlocks(cell);
+        if (cell._children.isEmpty && cellBlocks.isNotEmpty) {
+          out.write(_blocksToPlainText(cellBlocks));
+        } else {
+          _writeInlinesPlainText(out, cell._children);
+        }
+      }
+
+      if (tableHasRowspan(block)) {
+        final HtmlTableGrid<TableCellNode> grid = htmlTableGrid(block);
+        final List<List<HtmlTablePlacedCell<TableCellNode>>> gridRows =
+            grid.rows;
+        bool gridRowHasText(List<HtmlTablePlacedCell<TableCellNode>> row) {
+          if (row.length > 1) {
+            return true;
+          }
+          return row.length == 1 && cellHasText(row[0].cell);
+        }
+
+        final bool nonEmpty =
+            hasCaptionText ||
+            gridRows.length > 1 ||
+            (gridRows.length == 1 && gridRowHasText(gridRows[0]));
+        if (!nonEmpty) {
+          return false;
+        }
+        if (hasWritten) {
+          out.write(separator);
+        }
+        bool wroteAny = false;
+        for (int c = 0; c < captions.length; c++) {
+          final String capText = _blocksToPlainText(captions[c]);
+          if (capText.isNotEmpty) {
+            if (wroteAny) {
+              out.write('\n');
+            }
+            out.write(capText);
+            wroteAny = true;
+          }
+        }
+        for (int r = 0; r < gridRows.length; r++) {
+          if (wroteAny) {
+            out.write('\n');
+          }
+          final List<HtmlTablePlacedCell<TableCellNode>> rowCells = gridRows[r];
+          for (int i = 0; i < rowCells.length; i++) {
+            if (i > 0) {
+              out.write('\t');
+            }
+            writeCell(rowCells[i].cell);
+          }
+          wroteAny = true;
+        }
+        return true;
+      }
+
       bool rowHasText(List<TableCellNode> row) {
         int activeCells = 0;
         bool hasNonEmpty = false;
         forEachActiveTableCell(row, (TableCellNode cell, int col, int span) {
           activeCells++;
-          if (!hasNonEmpty && _hasNonEmptyInlinePlainText(cell._children)) {
+          if (!hasNonEmpty && cellHasText(cell)) {
             hasNonEmpty = true;
           }
         });
@@ -5273,6 +6095,7 @@ bool _writeBlockPlainTextIfNonEmpty(
       }
 
       final bool nonEmpty =
+          hasCaptionText ||
           (headers.isNotEmpty && (rows.isNotEmpty || rowHasText(headers))) ||
           rows.length > 1 ||
           (rows.length == 1 && rowHasText(rows[0]));
@@ -5282,6 +6105,17 @@ bool _writeBlockPlainTextIfNonEmpty(
       if (hasWritten) {
         out.write(separator);
       }
+      bool wroteAny = false;
+      for (int c = 0; c < captions.length; c++) {
+        final String capText = _blocksToPlainText(captions[c]);
+        if (capText.isNotEmpty) {
+          if (wroteAny) {
+            out.write('\n');
+          }
+          out.write(capText);
+          wroteAny = true;
+        }
+      }
       void writeRow(List<TableCellNode> row) {
         bool first = true;
         forEachActiveTableCell(row, (TableCellNode cell, int col, int span) {
@@ -5289,18 +6123,23 @@ bool _writeBlockPlainTextIfNonEmpty(
             out.write('\t');
           }
           first = false;
-          _writeInlinesPlainText(out, cell._children);
+          writeCell(cell);
         });
       }
 
       if (headers.isNotEmpty) {
+        if (wroteAny) {
+          out.write('\n');
+        }
         writeRow(headers);
+        wroteAny = true;
       }
       for (int r = 0; r < rows.length; r++) {
-        if (headers.isNotEmpty || r > 0) {
+        if (wroteAny) {
           out.write('\n');
         }
         writeRow(rows[r]);
+        wroteAny = true;
       }
       return true;
     case ListNode():
@@ -5628,6 +6467,76 @@ ParagraphNode createFrozenParagraphNode({
   contentIdentity: contentIdentity,
 );
 
+/// Package-internal helper creating an anonymous-box [ParagraphNode] for a
+/// bare inline run inside an HTML container.
+ParagraphNode createAnonymousParagraphNode({
+  required String blockId,
+  required List<MarkdownInlineNode> children,
+  required SourceSpan span,
+  Object? contentIdentity,
+}) => ParagraphNode._frozen(
+  blockId: blockId,
+  children: children,
+  span: span,
+  kind: _paragraphKindAnonymous,
+  contentIdentity: contentIdentity,
+);
+
+/// Package-internal helper creating an empty `<p></p>` [ParagraphNode].
+ParagraphNode createEmptyParagraphNode({
+  required String blockId,
+  required SourceSpan span,
+  Object? contentIdentity,
+}) => ParagraphNode._frozen(
+  blockId: blockId,
+  children: emptyFrozenInlineList,
+  span: span,
+  kind: _paragraphKindEmpty,
+  contentIdentity: contentIdentity,
+);
+
+/// Package-internal helper copying [source] while preserving its paragraph
+/// kind (plain, anonymous, or empty).
+ParagraphNode rebindFrozenParagraphNode(
+  ParagraphNode source, {
+  String? blockId,
+  List<MarkdownInlineNode>? children,
+  SourceSpan? span,
+  Object? contentIdentity,
+}) {
+  final String resolvedId = blockId ?? source.blockId;
+  final SourceSpan resolvedSpan = span ?? source.span;
+  if (children == null &&
+      (source._childOffsetDelta != 0 || source._childLineDelta != 0)) {
+    return ParagraphNode._shifted(
+      blockId: resolvedId,
+      children: source._children,
+      span: resolvedSpan,
+      childOffsetDelta: source._childOffsetDelta,
+      childLineDelta: source._childLineDelta,
+      flags: source._flags,
+      contentIdentity: contentIdentity,
+    );
+  }
+  return ParagraphNode._frozen(
+    blockId: resolvedId,
+    children: children ?? source.children,
+    span: resolvedSpan,
+    kind: source._kindCode,
+    contentIdentity: contentIdentity,
+  );
+}
+
+/// Package-internal predicate returning whether [node] is an anonymous block
+/// box paragraph created from a bare inline run.
+bool isAnonymousParagraph(ParagraphNode node) =>
+    node._kindCode == _paragraphKindAnonymous;
+
+/// Package-internal predicate returning whether [node] is an explicit empty
+/// `<p></p>` paragraph.
+bool isEmptyParagraphNode(ParagraphNode node) =>
+    node._kindCode == _paragraphKindEmpty;
+
 HeadingNode createFrozenHeadingNode({
   required String blockId,
   required int level,
@@ -5878,42 +6787,57 @@ ListNode createFrozenListNode({
   contentIdentity: contentIdentity,
 );
 
+const Object _unsetListItemTight = Object();
+
 ListItemNode createFrozenListItemNode({
   required String blockId,
   required bool? taskState,
   required List<MarkdownBlockNode> children,
   required SourceSpan span,
   required HtmlDirection direction,
+  bool? tight,
   Object? contentIdentity,
 }) => ListItemNode._frozen(
   blockId: blockId,
-  state: _listItemStateOf(taskState, direction),
+  state: _listItemStateOf(taskState, direction, tight),
   children: children,
   span: span,
   contentIdentity: contentIdentity,
 );
 
 /// Package-internal helper copying [source] with every field it is not
-/// given, so a rebuilt item keeps its task state and direction.
+/// given, so a rebuilt item keeps its task state, tightness, and direction.
 ///
-/// With [children] not given, a shifted [source] stays shifted; otherwise
-/// the copy is frozen and reads the children it is not given through
-/// [source]'s getter. A null [contentIdentity] gives the copy its own
-/// identity.
+/// Pass [tight] (`true`, `false`, or `null`) to override the item's per-item
+/// tightness; omit it to keep [source]'s tightness. With [children] not given,
+/// a shifted [source] stays shifted; otherwise the copy is frozen and reads
+/// the children it is not given through [source]'s getter. A null
+/// [contentIdentity] gives the copy its own identity.
 ListItemNode rebindFrozenListItem(
   ListItemNode source, {
   List<MarkdownBlockNode>? children,
   String? blockId,
   SourceSpan? span,
+  Object? tight = _unsetListItemTight,
   Object? contentIdentity,
 }) {
   final String resolvedId = blockId ?? source.blockId;
   final SourceSpan resolvedSpan = span ?? source.span;
+  final int resolvedState;
+  if (identical(tight, _unsetListItemTight)) {
+    resolvedState = source._state;
+  } else {
+    assert(tight is bool?, 'tight must be bool or null');
+    final bool? nextTight = tight as bool?;
+    resolvedState =
+        (source._state & ~_listItemTightMask) |
+        (_listItemTightCodeOf(nextTight) << _listItemTightShift);
+  }
   if (children == null &&
       (source._childOffsetDelta != 0 || source._childLineDelta != 0)) {
     return ListItemNode._shifted(
       blockId: resolvedId,
-      state: source._state,
+      state: resolvedState,
       children: source._children,
       span: resolvedSpan,
       childOffsetDelta: source._childOffsetDelta,
@@ -5923,7 +6847,7 @@ ListItemNode rebindFrozenListItem(
   }
   return ListItemNode._frozen(
     blockId: resolvedId,
-    state: source._stateFacts,
+    state: resolvedState & ~_listItemFrozenBit,
     children: children ?? source.children,
     span: resolvedSpan,
     contentIdentity: contentIdentity,
@@ -5935,20 +6859,123 @@ TableCellNode createFrozenTableCellNode({
   required TableAlignment alignment,
   required SourceSpan span,
   int colspan = 1,
+  int rowspan = 1,
   bool isHtmlHeaderCell = false,
 }) => TableCellNode._frozen(
   children: children,
   alignment: alignment,
   span: span,
   colspan: colspan,
+  rowspan: rowspan,
   isHtmlHeaderCell: isHtmlHeaderCell,
 );
+
+/// Package-internal factory creating a frozen [TableCellNode] with optional
+/// block children, backed by `_HtmlTableCellNode` when [blocks] is non-empty.
+@internal
+TableCellNode createHtmlTableCellNode({
+  required List<MarkdownInlineNode> children,
+  required List<MarkdownBlockNode> blocks,
+  required TableAlignment alignment,
+  required SourceSpan span,
+  int colspan = 1,
+  int rowspan = 1,
+  bool isHtmlHeaderCell = false,
+}) {
+  if (blocks.isEmpty) {
+    return TableCellNode._frozen(
+      children: children,
+      alignment: alignment,
+      span: span,
+      colspan: colspan,
+      rowspan: rowspan,
+      isHtmlHeaderCell: isHtmlHeaderCell,
+    );
+  }
+  return _HtmlTableCellNode._frozen(
+    children: children,
+    blocks: blocks,
+    alignment: alignment,
+    span: span,
+    colspan: colspan,
+    rowspan: rowspan,
+    isHtmlHeaderCell: isHtmlHeaderCell,
+  );
+}
+
+/// Package-internal helper copying [source] while preserving its HTML header
+/// flag, `colspan`, `rowspan`, and block children.
+TableCellNode rebindFrozenTableCell(
+  TableCellNode source, {
+  List<MarkdownInlineNode>? children,
+  List<MarkdownBlockNode>? blocks,
+  TableAlignment? alignment,
+  int? colspan,
+  int? rowspan,
+  bool? isHtmlHeaderCell,
+  SourceSpan? span,
+}) {
+  final TableAlignment resolvedAlignment = alignment ?? source.alignment;
+  final int resolvedColspan = colspan ?? source.colspan;
+  final int resolvedRowspan = rowspan ?? source.rowspan;
+  final bool resolvedHeader = isHtmlHeaderCell ?? source._isHtmlHeaderCell;
+  final SourceSpan resolvedSpan = span ?? source.span;
+  if (children == null &&
+      blocks == null &&
+      (source._childOffsetDelta != 0 || source._childLineDelta != 0)) {
+    if (source is _HtmlTableCellNode) {
+      return _HtmlTableCellNode._shifted(
+        children: source._children,
+        blocks: source._blocks,
+        alignment: resolvedAlignment,
+        span: resolvedSpan,
+        childOffsetDelta: source._childOffsetDelta,
+        childLineDelta: source._childLineDelta,
+        colspan: resolvedColspan,
+        rowspan: resolvedRowspan,
+        isHtmlHeaderCell: resolvedHeader,
+      );
+    }
+    return TableCellNode._shifted(
+      children: source._children,
+      alignment: resolvedAlignment,
+      span: resolvedSpan,
+      childOffsetDelta: source._childOffsetDelta,
+      childLineDelta: source._childLineDelta,
+      colspan: resolvedColspan,
+      rowspan: resolvedRowspan,
+      isHtmlHeaderCell: resolvedHeader,
+    );
+  }
+  final List<MarkdownInlineNode> resolvedChildren = children ?? source.children;
+  final List<MarkdownBlockNode> resolvedBlocks = blocks ?? source.blocks;
+  if (resolvedBlocks.isNotEmpty) {
+    return _HtmlTableCellNode._frozen(
+      children: resolvedChildren,
+      blocks: resolvedBlocks,
+      alignment: resolvedAlignment,
+      span: resolvedSpan,
+      colspan: resolvedColspan,
+      rowspan: resolvedRowspan,
+      isHtmlHeaderCell: resolvedHeader,
+    );
+  }
+  return TableCellNode._frozen(
+    children: resolvedChildren,
+    alignment: resolvedAlignment,
+    span: resolvedSpan,
+    colspan: resolvedColspan,
+    rowspan: resolvedRowspan,
+    isHtmlHeaderCell: resolvedHeader,
+  );
+}
 
 TableNode createFrozenTableNode({
   required String blockId,
   required List<TableAlignment> alignments,
   required List<TableCellNode> headers,
   required List<List<TableCellNode>> rows,
+  List<List<MarkdownBlockNode>> captions = const <List<MarkdownBlockNode>>[],
   required SourceSpan span,
   int omittedRowCount = 0,
   Object? contentIdentity,
@@ -5957,6 +6984,7 @@ TableNode createFrozenTableNode({
   alignments: alignments,
   headers: headers,
   rows: rows,
+  captions: captions,
   span: span,
   omittedRowCount: omittedRowCount,
   contentIdentity: contentIdentity,
@@ -5976,6 +7004,7 @@ TableNode createHtmlTableNode({
   required List<TableAlignment> alignments,
   required List<TableCellNode> headers,
   required List<List<TableCellNode>> rows,
+  List<List<MarkdownBlockNode>> captions = const <List<MarkdownBlockNode>>[],
   required SourceSpan span,
   required Int32List? rowScopes,
   int omittedRowCount = 0,
@@ -5987,6 +7016,7 @@ TableNode createHtmlTableNode({
     alignments: alignments,
     headers: headers,
     rows: rows,
+    captions: captions,
     span: span,
     rowScopes: rowScopes,
     omittedRowCount: omittedRowCount,
@@ -5995,19 +7025,20 @@ TableNode createHtmlTableNode({
 }
 
 /// Package-internal helper copying [source] with every field it is not
-/// given, so a rebuilt table keeps its omitted row count and, for an HTML
-/// table, its class and row scopes.
+/// given, so a rebuilt table keeps its captions, omitted row count and, for an
+/// HTML table, its class and row scopes.
 ///
-/// With neither [headers] nor [rows] given, a shifted [source] stays
-/// shifted; otherwise the copy is frozen and reads the fields it is not
-/// given through [source]'s getters. A null [contentIdentity] gives the
-/// copy its own identity.
+/// With none of [headers], [rows], or [captions] given, a shifted [source]
+/// stays shifted; otherwise the copy is frozen and reads the fields it is not
+/// given through [source]'s getters. A null [contentIdentity] gives the copy
+/// its own identity.
 TableNode rebindFrozenTable(
   TableNode source, {
   String? blockId,
   List<TableAlignment>? alignments,
   List<TableCellNode>? headers,
   List<List<TableCellNode>>? rows,
+  List<List<MarkdownBlockNode>>? captions,
   SourceSpan? span,
   Object? contentIdentity,
 }) {
@@ -6015,6 +7046,7 @@ TableNode rebindFrozenTable(
   final SourceSpan resolvedSpan = span ?? source.span;
   if (headers == null &&
       rows == null &&
+      captions == null &&
       (source._childOffsetDelta != 0 || source._childLineDelta != 0)) {
     final List<TableAlignment> resolvedAlignments =
         alignments ?? source._alignments;
@@ -6024,6 +7056,7 @@ TableNode rebindFrozenTable(
         alignments: resolvedAlignments,
         headers: source._headers,
         rows: source._rows,
+        captions: source._captions,
         span: resolvedSpan,
         childOffsetDelta: source._childOffsetDelta,
         childLineDelta: source._childLineDelta,
@@ -6037,6 +7070,7 @@ TableNode rebindFrozenTable(
       alignments: resolvedAlignments,
       headers: source._headers,
       rows: source._rows,
+      captions: source._captions,
       span: resolvedSpan,
       childOffsetDelta: source._childOffsetDelta,
       childLineDelta: source._childLineDelta,
@@ -6048,12 +7082,15 @@ TableNode rebindFrozenTable(
       alignments ?? source.alignments;
   final List<TableCellNode> resolvedHeaders = headers ?? source.headers;
   final List<List<TableCellNode>> resolvedRows = rows ?? source.rows;
+  final List<List<MarkdownBlockNode>> resolvedCaptions =
+      captions ?? source.captions;
   if (source is _HtmlTableNode) {
     return _HtmlTableNode._frozen(
       blockId: resolvedId,
       alignments: resolvedAlignments,
       headers: resolvedHeaders,
       rows: resolvedRows,
+      captions: resolvedCaptions,
       span: resolvedSpan,
       rowScopes: source.rowScopes,
       omittedRowCount: source._omittedRowCount,
@@ -6065,18 +7102,21 @@ TableNode rebindFrozenTable(
     alignments: resolvedAlignments,
     headers: resolvedHeaders,
     rows: resolvedRows,
+    captions: resolvedCaptions,
     span: resolvedSpan,
     omittedRowCount: source._omittedRowCount,
     contentIdentity: contentIdentity,
   );
 }
 
-/// Returns whether [cell] is an empty covered filler slot appended after a
-/// `colspan > 1` cell in a rectangular [TableNode] row.
+/// Returns whether [cell] is an empty covered filler slot appended for a
+/// `colspan > 1` or `rowspan > 1` cell in a rectangular [TableNode].
 bool _isCoveredTableFillerCell(TableCellNode cell) =>
     cell.colspan == 1 &&
+    cell.rowspan == 1 &&
     cell.alignment == TableAlignment.none &&
     cell._children.isEmpty &&
+    rawTableCellBlocks(cell).isEmpty &&
     !cell._isHtmlHeaderCell;
 
 /// Returns the index of the first slot of [row] at or after [next] that is
@@ -6111,9 +7151,30 @@ int tableRowColumnCount(List<TableCellNode> row) {
   return col;
 }
 
+/// Returns whether any cell in [table] spans more than one row.
+bool tableHasRowspan(TableNode table) {
+  for (int c = 0; c < table._headers.length; c++) {
+    if (table._headers[c].rowspan > 1) {
+      return true;
+    }
+  }
+  for (int r = 0; r < table._rows.length; r++) {
+    final List<TableCellNode> row = table._rows[r];
+    for (int c = 0; c < row.length; c++) {
+      if (row[c].rowspan > 1) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /// Computes the logical grid column count of [table] across its header and
 /// body rows.
 int tableColumnCount(TableNode table) {
+  if (tableHasRowspan(table)) {
+    return htmlTableGrid(table).columnCount;
+  }
   int maxCols = tableRowColumnCount(table._headers);
   for (int r = 0; r < table._rows.length; r++) {
     final int rowCols = tableRowColumnCount(table._rows[r]);
@@ -6179,6 +7240,388 @@ void forEachActiveTableCell(
     visit(cell, col, span);
     col += span;
     i = _afterCoveredFillers(row, i + 1, rawSpan, length);
+  }
+}
+
+/// One active cell placed inside an [HtmlTableGrid].
+@immutable
+final class HtmlTablePlacedCell<T> {
+  const HtmlTablePlacedCell({
+    required this.cell,
+    required this.row,
+    required this.col,
+    required this.colspan,
+    required this.rowspan,
+  });
+
+  final T cell;
+  final int row;
+  final int col;
+  final int colspan;
+  final int rowspan;
+}
+
+/// One raw row group (`thead`, `tbody`, or `tfoot`) input to
+/// [buildHtmlTableGrid].
+///
+/// A raw `rowspan == 0` spans to the end of its own row group per HTML5 §4.9.12.
+@immutable
+final class HtmlTableRawGroup<T> {
+  const HtmlTableRawGroup({required this.rows});
+
+  final List<List<({T cell, int colspan, int rowspan})>> rows;
+}
+
+/// 2D table placement grid computed under HTML5 §4.9.12 downward coverage.
+@immutable
+final class HtmlTableGrid<T> {
+  const HtmlTableGrid({
+    required this.rowCount,
+    required this.columnCount,
+    required this.hasRowSpans,
+    required this.rows,
+    this.omittedRowCount = 0,
+    this.omittedColumnCount = 0,
+  });
+
+  final int rowCount;
+  final int columnCount;
+  final bool hasRowSpans;
+  final List<List<HtmlTablePlacedCell<T>>> rows;
+  final int omittedRowCount;
+  final int omittedColumnCount;
+}
+
+/// Places raw HTML row groups (`thead`, `tbody`, `tfoot`) according to
+/// HTML5 §4.9.12 downward coverage, clamping `rowspan` (including `0`) to each
+/// cell's own row group and kept rows after [maxRows], and applying
+/// [maxColumns] after placement.
+HtmlTableGrid<T> buildHtmlTableGrid<T>(
+  List<HtmlTableRawGroup<T>> groups, {
+  int? maxRows,
+  int? maxColumns,
+}) {
+  assert(maxRows == null || maxRows >= 0);
+  assert(maxColumns == null || maxColumns >= 0);
+
+  final List<int> keptPerGroup = List<int>.filled(
+    groups.length,
+    0,
+    growable: false,
+  );
+  int remaining = maxRows ?? -1;
+  int totalKeptRows = 0;
+  int omittedRows = 0;
+  for (int g = 0; g < groups.length; g++) {
+    final int gLen = groups[g].rows.length;
+    final int kept;
+    if (remaining < 0) {
+      kept = gLen;
+    } else if (gLen <= remaining) {
+      kept = gLen;
+      remaining -= gLen;
+    } else {
+      kept = remaining;
+      omittedRows += gLen - kept;
+      remaining = 0;
+    }
+    keptPerGroup[g] = kept;
+    totalKeptRows += kept;
+  }
+
+  final List<List<HtmlTablePlacedCell<T>>> placedRows =
+      List<List<HtmlTablePlacedCell<T>>>.generate(
+        totalKeptRows,
+        (_) => <HtmlTablePlacedCell<T>>[],
+        growable: false,
+      );
+  int globalRow = 0;
+  int rawMaxCols = 0;
+  bool hasRowSpans = false;
+
+  for (int g = 0; g < groups.length; g++) {
+    final int keptInGroup = keptPerGroup[g];
+    if (keptInGroup == 0) {
+      continue;
+    }
+    final List<List<({T cell, int colspan, int rowspan})>> groupRows =
+        groups[g].rows;
+    final List<int> coveredUntilRow = <int>[];
+    for (int r = 0; r < keptInGroup; r++) {
+      final List<({T cell, int colspan, int rowspan})> rawRow = groupRows[r];
+      final List<HtmlTablePlacedCell<T>> rowOut = placedRows[globalRow];
+      int col = 0;
+      for (int i = 0; i < rawRow.length; i++) {
+        while (col < coveredUntilRow.length && coveredUntilRow[col] > r) {
+          col++;
+        }
+        final ({T cell, int colspan, int rowspan}) entry = rawRow[i];
+        final int effColspan = entry.colspan < 1 ? 1 : entry.colspan;
+        final int remRows = keptInGroup - r;
+        final int effRowspan = entry.rowspan == 0
+            ? remRows
+            : (entry.rowspan < 1
+                  ? 1
+                  : (entry.rowspan > remRows ? remRows : entry.rowspan));
+        final int endCol = col + effColspan;
+        while (coveredUntilRow.length < endCol) {
+          coveredUntilRow.add(0);
+        }
+        final int coverEndRow = r + effRowspan;
+        for (int c = col; c < endCol; c++) {
+          if (coverEndRow > coveredUntilRow[c]) {
+            coveredUntilRow[c] = coverEndRow;
+          }
+        }
+        if (endCol > rawMaxCols) {
+          rawMaxCols = endCol;
+        }
+        if (maxColumns == null || col < maxColumns) {
+          final int clampedColspan = maxColumns == null
+              ? effColspan
+              : (endCol > maxColumns ? maxColumns - col : effColspan);
+          if (effRowspan > 1) {
+            hasRowSpans = true;
+          }
+          rowOut.add(
+            HtmlTablePlacedCell<T>(
+              cell: entry.cell,
+              row: globalRow,
+              col: col,
+              colspan: clampedColspan,
+              rowspan: effRowspan,
+            ),
+          );
+        }
+        col = endCol;
+      }
+      globalRow++;
+    }
+  }
+
+  final int effectiveCols = (maxColumns != null && rawMaxCols > maxColumns)
+      ? maxColumns
+      : rawMaxCols;
+  final int omittedCols = (maxColumns != null && rawMaxCols > maxColumns)
+      ? rawMaxCols - maxColumns
+      : 0;
+  return HtmlTableGrid<T>(
+    rowCount: totalKeptRows,
+    columnCount: effectiveCols,
+    hasRowSpans: hasRowSpans,
+    rows: placedRows,
+    omittedRowCount: omittedRows,
+    omittedColumnCount: omittedCols,
+  );
+}
+
+/// Computes the 2D [HtmlTableGrid] of [table], placing `headers` (when
+/// non-empty) as its own row group ahead of `rows`.
+///
+/// Rowspan-free tables fast-path onto [forEachActiveTableCell] without
+/// downward-coverage tracking.
+HtmlTableGrid<TableCellNode> htmlTableGrid(TableNode table, {int? maxColumns}) {
+  assert(maxColumns == null || maxColumns >= 0);
+  final List<TableCellNode> headers = table.headers;
+  final List<List<TableCellNode>> bodyRows = table.rows;
+  final bool hasHeader = headers.isNotEmpty;
+  final int totalRows = (hasHeader ? 1 : 0) + bodyRows.length;
+  if (totalRows == 0) {
+    return const HtmlTableGrid<TableCellNode>(
+      rowCount: 0,
+      columnCount: 0,
+      hasRowSpans: false,
+      rows: <List<HtmlTablePlacedCell<TableCellNode>>>[],
+    );
+  }
+
+  final List<List<HtmlTablePlacedCell<TableCellNode>>> placedRows =
+      List<List<HtmlTablePlacedCell<TableCellNode>>>.generate(
+        totalRows,
+        (_) => <HtmlTablePlacedCell<TableCellNode>>[],
+        growable: false,
+      );
+
+  if (!tableHasRowspan(table)) {
+    int rawMaxCols = 0;
+    int globalRow = 0;
+    void placeSingleRow(List<TableCellNode> row) {
+      final List<HtmlTablePlacedCell<TableCellNode>> out =
+          placedRows[globalRow];
+      final int rowCols = tableRowColumnCount(row);
+      if (rowCols > rawMaxCols) {
+        rawMaxCols = rowCols;
+      }
+      forEachActiveTableCell(row, (TableCellNode cell, int col, int span) {
+        out.add(
+          HtmlTablePlacedCell<TableCellNode>(
+            cell: cell,
+            row: globalRow,
+            col: col,
+            colspan: span,
+            rowspan: 1,
+          ),
+        );
+      }, maxColumns: maxColumns);
+      globalRow++;
+    }
+
+    if (hasHeader) {
+      placeSingleRow(headers);
+    }
+    for (int r = 0; r < bodyRows.length; r++) {
+      placeSingleRow(bodyRows[r]);
+    }
+    final int effectiveCols = (maxColumns != null && rawMaxCols > maxColumns)
+        ? maxColumns
+        : rawMaxCols;
+    final int omittedCols = (maxColumns != null && rawMaxCols > maxColumns)
+        ? rawMaxCols - maxColumns
+        : 0;
+    return HtmlTableGrid<TableCellNode>(
+      rowCount: totalRows,
+      columnCount: effectiveCols,
+      hasRowSpans: false,
+      rows: placedRows,
+      omittedColumnCount: omittedCols,
+    );
+  }
+
+  int globalRow = 0;
+  int rawMaxCols = 0;
+  bool hasRowSpans = false;
+
+  void placeGroup(List<List<TableCellNode>> groupRows) {
+    final int gLen = groupRows.length;
+    final List<int> coveredUntilRow = <int>[];
+    for (int r = 0; r < gLen; r++) {
+      final List<TableCellNode> row = groupRows[r];
+      final List<HtmlTablePlacedCell<TableCellNode>> rowOut =
+          placedRows[globalRow];
+      int col = 0;
+      int i = 0;
+      while (i < row.length) {
+        while (col < coveredUntilRow.length && coveredUntilRow[col] > r) {
+          if (i < row.length && _isCoveredTableFillerCell(row[i])) {
+            i++;
+          }
+          col++;
+        }
+        if (i >= row.length) {
+          break;
+        }
+        final TableCellNode cell = row[i];
+        final int rawColspan = cell.colspan;
+        final int remRows = gLen - r;
+        final int effRowspan = cell.rowspan > remRows ? remRows : cell.rowspan;
+        final int endCol = col + rawColspan;
+        while (coveredUntilRow.length < endCol) {
+          coveredUntilRow.add(0);
+        }
+        final int coverEndRow = r + effRowspan;
+        for (int c = col; c < endCol; c++) {
+          if (coverEndRow > coveredUntilRow[c]) {
+            coveredUntilRow[c] = coverEndRow;
+          }
+        }
+        if (endCol > rawMaxCols) {
+          rawMaxCols = endCol;
+        }
+        if (maxColumns == null || col < maxColumns) {
+          final int clampedColspan = maxColumns == null
+              ? rawColspan
+              : (endCol > maxColumns ? maxColumns - col : rawColspan);
+          if (effRowspan > 1) {
+            hasRowSpans = true;
+          }
+          rowOut.add(
+            HtmlTablePlacedCell<TableCellNode>(
+              cell: cell,
+              row: globalRow,
+              col: col,
+              colspan: clampedColspan,
+              rowspan: effRowspan,
+            ),
+          );
+        }
+        col = endCol;
+        i = _afterCoveredFillers(row, i + 1, rawColspan, row.length);
+      }
+      globalRow++;
+    }
+  }
+
+  if (hasHeader) {
+    placeGroup(<List<TableCellNode>>[headers]);
+  }
+  if (bodyRows.isNotEmpty) {
+    placeGroup(bodyRows);
+  }
+
+  final int effectiveCols = (maxColumns != null && rawMaxCols > maxColumns)
+      ? maxColumns
+      : rawMaxCols;
+  final int omittedCols = (maxColumns != null && rawMaxCols > maxColumns)
+      ? rawMaxCols - maxColumns
+      : 0;
+  return HtmlTableGrid<TableCellNode>(
+    rowCount: totalRows,
+    columnCount: effectiveCols,
+    hasRowSpans: hasRowSpans,
+    rows: placedRows,
+    omittedColumnCount: omittedCols,
+  );
+}
+
+/// Visits every active cell of [table] in row-major logical order without
+/// allocating an [HtmlTableGrid] when [tableHasRowspan] is `false`.
+void forEachTableGridCell(
+  TableNode table,
+  void Function(
+    TableCellNode cell,
+    int row,
+    int col,
+    int colspan,
+    int rowspan,
+    bool isHeader,
+  )
+  visit, {
+  int? maxColumns,
+}) {
+  final List<TableCellNode> headers = table.headers;
+  final List<List<TableCellNode>> bodyRows = table.rows;
+  final bool hasHeader = headers.isNotEmpty;
+  if (!tableHasRowspan(table)) {
+    int globalRow = 0;
+    if (hasHeader) {
+      forEachActiveTableCell(headers, (TableCellNode cell, int col, int span) {
+        visit(cell, globalRow, col, span, 1, true);
+      }, maxColumns: maxColumns);
+      globalRow++;
+    }
+    for (int r = 0; r < bodyRows.length; r++) {
+      forEachActiveTableCell(bodyRows[r], (
+        TableCellNode cell,
+        int col,
+        int span,
+      ) {
+        visit(cell, globalRow, col, span, 1, false);
+      }, maxColumns: maxColumns);
+      globalRow++;
+    }
+    return;
+  }
+  final HtmlTableGrid<TableCellNode> grid = htmlTableGrid(
+    table,
+    maxColumns: maxColumns,
+  );
+  for (int r = 0; r < grid.rows.length; r++) {
+    final bool isHeader = hasHeader && r == 0;
+    final List<HtmlTablePlacedCell<TableCellNode>> rowCells = grid.rows[r];
+    for (int i = 0; i < rowCells.length; i++) {
+      final HtmlTablePlacedCell<TableCellNode> p = rowCells[i];
+      visit(p.cell, p.row, p.col, p.colspan, p.rowspan, isHeader);
+    }
   }
 }
 
@@ -6700,13 +8143,395 @@ HtmlDirection rawListItemDirection(ListItemNode n) =>
 /// The item's packed state, for tests that pin its bit layout.
 int rawListItemState(ListItemNode n) => n._state;
 List<TableCellNode> rawTableHeaders(TableNode n) => n._headers;
+List<List<MarkdownBlockNode>> rawTableCaptions(TableNode n) => n._captions;
 
 /// Whether [n] is the HTML table class [createHtmlTableNode] builds.
 bool rawTableIsHtml(TableNode n) => n is _HtmlTableNode;
 Int32List? rawTableRowScopes(TableNode n) => _tableRowScopesOf(n);
 List<List<TableCellNode>> rawTableRows(TableNode n) => n._rows;
 List<MarkdownInlineNode> rawTableCellInlines(TableCellNode n) => n._children;
+List<MarkdownBlockNode> rawTableCellBlocks(TableCellNode n) =>
+    n is _HtmlTableCellNode ? n._blocks : emptyFrozenBlockList;
 bool rawTableCellIsHtmlHeader(TableCellNode n) => n._isHtmlHeaderCell;
+
+/// Package-internal check returning whether [table] holds any block-level
+/// captions or block-holding cells.
+bool tableHoldsBlocks(TableNode table) {
+  for (int i = 0; i < table._captions.length; i++) {
+    if (table._captions[i].isNotEmpty) {
+      return true;
+    }
+  }
+  for (int i = 0; i < table._headers.length; i++) {
+    if (rawTableCellBlocks(table._headers[i]).isNotEmpty) {
+      return true;
+    }
+  }
+  for (int r = 0; r < table._rows.length; r++) {
+    final List<TableCellNode> row = table._rows[r];
+    for (int c = 0; c < row.length; c++) {
+      if (rawTableCellBlocks(row[c]).isNotEmpty) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/// Package-internal zero-allocation visitor invoking [visit] for every direct
+/// raw child block list held by [block], including [TableNode.captions],
+/// active block-holding table cells, and pre-resolved [HtmlBlockNode] blocks.
+void forEachChildBlockList(
+  MarkdownBlockNode block,
+  void Function(List<MarkdownBlockNode> children) visit,
+) {
+  switch (block) {
+    case FrontmatterNode():
+    case HeadingNode():
+    case ParagraphNode():
+    case CodeBlockNode():
+    case ThematicBreakNode():
+    case MathBlockNode():
+      return;
+    case BlockQuoteNode():
+      visit(block._children);
+    case AlertNode():
+      visit(block._children);
+    case ListNode():
+      visit(block._items);
+    case ListItemNode():
+      visit(block._children);
+    case DetailsBlockNode():
+      visit(block._children);
+    case AlignedBlockNode():
+      visit(block._children);
+    case FigureBlockNode():
+      visit(block._children);
+    case DefinitionListNode():
+      final List<DefinitionGroup> groups = block._groups;
+      for (int g = 0; g < groups.length; g++) {
+        final List<List<MarkdownBlockNode>> defs = groups[g]._definitions;
+        for (int d = 0; d < defs.length; d++) {
+          visit(defs[d]);
+        }
+      }
+    case FootnoteDefinitionNode():
+      visit(block._children);
+    case FootnoteSectionNode():
+      visit(block._definitions);
+    case TableNode():
+      final List<List<MarkdownBlockNode>> captions = block._captions;
+      for (int i = 0; i < captions.length; i++) {
+        if (captions[i].isNotEmpty) {
+          visit(captions[i]);
+        }
+      }
+      final List<TableCellNode> headers = block._headers;
+      for (int i = 0; i < headers.length; i++) {
+        final List<MarkdownBlockNode> cellBlocks = rawTableCellBlocks(
+          headers[i],
+        );
+        if (cellBlocks.isNotEmpty) {
+          visit(cellBlocks);
+        }
+      }
+      final List<List<TableCellNode>> rows = block._rows;
+      for (int r = 0; r < rows.length; r++) {
+        final List<TableCellNode> row = rows[r];
+        for (int c = 0; c < row.length; c++) {
+          final List<MarkdownBlockNode> cellBlocks = rawTableCellBlocks(row[c]);
+          if (cellBlocks.isNotEmpty) {
+            visit(cellBlocks);
+          }
+        }
+      }
+    case HtmlBlockNode():
+      final ResolvedHtmlFragment? pre = block._preResolved;
+      if (pre != null && pre.blocks.isNotEmpty) {
+        visit(pre.blocks);
+      }
+  }
+}
+
+/// Package-internal delta-propagating variant of [forEachChildBlockList]
+/// passing the accumulated child offset and line deltas for each visited list.
+void forEachChildBlockListWithDeltas(
+  MarkdownBlockNode block,
+  int offsetDelta,
+  int lineDelta,
+  void Function(
+    List<MarkdownBlockNode> children,
+    int childOffsetDelta,
+    int childLineDelta,
+  )
+  visit,
+) {
+  switch (block) {
+    case FrontmatterNode():
+    case HeadingNode():
+    case ParagraphNode():
+    case CodeBlockNode():
+    case ThematicBreakNode():
+    case MathBlockNode():
+      return;
+    case BlockQuoteNode():
+      visit(
+        block._children,
+        offsetDelta + block._childOffsetDelta,
+        lineDelta + block._childLineDelta,
+      );
+    case AlertNode():
+      visit(
+        block._children,
+        offsetDelta + block._childOffsetDelta,
+        lineDelta + block._childLineDelta,
+      );
+    case ListNode():
+      visit(
+        block._items,
+        offsetDelta + block._childOffsetDelta,
+        lineDelta + block._childLineDelta,
+      );
+    case ListItemNode():
+      visit(
+        block._children,
+        offsetDelta + block._childOffsetDelta,
+        lineDelta + block._childLineDelta,
+      );
+    case DetailsBlockNode():
+      visit(
+        block._children,
+        offsetDelta + block._childOffsetDelta,
+        lineDelta + block._childLineDelta,
+      );
+    case AlignedBlockNode():
+      visit(
+        block._children,
+        offsetDelta + block._childOffsetDelta,
+        lineDelta + block._childLineDelta,
+      );
+    case FigureBlockNode():
+      visit(
+        block._children,
+        offsetDelta + block._childOffsetDelta,
+        lineDelta + block._childLineDelta,
+      );
+    case DefinitionListNode():
+      final int dlOff = offsetDelta + block._childOffsetDelta;
+      final int dlLine = lineDelta + block._childLineDelta;
+      final List<DefinitionGroup> groups = block._groups;
+      for (int g = 0; g < groups.length; g++) {
+        final DefinitionGroup group = groups[g];
+        final int gOff = dlOff + group._childOffsetDelta;
+        final int gLine = dlLine + group._childLineDelta;
+        final List<List<MarkdownBlockNode>> defs = group._definitions;
+        for (int d = 0; d < defs.length; d++) {
+          visit(defs[d], gOff, gLine);
+        }
+      }
+    case FootnoteDefinitionNode():
+      visit(
+        block._children,
+        offsetDelta + block._childOffsetDelta,
+        lineDelta + block._childLineDelta,
+      );
+    case FootnoteSectionNode():
+      visit(
+        block._definitions,
+        offsetDelta + block._childOffsetDelta,
+        lineDelta + block._childLineDelta,
+      );
+    case TableNode():
+      final int tOff = offsetDelta + block._childOffsetDelta;
+      final int tLine = lineDelta + block._childLineDelta;
+      final List<List<MarkdownBlockNode>> captions = block._captions;
+      for (int i = 0; i < captions.length; i++) {
+        if (captions[i].isNotEmpty) {
+          visit(captions[i], tOff, tLine);
+        }
+      }
+      final List<TableCellNode> headers = block._headers;
+      for (int i = 0; i < headers.length; i++) {
+        final TableCellNode cell = headers[i];
+        final List<MarkdownBlockNode> cellBlocks = rawTableCellBlocks(cell);
+        if (cellBlocks.isNotEmpty) {
+          visit(
+            cellBlocks,
+            tOff + cell._childOffsetDelta,
+            tLine + cell._childLineDelta,
+          );
+        }
+      }
+      final List<List<TableCellNode>> rows = block._rows;
+      for (int r = 0; r < rows.length; r++) {
+        final List<TableCellNode> row = rows[r];
+        for (int c = 0; c < row.length; c++) {
+          final TableCellNode cell = row[c];
+          final List<MarkdownBlockNode> cellBlocks = rawTableCellBlocks(cell);
+          if (cellBlocks.isNotEmpty) {
+            visit(
+              cellBlocks,
+              tOff + cell._childOffsetDelta,
+              tLine + cell._childLineDelta,
+            );
+          }
+        }
+      }
+    case HtmlBlockNode():
+      final ResolvedHtmlFragment? pre = block._preResolved;
+      if (pre != null && pre.blocks.isNotEmpty) {
+        visit(
+          pre.blocks,
+          offsetDelta + block._childOffsetDelta,
+          lineDelta + block._childLineDelta,
+        );
+      }
+  }
+}
+
+/// Package-internal iterable yielding every direct raw child block list held by
+/// [block], including [TableNode.captions], block-holding table cells, and
+/// pre-resolved [HtmlBlockNode] blocks.
+Iterable<List<MarkdownBlockNode>> childBlockListsOf(
+  MarkdownBlockNode block,
+) sync* {
+  switch (block) {
+    case FrontmatterNode():
+    case HeadingNode():
+    case ParagraphNode():
+    case CodeBlockNode():
+    case ThematicBreakNode():
+    case MathBlockNode():
+      return;
+    case BlockQuoteNode():
+      yield block._children;
+    case AlertNode():
+      yield block._children;
+    case ListNode():
+      yield block._items;
+    case ListItemNode():
+      yield block._children;
+    case DetailsBlockNode():
+      yield block._children;
+    case AlignedBlockNode():
+      yield block._children;
+    case FigureBlockNode():
+      yield block._children;
+    case DefinitionListNode():
+      for (final DefinitionGroup g in block._groups) {
+        for (final List<MarkdownBlockNode> def in g._definitions) {
+          yield def;
+        }
+      }
+    case FootnoteDefinitionNode():
+      yield block._children;
+    case FootnoteSectionNode():
+      yield block._definitions;
+    case TableNode():
+      for (final List<MarkdownBlockNode> caption in block._captions) {
+        if (caption.isNotEmpty) {
+          yield caption;
+        }
+      }
+      for (final TableCellNode cell in block._headers) {
+        final List<MarkdownBlockNode> cellBlocks = rawTableCellBlocks(cell);
+        if (cellBlocks.isNotEmpty) {
+          yield cellBlocks;
+        }
+      }
+      for (final List<TableCellNode> row in block._rows) {
+        for (final TableCellNode cell in row) {
+          final List<MarkdownBlockNode> cellBlocks = rawTableCellBlocks(cell);
+          if (cellBlocks.isNotEmpty) {
+            yield cellBlocks;
+          }
+        }
+      }
+    case HtmlBlockNode():
+      final ResolvedHtmlFragment? pre = block._preResolved;
+      if (pre != null && pre.blocks.isNotEmpty) {
+        yield pre.blocks;
+      }
+  }
+}
+
+({MarkdownBlockNode child, int offD, int lineD})? _childBlockAtIndex(
+  MarkdownBlockNode parent,
+  int index,
+  int offD,
+  int lineD,
+) {
+  if (index < 0) {
+    return null;
+  }
+  ({MarkdownBlockNode child, int offD, int lineD})? found;
+  int remaining = index;
+  forEachChildBlockListWithDeltas(parent, offD, lineD, (
+    List<MarkdownBlockNode> list,
+    int childOffD,
+    int childLineD,
+  ) {
+    if (found != null) {
+      return;
+    }
+    if (remaining < list.length) {
+      found = (child: list[remaining], offD: childOffD, lineD: childLineD);
+    } else {
+      remaining -= list.length;
+    }
+  });
+  return found;
+}
+
+/// Package-internal lookup locating the document's [FootnoteSectionNode] and
+/// the outer-to-inner containers enclosing it, or `null` when absent.
+///
+/// Returns an empty `containers` list when the last top-level block is itself
+/// a [FootnoteSectionNode]. When the last top-level block carries an
+/// [HtmlRunAttachment] with a non-empty `footnoteSectionPath`, follows that
+/// child-index path to the nested [FootnoteSectionNode].
+({FootnoteSectionNode section, List<MarkdownBlockNode> containers})?
+footnoteSectionOf(List<MarkdownBlockNode> blocks) {
+  if (blocks.isEmpty) {
+    return null;
+  }
+  final MarkdownBlockNode last = blocks[blocks.length - 1];
+  if (last is FootnoteSectionNode) {
+    return (section: last, containers: const <MarkdownBlockNode>[]);
+  }
+  if (!_anyRunAttachmentWritten) {
+    return null;
+  }
+  final List<int>? path = htmlRunAttachmentOf(last)?.footnoteSectionPath;
+  if (path == null || path.isEmpty) {
+    return null;
+  }
+  final List<MarkdownBlockNode> containers = <MarkdownBlockNode>[];
+  MarkdownBlockNode current = last;
+  int offD = 0;
+  int lineD = 0;
+  for (int i = 0; i < path.length; i++) {
+    containers.add(
+      offD == 0 && lineD == 0 ? current : current.shiftSpan(offD, lineD),
+    );
+    final ({MarkdownBlockNode child, int offD, int lineD})? step =
+        _childBlockAtIndex(current, path[i], offD, lineD);
+    if (step == null) {
+      return null;
+    }
+    current = step.child;
+    offD = step.offD;
+    lineD = step.lineD;
+  }
+  if (current is! FootnoteSectionNode) {
+    return null;
+  }
+  final FootnoteSectionNode section = offD == 0 && lineD == 0
+      ? current
+      : current.shiftSpan(offD, lineD);
+  return (section: section, containers: freezeFreshList(containers));
+}
+
 List<MarkdownInlineNode> rawDetailsSummaryInlines(DetailsBlockNode n) =>
     n._summaryInlines;
 List<MarkdownBlockNode> rawDetailsChildren(DetailsBlockNode n) => n._children;
@@ -6997,9 +8822,13 @@ int _binarySearchFirstDefEndAtOrAfter(
 /// Stateless lookups over a footnote section's definitions, each one linear
 /// pass over the stored definitions reading only their line numbers.
 final class _FootnoteLookupContext {
-  _FootnoteLookupContext({required this.section});
+  _FootnoteLookupContext({
+    required this.section,
+    this.containers = const <MarkdownBlockNode>[],
+  });
 
   final FootnoteSectionNode section;
+  final List<MarkdownBlockNode> containers;
 
   bool mayOverlap(int minLine, int maxLine) {
     if (minLine > maxLine) {
@@ -7174,9 +9003,9 @@ bool _holdsBlocks(MarkdownBlockNode b) => switch (b) {
   HeadingNode() ||
   ParagraphNode() ||
   CodeBlockNode() ||
-  TableNode() ||
   ThematicBreakNode() ||
   MathBlockNode() => false,
+  TableNode() => tableHoldsBlocks(b),
   HtmlBlockNode() => b._preResolved != null && b._preResolved.blocks.isNotEmpty,
   BlockQuoteNode() ||
   AlertNode() ||
@@ -7197,6 +9026,7 @@ void _redirectToFootnote(
 ) {
   path
     ..clear()
+    ..addAll(fnCtx.containers)
     ..add(fnCtx.section)
     ..add(fn);
   _descendBlockAtLine(path, fn, fn.span.startLine, fnCtx);
@@ -7265,7 +9095,19 @@ void _descendBlockListAtLine<T extends MarkdownBlockNode>(
     lineD,
   );
   final T raw = rawChildren[idx];
-  final (int childStart, _) = _childLines(parent, raw, lineD);
+  final (int childStart, int childEnd) = _childLines(parent, raw, lineD);
+  if (raw is FootnoteSectionNode) {
+    if (fnCtx != null) {
+      final FootnoteDefinitionNode? gapFn = fnCtx.findFirstInRange(
+        line + 1,
+        childEnd,
+      );
+      if (gapFn != null) {
+        _redirectToFootnote(path, gapFn, fnCtx);
+      }
+    }
+    return;
+  }
   if (fnCtx != null && childStart > line) {
     final FootnoteDefinitionNode? gapFn = fnCtx.findFirstInRange(
       line + 1,
@@ -7286,12 +9128,209 @@ void _descendBlockListAtLine<T extends MarkdownBlockNode>(
   );
 }
 
+MarkdownBlockNode? _targetOfPartPath(
+  MarkdownBlockNode parent,
+  List<int> partPath,
+) {
+  MarkdownBlockNode current = parent;
+  int offD = 0;
+  int lineD = 0;
+  for (int i = 0; i < partPath.length; i++) {
+    final ({MarkdownBlockNode child, int offD, int lineD})? step =
+        _childBlockAtIndex(current, partPath[i], offD, lineD);
+    if (step == null) {
+      return null;
+    }
+    current = step.child;
+    offD = step.offD;
+    lineD = step.lineD;
+  }
+  return current;
+}
+
+bool _descendByRunAttachmentPartToPath(
+  List<MarkdownBlockNode> path,
+  MarkdownBlockNode parent,
+  HtmlRunAttachment att,
+  int line,
+  _FootnoteLookupContext? fnCtx,
+) {
+  final List<({SourceSpan span, List<int> path})>? parts = att.partToPath;
+  if (parts == null || parts.isEmpty) {
+    return false;
+  }
+  final int delta = att.lineDelta;
+  final int firstStart = _shiftedLine(parts.first.span.startLine, delta);
+  final int lastEnd = _shiftedLine(parts.last.span.endLine, delta);
+  if (firstStart <= 0) {
+    return true;
+  }
+  if (line < firstStart) {
+    if (fnCtx != null) {
+      final MarkdownBlockNode? firstTarget = _targetOfPartPath(
+        parent,
+        parts.first.path,
+      );
+      final int upper = firstTarget != null && _holdsBlocks(firstTarget)
+          ? firstStart
+          : firstStart - 1;
+      if (upper > line) {
+        final FootnoteDefinitionNode? gapFn = fnCtx.findFirstInRange(
+          line + 1,
+          upper,
+        );
+        if (gapFn != null) {
+          _redirectToFootnote(path, gapFn, fnCtx);
+        }
+      }
+    }
+    return true;
+  }
+  if (line > lastEnd) {
+    final int trailingMax = parent.span.endLine;
+    if (fnCtx != null && trailingMax > line) {
+      final FootnoteDefinitionNode? gapFn = fnCtx.findFirstInRange(
+        line + 1,
+        trailingMax,
+      );
+      if (gapFn != null) {
+        _redirectToFootnote(path, gapFn, fnCtx);
+      }
+    }
+    return true;
+  }
+  int low = 0;
+  int high = parts.length - 1;
+  int found = -1;
+  while (low <= high) {
+    final int mid = (low + high) >>> 1;
+    final int endLine = _shiftedLine(parts[mid].span.endLine, delta);
+    if (endLine >= line) {
+      found = mid;
+      high = mid - 1;
+    } else {
+      low = mid + 1;
+    }
+  }
+  if (found < 0) {
+    return true;
+  }
+  final ({SourceSpan span, List<int> path}) entry = parts[found];
+  final int entryStart = _shiftedLine(entry.span.startLine, delta);
+  if (fnCtx != null && entryStart > line) {
+    final MarkdownBlockNode? target = _targetOfPartPath(parent, entry.path);
+    final int upper = target != null && _holdsBlocks(target)
+        ? entryStart
+        : entryStart - 1;
+    if (upper > line) {
+      final FootnoteDefinitionNode? gapFn = fnCtx.findFirstInRange(
+        line + 1,
+        upper,
+      );
+      if (gapFn != null) {
+        _redirectToFootnote(path, gapFn, fnCtx);
+        return true;
+      }
+    }
+  }
+  MarkdownBlockNode current = parent;
+  int offD = 0;
+  int lineD = 0;
+  for (int i = 0; i < entry.path.length; i++) {
+    final ({MarkdownBlockNode child, int offD, int lineD})? step =
+        _childBlockAtIndex(current, entry.path[i], offD, lineD);
+    if (step == null) {
+      return true;
+    }
+    current = step.child;
+    offD = step.offD;
+    lineD = step.lineD;
+    path.add(
+      offD == 0 && lineD == 0 ? current : current.shiftSpan(offD, lineD),
+    );
+  }
+  if (entry.path.isNotEmpty) {
+    final MarkdownBlockNode leaf = path.last;
+    if (leaf is! FootnoteSectionNode && _holdsBlocks(leaf)) {
+      _descendBlockAtLine(
+        path,
+        leaf,
+        entryStart > line ? entryStart : line,
+        fnCtx,
+      );
+    }
+  }
+  return true;
+}
+
+void _descendTableAtLine(
+  List<MarkdownBlockNode> path,
+  TableNode parent,
+  int line,
+  _FootnoteLookupContext? fnCtx,
+) {
+  List<MarkdownBlockNode>? chosenList;
+  int chosenOffD = 0;
+  int chosenLineD = 0;
+  List<MarkdownBlockNode>? fallbackList;
+  int fallbackOffD = 0;
+  int fallbackLineD = 0;
+  int fallbackFirstStart = 0;
+  forEachChildBlockListWithDeltas(parent, 0, 0, (
+    List<MarkdownBlockNode> list,
+    int childOffD,
+    int childLineD,
+  ) {
+    if (chosenList != null || list.isEmpty) {
+      return;
+    }
+    final (int firstStart, _) = _childLines(parent, list.first, childLineD);
+    final (_, int lastEnd) = _childLines(parent, list.last, childLineD);
+    if (firstStart <= 0) {
+      return;
+    }
+    if (firstStart <= line && line <= lastEnd) {
+      chosenList = list;
+      chosenOffD = childOffD;
+      chosenLineD = childLineD;
+    } else if (firstStart > line &&
+        (fallbackList == null || firstStart < fallbackFirstStart)) {
+      fallbackList = list;
+      fallbackOffD = childOffD;
+      fallbackLineD = childLineD;
+      fallbackFirstStart = firstStart;
+    }
+  });
+  final List<MarkdownBlockNode>? targetList = chosenList ?? fallbackList;
+  if (targetList == null) {
+    return;
+  }
+  _descendBlockListAtLine(
+    path,
+    parent,
+    targetList,
+    chosenList != null ? chosenOffD : fallbackOffD,
+    chosenList != null ? chosenLineD : fallbackLineD,
+    line,
+    fnCtx,
+    allowLeadingGapFootnote: false,
+    trailingGapMaxLine: 0,
+  );
+}
+
 void _descendBlockAtLine(
   List<MarkdownBlockNode> path,
   MarkdownBlockNode parent,
   int line,
   _FootnoteLookupContext? fnCtx,
 ) {
+  if (_anyRunAttachmentWritten) {
+    final HtmlRunAttachment? att = htmlRunAttachmentOf(parent);
+    if (att != null &&
+        _descendByRunAttachmentPartToPath(path, parent, att, line, fnCtx)) {
+      return;
+    }
+  }
   if (!_holdsBlocks(parent)) {
     return;
   }
@@ -7396,6 +9435,8 @@ void _descendBlockAtLine(
         allowLeadingGapFootnote: true,
         trailingGapMaxLine: parent.span.endLine,
       );
+    case TableNode():
+      _descendTableAtLine(path, parent, line, fnCtx);
     case HtmlBlockNode():
       _descendBlockListAtLine(
         path,
@@ -7409,9 +9450,7 @@ void _descendBlockAtLine(
         trailingGapMaxLine: 0,
       );
     case FootnoteSectionNode():
-      // The section is entered only through its lookups, which add a
-      // definition and descend from there.
-      assert(false, 'a line query never descends into the footnote section');
+      return;
     default:
       // [_holdsBlocks] owns the set of blocks that hold none; every other
       // type has its arm above.
@@ -7560,102 +9599,14 @@ List<MarkdownBlockNode>? _pathToIdFrom(
   if (!_holdsBlocks(raw)) {
     return null;
   }
-  final List<MarkdownBlockNode>? found;
-  switch (raw) {
-    case BlockQuoteNode():
-      found = _pathToIdIn(
-        raw._children,
-        offD + raw._childOffsetDelta,
-        lineD + raw._childLineDelta,
-        id,
-      );
-    case AlertNode():
-      found = _pathToIdIn(
-        raw._children,
-        offD + raw._childOffsetDelta,
-        lineD + raw._childLineDelta,
-        id,
-      );
-    case ListNode():
-      found = _pathToIdIn(
-        raw._items,
-        offD + raw._childOffsetDelta,
-        lineD + raw._childLineDelta,
-        id,
-      );
-    case ListItemNode():
-      found = _pathToIdIn(
-        raw._children,
-        offD + raw._childOffsetDelta,
-        lineD + raw._childLineDelta,
-        id,
-      );
-    case DetailsBlockNode():
-      found = _pathToIdIn(
-        raw._children,
-        offD + raw._childOffsetDelta,
-        lineD + raw._childLineDelta,
-        id,
-      );
-    case AlignedBlockNode():
-      found = _pathToIdIn(
-        raw._children,
-        offD + raw._childOffsetDelta,
-        lineD + raw._childLineDelta,
-        id,
-      );
-    case FigureBlockNode():
-      found = _pathToIdIn(
-        raw._children,
-        offD + raw._childOffsetDelta,
-        lineD + raw._childLineDelta,
-        id,
-      );
-    case FootnoteDefinitionNode():
-      found = _pathToIdIn(
-        raw._children,
-        offD + raw._childOffsetDelta,
-        lineD + raw._childLineDelta,
-        id,
-      );
-    case FootnoteSectionNode():
-      found = _pathToIdIn(
-        raw._definitions,
-        offD + raw._childOffsetDelta,
-        lineD + raw._childLineDelta,
-        id,
-      );
-    case HtmlBlockNode():
-      found = _pathToIdIn(
-        raw._preResolved!.blocks,
-        offD + raw._childOffsetDelta,
-        lineD + raw._childLineDelta,
-        id,
-      );
-    case DefinitionListNode():
-      List<MarkdownBlockNode>? inGroups;
-      for (final DefinitionGroup group in raw._groups) {
-        final int groupOffD =
-            offD + raw._childOffsetDelta + group._childOffsetDelta;
-        final int groupLineD =
-            lineD + raw._childLineDelta + group._childLineDelta;
-        for (final List<MarkdownBlockNode> definition in group._definitions) {
-          inGroups = _pathToIdIn(definition, groupOffD, groupLineD, id);
-          if (inGroups != null) {
-            break;
-          }
-        }
-        if (inGroups != null) {
-          break;
-        }
-      }
-      found = inGroups;
-    default:
-      // [_holdsBlocks] owns the set of blocks that hold none; every other
-      // type has its arm above.
-      assert(!_holdsBlocks(raw), 'a block that holds blocks has no arm');
-      found = null;
-  }
+  List<MarkdownBlockNode>? found;
+  forEachChildBlockListWithDeltas(raw, offD, lineD, (
+    List<MarkdownBlockNode> children,
+    int childOffD,
+    int childLineD,
+  ) {
+    found ??= _pathToIdIn(children, childOffD, childLineD, id);
+  });
   found?.add(raw.shiftSpan(offD, lineD));
   return found;
 }
@@ -7695,12 +9646,16 @@ List<MarkdownBlockNode> resolveBlockPathAtLine(
   final int targetLine = line < 1 ? 1 : line;
   final int totalLen = blocks.length;
   final MarkdownBlockNode lastBlock = blocks[totalLen - 1];
-  final FootnoteSectionNode? fnSection = lastBlock is FootnoteSectionNode
-      ? lastBlock
-      : null;
-  final int regularLen = fnSection != null ? totalLen - 1 : totalLen;
-  final _FootnoteLookupContext? fnCtx = fnSection != null
-      ? _FootnoteLookupContext(section: fnSection)
+  final bool hasTopLevelFnSec = lastBlock is FootnoteSectionNode;
+  final int regularLen = hasTopLevelFnSec ? totalLen - 1 : totalLen;
+  final ({FootnoteSectionNode section, List<MarkdownBlockNode> containers})?
+  fnInfo = footnoteSectionOf(blocks);
+  final FootnoteSectionNode? fnSection = fnInfo?.section;
+  final _FootnoteLookupContext? fnCtx = fnInfo != null
+      ? _FootnoteLookupContext(
+          section: fnInfo.section,
+          containers: fnInfo.containers,
+        )
       : null;
 
   final List<MarkdownBlockNode> path = <MarkdownBlockNode>[];
@@ -7709,6 +9664,7 @@ List<MarkdownBlockNode> resolveBlockPathAtLine(
     final FootnoteDefinitionNode? exactFn = fnCtx.findExactAt(targetLine);
     if (exactFn != null) {
       path
+        ..addAll(fnCtx.containers)
         ..add(fnSection!)
         ..add(exactFn);
       _descendBlockAtLine(path, exactFn, targetLine, fnCtx);
@@ -7735,6 +9691,7 @@ List<MarkdownBlockNode> resolveBlockPathAtLine(
       );
       if (gapFn != null) {
         path
+          ..addAll(fnCtx.containers)
           ..add(fnSection!)
           ..add(gapFn);
         _descendBlockAtLine(path, gapFn, gapFn.span.startLine, fnCtx);
@@ -7755,6 +9712,7 @@ List<MarkdownBlockNode> resolveBlockPathAtLine(
     );
     if (nextFn != null) {
       path
+        ..addAll(fnCtx.containers)
         ..add(fnSection!)
         ..add(nextFn);
       _descendBlockAtLine(path, nextFn, nextFn.span.startLine, fnCtx);
@@ -7767,6 +9725,7 @@ List<MarkdownBlockNode> resolveBlockPathAtLine(
     final FootnoteDefinitionNode? latestFn = fnCtx.findLatest();
     if (latestFn != null && latestFn.span.endLine > lastRegularEnd) {
       path
+        ..addAll(fnCtx.containers)
         ..add(fnSection!)
         ..add(latestFn);
       _descendBlockAtLine(path, latestFn, latestFn.span.endLine, fnCtx);
@@ -7774,7 +9733,9 @@ List<MarkdownBlockNode> resolveBlockPathAtLine(
     }
     if (regularLen == 0) {
       // No definition with lines: the section itself.
-      path.add(fnSection!);
+      path
+        ..addAll(fnCtx.containers)
+        ..add(fnSection!);
       return freezeFreshList(path);
     }
   }
@@ -7967,10 +9928,17 @@ int _tableRowContentHash(List<TableCellNode> cells) {
     if (cell.colspan != 1) {
       h = _hashCombine(h, cell.colspan);
     }
+    if (cell.rowspan != 1) {
+      h = _hashCombine(h, 31 ^ cell.rowspan);
+    }
     if (cell._isHtmlHeaderCell) {
       h = _hashCombine(h, 1);
     }
     h = _hashCombine(h, _inlinesContentHash(cell._children));
+    final List<MarkdownBlockNode> cellBlocks = rawTableCellBlocks(cell);
+    if (cellBlocks.isNotEmpty) {
+      h = _hashCombine(h, _blocksContentHash(cellBlocks));
+    }
   }
   return _hashFinish(h);
 }
@@ -8191,7 +10159,11 @@ bool _inlineContentEqual(MarkdownInlineNode a, MarkdownInlineNode b) {
   }
 }
 
-bool _tableRowContentEqual(List<TableCellNode> a, List<TableCellNode> b) {
+bool _tableRowContentEqual(
+  List<TableCellNode> a,
+  List<TableCellNode> b,
+  bool Function(List<MarkdownBlockNode>, List<MarkdownBlockNode>) blocksEq,
+) {
   if (identical(a, b)) {
     return true;
   }
@@ -8199,10 +10171,17 @@ bool _tableRowContentEqual(List<TableCellNode> a, List<TableCellNode> b) {
     return false;
   }
   for (int i = 0; i < a.length; i++) {
-    if (a[i].alignment != b[i].alignment ||
-        a[i].colspan != b[i].colspan ||
-        a[i]._isHtmlHeaderCell != b[i]._isHtmlHeaderCell ||
-        !_inlinesContentEqual(a[i]._children, b[i]._children)) {
+    final TableCellNode ca = a[i];
+    final TableCellNode cb = b[i];
+    if (ca.alignment != cb.alignment ||
+        ca.colspan != cb.colspan ||
+        ca._flagFacts != cb._flagFacts ||
+        !_inlinesContentEqual(ca._children, cb._children)) {
+      return false;
+    }
+    final List<MarkdownBlockNode> ba = rawTableCellBlocks(ca);
+    final List<MarkdownBlockNode> bb = rawTableCellBlocks(cb);
+    if ((ba.isNotEmpty || bb.isNotEmpty) && !blocksEq(ba, bb)) {
       return false;
     }
   }
@@ -8212,6 +10191,7 @@ bool _tableRowContentEqual(List<TableCellNode> a, List<TableCellNode> b) {
 bool _tableRowsContentEqual(
   List<List<TableCellNode>> a,
   List<List<TableCellNode>> b,
+  bool Function(List<MarkdownBlockNode>, List<MarkdownBlockNode>) blocksEq,
 ) {
   if (identical(a, b)) {
     return true;
@@ -8220,7 +10200,26 @@ bool _tableRowsContentEqual(
     return false;
   }
   for (int i = 0; i < a.length; i++) {
-    if (!_tableRowContentEqual(a[i], b[i])) {
+    if (!_tableRowContentEqual(a[i], b[i], blocksEq)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+bool _nestedBlockListsContentEqual(
+  List<List<MarkdownBlockNode>> a,
+  List<List<MarkdownBlockNode>> b,
+  bool Function(List<MarkdownBlockNode>, List<MarkdownBlockNode>) blocksEq,
+) {
+  if (identical(a, b)) {
+    return true;
+  }
+  if (a.length != b.length) {
+    return false;
+  }
+  for (int i = 0; i < a.length; i++) {
+    if (!blocksEq(a[i], b[i])) {
       return false;
     }
   }
@@ -8383,6 +10382,9 @@ bool _blockFieldsContentEqual(
   bool Function(List<MarkdownBlockNode>, List<MarkdownBlockNode>) blocksEq, {
   bool compareHeadingSlugs = true,
 }) {
+  if (!_sameHtmlInheritedContext(a, b)) {
+    return false;
+  }
   switch (a) {
     case FrontmatterNode():
       return b is FrontmatterNode && a.frontmatter == b.frontmatter;
@@ -8396,6 +10398,7 @@ bool _blockFieldsContentEqual(
           _inlinesContentEqual(a._children, b._children);
     case ParagraphNode():
       return b is ParagraphNode &&
+          a._flagFacts == b._flagFacts &&
           _inlinesContentEqual(a._children, b._children);
     case CodeBlockNode():
       return b is CodeBlockNode &&
@@ -8427,8 +10430,9 @@ bool _blockFieldsContentEqual(
           a._omittedRowCount == b._omittedRowCount &&
           _intListsEqual(_tableRowScopesOf(a), _tableRowScopesOf(b)) &&
           _listEquals(a._alignments, b._alignments) &&
-          _tableRowContentEqual(a._headers, b._headers) &&
-          _tableRowsContentEqual(a._rows, b._rows);
+          _nestedBlockListsContentEqual(a._captions, b._captions, blocksEq) &&
+          _tableRowContentEqual(a._headers, b._headers, blocksEq) &&
+          _tableRowsContentEqual(a._rows, b._rows, blocksEq);
     case ThematicBreakNode():
       return b is ThematicBreakNode;
     case HtmlBlockNode():
@@ -8555,6 +10559,106 @@ Object _reboundListContainerIdentity(
   _allChildIdentitiesPreserved(prevChildren, reboundChildren),
 );
 
+List<List<MarkdownBlockNode>> _toUniformFrozenNestedBlocks(
+  List<List<MarkdownBlockNode>> lists,
+) {
+  if (lists.isEmpty) {
+    return _emptyFrozenDefBodies;
+  }
+  if (lists is UnmodifiableListView<List<MarkdownBlockNode>>) {
+    return lists;
+  }
+  return UnmodifiableListView<List<MarkdownBlockNode>>(
+    List<List<MarkdownBlockNode>>.generate(
+      lists.length,
+      (int i) => _toUniformFrozenList(lists[i], emptyFrozenBlockList),
+      growable: false,
+    ),
+  );
+}
+
+({List<TableCellNode> cells, bool changed, bool identitiesPreserved})
+_rebindMatchedTableCells(
+  List<TableCellNode> prevCells,
+  List<TableCellNode> nextCells,
+) {
+  List<TableCellNode>? out;
+  bool identitiesPreserved = true;
+  for (int i = 0; i < prevCells.length; i++) {
+    final TableCellNode pCell = prevCells[i];
+    final TableCellNode nCell = nextCells[i];
+    final List<MarkdownBlockNode> pBlocks = pCell.blocks;
+    final List<MarkdownBlockNode> nBlocks = nCell.blocks;
+    if (pBlocks.isEmpty && nBlocks.isEmpty) {
+      if (pCell != nCell) {
+        out ??= List<TableCellNode>.of(prevCells);
+        out[i] = nCell;
+      }
+      continue;
+    }
+    final List<MarkdownBlockNode> reboundBlocks = _rebindMatchedBlockList(
+      pBlocks,
+      nBlocks,
+    );
+    if (identitiesPreserved &&
+        !_allChildIdentitiesPreserved(pBlocks, reboundBlocks)) {
+      identitiesPreserved = false;
+    }
+    if (!identical(reboundBlocks, pBlocks) ||
+        pCell.span != nCell.span ||
+        pCell.alignment != nCell.alignment ||
+        pCell.colspan != nCell.colspan ||
+        pCell._flagFacts != nCell._flagFacts ||
+        !_listEquals(pCell.children, nCell.children)) {
+      out ??= List<TableCellNode>.of(prevCells);
+      out[i] = rebindFrozenTableCell(
+        nCell,
+        children: _toUniformFrozenList(nCell.children, emptyFrozenInlineList),
+        blocks: reboundBlocks,
+      );
+    }
+  }
+  return (
+    cells: out == null
+        ? _toUniformFrozenList(prevCells, emptyFrozenTableCellList)
+        : _toUniformFrozenList(out, emptyFrozenTableCellList),
+    changed: out != null,
+    identitiesPreserved: identitiesPreserved,
+  );
+}
+
+({List<TableCellNode> cells, bool changed}) _rebindTableCellsIds(
+  List<TableCellNode> cells,
+  String Function(String currentId) allocateId,
+) {
+  List<TableCellNode>? out;
+  for (int i = 0; i < cells.length; i++) {
+    final TableCellNode cell = cells[i];
+    final List<MarkdownBlockNode> blocks = cell.blocks;
+    if (blocks.isEmpty) {
+      continue;
+    }
+    final List<MarkdownBlockNode> rebound = _rebindBlockListIds(
+      blocks,
+      allocateId,
+    );
+    if (!identical(rebound, blocks)) {
+      out ??= List<TableCellNode>.of(cells);
+      out[i] = rebindFrozenTableCell(
+        cell,
+        children: _toUniformFrozenList(cell.children, emptyFrozenInlineList),
+        blocks: rebound,
+      );
+    }
+  }
+  return (
+    cells: out == null
+        ? _toUniformFrozenList(cells, emptyFrozenTableCellList)
+        : _toUniformFrozenList(out, emptyFrozenTableCellList),
+    changed: out != null,
+  );
+}
+
 /// Package-internal helper transferring [prev]'s `blockId` and, when every
 /// child preserves its `contentIdentity` (and any HTML resolution config
 /// matches), `contentIdentity` recursively onto [next]'s exact [SourceSpan]s
@@ -8566,10 +10670,23 @@ MarkdownBlockNode rebindMatchedBlock(
   if (identical(prev, next)) {
     return prev;
   }
+  final bool nextHasAttachment =
+      _anyRunAttachmentWritten && htmlRunAttachmentOf(next) != null;
+  return carryRunAttachment(
+    next,
+    _rebindMatchedBlockBody(prev, next, nextHasAttachment),
+  );
+}
+
+MarkdownBlockNode _rebindMatchedBlockBody(
+  MarkdownBlockNode prev,
+  MarkdownBlockNode next,
+  bool nextHasAttachment,
+) {
   switch (prev) {
     case FrontmatterNode():
       next as FrontmatterNode;
-      if (prev.span == next.span) {
+      if (!nextHasAttachment && prev.span == next.span) {
         return prev;
       }
       return FrontmatterNode._frozen(
@@ -8580,7 +10697,8 @@ MarkdownBlockNode rebindMatchedBlock(
       );
     case HeadingNode():
       next as HeadingNode;
-      if (prev.span == next.span &&
+      if (!nextHasAttachment &&
+          prev.span == next.span &&
           prev._childOffsetDelta == next._childOffsetDelta &&
           prev._childLineDelta == next._childLineDelta &&
           (isHeadingSlugResolved(prev) || !isHeadingSlugResolved(next)) &&
@@ -8617,7 +10735,9 @@ MarkdownBlockNode rebindMatchedBlock(
       );
     case ParagraphNode():
       next as ParagraphNode;
-      if (prev.span == next.span &&
+      if (!nextHasAttachment &&
+          prev.span == next.span &&
+          prev._flagFacts == next._flagFacts &&
           prev._childOffsetDelta == next._childOffsetDelta &&
           prev._childLineDelta == next._childLineDelta &&
           _listEquals(prev._children, next._children)) {
@@ -8628,6 +10748,7 @@ MarkdownBlockNode rebindMatchedBlock(
           blockId: prev.blockId,
           children: _toUniformFrozenList(next._children, emptyFrozenInlineList),
           span: next.span,
+          kind: next._kindCode,
           contentIdentity: prev.contentIdentity,
         );
       }
@@ -8637,11 +10758,13 @@ MarkdownBlockNode rebindMatchedBlock(
         span: next.span,
         childOffsetDelta: next._childOffsetDelta,
         childLineDelta: next._childLineDelta,
+        flags: next._flags,
         contentIdentity: prev.contentIdentity,
       );
     case CodeBlockNode():
       next as CodeBlockNode;
-      if (prev.span == next.span &&
+      if (!nextHasAttachment &&
+          prev.span == next.span &&
           prev.codeUnitOffset == next.codeUnitOffset &&
           prev.isFenceClosed == next.isFenceClosed) {
         return prev;
@@ -8664,7 +10787,9 @@ MarkdownBlockNode rebindMatchedBlock(
         prevChildren,
         next.children,
       );
-      if (identical(rebound, prevChildren) && prev.span == next.span) {
+      if (!nextHasAttachment &&
+          identical(rebound, prevChildren) &&
+          prev.span == next.span) {
         return prev;
       }
       return BlockQuoteNode._frozen(
@@ -8685,7 +10810,9 @@ MarkdownBlockNode rebindMatchedBlock(
         prevChildren,
         next.children,
       );
-      if (identical(rebound, prevChildren) && prev.span == next.span) {
+      if (!nextHasAttachment &&
+          identical(rebound, prevChildren) &&
+          prev.span == next.span) {
         return prev;
       }
       return AlertNode._frozen(
@@ -8715,7 +10842,9 @@ MarkdownBlockNode rebindMatchedBlock(
           reboundItems[i] = rItem;
         }
       }
-      if (reboundItems == null && prev.span == next.span) {
+      if (!nextHasAttachment &&
+          reboundItems == null &&
+          prev.span == next.span) {
         return prev;
       }
       final List<ListItemNode> finalItems = _toUniformFrozenList(
@@ -8744,7 +10873,8 @@ MarkdownBlockNode rebindMatchedBlock(
         prevChildren,
         next.children,
       );
-      if (identical(rebound, prevChildren) &&
+      if (!nextHasAttachment &&
+          identical(rebound, prevChildren) &&
           prev.span == next.span &&
           prev._stateFacts == next._stateFacts) {
         return prev;
@@ -8762,39 +10892,115 @@ MarkdownBlockNode rebindMatchedBlock(
       );
     case TableNode():
       next as TableNode;
-      if (prev.span == next.span &&
-          prev._omittedRowCount == next._omittedRowCount &&
-          prev._childOffsetDelta == next._childOffsetDelta &&
-          prev._childLineDelta == next._childLineDelta &&
-          _intListsEqual(_tableRowScopesOf(prev), _tableRowScopesOf(next)) &&
-          _listEquals(prev._headers, next._headers) &&
-          _nestedCellListEquals(prev._rows, next._rows)) {
-        return prev;
-      }
-      if (next._childOffsetDelta == 0 && next._childLineDelta == 0) {
+      final bool hasNestedBlocks =
+          tableHoldsBlocks(prev) || tableHoldsBlocks(next);
+      if (!hasNestedBlocks) {
+        if (!nextHasAttachment &&
+            prev.span == next.span &&
+            prev._omittedRowCount == next._omittedRowCount &&
+            prev._childOffsetDelta == next._childOffsetDelta &&
+            prev._childLineDelta == next._childLineDelta &&
+            _intListsEqual(_tableRowScopesOf(prev), _tableRowScopesOf(next)) &&
+            _listEquals(prev._headers, next._headers) &&
+            _nestedCellListEquals(prev._rows, next._rows)) {
+          return prev;
+        }
+        if (next._childOffsetDelta == 0 && next._childLineDelta == 0) {
+          return rebindFrozenTable(
+            next,
+            blockId: prev.blockId,
+            alignments: _toUniformFrozenList(
+              next._alignments,
+              _emptyFrozenTableAlignments,
+            ),
+            headers: _toUniformFrozenList(
+              next._headers,
+              emptyFrozenTableCellList,
+            ),
+            rows: _toUniformFrozenTableRows(next._rows),
+            captions: _toUniformFrozenNestedBlocks(next._captions),
+            contentIdentity: prev.contentIdentity,
+          );
+        }
         return rebindFrozenTable(
           next,
           blockId: prev.blockId,
-          alignments: _toUniformFrozenList(
-            next._alignments,
-            _emptyFrozenTableAlignments,
-          ),
-          headers: _toUniformFrozenList(
-            next._headers,
-            emptyFrozenTableCellList,
-          ),
-          rows: _toUniformFrozenTableRows(next._rows),
           contentIdentity: prev.contentIdentity,
         );
+      }
+      bool childrenPreservedIdentity = true;
+      final List<List<MarkdownBlockNode>> prevCaptions = prev.captions;
+      final List<List<MarkdownBlockNode>> nextCaptions = next.captions;
+      List<List<MarkdownBlockNode>>? reboundCaptions;
+      for (int c = 0; c < prevCaptions.length; c++) {
+        final List<MarkdownBlockNode> reboundCap = _rebindMatchedBlockList(
+          prevCaptions[c],
+          nextCaptions[c],
+        );
+        if (!identical(reboundCap, prevCaptions[c])) {
+          reboundCaptions ??= List<List<MarkdownBlockNode>>.of(prevCaptions);
+          reboundCaptions[c] = reboundCap;
+          if (childrenPreservedIdentity &&
+              !_allChildIdentitiesPreserved(prevCaptions[c], reboundCap)) {
+            childrenPreservedIdentity = false;
+          }
+        }
+      }
+      final ({
+        List<TableCellNode> cells,
+        bool changed,
+        bool identitiesPreserved,
+      })
+      reboundHeaders = _rebindMatchedTableCells(prev.headers, next.headers);
+      if (!reboundHeaders.identitiesPreserved) {
+        childrenPreservedIdentity = false;
+      }
+      final List<List<TableCellNode>> prevRows = prev.rows;
+      final List<List<TableCellNode>> nextRows = next.rows;
+      List<List<TableCellNode>>? reboundRows;
+      for (int r = 0; r < prevRows.length; r++) {
+        final ({
+          List<TableCellNode> cells,
+          bool changed,
+          bool identitiesPreserved,
+        })
+        res = _rebindMatchedTableCells(prevRows[r], nextRows[r]);
+        if (!res.identitiesPreserved) {
+          childrenPreservedIdentity = false;
+        }
+        if (res.changed) {
+          reboundRows ??= List<List<TableCellNode>>.of(prevRows);
+          reboundRows[r] = res.cells;
+        }
+      }
+      if (!nextHasAttachment &&
+          reboundCaptions == null &&
+          !reboundHeaders.changed &&
+          reboundRows == null &&
+          prev.span == next.span &&
+          prev._omittedRowCount == next._omittedRowCount &&
+          _intListsEqual(_tableRowScopesOf(prev), _tableRowScopesOf(next))) {
+        return prev;
       }
       return rebindFrozenTable(
         next,
         blockId: prev.blockId,
-        contentIdentity: prev.contentIdentity,
+        alignments: _toUniformFrozenList(
+          next._alignments,
+          _emptyFrozenTableAlignments,
+        ),
+        headers: reboundHeaders.cells,
+        rows: _toUniformFrozenTableRows(reboundRows ?? prevRows),
+        captions: _toUniformFrozenNestedBlocks(reboundCaptions ?? prevCaptions),
+        contentIdentity: _reboundContainerIdentity(
+          prev,
+          next,
+          childrenPreservedIdentity,
+        ),
       );
     case ThematicBreakNode():
       next as ThematicBreakNode;
-      if (prev.span == next.span) {
+      if (!nextHasAttachment && prev.span == next.span) {
         return prev;
       }
       return ThematicBreakNode._frozen(
@@ -8817,7 +11023,10 @@ MarkdownBlockNode rebindMatchedBlock(
             sameConfig &&
             prev._preResolved != null &&
             sameResolvedHtmlHeadingSlugs(prev._preResolved, next._preResolved);
-        if (slugsMatch && sameMap && prev.span == next.span) {
+        if (!nextHasAttachment &&
+            slugsMatch &&
+            sameMap &&
+            prev.span == next.span) {
           return prev;
         }
         if (!sameConfig &&
@@ -8841,7 +11050,10 @@ MarkdownBlockNode rebindMatchedBlock(
               : next.contentIdentity,
         );
       }
-      if (sameConfig && sameMap && prev.span == next.span) {
+      if (!nextHasAttachment &&
+          sameConfig &&
+          sameMap &&
+          prev.span == next.span) {
         return prev;
       }
       if (!sameConfig &&
@@ -8864,7 +11076,8 @@ MarkdownBlockNode rebindMatchedBlock(
         next.children,
       );
       final List<MarkdownInlineNode> nextSummary = next.summaryInlines;
-      if (identical(rebound, prevChildren) &&
+      if (!nextHasAttachment &&
+          identical(rebound, prevChildren) &&
           prev.span == next.span &&
           prev._summaryFlags == next._summaryFlags &&
           _listEquals(prev.summaryInlines, nextSummary)) {
@@ -8892,7 +11105,8 @@ MarkdownBlockNode rebindMatchedBlock(
         prevChildren,
         next.children,
       );
-      if (identical(rebound, prevChildren) &&
+      if (!nextHasAttachment &&
+          identical(rebound, prevChildren) &&
           prev.span == next.span &&
           prev._anchorId == next._anchorId &&
           prev._flagFacts == next._flagFacts) {
@@ -8917,7 +11131,8 @@ MarkdownBlockNode rebindMatchedBlock(
         next.children,
       );
       final List<MarkdownInlineNode> nextCaption = next.captionInlines;
-      if (identical(rebound, prevChildren) &&
+      if (!nextHasAttachment &&
+          identical(rebound, prevChildren) &&
           prev.span == next.span &&
           prev.captionPosition == next.captionPosition &&
           prev._flagFacts == next._flagFacts &&
@@ -8941,7 +11156,7 @@ MarkdownBlockNode rebindMatchedBlock(
       );
     case MathBlockNode():
       next as MathBlockNode;
-      if (prev.span == next.span) {
+      if (!nextHasAttachment && prev.span == next.span) {
         return prev;
       }
       return MathBlockNode._frozen(
@@ -8997,7 +11212,8 @@ MarkdownBlockNode rebindMatchedBlock(
           );
         }
       }
-      if (reboundGroups == null &&
+      if (!nextHasAttachment &&
+          reboundGroups == null &&
           prev.span == next.span &&
           prev._flagFacts == next._flagFacts &&
           _intListsEqual(prev._divScopes, next._divScopes)) {
@@ -9024,7 +11240,9 @@ MarkdownBlockNode rebindMatchedBlock(
         prevChildren,
         next.children,
       );
-      if (identical(rebound, prevChildren) && prev.span == next.span) {
+      if (!nextHasAttachment &&
+          identical(rebound, prevChildren) &&
+          prev.span == next.span) {
         return prev;
       }
       return FootnoteDefinitionNode._frozen(
@@ -9055,7 +11273,7 @@ MarkdownBlockNode rebindMatchedBlock(
           reboundDefs[i] = rd;
         }
       }
-      if (reboundDefs == null && prev.span == next.span) {
+      if (!nextHasAttachment && reboundDefs == null && prev.span == next.span) {
         return prev;
       }
       final List<FootnoteDefinitionNode> finalDefs = _toUniformFrozenList(
@@ -9099,16 +11317,16 @@ List<MarkdownBlockNode> _rebindBlockListIds(
 
 /// Package-internal test of whether [node] is a leaf block, one with no
 /// nested blocks of its own: frontmatter, heading, paragraph, code block,
-/// table, thematic break, HTML block or math block.
+/// block-free table, thematic break, HTML block or math block.
 bool isLeafBlock(MarkdownBlockNode node) => switch (node) {
   FrontmatterNode() ||
   HeadingNode() ||
   ParagraphNode() ||
   CodeBlockNode() ||
-  TableNode() ||
   ThematicBreakNode() ||
   HtmlBlockNode() ||
   MathBlockNode() => true,
+  TableNode() => !tableHoldsBlocks(node),
   BlockQuoteNode() ||
   AlertNode() ||
   ListNode() ||
@@ -9122,17 +11340,30 @@ bool isLeafBlock(MarkdownBlockNode node) => switch (node) {
 };
 
 /// Package-internal helper returning a leaf block (one with no nested
-/// blocks of its own: frontmatter, heading, paragraph, code block, table,
-/// thematic break, HTML block, math block) under [id], with its content,
-/// [SourceSpan] and `contentIdentity` unchanged, or the block itself when it
-/// already has [id]; `null` for a block with nested blocks. The copy of a
-/// parsed (frozen) block shares its lists, as it stands for [node] itself; a
-/// block built with a public constructor has its lists frozen as copies, so
-/// the copy's lists stay unmodifiable.
+/// blocks of its own: frontmatter, heading, paragraph, code block, block-free
+/// table, thematic break, HTML block, math block) under [id], with its
+/// content, [SourceSpan] and `contentIdentity` unchanged, or the block itself
+/// when it already has [id]; `null` for a block with nested blocks. The copy
+/// of a parsed (frozen) block shares its lists, as it stands for [node]
+/// itself; a block built with a public constructor has its lists frozen as
+/// copies, so the copy's lists stay unmodifiable.
 MarkdownBlockNode? rebindLeafBlockId(MarkdownBlockNode node, String id) =>
     _rebindLeafBlockId(node, id, shareLists: true);
 
 MarkdownBlockNode? _rebindLeafBlockId(
+  MarkdownBlockNode node,
+  String assignedId, {
+  bool shareLists = false,
+}) {
+  final MarkdownBlockNode? out = _rebindLeafBlockIdBody(
+    node,
+    assignedId,
+    shareLists: shareLists,
+  );
+  return out == null ? null : carryRunAttachment(node, out);
+}
+
+MarkdownBlockNode? _rebindLeafBlockIdBody(
   MarkdownBlockNode node,
   String assignedId, {
   bool shareLists = false,
@@ -9193,6 +11424,7 @@ MarkdownBlockNode? _rebindLeafBlockId(
               ? node._children
               : _toUniformFrozenList(node._children, emptyFrozenInlineList),
           span: node.span,
+          kind: node._kindCode,
           contentIdentity: node.contentIdentity,
         );
       }
@@ -9202,6 +11434,7 @@ MarkdownBlockNode? _rebindLeafBlockId(
         span: node.span,
         childOffsetDelta: node._childOffsetDelta,
         childLineDelta: node._childLineDelta,
+        flags: node._flags,
         contentIdentity: node.contentIdentity,
       );
     case CodeBlockNode():
@@ -9220,6 +11453,9 @@ MarkdownBlockNode? _rebindLeafBlockId(
         contentIdentity: node.contentIdentity,
       );
     case TableNode():
+      if (tableHoldsBlocks(node)) {
+        return null;
+      }
       if (assignedId == node.blockId) {
         return node;
       }
@@ -9239,6 +11475,9 @@ MarkdownBlockNode? _rebindLeafBlockId(
           rows: shareLists && node._frozen
               ? node._rows
               : _toUniformFrozenTableRows(node._rows),
+          captions: shareLists && node._frozen
+              ? node._captions
+              : _toUniformFrozenNestedBlocks(node._captions),
           contentIdentity: node.contentIdentity,
         );
       }
@@ -9304,6 +11543,14 @@ MarkdownBlockNode? _rebindLeafBlockId(
 MarkdownBlockNode rebindBlockIdsWithAllocator(
   MarkdownBlockNode node,
   String Function(String currentId) allocateId,
+) => carryRunAttachment(
+  node,
+  _rebindBlockIdsWithAllocatorBody(node, allocateId),
+);
+
+MarkdownBlockNode _rebindBlockIdsWithAllocatorBody(
+  MarkdownBlockNode node,
+  String Function(String currentId) allocateId,
 ) {
   final String assignedId = allocateId(node.blockId);
   switch (node) {
@@ -9311,11 +11558,56 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
     case HeadingNode():
     case ParagraphNode():
     case CodeBlockNode():
-    case TableNode():
     case ThematicBreakNode():
     case HtmlBlockNode():
     case MathBlockNode():
       return _rebindLeafBlockId(node, assignedId)!;
+    case TableNode():
+      if (!tableHoldsBlocks(node)) {
+        return _rebindLeafBlockId(node, assignedId)!;
+      }
+      final List<List<MarkdownBlockNode>> captions = node.captions;
+      List<List<MarkdownBlockNode>>? reboundCaptions;
+      for (int c = 0; c < captions.length; c++) {
+        final List<MarkdownBlockNode> rCap = _rebindBlockListIds(
+          captions[c],
+          allocateId,
+        );
+        if (!identical(rCap, captions[c])) {
+          reboundCaptions ??= List<List<MarkdownBlockNode>>.of(captions);
+          reboundCaptions[c] = rCap;
+        }
+      }
+      final ({List<TableCellNode> cells, bool changed}) reboundHeaders =
+          _rebindTableCellsIds(node.headers, allocateId);
+      final List<List<TableCellNode>> rows = node.rows;
+      List<List<TableCellNode>>? reboundRows;
+      for (int r = 0; r < rows.length; r++) {
+        final ({List<TableCellNode> cells, bool changed}) res =
+            _rebindTableCellsIds(rows[r], allocateId);
+        if (res.changed) {
+          reboundRows ??= List<List<TableCellNode>>.of(rows);
+          reboundRows[r] = res.cells;
+        }
+      }
+      if (assignedId == node.blockId &&
+          reboundCaptions == null &&
+          !reboundHeaders.changed &&
+          reboundRows == null) {
+        return node;
+      }
+      return rebindFrozenTable(
+        node,
+        blockId: assignedId,
+        alignments: _toUniformFrozenList(
+          node._alignments,
+          _emptyFrozenTableAlignments,
+        ),
+        headers: reboundHeaders.cells,
+        rows: _toUniformFrozenTableRows(reboundRows ?? rows),
+        captions: _toUniformFrozenNestedBlocks(reboundCaptions ?? captions),
+        contentIdentity: node.contentIdentity,
+      );
     case BlockQuoteNode():
       final List<MarkdownBlockNode> children = node.children;
       final List<MarkdownBlockNode> rebound = _rebindBlockListIds(
@@ -9544,10 +11836,30 @@ MarkdownBlockNode rebindBlockIdsWithAllocator(
 /// [prev] and [next] have the same `runtimeType`. A container whose children
 /// form one block list (block quote, alert, list item, details, aligned
 /// block, figure, footnote definition) takes the list [children] returns for
-/// the two child lists; a definition list or footnote section keeps [next]'s
-/// nested blocks under ids from [allocateId]; a leaf keeps its own nested
-/// content. Lists are paired by the reconciler's list plan, not here.
+/// the two child lists; a definition list, block-holding table, or footnote
+/// section keeps [next]'s nested blocks under ids from [allocateId]; a leaf
+/// keeps its own nested content. Lists are paired by the reconciler's list
+/// plan, not here.
 MarkdownBlockNode rebindChangedBlock(
+  MarkdownBlockNode prev,
+  MarkdownBlockNode next, {
+  required List<MarkdownBlockNode> Function(
+    List<MarkdownBlockNode> prevChildren,
+    List<MarkdownBlockNode> nextChildren,
+  )
+  children,
+  required String Function(String currentId) allocateId,
+}) => carryRunAttachment(
+  next,
+  _rebindChangedBlockBody(
+    prev,
+    next,
+    children: children,
+    allocateId: allocateId,
+  ),
+);
+
+MarkdownBlockNode _rebindChangedBlockBody(
   MarkdownBlockNode prev,
   MarkdownBlockNode next, {
   required List<MarkdownBlockNode> Function(
@@ -9654,6 +11966,7 @@ MarkdownBlockNode rebindChangedBlock(
         span: next.span,
         contentIdentity: identity,
       );
+    case TableNode():
     case DefinitionListNode():
     case FootnoteSectionNode():
       final String nextId = next.blockId;
@@ -9665,7 +11978,6 @@ MarkdownBlockNode rebindChangedBlock(
     case HeadingNode():
     case ParagraphNode():
     case CodeBlockNode():
-    case TableNode():
     case ThematicBreakNode():
     case HtmlBlockNode():
     case MathBlockNode():

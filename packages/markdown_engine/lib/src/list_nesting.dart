@@ -292,15 +292,20 @@ List<MarkdownBlockNode>? _nestChildren(
 }
 
 /// [list] with the over-deep lists inside its items placed, given the lists
-/// [around] it. Its own kind, numbering and tightness are kept, and every
-/// item hoisted into it takes them.
+/// [around] it. Its own kind, numbering and tightness are kept; each item
+/// hoisted into it keeps its own effective tightness via [ListItemNode.tight]
+/// when that differs from [list]'s tightness.
 ListNode _nestList(ListNode list, ListAncestry around) {
   final ListAncestry inside = around.enter(ordered: list.ordered);
   final List<ListItemNode> items = list.items;
   List<ListItemNode>? out;
   for (int i = 0; i < items.length; i++) {
     final ListItemNode item = items[i];
-    final List<ListItemNode>? placed = _nestItem(item, inside);
+    final List<ListItemNode>? placed = _nestItem(
+      item,
+      inside,
+      hostTight: list.tight,
+    );
     if (placed == null) {
       out?.add(item);
       continue;
@@ -322,16 +327,37 @@ ListNode _nestList(ListNode list, ListAncestry around) {
   );
 }
 
+/// Returns [item] with its [ListItemNode.tight] override set to [itemTight]
+/// when [itemTight] differs from [hostTight], or cleared to `null` when it
+/// matches [hostTight].
+ListItemNode _hoistItemTightness(
+  ListItemNode item,
+  bool itemTight,
+  bool hostTight,
+) {
+  final bool? desired = itemTight == hostTight ? null : itemTight;
+  if (item.tight == desired) {
+    return item;
+  }
+  return rebindFrozenListItem(item, tight: desired);
+}
+
 /// The items [item] becomes in the list that holds it, whose ancestry
-/// (that list included) is [inside], or null when it stays as it is.
+/// (that list included) is [inside] and whose tightness is [hostTight], or
+/// null when it stays as it is.
 ///
 /// Each over-deep list among [item]'s children is spliced out
 /// ([ListPlacement.spliceIntoParentList]): its items follow the item that
 /// held it. That item keeps the blocks before the list and ends where the
 /// list starts; the blocks after it join the last spliced item, which then
 /// ends where [item] ended.
-List<ListItemNode>? _nestItem(ListItemNode item, ListAncestry inside) {
+List<ListItemNode>? _nestItem(
+  ListItemNode item,
+  ListAncestry inside, {
+  required bool hostTight,
+}) {
   final List<MarkdownBlockNode> children = item.children;
+  final bool itemTight = item.tight ?? hostTight;
   List<ListItemNode>? out;
   // The item the next block joins, the blocks it holds so far when they
   // differ from its own, and whether a later block joined it.
@@ -347,18 +373,37 @@ List<ListItemNode>? _nestItem(ListItemNode item, ListAncestry inside) {
       out ??= <ListItemNode>[];
       if (identical(current, item)) {
         out.add(
-          _close(item, currentChildren ?? children.sublist(0, i), child.span),
+          _close(
+            item,
+            currentChildren ?? children.sublist(0, i),
+            child.span,
+            tight: item.tight,
+          ),
         );
       } else if (currentGrew) {
-        out.add(_close(current, currentChildren!, child.span));
+        out.add(
+          _close(
+            current,
+            currentChildren!,
+            child.span,
+            tight: !itemTight ? (hostTight ? false : null) : current.tight,
+          ),
+        );
       } else {
         out.add(current);
       }
       final List<ListItemNode> hoisted = placed.items;
       for (int k = 0; k < hoisted.length - 1; k++) {
-        out.add(hoisted[k]);
+        out.add(
+          _hoistItemTightness(hoisted[k], placed.isItemTight(k), hostTight),
+        );
       }
-      current = hoisted[hoisted.length - 1];
+      final int lastIndex = hoisted.length - 1;
+      current = _hoistItemTightness(
+        hoisted[lastIndex],
+        placed.isItemTight(lastIndex),
+        hostTight,
+      );
       currentChildren = null;
       currentGrew = false;
       continue;
@@ -396,6 +441,7 @@ List<ListItemNode>? _nestItem(ListItemNode item, ListAncestry inside) {
           startLine: s.startLine,
           endLine: item.span.endLine,
         ),
+        tight: !itemTight ? (hostTight ? false : null) : current.tight,
       ),
     );
   } else {
@@ -410,8 +456,9 @@ List<ListItemNode>? _nestItem(ListItemNode item, ListAncestry inside) {
 ListItemNode _close(
   ListItemNode item,
   List<MarkdownBlockNode> children,
-  SourceSpan list,
-) {
+  SourceSpan list, {
+  required bool? tight,
+}) {
   final SourceSpan s = item.span;
   return rebindFrozenListItem(
     item,
@@ -422,5 +469,6 @@ ListItemNode _close(
       startLine: s.startLine,
       endLine: list.startLine > s.startLine ? list.startLine - 1 : s.startLine,
     ),
+    tight: tight,
   );
 }

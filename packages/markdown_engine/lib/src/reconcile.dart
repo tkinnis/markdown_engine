@@ -5,6 +5,8 @@ import 'package:meta/meta.dart';
 import 'ast.dart';
 import 'ast_walkers.dart' show blockContainsHeading;
 import 'document.dart';
+import 'html_block_parser.dart'
+    show ResolvedHtmlFragment, withResolvedHtmlFragmentBlocks;
 import 'inline_parser.dart' show FallbackIdCarryOver;
 import 'options.dart';
 
@@ -450,19 +452,22 @@ MarkdownBlockNode _pairChangedBlock(
 }
 
 /// The reconciliation of one container's child blocks: exact matches,
-/// positional pairs and the plans of the lists left unmatched.
+/// positional pairs, unmatched list plans, and any unmatched nested footnote
+/// section plan.
 final class _ChildBlocksPlan {
   _ChildBlocksPlan({
     required this.prevChildren,
     required this.nextChildren,
     required this.matchPrevForNext,
     required this.childListPlans,
+    this.childFootnoteSectionPlan,
   });
 
   final List<MarkdownBlockNode> prevChildren;
   final List<MarkdownBlockNode> nextChildren;
   final Int32List matchPrevForNext;
   final Map<int, _PendingListReconcile> childListPlans;
+  final _PendingFootnoteSectionReconcile? childFootnoteSectionPlan;
 
   void reservePreservedIds(_IdReservationState state) {
     for (int n = 0; n < nextChildren.length; n++) {
@@ -476,6 +481,7 @@ final class _ChildBlocksPlan {
     for (final _PendingListReconcile plan in childListPlans.values) {
       plan.reservePreservedIds(state);
     }
+    childFootnoteSectionPlan?.reservePreservedIds(state);
   }
 
   List<MarkdownBlockNode> materialize(
@@ -500,6 +506,10 @@ final class _ChildBlocksPlan {
         final _PendingListReconcile? childPlan = childListPlans[n];
         if (childPlan != null) {
           return childPlan.materialize(allocateFreshId);
+        }
+        if (childFootnoteSectionPlan != null &&
+            childFootnoteSectionPlan!.nextIndex == n) {
+          return childFootnoteSectionPlan!.materialize(allocateFreshId);
         }
         return rebindBlockIdsWithAllocator(nextChildren[n], allocateFreshId);
       },
@@ -537,16 +547,33 @@ _ChildBlocksPlan _planChildBlocks(
 
   final Map<int, _PendingListReconcile> childListPlans =
       <int, _PendingListReconcile>{};
+  _PendingFootnoteSectionReconcile? childFootnoteSectionPlan;
   if (window.prefixLen <= window.prevEnd &&
       window.prefixLen <= window.nextEnd) {
-    final List<int> pLists = <int>[
-      for (int p = window.prefixLen; p <= window.prevEnd; p++)
-        if (prevUsed[p] == 0 && prevChildren[p] is ListNode) p,
-    ];
-    final List<int> nLists = <int>[
-      for (int n = window.prefixLen; n <= window.nextEnd; n++)
-        if (matchPrevForNext[n] == _unmatched && nextChildren[n] is ListNode) n,
-    ];
+    final List<int> pLists = <int>[];
+    int prevFnSecIdx = -1;
+    for (int p = window.prefixLen; p <= window.prevEnd; p++) {
+      if (prevUsed[p] == 0) {
+        final MarkdownBlockNode b = prevChildren[p];
+        if (b is ListNode) {
+          pLists.add(p);
+        } else if (b is FootnoteSectionNode && prevFnSecIdx < 0) {
+          prevFnSecIdx = p;
+        }
+      }
+    }
+    final List<int> nLists = <int>[];
+    int nextFnSecIdx = -1;
+    for (int n = window.prefixLen; n <= window.nextEnd; n++) {
+      if (matchPrevForNext[n] == _unmatched) {
+        final MarkdownBlockNode b = nextChildren[n];
+        if (b is ListNode) {
+          nLists.add(n);
+        } else if (b is FootnoteSectionNode && nextFnSecIdx < 0) {
+          nextFnSecIdx = n;
+        }
+      }
+    }
     if (pLists.isNotEmpty && nLists.isNotEmpty) {
       _planUnmatchedListReconciliation(
         prevBlocks: prevChildren,
@@ -558,6 +585,14 @@ _ChildBlocksPlan _planChildBlocks(
         telemetry: telemetry,
       );
     }
+    if (prevFnSecIdx >= 0 && nextFnSecIdx >= 0) {
+      childFootnoteSectionPlan = _planFootnoteSectionReconcile(
+        prevChildren[prevFnSecIdx] as FootnoteSectionNode,
+        nextChildren[nextFnSecIdx] as FootnoteSectionNode,
+        nextFnSecIdx,
+        telemetry,
+      );
+    }
   }
 
   return _ChildBlocksPlan(
@@ -565,6 +600,7 @@ _ChildBlocksPlan _planChildBlocks(
     nextChildren: nextChildren,
     matchPrevForNext: matchPrevForNext,
     childListPlans: childListPlans,
+    childFootnoteSectionPlan: childFootnoteSectionPlan,
   );
 }
 
@@ -586,60 +622,12 @@ final class _IdReservationState {
     if (gen > maxGen) {
       maxGen = gen;
     }
-    switch (b) {
-      case FrontmatterNode():
-      case HeadingNode():
-      case ParagraphNode():
-      case CodeBlockNode():
-      case TableNode():
-      case ThematicBreakNode():
-      case HtmlBlockNode():
-      case MathBlockNode():
-        break;
-      case BlockQuoteNode():
-        for (final MarkdownBlockNode c in rawBlockQuoteChildren(b)) {
-          collect(c);
-        }
-      case AlertNode():
-        for (final MarkdownBlockNode c in rawAlertChildren(b)) {
-          collect(c);
-        }
-      case ListNode():
-        for (final ListItemNode item in rawListItems(b)) {
-          collect(item);
-        }
-      case ListItemNode():
-        for (final MarkdownBlockNode c in rawListItemChildren(b)) {
-          collect(c);
-        }
-      case DetailsBlockNode():
-        for (final MarkdownBlockNode c in rawDetailsChildren(b)) {
-          collect(c);
-        }
-      case AlignedBlockNode():
-        for (final MarkdownBlockNode c in rawAlignedChildren(b)) {
-          collect(c);
-        }
-      case FigureBlockNode():
-        for (final MarkdownBlockNode c in rawFigureChildren(b)) {
-          collect(c);
-        }
-      case DefinitionListNode():
-        for (final DefinitionGroup g in rawDefinitionGroups(b)) {
-          for (final List<MarkdownBlockNode> def in rawDefinitionBodies(g)) {
-            for (final MarkdownBlockNode c in def) {
-              collect(c);
-            }
-          }
-        }
-      case FootnoteDefinitionNode():
-        for (final MarkdownBlockNode c in rawFootnoteDefChildren(b)) {
-          collect(c);
-        }
-      case FootnoteSectionNode():
-        for (final FootnoteDefinitionNode d in rawFootnoteSectionDefs(b)) {
-          collect(d);
-        }
+    forEachChildBlockList(b, _collectList);
+  }
+
+  void _collectList(List<MarkdownBlockNode> list) {
+    for (int i = 0; i < list.length; i++) {
+      collect(list[i]);
     }
   }
 
@@ -775,10 +763,300 @@ final class _IdReservationState {
   final List<MarkdownBlockNode> finalBlocks = outBlocks == null
       ? nextBlocks
       : freezeFreshList(outBlocks);
+  assert(
+    debugVerifyAttachmentsCarried(nextBlocks, finalBlocks),
+    'reconcileBlockSlice must preserve run attachments and inherited contexts',
+  );
   final int effectiveGen = state.allocatedFreshId
       ? state.nextIdGen
       : state.maxGen;
   return (blocks: finalBlocks, nextIdGen: effectiveGen);
+}
+
+MarkdownBlockNode _replaceBlockAtIndexPath(
+  MarkdownBlockNode container,
+  List<int> path,
+  int depth,
+  MarkdownBlockNode replacement, {
+  required bool keepIdentity,
+}) {
+  final int targetIndex = path[depth];
+  final bool atLeaf = depth == path.length - 1;
+  final Object? nextIdentity = keepIdentity ? container.contentIdentity : null;
+
+  List<MarkdownBlockNode> replaceInList(List<MarkdownBlockNode> children) {
+    final List<MarkdownBlockNode> copy = List<MarkdownBlockNode>.of(children);
+    copy[targetIndex] = atLeaf
+        ? replacement
+        : _replaceBlockAtIndexPath(
+            children[targetIndex],
+            path,
+            depth + 1,
+            replacement,
+            keepIdentity: keepIdentity,
+          );
+    return freezeFreshList(copy);
+  }
+
+  final MarkdownBlockNode rebuilt;
+  switch (container) {
+    case BlockQuoteNode():
+      rebuilt = createFrozenBlockQuoteNode(
+        blockId: container.blockId,
+        children: replaceInList(container.children),
+        span: container.span,
+        contentIdentity: nextIdentity,
+      );
+    case AlertNode():
+      rebuilt = createFrozenAlertNode(
+        blockId: container.blockId,
+        kind: container.kind,
+        title: container.title,
+        children: replaceInList(container.children),
+        span: container.span,
+        contentIdentity: nextIdentity,
+      );
+    case ListNode():
+      final List<ListItemNode> items = container.items;
+      final List<ListItemNode> copy = List<ListItemNode>.of(items);
+      copy[targetIndex] =
+          (atLeaf
+                  ? replacement
+                  : _replaceBlockAtIndexPath(
+                      items[targetIndex],
+                      path,
+                      depth + 1,
+                      replacement,
+                      keepIdentity: keepIdentity,
+                    ))
+              as ListItemNode;
+      rebuilt = createFrozenListNode(
+        blockId: container.blockId,
+        ordered: container.ordered,
+        start: container.start,
+        tight: container.tight,
+        delimiter: container.delimiter,
+        items: freezeFreshList(copy),
+        span: container.span,
+        contentIdentity: nextIdentity,
+      );
+    case ListItemNode():
+      rebuilt = rebindFrozenListItem(
+        container,
+        children: replaceInList(container.children),
+        contentIdentity: nextIdentity,
+      );
+    case DetailsBlockNode():
+      rebuilt = rebindFrozenDetailsBlock(
+        container,
+        children: replaceInList(container.children),
+        summaryInlines: container.summaryInlines,
+        contentIdentity: nextIdentity,
+      );
+    case AlignedBlockNode():
+      rebuilt = rebindFrozenAlignedBlock(
+        container,
+        children: replaceInList(container.children),
+        contentIdentity: nextIdentity,
+      );
+    case FigureBlockNode():
+      rebuilt = rebindFrozenFigure(
+        container,
+        children: replaceInList(container.children),
+        captionInlines: container.captionInlines,
+        contentIdentity: nextIdentity,
+      );
+    case FootnoteDefinitionNode():
+      rebuilt = createFrozenFootnoteDefinitionNode(
+        blockId: container.blockId,
+        label: container.label,
+        index: container.index,
+        referenceCount: container.referenceCount,
+        children: replaceInList(container.children),
+        span: container.span,
+        contentIdentity: nextIdentity,
+      );
+    case HtmlBlockNode():
+      final ResolvedHtmlFragment pre = rawPreResolvedHtmlFragment(container)!;
+      final List<MarkdownBlockNode> blocks = container.resolvedBlocks;
+      final List<MarkdownBlockNode> copy = List<MarkdownBlockNode>.of(blocks);
+      copy[targetIndex] = atLeaf
+          ? replacement
+          : _replaceBlockAtIndexPath(
+              blocks[targetIndex],
+              path,
+              depth + 1,
+              replacement,
+              keepIdentity: keepIdentity,
+            );
+      rebuilt = rebindFrozenHtmlBlock(
+        container,
+        preResolved: withResolvedHtmlFragmentBlocks(pre, freezeFreshList(copy)),
+        childOffsetDelta: 0,
+        childLineDelta: 0,
+        contentIdentity: nextIdentity,
+      );
+    case DefinitionListNode():
+      int remaining = targetIndex;
+      final List<DefinitionGroup> groups = container.groups;
+      final List<DefinitionGroup> nextGroups = List<DefinitionGroup>.of(groups);
+      for (int gi = 0; gi < groups.length; gi++) {
+        final DefinitionGroup g = groups[gi];
+        final List<List<MarkdownBlockNode>> defs = g.definitions;
+        bool replaced = false;
+        for (int di = 0; di < defs.length; di++) {
+          final List<MarkdownBlockNode> def = defs[di];
+          if (remaining < def.length) {
+            final List<MarkdownBlockNode> defCopy = List<MarkdownBlockNode>.of(
+              def,
+            );
+            defCopy[remaining] = atLeaf
+                ? replacement
+                : _replaceBlockAtIndexPath(
+                    def[remaining],
+                    path,
+                    depth + 1,
+                    replacement,
+                    keepIdentity: keepIdentity,
+                  );
+            final List<List<MarkdownBlockNode>> nextDefs =
+                List<List<MarkdownBlockNode>>.of(defs);
+            nextDefs[di] = freezeFreshList(defCopy);
+            nextGroups[gi] = rebindFrozenDefinitionGroup(
+              g,
+              term: g.term,
+              definitions: freezeFreshList(nextDefs),
+            );
+            replaced = true;
+            break;
+          }
+          remaining -= def.length;
+        }
+        if (replaced) {
+          break;
+        }
+      }
+      rebuilt = rebindFrozenDefinitionList(
+        container,
+        groups: freezeFreshList(nextGroups),
+        contentIdentity: nextIdentity,
+      );
+    case TableNode():
+      int remaining = targetIndex;
+      final List<List<MarkdownBlockNode>> captions = container.captions;
+      List<List<MarkdownBlockNode>>? nextCaptions;
+      List<TableCellNode>? nextHeaders;
+      List<List<TableCellNode>>? nextRows;
+      bool replaced = false;
+      for (int c = 0; c < captions.length; c++) {
+        final List<MarkdownBlockNode> cap = captions[c];
+        if (remaining < cap.length) {
+          final List<MarkdownBlockNode> capCopy = List<MarkdownBlockNode>.of(
+            cap,
+          );
+          capCopy[remaining] = atLeaf
+              ? replacement
+              : _replaceBlockAtIndexPath(
+                  cap[remaining],
+                  path,
+                  depth + 1,
+                  replacement,
+                  keepIdentity: keepIdentity,
+                );
+          nextCaptions = List<List<MarkdownBlockNode>>.of(captions);
+          nextCaptions[c] = freezeFreshList(capCopy);
+          replaced = true;
+          break;
+        }
+        remaining -= cap.length;
+      }
+      if (!replaced) {
+        final List<TableCellNode> headers = container.headers;
+        for (int i = 0; i < headers.length; i++) {
+          final List<MarkdownBlockNode> blocks = headers[i].blocks;
+          if (blocks.isEmpty) {
+            continue;
+          }
+          if (remaining < blocks.length) {
+            final List<MarkdownBlockNode> bCopy = List<MarkdownBlockNode>.of(
+              blocks,
+            );
+            bCopy[remaining] = atLeaf
+                ? replacement
+                : _replaceBlockAtIndexPath(
+                    blocks[remaining],
+                    path,
+                    depth + 1,
+                    replacement,
+                    keepIdentity: keepIdentity,
+                  );
+            nextHeaders = List<TableCellNode>.of(headers);
+            nextHeaders[i] = rebindFrozenTableCell(
+              headers[i],
+              blocks: freezeFreshList(bCopy),
+            );
+            replaced = true;
+            break;
+          }
+          remaining -= blocks.length;
+        }
+      }
+      if (!replaced) {
+        final List<List<TableCellNode>> rows = container.rows;
+        for (int r = 0; r < rows.length; r++) {
+          final List<TableCellNode> row = rows[r];
+          for (int c = 0; c < row.length; c++) {
+            final List<MarkdownBlockNode> blocks = row[c].blocks;
+            if (blocks.isEmpty) {
+              continue;
+            }
+            if (remaining < blocks.length) {
+              final List<MarkdownBlockNode> bCopy = List<MarkdownBlockNode>.of(
+                blocks,
+              );
+              bCopy[remaining] = atLeaf
+                  ? replacement
+                  : _replaceBlockAtIndexPath(
+                      blocks[remaining],
+                      path,
+                      depth + 1,
+                      replacement,
+                      keepIdentity: keepIdentity,
+                    );
+              final List<TableCellNode> rowCopy = List<TableCellNode>.of(row);
+              rowCopy[c] = rebindFrozenTableCell(
+                row[c],
+                blocks: freezeFreshList(bCopy),
+              );
+              nextRows = List<List<TableCellNode>>.of(rows);
+              nextRows[r] = freezeFreshList(rowCopy);
+              replaced = true;
+              break;
+            }
+            remaining -= blocks.length;
+          }
+          if (replaced) {
+            break;
+          }
+        }
+      }
+      rebuilt = rebindFrozenTable(
+        container,
+        headers: nextHeaders == null ? null : freezeFreshList(nextHeaders),
+        rows: nextRows == null ? null : freezeFreshList(nextRows),
+        captions: nextCaptions == null ? null : freezeFreshList(nextCaptions),
+        contentIdentity: nextIdentity,
+      );
+    case FrontmatterNode():
+    case HeadingNode():
+    case ParagraphNode():
+    case CodeBlockNode():
+    case ThematicBreakNode():
+    case MathBlockNode():
+    case FootnoteSectionNode():
+      rebuilt = container;
+  }
+  return carryRunAttachment(container, rebuilt);
 }
 
 /// Reconciles only the blocks and footnotes that started inside the edit window
@@ -796,11 +1074,17 @@ reconcileFallbackWindow({
   required FallbackIdCarryOver carry,
 }) {
   final int baseGen = maxIdGenerationInDoc(previous);
-  final bool hasNextFnSec =
+  final bool hasTopLevelFnSec =
       nextBlocks.isNotEmpty && nextBlocks.last is FootnoteSectionNode;
-  if (carry.uncarriedTopCount == 0 &&
+  final ({FootnoteSectionNode section, List<MarkdownBlockNode> containers})?
+  nextFn = footnoteSectionOf(nextBlocks);
+  if (carry.foldUncarriedTopCount == 0 &&
       carry.uncarriedFootnoteCount == 0 &&
-      (!hasNextFnSec || carry.carriedFootnoteSectionId)) {
+      (nextFn == null || carry.carriedFootnoteSectionId)) {
+    assert(
+      debugVerifyAttachmentsCarried(nextBlocks, nextBlocks),
+      'reconcileFallbackWindow must preserve run attachments and inherited contexts',
+    );
     return (blocks: nextBlocks, footnotes: nextFootnotes, nextIdGen: baseGen);
   }
 
@@ -812,14 +1096,19 @@ reconcileFallbackWindow({
     return 'inc$candidateGen-${freshCounter++}';
   }
 
-  final int nonFnNextLen = hasNextFnSec
+  final int nonFnNextLen = hasTopLevelFnSec
       ? nextBlocks.length - 1
       : nextBlocks.length;
+  final bool nestedFnReconciledInFoldPass =
+      nextFn != null &&
+      nextFn.containers.isNotEmpty &&
+      carry.foldUncarriedTopCount > 0 &&
+      carry.foldCarriedTopMask[nextBlocks.length - 1] == 0;
   List<MarkdownBlockNode>? outBlocks;
 
-  if (carry.uncarriedTopCount > 0 && nonFnNextLen > 0) {
+  if (carry.foldUncarriedTopCount > 0 && nonFnNextLen > 0) {
     final List<int> winNextIndices = <int>[];
-    final Uint8List carriedMask = carry.carriedTopMask;
+    final Uint8List carriedMask = carry.foldCarriedTopMask;
     for (int n = 0; n < nonFnNextLen; n++) {
       if (carriedMask[n] == 0) {
         winNextIndices.add(n);
@@ -827,8 +1116,8 @@ reconcileFallbackWindow({
     }
 
     final List<int> winPrevIndices = <int>[];
-    final Uint8List usedPrevMask = carry.usedPrevMask;
-    final int prevLimit = carry.prevNonFnCount;
+    final Uint8List usedPrevMask = carry.foldUsedPrevMask;
+    final int prevLimit = carry.prevFoldNonFnCount;
     for (int p = 0; p < prevLimit; p++) {
       if (usedPrevMask[p] == 0) {
         winPrevIndices.add(p);
@@ -850,7 +1139,7 @@ reconcileFallbackWindow({
       }
     } else if (winNextIndices.length == 1 && winPrevIndices.length == 1) {
       final int n = winNextIndices[0];
-      final MarkdownBlockNode prevB = carry.prevBlocks[winPrevIndices[0]];
+      final MarkdownBlockNode prevB = carry.prevFoldBlocks[winPrevIndices[0]];
       final MarkdownBlockNode nextB = nextBlocks[n];
       if (prevB is! ListNode && nextB is! ListNode) {
         final MarkdownBlockNode resolved = pairSingleWindowBlock(
@@ -878,7 +1167,7 @@ reconcileFallbackWindow({
     } else {
       final List<MarkdownBlockNode> winPrev = List<MarkdownBlockNode>.generate(
         winPrevIndices.length,
-        (int i) => carry.prevBlocks[winPrevIndices[i]],
+        (int i) => carry.prevFoldBlocks[winPrevIndices[i]],
         growable: false,
       );
       final List<MarkdownBlockNode> winNext = List<MarkdownBlockNode>.generate(
@@ -969,17 +1258,36 @@ reconcileFallbackWindow({
 
   List<FootnoteDefinitionNode>? outFootnotes;
   bool anyCitedFootnoteChanged = false;
-  final int citedCount = hasNextFnSec
-      ? rawFootnoteSectionDefs(nextBlocks.last as FootnoteSectionNode).length
+  final int citedCount = nextFn != null
+      ? rawFootnoteSectionDefs(nextFn.section).length
       : 0;
+  int footnoteStart = 0;
 
-  if (carry.uncarriedFootnoteCount > 0 && nextFootnotes.isNotEmpty) {
+  if (nestedFnReconciledInFoldPass) {
+    final List<FootnoteDefinitionNode> reconciledDefs = rawFootnoteSectionDefs(
+      footnoteSectionOf(outBlocks ?? nextBlocks)!.section,
+    );
+    final int copyCount = reconciledDefs.length < nextFootnotes.length
+        ? reconciledDefs.length
+        : nextFootnotes.length;
+    for (int i = 0; i < copyCount; i++) {
+      final FootnoteDefinitionNode def = reconciledDefs[i];
+      if (!identical(def, nextFootnotes[i])) {
+        outFootnotes ??= List<FootnoteDefinitionNode>.of(nextFootnotes);
+        outFootnotes[i] = def;
+      }
+    }
+    footnoteStart = citedCount;
+  }
+
+  if (carry.uncarriedFootnoteCount > 0 &&
+      footnoteStart < nextFootnotes.length) {
     final Map<String, FootnoteDefinitionNode> unusedPrevByLabel =
         <String, FootnoteDefinitionNode>{
           for (final FootnoteDefinitionNode d in previous.footnotes)
             if (!carry.isFootnoteLabelCarried(d.label)) d.label: d,
         };
-    for (int i = 0; i < nextFootnotes.length; i++) {
+    for (int i = footnoteStart; i < nextFootnotes.length; i++) {
       final FootnoteDefinitionNode nextDef = nextFootnotes[i];
       if (carry.isFootnoteLabelCarried(nextDef.label)) {
         continue;
@@ -1029,13 +1337,26 @@ reconcileFallbackWindow({
       ? nextFootnotes
       : freezeFreshList(outFootnotes);
 
-  if (hasNextFnSec &&
-      (!carry.carriedFootnoteSectionId || anyCitedFootnoteChanged)) {
-    final FootnoteSectionNode sec = nextBlocks.last as FootnoteSectionNode;
+  final bool nestedContainerRebuilt =
+      nextFn != null &&
+      nextFn.containers.isNotEmpty &&
+      outBlocks != null &&
+      !identical(
+        outBlocks[nextBlocks.length - 1],
+        nextBlocks[nextBlocks.length - 1],
+      );
+
+  if (!nestedFnReconciledInFoldPass &&
+      nextFn != null &&
+      (!carry.carriedFootnoteSectionId ||
+          anyCitedFootnoteChanged ||
+          nestedContainerRebuilt)) {
+    final FootnoteSectionNode sec = nextFn.section;
     final String secId = carry.carriedFootnoteSectionId
         ? sec.blockId
         : allocateFreshId(sec.blockId);
-    final List<FootnoteDefinitionNode> citedDefs = anyCitedFootnoteChanged
+    final List<FootnoteDefinitionNode> citedDefs =
+        (anyCitedFootnoteChanged || nestedContainerRebuilt)
         ? (citedCount == finalFootnotes.length
               ? finalFootnotes
               : freezeFreshList(finalFootnotes.sublist(0, citedCount)))
@@ -1062,18 +1383,44 @@ reconcileFallbackWindow({
         }
       }
     }
-    outBlocks ??= List<MarkdownBlockNode>.of(nextBlocks);
-    outBlocks[nextBlocks.length - 1] = createFrozenFootnoteSectionNode(
-      blockId: secId,
-      definitions: citedDefs,
-      span: sec.span,
-      contentIdentity: secIdentity,
+    final FootnoteSectionNode rebuiltSection = carryRunAttachment(
+      sec,
+      createFrozenFootnoteSectionNode(
+        blockId: secId,
+        definitions: citedDefs,
+        span: sec.span,
+        contentIdentity: secIdentity,
+      ),
     );
+    outBlocks ??= List<MarkdownBlockNode>.of(nextBlocks);
+    final int lastIdx = nextBlocks.length - 1;
+    if (nextFn.containers.isEmpty) {
+      outBlocks[lastIdx] = rebuiltSection;
+    } else {
+      final MarkdownBlockNode currentLast = outBlocks[lastIdx];
+      final List<int> sectionPath = htmlRunAttachmentOf(
+        currentLast,
+      )!.footnoteSectionPath!;
+      outBlocks[lastIdx] = _replaceBlockAtIndexPath(
+        currentLast,
+        sectionPath,
+        0,
+        rebuiltSection,
+        keepIdentity: identical(
+          rebuiltSection.contentIdentity,
+          sec.contentIdentity,
+        ),
+      );
+    }
   }
 
   final List<MarkdownBlockNode> finalBlocks = outBlocks == null
       ? nextBlocks
       : freezeFreshList(outBlocks);
+  assert(
+    debugVerifyAttachmentsCarried(nextBlocks, finalBlocks),
+    'reconcileFallbackWindow must preserve run attachments and inherited contexts',
+  );
   return (
     blocks: finalBlocks,
     footnotes: finalFootnotes,
@@ -1328,6 +1675,10 @@ MarkdownDocument _reconcileBlockIdsImpl(
   final List<MarkdownBlockNode> finalBlocks = outBlocks == null
       ? nextBlocks
       : freezeFreshList(outBlocks);
+  assert(
+    debugVerifyAttachmentsCarried(nextBlocks, finalBlocks),
+    'reconcileBlockIds must preserve run attachments and inherited contexts',
+  );
 
   // 7. Materialize document.footnotes aligned with FootnoteSectionNode and reserved uncited IDs.
   final List<FootnoteDefinitionNode>? finalFootnotes = docFootnotesPlan
@@ -2192,10 +2543,13 @@ final class _PendingItemNestedReconcile {
   }
 
   ListItemNode materialize(String Function(String) allocateFreshId) {
-    return rebindFrozenListItem(
+    return carryRunAttachment(
       nextItem,
-      blockId: prevItem.blockId,
-      children: children.materialize(allocateFreshId, telemetry),
+      rebindFrozenListItem(
+        nextItem,
+        blockId: prevItem.blockId,
+        children: children.materialize(allocateFreshId, telemetry),
+      ),
     );
   }
 }
@@ -2252,14 +2606,17 @@ final class _PendingListReconcile {
       },
       growable: false,
     );
-    return createFrozenListNode(
-      blockId: listId,
-      ordered: nextList.ordered,
-      start: nextList.start,
-      tight: nextList.tight,
-      delimiter: nextList.delimiter,
-      items: freezeFreshList(builtItems),
-      span: nextList.span,
+    return carryRunAttachment(
+      nextList,
+      createFrozenListNode(
+        blockId: listId,
+        ordered: nextList.ordered,
+        start: nextList.start,
+        tight: nextList.tight,
+        delimiter: nextList.delimiter,
+        items: freezeFreshList(builtItems),
+        span: nextList.span,
+      ),
     );
   }
 }
@@ -2283,13 +2640,16 @@ final class _PendingFootnoteDefReconcile {
   }
 
   FootnoteDefinitionNode materialize(String Function(String) allocateFreshId) {
-    return createFrozenFootnoteDefinitionNode(
-      blockId: prevDef.blockId,
-      label: nextDef.label,
-      index: nextDef.index,
-      referenceCount: nextDef.referenceCount,
-      children: children.materialize(allocateFreshId, telemetry),
-      span: nextDef.span,
+    return carryRunAttachment(
+      nextDef,
+      createFrozenFootnoteDefinitionNode(
+        blockId: prevDef.blockId,
+        label: nextDef.label,
+        index: nextDef.index,
+        referenceCount: nextDef.referenceCount,
+        children: children.materialize(allocateFreshId, telemetry),
+        span: nextDef.span,
+      ),
     );
   }
 }
@@ -2386,10 +2746,13 @@ final class _PendingFootnoteSectionReconcile {
           return rebindBlockIdsWithAllocator(nextDefs[i], allocateFreshId)
               as FootnoteDefinitionNode;
         }, growable: false);
-    return createFrozenFootnoteSectionNode(
-      blockId: prevSection.blockId,
-      definitions: freezeFreshList(builtDefs),
-      span: nextSection.span,
+    return carryRunAttachment(
+      nextSection,
+      createFrozenFootnoteSectionNode(
+        blockId: prevSection.blockId,
+        definitions: freezeFreshList(builtDefs),
+        span: nextSection.span,
+      ),
     );
   }
 }
@@ -2500,10 +2863,10 @@ final class _PendingDocumentFootnotesPlan {
   ) {
     final Map<String, FootnoteDefinitionNode> citedByLabel =
         <String, FootnoteDefinitionNode>{};
-    if (reconciledBlocks.isNotEmpty &&
-        reconciledBlocks.last is FootnoteSectionNode) {
-      final FootnoteSectionNode sec =
-          reconciledBlocks.last as FootnoteSectionNode;
+    final FootnoteSectionNode? sec = footnoteSectionOf(
+      reconciledBlocks,
+    )?.section;
+    if (sec != null) {
       for (final FootnoteDefinitionNode d in sec.definitions) {
         citedByLabel[d.label] = d;
       }
@@ -2557,8 +2920,8 @@ _PendingDocumentFootnotesPlan _planDocumentFootnotes(
 
   if (prevFootnotes.isNotEmpty) {
     final Set<String> citedInNext = <String>{};
-    if (nextBlocks.isNotEmpty && nextBlocks.last is FootnoteSectionNode) {
-      final FootnoteSectionNode sec = nextBlocks.last as FootnoteSectionNode;
+    final FootnoteSectionNode? sec = footnoteSectionOf(nextBlocks)?.section;
+    if (sec != null) {
       for (final FootnoteDefinitionNode d in rawFootnoteSectionDefs(sec)) {
         citedInNext.add(d.label);
       }
@@ -2625,71 +2988,12 @@ int _scanMaxIdGenInBlock(MarkdownBlockNode block, int currentMax) {
   if (g > maxGen) {
     maxGen = g;
   }
-  switch (block) {
-    case FrontmatterNode():
-    case HeadingNode():
-    case ParagraphNode():
-    case CodeBlockNode():
-    case TableNode():
-    case ThematicBreakNode():
-    case HtmlBlockNode():
-    case MathBlockNode():
-      return maxGen;
-    case BlockQuoteNode():
-      for (final MarkdownBlockNode c in rawBlockQuoteChildren(block)) {
-        maxGen = _scanMaxIdGenInBlock(c, maxGen);
-      }
-      return maxGen;
-    case AlertNode():
-      for (final MarkdownBlockNode c in rawAlertChildren(block)) {
-        maxGen = _scanMaxIdGenInBlock(c, maxGen);
-      }
-      return maxGen;
-    case ListNode():
-      for (final ListItemNode item in rawListItems(block)) {
-        maxGen = _scanMaxIdGenInBlock(item, maxGen);
-      }
-      return maxGen;
-    case ListItemNode():
-      for (final MarkdownBlockNode c in rawListItemChildren(block)) {
-        maxGen = _scanMaxIdGenInBlock(c, maxGen);
-      }
-      return maxGen;
-    case DetailsBlockNode():
-      for (final MarkdownBlockNode c in rawDetailsChildren(block)) {
-        maxGen = _scanMaxIdGenInBlock(c, maxGen);
-      }
-      return maxGen;
-    case AlignedBlockNode():
-      for (final MarkdownBlockNode c in rawAlignedChildren(block)) {
-        maxGen = _scanMaxIdGenInBlock(c, maxGen);
-      }
-      return maxGen;
-    case FigureBlockNode():
-      for (final MarkdownBlockNode c in rawFigureChildren(block)) {
-        maxGen = _scanMaxIdGenInBlock(c, maxGen);
-      }
-      return maxGen;
-    case DefinitionListNode():
-      for (final DefinitionGroup grp in rawDefinitionGroups(block)) {
-        for (final List<MarkdownBlockNode> def in rawDefinitionBodies(grp)) {
-          for (final MarkdownBlockNode c in def) {
-            maxGen = _scanMaxIdGenInBlock(c, maxGen);
-          }
-        }
-      }
-      return maxGen;
-    case FootnoteDefinitionNode():
-      for (final MarkdownBlockNode c in rawFootnoteDefChildren(block)) {
-        maxGen = _scanMaxIdGenInBlock(c, maxGen);
-      }
-      return maxGen;
-    case FootnoteSectionNode():
-      for (final FootnoteDefinitionNode d in rawFootnoteSectionDefs(block)) {
-        maxGen = _scanMaxIdGenInBlock(d, maxGen);
-      }
-      return maxGen;
-  }
+  forEachChildBlockList(block, (List<MarkdownBlockNode> children) {
+    for (int i = 0; i < children.length; i++) {
+      maxGen = _scanMaxIdGenInBlock(children[i], maxGen);
+    }
+  });
+  return maxGen;
 }
 
 int _maxGeneration(MarkdownDocument a, MarkdownDocument b) {

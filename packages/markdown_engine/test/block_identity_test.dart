@@ -74,6 +74,7 @@ typedef _ListItemCtor =
     ListItemNode Function({
       required String blockId,
       bool? taskState,
+      bool? tight,
       List<MarkdownBlockNode> children,
       SourceSpan span,
     });
@@ -83,6 +84,7 @@ typedef _TableCtor =
       List<TableAlignment> alignments,
       List<TableCellNode> headers,
       List<List<TableCellNode>> rows,
+      List<List<MarkdownBlockNode>> captions,
       SourceSpan span,
     });
 typedef _ThematicBreakCtor =

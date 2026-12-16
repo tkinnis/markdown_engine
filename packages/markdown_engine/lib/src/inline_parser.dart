@@ -30,6 +30,7 @@ final class FallbackIdCarryOver {
   /// Creates a [FallbackIdCarryOver] context for a full-reparse fallback.
   factory FallbackIdCarryOver({
     required List<MarkdownBlockNode> prevBlocks,
+    List<MarkdownBlockNode>? prevFoldBlocks,
     required Map<String, MarkdownLinkDefinition> prevLinkDefinitions,
     required Map<String, String> prevAbbreviations,
     required List<FootnoteDefinitionNode> prevFootnotes,
@@ -42,10 +43,18 @@ final class FallbackIdCarryOver {
     required bool oldWithinBudgets,
   }) {
     final int nonFnCount = _nonFnCount(prevBlocks);
+    final List<MarkdownBlockNode> resolvedPrevFoldBlocks =
+        prevFoldBlocks ?? prevBlocks;
+    final bool sameFoldView = identical(resolvedPrevFoldBlocks, prevBlocks);
+    final int foldNonFnCount = sameFoldView
+        ? nonFnCount
+        : _nonFnCount(resolvedPrevFoldBlocks);
     return FallbackIdCarryOver._(
       prevBlocks: prevBlocks,
       prevNonFnCount: nonFnCount,
-      prevFootnoteSection: _trailingFootnoteSection(prevBlocks),
+      prevFoldBlocks: resolvedPrevFoldBlocks,
+      prevFoldNonFnCount: foldNonFnCount,
+      prevFootnoteSection: _trailingFootnoteSection(resolvedPrevFoldBlocks),
       prevFootnotesByLabel: _indexFootnotesByLabel(prevFootnotes),
       normStart: normStart,
       normOldEnd: normOldEnd,
@@ -62,12 +71,15 @@ final class FallbackIdCarryOver {
         nextRawFootnotes,
       ),
       usedPrevMask: Uint8List(nonFnCount),
+      foldUsedPrevMask: sameFoldView ? null : Uint8List(foldNonFnCount),
     );
   }
 
   FallbackIdCarryOver._({
     required this.prevBlocks,
     required this.prevNonFnCount,
+    required this.prevFoldBlocks,
+    required this.prevFoldNonFnCount,
     required this.prevFootnoteSection,
     required this.prevFootnotesByLabel,
     required this.normStart,
@@ -79,15 +91,24 @@ final class FallbackIdCarryOver {
     required this.abbrsUnchanged,
     required this.footnoteKeysUnchanged,
     required this.usedPrevMask,
-  });
+    required Uint8List? foldUsedPrevMask,
+  }) : _foldUsedPrevMask = foldUsedPrevMask;
 
-  /// Raw top-level blocks of the previous document.
+  /// Raw top-level blocks of the previous document (Markdown view).
   final List<MarkdownBlockNode> prevBlocks;
 
   /// Number of leading non-[FootnoteSectionNode] entries in [prevBlocks].
   final int prevNonFnCount;
 
-  /// Trailing [FootnoteSectionNode] of [prevBlocks], if present.
+  /// Top-level blocks of the previous document in the folded view; aliases
+  /// [prevBlocks] when no HTML run is present.
+  final List<MarkdownBlockNode> prevFoldBlocks;
+
+  /// Number of leading non-[FootnoteSectionNode] entries in [prevFoldBlocks].
+  final int prevFoldNonFnCount;
+
+  /// Trailing or run-nested [FootnoteSectionNode] of [prevFoldBlocks], if
+  /// present.
   final FootnoteSectionNode? prevFootnoteSection;
 
   /// Previous footnote definitions indexed by label.
@@ -125,6 +146,25 @@ final class FallbackIdCarryOver {
 
   /// Count of resolved non-footnote `nextBlocks` entries inside the window.
   int uncarriedTopCount = 0;
+
+  Uint8List? _foldUsedPrevMask;
+  Uint8List? _foldCarriedTopMask;
+  int? _foldUncarriedTopCount;
+
+  /// Fold-view counterpart to [usedPrevMask]; aliases [usedPrevMask] when no
+  /// HTML run splits the fold view from [prevBlocks].
+  Uint8List get foldUsedPrevMask => _foldUsedPrevMask ?? usedPrevMask;
+  set foldUsedPrevMask(Uint8List value) => _foldUsedPrevMask = value;
+
+  /// Fold-view counterpart to [carriedTopMask]; aliases [carriedTopMask] when
+  /// no HTML run splits the fold view from the Markdown block list.
+  Uint8List get foldCarriedTopMask => _foldCarriedTopMask ?? carriedTopMask;
+  set foldCarriedTopMask(Uint8List value) => _foldCarriedTopMask = value;
+
+  /// Fold-view counterpart to [uncarriedTopCount]; aliases [uncarriedTopCount]
+  /// when no HTML run splits the fold view from the Markdown block list.
+  int get foldUncarriedTopCount => _foldUncarriedTopCount ?? uncarriedTopCount;
+  set foldUncarriedTopCount(int value) => _foldUncarriedTopCount = value;
 
   /// Whether a trailing [FootnoteSectionNode] carried [prevFootnoteSection]'s ID.
   bool carriedFootnoteSectionId = false;
@@ -246,12 +286,7 @@ final class FallbackIdCarryOver {
 
   static FootnoteSectionNode? _trailingFootnoteSection(
     List<MarkdownBlockNode> blocks,
-  ) {
-    if (blocks.isNotEmpty && blocks.last is FootnoteSectionNode) {
-      return blocks.last as FootnoteSectionNode;
-    }
-    return null;
-  }
+  ) => footnoteSectionOf(blocks)?.section;
 
   static Map<String, FootnoteDefinitionNode> _indexFootnotesByLabel(
     List<FootnoteDefinitionNode> footnotes,
@@ -356,14 +391,6 @@ final class FallbackIdCarryOver {
         return _inlinesCiteLabelOutside(block.children, labels);
       case HeadingNode():
         return _inlinesCiteLabelOutside(block.children, labels);
-      case BlockQuoteNode():
-        return _blocksCiteLabelOutside(block.children, labels);
-      case AlertNode():
-        return _blocksCiteLabelOutside(block.children, labels);
-      case ListNode():
-        return _blocksCiteLabelOutside(block.items, labels);
-      case ListItemNode():
-        return _blocksCiteLabelOutside(block.children, labels);
       case TableNode():
         for (final TableCellNode cell in block.headers) {
           if (_inlinesCiteLabelOutside(cell.children, labels)) {
@@ -377,38 +404,42 @@ final class FallbackIdCarryOver {
             }
           }
         }
-        return false;
       case DefinitionListNode():
         for (final DefinitionGroup group in block.groups) {
           if (_inlinesCiteLabelOutside(group.term, labels)) {
             return true;
           }
-          for (final List<MarkdownBlockNode> body in group.definitions) {
-            if (_blocksCiteLabelOutside(body, labels)) {
-              return true;
-            }
-          }
         }
-        return false;
-      case FootnoteDefinitionNode():
-        return _blocksCiteLabelOutside(block.children, labels);
-      case FootnoteSectionNode():
-        return _blocksCiteLabelOutside(block.definitions, labels);
       case DetailsBlockNode():
-        return _inlinesCiteLabelOutside(block.summaryInlines, labels) ||
-            _blocksCiteLabelOutside(block.children, labels);
-      case AlignedBlockNode():
-        return _blocksCiteLabelOutside(block.children, labels);
+        if (_inlinesCiteLabelOutside(block.summaryInlines, labels)) {
+          return true;
+        }
       case FigureBlockNode():
-        return _inlinesCiteLabelOutside(block.captionInlines, labels) ||
-            _blocksCiteLabelOutside(block.children, labels);
+        if (_inlinesCiteLabelOutside(block.captionInlines, labels)) {
+          return true;
+        }
+      case BlockQuoteNode():
+      case AlertNode():
+      case ListNode():
+      case ListItemNode():
+      case AlignedBlockNode():
+      case FootnoteDefinitionNode():
+      case FootnoteSectionNode():
+      case HtmlBlockNode():
+        break;
       case FrontmatterNode():
       case CodeBlockNode():
       case ThematicBreakNode():
-      case HtmlBlockNode():
       case MathBlockNode():
         return false;
     }
+    bool found = false;
+    forEachChildBlockList(block, (List<MarkdownBlockNode> children) {
+      if (!found && _blocksCiteLabelOutside(children, labels)) {
+        found = true;
+      }
+    });
+    return found;
   }
 
   static bool _inlinesCiteLabelOutside(

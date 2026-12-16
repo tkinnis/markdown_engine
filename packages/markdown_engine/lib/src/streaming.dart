@@ -3469,7 +3469,6 @@ final class StreamingMarkdownController {
       }
     } else if (candidate is! ParagraphNode &&
         candidate is! CodeBlockNode &&
-        candidate is! TableNode &&
         candidate is! ThematicBreakNode &&
         candidate is! FrontmatterNode &&
         blockContainsHeading(candidate)) {

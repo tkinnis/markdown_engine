@@ -575,8 +575,6 @@ Fixtures whose engine output differs from GitHub's recording. Each carries its e
 | `list-nesting-quote-host-comment` | `engine-list-nesting` | GitHub drops the eleventh list inside the quote in `L10` and draws `Q11` and `Q12` as bare items in the quote; the engine keeps the `ul` around them. |
 | `list-nesting-html-top-in-item` | `engine-list-nesting` | GitHub draws the raw `R1` and `R2` as items of the tenth list, right after `L10`; the engine keeps their `ul` inside `L10`. |
 | `list-nesting-html-top-in-item-comment` | `engine-list-nesting` | GitHub draws the raw `R1` and `R2` as items of the tenth list, right after `L10`; the engine keeps their `ul` inside `L10`. |
-| `list-nesting-loose-into-tight` | `engine-list-nesting` | GitHub draws the loose list's `K1` and `K2` as items of the tight tenth list, right after `L10`, each keeping its paragraph; the engine draws them there without paragraphs, as items of the tight list. |
-| `list-nesting-loose-into-tight-comment` | `engine-list-nesting` | GitHub draws the loose list's `K1` and `K2` as items of the tight tenth list, right after `L10`, each keeping its paragraph; the engine draws them there without paragraphs, as items of the tight list. |
 
 ### Comparison Normalizer Rules
 

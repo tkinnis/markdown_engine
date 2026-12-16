@@ -9,50 +9,9 @@ import 'slugs.dart';
 int countTotalBlocks(List<MarkdownBlockNode> blocks) {
   int total = 0;
   void walk(List<MarkdownBlockNode> list) {
-    for (final MarkdownBlockNode b in list) {
+    for (int i = 0; i < list.length; i++) {
       total++;
-      switch (b) {
-        case FrontmatterNode():
-        case HeadingNode():
-        case ParagraphNode():
-        case CodeBlockNode():
-        case TableNode():
-        case ThematicBreakNode():
-        case HtmlBlockNode():
-        case MathBlockNode():
-          break;
-        case BlockQuoteNode():
-          walk(rawBlockQuoteChildren(b));
-        case AlertNode():
-          walk(rawAlertChildren(b));
-        case ListNode():
-          final List<ListItemNode> items = rawListItems(b);
-          for (int i = 0; i < items.length; i++) {
-            total++;
-            walk(rawListItemChildren(items[i]));
-          }
-        case ListItemNode():
-          walk(rawListItemChildren(b));
-        case DetailsBlockNode():
-          walk(rawDetailsChildren(b));
-        case AlignedBlockNode():
-          walk(rawAlignedChildren(b));
-        case FigureBlockNode():
-          walk(rawFigureChildren(b));
-        case DefinitionListNode():
-          for (final DefinitionGroup g in rawDefinitionGroups(b)) {
-            for (final List<MarkdownBlockNode> def in rawDefinitionBodies(g)) {
-              walk(def);
-            }
-          }
-        case FootnoteDefinitionNode():
-          walk(rawFootnoteDefChildren(b));
-        case FootnoteSectionNode():
-          for (final FootnoteDefinitionNode d in rawFootnoteSectionDefs(b)) {
-            total++;
-            walk(rawFootnoteDefChildren(d));
-          }
-      }
+      forEachChildBlockList(list[i], walk);
     }
   }
 
@@ -62,62 +21,19 @@ int countTotalBlocks(List<MarkdownBlockNode> blocks) {
 
 /// Returns whether [block] or any of its nested containers holds a [HeadingNode].
 bool blockContainsHeading(MarkdownBlockNode block) {
-  switch (block) {
-    case HeadingNode():
-      return true;
-    case FrontmatterNode():
-    case ParagraphNode():
-    case CodeBlockNode():
-    case TableNode():
-    case ThematicBreakNode():
-    case MathBlockNode():
-      return false;
-    case HtmlBlockNode():
-      return rawPreResolvedHtmlFragment(block)?.hasHeadings ?? false;
-    case BlockQuoteNode():
-      return containsHeadingInBlocks(rawBlockQuoteChildren(block));
-    case AlertNode():
-      return containsHeadingInBlocks(rawAlertChildren(block));
-    case ListNode():
-      final List<ListItemNode> items = rawListItems(block);
-      for (int i = 0; i < items.length; i++) {
-        if (containsHeadingInBlocks(rawListItemChildren(items[i]))) {
-          return true;
-        }
-      }
-      return false;
-    case ListItemNode():
-      return containsHeadingInBlocks(rawListItemChildren(block));
-    case DetailsBlockNode():
-      return containsHeadingInBlocks(rawDetailsChildren(block));
-    case AlignedBlockNode():
-      return containsHeadingInBlocks(rawAlignedChildren(block));
-    case FigureBlockNode():
-      return containsHeadingInBlocks(rawFigureChildren(block));
-    case DefinitionListNode():
-      final List<DefinitionGroup> groups = rawDefinitionGroups(block);
-      for (int i = 0; i < groups.length; i++) {
-        final List<List<MarkdownBlockNode>> defs = rawDefinitionBodies(
-          groups[i],
-        );
-        for (int j = 0; j < defs.length; j++) {
-          if (containsHeadingInBlocks(defs[j])) {
-            return true;
-          }
-        }
-      }
-      return false;
-    case FootnoteDefinitionNode():
-      return containsHeadingInBlocks(rawFootnoteDefChildren(block));
-    case FootnoteSectionNode():
-      final List<FootnoteDefinitionNode> defs = rawFootnoteSectionDefs(block);
-      for (int i = 0; i < defs.length; i++) {
-        if (containsHeadingInBlocks(rawFootnoteDefChildren(defs[i]))) {
-          return true;
-        }
-      }
-      return false;
+  if (block is HeadingNode) {
+    return true;
   }
+  if (block is HtmlBlockNode) {
+    return rawPreResolvedHtmlFragment(block)?.hasHeadings ?? false;
+  }
+  bool found = false;
+  forEachChildBlockList(block, (List<MarkdownBlockNode> children) {
+    if (!found && containsHeadingInBlocks(children)) {
+      found = true;
+    }
+  });
+  return found;
 }
 
 /// Returns whether any block in [blocks] or its nested containers is a
@@ -217,96 +133,31 @@ void _walkSettledHeadingTexts(
   void Function(String) onHeadingText,
 ) {
   void walkBlock(MarkdownBlockNode b) {
-    switch (b) {
-      case HeadingNode():
-        final bool hasExplicit =
-            options.explicitHeadingIds && b.explicitId != null;
-        if (!hasExplicit) {
-          onHeadingText(b.text);
-        }
-      case FrontmatterNode():
-      case ParagraphNode():
-      case CodeBlockNode():
-      case TableNode():
-      case ThematicBreakNode():
-      case MathBlockNode():
-        break;
-      case HtmlBlockNode():
-        final ResolvedHtmlFragment? pre = rawPreResolvedHtmlFragment(b);
-        if (pre != null && pre.hasHeadings) {
-          for (final MarkdownBlockNode child in pre.blocks) {
-            walkBlock(child);
-          }
-        }
-      case BlockQuoteNode():
-        if (blockContainsHeading(b)) {
-          for (final MarkdownBlockNode child in rawBlockQuoteChildren(b)) {
-            walkBlock(child);
-          }
-        }
-      case AlertNode():
-        if (blockContainsHeading(b)) {
-          for (final MarkdownBlockNode child in rawAlertChildren(b)) {
-            walkBlock(child);
-          }
-        }
-      case ListNode():
-        if (blockContainsHeading(b)) {
-          for (final ListItemNode item in rawListItems(b)) {
-            for (final MarkdownBlockNode child in rawListItemChildren(item)) {
-              walkBlock(child);
-            }
-          }
-        }
-      case ListItemNode():
-        if (blockContainsHeading(b)) {
-          for (final MarkdownBlockNode child in rawListItemChildren(b)) {
-            walkBlock(child);
-          }
-        }
-      case DetailsBlockNode():
-        if (blockContainsHeading(b)) {
-          for (final MarkdownBlockNode child in rawDetailsChildren(b)) {
-            walkBlock(child);
-          }
-        }
-      case AlignedBlockNode():
-        if (blockContainsHeading(b)) {
-          for (final MarkdownBlockNode child in rawAlignedChildren(b)) {
-            walkBlock(child);
-          }
-        }
-      case FigureBlockNode():
-        if (blockContainsHeading(b)) {
-          for (final MarkdownBlockNode child in rawFigureChildren(b)) {
-            walkBlock(child);
-          }
-        }
-      case DefinitionListNode():
-        if (blockContainsHeading(b)) {
-          for (final DefinitionGroup g in rawDefinitionGroups(b)) {
-            for (final List<MarkdownBlockNode> def in rawDefinitionBodies(g)) {
-              for (final MarkdownBlockNode child in def) {
-                walkBlock(child);
-              }
-            }
-          }
-        }
-      case FootnoteDefinitionNode():
-        if (blockContainsHeading(b)) {
-          for (final MarkdownBlockNode child in rawFootnoteDefChildren(b)) {
-            walkBlock(child);
-          }
-        }
-      case FootnoteSectionNode():
-        if (blockContainsHeading(b)) {
-          for (final FootnoteDefinitionNode d in rawFootnoteSectionDefs(b)) {
-            for (final MarkdownBlockNode child in rawFootnoteDefChildren(d)) {
-              walkBlock(child);
-            }
-          }
-        }
+    if (b is HeadingNode) {
+      final bool hasExplicit =
+          options.explicitHeadingIds && b.explicitId != null;
+      if (!hasExplicit) {
+        onHeadingText(b.text);
+      }
+      return;
     }
+    if (b is HtmlBlockNode) {
+      final ResolvedHtmlFragment? pre = rawPreResolvedHtmlFragment(b);
+      if (pre != null && pre.hasHeadings) {
+        for (int i = 0; i < pre.blocks.length; i++) {
+          walkBlock(pre.blocks[i]);
+        }
+      }
+      return;
+    }
+    if (!blockContainsHeading(b)) {
+      return;
+    }
+    forEachChildBlockList(b, (List<MarkdownBlockNode> children) {
+      for (int i = 0; i < children.length; i++) {
+        walkBlock(children[i]);
+      }
+    });
   }
 
   walkBlock(block);
@@ -385,141 +236,39 @@ void _collectOutlineInto(
 ) {
   for (int i = 0; i < list.length; i++) {
     final MarkdownBlockNode b = list[i];
-    switch (b) {
-      case HeadingNode():
-        if (options.headingSlugs ||
-            (options.explicitHeadingIds && b.explicitId != null)) {
-          final SourceSpan span = (offsetDelta == 0 && lineDelta == 0)
-              ? b.span
-              : b.span.shift(offsetDelta, lineDelta);
-          out.add(
-            MarkdownOutlineItem(
-              text: b.text,
-              level: b.level,
-              line: span.startLine,
-              slug:
-                  b.slug ??
-                  slugifyHeadingText(b.text, style: options.headingSlugStyle),
-              span: span,
-            ),
-          );
-        }
-      case FrontmatterNode():
-      case ParagraphNode():
-      case CodeBlockNode():
-      case TableNode():
-      case ThematicBreakNode():
-      case MathBlockNode():
-        break;
-      case HtmlBlockNode():
-        final ResolvedHtmlFragment? pre = rawPreResolvedHtmlFragment(b);
-        if (pre != null && pre.hasHeadings) {
-          _collectOutlineInto(
-            pre.blocks,
-            offsetDelta + rawHtmlChildOffsetDelta(b),
-            lineDelta + rawHtmlChildLineDelta(b),
-            options,
-            out,
-          );
-        }
-      case BlockQuoteNode():
-        _collectOutlineInto(
-          rawBlockQuoteChildren(b),
-          offsetDelta + rawBlockQuoteChildOffsetDelta(b),
-          lineDelta + rawBlockQuoteChildLineDelta(b),
-          options,
-          out,
+    if (b is HeadingNode) {
+      if (options.headingSlugs ||
+          (options.explicitHeadingIds && b.explicitId != null)) {
+        final SourceSpan span = (offsetDelta == 0 && lineDelta == 0)
+            ? b.span
+            : b.span.shift(offsetDelta, lineDelta);
+        out.add(
+          MarkdownOutlineItem(
+            text: b.text,
+            level: b.level,
+            line: span.startLine,
+            slug:
+                b.slug ??
+                slugifyHeadingText(b.text, style: options.headingSlugStyle),
+            span: span,
+          ),
         );
-      case AlertNode():
-        _collectOutlineInto(
-          rawAlertChildren(b),
-          offsetDelta + rawAlertChildOffsetDelta(b),
-          lineDelta + rawAlertChildLineDelta(b),
-          options,
-          out,
-        );
-      case ListNode():
-        final int listOff = offsetDelta + rawListChildOffsetDelta(b);
-        final int listLine = lineDelta + rawListChildLineDelta(b);
-        final List<ListItemNode> items = rawListItems(b);
-        for (int j = 0; j < items.length; j++) {
-          final ListItemNode item = items[j];
-          _collectOutlineInto(
-            rawListItemChildren(item),
-            listOff + rawListItemChildOffsetDelta(item),
-            listLine + rawListItemChildLineDelta(item),
-            options,
-            out,
-          );
-        }
-      case ListItemNode():
-        _collectOutlineInto(
-          rawListItemChildren(b),
-          offsetDelta + rawListItemChildOffsetDelta(b),
-          lineDelta + rawListItemChildLineDelta(b),
-          options,
-          out,
-        );
-      case DetailsBlockNode():
-        _collectOutlineInto(
-          rawDetailsChildren(b),
-          offsetDelta + rawDetailsChildOffsetDelta(b),
-          lineDelta + rawDetailsChildLineDelta(b),
-          options,
-          out,
-        );
-      case AlignedBlockNode():
-        _collectOutlineInto(
-          rawAlignedChildren(b),
-          offsetDelta + rawAlignedChildOffsetDelta(b),
-          lineDelta + rawAlignedChildLineDelta(b),
-          options,
-          out,
-        );
-      case FigureBlockNode():
-        _collectOutlineInto(
-          rawFigureChildren(b),
-          offsetDelta + rawFigureChildOffsetDelta(b),
-          lineDelta + rawFigureChildLineDelta(b),
-          options,
-          out,
-        );
-      case DefinitionListNode():
-        final int dlOff = offsetDelta + rawDefinitionListChildOffsetDelta(b);
-        final int dlLine = lineDelta + rawDefinitionListChildLineDelta(b);
-        final List<DefinitionGroup> groups = rawDefinitionGroups(b);
-        for (int j = 0; j < groups.length; j++) {
-          final DefinitionGroup g = groups[j];
-          final int gOff = dlOff + rawDefinitionGroupOffsetDelta(g);
-          final int gLine = dlLine + rawDefinitionGroupLineDelta(g);
-          final List<List<MarkdownBlockNode>> defs = rawDefinitionBodies(g);
-          for (int k = 0; k < defs.length; k++) {
-            _collectOutlineInto(defs[k], gOff, gLine, options, out);
-          }
-        }
-      case FootnoteDefinitionNode():
-        _collectOutlineInto(
-          rawFootnoteDefChildren(b),
-          offsetDelta + rawFootnoteDefChildOffsetDelta(b),
-          lineDelta + rawFootnoteDefChildLineDelta(b),
-          options,
-          out,
-        );
-      case FootnoteSectionNode():
-        final int secOff = offsetDelta + rawFootnoteSectionChildOffsetDelta(b);
-        final int secLine = lineDelta + rawFootnoteSectionChildLineDelta(b);
-        final List<FootnoteDefinitionNode> defs = rawFootnoteSectionDefs(b);
-        for (int j = 0; j < defs.length; j++) {
-          final FootnoteDefinitionNode d = defs[j];
-          _collectOutlineInto(
-            rawFootnoteDefChildren(d),
-            secOff + rawFootnoteDefChildOffsetDelta(d),
-            secLine + rawFootnoteDefChildLineDelta(d),
-            options,
-            out,
-          );
-        }
+      }
+      continue;
     }
+    if (b is HtmlBlockNode) {
+      final ResolvedHtmlFragment? pre = rawPreResolvedHtmlFragment(b);
+      if (pre == null || !pre.hasHeadings) {
+        continue;
+      }
+    }
+    forEachChildBlockListWithDeltas(b, offsetDelta, lineDelta, (
+      List<MarkdownBlockNode> children,
+      int childOffD,
+      int childLineD,
+    ) {
+      _collectOutlineInto(children, childOffD, childLineD, options, out);
+    });
   }
 }
 
@@ -535,9 +284,93 @@ recomputeSlugsAndOutline(
       slugGenerator ?? HeadingSlugGenerator(style: options.headingSlugStyle);
   final List<MarkdownOutlineItem> outline = <MarkdownOutlineItem>[];
 
+  TableNode visitTableNode(
+    TableNode table,
+    MarkdownBlockNode Function(MarkdownBlockNode) visitChild, {
+    required bool raw,
+  }) {
+    if (!blockContainsHeading(table)) {
+      return table;
+    }
+    final List<List<MarkdownBlockNode>> prevCaptions = raw
+        ? rawTableCaptions(table)
+        : table.captions;
+    List<List<MarkdownBlockNode>>? nextCaptions;
+    for (int c = 0; c < prevCaptions.length; c++) {
+      final List<MarkdownBlockNode> cap = prevCaptions[c];
+      final List<MarkdownBlockNode> visited = _visitBlockList(cap, visitChild);
+      if (!identical(visited, cap)) {
+        nextCaptions ??= List<List<MarkdownBlockNode>>.of(prevCaptions);
+        nextCaptions[c] = visited;
+      }
+    }
+
+    ({List<TableCellNode> cells, bool changed}) visitCellRow(
+      List<TableCellNode> prevCells,
+    ) {
+      List<TableCellNode>? nextCells;
+      for (int i = 0; i < prevCells.length; i++) {
+        final TableCellNode cell = prevCells[i];
+        final List<MarkdownBlockNode> prevBlocks = raw
+            ? rawTableCellBlocks(cell)
+            : cell.blocks;
+        if (prevBlocks.isEmpty) {
+          continue;
+        }
+        final List<MarkdownBlockNode> visitedBlocks = _visitBlockList(
+          prevBlocks,
+          visitChild,
+        );
+        if (!identical(visitedBlocks, prevBlocks)) {
+          nextCells ??= List<TableCellNode>.of(prevCells);
+          nextCells[i] = rebindFrozenTableCell(
+            cell,
+            children: raw ? rawTableCellInlines(cell) : cell.children,
+            blocks: visitedBlocks,
+          );
+        }
+      }
+      return (
+        cells: nextCells == null ? prevCells : freezeFreshList(nextCells),
+        changed: nextCells != null,
+      );
+    }
+
+    final ({List<TableCellNode> cells, bool changed}) visitedHeaders =
+        visitCellRow(raw ? rawTableHeaders(table) : table.headers);
+    final List<List<TableCellNode>> prevRows = raw
+        ? rawTableRows(table)
+        : table.rows;
+    List<List<TableCellNode>>? nextRows;
+    for (int r = 0; r < prevRows.length; r++) {
+      final ({List<TableCellNode> cells, bool changed}) res = visitCellRow(
+        prevRows[r],
+      );
+      if (res.changed) {
+        nextRows ??= List<List<TableCellNode>>.of(prevRows);
+        nextRows[r] = res.cells;
+      }
+    }
+    if (nextCaptions == null && !visitedHeaders.changed && nextRows == null) {
+      return table;
+    }
+    return carryRunAttachment(
+      table,
+      rebindFrozenTable(
+        table,
+        headers: visitedHeaders.cells,
+        rows: nextRows == null ? prevRows : freezeFreshList(nextRows),
+        captions: nextCaptions == null
+            ? prevCaptions
+            : freezeFreshList(nextCaptions),
+        contentIdentity: null,
+      ),
+    );
+  }
+
   MarkdownBlockNode visitBlock(MarkdownBlockNode b) {
-    switch (b) {
-      case HeadingNode():
+    final MarkdownBlockNode rebuilt = switch (b) {
+      HeadingNode() => () {
         final bool hasExplicit =
             options.explicitHeadingIds && b.explicitId != null;
         final String? slug = hasExplicit
@@ -565,213 +398,315 @@ recomputeSlugsAndOutline(
           isSetext: b.isSetext,
           span: b.span,
         );
-      case FrontmatterNode():
-      case ParagraphNode():
-      case CodeBlockNode():
-      case TableNode():
-      case ThematicBreakNode():
-      case MathBlockNode():
-        return b;
-      case HtmlBlockNode():
-        final ResolvedHtmlFragment? pre = rawPreResolvedHtmlFragment(b);
-        if (pre == null || !pre.hasHeadings) {
-          return b;
-        }
-        final int childOffD = rawHtmlChildOffsetDelta(b);
-        final int childLineD = rawHtmlChildLineDelta(b);
-        MarkdownBlockNode visitHtmlChild(MarkdownBlockNode child) {
-          if (child is HeadingNode) {
-            final bool hasExplicit =
-                options.explicitHeadingIds && child.explicitId != null;
-            final String? slug = hasExplicit
-                ? child.explicitId!
-                : (options.headingSlugs ? gen.generate(child.text) : null);
-            if (options.headingSlugs || hasExplicit) {
-              final SourceSpan span = (childOffD == 0 && childLineD == 0)
-                  ? child.span
-                  : child.span.shift(childOffD, childLineD);
-              outline.add(
-                MarkdownOutlineItem(
-                  text: child.text,
-                  level: child.level,
-                  line: span.startLine,
-                  slug:
-                      slug ??
-                      slugifyHeadingText(
-                        child.text,
-                        style: options.headingSlugStyle,
-                      ),
-                  span: span,
-                ),
-              );
-            }
-            if (slug == child.slug) {
-              return child;
-            }
-            return createFrozenHeadingNode(
-              blockId: child.blockId,
-              level: child.level,
-              text: child.text,
-              slug: slug,
-              explicitId: child.explicitId,
-              children: rawHeadingInlines(child),
-              isSetext: child.isSetext,
-              span: child.span,
-            );
+      }(),
+      FrontmatterNode() ||
+      ParagraphNode() ||
+      CodeBlockNode() ||
+      ThematicBreakNode() ||
+      MathBlockNode() => b,
+      TableNode() => visitTableNode(b, visitBlock, raw: false),
+      HtmlBlockNode() => () {
+        MarkdownBlockNode visitHtmlBlockWithDeltas(
+          HtmlBlockNode html,
+          int accOffD,
+          int accLineD,
+        ) {
+          final ResolvedHtmlFragment? pre = rawPreResolvedHtmlFragment(html);
+          if (pre == null || !pre.hasHeadings) {
+            return html;
           }
-          if (child is BlockQuoteNode && blockContainsHeading(child)) {
-            final List<MarkdownBlockNode> prevC = rawBlockQuoteChildren(child);
-            final List<MarkdownBlockNode> nextC = _visitBlockList(
-              prevC,
-              visitHtmlChild,
-            );
-            return identical(nextC, prevC)
-                ? child
-                : createFrozenBlockQuoteNode(
-                    blockId: child.blockId,
-                    children: nextC,
-                    span: child.span,
+          final int childOffD = accOffD + rawHtmlChildOffsetDelta(html);
+          final int childLineD = accLineD + rawHtmlChildLineDelta(html);
+          MarkdownBlockNode visitHtmlChild(MarkdownBlockNode child) {
+            final MarkdownBlockNode visitedChild = switch (child) {
+              HeadingNode() => () {
+                final bool hasExplicit =
+                    options.explicitHeadingIds && child.explicitId != null;
+                final String? slug = hasExplicit
+                    ? child.explicitId!
+                    : (options.headingSlugs ? gen.generate(child.text) : null);
+                if (options.headingSlugs || hasExplicit) {
+                  final SourceSpan span = (childOffD == 0 && childLineD == 0)
+                      ? child.span
+                      : child.span.shift(childOffD, childLineD);
+                  outline.add(
+                    MarkdownOutlineItem(
+                      text: child.text,
+                      level: child.level,
+                      line: span.startLine,
+                      slug:
+                          slug ??
+                          slugifyHeadingText(
+                            child.text,
+                            style: options.headingSlugStyle,
+                          ),
+                      span: span,
+                    ),
                   );
-          }
-          if (child is AlertNode && blockContainsHeading(child)) {
-            final List<MarkdownBlockNode> prevC = rawAlertChildren(child);
-            final List<MarkdownBlockNode> nextC = _visitBlockList(
-              prevC,
-              visitHtmlChild,
-            );
-            return identical(nextC, prevC)
-                ? child
-                : createFrozenAlertNode(
-                    blockId: child.blockId,
-                    kind: child.kind,
-                    title: child.title,
-                    children: nextC,
-                    span: child.span,
-                  );
-          }
-          if (child is ListNode && blockContainsHeading(child)) {
-            final List<ListItemNode> prevItems = rawListItems(child);
-            List<ListItemNode>? nextItems;
-            for (int i = 0; i < prevItems.length; i++) {
-              final ListItemNode item = prevItems[i];
-              final ListItemNode visitedItem =
-                  visitHtmlChild(item) as ListItemNode;
-              if (!identical(visitedItem, item)) {
-                nextItems ??= List<ListItemNode>.of(prevItems);
-                nextItems[i] = visitedItem;
-              }
-            }
-            return nextItems == null
-                ? child
-                : createFrozenListNode(
-                    blockId: child.blockId,
-                    ordered: child.ordered,
-                    start: child.start,
-                    tight: child.tight,
-                    delimiter: child.delimiter,
-                    items: freezeFreshList(nextItems),
-                    span: child.span,
-                  );
-          }
-          if (child is ListItemNode && blockContainsHeading(child)) {
-            final List<MarkdownBlockNode> prevC = rawListItemChildren(child);
-            final List<MarkdownBlockNode> nextC = _visitBlockList(
-              prevC,
-              visitHtmlChild,
-            );
-            return identical(nextC, prevC)
-                ? child
-                : rebindFrozenListItem(child, children: nextC);
-          }
-          if (child is DetailsBlockNode && blockContainsHeading(child)) {
-            final List<MarkdownBlockNode> prevC = rawDetailsChildren(child);
-            final List<MarkdownBlockNode> nextC = _visitBlockList(
-              prevC,
-              visitHtmlChild,
-            );
-            return identical(nextC, prevC)
-                ? child
-                : rebindFrozenDetailsBlock(
-                    child,
-                    children: nextC,
-                    summaryInlines: rawDetailsSummaryInlines(child),
-                  );
-          }
-          if (child is AlignedBlockNode && blockContainsHeading(child)) {
-            final List<MarkdownBlockNode> prevC = rawAlignedChildren(child);
-            final List<MarkdownBlockNode> nextC = _visitBlockList(
-              prevC,
-              visitHtmlChild,
-            );
-            return identical(nextC, prevC)
-                ? child
-                : rebindFrozenAlignedBlock(child, children: nextC);
-          }
-          if (child is FigureBlockNode && blockContainsHeading(child)) {
-            final List<MarkdownBlockNode> prevC = rawFigureChildren(child);
-            final List<MarkdownBlockNode> nextC = _visitBlockList(
-              prevC,
-              visitHtmlChild,
-            );
-            return identical(nextC, prevC)
-                ? child
-                : rebindFrozenFigure(
-                    child,
-                    children: nextC,
-                    captionInlines: rawFigureCaptionInlines(child),
-                  );
-          }
-          if (child is DefinitionListNode && blockContainsHeading(child)) {
-            final List<DefinitionGroup> prevGroups = rawDefinitionGroups(child);
-            List<DefinitionGroup>? nextGroups;
-            for (int gi = 0; gi < prevGroups.length; gi++) {
-              final DefinitionGroup g = prevGroups[gi];
-              final List<List<MarkdownBlockNode>> prevDefs =
-                  rawDefinitionBodies(g);
-              List<List<MarkdownBlockNode>>? nextDefs;
-              for (int di = 0; di < prevDefs.length; di++) {
-                final List<MarkdownBlockNode> def = prevDefs[di];
-                final List<MarkdownBlockNode> visitedDef = _visitBlockList(
-                  def,
+                }
+                return slug == child.slug
+                    ? child
+                    : createFrozenHeadingNode(
+                        blockId: child.blockId,
+                        level: child.level,
+                        text: child.text,
+                        slug: slug,
+                        explicitId: child.explicitId,
+                        children: rawHeadingInlines(child),
+                        isSetext: child.isSetext,
+                        span: child.span,
+                      );
+              }(),
+              FrontmatterNode() ||
+              ParagraphNode() ||
+              CodeBlockNode() ||
+              ThematicBreakNode() ||
+              MathBlockNode() => child,
+              TableNode() =>
+                blockContainsHeading(child)
+                    ? visitTableNode(child, visitHtmlChild, raw: true)
+                    : child,
+              HtmlBlockNode() => visitHtmlBlockWithDeltas(
+                child,
+                childOffD,
+                childLineD,
+              ),
+              BlockQuoteNode() => () {
+                if (!blockContainsHeading(child)) {
+                  return child;
+                }
+                final List<MarkdownBlockNode> prevC = rawBlockQuoteChildren(
+                  child,
+                );
+                final List<MarkdownBlockNode> nextC = _visitBlockList(
+                  prevC,
                   visitHtmlChild,
                 );
-                if (!identical(visitedDef, def)) {
-                  nextDefs ??= List<List<MarkdownBlockNode>>.of(prevDefs);
-                  nextDefs[di] = visitedDef;
+                return identical(nextC, prevC)
+                    ? child
+                    : createFrozenBlockQuoteNode(
+                        blockId: child.blockId,
+                        children: nextC,
+                        span: child.span,
+                      );
+              }(),
+              AlertNode() => () {
+                if (!blockContainsHeading(child)) {
+                  return child;
                 }
-              }
-              if (nextDefs != null) {
-                nextGroups ??= List<DefinitionGroup>.of(prevGroups);
-                nextGroups[gi] = rebindFrozenDefinitionGroup(
-                  g,
-                  term: rawDefinitionTerm(g),
-                  definitions: freezeFreshList(nextDefs),
+                final List<MarkdownBlockNode> prevC = rawAlertChildren(child);
+                final List<MarkdownBlockNode> nextC = _visitBlockList(
+                  prevC,
+                  visitHtmlChild,
                 );
-              }
-            }
-            return nextGroups == null
+                return identical(nextC, prevC)
+                    ? child
+                    : createFrozenAlertNode(
+                        blockId: child.blockId,
+                        kind: child.kind,
+                        title: child.title,
+                        children: nextC,
+                        span: child.span,
+                      );
+              }(),
+              ListNode() => () {
+                if (!blockContainsHeading(child)) {
+                  return child;
+                }
+                final List<ListItemNode> prevItems = rawListItems(child);
+                List<ListItemNode>? nextItems;
+                for (int i = 0; i < prevItems.length; i++) {
+                  final ListItemNode item = prevItems[i];
+                  final ListItemNode visitedItem =
+                      visitHtmlChild(item) as ListItemNode;
+                  if (!identical(visitedItem, item)) {
+                    nextItems ??= List<ListItemNode>.of(prevItems);
+                    nextItems[i] = visitedItem;
+                  }
+                }
+                return nextItems == null
+                    ? child
+                    : createFrozenListNode(
+                        blockId: child.blockId,
+                        ordered: child.ordered,
+                        start: child.start,
+                        tight: child.tight,
+                        delimiter: child.delimiter,
+                        items: freezeFreshList(nextItems),
+                        span: child.span,
+                      );
+              }(),
+              ListItemNode() => () {
+                if (!blockContainsHeading(child)) {
+                  return child;
+                }
+                final List<MarkdownBlockNode> prevC = rawListItemChildren(
+                  child,
+                );
+                final List<MarkdownBlockNode> nextC = _visitBlockList(
+                  prevC,
+                  visitHtmlChild,
+                );
+                return identical(nextC, prevC)
+                    ? child
+                    : rebindFrozenListItem(child, children: nextC);
+              }(),
+              DetailsBlockNode() => () {
+                if (!blockContainsHeading(child)) {
+                  return child;
+                }
+                final List<MarkdownBlockNode> prevC = rawDetailsChildren(child);
+                final List<MarkdownBlockNode> nextC = _visitBlockList(
+                  prevC,
+                  visitHtmlChild,
+                );
+                return identical(nextC, prevC)
+                    ? child
+                    : rebindFrozenDetailsBlock(
+                        child,
+                        children: nextC,
+                        summaryInlines: rawDetailsSummaryInlines(child),
+                      );
+              }(),
+              AlignedBlockNode() => () {
+                if (!blockContainsHeading(child)) {
+                  return child;
+                }
+                final List<MarkdownBlockNode> prevC = rawAlignedChildren(child);
+                final List<MarkdownBlockNode> nextC = _visitBlockList(
+                  prevC,
+                  visitHtmlChild,
+                );
+                return identical(nextC, prevC)
+                    ? child
+                    : rebindFrozenAlignedBlock(child, children: nextC);
+              }(),
+              FigureBlockNode() => () {
+                if (!blockContainsHeading(child)) {
+                  return child;
+                }
+                final List<MarkdownBlockNode> prevC = rawFigureChildren(child);
+                final List<MarkdownBlockNode> nextC = _visitBlockList(
+                  prevC,
+                  visitHtmlChild,
+                );
+                return identical(nextC, prevC)
+                    ? child
+                    : rebindFrozenFigure(
+                        child,
+                        children: nextC,
+                        captionInlines: rawFigureCaptionInlines(child),
+                      );
+              }(),
+              DefinitionListNode() => () {
+                if (!blockContainsHeading(child)) {
+                  return child;
+                }
+                final List<DefinitionGroup> prevGroups = rawDefinitionGroups(
+                  child,
+                );
+                List<DefinitionGroup>? nextGroups;
+                for (int gi = 0; gi < prevGroups.length; gi++) {
+                  final DefinitionGroup g = prevGroups[gi];
+                  final List<List<MarkdownBlockNode>> prevDefs =
+                      rawDefinitionBodies(g);
+                  List<List<MarkdownBlockNode>>? nextDefs;
+                  for (int di = 0; di < prevDefs.length; di++) {
+                    final List<MarkdownBlockNode> def = prevDefs[di];
+                    final List<MarkdownBlockNode> visitedDef = _visitBlockList(
+                      def,
+                      visitHtmlChild,
+                    );
+                    if (!identical(visitedDef, def)) {
+                      nextDefs ??= List<List<MarkdownBlockNode>>.of(prevDefs);
+                      nextDefs[di] = visitedDef;
+                    }
+                  }
+                  if (nextDefs != null) {
+                    nextGroups ??= List<DefinitionGroup>.of(prevGroups);
+                    nextGroups[gi] = rebindFrozenDefinitionGroup(
+                      g,
+                      term: rawDefinitionTerm(g),
+                      definitions: freezeFreshList(nextDefs),
+                    );
+                  }
+                }
+                return nextGroups == null
+                    ? child
+                    : rebindFrozenDefinitionList(
+                        child,
+                        groups: freezeFreshList(nextGroups),
+                      );
+              }(),
+              FootnoteDefinitionNode() => () {
+                if (!blockContainsHeading(child)) {
+                  return child;
+                }
+                final List<MarkdownBlockNode> prevC = rawFootnoteDefChildren(
+                  child,
+                );
+                final List<MarkdownBlockNode> nextC = _visitBlockList(
+                  prevC,
+                  visitHtmlChild,
+                );
+                return identical(nextC, prevC)
+                    ? child
+                    : createFrozenFootnoteDefinitionNode(
+                        blockId: child.blockId,
+                        label: child.label,
+                        index: child.index,
+                        referenceCount: child.referenceCount,
+                        children: nextC,
+                        span: child.span,
+                      );
+              }(),
+              FootnoteSectionNode() => () {
+                if (!blockContainsHeading(child)) {
+                  return child;
+                }
+                final List<FootnoteDefinitionNode> prevDefs =
+                    rawFootnoteSectionDefs(child);
+                List<FootnoteDefinitionNode>? nextDefs;
+                for (int i = 0; i < prevDefs.length; i++) {
+                  final FootnoteDefinitionNode d = prevDefs[i];
+                  final FootnoteDefinitionNode visited =
+                      visitHtmlChild(d) as FootnoteDefinitionNode;
+                  if (!identical(visited, d)) {
+                    nextDefs ??= List<FootnoteDefinitionNode>.of(prevDefs);
+                    nextDefs[i] = visited;
+                  }
+                }
+                return nextDefs == null
+                    ? child
+                    : createFrozenFootnoteSectionNode(
+                        blockId: child.blockId,
+                        definitions: freezeFreshList(nextDefs),
+                        span: child.span,
+                      );
+              }(),
+            };
+            return identical(visitedChild, child)
                 ? child
-                : rebindFrozenDefinitionList(
-                    child,
-                    groups: freezeFreshList(nextGroups),
-                  );
+                : carryRunAttachment(child, visitedChild);
           }
-          return child;
+
+          final List<MarkdownBlockNode> updatedInner = _visitBlockList(
+            pre.blocks,
+            visitHtmlChild,
+          );
+          if (identical(updatedInner, pre.blocks)) {
+            return html;
+          }
+          return rebindFrozenHtmlBlock(
+            html,
+            preResolved: withResolvedHtmlFragmentBlocks(pre, updatedInner),
+            contentIdentity: null,
+          );
         }
 
-        final List<MarkdownBlockNode> updatedInner = _visitBlockList(
-          pre.blocks,
-          visitHtmlChild,
-        );
-        if (identical(updatedInner, pre.blocks)) {
-          return b;
-        }
-        return rebindFrozenHtmlBlock(
-          b,
-          preResolved: withResolvedHtmlFragmentBlocks(pre, updatedInner),
-          contentIdentity: null,
-        );
-      case BlockQuoteNode():
+        return visitHtmlBlockWithDeltas(b, 0, 0);
+      }(),
+      BlockQuoteNode() => () {
         if (!blockContainsHeading(b)) {
           return b;
         }
@@ -788,7 +723,8 @@ recomputeSlugsAndOutline(
           children: updated,
           span: b.span,
         );
-      case AlertNode():
+      }(),
+      AlertNode() => () {
         if (!blockContainsHeading(b)) {
           return b;
         }
@@ -807,7 +743,8 @@ recomputeSlugsAndOutline(
           children: updated,
           span: b.span,
         );
-      case ListNode():
+      }(),
+      ListNode() => () {
         if (!blockContainsHeading(b)) {
           return b;
         }
@@ -833,7 +770,8 @@ recomputeSlugsAndOutline(
           items: freezeFreshList(nextItems),
           span: b.span,
         );
-      case ListItemNode():
+      }(),
+      ListItemNode() => () {
         if (!blockContainsHeading(b)) {
           return b;
         }
@@ -846,7 +784,8 @@ recomputeSlugsAndOutline(
           return b;
         }
         return rebindFrozenListItem(b, children: updated);
-      case DetailsBlockNode():
+      }(),
+      DetailsBlockNode() => () {
         if (!blockContainsHeading(b)) {
           return b;
         }
@@ -863,7 +802,8 @@ recomputeSlugsAndOutline(
           children: updated,
           summaryInlines: b.summaryInlines,
         );
-      case AlignedBlockNode():
+      }(),
+      AlignedBlockNode() => () {
         if (!blockContainsHeading(b)) {
           return b;
         }
@@ -876,7 +816,8 @@ recomputeSlugsAndOutline(
           return b;
         }
         return rebindFrozenAlignedBlock(b, children: updated);
-      case FigureBlockNode():
+      }(),
+      FigureBlockNode() => () {
         if (!blockContainsHeading(b)) {
           return b;
         }
@@ -893,7 +834,8 @@ recomputeSlugsAndOutline(
           children: updated,
           captionInlines: b.captionInlines,
         );
-      case DefinitionListNode():
+      }(),
+      DefinitionListNode() => () {
         if (!blockContainsHeading(b)) {
           return b;
         }
@@ -930,7 +872,8 @@ recomputeSlugsAndOutline(
           b,
           groups: freezeFreshList(nextGroups),
         );
-      case FootnoteDefinitionNode():
+      }(),
+      FootnoteDefinitionNode() => () {
         if (!blockContainsHeading(b)) {
           return b;
         }
@@ -950,7 +893,8 @@ recomputeSlugsAndOutline(
           children: updated,
           span: b.span,
         );
-      case FootnoteSectionNode():
+      }(),
+      FootnoteSectionNode() => () {
         if (!blockContainsHeading(b)) {
           return b;
         }
@@ -973,10 +917,16 @@ recomputeSlugsAndOutline(
           definitions: freezeFreshList(nextDefs),
           span: b.span,
         );
-    }
+      }(),
+    };
+    return identical(rebuilt, b) ? b : carryRunAttachment(b, rebuilt);
   }
 
   final List<MarkdownBlockNode> updated = _visitBlockList(blocks, visitBlock);
+  assert(
+    debugVerifyAttachmentsCarried(blocks, updated),
+    'recomputeSlugsAndOutline must preserve run attachments and inherited contexts',
+  );
   return (
     blocks: wrapFixedUnmodifiableList(updated),
     outline: freezeFreshList(outline),
@@ -1175,14 +1125,30 @@ final class _LazyRemoteImageCollector {
       case ListItemNode():
         walkBlocks(rawListItemChildren(b));
       case TableNode():
+        final List<List<MarkdownBlockNode>> captions = rawTableCaptions(b);
+        for (int c = 0; c < captions.length; c++) {
+          walkBlocks(captions[c]);
+        }
         final List<TableCellNode> headers = rawTableHeaders(b);
         for (int j = 0; j < headers.length; j++) {
+          final List<MarkdownBlockNode> cellBlocks = rawTableCellBlocks(
+            headers[j],
+          );
+          if (cellBlocks.isNotEmpty) {
+            walkBlocks(cellBlocks);
+          }
           walkInlines(rawTableCellInlines(headers[j]));
         }
         final List<List<TableCellNode>> rows = rawTableRows(b);
         for (int r = 0; r < rows.length; r++) {
           final List<TableCellNode> row = rows[r];
           for (int c = 0; c < row.length; c++) {
+            final List<MarkdownBlockNode> cellBlocks = rawTableCellBlocks(
+              row[c],
+            );
+            if (cellBlocks.isNotEmpty) {
+              walkBlocks(cellBlocks);
+            }
             walkInlines(rawTableCellInlines(row[c]));
           }
         }
@@ -1250,73 +1216,20 @@ bool everyDocumentHeading(
   bool walkList(List<MarkdownBlockNode> list) {
     for (int i = 0; i < list.length; i++) {
       final MarkdownBlockNode b = list[i];
-      switch (b) {
-        case HeadingNode():
-          if (!predicate(b)) {
-            return false;
-          }
-        case FrontmatterNode():
-        case ParagraphNode():
-        case CodeBlockNode():
-        case TableNode():
-        case ThematicBreakNode():
-        case HtmlBlockNode():
-        case MathBlockNode():
-          break;
-        case BlockQuoteNode():
-          if (!walkList(rawBlockQuoteChildren(b))) {
-            return false;
-          }
-        case AlertNode():
-          if (!walkList(rawAlertChildren(b))) {
-            return false;
-          }
-        case ListNode():
-          final List<ListItemNode> items = rawListItems(b);
-          for (int j = 0; j < items.length; j++) {
-            if (!walkList(rawListItemChildren(items[j]))) {
-              return false;
-            }
-          }
-        case ListItemNode():
-          if (!walkList(rawListItemChildren(b))) {
-            return false;
-          }
-        case DetailsBlockNode():
-          if (!walkList(rawDetailsChildren(b))) {
-            return false;
-          }
-        case AlignedBlockNode():
-          if (!walkList(rawAlignedChildren(b))) {
-            return false;
-          }
-        case FigureBlockNode():
-          if (!walkList(rawFigureChildren(b))) {
-            return false;
-          }
-        case DefinitionListNode():
-          final List<DefinitionGroup> groups = rawDefinitionGroups(b);
-          for (int j = 0; j < groups.length; j++) {
-            final List<List<MarkdownBlockNode>> defs = rawDefinitionBodies(
-              groups[j],
-            );
-            for (int k = 0; k < defs.length; k++) {
-              if (!walkList(defs[k])) {
-                return false;
-              }
-            }
-          }
-        case FootnoteDefinitionNode():
-          if (!walkList(rawFootnoteDefChildren(b))) {
-            return false;
-          }
-        case FootnoteSectionNode():
-          final List<FootnoteDefinitionNode> defs = rawFootnoteSectionDefs(b);
-          for (int j = 0; j < defs.length; j++) {
-            if (!walkList(rawFootnoteDefChildren(defs[j]))) {
-              return false;
-            }
-          }
+      if (b is HeadingNode) {
+        if (!predicate(b)) {
+          return false;
+        }
+        continue;
+      }
+      bool ok = true;
+      forEachChildBlockList(b, (List<MarkdownBlockNode> children) {
+        if (ok && !walkList(children)) {
+          ok = false;
+        }
+      });
+      if (!ok) {
+        return false;
       }
     }
     return true;

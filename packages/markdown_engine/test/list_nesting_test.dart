@@ -261,6 +261,7 @@ void main() {
       'list-nesting-html-lists',
       'list-nesting-html-in-markdown',
       'list-nesting-html-tail',
+      'list-nesting-loose-into-tight',
     ]) {
       for (final String id in <String>[name, '$name-comment']) {
         test('$id draws as GitHub draws it', () {
@@ -313,13 +314,85 @@ void main() {
       expect(_itemNamed(tail.blocks, 'H10').children, hasLength(1));
     });
 
+    // Mutation: pass `block.tight` instead of `block.isItemTight(i)` in
+    // `HtmlRenderer`, or drop per-item tightness in `_nestItem` (red: hoisted
+    // `K1` and `K2` lose their loose flag and render without `<p>`).
+    test(
+      'hoisting a loose list into a tight tenth list preserves item tightness',
+      () {
+        final MarkdownDocument doc = _engine.parse(
+          _input('list-nesting-loose-into-tight'),
+          options: _github,
+        );
+        for (int level = 1; level <= 10; level++) {
+          final ListNode holder = _listHolding(doc.blocks, 'L$level');
+          final int idx = holder.items.indexWhere(
+            (ListItemNode item) => _nameOf(item) == 'L$level',
+          );
+          expect(holder.isItemTight(idx), isTrue, reason: 'L$level');
+        }
+        final ListNode tenth = _listHolding(doc.blocks, 'L10');
+        expect(tenth.tight, isTrue);
+        expect(tenth.items.map(_nameOf).toList(), <String>['L10', 'K1', 'K2']);
+        expect(tenth.items[0].tight, isNull);
+        expect(tenth.isItemTight(0), isTrue);
+        for (int idx = 1; idx <= 2; idx++) {
+          expect(tenth.items[idx].tight, isFalse);
+          expect(tenth.isItemTight(idx), isFalse);
+        }
+      },
+    );
+
+    // Mutation: omit `tight` when `_nestItem` appends loose parent tail blocks
+    // into a hoisted tight item (red: `L11` stays `tight: true` and drops `<p>`
+    // around `L11` and `Tail of L10.`).
+    test(
+      'hoisted tight item absorbing loose parent tail becomes loose while un-grown tight item stays tight',
+      () {
+        final MarkdownDocument tailDoc = _engine.parse(
+          _input('list-nesting-parent-tail'),
+          options: _github,
+        );
+        final ListNode tailTenth = _listHolding(tailDoc.blocks, 'L10');
+        expect(tailTenth.tight, isFalse);
+        expect(tailTenth.items.map(_nameOf).toList(), <String>['L10', 'L11']);
+        expect(tailTenth.items[0].tight, isNull);
+        expect(tailTenth.isItemTight(0), isFalse);
+        expect(tailTenth.items[1].tight, isNull);
+        expect(tailTenth.isItemTight(1), isFalse);
+
+        final StringBuffer tightIntoLoose = StringBuffer();
+        for (int level = 1; level <= 10; level++) {
+          tightIntoLoose.writeln('${'  ' * (level - 1)}- L$level');
+        }
+        tightIntoLoose
+          ..writeln('${'  ' * 10}- K1')
+          ..writeln()
+          ..writeln('${'  ' * 9}- L10b');
+        final MarkdownDocument doc = _engine.parse(
+          tightIntoLoose.toString(),
+          options: _github,
+        );
+        final ListNode tenth = _listHolding(doc.blocks, 'L10');
+        expect(tenth.tight, isFalse);
+        expect(tenth.items.map(_nameOf).toList(), <String>[
+          'L10',
+          'K1',
+          'L10b',
+        ]);
+        expect(tenth.isItemTight(0), isFalse);
+        expect(tenth.items[1].tight, isTrue);
+        expect(tenth.isItemTight(1), isTrue);
+        expect(tenth.isItemTight(2), isFalse);
+      },
+    );
+
     // Mutation: none of the rule's; the engine's HTML for an edge drifting
     // from its recording.
     for (final String name in const <String>[
       'list-nesting-parent-tail',
       'list-nesting-quote-host',
       'list-nesting-html-top-in-item',
-      'list-nesting-loose-into-tight',
     ]) {
       for (final String id in <String>[name, '$name-comment']) {
         test('$id draws its recorded engine HTML', () {

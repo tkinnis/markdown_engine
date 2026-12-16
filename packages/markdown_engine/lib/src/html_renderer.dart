@@ -310,12 +310,12 @@ final class _HtmlRenderState {
           if (_outputBudgetReached) {
             break;
           }
-          _renderListItem(listItems[i], tight: block.tight);
+          _renderListItem(listItems[i], tight: block.isItemTight(i));
         }
         _listAncestry = around;
         buffer.writeln(block.ordered ? '</ol>' : '</ul>');
       case ListItemNode():
-        _renderListItem(block, tight: false);
+        _renderListItem(block, tight: block.tight ?? false);
       case TableNode():
         buffer
           ..writeln('<table>')
