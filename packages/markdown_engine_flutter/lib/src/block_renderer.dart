@@ -38,6 +38,7 @@ import 'code_tab_stops.dart' show applyMarkdownCodeTabStops;
 import 'controller.dart';
 import 'delegates.dart';
 import 'design_values.dart';
+import 'diagram_view.dart' show fencedBlockCopyText;
 import 'fast_text.dart';
 import 'inline_renderer.dart';
 import 'list_bullet.dart';
@@ -3055,6 +3056,7 @@ Widget _buildDefaultCodeBlock(
       isStreamingIncomplete: isStreamingIncomplete,
       streamActiveListenable: streamActiveListenable,
       onTapMermaid: renderContext.delegates.onTapMermaid,
+      diagramViewer: renderContext.renderOptions.diagramViewer,
     );
   }
 
@@ -3144,7 +3146,9 @@ final class _MarkdownCodeBlockState extends State<_MarkdownCodeBlock> {
   }
 
   void _copyCode() {
-    unawaited(Clipboard.setData(ClipboardData(text: widget.node.literal)));
+    unawaited(
+      Clipboard.setData(ClipboardData(text: fencedBlockCopyText(widget.node))),
+    );
     _resetTimer?.cancel();
     setState(() {
       _copied = true;

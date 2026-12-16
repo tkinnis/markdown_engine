@@ -445,12 +445,15 @@ final class MarkdownBuilderDelegates {
   /// Callback invoked when an allowed `http`/`https` web link is tapped.
   final MarkdownWebLinkCallback? onOpenWebLink;
 
-  /// Optional callback invoked when the user taps or triggers zoom on a
-  /// compiled built-in Mermaid diagram.
+  /// Optional callback invoked when the user taps a compiled built-in Mermaid
+  /// diagram at fit or activates its `"Expand diagram"` action.
   ///
-  /// When non-null, compiled Mermaid cards expose tap-to-zoom activation and a
-  /// hover overlay toolbar (`Zoom` and `Copy`). When `null`, diagrams render
-  /// statically without hover overlay chrome.
+  /// Compiled built-in Mermaid diagrams fit their column and carry the
+  /// built-in viewer by default (`MarkdownRenderOptions.diagramViewer`). When
+  /// non-null, tapping the diagram at fit and activating `"Expand diagram"`
+  /// invoke this callback in place of the built-in expanded view, while
+  /// keeping `"Expand diagram"` and `"Copy Mermaid source"` controls even when
+  /// `MarkdownRenderOptions.diagramViewer` is `false`.
   final MarkdownMermaidTapCallback? onTapMermaid;
 
   /// Optional [MarkdownUrlPolicy] overriding the parsed document's URL policy

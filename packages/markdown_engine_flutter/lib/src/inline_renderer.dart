@@ -63,6 +63,7 @@ final class MarkdownInteractiveAction extends StatefulWidget {
     this.isButton = true,
     this.isLink = false,
     this.skipTraversal = false,
+    this.focusNode,
   });
 
   /// Callback invoked on tap, keyboard Enter/Space, or semantic activation.
@@ -99,6 +100,10 @@ final class MarkdownInteractiveAction extends StatefulWidget {
   /// and semantic activation available.
   final bool skipTraversal;
 
+  /// Optional caller-owned [FocusNode] for retaining focus identity across
+  /// rebuilds or modal transitions; when `null`, this widget owns its node.
+  final FocusNode? focusNode;
+
   @override
   State<MarkdownInteractiveAction> createState() =>
       _MarkdownInteractiveActionState();
@@ -113,25 +118,41 @@ final class _MarkdownInteractiveActionState
       };
 
   bool _isFocusHighlighted = false;
-  late final FocusNode _focusNode;
+  FocusNode? _ownedFocusNode;
+
+  FocusNode get _effectiveFocusNode => widget.focusNode ?? _ownedFocusNode!;
 
   @override
   void initState() {
     super.initState();
-    _focusNode = FocusNode(skipTraversal: widget.skipTraversal);
+    if (widget.focusNode == null) {
+      _ownedFocusNode = FocusNode(skipTraversal: widget.skipTraversal);
+    } else {
+      widget.focusNode!.skipTraversal = widget.skipTraversal;
+    }
   }
 
   @override
   void didUpdateWidget(covariant MarkdownInteractiveAction oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.skipTraversal != widget.skipTraversal) {
-      _focusNode.skipTraversal = widget.skipTraversal;
+    if (oldWidget.focusNode != widget.focusNode) {
+      if (oldWidget.focusNode == null) {
+        _ownedFocusNode?.dispose();
+        _ownedFocusNode = null;
+      }
+      if (widget.focusNode == null) {
+        _ownedFocusNode = FocusNode(skipTraversal: widget.skipTraversal);
+      } else {
+        widget.focusNode!.skipTraversal = widget.skipTraversal;
+      }
+    } else if (oldWidget.skipTraversal != widget.skipTraversal) {
+      _effectiveFocusNode.skipTraversal = widget.skipTraversal;
     }
   }
 
   @override
   void dispose() {
-    _focusNode.dispose();
+    _ownedFocusNode?.dispose();
     super.dispose();
   }
 
@@ -142,10 +163,11 @@ final class _MarkdownInteractiveActionState
       container: true,
       button: widget.isButton ? true : null,
       link: widget.isLink ? true : null,
+      enabled: onActivate != null,
       expanded: widget.expanded,
       label: widget.semanticLabel,
       child: FocusableActionDetector(
-        focusNode: _focusNode,
+        focusNode: _effectiveFocusNode,
         enabled: onActivate != null,
         mouseCursor: onActivate != null
             ? SystemMouseCursors.click

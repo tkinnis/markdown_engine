@@ -1003,19 +1003,21 @@ RightMulti2
         );
         await tester.pump();
 
-        expect(find.text('Zoom'), findsOneWidget);
+        expect(find.bySemanticsLabel('Expand diagram'), findsOneWidget);
         final PositionedDirectional toolbarPos = tester
             .widget<PositionedDirectional>(
               find
                   .ancestor(
-                    of: find.text('Zoom'),
+                    of: find.bySemanticsLabel('Expand diagram'),
                     matching: find.byType(PositionedDirectional),
                   )
                   .first,
             );
         expect(toolbarPos.end, 8.0);
-        final Rect zoomRect = tester.getRect(find.text('Zoom'));
-        expect(zoomRect.left, lessThan(200.0));
+        final Rect expandRect = tester.getRect(
+          find.bySemanticsLabel('Expand diagram'),
+        );
+        expect(expandRect.left, lessThan(200.0));
       },
     );
   });

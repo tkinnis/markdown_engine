@@ -1,11 +1,16 @@
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart'
-    show immutable, precisionErrorTolerance;
+    show immutable, precisionErrorTolerance, visibleForTesting;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
+import 'package:markdown_engine/markdown_engine.dart' show CodeBlockNode;
 
 import 'theme.dart' show MarkdownChromeMetrics, themeDrawsLine;
+
+/// Returns the verbatim clipboard text copied for a fenced or indented
+/// [CodeBlockNode], shared across code blocks and built-in Mermaid views.
+String fencedBlockCopyText(CodeBlockNode node) => node.literal;
 
 /// What a reader looks at in a diagram: how far it is zoomed past the fit,
 /// and which diagram point sits at the centre of the viewport.
@@ -391,6 +396,11 @@ final class RenderMarkdownDiagramCardSizing extends RenderProxyBox {
   /// The card's minimum height.
   double get minHeight => _minHeight;
 
+  /// Number of [performLayout] passes executed by this render object in debug
+  /// builds.
+  @visibleForTesting
+  int debugLayoutCount = 0;
+
   void _configure({
     required Size natural,
     required EdgeInsets insets,
@@ -446,6 +456,10 @@ final class RenderMarkdownDiagramCardSizing extends RenderProxyBox {
 
   @override
   void performLayout() {
+    assert(() {
+      debugLayoutCount++;
+      return true;
+    }());
     size = _cardSize(constraints);
     child?.layout(BoxConstraints.tight(size));
   }
@@ -528,6 +542,11 @@ final class RenderMarkdownDiagramViewport extends RenderProxyBox {
   /// The transform the diagram currently paints through.
   DiagramViewGeometry get geometry => _geometry;
 
+  /// Number of [performLayout] passes executed by this render object in debug
+  /// builds.
+  @visibleForTesting
+  int debugLayoutCount = 0;
+
   void _configure({
     required Size natural,
     required Size viewport,
@@ -593,6 +612,10 @@ final class RenderMarkdownDiagramViewport extends RenderProxyBox {
 
   @override
   void performLayout() {
+    assert(() {
+      debugLayoutCount++;
+      return true;
+    }());
     child?.layout(BoxConstraints.tight(_finite(_natural)));
     size = constraints.constrain(_viewport);
   }

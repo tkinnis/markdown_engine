@@ -1,10 +1,12 @@
 import 'dart:async';
 import 'dart:isolate' show IsolateSpawnException;
 import 'dart:typed_data';
+import 'dart:ui' show Tristate;
 
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show RendererBinding;
+import 'package:flutter/rendering.dart'
+    show RendererBinding, SemanticsData, SemanticsNode;
 import 'package:flutter/services.dart' show MethodCall, SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
@@ -74,11 +76,13 @@ Future<void> _pumpDiagram(
   required double width,
   MarkdownThemeData theme = const MarkdownThemeData.light(),
   MarkdownMermaidTapCallback? onTapMermaid,
+  bool diagramViewer = true,
 }) async {
   final Widget diagram = BuiltInMermaidDiagram(
     node: _mermaidNode(source),
     theme: theme,
     onTapMermaid: onTapMermaid,
+    diagramViewer: diagramViewer,
   );
   await tester.pumpWidget(
     Directionality(
@@ -857,49 +861,71 @@ End of document.
     );
 
     testWidgets(
-      'a diagram card with onTapMermaid is at least one control row tall, and one without is not raised',
+      'a diagram card with viewer or onTapMermaid is at least one control row tall, and a static card is not raised',
       (WidgetTester tester) async {
+        // Mutation that must redden this test: apply controlRowMinHeight even
+        // when diagramViewer is false and onTapMermaid is null, or omit it
+        // when controls are offered.
         const MarkdownThemeData theme = MarkdownThemeData.light();
         final double minHeight = controlRowMinHeight(theme.chromeMetrics);
 
-        await _pumpDiagram(
-          tester,
-          _flatChain,
-          width: 420,
-          onTapMermaid: (BuildContext context, MarkdownMermaidDiagram d) {},
-        );
-        final _DiagramPlacement withCallback = _DiagramPlacement.of(
+        // Default (diagramViewer: true, onTapMermaid: null) raises the card.
+        await _pumpDiagram(tester, _flatChain, width: 420);
+        final _DiagramPlacement withViewer = _DiagramPlacement.of(
           tester,
           find.byType(BuiltInMermaidDiagram),
         );
         expect(
-          withCallback.painted.height + _cardInsets(theme).vertical,
+          withViewer.painted.height + _cardInsets(theme).vertical,
           lessThan(minHeight - 4),
         );
-        expect(withCallback.card.height, moreOrLessEquals(minHeight));
+        expect(withViewer.card.height, moreOrLessEquals(minHeight));
         expect(
           tester.getSize(find.byType(BuiltInMermaidDiagram)).height,
           moreOrLessEquals(minHeight),
         );
-        // The diagram is centred vertically in the taller viewport.
         expect(
-          withCallback.painted.center.dy,
-          moreOrLessEquals(withCallback.inner.center.dy, epsilon: 0.5),
+          withViewer.painted.center.dy,
+          moreOrLessEquals(withViewer.inner.center.dy, epsilon: 0.5),
         );
 
-        await _pumpDiagram(tester, _flatChain, width: 420);
-        final _DiagramPlacement withoutCallback = _DiagramPlacement.of(
+        // diagramViewer: false with onTapMermaid set still raises the card.
+        await _pumpDiagram(
+          tester,
+          _flatChain,
+          width: 420,
+          diagramViewer: false,
+          onTapMermaid: (BuildContext context, MarkdownMermaidDiagram d) {},
+        );
+        final _DiagramPlacement withCallbackOnly = _DiagramPlacement.of(
+          tester,
+          find.byType(BuiltInMermaidDiagram),
+        );
+        expect(withCallbackOnly.card.height, moreOrLessEquals(minHeight));
+        expect(
+          withCallbackOnly.painted.center.dy,
+          moreOrLessEquals(withCallbackOnly.inner.center.dy, epsilon: 0.5),
+        );
+
+        // Static card (diagramViewer: false, onTapMermaid: null) is not raised.
+        await _pumpDiagram(
+          tester,
+          _flatChain,
+          width: 420,
+          diagramViewer: false,
+        );
+        final _DiagramPlacement staticCard = _DiagramPlacement.of(
           tester,
           find.byType(BuiltInMermaidDiagram),
         );
         expect(
-          withoutCallback.card.height,
+          staticCard.card.height,
           moreOrLessEquals(
-            withoutCallback.painted.height + _cardInsets(theme).vertical,
+            staticCard.painted.height + _cardInsets(theme).vertical,
             epsilon: 0.5,
           ),
         );
-        expect(withoutCallback.card.height, lessThan(minHeight - 4));
+        expect(staticCard.card.height, lessThan(minHeight - 4));
       },
     );
 
@@ -1091,160 +1117,287 @@ End of document.
     );
 
     testWidgets(
-      'hovering interactive Mermaid diagram reveals Zoom and Copy pill controls without double-firing outer onTapMermaid',
+      'hovering Mermaid diagram reveals Expand diagram and Copy Mermaid source glyph controls without double-firing onTapMermaid',
       (WidgetTester tester) async {
-        String? copiedClipboardText;
-        tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
-          SystemChannels.platform,
-          (MethodCall call) async {
-            if (call.method == 'Clipboard.setData') {
-              final Map<Object?, Object?>? args =
-                  call.arguments as Map<Object?, Object?>?;
-              copiedClipboardText = args?['text'] as String?;
-            }
-            return null;
-          },
-        );
-        addTearDown(() {
+        // Mutations that must redden this test: Expand ignores onTapMermaid;
+        // body tap double-fires or fires when onTapMermaid is null; Copy
+        // trims source or triggers onTapMermaid; mouse body click sets
+        // touch-revealed controls and leaves the global pointer route active.
+        final SemanticsHandle semHandle = tester.ensureSemantics();
+        try {
+          String? copiedClipboardText;
           tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
             SystemChannels.platform,
-            null,
+            (MethodCall call) async {
+              if (call.method == 'Clipboard.setData') {
+                final Map<Object?, Object?>? args =
+                    call.arguments as Map<Object?, Object?>?;
+                copiedClipboardText = args?['text'] as String?;
+              }
+              return null;
+            },
           );
-        });
+          addTearDown(() {
+            tester.binding.defaultBinaryMessenger.setMockMethodCallHandler(
+              SystemChannels.platform,
+              null,
+            );
+          });
 
-        final List<MarkdownMermaidDiagram> tapped = <MarkdownMermaidDiagram>[];
-        await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
-              body: SizedBox(
-                width: 600.0,
-                height: 400.0,
-                child: MarkdownView(
-                  '```mermaid\nflowchart LR\n  HoverA --> HoverB\n```',
-                  selectable: true,
-                  delegates: MarkdownBuilderDelegates(
-                    onTapMermaid: (
-                      BuildContext ctx,
-                      MarkdownMermaidDiagram d,
-                    ) => tapped.add(d),
+          final List<MarkdownMermaidDiagram> tapped =
+              <MarkdownMermaidDiagram>[];
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: SizedBox(
+                  width: 600.0,
+                  height: 400.0,
+                  child: MarkdownView(
+                    '```mermaid\nflowchart LR\n  HoverA --> HoverB\n```',
+                    selectable: true,
+                    delegates: MarkdownBuilderDelegates(
+                      onTapMermaid: (
+                        BuildContext ctx,
+                        MarkdownMermaidDiagram d,
+                      ) => tapped.add(d),
+                    ),
                   ),
                 ),
               ),
             ),
-          ),
-        );
-        await tester.pumpAndSettle();
+          );
+          await tester.pumpAndSettle();
 
-        expect(find.text('Zoom'), findsNothing);
-        expect(find.text('Copy'), findsNothing);
-        expect(find.text('Copied'), findsNothing);
+          expect(find.bySemanticsLabel('Expand diagram'), findsNothing);
+          expect(find.bySemanticsLabel('Copy Mermaid source'), findsNothing);
+          expect(find.bySemanticsLabel('Copied'), findsNothing);
 
-        final TestGesture mouse = await tester.createGesture(
-          kind: PointerDeviceKind.mouse,
-          pointer: 1,
-        );
-        addTearDown(mouse.removePointer);
-        await mouse.addPointer(location: Offset.zero);
-        await tester.pump();
+          final TestGesture mouse = await tester.createGesture(
+            kind: PointerDeviceKind.mouse,
+            pointer: 1,
+          );
+          addTearDown(mouse.removePointer);
+          await mouse.addPointer(location: Offset.zero);
+          await tester.pump();
 
-        final Offset diagramCenter = tester.getCenter(
-          find.byType(BuiltInMermaidDiagram),
-        );
-        await mouse.moveTo(diagramCenter);
-        await tester.pump();
+          final Offset diagramCenter = tester.getCenter(
+            find.byType(BuiltInMermaidDiagram),
+          );
+          await mouse.moveTo(diagramCenter);
+          await tester.pump();
 
-        expect(
-          RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(1),
-          SystemMouseCursors.zoomIn,
-        );
-        expect(find.text('Zoom'), findsOneWidget);
-        expect(find.text('Copy'), findsOneWidget);
-        expect(find.bySemanticsLabel('Zoom Mermaid diagram'), findsOneWidget);
-        expect(find.bySemanticsLabel('Copy Mermaid source'), findsOneWidget);
+          expect(
+            RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(1),
+            SystemMouseCursors.zoomIn,
+          );
+          expect(find.bySemanticsLabel('Expand diagram'), findsOneWidget);
+          expect(find.bySemanticsLabel('Copy Mermaid source'), findsOneWidget);
 
-        // Hovering and tapping Copy copies raw Mermaid source, toggles Copied,
-        // and MUST NOT invoke onTapMermaid.
-        final Offset copyCenter = tester.getCenter(find.text('Copy'));
-        await mouse.moveTo(copyCenter);
-        await tester.pump();
-        expect(
-          RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(1),
-          SystemMouseCursors.click,
-        );
+          // Hovering and tapping Copy copies raw Mermaid source, toggles
+          // Copied, and MUST NOT invoke onTapMermaid.
+          final Offset copyCenter = tester.getCenter(
+            find.bySemanticsLabel('Copy Mermaid source'),
+          );
+          await mouse.moveTo(copyCenter);
+          await tester.pump();
+          expect(
+            RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(1),
+            SystemMouseCursors.click,
+          );
 
-        await tester.tap(find.text('Copy'));
-        await tester.pump();
-        expect(tapped, isEmpty);
-        expect(copiedClipboardText, 'flowchart LR\n  HoverA --> HoverB\n');
-        expect(find.text('Copied'), findsOneWidget);
-        expect(find.bySemanticsLabel('Copied'), findsOneWidget);
+          await tester.tap(find.bySemanticsLabel('Copy Mermaid source'));
+          await tester.pump();
+          expect(tapped, isEmpty);
+          expect(copiedClipboardText, 'flowchart LR\n  HoverA --> HoverB\n');
+          expect(find.bySemanticsLabel('Copied'), findsOneWidget);
 
-        // Hovering and tapping Zoom invokes onTapMermaid exactly once.
-        final Offset zoomCenter = tester.getCenter(find.text('Zoom'));
-        await mouse.moveTo(zoomCenter);
-        await tester.pump();
-        expect(
-          RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(1),
-          SystemMouseCursors.click,
-        );
+          // Hovering and tapping Expand invokes onTapMermaid exactly once
+          // without pushing a route.
+          final Offset expandCenter = tester.getCenter(
+            find.bySemanticsLabel('Expand diagram'),
+          );
+          await mouse.moveTo(expandCenter);
+          await tester.pump();
+          expect(
+            RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(1),
+            SystemMouseCursors.click,
+          );
 
-        await tester.tap(find.text('Zoom'));
-        await tester.pump();
-        expect(tapped, hasLength(1));
-        expect(tapped.single.code, 'flowchart LR\n  HoverA --> HoverB');
+          await tester.tap(find.bySemanticsLabel('Expand diagram'));
+          await tester.pump();
+          expect(tapped, hasLength(1));
+          expect(tapped.single.code, 'flowchart LR\n  HoverA --> HoverB');
+          expect(
+            Navigator.of(tester.element(find.byType(BuiltInMermaidDiagram)))
+                .canPop(),
+            isFalse,
+          );
 
-        // Copied label resets back to Copy after 1.5s, and leaving hides overlay.
-        await tester.pump(const Duration(milliseconds: 1500));
-        expect(find.text('Copy'), findsOneWidget);
+          // Tapping the diagram body at fit invokes onTapMermaid once.
+          final Rect diagramRect = tester.getRect(
+            find.byType(BuiltInMermaidDiagram),
+          );
+          await tester.tapAt(
+            Offset(diagramRect.left + 40.0, diagramRect.center.dy),
+          );
+          await tester.pump();
+          expect(tapped, hasLength(2));
 
-        await mouse.moveTo(const Offset(599.0, 399.0));
-        await tester.pump();
-        expect(find.text('Zoom'), findsNothing);
-        expect(find.text('Copy'), findsNothing);
+          // Copied label resets back to Copy Mermaid source after 1.5s, and
+          // leaving hides overlay.
+          await tester.pump(const Duration(milliseconds: 1500));
+          expect(find.bySemanticsLabel('Copy Mermaid source'), findsOneWidget);
+
+          await mouse.moveTo(const Offset(599.0, 399.0));
+          await tester.pump();
+          expect(find.bySemanticsLabel('Expand diagram'), findsNothing);
+          expect(find.bySemanticsLabel('Copy Mermaid source'), findsNothing);
+
+          // With onTapMermaid null, a mouse body click does nothing and leaves
+          // no global pointer route or sticky controls once the pointer leaves.
+          await tester.pumpWidget(
+            const MaterialApp(
+              home: Scaffold(
+                body: SizedBox(
+                  width: 600.0,
+                  height: 400.0,
+                  child: MarkdownView(
+                    '```mermaid\nflowchart LR\n  HoverA --> HoverB\n```',
+                    selectable: true,
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          final Offset nullCallbackCenter = tester.getCenter(
+            find.byType(BuiltInMermaidDiagram),
+          );
+          await mouse.down(nullCallbackCenter);
+          await mouse.up();
+          await tester.pump();
+          expect(
+            debugDiagramHasGlobalPointerRoute(
+              tester.state(find.byType(BuiltInMermaidDiagram)),
+            ),
+            isFalse,
+          );
+          expect(find.bySemanticsLabel('Copy Mermaid source'), findsOneWidget);
+          expect(
+            Navigator.of(tester.element(find.byType(BuiltInMermaidDiagram)))
+                .canPop(),
+            isFalse,
+          );
+          await mouse.moveTo(const Offset(599.0, 399.0));
+          await tester.pump();
+          expect(find.bySemanticsLabel('Copy Mermaid source'), findsNothing);
+          expect(tester.takeException(), isNull);
+        } finally {
+          semHandle.dispose();
+        }
       },
     );
 
     testWidgets(
-      'onTapMermaid == null shows no hover toolbar, keeps non-zoom cursor, and tapping does nothing',
+      'diagramViewer: false with onTapMermaid == null renders static card without hover controls, Focus, or viewer semantics',
       (WidgetTester tester) async {
-        await tester.pumpWidget(
-          const MaterialApp(
-            home: Scaffold(
-              body: SizedBox(
-                width: 600.0,
-                height: 400.0,
-                child: MarkdownView(
-                  '```mermaid\nflowchart LR\n  StaticA --> StaticB\n```',
+        // Mutation that must redden this test: ignore diagramViewer: false and
+        // mount hover controls, Focus, or zoom semantics.
+        final SemanticsHandle semHandle = tester.ensureSemantics();
+        try {
+          await tester.pumpWidget(
+            const MaterialApp(
+              home: Scaffold(
+                body: SizedBox(
+                  width: 600.0,
+                  height: 400.0,
+                  child: MarkdownView(
+                    '```mermaid\nflowchart LR\n  StaticA --> StaticB\n```',
+                    renderOptions: MarkdownRenderOptions(diagramViewer: false),
+                  ),
                 ),
               ),
             ),
-          ),
-        );
-        await tester.pumpAndSettle();
+          );
+          await tester.pumpAndSettle();
 
-        final TestGesture mouse = await tester.createGesture(
-          kind: PointerDeviceKind.mouse,
-          pointer: 1,
-        );
-        addTearDown(mouse.removePointer);
-        await mouse.addPointer(location: Offset.zero);
-        await tester.pump();
+          final TestGesture mouse = await tester.createGesture(
+            kind: PointerDeviceKind.mouse,
+            pointer: 1,
+          );
+          addTearDown(mouse.removePointer);
+          await mouse.addPointer(location: Offset.zero);
+          await tester.pump();
 
-        await mouse.moveTo(
-          tester.getCenter(find.byType(BuiltInMermaidDiagram)),
-        );
-        await tester.pump();
+          await mouse.moveTo(
+            tester.getCenter(find.byType(BuiltInMermaidDiagram)),
+          );
+          await tester.pump();
 
-        expect(find.text('Zoom'), findsNothing);
-        expect(find.text('Copy'), findsNothing);
-        expect(
-          RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(1),
-          isNot(SystemMouseCursors.zoomIn),
-        );
+          expect(find.bySemanticsLabel('Expand diagram'), findsNothing);
+          expect(find.bySemanticsLabel('Copy Mermaid source'), findsNothing);
+          expect(
+            find.descendant(
+              of: find.byType(BuiltInMermaidDiagram),
+              matching: find.byType(Focus),
+            ),
+            findsNothing,
+          );
+          expect(
+            RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(1),
+            isNot(SystemMouseCursors.zoomIn),
+          );
 
-        await tester.tap(find.byType(BuiltInMermaidDiagram));
-        await tester.pump();
-        expect(tester.takeException(), isNull);
+          final SemanticsNode semNode = tester.getSemantics(
+            find.descendant(
+              of: find.byType(BuiltInMermaidDiagram),
+              matching: find.byType(Semantics),
+            ),
+          );
+          final SemanticsData semData = semNode.getSemanticsData();
+          expect(semData.label, isNotEmpty);
+          expect(semData.value, isEmpty);
+          expect(semData.customSemanticsActionIds ?? const <int>[], isEmpty);
+          expect(semData.flagsCollection.isFocused, Tristate.none);
+
+          await tester.tap(find.byType(BuiltInMermaidDiagram));
+          await tester.pump();
+          expect(tester.takeException(), isNull);
+        } finally {
+          semHandle.dispose();
+        }
+      },
+    );
+
+    testWidgets(
+      'raw HTML <pre><code class="language-mermaid"> renders as code under GitHub presets because class is stripped',
+      (WidgetTester tester) async {
+        // Mutation that must redden this test: extract language from the
+        // stripped class attribute on raw HTML code under GitHub presets,
+        // mounting VectorGraphic instead of a code block.
+        const String rawHtmlMermaid =
+            '<pre><code class="language-mermaid">graph LR; A-->B</code></pre>';
+        for (final MarkdownOptions options in <MarkdownOptions>[
+          MarkdownOptions.github(),
+          MarkdownOptions.githubComment(),
+        ]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: SizedBox(
+                  width: 600.0,
+                  height: 400.0,
+                  child: MarkdownView(rawHtmlMermaid, options: options),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          expect(find.byType(VectorGraphic), findsNothing);
+          expect(find.byType(BuiltInMermaidDiagram), findsNothing);
+          expect(find.text('graph LR; A-->B'), findsOneWidget);
+        }
       },
     );
   });

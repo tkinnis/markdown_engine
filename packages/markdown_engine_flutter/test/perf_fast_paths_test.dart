@@ -18,8 +18,23 @@ import 'package:markdown_engine_flutter/src/block_renderer.dart'
         debugVisibleBlocksGateCount,
         debugVisuallyEmptyCheckCount;
 // ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/built_in_mermaid.dart'
+    show
+        BuiltInMermaidDiagram,
+        debugDiagramHasGlobalPointerRoute,
+        debugDiagramHasPanRecognizer,
+        debugDiagramNavigatorLookups,
+        resetDebugDiagramNavigatorLookups;
+// ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/code_tab_stops.dart'
     show codeTabStopsMinIntrinsicWidth;
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/diagram_view.dart'
+    show
+        MarkdownDiagramCardSizing,
+        MarkdownDiagramViewport,
+        RenderMarkdownDiagramCardSizing,
+        RenderMarkdownDiagramViewport;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show
@@ -30,6 +45,9 @@ import 'package:markdown_engine_flutter/src/fast_text.dart'
         MarkdownRenderEnvironment,
         RenderHorizontalOverflowBox,
         RenderMarkdownParagraph;
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/inline_renderer.dart'
+    show MarkdownInteractiveAction;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/list_bullet.dart'
     show
@@ -2288,5 +2306,153 @@ void main() {
       expect(leaf.isLayoutClean, isTrue);
       expect(leaf.textRangeRect(text.length - 5, text.length), lastWord);
     });
+  });
+
+  group('Built-in Mermaid viewer cost', () {
+    // Mutations that must redden this test:
+    // (a) look up root Navigator inside build() or LayoutBuilder (counter
+    //     grows beyond 1 across rebuilds or resize);
+    // (b) build controls eagerly at rest (MarkdownInteractiveAction > 0);
+    // (c) mount pan recognizer or global pointer route at fit;
+    // (d) lay out card sizing, viewport, or sibling paragraph on zoom.
+    testWidgets(
+      'plain documents pay zero viewer cost and mounted Mermaid diagrams pay zero idle controls, single Navigator lookup, and zero layout on zoom',
+      (WidgetTester tester) async {
+        resetDebugDiagramNavigatorLookups();
+        addTearDown(resetDebugDiagramNavigatorLookups);
+
+        // Plain Markdown without Mermaid mounts zero viewports and makes zero
+        // root-Navigator lookups.
+        await tester.pumpWidget(
+          _wrapViewport(
+            child: const MarkdownView(
+              '# Heading\n\nPlain prose paragraph without diagrams.\n',
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.byType(MarkdownDiagramViewport), findsNothing);
+        expect(debugDiagramNavigatorLookups, 0);
+
+        // Mount a document with a sibling paragraph and one Mermaid diagram.
+        double width = 420.0;
+        int tick = 0;
+        late StateSetter setHostState;
+        final String wideChain = List<String>.generate(
+          15,
+          (int i) => 'M$i',
+        ).join(' --> ');
+
+        await tester.pumpWidget(
+          MaterialApp(
+            debugShowCheckedModeBanner: false,
+            home: Scaffold(
+              body: StatefulBuilder(
+                builder: (BuildContext context, StateSetter setState) {
+                  setHostState = setState;
+                  return Align(
+                    alignment: Alignment.topLeft,
+                    child: SizedBox(
+                      width: width,
+                      height: 500.0,
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: <Widget>[
+                          Text('Rebuild $tick'),
+                          Expanded(
+                            child: MarkdownView(
+                              'Sibling paragraph before diagram.\n\n'
+                              '```mermaid\nflowchart LR\n  $wideChain\n```\n',
+                              theme: lightTheme,
+                            ),
+                          ),
+                        ],
+                      ),
+                    ),
+                  );
+                },
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final State diagramState = tester.state(
+          find.byType(BuiltInMermaidDiagram),
+        );
+        expect(
+          find.descendant(
+            of: find.byType(BuiltInMermaidDiagram),
+            matching: find.byType(MarkdownInteractiveAction),
+          ),
+          findsNothing,
+        );
+        expect(debugDiagramHasPanRecognizer(diagramState), isFalse);
+        expect(debugDiagramHasGlobalPointerRoute(diagramState), isFalse);
+        expect(debugDiagramNavigatorLookups, 1);
+
+        // 10 parent rebuilds and a width resize do not repeat Navigator lookup.
+        for (int i = 1; i <= 10; i++) {
+          setHostState(() {
+            tick = i;
+          });
+          await tester.pump();
+        }
+        expect(debugDiagramNavigatorLookups, 1);
+
+        setHostState(() {
+          width = 600.0;
+        });
+        await tester.pumpAndSettle();
+        expect(debugDiagramNavigatorLookups, 1);
+
+        final RenderMarkdownDiagramCardSizing cardSizing = tester
+            .renderObject<RenderMarkdownDiagramCardSizing>(
+              find.byType(MarkdownDiagramCardSizing),
+            );
+        final RenderMarkdownDiagramViewport viewport = tester
+            .renderObject<RenderMarkdownDiagramViewport>(
+              find.byType(MarkdownDiagramViewport),
+            );
+        final RenderMarkdownParagraph siblingParagraph = tester
+            .renderObject<RenderMarkdownParagraph>(
+              find.byType(MarkdownParagraphLeaf).first,
+            );
+        final int sizingLayoutsBefore = cardSizing.debugLayoutCount;
+        final int viewportLayoutsBefore = viewport.debugLayoutCount;
+        final int siblingUnboundedBefore =
+            siblingParagraph.debugUnboundedIntrinsicLayoutCount;
+
+        // Hover and Zoom in repaints viewport without laying out card sizing,
+        // viewport, or sibling paragraph.
+        final TestGesture mouse = await tester.createGesture(
+          kind: PointerDeviceKind.mouse,
+          pointer: 1,
+        );
+        addTearDown(mouse.removePointer);
+        await mouse.addPointer(location: Offset.zero);
+        await tester.pump();
+        final Rect cardRect = tester.getRect(
+          find.byType(BuiltInMermaidDiagram),
+        );
+        await mouse.moveTo(Offset(cardRect.left + 20.0, cardRect.center.dy));
+        await tester.pump();
+
+        await tester.tap(find.bySemanticsLabel('Zoom in'));
+        await tester.pump();
+
+        expect(viewport.geometry.scale, greaterThan(viewport.geometry.fit));
+        expect(cardSizing.debugLayoutCount, sizingLayoutsBefore);
+        expect(viewport.debugLayoutCount, viewportLayoutsBefore);
+        expect(
+          siblingParagraph.debugUnboundedIntrinsicLayoutCount,
+          siblingUnboundedBefore,
+        );
+        expect(siblingParagraph.isLayoutClean, isTrue);
+        expect(debugDiagramNavigatorLookups, 1);
+      },
+    );
   });
 }
