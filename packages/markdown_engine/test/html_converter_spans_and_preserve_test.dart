@@ -4,7 +4,13 @@ import 'package:markdown_engine/src/ast.dart'
 import 'package:markdown_engine/src/drawn_inline.dart'
     show debugDrawnInlineSteps, inlinesDrawLine;
 import 'package:markdown_engine/src/html_block_parser.dart'
-    show debugHtmlInlineTrimSteps, debugResetHtmlInlineTrimSteps;
+    show
+        debugHtmlInlineDecodeLookups,
+        debugHtmlInlineListCopies,
+        debugHtmlInlineTrimSteps,
+        debugHtmlInlineWalkers,
+        debugResetHtmlInlinePassCounts,
+        debugResetHtmlInlineTrimSteps;
 import 'package:test/test.dart';
 
 const MarkdownEngine _engine = MarkdownEngine();
@@ -1881,6 +1887,93 @@ void main() {
               lessThanOrEqualTo((steps15.drawnSteps * 2.2).ceil()),
             );
           }
+        }
+      },
+    );
+
+    // Mutations: allocate an output list for every sibling list; rebuild a
+    // container whose children came back unchanged; create a walker per
+    // inline list; look every text up in the written-text map once it is
+    // allocated, empty or not.
+    test(
+      'copies an inline list only once a node of it changes, with one walker per converter and no written-text lookup while the map is empty',
+      () {
+        ({int copies, int walkers, int lookups, String text}) counts(
+          String source,
+          MarkdownOptions options,
+        ) {
+          debugResetHtmlInlinePassCounts();
+          final MarkdownDocument doc = _engine.parse(source, options: options);
+          for (final MarkdownBlockNode block in doc.blocks) {
+            if (block is HtmlBlockNode) {
+              block.resolvedBlocks;
+            }
+          }
+          final ({int copies, int walkers, int lookups}) seen = (
+            copies: debugHtmlInlineListCopies,
+            walkers: debugHtmlInlineWalkers,
+            lookups: debugHtmlInlineDecodeLookups,
+          );
+          final StringBuffer text = StringBuffer();
+          for (final MarkdownBlockNode block in doc.blocks) {
+            text.write(doc.renderedTextOf(block).text);
+          }
+          return (
+            copies: seen.copies,
+            walkers: seen.walkers,
+            lookups: seen.lookups,
+            text: text.toString(),
+          );
+        }
+
+        for (final MarkdownOptions options in <MarkdownOptions>[
+          _defaults,
+          _github,
+          githubEngine,
+        ]) {
+          final ({int copies, int walkers, int lookups, String text}) clean =
+              counts(
+                '<p><b>bold</b> and <i>it</i> <code>c</code></p>\n',
+                options,
+              );
+          expect(clean.copies, 0, reason: '$options');
+          expect(clean.text, contains('bold and it c'));
+
+          // The run of spaces in <b> changes its list, so the paragraph's
+          // list takes the rebuilt <b>; the clean <i> list stays as built.
+          final ({int copies, int walkers, int lookups, String text}) changed =
+              counts('<p><b>a  b</b> and <i>it</i></p>\n', options);
+          expect(changed.copies, 2, reason: '$options');
+          expect(changed.text, contains('a b and it'));
+
+          final ({int copies, int walkers, int lookups, String text}) three =
+              counts(
+                '<div>\n<p>a  b</p>\n<p>c</p>\n<p>d <b>e</b></p>\n</div>\n',
+                options,
+              );
+          expect(three.walkers, 1, reason: '$options');
+          expect(three.text, contains('a b'));
+
+          final int withReference = counts(
+            '<div>\n<p>a &amp;  b</p>\n</div>\n',
+            options,
+          ).lookups;
+          expect(withReference, greaterThan(0), reason: '$options');
+          final ({int copies, int walkers, int lookups, String text})
+          after = counts(
+            '<div>\n<p>a &amp;  b</p>\n<p>c</p>\n<p>d <b>e</b></p>\n</div>\n',
+            options,
+          );
+          expect(after.lookups, withReference, reason: '$options');
+          expect(after.text, contains('a & b'));
+          expect(
+            counts(
+              '<div>\n<p>c</p>\n<p>d <b>e</b></p>\n</div>\n',
+              options,
+            ).lookups,
+            0,
+            reason: '$options',
+          );
         }
       },
     );

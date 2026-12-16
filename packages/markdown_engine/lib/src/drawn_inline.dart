@@ -448,6 +448,15 @@ final class DrawnInline {
   bool _afterCollapsibleSpace = false;
   _LookaheadResult? _tailResult;
 
+  /// Drops every frame and returns the walker to the state of a new one, so
+  /// one walker serves one inline list after another.
+  void reset() {
+    _frames.clear();
+    _atLineStart = true;
+    _afterCollapsibleSpace = false;
+    _tailResult = null;
+  }
+
   /// Whether the active frame is inside a preserve region (its own open raw
   /// `<code>`/`<tt>` or an ancestor frame's).
   bool get inPreserve => _frames.isNotEmpty && _frames.last.inPreserve;

@@ -198,6 +198,68 @@ void _countHtmlInlineTrimSteps([int delta = 1]) {
   }());
 }
 
+int _debugHtmlInlineListCopies = 0;
+int _debugHtmlInlineWalkers = 0;
+int _debugHtmlInlineDecodeLookups = 0;
+
+/// Number of output lists the drawn-inline white-space pass of HTML inlines
+/// allocated in assert-enabled builds since the most recent
+/// [debugResetHtmlInlinePassCounts] call.
+///
+/// The pass allocates a list for a sibling list only once a node of it
+/// changes; a list it keeps as built allocates none.
+@visibleForTesting
+int get debugHtmlInlineListCopies => _debugHtmlInlineListCopies;
+
+/// Number of drawn-inline walkers the HTML converter created in
+/// assert-enabled builds since the most recent
+/// [debugResetHtmlInlinePassCounts] call: one per converter that normalizes
+/// any inline list.
+@visibleForTesting
+int get debugHtmlInlineWalkers => _debugHtmlInlineWalkers;
+
+/// Number of text nodes the drawn-inline white-space pass of HTML inlines
+/// looked up in the converter's written-text map in assert-enabled builds
+/// since the most recent [debugResetHtmlInlinePassCounts] call.
+///
+/// The pass looks a text up only while the map holds an entry, which only a
+/// text holding a character reference adds.
+@visibleForTesting
+int get debugHtmlInlineDecodeLookups => _debugHtmlInlineDecodeLookups;
+
+/// Resets [debugHtmlInlineListCopies], [debugHtmlInlineWalkers] and
+/// [debugHtmlInlineDecodeLookups] to `0`.
+@visibleForTesting
+void debugResetHtmlInlinePassCounts() {
+  _debugHtmlInlineListCopies = 0;
+  _debugHtmlInlineWalkers = 0;
+  _debugHtmlInlineDecodeLookups = 0;
+}
+
+@pragma('vm:prefer-inline')
+void _countHtmlInlineListCopy() {
+  assert(() {
+    _debugHtmlInlineListCopies++;
+    return true;
+  }());
+}
+
+@pragma('vm:prefer-inline')
+void _countHtmlInlineWalker() {
+  assert(() {
+    _debugHtmlInlineWalkers++;
+    return true;
+  }());
+}
+
+@pragma('vm:prefer-inline')
+void _countHtmlInlineDecodeLookup() {
+  assert(() {
+    _debugHtmlInlineDecodeLookups++;
+    return true;
+  }());
+}
+
 /// Parses [rawHtml] in a single linear pass into a [ResolvedHtmlFragment]
 /// scoped under [parentBlockId] and governed by [options].
 ///
@@ -9624,18 +9686,29 @@ final class _HtmlAstBuilder {
     }
   }
 
+  /// The converter's one drawn-inline walker, reset before each inline list
+  /// [_normalizeHtmlInlines] walks; the walk never reenters itself.
+  DrawnInline? _drawnInline;
+
+  /// [_decodedTextForWritten] while [_normalizeHtmlInlines] walks a list and
+  /// the map holds an entry; `null` otherwise, so a list whose texts hold no
+  /// character reference looks none of them up.
+  Map<TextNode, String>? _drawnDecodedText;
+
   /// Normalizes white space, drops empty inline nodes and containers, and
   /// coalesces adjacent text nodes across one block inline list in a single
   /// forward pass driven by [DrawnInline] and [RawTagScope].
+  ///
+  /// Returns [raw] itself when the pass changes none of its nodes.
   List<MarkdownInlineNode> _normalizeHtmlInlines(List<MarkdownInlineNode> raw) {
     if (raw.isEmpty) {
       return emptyFrozenInlineList;
     }
-    final DrawnInline walker = DrawnInline(
-      resolveHtml: _resolveHtml,
-      softBreakAsHardBreak: options.softBreakAsHardBreak,
-    );
-    final List<MarkdownInlineNode> out;
+    final DrawnInline walker = _drawnInline ??= _createDrawnInline();
+    walker.reset();
+    final Map<TextNode, String>? decoded = _decodedTextForWritten;
+    _drawnDecodedText = decoded == null || decoded.isEmpty ? null : decoded;
+    final List<MarkdownInlineNode>? out;
     if (_hasActiveCodePreserveWrapper()) {
       walker.enterList(const <MarkdownInlineNode>[], 0, 0, parentIndex: null);
       walker.pushRawTag(
@@ -9653,12 +9726,42 @@ final class _HtmlAstBuilder {
         parentIndex: null,
       );
     }
+    _drawnDecodedText = null;
     _mappedTextRanges?.clear();
-    _decodedTextForWritten?.clear();
+    decoded?.clear();
+    return out ?? raw;
+  }
+
+  DrawnInline _createDrawnInline() {
+    _countHtmlInlineWalker();
+    return DrawnInline(
+      resolveHtml: _resolveHtml,
+      softBreakAsHardBreak: options.softBreakAsHardBreak,
+    );
+  }
+
+  /// A growable copy of `nodes[start, end)`, the output so far of a sibling
+  /// list whose first changed node is at [end].
+  List<MarkdownInlineNode> _copyInlinePrefix(
+    List<MarkdownInlineNode> nodes,
+    int start,
+    int end,
+  ) {
+    _countHtmlInlineListCopy();
+    final List<MarkdownInlineNode> out = <MarkdownInlineNode>[];
+    for (int k = start; k < end; k++) {
+      out.add(nodes[k]);
+    }
     return out;
   }
 
-  List<MarkdownInlineNode> _normalizeInlineRange(
+  /// Walks `nodes[start, end)` and returns its drawn list, or `null` when
+  /// that list is `nodes[start, end)` node for node.
+  ///
+  /// The output list is allocated at the first node that changes: until then
+  /// the output so far is the walked prefix itself. A container whose
+  /// children all stay is kept as built.
+  List<MarkdownInlineNode>? _normalizeInlineRange(
     DrawnInline walker,
     List<MarkdownInlineNode> nodes,
     int start,
@@ -9677,7 +9780,8 @@ final class _HtmlAstBuilder {
       inlineHtmlDepth: inlineHtmlDepth,
       kbdDepth: kbdDepth,
     );
-    final List<MarkdownInlineNode> out = <MarkdownInlineNode>[];
+    final Map<TextNode, String>? decoded = _drawnDecodedText;
+    List<MarkdownInlineNode>? out;
     for (int i = start; i < end; i++) {
       _countHtmlInlineTrimSteps();
       final MarkdownInlineNode node = nodes[i];
@@ -9686,9 +9790,25 @@ final class _HtmlAstBuilder {
           final String raw = node.text;
           final String drawn = walker.text(nodes, i);
           if (drawn.isEmpty) {
+            out ??= _copyInlinePrefix(nodes, start, i);
             continue;
           }
-          final String? preDecoded = _decodedTextForWritten?[node];
+          String? preDecoded;
+          if (decoded != null) {
+            _countHtmlInlineDecodeLookup();
+            preDecoded = decoded[node];
+          }
+          if (preDecoded == null && identical(drawn, raw)) {
+            if (out != null) {
+              _appendNormalizedText(out, node);
+            } else if (i > start && nodes[i - 1] is TextNode) {
+              _appendNormalizedText(
+                out = _copyInlinePrefix(nodes, start, i),
+                node,
+              );
+            }
+            continue;
+          }
           final String finalText;
           if (preDecoded != null) {
             finalText = identical(drawn, raw)
@@ -9702,47 +9822,50 @@ final class _HtmlAstBuilder {
           } else {
             finalText = drawn;
           }
-          final TextNode nextNode = preDecoded == null && identical(drawn, raw)
-              ? node
-              : TextNode(
-                  finalText,
-                  span: identical(drawn, raw)
-                      ? node.span
-                      : _trimmedTextSpan(
-                          node,
-                          raw,
-                          drawn,
-                          isWritten: preDecoded != null,
-                        ),
-                );
-          _appendNormalizedText(out, nextNode);
+          _appendNormalizedText(
+            out ??= _copyInlinePrefix(nodes, start, i),
+            TextNode(
+              finalText,
+              span: identical(drawn, raw)
+                  ? node.span
+                  : _trimmedTextSpan(
+                      node,
+                      raw,
+                      drawn,
+                      isWritten: preDecoded != null,
+                    ),
+            ),
+          );
         case SoftBreakNode():
           final String drawn = walker.softBreak(nodes, i);
           if (drawn == '\n') {
-            out.add(node);
-          } else if (drawn.isNotEmpty) {
-            _appendNormalizedText(out, TextNode(drawn, span: node.span));
+            out?.add(node);
+          } else {
+            out ??= _copyInlinePrefix(nodes, start, i);
+            if (drawn.isNotEmpty) {
+              _appendNormalizedText(out, TextNode(drawn, span: node.span));
+            }
           }
         case HardBreakNode():
         case InlineBreakNode():
           walker.forcedBreak(nodes, i);
-          out.add(node);
+          out?.add(node);
         case CodeSpanNode():
           walker.atom(nonEmpty: node.literal.isNotEmpty);
-          out.add(node);
+          out?.add(node);
         case ImageNode():
           walker.mediaAtom(node.align);
-          out.add(node);
+          out?.add(node);
         case PictureInlineNode():
           walker.mediaAtom(node.align);
-          out.add(node);
+          out?.add(node);
         case MathInlineNode():
         case FootnoteRefNode():
           walker.atom();
-          out.add(node);
+          out?.add(node);
         case KbdInlineNode():
           final List<MarkdownInlineNode> rawChildren = rawKbdChildren(node);
-          final List<MarkdownInlineNode> normChildren = _normalizeInlineRange(
+          final List<MarkdownInlineNode>? normChildren = _normalizeInlineRange(
             walker,
             rawChildren,
             0,
@@ -9752,16 +9875,20 @@ final class _HtmlAstBuilder {
             inlineHtmlDepth: inlineHtmlDepth,
             kbdDepth: kbdDepth + 1,
           );
-          out.add(
-            createFrozenKbdInlineNode(
-              children: _freezeInlines(normChildren),
-              span: node.span,
-            ),
-          );
+          if (normChildren == null) {
+            out?.add(node);
+          } else {
+            (out ??= _copyInlinePrefix(nodes, start, i)).add(
+              createFrozenKbdInlineNode(
+                children: _freezeInlines(normChildren),
+                span: node.span,
+              ),
+            );
+          }
         case AbbrInlineNode():
           final List<MarkdownInlineNode> rawChildren = rawAbbrChildren(node);
-          final List<MarkdownInlineNode> normChildren = rawChildren.isEmpty
-              ? emptyFrozenInlineList
+          final List<MarkdownInlineNode>? normChildren = rawChildren.isEmpty
+              ? null
               : _normalizeInlineRange(
                   walker,
                   rawChildren,
@@ -9773,28 +9900,34 @@ final class _HtmlAstBuilder {
                       : inlineHtmlDepth,
                   kbdDepth: kbdDepth,
                 );
-          out.add(
-            createFrozenAbbrInlineNode(
-              title: node.title,
-              children: _freezeInlines(normChildren),
-              span: node.span,
-            ),
-          );
+          if (normChildren == null) {
+            out?.add(node);
+          } else {
+            (out ??= _copyInlinePrefix(nodes, start, i)).add(
+              createFrozenAbbrInlineNode(
+                title: node.title,
+                children: _freezeInlines(normChildren),
+                span: node.span,
+              ),
+            );
+          }
         case AnchorInlineNode():
           final List<MarkdownInlineNode> rawChildren = rawAnchorChildren(node);
-          if (rawChildren.isEmpty) {
-            out.add(node);
+          final List<MarkdownInlineNode>? normChildren = rawChildren.isEmpty
+              ? null
+              : _normalizeInlineRange(
+                  walker,
+                  rawChildren,
+                  0,
+                  rawChildren.length,
+                  parentIndex: i,
+                  inlineHtmlDepth: inlineHtmlDepth,
+                  kbdDepth: kbdDepth,
+                );
+          if (normChildren == null) {
+            out?.add(node);
           } else {
-            final List<MarkdownInlineNode> normChildren = _normalizeInlineRange(
-              walker,
-              rawChildren,
-              0,
-              rawChildren.length,
-              parentIndex: i,
-              inlineHtmlDepth: inlineHtmlDepth,
-              kbdDepth: kbdDepth,
-            );
-            out.add(
+            (out ??= _copyInlinePrefix(nodes, start, i)).add(
               createFrozenAnchorInlineNode(
                 id: node.id,
                 name: node.name,
@@ -9807,9 +9940,10 @@ final class _HtmlAstBuilder {
         case StrongNode():
           final List<MarkdownInlineNode> rawChildren = rawStrongChildren(node);
           if (rawChildren.isEmpty) {
+            out ??= _copyInlinePrefix(nodes, start, i);
             continue;
           }
-          final List<MarkdownInlineNode> normChildren = _normalizeInlineRange(
+          final List<MarkdownInlineNode>? normChildren = _normalizeInlineRange(
             walker,
             rawChildren,
             0,
@@ -9818,6 +9952,11 @@ final class _HtmlAstBuilder {
             inlineHtmlDepth: inlineHtmlDepth,
             kbdDepth: kbdDepth,
           );
+          if (normChildren == null) {
+            out?.add(node);
+            continue;
+          }
+          out ??= _copyInlinePrefix(nodes, start, i);
           if (normChildren.isNotEmpty) {
             out.add(
               createFrozenStrongNode(
@@ -9832,9 +9971,10 @@ final class _HtmlAstBuilder {
             node,
           );
           if (rawChildren.isEmpty) {
+            out ??= _copyInlinePrefix(nodes, start, i);
             continue;
           }
-          final List<MarkdownInlineNode> normChildren = _normalizeInlineRange(
+          final List<MarkdownInlineNode>? normChildren = _normalizeInlineRange(
             walker,
             rawChildren,
             0,
@@ -9843,6 +9983,11 @@ final class _HtmlAstBuilder {
             inlineHtmlDepth: inlineHtmlDepth,
             kbdDepth: kbdDepth,
           );
+          if (normChildren == null) {
+            out?.add(node);
+            continue;
+          }
+          out ??= _copyInlinePrefix(nodes, start, i);
           if (normChildren.isNotEmpty) {
             out.add(
               createFrozenEmphasisNode(
@@ -9857,9 +10002,10 @@ final class _HtmlAstBuilder {
             node,
           );
           if (rawChildren.isEmpty) {
+            out ??= _copyInlinePrefix(nodes, start, i);
             continue;
           }
-          final List<MarkdownInlineNode> normChildren = _normalizeInlineRange(
+          final List<MarkdownInlineNode>? normChildren = _normalizeInlineRange(
             walker,
             rawChildren,
             0,
@@ -9868,6 +10014,11 @@ final class _HtmlAstBuilder {
             inlineHtmlDepth: inlineHtmlDepth,
             kbdDepth: kbdDepth,
           );
+          if (normChildren == null) {
+            out?.add(node);
+            continue;
+          }
+          out ??= _copyInlinePrefix(nodes, start, i);
           if (normChildren.isNotEmpty) {
             out.add(
               createFrozenStrikethroughNode(
@@ -9881,9 +10032,10 @@ final class _HtmlAstBuilder {
             node,
           );
           if (rawChildren.isEmpty) {
+            out ??= _copyInlinePrefix(nodes, start, i);
             continue;
           }
-          final List<MarkdownInlineNode> normChildren = _normalizeInlineRange(
+          final List<MarkdownInlineNode>? normChildren = _normalizeInlineRange(
             walker,
             rawChildren,
             0,
@@ -9892,6 +10044,11 @@ final class _HtmlAstBuilder {
             inlineHtmlDepth: inlineHtmlDepth,
             kbdDepth: kbdDepth,
           );
+          if (normChildren == null) {
+            out?.add(node);
+            continue;
+          }
+          out ??= _copyInlinePrefix(nodes, start, i);
           if (normChildren.isNotEmpty) {
             out.add(
               createFrozenHighlightNode(
@@ -9905,9 +10062,10 @@ final class _HtmlAstBuilder {
             node,
           );
           if (rawChildren.isEmpty) {
+            out ??= _copyInlinePrefix(nodes, start, i);
             continue;
           }
-          final List<MarkdownInlineNode> normChildren = _normalizeInlineRange(
+          final List<MarkdownInlineNode>? normChildren = _normalizeInlineRange(
             walker,
             rawChildren,
             0,
@@ -9918,6 +10076,11 @@ final class _HtmlAstBuilder {
                 : inlineHtmlDepth,
             kbdDepth: kbdDepth,
           );
+          if (normChildren == null) {
+            out?.add(node);
+            continue;
+          }
+          out ??= _copyInlinePrefix(nodes, start, i);
           if (normChildren.isNotEmpty) {
             out.add(
               createFrozenSubscriptNode(
@@ -9931,9 +10094,10 @@ final class _HtmlAstBuilder {
             node,
           );
           if (rawChildren.isEmpty) {
+            out ??= _copyInlinePrefix(nodes, start, i);
             continue;
           }
-          final List<MarkdownInlineNode> normChildren = _normalizeInlineRange(
+          final List<MarkdownInlineNode>? normChildren = _normalizeInlineRange(
             walker,
             rawChildren,
             0,
@@ -9944,6 +10108,11 @@ final class _HtmlAstBuilder {
                 : inlineHtmlDepth,
             kbdDepth: kbdDepth,
           );
+          if (normChildren == null) {
+            out?.add(node);
+            continue;
+          }
+          out ??= _copyInlinePrefix(nodes, start, i);
           if (normChildren.isNotEmpty) {
             out.add(
               createFrozenSuperscriptNode(
@@ -9958,11 +10127,13 @@ final class _HtmlAstBuilder {
           final List<MarkdownInlineNode> rawChildren = rawLinkChildren(node);
           if (rawChildren.isEmpty) {
             if (hasAnchor) {
-              out.add(node);
+              out?.add(node);
+            } else {
+              out ??= _copyInlinePrefix(nodes, start, i);
             }
             continue;
           }
-          final List<MarkdownInlineNode> normChildren = _normalizeInlineRange(
+          final List<MarkdownInlineNode>? normChildren = _normalizeInlineRange(
             walker,
             rawChildren,
             0,
@@ -9971,6 +10142,11 @@ final class _HtmlAstBuilder {
             inlineHtmlDepth: inlineHtmlDepth,
             kbdDepth: kbdDepth,
           );
+          if (normChildren == null) {
+            out?.add(node);
+            continue;
+          }
+          out ??= _copyInlinePrefix(nodes, start, i);
           if (normChildren.isNotEmpty || hasAnchor) {
             out.add(_rebuildLinkNode(node, normChildren));
           }
@@ -9990,7 +10166,7 @@ final class _HtmlAstBuilder {
             case RawInlineDirectiveKind.openVar:
             case RawInlineDirectiveKind.openHighlight:
               walker.pushRawTag(directive);
-              out.add(node);
+              out?.add(node);
             case RawInlineDirectiveKind.closeUnderline:
             case RawInlineDirectiveKind.closeStrikethrough:
             case RawInlineDirectiveKind.closeStrong:
@@ -10004,48 +10180,59 @@ final class _HtmlAstBuilder {
             case RawInlineDirectiveKind.closeVar:
             case RawInlineDirectiveKind.closeHighlight:
               walker.popRawTag(directive.kind);
+              final MarkdownInlineNode? previous = out != null
+                  ? (out.isEmpty ? null : out.last)
+                  : (i > start ? nodes[i - 1] : null);
               if (directive.kind != RawInlineDirectiveKind.closeQuote &&
                   node.html.startsWith('</') &&
-                  out.isNotEmpty &&
-                  out.last is RawHtmlInlineNode &&
-                  (out.last as RawHtmlInlineNode).html ==
-                      '<${node.html.substring(2)}') {
-                out.removeLast();
+                  previous is RawHtmlInlineNode &&
+                  previous.html == '<${node.html.substring(2)}') {
+                (out ??= _copyInlinePrefix(nodes, start, i)).removeLast();
               } else {
-                out.add(node);
+                out?.add(node);
               }
             case RawInlineDirectiveKind.openSubscript:
             case RawInlineDirectiveKind.openSuperscript:
             case RawInlineDirectiveKind.openAbbr:
               final int? closeIndex = walker.widgetPairCloseAt(i);
-              if (closeIndex != null) {
-                final List<MarkdownInlineNode> inner = i + 1 < closeIndex
-                    ? _normalizeInlineRange(
-                        walker,
-                        nodes,
-                        i + 1,
-                        closeIndex,
-                        parentIndex: closeIndex,
-                        inlineHtmlDepth: inlineHtmlDepth + 1,
-                        kbdDepth: kbdDepth,
-                      )
-                    : emptyFrozenInlineList;
-                if (inner.isNotEmpty) {
-                  out
-                    ..add(node)
-                    ..addAll(inner)
-                    ..add(nodes[closeIndex]);
+              if (closeIndex == null) {
+                out?.add(node);
+              } else if (i + 1 < closeIndex) {
+                final List<MarkdownInlineNode>? inner = _normalizeInlineRange(
+                  walker,
+                  nodes,
+                  i + 1,
+                  closeIndex,
+                  parentIndex: closeIndex,
+                  inlineHtmlDepth: inlineHtmlDepth + 1,
+                  kbdDepth: kbdDepth,
+                );
+                if (inner == null) {
+                  if (out != null) {
+                    for (int k = i; k <= closeIndex; k++) {
+                      out.add(nodes[k]);
+                    }
+                  }
+                } else {
+                  out ??= _copyInlinePrefix(nodes, start, i);
+                  if (inner.isNotEmpty) {
+                    out
+                      ..add(node)
+                      ..addAll(inner)
+                      ..add(nodes[closeIndex]);
+                  }
                 }
                 i = closeIndex;
               } else {
-                out.add(node);
+                out ??= _copyInlinePrefix(nodes, start, i);
+                i = closeIndex;
               }
             case RawInlineDirectiveKind.closeSubscript:
             case RawInlineDirectiveKind.closeSuperscript:
             case RawInlineDirectiveKind.closeAbbr:
             case RawInlineDirectiveKind.anchor:
             case RawInlineDirectiveKind.none:
-              out.add(node);
+              out?.add(node);
           }
       }
     }
