@@ -47,6 +47,7 @@ import 'block_renderer.dart'
     show MarkdownContainerItemWidget, MarkdownTopLevelBlockWidget;
 import 'container_rows.dart';
 import 'fast_text.dart' show MarkdownTextLeaf;
+import 'find_text.dart';
 import 'render_options.dart';
 import 'rendered_alignment.dart';
 import 'theme.dart' show MarkdownTheme, MarkdownThemeData;
@@ -227,11 +228,11 @@ final class MarkdownBlockRange {
       'endBlockIndex: $endBlockIndex)';
 }
 
-/// One find match, as a range of the rendered text of a top-level block.
+/// One find match, as a range of the find text of a top-level block.
 ///
-/// Offsets are UTF-16 code units in `document.renderedTextOf(block).text` for
-/// the top-level block with [blockId], the same text `toPlainText(style:
-/// MarkdownTextStyle.rendered)` joins.
+/// Offsets are UTF-16 code units in `controller.findTextOf(blockId)` for the
+/// top-level block with [blockId] (equal to `document.renderedTextOf(block).text`
+/// on plain prose blocks).
 @immutable
 final class MarkdownTextMatch {
   /// Creates a [MarkdownTextMatch].
@@ -244,10 +245,10 @@ final class MarkdownTextMatch {
   /// The [MarkdownBlockNode.blockId] of the top-level block holding the match.
   final String blockId;
 
-  /// Inclusive start offset in the block's rendered text.
+  /// Inclusive start offset in the block's find text.
   final int start;
 
-  /// Exclusive end offset in the block's rendered text.
+  /// Exclusive end offset in the block's find text.
   final int end;
 
   @override
@@ -405,10 +406,14 @@ final class MarkdownController extends ChangeNotifier {
   MarkdownReadingPlace? _lockedPlace;
   double _lockedPixels = 0.0;
 
+  MarkdownFindDrawing _findDrawing = MarkdownFindDrawing.defaultDrawing;
+  int _findRevision = 0;
+  ValueNotifier<int>? _findTextRevisionNotifier;
   ValueNotifier<MarkdownHighlights>? _highlightsNotifier;
   MarkdownHighlights _highlightState = MarkdownHighlights.none;
   Map<String, List<MarkdownTextMatch>>? _matchesByBlock;
   Map<String, Object?>? _highlightIdentity;
+  int _highlightRevision = 0;
   Set<String>? _pendingHighlightBlocks;
 
   Map<String, bool>? _detailsOpenByBlockId;
@@ -1467,30 +1472,103 @@ final class MarkdownController extends ChangeNotifier {
 
   // ---- find and highlights -----------------------------------------------
 
-  /// Finds [pattern] in the rendered text of every top-level block of
-  /// [document], mounted or not and including the content of closed
+  /// Monotonically increasing revision counter that increments whenever the
+  /// find text searched by [find] changes independently of [document], for
+  /// example when an attached view's builder configuration changes which
+  /// graphics are drawn.
+  ///
+  /// Callers holding [MarkdownTextMatch] results from [find] should re-run
+  /// [find] when this listenable notifies. Allocated lazily on first read.
+  ValueListenable<int> get findTextRevision =>
+      _findTextRevisionNotifier ??= ValueNotifier<int>(_findRevision);
+
+  /// Returns the find text of the top-level block with [blockId] in
+  /// [document], or `null` when no top-level block has that id.
+  ///
+  /// [MarkdownTextMatch.start] and [MarkdownTextMatch.end] returned by [find]
+  /// are UTF-16 code unit offsets into this string.
+  String? findTextOf(String blockId) {
+    final int? index = _indexForBlockId(blockId);
+    if (index == null) {
+      return null;
+    }
+    return _findTextFor(_document.blocks[index]).text;
+  }
+
+  MarkdownFindText _findTextForRendered(MarkdownRenderedText rendered) =>
+      buildFindText(rendered, _findDrawing);
+
+  MarkdownFindText _findTextFor(MarkdownBlockNode block) =>
+      _findTextForRendered(_document.renderedTextOf(block));
+
+  void _recordFindDrawing(MarkdownFindDrawing drawing) {
+    if (_isDisposed || _findDrawing == drawing) {
+      return;
+    }
+    _findDrawing = drawing;
+    _findRevision++;
+    clearHighlights();
+    _publishFindTextRevision();
+  }
+
+  void _publishFindTextRevision() {
+    final ValueNotifier<int>? notifier = _findTextRevisionNotifier;
+    if (notifier == null || notifier.value == _findRevision) {
+      return;
+    }
+    final SchedulerBinding? binding = _safeSchedulerBinding();
+    if (binding != null) {
+      final SchedulerPhase phase = binding.schedulerPhase;
+      if (phase == SchedulerPhase.persistentCallbacks ||
+          phase == SchedulerPhase.midFrameMicrotasks) {
+        binding.addPostFrameCallback((Duration _) {
+          if (!_isDisposed && notifier.value != _findRevision) {
+            notifier.value = _findRevision;
+          }
+        });
+        return;
+      }
+    }
+    notifier.value = _findRevision;
+  }
+
+  /// Finds [pattern] in the find text ([findTextOf]) of every top-level block
+  /// of [document], mounted or not and including the content of closed
   /// `<details>`, in document order.
   ///
-  /// The text searched is `document.renderedTextOf(block).text`, so soft
-  /// breaks are spaces, alert titles are included and list markers are not.
-  /// A match never spans two blocks and zero-length matches are skipped. A
-  /// [String] pattern matches literally and case-sensitively; use a
-  /// [RegExp] with `caseSensitive: false` to ignore case. Frontmatter is
-  /// searched only while [showFrontmatter] is `true`.
+  /// Each block's find text starts from `document.renderedTextOf(block).text`
+  /// (so soft breaks are spaces, alert titles are included, and list markers
+  /// are omitted), drops image and `<picture>` alt text regardless of image
+  /// builder configuration, omits raw `<q>` quotation marks without adding an
+  /// edge, and drops raw source text for inline math, display math, and
+  /// Mermaid fences drawn by the built-in renderers (falling back to rendered
+  /// source text when the corresponding built-in renderer is disabled or a
+  /// custom math or diagram builder is configured).
   ///
-  /// Sets no highlights; pass the result to [setHighlights] to paint it.
+  /// Matches never cross the boundary edges of `<kbd>` keycaps, images,
+  /// formulas, or diagrams, never span two top-level blocks, and skip
+  /// zero-length matches. Returned [MarkdownTextMatch] offsets are UTF-16
+  /// offsets into [findTextOf]. A [String] pattern matches literally and
+  /// case-sensitively; use a [RegExp] with `caseSensitive: false` to ignore
+  /// case. Frontmatter is searched only while [showFrontmatter] is `true`.
+  ///
+  /// When a controller is attached to multiple views with different builder
+  /// configurations, [find] follows the last recorded drawing choice. Sets no
+  /// highlights; pass the result to [setHighlights] to paint it.
   List<MarkdownTextMatch> find(Pattern pattern) {
     final List<MarkdownTextMatch> out = <MarkdownTextMatch>[];
     for (final MarkdownBlockNode block in _document.blocks) {
       if (block is FrontmatterNode && !_showFrontmatter) {
         continue;
       }
-      final String text = _document.renderedTextOf(block).text;
+      final MarkdownFindText findText = _findTextFor(block);
+      final String text = findText.text;
       if (text.isEmpty) {
         continue;
       }
       for (final Match m in pattern.allMatches(text)) {
-        if (m.end > m.start) {
+        if (m.end > m.start &&
+            !findText.hasEdgeStrictlyInside(m.start, m.end)) {
           out.add(
             MarkdownTextMatch(
               blockId: block.blockId,
@@ -1507,8 +1585,9 @@ final class MarkdownController extends ChangeNotifier {
   /// The matches painted behind the text of mounted blocks, starting at
   /// [MarkdownHighlights.none].
   ///
-  /// Changes through [setHighlights], [clearHighlights] and when
-  /// [updateDocument] removes the matches of an edited block. Reading this
+  /// Changes through [setHighlights], [clearHighlights], when
+  /// [updateDocument] removes the matches of an edited block, and when an
+  /// attached view's drawing choice changes [findTextRevision]. Reading this
   /// getter allocates the notifier; a controller that never highlights
   /// allocates nothing.
   ValueListenable<MarkdownHighlights> get highlights => _highlightsNotifier ??=
@@ -1516,13 +1595,13 @@ final class MarkdownController extends ChangeNotifier {
 
   /// Replaces the highlighted matches with [matches] and marks [current].
   ///
-  /// Matches that do not lie inside the rendered text of a block of
+  /// Matches that do not lie inside the find text ([findTextOf]) of a block of
   /// [document] are dropped, and [current] is dropped unless it is one of the
   /// remaining matches. The highlights are painted on mounted blocks and on
   /// blocks that mount later.
   ///
-  /// Text drawn by widgets inside a paragraph (math, keyboard keys, footnote
-  /// references, image alt text), alert titles, footnote back-links and the
+  /// Text drawn by widgets inside a paragraph (keyboard keys, custom math or
+  /// abbreviation widgets), alert titles, footnote back-links and the
   /// disclosure arrow are found and revealable but not painted. A block whose
   /// text leaves cannot be placed in its rendered text unambiguously is not
   /// painted either.
@@ -1545,9 +1624,7 @@ final class MarkdownController extends ChangeNotifier {
         continue;
       }
       final MarkdownBlockNode block = _document.blocks[index];
-      final String text = texts[m.blockId] ??= _document
-          .renderedTextOf(block)
-          .text;
+      final String text = texts[m.blockId] ??= _findTextFor(block).text;
       if (m.start < 0 || m.end <= m.start || m.end > text.length) {
         continue;
       }
@@ -1597,6 +1674,7 @@ final class MarkdownController extends ChangeNotifier {
     final bool hasAny = byBlock != null && byBlock.isNotEmpty;
     _matchesByBlock = hasAny ? byBlock : null;
     _highlightIdentity = hasAny ? identity : null;
+    _highlightRevision = hasAny ? _findRevision : 0;
     _publishHighlights(next);
     affected.forEach(_queueHighlight);
   }
@@ -1644,7 +1722,9 @@ final class MarkdownController extends ChangeNotifier {
       final MarkdownBlockNode? block = index == null
           ? null
           : _document.blocks[index];
-      if (block == null || !identical(block.contentIdentity, identity[id])) {
+      if (block == null ||
+          !identical(block.contentIdentity, identity[id]) ||
+          _highlightRevision != _findRevision) {
         dropped.add(id);
       }
     }
@@ -1759,14 +1839,17 @@ final class MarkdownController extends ChangeNotifier {
     }
     _debugHighlightApplications++;
     final int? index = _indexForBlockId(blockId);
+    final MarkdownBlockNode? block = index == null
+        ? null
+        : _document.blocks[index];
     final List<MarkdownTextMatch>? matches = _matchesByBlock?[blockId];
-    final List<_LeafGroup> groups = _leafGroupsOf(
-      blockId,
-      index == null ? null : _document.blocks[index],
-    );
+    final List<_LeafGroup> groups = _leafGroupsOf(blockId, block);
     if (groups.isEmpty) {
       return;
     }
+    final MarkdownFindText? findText = block == null || matches == null
+        ? null
+        : _findTextFor(block);
     final Widget host = (context as Element).widget;
     final MarkdownThemeData theme = switch (host) {
       MarkdownTopLevelBlockWidget() => host.renderContext.theme,
@@ -1778,23 +1861,32 @@ final class MarkdownController extends ChangeNotifier {
       final RenderedAlignment? alignment = matches == null
           ? null
           : group.alignment;
-      if (alignment == null) {
+      if (alignment == null || findText == null) {
         for (final MarkdownTextLeaf leaf in group.leaves) {
           leaf.clearHighlightRanges();
           leaf.onHighlightDropped = null;
         }
         continue;
       }
+      final int groupEnd = group.base + group.length;
       for (int i = 0; i < group.leaves.length; i++) {
         final List<(int, int)> normal = <(int, int)>[];
         final List<(int, int)> marked = <(int, int)>[];
         for (final MarkdownTextMatch m in matches!) {
-          if (m.start < group.base || m.end > group.base + group.length) {
-            continue;
-          }
-          (m == current ? marked : normal).addAll(
-            alignment.toLeafRanges(i, m.start - group.base, m.end - group.base),
-          );
+          final List<(int, int)> target = m == current ? marked : normal;
+          findText.forEachTextRenderedRange(m.start, m.end, (
+            int rStart,
+            int rEnd,
+          ) {
+            final int lo = math.max(rStart, group.base);
+            final int hi = math.min(rEnd, groupEnd);
+            if (lo >= hi) {
+              return;
+            }
+            target.addAll(
+              alignment.toLeafRanges(i, lo - group.base, hi - group.base),
+            );
+          });
         }
         final MarkdownTextLeaf leaf = group.leaves[i];
         if (normal.isEmpty && marked.isEmpty) {
@@ -1930,25 +2022,32 @@ final class MarkdownController extends ChangeNotifier {
     }
     MarkdownBlockNode block = _document.blocks[index];
     final MarkdownRenderedText rendered = _document.renderedTextOf(block);
+    MarkdownFindText findText = _findTextForRendered(rendered);
     if (match.start < 0 ||
         match.end <= match.start ||
-        match.end > rendered.length) {
+        match.end > findText.text.length) {
       return MarkdownRevealResult.notFound;
     }
-    List<MarkdownBlockNode> path = rendered.blockPathAt(match.start);
+    List<MarkdownBlockNode> path = rendered.blockPathAt(
+      findText.toRendered(match.start),
+    );
     for (int i = 0; i + 1 < path.length; i++) {
       final MarkdownBlockNode node = path[i];
       if (node is DetailsBlockNode && !isDetailsOpen(node.blockId)) {
         setDetailsOpen(node.blockId, true);
       }
     }
+    final int initialRevision = _findRevision;
     MarkdownDocument located = _document;
     int blockIndex = index;
 
     /// Finds the match's block again after a change of document: by its
-    /// id, and only while it has the content the match's range was taken
-    /// from.
+    /// id, and only while it has the content and find revision the match's
+    /// range was taken from.
     bool relocate() {
+      if (_findRevision != initialRevision) {
+        return false;
+      }
       if (identical(located, _document)) {
         return true;
       }
@@ -1963,7 +2062,9 @@ final class MarkdownController extends ChangeNotifier {
       located = _document;
       blockIndex = now;
       block = _document.blocks[now];
-      path = _document.renderedTextOf(block).blockPathAt(match.start);
+      final MarkdownRenderedText nextRendered = _document.renderedTextOf(block);
+      findText = _findTextForRendered(nextRendered);
+      path = nextRendered.blockPathAt(findText.toRendered(match.start));
       return true;
     }
 
@@ -1997,32 +2098,51 @@ final class MarkdownController extends ChangeNotifier {
     }
     for (final _LeafGroup group in _leafGroupsOf(match.blockId, block)) {
       final RenderedAlignment? alignment = group.alignment;
-      if (alignment == null ||
-          match.start < group.base ||
-          match.end > group.base + group.length) {
+      if (alignment == null) {
         continue;
       }
-      for (int i = 0; i < group.leaves.length; i++) {
-        final List<(int, int)> ranges = alignment.toLeafRanges(
-          i,
-          match.start - group.base,
-          match.end - group.base,
-        );
-        if (ranges.isEmpty) {
-          continue;
+      final int groupEnd = group.base + group.length;
+      Rect? shownRect;
+      MarkdownTextLeaf? shownLeaf;
+      findText.forEachTextRenderedRange(match.start, match.end, (
+        int rStart,
+        int rEnd,
+      ) {
+        if (shownRect != null) {
+          return;
         }
-        final Rect? rect = group.leaves[i].textRangeRect(
-          ranges.first.$1,
-          ranges.first.$2,
-        );
-        if (rect != null) {
-          group.leaves[i].leafBox.showOnScreen(
-            rect: rect,
-            duration: duration,
-            curve: curve,
+        final int lo = math.max(rStart, group.base);
+        final int hi = math.min(rEnd, groupEnd);
+        if (lo >= hi) {
+          return;
+        }
+        for (int i = 0; i < group.leaves.length; i++) {
+          final List<(int, int)> ranges = alignment.toLeafRanges(
+            i,
+            lo - group.base,
+            hi - group.base,
           );
-          return MarkdownRevealResult.matchShown;
+          if (ranges.isEmpty) {
+            continue;
+          }
+          final Rect? rect = group.leaves[i].textRangeRect(
+            ranges.first.$1,
+            ranges.first.$2,
+          );
+          if (rect != null) {
+            shownRect = rect;
+            shownLeaf = group.leaves[i];
+            return;
+          }
         }
+      });
+      if (shownRect != null && shownLeaf != null) {
+        shownLeaf!.leafBox.showOnScreen(
+          rect: shownRect,
+          duration: duration,
+          curve: curve,
+        );
+        return MarkdownRevealResult.matchShown;
       }
     }
     return MarkdownRevealResult.blockReached;
@@ -4112,6 +4232,8 @@ final class MarkdownController extends ChangeNotifier {
     _pendingHighlightBlocks = null;
     _highlightsNotifier?.dispose();
     _highlightsNotifier = null;
+    _findTextRevisionNotifier?.dispose();
+    _findTextRevisionNotifier = null;
     final Set<ScrollPosition>? tracked = _trackedPositions;
     if (tracked != null) {
       for (final ScrollPosition position in tracked) {
@@ -4150,6 +4272,14 @@ abstract interface class BlockVisibilitySource {
   /// Sets the callback run after the host's sliver finishes a layout, or
   /// removes it when [callback] is `null`.
   void setLayoutSettledCallback(VoidCallback? callback);
+}
+
+/// Records the active view's [MarkdownFindDrawing] on [controller].
+void recordFindDrawing(
+  MarkdownController controller,
+  MarkdownFindDrawing drawing,
+) {
+  controller._recordFindDrawing(drawing);
 }
 
 /// Records that [context], registered under the list [blockId], renders item

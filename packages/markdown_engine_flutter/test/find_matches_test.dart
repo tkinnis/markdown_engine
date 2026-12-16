@@ -65,6 +65,19 @@ void main() {
         _corpus('copy-frontmatter-and-footnote-backlinks'),
       );
       expect(notes.find('↩'), isNotEmpty);
+
+      final MarkdownController graphics = _controllerFor(
+        r'Solve $x^2$ here'
+        '\n\n'
+        '```mermaid\ngraph LR; A-->B\n```\n',
+      );
+      expect(graphics.find('x^2'), isEmpty);
+      expect(graphics.find('graph'), isEmpty);
+      final MarkdownTextMatch here = graphics.find('here').single;
+      expect(
+        graphics.findTextOf(here.blockId)!.substring(here.start, here.end),
+        'here',
+      );
       // Mutation that fails this test: searching toPlainText(source).
     });
 

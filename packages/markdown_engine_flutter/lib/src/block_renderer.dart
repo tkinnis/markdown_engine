@@ -40,6 +40,7 @@ import 'delegates.dart';
 import 'design_values.dart';
 import 'diagram_view.dart' show fencedBlockCopyText;
 import 'fast_text.dart';
+import 'find_text.dart' show findDrawingOf;
 import 'inline_renderer.dart';
 import 'list_bullet.dart';
 import 'render_options.dart';
@@ -617,6 +618,13 @@ final class _MarkdownTopLevelBlockWidgetState
         widget.renderContext.blockController,
         widget.node,
       );
+    } else if (widget.renderContext.blockController != null &&
+        findDrawingOf(oldWidget.renderContext.delegates) !=
+            findDrawingOf(widget.renderContext.delegates)) {
+      recordFindDrawing(
+        widget.renderContext.blockController!,
+        findDrawingOf(widget.renderContext.delegates),
+      );
     }
   }
 
@@ -638,6 +646,10 @@ final class _MarkdownTopLevelBlockWidgetState
     if (controller == null) {
       return;
     }
+    recordFindDrawing(
+      controller,
+      findDrawingOf(widget.renderContext.delegates),
+    );
     controller.registerBlock(node.blockId, context);
     if (node is HeadingNode) {
       final List<String> slugs = headingAnchorSlugs(
@@ -1012,6 +1024,13 @@ final class _MarkdownContainerItemWidgetState
         oldWidget.itemIndex != widget.itemIndex) {
       _unregister(oldWidget.renderContext.blockController, oldWidget);
       _register(widget.renderContext.blockController, widget);
+    } else if (widget.renderContext.blockController != null &&
+        findDrawingOf(oldWidget.renderContext.delegates) !=
+            findDrawingOf(widget.renderContext.delegates)) {
+      recordFindDrawing(
+        widget.renderContext.blockController!,
+        findDrawingOf(widget.renderContext.delegates),
+      );
     }
   }
 
@@ -1030,6 +1049,7 @@ final class _MarkdownContainerItemWidgetState
     if (controller == null) {
       return;
     }
+    recordFindDrawing(controller, findDrawingOf(w.renderContext.delegates));
     controller.registerBlock(w.list.blockId, context);
     registerControllerContainerItem(
       controller,

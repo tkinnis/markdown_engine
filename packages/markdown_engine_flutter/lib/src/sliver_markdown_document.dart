@@ -20,6 +20,7 @@ import 'container_rows.dart';
 import 'controller.dart';
 import 'delegates.dart';
 import 'fast_text.dart';
+import 'find_text.dart' show findDrawingOf;
 import 'render_options.dart';
 import 'row_repaint.dart';
 import 'theme.dart';
@@ -492,14 +493,16 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
 
   void _syncControllerDocument() {
     final MarkdownController? controller = widget.controller;
-    if (controller != null &&
-        (!identical(controller.document, widget.document) ||
-            controller.showFrontmatter != widget.showFrontmatter) &&
-        MarkdownStreamingHostScope.readOnly(context) == null) {
-      controller.updateDocument(
-        widget.document,
-        showFrontmatter: widget.showFrontmatter,
-      );
+    if (controller != null) {
+      recordFindDrawing(controller, findDrawingOf(widget.delegates));
+      if ((!identical(controller.document, widget.document) ||
+              controller.showFrontmatter != widget.showFrontmatter) &&
+          MarkdownStreamingHostScope.readOnly(context) == null) {
+        controller.updateDocument(
+          widget.document,
+          showFrontmatter: widget.showFrontmatter,
+        );
+      }
     }
     _blockRegistry?.updateDocument(
       widget.document,
