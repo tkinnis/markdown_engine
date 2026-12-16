@@ -4938,16 +4938,6 @@ typedef _ConvertedListItem = ({
   bool tight,
 });
 
-typedef _RawTableCell = ({
-  List<HtmlNode> nodes,
-  bool copied,
-  TableAlignment alignment,
-  int colspan,
-  int rowspan,
-  bool isTh,
-  SourceSpan span,
-});
-
 final class _ParsedCell {
   const _ParsedCell({
     required this.children,
@@ -5455,6 +5445,28 @@ final class _HtmlAstBuilder {
 
   TableAlignment _elemAlignment(HtmlElement element) =>
       _extractAlignment(element, resolveHtml: _resolveHtml);
+
+  /// Whether [element] is a `th` or a `td`.
+  bool _isTableCellElement(HtmlElement element) {
+    final String name = _nameOf(element);
+    return name == 'th' || name == 'td';
+  }
+
+  /// Whether [node], a child of a `tr` that is not a `th` or `td`, is a
+  /// child tree construction leaves in a row: a marker, or a text of HTML
+  /// white space.
+  ///
+  /// HTML5's row and table insertion modes place every other node before
+  /// the table, except `style`, `script`, `template`, a hidden `input` and
+  /// `form`. The token list of `resolveHtml: false` drops those five with
+  /// their content. Under `resolveHtml: true` the sanitizer removes or
+  /// unwraps them, and an unwrap or a dropped marker in a row has the tree
+  /// read a second time, which places what it leaves before the table.
+  bool _isRowFiller(HtmlNode node) => switch (node) {
+    _HtmlSkippedTag() => true,
+    HtmlText(:final String text) => HtmlTreeBuilder._isAllHtmlWhitespace(text),
+    HtmlElement() => false,
+  };
 
   /// The aligned block an element whose own `align` (or, under
   /// `resolveHtml: false`, its `text-align` style) reads [align] wraps
@@ -8165,150 +8177,50 @@ final class _HtmlAstBuilder {
       );
     }
 
+    // A `tr` of the tree holds `th` and `td` elements and fillers alone
+    // ([_isRowFiller]), so the row walk converts each cell where it meets it
+    // and skips every other child.
     bool trWouldProduceRow(HtmlElement trElem) {
       if (maxColsBudget <= 0) {
         return false;
       }
-      bool hasPotentialStray = false;
       for (final HtmlNode child in trElem.children) {
-        switch (child) {
-          case _HtmlSkippedTag():
-            continue;
-          case HtmlElement():
-          case HtmlText():
-            break;
-        }
-        if (child is HtmlElement &&
-            (_nameOf(child) == 'th' || _nameOf(child) == 'td')) {
+        if (child is HtmlElement && _isTableCellElement(child)) {
           return true;
         }
-        if (!hasPotentialStray) {
-          if (child is HtmlText) {
-            if (child.text.trim().isNotEmpty) {
-              hasPotentialStray = true;
-            }
-          } else if (child is HtmlElement) {
-            hasPotentialStray = true;
-          }
-        }
+        assert(_isRowFiller(child), 'a row holds cells and fillers alone');
       }
-      if (!hasPotentialStray) {
-        return false;
-      }
-      final int savedInlineCount = _inlineCount;
-      final bool nonEmpty = _buildNormalizedInlineCell(
-        trElem.children,
-      ).isNotEmpty;
-      _inlineCount = savedInlineCount;
-      return nonEmpty;
+      return false;
     }
 
     _ParsedRow? parseTr(HtmlElement trElem) {
-      final List<_RawTableCell> rawCells = <_RawTableCell>[];
-      final List<HtmlNode> leadingStrayNodes = <HtmlNode>[];
-      final List<HtmlNode> pendingTrailingWs = <HtmlNode>[];
-      int rowColCount = 0;
-      bool lastCellIncluded = false;
-
-      for (final HtmlNode child in trElem.children) {
-        switch (child) {
-          case _HtmlSkippedTag():
-            continue;
-          case HtmlElement():
-          case HtmlText():
-            break;
-        }
-        if (child is HtmlElement &&
-            (_nameOf(child) == 'th' || _nameOf(child) == 'td')) {
-          pendingTrailingWs.clear();
-          if (rowColCount >= maxColsBudget) {
-            lastCellIncluded = false;
-            continue;
-          }
-          final int colspan = _parseColspan(
-            child.attr('colspan'),
-            remainingCols: maxColspan,
-            maxColspan: maxColspan,
-          );
-          final int rowspan = _parseRowspan(child.attr('rowspan'));
-          rawCells.add((
-            nodes: child.children,
-            copied: false,
-            alignment: _elemAlignment(child),
-            colspan: colspan,
-            rowspan: rowspan,
-            isTh: _nameOf(child) == 'th',
-            span: _spanForElement(child),
-          ));
-          rowColCount += colspan;
-          lastCellIncluded = true;
-        } else if (rawCells.isNotEmpty) {
-          if (!lastCellIncluded) {
-            continue;
-          }
-          if (child is HtmlText && child.text.trim().isEmpty) {
-            pendingTrailingWs.add(child);
-            continue;
-          }
-          final last = rawCells.last;
-          final List<HtmlNode> mutableNodes = last.copied
-              ? last.nodes
-              : List<HtmlNode>.of(last.nodes);
-          if (!last.copied) {
-            rawCells[rawCells.length - 1] = (
-              nodes: mutableNodes,
-              copied: true,
-              alignment: last.alignment,
-              colspan: last.colspan,
-              rowspan: last.rowspan,
-              isTh: last.isTh,
-              span: last.span,
-            );
-          }
-          if (pendingTrailingWs.isNotEmpty) {
-            mutableNodes.addAll(pendingTrailingWs);
-            pendingTrailingWs.clear();
-          }
-          mutableNodes.add(child);
-        } else {
-          leadingStrayNodes.add(child);
-        }
-      }
-
       final List<_ParsedCell> cells = <_ParsedCell>[];
-      for (int i = 0; i < rawCells.length; i++) {
-        final raw = rawCells[i];
+      int rowColCount = 0;
+      for (final HtmlNode child in trElem.children) {
+        if (child is! HtmlElement || !_isTableCellElement(child)) {
+          assert(_isRowFiller(child), 'a row holds cells and fillers alone');
+          continue;
+        }
+        if (rowColCount >= maxColsBudget) {
+          continue;
+        }
+        final int colspan = _parseColspan(
+          child.attr('colspan'),
+          remainingCols: maxColspan,
+          maxColspan: maxColspan,
+        );
         cells.add(
           buildParsedCell(
-            raw.nodes,
-            alignment: raw.alignment,
-            colspan: raw.colspan,
-            rowspan: raw.rowspan,
-            isTh: raw.isTh,
-            span: raw.span,
+            child.children,
+            alignment: _elemAlignment(child),
+            colspan: colspan,
+            rowspan: _parseRowspan(child.attr('rowspan')),
+            isTh: _nameOf(child) == 'th',
+            span: _spanForElement(child),
           ),
         );
+        rowColCount += colspan;
       }
-
-      if (cells.isEmpty &&
-          leadingStrayNodes.isNotEmpty &&
-          rowColCount < maxColsBudget) {
-        final List<MarkdownInlineNode> fallbackInlines =
-            _buildNormalizedInlineCell(leadingStrayNodes);
-        if (fallbackInlines.isNotEmpty) {
-          cells.add(
-            _ParsedCell(
-              children: fallbackInlines,
-              alignment: TableAlignment.none,
-              colspan: 1,
-              rowspan: 1,
-              isTh: false,
-              span: _spanForNodes(leadingStrayNodes),
-            ),
-          );
-        }
-      }
-
       return cells.isEmpty ? null : _ParsedRow(cells);
     }
 

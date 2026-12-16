@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart';
 import 'package:markdown_engine/src/list_nesting.dart'
@@ -274,6 +276,61 @@ void main() {
       expect(boldPara.children.single.span, isNot(SourceSpan.zero));
       expect(demotedCell.children.single, isA<StrongNode>());
       expect(demotedCell.children.single.span, isNot(SourceSpan.zero));
+    });
+
+    // Each `td` and `th` of a row carries its element's facts from the row
+    // walk to the placed cell, and no other child of the row reaches a
+    // cell: white space stays in the row, and `input`, `form`, `script`,
+    // `style`, `template` and text are dropped or placed before the table.
+    // Mutations at the row walk's cell conversion:
+    // - `TableAlignment.none` for the element's alignment (red: alignment);
+    // - `colspan: 1` or `rowspan: 1` (red: colspan, rowspan, row length);
+    // - `isTh: false` (red: `h` loses its strong wrapper);
+    // - the row's span for the element's span (red: span);
+    // - a row filler test that refuses white space (red: its assertion).
+    test('a row walk cell keeps its element facts', () {
+      const String cellA = '<td align="right" colspan="2" rowspan="2">a</td>';
+      for (final String between in <String>[
+        '',
+        ' \n\t',
+        '<input type="hidden" value="v"><form></form><script>s</script>'
+            '<style>p{}</style><template>t</template>x ',
+      ]) {
+        final String source =
+            '<table><tr>$cellA$between<th>h</th> </tr>'
+            '<tr><td>c</td></tr></table>\n';
+        final int cellAStart = source.indexOf(cellA);
+        for (final MarkdownOptions options in <MarkdownOptions>[
+          const MarkdownOptions(),
+          _github,
+          _engineSet,
+        ]) {
+          final String reason = '${options.resolveHtml} ${jsonEncode(between)}';
+          final TableNode table = _trackedBlocks(
+            source,
+            options: options,
+          ).whereType<TableNode>().single;
+          expect(table.headers, isEmpty, reason: reason);
+          expect(table.rows, hasLength(2), reason: reason);
+          final List<TableCellNode> first = table.rows.first;
+          expect(
+            first,
+            hasLength(3),
+            reason: 'a, the slot its colspan covers, h: $reason',
+          );
+          final TableCellNode a = first.first;
+          expect(a.toPlainText(), 'a', reason: reason);
+          expect(a.alignment, TableAlignment.right, reason: reason);
+          expect(a.colspan, 2, reason: reason);
+          expect(a.rowspan, 2, reason: reason);
+          expect(a.span.startOffset, cellAStart, reason: reason);
+          expect(a.span.endOffset, cellAStart + cellA.length, reason: reason);
+          final TableCellNode h = first.last;
+          expect(h.toPlainText(), 'h', reason: reason);
+          expect(h.children.single, isA<StrongNode>(), reason: reason);
+          expect(table.rows.last.last.toPlainText(), 'c', reason: reason);
+        }
+      }
     });
   });
 
