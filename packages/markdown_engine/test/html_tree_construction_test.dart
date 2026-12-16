@@ -42,7 +42,7 @@ void main() {
           const String source =
               '<div>Para <b>x <div>y</div> z</b> end.</div>\n';
           expect(resolvedShapeOf(source, options), <String>[
-            'P(Para <b>x y z</b> end.)',
+            'Div[P(Para <b>x</b>), Div[P(<b>y</b>)], P(<b>z</b> end.)]',
           ]);
           expect(_drawnWords(source, options), <String>[
             'Para',
@@ -61,9 +61,7 @@ void main() {
           const String source =
               '<div><p>Para <b>x <div>y</div> z</b> end.</p></div>\n';
           expect(resolvedShapeOf(source, options), <String>[
-            'P(Para <b>x</b>)',
-            'P(<b>y</b>)',
-            'P(<b>z</b> end.)',
+            'Div[P(Para <b>x</b>), Div[P(<b>y</b>)], P(<b>z</b> end.), P()]',
           ]);
           expect(_drawnWords(source, options), <String>[
             'Para',
@@ -80,9 +78,10 @@ void main() {
             '<div>a </br> b</div>\n',
             options,
           );
-          expect(blocks.map(blockShape), <String>['P(a<br>b)']);
+          expect(blocks.map(blockShape), <String>['Div[P(a<br>b)]']);
+          final AlignedBlockNode div = blocks.single as AlignedBlockNode;
           final List<MarkdownInlineNode> inlines =
-              (blocks.single as ParagraphNode).children;
+              (div.children.single as ParagraphNode).children;
           expect(inlines.whereType<InlineBreakNode>(), hasLength(1));
         });
       });
@@ -181,7 +180,7 @@ void main() {
       test('the next <li> closes an open div', () {
         expect(
           resolvedShapeOf('<ul>\n<li><div>one\n<li>two\n</ul>\n', options),
-          <String>['List[P(one); P(two)]'],
+          <String>['List[Div[P(one)]; P(two)]'],
         );
       });
 
@@ -235,15 +234,28 @@ void main() {
                 drawn: '<b>x</b><b>y</b>',
               ),
             };
+        String collectMarkup(List<MarkdownBlockNode> blocks) {
+          final StringBuffer sb = StringBuffer();
+          void walk(List<MarkdownBlockNode> list) {
+            for (final MarkdownBlockNode block in list) {
+              if (block is ParagraphNode) {
+                sb.write(inlineMarkup(block.children));
+              } else if (block is AlignedBlockNode) {
+                walk(block.children);
+              } else {
+                fail('Unexpected block in adoption row: ${block.runtimeType}');
+              }
+            }
+          }
+
+          walk(blocks);
+          return sb.toString();
+        }
+
         rows.forEach((String name, ({String source, String drawn}) row) {
           test(name, () {
             expect(
-              resolvedBlocksOf(row.source, options)
-                  .map(
-                    (MarkdownBlockNode block) =>
-                        inlineMarkup((block as ParagraphNode).children),
-                  )
-                  .join(),
+              collectMarkup(resolvedBlocksOf(row.source, options)),
               row.drawn,
             );
           });

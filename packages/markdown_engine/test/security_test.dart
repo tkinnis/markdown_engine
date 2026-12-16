@@ -536,11 +536,13 @@ void main() {
             unclosedAttrDoc.toHtml(),
             '<div>&lt;script a="unclosed><b>bold</b></div>\n',
           );
-          final ParagraphNode unclosedAttrPara =
+          final AlignedBlockNode unclosedAttrDiv =
               (unclosedAttrDoc.blocks.single as HtmlBlockNode)
                       .resolvedBlocks
                       .single
-                  as ParagraphNode;
+                  as AlignedBlockNode;
+          final ParagraphNode unclosedAttrPara =
+              unclosedAttrDiv.children.single as ParagraphNode;
           expect(
             unclosedAttrPara.children
                 .whereType<StrongNode>()
@@ -558,11 +560,13 @@ void main() {
             quotedTagDoc.toHtml(),
             '<div>&lt;script a="<b>hi</b>">x&lt;/script></div>\n',
           );
-          final ParagraphNode quotedTagPara =
+          final AlignedBlockNode quotedTagDiv =
               (quotedTagDoc.blocks.single as HtmlBlockNode)
                       .resolvedBlocks
                       .single
-                  as ParagraphNode;
+                  as AlignedBlockNode;
+          final ParagraphNode quotedTagPara =
+              quotedTagDiv.children.single as ParagraphNode;
           expect(
             quotedTagPara.children.whereType<StrongNode>().single.toPlainText(),
             'hi',
@@ -608,7 +612,8 @@ void main() {
           );
         }
 
-        // Without gfmTagFilter, unclosed `<script` at EOF is still stripped.
+        // Without gfmTagFilter, unclosed `<script` at EOF is still stripped,
+        // leaving only the empty enclosing `<div>` as an empty AlignedBlockNode.
         final HtmlBlockNode unfilteredUnclosed =
             engine
                     .parse(
@@ -621,7 +626,9 @@ void main() {
                     .blocks
                     .single
                 as HtmlBlockNode;
-        expect(unfilteredUnclosed.resolvedBlocks, isEmpty);
+        final AlignedBlockNode emptyDiv =
+            unfilteredUnclosed.resolvedBlocks.single as AlignedBlockNode;
+        expect(emptyDiv.children, isEmpty);
       },
     );
   });
@@ -666,9 +673,11 @@ void main() {
         expect(blockHtml, contains('<img alt="tab img">'));
         expect(blockDoc.remoteImageAddresses, isEmpty);
 
-        final ParagraphNode resolvedPara =
+        final AlignedBlockNode resolvedDiv =
             (blockDoc.blocks.single as HtmlBlockNode).resolvedBlocks.single
-                as ParagraphNode;
+                as AlignedBlockNode;
+        final ParagraphNode resolvedPara =
+            resolvedDiv.children.single as ParagraphNode;
         final List<LinkNode> blockLinks = resolvedPara.children
             .whereType<LinkNode>()
             .toList();
@@ -716,9 +725,10 @@ void main() {
           '<div>\n<a href="https://example.com/?q=it\'s&amp;k=1&amp;">'
           'safe</a></div>\n',
         );
-        final ParagraphNode safePara =
+        final AlignedBlockNode safeDiv =
             (safeExportDoc.blocks.single as HtmlBlockNode).resolvedBlocks.single
-                as ParagraphNode;
+                as AlignedBlockNode;
+        final ParagraphNode safePara = safeDiv.children.single as ParagraphNode;
         expect(
           (safePara.children.single as LinkNode).destination,
           "https://example.com/?q=it's&k=1&",

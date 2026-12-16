@@ -7,6 +7,7 @@ import 'package:markdown_engine/src/ast_walkers.dart'
 import 'package:markdown_engine/src/block_direction.dart';
 import 'package:markdown_engine/src/html_block_parser.dart'
     show
+        HtmlElement,
         ResolvedHtmlFragment,
         parseHtmlBlockFragment,
         rebindCarriedHtmlFragmentHeadings;
@@ -316,7 +317,7 @@ void main() {
           'style="text-align: center"',
           options: const MarkdownOptions(resolveHtml: true),
         ),
-        isNull,
+        TableAlignment.none,
       );
     });
 
@@ -1369,6 +1370,7 @@ void main() {
           ]),
           fallbackPlainText: 'Inner',
           hasHeadings: true,
+          headingBindings: const <({HtmlElement element, List<int> path})>[],
         ),
       );
       final ({
@@ -1665,6 +1667,7 @@ void main() {
           ]),
           fallbackPlainText: 'Inner',
           hasHeadings: true,
+          headingBindings: const <({HtmlElement element, List<int> path})>[],
         ),
       );
       final ({
@@ -1712,6 +1715,7 @@ void main() {
         ]),
         fallbackPlainText: 'Carried',
         hasHeadings: true,
+        headingBindings: const <({HtmlElement element, List<int> path})>[],
       );
       for (final MarkdownOptions options in const <MarkdownOptions>[
         MarkdownOptions(),

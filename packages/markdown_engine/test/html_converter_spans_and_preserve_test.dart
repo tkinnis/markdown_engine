@@ -19,6 +19,14 @@ const MarkdownOptions _githubComment = MarkdownOptions.githubComment();
 String _slice(String source, SourceSpan span) =>
     source.substring(span.startOffset, span.endOffset);
 
+MarkdownBlockNode _unwrapSingleDiv(List<MarkdownBlockNode> blocks) {
+  MarkdownBlockNode cur = blocks.single;
+  while (cur is AlignedBlockNode) {
+    cur = cur.children.single;
+  }
+  return cur;
+}
+
 List<MarkdownBlockNode> _trackedResolvedBlocks(
   HtmlBlockNode block,
   MarkdownOptions options,
@@ -164,7 +172,7 @@ void main() {
           final MarkdownDocument doc = _engine.parse(source, options: options);
           final HtmlBlockNode htmlBlock = doc.blocks.single as HtmlBlockNode;
           final ParagraphNode para =
-              _trackedResolvedBlocks(htmlBlock, options).single
+              _unwrapSingleDiv(_trackedResolvedBlocks(htmlBlock, options))
                   as ParagraphNode;
 
           final List<MarkdownInlineNode> all = <MarkdownInlineNode>[];
@@ -233,7 +241,7 @@ void main() {
           );
           final HtmlBlockNode block = doc.blocks.single as HtmlBlockNode;
           final ParagraphNode para =
-              block.resolvedBlocks.single as ParagraphNode;
+              _unwrapSingleDiv(block.resolvedBlocks) as ParagraphNode;
           final List<MarkdownInlineNode> all = <MarkdownInlineNode>[];
           _collectInlines(para.children, all);
 
@@ -424,7 +432,8 @@ void main() {
             'user@example.com today.</div>\n';
         final MarkdownDocument doc = _engine.parse(source, options: _github);
         final HtmlBlockNode block = doc.blocks.single as HtmlBlockNode;
-        final ParagraphNode para = block.resolvedBlocks.single as ParagraphNode;
+        final ParagraphNode para =
+            _unwrapSingleDiv(block.resolvedBlocks) as ParagraphNode;
         expect(para.children, hasLength(5));
 
         final TextNode lead = para.children[0] as TextNode;
@@ -460,7 +469,9 @@ void main() {
           options: _github,
         );
         final ParagraphNode entityPara =
-            (entityDoc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+            _unwrapSingleDiv(
+                  (entityDoc.blocks.single as HtmlBlockNode).resolvedBlocks,
+                )
                 as ParagraphNode;
         expect(entityPara.children, hasLength(3));
         expect(_slice(entitySource, entityPara.children[0].span), 'See &amp; ');
@@ -486,7 +497,9 @@ void main() {
         );
         final List<MarkdownInlineNode> skipInlines = <MarkdownInlineNode>[];
         _collectInlines(
-          ((skipDoc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+          (_unwrapSingleDiv(
+                    (skipDoc.blocks.single as HtmlBlockNode).resolvedBlocks,
+                  )
                   as ParagraphNode)
               .children,
           skipInlines,
@@ -633,9 +646,10 @@ void main() {
                 '<details open id="d"><summary></summary><p>Body</p></details>',
           ),
           (
-            source: '<div id="sec"><details open><p>Body</p></details></div>\n',
+            source:
+                '<span id="sec">\n<details open><p>Body</p></details>\n</span>\n',
             anchorSlice:
-                '<div id="sec"><details open><p>Body</p></details></div>',
+                '<span id="sec">\n<details open><p>Body</p></details>\n</span>',
           ),
           (
             source:
@@ -1028,7 +1042,7 @@ void main() {
           );
           final HtmlBlockNode htmlBlock = doc.blocks.single as HtmlBlockNode;
           final ParagraphNode para =
-              _trackedResolvedBlocks(htmlBlock, options).single
+              _unwrapSingleDiv(_trackedResolvedBlocks(htmlBlock, options))
                   as ParagraphNode;
           final List<MarkdownInlineNode> all = <MarkdownInlineNode>[];
           _collectInlines(para.children, all);
@@ -1059,7 +1073,7 @@ void main() {
           );
           final HtmlBlockNode htmlBlock = doc.blocks.single as HtmlBlockNode;
           final ParagraphNode para =
-              _trackedResolvedBlocks(htmlBlock, options).single
+              _unwrapSingleDiv(_trackedResolvedBlocks(htmlBlock, options))
                   as ParagraphNode;
           final List<MarkdownInlineNode> all = <MarkdownInlineNode>[];
           _collectInlines(para.children, all);
@@ -1340,7 +1354,16 @@ void main() {
             options: options,
           );
           final HtmlBlockNode wsBlock = wsDoc.blocks.single as HtmlBlockNode;
-          expect(_trackedResolvedBlocks(wsBlock, options), isEmpty);
+          final List<MarkdownBlockNode> wsResolved = _trackedResolvedBlocks(
+            wsBlock,
+            options,
+          );
+          if (options.resolveHtml) {
+            final ParagraphNode wsPara = wsResolved.single as ParagraphNode;
+            expect(wsPara.children, isEmpty);
+          } else {
+            expect(wsResolved, isEmpty);
+          }
 
           final MarkdownDocument anchoredDoc = _engine.parse(
             anchoredEmptyLinkSource,
@@ -1500,7 +1523,7 @@ void main() {
           );
           final HtmlBlockNode block = doc.blocks.single as HtmlBlockNode;
           final ParagraphNode para =
-              block.resolvedBlocks.single as ParagraphNode;
+              _unwrapSingleDiv(block.resolvedBlocks) as ParagraphNode;
           expect(para.children, hasLength(5));
           expect((para.children[0] as RawHtmlInlineNode).html, '<code>');
           expect((para.children[1] as TextNode).text, 'a ');
@@ -1524,7 +1547,7 @@ void main() {
           );
           final HtmlBlockNode block = doc.blocks.single as HtmlBlockNode;
           final ParagraphNode para =
-              block.resolvedBlocks.single as ParagraphNode;
+              _unwrapSingleDiv(block.resolvedBlocks) as ParagraphNode;
           final KbdInlineNode kbd = para.children
               .whereType<KbdInlineNode>()
               .single;
@@ -1649,7 +1672,8 @@ void main() {
             '“”',
           );
 
-          // Empty raw formatting pairs are dropped.
+          // Empty raw formatting pairs are dropped; under resolveHtml the
+          // enclosing explicit `<p>` remains as an empty paragraph.
           for (final String emptyTag in const <String>[
             '<p><u>   </u></p>\n',
             '<p><ins>   </ins></p>\n',
@@ -1658,10 +1682,15 @@ void main() {
               emptyTag,
               options: options,
             );
-            expect(
-              (emptyDoc.blocks.single as HtmlBlockNode).resolvedBlocks,
-              isEmpty,
-            );
+            final List<MarkdownBlockNode> emptyResolved =
+                (emptyDoc.blocks.single as HtmlBlockNode).resolvedBlocks;
+            if (options.resolveHtml) {
+              final ParagraphNode emptyPara =
+                  emptyResolved.single as ParagraphNode;
+              expect(emptyPara.children, isEmpty);
+            } else {
+              expect(emptyResolved, isEmpty);
+            }
           }
         }
 

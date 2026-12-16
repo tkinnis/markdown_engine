@@ -1806,8 +1806,9 @@ void main() {
         );
         final List<MarkdownBlockNode> blocks =
             (doc.blocks.single as HtmlBlockNode).resolvedBlocks;
+        final AlignedBlockNode div = blocks.single as AlignedBlockNode;
         final List<(String, int)> texts = boldDepths(
-          (blocks.single as ParagraphNode).children,
+          (div.children.single as ParagraphNode).children,
         );
         expect(
           texts.map(((String, int) t) => t.$1).join(),

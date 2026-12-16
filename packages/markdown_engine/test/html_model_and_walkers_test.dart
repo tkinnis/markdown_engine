@@ -8,7 +8,7 @@ import 'package:markdown_engine/src/block_parser.dart'
     show Phase1Result, RawFootnoteDef, parseBlocks;
 import 'package:markdown_engine/src/document.dart' show createFrozenDocument;
 import 'package:markdown_engine/src/html_block_parser.dart'
-    show ResolvedHtmlFragment;
+    show HtmlElement, ResolvedHtmlFragment;
 import 'package:markdown_engine/src/inline_parser.dart'
     show FallbackIdCarryOver, Phase2Result, parseInlines;
 import 'package:markdown_engine/src/reconcile.dart'
@@ -1283,6 +1283,7 @@ void main() {
           preResolved: ResolvedHtmlFragment(
             blocks: freezeFreshList(<MarkdownBlockNode>[innerHtmlHeading]),
             hasHeadings: true,
+            headingBindings: const <({HtmlElement element, List<int> path})>[],
           ),
         );
         attachHtmlRunAttachment(
@@ -1299,6 +1300,7 @@ void main() {
           preResolved: ResolvedHtmlFragment(
             blocks: freezeFreshList(<MarkdownBlockNode>[fnSec, innerHtml]),
             hasHeadings: true,
+            headingBindings: const <({HtmlElement element, List<int> path})>[],
           ),
         );
         attachHtmlRunAttachment(
@@ -2524,6 +2526,7 @@ void main() {
           literalMap: null,
           preResolved: ResolvedHtmlFragment(
             blocks: freezeFreshList(<MarkdownBlockNode>[refPara]),
+            headingBindings: const <({HtmlElement element, List<int> path})>[],
           ),
         );
         final FootnoteDefinitionNode uncitedFn =

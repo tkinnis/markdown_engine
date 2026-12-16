@@ -1781,8 +1781,9 @@ void main() {
                   .blocks
                   .single
               as HtmlBlockNode;
-      final ParagraphNode afterPi =
-          multiLinePi.resolvedBlocks.single as ParagraphNode;
+      final AlignedBlockNode piDiv =
+          multiLinePi.resolvedBlocks.single as AlignedBlockNode;
+      final ParagraphNode afterPi = piDiv.children.single as ParagraphNode;
       expect(afterPi.toPlainText(), 'AfterPI');
       expect(afterPi.span.startLine, 5);
 
@@ -1795,8 +1796,10 @@ void main() {
                   .blocks
                   .single
               as HtmlBlockNode;
+      final AlignedBlockNode cdataDiv =
+          multiLineCdata.resolvedBlocks.single as AlignedBlockNode;
       final ParagraphNode afterCdata =
-          multiLineCdata.resolvedBlocks.single as ParagraphNode;
+          cdataDiv.children.single as ParagraphNode;
       expect(afterCdata.toPlainText(), 'AfterCDATA');
       expect(afterCdata.span.startLine, 6);
 

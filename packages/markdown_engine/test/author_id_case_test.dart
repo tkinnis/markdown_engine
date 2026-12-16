@@ -364,7 +364,9 @@ void main() {
             rawHeading,
             options: options,
           );
-          expect(headingsOf(doc).single.explicitId, 'intro');
+          final HeadingNode h = headingsOf(doc).single;
+          expect(h.explicitId, 'intro');
+          expect(h.slug, 'intro');
           expect(attributeValues(doc.toHtml(), 'id'), <String>[
             'user-content-intro',
           ]);
@@ -520,7 +522,9 @@ void main() {
           rawHeading,
           options: options,
         );
-        expect(headingsOf(heading).single.explicitId, 'Intro');
+        final HeadingNode h = headingsOf(heading).single;
+        expect(h.explicitId, 'Intro');
+        expect(h.slug, 'Intro');
         expect(attributeValues(heading.toHtml(), 'id'), <String>[
           'user-content-Intro',
         ]);
@@ -581,7 +585,7 @@ void main() {
             '<blockquote><a name="Setup"><div>t</div></a></blockquote>\n',
             options,
           ),
-          <String>['Quote[P(<a id="setup"></a>t)]'],
+          <String>['Quote[Div[P(<a id="setup"></a>t)]]'],
         );
         expect(
           resolvedShapeOf(
@@ -605,7 +609,7 @@ void main() {
             '<blockquote><div name="x"><div>t</div></div></blockquote>\n',
             options,
           ),
-          <String>['Quote[P(t)]'],
+          <String>['Quote[Div[Div[P(t)]]]'],
         );
       });
     });

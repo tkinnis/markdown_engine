@@ -255,8 +255,10 @@ void main() {
 
         final HtmlBlockNode reparsedDiv =
             result.document.blocks.first as HtmlBlockNode;
+        final AlignedBlockNode reparsedAligned =
+            reparsedDiv.resolvedBlocks.single as AlignedBlockNode;
         final ParagraphNode reparsedPara =
-            reparsedDiv.resolvedBlocks.single as ParagraphNode;
+            reparsedAligned.children.single as ParagraphNode;
         expect(_linksOf(reparsedPara.children), isEmpty);
 
         // An edit above the `<div>` moves it, so block-id reconciliation
@@ -270,8 +272,10 @@ void main() {
         final HtmlBlockNode shiftedDiv =
             shifted.document.blocks[1] as HtmlBlockNode;
         expect(shiftedDiv.span, isNot(previousDiv.span));
+        final AlignedBlockNode shiftedAligned =
+            shiftedDiv.resolvedBlocks.single as AlignedBlockNode;
         final ParagraphNode shiftedPara =
-            shiftedDiv.resolvedBlocks.single as ParagraphNode;
+            shiftedAligned.children.single as ParagraphNode;
         expect(_linksOf(shiftedPara.children), isEmpty);
         expect(
           shifted.document.toHtml(),
@@ -297,9 +301,11 @@ void main() {
         );
         expect(fileDoc.blocks, hasLength(4));
 
-        final ParagraphNode fileDivPara =
+        final AlignedBlockNode fileDiv =
             (fileDoc.blocks[0] as HtmlBlockNode).resolvedBlocks.single
-                as ParagraphNode;
+                as AlignedBlockNode;
+        final ParagraphNode fileDivPara =
+            fileDiv.children.single as ParagraphNode;
         expect(_linksOf(fileDivPara.children), <(String, String)>[
           ('https://example.com/x', 'https://example.com/x'),
           ('http://www.example.com', 'www.example.com'),
@@ -338,9 +344,11 @@ void main() {
         );
         expect(commentDoc.blocks, hasLength(4));
 
-        final ParagraphNode commentDivPara =
+        final AlignedBlockNode commentDiv =
             (commentDoc.blocks[0] as HtmlBlockNode).resolvedBlocks.single
-                as ParagraphNode;
+                as AlignedBlockNode;
+        final ParagraphNode commentDivPara =
+            commentDiv.children.single as ParagraphNode;
         expect(_linksOf(commentDivPara.children), isEmpty);
         expect(
           commentDivPara.toPlainText(),
@@ -397,8 +405,10 @@ void main() {
         final HtmlBlockNode block =
             _engine.parse(markdown, options: options).blocks.single
                 as HtmlBlockNode;
-        final ParagraphNode paragraph =
-            block.resolvedBlocks.single as ParagraphNode;
+        final MarkdownBlockNode root = block.resolvedBlocks.single;
+        final ParagraphNode paragraph = root is AlignedBlockNode
+            ? root.children.single as ParagraphNode
+            : root as ParagraphNode;
         return _linksOf(paragraph.children);
       }
 

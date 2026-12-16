@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine/markdown_engine.dart'
     show
+        AlignedBlockNode,
         DetailsBlockNode,
         HeadingNode,
         HtmlBlockNode,
@@ -386,13 +387,14 @@ void main() {
           'user-content-deep-html',
         );
         expect(htmlHeadingPath, isNotNull);
-        expect(htmlHeadingPath, hasLength(4));
+        expect(htmlHeadingPath, hasLength(5));
         expect(htmlHeadingPath![0], isA<HtmlBlockNode>());
-        expect(htmlHeadingPath[1], isA<DetailsBlockNode>());
+        expect(htmlHeadingPath[1], isA<AlignedBlockNode>());
         expect(htmlHeadingPath[2], isA<DetailsBlockNode>());
-        expect(htmlHeadingPath[3], isA<HeadingNode>());
+        expect(htmlHeadingPath[3], isA<DetailsBlockNode>());
+        expect(htmlHeadingPath[4], isA<HeadingNode>());
         final List<MarkdownBlockNode> htmlHeadingLinePath = doc.blockPathAtLine(
-          htmlHeadingPath[3].span.startLine,
+          htmlHeadingPath[4].span.startLine,
         );
         expect(
           htmlHeadingLinePath.map((MarkdownBlockNode b) => b.blockId).toList(),
@@ -404,13 +406,14 @@ void main() {
           'html-deep-anchor',
         );
         expect(htmlAnchorPath, isNotNull);
-        expect(htmlAnchorPath, hasLength(4));
+        expect(htmlAnchorPath, hasLength(5));
         expect(htmlAnchorPath![0], isA<HtmlBlockNode>());
-        expect(htmlAnchorPath[1], isA<DetailsBlockNode>());
+        expect(htmlAnchorPath[1], isA<AlignedBlockNode>());
         expect(htmlAnchorPath[2], isA<DetailsBlockNode>());
-        expect(htmlAnchorPath[3], isA<ParagraphNode>());
+        expect(htmlAnchorPath[3], isA<DetailsBlockNode>());
+        expect(htmlAnchorPath[4], isA<ParagraphNode>());
         final List<MarkdownBlockNode> htmlAnchorLinePath = doc.blockPathAtLine(
-          htmlAnchorPath[3].span.startLine,
+          htmlAnchorPath[4].span.startLine,
         );
         expect(
           htmlAnchorLinePath.map((MarkdownBlockNode b) => b.blockId).toList(),
@@ -452,6 +455,7 @@ void main() {
         expect(nextHtmlPath![0].blockId, htmlAnchorPath[0].blockId);
         expect(nextHtmlPath[1].blockId, htmlAnchorPath[1].blockId);
         expect(nextHtmlPath[2].blockId, htmlAnchorPath[2].blockId);
+        expect(nextHtmlPath[3].blockId, htmlAnchorPath[3].blockId);
 
         // Mount view and verify Card 8 scrollToAnchor leaves closed <details> closed.
         await tester.pumpWidget(
@@ -884,6 +888,8 @@ void main() {
                 }
               case HtmlBlockNode():
                 walk(b.resolvedBlocks);
+              case AlignedBlockNode():
+                walk(b.children);
               case DetailsBlockNode():
                 walk(b.children);
               default:

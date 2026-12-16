@@ -1935,7 +1935,9 @@ const Set<String> _githubGlobalAllowedAttrs = <String>{
   'width',
 };
 
-const Set<String> _githubAutolinkSkipTags = <String>{
+/// Package-internal HTML elements whose descendants suppress raw-HTML extended
+/// autolinking and raw-HTML dollar math.
+const Set<String> githubAutolinkSkipTags = <String>{
   'a',
   'code',
   'pre',
@@ -2025,11 +2027,16 @@ final RegExp _githubTextAutolinkPattern = RegExp(
 
 /// Finds GFM extended autolinks (`http://`, `https://`, `www.`, email) in
 /// plain [text] following GFM trailing-punctuation trimming rules.
+///
+/// When [keepTrailingEntityReference] is `true`, trailing `&name;` character
+/// references are preserved as part of the matched URL (matching GitHub's
+/// file-view raw-HTML autolinker on escaped text).
 List<TextAutolinkMatch> findGithubTextAutolinks(
   String text, {
   required bool sanitizeUrls,
   required MarkdownUrlPolicy urlPolicy,
   MarkdownLinkFilter? linkFilter,
+  bool keepTrailingEntityReference = false,
 }) {
   if (!text.contains('://') && !text.contains('www.') && !text.contains('@')) {
     return const <TextAutolinkMatch>[];
@@ -2072,7 +2079,10 @@ List<TextAutolinkMatch> findGithubTextAutolinks(
       continue;
     }
 
-    raw = _trimGfmAutolinkTrailing(raw);
+    raw = _trimGfmAutolinkTrailing(
+      raw,
+      keepTrailingEntityReference: keepTrailingEntityReference,
+    );
     if (raw.isEmpty) {
       continue;
     }
@@ -2091,13 +2101,115 @@ List<TextAutolinkMatch> findGithubTextAutolinks(
   return matches;
 }
 
+/// Finds GFM extended autolinks in decoded raw-HTML [decodedText] by running
+/// [findGithubTextAutolinks] over its HTML-escaped text form (`&`, `<`, `>`)
+/// with `keepTrailingEntityReference: true`, mapping bounds back to
+/// [decodedText] offsets and validating the decoded destination against
+/// [urlPolicy] and [linkFilter].
+///
+/// No-break space (`U+00A0`, whether literal or decoded from `&nbsp;`) stays
+/// literal in the escaped form rather than becoming `&nbsp;`, so the autolink
+/// match ends at it.
+List<TextAutolinkMatch> findGithubRawHtmlTextAutolinks(
+  String decodedText, {
+  required bool sanitizeUrls,
+  required MarkdownUrlPolicy urlPolicy,
+  MarkdownLinkFilter? linkFilter,
+}) {
+  if (!decodedText.contains('://') &&
+      !decodedText.contains('www.') &&
+      !decodedText.contains('@')) {
+    return const <TextAutolinkMatch>[];
+  }
+  bool needsEscape = false;
+  for (int i = 0; i < decodedText.length; i++) {
+    final int cu = decodedText.codeUnitAt(i);
+    if (cu == 0x26 || cu == 0x3C || cu == 0x3E) {
+      needsEscape = true;
+      break;
+    }
+  }
+  if (!needsEscape) {
+    return findGithubTextAutolinks(
+      decodedText,
+      sanitizeUrls: sanitizeUrls,
+      urlPolicy: urlPolicy,
+      linkFilter: linkFilter,
+      keepTrailingEntityReference: true,
+    );
+  }
+
+  final StringBuffer escapedBuf = StringBuffer();
+  final List<int> escToDec = <int>[];
+  for (int i = 0; i < decodedText.length; i++) {
+    final int cu = decodedText.codeUnitAt(i);
+    if (cu == 0x26) {
+      escapedBuf.write('&amp;');
+      escToDec.add(i);
+      escToDec.add(i);
+      escToDec.add(i);
+      escToDec.add(i);
+      escToDec.add(i);
+    } else if (cu == 0x3C) {
+      escapedBuf.write('&lt;');
+      escToDec.add(i);
+      escToDec.add(i);
+      escToDec.add(i);
+      escToDec.add(i);
+    } else if (cu == 0x3E) {
+      escapedBuf.write('&gt;');
+      escToDec.add(i);
+      escToDec.add(i);
+      escToDec.add(i);
+      escToDec.add(i);
+    } else {
+      escapedBuf.writeCharCode(cu);
+      escToDec.add(i);
+    }
+  }
+  escToDec.add(decodedText.length);
+  final String escaped = escapedBuf.toString();
+
+  final List<TextAutolinkMatch> rawMatches = findGithubTextAutolinks(
+    escaped,
+    sanitizeUrls: false,
+    urlPolicy: urlPolicy,
+    keepTrailingEntityReference: true,
+  );
+  if (rawMatches.isEmpty) {
+    return const <TextAutolinkMatch>[];
+  }
+
+  final List<TextAutolinkMatch> out = <TextAutolinkMatch>[];
+  for (final TextAutolinkMatch m in rawMatches) {
+    final int dStart = escToDec[m.start];
+    final int dEnd = escToDec[m.end];
+    if (dEnd <= dStart) {
+      continue;
+    }
+    final String label = decodedText.substring(dStart, dEnd);
+    final String href = m.href.startsWith('mailto:')
+        ? 'mailto:$label'
+        : (label.startsWith('www.') ? 'http://$label' : label);
+    if ((sanitizeUrls && !urlPolicy.isAllowed(href)) ||
+        (linkFilter != null && !linkFilter(href))) {
+      continue;
+    }
+    out.add((start: dStart, end: dEnd, href: href, label: label));
+  }
+  return out;
+}
+
 bool _isAutolinkWordChar(int cu) =>
     (cu >= 0x30 && cu <= 0x39) ||
     (cu >= 0x41 && cu <= 0x5A) ||
     (cu >= 0x61 && cu <= 0x7A) ||
     cu == 0x5F;
 
-String _trimGfmAutolinkTrailing(String raw) {
+String _trimGfmAutolinkTrailing(
+  String raw, {
+  bool keepTrailingEntityReference = false,
+}) {
   String s = raw;
   while (s.isNotEmpty) {
     final int last = s.codeUnitAt(s.length - 1);
@@ -2131,7 +2243,7 @@ String _trimGfmAutolinkTrailing(String raw) {
         continue;
       }
     }
-    if (last == 0x3B) {
+    if (!keepTrailingEntityReference && last == 0x3B) {
       final int amp = s.lastIndexOf('&');
       if (amp != -1 && amp + 1 < s.length - 1) {
         bool allAlnum = true;
@@ -2179,6 +2291,11 @@ final class _GithubSanitizeFrame {
   /// closed: the item is still open in the tree as written, so a list
   /// opening here has that item as its parent.
   bool holdsSplicedItemTail = false;
+
+  /// Number of headings seen inside table cells or kept captions within this
+  /// table frame whose slots in `headingSlugs` are consumed when the table
+  /// closes, after any headings foster-parented before the table.
+  int deferredCellHeadings = 0;
 }
 
 /// Sanitizes an HTML block fragment under the tag allowlist
@@ -2309,7 +2426,7 @@ String sanitizeGithubHtmlFragment(
     if (popped.tag == 'td' || popped.tag == 'th') {
       tableCellDepth--;
     }
-    if (_githubAutolinkSkipTags.contains(popped.tag)) {
+    if (githubAutolinkSkipTags.contains(popped.tag)) {
       autolinkSkipDepth--;
     }
     if (popped.tag == 'table') {
@@ -2321,6 +2438,7 @@ String sanitizeGithubHtmlFragment(
       parentBuf
         ..write(popped.out.toString())
         ..write('</table>');
+      headingCursor += popped.deferredCellHeadings;
     } else {
       popped.out
         ..write('</')
@@ -2824,19 +2942,37 @@ String sanitizeGithubHtmlFragment(
       }
     }
 
-    if (_githubHeadingTags.contains(lowerTag) && tableCellDepth == 0) {
-      final String? slug = headingCursor < headingSlugs.length
-          ? headingSlugs[headingCursor]
-          : null;
-      headingCursor++;
-      if (!emittedIdAttr &&
-          options.headingSlugs &&
-          injectHeadingSlugIds &&
-          slug != null &&
-          slug.isNotEmpty) {
-        target.write(' id="');
-        writeEscapedHtml(target, ensureIdPrefix(slug, idPrefix));
-        target.write('"');
+    if (_githubHeadingTags.contains(lowerTag)) {
+      if (tableCellDepth == 0) {
+        final String? slug = headingCursor < headingSlugs.length
+            ? headingSlugs[headingCursor]
+            : null;
+        headingCursor++;
+        if (!emittedIdAttr &&
+            options.headingSlugs &&
+            injectHeadingSlugIds &&
+            slug != null &&
+            slug.isNotEmpty) {
+          target.write(' id="');
+          writeEscapedHtml(target, ensureIdPrefix(slug, idPrefix));
+          target.write('"');
+        }
+      } else {
+        // Headings inside table cells and kept captions emit no id attribute
+        // in the export while still occupying slots in `headingSlugs` under
+        // their enclosing `TableNode` (after any headings fostered before it).
+        _GithubSanitizeFrame? outerTable;
+        for (int s = 1; s < stack.length; s++) {
+          if (stack[s].tag == 'table' && !stack[s].silent) {
+            outerTable = stack[s];
+            break;
+          }
+        }
+        if (outerTable != null) {
+          outerTable.deferredCellHeadings++;
+        } else {
+          headingCursor++;
+        }
       }
     }
 
@@ -2866,12 +3002,13 @@ String sanitizeGithubHtmlFragment(
         if (lowerTag == 'td' || lowerTag == 'th') {
           tableCellDepth++;
         } else if (keptCaption) {
-          // A caption counts as a cell: a heading inside it takes no slug,
-          // as the AST flattens it out of the outline.
+          // A caption counts as a cell: a heading inside it emits no id
+          // attribute, while still consuming its slug slot when the table
+          // closes.
           tableCellDepth++;
           captionScopes!.add(true);
         }
-        if (_githubAutolinkSkipTags.contains(lowerTag)) {
+        if (githubAutolinkSkipTags.contains(lowerTag)) {
           autolinkSkipDepth++;
         }
       }

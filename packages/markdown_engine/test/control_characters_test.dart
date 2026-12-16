@@ -65,12 +65,16 @@ T inlineOf<T extends MarkdownInlineNode>(List<MarkdownInlineNode> nodes) {
 }
 
 /// The inline children of the single paragraph [block] or of the single
-/// paragraph an HTML block resolves to.
+/// paragraph an HTML block resolves to (unwrapping `<div>` [AlignedBlockNode]s).
 List<MarkdownInlineNode> paragraphInlines(MarkdownBlockNode block) {
-  if (block is HtmlBlockNode) {
-    return (block.resolvedBlocks.single as ParagraphNode).children;
+  MarkdownBlockNode cur = block;
+  if (cur is HtmlBlockNode) {
+    cur = cur.resolvedBlocks.single;
   }
-  return (block as ParagraphNode).children;
+  while (cur is AlignedBlockNode) {
+    cur = cur.children.single;
+  }
+  return (cur as ParagraphNode).children;
 }
 
 void main() {
@@ -613,11 +617,16 @@ void main() {
         // Mutations: decode a raw pre's or code's text without the pass;
         // decode a paragraph img's attributes without the pass; decode an
         // unquoted attribute value without the pass.
-        CodeBlockNode codeOf(String source) =>
-            (engine.parse(source, options: opts).blocks.single as HtmlBlockNode)
-                    .resolvedBlocks
-                    .single
-                as CodeBlockNode;
+        CodeBlockNode codeOf(String source) {
+          final MarkdownDocument doc = engine.parse(source, options: opts);
+          final HtmlBlockNode html = doc.blocks.single as HtmlBlockNode;
+          MarkdownBlockNode cur = html.resolvedBlocks.single;
+          while (cur is AlignedBlockNode) {
+            cur = cur.children.single;
+          }
+          return cur as CodeBlockNode;
+        }
+
         expect(codeOf('<pre>p\u0001p</pre>\n').literal, 'p${r}p');
         expect(codeOf('<pre><b>b\u0001</b>x</pre>\n').literal, 'b${r}x');
         expect(

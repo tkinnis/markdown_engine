@@ -808,8 +808,11 @@ void main() {
                     .blocks
                     .single
                 as HtmlBlockNode;
-        final ParagraphNode paragraph =
-            block.resolvedBlocks.single as ParagraphNode;
+        final MarkdownBlockNode resolvedSingle = block.resolvedBlocks.single;
+        final ParagraphNode paragraph = options.resolveHtml
+            ? (resolvedSingle as AlignedBlockNode).children.single
+                  as ParagraphNode
+            : resolvedSingle as ParagraphNode;
         expect(
           paragraph.children.whereType<LinkNode>().single.destination,
           _attribute(readHtmlTag(link, 0, profile)!, 'href'),

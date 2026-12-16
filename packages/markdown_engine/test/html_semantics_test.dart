@@ -408,14 +408,14 @@ void main() {
           '## HTML head\n';
 
       for (final bool explicitIds in <bool>[false, true]) {
-        final List<String> expectedSlugs = explicitIds
-            ? <String>['html-head', 'centred-title', 'custom', 'html-head-1']
-            : <String>[
-                'html-head',
-                'centred-title',
-                'html-head-1',
-                'html-head-2',
-              ];
+        // Under resolveHtml, an HTML heading's author id attribute sets its
+        // slug regardless of explicitHeadingIds (which governs Markdown {#id}).
+        const List<String> expectedSlugs = <String>[
+          'html-head',
+          'centred-title',
+          'custom',
+          'html-head-1',
+        ];
         final MarkdownOptions baseOpts = MarkdownOptions(
           resolveHtml: true,
           headingSlugStyle: MarkdownSlugStyle.github,
@@ -764,8 +764,12 @@ void main() {
         '<details><p>Body</p></details></div>',
         options: opts,
       );
-      final List<MarkdownBlockNode> innerBlocks =
-          (htmlContainerDoc.blocks.single as HtmlBlockNode).resolvedBlocks;
+      final AlignedBlockNode outerDiv =
+          (htmlContainerDoc.blocks.single as HtmlBlockNode)
+                  .resolvedBlocks
+                  .single
+              as AlignedBlockNode;
+      final List<MarkdownBlockNode> innerBlocks = outerDiv.children;
       final AlignedBlockNode alignedInHtml = innerBlocks[0] as AlignedBlockNode;
       final DetailsBlockNode detailsInHtml = innerBlocks[1] as DetailsBlockNode;
       expect(rawAlignedAnchorId(alignedInHtml), 'hero');
@@ -1268,7 +1272,7 @@ void main() {
       expect(aligned.children.last, isA<ParagraphNode>());
       expect(aligned.children.last.toPlainText(), 'After');
 
-      // blockPathAtLine descending into HtmlBlockNode -> DetailsBlockNode -> HeadingNode.
+      // blockPathAtLine descending into HtmlBlockNode -> AlignedBlockNode -> DetailsBlockNode -> HeadingNode.
       final MarkdownDocument htmlDetailsPathDoc = engine.parse(
         '<div>\n'
         '  <details>\n'
@@ -1281,10 +1285,11 @@ void main() {
       final List<MarkdownBlockNode> path = htmlDetailsPathDoc.blockPathAtLine(
         4,
       );
-      expect(path, hasLength(3));
+      expect(path, hasLength(4));
       expect(path[0], isA<HtmlBlockNode>());
-      expect(path[1], isA<DetailsBlockNode>());
-      expect(path[2], isA<HeadingNode>());
+      expect(path[1], isA<AlignedBlockNode>());
+      expect(path[2], isA<DetailsBlockNode>());
+      expect(path[3], isA<HeadingNode>());
       expect(htmlDetailsPathDoc.lineOf(path), 4);
     });
 
@@ -1852,9 +1857,11 @@ void main() {
         'Inline <abbr title="ok &check;">HTML</abbr> end.\n',
         options: engineTagOpts,
       );
-      final ParagraphNode abbrDivPara =
+      final AlignedBlockNode abbrDiv =
           (abbrBlockDoc.blocks[0] as HtmlBlockNode).resolvedBlocks.single
-              as ParagraphNode;
+              as AlignedBlockNode;
+      final ParagraphNode abbrDivPara =
+          abbrDiv.children.single as ParagraphNode;
       expect(
         (abbrDivPara.children.single as AbbrInlineNode).title,
         'ok \u2713',
@@ -1922,9 +1929,10 @@ void main() {
         input,
         options: const MarkdownOptions.github(),
       );
-      final ParagraphNode html5Para =
+      final AlignedBlockNode html5Div =
           (html5Doc.blocks.single as HtmlBlockNode).resolvedBlocks.single
-              as ParagraphNode;
+              as AlignedBlockNode;
+      final ParagraphNode html5Para = html5Div.children.single as ParagraphNode;
       expect((html5Para.children.single as LinkNode).title, '\u00A9!\u20AC');
 
       for (final MarkdownOptions legacyOpts in <MarkdownOptions>[
@@ -2008,9 +2016,10 @@ void main() {
         input,
         options: const MarkdownOptions.github(),
       );
-      final ParagraphNode html5Para =
+      final AlignedBlockNode html5Div =
           (html5Doc.blocks.single as HtmlBlockNode).resolvedBlocks.single
-              as ParagraphNode;
+              as AlignedBlockNode;
+      final ParagraphNode html5Para = html5Div.children.single as ParagraphNode;
       expect((html5Para.children.single as CodeSpanNode).literal, '& c \u20AC');
 
       for (final MarkdownOptions legacyOpts in <MarkdownOptions>[
@@ -2457,9 +2466,11 @@ void main() {
           '<div>a <kbd/>y z</div>\n',
           options: opts,
         );
-        final ParagraphNode blockPara =
+        final AlignedBlockNode blockDiv =
             (blockDoc.blocks.single as HtmlBlockNode).resolvedBlocks.single
-                as ParagraphNode;
+                as AlignedBlockNode;
+        final ParagraphNode blockPara =
+            blockDiv.children.single as ParagraphNode;
         expect(blockPara.children, hasLength(2));
         expect((blockPara.children[0] as TextNode).text, 'a ');
         final KbdInlineNode blockKbd = blockPara.children[1] as KbdInlineNode;
@@ -2577,7 +2588,10 @@ void main() {
     FigureBlockNode convertedFigure(String source, MarkdownOptions options) {
       final MarkdownDocument doc = engine.parse(source, options: options);
       final HtmlBlockNode html = doc.blocks.single as HtmlBlockNode;
-      return html.resolvedBlocks.single as FigureBlockNode;
+      final MarkdownBlockNode first = html.resolvedBlocks.single;
+      return first is AlignedBlockNode
+          ? first.children.single as FigureBlockNode
+          : first as FigureBlockNode;
     }
 
     test('captionPosition equals the caption\'s place in source, and the '
@@ -2698,8 +2712,10 @@ void main() {
           final String source = '${c.wrapStart}${o.figure}${c.wrapEnd}';
           final MarkdownDocument doc = engine.parse(source, options: c.options);
           final HtmlBlockNode html = doc.blocks.single as HtmlBlockNode;
-          final FigureBlockNode figure =
-              html.resolvedBlocks.single as FigureBlockNode;
+          final MarkdownBlockNode firstResolved = html.resolvedBlocks.single;
+          final FigureBlockNode figure = firstResolved is AlignedBlockNode
+              ? firstResolved.children.single as FigureBlockNode
+              : firstResolved as FigureBlockNode;
           expect(figure.toPlainText(), o.text, reason: label);
           final MarkdownRenderedText rendered = doc.renderedTextOf(html);
           expect(rendered.text, o.text, reason: label);
@@ -2711,6 +2727,7 @@ void main() {
           final int capAt = rendered.text.indexOf('Cap');
           expect(rendered.blockPathAt(capAt), <MarkdownBlockNode>[
             html,
+            if (firstResolved is AlignedBlockNode) firstResolved,
             figure,
           ], reason: '$label: the caption belongs to the figure itself');
           final MarkdownInlineNode? capInline = rendered.inlineAt(capAt);
@@ -2778,12 +2795,14 @@ void main() {
         options: options,
       );
       final HtmlBlockNode html = doc.blocks.single as HtmlBlockNode;
+      final AlignedBlockNode outerDiv =
+          html.resolvedBlocks.single as AlignedBlockNode;
       final FigureBlockNode figure =
-          html.resolvedBlocks.single as FigureBlockNode;
+          outerDiv.children.single as FigureBlockNode;
       expect(figure.caption, isNull);
       expect(figure.hasCaption, isTrue);
       expect(
-        HtmlRenderer(options: options).render(html.resolvedBlocks),
+        HtmlRenderer(options: options).render(<MarkdownBlockNode>[figure]),
         '<figure>\n<figcaption><img src="https://x.test/c.png" alt="" />'
         '</figcaption>\n<p>A</p>\n</figure>\n',
       );
@@ -2801,7 +2820,9 @@ void main() {
           options: options,
         );
         final HtmlBlockNode html = doc.blocks.single as HtmlBlockNode;
-        return html.resolvedBlocks.single as FigureBlockNode;
+        final AlignedBlockNode outerDiv =
+            html.resolvedBlocks.single as AlignedBlockNode;
+        return outerDiv.children.single as FigureBlockNode;
       }
 
       bool startsWithAnchor(List<MarkdownInlineNode> inlines) =>
@@ -2850,13 +2871,13 @@ void main() {
         '</div>\n';
 
     test('github: a <video> in a block is removed with its text', () {
-      expect(resolvedShapeOf(video, github), isEmpty);
+      expect(resolvedShapeOf(video, github), <String>['Div[]']);
       expect(drawn(video, github), isNot(contains('Video fallback text')));
     });
 
     test('githubComment: a <video> in a block draws its text', () {
       expect(resolvedShapeOf(video, comment), <String>[
-        'P(Video fallback text)',
+        'Div[P(Video fallback text)]',
       ]);
       expect(drawn(video, comment), contains('Video fallback text'));
     });
@@ -2885,14 +2906,14 @@ void main() {
           '<div><script>alert(1)</script>after</div>\n',
           unfiltered,
         ),
-        <String>['P(after)'],
+        <String>['Div[P(after)]'],
       );
       expect(
         resolvedShapeOf(
           '<div><select><option>a</option></select>after</div>\n',
           unfiltered,
         ),
-        <String>['P(aafter)'],
+        <String>['Div[P(aafter)]'],
       );
     });
   });

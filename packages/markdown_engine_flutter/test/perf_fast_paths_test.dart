@@ -7,7 +7,14 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine/markdown_engine.dart'
-    show BlockQuoteNode, ListItemNode, ListNode, ParagraphNode, TextNode;
+    show
+        AlignedBlockNode,
+        BlockQuoteNode,
+        HtmlBlockNode,
+        ListItemNode,
+        ListNode,
+        ParagraphNode,
+        TextNode;
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/block_renderer.dart'
@@ -736,6 +743,74 @@ void main() {
         closeTo(lightTheme.blockSpacing, 0.5),
       );
       expect(debugVisuallyEmptyCheckCount, greaterThan(0));
+
+      // (e) Under MarkdownOptions.github(), trailing empty anchor-only divs
+      // each resolve to an AlignedBlockNode holding an anchor-only
+      // ParagraphNode: mounted top prose rows still run zero eager trailing
+      // scans with trailingBlockSpacing: true and constant bounded checks
+      // (3 checks per trailing block: HtmlBlockNode, AlignedBlockNode,
+      // ParagraphNode) with trailingBlockSpacing: false.
+      const MarkdownOptions githubOptions = MarkdownOptions.github();
+      final String trailingDivSource =
+          '$proseSource<div><a id="a1"></a></div>\n\n'
+          '<div><a id="a2"></a></div>\n\n'
+          '<div><a id="a3"></a></div>\n';
+      final MarkdownDocument trailingDivDoc = engine.parse(
+        trailingDivSource,
+        options: githubOptions,
+      );
+      expect(trailingDivDoc.blocks.length, 5003);
+      final HtmlBlockNode lastDivHtml =
+          trailingDivDoc.blocks.last as HtmlBlockNode;
+      final AlignedBlockNode lastDivAligned =
+          lastDivHtml.resolvedBlocks.single as AlignedBlockNode;
+      expect(lastDivAligned.children.single, isA<ParagraphNode>());
+
+      debugVisuallyEmptyCheckCount = 0;
+      debugVisibleBlocksGateCount = 0;
+      await tester.pumpWidget(
+        _wrapViewport(
+          child: CustomScrollView(
+            slivers: <Widget>[
+              SliverMarkdownDocument(
+                document: trailingDivDoc,
+                trailingBlockSpacing: true,
+                padding: EdgeInsets.zero,
+                theme: lightTheme,
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pump();
+      final int mountedDivTrailingTrue = tester
+          .widgetList(find.byType(MarkdownRowPadding, skipOffstage: false))
+          .length;
+      expect(mountedDivTrailingTrue, greaterThan(5));
+      expect(mountedDivTrailingTrue, lessThan(60));
+      expect(debugVisuallyEmptyCheckCount, 0);
+      expect(debugVisibleBlocksGateCount, mountedDivTrailingTrue);
+
+      debugVisuallyEmptyCheckCount = 0;
+      debugVisibleBlocksGateCount = 0;
+      await tester.pumpWidget(
+        _wrapViewport(
+          child: MarkdownView.document(
+            key: const ValueKey<String>('sliver-trailing-div-5000'),
+            document: trailingDivDoc,
+            padding: EdgeInsets.zero,
+            theme: lightTheme,
+          ),
+        ),
+      );
+      await tester.pump();
+      final int mountedDivTrailingFalse = tester
+          .widgetList(find.byType(MarkdownRowPadding, skipOffstage: false))
+          .length;
+      expect(mountedDivTrailingFalse, greaterThan(5));
+      expect(mountedDivTrailingFalse, lessThan(60));
+      expect(debugVisuallyEmptyCheckCount, 9);
+      expect(debugVisibleBlocksGateCount, mountedDivTrailingFalse + 10);
     },
   );
 

@@ -2,7 +2,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderSliverList;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine/markdown_engine.dart'
-    show ParagraphNode, RawHtmlInlineNode, TextNode;
+    show
+        AlignedBlockNode,
+        HtmlBlockNode,
+        ParagraphNode,
+        RawHtmlInlineNode,
+        TextNode;
+// ignore: implementation_imports
+import 'package:markdown_engine/src/ast.dart'
+    show AlignedBlockScope, rawAlignedScope;
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/block_renderer.dart'
@@ -332,6 +340,9 @@ void main() {
 
       const String htmlBlocksColumn =
           '<div><p>One</p><p><a id="m"></a></p><p>Two</p></div>';
+      final double nestedGap =
+          lightTheme.blockSpacing *
+          lightTheme.blockMetrics.nestedBlockSpacingFactor;
       for (final MarkdownOptions options in const <MarkdownOptions>[
         MarkdownOptions(),
         MarkdownOptions.github(),
@@ -349,9 +360,15 @@ void main() {
         await tester.pump();
         final Rect rectOne = tester.getRect(find.text('One'));
         final Rect rectTwo = tester.getRect(find.text('Two'));
+        // Under resolveHtml, `<div>` maps to an AlignedBlockNode whose children
+        // use nested block spacing; under default options, the unaligned `<div>`
+        // unwraps directly into the HTML blocks column at blockSpacing.
         expect(
           rectTwo.top - rectOne.bottom,
-          closeTo(lightTheme.blockSpacing, 0.5),
+          closeTo(
+            options.resolveHtml ? nestedGap : lightTheme.blockSpacing,
+            0.5,
+          ),
           reason:
               'HTML blocks column gap (resolveHtml: ${options.resolveHtml})',
         );
@@ -364,6 +381,33 @@ void main() {
               'HTML blocks column anchor (resolveHtml: ${options.resolveHtml})',
         );
       }
+
+      const String directHtmlBlocksColumn =
+          '<p>One</p>\n<p><a id="m"></a></p>\n<p>Two</p>';
+      await tester.pumpWidget(
+        _wrapViewport(
+          child: const MarkdownView(
+            directHtmlBlocksColumn,
+            options: MarkdownOptions.github(),
+            padding: EdgeInsets.zero,
+            theme: lightTheme,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(
+        tester.getRect(find.text('Two')).top -
+            tester.getRect(find.text('One')).bottom,
+        closeTo(lightTheme.blockSpacing, 0.5),
+        reason: 'direct HTML blocks column gap under github',
+      );
+      await expectAnchorScrolls(
+        tester,
+        directHtmlBlocksColumn,
+        anchor: 'm',
+        options: const MarkdownOptions.github(),
+        label: 'direct HTML blocks column anchor under github',
+      );
 
       const String captionedEntriesHtml =
           '<div><table><caption>C</caption><tr><td>x</td></tr></table><p><a id="e"></a></p><p>after</p></div>';
@@ -391,6 +435,57 @@ void main() {
         options: const MarkdownOptions(),
         label: 'HTML captioned-entries column anchor',
       );
+
+      final MarkdownOptions githubNoAligned = const MarkdownOptions.github()
+          .copyWith(alignedBlocks: false);
+      for (final ({String label, String html, int depth}) divCase
+          in const <({String label, String html, int depth})>[
+            (
+              label: 'unaligned empty anchor div under github',
+              html: '<div><a id="x"></a></div>',
+              depth: 1,
+            ),
+            (
+              label: 'nested unaligned empty anchor div under github',
+              html: '<div><div><a id="x"></a></div></div>',
+              depth: 2,
+            ),
+          ]) {
+        final MarkdownDocument doc = const MarkdownEngine().parse(
+          divCase.html,
+          options: githubNoAligned,
+        );
+        final HtmlBlockNode htmlBlock = doc.blocks.single as HtmlBlockNode;
+        final AlignedBlockNode outerDiv =
+            htmlBlock.resolvedBlocks.single as AlignedBlockNode;
+        expect(
+          rawAlignedScope(outerDiv),
+          AlignedBlockScope.div,
+          reason: divCase.label,
+        );
+        if (divCase.depth == 2) {
+          final AlignedBlockNode innerDiv =
+              outerDiv.children.single as AlignedBlockNode;
+          expect(
+            rawAlignedScope(innerDiv),
+            AlignedBlockScope.div,
+            reason: '${divCase.label} inner div',
+          );
+        }
+        await expectSingleGap(
+          tester,
+          'Alpha\n\n${divCase.html}\n\nBeta',
+          options: githubNoAligned,
+          label: divCase.label,
+        );
+        await expectAnchorScrolls(
+          tester,
+          divCase.html,
+          anchor: 'x',
+          options: githubNoAligned,
+          label: divCase.label,
+        );
+      }
     },
   );
 

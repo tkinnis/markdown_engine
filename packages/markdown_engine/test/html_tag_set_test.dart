@@ -203,9 +203,15 @@ int _maxAnchorElementDepth(String html) {
   return deepest;
 }
 
-/// The inlines of the single paragraph [blocks] resolve to.
-List<MarkdownInlineNode> _onlyParagraph(List<MarkdownBlockNode> blocks) =>
-    (blocks.single as ParagraphNode).children;
+/// The inlines of the single paragraph [blocks] resolve to, unwrapping a
+/// single `div`-scoped [AlignedBlockNode] when present.
+List<MarkdownInlineNode> _onlyParagraph(List<MarkdownBlockNode> blocks) {
+  final MarkdownBlockNode single = blocks.single;
+  if (single is AlignedBlockNode && single.alignment == TableAlignment.none) {
+    return (single.children.single as ParagraphNode).children;
+  }
+  return (single as ParagraphNode).children;
+}
 
 /// Every `HtmlBlockNode` in [blocks], container children included.
 Iterable<HtmlBlockNode> _htmlBlocks(List<MarkdownBlockNode> blocks) sync* {
@@ -566,18 +572,22 @@ void main() {
     // cases lose `{P(Cap, L1)-b0}`); drop rowless captioned tables when
     // `maxCols == 0` (the rowless cases fail).
     test('one case per resolver branch', () {
-      for (final String name in <String>['caption-top', 'caption-div']) {
-        expect(
-          _resolved(_case(name), _engineSet),
-          'Table(a){P(Cap, L1)-b0}-h0',
-          reason: name,
-        );
-        expect(
-          _resolved(_case(name), _github),
-          'P(Cap, L1)-h0, Table(a)-h1',
-          reason: name,
-        );
-      }
+      expect(
+        _resolved(_case('caption-top'), _engineSet),
+        'Table(a){P(Cap, L1)-b0}-h0',
+      );
+      expect(
+        _resolved(_case('caption-top'), _github),
+        'P(Cap, L1)-h0, Table(a)-h1',
+      );
+      expect(
+        _resolved(_case('caption-div'), _engineSet),
+        'Aligned(none, null, L1)-h0[$engineInner]',
+      );
+      expect(
+        _resolved(_case('caption-div'), _github),
+        'Aligned(none, null, L1)-h0[P(Cap, L1)-b0, Table(a)-b1]',
+      );
       // Neither tag set keeps `section`: the sanitizer unwraps it, and its
       // table resolves as a top-level one.
       expect(
@@ -778,7 +788,7 @@ void main() {
       expect(html(_case('caption-stray-div')), '<div>Cap</div>');
       expect(
         _resolved(_case('caption-stray-div'), _engineSet),
-        'P(Cap, L1)-h0',
+        'Aligned(none, null, L1)-h0[P(Cap, L1)-b0]',
       );
 
       // Post-cell stray nodes inside `<tr>` merge onto the preceding cell so
@@ -900,11 +910,11 @@ void main() {
       );
       expect(
         _resolved(captionInAllowedDiv, _engineSet),
-        'Table(a){P(X, L1)-b0}-h0',
+        'Aligned(none, null, L1)-h0[], Table(a){P(X, L1)-b1}-h1',
       );
       expect(
         _resolved(captionInAllowedDiv, _github),
-        'P(X, L1)-h0, Table(a)-h1',
+        'Aligned(none, null, L1)-h0[], P(X, L1)-h1, Table(a)-h2',
       );
 
       const String captionInAllowedQuote =
@@ -1643,7 +1653,7 @@ void main() {
     /// to under the GitHub tag set, ids and spans left out.
     final Map<String, String> dropped = <String, String>{
       inputs['aligned, root']!: 'P(x)',
-      inputs['aligned, in a div']!: 'P(x)',
+      inputs['aligned, in a div']!: 'Aligned(none, null)[P(x)]',
       inputs['aligned, in a quote']!: 'Quote[P(x)]',
       _case('center-align'): 'P(Left)',
       '<blockquote><center align="left">Left</center></blockquote>':
@@ -1745,6 +1755,24 @@ void main() {
       }
     });
 
+    bool hasNonNoneAlignedBlock(List<MarkdownBlockNode> blocks) {
+      for (final MarkdownBlockNode b in blocks) {
+        if (b is AlignedBlockNode && b.alignment != TableAlignment.none) {
+          return true;
+        }
+        if (b is HtmlBlockNode && hasNonNoneAlignedBlock(b.resolvedBlocks)) {
+          return true;
+        }
+        if (b is AlignedBlockNode && hasNonNoneAlignedBlock(b.children)) {
+          return true;
+        }
+        if (b is BlockQuoteNode && hasNonNoneAlignedBlock(b.children)) {
+          return true;
+        }
+      }
+      return false;
+    }
+
     // Mutations: put `figure` back in `_githubAllowedHtmlTags`; have the
     // block parser's fold read `figureBlocks`; drop the `figure` clause from
     // the dropped-element arm of `_convertBlockChildren` (the nested
@@ -1761,7 +1789,11 @@ void main() {
           final String html = doc.toHtml();
           final String reason = '${o.key}, ${input.key}: $types $html';
           expect(types, isNot(contains('FigureBlockNode')), reason: reason);
-          expect(types, isNot(contains('AlignedBlockNode')), reason: reason);
+          if (input.key == 'aligned, in a div') {
+            expect(hasNonNoneAlignedBlock(doc.blocks), isFalse, reason: reason);
+          } else {
+            expect(types, isNot(contains('AlignedBlockNode')), reason: reason);
+          }
           expect(html, isNot(contains('<figure')), reason: reason);
           expect(html, isNot(contains('<figcaption')), reason: reason);
           expect(html, isNot(contains('align=')), reason: reason);
@@ -1783,11 +1815,15 @@ void main() {
           );
           final String reason = '${o.key}, ${input.key}';
           expect(shape(input.key, o.value), input.value, reason: reason);
-          expect(
-            _deepShape(doc.blocks),
-            isNot(contains('AlignedBlockNode')),
-            reason: reason,
-          );
+          if (input.key == inputs['aligned, in a div']) {
+            expect(hasNonNoneAlignedBlock(doc.blocks), isFalse, reason: reason);
+          } else {
+            expect(
+              _deepShape(doc.blocks),
+              isNot(contains('AlignedBlockNode')),
+              reason: reason,
+            );
+          }
           final String html = doc.toHtml();
           expect(html, isNot(contains('<figure')), reason: reason);
           expect(html, isNot(contains('<center')), reason: reason);
@@ -2015,7 +2051,15 @@ void main() {
 
     List<String> blockShape(String source, MarkdownOptions options) {
       final HtmlBlockNode node = _htmlBlock(source, options);
-      return node.resolvedBlocks
+      List<MarkdownBlockNode> resolved = node.resolvedBlocks;
+      if (options.resolveHtml &&
+          resolved.length == 1 &&
+          resolved.single is AlignedBlockNode &&
+          (resolved.single as AlignedBlockNode).alignment ==
+              TableAlignment.none) {
+        resolved = (resolved.single as AlignedBlockNode).children;
+      }
+      return resolved
           .map(
             (MarkdownBlockNode b) => b is ParagraphNode
                 ? _inlineShape(b.children).join(' ')
@@ -2252,10 +2296,10 @@ void main() {
           'wrapped', () {
         expect(
           resolvedShapeOf('<div>text $img more</div>\n', options),
-          <String>['P(text $img more)'],
+          <String>['Div[P(text $img more)]'],
         );
         expect(resolvedShapeOf('<div>$img</div>\n', options), <String>[
-          'P($img)',
+          'Div[P($img)]',
         ]);
         // A line that starts with an `a` holding the image is a Markdown
         // paragraph; the `a` alone on its first line starts an HTML block
@@ -2279,7 +2323,7 @@ void main() {
             '<div><a href="https://example.com/u">x $img y</a></div>\n',
             options,
           ),
-          <String>['P(<a href="https://example.com/u">x $img y</a>)'],
+          <String>['Div[P(<a href="https://example.com/u">x $img y</a>)]'],
         );
       });
 

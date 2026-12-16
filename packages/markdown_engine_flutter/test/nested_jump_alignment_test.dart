@@ -401,12 +401,13 @@ void main() {
       final List<MarkdownBlockNode> path = doc.blockPathAtLine(7);
       expect(path.map((b) => b.runtimeType), <Type>[
         HtmlBlockNode,
+        AlignedBlockNode,
         DetailsBlockNode,
         HeadingNode,
       ]);
-      expect(controller.isDetailsOpen(path[1].blockId), isFalse);
+      expect(controller.isDetailsOpen(path[2].blockId), isFalse);
       await _jumpTo(tester, controller.scrollToLine(7, revealCollapsed: true));
-      expect(controller.isDetailsOpen(path[1].blockId), isTrue);
+      expect(controller.isDetailsOpen(path[2].blockId), isTrue);
       expect(
         scroll.offset,
         closeTo(_boxTop(_anchorBox(tester, path.last.blockId)), 0.5),
@@ -434,11 +435,11 @@ void main() {
             await _mount(tester, _Host.view, doc);
         final List<MarkdownBlockNode> path = doc.blockPathAtLine(7);
         await _jumpTo(tester, controller.scrollToLine(7));
-        expect(controller.isDetailsOpen(path[1].blockId), isFalse);
+        expect(controller.isDetailsOpen(path[2].blockId), isFalse);
         expect(_count(_anchorOf(path.last.blockId)), 0);
         expect(
           scroll.offset,
-          closeTo(_boxTop(_anchorBox(tester, path[1].blockId)), 0.5),
+          closeTo(_boxTop(_anchorBox(tester, path[2].blockId)), 0.5),
         );
         // Mutations that fail this test: falling back to the approach fraction
         // instead of the innermost anchored ancestor; a closed `<details>`

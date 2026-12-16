@@ -230,9 +230,11 @@ void main() {
             'title="&amp=x &ampy &amp;">body</a></div>\n',
             options: opts,
           );
-          final ParagraphNode linkPara =
+          final AlignedBlockNode linkDiv =
               (linkAttrDoc.blocks.single as HtmlBlockNode).resolvedBlocks.single
-                  as ParagraphNode;
+                  as AlignedBlockNode;
+          final ParagraphNode linkPara =
+              linkDiv.children.single as ParagraphNode;
           final LinkNode link = linkPara.children.single as LinkNode;
           expect(link.title, '&amp=x &ampy &');
         }

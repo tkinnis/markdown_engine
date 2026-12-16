@@ -426,8 +426,10 @@ void main() {
         expect(htmlBlockLiteralMapOf(rebound), map);
         expect(rebound, next);
         if (resolved) {
+          final AlignedBlockNode div =
+              rebound.resolvedBlocks.single as AlignedBlockNode;
           final ImageNode img =
-              (rebound.resolvedBlocks.single as ParagraphNode).children.single
+              (div.children.single as ParagraphNode).children.single
                   as ImageNode;
           expect(img.span.startOffset, 7);
         }

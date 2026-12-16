@@ -462,10 +462,10 @@ const Map<String, List<List<Type>>> _walkPaths = <String, List<List<Type>>>{
     <Type>[AlignedBlockNode, ParagraphNode],
   ],
   'htmlword': <List<Type>>[
-    <Type>[HtmlBlockNode, ParagraphNode],
+    <Type>[HtmlBlockNode, AlignedBlockNode, ParagraphNode],
   ],
   'htmlinlineword': <List<Type>>[
-    <Type>[HtmlBlockNode, ParagraphNode, EmphasisNode],
+    <Type>[HtmlBlockNode, AlignedBlockNode, ParagraphNode, EmphasisNode],
   ],
   'termword': <List<Type>>[
     <Type>[DefinitionListNode, DefinitionGroup],

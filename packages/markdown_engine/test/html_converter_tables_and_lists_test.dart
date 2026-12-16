@@ -363,22 +363,33 @@ void main() {
       expect(quoteDepth(q40Html.resolvedBlocks.single), 32);
       expect(resolveHtmlBlockFragment(q40Html).fallbackPlainText, isEmpty);
 
+      MarkdownBlockNode unwrapDivs(MarkdownBlockNode block) {
+        MarkdownBlockNode cur = block;
+        while (cur is AlignedBlockNode && cur.children.length == 1) {
+          cur = cur.children.single;
+        }
+        return cur;
+      }
+
       final String tableIn28Divs =
           '${'<div>' * 28}<table><tr><td>cell</td></tr></table>'
           '${'</div>' * 28}\n';
       final HtmlBlockNode tableHtml = _htmlBlock(tableIn28Divs);
-      expect(tableHtml.resolvedBlocks.single, isA<TableNode>());
-      expect(tableHtml.resolvedBlocks.single.toPlainText(), 'cell');
+      final MarkdownBlockNode innerTable = unwrapDivs(
+        tableHtml.resolvedBlocks.single,
+      );
+      expect(innerTable, isA<TableNode>());
+      expect(innerTable.toPlainText(), 'cell');
       expect(resolveHtmlBlockFragment(tableHtml).fallbackPlainText, isEmpty);
 
       final String preIn32Divs =
           '${'<div>' * 32}<pre>verbatim\nline</pre>${'</div>' * 32}\n';
       final HtmlBlockNode preHtml = _htmlBlock(preIn32Divs);
-      expect(preHtml.resolvedBlocks.single, isA<CodeBlockNode>());
-      expect(
-        (preHtml.resolvedBlocks.single as CodeBlockNode).literal,
-        'verbatim\nline',
+      final MarkdownBlockNode innerPre = unwrapDivs(
+        preHtml.resolvedBlocks.single,
       );
+      expect(innerPre, isA<CodeBlockNode>());
+      expect((innerPre as CodeBlockNode).literal, 'verbatim\nline');
       expect(resolveHtmlBlockFragment(preHtml).fallbackPlainText, isEmpty);
 
       // With maxHtmlBlockDepth: 12, 15 nested quotes keep 12 BlockQuoteNodes
@@ -403,10 +414,17 @@ void main() {
       );
       String wrap12(String inner) => '${'<div>' * 12}$inner${'</div>' * 12}\n';
 
+      List<MarkdownBlockNode> unwrapDivChain(List<MarkdownBlockNode> blocks) {
+        List<MarkdownBlockNode> cur = blocks;
+        while (cur.length == 1 && cur.single is AlignedBlockNode) {
+          cur = (cur.single as AlignedBlockNode).children;
+        }
+        return cur;
+      }
+
       List<String> paragraphTexts(String source) {
-        final List<MarkdownBlockNode> blocks = _trackedBlocks(
-          source,
-          options: depth12,
+        final List<MarkdownBlockNode> blocks = unwrapDivChain(
+          _trackedBlocks(source, options: depth12),
         );
         expect(
           blocks.every((MarkdownBlockNode b) => b is ParagraphNode),
@@ -443,9 +461,8 @@ void main() {
       final String headingPastDepth =
           '${'<div>' * 11}<h1><div>alpha</div><div>beta</div></h1>'
           '${'</div>' * 11}\n';
-      final List<MarkdownBlockNode> headingBlocks = _trackedBlocks(
-        headingPastDepth,
-        options: depth12,
+      final List<MarkdownBlockNode> headingBlocks = unwrapDivChain(
+        _trackedBlocks(headingPastDepth, options: depth12),
       );
       expect(headingBlocks, hasLength(1));
       expect(headingBlocks.single, isA<HeadingNode>());
@@ -454,9 +471,8 @@ void main() {
       // Phrasing elements past maxHtmlInlineDepth (64) do not split paragraphs
       // or insert separator spaces.
       final String deepBold = '<div>${'<b>' * 70}x${'</b>' * 70}y</div>\n';
-      final List<MarkdownBlockNode> boldBlocks = _trackedBlocks(
-        deepBold,
-        options: _github,
+      final List<MarkdownBlockNode> boldBlocks = unwrapDivChain(
+        _trackedBlocks(deepBold, options: _github),
       );
       expect(boldBlocks, hasLength(1));
       expect(boldBlocks.single, isA<ParagraphNode>());

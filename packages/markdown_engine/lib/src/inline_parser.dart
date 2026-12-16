@@ -10,6 +10,7 @@ import 'budgets.dart';
 import 'debug_counters.dart';
 import 'emoji.dart';
 import 'entities.dart';
+import 'github_dollar_math.dart';
 import 'html_block_parser.dart';
 import 'link_definitions.dart';
 import 'list_nesting.dart';
@@ -1151,6 +1152,10 @@ final class _SpanContext {
   /// The builder [_InlineResolver._resolveTableCell] forms the map of a
   /// table cell holding an unescaped pipe with.
   TextSourceMapBuilder? tableCellMapBuilder;
+
+  /// Whether any resolved HTML block in this parse produced a heading group
+  /// whose slug base differs from [HeadingNode.text].
+  bool hasCustomHeadingSlugs = false;
 }
 
 /// The footnote citations an [_InlineResolver] tracks: the cited labels in
@@ -1328,6 +1333,7 @@ final class _InlineResolver {
     _footnotes?.clear();
     _cachedAbbrPattern = null;
     _resolvedHeadingCount = 0;
+    _sc.hasCustomHeadingSlugs = false;
     _resetUndefinedFootnoteContext();
     resetCounters();
   }
@@ -1442,7 +1448,7 @@ final class _InlineResolver {
     }
     if (rawFootnotes.isEmpty) {
       return Phase2Result(
-        blocks: resolvedBlocks,
+        blocks: _applyCustomHeadingSlugs(resolvedBlocks),
         footnotes: const <FootnoteDefinitionNode>[],
         undefinedFootnoteReferences: _finalizeUndefinedFootnoteRefs(),
         totalTokens: _totalTokens,
@@ -1680,7 +1686,7 @@ final class _InlineResolver {
     }
 
     return Phase2Result(
-      blocks: finalBlocks,
+      blocks: _applyCustomHeadingSlugs(finalBlocks),
       footnotes: freezeFreshList(allFootnotes),
       undefinedFootnoteReferences: _finalizeUndefinedFootnoteRefs(),
       totalTokens: _totalTokens,
@@ -1688,6 +1694,23 @@ final class _InlineResolver {
       budgetTruncated: _budgetTruncated,
       headingCount: _resolvedHeadingCount,
     );
+  }
+
+  List<MarkdownBlockNode> _applyCustomHeadingSlugs(
+    List<MarkdownBlockNode> blocks,
+  ) {
+    if (!_sc.hasCustomHeadingSlugs || !options.headingSlugs) {
+      return blocks;
+    }
+    final HeadingSlugGenerator gen = _seedSlugs != null
+        ? _seedSlugs!.clone()
+        : HeadingSlugGenerator(style: options.headingSlugStyle);
+    if (_seedSlugs == null && _seedHeadingCount > 0) {
+      for (int i = 0; i < _seedHeadingCount; i++) {
+        gen.generate(_seedHeadingTexts[i]);
+      }
+    }
+    return recomputeSlugsAndOutline(blocks, options, slugGenerator: gen).blocks;
   }
 
   /// [resolved], the block the top-level raw block or footnote definition
@@ -2175,6 +2198,9 @@ final class _InlineResolver {
                 controlFree: _controlFree,
               )
             : null;
+        if (preResolved != null && preResolved.hasCustomHeadingSlugs) {
+          _sc.hasCustomHeadingSlugs = true;
+        }
         return createFrozenHtmlBlockNode(
           blockId: raw.blockId,
           span: raw.span,
@@ -2384,6 +2410,9 @@ final class _InlineResolver {
                   controlFree: _controlFree,
                 )
               : null;
+          if (freshPre != null && freshPre.hasCustomHeadingSlugs) {
+            _sc.hasCustomHeadingSlugs = true;
+          }
           return createFrozenHtmlBlockNode(
             blockId: prev.blockId,
             span: raw.span,
@@ -2427,6 +2456,9 @@ final class _InlineResolver {
               obtainSlugBatch: _obtainSlugBatch,
               onHeadingCreated: _onHtmlHeadingCreated,
             );
+        if (res.fragment.hasCustomHeadingSlugs) {
+          _sc.hasCustomHeadingSlugs = true;
+        }
         _carryKept = res.allHeadingsSlugSafe;
         return createShiftedHtmlBlockNode(
           blockId: prev.blockId,
@@ -5643,12 +5675,7 @@ final class _InlineScanner {
     if (idx < 0 || input.codeUnitAt(idx) != 0x24) {
       return false;
     }
-    int backslashes = 0;
-    int k = idx - 1;
-    while (k >= 0 && input.codeUnitAt(k) == 0x5C) {
-      backslashes++;
-      k--;
-    }
+    final int backslashes = countPrecedingBackslashes(input, idx);
     _countInlineRuleSteps(backslashes + 1);
     return (backslashes & 1) == 0;
   }
@@ -5772,7 +5799,6 @@ final class _InlineScanner {
   /// then, under [MarkdownMathSyntax.both], pairs the deferred `\(` items
   /// with [_resolveParenMathInActiveList].
   void _resolveGithubMathInActiveList() {
-    final int inputLen = input.length;
     List<int>? intervals;
     bool inHtmlAnchor = false;
     int cur = _activeHead;
@@ -5853,15 +5879,7 @@ final class _InlineScanner {
       }
 
       // A single `$`: tight on its opening side, and after a non-word.
-      bool openerOk = dEnd < inputLen;
-      if (openerOk) {
-        openerOk = !isUnicodeWhitespace(codePointAt(input, dEnd));
-      }
-      if (openerOk && dStart > 0) {
-        final int prevCp = codePointBefore(input, dStart);
-        openerOk = !isUnicodeAlnum(prevCp) && prevCp != 0x5F;
-      }
-      if (openerOk) {
+      if (isGithubSingleDollarOpenerValid(input, dStart, dEnd)) {
         bool resolved = false;
         int scanIdx = item.nextActive;
         while (scanIdx != -1) {
@@ -5877,12 +5895,8 @@ final class _InlineScanner {
           if (s.delimChar == 0x24) {
             final int cStart = s.textStart;
             final int cEnd = s.textEnd;
-            bool afterOk = cStart + 1 >= inputLen;
-            if (!afterOk) {
-              final int afterCp = codePointAt(input, cStart + 1);
-              afterOk = !isUnicodeAlnum(afterCp) && afterCp != 0x5F;
-            }
-            if (afterOk && cStart > dEnd) {
+            if (isGithubSingleDollarCloserAfterValid(input, cStart) &&
+                cStart > dEnd) {
               final int cCount = s.delimCount;
               final int closeIdx = scanIdx;
               final int mathIdx = _spliceActive(
