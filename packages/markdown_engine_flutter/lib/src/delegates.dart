@@ -95,6 +95,7 @@ final class MarkdownImageRequest {
     required this.destination,
     this.linkDestination,
     this.refusal,
+    this.textStyle,
   });
 
   /// The image to draw. For a `<picture>` this is the synthetic [ImageNode]
@@ -116,6 +117,13 @@ final class MarkdownImageRequest {
 
   /// Why the engine would not draw the image, or `null` when it would.
   final MarkdownImageRefusal? refusal;
+
+  /// The resolved [TextStyle] of the text run or paragraph the image sits in
+  /// (for example, the heading's scaled style inside a heading, the link's
+  /// coloured style inside a live link, or the container's muted or scaled
+  /// paragraph style when the image stands alone in a block quote or
+  /// footnote), or `null` only when built outside a text context.
+  final TextStyle? textStyle;
 
   /// The width as a fraction of the available width when [ImageNode.widthText]
   /// is a percentage, else `null`.

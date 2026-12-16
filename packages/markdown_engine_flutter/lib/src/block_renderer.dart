@@ -2930,65 +2930,74 @@ Widget _buildParagraph(
   final MarkdownThemeData theme = renderContext.theme;
   if (node.children.length == 1) {
     final MarkdownInlineNode single = node.children.first;
-    if (single is ImageNode) {
-      return Align(
-        alignment:
-            _floatAlignment(single.align) ??
-            _alignmentForTextAlign(renderContext.textAlign),
-        child: buildMarkdownImageWidget(
-          context: context,
-          node: single,
-          theme: theme,
-          delegates: renderContext.delegates,
-          urlPolicy: renderContext.urlPolicy,
-          remoteImagesApproved: renderContext.remoteImagesApproved,
-          onRequestLoadRemoteImages: renderContext.onRequestLoadRemoteImages,
-        ),
-      );
-    }
-    if (single is PictureInlineNode) {
-      final ImageNode syntheticImage;
-      if (renderContext.resolveHtml) {
-        final String chosen = selectPictureSource(single, theme.brightness);
-        syntheticImage = ImageNode(
-          destination: chosen,
-          alt: single.alt,
-          title: single.title,
-          width: single.width,
-          height: single.height,
-          widthText: single.widthText,
-          heightText: single.heightText,
-          align: single.align,
-          span: single.span,
-        );
-      } else {
-        final String chosen = theme.brightness == Brightness.dark
-            ? (single.darkSource.isNotEmpty
-                  ? single.darkSource
-                  : single.lightSource)
-            : (single.lightSource.isNotEmpty
-                  ? single.lightSource
-                  : single.darkSource);
-        syntheticImage = ImageNode(
-          destination: chosen,
-          alt: single.alt,
-          span: single.span,
+    if (single is ImageNode || single is PictureInlineNode) {
+      final TextStyle paragraphStyle =
+          renderContext.resolvedBodyStyle ??
+          (renderContext.environment ??
+                  MarkdownRenderEnvironment.resolve(context))
+              .resolveTextStyle(theme.bodyTextStyle());
+      if (single is ImageNode) {
+        return Align(
+          alignment:
+              _floatAlignment(single.align) ??
+              _alignmentForTextAlign(renderContext.textAlign),
+          child: buildMarkdownImageWidget(
+            context: context,
+            node: single,
+            theme: theme,
+            delegates: renderContext.delegates,
+            urlPolicy: renderContext.urlPolicy,
+            remoteImagesApproved: renderContext.remoteImagesApproved,
+            onRequestLoadRemoteImages: renderContext.onRequestLoadRemoteImages,
+            textStyle: paragraphStyle,
+          ),
         );
       }
-      return Align(
-        alignment:
-            _floatAlignment(syntheticImage.align) ??
-            _alignmentForTextAlign(renderContext.textAlign),
-        child: buildMarkdownImageWidget(
-          context: context,
-          node: syntheticImage,
-          theme: theme,
-          delegates: renderContext.delegates,
-          urlPolicy: renderContext.urlPolicy,
-          remoteImagesApproved: renderContext.remoteImagesApproved,
-          onRequestLoadRemoteImages: renderContext.onRequestLoadRemoteImages,
-        ),
-      );
+      if (single is PictureInlineNode) {
+        final ImageNode syntheticImage;
+        if (renderContext.resolveHtml) {
+          final String chosen = selectPictureSource(single, theme.brightness);
+          syntheticImage = ImageNode(
+            destination: chosen,
+            alt: single.alt,
+            title: single.title,
+            width: single.width,
+            height: single.height,
+            widthText: single.widthText,
+            heightText: single.heightText,
+            align: single.align,
+            span: single.span,
+          );
+        } else {
+          final String chosen = theme.brightness == Brightness.dark
+              ? (single.darkSource.isNotEmpty
+                    ? single.darkSource
+                    : single.lightSource)
+              : (single.lightSource.isNotEmpty
+                    ? single.lightSource
+                    : single.darkSource);
+          syntheticImage = ImageNode(
+            destination: chosen,
+            alt: single.alt,
+            span: single.span,
+          );
+        }
+        return Align(
+          alignment:
+              _floatAlignment(syntheticImage.align) ??
+              _alignmentForTextAlign(renderContext.textAlign),
+          child: buildMarkdownImageWidget(
+            context: context,
+            node: syntheticImage,
+            theme: theme,
+            delegates: renderContext.delegates,
+            urlPolicy: renderContext.urlPolicy,
+            remoteImagesApproved: renderContext.remoteImagesApproved,
+            onRequestLoadRemoteImages: renderContext.onRequestLoadRemoteImages,
+            textStyle: paragraphStyle,
+          ),
+        );
+      }
     }
   }
 

@@ -3418,7 +3418,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     required _InlineBuildAccumulator acc,
   }) {
     acc.hasWidgetSpan = true;
-    Widget child = _buildInlineImage(context, node, isLink: isLink);
+    Widget child = _buildInlineImage(context, node, style, isLink: isLink);
     final InlineMediaVAlign vAlign = inlineMediaVAlignOf(
       node.align,
       resolveHtml: widget.resolveHtml,
@@ -3454,7 +3454,8 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
   /// link's node by ([_drawsHeldBackCard]).
   Widget _buildInlineImage(
     BuildContext context,
-    ImageNode node, {
+    ImageNode node,
+    TextStyle style, {
     required bool isLink,
   }) {
     final _EnclosingLink? link = _enclosingLink;
@@ -3468,6 +3469,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         urlPolicy: widget.urlPolicy,
         remoteImagesApproved: widget.remoteImagesApproved,
         onRequestLoadRemoteImages: widget.onRequestLoadRemoteImages,
+        textStyle: style,
       );
     }
     if (link == null) {
@@ -3479,6 +3481,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         urlPolicy: widget.urlPolicy,
         remoteImagesApproved: widget.remoteImagesApproved,
         onRequestLoadRemoteImages: widget.onRequestLoadRemoteImages,
+        textStyle: style,
       );
     }
     final _LinkedImage image = _requestLinkedImage(
@@ -3488,6 +3491,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       delegates: widget.delegates,
       urlPolicy: widget.urlPolicy,
       remoteImagesApproved: widget.remoteImagesApproved,
+      textStyle: style,
     );
     if (_drawsHeldBackCard(image)) {
       _controlsBuilt++;
@@ -3571,6 +3575,7 @@ Widget buildMarkdownImageWidget({
   required MarkdownUrlPolicy urlPolicy,
   required bool remoteImagesApproved,
   VoidCallback? onRequestLoadRemoteImages,
+  TextStyle? textStyle,
 }) {
   final (
     :String destination,
@@ -3601,6 +3606,7 @@ Widget buildMarkdownImageWidget({
     destination: destination,
     linkDestination: null,
     refusal: refusal,
+    textStyle: textStyle,
   );
   return Builder(
     builder: (BuildContext scopedContext) =>
@@ -3637,6 +3643,7 @@ _LinkedImage _requestLinkedImage(
   required MarkdownBuilderDelegates delegates,
   required MarkdownUrlPolicy urlPolicy,
   required bool remoteImagesApproved,
+  TextStyle? textStyle,
 }) {
   final (
     :String destination,
@@ -3659,6 +3666,7 @@ _LinkedImage _requestLinkedImage(
         destination: destination,
         linkDestination: link.destination,
         refusal: refusal,
+        textStyle: textStyle,
       ),
     ),
   );
@@ -3716,6 +3724,7 @@ Widget _buildLinkedImageWidget({
   required MarkdownUrlPolicy urlPolicy,
   required bool remoteImagesApproved,
   VoidCallback? onRequestLoadRemoteImages,
+  TextStyle? textStyle,
 }) {
   return _InlineLink(
     link: link,
@@ -3727,6 +3736,7 @@ Widget _buildLinkedImageWidget({
         delegates: delegates,
         urlPolicy: urlPolicy,
         remoteImagesApproved: remoteImagesApproved,
+        textStyle: textStyle,
       );
       final bool heldBack = _drawsHeldBackCard(image);
       return (
