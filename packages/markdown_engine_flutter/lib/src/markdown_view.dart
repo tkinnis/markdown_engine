@@ -485,6 +485,7 @@ final class _MarkdownViewState extends State<MarkdownView>
         widget.delegates,
         showFrontmatter: widget.showFrontmatter,
         startItemIndex: startItemIndex,
+        options: _document.options,
       )) {
         _settledCanvasSupported = false;
         return false;
@@ -510,6 +511,7 @@ final class _MarkdownViewState extends State<MarkdownView>
         widget.delegates,
         showFrontmatter: widget.showFrontmatter,
         startItemIndex: startItemIndex,
+        options: _document.options,
       )) {
         return false;
       }
@@ -555,6 +557,7 @@ final class _MarkdownViewState extends State<MarkdownView>
         showFrontmatter: widget.showFrontmatter,
         allowHeadings: allowHeadings,
         startItemIndex: startItemIndex,
+        options: _document.options,
       )) {
         return false;
       }

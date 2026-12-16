@@ -710,7 +710,7 @@ The standard is what GitHub draws: `MarkdownOptions.github()` follows GitHub's f
 
 #### `MarkdownBuiltInRenderers` Lifecycle & Worker Pool Controls
 
-When `usePersistentMermaidIsolate` is true (default), cold Mermaid compiles reuse 1 persistent pre-warmed primary isolate for sequential renders and lazily spawn auxiliary burst isolates up to `maxMermaidConcurrentWorkers` on concurrent load, tearing down idle burst isolates after 15 seconds (web targets fall back safely to `compute()`). See [diagram layout limitations](#differences-from-github) for known layout differences in `pele_dart 1.13.0+1`.
+When `usePersistentMermaidIsolate` is true (default), cold Mermaid compiles reuse 1 persistent pre-warmed primary isolate for sequential renders and lazily spawn auxiliary burst isolates up to `maxMermaidConcurrentWorkers` on concurrent load, tearing down idle burst isolates after 15 seconds (web targets fall back safely to `compute()`). Built-in Mermaid matches exact lowercase `mermaid` on raw `<pre lang="mermaid">` blocks and on fenced blocks under `MarkdownOptions.github()` and `MarkdownOptions.githubComment()`, while keeping case-insensitive fenced `mermaid` matching under other presets. See [diagram layout limitations](#differences-from-github) for known layout differences in `pele_dart 1.13.0+1`.
 
 | Member | Signature / Type | Default & Behavior |
 | :--- | :--- | :--- |

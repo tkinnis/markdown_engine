@@ -17,6 +17,8 @@ import 'package:markdown_engine_flutter/src/diagram_view.dart'
         MarkdownDiagramViewport,
         RenderMarkdownDiagramViewport,
         controlRowMinHeight;
+import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
+    show MarkdownStreamingCanvasLeaf, isCanvasSupportedBlock;
 import 'package:markdown_engine_flutter/src/table_span_layout.dart'
     show MarkdownTable, RenderMarkdownTable;
 import 'package:pele_dart/pele_dart.dart' show PelePalette;
@@ -3550,6 +3552,431 @@ End of document.
 
           await tester.pumpWidget(const SizedBox.shrink());
         }
+      },
+    );
+  });
+
+  group('Mermaid raw pre lang and GitHub preset fence matching', () {
+    testWidgets(
+      'renders raw pre lang="mermaid" under GitHub presets while uppercase, code lang, and code class stay code blocks',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(800, 1800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        const String source =
+            '<pre lang="mermaid">\n'
+            'flowchart LR\n'
+            '  A --> B\n'
+            '</pre>\n\n'
+            '<pre lang="mermaid"><code>flowchart LR\n'
+            '  C --> D\n'
+            '</code></pre>\n\n'
+            '<pre lang="MERMAID">\n'
+            'flowchart LR\n'
+            '  E --> F\n'
+            '</pre>\n\n'
+            '<pre><code lang="mermaid">flowchart LR\n'
+            '  G --> H\n'
+            '</code></pre>\n\n'
+            '<pre><code class="language-mermaid">flowchart LR\n'
+            '  I --> J\n'
+            '</code></pre>\n';
+
+        for (final MarkdownOptions options in const <MarkdownOptions>[
+          MarkdownOptions.github(),
+          MarkdownOptions.githubComment(),
+        ]) {
+          MarkdownBuiltInRenderers.clearCaches();
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: MarkdownView(
+                  source,
+                  key: ValueKey<MarkdownOptions>(options),
+                  options: options,
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          expect(tester.takeException(), isNull);
+          expect(find.byType(BuiltInMermaidDiagram), findsNWidgets(2));
+          expect(find.byType(VectorGraphic), findsNWidgets(2));
+          expect(find.textContaining('A --> B'), findsNothing);
+          expect(find.textContaining('C --> D'), findsNothing);
+          expect(find.textContaining('E --> F'), findsOneWidget);
+          expect(find.textContaining('G --> H'), findsOneWidget);
+          expect(find.textContaining('I --> J'), findsOneWidget);
+        }
+      },
+    );
+
+    testWidgets(
+      'renders exact lowercase raw pre lang and code language-mermaid under default options while uppercase variants stay code blocks',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(800, 1800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        const String source =
+            '<pre lang="mermaid">flowchart LR\n'
+            '  A --> B</pre>\n\n'
+            '<pre><code class="language-mermaid">flowchart LR\n'
+            '  C --> D</code></pre>\n\n'
+            '<pre lang="MERMAID">flowchart LR\n'
+            '  E --> F</pre>\n\n'
+            '<pre><code class="language-Mermaid">flowchart LR\n'
+            '  G --> H</code></pre>\n';
+
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: Scaffold(
+              body: MarkdownView(source, options: MarkdownOptions()),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(find.byType(BuiltInMermaidDiagram), findsNWidgets(2));
+        expect(find.byType(VectorGraphic), findsNWidgets(2));
+        expect(find.textContaining('A --> B'), findsNothing);
+        expect(find.textContaining('C --> D'), findsNothing);
+        expect(find.textContaining('E --> F'), findsOneWidget);
+        expect(find.textContaining('G --> H'), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'matches fenced Mermaid info words exact lowercase under GitHub presets and case-insensitively under default options',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(800, 1800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        const String githubSource =
+            '```MERMAID\nflowchart LR\n  UpperA --> UpperB\n```\n\n'
+            '```Mermaid\nflowchart LR\n  MixedA --> MixedB\n```\n\n'
+            '```mermaid\nflowchart LR\n  LowerA --> LowerB\n```\n\n'
+            '```mermaid extra\nflowchart LR\n  ExtraA --> ExtraB\n```\n\n'
+            '~~~mermaid\nflowchart LR\n  TildeA --> TildeB\n~~~\n';
+
+        for (final MarkdownOptions options in const <MarkdownOptions>[
+          MarkdownOptions.github(),
+          MarkdownOptions.githubComment(),
+        ]) {
+          MarkdownBuiltInRenderers.clearCaches();
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: MarkdownView(
+                  githubSource,
+                  key: ValueKey<MarkdownOptions>(options),
+                  options: options,
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+
+          expect(tester.takeException(), isNull);
+          expect(find.byType(BuiltInMermaidDiagram), findsNWidgets(3));
+          expect(find.byType(VectorGraphic), findsNWidgets(3));
+          expect(find.textContaining('UpperA --> UpperB'), findsOneWidget);
+          expect(find.textContaining('MixedA --> MixedB'), findsOneWidget);
+          expect(find.textContaining('LowerA --> LowerB'), findsNothing);
+          expect(find.textContaining('ExtraA --> ExtraB'), findsNothing);
+          expect(find.textContaining('TildeA --> TildeB'), findsNothing);
+        }
+
+        // Consumer code-block fallback host routes through the same predicate.
+        MarkdownBuiltInRenderers.clearCaches();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MarkdownView(
+                '```MERMAID\nflowchart LR\n  HostUpper --> End\n```\n\n'
+                '```mermaid\nflowchart LR\n  HostLower --> End\n```\n',
+                key: const ValueKey<String>('consumer-host-github'),
+                options: const MarkdownOptions.github(),
+                delegates: MarkdownBuilderDelegates(
+                  codeBlockBuilder: (BuildContext _, CodeBlockNode node) =>
+                      Text('custom:${node.language}'),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(find.byType(BuiltInMermaidDiagram), findsOneWidget);
+        expect(find.byType(VectorGraphic), findsOneWidget);
+        expect(find.text('custom:MERMAID'), findsOneWidget);
+        expect(find.text('custom:mermaid'), findsNothing);
+
+        // Default options preserve case-insensitive fenced Mermaid matching.
+        MarkdownBuiltInRenderers.clearCaches();
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: Scaffold(
+              body: MarkdownView(
+                '```MERMAID\nflowchart LR\n  CompatA --> CompatB\n```\n\n'
+                '```Mermaid\nflowchart LR\n  CompatC --> CompatD\n```\n',
+                key: ValueKey<String>('default-options-fences'),
+                options: MarkdownOptions(),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(find.byType(BuiltInMermaidDiagram), findsNWidgets(2));
+        expect(find.byType(VectorGraphic), findsNWidgets(2));
+        expect(find.textContaining('CompatA --> CompatB'), findsNothing);
+        expect(find.textContaining('CompatC --> CompatD'), findsNothing);
+      },
+    );
+
+    testWidgets(
+      'streaming canvas accepts uppercase MERMAID fence under GitHub preset and falls back for lowercase mermaid fence',
+      (WidgetTester tester) async {
+        const MarkdownEngine engine = MarkdownEngine();
+        const MarkdownBuilderDelegates delegates = MarkdownBuilderDelegates();
+        final MarkdownBlockNode upperFence = engine
+            .parse(
+              '```MERMAID\nflowchart LR\n  A --> B\n```\n',
+              options: const MarkdownOptions.github(),
+            )
+            .blocks
+            .single;
+        final MarkdownBlockNode lowerFence = engine
+            .parse(
+              '```mermaid\nflowchart LR\n  A --> B\n```\n',
+              options: const MarkdownOptions.github(),
+            )
+            .blocks
+            .single;
+        final MarkdownBlockNode quotedUpper = engine
+            .parse(
+              '> ```MERMAID\n> flowchart LR\n>   A --> B\n> ```\n',
+              options: const MarkdownOptions.github(),
+            )
+            .blocks
+            .single;
+        final MarkdownBlockNode listedUpper = engine
+            .parse(
+              '- item\n\n  ```MERMAID\n  flowchart LR\n    A --> B\n  ```\n',
+              options: const MarkdownOptions.github(),
+            )
+            .blocks
+            .single;
+
+        expect(
+          isCanvasSupportedBlock(
+            upperFence,
+            delegates,
+            options: const MarkdownOptions.github(),
+          ),
+          isTrue,
+        );
+        expect(
+          isCanvasSupportedBlock(
+            upperFence,
+            delegates,
+            options: const MarkdownOptions.githubComment(),
+          ),
+          isTrue,
+        );
+        expect(
+          isCanvasSupportedBlock(
+            upperFence,
+            delegates,
+            options: const MarkdownOptions(),
+          ),
+          isFalse,
+        );
+        expect(
+          isCanvasSupportedBlock(
+            lowerFence,
+            delegates,
+            options: const MarkdownOptions.github(),
+          ),
+          isFalse,
+        );
+        expect(
+          isCanvasSupportedBlock(
+            quotedUpper,
+            delegates,
+            options: const MarkdownOptions.github(),
+          ),
+          isTrue,
+        );
+        expect(
+          isCanvasSupportedBlock(
+            quotedUpper,
+            delegates,
+            options: const MarkdownOptions(),
+          ),
+          isFalse,
+        );
+        expect(
+          isCanvasSupportedBlock(
+            listedUpper,
+            delegates,
+            options: const MarkdownOptions.github(),
+          ),
+          isTrue,
+        );
+        expect(
+          isCanvasSupportedBlock(
+            listedUpper,
+            delegates,
+            options: const MarkdownOptions(),
+          ),
+          isFalse,
+        );
+
+        final StreamingMarkdownController stream = StreamingMarkdownController(
+          options: const MarkdownOptions.github(),
+        );
+        addTearDown(stream.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(body: MarkdownView.streaming(controller: stream)),
+          ),
+        );
+
+        stream.append(
+          'First paragraph.\n\nSecond paragraph.\n\n'
+          '```MERMAID\nflowchart LR\n  A --> B\n```\n',
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(find.byType(MarkdownStreamingCanvasLeaf), findsOneWidget);
+        expect(find.byType(BuiltInMermaidDiagram), findsNothing);
+        expect(find.byType(VectorGraphic), findsNothing);
+
+        stream.append('\n```mermaid\nflowchart LR\n  C --> D\n```\n');
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(find.byType(MarkdownStreamingCanvasLeaf), findsNothing);
+        expect(find.byType(BuiltInMermaidDiagram), findsOneWidget);
+        expect(find.byType(VectorGraphic), findsOneWidget);
+
+        stream.finish();
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(find.byType(MarkdownStreamingCanvasLeaf), findsNothing);
+        expect(find.byType(BuiltInMermaidDiagram), findsOneWidget);
+        expect(find.byType(VectorGraphic), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'streaming canvas mode selection threads document options across settled, tail, and hybrid checks under GitHub preset',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(800, 1800);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final StreamingMarkdownController stream = StreamingMarkdownController(
+          options: const MarkdownOptions.github(),
+        );
+        addTearDown(stream.dispose);
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(body: MarkdownView.streaming(controller: stream)),
+          ),
+        );
+
+        // Two uppercase MERMAID fences (one settled, one active tail) stay in
+        // full streaming canvas mode under the GitHub preset.
+        stream.append(
+          '```MERMAID\nflowchart LR\n  A --> B\n```\n\n'
+          '```MERMAID\nflowchart LR\n  C --> D\n```\n',
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(stream.settledPrefixBlockCount, 1);
+        expect(stream.currentDocument.blocks.length, 2);
+        expect(
+          find.byKey(
+            const ValueKey<String>('markdown-streaming-canvas-sliver'),
+          ),
+          findsOneWidget,
+        );
+        expect(
+          find.byKey(
+            const ValueKey<String>('markdown-streaming-tail-canvas-sliver'),
+          ),
+          findsNothing,
+        );
+        expect(find.byType(MarkdownStreamingCanvasLeaf), findsOneWidget);
+        expect(find.byType(BuiltInMermaidDiagram), findsNothing);
+        expect(find.byType(VectorGraphic), findsNothing);
+
+        // Appending a lowercase mermaid fence followed by an uppercase MERMAID
+        // fence settles the lowercase fence into the widget prefix while
+        // keeping the uppercase tail on the hybrid canvas sliver.
+        stream.append(
+          '\n```mermaid\nflowchart LR\n  E --> F\n```\n\n'
+          '```MERMAID\nflowchart LR\n  G --> H\n```\n',
+        );
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(stream.settledPrefixBlockCount, 3);
+        expect(stream.currentDocument.blocks.length, 4);
+        expect(
+          find.byKey(
+            const ValueKey<String>('markdown-streaming-canvas-sliver'),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.byKey(
+            const ValueKey<String>('markdown-streaming-tail-canvas-sliver'),
+          ),
+          findsOneWidget,
+        );
+        expect(find.byType(MarkdownStreamingCanvasLeaf), findsOneWidget);
+        expect(find.byType(BuiltInMermaidDiagram), findsOneWidget);
+        expect(find.byType(VectorGraphic), findsOneWidget);
+
+        // Appending a final lowercase mermaid fence and finishing exits active
+        // streaming into full widget mode with no canvas leaf mounted.
+        stream.append('\n```mermaid\nflowchart LR\n  I --> J\n```\n');
+        stream.finish();
+        await tester.pumpAndSettle();
+
+        expect(tester.takeException(), isNull);
+        expect(stream.settledPrefixBlockCount, 5);
+        expect(stream.currentDocument.blocks.length, 5);
+        expect(find.byType(MarkdownStreamingCanvasLeaf), findsNothing);
+        expect(
+          find.byKey(
+            const ValueKey<String>('markdown-streaming-canvas-sliver'),
+          ),
+          findsNothing,
+        );
+        expect(
+          find.byKey(
+            const ValueKey<String>('markdown-streaming-tail-canvas-sliver'),
+          ),
+          findsNothing,
+        );
+        expect(find.byType(BuiltInMermaidDiagram), findsNWidgets(2));
+        expect(find.byType(VectorGraphic), findsNWidgets(2));
       },
     );
   });

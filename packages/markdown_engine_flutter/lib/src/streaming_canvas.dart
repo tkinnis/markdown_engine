@@ -39,7 +39,8 @@ import 'package:markdown_engine/src/ast.dart'
         tableColumnCount,
         tableHasColspan;
 // ignore: implementation_imports
-import 'package:markdown_engine/src/drawn_inline.dart' show inlinesDrawLine;
+import 'package:markdown_engine/src/drawn_inline.dart'
+    show inlinesDrawLine, isMermaidFence;
 
 import 'block_renderer.dart'
     show
@@ -257,6 +258,7 @@ bool isCanvasSupportedBlock(
   bool showFrontmatter = true,
   bool allowHeadings = true,
   int startItemIndex = 0,
+  MarkdownOptions? options,
 }) {
   switch (block) {
     case FrontmatterNode():
@@ -274,6 +276,7 @@ bool isCanvasSupportedBlock(
           delegates,
           showFrontmatter: showFrontmatter,
           allowHeadings: allowHeadings,
+          options: options,
         )) {
           return false;
         }
@@ -291,6 +294,7 @@ bool isCanvasSupportedBlock(
           delegates,
           showFrontmatter: showFrontmatter,
           allowHeadings: allowHeadings,
+          options: options,
         )) {
           return false;
         }
@@ -303,6 +307,7 @@ bool isCanvasSupportedBlock(
           delegates,
           showFrontmatter: showFrontmatter,
           allowHeadings: allowHeadings,
+          options: options,
         )) {
           return false;
         }
@@ -314,7 +319,7 @@ bool isCanvasSupportedBlock(
         return false;
       }
       if (delegates.enableBuiltInMermaid &&
-          block.language?.toLowerCase() == 'mermaid') {
+          isMermaidFence(block, options: options)) {
         return false;
       }
       return true;

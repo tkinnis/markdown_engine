@@ -22,7 +22,7 @@ import 'package:markdown_engine/src/ast.dart'
         tableColumnCount;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/drawn_inline.dart'
-    show firstStepDraws, inlinesDrawLine;
+    show firstStepDraws, inlinesDrawLine, isMermaidFence;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/float_hosts.dart'
     show MarkdownFloatSide, floatCountOf, floatSideOf;
@@ -3047,7 +3047,7 @@ Widget _buildDefaultCodeBlock(
   MarkdownBlockRenderContext renderContext,
 ) {
   if (renderContext.delegates.enableBuiltInMermaid &&
-      node.language?.toLowerCase() == 'mermaid') {
+      isMermaidFence(node, options: renderContext.documentOptions)) {
     final ValueListenable<bool>? streamActiveListenable =
         renderContext.streamActiveListenable;
     final bool isStreamingIncomplete =
@@ -3096,7 +3096,7 @@ final class _ConsumerCodeBlockHost extends StatelessWidget {
     }
 
     if (renderContext.delegates.enableBuiltInMermaid &&
-        node.language?.toLowerCase() == 'mermaid') {
+        isMermaidFence(node, options: renderContext.documentOptions)) {
       return _buildDefaultCodeBlock(node, renderContext);
     }
 
