@@ -2623,89 +2623,124 @@ final class AlertNode extends MarkdownBlockNode {
   }
 }
 
+/// The ordered bit of [ListNode._state].
+const int _listOrderedBit = 1;
+
+/// The tight bit of [ListNode._state].
+const int _listTightBit = 2;
+
+/// The frozen-items bit of [ListNode._state].
+const int _listFrozenBit = 4;
+
+/// Where the omitted item count starts in [ListNode._state].
+const int _listOmittedShift = 3;
+
+/// The packed [ListNode._state] of a list with [ordered], [tight] and
+/// [omittedItemCount], its frozen bit clear.
+@pragma('vm:prefer-inline')
+int _listState({
+  required bool ordered,
+  required bool tight,
+  int omittedItemCount = 0,
+}) {
+  assert(omittedItemCount >= 0);
+  return (ordered ? _listOrderedBit : 0) |
+      (tight ? _listTightBit : 0) |
+      (omittedItemCount << _listOmittedShift);
+}
+
 /// Ordered or bullet list (`<ol>` / `<ul>`).
 final class ListNode extends MarkdownBlockNode {
   /// Creates a [ListNode].
   const ListNode({
     required super.blockId,
-    required this.ordered,
+    required bool ordered,
     this.start = 1,
-    this.tight = true,
+    bool tight = true,
     this.delimiter = '-',
     List<ListItemNode> items = const <ListItemNode>[],
     super.span,
     // ignore: prefer_initializing_formals
-  }) : _items = items,
-       _omittedItemCount = 0,
+  }) : _state = (ordered ? _listOrderedBit : 0) | (tight ? _listTightBit : 0),
+       _items = items,
        _childOffsetDelta = 0,
-       _childLineDelta = 0,
-       _frozen = false;
+       _childLineDelta = 0;
 
+  /// [state] is a packed [_state]; this constructor sets its frozen bit.
   const ListNode._frozen({
     required super.blockId,
-    required this.ordered,
+    required int state,
     required this.start,
-    required this.tight,
     required this.delimiter,
     required List<ListItemNode> items,
     required super.span,
-    required int omittedItemCount,
     super.contentIdentity,
-  }) : _items = items,
-       _omittedItemCount = omittedItemCount,
+  }) : _state = state | _listFrozenBit,
+       _items = items,
        _childOffsetDelta = 0,
-       _childLineDelta = 0,
-       _frozen = true;
+       _childLineDelta = 0;
 
+  /// [state] is the packed [_state]; this constructor clears its frozen bit.
   const ListNode._shifted({
     required super.blockId,
-    required this.ordered,
+    required int state,
     required this.start,
-    required this.tight,
     required this.delimiter,
     required List<ListItemNode> items,
     required super.span,
-    required int omittedItemCount,
     required int childOffsetDelta,
     required int childLineDelta,
     super.contentIdentity,
-  }) : _items = items,
-       _omittedItemCount = omittedItemCount,
+  }) : _state = state & ~_listFrozenBit,
+       _items = items,
        _childOffsetDelta = childOffsetDelta,
-       _childLineDelta = childLineDelta,
-       _frozen = false;
+       _childLineDelta = childLineDelta;
 
   /// A copy of [source] that stands for it with the run-tree bit set, as
   /// [attachHtmlRunAttachment] binds an attachment to it.
   ListNode._runTreeCopy(ListNode super.source)
-    : ordered = source.ordered,
+    : _state = source._state,
       start = source.start,
-      tight = source.tight,
       delimiter = source.delimiter,
       _items = source._items,
-      _omittedItemCount = source._omittedItemCount,
       _childOffsetDelta = source._childOffsetDelta,
       _childLineDelta = source._childLineDelta,
-      _frozen = source._frozen,
       super._runTreeCopy();
 
+  /// The list's packed facts, one field so that a copy, a comparison and a
+  /// hash of the list read one field for all of them:
+  ///
+  /// - bit 0 (value `1`): [ordered];
+  /// - bit 1 (value `2`): [tight];
+  /// - bit 2 (value `4`): the frozen-items flag;
+  /// - bits 3 and up: [omittedItemCount].
+  ///
+  /// Each omitted item is an `<li>` tag of the source, at least four code
+  /// units, so the count stays below 2^28 and the value below 2^31, where
+  /// the bit operations are exact on the VM and the web.
+  final int _state;
+
+  /// [_state] without the frozen bit: every fact equality compares.
+  int get _stateFacts => _state & ~_listFrozenBit;
+
   /// Whether this is an ordered list (`<ol>`) rather than a bullet list (`<ul>`).
-  final bool ordered;
+  bool get ordered => (_state & _listOrderedBit) != 0;
 
   /// Starting integer for ordered lists (`1` when omitted).
   final int start;
 
   /// Whether paragraphs inside direct list items should be unwrapped in HTML.
-  final bool tight;
+  bool get tight => (_state & _listTightBit) != 0;
 
   /// Marker delimiter (`'-'`, `'+'`, `'*'`, `'.'`, or `')'`).
   final String delimiter;
 
   final List<ListItemNode> _items;
-  final int _omittedItemCount;
   final int _childOffsetDelta;
   final int _childLineDelta;
-  final bool _frozen;
+
+  /// Whether [_items] is already frozen and is returned as is.
+  bool get _frozen => (_state & _listFrozenBit) != 0;
 
   /// Number of HTML `<li>` elements of this list omitted past
   /// `MarkdownBudgets.maxHtmlListItems` (`0` when none were omitted).
@@ -2714,7 +2749,7 @@ final class ListNode extends MarkdownBlockNode {
   /// that reached it holds no [items] and counts all of its own. Content
   /// written between an omitted `<li>` and the next is omitted with it.
   /// A Markdown list never omits items.
-  int get omittedItemCount => _omittedItemCount;
+  int get omittedItemCount => _state >> _listOmittedShift;
 
   /// One [MarkdownOmissionKind.htmlListItems] omission when
   /// [omittedItemCount] is not `0`, then the HTML conversion's rest when
@@ -2722,13 +2757,14 @@ final class ListNode extends MarkdownBlockNode {
   @override
   List<MarkdownOmission> get omissions {
     final bool rest = _carriesHtmlBlockRest(this);
-    if (_omittedItemCount == 0) {
+    final int omitted = omittedItemCount;
+    if (omitted == 0) {
       return rest ? htmlBlockRestOmissions : const <MarkdownOmission>[];
     }
     return List<MarkdownOmission>.unmodifiable(<MarkdownOmission>[
       MarkdownOmission(
         kind: MarkdownOmissionKind.htmlListItems,
-        count: _omittedItemCount,
+        count: omitted,
       ),
       if (rest) htmlBlockRestOmissions.single,
     ]);
@@ -2756,13 +2792,15 @@ final class ListNode extends MarkdownBlockNode {
 
   @override
   int _computeContentHash() {
-    int h = _hashCombine(7, ordered ? 1 : 0);
+    final int state = _state;
+    int h = _hashCombine(7, state & _listOrderedBit);
     h = _hashCombine(h, start);
-    h = _hashCombine(h, tight ? 1 : 0);
+    h = _hashCombine(h, (state & _listTightBit) >> 1);
     h = _hashCombine(h, delimiter.hashCode);
     h = _hashCombine(h, _blocksContentHash(_items));
-    if (_omittedItemCount != 0) {
-      h = _hashCombine(h, 59 ^ _omittedItemCount);
+    final int omitted = state >> _listOmittedShift;
+    if (omitted != 0) {
+      h = _hashCombine(h, 59 ^ omitted);
     }
     return _hashFinish(h);
   }
@@ -2796,13 +2834,11 @@ final class ListNode extends MarkdownBlockNode {
       this,
       ListNode._shifted(
         blockId: blockId,
-        ordered: ordered,
+        state: _state,
         start: start,
-        tight: tight,
         delimiter: delimiter,
         items: _items,
         span: span._shiftNonZero(offsetDelta, lineDelta),
-        omittedItemCount: _omittedItemCount,
         childOffsetDelta: _childOffsetDelta + offsetDelta,
         childLineDelta: _childLineDelta + lineDelta,
         contentIdentity: id,
@@ -2820,11 +2856,9 @@ final class ListNode extends MarkdownBlockNode {
     if (other is! ListNode ||
         blockId != other.blockId ||
         span != other.span ||
-        ordered != other.ordered ||
+        _stateFacts != other._stateFacts ||
         start != other.start ||
-        tight != other.tight ||
         delimiter != other.delimiter ||
-        _omittedItemCount != other._omittedItemCount ||
         !_sameHtmlInheritedContext(this, other)) {
       return false;
     }
@@ -2843,11 +2877,9 @@ final class ListNode extends MarkdownBlockNode {
       Object.hash(
         blockId,
         span,
-        ordered,
+        _stateFacts,
         start,
-        tight,
         delimiter,
-        _omittedItemCount,
         Object.hashAll(resolved),
       ),
       this,
@@ -7626,13 +7658,15 @@ ListNode createFrozenListNode({
   Object? contentIdentity,
 }) => ListNode._frozen(
   blockId: blockId,
-  ordered: ordered,
+  state: _listState(
+    ordered: ordered,
+    tight: tight,
+    omittedItemCount: omittedItemCount,
+  ),
   start: start,
-  tight: tight,
   delimiter: delimiter,
   items: items,
   span: span,
-  omittedItemCount: omittedItemCount,
   contentIdentity: contentIdentity,
 );
 
@@ -7656,13 +7690,11 @@ ListNode rebindFrozenListNode(
       (source._childOffsetDelta != 0 || source._childLineDelta != 0)) {
     return ListNode._shifted(
       blockId: resolvedId,
-      ordered: source.ordered,
+      state: source._state,
       start: source.start,
-      tight: source.tight,
       delimiter: source.delimiter,
       items: source._items,
       span: resolvedSpan,
-      omittedItemCount: source._omittedItemCount,
       childOffsetDelta: source._childOffsetDelta,
       childLineDelta: source._childLineDelta,
       contentIdentity: contentIdentity,
@@ -7670,13 +7702,11 @@ ListNode rebindFrozenListNode(
   }
   return ListNode._frozen(
     blockId: resolvedId,
-    ordered: source.ordered,
+    state: source._state,
     start: source.start,
-    tight: source.tight,
     delimiter: source.delimiter,
     items: items ?? source.items,
     span: resolvedSpan,
-    omittedItemCount: source._omittedItemCount,
     contentIdentity: contentIdentity,
   );
 }
@@ -11505,11 +11535,9 @@ bool _blockFieldsContentEqual(
           blocksEq(a._children, b._children);
     case ListNode():
       return b is ListNode &&
-          a.ordered == b.ordered &&
+          a._stateFacts == b._stateFacts &&
           a.start == b.start &&
-          a.tight == b.tight &&
           a.delimiter == b.delimiter &&
-          a._omittedItemCount == b._omittedItemCount &&
           blocksEq(a._items, b._items);
     case ListItemNode():
       return b is ListItemNode &&
@@ -11940,7 +11968,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
       if (!hasAttachment &&
           reboundItems == null &&
           prev.span == next.span &&
-          prev._omittedItemCount == next._omittedItemCount) {
+          prev._stateFacts == next._stateFacts) {
         return prev;
       }
       final List<ListItemNode> finalItems = _toUniformFrozenList(
@@ -11949,13 +11977,11 @@ MarkdownBlockNode _rebindMatchedBlockBody(
       );
       return ListNode._frozen(
         blockId: prev.blockId,
-        ordered: next.ordered,
+        state: next._state,
         start: next.start,
-        tight: next.tight,
         delimiter: next.delimiter,
         items: finalItems,
         span: next.span,
-        omittedItemCount: next._omittedItemCount,
         contentIdentity: _reboundListContainerIdentity(
           prev,
           next,
@@ -12755,13 +12781,11 @@ MarkdownBlockNode _rebindBlockIdsWithAllocatorBody(
       );
       return ListNode._frozen(
         blockId: assignedId,
-        ordered: node.ordered,
+        state: node._state,
         start: node.start,
-        tight: node.tight,
         delimiter: node.delimiter,
         items: finalItems,
         span: node.span,
-        omittedItemCount: node._omittedItemCount,
         contentIdentity: node.contentIdentity,
       );
     case ListItemNode():

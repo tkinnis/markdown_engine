@@ -852,7 +852,6 @@ final class ReusableBlockInlineResolver {
         );
         nextOffset = slot < end ? records[slot] : _noRecordOffset;
       }
-      final int prevOutLen = out.length;
       if (trailingListMeta != null &&
           i == len - 1 &&
           identical(b, trailingListMeta.list)) {
@@ -907,20 +906,17 @@ final class ReusableBlockInlineResolver {
         final List<MarkdownBlockNode>? split = r._sc.pendingSplitBlocks;
         if (split != null) {
           r._sc.pendingSplitBlocks = null;
-          out.addAll(split);
-        } else {
-          out.add(r._finishTopLevel(b, resolved));
+          a = _recordSplitBlocks(out, split, a, len - i - 1);
+          continue;
         }
+        out.add(r._finishTopLevel(b, resolved));
       }
-      if (a.length < 2 * out.length) {
-        final Int32List grown = Int32List(2 * out.length + 64);
-        grown.setRange(0, a.length, a);
-        a = grown;
-      }
-      for (int k = prevOutLen; k < out.length; k++) {
-        a[2 * k] = r._totalTokens;
-        a[2 * k + 1] = r._expandedOutputBytes;
-      }
+      // Until a block splits, the output holds one block for each raw block
+      // and [a] has room for all of them; a split grows [a] for the blocks
+      // still to come.
+      final int k = out.length - 1;
+      a[2 * k] = r._totalTokens;
+      a[2 * k + 1] = r._expandedOutputBytes;
     }
     if (records != null) {
       r._fillRemainingRecords(records, slot, end, out.length);
@@ -940,6 +936,33 @@ final class ReusableBlockInlineResolver {
       ),
       a,
     );
+  }
+
+  /// Adds the blocks [split] of a raw block that split to [out], records the
+  /// inline tokens and expanded bytes used after each of them in [after],
+  /// and returns [after], grown when it has no room for them and for the
+  /// [rawBlocksLeft] blocks after them, one each until another split.
+  @pragma('vm:never-inline')
+  Int32List _recordSplitBlocks(
+    List<MarkdownBlockNode> out,
+    List<MarkdownBlockNode> split,
+    Int32List after,
+    int rawBlocksLeft,
+  ) {
+    final int from = out.length;
+    out.addAll(split);
+    Int32List a = after;
+    final int needed = 2 * (out.length + rawBlocksLeft);
+    if (a.length < needed) {
+      a = Int32List(needed + 64)..setRange(0, 2 * from, after);
+    }
+    final int tokens = _resolver._totalTokens;
+    final int bytes = _resolver._expandedOutputBytes;
+    for (int k = from; k < out.length; k++) {
+      a[2 * k] = tokens;
+      a[2 * k + 1] = bytes;
+    }
+    return a;
   }
 
   /// Whether any unmatched footnote reference was collected since the last
@@ -1237,6 +1260,61 @@ final class _SpanContext {
 
   /// Column of the GFM table cell being resolved.
   int activeTableColIndex = 0;
+
+  /// Starts capturing the open-block [HtmlTree] of the block whose inlines
+  /// resolve next, whose element is [tagId], and returns [tagId]. Called
+  /// under `resolveHtml` alone; [takeOpenBlockCapture] ends the capture.
+  @pragma('vm:prefer-inline')
+  int beginOpenBlockCapture(int tagId) {
+    _countHtmlResolutionStateWrite();
+    openBlockTagId = tagId;
+    captureOpenBlockTree = true;
+    lastOpenBlockTree = null;
+    return tagId;
+  }
+
+  /// Ends the capture [beginOpenBlockCapture] started: restores the fields
+  /// it set to their values between blocks and returns the captured tree.
+  @pragma('vm:prefer-inline')
+  HtmlTree? takeOpenBlockCapture() {
+    final HtmlTree? tree = lastOpenBlockTree;
+    lastOpenBlockTree = null;
+    openBlockTagId = htmlParagraphTagId;
+    captureOpenBlockTree = false;
+    return tree;
+  }
+
+  /// Restores [openBlockTagId], [captureOpenBlockTree] and
+  /// [lastOpenBlockTree] to their values between blocks.
+  ///
+  /// Only [beginOpenBlockCapture] sets them, under `resolveHtml`, and the
+  /// HTML pairing that reads them runs under `resolveHtml` alone, so a
+  /// resolver clears them at a reset only under `resolveHtml`.
+  @pragma('vm:prefer-inline')
+  void clearOpenBlockCapture() {
+    _countHtmlResolutionStateWrite();
+    openBlockTagId = htmlParagraphTagId;
+    captureOpenBlockTree = false;
+    lastOpenBlockTree = null;
+  }
+
+  /// Restores every field the HTML resolution of a block reads to its value
+  /// outside any block: the open-block capture ([clearOpenBlockCapture]),
+  /// the list context, the split blocks and the GFM table context.
+  ///
+  /// Only the HTML resolution reads these fields, and it runs under
+  /// `resolveHtml` alone, so a resolver clears them at a reset only under
+  /// `resolveHtml`.
+  @pragma('vm:prefer-inline')
+  void clearHtmlResolution() {
+    clearOpenBlockCapture();
+    inTightListItem = false;
+    activeListAncestry = ListAncestry.none;
+    pendingSplitBlocks = null;
+    tableHasBlockCells = false;
+    tableCellTrees = null;
+    activeTableBlockId = null;
+  }
 }
 
 /// The footnote citations an [_InlineResolver] tracks: the cited labels in
@@ -1365,18 +1443,25 @@ final class _InlineResolver {
   int _resolvedHeadingCount = 0;
   RegExp? _cachedAbbrPattern;
 
-  /// Resets the per-document totals. The carry flags are reset where a
-  /// carried resolution starts, in [resolveDocument], since only carried
-  /// resolution reads them; [_blockCreatedHeading] is cleared by its one
-  /// reader just before each block it checks.
+  /// Resets the per-document totals and, under `resolveHtml`, the open-block
+  /// capture (see [_SpanContext.clearOpenBlockCapture]). The carry flags are
+  /// reset where a carried resolution starts, in [resolveDocument], since
+  /// only carried resolution reads them; [_blockCreatedHeading] is cleared by
+  /// its one reader just before each block it checks.
   void resetCounters() {
+    _resetTotals();
+    if (options.resolveHtml) {
+      _sc.clearOpenBlockCapture();
+    }
+  }
+
+  /// Resets the per-document totals alone.
+  @pragma('vm:prefer-inline')
+  void _resetTotals() {
     _synthCounter = 0;
     _totalTokens = 0;
     _expandedOutputBytes = 0;
     _budgetTruncated = false;
-    _sc.openBlockTagId = htmlParagraphTagId;
-    _sc.captureOpenBlockTree = false;
-    _sc.lastOpenBlockTree = null;
   }
 
   /// Forgets the references collected so far and the line-lookup cursor.
@@ -1418,17 +1503,11 @@ final class _InlineResolver {
     _cachedAbbrPattern = null;
     _resolvedHeadingCount = 0;
     _sc.hasCustomHeadingSlugs = false;
-    _sc.openBlockTagId = htmlParagraphTagId;
-    _sc.captureOpenBlockTree = false;
-    _sc.lastOpenBlockTree = null;
-    _sc.inTightListItem = false;
-    _sc.activeListAncestry = ListAncestry.none;
-    _sc.pendingSplitBlocks = null;
-    _sc.tableHasBlockCells = false;
-    _sc.tableCellTrees = null;
-    _sc.activeTableBlockId = null;
+    if (options.resolveHtml) {
+      _sc.clearHtmlResolution();
+    }
     _resetUndefinedFootnoteContext();
-    resetCounters();
+    _resetTotals();
   }
 
   void resetForParagraph() {
@@ -1447,17 +1526,11 @@ final class _InlineResolver {
     _slugBatch = null;
     _cachedAbbrPattern = null;
     _sc.hasCustomHeadingSlugs = false;
-    _sc.openBlockTagId = htmlParagraphTagId;
-    _sc.captureOpenBlockTree = false;
-    _sc.lastOpenBlockTree = null;
-    _sc.inTightListItem = false;
-    _sc.activeListAncestry = ListAncestry.none;
-    _sc.pendingSplitBlocks = null;
-    _sc.tableHasBlockCells = false;
-    _sc.tableCellTrees = null;
-    _sc.activeTableBlockId = null;
+    if (options.resolveHtml) {
+      _sc.clearHtmlResolution();
+    }
     _resetUndefinedFootnoteReferences();
-    resetCounters();
+    _resetTotals();
   }
 
   _InlineScanner get scanner => _scanner ??= _InlineScanner(resolver: this);
@@ -2271,9 +2344,10 @@ final class _InlineResolver {
     _blockCreatedHeading = true;
     _resolvedHeadingCount++;
     final int headingTagId = htmlHeadingTagIdOf(raw.level);
-    _sc.openBlockTagId = headingTagId;
-    _sc.captureOpenBlockTree = options.resolveHtml;
-    _sc.lastOpenBlockTree = null;
+    final bool resolveHtml = options.resolveHtml;
+    if (resolveHtml) {
+      _sc.beginOpenBlockCapture(headingTagId);
+    }
     final List<MarkdownInlineNode> children = _resolveInline(
       raw.rawText,
       raw.span,
@@ -2281,10 +2355,9 @@ final class _InlineResolver {
       recordedTextMapBase(raw.span, raw.textStartRel, raw.textSegs),
       raw.textSegs,
     );
-    final HtmlTree? openBlockTree = _sc.lastOpenBlockTree;
-    _sc.lastOpenBlockTree = null;
-    _sc.openBlockTagId = htmlParagraphTagId;
-    _sc.captureOpenBlockTree = false;
+    final HtmlTree? openBlockTree = resolveHtml
+        ? _sc.takeOpenBlockCapture()
+        : null;
     if (openBlockTree != null &&
         openBlockTreeNeedsSplit(openBlockTree, containerTagId: headingTagId)) {
       // The converter counts the heading it builds for this one.
@@ -2487,22 +2560,21 @@ final class _InlineResolver {
       case RawFrontmatter():
         return raw.node;
       case RawParagraph():
-        final int expectedTagId = _sc.inTightListItem
-            ? htmlListItemTagId
+        final bool resolveHtml = options.resolveHtml;
+        final int expectedTagId = resolveHtml
+            ? _sc.beginOpenBlockCapture(
+                _sc.inTightListItem ? htmlListItemTagId : htmlParagraphTagId,
+              )
             : htmlParagraphTagId;
-        _sc.openBlockTagId = expectedTagId;
-        _sc.captureOpenBlockTree = options.resolveHtml;
-        _sc.lastOpenBlockTree = null;
         final List<MarkdownInlineNode> ch = _parseInlineString(
           raw.rawText,
           raw.span,
           recordedTextMapBase(raw.span, raw.textStartRel, raw.textSegs),
           raw.textSegs,
         );
-        final HtmlTree? openBlockTree = _sc.lastOpenBlockTree;
-        _sc.lastOpenBlockTree = null;
-        _sc.openBlockTagId = htmlParagraphTagId;
-        _sc.captureOpenBlockTree = false;
+        final HtmlTree? openBlockTree = resolveHtml
+            ? _sc.takeOpenBlockCapture()
+            : null;
         return _finishOpenParagraph(
           raw,
           ch,
@@ -2686,12 +2758,12 @@ final class _InlineResolver {
           contentIdentity: prev.contentIdentity,
         );
       case RawParagraph():
-        final int expectedTagId = _sc.inTightListItem
-            ? htmlListItemTagId
+        final bool resolveHtml = options.resolveHtml;
+        final int expectedTagId = resolveHtml
+            ? _sc.beginOpenBlockCapture(
+                _sc.inTightListItem ? htmlListItemTagId : htmlParagraphTagId,
+              )
             : htmlParagraphTagId;
-        _sc.openBlockTagId = expectedTagId;
-        _sc.captureOpenBlockTree = options.resolveHtml;
-        _sc.lastOpenBlockTree = null;
         final List<MarkdownInlineNode> ch = _parseInlineStringWithCarry(
           raw.rawText,
           raw.span,
@@ -2699,10 +2771,9 @@ final class _InlineResolver {
           recordedTextMapBase(raw.span, raw.textStartRel, raw.textSegs),
           raw.textSegs,
         );
-        final HtmlTree? openBlockTree = _sc.lastOpenBlockTree;
-        _sc.lastOpenBlockTree = null;
-        _sc.openBlockTagId = htmlParagraphTagId;
-        _sc.captureOpenBlockTree = false;
+        final HtmlTree? openBlockTree = resolveHtml
+            ? _sc.takeOpenBlockCapture()
+            : null;
         return _finishOpenParagraph(
           raw,
           ch,
@@ -3234,18 +3305,15 @@ final class _InlineResolver {
       endLine: line,
     );
     if (options.resolveHtml) {
-      _sc.openBlockTagId = _sc.activeTableRowIndex == 0
-          ? htmlTableHeaderTagId
-          : htmlTableDataTagId;
-      _sc.captureOpenBlockTree = true;
-      _sc.lastOpenBlockTree = null;
+      _sc.beginOpenBlockCapture(
+        _sc.activeTableRowIndex == 0
+            ? htmlTableHeaderTagId
+            : htmlTableDataTagId,
+      );
       final List<MarkdownInlineNode> inlines = carry == null
           ? _parseMapFreeTableCell(text, span)
           : _parseInlineStringWithCarry(text, span, carry, start, null);
-      final HtmlTree? cellTree = _sc.lastOpenBlockTree;
-      _sc.lastOpenBlockTree = null;
-      _sc.openBlockTagId = htmlParagraphTagId;
-      _sc.captureOpenBlockTree = false;
+      final HtmlTree? cellTree = _sc.takeOpenBlockCapture();
       return _finishOpenTableCell(inlines, cellTree, alignment, span);
     }
     return createFrozenTableCellNode(
@@ -3327,11 +3395,11 @@ final class _InlineResolver {
     );
     final Int32List? segs = builder.buildSegs(relativeTo: start);
     if (options.resolveHtml) {
-      _sc.openBlockTagId = _sc.activeTableRowIndex == 0
-          ? htmlTableHeaderTagId
-          : htmlTableDataTagId;
-      _sc.captureOpenBlockTree = true;
-      _sc.lastOpenBlockTree = null;
+      _sc.beginOpenBlockCapture(
+        _sc.activeTableRowIndex == 0
+            ? htmlTableHeaderTagId
+            : htmlTableDataTagId,
+      );
       final List<MarkdownInlineNode> inlines = _resolveInline(
         text,
         span,
@@ -3339,10 +3407,7 @@ final class _InlineResolver {
         start,
         segs,
       );
-      final HtmlTree? cellTree = _sc.lastOpenBlockTree;
-      _sc.lastOpenBlockTree = null;
-      _sc.openBlockTagId = htmlParagraphTagId;
-      _sc.captureOpenBlockTree = false;
+      final HtmlTree? cellTree = _sc.takeOpenBlockCapture();
       return _finishOpenTableCell(inlines, cellTree, alignment, span);
     }
     return createFrozenTableCellNode(
@@ -4644,6 +4709,30 @@ final DebugCounterSlot<DebugStepCount> _mapFreeTableCells =
 void _countMapFreeTableCell() {
   assert(() {
     _mapFreeTableCells.current?.count++;
+    return true;
+  }());
+}
+
+final DebugCounterSlot<DebugStepCount> _htmlResolutionStateWrites =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of times an
+/// inline resolver inside [action] wrote the state the HTML resolution of a
+/// block reads: each capture of a block's open-block tree, and each clear
+/// of that state at a reset (see `_SpanContext.beginOpenBlockCapture` and
+/// `_SpanContext.clearOpenBlockCapture`). A resolver whose options leave
+/// `resolveHtml` off writes none. Counted in debug builds only.
+@visibleForTesting
+(T, int) countHtmlResolutionStateWrites<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _htmlResolutionStateWrites.run(counter, action);
+  return (result, counter.count);
+}
+
+@pragma('vm:prefer-inline')
+void _countHtmlResolutionStateWrite() {
+  assert(() {
+    _htmlResolutionStateWrites.current?.count++;
     return true;
   }());
 }

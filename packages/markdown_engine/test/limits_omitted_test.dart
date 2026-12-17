@@ -4333,6 +4333,62 @@ void main() {
       }
     });
 
+    // A list holds its ordered and tight facts and its item count in one
+    // field. Mutations: let the count reach the ordered or tight bit, keep
+    // the frozen bit in what ==, hashCode or the content comparison
+    // compare, or drop a fact from a shifted copy or a rebind.
+    test('ordered, tight and the item count stay apart in every copy', () {
+      const String html = '<ul><li>a</li><li>b</li></ul>';
+      final ListNode source = listOf(html, const MarkdownOptions.github());
+      final List<ListNode> lists = <ListNode>[];
+      for (final bool ordered in <bool>[false, true]) {
+        for (final bool tight in <bool>[false, true]) {
+          for (final int count in <int>[0, 1, 2, 3, 1 << 27]) {
+            final ListNode list = createFrozenListNode(
+              blockId: source.blockId,
+              ordered: ordered,
+              start: source.start,
+              tight: tight,
+              delimiter: source.delimiter,
+              items: source.items,
+              span: source.span,
+              omittedItemCount: count,
+            );
+            final String reason = '$ordered $tight $count';
+            for (final ListNode copy in <ListNode>[
+              list,
+              list.shiftSpan(3, 1),
+              list.shiftSpan(3, 1).shiftSpan(-3, -1),
+              rebindFrozenListNode(list.shiftSpan(3, 1), blockId: 'x'),
+              rebindFrozenListNode(list, items: list.items),
+              rebindMatchedBlock(source, list) as ListNode,
+            ]) {
+              expect(copy.ordered, ordered, reason: reason);
+              expect(copy.tight, tight, reason: reason);
+              expect(copy.omittedItemCount, count, reason: reason);
+            }
+            // The shifted-back copy is not frozen; the list it came from is.
+            final ListNode back = list.shiftSpan(3, 1).shiftSpan(-3, -1);
+            expect(back, list, reason: reason);
+            expect(back.hashCode, list.hashCode, reason: reason);
+            expect(back.contentHash, list.contentHash, reason: reason);
+            expect(blockContentEqualsNoHash(back, list), isTrue);
+            lists.add(list);
+          }
+        }
+      }
+      for (int i = 0; i < lists.length; i++) {
+        for (int j = 0; j < lists.length; j++) {
+          expect(lists[i] == lists[j], i == j, reason: '$i $j');
+          expect(
+            blockContentEqualsNoHash(lists[i], lists[j]),
+            i == j,
+            reason: '$i $j',
+          );
+        }
+      }
+    });
+
     // The nesting rule moves the items past the tenth level onto the tenth
     // list, and the cap counts them where they land. Mutation: test the cap
     // after admitting an item (`y` is kept and no list holds a count).
