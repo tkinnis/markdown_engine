@@ -446,9 +446,11 @@ void main() {
         from: find.text('YAML'),
         to: find.textContaining('break inside note'),
       );
-      // A drag ends at the last character of the note; the back-link that
-      // Select All appends is not a selectable character.
-      expect(dragged, expected.replaceAll(' \u21A9', ''));
+      // The drag ends at the end of the note's text run, whose last
+      // characters are the back-link, so it copies the back-link as Select
+      // All does.
+      expect(dragged, expected);
+      expect(dragged, endsWith(' \u21A9'));
       expect(await _selectAllCopy(tester, focus), expected);
       // Mutation that fails this test: delete the atomic branch of
       // getSelectedContent, so the copy falls back to the card's leaf text.
@@ -515,7 +517,7 @@ void main() {
         from: find.text('Custom card Z'),
         to: find.textContaining('break inside note'),
       );
-      expect(dragged, expected.replaceAll(' \u21A9', ''));
+      expect(dragged, expected);
       // Mutation that fails this test: the builder's subtree is aligned to
       // the rendered text, which cannot place it.
     });
