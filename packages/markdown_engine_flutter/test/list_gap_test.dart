@@ -300,8 +300,8 @@ void main() {
         );
         expect(
           paraRect.top - bareRect.bottom,
-          closeTo(lm.looseItemSpacing, 0.5),
-          reason: 'bare text -> <p> inside same item takes looseItemSpacing',
+          closeTo(lightTheme.blockSpacing * lm.looseChildSpacingFactor, 0.01),
+          reason: 'bare text -> <p> inside same item takes the child spacing',
         );
         expect(
           lastRect.top - paraRect.bottom,
@@ -309,9 +309,9 @@ void main() {
           reason: '<p> -> tight item takes looseItemSpacing',
         );
 
-        // Mutation: set BlockGapContext.listItemChild looseItemSpacing to
-        // blockSpacing * looseChildSpacingFactor -> custom looseItemSpacing
-        // (14.0) is ignored and Bare -> <p>Para</p> drops to 7.8.
+        // Mutation: give a <p> inside an item listMetrics.looseItemSpacing as
+        // its margin against the item's other children -> custom
+        // looseItemSpacing (14.0) widens Bare -> <p>Para</p> to 14.0.
         const MarkdownThemeData customLooseTheme = MarkdownThemeData.light(
           listMetrics: MarkdownListMetrics(looseItemSpacing: 14.0),
         );
@@ -331,8 +331,18 @@ void main() {
         expect(
           tester.getRect(find.text('Para')).top -
               tester.getRect(find.text('Bare')).bottom,
+          closeTo(
+            customLooseTheme.blockSpacing *
+                customLooseTheme.listMetrics.looseChildSpacingFactor,
+            0.01,
+          ),
+          reason: 'children of one item keep the child spacing',
+        );
+        expect(
+          tester.getRect(find.text('Last')).top -
+              tester.getRect(find.text('Para')).bottom,
           closeTo(14.0, 0.5),
-          reason: 'in-item <p> margin tracks listMetrics.looseItemSpacing',
+          reason: '<p> -> next item tracks listMetrics.looseItemSpacing',
         );
       },
     );
@@ -544,9 +554,12 @@ void main() {
           closeTo(sliverAfterEmptyTop, 0.01),
         );
 
-        // Loose Markdown item with a nested list applies looseItemSpacing
-        // from the leading <p>-written paragraph, while the next item stays
+        // A loose Markdown item keeps the list's loose child spacing between
+        // its paragraph and its nested list, while the next item stays
         // separated by looseItemSpacing.
+        // Mutation: give a loose item's paragraph looseItemSpacing as its
+        // margin against the item's other children -> the paragraph to
+        // nested list gap grows from 6.5 to 8.0.
         const MarkdownThemeData compactTheme = MarkdownThemeData.light(
           fontSize: 15.0,
           blockSpacing: 10.0,
@@ -573,8 +586,12 @@ void main() {
         final Rect followingRect = tester.getRect(find.text('Following item'));
         expect(
           nestedChildRect.top - parentRect.bottom,
-          closeTo(compactTheme.listMetrics.looseItemSpacing, 0.5),
-          reason: 'loose item paragraph margin honors looseItemSpacing',
+          closeTo(
+            compactTheme.blockSpacing *
+                compactTheme.listMetrics.looseChildSpacingFactor,
+            0.01,
+          ),
+          reason: 'a Markdown loose item keeps its loose child spacing',
         );
         expect(
           followingRect.top - nestedChildRect.bottom,

@@ -264,16 +264,26 @@ final class BlockGapContext {
 
   /// Context for spacing child blocks inside one [ListItemNode] whose
   /// effective tightness is [itemTight].
+  ///
+  /// Every gap between an item's children is the list's child spacing,
+  /// [MarkdownListMetrics.tightChildSpacing] in a tight item and
+  /// `blockSpacing * looseChildSpacingFactor` in a loose one: a `<p>`-written
+  /// paragraph or loose block inside the item takes that spacing as its
+  /// margin, as two paragraphs of one loose Markdown item are spaced, while
+  /// [MarkdownListMetrics.looseItemSpacing] spaces it from the neighbouring
+  /// items. An explicit empty `<p></p>` between two children still adds
+  /// [MarkdownListMetrics.looseItemSpacing].
   BlockGapContext.listItemChild({
     required bool itemTight,
     required MarkdownThemeData theme,
   }) : this._(
          _BlockGapKind.listItemChild,
          unitSpacing: theme.blockSpacing,
-         looseItemSpacing: theme.listMetrics.looseItemSpacing,
-         floor: itemTight
-             ? theme.listMetrics.tightChildSpacing
-             : theme.blockSpacing * theme.listMetrics.looseChildSpacingFactor,
+         looseItemSpacing: _listChildSpacing(
+           itemTight: itemTight,
+           theme: theme,
+         ),
+         floor: _listChildSpacing(itemTight: itemTight, theme: theme),
          emptyParagraphMargin: theme.listMetrics.looseItemSpacing,
          previousItemTight: itemTight,
          nextItemTight: itemTight,
@@ -295,6 +305,13 @@ final class BlockGapContext {
          previousItemTight: previousItemTight,
          nextItemTight: nextItemTight,
        );
+
+  static double _listChildSpacing({
+    required bool itemTight,
+    required MarkdownThemeData theme,
+  }) => itemTight
+      ? theme.listMetrics.tightChildSpacing
+      : theme.blockSpacing * theme.listMetrics.looseChildSpacingFactor;
 
   final _BlockGapKind _kind;
 
