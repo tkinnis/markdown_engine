@@ -866,7 +866,7 @@ void main() {
     );
 
     testWidgets(
-      'Part A3: HtmlBlockNode re-runs diagramBuilder, codeBlockBuilder, and imageBuilder on shift while child node.span is SourceSpan.zero and spanOf provides enclosing HtmlBlockNode span',
+      'Part A3: HtmlBlockNode re-runs diagramBuilder, codeBlockBuilder, and imageBuilder on shift while child node.span lies inside the enclosing HtmlBlockNode span that spanOf provides',
       (WidgetTester tester) async {
         // Mutation that fails this test: omit HtmlBlockNode from
         // blockUsesConsumerPositionBuilder, or omit withSuppressNestedBlockScope()
@@ -893,21 +893,24 @@ void main() {
             if (node.language != 'graphviz') {
               return null;
             }
-            expect(node.span, equals(SourceSpan.zero));
+            final SourceSpan scope = MarkdownBlockScope.spanOf(ctx).value;
+            _expectInside(node.span, scope);
             diagramCalls++;
-            final int line = MarkdownBlockScope.spanOf(ctx).value.startLine;
+            final int line = scope.startLine;
             return Text('html-diagram-L$line');
           },
           codeBlockBuilder: (BuildContext ctx, CodeBlockNode node) {
-            expect(node.span, equals(SourceSpan.zero));
+            final SourceSpan scope = MarkdownBlockScope.spanOf(ctx).value;
+            _expectInside(node.span, scope);
             codeCalls++;
-            final int line = MarkdownBlockScope.spanOf(ctx).value.startLine;
+            final int line = scope.startLine;
             return Text('html-code-L$line');
           },
           imageBuilder: (BuildContext ctx, ImageNode node) {
-            expect(node.span, equals(SourceSpan.zero));
+            final SourceSpan scope = MarkdownBlockScope.spanOf(ctx).value;
+            _expectInside(node.span, scope);
             imageCalls++;
-            final int line = MarkdownBlockScope.spanOf(ctx).value.startLine;
+            final int line = scope.startLine;
             return Text('html-img-${node.destination}-L$line');
           },
         );
@@ -1231,7 +1234,7 @@ void main() {
           codeBlockBuilder: (BuildContext ctx, CodeBlockNode node) {
             final String literal = node.literal.trim();
             if (literal == 'htmlTopCode') {
-              expect(node.span, equals(SourceSpan.zero));
+              _expectInside(node.span, MarkdownBlockScope.spanOf(ctx).value);
             }
             return mountObserver('code:$literal', ctx);
           },
@@ -1247,7 +1250,7 @@ void main() {
           imageBuilder: (BuildContext ctx, ImageNode node) {
             if (node.destination == 'htmlTop.png' ||
                 node.destination == 'htmlNested.png') {
-              expect(node.span, equals(SourceSpan.zero));
+              _expectInside(node.span, MarkdownBlockScope.spanOf(ctx).value);
             }
             return mountObserver('image:${node.destination}', ctx);
           },
@@ -3214,4 +3217,15 @@ final class _SliverDocHostState extends State<_SliverDocHost> {
       ],
     );
   }
+}
+
+/// Expects [child] to lie inside [enclosing] by offset and by line: a node
+/// converted from an HTML block carries its document span, which falls within
+/// the span of the block that holds it.
+void _expectInside(SourceSpan child, SourceSpan enclosing) {
+  expect(child, isNot(equals(SourceSpan.zero)));
+  expect(child.startOffset, greaterThanOrEqualTo(enclosing.startOffset));
+  expect(child.endOffset, lessThanOrEqualTo(enclosing.endOffset));
+  expect(child.startLine, greaterThanOrEqualTo(enclosing.startLine));
+  expect(child.endLine, lessThanOrEqualTo(enclosing.endLine));
 }
