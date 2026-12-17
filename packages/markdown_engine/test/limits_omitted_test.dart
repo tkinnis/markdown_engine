@@ -9,6 +9,7 @@
 import 'dart:typed_data';
 
 import 'package:markdown_engine/markdown_engine.dart';
+import 'package:markdown_engine/src/ast.dart' show detailsDefaultSummaryLabel;
 import 'package:markdown_engine/src/block_parser.dart'
     show
         IncrementalBlockConvergenceResult,
@@ -516,6 +517,123 @@ void _expectStreamEqualsFull(
   _expectStreamedEqualsFull(engine, c.finish(), c.buffer, '$why finish');
 }
 
+// X past a bound, whichever way the element model classes it: inside
+// `<div><div><b><i>` under block and inline bounds of 1, and after 32 `div`s
+// and 64 `<b>` at the defaults.
+String _small(String x) => '<div><div><b><i>$x</i></b></div></div><p>after</p>';
+String _deep(String x) =>
+    '${_open('div', 32)}${_open('b', 64)}$x'
+    '${_close('b', 64)}${_close('div', 32)}<p>after</p>';
+final List<(String, MarkdownBudgets, String Function(String))> _places =
+    <(String, MarkdownBudgets, String Function(String))>[
+      (
+        'bounds of 1',
+        const MarkdownBudgets(maxHtmlBlockDepth: 1, maxHtmlInlineDepth: 1),
+        _small,
+      ),
+      ('the defaults', const MarkdownBudgets(), _deep),
+    ];
+
+/// The two readings every output case runs under: `resolveHtml` off, where
+/// a `div` is transparent, and GitHub's file view, where each kept `div` is
+/// an [AlignedBlockNode].
+const List<(String, MarkdownOptions)> _readings = <(String, MarkdownOptions)>[
+  ('resolveHtml off', MarkdownOptions()),
+  ('github', MarkdownOptions.github()),
+];
+
+/// [options] with [budgets] in place of its own.
+MarkdownOptions _withBudgets(
+  MarkdownOptions options,
+  MarkdownBudgets budgets,
+) => options.copyWith(budgets: budgets);
+
+/// The parse of [html] (one HTML block) under [options].
+MarkdownDocument _parseHtml(String html, MarkdownOptions options) =>
+    const MarkdownEngine().parse('$html\n', options: options);
+
+/// The blocks [doc]'s one HTML block resolves to.
+List<MarkdownBlockNode> _resolvedOf(MarkdownDocument doc) =>
+    (doc.blocks.single as HtmlBlockNode).resolvedBlocks;
+
+/// The rendered text of [doc]'s one HTML block.
+String _blockText(MarkdownDocument doc) =>
+    doc.renderedTextOf(doc.blocks.single).text;
+
+/// The blocks inside [levels] nested [T] blocks from [blocks], each the
+/// only block of its list.
+List<MarkdownBlockNode> _inside<T extends MarkdownBlockNode>(
+  List<MarkdownBlockNode> blocks,
+  int levels, {
+  required String reason,
+}) {
+  List<MarkdownBlockNode> at = blocks;
+  for (int i = 0; i < levels; i++) {
+    expect(at, hasLength(1), reason: '$reason: level ${i + 1}');
+    expect(at.single, isA<T>(), reason: '$reason: level ${i + 1}');
+    at = _childBlocks(at.single);
+  }
+  return at;
+}
+
+/// The rendered plain text of the whole of [doc].
+String _allText(MarkdownDocument doc) =>
+    doc.toPlainText(style: MarkdownTextStyle.rendered);
+
+/// The elements HTML writes with a start tag alone.
+const Set<String> _voidElements = <String>{
+  'area',
+  'base',
+  'br',
+  'col',
+  'embed',
+  'hr',
+  'img',
+  'input',
+  'link',
+  'meta',
+  'source',
+  'track',
+  'wbr',
+};
+
+/// Where [html], an export, fails to nest: an end tag that closes no open
+/// start tag, an end tag that closes a start tag other than the innermost
+/// open one (a start tag closed outside its parent), and a start tag still
+/// open at the end. Empty when every start tag closes inside its parent.
+List<String> _nestingErrors(String html) {
+  final List<String> problems = <String>[];
+  final List<String> open = <String>[];
+  for (final RegExpMatch tag in RegExp(
+    r'<(/?)([A-Za-z][A-Za-z0-9-]*)[^>]*>',
+  ).allMatches(html)) {
+    final String name = tag[2]!.toLowerCase();
+    if (_voidElements.contains(name)) {
+      continue;
+    }
+    if (tag[1]!.isEmpty) {
+      open.add(name);
+    } else if (open.isEmpty) {
+      problems.add('</$name> at ${tag.start} closes nothing');
+    } else if (open.last != name) {
+      problems.add('</$name> at ${tag.start} closes <${open.last}>');
+      open.removeLast();
+    } else {
+      open.removeLast();
+    }
+  }
+  for (final String name in open) {
+    problems.add('<$name> never closes');
+  }
+  return problems;
+}
+
+/// The texts of [inlines], each `**text**` where a [StrongNode] holds it.
+List<String> _styledTexts(List<MarkdownInlineNode> inlines) => <String>[
+  for (final MarkdownInlineNode inline in inlines)
+    inline is StrongNode ? '**${inline.toPlainText()}**' : inline.toPlainText(),
+];
+
 void main() {
   group('past-limit rule, tree', () {
     // An outer real `<ul><li>` opened inside 30 `div`s fills the block
@@ -925,24 +1043,6 @@ void main() {
       }
     });
 
-    // X past a bound, whichever way the element model classes it: inside
-    // `<div><div><b><i>` under block and inline bounds of 1, and after 32
-    // `div`s and 64 `<b>` at the defaults.
-    const MarkdownBudgets ones = MarkdownBudgets(
-      maxHtmlBlockDepth: 1,
-      maxHtmlInlineDepth: 1,
-    );
-    String small(String x) =>
-        '<div><div><b><i>$x</i></b></div></div><p>after</p>';
-    String deep(String x) =>
-        '${_open('div', 32)}${_open('b', 64)}$x'
-        '${_close('b', 64)}${_close('div', 32)}<p>after</p>';
-    final List<(String, MarkdownBudgets, String Function(String))> places =
-        <(String, MarkdownBudgets, String Function(String))>[
-          ('bounds of 1', ones, small),
-          ('the defaults', const MarkdownBudgets(), deep),
-        ];
-
     // Mutations: treat a removing tag past a bound like any skipped tag
     // (red: a marker and `secret`); read the predicate without the surface
     // (red: the `fileView` video keeps `secret`, or the `comment` one
@@ -961,7 +1061,7 @@ void main() {
             MarkdownBudgets budgets,
             String Function(String) at,
           )
-          in places) {
+          in _places) {
         // The axis: a non-removing tag in X's place is a skipped entry.
         final HtmlTree control = _tree(
           at('<span>secret</span>'),
@@ -1106,7 +1206,7 @@ void main() {
             MarkdownBudgets budgets,
             String Function(String) at,
           )
-          in places) {
+          in _places) {
         for (final String name in <String>['template', 'select', 'audio']) {
           for (final MarkdownGithubSurface surface
               in MarkdownGithubSurface.values) {
@@ -1139,6 +1239,726 @@ void main() {
             name == 'audio' ? 'secret after' : 'after',
             reason: '$where $name',
           );
+        }
+      }
+    });
+  });
+
+  group('past-limit rule, outputs', () {
+    // Mutation: count the root toward the block bound (red: 32 quotes keep
+    // 31 levels).
+    test('15, 32 and 40 nested blockquotes keep 15, 32 and 32 levels with '
+        'the text in the deepest', () {
+      for (final (String name, MarkdownOptions options) in _readings) {
+        for (final (int n, int levels) in <(int, int)>[
+          (15, 15),
+          (32, 32),
+          (40, 32),
+        ]) {
+          final String why = '$name, $n quotes';
+          final String html =
+              '${_open('blockquote', n)}deep${_close('blockquote', n)}';
+          final MarkdownDocument doc = _parseHtml(html, options);
+          final List<MarkdownBlockNode> deepest = _inside<BlockQuoteNode>(
+            _resolvedOf(doc),
+            levels,
+            reason: why,
+          );
+          expect(deepest, hasLength(1), reason: why);
+          expect(deepest.single, isA<ParagraphNode>(), reason: why);
+          expect(deepest.single.toPlainText(), 'deep', reason: why);
+          expect(_blockText(doc), 'deep', reason: why);
+          if (options.resolveHtml) {
+            // GitHub's file view writes every level the author wrote.
+            expect(doc.toHtml(), '$html\n', reason: why);
+          }
+        }
+      }
+    });
+
+    // Mutation: send start tags inside a skipped region to the insertion
+    // mode, so a skipped table's rows and cells are ignored (red: the cells
+    // join as `c1c2` in one paragraph).
+    test('a table opens inside 28 divs; inside 29 to 32 each cell is a '
+        'paragraph', () {
+      const String table = '<table><tr><td>c1</td><td>c2</td></tr></table>';
+      for (final (String name, MarkdownOptions options) in _readings) {
+        int kept(int n) => options.resolveHtml ? n : 0;
+        final MarkdownDocument open = _parseHtml(
+          '${_open('div', 28)}$table${_close('div', 28)}',
+          options,
+        );
+        final List<MarkdownBlockNode> inOpen = _inside<AlignedBlockNode>(
+          _resolvedOf(open),
+          kept(28),
+          reason: '$name, 28',
+        );
+        expect(inOpen.single, isA<TableNode>(), reason: '$name, 28');
+        expect(_blockText(open), 'c1\tc2', reason: '$name, 28');
+        for (int n = 29; n <= 32; n++) {
+          final String why = '$name, $n';
+          final String html = '${_open('div', n)}$table${_close('div', n)}';
+          final MarkdownDocument doc = _parseHtml(html, options);
+          final List<MarkdownBlockNode> inner = _inside<AlignedBlockNode>(
+            _resolvedOf(doc),
+            kept(n),
+            reason: why,
+          );
+          expect(inner.map((MarkdownBlockNode b) => b.runtimeType), <Type>[
+            ParagraphNode,
+            ParagraphNode,
+          ], reason: why);
+          expect(inner.map((MarkdownBlockNode b) => b.toPlainText()), <String>[
+            'c1',
+            'c2',
+          ], reason: why);
+          expect(_blockText(doc), 'c1\n\nc2', reason: why);
+          if (options.resolveHtml) {
+            expect(doc.toHtml(), '$html\n', reason: why);
+          }
+        }
+      }
+    });
+
+    // Mutation: drop the leaf rule so `pre`, `p` and `h2` past the bound
+    // are skipped like any block (red: the code text is a paragraph and the
+    // heading is no heading).
+    test('pre, p and h2 open inside 32 and 33 divs', () {
+      for (final (String name, MarkdownOptions options) in _readings) {
+        for (final int n in <int>[32, 33]) {
+          for (final (String leaf, Type type, String text)
+              in <(String, Type, String)>[
+                ('<pre>a\nb</pre>', CodeBlockNode, 'a\nb'),
+                ('<p>leaf</p>', ParagraphNode, 'leaf'),
+                ('<h2>Head</h2>', HeadingNode, 'Head'),
+              ]) {
+            final String why = '$name, $n, $leaf';
+            final MarkdownDocument doc = _parseHtml(
+              '${_open('div', n)}$leaf${_close('div', n)}',
+              options,
+            );
+            final List<MarkdownBlockNode> inner = _inside<AlignedBlockNode>(
+              _resolvedOf(doc),
+              options.resolveHtml ? 32 : 0,
+              reason: why,
+            );
+            expect(inner, hasLength(1), reason: why);
+            expect(inner.single.runtimeType, type, reason: why);
+            expect(_blockText(doc), text, reason: why);
+          }
+        }
+      }
+    });
+
+    // Mutation: give `ul` two levels of room for its items (red: inside 30
+    // `div`s the list does not open).
+    test('a list opens inside 30 divs; inside 31 and 32 each item is a '
+        'paragraph', () {
+      const String list = '<ul><li>one</li><li>two</li></ul>';
+      for (final (String name, MarkdownOptions options) in _readings) {
+        int kept(int n) => options.resolveHtml ? n : 0;
+        final MarkdownDocument open = _parseHtml(
+          '${_open('div', 30)}$list${_close('div', 30)}',
+          options,
+        );
+        final List<MarkdownBlockNode> inOpen = _inside<AlignedBlockNode>(
+          _resolvedOf(open),
+          kept(30),
+          reason: '$name, 30',
+        );
+        expect(inOpen.single, isA<ListNode>(), reason: '$name, 30');
+        expect((inOpen.single as ListNode).items, hasLength(2));
+        for (final int n in <int>[31, 32]) {
+          final String why = '$name, $n';
+          final String html = '${_open('div', n)}$list${_close('div', n)}';
+          final MarkdownDocument doc = _parseHtml(html, options);
+          final List<MarkdownBlockNode> inner = _inside<AlignedBlockNode>(
+            _resolvedOf(doc),
+            kept(n),
+            reason: why,
+          );
+          expect(inner.map((MarkdownBlockNode b) => b.runtimeType), <Type>[
+            ParagraphNode,
+            ParagraphNode,
+          ], reason: why);
+          expect(_blockText(doc), 'one\n\ntwo', reason: why);
+          if (options.resolveHtml) {
+            expect(doc.toHtml(), '$html\n', reason: why);
+          }
+        }
+      }
+    });
+
+    // Mutations: drop the sticky rule so a skipped table's rows and cells
+    // open or are ignored (red: the cells join in fewer paragraphs); keep
+    // an empty leaf for each skipped part (red: more blocks than cells).
+    test('a 2x2 table, bare, with a tbody and with a thead, opens inside '
+        '28 divs; inside 29 to 32 its cells are four paragraphs', () {
+      const String rows =
+          '<tr><td>1</td><td>2</td></tr><tr><td>3</td><td>4</td></tr>';
+      const String bare = '<table>$rows</table>';
+      for (final (String name, MarkdownOptions options) in _readings) {
+        int kept(int n) => options.resolveHtml ? n : 0;
+        for (final (String table, List<int> depths) in <(String, List<int>)>[
+          (bare, <int>[28, 29, 30, 31, 32]),
+          ('<table><tbody>$rows</tbody></table>', <int>[28, 29]),
+          (
+            '<table><thead><tr><th>1</th><th>2</th></tr></thead>'
+                '<tr><td>3</td><td>4</td></tr></table>',
+            <int>[28, 29],
+          ),
+        ]) {
+          for (final int n in depths) {
+            final String why = '$name, $n, $table';
+            final String html = '${_open('div', n)}$table${_close('div', n)}';
+            final MarkdownDocument doc = _parseHtml(html, options);
+            final List<MarkdownBlockNode> inner = _inside<AlignedBlockNode>(
+              _resolvedOf(doc),
+              kept(n),
+              reason: why,
+            );
+            if (n == 28) {
+              expect(inner.single, isA<TableNode>(), reason: why);
+              expect(_blockText(doc), '1\t2\n3\t4', reason: why);
+              continue;
+            }
+            expect(
+              inner.map((MarkdownBlockNode b) => b.runtimeType),
+              List<Type>.filled(4, ParagraphNode),
+              reason: why,
+            );
+            expect(
+              inner.map((MarkdownBlockNode b) => b.toPlainText()),
+              <String>['1', '2', '3', '4'],
+              reason: why,
+            );
+            expect(_blockText(doc), '1\n\n2\n\n3\n\n4', reason: why);
+            if (options.resolveHtml) {
+              expect(doc.toHtml(), '$html\n', reason: why);
+            }
+          }
+        }
+      }
+    });
+
+    // Mutation: drop the room rule for `details` (k = 0) (red: inside 31
+    // the `details` opens). A summary past the bound is a paragraph of its
+    // own, so no default summary label is drawn.
+    test('a ul of three items and a details open inside 30 divs; inside 31 '
+        'and 32 each item, the summary and the body are paragraphs', () {
+      const String list = '<ul><li>a</li><li>b</li><li>c</li></ul>';
+      const String details = '<details><summary>s</summary>body</details>';
+      for (final (String name, MarkdownOptions options) in _readings) {
+        int kept(int n) => options.resolveHtml ? n : 0;
+        for (final (String html, Type type, List<String> texts)
+            in <(String, Type, List<String>)>[
+              (list, ListNode, <String>['a', 'b', 'c']),
+              (details, DetailsBlockNode, <String>['s', 'body']),
+            ]) {
+          final MarkdownDocument open = _parseHtml(
+            '${_open('div', 30)}$html${_close('div', 30)}',
+            options,
+          );
+          expect(
+            _inside<AlignedBlockNode>(
+              _resolvedOf(open),
+              kept(30),
+              reason: '$name, 30, $html',
+            ).single.runtimeType,
+            type,
+            reason: '$name, 30, $html',
+          );
+          for (final int n in <int>[31, 32]) {
+            final String why = '$name, $n, $html';
+            final String wrapped = '${_open('div', n)}$html${_close('div', n)}';
+            final MarkdownDocument doc = _parseHtml(wrapped, options);
+            final List<MarkdownBlockNode> inner = _inside<AlignedBlockNode>(
+              _resolvedOf(doc),
+              kept(n),
+              reason: why,
+            );
+            expect(
+              inner.map((MarkdownBlockNode b) => b.runtimeType),
+              List<Type>.filled(texts.length, ParagraphNode),
+              reason: why,
+            );
+            expect(
+              inner.map((MarkdownBlockNode b) => b.toPlainText()),
+              texts,
+              reason: why,
+            );
+            expect(_blockText(doc), texts.join('\n\n'), reason: why);
+            expect(
+              _allText(doc),
+              isNot(contains(detailsDefaultSummaryLabel)),
+              reason: why,
+            );
+            if (options.resolveHtml) {
+              expect(doc.toHtml(), '$wrapped\n', reason: why);
+            }
+          }
+        }
+      }
+    });
+
+    // Mutation: `dl` k = 1 (red: inside 30 the `dl` opens and its term and
+    // definition are a definition list).
+    test('a dl, with and without div groups, opens inside 29 divs; inside '
+        '30 to 32 each term and definition is a paragraph', () {
+      for (final (String name, MarkdownOptions options) in _readings) {
+        int kept(int n) => options.resolveHtml ? n : 0;
+        for (final String dl in <String>[
+          '<dl><dt>t</dt><dd>d</dd></dl>',
+          '<dl><div><dt>t</dt><dd>d</dd></div></dl>',
+        ]) {
+          final MarkdownDocument open = _parseHtml(
+            '${_open('div', 29)}$dl${_close('div', 29)}',
+            options,
+          );
+          expect(
+            _inside<AlignedBlockNode>(
+              _resolvedOf(open),
+              kept(29),
+              reason: '$name, 29, $dl',
+            ).single,
+            isA<DefinitionListNode>(),
+            reason: '$name, 29, $dl',
+          );
+          for (final int n in <int>[30, 31, 32]) {
+            final String why = '$name, $n, $dl';
+            final String html = '${_open('div', n)}$dl${_close('div', n)}';
+            final MarkdownDocument doc = _parseHtml(html, options);
+            final List<MarkdownBlockNode> inner = _inside<AlignedBlockNode>(
+              _resolvedOf(doc),
+              kept(n),
+              reason: why,
+            );
+            expect(inner.map((MarkdownBlockNode b) => b.runtimeType), <Type>[
+              ParagraphNode,
+              ParagraphNode,
+            ], reason: why);
+            expect(
+              inner.map((MarkdownBlockNode b) => b.toPlainText()),
+              <String>['t', 'd'],
+              reason: why,
+            );
+            expect(_blockText(doc), 't\n\nd', reason: why);
+            if (options.resolveHtml) {
+              expect(doc.toHtml(), '$html\n', reason: why);
+            }
+          }
+        }
+      }
+    });
+
+    // Mutation: write a skipped region's text after the blocks around it
+    // (red: `deep` after `after`).
+    test('text before, inside and after 40 nested divs keeps its order', () {
+      final String html =
+          '<div>top${_open('div', 40)}deep${_close('div', 40)}after</div>';
+      for (final (String name, MarkdownOptions options) in _readings) {
+        final MarkdownDocument doc = _parseHtml(html, options);
+        final List<MarkdownBlockNode> inner = _inside<AlignedBlockNode>(
+          _resolvedOf(doc),
+          options.resolveHtml ? 1 : 0,
+          reason: name,
+        );
+        expect(inner.map((MarkdownBlockNode b) => b.runtimeType), <Type>[
+          ParagraphNode,
+          if (options.resolveHtml) AlignedBlockNode else ParagraphNode,
+          ParagraphNode,
+        ], reason: name);
+        expect(_blockText(doc), 'top\n\ndeep\n\nafter', reason: name);
+        if (options.resolveHtml) {
+          expect(doc.toHtml(), '$html\n', reason: name);
+        }
+      }
+    });
+
+    // Mutation: count phrasing elements toward the block bound (red: the
+    // link and the bold are plain text).
+    test('a link and a bold inside 32 divs keep their elements', () {
+      final String html =
+          '${_open('div', 32)}<a href="https://example.com/">link</a> '
+          '<b>bold</b>${_close('div', 32)}';
+      for (final (String name, MarkdownOptions options) in _readings) {
+        final MarkdownDocument doc = _parseHtml(html, options);
+        final ParagraphNode paragraph =
+            _inside<AlignedBlockNode>(
+                  _resolvedOf(doc),
+                  options.resolveHtml ? 32 : 0,
+                  reason: name,
+                ).single
+                as ParagraphNode;
+        expect(paragraph.children.first, isA<LinkNode>(), reason: name);
+        expect(
+          (paragraph.children.first as LinkNode).destination,
+          'https://example.com/',
+          reason: name,
+        );
+        expect(_styledTexts(paragraph.children), <String>[
+          'link',
+          ' ',
+          '**bold**',
+        ], reason: name);
+        expect(_blockText(doc), 'link bold', reason: name);
+        if (options.resolveHtml) {
+          expect(doc.toHtml(), '$html\n', reason: name);
+        }
+      }
+    });
+
+    // Under a block bound of 4, `<b>` takes no block level: a list inside a
+    // quote and a bold paragraph inside four `div`s keep their structure,
+    // and a list inside three `div`s, which needs a level for its items,
+    // gives a bold paragraph per item.
+    // Mutation: open a phrasing element only below the block bound (red:
+    // the paragraph inside four `div`s loses its bold).
+    test('phrasing elements take no level of the block bound', () {
+      const MarkdownBudgets four = MarkdownBudgets(maxHtmlBlockDepth: 4);
+      List<String> boldTexts(List<MarkdownBlockNode> blocks) => <String>[
+        for (final MarkdownBlockNode b in blocks)
+          ((b as ParagraphNode).children.single as StrongNode).children
+              .map((MarkdownInlineNode i) => (i as TextNode).text)
+              .join(),
+      ];
+
+      const String quoted =
+          '<blockquote><b><ul><li>one</li><li>two</li></ul></b></blockquote>';
+      final MarkdownDocument quote = _parseHtml(
+        quoted,
+        _withBudgets(const MarkdownOptions.github(), four),
+      );
+      final ListNode list =
+          _inside<BlockQuoteNode>(_resolvedOf(quote), 1, reason: 'quote').single
+              as ListNode;
+      expect(
+        boldTexts(<MarkdownBlockNode>[
+          for (final ListItemNode item in list.items) item.children.single,
+        ]),
+        <String>['one', 'two'],
+      );
+      expect(quote.toHtml(), '$quoted\n');
+
+      for (final (String name, MarkdownOptions options) in _readings) {
+        final MarkdownOptions bounded = _withBudgets(options, four);
+        final MarkdownDocument items = _parseHtml(
+          '<div><div><div><b><ul><li>one</li><li>two</li></ul></b>'
+          '</div></div></div>',
+          bounded,
+        );
+        final List<MarkdownBlockNode> inItems = _inside<AlignedBlockNode>(
+          _resolvedOf(items),
+          options.resolveHtml ? 3 : 0,
+          reason: '$name, list',
+        );
+        expect(boldTexts(inItems), <String>['one', 'two'], reason: name);
+        expect(_blockText(items), 'one\n\ntwo', reason: name);
+
+        const String leafHtml =
+            '<div><div><div><div><b><p>leaf</p></b></div></div></div></div>';
+        final MarkdownDocument leaf = _parseHtml(leafHtml, bounded);
+        final List<MarkdownBlockNode> inLeaf = _inside<AlignedBlockNode>(
+          _resolvedOf(leaf),
+          options.resolveHtml ? 4 : 0,
+          reason: '$name, leaf',
+        );
+        expect(boldTexts(inLeaf), <String>['leaf'], reason: name);
+
+        if (options.resolveHtml) {
+          // The `b` closes before the skipped list and reopens in each item.
+          expect(
+            items.toHtml(),
+            '<div><div><div><b></b><ul><li><b>one</b></li><li><b>two</b>'
+            '</li></ul></div></div></div>\n',
+          );
+          expect(leaf.toHtml(), '$leafHtml\n');
+        }
+      }
+    });
+
+    // The ordered stack past the bounds, written out: each skipped entry
+    // the builder closes, by an implied close, an end tag or the fragment
+    // end, writes its end marker, so every export nests. Mutations: pop a
+    // skipped entry without its end marker (red: the nesting check of every
+    // case, and the `span` of the case at both bounds is never closed);
+    // write a marker for an end tag that matches no open entry (red: a
+    // stray `</span>`).
+    test('exports past the bounds nest', () {
+      const MarkdownOptions github = MarkdownOptions.github();
+      final String outer = '${_open('div', 30)}<ul><li>';
+      final String outerEnd = '</li><li>outer2</li></ul>${_close('div', 30)}';
+      final String b64 = _open('b', 64);
+      final String b64End = _close('b', 64);
+      final String div32 = _open('div', 32);
+      final String div32End = _close('div', 32);
+      for (final (
+            String name,
+            String html,
+            MarkdownBudgets budgets,
+            String text,
+          )
+          in <(String, String, MarkdownBudgets, String)>[
+            (
+              'skipped items in a real item',
+              '$outer<ul><li>a<li>b</ul>$outerEnd',
+              const MarkdownBudgets(),
+              'a\n\nb\nouter2',
+            ),
+            (
+              'a skipped list in a skipped item in a real item',
+              '$outer<ul><li>a<ul><li>b</li></ul></li></ul>$outerEnd',
+              const MarkdownBudgets(),
+              'a\n\nb\nouter2',
+            ),
+            (
+              'a <tr> after deep content in a skipped cell',
+              '$outer<table><tr><td>$div32<tr><td>x</table>$outerEnd',
+              const MarkdownBudgets(),
+              'x\nouter2',
+            ),
+            (
+              'a <tr> after deep content in a real cell',
+              '<table><tr><td>$div32<tr><td>x</table>',
+              const MarkdownBudgets(),
+              '\nx',
+            ),
+            (
+              'a real <b> before a skipped <div>',
+              '$div32<b><div>x</b>y</div>z$div32End',
+              const MarkdownBudgets(),
+              'xy\n\nz',
+            ),
+            (
+              'a real <span dir="rtl"> before a skipped <div>',
+              '$div32<span dir="rtl"><div>x</div>y</span>$div32End',
+              const MarkdownBudgets(),
+              'x\n\ny',
+            ),
+            (
+              'a skipped <span> before a skipped <div> at both bounds',
+              '$div32$b64<span><div>x</div>y</span>z$b64End$div32End',
+              const MarkdownBudgets(),
+              'x\n\nyz',
+            ),
+            (
+              'an inline bound of 0',
+              '$div32<span><div>x</div>y</span>$div32End',
+              const MarkdownBudgets(maxHtmlInlineDepth: 0),
+              'x\n\ny',
+            ),
+            (
+              'an entry open at the fragment end',
+              '$div32<blockquote>a',
+              const MarkdownBudgets(),
+              'a',
+            ),
+          ]) {
+        final MarkdownDocument doc = _parseHtml(
+          html,
+          _withBudgets(github, budgets),
+        );
+        expect(_blockText(doc), text, reason: name);
+        expect(_nestingErrors(doc.toHtml()), isEmpty, reason: name);
+      }
+
+      // The adoption agency repairs the real `b` around the skipped `div`:
+      // `x` bold, `y` and `z` not, `z` in the 32nd `div`.
+      final MarkdownDocument repaired = _parseHtml(
+        '$div32<b><div>x</b>y</div>z$div32End',
+        github,
+      );
+      expect(
+        repaired.toHtml(),
+        '$div32<b></b><div><b>x</b>y</div>z$div32End\n',
+      );
+      final List<MarkdownBlockNode> deepest = _inside<AlignedBlockNode>(
+        _resolvedOf(repaired),
+        32,
+        reason: 'repaired',
+      );
+      expect(
+        deepest.map(
+          (MarkdownBlockNode b) => _styledTexts((b as ParagraphNode).children),
+        ),
+        <List<String>>[
+          <String>['**x**', 'y'],
+          <String>['z'],
+        ],
+      );
+
+      // At both bounds the `span` is skipped and closes before the skipped
+      // `div`; HTML5's reconstruction rebuilds three of the 64 `b`s (Noah's
+      // Ark) above the `div`'s content and after it.
+      final MarkdownDocument both = _parseHtml(
+        '$div32$b64<span><div>x</div>y</span>z$b64End$div32End',
+        github,
+      );
+      final String b3 = _open('b', 3);
+      final String b3End = _close('b', 3);
+      expect(
+        both.toHtml(),
+        '$div32$b64<span></span>$b64End<div>${b3}x$b3End</div>'
+        '${b3}yz$b3End$div32End\n',
+      );
+
+      // An inline bound of 0 skips the `span`, which closes before the
+      // skipped `div`.
+      expect(
+        _parseHtml(
+          '$div32<span><div>x</div>y</span>$div32End',
+          _withBudgets(github, const MarkdownBudgets(maxHtmlInlineDepth: 0)),
+        ).toHtml(),
+        '$div32<span></span><div>x</div>y$div32End\n',
+      );
+
+      // An entry open at the fragment end closes there, inside the 32nd
+      // `div`; GitHub's tag set drops a `section`, keeping its text.
+      expect(
+        _parseHtml('$div32<blockquote>a', github).toHtml(),
+        '$div32<blockquote>a\n</blockquote>$div32End\n',
+      );
+      expect(
+        _parseHtml('$div32<section>a', github).toHtml(),
+        '${div32}a\n$div32End\n',
+      );
+    });
+
+    // Mutation: treat a removing element past a bound like any skipped
+    // element (red: `secret` is drawn and exported).
+    test('elements removed with their content past a bound leave no text '
+        'in any output', () {
+      for (final (
+            String where,
+            MarkdownBudgets budgets,
+            String Function(String) at,
+          )
+          in _places) {
+        for (final MarkdownOptions options in <MarkdownOptions>[
+          MarkdownOptions(budgets: budgets),
+          MarkdownOptions(
+            resolveHtml: true,
+            gfmTagFilter: false,
+            htmlTagSet: MarkdownHtmlTagSet.engine,
+            budgets: budgets,
+          ),
+          _withBudgets(
+            const MarkdownOptions.github(),
+            budgets,
+          ).copyWith(gfmTagFilter: false),
+        ]) {
+          for (final String name in <String>['iframe', 'script']) {
+            for (final String body in <String>['secret', '</div></b>secret']) {
+              final String why =
+                  '$where, resolveHtml ${options.resolveHtml}, '
+                  '${options.htmlTagSet.name}, <$name>$body';
+              final MarkdownDocument doc = _parseHtml(
+                at('<$name>$body</$name>'),
+                options,
+              );
+              expect(_allText(doc), isNot(contains('secret')), reason: why);
+              if (options.resolveHtml) {
+                // With resolveHtml off the export is the source's, escaped.
+                expect(doc.toHtml(), isNot(contains('secret')), reason: why);
+              }
+              // `after` stays in the context it was written in, outside
+              // every `div`.
+              final MarkdownBlockNode last = _resolvedOf(doc).last;
+              expect(last, isA<ParagraphNode>(), reason: why);
+              expect(last.toPlainText(), 'after', reason: why);
+            }
+          }
+        }
+
+        const String video = '<video src="https://example.com/v.mp4">';
+        for (final String x in <String>[
+          '${video}secret</video>',
+          '$video<video></video>secret</video>',
+        ]) {
+          final MarkdownDocument fileView = _parseHtml(
+            at(x),
+            _withBudgets(const MarkdownOptions.github(), budgets),
+          );
+          expect(_allText(fileView), isNot(contains('secret')), reason: x);
+          expect(fileView.toHtml(), isNot(contains('secret')), reason: x);
+          expect(fileView.toHtml(), isNot(contains('<video')), reason: x);
+          expect(_allText(fileView), contains('after'), reason: x);
+
+          final MarkdownDocument comment = _parseHtml(
+            at(x),
+            _withBudgets(const MarkdownOptions.githubComment(), budgets),
+          );
+          expect(_allText(comment), contains('secret'), reason: x);
+          expect(_allText(comment), contains('after'), reason: x);
+          final String html = comment.toHtml();
+          final int start = html.indexOf(video);
+          final int text = html.indexOf('secret');
+          final int end = html.lastIndexOf('</video>');
+          expect(start, isNonNegative, reason: '$where $x: $html');
+          expect(text, greaterThan(start), reason: '$where $x: $html');
+          expect(end, greaterThan(text), reason: '$where $x: $html');
+        }
+      }
+    });
+
+    // Mutation: build no tree when the block bound is 0 (red: the fragment
+    // resolves to no block).
+    test('a block bound of 0 opens leaf blocks at the root and keeps every '
+        'word', () {
+      const MarkdownBudgets zero = MarkdownBudgets(
+        maxHtmlBlockDepth: 0,
+        maxHtmlInlineDepth: 0,
+      );
+      for (final (String name, MarkdownOptions options) in _readings) {
+        const String html = '<div><b>hello</b><p>world</p></div>';
+        final MarkdownDocument doc = _parseHtml(
+          html,
+          _withBudgets(options, zero),
+        );
+        final List<MarkdownBlockNode> blocks = _resolvedOf(doc);
+        expect(blocks.map((MarkdownBlockNode b) => b.runtimeType), <Type>[
+          ParagraphNode,
+          ParagraphNode,
+        ], reason: name);
+        // Plain text: the `b` past the inline bound adds no element.
+        expect(
+          blocks.map(
+            (MarkdownBlockNode b) =>
+                ((b as ParagraphNode).children.single as TextNode).text,
+          ),
+          <String>['hello', 'world'],
+          reason: name,
+        );
+        expect(_blockText(doc), 'hello\n\nworld', reason: name);
+        if (options.resolveHtml) {
+          expect(doc.toHtml(), '$html\n', reason: name);
+        }
+
+        final MarkdownDocument para = _parseHtml(
+          '<div><p>x</p></div>',
+          _withBudgets(options, const MarkdownBudgets(maxHtmlBlockDepth: 0)),
+        );
+        expect(_resolvedOf(para), hasLength(1), reason: name);
+        expect(_resolvedOf(para).single, isA<ParagraphNode>(), reason: name);
+        expect(_blockText(para), 'x', reason: name);
+      }
+    });
+
+    // Mutation: admit the first block without a check (red: `x` is
+    // drawn).
+    test('a fragment whose first block the block budget refuses draws no '
+        'text', () {
+      for (final (String name, MarkdownOptions options) in _readings) {
+        const String html = '<div><p>x</p></div>';
+        final MarkdownDocument doc = _parseHtml(
+          html,
+          _withBudgets(options, const MarkdownBudgets(maxHtmlBlocks: 0)),
+        );
+        expect(_resolvedOf(doc), isEmpty, reason: name);
+        expect(_blockText(doc), isEmpty, reason: name);
+        if (options.resolveHtml) {
+          // The block budget never changes the export.
+          expect(doc.toHtml(), '$html\n', reason: name);
         }
       }
     });

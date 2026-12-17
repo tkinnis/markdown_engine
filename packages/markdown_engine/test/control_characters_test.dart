@@ -722,11 +722,11 @@ void main() {
       });
 
       test('text after an inline bogus comment, a budget cut, a filtered '
-          'tag, the fallback text and a center anchor id', () {
+          'tag, text past the depth bounds and a center anchor id', () {
         // Mutations: drop the pass from the text after an inline bogus
-        // comment, the budget-cut leaf, a filtered tag or a tag past the
-        // depth limit kept as text, the plain-text fallback or the center
-        // anchor id.
+        // comment, the budget-cut leaf, a filtered tag, the text or an
+        // attribute of a tag past the inline depth bound, the text of a
+        // fragment past the block depth bound or the center anchor id.
         expect(
           engine.parse('x <!-->\u0001 y\n', options: opts).toHtml(),
           '<p>x $r y</p>\n',
@@ -757,23 +757,27 @@ void main() {
           ).whereType<TextNode>().map((TextNode t) => t.text).join(),
           'x <title a="$r"> y',
         );
-        expect(
-          engine
-              .parse(
-                'x <span><b title="\u0001">y</b></span> z\n',
-                options: opts.copyWith(
-                  budgets: const MarkdownBudgets(maxHtmlInlineDepth: 1),
-                ),
-              )
-              .toPlainText(style: MarkdownTextStyle.rendered),
-          'x <b title="$r">y z',
+        final MarkdownDocument pastInline = engine.parse(
+          'x <span><b title="\u0001">y\u0001</b></span> z\n',
+          options: opts.copyWith(
+            budgets: const MarkdownBudgets(maxHtmlInlineDepth: 1),
+          ),
         );
+        expect(
+          pastInline.toPlainText(style: MarkdownTextStyle.rendered),
+          'x y$r z',
+        );
+        expect(
+          pastInline.toHtml(),
+          '<p>x <span><b title="$r">y$r</b></span> z</p>\n',
+        );
+        // A block bound of 0 skips the `div`, and its text is a paragraph.
         expect(
           engine
               .parse(
                 '<div>a\u0001b</div>\n',
                 options: opts.copyWith(
-                  budgets: const MarkdownBudgets(maxHtmlBlocks: 0),
+                  budgets: const MarkdownBudgets(maxHtmlBlockDepth: 0),
                 ),
               )
               .toPlainText(style: MarkdownTextStyle.rendered),

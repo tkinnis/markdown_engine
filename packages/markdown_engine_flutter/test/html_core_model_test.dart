@@ -800,8 +800,9 @@ void main() {
       'renders corpus/github HTML core-model fixtures identically across '
       'MarkdownView, SliverMarkdownDocument, and MarkdownView.streaming',
       (WidgetTester tester) async {
-        // Mutation that must fail this test: Ignoring document.options.effectiveBudgets
-        // or dropping single-pass fallbackPlainText under default maxHtmlBlockDepth: 32.
+        // Mutation that must fail this test: ignoring
+        // document.options.effectiveBudgets, or drawing a fragment past the
+        // default maxHtmlBlockDepth (32) as a muted run of its text.
         const MarkdownThemeData theme = MarkdownThemeData.light();
         const MarkdownEngine engine = MarkdownEngine();
 
@@ -3094,6 +3095,97 @@ void main() {
         }
       },
     );
+    // An HTML block nested past the block bound draws its blocks, never a
+    // run of its text: the text of 40 nested quotes in the deepest of 32
+    // drawn quotes, in the quote colour, and bold text inside 35 `div`s in
+    // bold body text. The bound drops no text, so no omission notice is
+    // drawn.
+    // Mutation: draw a fragment past the bound as a muted run of its text
+    // (red: the quote text sits at the start edge in the muted colour and
+    // the bold text loses its weight).
+    testWidgets('an HTML block past the block bound draws its blocks', (
+      WidgetTester tester,
+    ) async {
+      tester.view.physicalSize = const Size(4000, 1600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      const Color quoteColor = Color(0xFF123456);
+      final MarkdownThemeData theme = const MarkdownThemeData.light().copyWith(
+        blockquoteForeground: quoteColor,
+      );
+      final MarkdownBlockMetrics bm = theme.blockMetrics;
+      final String source =
+          '${'<blockquote>' * 40}<p>Deep quote text</p>'
+          '${'</blockquote>' * 40}\n\n'
+          '${'<div>' * 35}<b>Deep bold text</b>${'</div>' * 35}\n';
+
+      TextStyle styleOf(String text) {
+        final Text widget = tester.widget<Text>(find.text(text));
+        TextStyle? found;
+        void walk(InlineSpan? span, TextStyle inherited) {
+          if (span is! TextSpan) {
+            return;
+          }
+          final TextStyle merged = inherited.merge(span.style);
+          if (span.text == text) {
+            found = merged;
+          }
+          for (final InlineSpan child in span.children ?? <InlineSpan>[]) {
+            walk(child, merged);
+          }
+        }
+
+        final TextStyle base = widget.style ?? const TextStyle();
+        if (widget.textSpan == null) {
+          return base;
+        }
+        walk(widget.textSpan, base);
+        expect(found, isNotNull, reason: 'no span "$text"');
+        return found!;
+      }
+
+      for (final MarkdownOptions options in const <MarkdownOptions>[
+        MarkdownOptions(),
+        MarkdownOptions.github(),
+      ]) {
+        final String label = 'resolveHtml ${options.resolveHtml}';
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MarkdownTheme(
+                data: theme,
+                child: MarkdownView(
+                  source,
+                  options: options,
+                  selectable: false,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(find.text('Deep quote text'), findsOneWidget, reason: label);
+        final TextStyle quote = styleOf('Deep quote text');
+        expect(quote.color, quoteColor, reason: label);
+        expect(
+          tester.getTopLeft(find.text('Deep quote text')).dx,
+          // The deepest quote draws its bar and inset inside the text's own
+          // box, so the text starts past the other 31.
+          greaterThanOrEqualTo(
+            31 * (bm.blockquoteBorderWidth + bm.blockquotePaddingStart),
+          ),
+          reason: '$label: inside 32 drawn quotes',
+        );
+
+        expect(find.text('Deep bold text'), findsOneWidget, reason: label);
+        final TextStyle bold = styleOf('Deep bold text');
+        expect(bold.fontWeight, FontWeight.w700, reason: label);
+        expect(bold.color, theme.foreground, reason: label);
+
+        expect(find.textContaining('omitted'), findsNothing, reason: label);
+      }
+    });
   });
 
   group('margin collapse across anonymous paragraphs, empty paragraphs, and transparent divs', () {

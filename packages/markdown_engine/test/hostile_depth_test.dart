@@ -1,9 +1,12 @@
 // Deeply nested HTML: the shapes the past-limit rule gives at the default
-// HTML depth bounds.
+// HTML depth bounds, and the walkers that finish on the deepest AST those
+// bounds allow.
 //
 // Each test names the mutation that fails it.
-import 'package:markdown_engine/markdown_engine.dart'
-    show MarkdownBudgets, MarkdownGithubSurface;
+import 'dart:isolate';
+
+import 'package:markdown_engine/markdown_engine.dart';
+import 'package:markdown_engine/src/ast.dart' show childBlockListsOf;
 import 'package:markdown_engine/src/html_block_parser.dart'
     show
         HtmlBuilderFacts,
@@ -13,6 +16,7 @@ import 'package:markdown_engine/src/html_block_parser.dart'
         HtmlTokenProfile,
         HtmlTree,
         buildHtmlTree,
+        countHtmlTreeBuilderStackVisits,
         debugHtmlSkippedTagOf,
         htmlTagNameOf;
 import 'package:test/test.dart';
@@ -83,6 +87,93 @@ const List<HtmlTokenProfile> _profiles = <HtmlTokenProfile>[
   HtmlTokenProfile.html5,
   HtmlTokenProfile.legacy,
 ];
+
+/// The deepest nesting of [blocks]: one level per block, per resolved HTML
+/// block and per inline element, walked with an explicit stack so that the
+/// count itself never runs out of stack.
+int _astDepth(List<MarkdownBlockNode> blocks) {
+  int deepest = 0;
+  final List<(Object, int)> pending = <(Object, int)>[
+    for (final MarkdownBlockNode block in blocks) (block, 1),
+  ];
+  while (pending.isNotEmpty) {
+    final (Object node, int depth) = pending.removeLast();
+    if (depth > deepest) {
+      deepest = depth;
+    }
+    switch (node) {
+      case HtmlBlockNode():
+        for (final MarkdownBlockNode child in node.resolvedBlocks) {
+          pending.add((child, depth + 1));
+        }
+      case ParagraphNode():
+        for (final MarkdownInlineNode child in node.children) {
+          pending.add((child, depth + 1));
+        }
+      case HeadingNode():
+        for (final MarkdownInlineNode child in node.children) {
+          pending.add((child, depth + 1));
+        }
+      case MarkdownBlockNode():
+        for (final List<MarkdownBlockNode> list in childBlockListsOf(node)) {
+          for (final MarkdownBlockNode child in list) {
+            pending.add((child, depth + 1));
+          }
+        }
+      case MarkdownInlineNode():
+        final List<MarkdownInlineNode> children = switch (node) {
+          StrongNode() => node.children,
+          EmphasisNode() => node.children,
+          StrikethroughNode() => node.children,
+          HighlightNode() => node.children,
+          SubscriptNode() => node.children,
+          SuperscriptNode() => node.children,
+          LinkNode() => node.children,
+          ImageNode() => node.children,
+          AbbrInlineNode() => node.children,
+          KbdInlineNode() => node.children,
+          AnchorInlineNode() => node.children,
+          _ => const <MarkdownInlineNode>[],
+        };
+        for (final MarkdownInlineNode child in children) {
+          pending.add((child, depth + 1));
+        }
+    }
+  }
+  return deepest;
+}
+
+/// Runs every document walker over the parse of [source] under [options]
+/// and returns the deepest nesting of its AST and how many HTML blocks it
+/// holds at any depth.
+(int, int) _walkEverything(String source, MarkdownOptions options) {
+  final MarkdownDocument doc = const MarkdownEngine().parse(
+    source,
+    options: options,
+  );
+  doc.toHtml();
+  doc.toPlainText(style: MarkdownTextStyle.rendered);
+  doc.toPlainText(style: MarkdownTextStyle.source);
+  doc.toJson();
+  doc.outline;
+  doc.remoteImageAddresses;
+  for (final MarkdownBlockNode block in doc.blocks) {
+    doc.renderedTextOf(block);
+  }
+  int htmlBlocks = 0;
+  List<MarkdownBlockNode> level = doc.blocks;
+  while (level.isNotEmpty) {
+    final MarkdownBlockNode first = level.first;
+    if (first is HtmlBlockNode) {
+      htmlBlocks++;
+    }
+    level = <MarkdownBlockNode>[
+      for (final List<MarkdownBlockNode> list in childBlockListsOf(first))
+        ...list,
+    ];
+  }
+  return (_astDepth(doc.blocks), htmlBlocks);
+}
 
 void main() {
   group('builder shapes', () {
@@ -363,6 +454,103 @@ void main() {
             '${'<optgroup><option>' * n}${'</select>' * n}',
         '</select> past alternating optgroup and option entries',
       );
+    });
+  });
+
+  group('stack visits past the bounds', () {
+    // 32 `div`s fill the block bound; the `table`, its row and cell, and
+    // 10,000 `<section><article>` pairs are skipped runs, and each of the
+    // 30,000 `</div>` checks for a `div` in scope past them. The builder's
+    // searches read the real elements and the indexes of the skipped runs,
+    // never the runs between, so the entries they read stay within a
+    // constant per token.
+    // Mutation: answer a scope check by walking the skipped runs down from
+    // the top (red: each `</div>` reads 20,000 runs).
+    test('the builder reads a constant number of stack entries per token', () {
+      const int pairs = 10000;
+      final String html =
+          '${'<div>' * 32}<table><tr><td>'
+          '${'<section><article>' * pairs}${'</div>' * 30000}x';
+      final int tokens = '<'.allMatches(html).length + 1;
+      for (final HtmlTokenProfile profile in _profiles) {
+        final (HtmlTree tree, int visits) = countHtmlTreeBuilderStackVisits(
+          () => _tree(html, profile),
+        );
+        // The guard on the axis: every run is open when the end tags come,
+        // so the deepest `div` holds the start markers, then `x`, then the
+        // end markers the fragment end writes.
+        final List<String> kids = _kids(_nth(tree.root, tree, 'div', 32), tree);
+        expect(kids, hasLength(2 * (3 + 2 * pairs) + 1), reason: '$profile');
+        expect(kids.take(3), <String>['[<table>]', '[<tr>]', '[<td>]']);
+        expect(kids[3 + 2 * pairs], '"x"', reason: '$profile');
+        expect(visits, greaterThan(tokens), reason: '$profile');
+        expect(
+          visits,
+          lessThan(
+            tokens *
+                (MarkdownBudgets.defaultMaxHtmlBlockDepth +
+                    MarkdownBudgets.defaultMaxHtmlInlineDepth),
+          ),
+          reason: '$profile: $visits entries read for $tokens tokens',
+        );
+      }
+    });
+  });
+
+  group('walkers at the deepest AST', () {
+    // The deepest Markdown nesting the parse allows (64 quotes, and 22
+    // quotes around 21 lists), holding the deepest HTML the builder allows
+    // and far more: 45,000 `div`s and 10,000 `<b>`, and a table, 10,000
+    // `<section><article>` pairs and 30,000 `</div>` after 32 `div`s. Each
+    // AST nests at most the three bounds plus a constant, and every walker
+    // finishes on a background isolate.
+    // Mutation: open every element past the bounds (red: the AST nests one
+    // level per element, past the bound, or a walker runs out of stack).
+    test('every walker finishes on the deepest AST the bounds allow', () async {
+      const MarkdownBudgets bounds = MarkdownBudgets();
+      const int bound =
+          MarkdownBudgets.defaultMaxNestingDepth +
+          MarkdownBudgets.defaultMaxHtmlBlockDepth +
+          MarkdownBudgets.defaultMaxHtmlInlineDepth +
+          8;
+      final List<(String, int, int)> results = await Isolate.run(() {
+        final List<String> containers = <String>[
+          '> ' * bounds.maxNestingDepth,
+          '${'> - ' * 21}> ',
+        ];
+        final List<String> html = <String>[
+          '${'<div>' * 45000}${'<b>' * 10000}deep',
+          '${'<div>' * 32}<table><tr><td>'
+              '${'<section><article>' * 10000}${'</div>' * 30000}x',
+        ];
+        return <(String, int, int)>[
+          for (final MarkdownOptions options in const <MarkdownOptions>[
+            MarkdownOptions(),
+            MarkdownOptions.github(),
+          ])
+            for (int c = 0; c < containers.length; c++)
+              for (int h = 0; h < html.length; h++)
+                switch (_walkEverything(
+                  '${containers[c]}${html[h]}\n',
+                  options,
+                )) {
+                  (final int depth, final int htmlBlocks) => (
+                    'containers $c, html $h, resolveHtml '
+                        '${options.resolveHtml}',
+                    depth,
+                    htmlBlocks,
+                  ),
+                },
+        ];
+      });
+      expect(results, hasLength(8));
+      for (final (String name, int depth, int htmlBlocks) in results) {
+        // The guard on the axis: the HTML block sits inside the deepest
+        // Markdown nesting and nests below it.
+        expect(htmlBlocks, 1, reason: name);
+        expect(depth, greaterThan(bounds.maxNestingDepth), reason: name);
+        expect(depth, lessThanOrEqualTo(bound), reason: name);
+      }
     });
   });
 }

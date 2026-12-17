@@ -872,9 +872,8 @@ void main() {
       );
 
       // html-deep-fragment-cap (40 nested <div>s) caps tree construction at
-      // maxHtmlBlockDepth (32) while keeping the leaf <p> intact rather than
-      // falling back to plain text; under default resolveHtml: false, plain
-      // <div> elements unwrap to the preserved ParagraphNode.
+      // maxHtmlBlockDepth (32) and keeps the text as a paragraph; under
+      // default resolveHtml: false, plain <div> elements unwrap to it.
       final String deepFixture = _readGithubFixture(
         'html-deep-fragment-cap.md',
       );
@@ -885,10 +884,6 @@ void main() {
       expect(
         deepDefaultHtml.resolvedBlocks.single.toPlainText(),
         'Deeply nested HTML block content past 32 levels',
-      );
-      expect(
-        resolveHtmlBlockFragment(deepDefaultHtml).fallbackPlainText,
-        isEmpty,
       );
 
       final HtmlBlockNode deepRaisedHtml =
@@ -1401,10 +1396,10 @@ void main() {
     });
 
     // Mutation: terminate CDATA or processing instructions on the first `>`
-    // in `_HtmlTokenizer.step` instead of `]]>` / `?>` -> `fallbackPlainText`
-    // leaks `' cdata block\n]]>'` and `' b ?>'`.
-    test('CDATA and processing instructions with internal > yield empty '
-        'fallbackPlainText', () {
+    // in `_HtmlTokenizer.step` instead of `]]>` / `?>` -> the blocks gain
+    // `' cdata block\n]]>'` and `' b ?>'` as text.
+    test('CDATA and processing instructions with internal > resolve to no '
+        'block', () {
       final String htmlBlocksFixture = readCorpusFile(
         'extensions/html_blocks.md',
       );
@@ -1419,13 +1414,11 @@ void main() {
         cdataBlock,
       );
       expect(cdataFrag.blocks, isEmpty);
-      expect(cdataFrag.fallbackPlainText, isEmpty);
 
       final MarkdownDocument piDoc = engine.parse('<?pi a > b ?>\n');
       final HtmlBlockNode piBlock = piDoc.blocks.single as HtmlBlockNode;
       final ResolvedHtmlFragment piFrag = resolveHtmlBlockFragment(piBlock);
       expect(piFrag.blocks, isEmpty);
-      expect(piFrag.fallbackPlainText, isEmpty);
     });
 
     // Mutation: emit `\t` for covered colspan filler slots in
@@ -1812,7 +1805,7 @@ void main() {
     //     legacy profile -> `line2 ?>` and `line2]]>` are read as text beside
     //     the paragraph.
     // (c) Skip an unclosed CDATA section or processing instruction to its
-    //     first `>` -> ` b` leaks into `fallbackPlainText`.
+    //     first `>` -> ` b` becomes a block's text.
     test('tracks line deltas across multi-line PI and CDATA blocks, and with '
         'resolveHtml off ends them at ?> and ]]> past a > and discards them '
         'unclosed at the end', () {
@@ -1878,7 +1871,6 @@ void main() {
         unclosedPi,
       );
       expect(unclosedPiFrag.blocks, isEmpty);
-      expect(unclosedPiFrag.fallbackPlainText, isEmpty);
 
       final HtmlBlockNode unclosedCdata =
           engine.parse('<![CDATA[a > b').blocks.single as HtmlBlockNode;
@@ -1886,7 +1878,6 @@ void main() {
         unclosedCdata,
       );
       expect(unclosedCdataFrag.blocks, isEmpty);
-      expect(unclosedCdataFrag.fallbackPlainText, isEmpty);
     });
 
     // HTML5 tree construction fosters text and elements met in a table

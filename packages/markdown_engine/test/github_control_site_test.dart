@@ -454,7 +454,7 @@ final List<PlacedControl> placedControls = <PlacedControl>[
     ast: <String>['a${fffd}b'],
   ),
   placed(
-    'a reference in the plain text of a fragment past the depth budget',
+    'a reference in a fragment past the block depth bound',
     '<div>a&#1;b <b>c</b></div>\n',
     options: (MarkdownOptions o) =>
         o.copyWith(budgets: const MarkdownBudgets(maxHtmlBlockDepth: 1)),

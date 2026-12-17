@@ -383,10 +383,10 @@ void main() {
   });
 
   group('HTML depth admission owned solely by tree construction', () {
-    // Mutation: restore `if (depth >= budgets.maxHtmlBlockDepth) return null;`
-    // in `_appendBlockElement` (red: inner TableNode, CodeBlockNode, and deep
-    // text vanish or fall back to fallbackPlainText).
-    test('depth shapes stay structured without fallback plain text', () {
+    // Mutation: return no block from `_appendBlockElement` at
+    // `budgets.maxHtmlBlockDepth` levels of its own count (red: the inner
+    // TableNode, CodeBlockNode and deep text vanish).
+    test('depth shapes stay structured past the block bound', () {
       int quoteDepth(MarkdownBlockNode node) {
         int count = 0;
         MarkdownBlockNode cur = node;
@@ -403,13 +403,11 @@ void main() {
           '${'<blockquote>' * 32}deep${'</blockquote>' * 32}\n';
       final HtmlBlockNode q32Html = _htmlBlock(quotes32);
       expect(quoteDepth(q32Html.resolvedBlocks.single), 32);
-      expect(resolveHtmlBlockFragment(q32Html).fallbackPlainText, isEmpty);
 
       final String quotes40 =
           '${'<blockquote>' * 40}deep${'</blockquote>' * 40}\n';
       final HtmlBlockNode q40Html = _htmlBlock(quotes40);
       expect(quoteDepth(q40Html.resolvedBlocks.single), 32);
-      expect(resolveHtmlBlockFragment(q40Html).fallbackPlainText, isEmpty);
 
       MarkdownBlockNode unwrapDivs(MarkdownBlockNode block) {
         MarkdownBlockNode cur = block;
@@ -428,7 +426,6 @@ void main() {
       );
       expect(innerTable, isA<TableNode>());
       expect(innerTable.toPlainText(), 'cell');
-      expect(resolveHtmlBlockFragment(tableHtml).fallbackPlainText, isEmpty);
 
       final String preIn32Divs =
           '${'<div>' * 32}<pre>verbatim\nline</pre>${'</div>' * 32}\n';
@@ -438,7 +435,6 @@ void main() {
       );
       expect(innerPre, isA<CodeBlockNode>());
       expect((innerPre as CodeBlockNode).literal, 'verbatim\nline');
-      expect(resolveHtmlBlockFragment(preHtml).fallbackPlainText, isEmpty);
 
       // With maxHtmlBlockDepth: 12, 15 nested quotes keep 12 BlockQuoteNodes
       // with deep text flowing into the 12th container.
@@ -449,7 +445,6 @@ void main() {
           '${'<blockquote>' * 15}deep${'</blockquote>' * 15}\n';
       final HtmlBlockNode q15Html = _htmlBlock(quotes15, options: depth12);
       expect(quoteDepth(q15Html.resolvedBlocks.single), 12);
-      expect(resolveHtmlBlockFragment(q15Html).fallbackPlainText, isEmpty);
     });
   });
 

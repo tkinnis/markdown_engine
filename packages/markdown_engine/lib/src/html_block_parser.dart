@@ -25,7 +25,6 @@ final class ResolvedHtmlFragment {
   /// Creates a [ResolvedHtmlFragment].
   const ResolvedHtmlFragment({
     required this.blocks,
-    this.fallbackPlainText = '',
     this.hasHeadings = false,
     this.maxUlDepth = 0,
     this.maxOlDepth = 0,
@@ -43,10 +42,6 @@ final class ResolvedHtmlFragment {
 
   /// Frozen top-level AST blocks (`HtmlBlockNode.resolvedBlocks`).
   final List<MarkdownBlockNode> blocks;
-
-  /// Trimmed entity-decoded plain text from post-comment/post-dangerous-tag
-  /// text tokens when [blocks] is empty, or `''` otherwise.
-  final String fallbackPlainText;
 
   /// Whether [blocks] contains at least one [HeadingNode] at any depth.
   final bool hasHeadings;
@@ -379,40 +374,30 @@ ResolvedHtmlFragment _parseHtmlBlockFragmentBody(
     }
   }
   final MarkdownBudgets budgets = options.effectiveBudgets;
-  if (budgets.maxHtmlBlockDepth > 0 && budgets.maxHtmlBlocks > 0) {
-    // Under resolveHtml GitHub's pipeline builds and filters the tree; with
-    // it off the legacy profile builds it, with no filter. Every node
-    // records its literal offsets, and its lines when the fragment's spans
-    // are tracked.
-    final HtmlTree tree = options.resolveHtml
-        ? resolveHtmlTree(
-            parseSource,
-            options,
-            trackLines: trackSpans,
-            controlFree: controlFree,
-            inheritedListAncestry: inheritedListAncestry,
-          )
-        : buildHtmlTree(
-            parseSource,
-            profile: HtmlTokenProfile.legacy,
-            gfmTagFilter: false,
-            facts: HtmlBuilderFacts.legacy,
-            budgets: budgets,
-            surface: null,
-            trackLines: trackSpans,
-            controlFree: controlFree,
-          );
-    if (tree.root.children.isEmpty) {
-      return options.resolveHtml
-          ? ResolvedHtmlFragment(
-              blocks: emptyFrozenBlockList,
-              inheritedListAncestry: inheritedListAncestry,
-              headingBindings:
-                  const <({HtmlElement element, List<int> path})>[],
-              tree: tree,
-            )
-          : ResolvedHtmlFragment.empty;
-    }
+  // Under resolveHtml GitHub's pipeline builds and filters the tree; with it
+  // off the legacy profile builds it, with no filter. Every node records its
+  // literal offsets, and its lines when the fragment's spans are tracked.
+  // The builder alone applies the HTML depth bounds: past them it skips
+  // elements and keeps their content, so the tree holds every word.
+  final HtmlTree tree = options.resolveHtml
+      ? resolveHtmlTree(
+          parseSource,
+          options,
+          trackLines: trackSpans,
+          controlFree: controlFree,
+          inheritedListAncestry: inheritedListAncestry,
+        )
+      : buildHtmlTree(
+          parseSource,
+          profile: HtmlTokenProfile.legacy,
+          gfmTagFilter: false,
+          facts: HtmlBuilderFacts.legacy,
+          budgets: budgets,
+          surface: null,
+          trackLines: trackSpans,
+          controlFree: controlFree,
+        );
+  if (tree.root.children.isNotEmpty) {
     final _HtmlAstBuilder builder = _HtmlAstBuilder(
       parentBlockId: parentBlockId,
       options: options,
@@ -432,27 +417,17 @@ ResolvedHtmlFragment _parseHtmlBlockFragmentBody(
     if (converted != null) {
       return converted;
     }
-    if (options.resolveHtml) {
-      // The filtered tree's text: what the sanitizer removed stays removed.
-      return _plainTextFragment(
-        _plainTextOfTree(tree.root),
-        tree: tree,
-        inheritedListAncestry: inheritedListAncestry,
-      );
-    }
   }
-  return _plainTextFragment(
-    _extractPlainTextFromTokens(
-      _tokenizeHtml(
-        trimmed,
-        resolveHtml: options.resolveHtml,
-        gfmTagFilter: options.resolveHtml && options.gfmTagFilter,
-        controlFree: controlFree,
-      ),
-      htmlTokenProfileOf(options),
-      controlFree: controlFree,
-    ),
-  );
+  // No content converted: a fragment of whitespace, comments or removed
+  // elements, or one whose first block the block budget refused.
+  return options.resolveHtml
+      ? ResolvedHtmlFragment(
+          blocks: emptyFrozenBlockList,
+          inheritedListAncestry: inheritedListAncestry,
+          headingBindings: const <({HtmlElement element, List<int> path})>[],
+          tree: tree,
+        )
+      : ResolvedHtmlFragment.empty;
 }
 
 /// Whether [source] holds `&` from [start] to [end] (exclusive).
@@ -463,65 +438,6 @@ bool _holdsAmpersand(String source, int start, int end) {
     }
   }
   return false;
-}
-
-/// The fragment that draws [plain] as its fallback text (and optionally
-/// retains a resolved [tree]), or the empty fragment when both are absent.
-ResolvedHtmlFragment _plainTextFragment(
-  String plain, {
-  HtmlTree? tree,
-  ListAncestry inheritedListAncestry = ListAncestry.none,
-}) => plain.isEmpty && tree == null
-    ? ResolvedHtmlFragment.empty
-    : ResolvedHtmlFragment(
-        blocks: emptyFrozenBlockList,
-        fallbackPlainText: plain,
-        inheritedListAncestry: inheritedListAncestry,
-        headingBindings: const <({HtmlElement element, List<int> path})>[],
-        tree: tree,
-      );
-
-/// The texts of the tree under [root] in document order, joined and
-/// trimmed.
-String _plainTextOfTree(HtmlElement root) {
-  final StringBuffer out = StringBuffer();
-  void walk(HtmlElement element) {
-    for (final HtmlNode node in element.children) {
-      switch (node) {
-        case HtmlText():
-          out.write(node.text);
-        case HtmlElement():
-          walk(node);
-        case _HtmlSkippedTag():
-          break;
-      }
-    }
-  }
-
-  walk(root);
-  return out.toString().trim();
-}
-
-String _extractPlainTextFromTokens(
-  List<_HtmlToken> tokens,
-  HtmlTokenProfile profile, {
-  required bool controlFree,
-}) {
-  StringBuffer? out;
-  for (int i = 0; i < tokens.length; i++) {
-    final _HtmlToken token = tokens[i];
-    if (token.kind == _HtmlTokenKind.text) {
-      (out ??= StringBuffer()).write(
-        decodeRawHtmlText(
-          token.rawText,
-          profile,
-          attribute: false,
-          controlFree: controlFree,
-        ),
-      );
-    }
-  }
-  return out == null ? '' : out.toString().trim();
 }
 
 List<MarkdownBlockNode> _freezeBlocks(List<MarkdownBlockNode> list) =>
@@ -723,8 +639,7 @@ bool _isDangerousContainerTag(String tag, {required bool resolveHtml}) =>
 
 /// Whether the token list drops the element [tag] with its content: the
 /// tokenizer's step ([_HtmlTokenizer.step]) under the legacy profile, which
-/// the per-block view builds its tree from with `resolveHtml` off, and the
-/// plain-text fallback of an HTML block under either profile.
+/// the per-block view builds its tree from with `resolveHtml` off.
 ///
 /// The tree builder's html5 reading drops nothing: under `resolveHtml` a
 /// dangerous element reaches the tree, where [sanitizeHtmlTree] or a
@@ -9596,7 +9511,6 @@ ResolvedHtmlFragment shiftResolvedHtmlFragment(
   final List<MarkdownBlockNode> frozenBlocks = _freezeBlocks(shiftedBlocks);
   return ResolvedHtmlFragment(
     blocks: frozenBlocks,
-    fallbackPlainText: fragment.fallbackPlainText,
     hasHeadings: fragment.hasHeadings,
     maxUlDepth: fragment.maxUlDepth,
     maxOlDepth: fragment.maxOlDepth,
@@ -9608,9 +9522,9 @@ ResolvedHtmlFragment shiftResolvedHtmlFragment(
 }
 
 /// [fragment] holding [blocks] in place of its own blocks, one for one, with
-/// every other field kept: the fallback text, the heading flag, the list
-/// depths, the inherited list ancestry, the heading binding paths, the
-/// custom-heading-slug flag, and the resolved HTML tree.
+/// every other field kept: the heading flag, the list depths, the inherited
+/// list ancestry, the heading binding paths, the custom-heading-slug flag,
+/// and the resolved HTML tree.
 ResolvedHtmlFragment withResolvedHtmlFragmentBlocks(
   ResolvedHtmlFragment fragment,
   List<MarkdownBlockNode> blocks,
@@ -9618,7 +9532,6 @@ ResolvedHtmlFragment withResolvedHtmlFragmentBlocks(
   assert(blocks.length == fragment.blocks.length);
   return ResolvedHtmlFragment(
     blocks: blocks,
-    fallbackPlainText: fragment.fallbackPlainText,
     hasHeadings: fragment.hasHeadings,
     maxUlDepth: fragment.maxUlDepth,
     maxOlDepth: fragment.maxOlDepth,
@@ -10986,6 +10899,22 @@ final DebugCounterSlot<DebugStepCount> _htmlTreeReplays =
 
 final DebugCounterSlot<DebugStepCount> _htmlTreeBuilderCreations =
     DebugCounterSlot<DebugStepCount>();
+
+final DebugCounterSlot<DebugStepCount> _htmlTreeBuilderStackVisits =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of stack
+/// entries the tree builds inside [action] read in their searches of the
+/// stack of open elements: each element and skipped run a scope check, an
+/// end tag's search, the reset of the insertion mode, foster parenting or
+/// the adoption agency reads, and each entry of the skipped-run indexes
+/// those searches read. Counted in debug builds only.
+@visibleForTesting
+(T, int) countHtmlTreeBuilderStackVisits<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _htmlTreeBuilderStackVisits.run(counter, action);
+  return (result, counter.count);
+}
 
 /// Runs [action] and returns its result paired with the number of second
 /// passes ([replayHtmlTree]) run inside [action]. Counted in debug builds
@@ -12539,6 +12468,11 @@ final class HtmlTreeBuilder {
   /// none of the tree's nodes, its table of names, the fragment or the
   /// tokens read from it.
   void _release() {
+    assert(() {
+      _htmlTreeBuilderStackVisits.current?.count += _stackVisits;
+      return true;
+    }());
+    _stackVisits = 0;
     _stack.clear();
     _openReal.clear();
     _formatting.clear();
@@ -12772,6 +12706,11 @@ final class HtmlTreeBuilder {
   /// element among them), [root] not counted.
   int _htmlBlockDepth = 0;
   int _htmlInlineDepth = 0;
+
+  /// The stack entries this build's searches of the stack of open elements
+  /// and of the skipped-run indexes have read
+  /// ([countHtmlTreeBuilderStackVisits]).
+  int _stackVisits = 0;
 
   // The position indexes of the open skipped runs, each in the stack's
   // order; [_indexSkipped] alone adds a run to them and removes it.
@@ -13324,7 +13263,9 @@ final class HtmlTreeBuilder {
   /// counters see.
   void _removeFromStack(HtmlElement element) {
     final int index = _stack.lastIndexOf(element);
+    _stackVisits += _stack.length - index;
     for (int i = _stack.length - 1; i > index && index > 0; i--) {
+      _stackVisits++;
       final HtmlElement entry = _stack[i];
       if (entry is _SkippedRun &&
           entry.writesMarkers &&
@@ -13473,6 +13414,7 @@ final class HtmlTreeBuilder {
     _SkippedRun? skipped,
   ) {
     for (int i = _openReal.length - 1; i >= 0; i--) {
+      _stackVisits++;
       final HtmlElement element = _openReal[i];
       if (skipped != null && skipped._seq > element._seq) {
         return skipped;
@@ -13501,6 +13443,7 @@ final class HtmlTreeBuilder {
     final Map<int, List<_SkippedRun>>? index = _skippedByTag;
     if (index != null) {
       void consider(int tagId) {
+        _stackVisits++;
         final List<_SkippedRun>? runs = index[tagId];
         if (runs != null &&
             runs.isNotEmpty &&
@@ -13519,6 +13462,7 @@ final class HtmlTreeBuilder {
       }
     }
     if (foreignStops && _skippedForeignBoundaries.isNotEmpty) {
+      _stackVisits++;
       final _SkippedRun run = _skippedForeignBoundaries.last;
       if (top == null || run._seq > top!._seq) {
         top = run;
@@ -13531,6 +13475,7 @@ final class HtmlTreeBuilder {
   /// one of [tagId], or any but an `optgroup` or `option`, which alone do
   /// not bound select scope.
   _SkippedRun? _topSkippedInSelectScope(int tagId) {
+    _stackVisits += 2;
     _SkippedRun? top = _skippedSelectBounds.isEmpty
         ? null
         : _skippedSelectBounds.last;
@@ -13712,6 +13657,7 @@ final class HtmlTreeBuilder {
   /// context is a `body`.
   void _resetInsertionMode() {
     for (int i = _openReal.length - 1; i > 0; i--) {
+      _stackVisits++;
       final HtmlElement node = _openReal[i];
       if (node.namespace != HtmlNamespace.html ||
           node.tagId >= _HtmlTag.values.length) {
@@ -13720,6 +13666,7 @@ final class HtmlTreeBuilder {
       switch (_HtmlTag.values[node.tagId]) {
         case _HtmlTag.select when facts.selectInsertionModes:
           for (int j = i - 1; j > 0; j--) {
+            _stackVisits++;
             final HtmlElement ancestor = _openReal[j];
             if (_isHtml(ancestor, _HtmlTag.template)) {
               break;
@@ -13821,6 +13768,7 @@ final class HtmlTreeBuilder {
   ({HtmlElement? before, HtmlElement parent}) _fosterPlace() {
     _repairs |= HtmlTree.fosteredRepair;
     for (int i = _openReal.length - 1; i > 0; i--) {
+      _stackVisits++;
       final HtmlElement element = _openReal[i];
       if (_isHtml(element, _HtmlTag.template)) {
         return (before: null, parent: element);
@@ -14302,7 +14250,9 @@ final class HtmlTreeBuilder {
     if (identical(_stack.last, run)) {
       _stack.removeLast();
     } else {
-      _stack.removeAt(_stack.lastIndexOf(run));
+      final int at = _stack.lastIndexOf(run);
+      _stackVisits += _stack.length - at;
+      _stack.removeAt(at);
     }
     _indexSkipped(run, open: false);
     if (identical(_rawTextSkipped, run)) {
@@ -14351,11 +14301,13 @@ final class HtmlTreeBuilder {
       names.nameOf(element.tagId).toLowerCase();
 
   /// Removes [run] from [runs], where it is the last more often than not.
-  static void _removeLast(List<_SkippedRun> runs, _SkippedRun run) {
+  void _removeLast(List<_SkippedRun> runs, _SkippedRun run) {
     if (identical(runs.last, run)) {
       runs.removeLast();
     } else {
-      runs.removeAt(runs.lastIndexOf(run));
+      final int at = runs.lastIndexOf(run);
+      _stackVisits += runs.length - at;
+      runs.removeAt(at);
     }
   }
 
@@ -14546,6 +14498,7 @@ final class HtmlTreeBuilder {
     }
     final _SkippedRun run = runs.last;
     for (int i = _openReal.length - 1; i > 0; i--) {
+      _stackVisits++;
       final HtmlElement element = _openReal[i];
       if (element._seq < run._seq) {
         break;
@@ -14773,8 +14726,10 @@ final class HtmlTreeBuilder {
         return true;
       }
       final int formattingAt = _stack.lastIndexOf(formatting);
+      _stackVisits += _stack.length - formattingAt;
       int furthestAt = -1;
       for (int i = formattingAt + 1; i < _stack.length; i++) {
+        _stackVisits++;
         final HtmlElement entry = _stack[i];
         if (entry is! _SkippedRun && _isSpecial(entry)) {
           furthestAt = i;
@@ -16363,6 +16318,7 @@ final class HtmlTreeBuilder {
     } else {
       int floor = -1;
       for (int i = _openReal.length - 1; i >= 0; i--) {
+        _stackVisits++;
         final HtmlElement element = _openReal[i];
         if (!identical(element, current) &&
             element.namespace == HtmlNamespace.html) {
@@ -16371,6 +16327,7 @@ final class HtmlTreeBuilder {
         }
       }
       for (int i = _skippedHtml.length - 1; i >= 0; i--) {
+        _stackVisits++;
         final _SkippedRun run = _skippedHtml[i];
         if (!identical(run, current)) {
           if (run._seq > floor) {
@@ -16380,6 +16337,7 @@ final class HtmlTreeBuilder {
         }
       }
       for (int i = _openReal.length - 1; i >= 0; i--) {
+        _stackVisits++;
         final HtmlElement element = _openReal[i];
         if (element._seq <= floor) {
           break;

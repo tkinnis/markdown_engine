@@ -2173,9 +2173,6 @@ bool isVisuallyEmptyBlock(
         block,
         fallbackOptions: fallbackOptions,
       );
-      if (fragment.fallbackPlainText.isNotEmpty) {
-        return false;
-      }
       final MarkdownOptions effectiveOptions = htmlBlockResolutionOptions(
         block,
         fallbackOptions ?? const MarkdownOptions(),
@@ -6507,14 +6504,7 @@ Widget _buildHtmlBlockFallback(
       isMarginTransparentContainer: true,
     );
   }
-  final String plain = fragment.fallbackPlainText;
-  if (plain.isEmpty) {
-    return const SizedBox.shrink();
-  }
-  return MarkdownRichText(
-    plain,
-    style: theme.bodyTextStyle(color: theme.muted),
-  );
+  return const SizedBox.shrink();
 }
 
 TextAlign _textAlignForTableAlignment(TableAlignment alignment) {

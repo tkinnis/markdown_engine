@@ -1293,7 +1293,7 @@ void main() {
       expect(htmlDetailsPathDoc.lineOf(path), 4);
     });
 
-    test('Test 6: all 167 targetCard engine-html-semantics GitHub corpus '
+    test('Test 6: all 190 targetCard engine-html-semantics GitHub corpus '
         'fixtures without a recorded exception match normalized expected '
         'HTML', () {
       // Mutations that must fail this test:
@@ -1315,7 +1315,7 @@ void main() {
                 f.recordedException == null,
           )
           .toList();
-      expect(targetFixtures, hasLength(167));
+      expect(targetFixtures, hasLength(190));
 
       for (final GithubCorpusFixture fixture in targetFixtures) {
         final String input = readRepoFile(fixture.inputPath);
@@ -1885,26 +1885,22 @@ void main() {
   });
 
   group('Raw-HTML decode sites distinguish html5 from legacy profile', () {
-    test('fallback plain-text token extraction uses the active profile', () {
-      // Mutation: pass HtmlTokenProfile.legacy in _extractPlainTextFromTokens.
-      // With the HTML block budget at zero the block draws its source text.
-      const MarkdownBudgets noHtml = MarkdownBudgets(maxHtmlBlocks: 0);
+    test('text loose in an HTML block decodes under the active profile', () {
+      // Mutation: decode the tree builder's text tokens under
+      // HtmlTokenProfile.legacy whatever the options (red: the html5 block
+      // keeps `&copy` and draws U+0080).
       const String input = '<dl>&copy &#x80;</dl>\n';
 
       final MarkdownDocument html5Doc = engine.parse(
         input,
-        options: const MarkdownOptions.github(budgets: noHtml),
+        options: const MarkdownOptions.github(),
       );
       final HtmlBlockNode html5Block = html5Doc.blocks.single as HtmlBlockNode;
       expect(html5Doc.renderedTextOf(html5Block).text, '\u00A9 \u20AC');
-      expect(
-        resolveHtmlBlockFragment(html5Block).fallbackPlainText,
-        '\u00A9 \u20AC',
-      );
 
       for (final MarkdownOptions legacyOpts in <MarkdownOptions>[
-        const MarkdownOptions.gfm(budgets: noHtml),
-        const MarkdownOptions(budgets: noHtml),
+        const MarkdownOptions.gfm(),
+        const MarkdownOptions(),
       ]) {
         final MarkdownDocument legacyDoc = engine.parse(
           input,
@@ -1912,10 +1908,7 @@ void main() {
         );
         final HtmlBlockNode legacyBlock =
             legacyDoc.blocks.single as HtmlBlockNode;
-        expect(
-          resolveHtmlBlockFragment(legacyBlock).fallbackPlainText,
-          '&copy \u0080',
-        );
+        expect(legacyDoc.renderedTextOf(legacyBlock).text, '&copy \u0080');
       }
     });
 
@@ -2222,15 +2215,12 @@ void main() {
       final HtmlBlockNode legacyAbrupt =
           engine.parse('<div><!-->x</div>\n').blocks.single as HtmlBlockNode;
       expect(legacyAbrupt.resolvedBlocks, isEmpty);
-      expect(resolveHtmlBlockFragment(legacyAbrupt).fallbackPlainText, isEmpty);
 
       final MarkdownDocument defaultDoc = engine.parse(source);
       final HtmlBlockNode defaultCdata = defaultDoc.blocks[0] as HtmlBlockNode;
       expect(defaultCdata.resolvedBlocks, isEmpty);
-      expect(resolveHtmlBlockFragment(defaultCdata).fallbackPlainText, isEmpty);
       final HtmlBlockNode defaultPi = defaultDoc.blocks[1] as HtmlBlockNode;
       expect(defaultPi.resolvedBlocks, isEmpty);
-      expect(resolveHtmlBlockFragment(defaultPi).fallbackPlainText, isEmpty);
       expect(
         defaultDoc.renderedTextOf(defaultDoc.blocks[2]).text,
         'Inline and and end.',
@@ -2375,7 +2365,7 @@ void main() {
       final HtmlBlockNode legacy =
           engine.parse('<div><!-- a --!> b</div>\n').blocks.single
               as HtmlBlockNode;
-      expect(resolveHtmlBlockFragment(legacy).fallbackPlainText, isEmpty);
+      expect(legacy.resolvedBlocks, isEmpty);
     });
   });
 

@@ -62,9 +62,8 @@ final class MarkdownRenderedSpan {
   final int renderedEnd;
 
   /// Leaf [MarkdownInlineNode] that produced this slice, or `null` for block
-  /// literals, synthesized alert titles, back-link arrows, `<q>` marks,
-  /// HTML-block fallback plain text, the fallback `<details>` summary label,
-  /// and structural separators.
+  /// literals, synthesized alert titles, back-link arrows, `<q>` marks, the
+  /// fallback `<details>` summary label, and structural separators.
   ///
   /// For a node the parser produced from source, `inline.span` is its
   /// parse-time span in document coordinates. A node built through a public
@@ -782,8 +781,6 @@ final class _RenderedTextAstBuilder {
           _inTrackedHtmlFragment = resolved.tracksSpans;
           _writeBlockList(fragment.blocks, resolved.offD, resolved.lineD);
           _inTrackedHtmlFragment = prevTracked;
-        } else if (fragment.fallbackPlainText.isNotEmpty) {
-          _emitRun(fragment.fallbackPlainText);
         }
       case MathBlockNode():
         if (block.latex.isNotEmpty) {

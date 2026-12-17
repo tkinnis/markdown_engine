@@ -1368,7 +1368,6 @@ void main() {
           blocks: freezeFreshList(<MarkdownBlockNode>[
             tree(suffix: '-h', heading: true, text: 'Inner'),
           ]),
-          fallbackPlainText: 'Inner',
           hasHeadings: true,
           headingBindings: const <({HtmlElement element, List<int> path})>[],
         ),
@@ -1665,7 +1664,6 @@ void main() {
           blocks: freezeFreshList(<MarkdownBlockNode>[
             dlTree(suffix: '-h', heading: true, text: 'Inner'),
           ]),
-          fallbackPlainText: 'Inner',
           hasHeadings: true,
           headingBindings: const <({HtmlElement element, List<int> path})>[],
         ),
@@ -1713,7 +1711,6 @@ void main() {
         blocks: freezeFreshList(<MarkdownBlockNode>[
           dlTree(heading: true, text: 'Carried'),
         ]),
-        fallbackPlainText: 'Carried',
         hasHeadings: true,
         headingBindings: const <({HtmlElement element, List<int> path})>[],
       );
