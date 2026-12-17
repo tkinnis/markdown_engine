@@ -181,4 +181,56 @@ void main() {
       expect(mark.style?.fontWeight, open.style?.fontWeight);
     });
   });
+
+  group('<u/>y draws as each tag set reads the slash', () {
+    // Each option set with whether `y` draws underlined: the legacy profile
+    // reads `<u/>` as an empty element, the GitHub tag set drops `<u>`, and
+    // the HTML5 profile with the engine tag set ignores the slash, so `<u>`
+    // stays open over `y` to the end of its block.
+    final List<(String, MarkdownOptions, bool)> cases =
+        <(String, MarkdownOptions, bool)>[
+          ('MarkdownOptions()', const MarkdownOptions(), false),
+          ('github()', const MarkdownOptions.github(), false),
+          (
+            'github() with the engine tag set',
+            const MarkdownOptions.github().copyWith(
+              htmlTagSet: MarkdownHtmlTagSet.engine,
+            ),
+            true,
+          ),
+        ];
+
+    // Mutation: have the tree builder read `<u/>` as an empty element under
+    // the HTML5 profile, so `y` draws with no underline under the engine tag set.
+    for (final (String name, MarkdownOptions options, bool underlined)
+        in cases) {
+      for (final String source in const <String>[
+        '<u/>y\n',
+        '<div><u/>y</div>\n',
+      ]) {
+        testWidgets(
+          '${source.trim()} draws y${underlined ? ' underlined' : ''}, its '
+          'rendered text, under $name',
+          (WidgetTester tester) async {
+            final MarkdownController controller = await _pump(
+              tester,
+              source,
+              options,
+            );
+            final MarkdownDocument doc = controller.document;
+            expect(_drawnTexts(tester), <String>['y']);
+            expect(doc.renderedTextOf(doc.blocks.single).text, 'y');
+            final TextSpan y = _paintedSpans(tester)
+                .singleWhere((TextSpan s) => s.text == 'y');
+            final TextDecoration? decoration = y.style?.decoration;
+            expect(
+              decoration != null &&
+                  decoration.contains(TextDecoration.underline),
+              underlined,
+            );
+          },
+        );
+      }
+    }
+  });
 }

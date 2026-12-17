@@ -1760,6 +1760,7 @@ Cite[^1].
       'property: renderedTextOf partitions every block text into inline spans across corpus and spec fixtures under default, gfm, extended, github, and githubComment presets, and matches a fresh parse after shifts',
       () {
         // Mutation: leave a gap or overlap in the span partition, attach a synthesized run to an inline node, or give a shifted block a rendered map that differs from a fresh parse's.
+        // The walk's debug check runs on every block here too: a leaf written from a span-tracked HTML fragment with `SourceSpan.zero` fails with an `AssertionError`, so this sweep passing means no parsed fixture under any preset trips it.
         final String root = corpusRoot;
         final List<_CorpusEntry> specFixtures = _loadSpecFixtures(root);
         final List<(String, String)> rawFixtures = <(String, String)>[

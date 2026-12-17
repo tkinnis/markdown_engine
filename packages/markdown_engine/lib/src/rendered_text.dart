@@ -536,12 +536,23 @@ final class _RenderedTextAstBuilder {
 
   /// Appends [text]; with [withSpans], maps it to [inline] shifted by the
   /// accumulated deltas (none for synthesized text).
+  ///
+  /// In debug builds, an [inline] written from an HTML fragment resolved with
+  /// span tracking must carry a span that is not [SourceSpan.zero]: the
+  /// parser built it from source, so it maps to a source position.
   void _emitRun(
     String text, [
     MarkdownInlineNode? inline,
     int offD = 0,
     int lineD = 0,
   ]) {
+    assert(
+      !_inTrackedHtmlFragment ||
+          inline == null ||
+          inline.span != SourceSpan.zero,
+      'An inline written from a span-tracked HTML fragment carries '
+      'SourceSpan.zero: $inline',
+    );
     if (text.isEmpty) {
       return;
     }
@@ -600,9 +611,13 @@ final class _RenderedTextAstBuilder {
   }
 
   /// The one block-join rule: writes units `0` to `count - 1` through
-  /// [writeAt], joining two units that both write text with `\n\n` and
+  /// [writeAt], joining two units that both write text with [separator] and
   /// dropping the separator before a unit that writes none.
-  void _writeJoined(int count, void Function(int index) writeAt) {
+  void _writeJoined(
+    int count,
+    void Function(int index) writeAt, {
+    String separator = '\n\n',
+  }) {
     bool emittedAny = false;
     for (int i = 0; i < count; i++) {
       if (!emittedAny) {
@@ -612,7 +627,7 @@ final class _RenderedTextAstBuilder {
           emittedAny = true;
         }
       } else {
-        _writeWithTentativeSep('\n\n', () => writeAt(i));
+        _writeWithTentativeSep(separator, () => writeAt(i));
       }
     }
   }
@@ -624,6 +639,40 @@ final class _RenderedTextAstBuilder {
     );
   }
 
+  /// Writes the grid of [table]: rows joined by `\n`, and one `\t` before
+  /// every placed cell of a row but its first. A slot a `colspan` or
+  /// `rowspan` covers holds no placed cell and writes nothing.
+  void _writeTableGrid(TableNode table, int offD, int lineD) {
+    if (!tableHasRowspan(table)) {
+      final List<TableCellNode> headers = rawTableHeaders(table);
+      final List<List<TableCellNode>> rows = rawTableRows(table);
+      if (headers.isNotEmpty) {
+        _writeTableRow(headers, offD, lineD);
+      }
+      for (int r = 0; r < rows.length; r++) {
+        if (headers.isNotEmpty || r > 0) {
+          _emitRun('\n');
+        }
+        _writeTableRow(rows[r], offD, lineD);
+      }
+      return;
+    }
+    final List<List<HtmlTablePlacedCell<TableCellNode>>> gridRows =
+        htmlTableGrid(table).rows;
+    for (int r = 0; r < gridRows.length; r++) {
+      if (r > 0) {
+        _emitRun('\n');
+      }
+      final List<HtmlTablePlacedCell<TableCellNode>> placed = gridRows[r];
+      for (int i = 0; i < placed.length; i++) {
+        if (i > 0) {
+          _emitRun('\t');
+        }
+        _writeTableCell(placed[i].cell, offD, lineD);
+      }
+    }
+  }
+
   void _writeTableRow(List<TableCellNode> cells, int offD, int lineD) {
     bool first = true;
     forEachActiveTableCell(cells, (TableCellNode cell, int col, int span) {
@@ -631,12 +680,22 @@ final class _RenderedTextAstBuilder {
         _emitRun('\t');
       }
       first = false;
-      _writeInlines(
-        rawTableCellInlines(cell),
-        offD + rawTableCellChildOffsetDelta(cell),
-        lineD + rawTableCellChildLineDelta(cell),
-      );
+      _writeTableCell(cell, offD, lineD);
     });
+  }
+
+  /// Writes one table cell: a cell that holds blocks writes them joined by
+  /// `\n\n` (an empty paragraph writes nothing), and any other cell writes
+  /// its inlines.
+  void _writeTableCell(TableCellNode cell, int offD, int lineD) {
+    final int cellOffD = offD + rawTableCellChildOffsetDelta(cell);
+    final int cellLineD = lineD + rawTableCellChildLineDelta(cell);
+    final List<MarkdownBlockNode> cellBlocks = rawTableCellBlocks(cell);
+    if (cellBlocks.isNotEmpty) {
+      _writeBlockList(cellBlocks, cellOffD, cellLineD);
+    } else {
+      _writeInlines(rawTableCellInlines(cell), cellOffD, cellLineD);
+    }
   }
 
   void _writeBlock(MarkdownBlockNode block, int offD, int lineD) {
@@ -772,31 +831,25 @@ final class _RenderedTextAstBuilder {
       case TableNode():
         final int nextOffD = offD + rawTableChildOffsetDelta(block);
         final int nextLineD = lineD + rawTableChildLineDelta(block);
+        // Each caption writes its blocks joined by `\n\n`; captions that
+        // write text are joined by `\n`, and a tentative `\n` stands
+        // between them and the grid.
         final List<List<MarkdownBlockNode>> captions = rawTableCaptions(block);
         final int beforeCaptions = _renderedLen;
         if (captions.isNotEmpty) {
           _writeJoined(
             captions.length,
             (int i) => _writeBlockList(captions[i], nextOffD, nextLineD),
+            separator: '\n',
           );
         }
-        final List<TableCellNode> headers = rawTableHeaders(block);
-        final List<List<TableCellNode>> rows = rawTableRows(block);
-        void writeGrid() {
-          if (headers.isNotEmpty) {
-            _writeTableRow(headers, nextOffD, nextLineD);
-          }
-          for (int r = 0; r < rows.length; r++) {
-            if (headers.isNotEmpty || r > 0) {
-              _emitRun('\n');
-            }
-            _writeTableRow(rows[r], nextOffD, nextLineD);
-          }
-        }
         if (_renderedLen > beforeCaptions) {
-          _writeWithTentativeSep('\n', writeGrid);
+          _writeWithTentativeSep(
+            '\n',
+            () => _writeTableGrid(block, nextOffD, nextLineD),
+          );
         } else {
-          writeGrid();
+          _writeTableGrid(block, nextOffD, nextLineD);
         }
       case DetailsBlockNode():
         final int nextOffD = offD + rawDetailsChildOffsetDelta(block);
