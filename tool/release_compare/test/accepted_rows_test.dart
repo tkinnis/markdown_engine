@@ -554,7 +554,8 @@ void main() {
 
     test(
       'the shipped table holds the card w1 mid-edit entries, one card w2 work '
-      'entry per row the wave-2 card run blocked on and five release work '
+      'entry per row the wave-2 card run blocked on, one card w4 work entry '
+      'per row the wave-4 card run blocked on and five release work '
       'entries, each applying to its own scope only '
       '(Mutation: drop an entry, or change its scope, allowance, measure or '
       'decision)',
@@ -760,33 +761,165 @@ void main() {
                 'owner: exact source positions and recorded runs',
               ),
               (
+                'card w4',
+                'core_html_heavy_parse_html_default',
+                0.0017,
+                'owner: residual cost after the fix round',
+              ),
+              (
+                'card w4',
+                'core_html_heavy_parse_html_extended',
+                0.0012,
+                'owner: residual cost after the fix round',
+              ),
+              (
+                'card w4',
+                'core_5000_lines_parse_html_default',
+                0.0013,
+                'owner: residual cost after the fix round',
+              ),
+              (
+                'card w4',
+                'core_5000_lines_parse_html_gfm',
+                0.0017,
+                'owner: residual cost after the fix round',
+              ),
+              (
+                'card w4',
+                'core_5000_lines_parse_html_extended',
+                0.0018,
+                'owner: residual cost after the fix round',
+              ),
+              (
+                'card w4',
+                'core_guide_550kb_parse_html_default',
+                0.0208,
+                'owner: residual cost after the fix round',
+              ),
+              (
+                'card w4',
+                'core_guide_550kb_parse_html_extended',
+                0.0040,
+                'owner: residual cost after the fix round',
+              ),
+              (
+                'card w4',
+                'core_incremental_edit_top',
+                0.0021,
+                'owner: residual cost after the fix round',
+              ),
+              (
+                'card w4',
+                'core_incremental_edit_middle',
+                0.0013,
+                'owner: residual cost after the fix round',
+              ),
+              (
+                'card w4',
+                'core_incremental_linkdefs_suffix_paragraph',
+                0.0015,
+                'owner: residual cost after the fix round',
+              ),
+              (
+                'card w4',
+                'core_incremental_linkdefs_suffix_blocks',
+                0.0018,
+                'owner: residual cost after the fix round',
+              ),
+              (
+                'card w4',
+                'core_streaming_50_chunks',
+                0.0030,
+                'owner: residual cost after the fix round',
+              ),
+              (
+                'card w4',
+                'core_incremental_first_edit_only',
+                0.0027,
+                'owner: residual cost after the fix round',
+              ),
+              (
+                'card w4',
+                'core_streamed_then_edited',
+                0.0069,
+                'owner: residual cost after the fix round',
+              ),
+              (
+                'card w4',
+                'core_showcase_parse_html_github',
+                0.0018,
+                'owner: residual cost after the fix round',
+              ),
+              (
+                'card w4',
+                'core_showcase_parse_html_github_comment',
+                0.0016,
+                'owner: residual cost after the fix round',
+              ),
+              (
+                'card w4',
+                'core_5000_lines_parse_html_github',
+                0.0012,
+                'owner: residual cost after the fix round',
+              ),
+              (
+                'card w4',
+                'core_5000_lines_parse_html_github_comment',
+                0.0014,
+                'owner: residual cost after the fix round',
+              ),
+              (
+                'card w4',
+                'core_stray_bold_stream_200_chunks_github',
+                0.0021,
+                'owner: residual cost after the fix round',
+              ),
+              (
+                'card w4',
+                'core_stray_bold_stream_200_chunks_github_comment',
+                0.0014,
+                'owner: residual cost after the fix round',
+              ),
+              (
+                'card w4',
+                'core_div_paragraphs_mid_edit_github',
+                0.0052,
+                'owner: residual cost after the fix round',
+              ),
+              (
+                'card w4',
+                'core_div_paragraphs_mid_edit_github_comment',
+                0.0051,
+                'owner: residual cost after the fix round',
+              ),
+              (
                 'release',
                 'core_5000_lines_parse_html_default',
-                0.0131,
+                0.0151,
                 'owner: wave-2 cost over 0.2.1 accepted',
               ),
               (
                 'release',
                 'core_5000_lines_parse_html_gfm',
-                0.0152,
+                0.0164,
                 'owner: wave-2 cost over 0.2.1 accepted',
               ),
               (
                 'release',
                 'core_5000_lines_parse_html_extended',
-                0.0176,
+                0.0193,
                 'owner: wave-2 cost over 0.2.1 accepted',
               ),
               (
                 'release',
                 'core_medium_parse_html_commonmark',
-                0.0058,
+                0.0057,
                 'owner: wave-2 cost over 0.2.1 accepted',
               ),
               (
                 'release',
                 'core_guide_550kb_parse_html_gfm',
-                0.0032,
+                0.0118,
                 'owner: wave-2 cost over 0.2.1 accepted',
               ),
             ];

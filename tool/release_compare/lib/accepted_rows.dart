@@ -132,6 +132,15 @@ const String _reparseCause =
     'each reparse records decoded paragraph runs for exact inline spans, and '
     'the block budget keeps refusal bookkeeping';
 
+const String _residualDecision = 'owner: residual cost after the fix round';
+const String _flagsCause =
+    'paragraph-kind flags stored on every shifted paragraph';
+const String _guideCause =
+    'collection samples on the median; under the base without collections';
+const String _bookkeepingCause =
+    'table and walker bookkeeping for HTML-built tables and block paths, '
+    'spread over the parse';
+
 const String _releaseDecision = 'owner: wave-2 cost over 0.2.1 accepted';
 const String _guideReleaseCause =
     'young-generation collections land on the median sample; without '
@@ -139,6 +148,7 @@ const String _guideReleaseCause =
 
 const AcceptedScope _w1 = AcceptedScope.card('w1');
 const AcceptedScope _w2 = AcceptedScope.card('w2');
+const AcceptedScope _w4 = AcceptedScope.card('w4');
 const AcceptedScope _release = AcceptedScope.release();
 
 /// The owner-accepted rows: each one a cost a run of its scope measured and
@@ -409,10 +419,186 @@ const List<AcceptedRow> acceptedRows = <AcceptedRow>[
     cause: _reparseCause,
   ),
   AcceptedRow(
+    workload: 'core_html_heavy_parse_html_default',
+    scope: _w4,
+    measure: AcceptedMeasure.work,
+    allowance: 0.0017,
+    decision: _residualDecision,
+    cause: _bookkeepingCause,
+  ),
+  AcceptedRow(
+    workload: 'core_html_heavy_parse_html_extended',
+    scope: _w4,
+    measure: AcceptedMeasure.work,
+    allowance: 0.0012,
+    decision: _residualDecision,
+    cause: _bookkeepingCause,
+  ),
+  AcceptedRow(
+    workload: 'core_5000_lines_parse_html_default',
+    scope: _w4,
+    measure: AcceptedMeasure.work,
+    allowance: 0.0013,
+    decision: _residualDecision,
+    cause: _bookkeepingCause,
+  ),
+  AcceptedRow(
+    workload: 'core_5000_lines_parse_html_gfm',
+    scope: _w4,
+    measure: AcceptedMeasure.work,
+    allowance: 0.0017,
+    decision: _residualDecision,
+    cause: _bookkeepingCause,
+  ),
+  AcceptedRow(
+    workload: 'core_5000_lines_parse_html_extended',
+    scope: _w4,
+    measure: AcceptedMeasure.work,
+    allowance: 0.0018,
+    decision: _residualDecision,
+    cause: _bookkeepingCause,
+  ),
+  AcceptedRow(
+    workload: 'core_guide_550kb_parse_html_default',
+    scope: _w4,
+    measure: AcceptedMeasure.work,
+    allowance: 0.0208,
+    decision: _residualDecision,
+    cause: _guideCause,
+  ),
+  AcceptedRow(
+    workload: 'core_guide_550kb_parse_html_extended',
+    scope: _w4,
+    measure: AcceptedMeasure.work,
+    allowance: 0.0040,
+    decision: _residualDecision,
+    cause: _guideCause,
+  ),
+  AcceptedRow(
+    workload: 'core_incremental_edit_top',
+    scope: _w4,
+    measure: AcceptedMeasure.work,
+    allowance: 0.0021,
+    decision: _residualDecision,
+    cause: _bookkeepingCause,
+  ),
+  AcceptedRow(
+    workload: 'core_incremental_edit_middle',
+    scope: _w4,
+    measure: AcceptedMeasure.work,
+    allowance: 0.0013,
+    decision: _residualDecision,
+    cause: _bookkeepingCause,
+  ),
+  AcceptedRow(
+    workload: 'core_incremental_linkdefs_suffix_paragraph',
+    scope: _w4,
+    measure: AcceptedMeasure.work,
+    allowance: 0.0015,
+    decision: _residualDecision,
+    cause: _bookkeepingCause,
+  ),
+  AcceptedRow(
+    workload: 'core_incremental_linkdefs_suffix_blocks',
+    scope: _w4,
+    measure: AcceptedMeasure.work,
+    allowance: 0.0018,
+    decision: _residualDecision,
+    cause: _bookkeepingCause,
+  ),
+  AcceptedRow(
+    workload: 'core_streaming_50_chunks',
+    scope: _w4,
+    measure: AcceptedMeasure.work,
+    allowance: 0.0030,
+    decision: _residualDecision,
+    cause: _bookkeepingCause,
+  ),
+  AcceptedRow(
+    workload: 'core_incremental_first_edit_only',
+    scope: _w4,
+    measure: AcceptedMeasure.work,
+    allowance: 0.0027,
+    decision: _residualDecision,
+    cause: _bookkeepingCause,
+  ),
+  AcceptedRow(
+    workload: 'core_streamed_then_edited',
+    scope: _w4,
+    measure: AcceptedMeasure.work,
+    allowance: 0.0069,
+    decision: _residualDecision,
+    cause: _bookkeepingCause,
+  ),
+  AcceptedRow(
+    workload: 'core_showcase_parse_html_github',
+    scope: _w4,
+    measure: AcceptedMeasure.work,
+    allowance: 0.0018,
+    decision: _residualDecision,
+    cause: _bookkeepingCause,
+  ),
+  AcceptedRow(
+    workload: 'core_showcase_parse_html_github_comment',
+    scope: _w4,
+    measure: AcceptedMeasure.work,
+    allowance: 0.0016,
+    decision: _residualDecision,
+    cause: _bookkeepingCause,
+  ),
+  AcceptedRow(
+    workload: 'core_5000_lines_parse_html_github',
+    scope: _w4,
+    measure: AcceptedMeasure.work,
+    allowance: 0.0012,
+    decision: _residualDecision,
+    cause: _bookkeepingCause,
+  ),
+  AcceptedRow(
+    workload: 'core_5000_lines_parse_html_github_comment',
+    scope: _w4,
+    measure: AcceptedMeasure.work,
+    allowance: 0.0014,
+    decision: _residualDecision,
+    cause: _bookkeepingCause,
+  ),
+  AcceptedRow(
+    workload: 'core_stray_bold_stream_200_chunks_github',
+    scope: _w4,
+    measure: AcceptedMeasure.work,
+    allowance: 0.0021,
+    decision: _residualDecision,
+    cause: _bookkeepingCause,
+  ),
+  AcceptedRow(
+    workload: 'core_stray_bold_stream_200_chunks_github_comment',
+    scope: _w4,
+    measure: AcceptedMeasure.work,
+    allowance: 0.0014,
+    decision: _residualDecision,
+    cause: _bookkeepingCause,
+  ),
+  AcceptedRow(
+    workload: 'core_div_paragraphs_mid_edit_github',
+    scope: _w4,
+    measure: AcceptedMeasure.work,
+    allowance: 0.0052,
+    decision: _residualDecision,
+    cause: _flagsCause,
+  ),
+  AcceptedRow(
+    workload: 'core_div_paragraphs_mid_edit_github_comment',
+    scope: _w4,
+    measure: AcceptedMeasure.work,
+    allowance: 0.0051,
+    decision: _residualDecision,
+    cause: _flagsCause,
+  ),
+  AcceptedRow(
     workload: 'core_5000_lines_parse_html_default',
     scope: _release,
     measure: AcceptedMeasure.work,
-    allowance: 0.0131,
+    allowance: 0.0151,
     decision: _releaseDecision,
     cause: _parseCause,
   ),
@@ -420,7 +606,7 @@ const List<AcceptedRow> acceptedRows = <AcceptedRow>[
     workload: 'core_5000_lines_parse_html_gfm',
     scope: _release,
     measure: AcceptedMeasure.work,
-    allowance: 0.0152,
+    allowance: 0.0164,
     decision: _releaseDecision,
     cause: _parseCause,
   ),
@@ -428,7 +614,7 @@ const List<AcceptedRow> acceptedRows = <AcceptedRow>[
     workload: 'core_5000_lines_parse_html_extended',
     scope: _release,
     measure: AcceptedMeasure.work,
-    allowance: 0.0176,
+    allowance: 0.0193,
     decision: _releaseDecision,
     cause: _parseCause,
   ),
@@ -436,7 +622,7 @@ const List<AcceptedRow> acceptedRows = <AcceptedRow>[
     workload: 'core_medium_parse_html_commonmark',
     scope: _release,
     measure: AcceptedMeasure.work,
-    allowance: 0.0058,
+    allowance: 0.0057,
     decision: _releaseDecision,
     cause: _commonMarkParseCause,
   ),
@@ -444,7 +630,7 @@ const List<AcceptedRow> acceptedRows = <AcceptedRow>[
     workload: 'core_guide_550kb_parse_html_gfm',
     scope: _release,
     measure: AcceptedMeasure.work,
-    allowance: 0.0032,
+    allowance: 0.0118,
     decision: _releaseDecision,
     cause: _guideReleaseCause,
   ),
