@@ -6,6 +6,7 @@ import 'dart:io';
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart'
     show
+        isAnonymousParagraph,
         rawAlignedAnchorId,
         rawAlignedHasExplicitAlign,
         rawAlignedIsCenterTag,
@@ -21,7 +22,11 @@ import 'package:markdown_engine/src/security.dart'
 import 'package:test/test.dart';
 
 import '../../../tool/src/default_options_golden.dart';
+import '../../../tool/src/github_corpus.dart';
+import '../../../tool/src/github_html_normalizer.dart';
 import 'support/html_block_shape.dart';
+import 'support/repo_root.dart' show readRepoFile;
+import 'support/showcase.dart' show showcaseMainPath, showcaseOptions;
 
 const MarkdownEngine _engine = MarkdownEngine();
 
@@ -2339,4 +2344,316 @@ void main() {
       });
     }
   });
+
+  group('figure under GitHub vs engine tag sets', () {
+    final GithubCorpusManifest manifest = loadGithubCorpusManifest(
+      '${_repoRoot()}/corpus/github/manifest.json',
+    );
+    const String a = '<img src="a.png">';
+    const String b = '<img src="b.png">';
+    const String after = 'p(After.)';
+
+    // Each figure and root-image capture as GitHub's file view draws it, in
+    // source order: `p` is a paragraph GitHub writes as `<p>`, `run` is
+    // bare text between block siblings. An image inside a kept element
+    // stays in that element's run.
+    const Map<String, List<String>> drawn = <String, List<String>>{
+      'figure-last': <String>['p($a)', 'run(Caption last)', after],
+      'figure-first': <String>['run(Caption first)', 'p($a)', after],
+      'figure-between': <String>[
+        'p($a)',
+        'run(Caption between)',
+        'p($b)',
+        after,
+      ],
+      'figure-none': <String>['p($a)', after],
+      'figure-markdown': <String>[
+        'p($a)',
+        'run(Markdown figure caption)',
+        after,
+      ],
+      'img-root': <String>['p($a)', after],
+      'center-img': <String>['p($a)', after],
+      'reach-beside-text-root': <String>['p($a text after the image)', after],
+      'reach-beside-text': <String>['Div[run(text $a more)]', after],
+      'reach-blockquote': <String>['Quote[run($a)]', after],
+      'reach-center-b': <String>['run(<b>bold</b>)', after],
+      'reach-center-beside-text': <String>[
+        'run(text)',
+        'p($a)',
+        'run(more)',
+        after,
+      ],
+      'reach-center-linked': <String>[
+        'run(<a href="https://example.com">$a</a>)',
+        after,
+      ],
+      'reach-center-picture': <String>['run($a)', after],
+      'reach-center-text': <String>['run(just text)', after],
+      'reach-center-two-imgs': <String>['p($a)', 'p($b)', after],
+      'reach-dd': <String>['Dl[T: run($a)]', after],
+      'reach-details': <String>['Details(S)[run($a)]', after],
+      'reach-div': <String>['Div[run($a)]', after],
+      'reach-figure-text-img': <String>[
+        'run(text)',
+        'p($a)',
+        'run(more)',
+        after,
+      ],
+      'reach-float-alone-tight': <String>[
+        'p($a)',
+        'run(A line in the same HTML block.)',
+        'p(A paragraph that follows.)',
+      ],
+      'reach-float-alone': <String>[
+        'p($a)',
+        'p(A paragraph that follows the floated image.)',
+      ],
+      'reach-li': <String>['List[run($a)]', after],
+      'reach-linked-root': <String>[
+        'p(<a href="https://example.com">$a</a>)',
+        after,
+      ],
+      'reach-root-img-then-b': <String>[
+        'p($a)',
+        'run(<b>bold</b> tail)',
+        after,
+      ],
+      'reach-root-two-imgs': <String>['p($a)', 'p($b)', after],
+      'reach-td': <String>['Table[$a]', after],
+    };
+
+    String baseOf(GithubCorpusFixture f) => f.id
+        .substring('html-tag-set-'.length)
+        .replaceFirst(RegExp(r'-comment$'), '');
+
+    final List<GithubCorpusFixture> fixtures = manifest.fixtures
+        .where(
+          (GithubCorpusFixture f) => RegExp(
+            r'^html-tag-set-(figure|img-root|center-img|reach)',
+          ).hasMatch(f.id),
+        )
+        .toList();
+
+    test('every figure and reach capture is drawn here, in both modes', () {
+      expect(
+        fixtures.map(baseOf).toSet(),
+        drawn.keys.toSet(),
+        reason: 'a new capture needs its drawing in this table',
+      );
+      for (final String base in drawn.keys) {
+        expect(
+          fixtures
+              .where((GithubCorpusFixture f) => baseOf(f) == base)
+              .map((GithubCorpusFixture f) => f.mode)
+              .toSet(),
+          <String>{'file', 'gfm'},
+          reason: base,
+        );
+      }
+    });
+
+    // Mutations: add `figure` and `figcaption` back to GitHub's tag
+    // allowlist (a figure card is built and the export writes `<figure>`);
+    // skip the root-image paragraph in `resolveHtmlTree` (the image and the
+    // caption join one run, and the export loses the image's `<p>`).
+    for (final GithubCorpusFixture f in fixtures) {
+      test('${f.id} draws as GitHub does', () {
+        final MarkdownOptions options = f.mode == 'gfm'
+            ? const MarkdownOptions.githubComment()
+            : const MarkdownOptions.github();
+        final MarkdownDocument doc = _engine.parse(
+          File('${_repoRoot()}/${f.inputPath}').readAsStringSync(),
+          options: options,
+        );
+        expect(_deepShape(doc.blocks), isNot(contains('FigureBlockNode')));
+        expect(_drawnShape(doc.blocks), drawn[baseOf(f)]);
+        final String expected =
+            f.expectedEngineHtml ??
+            File('${_repoRoot()}/${f.expectedPath}').readAsStringSync();
+        expect(
+          normalizeGithubHtmlForComparison(doc.toHtml(), mode: f.mode),
+          normalizeGithubHtmlForComparison(expected, mode: f.mode),
+        );
+      });
+    }
+
+    // Each figure capture under the engine tag set: one card holding its
+    // images, with the caption at its place among them.
+    const Map<String, ({List<String> children, int at, String caption})> cards =
+        <String, ({List<String> children, int at, String caption})>{
+          'figure-last': (
+            children: <String>['p($a)'],
+            at: 1,
+            caption: 'Caption last',
+          ),
+          'figure-first': (
+            children: <String>['p($a)'],
+            at: 0,
+            caption: 'Caption first',
+          ),
+          'figure-between': (
+            children: <String>['p($a)', 'p($b)'],
+            at: 1,
+            caption: 'Caption between',
+          ),
+          'figure-none': (children: <String>['p($a)'], at: 1, caption: ''),
+          'figure-markdown': (
+            children: <String>['p($a)'],
+            at: 1,
+            caption: 'Markdown figure caption',
+          ),
+          'reach-figure-text-img': (
+            children: <String>['run(text $a more)'],
+            at: 1,
+            caption: '',
+          ),
+        };
+
+    // Mutation: have the converter's `figure` arm read `figureBlocks`
+    // instead of `keepsHtmlElement` (with `figureBlocks: false` the engine
+    // set unwraps the figure, so no card is built).
+    for (final MapEntry<String, MarkdownOptions> o in <String, MarkdownOptions>{
+      'engine set': _engineSet,
+      'engine set figureBlocks: false': _engineSet.copyWith(
+        figureBlocks: false,
+      ),
+    }.entries) {
+      test('${o.key}: each figure capture is a card with its caption in '
+          'place', () {
+        for (final MapEntry<
+              String,
+              ({List<String> children, int at, String caption})
+            >
+            card
+            in cards.entries) {
+          final MarkdownDocument doc = _engine.parse(
+            File(
+              '${_repoRoot()}/corpus/github/inputs/'
+              'html-tag-set-${card.key}.md',
+            ).readAsStringSync(),
+            options: o.value,
+          );
+          final List<FigureBlockNode> figures = _allBlocks(
+            doc.blocks,
+          ).whereType<FigureBlockNode>().toList();
+          expect(figures, hasLength(1), reason: card.key);
+          final FigureBlockNode figure = figures.single;
+          expect(
+            _drawnShape(figure.children),
+            card.value.children,
+            reason: card.key,
+          );
+          expect(figure.captionPosition, card.value.at, reason: card.key);
+          expect(_captionText(figure), card.value.caption, reason: card.key);
+          expect(figure.hasCaption, card.value.caption.isNotEmpty);
+        }
+      });
+    }
+
+    // The five figures of the showcase's section 10, between the centre tag
+    // line before them and the sentence after them.
+    List<String> showcaseFigures(MarkdownOptions options) {
+      final List<String> shape = _drawnShape(
+        _engine.parse(readRepoFile(showcaseMainPath), options: options).blocks,
+      );
+      final int start = shape.indexWhere(
+        (String s) => s.contains('Centre tag text.'),
+      );
+      final int end = shape.indexWhere(
+        (String s) => s.startsWith('p(Each caption sits where it is written.'),
+      );
+      expect(start, isNonNegative, reason: 'the centre tag line');
+      expect(end, greaterThan(start), reason: 'the sentence after the figures');
+      return shape.sublist(start + 1, end);
+    }
+
+    const String blue = '<img src="showcase/blue.png">';
+    const String gradient = '<img src="showcase/gradient.png">';
+
+    // Mutations: as for the captures above.
+    test('the showcase under github() draws its figures as GitHub does', () {
+      final MarkdownDocument doc = _engine.parse(
+        readRepoFile(showcaseMainPath),
+        options: _github,
+      );
+      expect(_deepShape(doc.blocks), isNot(contains('FigureBlockNode')));
+      expect(showcaseFigures(_github), <String>[
+        'p($blue)',
+        'run(A caption written last.)',
+        'run(A caption written <b>first</b>, with a '
+            '<a href="https://example.org">link</a>)',
+        'p($gradient)',
+        'p($blue)',
+        'run(A caption written between two images.)',
+        'p($gradient)',
+        'p($blue)',
+        'p($gradient)',
+        'run(A caption after Markdown content.)',
+      ]);
+      expect(
+        _drawnShape(doc.blocks),
+        contains(
+          "p(Each caption sits where it is written. Under GitHub's tag set "
+          'a figure is not a card: its image and its caption are paragraphs '
+          'in source order.)',
+        ),
+        reason: 'the sentence after the figures says how GitHub draws them',
+      );
+    });
+
+    test('the showcase under its own options draws five figure cards', () {
+      expect(showcaseFigures(showcaseOptions), <String>[
+        'Figure@1(A caption written last.)[p($blue)]',
+        'Figure@0(A caption written first, with a link)[p($gradient)]',
+        'Figure@1(A caption written between two images.)'
+            '[p($blue), p($gradient)]',
+        'Figure@1()[p($blue)]',
+        'Figure@1(A caption after Markdown content.)[p($gradient)]',
+      ]);
+    });
+  });
 }
+
+/// [blocks] in source order, each HTML block replaced by the blocks it
+/// resolves to, as [_drawn] writes each.
+List<String> _drawnShape(List<MarkdownBlockNode> blocks) => <String>[
+  for (final MarkdownBlockNode block in blocks)
+    if (block is HtmlBlockNode)
+      ..._drawnShape(block.resolvedBlocks)
+    else
+      _drawn(block),
+];
+
+/// [block] as a browser draws it: `p(...)` for a paragraph written as `<p>`,
+/// `run(...)` for an anonymous paragraph (bare text between block
+/// siblings), `Figure@<captionPosition>(<caption>)[...]` for a figure card,
+/// and each container with its children written the same way. Inline
+/// content is written as [inlineMarkup] writes it.
+String _drawn(MarkdownBlockNode block) {
+  String inner(List<MarkdownBlockNode> children) =>
+      _drawnShape(children).join(', ');
+  return switch (block) {
+    ParagraphNode(:final List<MarkdownInlineNode> children) =>
+      '${isAnonymousParagraph(block) ? 'run' : 'p'}(${inlineMarkup(children)})',
+    AlignedBlockNode(:final List<MarkdownBlockNode> children) =>
+      'Div[${inner(children)}]',
+    BlockQuoteNode(:final List<MarkdownBlockNode> children) =>
+      'Quote[${inner(children)}]',
+    DetailsBlockNode(:final List<MarkdownBlockNode> children) =>
+      'Details(${_inlineText(block.summaryInlines)})[${inner(children)}]',
+    ListNode(:final List<ListItemNode> items) =>
+      'List[${items.map((ListItemNode i) => inner(i.children)).join('; ')}]',
+    DefinitionListNode(:final List<DefinitionGroup> groups) =>
+      'Dl[${groups.map((DefinitionGroup g) => '${inlineMarkup(g.term)}: ${g.definitions.map(inner).join('; ')}').join('; ')}]',
+    FigureBlockNode(:final List<MarkdownBlockNode> children) =>
+      'Figure@${block.captionPosition}'
+          '(${_captionText(block)})[${inner(children)}]',
+    _ => blockShape(block),
+  };
+}
+
+/// [figure]'s caption as plain text, empty when it has none.
+String _captionText(FigureBlockNode figure) => figure.captionInlines.isNotEmpty
+    ? _inlineText(figure.captionInlines)
+    : figure.caption ?? '';

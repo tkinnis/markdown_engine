@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart' show MethodCall, SystemChannels;
@@ -158,7 +160,123 @@ Future<String> _selectAllCopy(WidgetTester tester, FocusNode focus) async {
   return _copied ?? '';
 }
 
+/// The five figures of `doc/SHOWCASE.md`'s section 10, as written there:
+/// from the first `<figure>` line to the sentence after the last figure.
+String _showcaseFigures() {
+  final String showcase = File('../../doc/SHOWCASE.md').readAsStringSync();
+  final int start = showcase.indexOf('<figure>');
+  final int end = showcase.indexOf('Each caption sits where it is written.');
+  if (start < 0 || end < start) {
+    throw StateError('doc/SHOWCASE.md holds no figures before the sentence');
+  }
+  return showcase.substring(start, end);
+}
+
+/// The showcase figures' images and captions in source order: an image by
+/// its alt text, a caption by a part of its text no other leaf holds.
+const List<({String? image, String? caption})> _showcaseParts =
+    <({String? image, String? caption})>[
+      (image: 'Figure image', caption: null),
+      (image: null, caption: 'A caption written last.'),
+      (image: null, caption: 'A caption written first'),
+      (image: 'Figure with the caption first', caption: null),
+      (image: 'Before the caption', caption: null),
+      (image: null, caption: 'A caption written between two images.'),
+      (image: 'After the caption', caption: null),
+      (image: 'Figure without a caption', caption: null),
+      (image: 'Markdown image in a figure', caption: null),
+      (image: null, caption: 'A caption after Markdown content.'),
+    ];
+
+/// Pumps [source] at 900 wide in the light theme under [options], each
+/// image drawn as a fixed box keyed by its alt text.
+Future<void> _pumpShowcaseFigures(
+  WidgetTester tester,
+  String source,
+  MarkdownOptions options,
+) async {
+  await tester.binding.setSurfaceSize(const Size(900, 2400));
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: MarkdownView(
+          source,
+          options: options,
+          theme: _theme,
+          delegates: MarkdownBuilderDelegates(
+            imageBuilder: (BuildContext context, ImageNode node) => SizedBox(
+              key: ValueKey<String>(node.alt),
+              width: 120,
+              height: 60,
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+}
+
 void main() {
+  // Under GitHub's tag set `<figure>` and `<figcaption>` are dropped: each
+  // image is a paragraph and each caption a run of text, drawn one below
+  // the other in source order, with no card.
+  group('the showcase figures under GitHub\'s tag set', () {
+    final String source = _showcaseFigures();
+
+    for (final ({String name, MarkdownOptions options}) c
+        in <({String name, MarkdownOptions options})>[
+          (name: '.github()', options: const MarkdownOptions.github()),
+          (
+            name: '.githubComment()',
+            options: const MarkdownOptions.githubComment(),
+          ),
+        ]) {
+      // Mutations that must turn this red: build a figure card under
+      // `.github()` (a bordered card is found), or draw a caption after the
+      // images it is written before (the caption-first and caption-between
+      // figures lose their order).
+      testWidgets('${c.name} draws no card and each part below the one '
+          'written before it', (WidgetTester tester) async {
+        await _pumpShowcaseFigures(tester, source, c.options);
+        expect(_card(), findsNothing);
+        Rect? previous;
+        String previousName = '';
+        for (final ({String? image, String? caption}) part in _showcaseParts) {
+          final String name = part.image ?? part.caption!;
+          final Rect rect = tester.getRect(
+            part.image != null
+                ? find.byKey(ValueKey<String>(part.image!))
+                : _leafContaining(part.caption!),
+          );
+          if (previous != null) {
+            expect(
+              rect.top,
+              greaterThanOrEqualTo(previous.bottom),
+              reason: '"$name" is drawn below "$previousName"',
+            );
+          }
+          previous = rect;
+          previousName = name;
+        }
+      });
+    }
+
+    testWidgets('the engine tag set draws the five figures as cards', (
+      WidgetTester tester,
+    ) async {
+      await _pumpShowcaseFigures(
+        tester,
+        source,
+        const MarkdownOptions.github().copyWith(
+          htmlTagSet: MarkdownHtmlTagSet.engine,
+        ),
+      );
+      expect(_card(), findsNWidgets(5));
+    });
+  });
+
   for (final c in _configurations) {
     group('under ${c.name}', () {
       // Mutations that must turn this red: `_buildFigureBlock` ignores
