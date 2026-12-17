@@ -1,7 +1,23 @@
 import 'dart:convert';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:markdown_engine/markdown_engine.dart';
+import 'package:markdown_engine/src/ast.dart'
+    show
+        HtmlInheritedContext,
+        HtmlRunAttachment,
+        HtmlWrapperEntry,
+        HtmlWrapperKind,
+        attachHtmlInheritedContext,
+        attachHtmlRunAttachment,
+        createAnonymousParagraphNode,
+        createFrozenHtmlBlockNode,
+        createHtmlTableCellNode,
+        detailsDefaultSummaryLabel,
+        rawDetailsHasSummaryElement;
+import 'package:markdown_engine/src/html_block_parser.dart'
+    show HtmlElement, ResolvedHtmlFragment;
 import 'package:test/test.dart';
 
 import '../../../tool/src/github_html_normalizer.dart';
@@ -700,5 +716,1224 @@ void main() {
         }
       }
     });
+  });
+
+  group('AST TableNode export with rowspan, captions, and block cells', () {
+    // Mutation: use the per-row `forEachActiveTableCell` walker for every
+    // `TableNode` (drops `rowspan="2"`, emits an extra empty `<td></td>` for
+    // the covered filler cell, and drops `captions` and `cell.blocks`).
+    test(
+      'exports captions, colspan, rowspan, omitted covered fillers, and block cells',
+      () {
+        final TableCellNode blockCell = createHtmlTableCellNode(
+          children: const <MarkdownInlineNode>[TextNode('para')],
+          blocks: <MarkdownBlockNode>[
+            const ParagraphNode(
+              blockId: 'cb-p',
+              children: <MarkdownInlineNode>[TextNode('para')],
+            ),
+            const ListNode(
+              blockId: 'cb-ul',
+              ordered: false,
+              tight: true,
+              items: <ListItemNode>[
+                ListItemNode(
+                  blockId: 'cb-li0',
+                  children: <MarkdownBlockNode>[
+                    ParagraphNode(
+                      blockId: 'cb-li0-p',
+                      children: <MarkdownInlineNode>[TextNode('item')],
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ],
+          alignment: TableAlignment.none,
+          span: SourceSpan.zero,
+        );
+
+        final TableNode table = TableNode(
+          blockId: 'manual-table',
+          captions: const <List<MarkdownBlockNode>>[
+            <MarkdownBlockNode>[
+              ParagraphNode(
+                blockId: 'cap-1',
+                children: <MarkdownInlineNode>[TextNode('First caption')],
+              ),
+            ],
+            <MarkdownBlockNode>[
+              ParagraphNode(
+                blockId: 'cap-2',
+                children: <MarkdownInlineNode>[TextNode('Second caption')],
+              ),
+            ],
+          ],
+          headers: const <TableCellNode>[
+            TableCellNode(
+              children: <MarkdownInlineNode>[TextNode('Span header')],
+              colspan: 2,
+              alignment: TableAlignment.center,
+            ),
+            TableCellNode(),
+          ],
+          rows: <List<TableCellNode>>[
+            <TableCellNode>[
+              const TableCellNode(
+                children: <MarkdownInlineNode>[TextNode('Tall')],
+                rowspan: 2,
+              ),
+              blockCell,
+            ],
+            const <TableCellNode>[
+              TableCellNode(),
+              TableCellNode(
+                children: <MarkdownInlineNode>[TextNode('Bottom right')],
+              ),
+            ],
+          ],
+        );
+
+        final MarkdownOptions engineOpts = const MarkdownOptions.github()
+            .copyWith(htmlTagSet: MarkdownHtmlTagSet.engine);
+        final String engineHtml = HtmlRenderer(
+          options: engineOpts,
+        ).render(<MarkdownBlockNode>[table]);
+        expect(
+          engineHtml,
+          '<table>\n'
+          '<caption>First caption</caption>\n'
+          '<caption>Second caption</caption>\n'
+          '<thead>\n'
+          '<tr>\n'
+          '<th align="center" colspan="2">Span header</th>\n'
+          '</tr>\n'
+          '</thead>\n'
+          '<tbody>\n'
+          '<tr>\n'
+          '<td rowspan="2">Tall</td>\n'
+          '<td>\n'
+          '<p>para</p>\n'
+          '<ul>\n'
+          '<li>item</li>\n'
+          '</ul>\n'
+          '</td>\n'
+          '</tr>\n'
+          '<tr>\n'
+          '<td>Bottom right</td>\n'
+          '</tr>\n'
+          '</tbody>\n'
+          '</table>\n',
+        );
+        expect(engineHtml, isNot(contains('<td></td>')));
+
+        final String githubHtml = const HtmlRenderer(
+          options: MarkdownOptions.github(),
+        ).render(<MarkdownBlockNode>[table]);
+        expect(githubHtml, isNot(contains('<caption>')));
+        expect(githubHtml, contains('<th align="center" colspan="2">'));
+        expect(githubHtml, contains('<td rowspan="2">Tall</td>'));
+        expect(githubHtml, contains('<p>para</p>\n<ul>\n<li>item</li>\n</ul>'));
+        expect(githubHtml, isNot(contains('<td></td>')));
+      },
+    );
+
+    test(
+      'writes anonymous paragraphs bare and explicit paragraphs with <p> inside block cells',
+      () {
+        final TableCellNode mixedCell = createHtmlTableCellNode(
+          children: const <MarkdownInlineNode>[TextNode('bare')],
+          blocks: <MarkdownBlockNode>[
+            createAnonymousParagraphNode(
+              blockId: 'anon-cell-p',
+              children: const <MarkdownInlineNode>[TextNode('bare lead')],
+              span: SourceSpan.zero,
+            ),
+            const ParagraphNode(
+              blockId: 'explicit-cell-p',
+              children: <MarkdownInlineNode>[TextNode('explicit')],
+            ),
+          ],
+          alignment: TableAlignment.none,
+          span: SourceSpan.zero,
+          isHtmlHeaderCell: true,
+        );
+        final TableNode bodyOnlyTable = TableNode(
+          blockId: 'body-only',
+          rows: <List<TableCellNode>>[
+            <TableCellNode>[mixedCell],
+          ],
+        );
+        final String out = const HtmlRenderer(
+          options: MarkdownOptions.github(),
+        ).render(<MarkdownBlockNode>[bodyOnlyTable]);
+        expect(
+          out,
+          '<table>\n'
+          '<tbody>\n'
+          '<tr>\n'
+          '<th>\n'
+          'bare lead\n'
+          '<p>explicit</p>\n'
+          '</th>\n'
+          '</tr>\n'
+          '</tbody>\n'
+          '</table>\n',
+        );
+      },
+    );
+
+    // Mutation: delete `!tableHasRowspan(block) &&` in `TableNode`'s gate
+    // (takes the fast path, dropping `rowspan="2"` and emitting an extra
+    // `<td></td>` for the covered slot).
+    test(
+      'rowspan-only table without captions or block cells emits rowspan and omits covered slot',
+      () {
+        const TableNode rowspanOnly = TableNode(
+          blockId: 'rowspan-only',
+          headers: <TableCellNode>[
+            TableCellNode(children: <MarkdownInlineNode>[TextNode('A')]),
+            TableCellNode(children: <MarkdownInlineNode>[TextNode('B')]),
+          ],
+          rows: <List<TableCellNode>>[
+            <TableCellNode>[
+              TableCellNode(
+                children: <MarkdownInlineNode>[TextNode('Tall')],
+                rowspan: 2,
+              ),
+              TableCellNode(children: <MarkdownInlineNode>[TextNode('R1')]),
+            ],
+            <TableCellNode>[
+              TableCellNode(),
+              TableCellNode(children: <MarkdownInlineNode>[TextNode('R2')]),
+            ],
+          ],
+        );
+
+        final String out = const HtmlRenderer(
+          options: MarkdownOptions.github(),
+        ).render(const <MarkdownBlockNode>[rowspanOnly]);
+        expect(
+          out,
+          '<table>\n'
+          '<thead>\n'
+          '<tr>\n'
+          '<th>A</th>\n'
+          '<th>B</th>\n'
+          '</tr>\n'
+          '</thead>\n'
+          '<tbody>\n'
+          '<tr>\n'
+          '<td rowspan="2">Tall</td>\n'
+          '<td>R1</td>\n'
+          '</tr>\n'
+          '<tr>\n'
+          '<td>R2</td>\n'
+          '</tr>\n'
+          '</tbody>\n'
+          '</table>\n',
+        );
+        expect(out, isNot(contains('<td></td>')));
+      },
+    );
+
+    // Mutations: delete `&& rawTableCaptions(block).isEmpty` in `TableNode`'s
+    // gate (drops empty caption `[[]]`); delete multi-block handling in
+    // `_renderTableCaption` (drops paragraph-plus-list caption).
+    test(
+      'caption-only tables handle single-paragraph, multi-block, and empty captions',
+      () {
+        final MarkdownOptions engineOpts = const MarkdownOptions.github()
+            .copyWith(htmlTagSet: MarkdownHtmlTagSet.engine);
+        final HtmlRenderer engineRenderer = HtmlRenderer(options: engineOpts);
+        const HtmlRenderer githubRenderer = HtmlRenderer(
+          options: MarkdownOptions.github(),
+        );
+
+        const TableNode singleCaption = TableNode(
+          blockId: 'cap-single-table',
+          captions: <List<MarkdownBlockNode>>[
+            <MarkdownBlockNode>[
+              ParagraphNode(
+                blockId: 'cap-single-p',
+                children: <MarkdownInlineNode>[TextNode('Simple caption')],
+              ),
+            ],
+          ],
+          headers: <TableCellNode>[
+            TableCellNode(children: <MarkdownInlineNode>[TextNode('H')]),
+          ],
+          rows: <List<TableCellNode>>[
+            <TableCellNode>[
+              TableCellNode(children: <MarkdownInlineNode>[TextNode('V')]),
+            ],
+          ],
+        );
+        expect(
+          engineRenderer.render(const <MarkdownBlockNode>[singleCaption]),
+          '<table>\n'
+          '<caption>Simple caption</caption>\n'
+          '<thead>\n'
+          '<tr>\n'
+          '<th>H</th>\n'
+          '</tr>\n'
+          '</thead>\n'
+          '<tbody>\n'
+          '<tr>\n'
+          '<td>V</td>\n'
+          '</tr>\n'
+          '</tbody>\n'
+          '</table>\n',
+        );
+        expect(
+          githubRenderer.render(const <MarkdownBlockNode>[singleCaption]),
+          isNot(contains('<caption>')),
+        );
+
+        const TableNode multiBlockCaption = TableNode(
+          blockId: 'cap-multi-table',
+          captions: <List<MarkdownBlockNode>>[
+            <MarkdownBlockNode>[
+              ParagraphNode(
+                blockId: 'cap-multi-p',
+                children: <MarkdownInlineNode>[TextNode('Lead')],
+              ),
+              ListNode(
+                blockId: 'cap-multi-ul',
+                ordered: false,
+                tight: true,
+                items: <ListItemNode>[
+                  ListItemNode(
+                    blockId: 'cap-multi-li',
+                    children: <MarkdownBlockNode>[
+                      ParagraphNode(
+                        blockId: 'cap-multi-lip',
+                        children: <MarkdownInlineNode>[TextNode('Note')],
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+            ],
+          ],
+          headers: <TableCellNode>[
+            TableCellNode(children: <MarkdownInlineNode>[TextNode('H')]),
+          ],
+          rows: <List<TableCellNode>>[
+            <TableCellNode>[
+              TableCellNode(children: <MarkdownInlineNode>[TextNode('V')]),
+            ],
+          ],
+        );
+        expect(
+          engineRenderer.render(const <MarkdownBlockNode>[multiBlockCaption]),
+          '<table>\n'
+          '<caption>\n'
+          '<p>Lead</p>\n'
+          '<ul>\n'
+          '<li>Note</li>\n'
+          '</ul>\n'
+          '</caption>\n'
+          '<thead>\n'
+          '<tr>\n'
+          '<th>H</th>\n'
+          '</tr>\n'
+          '</thead>\n'
+          '<tbody>\n'
+          '<tr>\n'
+          '<td>V</td>\n'
+          '</tr>\n'
+          '</tbody>\n'
+          '</table>\n',
+        );
+        expect(
+          githubRenderer.render(const <MarkdownBlockNode>[multiBlockCaption]),
+          isNot(contains('<caption>')),
+        );
+
+        const TableNode emptyCaption = TableNode(
+          blockId: 'cap-empty-table',
+          captions: <List<MarkdownBlockNode>>[<MarkdownBlockNode>[]],
+          headers: <TableCellNode>[
+            TableCellNode(children: <MarkdownInlineNode>[TextNode('H')]),
+          ],
+          rows: <List<TableCellNode>>[
+            <TableCellNode>[
+              TableCellNode(children: <MarkdownInlineNode>[TextNode('V')]),
+            ],
+          ],
+        );
+        expect(
+          engineRenderer.render(const <MarkdownBlockNode>[emptyCaption]),
+          '<table>\n'
+          '<caption></caption>\n'
+          '<thead>\n'
+          '<tr>\n'
+          '<th>H</th>\n'
+          '</tr>\n'
+          '</thead>\n'
+          '<tbody>\n'
+          '<tr>\n'
+          '<td>V</td>\n'
+          '</tr>\n'
+          '</tbody>\n'
+          '</table>\n',
+        );
+        expect(
+          githubRenderer.render(const <MarkdownBlockNode>[emptyCaption]),
+          isNot(contains('<caption>')),
+        );
+      },
+    );
+
+    // Mutation: change `if (bodyStart < grid.rowCount)` to `if (true)` or
+    // negate it in `_renderRichTable` (emits an empty `<tbody>` on a
+    // header-only rich table).
+    test(
+      'header-only rich table with zero body rows emits <thead> and omits <tbody>',
+      () {
+        final TableCellNode headerBlockCell = createHtmlTableCellNode(
+          children: const <MarkdownInlineNode>[TextNode('H')],
+          blocks: const <MarkdownBlockNode>[
+            ParagraphNode(
+              blockId: 'hdr-only-p',
+              children: <MarkdownInlineNode>[TextNode('H')],
+            ),
+          ],
+          alignment: TableAlignment.none,
+          span: SourceSpan.zero,
+          isHtmlHeaderCell: true,
+        );
+        final TableNode headerOnly = TableNode(
+          blockId: 'header-only-rich',
+          headers: <TableCellNode>[headerBlockCell],
+          rows: const <List<TableCellNode>>[],
+        );
+
+        final String out = const HtmlRenderer(
+          options: MarkdownOptions.github(),
+        ).render(<MarkdownBlockNode>[headerOnly]);
+        expect(
+          out,
+          '<table>\n'
+          '<thead>\n'
+          '<tr>\n'
+          '<th>\n'
+          '<p>H</p>\n'
+          '</th>\n'
+          '</tr>\n'
+          '</thead>\n'
+          '</table>\n',
+        );
+        expect(out, isNot(contains('<tbody>')));
+      },
+    );
+  });
+
+  group('HtmlInheritedContext shared wrapper chains and source run writer', () {
+    // Mutation: open and close `HtmlInheritedContext.wrappers` around every
+    // block independently (writes `<b>` three times instead of once across
+    // adjacent siblings sharing `[b]`).
+    test(
+      'shares enclosing wrapper chains across siblings and wraps standalone blocks',
+      () {
+        final ParagraphNode p1 = ParagraphNode(
+          blockId: 'w-p1',
+          children: const <MarkdownInlineNode>[TextNode('First')],
+        );
+        final CodeBlockNode fence = CodeBlockNode(
+          blockId: 'w-code',
+          literal: 'x\n',
+          language: 'dart',
+          isFenced: true,
+        );
+        final ParagraphNode p2 = ParagraphNode(
+          blockId: 'w-p2',
+          children: const <MarkdownInlineNode>[TextNode('Third')],
+        );
+        const HtmlInheritedContext boldCtx = HtmlInheritedContext(
+          wrappers: <HtmlWrapperEntry>[
+            HtmlWrapperEntry(kind: HtmlWrapperKind.bold, tagName: 'b'),
+          ],
+        );
+        attachHtmlInheritedContext(p1, boldCtx);
+        attachHtmlInheritedContext(fence, boldCtx);
+        attachHtmlInheritedContext(p2, boldCtx);
+
+        const HtmlRenderer githubRenderer = HtmlRenderer(
+          options: MarkdownOptions.github(),
+        );
+        final String shared = githubRenderer.render(<MarkdownBlockNode>[
+          p1,
+          fence,
+          p2,
+        ]);
+        expect('<b>'.allMatches(shared).length, 1);
+        expect('</b>'.allMatches(shared).length, 1);
+        expect(
+          shared,
+          '<b><p>First</p>\n'
+          '<pre><code class="language-dart">x\n</code></pre>\n'
+          '<p>Third</p></b>\n',
+        );
+
+        final String standalone = githubRenderer.render(<MarkdownBlockNode>[
+          fence,
+        ]);
+        expect(
+          standalone,
+          '<b><pre><code class="language-dart">x\n</code></pre></b>\n',
+        );
+
+        // Link wrapper sanitizes href and writes title; abbr writes title;
+        // nested wrapper transitions close only the departing suffix.
+        final ParagraphNode linkedAndAbbr = ParagraphNode(
+          blockId: 'w-la',
+          children: const <MarkdownInlineNode>[TextNode('Inside')],
+        );
+        final ParagraphNode blockedLink = ParagraphNode(
+          blockId: 'w-bad',
+          children: const <MarkdownInlineNode>[TextNode('Safe')],
+        );
+        attachHtmlInheritedContext(
+          linkedAndAbbr,
+          const HtmlInheritedContext(
+            wrappers: <HtmlWrapperEntry>[
+              HtmlWrapperEntry(
+                kind: HtmlWrapperKind.link,
+                tagName: 'a',
+                destination: 'https://example.com/a',
+                title: 'Ex & Co',
+              ),
+              HtmlWrapperEntry(
+                kind: HtmlWrapperKind.other,
+                tagName: 'abbr',
+                title: 'HyperText',
+              ),
+            ],
+          ),
+        );
+        attachHtmlInheritedContext(
+          blockedLink,
+          const HtmlInheritedContext(
+            wrappers: <HtmlWrapperEntry>[
+              HtmlWrapperEntry(
+                kind: HtmlWrapperKind.link,
+                tagName: 'a',
+                destination: 'javascript:alert(1)',
+                title: 'Blocked',
+              ),
+            ],
+          ),
+        );
+        final String attrOut = githubRenderer.render(<MarkdownBlockNode>[
+          linkedAndAbbr,
+          blockedLink,
+        ]);
+        expect(
+          attrOut,
+          '<a href="https://example.com/a" title="Ex &amp; Co">'
+          '<abbr title="HyperText"><p>Inside</p></abbr></a>\n'
+          '<p>Safe</p>\n',
+        );
+        expect(attrOut, isNot(contains('javascript:')));
+        expect(attrOut, isNot(contains('title="Blocked"')));
+
+        // Trailing empty blocks (`FrontmatterNode` and comment-only
+        // `HtmlBlockNode`) keep the closing wrapper tag before the last
+        // non-empty block's trailing newline.
+        final FrontmatterNode trailingFm = FrontmatterNode(
+          blockId: 'w-fm',
+          frontmatter: const MarkdownFrontmatter(raw: 'k: v'),
+        );
+        final HtmlBlockNode commentHtml = HtmlBlockNode(
+          blockId: 'w-comment',
+          literal: '<!-- hidden -->\n',
+        );
+        attachHtmlInheritedContext(trailingFm, boldCtx);
+        attachHtmlInheritedContext(commentHtml, boldCtx);
+        expect(
+          githubRenderer.render(<MarkdownBlockNode>[p1, trailingFm]),
+          '<b><p>First</p></b>\n',
+        );
+        expect(
+          githubRenderer.render(<MarkdownBlockNode>[p1, commentHtml]),
+          '<b><p>First</p></b>\n',
+        );
+      },
+    );
+
+    // Mutations:
+    // - drop enclosing-wrapper inline suppression (doubles `<a href>` / `<strong>`);
+    // - delete nested-container dedupe in `_enclosingWrappers` (opens `<b>` twice);
+    // - drop `_openLinkWrapperCount > 0` on `AnchorInlineNode` (emits nested `<a>`);
+    // - delete `anchorId` or `anchorName` write on `HtmlWrapperKind.link`;
+    // - flip `!options.resolveHtml` in `_writeOpenWrapperEntry`.
+    test(
+      'deduplicates parser-converted wrappers, nested containers, anchor links, and resolveHtml: false',
+      () {
+        const HtmlRenderer githubRenderer = HtmlRenderer(
+          options: MarkdownOptions.github(),
+        );
+
+        final MarkdownDocument linkDoc = _parse(
+          '<a href="https://example.com">\n<p>First</p><pre>x</pre></a>\n',
+          const MarkdownOptions.github(),
+        );
+        final List<MarkdownBlockNode> linkBlocks =
+            (linkDoc.blocks.single as HtmlBlockNode).resolvedBlocks;
+        final String linkOut = githubRenderer.render(linkBlocks);
+        expect('<a href'.allMatches(linkOut).length, 1);
+        expect('</a>'.allMatches(linkOut).length, 1);
+        expect(
+          linkOut,
+          '<a href="https://example.com"><p>First</p>\n'
+          '<pre><code>x</code></pre></a>\n',
+        );
+
+        final MarkdownDocument boldDoc = _parse(
+          '<b>\n<p>First</p><pre>x</pre></b>\n',
+          const MarkdownOptions.github(),
+        );
+        final List<MarkdownBlockNode> boldBlocks =
+            (boldDoc.blocks.single as HtmlBlockNode).resolvedBlocks;
+        final String boldOut = githubRenderer.render(boldBlocks);
+        expect('<b>'.allMatches(boldOut).length, 1);
+        expect('</b>'.allMatches(boldOut).length, 1);
+        expect(boldOut, isNot(contains('<strong>')));
+        expect(
+          boldOut,
+          '<b><p>First</p>\n'
+          '<pre><code>x</code></pre></b>\n',
+        );
+
+        // Nested container (`<div>` inside `<b>`) deduplicates `_enclosingWrappers`.
+        final MarkdownDocument nestedDoc = _parse(
+          '<b>\n<div align="center"><p>Inside</p></div></b>\n',
+          const MarkdownOptions.github(),
+        );
+        final List<MarkdownBlockNode> nestedBlocks =
+            (nestedDoc.blocks.single as HtmlBlockNode).resolvedBlocks;
+        final String nestedOut = githubRenderer.render(nestedBlocks);
+        expect('<b>'.allMatches(nestedOut).length, 1);
+        expect('</b>'.allMatches(nestedOut).length, 1);
+        expect(nestedOut, isNot(contains('<strong>')));
+        expect(
+          nestedOut,
+          '<b><div align="center">\n'
+          '<p>Inside</p>\n'
+          '</div></b>\n',
+        );
+
+        // `AnchorInlineNode` inside an open link wrapper renders as `<span>`.
+        final ParagraphNode anchorInLink = ParagraphNode(
+          blockId: 'w-anchor-in-link',
+          children: const <MarkdownInlineNode>[
+            AnchorInlineNode(
+              'sec',
+              children: <MarkdownInlineNode>[TextNode('target')],
+            ),
+          ],
+        );
+        attachHtmlInheritedContext(
+          anchorInLink,
+          const HtmlInheritedContext(
+            wrappers: <HtmlWrapperEntry>[
+              HtmlWrapperEntry(
+                kind: HtmlWrapperKind.link,
+                tagName: 'a',
+                destination: 'https://example.com',
+              ),
+            ],
+          ),
+        );
+        expect(
+          githubRenderer.render(<MarkdownBlockNode>[anchorInLink]),
+          '<a href="https://example.com">'
+          '<p><span id="user-content-sec">target</span></p></a>\n',
+        );
+
+        // `anchorId` and `anchorName` on a link wrapper without `destination`.
+        final ParagraphNode anchoredLink = ParagraphNode(
+          blockId: 'w-anchor-attrs',
+          children: const <MarkdownInlineNode>[TextNode('Anchored')],
+        );
+        attachHtmlInheritedContext(
+          anchoredLink,
+          const HtmlInheritedContext(
+            wrappers: <HtmlWrapperEntry>[
+              HtmlWrapperEntry(
+                kind: HtmlWrapperKind.link,
+                tagName: 'a',
+                anchorId: 'id-1',
+                anchorName: 'name-1',
+              ),
+            ],
+          ),
+        );
+        expect(
+          githubRenderer.render(<MarkdownBlockNode>[anchoredLink]),
+          '<a id="user-content-id-1" name="user-content-name-1">'
+          '<p>Anchored</p></a>\n',
+        );
+
+        // `!options.resolveHtml` branch percent-encodes href and keeps blocked
+        // link wrappers without unwrapping.
+        final ParagraphNode rawLinkPara = ParagraphNode(
+          blockId: 'w-raw-link',
+          children: const <MarkdownInlineNode>[TextNode('Raw link')],
+        );
+        final ParagraphNode rawBlockedPara = ParagraphNode(
+          blockId: 'w-raw-blocked',
+          children: const <MarkdownInlineNode>[TextNode('Blocked raw')],
+        );
+        attachHtmlInheritedContext(
+          rawLinkPara,
+          const HtmlInheritedContext(
+            wrappers: <HtmlWrapperEntry>[
+              HtmlWrapperEntry(
+                kind: HtmlWrapperKind.link,
+                tagName: 'a',
+                destination: 'https://example.com/a b',
+                title: 'Spaced',
+              ),
+            ],
+          ),
+        );
+        attachHtmlInheritedContext(
+          rawBlockedPara,
+          const HtmlInheritedContext(
+            wrappers: <HtmlWrapperEntry>[
+              HtmlWrapperEntry(
+                kind: HtmlWrapperKind.link,
+                tagName: 'a',
+                destination: 'javascript:alert(1)',
+                title: 'NoHref',
+              ),
+            ],
+          ),
+        );
+        expect(
+          const HtmlRenderer().render(<MarkdownBlockNode>[
+            rawLinkPara,
+            rawBlockedPara,
+          ]),
+          '<a href="https://example.com/a%20b" title="Spaced">'
+          '<p>Raw link</p></a>\n'
+          '<a title="NoHref"><p>Blocked raw</p></a>\n',
+        );
+      },
+    );
+
+    // Mutations:
+    // - skip removing the matched entry in `_consumePendingWrapperKind`,
+    //   `_consumePendingOtherTag`, `_consumePendingAbbr`, or
+    //   `_consumePendingLink` (strips the authored inner tag for that row);
+    // - suppress every closing tag of the name in `_isSuppressedRawWrapperTag`
+    //   (drops the inner closing tag for `ins` and `u`);
+    // - reset `_pendingWrappers` on nested `renderInlines` calls (strips
+    //   authored inner tags across nested inline nodes).
+    test(
+      'suppresses each open wrapper once while preserving authored inner tags of the same kind',
+      () {
+        const MarkdownOptions githubOpts = MarkdownOptions.github();
+        // `mark`, `abbr`, and `u` are excluded by GitHub's tag allowlist, so
+        // those rows enable `MarkdownHtmlTagSet.engine`.
+        final MarkdownOptions engineOpts = githubOpts.copyWith(
+          htmlTagSet: MarkdownHtmlTagSet.engine,
+        );
+        const HtmlRenderer githubRenderer = HtmlRenderer(options: githubOpts);
+        final HtmlRenderer engineRenderer = HtmlRenderer(options: engineOpts);
+
+        const List<
+          ({String open, String close, bool engineOnly, String expected})
+        >
+        cases =
+            <({String open, String close, bool engineOnly, String expected})>[
+              (
+                open: '<i>',
+                close: '</i>',
+                engineOnly: false,
+                expected:
+                    '<i><p>outer <em>inner</em></p>\n'
+                    '<pre><code>x</code></pre></i>\n',
+              ),
+              (
+                open: '<b>',
+                close: '</b>',
+                engineOnly: false,
+                expected:
+                    '<b><p>outer <strong>inner</strong></p>\n'
+                    '<pre><code>x</code></pre></b>\n',
+              ),
+              (
+                open: '<s>',
+                close: '</s>',
+                engineOnly: false,
+                expected:
+                    '<s><p>outer <del>inner</del></p>\n'
+                    '<pre><code>x</code></pre></s>\n',
+              ),
+              (
+                open: '<sub>',
+                close: '</sub>',
+                engineOnly: false,
+                expected:
+                    '<sub><p>outer <sub>inner</sub></p>\n'
+                    '<pre><code>x</code></pre></sub>\n',
+              ),
+              (
+                open: '<sup>',
+                close: '</sup>',
+                engineOnly: false,
+                expected:
+                    '<sup><p>outer <sup>inner</sup></p>\n'
+                    '<pre><code>x</code></pre></sup>\n',
+              ),
+              (
+                open: '<kbd>',
+                close: '</kbd>',
+                engineOnly: false,
+                expected:
+                    '<kbd><p>outer <kbd>inner</kbd></p>\n'
+                    '<pre><code>x</code></pre></kbd>\n',
+              ),
+              (
+                open: '<ins>',
+                close: '</ins>',
+                engineOnly: false,
+                expected:
+                    '<ins><p>outer <ins>inner</ins></p>\n'
+                    '<pre><code>x</code></pre></ins>\n',
+              ),
+              (
+                open: '<mark>',
+                close: '</mark>',
+                engineOnly: true,
+                expected:
+                    '<mark><p>outer <mark>inner</mark></p>\n'
+                    '<pre><code>x</code></pre></mark>\n',
+              ),
+              (
+                open: '<abbr title="HyperText">',
+                close: '</abbr>',
+                engineOnly: true,
+                expected:
+                    '<abbr title="HyperText"><p>outer '
+                    '<abbr title="HyperText">inner</abbr></p>\n'
+                    '<pre><code>x</code></pre></abbr>\n',
+              ),
+              (
+                open: '<u>',
+                close: '</u>',
+                engineOnly: true,
+                expected:
+                    '<u><p>outer <u>inner</u></p>\n'
+                    '<pre><code>x</code></pre></u>\n',
+              ),
+            ];
+
+        for (final (
+              :String open,
+              :String close,
+              :bool engineOnly,
+              :String expected,
+            )
+            in cases) {
+          final MarkdownOptions opts = engineOnly ? engineOpts : githubOpts;
+          final HtmlRenderer renderer = engineOnly
+              ? engineRenderer
+              : githubRenderer;
+          final String source =
+              '$open\n<p>outer ${open}inner$close</p><pre>x</pre>$close\n';
+          final MarkdownDocument doc = _parse(source, opts);
+          final List<MarkdownBlockNode> blocks =
+              (doc.blocks.single as HtmlBlockNode).resolvedBlocks;
+          expect(renderer.render(blocks), expected, reason: open);
+        }
+
+        // Link case: under GitHub's builder facts (`copiesAnchors: false`),
+        // opening the inner `<a>` triggers the adoption agency, which moves
+        // `<p>` out of the outer `<a>` to the fragment root without copying
+        // the outer anchor around `outer `, leaving the empty outer `<a>`
+        // dropped and `<pre>` unwrapped.
+        final MarkdownDocument nestedLinkDoc = _parse(
+          '<a href="https://example.com">\n'
+          '<p>outer <a href="https://example.com">inner</a></p>'
+          '<pre>x</pre></a>\n',
+          githubOpts,
+        );
+        final List<MarkdownBlockNode> nestedLinkBlocks =
+            (nestedLinkDoc.blocks.single as HtmlBlockNode).resolvedBlocks;
+        expect(
+          githubRenderer.render(nestedLinkBlocks),
+          '<p>outer <a href="https://example.com">inner</a></p>\n'
+          '<pre><code>x</code></pre>\n',
+        );
+
+        // Direct nested `LinkNode` under a link wrapper verifies
+        // `_consumePendingLink` consumes the open wrapper once.
+        final ParagraphNode wrappedNestedLink = ParagraphNode(
+          blockId: 'w-nested-link',
+          children: const <MarkdownInlineNode>[
+            LinkNode(
+              destination: 'https://example.com',
+              children: <MarkdownInlineNode>[
+                TextNode('outer '),
+                LinkNode(
+                  destination: 'https://example.com',
+                  children: <MarkdownInlineNode>[TextNode('inner')],
+                ),
+              ],
+            ),
+          ],
+        );
+        attachHtmlInheritedContext(
+          wrappedNestedLink,
+          const HtmlInheritedContext(
+            wrappers: <HtmlWrapperEntry>[
+              HtmlWrapperEntry(
+                kind: HtmlWrapperKind.link,
+                tagName: 'a',
+                destination: 'https://example.com',
+              ),
+            ],
+          ),
+        );
+        expect(
+          githubRenderer.render(<MarkdownBlockNode>[wrappedNestedLink]),
+          '<a href="https://example.com"><p>outer '
+          '<a href="https://example.com">inner</a></p></a>\n',
+        );
+      },
+    );
+
+    // Mutations:
+    // - ignore `parts` in `_writeHtmlBlockSource` and render `pre.blocks` whole
+    //   (fails under between-budget, overflow, and `resolveHtml: false`);
+    // - charge `block.literal.length` in `_writeGithubHtmlBlock` (escapes HTML
+    //   slices when `maxHtmlBytes` sits between HTML slice length and literal
+    //   length);
+    // - charge Markdown `ParagraphNode` output against `_rawHtmlBytesEmitted`.
+    test(
+      'maxHtmlBytes counts only HTML bytes and source run writer slices around Markdown parts',
+      () {
+        const MarkdownOptions tightBudget = MarkdownOptions(
+          budgets: MarkdownBudgets(maxHtmlBytes: 10),
+        );
+        const HtmlRenderer tightRenderer = HtmlRenderer(options: tightBudget);
+        final String out = tightRenderer.render(const <MarkdownBlockNode>[
+          ParagraphNode(
+            blockId: 'm-p',
+            children: <MarkdownInlineNode>[TextNode('prose of twenty bytes')],
+          ),
+          HtmlBlockNode(
+            blockId: 'm-h',
+            literal: '<div>twenty html bytes</div>\n',
+          ),
+        ]);
+        expect(
+          out,
+          '<p>prose of twenty bytes</p>\n'
+          '&lt;div&gt;twenty html bytes&lt;/div&gt;\n',
+        );
+
+        // Long Markdown paragraph followed by a short HTML block within
+        // `maxHtmlBytes`: the short HTML block stays unescaped.
+        const HtmlRenderer moderateRenderer = HtmlRenderer(
+          options: MarkdownOptions(budgets: MarkdownBudgets(maxHtmlBytes: 20)),
+        );
+        final String afterProse = moderateRenderer.render(
+          const <MarkdownBlockNode>[
+            ParagraphNode(
+              blockId: 'm-long',
+              children: <MarkdownInlineNode>[
+                TextNode('this markdown paragraph exceeds twenty bytes easily'),
+              ],
+            ),
+            HtmlBlockNode(blockId: 'm-short', literal: '<b>ok</b>\n'),
+          ],
+        );
+        expect(
+          afterProse,
+          '<p>this markdown paragraph exceeds twenty bytes easily</p>\n'
+          '<b>ok</b>\n',
+        );
+
+        // Parse a real container holding a Markdown part under
+        // `MarkdownOptions.github()` and bind it onto a run `HtmlBlockNode`
+        // whose `partToPath` points at the Markdown part inside the converted
+        // `AlignedBlockNode`.
+        const String runSource =
+            '<div align="CENTER" data-raw="1">\n\n'
+            '**bold markdown text**\n\n'
+            '</div>\n';
+        final MarkdownDocument parsedRun = _parse(
+          runSource,
+          const MarkdownOptions.github(),
+        );
+        final AlignedBlockNode convertedDiv =
+            parsedRun.blocks.single as AlignedBlockNode;
+        final ParagraphNode mdPart =
+            convertedDiv.children.single as ParagraphNode;
+        final HtmlBlockNode runBlock = createFrozenHtmlBlockNode(
+          blockId: 'run-div',
+          literal: runSource,
+          span: SourceSpan(
+            startOffset: 0,
+            endOffset: runSource.length,
+            startLine: 1,
+            endLine: 5,
+          ),
+          literalMap: null,
+          preResolved: ResolvedHtmlFragment(
+            blocks: parsedRun.blocks,
+            headingBindings: const <({HtmlElement element, List<int> path})>[],
+          ),
+        );
+        attachHtmlRunAttachment(
+          runBlock,
+          HtmlRunAttachment(
+            partToPath: <({SourceSpan span, List<int> path})>[
+              (span: mdPart.span, path: const <int>[0, 0]),
+            ],
+          ),
+        );
+        final int htmlSliceLen =
+            mdPart.span.startOffset +
+            (runSource.length - mdPart.span.endOffset);
+        expect(htmlSliceLen, lessThan(runSource.length));
+
+        // (a) `maxHtmlBytes` between HTML slice length and full literal length:
+        // HTML slices stay unescaped, Markdown part renders as `<strong>`
+        // without counting toward `maxHtmlBytes`, and a following HTML block
+        // only escapes once HTML bytes alone exceed the budget.
+        final String betweenOut = HtmlRenderer(
+          options: const MarkdownOptions.github().copyWith(
+            budgets: MarkdownBudgets(maxHtmlBytes: htmlSliceLen + 2),
+          ),
+        ).render(<MarkdownBlockNode>[runBlock]);
+        expect(betweenOut, contains('<div align="CENTER" data-raw="1">'));
+        expect(betweenOut, contains('</div>'));
+        expect(betweenOut, isNot(contains('&lt;div')));
+        expect(
+          betweenOut,
+          contains('<p><strong>bold markdown text</strong></p>'),
+        );
+        expect(betweenOut, isNot(contains('**bold markdown text**')));
+
+        const HtmlBlockNode trailingHtml = HtmlBlockNode(
+          blockId: 'after-run',
+          literal: '<b>ok</b>\n',
+        );
+        final String withRoomForTrailing = HtmlRenderer(
+          options: const MarkdownOptions.github().copyWith(
+            budgets: MarkdownBudgets(maxHtmlBytes: htmlSliceLen + 12),
+          ),
+        ).render(<MarkdownBlockNode>[runBlock, trailingHtml]);
+        expect(htmlSliceLen + 12, lessThan(runSource.length));
+        expect(withRoomForTrailing, contains('<b>ok</b>'));
+        expect(withRoomForTrailing, isNot(contains('&lt;b&gt;ok')));
+
+        final String trailingOverflows = HtmlRenderer(
+          options: const MarkdownOptions.github().copyWith(
+            budgets: MarkdownBudgets(maxHtmlBytes: htmlSliceLen + 5),
+          ),
+        ).render(<MarkdownBlockNode>[runBlock, trailingHtml]);
+        expect(
+          trailingOverflows,
+          contains('<div align="CENTER" data-raw="1">'),
+        );
+        expect(trailingOverflows, contains('&lt;b&gt;ok&lt;/b&gt;\n'));
+
+        // (b) `maxHtmlBytes` below HTML slice length: HTML slices escape (no
+        // live `<div` or `</div>`) while the Markdown part still renders.
+        final String overflowOut = HtmlRenderer(
+          options: const MarkdownOptions.github().copyWith(
+            budgets: const MarkdownBudgets(maxHtmlBytes: 10),
+          ),
+        ).render(<MarkdownBlockNode>[runBlock]);
+        expect(
+          overflowOut,
+          contains(
+            '&lt;div align=&quot;CENTER&quot; data-raw=&quot;1&quot;&gt;',
+          ),
+        );
+        expect(overflowOut, contains('&lt;/div&gt;'));
+        expect(overflowOut, isNot(contains('<div')));
+        expect(overflowOut, isNot(contains('</div>')));
+        expect(
+          overflowOut,
+          contains('<p><strong>bold markdown text</strong></p>'),
+        );
+        expect(overflowOut, isNot(contains('**bold markdown text**')));
+
+        // (c) `resolveHtml: false`: literal HTML slices are written verbatim
+        // (preserving raw attributes/casing instead of AST-derived markup)
+        // while the Markdown part still renders.
+        final String unresolvedOut = const HtmlRenderer().render(
+          <MarkdownBlockNode>[runBlock],
+        );
+        expect(unresolvedOut, contains('<div align="CENTER" data-raw="1">'));
+        expect(unresolvedOut, isNot(contains('<div align="center">')));
+        expect(
+          unresolvedOut,
+          contains('<p><strong>bold markdown text</strong></p>'),
+        );
+        expect(unresolvedOut, isNot(contains('**bold markdown text**')));
+
+        // Shifted run blocks honour `HtmlRunAttachment.offsetDelta`.
+        final HtmlBlockNode shiftedRun = runBlock.shiftSpan(25, 3);
+        expect(
+          HtmlRenderer(
+            options: const MarkdownOptions.github().copyWith(
+              budgets: const MarkdownBudgets(maxHtmlBytes: 10),
+            ),
+          ).render(<MarkdownBlockNode>[shiftedRun]),
+          overflowOut,
+        );
+        expect(
+          const HtmlRenderer().render(<MarkdownBlockNode>[shiftedRun]),
+          unresolvedOut,
+        );
+
+        // Non-null `htmlBlockLiteralMapOf(block)` (as inside a blockquote)
+        // maps source spans back to literal positions before slicing.
+        const String quotedLiteral =
+            '<div data-raw="1">\n\n**bold**\n\n</div>\n';
+        final MarkdownDocument quotedMd = _parse(
+          '**bold**\n',
+          const MarkdownOptions.github(),
+        );
+        const List<int> quotedSegs = <int>[
+          0,
+          2,
+          19,
+          22,
+          20,
+          25,
+          29,
+          35,
+          30,
+          38,
+        ];
+        final HtmlBlockNode quotedRun = createFrozenHtmlBlockNode(
+          blockId: 'run-quoted',
+          literal: quotedLiteral,
+          span: const SourceSpan(
+            startOffset: 0,
+            endOffset: 45,
+            startLine: 1,
+            endLine: 5,
+          ),
+          literalMap: Int32List.fromList(quotedSegs),
+          preResolved: ResolvedHtmlFragment(
+            blocks: quotedMd.blocks,
+            headingBindings: const <({HtmlElement element, List<int> path})>[],
+          ),
+        );
+        attachHtmlRunAttachment(
+          quotedRun,
+          const HtmlRunAttachment(
+            partToPath: <({SourceSpan span, List<int> path})>[
+              (
+                span: SourceSpan(
+                  startOffset: 25,
+                  endOffset: 33,
+                  startLine: 3,
+                  endLine: 3,
+                ),
+                path: <int>[0],
+              ),
+            ],
+          ),
+        );
+        final String quotedOverflow = HtmlRenderer(
+          options: const MarkdownOptions.github().copyWith(
+            budgets: const MarkdownBudgets(maxHtmlBytes: 10),
+          ),
+        ).render(<MarkdownBlockNode>[quotedRun]);
+        expect(quotedOverflow, contains('&lt;div data-raw=&quot;1&quot;&gt;'));
+        expect(quotedOverflow, contains('<p><strong>bold</strong></p>'));
+        expect(quotedOverflow, isNot(contains('<div')));
+        expect(quotedOverflow, isNot(contains('**bold**')));
+      },
+    );
+  });
+
+  group('DetailsBlockNode AST export without summary', () {
+    // Mutation: omit `<summary>` in `HtmlRenderer`'s `DetailsBlockNode` arm
+    // when `!rawDetailsHasSummaryElement(block)` under `options.resolveHtml`
+    // (fails the `<summary>Details</summary>` expectation).
+    test(
+      'inserts detailsDefaultSummaryLabel under resolveHtml when no summary exists',
+      () {
+        for (final MarkdownOptions opts in const <MarkdownOptions>[
+          MarkdownOptions.github(),
+          MarkdownOptions.githubComment(),
+        ]) {
+          final MarkdownDocument doc = _parse(
+            '<details>\n<p>body</p>\n</details>\n',
+            opts,
+          );
+          final HtmlBlockNode htmlBlock = doc.blocks.single as HtmlBlockNode;
+          final DetailsBlockNode details =
+              htmlBlock.resolvedBlocks.single as DetailsBlockNode;
+          expect(rawDetailsHasSummaryElement(details), isFalse);
+          expect(details.summary, isEmpty);
+          expect(details.summaryInlines, isEmpty);
+
+          final String rendered = HtmlRenderer(
+            options: opts,
+          ).render(<MarkdownBlockNode>[details]);
+          expect(
+            rendered,
+            '<details><summary>$detailsDefaultSummaryLabel</summary>\n'
+            '<p>body</p>\n'
+            '</details>\n',
+          );
+        }
+
+        // Folded top-level `<details>` without `<summary>` also emits the
+        // default summary label through the AST arm.
+        final MarkdownDocument folded = _parse(
+          '<details>\n\nbody\n\n</details>\n',
+          const MarkdownOptions.github(),
+        );
+        expect(folded.blocks.single, isA<DetailsBlockNode>());
+        expect(
+          folded.toHtml(),
+          '<details><summary>$detailsDefaultSummaryLabel</summary>\n'
+          '<p>body</p>\n'
+          '</details>\n',
+        );
+
+        // `<details id="d">` without `<summary>` prepends an `AnchorInlineNode`
+        // into `summaryInlines`; routing through `detailsSummaryOf` still emits
+        // `detailsDefaultSummaryLabel` next to the anchor.
+        // Mutation: revert to checking `summaryInlines.isNotEmpty` instead of
+        // `detailsSummaryOf` (drops `Details` next to the anchor).
+        final MarkdownDocument anchoredDoc = _parse(
+          '<details id="d">\n<p>body</p>\n</details>\n',
+          const MarkdownOptions.github(),
+        );
+        final HtmlBlockNode anchoredHtml =
+            anchoredDoc.blocks.single as HtmlBlockNode;
+        final DetailsBlockNode anchoredDetails =
+            anchoredHtml.resolvedBlocks.single as DetailsBlockNode;
+        expect(rawDetailsHasSummaryElement(anchoredDetails), isFalse);
+        expect(anchoredDetails.summaryInlines, isNotEmpty);
+        final String anchoredRendered = const HtmlRenderer(
+          options: MarkdownOptions.github(),
+        ).render(<MarkdownBlockNode>[anchoredDetails]);
+        expect(
+          anchoredRendered,
+          '<details><summary><a id="user-content-d"></a>'
+          '$detailsDefaultSummaryLabel</summary>\n'
+          '<p>body</p>\n'
+          '</details>\n',
+        );
+      },
+    );
   });
 }

@@ -1,7 +1,10 @@
+import 'dart:typed_data';
+
 import 'ast.dart';
 import 'budgets.dart';
 import 'entities.dart' show firstGithubControlSite;
 import 'html_block_parser.dart';
+import 'html_parse_form.dart';
 import 'html_render_options.dart';
 import 'list_nesting.dart' show ListAncestry;
 import 'options.dart';
@@ -144,7 +147,8 @@ final class _HtmlRenderState {
     required this.budgets,
     MarkdownHtmlRenderOptions? render,
     required bool controlFree,
-  }) : _controlFree = controlFree,
+  }) : _maxOutputBytes = budgets.maxOutputBytes,
+       _controlFree = controlFree,
        _idPrefix =
            render?.idPrefix ?? (options.resolveHtml ? userContentIdPrefix : ''),
        _explicitIds = switch (render?.headingIds) {
@@ -161,13 +165,39 @@ final class _HtmlRenderState {
        _linkFilter = render?.linkFilter,
        _codeBlockHook = render?.codeBlockHtml,
        _mathHook = render?.mathHtml,
-       _nestsLists = options.listNesting == MarkdownListNesting.github {
-    _rebaseBakedIds = options.resolveHtml && _idPrefix != userContentIdPrefix;
-  }
+       _rebaseBakedIds =
+           options.resolveHtml &&
+           render?.idPrefix != null &&
+           render!.idPrefix != userContentIdPrefix,
+       _nestsLists = options.listNesting == MarkdownListNesting.github;
+
+  _HtmlRenderState._subBuffer(
+    _HtmlRenderState parent, {
+    required int maxOutputBytes,
+  }) : options = parent.options,
+       budgets = parent.budgets,
+       _maxOutputBytes = maxOutputBytes,
+       _controlFree = parent._controlFree,
+       _idPrefix = parent._idPrefix,
+       _explicitIds = parent._explicitIds,
+       _slugIds = parent._slugIds,
+       _linkFilter = parent._linkFilter,
+       _codeBlockHook = parent._codeBlockHook,
+       _mathHook = parent._mathHook,
+       _rebaseBakedIds = parent._rebaseBakedIds,
+       _nestsLists = parent._nestsLists,
+       _listAncestry = parent._listAncestry,
+       _rawHtmlBytesEmitted = parent._rawHtmlBytesEmitted,
+       _inStrong = parent._inStrong,
+       _inAnchorElement = parent._inAnchorElement,
+       _enclosingWrappers = parent._enclosingWrappers,
+       _openLinkWrapperCount = parent._openLinkWrapperCount,
+       _forceEscapeHtml = parent._forceEscapeHtml;
 
   final MarkdownOptions options;
   final MarkdownBudgets budgets;
   final StringBuffer buffer = StringBuffer();
+  final int _maxOutputBytes;
 
   /// See [HtmlRenderer._controlFree].
   final bool _controlFree;
@@ -177,7 +207,7 @@ final class _HtmlRenderState {
   final MarkdownLinkFilter? _linkFilter;
   final MarkdownHtmlCodeBlockHook? _codeBlockHook;
   final MarkdownHtmlMathHook? _mathHook;
-  late final bool _rebaseBakedIds;
+  final bool _rebaseBakedIds;
 
   /// Whether the export of a raw HTML block applies GitHub's list nesting
   /// ([MarkdownListNesting.github]), reading [_listAncestry].
@@ -194,11 +224,52 @@ final class _HtmlRenderState {
   /// under `resolveHtml`, where an anchor is written as a `<span>`.
   bool _inAnchorElement = false;
 
+  /// Lazily allocated stack of [HtmlWrapperEntry] elements currently open
+  /// around the active sibling block list.
+  ///
+  /// Enforces two invariants without overhead on unwrapped renders:
+  /// 1. Nested containers skip re-opening wrapper prefixes already open here.
+  /// 2. Each root inline list consumes at most one pending entry per open
+  ///    wrapper so the outer inline layer duplicated by the HTML block
+  ///    converter is suppressed while authored inner elements of the same kind
+  ///    render intact: a [LinkNode] whose `isBlocked`, `destination`, `title`,
+  ///    `anchorId`, and `anchorName` match an open [HtmlWrapperKind.link]
+  ///    entry; [StrongNode] for [HtmlWrapperKind.bold]; [EmphasisNode] for
+  ///    [HtmlWrapperKind.italic]; [StrikethroughNode] for
+  ///    [HtmlWrapperKind.strikethrough]; [KbdInlineNode] for
+  ///    [HtmlWrapperKind.kbd]; [HighlightNode], [SubscriptNode], and
+  ///    [SuperscriptNode] for matching [HtmlWrapperKind.other] tags (`mark`,
+  ///    `sub`, `sup`); [AbbrInlineNode] for [HtmlWrapperKind.other] `'abbr'`
+  ///    with equal `title`; and exact open/close [RawHtmlInlineNode] pairs for
+  ///    [HtmlWrapperKind.underline] and phrasing [HtmlWrapperKind.other] tags
+  ///    (`small`, `q`, `samp`, `var`, `code`, `tt`).
+  List<HtmlWrapperEntry>? _enclosingWrappers;
+
+  /// Count of currently open [HtmlWrapperKind.link] wrappers in
+  /// [_enclosingWrappers].
+  int _openLinkWrapperCount = 0;
+
+  /// Nesting depth of active [renderInlines] calls while wrappers are open.
+  int _inlineDepth = 0;
+
+  /// Per-root-inline-list mutable copy of [_enclosingWrappers] whose entries
+  /// are consumed once as duplicated outer inline wrappers are suppressed.
+  List<HtmlWrapperEntry>? _pendingWrappers;
+
+  /// Per-root-inline-list stack tracking whether each opening raw wrapper tag
+  /// in [_isSuppressedRawWrapperTag] consumed a pending wrapper (`true`) or
+  /// rendered (`false`), so matching closing tags pop and mirror the decision.
+  List<bool>? _rawWrapperSuppressedStack;
+
+  /// Whether HTML blocks rendered during a `maxHtmlBytes` fallback run must
+  /// escape their literal HTML bytes even when nested inside Markdown blocks.
+  bool _forceEscapeHtml = false;
+
   /// Whether the output budget stopped rendering with nodes remaining.
   bool truncated = false;
 
   bool get _outputBudgetReached {
-    if (buffer.length < budgets.maxOutputBytes) {
+    if (buffer.length < _maxOutputBytes) {
       return false;
     }
     truncated = true;
@@ -215,13 +286,469 @@ final class _HtmlRenderState {
     }
   }
 
+  /// Returns the sanitized `href` for link wrapper [entry] under
+  /// `options.resolveHtml`, or `null` when absent or rejected.
+  String? _sanitizedLinkWrapperHref(HtmlWrapperEntry entry) {
+    final String? dest = entry.destination;
+    if (dest == null || entry.isBlocked) {
+      return null;
+    }
+    return githubHtmlUrlAttributeValue(
+      'a',
+      'href',
+      dest,
+      sanitizeUrls: options.sanitizeUrls,
+      urlPolicy: options.urlPolicy,
+      imagePolicy: options.effectiveImageUrlPolicy,
+      linkFilter: _linkFilter,
+    );
+  }
+
+  /// Whether [entry] emits an element under the active options.
+  ///
+  /// Under `options.resolveHtml`, an [HtmlWrapperKind.link] wrapper with no
+  /// sanitized `href`, `anchorId`, or `anchorName` is omitted.
+  bool _shouldEmitWrapperEntry(HtmlWrapperEntry entry) {
+    if (!options.resolveHtml || entry.kind != HtmlWrapperKind.link) {
+      return true;
+    }
+    if ((entry.anchorId != null && entry.anchorId!.isNotEmpty) ||
+        (entry.anchorName != null && entry.anchorName!.isNotEmpty)) {
+      return true;
+    }
+    return _sanitizedLinkWrapperHref(entry) != null;
+  }
+
+  /// Consumes and returns `true` for one pending wrapper with [kind] in
+  /// [_pendingWrappers], or returns `false` when none remains.
+  bool _consumePendingWrapperKind(HtmlWrapperKind kind) {
+    final List<HtmlWrapperEntry>? pending = _pendingWrappers;
+    if (pending == null) {
+      return false;
+    }
+    for (int i = pending.length - 1; i >= 0; i--) {
+      if (pending[i].kind == kind) {
+        pending.removeAt(i);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Consumes and returns `true` for one pending [HtmlWrapperKind.other]
+  /// wrapper whose `tagName` equals [tagName], or returns `false` when none
+  /// remains in [_pendingWrappers].
+  bool _consumePendingOtherTag(String tagName) {
+    final List<HtmlWrapperEntry>? pending = _pendingWrappers;
+    if (pending == null) {
+      return false;
+    }
+    for (int i = pending.length - 1; i >= 0; i--) {
+      final HtmlWrapperEntry entry = pending[i];
+      if (entry.kind == HtmlWrapperKind.other && entry.tagName == tagName) {
+        pending.removeAt(i);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Consumes and returns `true` for one pending `'abbr'` wrapper matching
+  /// [node]'s `title`, or returns `false` when none remains in
+  /// [_pendingWrappers].
+  bool _consumePendingAbbr(AbbrInlineNode node) {
+    final List<HtmlWrapperEntry>? pending = _pendingWrappers;
+    if (pending == null) {
+      return false;
+    }
+    for (int i = pending.length - 1; i >= 0; i--) {
+      final HtmlWrapperEntry entry = pending[i];
+      if (entry.kind == HtmlWrapperKind.other &&
+          entry.tagName == 'abbr' &&
+          entry.title == node.title) {
+        pending.removeAt(i);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Consumes and returns `true` for one pending [HtmlWrapperKind.link]
+  /// wrapper matching [node]'s destination, blocked state, title, and anchor
+  /// attributes, or returns `false` when none remains in [_pendingWrappers].
+  bool _consumePendingLink(LinkNode node) {
+    final List<HtmlWrapperEntry>? pending = _pendingWrappers;
+    if (pending == null) {
+      return false;
+    }
+    final bool blocked = isBlockedLinkNode(node);
+    final String? anchorId = rawLinkAnchorId(node);
+    final String? anchorName = rawLinkAnchorName(node);
+    for (int i = pending.length - 1; i >= 0; i--) {
+      final HtmlWrapperEntry entry = pending[i];
+      if (entry.kind == HtmlWrapperKind.link &&
+          entry.isBlocked == blocked &&
+          (entry.destination ?? '') == node.destination &&
+          entry.title == node.title &&
+          entry.anchorId == anchorId &&
+          entry.anchorName == anchorName) {
+        pending.removeAt(i);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Whether [entry] is duplicated onto inline content as a raw `<tag>`/`</tag>`
+  /// pair by the HTML block converter.
+  static bool _wrapsAsRawInlineTag(HtmlWrapperEntry entry) =>
+      entry.kind == HtmlWrapperKind.underline ||
+      (entry.kind == HtmlWrapperKind.other &&
+          (entry.tagName == 'small' ||
+              entry.tagName == 'q' ||
+              entry.tagName == 'samp' ||
+              entry.tagName == 'var' ||
+              entry.tagName == 'code' ||
+              entry.tagName == 'tt'));
+
+  /// Whether raw inline tag [html] is the exact `<tag>` or `</tag>` emitted by
+  /// the converter for an open wrapper in [_enclosingWrappers].
+  ///
+  /// Opening tags of a raw-wrapped tag name consume at most one matching entry
+  /// from [_pendingWrappers] and push the suppression flag onto
+  /// [_rawWrapperSuppressedStack]; closing tags pop that stack so authored
+  /// inner pairs render while the outer pair is suppressed.
+  bool _isSuppressedRawWrapperTag(String html) {
+    final List<HtmlWrapperEntry>? enclosing = _enclosingWrappers;
+    if (enclosing == null || html.length < 3) {
+      return false;
+    }
+    if (html.codeUnitAt(0) != 0x3C ||
+        html.codeUnitAt(html.length - 1) != 0x3E) {
+      return false;
+    }
+    final bool isClose = html.codeUnitAt(1) == 0x2F;
+    final int nameStart = isClose ? 2 : 1;
+    final int nameLen = html.length - nameStart - 1;
+    if (nameLen <= 0) {
+      return false;
+    }
+    bool matchesEnclosingRaw = false;
+    for (int i = enclosing.length - 1; i >= 0; i--) {
+      final HtmlWrapperEntry entry = enclosing[i];
+      if (_wrapsAsRawInlineTag(entry) &&
+          entry.tagName.length == nameLen &&
+          html.startsWith(entry.tagName, nameStart)) {
+        matchesEnclosingRaw = true;
+        break;
+      }
+    }
+    if (!matchesEnclosingRaw) {
+      return false;
+    }
+    if (isClose) {
+      final List<bool>? stack = _rawWrapperSuppressedStack;
+      if (stack == null || stack.isEmpty) {
+        return false;
+      }
+      return stack.removeLast();
+    }
+    bool consumed = false;
+    final List<HtmlWrapperEntry>? pending = _pendingWrappers;
+    if (pending != null) {
+      for (int i = pending.length - 1; i >= 0; i--) {
+        final HtmlWrapperEntry entry = pending[i];
+        if (_wrapsAsRawInlineTag(entry) &&
+            entry.tagName.length == nameLen &&
+            html.startsWith(entry.tagName, nameStart)) {
+          pending.removeAt(i);
+          consumed = true;
+          break;
+        }
+      }
+    }
+    (_rawWrapperSuppressedStack ??= <bool>[]).add(consumed);
+    return consumed;
+  }
+
+  /// Returns the emitted [HtmlInheritedContext.wrappers] entries of [block]
+  /// beyond the first [baseEnclosingLen] entries already open in
+  /// [_enclosingWrappers], or `null` when none apply.
+  List<HtmlWrapperEntry>? _siblingWrappersOf(
+    MarkdownBlockNode block,
+    int baseEnclosingLen,
+  ) {
+    final HtmlInheritedContext? ctx = htmlInheritedContextOf(block);
+    if (ctx == null || ctx.wrappers.isEmpty) {
+      return null;
+    }
+    List<HtmlWrapperEntry> wrappers = ctx.wrappers;
+    if (options.resolveHtml) {
+      List<HtmlWrapperEntry>? filtered;
+      for (int i = 0; i < wrappers.length; i++) {
+        final HtmlWrapperEntry entry = wrappers[i];
+        if (!_shouldEmitWrapperEntry(entry)) {
+          filtered ??= wrappers.sublist(0, i);
+        } else if (filtered != null) {
+          filtered.add(entry);
+        }
+      }
+      if (filtered != null) {
+        if (filtered.isEmpty) {
+          return null;
+        }
+        wrappers = filtered;
+      }
+    }
+    if (baseEnclosingLen == 0) {
+      return wrappers;
+    }
+    final List<HtmlWrapperEntry> enclosing = _enclosingWrappers!;
+    final int limit = baseEnclosingLen < wrappers.length
+        ? baseEnclosingLen
+        : wrappers.length;
+    int prefix = 0;
+    while (prefix < limit &&
+        (identical(enclosing[prefix], wrappers[prefix]) ||
+            enclosing[prefix] == wrappers[prefix])) {
+      prefix++;
+    }
+    if (prefix == 0) {
+      return wrappers;
+    }
+    if (prefix == wrappers.length) {
+      return null;
+    }
+    return wrappers.sublist(prefix);
+  }
+
+  /// Returns the length of the longest common prefix of [open] and [target].
+  int _commonWrapperPrefix(
+    List<HtmlWrapperEntry> open,
+    List<HtmlWrapperEntry>? target,
+  ) {
+    if (target == null || target.isEmpty || open.isEmpty) {
+      return 0;
+    }
+    final int limit = open.length < target.length ? open.length : target.length;
+    int prefix = 0;
+    while (prefix < limit &&
+        (identical(open[prefix], target[prefix]) ||
+            open[prefix] == target[prefix])) {
+      prefix++;
+    }
+    return prefix;
+  }
+
+  /// Writes the opening HTML tag for a distributed wrapper [entry], sanitizing
+  /// link destinations and escaping `id`, `name`, and `title` attributes.
+  void _writeOpenWrapperEntry(HtmlWrapperEntry entry) {
+    buffer
+      ..write('<')
+      ..write(entry.tagName);
+    if (entry.kind == HtmlWrapperKind.link) {
+      final String? anchorId = entry.anchorId;
+      if (anchorId != null && anchorId.isNotEmpty) {
+        buffer.write(' id="');
+        writeEscapedHtml(buffer, _prefixed(anchorId));
+        buffer.write('"');
+      }
+      final String? anchorName = entry.anchorName;
+      if (anchorName != null && anchorName.isNotEmpty) {
+        buffer.write(' name="');
+        writeEscapedHtml(buffer, _prefixed(anchorName));
+        buffer.write('"');
+      }
+      final String? dest = entry.destination;
+      if (dest != null && !entry.isBlocked) {
+        if (options.resolveHtml) {
+          final String? sanitized = _sanitizedLinkWrapperHref(entry);
+          if (sanitized != null) {
+            buffer.write(' href="');
+            writeEscapedHtml(buffer, sanitized);
+            buffer.write('"');
+          }
+        } else {
+          final bool blocked =
+              (options.sanitizeUrls &&
+                  dest.isNotEmpty &&
+                  !options.urlPolicy.isAllowed(dest)) ||
+              (_linkFilter != null && dest.isNotEmpty && !_linkFilter(dest));
+          if (!blocked) {
+            buffer
+              ..write(' href="')
+              ..write(percentEncodeUrl(dest))
+              ..write('"');
+          }
+        }
+      }
+      if (entry.title != null) {
+        buffer.write(' title="');
+        writeEscapedHtml(buffer, entry.title!);
+        buffer.write('"');
+      }
+    } else if (entry.tagName == 'abbr' && entry.title != null) {
+      buffer.write(' title="');
+      writeEscapedHtml(buffer, entry.title!);
+      buffer.write('"');
+    }
+    buffer.write('>');
+  }
+
+  /// Closes wrappers in [openWrappers] down to [keepCount] in reverse order.
+  void _closeWrapperRange(List<HtmlWrapperEntry> openWrappers, int keepCount) {
+    final List<HtmlWrapperEntry> enclosing = _enclosingWrappers!;
+    while (openWrappers.length > keepCount) {
+      final HtmlWrapperEntry entry = openWrappers.removeLast();
+      enclosing.removeLast();
+      if (entry.kind == HtmlWrapperKind.link) {
+        _openLinkWrapperCount--;
+      }
+      buffer
+        ..write('</')
+        ..write(entry.tagName)
+        ..write('>');
+    }
+  }
+
+  /// Renders [block] into a temporary child buffer while wrappers are open so
+  /// trailing newlines stay deferred until the next non-empty block or wrapper
+  /// close.
+  String _renderBlockToString(MarkdownBlockNode block) {
+    final int remaining = _maxOutputBytes - buffer.length;
+    final _HtmlRenderState sub = _HtmlRenderState._subBuffer(
+      this,
+      maxOutputBytes: remaining > 0 ? remaining : 0,
+    );
+    sub.renderBlock(block);
+    _rawHtmlBytesEmitted = sub._rawHtmlBytesEmitted;
+    if (sub.truncated) {
+      truncated = true;
+    }
+    return sub.buffer.toString();
+  }
+
   void renderBlocks(List<MarkdownBlockNode> blocks) {
     final int len = blocks.length;
-    for (int i = 0; i < len; i++) {
-      if (_outputBudgetReached) {
+    final List<HtmlWrapperEntry>? enclosing = _enclosingWrappers;
+    if (enclosing == null || enclosing.isEmpty) {
+      for (int i = 0; i < len; i++) {
+        if (_outputBudgetReached) {
+          return;
+        }
+        final MarkdownBlockNode block = blocks[i];
+        final HtmlInheritedContext? ctx = htmlInheritedContextOf(block);
+        if (ctx != null && ctx.wrappers.isNotEmpty) {
+          _renderBlocksWithWrappers(blocks, i, 0);
+          return;
+        }
+        renderBlock(block);
+      }
+      return;
+    }
+    _renderBlocksWithWrappers(blocks, 0, enclosing.length);
+  }
+
+  /// Renders `blocks[startIndex..]` while sharing consecutive sibling
+  /// [HtmlInheritedContext.wrappers] chains and keeping closing wrapper tags
+  /// attached before the last non-empty block's trailing newline.
+  void _renderBlocksWithWrappers(
+    List<MarkdownBlockNode> blocks,
+    int startIndex,
+    int baseEnclosingLen,
+  ) {
+    final int len = blocks.length;
+    List<HtmlWrapperEntry>? openWrappers;
+    bool pendingNewline = false;
+    for (int i = startIndex; i < len; i++) {
+      if (truncated || _outputBudgetReached) {
+        if (openWrappers != null && openWrappers.isNotEmpty) {
+          _closeWrapperRange(openWrappers, 0);
+        }
+        if (pendingNewline) {
+          buffer.writeln();
+        }
         return;
       }
-      renderBlock(blocks[i]);
+      final MarkdownBlockNode block = blocks[i];
+      final List<HtmlWrapperEntry>? target = _siblingWrappersOf(
+        block,
+        baseEnclosingLen,
+      );
+      if ((openWrappers == null || openWrappers.isEmpty) && target == null) {
+        if (pendingNewline) {
+          buffer.writeln();
+          pendingNewline = false;
+        }
+        renderBlock(block);
+        continue;
+      }
+      openWrappers ??= <HtmlWrapperEntry>[];
+      final int prefix = _commonWrapperPrefix(openWrappers, target);
+      if (prefix < openWrappers.length) {
+        _closeWrapperRange(openWrappers, prefix);
+        if (openWrappers.isEmpty && pendingNewline) {
+          buffer.writeln();
+          pendingNewline = false;
+        }
+      }
+      if (target != null && target.length > openWrappers.length) {
+        if (pendingNewline) {
+          buffer.writeln();
+          pendingNewline = false;
+        }
+        final List<HtmlWrapperEntry> enclosing = _enclosingWrappers ??=
+            <HtmlWrapperEntry>[];
+        for (int w = openWrappers.length; w < target.length; w++) {
+          final HtmlWrapperEntry entry = target[w];
+          _writeOpenWrapperEntry(entry);
+          openWrappers.add(entry);
+          enclosing.add(entry);
+          if (entry.kind == HtmlWrapperKind.link) {
+            _openLinkWrapperCount++;
+          }
+        }
+      }
+      if (openWrappers.isEmpty) {
+        renderBlock(block);
+        continue;
+      }
+      final String blockHtml = _renderBlockToString(block);
+      if (blockHtml.isEmpty) {
+        continue;
+      }
+      if (pendingNewline) {
+        buffer.writeln();
+        pendingNewline = false;
+      }
+      if (blockHtml.endsWith('\n')) {
+        buffer.write(blockHtml.substring(0, blockHtml.length - 1));
+        pendingNewline = true;
+      } else {
+        buffer.write(blockHtml);
+      }
+    }
+    if (openWrappers != null && openWrappers.isNotEmpty) {
+      _closeWrapperRange(openWrappers, 0);
+    }
+    if (pendingNewline) {
+      buffer.writeln();
+    }
+  }
+
+  void _renderBlockFromInline(MarkdownBlockNode block) {
+    final int savedDepth = _inlineDepth;
+    final List<HtmlWrapperEntry>? savedPending = _pendingWrappers;
+    final List<bool>? savedRawStack = _rawWrapperSuppressedStack;
+    _inlineDepth = 0;
+    _pendingWrappers = null;
+    _rawWrapperSuppressedStack = null;
+    try {
+      renderBlock(block);
+    } finally {
+      _inlineDepth = savedDepth;
+      _pendingWrappers = savedPending;
+      _rawWrapperSuppressedStack = savedRawStack;
     }
   }
 
@@ -229,11 +756,15 @@ final class _HtmlRenderState {
     if (_outputBudgetReached) {
       return;
     }
+    if (_inlineDepth != 0) {
+      _renderBlockFromInline(block);
+      return;
+    }
     switch (block) {
       case FrontmatterNode():
         return;
       case HeadingNode():
-        final String tag = 'h${block.level}';
+        final String tag = markdownHeadingTagOf(block.level);
         buffer
           ..write('<')
           ..write(tag);
@@ -252,9 +783,14 @@ final class _HtmlRenderState {
           ..write(tag)
           ..writeln('>');
       case ParagraphNode():
-        buffer.write('<p>');
-        renderInlines(rawParagraphInlines(block));
-        buffer.writeln('</p>');
+        if (isAnonymousParagraph(block)) {
+          renderInlines(rawParagraphInlines(block));
+          buffer.writeln();
+        } else {
+          buffer.write('<p>');
+          renderInlines(rawParagraphInlines(block));
+          buffer.writeln('</p>');
+        }
       case CodeBlockNode():
         final MarkdownHtmlCodeBlockHook? codeHook = _codeBlockHook;
         if (codeHook != null) {
@@ -289,17 +825,17 @@ final class _HtmlRenderState {
         renderBlocks(rawAlertChildren(block));
         buffer.writeln('</div>');
       case ListNode():
-        if (block.ordered) {
-          if (block.start == 1) {
-            buffer.writeln('<ol>');
-          } else {
-            buffer
-              ..write('<ol start="')
-              ..write(block.start)
-              ..writeln('">');
-          }
+        final String listTag = markdownListTagOf(ordered: block.ordered);
+        if (block.ordered && block.start != 1) {
+          buffer
+            ..write('<ol start="')
+            ..write(block.start)
+            ..writeln('">');
         } else {
-          buffer.writeln('<ul>');
+          buffer
+            ..write('<')
+            ..write(listTag)
+            ..writeln('>');
         }
         final List<ListItemNode> listItems = rawListItems(block);
         final ListAncestry around = _listAncestry;
@@ -313,95 +849,127 @@ final class _HtmlRenderState {
           _renderListItem(listItems[i], tight: block.isItemTight(i));
         }
         _listAncestry = around;
-        buffer.writeln(block.ordered ? '</ol>' : '</ul>');
+        buffer
+          ..write('</')
+          ..write(listTag)
+          ..writeln('>');
       case ListItemNode():
         _renderListItem(block, tight: block.tight ?? false);
       case TableNode():
-        buffer
-          ..writeln('<table>')
-          ..writeln('<thead>')
-          ..writeln('<tr>');
-        final List<TableCellNode> headers = rawTableHeaders(block);
-        forEachActiveTableCell(headers, (
-          TableCellNode header,
-          int col,
-          int span,
-        ) {
-          buffer.write('<th');
-          if (span > 1) {
-            buffer
-              ..write(' colspan="')
-              ..write(span)
-              ..write('"');
-          }
-          _writeAlignmentAttr(header.alignment);
-          buffer.write('>');
-          renderInlines(rawTableCellInlines(header));
-          buffer.writeln('</th>');
-        });
-        buffer
-          ..writeln('</tr>')
-          ..writeln('</thead>');
-        final List<List<TableCellNode>> rows = rawTableRows(block);
-        if (rows.isNotEmpty) {
-          buffer.writeln('<tbody>');
-          for (int r = 0; r < rows.length; r++) {
-            if (_outputBudgetReached) {
-              break;
+        if (!tableHasRowspan(block) &&
+            !tableHoldsBlocks(block) &&
+            rawTableCaptions(block).isEmpty) {
+          buffer
+            ..writeln('<table>')
+            ..writeln('<thead>')
+            ..writeln('<tr>');
+          final List<TableCellNode> headers = rawTableHeaders(block);
+          forEachActiveTableCell(headers, (
+            TableCellNode header,
+            int col,
+            int span,
+          ) {
+            buffer.write('<th');
+            if (span > 1) {
+              buffer
+                ..write(' colspan="')
+                ..write(span)
+                ..write('"');
             }
-            final List<TableCellNode> row = rows[r];
-            buffer.writeln('<tr>');
-            forEachActiveTableCell(row, (
-              TableCellNode cell,
-              int col,
-              int span,
-            ) {
-              buffer.write('<td');
-              if (span > 1) {
-                buffer
-                  ..write(' colspan="')
-                  ..write(span)
-                  ..write('"');
+            writeTableAlignmentAttr(buffer, header.alignment);
+            buffer.write('>');
+            renderInlines(rawTableCellInlines(header));
+            buffer.writeln('</th>');
+          });
+          buffer
+            ..writeln('</tr>')
+            ..writeln('</thead>');
+          final List<List<TableCellNode>> rows = rawTableRows(block);
+          if (rows.isNotEmpty) {
+            buffer.writeln('<tbody>');
+            for (int r = 0; r < rows.length; r++) {
+              if (_outputBudgetReached) {
+                break;
               }
-              _writeAlignmentAttr(cell.alignment);
-              buffer.write('>');
-              renderInlines(rawTableCellInlines(cell));
-              buffer.writeln('</td>');
-            });
-            buffer.writeln('</tr>');
+              final List<TableCellNode> row = rows[r];
+              buffer.writeln('<tr>');
+              forEachActiveTableCell(row, (
+                TableCellNode cell,
+                int col,
+                int span,
+              ) {
+                buffer.write('<td');
+                if (span > 1) {
+                  buffer
+                    ..write(' colspan="')
+                    ..write(span)
+                    ..write('"');
+                }
+                writeTableAlignmentAttr(buffer, cell.alignment);
+                buffer.write('>');
+                renderInlines(rawTableCellInlines(cell));
+                buffer.writeln('</td>');
+              });
+              buffer.writeln('</tr>');
+            }
+            buffer.writeln('</tbody>');
           }
-          buffer.writeln('</tbody>');
+          buffer.writeln('</table>');
+        } else {
+          _renderRichTable(block);
         }
-        buffer.writeln('</table>');
       case ThematicBreakNode():
         buffer.writeln('<hr />');
       case HtmlBlockNode():
         if (options.resolveHtml) {
           _writeGithubHtmlBlock(block);
         } else {
-          _writeRawHtml(block.literal, allowLineTermination: true);
+          _writeHtmlBlockSource(block, escapeHtml: false);
         }
       case DetailsBlockNode():
-        buffer.write('<details');
+        final String detailsTag = markdownBlockElementTagOf(block)!;
+        buffer
+          ..write('<')
+          ..write(detailsTag);
         if (block.initiallyOpen) {
           buffer.write(' open');
         }
-        buffer.writeln('>');
         if (!options.resolveHtml || rawDetailsHasSummaryElement(block)) {
-          buffer.write('<summary>');
           final List<MarkdownInlineNode> summaryInlines =
               rawDetailsSummaryInlines(block);
+          buffer
+            ..writeln('>')
+            ..write('<summary>');
           if (summaryInlines.isNotEmpty) {
             renderInlines(summaryInlines);
           } else {
             writeEscapedHtml(buffer, block.summary);
           }
           buffer.writeln('</summary>');
+        } else {
+          final ({
+            List<MarkdownInlineNode> inlines,
+            String? label,
+            String semanticLabel,
+          })
+          summary = detailsSummaryOf(block, resolveHtml: options.resolveHtml);
+          buffer.write('><summary>');
+          if (summary.inlines.isNotEmpty) {
+            renderInlines(summary.inlines);
+          }
+          if (summary.label != null) {
+            writeEscapedHtml(buffer, summary.label!);
+          }
+          buffer.writeln('</summary>');
         }
         renderBlocks(rawDetailsChildren(block));
-        buffer.writeln('</details>');
+        buffer
+          ..write('</')
+          ..write(detailsTag)
+          ..writeln('>');
       case AlignedBlockNode():
         final bool isCenter = rawAlignedIsCenterTag(block);
+        final String alignedTag = markdownAlignedTagOf(isCenter: isCenter);
         if (isCenter) {
           buffer.write('<center');
           if (rawAlignedHasExplicitAlign(block)) {
@@ -426,9 +994,16 @@ final class _HtmlRenderState {
         }
         buffer.writeln('>');
         renderBlocks(rawAlignedChildren(block));
-        buffer.writeln(isCenter ? '</center>' : '</div>');
+        buffer
+          ..write('</')
+          ..write(alignedTag)
+          ..writeln('>');
       case FigureBlockNode():
-        buffer.writeln('<figure>');
+        final String figureTag = markdownBlockElementTagOf(block)!;
+        buffer
+          ..write('<')
+          ..write(figureTag)
+          ..writeln('>');
         // The parts are written in source order: the children before
         // [FigureBlockNode.captionPosition], the caption, the rest.
         final List<MarkdownBlockNode> children = rawFigureChildren(block);
@@ -451,7 +1026,10 @@ final class _HtmlRenderState {
         for (int i = split; i < children.length; i++) {
           renderBlock(children[i]);
         }
-        buffer.writeln('</figure>');
+        buffer
+          ..write('</')
+          ..write(figureTag)
+          ..writeln('>');
       case MathBlockNode():
         final MarkdownHtmlMathHook? mathHook = _mathHook;
         if (mathHook != null) {
@@ -467,7 +1045,11 @@ final class _HtmlRenderState {
         writeEscapedHtml(buffer, block.latex);
         buffer.writeln('\n\$\$</div>');
       case DefinitionListNode():
-        buffer.writeln('<dl>');
+        final String dlTag = markdownBlockElementTagOf(block)!;
+        buffer
+          ..write('<')
+          ..write(dlTag)
+          ..writeln('>');
         final List<DefinitionGroup> groups = rawDefinitionGroups(block);
         for (int i = 0; i < groups.length; i++) {
           if (_outputBudgetReached) {
@@ -494,12 +1076,18 @@ final class _HtmlRenderState {
             }
           }
         }
-        buffer.writeln('</dl>');
+        buffer
+          ..write('</')
+          ..write(dlTag)
+          ..writeln('>');
       case FootnoteDefinitionNode():
         _renderFootnoteDefinition(block);
       case FootnoteSectionNode():
+        final String sectionTag = markdownBlockElementTagOf(block)!;
         buffer
-          ..writeln('<section class="footnotes" data-footnotes>')
+          ..write('<')
+          ..write(sectionTag)
+          ..writeln(' class="footnotes" data-footnotes>')
           ..writeln('<ol>');
         final List<FootnoteDefinitionNode> fnDefs = rawFootnoteSectionDefs(
           block,
@@ -512,7 +1100,119 @@ final class _HtmlRenderState {
         }
         buffer
           ..writeln('</ol>')
-          ..writeln('</section>');
+          ..write('</')
+          ..write(sectionTag)
+          ..writeln('>');
+    }
+  }
+
+  /// Renders a [TableNode] carrying captions, row spans, or block-holding
+  /// cells using [htmlTableGrid] for exact 2D cell placement.
+  void _renderRichTable(TableNode block) {
+    buffer.writeln('<table>');
+    final List<List<MarkdownBlockNode>> captions = rawTableCaptions(block);
+    if (captions.isNotEmpty &&
+        (!options.resolveHtml || keepsHtmlElement(options, 'caption'))) {
+      for (int i = 0; i < captions.length; i++) {
+        if (_outputBudgetReached) {
+          break;
+        }
+        _renderTableCaption(captions[i]);
+      }
+    }
+    final bool hasHeader = rawTableHeaders(block).isNotEmpty;
+    final HtmlTableGrid<TableCellNode> grid = htmlTableGrid(block);
+    if (hasHeader && grid.rowCount > 0) {
+      buffer
+        ..writeln('<thead>')
+        ..writeln('<tr>');
+      _renderPlacedTableRow(grid.rows[0], isHeaderRow: true);
+      buffer
+        ..writeln('</tr>')
+        ..writeln('</thead>');
+    }
+    final int bodyStart = hasHeader ? 1 : 0;
+    if (bodyStart < grid.rowCount) {
+      buffer.writeln('<tbody>');
+      for (int r = bodyStart; r < grid.rowCount; r++) {
+        if (_outputBudgetReached) {
+          break;
+        }
+        buffer.writeln('<tr>');
+        _renderPlacedTableRow(grid.rows[r], isHeaderRow: false);
+        buffer.writeln('</tr>');
+      }
+      buffer.writeln('</tbody>');
+    }
+    buffer.writeln('</table>');
+  }
+
+  /// Writes one table caption block list inside `<caption>...</caption>`.
+  void _renderTableCaption(List<MarkdownBlockNode> captionBlocks) {
+    if (captionBlocks.isEmpty) {
+      buffer.writeln('<caption></caption>');
+      return;
+    }
+    final MarkdownBlockNode first = captionBlocks.first;
+    if (captionBlocks.length == 1 &&
+        first is ParagraphNode &&
+        htmlInheritedContextOf(first) == null) {
+      buffer.write('<caption>');
+      renderInlines(rawParagraphInlines(first));
+      buffer.writeln('</caption>');
+      return;
+    }
+    buffer.writeln('<caption>');
+    renderBlocks(captionBlocks);
+    buffer.writeln('</caption>');
+  }
+
+  /// Writes placed cells of one row from [htmlTableGrid].
+  void _renderPlacedTableRow(
+    List<HtmlTablePlacedCell<TableCellNode>> placedRow, {
+    required bool isHeaderRow,
+  }) {
+    for (int i = 0; i < placedRow.length; i++) {
+      if (_outputBudgetReached) {
+        return;
+      }
+      final HtmlTablePlacedCell<TableCellNode> placed = placedRow[i];
+      final TableCellNode cell = placed.cell;
+      final String cellTag = isHeaderRow || rawTableCellIsHtmlHeader(cell)
+          ? 'th'
+          : 'td';
+      buffer
+        ..write('<')
+        ..write(cellTag);
+      writeTableAlignmentAttr(buffer, cell.alignment);
+      if (placed.colspan > 1) {
+        buffer
+          ..write(' colspan="')
+          ..write(placed.colspan)
+          ..write('"');
+      }
+      if (placed.rowspan > 1) {
+        buffer
+          ..write(' rowspan="')
+          ..write(placed.rowspan)
+          ..write('"');
+      }
+      final List<MarkdownBlockNode> cellBlocks = rawTableCellBlocks(cell);
+      if (cellBlocks.isNotEmpty) {
+        buffer.writeln('>');
+        renderBlocks(cellBlocks);
+        buffer
+          ..write('</')
+          ..write(cellTag)
+          ..writeln('>');
+      } else {
+        buffer.write('>');
+        renderInlines(rawTableCellInlines(cell));
+        buffer
+          ..write('</')
+          ..write(cellTag)
+          ..writeln('>');
+      }
     }
   }
 
@@ -521,7 +1221,7 @@ final class _HtmlRenderState {
     if (children.isEmpty) {
       if (item.taskState != null) {
         buffer.write('<li>');
-        _writeTaskCheckbox(item.taskState!);
+        writeTaskCheckboxHtml(buffer, checked: item.taskState!);
         buffer.writeln('</li>');
       } else {
         buffer.writeln('<li></li>');
@@ -541,7 +1241,7 @@ final class _HtmlRenderState {
           if (isFirst) {
             buffer.write('<li>');
             if (item.taskState != null) {
-              _writeTaskCheckbox(item.taskState!);
+              writeTaskCheckboxHtml(buffer, checked: item.taskState!);
               buffer.write(' ');
             }
           } else if (children[i - 1] is ParagraphNode) {
@@ -557,7 +1257,7 @@ final class _HtmlRenderState {
           if (isFirst) {
             buffer.writeln('<li>');
             if (item.taskState != null) {
-              _writeTaskCheckbox(item.taskState!);
+              writeTaskCheckboxHtml(buffer, checked: item.taskState!);
               buffer.writeln();
             }
           }
@@ -579,27 +1279,19 @@ final class _HtmlRenderState {
       final MarkdownBlockNode child = children[i];
       if (i == 0 && item.taskState != null && child is ParagraphNode) {
         buffer.write('<p>');
-        _writeTaskCheckbox(item.taskState!);
+        writeTaskCheckboxHtml(buffer, checked: item.taskState!);
         buffer.write(' ');
         renderInlines(rawParagraphInlines(child));
         buffer.writeln('</p>');
       } else {
         if (i == 0 && item.taskState != null) {
-          _writeTaskCheckbox(item.taskState!);
+          writeTaskCheckboxHtml(buffer, checked: item.taskState!);
           buffer.writeln();
         }
         renderBlock(child);
       }
     }
     buffer.writeln('</li>');
-  }
-
-  void _writeTaskCheckbox(bool checked) {
-    if (checked) {
-      buffer.write('<input type="checkbox" checked="" disabled="" />');
-    } else {
-      buffer.write('<input type="checkbox" disabled="" />');
-    }
   }
 
   void _renderFootnoteDefinition(FootnoteDefinitionNode def) {
@@ -618,11 +1310,11 @@ final class _HtmlRenderState {
       ..write(escapedLabel)
       ..writeln('">');
     final List<MarkdownBlockNode> children = rawFootnoteDefChildren(def);
-    final String backrefs = _buildFootnoteBackrefs(def, escapedLabel);
 
     if (children.isEmpty) {
+      writeFootnoteBackrefsHtml(buffer, def, escapedLabel);
       buffer
-        ..writeln(backrefs)
+        ..writeln()
         ..writeln('</li>');
       return;
     }
@@ -636,69 +1328,73 @@ final class _HtmlRenderState {
       if (isLast && child is ParagraphNode) {
         buffer.write('<p>');
         renderInlines(rawParagraphInlines(child));
-        buffer
-          ..write(' ')
-          ..write(backrefs)
-          ..writeln('</p>');
+        buffer.write(' ');
+        writeFootnoteBackrefsHtml(buffer, def, escapedLabel);
+        buffer.writeln('</p>');
       } else {
         renderBlock(child);
         if (isLast) {
-          buffer.writeln(backrefs);
+          writeFootnoteBackrefsHtml(buffer, def, escapedLabel);
+          buffer.writeln();
         }
       }
     }
     buffer.writeln('</li>');
   }
 
-  String _buildFootnoteBackrefs(
-    FootnoteDefinitionNode def,
-    String escapedLabel,
-  ) {
-    final int count = def.referenceCount > 0 ? def.referenceCount : 1;
-    final List<String> parts = <String>[];
-    for (int occ = 1; occ <= count; occ++) {
-      final String idSuffix = occ > 1 ? '-$occ' : '';
-      final String idxAttr = occ > 1 ? '${def.index}-$occ' : '${def.index}';
-      final String supPart = occ > 1
-          ? '<sup class="footnote-ref">$occ</sup>'
-          : '';
-      parts.add(
-        '<a href="#fnref-$escapedLabel$idSuffix" '
-        'class="footnote-backref" '
-        'data-footnote-backref '
-        'data-footnote-backref-idx="$idxAttr" '
-        'aria-label="Back to reference $idxAttr">↩$supPart</a>',
-      );
-    }
-    return parts.join(' ');
-  }
-
-  void _writeAlignmentAttr(TableAlignment alignment) {
-    switch (alignment) {
-      case TableAlignment.none:
-        return;
-      case TableAlignment.left:
-        buffer.write(' align="left"');
-      case TableAlignment.center:
-        buffer.write(' align="center"');
-      case TableAlignment.right:
-        buffer.write(' align="right"');
-    }
-  }
-
   void renderInlines(List<MarkdownInlineNode> nodes) {
-    final int len = nodes.length;
-    if (len == 1) {
-      if (!_outputBudgetReached) {
-        _renderInline(nodes[0]);
+    final List<HtmlWrapperEntry>? enclosing = _enclosingWrappers;
+    if (enclosing == null || enclosing.isEmpty) {
+      final int len = nodes.length;
+      if (len == 1) {
+        if (!_outputBudgetReached) {
+          _renderInline(nodes[0]);
+        }
+        return;
+      }
+      for (int i = 0; i < len; i++) {
+        if (_outputBudgetReached) {
+          return;
+        }
+        _renderInline(nodes[i]);
       }
       return;
     }
-    for (int i = 0; i < len; i++) {
-      if (_outputBudgetReached) {
-        return;
+    if (nodes.isEmpty) {
+      return;
+    }
+    final bool isRoot = _inlineDepth == 0;
+    final List<HtmlWrapperEntry>? savedPending = isRoot
+        ? _pendingWrappers
+        : null;
+    final List<bool>? savedRawStack = isRoot
+        ? _rawWrapperSuppressedStack
+        : null;
+    if (isRoot) {
+      _pendingWrappers = List<HtmlWrapperEntry>.of(enclosing);
+      _rawWrapperSuppressedStack = null;
+    }
+    _inlineDepth++;
+    try {
+      final int len = nodes.length;
+      if (len == 1) {
+        if (!_outputBudgetReached) {
+          _renderInline(nodes[0]);
+        }
+      } else {
+        for (int i = 0; i < len; i++) {
+          if (_outputBudgetReached) {
+            break;
+          }
+          _renderInline(nodes[i]);
+        }
       }
-      _renderInline(nodes[i]);
+    } finally {
+      _inlineDepth--;
+      if (isRoot) {
+        _pendingWrappers = savedPending;
+        _rawWrapperSuppressedStack = savedRawStack;
+      }
     }
   }
 
@@ -754,14 +1450,23 @@ final class _HtmlRenderState {
         writeEscapedHtml(buffer, node.literal);
         buffer.write('</code>');
       case EmphasisNode():
-        final bool prevStrong = _inStrong;
-        _inStrong = false;
-        buffer.write('<em>');
-        renderInlines(node.children);
-        buffer.write('</em>');
-        _inStrong = prevStrong;
+        if (_pendingWrappers != null &&
+            _pendingWrappers!.isNotEmpty &&
+            _consumePendingWrapperKind(HtmlWrapperKind.italic)) {
+          renderInlines(node.children);
+        } else {
+          final bool prevStrong = _inStrong;
+          _inStrong = false;
+          buffer.write('<em>');
+          renderInlines(node.children);
+          buffer.write('</em>');
+          _inStrong = prevStrong;
+        }
       case StrongNode():
-        if (options.collapseNestedStrong && _inStrong) {
+        if ((_pendingWrappers != null &&
+                _pendingWrappers!.isNotEmpty &&
+                _consumePendingWrapperKind(HtmlWrapperKind.bold)) ||
+            (options.collapseNestedStrong && _inStrong)) {
           renderInlines(node.children);
         } else {
           final bool prev = _inStrong;
@@ -772,22 +1477,77 @@ final class _HtmlRenderState {
           _inStrong = prev;
         }
       case StrikethroughNode():
-        buffer.write('<del>');
-        renderInlines(node.children);
-        buffer.write('</del>');
+        if (_pendingWrappers != null &&
+            _pendingWrappers!.isNotEmpty &&
+            _consumePendingWrapperKind(HtmlWrapperKind.strikethrough)) {
+          renderInlines(node.children);
+        } else {
+          buffer.write('<del>');
+          renderInlines(node.children);
+          buffer.write('</del>');
+        }
       case HighlightNode():
-        buffer.write('<mark>');
-        renderInlines(node.children);
-        buffer.write('</mark>');
+        final String tag = markdownInlineElementTagOf(node)!;
+        if (_pendingWrappers != null &&
+            _pendingWrappers!.isNotEmpty &&
+            _consumePendingOtherTag(tag)) {
+          renderInlines(node.children);
+        } else {
+          buffer
+            ..write('<')
+            ..write(tag)
+            ..write('>');
+          renderInlines(node.children);
+          buffer
+            ..write('</')
+            ..write(tag)
+            ..write('>');
+        }
       case SubscriptNode():
-        buffer.write('<sub>');
-        renderInlines(node.children);
-        buffer.write('</sub>');
+        final String tag = markdownInlineElementTagOf(node)!;
+        if (_pendingWrappers != null &&
+            _pendingWrappers!.isNotEmpty &&
+            _consumePendingOtherTag(tag)) {
+          renderInlines(node.children);
+        } else {
+          buffer
+            ..write('<')
+            ..write(tag)
+            ..write('>');
+          renderInlines(node.children);
+          buffer
+            ..write('</')
+            ..write(tag)
+            ..write('>');
+        }
       case SuperscriptNode():
-        buffer.write('<sup>');
-        renderInlines(node.children);
-        buffer.write('</sup>');
+        final String tag = markdownInlineElementTagOf(node)!;
+        if (_pendingWrappers != null &&
+            _pendingWrappers!.isNotEmpty &&
+            _consumePendingOtherTag(tag)) {
+          renderInlines(node.children);
+        } else {
+          buffer
+            ..write('<')
+            ..write(tag)
+            ..write('>');
+          renderInlines(node.children);
+          buffer
+            ..write('</')
+            ..write(tag)
+            ..write('>');
+        }
       case LinkNode():
+        if (_pendingWrappers != null &&
+            _pendingWrappers!.isNotEmpty &&
+            _consumePendingLink(node)) {
+          if (options.resolveHtml) {
+            _renderInsideAnchorElement(node.children);
+          } else {
+            renderInlines(node.children);
+          }
+          return;
+        }
         final bool blocked =
             isBlockedLinkNode(node) ||
             (options.sanitizeUrls &&
@@ -911,18 +1671,44 @@ final class _HtmlRenderState {
           ..write(node.index)
           ..write('</a></sup>');
       case KbdInlineNode():
-        buffer.write('<kbd>');
-        renderInlines(node.children);
-        buffer.write('</kbd>');
+        if (_pendingWrappers != null &&
+            _pendingWrappers!.isNotEmpty &&
+            _consumePendingWrapperKind(HtmlWrapperKind.kbd)) {
+          renderInlines(node.children);
+        } else {
+          final String tag = markdownInlineElementTagOf(node)!;
+          buffer
+            ..write('<')
+            ..write(tag)
+            ..write('>');
+          renderInlines(node.children);
+          buffer
+            ..write('</')
+            ..write(tag)
+            ..write('>');
+        }
       case AbbrInlineNode():
-        buffer.write('<abbr title="');
-        writeEscapedHtml(buffer, node.title);
-        buffer.write('">');
-        renderInlines(node.children);
-        buffer.write('</abbr>');
+        if (_pendingWrappers != null &&
+            _pendingWrappers!.isNotEmpty &&
+            _consumePendingAbbr(node)) {
+          renderInlines(node.children);
+        } else {
+          final String tag = markdownInlineElementTagOf(node)!;
+          buffer
+            ..write('<')
+            ..write(tag)
+            ..write(' title="');
+          writeEscapedHtml(buffer, node.title);
+          buffer.write('">');
+          renderInlines(node.children);
+          buffer
+            ..write('</')
+            ..write(tag)
+            ..write('>');
+        }
       case AnchorInlineNode():
         if (options.resolveHtml) {
-          if (_inAnchorElement) {
+          if (_inAnchorElement || _openLinkWrapperCount > 0) {
             _writeAnchorSpan(node);
             return;
           }
@@ -946,6 +1732,7 @@ final class _HtmlRenderState {
           buffer.write('"></a>');
         }
       case PictureInlineNode():
+        final String pictureTag = markdownInlineElementTagOf(node)!;
         final String light = options.sanitizeUrls
             ? options.effectiveImageUrlPolicy.sanitize(node.lightSource)
             : node.lightSource;
@@ -955,7 +1742,10 @@ final class _HtmlRenderState {
         final List<SrcsetCandidate> darkCandidates = dark.isEmpty
             ? const <SrcsetCandidate>[]
             : parseSrcsetCandidates(dark);
-        buffer.write('<picture>');
+        buffer
+          ..write('<')
+          ..write(pictureTag)
+          ..write('>');
         if (darkCandidates.isNotEmpty) {
           buffer.write('<source media="(prefers-color-scheme: dark)" srcset="');
           for (int i = 0; i < darkCandidates.length; i++) {
@@ -1033,9 +1823,16 @@ final class _HtmlRenderState {
             buffer.write('"');
           }
         }
-        buffer.write('>');
-        buffer.write('</picture>');
+        buffer
+          ..write('></')
+          ..write(pictureTag)
+          ..write('>');
       case RawHtmlInlineNode():
+        if (_enclosingWrappers != null &&
+            _enclosingWrappers!.isNotEmpty &&
+            _isSuppressedRawWrapperTag(node.html)) {
+          return;
+        }
         _writeRawHtml(
           _rebaseBakedIds ? _rebaseInlineIds(node.html) : node.html,
           allowLineTermination: false,
@@ -1043,21 +1840,168 @@ final class _HtmlRenderState {
     }
   }
 
-  void _writeGithubHtmlBlock(HtmlBlockNode block) {
-    final String raw = block.literal;
-    if (_rawHtmlBytesEmitted + raw.length > budgets.maxHtmlBytes) {
-      writeEscapedHtml(buffer, raw);
-      if (!raw.endsWith('\n')) {
-        buffer.writeln();
+  /// Resolves a child-index [path] rooted at [rootBlocks] through
+  /// [childBlockListsOf], returning `null` if any step is out of range.
+  static MarkdownBlockNode? _resolveBlockAtPath(
+    List<MarkdownBlockNode> rootBlocks,
+    List<int> path,
+  ) {
+    if (path.isEmpty) {
+      return null;
+    }
+    final int firstIndex = path[0];
+    if (firstIndex < 0 || firstIndex >= rootBlocks.length) {
+      return null;
+    }
+    MarkdownBlockNode current = rootBlocks[firstIndex];
+    for (int depth = 1; depth < path.length; depth++) {
+      final int targetIndex = path[depth];
+      if (targetIndex < 0) {
+        return null;
       }
+      int remaining = targetIndex;
+      MarkdownBlockNode? next;
+      for (final List<MarkdownBlockNode> list in childBlockListsOf(current)) {
+        if (remaining < list.length) {
+          next = list[remaining];
+          break;
+        }
+        remaining -= list.length;
+      }
+      if (next == null) {
+        return null;
+      }
+      current = next;
+    }
+    return current;
+  }
+
+  /// Maps a normalized-source offset [srcOffset] back to the first position in
+  /// a block literal of length [literalLength] whose source offset (under
+  /// [baseOffset] and [literalMap]) is at least [srcOffset].
+  static int _sourceOffsetToLiteralPosition(
+    int srcOffset,
+    int baseOffset,
+    Int32List? literalMap,
+    int literalLength,
+  ) {
+    if (literalMap == null || literalMap.isEmpty) {
+      final int rel = srcOffset - baseOffset;
+      if (rel <= 0) {
+        return 0;
+      }
+      return rel < literalLength ? rel : literalLength;
+    }
+    final int pairCount = literalMap.length >> 1;
+    int lo = 0;
+    int hi = pairCount;
+    while (lo < hi) {
+      final int mid = (lo + hi) >>> 1;
+      final int seg = mid << 1;
+      final int textStart = literalMap[seg];
+      final int nextTextStart = seg + 2 < literalMap.length
+          ? literalMap[seg + 2]
+          : literalLength;
+      final int segEnd = nextTextStart < literalLength
+          ? nextTextStart
+          : literalLength;
+      final int code = literalMap[seg + 1];
+      final int maxSrcStart;
+      if (code >= 0) {
+        final int segLen = segEnd - textStart;
+        maxSrcStart = baseOffset + code + (segLen > 0 ? segLen - 1 : 0);
+      } else {
+        maxSrcStart = baseOffset + ((-1 - code) >> 1);
+      }
+      if (maxSrcStart >= srcOffset) {
+        hi = mid;
+      } else {
+        lo = mid + 1;
+      }
+    }
+    if (lo >= pairCount) {
+      return literalLength;
+    }
+    final int seg = lo << 1;
+    final int textStart = literalMap[seg];
+    final int code = literalMap[seg + 1];
+    final int segSrcStart = code >= 0
+        ? baseOffset + code
+        : baseOffset + ((-1 - code) >> 1);
+    if (srcOffset <= segSrcStart) {
+      return textStart < literalLength ? textStart : literalLength;
+    }
+    final int pos = textStart + (srcOffset - segSrcStart);
+    return pos < literalLength ? pos : literalLength;
+  }
+
+  /// Returns the total byte length of the literal HTML slices in [block]
+  /// outside the Markdown part ranges recorded in [parts].
+  static int _htmlSliceLengthOf(
+    HtmlBlockNode block,
+    HtmlRunAttachment att,
+    List<({SourceSpan span, List<int> path})> parts,
+  ) {
+    final int rawLen = block.literal.length;
+    final int baseOffset = block.span.startOffset;
+    final Int32List? literalMap = htmlBlockLiteralMapOf(block);
+    final int delta = att.offsetDelta;
+    int cursor = 0;
+    int htmlBytes = 0;
+    for (int i = 0; i < parts.length; i++) {
+      final SourceSpan span = parts[i].span;
+      int partStart = _sourceOffsetToLiteralPosition(
+        span.startOffset + delta,
+        baseOffset,
+        literalMap,
+        rawLen,
+      );
+      int partEnd = _sourceOffsetToLiteralPosition(
+        span.endOffset + delta,
+        baseOffset,
+        literalMap,
+        rawLen,
+      );
+      if (partStart < cursor) {
+        partStart = cursor;
+      }
+      if (partEnd < partStart) {
+        partEnd = partStart;
+      }
+      htmlBytes += partStart - cursor;
+      cursor = partEnd;
+    }
+    if (cursor < rawLen) {
+      htmlBytes += rawLen - cursor;
+    }
+    return htmlBytes;
+  }
+
+  void _writeGithubHtmlBlock(HtmlBlockNode block) {
+    final HtmlRunAttachment? att = htmlRunAttachmentOf(block);
+    final List<({SourceSpan span, List<int> path})>? parts = att?.partToPath;
+    final ResolvedHtmlFragment? pre = rawPreResolvedHtmlFragment(block);
+    final bool hasParts =
+        parts != null &&
+        parts.isNotEmpty &&
+        pre != null &&
+        pre.blocks.isNotEmpty;
+    final int htmlBytes = hasParts
+        ? _htmlSliceLengthOf(block, att!, parts)
+        : block.literal.length;
+    if (_forceEscapeHtml ||
+        _rawHtmlBytesEmitted + htmlBytes > budgets.maxHtmlBytes) {
+      _writeHtmlBlockSource(block, escapeHtml: true);
+      return;
+    }
+    if (hasParts) {
+      _writeHtmlBlockSource(block, escapeHtml: false);
       return;
     }
     final String output = sanitizeGithubHtmlFragment(
-      raw,
+      block.literal,
       options: options,
-      headingSlugs: collectResolvedHtmlHeadingSlugs(
-        rawPreResolvedHtmlFragment(block),
-      ),
+      headingSlugs: collectResolvedHtmlHeadingSlugs(pre),
       idPrefix: _idPrefix,
       linkFilter: _linkFilter,
       injectHeadingSlugIds: _slugIds,
@@ -1074,8 +2018,125 @@ final class _HtmlRenderState {
     }
   }
 
+  /// Writes one raw HTML slice of [HtmlBlockNode.literal] as escaped text when
+  /// [escapeHtml] holds or the slice exceeds `maxHtmlBytes`, otherwise via
+  /// [_writeRawHtml], returning whether the written text ended with `'\n'`.
+  bool _writeHtmlSourceSlice(
+    String slice, {
+    required bool escapeHtml,
+    required bool allowLineTermination,
+  }) {
+    if (escapeHtml ||
+        _rawHtmlBytesEmitted + slice.length > budgets.maxHtmlBytes) {
+      writeEscapedHtml(buffer, slice);
+      if (allowLineTermination && !slice.endsWith('\n')) {
+        buffer.writeln();
+        return true;
+      }
+      return slice.endsWith('\n');
+    }
+    _writeRawHtml(slice, allowLineTermination: allowLineTermination);
+    return allowLineTermination || slice.endsWith('\n');
+  }
+
+  /// Writes [block] when exporting without HTML resolution or past
+  /// `MarkdownBudgets.maxHtmlBytes`: slices `block.literal` around the
+  /// Markdown part ranges in `partToPath` so HTML slices write or escape
+  /// literal HTML bytes (charging only HTML bytes against
+  /// [_rawHtmlBytesEmitted]) while embedded Markdown parts render through
+  /// their `pre.blocks` paths as normal Markdown HTML.
+  void _writeHtmlBlockSource(HtmlBlockNode block, {required bool escapeHtml}) {
+    final HtmlRunAttachment? att = htmlRunAttachmentOf(block);
+    final List<({SourceSpan span, List<int> path})>? parts = att?.partToPath;
+    final ResolvedHtmlFragment? pre = rawPreResolvedHtmlFragment(block);
+    if (parts != null &&
+        parts.isNotEmpty &&
+        pre != null &&
+        pre.blocks.isNotEmpty) {
+      final String raw = block.literal;
+      final int baseOffset = block.span.startOffset;
+      final Int32List? literalMap = htmlBlockLiteralMapOf(block);
+      final int delta = att!.offsetDelta;
+      final bool forceEscape = escapeHtml || _forceEscapeHtml;
+      final bool prevEscape = _forceEscapeHtml;
+      if (escapeHtml) {
+        _forceEscapeHtml = true;
+      }
+      try {
+        int cursor = 0;
+        bool endedWithNewline = true;
+        for (int i = 0; i < parts.length; i++) {
+          if (_outputBudgetReached) {
+            return;
+          }
+          final ({SourceSpan span, List<int> path}) entry = parts[i];
+          int partStart = _sourceOffsetToLiteralPosition(
+            entry.span.startOffset + delta,
+            baseOffset,
+            literalMap,
+            raw.length,
+          );
+          int partEnd = _sourceOffsetToLiteralPosition(
+            entry.span.endOffset + delta,
+            baseOffset,
+            literalMap,
+            raw.length,
+          );
+          if (partStart < cursor) {
+            partStart = cursor;
+          }
+          if (partEnd < partStart) {
+            partEnd = partStart;
+          }
+          if (partStart > cursor) {
+            final String slice = raw.substring(cursor, partStart);
+            endedWithNewline = _writeHtmlSourceSlice(
+              slice,
+              escapeHtml: forceEscape,
+              allowLineTermination: false,
+            );
+          }
+          final MarkdownBlockNode? partBlock = _resolveBlockAtPath(
+            pre.blocks,
+            entry.path,
+          );
+          if (partBlock != null) {
+            renderBlock(partBlock);
+            endedWithNewline = true;
+          }
+          cursor = partEnd;
+        }
+        if (cursor < raw.length && !_outputBudgetReached) {
+          final String tail = raw.substring(cursor);
+          endedWithNewline = _writeHtmlSourceSlice(
+            tail,
+            escapeHtml: forceEscape,
+            allowLineTermination: true,
+          );
+        } else if (!endedWithNewline && !_outputBudgetReached) {
+          buffer.writeln();
+        }
+      } finally {
+        _forceEscapeHtml = prevEscape;
+      }
+      return;
+    }
+    final String raw = block.literal;
+    if (escapeHtml ||
+        _forceEscapeHtml ||
+        _rawHtmlBytesEmitted + raw.length > budgets.maxHtmlBytes) {
+      writeEscapedHtml(buffer, raw);
+      if (!raw.endsWith('\n')) {
+        buffer.writeln();
+      }
+      return;
+    }
+    _writeRawHtml(raw, allowLineTermination: true);
+  }
+
   void _writeRawHtml(String raw, {required bool allowLineTermination}) {
-    if (_rawHtmlBytesEmitted + raw.length > budgets.maxHtmlBytes) {
+    if (_forceEscapeHtml ||
+        _rawHtmlBytesEmitted + raw.length > budgets.maxHtmlBytes) {
       writeEscapedHtml(buffer, raw);
       if (allowLineTermination && !raw.endsWith('\n')) {
         buffer.writeln();
