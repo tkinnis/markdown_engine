@@ -30,13 +30,15 @@ import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart'
     show
         blockContentEquals,
+        forEachChildBlockList,
         forEachFigurePart,
         rawAlignedAnchorId,
         rawAnchorHasExplicitId,
         rawLinkAnchorId,
         rawLinkAnchorName,
         rawPreResolvedHtmlFragment,
-        resolveBlockPathToId;
+        resolveBlockPathToId,
+        tableHoldsBlocks;
 // The lookup reads the author-id rule the parser applies.
 // ignore: implementation_imports
 import 'package:markdown_engine/src/raw_inline_directive.dart'
@@ -3223,6 +3225,41 @@ final class MarkdownController extends ChangeNotifier {
       case ListItemNode():
         return within(block.children);
       case TableNode():
+        if (tableHoldsBlocks(block)) {
+          for (final List<MarkdownBlockNode> caption in block.captions) {
+            final List<MarkdownBlockNode>? path = within(caption);
+            if (path != null) {
+              return path;
+            }
+          }
+          for (final TableCellNode cell in block.headers) {
+            final List<MarkdownBlockNode> cellBlocks = cell.blocks;
+            if (cellBlocks.isNotEmpty) {
+              final List<MarkdownBlockNode>? path = within(cellBlocks);
+              if (path != null) {
+                return path;
+              }
+            }
+            if (_inlinesMatchAnchor(cell.children, key)) {
+              return self;
+            }
+          }
+          for (final List<TableCellNode> row in block.rows) {
+            for (final TableCellNode cell in row) {
+              final List<MarkdownBlockNode> cellBlocks = cell.blocks;
+              if (cellBlocks.isNotEmpty) {
+                final List<MarkdownBlockNode>? path = within(cellBlocks);
+                if (path != null) {
+                  return path;
+                }
+              }
+              if (_inlinesMatchAnchor(cell.children, key)) {
+                return self;
+              }
+            }
+          }
+          return null;
+        }
         for (final TableCellNode cell in block.headers) {
           if (_inlinesMatchAnchor(cell.children, key)) {
             return self;
@@ -3711,9 +3748,20 @@ final class MarkdownController extends ChangeNotifier {
           if (inner != null && inBlocks(inner, depth)) {
             return true;
           }
+        case TableNode():
+          if (tableHoldsBlocks(block)) {
+            bool found = false;
+            forEachChildBlockList(block, (List<MarkdownBlockNode> children) {
+              if (!found && inBlocks(children, depth)) {
+                found = true;
+              }
+            });
+            if (found) {
+              return true;
+            }
+          }
         case HeadingNode():
         case ParagraphNode():
-        case TableNode():
         case FrontmatterNode():
         case CodeBlockNode():
         case ThematicBreakNode():

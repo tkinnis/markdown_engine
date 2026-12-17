@@ -23,6 +23,10 @@ import 'package:markdown_engine_flutter/src/inline_controls.dart'
     show InlineControlKind, InlineControlScope, InlineRunControl;
 import 'package:markdown_engine_flutter/src/inline_renderer.dart'
     show MarkdownAnchorTarget;
+import 'package:markdown_engine_flutter/src/list_bullet.dart'
+    show MarkdownListBullet;
+import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
+    show MarkdownStreamingCanvasLeaf, isCanvasSupportedBlock;
 import 'package:markdown_engine_flutter/src/table_span_layout.dart'
     show MarkdownTable, MarkdownTableCell, RenderMarkdownTable;
 
@@ -3524,6 +3528,143 @@ void main() {
           await measureNonScrollingHeight(tester, '<div><p></p><p></p></div>'),
           closeTo(lightTheme.blockSpacing, 0.5),
         );
+      },
+    );
+  });
+
+  group('streaming fallback for rowspan and block-cell tables', () {
+    testWidgets(
+      'isCanvasSupportedBlock rejects rowspan, block-cell, and captioned '
+      'TableNodes and MarkdownView.streaming falls back to MarkdownTable',
+      (WidgetTester tester) async {
+        // Mutation: omit tableHasRowspan(block) || tableHoldsBlocks(block) ||
+        // block.captions.isNotEmpty in streaming_canvas.dart's
+        // isCanvasSupportedBlock (rowspan, block-cell, and captioned TableNodes
+        // report true, red).
+        const MarkdownEngine engine = MarkdownEngine();
+        const MarkdownBuilderDelegates delegates = MarkdownBuilderDelegates();
+
+        final TableNode plainGfmTable =
+            engine.parse('| A | B |\n| --- | --- |\n| 1 | 2 |\n').blocks.single
+                as TableNode;
+        expect(isCanvasSupportedBlock(plainGfmTable, delegates), isTrue);
+
+        TableNode parseHtmlTable(String html, MarkdownOptions options) {
+          final HtmlBlockNode block =
+              engine.parse(html, options: options).blocks.single
+                  as HtmlBlockNode;
+          return block.resolvedBlocks.single as TableNode;
+        }
+
+        final TableNode rowspanTable = parseHtmlTable(
+          '<table><tr><td rowspan="2">Span</td><td>R1</td></tr>'
+          '<tr><td>R2</td></tr></table>\n',
+          const MarkdownOptions.github(),
+        );
+        expect(isCanvasSupportedBlock(rowspanTable, delegates), isFalse);
+
+        final TableNode blockCellTable = parseHtmlTable(
+          '<table><tr><td><p>Cell para</p>'
+          '<ul><li>Cell item</li></ul></td></tr></table>\n',
+          const MarkdownOptions.github(),
+        );
+        expect(isCanvasSupportedBlock(blockCellTable, delegates), isFalse);
+
+        final TableNode captionedTable = parseHtmlTable(
+          '<table><caption>Cap</caption><tr><td>A</td></tr></table>\n',
+          const MarkdownOptions.github().copyWith(
+            htmlTagSet: MarkdownHtmlTagSet.engine,
+          ),
+        );
+        expect(isCanvasSupportedBlock(captionedTable, delegates), isFalse);
+
+        // 1. Streaming a plain GFM pipe table uses MarkdownStreamingCanvasLeaf,
+        //    then appending an HTML rowspan table mounts widget MarkdownTable.
+        final StreamingMarkdownController rowspanStream =
+            StreamingMarkdownController(
+              options: const MarkdownOptions.github(),
+            );
+        addTearDown(rowspanStream.dispose);
+        rowspanStream.append(
+          'Intro paragraph.\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n',
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MarkdownView.streaming(
+                key: const ValueKey<String>('rowspan-stream'),
+                controller: rowspanStream,
+                selectable: false,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.byType(MarkdownStreamingCanvasLeaf), findsOneWidget);
+        expect(find.byType(MarkdownTable), findsNothing);
+
+        rowspanStream.append(
+          '\n<table><tr><td rowspan="2">Span</td><td>R1</td></tr>'
+          '<tr><td>R2</td></tr></table>\n',
+        );
+        rowspanStream.finish();
+        await tester.pumpAndSettle();
+
+        expect(find.byType(MarkdownStreamingCanvasLeaf), findsNothing);
+        expect(find.byType(MarkdownTable), findsAtLeastNWidgets(1));
+        expect(find.text('Span'), findsOneWidget);
+        expect(find.text('R1'), findsOneWidget);
+        expect(find.text('R2'), findsOneWidget);
+        final Iterable<RenderMarkdownTable> streamedTables = tester
+            .renderObjectList<RenderMarkdownTable>(find.byType(MarkdownTable));
+        expect(
+          streamedTables.any(
+            (RenderMarkdownTable t) =>
+                t.rowCount == 2 && !t.debugHasInteriorHorizontalBorder(0, 0),
+          ),
+          isTrue,
+        );
+
+        // 2. Streaming plain prose uses MarkdownStreamingCanvasLeaf, then
+        //    appending an HTML block-cell table mounts widget MarkdownTable
+        //    with block children rendered inside the cell.
+        final StreamingMarkdownController blockCellStream =
+            StreamingMarkdownController(
+              options: const MarkdownOptions.github(),
+            );
+        addTearDown(blockCellStream.dispose);
+        blockCellStream.append(
+          'Intro paragraph one.\n\nIntro paragraph two.\n',
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MarkdownView.streaming(
+                key: const ValueKey<String>('block-cell-stream'),
+                controller: blockCellStream,
+                selectable: false,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(find.byType(MarkdownStreamingCanvasLeaf), findsOneWidget);
+        expect(find.byType(MarkdownTable), findsNothing);
+
+        blockCellStream.append(
+          '\n<table><tr><td><p>Cell para</p>'
+          '<ul><li>Cell item</li></ul></td></tr></table>\n',
+        );
+        blockCellStream.finish();
+        await tester.pumpAndSettle();
+
+        expect(find.byType(MarkdownStreamingCanvasLeaf), findsNothing);
+        expect(find.byType(MarkdownTable), findsOneWidget);
+        expect(find.text('Cell para'), findsOneWidget);
+        expect(find.text('Cell item'), findsOneWidget);
+        expect(find.byType(MarkdownListBullet), findsOneWidget);
       },
     );
   });

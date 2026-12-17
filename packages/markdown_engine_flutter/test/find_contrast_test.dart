@@ -1,13 +1,14 @@
 import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
-import 'package:flutter/rendering.dart' show ContainerLayer, PaintingContext;
+import 'package:flutter/rendering.dart'
+    show ContainerLayer, PaintingContext, RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine/markdown_engine.dart'
     show HeadingNode, TableCellNode, TableNode, TextNode;
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/fast_text.dart'
-    show FastMarkdownText, MarkdownRenderEnvironment;
+    show FastMarkdownText, MarkdownRenderEnvironment, RenderMarkdownParagraph;
 import 'package:markdown_engine_flutter/src/find_highlight.dart'
     show markdownTableRowFill;
 import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
@@ -279,6 +280,8 @@ void _expectLeaves(
 
 final class _FillSpyCanvas implements Canvas {
   final List<({Rect rect, Color color})> fills = <({Rect rect, Color color})>[];
+  final List<({Offset p1, Offset p2, Color color})> lines =
+      <({Offset p1, Offset p2, Color color})>[];
   final List<RRect> clipRRects = <RRect>[];
   int clipRRectsBeforeFirstFill = 0;
 
@@ -288,6 +291,11 @@ final class _FillSpyCanvas implements Canvas {
     if (fills.isEmpty) {
       clipRRectsBeforeFirstFill++;
     }
+  }
+
+  @override
+  void drawLine(Offset p1, Offset p2, Paint paint) {
+    lines.add((p1: p1, p2: p2, color: paint.color));
   }
 
   @override
@@ -2111,6 +2119,287 @@ void main() {
               ),
               isTrue,
               reason: 'clamped colspan stays within table bounds in RTL',
+            );
+          }
+        }
+      },
+    );
+
+    testWidgets(
+      'rowspan cells keep their starting row fill across all spanned rows '
+      'and paint find highlights on matches in spanned slots',
+      (WidgetTester tester) async {
+        // Mutation: paint full-width per-row bands or use _rowHeights[row]
+        // instead of _sumRange(_rowHeights, row, effRowspan) in
+        // RenderMarkdownTable.paint (column 0 takes the second row's fill
+        // instead of its starting row's fill, red).
+        const String unstripedStartHtml =
+            '<table>\n'
+            '  <thead><tr><th>Col A</th><th>Col B</th></tr></thead>\n'
+            '  <tbody>\n'
+            '    <tr><td rowspan="2">Span top<br>Span bottom match</td>'
+            '<td>R0 right</td></tr>\n'
+            '    <tr><td>R1 right match</td></tr>\n'
+            '  </tbody>\n'
+            '</table>\n';
+
+        const String stripedStartHtml =
+            '<table>\n'
+            '  <thead><tr><th>Col A</th><th>Col B</th></tr></thead>\n'
+            '  <tbody>\n'
+            '    <tr><td>R0 left</td><td>R0 right</td></tr>\n'
+            '    <tr><td rowspan="2">Span top<br>Span bottom match</td>'
+            '<td>R1 right match</td></tr>\n'
+            '    <tr><td>R2 right</td></tr>\n'
+            '  </tbody>\n'
+            '</table>\n';
+
+        List<String> paintedMatchRuns(Color matchColor) {
+          final List<String> runs = <String>[];
+          void visit(InlineSpan span) {
+            if (span is TextSpan) {
+              final Color? bg = span.style?.backgroundColor;
+              if (bg != null &&
+                  bg.toARGB32() == matchColor.toARGB32() &&
+                  span.text != null) {
+                runs.add(span.text!);
+              }
+              span.children?.forEach(visit);
+            }
+          }
+
+          final Set<RenderObject> renderObjects = Set<RenderObject>.identity()
+            ..addAll(tester.allRenderObjects);
+          for (final RenderObject ro in renderObjects) {
+            if (ro is RenderMarkdownParagraph) {
+              visit(ro.paintedText);
+            } else if (ro is RenderParagraph) {
+              visit(ro.text);
+            }
+          }
+          return runs;
+        }
+
+        const List<({String label, MarkdownThemeData theme})> variants =
+            <({String label, MarkdownThemeData theme})>[
+              (label: 'light', theme: MarkdownThemeData.light()),
+              (label: 'dark', theme: MarkdownThemeData.dark()),
+            ];
+        for (final ({String label, MarkdownThemeData theme}) variant
+            in variants) {
+          final Color headerFill = variant.theme.effectiveTableHeaderBackground;
+          final Color stripeFill = variant.theme.effectiveTableStripeBackground;
+
+          // Case 1: rowspan=2 starts on body row 0 (even, unstriped) and
+          // reaches into body row 1 (odd, striped).
+          {
+            final MarkdownController controller = MarkdownController();
+            addTearDown(controller.dispose);
+            await tester.pumpWidget(
+              MaterialApp(
+                home: Scaffold(
+                  body: MarkdownView(
+                    unstripedStartHtml,
+                    key: UniqueKey(),
+                    controller: controller,
+                    theme: variant.theme,
+                    options: const MarkdownOptions.github(),
+                    selectable: false,
+                  ),
+                ),
+              ),
+            );
+            for (int i = 0; i < 3; i++) {
+              await tester.pump(const Duration(milliseconds: 50));
+            }
+
+            final List<MarkdownTextMatch> matches = controller.find('match');
+            expect(matches, hasLength(2), reason: '${variant.label} case 1');
+            controller.setHighlights(matches);
+            for (int i = 0; i < 4; i++) {
+              await tester.pump(const Duration(milliseconds: 50));
+            }
+            expect(
+              paintedMatchRuns(variant.theme.findMatchColor),
+              const <String>['match', 'match'],
+              reason: '${variant.label} case 1 highlights both matches',
+            );
+
+            final RenderMarkdownTable renderTable = tester
+                .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
+            expect(renderTable.debugRowTops, hasLength(3));
+            expect(renderTable.debugRowHeights, hasLength(3));
+            final double col0Width = renderTable.debugColumnWidths[0];
+            final double col1Width = renderTable.debugColumnWidths[1];
+            final _FillSpyCanvas spy = _recordFillPaint(renderTable);
+
+            final List<({Rect rect, Color color})> headerFills = _fillsForRow(
+              spy.fills,
+              rowTop: renderTable.debugRowTops[0],
+              rowHeight: renderTable.debugRowHeights[0],
+            );
+            expect(headerFills, hasLength(2));
+            expect(
+              headerFills.every(
+                (({Rect rect, Color color}) f) =>
+                    f.color.toARGB32() == headerFill.toARGB32(),
+              ),
+              isTrue,
+            );
+
+            expect(
+              _fillsForRow(
+                spy.fills,
+                rowTop: renderTable.debugRowTops[1],
+                rowHeight: renderTable.debugRowHeights[1],
+              ),
+              isEmpty,
+              reason: '${variant.label} body row 0 stays unstriped',
+            );
+
+            final List<({Rect rect, Color color})> bodyRow1Fills = _fillsForRow(
+              spy.fills,
+              rowTop: renderTable.debugRowTops[2],
+              rowHeight: renderTable.debugRowHeights[2],
+            );
+            expect(
+              bodyRow1Fills,
+              hasLength(1),
+              reason:
+                  '${variant.label} only column 1 paints stripe on body row 1',
+            );
+            expect(
+              bodyRow1Fills.single.color.toARGB32(),
+              stripeFill.toARGB32(),
+            );
+            expect(bodyRow1Fills.single.rect.left, closeTo(col0Width, 0.01));
+            expect(
+              bodyRow1Fills.single.rect.right,
+              closeTo(col0Width + col1Width, 0.01),
+            );
+            expect(
+              bodyRow1Fills.any(
+                (({Rect rect, Color color}) f) => f.rect.left < col0Width - 0.5,
+              ),
+              isFalse,
+              reason:
+                  '${variant.label} column 0 stays unstriped across body row 1',
+            );
+          }
+
+          // Case 2: rowspan=2 starts on body row 1 (odd, striped) and reaches
+          // into body row 2 (even, unstriped).
+          {
+            final MarkdownController controller = MarkdownController();
+            addTearDown(controller.dispose);
+            await tester.pumpWidget(
+              MaterialApp(
+                home: Scaffold(
+                  body: MarkdownView(
+                    stripedStartHtml,
+                    key: UniqueKey(),
+                    controller: controller,
+                    theme: variant.theme,
+                    options: const MarkdownOptions.github(),
+                    selectable: false,
+                  ),
+                ),
+              ),
+            );
+            for (int i = 0; i < 3; i++) {
+              await tester.pump(const Duration(milliseconds: 50));
+            }
+
+            final List<MarkdownTextMatch> matches = controller.find('match');
+            expect(matches, hasLength(2), reason: '${variant.label} case 2');
+            controller.setHighlights(matches);
+            for (int i = 0; i < 4; i++) {
+              await tester.pump(const Duration(milliseconds: 50));
+            }
+            expect(
+              paintedMatchRuns(variant.theme.findMatchColor),
+              const <String>['match', 'match'],
+              reason: '${variant.label} case 2 highlights both matches',
+            );
+
+            final RenderMarkdownTable renderTable = tester
+                .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
+            expect(renderTable.debugRowTops, hasLength(4));
+            expect(renderTable.debugRowHeights, hasLength(4));
+            final double col0Width = renderTable.debugColumnWidths[0];
+            final double col1Width = renderTable.debugColumnWidths[1];
+            final double row2Top = renderTable.debugRowTops[2];
+            final double row2Height = renderTable.debugRowHeights[2];
+            final double row3Top = renderTable.debugRowTops[3];
+            final double row3Height = renderTable.debugRowHeights[3];
+            final _FillSpyCanvas spy = _recordFillPaint(renderTable);
+
+            final List<({Rect rect, Color color})> bodyRow1Fills = _fillsForRow(
+              spy.fills,
+              rowTop: row2Top,
+              rowHeight: row2Height,
+            );
+            bodyRow1Fills.sort(_compareFillLeft);
+            expect(bodyRow1Fills, hasLength(2));
+            expect(bodyRow1Fills[0].color.toARGB32(), stripeFill.toARGB32());
+            expect(bodyRow1Fills[0].rect.left, closeTo(0.0, 0.01));
+            expect(bodyRow1Fills[0].rect.width, closeTo(col0Width, 0.01));
+            expect(bodyRow1Fills[0].rect.top, closeTo(row2Top, 0.01));
+            expect(
+              bodyRow1Fills[0].rect.height,
+              closeTo(row2Height + row3Height, 0.01),
+              reason:
+                  '${variant.label} column 0 stripe spans both body rows '
+                  '1 and 2',
+            );
+
+            expect(bodyRow1Fills[1].color.toARGB32(), stripeFill.toARGB32());
+            expect(bodyRow1Fills[1].rect.left, closeTo(col0Width, 0.01));
+            expect(bodyRow1Fills[1].rect.width, closeTo(col1Width, 0.01));
+            expect(bodyRow1Fills[1].rect.top, closeTo(row2Top, 0.01));
+            expect(
+              bodyRow1Fills[1].rect.height,
+              closeTo(row2Height, 0.01),
+              reason: '${variant.label} column 1 stripe covers body row 1 only',
+            );
+
+            final List<({Rect rect, Color color})> bodyRow2Fills = _fillsForRow(
+              spy.fills,
+              rowTop: row3Top,
+              rowHeight: row3Height,
+            );
+            expect(
+              bodyRow2Fills,
+              hasLength(1),
+              reason:
+                  '${variant.label} only column 0 spanned stripe reaches '
+                  'body row 2',
+            );
+            expect(bodyRow2Fills.single.rect.left, closeTo(0.0, 0.01));
+            expect(bodyRow2Fills.single.rect.width, closeTo(col0Width, 0.01));
+
+            // No horizontal divider line crosses column 0 between body rows 1 and 2.
+            final List<({Offset p1, Offset p2, Color color})> spyLines =
+                spy.lines;
+            final List<({Offset p1, Offset p2, Color color})> dividerLines =
+                spyLines
+                    .where(
+                      (({Offset p1, Offset p2, Color color}) l) =>
+                          (l.p1.dy - row3Top).abs() < 0.5 &&
+                          (l.p2.dy - row3Top).abs() < 0.5,
+                    )
+                    .toList();
+            expect(dividerLines, hasLength(1));
+            expect(
+              math.min(dividerLines.single.p1.dx, dividerLines.single.p2.dx),
+              closeTo(col0Width, 0.01),
+              reason:
+                  '${variant.label} horizontal divider starts after spanned '
+                  'column 0',
+            );
+            expect(
+              math.max(dividerLines.single.p1.dx, dividerLines.single.p2.dx),
+              closeTo(col0Width + col1Width, 0.01),
             );
           }
         }

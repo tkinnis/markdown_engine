@@ -13,7 +13,8 @@ import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart';
 // ignore: implementation_imports
-import 'package:markdown_engine/src/ast.dart' show rawPreResolvedHtmlFragment;
+import 'package:markdown_engine/src/ast.dart'
+    show rawPreResolvedHtmlFragment, tableHoldsBlocks;
 
 import 'block_selection.dart';
 
@@ -506,11 +507,50 @@ SourceSpan? findNestedBlockSpanById(MarkdownBlockNode root, String targetId) {
         }
       }
       return null;
+    case TableNode():
+      if (!tableHoldsBlocks(root)) {
+        return null;
+      }
+      for (final List<MarkdownBlockNode> caption in root.captions) {
+        final SourceSpan? nested = _findNestedSpanInBlockList(
+          caption,
+          targetId,
+        );
+        if (nested != null) {
+          return nested;
+        }
+      }
+      for (final TableCellNode cell in root.headers) {
+        final List<MarkdownBlockNode> cellBlocks = cell.blocks;
+        if (cellBlocks.isNotEmpty) {
+          final SourceSpan? nested = _findNestedSpanInBlockList(
+            cellBlocks,
+            targetId,
+          );
+          if (nested != null) {
+            return nested;
+          }
+        }
+      }
+      for (final List<TableCellNode> row in root.rows) {
+        for (final TableCellNode cell in row) {
+          final List<MarkdownBlockNode> cellBlocks = cell.blocks;
+          if (cellBlocks.isNotEmpty) {
+            final SourceSpan? nested = _findNestedSpanInBlockList(
+              cellBlocks,
+              targetId,
+            );
+            if (nested != null) {
+              return nested;
+            }
+          }
+        }
+      }
+      return null;
     case FrontmatterNode():
     case HeadingNode():
     case ParagraphNode():
     case CodeBlockNode():
-    case TableNode():
     case ThematicBreakNode():
     case MathBlockNode():
       return null;
@@ -582,11 +622,31 @@ void _updateNestedChildHandles(
         }
         _updateNestedChildHandlesInList(def.children, children, epoch);
       }
+    case TableNode():
+      if (!tableHoldsBlocks(root)) {
+        break;
+      }
+      for (final List<MarkdownBlockNode> caption in root.captions) {
+        _updateNestedChildHandlesInList(caption, children, epoch);
+      }
+      for (final TableCellNode cell in root.headers) {
+        final List<MarkdownBlockNode> cellBlocks = cell.blocks;
+        if (cellBlocks.isNotEmpty) {
+          _updateNestedChildHandlesInList(cellBlocks, children, epoch);
+        }
+      }
+      for (final List<TableCellNode> row in root.rows) {
+        for (final TableCellNode cell in row) {
+          final List<MarkdownBlockNode> cellBlocks = cell.blocks;
+          if (cellBlocks.isNotEmpty) {
+            _updateNestedChildHandlesInList(cellBlocks, children, epoch);
+          }
+        }
+      }
     case FrontmatterNode():
     case HeadingNode():
     case ParagraphNode():
     case CodeBlockNode():
-    case TableNode():
     case ThematicBreakNode():
     case MathBlockNode():
       break;

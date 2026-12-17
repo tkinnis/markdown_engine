@@ -5,6 +5,9 @@ import 'package:flutter/scheduler.dart';
 import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart';
 // ignore: implementation_imports
+import 'package:markdown_engine/src/ast.dart'
+    show rawTableCellBlocks, tableHoldsBlocks;
+// ignore: implementation_imports
 import 'package:markdown_engine/src/html_block_parser.dart'
     show ResolvedHtmlFragment;
 
@@ -244,6 +247,22 @@ bool _tableNeedsContainer(
     return true;
   }
   if (block.captions.isEmpty) {
+    if (cellCount == 1 && tableHoldsBlocks(block)) {
+      final TableCellNode singleCell = block.headers.isNotEmpty
+          ? block.headers.single
+          : block.rows
+                .firstWhere((List<TableCellNode> r) => r.isNotEmpty)
+                .single;
+      final List<MarkdownBlockNode> cellBlocks = rawTableCellBlocks(singleCell);
+      if (cellBlocks.isNotEmpty) {
+        return _blockListNeedsContainer(
+          cellBlocks,
+          delegates,
+          showFrontmatter,
+          fallbackOptions: fallbackOptions,
+        );
+      }
+    }
     return false;
   }
   if (cellCount > 0 || block.captions.length > 1) {

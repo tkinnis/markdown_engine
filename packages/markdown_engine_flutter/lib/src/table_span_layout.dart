@@ -15,13 +15,15 @@ final class MarkdownTableCell {
     required this.row,
     required this.column,
     required this.colspan,
+    this.rowspan = 1,
     this.isHeader = false,
     required this.child,
   }) : assert(row >= 0),
        assert(column >= 0),
-       assert(colspan >= 1);
+       assert(colspan >= 1),
+       assert(rowspan >= 1);
 
-  /// Zero-based row index (including the header row when present).
+  /// Zero-based starting row index (including the header row when present).
   final int row;
 
   /// Zero-based starting column index.
@@ -29,6 +31,9 @@ final class MarkdownTableCell {
 
   /// Number of columns spanned by this cell.
   final int colspan;
+
+  /// Number of rows spanned by this cell.
+  final int rowspan;
 
   /// Whether this cell is a column header (`<th>` or promoted header row).
   final bool isHeader;
@@ -41,6 +46,7 @@ final class _TableParentData extends ContainerBoxParentData<RenderBox> {
   int row = 0;
   int column = 0;
   int colspan = 1;
+  int rowspan = 1;
 }
 
 final class _TableCellSlot extends ParentDataWidget<_TableParentData> {
@@ -48,20 +54,26 @@ final class _TableCellSlot extends ParentDataWidget<_TableParentData> {
     required this.row,
     required this.column,
     required this.colspan,
+    required this.rowspan,
     required super.child,
   });
 
   final int row;
   final int column;
   final int colspan;
+  final int rowspan;
 
   @override
   void applyParentData(RenderObject renderObject) {
     final _TableParentData pd = renderObject.parentData! as _TableParentData;
-    if (pd.row != row || pd.column != column || pd.colspan != colspan) {
+    if (pd.row != row ||
+        pd.column != column ||
+        pd.colspan != colspan ||
+        pd.rowspan != rowspan) {
       pd.row = row;
       pd.column = column;
       pd.colspan = colspan;
+      pd.rowspan = rowspan;
       final RenderObject? parent = renderObject.parent;
       if (parent is RenderObject) {
         parent.markNeedsLayout();
@@ -133,8 +145,10 @@ final class _RenderTableCellSemantics extends RenderProxyBox {
 }
 
 /// Multi-column table layout implementing automatic column widths, HTML
-/// `colspan` cells with per-row interior vertical border omission, and table
-/// semantics roles (`table`, `row`, `cell`, and `columnHeader`).
+/// `colspan` and `rowspan` cells with two-pass height distribution, interior
+/// vertical and horizontal border omission across spanned slots, per-cell
+/// starting-row background fills, and table semantics roles (`table`, `row`,
+/// `cell`, and `columnHeader`).
 final class MarkdownTable extends MultiChildRenderObjectWidget {
   /// Creates a [MarkdownTable].
   MarkdownTable({
@@ -157,6 +171,7 @@ final class MarkdownTable extends MultiChildRenderObjectWidget {
                row: cell.row,
                column: cell.column,
                colspan: cell.colspan,
+               rowspan: cell.rowspan,
                child: _TableCellSemantics(
                  isHeader: cell.isHeader,
                  child: cell.child,
@@ -232,8 +247,10 @@ final class MarkdownTable extends MultiChildRenderObjectWidget {
   }
 }
 
-/// Render object implementing automatic column layout, per-row border omission,
-/// and table semantics assembly for [MarkdownTable].
+/// Render object implementing automatic column layout, two-pass `rowspan`
+/// height distribution, interior vertical and horizontal border omission,
+/// starting-row slot background fills, and table semantics assembly for
+/// [MarkdownTable].
 final class RenderMarkdownTable extends RenderBox
     with
         ContainerRenderObjectMixin<RenderBox, _TableParentData>,
@@ -288,6 +305,7 @@ final class RenderMarkdownTable extends RenderBox
   List<double> _rowHeights = const <double>[];
   List<double> _rowTops = const <double>[];
   List<List<bool>> _skipVerticalBorder = const <List<bool>>[];
+  List<List<bool>> _skipHorizontalBorder = const <List<bool>>[];
   final List<SemanticsNode> _rowSemanticsNodes = <SemanticsNode>[];
 
   /// Number of columns in the grid.
@@ -416,6 +434,19 @@ final class RenderMarkdownTable extends RenderBox
       return false;
     }
     return !_skipVerticalBorder[row][afterColumn];
+  }
+
+  /// Whether an interior horizontal border is painted between row [afterRow]
+  /// and row `afterRow + 1` across [column].
+  @visibleForTesting
+  bool debugHasInteriorHorizontalBorder(int afterRow, int column) {
+    if (afterRow < 0 ||
+        afterRow >= _skipHorizontalBorder.length ||
+        column < 0 ||
+        column >= _skipHorizontalBorder[afterRow].length) {
+      return false;
+    }
+    return !_skipHorizontalBorder[afterRow][column];
   }
 
   @override
@@ -638,12 +669,59 @@ final class RenderMarkdownTable extends RenderBox
     return sum;
   }
 
+  List<double> _distributeRowHeights(
+    List<({int row, int rowspan, double height})> measured,
+  ) {
+    final List<double> rowHeights = List<double>.filled(_rowCount, 0.0);
+    List<({int row, int span, double height, int order})>? spanning;
+    for (int i = 0; i < measured.length; i++) {
+      final ({int row, int rowspan, double height}) entry = measured[i];
+      final int row = entry.row;
+      final int effRowspan = entry.rowspan.clamp(1, _rowCount - row);
+      if (effRowspan == 1) {
+        if (entry.height > rowHeights[row]) {
+          rowHeights[row] = entry.height;
+        }
+      } else {
+        (spanning ??= <({int row, int span, double height, int order})>[]).add((
+          row: row,
+          span: effRowspan,
+          height: entry.height,
+          order: i,
+        ));
+      }
+    }
+    if (spanning != null) {
+      spanning.sort((
+        ({int row, int span, double height, int order}) a,
+        ({int row, int span, double height, int order}) b,
+      ) {
+        final int bySpan = a.span.compareTo(b.span);
+        return bySpan != 0 ? bySpan : a.order.compareTo(b.order);
+      });
+      for (int i = 0; i < spanning.length; i++) {
+        final ({int row, int span, double height, int order}) entry =
+            spanning[i];
+        final double current = _sumRange(rowHeights, entry.row, entry.span);
+        if (entry.height > current) {
+          final double extra = (entry.height - current) / entry.span;
+          final int end = entry.row + entry.span;
+          for (int r = entry.row; r < end; r++) {
+            rowHeights[r] += extra;
+          }
+        }
+      }
+    }
+    return rowHeights;
+  }
+
   double _computeIntrinsicHeight(double width, {required bool max}) {
     if (_columnCount <= 0 || _rowCount <= 0) {
       return 0.0;
     }
     final List<double> widths = _computeColumnWidths(available: width);
-    final List<double> rowHeights = List<double>.filled(_rowCount, 0.0);
+    final List<({int row, int rowspan, double height})> measured =
+        <({int row, int rowspan, double height})>[];
     RenderBox? child = firstChild;
     while (child != null) {
       final _TableParentData pd = child.parentData! as _TableParentData;
@@ -656,12 +734,11 @@ final class RenderMarkdownTable extends RenderBox
         final double h = max
             ? child.getMaxIntrinsicHeight(cellW)
             : child.getMinIntrinsicHeight(cellW);
-        if (h > rowHeights[pd.row]) {
-          rowHeights[pd.row] = h;
-        }
+        measured.add((row: pd.row, rowspan: pd.rowspan, height: h));
       }
       child = pd.nextSibling;
     }
+    final List<double> rowHeights = _distributeRowHeights(measured);
     double total = 0.0;
     for (int r = 0; r < rowHeights.length; r++) {
       total += rowHeights[r];
@@ -690,7 +767,8 @@ final class RenderMarkdownTable extends RenderBox
     for (int c = 0; c < widths.length; c++) {
       totalWidth += widths[c];
     }
-    final List<double> rowHeights = List<double>.filled(_rowCount, 0.0);
+    final List<({int row, int rowspan, double height})> measured =
+        <({int row, int rowspan, double height})>[];
     RenderBox? child = firstChild;
     while (child != null) {
       final _TableParentData pd = child.parentData! as _TableParentData;
@@ -703,12 +781,11 @@ final class RenderMarkdownTable extends RenderBox
         final double h = child
             .getDryLayout(BoxConstraints.tightFor(width: cellW))
             .height;
-        if (h > rowHeights[pd.row]) {
-          rowHeights[pd.row] = h;
-        }
+        measured.add((row: pd.row, rowspan: pd.rowspan, height: h));
       }
       child = pd.nextSibling;
     }
+    final List<double> rowHeights = _distributeRowHeights(measured);
     double totalHeight = 0.0;
     for (int r = 0; r < rowHeights.length; r++) {
       totalHeight += rowHeights[r];
@@ -725,6 +802,7 @@ final class RenderMarkdownTable extends RenderBox
       _rowHeights = const <double>[];
       _rowTops = const <double>[];
       _skipVerticalBorder = const <List<bool>>[];
+      _skipHorizontalBorder = const <List<bool>>[];
       size = constraints.constrain(Size.zero);
       return;
     }
@@ -749,12 +827,18 @@ final class RenderMarkdownTable extends RenderBox
       rtlX -= colWidths[c];
     }
 
-    final List<double> rowHeights = List<double>.filled(_rowCount, 0.0);
     final int dividerCols = _columnCount > 1 ? _columnCount - 1 : 0;
     final List<List<bool>> skipVerticalBorder = List<List<bool>>.generate(
       _rowCount,
       (_) => List<bool>.filled(dividerCols, false),
     );
+    final int dividerRows = _rowCount > 1 ? _rowCount - 1 : 0;
+    final List<List<bool>> skipHorizontalBorder = List<List<bool>>.generate(
+      dividerRows,
+      (_) => List<bool>.filled(_columnCount, false),
+    );
+    final List<({int row, int rowspan, double height})> measured =
+        <({int row, int rowspan, double height})>[];
 
     RenderBox? child = firstChild;
     while (child != null) {
@@ -762,17 +846,27 @@ final class RenderMarkdownTable extends RenderBox
       final int row = pd.row;
       final int col = pd.column;
       if (row >= 0 && row < _rowCount && col >= 0 && col < _columnCount) {
-        final int span = pd.colspan.clamp(1, _columnCount - col);
-        final double cellW = _sumRange(colWidths, col, span);
+        final int colSpan = pd.colspan.clamp(1, _columnCount - col);
+        final int rowSpan = pd.rowspan.clamp(1, _rowCount - row);
+        final double cellW = _sumRange(colWidths, col, colSpan);
         child.layout(
           BoxConstraints.tightFor(width: cellW),
           parentUsesSize: true,
         );
-        if (child.size.height > rowHeights[row]) {
-          rowHeights[row] = child.size.height;
+        measured.add((row: row, rowspan: rowSpan, height: child.size.height));
+        if (colSpan > 1) {
+          for (int r = row; r < row + rowSpan; r++) {
+            for (int k = col; k < col + colSpan - 1; k++) {
+              skipVerticalBorder[r][k] = true;
+            }
+          }
         }
-        for (int k = col; k < col + span - 1; k++) {
-          skipVerticalBorder[row][k] = true;
+        if (rowSpan > 1) {
+          for (int r = row; r < row + rowSpan - 1; r++) {
+            for (int c = col; c < col + colSpan; c++) {
+              skipHorizontalBorder[r][c] = true;
+            }
+          }
         }
       } else {
         child.layout(BoxConstraints.tight(Size.zero), parentUsesSize: true);
@@ -780,6 +874,7 @@ final class RenderMarkdownTable extends RenderBox
       child = pd.nextSibling;
     }
 
+    final List<double> rowHeights = _distributeRowHeights(measured);
     final List<double> rowTops = List<double>.filled(_rowCount, 0.0);
     double y = 0.0;
     for (int r = 0; r < _rowCount; r++) {
@@ -795,11 +890,13 @@ final class RenderMarkdownTable extends RenderBox
       final int row = pd.row;
       final int col = pd.column;
       if (row >= 0 && row < _rowCount && col >= 0 && col < _columnCount) {
+        final int effRowspan = pd.rowspan.clamp(1, _rowCount - row);
+        final double slotH = _sumRange(rowHeights, row, effRowspan);
         final double dx = isRtl
             ? colEnds[col] - child.size.width
             : colStarts[col];
         final double dy =
-            rowTops[row] + (rowHeights[row] - child.size.height) * 0.5;
+            rowTops[row] + math.max(0.0, (slotH - child.size.height) * 0.5);
         pd.offset = Offset(dx, dy);
       } else {
         pd.offset = Offset.zero;
@@ -813,6 +910,7 @@ final class RenderMarkdownTable extends RenderBox
     _rowHeights = rowHeights;
     _rowTops = rowTops;
     _skipVerticalBorder = skipVerticalBorder;
+    _skipHorizontalBorder = skipHorizontalBorder;
     size = constraints.constrain(Size(totalWidth, totalHeight));
   }
 
@@ -1039,11 +1137,12 @@ final class RenderMarkdownTable extends RenderBox
           final Color? fill = _cellFill(row: row);
           if (fill != null) {
             final int span = pd.colspan.clamp(1, _columnCount - col);
+            final int effRowspan = pd.rowspan.clamp(1, _rowCount - row);
             final double w = _sumRange(_colWidths, col, span);
             final double x =
                 offset.dx + (isRtl ? _colEnds[col] - w : _colStarts[col]);
             final double y = offset.dy + _rowTops[row];
-            final double h = _rowHeights[row];
+            final double h = _sumRange(_rowHeights, row, effRowspan);
             rowPaint.color = fill;
             bgCanvas.drawRect(Rect.fromLTWH(x, y, w, h), rowPaint);
           }
@@ -1069,17 +1168,48 @@ final class RenderMarkdownTable extends RenderBox
         ..strokeWidth = _borderWidth
         ..style = PaintingStyle.stroke;
 
+      final bool isRtl = _textDirection == TextDirection.rtl;
       for (int r = 0; r < _rowCount - 1; r++) {
         final double dividerY = offset.dy + _rowTops[r + 1];
-        borderCanvas.drawLine(
-          Offset(offset.dx, dividerY),
-          Offset(offset.dx + size.width, dividerY),
-          borderPaint,
-        );
+        final List<bool> skipRow = _skipHorizontalBorder[r];
+        bool anySkip = false;
+        for (int c = 0; c < _columnCount; c++) {
+          if (skipRow[c]) {
+            anySkip = true;
+            break;
+          }
+        }
+        if (!anySkip) {
+          borderCanvas.drawLine(
+            Offset(offset.dx, dividerY),
+            Offset(offset.dx + size.width, dividerY),
+            borderPaint,
+          );
+          continue;
+        }
+        int c = 0;
+        while (c < _columnCount) {
+          if (skipRow[c]) {
+            c++;
+            continue;
+          }
+          final int runStart = c;
+          while (c < _columnCount && !skipRow[c]) {
+            c++;
+          }
+          final double runW = _sumRange(_colWidths, runStart, c - runStart);
+          final double startX =
+              offset.dx +
+              (isRtl ? _colEnds[runStart] - runW : _colStarts[runStart]);
+          borderCanvas.drawLine(
+            Offset(startX, dividerY),
+            Offset(startX + runW, dividerY),
+            borderPaint,
+          );
+        }
       }
 
       if (_columnCount > 1) {
-        final bool isRtl = _textDirection == TextDirection.rtl;
         for (int r = 0; r < _rowCount; r++) {
           final double rowTop = offset.dy + _rowTops[r];
           final double rowBottom = rowTop + _rowHeights[r];

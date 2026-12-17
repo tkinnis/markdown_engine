@@ -11,6 +11,8 @@ import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart'
     show
         HtmlInheritedContext,
+        HtmlTableGrid,
+        HtmlTablePlacedCell,
         HtmlWrapperEntry,
         HtmlWrapperKind,
         detailsSummaryOf,
@@ -19,12 +21,14 @@ import 'package:markdown_engine/src/ast.dart'
         forEachFigurePart,
         htmlBlockResolutionOptions,
         htmlInheritedContextOf,
+        htmlTableGrid,
         rawAlignedAnchorId,
         rawHtmlBlockOptions,
         rawPreResolvedHtmlFragment,
         rawTableCellIsHtmlHeader,
         resolveHtmlBlockFragment,
         tableColumnCount,
+        tableHasRowspan,
         tableHoldsBlocks;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/drawn_inline.dart'
@@ -232,12 +236,15 @@ final class MarkdownBlockRenderContext {
     TextAlign? textAlign,
     int? listDepth,
     TextStyle? resolvedBodyStyle,
+    MarkdownRenderEnvironment? environment,
   }) {
     final MarkdownThemeData nextTheme = theme ?? this.theme;
+    final MarkdownRenderEnvironment? nextEnvironment =
+        environment ?? this.environment;
     final TextStyle? nextBodyStyle =
         resolvedBodyStyle ??
-        (theme != null && environment != null
-            ? environment!.resolveTextStyle(nextTheme.bodyTextStyle())
+        (theme != null && nextEnvironment != null
+            ? nextEnvironment.resolveTextStyle(nextTheme.bodyTextStyle())
             : (theme == null ? this.resolvedBodyStyle : null));
     return MarkdownBlockRenderContext(
       theme: nextTheme,
@@ -253,7 +260,7 @@ final class MarkdownBlockRenderContext {
       remoteImagesApproved: remoteImagesApproved,
       onRequestLoadRemoteImages: onRequestLoadRemoteImages,
       streamActiveListenable: streamActiveListenable,
-      environment: environment,
+      environment: nextEnvironment,
       resolvedBodyStyle: nextBodyStyle,
       spanRoot: spanRoot,
       suppressNestedBlockScope: suppressNestedBlockScope,
@@ -5007,6 +5014,41 @@ Widget _buildListItem(
   );
 }
 
+List<String> _leadingEmptyAnchorSlugs(List<MarkdownInlineNode> inlines) {
+  List<String>? slugs;
+  for (int i = 0; i < inlines.length; i++) {
+    final MarkdownInlineNode inline = inlines[i];
+    if (inline is! AnchorInlineNode || inline.children.isNotEmpty) {
+      break;
+    }
+    final List<String> nodeSlugs = anchorInlineNodeSlugs(inline);
+    if (nodeSlugs.isNotEmpty) {
+      (slugs ??= <String>[]).addAll(nodeSlugs);
+    }
+  }
+  return slugs ?? const <String>[];
+}
+
+MarkdownRenderEnvironment _environmentMergingStyle(
+  MarkdownRenderEnvironment env,
+  TextStyle style,
+) {
+  return MarkdownRenderEnvironment(
+    textScaler: env.textScaler,
+    textDirection: env.textDirection,
+    selectionRegistrar: env.selectionRegistrar,
+    selectionColor: env.selectionColor,
+    selectionMouseCursor: env.selectionMouseCursor,
+    locale: env.locale,
+    hasOverlay: env.hasOverlay,
+    defaultTextStyle: env.defaultTextStyle.merge(style),
+    boldText: env.boldText,
+    lineHeightScaleFactor: env.lineHeightScaleFactor,
+    letterSpacing: env.letterSpacing,
+    wordSpacing: env.wordSpacing,
+  );
+}
+
 Widget _buildTable(
   BuildContext context,
   TableNode node,
@@ -5017,7 +5059,13 @@ Widget _buildTable(
   final List<List<TableCellNode>> rows = node.rows;
   final List<TableAlignment> alignments = node.alignments;
   final List<List<MarkdownBlockNode>> captions = node.captions;
-  final int columnCount = tableColumnCount(node);
+  final bool hasRowspan = tableHasRowspan(node);
+  final HtmlTableGrid<TableCellNode>? grid = hasRowspan
+      ? htmlTableGrid(node)
+      : null;
+  final int columnCount = grid != null
+      ? grid.columnCount
+      : tableColumnCount(node);
   final MarkdownTableMetrics tm = theme.tableMetrics;
 
   List<Widget>? captionWidgets;
@@ -5146,6 +5194,15 @@ Widget _buildTable(
       : baseBody.copyWith(fontWeight: bodyRunFontWeight);
   final TextStyle? resolvedHeaderStyle = env?.resolveTextStyle(headerStyle);
   final TextStyle? resolvedBodyStyle = env?.resolveTextStyle(bodyStyle);
+  MarkdownRenderEnvironment? headerEnv;
+  MarkdownRenderEnvironment resolveHeaderEnv() {
+    if (headerEnv != null) {
+      return headerEnv!;
+    }
+    final MarkdownRenderEnvironment base =
+        env ?? MarkdownRenderEnvironment.resolve(context);
+    return headerEnv = _environmentMergingStyle(base, headerStyle);
+  }
 
   Widget buildCell(
     TableCellNode cell,
@@ -5161,6 +5218,67 @@ Widget _buildTable(
     final BoxConstraints effRichConstraints = span == 1 && minColW == 24.0
         ? _defaultTableRichCellConstraints
         : BoxConstraints(minWidth: minColW * span);
+    final List<MarkdownBlockNode> cellBlocks = cell.blocks;
+    if (cellBlocks.isNotEmpty) {
+      final AlignmentGeometry boxAlign = _boxAlignmentForTableAlignment(
+        alignment,
+      );
+      final TextDirection? physicalDirection =
+          alignment == TableAlignment.left || alignment == TableAlignment.right
+          ? TextDirection.ltr
+          : null;
+      final MarkdownBlockRenderContext cellContext;
+      if (isHeader) {
+        final MarkdownRenderEnvironment hEnv = resolveHeaderEnv();
+        cellContext = renderContext.copyWith(
+          textAlign: textAlign,
+          resolvedBodyStyle:
+              resolvedHeaderStyle ?? hEnv.resolveTextStyle(headerStyle),
+          environment: hEnv,
+        );
+      } else {
+        cellContext = renderContext.copyWith(textAlign: textAlign);
+      }
+      Widget blockColumn = _buildBlockColumn(
+        context,
+        cellBlocks,
+        cellContext,
+        spacing: theme.blockSpacing,
+        crossAxisAlignment: _crossAxisForTextAlign(textAlign),
+        textDirection: physicalDirection,
+      );
+      if (isHeader) {
+        blockColumn = DefaultTextStyle.merge(
+          style: headerStyle,
+          child: blockColumn,
+        );
+      }
+      final Widget cellWidget = ConstrainedBox(
+        constraints: effRichConstraints,
+        child: Padding(
+          padding: cellPadding,
+          child: Align(
+            alignment: boxAlign,
+            widthFactor: 1.0,
+            heightFactor: 1.0,
+            child: blockColumn,
+          ),
+        ),
+      );
+      if (renderContext.controller != null) {
+        final List<String> anchorSlugs = _leadingEmptyAnchorSlugs(
+          cell.children,
+        );
+        if (anchorSlugs.isNotEmpty) {
+          return MarkdownAnchorTarget(
+            slugs: anchorSlugs,
+            controller: renderContext.controller,
+            child: cellWidget,
+          );
+        }
+      }
+      return cellWidget;
+    }
     if (canBuildFastSimpleInlines(cell.children)) {
       return buildFastOrRichInlineText(
         context,
@@ -5231,48 +5349,111 @@ Widget _buildTable(
   final List<MarkdownTableCell> tableCells = <MarkdownTableCell>[];
   int rowIndex = 0;
 
-  void addRow(List<TableCellNode> rowCells, {required bool isHeaderRow}) {
-    int nextCol = 0;
-    forEachActiveTableCell(rowCells, (TableCellNode cell, int col, int span) {
-      tableCells.add(
-        MarkdownTableCell(
-          row: rowIndex,
-          column: col,
-          colspan: span,
-          isHeader: isHeaderRow || rawTableCellIsHtmlHeader(cell),
-          child: buildCell(cell, col, isHeader: isHeaderRow, span: span),
-        ),
-      );
-      nextCol = col + span;
-    }, maxColumns: columnCount);
-    while (nextCol < columnCount) {
-      final TableAlignment fallbackAlign = nextCol < alignments.length
-          ? alignments[nextCol]
-          : TableAlignment.none;
-      tableCells.add(
-        MarkdownTableCell(
-          row: rowIndex,
-          column: nextCol,
-          colspan: 1,
-          isHeader: isHeaderRow,
-          child: buildCell(
-            TableCellNode(alignment: fallbackAlign),
-            nextCol,
-            isHeader: isHeaderRow,
-            span: 1,
+  if (grid == null) {
+    void addRow(List<TableCellNode> rowCells, {required bool isHeaderRow}) {
+      int nextCol = 0;
+      forEachActiveTableCell(rowCells, (TableCellNode cell, int col, int span) {
+        final bool isHeader = isHeaderRow || rawTableCellIsHtmlHeader(cell);
+        tableCells.add(
+          MarkdownTableCell(
+            row: rowIndex,
+            column: col,
+            colspan: span,
+            isHeader: isHeader,
+            child: buildCell(cell, col, isHeader: isHeader, span: span),
           ),
-        ),
-      );
-      nextCol++;
+        );
+        nextCol = col + span;
+      }, maxColumns: columnCount);
+      while (nextCol < columnCount) {
+        final TableAlignment fallbackAlign = nextCol < alignments.length
+            ? alignments[nextCol]
+            : TableAlignment.none;
+        tableCells.add(
+          MarkdownTableCell(
+            row: rowIndex,
+            column: nextCol,
+            colspan: 1,
+            isHeader: isHeaderRow,
+            child: buildCell(
+              TableCellNode(alignment: fallbackAlign),
+              nextCol,
+              isHeader: isHeaderRow,
+              span: 1,
+            ),
+          ),
+        );
+        nextCol++;
+      }
+      rowIndex++;
     }
-    rowIndex++;
-  }
 
-  if (headers.isNotEmpty) {
-    addRow(headers, isHeaderRow: true);
-  }
-  for (int r = 0; r < rows.length; r++) {
-    addRow(rows[r], isHeaderRow: false);
+    if (headers.isNotEmpty) {
+      addRow(headers, isHeaderRow: true);
+    }
+    for (int r = 0; r < rows.length; r++) {
+      addRow(rows[r], isHeaderRow: false);
+    }
+  } else {
+    rowIndex = grid.rowCount;
+    final List<int> coveredUntilRow = List<int>.filled(columnCount, 0);
+    for (int r = 0; r < grid.rowCount; r++) {
+      final bool isHeaderRow = headers.isNotEmpty && r == 0;
+      int nextCol = 0;
+      final List<HtmlTablePlacedCell<TableCellNode>> placedRow = grid.rows[r];
+      for (int i = 0; i < placedRow.length; i++) {
+        final HtmlTablePlacedCell<TableCellNode> placed = placedRow[i];
+        nextCol = placed.col;
+        final int endCol = math.min(columnCount, placed.col + placed.colspan);
+        final int coverEndRow = r + placed.rowspan;
+        for (int c = placed.col; c < endCol; c++) {
+          if (coverEndRow > coveredUntilRow[c]) {
+            coveredUntilRow[c] = coverEndRow;
+          }
+        }
+        final bool isHeader =
+            isHeaderRow || rawTableCellIsHtmlHeader(placed.cell);
+        tableCells.add(
+          MarkdownTableCell(
+            row: r,
+            column: placed.col,
+            colspan: placed.colspan,
+            rowspan: placed.rowspan,
+            isHeader: isHeader,
+            child: buildCell(
+              placed.cell,
+              placed.col,
+              isHeader: isHeader,
+              span: placed.colspan,
+            ),
+          ),
+        );
+        nextCol = endCol;
+      }
+      while (nextCol < columnCount) {
+        if (coveredUntilRow[nextCol] <= r) {
+          final TableAlignment fallbackAlign = nextCol < alignments.length
+              ? alignments[nextCol]
+              : TableAlignment.none;
+          tableCells.add(
+            MarkdownTableCell(
+              row: r,
+              column: nextCol,
+              colspan: 1,
+              rowspan: 1,
+              isHeader: isHeaderRow,
+              child: buildCell(
+                TableCellNode(alignment: fallbackAlign),
+                nextCol,
+                isHeader: isHeaderRow,
+                span: 1,
+              ),
+            ),
+          );
+        }
+        nextCol++;
+      }
+    }
   }
 
   final Widget tableWidget = MarkdownTable(

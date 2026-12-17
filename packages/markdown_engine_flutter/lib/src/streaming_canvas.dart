@@ -41,7 +41,9 @@ import 'package:markdown_engine/src/ast.dart'
         isEmptyParagraphNode,
         rawTableCellIsHtmlHeader,
         tableColumnCount,
-        tableHasColspan;
+        tableHasColspan,
+        tableHasRowspan,
+        tableHoldsBlocks;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/drawn_inline.dart'
     show inlinesDrawLine, isMermaidFence;
@@ -334,6 +336,11 @@ bool isCanvasSupportedBlock(
       }
       return true;
     case TableNode():
+      if (tableHasRowspan(block) ||
+          tableHoldsBlocks(block) ||
+          block.captions.isNotEmpty) {
+        return false;
+      }
       for (int i = 0; i < block.headers.length; i++) {
         if (!canBuildFastSimpleInlines(block.headers[i].children)) {
           return false;

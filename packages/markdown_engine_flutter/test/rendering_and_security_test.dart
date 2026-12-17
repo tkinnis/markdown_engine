@@ -2946,7 +2946,9 @@ $deepUnclosedTable
         expect(find.text('<script>alert(1)</script>'), findsOneWidget);
         expect(find.text('Literal escaped <script> text'), findsOneWidget);
         expect(find.text('Deep surviving cell'), findsOneWidget);
-        expect(find.byType(MarkdownTable), findsNWidgets(2));
+        // The leading table plus the nested chain, which stops at the HTML nesting
+        // bound instead of following all 200 levels.
+        expect(find.byType(MarkdownTable), findsNWidgets(9));
       },
     );
 
