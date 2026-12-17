@@ -3369,23 +3369,26 @@ void main() {
               String name,
               bool builtInMath,
               MarkdownOptions options,
+              bool expectFocusable,
             )
             row
-            in <(String, String, bool, MarkdownOptions)>[
-              ('[<kbd>Cmd</kbd>]($u)', 'Key Cmd', true, plain),
-              ('[x^2^]($u)', '2', true, plain),
-              ('[x<sup>2</sup>]($u)', '2', true, _html),
+            in <(String, String, bool, MarkdownOptions, bool)>[
+              ('[<kbd>Cmd</kbd>]($u)', 'Key Cmd', true, plain, true),
+              ('[x^2^]($u)', 'x2', true, plain, false),
+              ('[x<sup>2</sup>]($u)', 'x2', true, _html, false),
               (
                 '[<abbr title="HyperText Markup Language">HTML</abbr>]($u)',
                 'HTML',
                 true,
                 plain,
+                true,
               ),
               (
                 '[HTML]($u)\n\n*[HTML]: HyperText Markup Language\n',
                 'HTML',
                 true,
                 plain,
+                true,
               ),
               (
                 r'[$x$]'
@@ -3393,6 +3396,7 @@ void main() {
                 'Math: x',
                 false,
                 plain,
+                true,
               ),
             ]) {
           await pump(
@@ -3402,19 +3406,38 @@ void main() {
             options: row.$4,
             delegates: recording(taps, enableBuiltInMath: row.$3),
           );
-          final SemanticsNode node = _spokenLinks(tester).singleWhere(
-            (SemanticsNode s) => s.getSemanticsData().label == row.$2,
-          );
-          expect(
-            node,
-            isSemantics(hasTapAction: true, isFocusable: true),
-            reason: row.$1,
-          );
-          if (row.$2 == 'HTML') {
-            expect(
-              node.getSemanticsData().tooltip,
-              'HyperText Markup Language',
+          final List<SemanticsNode> spokenLinks = _spokenLinks(tester);
+          if (row.$5) {
+            final SemanticsNode node = spokenLinks.singleWhere(
+              (SemanticsNode s) => s.getSemanticsData().label == row.$2,
             );
+            expect(
+              node,
+              isSemantics(isLink: true, hasTapAction: true, isFocusable: true),
+              reason: row.$1,
+            );
+            if (row.$2 == 'HTML') {
+              expect(
+                node.getSemanticsData().tooltip,
+                'HyperText Markup Language',
+              );
+            }
+          } else {
+            expect(
+              <String>[
+                for (final SemanticsNode s in spokenLinks)
+                  s.getSemanticsData().label,
+              ],
+              row.$2.split(''),
+              reason: row.$1,
+            );
+            for (final SemanticsNode link in spokenLinks) {
+              expect(
+                link,
+                isSemantics(isLink: true, hasTapAction: true),
+                reason: row.$1,
+              );
+            }
           }
         }
 
@@ -3458,16 +3481,9 @@ void main() {
         );
       });
 
-      // T17. Mutations: merged mode for every script (the footnote's and the
-      // button's own nodes fold into the link's node); the container mode
-      // contributes nothing (`if (_mode != _LinkNodeMode.merged) return;`:
-      // no link node holds the footnote, and the paragraph's own node is
-      // untouched only because nothing is a link); the container mode no
-      // boundary (the link's flags and tap land on the paragraph's node);
-      // the GestureDetector's semantics kept in container mode (a second
-      // node in the link carries the tap); count an image in a script by
-      // its refusal alone (the request builder's widget is a node of its
-      // own below an unnamed link).
+      // Mutation: wrap a script in a merging _InlineLink widget (the footnote's
+      // and the held-back button's own nodes fold into the link's node and lose
+      // their own activation).
       testWidgets('a linked script keeps the nodes of the controls in it in '
           '$view', (WidgetTester tester) async {
         final List<(String, String?)> taps = <(String, String?)>[];
@@ -3477,6 +3493,10 @@ void main() {
           '[x<sup>[^1]</sup>]($u)\n\n[^1]: note\n',
           options: _html,
           delegates: recording(taps),
+        );
+        expect(
+          _spokenWith(tester, 'x'),
+          isSemantics(isLink: true, hasTapAction: true),
         );
         final SemanticsNode footnote = _spokenWith(tester, 'Footnote 1');
         expect(footnote, isSemantics(isButton: true, hasTapAction: true));
@@ -3497,6 +3517,10 @@ void main() {
             onLoadRemoteImages: () => loads++,
           ),
         );
+        expect(
+          _spokenWith(tester, 'logo'),
+          isSemantics(isLink: true, hasTapAction: true),
+        );
         final SemanticsNode button = _spokenWith(tester, 'Load remote images');
         expect(button, isSemantics(isButton: true, hasTapAction: true));
         _activate(button);
@@ -3504,9 +3528,9 @@ void main() {
         expect(loads, 1);
         expect(taps, hasLength(1));
 
-        // With no recognizer in the paragraph, the script's link is still a
-        // node of its own: the link's flags, address and tap sit on it and
-        // not on the paragraph, and the footnote is a node inside it.
+        // With only a footnote reference inside an inline linked script, the
+        // surrounding paragraph text stays plain and the footnote keeps its
+        // own button activation.
         taps.clear();
         await pump(
           tester,
@@ -3520,26 +3544,14 @@ void main() {
           isSemantics(isLink: false, hasTapAction: false, isFocusable: false),
         );
         final SemanticsNode bare = _spokenWith(tester, 'Footnote 1');
-        final SemanticsNode link = _ancestorsOf(bare).first;
-        expect(
-          link,
-          isSemantics(isLink: true, hasTapAction: true, isFocusable: true),
-        );
-        expect(link.getSemanticsData().linkUrl, Uri.parse(u));
-        expect(
-          <SemanticsNode>[
-            for (final SemanticsNode s in _spokenNodes(tester))
-              if (_ancestorsOf(s).contains(link) &&
-                  s.getSemanticsData().hasAction(SemanticsAction.tap))
-                s,
-          ],
-          <SemanticsNode>[bare],
-        );
-        _activate(link);
+        expect(bare, isSemantics(isButton: true, hasTapAction: true));
+        expect(_spokenLinks(tester), isEmpty);
+        _activate(bare);
         await tester.pump();
-        expect(taps, <(String, String?)>[(u, null)]);
+        expect(taps, <(String, String?)>[('#fn-1', null)]);
 
-        // The rest of the script's content names the link.
+        // A linked image beside a footnote reference inside an inline script
+        // emits the linked image node beside the footnote button.
         await pump(
           tester,
           view,
@@ -3548,12 +3560,20 @@ void main() {
           delegates: recording(taps),
         );
         final SemanticsNode named = _spokenWith(tester, 'logo');
-        expect(named, isSemantics(isLink: true, isImage: false));
-        expect(_ancestorsOf(_spokenWith(tester, 'Footnote 1')).first, named);
+        expect(
+          named,
+          isSemantics(isLink: true, isImage: false, hasTapAction: true),
+        );
+        final SemanticsNode siblingFootnote = _spokenWith(tester, 'Footnote 1');
+        expect(
+          siblingFootnote,
+          isSemantics(isButton: true, hasTapAction: true),
+        );
+        expect(_ancestorsOf(siblingFootnote), isNot(contains(named)));
         expect(_spokenWith(tester, 'see'), isSemantics(isLink: false));
 
-        // A request builder's widget in place of the held-back card is no
-        // control: the script merges into one link node it names.
+        // A request builder's widget in place of the held-back card merges
+        // into one link node it names.
         Widget? container(BuildContext c, MarkdownImageRequest r) => Semantics(
           container: true,
           label: 'custom',
@@ -3576,8 +3596,8 @@ void main() {
         expect(custom.getSemanticsData().linkUrl, Uri.parse(u));
         expect(_spokenLinks(tester), <SemanticsNode>[custom]);
 
-        // Beside a footnote reference, the documented exception: the
-        // builder's own container stays a node inside the link's node.
+        // Text, a request-builder image, and a footnote reference inside a
+        // linked inline script each emit their own sibling node.
         await pump(
           tester,
           view,
@@ -3585,12 +3605,22 @@ void main() {
           options: htmlData,
           delegates: recording(taps, imageRequestBuilder: container),
         );
-        final SemanticsNode own = _spokenWith(tester, 'custom');
-        expect(own, isSemantics(isLink: false, hasTapAction: false));
-        final SemanticsNode around = _ancestorsOf(own).first;
-        expect(around, isSemantics(isLink: true, hasTapAction: true));
-        expect(around.getSemanticsData().linkUrl, Uri.parse(u));
-        expect(_ancestorsOf(_spokenWith(tester, 'Footnote 1')).first, around);
+        expect(
+          _spokenWith(tester, 'x'),
+          isSemantics(isLink: true, hasTapAction: true),
+        );
+        final SemanticsNode customImg = _spokenWith(tester, 'custom');
+        expect(customImg, isSemantics(isLink: true, hasTapAction: true));
+        expect(customImg.getSemanticsData().linkUrl, Uri.parse(u));
+        final SemanticsNode trailingFootnote = _spokenWith(
+          tester,
+          'Footnote 1',
+        );
+        expect(
+          trailingFootnote,
+          isSemantics(isButton: true, hasTapAction: true),
+        );
+        expect(_ancestorsOf(trailingFootnote), isNot(contains(customImg)));
       });
 
       // T18. Mutations: wrap refused links (the image gains a link node);

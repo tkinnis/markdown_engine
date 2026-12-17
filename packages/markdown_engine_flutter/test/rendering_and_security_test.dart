@@ -15,13 +15,18 @@ import 'package:markdown_engine_flutter/src/fast_text.dart'
         FastTextChrome,
         MarkdownParagraphLeaf,
         RenderMarkdownParagraph,
-        compareScreenOrderRects;
+        compareScreenOrderRects,
+        debugParagraphTables,
+        markdownTextLayoutOf;
 import 'package:markdown_engine_flutter/src/inline_renderer.dart'
     show MarkdownAnchorTarget, MarkdownInlineText;
 import 'package:markdown_engine_flutter/src/list_bullet.dart'
     show MarkdownBulletShape, MarkdownListBullet, RenderMarkdownListBullet;
+import 'package:markdown_engine_flutter/src/shifted_runs.dart' show ShiftedRun;
 import 'package:markdown_engine_flutter/src/table_span_layout.dart'
     show MarkdownTable;
+import 'package:markdown_engine_flutter/src/text_layout.dart'
+    show MarkdownTextLayout;
 import 'package:tex_math_flutter/tex_math_flutter.dart' show TexMath;
 
 void main() {
@@ -3120,30 +3125,54 @@ $deepUnclosedTable
           tester.element(find.byType(MarkdownView)),
         );
 
-        // Verify <sub> and <sup> use Transform.translate with downward/upward offsets.
-        final List<Transform> transforms = tester
-            .widgetList<Transform>(find.byType(Transform))
-            .toList();
+        // Verify <sub> and <sup> render inline with downward/upward shifted
+        // selection boxes and zero Transform wrappers.
         expect(
-          transforms.any((Transform t) => t.transform.getTranslation().y > 0),
-          isTrue,
+          find.descendant(
+            of: find.byType(MarkdownView),
+            matching: find.byType(Transform),
+          ),
+          findsNothing,
         );
-        expect(
-          transforms.any((Transform t) => t.transform.getTranslation().y < 0),
-          isTrue,
+        final Finder paraFinder = find.byWidgetPredicate(
+          (Widget w) =>
+              w is RichText &&
+              w.text.toPlainText().contains('highlighted terms'),
         );
-        expect(find.text('2'), findsWidgets);
-        expect(find.text('10'), findsOneWidget);
-        expect(find.text('j'), findsOneWidget);
+        final RichText para = tester.widget<RichText>(paraFinder);
+        final RenderParagraph paraRender = tester.renderObject<RenderParagraph>(
+          paraFinder,
+        );
+        final String paraPlain = paraRender.text.toPlainText(
+          includeSemanticsLabels: false,
+        );
+        final MarkdownTextLayout paraLayout = markdownTextLayoutOf(paraRender)!;
+        expect(paraPlain, contains('H2O'));
+        expect(paraPlain, contains('210 = 1024'));
+        expect(paraPlain, contains('nested xij'));
+
+        double shiftDyFor(int start, int end) {
+          final TextBox shifted = paraRender
+              .getBoxesForSelection(
+                TextSelection(baseOffset: start, extentOffset: end),
+              )
+              .single;
+          final TextBox unshifted = paraLayout.boxesForRange(start, end).single;
+          return shifted.top - unshifted.top;
+        }
+
+        final int sub2Idx = paraPlain.indexOf('H2O') + 1;
+        final int sup10Idx = paraPlain.indexOf('210 = 1024') + 1;
+        final int nestedIIdx = paraPlain.indexOf('nested xij') + 8;
+        final int nestedJIdx = nestedIIdx + 1;
+        expect(shiftDyFor(sub2Idx, sub2Idx + 1), greaterThan(0.0));
+        expect(shiftDyFor(sup10Idx, sup10Idx + 2), lessThan(0.0));
+        final double nestedIDy = shiftDyFor(nestedIIdx, nestedIIdx + 1);
+        final double nestedJDy = shiftDyFor(nestedJIdx, nestedJIdx + 1);
+        expect(nestedIDy, greaterThan(0.0));
+        expect(nestedJDy, greaterThan(nestedIDy));
 
         // Verify <mark>highlighted terms</mark> receives theme.highlightFill.
-        final RichText para = tester.widget<RichText>(
-          find.byWidgetPredicate(
-            (Widget w) =>
-                w is RichText &&
-                w.text.toPlainText().contains('highlighted terms'),
-          ),
-        );
         Color? markBackground;
         para.text.visitChildren((InlineSpan span) {
           if (span is TextSpan && span.text == 'highlighted terms') {
@@ -3526,7 +3555,7 @@ $deepUnclosedTable
     );
 
     testWidgets(
-      'caps deeply nested <sub>, <sup>, <abbr>, and AST script/abbr nodes at 32 wrappers',
+      'caps deeply nested <sub>, <sup>, <abbr>, and AST script/abbr nodes at 32 levels',
       (WidgetTester tester) async {
         final String nestedSubDoc = '${'<sub>' * 5000}core${'</sub>' * 5000}';
         await tester.pumpWidget(
@@ -3549,8 +3578,16 @@ $deepUnclosedTable
             of: find.byType(MarkdownView),
             matching: find.byType(Transform),
           ),
-          findsNWidgets(32),
+          findsNothing,
         );
+        final RenderMarkdownParagraph nestedSubLeaf = tester
+            .renderObject<RenderMarkdownParagraph>(
+              find.byType(MarkdownParagraphLeaf),
+            );
+        final ShiftedRun nestedSubRun = debugParagraphTables(nestedSubLeaf)!
+            .shiftedRuns
+            .single;
+        expect(1 + (nestedSubRun.extraTerms?.length ?? 0), 32);
 
         final String nestedSupDoc = '${'<sup>' * 500}core${'</sup>' * 500}';
         await tester.pumpWidget(
@@ -3573,8 +3610,16 @@ $deepUnclosedTable
             of: find.byType(MarkdownView),
             matching: find.byType(Transform),
           ),
-          findsNWidgets(32),
+          findsNothing,
         );
+        final RenderMarkdownParagraph nestedSupLeaf = tester
+            .renderObject<RenderMarkdownParagraph>(
+              find.byType(MarkdownParagraphLeaf),
+            );
+        final ShiftedRun nestedSupRun = debugParagraphTables(nestedSupLeaf)!
+            .shiftedRuns
+            .single;
+        expect(1 + (nestedSupRun.extraTerms?.length ?? 0), 32);
 
         final String nestedAbbrDoc =
             '${'<abbr title="t">' * 500}core${'</abbr>' * 500}';
@@ -3679,15 +3724,37 @@ $deepUnclosedTable
             of: find.byType(MarkdownInlineText).at(0),
             matching: find.byType(Transform),
           ),
-          findsNWidgets(32),
+          findsNothing,
         );
         expect(
           find.descendant(
             of: find.byType(MarkdownInlineText).at(1),
             matching: find.byType(Transform),
           ),
-          findsNWidgets(32),
+          findsNothing,
         );
+        final RenderMarkdownParagraph astSubLeaf = tester
+            .renderObject<RenderMarkdownParagraph>(
+              find.descendant(
+                of: find.byType(MarkdownInlineText).at(0),
+                matching: find.byType(MarkdownParagraphLeaf),
+              ),
+            );
+        final RenderMarkdownParagraph astSupLeaf = tester
+            .renderObject<RenderMarkdownParagraph>(
+              find.descendant(
+                of: find.byType(MarkdownInlineText).at(1),
+                matching: find.byType(MarkdownParagraphLeaf),
+              ),
+            );
+        final ShiftedRun astSubRun = debugParagraphTables(astSubLeaf)!
+            .shiftedRuns
+            .single;
+        final ShiftedRun astSupRun = debugParagraphTables(astSupLeaf)!
+            .shiftedRuns
+            .single;
+        expect(1 + (astSubRun.extraTerms?.length ?? 0), 32);
+        expect(1 + (astSupRun.extraTerms?.length ?? 0), 32);
         expect(
           find.descendant(
             of: find.byType(MarkdownInlineText).at(2),
@@ -3717,10 +3784,9 @@ $deepUnclosedTable
         );
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
-        expect(find.text('a'), findsOneWidget);
         expect(
           find.byWidgetPredicate(
-            (Widget w) => w is RichText && w.text.toPlainText().contains('b'),
+            (Widget w) => w is RichText && w.text.toPlainText().contains('ab'),
           ),
           findsOneWidget,
         );
@@ -3890,7 +3956,11 @@ Hidden body
           );
         }
 
-        Offset centerOfSubstring(String paragraphContains, String target) {
+        Offset centerOfSubstring(
+          String paragraphContains,
+          String target, {
+          int? charOffset,
+        }) {
           final Finder richFinder = find.byWidgetPredicate(
             (Widget w) =>
                 w is RichText &&
@@ -3901,11 +3971,14 @@ Hidden body
           final String plain = paragraph.text.toPlainText();
           final int start = plain.indexOf(target);
           expect(start, greaterThanOrEqualTo(0), reason: 'Missing "$target"');
+          final int rangeStart = charOffset == null
+              ? start
+              : start + charOffset;
+          final int rangeEnd = charOffset == null
+              ? start + target.length
+              : rangeStart + 1;
           final List<TextBox> boxes = paragraph.getBoxesForSelection(
-            TextSelection(
-              baseOffset: start,
-              extentOffset: start + target.length,
-            ),
+            TextSelection(baseOffset: rangeStart, extentOffset: rangeEnd),
           );
           expect(boxes, isNotEmpty, reason: 'No boxes for "$target"');
           return paragraph.localToGlobal(boxes.first.toRect().center);
@@ -3948,17 +4021,21 @@ Hidden body
           SystemMouseCursors.click,
         );
 
-        // Linked WidgetSpan elements (<kbd>, <sup>, <sub>, <abbr>) use click cursor.
+        // Linked WidgetSpan elements (<kbd>, <abbr>) and inline scripts (<sup>, <sub>) use click cursor.
         expect(
           await cursorAt(tester.getCenter(find.text('Cmd'))),
           SystemMouseCursors.click,
         );
         expect(
-          await cursorAt(tester.getCenter(find.text('2').first)),
+          await cursorAt(
+            centerOfSubstring('Linked widgets:', 'x2', charOffset: 1),
+          ),
           SystemMouseCursors.click,
         );
         expect(
-          await cursorAt(tester.getCenter(find.text('2').last)),
+          await cursorAt(
+            centerOfSubstring('Linked widgets:', 'H2O', charOffset: 1),
+          ),
           SystemMouseCursors.click,
         );
         expect(

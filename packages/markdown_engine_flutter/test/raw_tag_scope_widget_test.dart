@@ -136,12 +136,8 @@ void main() {
           options,
         );
         final MarkdownDocument doc = controller.document;
-        // The subscript draws in a leaf of its own, held in the paragraph
-        // by one object replacement character.
-        expect(
-          _drawnTexts(tester),
-          unorderedEquals(<String>['a“x”', '\u{FFFC}yz']),
-        );
+        // The subscript runs inline in the paragraph leaf with no placeholder.
+        expect(_drawnTexts(tester), <String>['a“x”yz']);
         expect(doc.renderedTextOf(doc.blocks.single).text, 'a“x”yz');
       });
     }

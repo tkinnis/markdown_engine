@@ -9,9 +9,10 @@ import 'package:markdown_engine/src/raw_inline_directive.dart'
     show maxInlineHtmlWidgetDepth;
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/fast_text.dart'
-    show RenderMarkdownParagraph;
+    show MarkdownParagraphLeaf, RenderMarkdownParagraph, debugParagraphTables;
 import 'package:markdown_engine_flutter/src/inline_renderer.dart'
     show debugInlineHtmlStyleSteps, debugResetInlineHtmlStyleSteps;
+import 'package:markdown_engine_flutter/src/shifted_runs.dart' show ShiftedRun;
 
 String? _copied;
 
@@ -357,6 +358,37 @@ void main() {
     const List<String> drawnAsWidget = <String>['1 '];
     const List<String> drawnInLine = <String>['a 1 b'];
 
+    Future<({int aLevels, int oneLevels, int runCount})> scriptShiftLevels(
+      WidgetTester tester,
+      Widget view,
+    ) async {
+      await tester.pumpWidget(MaterialApp(home: Scaffold(body: view)));
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      final List<String> paragraphs = <String>[
+        for (final String text in _drawnParagraphs(tester))
+          if (text.contains('1')) text,
+      ];
+      expect(paragraphs, drawnInLine);
+      final RenderMarkdownParagraph leaf = tester
+          .renderObject<RenderMarkdownParagraph>(
+            find.byType(MarkdownParagraphLeaf, skipOffstage: false),
+          );
+      final List<ShiftedRun> runs = debugParagraphTables(leaf)!.shiftedRuns;
+      int levelsAt(int offset) {
+        final ShiftedRun run = runs.singleWhere(
+          (ShiftedRun r) => r.start <= offset && offset < r.end,
+        );
+        return 1 + (run.extraTerms?.length ?? 0);
+      }
+
+      final int aLevels = levelsAt(0);
+      final int oneLevels = levelsAt(2);
+      final int runCount = runs.length;
+      await tester.pumpWidget(const SizedBox.shrink());
+      return (aLevels: aLevels, oneLevels: oneLevels, runCount: runCount);
+    }
+
     for (final MapEntry<String, String Function(int outer)> kind
         in _rawWidgetNests.entries) {
       testWidgets(kind.key, (WidgetTester tester) async {
@@ -383,21 +415,84 @@ void main() {
         expect(await holding1(maxInlineHtmlWidgetDepth), drawnInLine);
       });
     }
+    for (final MapEntry<String, String Function(int outer)> kind
+        in _rawScriptNests.entries) {
+      testWidgets(kind.key, (WidgetTester tester) async {
+        final below = await scriptShiftLevels(
+          tester,
+          MarkdownView(
+            kind.value(maxInlineHtmlWidgetDepth - 1),
+            options: const MarkdownOptions(),
+          ),
+        );
+        expect(below.aLevels, maxInlineHtmlWidgetDepth - 1);
+        expect(below.oneLevels, maxInlineHtmlWidgetDepth);
+        expect(below.runCount, 3);
+
+        final atBound = await scriptShiftLevels(
+          tester,
+          MarkdownView(
+            kind.value(maxInlineHtmlWidgetDepth),
+            options: const MarkdownOptions(),
+          ),
+        );
+        expect(atBound.aLevels, maxInlineHtmlWidgetDepth);
+        expect(atBound.oneLevels, maxInlineHtmlWidgetDepth);
+        expect(atBound.runCount, 1);
+      });
+    }
+    for (final MapEntry<
+          String,
+          MarkdownInlineNode Function(List<MarkdownInlineNode>)
+        >
+        kind
+        in _parsedScriptNests.entries) {
+      testWidgets(kind.key, (WidgetTester tester) async {
+        final below = await scriptShiftLevels(
+          tester,
+          MarkdownView.document(
+            document: _parsedWidgetNest(
+              kind.value,
+              maxInlineHtmlWidgetDepth - 1,
+            ),
+          ),
+        );
+        expect(below.aLevels, maxInlineHtmlWidgetDepth - 1);
+        expect(below.oneLevels, maxInlineHtmlWidgetDepth);
+        expect(below.runCount, 3);
+
+        final atBound = await scriptShiftLevels(
+          tester,
+          MarkdownView.document(
+            document: _parsedWidgetNest(kind.value, maxInlineHtmlWidgetDepth),
+          ),
+        );
+        expect(atBound.aLevels, maxInlineHtmlWidgetDepth);
+        expect(atBound.oneLevels, maxInlineHtmlWidgetDepth);
+        expect(atBound.runCount, 1);
+      });
+    }
   });
 }
 
 /// For each raw tag that makes an inline widget: `outer` nested tags of it
 /// around `a `, one more holding ` 1 `, and ` b`, so the innermost one is
-/// at depth `outer`. The core rendered-text test nests the same tags.
+/// at depth `outer`.
 final Map<String, String Function(int outer)> _rawWidgetNests =
+    <String, String Function(int outer)>{
+      'raw titled <abbr>': (int outer) =>
+          '${'<abbr title="t">' * outer}a <abbr title="t"> 1 </abbr> b'
+          '${'</abbr>' * outer}',
+    };
+
+/// For each raw script tag: `outer` nested tags around `a `, one more holding
+/// ` 1 `, and ` b`, so the innermost one is at depth `outer`.
+final Map<String, String Function(int outer)> _rawScriptNests =
     <String, String Function(int outer)>{
       'raw <sub>': (int outer) =>
           '${'<sub>' * outer}a <sub> 1 </sub> b${'</sub>' * outer}',
       'raw <sup>': (int outer) =>
           '${'<sup>' * outer}a <sup> 1 </sup> b${'</sup>' * outer}',
-      'raw titled <abbr>': (int outer) =>
-          '${'<abbr title="t">' * outer}a <abbr title="t"> 1 </abbr> b'
-          '${'</abbr>' * outer}',
     };
 
 /// For each parsed node that makes an inline widget, the node around
@@ -405,12 +500,18 @@ final Map<String, String Function(int outer)> _rawWidgetNests =
 final Map<String, MarkdownInlineNode Function(List<MarkdownInlineNode>)>
 _parsedWidgets =
     <String, MarkdownInlineNode Function(List<MarkdownInlineNode>)>{
+      'parsed abbreviation': (List<MarkdownInlineNode> children) =>
+          AbbrInlineNode(title: 't', children: children),
+    };
+
+/// For each parsed script node, the node around `children`.
+final Map<String, MarkdownInlineNode Function(List<MarkdownInlineNode>)>
+_parsedScriptNests =
+    <String, MarkdownInlineNode Function(List<MarkdownInlineNode>)>{
       'parsed subscript': (List<MarkdownInlineNode> children) =>
           SubscriptNode(children: children),
       'parsed superscript': (List<MarkdownInlineNode> children) =>
           SuperscriptNode(children: children),
-      'parsed abbreviation': (List<MarkdownInlineNode> children) =>
-          AbbrInlineNode(title: 't', children: children),
     };
 
 /// A document of one paragraph that nests the parsed widget [wrap] as

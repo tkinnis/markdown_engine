@@ -348,11 +348,30 @@ void main() {
 
   group('script and abbr wrappers around floated media', () {
     // Mutation:
-    // (4) revert the `hasFloatedMedia` condition in `_buildScriptSpan` or
-    //     `_buildAbbrSpan` early exit -> `Transform` or `Tooltip` disappears.
+    // (a) drop shifted-run recording in `_buildScriptSpan` or omit `dy` in
+    //     `positionInlineChildren` -> sup/sub image dy equals baseline dy;
+    // (b) revert the `hasFloatedMedia` condition in `_buildAbbrSpan` early
+    //     exit -> `Tooltip` disappears.
     testWidgets(
-      'keeps Transform.translate wrapper for sup and sub around a floated image',
+      'shifts floated image inside inline sup and sub without Transform wrappers',
       (WidgetTester tester) async {
+        final Finder richTextFinder = find.descendant(
+          of: find.byType(SliverMarkdownDocument),
+          matching: find.byWidgetPredicate((Widget w) => w is RichText),
+        );
+
+        await _pumpMarkdown(
+          tester,
+          '<span><img src="$_png" align="left"></span>\n',
+          options: _github,
+          viewKey: const ValueKey<String>('base-float'),
+        );
+        expect(_imageFinder, findsOneWidget);
+        expect(richTextFinder, findsOneWidget);
+        final double baseDy =
+            tester.getTopLeft(_imageFinder).dy -
+            tester.getTopLeft(richTextFinder).dy;
+
         await _pumpMarkdown(
           tester,
           '<sup><img src="$_png" align="left"></sup>\n',
@@ -360,19 +379,22 @@ void main() {
           viewKey: const ValueKey<String>('sup-float'),
         );
         expect(_imageFinder, findsOneWidget);
-        final Finder supTransform = find.descendant(
-          of: find.byType(SliverMarkdownDocument),
-          matching: find.byType(Transform),
-        );
-        expect(supTransform, findsOneWidget);
         expect(
-          find.descendant(of: supTransform, matching: _imageFinder),
+          find.descendant(
+            of: find.byType(SliverMarkdownDocument),
+            matching: find.byType(Transform),
+          ),
+          findsNothing,
+        );
+        expect(richTextFinder, findsOneWidget);
+        expect(
+          find.descendant(of: richTextFinder, matching: _imageFinder),
           findsOneWidget,
         );
-        expect(
-          tester.widget<Transform>(supTransform).transform.getTranslation().y,
-          lessThan(0.0),
-        );
+        final double supDy =
+            tester.getTopLeft(_imageFinder).dy -
+            tester.getTopLeft(richTextFinder).dy;
+        expect(supDy, lessThan(baseDy));
 
         await _pumpMarkdown(
           tester,
@@ -381,24 +403,27 @@ void main() {
           viewKey: const ValueKey<String>('sub-float'),
         );
         expect(_imageFinder, findsOneWidget);
-        final Finder subTransform = find.descendant(
-          of: find.byType(SliverMarkdownDocument),
-          matching: find.byType(Transform),
-        );
-        expect(subTransform, findsOneWidget);
         expect(
-          find.descendant(of: subTransform, matching: _imageFinder),
+          find.descendant(
+            of: find.byType(SliverMarkdownDocument),
+            matching: find.byType(Transform),
+          ),
+          findsNothing,
+        );
+        expect(richTextFinder, findsOneWidget);
+        expect(
+          find.descendant(of: richTextFinder, matching: _imageFinder),
           findsOneWidget,
         );
-        expect(
-          tester.widget<Transform>(subTransform).transform.getTranslation().y,
-          greaterThan(0.0),
-        );
+        final double subDy =
+            tester.getTopLeft(_imageFinder).dy -
+            tester.getTopLeft(richTextFinder).dy;
+        expect(subDy, greaterThan(baseDy));
       },
     );
 
     testWidgets(
-      'keeps Tooltip and Semantics wrapper for abbr around a floated image and nested sup',
+      'keeps Tooltip and Semantics wrapper for abbr around a floated image and shifts nested sup',
       (WidgetTester tester) async {
         // MarkdownHtmlTagSet.github strips <abbr> tags; MarkdownHtmlTagSet.engine
         // keeps <abbr> with resolveHtml: true so the floated image still leaves
@@ -420,6 +445,14 @@ void main() {
           find.descendant(of: tooltipFinder, matching: _imageFinder),
           findsOneWidget,
         );
+        final Finder baseInnerRich = find.descendant(
+          of: tooltipFinder,
+          matching: find.byWidgetPredicate((Widget w) => w is RichText),
+        );
+        expect(baseInnerRich, findsOneWidget);
+        final double abbrBaseDy =
+            tester.getTopLeft(_imageFinder).dy -
+            tester.getTopLeft(baseInnerRich).dy;
         final Semantics abbrSem = tester.widget<Semantics>(
           find
               .ancestor(
@@ -445,15 +478,23 @@ void main() {
         );
         expect(outerTooltip, findsOneWidget);
         expect(tester.widget<Tooltip>(outerTooltip).message, 'Outer');
-        final Finder innerTransform = find.descendant(
-          of: outerTooltip,
-          matching: find.byType(Transform),
-        );
-        expect(innerTransform, findsOneWidget);
         expect(
-          find.descendant(of: innerTransform, matching: _imageFinder),
+          find.descendant(of: outerTooltip, matching: find.byType(Transform)),
+          findsNothing,
+        );
+        final Finder supInnerRich = find.descendant(
+          of: outerTooltip,
+          matching: find.byWidgetPredicate((Widget w) => w is RichText),
+        );
+        expect(supInnerRich, findsOneWidget);
+        expect(
+          find.descendant(of: supInnerRich, matching: _imageFinder),
           findsOneWidget,
         );
+        final double abbrSupDy =
+            tester.getTopLeft(_imageFinder).dy -
+            tester.getTopLeft(supInnerRich).dy;
+        expect(abbrSupDy, lessThan(abbrBaseDy));
       },
     );
   });

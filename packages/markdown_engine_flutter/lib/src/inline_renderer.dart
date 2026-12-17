@@ -43,8 +43,10 @@ import 'delegates.dart';
 import 'design_values.dart';
 import 'fast_text.dart';
 import 'image_sizing.dart';
+import 'inline_controls.dart' show InlineRunTables;
 import 'link_resolver.dart';
 import 'rendered_alignment.dart' show MarkdownAtomKey;
+import 'shifted_runs.dart' show ShiftedRun;
 import 'theme.dart';
 
 /// Package-internal keyboard- and pointer-accessible interactive wrapper used
@@ -280,21 +282,13 @@ void debugResetLinkTextBuilds() {
 enum _LinkNodeMode {
   /// The link is one node holding everything below it: the content's labels
   /// name it, and the content's flags and focus join it. The mode of every
-  /// linked widget other than the two below.
+  /// linked widget other than a held-back remote image card.
   merged,
 
   /// The link's semantics contribute nothing here: the content draws the
   /// link's node itself, with a control beside it. Only the engine's
   /// held-back card that is its link's outermost widget.
   siblings,
-
-  /// The link is a node of its own around the content that does not merge
-  /// what is below it: the content's plain labels name it and its focus joins
-  /// it, while a node below that is a boundary of its own (a footnote
-  /// reference, the engine's held-back card, a builder's container) stays a
-  /// node inside the link's node. Only a linked `<sub>` or `<sup>` that holds
-  /// a footnote reference or the engine's held-back card.
-  container,
 }
 
 /// The content of an [_InlineLink]: the widget, built in the link's context
@@ -366,8 +360,8 @@ final class _InlineLinkState extends State<_InlineLink> {
         child: GestureDetector(
           behavior: HitTestBehavior.opaque,
           onTap: onTap,
-          // The link's node carries the tap itself: a second tap below a
-          // container link would form a node of its own.
+          // The link's semantics node carries the tap; the detector adds none
+          // of its own.
           excludeFromSemantics: true,
           child: DefaultSelectionStyle.merge(
             mouseCursor: SystemMouseCursors.click,
@@ -434,7 +428,7 @@ final class _RenderLinkSemantics extends RenderProxyBox {
     // A boundary keeps the link's flags out of the paragraph's own node.
     config
       ..isSemanticBoundary = true
-      ..isMergingSemanticsOfDescendants = _mode == _LinkNodeMode.merged
+      ..isMergingSemanticsOfDescendants = true
       ..isLink = true
       ..linkUrl = _link.url;
     final VoidCallback? onTap = _link.onTap;
@@ -1334,6 +1328,11 @@ final class _InlineBuildAccumulator {
   /// not yet known; every atom after that one waits too.
   int _awaitingAfter = 0;
 
+  /// Vertical shift definitions keyed by container [InlineSpan] identity,
+  /// resolved into disjoint UTF-16 [ShiftedRun] intervals by [resolveTables]
+  /// after [finish] inserts any deferred bidi flank marks.
+  Map<InlineSpan, ({double factor, double baseFontSize})>? _pendingShifts;
+
   /// The direction the paragraph is laid out in: +1 or -1.
   int get laidOutDirection => env.textDirection == TextDirection.rtl ? -1 : 1;
 
@@ -1363,13 +1362,102 @@ final class _InlineBuildAccumulator {
 
   /// Records the content of an atom that [child] built at this point: its
   /// first strong letter is the paragraph's when the paragraph has none
-  /// yet, as GitHub's `dir="auto"` reads the text inside a `kbd`, `sup` or
-  /// `abbr`. The content stays out of the neutral context, since the atom
-  /// is one neutral in the layout.
+  /// yet, as GitHub's `dir="auto"` reads the text inside a `kbd` or `abbr`.
+  /// The content stays out of the neutral context, since the atom is one
+  /// neutral in the layout.
   void recordAtomContent(_InlineBuildAccumulator child) {
     if (firstStrongLetter == 0) {
       firstStrongLetter = child.firstStrongLetter;
     }
+  }
+
+  /// Associates a vertical shift `(factor, baseFontSize)` with [span] by
+  /// object identity for post-[finish] resolution in [resolveTables].
+  void recordShift(
+    InlineSpan span, {
+    required double factor,
+    required double baseFontSize,
+  }) {
+    final Map<InlineSpan, ({double factor, double baseFontSize})> shifts =
+        _pendingShifts ??=
+            Map<InlineSpan, ({double factor, double baseFontSize})>.identity();
+    shifts[span] = (factor: factor, baseFontSize: baseFontSize);
+  }
+
+  /// Resolves recorded shifts against [root] in UTF-16 layout order after
+  /// [finish] has inserted any deferred bidi flank marks.
+  ///
+  /// Nested shifts are flattened into disjoint, sorted [ShiftedRun] intervals
+  /// accumulating outer and inner `(factor, baseFontSize)` terms.
+  InlineRunTables resolveTables(InlineSpan root) {
+    final Map<InlineSpan, ({double factor, double baseFontSize})>? shifts =
+        _pendingShifts;
+    if (shifts == null || shifts.isEmpty) {
+      return InlineRunTables.empty;
+    }
+    final List<ShiftedRun> shiftedRuns = <ShiftedRun>[];
+    final List<({double factor, double baseFontSize})> stack =
+        <({double factor, double baseFontSize})>[];
+    int offset = 0;
+    int runStart = 0;
+
+    void flush(int end) {
+      if (stack.isEmpty || end <= runStart) {
+        return;
+      }
+      final ({double factor, double baseFontSize}) outer = stack.first;
+      final List<(double factor, double baseFontSize)>? extra = stack.length > 1
+          ? List<(double, double)>.unmodifiable(<(double, double)>[
+              for (int i = 1; i < stack.length; i++)
+                (stack[i].factor, stack[i].baseFontSize),
+            ])
+          : null;
+      shiftedRuns.add(
+        ShiftedRun(
+          start: runStart,
+          end: end,
+          factor: outer.factor,
+          baseFontSize: outer.baseFontSize,
+          extraTerms: extra,
+        ),
+      );
+    }
+
+    void visit(InlineSpan span) {
+      final ({double factor, double baseFontSize})? shift = shifts[span];
+      if (shift != null) {
+        flush(offset);
+        stack.add(shift);
+        runStart = offset;
+      }
+      if (span is TextSpan) {
+        final String? text = span.text;
+        if (text != null) {
+          offset += text.length;
+        }
+        final List<InlineSpan>? children = span.children;
+        if (children != null) {
+          for (int i = 0; i < children.length; i++) {
+            visit(children[i]);
+          }
+        }
+      } else if (span is PlaceholderSpan) {
+        offset += 1;
+      }
+      if (shift != null) {
+        flush(offset);
+        stack.removeLast();
+        runStart = offset;
+      }
+    }
+
+    visit(root);
+    if (shiftedRuns.isEmpty) {
+      return InlineRunTables.empty;
+    }
+    return InlineRunTables(
+      shiftedRuns: List<ShiftedRun>.unmodifiable(shiftedRuns),
+    );
   }
 
   /// Holds [atom] in a span whose flank [finish] settles, with [before] as
@@ -2096,8 +2184,11 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       style: effectiveStyle,
       children: effectiveSpans,
     );
+    final InlineRunTables tables = acc.resolveTables(baseSpan);
     final Widget built;
-    if (!acc.hasWidgetSpan) {
+    if (!acc.hasWidgetSpan &&
+        tables.controls.isEmpty &&
+        (nextRecognizers.isEmpty || tables.shiftedRuns.isEmpty)) {
       final TextSpan rootSpan = env.applySpacingOverrides(baseSpan);
       built = FastMarkdownText(
         span: rootSpan,
@@ -2112,15 +2203,17 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         selectionMouseCursor: env.selectionMouseCursor,
         useLeafRenderBox: nextRecognizers.isEmpty,
         selectionToken: widget.selectionToken,
+        tables: tables,
       );
     } else {
-      built = MarkdownRichText.rich(
+      built = createMarkdownRichText(
         baseSpan,
         textAlign: widget.textAlign,
         textDirection: env.textDirection,
         textScaler: env.textScaler,
         locale: env.locale,
         selectionColor: env.selectionColor,
+        tables: tables,
       );
     }
     _cachedRichText = hasTrailingSpans ? null : built;
@@ -3005,6 +3098,11 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         final Key? atomKey = atomKind == AtomKind.none
             ? null
             : MarkdownAtomKey(atomKind);
+        final TextSpan kbdSpan = TextSpan(
+          style: kbdStyle,
+          children: kbdChildren,
+        );
+        final InlineRunTables kbdTables = childAcc.resolveTables(kbdSpan);
         final Widget keycap = Semantics(
           key: isLink ? null : atomKey,
           label: 'Key ${node.toPlainText()}',
@@ -3031,9 +3129,9 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
                 ),
               ),
             ),
-            child: MarkdownRichText.rich(
-              TextSpan(style: kbdStyle, children: kbdChildren),
-            ),
+            child: kbdTables.isEmpty
+                ? MarkdownRichText.rich(kbdSpan)
+                : createMarkdownRichText(kbdSpan, tables: kbdTables),
           ),
         );
         return _flankVisibleWidgetSpan(
@@ -3147,13 +3245,8 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     final MarkdownChromeMetrics chrome = widget.theme.chromeMetrics;
     final TextStyle scriptStyle = style.copyWith(
       fontSize: baseSize * chrome.scriptFontScale,
-      height: 1.0,
     );
-    final int controlsBefore = _controlsBuilt;
-    final _InlineBuildAccumulator childAcc = _InlineBuildAccumulator(
-      acc.env,
-      acc.walker,
-    );
+    final bool hadFloatedMedia = acc.hasFloatedMedia;
     final ({List<InlineSpan> spans, bool drewContent}) built =
         _buildInlineFrame(
           context,
@@ -3164,63 +3257,27 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           parentIndex: parentIndex,
           inlineHtmlDepth: inlineHtmlDepth + 1,
           kbdDepth: kbdDepth,
-          linkRecognizer: null,
-          isLink: false,
+          linkRecognizer: linkRecognizer,
+          isLink: isLink,
           underlineLinkText: underlineLinkText,
           recognizerPool: recognizerPool,
           nextRecognizers: nextRecognizers,
-          acc: childAcc,
+          acc: acc,
         );
-    if (!built.drewContent && !childAcc.hasFloatedMedia) {
-      if (childAcc.hasWidgetSpan) {
-        acc.hasWidgetSpan = true;
-        return TextSpan(children: built.spans);
-      }
-      return const TextSpan();
+    if (!built.drewContent && acc.hasFloatedMedia == hadFloatedMedia) {
+      return built.spans.isEmpty
+          ? const TextSpan()
+          : TextSpan(style: scriptStyle, children: built.spans);
     }
-    acc.hasWidgetSpan = true;
-    if (childAcc.hasFloatedMedia) {
-      acc.hasFloatedMedia = true;
-    }
-    childAcc.finish();
-    acc.recordAtomContent(childAcc);
-    final double dy = isSuperscript
-        ? -baseSize * chrome.superscriptOffsetFactor
-        : baseSize * chrome.subscriptOffsetFactor;
-    final Widget scriptWidget = Transform.translate(
-      offset: Offset(0.0, dy),
-      child: MarkdownRichText.rich(
-        TextSpan(style: scriptStyle, children: built.spans),
-      ),
+    final TextSpan span = TextSpan(style: scriptStyle, children: built.spans);
+    acc.recordShift(
+      span,
+      factor: isSuperscript
+          ? -chrome.superscriptOffsetFactor
+          : chrome.subscriptOffsetFactor,
+      baseFontSize: baseSize,
     );
-    if (!isLink) {
-      return _flankVisibleWidgetSpan(
-        WidgetSpan(
-          alignment: PlaceholderAlignment.baseline,
-          baseline: TextBaseline.alphabetic,
-          child: scriptWidget,
-        ),
-        acc,
-      );
-    }
-    assert(_enclosingLink != null);
-    // A script that built a control keeps that control's own node: merging
-    // would fold the control into the link's node and take its activation.
-    final _LinkNodeMode mode = _controlsBuilt != controlsBefore
-        ? _LinkNodeMode.container
-        : _LinkNodeMode.merged;
-    return _flankVisibleWidgetSpan(
-      WidgetSpan(
-        alignment: PlaceholderAlignment.baseline,
-        baseline: TextBaseline.alphabetic,
-        child: _InlineLink(
-          link: _enclosingLink!,
-          content: (BuildContext _, FocusNode? _) =>
-              (child: scriptWidget, mode: mode),
-        ),
-      ),
-      acc,
-    );
+    return span;
   }
 
   InlineSpan _buildAbbrSpan(
@@ -3303,9 +3360,11 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     }
     childAcc.finish();
     acc.recordAtomContent(childAcc);
-    Widget labelWidget = MarkdownRichText.rich(
-      TextSpan(style: abbrStyle, children: built.spans),
-    );
+    final TextSpan abbrSpan = TextSpan(style: abbrStyle, children: built.spans);
+    final InlineRunTables abbrTables = childAcc.resolveTables(abbrSpan);
+    Widget labelWidget = abbrTables.isEmpty
+        ? MarkdownRichText.rich(abbrSpan)
+        : createMarkdownRichText(abbrSpan, tables: abbrTables);
     final MarkdownAbbrBuilder? builder = widget.delegates.abbrBuilder;
     if (builder != null) {
       labelWidget = builder(
@@ -3345,16 +3404,8 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
   ///
   /// It is the one carrier of the link for everything built inside it: the
   /// widgets that wrap themselves in the link read its action and address,
-  /// and an image reads it at any depth, inside a `<sub>` or `<sup>` too.
+  /// and an image reads it at any depth.
   _EnclosingLink? _enclosingLink;
-
-  /// How many controls with a semantics node of their own (footnote
-  /// references, and the engine's held-back cards inside a link, as
-  /// [_drawsHeldBackCard] decides) this build has made.
-  ///
-  /// A linked `<sub>` or `<sup>` reads it before and after its children to
-  /// learn whether merging them into the link's node would swallow a control.
-  int _controlsBuilt = 0;
 
   InlineSpan _buildLinkSpan(
     BuildContext context,
@@ -3506,7 +3557,6 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
   }
 
   WidgetSpan _buildFootnoteRefSpan(FootnoteRefNode node, TextStyle style) {
-    _controlsBuilt++;
     final MarkdownThemeData theme = widget.theme;
     final double baseSize = style.fontSize ?? theme.fontSize;
     final String suffix = node.occurrenceIndex > 1
@@ -3621,12 +3671,8 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
   }
 
   /// Builds the inline image [node]: wrapped in the enclosing link when it is
-  /// the outermost widget of a live link, else the image alone.
-  ///
-  /// An image inside a link without being its outermost widget (inside a
-  /// `<sub>` or `<sup>` in the link) counts as a control when the engine
-  /// draws its held-back card there, by the rule a linked image decides its
-  /// link's node by ([_drawsHeldBackCard]).
+  /// directly inside a live link, or styled for the enclosing link when nested
+  /// inside an atomic linked widget (such as `<kbd>` or `<abbr>`).
   Widget _buildInlineImage(
     BuildContext context,
     ImageNode node,
@@ -3671,9 +3717,6 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       remoteImagesApproved: widget.remoteImagesApproved,
       textStyle: style,
     );
-    if (_drawsHeldBackCard(image)) {
-      _controlsBuilt++;
-    }
     return _drawLinkedImage(
       key: key,
       context: context,
@@ -3859,10 +3902,9 @@ _LinkedImage _requestLinkedImage(
 /// button, for a linked [image]: the image waits for approval and no request
 /// builder replaced the card.
 ///
-/// It is the one rule by which a link's node keeps that button's own node:
-/// the card as a link's outermost widget stands beside the link
-/// ([_LinkNodeMode.siblings]), and the card inside a linked `<sub>` or
-/// `<sup>` makes the script's link a container ([_LinkNodeMode.container]).
+/// When this holds for a linked image, the held-back card stands beside the
+/// link's semantics node ([_LinkNodeMode.siblings]) so its Load button keeps a
+/// node of its own.
 bool _drawsHeldBackCard(_LinkedImage image) =>
     image.custom == null &&
     image.refusal == MarkdownImageRefusal.remoteNeedsApproval;

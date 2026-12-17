@@ -665,6 +665,7 @@ The standard is what GitHub draws: `MarkdownOptions.github()` follows GitHub's f
 | `image-link` | Standalone unlinked `<img>` outside `<picture>` | Wrapped in `<a target="_blank" rel="noopener noreferrer" href="…">` so clicking opens the image | Not wrapped in a link in the view or `toHtml()`; tap handling is opt-in through `imageBuilder` or `imageRequestBuilder`, and the corpus normaliser unwraps GitHub's lightbox link | Normaliser test `[difference: image-link]` |
 | `kbd-box-cap` | `<kbd>` nested past two levels | Draws a bordered keycap box at every level | Draws up to two nested keycap boxes and renders deeper `<kbd>` content as inline text at non-compounding `kbdFontScale` | Widget test `[difference: kbd-box-cap]` |
 | `image-x-height` | `<img align="absmiddle">` and `<img align="abscenter">` | Centres on half the font's x-height (~0.52 em in the system UI font) | Centres on `0.5 em` (`0.25 em` above the alphabetic baseline), CSS's fallback when font x-height is unavailable (~0.1 px at 16 px) | Widget test `[difference: image-x-height]` |
+| `superscript-hit-row` | Shifted inline run (`<sup>`, `^…^`, `<sub>`, `~…~`, footnote reference) reaching outside its paragraph box | Hit-testable wherever the shifted inline box paints, including across adjacent block margins | Hit-testable outside the paragraph box only inside its block's row where every ancestor box between the row and the paragraph contains the point | Widget test `[difference: superscript-hit-row]` |
 
 ##### Export
 

@@ -170,20 +170,6 @@ RenderMarkdownStreamingCanvas? _findStreamingCanvas(WidgetTester tester) {
   return null;
 }
 
-RenderParagraph _singleSubParagraph(WidgetTester tester) {
-  final Finder subTransform = find.descendant(
-    of: find.byType(MarkdownInlineText),
-    matching: find.byType(Transform),
-  );
-  expect(subTransform, findsOneWidget);
-  final Finder subText = find.descendant(
-    of: subTransform,
-    matching: find.byType(MarkdownRichText),
-  );
-  expect(subText, findsOneWidget);
-  return tester.renderObject<RenderParagraph>(subText);
-}
-
 typedef _DrawnCase = ({
   String label,
   String source,
@@ -418,7 +404,7 @@ void main() {
         options: const MarkdownOptions(),
         expectedFirstBlock: 'a 1 b',
         expectCanvas: false,
-        expectFlat: false,
+        expectFlat: true,
       ),
     ];
 
@@ -563,10 +549,11 @@ void main() {
   });
 
   group('script trailing-space width and phase-two trimming', () {
-    // Mutation: trim trailing spaces inside the <sub> widget ('1' instead of
-    // '1 ') -> spaced sub inner RenderParagraph width equals the tight width.
+    // Mutation: trim trailing spaces inside the <sub> span ('1' instead of
+    // '1 ') -> spaced leaf measures the same width as the tight leaf and draws
+    // 'a 1b' instead of 'a 1 b'.
     testWidgets(
-      'sub widget keeps trailing space and measures wider in a <sub>1 </sub> b',
+      'sub span keeps trailing space and measures wider in a <sub>1 </sub> b',
       (WidgetTester tester) async {
         await tester.pumpWidget(
           const MaterialApp(
@@ -576,11 +563,12 @@ void main() {
           ),
         );
         await tester.pump();
-        final MarkdownTextLeaf spacedOuter = _topContentLeaves(tester).single;
-        expect(spacedOuter.leafText, 'a \u{FFFC}b');
-        final RenderParagraph spacedSub = _singleSubParagraph(tester);
-        expect(spacedSub.text.toPlainText(includeSemanticsLabels: false), '1 ');
-        final double spacedWidth = spacedSub.size.width;
+        final RenderMarkdownParagraph spacedLeaf =
+            _topContentLeaves(tester).single as RenderMarkdownParagraph;
+        expect(spacedLeaf.leafText, 'a 1 b');
+        final double spacedWidth = spacedLeaf.getMaxIntrinsicWidth(
+          double.infinity,
+        );
 
         await tester.pumpWidget(
           const MaterialApp(
@@ -590,18 +578,19 @@ void main() {
           ),
         );
         await tester.pump();
-        final MarkdownTextLeaf tightOuter = _topContentLeaves(tester).single;
-        expect(tightOuter.leafText, 'a \u{FFFC}b');
-        final RenderParagraph tightSub = _singleSubParagraph(tester);
-        expect(tightSub.text.toPlainText(includeSemanticsLabels: false), '1');
-        final double tightWidth = tightSub.size.width;
+        final RenderMarkdownParagraph tightLeaf =
+            _topContentLeaves(tester).single as RenderMarkdownParagraph;
+        expect(tightLeaf.leafText, 'a 1b');
+        final double tightWidth = tightLeaf.getMaxIntrinsicWidth(
+          double.infinity,
+        );
 
         expect(spacedWidth, greaterThan(tightWidth));
       },
     );
 
-    // Mutation: seal the <sub> widget before phase-two lookahead sees <br> ->
-    // inner <sub> draws '1 ' instead of '1'.
+    // Mutation: seal the <sub> span before phase-two lookahead sees <br> ->
+    // leaf draws 'a 1 \nb' instead of 'a 1\nb'.
     testWidgets(
       'phase-two lookahead trims trailing space inside sub before <br>',
       (WidgetTester tester) async {
@@ -617,13 +606,12 @@ void main() {
         );
         await tester.pump();
 
-        final MarkdownTextLeaf outer = _topContentLeaves(tester).single;
-        expect(outer.leafText, 'a \u{FFFC}\nb');
-        final RenderParagraph sub = _singleSubParagraph(tester);
-        expect(sub.text.toPlainText(includeSemanticsLabels: false), '1');
-        expect(_composeDrawnLeaf(outer), rendered);
+        final RenderMarkdownParagraph leaf =
+            _topContentLeaves(tester).single as RenderMarkdownParagraph;
+        expect(leaf.leafText, 'a 1\nb');
+        expect(leaf.leafText, rendered);
         expect(
-          alignLeavesToRenderedText(rendered, <String>[outer.leafText]),
+          alignLeavesToRenderedText(rendered, <String>[leaf.leafText]),
           isNotNull,
         );
       },

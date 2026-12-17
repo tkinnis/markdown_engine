@@ -1,3 +1,4 @@
+import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
@@ -23,9 +24,12 @@ import 'package:flutter/rendering.dart'
         TextParentData;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:markdown_engine/markdown_engine.dart'
+    show ParagraphNode, SubscriptNode, SuperscriptNode, TextNode;
 // ignore: implementation_imports
-import 'package:markdown_engine_flutter/src/code_tab_stops.dart'
-    show applyMarkdownCodeTabStops;
+import 'package:markdown_engine/src/raw_inline_directive.dart'
+    show maxInlineHtmlWidgetDepth;
+import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show
@@ -37,12 +41,15 @@ import 'package:markdown_engine_flutter/src/fast_text.dart'
         debugHasParagraphMirrorPainter,
         debugParagraphLayoutVersion,
         debugParagraphTables,
-        debugSetParagraphTables,
         debugRtlPlaceholderProbeCount,
+        debugSetParagraphTables,
         markdownTextLayoutOf;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/inline_controls.dart'
     show InlineRunControl, InlineRunTables;
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/inline_renderer.dart'
+    show MarkdownAnchorTarget;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/shifted_runs.dart'
     show
@@ -55,7 +62,11 @@ import 'package:markdown_engine_flutter/src/shifted_runs.dart'
         shiftedCaretDy;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/text_layout.dart'
-    show MarkdownTextLayout, RenderParagraphLayout, TextPainterLayout;
+    show
+        MarkdownTextLayout,
+        RenderParagraphLayout,
+        TextPainterLayout,
+        lineIndexForBox;
 
 const Color _inkColor = Color(0xFF000000);
 const Color _bgColor = Color(0xFFFFFFFF);
@@ -2569,6 +2580,1611 @@ void main() {
             )
             .first;
         expect(cappedBox.top - cappedNeighbor.top, closeTo(0.0, 0.1));
+      },
+    );
+  });
+
+  group('Integrated MarkdownView inline scripts', () {
+    const String tinyPngDataUrl =
+        'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwC'
+        'AAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
+
+    MarkdownThemeData ahemTheme({
+      double fontSize = 16.0,
+      double lineHeight = 1.5,
+      Color foreground = _inkColor,
+      Color? linkColor,
+      Color? findMatchColor,
+      Color? currentFindMatchColor,
+    }) => const MarkdownThemeData.light().copyWith(
+      fontFamily: 'Ahem',
+      codeFontFamily: 'Ahem',
+      fontSize: fontSize,
+      lineHeight: lineHeight,
+      foreground: foreground,
+      linkColor: linkColor ?? foreground,
+      pageBackground: _bgColor,
+      findMatchColor: findMatchColor,
+      currentFindMatchColor: currentFindMatchColor,
+    );
+
+    TextStyle? resolvedStyleForText(
+      InlineSpan span,
+      String target, {
+      TextStyle? inherited,
+    }) {
+      if (span is! TextSpan) {
+        return null;
+      }
+      final TextStyle? merged = inherited == null
+          ? span.style
+          : inherited.merge(span.style);
+      if (span.text == target) {
+        return merged;
+      }
+      final List<InlineSpan>? children = span.children;
+      if (children != null) {
+        for (final InlineSpan child in children) {
+          final TextStyle? found = resolvedStyleForText(
+            child,
+            target,
+            inherited: merged,
+          );
+          if (found != null) {
+            return found;
+          }
+        }
+      }
+      return null;
+    }
+
+    double? measureInkTop(
+      Uint8List rgba,
+      GlobalKey boundaryKey,
+      RenderBox box,
+      double xInBox,
+      int yStart,
+      int yEnd,
+    ) {
+      for (int y = yStart; y <= yEnd; y++) {
+        final Color c = _pixelInBoundary(
+          rgba,
+          boundaryKey,
+          box,
+          Offset(xInBox, y.toDouble()),
+        );
+        if (_isDarkInk(c)) {
+          return y.toDouble();
+        }
+      }
+      return null;
+    }
+
+    // Mutations that redden this test:
+    // (a) Build SubscriptNode, SuperscriptNode, or paired raw <sub>/<sup> as a
+    //     WidgetSpan -> 'bbbbbbbbbb' stays on line 0 and '12' wraps alone onto
+    //     line 1.
+    // (b) Mark KbdInlineNode or ImageNode as inRun -> 'bbbbbbbbbb' wraps with
+    //     the keycap or image onto line 1 instead of staying on line 0.
+    testWidgets(
+      'keeps scripts attached to the preceding word when wrapping while kbd and images wrap alone',
+      (WidgetTester tester) async {
+        final MarkdownThemeData theme = ahemTheme(
+          fontSize: 16.0,
+          lineHeight: 1.5,
+        );
+        // 'aaaa ' = 80 px, 'bbbbbbbbbb' = 160 px -> 240 px fits in 250 px.
+        // Script '12' at 0.74 * 16 = 11.84 px each -> 23.68 px -> 263.68 px
+        // overflows 250 px so 'bbbbbbbbbb12' must wrap together onto line 1.
+        const double columnWidth = 250.0;
+
+        for (final (String source, MarkdownOptions options)
+            in const <(String, MarkdownOptions)>[
+              ('aaaa bbbbbbbbbb<sup>12</sup> cc', MarkdownOptions()),
+              ('aaaa bbbbbbbbbb^12^ cc', MarkdownOptions()),
+              ('aaaa bbbbbbbbbb<sub>12</sub> cc', MarkdownOptions()),
+              ('aaaa bbbbbbbbbb~12~ cc', MarkdownOptions()),
+              (
+                'aaaa bbbbbbbbbb<sup>12</sup> cc',
+                MarkdownOptions(resolveHtml: true),
+              ),
+              (
+                'aaaa bbbbbbbbbb<sub>12</sub> cc',
+                MarkdownOptions(resolveHtml: true),
+              ),
+              ('aaaa bbbbbbbbbb<sup>12</sup> cc', MarkdownOptions.github()),
+              ('aaaa bbbbbbbbbb<sub>12</sub> cc', MarkdownOptions.github()),
+            ]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: Align(
+                  alignment: Alignment.topLeft,
+                  child: SizedBox(
+                    width: columnWidth,
+                    child: MarkdownView(
+                      source,
+                      key: UniqueKey(),
+                      options: options,
+                      theme: theme,
+                      scrollable: false,
+                      selectable: false,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+
+          final RenderMarkdownParagraph leaf = tester
+              .renderObject<RenderMarkdownParagraph>(
+                find.byType(MarkdownParagraphLeaf),
+              );
+          expect(leaf.leafText, 'aaaa bbbbbbbbbb12 cc', reason: source);
+          final MarkdownTextLayout layout = markdownTextLayoutOf(leaf)!;
+          final List<ui.LineMetrics> lines = layout.lineMetrics;
+          expect(lines.length, greaterThanOrEqualTo(2), reason: source);
+
+          final ui.TextBox firstA = layout.boxesForRange(0, 1).single;
+          final ui.TextBox lastB = layout.boxesForRange(14, 15).single;
+          final ui.TextBox firstScript = layout.boxesForRange(15, 16).single;
+          expect(lineIndexForBox(lines, firstA), 0, reason: source);
+          expect(lineIndexForBox(lines, lastB), 1, reason: source);
+          expect(lineIndexForBox(lines, firstScript), 1, reason: source);
+        }
+
+        // Atomic <kbd> and inline image break away from 'bbbbbbbbbb', leaving
+        // 'bbbbbbbbbb' on line 0 and wrapping the atom alone onto line 1.
+        for (final String atomicSource in const <String>[
+          'aaaa bbbbbbbbbb<kbd>K</kbd> cc',
+          'aaaa bbbbbbbbbb![k]($tinyPngDataUrl) cc',
+        ]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: Align(
+                  alignment: Alignment.topLeft,
+                  child: SizedBox(
+                    width: columnWidth,
+                    child: MarkdownView(
+                      atomicSource,
+                      key: UniqueKey(),
+                      options: const MarkdownOptions(
+                        imageUrlPolicy: MarkdownUrlPolicy.strict(
+                          allowSafeImageDataUrls: true,
+                        ),
+                      ),
+                      theme: theme,
+                      scrollable: false,
+                      selectable: false,
+                      delegates: MarkdownBuilderDelegates(
+                        imageUrlPolicy: const MarkdownUrlPolicy.strict(
+                          allowSafeImageDataUrls: true,
+                        ),
+                        imageBuilder: (BuildContext _, ImageNode _) =>
+                            const SizedBox(width: 24.0, height: 16.0),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+
+          final RenderParagraph rich = tester.renderObject<RenderParagraph>(
+            _findMarkdownRichParagraph().first,
+          );
+          final MarkdownTextLayout layout = markdownTextLayoutOf(rich)!;
+          final List<ui.LineMetrics> lines = layout.lineMetrics;
+          expect(lines.length, greaterThanOrEqualTo(2), reason: atomicSource);
+
+          final ui.TextBox lastB = layout.boxesForRange(14, 15).single;
+          final ui.TextBox atom = layout.boxesForRange(15, 16).single;
+          expect(lineIndexForBox(lines, lastB), 0, reason: atomicSource);
+          expect(lineIndexForBox(lines, atom), 1, reason: atomicSource);
+        }
+      },
+    );
+
+    // Mutation that reddens this test: build scripts with a child accumulator
+    // or WidgetSpan -> leafText contains U+FFFC or 'b' does not start line 1.
+    testWidgets(
+      'matches renderedTextOf and shares paragraph break context for scripts with zero placeholders',
+      (WidgetTester tester) async {
+        final MarkdownThemeData theme = ahemTheme(
+          fontSize: 16.0,
+          lineHeight: 1.5,
+        );
+        for (final (String source, MarkdownOptions options)
+            in const <(String, MarkdownOptions)>[
+              ('x <sup> 2</sup>', MarkdownOptions()),
+              ('x <sup> 2</sup>', MarkdownOptions.github()),
+              ('a <sup>x<br></sup> b', MarkdownOptions()),
+            ]) {
+          final MarkdownDocument doc = const MarkdownEngine().parse(
+            source,
+            options: options,
+          );
+          final String rendered = doc.renderedTextOf(doc.blocks.single).text;
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: Align(
+                  alignment: Alignment.topLeft,
+                  child: SizedBox(
+                    width: 400.0,
+                    child: MarkdownView(
+                      source,
+                      key: UniqueKey(),
+                      options: options,
+                      theme: theme,
+                      scrollable: false,
+                      selectable: false,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+
+          final RenderMarkdownParagraph leaf = tester
+              .renderObject<RenderMarkdownParagraph>(
+                find.byType(MarkdownParagraphLeaf),
+              );
+          expect(leaf.leafText, rendered, reason: source);
+          expect(leaf.leafText.contains('\uFFFC'), isFalse, reason: source);
+
+          if (source == 'a <sup>x<br></sup> b') {
+            expect(rendered, 'a x\nb');
+            final MarkdownTextLayout layout = markdownTextLayoutOf(leaf)!;
+            final List<ui.LineMetrics> lines = layout.lineMetrics;
+            expect(lines.length, 2);
+            final ui.TextBox bBox = layout.boxesForRange(4, 5).single;
+            expect(lineIndexForBox(lines, bBox), 1);
+            expect(bBox.left, closeTo(0.0, 0.5));
+          }
+        }
+      },
+    );
+
+    // Mutations that redden this test:
+    // (a) Skip Pass 2 in paintParagraphText -> ink top stays at unshifted refTop.
+    // (b) Compute dy from unscaled baseFontSize -> 2x scale shift stays 6/4 px
+    //     instead of 12/8 px.
+    // (c) Add height: 1.0 to scriptStyle in _buildScriptSpan -> paragraph
+    //     height grows at lineHeight 0.5 and script span height becomes 1.0.
+    testWidgets(
+      'paints x^2^ and H~2~O at scaled vertical offsets without growing line height',
+      (WidgetTester tester) async {
+        Future<void> verifyAtLineHeightAndScale(
+          double lineHeight,
+          TextScaler textScaler,
+        ) async {
+          final MarkdownThemeData theme = ahemTheme(
+            fontSize: 20.0,
+            lineHeight: lineHeight,
+          );
+          final MarkdownChromeMetrics chrome = theme.chromeMetrics;
+          final double cell = textScaler.scale(20.0);
+          final double scriptCell = cell * chrome.scriptFontScale;
+          final double probeX = cell + scriptCell * 0.5;
+          final int yEnd = (cell * 2.0 + 16.0).ceil();
+
+          // Material 3's default even leading distribution subtracts half the
+          // negative leading from descent at lineHeight < 0.6, which makes a
+          // smaller script span's descent less negative than the base span's
+          // and grows line height even when both spans share the same height
+          // multiplier. Proportional distribution scales ascent and descent
+          // positively so equal height multipliers keep line height invariant.
+          Widget wrapBody(Widget child) => MaterialApp(
+            home: Scaffold(
+              body: MediaQuery(
+                data: MediaQueryData(textScaler: textScaler),
+                child: DefaultTextStyle.merge(
+                  style: const TextStyle(
+                    leadingDistribution: TextLeadingDistribution.proportional,
+                  ),
+                  child: Align(alignment: Alignment.topLeft, child: child),
+                ),
+              ),
+            ),
+          );
+
+          // Baseline height of plain 'x'.
+          await tester.pumpWidget(
+            wrapBody(
+              SizedBox(
+                width: 400.0,
+                child: MarkdownView(
+                  'x',
+                  key: UniqueKey(),
+                  theme: theme,
+                  scrollable: false,
+                  selectable: false,
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+          final double plainHeight = tester
+              .renderObject<RenderMarkdownParagraph>(
+                find.byType(MarkdownParagraphLeaf),
+              )
+              .size
+              .height;
+
+          double? refTop;
+          if (lineHeight >= 1.0) {
+            // Unshifted reference '2' at scriptFontScale beside 20 px 'x',
+            // inside the same MaterialApp + Scaffold text environment as
+            // MarkdownView.
+            final GlobalKey refBoundaryKey = GlobalKey();
+            Widget buildRefLeaf(BuildContext context) {
+              final TextStyle inherited = DefaultTextStyle.of(context).style;
+              final TextStyle baseStyle = inherited.merge(
+                theme.bodyTextStyle(),
+              );
+              return MarkdownParagraphLeaf(
+                text: TextSpan(
+                  style: baseStyle,
+                  children: <InlineSpan>[
+                    const TextSpan(text: 'x'),
+                    TextSpan(
+                      text: '2',
+                      style: baseStyle.copyWith(
+                        fontSize: 20.0 * chrome.scriptFontScale,
+                      ),
+                    ),
+                  ],
+                ),
+                plainText: 'x2',
+                textAlign: TextAlign.start,
+                textDirection: TextDirection.ltr,
+                textScaler: textScaler,
+              );
+            }
+
+            await tester.pumpWidget(
+              wrapBody(
+                RepaintBoundary(
+                  key: refBoundaryKey,
+                  child: ColoredBox(
+                    color: _bgColor,
+                    child: SizedBox(
+                      width: 400.0,
+                      height: 200.0,
+                      child: Padding(
+                        padding: const EdgeInsets.all(32.0),
+                        child: Align(
+                          alignment: Alignment.topLeft,
+                          child: Builder(builder: buildRefLeaf),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+            await tester.pump();
+            final RenderMarkdownParagraph refLeaf = tester
+                .renderObject<RenderMarkdownParagraph>(
+                  find.byType(MarkdownParagraphLeaf),
+                );
+            final Uint8List refRgba = await _captureBoundaryPixels(
+              tester,
+              refBoundaryKey,
+            );
+            refTop = measureInkTop(
+              refRgba,
+              refBoundaryKey,
+              refLeaf,
+              probeX,
+              -24,
+              yEnd,
+            )!;
+          }
+
+          // Superscript x^2^ raises '2' by superscriptOffsetFactor * cell.
+          final GlobalKey supBoundaryKey = GlobalKey();
+          await tester.pumpWidget(
+            wrapBody(
+              RepaintBoundary(
+                key: supBoundaryKey,
+                child: ColoredBox(
+                  color: _bgColor,
+                  child: SizedBox(
+                    width: 400.0,
+                    height: 200.0,
+                    child: Padding(
+                      padding: const EdgeInsets.all(32.0),
+                      child: MarkdownView(
+                        'x^2^',
+                        key: UniqueKey(),
+                        theme: theme,
+                        scrollable: false,
+                        selectable: false,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+          final RenderMarkdownParagraph supLeaf = tester
+              .renderObject<RenderMarkdownParagraph>(
+                find.byType(MarkdownParagraphLeaf),
+              );
+          expect(
+            supLeaf.size.height,
+            closeTo(plainHeight, 0.1),
+            reason: 'x^2^ height at lineHeight $lineHeight, $textScaler',
+          );
+          final MarkdownParagraphLeaf supLeafWidget = tester
+              .widget<MarkdownParagraphLeaf>(
+                find.byType(MarkdownParagraphLeaf),
+              );
+          final TextStyle? scriptStyle = resolvedStyleForText(
+            supLeafWidget.text,
+            '2',
+          );
+          expect(
+            scriptStyle?.height,
+            lineHeight,
+            reason: 'x^2^ script span height at lineHeight $lineHeight',
+          );
+          if (refTop != null) {
+            final Uint8List supRgba = await _captureBoundaryPixels(
+              tester,
+              supBoundaryKey,
+            );
+            final double supTop = measureInkTop(
+              supRgba,
+              supBoundaryKey,
+              supLeaf,
+              probeX,
+              -24,
+              yEnd,
+            )!;
+            expect(
+              refTop - supTop,
+              closeTo(chrome.superscriptOffsetFactor * cell, 1.5),
+              reason: 'x^2^ shift at lineHeight $lineHeight, $textScaler',
+            );
+          }
+
+          // Subscript H~2~O lowers '2' by subscriptOffsetFactor * cell.
+          final GlobalKey subBoundaryKey = GlobalKey();
+          await tester.pumpWidget(
+            wrapBody(
+              RepaintBoundary(
+                key: subBoundaryKey,
+                child: ColoredBox(
+                  color: _bgColor,
+                  child: SizedBox(
+                    width: 400.0,
+                    height: 200.0,
+                    child: Padding(
+                      padding: const EdgeInsets.all(32.0),
+                      child: MarkdownView(
+                        'H~2~O',
+                        key: UniqueKey(),
+                        theme: theme,
+                        scrollable: false,
+                        selectable: false,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+          final RenderMarkdownParagraph subLeaf = tester
+              .renderObject<RenderMarkdownParagraph>(
+                find.byType(MarkdownParagraphLeaf),
+              );
+          expect(
+            subLeaf.size.height,
+            closeTo(plainHeight, 0.1),
+            reason: 'H~2~O height at lineHeight $lineHeight, $textScaler',
+          );
+          if (refTop != null) {
+            final Uint8List subRgba = await _captureBoundaryPixels(
+              tester,
+              subBoundaryKey,
+            );
+            final double subTop = measureInkTop(
+              subRgba,
+              subBoundaryKey,
+              subLeaf,
+              probeX,
+              -24,
+              yEnd,
+            )!;
+            expect(
+              subTop - refTop,
+              closeTo(chrome.subscriptOffsetFactor * cell, 1.5),
+              reason: 'H~2~O shift at lineHeight $lineHeight, $textScaler',
+            );
+          }
+        }
+
+        for (final double lineHeight in const <double>[2.0, 0.5]) {
+          await verifyAtLineHeightAndScale(lineHeight, TextScaler.noScaling);
+          await verifyAtLineHeightAndScale(
+            lineHeight,
+            const TextScaler.linear(2.0),
+          );
+        }
+      },
+    );
+
+    // Mutations that redden this test:
+    // (a) Omit shiftBoxes on RenderMarkdownParagraph or _SafeRenderParagraph ->
+    //     raised highlight pixel at y = -1.0 is unhighlighted and vacated slot
+    //     at y = 17.0 is highlighted.
+    // (b) Omit dy in caret geometry -> endSelectionPoint stays at baseline.
+    // (c) Omit unshift on drag -> dragging onto raised '2' misses '2'.
+    testWidgets(
+      'selects and highlights shifted scripts on both leaf (x^2^) and rich ([x^2^](u)) paths',
+      (WidgetTester tester) async {
+        const Color selectionCyan = Color(0xFF00AAFF);
+        final MarkdownThemeData theme = ahemTheme(
+          fontSize: 20.0,
+          lineHeight: 1.0,
+          foreground: const Color(0x40000000),
+        );
+        final double expectedDy =
+            -theme.chromeMetrics.superscriptOffsetFactor * 20.0;
+
+        bool isBlueHighlighted(Color c) =>
+            (c.b * 255).round() - (c.r * 255).round() > 80;
+
+        Future<void> verifySelectionPath({required bool linked}) async {
+          final GlobalKey boundaryKey = GlobalKey();
+          String? selected;
+          final String source = linked ? '[x^2^](https://example.com)' : 'x^2^';
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: Align(
+                  alignment: Alignment.topLeft,
+                  child: RepaintBoundary(
+                    key: boundaryKey,
+                    child: ColoredBox(
+                      color: _bgColor,
+                      child: SizedBox(
+                        width: 240.0,
+                        height: 100.0,
+                        child: SelectionArea(
+                          key: UniqueKey(),
+                          onSelectionChanged: (SelectedContent? content) {
+                            selected = content?.plainText;
+                          },
+                          child: DefaultSelectionStyle(
+                            selectionColor: selectionCyan,
+                            child: Padding(
+                              padding: const EdgeInsets.all(24.0),
+                              child: MarkdownView(
+                                source,
+                                key: UniqueKey(),
+                                theme: theme,
+                                scrollable: false,
+                                selectable: true,
+                                delegates: MarkdownBuilderDelegates(
+                                  onTapLink: linked
+                                      ? (String _, String? _) {}
+                                      : null,
+                                ),
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+
+          final RenderBox paragraphBox;
+          final MarkdownTextLayout layout;
+          if (linked) {
+            expect(find.byType(MarkdownParagraphLeaf), findsNothing);
+            final RenderParagraph rich = tester.renderObject<RenderParagraph>(
+              _findMarkdownRichParagraph(),
+            );
+            paragraphBox = rich;
+            layout = markdownTextLayoutOf(rich)!;
+            final ui.TextBox shiftedBox = rich
+                .getBoxesForSelection(
+                  const TextSelection(baseOffset: 1, extentOffset: 2),
+                )
+                .single;
+            final ui.TextBox unshiftedBox = layout.boxesForRange(1, 2).single;
+            expect(shiftedBox.top - unshiftedBox.top, closeTo(expectedDy, 0.2));
+          } else {
+            expect(_findMarkdownRichParagraph(), findsNothing);
+            final RenderMarkdownParagraph leaf = tester
+                .renderObject<RenderMarkdownParagraph>(
+                  find.byType(MarkdownParagraphLeaf),
+                );
+            paragraphBox = leaf;
+            layout = markdownTextLayoutOf(leaf)!;
+            final Rect shiftedRect = leaf.textRangeRect(1, 2)!;
+            final ui.TextBox unshiftedBox = layout.boxesForRange(1, 2).single;
+            expect(
+              shiftedRect.top - unshiftedBox.top,
+              closeTo(expectedDy, 0.2),
+            );
+          }
+
+          // Select all first: verify copied text and shifted highlight pixels.
+          if (linked) {
+            final SelectionContainer container = tester
+                .widget<SelectionContainer>(
+                  find.descendant(
+                    of: find.byType(MarkdownRichText),
+                    matching: find.byType(SelectionContainer),
+                  ),
+                );
+            final StaticSelectionContainerDelegate delegate =
+                container.delegate! as StaticSelectionContainerDelegate;
+            delegate.dispatchSelectionEvent(const SelectAllSelectionEvent());
+            await tester.pump();
+            expect(
+              delegate.getSelectedContent()?.plainText,
+              'x2',
+              reason: 'select all on $source',
+            );
+          } else {
+            final RenderMarkdownParagraph leaf =
+                paragraphBox as RenderMarkdownParagraph;
+            leaf.debugSelectable!.dispatchSelectionEvent(
+              const SelectAllSelectionEvent(),
+            );
+            await tester.pump();
+            expect(
+              leaf.debugSelectable!.getSelectedContent()?.plainText,
+              'x2',
+              reason: 'select all on $source',
+            );
+          }
+          final Uint8List selectAllRgba = await _captureBoundaryPixels(
+            tester,
+            boundaryKey,
+          );
+          expect(
+            isBlueHighlighted(
+              _pixelInBoundary(
+                selectAllRgba,
+                boundaryKey,
+                paragraphBox,
+                const Offset(27.0, -1.0),
+              ),
+            ),
+            isTrue,
+            reason: 'select-all raised highlight pixel on $source',
+          );
+          expect(
+            isBlueHighlighted(
+              _pixelInBoundary(
+                selectAllRgba,
+                boundaryKey,
+                paragraphBox,
+                const Offset(27.0, 17.0),
+              ),
+            ),
+            isFalse,
+            reason: 'select-all vacated baseline highlight pixel on $source',
+          );
+
+          // Drag-select from 'x' onto the raised '2' glyph.
+          selected = null;
+          final TestGesture drag = await tester.startGesture(
+            paragraphBox.localToGlobal(const Offset(4.0, 10.0)),
+            kind: PointerDeviceKind.mouse,
+          );
+          await tester.pump();
+          await drag.moveTo(
+            paragraphBox.localToGlobal(const Offset(33.0, 2.0)),
+          );
+          await tester.pump();
+          await drag.up();
+          await tester.pump();
+          expect(selected, 'x2', reason: 'drag select on $source');
+
+          // End selection handle sits at the shifted caret for offset 2 upstream.
+          const TextPosition endPos = TextPosition(
+            offset: 2,
+            affinity: TextAffinity.upstream,
+          );
+          final double expectedEndHandleDy;
+          final double actualEndHandleDy;
+          if (linked) {
+            final SelectionContainer container = tester
+                .widget<SelectionContainer>(
+                  find.descendant(
+                    of: find.byType(MarkdownRichText),
+                    matching: find.byType(SelectionContainer),
+                  ),
+                );
+            final StaticSelectionContainerDelegate delegate =
+                container.delegate! as StaticSelectionContainerDelegate;
+            actualEndHandleDy = delegate
+                .selectables
+                .first
+                .value
+                .endSelectionPoint!
+                .localPosition
+                .dy;
+            expectedEndHandleDy =
+                layout.caretOffset(endPos).dy +
+                layout.caretHeight(endPos) +
+                expectedDy;
+          } else {
+            final RenderMarkdownParagraph leaf =
+                paragraphBox as RenderMarkdownParagraph;
+            actualEndHandleDy =
+                leaf.debugSelectable!.value.endSelectionPoint!.localPosition.dy;
+            expectedEndHandleDy =
+                layout.caretOffset(endPos).dy +
+                layout.lineMetrics.first.height +
+                expectedDy;
+          }
+          expect(
+            actualEndHandleDy,
+            closeTo(expectedEndHandleDy, 0.5),
+            reason: 'end handle dy on $source',
+          );
+
+          // Highlight pixels cover the raised '2' above y = 0 and leave the
+          // vacated baseline slot unhighlighted.
+          final Uint8List rgba = await _captureBoundaryPixels(
+            tester,
+            boundaryKey,
+          );
+          expect(
+            isBlueHighlighted(
+              _pixelInBoundary(
+                rgba,
+                boundaryKey,
+                paragraphBox,
+                const Offset(27.0, -1.0),
+              ),
+            ),
+            isTrue,
+            reason: 'raised highlight pixel on $source',
+          );
+          expect(
+            isBlueHighlighted(
+              _pixelInBoundary(
+                rgba,
+                boundaryKey,
+                paragraphBox,
+                const Offset(27.0, 17.0),
+              ),
+            ),
+            isFalse,
+            reason: 'vacated baseline highlight pixel on $source',
+          );
+        }
+
+        Future<void> verifyTwoLineOverhangDrag({required bool linked}) async {
+          String? selected;
+          final String source = linked
+              ? 'abcd<br>[x^2^](https://example.com)'
+              : 'abcd<br>x^2^';
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: Align(
+                  alignment: Alignment.topLeft,
+                  child: SizedBox(
+                    width: 240.0,
+                    height: 120.0,
+                    child: SelectionArea(
+                      key: UniqueKey(),
+                      onSelectionChanged: (SelectedContent? content) {
+                        selected = content?.plainText;
+                      },
+                      child: Padding(
+                        padding: const EdgeInsets.all(24.0),
+                        child: MarkdownView(
+                          source,
+                          key: UniqueKey(),
+                          theme: theme,
+                          scrollable: false,
+                          selectable: true,
+                          delegates: MarkdownBuilderDelegates(
+                            onTapLink: linked ? (String _, String? _) {} : null,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+
+          final RenderBox paragraphBox;
+          if (linked) {
+            expect(find.byType(MarkdownParagraphLeaf), findsNothing);
+            paragraphBox = tester.renderObject<RenderParagraph>(
+              _findMarkdownRichParagraph(),
+            );
+          } else {
+            expect(_findMarkdownRichParagraph(), findsNothing);
+            paragraphBox = tester.renderObject<RenderMarkdownParagraph>(
+              find.byType(MarkdownParagraphLeaf),
+            );
+          }
+
+          // Line 0 ('abcd') occupies y in [0, 20); line 1 ('x2') occupies
+          // y in [20, 40) with '2' shifted 6 px upward into y in [18.16, 32.96).
+          // Dragging from the start of 'x' on line 1 to (33, 19) lands inside
+          // the raised overhang of '2' (line 0 unshifted, line 1 shifted).
+          final TestGesture drag = await tester.startGesture(
+            paragraphBox.localToGlobal(const Offset(4.0, 30.0)),
+            kind: PointerDeviceKind.mouse,
+          );
+          await tester.pump();
+          await drag.moveTo(
+            paragraphBox.localToGlobal(const Offset(33.0, 19.0)),
+          );
+          await tester.pump();
+          await drag.up();
+          await tester.pump();
+          expect(
+            selected,
+            contains('x2'),
+            reason: 'two-line overhang drag select on $source',
+          );
+        }
+
+        await verifySelectionPath(linked: false);
+        await verifySelectionPath(linked: true);
+        await verifyTwoLineOverhangDrag(linked: false);
+        await verifyTwoLineOverhangDrag(linked: true);
+      },
+    );
+
+    // Mutations that redden this test:
+    // (a) Carry shift on a custom TextSpan subclass dropped by
+    //     highlightInlineSpan -> '2' drops to the baseline when highlighted.
+    // (b) Paint match background in Pass 1 only -> raised rect has no green.
+    testWidgets(
+      'paints find match highlight at the raised script rect and keeps the baseline slot clear',
+      (WidgetTester tester) async {
+        const Color matchGreen = Color(0xFF00CC44);
+        final MarkdownThemeData theme = ahemTheme(
+          fontSize: 20.0,
+          lineHeight: 1.0,
+          foreground: const Color(0x40000000),
+          findMatchColor: matchGreen,
+          currentFindMatchColor: matchGreen,
+        );
+        final MarkdownController controller = MarkdownController();
+        addTearDown(controller.dispose);
+        final GlobalKey boundaryKey = GlobalKey();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: RepaintBoundary(
+                  key: boundaryKey,
+                  child: ColoredBox(
+                    color: _bgColor,
+                    child: SizedBox(
+                      width: 240.0,
+                      height: 100.0,
+                      child: Padding(
+                        padding: const EdgeInsets.all(24.0),
+                        child: MarkdownView(
+                          'x<sup>2</sup>',
+                          controller: controller,
+                          theme: theme,
+                          scrollable: false,
+                          selectable: false,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final List<MarkdownTextMatch> matches = controller.find('2');
+        expect(matches, hasLength(1));
+        controller.setHighlights(matches);
+        await tester.pump();
+
+        final RenderMarkdownParagraph leaf = tester
+            .renderObject<RenderMarkdownParagraph>(
+              find.byType(MarkdownParagraphLeaf),
+            );
+        final Uint8List rgba = await _captureBoundaryPixels(
+          tester,
+          boundaryKey,
+        );
+
+        final Color raisedPixel = _pixelInBoundary(
+          rgba,
+          boundaryKey,
+          leaf,
+          const Offset(27.0, -1.0),
+        );
+        expect(
+          (raisedPixel.g * 255).round() - (raisedPixel.r * 255).round(),
+          greaterThan(80),
+          reason: 'Expected find match color at raised rect, got $raisedPixel',
+        );
+        final Color baselinePixel = _pixelInBoundary(
+          rgba,
+          boundaryKey,
+          leaf,
+          const Offset(27.0, 17.0),
+        );
+        expect(
+          _isWhiteBg(baselinePixel),
+          isTrue,
+          reason: 'Expected page background at baseline, got $baselinePixel',
+        );
+      },
+    );
+
+    // Mutations that redden this test:
+    // (a) Omit dy in positionInlineChildren -> tapping upper band of shifted
+    //     image misses onTapLink and tapping vacated baseline slot fires it.
+    // (b) Use BoxHeightStyle.max for shifted hit regions -> mouse drag on line
+    //     1 at y = 12.5 over line 2's superscript x-range jumps to line 2.
+    testWidgets(
+      '[difference: superscript-hit-row] hit-tests shifted inline images at their shifted band and keeps adjacent-line drags on line 1',
+      (WidgetTester tester) async {
+        // Case (c): inline image inside a linked <sup>.
+        final List<String> tappedLinks = <String>[];
+        final MarkdownThemeData imageTheme = ahemTheme(
+          fontSize: 20.0,
+          lineHeight: 2.0,
+        );
+        const MarkdownUrlPolicy dataPolicy = MarkdownUrlPolicy.strict(
+          allowSafeImageDataUrls: true,
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: Padding(
+                  padding: const EdgeInsets.all(24.0),
+                  child: MarkdownView(
+                    'x [<sup>![sup]($tinyPngDataUrl)</sup>]'
+                    '(https://example.com) ![ref]($tinyPngDataUrl)',
+                    options: const MarkdownOptions(imageUrlPolicy: dataPolicy),
+                    theme: imageTheme,
+                    scrollable: false,
+                    selectable: false,
+                    delegates: MarkdownBuilderDelegates(
+                      imageUrlPolicy: dataPolicy,
+                      onTapLink: (String dest, String? _) =>
+                          tappedLinks.add(dest),
+                      imageBuilder: (BuildContext _, ImageNode node) =>
+                          SizedBox(
+                            key: ValueKey<String>(node.alt),
+                            width: 12.0,
+                            height: 12.0,
+                          ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final Rect refRect = tester.getRect(
+          find.byKey(const ValueKey<String>('ref')),
+        );
+        final Rect supRect = tester.getRect(
+          find.byKey(const ValueKey<String>('sup')),
+        );
+        final double expectedDy =
+            -imageTheme.chromeMetrics.superscriptOffsetFactor * 20.0;
+        expect(supRect.top - refRect.top, closeTo(expectedDy, 0.5));
+        expect(supRect.bottom - refRect.bottom, closeTo(expectedDy, 0.5));
+
+        // Tap upper band of shifted image (above unshifted baseline top).
+        await tester.tapAt(Offset(supRect.center.dx, refRect.top - 3.0));
+        await tester.pump();
+        expect(tappedLinks, <String>['https://example.com']);
+
+        // Tap vacated baseline slot (below shifted image bottom).
+        tappedLinks.clear();
+        await tester.tapAt(Offset(supRect.center.dx, refRect.bottom - 3.0));
+        await tester.pump();
+        expect(tappedLinks, isEmpty);
+
+        // Case (d): drag on line 1 over line 2's superscript x-range stays on
+        // line 1.
+        final MarkdownThemeData dragTheme = ahemTheme(
+          fontSize: 16.0,
+          lineHeight: 1.0,
+        );
+        for (final double y in const <double>[8.0, 12.5]) {
+          String? selected;
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: Align(
+                  alignment: Alignment.topLeft,
+                  child: SelectionArea(
+                    key: UniqueKey(),
+                    onSelectionChanged: (SelectedContent? content) {
+                      selected = content?.plainText;
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.all(24.0),
+                      child: SizedBox(
+                        width: 200.0,
+                        child: MarkdownView(
+                          'abcd<br>x<sup>2</sup>',
+                          key: UniqueKey(),
+                          theme: dragTheme,
+                          scrollable: false,
+                          selectable: true,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+
+          final RenderMarkdownParagraph leaf = tester
+              .renderObject<RenderMarkdownParagraph>(
+                find.byType(MarkdownParagraphLeaf),
+              );
+          final TestGesture drag = await tester.startGesture(
+            leaf.localToGlobal(Offset(22.0, y)),
+            kind: PointerDeviceKind.mouse,
+          );
+          await tester.pump();
+          await drag.moveTo(leaf.localToGlobal(Offset(60.0, y)));
+          await tester.pump();
+          await drag.up();
+          await tester.pump();
+          expect(selected, 'bcd', reason: 'drag at y = $y must stay on line 1');
+        }
+      },
+    );
+
+    // Mutation that reddens this test: route scripts-only paragraphs to
+    // RichText or resolve shifted-run offsets before finish() inserts bidi
+    // flank marks.
+    testWidgets(
+      'routes scripts-only paragraphs to RenderMarkdownParagraph with zero WidgetSpans and resolves offsets after bidi flanks',
+      (WidgetTester tester) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MarkdownView(
+                'H~2~O and x^2^ and <sup>raw</sup>',
+                theme: ahemTheme(),
+                scrollable: false,
+                selectable: false,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(find.byType(MarkdownParagraphLeaf), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(MarkdownView),
+            matching: find.byWidgetPredicate((Widget w) => w is RichText),
+          ),
+          findsNothing,
+        );
+        final RenderMarkdownParagraph leaf = tester
+            .renderObject<RenderMarkdownParagraph>(
+              find.byType(MarkdownParagraphLeaf),
+            );
+        expect(leaf.leafText, 'H2O and x2 and raw');
+        expect(leaf.leafText.contains('\uFFFC'), isFalse);
+        expect(debugParagraphTables(leaf)!.shiftedRuns, hasLength(3));
+
+        // Post-finish() offset resolution after a deferred bidi-flanked <kbd>.
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MarkdownView(
+                'Hello مرحبا <kbd>x</kbd> مرحبا<sup>2</sup>',
+                key: UniqueKey(),
+                theme: ahemTheme(),
+                scrollable: false,
+                selectable: false,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final RenderParagraph rich = tester.renderObject<RenderParagraph>(
+          _findMarkdownRichParagraph().first,
+        );
+        final String plain = rich.text.toPlainText(
+          includeSemanticsLabels: false,
+        );
+        expect(plain.contains('\u200F'), isTrue);
+        final int twoIndex = plain.indexOf('2');
+        expect(twoIndex, greaterThan(0));
+        final InlineRunTables tables = debugParagraphTables(rich)!;
+        expect(tables.shiftedRuns, hasLength(1));
+        expect(tables.shiftedRuns.single.start, twoIndex);
+        expect(tables.shiftedRuns.single.end, twoIndex + 1);
+      },
+    );
+
+    // Mutation that reddens this test: emit bidi flank marks around script
+    // runs -> leafText contains U+200E/U+200F/U+FFFC.
+    testWidgets(
+      'renders RTL scripts with zero flank marks, plain bidi order, and shifted selection box',
+      (WidgetTester tester) async {
+        final MarkdownThemeData theme = ahemTheme(
+          fontSize: 16.0,
+          lineHeight: 1.5,
+        );
+        final double expectedDy =
+            -theme.chromeMetrics.superscriptOffsetFactor * 16.0;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Directionality(
+                textDirection: TextDirection.rtl,
+                child: SizedBox(
+                  width: 320.0,
+                  child: MarkdownView(
+                    'مرجع2 نص',
+                    key: UniqueKey(),
+                    theme: theme,
+                    scrollable: false,
+                    selectable: false,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final RenderMarkdownParagraph plainLeaf = tester
+            .renderObject<RenderMarkdownParagraph>(
+              find.byType(MarkdownParagraphLeaf),
+            );
+        final MarkdownTextLayout plainLayout = markdownTextLayoutOf(plainLeaf)!;
+        final ui.TextBox plainWordBox = plainLayout.boxesForRange(0, 4).single;
+        final ui.TextBox plainTwoBox = plainLayout.boxesForRange(4, 5).single;
+        final ui.TextBox plainTailBox = plainLayout.boxesForRange(6, 8).single;
+        expect(plainWordBox.left, greaterThan(plainTwoBox.left));
+        expect(plainTwoBox.left, greaterThan(plainTailBox.left));
+
+        for (final String source in const <String>[
+          'مرجع<sup>2</sup> نص',
+          'مرجع^2^ نص',
+        ]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: Directionality(
+                  textDirection: TextDirection.rtl,
+                  child: SizedBox(
+                    width: 320.0,
+                    child: MarkdownView(
+                      source,
+                      key: UniqueKey(),
+                      theme: theme,
+                      scrollable: false,
+                      selectable: false,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+
+          final RenderMarkdownParagraph leaf = tester
+              .renderObject<RenderMarkdownParagraph>(
+                find.byType(MarkdownParagraphLeaf),
+              );
+          expect(leaf.leafText, 'مرجع2 نص', reason: source);
+          expect(leaf.leafText.contains('\u200E'), isFalse, reason: source);
+          expect(leaf.leafText.contains('\u200F'), isFalse, reason: source);
+          expect(leaf.leafText.contains('\uFFFC'), isFalse, reason: source);
+
+          final MarkdownTextLayout layout = markdownTextLayoutOf(leaf)!;
+          final ui.TextBox wordBox = layout.boxesForRange(0, 4).single;
+          final ui.TextBox unshiftedTwoBox = layout.boxesForRange(4, 5).single;
+          final ui.TextBox tailBox = layout.boxesForRange(6, 8).single;
+          expect(
+            wordBox.left,
+            greaterThan(unshiftedTwoBox.left),
+            reason: source,
+          );
+          expect(
+            unshiftedTwoBox.left,
+            greaterThan(tailBox.left),
+            reason: source,
+          );
+
+          final Rect shiftedTwoRect = leaf.textRangeRect(4, 5)!;
+          expect(
+            shiftedTwoRect.top - unshiftedTwoBox.top,
+            closeTo(expectedDy, 0.2),
+            reason: source,
+          );
+        }
+      },
+    );
+
+    // Mutation that reddens this test: omit maxShiftedRunsPerParagraph cap ->
+    // debugShiftedRunGeometryCount equals 10000 instead of 1024.
+    testWidgets(
+      'caps shifted-run geometry at 1024 for a hostile 10000-script paragraph while wrapping as ordinary text',
+      (WidgetTester tester) async {
+        final String hostile = '<sup>x</sup> ' * 10000;
+        debugResetShiftedRunGeometryCount();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SingleChildScrollView(
+                child: SizedBox(
+                  width: 400.0,
+                  child: MarkdownView(
+                    hostile,
+                    options: const MarkdownOptions(resolveHtml: true),
+                    theme: ahemTheme(fontSize: 16.0, lineHeight: 1.2),
+                    scrollable: false,
+                    selectable: false,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        expect(debugShiftedRunGeometryCount, maxShiftedRunsPerParagraph);
+        expect(find.byType(MarkdownParagraphLeaf), findsOneWidget);
+        expect(
+          find.descendant(
+            of: find.byType(MarkdownView),
+            matching: find.byWidgetPredicate((Widget w) => w is RichText),
+          ),
+          findsNothing,
+        );
+        final RenderMarkdownParagraph leaf = tester
+            .renderObject<RenderMarkdownParagraph>(
+              find.byType(MarkdownParagraphLeaf),
+            );
+        expect(markdownTextLayoutOf(leaf)!.lineMetrics.length, greaterThan(10));
+      },
+    );
+
+    // Mutation that reddens this test: remove the `!built.drewContent &&
+    // acc.hasFloatedMedia == hadFloatedMedia` guard in `_buildScriptSpan` and
+    // call `recordShift` unconditionally -> anchor-only scripts record a
+    // shifted run over the 0x0 anchor placeholder.
+    testWidgets(
+      'omits shifted runs for collapsed-whitespace and anchor-only scripts while shifting drawn scripts',
+      (WidgetTester tester) async {
+        final MarkdownThemeData theme = ahemTheme();
+
+        for (final (String source, MarkdownOptions options)
+            in const <(String, MarkdownOptions)>[
+              ('x <sub> </sub>y', MarkdownOptions()),
+              ('x <sup> </sup>y', MarkdownOptions()),
+              ('x <sub> </sub>y', MarkdownOptions(resolveHtml: true)),
+              ('x <sup> </sup>y', MarkdownOptions(resolveHtml: true)),
+              ('x<sub> </sub>', MarkdownOptions()),
+              ('x<sup> </sup>', MarkdownOptions()),
+            ]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: MarkdownView(
+                  source,
+                  key: UniqueKey(),
+                  options: options,
+                  theme: theme,
+                  scrollable: false,
+                  selectable: false,
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+
+          final RenderMarkdownParagraph leaf = tester
+              .renderObject<RenderMarkdownParagraph>(
+                find.byType(MarkdownParagraphLeaf),
+              );
+          expect(
+            debugParagraphTables(leaf)!.shiftedRuns,
+            isEmpty,
+            reason: '$source (resolveHtml: ${options.resolveHtml})',
+          );
+        }
+
+        for (final (String source, MarkdownOptions options)
+            in const <(String, MarkdownOptions)>[
+              ('x<sup><a id="a"></a></sup>y', MarkdownOptions()),
+              ('x<sub><a id="b"></a></sub>y', MarkdownOptions()),
+              (
+                'x<sup><a id="c"></a></sup>y',
+                MarkdownOptions(resolveHtml: true),
+              ),
+              (
+                'x<sub><a id="d"></a></sub>y',
+                MarkdownOptions(resolveHtml: true),
+              ),
+            ]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: MarkdownView(
+                  source,
+                  key: UniqueKey(),
+                  options: options,
+                  theme: theme,
+                  scrollable: false,
+                  selectable: false,
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+
+          expect(
+            find.byType(MarkdownAnchorTarget),
+            findsOneWidget,
+            reason: '$source (resolveHtml: ${options.resolveHtml})',
+          );
+          final RenderParagraph rich = tester.renderObject<RenderParagraph>(
+            _findMarkdownRichParagraph(),
+          );
+          expect(
+            debugParagraphTables(rich)!.shiftedRuns,
+            isEmpty,
+            reason: '$source (resolveHtml: ${options.resolveHtml})',
+          );
+        }
+
+        // Positive control: a script with drawn text records one shifted run.
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MarkdownView(
+                'x<sup>2</sup>y',
+                key: UniqueKey(),
+                theme: theme,
+                scrollable: false,
+                selectable: false,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        final RenderMarkdownParagraph positiveLeaf = tester
+            .renderObject<RenderMarkdownParagraph>(
+              find.byType(MarkdownParagraphLeaf),
+            );
+        expect(debugParagraphTables(positiveLeaf)!.shiftedRuns, hasLength(1));
+      },
+    );
+
+    // Mutation that reddens this test: use `MarkdownRichText.rich(kbdSpan)`
+    // unconditionally in the `KbdInlineNode` branch of `inline_renderer.dart`
+    // -> keycap paragraph has empty `shiftedRuns`.
+    testWidgets('resolves shifted script tables inside <kbd> keycaps', (
+      WidgetTester tester,
+    ) async {
+      final MarkdownThemeData theme = ahemTheme();
+      for (final String source in const <String>[
+        '<kbd>x^2^</kbd>',
+        '<kbd>x<sup>2</sup></kbd>',
+      ]) {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MarkdownView(
+                source,
+                key: UniqueKey(),
+                options: const MarkdownOptions(resolveHtml: true),
+                theme: theme,
+                scrollable: false,
+                selectable: false,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final Finder keycapContainer = find.descendant(
+          of: find.byType(MarkdownView),
+          matching: find.byType(Container),
+        );
+        expect(keycapContainer, findsOneWidget, reason: source);
+        final Finder keycapRichFinder = find.descendant(
+          of: keycapContainer,
+          matching: _findMarkdownRichParagraph(),
+        );
+        expect(keycapRichFinder, findsOneWidget, reason: source);
+        final RenderParagraph keycapRich = tester.renderObject<RenderParagraph>(
+          keycapRichFinder,
+        );
+        expect(
+          keycapRich.text.toPlainText(includeSemanticsLabels: false),
+          'x2',
+          reason: source,
+        );
+        final InlineRunTables tables = debugParagraphTables(keycapRich)!;
+        expect(tables.shiftedRuns, hasLength(1), reason: source);
+        expect(tables.shiftedRuns.single.start, 1, reason: source);
+        expect(tables.shiftedRuns.single.end, 2, reason: source);
+        expect(tables.shiftedRuns.single.factor, lessThan(0.0), reason: source);
+      }
+    });
+
+    // Mutation that reddens this test: pass `scriptStyle` instead of `style`
+    // to `_buildInlines` inside the `inlineHtmlDepth >= maxInlineHtmlWidgetDepth`
+    // guard in `_buildScriptSpan` -> innermost fontSize scales 40 times instead
+    // of 32.
+    testWidgets('stops scaling script fontSize past maxInlineHtmlWidgetDepth', (
+      WidgetTester tester,
+    ) async {
+      const double baseFontSize = 16.0;
+      final MarkdownThemeData theme = ahemTheme(fontSize: baseFontSize);
+      final double expectedFontSize =
+          baseFontSize *
+          math
+              .pow(
+                theme.chromeMetrics.scriptFontScale,
+                maxInlineHtmlWidgetDepth,
+              )
+              .toDouble();
+
+      for (final (
+            String label,
+            MarkdownInlineNode Function(MarkdownInlineNode) wrap,
+          )
+          in <(String, MarkdownInlineNode Function(MarkdownInlineNode))>[
+            (
+              'superscript',
+              (MarkdownInlineNode child) =>
+                  SuperscriptNode(children: <MarkdownInlineNode>[child]),
+            ),
+            (
+              'subscript',
+              (MarkdownInlineNode child) =>
+                  SubscriptNode(children: <MarkdownInlineNode>[child]),
+            ),
+          ]) {
+        MarkdownInlineNode node = const TextNode('deep');
+        for (int depth = 0; depth < 40; depth++) {
+          node = wrap(node);
+        }
+        final MarkdownDocument document = MarkdownDocument(
+          source: '',
+          blocks: <MarkdownBlockNode>[
+            ParagraphNode(blockId: 'p', children: <MarkdownInlineNode>[node]),
+          ],
+        );
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MarkdownView.document(
+                key: UniqueKey(),
+                document: document,
+                theme: theme,
+                scrollable: false,
+                selectable: false,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final MarkdownParagraphLeaf leafWidget = tester
+            .widget<MarkdownParagraphLeaf>(find.byType(MarkdownParagraphLeaf));
+        final TextStyle? innerStyle = resolvedStyleForText(
+          leafWidget.text,
+          'deep',
+        );
+        expect(innerStyle, isNotNull, reason: label);
+        expect(
+          innerStyle!.fontSize,
+          closeTo(expectedFontSize, expectedFontSize * 1e-6),
+          reason: label,
+        );
+      }
+    });
+
+    // Mutation that reddens this test: pass `false` for `underlineLinkText`
+    // inside `_buildScriptSpan` -> script text inside a link holding an image
+    // loses `TextDecoration.underline`.
+    testWidgets(
+      'underlines script text inside a link that also contains an image',
+      (WidgetTester tester) async {
+        const MarkdownUrlPolicy dataPolicy = MarkdownUrlPolicy.strict(
+          allowSafeImageDataUrls: true,
+        );
+        final MarkdownThemeData theme = ahemTheme();
+
+        for (final String source in <String>[
+          '[x^2^ ![i]($tinyPngDataUrl)](https://example.com)',
+          '[x<sup>2</sup> ![i]($tinyPngDataUrl)](https://example.com)',
+        ]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: MarkdownView(
+                  source,
+                  key: UniqueKey(),
+                  options: const MarkdownOptions(imageUrlPolicy: dataPolicy),
+                  theme: theme,
+                  scrollable: false,
+                  selectable: false,
+                  delegates: MarkdownBuilderDelegates(
+                    imageUrlPolicy: dataPolicy,
+                    onTapLink: (String _, String? _) {},
+                    imageBuilder: (BuildContext _, ImageNode _) =>
+                        const SizedBox(width: 12.0, height: 12.0),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+
+          final RenderParagraph rich = tester.renderObject<RenderParagraph>(
+            _findMarkdownRichParagraph(),
+          );
+          final TextStyle? scriptStyle = resolvedStyleForText(rich.text, '2');
+          expect(scriptStyle, isNotNull, reason: source);
+          expect(
+            scriptStyle!.decoration?.contains(TextDecoration.underline),
+            isTrue,
+            reason: source,
+          );
+          expect(
+            debugParagraphTables(rich)!.shiftedRuns,
+            hasLength(1),
+            reason: source,
+          );
+        }
       },
     );
   });

@@ -1416,9 +1416,9 @@ void main() {
         expect(reqKeyed, isNot(contains(KeyedSubtree)));
         expect(reqKeyed, const <Type>[Builder]);
 
-        // Image inside `<kbd>` and inside `<sup>` inside a live link with an
-        // `imageRequestBuilder` returning an unwrapped `SizedBox` (nested
-        // Markdown inside `<kbd>` parses under `resolveHtml: true`).
+        // Image inside `<kbd>` and inside inline `<sup>` inside a live link
+        // with an `imageRequestBuilder` returning an unwrapped `SizedBox`
+        // (nested Markdown inside `<kbd>` parses under `resolveHtml: true`).
         await tester.pumpWidget(
           _mountedView(
             'a [<kbd>![](x.png)</kbd>](https://example.com) '
@@ -1431,26 +1431,31 @@ void main() {
           ),
         );
         final List<Element> nestedLeaves = _richTextLeaves(tester);
-        expect(nestedLeaves, hasLength(3));
+        expect(nestedLeaves, hasLength(2));
         expect(_slotKindsOf(nestedLeaves[0]), <AtomKind>[
           AtomKind.kbd,
-          AtomKind.none,
+          AtomKind.image,
         ]);
         expect(_slotKindsOf(nestedLeaves[1]), <AtomKind>[AtomKind.image]);
-        expect(_slotKindsOf(nestedLeaves[2]), <AtomKind>[AtomKind.image]);
+        final List<Element> outerSlots = _directChildren(nestedLeaves[0]);
+        expect(outerSlots, hasLength(2));
+        expect(
+          <String>[
+            for (final Type t in _atomKeyedWidgetTypes(nestedLeaves[0])) '$t',
+          ],
+          const <String>['_InlineLink', 'KeyedSubtree', '_InlineLink'],
+        );
+        _expectAtomKeyedTypes(outerSlots[1], const <String>['_InlineLink']);
         expect(_atomKeyedWidgetTypes(nestedLeaves[1]), const <Type>[
-          KeyedSubtree,
-        ]);
-        expect(_atomKeyedWidgetTypes(nestedLeaves[2]), const <Type>[
           KeyedSubtree,
         ]);
       },
     );
 
     // Mutation: fail to stop atomKindOfPlaceholder at MarkdownTextLeaf (outer
-    // `<sup><kbd>K</kbd></sup>` placeholder misreads AtomKind.kbd).
+    // `<abbr title="t"><kbd>K</kbd></abbr>` placeholder misreads AtomKind.kbd).
     testWidgets(
-      'returns AtomKind.none for scripts, abbr, footnotes, anchors, and stops at MarkdownTextLeaf',
+      'returns AtomKind.none for abbr, footnotes, anchors, keeps scripts inline, and stops at MarkdownTextLeaf',
       (WidgetTester tester) async {
         await tester.pumpWidget(
           _mountedView(
@@ -1465,20 +1470,31 @@ void main() {
           AtomKind.none,
           AtomKind.none,
           AtomKind.none,
-          AtomKind.none,
-          AtomKind.none,
         ]);
 
-        // Nested atom inside a `none` container: outer `<sup>` reads `none`
-        // while its own text leaf's `<kbd>` placeholder reads `kbd`.
+        // Inline `<sup>` adds no placeholder around `<kbd>`, so the outer leaf
+        // carries the `<kbd>` slot directly.
         await tester.pumpWidget(
           _mountedView('a <sup><kbd>K</kbd></sup> b\n', viewKey: UniqueKey()),
         );
         final List<Element> supKbdLeaves = _richTextLeaves(tester);
-        expect(supKbdLeaves, hasLength(3));
-        expect(_slotKindsOf(supKbdLeaves[0]), <AtomKind>[AtomKind.none]);
-        expect(_slotKindsOf(supKbdLeaves[1]), <AtomKind>[AtomKind.kbd]);
-        expect(_slotKindsOf(supKbdLeaves[2]), isEmpty);
+        expect(supKbdLeaves, hasLength(2));
+        expect(_slotKindsOf(supKbdLeaves[0]), <AtomKind>[AtomKind.kbd]);
+        expect(_slotKindsOf(supKbdLeaves[1]), isEmpty);
+
+        // Nested atom inside a `none` container: outer `<abbr>` reads `none`
+        // while its own text leaf's `<kbd>` placeholder reads `kbd`.
+        await tester.pumpWidget(
+          _mountedView(
+            'a <abbr title="t"><kbd>K</kbd></abbr> b\n',
+            viewKey: UniqueKey(),
+          ),
+        );
+        final List<Element> abbrKbdLeaves = _richTextLeaves(tester);
+        expect(abbrKbdLeaves, hasLength(3));
+        expect(_slotKindsOf(abbrKbdLeaves[0]), <AtomKind>[AtomKind.none]);
+        expect(_slotKindsOf(abbrKbdLeaves[1]), <AtomKind>[AtomKind.kbd]);
+        expect(_slotKindsOf(abbrKbdLeaves[2]), isEmpty);
       },
     );
   });

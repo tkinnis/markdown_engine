@@ -7,7 +7,11 @@ import 'package:flutter/services.dart' show MethodCall, SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/fast_text.dart'
-    show RenderMarkdownParagraph, debugRtlPlaceholderProbeCount;
+    show
+        MarkdownParagraphLeaf,
+        RenderMarkdownParagraph,
+        debugRtlPlaceholderProbeCount,
+        markdownTextLayoutOf;
 import 'package:markdown_engine_flutter/src/rendered_alignment.dart'
     show alignLeavesToRenderedText;
 
@@ -746,19 +750,17 @@ void main() {
     // 522-549 in a 600 px article).
     //
     // Mutation: share the outer `_InlineBuildAccumulator` when building nested
-    // `<kbd>`, `<sup>`, or `<abbr>` children -> inner Latin `'K'`/`'S'`/`'A'`
-    // becomes the context before the outer `WidgetSpan`, which agrees with
-    // the Latin `end` after it, so the rows ending in ` end.` lose their
-    // flank and the label moves right of the word.
+    // `<kbd>` or `<abbr>` children -> inner Latin `'K'`/`'A'` becomes the
+    // context before the outer `WidgetSpan`, which agrees with the Latin `end`
+    // after it, so the rows ending in ` end.` lose their flank and the label
+    // moves right of the word.
     testWidgets(
-      'flanks <kbd>, <sup>, and <abbr> with Latin labels after RTL word in TextDirection.ltr',
+      'flanks <kbd> and <abbr> with Latin labels after RTL word in TextDirection.ltr and places inline <sup> to the left in TextDirection.rtl',
       (WidgetTester tester) async {
         for (final (String source, String label) in const <(String, String)>[
           ('مرجع<kbd>K</kbd>.', 'K'),
-          ('مرجع<sup>S</sup>.', 'S'),
           ('مرجع<abbr title="t">A</abbr>.', 'A'),
           ('مرجع<kbd>K</kbd> end.', 'K'),
-          ('مرجع<sup>S</sup> end.', 'S'),
           ('مرجع<abbr title="t">A</abbr> end.', 'A'),
         ]) {
           await tester.pumpWidget(
@@ -795,6 +797,36 @@ void main() {
             reason: source,
           );
         }
+
+        // Inline <sup> stays in the paragraph text run with zero bidi flank
+        // marks and places shifted 'S' to the left of 'مرجع' in RTL.
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: Scaffold(
+              body: Directionality(
+                textDirection: TextDirection.rtl,
+                child: MarkdownView('مرجع<sup>S</sup>.', selectable: false),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final RenderMarkdownParagraph leaf = tester
+            .renderObject<RenderMarkdownParagraph>(
+              find.byType(MarkdownParagraphLeaf),
+            );
+        expect(leaf.leafText, 'مرجعS.');
+        expect(leaf.leafText.contains('\u200E'), isFalse);
+        expect(leaf.leafText.contains('\u200F'), isFalse);
+        expect(leaf.leafText.contains('\uFFFC'), isFalse);
+        final Rect wordRect = leaf.textRangeRect(0, 4)!;
+        final Rect sRect = leaf.textRangeRect(4, 5)!;
+        final TextBox unshiftedS = markdownTextLayoutOf(leaf)!
+            .boxesForRange(4, 5)
+            .single;
+        expect(sRect.right, lessThanOrEqualTo(wordRect.left + 2.0));
+        expect(sRect.top, lessThan(unshiftedS.top));
       },
     );
 
