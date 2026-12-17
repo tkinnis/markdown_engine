@@ -1698,7 +1698,7 @@ void main() {
   });
 
   group('footnote back-link preserved on anchor-only body', () {
-    // Mutation: inlineLeafFor ignores trailingSpans -> '[^1]: <a id="x"></a>'
+    // Mutation: inlineLeafFor ignores the back-link run -> '[^1]: <a id="x"></a>'
     // collapses to a lineless box and drops the '↩' back-link.
     testWidgets(
       'footnote with anchor-only body renders its back-link on one line and lands anchor',
@@ -1737,8 +1737,13 @@ void main() {
           find.byType(LinelessMarkdownInlines, skipOffstage: false),
           findsNothing,
         );
-        expect(find.text('↩\uFE0E'), findsOneWidget);
-        expect(tester.getSize(find.text('↩\uFE0E')).height, greaterThan(0.0));
+        final Finder backLink = find.byWidgetPredicate(
+          (Widget w) =>
+              w is RichText &&
+              w.text.toPlainText(includeSemanticsLabels: false) == '↩',
+        );
+        expect(backLink, findsOneWidget);
+        expect(tester.getSize(backLink).height, greaterThan(0.0));
       },
     );
   });

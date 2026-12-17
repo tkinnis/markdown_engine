@@ -328,8 +328,6 @@ final class MarkdownBlockMetrics {
     this.footnoteFontScale = 0.9,
     this.footnoteGutterWidth = 24.0,
     this.footnoteGutterGap = 8.0,
-    this.footnoteFirstBacklinkGap = 5.0,
-    this.footnoteRepeatBacklinkGap = 6.0,
     this.footnoteTrailingWrapTopGap = 2.0,
     this.minNestedContentEm = 12.0,
   });
@@ -452,13 +450,8 @@ final class MarkdownBlockMetrics {
   /// Horizontal gap between the footnote ordinal gutter and body content.
   final double footnoteGutterGap;
 
-  /// Leading gap before the first inline footnote back-link arrow.
-  final double footnoteFirstBacklinkGap;
-
-  /// Leading gap before subsequent footnote back-link arrows and wrap spacing.
-  final double footnoteRepeatBacklinkGap;
-
-  /// Top spacing before wrapped back-links under non-paragraph footnote bodies.
+  /// Top spacing before the back-link line under a footnote definition whose
+  /// last block is not a paragraph.
   final double footnoteTrailingWrapTopGap;
 
   /// Minimum readable content width, in multiples of
@@ -512,8 +505,6 @@ final class MarkdownBlockMetrics {
     double? footnoteFontScale,
     double? footnoteGutterWidth,
     double? footnoteGutterGap,
-    double? footnoteFirstBacklinkGap,
-    double? footnoteRepeatBacklinkGap,
     double? footnoteTrailingWrapTopGap,
     double? minNestedContentEm,
   }) {
@@ -571,10 +562,6 @@ final class MarkdownBlockMetrics {
       footnoteFontScale: footnoteFontScale ?? this.footnoteFontScale,
       footnoteGutterWidth: footnoteGutterWidth ?? this.footnoteGutterWidth,
       footnoteGutterGap: footnoteGutterGap ?? this.footnoteGutterGap,
-      footnoteFirstBacklinkGap:
-          footnoteFirstBacklinkGap ?? this.footnoteFirstBacklinkGap,
-      footnoteRepeatBacklinkGap:
-          footnoteRepeatBacklinkGap ?? this.footnoteRepeatBacklinkGap,
       footnoteTrailingWrapTopGap:
           footnoteTrailingWrapTopGap ?? this.footnoteTrailingWrapTopGap,
       minNestedContentEm: minNestedContentEm ?? this.minNestedContentEm,
@@ -750,16 +737,6 @@ final class MarkdownBlockMetrics {
         b.footnoteGutterGap,
         t,
       ),
-      footnoteFirstBacklinkGap: _lerpDouble(
-        a.footnoteFirstBacklinkGap,
-        b.footnoteFirstBacklinkGap,
-        t,
-      ),
-      footnoteRepeatBacklinkGap: _lerpDouble(
-        a.footnoteRepeatBacklinkGap,
-        b.footnoteRepeatBacklinkGap,
-        t,
-      ),
       footnoteTrailingWrapTopGap: _lerpDouble(
         a.footnoteTrailingWrapTopGap,
         b.footnoteTrailingWrapTopGap,
@@ -814,8 +791,6 @@ final class MarkdownBlockMetrics {
           footnoteFontScale == other.footnoteFontScale &&
           footnoteGutterWidth == other.footnoteGutterWidth &&
           footnoteGutterGap == other.footnoteGutterGap &&
-          footnoteFirstBacklinkGap == other.footnoteFirstBacklinkGap &&
-          footnoteRepeatBacklinkGap == other.footnoteRepeatBacklinkGap &&
           footnoteTrailingWrapTopGap == other.footnoteTrailingWrapTopGap &&
           minNestedContentEm == other.minNestedContentEm;
 
@@ -860,8 +835,6 @@ final class MarkdownBlockMetrics {
       footnoteFontScale,
       footnoteGutterWidth,
       footnoteGutterGap,
-      footnoteFirstBacklinkGap,
-      footnoteRepeatBacklinkGap,
       footnoteTrailingWrapTopGap,
       minNestedContentEm,
     ),
@@ -3631,6 +3604,10 @@ final class MarkdownThemeData {
       codeFontFamily,
       fallbacks: defaultCodeFontFallback,
     );
+    final String backLinkFont = _formatCssFontFamily(
+      codeFontFamily,
+      fallbacks: withSymbolFallback(defaultCodeFontFallback),
+    );
 
     css.writeln('body, .markdown-body {');
     css.writeln('  color: var(--md-fg);');
@@ -3889,9 +3866,13 @@ final class MarkdownThemeData {
     css.writeln('[data-footnote-ref]::after { content: "]"; }');
     css.writeln('.footnote-backref {');
     css.writeln('  color: var(--md-link);');
-    css.writeln(
-      '  margin-inline-start: ${_cssPx(bm.footnoteFirstBacklinkGap)};',
-    );
+    css.writeln('  font-family: $backLinkFont;');
+    css.writeln('}');
+    css.writeln('.footnote-backref sup {');
+    css.writeln('  font-family: $bodyFont;');
+    css.writeln('}');
+    css.writeln('.footnotes ol ul {');
+    css.writeln('  display: inline-block;');
     css.writeln('}');
 
     css.writeln('mark {');

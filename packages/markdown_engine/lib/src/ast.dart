@@ -9018,7 +9018,8 @@ String formatFootnoteBackrefs(int referenceCount) {
 }
 
 /// Where a footnote definition's back-reference links sit relative to its body.
-@internal
+///
+/// Rendered text and the Flutter renderer both read this one rule.
 enum FootnoteBackrefPlacement {
   /// Appended to the definition's trailing [ParagraphNode].
   joinLastParagraph,
@@ -9031,7 +9032,6 @@ enum FootnoteBackrefPlacement {
 }
 
 /// Returns where [def]'s back-reference links sit relative to its body blocks.
-@internal
 FootnoteBackrefPlacement footnoteBackrefPlacement(FootnoteDefinitionNode def) {
   final List<MarkdownBlockNode> children = rawFootnoteDefChildren(def);
   if (children.isEmpty) {
@@ -9047,7 +9047,6 @@ FootnoteBackrefPlacement footnoteBackrefPlacement(FootnoteDefinitionNode def) {
 /// Returns `true` only when [footnoteBackrefPlacement] returns
 /// [FootnoteBackrefPlacement.joinLastParagraph] and the trailing paragraph's
 /// inlines draw a line box under [resolveHtml] and [softBreakAsHardBreak].
-@internal
 bool footnoteBackrefLeadingSpace(
   FootnoteDefinitionNode def, {
   bool resolveHtml = false,

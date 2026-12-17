@@ -682,22 +682,6 @@ void main() {
                   m.copyWith(footnoteGutterGap: v),
             ),
             _doubleField(
-              'footnoteFirstBacklinkGap',
-              5.0,
-              8.0,
-              (MarkdownBlockMetrics m) => m.footnoteFirstBacklinkGap,
-              (MarkdownBlockMetrics m, double v) =>
-                  m.copyWith(footnoteFirstBacklinkGap: v),
-            ),
-            _doubleField(
-              'footnoteRepeatBacklinkGap',
-              6.0,
-              10.0,
-              (MarkdownBlockMetrics m) => m.footnoteRepeatBacklinkGap,
-              (MarkdownBlockMetrics m, double v) =>
-                  m.copyWith(footnoteRepeatBacklinkGap: v),
-            ),
-            _doubleField(
               'footnoteTrailingWrapTopGap',
               2.0,
               6.0,
@@ -706,7 +690,7 @@ void main() {
                   m.copyWith(footnoteTrailingWrapTopGap: v),
             ),
           ];
-      expect(blockFields, hasLength(39));
+      expect(blockFields, hasLength(37));
       _verifyFieldContracts<MarkdownBlockMetrics>(
         className: 'MarkdownBlockMetrics',
         defaults: const MarkdownBlockMetrics(),
@@ -2746,10 +2730,10 @@ void main() {
         await tester.pump();
 
         final Finder ordinalFinder = find.text('1.');
-        final MarkdownRichText ordinal = tester.widget<MarkdownRichText>(
+        final FastMarkdownText ordinal = tester.widget<FastMarkdownText>(
           ordinalFinder,
         );
-        expect(ordinal.textAlign, TextAlign.end);
+        expect(ordinal.resolvedTextAlign, TextAlign.end);
         final SizedBox gutterBox = tester.widget<SizedBox>(
           find
               .ancestor(of: ordinalFinder, matching: find.byType(SizedBox))

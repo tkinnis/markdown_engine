@@ -451,7 +451,13 @@ Future<void> _decodeGoldenImages(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
-String _makeSolidPngDataUri(int r, int g, int b) {
+String _makeSolidPngDataUri(
+  int r,
+  int g,
+  int b, {
+  int width = 1,
+  int height = 1,
+}) {
   int crc32(List<int> type, List<int> data) {
     int crc = 0xFFFFFFFF;
     for (final int byte in type) {
@@ -489,15 +495,24 @@ String _makeSolidPngDataUri(int r, int g, int b) {
   final BytesBuilder out = BytesBuilder(copy: false);
   out.add(const <int>[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
   final ByteData ihdr = ByteData(13)
-    ..setUint32(0, 1)
-    ..setUint32(4, 1)
+    ..setUint32(0, width)
+    ..setUint32(4, height)
     ..setUint8(8, 8)
     ..setUint8(9, 2)
     ..setUint8(10, 0)
     ..setUint8(11, 0)
     ..setUint8(12, 0);
   writeChunk(out, 'IHDR', ihdr.buffer.asUint8List());
-  writeChunk(out, 'IDAT', zlib.encode(<int>[0, r, g, b]));
+  writeChunk(
+    out,
+    'IDAT',
+    zlib.encode(<int>[
+      for (int y = 0; y < height; y++) ...<int>[
+        0,
+        for (int x = 0; x < width; x++) ...<int>[r, g, b],
+      ],
+    ]),
+  );
   writeChunk(out, 'IEND', const <int>[]);
   return 'data:image/png;base64,${base64Encode(out.toBytes())}';
 }
@@ -522,6 +537,31 @@ top & absbottom: <img src="$accent" width="20" height="20" align="top" alt="top"
 top then absbottom: <img src="$accent" width="56" height="56" align="top" alt="top80"> <img src="$teal" width="84" height="84" align="absbottom" alt="bot120"> text
 
 absbottom then top: <img src="$teal" width="84" height="84" align="absbottom" alt="bot120"> <img src="$accent" width="56" height="56" align="top" alt="top80"> text
+''';
+}
+
+String _buildFootnoteImageLastGoldenMarkdown() {
+  final String image = _makeSolidPngDataUri(
+    0x3B,
+    0x82,
+    0xF6,
+    width: 48,
+    height: 32,
+  );
+  return '''
+# Footnote Back-Links
+
+An image-only note[^img] cited twice[^img], a note ending in code[^code], and an empty note[^empty].
+
+[^img]: ![]($image)
+
+[^code]: The note ends in a code block.
+
+    ```text
+    code
+    ```
+
+[^empty]:
 ''';
 }
 
@@ -1112,6 +1152,33 @@ void main() {
         'goldens/inline_images_valign_dark.png',
       );
     });
+
+    // Mutation that must redden these goldens: restore the standalone-media
+    // exception (the image-only note's back-links then leave the image's
+    // line), keep a gap widget before each back-link, or draw the arrow in
+    // the body family.
+    for (final bool isDark in <bool>[false, true]) {
+      final String name = 'footnote_image_last_${isDark ? 'dark' : 'light'}';
+      testWidgets(name, (WidgetTester tester) async {
+        addTearDown(MarkdownBuiltInRenderers.clearCaches);
+        addTearDown(MarkdownBuiltInRenderers.dispose);
+
+        await _pumpGoldenDocument(
+          tester,
+          markdown: _buildFootnoteImageLastGoldenMarkdown(),
+          viewportSize: const Size(640.0, 360.0),
+          isDark: isDark,
+          options: const MarkdownOptions(
+            urlPolicy: MarkdownUrlPolicy.strict(allowSafeImageDataUrls: true),
+          ),
+        );
+        await _decodeGoldenImages(tester);
+        await _expectGolden(
+          find.byKey(const Key('golden-root')),
+          'goldens/$name.png',
+        );
+      });
+    }
 
     testWidgets('mermaid_viewer_light', (WidgetTester tester) async {
       // Mutation that must redden this golden: omit the expanded modal route

@@ -1318,7 +1318,31 @@ void detailsAndAnchorTests() {
         );
         expect(controller.isDetailsOpen('holder'), isFalse);
 
-        await tester.tap(find.text('↩︎'));
+        final RenderParagraph notePara = tester.renderObject<RenderParagraph>(
+          find
+              .byWidgetPredicate(
+                (Widget w) =>
+                    w is RichText &&
+                    w.text
+                        .toPlainText(includeSemanticsLabels: false)
+                        .contains('↩'),
+              )
+              .first,
+        );
+        final int arrowAt = notePara.text
+            .toPlainText(includeSemanticsLabels: false)
+            .indexOf('↩');
+        await tester.tapAt(
+          notePara.localToGlobal(
+            notePara
+                .getBoxesForSelection(
+                  TextSelection(baseOffset: arrowAt, extentOffset: arrowAt + 1),
+                )
+                .first
+                .toRect()
+                .center,
+          ),
+        );
         await _settle(tester);
         expect(controller.isDetailsOpen('holder'), isTrue);
         expect(find.textContaining('[1]', findRichText: true), findsOneWidget);

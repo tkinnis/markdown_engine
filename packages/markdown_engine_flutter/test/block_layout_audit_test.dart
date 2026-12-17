@@ -2595,103 +2595,167 @@ void main() {
   });
 
   group('Group 14 — Repeat footnote back-link superscripts', () {
+    // The paragraph holding the back-link arrows, its plain text, and each
+    // arrow's offset in that text.
+    ({RenderParagraph paragraph, String plain, List<int> arrows}) backLinkRun(
+      WidgetTester tester,
+    ) {
+      final Set<RenderObject> seen = Set<RenderObject>.identity();
+      final RenderParagraph paragraph = <RenderParagraph>[
+        for (final RenderObject ro in tester.allRenderObjects)
+          if (seen.add(ro) &&
+              ro is RenderParagraph &&
+              ro.text.toPlainText(includeSemanticsLabels: false).contains('↩'))
+            ro,
+      ].single;
+      final String plain = paragraph.text.toPlainText(
+        includeSemanticsLabels: false,
+      );
+      return (
+        paragraph: paragraph,
+        plain: plain,
+        arrows: <int>[
+          for (int i = 0; i < plain.length; i++)
+            if (plain[i] == '↩') i,
+        ],
+      );
+    }
+
+    Rect boxOf(RenderParagraph paragraph, int start, int end) => paragraph
+        .getBoxesForSelection(
+          TextSelection(baseOffset: start, extentOffset: end),
+        )
+        .first
+        .toRect();
+
+    TextStyle styleOfText(InlineSpan root, String text) {
+      TextStyle? found;
+      void visit(InlineSpan span, TextStyle inherited) {
+        if (span is! TextSpan || found != null) {
+          return;
+        }
+        final TextStyle style = span.style == null
+            ? inherited
+            : inherited.merge(span.style);
+        if (span.text == text) {
+          found = style;
+          return;
+        }
+        for (final InlineSpan child in span.children ?? const <InlineSpan>[]) {
+          visit(child, style);
+        }
+      }
+
+      visit(root, const TextStyle());
+      return found!;
+    }
+
     testWidgets(
       'renders repeat back-link occurrence as superscript digit with indexed semantics label',
       (WidgetTester tester) async {
-        // Mutation: render '↩\uFE0E$occurrence' in a single Text at
-        // noteTheme.fontSize with semanticLabel 'Back to footnote reference 1'
-        // -> fails superscript font-size/offset and '1-2' semantics checks.
-        final String fnMd = _readCorpusFile(
-          'corpus/github/inputs/footnote-case-insensitive-label.md',
-        );
-        await tester.pumpWidget(
-          _wrapViewport(
-            size: const Size(600.0, 400.0),
-            child: MarkdownView(
-              fnMd,
-              options: const MarkdownOptions(
-                footnoteLabelMatching: MarkdownFootnoteLabelMatching.normalized,
+        // Mutation: draw the occurrence number at the arrow's size on the
+        // arrow's baseline, or label the repeat back-link like the first
+        // -> fails the script-size, raise and '1-2' semantics checks.
+        final SemanticsHandle semantics = tester.ensureSemantics();
+        try {
+          final String fnMd = _readCorpusFile(
+            'corpus/github/inputs/footnote-case-insensitive-label.md',
+          );
+          await tester.pumpWidget(
+            _wrapViewport(
+              size: const Size(600.0, 400.0),
+              child: MarkdownView(
+                fnMd,
+                options: const MarkdownOptions(
+                  footnoteLabelMatching:
+                      MarkdownFootnoteLabelMatching.normalized,
+                ),
+                padding: EdgeInsets.zero,
+                theme: lightTheme,
               ),
-              padding: EdgeInsets.zero,
-              theme: lightTheme,
             ),
-          ),
-        );
-        await tester.pump();
-        expect(tester.takeException(), isNull);
+          );
+          await tester.pump();
+          expect(tester.takeException(), isNull);
 
-        expect(find.text('↩\uFE0E2'), findsNothing);
-        expect(find.text('↩\uFE0E'), findsNWidgets(2));
-        expect(find.text('2'), findsOneWidget);
+          final double noteFontSize =
+              lightTheme.fontSize * lightTheme.blockMetrics.footnoteFontScale;
+          void expectRaisedRepeat(String label) {
+            final ({RenderParagraph paragraph, String plain, List<int> arrows})
+            run = backLinkRun(tester);
+            expect(run.plain, endsWith('↩ ↩2'), reason: label);
+            expect(run.arrows, hasLength(2), reason: label);
+            expect(
+              styleOfText(run.paragraph.text, '2').fontSize,
+              closeTo(
+                noteFontSize * lightTheme.chromeMetrics.scriptFontScale,
+                0.01,
+              ),
+              reason: label,
+            );
+            final double firstArrowTop = boxOf(
+              run.paragraph,
+              run.arrows.first,
+              run.arrows.first + 1,
+            ).top;
+            final double repeatArrowTop = boxOf(
+              run.paragraph,
+              run.arrows.last,
+              run.arrows.last + 1,
+            ).top;
+            final double digitTop = boxOf(
+              run.paragraph,
+              run.arrows.last + 1,
+              run.arrows.last + 2,
+            ).top;
+            expect(
+              (firstArrowTop - repeatArrowTop).abs(),
+              lessThanOrEqualTo(0.5),
+              reason: label,
+            );
+            expect(digitTop, lessThan(repeatArrowTop - 1.0), reason: label);
+            expect(
+              find.semantics.byLabel('Back to footnote reference 1-2'),
+              findsOne,
+              reason: label,
+            );
+          }
 
-        final Text digitWidget = tester.widget<Text>(find.text('2'));
-        final double noteFontSize =
-            lightTheme.fontSize * lightTheme.blockMetrics.footnoteFontScale;
-        expect(
-          digitWidget.style?.fontSize,
-          closeTo(
-            noteFontSize * lightTheme.chromeMetrics.footnoteRefFontScale,
-            0.01,
-          ),
-        );
+          expectRaisedRepeat('paragraph last');
+          expect(
+            find.semantics.byLabel('Back to footnote reference 1'),
+            findsOne,
+          );
 
-        final double firstArrowTop = tester
-            .getTopLeft(find.text('↩\uFE0E').first)
-            .dy;
-        final double repeatArrowTop = tester
-            .getTopLeft(find.text('↩\uFE0E').last)
-            .dy;
-        final double digitTop = tester.getTopLeft(find.text('2')).dy;
-        expect((firstArrowTop - repeatArrowTop).abs(), lessThanOrEqualTo(0.5));
-        expect(digitTop, lessThan(repeatArrowTop - 1.0));
-
-        expect(
-          find.bySemanticsLabel('Back to footnote reference 1'),
-          findsOneWidget,
-        );
-        expect(
-          find.bySemanticsLabel('Back to footnote reference 1-2'),
-          findsOneWidget,
-        );
-
-        // Non-paragraph footnote ending with a code block uses the Wrap
-        // fallback and still renders superscript repeat back-links cleanly.
-        const String nonParaFnMd =
-            'Ref[^1] and again[^1].\n\n'
-            '[^1]: Intro.\n\n'
-            '    ```dart\n'
-            '    void main() {}\n'
-            '    ```\n';
-        await tester.pumpWidget(
-          _wrapViewport(
-            size: const Size(600.0, 400.0),
-            child: const MarkdownView(
-              nonParaFnMd,
-              padding: EdgeInsets.zero,
-              theme: lightTheme,
+          // A footnote ending with a code block draws its back-links as a line
+          // of their own below it, with the same raised repeat number.
+          const String nonParaFnMd =
+              'Ref[^1] and again[^1].\n\n'
+              '[^1]: Intro.\n\n'
+              '    ```dart\n'
+              '    void main() {}\n'
+              '    ```\n';
+          await tester.pumpWidget(
+            _wrapViewport(
+              size: const Size(600.0, 400.0),
+              child: const MarkdownView(
+                nonParaFnMd,
+                padding: EdgeInsets.zero,
+                theme: lightTheme,
+              ),
             ),
-          ),
-        );
-        await tester.pump();
-        expect(tester.takeException(), isNull);
-        expect(find.text('↩\uFE0E2'), findsNothing);
-        expect(find.text('↩\uFE0E'), findsNWidgets(2));
-        expect(find.text('2'), findsOneWidget);
-        final double wrapFirstTop = tester
-            .getTopLeft(find.text('↩\uFE0E').first)
-            .dy;
-        final double wrapRepeatTop = tester
-            .getTopLeft(find.text('↩\uFE0E').last)
-            .dy;
-        expect((wrapFirstTop - wrapRepeatTop).abs(), lessThanOrEqualTo(0.5));
-        expect(
-          tester.getTopLeft(find.text('2')).dy,
-          lessThan(wrapRepeatTop - 1.0),
-        );
-        expect(
-          find.bySemanticsLabel('Back to footnote reference 1-2'),
-          findsOneWidget,
-        );
+          );
+          await tester.pump();
+          expect(tester.takeException(), isNull);
+          expectRaisedRepeat('code block last');
+          expect(
+            backLinkRun(tester).plain,
+            '↩ ↩2',
+            reason: 'the back-link line holds only the back-links',
+          );
+        } finally {
+          semantics.dispose();
+        }
       },
     );
   });

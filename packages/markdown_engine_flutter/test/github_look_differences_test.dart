@@ -75,11 +75,6 @@ const Map<String, List<_WeightSite>> _expectedWeightLiterals =
           "? '▾'",
           'disclosure chevron, drawn only beside a summary',
         ),
-        _WeightSite(
-          'w600',
-          'final TextStyle arrowStyle',
-          'footnote back-link arrow, drawn only in a footnote definition',
-        ),
       ],
       'lib/src/inline_renderer.dart': <_WeightSite>[
         _WeightSite(

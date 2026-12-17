@@ -382,10 +382,11 @@ void main() {
     );
 
     testWidgets(
-      'rtl-footnote-backlink-gap places ordinal gutter on right with TextAlign.end and mirrors backlink gap',
+      'rtl-footnote-backlink-gap places ordinal gutter on right with TextAlign.end and keeps the back-link in the note text run',
       (WidgetTester tester) async {
         // Mutation that must fail this test: keeping TextAlign.right on
-        // footnote ordinals or EdgeInsets.only(left: 5.0) on inline backlinks.
+        // footnote ordinals, or a gap widget before the back-link instead of
+        // the space in the note's text.
         final String fixture = _readGithubFixture(
           'rtl-footnote-backlink-gap.md',
         );
@@ -401,26 +402,36 @@ void main() {
         await tester.pump();
 
         final Finder ordinalFinder = find.text('1.');
-        final MarkdownRichText ordinalWidget = tester.widget<MarkdownRichText>(
+        final FastMarkdownText ordinalWidget = tester.widget<FastMarkdownText>(
           ordinalFinder,
         );
-        expect(ordinalWidget.textAlign, TextAlign.end);
+        expect(ordinalWidget.resolvedTextAlign, TextAlign.end);
 
+        final Set<RenderObject> seen = Set<RenderObject>.identity();
+        final RenderParagraph note = <RenderParagraph>[
+          for (final RenderObject ro in tester.allRenderObjects)
+            if (seen.add(ro) &&
+                ro is RenderParagraph &&
+                ro.text
+                    .toPlainText(includeSemanticsLabels: false)
+                    .contains('↩'))
+              ro,
+        ].single;
+        final String plain = note.text.toPlainText(
+          includeSemanticsLabels: false,
+        );
+        expect(plain, endsWith(' ↩'));
+        expect(plain, isNot(contains('\uFFFC')));
+        final int arrowAt = plain.lastIndexOf('↩');
+        final Rect backlinkRect = note
+            .getBoxesForSelection(
+              TextSelection(baseOffset: arrowAt, extentOffset: arrowAt + 1),
+            )
+            .first
+            .toRect()
+            .shift(note.localToGlobal(Offset.zero));
         final Rect ordinalRect = tester.getRect(ordinalFinder);
-        final Finder backlinkFinder = find.text('↩\uFE0E');
-        final Rect backlinkRect = tester.getRect(backlinkFinder);
         expect(ordinalRect.left, greaterThan(backlinkRect.right));
-
-        final Padding backlinkPadding = tester.widget<Padding>(
-          find
-              .ancestor(of: backlinkFinder, matching: find.byType(Padding))
-              .first,
-        );
-        final EdgeInsets resolvedGap = backlinkPadding.padding.resolve(
-          TextDirection.rtl,
-        );
-        expect(resolvedGap.right, 5.0);
-        expect(resolvedGap.left, 0.0);
       },
     );
 

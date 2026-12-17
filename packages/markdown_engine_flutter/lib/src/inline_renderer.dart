@@ -951,20 +951,21 @@ bool _nodeContainsFloatedMedia(MarkdownInlineNode node) => switch (node) {
 
 /// Returns a chrome-only [LinelessMarkdownInlines] box (wrapped directly in
 /// [MarkdownAnchorTarget] when [controller] is non-null and [nodes] contain
-/// inline anchor targets) when [nodes] and [trailingSpans] draw no text line,
-/// or `null` when the caller should build its text leaf.
+/// inline anchor targets) when [nodes] draw no text line and no
+/// [backLinkRun] follows them, or `null` when the caller should build its text
+/// leaf.
 Widget? inlineLeafFor(
   BuildContext context, {
   required List<MarkdownInlineNode> nodes,
   FastTextChrome chrome = FastTextChrome.none,
-  List<InlineSpan>? trailingSpans,
+  FootnoteBackLinkRun? backLinkRun,
   MarkdownController? controller,
   MarkdownRenderEnvironment? environment,
   bool resolveHtml = false,
   bool lowercaseAuthorIds = false,
   bool softBreakAsHardBreak = false,
 }) {
-  if ((trailingSpans != null && trailingSpans.isNotEmpty) ||
+  if (backLinkRun != null ||
       inlinesDrawLine(
         nodes,
         resolveHtml: resolveHtml,
@@ -1134,7 +1135,8 @@ void _collectLinelessAnchorSlugs(
 
 /// Renders a list of [MarkdownInlineNode]s using [inlineLeafFor] when no line
 /// is drawn, [FastMarkdownText] when [nodes] contains only simple text/style
-/// inlines and [trailingSpans] is empty, or [MarkdownInlineText] otherwise.
+/// inlines and no [backLinkRun] follows them, or [MarkdownInlineText]
+/// otherwise.
 ///
 /// [chrome] is what the lineless or fast leaf draws around the text; the
 /// [MarkdownInlineText] fallback applies only its content padding and its
@@ -1153,7 +1155,7 @@ Widget buildFastOrRichInlineText(
   MarkdownRenderEnvironment? environment,
   TextStyle? effectiveStyleOverride,
   FastTextChrome chrome = FastTextChrome.none,
-  List<InlineSpan>? trailingSpans,
+  FootnoteBackLinkRun? backLinkRun,
   SourceSpan? positionSpan,
   bool resolveHtml = false,
   bool lowercaseAuthorIds = false,
@@ -1164,7 +1166,7 @@ Widget buildFastOrRichInlineText(
     context,
     nodes: nodes,
     chrome: chrome,
-    trailingSpans: trailingSpans,
+    backLinkRun: backLinkRun,
     controller: controller,
     environment: environment,
     resolveHtml: resolveHtml,
@@ -1174,8 +1176,7 @@ Widget buildFastOrRichInlineText(
   if (lineless != null) {
     return lineless;
   }
-  if ((trailingSpans == null || trailingSpans.isEmpty) &&
-      canBuildFastSimpleInlines(nodes)) {
+  if (backLinkRun == null && canBuildFastSimpleInlines(nodes)) {
     final MarkdownRenderEnvironment env =
         environment ?? MarkdownRenderEnvironment.resolve(context);
     final TextStyle effectiveStyle =
@@ -1214,7 +1215,7 @@ Widget buildFastOrRichInlineText(
     remoteImagesApproved: remoteImagesApproved,
     onRequestLoadRemoteImages: onRequestLoadRemoteImages,
     environment: environment,
-    trailingSpans: trailingSpans,
+    backLinkRun: backLinkRun,
     positionSpan: positionSpan,
     resolveHtml: resolveHtml,
     lowercaseAuthorIds: lowercaseAuthorIds,
@@ -1243,6 +1244,37 @@ Widget buildFastOrRichInlineText(
   return wrapped;
 }
 
+/// The back-links of one footnote definition, drawn by [MarkdownInlineText]
+/// in the text run of the definition's last paragraph or of a line of their
+/// own.
+@immutable
+final class FootnoteBackLinkRun {
+  /// Creates a [FootnoteBackLinkRun].
+  const FootnoteBackLinkRun({
+    required this.label,
+    required this.index,
+    required this.count,
+    required this.leadingSpace,
+    required this.onNavigate,
+  }) : assert(count > 0);
+
+  /// The definition's label, which keys each back-link's recognizer.
+  final String label;
+
+  /// The definition's number, read in each back-link's spoken label.
+  final int index;
+
+  /// How many back-links the run draws: one per reference to the definition.
+  final int count;
+
+  /// Whether a space precedes the first back-link, as it does after a
+  /// paragraph that draws a line.
+  final bool leadingSpace;
+
+  /// Navigates to the reference of the given 1-based occurrence.
+  final void Function(int occurrence) onNavigate;
+}
+
 /// Internal rich-text widget rendering a list of [MarkdownInlineNode]s while
 /// owning and cleanly disposing all created [TapGestureRecognizer]s.
 final class MarkdownInlineText extends StatefulWidget {
@@ -1259,7 +1291,7 @@ final class MarkdownInlineText extends StatefulWidget {
     this.remoteImagesApproved = false,
     this.onRequestLoadRemoteImages,
     this.environment,
-    this.trailingSpans,
+    this.backLinkRun,
     this.positionSpan,
     this.resolveHtml = false,
     this.lowercaseAuthorIds = false,
@@ -1297,8 +1329,9 @@ final class MarkdownInlineText extends StatefulWidget {
   /// Optional pre-resolved ambient environment hoisted by the enclosing view.
   final MarkdownRenderEnvironment? environment;
 
-  /// Optional spans appended inline at the end of rendered [nodes].
-  final List<InlineSpan>? trailingSpans;
+  /// The footnote back-links drawn at the end of [nodes], in the same text
+  /// run.
+  final FootnoteBackLinkRun? backLinkRun;
 
   /// Optional enclosing block [SourceSpan] invalidating the inline render cache
   /// across position shifts when [nodes] is reused across shifts under
@@ -2214,12 +2247,10 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
   Widget build(BuildContext context) {
     final MarkdownRenderEnvironment env =
         widget.environment ?? MarkdownRenderEnvironment.resolve(context);
-    final List<InlineSpan>? trailingSpans = widget.trailingSpans;
-    final bool hasTrailingSpans =
-        trailingSpans != null && trailingSpans.isNotEmpty;
+    final FootnoteBackLinkRun? backLinkRun = widget.backLinkRun;
 
     final Widget? cached = _cachedRichText;
-    if (!hasTrailingSpans &&
+    if (backLinkRun == null &&
         cached != null &&
         identical(widget.nodes, _cachedNodes) &&
         widget.baseStyle == _cachedBaseStyle &&
@@ -2270,15 +2301,17 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       acc: acc,
     );
     acc.finish();
-    final List<InlineSpan> effectiveSpans;
-    if (hasTrailingSpans) {
-      effectiveSpans = List<InlineSpan>.of(spans)..addAll(trailingSpans);
-      if (trailingSpans.any((InlineSpan span) => span is WidgetSpan)) {
-        acc.hasWidgetSpan = true;
-      }
-    } else {
-      effectiveSpans = spans;
-    }
+    final List<InlineSpan> effectiveSpans = backLinkRun == null
+        ? spans
+        : (List<InlineSpan>.of(spans)..addAll(
+            _footnoteBackLinkSpans(
+              backLinkRun,
+              effectiveStyle,
+              recognizerPool: pool,
+              nextRecognizers: nextRecognizers,
+              acc: acc,
+            ),
+          ));
 
     if (pool != null) {
       for (final List<TapGestureRecognizer> unused in pool.values) {
@@ -2323,7 +2356,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         env: env,
       );
     }
-    _cachedRichText = hasTrailingSpans ? null : built;
+    _cachedRichText = backLinkRun == null ? built : null;
     _cachedNodes = widget.nodes;
     _cachedBaseStyle = widget.baseStyle;
     _cachedTheme = widget.theme;
@@ -3715,6 +3748,91 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           ? linkChildren
           : <InlineSpan>[anchorSpan, ...linkChildren],
     );
+  }
+
+  /// The back-link run of a footnote definition, drawn after its last
+  /// paragraph's text or as a line of its own: `' '` when [run] leads with a
+  /// space, then per occurrence an arrow, its raised occurrence number from
+  /// the second on, and a `' '` before each later occurrence.
+  ///
+  /// Every span is plain text, so the run's text is the rendered text's
+  /// back-link string, breaks and collapses as text, and is found and
+  /// selected as text. Each occurrence records one [InlineControlKind.backLink]
+  /// control over its arrow and number, and each number one shifted run.
+  /// [bodyStyle] is the note's resolved body style; the spaces take it from
+  /// the paragraph root.
+  List<InlineSpan> _footnoteBackLinkSpans(
+    FootnoteBackLinkRun run,
+    TextStyle bodyStyle, {
+    required Map<String, List<TapGestureRecognizer>>? recognizerPool,
+    required List<_TrackedRecognizer> nextRecognizers,
+    required _InlineBuildAccumulator acc,
+  }) {
+    final MarkdownThemeData theme = widget.theme;
+    final MarkdownChromeMetrics chrome = theme.chromeMetrics;
+    final double noteSize = bodyStyle.fontSize ?? theme.fontSize;
+    final TextStyle arrowStyle = bodyStyle.copyWith(
+      color: theme.effectiveLinkColor,
+      fontSize: noteSize,
+      fontFamily: theme.effectiveCodeFontFamily,
+      fontFamilyFallback: withSymbolFallback(
+        MarkdownThemeData.defaultCodeFontFallback,
+      ),
+      decoration: TextDecoration.none,
+    );
+    final TextStyle numberStyle = bodyStyle.copyWith(
+      color: theme.effectiveLinkColor,
+      fontSize: noteSize * chrome.scriptFontScale,
+      decoration: TextDecoration.none,
+    );
+    final List<InlineSpan> spans = <InlineSpan>[
+      if (run.leadingSpace) const TextSpan(text: ' '),
+    ];
+    for (int occurrence = 1; occurrence <= run.count; occurrence++) {
+      if (occurrence > 1) {
+        spans.add(const TextSpan(text: ' '));
+      }
+      void activate() => run.onNavigate(occurrence);
+      final TapGestureRecognizer recognizer = _acquireRecognizer(
+        'backref:${run.label}:$occurrence',
+        activate,
+        recognizerPool,
+        nextRecognizers,
+      );
+      final TextSpan arrow = TextSpan(
+        text: '↩',
+        style: arrowStyle,
+        recognizer: recognizer,
+        mouseCursor: SystemMouseCursors.click,
+      );
+      final TextSpan? number = occurrence > 1
+          ? TextSpan(
+              text: '$occurrence',
+              style: numberStyle,
+              recognizer: recognizer,
+              mouseCursor: SystemMouseCursors.click,
+            )
+          : null;
+      if (number != null) {
+        acc.recordShift(
+          number,
+          factor: -chrome.superscriptOffsetFactor,
+          baseFontSize: noteSize,
+        );
+      }
+      final TextSpan link = TextSpan(children: <InlineSpan>[arrow, ?number]);
+      acc.recordControl(
+        link,
+        kind: InlineControlKind.backLink,
+        key: '${run.label}:$occurrence',
+        onActivate: activate,
+        semanticsLabel: occurrence == 1
+            ? 'Back to footnote reference ${run.index}'
+            : 'Back to footnote reference ${run.index}-$occurrence',
+      );
+      spans.add(link);
+    }
+    return spans;
   }
 
   TextSpan _buildFootnoteRefSpan(

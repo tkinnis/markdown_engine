@@ -29,6 +29,34 @@ import 'package:markdown_engine_flutter/src/text_layout.dart'
     show MarkdownTextLayout;
 import 'package:tex_math_flutter/tex_math_flutter.dart' show TexMath;
 
+/// The global rectangle of every footnote back-link arrow in the render tree,
+/// in the order the tree lists the paragraphs that hold them.
+List<Rect> _backLinkArrowRects(WidgetTester tester) {
+  final Set<RenderObject> seen = Set<RenderObject>.identity();
+  final List<Rect> rects = <Rect>[];
+  for (final RenderObject ro in tester.allRenderObjects) {
+    if (!seen.add(ro) || ro is! RenderParagraph) {
+      continue;
+    }
+    final String plain = ro.text.toPlainText(includeSemanticsLabels: false);
+    for (int i = 0; i < plain.length; i++) {
+      if (plain[i] != '↩') {
+        continue;
+      }
+      rects.add(
+        ro
+            .getBoxesForSelection(
+              TextSelection(baseOffset: i, extentOffset: i + 1),
+            )
+            .first
+            .toRect()
+            .shift(ro.localToGlobal(Offset.zero)),
+      );
+    }
+  }
+  return rects;
+}
+
 void main() {
   group('Enclosing link tap targets', () {
     testWidgets(
@@ -455,7 +483,7 @@ Term Alpha
           find.textContaining('Footnote explanation body.'),
           findsOneWidget,
         );
-        expect(find.text('↩\uFE0E'), findsOneWidget);
+        expect(_backLinkArrowRects(tester), hasLength(1));
       },
     );
 
@@ -1030,7 +1058,6 @@ Inside details body[^1].
           '✓',
           'Note',
           '▾',
-          '↩\uFE0E',
           'Load remote images',
         ]) {
           final Finder chromeFinder = find.text(chrome);
@@ -3945,7 +3972,7 @@ Third spacer paragraph confirming controller anchor navigation works cleanly.
             ),
             findsOneWidget,
           );
-          expect(find.text('↩\uFE0E'), findsNWidgets(2));
+          expect(_backLinkArrowRects(tester), hasLength(2));
 
           await tester.tapAt(centerOfRef('[2]'));
           await tester.pump();
@@ -4114,11 +4141,7 @@ Hidden body
           SystemMouseCursors.click,
         );
         expect(
-          await cursorAt(
-            tester.getCenter(
-              find.bySemanticsLabel('Back to footnote reference 1'),
-            ),
-          ),
+          await cursorAt(_backLinkArrowRects(tester).single.center),
           SystemMouseCursors.click,
         );
 
@@ -4538,11 +4561,11 @@ Paragraph note[^1] and multi-block note[^2].
         );
         expect(inlineNoteFinder, findsOneWidget);
         final Rect inlineNoteRect = tester.getRect(inlineNoteFinder);
-        final Finder backLinks = find.text('↩\uFE0E');
-        expect(backLinks, findsNWidgets(2));
+        final List<Rect> backLinks = _backLinkArrowRects(tester);
+        expect(backLinks, hasLength(2));
 
         // First back-link sits horizontally inline inside the trailing paragraph row.
-        final Rect firstBackRect = tester.getRect(backLinks.first);
+        final Rect firstBackRect = backLinks.first;
         expect(
           firstBackRect.top,
           greaterThanOrEqualTo(inlineNoteRect.top - 2.0),
@@ -4556,7 +4579,7 @@ Paragraph note[^1] and multi-block note[^2].
         final Rect codeRect = tester.getRect(
           find.textContaining('final int answer = 42;'),
         );
-        final Rect secondBackRect = tester.getRect(backLinks.last);
+        final Rect secondBackRect = backLinks.last;
         expect(secondBackRect.top, greaterThan(codeRect.bottom));
       },
     );

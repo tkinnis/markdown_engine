@@ -10,12 +10,15 @@ import 'package:markdown_engine/markdown_engine.dart';
 // ignore: implementation_imports
 import 'package:markdown_engine/src/ast.dart'
     show
+        FootnoteBackrefPlacement,
         HtmlInheritedContext,
         HtmlTableGrid,
         HtmlTablePlacedCell,
         HtmlWrapperEntry,
         HtmlWrapperKind,
         detailsSummaryOf,
+        footnoteBackrefLeadingSpace,
+        footnoteBackrefPlacement,
         forEachActiveTableCell,
         forEachChildBlockList,
         forEachFigurePart,
@@ -1386,10 +1389,6 @@ const EdgeInsetsDirectional _defaultDefinitionIndent =
     EdgeInsetsDirectional.only(start: 16.0, top: 4.0);
 const EdgeInsetsDirectional _defaultDefinitionContentPadding =
     EdgeInsetsDirectional.only(start: 12.0);
-const EdgeInsetsDirectional _defaultFirstBacklinkPadding =
-    EdgeInsetsDirectional.only(start: 5.0);
-const EdgeInsetsDirectional _defaultRepeatBacklinkPadding =
-    EdgeInsetsDirectional.only(start: 6.0);
 
 /// Whether a widget built from [builtFrom] can stand for [node]: the same
 /// block with identical content, built in the same context ([sameContext]:
@@ -6247,7 +6246,6 @@ Widget _buildFootnoteDefinition(
 }) {
   final MarkdownThemeData theme = renderContext.theme;
   final MarkdownBlockMetrics bm = theme.blockMetrics;
-  final MarkdownChromeMetrics chrome = theme.chromeMetrics;
   final MarkdownThemeData noteTheme =
       noteThemeOverride ??
       markdownContainerTheme(
@@ -6257,7 +6255,6 @@ Widget _buildFootnoteDefinition(
       );
   final MarkdownBlockRenderContext noteContext =
       noteContextOverride ?? _footnoteNoteContext(renderContext, noteTheme);
-  final int backCount = node.referenceCount > 0 ? node.referenceCount : 1;
 
   void navigateBack(int occurrence) {
     final String suffix = occurrence > 1 ? '-$occurrence' : '';
@@ -6270,148 +6267,108 @@ Widget _buildFootnoteDefinition(
     }
   }
 
-  Widget buildBackLink(int occurrence) {
-    final TextStyle arrowStyle = TextStyle(
-      color: theme.effectiveLinkColor,
-      fontSize: noteTheme.fontSize,
-      fontWeight: FontWeight.w600,
-      fontFamily: noteTheme.fontFamily,
-      height: 1.0,
-    );
-    final Widget labelChild = occurrence == 1
-        ? Text('↩\uFE0E', style: arrowStyle)
-        : Row(
-            mainAxisSize: MainAxisSize.min,
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: <Widget>[
-              Text('↩\uFE0E', style: arrowStyle),
-              MarkdownSuppressBaseline(
-                child: Transform.translate(
-                  offset: Offset(
-                    0.0,
-                    -noteTheme.fontSize * chrome.superscriptOffsetFactor,
-                  ),
-                  child: Text(
-                    '$occurrence',
-                    style: arrowStyle.copyWith(
-                      fontSize:
-                          noteTheme.fontSize * chrome.footnoteRefFontScale,
-                    ),
-                  ),
-                ),
-              ),
-            ],
-          );
-    return SelectionContainer.disabled(
-      child: MarkdownInteractiveAction(
-        onActivate: () => navigateBack(occurrence),
-        semanticLabel: occurrence == 1
-            ? 'Back to footnote reference ${node.index}'
-            : 'Back to footnote reference ${node.index}-$occurrence',
-        focusBorderColor: theme.accent,
-        focusBorderRadius: chrome.focusBorderRadius,
-        focusBorderWidth: chrome.focusBorderWidth,
-        child: labelChild,
-      ),
-    );
-  }
+  FootnoteBackLinkRun backLinkRun({required bool leadingSpace}) =>
+      FootnoteBackLinkRun(
+        label: node.label,
+        index: node.index,
+        count: node.referenceCount > 0 ? node.referenceCount : 1,
+        leadingSpace: leadingSpace,
+        onNavigate: navigateBack,
+      );
 
-  final MarkdownBlockNode? lastBlock = node.children.isNotEmpty
-      ? node.children.last
-      : null;
-  final bool canInlineBackLinks =
-      lastBlock is ParagraphNode && !_isStandaloneMediaParagraph(lastBlock);
+  // The back-links as a line of their own, after the last block or as the
+  // definition's only line.
+  Widget backLinkLine() => MarkdownInlineText(
+    nodes: const <MarkdownInlineNode>[],
+    baseStyle: noteTheme.bodyTextStyle(),
+    theme: noteTheme,
+    delegates: noteContext.delegates,
+    urlPolicy: noteContext.urlPolicy,
+    controller: noteContext.controller,
+    textAlign: noteContext.textAlign,
+    environment: noteContext.environment,
+    backLinkRun: backLinkRun(leadingSpace: false),
+    resolveHtml: noteContext.resolveHtml,
+    lowercaseAuthorIds: noteContext.lowercaseAuthorIds,
+    softBreakAsHardBreak: noteContext.softBreakAsHardBreak,
+  );
 
   final Widget bodyContent;
-  if (canInlineBackLinks) {
-    final EdgeInsetsDirectional firstBacklinkPad =
-        bm.footnoteFirstBacklinkGap == 5.0
-        ? _defaultFirstBacklinkPadding
-        : EdgeInsetsDirectional.only(start: bm.footnoteFirstBacklinkGap);
-    final EdgeInsetsDirectional repeatBacklinkPad =
-        bm.footnoteRepeatBacklinkGap == 6.0
-        ? _defaultRepeatBacklinkPadding
-        : EdgeInsetsDirectional.only(start: bm.footnoteRepeatBacklinkGap);
-    final List<InlineSpan> trailingSpans = <InlineSpan>[
-      for (int occ = 1; occ <= backCount; occ++)
-        WidgetSpan(
-          alignment: PlaceholderAlignment.baseline,
-          baseline: TextBaseline.alphabetic,
-          child: Padding(
-            padding: occ == 1 ? firstBacklinkPad : repeatBacklinkPad,
-            child: buildBackLink(occ),
+  switch (footnoteBackrefPlacement(node)) {
+    case FootnoteBackrefPlacement.joinLastParagraph:
+      final ParagraphNode lastBlock = node.children.last as ParagraphNode;
+      final Widget trailingParagraph = _wrapNestedBlockScope(
+        noteContext,
+        lastBlock,
+        buildFastOrRichInlineText(
+          context,
+          nodes: lastBlock.children,
+          baseStyle: noteTheme.bodyTextStyle(),
+          theme: noteTheme,
+          delegates: noteContext.delegates,
+          urlPolicy: noteContext.urlPolicy,
+          controller: noteContext.controller,
+          textAlign: noteContext.textAlign,
+          remoteImagesApproved: noteContext.remoteImagesApproved,
+          onRequestLoadRemoteImages: noteContext.onRequestLoadRemoteImages,
+          environment: noteContext.environment,
+          backLinkRun: backLinkRun(
+            leadingSpace: footnoteBackrefLeadingSpace(
+              node,
+              resolveHtml: noteContext.resolveHtml,
+              softBreakAsHardBreak: noteContext.softBreakAsHardBreak,
+            ),
           ),
+          positionSpan: noteContext.inlinePositionSpan,
+          resolveHtml: noteContext.resolveHtml,
+          lowercaseAuthorIds: noteContext.lowercaseAuthorIds,
+          softBreakAsHardBreak: noteContext.softBreakAsHardBreak,
+          selectionToken: _selectionTokenOf(lastBlock, noteContext),
         ),
-    ];
-    final Widget trailingParagraph = _wrapNestedBlockScope(
-      noteContext,
-      lastBlock,
-      buildFastOrRichInlineText(
-        context,
-        nodes: lastBlock.children,
-        baseStyle: noteTheme.bodyTextStyle(),
-        theme: noteTheme,
-        delegates: noteContext.delegates,
-        urlPolicy: noteContext.urlPolicy,
-        controller: noteContext.controller,
-        textAlign: noteContext.textAlign,
-        remoteImagesApproved: noteContext.remoteImagesApproved,
-        onRequestLoadRemoteImages: noteContext.onRequestLoadRemoteImages,
-        environment: noteContext.environment,
-        trailingSpans: trailingSpans,
-        positionSpan: noteContext.inlinePositionSpan,
-        resolveHtml: noteContext.resolveHtml,
-        lowercaseAuthorIds: noteContext.lowercaseAuthorIds,
-        softBreakAsHardBreak: noteContext.softBreakAsHardBreak,
-        selectionToken: _selectionTokenOf(lastBlock, noteContext),
-      ),
-    );
-    if (node.children.length == 1) {
-      bodyContent = trailingParagraph;
-    } else {
-      final List<MarkdownBlockNode> leadingBlocks = node.children.sublist(
-        0,
-        node.children.length - 1,
       );
-      final bool hasVisibleLeading = VisibleBlocks(
-        leadingBlocks,
-        showFrontmatter: false,
-        fallbackOptions: noteContext.documentOptions,
-      ).anyVisible();
+      if (node.children.length == 1) {
+        bodyContent = trailingParagraph;
+      } else {
+        final List<MarkdownBlockNode> leadingBlocks = node.children.sublist(
+          0,
+          node.children.length - 1,
+        );
+        final bool hasVisibleLeading = VisibleBlocks(
+          leadingBlocks,
+          showFrontmatter: false,
+          fallbackOptions: noteContext.documentOptions,
+        ).anyVisible();
+        bodyContent = Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            if (hasVisibleLeading)
+              MarkdownFlowPadding(
+                padding: EdgeInsets.only(
+                  bottom: noteTheme.blockSpacing * bm.nestedBlockSpacingFactor,
+                ),
+                child: _buildBlockColumn(context, leadingBlocks, noteContext),
+              )
+            else
+              _buildBlockColumn(context, leadingBlocks, noteContext),
+            trailingParagraph,
+          ],
+        );
+      }
+    case FootnoteBackrefPlacement.afterLastBlock:
       bodyContent = Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+        crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          if (hasVisibleLeading)
-            MarkdownFlowPadding(
-              padding: EdgeInsets.only(
-                bottom: noteTheme.blockSpacing * bm.nestedBlockSpacingFactor,
-              ),
-              child: _buildBlockColumn(context, leadingBlocks, noteContext),
-            )
-          else
-            _buildBlockColumn(context, leadingBlocks, noteContext),
-          trailingParagraph,
+          _buildBlockColumn(context, node.children, noteContext),
+          bm.footnoteTrailingWrapTopGap == 2.0
+              ? const SizedBox(height: 2.0)
+              : SizedBox(height: bm.footnoteTrailingWrapTopGap),
+          backLinkLine(),
         ],
       );
-    }
-  } else {
-    bodyContent = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        _buildBlockColumn(context, node.children, noteContext),
-        bm.footnoteTrailingWrapTopGap == 2.0
-            ? const SizedBox(height: 2.0)
-            : SizedBox(height: bm.footnoteTrailingWrapTopGap),
-        Wrap(
-          spacing: bm.footnoteRepeatBacklinkGap,
-          children: <Widget>[
-            for (int occ = 1; occ <= backCount; occ++) buildBackLink(occ),
-          ],
-        ),
-      ],
-    );
+    case FootnoteBackrefPlacement.alone:
+      bodyContent = backLinkLine();
   }
 
   return MarkdownAnchorTarget(
@@ -6422,14 +6379,7 @@ Widget _buildFootnoteDefinition(
       children: <Widget>[
         SizedBox(
           width: bm.footnoteGutterWidth,
-          child: _selectableUnlessRenderedCopy(
-            renderContext,
-            MarkdownRichText(
-              '${node.index > 0 ? node.index : 1}.',
-              textAlign: TextAlign.end,
-              style: noteTheme.bodyTextStyle(color: theme.muted),
-            ),
-          ),
+          child: _footnoteOrdinal(context, node, renderContext, noteTheme),
         ),
         bm.footnoteGutterGap == 8.0
             ? const SizedBox(width: 8.0)
@@ -6440,22 +6390,41 @@ Widget _buildFootnoteDefinition(
   );
 }
 
-/// Returns [child] excluded from selection when the copy text style is
-/// rendered, whose text has no counterpart for this decoration, and [child]
-/// itself otherwise.
-Widget _selectableUnlessRenderedCopy(
+/// The number of footnote definition [node] in its gutter, drawn in
+/// [noteTheme]'s body style in the muted colour.
+///
+/// The number is a marker, as an ordered list's is: find never searches it,
+/// so the definition's leaves align with its rendered text. Selection covers
+/// it under source copy; under rendered copy, whose text has no counterpart
+/// for it, it is excluded from selection.
+Widget _footnoteOrdinal(
+  BuildContext context,
+  FootnoteDefinitionNode node,
   MarkdownBlockRenderContext renderContext,
-  Widget child,
-) => renderContext.renderOptions.copyTextStyle == MarkdownTextStyle.rendered
-    ? SelectionContainer.disabled(child: child)
-    : child;
-
-bool _isStandaloneMediaParagraph(ParagraphNode node) {
-  if (node.children.length != 1) {
-    return false;
-  }
-  final MarkdownInlineNode single = node.children.first;
-  return single is ImageNode || single is PictureInlineNode;
+  MarkdownThemeData noteTheme,
+) {
+  final MarkdownRenderEnvironment env =
+      renderContext.environment ?? MarkdownRenderEnvironment.resolve(context);
+  final bool renderedCopy =
+      renderContext.renderOptions.copyTextStyle == MarkdownTextStyle.rendered;
+  final TextStyle style = env.resolveTextStyle(
+    noteTheme.bodyTextStyle(color: renderContext.theme.muted),
+  );
+  final String label = '${node.index > 0 ? node.index : 1}.';
+  final Widget ordinal = FastMarkdownText(
+    span: TextSpan(text: label, style: style),
+    plainText: label,
+    effectiveStyle: style,
+    resolvedTextAlign: TextAlign.end,
+    resolvedTextDirection: env.textDirection,
+    resolvedTextScaler: env.textScaler,
+    resolvedLocale: env.locale,
+    selectionRegistrar: renderedCopy ? null : env.selectionRegistrar,
+    selectionColor: env.selectionColor,
+    selectionMouseCursor: env.selectionMouseCursor,
+    findable: false,
+  );
+  return renderedCopy ? SelectionContainer.disabled(child: ordinal) : ordinal;
 }
 
 /// Builds a block resolved directly inside an HTML block. A heading there

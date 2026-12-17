@@ -39,6 +39,44 @@ const FontWeight codeCopyFontWeight = FontWeight.w600;
 /// content, matching GitHub's 20 px float padding.
 const double defaultFloatGap = 20.0;
 
+/// Platform symbol faces that hold the footnote back-link arrow (`↩`,
+/// U+21A9), in the order a host is likely to have them: macOS and iOS,
+/// Windows, then the two common Linux faces.
+///
+/// No face is bundled. A host with none of these and no code face holding the
+/// arrow draws it with the platform's per-character fallback.
+const List<String> kMarkdownSymbolFontFallback = <String>[
+  'Apple Symbols',
+  'Segoe UI Symbol',
+  'DejaVu Sans',
+  'Noto Sans Symbols 2',
+];
+
+/// Returns [base] with every face of [kMarkdownSymbolFontFallback] that [base]
+/// does not already list, inserted before [base]'s trailing generic
+/// `monospace`, or appended when [base] does not end in it.
+///
+/// The footnote back-link arrow reads its fallback list through this helper,
+/// in the view and in `MarkdownThemeData.toCss`, so a code face without the
+/// arrow falls back to a monochrome symbol face before the generic family.
+List<String> withSymbolFallback(List<String> base) {
+  final List<String> symbols = <String>[
+    for (final String face in kMarkdownSymbolFontFallback)
+      if (!base.contains(face)) face,
+  ];
+  if (symbols.isEmpty) {
+    return base;
+  }
+  final int insertAt = base.isNotEmpty && base.last == 'monospace'
+      ? base.length - 1
+      : base.length;
+  return List<String>.unmodifiable(<String>[
+    ...base.sublist(0, insertAt),
+    ...symbols,
+    ...base.sublist(insertAt),
+  ]);
+}
+
 /// The style of an inline code run drawn over [base].
 ///
 /// The run takes the theme's code family with

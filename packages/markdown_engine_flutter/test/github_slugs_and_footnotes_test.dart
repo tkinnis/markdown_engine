@@ -58,7 +58,7 @@ Future<void> _verifyGithubAnchorAndFootnoteBehavior(
   expect(await _scrollAnchor(tester, controller, 'quote-tab'), isFalse);
   expect(await _scrollAnchor(tester, controller, 'quotetab'), isTrue);
 
-  // Footnote ref `[^Note]` jumps to `#fn-note` and backref `↩︎` jumps back.
+  // Footnote ref `[^Note]` jumps to `#fn-note` and backref `↩` jumps back.
   final SemanticsHandle semantics = tester.ensureSemantics();
   try {
     scrollController.jumpTo(0.0);
@@ -89,7 +89,24 @@ Future<void> _verifyGithubAnchorAndFootnoteBehavior(
     expect(atFootnoteOffset, greaterThan(0.0));
     expect(find.textContaining('Lowercase definition body.'), findsOneWidget);
 
-    await tester.tap(find.text('↩\uFE0E').first);
+    final RenderParagraph notePara = tester.renderObject<RenderParagraph>(
+      find
+          .byWidgetPredicate(
+            (Widget w) =>
+                w is RichText &&
+                w.text.toPlainText(includeSemanticsLabels: false).contains('↩'),
+          )
+          .first,
+    );
+    final int arrowAt = notePara.text
+        .toPlainText(includeSemanticsLabels: false)
+        .indexOf('↩');
+    final List<TextBox> arrowBoxes = notePara.getBoxesForSelection(
+      TextSelection(baseOffset: arrowAt, extentOffset: arrowAt + 1),
+    );
+    await tester.tapAt(
+      notePara.localToGlobal(arrowBoxes.first.toRect().center),
+    );
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     expect(scrollController.offset, lessThan(atFootnoteOffset));
