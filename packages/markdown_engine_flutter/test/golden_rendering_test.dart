@@ -540,6 +540,18 @@ absbottom then top: <img src="$teal" width="84" height="84" align="absbottom" al
 ''';
 }
 
+/// One paragraph in a narrow column whose scripts, footnote references and
+/// abbreviations are text in its run, so its lines break between words only.
+const String _inlineTextRunGoldenMarkdown = '''
+Water is H<sub>2</sub>O and energy is mc<sup>2</sup>, written H~2~O and x^2^ in the extended syntax, while <abbr title="HyperText Markup Language">HTML</abbr> and the AST abbreviation are dotted text that wraps with its neighbours[^1] across a narrow column[^note].
+
+*[AST]: Abstract Syntax Tree
+
+[^1]: First note.
+
+[^note]: Second note with a raised x<sup>2</sup> inside.
+''';
+
 String _buildFootnoteImageLastGoldenMarkdown() {
   final String image = _makeSolidPngDataUri(
     0x3B,
@@ -1173,6 +1185,35 @@ void main() {
           ),
         );
         await _decodeGoldenImages(tester);
+        await _expectGolden(
+          find.byKey(const Key('golden-root')),
+          'goldens/$name.png',
+        );
+      });
+    }
+
+    // These goldens record how the run draws: raised and lowered text, dotted
+    // abbreviations and the focus ring around the focused reference's line
+    // box. A change confined to a few raised glyphs or an underline can stay
+    // within the suite's tolerance, so the widget tests in
+    // inline_controls_test.dart and shifted_runs_test.dart pin each of those
+    // behaviours.
+    for (final bool isDark in <bool>[false, true]) {
+      final String name = 'inline_text_run_${isDark ? 'dark' : 'light'}';
+      testWidgets(name, (WidgetTester tester) async {
+        addTearDown(MarkdownBuiltInRenderers.clearCaches);
+        addTearDown(MarkdownBuiltInRenderers.dispose);
+
+        await _pumpGoldenDocument(
+          tester,
+          markdown: _inlineTextRunGoldenMarkdown,
+          viewportSize: const Size(360.0, 420.0),
+          isDark: isDark,
+        );
+        // Tab focuses the first footnote reference, whose ring is drawn
+        // around its raised line box.
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pumpAndSettle();
         await _expectGolden(
           find.byKey(const Key('golden-root')),
           'goldens/$name.png',

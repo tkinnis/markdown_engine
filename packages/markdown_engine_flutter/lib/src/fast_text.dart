@@ -65,6 +65,7 @@ import 'inline_controls.dart'
     show
         InlineControlFocusState,
         InlineRunControl,
+        InlineRunHitSource,
         InlineRunTables,
         assembleInlineSemantics,
         shouldAssembleInlineSemantics;
@@ -185,7 +186,8 @@ final class MarkdownRenderEnvironment {
   /// Ambient locale.
   final Locale? locale;
 
-  /// Whether an [Overlay] ancestor exists (for `Tooltip` widgets).
+  /// Whether an [Overlay] ancestor exists, which the abbreviation tooltip
+  /// needs; a change rebuilds the inline text that reads this environment.
   final bool hasOverlay;
 
   /// Ambient [DefaultTextStyle.style].
@@ -489,7 +491,7 @@ bool isSelectableLayoutReady(Selectable selectable) {
 }
 
 final class _SafeRenderParagraph extends RenderParagraph
-    implements MarkdownTextLeaf {
+    implements MarkdownTextLeaf, InlineRunHitSource {
   _SafeRenderParagraph(
     super.text, {
     super.textAlign,
@@ -2114,30 +2116,9 @@ final class _SafeRenderParagraph extends RenderParagraph
       }
       child = childBefore(child);
     }
-    final ShiftedRunGeometry? geometry = _resolveShiftedGeometry();
-    final ShiftedRegion? hitRegion = shiftedRegionAt(position, geometry);
-    final Offset unshifted = hitRegion != null
-        ? position.translate(0.0, -hitRegion.dy)
-        : position;
-    final GlyphInfo? glyph = textLayout.glyphAt(unshifted);
-    if (glyph == null ||
-        !glyph.graphemeClusterLayoutBounds.contains(unshifted)) {
+    final int? offset = glyphOffsetAt(position);
+    if (offset == null) {
       return false;
-    }
-    final int offset = glyph.graphemeClusterCodeUnitRange.start;
-    final ShiftedRun? activeRun = activeShiftedRunAt(
-      _tables.shiftedRuns,
-      offset,
-    );
-    final double runDy = activeRun?.resolveDy(textScaler) ?? 0.0;
-    if (hitRegion == null) {
-      if (runDy != 0.0) {
-        return false;
-      }
-    } else {
-      if (runDy == 0.0 || (runDy - hitRegion.dy).abs() > 0.01) {
-        return false;
-      }
     }
     final InlineSpan? span = text.getSpanForPosition(
       TextPosition(offset: offset),
@@ -2147,6 +2128,34 @@ final class _SafeRenderParagraph extends RenderParagraph
       return true;
     }
     return false;
+  }
+
+  @override
+  int? glyphOffsetAt(Offset localPosition) {
+    final ShiftedRunGeometry? geometry = _resolveShiftedGeometry();
+    final ShiftedRegion? hitRegion = shiftedRegionAt(localPosition, geometry);
+    final Offset unshifted = hitRegion != null
+        ? localPosition.translate(0.0, -hitRegion.dy)
+        : localPosition;
+    final GlyphInfo? glyph = textLayout.glyphAt(unshifted);
+    if (glyph == null ||
+        !glyph.graphemeClusterLayoutBounds.contains(unshifted)) {
+      return null;
+    }
+    final int offset = glyph.graphemeClusterCodeUnitRange.start;
+    final ShiftedRun? activeRun = activeShiftedRunAt(
+      _tables.shiftedRuns,
+      offset,
+    );
+    final double runDy = activeRun?.resolveDy(textScaler) ?? 0.0;
+    if (hitRegion == null) {
+      if (runDy != 0.0) {
+        return null;
+      }
+    } else if (runDy == 0.0 || (runDy - hitRegion.dy).abs() > 0.01) {
+      return null;
+    }
+    return offset;
   }
 
   bool get _usesInlineSemanticsAssembly =>

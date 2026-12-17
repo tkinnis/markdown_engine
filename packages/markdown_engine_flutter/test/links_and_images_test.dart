@@ -3381,14 +3381,14 @@ void main() {
                 'HTML',
                 true,
                 plain,
-                true,
+                false,
               ),
               (
                 '[HTML]($u)\n\n*[HTML]: HyperText Markup Language\n',
                 'HTML',
                 true,
                 plain,
-                true,
+                false,
               ),
               (
                 r'[$x$]'
@@ -3416,12 +3416,22 @@ void main() {
               isSemantics(isLink: true, hasTapAction: true, isFocusable: true),
               reason: row.$1,
             );
-            if (row.$2 == 'HTML') {
-              expect(
-                node.getSemanticsData().tooltip,
-                'HyperText Markup Language',
-              );
-            }
+          } else if (row.$2 == 'HTML') {
+            // An abbreviation is text in the link's run: one node carries
+            // the link's action and the abbreviation's title.
+            final SemanticsNode node = spokenLinks.singleWhere(
+              (SemanticsNode s) => s.getSemanticsData().label == row.$2,
+            );
+            expect(
+              node,
+              isSemantics(isLink: true, hasTapAction: true),
+              reason: row.$1,
+            );
+            expect(
+              node.getSemanticsData().tooltip,
+              'HyperText Markup Language',
+              reason: row.$1,
+            );
           } else {
             expect(
               <String>[
@@ -3561,7 +3571,12 @@ void main() {
             hasTapAction: true,
           ),
         );
-        expect(_spokenLinks(tester), <SemanticsNode>[bare]);
+        // The note's back-link is the only other link: it is text in the
+        // note's run with a link node of its own.
+        expect(_spokenLinks(tester), <SemanticsNode>[
+          bare,
+          _spokenWith(tester, 'Back to footnote reference 1'),
+        ]);
         _activate(bare);
         await tester.pump();
         expect(taps, <(String, String?)>[('#fn-1', null)]);

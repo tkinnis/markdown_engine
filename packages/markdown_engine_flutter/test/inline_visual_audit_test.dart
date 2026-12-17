@@ -749,13 +749,17 @@ void main() {
     // with the keycap at 553-570 px, the word at 570-600 and `end` at
     // 522-549 in a 600 px article).
     //
+    // The abbreviation rows set an `abbrBuilder`, whose widget is an atomic
+    // placeholder flanked as a keycap is; without one an abbreviation is
+    // text in the run and takes no flank.
+    //
     // Mutation: share the outer `_InlineBuildAccumulator` when building nested
-    // `<kbd>` or `<abbr>` children -> inner Latin `'K'`/`'A'` becomes the
+    // `<kbd>` or `abbrBuilder` children -> inner Latin `'K'`/`'A'` becomes the
     // context before the outer `WidgetSpan`, which agrees with the Latin `end`
     // after it, so the rows ending in ` end.` lose their flank and the label
     // moves right of the word.
     testWidgets(
-      'flanks <kbd> and <abbr> with Latin labels after RTL word in TextDirection.ltr and places inline <sup> to the left in TextDirection.rtl',
+      'flanks <kbd> and abbrBuilder placeholders with Latin labels after RTL word in TextDirection.ltr and places inline <sup> to the left in TextDirection.rtl',
       (WidgetTester tester) async {
         for (final (String source, String label) in const <(String, String)>[
           ('مرجع<kbd>K</kbd>.', 'K'),
@@ -765,7 +769,20 @@ void main() {
         ]) {
           await tester.pumpWidget(
             MaterialApp(
-              home: Scaffold(body: MarkdownView(source, selectable: false)),
+              home: Scaffold(
+                body: MarkdownView(
+                  source,
+                  key: UniqueKey(),
+                  delegates: MarkdownBuilderDelegates(
+                    abbrBuilder: (
+                      BuildContext _,
+                      AbbrInlineNode _,
+                      Widget child,
+                    ) => child,
+                  ),
+                  selectable: false,
+                ),
+              ),
             ),
           );
           await tester.pump();

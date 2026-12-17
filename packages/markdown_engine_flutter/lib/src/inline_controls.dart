@@ -12,8 +12,29 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/gestures.dart'
     show
         DoubleTapGestureRecognizer,
+        GestureBinding,
         LongPressGestureRecognizer,
+        LongPressStartDetails,
+        PointerDeviceKind,
+        PointerDownEvent,
+        PointerEnterEvent,
+        PointerEvent,
+        PointerExitEvent,
+        PointerHoverEvent,
         TapGestureRecognizer;
+import 'package:flutter/material.dart' show TooltipTheme, TooltipThemeData;
+import 'package:flutter/painting.dart'
+    show
+        BorderRadius,
+        BoxDecoration,
+        Decoration,
+        EdgeInsets,
+        EdgeInsetsGeometry,
+        MatrixUtils,
+        Radius,
+        TextAlign,
+        TextStyle,
+        positionDependentBox;
 import 'package:flutter/rendering.dart'
     show
         AttributedString,
@@ -26,24 +47,46 @@ import 'package:flutter/rendering.dart'
         SemanticsConfiguration,
         SemanticsNode,
         TextParentData;
-import 'package:flutter/scheduler.dart' show SchedulerBinding;
+import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/services.dart'
     show KeyDownEvent, KeyEvent, KeyRepeatEvent, LogicalKeyboardKey;
 import 'package:flutter/widgets.dart'
     show
+        BoxConstraints,
         BuildContext,
+        Center,
+        Color,
+        ConstrainedBox,
+        CustomSingleChildLayout,
+        DecoratedBox,
+        DefaultTextStyle,
+        ExcludeSemantics,
         FocusAttachment,
         FocusNode,
+        HitTestBehavior,
+        IgnorePointer,
         InlineSpan,
         InlineSpanSemanticsInformation,
         Key,
         KeyEventResult,
+        Listener,
+        MouseRegion,
         Offset,
+        Overlay,
+        OverlayChildLayoutInfo,
+        OverlayPortal,
+        OverlayPortalController,
+        Padding,
         Rect,
+        ScrollPosition,
+        Scrollable,
+        SingleChildLayoutDelegate,
         Size,
+        SizedBox,
         State,
         StatefulWidget,
         TargetPlatform,
+        Text,
         TextDirection,
         TextPosition,
         TextRange,
@@ -82,6 +125,24 @@ int debugInlineControlFocusNodeCount = 0;
 @visibleForTesting
 void debugResetInlineControlFocusNodeCount() {
   debugInlineControlFocusNodeCount = 0;
+}
+
+/// Number of abbreviation tooltip hover regions mounted in assert-enabled
+/// builds since the last [debugResetInlineTooltipCounts] call.
+@visibleForTesting
+int debugInlineTooltipRegionCount = 0;
+
+/// Number of abbreviation tooltip long-press recognizers created in
+/// assert-enabled builds since the last [debugResetInlineTooltipCounts] call.
+@visibleForTesting
+int debugInlineTooltipLongPressCount = 0;
+
+/// Resets [debugInlineTooltipRegionCount] and
+/// [debugInlineTooltipLongPressCount] to `0`.
+@visibleForTesting
+void debugResetInlineTooltipCounts() {
+  debugInlineTooltipRegionCount = 0;
+  debugInlineTooltipLongPressCount = 0;
 }
 
 /// Kind of interactive, tooltip, or anchor control recorded in an inline text
@@ -231,10 +292,13 @@ final class InlineRunTables {
     return false;
   }
 
-  /// Whether [controls] contains at least one [InlineControlKind.abbr] entry.
+  /// Whether [controls] holds a non-empty [InlineControlKind.abbr] entry with
+  /// a tooltip below [maxControlsPerParagraph], which is when
+  /// [InlineControlScope] mounts its tooltip gestures.
   bool get hasAbbrControl {
-    for (int i = 0; i < controls.length; i++) {
-      if (controls[i].kind == InlineControlKind.abbr) {
+    final int limit = math.min(controls.length, maxControlsPerParagraph);
+    for (int i = 0; i < limit; i++) {
+      if (_isTooltipAbbr(controls[i])) {
         return true;
       }
     }
@@ -264,6 +328,24 @@ final class InlineRunTables {
   @override
   int get hashCode =>
       Object.hash(Object.hashAll(shiftedRuns), Object.hashAll(controls));
+}
+
+bool _isTooltipAbbr(InlineRunControl control) {
+  final String? tooltip = control.tooltip;
+  return control.kind == InlineControlKind.abbr &&
+      control.end > control.start &&
+      tooltip != null &&
+      tooltip.isNotEmpty;
+}
+
+/// Package-internal view of a paragraph render object that maps a point to
+/// the glyph drawn there, read by [InlineControlScope] to find the
+/// abbreviation under a hover or a long press.
+abstract interface class InlineRunHitSource {
+  /// Returns the UTF-16 layout offset of the glyph drawn at [localPosition],
+  /// mapping the point through any vertically shifted run first, or `null`
+  /// when no glyph's bounds contain it (such as blank space after a line).
+  int? glyphOffsetAt(Offset localPosition);
 }
 
 /// Read/request interface exposing keyboard focus state of inline controls in a
@@ -330,8 +412,13 @@ final class _AttachedControlFocus {
 /// Owns keyboard focus nodes (`_TextRangeFocusNode`, capped at
 /// [maxControlsPerParagraph]), Enter/Space activation, live focused-control
 /// notifications for focus-ring painting, line-accurate `showOnScreen(rect:)`
-/// reveal on focus gain, and anchor registration / [MarkdownAnchorRectSource]
-/// queries for [MarkdownController].
+/// reveal on focus gain, anchor registration / [MarkdownAnchorRectSource]
+/// queries for [MarkdownController], and, only when
+/// [InlineRunTables.hasAbbrControl] holds and an [Overlay] is present, the
+/// abbreviation tooltip: a hover region and one touch and stylus long-press
+/// recognizer that map the pointer to the innermost abbreviation under it and
+/// show its title in an [OverlayPortal] under the range, styled from
+/// [TooltipTheme].
 final class InlineControlScope extends StatefulWidget {
   /// Creates an [InlineControlScope].
   const InlineControlScope({
@@ -340,6 +427,8 @@ final class InlineControlScope extends StatefulWidget {
     required this.builder,
     this.controller,
     this.resolveHtml = false,
+    required this.tooltipBackgroundColor,
+    required this.tooltipTextStyle,
   });
 
   /// Paragraph tables supplying the inline controls managed by this scope.
@@ -353,6 +442,14 @@ final class InlineControlScope extends StatefulWidget {
 
   /// Whether the active document resolves HTML attributes and prefixes.
   final bool resolveHtml;
+
+  /// Fill of the abbreviation tooltip when [TooltipTheme] sets no
+  /// decoration.
+  final Color tooltipBackgroundColor;
+
+  /// Text style of the abbreviation tooltip, which [TooltipTheme]'s text
+  /// style is merged onto.
+  final TextStyle tooltipTextStyle;
 
   @override
   State<InlineControlScope> createState() => _InlineControlScopeState();
@@ -730,11 +827,396 @@ final class _InlineControlScopeState extends State<InlineControlScope>
     _focusEntries[controlId]?.node.requestFocus();
   }
 
+  /// Returns the innermost abbreviation control with a tooltip whose range
+  /// holds the glyph drawn at [globalPosition], or `null` when the point is
+  /// on no glyph or on a glyph outside every abbreviation.
+  InlineRunControl? _abbrAtGlobalPosition(Offset globalPosition) {
+    final RenderParagraph? paragraph = _findParagraph();
+    if (paragraph == null ||
+        !paragraph.attached ||
+        !paragraph.hasSize ||
+        paragraph.debugNeedsLayout) {
+      return null;
+    }
+    if (paragraph case final InlineRunHitSource source) {
+      final int? offset = source.glyphOffsetAt(
+        paragraph.globalToLocal(globalPosition),
+      );
+      if (offset == null) {
+        return null;
+      }
+      final List<InlineRunControl> controls = widget.tables.controls;
+      final int limit = math.min(controls.length, maxControlsPerParagraph);
+      InlineRunControl? innermost;
+      for (int i = 0; i < limit; i++) {
+        final InlineRunControl control = controls[i];
+        if (!_isTooltipAbbr(control) ||
+            offset < control.start ||
+            offset >= control.end) {
+          continue;
+        }
+        if (innermost == null ||
+            control.end - control.start <= innermost.end - innermost.start) {
+          innermost = control;
+        }
+      }
+      return innermost;
+    }
+    return null;
+  }
+
+  /// Returns the union of [control]'s drawn line boxes in the paragraph's
+  /// coordinates, with the paragraph, or `null` before a layout.
+  ({RenderBox box, Rect rect})? _drawnRangeOf(InlineRunControl control) {
+    final RenderParagraph? paragraph = _findParagraph();
+    if (paragraph == null || !paragraph.attached || !paragraph.hasSize) {
+      return null;
+    }
+    final List<ui.TextBox> boxes = paragraph.getBoxesForSelection(
+      TextSelection(baseOffset: control.start, extentOffset: control.end),
+    );
+    if (boxes.isEmpty) {
+      return null;
+    }
+    Rect union = boxes.first.toRect();
+    for (int i = 1; i < boxes.length; i++) {
+      union = union.expandToInclude(boxes[i].toRect());
+    }
+    return (box: paragraph, rect: union);
+  }
+
   @override
   Widget build(BuildContext context) {
     _reparentFocusNodes();
-    return widget.builder(context, _focusedControlId, this);
+    final Widget paragraph = widget.builder(context, _focusedControlId, this);
+    if (!widget.tables.hasAbbrControl || Overlay.maybeOf(context) == null) {
+      return paragraph;
+    }
+    return _AbbrTooltipLayer(
+      controls: widget.tables.controls,
+      abbrAt: _abbrAtGlobalPosition,
+      drawnRangeOf: _drawnRangeOf,
+      backgroundColor: widget.tooltipBackgroundColor,
+      textStyle: widget.tooltipTextStyle,
+      child: paragraph,
+    );
   }
+}
+
+/// Gap between an abbreviation's drawn range and its tooltip when
+/// [TooltipThemeData.verticalOffset] is unset.
+const double _abbrTooltipGap = 4.0;
+
+/// The pointer kinds the abbreviation long press is offered: those that
+/// cannot hover. A mouse or trackpad shows the title on hover, so its press,
+/// however long, stays a click on an enclosing link or the start of a
+/// selection.
+const Set<PointerDeviceKind> _abbrLongPressDevices = <PointerDeviceKind>{
+  PointerDeviceKind.touch,
+  PointerDeviceKind.stylus,
+  PointerDeviceKind.invertedStylus,
+  PointerDeviceKind.unknown,
+};
+
+/// The hover region, long-press recognizer and [OverlayPortal] that show an
+/// abbreviation's title, mounted by [InlineControlScope] only around a
+/// paragraph holding an abbreviation.
+///
+/// The region's cursor defers, so text and link cursors pass through, and the
+/// long-press recognizer is offered only touch and stylus pointers that go
+/// down on an abbreviation, so a short tap or any mouse press still reaches
+/// an enclosing link and a long press elsewhere still reaches text
+/// selection.
+///
+/// The tooltip is placed during layout, after the paragraph has laid out, so
+/// an edit or a reflow while it shows moves it with its range.
+final class _AbbrTooltipLayer extends StatefulWidget {
+  const _AbbrTooltipLayer({
+    required this.controls,
+    required this.abbrAt,
+    required this.drawnRangeOf,
+    required this.backgroundColor,
+    required this.textStyle,
+    required this.child,
+  });
+
+  final List<InlineRunControl> controls;
+  final InlineRunControl? Function(Offset globalPosition) abbrAt;
+  final ({RenderBox box, Rect rect})? Function(InlineRunControl control)
+  drawnRangeOf;
+  final Color backgroundColor;
+  final TextStyle textStyle;
+  final Widget child;
+
+  @override
+  State<_AbbrTooltipLayer> createState() => _AbbrTooltipLayerState();
+}
+
+final class _AbbrTooltipLayerState extends State<_AbbrTooltipLayer> {
+  final OverlayPortalController _portal = OverlayPortalController(
+    debugLabel: 'abbreviation tooltip',
+  );
+  late final LongPressGestureRecognizer _longPress;
+  InlineRunControl? _shown;
+  bool _dismissRouteAdded = false;
+  ScrollPosition? _scrollPosition;
+
+  @override
+  void initState() {
+    super.initState();
+    assert(() {
+      debugInlineTooltipRegionCount++;
+      debugInlineTooltipLongPressCount++;
+      return true;
+    }());
+    _longPress = LongPressGestureRecognizer(
+      debugOwner: this,
+      supportedDevices: _abbrLongPressDevices,
+    )..onLongPressStart = _handleLongPressStart;
+  }
+
+  @override
+  void didUpdateWidget(covariant _AbbrTooltipLayer oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    final InlineRunControl? shown = _shown;
+    if (shown == null || identical(oldWidget.controls, widget.controls)) {
+      return;
+    }
+    InlineRunControl? current;
+    for (final InlineRunControl control in widget.controls) {
+      if (control.id == shown.id) {
+        current = control;
+        break;
+      }
+    }
+    if (current != null && _isTooltipAbbr(current)) {
+      _shown = current;
+      return;
+    }
+    _shown = null;
+    _stopDismissing();
+    SchedulerBinding.instance.addPostFrameCallback((Duration _) {
+      if (mounted && _shown == null && _portal.isShowing) {
+        _portal.hide();
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _stopDismissing();
+    _longPress.dispose();
+    super.dispose();
+  }
+
+  void _show(InlineRunControl control) {
+    if (_shown == control && _portal.isShowing) {
+      return;
+    }
+    setState(() => _shown = control);
+    _portal.show();
+    final ScrollPosition? position = Scrollable.maybeOf(context)?.position;
+    if (!identical(position, _scrollPosition)) {
+      _scrollPosition?.removeListener(_handleScroll);
+      _scrollPosition = position?..addListener(_handleScroll);
+    }
+  }
+
+  /// Hides the tooltip when its range scrolls, after the frame when the
+  /// scroll happens during layout.
+  void _handleScroll() {
+    final SchedulerBinding scheduler = SchedulerBinding.instance;
+    if (scheduler.schedulerPhase == SchedulerPhase.persistentCallbacks) {
+      scheduler.addPostFrameCallback((Duration _) {
+        if (mounted) {
+          _hide();
+        }
+      });
+      return;
+    }
+    _hide();
+  }
+
+  void _hide() {
+    _stopDismissing();
+    if (_shown != null) {
+      setState(() => _shown = null);
+    }
+    if (_portal.isShowing) {
+      _portal.hide();
+    }
+  }
+
+  void _stopDismissing() {
+    if (_dismissRouteAdded) {
+      GestureBinding.instance.pointerRouter.removeGlobalRoute(
+        _handleGlobalPointer,
+      );
+      _dismissRouteAdded = false;
+    }
+    _scrollPosition?.removeListener(_handleScroll);
+    _scrollPosition = null;
+  }
+
+  void _showAt(Offset globalPosition) {
+    final InlineRunControl? control = widget.abbrAt(globalPosition);
+    if (control == null) {
+      _hide();
+    } else {
+      _show(control);
+    }
+  }
+
+  void _handleEnter(PointerEnterEvent event) => _showAt(event.position);
+
+  void _handleHover(PointerHoverEvent event) => _showAt(event.position);
+
+  void _handleExit(PointerExitEvent event) => _hide();
+
+  void _handlePointerDown(PointerDownEvent event) {
+    if (widget.abbrAt(event.position) != null) {
+      _longPress.addPointer(event);
+    }
+  }
+
+  void _handleLongPressStart(LongPressStartDetails details) {
+    final InlineRunControl? control = widget.abbrAt(details.globalPosition);
+    if (control == null) {
+      return;
+    }
+    _show(control);
+    if (!_dismissRouteAdded) {
+      GestureBinding.instance.pointerRouter.addGlobalRoute(
+        _handleGlobalPointer,
+      );
+      _dismissRouteAdded = true;
+    }
+  }
+
+  void _handleGlobalPointer(PointerEvent event) {
+    if (event is PointerDownEvent) {
+      _hide();
+    }
+  }
+
+  Widget _buildTooltip(
+    BuildContext overlayContext,
+    OverlayChildLayoutInfo layout,
+  ) {
+    final InlineRunControl? control = _shown;
+    final String? message = control?.tooltip;
+    if (control == null || message == null || message.isEmpty) {
+      return const SizedBox.shrink();
+    }
+    final ({RenderBox box, Rect rect})? range = widget.drawnRangeOf(control);
+    final RenderObject? portalBox = context.findRenderObject();
+    if (range == null || portalBox == null || !range.box.attached) {
+      return const SizedBox.shrink();
+    }
+    // The portal's child has laid out by now: map the range into the
+    // portal, then through the portal's paint transform into the overlay.
+    final Rect target = MatrixUtils.transformRect(
+      layout.childPaintTransform.multiplied(
+        range.box.getTransformTo(portalBox),
+      ),
+      range.rect,
+    );
+    final TooltipThemeData theme = TooltipTheme.of(context);
+    final Decoration decoration =
+        theme.decoration ??
+        BoxDecoration(
+          color: widget.backgroundColor,
+          borderRadius: const BorderRadius.all(Radius.circular(4.0)),
+        );
+    final EdgeInsetsGeometry padding =
+        theme.padding ??
+        const EdgeInsets.symmetric(horizontal: 8.0, vertical: 4.0);
+    final TextStyle textStyle = widget.textStyle.merge(theme.textStyle);
+    return IgnorePointer(
+      child: ExcludeSemantics(
+        child: CustomSingleChildLayout(
+          delegate: _AbbrTooltipPositionDelegate(
+            target: target,
+            verticalOffset:
+                theme.verticalOffset ?? target.height / 2.0 + _abbrTooltipGap,
+            preferBelow: theme.preferBelow ?? true,
+          ),
+          child: Padding(
+            padding: theme.margin ?? EdgeInsets.zero,
+            child: ConstrainedBox(
+              constraints: theme.constraints ?? const BoxConstraints(),
+              child: DecoratedBox(
+                decoration: decoration,
+                child: Padding(
+                  padding: padding,
+                  child: Center(
+                    widthFactor: 1.0,
+                    heightFactor: 1.0,
+                    child: DefaultTextStyle(
+                      style: textStyle,
+                      textAlign: theme.textAlign ?? TextAlign.start,
+                      child: Text(message),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return OverlayPortal.overlayChildLayoutBuilder(
+      controller: _portal,
+      overlayChildBuilder: _buildTooltip,
+      child: MouseRegion(
+        onEnter: _handleEnter,
+        onHover: _handleHover,
+        onExit: _handleExit,
+        child: Listener(
+          behavior: HitTestBehavior.deferToChild,
+          onPointerDown: _handlePointerDown,
+          child: widget.child,
+        ),
+      ),
+    );
+  }
+}
+
+/// Places the abbreviation tooltip under its range, or above it when it does
+/// not fit below, centred on the range and kept inside the overlay.
+final class _AbbrTooltipPositionDelegate extends SingleChildLayoutDelegate {
+  const _AbbrTooltipPositionDelegate({
+    required this.target,
+    required this.verticalOffset,
+    required this.preferBelow,
+  });
+
+  final Rect target;
+  final double verticalOffset;
+  final bool preferBelow;
+
+  @override
+  BoxConstraints getConstraintsForChild(BoxConstraints constraints) =>
+      constraints.loosen();
+
+  @override
+  Offset getPositionForChild(Size size, Size childSize) => positionDependentBox(
+    size: size,
+    childSize: childSize,
+    target: target.center,
+    verticalOffset: verticalOffset,
+    preferBelow: preferBelow,
+  );
+
+  @override
+  bool shouldRelayout(_AbbrTooltipPositionDelegate oldDelegate) =>
+      target != oldDelegate.target ||
+      verticalOffset != oldDelegate.verticalOffset ||
+      preferBelow != oldDelegate.preferBelow;
 }
 
 final class _PositionedSemanticsSlice {

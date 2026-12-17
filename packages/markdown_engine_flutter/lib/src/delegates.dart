@@ -216,7 +216,9 @@ typedef MarkdownFrontmatterBuilder = Widget Function(
 /// Builder that decorates an abbreviation.
 ///
 /// [child] is the engine-built label: the abbreviation's text with its dotted
-/// underline. The result replaces the default tooltip.
+/// underline. The result is drawn as one atomic inline placeholder standing
+/// for the abbreviation's text, in place of the in-run dotted text whose title
+/// shows on hover or long press.
 typedef MarkdownAbbrBuilder = Widget Function(
   BuildContext context,
   AbbrInlineNode node,
@@ -535,9 +537,10 @@ final class MarkdownBuilderDelegates {
   /// A node for an HTML pair is synthetic: it is created at each build, equal
   /// to another only by value, with the open tag's span and the pair's inner
   /// nodes as children. The context is the enclosing paragraph's. The engine
-  /// still wraps the result in its semantics label and tooltip text and in the
-  /// enclosing link. Beyond the inline HTML nesting limit the engine draws
-  /// plain text and does not call it.
+  /// still wraps the result in one semantics node holding the abbreviation's
+  /// text and title, and in the enclosing link. Beyond the inline HTML nesting
+  /// limit the engine draws the abbreviation in the run, with no title, and
+  /// does not call it.
   final MarkdownAbbrBuilder? abbrBuilder;
 
   final bool _hasImageBuilder;

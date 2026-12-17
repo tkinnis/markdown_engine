@@ -10,6 +10,8 @@ import 'package:markdown_engine/src/raw_inline_directive.dart'
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show MarkdownParagraphLeaf, RenderMarkdownParagraph, debugParagraphTables;
+import 'package:markdown_engine_flutter/src/inline_controls.dart'
+    show InlineControlKind, InlineControlScope, InlineRunControl;
 import 'package:markdown_engine_flutter/src/inline_renderer.dart'
     show debugInlineHtmlStyleSteps, debugResetInlineHtmlStyleSteps;
 import 'package:markdown_engine_flutter/src/shifted_runs.dart' show ShiftedRun;
@@ -337,26 +339,36 @@ void main() {
   }
 
   // Mutation: compare the depth with a literal 3 in any one of the five
-  // view callers, or with 33 at a raw tag's; that kind then draws in line
-  // below the bound, or as a widget at it.
-  group('inline widgets stop at the depth bound', () {
-    /// The drawn paragraphs that hold the `1` of the nest [view] draws.
-    Future<List<String>> drawn(WidgetTester tester, Widget view) async {
+  // view callers, or with 33 at a raw tag's; that kind then records no
+  // abbreviation title or shift below the bound, or one at it.
+  group('inline scripts and abbreviations stop at the depth bound', () {
+    // The white space on both sides of each tag that draws nothing is drawn
+    // once.
+    const List<String> drawnInLine = <String>['a 1 b'];
+
+    /// The number of abbreviation titles the nest [view] draws that start
+    /// after `a `: only the innermost abbreviation, holding ` 1 `, records
+    /// one there, and only below the depth bound.
+    Future<int> innerTitles(WidgetTester tester, Widget view) async {
       await tester.pumpWidget(MaterialApp(home: Scaffold(body: view)));
       await tester.pump();
       expect(tester.takeException(), isNull);
-      final List<String> paragraphs = <String>[
+      expect(<String>[
         for (final String text in _drawnParagraphs(tester))
           if (text.contains('1')) text,
+      ], drawnInLine);
+      final List<InlineRunControl> titled = <InlineRunControl>[
+        for (final InlineControlScope scope
+            in tester.widgetList<InlineControlScope>(
+              find.byType(InlineControlScope, skipOffstage: false),
+            ))
+          for (final InlineRunControl control in scope.tables.controls)
+            if (control.kind == InlineControlKind.abbr) control,
       ];
+      expect(titled, hasLength(maxInlineHtmlWidgetDepth));
       await tester.pumpWidget(const SizedBox.shrink());
-      return paragraphs;
+      return titled.where((InlineRunControl c) => c.start > 0).length;
     }
-
-    // A widget draws `1 ` in a paragraph of its own, its leading white space
-    // collapsing with the outer one; in line, the white space on both sides of each tag that draws nothing is drawn once.
-    const List<String> drawnAsWidget = <String>['1 '];
-    const List<String> drawnInLine = <String>['a 1 b'];
 
     Future<({int aLevels, int oneLevels, int runCount})> scriptShiftLevels(
       WidgetTester tester,
@@ -390,14 +402,14 @@ void main() {
     }
 
     for (final MapEntry<String, String Function(int outer)> kind
-        in _rawWidgetNests.entries) {
+        in _rawAbbrNests.entries) {
       testWidgets(kind.key, (WidgetTester tester) async {
-        Future<List<String>> holding1(int outer) => drawn(
+        Future<int> holding1(int outer) => innerTitles(
           tester,
           MarkdownView(kind.value(outer), options: const MarkdownOptions()),
         );
-        expect(await holding1(maxInlineHtmlWidgetDepth - 1), drawnAsWidget);
-        expect(await holding1(maxInlineHtmlWidgetDepth), drawnInLine);
+        expect(await holding1(maxInlineHtmlWidgetDepth - 1), 1);
+        expect(await holding1(maxInlineHtmlWidgetDepth), 0);
       });
     }
     for (final MapEntry<
@@ -405,14 +417,14 @@ void main() {
           MarkdownInlineNode Function(List<MarkdownInlineNode>)
         >
         kind
-        in _parsedWidgets.entries) {
+        in _parsedAbbrNests.entries) {
       testWidgets(kind.key, (WidgetTester tester) async {
-        Future<List<String>> holding1(int outer) => drawn(
+        Future<int> holding1(int outer) => innerTitles(
           tester,
-          MarkdownView.document(document: _parsedWidgetNest(kind.value, outer)),
+          MarkdownView.document(document: _parsedNest(kind.value, outer)),
         );
-        expect(await holding1(maxInlineHtmlWidgetDepth - 1), drawnAsWidget);
-        expect(await holding1(maxInlineHtmlWidgetDepth), drawnInLine);
+        expect(await holding1(maxInlineHtmlWidgetDepth - 1), 1);
+        expect(await holding1(maxInlineHtmlWidgetDepth), 0);
       });
     }
     for (final MapEntry<String, String Function(int outer)> kind
@@ -451,10 +463,7 @@ void main() {
         final below = await scriptShiftLevels(
           tester,
           MarkdownView.document(
-            document: _parsedWidgetNest(
-              kind.value,
-              maxInlineHtmlWidgetDepth - 1,
-            ),
+            document: _parsedNest(kind.value, maxInlineHtmlWidgetDepth - 1),
           ),
         );
         expect(below.aLevels, maxInlineHtmlWidgetDepth - 1);
@@ -464,7 +473,7 @@ void main() {
         final atBound = await scriptShiftLevels(
           tester,
           MarkdownView.document(
-            document: _parsedWidgetNest(kind.value, maxInlineHtmlWidgetDepth),
+            document: _parsedNest(kind.value, maxInlineHtmlWidgetDepth),
           ),
         );
         expect(atBound.aLevels, maxInlineHtmlWidgetDepth);
@@ -475,10 +484,9 @@ void main() {
   });
 }
 
-/// For each raw tag that makes an inline widget: `outer` nested tags of it
-/// around `a `, one more holding ` 1 `, and ` b`, so the innermost one is
-/// at depth `outer`.
-final Map<String, String Function(int outer)> _rawWidgetNests =
+/// For each raw abbreviation tag: `outer` nested tags of it around `a `, one
+/// more holding ` 1 `, and ` b`, so the innermost one is at depth `outer`.
+final Map<String, String Function(int outer)> _rawAbbrNests =
     <String, String Function(int outer)>{
       'raw titled <abbr>': (int outer) =>
           '${'<abbr title="t">' * outer}a <abbr title="t"> 1 </abbr> b'
@@ -495,10 +503,9 @@ final Map<String, String Function(int outer)> _rawScriptNests =
           '${'<sup>' * outer}a <sup> 1 </sup> b${'</sup>' * outer}',
     };
 
-/// For each parsed node that makes an inline widget, the node around
-/// `children`.
+/// For each parsed abbreviation node, the node around `children`.
 final Map<String, MarkdownInlineNode Function(List<MarkdownInlineNode>)>
-_parsedWidgets =
+_parsedAbbrNests =
     <String, MarkdownInlineNode Function(List<MarkdownInlineNode>)>{
       'parsed abbreviation': (List<MarkdownInlineNode> children) =>
           AbbrInlineNode(title: 't', children: children),
@@ -514,12 +521,12 @@ _parsedScriptNests =
           SuperscriptNode(children: children),
     };
 
-/// A document of one paragraph that nests the parsed widget [wrap] as
-/// [_rawWidgetNests] nests a raw tag: [outer] nodes around `a `, one more
+/// A document of one paragraph that nests the parsed node [wrap] as
+/// [_rawAbbrNests] nests a raw tag: [outer] nodes around `a `, one more
 /// holding ` 1 ` between a raw `<span>` and `</span>`, which draw nothing,
 /// and ` b`. It is built without parsing, so that the innermost node holds
 /// white space and raw tags at the ends of its content as a raw pair does.
-MarkdownDocument _parsedWidgetNest(
+MarkdownDocument _parsedNest(
   MarkdownInlineNode Function(List<MarkdownInlineNode>) wrap,
   int outer,
 ) {

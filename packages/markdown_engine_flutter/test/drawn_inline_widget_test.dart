@@ -1,6 +1,6 @@
 import 'dart:io';
 
-import 'package:flutter/material.dart' show MaterialApp, Scaffold, Tooltip;
+import 'package:flutter/material.dart' show MaterialApp, Scaffold;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -18,6 +18,8 @@ import 'package:markdown_engine/markdown_engine.dart'
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show LinelessMarkdownInlines, MarkdownTextLeaf, RenderMarkdownParagraph;
+import 'package:markdown_engine_flutter/src/inline_controls.dart'
+    show InlineControlScope;
 import 'package:markdown_engine_flutter/src/inline_renderer.dart'
     show MarkdownInlineText, MarkdownInteractiveAction;
 import 'package:markdown_engine_flutter/src/rendered_alignment.dart'
@@ -757,8 +759,9 @@ void main() {
 
   group('empty script and abbr boxes omit widgets and hoist anchors', () {
     // Mutations:
-    // (a) build a WidgetSpan when `!drewContent` -> U+FFFC and Transform/
-    //     Tooltip appear in the tree;
+    // (a) build a WidgetSpan when `!drewContent` -> U+FFFC and Transform
+    //     appear in the tree, or an abbreviation control with its tooltip
+    //     gestures mounts;
     // (b) drop `childSpans` when `!drewContent` -> `scrollToAnchor` returns
     //     false for anchors inside empty `<sub>` or `<abbr>`.
     testWidgets(
@@ -847,14 +850,7 @@ void main() {
             findsNothing,
             reason: source,
           );
-          expect(
-            find.descendant(
-              of: find.byType(SliverMarkdownDocument),
-              matching: find.byType(Tooltip),
-            ),
-            findsNothing,
-            reason: source,
-          );
+          expect(find.byType(InlineControlScope), findsNothing, reason: source);
         }
         expect(abbrBuilderCalls, 0);
       },
@@ -902,14 +898,12 @@ void main() {
             findsNothing,
             reason: source,
           );
-          expect(
-            find.descendant(
-              of: find.byType(SliverMarkdownDocument),
-              matching: find.byType(Tooltip),
-            ),
-            findsNothing,
-            reason: source,
-          );
+          for (final InlineControlScope scope
+              in tester.widgetList<InlineControlScope>(
+                find.byType(InlineControlScope),
+              )) {
+            expect(scope.tables.hasAbbrControl, isFalse, reason: source);
+          }
           expect(controller.scrollController!.offset, 0.0, reason: source);
 
           final Future<bool> scrolled = controller.scrollToAnchor(
@@ -1207,14 +1201,16 @@ void main() {
       },
     );
 
-    // Mutation: in `_MarkdownInlineTextState._buildAbbrSpan`, give `childAcc` a
-    // fresh `DrawnInline` instead of sharing `acc.walker` -> the inner abbr
-    // paragraph trims its trailing space (`'H'` instead of `'H '`) on
-    // `'a <abbr title="t">H </abbr> b'`, and on `'a <abbr title="t">H</abbr> b'`
-    // the outer leaf drops the space after the abbr (`'a \u{FFFC}b'` instead of
-    // `'a \u{FFFC} b'`).
+    // Mutation: in `_MarkdownInlineTextState._buildAbbrSpan`, give the
+    // builder's `childAcc` a fresh `DrawnInline` instead of sharing
+    // `acc.walker` -> the inner abbr paragraph trims its trailing space
+    // (`'H'` instead of `'H '`) on `'a <abbr title="t">H </abbr> b'`, and on
+    // `'a <abbr title="t">H</abbr> b'` the outer leaf drops the space after
+    // the abbr (`'a \u{FFFC}b'` instead of `'a \u{FFFC} b'`). Without a
+    // builder the abbreviation is text in the outer leaf, which equals the
+    // rendered text with no placeholder.
     testWidgets(
-      'non-empty abbr shares DrawnInline walker with outer paragraph',
+      'an abbrBuilder placeholder shares the DrawnInline walker with the outer paragraph, and the default abbreviation is outer text',
       (WidgetTester tester) async {
         const List<_AbbrCase> cases = <_AbbrCase>[
           (
@@ -1243,6 +1239,14 @@ void main() {
               home: Scaffold(
                 body: MarkdownView(
                   tc.source,
+                  key: UniqueKey(),
+                  delegates: MarkdownBuilderDelegates(
+                    abbrBuilder: (
+                      BuildContext _,
+                      AbbrInlineNode _,
+                      Widget child,
+                    ) => child,
+                  ),
                   scrollable: false,
                   selectable: false,
                 ),
@@ -1267,6 +1271,28 @@ void main() {
           expect(
             _composeDrawnLeaf(outer),
             tc.expectedRendered,
+            reason: tc.source,
+          );
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: MarkdownView(
+                  tc.source,
+                  key: UniqueKey(),
+                  scrollable: false,
+                  selectable: false,
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+
+          final MarkdownTextLeaf drawn = _topContentLeaves(tester).single;
+          expect(drawn.leafText, tc.expectedRendered, reason: tc.source);
+          expect(
+            (drawn.leafBox as RenderParagraph).firstChild,
+            isNull,
             reason: tc.source,
           );
         }

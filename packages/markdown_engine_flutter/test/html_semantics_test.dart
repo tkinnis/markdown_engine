@@ -1043,8 +1043,8 @@ void main() {
       const String source =
           'A <abbr title="X Y">XY</abbr> <mark>m</mark> <u>u</u> '
           '<small>s</small> <cite>c</cite> <dfn>d</dfn>.';
-      // Every text widget's span tree: the paragraph's, and the abbr's
-      // label inside its widget span.
+      // Every text widget's span tree: the paragraph's, which holds the
+      // abbreviation's text in its run.
       List<String> spans() => tester
           .widgetList<Text>(
             find.byWidgetPredicate(
@@ -1063,7 +1063,7 @@ void main() {
       await pumpView(tester, source, engineOpts);
       final List<String> on = spans();
       expect(on, off);
-      expect(on, hasLength(2));
+      expect(on, hasLength(1));
       expect(on.join(), contains('TextDecoration.underline'));
       expect(on.join(), contains('"XY"'));
     });

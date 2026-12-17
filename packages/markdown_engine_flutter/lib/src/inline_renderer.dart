@@ -4,9 +4,6 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart'
     show ValueListenable, defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
-// Keeps Tooltip compatibility with Flutter 3.32-3.50+ callers.
-// ignore: deprecated_member_use
-import 'package:flutter/material.dart' show Tooltip;
 import 'package:flutter/rendering.dart'
     show RenderProxyBox, SemanticsConfiguration;
 import 'package:flutter/scheduler.dart';
@@ -2392,11 +2389,20 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         tables: tables,
       );
     }
-    final MarkdownChromeMetrics chrome = widget.theme.chromeMetrics;
+    final MarkdownThemeData theme = widget.theme;
+    final MarkdownChromeMetrics chrome = theme.chromeMetrics;
     return InlineControlScope(
       tables: tables,
       controller: widget.controller,
       resolveHtml: widget.resolveHtml,
+      tooltipBackgroundColor: theme.foreground.withValues(
+        alpha: _abbrTooltipFillAlpha,
+      ),
+      tooltipTextStyle: TextStyle(
+        color: theme.effectivePageBackground,
+        fontSize: theme.fontSize * _abbrTooltipFontScale,
+        fontFamily: theme.fontFamily,
+      ),
       builder:
           (
             BuildContext context,
@@ -2412,7 +2418,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
             tables: tables,
             focusedControlId: focusedControlId,
             focusState: focusState,
-            focusBorderColor: widget.theme.accent,
+            focusBorderColor: theme.accent,
             focusBorderWidth: chrome.focusBorderWidth,
             focusBorderRadius: chrome.focusBorderRadius,
           ),
@@ -3471,6 +3477,18 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     return span;
   }
 
+  /// An abbreviation (`AbbrInlineNode`, or a raw `<abbr title>` pair).
+  ///
+  /// Without an `abbrBuilder` it is text in the paragraph's run: its children
+  /// are built in the run under a dotted underline, and below
+  /// [maxInlineHtmlWidgetDepth] a titled abbreviation that draws records one
+  /// [InlineControlKind.abbr] control carrying its title, whose tooltip and
+  /// semantics `InlineControlScope` and `assembleInlineSemantics` provide. The
+  /// span carries no recognizer of its own, so inside a live link its text
+  /// keeps the link's recognizer and cursor.
+  ///
+  /// With an `abbrBuilder` the builder's widget is one atomic placeholder
+  /// standing for the abbreviation's text.
   InlineSpan _buildAbbrSpan(
     BuildContext context,
     List<MarkdownInlineNode> nodes,
@@ -3498,25 +3516,43 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       decorationStyle: TextDecorationStyle.dotted,
       decorationColor: theme.muted,
     );
-    if (inlineHtmlDepth >= maxInlineHtmlWidgetDepth) {
-      return TextSpan(
-        style: abbrStyle,
-        children: _buildInlines(
-          context,
-          nodes,
-          abbrStyle,
-          start: start,
-          end: limit,
-          parentIndex: parentIndex,
-          inlineHtmlDepth: inlineHtmlDepth,
-          kbdDepth: kbdDepth,
-          linkRecognizer: linkRecognizer,
-          isLink: isLink,
-          recognizerPool: recognizerPool,
-          nextRecognizers: nextRecognizers,
-          acc: acc,
-        ),
-      );
+    final bool belowDepthBound = inlineHtmlDepth < maxInlineHtmlWidgetDepth;
+    final MarkdownAbbrBuilder? builder = widget.delegates.abbrBuilder;
+    if (builder == null || !belowDepthBound) {
+      final bool hadFloatedMedia = acc.hasFloatedMedia;
+      final ({List<InlineSpan> spans, bool drewContent}) built =
+          _buildInlineFrame(
+            context,
+            nodes,
+            abbrStyle,
+            start: start,
+            end: limit,
+            parentIndex: parentIndex,
+            inlineHtmlDepth: belowDepthBound
+                ? inlineHtmlDepth + 1
+                : inlineHtmlDepth,
+            kbdDepth: kbdDepth,
+            linkRecognizer: linkRecognizer,
+            isLink: isLink,
+            recognizerPool: recognizerPool,
+            nextRecognizers: nextRecognizers,
+            acc: acc,
+          );
+      if (built.spans.isEmpty) {
+        return const TextSpan();
+      }
+      final TextSpan span = TextSpan(style: abbrStyle, children: built.spans);
+      if (belowDepthBound &&
+          title.isNotEmpty &&
+          (built.drewContent || acc.hasFloatedMedia != hadFloatedMedia)) {
+        acc.recordControl(
+          span,
+          kind: InlineControlKind.abbr,
+          key: title,
+          tooltip: title,
+        );
+      }
+      return span;
     }
     final _InlineBuildAccumulator childAcc = _InlineBuildAccumulator(
       acc.env,
@@ -3554,35 +3590,30 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     }
     childAcc.finish();
     acc.recordAtomContent(childAcc);
-    final TextSpan abbrSpan = TextSpan(style: abbrStyle, children: built.spans);
-    final InlineRunTables abbrTables = childAcc.resolveTables(abbrSpan);
-    Widget labelWidget = abbrTables.isEmpty
-        ? MarkdownRichText.rich(abbrSpan)
-        : _buildRichWithControls(abbrSpan, abbrTables);
-    final MarkdownAbbrBuilder? builder = widget.delegates.abbrBuilder;
-    if (builder != null) {
-      labelWidget = builder(
-        context,
-        node ??
-            AbbrInlineNode(
-              title: title,
-              children: nodes.sublist(start, limit),
-              span: nodes[start - 1].span,
-            ),
-        labelWidget,
-      );
-    } else if (acc.env.hasOverlay) {
-      labelWidget = Tooltip(
-        message: title,
-        excludeFromSemantics: true,
-        child: labelWidget,
-      );
-    }
+    final TextSpan labelSpan = TextSpan(
+      style: abbrStyle,
+      children: built.spans,
+    );
+    final InlineRunTables labelTables = childAcc.resolveTables(labelSpan);
+    final Widget labelWidget = labelTables.isEmpty
+        ? MarkdownRichText.rich(labelSpan)
+        : _buildRichWithControls(labelSpan, labelTables);
+    final Widget builtWidget = builder(
+      context,
+      node ??
+          AbbrInlineNode(
+            title: title,
+            children: nodes.sublist(start, limit),
+            span: nodes[start - 1].span,
+          ),
+      labelWidget,
+    );
     final Widget semanticAbbr = Semantics(
+      container: true,
       label: _inlinesSliceToPlainText(nodes, start, limit),
       tooltip: title,
       excludeSemantics: true,
-      child: labelWidget,
+      child: builtWidget,
     );
     return _flankVisibleWidgetSpan(
       WidgetSpan(
@@ -4930,6 +4961,13 @@ String _displayHostOrPath(String url) {
   }
   return url;
 }
+
+/// Opacity of the abbreviation tooltip's fill, drawn in the theme's text
+/// colour so the pill contrasts with the page in either brightness.
+const double _abbrTooltipFillAlpha = 0.9;
+
+/// Size of the abbreviation tooltip's text relative to the body font size.
+const double _abbrTooltipFontScale = 0.75;
 
 const int _maxDataImageCacheEntries = 64;
 const int _maxCachedDataImageBytes = 512 * 1024;

@@ -1,4 +1,6 @@
-import 'package:flutter/material.dart' show MaterialApp, Scaffold, Tooltip;
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
+import 'package:flutter/material.dart' show MaterialApp, Scaffold;
+import 'package:flutter/semantics.dart' show SemanticsNode;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine/markdown_engine.dart'
@@ -350,8 +352,9 @@ void main() {
     // Mutation:
     // (a) drop shifted-run recording in `_buildScriptSpan` or omit `dy` in
     //     `positionInlineChildren` -> sup/sub image dy equals baseline dy;
-    // (b) revert the `hasFloatedMedia` condition in `_buildAbbrSpan` early
-    //     exit -> `Tooltip` disappears.
+    // (b) drop the `hasFloatedMedia` condition from the abbreviation control
+    //     in `_buildAbbrSpan` -> no semantics node carries the title and
+    //     hovering the image shows no tooltip.
     testWidgets(
       'shifts floated image inside inline sup and sub without Transform wrappers',
       (WidgetTester tester) async {
@@ -423,11 +426,20 @@ void main() {
     );
 
     testWidgets(
-      'keeps Tooltip and Semantics wrapper for abbr around a floated image and shifts nested sup',
+      'gives an abbr around a floated image its title in the paragraph run and shifts a nested sup',
       (WidgetTester tester) async {
         // MarkdownHtmlTagSet.github strips <abbr> tags; MarkdownHtmlTagSet.engine
         // keeps <abbr> with resolveHtml: true so the floated image still leaves
         // drewContent false and exercises _buildAbbrSpan's hasFloatedMedia guard.
+        final SemanticsHandle semantics = tester.ensureSemantics();
+        final Finder richTextFinder = find.descendant(
+          of: find.byType(SliverMarkdownDocument),
+          matching: find.byWidgetPredicate((Widget w) => w is RichText),
+        );
+        SemanticsFinder titled(String title) => find.semantics.byPredicate(
+          (SemanticsNode node) => node.getSemanticsData().tooltip == title,
+        );
+
         await _pumpMarkdown(
           tester,
           '<abbr title="T"><img src="$_png" align="left"></abbr>\n',
@@ -435,36 +447,24 @@ void main() {
           viewKey: const ValueKey<String>('abbr-float'),
         );
         expect(_imageFinder, findsOneWidget);
-        final Finder tooltipFinder = find.descendant(
-          of: find.byType(SliverMarkdownDocument),
-          matching: find.byType(Tooltip),
-        );
-        expect(tooltipFinder, findsOneWidget);
-        expect(tester.widget<Tooltip>(tooltipFinder).message, 'T');
+        expect(richTextFinder, findsOneWidget);
         expect(
-          find.descendant(of: tooltipFinder, matching: _imageFinder),
+          find.descendant(of: richTextFinder, matching: _imageFinder),
           findsOneWidget,
         );
-        final Finder baseInnerRich = find.descendant(
-          of: tooltipFinder,
-          matching: find.byWidgetPredicate((Widget w) => w is RichText),
-        );
-        expect(baseInnerRich, findsOneWidget);
+        expect(titled('T'), findsOne);
         final double abbrBaseDy =
             tester.getTopLeft(_imageFinder).dy -
-            tester.getTopLeft(baseInnerRich).dy;
-        final Semantics abbrSem = tester.widget<Semantics>(
-          find
-              .ancestor(
-                of: tooltipFinder,
-                matching: find.byWidgetPredicate(
-                  (Widget w) => w is Semantics && w.properties.tooltip != null,
-                ),
-              )
-              .first,
+            tester.getTopLeft(richTextFinder).dy;
+
+        final TestGesture mouse = await tester.createGesture(
+          kind: PointerDeviceKind.mouse,
         );
-        expect(abbrSem.properties.tooltip, 'T');
-        expect(abbrSem.excludeSemantics, isTrue);
+        await mouse.addPointer(location: tester.getCenter(_imageFinder));
+        await tester.pump();
+        expect(find.text('T'), findsOneWidget);
+        await mouse.removePointer();
+        await tester.pump();
 
         await _pumpMarkdown(
           tester,
@@ -472,29 +472,24 @@ void main() {
           options: _engineResolveHtml,
           viewKey: const ValueKey<String>('abbr-sup-float'),
         );
-        final Finder outerTooltip = find.descendant(
-          of: find.byType(SliverMarkdownDocument),
-          matching: find.byType(Tooltip),
-        );
-        expect(outerTooltip, findsOneWidget);
-        expect(tester.widget<Tooltip>(outerTooltip).message, 'Outer');
         expect(
-          find.descendant(of: outerTooltip, matching: find.byType(Transform)),
+          find.descendant(
+            of: find.byType(SliverMarkdownDocument),
+            matching: find.byType(Transform),
+          ),
           findsNothing,
         );
-        final Finder supInnerRich = find.descendant(
-          of: outerTooltip,
-          matching: find.byWidgetPredicate((Widget w) => w is RichText),
-        );
-        expect(supInnerRich, findsOneWidget);
+        expect(richTextFinder, findsOneWidget);
         expect(
-          find.descendant(of: supInnerRich, matching: _imageFinder),
+          find.descendant(of: richTextFinder, matching: _imageFinder),
           findsOneWidget,
         );
+        expect(titled('Outer'), findsOne);
         final double abbrSupDy =
             tester.getTopLeft(_imageFinder).dy -
-            tester.getTopLeft(supInnerRich).dy;
+            tester.getTopLeft(richTextFinder).dy;
         expect(abbrSupDy, lessThan(abbrBaseDy));
+        semantics.dispose();
       },
     );
   });

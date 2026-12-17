@@ -10,6 +10,9 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine/markdown_engine.dart';
+// ignore: implementation_imports
+import 'package:markdown_engine/src/drawn_inline.dart'
+    show InlineLineBreaking, classify, lineBreakingOf;
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/block_renderer.dart'
     show MarkdownBlockRenderContext;
@@ -19,6 +22,7 @@ import 'package:markdown_engine_flutter/src/fast_text.dart'
     show
         MarkdownParagraphLeaf,
         MarkdownRichText,
+        MarkdownTextLeaf,
         createMarkdownRichText,
         markdownTextLayoutOf;
 import 'package:markdown_engine_flutter/src/inline_controls.dart'
@@ -30,7 +34,10 @@ import 'package:markdown_engine_flutter/src/inline_controls.dart'
         InlineRunTables,
         debugForceAssembleInlineSemantics,
         debugInlineControlFocusNodeCount,
+        debugInlineTooltipLongPressCount,
+        debugInlineTooltipRegionCount,
         debugResetInlineControlFocusNodeCount,
+        debugResetInlineTooltipCounts,
         maxControlsPerParagraph;
 import 'package:markdown_engine_flutter/src/inline_renderer.dart'
     show MarkdownAnchorTarget;
@@ -147,6 +154,13 @@ Future<bool> _scrollToAnchorSettled(
   await tester.pumpAndSettle();
   return result;
 }
+
+/// Tooltip fill and text style for scopes these tests build by hand.
+const Color _tooltipFill = Color(0xE6000000);
+const TextStyle _tooltipText = TextStyle(
+  color: Color(0xFFFFFFFF),
+  fontSize: 12.0,
+);
 
 void main() {
   group('assembleInlineSemantics parity spike', () {
@@ -433,6 +447,8 @@ void main() {
               home: Scaffold(
                 body: InlineControlScope(
                   tables: tables,
+                  tooltipBackgroundColor: _tooltipFill,
+                  tooltipTextStyle: _tooltipText,
                   builder:
                       (
                         BuildContext context,
@@ -1299,6 +1315,8 @@ void main() {
                   policy: ReadingOrderTraversalPolicy(),
                   child: InlineControlScope(
                     tables: tables,
+                    tooltipBackgroundColor: _tooltipFill,
+                    tooltipTextStyle: _tooltipText,
                     builder:
                         (
                           BuildContext context,
@@ -1434,6 +1452,8 @@ void main() {
               home: Scaffold(
                 body: InlineControlScope(
                   tables: tables,
+                  tooltipBackgroundColor: _tooltipFill,
+                  tooltipTextStyle: _tooltipText,
                   builder:
                       (
                         BuildContext context,
@@ -1485,6 +1505,8 @@ void main() {
               home: Scaffold(
                 body: InlineControlScope(
                   tables: tables,
+                  tooltipBackgroundColor: _tooltipFill,
+                  tooltipTextStyle: _tooltipText,
                   builder:
                       (
                         BuildContext context,
@@ -1597,6 +1619,8 @@ void main() {
                     controller: scrollController,
                     child: InlineControlScope(
                       tables: tables,
+                      tooltipBackgroundColor: _tooltipFill,
+                      tooltipTextStyle: _tooltipText,
                       controller: controller,
                       builder:
                           (
@@ -1698,6 +1722,8 @@ void main() {
                   controller: scrollController,
                   child: InlineControlScope(
                     tables: tables,
+                    tooltipBackgroundColor: _tooltipFill,
+                    tooltipTextStyle: _tooltipText,
                     builder:
                         (
                           BuildContext context,
@@ -1825,6 +1851,8 @@ void main() {
                   width: 140.0,
                   child: InlineControlScope(
                     tables: tables,
+                    tooltipBackgroundColor: _tooltipFill,
+                    tooltipTextStyle: _tooltipText,
                     builder:
                         (
                           BuildContext context,
@@ -1899,6 +1927,8 @@ void main() {
           home: Scaffold(
             body: InlineControlScope(
               tables: tables,
+              tooltipBackgroundColor: _tooltipFill,
+              tooltipTextStyle: _tooltipText,
               builder:
                   (
                     BuildContext context,
@@ -2008,6 +2038,8 @@ void main() {
               body: InlineControlScope(
                 key: anchorScopeKey,
                 tables: tables,
+                tooltipBackgroundColor: _tooltipFill,
+                tooltipTextStyle: _tooltipText,
                 controller: controller,
                 builder:
                     (
@@ -2102,6 +2134,8 @@ void main() {
               body: InlineControlScope(
                 key: focusScopeKey,
                 tables: tables,
+                tooltipBackgroundColor: _tooltipFill,
+                tooltipTextStyle: _tooltipText,
                 builder:
                     (
                       BuildContext context,
@@ -3504,6 +3538,654 @@ void main() {
         } finally {
           semantics.dispose();
         }
+      },
+    );
+  });
+
+  group('abbreviations in the paragraph text run', () {
+    MarkdownThemeData ahemTheme() => const MarkdownThemeData.light().copyWith(
+      fontFamily: 'Ahem',
+      fontSize: 16.0,
+      lineHeight: 1.25,
+      foreground: const Color(0xFF000000),
+      pageBackground: const Color(0xFFFFFFFF),
+    );
+
+    int countWidgetSpans(InlineSpan span) {
+      if (span is WidgetSpan) {
+        return 1;
+      }
+      int count = 0;
+      if (span is TextSpan) {
+        for (final InlineSpan child in span.children ?? const <InlineSpan>[]) {
+          count += countWidgetSpans(child);
+        }
+      }
+      return count;
+    }
+
+    Finder richTextHolding(String text) => find.byWidgetPredicate(
+      (Widget w) =>
+          w is RichText &&
+          w.text.toPlainText(includeSemanticsLabels: false).contains(text),
+    );
+
+    RenderParagraph paragraphHolding(WidgetTester tester, String text) {
+      final Finder finder = richTextHolding(text);
+      expect(finder, findsWidgets, reason: 'Paragraph holding "$text"');
+      return tester.renderObject<RenderParagraph>(finder.first);
+    }
+
+    String leafOf(RenderParagraph paragraph) =>
+        paragraph.text.toPlainText(includeSemanticsLabels: false);
+
+    // The union of the drawn (shifted) boxes of [needle]'s first occurrence,
+    // in global coordinates.
+    Rect globalRangeRect(RenderParagraph paragraph, String needle) {
+      final int start = leafOf(paragraph).indexOf(needle);
+      expect(start, greaterThanOrEqualTo(0), reason: needle);
+      final List<ui.TextBox> boxes = paragraph.getBoxesForSelection(
+        TextSelection(baseOffset: start, extentOffset: start + needle.length),
+      );
+      Rect union = boxes.first.toRect();
+      for (final ui.TextBox box in boxes.skip(1)) {
+        union = union.expandToInclude(box.toRect());
+      }
+      return union.shift(paragraph.localToGlobal(Offset.zero));
+    }
+
+    Future<void> pumpView(
+      WidgetTester tester,
+      String source, {
+      MarkdownController? controller,
+      MarkdownBuilderDelegates delegates = const MarkdownBuilderDelegates(),
+      MarkdownOptions options = const MarkdownOptions(),
+    }) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: Align(
+              alignment: Alignment.topLeft,
+              child: Padding(
+                padding: const EdgeInsets.all(24.0),
+                child: SizedBox(
+                  width: 480.0,
+                  child: MarkdownView(
+                    source,
+                    key: UniqueKey(),
+                    options: options,
+                    theme: ahemTheme(),
+                    controller: controller,
+                    delegates: delegates,
+                    scrollable: false,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+    }
+
+    MouseCursor activeMouseCursor() =>
+        RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(1)!;
+
+    // Mutation that fails this test: build the default abbreviation as a
+    // WidgetSpan, or keep a child accumulator for its children.
+    testWidgets(
+      'draws a titled abbreviation as dotted-underlined text in the paragraph run with no placeholder and no Tooltip',
+      (WidgetTester tester) async {
+        const String source =
+            'Use <abbr title="HyperText"> A </abbr> and AST.\n\n'
+            '*[AST]: Abstract Syntax Tree\n';
+        await pumpView(tester, source);
+
+        final MarkdownDocument doc = const MarkdownEngine().parse(source);
+        final String rendered = doc.renderedTextOf(doc.blocks.first).text;
+        expect(rendered, 'Use A and AST.');
+
+        final RenderParagraph paragraph = paragraphHolding(tester, 'Use');
+        final String leaf = leafOf(paragraph);
+        expect(countWidgetSpans(paragraph.text), 0);
+        expect(leaf, isNot(contains('\uFFFC')));
+        expect(leaf, rendered);
+        expect(find.byType(Tooltip), findsNothing);
+
+        // Abbreviations route the paragraph to the rich path, as controls
+        // need span hit testing.
+        expect(
+          find.ancestor(
+            of: richTextHolding('Use'),
+            matching: find.byType(MarkdownRichText),
+          ),
+          findsOneWidget,
+        );
+        expect(markdownTextLayoutOf(paragraph), isNotNull);
+
+        final InlineControlScope scope = tester.widget<InlineControlScope>(
+          find.ancestor(
+            of: richTextHolding('Use'),
+            matching: find.byType(InlineControlScope),
+          ),
+        );
+        final List<(String?, String)> abbreviations = <(String?, String)>[
+          for (final InlineRunControl control in scope.tables.controls)
+            if (control.kind == InlineControlKind.abbr)
+              (control.tooltip, leaf.substring(control.start, control.end)),
+        ];
+        expect(abbreviations, <(String?, String)>[
+          ('HyperText', 'A '),
+          ('Abstract Syntax Tree', 'AST'),
+        ]);
+
+        TextStyle? styleOf(String text) {
+          TextStyle? found;
+          void visit(InlineSpan span, TextStyle inherited) {
+            if (span is! TextSpan || found != null) {
+              return;
+            }
+            final TextStyle effective = inherited.merge(span.style);
+            if (span.text == text) {
+              found = effective;
+              return;
+            }
+            for (final InlineSpan child
+                in span.children ?? const <InlineSpan>[]) {
+              visit(child, effective);
+            }
+          }
+
+          visit(paragraph.text, const TextStyle());
+          return found;
+        }
+
+        for (final String text in <String>['A ', 'AST']) {
+          final TextStyle? style = styleOf(text);
+          expect(style, isNotNull, reason: text);
+          expect(style!.decoration, TextDecoration.underline, reason: text);
+          expect(style.decorationStyle, TextDecorationStyle.dotted);
+          expect(style.decorationColor, ahemTheme().muted);
+        }
+        expect(styleOf('Use ')?.decoration, isNot(TextDecoration.underline));
+      },
+    );
+
+    // Mutations that fail this test: show the tooltip from the span's
+    // onEnter (the nested and find cases miss it); map the hover without
+    // unshifting the raised run (the superscript case misses it); drop the
+    // tooltip from the semantics assembly; give the abbreviation a click
+    // cursor; class the abbreviation atomic in core when a builder is set.
+    testWidgets(
+      'shows the title under the hovered or long-pressed range, including nested, find-split and raised text, and keeps abbrBuilder an atomic placeholder',
+      (WidgetTester tester) async {
+        final SemanticsHandle semantics = tester.ensureSemantics();
+        final TestGesture mouse = await tester.createGesture(
+          kind: PointerDeviceKind.mouse,
+        );
+        await mouse.addPointer(location: Offset.zero);
+        addTearDown(mouse.removePointer);
+
+        Future<void> expectHoverTooltip({
+          required String source,
+          required String needle,
+          required String title,
+          MarkdownController? controller,
+          Offset Function(RenderParagraph paragraph, Rect range)? hoverPoint,
+        }) async {
+          await pumpView(tester, source, controller: controller);
+          if (controller != null) {
+            final List<MarkdownTextMatch> matches = controller.find(needle);
+            expect(matches, hasLength(1), reason: source);
+            controller.setHighlights(matches);
+            await tester.pump();
+            final RenderParagraph highlighted = paragraphHolding(
+              tester,
+              needle,
+            );
+            expect(
+              (highlighted as MarkdownTextLeaf).hasHighlight,
+              isTrue,
+              reason: 'highlight installed',
+            );
+          }
+          final RenderParagraph paragraph = paragraphHolding(tester, needle);
+          final Rect range = globalRangeRect(paragraph, needle);
+          final Offset point = hoverPoint == null
+              ? range.center
+              : hoverPoint(paragraph, range);
+
+          await mouse.moveTo(point);
+          await tester.pump();
+          final Finder tip = find.text(title);
+          expect(tip, findsOneWidget, reason: source);
+          final Rect tipRect = tester.getRect(tip);
+          expect(
+            tipRect.top,
+            greaterThanOrEqualTo(range.bottom),
+            reason: source,
+          );
+          expect(tipRect.left, lessThan(range.right + 1.0), reason: source);
+          expect(tipRect.right, greaterThan(range.left - 1.0), reason: source);
+          expect(activeMouseCursor(), SystemMouseCursors.text, reason: source);
+
+          final SemanticsNode node = find.semantics
+              .byLabel(needle)
+              .evaluate()
+              .single;
+          expect(node.getSemanticsData().tooltip, title, reason: source);
+
+          // Blank space to the right of the line, inside the paragraph box.
+          final Rect paragraphRect =
+              paragraph.localToGlobal(Offset.zero) & paragraph.size;
+          await mouse.moveTo(
+            Offset(paragraphRect.right - 2.0, range.center.dy),
+          );
+          await tester.pump();
+          expect(find.text(title), findsNothing, reason: source);
+
+          await mouse.moveTo(point);
+          await tester.pump();
+          expect(find.text(title), findsOneWidget, reason: source);
+
+          // Leaving the paragraph hides the tooltip.
+          await mouse.moveTo(const Offset(2.0, 590.0));
+          await tester.pump();
+          expect(find.text(title), findsNothing, reason: source);
+
+          // A long press shows it on touch, and the next pointer down
+          // dismisses it.
+          await tester.longPressAt(point);
+          await tester.pump();
+          expect(find.text(title), findsOneWidget, reason: source);
+          await tester.tapAt(const Offset(2.0, 590.0));
+          await tester.pump();
+          expect(find.text(title), findsNothing, reason: source);
+        }
+
+        await expectHoverTooltip(
+          source: 'Plain <abbr title="Plain title">HTML</abbr> end',
+          needle: 'HTML',
+          title: 'Plain title',
+        );
+        await expectHoverTooltip(
+          source: 'Nested <abbr title="Nested title"><em>HTML</em></abbr> end',
+          needle: 'HTML',
+          title: 'Nested title',
+        );
+        final MarkdownController controller = MarkdownController();
+        addTearDown(controller.dispose);
+        await expectHoverTooltip(
+          source: 'Found <abbr title="Found title">HTML</abbr> end',
+          needle: 'HTML',
+          title: 'Found title',
+          controller: controller,
+        );
+        await expectHoverTooltip(
+          source: 'H<sup><abbr title="Raised title">x</abbr></sup> end',
+          needle: 'x',
+          title: 'Raised title',
+          hoverPoint: (RenderParagraph paragraph, Rect range) {
+            // A point on the raised glyph that the unshifted glyph does not
+            // cover, so only a hover mapped through the shift reaches it.
+            final int start = leafOf(paragraph).indexOf('x');
+            final Rect unshifted = markdownTextLayoutOf(paragraph)!
+                .boxesForRange(start, start + 1)
+                .single
+                .toRect()
+                .shift(paragraph.localToGlobal(Offset.zero));
+            expect(range.top, lessThan(unshifted.top - 2.0));
+            final Offset point = Offset(range.center.dx, range.top + 1.0);
+            expect(unshifted.contains(point), isFalse);
+            expect(
+              (paragraph.localToGlobal(Offset.zero) & paragraph.size).contains(
+                point,
+              ),
+              isTrue,
+            );
+            return point;
+          },
+        );
+
+        // With abbrBuilder the consumer's widget is one atomic placeholder;
+        // core still classes the abbreviation in the run.
+        const AbbrInlineNode coreAbbr = AbbrInlineNode(
+          title: 't',
+          children: <MarkdownInlineNode>[TextNode('HTML')],
+        );
+        expect(
+          lineBreakingOf(classify(coreAbbr), coreAbbr),
+          InlineLineBreaking.inRun,
+        );
+        const String builderSource = 'a <abbr title="t"> H </abbr> b';
+        await pumpView(
+          tester,
+          builderSource,
+          delegates: MarkdownBuilderDelegates(
+            abbrBuilder:
+                (BuildContext context, AbbrInlineNode node, Widget child) =>
+                    DecoratedBox(
+                      key: const ValueKey<String>('abbr-builder'),
+                      decoration: BoxDecoration(
+                        border: Border.all(color: const Color(0xFF000000)),
+                      ),
+                      child: child,
+                    ),
+          ),
+        );
+        final MarkdownDocument builderDoc = const MarkdownEngine().parse(
+          builderSource,
+        );
+        final String builderRendered = builderDoc
+            .renderedTextOf(builderDoc.blocks.single)
+            .text;
+        expect(builderRendered, 'a H b');
+        final RenderParagraph outer = paragraphHolding(tester, 'a ');
+        expect(countWidgetSpans(outer.text), 1);
+        final String outerLeaf = leafOf(outer);
+        expect('\uFFFC'.allMatches(outerLeaf), hasLength(1));
+        expect(
+          find.byKey(const ValueKey<String>('abbr-builder')),
+          findsOneWidget,
+        );
+        final String inner = leafOf(
+          tester.renderObject<RenderParagraph>(
+            find
+                .descendant(
+                  of: find.byKey(const ValueKey<String>('abbr-builder')),
+                  matching: find.byWidgetPredicate((Widget w) => w is RichText),
+                )
+                .first,
+          ),
+        );
+        expect(outerLeaf.replaceFirst('\uFFFC', inner), builderRendered);
+        final SemanticsNode builderNode = find.semantics
+            .byLabel(RegExp(r'^\s*H\s*$'))
+            .evaluate()
+            .single;
+        expect(builderNode.getSemanticsData().tooltip, 't');
+        semantics.dispose();
+      },
+    );
+
+    // Mutation that fails this test: drop the scroll listener the tooltip
+    // adds while it shows.
+    testWidgets('hides an abbreviation title when its paragraph scrolls', (
+      WidgetTester tester,
+    ) async {
+      final ScrollController scroll = ScrollController();
+      addTearDown(scroll.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              controller: scroll,
+              child: Column(
+                children: <Widget>[
+                  MarkdownView(
+                    'Plain <abbr title="Scrolled title">HTML</abbr> end',
+                    theme: ahemTheme(),
+                    scrollable: false,
+                  ),
+                  const SizedBox(height: 2000.0),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+
+      final Rect range = globalRangeRect(
+        paragraphHolding(tester, 'HTML'),
+        'HTML',
+      );
+      await tester.longPressAt(range.center);
+      await tester.pump();
+      expect(find.text('Scrolled title'), findsOneWidget);
+
+      scroll.jumpTo(40.0);
+      await tester.pump();
+      expect(find.text('Scrolled title'), findsNothing);
+    });
+
+    // Mutation that fails this test: keep the first of two abbreviations
+    // over the same range (pick the innermost by a strict size comparison).
+    testWidgets(
+      'shows the innermost title when two abbreviations cover the same range',
+      (WidgetTester tester) async {
+        final TestGesture mouse = await tester.createGesture(
+          kind: PointerDeviceKind.mouse,
+        );
+        await mouse.addPointer(location: Offset.zero);
+        addTearDown(mouse.removePointer);
+        await pumpView(
+          tester,
+          'a <abbr title="Outer"><abbr title="Inner">HTML</abbr></abbr> b',
+        );
+        final Rect range = globalRangeRect(
+          paragraphHolding(tester, 'HTML'),
+          'HTML',
+        );
+
+        await mouse.moveTo(range.center);
+        await tester.pump();
+        expect(find.text('Inner'), findsOneWidget);
+        expect(find.text('Outer'), findsNothing);
+
+        await mouse.moveTo(const Offset(2.0, 590.0));
+        await tester.pump();
+        await tester.longPressAt(range.center);
+        await tester.pump();
+        expect(find.text('Inner'), findsOneWidget);
+        expect(find.text('Outer'), findsNothing);
+      },
+    );
+
+    // Mutations that fail this test: keep the shown control when the
+    // paragraph's tables change (the moved range keeps its old place, and an
+    // edited title or a removed abbreviation stays on screen); place the
+    // tooltip from the paragraph's geometry while it builds rather than
+    // after it lays out.
+    testWidgets(
+      'an edit to the document while a title shows moves, hides or keeps the title with its abbreviation',
+      (WidgetTester tester) async {
+        final GlobalKey viewKey = GlobalKey();
+        Future<void> pumpSource(String source) async {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: Align(
+                  alignment: Alignment.topLeft,
+                  child: SizedBox(
+                    width: 480.0,
+                    child: MarkdownView(
+                      source,
+                      key: viewKey,
+                      theme: ahemTheme(),
+                      scrollable: false,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+        }
+
+        Future<void> longPressText(String needle) async {
+          final Rect range = globalRangeRect(
+            paragraphHolding(tester, needle),
+            needle,
+          );
+          await tester.longPressAt(range.center);
+          await tester.pump();
+        }
+
+        final Finder layer = find.byWidgetPredicate(
+          (Widget w) => w.runtimeType.toString() == '_AbbrTooltipLayer',
+        );
+
+        // The abbreviation keeps its title and moves along the line: the
+        // title stays and follows the range.
+        await pumpSource('Plain <abbr title="Moved title">HTML</abbr> end');
+        await longPressText('HTML');
+        expect(find.text('Moved title'), findsOneWidget);
+        final Element movedLayer = tester.element(layer);
+        await pumpSource(
+          'A much longer prefix <abbr title="Moved title">HTML</abbr> end',
+        );
+        expect(tester.element(layer), same(movedLayer));
+        final Rect moved = globalRangeRect(
+          paragraphHolding(tester, 'HTML'),
+          'HTML',
+        );
+        final Rect movedTip = tester.getRect(find.text('Moved title'));
+        expect(
+          movedTip.center.dx,
+          moreOrLessEquals(moved.center.dx, epsilon: 1.0),
+        );
+        expect(movedTip.top, greaterThanOrEqualTo(moved.bottom));
+        await tester.tapAt(const Offset(2.0, 590.0));
+        await tester.pump();
+        expect(find.text('Moved title'), findsNothing);
+
+        // The abbreviation takes a new title: the old one hides and the new
+        // one shows on the next long press.
+        await pumpSource('Plain <abbr title="Old title">HTML</abbr> end');
+        await longPressText('HTML');
+        expect(find.text('Old title'), findsOneWidget);
+        await pumpSource('Plain <abbr title="New title">HTML</abbr> end');
+        expect(find.text('Old title'), findsNothing);
+        expect(find.text('New title'), findsNothing);
+        await longPressText('HTML');
+        expect(find.text('New title'), findsOneWidget);
+        await tester.tapAt(const Offset(2.0, 590.0));
+        await tester.pump();
+        expect(find.text('New title'), findsNothing);
+
+        // The shown abbreviation leaves the paragraph while another stays,
+        // so the tooltip layer stays mounted with new tables.
+        await pumpSource(
+          'A <abbr title="First title">X</abbr> and '
+          '<abbr title="Second title">YY</abbr> end',
+        );
+        await longPressText('YY');
+        expect(find.text('Second title'), findsOneWidget);
+        final Element layerBefore = tester.element(layer);
+        await pumpSource('A <abbr title="First title">X</abbr> and YY end');
+        expect(tester.element(layer), same(layerBefore));
+        expect(find.text('Second title'), findsNothing);
+        expect(find.text('First title'), findsNothing);
+      },
+    );
+
+    // Mutations that fail this test: give the abbreviation's span a tap
+    // recognizer of its own (the link tap is swallowed); offer the long
+    // press to mouse pointers (a slow click loses the link tap).
+    testWidgets(
+      'an abbreviation inside a live link follows the link on a tap or a slow mouse click and shows its title on a touch long press',
+      (WidgetTester tester) async {
+        final SemanticsHandle semantics = tester.ensureSemantics();
+        final List<(String, String?)> taps = <(String, String?)>[];
+        await pumpView(
+          tester,
+          '[See <abbr title="HyperText">HTML</abbr>](https://example.com)',
+          delegates: MarkdownBuilderDelegates(
+            onTapLink: (String destination, String? title) {
+              taps.add((destination, title));
+            },
+          ),
+        );
+        final RenderParagraph paragraph = paragraphHolding(tester, 'See');
+        expect(countWidgetSpans(paragraph.text), 0);
+        final Rect range = globalRangeRect(paragraph, 'HTML');
+
+        await tester.tapAt(range.center);
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(taps, <(String, String?)>[('https://example.com', null)]);
+
+        final TestGesture mouse = await tester.createGesture(
+          kind: PointerDeviceKind.mouse,
+        );
+        await mouse.addPointer(location: range.center);
+        addTearDown(mouse.removePointer);
+        await tester.pump();
+        expect(activeMouseCursor(), SystemMouseCursors.click);
+        expect(find.text('HyperText'), findsOneWidget);
+        await mouse.moveTo(const Offset(2.0, 590.0));
+        await tester.pump();
+        expect(find.text('HyperText'), findsNothing);
+
+        await tester.longPressAt(range.center);
+        await tester.pump();
+        expect(find.text('HyperText'), findsOneWidget);
+        expect(taps, hasLength(1));
+        await tester.tapAt(const Offset(2.0, 590.0));
+        await tester.pump();
+        expect(find.text('HyperText'), findsNothing);
+
+        // A mouse press held past the long-press delay is still a click on
+        // the link: the long press is offered only to pointers that cannot
+        // hover.
+        final TestGesture slowClick = await tester.startGesture(
+          range.center,
+          kind: PointerDeviceKind.mouse,
+        );
+        await tester.pump(const Duration(milliseconds: 700));
+        await slowClick.up();
+        await tester.pump(const Duration(milliseconds: 500));
+        expect(taps, <(String, String?)>[
+          ('https://example.com', null),
+          ('https://example.com', null),
+        ]);
+        await slowClick.removePointer();
+        await tester.pump();
+
+        final SemanticsNode see = find.semantics
+            .byLabel(RegExp(r'^See\s*$'))
+            .evaluate()
+            .single;
+        final SemanticsNode html = find.semantics
+            .byLabel('HTML')
+            .evaluate()
+            .single;
+        expect(see, isSemantics(isLink: true, hasTapAction: true));
+        expect(html, isSemantics(isLink: true, hasTapAction: true));
+        expect(html.getSemanticsData().tooltip, 'HyperText');
+        semantics.dispose();
+      },
+    );
+
+    // Mutation that fails this test: mount the tooltip MouseRegion and long
+    // press recognizer for every paragraph with controls.
+    testWidgets(
+      'mounts tooltip gestures only on paragraphs with an abbreviation',
+      (WidgetTester tester) async {
+        debugResetInlineTooltipCounts();
+        addTearDown(debugResetInlineTooltipCounts);
+        final MarkdownBuilderDelegates delegates = MarkdownBuilderDelegates(
+          onTapLink: (String destination, String? title) {},
+        );
+
+        await pumpView(
+          tester,
+          'Click [here](https://example.com) and note[^1].\n\n[^1]: Back.\n',
+          delegates: delegates,
+        );
+        expect(find.byType(InlineControlScope), findsNWidgets(2));
+        expect(debugInlineTooltipRegionCount, 0);
+        expect(debugInlineTooltipLongPressCount, 0);
+
+        await pumpView(
+          tester,
+          'Click [here](https://example.com), note[^1], and '
+          '<abbr title="t">HTML</abbr>.\n\n[^1]: Back.\n',
+          delegates: delegates,
+        );
+        expect(find.byType(InlineControlScope), findsNWidgets(2));
+        expect(debugInlineTooltipRegionCount, 1);
+        expect(debugInlineTooltipLongPressCount, 1);
       },
     );
   });

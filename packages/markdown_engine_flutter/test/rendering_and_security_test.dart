@@ -18,6 +18,8 @@ import 'package:markdown_engine_flutter/src/fast_text.dart'
         compareScreenOrderRects,
         debugParagraphTables,
         markdownTextLayoutOf;
+import 'package:markdown_engine_flutter/src/inline_controls.dart'
+    show InlineControlKind, InlineControlScope, InlineRunControl;
 import 'package:markdown_engine_flutter/src/inline_renderer.dart'
     show MarkdownAnchorTarget, MarkdownInlineText;
 import 'package:markdown_engine_flutter/src/list_bullet.dart'
@@ -28,6 +30,39 @@ import 'package:markdown_engine_flutter/src/table_span_layout.dart'
 import 'package:markdown_engine_flutter/src/text_layout.dart'
     show MarkdownTextLayout;
 import 'package:tex_math_flutter/tex_math_flutter.dart' show TexMath;
+
+/// The titles of the abbreviation controls recorded by every paragraph in
+/// the tree, in tree order.
+List<String> _abbrTitles(WidgetTester tester) => <String>[
+  for (final InlineControlScope scope in tester.widgetList<InlineControlScope>(
+    find.byType(InlineControlScope, skipOffstage: false),
+  ))
+    for (final InlineRunControl control in scope.tables.controls)
+      if (control.kind == InlineControlKind.abbr && control.tooltip != null)
+        control.tooltip!,
+];
+
+/// The style [paragraph] draws the first text span reading [text] with,
+/// merged down from the root span.
+TextStyle? _drawnStyleOf(RenderParagraph paragraph, String text) {
+  TextStyle? found;
+  void visit(InlineSpan span, TextStyle inherited) {
+    if (span is! TextSpan || found != null) {
+      return;
+    }
+    final TextStyle effective = inherited.merge(span.style);
+    if (span.text == text) {
+      found = effective;
+      return;
+    }
+    for (final InlineSpan child in span.children ?? const <InlineSpan>[]) {
+      visit(child, effective);
+    }
+  }
+
+  visit(paragraph.text, const TextStyle());
+  return found;
+}
 
 /// The global rectangle of every footnote back-link arrow in the render tree,
 /// in the order the tree lists the paragraphs that hold them.
@@ -467,11 +502,8 @@ Term Alpha
         // <kbd> and <abbr>
         expect(find.text('Cmd'), findsOneWidget);
         expect(find.text('K'), findsOneWidget);
-        expect(find.byType(Tooltip), findsOneWidget);
-        final Tooltip abbrTooltip = tester.widget<Tooltip>(
-          find.byType(Tooltip),
-        );
-        expect(abbrTooltip.message, 'Abstract Syntax Tree');
+        expect(_abbrTitles(tester), <String>['Abstract Syntax Tree']);
+        expect(find.byType(Tooltip), findsNothing);
 
         // Definition list
         expect(find.text('Term Alpha'), findsOneWidget);
@@ -1227,24 +1259,18 @@ Hidden keyboard body[^k1].
           );
           expect(taskSem.properties.readOnly, isTrue);
 
-          // <abbr> Tooltip has excludeFromSemantics: true and outer Semantics has excludeSemantics: true.
-          final Tooltip abbrTooltip = tester.widget<Tooltip>(
-            find.byType(Tooltip),
-          );
-          expect(abbrTooltip.excludeFromSemantics, isTrue);
-          final Semantics abbrSem = tester.widget<Semantics>(
-            find
-                .ancestor(
-                  of: find.byType(Tooltip),
-                  matching: find.byWidgetPredicate(
-                    (Widget w) =>
-                        w is Semantics && w.properties.tooltip != null,
-                  ),
-                )
-                .first,
-          );
-          expect(abbrSem.excludeSemantics, isTrue);
-          expect(abbrSem.properties.hint, isNull);
+          // The abbreviation is spoken once: one node holds its text and its
+          // title, and no other node repeats the title.
+          final List<SemanticsNode> abbrNodes = find.semantics
+              .byPredicate(
+                (SemanticsNode node) =>
+                    node.getSemanticsData().tooltip == 'Abstract Syntax Tree',
+              )
+              .evaluate()
+              .toList();
+          expect(abbrNodes, hasLength(1));
+          expect(abbrNodes.single.getSemanticsData().label, 'AST');
+          expect(abbrNodes.single.getSemanticsData().hint, isEmpty);
 
           // Linked math is the link's semantics node. Mutation: leave the
           // built-in math unwrapped (its node is no link).
@@ -3107,7 +3133,7 @@ $deepUnclosedTable
         );
         expect(find.textContaining('Quoted highlight'), findsOneWidget);
         expect(find.textContaining('\u201Cinner\u201D'), findsOneWidget);
-        expect(find.byType(Tooltip), findsOneWidget);
+        expect(_abbrTitles(tester), <String>['HyperText Markup Language']);
         expect(find.text('HTML Disclosure'), findsOneWidget);
         expect(find.text('Inside HTML details.'), findsOneWidget);
         expect(find.text('Figure body'), findsOneWidget);
@@ -3212,36 +3238,21 @@ $deepUnclosedTable
         });
         expect(markBackground, resolvedTheme.highlightFill);
 
-        // Verify <abbr title="..."> renders Tooltip with decoded title and dotted underline.
-        final List<Tooltip> tooltips = tester
-            .widgetList<Tooltip>(find.byType(Tooltip))
-            .toList();
+        // Verify <abbr title="..."> records its decoded title and draws its
+        // text in the paragraph's run under a dotted underline.
+        final List<String> titles = _abbrTitles(tester);
         expect(
-          tooltips.any((Tooltip t) => t.message == 'GitHub Flavored Markdown'),
-          isTrue,
+          titles,
+          containsAll(<String>[
+            'GitHub Flavored Markdown',
+            'A & B',
+            'HyperText',
+          ]),
         );
-        expect(tooltips.any((Tooltip t) => t.message == 'A & B'), isTrue);
-        expect(tooltips.any((Tooltip t) => t.message == 'HyperText'), isTrue);
-        // Unclosed <abbr title="Open"> must not create a Tooltip.
-        expect(tooltips.any((Tooltip t) => t.message == 'Open'), isFalse);
-
-        final RichText gfmText = tester.widget<RichText>(
-          find.descendant(
-            of: find.byWidgetPredicate(
-              (Widget w) =>
-                  w is Tooltip && w.message == 'GitHub Flavored Markdown',
-            ),
-            matching: find.bySubtype<RichText>(),
-          ),
-        );
-        TextStyle? gfmStyle;
-        gfmText.text.visitChildren((InlineSpan span) {
-          if (span is TextSpan && span.text == 'GFM') {
-            gfmStyle = span.style;
-            return false;
-          }
-          return true;
-        });
+        // Unclosed <abbr title="Open"> records no abbreviation.
+        expect(titles, isNot(contains('Open')));
+        expect(paraPlain, contains('GFM, AB, '));
+        final TextStyle? gfmStyle = _drawnStyleOf(paraRender, 'GFM');
         expect(
           gfmStyle?.decoration?.contains(TextDecoration.underline),
           isTrue,
@@ -3249,7 +3260,14 @@ $deepUnclosedTable
         expect(gfmStyle?.decorationStyle, TextDecorationStyle.dotted);
 
         // Verify link inheritance for <sub> and <abbr> inside a Markdown link.
-        await tester.tap(find.text('HT'));
+        final int htIdx = paraPlain.indexOf('HT', paraPlain.indexOf('Link'));
+        final Rect htRect = paraRender
+            .getBoxesForSelection(
+              TextSelection(baseOffset: htIdx, extentOffset: htIdx + 2),
+            )
+            .first
+            .toRect();
+        await tester.tapAt(paraRender.localToGlobal(htRect.center));
         await tester.pump();
         expect(tappedLinks, <String>['https://example.com/chem']);
 
@@ -3639,13 +3657,7 @@ $deepUnclosedTable
           ),
           findsNothing,
         );
-        expect(
-          find.descendant(
-            of: find.byType(MarkdownInlineText),
-            matching: find.byType(Tooltip),
-          ),
-          findsNothing,
-        );
+        expect(_abbrTitles(tester), isEmpty);
       },
     );
 
@@ -3733,13 +3745,8 @@ $deepUnclosedTable
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
         expect(find.text('core'), findsOneWidget);
-        expect(
-          find.descendant(
-            of: find.byType(MarkdownView),
-            matching: find.byType(Tooltip),
-          ),
-          findsNWidgets(32),
-        );
+        expect(_abbrTitles(tester), hasLength(32));
+        expect(find.byType(Tooltip), findsNothing);
 
         final String nestedTitlelessAbbrDoc =
             '${'<abbr>' * 500}no-title${'</abbr>' * 500}';
@@ -3758,13 +3765,7 @@ $deepUnclosedTable
         await tester.pumpAndSettle();
         expect(tester.takeException(), isNull);
         expect(find.text('no-title'), findsOneWidget);
-        expect(
-          find.descendant(
-            of: find.byType(MarkdownView),
-            matching: find.byType(Tooltip),
-          ),
-          findsNothing,
-        );
+        expect(_abbrTitles(tester), isEmpty);
 
         // AST SubscriptNode, SuperscriptNode, and AbbrInlineNode nesting also caps at 32.
         MarkdownInlineNode astSub = const TextNode('ast-sub');
@@ -3850,12 +3851,18 @@ $deepUnclosedTable
             .single;
         expect(1 + (astSubRun.extraTerms?.length ?? 0), 32);
         expect(1 + (astSupRun.extraTerms?.length ?? 0), 32);
+        final InlineControlScope astAbbrScope = tester
+            .widget<InlineControlScope>(
+              find.descendant(
+                of: find.byType(MarkdownInlineText).at(2),
+                matching: find.byType(InlineControlScope),
+              ),
+            );
         expect(
-          find.descendant(
-            of: find.byType(MarkdownInlineText).at(2),
-            matching: find.byType(Tooltip),
+          astAbbrScope.tables.controls.where(
+            (InlineRunControl c) => c.kind == InlineControlKind.abbr,
           ),
-          findsNWidgets(32),
+          hasLength(32),
         );
       },
     );
@@ -3881,17 +3888,12 @@ $deepUnclosedTable
         expect(tester.takeException(), isNull);
         expect(
           find.byWidgetPredicate(
-            (Widget w) => w is RichText && w.text.toPlainText().contains('ab'),
+            (Widget w) =>
+                w is RichText && w.text.toPlainText().contains('ab c'),
           ),
           findsOneWidget,
         );
-        expect(find.text('c'), findsOneWidget);
-
-        final List<Tooltip> tooltips = tester
-            .widgetList<Tooltip>(find.byType(Tooltip))
-            .toList();
-        expect(tooltips.any((Tooltip t) => t.message == 't'), isFalse);
-        expect(tooltips.any((Tooltip t) => t.message == 'u'), isTrue);
+        expect(_abbrTitles(tester), <String>['u']);
       },
     );
 
@@ -4145,7 +4147,8 @@ Hidden body
           SystemMouseCursors.click,
         );
 
-        // Linked WidgetSpan elements (<kbd>, <abbr>) and inline scripts (<sup>, <sub>) use click cursor.
+        // A linked <kbd> WidgetSpan, and linked scripts (<sup>, <sub>) and
+        // abbreviations in the run, use the click cursor.
         expect(
           await cursorAt(tester.getCenter(find.text('Cmd'))),
           SystemMouseCursors.click,
@@ -4163,7 +4166,7 @@ Hidden body
           SystemMouseCursors.click,
         );
         expect(
-          await cursorAt(tester.getCenter(find.text('HTML'))),
+          await cursorAt(centerOfSubstring('Linked widgets:', 'HTML')),
           SystemMouseCursors.click,
         );
 

@@ -1478,12 +1478,14 @@ void main() {
         expect(_slotKindsOf(supKbdLeaves[0]), <AtomKind>[AtomKind.kbd]);
         expect(_slotKindsOf(supKbdLeaves[1]), isEmpty);
 
-        // Nested atom inside a `none` container: outer `<abbr>` reads `none`
-        // while its own text leaf's `<kbd>` placeholder reads `kbd`.
+        // Nested atom inside a `none` container: the outer `abbrBuilder`
+        // placeholder reads `none` while its own text leaf's `<kbd>`
+        // placeholder reads `kbd`.
         await tester.pumpWidget(
           _mountedView(
             'a <abbr title="t"><kbd>K</kbd></abbr> b\n',
             viewKey: UniqueKey(),
+            delegates: const MarkdownBuilderDelegates(abbrBuilder: _boxAbbr),
           ),
         );
         final List<Element> abbrKbdLeaves = _richTextLeaves(tester);
