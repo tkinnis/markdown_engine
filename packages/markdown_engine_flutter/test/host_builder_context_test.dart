@@ -39,6 +39,9 @@ import 'package:markdown_engine_flutter/src/design_values.dart'
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show FastMarkdownText, FastTextChrome, LinelessMarkdownInlines;
 // ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/flow_padding.dart'
+    show MarkdownFlowPadding;
+// ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/inline_renderer.dart'
     show MarkdownAnchorTarget, MarkdownInlineText;
 // ignore: implementation_imports
@@ -1525,7 +1528,8 @@ void main() {
             of: find.byType(MarkdownTable),
             matching: find.byWidgetPredicate(
               (Widget w) =>
-                  w is Padding && w.padding == EdgeInsets.only(top: majorTop),
+                  w is MarkdownFlowPadding &&
+                  w.padding == EdgeInsets.only(top: majorTop),
             ),
           ),
           findsOneWidget,
