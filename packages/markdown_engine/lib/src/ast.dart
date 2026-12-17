@@ -9017,6 +9017,59 @@ String formatFootnoteBackrefs(int referenceCount) {
   return out.toString();
 }
 
+/// Where a footnote definition's back-reference links sit relative to its body.
+@internal
+enum FootnoteBackrefPlacement {
+  /// Appended to the definition's trailing [ParagraphNode].
+  joinLastParagraph,
+
+  /// Placed on a new line after the definition's trailing non-paragraph block.
+  afterLastBlock,
+
+  /// Rendered alone because the definition has no child blocks.
+  alone,
+}
+
+/// Returns where [def]'s back-reference links sit relative to its body blocks.
+@internal
+FootnoteBackrefPlacement footnoteBackrefPlacement(FootnoteDefinitionNode def) {
+  final List<MarkdownBlockNode> children = rawFootnoteDefChildren(def);
+  if (children.isEmpty) {
+    return FootnoteBackrefPlacement.alone;
+  }
+  return children.last is ParagraphNode
+      ? FootnoteBackrefPlacement.joinLastParagraph
+      : FootnoteBackrefPlacement.afterLastBlock;
+}
+
+/// Whether [def]'s back-reference run is preceded by a space separator.
+///
+/// Returns `true` only when [footnoteBackrefPlacement] returns
+/// [FootnoteBackrefPlacement.joinLastParagraph] and the trailing paragraph's
+/// inlines draw a line box under [resolveHtml] and [softBreakAsHardBreak].
+@internal
+bool footnoteBackrefLeadingSpace(
+  FootnoteDefinitionNode def, {
+  bool resolveHtml = false,
+  bool softBreakAsHardBreak = false,
+}) {
+  if (footnoteBackrefPlacement(def) !=
+      FootnoteBackrefPlacement.joinLastParagraph) {
+    return false;
+  }
+  final ParagraphNode last = rawFootnoteDefChildren(def).last as ParagraphNode;
+  return inlinesDrawLine(
+    rawParagraphInlines(last),
+    resolveHtml: resolveHtml,
+    softBreakAsHardBreak: softBreakAsHardBreak,
+  );
+}
+
+/// Whether [node] is rendered as an inline-block list inside a footnote.
+@internal
+bool isFootnoteInlineBlockList(ListNode node, {required bool inFootnote}) =>
+    !node.ordered && inFootnote;
+
 final DebugCounterSlot<LineQueryWork> _lineQueryWork =
     DebugCounterSlot<LineQueryWork>();
 

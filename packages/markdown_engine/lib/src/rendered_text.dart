@@ -904,12 +904,18 @@ final class _RenderedTextAstBuilder {
           lineD + rawFootnoteDefChildLineDelta(block),
         );
         final String backrefs = formatFootnoteBackrefs(block.referenceCount);
-        if (_renderedLen == beforeBody) {
-          _emitRun(backrefs);
-        } else {
-          final bool endsWithPara =
-              children.isNotEmpty && children.last is ParagraphNode;
-          _emitRun('${endsWithPara ? ' ' : '\n'}$backrefs');
+        switch (footnoteBackrefPlacement(block)) {
+          case FootnoteBackrefPlacement.alone:
+            _emitRun(backrefs);
+          case FootnoteBackrefPlacement.joinLastParagraph:
+            final bool space = footnoteBackrefLeadingSpace(
+              block,
+              resolveHtml: rules.resolveHtml,
+              softBreakAsHardBreak: rules.softBreakAsHardBreak,
+            );
+            _emitRun(space ? ' $backrefs' : backrefs);
+          case FootnoteBackrefPlacement.afterLastBlock:
+            _emitRun(_renderedLen == beforeBody ? backrefs : '\n$backrefs');
         }
       case FootnoteSectionNode():
         final int nextOffD = offD + rawFootnoteSectionChildOffsetDelta(block);
