@@ -2516,7 +2516,10 @@ void main() {
               blockId: 'p1',
               children: <MarkdownInlineNode>[TextNode('Manual A')],
             ),
-            _htmlBlock('h1', '<div><cite>Visible cite</cite></div>'),
+            // The visible block's `<p>` carries the paragraph's bottom
+            // margin, so the gap below it is one block spacing whether or not
+            // an empty HTML block follows it.
+            _htmlBlock('h1', '<div><p><cite>Visible cite</cite></p></div>'),
             _htmlBlock('h2', '<!-- empty -->'),
             const ParagraphNode(
               blockId: 'p2',
