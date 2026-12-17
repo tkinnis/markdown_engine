@@ -34,9 +34,11 @@ import 'package:markdown_engine_flutter/src/inline_controls.dart'
         InlineRunTables,
         debugForceAssembleInlineSemantics,
         debugInlineControlFocusNodeCount,
+        debugInlineSemanticsAttributeCopyCount,
         debugInlineTooltipLongPressCount,
         debugInlineTooltipRegionCount,
         debugResetInlineControlFocusNodeCount,
+        debugResetInlineSemanticsAttributeCopyCount,
         debugResetInlineTooltipCounts,
         maxControlsPerParagraph;
 import 'package:markdown_engine_flutter/src/inline_renderer.dart'
@@ -3910,6 +3912,122 @@ void main() {
 
     // Mutation that fails this test: drop the scroll listener the tooltip
     // adds while it shows.
+    List<SemanticsNode> pieceNodesOf(RenderParagraph paragraph) {
+      final List<SemanticsNode> pieces = <SemanticsNode>[];
+      paragraph.debugSemantics!.visitChildren((SemanticsNode node) {
+        pieces.add(node);
+        return true;
+      });
+      return pieces;
+    }
+
+    // Mutations that fail this test: copy every string attribute onto the
+    // label it joins (the copy counts rise); make every node anew on each
+    // assembly (the ids change).
+    testWidgets(
+      'reuses each string attribute whose range its label keeps, and each node when the paragraph reassembles',
+      (WidgetTester tester) async {
+        debugResetInlineSemanticsAttributeCopyCount();
+        await pumpView(
+          tester,
+          'Use <abbr title="HyperText">AST</abbr> and more.',
+        );
+        final RenderParagraph single = paragraphHolding(tester, 'Use');
+        final List<SemanticsNode> singlePieces = pieceNodesOf(single);
+        expect(
+          <String>[
+            for (final SemanticsNode node in singlePieces)
+              node.getSemanticsData().label,
+          ],
+          <String>['Use ', 'AST', ' and more.'],
+        );
+        for (final SemanticsNode node in singlePieces) {
+          expect(
+            node.getSemanticsData().attributedLabel.attributes,
+            isNotEmpty,
+            reason: node.getSemanticsData().label,
+          );
+        }
+        expect(debugInlineSemanticsAttributeCopyCount, 0);
+
+        final List<int> ids = <int>[
+          for (final SemanticsNode node in singlePieces) node.id,
+        ];
+        single.markNeedsSemanticsUpdate();
+        await tester.pump();
+        expect(<int>[
+          for (final SemanticsNode node in pieceNodesOf(single)) node.id,
+        ], ids);
+        expect(debugInlineSemanticsAttributeCopyCount, 0);
+
+        // A label joining three spans moves the second and third span's
+        // attribute along it.
+        debugResetInlineSemanticsAttributeCopyCount();
+        await pumpView(
+          tester,
+          'Use **bold** text <abbr title="HyperText">AST</abbr>.',
+        );
+        final SemanticsData joined = pieceNodesOf(
+          paragraphHolding(tester, 'Use'),
+        ).first.getSemanticsData();
+        expect(joined.label, 'Use bold text ');
+        expect(
+          <TextRange>[
+            for (final StringAttribute attribute
+                in joined.attributedLabel.attributes)
+              attribute.range,
+          ],
+          const <TextRange>[
+            TextRange(start: 0, end: 4),
+            TextRange(start: 4, end: 8),
+            TextRange(start: 8, end: 14),
+          ],
+        );
+        expect(debugInlineSemanticsAttributeCopyCount, 2);
+      },
+    );
+
+    // Mutation that fails this test: leave the hidden flag of a node the
+    // clip hides unset.
+    testWidgets(
+      'hides the node of a piece its scroll view clips and keeps a piece in view shown',
+      (WidgetTester tester) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: 480.0,
+                  height: 30.0,
+                  child: SingleChildScrollView(
+                    child: MarkdownView(
+                      '${'word ' * 30}<abbr title="HyperText">AST</abbr>',
+                      theme: ahemTheme(),
+                      scrollable: false,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final List<SemanticsNode> pieces = pieceNodesOf(
+          paragraphHolding(tester, 'word'),
+        );
+        expect(pieces, hasLength(2));
+        expect(pieces.first.getSemanticsData().label, startsWith('word '));
+        expect(
+          pieces.first.getSemanticsData().flagsCollection.isHidden,
+          isFalse,
+        );
+        expect(pieces.last.getSemanticsData().label, 'AST');
+        expect(pieces.last.getSemanticsData().flagsCollection.isHidden, isTrue);
+      },
+    );
+
     testWidgets('hides an abbreviation title when its paragraph scrolls', (
       WidgetTester tester,
     ) async {

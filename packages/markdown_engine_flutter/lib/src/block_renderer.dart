@@ -2015,7 +2015,8 @@ int debugNestedInsetPrePassCount = 0;
 @visibleForTesting
 int debugDeepNestingCheckCount = 0;
 
-/// Count of [isVisuallyEmptyBlock] evaluations executed in debug builds.
+/// Count of [isVisuallyEmptyBlock] evaluations executed in debug builds; an
+/// answer kept for the block's content and options is not an evaluation.
 @visibleForTesting
 int debugVisuallyEmptyCheckCount = 0;
 
@@ -2139,15 +2140,58 @@ bool canBeVisuallyEmptyBlock(MarkdownBlockNode block, bool showFrontmatter) {
 /// [FrontmatterNode], a [ParagraphNode] whose inlines draw no line and host no
 /// float, an [AlignedBlockNode] whose children are all visually empty, or an
 /// [HtmlBlockNode] whose resolved fragment draws no content).
+///
+/// The answer is a fact of the block's content under [fallbackOptions], so it
+/// is kept per [MarkdownBlockNode.contentIdentity] and options: a block shown
+/// again, by another host or after an edit that left it unchanged, is not
+/// read again.
 bool isVisuallyEmptyBlock(
   MarkdownBlockNode block, {
   required bool showFrontmatter,
   MarkdownOptions? fallbackOptions,
 }) {
+  if (block is FrontmatterNode) {
+    assert(() {
+      debugVisuallyEmptyCheckCount++;
+      return true;
+    }());
+    return !showFrontmatter;
+  }
+  final Object key = block.contentIdentity;
+  ({MarkdownOptions? options, bool empty})? cached;
+  try {
+    cached = _visuallyEmptyExpando[key];
+  } on ArgumentError {
+    cached = null;
+  }
+  if (cached != null && cached.options == fallbackOptions) {
+    return cached.empty;
+  }
   assert(() {
     debugVisuallyEmptyCheckCount++;
     return true;
   }());
+  final bool empty = _drawsNothing(
+    block,
+    showFrontmatter: showFrontmatter,
+    fallbackOptions: fallbackOptions,
+  );
+  try {
+    _visuallyEmptyExpando[key] = (options: fallbackOptions, empty: empty);
+  } on ArgumentError {
+    // Compile-time const nodes cannot host Expando values on all runtimes.
+  }
+  return empty;
+}
+
+final Expando<({MarkdownOptions? options, bool empty})> _visuallyEmptyExpando =
+    Expando<({MarkdownOptions? options, bool empty})>();
+
+bool _drawsNothing(
+  MarkdownBlockNode block, {
+  required bool showFrontmatter,
+  MarkdownOptions? fallbackOptions,
+}) {
   switch (block) {
     case FrontmatterNode():
       return !showFrontmatter;

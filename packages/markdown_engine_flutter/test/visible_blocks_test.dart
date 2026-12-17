@@ -5,6 +5,11 @@ import 'package:markdown_engine/markdown_engine.dart'
     show
         AlignedBlockNode,
         HtmlBlockNode,
+        IncrementalMarkdownParser,
+        MarkdownBlockNode,
+        MarkdownDocument,
+        MarkdownEngine,
+        MarkdownTextEdit,
         ParagraphNode,
         RawHtmlInlineNode,
         TextNode;
@@ -14,7 +19,7 @@ import 'package:markdown_engine/src/ast.dart'
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/block_renderer.dart'
-    show VisibleBlocks;
+    show VisibleBlocks, debugVisuallyEmptyCheckCount, isVisuallyEmptyBlock;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/list_bullet.dart'
     show MarkdownListBullet;
@@ -195,6 +200,94 @@ void main() {
         options: const MarkdownOptions.github(),
         label: 'anchor-only paragraph under github',
       );
+    },
+  );
+
+  // Mutations:
+  // A: keep one answer per block whatever the options (the default-options
+  //    reading adds no evaluation).
+  // B: read every block again on each call (the counts rise on the second
+  //    mount and after the edit).
+  testWidgets(
+    'reads a block\'s visual emptiness once per content and options, across mounts and an edit that leaves the block unchanged',
+    (WidgetTester tester) async {
+      const MarkdownOptions github = MarkdownOptions.github();
+      const String source =
+          'Alpha\n\n<svg></svg>\n\n<div><a id="x"></a></div>\n\nBeta';
+      const MarkdownEngine engine = MarkdownEngine(defaultOptions: github);
+      final MarkdownDocument doc = engine.parse(source);
+      final ParagraphNode svg = doc.blocks[1] as ParagraphNode;
+      final HtmlBlockNode div = doc.blocks[2] as HtmlBlockNode;
+
+      bool emptyUnder(MarkdownBlockNode block, MarkdownOptions options) =>
+          isVisuallyEmptyBlock(
+            block,
+            showFrontmatter: false,
+            fallbackOptions: options,
+          );
+
+      // The div's answer reads the blocks its HTML resolves to, so the
+      // first reading evaluates more than the two blocks asked about.
+      debugVisuallyEmptyCheckCount = 0;
+      expect(emptyUnder(svg, github), isTrue);
+      expect(emptyUnder(div, github), isTrue);
+      final int firstReading = debugVisuallyEmptyCheckCount;
+      expect(firstReading, greaterThanOrEqualTo(2));
+      expect(emptyUnder(svg, github), isTrue);
+      expect(emptyUnder(div, github), isTrue);
+      expect(debugVisuallyEmptyCheckCount, firstReading);
+      // Other options read the block again.
+      expect(emptyUnder(svg, const MarkdownOptions()), isTrue);
+      expect(debugVisuallyEmptyCheckCount, firstReading + 1);
+      expect(emptyUnder(svg, const MarkdownOptions()), isTrue);
+      expect(debugVisuallyEmptyCheckCount, firstReading + 1);
+
+      Future<void> mount(MarkdownDocument document, String key) async {
+        await tester.pumpWidget(
+          _wrapViewport(
+            child: MarkdownView.document(
+              key: ValueKey<String>(key),
+              document: document,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        final Rect rectAlpha = tester.getRect(find.textContaining('Alpha'));
+        final Rect rectBeta = tester.getRect(find.text('Beta'));
+        expect(
+          rectBeta.top - rectAlpha.bottom,
+          closeTo(lightTheme.blockSpacing, 0.5),
+          reason: key,
+        );
+      }
+
+      await mount(doc, 'first');
+      debugVisuallyEmptyCheckCount = 0;
+      await mount(doc, 'second');
+      expect(debugVisuallyEmptyCheckCount, 0);
+
+      final MarkdownDocument edited =
+          const IncrementalMarkdownParser(engine: engine)
+              .parseIncremental(
+                'X$source',
+                previousDocument: doc,
+                edit: const MarkdownTextEdit(
+                  startOffset: 0,
+                  oldEndOffset: 0,
+                  newEndOffset: 1,
+                ),
+              )
+              .document;
+      expect(identical(edited.blocks[1], svg), isFalse);
+      expect(
+        identical(edited.blocks[1].contentIdentity, svg.contentIdentity),
+        isTrue,
+      );
+      debugVisuallyEmptyCheckCount = 0;
+      await mount(edited, 'second');
+      expect(debugVisuallyEmptyCheckCount, 0);
     },
   );
 

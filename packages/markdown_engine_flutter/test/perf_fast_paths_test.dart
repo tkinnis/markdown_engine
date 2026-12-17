@@ -620,9 +620,10 @@ void main() {
       );
 
       // (c) Append three whitespace-only paragraphs (`&#32;`) and repeat both
-      // pumps at scroll offset 0: each pump runs exactly 3 full checks and
-      // adds exactly 4 gate calls for the trailing run (three empty blocks +
-      // the last visible block) beyond the mounted top rows.
+      // pumps at scroll offset 0: each pump adds exactly 4 gate calls for the
+      // trailing run (three empty blocks + the last visible block) beyond the
+      // mounted top rows, the first runs exactly 3 full checks, and the pump
+      // after the edit runs none, as the trailing blocks are unchanged.
       final String trailingSource = '$proseSource&#32;\n\n&#32;\n\n&#32;\n';
       final MarkdownDocument trailingDoc = engine.parse(trailingSource);
       expect(trailingDoc.blocks.length, 5003);
@@ -676,7 +677,9 @@ void main() {
       final int mountedTrailingAfterEdit = tester
           .widgetList(find.byType(MarkdownRowPadding, skipOffstage: false))
           .length;
-      expect(debugVisuallyEmptyCheckCount, 3);
+      // The edit leaves the trailing paragraphs' content unchanged, so their
+      // kept answers stand and none is read again.
+      expect(debugVisuallyEmptyCheckCount, 0);
       expect(debugVisibleBlocksGateCount, mountedTrailingAfterEdit + 4);
 
       // Constructing `VisibleBlocks` performs no eager scan over the block

@@ -67,6 +67,7 @@ import 'inline_controls.dart'
         InlineRunControl,
         InlineRunHitSource,
         InlineRunTables,
+        InlineSemanticsNodes,
         assembleInlineSemantics,
         shouldAssembleInlineSemantics;
 import 'row_repaint.dart'
@@ -523,7 +524,7 @@ final class _SafeRenderParagraph extends RenderParagraph
   Color _focusBorderColor;
   double _focusBorderWidth;
   double _focusBorderRadius;
-  Map<Key, SemanticsNode>? _inlineSemanticsCache;
+  InlineSemanticsNodes? _inlineSemanticsCache;
   ShiftedRunGeometry? _shiftedGeometry;
   RenderParagraphLayout? _textLayout;
   int _layoutVersion = 0;

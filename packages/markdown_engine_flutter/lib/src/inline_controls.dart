@@ -127,6 +127,19 @@ void debugResetInlineControlFocusNodeCount() {
   debugInlineControlFocusNodeCount = 0;
 }
 
+/// Number of string attributes inline semantics assembly copied onto a new
+/// range in assert-enabled builds since the last
+/// [debugResetInlineSemanticsAttributeCopyCount] call. An attribute whose
+/// range a node's label keeps is reused, not copied.
+@visibleForTesting
+int debugInlineSemanticsAttributeCopyCount = 0;
+
+/// Resets [debugInlineSemanticsAttributeCopyCount] to `0`.
+@visibleForTesting
+void debugResetInlineSemanticsAttributeCopyCount() {
+  debugInlineSemanticsAttributeCopyCount = 0;
+}
+
 /// Number of abbreviation tooltip hover regions mounted in assert-enabled
 /// builds since the last [debugResetInlineTooltipCounts] call.
 @visibleForTesting
@@ -1219,6 +1232,30 @@ final class _AbbrTooltipPositionDelegate extends SingleChildLayoutDelegate {
       preferBelow != oldDelegate.preferBelow;
 }
 
+/// The semantics nodes one inline semantics assembly made for a paragraph:
+/// each plain piece's node by its piece index and each control's node by the
+/// control's ID, read by int and string rather than by node key.
+final class InlineSemanticsNodes {
+  /// Nodes of plain pieces and own-node slices, by piece index.
+  final Map<int, SemanticsNode> pieces = <int, SemanticsNode>{};
+
+  /// Nodes of inline controls, by control ID.
+  final Map<String, SemanticsNode> controls = <String, SemanticsNode>{};
+
+  /// Removes the node held under [key], a piece's `ValueKey<int>` or a
+  /// control's `ValueKey<String>`; any other key holds no node here.
+  void forget(Key? key) {
+    switch (key) {
+      case ValueKey<int>(:final int value):
+        pieces.remove(value);
+      case ValueKey<String>(:final String value):
+        controls.remove(value);
+      default:
+        break;
+    }
+  }
+}
+
 final class _PositionedSemanticsSlice {
   const _PositionedSemanticsSlice({
     required this.start,
@@ -1247,11 +1284,11 @@ final class _InlineSemanticsCursor {
   final RenderBox? firstChild;
   final RenderBox? Function(RenderBox child) childAfter;
   final TextDirection initialDirection;
-  final Map<Key, SemanticsNode>? cache;
+  final InlineSemanticsNodes? cache;
   final void Function(Rect rect) showOnScreenRect;
   final List<(int start, int end)> overCapRanges;
 
-  final Map<Key, SemanticsNode> newChildCache = <Key, SemanticsNode>{};
+  final InlineSemanticsNodes newChildCache = InlineSemanticsNodes();
   RenderBox? currentChild;
   int childIndex = 0;
   int placeholderIndex = 0;
@@ -1269,11 +1306,22 @@ final class _InlineSemanticsCursor {
     return false;
   }
 
-  SemanticsNode acquireNode(Key key) {
-    final SemanticsNode? cached = cache?.remove(key);
-    if (cached != null) {
-      return cached;
-    }
+  /// The node of the next plain piece or own-node slice, with its piece
+  /// index: the previous assembly's node at that index, or a new one.
+  (int, SemanticsNode) acquirePiece() {
+    final int index = nextPieceKey++;
+    return (
+      index,
+      cache?.pieces.remove(index) ?? _createNode(ValueKey<int>(index)),
+    );
+  }
+
+  /// The node of the control with [id]: the previous assembly's node for
+  /// it, or a new one.
+  SemanticsNode acquireControl(String id) =>
+      cache?.controls.remove(id) ?? _createNode(ValueKey<String>(id));
+
+  SemanticsNode _createNode(Key key) {
     late final SemanticsNode created;
     created = SemanticsNode(
       key: key,
@@ -1318,15 +1366,30 @@ List<ui.StringAttribute> _sliceStringAttributes(
     final int s = math.max(attr.range.start, sliceStart);
     final int e = math.min(attr.range.end, sliceEnd);
     if (s < e) {
-      result.add(
-        attr.copy(
-          range: TextRange(start: s - sliceStart, end: e - sliceStart),
-        ),
-      );
+      result.add(_attributeAt(attr, s - sliceStart, e - sliceStart));
     }
   }
   return result;
 }
+
+/// [attr] over `[start, end)`: [attr] itself when that is its range, since a
+/// string attribute is immutable, else a copy over that range.
+ui.StringAttribute _attributeAt(ui.StringAttribute attr, int start, int end) {
+  if (attr.range.start == start && attr.range.end == end) {
+    return attr;
+  }
+  assert(() {
+    debugInlineSemanticsAttributeCopyCount++;
+    return true;
+  }());
+  return attr.copy(
+    range: TextRange(start: start, end: end),
+  );
+}
+
+/// [attr] moved [offset] code units along the label it joins.
+ui.StringAttribute _attributeShifted(ui.StringAttribute attr, int offset) =>
+    _attributeAt(attr, attr.range.start + offset, attr.range.end + offset);
 
 Rect _semanticsRectFromBoxes(
   List<ui.TextBox> boxes, {
@@ -1360,9 +1423,12 @@ void _applyHiddenFromPaintClip(
   Rect currentRect,
 ) {
   final Rect? parentClip = parentNode.parentPaintClipRect;
-  if (parentClip != null) {
-    final Rect paintRect = parentClip.intersect(currentRect);
-    configuration.isHidden = paintRect.isEmpty && !currentRect.isEmpty;
+  // A fresh configuration is not hidden, so only a node the clip hides
+  // writes the flag.
+  if (parentClip != null &&
+      !currentRect.isEmpty &&
+      parentClip.intersect(currentRect).isEmpty) {
+    configuration.isHidden = true;
   }
 }
 
@@ -1413,10 +1479,11 @@ void _applyFocusToConfiguration(
 /// at active [InlineRunControl], gesture-recognizer, and `WidgetSpan`
 /// placeholder boundaries.
 ///
-/// Returns the updated cache map keyed by control ID (`ValueKey<String>`) and
-/// piece index (`ValueKey<int>`) so `SemanticsNode.id` remains stable across
-/// focus and repaint updates.
-Map<Key, SemanticsNode> assembleInlineSemantics({
+/// Returns the nodes it made, by control ID (each keyed `ValueKey<String>`)
+/// and piece index (each keyed `ValueKey<int>`), which the next assembly takes
+/// as [cache] so `SemanticsNode.id` remains stable across focus and repaint
+/// updates.
+InlineSemanticsNodes assembleInlineSemantics({
   required MarkdownTextLayout layout,
   required InlineSpan span,
   required InlineRunTables tables,
@@ -1424,7 +1491,7 @@ Map<Key, SemanticsNode> assembleInlineSemantics({
   required SemanticsNode node,
   required SemanticsConfiguration config,
   required Iterable<SemanticsNode> children,
-  required Map<Key, SemanticsNode>? cache,
+  required InlineSemanticsNodes? cache,
   required double maxWidth,
   required double maxHeight,
   required RenderBox? firstChild,
@@ -1440,7 +1507,7 @@ Map<Key, SemanticsNode> assembleInlineSemantics({
       config: config,
       childrenInInversePaintOrder: const <SemanticsNode>[],
     );
-    return <Key, SemanticsNode>{};
+    return InlineSemanticsNodes();
   }
 
   final List<InlineRunControl> allControls = tables.controls;
@@ -1578,7 +1645,7 @@ Map<Key, SemanticsNode> assembleInlineSemantics({
     int? plainStart;
     int plainEnd = 0;
     final StringBuffer plainLabel = StringBuffer();
-    final List<ui.StringAttribute> plainAttributes = <ui.StringAttribute>[];
+    List<ui.StringAttribute> plainAttributes = <ui.StringAttribute>[];
 
     void flushPlain() {
       final int? start = plainStart;
@@ -1587,13 +1654,16 @@ Map<Key, SemanticsNode> assembleInlineSemantics({
       }
       final int end = plainEnd;
       final String label = plainLabel.toString();
-      final List<ui.StringAttribute> attributes = plainAttributes.isEmpty
-          ? const <ui.StringAttribute>[]
-          : List<ui.StringAttribute>.of(plainAttributes);
+      final List<ui.StringAttribute> attributes;
+      if (plainAttributes.isEmpty) {
+        attributes = const <ui.StringAttribute>[];
+      } else {
+        attributes = plainAttributes;
+        plainAttributes = <ui.StringAttribute>[];
+      }
       plainStart = null;
       plainEnd = 0;
       plainLabel.clear();
-      plainAttributes.clear();
       if (end <= start) {
         return;
       }
@@ -1615,11 +1685,11 @@ Map<Key, SemanticsNode> assembleInlineSemantics({
         ..textDirection = initialDirection
         ..attributedLabel = AttributedString(label, attributes: attributes);
       _applyHiddenFromPaintClip(parentNode, configuration, currentRect);
-      final Key pieceKey = ValueKey<int>(cursor.nextPieceKey++);
-      final SemanticsNode childNode = cursor.acquireNode(pieceKey)
+      final (int pieceIndex, SemanticsNode childNode) = cursor.acquirePiece();
+      childNode
         ..updateWith(config: configuration)
         ..rect = currentRect;
-      cursor.newChildCache[pieceKey] = childNode;
+      cursor.newChildCache.pieces[pieceIndex] = childNode;
       out.add(childNode);
     }
 
@@ -1630,14 +1700,7 @@ Map<Key, SemanticsNode> assembleInlineSemantics({
           slice.info.semanticsLabel ?? slice.info.text;
       final int baseOffset = plainLabel.length;
       for (final ui.StringAttribute attr in slice.info.stringAttributes) {
-        plainAttributes.add(
-          attr.copy(
-            range: TextRange(
-              start: attr.range.start + baseOffset,
-              end: attr.range.end + baseOffset,
-            ),
-          ),
-        );
+        plainAttributes.add(_attributeShifted(attr, baseOffset));
       }
       plainLabel.write(effectiveLabel);
     }
@@ -1711,11 +1774,10 @@ Map<Key, SemanticsNode> assembleInlineSemantics({
             }
             _applyFocusToConfiguration(configuration, control, focusState);
             _applyHiddenFromPaintClip(parentNode, configuration, currentRect);
-            final Key nodeKey = ValueKey<String>(control.id);
-            final SemanticsNode controlNode = cursor.acquireNode(nodeKey)
+            final SemanticsNode controlNode = cursor.acquireControl(control.id)
               ..updateWith(config: configuration)
               ..rect = currentRect;
-            cursor.newChildCache[nodeKey] = controlNode;
+            cursor.newChildCache.controls[control.id] = controlNode;
             out.add(controlNode);
           case InlineControlKind.abbr:
             final StringBuffer labelBuf = StringBuffer();
@@ -1732,14 +1794,7 @@ Map<Key, SemanticsNode> assembleInlineSemantics({
                   cs.info.semanticsLabel ?? cs.info.text;
               final int baseOffset = labelBuf.length;
               for (final ui.StringAttribute attr in cs.info.stringAttributes) {
-                attrs.add(
-                  attr.copy(
-                    range: TextRange(
-                      start: attr.range.start + baseOffset,
-                      end: attr.range.end + baseOffset,
-                    ),
-                  ),
-                );
+                attrs.add(_attributeShifted(attr, baseOffset));
               }
               labelBuf.write(effectiveLabel);
             }
@@ -1776,8 +1831,7 @@ Map<Key, SemanticsNode> assembleInlineSemantics({
             }
             _applyRecognizerToConfiguration(configuration, recognizer);
             _applyHiddenFromPaintClip(parentNode, configuration, currentRect);
-            final Key nodeKey = ValueKey<String>(control.id);
-            final SemanticsNode abbrNode = cursor.acquireNode(nodeKey)
+            final SemanticsNode abbrNode = cursor.acquireControl(control.id)
               ..rect = currentRect;
             if (embeddedPlaceholders.isEmpty) {
               abbrNode.updateWith(config: configuration);
@@ -1788,7 +1842,7 @@ Map<Key, SemanticsNode> assembleInlineSemantics({
                 childrenInInversePaintOrder: embeddedPlaceholders,
               );
             }
-            cursor.newChildCache[nodeKey] = abbrNode;
+            cursor.newChildCache.controls[control.id] = abbrNode;
             out.add(abbrNode);
           case InlineControlKind.link:
             final double linkOrdinal = cursor.ordinal++;
@@ -1800,8 +1854,7 @@ Map<Key, SemanticsNode> assembleInlineSemantics({
                     candidate.end <= control.end)
                   candidate,
             ];
-            final Key nodeKey = ValueKey<String>(control.id);
-            final SemanticsNode linkNode = cursor.acquireNode(nodeKey);
+            final SemanticsNode linkNode = cursor.acquireControl(control.id);
             final List<SemanticsNode> linkChildren = buildSegment(
               segmentSlices: controlSlices,
               segmentControls: nestedControls,
@@ -1844,9 +1897,7 @@ Map<Key, SemanticsNode> assembleInlineSemantics({
                       includeChildren && linkChildren.isNotEmpty;
             if (!configuration.explicitChildNodes) {
               for (final SemanticsNode unused in linkChildren) {
-                if (unused.key != null) {
-                  cursor.newChildCache.remove(unused.key);
-                }
+                cursor.newChildCache.forget(unused.key);
               }
             }
             final VoidCallback? onActivate = control.onActivate;
@@ -1863,7 +1914,7 @@ Map<Key, SemanticsNode> assembleInlineSemantics({
                     ? linkChildren
                     : null,
               );
-            cursor.newChildCache[nodeKey] = linkNode;
+            cursor.newChildCache.controls[control.id] = linkNode;
             out.add(linkNode);
         }
         continue;
@@ -1907,11 +1958,11 @@ Map<Key, SemanticsNode> assembleInlineSemantics({
           );
         _applyRecognizerToConfiguration(configuration, slice.info.recognizer);
         _applyHiddenFromPaintClip(parentNode, configuration, currentRect);
-        final Key pieceKey = ValueKey<int>(cursor.nextPieceKey++);
-        final SemanticsNode childNode = cursor.acquireNode(pieceKey)
+        final (int pieceIndex, SemanticsNode childNode) = cursor.acquirePiece();
+        childNode
           ..updateWith(config: configuration)
           ..rect = currentRect;
-        cursor.newChildCache[pieceKey] = childNode;
+        cursor.newChildCache.pieces[pieceIndex] = childNode;
         out.add(childNode);
         continue;
       }
