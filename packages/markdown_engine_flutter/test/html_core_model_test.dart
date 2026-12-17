@@ -19,6 +19,8 @@ import 'package:markdown_engine_flutter/src/fast_text.dart'
         MarkdownParagraphLeaf,
         RenderHorizontalOverflowBox,
         RenderMarkdownParagraph;
+import 'package:markdown_engine_flutter/src/inline_controls.dart'
+    show InlineControlKind, InlineControlScope, InlineRunControl;
 import 'package:markdown_engine_flutter/src/inline_renderer.dart'
     show MarkdownAnchorTarget;
 import 'package:markdown_engine_flutter/src/table_span_layout.dart'
@@ -701,8 +703,15 @@ void main() {
             tester.getBottomLeft(captionFinder).dy;
         expect(captionToTableGap, closeTo(6.0, 0.01));
 
+        expect(find.byType(MarkdownAnchorTarget), findsNothing);
         final Finder anchorFinder = find.byWidgetPredicate(
-          (Widget w) => w is MarkdownAnchorTarget && w.slugs.contains('tbl'),
+          (Widget w) =>
+              w is InlineControlScope &&
+              w.tables.controls.any(
+                (InlineRunControl c) =>
+                    c.kind == InlineControlKind.anchor &&
+                    c.anchorSlugs.contains('tbl'),
+              ),
         );
         expect(anchorFinder, findsOneWidget);
         expect(

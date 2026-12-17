@@ -1455,7 +1455,7 @@ void main() {
     // Mutation: fail to stop atomKindOfPlaceholder at MarkdownTextLeaf (outer
     // `<abbr title="t"><kbd>K</kbd></abbr>` placeholder misreads AtomKind.kbd).
     testWidgets(
-      'returns AtomKind.none for abbr, footnotes, anchors, keeps scripts inline, and stops at MarkdownTextLeaf',
+      'returns AtomKind.none for abbr and footnotes, keeps scripts and anchors inline, and stops at MarkdownTextLeaf',
       (WidgetTester tester) async {
         await tester.pumpWidget(
           _mountedView(
@@ -1467,7 +1467,6 @@ void main() {
         );
         final Element nonAtomLeaf = _richTextLeaves(tester).first;
         expect(_slotKindsOf(nonAtomLeaf), <AtomKind>[
-          AtomKind.none,
           AtomKind.none,
           AtomKind.none,
         ]);

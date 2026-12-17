@@ -1148,14 +1148,26 @@ const String userContentIdPrefix = 'user-content-';
 String ensureIdPrefix(String id, String prefix) =>
     id.startsWith(prefix) ? id : '$prefix$id';
 
+/// Whether author `id` and `name` values are lowercased for [resolveHtml] and
+/// [headingSlugStyle]: raw HTML is resolved and anchors use
+/// [MarkdownSlugStyle.github].
+///
+/// Every other combination keeps an author id's case.
+bool lowercasesAuthorIdsFor({
+  required bool resolveHtml,
+  required MarkdownSlugStyle headingSlugStyle,
+}) => resolveHtml && headingSlugStyle == MarkdownSlugStyle.github;
+
 /// Whether [o] lowercases author `id` and `name` values, as GitHub writes
 /// them: raw HTML is resolved ([MarkdownOptions.resolveHtml]) and anchors
 /// are named as GitHub names them ([MarkdownSlugStyle.github]), which
 /// [MarkdownOptions.github] and [MarkdownOptions.githubComment] both set.
 ///
 /// Every other option set keeps an author id's case.
-bool lowercasesAuthorIds(MarkdownOptions o) =>
-    o.resolveHtml && o.headingSlugStyle == MarkdownSlugStyle.github;
+bool lowercasesAuthorIds(MarkdownOptions o) => lowercasesAuthorIdsFor(
+  resolveHtml: o.resolveHtml,
+  headingSlugStyle: o.headingSlugStyle,
+);
 
 /// The anchor an author `id` or `name` attribute [value] names under
 /// `resolveHtml`, before any id prefix is added.

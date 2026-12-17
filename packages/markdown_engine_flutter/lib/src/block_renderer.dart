@@ -31,6 +31,9 @@ import 'package:markdown_engine/src/float_hosts.dart'
 // ignore: implementation_imports
 import 'package:markdown_engine/src/html_block_parser.dart'
     show ResolvedHtmlFragment, parseHtmlBlockFragment;
+// ignore: implementation_imports
+import 'package:markdown_engine/src/security.dart'
+    show lowercasesAuthorIds, lowercasesAuthorIdsFor;
 
 import 'block_anchor_registry.dart';
 import 'block_scope.dart';
@@ -97,6 +100,18 @@ final class MarkdownBlockRenderContext {
 
   /// Whether the active document was parsed with `MarkdownOptions.resolveHtml`.
   final bool resolveHtml;
+
+  /// Whether author `id` and `name` attributes are lowercased under the active
+  /// document's options (`resolveHtml` with [MarkdownSlugStyle.github]).
+  bool get lowercaseAuthorIds {
+    final MarkdownOptions? options = documentOptions;
+    return options != null
+        ? lowercasesAuthorIds(options)
+        : lowercasesAuthorIdsFor(
+            resolveHtml: resolveHtml,
+            headingSlugStyle: headingSlugStyle,
+          );
+  }
 
   /// Render-only options controlling viewport and presentation behavior.
   final MarkdownRenderOptions renderOptions;
@@ -2891,6 +2906,7 @@ Widget _buildHeading(
     controller: renderContext.controller,
     environment: renderContext.environment,
     resolveHtml: renderContext.resolveHtml,
+    lowercaseAuthorIds: renderContext.lowercaseAuthorIds,
     softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
   );
   final Widget headingCore;
@@ -2950,6 +2966,7 @@ Widget _buildHeading(
             environment: renderContext.environment,
             positionSpan: renderContext.inlinePositionSpan,
             resolveHtml: renderContext.resolveHtml,
+            lowercaseAuthorIds: renderContext.lowercaseAuthorIds,
             softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
             selectionToken: _selectionTokenOf(node, renderContext),
           ),
@@ -3093,6 +3110,7 @@ Widget _buildParagraph(
     effectiveStyleOverride: renderContext.resolvedBodyStyle,
     positionSpan: renderContext.inlinePositionSpan,
     resolveHtml: renderContext.resolveHtml,
+    lowercaseAuthorIds: renderContext.lowercaseAuthorIds,
     softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
     selectionToken: _selectionTokenOf(node, renderContext),
   );
@@ -3484,6 +3502,7 @@ Widget _buildBlockQuote(
       controller: effectiveContext.controller,
       environment: effectiveContext.environment,
       resolveHtml: effectiveContext.resolveHtml,
+      lowercaseAuthorIds: effectiveContext.lowercaseAuthorIds,
       softBreakAsHardBreak: effectiveContext.softBreakAsHardBreak,
     );
     if (linelessQuote != null) {
@@ -4127,6 +4146,7 @@ Widget _buildTable(
               environment: renderContext.environment,
               positionSpan: renderContext.inlinePositionSpan,
               resolveHtml: renderContext.resolveHtml,
+              lowercaseAuthorIds: renderContext.lowercaseAuthorIds,
               softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
               selectionToken: captionSelectionToken,
             )
@@ -4233,6 +4253,7 @@ Widget _buildTable(
         ),
         positionSpan: renderContext.inlinePositionSpan,
         resolveHtml: renderContext.resolveHtml,
+        lowercaseAuthorIds: renderContext.lowercaseAuthorIds,
         softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
         selectionToken: _selectionTokenOf(node, renderContext),
       );
@@ -4254,6 +4275,7 @@ Widget _buildTable(
       environment: env,
       positionSpan: renderContext.inlinePositionSpan,
       resolveHtml: renderContext.resolveHtml,
+      lowercaseAuthorIds: renderContext.lowercaseAuthorIds,
       softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
       selectionToken: _selectionTokenOf(node, renderContext),
     );
@@ -4582,6 +4604,8 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
                           ?.withSelectionMouseCursor(SystemMouseCursors.click),
                       positionSpan: widget.renderContext.inlinePositionSpan,
                       resolveHtml: widget.renderContext.resolveHtml,
+                      lowercaseAuthorIds:
+                          widget.renderContext.lowercaseAuthorIds,
                       softBreakAsHardBreak:
                           widget.renderContext.softBreakAsHardBreak,
                       selectionToken: _selectionTokenOf(
@@ -4754,6 +4778,7 @@ Widget _buildFigureBlock(
       environment: renderContext.environment,
       positionSpan: renderContext.inlinePositionSpan,
       resolveHtml: renderContext.resolveHtml,
+      lowercaseAuthorIds: renderContext.lowercaseAuthorIds,
       softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
       selectionToken: _selectionTokenOf(node, renderContext),
     ),
@@ -4971,6 +4996,7 @@ Widget _buildDefinitionGroup(
         environment: renderContext.environment,
         positionSpan: renderContext.inlinePositionSpan,
         resolveHtml: renderContext.resolveHtml,
+        lowercaseAuthorIds: renderContext.lowercaseAuthorIds,
         softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
         selectionToken: selectionToken,
       ),
@@ -5212,6 +5238,7 @@ Widget _buildFootnoteDefinition(
         trailingSpans: trailingSpans,
         positionSpan: noteContext.inlinePositionSpan,
         resolveHtml: noteContext.resolveHtml,
+        lowercaseAuthorIds: noteContext.lowercaseAuthorIds,
         softBreakAsHardBreak: noteContext.softBreakAsHardBreak,
         selectionToken: _selectionTokenOf(lastBlock, noteContext),
       ),

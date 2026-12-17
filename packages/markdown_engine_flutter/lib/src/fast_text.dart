@@ -12,7 +12,7 @@ import 'dart:ui'
         TextHeightBehavior;
 
 import 'package:flutter/foundation.dart'
-    show internal, precisionErrorTolerance, visibleForTesting;
+    show ValueListenable, internal, precisionErrorTolerance, visibleForTesting;
 import 'package:flutter/gestures.dart'
     show
         GestureBinding,
@@ -61,7 +61,13 @@ import 'code_tab_stops.dart'
         codeTabStopsReachesPast,
         layoutCodeTabStopsText;
 import 'find_highlight.dart';
-import 'inline_controls.dart' show InlineRunTables;
+import 'inline_controls.dart'
+    show
+        InlineControlFocusState,
+        InlineRunControl,
+        InlineRunTables,
+        assembleInlineSemantics,
+        shouldAssembleInlineSemantics;
 import 'row_repaint.dart'
     show DirectAlphabeticBaselineBox, paintInsideHorizontalScroll;
 import 'shifted_runs.dart'
@@ -498,12 +504,23 @@ final class _SafeRenderParagraph extends RenderParagraph
     super.selectionColor,
     super.registrar,
     this._tables = InlineRunTables.empty,
+    this._focusedControlId,
+    this._focusState,
+    this._focusBorderColor = const Color(0xFF000000),
+    this._focusBorderWidth = 0.0,
+    this._focusBorderRadius = 4.0,
   });
 
   bool _needsLayoutFlag = true;
   VoidCallback? onDidLayout;
   InlineSpan? _highlightBase;
   InlineRunTables _tables;
+  ValueListenable<String?>? _focusedControlId;
+  InlineControlFocusState? _focusState;
+  Color _focusBorderColor;
+  double _focusBorderWidth;
+  double _focusBorderRadius;
+  Map<Key, SemanticsNode>? _inlineSemanticsCache;
   ShiftedRunGeometry? _shiftedGeometry;
   RenderParagraphLayout? _textLayout;
   int _layoutVersion = 0;
@@ -518,6 +535,7 @@ final class _SafeRenderParagraph extends RenderParagraph
       return;
     }
     final bool shiftsChanged = !_tables.sameShifts(value);
+    final bool controlsChanged = !_tables.sameControls(value);
     _tables = value;
     if (shiftsChanged) {
       _shiftedGeometry = null;
@@ -536,6 +554,93 @@ final class _SafeRenderParagraph extends RenderParagraph
       }
       markNeedsPaint();
     }
+    if (controlsChanged) {
+      markNeedsSemanticsUpdate();
+      if (_focusedControlId?.value != null) {
+        markNeedsPaint();
+      }
+    }
+  }
+
+  /// Live listenable publishing the focused [InlineRunControl.id] for focus-ring
+  /// painting and semantics updates without widget rebuild or text relayout.
+  ValueListenable<String?>? get focusedControlId => _focusedControlId;
+  set focusedControlId(ValueListenable<String?>? value) {
+    if (identical(_focusedControlId, value)) {
+      return;
+    }
+    if (attached) {
+      _focusedControlId?.removeListener(_handleFocusedControlChanged);
+    }
+    _focusedControlId = value;
+    if (attached) {
+      _focusedControlId?.addListener(_handleFocusedControlChanged);
+    }
+    markNeedsPaint();
+    markNeedsSemanticsUpdate();
+  }
+
+  /// Focus query/request bridge backing [assembleInlineSemantics].
+  InlineControlFocusState? get focusState => _focusState;
+  set focusState(InlineControlFocusState? value) {
+    if (identical(_focusState, value)) {
+      return;
+    }
+    _focusState = value;
+    markNeedsSemanticsUpdate();
+  }
+
+  /// Stroke color painted for focused inline control outlines.
+  Color get focusBorderColor => _focusBorderColor;
+  set focusBorderColor(Color value) {
+    if (_focusBorderColor == value) {
+      return;
+    }
+    _focusBorderColor = value;
+    if (_focusedControlId?.value != null) {
+      markNeedsPaint();
+    }
+  }
+
+  /// Stroke width painted for focused inline control outlines.
+  double get focusBorderWidth => _focusBorderWidth;
+  set focusBorderWidth(double value) {
+    if (_focusBorderWidth == value) {
+      return;
+    }
+    _focusBorderWidth = value;
+    if (_focusedControlId?.value != null) {
+      markNeedsPaint();
+    }
+  }
+
+  /// Corner radius painted for focused inline control outlines.
+  double get focusBorderRadius => _focusBorderRadius;
+  set focusBorderRadius(double value) {
+    if (_focusBorderRadius == value) {
+      return;
+    }
+    _focusBorderRadius = value;
+    if (_focusedControlId?.value != null) {
+      markNeedsPaint();
+    }
+  }
+
+  void _handleFocusedControlChanged() {
+    markNeedsPaint();
+    markNeedsSemanticsUpdate();
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _focusedControlId?.addListener(_handleFocusedControlChanged);
+  }
+
+  @override
+  void detach() {
+    _focusedControlId?.removeListener(_handleFocusedControlChanged);
+    super.detach();
   }
 
   /// Selection work that waited for the next clean layout because a layout
@@ -2043,6 +2148,95 @@ final class _SafeRenderParagraph extends RenderParagraph
     return false;
   }
 
+  bool get _usesInlineSemanticsAssembly =>
+      shouldAssembleInlineSemantics(_tables);
+
+  @override
+  void describeSemanticsConfiguration(SemanticsConfiguration config) {
+    if (!_usesInlineSemanticsAssembly) {
+      super.describeSemanticsConfiguration(config);
+      return;
+    }
+    config
+      ..explicitChildNodes = true
+      ..isSemanticBoundary = true;
+  }
+
+  @override
+  void assembleSemanticsNode(
+    SemanticsNode node,
+    SemanticsConfiguration config,
+    Iterable<SemanticsNode> children,
+  ) {
+    if (!_usesInlineSemanticsAssembly) {
+      _inlineSemanticsCache = null;
+      super.assembleSemanticsNode(node, config, children);
+      return;
+    }
+    _inlineSemanticsCache = assembleInlineSemantics(
+      layout: textLayout,
+      span: text,
+      tables: _tables,
+      focusState: _focusState,
+      node: node,
+      config: config,
+      children: children,
+      cache: _inlineSemanticsCache,
+      maxWidth: constraints.maxWidth,
+      maxHeight: constraints.maxHeight,
+      firstChild: firstChild,
+      childAfter: childAfter,
+      boxesForRange: (int start, int end) => getBoxesForSelection(
+        TextSelection(baseOffset: start, extentOffset: end),
+      ),
+      showOnScreenRect: (Rect rect) {
+        if (attached) {
+          showOnScreen(descendant: this, rect: rect);
+        }
+      },
+    );
+  }
+
+  @override
+  void clearSemantics() {
+    super.clearSemantics();
+    _inlineSemanticsCache = null;
+  }
+
+  void _paintFocusedControlRing(Canvas canvas, Offset offset) {
+    final String? activeId = _focusedControlId?.value;
+    if (activeId == null || _tables.controls.isEmpty) {
+      return;
+    }
+    if (themeDrawsLine(_focusBorderWidth)) {
+      InlineRunControl? target;
+      for (final InlineRunControl control in _tables.controls) {
+        if (control.id == activeId) {
+          target = control;
+          break;
+        }
+      }
+      if (target == null || target.end <= target.start) {
+        return;
+      }
+      final List<ui.TextBox> boxes = getBoxesForSelection(
+        TextSelection(baseOffset: target.start, extentOffset: target.end),
+      );
+      if (boxes.isEmpty) {
+        return;
+      }
+      final Paint paint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = _focusBorderWidth
+        ..color = _focusBorderColor;
+      final Radius radius = Radius.circular(_focusBorderRadius);
+      for (final ui.TextBox box in boxes) {
+        final Rect rect = box.toRect().shift(offset).inflate(1.0);
+        canvas.drawRRect(RRect.fromRectAndRadius(rect, radius), paint);
+      }
+    }
+  }
+
   @override
   void paint(PaintingContext context, Offset offset) {
     final SelectionRegistrar? reg = registrar;
@@ -2057,19 +2251,27 @@ final class _SafeRenderParagraph extends RenderParagraph
         : _resolveShiftedGeometry();
     if (!filterHandles && (geometry == null || geometry.regions.isEmpty)) {
       super.paint(context, offset);
-      return;
+    } else {
+      PaintingContext effectiveContext = filterHandles
+          ? _HorizontalHandleFilteringPaintingContext(context, this, offset)
+          : context;
+      if (geometry != null && geometry.regions.isNotEmpty) {
+        effectiveContext = _ShiftedRunPaintingContext(
+          effectiveContext,
+          geometry,
+        );
+      }
+      super.paint(effectiveContext, offset);
     }
-    PaintingContext effectiveContext = filterHandles
-        ? _HorizontalHandleFilteringPaintingContext(context, this, offset)
-        : context;
-    if (geometry != null && geometry.regions.isNotEmpty) {
-      effectiveContext = _ShiftedRunPaintingContext(effectiveContext, geometry);
-    }
-    super.paint(effectiveContext, offset);
+    _paintFocusedControlRing(context.canvas, offset);
   }
 
   @override
   void dispose() {
+    _focusedControlId?.removeListener(_handleFocusedControlChanged);
+    _focusedControlId = null;
+    _focusState = null;
+    _inlineSemanticsCache = null;
     _codeTabStopsProbe?.dispose();
     _codeTabStopsProbe = null;
     _textLayout?.dispose();
@@ -3000,6 +3202,11 @@ final class _SafeRichText extends RichText {
     super.selectionColor,
     this.codeTabStops = false,
     this.tables = InlineRunTables.empty,
+    this.focusedControlId,
+    this.focusState,
+    this.focusBorderColor = const Color(0xFF000000),
+    this.focusBorderWidth = 0.0,
+    this.focusBorderRadius = 4.0,
     this.onDidLayout,
   }) : super(text: _wrapMixedAlignmentWidgetSpans(text));
 
@@ -3011,6 +3218,21 @@ final class _SafeRichText extends RichText {
 
   /// Per-paragraph shifted-run and inline-control tables.
   final InlineRunTables tables;
+
+  /// Live listenable publishing the currently focused inline control ID.
+  final ValueListenable<String?>? focusedControlId;
+
+  /// Focus state query/request bridge backing `assembleInlineSemantics`.
+  final InlineControlFocusState? focusState;
+
+  /// Stroke color of the inline control focus ring.
+  final Color focusBorderColor;
+
+  /// Stroke width of the inline control focus ring.
+  final double focusBorderWidth;
+
+  /// Corner radius of the inline control focus ring.
+  final double focusBorderRadius;
 
   @override
   _SafeRenderParagraph createRenderObject(BuildContext context) {
@@ -3031,6 +3253,11 @@ final class _SafeRichText extends RichText {
             registrar: selectionRegistrar,
             selectionColor: selectionColor,
             tables: tables,
+            focusedControlId: focusedControlId,
+            focusState: focusState,
+            focusBorderColor: focusBorderColor,
+            focusBorderWidth: focusBorderWidth,
+            focusBorderRadius: focusBorderRadius,
           )
           ..onDidLayout = onDidLayout
           ..codeTabStops = codeTabStops;
@@ -3045,7 +3272,12 @@ final class _SafeRichText extends RichText {
       renderObject
         ..onDidLayout = onDidLayout
         ..codeTabStops = codeTabStops
-        ..tables = tables;
+        ..tables = tables
+        ..focusedControlId = focusedControlId
+        ..focusState = focusState
+        ..focusBorderColor = focusBorderColor
+        ..focusBorderWidth = focusBorderWidth
+        ..focusBorderRadius = focusBorderRadius;
     }
   }
 }
@@ -3094,7 +3326,12 @@ final class MarkdownRichText extends Text {
     super.textHeightBehavior,
     super.selectionColor,
     this.codeTabStops = false,
-  }) : _tables = InlineRunTables.empty;
+  }) : _tables = InlineRunTables.empty,
+       _focusedControlId = null,
+       _focusState = null,
+       _focusBorderColor = const Color(0xFF000000),
+       _focusBorderWidth = 0.0,
+       _focusBorderRadius = 4.0;
 
   /// Creates a layout-safe selectable text widget with an [InlineSpan] tree.
   ///
@@ -3127,6 +3364,11 @@ final class MarkdownRichText extends Text {
     super.selectionColor,
     this.codeTabStops = false,
   }) : _tables = InlineRunTables.empty,
+       _focusedControlId = null,
+       _focusState = null,
+       _focusBorderColor = const Color(0xFF000000),
+       _focusBorderWidth = 0.0,
+       _focusBorderRadius = 4.0,
        super.rich();
 
   const MarkdownRichText._richWithTables(
@@ -3148,6 +3390,11 @@ final class MarkdownRichText extends Text {
     super.selectionColor,
     this.codeTabStops = false,
     this._tables = InlineRunTables.empty,
+    this._focusedControlId,
+    this._focusState,
+    this._focusBorderColor = const Color(0xFF000000),
+    this._focusBorderWidth = 0.0,
+    this._focusBorderRadius = 4.0,
   }) : super.rich();
 
   /// Whether each tab in the text draws to the next stop of eight space
@@ -3167,6 +3414,11 @@ final class MarkdownRichText extends Text {
   final bool codeTabStops;
 
   final InlineRunTables _tables;
+  final ValueListenable<String?>? _focusedControlId;
+  final InlineControlFocusState? _focusState;
+  final Color _focusBorderColor;
+  final double _focusBorderWidth;
+  final double _focusBorderRadius;
 
   @override
   Widget build(BuildContext context) {
@@ -3259,6 +3511,11 @@ final class MarkdownRichText extends Text {
           selectionColor: resolvedSelectionColor,
           codeTabStops: codeTabStops,
           tables: _tables,
+          focusedControlId: _focusedControlId,
+          focusState: _focusState,
+          focusBorderColor: _focusBorderColor,
+          focusBorderWidth: _focusBorderWidth,
+          focusBorderRadius: _focusBorderRadius,
           text: effectiveTextSpan,
         ),
       );
@@ -3277,6 +3534,11 @@ final class MarkdownRichText extends Text {
         selectionColor: resolvedSelectionColor,
         codeTabStops: codeTabStops,
         tables: _tables,
+        focusedControlId: _focusedControlId,
+        focusState: _focusState,
+        focusBorderColor: _focusBorderColor,
+        focusBorderWidth: _focusBorderWidth,
+        focusBorderRadius: _focusBorderRadius,
         text: effectiveTextSpan,
       );
     }
@@ -3318,6 +3580,11 @@ MarkdownRichText createMarkdownRichText(
   Color? selectionColor,
   bool codeTabStops = false,
   InlineRunTables tables = InlineRunTables.empty,
+  ValueListenable<String?>? focusedControlId,
+  InlineControlFocusState? focusState,
+  Color focusBorderColor = const Color(0xFF000000),
+  double focusBorderWidth = 0.0,
+  double focusBorderRadius = 4.0,
 }) => MarkdownRichText._richWithTables(
   textSpan,
   key: key,
@@ -3337,6 +3604,11 @@ MarkdownRichText createMarkdownRichText(
   selectionColor: selectionColor,
   codeTabStops: codeTabStops,
   tables: tables,
+  focusedControlId: focusedControlId,
+  focusState: focusState,
+  focusBorderColor: focusBorderColor,
+  focusBorderWidth: focusBorderWidth,
+  focusBorderRadius: focusBorderRadius,
 );
 
 final class _SafeSelectableTextContainer extends StatefulWidget {
@@ -3355,6 +3627,11 @@ final class _SafeSelectableTextContainer extends StatefulWidget {
     required this.selectionColor,
     this.codeTabStops = false,
     this.tables = InlineRunTables.empty,
+    this.focusedControlId,
+    this.focusState,
+    this.focusBorderColor = const Color(0xFF000000),
+    this.focusBorderWidth = 0.0,
+    this.focusBorderRadius = 4.0,
   });
 
   final TextSpan text;
@@ -3371,6 +3648,11 @@ final class _SafeSelectableTextContainer extends StatefulWidget {
   final Color selectionColor;
   final bool codeTabStops;
   final InlineRunTables tables;
+  final ValueListenable<String?>? focusedControlId;
+  final InlineControlFocusState? focusState;
+  final Color focusBorderColor;
+  final double focusBorderWidth;
+  final double focusBorderRadius;
 
   @override
   State<_SafeSelectableTextContainer> createState() =>
@@ -3413,6 +3695,11 @@ final class _SafeSelectableTextContainerState
         selectionColor: widget.selectionColor,
         codeTabStops: widget.codeTabStops,
         tables: widget.tables,
+        focusedControlId: widget.focusedControlId,
+        focusState: widget.focusState,
+        focusBorderColor: widget.focusBorderColor,
+        focusBorderWidth: widget.focusBorderWidth,
+        focusBorderRadius: widget.focusBorderRadius,
         text: widget.text,
         onDidLayout: _selectionDelegate._handleParagraphDidLayout,
       ),
@@ -3437,6 +3724,11 @@ final class _SafeRichTextScope extends StatelessWidget {
     required this.selectionColor,
     this.codeTabStops = false,
     this.tables = InlineRunTables.empty,
+    this.focusedControlId,
+    this.focusState,
+    this.focusBorderColor = const Color(0xFF000000),
+    this.focusBorderWidth = 0.0,
+    this.focusBorderRadius = 4.0,
     this.onDidLayout,
   });
 
@@ -3455,6 +3747,11 @@ final class _SafeRichTextScope extends StatelessWidget {
   final Color selectionColor;
   final bool codeTabStops;
   final InlineRunTables tables;
+  final ValueListenable<String?>? focusedControlId;
+  final InlineControlFocusState? focusState;
+  final Color focusBorderColor;
+  final double focusBorderWidth;
+  final double focusBorderRadius;
   final VoidCallback? onDidLayout;
 
   @override
@@ -3476,6 +3773,11 @@ final class _SafeRichTextScope extends StatelessWidget {
       selectionColor: selectionColor,
       codeTabStops: codeTabStops,
       tables: tables,
+      focusedControlId: focusedControlId,
+      focusState: focusState,
+      focusBorderColor: focusBorderColor,
+      focusBorderWidth: focusBorderWidth,
+      focusBorderRadius: focusBorderRadius,
       text: text,
       onDidLayout: onDidLayout,
     );
@@ -7061,6 +7363,10 @@ bool revealSelectionEdgeInHorizontalOverflow(
       : geometry.startSelectionPoint;
   return revealSelectionEndpointInHorizontalOverflow(host, endpoint);
 }
+
+/// Package-internal wrapper exposing [_hasOverflowingHorizontalAncestor].
+bool hasOverflowingHorizontalAncestor(RenderBox leafBox) =>
+    _hasOverflowingHorizontalAncestor(leafBox);
 
 /// Returns `true` when [leafBox] sits beneath at least one overflowing
 /// [RenderHorizontalOverflowBox] within the same sliver or viewport.

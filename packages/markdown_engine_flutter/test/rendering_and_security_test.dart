@@ -3421,17 +3421,49 @@ $deepUnclosedTable
             'sub-anchor',
             'div-hero',
             'nested-hero',
-            'pre-hero',
           ]) {
             expect(
               find.byWidgetPredicate(
                 (Widget w) =>
                     w is MarkdownAnchorTarget && w.slugs.contains(slug),
               ),
-              findsOneWidget,
-              reason: 'Expected MarkdownAnchorTarget for #$slug',
+              findsNothing,
+              reason: 'Drawn heading anchor #$slug stays in the text run',
             );
             expect(await controller.scrollToAnchor(slug), isTrue);
+          }
+
+          expect(
+            find.byWidgetPredicate(
+              (Widget w) =>
+                  w is MarkdownAnchorTarget && w.slugs.contains('pre-hero'),
+            ),
+            findsOneWidget,
+            reason:
+                'Expected MarkdownAnchorTarget for lineless anchor #pre-hero',
+          );
+          expect(await controller.scrollToAnchor('pre-hero'), isTrue);
+
+          for (final String headingText in const <String>[
+            'Hero Title',
+            'Sub Section',
+            'Div Section',
+            'Nested Title',
+          ]) {
+            final RenderParagraph paragraph = tester
+                .renderObjectList<RenderParagraph>(
+                  find.byWidgetPredicate((Widget w) => w is RichText),
+                )
+                .singleWhere(
+                  (RenderParagraph p) => p.text
+                      .toPlainText(includeSemanticsLabels: false)
+                      .contains(headingText),
+                );
+            expect(
+              paragraph.text.toPlainText(includeSemanticsLabels: false),
+              isNot(contains('\uFFFC')),
+              reason: 'Expected zero WidgetSpans in heading "$headingText"',
+            );
           }
 
           expect(find.textContaining('Hero Title'), findsOneWidget);
@@ -3463,6 +3495,40 @@ $deepUnclosedTable
                 .first,
           );
           expect(nestedSem.properties.headingLevel, 3);
+
+          final List<SemanticsNode> spokenNodes = <SemanticsNode>[
+            for (final SemanticsNode node
+                in tester.semantics.simulatedAccessibilityTraversal())
+              if (node.getSemanticsData().label.isNotEmpty) node,
+          ];
+          for (final (String headingText, int expectedLevel)
+              in const <(String, int)>[
+                ('Hero Title', 1),
+                ('Sub Section', 2),
+                ('Div Section', 1),
+                ('Nested Title', 3),
+              ]) {
+            final SemanticsNode headingNode = spokenNodes.singleWhere(
+              (SemanticsNode node) =>
+                  node.getSemanticsData().label.contains(headingText),
+            );
+            final SemanticsData data = headingNode.getSemanticsData();
+            expect(
+              data.label,
+              isNotEmpty,
+              reason: 'Compiled heading "$headingText" must have a label',
+            );
+            expect(
+              data.flagsCollection.isHeader,
+              isTrue,
+              reason: 'Compiled heading "$headingText" must carry header flag',
+            );
+            expect(
+              data.headingLevel,
+              expectedLevel,
+              reason: 'Compiled heading "$headingText" headingLevel',
+            );
+          }
         } finally {
           semanticsHandle.dispose();
         }

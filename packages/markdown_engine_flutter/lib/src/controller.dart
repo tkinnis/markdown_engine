@@ -39,6 +39,9 @@ import 'package:markdown_engine/src/ast.dart'
         resolveBlockPathToId;
 // The lookup reads the author-id rule the parser applies.
 // ignore: implementation_imports
+import 'package:markdown_engine/src/raw_inline_directive.dart'
+    show parseRawInlineDirective;
+// ignore: implementation_imports
 import 'package:markdown_engine/src/security.dart'
     show githubAuthorIdOf, lowercasesAuthorIds;
 
@@ -46,8 +49,10 @@ import 'block_anchor_registry.dart';
 import 'block_renderer.dart'
     show MarkdownContainerItemWidget, MarkdownTopLevelBlockWidget;
 import 'container_rows.dart';
-import 'fast_text.dart' show MarkdownTextLeaf;
+import 'fast_text.dart' show MarkdownTextLeaf, hasOverflowingHorizontalAncestor;
 import 'find_text.dart';
+import 'inline_controls.dart' show MarkdownAnchorRectSource;
+import 'inline_renderer.dart' show rawAnchorDirectiveSlug;
 import 'render_options.dart';
 import 'rendered_alignment.dart';
 import 'theme.dart' show MarkdownTheme, MarkdownThemeData;
@@ -800,11 +805,57 @@ final class MarkdownController extends ChangeNotifier {
     _pendingInitialPlace = null;
     final int navEpoch = ++_navigationEpoch;
 
-    final _AnchorTarget? resolved = _resolveAnchorTarget(key);
-    if (resolved == null) {
-      final BuildContext? anchor = _selectEarliestAnchorContext(key);
-      if (anchor == null) {
-        return false;
+    /// Reveals [anchor] at the viewport top, using [MarkdownAnchorRectSource]
+    /// when [anchor] is backed by an inline control scope so an anchor inside a
+    /// tall wrapped paragraph aligns its exact line rectangle to the top.
+    Future<void> revealAnchorContext(
+      BuildContext anchor, {
+      required String anchorKey,
+    }) async {
+      final State? state = anchor is StatefulElement ? anchor.state : null;
+      if (state case final MarkdownAnchorRectSource rectSource) {
+        final ({RenderBox box, Rect rect})? targetRect = rectSource
+            .anchorRectFor(anchorKey);
+        if (targetRect != null &&
+            targetRect.box.attached &&
+            targetRect.box.hasSize) {
+          final ScrollableState? scrollable = Scrollable.maybeOf(anchor);
+          final RenderAbstractViewport? viewport =
+              RenderAbstractViewport.maybeOf(targetRect.box);
+          if (scrollable != null && viewport != null) {
+            final ScrollPosition position = scrollable.position;
+            if (position.hasViewportDimension &&
+                position.hasContentDimensions) {
+              if (hasOverflowingHorizontalAncestor(targetRect.box)) {
+                targetRect.box.showOnScreen(
+                  descendant: targetRect.box,
+                  rect: targetRect.rect,
+                  duration: duration,
+                  curve: curve,
+                );
+              }
+              final double rawOffset = viewport
+                  .getOffsetToReveal(targetRect.box, 0.0, rect: targetRect.rect)
+                  .offset;
+              if (rawOffset.isFinite) {
+                final double clamped = rawOffset.clamp(
+                  position.minScrollExtent,
+                  position.maxScrollExtent,
+                );
+                if (duration == Duration.zero) {
+                  position.jumpTo(clamped);
+                } else {
+                  await position.animateTo(
+                    clamped,
+                    duration: duration,
+                    curve: curve,
+                  );
+                }
+                return;
+              }
+            }
+          }
+        }
       }
       await Scrollable.ensureVisible(
         anchor,
@@ -812,6 +863,15 @@ final class MarkdownController extends ChangeNotifier {
         curve: curve,
         alignment: 0.0,
       );
+    }
+
+    final _AnchorTarget? resolved = _resolveAnchorTarget(key);
+    if (resolved == null) {
+      final BuildContext? anchor = _selectEarliestAnchorContext(key);
+      if (anchor == null) {
+        return false;
+      }
+      await revealAnchorContext(anchor, anchorKey: key);
       return !_isDisposed && _navigationEpoch == navEpoch;
     }
     _AnchorTarget target = resolved;
@@ -848,12 +908,7 @@ final class MarkdownController extends ChangeNotifier {
     /// during the scroll and the anchor, resolved again, needs another pass.
     Future<bool?> showAnchor(BuildContext anchor) async {
       _lockedPlace = null;
-      await Scrollable.ensureVisible(
-        anchor,
-        duration: duration,
-        curve: curve,
-        alignment: 0.0,
-      );
+      await revealAnchorContext(anchor, anchorKey: target.key);
       if (_isDisposed || _navigationEpoch != navEpoch) {
         return false;
       }
@@ -3340,8 +3395,19 @@ final class MarkdownController extends ChangeNotifier {
         case CodeSpanNode():
         case MathInlineNode():
         case PictureInlineNode():
-        case RawHtmlInlineNode():
           break;
+        case RawHtmlInlineNode():
+          final String? rawSlug = rawAnchorDirectiveSlug(
+            parseRawInlineDirective(
+              node.html,
+              resolveHtml: _document.options.resolveHtml,
+            ),
+            resolveHtml: _document.options.resolveHtml,
+            lowercaseAuthorIds: lowercasesAuthorIds(_document.options),
+          );
+          if (rawSlug != null && _anchorKey(rawSlug) == key) {
+            return true;
+          }
       }
     }
     return false;
@@ -4345,6 +4411,12 @@ void setControllerAnchorRegistry(
     controller._nestedHosts = null;
   }
 }
+
+/// Normalized anchor keys currently registered on [controller].
+@visibleForTesting
+Set<String> debugControllerRegisteredAnchorKeys(
+  MarkdownController controller,
+) => Set<String>.unmodifiable(controller._anchorContexts.keys);
 
 /// Number of anchor registries [controller] measures nested jump targets in.
 @visibleForTesting

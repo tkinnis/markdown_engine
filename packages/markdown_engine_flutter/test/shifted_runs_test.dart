@@ -46,7 +46,11 @@ import 'package:markdown_engine_flutter/src/fast_text.dart'
         markdownTextLayoutOf;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/inline_controls.dart'
-    show InlineRunControl, InlineRunTables;
+    show
+        InlineControlKind,
+        InlineControlScope,
+        InlineRunControl,
+        InlineRunTables;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/inline_renderer.dart'
     show MarkdownAnchorTarget;
@@ -3937,18 +3941,13 @@ void main() {
           );
         }
 
+        const MarkdownOptions resolved = MarkdownOptions(resolveHtml: true);
+        // Without a controller, an anchor-only script stays on the fast-leaf
+        // path with no InlineControlScope and no shifted run.
         for (final (String source, MarkdownOptions options)
             in const <(String, MarkdownOptions)>[
               ('x<sup><a id="a"></a></sup>y', MarkdownOptions()),
-              ('x<sub><a id="b"></a></sub>y', MarkdownOptions()),
-              (
-                'x<sup><a id="c"></a></sup>y',
-                MarkdownOptions(resolveHtml: true),
-              ),
-              (
-                'x<sub><a id="d"></a></sub>y',
-                MarkdownOptions(resolveHtml: true),
-              ),
+              ('x<sup><a id="a"></a></sup>y', resolved),
             ]) {
           await tester.pumpWidget(
             MaterialApp(
@@ -3967,15 +3966,88 @@ void main() {
           await tester.pump();
 
           expect(
+            find.byType(InlineControlScope),
+            findsNothing,
+            reason: '$source without controller',
+          );
+          expect(
             find.byType(MarkdownAnchorTarget),
+            findsNothing,
+            reason: '$source without controller',
+          );
+          final RenderMarkdownParagraph leaf = tester
+              .renderObject<RenderMarkdownParagraph>(
+                find.byType(MarkdownParagraphLeaf),
+              );
+          expect(
+            debugParagraphTables(leaf)!.shiftedRuns,
+            isEmpty,
+            reason: '$source without controller',
+          );
+          expect(
+            debugParagraphTables(leaf)!.controls,
+            isEmpty,
+            reason: '$source without controller',
+          );
+        }
+
+        const List<(String, MarkdownOptions, String)> anchorCases =
+            <(String, MarkdownOptions, String)>[
+              ('x<sup><a id="a"></a></sup>y', MarkdownOptions(), 'a'),
+              ('x<sub><a id="b"></a></sub>y', MarkdownOptions(), 'b'),
+              ('x<sup><a id="c"></a></sup>y', resolved, 'c'),
+              ('x<sub><a id="d"></a></sub>y', resolved, 'd'),
+            ];
+        for (final (String, MarkdownOptions, String) item in anchorCases) {
+          final (String source, MarkdownOptions options, String slug) = item;
+          final MarkdownController controller = MarkdownController();
+          addTearDown(controller.dispose);
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: MarkdownView(
+                  source,
+                  key: UniqueKey(),
+                  options: options,
+                  theme: theme,
+                  controller: controller,
+                  scrollable: false,
+                  selectable: false,
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+
+          expect(
+            find.byType(MarkdownAnchorTarget),
+            findsNothing,
+            reason: '$source (resolveHtml: ${options.resolveHtml})',
+          );
+          expect(
+            find.byType(InlineControlScope),
             findsOneWidget,
             reason: '$source (resolveHtml: ${options.resolveHtml})',
           );
           final RenderParagraph rich = tester.renderObject<RenderParagraph>(
             _findMarkdownRichParagraph(),
           );
+          final InlineRunTables tables = debugParagraphTables(rich)!;
           expect(
-            debugParagraphTables(rich)!.shiftedRuns,
+            tables.controls,
+            hasLength(1),
+            reason: '$source (resolveHtml: ${options.resolveHtml})',
+          );
+          expect(
+            tables.controls.single.kind,
+            InlineControlKind.anchor,
+            reason: '$source (resolveHtml: ${options.resolveHtml})',
+          );
+          expect(tables.controls.single.anchorSlugs, <String>[
+            slug,
+          ], reason: '$source (resolveHtml: ${options.resolveHtml})');
+          expect(
+            tables.shiftedRuns,
             isEmpty,
             reason: '$source (resolveHtml: ${options.resolveHtml})',
           );
