@@ -300,7 +300,27 @@ void main() {
 
         scroll.jumpTo(0.0);
         await _settle(tester);
-        await tester.tap(find.bySemanticsLabel('Footnote 1'));
+        expect(find.semantics.byLabel('Footnote 1'), findsOne);
+        final RenderParagraph refPara = tester.renderObject<RenderParagraph>(
+          find
+              .byWidgetPredicate(
+                (Widget w) =>
+                    w is RichText &&
+                    w.text
+                        .toPlainText(includeSemanticsLabels: false)
+                        .contains('[1]'),
+              )
+              .first,
+        );
+        final int refStart = refPara.text
+            .toPlainText(includeSemanticsLabels: false)
+            .indexOf('[1]');
+        final List<TextBox> refBoxes = refPara.getBoxesForSelection(
+          TextSelection(baseOffset: refStart, extentOffset: refStart + 3),
+        );
+        await tester.tapAt(
+          refPara.localToGlobal(refBoxes.first.toRect().center),
+        );
         await _settle(tester);
         expect(taps, <String>['#fn-1']);
         semantics.dispose();
@@ -333,7 +353,27 @@ void main() {
           ),
         );
         await _settle(tester);
-        await tester.tap(find.bySemanticsLabel('Footnote 1'));
+        expect(find.semantics.byLabel('Footnote 1'), findsOne);
+        final RenderParagraph refPara = tester.renderObject<RenderParagraph>(
+          find
+              .byWidgetPredicate(
+                (Widget w) =>
+                    w is RichText &&
+                    w.text
+                        .toPlainText(includeSemanticsLabels: false)
+                        .contains('[1]'),
+              )
+              .first,
+        );
+        final int refStart = refPara.text
+            .toPlainText(includeSemanticsLabels: false)
+            .indexOf('[1]');
+        final List<TextBox> refBoxes = refPara.getBoxesForSelection(
+          TextSelection(baseOffset: refStart, extentOffset: refStart + 3),
+        );
+        await tester.tapAt(
+          refPara.localToGlobal(refBoxes.first.toRect().center),
+        );
         await _settle(tester);
         expect(taps, <String>['#fn-1']);
         semantics.dispose();
@@ -1332,7 +1372,28 @@ void detailsAndAnchorTests() {
         );
         final MarkdownController controller = await mountDocument(tester, doc);
         expect(controller.isDetailsOpen('holder'), isFalse);
-        await tester.tap(find.textContaining('[1]', findRichText: true));
+        final RenderParagraph refPara = tester.renderObject<RenderParagraph>(
+          find
+              .byWidgetPredicate(
+                (Widget w) =>
+                    w is RichText &&
+                    w.text
+                        .toPlainText(includeSemanticsLabels: false)
+                        .contains('[1]'),
+              )
+              .first,
+        );
+        final int refStart = refPara.text
+            .toPlainText(includeSemanticsLabels: false)
+            .indexOf('[1]');
+        expect(refStart, greaterThanOrEqualTo(0));
+        final List<TextBox> refBoxes = refPara.getBoxesForSelection(
+          TextSelection(baseOffset: refStart, extentOffset: refStart + 3),
+        );
+        expect(refBoxes, isNotEmpty);
+        await tester.tapAt(
+          refPara.localToGlobal(refBoxes.first.toRect().center),
+        );
         await _settle(tester);
         expect(controller.isDetailsOpen('holder'), isTrue);
         expect(

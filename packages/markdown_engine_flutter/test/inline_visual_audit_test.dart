@@ -542,7 +542,7 @@ void main() {
         final double wordLeftGlobal = rp
             .localToGlobal(Offset(wordBox.left, 0.0))
             .dx;
-        final Rect badgeRect = tester.getRect(find.text('[1]'));
+        final Rect badgeRect = _textRect(rp, plain, '[1]', 0);
         expect(badgeRect.right, lessThanOrEqualTo(wordLeftGlobal + 2.0));
 
         final List<MarkdownTextMatch> dots = controller.find('.');
@@ -621,11 +621,11 @@ void main() {
             )
             .dx;
         expect(
-          tester.getRect(find.text('[1]')).right,
+          _textRect(sepRp, sepPlain, '[1]', 0).right,
           lessThanOrEqualTo(firstLeft + 2.0),
         );
         expect(
-          tester.getRect(find.text('[2]')).right,
+          _textRect(sepRp, sepPlain, '[2]', 0).right,
           lessThanOrEqualTo(secondLeft + 2.0),
         );
         expect(
@@ -678,8 +678,8 @@ void main() {
               ),
             )
             .dx;
-        final Rect badge1 = tester.getRect(find.text('[1]'));
-        final Rect badge2 = tester.getRect(find.text('[2]'));
+        final Rect badge1 = _textRect(adjRp, adjPlain, '[1]', 0);
+        final Rect badge2 = _textRect(adjRp, adjPlain, '[2]', 0);
         expect(badge1.right, lessThanOrEqualTo(wordLeft + 2.0));
         expect(badge2.right, lessThanOrEqualTo(badge1.left + 2.0));
 
@@ -738,7 +738,7 @@ void main() {
         final double edgeRightGlobal = rp
             .localToGlobal(Offset(edgeBox.right, 0.0))
             .dx;
-        final Rect badgeRect = tester.getRect(find.text('[1]'));
+        final Rect badgeRect = _textRect(rp, plain, '[1]', 0);
         expect(badgeRect.left, greaterThanOrEqualTo(edgeRightGlobal - 2.0));
       },
     );
@@ -1024,42 +1024,26 @@ void main() {
     // right-to-left run, left of the word, whatever follows it, and makes it
     // left to right after a Latin letter or with no strong letter before it
     // in a left-to-right paragraph, even with Arabic digits between.
+    // Because footnote references live directly in the paragraph text run,
+    // pure-reference rows carry no placeholder U+FFFC and no U+200F/U+200E
+    // flanking marks, while `<kbd>` placeholders beside a reference still
+    // resolve their bidi context from the reference's real text characters.
     // Each row's rects are Chromium's with GitHub's CSS in a 600 px
     // `dir="auto"` article, `[1]` standing for the reference.
     //
     // Mutations:
-    // (a) flank a footnote reference as a neutral atom resolved from both
-    //     neighbours -> the first two rows lose their flank and each
-    //     reference moves right of the right-to-left word;
-    // (b) a reference whose direction is the laid-out one takes no marks
-    //     after a right-to-left context -> the last two rows lose their
-    //     U+200E flank and the reference moves into the right-to-left run,
-    //     between the Hebrew word and the Arabic digits;
-    // (c) a reference does not set the context after the keycaps waiting
-    //     before it -> the keycap of the fifth row takes the Hebrew after
-    //     the reference as that context, gains a U+200F flank and moves
-    //     into the right-to-left run;
-    // (d) the firstStrongLetter branch drops markLaidOut -> the sixth row,
-    //     whose line break leaves no strong letter before the reference,
-    //     loses its U+200E flank and the reference moves into the
-    //     right-to-left run, between the Arabic digits and the Hebrew word;
-    // (e) a deferred reference drops markLaidOut -> the last row, with no
-    //     strong letter at all, loses its U+200E flank, rule N1 makes the
-    //     reference right to left between the two Arabic numbers, and the
-    //     two numbers swap round it.
+    // (a) emit FootnoteRefNode as a WidgetSpan -> pure-reference rows carry
+    //     U+FFFC (and flanking marks) in `plain`;
+    // (b) skip `acc.recordText('[1]')` on FootnoteRefNode -> the `<kbd>` in
+    //     `'Hello שלום <kbd>x</kbd>[^1] world'` takes `'world'` as its
+    //     after-context, drops its U+200F flank, and moves right of `שלום`.
     testWidgets(
-      'flanks a footnote reference as the European number GitHub draws',
+      'orders in-run footnote references as European numbers without flanking marks',
       (WidgetTester tester) async {
-        for (final (
-              String source,
-              bool flanked,
-              bool ltrFlanked,
-              List<_RecordedItem> items,
-            )
-            in const <(String, bool, bool, List<_RecordedItem>)>[
+        for (final (String source, bool flanked, List<_RecordedItem> items)
+            in const <(String, bool, List<_RecordedItem>)>[
               (
                 'Alpha مرجع[^1].\n\n[^1]: Note\n',
-                true,
                 false,
                 <_RecordedItem>[
                   ('Alpha', 0, 0, 41),
@@ -1070,7 +1054,6 @@ void main() {
               ),
               (
                 'Hello שלום[^1] world\n\n[^1]: Note\n',
-                true,
                 false,
                 <_RecordedItem>[
                   ('Hello', 0, 0, 36),
@@ -1082,7 +1065,6 @@ void main() {
               (
                 'Hello שלום <kbd>x</kbd>[^1] world\n\n[^1]: Note\n',
                 true,
-                false,
                 <_RecordedItem>[
                   ('Hello', 0, 0, 36),
                   ('[1]', 0, 41, 54),
@@ -1094,7 +1076,6 @@ void main() {
               (
                 'Hello ١٢٣[^1] שלום\n\n[^1]: Note\n',
                 false,
-                true,
                 <_RecordedItem>[
                   ('Hello', 0, 0, 36),
                   ('١٢٣', 0, 41, 66),
@@ -1105,7 +1086,6 @@ void main() {
               (
                 'Hello ١٢٣ <kbd>x</kbd>[^1] שלום\n\n[^1]: Note\n',
                 false,
-                true,
                 <_RecordedItem>[
                   ('Hello', 0, 0, 36),
                   ('١٢٣', 0, 41, 66),
@@ -1119,7 +1099,6 @@ void main() {
               (
                 'Hello\\\n١٢٣[^1] שלום\n\n[^1]: Note\n',
                 false,
-                true,
                 <_RecordedItem>[
                   ('١٢٣', 0, 0, 25),
                   ('[1]', 0, 25, 39),
@@ -1129,7 +1108,6 @@ void main() {
               (
                 '١٢٣[^1] ١٢٣\n\n[^1]: Note\n',
                 false,
-                true,
                 <_RecordedItem>[
                   ('١٢٣', 0, 0, 25),
                   ('[1]', 0, 25, 39),
@@ -1141,10 +1119,19 @@ void main() {
             tester,
             source: source,
             flanked: flanked,
-            ltrFlanked: ltrFlanked,
+            ltrFlanked: false,
             items: items,
-            widgetTexts: const <String>{'[1]', 'x'},
+            widgetTexts: const <String>{'x'},
           );
+          if (!source.contains('<kbd>')) {
+            final RenderParagraph rp = _findParagraphContaining(tester, '[1]');
+            final String plain = rp.text.toPlainText(
+              includeSemanticsLabels: false,
+            );
+            expect(plain, isNot(contains('\uFFFC')), reason: source);
+            expect(plain, isNot(contains('\u200F')), reason: source);
+            expect(plain, isNot(contains('\u200E')), reason: source);
+          }
         }
       },
     );
@@ -1275,50 +1262,31 @@ void main() {
             .localToGlobal(Offset(secondWordBox.right, 0.0))
             .dx;
 
-        final Rect badge1 = tester.getRect(find.text('[1]'));
-        final Rect badge2 = tester.getRect(find.text('[2]'));
+        final Rect badge1 = _textRect(rp, plain, '[1]', 0);
+        final Rect badge2 = _textRect(rp, plain, '[2]', 0);
+        expect(plain, isNot(contains('\uFFFC')));
         expect(badge1.right, lessThanOrEqualTo(firstLeft + 2.0));
         expect(badge1.left, greaterThanOrEqualTo(secondRight - 2.0));
         expect(badge2.right, lessThanOrEqualTo(secondLeft + 2.0));
         expect(badge2.right, lessThanOrEqualTo(badge1.left));
 
-        final int ph0 = plain.indexOf('\uFFFC');
-        final int ph1 = plain.indexOf('\uFFFC', ph0 + 1);
-        final TextBox phBox0 = rp
-            .getBoxesForSelection(
-              TextSelection(baseOffset: ph0, extentOffset: ph0 + 1),
-            )
-            .first;
-        final TextBox phBox1 = rp
-            .getBoxesForSelection(
-              TextSelection(baseOffset: ph1, extentOffset: ph1 + 1),
-            )
-            .first;
-        expect(
-          rp.localToGlobal(Offset(phBox0.left, 0.0)).dx,
-          closeTo(badge1.left, 1.0),
-        );
-        expect(
-          rp.localToGlobal(Offset(phBox1.left, 0.0)).dx,
-          closeTo(badge2.left, 1.0),
-        );
-
-        await tester.tapAt(rp.localToGlobal(phBox0.toRect().center));
+        await tester.tapAt(badge1.center);
         await tester.pump();
-        await tester.tapAt(rp.localToGlobal(phBox1.toRect().center));
+        await tester.tapAt(badge2.center);
         await tester.pump();
         expect(tapped, <String>['#fn-1', '#fn-2']);
 
         final Rect sem1 = _semanticsLogicalRect(
           tester,
-          tester.getSemantics(find.text('[1]')),
+          find.semantics.byLabel('Footnote 1').evaluate().single,
         );
         final Rect sem2 = _semanticsLogicalRect(
           tester,
-          tester.getSemantics(find.text('[2]')),
+          find.semantics.byLabel('Footnote 2').evaluate().single,
         );
-        expect(sem1.left, closeTo(badge1.left, 1.0));
-        expect(sem2.left, closeTo(badge2.left, 1.0));
+        expect(sem1.center.dx, closeTo(badge1.center.dx, 2.0));
+        expect(sem2.center.dx, closeTo(badge2.center.dx, 2.0));
+        expect(sem2.center.dx, lessThan(sem1.center.dx));
         semantics.dispose();
       },
     );
@@ -1379,9 +1347,9 @@ void main() {
         final double w2Right = rp.localToGlobal(Offset(w2Box.right, 0.0)).dx;
         final double w3Left = rp.localToGlobal(Offset(w3Box.left, 0.0)).dx;
 
-        final Rect badge1 = tester.getRect(find.text('[1]'));
-        final Rect badge2 = tester.getRect(find.text('[2]'));
-        final Rect badge3 = tester.getRect(find.text('[3]'));
+        final Rect badge1 = _textRect(rp, plain, '[1]', 0);
+        final Rect badge2 = _textRect(rp, plain, '[2]', 0);
+        final Rect badge3 = _textRect(rp, plain, '[3]', 0);
 
         expect((badge1.top - badge2.top).abs(), lessThan(4.0));
         expect(badge3.top, greaterThan(badge1.bottom - 2.0));
@@ -1394,10 +1362,12 @@ void main() {
     );
 
     // Mutations:
-    // (a) skip `_remapRtlInlineChildren` -> `[2]` and `[3]` swap in the LTR
-    //     paragraph's RTL run, and `[1]` and `[2]` swap in the RTL paragraph;
-    // (b) reverse all placeholders on any line containing RTL -> `[1]` jumps
-    //     past `'مرجع'` in the LTR paragraph, failing `badge1.right <= badge3.left + 2.0`.
+    // (a) skip placeholder remapping in `_SafeRenderParagraph.performLayout` ->
+    //     `<kbd>2</kbd>` and `<kbd>3</kbd>` swap in the LTR paragraph's RTL
+    //     run, and `<kbd>1</kbd>` and `<kbd>2</kbd>` swap in the RTL paragraph;
+    // (b) reverse all placeholders on any line containing RTL -> `<kbd>1</kbd>`
+    //     jumps past `'مرجع'` in the LTR paragraph, failing
+    //     `ltrKbd1.right <= ltrKbd3.left + 2.0`.
     testWidgets(
       'places LTR and RTL badges accurately on a mixed LTR/RTL line',
       (WidgetTester tester) async {
@@ -1466,9 +1436,9 @@ void main() {
             .localToGlobal(Offset(ar2Box.right, 0.0))
             .dx;
 
-        final Rect ltrBadge1 = tester.getRect(find.text('[1]'));
-        final Rect ltrBadge2 = tester.getRect(find.text('[2]'));
-        final Rect ltrBadge3 = tester.getRect(find.text('[3]'));
+        final Rect ltrBadge1 = _textRect(ltrRp, ltrPlain, '[1]', 0);
+        final Rect ltrBadge2 = _textRect(ltrRp, ltrPlain, '[2]', 0);
+        final Rect ltrBadge3 = _textRect(ltrRp, ltrPlain, '[3]', 0);
         expect(ltrBadge1.left, greaterThanOrEqualTo(alphaRight - 2.0));
         expect(ltrBadge1.right, lessThanOrEqualTo(ltrBadge3.left + 2.0));
         expect(ltrBadge2.right, lessThanOrEqualTo(ar1Left + 2.0));
@@ -1533,11 +1503,174 @@ void main() {
             )
             .dx;
 
-        final Rect rtlBadge1 = tester.getRect(find.text('[1]'));
-        final Rect rtlBadge2 = tester.getRect(find.text('[2]'));
+        final Rect rtlBadge1 = _textRect(rtlRp, rtlPlain, '[1]', 0);
+        final Rect rtlBadge2 = _textRect(rtlRp, rtlPlain, '[2]', 0);
         expect(rtlBadge1.left, greaterThanOrEqualTo(rtlAlphaRight - 2.0));
         expect(rtlBadge2.right, lessThanOrEqualTo(rtlArLeft + 2.0));
         expect(rtlBadge2.right, lessThanOrEqualTo(rtlBadge1.left));
+
+        // WidgetSpan variants exercising computeRtlPlaceholderPermutation.
+        Rect kbdRect(String label) => tester.getRect(
+          find
+              .ancestor(of: find.text(label), matching: find.byType(Container))
+              .first,
+        );
+
+        // `&rlm;` closes the RTL run after `<kbd>3</kbd>` so the trailing
+        // neutral `U+FFFC` placeholder resolves RTL under UBA rule N1 rather
+        // than falling back to the LTR paragraph direction before `.`.
+        const String ltrMixedKbd =
+            'Alpha<kbd>1</kbd> مرجع<kbd>2</kbd> مرجع<kbd>3</kbd>&rlm;.';
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MarkdownView(
+                ltrMixedKbd,
+                key: UniqueKey(),
+                selectable: false,
+                scrollable: false,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final RenderParagraph ltrKbdRp = _findParagraphContaining(
+          tester,
+          'Alpha',
+        );
+        final String ltrKbdPlain = ltrKbdRp.text.toPlainText(
+          includeSemanticsLabels: false,
+        );
+        expect(ltrKbdPlain, contains('\uFFFC'));
+        expect(debugRtlPlaceholderProbeCount(ltrKbdRp), greaterThan(0));
+        final int kbdAlphaStart = ltrKbdPlain.indexOf('Alpha');
+        final int kbdAr1Start = ltrKbdPlain.indexOf('مرجع');
+        final int kbdAr2Start = ltrKbdPlain.indexOf('مرجع', kbdAr1Start + 4);
+        final double kbdAlphaRight = ltrKbdRp
+            .localToGlobal(
+              Offset(
+                ltrKbdRp
+                    .getBoxesForSelection(
+                      TextSelection(
+                        baseOffset: kbdAlphaStart,
+                        extentOffset: kbdAlphaStart + 5,
+                      ),
+                    )
+                    .first
+                    .right,
+                0.0,
+              ),
+            )
+            .dx;
+        final double kbdAr1Left = ltrKbdRp
+            .localToGlobal(
+              Offset(
+                ltrKbdRp
+                    .getBoxesForSelection(
+                      TextSelection(
+                        baseOffset: kbdAr1Start,
+                        extentOffset: kbdAr1Start + 4,
+                      ),
+                    )
+                    .first
+                    .left,
+                0.0,
+              ),
+            )
+            .dx;
+        final TextBox kbdAr2Box = ltrKbdRp
+            .getBoxesForSelection(
+              TextSelection(
+                baseOffset: kbdAr2Start,
+                extentOffset: kbdAr2Start + 4,
+              ),
+            )
+            .first;
+        final double kbdAr2Left = ltrKbdRp
+            .localToGlobal(Offset(kbdAr2Box.left, 0.0))
+            .dx;
+        final double kbdAr2Right = ltrKbdRp
+            .localToGlobal(Offset(kbdAr2Box.right, 0.0))
+            .dx;
+
+        final Rect ltrKbd1 = kbdRect('1');
+        final Rect ltrKbd2 = kbdRect('2');
+        final Rect ltrKbd3 = kbdRect('3');
+        expect(ltrKbd1.left, greaterThanOrEqualTo(kbdAlphaRight - 2.0));
+        expect(ltrKbd1.right, lessThanOrEqualTo(ltrKbd3.left + 2.0));
+        expect(ltrKbd2.right, lessThanOrEqualTo(kbdAr1Left + 2.0));
+        expect(ltrKbd2.left, greaterThanOrEqualTo(kbdAr2Right - 2.0));
+        expect(ltrKbd3.right, lessThanOrEqualTo(kbdAr2Left + 2.0));
+        expect(ltrKbd3.right, lessThanOrEqualTo(ltrKbd2.left));
+
+        const String rtlMixedKbd = 'Alpha<kbd>1</kbd> مرجع<kbd>2</kbd>.';
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Directionality(
+              textDirection: TextDirection.rtl,
+              child: Scaffold(
+                body: MarkdownView(
+                  rtlMixedKbd,
+                  key: UniqueKey(),
+                  selectable: false,
+                  scrollable: false,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final RenderParagraph rtlKbdRp = _findParagraphContaining(
+          tester,
+          'Alpha',
+        );
+        final String rtlKbdPlain = rtlKbdRp.text.toPlainText(
+          includeSemanticsLabels: false,
+        );
+        expect(rtlKbdPlain, contains('\uFFFC'));
+        expect(debugRtlPlaceholderProbeCount(rtlKbdRp), greaterThan(0));
+        final int rtlKbdAlphaStart = rtlKbdPlain.indexOf('Alpha');
+        final int rtlKbdArStart = rtlKbdPlain.indexOf('مرجع');
+        final double rtlKbdAlphaRight = rtlKbdRp
+            .localToGlobal(
+              Offset(
+                rtlKbdRp
+                    .getBoxesForSelection(
+                      TextSelection(
+                        baseOffset: rtlKbdAlphaStart,
+                        extentOffset: rtlKbdAlphaStart + 5,
+                      ),
+                    )
+                    .first
+                    .right,
+                0.0,
+              ),
+            )
+            .dx;
+        final double rtlKbdArLeft = rtlKbdRp
+            .localToGlobal(
+              Offset(
+                rtlKbdRp
+                    .getBoxesForSelection(
+                      TextSelection(
+                        baseOffset: rtlKbdArStart,
+                        extentOffset: rtlKbdArStart + 4,
+                      ),
+                    )
+                    .first
+                    .left,
+                0.0,
+              ),
+            )
+            .dx;
+
+        final Rect rtlKbd1 = kbdRect('1');
+        final Rect rtlKbd2 = kbdRect('2');
+        expect(rtlKbd1.left, greaterThanOrEqualTo(rtlKbdAlphaRight - 2.0));
+        expect(rtlKbd2.right, lessThanOrEqualTo(rtlKbdArLeft + 2.0));
+        expect(rtlKbd2.right, lessThanOrEqualTo(rtlKbd1.left));
       },
     );
 
@@ -1586,9 +1719,9 @@ void main() {
         final double w3Left = rp.localToGlobal(Offset(w3Box.left, 0.0)).dx;
         final double w3Right = rp.localToGlobal(Offset(w3Box.right, 0.0)).dx;
 
-        final Rect badge1 = tester.getRect(find.text('[1]'));
-        final Rect badge2 = tester.getRect(find.text('[2]'));
-        final Rect badge3 = tester.getRect(find.text('[3]'));
+        final Rect badge1 = _textRect(rp, plain, '[1]', 0);
+        final Rect badge2 = _textRect(rp, plain, '[2]', 0);
+        final Rect badge3 = _textRect(rp, plain, '[3]', 0);
         expect(badge1.left, greaterThanOrEqualTo(w1Right - 2.0));
         expect(badge1.right, lessThanOrEqualTo(w2Left + 2.0));
         expect(badge2.left, greaterThanOrEqualTo(w2Right - 2.0));
@@ -1948,12 +2081,15 @@ void main() {
     );
 
     // Mutations:
-    // (a) reject level-2 LTR digits as RTL neighbours or merge separate RTL
-    //     runs across `' and '` in the fallback -> swaps `[1]` and `[2]` on
-    //     `'مرجع 1[^1] and عربي 2[^2].'` and `'&rlm;[^1] and &rlm;[^2].'`,
-    //     failing `badge1.right < andLeft` and `badge2.left > andRight`;
-    // (b) stop `_findPrevVisibleBox` on the single code unit `'2'` of `'12'`
-    //     -> fails multi-digit adjacency on `'مرجع 12[^1] مرجع 34[^2].'`.
+    // (a) merge separate RTL runs across `' and '` in the fallback -> swaps
+    //     `<kbd>1</kbd>` and `<kbd>2</kbd>` on `'&rlm;<kbd>1</kbd> and &rlm;<kbd>2</kbd>.'`
+    //     (and also on `'مرجع 1<kbd>1</kbd> and عربي 2<kbd>2</kbd>.'` when
+    //     level-2 LTR digits are rejected as RTL neighbours), failing
+    //     `rlmKbd1.right <= rlmKbdAndLeft + 2.0` and
+    //     `rlmKbd2.left >= rlmKbdAndRight - 2.0`;
+    // (b) skip placeholder remapping on `'مرجع 12<kbd>1</kbd> مرجع 34<kbd>2</kbd>.'`
+    //     -> swaps `<kbd>1</kbd>` and `<kbd>2</kbd>`, failing multi-digit
+    //     adjacency.
     testWidgets(
       'keeps separate RTL runs on an LTR line in logical order after digits and RLM marks',
       (WidgetTester tester) async {
@@ -2001,8 +2137,8 @@ void main() {
             .dx;
         final double d2Left = digRp.localToGlobal(Offset(d2Box.left, 0.0)).dx;
 
-        final Rect digBadge1 = tester.getRect(find.text('[1]'));
-        final Rect digBadge2 = tester.getRect(find.text('[2]'));
+        final Rect digBadge1 = _textRect(digRp, digPlain, '[1]', 0);
+        final Rect digBadge2 = _textRect(digRp, digPlain, '[2]', 0);
         expect(digBadge1.right, lessThanOrEqualTo(d1Left + 2.0));
         expect(digBadge1.right, lessThan(andLeft));
         expect(digBadge2.left, greaterThan(andRight));
@@ -2042,8 +2178,8 @@ void main() {
         final double rlmAndRight = rlmRp
             .localToGlobal(Offset(rlmAndBox.right, 0.0))
             .dx;
-        final Rect rlmBadge1 = tester.getRect(find.text('[1]'));
-        final Rect rlmBadge2 = tester.getRect(find.text('[2]'));
+        final Rect rlmBadge1 = _textRect(rlmRp, rlmPlain, '[1]', 0);
+        final Rect rlmBadge2 = _textRect(rlmRp, rlmPlain, '[2]', 0);
         expect(rlmBadge1.right, lessThanOrEqualTo(rlmAndLeft + 2.0));
         expect(rlmBadge2.left, greaterThanOrEqualTo(rlmAndRight - 2.0));
 
@@ -2085,11 +2221,180 @@ void main() {
             .reduce(math.min);
         final double n12Left = mdRp.localToGlobal(Offset(n12LeftLocal, 0.0)).dx;
         final double n34Left = mdRp.localToGlobal(Offset(n34LeftLocal, 0.0)).dx;
-        final Rect mdBadge1 = tester.getRect(find.text('[1]'));
-        final Rect mdBadge2 = tester.getRect(find.text('[2]'));
+        final Rect mdBadge1 = _textRect(mdRp, mdPlain, '[1]', 0);
+        final Rect mdBadge2 = _textRect(mdRp, mdPlain, '[2]', 0);
         expect((mdBadge1.right - n12Left).abs(), lessThanOrEqualTo(2.0));
         expect((mdBadge2.right - n34Left).abs(), lessThanOrEqualTo(2.0));
         expect(mdBadge2.right, lessThanOrEqualTo(mdBadge1.left));
+
+        // WidgetSpan variants exercising computeRtlPlaceholderPermutation.
+        Rect kbdRect(String label) => tester.getRect(
+          find
+              .ancestor(of: find.text(label), matching: find.byType(Container))
+              .first,
+        );
+
+        const String separateDigitsKbd =
+            'مرجع 1<kbd>1</kbd> and عربي 2<kbd>2</kbd>.';
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MarkdownView(
+                separateDigitsKbd,
+                key: UniqueKey(),
+                selectable: false,
+                scrollable: false,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final RenderParagraph digKbdRp = _findParagraphContaining(
+          tester,
+          'and',
+        );
+        final String digKbdPlain = digKbdRp.text.toPlainText(
+          includeSemanticsLabels: false,
+        );
+        expect(digKbdPlain, contains('\uFFFC'));
+        expect(debugRtlPlaceholderProbeCount(digKbdRp), greaterThan(0));
+        final int kbdD1 = digKbdPlain.indexOf('1');
+        final int kbdAndStart = digKbdPlain.indexOf('and');
+        final int kbdD2 = digKbdPlain.indexOf('2');
+        final TextBox kbdD1Box = digKbdRp
+            .getBoxesForSelection(
+              TextSelection(baseOffset: kbdD1, extentOffset: kbdD1 + 1),
+            )
+            .first;
+        final TextBox kbdAndBox = digKbdRp
+            .getBoxesForSelection(
+              TextSelection(
+                baseOffset: kbdAndStart,
+                extentOffset: kbdAndStart + 3,
+              ),
+            )
+            .first;
+        final TextBox kbdD2Box = digKbdRp
+            .getBoxesForSelection(
+              TextSelection(baseOffset: kbdD2, extentOffset: kbdD2 + 1),
+            )
+            .first;
+        final double kbdD1Left = digKbdRp
+            .localToGlobal(Offset(kbdD1Box.left, 0.0))
+            .dx;
+        final double kbdAndLeft = digKbdRp
+            .localToGlobal(Offset(kbdAndBox.left, 0.0))
+            .dx;
+        final double kbdAndRight = digKbdRp
+            .localToGlobal(Offset(kbdAndBox.right, 0.0))
+            .dx;
+        final double kbdD2Left = digKbdRp
+            .localToGlobal(Offset(kbdD2Box.left, 0.0))
+            .dx;
+
+        final Rect digKbd1 = kbdRect('1');
+        final Rect digKbd2 = kbdRect('2');
+        expect(digKbd1.right, lessThanOrEqualTo(kbdD1Left + 2.0));
+        expect(digKbd1.right, lessThan(kbdAndLeft));
+        expect(digKbd2.left, greaterThan(kbdAndRight));
+        expect(digKbd2.right, lessThanOrEqualTo(kbdD2Left + 2.0));
+
+        const String separateRlmKbd =
+            '&rlm;<kbd>1</kbd> and &rlm;<kbd>2</kbd>.';
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MarkdownView(
+                separateRlmKbd,
+                key: UniqueKey(),
+                selectable: false,
+                scrollable: false,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final RenderParagraph rlmKbdRp = _findParagraphContaining(
+          tester,
+          'and',
+        );
+        final String rlmKbdPlain = rlmKbdRp.text.toPlainText(
+          includeSemanticsLabels: false,
+        );
+        expect(rlmKbdPlain, contains('\uFFFC'));
+        expect(debugRtlPlaceholderProbeCount(rlmKbdRp), greaterThan(0));
+        final int rlmKbdAndStart = rlmKbdPlain.indexOf('and');
+        final TextBox rlmKbdAndBox = rlmKbdRp
+            .getBoxesForSelection(
+              TextSelection(
+                baseOffset: rlmKbdAndStart,
+                extentOffset: rlmKbdAndStart + 3,
+              ),
+            )
+            .first;
+        final double rlmKbdAndLeft = rlmKbdRp
+            .localToGlobal(Offset(rlmKbdAndBox.left, 0.0))
+            .dx;
+        final double rlmKbdAndRight = rlmKbdRp
+            .localToGlobal(Offset(rlmKbdAndBox.right, 0.0))
+            .dx;
+        final Rect rlmKbd1 = kbdRect('1');
+        final Rect rlmKbd2 = kbdRect('2');
+        expect(rlmKbd1.right, lessThanOrEqualTo(rlmKbdAndLeft + 2.0));
+        expect(rlmKbd2.left, greaterThanOrEqualTo(rlmKbdAndRight - 2.0));
+
+        const String multiDigitRtlKbd =
+            'مرجع 12<kbd>1</kbd> مرجع 34<kbd>2</kbd>.';
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Directionality(
+              textDirection: TextDirection.rtl,
+              child: Scaffold(
+                body: MarkdownView(
+                  multiDigitRtlKbd,
+                  key: UniqueKey(),
+                  selectable: false,
+                  scrollable: false,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final RenderParagraph mdKbdRp = _findParagraphContaining(tester, '12');
+        final String mdKbdPlain = mdKbdRp.text.toPlainText(
+          includeSemanticsLabels: false,
+        );
+        expect(mdKbdPlain, contains('\uFFFC'));
+        expect(debugRtlPlaceholderProbeCount(mdKbdRp), greaterThan(0));
+        final int kbdN12 = mdKbdPlain.indexOf('12');
+        final int kbdN34 = mdKbdPlain.indexOf('34');
+        final double kbdN12LeftLocal = mdKbdRp
+            .getBoxesForSelection(
+              TextSelection(baseOffset: kbdN12, extentOffset: kbdN12 + 2),
+            )
+            .map((TextBox b) => b.left)
+            .reduce(math.min);
+        final double kbdN34LeftLocal = mdKbdRp
+            .getBoxesForSelection(
+              TextSelection(baseOffset: kbdN34, extentOffset: kbdN34 + 2),
+            )
+            .map((TextBox b) => b.left)
+            .reduce(math.min);
+        final double kbdN12Left = mdKbdRp
+            .localToGlobal(Offset(kbdN12LeftLocal, 0.0))
+            .dx;
+        final double kbdN34Left = mdKbdRp
+            .localToGlobal(Offset(kbdN34LeftLocal, 0.0))
+            .dx;
+        final Rect mdKbd1 = kbdRect('1');
+        final Rect mdKbd2 = kbdRect('2');
+        expect((mdKbd1.right - kbdN12Left).abs(), lessThanOrEqualTo(2.0));
+        expect((mdKbd2.right - kbdN34Left).abs(), lessThanOrEqualTo(2.0));
+        expect(mdKbd2.right, lessThanOrEqualTo(mdKbd1.left));
       },
     );
 
@@ -2102,7 +2407,8 @@ void main() {
     // (c) drop `set textAlign` override on `_SafeRenderParagraph` -> dynamic
     //     `TextAlign.center` leaves badges at `TextAlign.start` coordinates;
     // (d) drop backward adjacent-placeholder propagation or L2 fallback
-    //     reversal -> `'[^1][^2]مرجع.'` or `'[^1][^2]'` swaps `[1]` and `[2]`;
+    //     reversal -> `'<kbd>1</kbd><kbd>2</kbd>مرجع.'` or `'<kbd>1</kbd><kbd>2</kbd>'`
+    //     swaps `1` and `2`;
     // (e) omit `textScaler: textScaler` on the probe `TextPainter` -> scaled
     //     3-badge wrap at `width: 380.0` stays single-line in the probe and
     //     swaps badge 1 onto line 2.
@@ -2111,8 +2417,7 @@ void main() {
       (WidgetTester tester) async {
         final ValueNotifier<double> width = ValueNotifier<double>(400.0);
         addTearDown(width.dispose);
-        const String rtlSource =
-            'مرجع[^1] مرجع[^2].\n\n[^1]: One\n\n[^2]: Two\n';
+        const String rtlSource = 'مرجع<kbd>1</kbd> مرجع<kbd>2</kbd>.';
         await tester.pumpWidget(
           MaterialApp(
             home: Directionality(
@@ -2152,12 +2457,36 @@ void main() {
         await tester.pump();
         expect(debugRtlPlaceholderProbeCount(cachedRp), 2);
 
-        // Early-out on pure LTR multi-badge paragraph.
+        // In-run footnote references emit zero WidgetSpans and run zero RTL
+        // placeholder probes.
+        await tester.pumpWidget(
+          const MaterialApp(
+            home: Directionality(
+              textDirection: TextDirection.rtl,
+              child: Scaffold(
+                body: MarkdownView(
+                  'مرجع[^1] مرجع[^2].\n\n[^1]: One\n\n[^2]: Two\n',
+                  selectable: false,
+                  scrollable: false,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(
+          debugRtlPlaceholderProbeCount(
+            _findParagraphContaining(tester, 'مرجع'),
+          ),
+          0,
+        );
+
+        // Early-out on pure LTR multi-placeholder paragraph.
         await tester.pumpWidget(
           const MaterialApp(
             home: Scaffold(
               body: MarkdownView(
-                'First[^1] second[^2].\n\n[^1]: One\n\n[^2]: Two\n',
+                'First<kbd>1</kbd> second<kbd>2</kbd>.',
                 selectable: false,
                 scrollable: false,
               ),
@@ -2179,7 +2508,7 @@ void main() {
               textDirection: TextDirection.rtl,
               child: Scaffold(
                 body: MarkdownView(
-                  'مرجع[^1]<br>مرجع[^2].\n\n[^1]: One\n\n[^2]: Two\n',
+                  'مرجع<kbd>1</kbd><br>مرجع<kbd>2</kbd>.',
                   selectable: false,
                   scrollable: false,
                 ),
@@ -2311,7 +2640,7 @@ void main() {
                     textDirection: TextDirection.rtl,
                     child: Scaffold(
                       body: MarkdownView(
-                        '[^1][^2]مرجع.\n\n[^1]: One\n\n[^2]: Two\n',
+                        '<kbd>1</kbd><kbd>2</kbd>مرجع.',
                         selectable: false,
                         scrollable: false,
                       ),
@@ -2345,8 +2674,8 @@ void main() {
               ),
             )
             .dx;
-        final Rect backBadge1 = tester.getRect(find.text('[1]'));
-        final Rect backBadge2 = tester.getRect(find.text('[2]'));
+        final Rect backBadge1 = tester.getRect(find.text('1'));
+        final Rect backBadge2 = tester.getRect(find.text('2'));
         expect(backBadge2.left, greaterThanOrEqualTo(backWordRight - 2.0));
         expect(backBadge1.left, greaterThanOrEqualTo(backBadge2.right - 2.0));
 
@@ -2358,7 +2687,7 @@ void main() {
               textDirection: TextDirection.rtl,
               child: Scaffold(
                 body: MarkdownView(
-                  '[^1][^2]\n\n[^1]: One\n\n[^2]: Two\n',
+                  '<kbd>1</kbd><kbd>2</kbd>',
                   selectable: false,
                   scrollable: false,
                 ),
@@ -2367,8 +2696,8 @@ void main() {
           ),
         );
         await tester.pump();
-        final Rect fallbackBadge1 = tester.getRect(find.text('[1]'));
-        final Rect fallbackBadge2 = tester.getRect(find.text('[2]'));
+        final Rect fallbackBadge1 = tester.getRect(find.text('1'));
+        final Rect fallbackBadge2 = tester.getRect(find.text('2'));
         expect(
           fallbackBadge1.left,
           greaterThanOrEqualTo(fallbackBadge2.right - 2.0),

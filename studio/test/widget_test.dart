@@ -851,30 +851,23 @@ void main() {
       expect(mermaidGraphicFinder, findsWidgets);
       expect(tester.takeException(), isNull);
 
-      // Scroll to Footnotes section in the live preview and confirm [1] and [2] badges render.
-      await tester.scrollUntilVisible(
-        find.descendant(
-          of: find.byType(MarkdownView),
-          matching: find.text('Footnotes'),
-        ),
-        300.0,
-        scrollable: previewScrollable,
-      );
-      await tester.pumpAndSettle();
-      expect(
-        find.descendant(
-          of: find.byType(MarkdownView),
-          matching: find.bySemanticsLabel('Footnote 1'),
-        ),
-        findsOneWidget,
-      );
-      expect(
-        find.descendant(
-          of: find.byType(MarkdownView),
-          matching: find.bySemanticsLabel('Footnote 2'),
-        ),
-        findsOneWidget,
-      );
+      // Scroll to Footnotes section in the live preview and confirm [1] and [2] references render.
+      final SemanticsHandle semantics = tester.ensureSemantics();
+      try {
+        await tester.scrollUntilVisible(
+          find.descendant(
+            of: find.byType(MarkdownView),
+            matching: find.text('Footnotes'),
+          ),
+          300.0,
+          scrollable: previewScrollable,
+        );
+        await tester.pumpAndSettle();
+        expect(find.semantics.byLabel('Footnote 1'), findsOne);
+        expect(find.semantics.byLabel('Footnote 2'), findsOne);
+      } finally {
+        semantics.dispose();
+      }
 
       // Jump via outline to the LaTeX Math Examples section and verify zero exceptions.
       final Finder outlineLatexItem = find.descendant(
@@ -1305,8 +1298,14 @@ final int x = 1;
       );
 
       // 2. Hover over footnote ref in preview.
+      final int refStart = plain.indexOf('[1]');
+      expect(refStart, greaterThanOrEqualTo(0));
+      final List<TextBox> refBoxes = linkPara.getBoxesForSelection(
+        TextSelection(baseOffset: refStart, extentOffset: refStart + 3),
+      );
+      expect(refBoxes, isNotEmpty);
       expect(
-        await cursorAt(tester.getCenter(find.bySemanticsLabel('Footnote 1'))),
+        await cursorAt(linkPara.localToGlobal(refBoxes.first.toRect().center)),
         SystemMouseCursors.click,
       );
 

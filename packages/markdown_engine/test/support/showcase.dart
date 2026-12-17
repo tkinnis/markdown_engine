@@ -381,6 +381,13 @@ final List<ShowcaseCombination> showcaseCombinations = <ShowcaseCombination>[
         n.captionPosition == n.children.length &&
         n.children.any(_isMarkdownImageParagraph),
   ),
+  ShowcaseCombination(
+    'a footnote reference at the end of a wrapping prose sentence',
+    (List<Object> a, Object n) =>
+        n is FootnoteRefNode &&
+        n.occurrenceIndex >= 3 &&
+        _within<ParagraphNode>(a),
+  ),
 ];
 
 /// Whether [ancestors] holds a [T].

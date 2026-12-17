@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 
@@ -58,22 +59,44 @@ Future<void> _verifyGithubAnchorAndFootnoteBehavior(
   expect(await _scrollAnchor(tester, controller, 'quotetab'), isTrue);
 
   // Footnote ref `[^Note]` jumps to `#fn-note` and backref `↩︎` jumps back.
-  scrollController.jumpTo(0.0);
-  await tester.pumpAndSettle();
-  expect(find.bySemanticsLabel('Footnote 1'), findsOneWidget);
+  final SemanticsHandle semantics = tester.ensureSemantics();
+  try {
+    scrollController.jumpTo(0.0);
+    await tester.pumpAndSettle();
+    expect(find.semantics.byLabel('Footnote 1'), findsOne);
 
-  await tester.tap(find.bySemanticsLabel('Footnote 1'));
-  await tester.pumpAndSettle();
-  expect(tester.takeException(), isNull);
-  final double atFootnoteOffset = scrollController.offset;
-  expect(atFootnoteOffset, greaterThan(0.0));
-  expect(find.textContaining('Lowercase definition body.'), findsOneWidget);
+    final RenderParagraph refPara = tester.renderObject<RenderParagraph>(
+      find
+          .byWidgetPredicate(
+            (Widget w) =>
+                w is RichText &&
+                w.text
+                    .toPlainText(includeSemanticsLabels: false)
+                    .contains('[1]'),
+          )
+          .first,
+    );
+    final int refStart = refPara.text
+        .toPlainText(includeSemanticsLabels: false)
+        .indexOf('[1]');
+    final List<TextBox> refBoxes = refPara.getBoxesForSelection(
+      TextSelection(baseOffset: refStart, extentOffset: refStart + 3),
+    );
+    await tester.tapAt(refPara.localToGlobal(refBoxes.first.toRect().center));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    final double atFootnoteOffset = scrollController.offset;
+    expect(atFootnoteOffset, greaterThan(0.0));
+    expect(find.textContaining('Lowercase definition body.'), findsOneWidget);
 
-  await tester.tap(find.text('↩\uFE0E').first);
-  await tester.pumpAndSettle();
-  expect(tester.takeException(), isNull);
-  expect(scrollController.offset, lessThan(atFootnoteOffset));
-  expect(find.bySemanticsLabel('Footnote 1'), findsOneWidget);
+    await tester.tap(find.text('↩\uFE0E').first);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(scrollController.offset, lessThan(atFootnoteOffset));
+    expect(find.semantics.byLabel('Footnote 1'), findsOne);
+  } finally {
+    semantics.dispose();
+  }
 }
 
 void main() {

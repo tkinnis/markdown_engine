@@ -1331,7 +1331,7 @@ final class _TrackedRecognizer {
 
 /// An atom whose flank waits for the paragraph's text after it.
 final class _DeferredFlank {
-  _DeferredFlank(this.children, this.before, {this.markLaidOut = false});
+  _DeferredFlank(this.children, this.before);
 
   /// The children of the span that holds the atom; the flank marks go in
   /// around it.
@@ -1340,10 +1340,6 @@ final class _DeferredFlank {
   /// The context before the atom: +1, -1, or 0 when the paragraph direction
   /// decides.
   final int before;
-
-  /// Whether the atom takes marks of the laid-out direction too, when that
-  /// is its direction.
-  final bool markLaidOut;
 
   /// The context after the atom, in the same values; it stays 0 when the
   /// atom ends its line or paragraph.
@@ -1641,26 +1637,12 @@ final class _InlineBuildAccumulator {
   }
 
   /// Holds [atom] in a span whose flank [finish] settles, with [before] as
-  /// the context before it. An atom [awaitingAfter] takes the next context
-  /// recorded as the context after it; any other one keeps 0. An atom that
-  /// [markLaidOut] takes marks of the laid-out direction too, when that is
-  /// its direction.
-  InlineSpan defer(
-    WidgetSpan atom,
-    int before, {
-    required bool awaitingAfter,
-    bool markLaidOut = false,
-  }) {
+  /// the context before it and the next recorded context as the context after
+  /// it.
+  InlineSpan defer(WidgetSpan atom, int before) {
     final List<InlineSpan> children = <InlineSpan>[atom];
     final List<_DeferredFlank> deferred = _deferred ??= <_DeferredFlank>[];
-    deferred.add(_DeferredFlank(children, before, markLaidOut: markLaidOut));
-    if (!awaitingAfter) {
-      assert(
-        _awaitingAfter == deferred.length - 1,
-        'An atom that does not wait follows no waiting atom.',
-      );
-      _awaitingAfter = deferred.length;
-    }
+    deferred.add(_DeferredFlank(children, before));
     return TextSpan(children: children);
   }
 
@@ -1680,8 +1662,7 @@ final class _InlineBuildAccumulator {
   /// built; the paragraph end is the context after the atoms still
   /// waiting. Rule N1 gives an atom its neighbours' direction when they
   /// agree and the paragraph direction otherwise, and the atom is flanked
-  /// when that opposes the laid-out direction or the atom takes marks of
-  /// the laid-out direction too.
+  /// when that opposes the laid-out direction.
   void finish() {
     final List<_DeferredFlank>? deferred = _deferred;
     if (deferred == null) {
@@ -1695,7 +1676,7 @@ final class _InlineBuildAccumulator {
       final int before = flank.before != 0 ? flank.before : paragraph;
       final int after = flank.after != 0 ? flank.after : paragraph;
       final int direction = before == after ? before : paragraph;
-      if (direction != laidOut || flank.markLaidOut) {
+      if (direction != laidOut) {
         final TextSpan mark = _flankMark(direction);
         flank.children
           ..insert(0, mark)
@@ -1802,22 +1783,6 @@ TextSpan _flankMark(int direction) => direction < 0
     ? const TextSpan(text: '\u200F')
     : const TextSpan(text: '\u200E');
 
-/// [span] between two marks of [direction] when that opposes the laid-out
-/// direction of [acc]'s paragraph or [markLaidOut] is true, else [span]
-/// itself.
-InlineSpan _flankedWith(
-  WidgetSpan span,
-  int direction,
-  _InlineBuildAccumulator acc, {
-  bool markLaidOut = false,
-}) {
-  if (direction == acc.laidOutDirection && !markLaidOut) {
-    return span;
-  }
-  final TextSpan mark = _flankMark(direction);
-  return TextSpan(children: <InlineSpan>[mark, span, mark]);
-}
-
 /// [span], an atom the layout holds as one neutral U+FFFC, flanked so it
 /// lands where GitHub draws it.
 ///
@@ -1840,44 +1805,7 @@ InlineSpan _flankVisibleWidgetSpan(
   final int before = acc.contextBefore;
   final InlineSpan out = acc.firstStrongLetter == laidOut && before != -laidOut
       ? span
-      : acc.defer(span, before, awaitingAfter: true);
-  acc.recordVisibleAtom();
-  return out;
-}
-
-/// [span], an atom GitHub draws as a European number (a footnote
-/// reference's label), flanked by the direction rule W7 gives the number:
-/// the last strong letter's since the line start, an R or AL keeping it a
-/// number that sits in their right-to-left run, else the paragraph
-/// direction. The number is the context after the atoms waiting before it
-/// and the context before the next atom.
-///
-/// The layout reads the atom as a neutral, which rule N1 carries into an
-/// opposing run on both sides of it. So when the context before the atom
-/// opposes the laid-out direction, the atom takes marks of its direction
-/// even when that is the laid-out one: `Hello ١٢٣[^1] שלום` keeps the
-/// reference left to right after the digits, as a left-to-right number.
-InlineSpan _flankEuropeanNumberSpan(
-  WidgetSpan span,
-  _InlineBuildAccumulator acc,
-) {
-  final int direction = acc.lastStrongLetter;
-  final bool markLaidOut = acc.contextBefore == -acc.laidOutDirection;
-  acc.resolveAfter(direction);
-  acc.contextBefore = direction;
-  final InlineSpan out;
-  if (direction != 0) {
-    out = _flankedWith(span, direction, acc, markLaidOut: markLaidOut);
-  } else if (acc.firstStrongLetter != 0) {
-    out = _flankedWith(
-      span,
-      acc.firstStrongLetter,
-      acc,
-      markLaidOut: markLaidOut,
-    );
-  } else {
-    out = acc.defer(span, 0, awaitingAfter: false, markLaidOut: markLaidOut);
-  }
+      : acc.defer(span, before);
   acc.recordVisibleAtom();
   return out;
 }
@@ -3255,10 +3183,12 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         );
       case FootnoteRefNode():
         walker.atom();
-        acc.hasWidgetSpan = true;
-        return _flankEuropeanNumberSpan(
-          _buildFootnoteRefSpan(node, style),
-          acc,
+        return _buildFootnoteRefSpan(
+          node,
+          style,
+          recognizerPool: recognizerPool,
+          nextRecognizers: nextRecognizers,
+          acc: acc,
         );
       case KbdInlineNode():
         final double baseSize = style.fontSize ?? theme.fontSize;
@@ -3787,9 +3717,17 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     );
   }
 
-  WidgetSpan _buildFootnoteRefSpan(FootnoteRefNode node, TextStyle style) {
+  TextSpan _buildFootnoteRefSpan(
+    FootnoteRefNode node,
+    TextStyle style, {
+    required Map<String, List<TapGestureRecognizer>>? recognizerPool,
+    required List<_TrackedRecognizer> nextRecognizers,
+    required _InlineBuildAccumulator acc,
+  }) {
     final MarkdownThemeData theme = widget.theme;
+    final MarkdownChromeMetrics chrome = theme.chromeMetrics;
     final double baseSize = style.fontSize ?? theme.fontSize;
+    final String labelText = '[${node.index}]';
     final String suffix = node.occurrenceIndex > 1
         ? '-${node.occurrenceIndex}'
         : '';
@@ -3805,36 +3743,38 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       }
     }
 
-    final MarkdownChromeMetrics chrome = theme.chromeMetrics;
-    final Widget badge = MarkdownAnchorTarget(
-      slugs: <String>[refAnchorId],
-      controller: widget.controller,
-      child: MarkdownInteractiveAction(
-        onActivate: handleTap,
-        semanticLabel: 'Footnote ${node.index}',
-        focusBorderColor: theme.accent,
-        focusBorderRadius: chrome.focusBorderRadius,
-        focusBorderWidth: chrome.focusBorderWidth,
-        child: Transform.translate(
-          offset: Offset(0.0, -baseSize * chrome.footnoteRefOffsetFactor),
-          child: MarkdownRichText(
-            '[${node.index}]',
-            style: style.copyWith(
-              color: theme.effectiveLinkColor,
-              fontSize: baseSize * chrome.footnoteRefFontScale,
-              fontWeight: footnoteRefFontWeight,
-              height: 1.0,
-            ),
-          ),
-        ),
+    final TapGestureRecognizer recognizer = _acquireRecognizer(
+      'fnref:$refAnchorId',
+      handleTap,
+      recognizerPool,
+      nextRecognizers,
+    );
+    acc.recordText(labelText);
+    final TextSpan span = TextSpan(
+      text: labelText,
+      style: style.copyWith(
+        color: theme.effectiveLinkColor,
+        fontSize: baseSize * chrome.footnoteRefFontScale,
+        fontWeight: footnoteRefFontWeight,
+        decoration: TextDecoration.none,
       ),
+      recognizer: recognizer,
+      mouseCursor: SystemMouseCursors.click,
     );
-
-    return WidgetSpan(
-      alignment: PlaceholderAlignment.baseline,
-      baseline: TextBaseline.alphabetic,
-      child: badge,
+    acc.recordShift(
+      span,
+      factor: -chrome.footnoteRefOffsetFactor,
+      baseFontSize: baseSize,
     );
+    acc.recordControl(
+      span,
+      kind: InlineControlKind.footnoteRef,
+      key: refAnchorId,
+      onActivate: handleTap,
+      semanticsLabel: 'Footnote ${node.index}',
+      anchorSlugs: <String>[refAnchorId],
+    );
+    return span;
   }
 
   /// Wraps [atom], an inline widget with no control of its own, in the

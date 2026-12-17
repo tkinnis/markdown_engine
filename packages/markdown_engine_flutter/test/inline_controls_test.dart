@@ -1,9 +1,10 @@
 import 'dart:math' as math;
-import 'dart:ui' as ui show TextBox;
+import 'dart:ui' as ui show Image, TextBox;
 
 import 'package:flutter/foundation.dart'
     show ValueListenable, debugDefaultTargetPlatformOverride;
-import 'package:flutter/gestures.dart' show TapGestureRecognizer;
+import 'package:flutter/gestures.dart'
+    show GestureRecognizer, PointerDeviceKind, TapGestureRecognizer;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -15,7 +16,11 @@ import 'package:markdown_engine_flutter/src/block_renderer.dart'
 import 'package:markdown_engine_flutter/src/controller.dart'
     show debugControllerRegisteredAnchorKeys;
 import 'package:markdown_engine_flutter/src/fast_text.dart'
-    show createMarkdownRichText;
+    show
+        MarkdownParagraphLeaf,
+        MarkdownRichText,
+        createMarkdownRichText,
+        markdownTextLayoutOf;
 import 'package:markdown_engine_flutter/src/inline_controls.dart'
     show
         InlineControlFocusState,
@@ -29,6 +34,10 @@ import 'package:markdown_engine_flutter/src/inline_controls.dart'
         maxControlsPerParagraph;
 import 'package:markdown_engine_flutter/src/inline_renderer.dart'
     show MarkdownAnchorTarget;
+import 'package:markdown_engine_flutter/src/row_repaint.dart'
+    show RenderMarkdownRowBox;
+import 'package:markdown_engine_flutter/src/text_layout.dart'
+    show MarkdownTextLayout;
 
 typedef _SpikeCase = ({
   String name,
@@ -2134,6 +2143,1367 @@ void main() {
         await tester.pumpWidget(buildFocusScope(bAndCTables));
         await tester.pump();
         expect(debugInlineControlFocusNodeCount, 3);
+      },
+    );
+  });
+
+  group('in-run FootnoteRefNode controls and layout', () {
+    MarkdownThemeData ahemTheme({
+      double fontSize = 16.0,
+      double lineHeight = 1.0,
+      Color foreground = const Color(0xFF000000),
+      Color? findMatchColor,
+      Color? currentFindMatchColor,
+      Color? accent,
+      MarkdownChromeMetrics? chromeMetrics,
+    }) {
+      return const MarkdownThemeData.light().copyWith(
+        fontFamily: 'Ahem',
+        fontSize: fontSize,
+        lineHeight: lineHeight,
+        foreground: foreground,
+        pageBackground: const Color(0xFFFFFFFF),
+        findMatchColor: findMatchColor,
+        currentFindMatchColor: currentFindMatchColor,
+        accent: accent,
+        chromeMetrics: chromeMetrics,
+      );
+    }
+
+    int countWidgetSpans(InlineSpan span) {
+      if (span is WidgetSpan) {
+        return 1;
+      }
+      if (span is TextSpan) {
+        int count = 0;
+        final List<InlineSpan>? children = span.children;
+        if (children != null) {
+          for (final InlineSpan child in children) {
+            count += countWidgetSpans(child);
+          }
+        }
+        return count;
+      }
+      return 0;
+    }
+
+    RenderParagraph findParagraphContaining(WidgetTester tester, String text) {
+      final Finder finder = find.byWidgetPredicate(
+        (Widget w) =>
+            w is RichText &&
+            w.text.toPlainText(includeSemanticsLabels: false).contains(text),
+      );
+      expect(finder, findsWidgets, reason: 'Paragraph holding "$text"');
+      return tester.renderObject<RenderParagraph>(finder.first);
+    }
+
+    Future<Uint8List> captureBoundaryPixels(
+      WidgetTester tester,
+      GlobalKey boundaryKey,
+    ) async {
+      final RenderRepaintBoundary boundary =
+          boundaryKey.currentContext!.findRenderObject()!
+              as RenderRepaintBoundary;
+      final ByteData? bytes = await tester.runAsync<ByteData?>(() async {
+        final ui.Image image = await boundary.toImage();
+        try {
+          return await image.toByteData();
+        } finally {
+          image.dispose();
+        }
+      });
+      return bytes!.buffer.asUint8List();
+    }
+
+    Color pixelInBoundary(
+      Uint8List rgba,
+      GlobalKey boundaryKey,
+      RenderBox box,
+      Offset local,
+    ) {
+      final RenderBox boundaryBox =
+          boundaryKey.currentContext!.findRenderObject()! as RenderBox;
+      final Offset inBoundary =
+          box.localToGlobal(local) - boundaryBox.localToGlobal(Offset.zero);
+      final int width = boundaryBox.size.width.round();
+      final int x = inBoundary.dx.floor();
+      final int y = inBoundary.dy.floor();
+      final int i = (y * width + x) * 4;
+      return Color.fromARGB(rgba[i + 3], rgba[i], rgba[i + 1], rgba[i + 2]);
+    }
+
+    // Mutation: build FootnoteRefNode as a WidgetSpan -> 'bbbbbbbbbb' stays
+    // on line 1 while '[1]' breaks alone onto line 2, and countWidgetSpans > 0.
+    testWidgets(
+      'keeps footnote references attached to their preceding word on wrap with zero WidgetSpans',
+      (WidgetTester tester) async {
+        final MarkdownThemeData theme = ahemTheme(
+          fontSize: 16.0,
+          lineHeight: 1.0,
+        );
+        const String source = 'aaaa bbbbbbbbbb[^1] cc\n\n[^1]: note\n';
+
+        for (final MarkdownOptions options in const <MarkdownOptions>[
+          MarkdownOptions(),
+          MarkdownOptions.github(),
+        ]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: Align(
+                  alignment: Alignment.topLeft,
+                  child: SizedBox(
+                    width: 255.0,
+                    child: MarkdownView(
+                      source,
+                      key: UniqueKey(),
+                      options: options,
+                      theme: theme,
+                      scrollable: false,
+                      selectable: false,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+
+          final Finder richFinder = find.byWidgetPredicate(
+            (Widget w) =>
+                w is RichText &&
+                w.text
+                    .toPlainText(includeSemanticsLabels: false)
+                    .contains('bbbbbbbbbb[1]'),
+          );
+          expect(richFinder, findsOneWidget);
+          expect(
+            find.ancestor(
+              of: richFinder,
+              matching: find.byType(MarkdownRichText),
+            ),
+            findsOneWidget,
+          );
+          expect(
+            find.ancestor(
+              of: richFinder,
+              matching: find.byType(MarkdownParagraphLeaf),
+            ),
+            findsNothing,
+          );
+
+          final RenderParagraph rp = tester.renderObject<RenderParagraph>(
+            richFinder,
+          );
+          final String plain = rp.text.toPlainText(
+            includeSemanticsLabels: false,
+          );
+          expect(countWidgetSpans(rp.text), 0);
+          expect(plain, isNot(contains('\uFFFC')));
+
+          final int refStart = plain.indexOf('[1]');
+          expect(refStart, greaterThan(0));
+          final ui.TextBox firstA = rp
+              .getBoxesForSelection(
+                const TextSelection(baseOffset: 0, extentOffset: 1),
+              )
+              .first;
+          final ui.TextBox lastB = rp
+              .getBoxesForSelection(
+                TextSelection(baseOffset: refStart - 1, extentOffset: refStart),
+              )
+              .first;
+          final ui.TextBox firstBracket = rp
+              .getBoxesForSelection(
+                TextSelection(baseOffset: refStart, extentOffset: refStart + 1),
+              )
+              .first;
+          final double expectedDy =
+              -theme.chromeMetrics.footnoteRefOffsetFactor * 16.0;
+
+          expect(lastB.top, greaterThanOrEqualTo(firstA.bottom - 0.5));
+          expect(
+            firstBracket.top - expectedDy,
+            greaterThanOrEqualTo(lastB.top - 0.5),
+          );
+          expect(
+            firstBracket.top - expectedDy,
+            lessThanOrEqualTo(lastB.bottom),
+          );
+          expect(firstBracket.left, greaterThanOrEqualTo(lastB.right - 0.5));
+        }
+      },
+    );
+
+    // Mutations:
+    // (a) drop shift in getBoxesForSelection / getOffsetForCaret -> shifted
+    //     box delta or end handle dy fails;
+    // (b) keep isButton: true -> semantics link/button check fails;
+    // (c) put 'Footnote 1' on TextSpan.semanticsLabel -> highlightInlineSpan
+    //     skips '[1]' and find highlight green pixel disappears;
+    // (d) paint focus ring around unshifted boxes -> raised top ring pixel has
+    //     no blue and vacated baseline slot picks up blue.
+    testWidgets(
+      'shifts selection boxes, end handle, find highlight, and keyboard focus ring onto the raised footnote reference',
+      (WidgetTester tester) async {
+        const String source = 'See[^1]\n\n[^1]: note\n';
+        final MarkdownThemeData selTheme = ahemTheme(
+          fontSize: 16.0,
+          lineHeight: 1.0,
+        );
+        String? selected;
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: 240.0,
+                  height: 160.0,
+                  child: SelectionArea(
+                    onSelectionChanged: (SelectedContent? content) {
+                      selected = content?.plainText;
+                    },
+                    child: Padding(
+                      padding: const EdgeInsets.all(24.0),
+                      child: MarkdownView(
+                        source,
+                        theme: selTheme,
+                        scrollable: false,
+                        selectable: true,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+
+        final Finder richFinder = find.byWidgetPredicate(
+          (Widget w) =>
+              w is RichText &&
+              w.text.toPlainText(includeSemanticsLabels: false) == 'See[1]',
+        );
+        expect(richFinder, findsOneWidget);
+        final RenderParagraph rp = tester.renderObject<RenderParagraph>(
+          richFinder,
+        );
+        final MarkdownTextLayout layout = markdownTextLayoutOf(rp)!;
+        final double expectedDy =
+            -selTheme.chromeMetrics.footnoteRefOffsetFactor * 16.0;
+        final ui.TextBox unshiftedBox = layout.boxesForRange(3, 6).first;
+        final ui.TextBox shiftedBox = rp
+            .getBoxesForSelection(
+              const TextSelection(baseOffset: 3, extentOffset: 6),
+            )
+            .first;
+        expect(shiftedBox.top - unshiftedBox.top, closeTo(expectedDy, 0.25));
+        expect(
+          shiftedBox.bottom - unshiftedBox.bottom,
+          closeTo(expectedDy, 0.25),
+        );
+
+        final SelectionContainer container = tester.widget<SelectionContainer>(
+          find
+              .ancestor(
+                of: richFinder,
+                matching: find.byType(SelectionContainer),
+              )
+              .first,
+        );
+        final StaticSelectionContainerDelegate delegate =
+            container.delegate! as StaticSelectionContainerDelegate;
+        delegate.dispatchSelectionEvent(const SelectAllSelectionEvent());
+        await tester.pump();
+        expect(delegate.getSelectedContent()?.plainText, 'See[1]');
+
+        // Drag-select ending on the raised '[1]' glyph.
+        selected = null;
+        final Rect shiftedRect = shiftedBox.toRect();
+        final TestGesture drag = await tester.startGesture(
+          rp.localToGlobal(const Offset(4.0, 8.0)),
+          kind: PointerDeviceKind.mouse,
+        );
+        await tester.pump();
+        await drag.moveTo(
+          rp.localToGlobal(
+            Offset(shiftedRect.right - 1.0, shiftedRect.center.dy),
+          ),
+        );
+        await tester.pump();
+        await drag.up();
+        await tester.pump();
+        expect(selected, 'See[1]');
+
+        const TextPosition endPos = TextPosition(
+          offset: 6,
+          affinity: TextAffinity.upstream,
+        );
+        final double expectedEndHandleDy =
+            layout.caretOffset(endPos).dy +
+            layout.caretHeight(endPos) +
+            expectedDy;
+        final double actualEndHandleDy = delegate
+            .selectables
+            .first
+            .value
+            .endSelectionPoint!
+            .localPosition
+            .dy;
+        expect(actualEndHandleDy, closeTo(expectedEndHandleDy, 0.5));
+
+        // Find highlight + Tab focus ring pixels and link semantics.
+        const Color matchGreen = Color(0xFF00CC44);
+        const Color focusBlue = Color(0xFF0044FF);
+        final MarkdownThemeData findTheme = ahemTheme(
+          fontSize: 20.0,
+          lineHeight: 1.0,
+          foreground: const Color(0x40000000),
+          findMatchColor: matchGreen,
+          currentFindMatchColor: matchGreen,
+          accent: focusBlue,
+          chromeMetrics: const MarkdownChromeMetrics(
+            focusBorderWidth: 2.0,
+            focusBorderRadius: 0.0,
+          ),
+        );
+        final MarkdownController controller = MarkdownController();
+        addTearDown(controller.dispose);
+        final GlobalKey boundaryKey = GlobalKey();
+        final SemanticsHandle semantics = tester.ensureSemantics();
+        try {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: Align(
+                  alignment: Alignment.topLeft,
+                  child: RepaintBoundary(
+                    key: boundaryKey,
+                    child: ColoredBox(
+                      color: const Color(0xFFFFFFFF),
+                      child: SizedBox(
+                        width: 240.0,
+                        height: 160.0,
+                        child: Padding(
+                          padding: const EdgeInsets.all(24.0),
+                          child: FocusTraversalGroup(
+                            policy: ReadingOrderTraversalPolicy(),
+                            child: MarkdownView(
+                              source,
+                              key: UniqueKey(),
+                              controller: controller,
+                              theme: findTheme,
+                              scrollable: false,
+                              selectable: false,
+                            ),
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+
+          final List<MarkdownTextMatch> matches = controller.find('[1]');
+          expect(matches, hasLength(1));
+          controller.setHighlights(matches);
+          await tester.pump();
+
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pump();
+
+          expect(find.semantics.byLabel('Footnote 1'), findsOne);
+          final SemanticsNode refNode = find.semantics
+              .byLabel('Footnote 1')
+              .evaluate()
+              .single;
+          expect(
+            refNode,
+            isSemantics(
+              isLink: true,
+              isButton: false,
+              isFocusable: true,
+              isFocused: true,
+              hasTapAction: true,
+            ),
+          );
+
+          final RenderParagraph findRp = findParagraphContaining(
+            tester,
+            'See[1]',
+          );
+          final Rect findRect = findRp
+              .getBoxesForSelection(
+                const TextSelection(baseOffset: 3, extentOffset: 6),
+              )
+              .first
+              .toRect();
+          final Uint8List rgba = await captureBoundaryPixels(
+            tester,
+            boundaryKey,
+          );
+
+          final Color interior = pixelInBoundary(
+            rgba,
+            boundaryKey,
+            findRp,
+            Offset(findRect.center.dx, findRect.center.dy),
+          );
+          expect(
+            (interior.g * 255).round() - (interior.r * 255).round(),
+            greaterThan(80),
+            reason:
+                'Expected green highlight inside shifted [1], got $interior',
+          );
+
+          final Color topRing = pixelInBoundary(
+            rgba,
+            boundaryKey,
+            findRp,
+            Offset(findRect.center.dx, findRect.top - 1.0),
+          );
+          expect(
+            (topRing.b * 255).round() - (topRing.r * 255).round(),
+            greaterThan(120),
+            reason: 'Expected blue focus ring at shifted [1] top, got $topRing',
+          );
+
+          final Color baseline = pixelInBoundary(
+            rgba,
+            boundaryKey,
+            findRp,
+            Offset(findRect.center.dx, 18.0),
+          );
+          expect(
+            (baseline.r * 255).round() > 240 &&
+                (baseline.g * 255).round() > 240 &&
+                (baseline.b * 255).round() > 240,
+            isTrue,
+            reason: 'Expected clear baseline slot, got $baseline',
+          );
+        } finally {
+          semantics.dispose();
+        }
+      },
+    );
+
+    // Mutations:
+    // (a) omit shifted regions in _SafeRenderParagraph.hitTest -> tapping
+    //     above the paragraph's top inside the blockquote top padding band
+    //     misses '[1]';
+    // (b) omit unshift in _SafeRenderParagraph.hitTestChildren -> tapping
+    //     above line 2's top inside raised '[1]' hits line 1 and misses '[1]'.
+    testWidgets(
+      '[difference: superscript-hit-row] hit-tests shifted footnote references above line 2 and inside a row top padding band but never above the block row',
+      (WidgetTester tester) async {
+        final MarkdownThemeData theme = ahemTheme(
+          fontSize: 24.0,
+          lineHeight: 1.0,
+        );
+        final String spacer = List<String>.generate(
+          16,
+          (int i) => 'Spacer paragraph $i.',
+        ).join('\n\n');
+
+        // Case (a): line 2 starts with 'word[^1]'; tapping above line 2's top
+        // inside the raised pixels of '[1]' scrolls to 'fn-1'.
+        final MarkdownController ctrlA = MarkdownController();
+        final ScrollController scrollA = ScrollController();
+        addTearDown(() {
+          ctrlA.dispose();
+          scrollA.dispose();
+        });
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: 400.0,
+                  height: 160.0,
+                  child: MarkdownView(
+                    'First line\\\nword[^1]\n\n$spacer\n\n[^1]: Target note.\n',
+                    key: UniqueKey(),
+                    controller: ctrlA,
+                    scrollController: scrollA,
+                    theme: theme,
+                    selectable: false,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final RenderParagraph rpA = findParagraphContaining(tester, 'word[1]');
+        final String plainA = rpA.text.toPlainText(
+          includeSemanticsLabels: false,
+        );
+        final int wordStartA = plainA.indexOf('word');
+        final int refStartA = plainA.indexOf('[1]');
+        final double line2Top = rpA
+            .getBoxesForSelection(
+              TextSelection(
+                baseOffset: wordStartA,
+                extentOffset: wordStartA + 4,
+              ),
+            )
+            .first
+            .top;
+        final Rect refRectA = rpA
+            .getBoxesForSelection(
+              TextSelection(baseOffset: refStartA, extentOffset: refStartA + 3),
+            )
+            .first
+            .toRect();
+        expect(refRectA.top, lessThan(line2Top - 0.5));
+        expect(scrollA.offset, 0.0);
+
+        await tester.tapAt(
+          rpA.localToGlobal(
+            Offset(refRectA.center.dx, (refRectA.top + line2Top) / 2.0),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(scrollA.offset, greaterThan(0.0));
+
+        // Case (b1): top-level paragraph below a preceding paragraph. Inspect
+        // the render tree between the block row and the paragraph: the row top
+        // is flush with the paragraph top, and tapping 1 px above the block
+        // row top hits nothing.
+        final MarkdownController ctrlB1 = MarkdownController();
+        final ScrollController scrollB1 = ScrollController();
+        addTearDown(() {
+          ctrlB1.dispose();
+          scrollB1.dispose();
+        });
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: 400.0,
+                  height: 160.0,
+                  child: MarkdownView(
+                    'Preceding paragraph.\n\nword[^1]\n\n$spacer\n\n[^1]: Target note.\n',
+                    key: UniqueKey(),
+                    controller: ctrlB1,
+                    scrollController: scrollB1,
+                    theme: theme,
+                    selectable: false,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final RenderParagraph rpB1 = findParagraphContaining(tester, 'word[1]');
+        final String plainB1 = rpB1.text.toPlainText(
+          includeSemanticsLabels: false,
+        );
+        final int refStartB1 = plainB1.indexOf('[1]');
+        final Rect refRectB1 = rpB1
+            .getBoxesForSelection(
+              TextSelection(
+                baseOffset: refStartB1,
+                extentOffset: refStartB1 + 3,
+              ),
+            )
+            .first
+            .toRect();
+        RenderMarkdownRowBox? rowB1;
+        for (RenderObject? p = rpB1.parent; p != null; p = p.parent) {
+          if (p is RenderMarkdownRowBox) {
+            rowB1 = p;
+            break;
+          }
+        }
+        expect(rowB1, isNotNull);
+        final double paraTopB1 = rpB1.localToGlobal(Offset.zero).dy;
+        final double rowTopB1 = rowB1!.localToGlobal(Offset.zero).dy;
+        expect(paraTopB1, closeTo(rowTopB1, 0.01));
+        expect(refRectB1.top, lessThan(-0.5));
+
+        await tester.tapAt(
+          Offset(
+            rpB1.localToGlobal(Offset(refRectB1.center.dx, 0.0)).dx,
+            rowTopB1 - 1.0,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(scrollB1.offset, 0.0);
+
+        // Case (b2): blockquote row whose top RenderPadding reaches the
+        // paragraph directly with no intermediate zero-top box between.
+        final MarkdownController ctrlB2 = MarkdownController();
+        final ScrollController scrollB2 = ScrollController();
+        addTearDown(() {
+          ctrlB2.dispose();
+          scrollB2.dispose();
+        });
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: 400.0,
+                  height: 160.0,
+                  child: MarkdownView(
+                    'Preceding paragraph.\n\n> word[^1]\n\n$spacer\n\n[^1]: Target note.\n',
+                    key: UniqueKey(),
+                    controller: ctrlB2,
+                    scrollController: scrollB2,
+                    theme: theme,
+                    selectable: false,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final RenderParagraph rpB2 = findParagraphContaining(tester, 'word[1]');
+        final String plainB2 = rpB2.text.toPlainText(
+          includeSemanticsLabels: false,
+        );
+        final int refStartB2 = plainB2.indexOf('[1]');
+        final Rect refRectB2 = rpB2
+            .getBoxesForSelection(
+              TextSelection(
+                baseOffset: refStartB2,
+                extentOffset: refStartB2 + 3,
+              ),
+            )
+            .first
+            .toRect();
+        // Precondition: the direct parent is a RenderPadding whose top sits
+        // well above the paragraph's top with no zero-top box in between.
+        expect(rpB2.parent, isA<RenderPadding>());
+        final RenderPadding paddingB2 = rpB2.parent! as RenderPadding;
+        final double paraTopB2 = rpB2.localToGlobal(Offset.zero).dy;
+        final double padTopB2 = paddingB2.localToGlobal(Offset.zero).dy;
+        expect(paraTopB2 - padTopB2, greaterThanOrEqualTo(8.0));
+
+        RenderMarkdownRowBox? rowB2;
+        for (RenderObject? p = paddingB2.parent; p != null; p = p.parent) {
+          if (p is RenderMarkdownRowBox) {
+            rowB2 = p;
+            break;
+          }
+        }
+        expect(rowB2, isNotNull);
+        final double rowTopB2 = rowB2!.localToGlobal(Offset.zero).dy;
+        expect(refRectB2.top, lessThan(-0.5));
+
+        // Tapping 1 px above the outer block row top hits nothing.
+        await tester.tapAt(
+          Offset(
+            rpB2.localToGlobal(Offset(refRectB2.center.dx, 0.0)).dx,
+            rowTopB2 - 1.0,
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(scrollB2.offset, 0.0);
+
+        // Tapping inside the top padding band above the paragraph's top on
+        // '[1]'s raised pixels activates '[1]' and scrolls to 'fn-1'.
+        final Offset raisedBandGlobal = rpB2.localToGlobal(
+          Offset(refRectB2.center.dx, refRectB2.top / 2.0),
+        );
+        expect(raisedBandGlobal.dy, lessThan(paraTopB2));
+        expect(raisedBandGlobal.dy, greaterThan(padTopB2));
+        await tester.tapAt(raisedBandGlobal);
+        await tester.pumpAndSettle();
+        expect(scrollB2.offset, greaterThan(0.0));
+      },
+    );
+
+    // Mutations:
+    // (a) omit focus attachment or keyboard Enter/Space handler -> Tab does
+    //     not focus Footnote 1/2 or Enter/Space fails to scroll;
+    // (b) omit paragraph.showOnScreen(rect:) on focus gain -> Tab 7 times in
+    //     a 60-line paragraph leaves [^7] off-screen below the 200 px viewport.
+    testWidgets(
+      'traverses footnote references with Tab, activates with Enter and Space, and reveals deep off-screen references in a 60-line paragraph',
+      (WidgetTester tester) async {
+        final String spacer = List<String>.generate(
+          20,
+          (int i) => 'Spacer paragraph $i.',
+        ).join('\n\n');
+        final String twoRefSource =
+            'First[^1] and second[^2].\n\n$spacer\n\n[^1]: One.\n[^2]: Two.\n';
+
+        Future<void> verifyTabAndKey(LogicalKeyboardKey activationKey) async {
+          final MarkdownController controller = MarkdownController();
+          final ScrollController scrollController = ScrollController();
+          addTearDown(() {
+            controller.dispose();
+            scrollController.dispose();
+          });
+          final SemanticsHandle semantics = tester.ensureSemantics();
+          try {
+            await tester.pumpWidget(
+              MaterialApp(
+                home: Scaffold(
+                  body: Align(
+                    alignment: Alignment.topLeft,
+                    child: SizedBox(
+                      width: 400.0,
+                      height: 180.0,
+                      child: FocusTraversalGroup(
+                        policy: ReadingOrderTraversalPolicy(),
+                        child: MarkdownView(
+                          twoRefSource,
+                          key: UniqueKey(),
+                          controller: controller,
+                          scrollController: scrollController,
+                          selectable: false,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+            await tester.pumpAndSettle();
+            expect(scrollController.offset, 0.0);
+
+            await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+            await tester.pump();
+            expect(
+              find.semantics.byLabel('Footnote 1').evaluate().single,
+              isSemantics(
+                isLink: true,
+                isButton: false,
+                isFocusable: true,
+                isFocused: true,
+              ),
+            );
+            expect(
+              find.semantics.byLabel('Footnote 2').evaluate().single,
+              isSemantics(
+                isLink: true,
+                isButton: false,
+                isFocusable: true,
+                isFocused: false,
+              ),
+            );
+
+            await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+            await tester.pump();
+            expect(
+              find.semantics.byLabel('Footnote 2').evaluate().single,
+              isSemantics(
+                isLink: true,
+                isButton: false,
+                isFocusable: true,
+                isFocused: true,
+              ),
+            );
+
+            await tester.sendKeyEvent(activationKey);
+            await tester.pumpAndSettle();
+            expect(scrollController.offset, greaterThan(0.0));
+            expect(find.textContaining('Two.'), findsOneWidget);
+          } finally {
+            semantics.dispose();
+          }
+        }
+
+        await verifyTabAndKey(LogicalKeyboardKey.enter);
+        await verifyTabAndKey(LogicalKeyboardKey.space);
+
+        // 60-line paragraph in a 200 px tall viewport with 7 references.
+        final Map<int, int> refLines = <int, int>{
+          1: 1,
+          10: 2,
+          19: 3,
+          28: 4,
+          37: 5,
+          46: 6,
+          55: 7,
+        };
+        final StringBuffer tallBuf = StringBuffer();
+        for (int line = 1; line <= 60; line++) {
+          final int? refNum = refLines[line];
+          final String body = refNum != null
+              ? 'Line $line citation[^$refNum]'
+              : 'Line $line filler text';
+          tallBuf.write(line < 60 ? '$body\\\n' : '$body\n\n');
+        }
+        for (int r = 1; r <= 7; r++) {
+          tallBuf.writeln('[^$r]: Note $r.');
+        }
+
+        final ScrollController tallScroll = ScrollController();
+        addTearDown(tallScroll.dispose);
+        final GlobalKey viewportKey = GlobalKey();
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  key: viewportKey,
+                  width: 400.0,
+                  height: 200.0,
+                  child: FocusTraversalGroup(
+                    policy: ReadingOrderTraversalPolicy(),
+                    child: MarkdownView(
+                      tallBuf.toString(),
+                      key: UniqueKey(),
+                      scrollController: tallScroll,
+                      theme: ahemTheme(fontSize: 16.0, lineHeight: 1.25),
+                      selectable: false,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final Rect viewportRect = tester.getRect(find.byKey(viewportKey));
+        final RenderParagraph tallRp = findParagraphContaining(
+          tester,
+          'Line 55 citation[7]',
+        );
+        final String tallPlain = tallRp.text.toPlainText(
+          includeSemanticsLabels: false,
+        );
+        final int ref7Start = tallPlain.indexOf('[7]');
+        expect(ref7Start, greaterThan(0));
+        final Rect initialRef7 = tallRp
+            .getBoxesForSelection(
+              TextSelection(baseOffset: ref7Start, extentOffset: ref7Start + 3),
+            )
+            .first
+            .toRect()
+            .shift(tallRp.localToGlobal(Offset.zero));
+        expect(tallScroll.offset, 0.0);
+        expect(initialRef7.bottom, greaterThan(viewportRect.bottom));
+
+        for (int step = 0; step < 7; step++) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pumpAndSettle();
+        }
+
+        final Rect revealedRef7 = tallRp
+            .getBoxesForSelection(
+              TextSelection(baseOffset: ref7Start, extentOffset: ref7Start + 3),
+            )
+            .first
+            .toRect()
+            .shift(tallRp.localToGlobal(Offset.zero));
+        expect(tallScroll.offset, greaterThan(0.0));
+        expect(revealedRef7.top, greaterThanOrEqualTo(viewportRect.top - 1.0));
+        expect(
+          revealedRef7.bottom,
+          lessThanOrEqualTo(viewportRect.bottom + 1.0),
+        );
+      },
+    );
+
+    // Mutation: advance assembleInlineSemantics cursor by semanticsLabel.length
+    // instead of info.text.length -> missing or misaligned 'Footnote 1' / 'x'
+    // nodes or RangeError.
+    testWidgets(
+      'keeps footnote reference and link semantics aligned after bdi and dir-rtl spans in RTL paragraphs',
+      (WidgetTester tester) async {
+        final MarkdownThemeData rtlTheme = ahemTheme(
+          fontSize: 16.0,
+          lineHeight: 1.2,
+        );
+        final List<({String source, MarkdownOptions options})> cases =
+            <({String source, MarkdownOptions options})>[
+              (
+                source: '<bdi>User إيان</bdi> \$x\$ [^1] [x](https://example.com)\n\n[^1]: note\n',
+                options: const MarkdownOptions.github().copyWith(
+                  htmlTagSet: MarkdownHtmlTagSet.engine,
+                ),
+              ),
+              (
+                source: '<span dir="rtl">User إيان</span> \$x\$ [^1] [x](https://example.com)\n\n[^1]: note\n',
+                options: const MarkdownOptions.github(),
+              ),
+            ];
+
+        final SemanticsHandle semantics = tester.ensureSemantics();
+        try {
+          for (final ({String source, MarkdownOptions options}) entry
+              in cases) {
+            await tester.pumpWidget(
+              MaterialApp(
+                home: Directionality(
+                  textDirection: TextDirection.rtl,
+                  child: Scaffold(
+                    body: SizedBox(
+                      width: 600.0,
+                      child: MarkdownView(
+                        entry.source,
+                        key: UniqueKey(),
+                        options: entry.options,
+                        theme: rtlTheme,
+                        scrollable: false,
+                        selectable: false,
+                        delegates: MarkdownBuilderDelegates(
+                          onTapLink: (String _, String? _) {},
+                          mathInlineBuilder:
+                              (
+                                BuildContext _,
+                                MathInlineNode node,
+                                TextStyle style,
+                                GestureRecognizer? _,
+                              ) => TextSpan(
+                                text: node.latex,
+                                style: style,
+                                semanticsLabel: 'expanded formula',
+                                semanticsIdentifier: 'formula-x',
+                              ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+            await tester.pump();
+            expect(tester.takeException(), isNull, reason: entry.source);
+
+            expect(
+              find.semantics.byLabel('expanded formula'),
+              findsOne,
+              reason: entry.source,
+            );
+            expect(
+              find.semantics.byLabel('Footnote 1'),
+              findsOne,
+              reason: entry.source,
+            );
+            expect(find.semantics.byLabel('x'), findsOne, reason: entry.source);
+            final SemanticsNode refNode = find.semantics
+                .byLabel('Footnote 1')
+                .evaluate()
+                .single;
+            final SemanticsNode linkNode = find.semantics
+                .byLabel('x')
+                .evaluate()
+                .single;
+            expect(refNode.id, isNot(linkNode.id), reason: entry.source);
+            expect(
+              refNode,
+              isSemantics(
+                isLink: true,
+                isButton: false,
+                isFocusable: true,
+                hasTapAction: true,
+              ),
+              reason: entry.source,
+            );
+            expect(
+              linkNode,
+              isSemantics(isLink: true, hasTapAction: true),
+              reason: entry.source,
+            );
+
+            final RenderParagraph rp = findParagraphContaining(tester, '[1]');
+            final String plain = rp.text.toPlainText(
+              includeSemanticsLabels: false,
+            );
+            final int refStart = plain.indexOf('[1]');
+            final int linkStart = plain.indexOf('x', refStart + 3);
+            expect(refStart, greaterThan(0), reason: entry.source);
+            expect(linkStart, greaterThan(refStart), reason: entry.source);
+            expect(
+              refNode.rect.overlaps(linkNode.rect),
+              isFalse,
+              reason: entry.source,
+            );
+            _expectRectCloseTo(
+              refNode.rect,
+              _expectedPaddedSemanticsRect(rp, refStart, refStart + 3),
+              tolerance: 0.5,
+              reason: entry.source,
+            );
+            _expectRectCloseTo(
+              linkNode.rect,
+              _expectedPaddedSemanticsRect(rp, linkStart, linkStart + 1),
+              tolerance: 0.5,
+              reason: entry.source,
+            );
+          }
+        } finally {
+          semantics.dispose();
+        }
+      },
+    );
+
+    // Mutations:
+    // (a) omit maxControlsPerParagraph -> debugInlineControlFocusNodeCount
+    //     reaches 2000 instead of 1024;
+    // (b) drop TapGestureRecognizer past maxControlsPerParagraph -> tapping
+    //     the 1,500th reference fails to call onTapLink('#fn-f1500');
+    // (c) drop over-cap semantics suppression -> a standalone '[1500]' link
+    //     semantics node appears.
+    testWidgets(
+      'caps footnote reference focus nodes at maxControlsPerParagraph while preserving tap activation past the cap',
+      (WidgetTester tester) async {
+        debugResetInlineControlFocusNodeCount();
+        addTearDown(debugResetInlineControlFocusNodeCount);
+
+        const int totalRefs = 2000;
+        final List<MarkdownInlineNode> inlines = <MarkdownInlineNode>[];
+        for (int i = 1; i <= totalRefs; i++) {
+          if (i > 1) {
+            inlines.add(const TextNode(' '));
+          }
+          inlines.add(FootnoteRefNode(label: 'f$i', index: i));
+        }
+        final MarkdownDocument doc = MarkdownDocument(
+          source: '',
+          blocks: <MarkdownBlockNode>[
+            ParagraphNode(blockId: 'p0', children: inlines),
+          ],
+        );
+        final List<String> tapped = <String>[];
+        final ScrollController scrollController = ScrollController();
+        addTearDown(scrollController.dispose);
+
+        final SemanticsHandle semantics = tester.ensureSemantics();
+        try {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: SingleChildScrollView(
+                  controller: scrollController,
+                  child: SizedBox(
+                    width: 760.0,
+                    child: MarkdownView.document(
+                      document: doc,
+                      scrollable: false,
+                      selectable: false,
+                      delegates: MarkdownBuilderDelegates(
+                        onTapLink: (String dest, String? _) => tapped.add(dest),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(tester.takeException(), isNull);
+          expect(debugInlineControlFocusNodeCount, maxControlsPerParagraph);
+
+          expect(find.semantics.byLabel('Footnote 1'), findsOne);
+          expect(find.semantics.byLabel('Footnote 1500'), findsNothing);
+          expect(find.semantics.byLabel('[1500]'), findsNothing);
+
+          final RenderParagraph rp = findParagraphContaining(tester, '[1500]');
+          final String plain = rp.text.toPlainText(
+            includeSemanticsLabels: false,
+          );
+          final int ref1500Start = plain.indexOf('[1500]');
+          expect(ref1500Start, greaterThan(0));
+          final ui.TextBox ref1500Box = rp
+              .getBoxesForSelection(
+                TextSelection(
+                  baseOffset: ref1500Start,
+                  extentOffset: ref1500Start + '[1500]'.length,
+                ),
+              )
+              .first;
+          scrollController.jumpTo(math.max(0.0, ref1500Box.top - 100.0));
+          await tester.pump();
+
+          await tester.tapAt(rp.localToGlobal(ref1500Box.toRect().center));
+          await tester.pump();
+          expect(tapped, const <String>['#fn-f1500']);
+        } finally {
+          semantics.dispose();
+        }
+      },
+    );
+
+    // Mutation: set suffix to '' in _buildFootnoteRefSpan -> 'fnref-1-2' is
+    // unregistered and scrollToAnchor('fnref-1-2') returns false.
+    testWidgets(
+      'registers distinct fnref-1 and fnref-1-2 anchors for repeated footnote citations and scrolls to each',
+      (WidgetTester tester) async {
+        final StringBuffer sourceBuf = StringBuffer();
+        for (int line = 1; line <= 55; line++) {
+          final String body = switch (line) {
+            1 => 'Line 1 first[^1]',
+            45 => 'Line 45 second[^1]',
+            _ => 'Line $line filler text',
+          };
+          sourceBuf.write(line < 55 ? '$body\\\n' : '$body\n\n[^1]: note\n');
+        }
+
+        final MarkdownController controller = MarkdownController();
+        final ScrollController scrollController = ScrollController();
+        addTearDown(() {
+          controller.dispose();
+          scrollController.dispose();
+        });
+        final GlobalKey viewportKey = GlobalKey();
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  key: viewportKey,
+                  width: 400.0,
+                  height: 200.0,
+                  child: MarkdownView(
+                    sourceBuf.toString(),
+                    key: UniqueKey(),
+                    controller: controller,
+                    scrollController: scrollController,
+                    theme: ahemTheme(fontSize: 16.0, lineHeight: 1.25),
+                    padding: const EdgeInsets.all(16.0),
+                    selectable: false,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        expect(
+          debugControllerRegisteredAnchorKeys(controller),
+          containsAll(const <String>['fnref-1', 'fnref-1-2']),
+        );
+
+        final Rect viewportRect = tester.getRect(find.byKey(viewportKey));
+        final RenderParagraph rp = findParagraphContaining(
+          tester,
+          'Line 45 second[1]',
+        );
+        final String plain = rp.text.toPlainText(includeSemanticsLabels: false);
+        final int firstRefStart = plain.indexOf('[1]');
+        final int secondRefStart = plain.indexOf('[1]', firstRefStart + 3);
+        expect(firstRefStart, greaterThan(0));
+        expect(secondRefStart, greaterThan(firstRefStart));
+
+        Rect refGlobalRect(int start) => rp
+            .getBoxesForSelection(
+              TextSelection(baseOffset: start, extentOffset: start + 3),
+            )
+            .first
+            .toRect()
+            .shift(rp.localToGlobal(Offset.zero));
+
+        expect(scrollController.offset, 0.0);
+        expect(
+          refGlobalRect(secondRefStart).bottom,
+          greaterThan(viewportRect.bottom),
+        );
+
+        final bool scrolledSecond = await _scrollToAnchorSettled(
+          tester,
+          controller,
+          'fnref-1-2',
+        );
+        expect(scrolledSecond, isTrue);
+        expect(scrollController.offset, greaterThan(300.0));
+        final Rect secondAfter = refGlobalRect(secondRefStart);
+        expect(secondAfter.top, greaterThanOrEqualTo(viewportRect.top - 1.0));
+        expect(
+          secondAfter.bottom,
+          lessThanOrEqualTo(viewportRect.bottom + 1.0),
+        );
+
+        final bool scrolledFirst = await _scrollToAnchorSettled(
+          tester,
+          controller,
+          'fnref-1',
+        );
+        expect(scrolledFirst, isTrue);
+        expect(scrollController.offset, lessThan(20.0));
+        final Rect firstAfter = refGlobalRect(firstRefStart);
+        expect(firstAfter.top, greaterThanOrEqualTo(viewportRect.top - 1.0));
+        expect(firstAfter.bottom, lessThanOrEqualTo(viewportRect.bottom + 1.0));
+        expect(
+          refGlobalRect(secondRefStart).top,
+          greaterThan(viewportRect.bottom),
+        );
+      },
+    );
+
+    // Mutations:
+    // (a) delete decoration: TextDecoration.none in _buildFootnoteRefSpan ->
+    //     '[1]' inherits TextDecoration.underline from the enclosing link;
+    // (b) delete recognizer: on the '[1]' TextSpan in _buildFootnoteRefSpan ->
+    //     tapping '[1]' does not emit '#fn-1'.
+    testWidgets(
+      'keeps footnote reference non-underlined inside a link with three distinct link semantics nodes and independent taps',
+      (WidgetTester tester) async {
+        final List<String> tapped = <String>[];
+        final SemanticsHandle semantics = tester.ensureSemantics();
+        try {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: Align(
+                  alignment: Alignment.topLeft,
+                  child: Padding(
+                    padding: const EdgeInsets.all(24.0),
+                    child: SizedBox(
+                      width: 480.0,
+                      child: MarkdownView(
+                        '[before [^1] after](https://example.org)\n\n[^1]: note\n',
+                        key: UniqueKey(),
+                        theme: ahemTheme(fontSize: 16.0, lineHeight: 1.25),
+                        scrollable: false,
+                        selectable: false,
+                        delegates: MarkdownBuilderDelegates(
+                          onTapLink: (String destination, String? _) {
+                            tapped.add(destination);
+                          },
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+
+          final RenderParagraph rp = findParagraphContaining(
+            tester,
+            'before [1] after',
+          );
+          TextSpan? beforeSpan;
+          TextSpan? refSpan;
+          TextSpan? afterSpan;
+          TextStyle? beforeEffective;
+          TextStyle? refEffective;
+          TextStyle? afterEffective;
+          void visitSpans(InlineSpan span, TextStyle inherited) {
+            if (span is! TextSpan) {
+              return;
+            }
+            final TextStyle effective = span.style == null
+                ? inherited
+                : inherited.merge(span.style);
+            final String? text = span.text;
+            if (text != null) {
+              if (text.contains('before')) {
+                beforeSpan = span;
+                beforeEffective = effective;
+              } else if (text == '[1]') {
+                refSpan = span;
+                refEffective = effective;
+              } else if (text.contains('after')) {
+                afterSpan = span;
+                afterEffective = effective;
+              }
+            }
+            final List<InlineSpan>? children = span.children;
+            if (children != null) {
+              for (final InlineSpan child in children) {
+                visitSpans(child, effective);
+              }
+            }
+          }
+
+          visitSpans(rp.text, const TextStyle());
+          expect(beforeSpan, isNotNull);
+          expect(refSpan, isNotNull);
+          expect(afterSpan, isNotNull);
+          expect(beforeEffective?.decoration, TextDecoration.underline);
+          expect(afterEffective?.decoration, TextDecoration.underline);
+          expect(refSpan!.style?.decoration, TextDecoration.none);
+          expect(refEffective?.decoration, TextDecoration.none);
+
+          final SemanticsFinder beforeFinder = find.semantics.byLabel(
+            RegExp('before'),
+          );
+          final SemanticsFinder refFinder = find.semantics.byLabel(
+            'Footnote 1',
+          );
+          final SemanticsFinder afterFinder = find.semantics.byLabel(
+            RegExp('after'),
+          );
+          expect(beforeFinder, findsOne);
+          expect(refFinder, findsOne);
+          expect(afterFinder, findsOne);
+
+          final SemanticsNode beforeNode = beforeFinder.evaluate().single;
+          final SemanticsNode refNode = refFinder.evaluate().single;
+          final SemanticsNode afterNode = afterFinder.evaluate().single;
+          expect(beforeNode, isSemantics(isLink: true, hasTapAction: true));
+          expect(
+            refNode,
+            isSemantics(
+              isLink: true,
+              isButton: false,
+              isFocusable: true,
+              hasTapAction: true,
+            ),
+          );
+          expect(afterNode, isSemantics(isLink: true, hasTapAction: true));
+          expect(beforeNode.parent, same(refNode.parent));
+          expect(afterNode.parent, same(refNode.parent));
+          expect(<int>{beforeNode.id, refNode.id, afterNode.id}, hasLength(3));
+          expect(beforeNode.rect.center.dx, lessThan(refNode.rect.center.dx));
+          expect(refNode.rect.center.dx, lessThan(afterNode.rect.center.dx));
+
+          final String plain = rp.text.toPlainText(
+            includeSemanticsLabels: false,
+          );
+          final int beforeStart = plain.indexOf('before');
+          final int refStart = plain.indexOf('[1]');
+          final int afterStart = plain.indexOf('after');
+          expect(beforeStart, greaterThanOrEqualTo(0));
+          expect(refStart, greaterThan(beforeStart));
+          expect(afterStart, greaterThan(refStart));
+
+          Rect rangeGlobalRect(int start, int end) => rp
+              .getBoxesForSelection(
+                TextSelection(baseOffset: start, extentOffset: end),
+              )
+              .first
+              .toRect()
+              .shift(rp.localToGlobal(Offset.zero));
+
+          await tester.tapAt(
+            rangeGlobalRect(beforeStart, beforeStart + 'before'.length).center,
+          );
+          await tester.pump();
+          await tester.tapAt(rangeGlobalRect(refStart, refStart + 3).center);
+          await tester.pump();
+          await tester.tapAt(
+            rangeGlobalRect(afterStart, afterStart + 'after'.length).center,
+          );
+          await tester.pump();
+
+          expect(tapped, const <String>[
+            'https://example.org',
+            '#fn-1',
+            'https://example.org',
+          ]);
+        } finally {
+          semantics.dispose();
+        }
       },
     );
   });

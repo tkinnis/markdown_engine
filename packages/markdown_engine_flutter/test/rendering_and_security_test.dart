@@ -450,7 +450,7 @@ Term Alpha
         expect(find.text('Definition for alpha term.'), findsOneWidget);
 
         // Footnotes
-        expect(find.text('[1]'), findsOneWidget);
+        expect(find.textContaining('[1]'), findsOneWidget);
         expect(
           find.textContaining('Footnote explanation body.'),
           findsOneWidget,
@@ -3881,74 +3881,107 @@ Third spacer paragraph confirming controller anchor navigation works cleanly.
 [^1]: Powered by `pele_dart` and `vector_graphics_compiler`.
 [^note]: Footnote definitions are collected and numbered at the bottom of the rendered document.
 ''';
-        final List<(String, String?)> tappedLinks = <(String, String?)>[];
-        await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
-              body: MarkdownView(
-                doc,
-                options: const MarkdownOptions.extended(),
-                scrollable: false,
-                selectable: false,
-                delegates: MarkdownBuilderDelegates(
-                  onTapLink: (String destination, String? title) {
-                    tappedLinks.add((destination, title));
-                  },
-                ),
-              ),
-            ),
-          ),
-        );
-        await tester.pumpAndSettle();
-        expect(tester.takeException(), isNull);
-
-        expect(find.bySemanticsLabel('Footnote 1'), findsOneWidget);
-        expect(find.bySemanticsLabel('Footnote 2'), findsOneWidget);
-        expect(find.text('[1]'), findsOneWidget);
-        expect(find.text('[2]'), findsOneWidget);
-        expect(find.textContaining('[^note]'), findsNothing);
-        expect(
-          find.textContaining(
-            'Footnote definitions are collected and numbered',
-          ),
-          findsOneWidget,
-        );
-        expect(find.text('↩\uFE0E'), findsNWidgets(2));
-
-        await tester.tap(find.bySemanticsLabel('Footnote 2'));
-        await tester.pump();
-        expect(tappedLinks, <(String, String?)>[('#fn-note', null)]);
-
-        final MarkdownController controller = MarkdownController();
-        final ScrollController scrollController = ScrollController();
-        addTearDown(() {
-          controller.dispose();
-          scrollController.dispose();
-        });
-
-        await tester.pumpWidget(
-          MaterialApp(
-            home: Scaffold(
-              body: SizedBox(
-                height: 120.0,
-                child: MarkdownView(
+        final SemanticsHandle semantics = tester.ensureSemantics();
+        try {
+          final List<(String, String?)> tappedLinks = <(String, String?)>[];
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: MarkdownView(
                   doc,
                   options: const MarkdownOptions.extended(),
-                  controller: controller,
-                  scrollController: scrollController,
+                  scrollable: false,
                   selectable: false,
+                  delegates: MarkdownBuilderDelegates(
+                    onTapLink: (String destination, String? title) {
+                      tappedLinks.add((destination, title));
+                    },
+                  ),
                 ),
               ),
             ),
-          ),
-        );
-        await tester.pumpAndSettle();
-        expect(scrollController.offset, 0.0);
+          );
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
 
-        await tester.tap(find.bySemanticsLabel('Footnote 2'));
-        await tester.pumpAndSettle();
-        expect(tester.takeException(), isNull);
-        expect(scrollController.offset, greaterThan(0.0));
+          Offset centerOfRef(String token) {
+            final RenderParagraph paragraph = tester
+                .renderObject<RenderParagraph>(
+                  find
+                      .byWidgetPredicate(
+                        (Widget w) =>
+                            w is RichText &&
+                            w.text
+                                .toPlainText(includeSemanticsLabels: false)
+                                .contains(token),
+                      )
+                      .first,
+                );
+            final String plain = paragraph.text.toPlainText(
+              includeSemanticsLabels: false,
+            );
+            final int start = plain.indexOf(token);
+            expect(start, greaterThanOrEqualTo(0));
+            final List<TextBox> boxes = paragraph.getBoxesForSelection(
+              TextSelection(
+                baseOffset: start,
+                extentOffset: start + token.length,
+              ),
+            );
+            expect(boxes, isNotEmpty);
+            return paragraph.localToGlobal(boxes.first.toRect().center);
+          }
+
+          expect(find.semantics.byLabel('Footnote 1'), findsOne);
+          expect(find.semantics.byLabel('Footnote 2'), findsOne);
+          expect(find.textContaining('[1]'), findsOneWidget);
+          expect(find.textContaining('[2]'), findsOneWidget);
+          expect(find.textContaining('[^note]'), findsNothing);
+          expect(
+            find.textContaining(
+              'Footnote definitions are collected and numbered',
+            ),
+            findsOneWidget,
+          );
+          expect(find.text('↩\uFE0E'), findsNWidgets(2));
+
+          await tester.tapAt(centerOfRef('[2]'));
+          await tester.pump();
+          expect(tappedLinks, <(String, String?)>[('#fn-note', null)]);
+
+          final MarkdownController controller = MarkdownController();
+          final ScrollController scrollController = ScrollController();
+          addTearDown(() {
+            controller.dispose();
+            scrollController.dispose();
+          });
+
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: SizedBox(
+                  height: 120.0,
+                  child: MarkdownView(
+                    doc,
+                    options: const MarkdownOptions.extended(),
+                    controller: controller,
+                    scrollController: scrollController,
+                    selectable: false,
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(scrollController.offset, 0.0);
+
+          await tester.tapAt(centerOfRef('[2]'));
+          await tester.pumpAndSettle();
+          expect(tester.takeException(), isNull);
+          expect(scrollController.offset, greaterThan(0.0));
+        } finally {
+          semantics.dispose();
+        }
       },
     );
   });
@@ -4073,9 +4106,9 @@ Hidden body
           SystemMouseCursors.click,
         );
 
-        // Footnote inline badge and back-link use click cursor.
+        // Footnote inline reference and back-link use click cursor.
         expect(
-          await cursorAt(tester.getCenter(find.bySemanticsLabel('Footnote 1'))),
+          await cursorAt(centerOfSubstring('Click docs', '[1]')),
           SystemMouseCursors.click,
         );
         expect(

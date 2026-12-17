@@ -3499,7 +3499,15 @@ void main() {
           isSemantics(isLink: true, hasTapAction: true),
         );
         final SemanticsNode footnote = _spokenWith(tester, 'Footnote 1');
-        expect(footnote, isSemantics(isButton: true, hasTapAction: true));
+        expect(
+          footnote,
+          isSemantics(
+            isLink: true,
+            isButton: false,
+            isFocusable: true,
+            hasTapAction: true,
+          ),
+        );
         _activate(footnote);
         await tester.pump();
         expect(taps, isNot(contains((u, null))));
@@ -3530,7 +3538,7 @@ void main() {
 
         // With only a footnote reference inside an inline linked script, the
         // surrounding paragraph text stays plain and the footnote keeps its
-        // own button activation.
+        // own link activation.
         taps.clear();
         await pump(
           tester,
@@ -3544,14 +3552,22 @@ void main() {
           isSemantics(isLink: false, hasTapAction: false, isFocusable: false),
         );
         final SemanticsNode bare = _spokenWith(tester, 'Footnote 1');
-        expect(bare, isSemantics(isButton: true, hasTapAction: true));
-        expect(_spokenLinks(tester), isEmpty);
+        expect(
+          bare,
+          isSemantics(
+            isLink: true,
+            isButton: false,
+            isFocusable: true,
+            hasTapAction: true,
+          ),
+        );
+        expect(_spokenLinks(tester), <SemanticsNode>[bare]);
         _activate(bare);
         await tester.pump();
         expect(taps, <(String, String?)>[('#fn-1', null)]);
 
         // A linked image beside a footnote reference inside an inline script
-        // emits the linked image node beside the footnote button.
+        // emits the linked image node beside the footnote link.
         await pump(
           tester,
           view,
@@ -3567,7 +3583,12 @@ void main() {
         final SemanticsNode siblingFootnote = _spokenWith(tester, 'Footnote 1');
         expect(
           siblingFootnote,
-          isSemantics(isButton: true, hasTapAction: true),
+          isSemantics(
+            isLink: true,
+            isButton: false,
+            isFocusable: true,
+            hasTapAction: true,
+          ),
         );
         expect(_ancestorsOf(siblingFootnote), isNot(contains(named)));
         expect(_spokenWith(tester, 'see'), isSemantics(isLink: false));
@@ -3618,7 +3639,12 @@ void main() {
         );
         expect(
           trailingFootnote,
-          isSemantics(isButton: true, hasTapAction: true),
+          isSemantics(
+            isLink: true,
+            isButton: false,
+            isFocusable: true,
+            hasTapAction: true,
+          ),
         );
         expect(_ancestorsOf(trailingFootnote), isNot(contains(customImg)));
       });
