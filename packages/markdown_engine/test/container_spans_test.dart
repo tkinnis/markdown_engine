@@ -3259,7 +3259,11 @@ void main() {
         'dd',
         'ParagraphNode:a L2-2 [TextNode:a]',
       ]);
-      expect(doc.toHtml(), '<dl>\n<dt>Term</dt>\n<dd>a</dd>\n</dl>\n');
+      expect(
+        doc.toHtml(),
+        '<dl>\n<dt>Term</dt>\n<dd>a</dd>\n</dl>\n'
+        '<p class="markdown-omitted">… the rest of the document is omitted</p>\n',
+      );
     });
   });
 

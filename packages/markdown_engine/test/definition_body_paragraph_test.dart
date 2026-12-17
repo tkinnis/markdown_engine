@@ -231,15 +231,19 @@ void main() {
         '<li>two</li>\n'
         '</ul>\n'
         '</dd>\n';
+    // Each budget that stops the list leaves `After` out, so the export ends
+    // with the document-rest marker.
+    const String rest =
+        '<p class="markdown-omitted">… the rest of the document is omitted</p>\n';
     const List<(int, bool, String)> rows = <(int, bool, String)>[
-      (1, true, '<p>Term</p>\n'),
-      (2, true, '<p>Term</p>\n'),
-      (3, true, '<p>Term</p>\n'),
-      (4, true, '<p>Term</p>\n'),
-      (5, true, '<p>Term</p>\n'),
-      (6, true, '$one</dl>\n'),
-      (7, true, '$one</dl>\n'),
-      (8, true, '$one$two</dl>\n'),
+      (1, true, '<p>Term</p>\n$rest'),
+      (2, true, '<p>Term</p>\n$rest'),
+      (3, true, '<p>Term</p>\n$rest'),
+      (4, true, '<p>Term</p>\n$rest'),
+      (5, true, '<p>Term</p>\n$rest'),
+      (6, true, '$one</dl>\n$rest'),
+      (7, true, '$one</dl>\n$rest'),
+      (8, true, '$one$two</dl>\n$rest'),
       (
         9,
         false,

@@ -214,7 +214,12 @@ List<String> renderedTextFailures(MarkdownDocument doc, String label) {
       }
     }
   }
-  final String whole = doc.toPlainText(style: MarkdownTextStyle.rendered);
+  // Omission notices belong to no block's rendered text, so the document's
+  // text is compared with them worded empty, which writes none.
+  final String whole = doc.toPlainText(
+    style: MarkdownTextStyle.rendered,
+    omissionText: (MarkdownOmission _) => '',
+  );
   if (parts.join('\n\n') != whole) {
     out.add('copy-text $label document');
   }

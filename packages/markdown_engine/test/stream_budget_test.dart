@@ -190,6 +190,11 @@ void _expectExactStream(MarkdownEngine e, List<Object> steps) {
   _expectEqualsFull(c.finish(), e.parse(c.buffer), '$why: finished');
 }
 
+/// The marker the HTML export ends with when the document leaves its rest
+/// out.
+const String _restMarker =
+    '<p class="markdown-omitted">… the rest of the document is omitted</p>\n';
+
 /// Whether a full parse of [buffer] stops opening blocks at a terminated
 /// top-level line under [options]' block budget.
 bool _fullParseStopsAtTerminatedLine(String buffer, MarkdownOptions options) {
@@ -221,7 +226,7 @@ void main() {
       ]) {
         _expectExactStream(e, steps);
         final (StreamingMarkdownController c, _) = _run(e, steps);
-        expect(c.finish().toHtml(), '<p>a</p>\n<p>b</p>\n');
+        expect(c.finish().toHtml(), '<p>a</p>\n<p>b</p>\n$_restMarker');
       }
     });
 
@@ -705,7 +710,18 @@ void main() {
       for (final String chunk in chunks) {
         c.append(chunk);
         watch.check(c, '$why after "${escapeForReport(c.buffer)}"');
-        final String now = '${blockSpans(c.document)}|${c.document.toHtml()}';
+        // The blocks stop changing; the document-rest marker the export ends
+        // with comes once a line past the stop holds content.
+        final String html = c.document.toHtml();
+        expect(
+          html.endsWith(_restMarker),
+          c.document.omittedRest != null,
+          reason: '$why at "${escapeForReport(c.buffer)}"',
+        );
+        final String blocksHtml = html.endsWith(_restMarker)
+            ? html.substring(0, html.length - _restMarker.length)
+            : html;
+        final String now = '${blockSpans(c.document)}|$blocksHtml';
         if (frozen != null) {
           expect(now, frozen, reason: '$why at "${escapeForReport(c.buffer)}"');
         }
