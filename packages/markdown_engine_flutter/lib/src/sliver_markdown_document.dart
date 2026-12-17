@@ -13,6 +13,7 @@ import 'package:markdown_engine/markdown_engine.dart';
 
 import 'block_anchor_registry.dart';
 import 'block_decorations.dart';
+import 'block_gap.dart' show RowBottomSpacingCache, topLevelBlockBottomSpacing;
 import 'block_renderer.dart';
 import 'block_scope.dart';
 import 'block_selection.dart';
@@ -305,6 +306,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       blockNeedsOwnSelectionContainer;
   final Map<String, CachedBlockEntry> _cachedBlockNodes =
       <String, CachedBlockEntry>{};
+  final RowBottomSpacingCache _rowBottomSpacings = RowBottomSpacingCache();
   Map<String, RootBlockSpanHandle>? _spanHandles;
   RetiredSpanHandleTracker? _retiredSpanHandles;
   MarkdownBlockSelectionBook? _selectionBook;
@@ -668,6 +670,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
             retiredSpanHandles: tracker,
             selectionBook: _selectionBook,
           );
+          _rowBottomSpacings.retainWhere(_cachedBlockNodes.containsKey);
         }
         if (_visibleBlocks.isEmpty) {
           _standaloneStreamEndFollower?.resetPin();
@@ -802,6 +805,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
 
   void _clearPerBlockCache() {
     _cachedBlockNodes.clear();
+    _rowBottomSpacings.clear();
     _cachedItemNodes?.clear();
     _listPlans?.clear();
     _nestedReuse.clear();
@@ -949,7 +953,6 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     required MarkdownBlockRenderContext renderContext,
     required MarkdownBlockSelectionBook? itemBook,
     required bool trailingSpacing,
-    required double blockSpacing,
     required bool anyConsumerBuilder,
     required bool baseNeedsScope,
     required VisibleBlocks visible,
@@ -977,14 +980,21 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
         list,
         renderContext,
       );
+      final bool lastItem = index == list.items.length - 1;
       final double bottomSpacing = _itemRowBottomSpacing(
-        lastItem: index == list.items.length - 1,
-        itemGap: plan.itemGap,
-        hasBottomSpacing: visible.takesGapAfter(
-          blockIndex,
-          trailingSpacing: trailingSpacing,
-        ),
-        blockSpacing: blockSpacing,
+        lastItem: lastItem,
+        itemGap: lastItem ? plan.itemGap : plan.itemGapAfter(index),
+        listBottomSpacing: lastItem
+            ? topLevelBlockBottomSpacing(
+                blocks,
+                blockIndex,
+                visible: visible,
+                theme: renderContext.theme,
+                trailingSpacing: trailingSpacing,
+                showFrontmatter: widget.showFrontmatter,
+                fallbackOptions: widget.document.options,
+              )
+            : 0.0,
       );
       final _ItemCacheEntry? entry = cache[itemId];
       final int epoch = itemBook?.epochFor(itemId, row) ?? 0;
@@ -1104,7 +1114,6 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     required List<MarkdownBlockNode> blocks,
     required MarkdownBlockRenderContext renderContext,
     required bool trailingSpacing,
-    required double blockSpacing,
     required bool repaintBoundary,
     required VisibleBlocks visible,
   }) {
@@ -1116,18 +1125,19 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       final int blockIndex = rows?.blockIndexOfRow(row) ?? row;
       final int? itemIndex = rows?.itemIndexOfRow(row);
       final MarkdownBlockNode block = blocks[blockIndex];
-      final bool hasBottomSpacing = visible.takesGapAfter(
-        blockIndex,
-        trailingSpacing: trailingSpacing,
-      );
       if (itemIndex == null) {
         return MarkdownRowDecorationAnchor(
           key: child.key,
           registry: registry,
           blockId: block.blockId,
-          bottomSpacing: blockBottomSpacing(
-            hasBottomSpacing: hasBottomSpacing,
-            blockSpacing: blockSpacing,
+          bottomSpacing: topLevelBlockBottomSpacing(
+            blocks,
+            blockIndex,
+            visible: visible,
+            theme: renderContext.theme,
+            trailingSpacing: trailingSpacing,
+            showFrontmatter: widget.showFrontmatter,
+            fallbackOptions: widget.document.options,
           ),
           isRepaintBoundary: repaintBoundary,
           child: child,
@@ -1135,15 +1145,30 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       }
       final ListNode list = block as ListNode;
       final int itemCount = list.items.length;
+      final bool lastItem = itemIndex == itemCount - 1;
+      final MarkdownListRowPlan plan = _planFor(
+        itemContext,
+        list,
+        renderContext,
+      );
       return MarkdownRowDecorationAnchor(
         key: child.key,
         registry: registry,
         blockId: list.blockId,
         bottomSpacing: _itemRowBottomSpacing(
-          lastItem: itemIndex == itemCount - 1,
-          itemGap: _planFor(itemContext, list, renderContext).itemGap,
-          hasBottomSpacing: hasBottomSpacing,
-          blockSpacing: blockSpacing,
+          lastItem: lastItem,
+          itemGap: lastItem ? plan.itemGap : plan.itemGapAfter(itemIndex),
+          listBottomSpacing: lastItem
+              ? topLevelBlockBottomSpacing(
+                  blocks,
+                  blockIndex,
+                  visible: visible,
+                  theme: renderContext.theme,
+                  trailingSpacing: trailingSpacing,
+                  showFrontmatter: widget.showFrontmatter,
+                  fallbackOptions: widget.document.options,
+                )
+              : 0.0,
         ),
         isRepaintBoundary: repaintBoundary,
         itemIndex: itemIndex,
@@ -1272,10 +1297,16 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     Widget? buildBlock(BuildContext itemContext, int index) {
       final MarkdownBlockNode block = blocks[index];
       final String blockId = block.blockId;
-      final bool hasBottomSpacing = visible.takesGapAfter(
+      final double bottomSpacing = topLevelBlockBottomSpacing(
+        blocks,
         index,
+        visible: visible,
+        theme: resolvedTheme,
         trailingSpacing: trailingSpacing,
+        showFrontmatter: widget.showFrontmatter,
+        fallbackOptions: widget.document.options,
       );
+      final bool hasBottomSpacing = bottomSpacing > 0.0;
       final bool needsBlockScope =
           baseNeedsScope ||
           (_spanHandles != null && _spanHandles!.containsKey(blockId));
@@ -1292,7 +1323,12 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
             ? entry.top! as _StreamingBlockSlot
             : null;
         if (existingSlot != null &&
-            entry!.hasBottomSpacing == hasBottomSpacing &&
+            _rowBottomSpacings.spacingFor(
+                  blockId,
+                  hasBottomSpacing: entry!.hasBottomSpacing,
+                  blockSpacing: blockSpacing,
+                ) ==
+                bottomSpacing &&
             entry.hasBlockScope == (spanHandle != null) &&
             existingSlot.selectionEpoch == selectionEpoch) {
           if (identical(entry.node, block)) {
@@ -1313,10 +1349,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
           key: ValueKey<String>(blockId),
           blockListenable: resolvedListenable ?? slotListenableFor(block),
           renderContext: blockRenderContext,
-          bottomSpacing: blockBottomSpacing(
-            hasBottomSpacing: hasBottomSpacing,
-            blockSpacing: blockSpacing,
-          ),
+          bottomSpacing: bottomSpacing,
           spanHandle: spanHandle,
           showFrontmatter: widget.showFrontmatter,
           selectionEpoch: selectionEpoch,
@@ -1329,6 +1362,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
           usesConsumerNodeBuilder: false,
           hasBlockScope: spanHandle != null,
         );
+        _rowBottomSpacings.record(blockId, bottomSpacing, blockSpacing);
         return slotWidget;
       }
 
@@ -1373,7 +1407,12 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
         entry.node = block;
         entry.blockIndex = index;
         if (entry.top != null &&
-            entry.hasBottomSpacing == hasBottomSpacing &&
+            _rowBottomSpacings.spacingFor(
+                  blockId,
+                  hasBottomSpacing: entry.hasBottomSpacing,
+                  blockSpacing: blockSpacing,
+                ) ==
+                bottomSpacing &&
             entry.builtSelectionEpoch == selectionEpoch) {
           return entry.top!;
         }
@@ -1384,10 +1423,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
           key: ValueKey<String>(blockId),
           node: block,
           renderContext: blockRenderContext,
-          bottomSpacing: blockBottomSpacing(
-            hasBottomSpacing: hasBottomSpacing,
-            blockSpacing: blockSpacing,
-          ),
+          bottomSpacing: bottomSpacing,
           prebuiltInner: wrapBlockForSelection(
             entry.inner!,
             selectionDelegate,
@@ -1398,6 +1434,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
         entry.top = rebuiltTop;
         entry.hasBottomSpacing = hasBottomSpacing;
         entry.builtSelectionEpoch = selectionEpoch;
+        _rowBottomSpacings.record(blockId, bottomSpacing, blockSpacing);
         return rebuiltTop;
       }
 
@@ -1421,10 +1458,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
         key: ValueKey<String>(blockId),
         node: block,
         renderContext: blockRenderContext,
-        bottomSpacing: blockBottomSpacing(
-          hasBottomSpacing: hasBottomSpacing,
-          blockSpacing: blockSpacing,
-        ),
+        bottomSpacing: bottomSpacing,
         prebuiltInner: wrapBlockForSelection(
           inner,
           selectionDelegate,
@@ -1446,6 +1480,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
         hasSelectionContainer: needsSelectionContainer,
         builtSelectionEpoch: selectionEpoch,
       );
+      _rowBottomSpacings.record(blockId, bottomSpacing, blockSpacing);
       return top;
     }
 
@@ -1458,7 +1493,6 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
             renderContext: renderContext,
             itemBook: itemBook,
             trailingSpacing: trailingSpacing,
-            blockSpacing: blockSpacing,
             anyConsumerBuilder: anyConsumerBuilder,
             baseNeedsScope: baseNeedsScope,
             visible: visible,
@@ -1474,7 +1508,6 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
             blocks: blocks,
             renderContext: renderContext,
             trailingSpacing: trailingSpacing,
-            blockSpacing: blockSpacing,
             repaintBoundary: !delegateBoundaries,
             visible: visible,
           );
@@ -2457,17 +2490,10 @@ double blockBottomSpacing({
   required double blockSpacing,
 }) => hasBottomSpacing ? blockSpacing : 0.0;
 
-/// The spacing after an item row of a list built item by item: the list's
-/// [itemGap] after every item but the last, and the list's own
-/// [blockBottomSpacing] after the last.
+/// The spacing after an item row of a list built item by item: [itemGap] after
+/// every item except the last, and [listBottomSpacing] after the last.
 double _itemRowBottomSpacing({
   required bool lastItem,
   required double itemGap,
-  required bool hasBottomSpacing,
-  required double blockSpacing,
-}) => !lastItem
-    ? itemGap
-    : blockBottomSpacing(
-        hasBottomSpacing: hasBottomSpacing,
-        blockSpacing: blockSpacing,
-      );
+  required double listBottomSpacing,
+}) => !lastItem ? itemGap : listBottomSpacing;

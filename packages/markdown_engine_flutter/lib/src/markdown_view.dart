@@ -13,6 +13,7 @@ import 'package:markdown_engine/markdown_engine.dart';
 
 import 'block_anchor_registry.dart';
 import 'block_decorations.dart';
+import 'block_gap.dart' show RowBottomSpacingCache, topLevelBlockBottomSpacing;
 import 'block_renderer.dart';
 import 'block_scope.dart';
 import 'block_selection.dart';
@@ -2560,6 +2561,7 @@ final class _NonScrollingPayloadHostState
       blockNeedsOwnSelectionContainer;
   final Map<String, CachedBlockEntry> _cachedBlockNodes =
       <String, CachedBlockEntry>{};
+  final RowBottomSpacingCache _rowBottomSpacings = RowBottomSpacingCache();
   Map<String, RootBlockSpanHandle>? _spanHandles;
   RetiredSpanHandleTracker? _retiredSpanHandles;
   MarkdownBlockSelectionBook? _selectionBook;
@@ -2750,6 +2752,7 @@ final class _NonScrollingPayloadHostState
 
   void _clearPerBlockCache() {
     _cachedBlockNodes.clear();
+    _rowBottomSpacings.clear();
     _nestedReuse.clear();
   }
 
@@ -2796,6 +2799,7 @@ final class _NonScrollingPayloadHostState
           retiredSpanHandles: tracker,
           selectionBook: _selectionBook,
         );
+        _rowBottomSpacings.retainWhere(_cachedBlockNodes.containsKey);
       }
     }
     _lastVisibleBlocks = visibleBlocks;
@@ -2850,15 +2854,29 @@ final class _NonScrollingPayloadHostState
       fallbackOptions: p.document.options,
     );
 
+    final MarkdownBlockAnchorRegistry? anchors = _anchorRegistry;
+    final bool decorateRows = anchors != null && anchors.decorations != null;
+    final List<double>? rowBottomSpacings = decorateRows
+        ? List<double>.filled(visibleBlocks.length, 0.0)
+        : null;
     final List<Widget> children = List<Widget>.generate(visibleBlocks.length, (
       int index,
     ) {
       final MarkdownBlockNode block = visibleBlocks[index];
       final String blockId = block.blockId;
-      final bool hasBottomSpacing = visible.takesGapAfter(
+      final double bottomSpacing = topLevelBlockBottomSpacing(
+        visibleBlocks,
         index,
+        visible: visible,
+        theme: resolvedTheme,
         trailingSpacing: false,
+        showFrontmatter: p.showFrontmatter,
+        fallbackOptions: p.document.options,
       );
+      if (rowBottomSpacings != null) {
+        rowBottomSpacings[index] = bottomSpacing;
+      }
+      final bool hasBottomSpacing = bottomSpacing > 0.0;
       final bool needsBlockScope =
           baseNeedsScope ||
           (_spanHandles != null && _spanHandles!.containsKey(blockId));
@@ -2918,7 +2936,12 @@ final class _NonScrollingPayloadHostState
         entry.node = block;
         entry.blockIndex = index;
         if (entry.top != null &&
-            entry.hasBottomSpacing == hasBottomSpacing &&
+            _rowBottomSpacings.spacingFor(
+                  blockId,
+                  hasBottomSpacing: entry.hasBottomSpacing,
+                  blockSpacing: blockSpacing,
+                ) ==
+                bottomSpacing &&
             entry.builtSelectionEpoch == selectionEpoch) {
           return entry.top!;
         }
@@ -2929,10 +2952,7 @@ final class _NonScrollingPayloadHostState
           key: ValueKey<String>(blockId),
           node: block,
           renderContext: blockRenderContext,
-          bottomSpacing: blockBottomSpacing(
-            hasBottomSpacing: hasBottomSpacing,
-            blockSpacing: blockSpacing,
-          ),
+          bottomSpacing: bottomSpacing,
           prebuiltInner: wrapBlockForSelection(
             entry.inner!,
             selectionDelegate,
@@ -2943,6 +2963,7 @@ final class _NonScrollingPayloadHostState
         entry.top = rebuiltTop;
         entry.hasBottomSpacing = hasBottomSpacing;
         entry.builtSelectionEpoch = selectionEpoch;
+        _rowBottomSpacings.record(blockId, bottomSpacing, blockSpacing);
         return rebuiltTop;
       }
 
@@ -2966,10 +2987,7 @@ final class _NonScrollingPayloadHostState
         key: ValueKey<String>(blockId),
         node: block,
         renderContext: blockRenderContext,
-        bottomSpacing: blockBottomSpacing(
-          hasBottomSpacing: hasBottomSpacing,
-          blockSpacing: blockSpacing,
-        ),
+        bottomSpacing: bottomSpacing,
         prebuiltInner: wrapBlockForSelection(
           inner,
           selectionDelegate,
@@ -2991,10 +3009,10 @@ final class _NonScrollingPayloadHostState
         hasSelectionContainer: needsSelectionContainer,
         builtSelectionEpoch: selectionEpoch,
       );
+      _rowBottomSpacings.record(blockId, bottomSpacing, blockSpacing);
       return top;
     }, growable: false);
-    final MarkdownBlockAnchorRegistry? anchors = _anchorRegistry;
-    if (anchors != null && anchors.decorations != null) {
+    if (decorateRows) {
       // Rows are wrapped here, outside the block cache, on every build; the
       // column adds no repaint boundary of its own, so each row anchor is
       // one.
@@ -3004,10 +3022,7 @@ final class _NonScrollingPayloadHostState
           key: child.key,
           registry: anchors,
           blockId: visibleBlocks[i].blockId,
-          bottomSpacing: blockBottomSpacing(
-            hasBottomSpacing: visible.takesGapAfter(i, trailingSpacing: false),
-            blockSpacing: blockSpacing,
-          ),
+          bottomSpacing: rowBottomSpacings![i],
           isRepaintBoundary: true,
           child: child,
         );

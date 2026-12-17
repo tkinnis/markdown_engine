@@ -3,7 +3,7 @@ import 'dart:io';
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart'
-    show ContainerLayer, PaintingContext, SemanticsNode;
+    show ContainerLayer, PaintingContext, RenderSliverList, SemanticsNode;
 import 'package:flutter/semantics.dart' show SemanticsData, SemanticsRole;
 import 'package:flutter/services.dart' show MethodCall, SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
@@ -3088,6 +3088,442 @@ void main() {
         } finally {
           semHandle.dispose();
         }
+      },
+    );
+  });
+
+  group('margin collapse across anonymous paragraphs, empty paragraphs, and transparent divs', () {
+    const MarkdownThemeData lightTheme = MarkdownThemeData.light();
+    const MarkdownOptions github = MarkdownOptions.github();
+    final double nestedGap =
+        lightTheme.blockSpacing *
+        lightTheme.blockMetrics.nestedBlockSpacingFactor;
+
+    Widget wrapHost(Widget child) {
+      return MaterialApp(
+        debugShowCheckedModeBanner: false,
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(width: 800.0, height: 600.0, child: child),
+          ),
+        ),
+      );
+    }
+
+    Future<double> measureNonScrollingHeight(
+      WidgetTester tester,
+      String source,
+    ) async {
+      await tester.pumpWidget(
+        wrapHost(
+          SingleChildScrollView(
+            child: MarkdownView(
+              source,
+              key: UniqueKey(),
+              options: github,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+              selectable: false,
+              scrollable: false,
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      return tester.getRect(find.byType(MarkdownView)).height;
+    }
+
+    Future<double> measureSliverExtent(
+      WidgetTester tester,
+      String source,
+    ) async {
+      final MarkdownDocument doc = const MarkdownEngine().parse(
+        source,
+        options: github,
+      );
+      await tester.pumpWidget(
+        wrapHost(
+          CustomScrollView(
+            key: UniqueKey(),
+            slivers: <Widget>[
+              SliverMarkdownDocument(
+                document: doc,
+                trailingBlockSpacing: false,
+                padding: EdgeInsets.zero,
+                theme: lightTheme,
+              ),
+            ],
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      final RenderSliverList sliver = tester.allRenderObjects
+          .whereType<RenderSliverList>()
+          .single;
+      return sliver.geometry!.scrollExtent;
+    }
+
+    // Mutation: stop blockEdgeChain at AlignedBlockNode -> <div>x</div> + <p>y</p>
+    // inserts blockSpacing instead of collapsing to 0.0 through the transparent div.
+    testWidgets(
+      'collapses anonymous paragraph bottom margin through transparent div against paragraph and heading',
+      (WidgetTester tester) async {
+        for (final bool scrollable in <bool>[true, false]) {
+          // Single HTML block: <div>x</div>\n<p>y</p>
+          final Widget sameBlockView = MarkdownView(
+            '<div>x</div>\n<p>y</p>',
+            key: ValueKey<String>('div-p-$scrollable'),
+            options: github,
+            padding: EdgeInsets.zero,
+            theme: lightTheme,
+            selectable: false,
+            scrollable: scrollable,
+          );
+          await tester.pumpWidget(
+            wrapHost(
+              scrollable
+                  ? sameBlockView
+                  : SingleChildScrollView(child: sameBlockView),
+            ),
+          );
+          await tester.pump();
+          expect(
+            tester.getRect(find.text('y')).top -
+                tester.getRect(find.text('x')).bottom,
+            closeTo(0.0, 0.5),
+            reason: '<div>x</div>\\n<p>y</p> (scrollable: $scrollable)',
+          );
+
+          // Separate top-level blocks: <div>x</div>\n\n## H
+          final Widget headingView = MarkdownView(
+            '<div>x</div>\n\n## H',
+            key: ValueKey<String>('div-h-$scrollable'),
+            options: github,
+            padding: EdgeInsets.zero,
+            theme: lightTheme,
+            selectable: false,
+            scrollable: scrollable,
+          );
+          await tester.pumpWidget(
+            wrapHost(
+              scrollable
+                  ? headingView
+                  : SingleChildScrollView(child: headingView),
+            ),
+          );
+          await tester.pump();
+          expect(
+            tester.getRect(find.text('H')).top -
+                tester.getRect(find.text('x')).bottom,
+            closeTo(lightTheme.blockSpacing, 0.5),
+            reason: '<div>x</div>\\n\\n## H (scrollable: $scrollable)',
+          );
+        }
+      },
+    );
+
+    // Mutation: ignore isEmptyParagraphNode in between -> collapses
+    // after.<p></p><ul> to 0.0 instead of one unit spacing.
+    testWidgets(
+      'collapses interior empty paragraphs to one unit spacing and omits gap between bare text and list without empty paragraph',
+      (WidgetTester tester) async {
+        // <p>a</p><p></p><p>c</p> collapses to one blockSpacing (not 24, not 0).
+        await tester.pumpWidget(
+          wrapHost(
+            const MarkdownView(
+              '<p>a</p><p></p><p>c</p>',
+              options: github,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+              selectable: false,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(
+          tester.getRect(find.text('c')).top -
+              tester.getRect(find.text('a')).bottom,
+          closeTo(lightTheme.blockSpacing, 0.5),
+        );
+
+        // Direct HTML block: <p></p> between anonymous `after.` and `<ul>`
+        // adds one blockSpacing; omitting <p></p> leaves 0.0.
+        await tester.pumpWidget(
+          wrapHost(
+            const MarkdownView(
+              '<table><tr><td>cell</td></tr></table>after.<p></p><ul><li>item</li></ul>',
+              key: ValueKey<String>('direct-after-empty-p-ul'),
+              options: github,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+              selectable: false,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(
+          tester.getRect(find.text('item')).top -
+              tester.getRect(find.text('after.')).bottom,
+          closeTo(lightTheme.blockSpacing, 0.5),
+        );
+
+        await tester.pumpWidget(
+          wrapHost(
+            const MarkdownView(
+              '<table><tr><td>cell</td></tr></table>after.<ul><li>item</li></ul>',
+              key: ValueKey<String>('direct-after-ul'),
+              options: github,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+              selectable: false,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(
+          tester.getRect(find.text('item')).top -
+              tester.getRect(find.text('after.')).bottom,
+          closeTo(0.0, 0.5),
+        );
+
+        // Inside <div> (nested AlignedBlockNode): <p></p> between anonymous
+        // `after.` and `<ul>` adds one nested gap; omitting <p></p> leaves 0.0.
+        await tester.pumpWidget(
+          wrapHost(
+            const MarkdownView(
+              '<div>before<table><tr><td>cell</td></tr></table>after.<p></p><ul><li>item</li></ul></div>',
+              key: ValueKey<String>('div-after-empty-p-ul'),
+              options: github,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+              selectable: false,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(
+          tester.getRect(find.text('item')).top -
+              tester.getRect(find.text('after.')).bottom,
+          closeTo(nestedGap, 0.5),
+        );
+
+        await tester.pumpWidget(
+          wrapHost(
+            const MarkdownView(
+              '<div>after.<ul><li>item</li></ul></div>',
+              key: ValueKey<String>('div-after-ul'),
+              options: github,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+              selectable: false,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(
+          tester.getRect(find.text('item')).top -
+              tester.getRect(find.text('after.')).bottom,
+          closeTo(0.0, 0.5),
+        );
+      },
+    );
+
+    // Mutations:
+    // (a) Count the last child's bottom margin on a single trailing <p></p> ->
+    //     adds an extra unit spacing at the end of document, quote, and div.
+    // (b) Ignore leading empty paragraphs -> <p></p>inside and
+    //     <div><p></p>inside</div> draw at y == 0 instead of shifted down.
+    testWidgets(
+      'applies leading and trailing empty-paragraph collapse rules across document, blockquote, and div',
+      (WidgetTester tester) async {
+        // Trailing <p></p> at document end (both single HTML block and separate
+        // top-level blocks, in non-scrolling MarkdownView and SliverMarkdownDocument).
+        final double docBaseView = await measureNonScrollingHeight(
+          tester,
+          '<p>Alpha</p>',
+        );
+        final double docOneSameView = await measureNonScrollingHeight(
+          tester,
+          '<p>Alpha</p><p></p>',
+        );
+        final double docTwoSameView = await measureNonScrollingHeight(
+          tester,
+          '<p>Alpha</p><p></p><p></p>',
+        );
+        final double docOneSplitView = await measureNonScrollingHeight(
+          tester,
+          '<p>Alpha</p>\n\n<p></p>',
+        );
+        final double docTwoSplitView = await measureNonScrollingHeight(
+          tester,
+          '<p>Alpha</p>\n\n<p></p>\n\n<p></p>',
+        );
+        expect(docOneSameView, closeTo(docBaseView, 0.5));
+        expect(
+          docTwoSameView,
+          closeTo(docBaseView + lightTheme.blockSpacing, 0.5),
+        );
+        expect(docOneSplitView, closeTo(docBaseView, 0.5));
+        expect(
+          docTwoSplitView,
+          closeTo(docBaseView + lightTheme.blockSpacing, 0.5),
+        );
+
+        final double docBaseSliver = await measureSliverExtent(
+          tester,
+          '<p>Alpha</p>',
+        );
+        final double docOneSliver = await measureSliverExtent(
+          tester,
+          '<p>Alpha</p>\n\n<p></p>',
+        );
+        final double docTwoSliver = await measureSliverExtent(
+          tester,
+          '<p>Alpha</p>\n\n<p></p>\n\n<p></p>',
+        );
+        expect(docOneSliver, closeTo(docBaseSliver, 0.5));
+        expect(
+          docTwoSliver,
+          closeTo(docBaseSliver + lightTheme.blockSpacing, 0.5),
+        );
+
+        // Trailing <p></p> inside a blockquote.
+        final double quoteBase = await measureNonScrollingHeight(
+          tester,
+          '> Alpha',
+        );
+        final double quoteOne = await measureNonScrollingHeight(
+          tester,
+          '> Alpha\n>\n> <p></p>',
+        );
+        final double quoteTwo = await measureNonScrollingHeight(
+          tester,
+          '> Alpha\n>\n> <p></p>\n>\n> <p></p>',
+        );
+        expect(quoteOne, closeTo(quoteBase, 0.5));
+        expect(quoteTwo, closeTo(quoteBase + nestedGap, 0.5));
+
+        // Trailing <p></p> inside a <div>.
+        final double divBase = await measureNonScrollingHeight(
+          tester,
+          '<div><p>Alpha</p></div>',
+        );
+        final double divOne = await measureNonScrollingHeight(
+          tester,
+          '<div><p>Alpha</p><p></p></div>',
+        );
+        final double divTwo = await measureNonScrollingHeight(
+          tester,
+          '<div><p>Alpha</p><p></p><p></p></div>',
+        );
+        expect(divOne, closeTo(divBase, 0.5));
+        expect(divTwo, closeTo(divBase + nestedGap, 0.5));
+
+        // Leading <p></p> in direct HTML block, separate top-level blocks, and
+        // inside a <div>.
+        Future<double> measureLeadingTop(String source) async {
+          await tester.pumpWidget(
+            wrapHost(
+              MarkdownView(
+                source,
+                key: UniqueKey(),
+                options: github,
+                padding: EdgeInsets.zero,
+                theme: lightTheme,
+                selectable: false,
+              ),
+            ),
+          );
+          await tester.pump();
+          final double originY = tester
+              .getTopLeft(find.byType(MarkdownView))
+              .dy;
+          return tester.getRect(find.text('inside')).top - originY;
+        }
+
+        expect(
+          await measureLeadingTop('<p></p>inside'),
+          closeTo(lightTheme.blockSpacing, 0.5),
+        );
+        expect(
+          await measureLeadingTop('<p></p>\n\ninside'),
+          closeTo(lightTheme.blockSpacing, 0.5),
+        );
+        expect(
+          await measureLeadingTop('<div><p></p>inside</div>'),
+          closeTo(nestedGap, 0.5),
+        );
+        expect(await measureLeadingTop('<div>inside</div>'), closeTo(0.0, 0.5));
+        expect(
+          await measureLeadingTop('<div><p><a id="m"></a></p>inside</div>'),
+          closeTo(0.0, 0.5),
+        );
+      },
+    );
+
+    // Mutation: drop the isMarginTransparentContainer guard in
+    // _buildBlockColumn's firstVisibleBlockIndex < 0 branch -> visually empty
+    // HtmlBlockNode and AlignedBlockNode emit a second trailing gap (24, 21,
+    // and 18 instead of 12, 12, and 9).
+    testWidgets(
+      'does not double-count trailing empty-paragraph gaps inside visually empty html blocks and divs',
+      (WidgetTester tester) async {
+        Future<double> measureAlphaBetaGap(String source) async {
+          await tester.pumpWidget(
+            wrapHost(
+              MarkdownView(
+                source,
+                key: UniqueKey(),
+                options: github,
+                padding: EdgeInsets.zero,
+                theme: lightTheme,
+                selectable: false,
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(tester.takeException(), isNull);
+          return tester.getRect(find.text('Beta')).top -
+              tester.getRect(find.text('Alpha')).bottom;
+        }
+
+        expect(
+          await measureAlphaBetaGap(
+            '<p>Alpha</p>\n\n<p></p><p></p>\n\n<p>Beta</p>',
+          ),
+          closeTo(lightTheme.blockSpacing, 0.5),
+        );
+        expect(
+          await measureAlphaBetaGap(
+            '<p>Alpha</p>\n\n<div><p></p><p></p></div>\n\n<p>Beta</p>',
+          ),
+          closeTo(lightTheme.blockSpacing, 0.5),
+        );
+        expect(
+          await measureAlphaBetaGap(
+            '<div><p>Alpha</p><div><p></p><p></p></div><p>Beta</p></div>',
+          ),
+          closeTo(nestedGap, 0.5),
+        );
+
+        final double alphaBaseHeight = await measureNonScrollingHeight(
+          tester,
+          '<p>Alpha</p>',
+        );
+        expect(
+          await measureNonScrollingHeight(
+            tester,
+            '<p>Alpha</p>\n\n<p></p><p></p>',
+          ),
+          closeTo(alphaBaseHeight + lightTheme.blockSpacing, 0.5),
+        );
+        expect(
+          await measureNonScrollingHeight(tester, '<div><p></p><p></p></div>'),
+          closeTo(lightTheme.blockSpacing, 0.5),
+        );
       },
     );
   });

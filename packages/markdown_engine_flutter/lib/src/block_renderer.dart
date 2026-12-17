@@ -36,6 +36,8 @@ import 'package:markdown_engine/src/security.dart'
     show lowercasesAuthorIds, lowercasesAuthorIdsFor;
 
 import 'block_anchor_registry.dart';
+import 'block_gap.dart'
+    show BlockGapContext, blockGap, listItemGapAfter, listUsesScalarItemGap;
 import 'block_scope.dart';
 import 'built_in_math.dart';
 import 'built_in_mermaid.dart';
@@ -753,7 +755,8 @@ final class _MarkdownTopLevelBlockWidgetState
 /// [_buildList] computes once per list are computed once per plan instead and
 /// handed to every item through [buildMarkdownListItemRow].
 final class MarkdownListRowPlan {
-  MarkdownListRowPlan._({
+  MarkdownListRowPlan._(
+    this._perItemGaps, {
     required this.env,
     required this.markerStyle,
     required this.orderedWidth,
@@ -778,7 +781,36 @@ final class MarkdownListRowPlan {
     final MarkdownRenderEnvironment env =
         renderContext.environment ?? MarkdownRenderEnvironment.resolve(context);
     final TextStyle markerStyle = _listMarkerStyle(env, theme);
+    final double scalarGap = _listItemGap(node, lm);
+    List<double>? perItemGaps;
+    if (node.items.length > 1 &&
+        !listUsesScalarItemGap(
+          node,
+          fallbackOptions: renderContext.documentOptions,
+        )) {
+      final List<double> computed = List<double>.generate(
+        node.items.length - 1,
+        (int i) => listItemGapAfter(
+          node,
+          i,
+          theme,
+          fallbackOptions: renderContext.documentOptions,
+        ),
+        growable: false,
+      );
+      bool allEqualScalar = true;
+      for (int i = 0; i < computed.length; i++) {
+        if (computed[i] != scalarGap) {
+          allEqualScalar = false;
+          break;
+        }
+      }
+      if (!allEqualScalar) {
+        perItemGaps = computed;
+      }
+    }
     return MarkdownListRowPlan._(
+      perItemGaps,
       env: env,
       markerStyle: markerStyle,
       orderedWidth: _listOrderedMarkerWidth(node, lm, env, theme),
@@ -786,7 +818,7 @@ final class MarkdownListRowPlan {
       sharedShape: node.ordered
           ? null
           : bulletShapeForDepth(renderContext.listDepth),
-      itemGap: _listItemGap(node, lm),
+      itemGap: scalarGap,
       ordered: node.ordered,
       tight: node.tight,
       start: node.start,
@@ -811,8 +843,18 @@ final class MarkdownListRowPlan {
   /// ordered list.
   final MarkdownBulletShape? sharedShape;
 
-  /// Vertical gap between consecutive items.
+  /// Uniform vertical gap between consecutive items on the scalar fast path.
   final double itemGap;
+
+  final List<double>? _perItemGaps;
+
+  /// Whether this plan stores a per-index gap list rather than relying on the
+  /// scalar [itemGap] alone.
+  bool get hasPerItemGaps => _perItemGaps != null;
+
+  /// Vertical gap after item [index] (`0 <= index < items.length - 1`).
+  double itemGapAfter(int index) =>
+      _perItemGaps != null ? _perItemGaps[index] : itemGap;
 
   /// Whether the list is ordered.
   final bool ordered;
@@ -830,18 +872,35 @@ final class MarkdownListRowPlan {
   final int listDepth;
 
   /// Whether [other] lays every item out exactly as this plan does.
-  bool sameLayout(MarkdownListRowPlan other) =>
-      env == other.env &&
-      markerStyle == other.markerStyle &&
-      orderedWidth == other.orderedWidth &&
-      markerGapBox.width == other.markerGapBox.width &&
-      sharedShape == other.sharedShape &&
-      itemGap == other.itemGap &&
-      ordered == other.ordered &&
-      tight == other.tight &&
-      start == other.start &&
-      delimiter == other.delimiter &&
-      listDepth == other.listDepth;
+  bool sameLayout(MarkdownListRowPlan other) {
+    if (env != other.env ||
+        markerStyle != other.markerStyle ||
+        orderedWidth != other.orderedWidth ||
+        markerGapBox.width != other.markerGapBox.width ||
+        sharedShape != other.sharedShape ||
+        itemGap != other.itemGap ||
+        ordered != other.ordered ||
+        tight != other.tight ||
+        start != other.start ||
+        delimiter != other.delimiter ||
+        listDepth != other.listDepth) {
+      return false;
+    }
+    final List<double>? a = _perItemGaps;
+    final List<double>? b = other._perItemGaps;
+    if (a == null && b == null) {
+      return true;
+    }
+    if (a == null || b == null || a.length != b.length) {
+      return false;
+    }
+    for (int i = 0; i < a.length; i++) {
+      if (a[i] != b[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
 }
 
 /// Builds item [index] of [list] with the layout facts of [plan], as
@@ -913,7 +972,7 @@ Widget buildMarkdownListItemRow(
     index: index,
     start: plan.start,
     delimiter: plan.delimiter,
-    tight: plan.tight,
+    tight: list.isItemTight(index),
     childContextOverride: effectiveContext.copyWith(
       listDepth: effectiveContext.listDepth + 1,
     ),
@@ -1348,7 +1407,7 @@ Widget buildMarkdownBlockWidget(
         index: 0,
         start: 1,
         delimiter: '-',
-        tight: false,
+        tight: node.tight ?? false,
       );
     case TableNode():
       built = _buildTable(context, node, renderContext);
@@ -2535,6 +2594,8 @@ Widget _buildBlockColumn(
   MarkdownOptions? fallbackOptions,
   Widget Function(BuildContext context, MarkdownBlockNode block)? childBuilder,
   Object? reuseFacts,
+  bool? inListItemTight,
+  bool isMarginTransparentContainer = false,
 }) {
   if (blocks.isEmpty) {
     return const SizedBox.shrink();
@@ -2550,14 +2611,20 @@ Widget _buildBlockColumn(
   if (blocks.length == 1 && textDirection == null) {
     return buildChild(blocks.first);
   }
-  final double gap =
-      spacing ??
-      renderContext.theme.blockSpacing *
-          renderContext.theme.blockMetrics.nestedBlockSpacingFactor;
+  final MarkdownThemeData theme = renderContext.theme;
+  final MarkdownOptions? effectiveFallbackOptions =
+      fallbackOptions ?? renderContext.documentOptions;
+  final BlockGapContext gapContext = inListItemTight != null
+      ? BlockGapContext.listItemChild(itemTight: inListItemTight, theme: theme)
+      : BlockGapContext.blockContainer(
+          spacing ??
+              theme.blockSpacing * theme.blockMetrics.nestedBlockSpacingFactor,
+          theme: theme,
+        );
   final VisibleBlocks visible = VisibleBlocks(
     blocks,
     showFrontmatter: false,
-    fallbackOptions: fallbackOptions ?? renderContext.documentOptions,
+    fallbackOptions: effectiveFallbackOptions,
   );
   bool hasEmpty = false;
   for (int i = 0; i < blocks.length; i++) {
@@ -2567,35 +2634,183 @@ Widget _buildBlockColumn(
     }
   }
   if (!hasEmpty) {
+    if (blocks.length == 1) {
+      return FirstChildBaselineColumn(
+        crossAxisAlignment: crossAxisAlignment,
+        textDirection: textDirection,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          KeyedSubtree(
+            key: ValueKey<String>(blocks.first.blockId),
+            child: buildChild(blocks.first),
+          ),
+        ],
+      );
+    }
+    final double firstGap = blockGap(
+      gapContext,
+      blocks[0],
+      const <MarkdownBlockNode>[],
+      blocks[1],
+      fallbackOptions: effectiveFallbackOptions,
+    );
+    bool uniform = true;
+    List<double>? pairGaps;
+    for (int i = 1; i < blocks.length - 1; i++) {
+      final double pairGap = blockGap(
+        gapContext,
+        blocks[i],
+        const <MarkdownBlockNode>[],
+        blocks[i + 1],
+        fallbackOptions: effectiveFallbackOptions,
+      );
+      if (uniform && pairGap != firstGap) {
+        uniform = false;
+        pairGaps = List<double>.filled(blocks.length - 1, firstGap);
+      }
+      if (pairGaps != null) {
+        pairGaps[i] = pairGap;
+      }
+    }
+    if (uniform) {
+      return FirstChildBaselineColumn(
+        crossAxisAlignment: crossAxisAlignment,
+        textDirection: textDirection,
+        mainAxisSize: MainAxisSize.min,
+        spacing: firstGap,
+        children: <Widget>[
+          for (int i = 0; i < blocks.length; i++)
+            KeyedSubtree(
+              key: ValueKey<String>(blocks[i].blockId),
+              child: buildChild(blocks[i]),
+            ),
+        ],
+      );
+    }
+    final List<Widget> spacedChildren = <Widget>[];
+    for (int i = 0; i < blocks.length; i++) {
+      spacedChildren.add(
+        KeyedSubtree(
+          key: ValueKey<String>(blocks[i].blockId),
+          child: buildChild(blocks[i]),
+        ),
+      );
+      if (i < blocks.length - 1) {
+        final double g = pairGaps![i];
+        if (g > 0.0) {
+          spacedChildren.add(SizedBox(height: g));
+        }
+      }
+    }
     return FirstChildBaselineColumn(
       crossAxisAlignment: crossAxisAlignment,
       textDirection: textDirection,
       mainAxisSize: MainAxisSize.min,
-      spacing: gap,
-      children: <Widget>[
-        for (int i = 0; i < blocks.length; i++)
-          KeyedSubtree(
-            key: ValueKey<String>(blocks[i].blockId),
-            child: buildChild(blocks[i]),
-          ),
-      ],
+      children: spacedChildren,
     );
   }
   final int firstVisibleBlockIndex = visible.firstVisibleIndex;
   final List<Widget> children = <Widget>[];
   int firstBaselineChildIndex = 0;
-  for (int i = 0; i < blocks.length; i++) {
-    if (i == firstVisibleBlockIndex) {
-      firstBaselineChildIndex = children.length;
+  if (firstVisibleBlockIndex < 0) {
+    for (int i = 0; i < blocks.length; i++) {
+      children.add(
+        KeyedSubtree(
+          key: ValueKey<String>(blocks[i].blockId),
+          child: buildChild(blocks[i]),
+        ),
+      );
     }
-    children.add(
-      KeyedSubtree(
-        key: ValueKey<String>(blocks[i].blockId),
-        child: buildChild(blocks[i]),
-      ),
-    );
-    if (gap > 0.0 && visible.takesGapAfter(i, trailingSpacing: false)) {
-      children.add(SizedBox(height: gap));
+    if (!isMarginTransparentContainer) {
+      final double trailingGap = blockGap(
+        gapContext,
+        null,
+        blocks,
+        null,
+        fallbackOptions: effectiveFallbackOptions,
+      );
+      if (trailingGap > 0.0) {
+        children.add(SizedBox(height: trailingGap));
+      }
+    }
+  } else {
+    if (firstVisibleBlockIndex > 0) {
+      for (int i = 0; i < firstVisibleBlockIndex; i++) {
+        children.add(
+          KeyedSubtree(
+            key: ValueKey<String>(blocks[i].blockId),
+            child: buildChild(blocks[i]),
+          ),
+        );
+      }
+      final double leadingGap = blockGap(
+        gapContext,
+        null,
+        blocks.sublist(0, firstVisibleBlockIndex),
+        blocks[firstVisibleBlockIndex],
+        fallbackOptions: effectiveFallbackOptions,
+      );
+      if (leadingGap > 0.0) {
+        children.add(SizedBox(height: leadingGap));
+      }
+    }
+    int current = firstVisibleBlockIndex;
+    while (current < blocks.length) {
+      if (current == firstVisibleBlockIndex) {
+        firstBaselineChildIndex = children.length;
+      }
+      children.add(
+        KeyedSubtree(
+          key: ValueKey<String>(blocks[current].blockId),
+          child: buildChild(blocks[current]),
+        ),
+      );
+      final int next = visible.nextVisibleIndex(current);
+      if (next < blocks.length) {
+        for (int k = current + 1; k < next; k++) {
+          children.add(
+            KeyedSubtree(
+              key: ValueKey<String>(blocks[k].blockId),
+              child: buildChild(blocks[k]),
+            ),
+          );
+        }
+        final double pairGap = blockGap(
+          gapContext,
+          blocks[current],
+          next > current + 1
+              ? blocks.sublist(current + 1, next)
+              : const <MarkdownBlockNode>[],
+          blocks[next],
+          fallbackOptions: effectiveFallbackOptions,
+        );
+        if (pairGap > 0.0) {
+          children.add(SizedBox(height: pairGap));
+        }
+        current = next;
+      } else {
+        if (current + 1 < blocks.length) {
+          for (int k = current + 1; k < blocks.length; k++) {
+            children.add(
+              KeyedSubtree(
+                key: ValueKey<String>(blocks[k].blockId),
+                child: buildChild(blocks[k]),
+              ),
+            );
+          }
+          final double trailingGap = blockGap(
+            gapContext,
+            blocks[current],
+            blocks.sublist(current + 1),
+            null,
+            fallbackOptions: effectiveFallbackOptions,
+          );
+          if (trailingGap > 0.0) {
+            children.add(SizedBox(height: trailingGap));
+          }
+        }
+        break;
+      }
     }
   }
   return FirstChildBaselineColumn(
@@ -3852,44 +4067,71 @@ Widget _buildList(
   // A list of two or more items keys each item by its blockId, so an
   // inserted or removed item moves the elements after it.
   final bool keyed = items.length > 1;
-  Widget item(int i) => _buildNestedBlock(
-    effectiveContext,
-    items[i],
-    (listFacts, node.ordered ? i : -1),
-    () => _wrapNestedBlockScope(
+  Widget item(int i) {
+    final bool itemTight = node.isItemTight(i);
+    return _buildNestedBlock(
       effectiveContext,
       items[i],
-      key: keyed ? ValueKey<String>(items[i].blockId) : null,
-      _buildListItem(
-        context,
-        items[i],
+      (listFacts, itemTight, node.ordered ? i : -1),
+      () => _wrapNestedBlockScope(
         effectiveContext,
-        ordered: node.ordered,
-        index: i,
-        start: node.start,
-        delimiter: node.delimiter,
-        tight: node.tight,
-        childContextOverride: childContext,
-        envOverride: env,
-        markerStyleOverride: markerStyle,
-        orderedMarkerWidth: orderedWidth,
-        markerGapBoxOverride: markerGapBox,
-        sharedShape: sharedShape,
+        items[i],
         key: keyed ? ValueKey<String>(items[i].blockId) : null,
+        _buildListItem(
+          context,
+          items[i],
+          effectiveContext,
+          ordered: node.ordered,
+          index: i,
+          start: node.start,
+          delimiter: node.delimiter,
+          tight: itemTight,
+          childContextOverride: childContext,
+          envOverride: env,
+          markerStyleOverride: markerStyle,
+          orderedMarkerWidth: orderedWidth,
+          markerGapBoxOverride: markerGapBox,
+          sharedShape: sharedShape,
+          key: keyed ? ValueKey<String>(items[i].blockId) : null,
+        ),
       ),
-    ),
-  );
+    );
+  }
 
   final Widget listWidget;
   if (items.length == 1) {
     listWidget = item(0);
-  } else {
+  } else if (listUsesScalarItemGap(
+    node,
+    fallbackOptions: effectiveContext.documentOptions,
+  )) {
     final double itemGap = _listItemGap(node, lm);
     listWidget = FirstChildBaselineColumn(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       spacing: itemGap,
       children: <Widget>[for (int i = 0; i < items.length; i++) item(i)],
+    );
+  } else {
+    final List<Widget> listChildren = <Widget>[];
+    for (int i = 0; i < items.length; i++) {
+      listChildren.add(item(i));
+      if (i < items.length - 1) {
+        final double gap = listItemGapAfter(
+          node,
+          i,
+          theme,
+          fallbackOptions: effectiveContext.documentOptions,
+        );
+        if (gap > 0.0) {
+          listChildren.add(SizedBox(height: gap));
+        }
+      }
+    }
+    listWidget = FirstChildBaselineColumn(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: listChildren,
     );
   }
   if (effectiveContext.nestedInsetMemo == null) {
@@ -4073,9 +4315,7 @@ Widget _buildListItem(
           context,
           item.children,
           childContext,
-          spacing: tight
-              ? lm.tightChildSpacing
-              : theme.blockSpacing * lm.looseChildSpacingFactor,
+          inListItemTight: tight,
         ),
       ),
     ],
@@ -4660,6 +4900,7 @@ Widget _buildAlignedBlock(
       alignedContext,
       crossAxisAlignment: crossAlign,
       textDirection: physicalDirection,
+      isMarginTransparentContainer: true,
     ),
   );
   if (renderContext.resolveHtml && renderContext.controller != null) {
@@ -5409,6 +5650,7 @@ Widget _buildHtmlBlockFallback(
             emitTopLevelSemantics: emitTopLevelSemantics,
           ),
       reuseFacts: emitTopLevelSemantics,
+      isMarginTransparentContainer: true,
     );
   }
   final String plain = fragment.fallbackPlainText;

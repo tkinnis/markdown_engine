@@ -1207,4 +1207,85 @@ void main() {
       );
     },
   );
+
+  // Mutation: treat anchor-only or whitespace-only visually empty paragraphs
+  // as explicit empty <p></p> blocks -> leading or repeated trailing anchor
+  // paragraphs shift visible content downward or inflate document height.
+  testWidgets(
+    'distinguishes explicit empty paragraphs from anchor-only and whitespace-only blocks at container ends',
+    (WidgetTester tester) async {
+      const MarkdownOptions github = MarkdownOptions.github();
+
+      Future<double> measureLeadingTop(String source) async {
+        await tester.pumpWidget(
+          _wrapViewport(
+            child: MarkdownView(
+              source,
+              key: UniqueKey(),
+              options: github,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+              selectable: false,
+            ),
+          ),
+        );
+        await tester.pump();
+        final double originY = tester.getTopLeft(find.byType(MarkdownView)).dy;
+        return tester.getRect(find.text('Visible')).top - originY;
+      }
+
+      // Leading explicit <p></p> adds one blockSpacing; leading anchor-only
+      // paragraph or HTML comment adds 0.0.
+      expect(
+        await measureLeadingTop('<p></p>\n\nVisible'),
+        closeTo(lightTheme.blockSpacing, 0.5),
+      );
+      expect(
+        await measureLeadingTop('<p><a id="top"></a></p>\n\nVisible'),
+        closeTo(0.0, 0.5),
+      );
+      expect(
+        await measureLeadingTop('<!-- comment -->\n\nVisible'),
+        closeTo(0.0, 0.5),
+      );
+
+      // Repeated trailing anchor-only paragraphs add 0.0, whereas two trailing
+      // explicit <p></p> blocks add one blockSpacing.
+      Future<double> measureHeight(String source) async {
+        await tester.pumpWidget(
+          _wrapViewport(
+            child: SingleChildScrollView(
+              child: MarkdownView(
+                source,
+                key: UniqueKey(),
+                options: github,
+                padding: EdgeInsets.zero,
+                theme: lightTheme,
+                selectable: false,
+                scrollable: false,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        return tester.getRect(find.byType(MarkdownView)).height;
+      }
+
+      final double baseHeight = await measureHeight('Visible');
+      expect(
+        await measureHeight(
+          'Visible\n\n<p><a id="a"></a></p>\n\n<p><a id="b"></a></p>',
+        ),
+        closeTo(baseHeight, 0.5),
+      );
+      expect(
+        await measureHeight('Visible\n\n<p></p>'),
+        closeTo(baseHeight, 0.5),
+      );
+      expect(
+        await measureHeight('Visible\n\n<p></p>\n\n<p></p>'),
+        closeTo(baseHeight + lightTheme.blockSpacing, 0.5),
+      );
+    },
+  );
 }
