@@ -2,7 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart'
-    show ValueListenable, precisionErrorTolerance;
+    show ValueListenable, listEquals, precisionErrorTolerance;
 import 'package:flutter/rendering.dart' show SelectionRegistrar;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter/widgets.dart';
@@ -10,11 +10,15 @@ import 'package:markdown_engine/markdown_engine.dart';
 // ignore: implementation_imports
 import 'package:markdown_engine/src/ast.dart'
     show
+        HtmlInheritedContext,
+        HtmlWrapperEntry,
+        HtmlWrapperKind,
         detailsSummaryOf,
         forEachActiveTableCell,
         forEachChildBlockList,
         forEachFigurePart,
         htmlBlockResolutionOptions,
+        htmlInheritedContextOf,
         rawAlignedAnchorId,
         rawHtmlBlockOptions,
         rawPreResolvedHtmlFragment,
@@ -49,6 +53,7 @@ import 'diagram_view.dart' show fencedBlockCopyText;
 import 'fast_text.dart';
 import 'find_text.dart' show findDrawingOf;
 import 'inline_renderer.dart';
+import 'link_resolver.dart' show resolveMarkdownLink;
 import 'list_bullet.dart';
 import 'render_options.dart';
 import 'row_repaint.dart';
@@ -84,6 +89,10 @@ final class MarkdownBlockRenderContext {
     this.documentOptions,
     this.nestedInsetMemo,
     this.nestedInsetCheckedShallow = false,
+    this.enclosingBlockLink,
+    this.inheritedHeadingLevel,
+    this.inheritedWrapperStyle,
+    this.mountedWrapperAnchors,
   }) : nestedBlockWrap =
            (spanRoot != null && !suppressNestedBlockScope ? 1 : 0) |
            (blockAnchors != null && !suppressNestedBlockScope ? 2 : 0);
@@ -193,6 +202,24 @@ final class MarkdownBlockRenderContext {
   /// scans.
   final bool nestedInsetCheckedShallow;
 
+  /// Active enclosing HTML `<a>` wrapper already installed by an ancestor
+  /// block's link target, or `null` when none is active.
+  final HtmlWrapperEntry? enclosingBlockLink;
+
+  /// Active HTML heading-group level (`1..6`) inherited from a split heading
+  /// element, or `null` outside a heading group.
+  final int? inheritedHeadingLevel;
+
+  /// Inherited typographic wrapper merge (`fontWeight`, `fontStyle`, and
+  /// `decoration` only; never `color`) from enclosing HTML inline wrappers, or
+  /// `null` when none apply.
+  final TextStyle? inheritedWrapperStyle;
+
+  /// Anchor slugs already mounted by enclosing HTML wrapper elements so nested
+  /// blocks do not duplicate [MarkdownAnchorTarget] registrations, or `null`
+  /// when no enclosing wrapper carried anchors.
+  final List<String>? mountedWrapperAnchors;
+
   /// What wraps a block built inside another block, from this context's own
   /// fields: bit `1` a [MarkdownBlockScope] on [spanRoot], bit `2` a
   /// [MarkdownBlockAnchor] in [blockAnchors]; `0` when nothing does.
@@ -237,6 +264,56 @@ final class MarkdownBlockRenderContext {
       documentOptions: documentOptions,
       nestedInsetMemo: nestedInsetMemo,
       nestedInsetCheckedShallow: nestedInsetCheckedShallow,
+      enclosingBlockLink: enclosingBlockLink,
+      inheritedHeadingLevel: inheritedHeadingLevel,
+      inheritedWrapperStyle: inheritedWrapperStyle,
+      mountedWrapperAnchors: mountedWrapperAnchors,
+    );
+  }
+
+  /// Returns a derived context carrying inherited HTML wrapper and
+  /// heading-group state for descendant blocks.
+  MarkdownBlockRenderContext withHtmlInherited({
+    required HtmlWrapperEntry? enclosingBlockLink,
+    required int? inheritedHeadingLevel,
+    required TextStyle? inheritedWrapperStyle,
+    required List<String>? mountedWrapperAnchors,
+  }) {
+    if (this.enclosingBlockLink == enclosingBlockLink &&
+        this.inheritedHeadingLevel == inheritedHeadingLevel &&
+        this.inheritedWrapperStyle == inheritedWrapperStyle &&
+        identical(this.mountedWrapperAnchors, mountedWrapperAnchors)) {
+      return this;
+    }
+    return MarkdownBlockRenderContext(
+      theme: theme,
+      delegates: delegates,
+      urlPolicy: urlPolicy,
+      headingSlugStyle: headingSlugStyle,
+      resolveHtml: resolveHtml,
+      renderOptions: renderOptions,
+      controller: controller,
+      blockRegistry: blockRegistry,
+      textAlign: textAlign,
+      listDepth: listDepth,
+      remoteImagesApproved: remoteImagesApproved,
+      onRequestLoadRemoteImages: onRequestLoadRemoteImages,
+      streamActiveListenable: streamActiveListenable,
+      environment: environment,
+      resolvedBodyStyle: resolvedBodyStyle,
+      spanRoot: spanRoot,
+      suppressNestedBlockScope: suppressNestedBlockScope,
+      inlinePositionSpan: inlinePositionSpan,
+      softBreakAsHardBreak: softBreakAsHardBreak,
+      blockAnchors: blockAnchors,
+      adaptiveRowBoundaries: adaptiveRowBoundaries,
+      documentOptions: documentOptions,
+      nestedInsetMemo: nestedInsetMemo,
+      nestedInsetCheckedShallow: nestedInsetCheckedShallow,
+      enclosingBlockLink: enclosingBlockLink,
+      inheritedHeadingLevel: inheritedHeadingLevel,
+      inheritedWrapperStyle: inheritedWrapperStyle,
+      mountedWrapperAnchors: mountedWrapperAnchors,
     );
   }
 
@@ -271,6 +348,10 @@ final class MarkdownBlockRenderContext {
       documentOptions: documentOptions,
       nestedInsetMemo: memo,
       nestedInsetCheckedShallow: false,
+      enclosingBlockLink: enclosingBlockLink,
+      inheritedHeadingLevel: inheritedHeadingLevel,
+      inheritedWrapperStyle: inheritedWrapperStyle,
+      mountedWrapperAnchors: mountedWrapperAnchors,
     );
   }
 
@@ -305,6 +386,10 @@ final class MarkdownBlockRenderContext {
       documentOptions: documentOptions,
       nestedInsetMemo: null,
       nestedInsetCheckedShallow: true,
+      enclosingBlockLink: enclosingBlockLink,
+      inheritedHeadingLevel: inheritedHeadingLevel,
+      inheritedWrapperStyle: inheritedWrapperStyle,
+      mountedWrapperAnchors: mountedWrapperAnchors,
     );
   }
 
@@ -342,6 +427,10 @@ final class MarkdownBlockRenderContext {
       documentOptions: documentOptions,
       nestedInsetMemo: nestedInsetMemo,
       nestedInsetCheckedShallow: nestedInsetCheckedShallow,
+      enclosingBlockLink: enclosingBlockLink,
+      inheritedHeadingLevel: inheritedHeadingLevel,
+      inheritedWrapperStyle: inheritedWrapperStyle,
+      mountedWrapperAnchors: mountedWrapperAnchors,
     );
   }
 
@@ -375,6 +464,10 @@ final class MarkdownBlockRenderContext {
       documentOptions: documentOptions,
       nestedInsetMemo: nestedInsetMemo,
       nestedInsetCheckedShallow: nestedInsetCheckedShallow,
+      enclosingBlockLink: enclosingBlockLink,
+      inheritedHeadingLevel: inheritedHeadingLevel,
+      inheritedWrapperStyle: inheritedWrapperStyle,
+      mountedWrapperAnchors: mountedWrapperAnchors,
     );
   }
 
@@ -409,6 +502,10 @@ final class MarkdownBlockRenderContext {
       documentOptions: documentOptions,
       nestedInsetMemo: nestedInsetMemo,
       nestedInsetCheckedShallow: nestedInsetCheckedShallow,
+      enclosingBlockLink: enclosingBlockLink,
+      inheritedHeadingLevel: inheritedHeadingLevel,
+      inheritedWrapperStyle: inheritedWrapperStyle,
+      mountedWrapperAnchors: mountedWrapperAnchors,
     );
   }
 
@@ -445,6 +542,10 @@ final class MarkdownBlockRenderContext {
       documentOptions: documentOptions,
       nestedInsetMemo: nestedInsetMemo,
       nestedInsetCheckedShallow: nestedInsetCheckedShallow,
+      enclosingBlockLink: enclosingBlockLink,
+      inheritedHeadingLevel: inheritedHeadingLevel,
+      inheritedWrapperStyle: inheritedWrapperStyle,
+      mountedWrapperAnchors: mountedWrapperAnchors,
     );
   }
 
@@ -475,7 +576,11 @@ final class MarkdownBlockRenderContext {
           adaptiveRowBoundaries == other.adaptiveRowBoundaries &&
           documentOptions == other.documentOptions &&
           (nestedInsetMemo != null) == (other.nestedInsetMemo != null) &&
-          nestedInsetCheckedShallow == other.nestedInsetCheckedShallow;
+          nestedInsetCheckedShallow == other.nestedInsetCheckedShallow &&
+          enclosingBlockLink == other.enclosingBlockLink &&
+          inheritedHeadingLevel == other.inheritedHeadingLevel &&
+          inheritedWrapperStyle == other.inheritedWrapperStyle &&
+          listEquals(mountedWrapperAnchors, other.mountedWrapperAnchors);
 
   @override
   int get hashCode => Object.hash(
@@ -504,6 +609,12 @@ final class MarkdownBlockRenderContext {
       documentOptions,
       nestedInsetMemo != null,
       nestedInsetCheckedShallow,
+      enclosingBlockLink,
+      inheritedHeadingLevel,
+      inheritedWrapperStyle,
+      mountedWrapperAnchors == null
+          ? 0
+          : Object.hashAll(mountedWrapperAnchors!),
     ),
   );
 }
@@ -768,6 +879,9 @@ final class MarkdownListRowPlan {
     required this.start,
     required this.delimiter,
     required this.listDepth,
+    required this.inheritedContext,
+    required this.anchorFirstItemId,
+    required this.headingRuleLastItemId,
   });
 
   /// Computes the plan of [node] rendered with [renderContext].
@@ -809,6 +923,22 @@ final class MarkdownListRowPlan {
         perItemGaps = computed;
       }
     }
+    final HtmlInheritedContext? rawInherited = htmlInheritedContextOf(node);
+    final HtmlInheritedContext? inheritedContext =
+        rawInherited != null && !rawInherited.isEmpty ? rawInherited : null;
+    final String? anchorFirstItemId =
+        inheritedContext != null &&
+            node.items.isNotEmpty &&
+            _hasWrapperAnchor(inheritedContext.wrappers)
+        ? node.items.first.blockId
+        : null;
+    final String? headingRuleLastItemId =
+        inheritedContext != null &&
+            inheritedContext.endsHeadingGroup &&
+            inheritedContext.headingLevel != null &&
+            node.items.isNotEmpty
+        ? node.items.last.blockId
+        : null;
     return MarkdownListRowPlan._(
       perItemGaps,
       env: env,
@@ -824,6 +954,9 @@ final class MarkdownListRowPlan {
       start: node.start,
       delimiter: node.delimiter,
       listDepth: renderContext.listDepth,
+      inheritedContext: inheritedContext,
+      anchorFirstItemId: anchorFirstItemId,
+      headingRuleLastItemId: headingRuleLastItemId,
     );
   }
 
@@ -871,6 +1004,18 @@ final class MarkdownListRowPlan {
   /// Nesting depth of the list.
   final int listDepth;
 
+  /// Inherited HTML wrapper and heading-group context bound to the list, or
+  /// `null` when none applies.
+  final HtmlInheritedContext? inheritedContext;
+
+  /// Block id of the first item when [inheritedContext] carries wrapper
+  /// anchors, or `null` otherwise.
+  final String? anchorFirstItemId;
+
+  /// Block id of the last item when [inheritedContext] closes a heading group,
+  /// or `null` otherwise.
+  final String? headingRuleLastItemId;
+
   /// Whether [other] lays every item out exactly as this plan does.
   bool sameLayout(MarkdownListRowPlan other) {
     if (env != other.env ||
@@ -883,7 +1028,10 @@ final class MarkdownListRowPlan {
         tight != other.tight ||
         start != other.start ||
         delimiter != other.delimiter ||
-        listDepth != other.listDepth) {
+        listDepth != other.listDepth ||
+        inheritedContext != other.inheritedContext ||
+        anchorFirstItemId != other.anchorFirstItemId ||
+        headingRuleLastItemId != other.headingRuleLastItemId) {
       return false;
     }
     final List<double>? a = _perItemGaps;
@@ -913,18 +1061,22 @@ Widget buildMarkdownListItemRow(
   MarkdownListRowPlan plan,
 ) {
   final ListItemNode item = list.items[index];
-  MarkdownBlockRenderContext effectiveContext = renderContext;
+  final _ResolvedHtmlInherited resolved = _resolveHtmlInherited(
+    plan.inheritedContext,
+    renderContext,
+  );
+  MarkdownBlockRenderContext effectiveContext = resolved.childRenderContext;
   double? itemTriggerWidth;
   double? itemExpandedWidth;
-  if (renderContext.nestedInsetMemo == null &&
-      !renderContext.nestedInsetCheckedShallow &&
+  if (effectiveContext.nestedInsetMemo == null &&
+      !effectiveContext.nestedInsetCheckedShallow &&
       _listHasPotentialContainer(item.children)) {
     final bool deep = _checkDeepNesting(
       item,
-      fallbackOptions: renderContext.documentOptions,
+      fallbackOptions: effectiveContext.documentOptions,
     );
     if (deep) {
-      final MarkdownThemeData theme = renderContext.theme;
+      final MarkdownThemeData theme = effectiveContext.theme;
       final MarkdownListMetrics lm = theme.listMetrics;
       final double ownInset =
           (item.isTaskItem
@@ -946,7 +1098,7 @@ Widget buildMarkdownListItemRow(
           theme.fontSize,
           plan.env.textScaler,
           memo,
-          fallbackOptions: renderContext.documentOptions,
+          fallbackOptions: effectiveContext.documentOptions,
         );
         if (childInset > maxChildInset) {
           maxChildInset = childInset;
@@ -959,9 +1111,9 @@ Widget buildMarkdownListItemRow(
           );
       itemTriggerWidth = ownInset + minContentW;
       itemExpandedWidth = ownInset + maxChildInset + minContentW;
-      effectiveContext = renderContext.withNestedInsetMemo(memo);
+      effectiveContext = effectiveContext.withNestedInsetMemo(memo);
     } else {
-      effectiveContext = renderContext.withShallowNestedSubtree();
+      effectiveContext = effectiveContext.withShallowNestedSubtree();
     }
   }
   Widget built = _buildListItem(
@@ -990,6 +1142,20 @@ Widget buildMarkdownListItemRow(
       triggerWidth: itemTriggerWidth,
       expandedChildWidth: itemExpandedWidth,
       child: built,
+    );
+  }
+  if (plan.inheritedContext != null || resolved.effectiveWrapperStyle != null) {
+    built = _wrapHtmlInheritedBlock(
+      node: list,
+      renderContext: effectiveContext,
+      inherited: plan.inheritedContext,
+      effectiveWrapperStyle: resolved.effectiveWrapperStyle,
+      linkDestination: resolved.linkDestination,
+      linkTitle: resolved.linkTitle,
+      linkOnTap: resolved.linkOnTap,
+      newAnchorSlugs: index == 0 ? resolved.newAnchorSlugs : const <String>[],
+      emitHeadingRule: index == list.items.length - 1,
+      built: built,
     );
   }
   return _wrapNestedBlockScope(effectiveContext, item, built);
@@ -1364,20 +1530,378 @@ Widget _wrapNestedBlockScope(
   return result;
 }
 
+/// Package-internal wrapper giving a block distributed from an enclosing HTML
+/// `<a>` element a single pointer tap target, click cursor, and link semantics
+/// container.
+final class MarkdownBlockLinkTarget extends StatelessWidget {
+  /// Creates a [MarkdownBlockLinkTarget].
+  const MarkdownBlockLinkTarget({
+    super.key,
+    required this.destination,
+    this.title,
+    required this.onTap,
+    required this.child,
+  });
+
+  /// Normalized destination URL of the enclosing HTML `<a>` wrapper.
+  final String destination;
+
+  /// Optional `title` attribute of the enclosing HTML `<a>` wrapper.
+  final String? title;
+
+  /// Tap action activating the link, or `null` when the link is inactive.
+  final VoidCallback? onTap;
+
+  /// Rendered block subtree inside the link target.
+  final Widget child;
+
+  @override
+  Widget build(BuildContext context) {
+    final VoidCallback? tapAction = onTap;
+    if (tapAction == null) {
+      return child;
+    }
+    return Semantics(
+      container: true,
+      link: true,
+      linkUrl: Uri.tryParse(destination),
+      onTap: tapAction,
+      child: MouseRegion(
+        cursor: SystemMouseCursors.click,
+        child: GestureDetector(
+          behavior: HitTestBehavior.opaque,
+          onTap: tapAction,
+          excludeFromSemantics: true,
+          child: child,
+        ),
+      ),
+    );
+  }
+}
+
+TextStyle? _htmlWrapperTextStyle(List<HtmlWrapperEntry> wrappers) {
+  FontWeight? fontWeight;
+  FontStyle? fontStyle;
+  bool underline = false;
+  bool lineThrough = false;
+  for (int i = 0; i < wrappers.length; i++) {
+    switch (wrappers[i].kind) {
+      case HtmlWrapperKind.bold:
+        fontWeight = FontWeight.bold;
+      case HtmlWrapperKind.italic:
+        fontStyle = FontStyle.italic;
+      case HtmlWrapperKind.underline:
+        underline = true;
+      case HtmlWrapperKind.strikethrough:
+        lineThrough = true;
+      case HtmlWrapperKind.link:
+      case HtmlWrapperKind.span:
+      case HtmlWrapperKind.kbd:
+      case HtmlWrapperKind.font:
+      case HtmlWrapperKind.other:
+        break;
+    }
+  }
+  final TextDecoration? decoration = underline && lineThrough
+      ? TextDecoration.combine(const <TextDecoration>[
+          TextDecoration.underline,
+          TextDecoration.lineThrough,
+        ])
+      : underline
+      ? TextDecoration.underline
+      : lineThrough
+      ? TextDecoration.lineThrough
+      : null;
+  if (fontWeight == null && fontStyle == null && decoration == null) {
+    return null;
+  }
+  return TextStyle(
+    fontWeight: fontWeight,
+    fontStyle: fontStyle,
+    decoration: decoration,
+  );
+}
+
+TextStyle? _mergeWrapperStyles(TextStyle? outer, TextStyle? inner) {
+  if (outer == null) {
+    return inner;
+  }
+  if (inner == null) {
+    return outer;
+  }
+  final TextDecoration? outerDec = outer.decoration;
+  final TextDecoration? innerDec = inner.decoration;
+  final TextDecoration? combinedDec;
+  if (outerDec == null) {
+    combinedDec = innerDec;
+  } else if (innerDec == null || outerDec == innerDec) {
+    combinedDec = outerDec;
+  } else {
+    combinedDec = TextDecoration.combine(<TextDecoration>[outerDec, innerDec]);
+  }
+  return TextStyle(
+    fontWeight: inner.fontWeight ?? outer.fontWeight,
+    fontStyle: inner.fontStyle ?? outer.fontStyle,
+    decoration: combinedDec,
+  );
+}
+
+bool _hasWrapperAnchor(List<HtmlWrapperEntry> wrappers) {
+  for (int i = 0; i < wrappers.length; i++) {
+    final HtmlWrapperEntry entry = wrappers[i];
+    if ((entry.anchorId != null && entry.anchorId!.isNotEmpty) ||
+        (entry.anchorName != null && entry.anchorName!.isNotEmpty)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+List<Widget> _headingRuleWidgets(FastTextChrome chrome, Color ruleColor) =>
+    <Widget>[
+      chrome.dividerSpacing == 6.0
+          ? const SizedBox(height: 6.0)
+          : SizedBox(height: chrome.dividerSpacing),
+      ColoredBox(
+        color: ruleColor,
+        child: chrome.dividerThickness == 1.0
+            ? const SizedBox(width: double.infinity, height: 1.0)
+            : SizedBox(width: double.infinity, height: chrome.dividerThickness),
+      ),
+    ];
+
+typedef _ResolvedHtmlInherited = ({
+  MarkdownBlockRenderContext childRenderContext,
+  TextStyle? effectiveWrapperStyle,
+  String? linkDestination,
+  String? linkTitle,
+  VoidCallback? linkOnTap,
+  List<String> newAnchorSlugs,
+});
+
+_ResolvedHtmlInherited _resolveHtmlInherited(
+  HtmlInheritedContext? inherited,
+  MarkdownBlockRenderContext renderContext,
+) {
+  final bool hasInherited = inherited != null && !inherited.isEmpty;
+  MarkdownBlockRenderContext childRenderContext = renderContext;
+  TextStyle? effectiveWrapperStyle = renderContext.inheritedWrapperStyle;
+  String? linkDestination;
+  String? linkTitle;
+  VoidCallback? linkOnTap;
+  List<String> newAnchorSlugs = const <String>[];
+
+  if (hasInherited) {
+    final List<HtmlWrapperEntry> wrappers = inherited.wrappers;
+    if (wrappers.isNotEmpty) {
+      effectiveWrapperStyle = _mergeWrapperStyles(
+        renderContext.inheritedWrapperStyle,
+        _htmlWrapperTextStyle(wrappers),
+      );
+      HtmlWrapperEntry? linkEntry;
+      ({String destination, VoidCallback? onTap})? resolvedLink;
+      for (int i = wrappers.length - 1; i >= 0; i--) {
+        final HtmlWrapperEntry entry = wrappers[i];
+        if (entry.kind == HtmlWrapperKind.link) {
+          final ({String destination, VoidCallback? onTap})? candidate =
+              resolveMarkdownLink(
+                destination: entry.destination,
+                title: entry.title,
+                isBlocked: entry.isBlocked,
+                delegates: renderContext.delegates,
+                urlPolicy: renderContext.urlPolicy,
+                controller: renderContext.controller,
+              );
+          if (candidate != null) {
+            linkEntry = entry;
+            resolvedLink = candidate;
+            break;
+          }
+        }
+      }
+      final bool wrapsNewLink =
+          linkEntry != null && linkEntry != renderContext.enclosingBlockLink;
+      if (wrapsNewLink) {
+        linkDestination = resolvedLink!.destination;
+        linkTitle = linkEntry.title;
+        linkOnTap = resolvedLink.onTap;
+      }
+      List<String>? mountedAnchors = renderContext.mountedWrapperAnchors;
+      if (renderContext.controller != null) {
+        List<String>? collected;
+        for (int i = 0; i < wrappers.length; i++) {
+          final HtmlWrapperEntry entry = wrappers[i];
+          final String? id = entry.anchorId;
+          if (id != null &&
+              id.isNotEmpty &&
+              (mountedAnchors == null || !mountedAnchors.contains(id)) &&
+              (collected == null || !collected.contains(id))) {
+            (collected ??= <String>[]).add(id);
+          }
+          final String? name = entry.anchorName;
+          if (name != null &&
+              name.isNotEmpty &&
+              name != id &&
+              (mountedAnchors == null || !mountedAnchors.contains(name)) &&
+              (collected == null || !collected.contains(name))) {
+            (collected ??= <String>[]).add(name);
+          }
+        }
+        if (collected != null && collected.isNotEmpty) {
+          newAnchorSlugs = collected;
+          mountedAnchors = mountedAnchors == null
+              ? collected
+              : <String>[...mountedAnchors, ...collected];
+        }
+      }
+      childRenderContext = renderContext.withHtmlInherited(
+        enclosingBlockLink: wrapsNewLink
+            ? linkEntry
+            : renderContext.enclosingBlockLink,
+        inheritedHeadingLevel:
+            inherited.headingLevel ?? renderContext.inheritedHeadingLevel,
+        inheritedWrapperStyle: effectiveWrapperStyle,
+        mountedWrapperAnchors: mountedAnchors,
+      );
+    } else {
+      childRenderContext = renderContext.withHtmlInherited(
+        enclosingBlockLink: renderContext.enclosingBlockLink,
+        inheritedHeadingLevel:
+            inherited.headingLevel ?? renderContext.inheritedHeadingLevel,
+        inheritedWrapperStyle: effectiveWrapperStyle,
+        mountedWrapperAnchors: renderContext.mountedWrapperAnchors,
+      );
+    }
+  }
+
+  return (
+    childRenderContext: childRenderContext,
+    effectiveWrapperStyle: effectiveWrapperStyle,
+    linkDestination: linkDestination,
+    linkTitle: linkTitle,
+    linkOnTap: linkOnTap,
+    newAnchorSlugs: newAnchorSlugs,
+  );
+}
+
+Widget _wrapHtmlInheritedBlock({
+  required MarkdownBlockNode node,
+  required MarkdownBlockRenderContext renderContext,
+  required HtmlInheritedContext? inherited,
+  required TextStyle? effectiveWrapperStyle,
+  required String? linkDestination,
+  required String? linkTitle,
+  required VoidCallback? linkOnTap,
+  required List<String> newAnchorSlugs,
+  required Widget built,
+  bool emitHeadingRule = true,
+}) {
+  Widget result = built;
+  final MarkdownBuilderDelegates delegates = renderContext.delegates;
+  final bool isBuiltInMermaid =
+      node is CodeBlockNode &&
+      delegates.diagramBuilder == null &&
+      delegates.enableBuiltInMermaid &&
+      isMermaidFence(node, options: renderContext.documentOptions);
+  final bool hasHostBuilder =
+      (node is CodeBlockNode &&
+          !isBuiltInMermaid &&
+          (delegates.codeBlockBuilder != null ||
+              delegates.diagramBuilder != null)) ||
+      (node is MathBlockNode && delegates.mathBlockBuilder != null);
+  if (effectiveWrapperStyle != null && hasHostBuilder) {
+    if (node is CodeBlockNode && delegates.diagramBuilder != null) {
+      result = Builder(
+        builder: (BuildContext outerContext) {
+          final DefaultTextStyle ambient = DefaultTextStyle.of(outerContext);
+          return DefaultTextStyle.merge(
+            style: effectiveWrapperStyle,
+            child: _ConsumerCodeBlockHost(
+              node: node,
+              renderContext: renderContext,
+              ambientDefaultTextStyle: ambient,
+            ),
+          );
+        },
+      );
+    } else {
+      result = DefaultTextStyle.merge(
+        style: effectiveWrapperStyle,
+        child: result,
+      );
+    }
+  }
+  if (linkOnTap != null && linkDestination != null) {
+    result = MarkdownBlockLinkTarget(
+      destination: linkDestination,
+      title: linkTitle,
+      onTap: linkOnTap,
+      child: result,
+    );
+  }
+  if (newAnchorSlugs.isNotEmpty && renderContext.controller != null) {
+    result = MarkdownAnchorTarget(
+      slugs: newAnchorSlugs,
+      controller: renderContext.controller,
+      child: result,
+    );
+  }
+  if (emitHeadingRule &&
+      inherited != null &&
+      inherited.endsHeadingGroup &&
+      inherited.headingLevel != null) {
+    final MarkdownThemeData theme = renderContext.theme;
+    final FastTextChrome groupChrome = headingChromeOf(
+      inherited.headingLevel!,
+      theme.blockMetrics,
+      theme,
+    );
+    final Color? ruleColor = groupChrome.dividerColor;
+    if (ruleColor != null) {
+      result = Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[
+          result,
+          ..._headingRuleWidgets(groupChrome, ruleColor),
+        ],
+      );
+    }
+  }
+  return result;
+}
+
 /// Builds a native Flutter widget for any [MarkdownBlockNode].
 Widget buildMarkdownBlockWidget(
   BuildContext context,
   MarkdownBlockNode node,
   MarkdownBlockRenderContext renderContext, {
   bool isTopLevel = false,
+  bool? emitTopLevelSemantics,
+  bool suppressHeadingDivider = false,
+  bool suppressHeadingTopPadding = false,
 }) {
-  final MarkdownThemeData theme = renderContext.theme;
+  final HtmlInheritedContext? inherited = htmlInheritedContextOf(node);
+  final bool hasInherited = inherited != null && !inherited.isEmpty;
+  final _ResolvedHtmlInherited resolved = _resolveHtmlInherited(
+    inherited,
+    renderContext,
+  );
+  final MarkdownBlockRenderContext childRenderContext =
+      resolved.childRenderContext;
+  final TextStyle? effectiveWrapperStyle = resolved.effectiveWrapperStyle;
+  final String? linkDestination = resolved.linkDestination;
+  final String? linkTitle = resolved.linkTitle;
+  final VoidCallback? linkOnTap = resolved.linkOnTap;
+  final List<String> newAnchorSlugs = resolved.newAnchorSlugs;
+
+  final MarkdownThemeData theme = childRenderContext.theme;
 
   final Widget built;
   switch (node) {
     case FrontmatterNode():
       final MarkdownFrontmatterBuilder? frontmatterBuilder =
-          renderContext.delegates.frontmatterBuilder;
+          childRenderContext.delegates.frontmatterBuilder;
       built = frontmatterBuilder != null
           ? frontmatterBuilder(context, node)
           : _buildFrontmatterCard(node, theme);
@@ -1385,24 +1909,27 @@ Widget buildMarkdownBlockWidget(
       built = _buildHeading(
         context,
         node,
-        renderContext,
+        childRenderContext,
         isTopLevel: isTopLevel,
+        emitTopLevelSemantics: emitTopLevelSemantics,
+        suppressDivider: suppressHeadingDivider,
+        suppressTopPadding: suppressHeadingTopPadding,
       );
     case ParagraphNode():
-      built = _buildParagraph(context, node, renderContext);
+      built = _buildParagraph(context, node, childRenderContext);
     case CodeBlockNode():
-      built = _buildCodeBlock(context, node, renderContext);
+      built = _buildCodeBlock(context, node, childRenderContext);
     case BlockQuoteNode():
-      built = _buildBlockQuote(context, node, renderContext);
+      built = _buildBlockQuote(context, node, childRenderContext);
     case AlertNode():
-      built = _buildAlert(context, node, renderContext);
+      built = _buildAlert(context, node, childRenderContext);
     case ListNode():
-      built = _buildList(context, node, renderContext);
+      built = _buildList(context, node, childRenderContext);
     case ListItemNode():
       built = _buildListItem(
         context,
         node,
-        renderContext,
+        childRenderContext,
         ordered: false,
         index: 0,
         start: 1,
@@ -1410,7 +1937,7 @@ Widget buildMarkdownBlockWidget(
         tight: node.tight ?? false,
       );
     case TableNode():
-      built = _buildTable(context, node, renderContext);
+      built = _buildTable(context, node, childRenderContext);
     case ThematicBreakNode():
       final MarkdownBlockMetrics bm = theme.blockMetrics;
       built = Padding(
@@ -1431,32 +1958,45 @@ Widget buildMarkdownBlockWidget(
       built = _buildHtmlBlockFallback(
         context,
         node,
-        renderContext,
+        childRenderContext,
         emitTopLevelSemantics: isTopLevel,
       );
     case DetailsBlockNode():
       built = _MarkdownDetailsBlock(
         key: ValueKey<String>('details-${node.blockId}'),
         node: node,
-        renderContext: renderContext,
+        renderContext: childRenderContext,
       );
     case AlignedBlockNode():
-      built = _buildAlignedBlock(context, node, renderContext);
+      built = _buildAlignedBlock(context, node, childRenderContext);
     case FigureBlockNode():
-      built = _buildFigureBlock(context, node, renderContext);
+      built = _buildFigureBlock(context, node, childRenderContext);
     case MathBlockNode():
-      built = _buildMathBlock(context, node, renderContext);
+      built = _buildMathBlock(context, node, childRenderContext);
     case DefinitionListNode():
-      built = _buildDefinitionList(context, node, renderContext);
+      built = _buildDefinitionList(context, node, childRenderContext);
     case FootnoteDefinitionNode():
-      built = _buildFootnoteDefinition(context, node, renderContext);
+      built = _buildFootnoteDefinition(context, node, childRenderContext);
     case FootnoteSectionNode():
-      built = _buildFootnoteSection(context, node, renderContext);
+      built = _buildFootnoteSection(context, node, childRenderContext);
   }
+  final Widget wrapped = (hasInherited || effectiveWrapperStyle != null)
+      ? _wrapHtmlInheritedBlock(
+          node: node,
+          renderContext: childRenderContext,
+          inherited: inherited,
+          effectiveWrapperStyle: effectiveWrapperStyle,
+          linkDestination: linkDestination,
+          linkTitle: linkTitle,
+          linkOnTap: linkOnTap,
+          newAnchorSlugs: newAnchorSlugs,
+          built: built,
+        )
+      : built;
   if (isTopLevel) {
-    return built;
+    return wrapped;
   }
-  return _wrapNestedBlockScope(renderContext, node, built);
+  return _wrapNestedBlockScope(renderContext, node, wrapped);
 }
 
 /// Count of single-pass nested container inset pre-passes executed in debug
@@ -2592,7 +3132,13 @@ Widget _buildBlockColumn(
   CrossAxisAlignment crossAxisAlignment = CrossAxisAlignment.stretch,
   TextDirection? textDirection,
   MarkdownOptions? fallbackOptions,
-  Widget Function(BuildContext context, MarkdownBlockNode block)? childBuilder,
+  Widget Function(
+    BuildContext context,
+    MarkdownBlockNode block, {
+    bool suppressHeadingDivider,
+    bool suppressHeadingTopPadding,
+  })?
+  childBuilder,
   Object? reuseFacts,
   bool? inListItemTight,
   bool isMarginTransparentContainer = false,
@@ -2600,20 +3146,91 @@ Widget _buildBlockColumn(
   if (blocks.isEmpty) {
     return const SizedBox.shrink();
   }
-  Widget buildChild(MarkdownBlockNode block) => _buildNestedBlock(
-    renderContext,
-    block,
-    reuseFacts,
-    () => childBuilder != null
-        ? childBuilder(context, block)
-        : buildMarkdownBlockWidget(context, block, renderContext),
-  );
-  if (blocks.length == 1 && textDirection == null) {
-    return buildChild(blocks.first);
-  }
   final MarkdownThemeData theme = renderContext.theme;
   final MarkdownOptions? effectiveFallbackOptions =
       fallbackOptions ?? renderContext.documentOptions;
+  final VisibleBlocks? visible = blocks.length == 1 && textDirection == null
+      ? null
+      : VisibleBlocks(
+          blocks,
+          showFrontmatter: false,
+          fallbackOptions: effectiveFallbackOptions,
+        );
+
+  bool isSplitLeadHeadingAt(int index) {
+    final MarkdownBlockNode block = blocks[index];
+    if (block is! HeadingNode) {
+      return false;
+    }
+    if (index + 1 < blocks.length &&
+        htmlInheritedContextOf(blocks[index + 1])?.headingLevel ==
+            block.level) {
+      return true;
+    }
+    if (visible != null) {
+      final int next = visible.nextVisibleIndex(index);
+      if (next < blocks.length &&
+          htmlInheritedContextOf(blocks[next])?.headingLevel == block.level) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool isLinelessSplitLeadHeadingAt(int index) {
+    if (!isSplitLeadHeadingAt(index)) {
+      return false;
+    }
+    final HeadingNode heading = blocks[index] as HeadingNode;
+    return !inlinesDrawLine(
+      heading.children,
+      resolveHtml: renderContext.resolveHtml,
+      softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
+    );
+  }
+
+  double linelessLeadTopPadding(int leadIndex) => headingChromeOf(
+    (blocks[leadIndex] as HeadingNode).level,
+    theme.blockMetrics,
+    theme,
+  ).topPadding;
+
+  Widget buildChildAt(int index, {double extraTopPadding = 0.0}) {
+    final MarkdownBlockNode block = blocks[index];
+    final bool suppressDivider = isSplitLeadHeadingAt(index);
+    final bool suppressTopPadding =
+        suppressDivider && isLinelessSplitLeadHeadingAt(index);
+    final Object? effectiveFacts =
+        !suppressDivider && !suppressTopPadding && extraTopPadding == 0.0
+        ? reuseFacts
+        : (reuseFacts, suppressDivider, suppressTopPadding, extraTopPadding);
+    return _buildNestedBlock(renderContext, block, effectiveFacts, () {
+      final Widget built = childBuilder != null
+          ? childBuilder(
+              context,
+              block,
+              suppressHeadingDivider: suppressDivider,
+              suppressHeadingTopPadding: suppressTopPadding,
+            )
+          : buildMarkdownBlockWidget(
+              context,
+              block,
+              renderContext,
+              suppressHeadingDivider: suppressDivider,
+              suppressHeadingTopPadding: suppressTopPadding,
+            );
+      return extraTopPadding > 0.0
+          ? Padding(
+              padding: EdgeInsets.only(top: extraTopPadding),
+              child: built,
+            )
+          : built;
+    });
+  }
+
+  if (blocks.length == 1 && textDirection == null) {
+    return buildChildAt(0);
+  }
   final BlockGapContext gapContext = inListItemTight != null
       ? BlockGapContext.listItemChild(itemTight: inListItemTight, theme: theme)
       : BlockGapContext.blockContainer(
@@ -2621,14 +3238,10 @@ Widget _buildBlockColumn(
               theme.blockSpacing * theme.blockMetrics.nestedBlockSpacingFactor,
           theme: theme,
         );
-  final VisibleBlocks visible = VisibleBlocks(
-    blocks,
-    showFrontmatter: false,
-    fallbackOptions: effectiveFallbackOptions,
-  );
+  final VisibleBlocks resolvedVisible = visible!;
   bool hasEmpty = false;
   for (int i = 0; i < blocks.length; i++) {
-    if (visible.isEmptyAt(i)) {
+    if (resolvedVisible.isEmptyAt(i)) {
       hasEmpty = true;
       break;
     }
@@ -2642,28 +3255,32 @@ Widget _buildBlockColumn(
         children: <Widget>[
           KeyedSubtree(
             key: ValueKey<String>(blocks.first.blockId),
-            child: buildChild(blocks.first),
+            child: buildChildAt(0),
           ),
         ],
       );
     }
-    final double firstGap = blockGap(
-      gapContext,
-      blocks[0],
-      const <MarkdownBlockNode>[],
-      blocks[1],
-      fallbackOptions: effectiveFallbackOptions,
-    );
+    final double firstGap = isLinelessSplitLeadHeadingAt(0)
+        ? 0.0
+        : blockGap(
+            gapContext,
+            blocks[0],
+            const <MarkdownBlockNode>[],
+            blocks[1],
+            fallbackOptions: effectiveFallbackOptions,
+          );
     bool uniform = true;
     List<double>? pairGaps;
     for (int i = 1; i < blocks.length - 1; i++) {
-      final double pairGap = blockGap(
-        gapContext,
-        blocks[i],
-        const <MarkdownBlockNode>[],
-        blocks[i + 1],
-        fallbackOptions: effectiveFallbackOptions,
-      );
+      final double pairGap = isLinelessSplitLeadHeadingAt(i)
+          ? 0.0
+          : blockGap(
+              gapContext,
+              blocks[i],
+              const <MarkdownBlockNode>[],
+              blocks[i + 1],
+              fallbackOptions: effectiveFallbackOptions,
+            );
       if (uniform && pairGap != firstGap) {
         uniform = false;
         pairGaps = List<double>.filled(blocks.length - 1, firstGap);
@@ -2673,26 +3290,48 @@ Widget _buildBlockColumn(
       }
     }
     if (uniform) {
+      int firstBaselineChildIndex = 0;
+      while (firstBaselineChildIndex < blocks.length - 1 &&
+          isLinelessSplitLeadHeadingAt(firstBaselineChildIndex)) {
+        firstBaselineChildIndex++;
+      }
       return FirstChildBaselineColumn(
         crossAxisAlignment: crossAxisAlignment,
         textDirection: textDirection,
         mainAxisSize: MainAxisSize.min,
         spacing: firstGap,
+        firstBaselineChildIndex: firstBaselineChildIndex,
         children: <Widget>[
           for (int i = 0; i < blocks.length; i++)
             KeyedSubtree(
               key: ValueKey<String>(blocks[i].blockId),
-              child: buildChild(blocks[i]),
+              child: buildChildAt(
+                i,
+                extraTopPadding: i > 0 && isLinelessSplitLeadHeadingAt(i - 1)
+                    ? linelessLeadTopPadding(i - 1)
+                    : 0.0,
+              ),
             ),
         ],
       );
     }
     final List<Widget> spacedChildren = <Widget>[];
+    int firstBaselineChildIndex = 0;
+    bool foundBaselineChild = false;
     for (int i = 0; i < blocks.length; i++) {
+      if (!foundBaselineChild && !isLinelessSplitLeadHeadingAt(i)) {
+        firstBaselineChildIndex = spacedChildren.length;
+        foundBaselineChild = true;
+      }
       spacedChildren.add(
         KeyedSubtree(
           key: ValueKey<String>(blocks[i].blockId),
-          child: buildChild(blocks[i]),
+          child: buildChildAt(
+            i,
+            extraTopPadding: i > 0 && isLinelessSplitLeadHeadingAt(i - 1)
+                ? linelessLeadTopPadding(i - 1)
+                : 0.0,
+          ),
         ),
       );
       if (i < blocks.length - 1) {
@@ -2706,18 +3345,20 @@ Widget _buildBlockColumn(
       crossAxisAlignment: crossAxisAlignment,
       textDirection: textDirection,
       mainAxisSize: MainAxisSize.min,
+      firstBaselineChildIndex: firstBaselineChildIndex,
       children: spacedChildren,
     );
   }
-  final int firstVisibleBlockIndex = visible.firstVisibleIndex;
+  final int firstVisibleBlockIndex = resolvedVisible.firstVisibleIndex;
   final List<Widget> children = <Widget>[];
   int firstBaselineChildIndex = 0;
+  bool foundBaselineChild = false;
   if (firstVisibleBlockIndex < 0) {
     for (int i = 0; i < blocks.length; i++) {
       children.add(
         KeyedSubtree(
           key: ValueKey<String>(blocks[i].blockId),
-          child: buildChild(blocks[i]),
+          child: buildChildAt(i),
         ),
       );
     }
@@ -2739,7 +3380,7 @@ Widget _buildBlockColumn(
         children.add(
           KeyedSubtree(
             key: ValueKey<String>(blocks[i].blockId),
-            child: buildChild(blocks[i]),
+            child: buildChildAt(i),
           ),
         );
       }
@@ -2755,35 +3396,47 @@ Widget _buildBlockColumn(
       }
     }
     int current = firstVisibleBlockIndex;
+    double pendingExtraTopPadding = 0.0;
     while (current < blocks.length) {
-      if (current == firstVisibleBlockIndex) {
+      final bool isLinelessLead = isLinelessSplitLeadHeadingAt(current);
+      if (!foundBaselineChild && !isLinelessLead) {
         firstBaselineChildIndex = children.length;
+        foundBaselineChild = true;
+      }
+      final double extraPad = isLinelessLead ? 0.0 : pendingExtraTopPadding;
+      if (!isLinelessLead) {
+        pendingExtraTopPadding = 0.0;
       }
       children.add(
         KeyedSubtree(
           key: ValueKey<String>(blocks[current].blockId),
-          child: buildChild(blocks[current]),
+          child: buildChildAt(current, extraTopPadding: extraPad),
         ),
       );
-      final int next = visible.nextVisibleIndex(current);
+      if (isLinelessLead) {
+        pendingExtraTopPadding += linelessLeadTopPadding(current);
+      }
+      final int next = resolvedVisible.nextVisibleIndex(current);
       if (next < blocks.length) {
         for (int k = current + 1; k < next; k++) {
           children.add(
             KeyedSubtree(
               key: ValueKey<String>(blocks[k].blockId),
-              child: buildChild(blocks[k]),
+              child: buildChildAt(k),
             ),
           );
         }
-        final double pairGap = blockGap(
-          gapContext,
-          blocks[current],
-          next > current + 1
-              ? blocks.sublist(current + 1, next)
-              : const <MarkdownBlockNode>[],
-          blocks[next],
-          fallbackOptions: effectiveFallbackOptions,
-        );
+        final double pairGap = isLinelessLead
+            ? 0.0
+            : blockGap(
+                gapContext,
+                blocks[current],
+                next > current + 1
+                    ? blocks.sublist(current + 1, next)
+                    : const <MarkdownBlockNode>[],
+                blocks[next],
+                fallbackOptions: effectiveFallbackOptions,
+              );
         if (pairGap > 0.0) {
           children.add(SizedBox(height: pairGap));
         }
@@ -2794,7 +3447,7 @@ Widget _buildBlockColumn(
             children.add(
               KeyedSubtree(
                 key: ValueKey<String>(blocks[k].blockId),
-                child: buildChild(blocks[k]),
+                child: buildChildAt(k),
               ),
             );
           }
@@ -3103,6 +3756,8 @@ Widget _buildHeading(
   MarkdownBlockRenderContext renderContext, {
   bool isTopLevel = false,
   bool? emitTopLevelSemantics,
+  bool suppressDivider = false,
+  bool suppressTopPadding = false,
 }) {
   final MarkdownThemeData theme = renderContext.theme;
   final MarkdownBlockMetrics bm = theme.blockMetrics;
@@ -3113,7 +3768,12 @@ Widget _buildHeading(
     MarkdownHeadingSemantics.topLevel => emitTopLevelSemantics ?? isTopLevel,
     MarkdownHeadingSemantics.none => false,
   };
-  final FastTextChrome chrome = headingChromeOf(node.level, bm, theme);
+  final FastTextChrome baseChrome = headingChromeOf(node.level, bm, theme);
+  final FastTextChrome chrome = suppressTopPadding
+      ? FastTextChrome.none
+      : (suppressDivider
+            ? FastTextChrome(topPadding: baseChrome.topPadding)
+            : baseChrome);
   final Widget? linelessHeading = inlineLeafFor(
     context,
     nodes: node.children,
@@ -3185,20 +3845,7 @@ Widget _buildHeading(
             softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
             selectionToken: _selectionTokenOf(node, renderContext),
           ),
-          if (ruleColor != null) ...<Widget>[
-            chrome.dividerSpacing == 6.0
-                ? const SizedBox(height: 6.0)
-                : SizedBox(height: chrome.dividerSpacing),
-            ColoredBox(
-              color: ruleColor,
-              child: chrome.dividerThickness == 1.0
-                  ? const SizedBox(width: double.infinity, height: 1.0)
-                  : SizedBox(
-                      width: double.infinity,
-                      height: chrome.dividerThickness,
-                    ),
-            ),
-          ],
+          if (ruleColor != null) ..._headingRuleWidgets(chrome, ruleColor),
         ],
       ),
     );
@@ -3237,14 +3884,21 @@ Widget _buildParagraph(
   MarkdownBlockRenderContext renderContext,
 ) {
   final MarkdownThemeData theme = renderContext.theme;
+  final int? headingLevel = renderContext.inheritedHeadingLevel;
+  final TextStyle baseStyle = headingLevel != null
+      ? theme.headingTextStyle(headingLevel)
+      : theme.bodyTextStyle();
+  final TextStyle? effectiveStyleOverride = headingLevel != null
+      ? null
+      : renderContext.resolvedBodyStyle;
   if (node.children.length == 1) {
     final MarkdownInlineNode single = node.children.first;
     if (single is ImageNode || single is PictureInlineNode) {
       final TextStyle paragraphStyle =
-          renderContext.resolvedBodyStyle ??
+          effectiveStyleOverride ??
           (renderContext.environment ??
                   MarkdownRenderEnvironment.resolve(context))
-              .resolveTextStyle(theme.bodyTextStyle());
+              .resolveTextStyle(baseStyle);
       if (single is ImageNode) {
         return Align(
           alignment:
@@ -3313,7 +3967,7 @@ Widget _buildParagraph(
   return buildFastOrRichInlineText(
     context,
     nodes: node.children,
-    baseStyle: theme.bodyTextStyle(),
+    baseStyle: baseStyle,
     theme: theme,
     delegates: renderContext.delegates,
     urlPolicy: renderContext.urlPolicy,
@@ -3322,7 +3976,7 @@ Widget _buildParagraph(
     remoteImagesApproved: renderContext.remoteImagesApproved,
     onRequestLoadRemoteImages: renderContext.onRequestLoadRemoteImages,
     environment: renderContext.environment,
-    effectiveStyleOverride: renderContext.resolvedBodyStyle,
+    effectiveStyleOverride: effectiveStyleOverride,
     positionSpan: renderContext.inlinePositionSpan,
     resolveHtml: renderContext.resolveHtml,
     lowercaseAuthorIds: renderContext.lowercaseAuthorIds,
@@ -3376,6 +4030,7 @@ Widget _buildDefaultCodeBlock(
     environment: renderContext.environment,
     selectionToken: _selectionTokenOf(node, renderContext),
     showHorizontalScrollbar: renderContext.renderOptions.horizontalScrollbar,
+    inheritedTextStyle: renderContext.inheritedWrapperStyle,
   );
 }
 
@@ -3383,10 +4038,29 @@ final class _ConsumerCodeBlockHost extends StatelessWidget {
   const _ConsumerCodeBlockHost({
     required this.node,
     required this.renderContext,
+    this.ambientDefaultTextStyle,
   });
 
   final CodeBlockNode node;
   final MarkdownBlockRenderContext renderContext;
+  final DefaultTextStyle? ambientDefaultTextStyle;
+
+  Widget _wrapDefaultFallback(Widget fallback) {
+    final DefaultTextStyle? ambient = ambientDefaultTextStyle;
+    if (ambient == null) {
+      return fallback;
+    }
+    return DefaultTextStyle(
+      style: ambient.style,
+      textAlign: ambient.textAlign,
+      softWrap: ambient.softWrap,
+      overflow: ambient.overflow,
+      maxLines: ambient.maxLines,
+      textWidthBasis: ambient.textWidthBasis,
+      textHeightBehavior: ambient.textHeightBehavior,
+      child: fallback,
+    );
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -3401,7 +4075,7 @@ final class _ConsumerCodeBlockHost extends StatelessWidget {
 
     if (renderContext.delegates.enableBuiltInMermaid &&
         isMermaidFence(node, options: renderContext.documentOptions)) {
-      return _buildDefaultCodeBlock(node, renderContext);
+      return _wrapDefaultFallback(_buildDefaultCodeBlock(node, renderContext));
     }
 
     final MarkdownCodeBlockBuilder? codeBuilder =
@@ -3410,7 +4084,7 @@ final class _ConsumerCodeBlockHost extends StatelessWidget {
       return codeBuilder(context, node);
     }
 
-    return _buildDefaultCodeBlock(node, renderContext);
+    return _wrapDefaultFallback(_buildDefaultCodeBlock(node, renderContext));
   }
 }
 
@@ -3422,6 +4096,7 @@ final class _MarkdownCodeBlock extends StatefulWidget {
     this.environment,
     this.selectionToken,
     this.showHorizontalScrollbar = true,
+    this.inheritedTextStyle,
   });
 
   final CodeBlockNode node;
@@ -3429,6 +4104,7 @@ final class _MarkdownCodeBlock extends StatefulWidget {
   final MarkdownRenderEnvironment? environment;
   final Object? selectionToken;
   final bool showHorizontalScrollbar;
+  final TextStyle? inheritedTextStyle;
 
   @override
   State<_MarkdownCodeBlock> createState() => _MarkdownCodeBlockState();
@@ -3498,6 +4174,8 @@ final class _MarkdownCodeBlockState extends State<_MarkdownCodeBlock> {
         color: theme.muted,
         fontSize: theme.codeFontSize * chrome.codeBadgeFontScale,
         fontWeight: codeBadgeFontWeight,
+        fontStyle: FontStyle.normal,
+        decoration: TextDecoration.none,
         fontFamily: theme.effectiveCodeFontFamily,
         fontFamilyFallback: MarkdownThemeData.defaultCodeFontFallback,
       ),
@@ -3508,6 +4186,8 @@ final class _MarkdownCodeBlockState extends State<_MarkdownCodeBlock> {
         color: _copied ? theme.accent : theme.muted,
         fontSize: theme.fontSize * chrome.codeCopyFontScale,
         fontWeight: codeCopyFontWeight,
+        fontStyle: FontStyle.normal,
+        decoration: TextDecoration.none,
         fontFamily: theme.fontFamily,
       ),
     );
@@ -3615,7 +4295,10 @@ final class _MarkdownCodeBlockState extends State<_MarkdownCodeBlock> {
     final String trimmed = widget.node.literal.endsWith('\n')
         ? widget.node.literal.substring(0, widget.node.literal.length - 1)
         : widget.node.literal;
-    final TextStyle codeStyle = env.resolveTextStyle(theme.codeTextStyle());
+    final TextStyle baseCodeStyle = widget.inheritedTextStyle == null
+        ? theme.codeTextStyle()
+        : theme.codeTextStyle().merge(widget.inheritedTextStyle);
+    final TextStyle codeStyle = env.resolveTextStyle(baseCodeStyle);
 
     return Container(
       width: double.infinity,
@@ -3682,8 +4365,10 @@ Widget _buildBlockQuote(
     foreground: theme.effectiveBlockquoteForeground,
   );
   if (effectiveContext.nestedBlockWrap & 2 == 0 &&
+      effectiveContext.inheritedHeadingLevel == null &&
       node.children.length == 1 &&
-      node.children.first is ParagraphNode) {
+      node.children.first is ParagraphNode &&
+      htmlInheritedContextOf(node.children.first) == null) {
     final ParagraphNode para = node.children.first as ParagraphNode;
     final TextDirection direction =
         effectiveContext.environment?.textDirection ??
@@ -4449,11 +5134,16 @@ Widget _buildTable(
   final double minColW = tm.minColumnWidth;
   final double? fastMinW = minColW > cellPadding.horizontal ? minColW : null;
   final MarkdownRenderEnvironment? env = renderContext.environment;
-  final TextStyle baseBody = theme.bodyTextStyle();
-  final TextStyle headerStyle = baseBody.copyWith(
-    fontWeight: tableHeaderFontWeight,
-  );
-  final TextStyle bodyStyle = baseBody.copyWith(fontWeight: bodyRunFontWeight);
+  final int? headingLevel = renderContext.inheritedHeadingLevel;
+  final TextStyle baseBody = headingLevel != null
+      ? theme.headingTextStyle(headingLevel)
+      : theme.bodyTextStyle();
+  final TextStyle headerStyle = headingLevel != null
+      ? baseBody
+      : baseBody.copyWith(fontWeight: tableHeaderFontWeight);
+  final TextStyle bodyStyle = headingLevel != null
+      ? baseBody
+      : baseBody.copyWith(fontWeight: bodyRunFontWeight);
   final TextStyle? resolvedHeaderStyle = env?.resolveTextStyle(headerStyle);
   final TextStyle? resolvedBodyStyle = env?.resolveTextStyle(bodyStyle);
 
@@ -5063,6 +5753,7 @@ Widget _buildMathBlock(
       builder: (BuildContext scopedContext) => builder(scopedContext, node),
     );
   }
+  final bool insideBlockLink = renderContext.enclosingBlockLink != null;
   if (renderContext.delegates.enableBuiltInMath) {
     return buildBuiltInMathBlockWidget(
       context: context,
@@ -5072,6 +5763,7 @@ Widget _buildMathBlock(
       urlPolicy: renderContext.urlPolicy,
       hasAncestorSelection:
           renderContext.environment?.selectionRegistrar != null,
+      isInsideLinkTarget: insideBlockLink,
     );
   }
   final MarkdownThemeData theme = renderContext.theme;
@@ -5102,7 +5794,10 @@ Widget _buildMathBlock(
           scrollDirection: Axis.horizontal,
           child: MarkdownRichText(
             node.latex,
-            style: theme.codeTextStyle().copyWith(fontStyle: FontStyle.italic),
+            style: theme.codeTextStyle().copyWith(
+              color: insideBlockLink ? theme.effectiveLinkColor : null,
+              fontStyle: FontStyle.italic,
+            ),
             codeTabStops: true,
           ),
         ),
@@ -5584,25 +6279,21 @@ Widget _buildHtmlChildBlock(
   MarkdownBlockNode block,
   MarkdownBlockRenderContext renderContext, {
   required bool emitTopLevelSemantics,
+  bool suppressHeadingDivider = false,
+  bool suppressHeadingTopPadding = false,
 }) {
   final MarkdownBlockRenderContext childContext =
       !renderContext.resolveHtml && renderContext.nestedBlockWrap != 0
       ? renderContext.withSuppressNestedBlockScope()
       : renderContext;
-  if (block is HeadingNode) {
-    return _wrapNestedBlockScope(
-      childContext,
-      block,
-      _buildHeading(
-        context,
-        block,
-        childContext,
-        isTopLevel: false,
-        emitTopLevelSemantics: emitTopLevelSemantics,
-      ),
-    );
-  }
-  return buildMarkdownBlockWidget(context, block, childContext);
+  return buildMarkdownBlockWidget(
+    context,
+    block,
+    childContext,
+    emitTopLevelSemantics: block is HeadingNode ? emitTopLevelSemantics : null,
+    suppressHeadingDivider: suppressHeadingDivider,
+    suppressHeadingTopPadding: suppressHeadingTopPadding,
+  );
 }
 
 Widget _buildHtmlBlockFallback(
@@ -5642,12 +6333,19 @@ Widget _buildHtmlBlockFallback(
       htmlRenderContext,
       spacing: theme.blockSpacing,
       fallbackOptions: effectiveOptions,
-      childBuilder: (BuildContext ctx, MarkdownBlockNode block) =>
-          _buildHtmlChildBlock(
+      childBuilder:
+          (
+            BuildContext ctx,
+            MarkdownBlockNode block, {
+            bool suppressHeadingDivider = false,
+            bool suppressHeadingTopPadding = false,
+          }) => _buildHtmlChildBlock(
             ctx,
             block,
             htmlRenderContext,
             emitTopLevelSemantics: emitTopLevelSemantics,
+            suppressHeadingDivider: suppressHeadingDivider,
+            suppressHeadingTopPadding: suppressHeadingTopPadding,
           ),
       reuseFacts: emitTopLevelSemantics,
       isMarginTransparentContainer: true,

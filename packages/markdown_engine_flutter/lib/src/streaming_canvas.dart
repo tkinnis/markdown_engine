@@ -34,7 +34,9 @@ import 'package:markdown_engine/markdown_engine.dart';
 // ignore: implementation_imports
 import 'package:markdown_engine/src/ast.dart'
     show
+        HtmlInheritedContext,
         forEachActiveTableCell,
+        htmlInheritedContextOf,
         isAnonymousParagraph,
         isEmptyParagraphNode,
         rawTableCellIsHtmlHeader,
@@ -264,6 +266,10 @@ bool isCanvasSupportedBlock(
   int startItemIndex = 0,
   MarkdownOptions? options,
 }) {
+  final HtmlInheritedContext? inherited = htmlInheritedContextOf(block);
+  if (inherited != null && !inherited.isEmpty) {
+    return false;
+  }
   switch (block) {
     case FrontmatterNode():
       return !showFrontmatter;

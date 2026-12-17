@@ -204,6 +204,7 @@ final class BuiltInMathCache {
 TexMathThemeData deriveTexMathThemeData(
   MarkdownThemeData theme, {
   double? fontSize,
+  Color? foreground,
 }) {
   final Color errorColor = theme.alertPalette.caution.foreground;
   final Color errorBg = Color.alphaBlend(
@@ -211,7 +212,7 @@ TexMathThemeData deriveTexMathThemeData(
     theme.codeBackground,
   );
   return TexMathThemeData(
-    foreground: theme.foreground,
+    foreground: foreground ?? theme.foreground,
     accent: theme.accent,
     error: errorColor,
     muted: theme.muted,
@@ -231,25 +232,16 @@ ValueChanged<String>? resolveMathLinkTapCallback({
   if (isInsideMarkdownLink) {
     return null;
   }
-  final MarkdownLinkTapCallback? onTapLink = delegates.onTapLink;
-  final MarkdownWebLinkCallback? onOpenWebLink = delegates.onOpenWebLink;
-  if (onTapLink == null && onOpenWebLink == null) {
+  if (delegates.onTapLink == null && delegates.onOpenWebLink == null) {
     return null;
   }
   return (String destination) {
-    final String normalized = MarkdownBuilderDelegates.normalizeUrlDestination(
-      destination,
+    activateMarkdownLink(
+      destination: destination,
+      delegates: delegates,
+      urlPolicy: urlPolicy,
+      controller: null,
     );
-    if (!isMarkdownLinkAllowed(normalized, urlPolicy, delegates.linkFilter)) {
-      return;
-    }
-    onTapLink?.call(normalized, null);
-    if (onOpenWebLink != null) {
-      final Uri? parsed = markdownWebUri(normalized);
-      if (parsed != null) {
-        onOpenWebLink(parsed);
-      }
-    }
   };
 }
 
@@ -591,21 +583,26 @@ Widget buildBuiltInMathBlockWidget({
   required MarkdownBuilderDelegates delegates,
   required MarkdownUrlPolicy urlPolicy,
   bool? hasAncestorSelection,
+  bool isInsideLinkTarget = false,
 }) {
   final bool resolvedSelection =
       hasAncestorSelection ?? (SelectionContainer.maybeOf(context) != null);
+  final Color foregroundColor = isInsideLinkTarget
+      ? theme.effectiveLinkColor
+      : theme.foreground;
   final TexMathThemeData mathTheme = deriveTexMathThemeData(
     theme,
     fontSize: theme.fontSize,
+    foreground: foregroundColor,
   );
   final ValueChanged<String>? onInternalLinkTap = resolveMathLinkTapCallback(
-    isInsideMarkdownLink: false,
+    isInsideMarkdownLink: isInsideLinkTarget,
     delegates: delegates,
     urlPolicy: urlPolicy,
   );
   final String trimmedSource = node.latex.trim();
   final TextStyle displayStyle = TextStyle(
-    color: theme.foreground,
+    color: foregroundColor,
     fontSize: theme.fontSize,
   );
 
