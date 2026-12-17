@@ -277,15 +277,7 @@ ListNode _nestList(ListNode list, ListAncestry around) {
   if (out == null) {
     return list;
   }
-  return createFrozenListNode(
-    blockId: list.blockId,
-    ordered: list.ordered,
-    start: list.start,
-    tight: list.tight,
-    delimiter: list.delimiter,
-    items: freezeFreshList(out),
-    span: list.span,
-  );
+  return rebindFrozenListNode(list, items: freezeFreshList(out));
 }
 
 /// Returns [item] with its [ListItemNode.tight] override set to [itemTight]

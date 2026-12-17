@@ -71,6 +71,15 @@ final class ResolvedHtmlFragment {
   final HtmlTree? tree;
 }
 
+/// Package-internal: what the limits left out of [fragment] as a whole, in
+/// drawing order, apart from what the fragment's own nodes report through
+/// [MarkdownBlockNode.omissions].
+///
+/// A fragment's counted limits leave their counts on the tables and lists
+/// they cut, so a fragment whose conversion ran to its end reports nothing.
+List<MarkdownOmission> omissionsOfFragment(ResolvedHtmlFragment fragment) =>
+    const <MarkdownOmission>[];
+
 bool _anyHeadingGroupSlugTextWritten = false;
 final Expando<String> _headingGroupSlugTextExpando = Expando<String>(
   'HeadingGroupSlugText',
@@ -2821,10 +2830,36 @@ final class _ParsedCell {
   final SourceSpan span;
 }
 
+/// A `th` or `td` element of a kept table row, with the spans the grid
+/// places it by.
+///
+/// The converter converts the cell into [converted] only when the grid
+/// places it within the column cap, so a cell past the cap costs no
+/// conversion and takes no block or inline budget.
+final class _TableCellEntry {
+  _TableCellEntry({
+    required this.element,
+    required this.colspan,
+    required this.rowspan,
+    required this.isTh,
+  });
+
+  final HtmlElement element;
+  final int colspan;
+  final int rowspan;
+  final bool isTh;
+
+  /// Whether the grid placed this cell within the column cap.
+  bool placed = false;
+
+  /// The cell's converted content, set for a [placed] cell.
+  _ParsedCell? converted;
+}
+
 final class _ParsedRow {
   const _ParsedRow(this.cells);
 
-  final List<_ParsedCell> cells;
+  final List<_TableCellEntry> cells;
 }
 
 /// The one mapping from ranges of an HTML block's trimmed literal to source
@@ -4000,14 +4035,10 @@ final class _HtmlAstBuilder {
         children: rawBlockQuoteChildren(node),
         span: node.span,
       ),
-      ListNode() => createFrozenListNode(
+      ListNode() => rebindFrozenListNode(
+        node,
         blockId: newId,
-        ordered: node.ordered,
-        start: node.start,
-        tight: node.tight,
-        delimiter: node.delimiter,
         items: rawListItems(node),
-        span: node.span,
       ),
       TableNode() => rebindFrozenTable(
         node,
@@ -4793,17 +4824,12 @@ final class _HtmlAstBuilder {
         if (first is! ListItemNode) {
           return null;
         }
-        return createFrozenListNode(
-          blockId: block.blockId,
-          ordered: block.ordered,
-          start: block.start,
-          tight: block.tight,
-          delimiter: block.delimiter,
+        return rebindFrozenListNode(
+          block,
           items: freezeFreshList<ListItemNode>(<ListItemNode>[
             first,
             ...items.skip(1),
           ]),
-          span: block.span,
         );
       }(),
       ListItemNode() => () {
@@ -5617,11 +5643,26 @@ final class _HtmlAstBuilder {
     HtmlElement elem, {
     required String idPrefix,
   }) {
-    if (_listItemCount >= budgets.maxHtmlListItems || !_canAddBlock) {
+    if (!_canAddBlock) {
       return null;
     }
     final bool ordered =
         _enclosingListOrdered.isNotEmpty && _enclosingListOrdered.last;
+    if (_listItemCount >= budgets.maxHtmlListItems) {
+      // The item is past the fragment's cap: its one-item list keeps the
+      // count with no item, and the item's content is not converted.
+      _blockCount++;
+      return createFrozenListNode(
+        blockId: _nextNestedBlockId(idPrefix),
+        ordered: ordered,
+        start: 1,
+        tight: true,
+        delimiter: ordered ? '.' : '-',
+        items: emptyFrozenListItemList,
+        span: _spanForElement(elem),
+        omittedItemCount: 1,
+      );
+    }
     if (ordered) {
       if (++_olDepth > _maxOlDepth) {
         _maxOlDepth = _olDepth;
@@ -5876,9 +5917,17 @@ final class _HtmlAstBuilder {
 
     final List<_ConvertedListItem> convertedItems = <_ConvertedListItem>[];
     bool allTight = true;
+    int omittedItemCount = 0;
 
-    for (final _PendingListItem rawItem in pendingItems) {
-      if (_listItemCount >= budgets.maxHtmlListItems || !_canAddBlock) {
+    for (int p = 0; p < pendingItems.length; p++) {
+      final _PendingListItem rawItem = pendingItems[p];
+      if (_listItemCount >= budgets.maxHtmlListItems) {
+        // The cap counts items across the fragment. Each item past it is
+        // counted and not converted, nor is the bare content attached to it.
+        omittedItemCount = pendingItems.length - p;
+        break;
+      }
+      if (!_canAddBlock) {
         break;
       }
       _listItemCount++;
@@ -5919,7 +5968,7 @@ final class _HtmlAstBuilder {
       _ulDepth--;
     }
 
-    if (convertedItems.isEmpty || !_canAddBlock) {
+    if ((convertedItems.isEmpty && omittedItemCount == 0) || !_canAddBlock) {
       return;
     }
 
@@ -5942,7 +5991,9 @@ final class _HtmlAstBuilder {
       );
     }
 
-    if (finalItems.isEmpty || !_canAddBlock) {
+    // A list whose items were all omitted is kept with no item, so its
+    // count has a node to stay on.
+    if ((finalItems.isEmpty && omittedItemCount == 0) || !_canAddBlock) {
       return;
     }
     _blockCount++;
@@ -5953,8 +6004,11 @@ final class _HtmlAstBuilder {
         start: start,
         tight: allTight,
         delimiter: ordered ? '.' : '-',
-        items: freezeFreshList<ListItemNode>(finalItems),
+        items: finalItems.isEmpty
+            ? emptyFrozenListItemList
+            : freezeFreshList<ListItemNode>(finalItems),
         span: _spanForElement(elem),
+        omittedItemCount: omittedItemCount,
       ),
     );
   }
@@ -6254,7 +6308,12 @@ final class _HtmlAstBuilder {
     final List<List<_ParsedRow>> bodyGroups = <List<_ParsedRow>>[];
     final List<List<_ParsedRow>> tfootGroups = <List<_ParsedRow>>[];
     final List<_ParsedRow> implicitBodyRows = <_ParsedRow>[];
-    final List<_ParsedCell> looseCells = <_ParsedCell>[];
+    final List<_TableCellEntry> looseCells = <_TableCellEntry>[];
+    // The captions and kept cells in tree order: each is converted in this
+    // order once the grid has placed the cells, a caption when [cell] is
+    // null and a cell only when the grid placed it.
+    final List<({HtmlElement element, _TableCellEntry? cell})> conversions =
+        <({HtmlElement element, _TableCellEntry? cell})>[];
 
     int totalRows = 0;
     int omittedRowCount = 0;
@@ -6263,7 +6322,7 @@ final class _HtmlAstBuilder {
     void flushLooseCells(List<_ParsedRow> target) {
       if (looseCells.isNotEmpty) {
         if (totalRows < maxRows) {
-          target.add(_ParsedRow(List<_ParsedCell>.of(looseCells)));
+          target.add(_ParsedRow(List<_TableCellEntry>.of(looseCells)));
           totalRows++;
         } else {
           omittedRowCount++;
@@ -6284,14 +6343,27 @@ final class _HtmlAstBuilder {
       }
     }
 
-    _ParsedCell buildParsedCell(
-      List<HtmlNode> cellNodes, {
-      required TableAlignment alignment,
-      required int colspan,
-      required int rowspan,
-      required bool isTh,
-      required SourceSpan span,
-    }) {
+    // A cell of a kept row, recorded for the grid and queued for conversion
+    // in tree order.
+    _TableCellEntry recordCell(HtmlElement cellElem) {
+      final _TableCellEntry entry = _TableCellEntry(
+        element: cellElem,
+        colspan: _parseColspan(
+          cellElem.attr('colspan'),
+          remainingCols: maxColspan,
+          maxColspan: maxColspan,
+        ),
+        rowspan: _parseRowspan(cellElem.attr('rowspan')),
+        isTh: _nameOf(cellElem) == 'th',
+      );
+      conversions.add((element: cellElem, cell: entry));
+      return entry;
+    }
+
+    _ParsedCell convertCell(_TableCellEntry entry) {
+      final HtmlElement cellElem = entry.element;
+      final List<HtmlNode> cellNodes = cellElem.children;
+      final SourceSpan span = _spanForElement(cellElem);
       final List<MarkdownBlockNode> blocks =
           (_containsBlockElement(cellNodes) || _isWholeDisplayMath(cellNodes))
           ? _convertBlockChildren(cellNodes, idPrefix: idPrefix)
@@ -6304,10 +6376,10 @@ final class _HtmlAstBuilder {
       return _ParsedCell(
         children: inlines,
         blocks: blocks,
-        alignment: alignment,
-        colspan: colspan,
-        rowspan: rowspan,
-        isTh: isTh,
+        alignment: _elemAlignment(cellElem),
+        colspan: entry.colspan,
+        rowspan: entry.rowspan,
+        isTh: entry.isTh,
         span: span,
       );
     }
@@ -6316,9 +6388,6 @@ final class _HtmlAstBuilder {
     // ([_isRowFiller]), so the row walk converts each cell where it meets it
     // and skips every other child.
     bool trWouldProduceRow(HtmlElement trElem) {
-      if (maxColsBudget <= 0) {
-        return false;
-      }
       for (final HtmlNode child in trElem.children) {
         if (child is HtmlElement && _isTableCellElement(child)) {
           return true;
@@ -6328,33 +6397,17 @@ final class _HtmlAstBuilder {
       return false;
     }
 
+    // Every cell of the row is recorded, past the column cap too: the grid
+    // places the cells, rowspans from earlier rows included, before the cap
+    // applies, and the widest placed row gives the omitted column count.
     _ParsedRow? parseTr(HtmlElement trElem) {
-      final List<_ParsedCell> cells = <_ParsedCell>[];
-      int rowColCount = 0;
+      final List<_TableCellEntry> cells = <_TableCellEntry>[];
       for (final HtmlNode child in trElem.children) {
         if (child is! HtmlElement || !_isTableCellElement(child)) {
           assert(_isRowFiller(child), 'a row holds cells and fillers alone');
           continue;
         }
-        if (rowColCount >= maxColsBudget) {
-          continue;
-        }
-        final int colspan = _parseColspan(
-          child.attr('colspan'),
-          remainingCols: maxColspan,
-          maxColspan: maxColspan,
-        );
-        cells.add(
-          buildParsedCell(
-            child.children,
-            alignment: _elemAlignment(child),
-            colspan: colspan,
-            rowspan: _parseRowspan(child.attr('rowspan')),
-            isTh: _nameOf(child) == 'th',
-            span: _spanForElement(child),
-          ),
-        );
-        rowColCount += colspan;
+        cells.add(recordCell(child));
       }
       return cells.isEmpty ? null : _ParsedRow(cells);
     }
@@ -6381,23 +6434,8 @@ final class _HtmlAstBuilder {
           }
         } else if (_nameOf(child) == 'th' || _nameOf(child) == 'td') {
           if (totalRows < maxRows) {
-            if (looseCells.length < maxColsBudget) {
-              looseCells.add(
-                buildParsedCell(
-                  child.children,
-                  alignment: _elemAlignment(child),
-                  colspan: _parseColspan(
-                    child.attr('colspan'),
-                    remainingCols: maxColspan,
-                    maxColspan: maxColspan,
-                  ),
-                  rowspan: _parseRowspan(child.attr('rowspan')),
-                  isTh: _nameOf(child) == 'th',
-                  span: _spanForElement(child),
-                ),
-              );
-            }
-          } else if (maxColsBudget > 0) {
+            looseCells.add(recordCell(child));
+          } else {
             pendingOmittedLooseCells = true;
           }
         }
@@ -6416,13 +6454,7 @@ final class _HtmlAstBuilder {
         switch (_nameOf(child)) {
           case 'caption':
             if (keepCaptions) {
-              final List<MarkdownBlockNode> capBlocks = _convertBlockChildren(
-                child.children,
-                idPrefix: idPrefix,
-              );
-              if (capBlocks.isNotEmpty) {
-                captions.add(capBlocks);
-              }
+              conversions.add((element: child, cell: null));
             }
           case 'colgroup':
           case 'col':
@@ -6451,23 +6483,8 @@ final class _HtmlAstBuilder {
           case 'th':
           case 'td':
             if (totalRows < maxRows) {
-              if (looseCells.length < maxColsBudget) {
-                looseCells.add(
-                  buildParsedCell(
-                    child.children,
-                    alignment: _elemAlignment(child),
-                    colspan: _parseColspan(
-                      child.attr('colspan'),
-                      remainingCols: maxColspan,
-                      maxColspan: maxColspan,
-                    ),
-                    rowspan: _parseRowspan(child.attr('rowspan')),
-                    isTh: _nameOf(child) == 'th',
-                    span: _spanForElement(child),
-                  ),
-                );
-              }
-            } else if (maxColsBudget > 0) {
+              looseCells.add(recordCell(child));
+            } else {
               pendingOmittedLooseCells = true;
             }
           default:
@@ -6484,18 +6501,18 @@ final class _HtmlAstBuilder {
       theadRowCount += g.length;
     }
 
-    final List<HtmlTableRawGroup<_ParsedCell>> rawGroups =
-        <HtmlTableRawGroup<_ParsedCell>>[
+    final List<HtmlTableRawGroup<_TableCellEntry>> rawGroups =
+        <HtmlTableRawGroup<_TableCellEntry>>[
           for (final List<_ParsedRow> group in <List<_ParsedRow>>[
             ...theadGroups,
             ...bodyGroups,
             ...tfootGroups,
           ])
-            HtmlTableRawGroup<_ParsedCell>(
-              rows: <List<({_ParsedCell cell, int colspan, int rowspan})>>[
+            HtmlTableRawGroup<_TableCellEntry>(
+              rows: <List<({_TableCellEntry cell, int colspan, int rowspan})>>[
                 for (final _ParsedRow row in group)
-                  <({_ParsedCell cell, int colspan, int rowspan})>[
-                    for (final _ParsedCell cell in row.cells)
+                  <({_TableCellEntry cell, int colspan, int rowspan})>[
+                    for (final _TableCellEntry cell in row.cells)
                       (
                         cell: cell,
                         colspan: cell.colspan,
@@ -6506,11 +6523,34 @@ final class _HtmlAstBuilder {
             ),
         ];
 
-    final HtmlTableGrid<_ParsedCell> grid = buildHtmlTableGrid<_ParsedCell>(
-      rawGroups,
-      maxColumns: maxColsBudget,
-    );
+    final HtmlTableGrid<_TableCellEntry> grid =
+        buildHtmlTableGrid<_TableCellEntry>(
+          rawGroups,
+          maxColumns: maxColsBudget,
+        );
     final int maxCols = grid.columnCount;
+    final int omittedColumnCount = grid.omittedColumnCount;
+    for (final List<HtmlTablePlacedCell<_TableCellEntry>> placedRow
+        in grid.rows) {
+      for (final HtmlTablePlacedCell<_TableCellEntry> p in placedRow) {
+        p.cell.placed = true;
+      }
+    }
+    for (final ({HtmlElement element, _TableCellEntry? cell}) conversion
+        in conversions) {
+      final _TableCellEntry? cell = conversion.cell;
+      if (cell == null) {
+        final List<MarkdownBlockNode> capBlocks = _convertBlockChildren(
+          conversion.element.children,
+          idPrefix: idPrefix,
+        );
+        if (capBlocks.isNotEmpty) {
+          captions.add(capBlocks);
+        }
+      } else if (cell.placed) {
+        cell.converted = convertCell(cell);
+      }
+    }
     final List<List<MarkdownBlockNode>> frozenCaptions = captions.isEmpty
         ? const <List<MarkdownBlockNode>>[]
         : freezeFreshList<List<MarkdownBlockNode>>(captions);
@@ -6524,7 +6564,11 @@ final class _HtmlAstBuilder {
     }
 
     if (maxCols == 0) {
-      if (frozenCaptions.isNotEmpty) {
+      // A table whose caps leave no cell keeps its captions and counts; one
+      // with neither is no table.
+      if (frozenCaptions.isNotEmpty ||
+          omittedRowCount > 0 ||
+          omittedColumnCount > 0) {
         return createFrozenTableNode(
           blockId: _nextNestedBlockId(idPrefix),
           alignments: const <TableAlignment>[],
@@ -6533,6 +6577,7 @@ final class _HtmlAstBuilder {
           captions: frozenCaptions,
           span: _spanForElement(tableElem),
           omittedRowCount: omittedRowCount,
+          omittedColumnCount: omittedColumnCount,
           holdsBlocks: captionsHoldBlocks,
         );
       }
@@ -6544,11 +6589,12 @@ final class _HtmlAstBuilder {
     if (theadRowCount > 0) {
       promoteFirstRowToHeaders = true;
     } else if (grid.rows.isNotEmpty) {
-      final List<HtmlTablePlacedCell<_ParsedCell>> firstRow = grid.rows.first;
+      final List<HtmlTablePlacedCell<_TableCellEntry>> firstRow =
+          grid.rows.first;
       promoteFirstRowToHeaders =
           firstRow.isNotEmpty &&
           firstRow.every(
-            (HtmlTablePlacedCell<_ParsedCell> p) =>
+            (HtmlTablePlacedCell<_TableCellEntry> p) =>
                 p.cell.isTh && p.rowspan == 1,
           );
     } else {
@@ -6558,7 +6604,7 @@ final class _HtmlAstBuilder {
     bool hasRowSpans = false;
     bool holdsBlocks = captionsHoldBlocks;
     List<TableCellNode> materializeRow(
-      List<HtmlTablePlacedCell<_ParsedCell>> placedRow, {
+      List<HtmlTablePlacedCell<_TableCellEntry>> placedRow, {
       required bool boldTh,
       required bool forceHeaderFlag,
       required bool clampRowspanToOne,
@@ -6567,8 +6613,8 @@ final class _HtmlAstBuilder {
         maxCols,
         _emptyFrozenTableCell,
       );
-      for (final HtmlTablePlacedCell<_ParsedCell> p in placedRow) {
-        final _ParsedCell cell = p.cell;
+      for (final HtmlTablePlacedCell<_TableCellEntry> p in placedRow) {
+        final _ParsedCell cell = p.cell.converted!;
         final bool isHeaderCell = forceHeaderFlag || cell.isTh;
         final int effectiveRowspan = clampRowspanToOne ? 1 : p.rowspan;
         if (effectiveRowspan > 1) {
@@ -6660,6 +6706,7 @@ final class _HtmlAstBuilder {
       captions: frozenCaptions,
       span: _spanForElement(tableElem),
       omittedRowCount: omittedRowCount,
+      omittedColumnCount: omittedColumnCount,
       hasRowSpans: hasRowSpans,
       holdsBlocks: holdsBlocks,
     );
@@ -9682,14 +9729,9 @@ rebindCarriedHtmlFragmentHeadings(
         }
         return outItems == null
             ? block
-            : createFrozenListNode(
-                blockId: block.blockId,
-                ordered: block.ordered,
-                start: block.start,
-                tight: block.tight,
-                delimiter: block.delimiter,
+            : rebindFrozenListNode(
+                block,
                 items: freezeFreshList<ListItemNode>(outItems),
-                span: block.span,
               );
       }(),
       ListItemNode() => () {

@@ -117,7 +117,9 @@ final List<List<TableCellNode>> emptyFrozenTableRowList =
 final List<TableAlignment> _emptyFrozenTableAlignments =
     UnmodifiableListView<TableAlignment>(<TableAlignment>[]);
 
-final List<ListItemNode> _emptyFrozenListItems =
+/// Shared empty unmodifiable list item list preserving a uniform backing list
+/// type.
+final List<ListItemNode> emptyFrozenListItemList =
     UnmodifiableListView<ListItemNode>(<ListItemNode>[]);
 
 final List<DefinitionGroup> _emptyFrozenDefGroups =
@@ -443,6 +445,99 @@ enum MarkdownTextStyle {
   rendered,
 }
 
+/// The limit behind a [MarkdownOmission].
+///
+/// The six kinds cover every limit that leaves content out; a limit that
+/// keeps content in another shape, such as an HTML depth bound or a Markdown
+/// table cap, leaves nothing out and has no kind. A kind added later breaks
+/// a `switch` over every kind, so such a switch should have a default arm.
+enum MarkdownOmissionKind {
+  /// HTML table rows past `MarkdownBudgets.maxHtmlTableRows`; counted.
+  htmlTableRows,
+
+  /// HTML table grid columns past `MarkdownBudgets.maxHtmlTableColumns`;
+  /// counted.
+  htmlTableColumns,
+
+  /// HTML `<li>` elements past `MarkdownBudgets.maxHtmlListItems`; counted.
+  htmlListItems,
+
+  /// The rest of an HTML block's conversion after
+  /// `MarkdownBudgets.maxHtmlBlocks` or `MarkdownBudgets.maxHtmlInlines`
+  /// stopped it; not counted.
+  htmlBlockRest,
+
+  /// Frontmatter entries past the 1,024 entries a frontmatter block keeps;
+  /// counted.
+  frontmatterEntries,
+
+  /// The rest of the document after `MarkdownBudgets.maxBlocks`, or the rest
+  /// of an HTML export after `MarkdownBudgets.maxOutputBytes`; not counted.
+  documentRest,
+}
+
+/// What a content-dropping limit left out, with the words that say so.
+///
+/// A node reports its omissions through [MarkdownBlockNode.omissions] in
+/// drawing order. The words are English; a host that words them otherwise
+/// passes a [MarkdownOmissionText].
+@immutable
+final class MarkdownOmission {
+  /// Creates a [MarkdownOmission] of [kind] that left out [count] rows,
+  /// columns, items or entries.
+  const MarkdownOmission({required this.kind, this.count = 0});
+
+  /// The limit that left the content out.
+  final MarkdownOmissionKind kind;
+
+  /// The rows, columns, items or entries left out, for the counted kinds;
+  /// `0` for [MarkdownOmissionKind.htmlBlockRest] and
+  /// [MarkdownOmissionKind.documentRest].
+  final int count;
+
+  /// What was left out, as a reader hears it: `2 more rows omitted`,
+  /// `1 more item omitted`, `the rest of this HTML block is omitted`.
+  String get description => switch (kind) {
+    MarkdownOmissionKind.htmlTableRows =>
+      '$count more ${count == 1 ? 'row' : 'rows'} omitted',
+    MarkdownOmissionKind.htmlTableColumns =>
+      '$count more ${count == 1 ? 'column' : 'columns'} omitted',
+    MarkdownOmissionKind.htmlListItems =>
+      '$count more ${count == 1 ? 'item' : 'items'} omitted',
+    MarkdownOmissionKind.htmlBlockRest =>
+      'the rest of this HTML block is omitted',
+    MarkdownOmissionKind.frontmatterEntries =>
+      '$count more frontmatter ${count == 1 ? 'entry' : 'entries'} omitted',
+    MarkdownOmissionKind.documentRest => 'the rest of the document is omitted',
+  };
+
+  /// The notice the outputs write: an ellipsis (`U+2026`), a space and
+  /// [description].
+  String get notice => '\u2026 $description';
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is MarkdownOmission && kind == other.kind && count == other.count;
+
+  @override
+  int get hashCode => Object.hash(kind, count);
+
+  @override
+  String toString() => 'MarkdownOmission(${kind.name}, count: $count)';
+}
+
+/// Words a host gives an [omission] in place of [MarkdownOmission.notice].
+typedef MarkdownOmissionText = String Function(MarkdownOmission omission);
+
+/// Package-internal: the text an output writes for [omission], [custom]'s
+/// words when a host gives them and [MarkdownOmission.notice] otherwise.
+@internal
+String formatOmission(
+  MarkdownOmission omission,
+  MarkdownOmissionText? custom,
+) => custom != null ? custom(omission) : omission.notice;
+
 /// Parsed document frontmatter extracted from leading YAML (`---`) or TOML
 /// (`+++`) blocks.
 @immutable
@@ -452,6 +547,7 @@ final class MarkdownFrontmatter {
     required this.raw,
     this.format = 'yaml',
     Map<String, Object?> entries = const <String, Object?>{},
+    this.omittedEntryCount = 0,
     // ignore: prefer_initializing_formals
   }) : _entries = entries;
 
@@ -471,6 +567,15 @@ final class MarkdownFrontmatter {
   /// Parsed top-level structured scalar, list, and map entries.
   Map<String, Object?> get entries => _asUnmodifiableMapView(_entries);
 
+  /// The entries left out of [entries] past the 1,024 entries one
+  /// frontmatter block keeps, counted as the budget counts kept ones: a new
+  /// key, a sequence or array element, and a TOML `[[table]]` element.
+  ///
+  /// A repeated key that replaces a kept one is no entry. `0` when every
+  /// entry was kept, and when the parse fell back to no [entries] at all,
+  /// since [raw] then holds the whole text.
+  final int omittedEntryCount;
+
   /// Looks up a scalar or structured entry by [key].
   Object? operator [](String key) => _entries[key];
 
@@ -480,14 +585,18 @@ final class MarkdownFrontmatter {
       other is MarkdownFrontmatter &&
           format == other.format &&
           raw == other.raw &&
+          omittedEntryCount == other.omittedEntryCount &&
           _deepMapEquals(_entries, other._entries);
 
   @override
-  int get hashCode => Object.hash(format, raw, _deepMapHash(_entries));
+  int get hashCode =>
+      Object.hash(format, raw, omittedEntryCount, _deepMapHash(_entries));
 
   @override
-  String toString() =>
-      'MarkdownFrontmatter(format: $format, entries: ${_entries.length})';
+  String toString() => omittedEntryCount == 0
+      ? 'MarkdownFrontmatter(format: $format, entries: ${_entries.length})'
+      : 'MarkdownFrontmatter(format: $format, entries: ${_entries.length}, '
+            'omitted: $omittedEntryCount)';
 }
 
 /// Heading entry in a document outline with resolved anchor slug and line.
@@ -1519,6 +1628,15 @@ sealed class MarkdownBlockNode {
 
   int _computeContentHash();
 
+  /// What the limits left out of this node, in the order the outputs draw
+  /// their notices; empty when nothing was left out.
+  ///
+  /// A [TableNode] reports its omitted rows, then its omitted columns; a
+  /// [ListNode] its omitted items; a [FrontmatterNode] its omitted entries.
+  /// An [HtmlBlockNode] answers from its resolved fragment, resolving it as
+  /// [HtmlBlockNode.resolvedBlocks] does. The list is unmodifiable.
+  List<MarkdownOmission> get omissions => const <MarkdownOmission>[];
+
   /// Extracts normalized plain text representation of this block.
   String toPlainText();
 
@@ -1553,6 +1671,25 @@ final class FrontmatterNode extends MarkdownBlockNode {
 
   /// Structured key/value entries extracted from frontmatter.
   Map<String, Object?> get entries => frontmatter.entries;
+
+  /// The entries left out of [entries] past the frontmatter entry budget,
+  /// as [MarkdownFrontmatter.omittedEntryCount] counts them.
+  int get omittedEntryCount => frontmatter.omittedEntryCount;
+
+  /// One [MarkdownOmissionKind.frontmatterEntries] omission when
+  /// [omittedEntryCount] is not `0`.
+  @override
+  List<MarkdownOmission> get omissions {
+    final int omitted = frontmatter.omittedEntryCount;
+    return omitted == 0
+        ? const <MarkdownOmission>[]
+        : List<MarkdownOmission>.unmodifiable(<MarkdownOmission>[
+            MarkdownOmission(
+              kind: MarkdownOmissionKind.frontmatterEntries,
+              count: omitted,
+            ),
+          ]);
+  }
 
   @override
   int _computeContentHash() =>
@@ -2283,6 +2420,7 @@ final class ListNode extends MarkdownBlockNode {
     super.span,
     // ignore: prefer_initializing_formals
   }) : _items = items,
+       _omittedItemCount = 0,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
        _frozen = false;
@@ -2295,8 +2433,10 @@ final class ListNode extends MarkdownBlockNode {
     required this.delimiter,
     required List<ListItemNode> items,
     required super.span,
+    required int omittedItemCount,
     super.contentIdentity,
   }) : _items = items,
+       _omittedItemCount = omittedItemCount,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
        _frozen = true;
@@ -2309,10 +2449,12 @@ final class ListNode extends MarkdownBlockNode {
     required this.delimiter,
     required List<ListItemNode> items,
     required super.span,
+    required int omittedItemCount,
     required int childOffsetDelta,
     required int childLineDelta,
     super.contentIdentity,
   }) : _items = items,
+       _omittedItemCount = omittedItemCount,
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
        _frozen = false;
@@ -2330,9 +2472,31 @@ final class ListNode extends MarkdownBlockNode {
   final String delimiter;
 
   final List<ListItemNode> _items;
+  final int _omittedItemCount;
   final int _childOffsetDelta;
   final int _childLineDelta;
   final bool _frozen;
+
+  /// Number of HTML `<li>` elements of this list omitted past
+  /// `MarkdownBudgets.maxHtmlListItems` (`0` when none were omitted).
+  ///
+  /// The cap counts items across one HTML fragment, so a list after one
+  /// that reached it holds no [items] and counts all of its own. Content
+  /// written between an omitted `<li>` and the next is omitted with it.
+  /// A Markdown list never omits items.
+  int get omittedItemCount => _omittedItemCount;
+
+  /// One [MarkdownOmissionKind.htmlListItems] omission when
+  /// [omittedItemCount] is not `0`.
+  @override
+  List<MarkdownOmission> get omissions => _omittedItemCount == 0
+      ? const <MarkdownOmission>[]
+      : List<MarkdownOmission>.unmodifiable(<MarkdownOmission>[
+          MarkdownOmission(
+            kind: MarkdownOmissionKind.htmlListItems,
+            count: _omittedItemCount,
+          ),
+        ]);
 
   /// Ordered items belonging to this list.
   List<ListItemNode> get items {
@@ -2361,6 +2525,9 @@ final class ListNode extends MarkdownBlockNode {
     h = _hashCombine(h, tight ? 1 : 0);
     h = _hashCombine(h, delimiter.hashCode);
     h = _hashCombine(h, _blocksContentHash(_items));
+    if (_omittedItemCount != 0) {
+      h = _hashCombine(h, 59 ^ _omittedItemCount);
+    }
     return _hashFinish(h);
   }
 
@@ -2399,6 +2566,7 @@ final class ListNode extends MarkdownBlockNode {
         delimiter: delimiter,
         items: _items,
         span: span._shiftNonZero(offsetDelta, lineDelta),
+        omittedItemCount: _omittedItemCount,
         childOffsetDelta: _childOffsetDelta + offsetDelta,
         childLineDelta: _childLineDelta + lineDelta,
         contentIdentity: id,
@@ -2420,6 +2588,7 @@ final class ListNode extends MarkdownBlockNode {
         start != other.start ||
         tight != other.tight ||
         delimiter != other.delimiter ||
+        _omittedItemCount != other._omittedItemCount ||
         !_sameHtmlInheritedContext(this, other)) {
       return false;
     }
@@ -2442,6 +2611,7 @@ final class ListNode extends MarkdownBlockNode {
         start,
         tight,
         delimiter,
+        _omittedItemCount,
         Object.hashAll(resolved),
       ),
       this,
@@ -2664,7 +2834,7 @@ final class TableNode extends MarkdownBlockNode {
        _headers = headers,
        _rows = rows,
        _captions = captions,
-       _omittedRowCount = 0,
+       _omissions = _TableOmissions.none,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
        _flags = _tableFactsUnrecordedBit;
@@ -2679,13 +2849,13 @@ final class TableNode extends MarkdownBlockNode {
     List<List<MarkdownBlockNode>> captions = const <List<MarkdownBlockNode>>[],
     required super.span,
     required int facts,
-    int omittedRowCount = 0,
+    required _TableOmissions omissions,
     super.contentIdentity,
   }) : _alignments = alignments,
        _headers = headers,
        _rows = rows,
        _captions = captions,
-       _omittedRowCount = omittedRowCount,
+       _omissions = omissions,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
        _flags = _tableFrozenBit | facts;
@@ -2703,13 +2873,13 @@ final class TableNode extends MarkdownBlockNode {
     required int childOffsetDelta,
     required int childLineDelta,
     required int flags,
-    int omittedRowCount = 0,
+    required _TableOmissions omissions,
     super.contentIdentity,
   }) : _alignments = alignments,
        _headers = headers,
        _rows = rows,
        _captions = captions,
-       _omittedRowCount = omittedRowCount,
+       _omissions = omissions,
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
        _flags = flags;
@@ -2729,7 +2899,7 @@ final class TableNode extends MarkdownBlockNode {
        _headers = source._headers,
        _rows = source._rows,
        _captions = source._captions,
-       _omittedRowCount = source._omittedRowCount,
+       _omissions = source._omissions,
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
        _flags = source._flags,
@@ -2739,7 +2909,7 @@ final class TableNode extends MarkdownBlockNode {
   final List<TableCellNode> _headers;
   final List<List<TableCellNode>> _rows;
   final List<List<MarkdownBlockNode>> _captions;
-  final int _omittedRowCount;
+  final _TableOmissions _omissions;
   final int _childOffsetDelta;
   final int _childLineDelta;
 
@@ -2760,7 +2930,36 @@ final class TableNode extends MarkdownBlockNode {
 
   /// Number of trailing rows omitted after reaching
   /// `MarkdownBudgets.maxHtmlTableRows` (`0` when no rows were omitted).
-  int get omittedRowCount => _omittedRowCount;
+  int get omittedRowCount => _omissions.rows;
+
+  /// Number of grid columns omitted past `MarkdownBudgets.maxHtmlTableColumns`
+  /// (`0` when none were omitted).
+  ///
+  /// It counts grid columns, not cells: the widest kept row's width, with
+  /// each cell's `colspan` clamped by `MarkdownBudgets.maxHtmlColspan` alone
+  /// and the slots a `rowspan` from an earlier row covers, less the cap.
+  int get omittedColumnCount => _omissions.columns;
+
+  /// The omitted rows, then the omitted columns, each when not `0`.
+  @override
+  List<MarkdownOmission> get omissions {
+    final _TableOmissions counts = _omissions;
+    if (counts.rows == 0 && counts.columns == 0) {
+      return const <MarkdownOmission>[];
+    }
+    return List<MarkdownOmission>.unmodifiable(<MarkdownOmission>[
+      if (counts.rows != 0)
+        MarkdownOmission(
+          kind: MarkdownOmissionKind.htmlTableRows,
+          count: counts.rows,
+        ),
+      if (counts.columns != 0)
+        MarkdownOmission(
+          kind: MarkdownOmissionKind.htmlTableColumns,
+          count: counts.columns,
+        ),
+    ]);
+  }
 
   /// Column alignment specifications from the delimiter row.
   List<TableAlignment> get alignments =>
@@ -2865,8 +3064,10 @@ final class TableNode extends MarkdownBlockNode {
         h = _hashCombine(h, _blocksContentHash(_captions[c]));
       }
     }
-    if (_omittedRowCount != 0) {
-      h = _hashCombine(h, _omittedRowCount);
+    final _TableOmissions omitted = _omissions;
+    if (omitted.rows != 0 || omitted.columns != 0) {
+      h = _hashCombine(h, omitted.rows);
+      h = _hashCombine(h, 53 ^ omitted.columns);
     }
     return _hashFinish(h);
   }
@@ -2972,7 +3173,7 @@ final class TableNode extends MarkdownBlockNode {
         (this is _HtmlTableNode) != (other is _HtmlTableNode) ||
         blockId != other.blockId ||
         span != other.span ||
-        _omittedRowCount != other._omittedRowCount ||
+        _omissions != other._omissions ||
         !_listEquals(_alignments, other._alignments) ||
         !_sameHtmlInheritedContext(this, other)) {
       return false;
@@ -2999,7 +3200,7 @@ final class TableNode extends MarkdownBlockNode {
     final int base = Object.hash(
       blockId,
       span,
-      _omittedRowCount,
+      _omissions,
       Object.hashAll(_alignments),
       Object.hashAll(resolvedHeaders),
       Object.hashAll(
@@ -3031,7 +3232,7 @@ final class _HtmlTableNode extends TableNode {
     required super.span,
     required this.rowScopes,
     required super.facts,
-    super.omittedRowCount,
+    required super.omissions,
     super.contentIdentity,
   }) : super._frozen();
 
@@ -3046,7 +3247,7 @@ final class _HtmlTableNode extends TableNode {
     required super.childLineDelta,
     required this.rowScopes,
     required super.flags,
-    super.omittedRowCount,
+    required super.omissions,
     super.contentIdentity,
   }) : super._shifted();
 
@@ -3111,6 +3312,38 @@ final class _HtmlTableNode extends TableNode {
 @pragma('vm:prefer-inline')
 Int32List? _tableRowScopesOf(TableNode table) =>
     table is _HtmlTableNode ? table.rowScopes : null;
+
+/// The rows and grid columns a [TableNode]'s HTML caps left out, held in
+/// one field so that a table with neither shares [none].
+@immutable
+final class _TableOmissions {
+  const _TableOmissions(this.rows, this.columns);
+
+  /// The counts [rows] and [columns], [none] when both are `0`.
+  factory _TableOmissions.of(int rows, int columns) {
+    assert(rows >= 0 && columns >= 0);
+    return rows == 0 && columns == 0 ? none : _TableOmissions(rows, columns);
+  }
+
+  /// No rows and no columns left out.
+  static const _TableOmissions none = _TableOmissions(0, 0);
+
+  /// The rows left out past `MarkdownBudgets.maxHtmlTableRows`.
+  final int rows;
+
+  /// The grid columns left out past `MarkdownBudgets.maxHtmlTableColumns`.
+  final int columns;
+
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is _TableOmissions &&
+          rows == other.rows &&
+          columns == other.columns;
+
+  @override
+  int get hashCode => Object.hash(rows, columns);
+}
 
 /// Thematic break (`<hr />`).
 final class ThematicBreakNode extends MarkdownBlockNode {
@@ -3447,6 +3680,12 @@ final class HtmlBlockNode extends MarkdownBlockNode {
   /// one built through the public constructor has by default, resolves with
   /// [SourceSpan.zero] children. Returned as an unmodifiable list.
   List<MarkdownBlockNode> get resolvedBlocks => _resolveFragment().blocks;
+
+  /// What the limits left out of this block's resolved fragment, resolving
+  /// it as [resolvedBlocks] does.
+  @override
+  List<MarkdownOmission> get omissions =>
+      omissionsOfFragment(_resolveFragment());
 
   ResolvedHtmlFragment _resolveFragment() {
     final ResolvedHtmlFragment? pre = _preResolved;
@@ -6991,6 +7230,11 @@ AlertNode createFrozenAlertNode({
   contentIdentity: contentIdentity,
 );
 
+/// Package-internal: builds a frozen [ListNode] over [items], which
+/// [omittedItemCount] items past `MarkdownBudgets.maxHtmlListItems` follow.
+///
+/// A list rebuilt from another goes through [rebindFrozenListNode], which
+/// keeps the source's count.
 ListNode createFrozenListNode({
   required String blockId,
   required bool ordered,
@@ -6999,6 +7243,7 @@ ListNode createFrozenListNode({
   required String delimiter,
   required List<ListItemNode> items,
   required SourceSpan span,
+  int omittedItemCount = 0,
   Object? contentIdentity,
 }) => ListNode._frozen(
   blockId: blockId,
@@ -7008,8 +7253,54 @@ ListNode createFrozenListNode({
   delimiter: delimiter,
   items: items,
   span: span,
+  omittedItemCount: omittedItemCount,
   contentIdentity: contentIdentity,
 );
+
+/// Package-internal helper copying [source] with every field it is not
+/// given, so a rebuilt list keeps its marker, tightness and omitted item
+/// count.
+///
+/// Without [items], a shifted [source] stays shifted; with them, the copy is
+/// frozen over [items]. A null [contentIdentity] gives the copy its own
+/// identity.
+ListNode rebindFrozenListNode(
+  ListNode source, {
+  String? blockId,
+  List<ListItemNode>? items,
+  SourceSpan? span,
+  Object? contentIdentity,
+}) {
+  final String resolvedId = blockId ?? source.blockId;
+  final SourceSpan resolvedSpan = span ?? source.span;
+  if (items == null &&
+      (source._childOffsetDelta != 0 || source._childLineDelta != 0)) {
+    return ListNode._shifted(
+      blockId: resolvedId,
+      ordered: source.ordered,
+      start: source.start,
+      tight: source.tight,
+      delimiter: source.delimiter,
+      items: source._items,
+      span: resolvedSpan,
+      omittedItemCount: source._omittedItemCount,
+      childOffsetDelta: source._childOffsetDelta,
+      childLineDelta: source._childLineDelta,
+      contentIdentity: contentIdentity,
+    );
+  }
+  return ListNode._frozen(
+    blockId: resolvedId,
+    ordered: source.ordered,
+    start: source.start,
+    tight: source.tight,
+    delimiter: source.delimiter,
+    items: items ?? source.items,
+    span: resolvedSpan,
+    omittedItemCount: source._omittedItemCount,
+    contentIdentity: contentIdentity,
+  );
+}
 
 const Object _unsetListItemTight = Object();
 
@@ -7207,6 +7498,7 @@ TableNode createFrozenTableNode({
   List<List<MarkdownBlockNode>> captions = const <List<MarkdownBlockNode>>[],
   required SourceSpan span,
   int omittedRowCount = 0,
+  int omittedColumnCount = 0,
   Object? contentIdentity,
   bool hasRowSpans = false,
   bool holdsBlocks = false,
@@ -7219,7 +7511,7 @@ TableNode createFrozenTableNode({
     captions: captions,
     span: span,
     facts: _tableFacts(hasRowSpans: hasRowSpans, holdsBlocks: holdsBlocks),
-    omittedRowCount: omittedRowCount,
+    omissions: _TableOmissions.of(omittedRowCount, omittedColumnCount),
     contentIdentity: contentIdentity,
   );
   assert(_tableFactsMatchCells(table));
@@ -7262,6 +7554,7 @@ TableNode createHtmlTableNode({
   required SourceSpan span,
   required Int32List? rowScopes,
   int omittedRowCount = 0,
+  int omittedColumnCount = 0,
   Object? contentIdentity,
   bool hasRowSpans = false,
   bool holdsBlocks = false,
@@ -7276,7 +7569,7 @@ TableNode createHtmlTableNode({
     span: span,
     rowScopes: rowScopes,
     facts: _tableFacts(hasRowSpans: hasRowSpans, holdsBlocks: holdsBlocks),
-    omittedRowCount: omittedRowCount,
+    omissions: _TableOmissions.of(omittedRowCount, omittedColumnCount),
     contentIdentity: contentIdentity,
   );
   assert(_tableFactsMatchCells(table));
@@ -7284,8 +7577,8 @@ TableNode createHtmlTableNode({
 }
 
 /// Package-internal helper copying [source] with every field it is not
-/// given, so a rebuilt table keeps its captions, omitted row count and, for an
-/// HTML table, its class and row scopes.
+/// given, so a rebuilt table keeps its captions, omitted row and column
+/// counts and, for an HTML table, its class and row scopes.
 ///
 /// With none of [headers], [rows], or [captions] given, a shifted [source]
 /// stays shifted; otherwise the copy is frozen and reads the fields it is not
@@ -7326,7 +7619,7 @@ TableNode rebindFrozenTable(
         childLineDelta: source._childLineDelta,
         rowScopes: source.rowScopes,
         flags: facts,
-        omittedRowCount: source._omittedRowCount,
+        omissions: source._omissions,
         contentIdentity: contentIdentity,
       );
     }
@@ -7340,7 +7633,7 @@ TableNode rebindFrozenTable(
       childOffsetDelta: source._childOffsetDelta,
       childLineDelta: source._childLineDelta,
       flags: facts,
-      omittedRowCount: source._omittedRowCount,
+      omissions: source._omissions,
       contentIdentity: contentIdentity,
     );
   }
@@ -7360,7 +7653,7 @@ TableNode rebindFrozenTable(
           span: resolvedSpan,
           rowScopes: source.rowScopes,
           facts: facts,
-          omittedRowCount: source._omittedRowCount,
+          omissions: source._omissions,
           contentIdentity: contentIdentity,
         )
       : TableNode._frozen(
@@ -7371,7 +7664,7 @@ TableNode rebindFrozenTable(
           captions: resolvedCaptions,
           span: resolvedSpan,
           facts: facts,
-          omittedRowCount: source._omittedRowCount,
+          omissions: source._omissions,
           contentIdentity: contentIdentity,
         );
   assert(_tableFactsMatchCells(table));
@@ -10322,6 +10615,9 @@ int _frontmatterMapHash(Map<Object?, Object?> map) {
 int _frontmatterContentHash(MarkdownFrontmatter fm) {
   int h = _hashCombine(fm.format.hashCode, fm.raw.hashCode);
   h = _hashCombine(h, _frontmatterMapHash(fm._entries));
+  if (fm.omittedEntryCount != 0) {
+    h = _hashCombine(h, fm.omittedEntryCount);
+  }
   return _hashFinish(h);
 }
 
@@ -10837,6 +11133,7 @@ bool _blockFieldsContentEqual(
           a.start == b.start &&
           a.tight == b.tight &&
           a.delimiter == b.delimiter &&
+          a._omittedItemCount == b._omittedItemCount &&
           blocksEq(a._items, b._items);
     case ListItemNode():
       return b is ListItemNode &&
@@ -10844,7 +11141,7 @@ bool _blockFieldsContentEqual(
           blocksEq(a._children, b._children);
     case TableNode():
       return b is TableNode &&
-          a._omittedRowCount == b._omittedRowCount &&
+          a._omissions == b._omissions &&
           _intListsEqual(_tableRowScopesOf(a), _tableRowScopesOf(b)) &&
           _listEquals(a._alignments, b._alignments) &&
           _nestedBlockListsContentEqual(a._captions, b._captions, blocksEq) &&
@@ -11265,12 +11562,15 @@ MarkdownBlockNode _rebindMatchedBlockBody(
           reboundItems[i] = rItem;
         }
       }
-      if (!hasAttachment && reboundItems == null && prev.span == next.span) {
+      if (!hasAttachment &&
+          reboundItems == null &&
+          prev.span == next.span &&
+          prev._omittedItemCount == next._omittedItemCount) {
         return prev;
       }
       final List<ListItemNode> finalItems = _toUniformFrozenList(
         reboundItems ?? prevItems,
-        _emptyFrozenListItems,
+        emptyFrozenListItemList,
       );
       return ListNode._frozen(
         blockId: prev.blockId,
@@ -11280,6 +11580,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
         delimiter: next.delimiter,
         items: finalItems,
         span: next.span,
+        omittedItemCount: next._omittedItemCount,
         contentIdentity: _reboundListContainerIdentity(
           prev,
           next,
@@ -11318,7 +11619,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
       if (!hasNestedBlocks) {
         if (!hasAttachment &&
             prev.span == next.span &&
-            prev._omittedRowCount == next._omittedRowCount &&
+            prev._omissions == next._omissions &&
             prev._childOffsetDelta == next._childOffsetDelta &&
             prev._childLineDelta == next._childLineDelta &&
             _intListsEqual(_tableRowScopesOf(prev), _tableRowScopesOf(next)) &&
@@ -11399,7 +11700,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
           !reboundHeaders.changed &&
           reboundRows == null &&
           prev.span == next.span &&
-          prev._omittedRowCount == next._omittedRowCount &&
+          prev._omissions == next._omissions &&
           _intListsEqual(_tableRowScopesOf(prev), _tableRowScopesOf(next))) {
         return prev;
       }
@@ -12075,7 +12376,7 @@ MarkdownBlockNode _rebindBlockIdsWithAllocatorBody(
       }
       final List<ListItemNode> finalItems = _toUniformFrozenList(
         reboundItems ?? items,
-        _emptyFrozenListItems,
+        emptyFrozenListItemList,
       );
       return ListNode._frozen(
         blockId: assignedId,
@@ -12085,6 +12386,7 @@ MarkdownBlockNode _rebindBlockIdsWithAllocatorBody(
         delimiter: node.delimiter,
         items: finalItems,
         span: node.span,
+        omittedItemCount: node._omittedItemCount,
         contentIdentity: node.contentIdentity,
       );
     case ListItemNode():

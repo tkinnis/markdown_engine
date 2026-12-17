@@ -3,13 +3,23 @@
 // remainder from the first line the budget left out; past the HTML depth
 // bounds the HTML tree builder applies the past-limit rule, with skipped
 // entries on the one ordered stack, their markers, and the entries removed
-// together with their content.
+// together with their content; the HTML table, list and frontmatter limits
+// count what they leave out on the node they cut, and each node lists those
+// counts as its omissions.
 //
 // Each test names the mutation that fails it.
 import 'dart:typed_data';
 
 import 'package:markdown_engine/markdown_engine.dart';
-import 'package:markdown_engine/src/ast.dart' show detailsDefaultSummaryLabel;
+import 'package:markdown_engine/src/ast.dart'
+    show
+        blockContentEqualsNoHash,
+        createFrozenListNode,
+        detailsDefaultSummaryLabel,
+        rawAlignedAnchorId,
+        rebindFrozenListNode,
+        rebindFrozenTable,
+        rebindMatchedBlock;
 import 'package:markdown_engine/src/block_parser.dart'
     show
         IncrementalBlockConvergenceResult,
@@ -575,6 +585,33 @@ List<MarkdownBlockNode> _inside<T extends MarkdownBlockNode>(
   }
   return at;
 }
+
+/// [doc]'s blocks with each raw HTML block's resolved blocks in its place.
+List<MarkdownBlockNode> _convertedBlocks(MarkdownDocument doc) =>
+    <MarkdownBlockNode>[
+      for (final MarkdownBlockNode block in doc.blocks)
+        if (block is HtmlBlockNode) ...block.resolvedBlocks else block,
+    ];
+
+/// [blocks] and every block inside them, in tree order.
+List<MarkdownBlockNode> _descendants(List<MarkdownBlockNode> blocks) =>
+    <MarkdownBlockNode>[
+      for (final MarkdownBlockNode block in blocks) ...<MarkdownBlockNode>[
+        block,
+        ..._descendants(_childBlocks(block)),
+      ],
+    ];
+
+/// The anchor ids [blocks] hold in tree order: an aligned block's own, and
+/// each anchor inline directly inside a paragraph.
+List<String> _anchorIds(List<MarkdownBlockNode> blocks) => <String>[
+  for (final MarkdownBlockNode block in _descendants(blocks))
+    if (block is AlignedBlockNode && rawAlignedAnchorId(block) != null)
+      rawAlignedAnchorId(block)!
+    else if (block is ParagraphNode)
+      for (final MarkdownInlineNode inline in block.children)
+        if (inline is AnchorInlineNode) inline.id,
+];
 
 /// The rendered plain text of the whole of [doc].
 String _allText(MarkdownDocument doc) =>
@@ -3553,5 +3590,899 @@ void main() {
         expect(cappedBlocksHtml, '<h2 id="user-content-a">A</h2><h2>B</h2>\n');
       },
     );
+  });
+
+  group('the omission model', () {
+    // Mutations: swap the singular and plural words of any counted kind;
+    // drop the ellipsis from notice; leave count out of == or hashCode.
+    test('each kind names what it left out, singular and plural', () {
+      const Map<MarkdownOmissionKind, (String, String)> counted =
+          <MarkdownOmissionKind, (String, String)>{
+            MarkdownOmissionKind.htmlTableRows: (
+              '1 more row omitted',
+              '2 more rows omitted',
+            ),
+            MarkdownOmissionKind.htmlTableColumns: (
+              '1 more column omitted',
+              '2 more columns omitted',
+            ),
+            MarkdownOmissionKind.htmlListItems: (
+              '1 more item omitted',
+              '2 more items omitted',
+            ),
+            MarkdownOmissionKind.frontmatterEntries: (
+              '1 more frontmatter entry omitted',
+              '2 more frontmatter entries omitted',
+            ),
+          };
+      for (final MapEntry<MarkdownOmissionKind, (String, String)> entry
+          in counted.entries) {
+        final MarkdownOmission one = MarkdownOmission(
+          kind: entry.key,
+          count: 1,
+        );
+        final MarkdownOmission two = MarkdownOmission(
+          kind: entry.key,
+          count: 2,
+        );
+        expect(one.description, entry.value.$1);
+        expect(two.description, entry.value.$2);
+        expect(one.notice, '\u2026 ${entry.value.$1}');
+        expect(two.notice, '\u2026 ${entry.value.$2}');
+      }
+      const MarkdownOmission blockRest = MarkdownOmission(
+        kind: MarkdownOmissionKind.htmlBlockRest,
+      );
+      const MarkdownOmission documentRest = MarkdownOmission(
+        kind: MarkdownOmissionKind.documentRest,
+      );
+      expect(blockRest.count, 0);
+      expect(blockRest.description, 'the rest of this HTML block is omitted');
+      expect(blockRest.notice, '\u2026 the rest of this HTML block is omitted');
+      expect(documentRest.description, 'the rest of the document is omitted');
+      expect(documentRest.notice, '\u2026 the rest of the document is omitted');
+      expect(MarkdownOmissionKind.values, <MarkdownOmissionKind>[
+        MarkdownOmissionKind.htmlTableRows,
+        MarkdownOmissionKind.htmlTableColumns,
+        MarkdownOmissionKind.htmlListItems,
+        MarkdownOmissionKind.htmlBlockRest,
+        MarkdownOmissionKind.frontmatterEntries,
+        MarkdownOmissionKind.documentRest,
+      ]);
+
+      const MarkdownOmission rows2 = MarkdownOmission(
+        kind: MarkdownOmissionKind.htmlTableRows,
+        count: 2,
+      );
+      expect(
+        rows2,
+        const MarkdownOmission(
+          kind: MarkdownOmissionKind.htmlTableRows,
+          count: 2,
+        ),
+      );
+      expect(
+        rows2.hashCode,
+        const MarkdownOmission(
+          kind: MarkdownOmissionKind.htmlTableRows,
+          count: 2,
+        ).hashCode,
+      );
+      expect(
+        rows2,
+        isNot(
+          const MarkdownOmission(
+            kind: MarkdownOmissionKind.htmlTableRows,
+            count: 3,
+          ),
+        ),
+      );
+      expect(
+        rows2.hashCode,
+        isNot(
+          const MarkdownOmission(
+            kind: MarkdownOmissionKind.htmlTableRows,
+            count: 3,
+          ).hashCode,
+        ),
+      );
+      expect(
+        rows2,
+        isNot(
+          const MarkdownOmission(
+            kind: MarkdownOmissionKind.htmlTableColumns,
+            count: 2,
+          ),
+        ),
+      );
+      expect(rows2.toString(), contains('htmlTableRows'));
+      expect(rows2.toString(), contains('2'));
+      String words(MarkdownOmission o) => 'cut ${o.count}';
+      final MarkdownOmissionText text = words;
+      expect(text(rows2), 'cut 2');
+    });
+
+    // Mutation: give the base getter a non-empty default, or return a
+    // growable list from a counting override.
+    test('blocks that leave nothing out report no omissions', () {
+      final MarkdownDocument doc = const MarkdownEngine().parse(
+        '---\na: 1\n---\n\n# H\n\npara\n\n- item\n\n| a |\n|---|\n| b |\n\n'
+        '<p>html</p>\n',
+      );
+      expect(doc.blocks, hasLength(6));
+      for (final MarkdownBlockNode block in doc.blocks) {
+        expect(block.omissions, isEmpty, reason: block.runtimeType.toString());
+      }
+      expect((doc.blocks[0] as FrontmatterNode).omittedEntryCount, 0);
+      expect((doc.blocks[3] as ListNode).omittedItemCount, 0);
+      expect((doc.blocks[4] as TableNode).omittedColumnCount, 0);
+      expect(const ParagraphNode(blockId: 'p').omissions, isEmpty);
+      expect(const TableNode(blockId: 't').omittedColumnCount, 0);
+      expect(const ListNode(blockId: 'l', ordered: false).omittedItemCount, 0);
+      final TableNode capped =
+          _convertedBlocks(
+                _parseHtml(
+                  '<table><tr><td>a</td><td>b</td></tr></table>',
+                  const MarkdownOptions(
+                    budgets: MarkdownBudgets(maxHtmlTableColumns: 1),
+                  ),
+                ),
+              ).single
+              as TableNode;
+      expect(
+        () => capped.omissions.add(
+          const MarkdownOmission(kind: MarkdownOmissionKind.documentRest),
+        ),
+        throwsUnsupportedError,
+      );
+    });
+  });
+
+  group('counted table omissions', () {
+    TableNode tableOf(String html, MarkdownOptions options) => _convertedBlocks(
+      _parseHtml(html, options),
+    ).whereType<TableNode>().single;
+
+    // Mutations: count the cells the cap skips instead of grid columns ((a)
+    // gives 2); sum over rows instead of the widest row ((a) gives 4); count
+    // after the clamp to the columns left ((b) gives 0); take the width
+    // without the slots a rowspan covers ((e) gives 0); drop the cells past
+    // the cap before the grid places them ((a), (b) and (e) give 0).
+    test('omittedColumnCount is the widest placed row past the cap', () {
+      for (final (String name, MarkdownOptions base) in _readings) {
+        final MarkdownOptions cap3 = _withBudgets(
+          base,
+          const MarkdownBudgets(maxHtmlTableColumns: 3),
+        );
+        final TableNode a = tableOf(
+          '<table><tr><td colspan="3">a</td><td>b</td><td colspan="2">c</td>'
+          '</tr><tr><td>1</td><td>2</td><td>3</td><td>4</td></tr></table>',
+          cap3,
+        );
+        expect(a.alignments, hasLength(3), reason: name);
+        expect(a.rows, hasLength(2), reason: name);
+        for (final List<TableCellNode> row in a.rows) {
+          expect(row, hasLength(3), reason: name);
+        }
+        expect(a.omittedColumnCount, 3, reason: name);
+        expect(a.omittedRowCount, 0, reason: name);
+        expect(a.omissions, const <MarkdownOmission>[
+          MarkdownOmission(
+            kind: MarkdownOmissionKind.htmlTableColumns,
+            count: 3,
+          ),
+        ], reason: name);
+
+        final TableNode b = tableOf(
+          '<table><tr><td>a</td><td colspan="5">b</td></tr></table>',
+          cap3,
+        );
+        expect(b.omittedColumnCount, 3, reason: name);
+
+        final TableNode e = tableOf(
+          '<table><tr><td rowspan="2">A</td><td>B</td><td>C</td></tr>'
+          '<tr><td>D</td><td>E</td><td>F</td></tr></table>',
+          cap3,
+        );
+        expect(e.omittedColumnCount, 1, reason: name);
+        expect(e.toPlainText(), isNot(contains('F')), reason: name);
+
+        final StringBuffer grid = StringBuffer('<table>');
+        for (int r = 0; r < 5; r++) {
+          grid.write('<tr>');
+          for (int c = 0; c < 6; c++) {
+            grid.write('<td>$r$c</td>');
+          }
+          grid.write('</tr>');
+        }
+        grid.write('</table>');
+        final TableNode both = tableOf(
+          grid.toString(),
+          _withBudgets(
+            base,
+            const MarkdownBudgets(maxHtmlTableRows: 3, maxHtmlTableColumns: 4),
+          ),
+        );
+        expect(both.omittedRowCount, 2, reason: name);
+        expect(both.omittedColumnCount, 2, reason: name);
+        expect(both.omissions, const <MarkdownOmission>[
+          MarkdownOmission(kind: MarkdownOmissionKind.htmlTableRows, count: 2),
+          MarkdownOmission(
+            kind: MarkdownOmissionKind.htmlTableColumns,
+            count: 2,
+          ),
+        ], reason: name);
+      }
+    });
+
+    // Mutations: return null for a table whose caps leave no cell (c, d
+    // red); keep the early false of the row test at a column cap of 0 (the
+    // both-zero case counts no row).
+    test('a table whose caps leave no cell is kept with its counts', () {
+      const String twoByTwo =
+          '<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr>'
+          '</table>';
+      for (final (String name, MarkdownOptions base) in _readings) {
+        for (final (MarkdownBudgets budgets, int rows, int columns)
+            in <(MarkdownBudgets, int, int)>[
+              (const MarkdownBudgets(maxHtmlTableColumns: 0), 0, 2),
+              (const MarkdownBudgets(maxHtmlTableRows: 0), 2, 0),
+              (
+                const MarkdownBudgets(
+                  maxHtmlTableRows: 0,
+                  maxHtmlTableColumns: 0,
+                ),
+                2,
+                0,
+              ),
+            ]) {
+          final String reason = '$name $budgets';
+          final MarkdownOptions options = _withBudgets(base, budgets);
+          final MarkdownDocument doc = _parseHtml(twoByTwo, options);
+          final TableNode table = tableOf(twoByTwo, options);
+          expect(table.headers, isEmpty, reason: reason);
+          expect(table.rows, isEmpty, reason: reason);
+          expect(table.alignments, isEmpty, reason: reason);
+          expect(table.omittedRowCount, rows, reason: reason);
+          expect(table.omittedColumnCount, columns, reason: reason);
+          expect(table.omissions, <MarkdownOmission>[
+            if (rows > 0)
+              MarkdownOmission(
+                kind: MarkdownOmissionKind.htmlTableRows,
+                count: rows,
+              ),
+            if (columns > 0)
+              MarkdownOmission(
+                kind: MarkdownOmissionKind.htmlTableColumns,
+                count: columns,
+              ),
+          ], reason: reason);
+          expect(doc.toHtml, returnsNormally, reason: reason);
+          expect(_rendered(doc), isNot(contains('a')), reason: reason);
+          expect(doc.renderedTextOf(doc.blocks.single).text, '');
+          expect(doc.blockPathAtLine(1), isNotEmpty, reason: reason);
+          final MarkdownDocument moved = const MarkdownEngine().parse(
+            'Lead\n\n$twoByTwo\n',
+            options: options,
+          );
+          final MarkdownDocument reconciled = reconcileBlockIds(doc, moved);
+          final TableNode reconciledTable = _convertedBlocks(
+            reconciled,
+          ).whereType<TableNode>().single;
+          expect(reconciledTable.omittedRowCount, rows, reason: reason);
+          expect(reconciledTable.omittedColumnCount, columns, reason: reason);
+        }
+        final MarkdownDocument empty = _parseHtml(
+          '<table></table>',
+          _withBudgets(
+            base,
+            const MarkdownBudgets(maxHtmlTableRows: 0, maxHtmlTableColumns: 0),
+          ),
+        );
+        expect(
+          _convertedBlocks(empty).whereType<TableNode>(),
+          isEmpty,
+          reason: name,
+        );
+      }
+    });
+
+    // Mutations: drop the column count from a shifted copy, from
+    // rebindFrozenTable, from reconcile's rebind, or from the content hash
+    // or ==.
+    test('every copy keeps the counts, and they are content', () {
+      for (final (String name, MarkdownOptions base) in _readings) {
+        final MarkdownOptions options = _withBudgets(
+          base,
+          const MarkdownBudgets(maxHtmlTableRows: 1, maxHtmlTableColumns: 1),
+        );
+        const String html =
+            '<table id="t"><tr><td>a</td><td>b</td></tr><tr><td>c</td></tr>'
+            '</table>';
+        final MarkdownDocument doc = _parseHtml(html, options);
+        final TableNode table = tableOf(html, options);
+        expect(table.omittedRowCount, 1, reason: name);
+        expect(table.omittedColumnCount, 1, reason: name);
+
+        final TableNode shifted = table.shiftSpan(7, 2);
+        expect(shifted.omittedRowCount, 1, reason: name);
+        expect(shifted.omittedColumnCount, 1, reason: name);
+        expect(shifted.omissions, table.omissions, reason: name);
+        expect(shifted.contentHash, table.contentHash, reason: name);
+
+        final TableNode rebound = rebindFrozenTable(shifted, blockId: 'x');
+        expect(rebound.omittedColumnCount, 1, reason: name);
+        expect(rebound.omittedRowCount, 1, reason: name);
+        final TableNode reboundCells = rebindFrozenTable(
+          table,
+          rows: table.rows,
+        );
+        expect(reboundCells.omittedColumnCount, 1, reason: name);
+
+        final MarkdownDocument moved = const MarkdownEngine().parse(
+          'Lead\n\n$html\n',
+          options: options,
+        );
+        final TableNode movedTable = _convertedBlocks(
+          reconcileBlockIds(doc, moved),
+        ).whereType<TableNode>().single;
+        expect(movedTable.omittedColumnCount, 1, reason: name);
+        expect(movedTable.omittedRowCount, 1, reason: name);
+
+        // The same cells and span, one column more past the cap.
+        const String spanning =
+            '<table><tr><td>a</td><td colspan="2">b</td></tr></table>';
+        final TableNode narrow = tableOf(
+          spanning,
+          _withBudgets(
+            base,
+            const MarkdownBudgets(maxHtmlTableColumns: 2, maxHtmlColspan: 1),
+          ),
+        );
+        final TableNode wide = tableOf(
+          spanning,
+          _withBudgets(
+            base,
+            const MarkdownBudgets(maxHtmlTableColumns: 2, maxHtmlColspan: 2),
+          ),
+        );
+        expect(narrow.omittedColumnCount, 0, reason: name);
+        expect(wide.omittedColumnCount, 1, reason: name);
+        expect(narrow.toPlainText(), wide.toPlainText(), reason: name);
+        expect(narrow, isNot(wide), reason: name);
+        expect(narrow.contentHash, isNot(wide.contentHash), reason: name);
+      }
+    });
+
+    // Mutations: leave the column count out of the content hash, ==,
+    // hashCode or the no-hash content comparison; drop the counts from either
+    // early return of the matched-block rebind (the rebind keeps the
+    // previous count).
+    test('tables that differ only in a non-zero column count differ', () {
+      for (final (String name, MarkdownOptions base) in _readings) {
+        for (final String kept in <String>['a', '<p>a</p>']) {
+          final String reason = '$name $kept';
+          // The same kept cell and span; the spanning cell past the cap
+          // reaches one column further under the wider colspan cap.
+          final String html =
+              '<table><tr><td>$kept</td><td colspan="3">b</td></tr>'
+              '<tr><td>c</td></tr></table>';
+          TableNode underColspan(int maxHtmlColspan) => tableOf(
+            html,
+            _withBudgets(
+              base,
+              MarkdownBudgets(
+                maxHtmlTableRows: 1,
+                maxHtmlTableColumns: 1,
+                maxHtmlColspan: maxHtmlColspan,
+              ),
+            ),
+          );
+          final TableNode narrow = underColspan(2);
+          final TableNode wide = underColspan(3);
+          expect(narrow.omittedRowCount, 1, reason: reason);
+          expect(wide.omittedRowCount, 1, reason: reason);
+          expect(narrow.omittedColumnCount, 2, reason: reason);
+          expect(wide.omittedColumnCount, 3, reason: reason);
+          expect(narrow.span, wide.span, reason: reason);
+          expect(narrow.rows, wide.rows, reason: reason);
+          expect(narrow.headers, wide.headers, reason: reason);
+
+          expect(narrow, isNot(wide), reason: reason);
+          expect(narrow.hashCode, isNot(wide.hashCode), reason: reason);
+          expect(narrow.contentHash, isNot(wide.contentHash), reason: reason);
+          expect(
+            blockContentEqualsNoHash(narrow, wide),
+            isFalse,
+            reason: reason,
+          );
+
+          final TableNode toWide =
+              rebindMatchedBlock(narrow, wide) as TableNode;
+          expect(toWide.blockId, narrow.blockId, reason: reason);
+          expect(toWide.omittedRowCount, 1, reason: reason);
+          expect(toWide.omittedColumnCount, 3, reason: reason);
+          final TableNode toNarrow =
+              rebindMatchedBlock(wide, narrow) as TableNode;
+          expect(toNarrow.omittedColumnCount, 2, reason: reason);
+        }
+      }
+    });
+
+    // Mutation: convert every recorded cell rather than the placed ones
+    // (the cell past the cap spends the block and inline budgets, `after`
+    // is dropped and the ids differ).
+    test('a cell past the column cap takes no budget and no id', () {
+      for (final (String name, MarkdownOptions base) in _readings) {
+        // Three blocks and three inlines hold the kept table and `after`.
+        final MarkdownOptions options = _withBudgets(
+          base,
+          const MarkdownBudgets(
+            maxHtmlTableColumns: 1,
+            maxHtmlBlocks: 3,
+            maxHtmlInlines: 3,
+          ),
+        );
+        List<String> idsOf(List<MarkdownBlockNode> blocks) => <String>[
+          for (final MarkdownBlockNode block in _descendants(
+            blocks,
+          )) ...<String>[
+            block.blockId,
+            if (block is TableNode)
+              for (final List<TableCellNode> row in <List<TableCellNode>>[
+                block.headers,
+                ...block.rows,
+              ])
+                for (final TableCellNode cell in row)
+                  for (final MarkdownBlockNode inner in _descendants(
+                    cell.blocks,
+                  ))
+                    inner.blockId,
+          ],
+        ];
+        final List<MarkdownBlockNode> alone = _convertedBlocks(
+          _parseHtml(
+            '<table><tr><td><p>a</p></td></tr></table><p>after</p>',
+            options,
+          ),
+        );
+        final MarkdownDocument cutDoc = _parseHtml(
+          '<table><tr><td><p>a</p></td>'
+          '<td><p>x</p><p><b>y</b> <i>z</i></p></td></tr></table>'
+          '<p>after</p>',
+          options,
+        );
+        final List<MarkdownBlockNode> cut = _convertedBlocks(cutDoc);
+        expect(cut, hasLength(2), reason: name);
+        final TableNode table = cut.first as TableNode;
+        expect(table.omittedColumnCount, 1, reason: name);
+        expect(table.toPlainText(), 'a', reason: name);
+        expect(cut.last.toPlainText(), 'after', reason: name);
+        expect(_rendered(cutDoc), isNot(contains('x')), reason: name);
+        expect(idsOf(cut), idsOf(alone), reason: name);
+        expect(idsOf(cut), hasLength(greaterThan(2)), reason: name);
+      }
+    });
+  });
+
+  group('counted list omissions', () {
+    ListNode listOf(String html, MarkdownOptions options) => _convertedBlocks(
+      _parseHtml(html, options),
+    ).whereType<ListNode>().single;
+
+    // Mutations: break at the cap without counting (counts 0); return no
+    // node for a list whose items were all omitted (the second list
+    // vanishes); count bare content as an item ((b) counts 3).
+    test('items past the fragment-wide cap are counted on their list', () {
+      for (final (String name, MarkdownOptions base) in _readings) {
+        final MarkdownDocument doc = _parseHtml(
+          '<ul><li>1</li><li>2</li><li>3</li><li>4</li><li>5</li></ul>'
+          '<a id="x"></a><ol><li>6</li></ol><p>after</p>',
+          _withBudgets(base, const MarkdownBudgets(maxHtmlListItems: 3)),
+        );
+        final List<MarkdownBlockNode> blocks = _convertedBlocks(doc);
+        final List<ListNode> lists = blocks.whereType<ListNode>().toList();
+        expect(lists, hasLength(2), reason: name);
+        expect(lists[0].items, hasLength(3), reason: name);
+        expect(lists[0].omittedItemCount, 2, reason: name);
+        expect(lists[0].omissions, const <MarkdownOmission>[
+          MarkdownOmission(kind: MarkdownOmissionKind.htmlListItems, count: 2),
+        ], reason: name);
+        expect(lists[1].items, isEmpty, reason: name);
+        expect(lists[1].ordered, isTrue, reason: name);
+        expect(lists[1].omittedItemCount, 1, reason: name);
+        expect(_anchorIds(blocks), <String>['x'], reason: name);
+        expect(blocks.last.toPlainText(), 'after', reason: name);
+        expect(_rendered(doc), isNot(contains('6')), reason: name);
+
+        final ListNode tail = listOf(
+          '<ul><li>1</li><li>2</li><li>3</li><li>4</li>tail<li>5</li></ul>',
+          _withBudgets(base, const MarkdownBudgets(maxHtmlListItems: 3)),
+        );
+        expect(tail.items, hasLength(3), reason: name);
+        expect(tail.omittedItemCount, 2, reason: name);
+        expect(tail.toPlainText(), isNot(contains('tail')), reason: name);
+
+        for (final (int cap, int secondItems, int secondCount)
+            in <(int, int, int)>[(3, 1, 1), (2, 0, 2)]) {
+          final List<ListNode> siblings = _convertedBlocks(
+            _parseHtml(
+              '<ul><li>1</li><li>2</li></ul><ul><li>3</li><li>4</li></ul>',
+              _withBudgets(base, MarkdownBudgets(maxHtmlListItems: cap)),
+            ),
+          ).whereType<ListNode>().toList();
+          expect(siblings, hasLength(2), reason: '$name cap $cap');
+          expect(siblings[0].items, hasLength(2), reason: '$name cap $cap');
+          expect(siblings[0].omittedItemCount, 0, reason: '$name cap $cap');
+          expect(siblings[1].items, hasLength(secondItems));
+          expect(siblings[1].omittedItemCount, secondCount);
+        }
+      }
+    });
+
+    // Mutation: return no node for a list item outside a list past the cap
+    // (the second item leaves no count).
+    test('an item outside a list past the cap is counted on its own list', () {
+      for (final (String name, MarkdownOptions base) in _readings) {
+        final MarkdownDocument doc = _parseHtml(
+          '<div><li>a</li><li>b</li></div>',
+          _withBudgets(base, const MarkdownBudgets(maxHtmlListItems: 1)),
+        );
+        final List<ListNode> lists = _descendants(
+          _convertedBlocks(doc),
+        ).whereType<ListNode>().toList();
+        expect(lists, hasLength(2), reason: name);
+        expect(lists[0].items.single.toPlainText(), 'a', reason: name);
+        expect(lists[0].omittedItemCount, 0, reason: name);
+        expect(lists[1].items, isEmpty, reason: name);
+        expect(lists[1].omittedItemCount, 1, reason: name);
+        expect(_rendered(doc), isNot(contains('b')), reason: name);
+      }
+    });
+
+    // Mutation: convert the bare content attached to an omitted item, or
+    // attach it to the last kept item (the tail's inlines exhaust
+    // maxHtmlInlines and `after` is dropped, or `bare` joins `kept`).
+    test('bare content after an omitted item is omitted with it', () {
+      for (final (String name, MarkdownOptions base) in _readings) {
+        final MarkdownDocument doc = _parseHtml(
+          '<ul><li>kept</li><li>cut</li><span>bare</span> <b>tail</b></ul>'
+          '<p>after</p>',
+          _withBudgets(
+            base,
+            const MarkdownBudgets(maxHtmlListItems: 1, maxHtmlInlines: 2),
+          ),
+        );
+        final List<MarkdownBlockNode> blocks = _convertedBlocks(doc);
+        final ListNode list = blocks.whereType<ListNode>().single;
+        expect(list.items, hasLength(1), reason: name);
+        expect(list.items.single.toPlainText(), 'kept', reason: name);
+        expect(list.omittedItemCount, 1, reason: name);
+        expect(_rendered(doc), isNot(contains('bare')), reason: name);
+        expect(_rendered(doc), isNot(contains('tail')), reason: name);
+        expect(blocks.last.toPlainText(), 'after', reason: name);
+      }
+    });
+
+    // Mutations: return no node for an item-less list (the anchor has no
+    // list after it, the count is lost); convert the omitted item (its
+    // anchor `cut` appears).
+    test('a zero-item list keeps an anchor before it and none inside it', () {
+      for (final (String name, MarkdownOptions base) in _readings) {
+        final MarkdownOptions zero = _withBudgets(
+          base,
+          const MarkdownBudgets(maxHtmlListItems: 0),
+        );
+        // The engine reading keeps no anchor for a div id, cap or no cap.
+        const String wrappedHtml =
+            '<div id=" target "><ul><li>a</li></ul></div>';
+        final MarkdownDocument wrapped = _parseHtml(wrappedHtml, zero);
+        final List<MarkdownBlockNode> wrappedBlocks = _convertedBlocks(wrapped);
+        expect(
+          _anchorIds(wrappedBlocks),
+          _anchorIds(_convertedBlocks(_parseHtml(wrappedHtml, base))),
+          reason: name,
+        );
+        if (base.resolveHtml) {
+          expect(_anchorIds(wrappedBlocks), <String>['target'], reason: name);
+        }
+        expect(
+          _descendants(wrappedBlocks).whereType<ListNode>().single,
+          isA<ListNode>()
+              .having((ListNode l) => l.items, 'items', isEmpty)
+              .having((ListNode l) => l.omittedItemCount, 'count', 1),
+          reason: name,
+        );
+
+        final MarkdownDocument cut = _parseHtml(
+          '<ul><li id="cut">a</li></ul>',
+          zero,
+        );
+        final List<MarkdownBlockNode> cutBlocks = _convertedBlocks(cut);
+        expect(_anchorIds(cutBlocks), isEmpty, reason: name);
+        final ListNode empty = cutBlocks.single as ListNode;
+        expect(empty.items, isEmpty, reason: name);
+        expect(empty.omittedItemCount, 1, reason: name);
+        expect(cut.toHtml, returnsNormally, reason: name);
+        expect(_rendered(cut), '', reason: name);
+        expect(cut.blockPathAtLine(1), isNotEmpty, reason: name);
+        final MarkdownDocument moved = const MarkdownEngine().parse(
+          'Lead\n\n<ul><li id="cut">a</li></ul>\n',
+          options: zero,
+        );
+        expect(
+          _convertedBlocks(
+            reconcileBlockIds(cut, moved),
+          ).whereType<ListNode>().single.omittedItemCount,
+          1,
+          reason: name,
+        );
+      }
+    });
+
+    // Mutations: drop the count from rebindFrozenListNode, from a shifted
+    // copy, from reconcile's rebind or from the re-identification rebuild.
+    test('every copy keeps the item count', () {
+      for (final (String name, MarkdownOptions base) in _readings) {
+        final MarkdownOptions options = _withBudgets(
+          base,
+          const MarkdownBudgets(maxHtmlListItems: 1),
+        );
+        const String html = '<ul><li>a</li><li>b</li><li>c</li></ul>';
+        final MarkdownDocument doc = _parseHtml(html, options);
+        final ListNode list = listOf(html, options);
+        expect(list.omittedItemCount, 2, reason: name);
+
+        final ListNode shifted = list.shiftSpan(5, 1);
+        expect(shifted.omittedItemCount, 2, reason: name);
+        expect(shifted.contentHash, list.contentHash, reason: name);
+        expect(
+          rebindFrozenListNode(shifted, blockId: 'x').omittedItemCount,
+          2,
+          reason: name,
+        );
+        expect(
+          rebindFrozenListNode(list, items: list.items).omittedItemCount,
+          2,
+          reason: name,
+        );
+
+        final MarkdownDocument moved = const MarkdownEngine().parse(
+          'Lead\n\n$html\n',
+          options: options,
+        );
+        expect(
+          _convertedBlocks(
+            reconcileBlockIds(doc, moved),
+          ).whereType<ListNode>().single.omittedItemCount,
+          2,
+          reason: name,
+        );
+
+        final ListNode three = listOf(
+          html,
+          _withBudgets(base, const MarkdownBudgets(maxHtmlListItems: 2)),
+        );
+        expect(three.omittedItemCount, 1, reason: name);
+        final ListNode oneKept = rebindFrozenListNode(
+          three,
+          items: <ListItemNode>[three.items.first],
+        );
+        expect(oneKept.omittedItemCount, 1, reason: name);
+      }
+    });
+
+    // Mutations: leave the item count out of ==, hashCode, the content hash
+    // or the no-hash content comparison; drop it from the early return of
+    // the matched-block rebind (the rebind keeps the previous count) or
+    // rebuild the matched list with no count.
+    test('lists that differ only in a non-zero item count differ', () {
+      for (final (String name, MarkdownOptions base) in _readings) {
+        final ListNode source = listOf(
+          '<ul><li>a</li><li>b</li></ul>',
+          _withBudgets(base, const MarkdownBudgets(maxHtmlListItems: 1)),
+        );
+        ListNode counted(int omittedItemCount) => createFrozenListNode(
+          blockId: source.blockId,
+          ordered: source.ordered,
+          start: source.start,
+          tight: source.tight,
+          delimiter: source.delimiter,
+          items: source.items,
+          span: source.span,
+          omittedItemCount: omittedItemCount,
+        );
+        final ListNode one = counted(1);
+        final ListNode two = counted(2);
+        expect(one, source, reason: name);
+        expect(one, isNot(two), reason: name);
+        expect(one.hashCode, isNot(two.hashCode), reason: name);
+        expect(one.contentHash, isNot(two.contentHash), reason: name);
+        expect(blockContentEqualsNoHash(one, two), isFalse, reason: name);
+
+        final ListNode toTwo = rebindMatchedBlock(one, two) as ListNode;
+        expect(toTwo.items, one.items, reason: name);
+        expect(toTwo.omittedItemCount, 2, reason: name);
+        final ListNode toOne = rebindMatchedBlock(two, one) as ListNode;
+        expect(toOne.omittedItemCount, 1, reason: name);
+      }
+    });
+
+    // The nesting rule moves the items past the tenth level onto the tenth
+    // list, and the cap counts them where they land. Mutation: test the cap
+    // after admitting an item (`y` is kept and no list holds a count).
+    test('GitHub list nesting counts an item on the list that holds it', () {
+      final StringBuffer html = StringBuffer();
+      for (int i = 1; i <= 11; i++) {
+        html.write('<ul><li>$i');
+      }
+      html.write('<ul><li>x</li><li>y</li></ul>');
+      for (int i = 1; i <= 11; i++) {
+        html.write('</li></ul>');
+      }
+      final List<ListNode> lists = _descendants(
+        _convertedBlocks(
+          _parseHtml(
+            html.toString(),
+            const MarkdownOptions.github(
+              budgets: MarkdownBudgets(maxHtmlListItems: 12),
+            ),
+          ),
+        ),
+      ).whereType<ListNode>().toList();
+      final List<ListNode> counted = lists
+          .where((ListNode l) => l.omittedItemCount != 0)
+          .toList();
+      expect(counted, hasLength(1));
+      expect(counted.single.omittedItemCount, 1);
+      expect(counted.single.items.last.toPlainText(), 'x');
+      expect(
+        _rendered(
+          _parseHtml(
+            html.toString(),
+            const MarkdownOptions.github(
+              budgets: MarkdownBudgets(maxHtmlListItems: 12),
+            ),
+          ),
+        ),
+        isNot(contains('y')),
+      );
+    });
+  });
+
+  group('counted frontmatter omissions', () {
+    String yamlKeys(int count, {String extra = ''}) {
+      final StringBuffer out = StringBuffer('---\n');
+      for (int i = 0; i < count; i++) {
+        out.write('k$i: $i\n');
+      }
+      out.write(extra);
+      out.write('---\n\nbody\n');
+      return out.toString();
+    }
+
+    MarkdownFrontmatter frontmatterOf(String source) =>
+        const MarkdownEngine().parse(source).frontmatter!;
+
+    // Mutations: skip the count at a refusal site (the key, sequence or
+    // TOML counts read 0); count an overwrite of an accepted key (the
+    // duplicate case counts 10).
+    test(
+      'entries past the budget are counted where the budget refuses them',
+      () {
+        final MarkdownDocument keys = const MarkdownEngine().parse(
+          yamlKeys(1030),
+        );
+        expect(keys.frontmatter!.entries, hasLength(1024));
+        expect(keys.frontmatter!.omittedEntryCount, 6);
+        final FrontmatterNode node = keys.blocks.first as FrontmatterNode;
+        expect(node.omittedEntryCount, 6);
+        expect(node.omissions, const <MarkdownOmission>[
+          MarkdownOmission(
+            kind: MarkdownOmissionKind.frontmatterEntries,
+            count: 6,
+          ),
+        ]);
+        expect(keys.toJson()['frontmatter'], isA<Map<String, Object?>>());
+        expect(
+          (keys.toJson()['frontmatter']! as Map<String, Object?>).keys,
+          <String>['format', 'entries'],
+        );
+
+        final StringBuffer sequence = StringBuffer('---\nitems:\n');
+        for (int i = 0; i < 1030; i++) {
+          sequence.write('  - $i\n');
+        }
+        sequence.write('---\n');
+        final MarkdownFrontmatter items = frontmatterOf(sequence.toString());
+        expect(items['items'], hasLength(1023));
+        expect(items.omittedEntryCount, 7);
+
+        final StringBuffer toml = StringBuffer('+++\n');
+        for (int i = 0; i < 1025; i++) {
+          toml.write('k$i = $i\n');
+        }
+        toml.write('+++\n');
+        final MarkdownDocument tomlDoc = const MarkdownEngine().parse(
+          toml.toString(),
+        );
+        expect(tomlDoc.frontmatter!.entries, hasLength(1024));
+        expect(tomlDoc.frontmatter!.omittedEntryCount, 1);
+        expect(
+          (tomlDoc.blocks.first as FrontmatterNode).omissions.single.notice,
+          '\u2026 1 more frontmatter entry omitted',
+        );
+
+        final StringBuffer overwrites = StringBuffer();
+        for (int i = 0; i < 10; i++) {
+          overwrites.write('k$i: 99\n');
+        }
+        final MarkdownFrontmatter duplicates = frontmatterOf(
+          yamlKeys(1024, extra: overwrites.toString()),
+        );
+        expect(duplicates.entries, hasLength(1024));
+        expect(duplicates['k0'], 99);
+        expect(duplicates.omittedEntryCount, 0);
+      },
+    );
+
+    // Mutation: keep the refused count when the parse falls back to no
+    // entries (each case counts 6).
+    test('a parse that falls back to no entries counts none', () {
+      final StringBuffer deep = StringBuffer();
+      for (int i = 0; i < 17; i++) {
+        deep.write('${'  ' * i}d$i:\n');
+      }
+      deep.write('${'  ' * 17}leaf: 1\n');
+      for (final String extra in <String>[
+        'not a mapping line\n',
+        deep.toString(),
+      ]) {
+        final MarkdownFrontmatter failed = frontmatterOf(
+          yamlKeys(1030, extra: extra),
+        );
+        expect(failed.entries, isEmpty, reason: extra);
+        expect(failed.omittedEntryCount, 0, reason: extra);
+      }
+      final StringBuffer toml = StringBuffer('+++\n');
+      for (int i = 0; i < 1030; i++) {
+        toml.write('k$i = $i\n');
+      }
+      toml.write('= broken\n+++\n');
+      final MarkdownFrontmatter tomlFailed = frontmatterOf(toml.toString());
+      expect(tomlFailed.entries, isEmpty);
+      expect(tomlFailed.omittedEntryCount, 0);
+    });
+
+    // Mutation: leave the count out of ==, hashCode or the content hash.
+    test('the entry count is part of the frontmatter value', () {
+      const MarkdownFrontmatter none = MarkdownFrontmatter(raw: 'a: 1');
+      const MarkdownFrontmatter some = MarkdownFrontmatter(
+        raw: 'a: 1',
+        omittedEntryCount: 3,
+      );
+      expect(none.omittedEntryCount, 0);
+      expect(some, isNot(none));
+      expect(some.hashCode, isNot(none.hashCode));
+      expect(
+        some,
+        const MarkdownFrontmatter(raw: 'a: 1', omittedEntryCount: 3),
+      );
+      expect(some.toString(), contains('3'));
+      expect(none.toString(), 'MarkdownFrontmatter(format: yaml, entries: 0)');
+      const FrontmatterNode noneNode = FrontmatterNode(
+        blockId: 'f',
+        frontmatter: none,
+      );
+      const FrontmatterNode someNode = FrontmatterNode(
+        blockId: 'f',
+        frontmatter: some,
+      );
+      expect(someNode.omittedEntryCount, 3);
+      expect(noneNode.omissions, isEmpty);
+      expect(someNode, isNot(noneNode));
+      expect(someNode.contentHash, isNot(noneNode.contentHash));
+      expect(someNode.shiftSpan(4, 1).omittedEntryCount, 3);
+    });
   });
 }

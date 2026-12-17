@@ -563,15 +563,7 @@ List<MarkdownBlockNode> recomputeResolvedHtmlBlockSlugs(
         }
         return nextItems == null
             ? child
-            : createFrozenListNode(
-                blockId: child.blockId,
-                ordered: child.ordered,
-                start: child.start,
-                tight: child.tight,
-                delimiter: child.delimiter,
-                items: freezeFreshList(nextItems),
-                span: child.span,
-              );
+            : rebindFrozenListNode(child, items: freezeFreshList(nextItems));
       }(),
       ListItemNode() => () {
         if (!blockContainsHeading(child)) {
@@ -854,15 +846,7 @@ recomputeSlugsAndOutline(
         if (nextItems == null) {
           return b;
         }
-        return createFrozenListNode(
-          blockId: b.blockId,
-          ordered: b.ordered,
-          start: b.start,
-          tight: b.tight,
-          delimiter: b.delimiter,
-          items: freezeFreshList(nextItems),
-          span: b.span,
-        );
+        return rebindFrozenListNode(b, items: freezeFreshList(nextItems));
       }(),
       ListItemNode() => () {
         if (!blockContainsHeading(b)) {

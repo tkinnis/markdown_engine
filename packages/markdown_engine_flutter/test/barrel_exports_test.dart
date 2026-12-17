@@ -38,6 +38,25 @@ void main() {
     expect(reader.resolveInBackground, hasLength(1));
   });
 
+  test('the barrel exports the omission model', () {
+    // Mutation: drop MarkdownOmission, MarkdownOmissionKind or
+    // MarkdownOmissionText from the barrel's show list.
+    String words(MarkdownOmission omission) => 'cut ${omission.count}';
+    final MarkdownOmissionText text = words;
+    const MarkdownOmission omission = MarkdownOmission(
+      kind: MarkdownOmissionKind.htmlListItems,
+      count: 2,
+    );
+    expect(text(omission), 'cut 2');
+    expect(omission.notice, '\u2026 2 more items omitted');
+    expect(MarkdownOmissionKind.values, hasLength(6));
+    final MarkdownBlockNode block = const MarkdownEngine()
+        .parse('a\n')
+        .blocks
+        .single;
+    expect(block.omissions, isEmpty);
+  });
+
   test('the barrel exports the list nesting rule', () {
     // Mutation: drop MarkdownListNesting from the barrel's show list.
     expect(

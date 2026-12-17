@@ -843,14 +843,9 @@ MarkdownBlockNode _replaceBlockAtIndexPath(
                       keepIdentity: keepIdentity,
                     ))
               as ListItemNode;
-      rebuilt = createFrozenListNode(
-        blockId: container.blockId,
-        ordered: container.ordered,
-        start: container.start,
-        tight: container.tight,
-        delimiter: container.delimiter,
+      rebuilt = rebindFrozenListNode(
+        container,
         items: freezeFreshList(copy),
-        span: container.span,
         contentIdentity: nextIdentity,
       );
     case ListItemNode():
@@ -2621,14 +2616,10 @@ final class _PendingListReconcile {
     );
     return carryRunAttachment(
       nextList,
-      createFrozenListNode(
+      rebindFrozenListNode(
+        nextList,
         blockId: listId,
-        ordered: nextList.ordered,
-        start: nextList.start,
-        tight: nextList.tight,
-        delimiter: nextList.delimiter,
         items: freezeFreshList(builtItems),
-        span: nextList.span,
       ),
     );
   }

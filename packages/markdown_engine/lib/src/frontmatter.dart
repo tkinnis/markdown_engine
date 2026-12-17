@@ -170,15 +170,19 @@ ParsedFrontmatter? tryParseFrontmatter(String source) {
     if (isCloser) {
       final String raw = source.substring(rawStart, cursor);
       final int endOffset = nextNl == -1 ? source.length : nextNl + 1;
+      final _FrontmatterBudget budget = _FrontmatterBudget();
       final Map<String, Object?> entries = opener == 0x2D
-          ? _parseYamlEntries(raw)
-          : _StructuredTomlParser(raw).parse();
+          ? _parseYamlEntries(raw, budget)
+          : _StructuredTomlParser(raw, budget).parse();
       final FrontmatterNode node = createFrozenFrontmatterNode(
         blockId: 'frontmatter-0',
         frontmatter: MarkdownFrontmatter(
           raw: raw.endsWith('\n') ? raw.substring(0, raw.length - 1) : raw,
           format: format,
           entries: entries,
+          // A parse that fell back to no entries left nothing out: [raw]
+          // holds the whole text.
+          omittedEntryCount: entries.isEmpty ? 0 : budget.omittedCount,
         ),
         span: SourceSpan(
           startOffset: startOffset,
@@ -206,16 +210,23 @@ ParsedFrontmatter? tryParseFrontmatter(String source) {
 /// Maximum number of frontmatter entries parsed per document across all levels.
 const int maxFrontmatterEntries = 1024;
 
+/// The one entry budget of a frontmatter block, shared by its YAML or TOML
+/// reader: it counts each stored entry, a new key, a sequence or array
+/// element and a TOML `[[table]]` element, and each entry it refuses.
 final class _FrontmatterBudget {
   int _entryCount = 0;
 
+  /// The entries refused past [maxFrontmatterEntries].
+  int omittedCount = 0;
+
   /// Charges one stored entry against [maxFrontmatterEntries] and returns
-  /// whether the entry is kept.
+  /// whether the entry is kept, counting it into [omittedCount] when not.
   bool tryAdmitEntry() {
     if (_entryCount < maxFrontmatterEntries) {
       _entryCount++;
       return true;
     }
+    omittedCount++;
     return false;
   }
 
@@ -243,14 +254,14 @@ final class _FrontmatterBudget {
   }
 }
 
-Map<String, Object?> _parseYamlEntries(String raw) {
+Map<String, Object?> _parseYamlEntries(String raw, _FrontmatterBudget budget) {
   if (raw.isEmpty) {
     return const <String, Object?>{};
   }
   final String trimmedRaw = raw.endsWith('\n')
       ? raw.substring(0, raw.length - 1)
       : raw;
-  return _StructuredYamlParser(trimmedRaw.split('\n')).parse();
+  return _StructuredYamlParser(trimmedRaw.split('\n'), budget).parse();
 }
 
 bool _isBlockScalarIndicator(int cu) => cu == 0x7C || cu == 0x3E;
@@ -589,10 +600,10 @@ List<Object?>? _tryParseYamlFlowArray(String raw) {
 }
 
 final class _StructuredYamlParser {
-  _StructuredYamlParser(this.lines);
+  _StructuredYamlParser(this.lines, this._budget);
 
   final List<String> lines;
-  final _FrontmatterBudget _budget = _FrontmatterBudget();
+  final _FrontmatterBudget _budget;
   bool _failed = false;
 
   Map<String, Object?> parse() {
@@ -1358,11 +1369,14 @@ final class _TomlArrayMeta {
 }
 
 final class _StructuredTomlParser {
-  _StructuredTomlParser(String source) : _source = source, _len = source.length;
+  _StructuredTomlParser(String source, _FrontmatterBudget budget)
+    : _source = source,
+      _len = source.length,
+      _budget = budget;
 
   final String _source;
   final int _len;
-  final _FrontmatterBudget _budget = _FrontmatterBudget();
+  final _FrontmatterBudget _budget;
   final Map<Map<String, Object?>, _TomlTableMeta> _tableMeta =
       Map<Map<String, Object?>, _TomlTableMeta>.identity();
   final Map<List<Object?>, _TomlArrayMeta> _arrayMeta =
