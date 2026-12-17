@@ -15,6 +15,7 @@ import 'package:markdown_engine_flutter/src/controller.dart'
     show debugControllerAnchorRegistryCount;
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show MarkdownTextLeaf;
+import 'package:markdown_engine_flutter/src/flow_padding.dart';
 
 const Size _viewport = Size(600.0, 300.0);
 const MarkdownEngine _engine = MarkdownEngine();
@@ -1126,14 +1127,15 @@ void main() {
       );
       final Finder containers = find.descendant(
         of: find.byType(MarkdownView),
-        matching: find.byType(Container),
+        matching: find.byType(MarkdownFlowPadding),
       );
       expect(_count(containers), 0);
       await _mount(tester, _Host.view, doc);
       expect(_count(containers), 1);
       expect(_count(find.byType(MarkdownBlockAnchor)), 1);
       // Mutation that fails this test: skipping the quote fast path
-      // unconditionally (a `Container` is built without the option).
+      // unconditionally (a container padding box is built without the
+      // option).
     });
 
     testWidgets('span roots without the option scope every nested block', (

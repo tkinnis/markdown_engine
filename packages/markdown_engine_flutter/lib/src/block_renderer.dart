@@ -56,6 +56,7 @@ import 'design_values.dart';
 import 'diagram_view.dart' show fencedBlockCopyText;
 import 'fast_text.dart';
 import 'find_text.dart' show findDrawingOf;
+import 'flow_padding.dart';
 import 'inline_renderer.dart';
 import 'link_resolver.dart' show resolveMarkdownLink;
 import 'list_bullet.dart';
@@ -1366,9 +1367,9 @@ const EdgeInsets _defaultBlockQuoteFastPaddingRtl = EdgeInsets.fromLTRB(
   10.0,
 );
 const EdgeInsetsDirectional _defaultBlockQuoteContainerPadding =
-    EdgeInsetsDirectional.fromSTEB(14.0, 10.0, 12.0, 10.0);
+    EdgeInsetsDirectional.fromSTEB(18.0, 10.0, 12.0, 10.0);
 const EdgeInsetsDirectional _defaultAlertPadding =
-    EdgeInsetsDirectional.fromSTEB(14.0, 10.0, 14.0, 12.0);
+    EdgeInsetsDirectional.fromSTEB(18.0, 10.0, 14.0, 12.0);
 const BorderRadiusDirectional _defaultAlertBorderRadius =
     BorderRadiusDirectional.only(
       topEnd: Radius.circular(8.0),
@@ -1384,7 +1385,7 @@ const BoxConstraints _defaultTableRichCellConstraints = BoxConstraints(
 const EdgeInsetsDirectional _defaultDefinitionIndent =
     EdgeInsetsDirectional.only(start: 16.0, top: 4.0);
 const EdgeInsetsDirectional _defaultDefinitionContentPadding =
-    EdgeInsetsDirectional.only(start: 10.0);
+    EdgeInsetsDirectional.only(start: 12.0);
 const EdgeInsetsDirectional _defaultFirstBacklinkPadding =
     EdgeInsetsDirectional.only(start: 5.0);
 const EdgeInsetsDirectional _defaultRepeatBacklinkPadding =
@@ -2651,6 +2652,88 @@ double _listOwnInset(
   return (maxMarker > 0.0 ? maxMarker : regularWidth) + gap;
 }
 
+/// The width a container's border takes inside its inset: [width] when the
+/// theme draws a line that wide, and zero otherwise.
+double _drawnBorderWidth(double width) => themeDrawsLine(width) ? width : 0.0;
+
+/// The inset of a multi-block quote's box: its drawn start border and its own
+/// padding.
+EdgeInsetsDirectional _blockQuoteContainerPadding(MarkdownBlockMetrics bm) {
+  final double border = _drawnBorderWidth(bm.blockquoteBorderWidth);
+  return border == 4.0 &&
+          bm.blockquotePaddingStart == 14.0 &&
+          bm.blockquotePaddingEnd == 12.0 &&
+          bm.blockquotePaddingVertical == 10.0
+      ? _defaultBlockQuoteContainerPadding
+      : EdgeInsetsDirectional.fromSTEB(
+          border + bm.blockquotePaddingStart,
+          bm.blockquotePaddingVertical,
+          bm.blockquotePaddingEnd,
+          bm.blockquotePaddingVertical,
+        );
+}
+
+/// The inset of an alert's card: its drawn start border and its own padding.
+EdgeInsetsDirectional _alertContainerPadding(MarkdownBlockMetrics bm) {
+  final double border = _drawnBorderWidth(bm.alertBorderWidth);
+  return border == 4.0 &&
+          bm.alertPaddingStart == 14.0 &&
+          bm.alertPaddingEnd == 14.0 &&
+          bm.alertPaddingTop == 10.0 &&
+          bm.alertPaddingBottom == 12.0
+      ? _defaultAlertPadding
+      : EdgeInsetsDirectional.fromSTEB(
+          border + bm.alertPaddingStart,
+          bm.alertPaddingTop,
+          bm.alertPaddingEnd,
+          bm.alertPaddingBottom,
+        );
+}
+
+/// The inset of a `<details>` card's outer box: its drawn border on every
+/// side.
+EdgeInsets _detailsCardPadding(MarkdownChromeMetrics chrome) {
+  final double border = _drawnBorderWidth(chrome.cardBorderWidth);
+  return border == 0.0
+      ? EdgeInsets.zero
+      : border == 1.0
+      ? const EdgeInsets.all(1.0)
+      : EdgeInsets.all(border);
+}
+
+/// The inset between an open `<details>` card's body and its blocks.
+EdgeInsets _detailsBodyPadding(MarkdownChromeMetrics chrome) =>
+    chrome.detailsBodyPadding == 12.0
+    ? const EdgeInsets.all(12.0)
+    : EdgeInsets.all(chrome.detailsBodyPadding);
+
+/// The inset of a `<figure>` card: its drawn border and its own padding on
+/// every side.
+EdgeInsets _figureCardPadding(MarkdownChromeMetrics chrome) {
+  final double inset =
+      _drawnBorderWidth(chrome.cardBorderWidth) + chrome.figurePadding;
+  return inset == 13.0 ? const EdgeInsets.all(13.0) : EdgeInsets.all(inset);
+}
+
+/// The indent of a definition under its term, with the space above it.
+EdgeInsetsDirectional _definitionIndentPadding(MarkdownBlockMetrics bm) =>
+    bm.definitionIndent == 16.0 && bm.definitionTopSpacing == 4.0
+    ? _defaultDefinitionIndent
+    : EdgeInsetsDirectional.only(
+        start: bm.definitionIndent,
+        top: bm.definitionTopSpacing,
+      );
+
+/// The inset of a definition's body: its drawn start bar and its own padding.
+EdgeInsetsDirectional _definitionContentPadding(MarkdownBlockMetrics bm) {
+  final double bar = _drawnBorderWidth(bm.definitionBarWidth);
+  return bar == 2.0 && bm.definitionContentPaddingStart == 10.0
+      ? _defaultDefinitionContentPadding
+      : EdgeInsetsDirectional.only(
+          start: bar + bm.definitionContentPaddingStart,
+        );
+}
+
 /// Own horizontal inset (borders, padding, and gutter) consumed by [node] at
 /// its own nesting level.
 double containerOwnHorizontalInset(
@@ -2662,21 +2745,16 @@ double containerOwnHorizontalInset(
   final MarkdownBlockMetrics bm = theme.blockMetrics;
   final MarkdownChromeMetrics chrome = theme.chromeMetrics;
   return switch (node) {
-    BlockQuoteNode() =>
-      bm.blockquoteBorderWidth +
-          bm.blockquotePaddingStart +
-          bm.blockquotePaddingEnd,
-    AlertNode() =>
-      bm.alertBorderWidth + bm.alertPaddingStart + bm.alertPaddingEnd,
+    BlockQuoteNode() => _blockQuoteContainerPadding(bm).horizontal,
+    AlertNode() => _alertContainerPadding(bm).horizontal,
     ListNode() => _listOwnInset(node, theme, fontSize, textScaler),
     DefinitionListNode() =>
-      bm.definitionIndent +
-          bm.definitionBarWidth +
-          bm.definitionContentPaddingStart,
+      _definitionIndentPadding(bm).horizontal +
+          _definitionContentPadding(bm).horizontal,
     DetailsBlockNode() =>
-      chrome.cardBorderWidth * 2.0 + chrome.detailsBodyPadding * 2.0,
-    FigureBlockNode() =>
-      chrome.cardBorderWidth * 2.0 + chrome.figurePadding * 2.0,
+      _detailsCardPadding(chrome).horizontal +
+          _detailsBodyPadding(chrome).horizontal,
+    FigureBlockNode() => _figureCardPadding(chrome).horizontal,
     FootnoteDefinitionNode() => bm.footnoteGutterWidth + bm.footnoteGutterGap,
     _ => 0.0,
   };
@@ -3227,7 +3305,7 @@ Widget _buildBlockColumn(
               suppressHeadingTopPadding: suppressTopPadding,
             );
       return extraTopPadding > 0.0
-          ? Padding(
+          ? MarkdownFlowPadding(
               padding: EdgeInsets.only(top: extraTopPadding),
               child: built,
             )
@@ -3824,7 +3902,7 @@ Widget _buildHeading(
     );
   } else {
     final Color? ruleColor = chrome.dividerColor;
-    headingCore = Padding(
+    headingCore = MarkdownFlowPadding(
       padding: EdgeInsets.only(top: chrome.topPadding),
       child: Column(
         crossAxisAlignment: _crossAxisForTextAlign(renderContext.textAlign),
@@ -4381,20 +4459,13 @@ Widget _buildBlockQuote(
         effectiveContext.environment?.textDirection ??
         Directionality.maybeOf(context) ??
         TextDirection.ltr;
+    final EdgeInsetsDirectional quotePadding = _blockQuoteContainerPadding(bm);
     final EdgeInsetsGeometry fastPadding =
-        bm.blockquoteBorderWidth == 4.0 &&
-            bm.blockquotePaddingStart == 14.0 &&
-            bm.blockquotePaddingEnd == 12.0 &&
-            bm.blockquotePaddingVertical == 10.0
+        identical(quotePadding, _defaultBlockQuoteContainerPadding)
         ? (direction == TextDirection.rtl
               ? _defaultBlockQuoteFastPaddingRtl
               : _defaultBlockQuoteFastPaddingLtr)
-        : EdgeInsetsDirectional.fromSTEB(
-            bm.blockquoteBorderWidth + bm.blockquotePaddingStart,
-            bm.blockquotePaddingVertical,
-            bm.blockquotePaddingEnd,
-            bm.blockquotePaddingVertical,
-          );
+        : quotePadding;
     final FastTextChrome quoteChrome = FastTextChrome(
       contentPadding: fastPadding,
       backgroundColor: theme.effectiveBlockquoteBackground,
@@ -4481,19 +4552,9 @@ Widget _buildBlockQuote(
   final MarkdownBlockRenderContext quoteContext = effectiveContext.copyWith(
     theme: quoteTheme,
   );
-  final Widget container = Container(
-    width: double.infinity,
-    padding:
-        bm.blockquotePaddingStart == 14.0 &&
-            bm.blockquotePaddingEnd == 12.0 &&
-            bm.blockquotePaddingVertical == 10.0
-        ? _defaultBlockQuoteContainerPadding
-        : EdgeInsetsDirectional.fromSTEB(
-            bm.blockquotePaddingStart,
-            bm.blockquotePaddingVertical,
-            bm.blockquotePaddingEnd,
-            bm.blockquotePaddingVertical,
-          ),
+  final Widget container = MarkdownFlowPadding(
+    expandWidth: true,
+    padding: _blockQuoteContainerPadding(bm),
     decoration: BoxDecoration(
       color: theme.effectiveBlockquoteBackground,
       border: BorderDirectional(
@@ -4581,20 +4642,9 @@ Widget _buildAlert(
   final Widget alertWidget = Semantics(
     container: true,
     label: '${node.title} alert',
-    child: Container(
-      width: double.infinity,
-      padding:
-          bm.alertPaddingStart == 14.0 &&
-              bm.alertPaddingEnd == 14.0 &&
-              bm.alertPaddingTop == 10.0 &&
-              bm.alertPaddingBottom == 12.0
-          ? _defaultAlertPadding
-          : EdgeInsetsDirectional.fromSTEB(
-              bm.alertPaddingStart,
-              bm.alertPaddingTop,
-              bm.alertPaddingEnd,
-              bm.alertPaddingBottom,
-            ),
+    child: MarkdownFlowPadding(
+      expandWidth: true,
+      padding: _alertContainerPadding(bm),
       decoration: BoxDecoration(
         color: colors.background,
         // Omit borderRadius at 0 so BorderDirectional.paint does not assert
@@ -5614,8 +5664,9 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
       ];
     }
 
-    return Container(
-      width: double.infinity,
+    return MarkdownFlowPadding(
+      expandWidth: true,
+      padding: _detailsCardPadding(chrome),
       decoration: BoxDecoration(
         borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
         border: themeBorderAll(theme.border, chrome.cardBorderWidth),
@@ -5631,7 +5682,7 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
             focusBorderColor: theme.accent,
             focusBorderWidth: chrome.focusBorderWidth,
             borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
-            child: Padding(
+            child: MarkdownFlowPadding(
               padding:
                   chrome.detailsSummaryPaddingHorizontal == 12.0 &&
                       chrome.detailsSummaryPaddingVertical == 10.0
@@ -5698,10 +5749,8 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
           ),
           if (isOpen) ...<Widget>[
             Container(height: chrome.cardBorderWidth, color: theme.border),
-            Padding(
-              padding: chrome.detailsBodyPadding == 12.0
-                  ? const EdgeInsets.all(12.0)
-                  : EdgeInsets.all(chrome.detailsBodyPadding),
+            MarkdownFlowPadding(
+              padding: _detailsBodyPadding(chrome),
               child: _buildBlockColumn(
                 context,
                 widget.node.children,
@@ -5730,8 +5779,9 @@ Widget _buildAlignedBlock(
   final MarkdownBlockRenderContext alignedContext = renderContext.copyWith(
     textAlign: textAlign,
   );
-  final Widget alignedWidget = SizedBox(
-    width: double.infinity,
+  final Widget alignedWidget = MarkdownFlowPadding(
+    padding: EdgeInsets.zero,
+    expandWidth: true,
     child: _buildBlockColumn(
       context,
       node.children,
@@ -5872,11 +5922,9 @@ Widget _buildFigureCard(
   MarkdownThemeData theme,
   List<Widget> parts,
 ) {
-  return Container(
-    width: double.infinity,
-    padding: chrome.figurePadding == 12.0
-        ? const EdgeInsets.all(12.0)
-        : EdgeInsets.all(chrome.figurePadding),
+  return MarkdownFlowPadding(
+    expandWidth: true,
+    padding: _figureCardPadding(chrome),
     decoration: BoxDecoration(
       borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
       border: themeBorderAll(theme.border, chrome.cardBorderWidth),
@@ -5970,17 +6018,8 @@ Widget _buildDefinitionList(
   );
   final MarkdownThemeData theme = effectiveContext.theme;
   final MarkdownBlockMetrics bm = theme.blockMetrics;
-  final EdgeInsetsDirectional indentPadding =
-      bm.definitionIndent == 16.0 && bm.definitionTopSpacing == 4.0
-      ? _defaultDefinitionIndent
-      : EdgeInsetsDirectional.only(
-          start: bm.definitionIndent,
-          top: bm.definitionTopSpacing,
-        );
-  final EdgeInsetsDirectional contentPadding =
-      bm.definitionContentPaddingStart == 10.0
-      ? _defaultDefinitionContentPadding
-      : EdgeInsetsDirectional.only(start: bm.definitionContentPaddingStart);
+  final EdgeInsetsDirectional indentPadding = _definitionIndentPadding(bm);
+  final EdgeInsetsDirectional contentPadding = _definitionContentPadding(bm);
   final Object? selectionToken = _selectionTokenOf(node, effectiveContext);
 
   final MarkdownDefinitionListBuilder? builder =
@@ -6019,7 +6058,7 @@ Widget _buildDefinitionList(
     mainAxisSize: MainAxisSize.min,
     children: <Widget>[
       for (int g = 0; g < groups.length; g++)
-        Padding(
+        MarkdownFlowPadding(
           padding: EdgeInsets.only(
             bottom: g == groups.length - 1 ? 0.0 : bm.definitionGroupSpacing,
           ),
@@ -6085,9 +6124,9 @@ Widget _buildDefinitionGroup(
         selectionToken: selectionToken,
       ),
       for (final List<MarkdownBlockNode> def in group.definitions)
-        Padding(
+        MarkdownFlowPadding(
           padding: indentPadding,
-          child: Container(
+          child: MarkdownFlowPadding(
             padding: contentPadding,
             decoration: BoxDecoration(
               border: BorderDirectional(
@@ -6151,7 +6190,7 @@ Widget _buildFootnoteSection(
         child: Container(height: bm.footnoteRuleThickness, color: theme.border),
       ),
       for (int i = 0; i < definitions.length; i++)
-        Padding(
+        MarkdownFlowPadding(
           padding: EdgeInsets.only(
             bottom: i == definitions.length - 1 ? 0.0 : bm.footnoteItemSpacing,
           ),
@@ -6344,7 +6383,7 @@ Widget _buildFootnoteDefinition(
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
           if (hasVisibleLeading)
-            Padding(
+            MarkdownFlowPadding(
               padding: EdgeInsets.only(
                 bottom: noteTheme.blockSpacing * bm.nestedBlockSpacingFactor,
               ),

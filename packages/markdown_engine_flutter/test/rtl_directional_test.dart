@@ -10,6 +10,7 @@ import 'package:markdown_engine_flutter/src/built_in_mermaid.dart'
     show BuiltInMermaidDiagram;
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show FastMarkdownText, MarkdownParagraphLeaf, RenderMarkdownParagraph;
+import 'package:markdown_engine_flutter/src/flow_padding.dart';
 import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
     show MarkdownStreamingCanvasLeaf, RenderMarkdownStreamingCanvas;
 import 'package:markdown_engine_flutter/src/table_span_layout.dart'
@@ -202,23 +203,23 @@ void main() {
           ),
         );
         await tester.pump();
-        final Container quoteContainer = tester.widget<Container>(
-          find.byWidgetPredicate((Widget w) {
-            if (w is! Container || w.decoration is! BoxDecoration) {
-              return false;
-            }
-            return (w.decoration! as BoxDecoration).border is BorderDirectional;
-          }),
-        );
+        final MarkdownFlowPadding quoteContainer = tester
+            .widget<MarkdownFlowPadding>(
+              find.byWidgetPredicate(
+                (Widget w) =>
+                    w is MarkdownFlowPadding &&
+                    w.decoration?.border is BorderDirectional,
+              ),
+            );
         final BorderDirectional border =
-            (quoteContainer.decoration! as BoxDecoration).border!
-                as BorderDirectional;
+            quoteContainer.decoration!.border! as BorderDirectional;
         expect(border.start.width, 4.0);
         expect(border.end.width, 0.0);
-        final EdgeInsets resolvedPad = quoteContainer.padding!.resolve(
+        final EdgeInsets resolvedPad = quoteContainer.padding.resolve(
           TextDirection.rtl,
         );
-        expect(resolvedPad.right, 14.0);
+        // The 4 px start bar and the 14 px start padding, on the right.
+        expect(resolvedPad.right, 18.0);
         expect(resolvedPad.left, 12.0);
 
         // 3. Multi-block streaming canvas (2+ blocks so canvasFull mounts).
@@ -273,17 +274,16 @@ void main() {
         );
         await tester.pump();
 
-        final Container alertContainer = tester.widget<Container>(
-          find.byWidgetPredicate((Widget w) {
-            if (w is! Container || w.decoration is! BoxDecoration) {
-              return false;
-            }
-            final BoxDecoration d = w.decoration! as BoxDecoration;
-            return d.border is BorderDirectional &&
-                d.borderRadius is BorderRadiusDirectional;
-          }),
-        );
-        final BoxDecoration dec = alertContainer.decoration! as BoxDecoration;
+        final MarkdownFlowPadding alertContainer = tester
+            .widget<MarkdownFlowPadding>(
+              find.byWidgetPredicate(
+                (Widget w) =>
+                    w is MarkdownFlowPadding &&
+                    w.decoration?.border is BorderDirectional &&
+                    w.decoration?.borderRadius is BorderRadiusDirectional,
+              ),
+            );
+        final BoxDecoration dec = alertContainer.decoration!;
         final BorderDirectional alertBorder = dec.border! as BorderDirectional;
         expect(alertBorder.start.width, 4.0);
         expect(alertBorder.end.width, 0.0);
@@ -345,33 +345,34 @@ void main() {
         );
         await tester.pump();
 
-        final Container ddBarContainer = tester.widget<Container>(
-          find.byWidgetPredicate((Widget w) {
-            if (w is! Container || w.decoration is! BoxDecoration) {
-              return false;
-            }
-            return (w.decoration! as BoxDecoration).border is BorderDirectional;
-          }),
-        );
+        final MarkdownFlowPadding ddBarContainer = tester
+            .widget<MarkdownFlowPadding>(
+              find.byWidgetPredicate(
+                (Widget w) =>
+                    w is MarkdownFlowPadding &&
+                    w.decoration?.border is BorderDirectional,
+              ),
+            );
         final BorderDirectional ddBorder =
-            (ddBarContainer.decoration! as BoxDecoration).border!
-                as BorderDirectional;
+            ddBarContainer.decoration!.border! as BorderDirectional;
         expect(ddBorder.start.width, 2.0);
         expect(ddBorder.end.width, 0.0);
-        final EdgeInsets innerPad = ddBarContainer.padding!.resolve(
+        final EdgeInsets innerPad = ddBarContainer.padding.resolve(
           TextDirection.rtl,
         );
-        expect(innerPad.right, 10.0);
+        // The 2 px start bar and the 10 px content padding, on the right.
+        expect(innerPad.right, 12.0);
         expect(innerPad.left, 0.0);
 
-        final Padding outerIndent = tester.widget<Padding>(
-          find
-              .ancestor(
-                of: find.byWidget(ddBarContainer),
-                matching: find.byType(Padding),
-              )
-              .first,
-        );
+        final MarkdownFlowPadding outerIndent = tester
+            .widget<MarkdownFlowPadding>(
+              find
+                  .ancestor(
+                    of: find.byWidget(ddBarContainer),
+                    matching: find.byType(MarkdownFlowPadding),
+                  )
+                  .first,
+            );
         final EdgeInsets resolvedIndent = outerIndent.padding.resolve(
           TextDirection.rtl,
         );

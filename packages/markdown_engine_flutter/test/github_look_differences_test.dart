@@ -8,6 +8,7 @@ import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/design_values.dart';
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show FastMarkdownText, RenderHorizontalOverflowBox;
+import 'package:markdown_engine_flutter/src/flow_padding.dart';
 import 'package:markdown_engine_flutter/src/inline_renderer.dart'
     show MarkdownInteractiveAction;
 import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
@@ -464,9 +465,9 @@ PaintPattern _paintIn(List<Color> colours) {
 }
 
 /// Every side of a [BoxDecoration]'s [Border] or [BorderDirectional] in the
-/// tree whose width is 0 and that is not [BorderSide.none], the side the width
-/// helpers give a width of 0: Flutter paints a solid side of width 0 as a
-/// hairline.
+/// tree, on a [DecoratedBox] or a [MarkdownFlowPadding], whose width is 0 and
+/// that is not [BorderSide.none], the side the width helpers give a width of
+/// 0: Flutter paints a solid side of width 0 as a hairline.
 List<String> _zeroSidesNotNone(WidgetTester tester) {
   final List<String> found = <String>[];
   void check(String where, Map<String, BorderSide> sides) {
@@ -477,10 +478,18 @@ List<String> _zeroSidesNotNone(WidgetTester tester) {
     }
   }
 
-  for (final DecoratedBox box in tester.widgetList<DecoratedBox>(
-    find.byType(DecoratedBox),
-  )) {
-    final Decoration d = box.decoration;
+  final List<Decoration> decorations = <Decoration>[
+    for (final DecoratedBox box in tester.widgetList<DecoratedBox>(
+      find.byType(DecoratedBox),
+    ))
+      box.decoration,
+    for (final MarkdownFlowPadding box
+        in tester.widgetList<MarkdownFlowPadding>(
+          find.byType(MarkdownFlowPadding),
+        ))
+      ?box.decoration,
+  ];
+  for (final Decoration d in decorations) {
     if (d is! BoxDecoration) {
       continue;
     }
@@ -1218,17 +1227,20 @@ final List<_LookRow> _lookRows = <_LookRow>[
       expect(find.text('▾'), findsOneWidget);
       expect(find.text('Hidden body'), findsOneWidget);
 
-      final Container card = tester.widget<Container>(
+      final MarkdownFlowPadding card = tester.widget<MarkdownFlowPadding>(
         find
             .ancestor(
               of: find.byType(MarkdownInteractiveAction),
-              matching: find.byType(Container),
+              matching: find.byWidgetPredicate(
+                (Widget w) => w is MarkdownFlowPadding && w.decoration != null,
+              ),
             )
             .first,
       );
-      final BoxDecoration deco = card.decoration! as BoxDecoration;
+      final BoxDecoration deco = card.decoration!;
       expect(deco.borderRadius, BorderRadius.circular(8.0));
       expect(deco.border, Border.all(color: _lightTheme.border, width: 1.0));
+      expect(card.padding, const EdgeInsets.all(1.0));
 
       final Finder dividerFinder = find.descendant(
         of: find.byType(MarkdownView),
@@ -1246,7 +1258,8 @@ final List<_LookRow> _lookRows = <_LookRow>[
           .widget<MarkdownInteractiveAction>(
             find.byType(MarkdownInteractiveAction),
           );
-      final Padding summaryPad = summaryAction.child as Padding;
+      final MarkdownFlowPadding summaryPad =
+          summaryAction.child as MarkdownFlowPadding;
       expect(
         summaryPad.padding,
         const EdgeInsets.symmetric(horizontal: 12.0, vertical: 10.0),
@@ -1265,11 +1278,11 @@ final List<_LookRow> _lookRows = <_LookRow>[
         closeTo(4.0, 1e-6),
       );
 
-      final Padding bodyPad = tester.widget<Padding>(
+      final MarkdownFlowPadding bodyPad = tester.widget<MarkdownFlowPadding>(
         find
             .ancestor(
               of: find.text('Hidden body'),
-              matching: find.byType(Padding),
+              matching: find.byType(MarkdownFlowPadding),
             )
             .first,
       );
@@ -1293,18 +1306,21 @@ final List<_LookRow> _lookRows = <_LookRow>[
       await tester.tap(find.byType(MarkdownInteractiveAction));
       await tester.pump();
 
-      final Container card = tester.widget<Container>(
+      final MarkdownFlowPadding card = tester.widget<MarkdownFlowPadding>(
         find
             .ancestor(
               of: find.byType(MarkdownInteractiveAction),
-              matching: find.byType(Container),
+              matching: find.byWidgetPredicate(
+                (Widget w) => w is MarkdownFlowPadding && w.decoration != null,
+              ),
             )
             .first,
       );
-      final BoxDecoration deco = card.decoration! as BoxDecoration;
+      final BoxDecoration deco = card.decoration!;
       expect(deco.borderRadius, BorderRadius.zero);
       final Border border = deco.border! as Border;
       expect(border.top, BorderSide.none);
+      expect(card.padding, EdgeInsets.zero);
       expect(border.isUniform, isTrue);
       expect(_zeroSidesNotNone(tester), isEmpty);
       expect(
@@ -1331,14 +1347,15 @@ final List<_LookRow> _lookRows = <_LookRow>[
           .widget<MarkdownInteractiveAction>(
             find.byType(MarkdownInteractiveAction),
           );
-      final Padding summaryPad = summaryAction.child as Padding;
+      final MarkdownFlowPadding summaryPad =
+          summaryAction.child as MarkdownFlowPadding;
       expect(summaryPad.padding, EdgeInsets.zero);
 
-      final Padding bodyPad = tester.widget<Padding>(
+      final MarkdownFlowPadding bodyPad = tester.widget<MarkdownFlowPadding>(
         find
             .ancestor(
               of: find.text('Hidden body'),
-              matching: find.byType(Padding),
+              matching: find.byType(MarkdownFlowPadding),
             )
             .first,
       );
@@ -1579,16 +1596,21 @@ final List<_LookRow> _lookRows = <_LookRow>[
       await _pumpLookView(tester, '> [!NOTE]\n> Alert body');
       final MarkdownAlertColors noteColors = _lightTheme.alertPalette.note;
 
-      final Container card = tester.widget<Container>(
+      final MarkdownFlowPadding card = tester.widget<MarkdownFlowPadding>(
         find
-            .ancestor(of: find.text('Note'), matching: find.byType(Container))
+            .ancestor(
+              of: find.text('Note'),
+              matching: find.byType(MarkdownFlowPadding),
+            )
             .first,
       );
+      // The 4 px start border and the 14 px start padding, the border
+      // counted once.
       expect(
         card.padding,
-        const EdgeInsetsDirectional.fromSTEB(14.0, 10.0, 14.0, 12.0),
+        const EdgeInsetsDirectional.fromSTEB(18.0, 10.0, 14.0, 12.0),
       );
-      final BoxDecoration deco = card.decoration! as BoxDecoration;
+      final BoxDecoration deco = card.decoration!;
       expect(deco.color, noteColors.background);
       expect(
         deco.borderRadius,
@@ -1652,16 +1674,20 @@ final List<_LookRow> _lookRows = <_LookRow>[
         theme: recipeTheme,
       );
 
-      final Container card = tester.widget<Container>(
+      final MarkdownFlowPadding card = tester.widget<MarkdownFlowPadding>(
         find
-            .ancestor(of: find.text('Note'), matching: find.byType(Container))
+            .ancestor(
+              of: find.text('Note'),
+              matching: find.byType(MarkdownFlowPadding),
+            )
             .first,
       );
+      // The 4 px start border and the 16 px start padding.
       expect(
         card.padding,
-        const EdgeInsetsDirectional.fromSTEB(16.0, 8.0, 16.0, 8.0),
+        const EdgeInsetsDirectional.fromSTEB(20.0, 8.0, 16.0, 8.0),
       );
-      final BoxDecoration deco = card.decoration! as BoxDecoration;
+      final BoxDecoration deco = card.decoration!;
       expect(deco.color!.a, 0.0);
       // Mutation: pass BorderRadiusDirectional.only(topEnd: Radius.zero, ...)
       // instead of null when alertBorderRadius <= 0.0 in _buildAlert (triggers
@@ -1701,13 +1727,16 @@ final List<_LookRow> _lookRows = <_LookRow>[
           blockMetrics: const MarkdownBlockMetrics(alertBorderRadius: 12.0),
         ),
       );
-      final Container customRadiusCard = tester.widget<Container>(
-        find
-            .ancestor(of: find.text('Note'), matching: find.byType(Container))
-            .first,
-      );
-      final BoxDecoration customRadiusDeco =
-          customRadiusCard.decoration! as BoxDecoration;
+      final MarkdownFlowPadding customRadiusCard = tester
+          .widget<MarkdownFlowPadding>(
+            find
+                .ancestor(
+                  of: find.text('Note'),
+                  matching: find.byType(MarkdownFlowPadding),
+                )
+                .first,
+          );
+      final BoxDecoration customRadiusDeco = customRadiusCard.decoration!;
       expect(
         customRadiusDeco.borderRadius,
         const BorderRadiusDirectional.only(
@@ -1792,11 +1821,19 @@ final List<_LookRow> _lookRows = <_LookRow>[
       expect(term.style.fontStyle, isNot(FontStyle.italic));
 
       final Finder ddFinder = find
-          .ancestor(of: find.text('Desc'), matching: find.byType(Container))
+          .ancestor(
+            of: find.text('Desc'),
+            matching: find.byWidgetPredicate(
+              (Widget w) => w is MarkdownFlowPadding && w.decoration != null,
+            ),
+          )
           .first;
-      final Container ddBox = tester.widget<Container>(ddFinder);
-      expect(ddBox.padding, const EdgeInsetsDirectional.only(start: 10.0));
-      final BoxDecoration ddDeco = ddBox.decoration! as BoxDecoration;
+      final MarkdownFlowPadding ddBox = tester.widget<MarkdownFlowPadding>(
+        ddFinder,
+      );
+      // The 2 px bar and the 10 px content padding, the bar counted once.
+      expect(ddBox.padding, const EdgeInsetsDirectional.only(start: 12.0));
+      final BoxDecoration ddDeco = ddBox.decoration!;
       expect(
         ddDeco.border,
         BorderDirectional(
@@ -1804,8 +1841,10 @@ final List<_LookRow> _lookRows = <_LookRow>[
         ),
       );
 
-      final Padding indentPad = tester.widget<Padding>(
-        find.ancestor(of: ddFinder, matching: find.byType(Padding)).first,
+      final MarkdownFlowPadding indentPad = tester.widget<MarkdownFlowPadding>(
+        find
+            .ancestor(of: ddFinder, matching: find.byType(MarkdownFlowPadding))
+            .first,
       );
       expect(
         indentPad.padding,
@@ -1817,9 +1856,12 @@ final List<_LookRow> _lookRows = <_LookRow>[
         closeTo(28.0, 1e-6),
       );
 
-      final Padding groupPad = tester.widget<Padding>(
+      final MarkdownFlowPadding groupPad = tester.widget<MarkdownFlowPadding>(
         find
-            .ancestor(of: find.text('Term'), matching: find.byType(Padding))
+            .ancestor(
+              of: find.text('Term'),
+              matching: find.byType(MarkdownFlowPadding),
+            )
             .first,
       );
       expect(groupPad.padding, const EdgeInsets.only(bottom: 10.0));
@@ -1841,12 +1883,19 @@ final List<_LookRow> _lookRows = <_LookRow>[
       );
 
       final Finder ddFinder = find
-          .ancestor(of: find.text('Desc'), matching: find.byType(Container))
+          .ancestor(
+            of: find.text('Desc'),
+            matching: find.byWidgetPredicate(
+              (Widget w) => w is MarkdownFlowPadding && w.decoration != null,
+            ),
+          )
           .first;
-      final Container ddBox = tester.widget<Container>(ddFinder);
+      final MarkdownFlowPadding ddBox = tester.widget<MarkdownFlowPadding>(
+        ddFinder,
+      );
       expect(ddBox.padding, const EdgeInsetsDirectional.only(start: 0.0));
       final BorderDirectional border =
-          (ddBox.decoration! as BoxDecoration).border! as BorderDirectional;
+          ddBox.decoration!.border! as BorderDirectional;
       expect(border.start, BorderSide.none);
       expect(_zeroSidesNotNone(tester), isEmpty);
       expect(
@@ -1859,9 +1908,12 @@ final List<_LookRow> _lookRows = <_LookRow>[
         closeTo(16.0, 1e-6),
       );
 
-      final Padding groupPad = tester.widget<Padding>(
+      final MarkdownFlowPadding groupPad = tester.widget<MarkdownFlowPadding>(
         find
-            .ancestor(of: find.text('Term'), matching: find.byType(Padding))
+            .ancestor(
+              of: find.text('Term'),
+              matching: find.byType(MarkdownFlowPadding),
+            )
             .first,
       );
       expect(groupPad.padding, const EdgeInsets.only(bottom: 16.0));
@@ -2357,14 +2409,26 @@ final List<_LookRow> _lookRows = <_LookRow>[
         options: const MarkdownOptions(),
         delegates: _figureImageDelegates,
       );
+      expect(
+        find.descendant(
+          of: find.byType(MarkdownView),
+          matching: find.byType(Container),
+        ),
+        findsNothing,
+      );
       final Finder cardFinder = find.descendant(
         of: find.byType(MarkdownView),
-        matching: find.byType(Container),
+        matching: find.byWidgetPredicate(
+          (Widget w) => w is MarkdownFlowPadding && w.decoration != null,
+        ),
       );
       expect(cardFinder, findsOneWidget);
-      final Container card = tester.widget<Container>(cardFinder);
-      expect(card.padding, const EdgeInsets.all(12.0));
-      final BoxDecoration deco = card.decoration! as BoxDecoration;
+      final MarkdownFlowPadding card = tester.widget<MarkdownFlowPadding>(
+        cardFinder,
+      );
+      // The 1 px border and the 12 px padding, the border counted once.
+      expect(card.padding, const EdgeInsets.all(13.0));
+      final BoxDecoration deco = card.decoration!;
       expect(deco.borderRadius, BorderRadius.circular(8.0));
       expect(deco.border, Border.all(color: _lightTheme.border, width: 1.0));
 
@@ -2407,6 +2471,15 @@ final List<_LookRow> _lookRows = <_LookRow>[
         find.descendant(
           of: find.byType(MarkdownView),
           matching: find.byType(Container),
+        ),
+        findsNothing,
+      );
+      expect(
+        find.descendant(
+          of: find.byType(MarkdownView),
+          matching: find.byWidgetPredicate(
+            (Widget w) => w is MarkdownFlowPadding && w.decoration != null,
+          ),
         ),
         findsNothing,
       );

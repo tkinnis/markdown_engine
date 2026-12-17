@@ -8,6 +8,7 @@ import 'package:markdown_engine_flutter/src/controller.dart'
     show findAnchorBlockPath;
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show FastMarkdownText;
+import 'package:markdown_engine_flutter/src/flow_padding.dart';
 
 /// A caption gap distinct from every other spacing in the view, so a
 /// measured distance names the gap it comes from.
@@ -96,10 +97,7 @@ Finder _leafContaining(String text) => find
 
 /// The figure card: the one box decorated with a border.
 Finder _card() => find.byWidgetPredicate(
-  (Widget w) =>
-      w is Container &&
-      w.decoration is BoxDecoration &&
-      (w.decoration! as BoxDecoration).border != null,
+  (Widget w) => w is MarkdownFlowPadding && w.decoration?.border != null,
 );
 
 String? _copied;

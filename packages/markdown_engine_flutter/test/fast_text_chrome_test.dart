@@ -10,6 +10,8 @@ import 'package:markdown_engine_flutter/src/fast_text.dart'
         RenderMarkdownParagraph,
         headingChromeOf;
 // ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/flow_padding.dart';
+// ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/inline_renderer.dart'
     show MarkdownInlineText;
 // ignore: implementation_imports
@@ -131,7 +133,7 @@ void main() {
         );
         final double textHeight = tester.getSize(inline).height;
         final Finder heading = find
-            .ancestor(of: inline, matching: find.byType(Padding))
+            .ancestor(of: inline, matching: find.byType(MarkdownFlowPadding))
             .first;
         expect(
           tester.getSize(heading).height,
