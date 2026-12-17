@@ -252,6 +252,27 @@ final class _HtmlRenderState {
   /// under `resolveHtml`, where an anchor is written as a `<span>`.
   bool _inAnchorElement = false;
 
+  /// The block [_runAttachment] read last, and its [HtmlRunAttachment].
+  MarkdownBlockNode? _attachmentBlock;
+  HtmlRunAttachment? _attachment;
+
+  /// The [HtmlRunAttachment] of [block]: `null` from the block's own bit
+  /// when it has none, else read once for the block the export asks about
+  /// last, since the open-block run check and the block's own writer ask
+  /// for the same block's in turn, and a run's scan ends on the block the
+  /// next check asks for.
+  @pragma('vm:prefer-inline')
+  HtmlRunAttachment? _runAttachment(MarkdownBlockNode block) {
+    if (!hasHtmlRunAttachment(block)) {
+      return null;
+    }
+    if (identical(block, _attachmentBlock)) {
+      return _attachment;
+    }
+    _attachmentBlock = block;
+    return _attachment = htmlRunAttachmentOf(block);
+  }
+
   /// Lazily allocated stack of [HtmlWrapperEntry] elements currently open
   /// around the active sibling block list.
   ///
@@ -665,7 +686,7 @@ final class _HtmlRenderState {
     List<MarkdownBlockNode> blocks,
     int start,
   ) {
-    final HtmlRunAttachment? first = htmlRunAttachmentOf(blocks[start]);
+    final HtmlRunAttachment? first = _runAttachment(blocks[start]);
     final Object? tree = first?.runTree;
     if (first == null ||
         tree is! HtmlTree ||
@@ -682,35 +703,19 @@ final class _HtmlRenderState {
       return null;
     }
     int endNode = first.endNodeIndex;
+    List<({HtmlElement element, List<int> path})>? bindings =
+        _withHeadingBindings(null, first, 0);
     int end = start + 1;
     while (end < blocks.length) {
-      final HtmlRunAttachment? next = htmlRunAttachmentOf(blocks[end]);
+      final HtmlRunAttachment? next = _runAttachment(blocks[end]);
       if (next == null ||
           !identical(next.runTree, tree) ||
           next.startNodeIndex != endNode) {
         break;
       }
+      bindings = _withHeadingBindings(bindings, next, end - start);
       endNode = next.endNodeIndex;
       end++;
-    }
-    List<({HtmlElement element, List<int> path})>? bindings;
-    for (int k = start; k < end; k++) {
-      final List<({Object element, List<int> path})>? own = htmlRunAttachmentOf(
-        blocks[k],
-      )?.headingBindings;
-      if (own == null) {
-        continue;
-      }
-      for (final ({Object element, List<int> path}) entry in own) {
-        final Object element = entry.element;
-        if (element is! HtmlElement || entry.path.isEmpty) {
-          continue;
-        }
-        (bindings ??= <({HtmlElement element, List<int> path})>[]).add((
-          element: element,
-          path: <int>[k - start, ...entry.path.skip(1)],
-        ));
-      }
     }
     final String html = serializeResolvedHtmlChildrenRange(
       tree,
@@ -734,6 +739,32 @@ final class _HtmlRenderState {
     return (html: html, end: end);
   }
 
+  /// [bindings] with the heading bindings of [attachment], the attachment of
+  /// the block at [index] in its run, added with their paths read from that
+  /// block.
+  static List<({HtmlElement element, List<int> path})>? _withHeadingBindings(
+    List<({HtmlElement element, List<int> path})>? bindings,
+    HtmlRunAttachment attachment,
+    int index,
+  ) {
+    final List<({Object element, List<int> path})>? own =
+        attachment.headingBindings;
+    if (own == null) {
+      return bindings;
+    }
+    for (final ({Object element, List<int> path}) entry in own) {
+      final Object element = entry.element;
+      if (element is! HtmlElement || entry.path.isEmpty) {
+        continue;
+      }
+      (bindings ??= <({HtmlElement element, List<int> path})>[]).add((
+        element: element,
+        path: <int>[index, ...entry.path.skip(1)],
+      ));
+    }
+    return bindings;
+  }
+
   /// Whether `blocks[index + 1]` continues the [HtmlRunAttachment] range of
   /// `blocks[index]` in the same tree, so the two came from one open block
   /// split by raw block elements.
@@ -741,8 +772,8 @@ final class _HtmlRenderState {
     if (index + 1 >= blocks.length) {
       return false;
     }
-    final HtmlRunAttachment? own = htmlRunAttachmentOf(blocks[index]);
-    final HtmlRunAttachment? next = htmlRunAttachmentOf(blocks[index + 1]);
+    final HtmlRunAttachment? own = _runAttachment(blocks[index]);
+    final HtmlRunAttachment? next = _runAttachment(blocks[index + 1]);
     return own != null &&
         next != null &&
         own.runTree is HtmlTree &&
@@ -1026,6 +1057,7 @@ final class _HtmlRenderState {
         if (!tableHasRowspan(block) &&
             !tableHoldsBlocks(block) &&
             rawTableCaptions(block).isEmpty) {
+          final GfmTableCellTrees? cellTrees = _gfmCellTreesOf(block);
           buffer
             ..writeln('<table>')
             ..writeln('<thead>')
@@ -1045,8 +1077,8 @@ final class _HtmlRenderState {
             }
             writeTableAlignmentAttr(buffer, header.alignment);
             buffer.write('>');
-            final ({HtmlTree tree, HtmlElement cell})? cellTree =
-                _gfmCellTreeAt(block, 0, col);
+            final ({HtmlTree tree, HtmlElement cell})? cellTree = cellTrees
+                ?.cellAt(0, col);
             if (cellTree != null) {
               _writeGfmCellTree(cellTree);
             } else {
@@ -1080,8 +1112,8 @@ final class _HtmlRenderState {
                 }
                 writeTableAlignmentAttr(buffer, cell.alignment);
                 buffer.write('>');
-                final ({HtmlTree tree, HtmlElement cell})? cellTree =
-                    _gfmCellTreeAt(block, r + 1, col);
+                final ({HtmlTree tree, HtmlElement cell})? cellTree = cellTrees
+                    ?.cellAt(r + 1, col);
                 if (cellTree != null) {
                   _writeGfmCellTree(cellTree);
                 } else {
@@ -1289,6 +1321,7 @@ final class _HtmlRenderState {
   /// Renders a [TableNode] carrying captions, row spans, or block-holding
   /// cells using [htmlTableGrid] for exact 2D cell placement.
   void _renderRichTable(TableNode block) {
+    final GfmTableCellTrees? cellTrees = _gfmCellTreesOf(block);
     buffer.writeln('<table>');
     final List<List<MarkdownBlockNode>> captions = rawTableCaptions(block);
     if (captions.isNotEmpty &&
@@ -1306,7 +1339,7 @@ final class _HtmlRenderState {
       buffer
         ..writeln('<thead>')
         ..writeln('<tr>');
-      _renderPlacedTableRow(block, grid.rows[0], isHeaderRow: true);
+      _renderPlacedTableRow(grid.rows[0], cellTrees, isHeaderRow: true);
       buffer
         ..writeln('</tr>')
         ..writeln('</thead>');
@@ -1319,7 +1352,7 @@ final class _HtmlRenderState {
           break;
         }
         buffer.writeln('<tr>');
-        _renderPlacedTableRow(block, grid.rows[r], isHeaderRow: false);
+        _renderPlacedTableRow(grid.rows[r], cellTrees, isHeaderRow: false);
         buffer.writeln('</tr>');
       }
       buffer.writeln('</tbody>');
@@ -1347,19 +1380,16 @@ final class _HtmlRenderState {
     buffer.writeln('</caption>');
   }
 
-  /// The resolved tree and cell element of the cell at [row] (0 for the
-  /// header row) and [column] of the GFM pipe table [table], when that cell
-  /// holds raw HTML read under `resolveHtml`.
-  ({HtmlTree tree, HtmlElement cell})? _gfmCellTreeAt(
-    TableNode table,
-    int row,
-    int column,
-  ) {
+  /// The resolved trees of the cells of the GFM pipe table [table] that
+  /// hold raw HTML read under `resolveHtml`, read once per table:
+  /// [GfmTableCellTrees.cellAt] gives the cell at a row (0 for the header
+  /// row) and column.
+  GfmTableCellTrees? _gfmCellTreesOf(TableNode table) {
     if (!options.resolveHtml) {
       return null;
     }
-    final Object? trees = htmlRunAttachmentOf(table)?.runTree;
-    return trees is GfmTableCellTrees ? trees.cellAt(row, column) : null;
+    final Object? trees = _runAttachment(table)?.runTree;
+    return trees is GfmTableCellTrees ? trees : null;
   }
 
   /// Writes the content of a GFM pipe-table cell from its resolved tree.
@@ -1378,10 +1408,11 @@ final class _HtmlRenderState {
     );
   }
 
-  /// Writes placed cells of one row of [table] from [htmlTableGrid].
+  /// Writes placed cells of one row of a table from [htmlTableGrid], a
+  /// cell [cellTrees], the table's [_gfmCellTreesOf], holds from its tree.
   void _renderPlacedTableRow(
-    TableNode table,
-    List<HtmlTablePlacedCell<TableCellNode>> placedRow, {
+    List<HtmlTablePlacedCell<TableCellNode>> placedRow,
+    GfmTableCellTrees? cellTrees, {
     required bool isHeaderRow,
   }) {
     for (int i = 0; i < placedRow.length; i++) {
@@ -1409,8 +1440,7 @@ final class _HtmlRenderState {
           ..write(placed.rowspan)
           ..write('"');
       }
-      final ({HtmlTree tree, HtmlElement cell})? cellTree = _gfmCellTreeAt(
-        table,
+      final ({HtmlTree tree, HtmlElement cell})? cellTree = cellTrees?.cellAt(
         placed.row,
         placed.col,
       );
@@ -1607,7 +1637,7 @@ final class _HtmlRenderState {
     List<MarkdownInlineNode> fallbackInlines,
   ) {
     final HtmlRunAttachment? attachment = options.resolveHtml
-        ? htmlRunAttachmentOf(block)
+        ? _runAttachment(block)
         : null;
     final Object? rawTree = attachment?.runTree;
     if (rawTree is! HtmlTree ||
@@ -2370,7 +2400,7 @@ final class _HtmlRenderState {
   }
 
   void _writeGithubHtmlBlock(HtmlBlockNode block) {
-    final HtmlRunAttachment? att = htmlRunAttachmentOf(block);
+    final HtmlRunAttachment? att = _runAttachment(block);
     final List<({SourceSpan span, List<int> path})>? parts = att?.partToPath;
     final ResolvedHtmlFragment? pre = rawPreResolvedHtmlFragment(block);
     final bool hasParts =
@@ -2465,7 +2495,7 @@ final class _HtmlRenderState {
   /// [_rawHtmlBytesEmitted]) while embedded Markdown parts render through
   /// their `pre.blocks` paths as normal Markdown HTML.
   void _writeHtmlBlockSource(HtmlBlockNode block, {required bool escapeHtml}) {
-    final HtmlRunAttachment? att = htmlRunAttachmentOf(block);
+    final HtmlRunAttachment? att = _runAttachment(block);
     final List<({SourceSpan span, List<int> path})>? parts = att?.partToPath;
     final ResolvedHtmlFragment? pre = rawPreResolvedHtmlFragment(block);
     if (parts != null &&

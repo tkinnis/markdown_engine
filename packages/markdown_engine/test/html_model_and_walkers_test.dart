@@ -929,19 +929,14 @@ void main() {
         );
 
         // shiftSpan advances deltas without rebuilding `partToPath`.
-        final ParagraphNode pShift = _para(
-          'ps1',
-          'hello',
-          startLine: 1,
-          endLine: 1,
-        );
+        ParagraphNode pShift = _para('ps1', 'hello', startLine: 1, endLine: 1);
         final HtmlRunAttachment shiftAtt = HtmlRunAttachment(
           runTree: nextTree,
           startNodeIndex: 0,
           endNodeIndex: 1,
           partToPath: parts,
         );
-        attachHtmlRunAttachment(pShift, shiftAtt);
+        pShift = attachHtmlRunAttachment(pShift, shiftAtt);
         attachHtmlInheritedContext(pShift, ctx);
         final ParagraphNode shifted = pShift.shiftSpan(40, 2);
         final HtmlRunAttachment? shiftedAtt = htmlRunAttachmentOf(shifted);
@@ -954,21 +949,17 @@ void main() {
 
         // rebindMatchedBlock with IDENTICAL spans never early-returns `prev`
         // when `next` carries an attachment; output carries `next`'s runTree.
-        final ParagraphNode prevLeaf = _para(
-          'b1',
-          'same',
-          startLine: 1,
-          endLine: 1,
+        ParagraphNode prevLeaf = _para('b1', 'same', startLine: 1, endLine: 1);
+        prevLeaf = attachHtmlRunAttachment(
+          prevLeaf,
+          HtmlRunAttachment(runTree: prevTree),
         );
-        attachHtmlRunAttachment(prevLeaf, HtmlRunAttachment(runTree: prevTree));
         attachHtmlInheritedContext(prevLeaf, ctx);
-        final ParagraphNode nextLeaf = _para(
-          'n1',
-          'same',
-          startLine: 1,
-          endLine: 1,
+        ParagraphNode nextLeaf = _para('n1', 'same', startLine: 1, endLine: 1);
+        nextLeaf = attachHtmlRunAttachment(
+          nextLeaf,
+          HtmlRunAttachment(runTree: nextTree),
         );
-        attachHtmlRunAttachment(nextLeaf, HtmlRunAttachment(runTree: nextTree));
         attachHtmlInheritedContext(nextLeaf, ctx);
 
         final MarkdownBlockNode matched = rebindMatchedBlock(
@@ -985,13 +976,13 @@ void main() {
 
         // rebindChangedBlock and rebindBlockIdsWithAllocator preserve
         // attachment and context.
-        final ParagraphNode changedNext = _para(
+        ParagraphNode changedNext = _para(
           'n2',
           'edited',
           startLine: 1,
           endLine: 1,
         );
-        attachHtmlRunAttachment(
+        changedNext = attachHtmlRunAttachment(
           changedNext,
           HtmlRunAttachment(runTree: nextTree),
         );
@@ -1022,7 +1013,7 @@ void main() {
 
         // _PendingListReconcile & _PendingItemNestedReconcile materialize via
         // reconcileBlockIds on a partially edited list with attachments.
-        final ListNode prevList = createFrozenListNode(
+        ListNode prevList = createFrozenListNode(
           blockId: 'list1',
           ordered: false,
           start: 1,
@@ -1050,7 +1041,10 @@ void main() {
           ]),
           span: _lineSpan(1, 2),
         );
-        attachHtmlRunAttachment(prevList, HtmlRunAttachment(runTree: prevTree));
+        prevList = attachHtmlRunAttachment(
+          prevList,
+          HtmlRunAttachment(runTree: prevTree),
+        );
 
         final ListItemNode nextItem1 = createFrozenListItemNode(
           blockId: 'nli1',
@@ -1061,7 +1055,7 @@ void main() {
           span: _lineSpan(1, 1),
           direction: HtmlDirection.none,
         );
-        final ListItemNode nextItem2 = createFrozenListItemNode(
+        ListItemNode nextItem2 = createFrozenListItemNode(
           blockId: 'nli2',
           taskState: null,
           children: freezeFreshList(<MarkdownBlockNode>[
@@ -1071,12 +1065,12 @@ void main() {
           span: _lineSpan(2, 3),
           direction: HtmlDirection.none,
         );
-        attachHtmlRunAttachment(
+        nextItem2 = attachHtmlRunAttachment(
           nextItem2,
           HtmlRunAttachment(runTree: nextTree),
         );
         attachHtmlInheritedContext(nextItem2, ctx);
-        final ListNode nextList = createFrozenListNode(
+        ListNode nextList = createFrozenListNode(
           blockId: 'nlist1',
           ordered: false,
           start: 1,
@@ -1085,7 +1079,10 @@ void main() {
           items: freezeFreshList(<ListItemNode>[nextItem1, nextItem2]),
           span: _lineSpan(1, 3),
         );
-        attachHtmlRunAttachment(nextList, HtmlRunAttachment(runTree: nextTree));
+        nextList = attachHtmlRunAttachment(
+          nextList,
+          HtmlRunAttachment(runTree: nextTree),
+        );
         attachHtmlInheritedContext(nextList, ctx);
 
         final MarkdownDocument listRec = reconcileBlockIds(
@@ -1116,37 +1113,43 @@ void main() {
         // recomputeSlugsAndOutline preserves attachments & contexts when
         // deduplicated slugs rewrite a HeadingNode, a TableNode caption/cell,
         // and an enclosing AlignedBlockNode.
-        final HeadingNode dupTop = _heading(
+        HeadingNode dupTop = _heading(
           'h1',
           'Topic',
           startLine: 1,
           slug: 'topic',
         );
-        attachHtmlRunAttachment(dupTop, HtmlRunAttachment(runTree: nextTree));
+        dupTop = attachHtmlRunAttachment(
+          dupTop,
+          HtmlRunAttachment(runTree: nextTree),
+        );
         attachHtmlInheritedContext(dupTop, ctx);
 
-        final HeadingNode dupCaption = _heading(
+        HeadingNode dupCaption = _heading(
           'h2',
           'Topic',
           startLine: 2,
           slug: 'topic',
         );
-        attachHtmlRunAttachment(
+        dupCaption = attachHtmlRunAttachment(
           dupCaption,
           HtmlRunAttachment(runTree: nextTree),
         );
         attachHtmlInheritedContext(dupCaption, ctx);
 
-        final HeadingNode dupCell = _heading(
+        HeadingNode dupCell = _heading(
           'h3',
           'Topic',
           startLine: 3,
           slug: 'topic',
         );
-        attachHtmlRunAttachment(dupCell, HtmlRunAttachment(runTree: nextTree));
+        dupCell = attachHtmlRunAttachment(
+          dupCell,
+          HtmlRunAttachment(runTree: nextTree),
+        );
         attachHtmlInheritedContext(dupCell, ctx);
 
-        final TableNode tableWithHeadings = createFrozenTableNode(
+        TableNode tableWithHeadings = createFrozenTableNode(
           blockId: 'th1',
           alignments: freezeFreshList(<TableAlignment>[TableAlignment.none]),
           headers: freezeFreshList(<TableCellNode>[
@@ -1165,13 +1168,13 @@ void main() {
           span: _lineSpan(2, 3),
           holdsBlocks: true,
         );
-        attachHtmlRunAttachment(
+        tableWithHeadings = attachHtmlRunAttachment(
           tableWithHeadings,
           HtmlRunAttachment(runTree: nextTree),
         );
         attachHtmlInheritedContext(tableWithHeadings, ctx);
 
-        final AlignedBlockNode container = createFrozenAlignedBlockNode(
+        AlignedBlockNode container = createFrozenAlignedBlockNode(
           blockId: 'al1',
           alignment: TableAlignment.center,
           children: freezeFreshList(<MarkdownBlockNode>[tableWithHeadings]),
@@ -1180,7 +1183,7 @@ void main() {
           direction: HtmlDirection.none,
           span: _lineSpan(2, 4),
         );
-        attachHtmlRunAttachment(
+        container = attachHtmlRunAttachment(
           container,
           HtmlRunAttachment(runTree: nextTree),
         );
@@ -1244,19 +1247,19 @@ void main() {
           startLine: 1,
           slug: 'topic',
         );
-        final HeadingNode fnHeading = _heading(
+        HeadingNode fnHeading = _heading(
           'hbFnH',
           'Topic',
           startLine: 2,
           slug: 'topic',
         );
-        attachHtmlRunAttachment(
+        fnHeading = attachHtmlRunAttachment(
           fnHeading,
           HtmlRunAttachment(runTree: nextTree),
         );
         attachHtmlInheritedContext(fnHeading, ctx);
 
-        final FootnoteDefinitionNode fnDef = createFrozenFootnoteDefinitionNode(
+        FootnoteDefinitionNode fnDef = createFrozenFootnoteDefinitionNode(
           blockId: 'hbFnDef',
           label: 'n',
           index: 1,
@@ -1264,30 +1267,36 @@ void main() {
           children: freezeFreshList(<MarkdownBlockNode>[fnHeading]),
           span: _lineSpan(2, 2),
         );
-        attachHtmlRunAttachment(fnDef, HtmlRunAttachment(runTree: nextTree));
+        fnDef = attachHtmlRunAttachment(
+          fnDef,
+          HtmlRunAttachment(runTree: nextTree),
+        );
         attachHtmlInheritedContext(fnDef, ctx);
 
-        final FootnoteSectionNode fnSec = createFrozenFootnoteSectionNode(
+        FootnoteSectionNode fnSec = createFrozenFootnoteSectionNode(
           blockId: 'hbFnSec',
           definitions: freezeFreshList(<FootnoteDefinitionNode>[fnDef]),
           span: _lineSpan(2, 2),
         );
-        attachHtmlRunAttachment(fnSec, HtmlRunAttachment(runTree: nextTree));
+        fnSec = attachHtmlRunAttachment(
+          fnSec,
+          HtmlRunAttachment(runTree: nextTree),
+        );
         attachHtmlInheritedContext(fnSec, ctx);
 
-        final HeadingNode innerHtmlHeading = _heading(
+        HeadingNode innerHtmlHeading = _heading(
           'hbInnerH',
           'Topic',
           startLine: 3,
           slug: 'topic',
         );
-        attachHtmlRunAttachment(
+        innerHtmlHeading = attachHtmlRunAttachment(
           innerHtmlHeading,
           HtmlRunAttachment(runTree: nextTree),
         );
         attachHtmlInheritedContext(innerHtmlHeading, ctx);
 
-        final HtmlBlockNode innerHtml = createFrozenHtmlBlockNode(
+        HtmlBlockNode innerHtml = createFrozenHtmlBlockNode(
           blockId: 'hbInner',
           literal: '<div><h2>Topic</h2></div>',
           span: _lineSpan(3, 3),
@@ -1299,13 +1308,13 @@ void main() {
             restOmitted: false,
           ),
         );
-        attachHtmlRunAttachment(
+        innerHtml = attachHtmlRunAttachment(
           innerHtml,
           HtmlRunAttachment(runTree: nextTree),
         );
         attachHtmlInheritedContext(innerHtml, ctx);
 
-        final HtmlBlockNode outerHtml = createFrozenHtmlBlockNode(
+        HtmlBlockNode outerHtml = createFrozenHtmlBlockNode(
           blockId: 'hbOuter',
           literal: '<div>nested</div>',
           span: _lineSpan(2, 4),
@@ -1317,7 +1326,7 @@ void main() {
             restOmitted: false,
           ),
         );
-        attachHtmlRunAttachment(
+        outerHtml = attachHtmlRunAttachment(
           outerHtml,
           HtmlRunAttachment(runTree: nextTree),
         );
@@ -1605,7 +1614,7 @@ void main() {
           definitions: freezeFreshList(<FootnoteDefinitionNode>[fn1, fn2]),
           span: _lineSpan(7, 9),
         );
-        final AlignedBlockNode runContainer = createFrozenAlignedBlockNode(
+        AlignedBlockNode runContainer = createFrozenAlignedBlockNode(
           blockId: 'run1',
           alignment: TableAlignment.left,
           children: freezeFreshList(<MarkdownBlockNode>[
@@ -1618,7 +1627,7 @@ void main() {
           direction: HtmlDirection.none,
           span: _lineSpan(1, 10),
         );
-        attachHtmlRunAttachment(
+        runContainer = attachHtmlRunAttachment(
           runContainer,
           HtmlRunAttachment(
             runTree: runTree,
@@ -1715,52 +1724,49 @@ void main() {
           startLine: 9,
           endLine: 9,
         );
-        final FootnoteDefinitionNode nextFn1 =
-            createFrozenFootnoteDefinitionNode(
-              blockId: 'nfnDef1',
-              label: 'a',
-              index: 1,
-              referenceCount: 1,
-              children: freezeFreshList(<MarkdownBlockNode>[nextFn1Para]),
-              span: _lineSpan(7, 7),
-            );
-        attachHtmlRunAttachment(
+        FootnoteDefinitionNode nextFn1 = createFrozenFootnoteDefinitionNode(
+          blockId: 'nfnDef1',
+          label: 'a',
+          index: 1,
+          referenceCount: 1,
+          children: freezeFreshList(<MarkdownBlockNode>[nextFn1Para]),
+          span: _lineSpan(7, 7),
+        );
+        nextFn1 = attachHtmlRunAttachment(
           nextFn1,
           HtmlRunAttachment(runTree: nextRunTree),
         );
         attachHtmlInheritedContext(nextFn1, defCtx);
-        final FootnoteDefinitionNode nextFn2 =
-            createFrozenFootnoteDefinitionNode(
-              blockId: 'nfnDef2',
-              label: 'b',
-              index: 2,
-              referenceCount: 1,
-              children: freezeFreshList(<MarkdownBlockNode>[
-                nextFn2ParaKeep,
-                nextFn2ParaEdit,
-              ]),
-              span: _lineSpan(8, 9),
-            );
-        attachHtmlRunAttachment(
+        FootnoteDefinitionNode nextFn2 = createFrozenFootnoteDefinitionNode(
+          blockId: 'nfnDef2',
+          label: 'b',
+          index: 2,
+          referenceCount: 1,
+          children: freezeFreshList(<MarkdownBlockNode>[
+            nextFn2ParaKeep,
+            nextFn2ParaEdit,
+          ]),
+          span: _lineSpan(8, 9),
+        );
+        nextFn2 = attachHtmlRunAttachment(
           nextFn2,
           HtmlRunAttachment(runTree: nextRunTree),
         );
         attachHtmlInheritedContext(nextFn2, defCtx);
-        final FootnoteSectionNode nextNestedSec =
-            createFrozenFootnoteSectionNode(
-              blockId: 'nfnSec',
-              definitions: freezeFreshList(<FootnoteDefinitionNode>[
-                nextFn1,
-                nextFn2,
-              ]),
-              span: _lineSpan(7, 9),
-            );
-        attachHtmlRunAttachment(
+        FootnoteSectionNode nextNestedSec = createFrozenFootnoteSectionNode(
+          blockId: 'nfnSec',
+          definitions: freezeFreshList(<FootnoteDefinitionNode>[
+            nextFn1,
+            nextFn2,
+          ]),
+          span: _lineSpan(7, 9),
+        );
+        nextNestedSec = attachHtmlRunAttachment(
           nextNestedSec,
           HtmlRunAttachment(runTree: nextRunTree),
         );
         attachHtmlInheritedContext(nextNestedSec, secCtx);
-        final AlignedBlockNode nextContainer = createFrozenAlignedBlockNode(
+        AlignedBlockNode nextContainer = createFrozenAlignedBlockNode(
           blockId: 'nrun',
           alignment: TableAlignment.left,
           children: freezeFreshList(<MarkdownBlockNode>[
@@ -1773,7 +1779,7 @@ void main() {
           direction: HtmlDirection.none,
           span: _lineSpan(1, 10),
         );
-        attachHtmlRunAttachment(
+        nextContainer = attachHtmlRunAttachment(
           nextContainer,
           HtmlRunAttachment(
             runTree: nextRunTree,
@@ -1989,13 +1995,13 @@ void main() {
             startLine: startLine,
             endLine: startLine,
           );
-          final FootnoteSectionNode sec = createFrozenFootnoteSectionNode(
+          FootnoteSectionNode sec = createFrozenFootnoteSectionNode(
             blockId: sectionId,
             definitions: freezeFreshList(defs),
             span: _lineSpan(endLine - 2, endLine),
           );
-          attachHtmlRunAttachment(sec, HtmlRunAttachment(runTree: tree));
-          final AlignedBlockNode box = createFrozenAlignedBlockNode(
+          sec = attachHtmlRunAttachment(sec, HtmlRunAttachment(runTree: tree));
+          AlignedBlockNode box = createFrozenAlignedBlockNode(
             blockId: containerId,
             alignment: TableAlignment.left,
             children: freezeFreshList(<MarkdownBlockNode>[body, sec]),
@@ -2004,7 +2010,7 @@ void main() {
             direction: HtmlDirection.none,
             span: _lineSpan(startLine, endLine),
           );
-          attachHtmlRunAttachment(
+          box = attachHtmlRunAttachment(
             box,
             HtmlRunAttachment(
               runTree: tree,
@@ -2460,7 +2466,7 @@ void main() {
           ]),
           span: _lineSpan(3, 11),
         );
-        final AlignedBlockNode runBox = createFrozenAlignedBlockNode(
+        AlignedBlockNode runBox = createFrozenAlignedBlockNode(
           blockId: 'grun',
           alignment: TableAlignment.left,
           children: freezeFreshList(<MarkdownBlockNode>[part0, part1, sec]),
@@ -2469,7 +2475,7 @@ void main() {
           direction: HtmlDirection.none,
           span: _lineSpan(1, 12),
         );
-        attachHtmlRunAttachment(
+        runBox = attachHtmlRunAttachment(
           runBox,
           HtmlRunAttachment(
             runTree: tree,

@@ -1446,7 +1446,6 @@ bool _anyInheritedContextWritten = false;
 final Expando<HtmlInheritedContext> _htmlInheritedContextExpando =
     Expando<HtmlInheritedContext>('HtmlInheritedContext');
 
-bool _anyRunAttachmentWritten = false;
 final Expando<HtmlRunAttachment> _htmlRunAttachmentExpando =
     Expando<HtmlRunAttachment>('HtmlRunAttachment');
 
@@ -1484,25 +1483,100 @@ void attachHtmlInheritedContext(
 
 /// Package-internal reader returning the [HtmlRunAttachment] bound to the
 /// [block] instance, or `null` when absent.
+///
+/// A block without one answers from its own bit, with no lookup. A block
+/// node is always a valid [Expando] key, so the read cannot throw.
 @pragma('vm:prefer-inline')
 HtmlRunAttachment? htmlRunAttachmentOf(MarkdownBlockNode block) {
-  if (!_anyRunAttachmentWritten) {
+  if (!block._hasRunTree) {
     return null;
   }
-  try {
-    return _htmlRunAttachmentExpando[block];
-  } on ArgumentError {
-    return null;
-  }
+  assert(() {
+    _htmlRunAttachmentReads.current?.count++;
+    return true;
+  }());
+  return _htmlRunAttachmentExpando[block];
 }
 
-/// Package-internal writer binding [attachment] to the [block] instance.
-void attachHtmlRunAttachment(
-  MarkdownBlockNode block,
+final DebugCounterSlot<DebugStepCount> _htmlRunAttachmentReads =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of
+/// [HtmlRunAttachment] lookups [htmlRunAttachmentOf] made inside [action].
+/// Counted in debug builds only.
+@visibleForTesting
+(T, int) countHtmlRunAttachmentReads<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _htmlRunAttachmentReads.run(counter, action);
+  return (result, counter.count);
+}
+
+/// Package-internal: whether an [HtmlRunAttachment] is bound to [block],
+/// read from its bit.
+@pragma('vm:prefer-inline')
+bool hasHtmlRunAttachment(MarkdownBlockNode block) => block._hasRunTree;
+
+/// Whether an [HtmlRunAttachment] is stored for [block], read from the
+/// store without the bit's test.
+@visibleForTesting
+bool debugHtmlRunAttachmentStored(MarkdownBlockNode block) =>
+    _htmlRunAttachmentExpando[block] != null;
+
+/// Package-internal writer binding [attachment] to [block], the one writer
+/// of the attachment store and of the bit [hasHtmlRunAttachment] reads.
+///
+/// Returns the node the attachment is bound to: [block] itself when it was
+/// built with the bit (as the parser builds a block it binds one to), else
+/// a copy of [block] with the bit set that stands for it, with the same
+/// [MarkdownBlockNode.blockId] and span. The copy keeps [block]'s
+/// [MarkdownBlockNode.contentIdentity] when that is another node's; when
+/// [block] is its own identity, the copy is its own and takes over what is
+/// bound to [block]'s identity: its [HtmlInheritedContext] and its
+/// heading-group slug text. Callers use the returned node.
+T attachHtmlRunAttachment<T extends MarkdownBlockNode>(
+  T block,
   HtmlRunAttachment attachment,
 ) {
-  _anyRunAttachmentWritten = true;
-  _htmlRunAttachmentExpando[block] = attachment;
+  final T bound = block._hasRunTree ? block : _runTreeCopyOf(block);
+  _htmlRunAttachmentExpando[bound] = attachment;
+  return bound;
+}
+
+/// A copy of [block] with [MarkdownBlockNode._hasRunTree] set, every other
+/// field as in [block].
+T _runTreeCopyOf<T extends MarkdownBlockNode>(T block) {
+  final MarkdownBlockNode copy = switch (block as MarkdownBlockNode) {
+    final FrontmatterNode b => FrontmatterNode._runTreeCopy(b),
+    final HeadingNode b => HeadingNode._runTreeCopy(b),
+    final ParagraphNode b => ParagraphNode._runTreeCopy(b),
+    final CodeBlockNode b => CodeBlockNode._runTreeCopy(b),
+    final BlockQuoteNode b => BlockQuoteNode._runTreeCopy(b),
+    final AlertNode b => AlertNode._runTreeCopy(b),
+    final ListNode b => ListNode._runTreeCopy(b),
+    final ListItemNode b => ListItemNode._runTreeCopy(b),
+    final TableNode b => TableNode._runTreeCopy(b),
+    final ThematicBreakNode b => ThematicBreakNode._runTreeCopy(b),
+    final HtmlBlockNode b => HtmlBlockNode._runTreeCopy(b),
+    final DetailsBlockNode b => DetailsBlockNode._runTreeCopy(b),
+    final AlignedBlockNode b => AlignedBlockNode._runTreeCopy(b),
+    final FigureBlockNode b => FigureBlockNode._runTreeCopy(b),
+    final MathBlockNode b => MathBlockNode._runTreeCopy(b),
+    final DefinitionListNode b => DefinitionListNode._runTreeCopy(b),
+    final FootnoteDefinitionNode b => FootnoteDefinitionNode._runTreeCopy(b),
+    final FootnoteSectionNode b => FootnoteSectionNode._runTreeCopy(b),
+  };
+  if (block._identity == null) {
+    if (_anyInheritedContextWritten) {
+      final HtmlInheritedContext? ctx = _htmlInheritedContextExpando[block];
+      if (ctx != null) {
+        _htmlInheritedContextExpando[copy] = ctx;
+      }
+    }
+    if (block is HeadingNode) {
+      carryHtmlHeadingGroupSlugText(block, copy as HeadingNode);
+    }
+  }
+  return copy as T;
 }
 
 /// Whether [block] is the last block an HTML conversion emitted before a
@@ -1537,45 +1611,46 @@ T _carryShiftedRunAttachment<T extends MarkdownBlockNode>(
   int offsetDelta,
   int lineDelta,
 ) {
-  if (!_anyRunAttachmentWritten) {
+  if (!source._hasRunTree) {
     return shifted;
   }
   final HtmlRunAttachment? att = htmlRunAttachmentOf(source);
-  if (att != null) {
-    _htmlRunAttachmentExpando[shifted] = att.shift(offsetDelta, lineDelta);
-  }
-  return shifted;
+  return att == null
+      ? shifted
+      : attachHtmlRunAttachment(shifted, att.shift(offsetDelta, lineDelta));
 }
 
 /// Package-internal helper carrying [next]'s [HtmlRunAttachment] onto [out]
 /// and, when [out] received a distinct [MarkdownBlockNode.contentIdentity],
 /// copying [next]'s [HtmlInheritedContext] onto `out.contentIdentity` before
 /// any `contentHash` lookup.
+///
+/// Returns the node that carries them: [out], or the copy of it that
+/// [attachHtmlRunAttachment] binds [next]'s attachment to.
 @pragma('vm:prefer-inline')
 T carryRunAttachment<T extends MarkdownBlockNode>(
   MarkdownBlockNode next,
   T out,
 ) {
-  if (!_anyRunAttachmentWritten && !_anyInheritedContextWritten) {
+  if (!next._hasRunTree && !_anyInheritedContextWritten) {
     return out;
   }
   if (identical(next, out)) {
     return out;
   }
-  if (_anyRunAttachmentWritten) {
-    final HtmlRunAttachment? att = htmlRunAttachmentOf(next);
-    if (att != null) {
-      _htmlRunAttachmentExpando[out] = att;
-    }
+  T carried = out;
+  final HtmlRunAttachment? att = htmlRunAttachmentOf(next);
+  if (att != null) {
+    carried = attachHtmlRunAttachment(out, att);
   }
   if (_anyInheritedContextWritten &&
-      !identical(next.contentIdentity, out.contentIdentity)) {
+      !identical(next.contentIdentity, carried.contentIdentity)) {
     final HtmlInheritedContext? ctx = htmlInheritedContextOf(next);
     if (ctx != null) {
-      _htmlInheritedContextExpando[out.contentIdentity] = ctx;
+      _htmlInheritedContextExpando[carried.contentIdentity] = ctx;
     }
   }
-  return out;
+  return carried;
 }
 
 /// Debug-only verification that every block in [outputBlocks] whose
@@ -1585,7 +1660,8 @@ bool debugVerifyAttachmentsCarried(
   List<MarkdownBlockNode> inputBlocks,
   List<MarkdownBlockNode> outputBlocks,
 ) {
-  if (!_anyRunAttachmentWritten && !_anyInheritedContextWritten) {
+  if (!_anyInheritedContextWritten &&
+      !inputBlocks.any((MarkdownBlockNode b) => b._hasRunTree)) {
     return true;
   }
   if (inputBlocks.length != outputBlocks.length) {
@@ -1614,9 +1690,36 @@ sealed class MarkdownBlockNode {
     required this.blockId,
     this.span = SourceSpan.zero,
     Object? contentIdentity,
-  }) : _identity = contentIdentity;
+  }) : _identity = contentIdentity,
+       _hasRunTree = false;
+
+  /// A block that the parser binds an [HtmlRunAttachment] to as it builds
+  /// it when [hasRunTree] is `true`.
+  const MarkdownBlockNode._built({
+    required this.blockId,
+    required this.span,
+    Object? contentIdentity,
+    required bool hasRunTree,
+  }) : _identity = contentIdentity,
+       _hasRunTree = hasRunTree;
+
+  /// A copy of [source] that stands for it, with [_hasRunTree] set: the same
+  /// [blockId] and [span], and [source]'s [contentIdentity] when [source]
+  /// carries one of another node; a [source] that is its own identity gives
+  /// a copy that is its own.
+  MarkdownBlockNode._runTreeCopy(MarkdownBlockNode source)
+    : blockId = source.blockId,
+      span = source.span,
+      _identity = source._identity,
+      _hasRunTree = true;
 
   final Object? _identity;
+
+  /// Whether an [HtmlRunAttachment] is bound to this node. Only
+  /// [attachHtmlRunAttachment] binds one, and it binds one only to a node
+  /// with this bit set, so a node without it holds no attachment and
+  /// [htmlRunAttachmentOf] answers `null` for it without a lookup.
+  final bool _hasRunTree;
 
   /// Stable identifier for this logical block across incremental parses and
   /// `reconcileBlockIds`, even when its content changes: an edited block
@@ -1707,6 +1810,12 @@ final class FrontmatterNode extends MarkdownBlockNode {
     required super.span,
     super.contentIdentity,
   });
+
+  /// A copy of [source] that stands for it with the run-tree bit set, as
+  /// [attachHtmlRunAttachment] binds an attachment to it.
+  FrontmatterNode._runTreeCopy(FrontmatterNode super.source)
+    : frontmatter = source.frontmatter,
+      super._runTreeCopy();
 
   /// Parsed frontmatter payload.
   final MarkdownFrontmatter frontmatter;
@@ -1810,12 +1919,14 @@ final class HeadingNode extends MarkdownBlockNode {
     required this.isSetext,
     required super.span,
     super.contentIdentity,
+    super.hasRunTree = false,
   }) : _slug = slug,
        _lazySlug = lazySlug,
        _children = children,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
-       _frozen = true;
+       _frozen = true,
+       super._built();
 
   const HeadingNode._shifted({
     required super.blockId,
@@ -1836,6 +1947,21 @@ final class HeadingNode extends MarkdownBlockNode {
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
        _frozen = false;
+
+  /// A copy of [source] that stands for it with the run-tree bit set, as
+  /// [attachHtmlRunAttachment] binds an attachment to it.
+  HeadingNode._runTreeCopy(HeadingNode super.source)
+    : level = source.level,
+      text = source.text,
+      _slug = source._slug,
+      _lazySlug = source._lazySlug,
+      explicitId = source.explicitId,
+      _children = source._children,
+      _childOffsetDelta = source._childOffsetDelta,
+      _childLineDelta = source._childLineDelta,
+      _frozen = source._frozen,
+      isSetext = source.isSetext,
+      super._runTreeCopy();
 
   /// Heading level (`1` through `6`).
   final int level;
@@ -1989,10 +2115,12 @@ final class ParagraphNode extends MarkdownBlockNode {
     required super.span,
     int kind = _paragraphKindPlain,
     super.contentIdentity,
+    super.hasRunTree = false,
   }) : _children = children,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
-       _flags = _paragraphFrozenBit | (kind << _paragraphKindShift);
+       _flags = _paragraphFrozenBit | (kind << _paragraphKindShift),
+       super._built();
 
   /// A paragraph over [children] with the child deltas given; [flags] are
   /// those of the paragraph whose children list it shares, so the frozen bit
@@ -2009,6 +2137,15 @@ final class ParagraphNode extends MarkdownBlockNode {
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
        _flags = flags;
+
+  /// A copy of [source] that stands for it with the run-tree bit set, as
+  /// [attachHtmlRunAttachment] binds an attachment to it.
+  ParagraphNode._runTreeCopy(ParagraphNode super.source)
+    : _children = source._children,
+      _childOffsetDelta = source._childOffsetDelta,
+      _childLineDelta = source._childLineDelta,
+      _flags = source._flags,
+      super._runTreeCopy();
 
   final List<MarkdownInlineNode> _children;
   final int _childOffsetDelta;
@@ -2126,6 +2263,17 @@ final class CodeBlockNode extends MarkdownBlockNode {
     required super.span,
     super.contentIdentity,
   });
+
+  /// A copy of [source] that stands for it with the run-tree bit set, as
+  /// [attachHtmlRunAttachment] binds an attachment to it.
+  CodeBlockNode._runTreeCopy(CodeBlockNode super.source)
+    : info = source.info,
+      language = source.language,
+      literal = source.literal,
+      isFenced = source.isFenced,
+      isFenceClosed = source.isFenceClosed,
+      codeUnitOffset = source.codeUnitOffset,
+      super._runTreeCopy();
 
   /// Full unescaped info string from a fenced code block (or `''`).
   final String info;
@@ -2252,6 +2400,15 @@ final class BlockQuoteNode extends MarkdownBlockNode {
        _childLineDelta = childLineDelta,
        _frozen = false;
 
+  /// A copy of [source] that stands for it with the run-tree bit set, as
+  /// [attachHtmlRunAttachment] binds an attachment to it.
+  BlockQuoteNode._runTreeCopy(BlockQuoteNode super.source)
+    : _children = source._children,
+      _childOffsetDelta = source._childOffsetDelta,
+      _childLineDelta = source._childLineDelta,
+      _frozen = source._frozen,
+      super._runTreeCopy();
+
   final List<MarkdownBlockNode> _children;
   final int _childOffsetDelta;
   final int _childLineDelta;
@@ -2364,6 +2521,17 @@ final class AlertNode extends MarkdownBlockNode {
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
        _frozen = false;
+
+  /// A copy of [source] that stands for it with the run-tree bit set, as
+  /// [attachHtmlRunAttachment] binds an attachment to it.
+  AlertNode._runTreeCopy(AlertNode super.source)
+    : kind = source.kind,
+      title = source.title,
+      _children = source._children,
+      _childOffsetDelta = source._childOffsetDelta,
+      _childLineDelta = source._childLineDelta,
+      _frozen = source._frozen,
+      super._runTreeCopy();
 
   /// Alert severity/kind.
   final AlertKind kind;
@@ -2506,6 +2674,20 @@ final class ListNode extends MarkdownBlockNode {
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
        _frozen = false;
+
+  /// A copy of [source] that stands for it with the run-tree bit set, as
+  /// [attachHtmlRunAttachment] binds an attachment to it.
+  ListNode._runTreeCopy(ListNode super.source)
+    : ordered = source.ordered,
+      start = source.start,
+      tight = source.tight,
+      delimiter = source.delimiter,
+      _items = source._items,
+      _omittedItemCount = source._omittedItemCount,
+      _childOffsetDelta = source._childOffsetDelta,
+      _childLineDelta = source._childLineDelta,
+      _frozen = source._frozen,
+      super._runTreeCopy();
 
   /// Whether this is an ordered list (`<ol>`) rather than a bullet list (`<ul>`).
   final bool ordered;
@@ -2739,6 +2921,15 @@ final class ListItemNode extends MarkdownBlockNode {
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta;
 
+  /// A copy of [source] that stands for it with the run-tree bit set, as
+  /// [attachHtmlRunAttachment] binds an attachment to it.
+  ListItemNode._runTreeCopy(ListItemNode super.source)
+    : _state = source._state,
+      _children = source._children,
+      _childOffsetDelta = source._childOffsetDelta,
+      _childLineDelta = source._childLineDelta,
+      super._runTreeCopy();
+
   /// The item's packed facts, one field so each item allocates one field for
   /// all of them:
   ///
@@ -2905,6 +3096,7 @@ final class TableNode extends MarkdownBlockNode {
     required int facts,
     required _TableOmissions omissions,
     super.contentIdentity,
+    super.hasRunTree = false,
   }) : _alignments = alignments,
        _headers = headers,
        _rows = rows,
@@ -2912,7 +3104,8 @@ final class TableNode extends MarkdownBlockNode {
        _omissions = omissions,
        _childOffsetDelta = 0,
        _childLineDelta = 0,
-       _flags = _tableFrozenBit | facts;
+       _flags = _tableFrozenBit | facts,
+       super._built();
 
   /// A table over the given lists with the child deltas given; [flags]
   /// carry the table's facts, and the frozen bit only when the lists are
@@ -2958,6 +3151,19 @@ final class TableNode extends MarkdownBlockNode {
        _childLineDelta = childLineDelta,
        _flags = source._flags,
        super(blockId: source.blockId);
+
+  /// A copy of [source] that stands for it with the run-tree bit set, as
+  /// [attachHtmlRunAttachment] binds an attachment to it.
+  TableNode._runTreeCopy(TableNode super.source)
+    : _alignments = source._alignments,
+      _headers = source._headers,
+      _rows = source._rows,
+      _captions = source._captions,
+      _omissions = source._omissions,
+      _childOffsetDelta = source._childOffsetDelta,
+      _childLineDelta = source._childLineDelta,
+      _flags = source._flags,
+      super._runTreeCopy();
 
   final List<TableAlignment> _alignments;
   final List<TableCellNode> _headers;
@@ -3448,6 +3654,11 @@ final class ThematicBreakNode extends MarkdownBlockNode {
   @override
   int get hashCode =>
       _mixInheritedContextHash(Object.hash(blockId, span), this);
+
+  /// A copy of [source] that stands for it with the run-tree bit set, as
+  /// [attachHtmlRunAttachment] binds an attachment to it.
+  ThematicBreakNode._runTreeCopy(ThematicBreakNode super.source)
+    : super._runTreeCopy();
 }
 
 final class _CachedHtmlFragment {
@@ -3706,6 +3917,18 @@ final class HtmlBlockNode extends MarkdownBlockNode {
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta;
 
+  /// A copy of [source] that stands for it with the run-tree bit set, as
+  /// [attachHtmlRunAttachment] binds an attachment to it.
+  HtmlBlockNode._runTreeCopy(HtmlBlockNode super.source)
+    : _options = source._options,
+      _preResolved = source._preResolved,
+      _literalMap = source._literalMap,
+      _childOffsetDelta = source._childOffsetDelta,
+      _childLineDelta = source._childLineDelta,
+      literal = source.literal,
+      blockType = source.blockType,
+      super._runTreeCopy();
+
   final MarkdownOptions? _options;
   final ResolvedHtmlFragment? _preResolved;
 
@@ -3960,6 +4183,19 @@ final class DetailsBlockNode extends MarkdownBlockNode {
        _childLineDelta = childLineDelta,
        _frozen = false;
 
+  /// A copy of [source] that stands for it with the run-tree bit set, as
+  /// [attachHtmlRunAttachment] binds an attachment to it.
+  DetailsBlockNode._runTreeCopy(DetailsBlockNode super.source)
+    : summary = source.summary,
+      _summaryInlines = source._summaryInlines,
+      initiallyOpen = source.initiallyOpen,
+      _children = source._children,
+      _summaryFlags = source._summaryFlags,
+      _childOffsetDelta = source._childOffsetDelta,
+      _childLineDelta = source._childLineDelta,
+      _frozen = source._frozen,
+      super._runTreeCopy();
+
   /// Plain-text summary heading.
   final String summary;
 
@@ -4187,6 +4423,17 @@ final class AlignedBlockNode extends MarkdownBlockNode {
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta;
 
+  /// A copy of [source] that stands for it with the run-tree bit set, as
+  /// [attachHtmlRunAttachment] binds an attachment to it.
+  AlignedBlockNode._runTreeCopy(AlignedBlockNode super.source)
+    : alignment = source.alignment,
+      _children = source._children,
+      _anchorId = source._anchorId,
+      _childOffsetDelta = source._childOffsetDelta,
+      _childLineDelta = source._childLineDelta,
+      _flags = source._flags,
+      super._runTreeCopy();
+
   /// Alignment applied to the contained blocks.
   final TableAlignment alignment;
 
@@ -4386,6 +4633,18 @@ final class FigureBlockNode extends MarkdownBlockNode {
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
        _flags = flags & ~_figureFrozenBit;
+
+  /// A copy of [source] that stands for it with the run-tree bit set, as
+  /// [attachHtmlRunAttachment] binds an attachment to it.
+  FigureBlockNode._runTreeCopy(FigureBlockNode super.source)
+    : _children = source._children,
+      caption = source.caption,
+      captionIndex = source.captionIndex,
+      _captionInlines = source._captionInlines,
+      _childOffsetDelta = source._childOffsetDelta,
+      _childLineDelta = source._childLineDelta,
+      _flags = source._flags,
+      super._runTreeCopy();
 
   final List<MarkdownBlockNode> _children;
 
@@ -4597,6 +4856,12 @@ final class MathBlockNode extends MarkdownBlockNode {
     super.contentIdentity,
   });
 
+  /// A copy of [source] that stands for it with the run-tree bit set, as
+  /// [attachHtmlRunAttachment] binds an attachment to it.
+  MathBlockNode._runTreeCopy(MathBlockNode super.source)
+    : latex = source.latex,
+      super._runTreeCopy();
+
   /// Raw LaTeX expression content.
   final String latex;
 
@@ -4689,6 +4954,16 @@ final class DefinitionListNode extends MarkdownBlockNode {
        _childLineDelta = childLineDelta,
        _flags = flags & ~_definitionListFrozenBit,
        _divScopes = divScopes;
+
+  /// A copy of [source] that stands for it with the run-tree bit set, as
+  /// [attachHtmlRunAttachment] binds an attachment to it.
+  DefinitionListNode._runTreeCopy(DefinitionListNode super.source)
+    : _groups = source._groups,
+      _childOffsetDelta = source._childOffsetDelta,
+      _childLineDelta = source._childLineDelta,
+      _flags = source._flags,
+      _divScopes = source._divScopes,
+      super._runTreeCopy();
 
   final List<DefinitionGroup> _groups;
   final int _childOffsetDelta;
@@ -4881,6 +5156,18 @@ final class FootnoteDefinitionNode extends MarkdownBlockNode {
        _childLineDelta = childLineDelta,
        _frozen = false;
 
+  /// A copy of [source] that stands for it with the run-tree bit set, as
+  /// [attachHtmlRunAttachment] binds an attachment to it.
+  FootnoteDefinitionNode._runTreeCopy(FootnoteDefinitionNode super.source)
+    : label = source.label,
+      index = source.index,
+      referenceCount = source.referenceCount,
+      _children = source._children,
+      _childOffsetDelta = source._childOffsetDelta,
+      _childLineDelta = source._childLineDelta,
+      _frozen = source._frozen,
+      super._runTreeCopy();
+
   /// Raw footnote identifier label.
   final String label;
 
@@ -5014,6 +5301,15 @@ final class FootnoteSectionNode extends MarkdownBlockNode {
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta,
        _frozen = false;
+
+  /// A copy of [source] that stands for it with the run-tree bit set, as
+  /// [attachHtmlRunAttachment] binds an attachment to it.
+  FootnoteSectionNode._runTreeCopy(FootnoteSectionNode super.source)
+    : _definitions = source._definitions,
+      _childOffsetDelta = source._childOffsetDelta,
+      _childLineDelta = source._childLineDelta,
+      _frozen = source._frozen,
+      super._runTreeCopy();
 
   final List<FootnoteDefinitionNode> _definitions;
   final int _childOffsetDelta;
@@ -7000,11 +7296,13 @@ ParagraphNode createFrozenParagraphNode({
   required List<MarkdownInlineNode> children,
   required SourceSpan span,
   Object? contentIdentity,
+  bool hasRunTree = false,
 }) => ParagraphNode._frozen(
   blockId: blockId,
   children: children,
   span: span,
   contentIdentity: contentIdentity,
+  hasRunTree: hasRunTree,
 );
 
 /// Package-internal helper creating an anonymous-box [ParagraphNode] for a
@@ -7027,12 +7325,14 @@ ParagraphNode createEmptyParagraphNode({
   required String blockId,
   required SourceSpan span,
   Object? contentIdentity,
+  bool hasRunTree = false,
 }) => ParagraphNode._frozen(
   blockId: blockId,
   children: emptyFrozenInlineList,
   span: span,
   kind: _paragraphKindEmpty,
   contentIdentity: contentIdentity,
+  hasRunTree: hasRunTree,
 );
 
 /// Package-internal helper copying [source] while preserving its paragraph
@@ -7088,6 +7388,7 @@ HeadingNode createFrozenHeadingNode({
   required bool isSetext,
   required SourceSpan span,
   Object? contentIdentity,
+  bool hasRunTree = false,
 }) => HeadingNode._frozen(
   blockId: blockId,
   level: level,
@@ -7099,6 +7400,7 @@ HeadingNode createFrozenHeadingNode({
   isSetext: isSetext,
   span: span,
   contentIdentity: contentIdentity,
+  hasRunTree: hasRunTree,
 );
 
 /// Package-internal helper copying [node] while preserving its `_slug` and
@@ -7579,6 +7881,7 @@ TableNode createFrozenTableNode({
   Object? contentIdentity,
   bool hasRowSpans = false,
   bool holdsBlocks = false,
+  bool hasRunTree = false,
 }) {
   final TableNode table = TableNode._frozen(
     blockId: blockId,
@@ -7590,6 +7893,7 @@ TableNode createFrozenTableNode({
     facts: _tableFacts(hasRowSpans: hasRowSpans, holdsBlocks: holdsBlocks),
     omissions: _TableOmissions.of(omittedRowCount, omittedColumnCount),
     contentIdentity: contentIdentity,
+    hasRunTree: hasRunTree,
   );
   assert(_tableFactsMatchCells(table));
   return table;
@@ -9252,9 +9556,6 @@ footnoteSectionOf(List<MarkdownBlockNode> blocks) {
   if (last is FootnoteSectionNode) {
     return (section: last, containers: const <MarkdownBlockNode>[]);
   }
-  if (!_anyRunAttachmentWritten) {
-    return null;
-  }
   final List<int>? path = htmlRunAttachmentOf(last)?.footnoteSectionPath;
   if (path == null || path.isEmpty) {
     return null;
@@ -10104,12 +10405,10 @@ void _descendBlockAtLine(
   int line,
   _FootnoteLookupContext? fnCtx,
 ) {
-  if (_anyRunAttachmentWritten) {
-    final HtmlRunAttachment? att = htmlRunAttachmentOf(parent);
-    if (att != null &&
-        _descendByRunAttachmentPartToPath(path, parent, att, line, fnCtx)) {
-      return;
-    }
+  final HtmlRunAttachment? att = htmlRunAttachmentOf(parent);
+  if (att != null &&
+      _descendByRunAttachmentPartToPath(path, parent, att, line, fnCtx)) {
+    return;
   }
   if (!holdsChildBlockLists(parent)) {
     return;
@@ -11467,8 +11766,7 @@ MarkdownBlockNode rebindMatchedBlock(
     return prev;
   }
   final bool hasAttachment =
-      _anyRunAttachmentWritten &&
-      (htmlRunAttachmentOf(next) != null || htmlRunAttachmentOf(prev) != null);
+      htmlRunAttachmentOf(next) != null || htmlRunAttachmentOf(prev) != null;
   return carryRunAttachment(
     next,
     _rebindMatchedBlockBody(prev, next, hasAttachment),

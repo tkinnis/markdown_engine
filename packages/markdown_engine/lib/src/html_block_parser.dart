@@ -11165,20 +11165,21 @@ final class _SkippedRun extends HtmlElement {
 /// from one: [sanitizeHtmlTree]'s, [replayHtmlTree]'s and
 /// [wrapRootImagesInParagraphs]'s.
 final class HtmlTree {
-  HtmlTree._(this.root, this.names, this.repairs)
+  HtmlTree._(this.root, this.names, this.repairs, this.elementKinds)
     : filteredElements = false,
       replayCanChange = false;
 
   /// A tree whose nodes are made from another tree's, or are another
-  /// tree's, named through that tree's [names]: [repairs] are the repairs
-  /// of the built tree it comes from, [filteredElements] says whether the
-  /// sanitizer that made it unwrapped or removed an element, and
-  /// [replayCanChange] whether it did so where a second reading can place
-  /// a node elsewhere.
+  /// tree's, named through that tree's [names]: [repairs] and
+  /// [elementKinds] are those of the built tree it comes from,
+  /// [filteredElements] says whether the sanitizer that made it unwrapped or
+  /// removed an element, and [replayCanChange] whether it did so where a
+  /// second reading can place a node elsewhere.
   HtmlTree.derived(
     this.root,
     this.names, {
     required this.repairs,
+    required this.elementKinds,
     required this.filteredElements,
     required this.replayCanChange,
   });
@@ -11208,6 +11209,20 @@ final class HtmlTree {
   /// The bit of [repairs] for a `table` closed by a `<table>` start tag met
   /// while it was open.
   static const int tableClosedByTableRepair = 1 << 2;
+
+  /// The kinds of element the builder created while building the tree, one
+  /// bit each: [listElements] and [imageElements]; 0 when it created
+  /// neither. A clear bit says the tree holds no element of that kind,
+  /// since every other node of a tree is the builder's element or a copy of
+  /// one; a set bit says only that the builder created one, which a filter
+  /// may have removed since.
+  final int elementKinds;
+
+  /// The bit of [elementKinds] for an HTML `ul` or `ol`.
+  static const int listElements = 1 << 0;
+
+  /// The bit of [elementKinds] for an HTML `img`.
+  static const int imageElements = 1 << 1;
 
   /// Whether [sanitizeHtmlTree] unwrapped or removed an element, or dropped
   /// the marker of a tag it unwraps, when it made this tree; `false` for a
@@ -11521,9 +11536,23 @@ HtmlTree resolveHtmlTree(
   return tree;
 }
 
+final DebugCounterSlot<DebugStepCount> _resolvedListNestingWalks =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of trees
+/// [nestResolvedHtmlLists] walked inside [action]. Counted in debug builds
+/// only.
+@visibleForTesting
+(T, int) countResolvedListNestingWalks<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _resolvedListNestingWalks.run(counter, action);
+  return (result, counter.count);
+}
+
 /// Applies GitHub's list-nesting depth cap to [tree], returning a derived
 /// tree when any over-deep `ul` or `ol` splices into its parent list, or
-/// returning [tree] unchanged when no list splices.
+/// returning [tree] unchanged when no list splices, with no walk when its
+/// builder created no list ([HtmlTree.listElements]).
 ///
 /// Counts open `ul` and `ol` elements separately from [inheritedListAncestry],
 /// resetting the count inside `table`, `td`, `th`, `caption`, and `dl`. An
@@ -11536,6 +11565,13 @@ HtmlTree nestResolvedHtmlLists(
   HtmlTree tree, [
   ListAncestry inheritedListAncestry = ListAncestry.none,
 ]) {
+  if ((tree.elementKinds & HtmlTree.listElements) == 0) {
+    return tree;
+  }
+  assert(() {
+    _resolvedListNestingWalks.current?.count++;
+    return true;
+  }());
   bool anyChanged = false;
 
   bool isHtmlTag(HtmlNode node, _HtmlTag tag) =>
@@ -11743,6 +11779,7 @@ HtmlTree nestResolvedHtmlLists(
     newRoot,
     tree.names,
     repairs: tree.repairs,
+    elementKinds: tree.elementKinds,
     filteredElements: tree.filteredElements,
     replayCanChange: tree.replayCanChange,
   );
@@ -13116,6 +13153,7 @@ final class HtmlTreeBuilder {
     _framesetOk = true;
     _fosterParenting = false;
     _repairs = 0;
+    _elementKinds = 0;
     _mode = _HtmlInsertionMode.inBody;
     _originalMode = _HtmlInsertionMode.inBody;
     _lineFeedsToDrop = 0;
@@ -13303,6 +13341,10 @@ final class HtmlTreeBuilder {
   /// The bits of [HtmlTree.repairs] set so far.
   int _repairs = 0;
 
+  /// The bits of [HtmlTree.elementKinds] set so far: [_elementFor], which
+  /// creates every element a start tag opens, is the one that sets them.
+  int _elementKinds = 0;
+
   _HtmlInsertionMode _mode = _HtmlInsertionMode.inBody;
   _HtmlInsertionMode _originalMode = _HtmlInsertionMode.inBody;
 
@@ -13357,7 +13399,7 @@ final class HtmlTreeBuilder {
       }
     }
     _endOfFile();
-    return HtmlTree._(root, names, _repairs);
+    return HtmlTree._(root, names, _repairs, _elementKinds);
   }
 
   /// Takes a comment or DOCTYPE token, which the tree does not hold: like
@@ -13509,7 +13551,7 @@ final class HtmlTreeBuilder {
   HtmlTree _replay(HtmlTree tree) {
     _replayNodes(tree.root.children);
     _endOfFile();
-    return HtmlTree._(root, names, _repairs);
+    return HtmlTree._(root, names, _repairs, _elementKinds);
   }
 
   void _replayNodes(List<HtmlNode> nodes) {
@@ -14404,10 +14446,17 @@ final class HtmlTreeBuilder {
     );
   }
 
-  /// Creates the element [tag] starts.
+  /// Creates the element [tag] starts, recording its kind in
+  /// [_elementKinds].
   HtmlElement _elementFor(_BuilderTag tag) {
+    final int tagId = tag.tagId;
+    if (tagId == _HtmlTag.ul.index || tagId == _HtmlTag.ol.index) {
+      _elementKinds |= HtmlTree.listElements;
+    } else if (tagId == _HtmlTag.img.index) {
+      _elementKinds |= HtmlTree.imageElements;
+    }
     final HtmlElement element = HtmlElement(
-      tag.tagId,
+      tagId,
       tag.attrs,
       literalStart: tag.start,
       literalEnd: tag.end,
@@ -17078,7 +17127,7 @@ final class HtmlTreeBuilder {
       ),
     );
     _endOfFile();
-    return HtmlTree._(root, names, _repairs);
+    return HtmlTree._(root, names, _repairs, _elementKinds);
   }
 
   HtmlTree _buildOpenTableCell(
@@ -17144,7 +17193,7 @@ final class HtmlTreeBuilder {
     closeSynthetic(sectionTagId);
     closeSynthetic(_HtmlTag.table.index);
     _endOfFile();
-    return HtmlTree._(root, names, _repairs);
+    return HtmlTree._(root, names, _repairs, _elementKinds);
   }
 
   void _feedOpenBlockList(
@@ -17980,21 +18029,21 @@ convertSplitOpenBlockTree(
     blockSpan: blockSpan,
   );
   if (entries.isEmpty) {
-    final ParagraphNode fallback = createEmptyParagraphNode(
-      blockId: rawBlockId,
-      span: blockSpan,
-    );
-    if (astBuilder._stopped) {
-      astBuilder._attachRest(fallback);
-    }
-    attachHtmlRunAttachment(
-      fallback,
+    final ParagraphNode fallback = attachHtmlRunAttachment(
+      createEmptyParagraphNode(
+        blockId: rawBlockId,
+        span: blockSpan,
+        hasRunTree: true,
+      ),
       HtmlRunAttachment(
         runTree: tree,
         startNodeIndex: 0,
         endNodeIndex: sourceNodes.length,
       ),
     );
+    if (astBuilder._stopped) {
+      astBuilder._attachRest(fallback);
+    }
     return (
       blocks: <MarkdownBlockNode>[fallback],
       hasCustomHeadingSlugs: astBuilder._hasCustomHeadingSlugs,
@@ -18015,16 +18064,17 @@ convertSplitOpenBlockTree(
     }
     final List<({HtmlElement element, List<int> path})> bindings = astBuilder
         ._collectHeadingBindings(<MarkdownBlockNode>[block]);
-    attachHtmlRunAttachment(
-      block,
-      HtmlRunAttachment(
-        runTree: tree,
-        startNodeIndex: e.startNodeIndex,
-        endNodeIndex: e.endNodeIndex,
-        headingBindings: bindings.isEmpty ? null : bindings,
+    out.add(
+      attachHtmlRunAttachment(
+        block,
+        HtmlRunAttachment(
+          runTree: tree,
+          startNodeIndex: e.startNodeIndex,
+          endNodeIndex: e.endNodeIndex,
+          headingBindings: bindings.isEmpty ? null : bindings,
+        ),
       ),
     );
-    out.add(block);
   }
   return (
     blocks: out,

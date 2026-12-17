@@ -1677,7 +1677,7 @@ void main() {
             parsedRun.blocks.single as AlignedBlockNode;
         final ParagraphNode mdPart =
             convertedDiv.children.single as ParagraphNode;
-        final HtmlBlockNode runBlock = createFrozenHtmlBlockNode(
+        HtmlBlockNode runBlock = createFrozenHtmlBlockNode(
           blockId: 'run-div',
           literal: runSource,
           span: SourceSpan(
@@ -1693,7 +1693,7 @@ void main() {
             restOmitted: false,
           ),
         );
-        attachHtmlRunAttachment(
+        runBlock = attachHtmlRunAttachment(
           runBlock,
           HtmlRunAttachment(
             partToPath: <({SourceSpan span, List<int> path})>[
@@ -1819,7 +1819,7 @@ void main() {
           30,
           38,
         ];
-        final HtmlBlockNode quotedRun = createFrozenHtmlBlockNode(
+        HtmlBlockNode quotedRun = createFrozenHtmlBlockNode(
           blockId: 'run-quoted',
           literal: quotedLiteral,
           span: const SourceSpan(
@@ -1835,7 +1835,7 @@ void main() {
             restOmitted: false,
           ),
         );
-        attachHtmlRunAttachment(
+        quotedRun = attachHtmlRunAttachment(
           quotedRun,
           const HtmlRunAttachment(
             partToPath: <({SourceSpan span, List<int> path})>[
@@ -1873,7 +1873,7 @@ void main() {
         '**bold**\n',
         const MarkdownOptions.github(),
       );
-      final HtmlBlockNode run = createFrozenHtmlBlockNode(
+      HtmlBlockNode run = createFrozenHtmlBlockNode(
         blockId: 'run-cut',
         literal: literal,
         span: const SourceSpan(
@@ -1889,7 +1889,7 @@ void main() {
           restOmitted: false,
         ),
       );
-      attachHtmlRunAttachment(
+      run = attachHtmlRunAttachment(
         run,
         const HtmlRunAttachment(
           partToPath: <({SourceSpan span, List<int> path})>[

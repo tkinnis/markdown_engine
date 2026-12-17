@@ -1529,6 +1529,7 @@ HtmlTree sanitizeHtmlTree(
     root,
     tree.names,
     repairs: tree.repairs,
+    elementKinds: tree.elementKinds,
     filteredElements: sanitizer.filtered,
     replayCanChange: sanitizer.replayCanChange,
   );
@@ -1647,6 +1648,7 @@ final class HtmlInsertionSanitizer {
       tree.root,
       tree.names,
       repairs: tree.repairs,
+      elementKinds: tree.elementKinds,
       filteredElements: false,
       replayCanChange: false,
     );
@@ -1927,6 +1929,19 @@ final class _HtmlTreeSanitizer {
   }
 }
 
+final DebugCounterSlot<DebugStepCount> _rootImageScans =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of trees
+/// whose root children [wrapRootImagesInParagraphs] scanned for an image
+/// inside [action]. Counted in debug builds only.
+@visibleForTesting
+(T, int) countRootImageScans<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _rootImageScans.run(counter, action);
+  return (result, counter.count);
+}
+
 /// The tag ids of `img` and `p`, which [wrapRootImagesInParagraphs] reads.
 final int _imgTagId = htmlModelTagIdOf('img');
 final int _paragraphTagId = htmlModelTagIdOf('p');
@@ -1940,8 +1955,17 @@ final int _paragraphTagId = htmlModelTagIdOf('p');
 /// Text beside such an image stays bare, and two images give two
 /// paragraphs. An image whose parent is any element is not wrapped: one
 /// inside a kept container, a linked image (`a > img`) and an image in a
-/// `picture`. [tree] itself is returned when it has no root image.
+/// `picture`. [tree] itself is returned when it has no root image, with no
+/// scan of its root when its builder created no image
+/// ([HtmlTree.imageElements]).
 HtmlTree wrapRootImagesInParagraphs(HtmlTree tree) {
+  if ((tree.elementKinds & HtmlTree.imageElements) == 0) {
+    return tree;
+  }
+  assert(() {
+    _rootImageScans.current?.count++;
+    return true;
+  }());
   final List<HtmlNode> children = tree.root.children;
   bool any = false;
   for (final HtmlNode node in children) {
@@ -1974,6 +1998,7 @@ HtmlTree wrapRootImagesInParagraphs(HtmlTree tree) {
     root,
     tree.names,
     repairs: tree.repairs,
+    elementKinds: tree.elementKinds,
     filteredElements: tree.filteredElements,
     replayCanChange: tree.replayCanChange,
   );

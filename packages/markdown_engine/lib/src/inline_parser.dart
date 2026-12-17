@@ -2351,6 +2351,7 @@ final class _InlineResolver {
         explicitId: explicitId,
         children: children,
         isSetext: raw.isSetext,
+        hasRunTree: openBlockTree != null,
       );
     } else {
       prev as HeadingNode;
@@ -2373,10 +2374,11 @@ final class _InlineResolver {
         children: children,
         isSetext: raw.isSetext,
         contentIdentity: keepId ? prev.contentIdentity : null,
+        hasRunTree: openBlockTree != null,
       );
     }
     if (openBlockTree != null) {
-      attachHtmlRunAttachment(
+      return attachHtmlRunAttachment(
         heading,
         HtmlRunAttachment(
           runTree: openBlockTree,
@@ -2435,15 +2437,17 @@ final class _InlineResolver {
             blockId: raw.blockId,
             span: raw.span,
             children: ch,
+            hasRunTree: openBlockTree != null,
           )
         : createFrozenParagraphNode(
             blockId: prev.blockId,
             span: raw.span,
             children: ch,
             contentIdentity: _carryKept ? prev.contentIdentity : null,
+            hasRunTree: openBlockTree != null,
           );
     if (openBlockTree != null) {
-      attachHtmlRunAttachment(
+      return attachHtmlRunAttachment(
         paragraph,
         HtmlRunAttachment(
           runTree: openBlockTree,
@@ -3154,6 +3158,11 @@ final class _InlineResolver {
   /// [cellTree], its resolved tree when it holds raw HTML: a block cell when
   /// the tree gives it block content. Records the cell's tree for the table
   /// being resolved, so the export writes the cell from it.
+  ///
+  /// Under `resolveHtml` every cell's scan captures its tree, and only a
+  /// scan that met a raw inline tag pairs one, so a cell with none comes
+  /// here with a null [cellTree] and is built as it is without
+  /// `resolveHtml`.
   TableCellNode _finishOpenTableCell(
     List<MarkdownInlineNode> inlines,
     HtmlTree? cellTree,
@@ -3224,7 +3233,7 @@ final class _InlineResolver {
       startLine: line,
       endLine: line,
     );
-    if (options.resolveHtml && text.contains('<')) {
+    if (options.resolveHtml) {
       _sc.openBlockTagId = _sc.activeTableRowIndex == 0
           ? htmlTableHeaderTagId
           : htmlTableDataTagId;
@@ -3317,7 +3326,7 @@ final class _InlineResolver {
       endLine: line,
     );
     final Int32List? segs = builder.buildSegs(relativeTo: start);
-    if (options.resolveHtml && text.contains('<')) {
+    if (options.resolveHtml) {
       _sc.openBlockTagId = _sc.activeTableRowIndex == 0
           ? htmlTableHeaderTagId
           : htmlTableDataTagId;
@@ -3409,6 +3418,7 @@ final class _InlineResolver {
         headers: headers,
         rows: rows,
         holdsBlocks: holdsBlocks,
+        hasRunTree: cellTrees != null,
       );
     } else {
       final bool keepId =
@@ -3422,12 +3432,12 @@ final class _InlineResolver {
         rows: rows,
         holdsBlocks: holdsBlocks,
         contentIdentity: keepId ? prev.contentIdentity : null,
+        hasRunTree: cellTrees != null,
       );
     }
-    if (cellTrees != null) {
-      attachHtmlRunAttachment(table, HtmlRunAttachment(runTree: cellTrees));
-    }
-    return table;
+    return cellTrees == null
+        ? table
+        : attachHtmlRunAttachment(table, HtmlRunAttachment(runTree: cellTrees));
   }
 
   DefinitionListNode _resolveDefinitionList(
