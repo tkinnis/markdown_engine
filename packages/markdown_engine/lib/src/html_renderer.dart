@@ -1,5 +1,7 @@
 import 'dart:typed_data';
 
+import 'package:meta/meta.dart' show visibleForTesting;
+
 import 'ast.dart';
 import 'budgets.dart';
 import 'entities.dart' show firstGithubControlSite;
@@ -10,6 +12,71 @@ import 'list_nesting.dart' show ListAncestry;
 import 'options.dart';
 import 'security.dart';
 import 'url_utils.dart';
+
+int _debugHtmlOutputChunkCount = 0;
+
+/// Number of chunks the HTML writer moved out of its buffer at a top-level
+/// block end, in assert-enabled builds, since the most recent
+/// [debugResetHtmlOutputChunkCount] call.
+@visibleForTesting
+int get debugHtmlOutputChunkCount => _debugHtmlOutputChunkCount;
+
+/// Resets [debugHtmlOutputChunkCount] to `0`.
+@visibleForTesting
+void debugResetHtmlOutputChunkCount() {
+  _debugHtmlOutputChunkCount = 0;
+}
+
+// The writer's arms write each tag with its punctuation as one literal, so a
+// tag costs one buffer part. The literals spell the tags
+// `markdownBlockElementTagOf` and `markdownInlineElementTagOf` name.
+
+/// Opening heading tags with no attribute, by [markdownHeadingTagIndexOf].
+const List<String> _headingOpenTags = <String>[
+  '<h1>',
+  '<h2>',
+  '<h3>',
+  '<h4>',
+  '<h5>',
+  '<h6>',
+];
+
+/// Opening heading tags up to the value of their `id` attribute, by
+/// [markdownHeadingTagIndexOf].
+const List<String> _headingOpenWithIdTags = <String>[
+  '<h1 id="',
+  '<h2 id="',
+  '<h3 id="',
+  '<h4 id="',
+  '<h5 id="',
+  '<h6 id="',
+];
+
+/// Closing heading tags with their line feed, by [markdownHeadingTagIndexOf].
+const List<String> _headingCloseTags = <String>[
+  '</h1>\n',
+  '</h2>\n',
+  '</h3>\n',
+  '</h4>\n',
+  '</h5>\n',
+  '</h6>\n',
+];
+
+/// Opening `<th>` tags of a one-column cell, by [TableAlignment.index].
+const List<String> _thOpenTags = <String>[
+  '<th>',
+  '<th$tableAlignLeftAttr>',
+  '<th$tableAlignCenterAttr>',
+  '<th$tableAlignRightAttr>',
+];
+
+/// Opening `<td>` tags of a one-column cell, by [TableAlignment.index].
+const List<String> _tdOpenTags = <String>[
+  '<td>',
+  '<td$tableAlignLeftAttr>',
+  '<td$tableAlignCenterAttr>',
+  '<td$tableAlignRightAttr>',
+];
 
 /// An [HtmlRenderer] for [options] that writes the blocks of one parsed
 /// document, whose normalized source has no control site
@@ -61,7 +128,7 @@ final class HtmlRenderer {
       controlFree: _controlFree,
     );
     state.renderTop(blocks, restOmitted: omittedRest != null);
-    return state.buffer.toString();
+    return state.takeOutput();
   }
 
   /// Renders [blocks] like [render], shaped by the per-call [render] options,
@@ -86,7 +153,7 @@ final class HtmlRenderer {
     );
     state.renderTop(blocks, restOmitted: omittedRest != null);
     return MarkdownHtmlResult(
-      html: state.buffer.toString(),
+      html: state.takeOutput(),
       truncated: state.truncated,
     );
   }
@@ -224,6 +291,54 @@ final class _HtmlRenderState {
   StringBuffer buffer = StringBuffer();
   final int _maxOutputBytes;
 
+  /// The text [buffer] held at the top-level block ends where it reached
+  /// [_outputChunkCodeUnits], oldest first.
+  ///
+  /// A [StringBuffer] keeps every string written to it in a list until it
+  /// is read, so on a long document the strings of every block would live
+  /// to the end of the render. Moving the text out at a top-level block end
+  /// keeps that list to one chunk's strings.
+  List<String>? _outputChunks;
+
+  /// The code units in [_outputChunks].
+  int _chunkedCodeUnits = 0;
+
+  /// The top-level blocks [renderTop] writes, whose ends are the only places
+  /// [buffer]'s text moves to [_outputChunks].
+  List<MarkdownBlockNode>? _topBlocks;
+
+  /// The code units [buffer] reaches before its text moves to
+  /// [_outputChunks] at the next top-level block end.
+  static const int _outputChunkCodeUnits = 65536;
+
+  /// The code units written so far: [_outputChunks] and [buffer].
+  int get _writtenCodeUnits => _chunkedCodeUnits + buffer.length;
+
+  /// Moves [buffer]'s text to [_outputChunks] once it holds a chunk.
+  @pragma('vm:prefer-inline')
+  void _chunkAtTopLevelBlockEnd() {
+    if (buffer.length < _outputChunkCodeUnits) {
+      return;
+    }
+    final String chunk = buffer.toString();
+    (_outputChunks ??= <String>[]).add(chunk);
+    _chunkedCodeUnits += chunk.length;
+    buffer.clear();
+    assert(() {
+      _debugHtmlOutputChunkCount++;
+      return true;
+    }());
+  }
+
+  /// The HTML written: [_outputChunks] followed by [buffer].
+  String takeOutput() {
+    final List<String>? chunks = _outputChunks;
+    if (chunks == null) {
+      return buffer.toString();
+    }
+    return (chunks..add(buffer.toString())).join();
+  }
+
   /// See [HtmlRenderer._controlFree].
   final bool _controlFree;
   final String _idPrefix;
@@ -318,7 +433,7 @@ final class _HtmlRenderState {
   bool truncated = false;
 
   bool get _outputBudgetReached {
-    if (buffer.length < _maxOutputBytes) {
+    if (_writtenCodeUnits < _maxOutputBytes) {
       return false;
     }
     truncated = true;
@@ -664,7 +779,7 @@ final class _HtmlRenderState {
   /// trailing newlines stay deferred until the next non-empty block or wrapper
   /// close.
   String _renderBlockToString(MarkdownBlockNode block) {
-    final int remaining = _maxOutputBytes - buffer.length;
+    final int remaining = _maxOutputBytes - _writtenCodeUnits;
     final _HtmlRenderState sub = _HtmlRenderState._subBuffer(
       this,
       maxOutputBytes: remaining > 0 ? remaining : 0,
@@ -787,7 +902,9 @@ final class _HtmlRenderState {
   /// after every element has closed and after the footnote section, the
   /// last top-level block.
   void renderTop(List<MarkdownBlockNode> blocks, {required bool restOmitted}) {
+    _topBlocks = blocks;
     renderBlocks(blocks);
+    _topBlocks = null;
     if (truncated || restOmitted) {
       _writeRestMarker();
     }
@@ -805,20 +922,27 @@ final class _HtmlRenderState {
       return;
     }
     assert(
-      buffer.isEmpty || buffer.toString().endsWith('\n'),
+      _writtenCodeUnits == 0 ||
+          (buffer.isEmpty ? _outputChunks!.last : buffer.toString()).endsWith(
+            '\n',
+          ),
       'every block ends its output with a line feed',
     );
     buffer.write('<p class="markdown-omitted">');
     writeEscapedHtml(buffer, words);
-    buffer.writeln('</p>');
+    buffer.write('</p>\n');
   }
 
   void renderBlocks(List<MarkdownBlockNode> blocks) {
     final int len = blocks.length;
     final List<HtmlWrapperEntry>? enclosing = _enclosingWrappers;
     if (enclosing == null || enclosing.isEmpty) {
+      final bool topLevel = identical(blocks, _topBlocks);
       int i = 0;
       while (i < len) {
+        if (topLevel) {
+          _chunkAtTopLevelBlockEnd();
+        }
         if (_outputBudgetReached) {
           return;
         }
@@ -962,24 +1086,19 @@ final class _HtmlRenderState {
       case FrontmatterNode():
         return;
       case HeadingNode():
-        final String tag = markdownHeadingTagOf(block.level);
-        buffer
-          ..write('<')
-          ..write(tag);
+        final int rank = markdownHeadingTagIndexOf(block.level);
         final String? rawId = (_explicitIds && block.explicitId != null)
             ? block.explicitId
             : (_slugIds ? block.slug : null);
         if (rawId != null && rawId.isNotEmpty) {
-          buffer.write(' id="');
+          buffer.write(_headingOpenWithIdTags[rank]);
           writeEscapedHtml(buffer, _prefixed(rawId));
-          buffer.write('"');
+          buffer.write('">');
+        } else {
+          buffer.write(_headingOpenTags[rank]);
         }
-        buffer.write('>');
         _renderOpenBlockInlines(block, rawHeadingInlines(block));
-        buffer
-          ..write('</')
-          ..write(tag)
-          ..writeln('>');
+        buffer.write(_headingCloseTags[rank]);
       case ParagraphNode():
         if (isAnonymousParagraph(block)) {
           _renderOpenBlockInlines(block, rawParagraphInlines(block));
@@ -987,7 +1106,7 @@ final class _HtmlRenderState {
         } else {
           buffer.write('<p>');
           _renderOpenBlockInlines(block, rawParagraphInlines(block));
-          buffer.writeln('</p>');
+          buffer.write('</p>\n');
         }
       case CodeBlockNode():
         final MarkdownHtmlCodeBlockHook? codeHook = _codeBlockHook;
@@ -998,42 +1117,39 @@ final class _HtmlRenderState {
             return;
           }
         }
-        buffer.write('<pre><code');
         final String? lang = block.language;
         if (block.isFenced && lang != null && lang.isNotEmpty) {
-          buffer.write(' class="language-');
+          buffer.write('<pre><code class="language-');
           writeEscapedHtml(buffer, lang);
-          buffer.write('"');
+          buffer.write('">');
+        } else {
+          buffer.write('<pre><code>');
         }
-        buffer.write('>');
         writeEscapedHtml(buffer, block.literal);
-        buffer.writeln('</code></pre>');
+        buffer.write('</code></pre>\n');
       case BlockQuoteNode():
-        buffer.writeln('<blockquote>');
+        buffer.write('<blockquote>\n');
         renderBlocks(rawBlockQuoteChildren(block));
-        buffer.writeln('</blockquote>');
+        buffer.write('</blockquote>\n');
       case AlertNode():
         buffer
           ..write('<div class="markdown-alert markdown-alert-')
           ..write(block.kind.name)
-          ..writeln('">')
-          ..write('<p class="markdown-alert-title">');
+          ..write('">\n<p class="markdown-alert-title">');
         writeEscapedHtml(buffer, block.title);
-        buffer.writeln('</p>');
+        buffer.write('</p>\n');
         renderBlocks(rawAlertChildren(block));
-        buffer.writeln('</div>');
+        buffer.write('</div>\n');
       case ListNode():
-        final String listTag = markdownListTagOf(ordered: block.ordered);
-        if (block.ordered && block.start != 1) {
+        if (!block.ordered) {
+          buffer.write('<ul>\n');
+        } else if (block.start == 1) {
+          buffer.write('<ol>\n');
+        } else {
           buffer
             ..write('<ol start="')
             ..write(block.start)
-            ..writeln('">');
-        } else {
-          buffer
-            ..write('<')
-            ..write(listTag)
-            ..writeln('>');
+            ..write('">\n');
         }
         final List<ListItemNode> listItems = rawListItems(block);
         final ListAncestry around = _listAncestry;
@@ -1047,10 +1163,7 @@ final class _HtmlRenderState {
           _renderListItem(listItems[i], tight: block.isItemTight(i));
         }
         _listAncestry = around;
-        buffer
-          ..write('</')
-          ..write(listTag)
-          ..writeln('>');
+        buffer.write(block.ordered ? '</ol>\n' : '</ul>\n');
       case ListItemNode():
         _renderListItem(block, tight: block.tight ?? false);
       case TableNode():
@@ -1058,25 +1171,23 @@ final class _HtmlRenderState {
             !tableHoldsBlocks(block) &&
             rawTableCaptions(block).isEmpty) {
           final GfmTableCellTrees? cellTrees = _gfmCellTreesOf(block);
-          buffer
-            ..writeln('<table>')
-            ..writeln('<thead>')
-            ..writeln('<tr>');
+          buffer.write('<table>\n<thead>\n<tr>\n');
           final List<TableCellNode> headers = rawTableHeaders(block);
           forEachActiveTableCell(headers, (
             TableCellNode header,
             int col,
             int span,
           ) {
-            buffer.write('<th');
             if (span > 1) {
               buffer
-                ..write(' colspan="')
+                ..write('<th colspan="')
                 ..write(span)
                 ..write('"');
+              writeTableAlignmentAttr(buffer, header.alignment);
+              buffer.write('>');
+            } else {
+              buffer.write(_thOpenTags[header.alignment.index]);
             }
-            writeTableAlignmentAttr(buffer, header.alignment);
-            buffer.write('>');
             final ({HtmlTree tree, HtmlElement cell})? cellTree = cellTrees
                 ?.cellAt(0, col);
             if (cellTree != null) {
@@ -1084,34 +1195,33 @@ final class _HtmlRenderState {
             } else {
               renderInlines(rawTableCellInlines(header));
             }
-            buffer.writeln('</th>');
+            buffer.write('</th>\n');
           });
-          buffer
-            ..writeln('</tr>')
-            ..writeln('</thead>');
+          buffer.write('</tr>\n</thead>\n');
           final List<List<TableCellNode>> rows = rawTableRows(block);
           if (rows.isNotEmpty) {
-            buffer.writeln('<tbody>');
+            buffer.write('<tbody>\n');
             for (int r = 0; r < rows.length; r++) {
               if (_outputBudgetReached) {
                 break;
               }
               final List<TableCellNode> row = rows[r];
-              buffer.writeln('<tr>');
+              buffer.write('<tr>\n');
               forEachActiveTableCell(row, (
                 TableCellNode cell,
                 int col,
                 int span,
               ) {
-                buffer.write('<td');
                 if (span > 1) {
                   buffer
-                    ..write(' colspan="')
+                    ..write('<td colspan="')
                     ..write(span)
                     ..write('"');
+                  writeTableAlignmentAttr(buffer, cell.alignment);
+                  buffer.write('>');
+                } else {
+                  buffer.write(_tdOpenTags[cell.alignment.index]);
                 }
-                writeTableAlignmentAttr(buffer, cell.alignment);
-                buffer.write('>');
                 final ({HtmlTree tree, HtmlElement cell})? cellTree = cellTrees
                     ?.cellAt(r + 1, col);
                 if (cellTree != null) {
@@ -1119,18 +1229,18 @@ final class _HtmlRenderState {
                 } else {
                   renderInlines(rawTableCellInlines(cell));
                 }
-                buffer.writeln('</td>');
+                buffer.write('</td>\n');
               });
-              buffer.writeln('</tr>');
+              buffer.write('</tr>\n');
             }
-            buffer.writeln('</tbody>');
+            buffer.write('</tbody>\n');
           }
-          buffer.writeln('</table>');
+          buffer.write('</table>\n');
         } else {
           _renderRichTable(block);
         }
       case ThematicBreakNode():
-        buffer.writeln('<hr />');
+        buffer.write('<hr />\n');
       case HtmlBlockNode():
         if (options.resolveHtml) {
           _writeGithubHtmlBlock(block);
@@ -1138,25 +1248,20 @@ final class _HtmlRenderState {
           _writeHtmlBlockSource(block, escapeHtml: false);
         }
       case DetailsBlockNode():
-        final String detailsTag = markdownBlockElementTagOf(block)!;
-        buffer
-          ..write('<')
-          ..write(detailsTag);
+        buffer.write('<details');
         if (block.initiallyOpen) {
           buffer.write(' open');
         }
         if (!options.resolveHtml || rawDetailsHasSummaryElement(block)) {
           final List<MarkdownInlineNode> summaryInlines =
               rawDetailsSummaryInlines(block);
-          buffer
-            ..writeln('>')
-            ..write('<summary>');
+          buffer.write('>\n<summary>');
           if (summaryInlines.isNotEmpty) {
             renderInlines(summaryInlines);
           } else {
             writeEscapedHtml(buffer, block.summary);
           }
-          buffer.writeln('</summary>');
+          buffer.write('</summary>\n');
         } else {
           final ({
             List<MarkdownInlineNode> inlines,
@@ -1171,13 +1276,10 @@ final class _HtmlRenderState {
           if (summary.label != null) {
             writeEscapedHtml(buffer, summary.label!);
           }
-          buffer.writeln('</summary>');
+          buffer.write('</summary>\n');
         }
         renderBlocks(rawDetailsChildren(block));
-        buffer
-          ..write('</')
-          ..write(detailsTag)
-          ..writeln('>');
+        buffer.write('</details>\n');
       case AlignedBlockNode():
         final bool isCenter = rawAlignedIsCenterTag(block);
         final String alignedTag = markdownAlignedTagOf(isCenter: isCenter);
@@ -1203,18 +1305,14 @@ final class _HtmlRenderState {
             buffer.write('"');
           }
         }
-        buffer.writeln('>');
+        buffer.write('>\n');
         renderBlocks(rawAlignedChildren(block));
         buffer
           ..write('</')
           ..write(alignedTag)
-          ..writeln('>');
+          ..write('>\n');
       case FigureBlockNode():
-        final String figureTag = markdownBlockElementTagOf(block)!;
-        buffer
-          ..write('<')
-          ..write(figureTag)
-          ..writeln('>');
+        buffer.write('<figure>\n');
         // The parts are written in source order: the children before
         // [FigureBlockNode.captionPosition], the caption, the rest.
         final List<MarkdownBlockNode> children = rawFigureChildren(block);
@@ -1232,15 +1330,12 @@ final class _HtmlRenderState {
           } else {
             writeEscapedHtml(buffer, block.caption ?? '');
           }
-          buffer.writeln('</figcaption>');
+          buffer.write('</figcaption>\n');
         }
         for (int i = split; i < children.length; i++) {
           renderBlock(children[i]);
         }
-        buffer
-          ..write('</')
-          ..write(figureTag)
-          ..writeln('>');
+        buffer.write('</figure>\n');
       case MathBlockNode():
         final MarkdownHtmlMathHook? mathHook = _mathHook;
         if (mathHook != null) {
@@ -1254,13 +1349,9 @@ final class _HtmlRenderState {
           ..write(r'<div class="math math-display">')
           ..write('\$\$\n');
         writeEscapedHtml(buffer, block.latex);
-        buffer.writeln('\n\$\$</div>');
+        buffer.write('\n\$\$</div>\n');
       case DefinitionListNode():
-        final String dlTag = markdownBlockElementTagOf(block)!;
-        buffer
-          ..write('<')
-          ..write(dlTag)
-          ..writeln('>');
+        buffer.write('<dl>\n');
         final List<DefinitionGroup> groups = rawDefinitionGroups(block);
         for (int i = 0; i < groups.length; i++) {
           if (_outputBudgetReached) {
@@ -1269,7 +1360,7 @@ final class _HtmlRenderState {
           final DefinitionGroup group = groups[i];
           buffer.write('<dt>');
           renderInlines(rawDefinitionTerm(group));
-          buffer.writeln('</dt>');
+          buffer.write('</dt>\n');
           final List<List<MarkdownBlockNode>> defs = rawDefinitionBodies(group);
           for (int j = 0; j < defs.length; j++) {
             if (_outputBudgetReached) {
@@ -1280,27 +1371,19 @@ final class _HtmlRenderState {
               final ParagraphNode p = def.first as ParagraphNode;
               buffer.write('<dd>');
               _renderOpenBlockInlines(p, rawParagraphInlines(p));
-              buffer.writeln('</dd>');
+              buffer.write('</dd>\n');
             } else {
-              buffer.writeln('<dd>');
+              buffer.write('<dd>\n');
               renderBlocks(def);
-              buffer.writeln('</dd>');
+              buffer.write('</dd>\n');
             }
           }
         }
-        buffer
-          ..write('</')
-          ..write(dlTag)
-          ..writeln('>');
+        buffer.write('</dl>\n');
       case FootnoteDefinitionNode():
         _renderFootnoteDefinition(block);
       case FootnoteSectionNode():
-        final String sectionTag = markdownBlockElementTagOf(block)!;
-        buffer
-          ..write('<')
-          ..write(sectionTag)
-          ..writeln(' class="footnotes" data-footnotes>')
-          ..writeln('<ol>');
+        buffer.write('<section class="footnotes" data-footnotes>\n<ol>\n');
         final List<FootnoteDefinitionNode> fnDefs = rawFootnoteSectionDefs(
           block,
         );
@@ -1310,11 +1393,7 @@ final class _HtmlRenderState {
           }
           _renderFootnoteDefinition(fnDefs[i]);
         }
-        buffer
-          ..writeln('</ol>')
-          ..write('</')
-          ..write(sectionTag)
-          ..writeln('>');
+        buffer.write('</ol>\n</section>\n');
     }
   }
 
@@ -1322,7 +1401,7 @@ final class _HtmlRenderState {
   /// cells using [htmlTableGrid] for exact 2D cell placement.
   void _renderRichTable(TableNode block) {
     final GfmTableCellTrees? cellTrees = _gfmCellTreesOf(block);
-    buffer.writeln('<table>');
+    buffer.write('<table>\n');
     final List<List<MarkdownBlockNode>> captions = rawTableCaptions(block);
     if (captions.isNotEmpty &&
         (!options.resolveHtml || keepsHtmlElement(options, 'caption'))) {
@@ -1336,34 +1415,30 @@ final class _HtmlRenderState {
     final bool hasHeader = rawTableHeaders(block).isNotEmpty;
     final HtmlTableGrid<TableCellNode> grid = htmlTableGrid(block);
     if (hasHeader && grid.rowCount > 0) {
-      buffer
-        ..writeln('<thead>')
-        ..writeln('<tr>');
+      buffer.write('<thead>\n<tr>\n');
       _renderPlacedTableRow(grid.rows[0], cellTrees, isHeaderRow: true);
-      buffer
-        ..writeln('</tr>')
-        ..writeln('</thead>');
+      buffer.write('</tr>\n</thead>\n');
     }
     final int bodyStart = hasHeader ? 1 : 0;
     if (bodyStart < grid.rowCount) {
-      buffer.writeln('<tbody>');
+      buffer.write('<tbody>\n');
       for (int r = bodyStart; r < grid.rowCount; r++) {
         if (_outputBudgetReached) {
           break;
         }
-        buffer.writeln('<tr>');
+        buffer.write('<tr>\n');
         _renderPlacedTableRow(grid.rows[r], cellTrees, isHeaderRow: false);
-        buffer.writeln('</tr>');
+        buffer.write('</tr>\n');
       }
-      buffer.writeln('</tbody>');
+      buffer.write('</tbody>\n');
     }
-    buffer.writeln('</table>');
+    buffer.write('</table>\n');
   }
 
   /// Writes one table caption block list inside `<caption>...</caption>`.
   void _renderTableCaption(List<MarkdownBlockNode> captionBlocks) {
     if (captionBlocks.isEmpty) {
-      buffer.writeln('<caption></caption>');
+      buffer.write('<caption></caption>\n');
       return;
     }
     final MarkdownBlockNode first = captionBlocks.first;
@@ -1372,12 +1447,12 @@ final class _HtmlRenderState {
         htmlInheritedContextOf(first) == null) {
       buffer.write('<caption>');
       _renderOpenBlockInlines(first, rawParagraphInlines(first));
-      buffer.writeln('</caption>');
+      buffer.write('</caption>\n');
       return;
     }
-    buffer.writeln('<caption>');
+    buffer.write('<caption>\n');
     renderBlocks(captionBlocks);
-    buffer.writeln('</caption>');
+    buffer.write('</caption>\n');
   }
 
   /// The resolved trees of the cells of the GFM pipe table [table] that
@@ -1450,24 +1525,24 @@ final class _HtmlRenderState {
         buffer
           ..write('</')
           ..write(cellTag)
-          ..writeln('>');
+          ..write('>\n');
         continue;
       }
       final List<MarkdownBlockNode> cellBlocks = rawTableCellBlocks(cell);
       if (cellBlocks.isNotEmpty) {
-        buffer.writeln('>');
+        buffer.write('>\n');
         renderBlocks(cellBlocks);
         buffer
           ..write('</')
           ..write(cellTag)
-          ..writeln('>');
+          ..write('>\n');
       } else {
         buffer.write('>');
         renderInlines(rawTableCellInlines(cell));
         buffer
           ..write('</')
           ..write(cellTag)
-          ..writeln('>');
+          ..write('>\n');
       }
     }
   }
@@ -1478,9 +1553,9 @@ final class _HtmlRenderState {
       if (item.taskState != null) {
         buffer.write('<li>');
         writeTaskCheckboxHtml(buffer, checked: item.taskState!);
-        buffer.writeln('</li>');
+        buffer.write('</li>\n');
       } else {
-        buffer.writeln('<li></li>');
+        buffer.write('<li></li>\n');
       }
       return;
     }
@@ -1507,7 +1582,7 @@ final class _HtmlRenderState {
             }
             buffer.write(run.html);
             if (run.end == children.length) {
-              buffer.writeln('</li>');
+              buffer.write('</li>\n');
             } else {
               buffer.writeln();
             }
@@ -1528,13 +1603,13 @@ final class _HtmlRenderState {
           }
           _renderOpenBlockInlines(child, rawParagraphInlines(child));
           if (isLast) {
-            buffer.writeln('</li>');
+            buffer.write('</li>\n');
           } else if (children[i + 1] is! ParagraphNode) {
             buffer.writeln();
           }
         } else {
           if (isFirst) {
-            buffer.writeln('<li>');
+            buffer.write('<li>\n');
             if (item.taskState != null) {
               writeTaskCheckboxHtml(buffer, checked: item.taskState!);
               buffer.writeln();
@@ -1542,7 +1617,7 @@ final class _HtmlRenderState {
           }
           renderBlock(child);
           if (isLast) {
-            buffer.writeln('</li>');
+            buffer.write('</li>\n');
           }
         }
         i++;
@@ -1551,7 +1626,7 @@ final class _HtmlRenderState {
     }
 
     // Loose list item.
-    buffer.writeln('<li>');
+    buffer.write('<li>\n');
     final MarkdownBlockNode first = children[0];
     final bool? taskState = item.taskState;
     if (taskState != null && first is ParagraphNode) {
@@ -1564,7 +1639,7 @@ final class _HtmlRenderState {
       if (options.resolveHtml && _continuesOpenBlockRun(children, 0)) {
         buffer.write('</p>');
       } else {
-        buffer.writeln('</p>');
+        buffer.write('</p>\n');
       }
       if (children.length > 1) {
         renderBlocks(children.sublist(1));
@@ -1576,7 +1651,7 @@ final class _HtmlRenderState {
       }
       renderBlocks(children);
     }
-    buffer.writeln('</li>');
+    buffer.write('</li>\n');
   }
 
   void _renderFootnoteDefinition(FootnoteDefinitionNode def) {
@@ -1593,14 +1668,12 @@ final class _HtmlRenderState {
     buffer
       ..write('<li id="fn-')
       ..write(escapedLabel)
-      ..writeln('">');
+      ..write('">\n');
     final List<MarkdownBlockNode> children = rawFootnoteDefChildren(def);
 
     if (children.isEmpty) {
       writeFootnoteBackrefsHtml(buffer, def, escapedLabel);
-      buffer
-        ..writeln()
-        ..writeln('</li>');
+      buffer.write('\n</li>\n');
       return;
     }
 
@@ -1615,7 +1688,7 @@ final class _HtmlRenderState {
         _renderOpenBlockInlines(child, rawParagraphInlines(child));
         buffer.write(' ');
         writeFootnoteBackrefsHtml(buffer, def, escapedLabel);
-        buffer.writeln('</p>');
+        buffer.write('</p>\n');
       } else {
         renderBlock(child);
         if (isLast) {
@@ -1624,7 +1697,7 @@ final class _HtmlRenderState {
         }
       }
     }
-    buffer.writeln('</li>');
+    buffer.write('</li>\n');
   }
 
   /// Writes the inline content of an open Markdown block ([ParagraphNode] or
@@ -1702,16 +1775,9 @@ final class _HtmlRenderState {
         writeChildren();
         out.write('</del>');
       case HighlightNode():
-        final String tag = markdownInlineElementTagOf(node)!;
-        out
-          ..write('<')
-          ..write(tag)
-          ..write('>');
+        out.write('<mark>');
         writeChildren();
-        out
-          ..write('</')
-          ..write(tag)
-          ..write('>');
+        out.write('</mark>');
       case SubscriptNode():
         out.write('<sub>');
         writeChildren();
@@ -1859,12 +1925,12 @@ final class _HtmlRenderState {
         writeEscapedHtml(buffer, node.text);
       case SoftBreakNode():
         if (options.softBreakAsHardBreak) {
-          buffer.writeln('<br />');
+          buffer.write('<br />\n');
         } else {
           buffer.writeln();
         }
       case HardBreakNode():
-        buffer.writeln('<br />');
+        buffer.write('<br />\n');
       case InlineBreakNode():
         buffer.write('<br />');
       case CodeSpanNode():
@@ -1909,55 +1975,34 @@ final class _HtmlRenderState {
           buffer.write('</del>');
         }
       case HighlightNode():
-        final String tag = markdownInlineElementTagOf(node)!;
         if (_pendingWrappers != null &&
             _pendingWrappers!.isNotEmpty &&
-            _consumePendingOtherTag(tag)) {
+            _consumePendingOtherTag('mark')) {
           renderInlines(node.children);
         } else {
-          buffer
-            ..write('<')
-            ..write(tag)
-            ..write('>');
+          buffer.write('<mark>');
           renderInlines(node.children);
-          buffer
-            ..write('</')
-            ..write(tag)
-            ..write('>');
+          buffer.write('</mark>');
         }
       case SubscriptNode():
-        final String tag = markdownInlineElementTagOf(node)!;
         if (_pendingWrappers != null &&
             _pendingWrappers!.isNotEmpty &&
-            _consumePendingOtherTag(tag)) {
+            _consumePendingOtherTag('sub')) {
           renderInlines(node.children);
         } else {
-          buffer
-            ..write('<')
-            ..write(tag)
-            ..write('>');
+          buffer.write('<sub>');
           renderInlines(node.children);
-          buffer
-            ..write('</')
-            ..write(tag)
-            ..write('>');
+          buffer.write('</sub>');
         }
       case SuperscriptNode():
-        final String tag = markdownInlineElementTagOf(node)!;
         if (_pendingWrappers != null &&
             _pendingWrappers!.isNotEmpty &&
-            _consumePendingOtherTag(tag)) {
+            _consumePendingOtherTag('sup')) {
           renderInlines(node.children);
         } else {
-          buffer
-            ..write('<')
-            ..write(tag)
-            ..write('>');
+          buffer.write('<sup>');
           renderInlines(node.children);
-          buffer
-            ..write('</')
-            ..write(tag)
-            ..write('>');
+          buffer.write('</sup>');
         }
       case LinkNode():
         if (_pendingWrappers != null &&
@@ -2098,16 +2143,9 @@ final class _HtmlRenderState {
             _consumePendingWrapperKind(HtmlWrapperKind.kbd)) {
           renderInlines(node.children);
         } else {
-          final String tag = markdownInlineElementTagOf(node)!;
-          buffer
-            ..write('<')
-            ..write(tag)
-            ..write('>');
+          buffer.write('<kbd>');
           renderInlines(node.children);
-          buffer
-            ..write('</')
-            ..write(tag)
-            ..write('>');
+          buffer.write('</kbd>');
         }
       case AbbrInlineNode():
         if (_pendingWrappers != null &&
@@ -2115,18 +2153,11 @@ final class _HtmlRenderState {
             _consumePendingAbbr(node)) {
           renderInlines(node.children);
         } else {
-          final String tag = markdownInlineElementTagOf(node)!;
-          buffer
-            ..write('<')
-            ..write(tag)
-            ..write(' title="');
+          buffer.write('<abbr title="');
           writeEscapedHtml(buffer, node.title);
           buffer.write('">');
           renderInlines(node.children);
-          buffer
-            ..write('</')
-            ..write(tag)
-            ..write('>');
+          buffer.write('</abbr>');
         }
       case AnchorInlineNode():
         if (options.resolveHtml) {
@@ -2154,7 +2185,6 @@ final class _HtmlRenderState {
           buffer.write('"></a>');
         }
       case PictureInlineNode():
-        final String pictureTag = markdownInlineElementTagOf(node)!;
         final String light = options.sanitizeUrls
             ? options.effectiveImageUrlPolicy.sanitize(node.lightSource)
             : node.lightSource;
@@ -2164,10 +2194,7 @@ final class _HtmlRenderState {
         final List<SrcsetCandidate> darkCandidates = dark.isEmpty
             ? const <SrcsetCandidate>[]
             : parseSrcsetCandidates(dark);
-        buffer
-          ..write('<')
-          ..write(pictureTag)
-          ..write('>');
+        buffer.write('<picture>');
         if (darkCandidates.isNotEmpty) {
           buffer.write('<source media="(prefers-color-scheme: dark)" srcset="');
           for (int i = 0; i < darkCandidates.length; i++) {
@@ -2245,10 +2272,7 @@ final class _HtmlRenderState {
             buffer.write('"');
           }
         }
-        buffer
-          ..write('></')
-          ..write(pictureTag)
-          ..write('>');
+        buffer.write('></picture>');
       case RawHtmlInlineNode():
         if (_enclosingWrappers != null &&
             _enclosingWrappers!.isNotEmpty &&

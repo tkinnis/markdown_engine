@@ -18,6 +18,8 @@ import 'package:markdown_engine/src/ast.dart'
         rawDetailsHasSummaryElement;
 import 'package:markdown_engine/src/html_block_parser.dart'
     show HtmlElement, ResolvedHtmlFragment;
+import 'package:markdown_engine/src/html_renderer.dart'
+    show debugHtmlOutputChunkCount, debugResetHtmlOutputChunkCount;
 import 'package:test/test.dart';
 
 import '../../../tool/src/github_html_normalizer.dart';
@@ -159,6 +161,58 @@ void main() {
         options: sanitizing,
       ).renderWithResult(_parse('a\n\n<!-- c -->\n').blocks);
       expect(res.truncated, isTrue);
+    });
+  });
+
+  group('output chunks', () {
+    // A long document's HTML passes through the writer in chunks moved out of
+    // its buffer at top-level block ends.
+    // Mutation: skip the move (no chunk is counted), or check the output
+    // budget against the buffer alone (the cut document runs past it).
+    final String src = List<String>.generate(
+      3000,
+      (int i) => 'Paragraph $i holds *some* text & a `span`.',
+    ).join('\n\n');
+
+    test('join to the HTML each block writes alone', () {
+      final MarkdownDocument d = _parse(src);
+      debugResetHtmlOutputChunkCount();
+      final String html = d.toHtml();
+      expect(debugHtmlOutputChunkCount, greaterThan(1));
+      expect(html.length, greaterThan(3 * 65536));
+      expect(
+        html,
+        d.blocks
+            .map(
+              (MarkdownBlockNode b) =>
+                  const HtmlRenderer().render(<MarkdownBlockNode>[b]),
+            )
+            .join(),
+      );
+    });
+
+    test('count against the output budget', () {
+      const int budget = 100000;
+      const MarkdownOptions o = MarkdownOptions(
+        budgets: MarkdownBudgets(maxOutputBytes: budget),
+      );
+      final MarkdownDocument d = _parse(src);
+      debugResetHtmlOutputChunkCount();
+      final MarkdownHtmlResult res = const HtmlRenderer(
+        options: o,
+      ).renderWithResult(d.blocks);
+      expect(debugHtmlOutputChunkCount, 1);
+      expect(res.truncated, isTrue);
+      final String marker = res.html.substring(
+        res.html.lastIndexOf('<p class="markdown-omitted">'),
+      );
+      final String body = res.html.substring(
+        0,
+        res.html.length - marker.length,
+      );
+      expect(body.length, greaterThanOrEqualTo(budget));
+      expect(body.length, lessThan(budget + 80));
+      expect(body.endsWith('</p>\n'), isTrue);
     });
   });
 

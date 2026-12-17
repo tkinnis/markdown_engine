@@ -454,6 +454,158 @@ void main() {
     );
   });
 
+  group('the HTML writer spells the lookups\' tags', () {
+    // The writer writes each tag below as one literal; these cases hold every
+    // literal, opening and closing, equal to the tag the lookups name.
+    // Mutation: write `'<marx>'` for a HighlightNode in either writer arm,
+    // `'</h3>\n'` at the fourth heading level, `'<ul>\n'` for an ordered
+    // list, or swap two entries of a cell tag list (each case fails).
+    String? openTag(String html) =>
+        RegExp(r'^<([a-z][a-z0-9-]*)[ >]').firstMatch(html)?.group(1);
+    String? closeTag(String html) =>
+        RegExp(r'</([a-z][a-z0-9-]*)>\n?$').firstMatch(html)?.group(1);
+
+    void expectOuterTag(String html, String? tag, String reason) {
+      expect(tag, isNotNull, reason: reason);
+      expect(openTag(html), tag, reason: 'opening tag of $reason in $html');
+      expect(closeTag(html), tag, reason: 'closing tag of $reason in $html');
+    }
+
+    test('in every inline arm that knows its node kind', () {
+      const List<MarkdownInlineNode> inlines = <MarkdownInlineNode>[
+        HighlightNode(children: <MarkdownInlineNode>[TextNode('h')]),
+        SubscriptNode(children: <MarkdownInlineNode>[TextNode('b')]),
+        SuperscriptNode(children: <MarkdownInlineNode>[TextNode('p')]),
+        KbdInlineNode(children: <MarkdownInlineNode>[TextNode('k')]),
+        AbbrInlineNode(
+          title: 'HyperText',
+          children: <MarkdownInlineNode>[TextNode('HTML')],
+        ),
+        PictureInlineNode(lightSource: 'l.png', darkSource: 'd.png', alt: 'p'),
+      ];
+      for (final MarkdownInlineNode inline in inlines) {
+        final String html = const HtmlRenderer().render(<MarkdownBlockNode>[
+          createAnonymousParagraphNode(
+            blockId: 'inline',
+            children: <MarkdownInlineNode>[inline],
+            span: SourceSpan.zero,
+          ),
+        ]);
+        expectOuterTag(
+          html,
+          markdownInlineElementTagOf(inline),
+          inline.runtimeType.toString(),
+        );
+      }
+
+      // A paragraph holding raw HTML is written from its paired tree, whose
+      // Markdown containers the open-block arm writes.
+      const MarkdownOptions resolving = MarkdownOptions(resolveHtml: true);
+      final MarkdownDocument paired = _engine.parse(
+        '<span>s</span> ==m==',
+        options: resolving,
+      );
+      final HighlightNode highlight = (paired.blocks.single as ParagraphNode)
+          .children
+          .whereType<HighlightNode>()
+          .single;
+      final String pairedHtml = paired.toHtml();
+      expect(
+        pairedHtml,
+        '<p><span>s</span> <mark>m</mark></p>\n',
+        reason: 'the paired tree writes the highlight',
+      );
+      final String markTag = markdownInlineElementTagOf(highlight)!;
+      expect(pairedHtml, contains('<$markTag>m</$markTag>'));
+    });
+
+    test('in every block arm that knows its node kind', () {
+      for (int level = 1; level <= 6; level++) {
+        final MarkdownDocument doc = _engine.parse(
+          '${'#' * level} Title {#t}',
+          options: const MarkdownOptions(explicitHeadingIds: true),
+        );
+        final HeadingNode heading = doc.blocks.single as HeadingNode;
+        final String tag = markdownBlockElementTagOf(heading)!;
+        expect(tag, markdownHeadingTagOf(level));
+        final String withId = doc.toHtml();
+        expect(withId, '<$tag id="t">Title</$tag>\n');
+        final String bare = doc.toHtml(
+          render: const MarkdownHtmlRenderOptions(
+            headingIds: MarkdownHtmlHeadingIds.none,
+          ),
+        );
+        expect(bare, '<$tag>Title</$tag>\n');
+      }
+
+      final MarkdownDocument extDoc = _engine.parse(
+        '- u\n\n'
+        '1. o\n\n'
+        'Term\n: Def\n\n'
+        '<details>\n<summary>S</summary>\n\nBody\n\n</details>\n\n'
+        '<figure>\n\n![a](i.png)\n\n<figcaption>C</figcaption>\n</figure>\n\n'
+        'Ref[^1].\n\n'
+        '[^1]: Note\n',
+        options: const MarkdownOptions(),
+      );
+      final List<Type> kinds = <Type>[];
+      for (final MarkdownBlockNode block in extDoc.blocks) {
+        if (block is ParagraphNode) {
+          continue;
+        }
+        kinds.add(block.runtimeType);
+        expectOuterTag(
+          const HtmlRenderer().render(<MarkdownBlockNode>[block]),
+          markdownBlockElementTagOf(block),
+          block.runtimeType.toString(),
+        );
+      }
+      expect(
+        kinds.map((Type t) => t.toString()).toSet(),
+        containsAll(<String>[
+          'ListNode',
+          'DefinitionListNode',
+          'DetailsBlockNode',
+          'FigureBlockNode',
+          'FootnoteSectionNode',
+        ]),
+      );
+      final List<ListNode> lists = extDoc.blocks.whereType<ListNode>().toList();
+      expect(lists.map((ListNode l) => l.ordered), <bool>[false, true]);
+    });
+
+    test('in each table cell with each alignment', () {
+      final MarkdownDocument doc = _engine.parse(
+        '| a | b | c | d |\n| - | :- | :-: | -: |\n| 1 | 2 | 3 | 4 |\n',
+        options: _gfm,
+      );
+      final TableNode table = doc.blocks.single as TableNode;
+      final String html = doc.toHtml();
+      for (final (String cellTag, List<TableCellNode> cells)
+          in <(String, List<TableCellNode>)>[
+            ('th', table.headers),
+            ('td', table.rows.single),
+          ]) {
+        expect(cells.map((TableCellNode c) => c.alignment), <TableAlignment>[
+          TableAlignment.none,
+          TableAlignment.left,
+          TableAlignment.center,
+          TableAlignment.right,
+        ]);
+        final StringBuffer expected = StringBuffer();
+        for (final TableCellNode cell in cells) {
+          expected.write('<$cellTag');
+          writeTableAlignmentAttr(expected, cell.alignment);
+          expected.write('>');
+        }
+        final Iterable<String> written = RegExp(
+          '<$cellTag(?: [^>]*)?>',
+        ).allMatches(html).map((RegExpMatch m) => m.group(0)!);
+        expect(written.join(), expected.toString(), reason: cellTag);
+      }
+    });
+  });
+
   group('HtmlParseFormEmitter display math and unclosed paragraphs', () {
     // Mutation: emit `<div class="math math-display">` or bare
     // `<math-renderer>` without `<p>` for `MathBlockNode` (the unclosed

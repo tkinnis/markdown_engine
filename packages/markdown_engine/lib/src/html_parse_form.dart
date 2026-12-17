@@ -5,11 +5,17 @@ import 'url_utils.dart';
 
 const List<String> _headingTags = <String>['h1', 'h2', 'h3', 'h4', 'h5', 'h6'];
 
+/// Returns the index of [level]'s heading tag in `h1`..`h6` (`0..5`), with
+/// [level] clamped to `1..6`.
+@pragma('vm:prefer-inline')
+int markdownHeadingTagIndexOf(int level) =>
+    level < 1 ? 0 : (level > 6 ? 5 : level - 1);
+
 /// Returns the lowercase HTML heading element tag (`'h1'`..`'h6'`) for [level],
 /// clamped to `1..6`.
 @pragma('vm:prefer-inline')
 String markdownHeadingTagOf(int level) =>
-    _headingTags[level < 1 ? 0 : (level > 6 ? 5 : level - 1)];
+    _headingTags[markdownHeadingTagIndexOf(level)];
 
 /// Returns the lowercase HTML list element tag (`'ol'` or `'ul'`) for
 /// [ordered].
@@ -141,6 +147,15 @@ void writeTaskCheckboxHtml(StringBuffer buffer, {required bool checked}) {
   }
 }
 
+/// The HTML `align` attribute of a [TableAlignment.left] table cell.
+const String tableAlignLeftAttr = ' align="left"';
+
+/// The HTML `align` attribute of a [TableAlignment.center] table cell.
+const String tableAlignCenterAttr = ' align="center"';
+
+/// The HTML `align` attribute of a [TableAlignment.right] table cell.
+const String tableAlignRightAttr = ' align="right"';
+
 /// Writes an HTML `align` attribute for [alignment] to [buffer], or nothing
 /// for [TableAlignment.none].
 @pragma('vm:prefer-inline')
@@ -149,11 +164,11 @@ void writeTableAlignmentAttr(StringBuffer buffer, TableAlignment alignment) {
     case TableAlignment.none:
       return;
     case TableAlignment.left:
-      buffer.write(' align="left"');
+      buffer.write(tableAlignLeftAttr);
     case TableAlignment.center:
-      buffer.write(' align="center"');
+      buffer.write(tableAlignCenterAttr);
     case TableAlignment.right:
-      buffer.write(' align="right"');
+      buffer.write(tableAlignRightAttr);
   }
 }
 
@@ -213,9 +228,9 @@ bool _emitsNothingInParseForm(MarkdownBlockNode block) =>
 /// subtrees under [options], suitable for feeding into `HtmlTreeBuilder`.
 ///
 /// Kept separate from `HtmlRenderer`'s string writer so the default `toHtml`
-/// path remains monomorphic while both share [markdownBlockElementTagOf],
-/// [markdownInlineElementTagOf], and the tag and fragment writers in this
-/// library.
+/// path remains monomorphic. Both write the tags [markdownBlockElementTagOf]
+/// and [markdownInlineElementTagOf] name, the writer as one literal per tag,
+/// and both share the tag and fragment writers in this library.
 final class HtmlParseFormEmitter {
   /// Creates an [HtmlParseFormEmitter] configured with [options].
   const HtmlParseFormEmitter({this.options = const MarkdownOptions()});
