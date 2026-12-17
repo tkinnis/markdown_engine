@@ -54,6 +54,7 @@ final class MarkdownHtmlRenderOptions {
     this.linkFilter,
     this.codeBlockHtml,
     this.mathHtml,
+    this.omissionText,
   });
 
   /// Which heading ids are written. `null` follows `MarkdownOptions`: an
@@ -103,6 +104,17 @@ final class MarkdownHtmlRenderOptions {
   /// `MarkdownMathSyntax.both`.
   final MarkdownHtmlMathHook? mathHtml;
 
+  /// Words the export's omission marker in place of
+  /// [MarkdownOmission.notice].
+  ///
+  /// The export writes one marker, `<p class="markdown-omitted">` holding
+  /// the escaped notice of a [MarkdownOmissionKind.documentRest] omission,
+  /// after its last block when `MarkdownBudgets.maxBlocks` left the rest of
+  /// the document out or `MarkdownBudgets.maxOutputBytes` cut the export.
+  /// The returned text is escaped like any other text, and an empty string
+  /// writes no marker. `null` writes the notice.
+  final MarkdownOmissionText? omissionText;
+
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -111,18 +123,26 @@ final class MarkdownHtmlRenderOptions {
           other.idPrefix == idPrefix &&
           other.linkFilter == linkFilter &&
           other.codeBlockHtml == codeBlockHtml &&
-          other.mathHtml == mathHtml;
+          other.mathHtml == mathHtml &&
+          other.omissionText == omissionText;
 
   @override
-  int get hashCode =>
-      Object.hash(headingIds, idPrefix, linkFilter, codeBlockHtml, mathHtml);
+  int get hashCode => Object.hash(
+    headingIds,
+    idPrefix,
+    linkFilter,
+    codeBlockHtml,
+    mathHtml,
+    omissionText,
+  );
 
   @override
   String toString() =>
       'MarkdownHtmlRenderOptions(headingIds: $headingIds, '
       'idPrefix: $idPrefix, linkFilter: ${linkFilter != null}, '
       'codeBlockHtml: ${codeBlockHtml != null}, '
-      'mathHtml: ${mathHtml != null})';
+      'mathHtml: ${mathHtml != null}, '
+      'omissionText: ${omissionText != null})';
 }
 
 /// The HTML an `HtmlRenderer` wrote and whether the output budget cut it.

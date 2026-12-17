@@ -39,8 +39,20 @@ final class HtmlRenderer {
   final bool _controlFree;
 
   /// Renders [blocks] to an HTML string.
-  String render(List<MarkdownBlockNode> blocks) {
-    if (blocks.isEmpty) {
+  ///
+  /// When `MarkdownBudgets.maxOutputBytes` cuts the output, every open
+  /// element is closed and the HTML ends with one omission marker:
+  /// `<p class="markdown-omitted">` holding the escaped notice of a
+  /// [MarkdownOmissionKind.documentRest] omission. [omittedRest] is the
+  /// source `MarkdownBudgets.maxBlocks` left out of the document [blocks]
+  /// come from (`MarkdownDocument.omittedRest`); when it is given, the HTML
+  /// ends with that same marker, written once when the output budget cut
+  /// the output too. A render of blocks alone carries no marker for the
+  /// rest of its document unless the caller passes [omittedRest]. An empty
+  /// [blocks] with no [omittedRest], as the empty source parses to, renders
+  /// `''`.
+  String render(List<MarkdownBlockNode> blocks, {SourceSpan? omittedRest}) {
+    if (blocks.isEmpty && omittedRest == null) {
       return '';
     }
     final _HtmlRenderState state = _HtmlRenderState(
@@ -48,7 +60,7 @@ final class HtmlRenderer {
       budgets: options.effectiveBudgets,
       controlFree: _controlFree,
     );
-    state.renderBlocks(blocks);
+    state.renderTop(blocks, restOmitted: omittedRest != null);
     return state.buffer.toString();
   }
 
@@ -56,12 +68,14 @@ final class HtmlRenderer {
   /// and reports whether `MarkdownBudgets.maxOutputBytes` cut the output.
   ///
   /// With `null` or a default [MarkdownHtmlRenderOptions] the HTML is identical
-  /// to [render].
+  /// to [render]. [omittedRest] and the omission marker are as in [render],
+  /// and `MarkdownHtmlRenderOptions.omissionText` words the marker.
   MarkdownHtmlResult renderWithResult(
     List<MarkdownBlockNode> blocks, {
     MarkdownHtmlRenderOptions? render,
+    SourceSpan? omittedRest,
   }) {
-    if (blocks.isEmpty) {
+    if (blocks.isEmpty && omittedRest == null) {
       return const MarkdownHtmlResult(html: '', truncated: false);
     }
     final _HtmlRenderState state = _HtmlRenderState(
@@ -70,7 +84,7 @@ final class HtmlRenderer {
       render: render,
       controlFree: _controlFree,
     );
-    state.renderBlocks(blocks);
+    state.renderTop(blocks, restOmitted: omittedRest != null);
     return MarkdownHtmlResult(
       html: state.buffer.toString(),
       truncated: state.truncated,
@@ -88,15 +102,22 @@ final class HtmlRenderer {
   /// what [renderWithResult] writes, so raw HTML in the source is governed by
   /// [options] and [render].
   ///
-  /// The `truncated` flag covers the output budget only.
+  /// The `truncated` flag covers the output budget only. [omittedRest] is
+  /// as in [render]: the body ends with the omission marker when it is
+  /// given.
   MarkdownHtmlResult renderDocumentWithResult(
     List<MarkdownBlockNode> blocks, {
     String title = '',
     String? stylesheet,
     String lang = 'en',
     MarkdownHtmlRenderOptions? render,
+    SourceSpan? omittedRest,
   }) {
-    final MarkdownHtmlResult body = renderWithResult(blocks, render: render);
+    final MarkdownHtmlResult body = renderWithResult(
+      blocks,
+      render: render,
+      omittedRest: omittedRest,
+    );
     final StringBuffer out = StringBuffer('<!DOCTYPE html>\n<html lang="');
     writeEscapedHtml(out, lang);
     out.write(
@@ -132,12 +153,14 @@ final class HtmlRenderer {
     String? stylesheet,
     String lang = 'en',
     MarkdownHtmlRenderOptions? render,
+    SourceSpan? omittedRest,
   }) => renderDocumentWithResult(
     blocks,
     title: title,
     stylesheet: stylesheet,
     lang: lang,
     render: render,
+    omittedRest: omittedRest,
   ).html;
 }
 
@@ -165,6 +188,7 @@ final class _HtmlRenderState {
        _linkFilter = render?.linkFilter,
        _codeBlockHook = render?.codeBlockHtml,
        _mathHook = render?.mathHtml,
+       _omissionText = render?.omissionText,
        _rebaseBakedIds =
            options.resolveHtml &&
            render?.idPrefix != null &&
@@ -184,6 +208,7 @@ final class _HtmlRenderState {
        _linkFilter = parent._linkFilter,
        _codeBlockHook = parent._codeBlockHook,
        _mathHook = parent._mathHook,
+       _omissionText = parent._omissionText,
        _rebaseBakedIds = parent._rebaseBakedIds,
        _nestsLists = parent._nestsLists,
        _listAncestry = parent._listAncestry,
@@ -207,6 +232,9 @@ final class _HtmlRenderState {
   final MarkdownLinkFilter? _linkFilter;
   final MarkdownHtmlCodeBlockHook? _codeBlockHook;
   final MarkdownHtmlMathHook? _mathHook;
+
+  /// See [MarkdownHtmlRenderOptions.omissionText].
+  final MarkdownOmissionText? _omissionText;
   final bool _rebaseBakedIds;
 
   /// Whether the export of a raw HTML block applies GitHub's list nesting
@@ -720,6 +748,38 @@ final class _HtmlRenderState {
         own.runTree is HtmlTree &&
         identical(own.runTree, next.runTree) &&
         next.startNodeIndex == own.endNodeIndex;
+  }
+
+  /// Writes the top-level [blocks], then the one omission marker of the
+  /// output: when the output budget cut [blocks] ([truncated]) or
+  /// [restOmitted] says the document's rest was left out, the marker goes
+  /// after every element has closed and after the footnote section, the
+  /// last top-level block.
+  void renderTop(List<MarkdownBlockNode> blocks, {required bool restOmitted}) {
+    renderBlocks(blocks);
+    if (truncated || restOmitted) {
+      _writeRestMarker();
+    }
+  }
+
+  /// Writes `<p class="markdown-omitted">`, the escaped words of a
+  /// [MarkdownOmissionKind.documentRest] omission ([formatOmission]) and
+  /// `</p>` on a line of their own, or nothing when those words are empty.
+  /// It writes past the output budget, so the marker is never cut. Every
+  /// block ends its output with a line feed, a block the budget cut too, so
+  /// the marker starts a line.
+  void _writeRestMarker() {
+    final String? words = formatOmission(documentRestOmission, _omissionText);
+    if (words == null) {
+      return;
+    }
+    assert(
+      buffer.isEmpty || buffer.toString().endsWith('\n'),
+      'every block ends its output with a line feed',
+    );
+    buffer.write('<p class="markdown-omitted">');
+    writeEscapedHtml(buffer, words);
+    buffer.writeln('</p>');
   }
 
   void renderBlocks(List<MarkdownBlockNode> blocks) {
@@ -2426,7 +2486,7 @@ final class _HtmlRenderState {
         bool endedWithNewline = true;
         for (int i = 0; i < parts.length; i++) {
           if (_outputBudgetReached) {
-            return;
+            break;
           }
           final ({SourceSpan span, List<int> path}) entry = parts[i];
           int partStart = _sourceOffsetToLiteralPosition(
@@ -2460,8 +2520,12 @@ final class _HtmlRenderState {
             entry.path,
           );
           if (partBlock != null) {
+            final int before = buffer.length;
             renderBlock(partBlock);
-            endedWithNewline = true;
+            // A block that writes ends its output with a line feed.
+            if (buffer.length > before) {
+              endedWithNewline = true;
+            }
           }
           cursor = partEnd;
         }
@@ -2472,7 +2536,9 @@ final class _HtmlRenderState {
             escapeHtml: forceEscape,
             allowLineTermination: true,
           );
-        } else if (!endedWithNewline && !_outputBudgetReached) {
+        } else if (!endedWithNewline) {
+          // A block ends its output with a line feed, where the output
+          // budget stopped it too.
           buffer.writeln();
         }
       } finally {

@@ -48,8 +48,10 @@ import 'package:markdown_engine/src/html_block_parser.dart'
         ResolvedHtmlFragment,
         buildHtmlTree,
         debugHtmlConversionSteps,
+        debugHtmlFragmentParseCount,
         debugHtmlSkippedTagOf,
         debugResetHtmlConversionSteps,
+        debugResetHtmlFragmentParseCount,
         htmlTagNameOf,
         omissionsOfFragment,
         rebindResolvedHtmlFragmentIds,
@@ -268,9 +270,9 @@ List<(int, int, int)> _recordsBefore(MarkdownDocument doc, int limit) {
 
 /// Expects [doc] to be the parse of its raw source cut where its omitted
 /// rest starts: the same blocks, ids and spans at every depth, the same
-/// HTML, the same rendered text, the same count of blocks opened and the
-/// same boundary records, with none at or after the rest. No kept block
-/// reaches the rest.
+/// HTML and rendered text with the one document notice after them, the
+/// same count of blocks opened and the same boundary records, with none at
+/// or after the rest. No kept block reaches the rest.
 ///
 /// A [streamed] document numbers its blocks as the stream settled them
 /// and keeps no block count or boundary records, so the cut parse takes
@@ -293,8 +295,18 @@ void _expectPrefixOracle(
   final String reason =
       '${why}the document is the parse of the source before its rest';
   expect(_blockTree(doc.blocks), _blockTree(cut.blocks), reason: reason);
-  expect(doc.toHtml(), cut.toHtml(), reason: reason);
-  expect(_rendered(doc), _rendered(cut), reason: reason);
+  const String notice = '\u2026 the rest of the document is omitted';
+  expect(
+    doc.toHtml(),
+    '${cut.toHtml()}<p class="markdown-omitted">$notice</p>\n',
+    reason: reason,
+  );
+  final String cutText = _rendered(cut);
+  expect(
+    _rendered(doc),
+    cutText.isEmpty ? notice : '$cutText\n\n$notice',
+    reason: reason,
+  );
   if (!streamed) {
     expect(
       documentTotalBlockCount(doc),
@@ -2019,7 +2031,11 @@ void main() {
       const String a = '# H\n\np1\n\np2\n\np3\n';
       final MarkdownDocument docA = three.parse(a);
       expect(docA.blocks.length, 3);
-      expect(_rendered(docA), _rendered(three.parse('# H\n\np1\n\np2\n')));
+      expect(
+        _rendered(docA),
+        '${_rendered(three.parse('# H\n\np1\n\np2\n'))}\n\n'
+        '\u2026 the rest of the document is omitted',
+      );
       _expectRest(docA, offset: 13, line: 7);
       expect(docA.omittedRest!.endOffset, a.length);
       expect(docA.omittedRest!.endLine, 7);
@@ -4213,7 +4229,7 @@ void main() {
         expect(empty.items, isEmpty, reason: name);
         expect(empty.omittedItemCount, 1, reason: name);
         expect(cut.toHtml, returnsNormally, reason: name);
-        expect(_rendered(cut), '', reason: name);
+        expect(_rendered(cut), '\u2026 1 more item omitted', reason: name);
         expect(cut.blockPathAtLine(1), isNotEmpty, reason: name);
         final MarkdownDocument moved = const MarkdownEngine().parse(
           'Lead\n\n<ul><li id="cut">a</li></ul>\n',
@@ -5314,6 +5330,517 @@ void main() {
         );
         expect(linked.resolvedRestOmitted, isFalse, reason: name);
       }
+    });
+  });
+
+  group('omission notices in the export', () {
+    const MarkdownEngine engine = MarkdownEngine();
+    const String docNotice = '\u2026 the rest of the document is omitted';
+    const String marker = '<p class="markdown-omitted">$docNotice</p>\n';
+
+    int markers(String html) =>
+        'class="markdown-omitted"'.allMatches(html).length;
+
+    MarkdownDocument cut(String source, {int? maxBlocks}) => engine.parse(
+      source,
+      options: MarkdownOptions(
+        budgets: MarkdownBudgets(
+          maxBlocks: maxBlocks ?? MarkdownBudgets.defaultMaxBlocks,
+        ),
+      ),
+    );
+
+    // Mutation: drop omittedRest at toHtml's no-argument path (the first
+    // expectation red); write the marker before the footnote section (the
+    // footnote case red).
+    test('a document cut by maxBlocks ends its export with one marker', () {
+      final MarkdownDocument doc = cut('# H\n\np1\n\np2\n\np3\n', maxBlocks: 3);
+      expect(doc.toHtml(), '<h1>H</h1>\n<p>p1</p>\n<p>p2</p>\n$marker');
+      expect(
+        doc.toHtml(render: const MarkdownHtmlRenderOptions()),
+        doc.toHtml(),
+      );
+      expect(doc.toHtml(sanitizeHtml: true), doc.toHtml());
+
+      final MarkdownDocument footnoted = cut(
+        'a[^1]\n\n[^1]: n\n\nb\n\nc\n',
+        maxBlocks: 4,
+      );
+      final String html = footnoted.toHtml();
+      expect(html, endsWith('</section>\n$marker'));
+      expect(markers(html), 1);
+      expect(_nestingErrors(html), isEmpty);
+
+      final MarkdownDocument whole = cut('# H\n\np1\n');
+      expect(whole.omittedRest, isNull);
+      expect(markers(whole.toHtml()), 0);
+    });
+
+    // Mutation: return '' for an empty block list without reading
+    // omittedRest (the non-empty source red).
+    test('maxBlocks 0 on a non-empty source exports the marker alone', () {
+      expect(cut('# One\n', maxBlocks: 0).toHtml(), marker);
+      expect(cut('', maxBlocks: 0).toHtml(), '');
+      expect(cut('', maxBlocks: 0).omittedRest, isNull);
+      final MarkdownDocument none = cut('# One\n', maxBlocks: 0);
+      final MarkdownHtmlResult result = const HtmlRenderer().renderWithResult(
+        none.blocks,
+        omittedRest: none.omittedRest,
+      );
+      expect(result.html, marker);
+      expect(result.truncated, isFalse);
+      expect(
+        const HtmlRenderer().renderDocument(
+          none.blocks,
+          omittedRest: none.omittedRest,
+        ),
+        endsWith('<body>\n$marker</body>\n</html>\n'),
+      );
+      expect(
+        const HtmlRenderer().renderDocument(none.blocks),
+        endsWith('<body>\n</body>\n</html>\n'),
+      );
+    });
+
+    // Mutation: test the output budget before writing the marker (every
+    // case red: the marker is itself cut); write the marker where the
+    // budget trips (red: it lands inside the open table, list or link).
+    test('an output budget cut closes every element and ends with the '
+        'marker', () {
+      final String table =
+          '| a | b |\n| - | - |\n'
+          '${List<String>.filled(30, '| 1 | 2 |').join('\n')}\n';
+      final String list =
+          '${List<String>.generate(30, (int i) => '- item $i').join('\n')}\n';
+      const String link = '[a *b* c **d** e](/u) f g\n';
+      for (final (String source, int budget, String closing)
+          in <(String, int, String)>[
+            (table, 60, '</tbody>\n</table>\n'),
+            (list, 60, '</ul>\n'),
+            (link, 20, '</a></p>\n'),
+          ]) {
+        final MarkdownDocument doc = engine.parse(source);
+        final HtmlRenderer renderer = HtmlRenderer(
+          options: MarkdownOptions(
+            budgets: MarkdownBudgets(maxOutputBytes: budget),
+          ),
+        );
+        final MarkdownHtmlResult result = renderer.renderWithResult(doc.blocks);
+        expect(result.truncated, isTrue, reason: source);
+        expect(result.html, endsWith('$closing$marker'), reason: source);
+        expect(markers(result.html), 1, reason: source);
+        expect(_nestingErrors(result.html), isEmpty, reason: source);
+        expect(renderer.render(doc.blocks), result.html, reason: source);
+      }
+
+      final MarkdownDocument exact = engine.parse('a');
+      final MarkdownHtmlResult fit = const HtmlRenderer(
+        options: MarkdownOptions(budgets: MarkdownBudgets(maxOutputBytes: 9)),
+      ).renderWithResult(exact.blocks);
+      expect(fit.html, '<p>a</p>\n');
+      expect(fit.truncated, isFalse);
+    });
+
+    // Mutation: write the marker for the document rest and for the output
+    // budget separately (red: two markers).
+    test('a rest and an output budget cut write one marker', () {
+      final String source =
+          '${List<String>.generate(40, (int i) => 'p$i').join('\n\n')}\n';
+      final MarkdownDocument doc = engine.parse(
+        source,
+        options: const MarkdownOptions(
+          budgets: MarkdownBudgets(maxBlocks: 30, maxOutputBytes: 40),
+        ),
+      );
+      expect(doc.omittedRest, isNotNull);
+      final String html = doc.toHtml();
+      expect(markers(html), 1);
+      expect(html, endsWith('</p>\n$marker'));
+      final MarkdownHtmlResult result = HtmlRenderer(
+        options: doc.options,
+      ).renderWithResult(doc.blocks, omittedRest: doc.omittedRest);
+      expect(result.truncated, isTrue);
+      expect(result.html, html);
+    });
+
+    test('a render of blocks writes the marker only when given the rest', () {
+      final MarkdownDocument doc = cut('# H\n\np1\n\np2\n\np3\n', maxBlocks: 3);
+      const HtmlRenderer renderer = HtmlRenderer();
+      expect(markers(renderer.render(doc.blocks)), 0);
+      expect(
+        renderer.render(doc.blocks, omittedRest: doc.omittedRest),
+        doc.toHtml(),
+      );
+      final MarkdownHtmlResult with_ = renderer.renderDocumentWithResult(
+        doc.blocks,
+        omittedRest: doc.omittedRest,
+      );
+      expect(with_.html, contains('<p>p2</p>\n$marker</body>'));
+      expect(with_.truncated, isFalse);
+      expect(markers(renderer.renderDocumentWithResult(doc.blocks).html), 0);
+    });
+
+    // Mutation: write the custom text unescaped (red: a raw `<` in the
+    // marker).
+    test('omissionText words the marker, escaped', () {
+      final MarkdownDocument doc = cut('# One\n\nTwo\n', maxBlocks: 1);
+      String words(MarkdownOmission o) => 'CUT:${o.kind.name}:${o.count}&<>';
+      final MarkdownHtmlRenderOptions render = MarkdownHtmlRenderOptions(
+        omissionText: words,
+      );
+      expect(
+        doc.toHtml(render: render),
+        '<h1>One</h1>\n'
+        '<p class="markdown-omitted">CUT:documentRest:0&amp;&lt;&gt;</p>\n',
+      );
+      expect(render, MarkdownHtmlRenderOptions(omissionText: words));
+      expect(
+        render.hashCode,
+        MarkdownHtmlRenderOptions(omissionText: words).hashCode,
+      );
+      expect(render, isNot(const MarkdownHtmlRenderOptions()));
+      expect(render.toString(), contains('omissionText: true'));
+    });
+
+    // The export writes raw HTML in full, so the HTML budgets leave nothing
+    // out of it and it carries no marker for them.
+    test('the HTML limits and the frontmatter budget write no marker', () {
+      const String table =
+          '<table><tr><td>a</td><td>b</td></tr><tr><td>c</td><td>d</td></tr>'
+          '<tr><td>e</td></tr></table>\n';
+      const String list = '<ul><li>a</li><li>b</li><li>c</li></ul>\n';
+      const String div = '<div><p>1</p><p>2</p><p>3</p></div>\n';
+      const MarkdownBudgets caps = MarkdownBudgets(
+        maxHtmlTableRows: 1,
+        maxHtmlTableColumns: 1,
+        maxHtmlListItems: 1,
+        maxHtmlBlocks: 2,
+      );
+      for (final (String name, MarkdownOptions base) in _readings) {
+        final MarkdownOptions options = _withBudgets(base, caps);
+        for (final (String source, List<String> words)
+            in <(String, List<String>)>[
+              (table, <String>['a', 'b', 'c', 'd', 'e']),
+              (list, <String>['a', 'b', 'c']),
+              (div, <String>['1', '2', '3']),
+            ]) {
+          final MarkdownDocument doc = engine.parse(source, options: options);
+          expect(
+            <MarkdownOmission>[
+              ...doc.blocks.single.omissions,
+              ..._resolvedOf(doc).expand((MarkdownBlockNode b) => b.omissions),
+            ],
+            isNotEmpty,
+            reason: '$name: the case omits content',
+          );
+          final String html = doc.toHtml();
+          expect(markers(html), 0, reason: '$name: $source');
+          for (final String word in words) {
+            expect(html, contains('>$word<'), reason: '$name: $source');
+          }
+        }
+      }
+      final StringBuffer frontmatter = StringBuffer('---\n');
+      for (int i = 0; i < 1025; i++) {
+        frontmatter.write('k$i: $i\n');
+      }
+      frontmatter.write('---\n\nHello\n');
+      final MarkdownDocument doc = engine.parse(frontmatter.toString());
+      expect(doc.frontmatter!.omittedEntryCount, 1);
+      expect(doc.toHtml(), '<p>Hello</p>\n');
+    });
+  });
+
+  group('omission notices in plain text', () {
+    const MarkdownEngine engine = MarkdownEngine();
+    const String docNotice = '\u2026 the rest of the document is omitted';
+    const String restNotice = '\u2026 the rest of this HTML block is omitted';
+
+    String rendered(MarkdownDocument doc, {MarkdownOmissionText? words}) =>
+        doc.toPlainText(style: MarkdownTextStyle.rendered, omissionText: words);
+
+    /// Expects no block of [doc], at any depth inside an HTML block's
+    /// resolved blocks too, to hold a notice in its rendered text.
+    void expectNoNoticeInRenderedTextOf(MarkdownDocument doc, String why) {
+      for (final MarkdownBlockNode block in <MarkdownBlockNode>[
+        ...doc.blocks,
+        ..._descendants(_convertedBlocks(doc)),
+      ]) {
+        expect(
+          doc.renderedTextOf(block).text,
+          isNot(contains('\u2026')),
+          reason: '$why: ${block.runtimeType}',
+        );
+      }
+    }
+
+    // Mutations: write the notices in renderedTextOf too (the
+    // renderedTextOf expectations red); read HtmlBlockNode.omissions in
+    // the walk (red: the fragment is parsed and memoized); write the HTML
+    // notices in source style (the source expectations red).
+    test('each HTML notice is its own paragraph where its content is '
+        'missing', () {
+      const MarkdownBudgets caps = MarkdownBudgets(
+        maxHtmlTableRows: 1,
+        maxHtmlTableColumns: 1,
+        maxHtmlListItems: 1,
+      );
+      const String table =
+          'before\n\n<table><tr><td>a</td><td>b</td></tr>'
+          '<tr><td>c</td><td>d</td></tr><tr><td>e</td></tr></table>\n\n'
+          'after\n';
+      const String list =
+          '> <ul><li>a</li><li>b</li><li>c</li></ul>\n\nafter\n';
+      for (final (String name, MarkdownOptions base) in _readings) {
+        final MarkdownOptions options = _withBudgets(base, caps);
+        final MarkdownDocument tableDoc = engine.parse(table, options: options);
+        debugResetHtmlFragmentParseCount();
+        expect(
+          rendered(tableDoc),
+          'before\n\na\n\n\u2026 2 more rows omitted\n\n'
+          '\u2026 1 more column omitted\n\nafter',
+          reason: name,
+        );
+        expect(tableDoc.toPlainText(), isNot(contains('\u2026')), reason: name);
+        if (!options.resolveHtml) {
+          expect(debugHtmlFragmentParseCount, 0, reason: name);
+        }
+        expectNoNoticeInRenderedTextOf(tableDoc, name);
+
+        final MarkdownDocument listDoc = engine.parse(list, options: options);
+        expect(
+          rendered(listDoc),
+          'a\n\n\u2026 2 more items omitted\n\nafter',
+          reason: name,
+        );
+        expect(listDoc.toPlainText(), isNot(contains('\u2026')), reason: name);
+        expectNoNoticeInRenderedTextOf(listDoc, name);
+      }
+    });
+
+    // Mutations: write the fragment's rest when the last resolved block
+    // carries it (the github reading red: two notices); never write the
+    // fragment's rest (the resolveHtml-off reading red).
+    test('the rest of an HTML block is written once, after its kept '
+        'blocks', () {
+      const String aligned =
+          '<div align="center"><p>1</p><p>2</p><p>3</p><p>4</p></div>\n\n'
+          'after\n';
+      const String nested =
+          '<div><table><tr><td>r1</td></tr><tr><td>r2</td></tr></table>'
+          '<p>cut</p></div>\n';
+      for (final (String name, MarkdownOptions base) in _readings) {
+        final MarkdownDocument alignedDoc = engine.parse(
+          aligned,
+          options: _withBudgets(base, const MarkdownBudgets(maxHtmlBlocks: 3)),
+        );
+        expect(
+          rendered(alignedDoc),
+          '1\n\n2\n\n$restNotice\n\nafter',
+          reason: name,
+        );
+        expectNoNoticeInRenderedTextOf(alignedDoc, name);
+
+        // Under the github reading the div is an aligned block, which
+        // takes a block of the budget.
+        final MarkdownDocument nestedDoc = engine.parse(
+          nested,
+          options: _withBudgets(
+            base,
+            MarkdownBudgets(
+              maxHtmlTableRows: 1,
+              maxHtmlBlocks: base.resolveHtml ? 2 : 1,
+            ),
+          ),
+        );
+        debugResetHtmlFragmentParseCount();
+        final String text = rendered(nestedDoc);
+        expect(text, contains('r1'), reason: name);
+        expect(text, isNot(contains('cut')), reason: name);
+        expect(
+          '\u2026 1 more row omitted'.allMatches(text),
+          hasLength(1),
+          reason: name,
+        );
+        expect(restNotice.allMatches(text), hasLength(1), reason: name);
+        expect(text, endsWith(restNotice), reason: name);
+        if (!base.resolveHtml) {
+          expect(debugHtmlFragmentParseCount, 0, reason: name);
+        }
+        expect(nestedDoc.toPlainText(), isNot(contains('\u2026')));
+        expectNoNoticeInRenderedTextOf(nestedDoc, name);
+
+        final MarkdownDocument noneKept = engine.parse(
+          'before\n\n$nested\nafter\n',
+          options: _withBudgets(base, const MarkdownBudgets(maxHtmlBlocks: 0)),
+        );
+        expect(
+          rendered(noneKept),
+          'before\n\n$restNotice\n\nafter',
+          reason: name,
+        );
+      }
+    });
+
+    // Mutation: write the entries notice whether or not the frontmatter is
+    // shown (the hidden case red).
+    test('the frontmatter notice follows the frontmatter when it is shown', () {
+      final StringBuffer source = StringBuffer('---\n');
+      for (int i = 0; i < 1025; i++) {
+        source.write('k$i: $i\n');
+      }
+      source.write('---\n\nHello\n');
+      final MarkdownDocument doc = engine.parse(source.toString());
+      final String shown = rendered(doc);
+      expect(
+        shown,
+        endsWith(
+          'k1024: 1024\n\n\u2026 1 more frontmatter entry omitted\n\nHello',
+        ),
+      );
+      expect(
+        doc.toPlainText(
+          style: MarkdownTextStyle.rendered,
+          showFrontmatter: false,
+        ),
+        'Hello',
+      );
+      expect(doc.toPlainText(), 'Hello');
+      expectNoNoticeInRenderedTextOf(doc, 'frontmatter');
+    });
+
+    // Mutation: return '' for an empty block list without reading
+    // omittedRest (the maxBlocks 0 case red).
+    test('the document notice comes last in both styles', () {
+      MarkdownOptions blocks(int n) =>
+          MarkdownOptions(budgets: MarkdownBudgets(maxBlocks: n));
+      final MarkdownDocument doc = engine.parse(
+        '# H\n\np1\n\np2\n\np3\n',
+        options: blocks(3),
+      );
+      expect(rendered(doc), 'H\n\np1\n\np2\n\n$docNotice');
+      expect(doc.toPlainText(), 'H\n\np1\n\np2\n\n$docNotice');
+      expectNoNoticeInRenderedTextOf(doc, 'maxBlocks');
+
+      final MarkdownDocument none = engine.parse('# One\n', options: blocks(0));
+      expect(rendered(none), docNotice);
+      expect(none.toPlainText(), docNotice);
+      final MarkdownDocument empty = engine.parse('', options: blocks(0));
+      expect(rendered(empty), '');
+      expect(empty.toPlainText(), '');
+
+      final MarkdownDocument whole = engine.parse('# H\n\np1\n');
+      expect(rendered(whole), 'H\n\np1');
+      expect(whole.toPlainText(), 'H\n\np1');
+    });
+
+    // Mutation: drop omissionText at MarkdownEngine.toPlainText's rendered
+    // or source branch (red).
+    test('omissionText words every notice', () {
+      String words(MarkdownOmission o) => '[${o.kind.name} ${o.count}]';
+      const String source =
+          '<ul><li>a</li><li>b</li></ul>\n\n# H\n\np1\n\np2\n';
+      const MarkdownOptions options = MarkdownOptions(
+        budgets: MarkdownBudgets(maxHtmlListItems: 1, maxBlocks: 2),
+      );
+      final MarkdownDocument doc = engine.parse(source, options: options);
+      const String expected = 'a\n\n[htmlListItems 1]\n\nH\n\n[documentRest 0]';
+      expect(rendered(doc, words: words), expected);
+      expect(
+        engine.toPlainText(
+          source,
+          options: options,
+          style: MarkdownTextStyle.rendered,
+          omissionText: words,
+        ),
+        expected,
+      );
+      expect(
+        doc.toPlainText(omissionText: words),
+        endsWith('\n\nH\n\n[documentRest 0]'),
+      );
+      expect(
+        engine.toPlainText(source, options: options, omissionText: words),
+        doc.toPlainText(omissionText: words),
+      );
+    });
+  });
+
+  group('empty omission words', () {
+    const MarkdownEngine engine = MarkdownEngine();
+    const String docNotice = '\u2026 the rest of the document is omitted';
+    const String marker = '<p class="markdown-omitted">$docNotice</p>\n';
+    String none(MarkdownOmission omission) => '';
+
+    // Mutations: write a notice for empty words in the rendered walk, in the
+    // document notice of plain text, or in the export marker (each red: a
+    // blank line closing the plain text, or an empty marker).
+    test('leave the notice out of every output', () {
+      const String source = '<ul><li>a</li><li>b</li></ul>\n\n# H\n\np1\n';
+      const MarkdownOptions options = MarkdownOptions(
+        budgets: MarkdownBudgets(maxHtmlListItems: 1, maxBlocks: 2),
+      );
+      final MarkdownDocument doc = engine.parse(source, options: options);
+      expect(
+        doc.toPlainText(style: MarkdownTextStyle.rendered, omissionText: none),
+        'a\n\nH',
+      );
+      expect(
+        engine.toPlainText(
+          source,
+          options: options,
+          style: MarkdownTextStyle.rendered,
+          omissionText: none,
+        ),
+        'a\n\nH',
+      );
+      final String sourceText = doc.toPlainText();
+      expect(sourceText, endsWith('H\n\n$docNotice'));
+      final String sourceBody = sourceText.substring(
+        0,
+        sourceText.length - '\n\n$docNotice'.length,
+      );
+      expect(doc.toPlainText(omissionText: none), sourceBody);
+      expect(
+        engine.toPlainText(source, options: options, omissionText: none),
+        sourceBody,
+      );
+      final String html = doc.toHtml();
+      expect(html, endsWith(marker));
+      expect(
+        doc.toHtml(render: MarkdownHtmlRenderOptions(omissionText: none)),
+        html.substring(0, html.length - marker.length),
+      );
+
+      final MarkdownDocument cutAll = engine.parse(
+        '# One\n',
+        options: const MarkdownOptions(budgets: MarkdownBudgets(maxBlocks: 0)),
+      );
+      expect(
+        cutAll.toPlainText(
+          style: MarkdownTextStyle.rendered,
+          omissionText: none,
+        ),
+        '',
+      );
+      expect(cutAll.toPlainText(omissionText: none), '');
+      expect(
+        cutAll.toHtml(render: MarkdownHtmlRenderOptions(omissionText: none)),
+        '',
+      );
+
+      final MarkdownDocument long = engine.parse('p1\n\np2\n\np3\n');
+      final MarkdownHtmlResult truncated =
+          HtmlRenderer(
+            options: const MarkdownOptions(
+              budgets: MarkdownBudgets(maxOutputBytes: 4),
+            ),
+          ).renderWithResult(
+            long.blocks,
+            render: MarkdownHtmlRenderOptions(omissionText: none),
+          );
+      expect(truncated.truncated, isTrue);
+      expect(truncated.html, isNot(contains('markdown-omitted')));
     });
   });
 }

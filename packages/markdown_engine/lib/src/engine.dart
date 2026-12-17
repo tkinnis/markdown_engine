@@ -84,20 +84,24 @@ final class MarkdownEngine {
   /// Parses [source] and returns normalized plain text using [style].
   ///
   /// When [style] is [MarkdownTextStyle.rendered], leading [FrontmatterNode]
-  /// blocks are included only when [showFrontmatter] is `true`.
+  /// blocks are included only when [showFrontmatter] is `true`. The omission
+  /// notices, and [omissionText], are those of
+  /// [MarkdownDocument.toPlainText].
   String toPlainText(
     String source, {
     MarkdownOptions? options,
     MarkdownTextStyle style = MarkdownTextStyle.source,
     bool showFrontmatter = true,
+    MarkdownOmissionText? omissionText,
   }) {
     final MarkdownDocument doc = parse(source, options: options);
     return style == MarkdownTextStyle.rendered
         ? doc.toPlainText(
             style: MarkdownTextStyle.rendered,
             showFrontmatter: showFrontmatter,
+            omissionText: omissionText,
           )
-        : doc.toPlainText();
+        : doc.toPlainText(omissionText: omissionText);
   }
 
   @override

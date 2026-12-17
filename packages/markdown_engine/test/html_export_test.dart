@@ -1861,6 +1861,67 @@ void main() {
         expect(quotedOverflow, isNot(contains('**bold**')));
       },
     );
+
+    // Mutations: leave the run's HTML slice without its line feed where
+    // the output budget stops the run, or count a part the budget refused
+    // as a block that wrote its line feed (each red: the marker joins the
+    // slice's line).
+    test('a run the output budget stops after an HTML slice ends its line', () {
+      const String literal = '<div data-raw="1">**bold**</div>\n';
+      final MarkdownDocument part = _parse(
+        '**bold**\n',
+        const MarkdownOptions.github(),
+      );
+      final HtmlBlockNode run = createFrozenHtmlBlockNode(
+        blockId: 'run-cut',
+        literal: literal,
+        span: const SourceSpan(
+          startOffset: 0,
+          endOffset: 33,
+          startLine: 1,
+          endLine: 1,
+        ),
+        literalMap: null,
+        preResolved: ResolvedHtmlFragment(
+          blocks: part.blocks,
+          headingBindings: const <({HtmlElement element, List<int> path})>[],
+          restOmitted: false,
+        ),
+      );
+      attachHtmlRunAttachment(
+        run,
+        const HtmlRunAttachment(
+          partToPath: <({SourceSpan span, List<int> path})>[
+            (
+              span: SourceSpan(
+                startOffset: 18,
+                endOffset: 26,
+                startLine: 1,
+                endLine: 1,
+              ),
+              path: <int>[0],
+            ),
+          ],
+        ),
+      );
+      for (final MarkdownOptions base in const <MarkdownOptions>[
+        MarkdownOptions.github(),
+        MarkdownOptions(),
+      ]) {
+        final MarkdownHtmlResult cut = HtmlRenderer(
+          options: base.copyWith(
+            budgets: const MarkdownBudgets(maxOutputBytes: 4),
+          ),
+        ).renderWithResult(<MarkdownBlockNode>[run]);
+        expect(cut.truncated, isTrue);
+        expect(
+          cut.html,
+          '<div data-raw="1">\n'
+          '<p class="markdown-omitted">'
+          '\u2026 the rest of the document is omitted</p>\n',
+        );
+      }
+    });
   });
 
   group('DetailsBlockNode AST export without summary', () {

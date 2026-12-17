@@ -327,13 +327,17 @@ RenderedTextRules renderedTextRulesOf(MarkdownOptions options) =>
 
 /// Package-internal rendered-style plain text of a document's top-level
 /// [blocks] (`MarkdownDocument.toPlainText(style: MarkdownTextStyle.rendered)`):
-/// each block's text from the rendered-text builder, joined by blank lines.
+/// each block's text from the rendered-text builder with its omission
+/// notices, joined by blank lines, then the notice for [omittedRest] when it
+/// is set. [omissionText] words every notice.
 String renderDocumentPlainText(
   List<MarkdownBlockNode> blocks, {
   required RenderedTextRules rules,
   bool showFrontmatter = true,
+  SourceSpan? omittedRest,
+  MarkdownOmissionText? omissionText,
 }) {
-  if (blocks.isEmpty) {
+  if (blocks.isEmpty && omittedRest == null) {
     return '';
   }
   final List<String> parts = <String>[];
@@ -342,23 +346,38 @@ String renderDocumentPlainText(
     if (!showFrontmatter && block is FrontmatterNode) {
       continue;
     }
-    final String text = renderBlockPlainText(block, rules: rules);
+    final String text = renderBlockPlainText(
+      block,
+      rules: rules,
+      includeOmissions: true,
+      omissionText: omissionText,
+    );
     if (text.isNotEmpty) {
       parts.add(text);
     }
   }
-  return parts.join('\n\n');
+  final String text = parts.join('\n\n');
+  return omittedRest == null
+      ? text
+      : withDocumentRestNotice(text, omissionText);
 }
 
 /// Package-internal rendered-style plain text of [block]: the text
-/// [buildRenderedText] gives, built by the same walk without the map.
+/// [buildRenderedText] gives, built by the same walk without the map. With
+/// [includeOmissions] the walk also writes each omission notice as a
+/// paragraph of its own where the content is missing, worded by
+/// [omissionText].
 String renderBlockPlainText(
   MarkdownBlockNode block, {
   required RenderedTextRules rules,
+  bool includeOmissions = false,
+  MarkdownOmissionText? omissionText,
 }) {
   final _RenderedTextAstBuilder builder = _RenderedTextAstBuilder(
     withSpans: false,
     rules: rules,
+    includeOmissions: includeOmissions,
+    omissionText: omissionText,
   );
   builder._writeBlock(block, 0, 0);
   return builder.text;
@@ -469,11 +488,30 @@ typedef _RenderedTextMark = ({
 /// [withSpans] it also records leaf inline spans, rendered atoms, and
 /// non-empty descendant block ranges; without, it builds the text alone, for
 /// `toPlainText`.
+///
+/// With [includeOmissions], which a walk with spans never sets, it also
+/// writes each omission notice after the node whose content a limit left
+/// out, as a paragraph of its own: the notices are text alone, with no
+/// span, atom or block range, so `renderedTextOf` holds none.
 final class _RenderedTextAstBuilder {
-  _RenderedTextAstBuilder({required this.withSpans, required this.rules});
+  _RenderedTextAstBuilder({
+    required this.withSpans,
+    required this.rules,
+    this.includeOmissions = false,
+    this.omissionText,
+  }) : assert(
+         !withSpans || !includeOmissions,
+         'A walk with spans writes no omission notices.',
+       );
 
   final bool withSpans;
   final RenderedTextRules rules;
+
+  /// Whether the walk writes omission notices.
+  final bool includeOmissions;
+
+  /// Words the omission notices in place of [MarkdownOmission.notice].
+  final MarkdownOmissionText? omissionText;
 
   final List<String> _chunks = <String>[];
   final List<MarkdownRenderedSpan> _spans = <MarkdownRenderedSpan>[];
@@ -697,9 +735,49 @@ final class _RenderedTextAstBuilder {
     }
   }
 
+  /// Writes the notice of [omission] ([formatOmission]) as a paragraph of
+  /// its own, after a blank line when the node it follows, which started at
+  /// [nodeStart], wrote text.
+  void _writeOmissionNotice(MarkdownOmission omission, int nodeStart) {
+    final String? notice = formatOmission(omission, omissionText);
+    if (notice == null) {
+      return;
+    }
+    if (_renderedLen > nodeStart) {
+      _emitRun('\n\n');
+    }
+    _emitRun(notice);
+  }
+
+  /// Whether the rest of an HTML conversion goes after [fragment]'s blocks:
+  /// a budget stopped [fragment]'s conversion and its last block does not
+  /// carry that rest in its own omissions. It reads the fragment the walk
+  /// writes ([omissionsOfFragment]), never [HtmlBlockNode.omissions], which
+  /// would resolve and keep the fragment.
+  bool _htmlRestFollows(ResolvedHtmlFragment fragment) {
+    if (omissionsOfFragment(fragment).isEmpty) {
+      return false;
+    }
+    final List<MarkdownBlockNode> kept = fragment.blocks;
+    return kept.isEmpty ||
+        !(htmlInheritedContextOf(kept.last)?.restOmitted ?? false);
+  }
+
   void _writeBlock(MarkdownBlockNode block, int offD, int lineD) {
     if (!withSpans) {
+      if (!includeOmissions) {
+        _writeBlockBody(block, offD, lineD);
+        return;
+      }
+      final int start = _renderedLen;
       _writeBlockBody(block, offD, lineD);
+      // An HTML block writes its notices from the fragment it draws.
+      if (block is! HtmlBlockNode) {
+        final List<MarkdownOmission> omissions = block.omissions;
+        for (int i = 0; i < omissions.length; i++) {
+          _writeOmissionNotice(omissions[i], start);
+        }
+      }
       return;
     }
     final int depth = _blockDepth;
@@ -776,11 +854,15 @@ final class _RenderedTextAstBuilder {
           lineD: lineD,
         );
         final ResolvedHtmlFragment fragment = resolved.fragment;
+        final int start = _renderedLen;
         if (fragment.blocks.isNotEmpty) {
           final bool prevTracked = _inTrackedHtmlFragment;
           _inTrackedHtmlFragment = resolved.tracksSpans;
           _writeBlockList(fragment.blocks, resolved.offD, resolved.lineD);
           _inTrackedHtmlFragment = prevTracked;
+        }
+        if (includeOmissions && _htmlRestFollows(fragment)) {
+          _writeOmissionNotice(htmlBlockRestOmissions.single, start);
         }
       case MathBlockNode():
         if (block.latex.isNotEmpty) {

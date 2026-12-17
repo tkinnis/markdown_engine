@@ -535,15 +535,42 @@ const List<MarkdownOmission> htmlBlockRestOmissions = <MarkdownOmission>[
 ];
 
 /// Words a host gives an [omission] in place of [MarkdownOmission.notice].
+///
+/// An empty string leaves that notice out of every output: plain text
+/// writes no paragraph for it and the HTML export writes no
+/// `<p class="markdown-omitted">` for it.
 typedef MarkdownOmissionText = String Function(MarkdownOmission omission);
 
-/// Package-internal: the text an output writes for [omission], [custom]'s
-/// words when a host gives them and [MarkdownOmission.notice] otherwise.
+/// Package-internal: the text every output writes for [omission], [custom]'s
+/// words when a host gives them and [MarkdownOmission.notice] otherwise, or
+/// `null` when those words are empty and the output writes no notice.
 @internal
-String formatOmission(
+String? formatOmission(
   MarkdownOmission omission,
   MarkdownOmissionText? custom,
-) => custom != null ? custom(omission) : omission.notice;
+) {
+  final String words = custom != null ? custom(omission) : omission.notice;
+  return words.isEmpty ? null : words;
+}
+
+/// Package-internal: the omission of the rest of a document, which
+/// `MarkdownDocument.omittedRest` or `MarkdownBudgets.maxOutputBytes` leaves
+/// out.
+const MarkdownOmission documentRestOmission = MarkdownOmission(
+  kind: MarkdownOmissionKind.documentRest,
+);
+
+/// Package-internal: a document's plain [text] with the notice of
+/// [documentRestOmission] last, as a paragraph of its own, in [custom]'s
+/// words when a host gives them ([formatOmission]).
+@internal
+String withDocumentRestNotice(String text, MarkdownOmissionText? custom) {
+  final String? notice = formatOmission(documentRestOmission, custom);
+  if (notice == null) {
+    return text;
+  }
+  return text.isEmpty ? notice : '$text\n\n$notice';
+}
 
 /// Parsed document frontmatter extracted from leading YAML (`---`) or TOML
 /// (`+++`) blocks.
@@ -3719,10 +3746,13 @@ final class HtmlBlockNode extends MarkdownBlockNode {
   /// carries the same rest in its own [MarkdownBlockNode.omissions]. A
   /// consumer that draws [resolvedBlocks] reads the rest there, and one that
   /// draws this block whole reads it here, so the rest is drawn once.
+  ///
+  /// A conversion records its rest only on blocks it builds, and it never
+  /// builds an [HtmlBlockNode], so this block's omissions are its
+  /// fragment's alone.
   @override
-  List<MarkdownOmission> get omissions => _carriesHtmlBlockRest(this)
-      ? htmlBlockRestOmissions
-      : omissionsOfFragment(_resolveFragment());
+  List<MarkdownOmission> get omissions =>
+      omissionsOfFragment(_resolveFragment());
 
   /// Whether `MarkdownBudgets.maxHtmlBlocks` or
   /// `MarkdownBudgets.maxHtmlInlines` stopped the conversion of [literal],

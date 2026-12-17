@@ -272,17 +272,27 @@ final class MarkdownDocument {
   /// [render] shapes heading ids, the id namespace, link filtering and the
   /// code and math hooks. Called with no arguments the output is that of
   /// [options] alone. The empty document renders `''` under every argument.
+  ///
+  /// When [omittedRest] is set or `MarkdownBudgets.maxOutputBytes` cut the
+  /// export, the HTML ends with one omission marker,
+  /// `<p class="markdown-omitted">` holding the escaped notice, after the
+  /// footnote section and after every open element closes; a document that
+  /// `maxBlocks: 0` left empty renders the marker alone.
+  /// [MarkdownHtmlRenderOptions.omissionText] words it. The HTML budgets
+  /// leave nothing out of the export, which writes raw HTML in full, so
+  /// they add no marker.
   String toHtml({bool? sanitizeHtml, MarkdownHtmlRenderOptions? render}) {
     final String? cachedHtml = _html;
     if (cachedHtml != null) {
       return cachedHtml;
     }
     final bool controlFree = _githubControlSite < 0;
+    final SourceSpan? rest = omittedRest;
     if (sanitizeHtml == null && render == null) {
       return documentHtmlRenderer(
         options,
         controlFree: controlFree,
-      ).render(_blocks);
+      ).render(_blocks, omittedRest: rest);
     }
     final MarkdownOptions effective =
         sanitizeHtml == null || sanitizeHtml == options.sanitizeHtml
@@ -291,25 +301,40 @@ final class MarkdownDocument {
     return documentHtmlRenderer(
       effective,
       controlFree: controlFree,
-    ).renderWithResult(_blocks, render: render).html;
+    ).renderWithResult(_blocks, render: render, omittedRest: rest).html;
   }
 
   /// Extracts normalized plain text from this document using [style].
   ///
   /// When [style] is [MarkdownTextStyle.rendered], leading [FrontmatterNode]
   /// blocks are included only when [showFrontmatter] is `true`.
+  ///
+  /// Each omission notice is a paragraph of its own. Under
+  /// [MarkdownTextStyle.rendered] the text carries a notice wherever a limit
+  /// left content out of what it writes: after an HTML table's text, after
+  /// a list's last item, after an HTML block's kept blocks, after the
+  /// frontmatter when it is shown, and the document notice
+  /// ([omittedRest]) last. [MarkdownTextStyle.source] writes HTML blocks as
+  /// written and leaves frontmatter out, so it carries the document notice
+  /// alone, last. [omissionText] words the notices in place of
+  /// [MarkdownOmission.notice]. [renderedTextOf] holds no notice.
   String toPlainText({
     MarkdownTextStyle style = MarkdownTextStyle.source,
     bool showFrontmatter = true,
+    MarkdownOmissionText? omissionText,
   }) {
+    final SourceSpan? rest = omittedRest;
     if (style == MarkdownTextStyle.rendered) {
       return renderDocumentPlainText(
         _blocks,
         rules: renderedTextRulesOf(options),
         showFrontmatter: showFrontmatter,
+        omittedRest: rest,
+        omissionText: omissionText,
       );
     }
-    return blocksToPlainText(_blocks);
+    final String text = blocksToPlainText(_blocks);
+    return rest == null ? text : withDocumentRestNotice(text, omissionText);
   }
 
   /// Returns the rendered plain text of [block] and the map from rendered
