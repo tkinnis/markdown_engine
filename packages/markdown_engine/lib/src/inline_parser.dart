@@ -834,9 +834,7 @@ final class ReusableBlockInlineResolver {
     lastBytesStart = r._expandedOutputBytes;
     final List<RawBlock> raw = phase1.blocks;
     final int len = raw.length;
-    final Int32List a = after.length >= len * 2
-        ? after
-        : Int32List(len * 2 + 64);
+    Int32List a = after.length >= len * 2 ? after : Int32List(len * 2 + 64);
     final Int32List? records = phase1.boundaryRecords;
     final int end = phase1.boundaryRecordCount * boundaryRecordStride;
     int slot = 0;
@@ -845,9 +843,16 @@ final class ReusableBlockInlineResolver {
     for (int i = 0; i < len; i++) {
       final RawBlock b = raw[i];
       if (nextOffset < b.span.endOffset) {
-        slot = r._fillRecordsBefore(records!, slot, end, b.span.endOffset, i);
+        slot = r._fillRecordsBefore(
+          records!,
+          slot,
+          end,
+          b.span.endOffset,
+          out.length,
+        );
         nextOffset = slot < end ? records[slot] : _noRecordOffset;
       }
+      final int prevOutLen = out.length;
       if (trailingListMeta != null &&
           i == len - 1 &&
           identical(b, trailingListMeta.list)) {
@@ -859,6 +864,10 @@ final class ReusableBlockInlineResolver {
           itemAfter = _itemAfterScratch = Int32List(2 * m + 64);
         }
         final List<ListItemNode> builtItems = <ListItemNode>[];
+        final ListAncestry aroundList = r._sc.activeListAncestry;
+        if (r._nestsLists && r.options.resolveHtml) {
+          r._sc.activeListAncestry = aroundList.enter(ordered: rawList.ordered);
+        }
         for (int j = 0; j < m; j++) {
           final RawListItem ri = rawItems[j];
           builtItems.add(
@@ -866,13 +875,17 @@ final class ReusableBlockInlineResolver {
               blockId: ri.blockId,
               span: ri.span,
               taskState: ri.taskStateCode < 0 ? null : ri.taskStateCode != 0,
-              children: r._resolveBlockListFresh(ri.children),
+              children: r._resolveBlockListFresh(
+                ri.children,
+                tightListItems: rawList.tight,
+              ),
               direction: HtmlDirection.none,
             ),
           );
           itemAfter[2 * j] = r._totalTokens;
           itemAfter[2 * j + 1] = r._expandedOutputBytes;
         }
+        r._sc.activeListAncestry = aroundList;
         trailingListMeta.itemInlineAfter = Int32List.sublistView(
           itemAfter,
           0,
@@ -890,17 +903,34 @@ final class ReusableBlockInlineResolver {
           ),
         );
       } else {
-        out.add(r._finishTopLevel(b, r._resolveBlockFresh(b)));
+        final MarkdownBlockNode resolved = r._resolveBlockFresh(b);
+        final List<MarkdownBlockNode>? split = r._sc.pendingSplitBlocks;
+        if (split != null) {
+          r._sc.pendingSplitBlocks = null;
+          out.addAll(split);
+        } else {
+          out.add(r._finishTopLevel(b, resolved));
+        }
       }
-      a[2 * i] = r._totalTokens;
-      a[2 * i + 1] = r._expandedOutputBytes;
+      if (a.length < 2 * out.length) {
+        final Int32List grown = Int32List(2 * out.length + 64);
+        grown.setRange(0, a.length, a);
+        a = grown;
+      }
+      for (int k = prevOutLen; k < out.length; k++) {
+        a[2 * k] = r._totalTokens;
+        a[2 * k + 1] = r._expandedOutputBytes;
+      }
     }
     if (records != null) {
-      r._fillRemainingRecords(records, slot, end, len);
+      r._fillRemainingRecords(records, slot, end, out.length);
     }
+    final List<MarkdownBlockNode> finalBlocks = len == 0
+        ? emptyFrozenBlockList
+        : r._applyCustomHeadingSlugs(freezeFreshList(out));
     return (
       Phase2Result(
-        blocks: len == 0 ? emptyFrozenBlockList : freezeFreshList(out),
+        blocks: finalBlocks,
         footnotes: const <FootnoteDefinitionNode>[],
         undefinedFootnoteReferences: r._finalizeUndefinedFootnoteRefs(),
         totalTokens: r._totalTokens,
@@ -1171,6 +1201,42 @@ final class _SpanContext {
   /// The open-block [HtmlTree] produced by the most recent inline parse when
   /// [captureOpenBlockTree] was enabled and raw HTML was resolved.
   HtmlTree? lastOpenBlockTree;
+
+  /// Whether direct child paragraphs of the enclosing list item are tight
+  /// (parsed under `<li>` rather than `<p>` under `options.resolveHtml`).
+  bool inTightListItem = false;
+
+  /// Enclosing list ancestry tracked across nested lists for GitHub list
+  /// nesting inside split open blocks and GFM table cells.
+  ListAncestry activeListAncestry = ListAncestry.none;
+
+  /// Split block sequence produced when an open paragraph or heading splits
+  /// into multiple blocks under `options.resolveHtml`; consumed immediately by
+  /// the enclosing block-list resolution loop.
+  List<MarkdownBlockNode>? pendingSplitBlocks;
+
+  /// Whether a cell of the GFM table being resolved holds blocks.
+  bool tableHasBlockCells = false;
+
+  /// The trees of the cells holding raw HTML in the GFM table being
+  /// resolved, created at the first such cell.
+  GfmTableCellTrees? tableCellTrees;
+
+  /// Block ID of the GFM table being resolved, the prefix of the block IDs
+  /// in its block cells.
+  String? activeTableBlockId;
+
+  /// Rows of the GFM table being resolved, the header row included.
+  int activeTableRowCount = 0;
+
+  /// Columns of the GFM table being resolved.
+  int activeTableColumnCount = 0;
+
+  /// Row of the GFM table cell being resolved, 0 for the header row.
+  int activeTableRowIndex = 0;
+
+  /// Column of the GFM table cell being resolved.
+  int activeTableColIndex = 0;
 }
 
 /// The footnote citations an [_InlineResolver] tracks: the cited labels in
@@ -1352,6 +1418,15 @@ final class _InlineResolver {
     _cachedAbbrPattern = null;
     _resolvedHeadingCount = 0;
     _sc.hasCustomHeadingSlugs = false;
+    _sc.openBlockTagId = htmlParagraphTagId;
+    _sc.captureOpenBlockTree = false;
+    _sc.lastOpenBlockTree = null;
+    _sc.inTightListItem = false;
+    _sc.activeListAncestry = ListAncestry.none;
+    _sc.pendingSplitBlocks = null;
+    _sc.tableHasBlockCells = false;
+    _sc.tableCellTrees = null;
+    _sc.activeTableBlockId = null;
     _resetUndefinedFootnoteContext();
     resetCounters();
   }
@@ -1371,6 +1446,16 @@ final class _InlineResolver {
     _seedHeadingCount = 0;
     _slugBatch = null;
     _cachedAbbrPattern = null;
+    _sc.hasCustomHeadingSlugs = false;
+    _sc.openBlockTagId = htmlParagraphTagId;
+    _sc.captureOpenBlockTree = false;
+    _sc.lastOpenBlockTree = null;
+    _sc.inTightListItem = false;
+    _sc.activeListAncestry = ListAncestry.none;
+    _sc.pendingSplitBlocks = null;
+    _sc.tableHasBlockCells = false;
+    _sc.tableCellTrees = null;
+    _sc.activeTableBlockId = null;
     _resetUndefinedFootnoteReferences();
     resetCounters();
   }
@@ -1501,8 +1586,10 @@ final class _InlineResolver {
           nestsLists: _nestsLists,
         );
         final ListAncestry? prevFnAncestry = _sc.footnoteListAncestry;
+        final ListAncestry prevActiveAncestry = _sc.activeListAncestry;
         if (_nestsLists && options.resolveHtml) {
           _sc.footnoteListAncestry = ListAncestry.footnote;
+          _sc.activeListAncestry = ListAncestry.footnote;
         }
         if (prevDef != null) {
           final List<MarkdownBlockNode> body = _resolveBlockList(
@@ -1517,6 +1604,7 @@ final class _InlineResolver {
           resolvedBodies[label] = _resolveBlockListFresh(rawDef.children);
         }
         _sc.footnoteListAncestry = prevFnAncestry;
+        _sc.activeListAncestry = prevActiveAncestry;
       }
     }
 
@@ -1765,10 +1853,18 @@ final class _InlineResolver {
     if (len == 0) {
       return emptyFrozenBlockList;
     }
-    final List<MarkdownBlockNode> out = <MarkdownBlockNode>[
-      for (int i = 0; i < len; i++)
-        _finishTopLevel(rawBlocks[i], _resolveBlockFresh(rawBlocks[i])),
-    ];
+    final List<MarkdownBlockNode> out = <MarkdownBlockNode>[];
+    for (int i = 0; i < len; i++) {
+      final RawBlock raw = rawBlocks[i];
+      final MarkdownBlockNode resolved = _resolveBlockFresh(raw);
+      final List<MarkdownBlockNode>? split = _sc.pendingSplitBlocks;
+      if (split != null) {
+        _sc.pendingSplitBlocks = null;
+        out.addAll(split);
+      } else {
+        out.add(_finishTopLevel(raw, resolved));
+      }
+    }
     return freezeFreshList(out);
   }
 
@@ -1792,12 +1888,25 @@ final class _InlineResolver {
     for (int i = 0; i < len; i++) {
       final RawBlock raw = rawBlocks[i];
       if (nextOffset < raw.span.endOffset) {
-        slot = _fillRecordsBefore(records, slot, end, raw.span.endOffset, i);
+        slot = _fillRecordsBefore(
+          records,
+          slot,
+          end,
+          raw.span.endOffset,
+          out.length,
+        );
         nextOffset = slot < end ? records[slot] : _noRecordOffset;
       }
-      out.add(_finishTopLevel(raw, _resolveBlockFresh(raw)));
+      final MarkdownBlockNode resolved = _resolveBlockFresh(raw);
+      final List<MarkdownBlockNode>? split = _sc.pendingSplitBlocks;
+      if (split != null) {
+        _sc.pendingSplitBlocks = null;
+        out.addAll(split);
+      } else {
+        out.add(_finishTopLevel(raw, resolved));
+      }
     }
-    _fillRemainingRecords(records, slot, end, len);
+    _fillRemainingRecords(records, slot, end, out.length);
     return freezeFreshList(out);
   }
 
@@ -1866,6 +1975,7 @@ final class _InlineResolver {
     int prevCheckedCursor = 0;
 
     final List<MarkdownBlockNode> out = <MarkdownBlockNode>[];
+    List<int>? foldCarriedList;
     for (int i = 0; i < len; i++) {
       final RawBlock raw = rawBlocks[i];
       if (nextOffset < raw.span.endOffset) {
@@ -1874,7 +1984,7 @@ final class _InlineResolver {
           slot,
           recordEnd,
           raw.span.endOffset,
-          i,
+          out.length,
         );
         nextOffset = slot < recordEnd ? records[slot] : _noRecordOffset;
       }
@@ -1910,11 +2020,28 @@ final class _InlineResolver {
 
       if (matchedPrevIdx < 0) {
         _blockCreatedHeading = false;
-        out.add(_finishTopLevel(raw, _resolveBlockFresh(raw)));
+        final MarkdownBlockNode resolved = _resolveBlockFresh(raw);
+        final List<MarkdownBlockNode>? split = _sc.pendingSplitBlocks;
+        if (split != null) {
+          _sc.pendingSplitBlocks = null;
+          foldCarriedList ??= List<int>.generate(
+            out.length,
+            (int k) => carriedMask[k],
+            growable: true,
+          );
+          out.addAll(split);
+          for (int s = 0; s < split.length; s++) {
+            foldCarriedList.add(0);
+          }
+          carry.uncarriedTopCount += split.length;
+        } else {
+          out.add(_finishTopLevel(raw, resolved));
+          foldCarriedList?.add(0);
+          carry.uncarriedTopCount++;
+        }
         if (_blockCreatedHeading) {
           _headingsStable = false;
         }
-        carry.uncarriedTopCount++;
         continue;
       }
 
@@ -1933,19 +2060,36 @@ final class _InlineResolver {
       if (matchedPrevIdx >= prevCheckedCursor) {
         prevCheckedCursor = matchedPrevIdx + 1;
       }
-      out.add(
-        _finishTopLevel(
-          raw,
-          _resolveBlock(
-            raw,
-            isPrefixOutside ? prefixCarry : suffixCarry,
-            carry.prevBlocks[matchedPrevIdx],
-          ),
-        ),
+      final MarkdownBlockNode resolved = _resolveBlock(
+        raw,
+        isPrefixOutside ? prefixCarry : suffixCarry,
+        carry.prevBlocks[matchedPrevIdx],
       );
+      final List<MarkdownBlockNode>? split = _sc.pendingSplitBlocks;
+      if (split != null) {
+        _sc.pendingSplitBlocks = null;
+        carry.usedPrevMask[matchedPrevIdx] = 0;
+        carriedMask[i] = 0;
+        foldCarriedList ??= List<int>.generate(
+          out.length,
+          (int k) => carriedMask[k],
+          growable: true,
+        );
+        out.addAll(split);
+        for (int s = 0; s < split.length; s++) {
+          foldCarriedList.add(0);
+        }
+        carry.uncarriedTopCount += split.length;
+      } else {
+        out.add(_finishTopLevel(raw, resolved));
+        foldCarriedList?.add(1);
+      }
+    }
+    if (foldCarriedList != null) {
+      carry.carriedTopMask = Uint8List.fromList(foldCarriedList);
     }
     if (records != null) {
-      _fillRemainingRecords(records, slot, recordEnd, len);
+      _fillRemainingRecords(records, slot, recordEnd, out.length);
     }
     return freezeFreshList(out);
   }
@@ -2003,28 +2147,53 @@ final class _InlineResolver {
   List<MarkdownBlockNode> _resolveBlockList(
     List<RawBlock> rawBlocks,
     _CarryContext? carry,
-    List<MarkdownBlockNode>? prevBlocks,
-  ) {
+    List<MarkdownBlockNode>? prevBlocks, {
+    bool tightListItems = false,
+  }) {
     if (carry != null) {
-      return _resolveCarriedBlockList(rawBlocks, carry, prevBlocks!);
+      return _resolveCarriedBlockList(
+        rawBlocks,
+        carry,
+        prevBlocks!,
+        tightListItems: tightListItems,
+      );
     }
-    return _resolveBlockListFresh(rawBlocks);
+    return _resolveBlockListFresh(rawBlocks, tightListItems: tightListItems);
   }
 
   /// Resolves [rawBlocks] in order with no previous document to carry from.
-  List<MarkdownBlockNode> _resolveBlockListFresh(List<RawBlock> rawBlocks) {
+  List<MarkdownBlockNode> _resolveBlockListFresh(
+    List<RawBlock> rawBlocks, {
+    bool tightListItems = false,
+  }) {
     final int len = rawBlocks.length;
     if (len == 0) {
       return emptyFrozenBlockList;
     }
+    final bool prevTight = _sc.inTightListItem;
+    _sc.inTightListItem = tightListItems;
     if (len == 1) {
-      return freezeFreshList(<MarkdownBlockNode>[
-        _resolveBlockFresh(rawBlocks[0]),
-      ]);
+      final MarkdownBlockNode first = _resolveBlockFresh(rawBlocks[0]);
+      _sc.inTightListItem = prevTight;
+      final List<MarkdownBlockNode>? split = _sc.pendingSplitBlocks;
+      if (split != null) {
+        _sc.pendingSplitBlocks = null;
+        return freezeFreshList(split);
+      }
+      return freezeFreshList(<MarkdownBlockNode>[first]);
     }
-    final List<MarkdownBlockNode> out = <MarkdownBlockNode>[
-      for (int i = 0; i < len; i++) _resolveBlockFresh(rawBlocks[i]),
-    ];
+    final List<MarkdownBlockNode> out = <MarkdownBlockNode>[];
+    for (int i = 0; i < len; i++) {
+      final MarkdownBlockNode resolved = _resolveBlockFresh(rawBlocks[i]);
+      final List<MarkdownBlockNode>? split = _sc.pendingSplitBlocks;
+      if (split != null) {
+        _sc.pendingSplitBlocks = null;
+        out.addAll(split);
+      } else {
+        out.add(resolved);
+      }
+    }
+    _sc.inTightListItem = prevTight;
     return freezeFreshList(out);
   }
 
@@ -2032,17 +2201,30 @@ final class _InlineResolver {
   List<MarkdownBlockNode> _resolveCarriedBlockList(
     List<RawBlock> rawBlocks,
     _CarryContext carry,
-    List<MarkdownBlockNode> prevList,
-  ) {
+    List<MarkdownBlockNode> prevList, {
+    bool tightListItems = false,
+  }) {
     final int len = rawBlocks.length;
     if (len == 0) {
       _carryKept = true;
       return emptyFrozenBlockList;
     }
+    final bool prevTight = _sc.inTightListItem;
+    _sc.inTightListItem = tightListItems;
     if (len == 1) {
-      return freezeFreshList(<MarkdownBlockNode>[
-        _resolveBlock(rawBlocks[0], carry, prevList[0]),
-      ]);
+      final MarkdownBlockNode first = _resolveBlock(
+        rawBlocks[0],
+        carry,
+        prevList[0],
+      );
+      _sc.inTightListItem = prevTight;
+      final List<MarkdownBlockNode>? split = _sc.pendingSplitBlocks;
+      if (split != null) {
+        _sc.pendingSplitBlocks = null;
+        _carryKept = false;
+        return freezeFreshList(split);
+      }
+      return freezeFreshList(<MarkdownBlockNode>[first]);
     }
     bool allKept = true;
     final List<MarkdownBlockNode> out = <MarkdownBlockNode>[];
@@ -2052,11 +2234,19 @@ final class _InlineResolver {
         carry,
         prevList[i],
       );
-      if (!_carryKept) {
+      final List<MarkdownBlockNode>? split = _sc.pendingSplitBlocks;
+      if (split != null) {
+        _sc.pendingSplitBlocks = null;
         allKept = false;
+        out.addAll(split);
+      } else {
+        if (!_carryKept) {
+          allKept = false;
+        }
+        out.add(built);
       }
-      out.add(built);
     }
+    _sc.inTightListItem = prevTight;
     _carryKept = allKept;
     return freezeFreshList(out);
   }
@@ -2073,14 +2263,15 @@ final class _InlineResolver {
     _resolvedHeadingCount++;
   }
 
-  HeadingNode _resolveHeading(
+  MarkdownBlockNode _resolveHeading(
     RawHeading raw,
     _CarryContext? carry,
     MarkdownBlockNode? prev,
   ) {
     _blockCreatedHeading = true;
     _resolvedHeadingCount++;
-    _sc.openBlockTagId = htmlHeadingTagIdOf(raw.level);
+    final int headingTagId = htmlHeadingTagIdOf(raw.level);
+    _sc.openBlockTagId = headingTagId;
     _sc.captureOpenBlockTree = options.resolveHtml;
     _sc.lastOpenBlockTree = null;
     final List<MarkdownInlineNode> children = _resolveInline(
@@ -2094,6 +2285,43 @@ final class _InlineResolver {
     _sc.lastOpenBlockTree = null;
     _sc.openBlockTagId = htmlParagraphTagId;
     _sc.captureOpenBlockTree = false;
+    if (openBlockTree != null &&
+        openBlockTreeNeedsSplit(openBlockTree, containerTagId: headingTagId)) {
+      // The converter counts the heading it builds for this one.
+      _resolvedHeadingCount--;
+      final ({
+        List<MarkdownBlockNode> blocks,
+        bool hasCustomHeadingSlugs,
+        bool createdHeadings,
+      })
+      converted = convertSplitOpenBlockTree(
+        openBlockTree,
+        containerTagId: headingTagId,
+        rawBlockId: prev?.blockId ?? raw.blockId,
+        blockSpan: raw.span,
+        options: options,
+        controlFree: _controlFree,
+        inheritedListAncestry: _nestsLists
+            ? _sc.activeListAncestry
+            : ListAncestry.none,
+        obtainSlugBatch: _obtainSlugBatch,
+        onHeadingCreated: _onHtmlHeadingCreated,
+        isSetext: raw.isSetext,
+        explicitId: raw.explicitId,
+        lineOf: (int offset) => _sourceLineOf(offset, raw.span),
+      );
+      if (converted.hasCustomHeadingSlugs) {
+        _sc.hasCustomHeadingSlugs = true;
+      }
+      if (prev != null) {
+        _carryKept = false;
+        _headingsStable = false;
+      }
+      if (converted.blocks.length > 1) {
+        _sc.pendingSplitBlocks = converted.blocks;
+      }
+      return converted.blocks[0];
+    }
     final String plain = children.length == 1 && children[0] is TextNode
         ? (children[0] as TextNode).text
         : _extractPlainText(children);
@@ -2160,6 +2388,73 @@ final class _InlineResolver {
     return heading;
   }
 
+  MarkdownBlockNode _finishOpenParagraph(
+    RawParagraph raw,
+    List<MarkdownInlineNode> ch,
+    HtmlTree? openBlockTree,
+    int expectedTagId,
+    MarkdownBlockNode? prev,
+  ) {
+    if (openBlockTree != null &&
+        openBlockTreeNeedsSplit(openBlockTree, containerTagId: expectedTagId)) {
+      final ({
+        List<MarkdownBlockNode> blocks,
+        bool hasCustomHeadingSlugs,
+        bool createdHeadings,
+      })
+      converted = convertSplitOpenBlockTree(
+        openBlockTree,
+        containerTagId: expectedTagId,
+        rawBlockId: prev?.blockId ?? raw.blockId,
+        blockSpan: raw.span,
+        options: options,
+        controlFree: _controlFree,
+        inheritedListAncestry: _nestsLists
+            ? _sc.activeListAncestry
+            : ListAncestry.none,
+        obtainSlugBatch: _obtainSlugBatch,
+        onHeadingCreated: _onHtmlHeadingCreated,
+        lineOf: (int offset) => _sourceLineOf(offset, raw.span),
+      );
+      if (converted.hasCustomHeadingSlugs) {
+        _sc.hasCustomHeadingSlugs = true;
+      }
+      if (prev != null) {
+        _carryKept = false;
+        if (converted.createdHeadings) {
+          _headingsStable = false;
+        }
+      }
+      if (converted.blocks.length > 1) {
+        _sc.pendingSplitBlocks = converted.blocks;
+      }
+      return converted.blocks[0];
+    }
+    final ParagraphNode paragraph = prev == null
+        ? createFrozenParagraphNode(
+            blockId: raw.blockId,
+            span: raw.span,
+            children: ch,
+          )
+        : createFrozenParagraphNode(
+            blockId: prev.blockId,
+            span: raw.span,
+            children: ch,
+            contentIdentity: _carryKept ? prev.contentIdentity : null,
+          );
+    if (openBlockTree != null) {
+      attachHtmlRunAttachment(
+        paragraph,
+        HtmlRunAttachment(
+          runTree: openBlockTree,
+          startNodeIndex: 0,
+          endNodeIndex: openBlockTree.root.children.length,
+        ),
+      );
+    }
+    return paragraph;
+  }
+
   /// Resolves [raw] into its block node.
   ///
   /// With no [prev], [_resolveBlockFresh] resolves it. The window-aware
@@ -2188,7 +2483,10 @@ final class _InlineResolver {
       case RawFrontmatter():
         return raw.node;
       case RawParagraph():
-        _sc.openBlockTagId = htmlParagraphTagId;
+        final int expectedTagId = _sc.inTightListItem
+            ? htmlListItemTagId
+            : htmlParagraphTagId;
+        _sc.openBlockTagId = expectedTagId;
         _sc.captureOpenBlockTree = options.resolveHtml;
         _sc.lastOpenBlockTree = null;
         final List<MarkdownInlineNode> ch = _parseInlineString(
@@ -2199,23 +2497,15 @@ final class _InlineResolver {
         );
         final HtmlTree? openBlockTree = _sc.lastOpenBlockTree;
         _sc.lastOpenBlockTree = null;
+        _sc.openBlockTagId = htmlParagraphTagId;
         _sc.captureOpenBlockTree = false;
-        final ParagraphNode paragraph = createFrozenParagraphNode(
-          blockId: raw.blockId,
-          span: raw.span,
-          children: ch,
+        return _finishOpenParagraph(
+          raw,
+          ch,
+          openBlockTree,
+          expectedTagId,
+          null,
         );
-        if (openBlockTree != null) {
-          attachHtmlRunAttachment(
-            paragraph,
-            HtmlRunAttachment(
-              runTree: openBlockTree,
-              startNodeIndex: 0,
-              endNodeIndex: openBlockTree.root.children.length,
-            ),
-          );
-        }
-        return paragraph;
       case RawHeading():
         return _resolveHeading(raw, null, null);
       case RawCodeBlock():
@@ -2287,8 +2577,14 @@ final class _InlineResolver {
         );
       case RawList():
         final ListAncestry? prevFnAncestry = _sc.footnoteListAncestry;
+        final ListAncestry prevActiveAncestry = _sc.activeListAncestry;
         if (prevFnAncestry != null) {
           _sc.footnoteListAncestry = prevFnAncestry.enter(ordered: raw.ordered);
+        }
+        if (_nestsLists && options.resolveHtml) {
+          _sc.activeListAncestry = prevActiveAncestry.enter(
+            ordered: raw.ordered,
+          );
         }
         final List<ListItemNode> items = freezeFreshList(<ListItemNode>[
           for (int i = 0; i < raw.items.length; i++)
@@ -2298,11 +2594,15 @@ final class _InlineResolver {
               taskState: raw.items[i].taskStateCode < 0
                   ? null
                   : raw.items[i].taskStateCode != 0,
-              children: _resolveBlockListFresh(raw.items[i].children),
+              children: _resolveBlockListFresh(
+                raw.items[i].children,
+                tightListItems: raw.tight,
+              ),
               direction: HtmlDirection.none,
             ),
         ]);
         _sc.footnoteListAncestry = prevFnAncestry;
+        _sc.activeListAncestry = prevActiveAncestry;
         return createFrozenListNode(
           blockId: raw.blockId,
           span: raw.span,
@@ -2382,7 +2682,10 @@ final class _InlineResolver {
           contentIdentity: prev.contentIdentity,
         );
       case RawParagraph():
-        _sc.openBlockTagId = htmlParagraphTagId;
+        final int expectedTagId = _sc.inTightListItem
+            ? htmlListItemTagId
+            : htmlParagraphTagId;
+        _sc.openBlockTagId = expectedTagId;
         _sc.captureOpenBlockTree = options.resolveHtml;
         _sc.lastOpenBlockTree = null;
         final List<MarkdownInlineNode> ch = _parseInlineStringWithCarry(
@@ -2394,24 +2697,15 @@ final class _InlineResolver {
         );
         final HtmlTree? openBlockTree = _sc.lastOpenBlockTree;
         _sc.lastOpenBlockTree = null;
+        _sc.openBlockTagId = htmlParagraphTagId;
         _sc.captureOpenBlockTree = false;
-        final ParagraphNode paragraph = createFrozenParagraphNode(
-          blockId: prev.blockId,
-          span: raw.span,
-          children: ch,
-          contentIdentity: _carryKept ? prev.contentIdentity : null,
+        return _finishOpenParagraph(
+          raw,
+          ch,
+          openBlockTree,
+          expectedTagId,
+          prev,
         );
-        if (openBlockTree != null) {
-          attachHtmlRunAttachment(
-            paragraph,
-            HtmlRunAttachment(
-              runTree: openBlockTree,
-              startNodeIndex: 0,
-              endNodeIndex: openBlockTree.root.children.length,
-            ),
-          );
-        }
-        return paragraph;
       case RawHeading():
         return _resolveHeading(raw, carry, prev);
       case RawCodeBlock():
@@ -2664,8 +2958,12 @@ final class _InlineResolver {
   ) {
     final List<ListItemNode> prevItems = rawListItems(prev);
     final ListAncestry? prevFnAncestry = _sc.footnoteListAncestry;
+    final ListAncestry prevActiveAncestry = _sc.activeListAncestry;
     if (prevFnAncestry != null) {
       _sc.footnoteListAncestry = prevFnAncestry.enter(ordered: raw.ordered);
+    }
+    if (_nestsLists && options.resolveHtml) {
+      _sc.activeListAncestry = prevActiveAncestry.enter(ordered: raw.ordered);
     }
     bool allItemsKept = true;
     final List<ListItemNode> items = <ListItemNode>[];
@@ -2677,6 +2975,7 @@ final class _InlineResolver {
         rItem.children,
         carry,
         rawListItemChildren(pItem),
+        tightListItems: raw.tight,
       );
       final bool kept = _carryKept;
       if (!kept) {
@@ -2694,6 +2993,7 @@ final class _InlineResolver {
       );
     }
     _sc.footnoteListAncestry = prevFnAncestry;
+    _sc.activeListAncestry = prevActiveAncestry;
     _carryKept = allItemsKept;
     return createFrozenListNode(
       blockId: prev.blockId,
@@ -2735,6 +3035,7 @@ final class _InlineResolver {
       return emptyFrozenTableCellList;
     }
     if (colCount == 1) {
+      _sc.activeTableColIndex = 0;
       return freezeSingleton<TableCellNode>(
         _resolveTableCell(
           rawCells.isNotEmpty ? rawCells[0] : '',
@@ -2748,6 +3049,7 @@ final class _InlineResolver {
     }
     final List<TableCellNode> cells = <TableCellNode>[];
     for (int c = 0; c < colCount; c++) {
+      _sc.activeTableColIndex = c;
       cells.add(
         _resolveTableCell(
           c < rawCells.length ? rawCells[c] : '',
@@ -2781,6 +3083,7 @@ final class _InlineResolver {
     bool allKept = true;
     final List<TableCellNode> cells = <TableCellNode>[];
     for (int c = 0; c < colCount; c++) {
+      _sc.activeTableColIndex = c;
       cells.add(
         _resolveTableCell(
           c < rawCells.length ? rawCells[c] : '',
@@ -2847,6 +3150,63 @@ final class _InlineResolver {
     );
   }
 
+  /// The cell built from [inlines], the cell's inline content, and
+  /// [cellTree], its resolved tree when it holds raw HTML: a block cell when
+  /// the tree gives it block content. Records the cell's tree for the table
+  /// being resolved, so the export writes the cell from it.
+  TableCellNode _finishOpenTableCell(
+    List<MarkdownInlineNode> inlines,
+    HtmlTree? cellTree,
+    TableAlignment alignment,
+    SourceSpan span,
+  ) {
+    if (cellTree == null) {
+      return createFrozenTableCellNode(
+        children: inlines,
+        alignment: alignment,
+        span: span,
+      );
+    }
+    final int row = _sc.activeTableRowIndex;
+    final int column = _sc.activeTableColIndex;
+    final ({
+      TableCellNode cell,
+      HtmlElement? cellElement,
+      bool holdsBlocks,
+      bool hasCustomHeadingSlugs,
+    })
+    resolved = resolveOpenTableCellFromTree(
+      cellTree,
+      inlines: inlines,
+      alignment: alignment,
+      cellSpan: span,
+      isHeader: row == 0,
+      cellIdPrefix: '${_sc.activeTableBlockId}-r$row-c$column',
+      options: options,
+      controlFree: _controlFree,
+      inheritedListAncestry: _nestsLists
+          ? _sc.activeListAncestry
+          : ListAncestry.none,
+      obtainSlugBatch: _obtainSlugBatch,
+      onHeadingCreated: _onHtmlHeadingCreated,
+    );
+    final HtmlElement? cellElement = resolved.cellElement;
+    if (cellElement != null) {
+      final GfmTableCellTrees trees = _sc.tableCellTrees ??= GfmTableCellTrees(
+        _sc.activeTableRowCount,
+        _sc.activeTableColumnCount,
+      );
+      trees.record(row, column, cellTree, cellElement);
+    }
+    if (resolved.holdsBlocks) {
+      _sc.tableHasBlockCells = true;
+    }
+    if (resolved.hasCustomHeadingSlugs) {
+      _sc.hasCustomHeadingSlugs = true;
+    }
+    return resolved.cell;
+  }
+
   /// The cell of [text], aligned to [alignment], whose text is the source
   /// run from [start] on document line [line], with no unescaped pipe.
   @pragma('vm:prefer-inline')
@@ -2864,6 +3224,21 @@ final class _InlineResolver {
       startLine: line,
       endLine: line,
     );
+    if (options.resolveHtml && text.contains('<')) {
+      _sc.openBlockTagId = _sc.activeTableRowIndex == 0
+          ? htmlTableHeaderTagId
+          : htmlTableDataTagId;
+      _sc.captureOpenBlockTree = true;
+      _sc.lastOpenBlockTree = null;
+      final List<MarkdownInlineNode> inlines = carry == null
+          ? _parseMapFreeTableCell(text, span)
+          : _parseInlineStringWithCarry(text, span, carry, start, null);
+      final HtmlTree? cellTree = _sc.lastOpenBlockTree;
+      _sc.lastOpenBlockTree = null;
+      _sc.openBlockTagId = htmlParagraphTagId;
+      _sc.captureOpenBlockTree = false;
+      return _finishOpenTableCell(inlines, cellTree, alignment, span);
+    }
     return createFrozenTableCellNode(
       children: carry == null
           ? _parseMapFreeTableCell(text, span)
@@ -2941,14 +3316,28 @@ final class _InlineResolver {
       startLine: line,
       endLine: line,
     );
-    return createFrozenTableCellNode(
-      children: _resolveInline(
+    final Int32List? segs = builder.buildSegs(relativeTo: start);
+    if (options.resolveHtml && text.contains('<')) {
+      _sc.openBlockTagId = _sc.activeTableRowIndex == 0
+          ? htmlTableHeaderTagId
+          : htmlTableDataTagId;
+      _sc.captureOpenBlockTree = true;
+      _sc.lastOpenBlockTree = null;
+      final List<MarkdownInlineNode> inlines = _resolveInline(
         text,
         span,
         carry,
         start,
-        builder.buildSegs(relativeTo: start),
-      ),
+        segs,
+      );
+      final HtmlTree? cellTree = _sc.lastOpenBlockTree;
+      _sc.lastOpenBlockTree = null;
+      _sc.openBlockTagId = htmlParagraphTagId;
+      _sc.captureOpenBlockTree = false;
+      return _finishOpenTableCell(inlines, cellTree, alignment, span);
+    }
+    return createFrozenTableCellNode(
+      children: _resolveInline(text, span, carry, start, segs),
       alignment: alignment,
       span: span,
     );
@@ -2968,6 +3357,12 @@ final class _InlineResolver {
       headerLine >= raw.span.startLine && headerLine < raw.span.endLine,
       "a table's header row is inside its span, above its delimiter row",
     );
+    _sc.tableHasBlockCells = false;
+    _sc.tableCellTrees = null;
+    _sc.activeTableBlockId = prev?.blockId ?? raw.blockId;
+    _sc.activeTableRowCount = rowCount + 1;
+    _sc.activeTableColumnCount = columns;
+    _sc.activeTableRowIndex = 0;
     final List<TableCellNode> headers = _resolveTableRow(
       raw.headerCells,
       raw.alignments,
@@ -2983,6 +3378,7 @@ final class _InlineResolver {
     } else {
       final List<List<TableCellNode>> builtRows = <List<TableCellNode>>[];
       for (int r = 0; r < rowCount; r++) {
+        _sc.activeTableRowIndex = r + 1;
         // Body row r is on the line after the delimiter row and the r rows
         // before it.
         final List<TableCellNode> rowCells = _resolveTableRow(
@@ -3000,24 +3396,38 @@ final class _InlineResolver {
       }
       rows = freezeFreshList(builtRows);
     }
+    final bool holdsBlocks = _sc.tableHasBlockCells;
+    final GfmTableCellTrees? cellTrees = _sc.tableCellTrees;
+    _sc.tableHasBlockCells = false;
+    _sc.tableCellTrees = null;
+    final TableNode table;
     if (prev == null) {
-      return createFrozenTableNode(
+      table = createFrozenTableNode(
         blockId: raw.blockId,
         span: raw.span,
         alignments: raw.alignments,
         headers: headers,
         rows: rows,
+        holdsBlocks: holdsBlocks,
+      );
+    } else {
+      final bool keepId =
+          allKept && tableHoldsBlocks(prev as TableNode) == holdsBlocks;
+      _carryKept = keepId;
+      table = createFrozenTableNode(
+        blockId: prev.blockId,
+        span: raw.span,
+        alignments: raw.alignments,
+        headers: headers,
+        rows: rows,
+        holdsBlocks: holdsBlocks,
+        contentIdentity: keepId ? prev.contentIdentity : null,
       );
     }
-    _carryKept = allKept;
-    return createFrozenTableNode(
-      blockId: prev.blockId,
-      span: raw.span,
-      alignments: raw.alignments,
-      headers: headers,
-      rows: rows,
-      contentIdentity: allKept ? prev.contentIdentity : null,
-    );
+    if (cellTrees != null) {
+      attachHtmlRunAttachment(table, HtmlRunAttachment(runTree: cellTrees));
+    }
+    return table;
   }
 
   DefinitionListNode _resolveDefinitionList(
@@ -3195,6 +3605,10 @@ final class _InlineResolver {
         : before.isEmpty
         ? after
         : freezeFreshList(<MarkdownBlockNode>[...before, ...after]);
+    final int? rawCaptionIndex = _rawFigureCaptionIndex(raw);
+    final int? resolvedCaptionIndex = rawCaptionIndex == null
+        ? null
+        : before.length;
     if (prev == null) {
       return createFrozenFigureBlockNode(
         blockId: raw.blockId,
@@ -3202,7 +3616,7 @@ final class _InlineResolver {
         children: children,
         caption: cap == null ? null : _extractPlainText(capInlines),
         captionInlines: capInlines,
-        captionIndex: _rawFigureCaptionIndex(raw),
+        captionIndex: resolvedCaptionIndex,
         captionDirection: HtmlDirection.none,
       );
     }
@@ -3214,7 +3628,7 @@ final class _InlineResolver {
       children: children,
       caption: cap == null ? null : _extractPlainText(capInlines),
       captionInlines: capInlines,
-      captionIndex: _rawFigureCaptionIndex(raw),
+      captionIndex: resolvedCaptionIndex,
       contentIdentity: keepId ? prev.contentIdentity : null,
       captionDirection: HtmlDirection.none,
     );
@@ -5245,6 +5659,9 @@ final class _InlineScanner {
         options: options,
         controlFree: resolver._controlFree,
         trackAbbrSuppression: runAbbr,
+        inheritedListAncestry: resolver._nestsLists
+            ? resolver._sc.activeListAncestry
+            : ListAncestry.none,
         onStep: _countInlineHtmlPairingSteps,
       );
       nodes = resolved.inlines;

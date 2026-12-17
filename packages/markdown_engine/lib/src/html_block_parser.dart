@@ -2853,191 +2853,6 @@ int _skipDangerousElement(
 
 const Set<String> _headingTags = <String>{'h1', 'h2', 'h3', 'h4', 'h5', 'h6'};
 
-const Set<String> _containerScopeBoundaryTags = <String>{
-  'table',
-  'thead',
-  'tbody',
-  'tfoot',
-  'tr',
-  'th',
-  'td',
-  'caption',
-  'ul',
-  'ol',
-  'li',
-  'dl',
-  'dt',
-  'dd',
-  'blockquote',
-  'details',
-  'figure',
-};
-
-/// A search of the open elements a tag makes, from the last one down: the
-/// first element of one of [targets] closes with every element after it,
-/// unless an element of one of [stopAt] comes first.
-final class _HtmlCloseRule {
-  const _HtmlCloseRule(this.targets, this.stopAt);
-
-  final Set<String> targets;
-  final Set<String> stopAt;
-}
-
-const List<_HtmlCloseRule> _closesParagraph = <_HtmlCloseRule>[
-  _HtmlCloseRule(<String>{'p'}, _containerScopeBoundaryTags),
-];
-
-const List<_HtmlCloseRule> _closesParagraphAndHeading = <_HtmlCloseRule>[
-  _HtmlCloseRule(<String>{'p'}, _containerScopeBoundaryTags),
-  _HtmlCloseRule(_headingTags, _containerScopeBoundaryTags),
-];
-
-const List<_HtmlCloseRule> _closesDefinition = <_HtmlCloseRule>[
-  _HtmlCloseRule(
-    <String>{'dt', 'dd'},
-    <String>{'dl', 'table', 'td', 'th', 'ul', 'ol'},
-  ),
-];
-
-/// The open elements closed by an opening `<td>` or `<th>` cell tag in both
-/// the HTML tree builder and resolved HTML export sanitizer.
-const Set<String> htmlCellCloseTargets = <String>{'td', 'th', 'colgroup'};
-
-/// The scope boundary elements at which an opening `<td>` or `<th>` stops
-/// closing ancestor elements.
-const Set<String> htmlCellCloseStopTags = <String>{
-  'tr',
-  'thead',
-  'tbody',
-  'tfoot',
-  'table',
-};
-
-/// The open elements closed by an opening `<tr>` row tag in both the HTML tree
-/// builder and resolved HTML export sanitizer.
-const Set<String> htmlRowCloseTargets = <String>{'tr', 'td', 'th', 'colgroup'};
-
-/// The scope boundary elements at which an opening `<tr>` stops closing
-/// ancestor elements.
-const Set<String> htmlRowCloseStopTags = <String>{
-  'thead',
-  'tbody',
-  'tfoot',
-  'table',
-};
-
-const List<_HtmlCloseRule> _closesCell = <_HtmlCloseRule>[
-  _HtmlCloseRule(htmlCellCloseTargets, htmlCellCloseStopTags),
-];
-
-/// The elements a table section opener ([htmlTagClosesOpenCaption]) closes
-/// in the HTML tree builder: the nearest open one of them, with every
-/// element above it, stopping at the enclosing `table`.
-const Set<String> htmlTableSectionCloseTargets = <String>{
-  'thead',
-  'tbody',
-  'tfoot',
-  'caption',
-  'colgroup',
-  'tr',
-  'td',
-  'th',
-};
-
-const List<_HtmlCloseRule> _closesTableSection = <_HtmlCloseRule>[
-  _HtmlCloseRule(htmlTableSectionCloseTargets, <String>{'table'}),
-];
-
-/// The searches an opening tag of each name makes, in order, before its
-/// element is added; an opening tag of any other name makes none, and `a`
-/// makes its search only under `resolveHtml`.
-const Map<String, List<_HtmlCloseRule>> _openingTagCloseRules =
-    <String, List<_HtmlCloseRule>>{
-      'a': <_HtmlCloseRule>[
-        _HtmlCloseRule(<String>{'a'}, _containerScopeBoundaryTags),
-      ],
-      'li': <_HtmlCloseRule>[
-        _HtmlCloseRule(
-          <String>{'li'},
-          <String>{'ul', 'ol', 'table', 'td', 'th', 'dl'},
-        ),
-      ],
-      'dt': _closesDefinition,
-      'dd': _closesDefinition,
-      'td': _closesCell,
-      'th': _closesCell,
-      'tr': <_HtmlCloseRule>[
-        _HtmlCloseRule(htmlRowCloseTargets, htmlRowCloseStopTags),
-      ],
-      'thead': _closesTableSection,
-      'tbody': _closesTableSection,
-      'tfoot': _closesTableSection,
-      'caption': _closesTableSection,
-      'colgroup': _closesTableSection,
-      'address': _closesParagraph,
-      'article': _closesParagraph,
-      'aside': _closesParagraph,
-      'blockquote': _closesParagraph,
-      'center': _closesParagraph,
-      'details': _closesParagraph,
-      'dialog': _closesParagraph,
-      'dir': _closesParagraph,
-      'div': _closesParagraph,
-      'dl': _closesParagraph,
-      'fieldset': _closesParagraph,
-      'figcaption': _closesParagraph,
-      'figure': _closesParagraph,
-      'footer': _closesParagraph,
-      'h1': _closesParagraphAndHeading,
-      'h2': _closesParagraphAndHeading,
-      'h3': _closesParagraphAndHeading,
-      'h4': _closesParagraphAndHeading,
-      'h5': _closesParagraphAndHeading,
-      'h6': _closesParagraphAndHeading,
-      'header': _closesParagraph,
-      'hgroup': _closesParagraph,
-      'hr': _closesParagraph,
-      'listing': _closesParagraph,
-      'main': _closesParagraph,
-      'menu': _closesParagraph,
-      'nav': _closesParagraph,
-      'ol': _closesParagraph,
-      'p': _closesParagraph,
-      'pre': _closesParagraph,
-      'search': _closesParagraph,
-      'section': _closesParagraph,
-      'summary': _closesParagraph,
-      'table': _closesParagraph,
-      'ul': _closesParagraph,
-    };
-
-/// Whether the opening tag [tag] closes an open `<caption>` in the HTML tree
-/// builder: a table section opener (`<thead>`, `<tbody>`, `<tfoot>`,
-/// `<caption>` or `<colgroup>`), which closes the nearest open element of
-/// [htmlTableSectionCloseTargets].
-bool htmlTagClosesOpenCaption(String tag) =>
-    _openingTagClosesOpen(tag, 'caption');
-
-/// Whether the opening tag [tag] closes an open `<p>` in the HTML tree
-/// builder.
-bool htmlTagClosesOpenParagraph(String tag) => _openingTagClosesOpen(tag, 'p');
-
-/// Whether one of the searches an opening tag named [tag] makes closes an
-/// open element named [target]. The searches of `a` close only an `a`, so
-/// the answer holds under either `resolveHtml`.
-bool _openingTagClosesOpen(String tag, String target) {
-  final List<_HtmlCloseRule>? rules = _openingTagCloseRules[tag];
-  if (rules == null) {
-    return false;
-  }
-  for (final _HtmlCloseRule rule in rules) {
-    if (rule.targets.contains(target)) {
-      return true;
-    }
-  }
-  return false;
-}
-
 final class _HtmlLinkContext {
   const _HtmlLinkContext({
     required this.destination,
@@ -3160,10 +2975,32 @@ final class _HtmlAstBuilder {
     this.obtainSlugBatch,
     this.onHeadingCreated,
     required this.controlFree,
+    this.openBlockSpan,
+    this.openBlockLineOf,
+    this.primaryHeadingMeta,
   }) : sanitizeUrls = options.sanitizeUrls,
        urlPolicy = options.urlPolicy;
 
   final String parentBlockId;
+
+  /// When converting the tree of an open Markdown block (a paragraph,
+  /// heading or GFM table cell), the block's span. The tree's literal
+  /// offsets are source offsets there, and an inline takes the block's
+  /// lines.
+  final SourceSpan? openBlockSpan;
+
+  /// With [openBlockSpan], the source line of a source offset inside the
+  /// open block, from which a block built from the tree takes its lines;
+  /// without it such a block takes the open block's lines.
+  final int Function(int offset)? openBlockLineOf;
+
+  /// Whether the conversion attaches source spans: a block's tree with a
+  /// literal map to the source, or an open block's tree.
+  bool get _tracksSpans => spans != null || openBlockSpan != null;
+
+  /// Optional metadata for the primary [HeadingNode] of a split Markdown
+  /// heading, consumed once when the first heading is built.
+  ({String blockId, bool isSetext, String? explicitId})? primaryHeadingMeta;
 
   /// The HTML the converted tree is built from, which its nodes' literal
   /// offsets index.
@@ -3198,7 +3035,7 @@ final class _HtmlAstBuilder {
   /// ends it. Inline builds do not nest: building inlines converts no block.
   void _beginInlines(SourceSpan holder) {
     assert(_inlineLines == null, 'an inline build is already running');
-    if (spans != null) {
+    if (_tracksSpans) {
       _inlineLines = holder;
     }
   }
@@ -3286,6 +3123,32 @@ final class _HtmlAstBuilder {
     int startLineDelta,
     int endLineDelta,
   ) {
+    final SourceSpan? openSpan = openBlockSpan;
+    if (openSpan != null) {
+      final int eOff = end >= start ? end : start;
+      final SourceSpan? holder = _inlineLines;
+      final int Function(int offset)? lineOf = openBlockLineOf;
+      final int sLine;
+      final int eLine;
+      if (holder != null) {
+        sLine = holder.startLine;
+        eLine = holder.endLine;
+      } else if (lineOf != null) {
+        sLine = lineOf(start);
+        eLine = eOff > start ? lineOf(eOff - 1) : sLine;
+      } else {
+        sLine = openSpan.startLine;
+        eLine = openSpan.endLine;
+      }
+      final int first = sLine.clamp(openSpan.startLine, openSpan.endLine);
+      final int last = eLine.clamp(first, openSpan.endLine);
+      return createUncheckedSpan(
+        startOffset: start,
+        endOffset: eOff,
+        startLine: first,
+        endLine: last,
+      );
+    }
     final _HtmlLiteralSpans? spans = this.spans;
     if (spans == null) {
       return SourceSpan.zero;
@@ -3369,7 +3232,7 @@ final class _HtmlAstBuilder {
     final _HtmlLiteralSpans? spans = this.spans;
     final TextNode node = TextNode(
       written ?? text,
-      span: spans == null
+      span: !_tracksSpans
           ? SourceSpan.zero
           : _spanForLiteralRange(
               literalStart,
@@ -3400,7 +3263,7 @@ final class _HtmlAstBuilder {
     bool exactWrittenMatch,
   ) {
     final _HtmlLiteralSpans? spans = this.spans;
-    if (spans == null && entityEdits == null) {
+    if (!_tracksSpans && entityEdits == null) {
       return TextNode(sliceText);
     }
     final ({int start, int end, SourceSpan span}) mapped = _mapTextSlice(
@@ -3445,6 +3308,9 @@ final class _HtmlAstBuilder {
   /// [node]: during an inline build on its holder's lines, and outside one,
   /// where the range is a block's own source, on the lines the range covers.
   SourceSpan _spanForTextSubRange(HtmlText node, int subStart, int subEnd) {
+    if (openBlockSpan != null) {
+      return _spanForLiteralRange(subStart, subEnd, 0, 0);
+    }
     final _HtmlLiteralSpans? spans = this.spans;
     if (spans == null) {
       return SourceSpan.zero;
@@ -3489,7 +3355,6 @@ final class _HtmlAstBuilder {
     List<int>? entityEdits,
     bool exactWrittenMatch,
   ) {
-    final _HtmlLiteralSpans? spans = this.spans;
     final int litStart = sourceNode.literalStart;
     final int litEnd = sourceNode.literalEnd;
     if (entityEdits != null && exactWrittenMatch) {
@@ -3500,7 +3365,7 @@ final class _HtmlAstBuilder {
       return (
         start: subStart,
         end: subEnd,
-        span: spans == null
+        span: !_tracksSpans
             ? SourceSpan.zero
             : _spanForTextSubRange(sourceNode, subStart, subEnd),
       );
@@ -3511,7 +3376,7 @@ final class _HtmlAstBuilder {
       return (
         start: subStart,
         end: subEnd,
-        span: spans == null
+        span: !_tracksSpans
             ? SourceSpan.zero
             : _spanForTextSubRange(sourceNode, subStart, subEnd),
       );
@@ -3519,13 +3384,12 @@ final class _HtmlAstBuilder {
     return (
       start: litStart,
       end: litEnd,
-      span: spans == null ? SourceSpan.zero : _spanForTextNode(sourceNode),
+      span: !_tracksSpans ? SourceSpan.zero : _spanForTextNode(sourceNode),
     );
   }
 
   SourceSpan _spanForNodes(List<HtmlNode> nodes) {
-    final _HtmlLiteralSpans? spans = this.spans;
-    if (spans == null || nodes.isEmpty) {
+    if (!_tracksSpans || nodes.isEmpty) {
       return SourceSpan.zero;
     }
     int firstIdx = 0;
@@ -3555,6 +3419,10 @@ final class _HtmlAstBuilder {
     final int eOff = last.literalEnd >= sOff ? last.literalEnd : sOff;
     final int sLine = first.startLineDelta;
     final int eLine = last.endLineDelta >= sLine ? last.endLineDelta : sLine;
+    final _HtmlLiteralSpans? spans = this.spans;
+    if (spans == null) {
+      return _spanForLiteralRange(sOff, eOff, sLine, eLine);
+    }
     return spans.spanOf(sOff, eOff, sLine, eLine);
   }
 
@@ -3814,6 +3682,9 @@ final class _HtmlAstBuilder {
   }
 
   bool _canCoalesceAdjacentHtmlText(HtmlText prev, HtmlText next) {
+    if (openBlockSpan != null) {
+      return prev._mdOrigin == null && next._mdOrigin == null;
+    }
     if (prev.literalEnd == next.literalStart) {
       return true;
     }
@@ -3987,7 +3858,14 @@ final class _HtmlAstBuilder {
           case HtmlText():
             sb.write(child.text);
           case HtmlElement():
-            walk(child);
+            if (child._isMdAtom) {
+              final MarkdownInlineNode? origin = child._mdOrigin;
+              if (origin != null) {
+                sb.write(origin.toPlainText());
+              }
+            } else {
+              walk(child);
+            }
           case _HtmlSkippedTag():
             break;
         }
@@ -4075,6 +3953,104 @@ final class _HtmlAstBuilder {
       hasCustomHeadingSlugs: _hasCustomHeadingSlugs,
       tree: tree,
     );
+  }
+
+  /// Converts [nodes] of a split open Markdown block's [HtmlTree] into
+  /// `(block, startNodeIndex, endNodeIndex)` entries whose ranges partition
+  /// `0 .. nodes.length` without overlap or duplication.
+  ///
+  /// The nodes convert through [_convertFlowNodes], as an HTML block's do;
+  /// with [mapFirstMarkdownParagraph], a leading `<p>` the Markdown paragraph
+  /// opened and that holds no block element maps back to the paragraph's
+  /// inline nodes first.
+  List<({MarkdownBlockNode block, int startNodeIndex, int endNodeIndex})>
+  _convertOpenBlockNodesWithRanges(
+    List<HtmlNode> nodes, {
+    required bool isTopLevel,
+    required bool mapFirstMarkdownParagraph,
+    required SourceSpan blockSpan,
+  }) {
+    final List<
+      ({MarkdownBlockNode block, int startNodeIndex, int endNodeIndex})
+    >
+    out = <({MarkdownBlockNode block, int startNodeIndex, int endNodeIndex})>[];
+    final List<MarkdownBlockNode> blocks = <MarkdownBlockNode>[];
+    int recorded = 0;
+    int unclaimedStart = 0;
+
+    void recordUpTo(int nodeEnd) {
+      if (recorded == blocks.length) {
+        return;
+      }
+      out.add((
+        block: blocks[recorded],
+        startNodeIndex: unclaimedStart,
+        endNodeIndex: nodeEnd,
+      ));
+      for (int m = recorded + 1; m < blocks.length; m++) {
+        out.add((
+          block: blocks[m],
+          startNodeIndex: nodeEnd,
+          endNodeIndex: nodeEnd,
+        ));
+      }
+      recorded = blocks.length;
+      unclaimedStart = nodeEnd;
+    }
+
+    int firstFlowNode = 0;
+    final HtmlNode? first = nodes.isEmpty ? null : nodes[0];
+    if (mapFirstMarkdownParagraph &&
+        _canAddBlock &&
+        first is HtmlElement &&
+        first.namespace == HtmlNamespace.html &&
+        first.tagId == _HtmlTag.p.index &&
+        first._isMarkdownOrigin &&
+        !_containsBlockDescendant(first)) {
+      final List<MarkdownInlineNode> mapped = <MarkdownInlineNode>[];
+      _mapOpenBlockNodes(
+        first.children,
+        names: names,
+        blockSpan: blockSpan,
+        options: options,
+        controlFree: controlFree,
+        noSrcImgStarts: null,
+        out: mapped,
+      );
+      final List<MarkdownInlineNode> coalesced = _coalesceOpenBlockTextNodes(
+        mapped,
+      );
+      final SourceSpan pSpan = _spanForElement(first);
+      _blockCount++;
+      blocks.add(
+        coalesced.isEmpty
+            ? createEmptyParagraphNode(blockId: parentBlockId, span: pSpan)
+            : createFrozenParagraphNode(
+                blockId: parentBlockId,
+                children: _freezeInlines(coalesced),
+                span: pSpan,
+              ),
+      );
+      recordUpTo(1);
+      firstFlowNode = 1;
+    }
+    _convertFlowNodes(
+      firstFlowNode == 0 ? nodes : nodes.sublist(firstFlowNode),
+      out: blocks,
+      idPrefix: parentBlockId,
+      isTopLevel: isTopLevel,
+      onEmitted: (int nodeEnd) => recordUpTo(firstFlowNode + nodeEnd),
+    );
+    if (unclaimedStart < nodes.length && out.isNotEmpty) {
+      final ({MarkdownBlockNode block, int startNodeIndex, int endNodeIndex})
+      last = out.last;
+      out[out.length - 1] = (
+        block: last.block,
+        startNodeIndex: last.startNodeIndex,
+        endNodeIndex: nodes.length,
+      );
+    }
+    return out;
   }
 
   MarkdownBlockNode _withBlockId(MarkdownBlockNode node, String newId) {
@@ -4205,7 +4181,8 @@ final class _HtmlAstBuilder {
       if (node is! HtmlText) {
         return false;
       }
-      if (node.literalEnd <= literal.length &&
+      if (openBlockSpan == null &&
+          node.literalEnd <= literal.length &&
           _holdsAmpersand(literal, node.literalStart, node.literalEnd)) {
         return false;
       }
@@ -4235,6 +4212,9 @@ final class _HtmlAstBuilder {
             return true;
           }
         case HtmlElement():
+          if (n._isMdAtom) {
+            return true;
+          }
           final String tag = _nameOf(n);
           if (_extractCleanId(n) != null ||
               (tag == 'a' && _extractCleanName(n) != null) ||
@@ -4433,6 +4413,11 @@ final class _HtmlAstBuilder {
     }
   }
 
+  /// Converts the flow [nodes] into blocks appended to [out].
+  ///
+  /// After each step that may append blocks, [onEmitted] receives the index
+  /// one past the last node those blocks came from, so a caller can map each
+  /// block to the range of [nodes] it stands for.
   void _convertFlowNodes(
     List<HtmlNode> nodes, {
     required List<MarkdownBlockNode> out,
@@ -4440,6 +4425,7 @@ final class _HtmlAstBuilder {
     required bool isTopLevel,
     bool skipLeadingInlines = false,
     bool skipTrailingInlines = false,
+    void Function(int nodeEnd)? onEmitted,
   }) {
     if (!_canAddBlock || nodes.isEmpty) {
       return;
@@ -4474,6 +4460,7 @@ final class _HtmlAstBuilder {
         case _HtmlSkippedTag():
           if (_isBlockLevelSkippedTag(node)) {
             _flushPendingInlinesTo(pendingInlines, out, idPrefix: idPrefix);
+            onEmitted?.call(i);
           }
           continue;
         case HtmlElement() when _shouldDistributeInlineElement(node):
@@ -4495,8 +4482,10 @@ final class _HtmlAstBuilder {
             alreadyConsumedLeading: consumedLeading,
             deferTrailingToParent: deferredTrailing,
           );
+          onEmitted?.call(i + 1);
         case HtmlElement() when _isStructuralBlockTag(node.tagId):
           _flushPendingInlinesTo(pendingInlines, out, idPrefix: idPrefix);
+          onEmitted?.call(i);
           final String tag = _nameOf(node);
           if (isTopLevel) {
             if (!_resolveHtml &&
@@ -4572,12 +4561,14 @@ final class _HtmlAstBuilder {
               }
             }
           }
+          onEmitted?.call(i + 1);
         case HtmlElement():
         case HtmlText():
           pendingInlines.add(node);
       }
     }
     _flushPendingInlinesTo(pendingInlines, out, idPrefix: idPrefix);
+    onEmitted?.call(endIdx + 1);
   }
 
   void _collectTopLevelBlocks(
@@ -5024,6 +5015,21 @@ final class _HtmlAstBuilder {
     return rebuilt == null ? null : carryRunAttachment(block, rebuilt);
   }
 
+  /// [span] of the first node of a split open block, starting where the
+  /// open block starts, as the Markdown block it maps back to does.
+  SourceSpan _openBlockLeadSpan(SourceSpan span) {
+    final SourceSpan? open = openBlockSpan;
+    if (open == null || span.startOffset <= open.startOffset) {
+      return span;
+    }
+    return createUncheckedSpan(
+      startOffset: open.startOffset,
+      endOffset: span.endOffset,
+      startLine: open.startLine,
+      endLine: span.endLine < open.startLine ? open.startLine : span.endLine,
+    );
+  }
+
   HeadingNode _buildHeadingNode({
     required HtmlElement elem,
     required int level,
@@ -5037,17 +5043,25 @@ final class _HtmlAstBuilder {
         .map((MarkdownInlineNode n) => n.toPlainText())
         .join();
     _blockCount++;
+    final ({String blockId, bool isSetext, String? explicitId})? primaryMeta =
+        primaryHeadingMeta;
+    if (primaryMeta != null) {
+      primaryHeadingMeta = null;
+    }
+    final String? effectiveExplicitId = primaryMeta != null
+        ? (options.explicitHeadingIds ? primaryMeta.explicitId : null)
+        : explicitId;
     final String? slug;
     final HeadingSlugBatch? slugBatch;
     final bool usesCustomSlugText;
     if (_resolveHtml) {
-      final bool hasExplicit = explicitId != null;
+      final bool hasExplicit = effectiveExplicitId != null;
       usesCustomSlugText =
           !hasExplicit &&
           options.headingSlugs &&
           wholeElementSlugText != null &&
           wholeElementSlugText != plainText;
-      slug = hasExplicit ? explicitId : null;
+      slug = hasExplicit ? effectiveExplicitId : null;
       slugBatch = (!hasExplicit && !usesCustomSlugText && options.headingSlugs)
           ? (obtainSlugBatch != null
                 ? obtainSlugBatch!()
@@ -5066,15 +5080,15 @@ final class _HtmlAstBuilder {
       slugBatch = null;
     }
     final HeadingNode heading = createFrozenHeadingNode(
-      blockId: _nextNestedBlockId(idPrefix),
+      blockId: primaryMeta?.blockId ?? _nextNestedBlockId(idPrefix),
       level: level,
       text: plainText,
       slug: slug,
       slugBatch: slugBatch,
-      explicitId: explicitId,
+      explicitId: primaryMeta != null ? primaryMeta.explicitId : explicitId,
       children: inlines,
-      isSetext: false,
-      span: span,
+      isSetext: primaryMeta?.isSetext ?? false,
+      span: primaryMeta == null ? span : _openBlockLeadSpan(span),
     );
     if (usesCustomSlugText && wholeElementSlugText != null) {
       _hasCustomHeadingSlugs = true;
@@ -6183,7 +6197,7 @@ final class _HtmlAstBuilder {
             groupFirstNode = child;
             groupLastNode = child;
             groupWrapperDiv = wrapperDiv;
-            if (spans != null) {
+            if (_tracksSpans) {
               final SourceSpan termSpan = groupSpanOf(
                 child,
                 wrapperDiv == null ? termGroupLastNode(children, i) : null,
@@ -7308,6 +7322,52 @@ final class _HtmlAstBuilder {
       case HtmlElement():
         break;
       case HtmlText():
+        if (openBlockSpan != null) {
+          final Object? mdOrigin = node._mdOrigin;
+          if (mdOrigin is TextNode) {
+            _inlineCount++;
+            out.add(
+              activeLink == null
+                  ? mdOrigin
+                  : _buildHtmlLinkNode(activeLink, <MarkdownInlineNode>[
+                      mdOrigin,
+                    ], span: mdOrigin.span),
+            );
+            return;
+          }
+          if (mdOrigin is List<TextNode>) {
+            for (int i = 0; i < mdOrigin.length; i++) {
+              if (!_canAddInline) {
+                break;
+              }
+              final TextNode t = mdOrigin[i];
+              _inlineCount++;
+              out.add(
+                activeLink == null
+                    ? t
+                    : _buildHtmlLinkNode(activeLink, <MarkdownInlineNode>[
+                        t,
+                      ], span: t.span),
+              );
+            }
+            return;
+          }
+          final String text = node.text;
+          if (text.isEmpty) {
+            return;
+          }
+          final SourceSpan textSpan = _spanForTextNode(node);
+          final TextNode textNode = TextNode(text, span: textSpan);
+          _inlineCount++;
+          out.add(
+            activeLink == null
+                ? textNode
+                : _buildHtmlLinkNode(activeLink, <MarkdownInlineNode>[
+                    textNode,
+                  ], span: textSpan),
+          );
+          return;
+        }
         final String text = node.text;
         if (text.isEmpty) {
           return;
@@ -7417,6 +7477,85 @@ final class _HtmlAstBuilder {
                 ], span: textNode.span),
         );
         return;
+    }
+    if (openBlockSpan != null && node._mdOrigin != null) {
+      final MarkdownInlineNode mdOrigin = node._mdOrigin!;
+      if (node._isMdAtom) {
+        _inlineCount++;
+        out.add(
+          activeLink == null
+              ? mdOrigin
+              : _buildHtmlLinkNode(activeLink, <MarkdownInlineNode>[
+                  mdOrigin,
+                ], span: mdOrigin.span),
+        );
+        return;
+      }
+      final List<MarkdownInlineNode> inner = <MarkdownInlineNode>[];
+      final _HtmlLinkContext? childLink = mdOrigin is LinkNode
+          ? null
+          : activeLink;
+      for (final HtmlNode child in node.children) {
+        if (!_canAddInline) {
+          break;
+        }
+        _appendInlineNode(
+          child,
+          out: inner,
+          activeLink: childLink,
+          skipAutolinks: true,
+          skipMath: true,
+        );
+      }
+      if (node.literalStart == node._startTagEnd && inner.isEmpty) {
+        return;
+      }
+      final List<MarkdownInlineNode> frozen = inner.isEmpty
+          ? emptyFrozenInlineList
+          : _freezeInlines(inner);
+      final MarkdownInlineNode? rebuilt = switch (mdOrigin) {
+        StrongNode() => createFrozenStrongNode(
+          children: frozen,
+          delimiter: mdOrigin.delimiter,
+          span: mdOrigin.span,
+        ),
+        EmphasisNode() => createFrozenEmphasisNode(
+          children: frozen,
+          delimiter: mdOrigin.delimiter,
+          span: mdOrigin.span,
+        ),
+        StrikethroughNode() => createFrozenStrikethroughNode(
+          children: frozen,
+          span: mdOrigin.span,
+        ),
+        HighlightNode() => createFrozenHighlightNode(
+          children: frozen,
+          span: mdOrigin.span,
+        ),
+        SubscriptNode() => createFrozenSubscriptNode(
+          children: frozen,
+          span: mdOrigin.span,
+        ),
+        SuperscriptNode() => createFrozenSuperscriptNode(
+          children: frozen,
+          span: mdOrigin.span,
+        ),
+        LinkNode() => _rebuildOpenBlockLinkNode(mdOrigin, frozen),
+        _ => null,
+      };
+      if (rebuilt != null) {
+        _inlineCount++;
+        out.add(
+          activeLink == null || rebuilt is LinkNode
+              ? rebuilt
+              : _buildHtmlLinkNode(activeLink, <MarkdownInlineNode>[
+                  rebuilt,
+                ], span: rebuilt.span),
+        );
+      } else {
+        out.addAll(inner);
+      }
+      return;
     }
     final String tag = _nameOf(node);
     if (_resolveHtml && tag != 'a') {
@@ -11189,8 +11328,8 @@ typedef OpenBlockMarkdownInlineWriter =
     );
 
 /// Whether [tree] is a single-container open-block HTML tree produced by
-/// [resolveOpenBlockInlines] (a single Markdown-origin `<p>` or `<h1..h6>`
-/// element under `tree.root`).
+/// [resolveOpenBlockInlines] (a single Markdown-origin `<p>`, `<li>`, or
+/// `<h1..h6>` element under `tree.root`).
 bool isOpenBlockHtmlTree(HtmlTree tree) {
   final List<HtmlNode> children = tree.root.children;
   if (children.length != 1) {
@@ -11198,6 +11337,78 @@ bool isOpenBlockHtmlTree(HtmlTree tree) {
   }
   final HtmlNode first = children[0];
   return first is HtmlElement && first._isMarkdownOrigin;
+}
+
+bool _elementHasStructuralBlockDescendant(HtmlElement elem) {
+  for (int i = 0; i < elem.children.length; i++) {
+    final HtmlNode child = elem.children[i];
+    if (child is HtmlElement) {
+      if (_isStructuralBlockTag(child.tagId) ||
+          _elementHasStructuralBlockDescendant(child)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/// Whether [tree] is a split tight-list-item open-block tree (a single
+/// Markdown-origin `<li>` under `tree.root` holding at least one structural
+/// block descendant).
+bool isOpenBlockSplitListItemTree(HtmlTree tree) {
+  final List<HtmlNode> children = tree.root.children;
+  if (children.length != 1) {
+    return false;
+  }
+  final HtmlNode first = children[0];
+  return first is HtmlElement &&
+      first._isMarkdownOrigin &&
+      first.namespace == HtmlNamespace.html &&
+      first.tagId == _HtmlTag.li.index &&
+      _elementHasStructuralBlockDescendant(first);
+}
+
+/// Whether [tree] is an open-block heading-group tree (a single
+/// Markdown-origin `<h1>`–`<h6>` under `tree.root` holding at least one
+/// structural block descendant).
+bool isOpenBlockHeadingGroupTree(HtmlTree tree) {
+  final List<HtmlNode> children = tree.root.children;
+  if (children.length != 1) {
+    return false;
+  }
+  final HtmlNode first = children[0];
+  if (first is! HtmlElement ||
+      !first._isMarkdownOrigin ||
+      first.namespace != HtmlNamespace.html) {
+    return false;
+  }
+  final int id = first.tagId;
+  final bool isHeading =
+      id == _HtmlTag.h1.index ||
+      id == _HtmlTag.h2.index ||
+      id == _HtmlTag.h3.index ||
+      id == _HtmlTag.h4.index ||
+      id == _HtmlTag.h5.index ||
+      id == _HtmlTag.h6.index;
+  return isHeading && _elementHasStructuralBlockDescendant(first);
+}
+
+/// Whether an open Markdown block's resolved [tree] requires block-level
+/// conversion (either its wrapper element split into multiple root children or
+/// its surviving wrapper contains a structural block descendant).
+bool openBlockTreeNeedsSplit(HtmlTree tree, {required int containerTagId}) {
+  final List<HtmlNode> rootChildren = tree.root.children;
+  if (rootChildren.length != 1) {
+    return true;
+  }
+  final HtmlNode first = rootChildren[0];
+  if (first is! HtmlElement ||
+      first.namespace != HtmlNamespace.html ||
+      first.tagId != containerTagId ||
+      !first._isMarkdownOrigin) {
+    return true;
+  }
+  return _elementHasStructuralBlockDescendant(first);
 }
 
 /// Serializes the direct children of [container] inside a resolved open-block
@@ -11213,23 +11424,62 @@ String serializeResolvedHtmlChildren(
   bool controlFree = false,
   bool inAnchor = false,
   OpenBlockMarkdownInlineWriter? writeMarkdownInline,
-}) => _serializeResolvedHtmlNodes(
+}) => serializeResolvedHtmlChildrenRange(
   tree,
-  container.children,
+  container,
   0,
   container.children.length,
   options: options,
-  blocks: const <MarkdownBlockNode>[],
-  headingBindings: const <({HtmlElement element, List<int> path})>[],
   idPrefix: idPrefix,
   linkFilter: linkFilter,
-  injectHeadingSlugIds: false,
   controlFree: controlFree,
-  rawHtmlTextTransforms: false,
-  trimAllAsciiWs: false,
   inAnchor: inAnchor,
   writeMarkdownInline: writeMarkdownInline,
 );
+
+/// Serializes the child slice `[startNodeIndex, endNodeIndex)` of [container]
+/// inside a resolved open-block [tree] to HTML.
+String serializeResolvedHtmlChildrenRange(
+  HtmlTree tree,
+  HtmlElement container,
+  int startNodeIndex,
+  int endNodeIndex, {
+  required MarkdownOptions options,
+  List<MarkdownBlockNode> blocks = const <MarkdownBlockNode>[],
+  List<({HtmlElement element, List<int> path})> headingBindings =
+      const <({HtmlElement element, List<int> path})>[],
+  String idPrefix = userContentIdPrefix,
+  MarkdownLinkFilter? linkFilter,
+  bool injectHeadingSlugIds = false,
+  bool injectExplicitHeadingIds = false,
+  bool controlFree = false,
+  bool inAnchor = false,
+  OpenBlockMarkdownInlineWriter? writeMarkdownInline,
+}) {
+  final List<HtmlNode> children = container.children;
+  final int start = startNodeIndex < 0 ? 0 : startNodeIndex;
+  final int end = endNodeIndex > children.length
+      ? children.length
+      : endNodeIndex;
+  return _serializeResolvedHtmlNodes(
+    tree,
+    children,
+    start,
+    end,
+    options: options,
+    blocks: blocks,
+    headingBindings: headingBindings,
+    idPrefix: idPrefix,
+    linkFilter: linkFilter,
+    injectHeadingSlugIds: injectHeadingSlugIds,
+    injectExplicitHeadingIds: injectExplicitHeadingIds,
+    controlFree: controlFree,
+    rawHtmlTextTransforms: false,
+    trimAllAsciiWs: false,
+    inAnchor: inAnchor,
+    writeMarkdownInline: writeMarkdownInline,
+  );
+}
 
 /// Serializes a resolved [HtmlTree] (or the root child slice
 /// `[startNodeIndex, endNodeIndex)`) to HTML matching GitHub's export pipeline.
@@ -11272,6 +11522,7 @@ String serializeResolvedHtml(
     idPrefix: idPrefix,
     linkFilter: linkFilter,
     injectHeadingSlugIds: injectHeadingSlugIds,
+    injectExplicitHeadingIds: false,
     controlFree: controlFree,
     rawHtmlTextTransforms: true,
     trimAllAsciiWs: true,
@@ -11291,6 +11542,7 @@ String _serializeResolvedHtmlNodes(
   required String idPrefix,
   required MarkdownLinkFilter? linkFilter,
   required bool injectHeadingSlugIds,
+  required bool injectExplicitHeadingIds,
   required bool controlFree,
   required bool rawHtmlTextTransforms,
   required bool trimAllAsciiWs,
@@ -11706,13 +11958,19 @@ String _serializeResolvedHtmlNodes(
         if (isHtml &&
             isHeadingTagId(node.tagId) &&
             !emittedIdAttr &&
-            injectHeadingSlugIds &&
-            options.headingSlugs &&
             tableCellDepth == 0) {
-          final String? slug = headingByElement?[node]?.slug;
-          if (slug != null && slug.isNotEmpty) {
+          final HeadingNode? boundHeading = headingByElement?[node];
+          final String? resolvedId =
+              (injectExplicitHeadingIds &&
+                  options.explicitHeadingIds &&
+                  boundHeading?.explicitId != null)
+              ? boundHeading!.explicitId
+              : (injectHeadingSlugIds && options.headingSlugs
+                    ? boundHeading?.slug
+                    : null);
+          if (resolvedId != null && resolvedId.isNotEmpty) {
             out.write(' id="');
-            writeEscapedHtml(out, ensureIdPrefix(slug, idPrefix));
+            writeEscapedHtml(out, ensureIdPrefix(resolvedId, idPrefix));
             out.write('"');
           }
         }
@@ -16261,8 +16519,9 @@ final class HtmlTreeBuilder {
   }
 
   /// Feeds [nodes] of an open Markdown block (wrapped in [containerTagId], e.g.
-  /// `<p>` or `<hN>`) into this builder, preserving Markdown container/leaf
-  /// origins and exact scanner [SourceSpan]s across HTML5 tree construction.
+  /// `<p>`, `<li>`, `<hN>`, `<td>`, or `<th>`) into this builder, preserving
+  /// Markdown container/leaf origins and exact scanner [SourceSpan]s across
+  /// HTML5 tree construction.
   HtmlTree _buildOpenBlock(
     List<MarkdownInlineNode> nodes, {
     required int containerTagId,
@@ -16270,6 +16529,16 @@ final class HtmlTreeBuilder {
     required MarkdownOptions options,
     void Function([int count])? onStep,
   }) {
+    if (containerTagId == _HtmlTag.td.index ||
+        containerTagId == _HtmlTag.th.index) {
+      return _buildOpenTableCell(
+        nodes,
+        isHeader: containerTagId == _HtmlTag.th.index,
+        cellSpan: blockSpan,
+        options: options,
+        onStep: onStep,
+      );
+    }
     _openBlockEnd = blockSpan.endOffset;
     _at = blockSpan.startOffset;
     _atLine = 0;
@@ -16307,6 +16576,72 @@ final class HtmlTreeBuilder {
         isMarkdownOrigin: true,
       ),
     );
+    _endOfFile();
+    return HtmlTree._(root, names, _repairs);
+  }
+
+  HtmlTree _buildOpenTableCell(
+    List<MarkdownInlineNode> nodes, {
+    required bool isHeader,
+    required SourceSpan cellSpan,
+    required MarkdownOptions options,
+    void Function([int count])? onStep,
+  }) {
+    final int sectionTagId = isHeader
+        ? _HtmlTag.thead.index
+        : _HtmlTag.tbody.index;
+    final int cellTagId = isHeader ? _HtmlTag.th.index : _HtmlTag.td.index;
+    _openBlockEnd = cellSpan.endOffset;
+    _at = cellSpan.startOffset;
+    _atLine = 0;
+    void openSynthetic(int tagId) {
+      _startTag(
+        _BuilderTag(
+          tagId,
+          const <HtmlAttribute>[],
+          selfClosing: false,
+          start: cellSpan.startOffset,
+          end: cellSpan.startOffset,
+          startLine: 0,
+          endLine: 0,
+          isMarkdownOrigin: true,
+        ),
+      );
+    }
+
+    void closeSynthetic(int tagId) {
+      _endTag(
+        _BuilderTag(
+          tagId,
+          const <HtmlAttribute>[],
+          selfClosing: false,
+          start: cellSpan.endOffset,
+          end: cellSpan.endOffset,
+          startLine: 0,
+          endLine: 0,
+          syntheticEnd: true,
+          isMarkdownOrigin: true,
+        ),
+      );
+    }
+
+    openSynthetic(_HtmlTag.table.index);
+    openSynthetic(sectionTagId);
+    openSynthetic(_HtmlTag.tr.index);
+    openSynthetic(cellTagId);
+    _feedOpenBlockList(
+      nodes,
+      blockSpan: cellSpan,
+      options: options,
+      onStep: onStep,
+    );
+    _at = cellSpan.endOffset;
+    _atLine = 0;
+    _flushTableText();
+    closeSynthetic(cellTagId);
+    closeSynthetic(_HtmlTag.tr.index);
+    closeSynthetic(sectionTagId);
+    closeSynthetic(_HtmlTag.table.index);
     _endOfFile();
     return HtmlTree._(root, names, _repairs);
   }
@@ -16625,6 +16960,15 @@ final class HtmlTreeBuilder {
 /// Tag id of `<p>` in [HtmlTreeBuilder], for open-block paragraph pairing.
 final int htmlParagraphTagId = _HtmlTag.p.index;
 
+/// Tag id of `<li>` in [HtmlTreeBuilder], for tight list-item paragraph pairing.
+final int htmlListItemTagId = _HtmlTag.li.index;
+
+/// Tag id of `<td>` in [HtmlTreeBuilder], for GFM body table-cell pairing.
+final int htmlTableDataTagId = _HtmlTag.td.index;
+
+/// Tag id of `<th>` in [HtmlTreeBuilder], for GFM header table-cell pairing.
+final int htmlTableHeaderTagId = _HtmlTag.th.index;
+
 /// Tag id of `<h1..h6>` in [HtmlTreeBuilder] for [level], clamped to `1..6`.
 int htmlHeadingTagIdOf(int level) => switch (level) {
   <= 1 => _HtmlTag.h1.index,
@@ -16737,10 +17081,60 @@ Set<int> _collectNoSrcImgStarts(HtmlElement root) {
   return out;
 }
 
-/// Pairs an open Markdown block's inline list [nodes] (for a paragraph or
-/// heading identified by [containerTagId]) through [HtmlTreeBuilder],
-/// [sanitizeHtmlTree], and conditional [replayHtmlTree], then maps the
-/// surviving children back to inline AST nodes without collapsing whitespace.
+/// Extracts the surviving Markdown-origin `<th>` or `<td>` element from an
+/// open GFM table-cell [HtmlTree], or `null` when raw HTML broke the synthetic
+/// table wrapper.
+HtmlElement? _extractOpenTableCellElement(
+  HtmlTree tree, {
+  required bool isHeader,
+}) {
+  final List<HtmlNode> rootChildren = tree.root.children;
+  if (rootChildren.length != 1) {
+    return null;
+  }
+  final HtmlNode tableNode = rootChildren[0];
+  if (tableNode is! HtmlElement ||
+      tableNode.namespace != HtmlNamespace.html ||
+      tableNode.tagId != _HtmlTag.table.index ||
+      !tableNode._isMarkdownOrigin ||
+      tableNode.children.length != 1) {
+    return null;
+  }
+  final HtmlNode sectionNode = tableNode.children[0];
+  final int expectedSection = isHeader
+      ? _HtmlTag.thead.index
+      : _HtmlTag.tbody.index;
+  if (sectionNode is! HtmlElement ||
+      sectionNode.namespace != HtmlNamespace.html ||
+      sectionNode.tagId != expectedSection ||
+      !sectionNode._isMarkdownOrigin ||
+      sectionNode.children.length != 1) {
+    return null;
+  }
+  final HtmlNode trNode = sectionNode.children[0];
+  if (trNode is! HtmlElement ||
+      trNode.namespace != HtmlNamespace.html ||
+      trNode.tagId != _HtmlTag.tr.index ||
+      !trNode._isMarkdownOrigin ||
+      trNode.children.length != 1) {
+    return null;
+  }
+  final HtmlNode cellNode = trNode.children[0];
+  final int expectedCell = isHeader ? _HtmlTag.th.index : _HtmlTag.td.index;
+  if (cellNode is! HtmlElement ||
+      cellNode.namespace != HtmlNamespace.html ||
+      cellNode.tagId != expectedCell ||
+      !cellNode._isMarkdownOrigin) {
+    return null;
+  }
+  return cellNode;
+}
+
+/// Pairs an open Markdown block's inline list [nodes] (for a paragraph, tight
+/// list-item paragraph, heading, or GFM table cell identified by
+/// [containerTagId]) through [HtmlTreeBuilder], [sanitizeHtmlTree], and
+/// conditional [replayHtmlTree], then maps the surviving children back to
+/// inline AST nodes without collapsing whitespace.
 OpenBlockInlineResolution resolveOpenBlockInlines(
   List<MarkdownInlineNode> nodes, {
   required int containerTagId,
@@ -16748,6 +17142,7 @@ OpenBlockInlineResolution resolveOpenBlockInlines(
   required MarkdownOptions options,
   required bool controlFree,
   required bool trackAbbrSuppression,
+  ListAncestry inheritedListAncestry = ListAncestry.none,
   void Function([int count])? onStep,
 }) {
   final MarkdownBudgets budgets = options.effectiveBudgets;
@@ -16811,6 +17206,39 @@ OpenBlockInlineResolution resolveOpenBlockInlines(
     );
   }
 
+  final bool isTableCell =
+      containerTagId == htmlTableDataTagId ||
+      containerTagId == htmlTableHeaderTagId;
+  if (!isTableCell) {
+    tree = wrapRootImagesInParagraphs(tree);
+  }
+  if (options.listNesting == MarkdownListNesting.github) {
+    tree = nestResolvedHtmlLists(tree, inheritedListAncestry);
+  }
+
+  if (isTableCell) {
+    final HtmlElement? cellElem = _extractOpenTableCellElement(
+      tree,
+      isHeader: containerTagId == htmlTableHeaderTagId,
+    );
+    final List<MarkdownInlineNode> mapped = <MarkdownInlineNode>[];
+    _mapOpenBlockNodes(
+      cellElem != null ? cellElem.children : tree.root.children,
+      names: tree.names,
+      blockSpan: blockSpan,
+      options: options,
+      controlFree: controlFree,
+      noSrcImgStarts: noSrcImgStarts,
+      out: mapped,
+      onStep: onStep,
+    );
+    return (
+      inlines: mapped,
+      tree: cellElem != null ? tree : null,
+      noAbbrTextNodes: noAbbrTextNodes,
+    );
+  }
+
   final List<HtmlNode> rootChildren = tree.root.children;
   final bool survived =
       rootChildren.length == 1 &&
@@ -16828,10 +17256,300 @@ OpenBlockInlineResolution resolveOpenBlockInlines(
     out: mapped,
     onStep: onStep,
   );
+  return (inlines: mapped, tree: tree, noAbbrTextNodes: noAbbrTextNodes);
+}
+
+List<MarkdownInlineNode> _coalesceOpenBlockTextNodes(
+  List<MarkdownInlineNode> nodes,
+) {
+  if (nodes.length <= 1) {
+    return nodes;
+  }
+  bool hasAdjacent = false;
+  for (int i = 1; i < nodes.length; i++) {
+    if (nodes[i - 1] is TextNode && nodes[i] is TextNode) {
+      hasAdjacent = true;
+      break;
+    }
+  }
+  if (!hasAdjacent) {
+    return nodes;
+  }
+  final List<MarkdownInlineNode> out = <MarkdownInlineNode>[];
+  int i = 0;
+  while (i < nodes.length) {
+    final MarkdownInlineNode n = nodes[i];
+    if (n is! TextNode) {
+      out.add(n);
+      i++;
+      continue;
+    }
+    int j = i + 1;
+    if (j >= nodes.length || nodes[j] is! TextNode) {
+      out.add(n);
+      i++;
+      continue;
+    }
+    final StringBuffer sb = StringBuffer()..write(n.text);
+    final SourceSpan firstSpan = n.span;
+    SourceSpan lastSpan = firstSpan;
+    while (j < nodes.length && nodes[j] is TextNode) {
+      final TextNode next = nodes[j] as TextNode;
+      sb.write(next.text);
+      lastSpan = next.span;
+      j++;
+    }
+    out.add(
+      TextNode(
+        sb.toString(),
+        span: SourceSpan(
+          startOffset: firstSpan.startOffset,
+          endOffset: lastSpan.endOffset >= firstSpan.startOffset
+              ? lastSpan.endOffset
+              : firstSpan.startOffset,
+          startLine: firstSpan.startLine,
+          endLine: lastSpan.endLine >= firstSpan.startLine
+              ? lastSpan.endLine
+              : firstSpan.startLine,
+        ),
+      ),
+    );
+    i = j;
+  }
+  return out;
+}
+
+/// Converts a split open Markdown block's post-pass-synchronized [tree] into
+/// its sequence of [MarkdownBlockNode]s, attaching [HtmlRunAttachment] ranges
+/// and heading bindings to each emitted block.
+({
+  List<MarkdownBlockNode> blocks,
+  bool hasCustomHeadingSlugs,
+  bool createdHeadings,
+})
+convertSplitOpenBlockTree(
+  HtmlTree tree, {
+  required int containerTagId,
+  required String rawBlockId,
+  required SourceSpan blockSpan,
+  required MarkdownOptions options,
+  required bool controlFree,
+  ListAncestry inheritedListAncestry = ListAncestry.none,
+  HeadingSlugBatch Function()? obtainSlugBatch,
+  void Function()? onHeadingCreated,
+  bool isSetext = false,
+  String? explicitId,
+  int Function(int offset)? lineOf,
+}) {
+  final bool isTightItem =
+      containerTagId == htmlListItemTagId && isOpenBlockSplitListItemTree(tree);
+  final bool isHeading =
+      containerTagId == _HtmlTag.h1.index ||
+      containerTagId == _HtmlTag.h2.index ||
+      containerTagId == _HtmlTag.h3.index ||
+      containerTagId == _HtmlTag.h4.index ||
+      containerTagId == _HtmlTag.h5.index ||
+      containerTagId == _HtmlTag.h6.index;
+  final _HtmlAstBuilder astBuilder = _HtmlAstBuilder(
+    parentBlockId: rawBlockId,
+    options: options,
+    budgets: options.effectiveBudgets,
+    literal: '',
+    names: tree.names,
+    spans: null,
+    inheritedListAncestry: inheritedListAncestry,
+    obtainSlugBatch: obtainSlugBatch,
+    onHeadingCreated: onHeadingCreated,
+    controlFree: controlFree,
+    openBlockSpan: blockSpan,
+    openBlockLineOf: lineOf,
+    primaryHeadingMeta: isHeading
+        ? (blockId: rawBlockId, isSetext: isSetext, explicitId: explicitId)
+        : null,
+  );
+  final List<HtmlNode> sourceNodes = isTightItem
+      ? (tree.root.children[0] as HtmlElement).children
+      : tree.root.children;
+  final List<({MarkdownBlockNode block, int startNodeIndex, int endNodeIndex})>
+  entries = astBuilder._convertOpenBlockNodesWithRanges(
+    sourceNodes,
+    isTopLevel: !isTightItem,
+    mapFirstMarkdownParagraph: containerTagId == htmlParagraphTagId,
+    blockSpan: blockSpan,
+  );
+  if (entries.isEmpty) {
+    final ParagraphNode fallback = createEmptyParagraphNode(
+      blockId: rawBlockId,
+      span: blockSpan,
+    );
+    attachHtmlRunAttachment(
+      fallback,
+      HtmlRunAttachment(
+        runTree: tree,
+        startNodeIndex: 0,
+        endNodeIndex: sourceNodes.length,
+      ),
+    );
+    return (
+      blocks: <MarkdownBlockNode>[fallback],
+      hasCustomHeadingSlugs: astBuilder._hasCustomHeadingSlugs,
+      createdHeadings: astBuilder._hasHeadings,
+    );
+  }
+  final List<MarkdownBlockNode> out = <MarkdownBlockNode>[];
+  for (int idx = 0; idx < entries.length; idx++) {
+    final ({MarkdownBlockNode block, int startNodeIndex, int endNodeIndex}) e =
+        entries[idx];
+    final String desiredId = idx == 0 ? rawBlockId : '$rawBlockId-s$idx';
+    final MarkdownBlockNode block = e.block.blockId == desiredId
+        ? e.block
+        : astBuilder._withBlockId(e.block, desiredId);
+    final List<({HtmlElement element, List<int> path})> bindings = astBuilder
+        ._collectHeadingBindings(<MarkdownBlockNode>[block]);
+    attachHtmlRunAttachment(
+      block,
+      HtmlRunAttachment(
+        runTree: tree,
+        startNodeIndex: e.startNodeIndex,
+        endNodeIndex: e.endNodeIndex,
+        headingBindings: bindings.isEmpty ? null : bindings,
+      ),
+    );
+    out.add(block);
+  }
   return (
-    inlines: mapped,
-    tree: survived ? tree : null,
-    noAbbrTextNodes: noAbbrTextNodes,
+    blocks: out,
+    hasCustomHeadingSlugs: astBuilder._hasCustomHeadingSlugs,
+    createdHeadings: astBuilder._hasHeadings,
+  );
+}
+
+/// The resolved trees of the cells of one GFM pipe table that hold raw HTML,
+/// carried as the table's [HtmlRunAttachment.runTree] so the HTML export
+/// writes each such cell's content from the tree the view's cell came from.
+///
+/// Row 0 is the header row and row `r + 1` is body row `r`; a cell without
+/// raw HTML has no entry.
+final class GfmTableCellTrees {
+  /// Creates an empty record for a table of [rowCount] rows (the header row
+  /// included) and [columnCount] columns.
+  GfmTableCellTrees(this.rowCount, this.columnCount)
+    : _cells = List<({HtmlTree tree, HtmlElement cell})?>.filled(
+        rowCount * columnCount,
+        null,
+      );
+
+  /// Number of rows, the header row included.
+  final int rowCount;
+
+  /// Number of columns.
+  final int columnCount;
+
+  final List<({HtmlTree tree, HtmlElement cell})?> _cells;
+
+  /// Records [cell], the `<td>` or `<th>` element of [tree], for the cell at
+  /// [row] and [column].
+  void record(int row, int column, HtmlTree tree, HtmlElement cell) {
+    if (row < 0 || row >= rowCount || column < 0 || column >= columnCount) {
+      return;
+    }
+    _cells[row * columnCount + column] = (tree: tree, cell: cell);
+  }
+
+  /// The tree and cell element recorded for the cell at [row] and [column],
+  /// or null when that cell holds no raw HTML.
+  ({HtmlTree tree, HtmlElement cell})? cellAt(int row, int column) {
+    if (row < 0 || row >= rowCount || column < 0 || column >= columnCount) {
+      return null;
+    }
+    return _cells[row * columnCount + column];
+  }
+}
+
+/// Converts the resolved [tree] of a GFM pipe-table cell holding raw HTML
+/// into its [TableCellNode]: a block cell when the cell element holds a block
+/// element or whole-element display math, whose [TableCellNode.blocks] come
+/// from the HTML converter (inline runs between blocks becoming anonymous
+/// paragraphs) and whose children are the converter's inline projection;
+/// otherwise an inline cell holding [inlines]. Also returns the cell element,
+/// null when raw HTML broke the cell out of its table, in which case the cell
+/// holds [inlines].
+({
+  TableCellNode cell,
+  HtmlElement? cellElement,
+  bool holdsBlocks,
+  bool hasCustomHeadingSlugs,
+})
+resolveOpenTableCellFromTree(
+  HtmlTree tree, {
+  required List<MarkdownInlineNode> inlines,
+  required TableAlignment alignment,
+  required SourceSpan cellSpan,
+  required bool isHeader,
+  required String cellIdPrefix,
+  required MarkdownOptions options,
+  required bool controlFree,
+  ListAncestry inheritedListAncestry = ListAncestry.none,
+  HeadingSlugBatch Function()? obtainSlugBatch,
+  void Function()? onHeadingCreated,
+}) {
+  final HtmlElement? cellElem = _extractOpenTableCellElement(
+    tree,
+    isHeader: isHeader,
+  );
+  TableCellNode inlineCell() => createFrozenTableCellNode(
+    children: inlines,
+    alignment: alignment,
+    span: cellSpan,
+  );
+  if (cellElem == null) {
+    return (
+      cell: inlineCell(),
+      cellElement: null,
+      holdsBlocks: false,
+      hasCustomHeadingSlugs: false,
+    );
+  }
+  final _HtmlAstBuilder astBuilder = _HtmlAstBuilder(
+    parentBlockId: cellIdPrefix,
+    options: options,
+    budgets: options.effectiveBudgets,
+    literal: '',
+    names: tree.names,
+    spans: null,
+    inheritedListAncestry: inheritedListAncestry,
+    obtainSlugBatch: obtainSlugBatch,
+    onHeadingCreated: onHeadingCreated,
+    controlFree: controlFree,
+    openBlockSpan: cellSpan,
+  );
+  if (!astBuilder._containsBlockElement(cellElem.children) &&
+      !astBuilder._isWholeDisplayMath(cellElem.children)) {
+    return (
+      cell: inlineCell(),
+      cellElement: cellElem,
+      holdsBlocks: false,
+      hasCustomHeadingSlugs: false,
+    );
+  }
+  final List<MarkdownBlockNode> cellBlocks = astBuilder._convertBlockChildren(
+    cellElem.children,
+    idPrefix: cellIdPrefix,
+  );
+  astBuilder._beginInlines(cellSpan);
+  final List<MarkdownInlineNode> inlineProjection = astBuilder
+      ._buildNormalizedInlineCell(cellElem.children);
+  astBuilder._endInlines();
+  return (
+    cell: createHtmlTableCellNode(
+      children: inlineProjection,
+      blocks: cellBlocks,
+      alignment: alignment,
+      span: cellSpan,
+    ),
+    cellElement: cellElem,
+    holdsBlocks: cellBlocks.isNotEmpty,
+    hasCustomHeadingSlugs: astBuilder._hasCustomHeadingSlugs,
   );
 }
 

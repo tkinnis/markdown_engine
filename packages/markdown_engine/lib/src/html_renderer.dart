@@ -628,13 +628,119 @@ final class _HtmlRenderState {
     return sub.buffer.toString();
   }
 
+  /// The HTML of the blocks from [start] in [blocks] that one open block
+  /// split by raw block elements made ([HtmlRunAttachment] ranges of one
+  /// tree, consecutive in [blocks]), written as one range of that tree so
+  /// the elements they share are written once, and the index after them.
+  /// Null when `blocks[start]` is not the first of such blocks.
+  ({String html, int end})? _splitOpenBlockRun(
+    List<MarkdownBlockNode> blocks,
+    int start,
+  ) {
+    final HtmlRunAttachment? first = htmlRunAttachmentOf(blocks[start]);
+    final Object? tree = first?.runTree;
+    if (first == null ||
+        tree is! HtmlTree ||
+        first.startNodeIndex >= first.endNodeIndex) {
+      return null;
+    }
+    final HtmlElement container;
+    if (isOpenBlockSplitListItemTree(tree)) {
+      container = tree.root.children[0] as HtmlElement;
+    } else if (isOpenBlockHeadingGroupTree(tree) ||
+        !isOpenBlockHtmlTree(tree)) {
+      container = tree.root;
+    } else {
+      return null;
+    }
+    int endNode = first.endNodeIndex;
+    int end = start + 1;
+    while (end < blocks.length) {
+      final HtmlRunAttachment? next = htmlRunAttachmentOf(blocks[end]);
+      if (next == null ||
+          !identical(next.runTree, tree) ||
+          next.startNodeIndex != endNode) {
+        break;
+      }
+      endNode = next.endNodeIndex;
+      end++;
+    }
+    List<({HtmlElement element, List<int> path})>? bindings;
+    for (int k = start; k < end; k++) {
+      final List<({Object element, List<int> path})>? own = htmlRunAttachmentOf(
+        blocks[k],
+      )?.headingBindings;
+      if (own == null) {
+        continue;
+      }
+      for (final ({Object element, List<int> path}) entry in own) {
+        final Object element = entry.element;
+        if (element is! HtmlElement || entry.path.isEmpty) {
+          continue;
+        }
+        (bindings ??= <({HtmlElement element, List<int> path})>[]).add((
+          element: element,
+          path: <int>[k - start, ...entry.path.skip(1)],
+        ));
+      }
+    }
+    final String html = serializeResolvedHtmlChildrenRange(
+      tree,
+      container,
+      first.startNodeIndex,
+      endNode,
+      options: options,
+      blocks: start == 0 && end == blocks.length
+          ? blocks
+          : blocks.sublist(start, end),
+      headingBindings:
+          bindings ?? const <({HtmlElement element, List<int> path})>[],
+      idPrefix: _idPrefix,
+      linkFilter: _linkFilter,
+      injectHeadingSlugIds: _slugIds,
+      injectExplicitHeadingIds: _explicitIds,
+      controlFree: _controlFree,
+      inAnchor: _inAnchorElement || _openLinkWrapperCount > 0,
+      writeMarkdownInline: _writeOpenBlockMarkdownInline,
+    );
+    return (html: html, end: end);
+  }
+
+  /// Whether `blocks[index + 1]` continues the [HtmlRunAttachment] range of
+  /// `blocks[index]` in the same tree, so the two came from one open block
+  /// split by raw block elements.
+  bool _continuesOpenBlockRun(List<MarkdownBlockNode> blocks, int index) {
+    if (index + 1 >= blocks.length) {
+      return false;
+    }
+    final HtmlRunAttachment? own = htmlRunAttachmentOf(blocks[index]);
+    final HtmlRunAttachment? next = htmlRunAttachmentOf(blocks[index + 1]);
+    return own != null &&
+        next != null &&
+        own.runTree is HtmlTree &&
+        identical(own.runTree, next.runTree) &&
+        next.startNodeIndex == own.endNodeIndex;
+  }
+
   void renderBlocks(List<MarkdownBlockNode> blocks) {
     final int len = blocks.length;
     final List<HtmlWrapperEntry>? enclosing = _enclosingWrappers;
     if (enclosing == null || enclosing.isEmpty) {
-      for (int i = 0; i < len; i++) {
+      int i = 0;
+      while (i < len) {
         if (_outputBudgetReached) {
           return;
+        }
+        if (options.resolveHtml) {
+          final ({String html, int end})? run = _splitOpenBlockRun(blocks, i);
+          if (run != null) {
+            buffer.write(run.html);
+            if (run.html.isNotEmpty && !run.html.endsWith('\n')) {
+              buffer.writeln();
+            }
+            i = run.end;
+            continue;
+          }
         }
         final MarkdownBlockNode block = blocks[i];
         final HtmlInheritedContext? ctx = htmlInheritedContextOf(block);
@@ -643,6 +749,7 @@ final class _HtmlRenderState {
           return;
         }
         renderBlock(block);
+        i++;
       }
       return;
     }
@@ -878,7 +985,13 @@ final class _HtmlRenderState {
             }
             writeTableAlignmentAttr(buffer, header.alignment);
             buffer.write('>');
-            renderInlines(rawTableCellInlines(header));
+            final ({HtmlTree tree, HtmlElement cell})? cellTree =
+                _gfmCellTreeAt(block, 0, col);
+            if (cellTree != null) {
+              _writeGfmCellTree(cellTree);
+            } else {
+              renderInlines(rawTableCellInlines(header));
+            }
             buffer.writeln('</th>');
           });
           buffer
@@ -907,7 +1020,13 @@ final class _HtmlRenderState {
                 }
                 writeTableAlignmentAttr(buffer, cell.alignment);
                 buffer.write('>');
-                renderInlines(rawTableCellInlines(cell));
+                final ({HtmlTree tree, HtmlElement cell})? cellTree =
+                    _gfmCellTreeAt(block, r + 1, col);
+                if (cellTree != null) {
+                  _writeGfmCellTree(cellTree);
+                } else {
+                  renderInlines(rawTableCellInlines(cell));
+                }
                 buffer.writeln('</td>');
               });
               buffer.writeln('</tr>');
@@ -1127,7 +1246,7 @@ final class _HtmlRenderState {
       buffer
         ..writeln('<thead>')
         ..writeln('<tr>');
-      _renderPlacedTableRow(grid.rows[0], isHeaderRow: true);
+      _renderPlacedTableRow(block, grid.rows[0], isHeaderRow: true);
       buffer
         ..writeln('</tr>')
         ..writeln('</thead>');
@@ -1140,7 +1259,7 @@ final class _HtmlRenderState {
           break;
         }
         buffer.writeln('<tr>');
-        _renderPlacedTableRow(grid.rows[r], isHeaderRow: false);
+        _renderPlacedTableRow(block, grid.rows[r], isHeaderRow: false);
         buffer.writeln('</tr>');
       }
       buffer.writeln('</tbody>');
@@ -1168,8 +1287,40 @@ final class _HtmlRenderState {
     buffer.writeln('</caption>');
   }
 
-  /// Writes placed cells of one row from [htmlTableGrid].
+  /// The resolved tree and cell element of the cell at [row] (0 for the
+  /// header row) and [column] of the GFM pipe table [table], when that cell
+  /// holds raw HTML read under `resolveHtml`.
+  ({HtmlTree tree, HtmlElement cell})? _gfmCellTreeAt(
+    TableNode table,
+    int row,
+    int column,
+  ) {
+    if (!options.resolveHtml) {
+      return null;
+    }
+    final Object? trees = htmlRunAttachmentOf(table)?.runTree;
+    return trees is GfmTableCellTrees ? trees.cellAt(row, column) : null;
+  }
+
+  /// Writes the content of a GFM pipe-table cell from its resolved tree.
+  void _writeGfmCellTree(({HtmlTree tree, HtmlElement cell}) cellTree) {
+    buffer.write(
+      serializeResolvedHtmlChildren(
+        cellTree.tree,
+        cellTree.cell,
+        options: options,
+        idPrefix: _idPrefix,
+        linkFilter: _linkFilter,
+        controlFree: _controlFree,
+        inAnchor: _inAnchorElement || _openLinkWrapperCount > 0,
+        writeMarkdownInline: _writeOpenBlockMarkdownInline,
+      ),
+    );
+  }
+
+  /// Writes placed cells of one row of [table] from [htmlTableGrid].
   void _renderPlacedTableRow(
+    TableNode table,
     List<HtmlTablePlacedCell<TableCellNode>> placedRow, {
     required bool isHeaderRow,
   }) {
@@ -1197,6 +1348,20 @@ final class _HtmlRenderState {
           ..write(' rowspan="')
           ..write(placed.rowspan)
           ..write('"');
+      }
+      final ({HtmlTree tree, HtmlElement cell})? cellTree = _gfmCellTreeAt(
+        table,
+        placed.row,
+        placed.col,
+      );
+      if (cellTree != null) {
+        buffer.write('>');
+        _writeGfmCellTree(cellTree);
+        buffer
+          ..write('</')
+          ..write(cellTag)
+          ..writeln('>');
+        continue;
       }
       final List<MarkdownBlockNode> cellBlocks = rawTableCellBlocks(cell);
       if (cellBlocks.isNotEmpty) {
@@ -1231,12 +1396,35 @@ final class _HtmlRenderState {
     }
 
     if (tight) {
-      for (int i = 0; i < children.length; i++) {
+      int i = 0;
+      while (i < children.length) {
         if (_outputBudgetReached) {
           break;
         }
         final MarkdownBlockNode child = children[i];
         final bool isFirst = i == 0;
+        if (options.resolveHtml) {
+          final ({String html, int end})? run = _splitOpenBlockRun(children, i);
+          if (run != null) {
+            if (isFirst) {
+              buffer.write('<li>');
+              if (item.taskState != null) {
+                writeTaskCheckboxHtml(buffer, checked: item.taskState!);
+                buffer.write(' ');
+              }
+            } else if (children[i - 1] is ParagraphNode) {
+              buffer.writeln();
+            }
+            buffer.write(run.html);
+            if (run.end == children.length) {
+              buffer.writeln('</li>');
+            } else {
+              buffer.writeln();
+            }
+            i = run.end;
+            continue;
+          }
+        }
         final bool isLast = i == children.length - 1;
         if (child is ParagraphNode) {
           if (isFirst) {
@@ -1267,30 +1455,36 @@ final class _HtmlRenderState {
             buffer.writeln('</li>');
           }
         }
+        i++;
       }
       return;
     }
 
     // Loose list item.
     buffer.writeln('<li>');
-    for (int i = 0; i < children.length; i++) {
-      if (_outputBudgetReached) {
-        break;
-      }
-      final MarkdownBlockNode child = children[i];
-      if (i == 0 && item.taskState != null && child is ParagraphNode) {
-        buffer.write('<p>');
-        writeTaskCheckboxHtml(buffer, checked: item.taskState!);
-        buffer.write(' ');
-        _renderOpenBlockInlines(child, rawParagraphInlines(child));
-        buffer.writeln('</p>');
+    final MarkdownBlockNode first = children[0];
+    final bool? taskState = item.taskState;
+    if (taskState != null && first is ParagraphNode) {
+      buffer.write('<p>');
+      writeTaskCheckboxHtml(buffer, checked: taskState);
+      buffer.write(' ');
+      _renderOpenBlockInlines(first, rawParagraphInlines(first));
+      // A paragraph split by a raw block element writes the rest of its
+      // tree straight after its own element, as the run writer does.
+      if (options.resolveHtml && _continuesOpenBlockRun(children, 0)) {
+        buffer.write('</p>');
       } else {
-        if (i == 0 && item.taskState != null) {
-          writeTaskCheckboxHtml(buffer, checked: item.taskState!);
-          buffer.writeln();
-        }
-        renderBlock(child);
+        buffer.writeln('</p>');
       }
+      if (children.length > 1) {
+        renderBlocks(children.sublist(1));
+      }
+    } else {
+      if (taskState != null) {
+        writeTaskCheckboxHtml(buffer, checked: taskState);
+        buffer.writeln();
+      }
+      renderBlocks(children);
     }
     buffer.writeln('</li>');
   }

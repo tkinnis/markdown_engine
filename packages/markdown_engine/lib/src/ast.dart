@@ -11080,6 +11080,11 @@ _rebindMatchedTableCells(
 /// child preserves its `contentIdentity` (and any HTML resolution config
 /// matches), `contentIdentity` recursively onto [next]'s exact [SourceSpan]s
 /// without touching `_contentHashCache`.
+///
+/// An [HtmlRunAttachment] belongs to the node instance and sets what the
+/// export writes for it beyond its content, so [prev] stands for [next] only
+/// when neither carries one; otherwise the result is a node of its own that
+/// carries [next]'s attachment, if any.
 MarkdownBlockNode rebindMatchedBlock(
   MarkdownBlockNode prev,
   MarkdownBlockNode next,
@@ -11087,23 +11092,24 @@ MarkdownBlockNode rebindMatchedBlock(
   if (identical(prev, next)) {
     return prev;
   }
-  final bool nextHasAttachment =
-      _anyRunAttachmentWritten && htmlRunAttachmentOf(next) != null;
+  final bool hasAttachment =
+      _anyRunAttachmentWritten &&
+      (htmlRunAttachmentOf(next) != null || htmlRunAttachmentOf(prev) != null);
   return carryRunAttachment(
     next,
-    _rebindMatchedBlockBody(prev, next, nextHasAttachment),
+    _rebindMatchedBlockBody(prev, next, hasAttachment),
   );
 }
 
 MarkdownBlockNode _rebindMatchedBlockBody(
   MarkdownBlockNode prev,
   MarkdownBlockNode next,
-  bool nextHasAttachment,
+  bool hasAttachment,
 ) {
   switch (prev) {
     case FrontmatterNode():
       next as FrontmatterNode;
-      if (!nextHasAttachment && prev.span == next.span) {
+      if (!hasAttachment && prev.span == next.span) {
         return prev;
       }
       return FrontmatterNode._frozen(
@@ -11114,7 +11120,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
       );
     case HeadingNode():
       next as HeadingNode;
-      if (!nextHasAttachment &&
+      if (!hasAttachment &&
           prev.span == next.span &&
           prev._childOffsetDelta == next._childOffsetDelta &&
           prev._childLineDelta == next._childLineDelta &&
@@ -11152,7 +11158,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
       );
     case ParagraphNode():
       next as ParagraphNode;
-      if (!nextHasAttachment &&
+      if (!hasAttachment &&
           prev.span == next.span &&
           prev._flagFacts == next._flagFacts &&
           prev._childOffsetDelta == next._childOffsetDelta &&
@@ -11180,7 +11186,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
       );
     case CodeBlockNode():
       next as CodeBlockNode;
-      if (!nextHasAttachment &&
+      if (!hasAttachment &&
           prev.span == next.span &&
           prev.codeUnitOffset == next.codeUnitOffset &&
           prev.isFenceClosed == next.isFenceClosed) {
@@ -11204,7 +11210,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
         prevChildren,
         next.children,
       );
-      if (!nextHasAttachment &&
+      if (!hasAttachment &&
           identical(rebound, prevChildren) &&
           prev.span == next.span) {
         return prev;
@@ -11227,7 +11233,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
         prevChildren,
         next.children,
       );
-      if (!nextHasAttachment &&
+      if (!hasAttachment &&
           identical(rebound, prevChildren) &&
           prev.span == next.span) {
         return prev;
@@ -11259,9 +11265,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
           reboundItems[i] = rItem;
         }
       }
-      if (!nextHasAttachment &&
-          reboundItems == null &&
-          prev.span == next.span) {
+      if (!hasAttachment && reboundItems == null && prev.span == next.span) {
         return prev;
       }
       final List<ListItemNode> finalItems = _toUniformFrozenList(
@@ -11290,7 +11294,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
         prevChildren,
         next.children,
       );
-      if (!nextHasAttachment &&
+      if (!hasAttachment &&
           identical(rebound, prevChildren) &&
           prev.span == next.span &&
           prev._stateFacts == next._stateFacts) {
@@ -11312,7 +11316,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
       final bool hasNestedBlocks =
           tableHoldsBlocks(prev) || tableHoldsBlocks(next);
       if (!hasNestedBlocks) {
-        if (!nextHasAttachment &&
+        if (!hasAttachment &&
             prev.span == next.span &&
             prev._omittedRowCount == next._omittedRowCount &&
             prev._childOffsetDelta == next._childOffsetDelta &&
@@ -11390,7 +11394,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
           reboundRows[r] = res.cells;
         }
       }
-      if (!nextHasAttachment &&
+      if (!hasAttachment &&
           reboundCaptions == null &&
           !reboundHeaders.changed &&
           reboundRows == null &&
@@ -11417,7 +11421,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
       );
     case ThematicBreakNode():
       next as ThematicBreakNode;
-      if (!nextHasAttachment && prev.span == next.span) {
+      if (!hasAttachment && prev.span == next.span) {
         return prev;
       }
       return ThematicBreakNode._frozen(
@@ -11440,10 +11444,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
             sameConfig &&
             prev._preResolved != null &&
             sameResolvedHtmlHeadingSlugs(prev._preResolved, next._preResolved);
-        if (!nextHasAttachment &&
-            slugsMatch &&
-            sameMap &&
-            prev.span == next.span) {
+        if (!hasAttachment && slugsMatch && sameMap && prev.span == next.span) {
           return prev;
         }
         if (!sameConfig &&
@@ -11467,10 +11468,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
               : next.contentIdentity,
         );
       }
-      if (!nextHasAttachment &&
-          sameConfig &&
-          sameMap &&
-          prev.span == next.span) {
+      if (!hasAttachment && sameConfig && sameMap && prev.span == next.span) {
         return prev;
       }
       if (!sameConfig &&
@@ -11493,7 +11491,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
         next.children,
       );
       final List<MarkdownInlineNode> nextSummary = next.summaryInlines;
-      if (!nextHasAttachment &&
+      if (!hasAttachment &&
           identical(rebound, prevChildren) &&
           prev.span == next.span &&
           prev._summaryFlags == next._summaryFlags &&
@@ -11522,7 +11520,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
         prevChildren,
         next.children,
       );
-      if (!nextHasAttachment &&
+      if (!hasAttachment &&
           identical(rebound, prevChildren) &&
           prev.span == next.span &&
           prev._anchorId == next._anchorId &&
@@ -11548,7 +11546,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
         next.children,
       );
       final List<MarkdownInlineNode> nextCaption = next.captionInlines;
-      if (!nextHasAttachment &&
+      if (!hasAttachment &&
           identical(rebound, prevChildren) &&
           prev.span == next.span &&
           prev.captionPosition == next.captionPosition &&
@@ -11573,7 +11571,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
       );
     case MathBlockNode():
       next as MathBlockNode;
-      if (!nextHasAttachment && prev.span == next.span) {
+      if (!hasAttachment && prev.span == next.span) {
         return prev;
       }
       return MathBlockNode._frozen(
@@ -11629,7 +11627,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
           );
         }
       }
-      if (!nextHasAttachment &&
+      if (!hasAttachment &&
           reboundGroups == null &&
           prev.span == next.span &&
           prev._flagFacts == next._flagFacts &&
@@ -11657,7 +11655,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
         prevChildren,
         next.children,
       );
-      if (!nextHasAttachment &&
+      if (!hasAttachment &&
           identical(rebound, prevChildren) &&
           prev.span == next.span) {
         return prev;
@@ -11690,7 +11688,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
           reboundDefs[i] = rd;
         }
       }
-      if (!nextHasAttachment && reboundDefs == null && prev.span == next.span) {
+      if (!hasAttachment && reboundDefs == null && prev.span == next.span) {
         return prev;
       }
       final List<FootnoteDefinitionNode> finalDefs = _toUniformFrozenList(
