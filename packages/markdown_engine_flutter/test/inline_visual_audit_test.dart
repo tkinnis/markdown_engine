@@ -350,11 +350,7 @@ void main() {
           expect(tester.takeException(), isNull);
 
           for (final (String paragraphNeedle, String spanNeedle)
-              in const <(String, String)>[
-                ('<kbd a=1 b=2>key', 'key'),
-                ('deep', 'deep'),
-                ('<kbd a=1 b=2>key', '<kbd a=1 b=2>'),
-              ]) {
+              in const <(String, String)>[('key', 'key'), ('deep', 'deep')]) {
             final RenderParagraph rp = _findParagraphContaining(
               tester,
               paragraphNeedle,
@@ -383,6 +379,16 @@ void main() {
             );
             expect(rect.width, greaterThan(0.0), reason: spanNeedle);
             expect(rect.height, greaterThan(0.0), reason: spanNeedle);
+          }
+          // Past maxHtmlInlineDepth an element is not drawn and its tags
+          // are not drawn as text.
+          for (final RenderObject ro in _uniqueRenderObjects(tester)) {
+            if (ro is RenderParagraph) {
+              expect(
+                ro.text.toPlainText(includeSemanticsLabels: false),
+                isNot(contains('<kbd')),
+              );
+            }
           }
         },
       );

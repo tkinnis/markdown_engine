@@ -59,7 +59,8 @@ void main() {
     (WidgetTester tester) async {
       _mockClipboard();
       // Markdown emphasis to maxNestingDepth, keys to maxHtmlInlineDepth
-      // inside it, then 20,000 more keys that are kept as text.
+      // inside it, then 20,000 more keys past the bound, which are not drawn
+      // and whose tags are not drawn as text.
       final String source =
           '${'*a <kbd a=1>' * 70}${'<kbd a=1>' * 20000}x${'</kbd> a*' * 70}';
       const MarkdownOptions options = MarkdownOptions.githubComment();
@@ -85,7 +86,8 @@ void main() {
       final String expected = const MarkdownEngine()
           .parse(source, options: options)
           .toPlainText(style: MarkdownTextStyle.rendered);
-      expect(expected, contains('<kbd a=1>x'));
+      expect(expected, contains(' x '));
+      expect(expected, isNot(contains('<kbd')));
       expect(await _selectAllCopy(tester, focus), expected);
       expect(tester.takeException(), isNull);
     },

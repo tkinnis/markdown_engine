@@ -4807,9 +4807,11 @@ Paragraph note[^1] and multi-block note[^2].
           );
           await tester.pumpAndSettle();
           expect(tester.takeException(), isNull, reason: '$opt');
+          // `<center>` is a block element, so it splits the paragraph that
+          // holds it: its escaped `<script>` draws alone, as in the HTML block.
           expect(
             find.text('<script>alert(1)</script>'),
-            findsOneWidget,
+            findsNWidgets(2),
             reason: '$opt',
           );
           expect(
