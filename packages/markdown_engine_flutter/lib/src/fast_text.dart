@@ -84,6 +84,7 @@ import 'shifted_runs.dart'
         shiftedCaretDy,
         shiftedRegionAt,
         unshift;
+import 'table_span_layout.dart' show RenderMarkdownTableUnit;
 import 'text_layout.dart'
     show
         MarkdownTextLayout,
@@ -7562,7 +7563,9 @@ final class _ShrinkToFitOverflowPolicy extends _OverflowWidthPolicy {
         overflows: overflows,
       );
     }
-    final double minC = child.getMinIntrinsicWidth(double.infinity);
+    final double minC = child is RenderMarkdownTableUnit
+        ? child.gridMinIntrinsicWidth(double.infinity)
+        : child.getMinIntrinsicWidth(double.infinity);
     final double layoutWidth = math.max(availableWidth, minC);
     final bool overflows =
         horizontalOverflowExtent(minC + horizontalPadding, parent.maxWidth) >

@@ -1236,3 +1236,391 @@ final class RenderMarkdownTable extends RenderBox
     }
   }
 }
+
+/// Placement metadata for a single caption child inside [MarkdownTableUnit].
+@immutable
+final class MarkdownTableCaption {
+  /// Creates a [MarkdownTableCaption].
+  const MarkdownTableCaption({
+    required this.drawsLine,
+    required this.bottomSpacing,
+    required this.child,
+  }) : assert(bottomSpacing >= 0.0);
+
+  /// Whether this caption draws visible content.
+  final bool drawsLine;
+
+  /// Vertical gap inserted below this caption when [drawsLine] is `true` and
+  /// another drawing caption or the table grid follows.
+  final double bottomSpacing;
+
+  /// Caption subtree widget.
+  final Widget child;
+}
+
+final class _TableUnitParentData extends ContainerBoxParentData<RenderBox> {
+  bool isGrid = false;
+  bool drawsLine = false;
+  double bottomSpacing = 0.0;
+}
+
+final class _TableUnitSlot extends ParentDataWidget<_TableUnitParentData> {
+  const _TableUnitSlot({
+    required this.isGrid,
+    required this.drawsLine,
+    required this.bottomSpacing,
+    required super.child,
+  });
+
+  final bool isGrid;
+  final bool drawsLine;
+  final double bottomSpacing;
+
+  @override
+  void applyParentData(RenderObject renderObject) {
+    final _TableUnitParentData pd =
+        renderObject.parentData! as _TableUnitParentData;
+    if (pd.isGrid != isGrid ||
+        pd.drawsLine != drawsLine ||
+        pd.bottomSpacing != bottomSpacing) {
+      pd.isGrid = isGrid;
+      pd.drawsLine = drawsLine;
+      pd.bottomSpacing = bottomSpacing;
+      final RenderObject? parent = renderObject.parent;
+      if (parent is RenderObject) {
+        parent.markNeedsLayout();
+      }
+    }
+  }
+
+  @override
+  Type get debugTypicalAncestorWidgetClass => MarkdownTableUnit;
+}
+
+/// Table unit pairing zero or more centred `<caption>` children above an
+/// optional [MarkdownTable] grid inside a `shrinkToFit` horizontal overflow
+/// container.
+final class MarkdownTableUnit extends MultiChildRenderObjectWidget {
+  /// Creates a [MarkdownTableUnit].
+  MarkdownTableUnit({
+    super.key,
+    required List<MarkdownTableCaption> captions,
+    Widget? table,
+  }) : super(
+         children: <Widget>[
+           for (final MarkdownTableCaption caption in captions)
+             _TableUnitSlot(
+               isGrid: false,
+               drawsLine: caption.drawsLine,
+               bottomSpacing: caption.drawsLine ? caption.bottomSpacing : 0.0,
+               child: caption.child,
+             ),
+           if (table != null)
+             _TableUnitSlot(
+               isGrid: true,
+               drawsLine: true,
+               bottomSpacing: 0.0,
+               child: table,
+             ),
+         ],
+       );
+
+  @override
+  RenderMarkdownTableUnit createRenderObject(BuildContext context) =>
+      RenderMarkdownTableUnit();
+}
+
+/// Render object implementing CSS 2.1 §17.4 caption-and-grid sizing for
+/// [MarkdownTableUnit].
+///
+/// The unit width is `max(gridWidth, min(captionMinContentWidth, available))`
+/// when constrained by a finite `maxWidth`, and `max(gridWidth, captionMin)`
+/// when unbounded. Its intrinsic widths follow CSS 2.1 §17.4:
+/// `min = max(gridMin, captionMin)` and `max = max(gridMax, captionMin)` so a
+/// multi-word caption never stretches a narrow table past the caption's own
+/// min-content width.
+final class RenderMarkdownTableUnit extends RenderBox
+    with
+        ContainerRenderObjectMixin<RenderBox, _TableUnitParentData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, _TableUnitParentData> {
+  /// Creates a [RenderMarkdownTableUnit].
+  RenderMarkdownTableUnit();
+
+  @override
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _TableUnitParentData) {
+      child.parentData = _TableUnitParentData();
+    }
+  }
+
+  RenderBox? get _gridChild {
+    final RenderBox? last = lastChild;
+    if (last != null && (last.parentData! as _TableUnitParentData).isGrid) {
+      return last;
+    }
+    RenderBox? child = firstChild;
+    while (child != null) {
+      final _TableUnitParentData pd = child.parentData! as _TableUnitParentData;
+      if (pd.isGrid) {
+        return child;
+      }
+      child = pd.nextSibling;
+    }
+    return null;
+  }
+
+  double _maxCaptionMinIntrinsicWidth(double height) {
+    double maxW = 0.0;
+    RenderBox? child = firstChild;
+    while (child != null) {
+      final _TableUnitParentData pd = child.parentData! as _TableUnitParentData;
+      if (!pd.isGrid && pd.drawsLine) {
+        final double w = child.getMinIntrinsicWidth(height);
+        if (w > maxW) {
+          maxW = w;
+        }
+      }
+      child = pd.nextSibling;
+    }
+    return maxW;
+  }
+
+  /// Returns the minimum intrinsic width of the table grid child alone, or
+  /// `0.0` when this unit has no grid child.
+  ///
+  /// Used by the `shrinkToFit` overflow policy so only a grid whose min-content
+  /// width exceeds the viewport scrolls horizontally, while a long unbroken
+  /// caption over a narrow grid wraps at the available width.
+  double gridMinIntrinsicWidth(double height) =>
+      _gridChild?.getMinIntrinsicWidth(height) ?? 0.0;
+
+  @override
+  double computeMinIntrinsicWidth(double height) {
+    final double gridMin = gridMinIntrinsicWidth(height);
+    final double captionMin = _maxCaptionMinIntrinsicWidth(height);
+    return math.max(gridMin, captionMin);
+  }
+
+  @override
+  double computeMaxIntrinsicWidth(double height) {
+    final double gridMax = _gridChild?.getMaxIntrinsicWidth(height) ?? 0.0;
+    final double captionMin = _maxCaptionMinIntrinsicWidth(height);
+    return math.max(gridMax, captionMin);
+  }
+
+  double _resolveUnitWidthForWidth(double width) {
+    final RenderBox? grid = _gridChild;
+    double gridW = 0.0;
+    if (grid != null) {
+      final double gridMax = grid.getMaxIntrinsicWidth(double.infinity);
+      if (!width.isFinite || gridMax <= width) {
+        gridW = gridMax;
+      } else {
+        final double gridMin = grid.getMinIntrinsicWidth(double.infinity);
+        gridW = math.max(gridMin, width);
+      }
+    }
+    if (!width.isFinite) {
+      return math.max(gridW, _maxCaptionMinIntrinsicWidth(double.infinity));
+    }
+    if (gridW >= width) {
+      return gridW;
+    }
+    return math.max(
+      gridW,
+      math.min(_maxCaptionMinIntrinsicWidth(double.infinity), width),
+    );
+  }
+
+  double _computeIntrinsicHeight(double width, {required bool max}) {
+    final double unitWidth = _resolveUnitWidthForWidth(width);
+    double totalHeight = 0.0;
+    RenderBox? child = firstChild;
+    while (child != null) {
+      final _TableUnitParentData pd = child.parentData! as _TableUnitParentData;
+      totalHeight += max
+          ? child.getMaxIntrinsicHeight(unitWidth)
+          : child.getMinIntrinsicHeight(unitWidth);
+      if (!pd.isGrid && pd.drawsLine) {
+        totalHeight += pd.bottomSpacing;
+      }
+      child = pd.nextSibling;
+    }
+    return totalHeight;
+  }
+
+  @override
+  double computeMinIntrinsicHeight(double width) =>
+      _computeIntrinsicHeight(width, max: false);
+
+  @override
+  double computeMaxIntrinsicHeight(double width) =>
+      _computeIntrinsicHeight(width, max: true);
+
+  double _resolveUnitWidthForConstraints(
+    BoxConstraints constraints,
+    double gridWidth,
+  ) {
+    final double rawUnitWidth;
+    if (!constraints.maxWidth.isFinite) {
+      rawUnitWidth = math.max(
+        gridWidth,
+        _maxCaptionMinIntrinsicWidth(double.infinity),
+      );
+    } else if (gridWidth >= constraints.maxWidth) {
+      rawUnitWidth = gridWidth;
+    } else {
+      rawUnitWidth = math.max(
+        gridWidth,
+        math.min(
+          _maxCaptionMinIntrinsicWidth(double.infinity),
+          constraints.maxWidth,
+        ),
+      );
+    }
+    return constraints.constrainWidth(rawUnitWidth);
+  }
+
+  @override
+  Size computeDryLayout(BoxConstraints constraints) {
+    final RenderBox? grid = _gridChild;
+    Size gridSize = Size.zero;
+    if (grid != null) {
+      gridSize = grid.getDryLayout(
+        BoxConstraints(minWidth: 0.0, maxWidth: constraints.maxWidth),
+      );
+    }
+    final double unitWidth = _resolveUnitWidthForConstraints(
+      constraints,
+      gridSize.width,
+    );
+    if (grid != null && unitWidth > gridSize.width) {
+      gridSize = grid.getDryLayout(BoxConstraints.tightFor(width: unitWidth));
+    }
+    double totalHeight = 0.0;
+    RenderBox? child = firstChild;
+    while (child != null) {
+      final _TableUnitParentData pd = child.parentData! as _TableUnitParentData;
+      if (pd.isGrid) {
+        totalHeight += gridSize.height;
+      } else {
+        totalHeight += child
+            .getDryLayout(BoxConstraints.tightFor(width: unitWidth))
+            .height;
+        if (pd.drawsLine) {
+          totalHeight += pd.bottomSpacing;
+        }
+      }
+      child = pd.nextSibling;
+    }
+    return constraints.constrain(Size(unitWidth, totalHeight));
+  }
+
+  @override
+  double? computeDryBaseline(
+    BoxConstraints constraints,
+    TextBaseline baseline,
+  ) {
+    final RenderBox? grid = _gridChild;
+    Size gridSize = Size.zero;
+    if (grid != null) {
+      gridSize = grid.getDryLayout(
+        BoxConstraints(minWidth: 0.0, maxWidth: constraints.maxWidth),
+      );
+    }
+    final double unitWidth = _resolveUnitWidthForConstraints(
+      constraints,
+      gridSize.width,
+    );
+    double y = 0.0;
+    RenderBox? child = firstChild;
+    while (child != null) {
+      final _TableUnitParentData pd = child.parentData! as _TableUnitParentData;
+      final BoxConstraints childConstraints = pd.isGrid
+          ? (unitWidth > gridSize.width
+                ? BoxConstraints.tightFor(width: unitWidth)
+                : BoxConstraints(minWidth: 0.0, maxWidth: constraints.maxWidth))
+          : BoxConstraints.tightFor(width: unitWidth);
+      final double? childBaseline = child.getDryBaseline(
+        childConstraints,
+        baseline,
+      );
+      if (childBaseline != null) {
+        return y + childBaseline;
+      }
+      if (pd.isGrid) {
+        y += unitWidth > gridSize.width
+            ? child.getDryLayout(childConstraints).height
+            : gridSize.height;
+      } else {
+        y += child.getDryLayout(childConstraints).height;
+        if (pd.drawsLine) {
+          y += pd.bottomSpacing;
+        }
+      }
+      child = pd.nextSibling;
+    }
+    return null;
+  }
+
+  @override
+  void performLayout() {
+    final RenderBox? grid = _gridChild;
+    double gridW = 0.0;
+    if (grid != null) {
+      grid.layout(
+        BoxConstraints(minWidth: 0.0, maxWidth: constraints.maxWidth),
+        parentUsesSize: true,
+      );
+      gridW = grid.size.width;
+    }
+
+    final double unitWidth = _resolveUnitWidthForConstraints(
+      constraints,
+      gridW,
+    );
+    if (grid != null && unitWidth > gridW) {
+      grid.layout(
+        BoxConstraints.tightFor(width: unitWidth),
+        parentUsesSize: true,
+      );
+    }
+
+    double y = 0.0;
+    RenderBox? child = firstChild;
+    while (child != null) {
+      final _TableUnitParentData pd = child.parentData! as _TableUnitParentData;
+      if (pd.isGrid) {
+        final double dx = math.max(0.0, (unitWidth - child.size.width) * 0.5);
+        pd.offset = Offset(dx, y);
+        y += child.size.height;
+      } else {
+        child.layout(
+          BoxConstraints.tightFor(width: unitWidth),
+          parentUsesSize: true,
+        );
+        pd.offset = Offset(0.0, y);
+        y += child.size.height;
+        if (pd.drawsLine) {
+          y += pd.bottomSpacing;
+        }
+      }
+      child = pd.nextSibling;
+    }
+
+    size = constraints.constrain(Size(unitWidth, y));
+  }
+
+  @override
+  double? computeDistanceToActualBaseline(TextBaseline baseline) =>
+      defaultComputeDistanceToFirstActualBaseline(baseline);
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
+      defaultHitTestChildren(result, position: position);
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    defaultPaint(context, offset);
+  }
+}

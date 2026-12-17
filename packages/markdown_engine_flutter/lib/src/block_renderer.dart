@@ -5067,15 +5067,22 @@ Widget _buildTable(
       ? grid.columnCount
       : tableColumnCount(node);
   final MarkdownTableMetrics tm = theme.tableMetrics;
+  final MarkdownRenderEnvironment? env = renderContext.environment;
+  final TextDirection resolvedDirection =
+      env?.textDirection ??
+      Directionality.maybeOf(context) ??
+      TextDirection.ltr;
 
-  List<Widget>? captionWidgets;
+  List<MarkdownTableCaption>? captionItems;
   if (captions.isNotEmpty) {
-    final TextStyle captionStyle = theme
-        .bodyTextStyle(color: theme.muted)
-        .copyWith(fontSize: theme.fontSize * tm.captionFontScale);
-    final Object? captionSelectionToken = _selectionTokenOf(
-      node,
-      renderContext,
+    final MarkdownThemeData captionTheme = markdownContainerTheme(
+      theme,
+      foreground: theme.muted,
+      fontSize: theme.fontSize * tm.captionFontScale,
+    );
+    final MarkdownBlockRenderContext captionContext = renderContext.copyWith(
+      theme: captionTheme,
+      textAlign: TextAlign.center,
     );
     final List<bool> captionDraws = List<bool>.filled(captions.length, false);
     int lastDrawingCaption = -1;
@@ -5097,63 +5104,35 @@ Widget _buildTable(
         lastDrawingCaption = i;
       }
     }
-    final EdgeInsets captionPadding = tm.captionBottomSpacing == 6.0
-        ? const EdgeInsets.only(bottom: 6.0)
-        : EdgeInsets.only(bottom: tm.captionBottomSpacing);
-    captionWidgets = <Widget>[];
-    for (int i = 0; i < captions.length; i++) {
-      final List<MarkdownBlockNode> cap = captions[i];
-      final Widget capWidget = cap.length == 1 && cap.first is ParagraphNode
-          ? buildFastOrRichInlineText(
-              context,
-              nodes: (cap.first as ParagraphNode).children,
-              baseStyle: captionStyle,
-              theme: theme,
-              delegates: renderContext.delegates,
-              urlPolicy: renderContext.urlPolicy,
-              controller: renderContext.controller,
-              textAlign: TextAlign.center,
-              remoteImagesApproved: renderContext.remoteImagesApproved,
-              onRequestLoadRemoteImages:
-                  renderContext.onRequestLoadRemoteImages,
-              environment: renderContext.environment,
-              positionSpan: renderContext.inlinePositionSpan,
-              resolveHtml: renderContext.resolveHtml,
-              lowercaseAuthorIds: renderContext.lowercaseAuthorIds,
-              softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
-              selectionToken: captionSelectionToken,
-            )
-          : DefaultTextStyle.merge(
-              style: captionStyle,
-              textAlign: TextAlign.center,
-              child: _buildBlockColumn(
-                context,
-                cap,
-                renderContext.copyWith(textAlign: TextAlign.center),
-                spacing: theme.blockSpacing,
-              ),
-            );
-      final bool addBottomSpace =
-          captionDraws[i] && (columnCount > 0 || i < lastDrawingCaption);
-      captionWidgets.add(
-        addBottomSpace
-            ? Padding(padding: captionPadding, child: capWidget)
-            : capWidget,
-      );
-    }
+    captionItems = <MarkdownTableCaption>[
+      for (int i = 0; i < captions.length; i++)
+        MarkdownTableCaption(
+          drawsLine: captionDraws[i],
+          bottomSpacing:
+              captionDraws[i] && (columnCount > 0 || i < lastDrawingCaption)
+              ? tm.captionBottomSpacing
+              : 0.0,
+          child: _buildBlockColumn(
+            context,
+            captions[i],
+            captionContext,
+            spacing: theme.blockSpacing,
+            crossAxisAlignment: CrossAxisAlignment.center,
+          ),
+        ),
+    ];
   }
 
   if (columnCount == 0) {
-    if (captionWidgets == null) {
+    if (captionItems == null) {
       return const SizedBox.shrink();
     }
-    if (captionWidgets.length == 1) {
-      return captionWidgets.single;
-    }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      mainAxisSize: MainAxisSize.min,
-      children: captionWidgets,
+    return tableOverflowBox(
+      textDirection: resolvedDirection,
+      theme: theme,
+      showScrollbar: renderContext.renderOptions.horizontalScrollbar,
+      focusBorderRadius: tm.borderRadius,
+      child: MarkdownTableUnit(captions: captionItems),
     );
   }
 
@@ -5181,7 +5160,6 @@ Widget _buildTable(
         );
   final double minColW = tm.minColumnWidth;
   final double? fastMinW = minColW > cellPadding.horizontal ? minColW : null;
-  final MarkdownRenderEnvironment? env = renderContext.environment;
   final int? headingLevel = renderContext.inheritedHeadingLevel;
   final TextStyle baseBody = headingLevel != null
       ? theme.headingTextStyle(headingLevel)
@@ -5341,11 +5319,6 @@ Widget _buildTable(
     );
   }
 
-  final TextDirection resolvedDirection =
-      env?.textDirection ??
-      Directionality.maybeOf(context) ??
-      TextDirection.ltr;
-
   final List<MarkdownTableCell> tableCells = <MarkdownTableCell>[];
   int rowIndex = 0;
 
@@ -5470,60 +5443,54 @@ Widget _buildTable(
     cells: tableCells,
   );
 
+  final Widget unitWidget = captionItems == null
+      ? tableWidget
+      : MarkdownTableUnit(captions: captionItems, table: tableWidget);
+
   final Widget overflowBox = tableOverflowBox(
     textDirection: resolvedDirection,
     theme: theme,
     showScrollbar: renderContext.renderOptions.horizontalScrollbar,
     focusBorderRadius: tm.borderRadius,
-    child: tableWidget,
+    child: unitWidget,
   );
 
   final int omitted = node.omittedRowCount;
-  final Widget gridWidget;
   if (omitted <= 0) {
-    gridWidget = overflowBox;
-  } else {
-    final String noticeText =
-        '… $omitted more ${omitted == 1 ? 'row' : 'rows'} omitted';
-    final TextStyle noticeStyle = theme
-        .bodyTextStyle(color: theme.muted)
-        .copyWith(fontSize: theme.fontSize * tm.captionFontScale);
-    final TextStyle effectiveNoticeStyle =
-        env?.resolveTextStyle(noticeStyle) ??
-        DefaultTextStyle.of(context).style.merge(noticeStyle);
-    final TextScaler resolvedTextScaler =
-        env?.textScaler ?? MediaQuery.textScalerOf(context);
-    final Locale? resolvedLocale =
-        env?.locale ?? Localizations.maybeLocaleOf(context);
-    gridWidget = Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      mainAxisSize: MainAxisSize.min,
-      children: <Widget>[
-        overflowBox,
-        Padding(
-          padding: EdgeInsets.only(top: tm.captionBottomSpacing),
-          child: FastMarkdownText(
-            span: TextSpan(text: noticeText, style: effectiveNoticeStyle),
-            plainText: noticeText,
-            effectiveStyle: effectiveNoticeStyle,
-            resolvedTextAlign: TextAlign.start,
-            resolvedTextDirection: resolvedDirection,
-            resolvedTextScaler: resolvedTextScaler,
-            resolvedLocale: resolvedLocale,
-            selectionRegistrar: null,
-            findable: false,
-          ),
-        ),
-      ],
-    );
+    return overflowBox;
   }
-  if (captionWidgets == null) {
-    return gridWidget;
-  }
+  final String noticeText =
+      '… $omitted more ${omitted == 1 ? 'row' : 'rows'} omitted';
+  final TextStyle noticeStyle = theme
+      .bodyTextStyle(color: theme.muted)
+      .copyWith(fontSize: theme.fontSize * tm.captionFontScale);
+  final TextStyle effectiveNoticeStyle =
+      env?.resolveTextStyle(noticeStyle) ??
+      DefaultTextStyle.of(context).style.merge(noticeStyle);
+  final TextScaler resolvedTextScaler =
+      env?.textScaler ?? MediaQuery.textScalerOf(context);
+  final Locale? resolvedLocale =
+      env?.locale ?? Localizations.maybeLocaleOf(context);
   return Column(
-    crossAxisAlignment: CrossAxisAlignment.stretch,
+    crossAxisAlignment: CrossAxisAlignment.start,
     mainAxisSize: MainAxisSize.min,
-    children: <Widget>[...captionWidgets, gridWidget],
+    children: <Widget>[
+      overflowBox,
+      Padding(
+        padding: EdgeInsets.only(top: tm.captionBottomSpacing),
+        child: FastMarkdownText(
+          span: TextSpan(text: noticeText, style: effectiveNoticeStyle),
+          plainText: noticeText,
+          effectiveStyle: effectiveNoticeStyle,
+          resolvedTextAlign: TextAlign.start,
+          resolvedTextDirection: resolvedDirection,
+          resolvedTextScaler: resolvedTextScaler,
+          resolvedLocale: resolvedLocale,
+          selectionRegistrar: null,
+          findable: false,
+        ),
+      ),
+    ],
   );
 }
 

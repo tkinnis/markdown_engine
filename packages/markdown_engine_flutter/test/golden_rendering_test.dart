@@ -16,7 +16,7 @@ import 'package:markdown_engine_flutter/src/block_anchor_registry.dart'
 import 'package:markdown_engine_flutter/src/built_in_mermaid.dart'
     show BuiltInMermaidDiagram, debugExpandedMermaidSurfaceKey;
 import 'package:markdown_engine_flutter/src/table_span_layout.dart'
-    show MarkdownTable;
+    show MarkdownTable, MarkdownTableUnit;
 import 'package:tex_math_flutter/tex_math_flutter.dart'
     show TexMath, TexMathErrorWidget;
 import 'package:vector_graphics/vector_graphics.dart' show VectorGraphic;
@@ -587,6 +587,53 @@ const String _mermaidViewerCompactMarkdown = '''
 flowchart LR
   N0 --> N1 --> N2 --> N3 --> N4 --> N5 --> N6 --> N7 --> N8 --> N9
 ```
+''';
+
+const String _htmlTablesAndListsGoldenMarkdown = '''
+# HTML Tables, Captions & Mixed-Tightness Lists
+
+<table>
+  <caption>Quarterly feature rollout summary</caption>
+  <thead>
+    <tr>
+      <th>Track</th>
+      <th colspan="2">Deliverables</th>
+      <th>Status</th>
+    </tr>
+  </thead>
+  <tbody>
+    <tr>
+      <td rowspan="2">Core Layout</td>
+      <td colspan="2">
+        <p>Automatic column widths with multi-row cells.</p>
+        <ul>
+          <li>Two-pass row height distribution</li>
+          <li>Starting-row slot fill without interior borders</li>
+        </ul>
+      </td>
+      <td>Ready</td>
+    </tr>
+    <tr>
+      <td>Block Cells</td>
+      <td><pre><code>tableOverflowBox(shrinkToFit)</code></pre></td>
+      <td>Verified</td>
+    </tr>
+    <tr>
+      <td>Captions</td>
+      <td colspan="2">Centred inside the table unit directly above the grid.</td>
+      <td>Active</td>
+    </tr>
+  </tbody>
+</table>
+
+## Mixed-Tightness HTML List
+
+<ul>
+  <li><p>First loose paragraph item with paragraph spacing.</p></li>
+  <li>Second tight bare item directly below the loose item.</li>
+  <li>Third tight bare item spaced tightly from the second.</li>
+  <li><p>Fourth loose paragraph item restoring paragraph spacing.</p></li>
+</ul>
 ''';
 
 Future<void> _expectMermaidViewerGolden(
@@ -1238,6 +1285,62 @@ void main() {
         // pixel by pixel in block_decorations_test.dart.
       });
     }
+  });
+
+  group('HTML tables with rowspan, block cells, captions, and mixed-tightness '
+      'lists', () {
+    const MarkdownOptions github = MarkdownOptions.github();
+    final MarkdownOptions options = github.copyWith(
+      htmlTagSet: MarkdownHtmlTagSet.engine,
+    );
+
+    testWidgets('html_tables_and_lists_light', (WidgetTester tester) async {
+      // Mutation that must redden this golden: omit rowspan slot fill or
+      // interior border suppression, flatten block cells, detach the caption
+      // from MarkdownTableUnit, or apply uniform list-level spacing to the
+      // mixed-tightness HTML list.
+      addTearDown(MarkdownBuiltInRenderers.clearCaches);
+      addTearDown(MarkdownBuiltInRenderers.dispose);
+
+      await _pumpGoldenDocument(
+        tester,
+        markdown: _htmlTablesAndListsGoldenMarkdown,
+        viewportSize: const Size(860.0, 980.0),
+        isDark: false,
+        options: options,
+      );
+
+      expect(find.byType(MarkdownTableUnit), findsOneWidget);
+      expect(find.byType(MarkdownTable), findsOneWidget);
+      await _expectGolden(
+        find.byKey(const Key('golden-root')),
+        'goldens/html_tables_and_lists_light.png',
+      );
+    });
+
+    testWidgets('html_tables_and_lists_dark', (WidgetTester tester) async {
+      // Mutation that must redden this golden: omit rowspan slot fill or
+      // interior border suppression, flatten block cells, detach the caption
+      // from MarkdownTableUnit, or apply uniform list-level spacing to the
+      // mixed-tightness HTML list.
+      addTearDown(MarkdownBuiltInRenderers.clearCaches);
+      addTearDown(MarkdownBuiltInRenderers.dispose);
+
+      await _pumpGoldenDocument(
+        tester,
+        markdown: _htmlTablesAndListsGoldenMarkdown,
+        viewportSize: const Size(860.0, 980.0),
+        isDark: true,
+        options: options,
+      );
+
+      expect(find.byType(MarkdownTableUnit), findsOneWidget);
+      expect(find.byType(MarkdownTable), findsOneWidget);
+      await _expectGolden(
+        find.byKey(const Key('golden-root')),
+        'goldens/html_tables_and_lists_dark.png',
+      );
+    });
   });
 }
 

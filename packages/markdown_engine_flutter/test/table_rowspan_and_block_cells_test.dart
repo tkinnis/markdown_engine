@@ -30,11 +30,16 @@ import 'package:markdown_engine_flutter/src/controller.dart'
 import 'package:markdown_engine_flutter/src/design_values.dart'
     show bodyRunFontWeight, tableHeaderFontWeight;
 import 'package:markdown_engine_flutter/src/fast_text.dart'
-    show FastMarkdownText, RenderMarkdownParagraph;
+    show FastMarkdownText, RenderHorizontalOverflowBox, RenderMarkdownParagraph;
 import 'package:markdown_engine_flutter/src/list_bullet.dart'
     show MarkdownListBullet;
 import 'package:markdown_engine_flutter/src/table_span_layout.dart'
-    show MarkdownTable, MarkdownTableCell, RenderMarkdownTable;
+    show
+        MarkdownTable,
+        MarkdownTableCell,
+        MarkdownTableUnit,
+        RenderMarkdownTable,
+        RenderMarkdownTableUnit;
 
 typedef _Line = ({Offset p1, Offset p2});
 typedef _PaintedRect = ({Rect rect, Color color});
@@ -1988,6 +1993,633 @@ void main() {
             ], reason: 'table "$key" span shifted by +2 (targets=$targets)');
           }
         }
+      },
+    );
+  });
+
+  group('MarkdownTableUnit caption centering, scrolling, intrinsics, and '
+      'multiple captions', () {
+    const MarkdownOptions github = MarkdownOptions.github();
+    final MarkdownOptions options = github.copyWith(
+      htmlTagSet: MarkdownHtmlTagSet.engine,
+    );
+    const MarkdownThemeData theme = MarkdownThemeData.light();
+
+    testWidgets(
+      'narrow captioned table centres its caption over the table at the start '
+      'edge in LTR and RTL at 900 px, and uncaptioned tables mount no unit',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(960.0, 600.0);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        const String html =
+            '<table>\n'
+            '  <caption>Centred table caption</caption>\n'
+            '  <thead><tr><th>Col Alpha</th><th>Col Beta</th></tr></thead>\n'
+            '  <tbody><tr><td>One</td><td>Two</td></tr></tbody>\n'
+            '</table>\n';
+
+        for (final TextDirection dir in const <TextDirection>[
+          TextDirection.ltr,
+          TextDirection.rtl,
+        ]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: Directionality(
+                  textDirection: dir,
+                  child: Align(
+                    alignment: Alignment.topLeft,
+                    child: SizedBox(
+                      width: 900.0,
+                      child: MarkdownView(
+                        html,
+                        key: ValueKey<TextDirection>(dir),
+                        options: options,
+                        theme: theme,
+                        padding: EdgeInsets.zero,
+                        scrollable: false,
+                        selectable: false,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(tester.takeException(), isNull);
+
+          expect(find.byType(MarkdownTableUnit), findsOneWidget);
+          final RenderHorizontalOverflowBox overflowBox = tester
+              .renderObject<RenderHorizontalOverflowBox>(
+                find.byType(MarkdownHorizontalOverflowBox),
+              );
+          expect(overflowBox.isOverflowing, isFalse, reason: 'no scroll $dir');
+
+          final Rect tableRect = tester.getRect(find.byType(MarkdownTable));
+          final Rect captionRect = tester.getRect(
+            find.text('Centred table caption'),
+          );
+          expect(
+            captionRect.center.dx,
+            closeTo(tableRect.center.dx, 0.5),
+            reason: 'caption centre equals table centre in $dir',
+          );
+          expect(
+            tableRect.top - captionRect.bottom,
+            closeTo(theme.tableMetrics.captionBottomSpacing, 0.5),
+            reason: 'caption spacing in $dir',
+          );
+          expect(tableRect.width, lessThan(900.0));
+          if (dir == TextDirection.ltr) {
+            expect(tableRect.left, closeTo(0.0, 0.5));
+          } else {
+            expect(tableRect.right, closeTo(900.0, 0.5));
+          }
+        }
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: 900.0,
+                  child: MarkdownView(
+                    '<table><tr><td>A</td><td>B</td></tr></table>\n',
+                    options: options,
+                    theme: theme,
+                    padding: EdgeInsets.zero,
+                    scrollable: false,
+                    selectable: false,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        expect(find.byType(MarkdownTableUnit), findsNothing);
+        expect(find.byType(MarkdownTable), findsOneWidget);
+      },
+    );
+
+    testWidgets(
+      'at 420 px a wide unbreakable captioned grid scrolls sideways with '
+      'caption centred over the full grid width in LTR and RTL',
+      (WidgetTester tester) async {
+        // Mutation: cap the whole unit at availableWidth even when
+        // gridMin > availableWidth (overflowBox.isOverflowing becomes false
+        // and tableRect.width <= 420, red).
+        tester.view.physicalSize = const Size(480.0, 600.0);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        const String wideGridHtml =
+            '<table>\n'
+            '  <caption>Wide grid caption</caption>\n'
+            '  <thead><tr>'
+            '<th>UnbreakableCol1</th><th>UnbreakableCol2</th>'
+            '<th>UnbreakableCol3</th><th>UnbreakableCol4</th>'
+            '<th>UnbreakableCol5</th><th>UnbreakableCol6</th>'
+            '</tr></thead>\n'
+            '  <tbody><tr>'
+            '<td>ValOne111</td><td>ValTwo222</td><td>ValThr333</td>'
+            '<td>ValFou444</td><td>ValFiv555</td><td>ValSix666</td>'
+            '</tr></tbody>\n'
+            '</table>\n';
+
+        for (final TextDirection dir in const <TextDirection>[
+          TextDirection.ltr,
+          TextDirection.rtl,
+        ]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: Directionality(
+                  textDirection: dir,
+                  child: Align(
+                    alignment: Alignment.topLeft,
+                    child: SizedBox(
+                      width: 420.0,
+                      child: MarkdownView(
+                        wideGridHtml,
+                        key: ValueKey<TextDirection>(dir),
+                        options: options,
+                        theme: theme,
+                        padding: EdgeInsets.zero,
+                        scrollable: false,
+                        selectable: false,
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(tester.takeException(), isNull);
+
+          final RenderHorizontalOverflowBox overflowBox = tester
+              .renderObject<RenderHorizontalOverflowBox>(
+                find.byType(MarkdownHorizontalOverflowBox),
+              );
+          expect(
+            overflowBox.isOverflowing,
+            isTrue,
+            reason: 'wide grid must scroll in $dir',
+          );
+
+          final Rect tableRect = tester.getRect(find.byType(MarkdownTable));
+          final Rect captionRect = tester.getRect(
+            find.text('Wide grid caption'),
+          );
+          expect(tableRect.width, greaterThan(420.0));
+          expect(captionRect.width, closeTo(tableRect.width, 0.5));
+          expect(
+            captionRect.center.dx,
+            closeTo(tableRect.center.dx, 0.5),
+            reason: 'caption stays centred over full scrolling grid in $dir',
+          );
+        }
+      },
+    );
+
+    testWidgets(
+      'at 420 px a narrow grid with an unbroken long caption wraps at 420 px '
+      'without scrolling, and a multi-word caption never widens max-content '
+      'past caption min-content',
+      (WidgetTester tester) async {
+        // Mutations:
+        // (a) Read child.getMinIntrinsicWidth instead of
+        //     gridMinIntrinsicWidth in _ShrinkToFitOverflowPolicy.resolve
+        //     (narrow grid with unbroken caption scrolls past 420 px, red).
+        // (b) Return max(gridMax, captionMax) from
+        //     RenderMarkdownTableUnit.computeMaxIntrinsicWidth (violates
+        //     CSS 2.1 section 17.4 and stretches max-content to the
+        //     unwrapped multi-word caption length, red).
+        tester.view.physicalSize = const Size(480.0, 1200.0);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final String unbrokenToken = 'Supercalifragilistic' * 4;
+        final String unbrokenHtml =
+            '<table>'
+            '<caption>$unbrokenToken</caption>'
+            '<tr><td>A</td><td>B</td></tr>'
+            '</table>\n';
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: 420.0,
+                  child: MarkdownView(
+                    unbrokenHtml,
+                    options: options,
+                    theme: theme,
+                    padding: EdgeInsets.zero,
+                    scrollable: false,
+                    selectable: false,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        final RenderHorizontalOverflowBox overflowBox = tester
+            .renderObject<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            );
+        final RenderMarkdownTableUnit unit = tester
+            .renderObject<RenderMarkdownTableUnit>(
+              find.byType(MarkdownTableUnit),
+            );
+        expect(overflowBox.isOverflowing, isFalse);
+        expect(unit.size.width, closeTo(420.0, 0.5));
+        expect(unit.getMinIntrinsicWidth(double.infinity), greaterThan(420.0));
+        expect(unit.gridMinIntrinsicWidth(double.infinity), lessThan(200.0));
+
+        final Rect tableRect = tester.getRect(find.byType(MarkdownTable));
+        final Rect captionRect = tester.getRect(find.text(unbrokenToken));
+        expect(tableRect.width, closeTo(420.0, 0.5));
+        expect(captionRect.width, closeTo(420.0, 0.5));
+        expect(captionRect.center.dx, closeTo(tableRect.center.dx, 0.5));
+        expect(
+          captionRect.height,
+          greaterThan(
+            theme.fontSize * theme.tableMetrics.captionFontScale * 1.5,
+          ),
+        );
+
+        final String manyWords = List<String>.filled(30, 'word').join(' ');
+        final String multiWordHtml =
+            '<table>'
+            '<caption>$manyWords</caption>'
+            '<tr><td>A</td><td>B</td></tr>'
+            '</table>\n';
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: 420.0,
+                  child: MarkdownView(
+                    multiWordHtml,
+                    options: options,
+                    theme: theme,
+                    padding: EdgeInsets.zero,
+                    scrollable: false,
+                    selectable: false,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        final RenderHorizontalOverflowBox multiOverflow = tester
+            .renderObject<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            );
+        final RenderMarkdownTableUnit multiUnit = tester
+            .renderObject<RenderMarkdownTableUnit>(
+              find.byType(MarkdownTableUnit),
+            );
+        final RenderMarkdownTable multiTable = tester
+            .renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
+        final double gridMax = multiTable.getMaxIntrinsicWidth(double.infinity);
+        final double capMin = multiUnit.firstChild!.getMinIntrinsicWidth(
+          double.infinity,
+        );
+        final double capMax = multiUnit.firstChild!.getMaxIntrinsicWidth(
+          double.infinity,
+        );
+        expect(capMax, greaterThan(420.0));
+        expect(multiOverflow.isOverflowing, isFalse);
+        expect(
+          multiUnit.getMaxIntrinsicWidth(double.infinity),
+          closeTo(math.max(gridMax, capMin), 0.01),
+        );
+        expect(multiUnit.size.width, lessThan(200.0));
+      },
+    );
+
+    testWidgets(
+      'nested captioned table inside an outer block cell answers intrinsics '
+      'and dry layout cleanly',
+      (WidgetTester tester) async {
+        tester.view.physicalSize = const Size(960.0, 600.0);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        const String nestedHtml =
+            '<table>\n'
+            '  <tr>\n'
+            '    <td>\n'
+            '      <table>\n'
+            '        <caption>Inner caption text</caption>\n'
+            '        <tr><td>In1</td><td>In2</td></tr>\n'
+            '      </table>\n'
+            '    </td>\n'
+            '    <td>Outer sibling</td>\n'
+            '  </tr>\n'
+            '</table>\n';
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: 900.0,
+                  child: MarkdownView(
+                    nestedHtml,
+                    options: options,
+                    theme: theme,
+                    padding: EdgeInsets.zero,
+                    scrollable: false,
+                    selectable: false,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        final Finder unitFinder = find.byType(MarkdownTableUnit);
+        expect(unitFinder, findsOneWidget);
+        final RenderMarkdownTableUnit unit = tester
+            .renderObject<RenderMarkdownTableUnit>(unitFinder);
+        final RenderMarkdownTable innerTable = tester
+            .renderObject<RenderMarkdownTable>(
+              find.descendant(
+                of: unitFinder,
+                matching: find.byType(MarkdownTable),
+              ),
+            );
+        final double gridMin = innerTable.getMinIntrinsicWidth(double.infinity);
+        final double gridMax = innerTable.getMaxIntrinsicWidth(double.infinity);
+        final double capMin = unit.firstChild!.getMinIntrinsicWidth(
+          double.infinity,
+        );
+
+        expect(
+          unit.getMinIntrinsicWidth(double.infinity),
+          closeTo(math.max(gridMin, capMin), 0.01),
+        );
+        expect(
+          unit.getMaxIntrinsicWidth(double.infinity),
+          closeTo(math.max(gridMax, capMin), 0.01),
+        );
+        expect(
+          unit.gridMinIntrinsicWidth(double.infinity),
+          closeTo(gridMin, 0.01),
+        );
+
+        final double w = unit.size.width;
+        expect(unit.getMinIntrinsicHeight(w), closeTo(unit.size.height, 0.5));
+        expect(unit.getMaxIntrinsicHeight(w), closeTo(unit.size.height, 0.5));
+        final Size dry = unit.getDryLayout(BoxConstraints(maxWidth: w));
+        expect(dry.width, closeTo(unit.size.width, 0.01));
+        expect(dry.height, closeTo(unit.size.height, 0.01));
+      },
+    );
+
+    testWidgets(
+      'multiple captions, heading captions, multi-paragraph captions, and '
+      'lineless caption anchors render under caption theme in DOM order',
+      (WidgetTester tester) async {
+        // Mutations:
+        // (a) Render only captions.first (Second heading caption is absent,
+        //     red).
+        // (b) Rely on DefaultTextStyle.merge instead of captionContext theme
+        //     (multi-block caption paragraphs draw in full body fontSize and
+        //     non-muted foreground, red).
+        tester.view.physicalSize = const Size(960.0, 600.0);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        const String multiCaptionHtml =
+            '<table>\n'
+            '  <caption>First caption</caption>\n'
+            '  <caption><h2>Second heading caption</h2></caption>\n'
+            '  <tr><td>Alpha column</td><td>Beta column</td></tr>\n'
+            '</table>\n';
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: 900.0,
+                  child: MarkdownView(
+                    multiCaptionHtml,
+                    options: options,
+                    theme: theme,
+                    padding: EdgeInsets.zero,
+                    scrollable: false,
+                    selectable: false,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        final Rect firstRect = tester.getRect(find.text('First caption'));
+        final Rect secondRect = tester.getRect(
+          find.text('Second heading caption'),
+        );
+        final Rect tableRect = tester.getRect(find.byType(MarkdownTable));
+
+        expect(
+          secondRect.top - firstRect.bottom,
+          closeTo(theme.tableMetrics.captionBottomSpacing, 0.5),
+        );
+        expect(
+          tableRect.top - secondRect.bottom,
+          closeTo(theme.tableMetrics.captionBottomSpacing, 0.5),
+        );
+        expect(firstRect.center.dx, closeTo(tableRect.center.dx, 0.5));
+        expect(secondRect.center.dx, closeTo(tableRect.center.dx, 0.5));
+
+        final double captionBaseSize =
+            theme.fontSize * theme.tableMetrics.captionFontScale;
+        final MarkdownThemeData captionTheme = theme.copyWith(
+          fontSize: captionBaseSize,
+        );
+        final double expectedHeadingSize = captionTheme.headingFontSize(2);
+        final TextStyle headingStyle = _textStyleFor(
+          tester,
+          'Second heading caption',
+        );
+        expect(headingStyle.fontSize, closeTo(expectedHeadingSize, 0.01));
+        expect(headingStyle.color, theme.muted);
+        expect(
+          tester
+              .widget<FastMarkdownText>(find.text('Second heading caption'))
+              .resolvedTextAlign,
+          TextAlign.center,
+        );
+
+        const String multiBlockCaptionHtml =
+            '<table>\n'
+            '  <caption><p>Caption para one</p>'
+            '<p>Caption para two</p></caption>\n'
+            '  <tr><td>Alpha column</td><td>Beta column</td></tr>\n'
+            '</table>\n';
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: 900.0,
+                  child: MarkdownView(
+                    multiBlockCaptionHtml,
+                    options: options,
+                    theme: theme,
+                    padding: EdgeInsets.zero,
+                    scrollable: false,
+                    selectable: false,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        final TextStyle paraOneStyle = _textStyleFor(
+          tester,
+          'Caption para one',
+        );
+        final TextStyle paraTwoStyle = _textStyleFor(
+          tester,
+          'Caption para two',
+        );
+        expect(paraOneStyle.fontSize, closeTo(captionBaseSize, 0.01));
+        expect(paraOneStyle.color, theme.muted);
+        expect(paraTwoStyle.fontSize, closeTo(captionBaseSize, 0.01));
+        expect(paraTwoStyle.color, theme.muted);
+
+        final Rect multiBlockTableRect = tester.getRect(
+          find.byType(MarkdownTable),
+        );
+        expect(
+          tester.getRect(find.text('Caption para one')).center.dx,
+          closeTo(multiBlockTableRect.center.dx, 0.5),
+        );
+        expect(
+          tester.getRect(find.text('Caption para two')).center.dx,
+          closeTo(multiBlockTableRect.center.dx, 0.5),
+        );
+
+        const String linelessCaptionTable =
+            '<table>'
+            '<caption><a id="cap-id"></a></caption>'
+            '<tr><td>Cell</td></tr>'
+            '</table>\n';
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: 600.0,
+                  child: MarkdownView(
+                    linelessCaptionTable,
+                    options: options,
+                    theme: theme,
+                    padding: EdgeInsets.zero,
+                    scrollable: false,
+                    selectable: false,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        final Rect linelessUnitRect = tester.getRect(
+          find.byType(MarkdownTableUnit),
+        );
+        final Rect linelessTableRect = tester.getRect(
+          find.byType(MarkdownTable),
+        );
+        expect(linelessTableRect.top, closeTo(linelessUnitRect.top, 0.01));
+        expect(
+          linelessUnitRect.height,
+          closeTo(linelessTableRect.height, 0.01),
+        );
+
+        final StringBuffer scrollDoc = StringBuffer();
+        for (int i = 1; i <= 30; i++) {
+          scrollDoc.writeln('Spacer paragraph $i.\n');
+        }
+        scrollDoc.writeln(linelessCaptionTable);
+        for (int i = 1; i <= 10; i++) {
+          scrollDoc.writeln('Trailing paragraph $i.\n');
+        }
+
+        final MarkdownController controller = MarkdownController();
+        final ScrollController scrollController = ScrollController();
+        addTearDown(() {
+          controller.dispose();
+          scrollController.dispose();
+        });
+
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: SizedBox(
+                width: 600.0,
+                height: 300.0,
+                child: MarkdownView(
+                  scrollDoc.toString(),
+                  controller: controller,
+                  scrollController: scrollController,
+                  options: options,
+                  theme: theme,
+                  selectable: false,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        final Future<bool> landed = controller.scrollToAnchor(
+          'cap-id',
+          duration: Duration.zero,
+        );
+        await tester.pumpAndSettle();
+        expect(await landed, isTrue);
+        expect(scrollController.offset, greaterThan(0.0));
       },
     );
   });

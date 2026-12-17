@@ -399,6 +399,16 @@ A table cell with a very long word:
 |---|
 | Supercalifragilisticexpialidocious-and-then-some-more-text-without-spaces |
 
+An HTML table whose cells span rows and columns. The last row spans five columns, so the table is five columns wide and the shorter rows end early, as a browser draws it:
+
+<table>
+  <tr><th rowspan="3">Tall</th><th colspan="2">Wide</th><th>Last</th></tr>
+  <tr><td rowspan="2" colspan="2">Both spans</td><td>c</td></tr>
+  <tr><td>d</td></tr>
+  <tr><td>e</td><td colspan="3">Spans the last three columns</td></tr>
+  <tr><td colspan="5">Spans five columns</td></tr>
+</table>
+
 ## 8. Code
 
 ```dart
@@ -622,6 +632,14 @@ Inline tags (`<abbr>`, `<mark>`, `<u>`, `<small>`, `<cite>`, `<dfn>`, `<caption>
     <tr><td>c</td><td align="right">d</td></tr>
   </tbody>
 </table>
+
+<ul>
+<li><p>An item written as a paragraph</p></li>
+<li>A bare item</li>
+<li><p>Another paragraph item</p></li>
+</ul>
+
+Only the items written as paragraphs are spaced, as a browser draws them.
 
 <p>An HTML paragraph with <em>emphasis</em> and *Markdown that is not parsed here*.</p>
 

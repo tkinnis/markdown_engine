@@ -388,6 +388,17 @@ final List<ShowcaseCombination> showcaseCombinations = <ShowcaseCombination>[
         n.occurrenceIndex >= 3 &&
         _within<ParagraphNode>(a),
   ),
+  ShowcaseCombination(
+    'an HTML table cell spanning rows and columns',
+    (List<Object> a, Object n) => a.any(
+      (Object x) => x is TableCellNode && x.rowspan > 1 && x.colspan > 1,
+    ),
+  ),
+  ShowcaseCombination(
+    'an HTML list mixing loose and tight items',
+    (List<Object> a, Object n) =>
+        n is ListNode && n.items.any((ListItemNode item) => item.tight != null),
+  ),
 ];
 
 /// Whether [ancestors] holds a [T].
