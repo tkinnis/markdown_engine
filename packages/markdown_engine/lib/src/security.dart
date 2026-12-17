@@ -1,5 +1,6 @@
 import 'package:meta/meta.dart';
 
+import 'debug_counters.dart';
 import 'entities.dart';
 import 'html_block_parser.dart'
     show
@@ -1423,12 +1424,19 @@ githubSurfaceFacts(MarkdownGithubSurface surface) => switch (surface) {
   ),
 };
 
-/// The tag ids of the elements removed together with their content under
-/// every surface: the GFM tag filter's names ([gfmTagFilterNames]), which
-/// GitHub always escapes and which reach the tree only with the filter off.
-final Set<int> _removedWithContentTagIds = <int>{
-  for (final String name in gfmTagFilterNames) htmlModelTagIdOf(name),
-};
+/// Whether each element of the element model, by tag id
+/// ([isHtmlModelTagId]), is removed together with its content under every
+/// surface: the GFM tag filter's names ([gfmTagFilterNames]), which GitHub
+/// always escapes and which reach the tree only with the filter off.
+final List<bool> _removedWithContentModelTags = () {
+  final Set<int> removed = <int>{
+    for (final String name in gfmTagFilterNames) htmlModelTagIdOf(name),
+  };
+  return List<bool>.unmodifiable(<bool>[
+    for (int tagId = 0; isHtmlModelTagId(tagId); tagId++)
+      removed.contains(tagId),
+  ]);
+}();
 
 /// The tag id of `video`, which the file view removes together with its
 /// content (`removesVideo` of [githubSurfaceFacts]).
@@ -1454,7 +1462,7 @@ final int _videoTagId = htmlModelTagIdOf('video');
 /// its content too, as the tag filter, which matches names, escapes it, and
 /// as a browser runs an SVG `script`.
 bool htmlRemovesWithContent(int tagId, MarkdownGithubSurface? surface) =>
-    _removedWithContentTagIds.contains(tagId) ||
+    (isHtmlModelTagId(tagId) && _removedWithContentModelTags[tagId]) ||
     (tagId == _videoTagId &&
         surface != null &&
         githubSurfaceFacts(surface).removesVideo);
@@ -1511,6 +1519,10 @@ HtmlTree sanitizeHtmlTree(
     joinTexts: joinTexts,
     options: options,
   );
+  assert(() {
+    _htmlTreeSanitizerWalks.current?.count++;
+    return true;
+  }());
   final HtmlElement root = tree.root;
   sanitizer.filterChildren(root);
   return HtmlTree.derived(
@@ -1519,6 +1531,132 @@ HtmlTree sanitizeHtmlTree(
     repairs: tree.repairs,
     filteredElements: sanitizer.filtered,
     replayCanChange: sanitizer.replayCanChange,
+  );
+}
+
+final DebugCounterSlot<DebugStepCount> _htmlTreeSanitizerWalks =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of trees
+/// [sanitizeHtmlTree] walked inside [action]. Counted in debug builds only.
+@visibleForTesting
+(T, int) countHtmlTreeSanitizerWalks<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _htmlTreeSanitizerWalks.run(counter, action);
+  return (result, counter.count);
+}
+
+/// [sanitizeHtmlTree]'s filter, met by each element as a tree builder
+/// creates it, in place of a walk of the tree it builds.
+///
+/// The builder notes each element it creates ([noteElement]), and each node
+/// it places whose filter reads more than the node's own tag
+/// ([noteWalk]), such as the marker of a tag past a depth bound. An
+/// element's tag meets the walk's rules at once: an element the walk
+/// removes or unwraps leaves the tree to the walk, which [finish] then runs
+/// as [sanitizeHtmlTree] does. The attributes of the elements that stay are
+/// filtered once the tree is built, by the walk's rules, because the builder
+/// reads them as written until then: the list of active formatting elements
+/// compares them, and the elements it reconstructs copy them. An `a` that
+/// its filtered attributes would unwrap leaves the tree to the walk as well,
+/// before any attribute is replaced. Any other tree is the one
+/// [sanitizeHtmlTree] returns, with no element unwrapped or removed.
+final class HtmlInsertionSanitizer {
+  /// Creates the filter of one tree, whose elements are named through
+  /// [names], under [sanitizeHtmlTree]'s [tagSet], [surface] and [options].
+  HtmlInsertionSanitizer(
+    HtmlTagNames names, {
+    required this.tagSet,
+    required this.surface,
+    required this.options,
+  }) : _rules = _HtmlTreeSanitizer(
+         names,
+         allowedTags: resolvedHtmlAllowedTags(tagSet),
+         allowedModelTags: _allowedModelTagsOf(tagSet),
+         surface: surface,
+         joinTexts: true,
+         options: options,
+       );
+
+  /// [sanitizeHtmlTree]'s arguments, which the walk takes.
+  final MarkdownHtmlTagSet tagSet;
+  final MarkdownGithubSurface surface;
+  final MarkdownOptions options;
+
+  /// The walk's rules, which each element meets.
+  final _HtmlTreeSanitizer _rules;
+
+  /// Whether the tree is left to the walk.
+  bool _walks = false;
+
+  /// The elements noted with attributes, in the order they were created.
+  final List<HtmlElement> _withAttributes = <HtmlElement>[];
+
+  /// Notes [element], which the builder created: its tag meets the walk's
+  /// rules, and its attributes are filtered once the tree is built.
+  void noteElement(HtmlElement element) {
+    if (_walks) {
+      return;
+    }
+    final int tagId = element.tagId;
+    if (htmlRemovesWithContent(tagId, surface) || !_rules._keeps(tagId)) {
+      _walks = true;
+      return;
+    }
+    if (element.attrs.isNotEmpty) {
+      _withAttributes.add(element);
+    }
+  }
+
+  /// Leaves the tree to the walk: the builder placed a node whose filter
+  /// reads more than its own tag.
+  void noteWalk() {
+    _walks = true;
+  }
+
+  /// The tree whose elements were noted, [tree], as [sanitizeHtmlTree]
+  /// returns it.
+  HtmlTree finish(HtmlTree tree) {
+    if (_walks) {
+      return _walk(tree);
+    }
+    final List<HtmlElement> elements = _withAttributes;
+    final int count = elements.length;
+    List<List<HtmlAttribute>?>? filtered;
+    for (int i = 0; i < count; i++) {
+      final HtmlElement element = elements[i];
+      final String tag = _rules._lowerNameOf(element.tagId);
+      final List<HtmlAttribute> attrs = _rules._attributes(tag, element.attrs);
+      if (tag == 'a' && !_HtmlTreeSanitizer._holdsAnchorAttribute(attrs)) {
+        return _walk(tree);
+      }
+      if (!identical(attrs, element.attrs)) {
+        (filtered ??= List<List<HtmlAttribute>?>.filled(count, null))[i] =
+            attrs;
+      }
+    }
+    if (filtered != null) {
+      for (int i = 0; i < count; i++) {
+        final List<HtmlAttribute>? attrs = filtered[i];
+        if (attrs != null) {
+          elements[i].attrs = attrs;
+        }
+      }
+    }
+    return HtmlTree.derived(
+      tree.root,
+      tree.names,
+      repairs: tree.repairs,
+      filteredElements: false,
+      replayCanChange: false,
+    );
+  }
+
+  HtmlTree _walk(HtmlTree tree) => sanitizeHtmlTree(
+    tree,
+    tagSet: tagSet,
+    surface: surface,
+    options: options,
   );
 }
 
@@ -1629,8 +1767,8 @@ final class _HtmlTreeSanitizer {
             out ??= nodes.sublist(0, i);
             continue;
           }
-          final String tag = _lowerNameOf(tagId);
-          if (_keeps(tagId, tag)) {
+          if (_keeps(tagId)) {
+            final String tag = _lowerNameOf(tagId);
             final List<HtmlAttribute> attrs = _attributes(tag, node.attrs);
             if (tag != 'a' || _holdsAnchorAttribute(attrs)) {
               node.attrs = attrs;
@@ -1657,8 +1795,7 @@ final class _HtmlTreeSanitizer {
           final ({bool isEnd, int tagId, List<HtmlAttribute> attrs}) marker =
               htmlSkippedTagOf(node)!;
           final int tagId = marker.tagId;
-          final String tag = _lowerNameOf(tagId);
-          if (htmlRemovesWithContent(tagId, surface) || !_keeps(tagId, tag)) {
+          if (htmlRemovesWithContent(tagId, surface) || !_keeps(tagId)) {
             filtered = true;
             replayCanChange = true;
             out ??= nodes.sublist(0, i);
@@ -1666,7 +1803,7 @@ final class _HtmlTreeSanitizer {
           }
           final List<HtmlAttribute> attrs = marker.isEnd
               ? (marker.attrs.isEmpty ? marker.attrs : const <HtmlAttribute>[])
-              : _attributes(tag, marker.attrs);
+              : _attributes(_lowerNameOf(tagId), marker.attrs);
           final HtmlNode kept = identical(attrs, marker.attrs)
               ? node
               : copyHtmlSkippedTag(node, attrs);
@@ -1703,13 +1840,13 @@ final class _HtmlTreeSanitizer {
       ? names.nameOf(tagId)
       : _lowercased(names.nameOf(tagId));
 
-  /// Whether an element of [tagId], named [tag], that is not removed stays:
-  /// the tag set allows it, or it is a `video`, which only the file view
-  /// removes.
-  bool _keeps(int tagId, String tag) =>
+  /// Whether an element of [tagId] that is not removed stays: the tag set
+  /// allows it, or it is a `video`, which only the file view removes. Only
+  /// an element outside the element model is looked up by its name.
+  bool _keeps(int tagId) =>
       (isHtmlModelTagId(tagId)
           ? allowedModelTags[tagId]
-          : allowedTags.contains(tag)) ||
+          : allowedTags.contains(_lowerNameOf(tagId))) ||
       tagId == _videoTagId;
 
   /// Whether [attrs], an `a`'s filtered attributes, hold an `href`, a bare

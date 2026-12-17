@@ -4422,6 +4422,28 @@ void _countSmartLiteralTable() {
 final DebugCounterSlot<DebugStepCount> _keycapTagCursorReads =
     DebugCounterSlot<DebugStepCount>();
 
+final DebugCounterSlot<DebugStepCount> _rawAbbrTagCursorReads =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of raw tags
+/// the abbreviation pass read through its tag cursor inside [action] to
+/// tell whether they open or close an `abbr`: the tags whose name begins
+/// with `ab`. Counted in debug builds only.
+@visibleForTesting
+(T, int) countRawAbbrTagCursorReads<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _rawAbbrTagCursorReads.run(counter, action);
+  return (result, counter.count);
+}
+
+@pragma('vm:prefer-inline')
+void _countRawAbbrTagCursorRead() {
+  assert(() {
+    _rawAbbrTagCursorReads.current?.count++;
+    return true;
+  }());
+}
+
 /// Runs [action] and returns its result paired with the number of raw tags
 /// the inline scanner read through its tag cursor inside [action] to tell
 /// whether they open a keycap: every `kbd` tag but a plain `<kbd>`. Counted
@@ -5060,21 +5082,6 @@ final class _InlineScanner {
   /// explicit `<abbr>` elements.
   int _rawAbbrDepth = 0;
 
-  /// [TextNode]s originally enclosed by a raw `<abbr>` element before
-  /// sanitization unwrapped it, skipped by [_applyAbbreviations].
-  Set<TextNode>? _noAbbrTextNodes;
-
-  /// Whether post-passes should record [TextNode] replacements into
-  /// [_postPassReplacements] to keep an open-block [HtmlTree] synchronized.
-  bool _trackPostPassReplacements = false;
-  Map<TextNode, List<MarkdownInlineNode>>? _postPassReplacements;
-
-  /// Reads raw tags in place under the options' profile, made when the
-  /// first raw tag is read.
-  late final HtmlTagCursor _tagCursor = HtmlTagCursor(
-    htmlTokenProfileOf(options),
-  );
-
   MarkdownOptions get options => resolver.options;
   MarkdownBudgets get budgets => resolver.budgets;
 
@@ -5268,11 +5275,12 @@ final class _InlineScanner {
   }
 
   // The fields below are read only by a binding, a mapped span or the rarer
-  // HTML constructs. They come last, so the fields the scan reads per
-  // character or item keep the field offsets one load or store reaches.
-
-  bool _noPiClose = false;
-  bool _noCdataClose = false;
+  // HTML constructs. They come after the fields the scan reads per
+  // character or item, so those keep the field offsets one load or store
+  // reaches. The int fields come first among them: the VM keeps an int
+  // field unboxed only within the first 64 words of an instance, and a
+  // boxed one makes each mapped span store a tagged value through the write
+  // barrier. The references follow them.
 
   /// The base the codes of [_mapSegs] are relative to (see
   /// [TextSourceMap.base]). Read only while a table is bound.
@@ -5303,6 +5311,24 @@ final class _InlineScanner {
 
   /// The source end offset [_mapRange] computed last.
   int _mappedEnd = 0;
+
+  bool _noPiClose = false;
+  bool _noCdataClose = false;
+
+  /// [TextNode]s originally enclosed by a raw `<abbr>` element before
+  /// sanitization unwrapped it, skipped by [_applyAbbreviations].
+  Set<TextNode>? _noAbbrTextNodes;
+
+  /// Whether post-passes should record [TextNode] replacements into
+  /// [_postPassReplacements] to keep an open-block [HtmlTree] synchronized.
+  bool _trackPostPassReplacements = false;
+  Map<TextNode, List<MarkdownInlineNode>>? _postPassReplacements;
+
+  /// Reads raw tags in place under the options' profile, made when the
+  /// first raw tag is read.
+  late final HtmlTagCursor _tagCursor = HtmlTagCursor(
+    htmlTokenProfileOf(options),
+  );
 
   /// Sets [_mappedStart] and [_mappedEnd] to the source of the text range
   /// [start] to [end] (exclusive) through the segment table [segs]: the start
@@ -9450,7 +9476,7 @@ final class _InlineScanner {
           literals: literals,
         ),
       );
-    });
+    }, false);
   }
 
   /// [rewritten], the text node a pass made from [node] by the [edits]
@@ -9932,11 +9958,21 @@ final class _InlineScanner {
   }
 
   /// Returns `+1` for a non-self-closing `<abbr>` start tag, `-1` for a
-  /// `</abbr>` end tag, and `0` for any other raw HTML inline node.
+  /// `</abbr>` end tag, and `0` for any other raw HTML inline node. Only a
+  /// tag whose name begins with `ab`, without regard to ASCII case, is read
+  /// through the tag cursor.
   int _rawAbbrTagDelta(String rawHtml) {
-    if (rawHtml.length < 6 || rawHtml.codeUnitAt(0) != 0x3C) {
+    final int length = rawHtml.length;
+    if (length < 6 || rawHtml.codeUnitAt(0) != 0x3C) {
       return 0;
     }
+    final int nameStart = rawHtml.codeUnitAt(1) == 0x2F ? 2 : 1;
+    if (length < nameStart + 5 ||
+        rawHtml.codeUnitAt(nameStart) | 0x20 != 0x61 ||
+        rawHtml.codeUnitAt(nameStart + 1) | 0x20 != 0x62) {
+      return 0;
+    }
+    _countRawAbbrTagCursorRead();
     final HtmlTagCursor tag = _tagCursor..controlFree = resolver._controlFree;
     if (!tag.start(rawHtml, 0) || tag.name != 'abbr') {
       return 0;
@@ -9997,14 +10033,18 @@ final class _InlineScanner {
         out.add(_cutText(t, reader, last, t.text.length, false));
       }
       return out;
-    }, skipRawAbbr: true);
+    }, true);
   }
 
+  /// [nodes] with each text node [fn] replaces by its replacement, in every
+  /// container a post-pass reads; [nodes] itself when [fn] replaces none.
+  /// Under [skipRawAbbr], the abbreviation pass's, a text inside a raw
+  /// `<abbr>` element is left as it is.
   List<MarkdownInlineNode> _mapTextNodes(
     List<MarkdownInlineNode> nodes,
-    List<MarkdownInlineNode>? Function(TextNode) fn, {
-    bool skipRawAbbr = false,
-  }) {
+    List<MarkdownInlineNode>? Function(TextNode) fn,
+    bool skipRawAbbr,
+  ) {
     List<MarkdownInlineNode>? out;
     final int len = nodes.length;
     for (int i = 0; i < len; i++) {
@@ -10035,7 +10075,7 @@ final class _InlineScanner {
         final List<MarkdownInlineNode> mapped = _mapTextNodes(
           ch,
           fn,
-          skipRawAbbr: skipRawAbbr,
+          skipRawAbbr,
         );
         if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
@@ -10053,7 +10093,7 @@ final class _InlineScanner {
         final List<MarkdownInlineNode> mapped = _mapTextNodes(
           ch,
           fn,
-          skipRawAbbr: skipRawAbbr,
+          skipRawAbbr,
         );
         if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
@@ -10071,7 +10111,7 @@ final class _InlineScanner {
         final List<MarkdownInlineNode> mapped = _mapTextNodes(
           ch,
           fn,
-          skipRawAbbr: skipRawAbbr,
+          skipRawAbbr,
         );
         if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
@@ -10088,7 +10128,7 @@ final class _InlineScanner {
         final List<MarkdownInlineNode> mapped = _mapTextNodes(
           ch,
           fn,
-          skipRawAbbr: skipRawAbbr,
+          skipRawAbbr,
         );
         if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
@@ -10105,7 +10145,7 @@ final class _InlineScanner {
         final List<MarkdownInlineNode> mapped = _mapTextNodes(
           ch,
           fn,
-          skipRawAbbr: skipRawAbbr,
+          skipRawAbbr,
         );
         if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
@@ -10122,7 +10162,7 @@ final class _InlineScanner {
         final List<MarkdownInlineNode> mapped = _mapTextNodes(
           ch,
           fn,
-          skipRawAbbr: skipRawAbbr,
+          skipRawAbbr,
         );
         if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
@@ -10139,7 +10179,7 @@ final class _InlineScanner {
         final List<MarkdownInlineNode> mapped = _mapTextNodes(
           ch,
           fn,
-          skipRawAbbr: skipRawAbbr,
+          skipRawAbbr,
         );
         if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
@@ -10157,7 +10197,7 @@ final class _InlineScanner {
           final List<MarkdownInlineNode> mapped = _mapTextNodes(
             ch,
             fn,
-            skipRawAbbr: skipRawAbbr,
+            skipRawAbbr,
           );
           if (!identical(mapped, ch)) {
             out ??= nodes.sublist(0, i);
@@ -10179,7 +10219,7 @@ final class _InlineScanner {
           final List<MarkdownInlineNode> mapped = _mapTextNodes(
             ch,
             fn,
-            skipRawAbbr: skipRawAbbr,
+            skipRawAbbr,
           );
           if (!identical(mapped, ch)) {
             out ??= nodes.sublist(0, i);
