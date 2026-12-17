@@ -1998,15 +1998,42 @@ final class _HtmlRenderState {
       _writeHtmlBlockSource(block, escapeHtml: false);
       return;
     }
-    final String output = sanitizeGithubHtmlFragment(
-      block.literal,
+    final ListAncestry effectiveAncestry = _nestsLists
+        ? _listAncestry
+        : ListAncestry.none;
+    ResolvedHtmlFragment fragment;
+    if (pre != null &&
+        pre.tree != null &&
+        (!_nestsLists || pre.inheritedListAncestry == effectiveAncestry)) {
+      fragment = pre;
+    } else if (block.literal.trim().isEmpty) {
+      return;
+    } else {
+      fragment = parseHtmlBlockFragment(
+        block.literal,
+        parentBlockId: block.blockId,
+        options: options,
+        inheritedListAncestry: effectiveAncestry,
+        controlFree: _controlFree,
+      );
+    }
+    final HtmlTree tree =
+        fragment.tree ??
+        resolveHtmlTree(
+          block.literal,
+          options,
+          controlFree: _controlFree,
+          inheritedListAncestry: effectiveAncestry,
+        );
+    final String output = serializeResolvedHtml(
+      tree,
       options: options,
-      headingSlugs: collectResolvedHtmlHeadingSlugs(pre),
+      blocks: fragment.blocks,
+      headingBindings: fragment.headingBindings,
       idPrefix: _idPrefix,
       linkFilter: _linkFilter,
       injectHeadingSlugIds: _slugIds,
       controlFree: _controlFree,
-      inherited: _listAncestry,
     );
     if (output.isEmpty) {
       return;

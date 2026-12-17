@@ -26,9 +26,9 @@ import 'package:markdown_engine/src/html_block_parser.dart'
         buildHtmlTree,
         debugHtmlSkippedTagOf,
         htmlTagNameOf,
-        resolveHtmlTree;
-import 'package:markdown_engine/src/security.dart'
-    show sanitizeGithubHtmlFragment, sanitizeHtmlTree;
+        resolveHtmlTree,
+        serializeResolvedHtml;
+import 'package:markdown_engine/src/security.dart' show sanitizeHtmlTree;
 import 'package:test/test.dart';
 
 import 'support/html_capture_tree.dart';
@@ -753,7 +753,10 @@ void main() {
         test('${_presetName(options)}: ${row.name}', () {
           _expectRendering(row.input, options, row.rendering);
           expect(
-            sanitizeGithubHtmlFragment(row.input, options: options),
+            serializeResolvedHtml(
+              resolveHtmlTree(row.input, options),
+              options: options,
+            ),
             row.export,
             reason: 'the export',
           );
@@ -768,8 +771,8 @@ void main() {
     test('the link filter reads a padded href trimmed', () {
       final List<String> seen = <String>[];
       expect(
-        sanitizeGithubHtmlFragment(
-          '<div><a href="  /x  ">l</a></div>\n',
+        serializeResolvedHtml(
+          resolveHtmlTree('<div><a href="  /x  ">l</a></div>\n', _github),
           options: _github,
           linkFilter: (String url) {
             seen.add(url);

@@ -444,7 +444,7 @@ final List<PlacedControl> placedControls = <PlacedControl>[
   placed(
     'a filtered script block',
     '<script>a\u0001b</script>\n',
-    html: <String>['&lt;script>a${fffd}b&lt;/script>'],
+    html: <String>['&lt;script&gt;a${fffd}b&lt;/script&gt;'],
     ast: <String>['<script>a${fffd}b</script>'],
   ),
   placed(

@@ -5319,7 +5319,7 @@ final class ExtraTableNode extends TableNode {
     });
 
     // Mutation: delete one recorded exception, or restore MarkdownOptions().
-    test('the corpus is green with 170 passed and 169 recorded exceptions', () {
+    test('the corpus is green with 243 passed and 96 recorded exceptions', () {
       final GithubCorpusEvaluation e = evaluateGithubCorpus(
         manifestPath: manifestPath,
         workspaceRoot: repoRoot,
@@ -5328,8 +5328,8 @@ final class ExtraTableNode extends TableNode {
       expect(e.isGreen, isTrue);
       expect(e.failed, 0);
       expect(e.uncaptured, 0);
-      expect(e.passed, 170);
-      expect(e.recordedExceptions, 169);
+      expect(e.passed, 243);
+      expect(e.recordedExceptions, 96);
     });
 
     // Mutation: add an exception with neither engine HTML nor a digest.
@@ -5359,7 +5359,7 @@ final class ExtraTableNode extends TableNode {
                 as Map<String, Object?>;
         for (final Object? e in json['fixtures'] as List<Object?>) {
           final Map<String, Object?> f = e as Map<String, Object?>;
-          if (f['id'] == 'html-table-structure-and-rows') {
+          if (f['id'] == 'html5-open-b-block-all') {
             expect(f['expectedEngineSha256'], hasLength(64));
             f['expectedEngineSha256'] = '1' * 64;
           }
@@ -5371,9 +5371,9 @@ final class ExtraTableNode extends TableNode {
           workspaceRoot: repoRoot,
         );
         expect(e.failed, 1);
-        expect(e.failures.single.id, 'html-table-structure-and-rows');
+        expect(e.failures.single.id, 'html5-open-b-block-all');
         expect(e.failures.single.reason, 'recorded_exception_mismatch');
-        expect(e.recordedExceptions, 168);
+        expect(e.recordedExceptions, 95);
       } finally {
         temp.deleteSync(recursive: true);
       }

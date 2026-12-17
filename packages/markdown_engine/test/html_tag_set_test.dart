@@ -736,7 +736,7 @@ void main() {
       );
       expect(
         html(_case('caption-unclosed-tr')),
-        '<table><caption>Capa</caption></table>',
+        '<table><caption>Cap</caption><tbody><tr><td>a</td></tr></tbody></table>',
       );
       expect(
         _resolved(_case('caption-unclosed-cell-tbody'), _engineSet),
@@ -744,7 +744,8 @@ void main() {
       );
       expect(
         html(_case('caption-unclosed-cell-tbody')),
-        '<table><caption>Axa</caption></table>',
+        '<table><caption>A</caption><tbody><tr><td>x</td></tr></tbody>'
+        '<tbody><tr><td>a</td></tr></tbody></table>',
       );
       // `<tr>` closes an open `<colgroup>` while leaving an open `<caption>`
       // intact, so `caption-unclosed-colgroup` keeps both its caption and row.
@@ -767,8 +768,9 @@ void main() {
       );
       expect(
         html(_case('caption-nested-table')),
-        '<table><caption>A<table><tbody><tr><td>x</td></tr></tbody></table>Bc'
-        '</caption><tbody><tr><td>a</td></tr></tbody></table>',
+        '<table><caption>A<table><tbody><tr><td>x</td></tr></tbody></table>B'
+        '</caption><tbody><tr><td>c</td></tr><tr><td>a</td></tr></tbody>'
+        '</table>',
       );
     });
 
@@ -791,15 +793,18 @@ void main() {
         'Aligned(none, null, L1)-h0[P(Cap, L1)-b0]',
       );
 
-      // Post-cell stray nodes inside `<tr>` merge onto the preceding cell so
-      // AST and export agree on `'xCapy'`.
+      // HTML5 closes the cell and the row at the caption. The engine tag set
+      // keeps the caption on the table; GitHub's tag set drops the caption
+      // element and fosters its text before the table.
       expect(
         html(_case('caption-in-cell')),
-        html(_case('caption-in-cell'), _github),
+        'y<table><tbody><tr><td>x</td></tr></tbody><caption>Cap</caption>'
+        '<tbody><tr><td>z</td></tr></tbody></table>',
       );
       expect(
-        html(_case('caption-in-cell')),
-        '<table><tbody><tr><td>xCapy</td><td>z</td></tr></tbody></table>',
+        html(_case('caption-in-cell'), _github),
+        'yCap<table><tbody><tr><td>x</td></tr></tbody>'
+        '<tbody><tr><td>z</td></tr></tbody></table>',
       );
       // HTML5 closes the cell and the row at the caption: `y` is fostered
       // before the table and `z` starts a row of its own.
@@ -814,7 +819,8 @@ void main() {
       );
       expect(
         html(_case('caption-row-before-cell')),
-        '<table><tbody><tr></tr></tbody><caption>Cap</caption><td>a</td></table>',
+        '<table><tbody><tr></tr></tbody><caption>Cap</caption>'
+        '<tbody><tr><td>a</td></tr></tbody></table>',
       );
 
       expect(
@@ -846,21 +852,17 @@ void main() {
         'P(X, L1)-h0, Table(a)-h1',
       );
 
-      // Mutations:
-      // (a) Omit `'colgroup'` from `htmlRowCloseTargets` / `htmlCellCloseTargets`
-      //     in `sanitizeGithubHtmlFragment` (`security.dart:1801, 1806`) ->
-      //     `<tbody>` pops the silent `<colgroup>` instead of `<caption>`,
-      //     swallowing row `C` into `<caption>AxBC</caption>`.
-      // (b) Remove `'colgroup'` from `htmlCellCloseTargets` (`_closesCell`)
-      //     while keeping it only on `tr` -> `<colgroup><td>a</td>` without an
-      //     intervening `<tr>` traps `<td>a</td>` inside `<colgroup>` and loses
-      //     `Table(a)`.
+      // Mutation: leave `'colgroup'` out of the tree builder's cell and row
+      // close targets -> `<tbody>` pops the silent `<colgroup>` instead of
+      // `<caption>`, swallowing row `C` into the caption.
       const String colgroupInCaptionTr =
           '<table><caption>A<td>x<colgroup><tr><td>B</td></tr>'
           '<tbody><tr><td>C</td></tr></tbody></table>';
       expect(
         html(colgroupInCaptionTr),
-        '<table><caption>AxB</caption><tbody><tr><td>C</td></tr></tbody></table>',
+        '<table><caption>A</caption><tbody><tr><td>x</td></tr></tbody>'
+        '<tbody><tr><td>B</td></tr></tbody>'
+        '<tbody><tr><td>C</td></tr></tbody></table>',
       );
       // HTML5 closes the caption at the cell and the cell at the colgroup,
       // so the view keeps every row.
@@ -874,7 +876,9 @@ void main() {
           '<tbody><tr><td>C</td></tr></tbody></table>';
       expect(
         html(colgroupInCaptionTd),
-        '<table><caption>AxB</caption><tbody><tr><td>C</td></tr></tbody></table>',
+        '<table><caption>A</caption><tbody><tr><td>x</td></tr></tbody>'
+        '<tbody><tr><td>B</td></tr></tbody>'
+        '<tbody><tr><td>C</td></tr></tbody></table>',
       );
       expect(
         _resolved(colgroupInCaptionTd, _engineSet),
@@ -885,7 +889,7 @@ void main() {
           '<table><caption>Cap<colgroup><td>a</td></table>';
       expect(
         html(colgroupThenDirectCell),
-        '<table><caption>Cap</caption><td>a</td></table>',
+        '<table><caption>Cap</caption><tbody><tr><td>a</td></tr></tbody></table>',
       );
       expect(
         _resolved(colgroupThenDirectCell, _engineSet),
@@ -896,17 +900,18 @@ void main() {
       // HTML5 clears the stack back to the table at `<caption>`, so the
       // caption is the table's: kept in TableNode.captions under the engine
       // set, its text fostered by the second pass under GitHub's, which
-      // unwraps it. The export, read by its frames, writes the wrapper's text
-      // before the table.
+      // unwraps it. The export writes the same tree: the caption inside the
+      // table under the engine set, its text before the table under GitHub's.
       const String captionInAllowedDiv =
           '<table><div><caption>X</caption></div><tr><td>a</td></tr></table>';
       expect(
         html(captionInAllowedDiv),
-        '<div>X</div><table><tbody><tr><td>a</td></tr></tbody></table>',
+        '<div></div><table><caption>X</caption><tbody><tr><td>a</td></tr>'
+        '</tbody></table>',
       );
       expect(
         html(captionInAllowedDiv, _github),
-        '<div>X</div><table><tbody><tr><td>a</td></tr></tbody></table>',
+        '<div></div>X<table><tbody><tr><td>a</td></tr></tbody></table>',
       );
       expect(
         _resolved(captionInAllowedDiv, _engineSet),

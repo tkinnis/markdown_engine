@@ -10,13 +10,14 @@ import 'debug_counters.dart';
 import 'drawn_inline.dart';
 import 'entities.dart';
 import 'github_dollar_math.dart';
-import 'list_nesting.dart' show ListAncestry, spliceDirectOverDeepLists;
+import 'list_nesting.dart' show ListAncestry, ListPlacement, placementOf;
 import 'options.dart';
 import 'raw_inline_directive.dart';
 import 'security.dart';
 import 'slugs.dart';
 import 'text_source_map.dart';
 import 'unicode.dart';
+import 'url_utils.dart' show writeEscapedHtml;
 
 /// Cached result of resolving an [HtmlBlockNode] fragment in a single pass.
 @immutable
@@ -31,6 +32,7 @@ final class ResolvedHtmlFragment {
     this.inheritedListAncestry = ListAncestry.none,
     required this.headingBindings,
     this.hasCustomHeadingSlugs = false,
+    this.tree,
   });
 
   /// Shared empty result for whitespace, comment, or stripped HTML fragments.
@@ -68,6 +70,10 @@ final class ResolvedHtmlFragment {
   /// Whether any [HeadingNode] in [blocks] carries a whole-element heading
   /// group slug base distinct from [HeadingNode.text].
   final bool hasCustomHeadingSlugs;
+
+  /// The resolved HTML tree produced by [resolveHtmlTree] when
+  /// [MarkdownOptions.resolveHtml] is enabled, or `null` otherwise.
+  final HtmlTree? tree;
 }
 
 bool _anyHeadingGroupSlugTextWritten = false;
@@ -345,23 +351,32 @@ ResolvedHtmlFragment _parseHtmlBlockFragmentBody(
   if (trimmed.isEmpty) {
     return ResolvedHtmlFragment.empty;
   }
+  final String parseSource = options.resolveHtml ? rawHtml : trimmed;
   final bool trackSpans = baseSpan != SourceSpan.zero;
   _HtmlLiteralSpans? spans;
   if (trackSpans) {
-    // Element offsets index [trimmed], which starts [leadOffset] units into
-    // [rawHtml] and [leadLines] lines below its first.
-    final int leadOffset = rawHtml.length - rawHtml.trimLeft().length;
-    int leadLines = 0;
-    for (int i = 0; i < leadOffset; i++) {
-      if (rawHtml.codeUnitAt(i) == 0x0A) {
-        leadLines++;
+    if (options.resolveHtml) {
+      spans = _HtmlLiteralSpans(
+        TextSourceMap(baseSpan.startOffset, literalMap),
+        0,
+        baseSpan.startLine,
+      );
+    } else {
+      // Element offsets index [trimmed], which starts [leadOffset] units into
+      // [rawHtml] and [leadLines] lines below its first.
+      final int leadOffset = rawHtml.length - rawHtml.trimLeft().length;
+      int leadLines = 0;
+      for (int i = 0; i < leadOffset; i++) {
+        if (rawHtml.codeUnitAt(i) == 0x0A) {
+          leadLines++;
+        }
       }
+      spans = _HtmlLiteralSpans(
+        TextSourceMap(baseSpan.startOffset, literalMap),
+        leadOffset,
+        baseSpan.startLine + leadLines,
+      );
     }
-    spans = _HtmlLiteralSpans(
-      TextSourceMap(baseSpan.startOffset, literalMap),
-      leadOffset,
-      baseSpan.startLine + leadLines,
-    );
   }
   final MarkdownBudgets budgets = options.effectiveBudgets;
   if (budgets.maxHtmlBlockDepth > 0 && budgets.maxHtmlBlocks > 0) {
@@ -371,13 +386,14 @@ ResolvedHtmlFragment _parseHtmlBlockFragmentBody(
     // are tracked.
     final HtmlTree tree = options.resolveHtml
         ? resolveHtmlTree(
-            trimmed,
+            parseSource,
             options,
             trackLines: trackSpans,
             controlFree: controlFree,
+            inheritedListAncestry: inheritedListAncestry,
           )
         : buildHtmlTree(
-            trimmed,
+            parseSource,
             profile: HtmlTokenProfile.legacy,
             gfmTagFilter: false,
             facts: HtmlBuilderFacts.legacy,
@@ -387,13 +403,21 @@ ResolvedHtmlFragment _parseHtmlBlockFragmentBody(
             controlFree: controlFree,
           );
     if (tree.root.children.isEmpty) {
-      return ResolvedHtmlFragment.empty;
+      return options.resolveHtml
+          ? ResolvedHtmlFragment(
+              blocks: emptyFrozenBlockList,
+              inheritedListAncestry: inheritedListAncestry,
+              headingBindings:
+                  const <({HtmlElement element, List<int> path})>[],
+              tree: tree,
+            )
+          : ResolvedHtmlFragment.empty;
     }
     final _HtmlAstBuilder builder = _HtmlAstBuilder(
       parentBlockId: parentBlockId,
       options: options,
       budgets: budgets,
-      literal: trimmed,
+      literal: parseSource,
       names: tree.names,
       spans: spans,
       inheritedListAncestry: inheritedListAncestry,
@@ -401,13 +425,20 @@ ResolvedHtmlFragment _parseHtmlBlockFragmentBody(
       onHeadingCreated: onHeadingCreated,
       controlFree: controlFree,
     );
-    final ResolvedHtmlFragment? converted = builder.convertRoot(tree.root);
+    final ResolvedHtmlFragment? converted = builder.convertRoot(
+      tree.root,
+      tree: options.resolveHtml ? tree : null,
+    );
     if (converted != null) {
       return converted;
     }
     if (options.resolveHtml) {
       // The filtered tree's text: what the sanitizer removed stays removed.
-      return _plainTextFragment(_plainTextOfTree(tree.root));
+      return _plainTextFragment(
+        _plainTextOfTree(tree.root),
+        tree: tree,
+        inheritedListAncestry: inheritedListAncestry,
+      );
     }
   }
   return _plainTextFragment(
@@ -434,14 +465,20 @@ bool _holdsAmpersand(String source, int start, int end) {
   return false;
 }
 
-/// The fragment that draws [plain] as its fallback text, or the empty
-/// fragment when [plain] is empty.
-ResolvedHtmlFragment _plainTextFragment(String plain) => plain.isEmpty
+/// The fragment that draws [plain] as its fallback text (and optionally
+/// retains a resolved [tree]), or the empty fragment when both are absent.
+ResolvedHtmlFragment _plainTextFragment(
+  String plain, {
+  HtmlTree? tree,
+  ListAncestry inheritedListAncestry = ListAncestry.none,
+}) => plain.isEmpty && tree == null
     ? ResolvedHtmlFragment.empty
     : ResolvedHtmlFragment(
         blocks: emptyFrozenBlockList,
         fallbackPlainText: plain,
+        inheritedListAncestry: inheritedListAncestry,
         headingBindings: const <({HtmlElement element, List<int> path})>[],
+        tree: tree,
       );
 
 /// The texts of the tree under [root] in document order, joined and
@@ -5863,37 +5900,12 @@ final class _HtmlAstBuilder {
       return null;
     }
     final HtmlText textNode = coalesced.single as HtmlText;
-    final String text = textNode.text;
-    int tStart = 0;
-    int tEnd = text.length;
-    while (tStart < tEnd && isHtmlAsciiWhitespace(text.codeUnitAt(tStart))) {
-      tStart++;
-    }
-    while (tEnd > tStart && isHtmlAsciiWhitespace(text.codeUnitAt(tEnd - 1))) {
-      tEnd--;
-    }
-    if (tEnd - tStart < 5 ||
-        text.codeUnitAt(tStart) != 0x24 ||
-        text.codeUnitAt(tStart + 1) != 0x24 ||
-        text.codeUnitAt(tEnd - 2) != 0x24 ||
-        text.codeUnitAt(tEnd - 1) != 0x24) {
+    final ({GithubDollarMathMatch match, String latex})? matched =
+        _matchWholeDisplayMathText(textNode.text);
+    if (matched == null) {
       return null;
     }
-    final List<GithubDollarMathMatch> matches = findGithubRawHtmlDollarMath(
-      text,
-    );
-    if (matches.length != 1) {
-      return null;
-    }
-    final GithubDollarMathMatch m = matches.single;
-    if (!m.isDoubleDollar || m.start != tStart || m.end != tEnd) {
-      return null;
-    }
-    final String latex = text.substring(m.latexStart, m.latexEnd).trim();
-    if (latex.isEmpty) {
-      return null;
-    }
-    return (textNode: textNode, match: m, latex: latex);
+    return (textNode: textNode, match: matched.match, latex: matched.latex);
   }
 
   /// Attempts to match [nodes] as a whole-element display-math `$$...$$` block
@@ -5997,7 +6009,7 @@ final class _HtmlAstBuilder {
         : freezeFreshList<({HtmlElement element, List<int> path})>(out);
   }
 
-  ResolvedHtmlFragment? convertRoot(HtmlElement root) {
+  ResolvedHtmlFragment? convertRoot(HtmlElement root, {HtmlTree? tree}) {
     final List<MarkdownBlockNode> rawBlocks = <MarkdownBlockNode>[];
     _collectTopLevelBlocks(root.children, out: rawBlocks);
     if (rawBlocks.isEmpty) {
@@ -6027,6 +6039,7 @@ final class _HtmlAstBuilder {
       inheritedListAncestry: inheritedListAncestry,
       headingBindings: headingBindings,
       hasCustomHeadingSlugs: _hasCustomHeadingSlugs,
+      tree: tree,
     );
   }
 
@@ -6123,6 +6136,11 @@ final class _HtmlAstBuilder {
       pendingInlines.clear();
       return;
     }
+    if (!_hasActiveCodePreserveWrapper() &&
+        _isAllCollapsibleWhitespaceText(pendingInlines)) {
+      pendingInlines.clear();
+      return;
+    }
     final List<HtmlNode> coalesced = _coalesceHtmlTextNodes(pendingInlines);
     final SourceSpan span = _spanForNodes(coalesced);
     _beginInlines(span);
@@ -6145,6 +6163,26 @@ final class _HtmlAstBuilder {
     );
     _attachActiveContext(para);
     out.add(para);
+  }
+
+  bool _isAllCollapsibleWhitespaceText(List<HtmlNode> nodes) {
+    for (int i = 0; i < nodes.length; i++) {
+      final HtmlNode node = nodes[i];
+      if (node is! HtmlText) {
+        return false;
+      }
+      if (node.literalEnd <= literal.length &&
+          _holdsAmpersand(literal, node.literalStart, node.literalEnd)) {
+        return false;
+      }
+      final String text = node.text;
+      for (int j = 0; j < text.length; j++) {
+        if (!isCollapsibleInlineWhitespace(text.codeUnitAt(j))) {
+          return false;
+        }
+      }
+    }
+    return true;
   }
 
   bool _nodeIsBlockBoundary(HtmlNode node) => switch (node) {
@@ -7637,10 +7675,6 @@ final class _HtmlAstBuilder {
       elem.children,
       idPrefix: idPrefix,
     );
-    final ListAncestry inside = ListAncestry(
-      inheritedListAncestry.ul + _ulDepth,
-      inheritedListAncestry.ol + _olDepth,
-    );
     _enclosingListOrdered.removeLast();
     if (ordered) {
       _olDepth--;
@@ -7659,19 +7693,6 @@ final class _HtmlAstBuilder {
       span: elemSpan,
       direction: HtmlDirection.none,
     );
-    List<ListItemNode> finalItems = <ListItemNode>[item];
-    if (_resolveHtml &&
-        options.listNesting == MarkdownListNesting.github &&
-        (inside.overDeep(ordered: false) || inside.overDeep(ordered: true))) {
-      final List<ListItemNode>? spliced = spliceDirectOverDeepLists(
-        item,
-        inside,
-        hostTight: itemTight,
-      );
-      if (spliced != null) {
-        finalItems = spliced;
-      }
-    }
     if (!_canAddBlock) {
       return null;
     }
@@ -7682,7 +7703,7 @@ final class _HtmlAstBuilder {
       start: 1,
       tight: itemTight,
       delimiter: ordered ? '.' : '-',
-      items: freezeFreshList<ListItemNode>(finalItems),
+      items: freezeFreshList<ListItemNode>(<ListItemNode>[item]),
       span: elemSpan,
     );
   }
@@ -7928,11 +7949,6 @@ final class _HtmlAstBuilder {
       ));
     }
 
-    final ListAncestry inside = ListAncestry(
-      inheritedListAncestry.ul + _ulDepth,
-      inheritedListAncestry.ol + _olDepth,
-    );
-
     _enclosingListOrdered.removeLast();
     if (ordered) {
       _olDepth--;
@@ -7944,11 +7960,6 @@ final class _HtmlAstBuilder {
       return;
     }
 
-    final bool shouldNest =
-        _resolveHtml &&
-        options.listNesting == MarkdownListNesting.github &&
-        (inside.overDeep(ordered: false) || inside.overDeep(ordered: true));
-
     final List<ListItemNode> finalItems = <ListItemNode>[];
     for (int i = 0; i < convertedItems.length; i++) {
       if (!_canAddBlock) {
@@ -7956,26 +7967,16 @@ final class _HtmlAstBuilder {
       }
       final entry = convertedItems[i];
       _blockCount++;
-      final ListItemNode item = createFrozenListItemNode(
-        blockId: _nextNestedBlockId(idPrefix),
-        taskState: null,
-        children: entry.blocks,
-        span: _spanForElement(entry.elem),
-        tight: entry.tight == allTight ? null : entry.tight,
-        direction: HtmlDirection.none,
+      finalItems.add(
+        createFrozenListItemNode(
+          blockId: _nextNestedBlockId(idPrefix),
+          taskState: null,
+          children: entry.blocks,
+          span: _spanForElement(entry.elem),
+          tight: entry.tight == allTight ? null : entry.tight,
+          direction: HtmlDirection.none,
+        ),
       );
-      if (shouldNest) {
-        final List<ListItemNode>? spliced = spliceDirectOverDeepLists(
-          item,
-          inside,
-          hostTight: allTight,
-        );
-        if (spliced != null) {
-          finalItems.addAll(spliced);
-          continue;
-        }
-      }
-      finalItems.add(item);
     }
 
     if (finalItems.isEmpty || !_canAddBlock) {
@@ -11429,13 +11430,14 @@ ResolvedHtmlFragment shiftResolvedHtmlFragment(
     inheritedListAncestry: fragment.inheritedListAncestry,
     headingBindings: fragment.headingBindings,
     hasCustomHeadingSlugs: fragment.hasCustomHeadingSlugs,
+    tree: fragment.tree,
   );
 }
 
 /// [fragment] holding [blocks] in place of its own blocks, one for one, with
 /// every other field kept: the fallback text, the heading flag, the list
-/// depths, the inherited list ancestry, the heading binding paths, and the
-/// custom-heading-slug flag.
+/// depths, the inherited list ancestry, the heading binding paths, the
+/// custom-heading-slug flag, and the resolved HTML tree.
 ResolvedHtmlFragment withResolvedHtmlFragmentBlocks(
   ResolvedHtmlFragment fragment,
   List<MarkdownBlockNode> blocks,
@@ -11450,6 +11452,7 @@ ResolvedHtmlFragment withResolvedHtmlFragmentBlocks(
     inheritedListAncestry: fragment.inheritedListAncestry,
     headingBindings: fragment.headingBindings,
     hasCustomHeadingSlugs: fragment.hasCustomHeadingSlugs,
+    tree: fragment.tree,
   );
 }
 
@@ -12797,14 +12800,17 @@ Map<String, int> debugHtmlTreeBuilderSpareHoldings() =>
 ///    filter after pass 2 leaves them two texts, as GitHub's sanitizer
 ///    leaves its last tree.
 /// 4. [wrapRootImagesInParagraphs].
+/// 5. [nestResolvedHtmlLists] when `options.listNesting == MarkdownListNesting.github`.
 ///
 /// [trackLines] records the lines of each node in pass 1, which pass 2
-/// keeps; [controlFree] is [buildHtmlTree]'s.
+/// keeps; [controlFree] is [buildHtmlTree]'s; [inheritedListAncestry] carries
+/// the enclosing list depth when GitHub list nesting is active.
 HtmlTree resolveHtmlTree(
   String html,
   MarkdownOptions options, {
   bool trackLines = false,
   bool controlFree = false,
+  ListAncestry inheritedListAncestry = ListAncestry.none,
 }) {
   final MarkdownGithubSurface surface = options.githubSurface;
   final HtmlTree built = buildHtmlTree(
@@ -12842,7 +12848,806 @@ HtmlTree resolveHtmlTree(
       'a tree filtered where no node can move replays to itself',
     );
   }
-  return wrapRootImagesInParagraphs(tree);
+  tree = wrapRootImagesInParagraphs(tree);
+  if (options.listNesting == MarkdownListNesting.github) {
+    tree = nestResolvedHtmlLists(tree, inheritedListAncestry);
+  }
+  return tree;
+}
+
+/// Applies GitHub's list-nesting depth cap to [tree], returning a derived
+/// tree when any over-deep `ul` or `ol` splices into its parent list, or
+/// returning [tree] unchanged when no list splices.
+///
+/// Counts open `ul` and `ol` elements separately from [inheritedListAncestry],
+/// resetting the count inside `table`, `td`, `th`, `caption`, and `dl`. An
+/// over-deep `ul` or `ol` whose parent in [tree] is an `li` inside a host `ul`
+/// or `ol` ([ListPlacement.spliceIntoParentList]) splits that `li` at the first
+/// spliced `li` child and hoists its items (and any trailing tail of the split
+/// `li`) directly into the host list; any other over-deep list stays in place
+/// ([ListPlacement.keepAsHost]).
+HtmlTree nestResolvedHtmlLists(
+  HtmlTree tree, [
+  ListAncestry inheritedListAncestry = ListAncestry.none,
+]) {
+  bool anyChanged = false;
+
+  bool isHtmlTag(HtmlNode node, _HtmlTag tag) =>
+      node is HtmlElement &&
+      node.namespace == HtmlNamespace.html &&
+      node.tagId == tag.index;
+
+  bool isHtmlList(HtmlNode node) =>
+      node is HtmlElement &&
+      node.namespace == HtmlNamespace.html &&
+      (node.tagId == _HtmlTag.ul.index || node.tagId == _HtmlTag.ol.index);
+
+  bool resetsListAncestry(HtmlElement elem) =>
+      elem.namespace == HtmlNamespace.html &&
+      (elem.tagId == _HtmlTag.table.index ||
+          elem.tagId == _HtmlTag.td.index ||
+          elem.tagId == _HtmlTag.th.index ||
+          elem.tagId == _HtmlTag.caption.index ||
+          elem.tagId == _HtmlTag.dl.index);
+
+  HtmlElement copyShallow(
+    HtmlElement elem, {
+    int? literalEnd,
+    int? endLineDelta,
+  }) => HtmlElement(
+    elem.tagId,
+    elem.attrs,
+    namespace: elem.namespace,
+    literalStart: elem.literalStart,
+    literalEnd: literalEnd ?? elem.literalEnd,
+    startLineDelta: elem.startLineDelta,
+    endLineDelta: endLineDelta ?? elem.endLineDelta,
+  );
+
+  late HtmlElement Function(HtmlElement elem, ListAncestry ancestry) transform;
+
+  bool hasDirectOverDeepList(HtmlElement li, ListAncestry hostAncestry) {
+    final List<HtmlNode> children = li.children;
+    for (int i = 0; i < children.length; i++) {
+      final HtmlNode child = children[i];
+      if (isHtmlList(child)) {
+        final HtmlElement childList = child as HtmlElement;
+        final bool childOrdered = childList.tagId == _HtmlTag.ol.index;
+        if (hostAncestry.overDeep(ordered: childOrdered) &&
+            placementOf(parentIsItem: true) ==
+                ListPlacement.spliceIntoParentList) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  void appendListItem(
+    HtmlElement li,
+    ListAncestry hostAncestry,
+    List<HtmlNode> hostOut,
+  ) {
+    if (!hasDirectOverDeepList(li, hostAncestry)) {
+      hostOut.add(transform(li, hostAncestry));
+      return;
+    }
+
+    anyChanged = true;
+    HtmlElement? openLi = copyShallow(li);
+    final List<HtmlNode> openLiChildren = openLi.children;
+
+    void closeOpenLiBefore(HtmlNode splitNode) {
+      if (openLi == null) {
+        return;
+      }
+      final HtmlElement closed = copyShallow(
+        openLi!,
+        literalEnd: splitNode.literalStart,
+        endLineDelta: splitNode.startLineDelta,
+      );
+      closed.children.addAll(openLiChildren);
+      hostOut.add(closed);
+      openLi = null;
+    }
+
+    void emitNonListNode(HtmlNode node) {
+      final HtmlNode transformed = node is HtmlElement
+          ? transform(node, hostAncestry)
+          : node;
+      if (openLi != null) {
+        openLiChildren.add(transformed);
+      } else {
+        hostOut.add(transformed);
+      }
+    }
+
+    void spliceOverDeepList(HtmlElement overDeepList) {
+      for (final HtmlNode grand in overDeepList.children) {
+        if (isHtmlTag(grand, _HtmlTag.li)) {
+          closeOpenLiBefore(grand);
+          appendListItem(grand as HtmlElement, hostAncestry, hostOut);
+        } else if (openLi != null && isHtmlList(grand)) {
+          final HtmlElement grandList = grand as HtmlElement;
+          final bool grandOrdered = grandList.tagId == _HtmlTag.ol.index;
+          if (hostAncestry.overDeep(ordered: grandOrdered) &&
+              placementOf(parentIsItem: true) ==
+                  ListPlacement.spliceIntoParentList) {
+            spliceOverDeepList(grandList);
+            continue;
+          }
+          emitNonListNode(grand);
+        } else {
+          emitNonListNode(grand);
+        }
+      }
+    }
+
+    for (final HtmlNode child in li.children) {
+      if (isHtmlList(child)) {
+        final HtmlElement childList = child as HtmlElement;
+        final bool childOrdered = childList.tagId == _HtmlTag.ol.index;
+        if (hostAncestry.overDeep(ordered: childOrdered) &&
+            placementOf(parentIsItem: true) ==
+                ListPlacement.spliceIntoParentList) {
+          spliceOverDeepList(childList);
+          continue;
+        }
+      }
+      emitNonListNode(child);
+    }
+
+    if (openLi != null) {
+      hostOut.add(openLi!);
+    }
+  }
+
+  transform = (HtmlElement elem, ListAncestry ancestry) {
+    final List<HtmlNode> children = elem.children;
+    if (children.isEmpty) {
+      return elem;
+    }
+    if (isHtmlList(elem)) {
+      final bool ordered = elem.tagId == _HtmlTag.ol.index;
+      final ListAncestry inside = ancestry.enter(ordered: ordered);
+      List<HtmlNode>? newChildren;
+      for (int i = 0; i < children.length; i++) {
+        final HtmlNode child = children[i];
+        if (isHtmlTag(child, _HtmlTag.li)) {
+          final HtmlElement li = child as HtmlElement;
+          if (hasDirectOverDeepList(li, inside)) {
+            newChildren ??= List<HtmlNode>.of(children.sublist(0, i));
+            appendListItem(li, inside, newChildren);
+          } else {
+            final HtmlElement next = transform(li, inside);
+            if (newChildren == null && !identical(next, li)) {
+              newChildren = List<HtmlNode>.of(children.sublist(0, i));
+            }
+            newChildren?.add(next);
+          }
+        } else if (child is HtmlElement) {
+          final HtmlElement next = transform(child, inside);
+          if (newChildren == null && !identical(next, child)) {
+            newChildren = List<HtmlNode>.of(children.sublist(0, i));
+          }
+          newChildren?.add(next);
+        } else {
+          newChildren?.add(child);
+        }
+      }
+      if (newChildren == null) {
+        return elem;
+      }
+      anyChanged = true;
+      final HtmlElement copy = copyShallow(elem);
+      copy.children.addAll(newChildren);
+      return copy;
+    }
+
+    final ListAncestry childAncestry = resetsListAncestry(elem)
+        ? ListAncestry.none
+        : ancestry;
+    List<HtmlNode>? newChildren;
+    for (int i = 0; i < children.length; i++) {
+      final HtmlNode child = children[i];
+      if (child is HtmlElement) {
+        final HtmlElement next = transform(child, childAncestry);
+        if (newChildren == null && !identical(next, child)) {
+          newChildren = List<HtmlNode>.of(children.sublist(0, i));
+        }
+        newChildren?.add(next);
+      } else {
+        newChildren?.add(child);
+      }
+    }
+    if (newChildren == null) {
+      return elem;
+    }
+    anyChanged = true;
+    final HtmlElement copy = copyShallow(elem);
+    copy.children.addAll(newChildren);
+    return copy;
+  };
+
+  final HtmlElement newRoot = transform(tree.root, inheritedListAncestry);
+  if (!anyChanged || identical(newRoot, tree.root)) {
+    return tree;
+  }
+  return HtmlTree.derived(
+    newRoot,
+    tree.names,
+    repairs: tree.repairs,
+    filteredElements: tree.filteredElements,
+    replayCanChange: tree.replayCanChange,
+  );
+}
+
+/// Serializes a resolved [HtmlTree] (or the root child slice
+/// `[startNodeIndex, endNodeIndex)`) to HTML matching GitHub's export pipeline.
+///
+/// Heading elements (`h1`..`h6`) without an explicit author `id` read their
+/// deduplicated slug from the [HeadingNode] bound to the element in
+/// [headingBindings] against [blocks] via [resolveHeadingAtPath], skipping
+/// headings inside table cells (`td`, `th`, kept `caption`). Elements without
+/// an explicit `<summary>` inside `<details>` receive the default
+/// [detailsDefaultSummaryLabel] summary. Text nodes run the raw-HTML dollar
+/// math pass before escaped-form GFM autolinking on surfaces where raw-HTML
+/// text autolinking is active. Past-limit skipped-tag markers write their
+/// sanitized start and end tags verbatim in document order.
+String serializeResolvedHtml(
+  HtmlTree tree, {
+  required MarkdownOptions options,
+  List<MarkdownBlockNode> blocks = const <MarkdownBlockNode>[],
+  List<({HtmlElement element, List<int> path})> headingBindings =
+      const <({HtmlElement element, List<int> path})>[],
+  String idPrefix = userContentIdPrefix,
+  MarkdownLinkFilter? linkFilter,
+  bool injectHeadingSlugIds = true,
+  bool controlFree = false,
+  int startNodeIndex = 0,
+  int? endNodeIndex,
+}) {
+  final List<HtmlNode> rootChildren = tree.root.children;
+  final int start = startNodeIndex < 0 ? 0 : startNodeIndex;
+  final int end = endNodeIndex == null || endNodeIndex > rootChildren.length
+      ? rootChildren.length
+      : endNodeIndex;
+  if (start >= end) {
+    return '';
+  }
+
+  Map<HtmlElement, HeadingNode>? headingByElement;
+  if (headingBindings.isNotEmpty && blocks.isNotEmpty) {
+    headingByElement = Map<HtmlElement, HeadingNode>.identity();
+    for (final ({HtmlElement element, List<int> path}) binding
+        in headingBindings) {
+      final HeadingNode? resolved = resolveHeadingAtPath(blocks, binding.path);
+      if (resolved != null) {
+        headingByElement[binding.element] = resolved;
+      }
+    }
+  }
+
+  final HtmlTagNames names = tree.names;
+  final MarkdownUrlPolicy urlPolicy = options.urlPolicy;
+  final MarkdownUrlPolicy imagePolicy = options.effectiveImageUrlPolicy;
+  final bool lowercaseIds = lowercasesAuthorIds(options);
+  final bool canAutolink =
+      options.gfmAutolinks &&
+      githubSurfaceFacts(options.githubSurface).autolinksRawHtmlText;
+  final bool canMath = options.math && options.mathSyntax.readsGithubForms;
+  final bool engineCaptionKept =
+      options.htmlTagSet == MarkdownHtmlTagSet.engine &&
+      engineHtmlBlockTags.contains('caption');
+
+  final StringBuffer out = StringBuffer();
+  int autolinkSkipDepth = 0;
+  int foreignDepth = 0;
+  int tableCellDepth = 0;
+
+  bool isHeadingTagId(int tagId) =>
+      tagId == _HtmlTag.h1.index ||
+      tagId == _HtmlTag.h2.index ||
+      tagId == _HtmlTag.h3.index ||
+      tagId == _HtmlTag.h4.index ||
+      tagId == _HtmlTag.h5.index ||
+      tagId == _HtmlTag.h6.index;
+
+  bool isWholeDisplayMathContainerTagId(int tagId) =>
+      tagId == _HtmlTag.p.index ||
+      tagId == _HtmlTag.div.index ||
+      tagId == _HtmlTag.td.index ||
+      tagId == _HtmlTag.th.index ||
+      tagId == _HtmlTag.li.index ||
+      tagId == _HtmlTag.blockquote.index ||
+      tagId == _HtmlTag.dd.index ||
+      tagId == _HtmlTag.center.index ||
+      tagId == _HtmlTag.caption.index;
+
+  int firstDirectChildTagIndex(List<HtmlNode> children, int tagId) {
+    for (int i = 0; i < children.length; i++) {
+      final HtmlNode child = children[i];
+      if (child is HtmlElement &&
+          child.namespace == HtmlNamespace.html &&
+          child.tagId == tagId) {
+        return i;
+      }
+    }
+    return -1;
+  }
+
+  void writeDisplayMath(String latex) {
+    out.write('<div class="math math-display">\$\$\n');
+    writeEscapedHtml(out, latex);
+    out.write('\n\$\$</div>');
+  }
+
+  bool writeAttrs(
+    String lowerTag,
+    List<HtmlAttribute> attrs, {
+    required bool isKeptCaption,
+  }) {
+    bool emittedIdAttr = false;
+    for (int i = 0; i < attrs.length; i++) {
+      final HtmlAttribute attr = attrs[i];
+      final String name = attr.name;
+      final String lowerName = name.toLowerCase();
+      if (!attr.hasValue) {
+        if (isKeptCaption && (lowerName == 'id' || lowerName == 'name')) {
+          continue;
+        }
+        if (githubBooleanHtmlAttrs.contains(lowerName)) {
+          out
+            ..write(' ')
+            ..write(name)
+            ..write('=""');
+        } else {
+          out
+            ..write(' ')
+            ..write(name);
+          if (lowerName == 'id') {
+            emittedIdAttr = true;
+          }
+        }
+        continue;
+      }
+      if (isGithubHtmlUrlAttribute(lowerName)) {
+        final String? url = githubHtmlUrlAttributeValue(
+          lowerTag,
+          lowerName,
+          attr.value,
+          sanitizeUrls: options.sanitizeUrls,
+          urlPolicy: urlPolicy,
+          imagePolicy: imagePolicy,
+          linkFilter: linkFilter,
+        );
+        if (url == null) {
+          continue;
+        }
+        out
+          ..write(' ')
+          ..write(name)
+          ..write('="');
+        writeEscapedHtml(out, url);
+        out.write('"');
+        continue;
+      }
+      if (lowerName == 'id' || lowerName == 'name') {
+        final String cleanedId = githubAuthorIdOf(
+          attr.value,
+          lowercase: lowercaseIds,
+          controlFree: controlFree,
+        );
+        if (cleanedId.isEmpty || isKeptCaption) {
+          continue;
+        }
+        out
+          ..write(' ')
+          ..write(name)
+          ..write('="');
+        writeEscapedHtml(out, ensureIdPrefix(cleanedId, idPrefix));
+        out.write('"');
+        if (lowerName == 'id') {
+          emittedIdAttr = true;
+        }
+        continue;
+      }
+      out
+        ..write(' ')
+        ..write(name)
+        ..write('="');
+      writeEscapedHtml(out, attr.value);
+      out.write('"');
+    }
+    return emittedIdAttr;
+  }
+
+  void writeTextSlice(String slice) {
+    if (slice.isEmpty) {
+      return;
+    }
+    if (!canAutolink ||
+        autolinkSkipDepth > 0 ||
+        foreignDepth > 0 ||
+        _isAllHtmlAsciiWs(slice)) {
+      _writeEscapedHtmlText(out, slice);
+      return;
+    }
+    final List<TextAutolinkMatch> links = findGithubRawHtmlTextAutolinks(
+      slice,
+      sanitizeUrls: options.sanitizeUrls,
+      urlPolicy: urlPolicy,
+      linkFilter: linkFilter,
+    );
+    if (links.isEmpty) {
+      _writeEscapedHtmlText(out, slice);
+      return;
+    }
+    int cursor = 0;
+    for (final TextAutolinkMatch link in links) {
+      if (link.start > cursor) {
+        _writeEscapedHtmlText(out, slice.substring(cursor, link.start));
+      }
+      out.write('<a href="');
+      writeEscapedHtml(out, link.href);
+      out.write('">');
+      _writeEscapedHtmlText(out, slice.substring(link.start, link.end));
+      out.write('</a>');
+      cursor = link.end;
+    }
+    if (cursor < slice.length) {
+      _writeEscapedHtmlText(out, slice.substring(cursor));
+    }
+  }
+
+  void writeTextNode(HtmlText node) {
+    final String text = node.text;
+    if (text.isEmpty) {
+      return;
+    }
+    if (canMath && autolinkSkipDepth == 0 && foreignDepth == 0) {
+      final List<GithubDollarMathMatch> mathMatches =
+          findGithubRawHtmlDollarMath(text);
+      if (mathMatches.isNotEmpty) {
+        int cursor = 0;
+        for (final GithubDollarMathMatch m in mathMatches) {
+          if (m.start > cursor) {
+            writeTextSlice(text.substring(cursor, m.start));
+          }
+          out.write(r'<span class="math math-inline">$');
+          writeEscapedHtml(out, text.substring(m.latexStart, m.latexEnd));
+          out.write(r'$</span>');
+          cursor = m.end;
+        }
+        if (cursor < text.length) {
+          writeTextSlice(text.substring(cursor));
+        }
+        return;
+      }
+    }
+    writeTextSlice(text);
+  }
+
+  late void Function(HtmlNode node) writeNode;
+
+  void writeChildrenRange(
+    List<HtmlNode> children,
+    int rangeStart,
+    int rangeEnd, {
+    required bool allowWholeDisplayMath,
+  }) {
+    if (rangeStart >= rangeEnd) {
+      return;
+    }
+    if (allowWholeDisplayMath &&
+        canMath &&
+        autolinkSkipDepth == 0 &&
+        foreignDepth == 0) {
+      final String? displayLatex = _matchWholeDisplayMathNodes(
+        children,
+        rangeStart,
+        rangeEnd,
+      );
+      if (displayLatex != null) {
+        writeDisplayMath(displayLatex);
+        return;
+      }
+    }
+    for (int i = rangeStart; i < rangeEnd; i++) {
+      writeNode(children[i]);
+    }
+  }
+
+  writeNode = (HtmlNode node) {
+    switch (node) {
+      case HtmlText():
+        writeTextNode(node);
+      case _HtmlSkippedTag():
+        final String tag = htmlTagNameOf(node.tagId, names);
+        final String lowerTag = tag.toLowerCase();
+        if (node.isEnd) {
+          if (!isVoidHtmlElement(lowerTag)) {
+            out
+              ..write('</')
+              ..write(tag)
+              ..write('>');
+            if (autolinkSkipDepth > 0 &&
+                githubAutolinkSkipTags.contains(lowerTag)) {
+              autolinkSkipDepth--;
+            }
+            if (tableCellDepth > 0 &&
+                (lowerTag == 'td' ||
+                    lowerTag == 'th' ||
+                    (engineCaptionKept && lowerTag == 'caption'))) {
+              tableCellDepth--;
+            }
+          }
+          return;
+        }
+        final bool isKeptCaption = engineCaptionKept && lowerTag == 'caption';
+        out
+          ..write('<')
+          ..write(tag);
+        writeAttrs(lowerTag, node.attrs, isKeptCaption: isKeptCaption);
+        out.write('>');
+        if (!isVoidHtmlElement(lowerTag)) {
+          if (githubAutolinkSkipTags.contains(lowerTag)) {
+            autolinkSkipDepth++;
+          }
+          if (lowerTag == 'td' || lowerTag == 'th' || isKeptCaption) {
+            tableCellDepth++;
+          }
+        }
+      case HtmlElement():
+        final String tag = htmlTagNameOf(node.tagId, names);
+        final bool isHtml = node.namespace == HtmlNamespace.html;
+        final String lowerTag = isHtml ? tag : tag.toLowerCase();
+        final bool isKeptCaption =
+            isHtml && engineCaptionKept && node.tagId == _HtmlTag.caption.index;
+
+        if (isHtml &&
+            canMath &&
+            autolinkSkipDepth == 0 &&
+            foreignDepth == 0 &&
+            isWholeDisplayMathContainerTagId(node.tagId)) {
+          final String? displayLatex = _matchWholeDisplayMathNodes(
+            node.children,
+            0,
+            node.children.length,
+          );
+          if (displayLatex != null) {
+            final bool unwrapParagraph =
+                node.tagId == _HtmlTag.p.index && node.attrs.isEmpty;
+            if (!unwrapParagraph) {
+              out
+                ..write('<')
+                ..write(tag);
+              writeAttrs(lowerTag, node.attrs, isKeptCaption: isKeptCaption);
+              out.write('>');
+            }
+            writeDisplayMath(displayLatex);
+            if (!unwrapParagraph) {
+              out
+                ..write('</')
+                ..write(tag)
+                ..write('>');
+            }
+            return;
+          }
+        }
+
+        out
+          ..write('<')
+          ..write(tag);
+        final bool emittedIdAttr = writeAttrs(
+          lowerTag,
+          node.attrs,
+          isKeptCaption: isKeptCaption,
+        );
+        if (isHtml &&
+            isHeadingTagId(node.tagId) &&
+            !emittedIdAttr &&
+            injectHeadingSlugIds &&
+            options.headingSlugs &&
+            tableCellDepth == 0) {
+          final String? slug = headingByElement?[node]?.slug;
+          if (slug != null && slug.isNotEmpty) {
+            out.write(' id="');
+            writeEscapedHtml(out, ensureIdPrefix(slug, idPrefix));
+            out.write('"');
+          }
+        }
+        out.write('>');
+        if (isHtml && isVoidHtmlElement(lowerTag)) {
+          return;
+        }
+        final int detailsSummaryIndex =
+            isHtml && node.tagId == _HtmlTag.details.index
+            ? firstDirectChildTagIndex(node.children, _HtmlTag.summary.index)
+            : -1;
+        if (isHtml &&
+            node.tagId == _HtmlTag.details.index &&
+            detailsSummaryIndex < 0) {
+          out.write('<summary>');
+          _writeEscapedHtmlText(out, detailsDefaultSummaryLabel);
+          out.write('</summary>');
+        }
+
+        final int savedSkip = autolinkSkipDepth;
+        final int savedForeign = foreignDepth;
+        final int savedCell = tableCellDepth;
+        if (!isHtml) {
+          foreignDepth++;
+        } else {
+          if (githubAutolinkSkipTags.contains(lowerTag)) {
+            autolinkSkipDepth++;
+          }
+          if (node.tagId == _HtmlTag.td.index ||
+              node.tagId == _HtmlTag.th.index ||
+              isKeptCaption) {
+            tableCellDepth++;
+          }
+        }
+        if (isHtml && node.tagId == _HtmlTag.details.index) {
+          if (detailsSummaryIndex < 0) {
+            writeChildrenRange(
+              node.children,
+              0,
+              node.children.length,
+              allowWholeDisplayMath: true,
+            );
+          } else {
+            writeChildrenRange(
+              node.children,
+              0,
+              detailsSummaryIndex,
+              allowWholeDisplayMath: true,
+            );
+            writeNode(node.children[detailsSummaryIndex]);
+            writeChildrenRange(
+              node.children,
+              detailsSummaryIndex + 1,
+              node.children.length,
+              allowWholeDisplayMath: true,
+            );
+          }
+        } else if (isHtml && node.tagId == _HtmlTag.figure.index) {
+          final int captionIndex = firstDirectChildTagIndex(
+            node.children,
+            _HtmlTag.figcaption.index,
+          );
+          if (captionIndex < 0) {
+            writeChildrenRange(
+              node.children,
+              0,
+              node.children.length,
+              allowWholeDisplayMath: true,
+            );
+          } else {
+            writeChildrenRange(
+              node.children,
+              0,
+              captionIndex,
+              allowWholeDisplayMath: true,
+            );
+            writeNode(node.children[captionIndex]);
+            writeChildrenRange(
+              node.children,
+              captionIndex + 1,
+              node.children.length,
+              allowWholeDisplayMath: true,
+            );
+          }
+        } else {
+          for (int i = 0; i < node.children.length; i++) {
+            writeNode(node.children[i]);
+          }
+        }
+        autolinkSkipDepth = savedSkip;
+        foreignDepth = savedForeign;
+        tableCellDepth = savedCell;
+        out
+          ..write('</')
+          ..write(tag)
+          ..write('>');
+    }
+  };
+
+  writeChildrenRange(rootChildren, start, end, allowWholeDisplayMath: true);
+  final String result = out.toString();
+  return _isAllHtmlAsciiWs(result) ? '' : result;
+}
+
+({GithubDollarMathMatch match, String latex})? _matchWholeDisplayMathText(
+  String text,
+) {
+  int tStart = 0;
+  int tEnd = text.length;
+  while (tStart < tEnd && isHtmlAsciiWhitespace(text.codeUnitAt(tStart))) {
+    tStart++;
+  }
+  while (tEnd > tStart && isHtmlAsciiWhitespace(text.codeUnitAt(tEnd - 1))) {
+    tEnd--;
+  }
+  if (tEnd - tStart < 5 ||
+      text.codeUnitAt(tStart) != 0x24 ||
+      text.codeUnitAt(tStart + 1) != 0x24 ||
+      text.codeUnitAt(tEnd - 2) != 0x24 ||
+      text.codeUnitAt(tEnd - 1) != 0x24) {
+    return null;
+  }
+  final List<GithubDollarMathMatch> matches = findGithubRawHtmlDollarMath(text);
+  if (matches.length != 1) {
+    return null;
+  }
+  final GithubDollarMathMatch m = matches.single;
+  if (!m.isDoubleDollar || m.start != tStart || m.end != tEnd) {
+    return null;
+  }
+  final String latex = text.substring(m.latexStart, m.latexEnd).trim();
+  if (latex.isEmpty) {
+    return null;
+  }
+  return (match: m, latex: latex);
+}
+
+String? _matchWholeDisplayMathNodes(List<HtmlNode> nodes, int start, int end) {
+  if (start >= end) {
+    return null;
+  }
+  final String text;
+  if (end - start == 1) {
+    final HtmlNode only = nodes[start];
+    if (only is! HtmlText) {
+      return null;
+    }
+    text = only.text;
+  } else {
+    final StringBuffer buf = StringBuffer();
+    for (int i = start; i < end; i++) {
+      final HtmlNode n = nodes[i];
+      if (n is! HtmlText) {
+        return null;
+      }
+      buf.write(n.text);
+    }
+    text = buf.toString();
+  }
+  return _matchWholeDisplayMathText(text)?.latex;
+}
+
+void _writeEscapedHtmlText(StringBuffer out, String text) {
+  int start = 0;
+  for (int i = 0; i < text.length; i++) {
+    final int cu = text.codeUnitAt(i);
+    final String? esc = switch (cu) {
+      0x26 => '&amp;',
+      0x3C => '&lt;',
+      0x3E => '&gt;',
+      _ => null,
+    };
+    if (esc != null) {
+      if (i > start) {
+        out.write(text.substring(start, i));
+      }
+      out.write(esc);
+      start = i + 1;
+    }
+  }
+  if (start == 0) {
+    out.write(text);
+  } else if (start < text.length) {
+    out.write(text.substring(start));
+  }
+}
+
+bool _isAllHtmlAsciiWs(String s) {
+  for (int i = 0; i < s.length; i++) {
+    if (!isHtmlAsciiWhitespace(s.codeUnitAt(i))) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /// Whether pass 2 and the filter after it give [tree] back, node for node,

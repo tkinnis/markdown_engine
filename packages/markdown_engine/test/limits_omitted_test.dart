@@ -2373,4 +2373,365 @@ void main() {
       expect(debugStreamingStopRestUnits, atStop + 2);
     });
   });
+
+  group('heading ids from bound HeadingNodes', () {
+    // Mutations:
+    // (a) generate slugs inside `serializeResolvedHtml` from `<h1>`'s text
+    //     instead of reading `boundHeading.slug` via `resolveHeadingAtPath` ->
+    //     duplicate `# Foo` deduplication and incremental edit above the HTML
+    //     block fail.
+    // (b) emit `id=` on a heading inside `<td>` -> table-cell heading gets an
+    //     `id=` attribute.
+    // (c) strip author `id` under `MarkdownHtmlHeadingIds.none` -> author id
+    //     disappears.
+    test(
+      'deduplicates across Markdown and HTML blocks and updates on incremental edit',
+      () {
+        const MarkdownEngine engine = MarkdownEngine();
+        const IncrementalMarkdownParser inc = IncrementalMarkdownParser();
+        const MarkdownOptions github = MarkdownOptions.github();
+        const String source = '# Foo\n\n<div><h1>Foo</h1></div>\n\n# Foo\n';
+
+        final IncrementalParseResult first = inc.parseIncremental(
+          source,
+          options: github,
+        );
+        final String firstHtml = first.document.toHtml();
+        expect(firstHtml, contains('<h1 id="user-content-foo">Foo</h1>'));
+        expect(
+          firstHtml,
+          contains('<div><h1 id="user-content-foo-1">Foo</h1></div>'),
+        );
+        expect(firstHtml, contains('<h1 id="user-content-foo-2">Foo</h1>'));
+
+        const String edited = '# Foo\n\n$source';
+        final IncrementalParseResult second = inc.parseIncremental(
+          edited,
+          previousResult: first,
+          options: github,
+        );
+        final MarkdownDocument fullEdited = engine.parse(
+          edited,
+          options: github,
+        );
+        expect(second.document.toHtml(), fullEdited.toHtml());
+        expect(
+          second.document.toHtml(),
+          contains('<div><h1 id="user-content-foo-2">Foo</h1></div>'),
+        );
+        final HtmlBlockNode firstHtmlBlock = first.document.blocks
+            .whereType<HtmlBlockNode>()
+            .single;
+        final HtmlBlockNode secondHtmlBlock = second.document.blocks
+            .whereType<HtmlBlockNode>()
+            .single;
+        expect(identical(secondHtmlBlock, firstHtmlBlock), isFalse);
+
+        // Incremental edit above `<details><summary>s</summary><h2>A</h2></details>`.
+        const String detailsSrc =
+            '<details><summary>s</summary><h2>A</h2></details>\n';
+        final IncrementalParseResult d1 = inc.parseIncremental(
+          detailsSrc,
+          options: github,
+        );
+        expect(d1.document.toHtml(), contains('id="user-content-a"'));
+        final IncrementalParseResult d2 = inc.parseIncremental(
+          '# A\n\n$detailsSrc',
+          previousResult: d1,
+          options: github,
+        );
+        expect(
+          d2.document.toHtml(),
+          engine.parse('# A\n\n$detailsSrc', options: github).toHtml(),
+        );
+        expect(d2.document.toHtml(), contains('id="user-content-a-1"'));
+        expect(
+          identical(d2.document.blocks.last, d1.document.blocks.single),
+          isFalse,
+        );
+      },
+    );
+
+    // Mutations:
+    // (a) make `rebindCarriedHtmlFragmentHeadings` return its input unchanged
+    //     -> inserting or removing `# Foo` before a carried HTML block keeps
+    //     the stale heading slug `user-content-foo-1`.
+    // (b) make `rebindResolvedHtmlFragmentIds` return its input unchanged ->
+    //     `reconcileBlockIds` leaves the carried HTML block's child block IDs
+    //     prefixed with the old block ID instead of the reconciled block ID.
+    test(
+      'rebinds carried HTML fragment headings and resolved fragment block IDs',
+      () {
+        const MarkdownEngine engine = MarkdownEngine();
+        const IncrementalMarkdownParser inc = IncrementalMarkdownParser();
+        const MarkdownOptions github = MarkdownOptions.github();
+
+        // Presence of a footnote routes `parseIncremental` through the windowed
+        // fallback path where `FallbackIdCarryOver` carries the unchanged
+        // `HtmlBlockNode` and calls `rebindCarriedHtmlFragmentHeadings`.
+        const String baseWithFootnote =
+            '# Foo\n\n<div><h1>Foo</h1></div>\n\nRef[^1].\n\n[^1]: Note.\n';
+        final IncrementalParseResult first = inc.parseIncremental(
+          baseWithFootnote,
+          options: github,
+        );
+        expect(
+          first.document.toHtml(),
+          contains('<div><h1 id="user-content-foo-1">Foo</h1></div>'),
+        );
+
+        const String withExtraHeading = '# Foo\n\n$baseWithFootnote';
+        final IncrementalParseResult second = inc.parseIncremental(
+          withExtraHeading,
+          previousResult: first,
+          options: github,
+        );
+        expect(second.reusedBlockCount, 0);
+        expect(
+          second.document.toHtml(),
+          contains('<div><h1 id="user-content-foo-2">Foo</h1></div>'),
+        );
+        final HtmlBlockNode firstHtml = first.document.blocks
+            .whereType<HtmlBlockNode>()
+            .single;
+        final HtmlBlockNode secondHtml = second.document.blocks
+            .whereType<HtmlBlockNode>()
+            .single;
+        expect(secondHtml.blockId, firstHtml.blockId);
+        expect(identical(secondHtml, firstHtml), isFalse);
+
+        final IncrementalParseResult third = inc.parseIncremental(
+          baseWithFootnote,
+          previousResult: second,
+          options: github,
+        );
+        expect(third.reusedBlockCount, 0);
+        expect(
+          third.document.toHtml(),
+          contains('<div><h1 id="user-content-foo-1">Foo</h1></div>'),
+        );
+
+        void expectUniqueAndPrefixed(
+          MarkdownDocument doc,
+          HtmlBlockNode htmlBlock,
+        ) {
+          final List<String> allIds = <String>[];
+          void collectIds(List<MarkdownBlockNode> list) {
+            for (final MarkdownBlockNode b in list) {
+              allIds.add(b.blockId);
+              switch (b) {
+                case HtmlBlockNode():
+                  collectIds(b.resolvedBlocks);
+                case AlignedBlockNode():
+                  collectIds(b.children);
+                case BlockQuoteNode():
+                  collectIds(b.children);
+                case DetailsBlockNode():
+                  collectIds(b.children);
+                default:
+                  break;
+              }
+            }
+          }
+
+          collectIds(doc.blocks);
+          expect(allIds.toSet().length, allIds.length);
+          final String expectedPrefix = '${htmlBlock.blockId}-';
+          final List<String> childIds = <String>[];
+          void collectChildIds(List<MarkdownBlockNode> list) {
+            for (final MarkdownBlockNode b in list) {
+              childIds.add(b.blockId);
+              if (b is AlignedBlockNode) {
+                collectChildIds(b.children);
+              }
+            }
+          }
+
+          collectChildIds(htmlBlock.resolvedBlocks);
+          expect(childIds, isNotEmpty);
+          for (final String id in childIds) {
+            expect(id, startsWith(expectedPrefix));
+          }
+        }
+
+        // `reconcileBlockIds` pairs an `HtmlBlockNode` whose heading slugs stay
+        // equal across a block-ID shift and calls `rebindResolvedHtmlFragmentIds`
+        // to re-prefix its child IDs onto the preserved `prevHtml.blockId`.
+        final MarkdownDocument prevDoc = engine.parse(
+          '<div><h1>Foo</h1></div>\n',
+          options: github,
+        );
+        final MarkdownDocument matchedNextDoc = engine.parse(
+          '# Bar\n\n<div><h1>Foo</h1></div>\n',
+          options: github,
+        );
+        final HtmlBlockNode prevHtml = prevDoc.blocks.single as HtmlBlockNode;
+        final HtmlBlockNode matchedNextHtml =
+            matchedNextDoc.blocks[1] as HtmlBlockNode;
+        expect(prevHtml.blockId, isNot(matchedNextHtml.blockId));
+
+        final MarkdownDocument reconciledMatched = reconcileBlockIds(
+          prevDoc,
+          matchedNextDoc,
+        );
+        final HtmlBlockNode reconciledMatchedHtml =
+            reconciledMatched.blocks[1] as HtmlBlockNode;
+        expect(reconciledMatchedHtml.blockId, prevHtml.blockId);
+        expect(identical(reconciledMatchedHtml, prevHtml), isFalse);
+        expect(identical(reconciledMatchedHtml, matchedNextHtml), isFalse);
+        expect(
+          reconciledMatched.toHtml(),
+          contains('<div><h1 id="user-content-foo">Foo</h1></div>'),
+        );
+        expectUniqueAndPrefixed(reconciledMatched, reconciledMatchedHtml);
+
+        // When an earlier duplicate `# Foo` shifts the HTML heading slug,
+        // `reconcileBlockIds` assigns a fresh block ID to the unmatched
+        // `HtmlBlockNode` and still calls `rebindResolvedHtmlFragmentIds` to
+        // re-prefix its child IDs onto that fresh ID.
+        final MarkdownDocument shiftedNextDoc = engine.parse(
+          '# Foo\n\n<div><h1>Foo</h1></div>\n',
+          options: github,
+        );
+        final HtmlBlockNode shiftedNextHtml =
+            shiftedNextDoc.blocks[1] as HtmlBlockNode;
+        expect(prevHtml.blockId, isNot(shiftedNextHtml.blockId));
+
+        final MarkdownDocument reconciledShifted = reconcileBlockIds(
+          prevDoc,
+          shiftedNextDoc,
+        );
+        final HtmlBlockNode reconciledShiftedHtml =
+            reconciledShifted.blocks[1] as HtmlBlockNode;
+        expect(reconciledShiftedHtml.blockId, isNot(prevHtml.blockId));
+        expect(reconciledShiftedHtml.blockId, isNot(shiftedNextHtml.blockId));
+        expect(identical(reconciledShiftedHtml, prevHtml), isFalse);
+        expect(identical(reconciledShiftedHtml, shiftedNextHtml), isFalse);
+        expect(
+          reconciledShifted.toHtml(),
+          contains('<div><h1 id="user-content-foo-1">Foo</h1></div>'),
+        );
+        expectUniqueAndPrefixed(reconciledShifted, reconciledShiftedHtml);
+      },
+    );
+
+    test(
+      'preserves heading-group slugs, author ids, headingIds: none, table-cell '
+      'suppression, custom idPrefix, and past-bound no-shift',
+      () {
+        const MarkdownEngine engine = MarkdownEngine();
+        const MarkdownOptions github = MarkdownOptions.github();
+
+        // Heading group: slug combines heading and inner table cell text.
+        final String groupHtml = engine.renderToHtml(
+          '<div><h1>Head <table><tr><td>Cell</td></tr></table></h1></div>\n',
+          options: github,
+        );
+        expect(groupHtml, contains('<h1 id="user-content-head-cell">'));
+
+        // Author-id heading: lowercased under github, case-preserved under
+        // gfm slug style, and retained under MarkdownHtmlHeadingIds.none while
+        // generated slug ids are stripped.
+        const String authorHeading =
+            '<div><h2 id="Custom_ID">Ignored Text</h2></div>\n';
+        final MarkdownDocument authorGithubDoc = engine.parse(
+          authorHeading,
+          options: github,
+        );
+        expect(
+          authorGithubDoc.toHtml(),
+          '<div><h2 id="user-content-custom_id">Ignored Text</h2></div>\n',
+        );
+        expect(
+          engine.renderToHtml(
+            authorHeading,
+            options: const MarkdownOptions(resolveHtml: true),
+          ),
+          '<div><h2 id="user-content-Custom_ID">Ignored Text</h2></div>\n',
+        );
+        expect(
+          authorGithubDoc.toHtml(
+            render: const MarkdownHtmlRenderOptions(
+              headingIds: MarkdownHtmlHeadingIds.none,
+            ),
+          ),
+          '<div><h2 id="user-content-custom_id">Ignored Text</h2></div>\n',
+        );
+
+        final MarkdownDocument generatedDoc = engine.parse(
+          '<div><h2>Generated</h2></div>\n',
+          options: github,
+        );
+        expect(
+          generatedDoc.toHtml(),
+          '<div><h2 id="user-content-generated">Generated</h2></div>\n',
+        );
+        expect(
+          generatedDoc.toHtml(
+            render: const MarkdownHtmlRenderOptions(
+              headingIds: MarkdownHtmlHeadingIds.none,
+            ),
+          ),
+          '<div><h2>Generated</h2></div>\n',
+        );
+
+        // Heading inside a table cell emits no id attribute.
+        final String cellHeadingHtml = engine.renderToHtml(
+          '<table><tr><td><h1>In Cell</h1></td></tr></table>\n',
+          options: github,
+        );
+        expect(cellHeadingHtml, contains('<h1>In Cell</h1>'));
+        expect(cellHeadingHtml, isNot(contains('id=')));
+
+        // Custom idPrefix applies to bound heading ids.
+        final MarkdownDocument prefixDoc = engine.parse(
+          '# Foo\n\n<div><h1>Foo</h1></div>\n',
+          options: github,
+        );
+        final String prefixedHtml = prefixDoc.toHtml(
+          render: const MarkdownHtmlRenderOptions(idPrefix: 'p-'),
+        );
+        expect(prefixedHtml, contains('<h1 id="p-foo">Foo</h1>'));
+        expect(prefixedHtml, contains('<div><h1 id="p-foo-1">Foo</h1></div>'));
+
+        // A suppressed table-cell heading emits no id and does not shift a
+        // later bound heading's id.
+        final String cellThenTopHtml = engine.renderToHtml(
+          '<table><tr><td><h2>In Cell</h2></td></tr></table><h2>Top</h2>\n',
+          options: github,
+        );
+        expect(cellThenTopHtml, contains('<td><h2>In Cell</h2></td>'));
+        expect(cellThenTopHtml, contains('<h2 id="user-content-top">Top</h2>'));
+
+        // At maxHtmlBlockDepth, leaf headings still bind to their own
+        // HeadingNodes without shifting later headings; past maxHtmlBlocks,
+        // unconverted headings emit no id.
+        final MarkdownDocument deepHeadingDoc = engine.parse(
+          '<div>${'<div>' * 31}<h2>Deep</h2>${'</div>' * 31}'
+          '<h2>Top</h2></div>\n',
+          options: github,
+        );
+        final String deepHeadingHtml = deepHeadingDoc.toHtml();
+        expect(
+          deepHeadingHtml,
+          contains('<h2 id="user-content-deep">Deep</h2>'),
+        );
+        expect(deepHeadingHtml, contains('<h2 id="user-content-top">Top</h2>'));
+        expect(
+          deepHeadingDoc.outline
+              .map((MarkdownOutlineItem item) => item.slug)
+              .toList(),
+          <String>['deep', 'top'],
+        );
+
+        final String cappedBlocksHtml = engine.renderToHtml(
+          '<h2>A</h2><h2>B</h2>\n',
+          options: const MarkdownOptions.github(
+            budgets: MarkdownBudgets(maxHtmlBlocks: 1),
+          ),
+        );
+        expect(cappedBlocksHtml, '<h2 id="user-content-a">A</h2><h2>B</h2>\n');
+      },
+    );
+  });
 }

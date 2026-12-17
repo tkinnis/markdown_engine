@@ -10,7 +10,14 @@ import 'package:markdown_engine/src/block_direction.dart' show HtmlDirection;
 import 'package:markdown_engine/src/block_parser.dart'
     show ReusableNormalizedBlockParser, TrailingListMeta;
 import 'package:markdown_engine/src/html_block_parser.dart'
-    show ResolvedHtmlFragment;
+    show
+        HtmlElement,
+        HtmlNamespace,
+        HtmlNode,
+        HtmlTree,
+        ResolvedHtmlFragment,
+        resolveHtmlTree,
+        serializeResolvedHtml;
 import 'package:markdown_engine/src/list_nesting.dart';
 import 'package:test/test.dart';
 
@@ -1204,5 +1211,45 @@ void main() {
       expect(editReads(const MarkdownOptions.extended()), 0);
       expect(editReads(_github), greaterThan(0));
     });
+
+    // Mutation: skip recursing into an over-deep `ul`/`ol` child inside
+    // `spliceOverDeepList` -> `<ul><li>A<ul><ul><li>B</li></ul></ul></li></ul>`
+    // leaves an 11th nested `<ul>` inside `<li>A`.
+    test(
+      'splices an over-deep list directly inside an over-deep list while host li is open',
+      () {
+        final HtmlTree tree = resolveHtmlTree(
+          '<ul><li>A<ul><ul><li>B</li></ul></ul></li></ul>',
+          _github,
+          inheritedListAncestry: const ListAncestry(9, 0),
+        );
+        expect(
+          serializeResolvedHtml(tree, options: _github),
+          '<ul><li>A</li><li>B</li></ul>',
+        );
+        bool hasListInsideLi(HtmlElement elem, {required bool insideLi}) {
+          final bool isList =
+              elem.namespace == HtmlNamespace.html &&
+              (tree.names.nameOf(elem.tagId) == 'ul' ||
+                  tree.names.nameOf(elem.tagId) == 'ol');
+          if (insideLi && isList) {
+            return true;
+          }
+          final bool nextInsideLi =
+              insideLi ||
+              (elem.namespace == HtmlNamespace.html &&
+                  tree.names.nameOf(elem.tagId) == 'li');
+          for (final HtmlNode child in elem.children) {
+            if (child is HtmlElement &&
+                hasListInsideLi(child, insideLi: nextInsideLi)) {
+              return true;
+            }
+          }
+          return false;
+        }
+
+        expect(hasListInsideLi(tree.root, insideLi: false), isFalse);
+      },
+    );
   });
 }

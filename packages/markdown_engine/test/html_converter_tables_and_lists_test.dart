@@ -693,13 +693,15 @@ void main() {
       for (int i = 1; i < 10; i++) {
         current = current.items.single.children.last as ListNode;
       }
-      expect(current.tight, isTrue);
+      expect(current.tight, isFalse);
       expect(
         current.items.map((ListItemNode it) => it.children.first.toPlainText()),
         <String>['L10', 'L11loose', 'L11tight'],
       );
       expect(current.isItemTight(0), isTrue);
-      expect(current.items[1].tight, isFalse);
+      expect(current.items[0].tight, isTrue);
+      expect(current.items[1].tight, isNull);
+      expect(current.items[2].tight, isTrue);
       expect(current.isItemTight(1), isFalse);
       expect(current.isItemTight(2), isTrue);
 

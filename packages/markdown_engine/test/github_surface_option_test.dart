@@ -290,7 +290,7 @@ void main() {
     // Mutations: read `fileView`'s row for every surface (the comment case
     // links raw-HTML text); drop the view gate in `_HtmlAstBuilder` (the view
     // links raw-HTML text under comment while the export does not); drop the
-    // export gate in `sanitizeGithubHtmlFragment` (the export links raw-HTML
+    // export gate in the HTML serializer (the export links raw-HTML
     // text under comment).
     test(
       'autolinks raw-HTML text under fileView and leaves it unlinked under comment while keeping inline Markdown autolinks in both',
@@ -423,7 +423,7 @@ void main() {
       ]);
       expect(
         exportOf(skipped, fileView),
-        '<div>\n<code>https://example.com/c</code> '
+        '<div><code>https://example.com/c</code> '
         '<a href="https://example.com/d">https://example.com/d</a></div>\n',
       );
       for (final MarkdownOptions unlinked in <MarkdownOptions>[
@@ -433,7 +433,7 @@ void main() {
         expect(viewLinksOf(skipped, unlinked), isEmpty);
         expect(
           exportOf(skipped, unlinked),
-          '<div>\n<code>https://example.com/c</code> '
+          '<div><code>https://example.com/c</code> '
           'https://example.com/d</div>\n',
         );
       }

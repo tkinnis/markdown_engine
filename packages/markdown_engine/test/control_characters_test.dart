@@ -213,9 +213,9 @@ void main() {
           html,
           '<p>Markdown text: A${r}B N${r}N F${r}F ref $r $r $r</p>\n'
           '<p>Inline <span>A${r}B N${r}N F${r}F ref $r $r $r</span> end.</p>\n'
-          '<div>A${r}B N${r}N F${r}F ref &#x80; &#x85; &#x9F;</div>\n'
+          '<div>A${r}B N${r}N F${r}F ref € … Ÿ</div>\n'
           '<p><code>code A${r}B</code></p>\n'
-          '<img alt="A${r}B" src="a.png">\n',
+          '<p><img alt="A${r}B" src="a.png"></p>\n',
         );
         // The div's text as an HTML5 reader reads the export equals the
         // text GitHub writes.

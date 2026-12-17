@@ -1293,7 +1293,7 @@ void main() {
       expect(htmlDetailsPathDoc.lineOf(path), 4);
     });
 
-    test('Test 6: all 98 targetCard engine-html-semantics GitHub corpus '
+    test('Test 6: all 167 targetCard engine-html-semantics GitHub corpus '
         'fixtures without a recorded exception match normalized expected '
         'HTML', () {
       // Mutations that must fail this test:
@@ -1315,7 +1315,7 @@ void main() {
                 f.recordedException == null,
           )
           .toList();
-      expect(targetFixtures, hasLength(98));
+      expect(targetFixtures, hasLength(167));
 
       for (final GithubCorpusFixture fixture in targetFixtures) {
         final String input = readRepoFile(fixture.inputPath);
@@ -2482,7 +2482,7 @@ void main() {
         expect(blockDoc.toHtml(), '<div>a <kbd>y z</kbd></div>\n');
         expect(
           engine.parse('<div>a <b/>y z</div>\n', options: opts).toHtml(),
-          '<div>a <b>y z</b></div>\n',
+          '<div>a <b>y z</b></div><b>\n</b>\n',
         );
       }
 

@@ -1,11 +1,10 @@
 import 'dart:io';
 
 import 'package:markdown_engine/markdown_engine.dart';
+import 'package:markdown_engine/src/html_block_parser.dart'
+    show resolveHtmlTree, serializeResolvedHtml;
 import 'package:markdown_engine/src/security.dart'
-    show
-        engineHtmlBlockTags,
-        engineHtmlPhrasingTags,
-        sanitizeGithubHtmlFragment;
+    show engineHtmlBlockTags, engineHtmlPhrasingTags;
 import 'package:test/test.dart';
 
 import 'support/repo_root.dart';
@@ -324,8 +323,8 @@ void main() {
 
     // Mutations:
     // (a) Call `applyGfmTagFilter` instead of `applyResolvedGfmTagFilter` in
-    //     `sanitizeGithubHtmlFragment` -> drops closing `&lt;/script>` and
-    //     `&lt;/iframe>` from `toHtml()`.
+    //     `buildHtmlTree` -> drops closing `&lt;/script&gt;` and
+    //     `&lt;/iframe&gt;` from `toHtml()`.
     // (b) Omit `gfmTagFilter` literal-token handling in `_HtmlTokenizer.step` ->
     //     `HtmlBlockNode.resolvedBlocks` strips `<script>` and `<iframe>`
     //     subtrees instead of emitting literal tag text under `resolveHtml: true`.
@@ -350,19 +349,16 @@ void main() {
         options: engineResolved,
       );
       final String engineVecHtml = engineVecDoc.toHtml();
-      // `sanitizeGithubHtmlFragment` inserts a leading newline after `<div>`
-      // when immediately followed by an allowed child element (`<center>`,
-      // `<cite>` under `MarkdownHtmlTagSet.engine`).
       expect(
         engineVecHtml,
         contains(
-          '<div>\n<center>&lt;script>alert(1)&lt;/script></center></div>',
+          '<div><center>&lt;script&gt;alert(1)&lt;/script&gt;</center></div>',
         ),
       );
       expect(
         engineVecHtml,
         contains(
-          '<div>\n<cite>&lt;iframe src="javascript:alert(1)">&lt;/iframe></cite></div>',
+          '<div><cite>&lt;iframe src="javascript:alert(1)"&gt;&lt;/iframe&gt;</cite></div>',
         ),
       );
       final String engineVecText = engineVecDoc.toPlainText(
@@ -391,12 +387,12 @@ void main() {
       final String githubVecHtml = githubVecDoc.toHtml();
       expect(
         githubVecHtml,
-        contains('<div>&lt;script>alert(1)&lt;/script></div>'),
+        contains('<div>&lt;script&gt;alert(1)&lt;/script&gt;</div>'),
       );
       expect(
         githubVecHtml,
         contains(
-          '<div>&lt;iframe src="javascript:alert(1)">&lt;/iframe></div>',
+          '<div>&lt;iframe src="javascript:alert(1)"&gt;&lt;/iframe&gt;</div>',
         ),
       );
       final String githubVecText = githubVecDoc.toPlainText(
@@ -424,8 +420,8 @@ void main() {
       ]) {
         final MarkdownDocument xssDoc = engine.parse(xss, options: opt);
         final String xssHtml = xssDoc.toHtml();
-        expect(xssHtml, contains('&lt;script>alert(1)&lt;/script>'));
-        expect(xssHtml, contains('&lt;script>alert(2)&lt;/script>'));
+        expect(xssHtml, contains('&lt;script&gt;alert(1)&lt;/script&gt;'));
+        expect(xssHtml, contains('&lt;script&gt;alert(2)&lt;/script&gt;'));
         expect(
           xssDoc.toPlainText(style: MarkdownTextStyle.rendered),
           contains('<script>alert(1)</script>'),
@@ -496,7 +492,7 @@ void main() {
             );
             expect(
               doc.toHtml(),
-              '<div>&lt;$tag>body&lt;/$tag></div>\n',
+              '<div>&lt;$tag&gt;body&lt;/$tag&gt;</div>\n',
               reason: 'toHtml for <$tag> under $opt',
             );
             final HtmlBlockNode html = doc.blocks.single as HtmlBlockNode;
@@ -518,7 +514,10 @@ void main() {
           );
           expect(unclosedDoc.toHtml(), '<div>&lt;script\n</div>\n');
           expect(
-            sanitizeGithubHtmlFragment('<div><script', options: opt),
+            serializeResolvedHtml(
+              resolveHtmlTree('<div><script', opt),
+              options: opt,
+            ),
             '<div>&lt;script</div>',
           );
           final HtmlBlockNode unclosedHtml =
@@ -534,7 +533,7 @@ void main() {
           );
           expect(
             unclosedAttrDoc.toHtml(),
-            '<div>&lt;script a="unclosed><b>bold</b></div>\n',
+            '<div>&lt;script a="unclosed&gt;<b>bold</b></div>\n',
           );
           final AlignedBlockNode unclosedAttrDiv =
               (unclosedAttrDoc.blocks.single as HtmlBlockNode)
@@ -558,7 +557,7 @@ void main() {
           );
           expect(
             quotedTagDoc.toHtml(),
-            '<div>&lt;script a="<b>hi</b>">x&lt;/script></div>\n',
+            '<div>&lt;script a="<b>hi</b>"&gt;x&lt;/script&gt;</div>\n',
           );
           final AlignedBlockNode quotedTagDiv =
               (quotedTagDoc.blocks.single as HtmlBlockNode)
@@ -593,7 +592,7 @@ void main() {
             '<div></script >x</div>\n',
             options: opt,
           );
-          expect(spaceCloseDoc.toHtml(), '<div>&lt;/script >x</div>\n');
+          expect(spaceCloseDoc.toHtml(), '<div>&lt;/script &gt;x</div>\n');
           expect(
             (spaceCloseDoc.blocks.single as HtmlBlockNode).resolvedBlocks.single
                 .toPlainText(),
@@ -604,7 +603,7 @@ void main() {
             '<div></script/>x</div>\n',
             options: opt,
           );
-          expect(slashCloseDoc.toHtml(), '<div>&lt;/script/>x</div>\n');
+          expect(slashCloseDoc.toHtml(), '<div>&lt;/script/&gt;x</div>\n');
           expect(
             (slashCloseDoc.blocks.single as HtmlBlockNode).resolvedBlocks.single
                 .toPlainText(),
@@ -722,7 +721,7 @@ void main() {
         );
         expect(
           safeExportDoc.toHtml(),
-          '<div>\n<a href="https://example.com/?q=it\'s&amp;k=1&amp;">'
+          '<div><a href="https://example.com/?q=it\'s&amp;k=1&amp;">'
           'safe</a></div>\n',
         );
         final AlignedBlockNode safeDiv =
@@ -865,8 +864,11 @@ void main() {
           '\n',
         );
         expect(captureLines, hasLength(7));
-        expect(captureLines[2], '<img src="i m.png" alt="space src">');
-        expect(captureLines[3], '<img src="\u00FC.png" alt="non-ascii src">');
+        expect(captureLines[2], '<p><img src="i m.png" alt="space src"></p>');
+        expect(
+          captureLines[3],
+          '<p><img src="\u00FC.png" alt="non-ascii src"></p>',
+        );
         expect(
           captureLines[4],
           '<p><a name="user-content-a b">space name</a></p>',

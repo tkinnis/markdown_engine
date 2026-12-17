@@ -1,8 +1,13 @@
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/html_block_parser.dart'
-    show HtmlAttribute, HtmlTagRead, HtmlTokenProfile, readHtmlTag;
-import 'package:markdown_engine/src/security.dart'
-    show isGithubAllowedHtmlAttr, sanitizeGithubHtmlFragment;
+    show
+        HtmlAttribute,
+        HtmlTagRead,
+        HtmlTokenProfile,
+        readHtmlTag,
+        resolveHtmlTree,
+        serializeResolvedHtml;
+import 'package:markdown_engine/src/security.dart' show isGithubAllowedHtmlAttr;
 import 'package:markdown_engine/src/url_utils.dart' show writeEscapedHtml;
 import 'package:test/test.dart';
 
@@ -84,7 +89,7 @@ const List<_Case> _cases = <_Case>[
   (
     why: 'a void tag with a slash keeps its attributes',
     html: '<img src="https://example.com/a.png" alt="a"/>',
-    out: '<img src="https://example.com/a.png" alt="a">',
+    out: '<p><img src="https://example.com/a.png" alt="a"></p>',
     leadingTag: null,
   ),
   (
@@ -158,7 +163,7 @@ const List<_Case> _cases = <_Case>[
   (
     why: 'a bare boolean attribute is kept once, written with an empty value',
     html: '<details OPEN open title="a">s</details>',
-    out: '<details open="" title="a">s</details>',
+    out: '<details open="" title="a"><summary>Details</summary>s</details>',
     leadingTag: null,
   ),
 ];
@@ -251,8 +256,8 @@ void main() {
     group('the GitHub export ($surface) reads each tag once', () {
       for (final _Case c in _cases) {
         test(c.why, () {
-          final String out = sanitizeGithubHtmlFragment(
-            c.html,
+          final String out = serializeResolvedHtml(
+            resolveHtmlTree(c.html, options),
             options: options,
           );
           expect(out, c.out, reason: c.html);
