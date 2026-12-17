@@ -2668,4 +2668,155 @@ Line 2</figcaption>
       }
     });
   });
+
+  group('Abbreviations inside explicit <abbr>', () {
+    List<AbbrInlineNode> collectAbbrs(List<MarkdownInlineNode> nodes) {
+      final List<AbbrInlineNode> found = <AbbrInlineNode>[];
+      void walk(List<MarkdownInlineNode> list) {
+        for (final MarkdownInlineNode node in list) {
+          switch (node) {
+            case AbbrInlineNode():
+              found.add(node);
+              walk(node.children);
+            case EmphasisNode():
+              walk(node.children);
+            case StrongNode():
+              walk(node.children);
+            case StrikethroughNode():
+              walk(node.children);
+            case HighlightNode():
+              walk(node.children);
+            case SubscriptNode():
+              walk(node.children);
+            case SuperscriptNode():
+              walk(node.children);
+            case LinkNode():
+              walk(node.children);
+            case AnchorInlineNode():
+              walk(node.children);
+            case KbdInlineNode():
+              walk(node.children);
+            case TextNode() ||
+                SoftBreakNode() ||
+                HardBreakNode() ||
+                InlineBreakNode() ||
+                CodeSpanNode() ||
+                ImageNode() ||
+                PictureInlineNode() ||
+                MathInlineNode() ||
+                FootnoteRefNode() ||
+                RawHtmlInlineNode():
+              break;
+          }
+        }
+      }
+
+      walk(nodes);
+      return found;
+    }
+
+    final List<({String name, MarkdownOptions options, bool keepsRawAbbr})>
+    configs = <({String name, MarkdownOptions options, bool keepsRawAbbr})>[
+      (name: 'default', options: const MarkdownOptions(), keepsRawAbbr: true),
+      (
+        name: 'github + engine tag set',
+        options: MarkdownOptions.github().copyWith(
+          abbreviations: true,
+          htmlTagSet: MarkdownHtmlTagSet.engine,
+        ),
+        keepsRawAbbr: true,
+      ),
+      (
+        name: 'github',
+        options: MarkdownOptions.github().copyWith(abbreviations: true),
+        keepsRawAbbr: false,
+      ),
+    ];
+
+    test('explicit <abbr> suppresses abbreviation definitions while later '
+        'occurrences still expand', () {
+      const String source =
+          '*[HTML]: HyperText Markup Language\n\n'
+          '<abbr title="own">HTML</abbr> and HTML\n';
+      for (final ({String name, MarkdownOptions options, bool keepsRawAbbr}) c
+          in configs) {
+        final MarkdownDocument doc = const MarkdownEngine().parse(
+          source,
+          options: c.options,
+        );
+        final ParagraphNode para = doc.blocks.single as ParagraphNode;
+        final List<AbbrInlineNode> abbrs = collectAbbrs(para.children);
+        expect(abbrs, hasLength(1), reason: c.name);
+        expect(abbrs.single.title, 'HyperText Markup Language', reason: c.name);
+        expect(
+          (abbrs.single.children.single as TextNode).text,
+          'HTML',
+          reason: c.name,
+        );
+        final String html = doc.toHtml();
+        expect(
+          html,
+          c.keepsRawAbbr
+              ? '<p><abbr title="own">HTML</abbr> and '
+                    '<abbr title="HyperText Markup Language">HTML</abbr></p>\n'
+              : '<p>HTML and '
+                    '<abbr title="HyperText Markup Language">HTML</abbr></p>\n',
+          reason: c.name,
+        );
+      }
+    });
+
+    test(
+      'explicit <abbr> suppresses abbreviation expansion inside nested emphasis',
+      () {
+        const String source =
+            '*[HTML]: HyperText Markup Language\n\n'
+            '<abbr>*HTML*</abbr>\n';
+        for (final ({String name, MarkdownOptions options, bool keepsRawAbbr}) c
+            in configs) {
+          final MarkdownDocument doc = const MarkdownEngine().parse(
+            source,
+            options: c.options,
+          );
+          final ParagraphNode para = doc.blocks.single as ParagraphNode;
+          expect(collectAbbrs(para.children), isEmpty, reason: c.name);
+        }
+      },
+    );
+
+    test(
+      'headings and Markdown links outside <abbr> still wrap abbreviations',
+      () {
+        const String source =
+            '*[HTML]: HyperText Markup Language\n\n'
+            '# Heading with HTML\n\n'
+            '[HTML link](https://example.com)\n';
+        for (final ({String name, MarkdownOptions options, bool keepsRawAbbr}) c
+            in configs) {
+          final MarkdownDocument doc = const MarkdownEngine().parse(
+            source,
+            options: c.options,
+          );
+          final HeadingNode heading = doc.blocks[0] as HeadingNode;
+          final ParagraphNode para = doc.blocks[1] as ParagraphNode;
+          final List<AbbrInlineNode> headingAbbrs = collectAbbrs(
+            heading.children,
+          );
+          final List<AbbrInlineNode> linkAbbrs = collectAbbrs(para.children);
+          expect(headingAbbrs, hasLength(1), reason: c.name);
+          expect(
+            headingAbbrs.single.title,
+            'HyperText Markup Language',
+            reason: c.name,
+          );
+          expect(linkAbbrs, hasLength(1), reason: c.name);
+          expect(
+            linkAbbrs.single.title,
+            'HyperText Markup Language',
+            reason: c.name,
+          );
+        }
+      },
+    );
+  });
 }

@@ -4937,12 +4937,14 @@ void main() {
       });
     });
 
-    test('the link, anchor and blocked link of an <a> each span its start tag '
-        'through its end tag (mutation: an <a> node spans its start tag)', () {
+    test('the link, anchor, and blocked Markdown link each span their own '
+        'source while a blocked raw <a> unwraps (mutation: an <a> node spans '
+        'only its start tag)', () {
       expectExact(<String>[
         '> <a href="/u">t</a>',
         '> <a id="k">t</a>',
         '> <a href="javascript:x">t</a>',
+        '> <b>[t](javascript:x)</b>',
       ]);
       expectSlices(<String, List<String>>{
         '> <a href="/u">t</a>': <String>[
@@ -4953,9 +4955,12 @@ void main() {
           'AnchorInlineNode:<a id="k">t</a>',
           '.TextNode:t',
         ],
-        '> <a href="javascript:x">t</a>': <String>[
-          'LinkNode:<a href="javascript:x">t</a>',
+        '> <a href="javascript:x">t</a>': <String>['TextNode:t'],
+        '> <b>[t](javascript:x)</b>': <String>[
+          'RawHtmlInlineNode:<b>',
+          'LinkNode:[t](javascript:x)',
           '.TextNode:t',
+          'RawHtmlInlineNode:</b>',
         ],
       });
     });
@@ -5002,7 +5007,9 @@ void main() {
           'TextNode:x',
           'RawHtmlInlineNode:<i>x',
           'RawHtmlInlineNode:</b>',
+          'RawHtmlInlineNode:',
           'TextNode: y',
+          'RawHtmlInlineNode: y',
         ],
         '> <b><kbd>K</b> y': <String>[
           'RawHtmlInlineNode:<b>',
@@ -5019,9 +5026,10 @@ void main() {
         'span there (mutation: the reopened element keeps its first start '
         "tag's span)", () {
       // A nested `<a>` closes the open link and the elements inside it, then
-      // reopens those elements around the new link. The source writes no
-      // start tag for a reopened element, so it starts where the new link
-      // starts, after the closed link ends.
+      // HTML5 active-formatting reconstruction reopens formatting elements
+      // (`<b>`) around the new link while non-formatting elements (`<kbd>`)
+      // stay closed. The source writes no start tag for a reopened element, so
+      // it starts where the new link starts, after the closed link ends.
       expectExact(<String>['> <a href="/u">x<kbd>K<a href="/v">y</kbd></a> z']);
       // The end tag written for the `<b>` the nested link closes overlaps
       // its content, so only the literal reading is checked for overlaps.
@@ -5035,9 +5043,8 @@ void main() {
           '.TextNode:x',
           '.KbdInlineNode:<kbd>K',
           '..TextNode:K',
-          'KbdInlineNode:<a href="/v">y</kbd>',
-          '.LinkNode:<a href="/v">y',
-          '..TextNode:y',
+          'LinkNode:<a href="/v">y</kbd></a>',
+          '.TextNode:y',
           'TextNode: z',
         ],
         '> <a href="/u">x<b>K<a href="/v">y</b></a> z': <String>[
@@ -5072,8 +5079,9 @@ void main() {
         'starts again where the Markdown link starts (mutation: the reopened '
         'element starts anywhere else)', () {
       // A Markdown link inside an open `<a>` closes that link and the
-      // elements inside it, then reopens those elements around itself, as a
-      // nested `<a>` does.
+      // elements inside it, then HTML5 active-formatting reconstruction
+      // reopens formatting elements (`<b>`) around itself while `<kbd>` stays
+      // closed, as a nested `<a>` does.
       expectExact(<String>['> <a href="/u">x<kbd>K[y](/v)</kbd></a> z']);
       // The end tag written for the `<b>` the Markdown link closes overlaps
       // its content, so only the literal reading is checked for overlaps.
@@ -5084,9 +5092,8 @@ void main() {
           '.TextNode:x',
           '.KbdInlineNode:<kbd>K',
           '..TextNode:K',
-          'KbdInlineNode:[y](/v)</kbd>',
-          '.LinkNode:[y](/v)',
-          '..TextNode:y',
+          'LinkNode:[y](/v)',
+          '.TextNode:y',
           'TextNode: z',
         ],
         '> <a href="/u">x<b>K[y](/v)</b></a> z': <String>[
@@ -5130,6 +5137,25 @@ void main() {
           <String>['RawHtmlInlineNode:<span/>', 'TextNode:x y'],
           reason: name,
         );
+      }
+    });
+
+    test('open-block paragraphs preserve inline whitespace in AST TextNodes '
+        'while renderedTextOf collapses it (mutation: normalize whitespace '
+        'during open-block map-back)', () {
+      const String source = 'a  <b>x</b>  b\n';
+      for (final (String name, MarkdownOptions options)
+          in <(String, MarkdownOptions)>[
+            ('github', MarkdownOptions.github()),
+            ('githubComment', MarkdownOptions.githubComment()),
+          ]) {
+        final MarkdownDocument doc = engine.parse(source, options: options);
+        final ParagraphNode para = doc.blocks.single as ParagraphNode;
+        final List<String> texts = <String>[
+          for (final TextNode t in para.children.whereType<TextNode>()) t.text,
+        ];
+        expect(texts, <String>['a  ', 'x', '  b'], reason: name);
+        expect(doc.renderedTextOf(para).text, 'a x b', reason: name);
       }
     });
   });

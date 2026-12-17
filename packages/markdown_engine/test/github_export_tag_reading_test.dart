@@ -202,7 +202,7 @@ const List<_InlineCase> _inlineCases = <_InlineCase>[
         'Key <kbd class="x" title="y">K</kbd> and <b>x</b > y <br/> z '
         '<sub title="&amp;" title="2">s</sub>\n',
     html:
-        '<p>Key <kbd>K</kbd> and <b>x</b> y <br /> z '
+        '<p>Key <kbd title="y">K</kbd> and <b>x</b> y <br> z '
         '<sub title="&amp;">s</sub></p>\n',
     raw: null,
   ),
@@ -223,9 +223,9 @@ const List<_InlineCase> _inlineCases = <_InlineCase>[
     raw: <String>['<sub>', '</sub>'],
   ),
   (
-    why: 'a repeated href whose first value is empty makes no link',
+    why: 'a repeated href whose first value is empty keeps the empty one',
     markdown: 'a <a href="" href="https://example.com/x">l</a> z\n',
-    html: '<p>a l z</p>\n',
+    html: '<p>a <a href="">l</a> z</p>\n',
     raw: <String>[],
   ),
   // Mutation: answer every kept attribute as written with a value ->
@@ -236,13 +236,34 @@ const List<_InlineCase> _inlineCases = <_InlineCase>[
     html: '<p>a <sub title>x</sub> z</p>\n',
     raw: <String>['<sub title>', '</sub>'],
   ),
-  // Mutation: answer every kept attribute as written with a value -> the
-  // empty href makes a link.
+  // Mutation: answer every kept attribute as written with a value ->
+  // `href=""`.
   (
-    why: 'a bare href makes no link',
+    why: 'a bare href is written as a bare name',
     markdown: 'a <a href>x</a> z\n',
-    html: '<p>a x z</p>\n',
+    html: '<p>a <a href>x</a> z</p>\n',
     raw: <String>[],
+  ),
+  // Mutation: close formatting elements without HTML5 active-formatting
+  // reconstruction -> `<i>` is not reopened around ` italic`.
+  (
+    why: 'crossed inline formatting tags reconstruct active formatting',
+    markdown: '<b>bold <i>both</b> italic</i>\n',
+    html: '<p><b>bold <i>both</i></b><i> italic</i></p>\n',
+    raw: <String>['<b>', '<i>', '</i>', '</b>', '<i>', '</i>'],
+  ),
+  // Mutation: percent-encode raw HTML href/src values in open-block export ->
+  // `/a%20b/caf%C3%A9`.
+  (
+    why:
+        'inline raw HTML href and src values are written without '
+        'percent-encoding',
+    markdown:
+        'See <a href="/a b/café">link</a> and <img src="/a b/café.png">\n',
+    html:
+        '<p>See <a href="/a b/café">link</a> and '
+        '<img src="/a b/café.png"></p>\n',
+    raw: null,
   ),
 ];
 

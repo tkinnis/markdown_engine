@@ -196,7 +196,7 @@ final class _HtmlRenderState {
 
   final MarkdownOptions options;
   final MarkdownBudgets budgets;
-  final StringBuffer buffer = StringBuffer();
+  StringBuffer buffer = StringBuffer();
   final int _maxOutputBytes;
 
   /// See [HtmlRenderer._controlFree].
@@ -777,18 +777,18 @@ final class _HtmlRenderState {
           buffer.write('"');
         }
         buffer.write('>');
-        renderInlines(rawHeadingInlines(block));
+        _renderOpenBlockInlines(block, rawHeadingInlines(block));
         buffer
           ..write('</')
           ..write(tag)
           ..writeln('>');
       case ParagraphNode():
         if (isAnonymousParagraph(block)) {
-          renderInlines(rawParagraphInlines(block));
+          _renderOpenBlockInlines(block, rawParagraphInlines(block));
           buffer.writeln();
         } else {
           buffer.write('<p>');
-          renderInlines(rawParagraphInlines(block));
+          _renderOpenBlockInlines(block, rawParagraphInlines(block));
           buffer.writeln('</p>');
         }
       case CodeBlockNode():
@@ -1066,8 +1066,9 @@ final class _HtmlRenderState {
             }
             final List<MarkdownBlockNode> def = defs[j];
             if (def.length == 1 && def.first is ParagraphNode) {
+              final ParagraphNode p = def.first as ParagraphNode;
               buffer.write('<dd>');
-              renderInlines(rawParagraphInlines(def.first as ParagraphNode));
+              _renderOpenBlockInlines(p, rawParagraphInlines(p));
               buffer.writeln('</dd>');
             } else {
               buffer.writeln('<dd>');
@@ -1158,7 +1159,7 @@ final class _HtmlRenderState {
         first is ParagraphNode &&
         htmlInheritedContextOf(first) == null) {
       buffer.write('<caption>');
-      renderInlines(rawParagraphInlines(first));
+      _renderOpenBlockInlines(first, rawParagraphInlines(first));
       buffer.writeln('</caption>');
       return;
     }
@@ -1247,7 +1248,7 @@ final class _HtmlRenderState {
           } else if (children[i - 1] is ParagraphNode) {
             buffer.writeln();
           }
-          renderInlines(rawParagraphInlines(child));
+          _renderOpenBlockInlines(child, rawParagraphInlines(child));
           if (isLast) {
             buffer.writeln('</li>');
           } else if (children[i + 1] is! ParagraphNode) {
@@ -1281,7 +1282,7 @@ final class _HtmlRenderState {
         buffer.write('<p>');
         writeTaskCheckboxHtml(buffer, checked: item.taskState!);
         buffer.write(' ');
-        renderInlines(rawParagraphInlines(child));
+        _renderOpenBlockInlines(child, rawParagraphInlines(child));
         buffer.writeln('</p>');
       } else {
         if (i == 0 && item.taskState != null) {
@@ -1327,7 +1328,7 @@ final class _HtmlRenderState {
       final bool isLast = i == children.length - 1;
       if (isLast && child is ParagraphNode) {
         buffer.write('<p>');
-        renderInlines(rawParagraphInlines(child));
+        _renderOpenBlockInlines(child, rawParagraphInlines(child));
         buffer.write(' ');
         writeFootnoteBackrefsHtml(buffer, def, escapedLabel);
         buffer.writeln('</p>');
@@ -1340,6 +1341,143 @@ final class _HtmlRenderState {
       }
     }
     buffer.writeln('</li>');
+  }
+
+  /// Writes the inline content of an open Markdown block ([ParagraphNode] or
+  /// [HeadingNode]): when [block] carries an open-block [HtmlRunAttachment],
+  /// serializes its sanitized [HtmlTree] container's children directly so
+  /// crossed formatting tags, raw HTML attributes, and past-limit skipped-tag
+  /// markers match GitHub's export; otherwise falls back to [renderInlines].
+  void _renderOpenBlockInlines(
+    MarkdownBlockNode block,
+    List<MarkdownInlineNode> fallbackInlines,
+  ) {
+    final HtmlRunAttachment? attachment = options.resolveHtml
+        ? htmlRunAttachmentOf(block)
+        : null;
+    final Object? rawTree = attachment?.runTree;
+    if (rawTree is! HtmlTree ||
+        !isOpenBlockHtmlTree(rawTree) ||
+        (_enclosingWrappers != null && _enclosingWrappers!.isNotEmpty)) {
+      renderInlines(fallbackInlines);
+      return;
+    }
+    final HtmlElement container = rawTree.root.children[0] as HtmlElement;
+    final String output = serializeResolvedHtmlChildren(
+      rawTree,
+      container,
+      options: options,
+      idPrefix: _idPrefix,
+      linkFilter: _linkFilter,
+      controlFree: _controlFree,
+      inAnchor: _inAnchorElement || _openLinkWrapperCount > 0,
+      writeMarkdownInline: _writeOpenBlockMarkdownInline,
+    );
+    buffer.write(output);
+  }
+
+  /// Writes a Markdown-origin inline node carried inside an open-block
+  /// [HtmlTree] into [out]. Atomic Markdown leaves pass a null [writeChildren]
+  /// and delegate to [_renderInline]; Markdown containers wrap [writeChildren].
+  void _writeOpenBlockMarkdownInline(
+    StringBuffer out,
+    MarkdownInlineNode node,
+    void Function()? writeChildren,
+  ) {
+    if (writeChildren == null) {
+      final StringBuffer saved = buffer;
+      buffer = out;
+      try {
+        _renderInline(node);
+      } finally {
+        buffer = saved;
+      }
+      return;
+    }
+    switch (node) {
+      case EmphasisNode():
+        final bool prevStrong = _inStrong;
+        _inStrong = false;
+        out.write('<em>');
+        writeChildren();
+        out.write('</em>');
+        _inStrong = prevStrong;
+      case StrongNode():
+        if (options.collapseNestedStrong && _inStrong) {
+          writeChildren();
+        } else {
+          final bool prev = _inStrong;
+          _inStrong = true;
+          out.write('<strong>');
+          writeChildren();
+          out.write('</strong>');
+          _inStrong = prev;
+        }
+      case StrikethroughNode():
+        out.write('<del>');
+        writeChildren();
+        out.write('</del>');
+      case HighlightNode():
+        final String tag = markdownInlineElementTagOf(node)!;
+        out
+          ..write('<')
+          ..write(tag)
+          ..write('>');
+        writeChildren();
+        out
+          ..write('</')
+          ..write(tag)
+          ..write('>');
+      case SubscriptNode():
+        out.write('<sub>');
+        writeChildren();
+        out.write('</sub>');
+      case SuperscriptNode():
+        out.write('<sup>');
+        writeChildren();
+        out.write('</sup>');
+      case LinkNode():
+        final bool blocked =
+            isBlockedLinkNode(node) ||
+            (options.sanitizeUrls &&
+                node.destination.isNotEmpty &&
+                !options.urlPolicy.isAllowed(node.destination)) ||
+            (_linkFilter != null &&
+                node.destination.isNotEmpty &&
+                !_linkFilter(node.destination));
+        out.write('<a');
+        final String? anchorId = rawLinkAnchorId(node);
+        if (anchorId != null && anchorId.isNotEmpty) {
+          out.write(' id="');
+          writeEscapedHtml(out, _prefixed(anchorId));
+          out.write('"');
+        }
+        final String? anchorName = rawLinkAnchorName(node);
+        if (anchorName != null && anchorName.isNotEmpty) {
+          out.write(' name="');
+          writeEscapedHtml(out, _prefixed(anchorName));
+          out.write('"');
+        }
+        if (!blocked) {
+          out
+            ..write(' href="')
+            ..write(percentEncodeUrl(node.destination))
+            ..write('"');
+        }
+        if (node.title != null) {
+          out.write(' title="');
+          writeEscapedHtml(out, node.title!);
+          out.write('"');
+        }
+        out.write('>');
+        final bool outer = _inAnchorElement;
+        _inAnchorElement = true;
+        writeChildren();
+        _inAnchorElement = outer;
+        out.write('</a>');
+      default:
+        writeChildren();
+    }
   }
 
   void renderInlines(List<MarkdownInlineNode> nodes) {

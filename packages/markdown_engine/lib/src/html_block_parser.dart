@@ -502,1926 +502,6 @@ String _plainTextOfTree(HtmlElement root) {
   return out.toString().trim();
 }
 
-/// Parses an inline `<picture>...</picture>` HTML slice into a
-/// [PictureInlineNode] or fallback [ImageNode] using the shared HTML fragment
-/// parser without incrementing [debugHtmlFragmentParseCount]: the first
-/// `picture` element at the top of the slice gives the node, or null when
-/// there is none.
-MarkdownInlineNode? parseInlinePictureFragment(
-  String html,
-  SourceSpan span, {
-  required MarkdownOptions options,
-}) {
-  final String trimmed = html.trim();
-  if (trimmed.isEmpty) {
-    return null;
-  }
-  return InlinePictureSweeps(trimmed, options: options).parseAt(0, span);
-}
-
-/// [parseInlinePictureFragment] from the tree of the whole of [html], read
-/// to its end: what each reading of an [InlinePictureSweeps] gives.
-@visibleForTesting
-MarkdownInlineNode? debugParseWholePictureFragment(
-  String html,
-  SourceSpan span, {
-  required MarkdownOptions options,
-}) {
-  final List<_HtmlToken>? children = _readWholePictureFragmentOracle(
-    _tokenizeHtml(
-      html.trim(),
-      resolveHtml: options.resolveHtml,
-      gfmTagFilter: options.resolveHtml && options.gfmTagFilter,
-    ),
-    maxDepth: options.effectiveBudgets.maxHtmlBlockDepth,
-    resolveHtml: options.resolveHtml,
-  );
-  if (children == null) {
-    return null;
-  }
-  final MarkdownUrlPolicy imageUrlPolicy = options.effectiveImageUrlPolicy;
-  _PictureSources sources = _PictureSources.none;
-  for (int i = children.length - 1; i >= 0; i--) {
-    final Map<String, String> attrs = children[i].attrs;
-    sources = sources.after(
-      children[i].name,
-      (String name) => attrs[name],
-      sanitizeUrls: options.sanitizeUrls,
-      imageUrlPolicy: imageUrlPolicy,
-    );
-  }
-  return sources.toNode(
-    sanitizeUrls: options.sanitizeUrls,
-    imageUrlPolicy: imageUrlPolicy,
-    span: span,
-  );
-}
-
-/// The oracle [debugParseWholePictureFragment] reads: the start-tag tokens
-/// of the elements the first `picture` at the top of [tokens] holds as its
-/// children, in order, or `null` when no `picture` is at the top.
-///
-/// It reads [tokens] by the close tables the inline `<picture>` sweeps read
-/// ([_openingCloseRulesOf], [_closingTagStops]): a start tag closes the
-/// elements its rules find, then opens its element, which holds the tags
-/// after it unless it closes itself or [maxDepth] elements are open; an end
-/// tag closes the open element of its name unless one of its stops comes
-/// first. It has no production caller.
-List<_HtmlToken>? _readWholePictureFragmentOracle(
-  List<_HtmlToken> tokens, {
-  required int maxDepth,
-  required bool resolveHtml,
-}) {
-  // The open elements' names, the fragment's root first.
-  final List<String> stack = <String>['#root'];
-  List<_HtmlToken>? children;
-  // The place of the first top-level `picture` on [stack] while it is open.
-  int pictureAt = -1;
-
-  void popDownTo(int target) {
-    while (stack.length - 1 >= target && stack.length > 1) {
-      if (stack.length - 1 == pictureAt) {
-        pictureAt = -1;
-      }
-      stack.removeLast();
-    }
-  }
-
-  for (final _HtmlToken token in tokens) {
-    switch (token.kind) {
-      case _HtmlTokenKind.text:
-        break;
-      case _HtmlTokenKind.openTag:
-        final String tag = token.name;
-        for (final _HtmlCloseRule rule in _openingCloseRulesOf(
-          tag,
-          resolveHtml: resolveHtml,
-        )) {
-          for (int i = stack.length - 1; i >= 1; i--) {
-            if (rule.targets.contains(stack[i])) {
-              popDownTo(i);
-              break;
-            }
-            if (rule.stopAt.contains(stack[i])) {
-              break;
-            }
-          }
-        }
-        if (stack.length - 1 == pictureAt) {
-          children!.add(token);
-        }
-        final bool opensPicture =
-            stack.length == 1 && children == null && tag == 'picture';
-        if (opensPicture) {
-          children = <_HtmlToken>[];
-        }
-        if (!token.selfClosing && stack.length < maxDepth) {
-          stack.add(tag);
-          if (opensPicture) {
-            pictureAt = stack.length - 1;
-          }
-        }
-      case _HtmlTokenKind.closeTag:
-        final String tag = token.name;
-        final Set<String> stopAt = _closingTagStops(tag);
-        for (int i = stack.length - 1; i >= 1; i--) {
-          if (stack[i] == tag) {
-            popDownTo(i);
-            break;
-          }
-          if (stopAt.contains(stack[i])) {
-            break;
-          }
-        }
-    }
-  }
-  return children;
-}
-
-/// The tokens the fragment parser reads from the whole of [html]: the
-/// tokens [debugParseWholePictureFragment] builds its tree from.
-@visibleForTesting
-int debugWholePictureFragmentTokens(
-  String html, {
-  required MarkdownOptions options,
-}) => _tokenizeHtml(
-  html.trim(),
-  resolveHtml: options.resolveHtml,
-  gfmTagFilter: options.resolveHtml && options.gfmTagFilter,
-).length;
-
-/// The inline `<picture>` fragments that end at one closing `</picture>`:
-/// each is the text of the run from an opener to its end, and [parseAt]
-/// reads it as [parseInlinePictureFragment] reads it alone.
-///
-/// A fragment's reading is the fragment parser's: the tokenizer's steps
-/// from the opener and the tree builder's open elements. The steps from a
-/// position are the same for every reading that comes to it, so each is
-/// read once and kept by position, and a reading's open elements decide
-/// what each tag does to them. Readings are read in sweeps: a sweep reads
-/// one reading, and carries each later opener whose element it adds, whose
-/// own open elements are then the sweep's from that element up. A carried
-/// reading is left, with the sweep's open elements kept for it, where its
-/// open elements and the sweep's part: a search finds an element below its
-/// first, or an element its own open elements leave room for is not added.
-/// Carried readings with no open element and no picture yet are one group,
-/// so a sweep carries at most one reading for each depth.
-///
-/// A sweep stops once its reading's picture can get no more children: past
-/// the last tag that can open an `<img>` or `<source>`, the only children
-/// that give a picture's node anything, or once no tag left can close the
-/// element above the picture, or before it has one, the element the root
-/// holds. Once the sweeps have read as many tokens as the text has code
-/// units, a sweep also notes, in each window of positions, its reading's
-/// open elements, takes what an earlier sweep's reading got where it comes
-/// to the open elements that one had at the same position and place in its
-/// step, while it carries its own reading alone goes at once to the next
-/// step that can change its open elements along the steps from the start of
-/// the run, and goes at once past an element whose steps an earlier sweep
-/// read to the first search that came to it, with room for every element
-/// added above it ([_summaryEnd]).
-///
-/// Every token a sweep reads is one the fragment parser reads for the
-/// sweep's reading, and a reading is swept at most twice, so the run reads
-/// at most twice the tokens the fragment parser reads for its openers. A
-/// sweep goes past the steps that read no token (a comment, say) along a
-/// link each such step keeps to the next step that reads one ([_land]), so
-/// each step it reads from reads a token, and each step that reads none is
-/// passed one at a time once in all. Its work, the steps the run comes to,
-/// the tokens it reads and the summaries it takes, is so at most ten times
-/// the tokens the fragment parser reads for its openers and two steps for
-/// each code unit. It holds the steps, the notes and the summaries in a
-/// bounded number of bytes per code unit, and at most
-/// `3 * maxHtmlBlockDepth + 4` words of kept open elements per opener.
-final class InlinePictureSweeps {
-  /// Creates the run whose text is [html], read under [options]; with
-  /// [debugArmed], [_armed] from the start, with the tokenizer's index.
-  /// [controlFree] says [html] comes from a document whose normalized source
-  /// has no control site ([firstGithubControlSite]), so attribute values
-  /// take no control replacement.
-  InlinePictureSweeps(
-    this.html, {
-    required MarkdownOptions options,
-    bool controlFree = false,
-    @visibleForTesting bool debugArmed = false,
-  }) : _maxDepth = options.effectiveBudgets.maxHtmlBlockDepth,
-       _resolveHtml = options.resolveHtml,
-       _sanitizeUrls = options.sanitizeUrls,
-       _imageUrlPolicy = options.effectiveImageUrlPolicy,
-       _stepNext = Int32List(html.length + 1),
-       _stepTokens = Int32List(html.length + 1),
-       _horizon = html.length {
-    _tokenizer = _HtmlTokenizer(
-      html,
-      resolveHtml: _resolveHtml,
-      gfmTagFilter: _resolveHtml && options.gfmTagFilter,
-      trackSpans: false,
-      keptAttributes: _pictureChildTags,
-      controlFree: controlFree,
-    );
-    _rootTag = _tagOf('#root');
-    _stack[0] = _rootTag;
-    if (debugArmed) {
-      _arm();
-      _tokenizer.index = _scanIndex = _HtmlScanIndex(html);
-    }
-  }
-
-  /// The text of the run.
-  final String html;
-
-  final int _maxDepth;
-  final bool _resolveHtml;
-  final bool _sanitizeUrls;
-  final MarkdownUrlPolicy _imageUrlPolicy;
-  late final _HtmlTokenizer _tokenizer;
-  late final int _rootTag;
-
-  /// Positions a sweep reads between two notes of its open elements, as a
-  /// shift: a window is the positions with the same value shifted by it.
-  static const int _windowShift = 5;
-
-  /// Notes kept for each window, the oldest replaced first.
-  static const int _notesPerWindow = 2;
-
-  /// The most open elements a note keeps: no more than a sweep can have.
-  late final int _notedDepth = _maxDepth < 64 ? _maxDepth : 64;
-
-  // Steps.
-
-  /// For each position, one more than where the step read from it ends,
-  /// or, for a step that reads no token, where [_land] goes from it; 0
-  /// before one is read.
-  final Int32List _stepNext;
-
-  /// For each position read from, the index in [_tokenInfo] of the step's
-  /// first token, times four, plus how many it read (two at most).
-  final Int32List _stepTokens;
-
-  /// For each token read, its kind ([_textToken], [_openToken] or
-  /// [_closeToken]), whether it closes itself ([_voidToken]) or can give a
-  /// picture's node something ([_givingToken]), and its tag's number
-  /// shifted by [_tagShift].
-  Int32List _tokenInfo = Int32List(64);
-  int _tokens = 0;
-
-  static const int _textToken = 0;
-  static const int _openToken = 1;
-  static const int _closeToken = 2;
-  static const int _kindMask = 3;
-  static const int _voidToken = 4;
-  static const int _givingToken = 8;
-  static const int _tagShift = 4;
-
-  /// Code units the tokenizer's steps read, besides what its index passed.
-  int _scanned = 0;
-
-  /// Code units the run's own scans of the text read.
-  int _read = 0;
-
-  /// Tokens the sweeps read.
-  int _steps = 0;
-
-  /// Steps the run came to, each counted where it is looked up
-  /// ([_stepFrom]): those that read no token included.
-  int _visited = 0;
-
-  /// Steps the readings of the run took: steps the run came to, tokens the
-  /// sweeps read, summaries they took, and code units the tokenizer and the
-  /// run's scans read.
-  int get debugSteps =>
-      _visited + _steps + _jumps + _scanned + _read + (_scanIndex?.read ?? 0);
-
-  /// Tokens the sweeps read.
-  @visibleForTesting
-  int get debugSweptTokens => _steps;
-
-  /// Steps the run came to, those that read no token included.
-  @visibleForTesting
-  int get debugVisitedSteps => _visited;
-
-  /// The sweeps read, and the readings the run made.
-  @visibleForTesting
-  int get debugSweeps => _sweeps;
-  int _sweeps = 0;
-
-  @visibleForTesting
-  int get debugReadings => _rStart.length;
-
-  /// Carried readings the sweeps looked at, in debug builds.
-  @visibleForTesting
-  int get debugCarriedVisits => _visits;
-  int _visits = 0;
-
-  bool _visit(int count) {
-    _visits += count;
-    return true;
-  }
-
-  /// Words the readings' kept open elements take, summed over each copy
-  /// made, and of the copies still held.
-  @visibleForTesting
-  int get debugSnapshotWords => _snapshotWords;
-  int _snapshotWords = 0;
-
-  /// Words the notes of open elements take, once made.
-  @visibleForTesting
-  int get debugNoteWords =>
-      (_noteMeta?.length ?? 0) +
-      (_noteTags?.length ?? 0) +
-      ((_noteNext?.length ?? 0) + 3) ~/ 4;
-
-  /// Which of the run's own tables of the text were built: its scan of the
-  /// tags left ([debugBuiltScan]), the steps from the start of the run
-  /// ([debugBuiltChain]), the notes ([debugBuiltNotes]) and the tokenizer's
-  /// index of patterns ([debugBuiltIndex]).
-  @visibleForTesting
-  bool get debugBuiltScan => _lastCloses != null;
-  @visibleForTesting
-  bool get debugBuiltChain => _onChain != null;
-  @visibleForTesting
-  bool get debugBuiltNotes => _noteMeta != null;
-  @visibleForTesting
-  bool get debugBuiltIndex => _scanIndex != null;
-
-  /// The attributes the tokens the readings read hold, each token once.
-  @visibleForTesting
-  int get debugAttributes {
-    int attributes = 0;
-    for (final _HtmlToken token
-        in Set<_HtmlToken>.identity()..addAll(_tokenizer.tokens)) {
-      attributes += token.attrs.length;
-    }
-    return attributes;
-  }
-
-  /// An estimate of the bytes the run holds for its readings, besides the
-  /// tokens: the steps, the token kinds, the notes, the kept open elements
-  /// and the readings.
-  @visibleForTesting
-  int get debugBytes {
-    int bytes =
-        _stepNext.lengthInBytes +
-        _stepTokens.lengthInBytes +
-        _tokenInfo.lengthInBytes +
-        4 * (debugNoteWords + debugSummaryWords);
-    for (final Int32List snapshot
-        in Set<Int32List>.identity()..addAll(_rSnap.whereType<Int32List>())) {
-      bytes += snapshot.lengthInBytes;
-    }
-    return bytes + _rStart.length * _readingBytes;
-  }
-
-  /// Bytes a reading's own fields take, about: eight integers, the fold of
-  /// its picture's children and its kept open elements.
-  static const int _readingBytes = 8 * 8 + 2 * 8;
-
-  /// The last position, from where [debugBuiltScan] reads up to the last
-  /// tag that can give a picture's node something, of a closing tag of
-  /// each name; for testing that it holds every closing tag the tokenizer
-  /// reads there.
-  @visibleForTesting
-  int debugLastClose(String name) {
-    _scanTags();
-    return _lastCloses![name] ?? -1;
-  }
-
-  /// The last position, as [debugLastClose], of an opening tag that makes
-  /// each search of [_closeRules].
-  @visibleForTesting
-  List<int> get debugLastSearches {
-    _scanTags();
-    return List<int>.of(_lastRule);
-  }
-
-  /// The tags the step from [pos] reads: each one's name, whether it is a
-  /// closing tag, the searches of [_closeRules] an opening tag makes (as
-  /// [debugLastSearches] numbers them), and where it begins.
-  @visibleForTesting
-  List<(String, bool, List<int>, int)> debugStepTags(int pos) {
-    _stepFrom(pos);
-    final int tokens = _stepTokens[pos];
-    final int first = tokens >> 2;
-    return <(String, bool, List<int>, int)>[
-      for (int t = first; t < first + (tokens & 3); t++)
-        if (_tokenInfo[t] & _kindMask != _textToken)
-          (
-            _tagNames[_tokenInfo[t] >> _tagShift],
-            _tokenInfo[t] & _kindMask == _closeToken,
-            _tokenInfo[t] & _kindMask == _closeToken
-                ? <int>[]
-                : List<int>.of(_openRules[_tokenInfo[t] >> _tagShift]),
-            t == first ? pos : pos + _tokenizer.tokens[first].rawText.length,
-          ),
-    ];
-  }
-
-  /// The last tag, as [debugLastClose], that can give a picture's node
-  /// something.
-  @visibleForTesting
-  int get debugHorizon {
-    _arm();
-    return _horizon;
-  }
-
-  // Tags.
-
-  final Map<String, int> _tagIds = <String, int>{};
-  final List<String> _tagNames = <String>[];
-
-  /// By tag number: a bit for each search of [_closeRules] that closes an
-  /// element of the tag, and one for each that stops at it.
-  final List<int> _ruleTargets = <int>[];
-  final List<int> _ruleStops = <int>[];
-
-  /// By tag number, the searches of [_closeRules] an opening tag makes, in
-  /// order.
-  final List<List<int>> _openRules = <List<int>>[];
-
-  /// The sets of elements a closing tag does not search past
-  /// ([_closingTagStops]) met so far, each once.
-  final List<Set<String>> _closeStopSets = <Set<String>>[];
-
-  /// By tag number, the index in [_closeStopSets] of the set a closing tag
-  /// of the name stops at, and a bit for each set that holds the name.
-  final List<int> _closeClass = <int>[];
-  final List<int> _closeStops = <int>[];
-
-  /// By tag number, whether the tag is `picture`, and whether an opening
-  /// tag of it is an opener of a fragment of the run (a tag name that
-  /// begins with `picture`).
-  final List<bool> _isPicture = <bool>[];
-  final List<bool> _isOpener = <bool>[];
-
-  int _tagOf(String name) {
-    final int? known = _tagIds[name];
-    if (known != null) {
-      return known;
-    }
-    final int id = _tagNames.length;
-    _tagIds[name] = id;
-    _tagNames.add(name);
-    int targets = 0;
-    int stops = 0;
-    for (int rule = 0; rule < _closeRules.length; rule++) {
-      if (_closeRules[rule].targets.contains(name)) {
-        targets |= 1 << rule;
-      }
-      if (_closeRules[rule].stopAt.contains(name)) {
-        stops |= 1 << rule;
-      }
-    }
-    _ruleTargets.add(targets);
-    _ruleStops.add(stops);
-    _openRules.add(<int>[
-      for (final _HtmlCloseRule rule in _openingCloseRulesOf(
-        name,
-        resolveHtml: _resolveHtml,
-      ))
-        _closeRules.indexWhere(
-          (_HtmlCloseRule known) => identical(known, rule),
-        ),
-    ]);
-    int closeStops = 0;
-    for (int set = 0; set < _closeStopSets.length; set++) {
-      if (_closeStopSets[set].contains(name)) {
-        closeStops |= 1 << set;
-      }
-    }
-    _closeStops.add(closeStops);
-    final Set<String> stopAt = _closingTagStops(name);
-    int set = _closeStopSets.indexWhere(
-      (Set<String> known) => identical(known, stopAt),
-    );
-    if (set == -1) {
-      set = _closeStopSets.length;
-      _closeStopSets.add(stopAt);
-      for (int tag = 0; tag <= id; tag++) {
-        if (stopAt.contains(_tagNames[tag])) {
-          _closeStops[tag] |= 1 << set;
-        }
-      }
-    }
-    _closeClass.add(set);
-    _isPicture.add(name == 'picture');
-    _isOpener.add(name.startsWith('picture'));
-    return id;
-  }
-
-  int _infoOf(_HtmlToken token) => switch (token.kind) {
-    _HtmlTokenKind.text => _textToken,
-    _HtmlTokenKind.openTag =>
-      _tagOf(token.name) << _tagShift |
-          _openToken |
-          (token.selfClosing ? _voidToken : 0) |
-          (_pictureChildTags.contains(token.name) ? _givingToken : 0),
-    _HtmlTokenKind.closeTag => _tagOf(token.name) << _tagShift | _closeToken,
-  };
-
-  /// The tokenizer's index of patterns, once the steps read more than
-  /// twice the text: one reading's steps read the text once, with a code
-  /// unit for each step.
-  _HtmlScanIndex? _scanIndex;
-
-  /// Where the step from [pos] ends, read now unless it was before: every
-  /// step the run comes to is looked up here, and counted.
-  int _stepFrom(int pos) {
-    _visited++;
-    final int known = _stepNext[pos];
-    if (known != 0) {
-      return known - 1;
-    }
-    final List<_HtmlToken> tokens = _tokenizer.tokens;
-    final int first = tokens.length;
-    final _HtmlScanIndex? index = _scanIndex;
-    final int passed = index?.passed ?? 0;
-    final int next = _tokenizer.step(pos);
-    _scanned += 1 + next - pos - ((index?.passed ?? 0) - passed);
-    if (index == null && _scanned > 2 * html.length) {
-      _tokenizer.index = _scanIndex = _HtmlScanIndex(html);
-    }
-    final int count = tokens.length - first;
-    if (_tokens + count > _tokenInfo.length) {
-      _tokenInfo = Int32List(_tokenInfo.length * 2)..setAll(0, _tokenInfo);
-    }
-    for (int t = first; t < first + count; t++) {
-      _tokenInfo[_tokens++] = _infoOf(tokens[t]);
-    }
-    _stepNext[pos] = next + 1;
-    _stepTokens[pos] = first << 2 | count;
-    return next;
-  }
-
-  /// The first position from [pos] on along the steps whose step reads a
-  /// token, or one at or past the end of the text or past [_horizon]: a
-  /// step that reads no token (a comment, say) changes nothing a sweep
-  /// holds. A step that reads none is passed one at a time once, and then
-  /// leads straight to where that walk ended ([_stepNext]), which is where
-  /// every later walk from it ends too.
-  int _land(int pos) {
-    final int len = html.length;
-    int at = pos;
-    while (at < len && at <= _horizon) {
-      final int next = _stepFrom(at);
-      if (_stepTokens[at] & 3 != 0) {
-        break;
-      }
-      at = next;
-    }
-    while (pos != at) {
-      final int next = _stepNext[pos] - 1;
-      _stepNext[pos] = at + 1;
-      pos = next;
-    }
-    return at;
-  }
-
-  // Readings, by number.
-
-  final Map<int, int> _readingAt = <int, int>{};
-  final List<int> _rStart = <int>[];
-
-  /// [_fresh], [_left] (resumes at [_rAt] from [_rSnap]), [_final] or
-  /// [_alias] (takes what [_rAlias] got after [_rAt]).
-  final List<int> _rStatus = <int>[];
-  static const int _fresh = 0;
-  static const int _left = 1;
-  static const int _final = 2;
-  static const int _alias = 3;
-
-  /// Whether a sweep carries the reading now.
-  final List<bool> _rCarried = <bool>[];
-  final List<int> _rAt = <int>[];
-
-  /// What the reading's picture's children give so far, the first of each
-  /// kind kept; null before it has a picture.
-  final List<_PictureSources?> _rFold = <_PictureSources?>[];
-
-  /// Where the last child that gave the picture something was read, or -1.
-  final List<int> _rLastGiving = <int>[];
-
-  /// The open elements kept for a left reading, shared by every reading
-  /// left at the same position with the same open elements, and the index
-  /// of the element below the reading's first in them.
-  final List<Int32List?> _rSnap = <Int32List?>[];
-  final List<int> _rSnapBelow = <int>[];
-
-  /// Where in the step at [_rAt] a left reading goes on ([_phase]).
-  final List<int> _rPhase = <int>[];
-  final List<int> _rAlias = <int>[];
-
-  /// Whether the reading reads on without taking another's state: once it
-  /// took one whose picture got children after where it took it.
-  final List<bool> _rAlone = <bool>[];
-
-  int _readingOf(int start) {
-    final int? known = _readingAt[start];
-    if (known != null) {
-      return known;
-    }
-    final int id = _rStart.length;
-    _readingAt[start] = id;
-    _rStart.add(start);
-    _rStatus.add(_fresh);
-    _rCarried.add(false);
-    _rAt.add(start);
-    _rFold.add(null);
-    _rLastGiving.add(-1);
-    _rSnap.add(null);
-    _rSnapBelow.add(0);
-    _rPhase.add(0);
-    _rAlias.add(-1);
-    _rAlone.add(false);
-    return id;
-  }
-
-  /// The node the fragment from [start] to the end of the run gives, at
-  /// [span].
-  MarkdownInlineNode? parseAt(int start, SourceSpan span) {
-    final int id = _readingOf(start);
-    _resolve(id);
-    return _rFold[id]?.toNode(
-      sanitizeUrls: _sanitizeUrls,
-      imageUrlPolicy: _imageUrlPolicy,
-      span: span,
-    );
-  }
-
-  void _resolve(int id) {
-    final List<int> pending = <int>[id];
-    while (pending.isNotEmpty) {
-      final int r = pending.last;
-      switch (_rStatus[r]) {
-        case _final:
-          pending.removeLast();
-        case _alias:
-          final int v = _rAlias[r];
-          if (_rStatus[v] != _final) {
-            pending.add(v);
-            continue;
-          }
-          if (_rFold[r] == null) {
-            _rFold[r] = _rFold[v];
-            _rLastGiving[r] = _rLastGiving[v];
-            _rStatus[r] = _final;
-          } else if (_rLastGiving[v] < _rAt[r]) {
-            _rStatus[r] = _final;
-          } else {
-            // What the other picture got after the reading took its state
-            // is not kept apart from what it got before: read again alone.
-            _rStatus[r] = _fresh;
-            _rFold[r] = null;
-            _rLastGiving[r] = -1;
-            _rAlone[r] = true;
-          }
-        case _left:
-          _sweep(r, _rAt[r], _rSnap[r]);
-        default:
-          _sweep(r, _rStart[r], null);
-      }
-    }
-  }
-
-  // The sweep.
-
-  /// The tags of the sweep's open elements, the root's first, and a hash
-  /// of those up to each.
-  Int32List _stack = Int32List(16);
-  Int32List _hash = Int32List(16);
-  int _top = 0;
-
-  /// The readings the sweep carries, and the index in [_stack] of each
-  /// one's first open element (one past [_top] while it has none), in
-  /// order of that index: at most one for each.
-  final List<int> _cId = <int>[];
-  final List<int> _cBase = <int>[];
-
-  /// Changes on each element added or closed.
-  int _version = 0;
-
-  void _push(int tag) {
-    _version++;
-    _top++;
-    if (_top + 1 >= _stack.length) {
-      _stack = Int32List(_stack.length * 2)..setAll(0, _stack);
-      _hash = Int32List(_hash.length * 2)..setAll(0, _hash);
-      _pushedAt = Int32List(_stack.length)..setAll(0, _pushedAt);
-      _above = Int32List(_stack.length)..setAll(0, _above);
-    }
-    _stack[_top] = tag;
-    _hash[_top] = (_hash[_top - 1] * 31 + tag + 1) & 0x3fffffff;
-    _pushedAt[_top] = -1;
-    _above[_top] = 0;
-  }
-
-  // Summaries of elements.
-
-  /// For each position a step that adds an element begins at, once a sweep
-  /// read on from there to the first search that came to the element, and
-  /// had room above it for every element added while it was open: where the
-  /// step of that search begins, plus one, or 0 before one is known; the
-  /// search, as the token's place in its step ([_summaryToken]), what the
-  /// search did there ([_summaryFound], [_summaryPassed] or
-  /// [_summaryHorizon] when the sweep came to its end first) and which of
-  /// the token's searches it was, shifted by [_summarySearch]
-  /// ([_summaryClosing] for a closing tag's); and the most elements above
-  /// it while it was open.
-  ///
-  /// Until that search, what each step does to the elements above it
-  /// depends on them and its tag alone, so a sweep that adds the element
-  /// with room for as many above it reads what the summary says without
-  /// reading the steps.
-  Int32List? _summaryEnd;
-  Int32List? _summaryOp;
-  Int32List? _summaryAbove;
-
-  static const int _summaryToken = 1;
-  static const int _summaryFound = 0;
-  static const int _summaryPassed = 2;
-  static const int _summaryHorizon = 4;
-  static const int _summaryKinds = 6;
-  static const int _summarySearch = 3;
-  static const int _summaryClosing = 31;
-
-  /// By index in [_stack]: where the step that added the element begins
-  /// while a summary of it is being read, or -1; and the most elements
-  /// above it so far, with [_droppedBit] once one was left out for want of
-  /// room.
-  Int32List _pushedAt = Int32List(16);
-  Int32List _above = Int32List(16);
-
-  /// How many open elements a summary is being read of: while none is,
-  /// the searches keep nothing for one.
-  int _tracked = 0;
-  static const int _droppedBit = 1 << 30;
-
-  /// Summaries the sweeps took.
-  @visibleForTesting
-  int get debugJumps => _jumps;
-  int _jumps = 0;
-
-  /// Words the summaries take, once made.
-  @visibleForTesting
-  int get debugSummaryWords =>
-      (_summaryEnd?.length ?? 0) +
-      (_summaryOp?.length ?? 0) +
-      (_summaryAbove?.length ?? 0);
-
-  /// Reads each summary the sweeps made again from its element alone, with
-  /// room for every element above it: answers how many there are, or
-  /// throws a [StateError] naming the first that differs.
-  @visibleForTesting
-  int debugCheckSummaries() {
-    final Int32List? ends = _summaryEnd;
-    if (ends == null) {
-      return 0;
-    }
-    int checked = 0;
-    for (int at = 0; at < ends.length; at++) {
-      if (ends[at] == 0) {
-        continue;
-      }
-      checked++;
-      final int tokens = _stepTokens[at];
-      final List<int> stack = <int>[
-        _rootTag,
-        _tokenInfo[(tokens >> 2) + (tokens & 3) - 1] >> _tagShift,
-      ];
-      int most = 0;
-      int pos = _stepNext[at] - 1;
-      (int, int)? summary;
-      while (summary == null) {
-        if (pos >= html.length || pos > _horizon) {
-          summary = (html.length, _summaryHorizon);
-          break;
-        }
-        final int next = _stepFrom(pos);
-        final int step = _stepTokens[pos];
-        final int first = step >> 2;
-        for (int t = first; t < first + (step & 3) && summary == null; t++) {
-          final int info = _tokenInfo[t];
-          final int tag = info >> _tagShift;
-          final int place = t - first;
-          if (info & _kindMask == _closeToken) {
-            final int stopMask = 1 << _closeClass[tag];
-            for (int i = stack.length - 1; i >= 1; i--) {
-              if (stack[i] == tag || _closeStops[stack[i]] & stopMask != 0) {
-                if (stack[i] == tag) {
-                  stack.length = i;
-                  if (i == 1) {
-                    summary = (pos, place | _summaryClosing << _summarySearch);
-                  }
-                }
-                break;
-              }
-              if (i == 1) {
-                summary = (
-                  pos,
-                  place | _summaryPassed | _summaryClosing << _summarySearch,
-                );
-              }
-            }
-          } else if (info & _kindMask == _openToken) {
-            final List<int> rules = _openRules[tag];
-            for (int r = 0; r < rules.length && summary == null; r++) {
-              final int mask = 1 << rules[r];
-              for (int i = stack.length - 1; i >= 1; i--) {
-                if (_ruleTargets[stack[i]] & mask != 0) {
-                  stack.length = i;
-                  if (i == 1) {
-                    summary = (pos, place | r << _summarySearch);
-                  }
-                  break;
-                }
-                if (_ruleStops[stack[i]] & mask != 0) {
-                  break;
-                }
-                if (i == 1) {
-                  summary = (pos, place | _summaryPassed | r << _summarySearch);
-                }
-              }
-            }
-            if (summary == null && info & _voidToken == 0) {
-              stack.add(tag);
-              if (stack.length - 2 > most) {
-                most = stack.length - 2;
-              }
-            }
-          }
-        }
-        pos = next;
-      }
-      if (ends[at] - 1 != summary.$1 ||
-          _summaryOp![at] != summary.$2 ||
-          _summaryAbove![at] != most) {
-        throw StateError(
-          'summary at $at: ${ends[at] - 1} ${_summaryOp![at]} '
-          '${_summaryAbove![at]}, alone ${summary.$1} ${summary.$2} $most',
-        );
-      }
-    }
-    return checked;
-  }
-
-  /// Adds what the element at [index] had above it to the element below.
-  @pragma('vm:prefer-inline')
-  void _lift(int index) {
-    final int above = _above[index];
-    final int below = _above[index - 1];
-    final int height = (above & ~_droppedBit) + 1;
-    _above[index - 1] =
-        ((below & ~_droppedBit) > height ? below & ~_droppedBit : height) |
-        ((above | below) & _droppedBit);
-  }
-
-  /// Ends the summary of the element at [index], which the search [op]
-  /// in the step at [pos] came to.
-  @pragma('vm:prefer-inline')
-  void _ended(int index, int pos, int op) {
-    final int at = _pushedAt[index];
-    if (at < 0) {
-      return;
-    }
-    _pushedAt[index] = -1;
-    _tracked--;
-    final int above = _above[index];
-    if (above & _droppedBit != 0) {
-      return;
-    }
-    _summaryEnd![at] = pos + 1;
-    _summaryOp![at] = op;
-    _summaryAbove![at] = above;
-  }
-
-  /// Where the sweep goes on after a summary, and where in the step there
-  /// it takes up the token the summary ended at: its place in the step and
-  /// the first of its searches still to make.
-  int _jumpTo = -1;
-  int _resumeAt = -1;
-  int _resumeToken = 0;
-  int _resumeSearch = 0;
-
-  /// Reads the summary of the element just added at [_top] from the step
-  /// at [pos], when it applies here: answers whether it did.
-  bool _jump(int pos) {
-    final int index = _top;
-    final int above = _summaryAbove![pos];
-    if (index + above >= _maxDepth) {
-      return false;
-    }
-    final int op = _summaryOp![pos];
-    final int end = _summaryEnd![pos] - 1;
-    final int kind = op & _summaryKinds;
-    if (kind == _summaryHorizon) {
-      _above[index] = above;
-      _jumps++;
-      _jumpTo = html.length;
-      return true;
-    }
-    final int tokens = _stepTokens[end];
-    final int t = (tokens >> 2) + (op & _summaryToken);
-    final int tag = _tokenInfo[t] >> _tagShift;
-    final int search = op >> _summarySearch;
-    int found = index;
-    if (kind == _summaryPassed) {
-      // The search goes on below the element: it must close one here too.
-      found = -1;
-      if (search == _summaryClosing) {
-        final int stopMask = 1 << _closeClass[tag];
-        for (int i = index - 1; i >= 1; i--) {
-          final int below = _stack[i];
-          if (below == tag) {
-            found = i;
-            break;
-          }
-          if (_closeStops[below] & stopMask != 0) {
-            break;
-          }
-        }
-      } else {
-        final int mask = 1 << _openRules[tag][search];
-        for (int i = index - 1; i >= 1; i--) {
-          final int below = _stack[i];
-          if (_ruleTargets[below] & mask != 0) {
-            found = i;
-            break;
-          }
-          if (_ruleStops[below] & mask != 0) {
-            break;
-          }
-        }
-      }
-      // A reading whose first element the search passes would be left with
-      // the elements above this one, which the summary does not keep.
-      if (found == -1 || (_cBase.isNotEmpty && _cBase.last > found)) {
-        return false;
-      }
-    }
-    _jumps++;
-    _above[index] = above;
-    final int passed = (op & ~_summaryKinds) | _summaryPassed;
-    for (int i = index; i > found; i--) {
-      _ended(i, end, passed);
-      _lift(i);
-    }
-    _ended(found, end, (op & ~_summaryKinds) | _summaryFound);
-    _lift(found);
-    _popTo(found, end);
-    if (search == _summaryClosing) {
-      _jumpTo = _stepNext[end] - 1;
-    } else {
-      _jumpTo = _resumeAt = end;
-      _resumeToken = op & _summaryToken;
-      _resumeSearch = search + 1;
-    }
-    return true;
-  }
-
-  void _carry(int id, int base) {
-    _cId.add(id);
-    _cBase.add(base);
-    _rCarried[id] = true;
-  }
-
-  void _sweep(int own, int pos, Int32List? snap) {
-    _sweeps++;
-    // A sweep ends with its own reading final or taking another's state,
-    // never left, and a reading that took a state it cannot use reads
-    // again once, alone: so each reading is swept at most twice.
-    assert(_sweeps <= 2 * _rStart.length);
-    _top = 0;
-    _tracked = 0;
-    _resumeAt = -1;
-    _clearCarried();
-    _carry(own, 1);
-    if (snap != null) {
-      final int phase = _rPhase[own];
-      if (phase != 0) {
-        _resumeAt = pos;
-        _resumeToken = phase >> 8;
-        _resumeSearch = phase & 0xff;
-      }
-      final int below = _rSnapBelow[own];
-      final int top = snap[0];
-      for (int i = below + 1; i <= top; i++) {
-        _push(snap[i]);
-      }
-      int k = 1 + top;
-      final int pairs = snap[k++];
-      assert(_visit(pairs));
-      for (int j = 0; j < pairs; j++) {
-        final int base = snap[k++] - below;
-        final int id = snap[k++];
-        if (base > 1 &&
-            _rStatus[id] == _left &&
-            _rAt[id] == pos &&
-            identical(_rSnap[id], snap) &&
-            _rPhase[id] == _rPhase[own] &&
-            !_rCarried[id]) {
-          _carry(id, base);
-        }
-      }
-    }
-    final int len = html.length;
-    int prev = -1;
-    int idle = 0;
-    int skipAfter = 4;
-    int windows = -1;
-    int heldVersion = -1;
-    while (true) {
-      int from = 0;
-      int fromSearch = 0;
-      if (_resumeAt == pos) {
-        // Take up the step a summary, or a left reading, ended in.
-        _resumeAt = -1;
-        from = _resumeToken;
-        fromSearch = _resumeSearch;
-      }
-      _phase = from << 8 | fromSearch;
-      if (!_rCarried[own]) {
-        // The sweep's own reading ended: the rest go on from here.
-        _leaveAll(pos);
-        return;
-      }
-      if (pos >= len || pos > _horizon) {
-        if (_summaryEnd != null) {
-          for (int i = _top; i >= 1; i--) {
-            _ended(i, len, _summaryHorizon);
-            _lift(i);
-          }
-        }
-        _finishAll();
-        return;
-      }
-      if (_armed) {
-        if ((pos >> _windowShift) != (prev >> _windowShift)) {
-          windows++;
-          if ((windows & 3) == 0 && _version != heldVersion) {
-            heldVersion = _version;
-            if (_kindPass(pos) || (_rFold[own] != null && _held(pos))) {
-              _leaveFrom(1, pos);
-              _finish(own);
-              _clearCarried();
-              return;
-            }
-          }
-          if (!_rAlone[own] && _tryMerge(pos)) {
-            return;
-          }
-          _note(pos);
-        }
-        prev = pos;
-        if (_phase == 0 && idle >= skipAfter && _cId.length == 1 && _top >= 2) {
-          idle = 0;
-          final int to = _skipFrom(pos);
-          // A skip that passes little waits longer before the next.
-          skipAfter = to - pos < 256
-              ? (skipAfter < 64 ? skipAfter * 2 : 64)
-              : 4;
-          if (to != pos) {
-            // The searches the skip passes are not read: no summary of an
-            // open element is known.
-            for (int i = _top; i >= 1; i--) {
-              _pushedAt[i] = -1;
-            }
-            _tracked = 0;
-            pos = to;
-            prev = -1;
-            windows = -1;
-            heldVersion = -1;
-            continue;
-          }
-        }
-      } else if (_steps >= len) {
-        _arm();
-      }
-      final int version = _version;
-      final int next = _stepFrom(pos);
-      final int tokens = _stepTokens[pos];
-      final int first = tokens >> 2;
-      final int end = first + (tokens & 3);
-      // Every step a sweep comes to here reads a token ([_land]).
-      assert(first + from < end);
-      bool jumped = false;
-      for (int t = first + from; t < end; t++) {
-        _steps++;
-        final int info = _tokenInfo[t];
-        final int kind = info & _kindMask;
-        _phase = (t - first) << 8;
-        if (kind == _openToken) {
-          jumped = _open(
-            t,
-            t - first,
-            info,
-            pos,
-            t == first ? pos : pos + _tokenizer.tokens[first].rawText.length,
-            fromSearch,
-          );
-          if (jumped) {
-            break;
-          }
-        } else if (kind == _closeToken) {
-          _close(info >> _tagShift, pos, t - first);
-        }
-      }
-      if (jumped) {
-        pos = _land(_jumpTo);
-        idle = 0;
-        continue;
-      }
-      idle = _version == version ? idle + 1 : 0;
-      pos = _land(next);
-    }
-  }
-
-  /// Whether the sweeps have read as many tokens as the text has code
-  /// units, and so the run may read the text in tables of its own: each
-  /// such table is built at most once and reads the text a bounded number
-  /// of times.
-  bool _armed = false;
-
-  /// The last position a step that can give a picture's node something
-  /// begins at: the text's length until the run is [_armed].
-  int _horizon;
-
-  void _arm() {
-    if (_armed) {
-      return;
-    }
-    _armed = true;
-    _summaryEnd = Int32List(html.length + 1);
-    _summaryOp = Int32List(html.length + 1);
-    _summaryAbove = Int32List(html.length + 1);
-    // The last `<img` or `<source` begins at or after the last tag that
-    // opens an `<img>` or `<source>`.
-    int last = -1;
-    for (
-      int lt = html.lastIndexOf('<');
-      lt >= 0;
-      lt = lt == 0 ? -1 : html.lastIndexOf('<', lt - 1)
-    ) {
-      _read++;
-      final int end = _tagNameEnd(html, lt + 1);
-      final String name = end > lt + 1 ? _tagNameOf(html, lt + 1, end) : '';
-      if (_pictureChildTags.any(name.startsWith)) {
-        last = lt;
-        break;
-      }
-    }
-    _horizon = last;
-  }
-
-  void _clearCarried() {
-    for (final int id in _cId) {
-      _rCarried[id] = false;
-    }
-    assert(_visit(_cId.length));
-    _cId.clear();
-    _cBase.clear();
-  }
-
-  void _leaveAll(int pos) {
-    for (int c = _cId.length - 1; c >= 0; c--) {
-      _snapshot(c, pos);
-    }
-    _clearCarried();
-  }
-
-  void _finish(int id) {
-    _rStatus[id] = _final;
-    _rSnap[id] = null;
-  }
-
-  void _finishAll() {
-    for (final int id in _cId) {
-      _finish(id);
-    }
-    _clearCarried();
-  }
-
-  /// Leaves every carried reading whose first element is at or above
-  /// [from] at [pos], to go on from there with the open elements it has,
-  /// the sweep's own reading aside.
-  void _leaveFrom(int from, int pos) {
-    int c = _cId.length - 1;
-    for (; c >= 1 && _cBase[c] >= from; c--) {
-      _snapshot(c, pos);
-      _rCarried[_cId[c]] = false;
-    }
-    assert(_visit(_cId.length - c));
-    _cId.length = c + 1;
-    _cBase.length = c + 1;
-  }
-
-  int _snapshotVersion = -1;
-  int _snapshotPos = -1;
-  int _snapshotPhase = -1;
-  Int32List? _shared;
-
-  /// Where the sweep is in the step at its position: the token's place in
-  /// the step, shifted by eight, and the first of its searches still to
-  /// make; 0 at the step's start.
-  int _phase = 0;
-
-  /// Leaves the carried reading [c] at [pos], keeping the sweep's open
-  /// elements for it, and with them the readings the sweep carries above
-  /// the root.
-  void _snapshot(int c, int pos) {
-    final int id = _cId[c];
-    Int32List? snap = _shared;
-    if (snap == null ||
-        _snapshotVersion != _version ||
-        _snapshotPos != pos ||
-        _snapshotPhase != _phase) {
-      int pairs = 0;
-      for (int k = 0; k < _cId.length; k++) {
-        if (_cBase[k] <= _top) {
-          pairs++;
-        }
-      }
-      assert(_visit(_cId.length));
-      snap = Int32List(2 + _top + 2 * pairs);
-      snap[0] = _top;
-      for (int i = 1; i <= _top; i++) {
-        snap[i] = _stack[i];
-      }
-      int k = 1 + _top;
-      snap[k++] = pairs;
-      for (int j = 0; j < _cId.length; j++) {
-        if (_cBase[j] <= _top) {
-          snap[k++] = _cBase[j];
-          snap[k++] = _cId[j];
-        }
-      }
-      _snapshotWords += snap.length;
-      _shared = snap;
-      _snapshotVersion = _version;
-      _snapshotPos = pos;
-      _snapshotPhase = _phase;
-    }
-    _rStatus[id] = _left;
-    _rAt[id] = pos;
-    _rPhase[id] = _phase;
-    _rSnap[id] = snap;
-    _rSnapBelow[id] = _cBase[c] - 1;
-  }
-
-  /// Has [member] take what [id] gets after [pos]: the two have the same
-  /// open elements there and no picture.
-  void _join(int member, int id, int pos) {
-    _rStatus[member] = _alias;
-    _rAlias[member] = id;
-    _rAt[member] = pos;
-    _rSnap[member] = null;
-    _rCarried[member] = false;
-  }
-
-  /// Closes the element at [index] of the stack and every one above it.
-  void _popTo(int index, int pos) {
-    // A reading whose first element is above [index] does not have the
-    // element the search found: one with elements of its own keeps them,
-    // and is left; one with none has none still.
-    int c = _cId.length - 1;
-    int empty = -1;
-    for (; c >= 0 && _cBase[c] > index; c--) {
-      if (_cBase[c] > _top) {
-        empty = _cId[c];
-      } else {
-        _snapshot(c, pos);
-        _rCarried[_cId[c]] = false;
-      }
-    }
-    assert(_visit(_cId.length - c));
-    // A reading whose first element is the one at [index]: its picture
-    // closes, or, with no picture yet, it has no element left.
-    int kept = -1;
-    if (c >= 0 && _cBase[c] == index) {
-      final int id = _cId[c];
-      if (_rFold[id] != null) {
-        _finish(id);
-        _rCarried[id] = false;
-      } else {
-        kept = id;
-      }
-      c--;
-    }
-    _cId.length = c + 1;
-    _cBase.length = c + 1;
-    // Readings with no element and no picture read on alike: one goes on
-    // for both.
-    if (kept != -1 && empty != -1) {
-      _join(empty, kept, pos);
-    }
-    final int group = kept != -1 ? kept : empty;
-    if (group != -1) {
-      _carry(group, index);
-    }
-    _top = index - 1;
-    _version++;
-  }
-
-  /// Reads the opening tag [t], the [place]th token of the step at [pos],
-  /// from its [fromSearch]th search on; answers whether a summary took
-  /// the sweep on ([_jumpTo]).
-  bool _open(
-    int t,
-    int place,
-    int info,
-    int pos,
-    int tagStart,
-    int fromSearch,
-  ) {
-    final int tag = info >> _tagShift;
-    final List<int> rules = _openRules[tag];
-    final bool summing = _tracked > 0;
-    for (int search = fromSearch; search < rules.length; search++) {
-      _phase = place << 8 | search;
-      final int mask = 1 << rules[search];
-      final int op = place | search << _summarySearch;
-      for (int i = _top; i >= 1; i--) {
-        final int below = _stack[i];
-        if (_ruleTargets[below] & mask != 0) {
-          if (summing) {
-            _ended(i, pos, op | _summaryFound);
-            _lift(i);
-          }
-          _popTo(i, pos);
-          break;
-        }
-        if (_ruleStops[below] & mask != 0) {
-          break;
-        }
-        if (summing) {
-          _ended(i, pos, op | _summaryPassed);
-          _lift(i);
-        }
-      }
-    }
-    _phase = place << 8 | rules.length;
-    if (info & _givingToken != 0) {
-      _giving(t, pos);
-    }
-    if (info & _voidToken != 0) {
-      if (_isPicture[tag]) {
-        _rootPicture(pos);
-      }
-      return false;
-    }
-    if (_top + 1 >= _maxDepth) {
-      // The stack is full: every reading above the root's first element
-      // has room for the element, and the sweep's reading has none.
-      _leaveFrom(2, pos);
-      if (_isPicture[tag]) {
-        _rootPicture(pos);
-      }
-      _above[_top] |= _droppedBit;
-      return false;
-    }
-    _push(tag);
-    // The readings with no element yet, at most one, have this one first.
-    final int group = _cId.isNotEmpty && _cBase.last == _top ? _cId.last : -1;
-    if (group != -1 && _isPicture[tag]) {
-      _rFold[group] = _PictureSources.none;
-    }
-    if (_isOpener[tag]) {
-      final int id = _readingOf(tagStart);
-      if (_rStatus[id] == _fresh && !_rCarried[id]) {
-        if (group != -1) {
-          _join(id, group, pos);
-        } else {
-          if (_isPicture[tag]) {
-            _rFold[id] = _PictureSources.none;
-          }
-          _carry(id, _top);
-        }
-      }
-    }
-    if (_summaryEnd != null) {
-      if (_summaryEnd![pos] == 0) {
-        _pushedAt[_top] = pos;
-        _tracked++;
-      } else if ((_cBase.isEmpty || _cBase.last != _top) && _jump(pos)) {
-        // A carried reading's first element is read step by step: what
-        // its picture gets is not in the summary.
-        return true;
-      }
-    }
-    return false;
-  }
-
-  /// A picture element the root holds that gets no children: each reading
-  /// with no element and no picture yet has its picture, with nothing.
-  void _rootPicture(int pos) {
-    if (_cBase.isNotEmpty && _cBase.last > _top) {
-      final int id = _cId.last;
-      if (_rFold[id] == null) {
-        _rFold[id] = _PictureSources.none;
-        _finish(id);
-        _rCarried[id] = false;
-        _cId.removeLast();
-        _cBase.removeLast();
-      }
-    }
-  }
-
-  /// Reads the closing tag of [tag], the [place]th token of the step at
-  /// [pos].
-  void _close(int tag, int pos, int place) {
-    final int stopMask = 1 << _closeClass[tag];
-    final bool summing = _tracked > 0;
-    final int op = place | _summaryClosing << _summarySearch;
-    for (int i = _top; i >= 1; i--) {
-      final int below = _stack[i];
-      if (below == tag) {
-        if (summing) {
-          _ended(i, pos, op | _summaryFound);
-          _lift(i);
-        }
-        _popTo(i, pos);
-        return;
-      }
-      if (_closeStops[below] & stopMask != 0) {
-        return;
-      }
-      if (summing) {
-        _ended(i, pos, op | _summaryPassed);
-        _lift(i);
-      }
-    }
-  }
-
-  /// Folds the `<img>` or `<source>` token [t] into the picture of the
-  /// reading whose picture is the last open element, if any.
-  void _giving(int t, int pos) {
-    if (!_isPicture[_stack[_top]]) {
-      return;
-    }
-    for (int c = _cId.length - 1; c >= 0 && _cBase[c] >= _top; c--) {
-      assert(_visit(1));
-      if (_cBase[c] != _top) {
-        continue;
-      }
-      final int id = _cId[c];
-      final _PictureSources? fold = _rFold[id];
-      if (fold == null) {
-        return;
-      }
-      final _HtmlToken token = _tokenizer.tokens[t];
-      final Map<String, String> attrs = token.attrs;
-      final _PictureSources one = _PictureSources.none.after(
-        token.name,
-        (String name) => attrs[name],
-        sanitizeUrls: _sanitizeUrls,
-        imageUrlPolicy: _imageUrlPolicy,
-      );
-      if (identical(one, _PictureSources.none)) {
-        return;
-      }
-      _rFold[id] = _PictureSources(
-        fold.darkSource.isEmpty ? one.darkSource : fold.darkSource,
-        fold.lightSourceSet.isEmpty ? one.lightSourceSet : fold.lightSourceSet,
-        fold.image ?? one.image,
-      );
-      _rLastGiving[id] = pos;
-      return;
-    }
-  }
-
-  // Where the picture can get no more children.
-
-  /// The last position, before [_horizon], of a closing tag of each name,
-  /// and of an opening tag that makes each search of [_closeRules]: read
-  /// from every `<` with the tokenizer's reading of a tag name, so they
-  /// hold every tag the tokenizer reads from any position.
-  Map<String, int>? _lastCloses;
-  late final Int32List _lastRule = Int32List(_closeRules.length)
-    ..fillRange(0, _closeRules.length, -1);
-
-  /// The last position, before [_horizon], of a tag that can close an
-  /// element of each name without opening one in its place, and, for each
-  /// name, of each name an opening tag that can close it opens in its
-  /// place.
-  final Map<String, int> _lastEnds = <String, int>{};
-  final Map<String, Map<String, int>> _lastReplaced =
-      <String, Map<String, int>>{};
-
-  /// By tag number, the last position of [_lastCloses], once looked up.
-  final List<int> _lastCloseOf = <int>[];
-
-  void _scanTags() {
-    if (_lastCloses != null) {
-      return;
-    }
-    _arm();
-    final Map<String, int> closes = _lastCloses = <String, int>{};
-    final int len = html.length;
-    for (
-      int lt = html.indexOf('<');
-      lt != -1 && lt < _horizon;
-      lt = html.indexOf('<', lt + 1)
-    ) {
-      _read++;
-      int start = lt + 1;
-      final bool closing = start < len && html.codeUnitAt(start) == 0x2F;
-      if (closing) {
-        start++;
-      }
-      if (start >= len || !_isAsciiAlpha(html.codeUnitAt(start))) {
-        continue;
-      }
-      final int end = _tagNameEnd(html, start + 1);
-      _read += end - start;
-      final String name = _tagNameOf(html, start, end);
-      if (closing) {
-        closes[name] = lt;
-        _lastEnds[name] = lt;
-        continue;
-      }
-      final List<_HtmlCloseRule> rules = _openingCloseRulesOf(
-        name,
-        resolveHtml: _resolveHtml,
-      );
-      if (rules.isEmpty) {
-        continue;
-      }
-      // Whether the tag may close itself: a void tag, a slash or a quote
-      // before its first `>`, or no `>`.
-      bool mayClose = isVoidHtmlElement(name);
-      final bool mayOpen = !mayClose;
-      if (!mayClose) {
-        final int gt = html.indexOf('>', end);
-        if (gt == -1) {
-          mayClose = true;
-        } else {
-          for (int i = end; i < gt; i++) {
-            final int cu = html.codeUnitAt(i);
-            if (cu == 0x2F || cu == 0x22 || cu == 0x27) {
-              mayClose = true;
-              break;
-            }
-          }
-        }
-      }
-      for (final _HtmlCloseRule rule in rules) {
-        _lastRule[_closeRules.indexWhere(
-              (_HtmlCloseRule known) => identical(known, rule),
-            )] =
-            lt;
-        for (final String target in rule.targets) {
-          if (mayClose) {
-            _lastEnds[target] = lt;
-          }
-          if (mayOpen) {
-            (_lastReplaced[target] ??= <String, int>{})[name] = lt;
-          }
-        }
-      }
-    }
-  }
-
-  int _lastClose(int tag) {
-    while (_lastCloseOf.length <= tag) {
-      _lastCloseOf.add(-2);
-    }
-    final int known = _lastCloseOf[tag];
-    if (known != -2) {
-      return known;
-    }
-    _scanTags();
-    return _lastCloseOf[tag] = _lastCloses![_tagNames[tag]] ?? -1;
-  }
-
-  /// By tag number times two, plus one before the reading has a picture,
-  /// the first position from which [_bottomHeld] holds.
-  final Map<int, int> _heldFromOf = <int, int>{};
-
-  /// Whether no element of [tag] at the bottom of a reading's open elements
-  /// above its picture (or, before it has one, at the bottom of them all),
-  /// nor any element a tag that closes it opens in its place, can be
-  /// closed from [pos] on by a tag that opens nothing in its place.
-  bool _bottomHeld(int tag, int pos, {required bool prePicture}) =>
-      (_heldFromOf[tag * 2 + (prePicture ? 1 : 0)] ??= _heldFrom(
-        _tagNames[tag],
-        prePicture,
-      )) <=
-      pos;
-
-  int _heldFrom(String first, bool prePicture) {
-    _scanTags();
-    // The last position each name can still take the bottom's place: the
-    // widest path of opening tags to it.
-    final Map<String, int> reach = <String, int>{first: 1 << 40};
-    final List<String> queue = <String>[first];
-    while (queue.isNotEmpty) {
-      int best = 0;
-      for (int k = 1; k < queue.length; k++) {
-        if (reach[queue[k]]! > reach[queue[best]]!) {
-          best = k;
-        }
-      }
-      final String name = queue.removeAt(best);
-      final int until = reach[name]!;
-      final Map<String, int>? opened = _lastReplaced[name];
-      if (opened == null) {
-        continue;
-      }
-      for (final MapEntry<String, int> e in opened.entries) {
-        final int r = e.value < until ? e.value : until;
-        final int? known = reach[e.key];
-        if (known == null || r > known) {
-          if (known == null) {
-            queue.add(e.key);
-          }
-          reach[e.key] = r;
-        }
-      }
-    }
-    int last = -1;
-    reach.forEach((String name, int r) {
-      final int closes = prePicture && name == 'picture'
-          ? 1 << 40
-          : _lastEnds[name] ?? -1;
-      final int until = r < closes ? r : closes;
-      if (until > last) {
-        last = until;
-      }
-    });
-    return last + 1;
-  }
-
-  /// Finishes the carried readings, the sweep's own aside, whose bottom
-  /// element is held ([_bottomHeld]); answers whether the own one's is.
-  bool _kindPass(int pos) {
-    assert(_visit(_cId.length));
-    for (int c = _cId.length - 1; c >= 1; c--) {
-      final int id = _cId[c];
-      final bool pre = _rFold[id] == null;
-      final int at = pre ? _cBase[c] : _cBase[c] + 1;
-      if (at <= _top && _bottomHeld(_stack[at], pos, prePicture: pre)) {
-        _finish(id);
-        _rCarried[id] = false;
-        _cId.removeAt(c);
-        _cBase.removeAt(c);
-      }
-    }
-    final bool pre = _rFold[_cId[0]] == null;
-    final int at = pre ? 1 : 2;
-    return at <= _top && _bottomHeld(_stack[at], pos, prePicture: pre);
-  }
-
-  /// Whether the sweep's own reading's picture can never again be the last
-  /// open element before [_horizon]; carried readings whose picture can't
-  /// either are finished on the way.
-  bool _held(int pos) {
-    if (_top < 2) {
-      return false;
-    }
-    _scanTags();
-    int liveRules = 0;
-    for (int r = 0; r < _lastRule.length; r++) {
-      if (_lastRule[r] >= pos) {
-        liveRules |= 1 << r;
-      }
-    }
-    int blockedClose = 0;
-    int blockedRule = 0;
-    int lowest = _top + 1;
-    int c = _cId.length - 1;
-    for (int j = _top; j >= 2; j--) {
-      final int tag = _stack[j];
-      final bool closes =
-          _lastClose(tag) >= pos && (blockedClose >> _closeClass[tag]) & 1 == 0;
-      final bool searched = (_ruleTargets[tag] & liveRules & ~blockedRule) != 0;
-      if (closes || searched) {
-        lowest = j;
-        blockedClose = 0;
-        blockedRule = 0;
-      } else {
-        blockedClose |= _closeStops[tag];
-        blockedRule |= _ruleStops[tag];
-      }
-      for (; c > 0 && _cBase[c] >= j - 1; c--) {
-        assert(_visit(1));
-        final int id = _cId[c];
-        if (_cBase[c] == j - 1 && lowest > j && _rFold[id] != null) {
-          _finish(id);
-          _rCarried[id] = false;
-          _cId.removeAt(c);
-          _cBase.removeAt(c);
-        }
-      }
-    }
-    return lowest > 2;
-  }
-
-  // The steps from the start of the run.
-
-  /// Whether each position is on the steps from the start of the run, up
-  /// to [_horizon]; and there, where each tag closes, by tag number, where
-  /// each search of [_closeRules] is made, and where an element is added.
-  Uint8List? _onChain;
-  final Map<int, List<int>> _chainCloses = <int, List<int>>{};
-  late final List<List<int>> _chainSearches = List<List<int>>.generate(
-    _closeRules.length,
-    (_) => <int>[],
-  );
-  final List<int> _chainOpens = <int>[];
-
-  void _buildChain() {
-    final Uint8List on = _onChain = Uint8List(html.length + 1);
-    int pos = 0;
-    while (pos < html.length && pos <= _horizon) {
-      on[pos] = 1;
-      final int next = _stepFrom(pos);
-      final int tokens = _stepTokens[pos];
-      for (int t = tokens >> 2; t < (tokens >> 2) + (tokens & 3); t++) {
-        final int info = _tokenInfo[t];
-        final int kind = info & _kindMask;
-        final int tag = info >> _tagShift;
-        if (kind == _closeToken) {
-          (_chainCloses[tag] ??= <int>[]).add(pos);
-        } else if (kind == _openToken) {
-          for (final int rule in _openRules[tag]) {
-            _chainSearches[rule].add(pos);
-          }
-          if (info & _voidToken == 0) {
-            _chainOpens.add(pos);
-          }
-        }
-      }
-      pos = next;
-    }
-  }
-
-  /// The first of [sorted] at or after [from], or past the text.
-  static int _nextIn(List<int>? sorted, int from) {
-    if (sorted == null) {
-      return 1 << 40;
-    }
-    int low = 0;
-    int high = sorted.length;
-    while (low < high) {
-      final int middle = (low + high) >> 1;
-      if (sorted[middle] < from) {
-        low = middle + 1;
-      } else {
-        high = middle;
-      }
-    }
-    return low < sorted.length ? sorted[low] : 1 << 40;
-  }
-
-  /// The first step at or after [pos] on the steps from the start of the
-  /// run that can change the sweep's open elements, while the sweep
-  /// carries its own reading alone; [pos] when it is not on those steps.
-  int _skipFrom(int pos) {
-    if (_onChain == null) {
-      _buildChain();
-    }
-    if (_onChain![pos] == 0) {
-      return pos;
-    }
-    int best = 1 << 40;
-    if (_top + 1 < _maxDepth) {
-      best = _nextIn(_chainOpens, pos);
-    }
-    int rules = 0;
-    for (int i = 1; i <= _top; i++) {
-      final int tag = _stack[i];
-      rules |= _ruleTargets[tag];
-      final int at = _nextIn(_chainCloses[tag], pos);
-      if (at < best) {
-        best = at;
-      }
-    }
-    for (int r = 0; rules != 0; r++, rules >>= 1) {
-      if (rules & 1 != 0) {
-        final int at = _nextIn(_chainSearches[r], pos);
-        if (at < best) {
-          best = at;
-        }
-      }
-    }
-    return best > html.length ? html.length : best;
-  }
-
-  // Notes of open elements.
-
-  /// For each window and note slot: the position plus one, the number of
-  /// open elements, their hash, the reading the sweep read, the sweep and
-  /// where in the step at the position it was ([_phase]); the open
-  /// elements' tags; and the slot to write next.
-  Int32List? _noteMeta;
-  Int32List? _noteTags;
-  Uint8List? _noteNext;
-
-  static const int _noteFields = 6;
-
-  /// Takes, for the sweep's own reading, what an earlier sweep's reading
-  /// got after it came to [pos], at the same place in its step, with the
-  /// same open elements: the readings the sweep carries are left there.
-  bool _tryMerge(int pos) {
-    final Int32List? meta = _noteMeta;
-    if (meta == null || _top > _notedDepth) {
-      return false;
-    }
-    final int window = pos >> _windowShift;
-    final int hash = _hash[_top];
-    for (int slot = 0; slot < _notesPerWindow; slot++) {
-      final int row = window * _notesPerWindow + slot;
-      final int m = row * _noteFields;
-      if (meta[m] != pos + 1 ||
-          meta[m + 1] != _top ||
-          meta[m + 2] != hash ||
-          meta[m + 4] == _sweeps ||
-          meta[m + 5] != _phase) {
-        continue;
-      }
-      final Int32List tags = _noteTags!;
-      final int t0 = row * _notedDepth;
-      bool same = true;
-      for (int i = 0; i < _top; i++) {
-        if (tags[t0 + i] != _stack[i + 1]) {
-          same = false;
-          break;
-        }
-      }
-      final int other = meta[m + 3];
-      final int own = _cId[0];
-      if (!same || other == own) {
-        continue;
-      }
-      _leaveFrom(1, pos);
-      _rStatus[own] = _alias;
-      _rAlias[own] = other;
-      _rAt[own] = pos;
-      _rSnap[own] = null;
-      _clearCarried();
-      return true;
-    }
-    return false;
-  }
-
-  void _note(int pos) {
-    if (_top > _notedDepth) {
-      return;
-    }
-    final int windows = (html.length >> _windowShift) + 2;
-    final Int32List meta = _noteMeta ??= Int32List(
-      windows * _notesPerWindow * _noteFields,
-    );
-    final Int32List tags = _noteTags ??= Int32List(
-      windows * _notesPerWindow * _notedDepth,
-    );
-    final Uint8List next = _noteNext ??= Uint8List(windows);
-    final int window = pos >> _windowShift;
-    final int slot = next[window];
-    next[window] = (slot + 1) % _notesPerWindow;
-    final int row = window * _notesPerWindow + slot;
-    final int m = row * _noteFields;
-    meta[m] = pos + 1;
-    meta[m + 1] = _top;
-    meta[m + 2] = _hash[_top];
-    meta[m + 3] = _cId[0];
-    meta[m + 4] = _sweeps;
-    meta[m + 5] = _phase;
-    final int t0 = row * _notedDepth;
-    for (int i = 0; i < _top; i++) {
-      tags[t0 + i] = _stack[i + 1];
-    }
-  }
-}
-
-/// The tags of the only children of a picture that give its node anything
-/// ([_PictureSources]): the readings of a run keep the attributes of these
-/// alone.
-const Set<String> _pictureChildTags = <String>{'img', 'source'};
-
-/// Each list of searches [_openingTagCloseRules] holds, once.
-final List<List<_HtmlCloseRule>> _closeRuleLists = () {
-  final List<List<_HtmlCloseRule>> lists = <List<_HtmlCloseRule>>[];
-  for (final List<_HtmlCloseRule> rules in _openingTagCloseRules.values) {
-    if (!lists.any((List<_HtmlCloseRule> list) => identical(list, rules))) {
-      lists.add(rules);
-    }
-  }
-  return lists;
-}();
-
-/// Each search [_closeRuleLists] holds, once.
-final List<_HtmlCloseRule> _closeRules =
-    <_HtmlCloseRule>[
-      for (final List<_HtmlCloseRule> rules in _closeRuleLists) ...rules,
-    ].fold(<_HtmlCloseRule>[], (
-      List<_HtmlCloseRule> rules,
-      _HtmlCloseRule rule,
-    ) {
-      if (!rules.any((_HtmlCloseRule known) => identical(known, rule))) {
-        rules.add(rule);
-      }
-      return rules;
-    });
-
 String _extractPlainTextFromTokens(
   List<_HtmlToken> tokens,
   HtmlTokenProfile profile, {
@@ -2506,6 +586,10 @@ final class _HtmlToken {
   /// read with the name, or -1: carried only by [_SpannedHtmlToken], which
   /// the tree builder reads.
   int get tagId => -1;
+
+  /// Original Markdown inline text node (or list of nodes) represented by a
+  /// text token fed from an open Markdown block, or `null` for raw HTML blocks.
+  Object? get mdOrigin => null;
 }
 
 /// An [_HtmlToken] that records where it sits in the fragment source.
@@ -2519,7 +603,8 @@ final class _SpannedHtmlToken extends _HtmlToken {
     required this.startLineDelta,
     required this.endLineDelta,
     required this.tagId,
-  }) : super.open();
+  }) : mdOrigin = null,
+       super.open();
 
   const _SpannedHtmlToken.close(
     super.name, {
@@ -2528,7 +613,8 @@ final class _SpannedHtmlToken extends _HtmlToken {
     required this.startLineDelta,
     required this.endLineDelta,
     required this.tagId,
-  }) : super.close();
+  }) : mdOrigin = null,
+       super.close();
 
   const _SpannedHtmlToken.text(
     super.rawText, {
@@ -2536,6 +622,7 @@ final class _SpannedHtmlToken extends _HtmlToken {
     required this.endOffset,
     required this.startLineDelta,
     required this.endLineDelta,
+    this.mdOrigin,
   }) : tagId = -1,
        super.text();
 
@@ -2549,6 +636,8 @@ final class _SpannedHtmlToken extends _HtmlToken {
   final int endLineDelta;
   @override
   final int tagId;
+  @override
+  final Object? mdOrigin;
 }
 
 _HtmlToken _htmlTextToken(
@@ -2635,9 +724,7 @@ bool _isDangerousContainerTag(String tag, {required bool resolveHtml}) =>
 /// Whether the token list drops the element [tag] with its content: the
 /// tokenizer's step ([_HtmlTokenizer.step]) under the legacy profile, which
 /// the per-block view builds its tree from with `resolveHtml` off, and the
-/// token list the inline `<picture>` sweeps ([InlinePictureSweeps]), the
-/// plain-text fallback of an HTML block and the picture oracle read under
-/// either profile.
+/// plain-text fallback of an HTML block under either profile.
 ///
 /// The tree builder's html5 reading drops nothing: under `resolveHtml` a
 /// dangerous element reaches the tree, where [sanitizeHtmlTree] or a
@@ -3949,7 +2036,6 @@ final class _HtmlTokenizer {
     this.gfmTagFilter = false,
     required this.trackSpans,
     bool? countLines,
-    this.keptAttributes,
     this.controlFree = false,
     this.attributeBuffer,
   }) : profile = htmlTokenProfileFor(resolveHtml: resolveHtml),
@@ -3972,7 +2058,7 @@ final class _HtmlTokenizer {
     required bool countLines,
     required bool controlFree,
   }) {
-    assert(attributeBuffer != null && trackSpans && keptAttributes == null);
+    assert(attributeBuffer != null && trackSpans);
     final HtmlTokenProfile profile = htmlTokenProfileFor(
       resolveHtml: resolveHtml,
     );
@@ -4005,6 +2091,16 @@ final class _HtmlTokenizer {
     _tag.forgetSource();
   }
 
+  /// Switches the tokenizer input to [chunk] while preserving its current
+  /// [state] and raw-text end-tag name across raw-HTML inline tokens of an
+  /// open Markdown block.
+  void setChunk(String chunk) {
+    html = chunk;
+    index = null;
+    tokens.clear();
+    readCommentToken = false;
+  }
+
   String html;
   bool resolveHtml;
   HtmlTokenProfile profile;
@@ -4019,17 +2115,6 @@ final class _HtmlTokenizer {
 
   /// Answers the searches that can read on to the end of [html], once set.
   _HtmlScanIndex? index;
-
-  /// When set, the tags whose attributes the tokens keep: a tag of another
-  /// name is read to its end as any tag is, and its token, one for each
-  /// name and kind of tag, holds no attribute.
-  final Set<String>? keptAttributes;
-
-  /// The tokens of the tags whose attributes are not kept, by name: the
-  /// opening tags, those that close themselves, and the closing tags.
-  final Map<String, _HtmlToken> _openTokens = <String, _HtmlToken>{};
-  final Map<String, _HtmlToken> _voidTokens = <String, _HtmlToken>{};
-  final Map<String, _HtmlToken> _closeTokens = <String, _HtmlToken>{};
 
   /// The tokens read so far.
   final List<_HtmlToken> tokens = <_HtmlToken>[];
@@ -4221,9 +2306,7 @@ final class _HtmlTokenizer {
                   endLineDelta: endLine,
                   tagId: known?.index ?? -1,
                 )
-              : this.keptAttributes == null
-              ? _HtmlToken.close(tagName)
-              : _closeTokens[tagName] ??= _HtmlToken.close(tagName),
+              : _HtmlToken.close(tagName),
         );
       }
       if (countLines) {
@@ -4234,9 +2317,6 @@ final class _HtmlTokenizer {
 
     // Opening tag (`<tag ...>`).
     final String tagName = known?.tagName ?? _tagNameOf(html, pos + 1, nameEnd);
-    final Set<String>? keptAttributes = this.keptAttributes;
-    final bool keepsAttributes =
-        keptAttributes == null || keptAttributes.contains(tagName);
     final HtmlTagCursor tag = _tag.._beginTail(html, nameEnd, index);
     final HtmlAttributeBuffer? attributeBuffer = this.attributeBuffer;
     // The buffer holds a start tag's attributes in place of its token's map.
@@ -4245,10 +2325,8 @@ final class _HtmlTokenizer {
         : <String, String>{};
     if (attributeBuffer != null) {
       tag.readAttributes(attributeBuffer);
-    } else if (keepsAttributes) {
-      tag.readAttributes(_attributes..map = attrs);
     } else {
-      tag.skipToEnd();
+      tag.readAttributes(_attributes..map = attrs);
     }
     final bool selfClosing = tag.selfClosingSlash;
     final int? tagEnd = tag.end < 0 ? null : tag.end;
@@ -4330,13 +2408,7 @@ final class _HtmlTokenizer {
               endLineDelta: endLine,
               tagId: known?.index ?? -1,
             )
-          : keepsAttributes
-          ? _HtmlToken.open(tagName, attrs, selfClosing: isVoid)
-          : (isVoid ? _voidTokens : _openTokens)[tagName] ??= _HtmlToken.open(
-              tagName,
-              const <String, String>{},
-              selfClosing: isVoid,
-            ),
+          : _HtmlToken.open(tagName, attrs, selfClosing: isVoid),
     );
     if (countLines) {
       _line = endLine;
@@ -4781,17 +2853,6 @@ int _skipDangerousElement(
 
 const Set<String> _headingTags = <String>{'h1', 'h2', 'h3', 'h4', 'h5', 'h6'};
 
-const Set<String> _tableScopeBoundaryTags = <String>{
-  'table',
-  'thead',
-  'tbody',
-  'tfoot',
-  'tr',
-  'th',
-  'td',
-  'caption',
-};
-
 const Set<String> _containerScopeBoundaryTags = <String>{
   'table',
   'thead',
@@ -4976,33 +3037,6 @@ bool _openingTagClosesOpen(String tag, String target) {
   }
   return false;
 }
-
-/// The searches of [_openingTagCloseRules] that an opening tag named [tag]
-/// makes, under [resolveHtml].
-List<_HtmlCloseRule> _openingCloseRulesOf(
-  String tag, {
-  required bool resolveHtml,
-}) => !resolveHtml && tag == 'a'
-    ? const <_HtmlCloseRule>[]
-    : _openingTagCloseRules[tag] ?? const <_HtmlCloseRule>[];
-
-/// The open elements a closing tag named [tag] does not search past for an
-/// element of its own name, the only one it closes.
-Set<String> _closingTagStops(String tag) => switch (tag) {
-  'table' => const <String>{},
-  'thead' ||
-  'tbody' ||
-  'tfoot' ||
-  'caption' ||
-  'colgroup' => const <String>{'table'},
-  'tr' => const <String>{'thead', 'tbody', 'tfoot', 'table'},
-  'td' || 'th' => const <String>{'tr', 'table'},
-  'ul' || 'ol' => const <String>{'table', 'td', 'th', 'dl'},
-  'li' => const <String>{'ul', 'ol', 'table', 'td', 'th'},
-  'dl' => const <String>{'table', 'td', 'th', 'ul', 'ol'},
-  'dt' || 'dd' => const <String>{'dl', 'table', 'td', 'th'},
-  _ => _tableScopeBoundaryTags,
-};
 
 final class _HtmlLinkContext {
   const _HtmlLinkContext({
@@ -12187,7 +10221,14 @@ final class HtmlElement extends HtmlNode {
     super.literalEnd = 0,
     super.startLineDelta = 0,
     super.endLineDelta = 0,
-  });
+    int? startTagEnd,
+    bool isMarkdownOrigin = false,
+    MarkdownInlineNode? mdOrigin,
+    bool isMdAtom = false,
+  }) : _startTagEnd = startTagEnd ?? literalEnd,
+       _isMarkdownOrigin = isMarkdownOrigin,
+       _mdOrigin = mdOrigin,
+       _isMdAtom = isMdAtom;
 
   /// The element's tag id, whose name [htmlTagNameOf] answers through the
   /// tree's [HtmlTree.names]. The name of an SVG element is in the case
@@ -12203,6 +10244,25 @@ final class HtmlElement extends HtmlNode {
 
   /// The element's namespace.
   final HtmlNamespace namespace;
+
+  /// End offset of the opening start tag (equal to [literalStart] when the
+  /// element was reconstructed without a source start tag).
+  final int _startTagEnd;
+
+  /// Start offset of the explicit source closing tag, or `-1` when closed
+  /// implicitly by an enclosing tag or block end.
+  int _endTagStart = -1;
+
+  /// Whether this element represents a Markdown-origin block/inline node
+  /// rather than a raw HTML tag (exempt from HTML depth caps).
+  final bool _isMarkdownOrigin;
+
+  /// Original Markdown inline AST node represented by this element when built
+  /// from an open Markdown block, or `null` for raw HTML elements.
+  final MarkdownInlineNode? _mdOrigin;
+
+  /// Whether this element is an atomic Markdown inline leaf carrier.
+  final bool _isMdAtom;
 
   /// The element's children in document order.
   final List<HtmlNode> children = <HtmlNode>[];
@@ -12242,9 +10302,15 @@ final class HtmlText extends HtmlNode {
     super.literalEnd = 0,
     super.startLineDelta = 0,
     super.endLineDelta = 0,
-  }) : _text = text;
+    Object? mdOrigin,
+  }) : _text = text,
+       _mdOrigin = mdOrigin;
 
   String _text;
+
+  /// Original [TextNode] (or `List<TextNode>` when text nodes were joined)
+  /// carried by an open-block tree; `null` for raw HTML blocks.
+  Object? _mdOrigin;
 
   /// The text appended since [text] was last read, which [text] joins once.
   StringBuffer? _more;
@@ -12264,11 +10330,41 @@ final class HtmlText extends HtmlNode {
   }
 }
 
+/// Appends [nextOrigin] (a [TextNode] or `List<TextNode>`) onto [into]'s
+/// `HtmlText._mdOrigin` when either text node carries open-block text-node
+/// origins.
+void _appendTextOrigin(HtmlText into, Object? nextOrigin) {
+  final Object? existing = into._mdOrigin;
+  if (existing == null && nextOrigin == null) {
+    return;
+  }
+  if (existing == null) {
+    into._mdOrigin = nextOrigin;
+    return;
+  }
+  if (nextOrigin == null) {
+    return;
+  }
+  final List<TextNode> list;
+  if (existing is List<TextNode>) {
+    list = existing;
+  } else {
+    list = <TextNode>[existing as TextNode];
+    into._mdOrigin = list;
+  }
+  if (nextOrigin is List<TextNode>) {
+    list.addAll(nextOrigin);
+  } else {
+    list.add(nextOrigin as TextNode);
+  }
+}
+
 /// Joins [next], the text that follows [into] once a filter has taken away
 /// what stood between them, to [into], as HTML5's "insert a character"
 /// joins a run to the text before it: [into] holds both texts and ends
 /// where [next] ends.
 void joinHtmlTexts(HtmlText into, HtmlText next) {
+  _appendTextOrigin(into, next._mdOrigin);
   into._append(next.text);
   if (next.literalEnd > into.literalEnd) {
     into.literalEnd = next.literalEnd;
@@ -13082,6 +11178,59 @@ HtmlTree nestResolvedHtmlLists(
   );
 }
 
+/// Callback writing a Markdown-origin inline element carried inside an
+/// open-block [HtmlTree], invoking [writeChildren] to serialize its tree
+/// children in place when it is a container.
+typedef OpenBlockMarkdownInlineWriter =
+    void Function(
+      StringBuffer out,
+      MarkdownInlineNode node,
+      void Function()? writeChildren,
+    );
+
+/// Whether [tree] is a single-container open-block HTML tree produced by
+/// [resolveOpenBlockInlines] (a single Markdown-origin `<p>` or `<h1..h6>`
+/// element under `tree.root`).
+bool isOpenBlockHtmlTree(HtmlTree tree) {
+  final List<HtmlNode> children = tree.root.children;
+  if (children.length != 1) {
+    return false;
+  }
+  final HtmlNode first = children[0];
+  return first is HtmlElement && first._isMarkdownOrigin;
+}
+
+/// Serializes the direct children of [container] inside a resolved open-block
+/// [tree] to HTML, delegating Markdown-origin inline nodes to
+/// [writeMarkdownInline] without re-running raw-HTML dollar math or raw-HTML
+/// text autolinking on Markdown text.
+String serializeResolvedHtmlChildren(
+  HtmlTree tree,
+  HtmlElement container, {
+  required MarkdownOptions options,
+  String idPrefix = userContentIdPrefix,
+  MarkdownLinkFilter? linkFilter,
+  bool controlFree = false,
+  bool inAnchor = false,
+  OpenBlockMarkdownInlineWriter? writeMarkdownInline,
+}) => _serializeResolvedHtmlNodes(
+  tree,
+  container.children,
+  0,
+  container.children.length,
+  options: options,
+  blocks: const <MarkdownBlockNode>[],
+  headingBindings: const <({HtmlElement element, List<int> path})>[],
+  idPrefix: idPrefix,
+  linkFilter: linkFilter,
+  injectHeadingSlugIds: false,
+  controlFree: controlFree,
+  rawHtmlTextTransforms: false,
+  trimAllAsciiWs: false,
+  inAnchor: inAnchor,
+  writeMarkdownInline: writeMarkdownInline,
+);
+
 /// Serializes a resolved [HtmlTree] (or the root child slice
 /// `[startNodeIndex, endNodeIndex)`) to HTML matching GitHub's export pipeline.
 ///
@@ -13112,6 +11261,42 @@ String serializeResolvedHtml(
   final int end = endNodeIndex == null || endNodeIndex > rootChildren.length
       ? rootChildren.length
       : endNodeIndex;
+  return _serializeResolvedHtmlNodes(
+    tree,
+    rootChildren,
+    start,
+    end,
+    options: options,
+    blocks: blocks,
+    headingBindings: headingBindings,
+    idPrefix: idPrefix,
+    linkFilter: linkFilter,
+    injectHeadingSlugIds: injectHeadingSlugIds,
+    controlFree: controlFree,
+    rawHtmlTextTransforms: true,
+    trimAllAsciiWs: true,
+    inAnchor: false,
+    writeMarkdownInline: null,
+  );
+}
+
+String _serializeResolvedHtmlNodes(
+  HtmlTree tree,
+  List<HtmlNode> nodes,
+  int start,
+  int end, {
+  required MarkdownOptions options,
+  required List<MarkdownBlockNode> blocks,
+  required List<({HtmlElement element, List<int> path})> headingBindings,
+  required String idPrefix,
+  required MarkdownLinkFilter? linkFilter,
+  required bool injectHeadingSlugIds,
+  required bool controlFree,
+  required bool rawHtmlTextTransforms,
+  required bool trimAllAsciiWs,
+  required bool inAnchor,
+  required OpenBlockMarkdownInlineWriter? writeMarkdownInline,
+}) {
   if (start >= end) {
     return '';
   }
@@ -13133,9 +11318,13 @@ String serializeResolvedHtml(
   final MarkdownUrlPolicy imagePolicy = options.effectiveImageUrlPolicy;
   final bool lowercaseIds = lowercasesAuthorIds(options);
   final bool canAutolink =
+      rawHtmlTextTransforms &&
       options.gfmAutolinks &&
       githubSurfaceFacts(options.githubSurface).autolinksRawHtmlText;
-  final bool canMath = options.math && options.mathSyntax.readsGithubForms;
+  final bool canMath =
+      rawHtmlTextTransforms &&
+      options.math &&
+      options.mathSyntax.readsGithubForms;
   final bool engineCaptionKept =
       options.htmlTagSet == MarkdownHtmlTagSet.engine &&
       engineHtmlBlockTags.contains('caption');
@@ -13144,6 +11333,7 @@ String serializeResolvedHtml(
   int autolinkSkipDepth = 0;
   int foreignDepth = 0;
   int tableCellDepth = 0;
+  int anchorDepth = inAnchor ? 1 : 0;
 
   bool isHeadingTagId(int tagId) =>
       tagId == _HtmlTag.h1.index ||
@@ -13182,16 +11372,36 @@ String serializeResolvedHtml(
     out.write('\n\$\$</div>');
   }
 
+  String? cleanedIdAttrOf(List<HtmlAttribute> attrs) {
+    for (int i = 0; i < attrs.length; i++) {
+      final HtmlAttribute attr = attrs[i];
+      if (!attr.hasValue || attr.name.toLowerCase() != 'id') {
+        continue;
+      }
+      final String cleaned = githubAuthorIdOf(
+        attr.value,
+        lowercase: lowercaseIds,
+        controlFree: controlFree,
+      );
+      return cleaned.isEmpty ? null : cleaned;
+    }
+    return null;
+  }
+
   bool writeAttrs(
     String lowerTag,
     List<HtmlAttribute> attrs, {
     required bool isKeptCaption,
+    bool omitId = false,
   }) {
     bool emittedIdAttr = false;
     for (int i = 0; i < attrs.length; i++) {
       final HtmlAttribute attr = attrs[i];
       final String name = attr.name;
       final String lowerName = name.toLowerCase();
+      if (omitId && lowerName == 'id') {
+        continue;
+      }
       if (!attr.hasValue) {
         if (isKeptCaption && (lowerName == 'id' || lowerName == 'name')) {
           continue;
@@ -13375,6 +11585,9 @@ String serializeResolvedHtml(
                 githubAutolinkSkipTags.contains(lowerTag)) {
               autolinkSkipDepth--;
             }
+            if (anchorDepth > 0 && lowerTag == 'a') {
+              anchorDepth--;
+            }
             if (tableCellDepth > 0 &&
                 (lowerTag == 'td' ||
                     lowerTag == 'th' ||
@@ -13394,11 +11607,37 @@ String serializeResolvedHtml(
           if (githubAutolinkSkipTags.contains(lowerTag)) {
             autolinkSkipDepth++;
           }
+          if (lowerTag == 'a') {
+            anchorDepth++;
+          }
           if (lowerTag == 'td' || lowerTag == 'th' || isKeptCaption) {
             tableCellDepth++;
           }
         }
       case HtmlElement():
+        final MarkdownInlineNode? mdOrigin = node._mdOrigin;
+        if (mdOrigin != null && writeMarkdownInline != null) {
+          final bool entersAnchor =
+              !node._isMdAtom &&
+              (mdOrigin is LinkNode || mdOrigin is AnchorInlineNode);
+          writeMarkdownInline(
+            out,
+            mdOrigin,
+            node._isMdAtom
+                ? null
+                : () {
+                    final int savedAnchor = anchorDepth;
+                    if (entersAnchor) {
+                      anchorDepth++;
+                    }
+                    for (int i = 0; i < node.children.length; i++) {
+                      writeNode(node.children[i]);
+                    }
+                    anchorDepth = savedAnchor;
+                  },
+          );
+          return;
+        }
         final String tag = htmlTagNameOf(node.tagId, names);
         final bool isHtml = node.namespace == HtmlNamespace.html;
         final String lowerTag = isHtml ? tag : tag.toLowerCase();
@@ -13436,6 +11675,25 @@ String serializeResolvedHtml(
           }
         }
 
+        String? splitAnchorId;
+        if (writeMarkdownInline != null &&
+            isHtml &&
+            options.htmlTagSet == MarkdownHtmlTagSet.engine &&
+            engineHtmlPhrasingTags.contains(lowerTag)) {
+          splitAnchorId = cleanedIdAttrOf(node.attrs);
+        }
+        if (splitAnchorId != null) {
+          final String anchorTag = anchorDepth > 0 ? 'span' : 'a';
+          out
+            ..write('<')
+            ..write(anchorTag)
+            ..write(' id="');
+          writeEscapedHtml(out, ensureIdPrefix(splitAnchorId, idPrefix));
+          out
+            ..write('"></')
+            ..write(anchorTag)
+            ..write('>');
+        }
         out
           ..write('<')
           ..write(tag);
@@ -13443,6 +11701,7 @@ String serializeResolvedHtml(
           lowerTag,
           node.attrs,
           isKeptCaption: isKeptCaption,
+          omitId: splitAnchorId != null,
         );
         if (isHtml &&
             isHeadingTagId(node.tagId) &&
@@ -13476,11 +11735,15 @@ String serializeResolvedHtml(
         final int savedSkip = autolinkSkipDepth;
         final int savedForeign = foreignDepth;
         final int savedCell = tableCellDepth;
+        final int savedAnchor = anchorDepth;
         if (!isHtml) {
           foreignDepth++;
         } else {
           if (githubAutolinkSkipTags.contains(lowerTag)) {
             autolinkSkipDepth++;
+          }
+          if (node.tagId == _HtmlTag.a.index) {
+            anchorDepth++;
           }
           if (node.tagId == _HtmlTag.td.index ||
               node.tagId == _HtmlTag.th.index ||
@@ -13546,6 +11809,7 @@ String serializeResolvedHtml(
         autolinkSkipDepth = savedSkip;
         foreignDepth = savedForeign;
         tableCellDepth = savedCell;
+        anchorDepth = savedAnchor;
         out
           ..write('</')
           ..write(tag)
@@ -13553,9 +11817,14 @@ String serializeResolvedHtml(
     }
   };
 
-  writeChildrenRange(rootChildren, start, end, allowWholeDisplayMath: true);
+  writeChildrenRange(
+    nodes,
+    start,
+    end,
+    allowWholeDisplayMath: rawHtmlTextTransforms,
+  );
   final String result = out.toString();
-  return _isAllHtmlAsciiWs(result) ? '' : result;
+  return trimAllAsciiWs && _isAllHtmlAsciiWs(result) ? '' : result;
 }
 
 ({GithubDollarMathMatch match, String latex})? _matchWholeDisplayMathText(
@@ -13757,7 +12026,11 @@ final class _BuilderTag {
     required this.end,
     required this.startLine,
     required this.endLine,
-  });
+    int? startTagEnd,
+    this.syntheticEnd = false,
+    this.isMarkdownOrigin = false,
+    this.mdOrigin,
+  }) : startTagEnd = startTagEnd ?? end;
 
   final int tagId;
   final List<HtmlAttribute> attrs;
@@ -13770,6 +12043,10 @@ final class _BuilderTag {
   final int end;
   final int startLine;
   final int endLine;
+  final int startTagEnd;
+  final bool syntheticEnd;
+  final bool isMarkdownOrigin;
+  final MarkdownInlineNode? mdOrigin;
 }
 
 /// The SVG element names HTML5's tag-name adjustment writes in mixed case,
@@ -14027,6 +12304,9 @@ final class HtmlTreeBuilder {
     _lastInserted = null;
     _lastSkipped = null;
     _rawTextSkipped = null;
+    _sawAbbrElement = false;
+    _sawImgWithoutSrc = false;
+    _openBlockEnd = -1;
     root = _placeholderRoot;
     names = _placeholderNames;
     html = '';
@@ -14155,6 +12435,9 @@ final class HtmlTreeBuilder {
     _at = 0;
     _atLine = 0;
     _fragmentEndLineCount = null;
+    _sawAbbrElement = false;
+    _sawImgWithoutSrc = false;
+    _openBlockEnd = -1;
     root = HtmlElement(_HtmlTag.html.index, <HtmlAttribute>[]);
     _push(root);
   }
@@ -14298,6 +12581,15 @@ final class HtmlTreeBuilder {
   /// HTML5's form element pointer.
   HtmlElement? _form;
 
+  /// Whether pass 1 created any non-Markdown `<abbr>` element (used by
+  /// open-block abbreviation suppression before `sanitizeHtmlTree` can unwrap it).
+  bool _sawAbbrElement = false;
+
+  /// Whether pass 1 created any non-Markdown `<img>` element without a `src`
+  /// attribute (used by open-block map-back to distinguish source `<img>` tags
+  /// lacking `src` from those whose `src` was dropped by the URL policy).
+  bool _sawImgWithoutSrc = false;
+
   /// HTML5's frameset-ok flag.
   bool _framesetOk = true;
 
@@ -14333,7 +12625,8 @@ final class HtmlTreeBuilder {
 
   /// Where the fragment ends, and on which line of it: the end markers of
   /// the skipped entries open at the end of the parse sit there.
-  int get _fragmentEnd => html.length;
+  int get _fragmentEnd => _openBlockEnd >= 0 ? _openBlockEnd : html.length;
+  int _openBlockEnd = -1;
   int get _fragmentEndLine => _fragmentEndLineCount ??= trackLines
       ? _countNewlinesInRange(html, 0, html.length)
       : 0;
@@ -14524,6 +12817,10 @@ final class HtmlTreeBuilder {
             _replayStartTag(tag);
           }
         case HtmlElement():
+          if (node._isMdAtom) {
+            _replayMdAtom(node);
+            break;
+          }
           _replayStartTag(
             _replayTagOf(
               node.tagId,
@@ -14532,6 +12829,9 @@ final class HtmlTreeBuilder {
               end: node.literalEnd,
               startLine: node.startLineDelta,
               endLine: node.endLineDelta,
+              startTagEnd: node._startTagEnd,
+              isMarkdownOrigin: node._isMarkdownOrigin,
+              mdOrigin: node._mdOrigin,
             ),
           );
           if (node.namespace == HtmlNamespace.html &&
@@ -14543,14 +12843,46 @@ final class HtmlTreeBuilder {
             _replayTagOf(
               node.tagId,
               const <HtmlAttribute>[],
-              start: node.literalEnd,
+              start: node._endTagStart >= 0
+                  ? node._endTagStart
+                  : node.literalEnd,
               end: node.literalEnd,
               startLine: node.endLineDelta,
               endLine: node.endLineDelta,
+              syntheticEnd: node._endTagStart < 0,
+              isMarkdownOrigin: node._isMarkdownOrigin,
             ),
           );
       }
     }
+  }
+
+  void _replayMdAtom(HtmlElement node) {
+    _at = node.literalStart;
+    _atLine = node.startLineDelta;
+    _lineFeedsToDrop = 0;
+    _flushTableText();
+    if (_removingUnits > 0) {
+      return;
+    }
+    if (_mode == _HtmlInsertionMode.inBody && !_isForeignFor(text: true)) {
+      _reconstructFormatting();
+    }
+    _place(
+      HtmlElement(
+        node.tagId,
+        const <HtmlAttribute>[],
+        namespace: node.namespace,
+        literalStart: node.literalStart,
+        literalEnd: node.literalEnd,
+        startLineDelta: node.startLineDelta,
+        endLineDelta: node.endLineDelta,
+        startTagEnd: node._startTagEnd,
+        isMarkdownOrigin: true,
+        mdOrigin: node._mdOrigin,
+        isMdAtom: true,
+      ),
+    );
   }
 
   /// The tag of a replayed node of [tagId], spanning [start] to [end].
@@ -14561,6 +12893,10 @@ final class HtmlTreeBuilder {
     required int end,
     required int startLine,
     required int endLine,
+    int? startTagEnd,
+    bool syntheticEnd = false,
+    bool isMarkdownOrigin = false,
+    MarkdownInlineNode? mdOrigin,
   }) => _BuilderTag(
     tagId,
     attrs,
@@ -14569,6 +12905,10 @@ final class HtmlTreeBuilder {
     end: end,
     startLine: startLine,
     endLine: endLine,
+    startTagEnd: startTagEnd,
+    syntheticEnd: syntheticEnd,
+    isMarkdownOrigin: isMarkdownOrigin,
+    mdOrigin: mdOrigin,
   );
 
   /// Takes a replayed start tag as [_take] takes a start tag.
@@ -14604,6 +12944,7 @@ final class HtmlTreeBuilder {
         endOffset: node.literalEnd,
         startLineDelta: node.startLineDelta,
         endLineDelta: node.endLineDelta,
+        mdOrigin: node._mdOrigin,
       ),
     );
   }
@@ -14644,7 +12985,7 @@ final class HtmlTreeBuilder {
   }
 
   void _countOpen(HtmlElement element, int delta) {
-    if (!identical(element, root)) {
+    if (!identical(element, root) && !element._isMarkdownOrigin) {
       if (_isPhrasingEntry(element)) {
         _htmlInlineDepth += delta;
       } else {
@@ -14687,7 +13028,8 @@ final class HtmlTreeBuilder {
     final HtmlElement element = _stack.removeLast();
     _openReal.removeLast();
     _closed(element);
-    if (endTag != null) {
+    if (endTag != null && !endTag.syntheticEnd) {
+      element._endTagStart = endTag.start;
       _extend(element, endTag.end, endTag.endLine);
     } else if (element.children.isNotEmpty) {
       final HtmlNode last = element.children.last;
@@ -15312,6 +13654,7 @@ final class HtmlTreeBuilder {
     if (at > 0 && first is HtmlText) {
       final HtmlNode before = children[at - 1];
       if (before is HtmlText) {
+        _appendTextOrigin(before, first._mdOrigin);
         before._append(first.text);
         _extend(before, first.literalEnd, first.endLineDelta);
         from = 1;
@@ -15331,6 +13674,9 @@ final class HtmlTreeBuilder {
     literalEnd: tag.end,
     startLineDelta: tag.startLine,
     endLineDelta: tag.endLine,
+    startTagEnd: tag.startTagEnd,
+    isMarkdownOrigin: tag.isMarkdownOrigin,
+    mdOrigin: tag.mdOrigin,
   );
 
   /// Creates an element for the token [element] was created for, which
@@ -15343,6 +13689,9 @@ final class HtmlTreeBuilder {
     literalEnd: _at,
     startLineDelta: _atLine,
     endLineDelta: _atLine,
+    startTagEnd: _at,
+    isMarkdownOrigin: element._isMarkdownOrigin,
+    mdOrigin: element._mdOrigin,
   );
 
   /// HTML5's "insert an HTML element": inserts [element] at the
@@ -15365,9 +13714,17 @@ final class HtmlTreeBuilder {
       _discard(tag.tagId);
       return null;
     }
-    if (!_hasRoomFor(tag.tagId, HtmlNamespace.html)) {
+    if (!tag.isMarkdownOrigin && !_hasRoomFor(tag.tagId, HtmlNamespace.html)) {
       _skip(tag, tag.tagId, HtmlNamespace.html);
       return null;
+    }
+    if (!tag.isMarkdownOrigin) {
+      if (tag.tagId == _HtmlTag.abbr.index) {
+        _sawAbbrElement = true;
+      } else if (tag.tagId == _HtmlTag.img.index &&
+          !_hasSrcAttribute(tag.attrs)) {
+        _sawImgWithoutSrc = true;
+      }
     }
     final HtmlElement element = _insert(_elementFor(tag));
     _lastInserted = element;
@@ -15408,10 +13765,22 @@ final class HtmlTreeBuilder {
     }
   }
 
+  Object? _textOriginFor(String text, _HtmlToken token) {
+    final Object? origin = token.mdOrigin;
+    if (origin == null) {
+      return null;
+    }
+    if (origin is TextNode) {
+      return text == origin.text ? origin : TextNode(text, span: origin.span);
+    }
+    return origin;
+  }
+
   /// HTML5's "insert a character", for a run of characters: appends [text]
   /// at the appropriate place, to the text before it when there is one, or
   /// as a new text node.
   void _insertText(String text, _HtmlToken token) {
+    final Object? origin = _textOriginFor(text, token);
     final HtmlElement current = _current;
     HtmlElement parent = current;
     List<HtmlNode> before = current.children;
@@ -15428,31 +13797,34 @@ final class HtmlTreeBuilder {
         final List<HtmlNode> fostered = table._fostered ??= <HtmlNode>[];
         final HtmlNode? last = fostered.isEmpty ? null : fostered.last;
         if (last is HtmlText) {
+          _appendTextOrigin(last, origin);
           last._append(text);
           _extend(last, token.endOffset, token.endLineDelta);
           return;
         }
-        _foster(_textNode(text, token), table, parent);
+        _foster(_textNode(text, token, origin), table, parent);
         return;
       }
       before = parent.children;
     }
     final HtmlNode? last = before.isEmpty ? null : before.last;
     if (last is HtmlText) {
+      _appendTextOrigin(last, origin);
       last._append(text);
       _extend(last, token.endOffset, token.endLineDelta);
       _extend(parent, token.endOffset, token.endLineDelta);
       return;
     }
-    _appendChild(parent, _textNode(text, token));
+    _appendChild(parent, _textNode(text, token, origin));
   }
 
-  HtmlText _textNode(String text, _HtmlToken token) => HtmlText(
+  HtmlText _textNode(String text, _HtmlToken token, Object? origin) => HtmlText(
     text,
     literalStart: token.startOffset,
     literalEnd: token.endOffset,
     startLineDelta: token.startLineDelta,
     endLineDelta: token.endLineDelta,
+    mdOrigin: origin,
   );
 
   // The past-limit rule.
@@ -16041,13 +14413,15 @@ final class HtmlTreeBuilder {
       }
       i--;
     }
+    List<HtmlElement>? replacedMd;
     while (i < list.length) {
       final HtmlElement entry = list[i]!;
       if (!_createsCopyOf(entry)) {
         list.removeAt(i);
         continue;
       }
-      if (!_hasRoomFor(entry.tagId, entry.namespace)) {
+      if (!entry._isMarkdownOrigin &&
+          !_hasRoomFor(entry.tagId, entry.namespace)) {
         list.removeAt(i);
         _skip(
           _BuilderTag(
@@ -16064,8 +14438,48 @@ final class HtmlTreeBuilder {
         );
         continue;
       }
+      if (entry._isMarkdownOrigin && entry._mdOrigin != null) {
+        (replacedMd ??= <HtmlElement>[]).add(entry);
+      }
       list[i] = _insert(_copyOf(entry));
       i++;
+    }
+    if (replacedMd != null) {
+      for (int k = replacedMd.length - 1; k >= 0; k--) {
+        final HtmlElement orig = replacedMd[k];
+        if (orig.children.isNotEmpty || orig._fosteredBefore != null) {
+          continue;
+        }
+        final HtmlElement? parent = orig._parent;
+        if (parent != null && parent.children.remove(orig)) {
+          orig._parent = null;
+          _recomputeImplicitEnd(parent);
+        }
+      }
+    }
+  }
+
+  /// Recomputes [element]'s end offset and line from its start tag and
+  /// remaining children when [element] was closed implicitly and an empty
+  /// reconstructed Markdown formatting element was detached from it.
+  static void _recomputeImplicitEnd(HtmlElement element) {
+    HtmlElement? cur = element;
+    while (cur != null && cur._endTagStart < 0 && !cur._open) {
+      int end = cur._startTagEnd;
+      int endLine = cur.startLineDelta;
+      final List<HtmlNode> ch = cur.children;
+      for (int j = 0; j < ch.length; j++) {
+        final HtmlNode child = ch[j];
+        if (child.literalEnd > end) {
+          end = child.literalEnd;
+        }
+        if (child.endLineDelta > endLine) {
+          endLine = child.endLineDelta;
+        }
+      }
+      cur.literalEnd = end;
+      cur.endLineDelta = endLine;
+      cur = cur._parent;
     }
   }
 
@@ -16979,6 +15393,10 @@ final class HtmlTreeBuilder {
   /// name, unless a special element stands above it.
   void _otherEndTag(_BuilderTag tag) {
     final int tagId = tag.tagId;
+    if (_openCount(tagId) == 0 &&
+        (_skippedByTag == null || (_skippedByTag![tagId]?.isEmpty ?? true))) {
+      return;
+    }
     bool isTarget(HtmlElement element) =>
         element.tagId == tagId && element.namespace == HtmlNamespace.html;
     final HtmlElement? node = _nearestOpen(
@@ -17841,6 +16259,1194 @@ final class HtmlTreeBuilder {
         );
     }
   }
+
+  /// Feeds [nodes] of an open Markdown block (wrapped in [containerTagId], e.g.
+  /// `<p>` or `<hN>`) into this builder, preserving Markdown container/leaf
+  /// origins and exact scanner [SourceSpan]s across HTML5 tree construction.
+  HtmlTree _buildOpenBlock(
+    List<MarkdownInlineNode> nodes, {
+    required int containerTagId,
+    required SourceSpan blockSpan,
+    required MarkdownOptions options,
+    void Function([int count])? onStep,
+  }) {
+    _openBlockEnd = blockSpan.endOffset;
+    _at = blockSpan.startOffset;
+    _atLine = 0;
+    _startTag(
+      _BuilderTag(
+        containerTagId,
+        const <HtmlAttribute>[],
+        selfClosing: false,
+        start: blockSpan.startOffset,
+        end: blockSpan.startOffset,
+        startLine: 0,
+        endLine: 0,
+        isMarkdownOrigin: true,
+      ),
+    );
+    _feedOpenBlockList(
+      nodes,
+      blockSpan: blockSpan,
+      options: options,
+      onStep: onStep,
+    );
+    _at = blockSpan.endOffset;
+    _atLine = 0;
+    _flushTableText();
+    _endTag(
+      _BuilderTag(
+        containerTagId,
+        const <HtmlAttribute>[],
+        selfClosing: false,
+        start: blockSpan.endOffset,
+        end: blockSpan.endOffset,
+        startLine: 0,
+        endLine: 0,
+        syntheticEnd: true,
+        isMarkdownOrigin: true,
+      ),
+    );
+    _endOfFile();
+    return HtmlTree._(root, names, _repairs);
+  }
+
+  void _feedOpenBlockList(
+    List<MarkdownInlineNode> nodes, {
+    required SourceSpan blockSpan,
+    required MarkdownOptions options,
+    void Function([int count])? onStep,
+  }) {
+    final bool keepMark = keepsHtmlElement(options, 'mark');
+    for (int i = 0; i < nodes.length; i++) {
+      onStep?.call();
+      final MarkdownInlineNode node = nodes[i];
+      switch (node) {
+        case RawHtmlInlineNode():
+          _feedOpenBlockRawHtml(node, blockSpan: blockSpan);
+        case TextNode():
+          if (node.text.isNotEmpty) {
+            _at = node.span.startOffset;
+            _atLine = 0;
+            _lineFeedsToDrop = 0;
+            _text(
+              node.text,
+              _SpannedHtmlToken.text(
+                node.text,
+                startOffset: node.span.startOffset,
+                endOffset: node.span.endOffset,
+                startLineDelta: 0,
+                endLineDelta: 0,
+                mdOrigin: node,
+              ),
+            );
+          }
+        case StrongNode():
+          _feedOpenBlockContainer(
+            node,
+            tagId: _HtmlTag.strong.index,
+            attrs: const <HtmlAttribute>[],
+            children: rawStrongChildren(node),
+            blockSpan: blockSpan,
+            options: options,
+            onStep: onStep,
+          );
+        case EmphasisNode():
+          _feedOpenBlockContainer(
+            node,
+            tagId: _HtmlTag.em.index,
+            attrs: const <HtmlAttribute>[],
+            children: rawEmphasisChildren(node),
+            blockSpan: blockSpan,
+            options: options,
+            onStep: onStep,
+          );
+        case StrikethroughNode():
+          _feedOpenBlockContainer(
+            node,
+            tagId: _HtmlTag.del.index,
+            attrs: const <HtmlAttribute>[],
+            children: rawStrikethroughChildren(node),
+            blockSpan: blockSpan,
+            options: options,
+            onStep: onStep,
+          );
+        case HighlightNode():
+          _feedOpenBlockContainer(
+            node,
+            tagId: keepMark ? _HtmlTag.mark.index : _HtmlTag.span.index,
+            attrs: const <HtmlAttribute>[],
+            children: rawHighlightChildren(node),
+            blockSpan: blockSpan,
+            options: options,
+            onStep: onStep,
+          );
+        case SubscriptNode():
+          _feedOpenBlockContainer(
+            node,
+            tagId: _HtmlTag.sub.index,
+            attrs: const <HtmlAttribute>[],
+            children: rawSubscriptChildren(node),
+            blockSpan: blockSpan,
+            options: options,
+            onStep: onStep,
+          );
+        case SuperscriptNode():
+          _feedOpenBlockContainer(
+            node,
+            tagId: _HtmlTag.sup.index,
+            attrs: const <HtmlAttribute>[],
+            children: rawSuperscriptChildren(node),
+            blockSpan: blockSpan,
+            options: options,
+            onStep: onStep,
+          );
+        case LinkNode():
+          _feedOpenBlockContainer(
+            node,
+            tagId: _HtmlTag.a.index,
+            attrs: const <HtmlAttribute>[HtmlAttribute('href', '')],
+            children: rawLinkChildren(node),
+            blockSpan: blockSpan,
+            options: options,
+            onStep: onStep,
+          );
+        case SoftBreakNode() ||
+            HardBreakNode() ||
+            CodeSpanNode() ||
+            ImageNode() ||
+            MathInlineNode() ||
+            FootnoteRefNode() ||
+            AbbrInlineNode() ||
+            InlineBreakNode() ||
+            AnchorInlineNode() ||
+            KbdInlineNode() ||
+            PictureInlineNode():
+          _feedOpenBlockAtom(node, blockSpan: blockSpan);
+      }
+    }
+  }
+
+  void _feedOpenBlockRawHtml(
+    RawHtmlInlineNode node, {
+    required SourceSpan blockSpan,
+  }) {
+    final String raw = node.html;
+    if (raw.isEmpty) {
+      return;
+    }
+    final int baseStart = node.span.startOffset;
+    final int baseEnd = node.span.endOffset;
+    _tokenizer.setChunk(raw);
+    final List<_HtmlToken> tokens = _tokenizer.tokens;
+    int pos = 0;
+    while (pos < raw.length) {
+      _tokenizer.cdataAsText = _current.namespace != HtmlNamespace.html;
+      pos = _tokenizer.pull(pos);
+      for (int i = 0; i < tokens.length; i++) {
+        final _HtmlToken tok = tokens[i];
+        int s;
+        int e;
+        if (tok.kind != _HtmlTokenKind.text &&
+            tok.startOffset == 0 &&
+            tok.endOffset == raw.length) {
+          s = baseStart;
+          e = baseEnd;
+        } else {
+          s = baseStart + tok.startOffset;
+          if (s > baseEnd) {
+            s = baseEnd;
+          }
+          e = baseStart + tok.endOffset;
+          if (e > baseEnd) {
+            e = baseEnd;
+          }
+          if (e < s) {
+            e = s;
+          }
+        }
+        final _HtmlToken mapped = switch (tok.kind) {
+          _HtmlTokenKind.text => _SpannedHtmlToken.text(
+            tok.rawText,
+            startOffset: s,
+            endOffset: e,
+            startLineDelta: 0,
+            endLineDelta: 0,
+            mdOrigin: TextNode(
+              tok.rawText,
+              span: SourceSpan(
+                startOffset: s,
+                endOffset: e,
+                startLine: blockSpan.startLine,
+                endLine: blockSpan.endLine,
+              ),
+            ),
+          ),
+          _HtmlTokenKind.openTag => _SpannedHtmlToken.open(
+            tok.name,
+            tok.attrs,
+            selfClosing: tok.selfClosing,
+            startOffset: s,
+            endOffset: e,
+            startLineDelta: 0,
+            endLineDelta: 0,
+            tagId: tok.tagId,
+          ),
+          _HtmlTokenKind.closeTag => _SpannedHtmlToken.close(
+            tok.name,
+            startOffset: s,
+            endOffset: e,
+            startLineDelta: 0,
+            endLineDelta: 0,
+            tagId: tok.tagId,
+          ),
+        };
+        _take(mapped);
+      }
+      tokens.clear();
+      if (_tokenizer.readCommentToken) {
+        _takeComment();
+      }
+    }
+  }
+
+  void _feedOpenBlockContainer(
+    MarkdownInlineNode node, {
+    required int tagId,
+    required List<HtmlAttribute> attrs,
+    required List<MarkdownInlineNode> children,
+    required SourceSpan blockSpan,
+    required MarkdownOptions options,
+    void Function([int count])? onStep,
+  }) {
+    if (_mode == _HtmlInsertionMode.text) {
+      _feedOpenBlockList(
+        children,
+        blockSpan: blockSpan,
+        options: options,
+        onStep: onStep,
+      );
+      return;
+    }
+    _at = node.span.startOffset;
+    _atLine = 0;
+    _lineFeedsToDrop = 0;
+    _flushTableText();
+    _startTag(
+      _BuilderTag(
+        tagId,
+        attrs,
+        selfClosing: false,
+        start: node.span.startOffset,
+        end: node.span.endOffset,
+        startLine: 0,
+        endLine: 0,
+        isMarkdownOrigin: true,
+        mdOrigin: node,
+      ),
+    );
+    _feedOpenBlockList(
+      children,
+      blockSpan: blockSpan,
+      options: options,
+      onStep: onStep,
+    );
+    _at = node.span.endOffset;
+    _atLine = 0;
+    _lineFeedsToDrop = 0;
+    _flushTableText();
+    _endTag(
+      _BuilderTag(
+        tagId,
+        const <HtmlAttribute>[],
+        selfClosing: false,
+        start: node.span.endOffset,
+        end: node.span.endOffset,
+        startLine: 0,
+        endLine: 0,
+        syntheticEnd: true,
+        isMarkdownOrigin: true,
+      ),
+    );
+  }
+
+  void _feedOpenBlockAtom(
+    MarkdownInlineNode node, {
+    required SourceSpan blockSpan,
+  }) {
+    if (_removingUnits > 0) {
+      return;
+    }
+    if (_mode == _HtmlInsertionMode.text) {
+      final String? text = switch (node) {
+        SoftBreakNode() || HardBreakNode() => '\n',
+        CodeSpanNode() => node.literal,
+        _ => null,
+      };
+      if (text != null && text.isNotEmpty) {
+        _at = node.span.startOffset;
+        _atLine = 0;
+        _text(
+          text,
+          _SpannedHtmlToken.text(
+            text,
+            startOffset: node.span.startOffset,
+            endOffset: node.span.endOffset,
+            startLineDelta: 0,
+            endLineDelta: 0,
+            mdOrigin: TextNode(text, span: node.span),
+          ),
+        );
+      }
+      return;
+    }
+    _at = node.span.startOffset;
+    _atLine = 0;
+    _lineFeedsToDrop = 0;
+    _flushTableText();
+    if (_mode == _HtmlInsertionMode.inBody && !_isForeignFor(text: true)) {
+      _reconstructFormatting();
+    }
+    _place(
+      HtmlElement(
+        _HtmlTag.span.index,
+        const <HtmlAttribute>[],
+        literalStart: node.span.startOffset,
+        literalEnd: node.span.endOffset,
+        startTagEnd: node.span.endOffset,
+        isMarkdownOrigin: true,
+        mdOrigin: node,
+        isMdAtom: true,
+      ),
+    );
+  }
+}
+
+/// Tag id of `<p>` in [HtmlTreeBuilder], for open-block paragraph pairing.
+final int htmlParagraphTagId = _HtmlTag.p.index;
+
+/// Tag id of `<h1..h6>` in [HtmlTreeBuilder] for [level], clamped to `1..6`.
+int htmlHeadingTagIdOf(int level) => switch (level) {
+  <= 1 => _HtmlTag.h1.index,
+  2 => _HtmlTag.h2.index,
+  3 => _HtmlTag.h3.index,
+  4 => _HtmlTag.h4.index,
+  5 => _HtmlTag.h5.index,
+  _ => _HtmlTag.h6.index,
+};
+
+/// Result of pairing an open Markdown block's inline list through
+/// [HtmlTreeBuilder] and [sanitizeHtmlTree].
+typedef OpenBlockInlineResolution = ({
+  List<MarkdownInlineNode> inlines,
+  HtmlTree? tree,
+  Set<TextNode>? noAbbrTextNodes,
+});
+
+/// Phrasing tags mapped back as flat `RawHtmlInlineNode` pairs in open blocks.
+const Set<String> _openBlockPhrasingTags = <String>{
+  'b',
+  'strong',
+  'i',
+  'em',
+  's',
+  'strike',
+  'del',
+  'ins',
+  'sub',
+  'sup',
+  'code',
+  'tt',
+  'samp',
+  'var',
+  'q',
+  'span',
+  'bdi',
+  'bdo',
+  'ruby',
+  'rt',
+  'rp',
+  ...engineHtmlPhrasingTags,
+};
+
+/// Collects every [TextNode] inside any raw `<abbr>` element of [root] into a
+/// set so `*[ABBR]:` expansion skips them even after `sanitizeHtmlTree`
+/// unwraps `<abbr>` under [MarkdownHtmlTagSet.github].
+Set<TextNode> _collectTextNodesInsideAbbr(HtmlElement root) {
+  final Set<TextNode> out = Set<TextNode>.identity();
+  void collect(HtmlNode node, bool inAbbr) {
+    switch (node) {
+      case HtmlText():
+        if (!inAbbr) {
+          return;
+        }
+        final Object? origin = node._mdOrigin;
+        if (origin is TextNode) {
+          out.add(origin);
+        } else if (origin is List<TextNode>) {
+          out.addAll(origin);
+        }
+      case HtmlElement():
+        final bool nextInAbbr =
+            inAbbr ||
+            (!node._isMarkdownOrigin &&
+                node.namespace == HtmlNamespace.html &&
+                node.tagId == _HtmlTag.abbr.index);
+        for (int i = 0; i < node.children.length; i++) {
+          collect(node.children[i], nextInAbbr);
+        }
+      case _HtmlSkippedTag():
+        break;
+    }
+  }
+
+  collect(root, false);
+  return out;
+}
+
+bool _hasSrcAttribute(List<HtmlAttribute> attrs) {
+  for (int i = 0; i < attrs.length; i++) {
+    if (attrs[i].name == 'src') {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Collects the `literalStart` offsets of every raw `<img>` element in [root]
+/// that lacked a `src` attribute before `sanitizeHtmlTree` ran.
+Set<int> _collectNoSrcImgStarts(HtmlElement root) {
+  final Set<int> out = <int>{};
+  void collect(HtmlNode node) {
+    if (node is! HtmlElement) {
+      return;
+    }
+    if (!node._isMarkdownOrigin &&
+        node.namespace == HtmlNamespace.html &&
+        node.tagId == _HtmlTag.img.index &&
+        node.attr('src') == null) {
+      out.add(node.literalStart);
+      return;
+    }
+    for (int i = 0; i < node.children.length; i++) {
+      collect(node.children[i]);
+    }
+  }
+
+  collect(root);
+  return out;
+}
+
+/// Pairs an open Markdown block's inline list [nodes] (for a paragraph or
+/// heading identified by [containerTagId]) through [HtmlTreeBuilder],
+/// [sanitizeHtmlTree], and conditional [replayHtmlTree], then maps the
+/// surviving children back to inline AST nodes without collapsing whitespace.
+OpenBlockInlineResolution resolveOpenBlockInlines(
+  List<MarkdownInlineNode> nodes, {
+  required int containerTagId,
+  required SourceSpan blockSpan,
+  required MarkdownOptions options,
+  required bool controlFree,
+  required bool trackAbbrSuppression,
+  void Function([int count])? onStep,
+}) {
+  final MarkdownBudgets budgets = options.effectiveBudgets;
+  final MarkdownGithubSurface surface = options.githubSurface;
+  final HtmlTreeBuilder builder = HtmlTreeBuilder._obtain()
+    ..reset(
+      '',
+      profile: HtmlTokenProfile.html5,
+      gfmTagFilter: options.gfmTagFilter,
+      facts: HtmlBuilderFacts.github,
+      budgets: budgets,
+      surface: surface,
+      trackLines: false,
+      controlFree: controlFree,
+    );
+  final HtmlTree built = builder._buildOpenBlock(
+    nodes,
+    containerTagId: containerTagId,
+    blockSpan: blockSpan,
+    options: options,
+    onStep: onStep,
+  );
+  final bool sawAbbr = builder._sawAbbrElement;
+  final bool sawImgWithoutSrc = builder._sawImgWithoutSrc;
+  builder._release();
+
+  Set<TextNode>? noAbbrTextNodes;
+  if (trackAbbrSuppression && sawAbbr) {
+    final Set<TextNode> collected = _collectTextNodesInsideAbbr(built.root);
+    if (collected.isNotEmpty) {
+      noAbbrTextNodes = collected;
+    }
+  }
+
+  Set<int>? noSrcImgStarts;
+  if (sawImgWithoutSrc) {
+    final Set<int> collected = _collectNoSrcImgStarts(built.root);
+    if (collected.isNotEmpty) {
+      noSrcImgStarts = collected;
+    }
+  }
+
+  HtmlTree tree = sanitizeHtmlTree(
+    built,
+    tagSet: options.htmlTagSet,
+    surface: surface,
+    options: options,
+  );
+  if (built.repairs != 0 || tree.replayCanChange) {
+    tree = sanitizeHtmlTree(
+      replayHtmlTree(
+        tree,
+        facts: HtmlBuilderFacts.github,
+        budgets: budgets,
+        surface: surface,
+      ),
+      tagSet: options.htmlTagSet,
+      surface: surface,
+      options: options,
+      joinTexts: false,
+    );
+  }
+
+  final List<HtmlNode> rootChildren = tree.root.children;
+  final bool survived =
+      rootChildren.length == 1 &&
+      rootChildren[0] is HtmlElement &&
+      (rootChildren[0] as HtmlElement).namespace == HtmlNamespace.html &&
+      (rootChildren[0] as HtmlElement).tagId == containerTagId;
+  final List<MarkdownInlineNode> mapped = <MarkdownInlineNode>[];
+  _mapOpenBlockNodes(
+    survived ? (rootChildren[0] as HtmlElement).children : rootChildren,
+    names: tree.names,
+    blockSpan: blockSpan,
+    options: options,
+    controlFree: controlFree,
+    noSrcImgStarts: noSrcImgStarts,
+    out: mapped,
+    onStep: onStep,
+  );
+  return (
+    inlines: mapped,
+    tree: survived ? tree : null,
+    noAbbrTextNodes: noAbbrTextNodes,
+  );
+}
+
+void _mapOpenBlockNodes(
+  List<HtmlNode> nodes, {
+  required HtmlTagNames names,
+  required SourceSpan blockSpan,
+  required MarkdownOptions options,
+  required bool controlFree,
+  required Set<int>? noSrcImgStarts,
+  required List<MarkdownInlineNode> out,
+  void Function([int count])? onStep,
+}) {
+  final bool engineTagSet = options.htmlTagSet == MarkdownHtmlTagSet.engine;
+  final bool lowercaseIds = lowercasesAuthorIds(options);
+  final MarkdownUrlPolicy imagePolicy = options.effectiveImageUrlPolicy;
+
+  SourceSpan spanOf(int start, int end) => SourceSpan(
+    startOffset: start,
+    endOffset: end < start ? start : end,
+    startLine: blockSpan.startLine,
+    endLine: blockSpan.endLine,
+  );
+
+  String? cleanAttrId(List<HtmlAttribute> attrs, String attrName) {
+    for (final HtmlAttribute attr in attrs) {
+      if (attr.name != attrName) {
+        continue;
+      }
+      if (!attr.hasValue) {
+        return null;
+      }
+      final String cleaned = githubAuthorIdOf(
+        attr.value,
+        lowercase: lowercaseIds,
+        controlFree: controlFree,
+      );
+      return cleaned.isEmpty ? null : cleaned;
+    }
+    return null;
+  }
+
+  void walkList(List<HtmlNode> list, List<MarkdownInlineNode> target) {
+    for (int i = 0; i < list.length; i++) {
+      final HtmlNode node = list[i];
+      switch (node) {
+        case _HtmlSkippedTag():
+          continue;
+        case HtmlText():
+          final Object? origin = node._mdOrigin;
+          if (origin is TextNode) {
+            target.add(origin);
+          } else if (origin is List<TextNode>) {
+            target.addAll(origin);
+          } else if (node.text.isNotEmpty) {
+            target.add(
+              TextNode(
+                node.text,
+                span: spanOf(node.literalStart, node.literalEnd),
+              ),
+            );
+          }
+        case HtmlElement():
+          final MarkdownInlineNode? mdOrigin = node._mdOrigin;
+          if (mdOrigin != null) {
+            if (node._isMdAtom) {
+              if (mdOrigin is ImageNode &&
+                  _inlinesContainRawHtml(mdOrigin.children)) {
+                final OpenBlockInlineResolution nested =
+                    resolveOpenBlockInlines(
+                      mdOrigin.children,
+                      containerTagId: htmlParagraphTagId,
+                      blockSpan: blockSpan,
+                      options: options,
+                      controlFree: controlFree,
+                      trackAbbrSuppression: false,
+                      onStep: onStep,
+                    );
+                final List<MarkdownInlineNode> alt = nested.inlines;
+                final List<MarkdownInlineNode> nestedFrozen = alt.isEmpty
+                    ? emptyFrozenInlineList
+                    : _freezeInlines(alt);
+                target.add(_rebuildOpenBlockImageNode(mdOrigin, nestedFrozen));
+              } else {
+                target.add(mdOrigin);
+              }
+              continue;
+            }
+            final List<MarkdownInlineNode> ch = <MarkdownInlineNode>[];
+            walkList(node.children, ch);
+            if (node.literalStart == node._startTagEnd && ch.isEmpty) {
+              continue;
+            }
+            final List<MarkdownInlineNode> frozen = ch.isEmpty
+                ? emptyFrozenInlineList
+                : _freezeInlines(ch);
+            switch (mdOrigin) {
+              case StrongNode():
+                target.add(
+                  createFrozenStrongNode(
+                    children: frozen,
+                    delimiter: mdOrigin.delimiter,
+                    span: mdOrigin.span,
+                  ),
+                );
+              case EmphasisNode():
+                target.add(
+                  createFrozenEmphasisNode(
+                    children: frozen,
+                    delimiter: mdOrigin.delimiter,
+                    span: mdOrigin.span,
+                  ),
+                );
+              case StrikethroughNode():
+                target.add(
+                  createFrozenStrikethroughNode(
+                    children: frozen,
+                    span: mdOrigin.span,
+                  ),
+                );
+              case HighlightNode():
+                target.add(
+                  createFrozenHighlightNode(
+                    children: frozen,
+                    span: mdOrigin.span,
+                  ),
+                );
+              case SubscriptNode():
+                target.add(
+                  createFrozenSubscriptNode(
+                    children: frozen,
+                    span: mdOrigin.span,
+                  ),
+                );
+              case SuperscriptNode():
+                target.add(
+                  createFrozenSuperscriptNode(
+                    children: frozen,
+                    span: mdOrigin.span,
+                  ),
+                );
+              case LinkNode():
+                target.add(_rebuildOpenBlockLinkNode(mdOrigin, frozen));
+              default:
+                target.addAll(ch);
+            }
+            continue;
+          }
+
+          if (node.namespace != HtmlNamespace.html) {
+            walkList(node.children, target);
+            continue;
+          }
+          final String tag = htmlTagNameOf(node.tagId, names);
+          final SourceSpan elemSpan = spanOf(
+            node.literalStart,
+            node.literalEnd,
+          );
+
+          if (tag == 'br') {
+            target.add(
+              options.inlineBreaks
+                  ? InlineBreakNode(span: elemSpan)
+                  : RawHtmlInlineNode('<br>', span: elemSpan),
+            );
+            continue;
+          }
+          if (tag == 'hr') {
+            target.add(RawHtmlInlineNode('<hr>', span: elemSpan));
+            continue;
+          }
+          if (tag == 'img') {
+            if (node.attr('src') == null &&
+                noSrcImgStarts != null &&
+                noSrcImgStarts.contains(node.literalStart)) {
+              continue;
+            }
+            final ImageNode? img = _parseImageElement(
+              node.attr,
+              resolveHtml: true,
+              sanitizeUrls: options.sanitizeUrls,
+              imageUrlPolicy: imagePolicy,
+              span: elemSpan,
+            );
+            if (img != null) {
+              target.add(img);
+            }
+            continue;
+          }
+          if (tag == 'picture') {
+            final MarkdownInlineNode? pic = _parsePictureElement(
+              node,
+              resolveHtml: true,
+              sanitizeUrls: options.sanitizeUrls,
+              imageUrlPolicy: imagePolicy,
+              span: elemSpan,
+            );
+            if (pic != null) {
+              target.add(pic);
+            } else {
+              walkList(node.children, target);
+            }
+            continue;
+          }
+          if (tag == 'a') {
+            String? rawHref;
+            String? title;
+            for (final HtmlAttribute attr in node.attrs) {
+              if (!attr.hasValue) {
+                continue;
+              }
+              switch (attr.name) {
+                case 'href':
+                  rawHref ??= attr.value;
+                case 'title':
+                  title ??= attr.value;
+              }
+            }
+            final String? anchorId = cleanAttrId(node.attrs, 'id');
+            final String? anchorName = cleanAttrId(node.attrs, 'name');
+            final String? trimmedHref = rawHref?.trim();
+            final bool hasHref = trimmedHref != null && trimmedHref.isNotEmpty;
+            final bool isBlocked =
+                hasHref &&
+                options.sanitizeUrls &&
+                !options.urlPolicy.isAllowed(trimmedHref);
+            final bool hasAnchor = anchorId != null || anchorName != null;
+            final List<MarkdownInlineNode> ch = <MarkdownInlineNode>[];
+            walkList(node.children, ch);
+            final List<MarkdownInlineNode> frozen = ch.isEmpty
+                ? emptyFrozenInlineList
+                : _freezeInlines(ch);
+            if (hasHref && !isBlocked) {
+              if (frozen.isNotEmpty || hasAnchor) {
+                target.add(
+                  createFrozenLinkNode(
+                    destination: trimmedHref,
+                    title: title,
+                    children: frozen,
+                    isAutolink: false,
+                    anchorId: anchorId,
+                    anchorName: anchorName,
+                    span: elemSpan,
+                  ),
+                );
+              }
+            } else if (hasAnchor) {
+              target.add(
+                createFrozenAnchorInlineNode(
+                  id: anchorId ?? anchorName!,
+                  name: anchorName,
+                  children: frozen,
+                  hasExplicitId: anchorId != null,
+                  span: elemSpan,
+                ),
+              );
+            } else if (hasHref && isBlocked) {
+              if (frozen.isNotEmpty) {
+                target.add(
+                  createBlockedLinkNode(
+                    title: title,
+                    children: frozen,
+                    isAutolink: false,
+                    anchorId: null,
+                    anchorName: null,
+                    span: elemSpan,
+                    frozen: true,
+                  ),
+                );
+              }
+            } else {
+              target.addAll(ch);
+            }
+            continue;
+          }
+          if (tag == 'kbd') {
+            final List<MarkdownInlineNode> ch = <MarkdownInlineNode>[];
+            walkList(node.children, ch);
+            target.add(
+              createFrozenKbdInlineNode(
+                children: ch.isEmpty
+                    ? emptyFrozenInlineList
+                    : _freezeInlines(ch),
+                span: elemSpan,
+              ),
+            );
+            continue;
+          }
+          if (_openBlockPhrasingTags.contains(tag)) {
+            final SourceSpan openSpan = spanOf(
+              node.literalStart,
+              node._startTagEnd,
+            );
+            final SourceSpan closeSpan = node._endTagStart >= 0
+                ? spanOf(node._endTagStart, node.literalEnd)
+                : elemSpan;
+            final String sanitizedOpen;
+            if (engineTagSet && engineHtmlPhrasingTags.contains(tag)) {
+              final String? anchorId = cleanAttrId(node.attrs, 'id');
+              if (anchorId != null) {
+                target.add(
+                  createFrozenAnchorInlineNode(
+                    id: anchorId,
+                    name: null,
+                    children: emptyFrozenInlineList,
+                    hasExplicitId: true,
+                    span: openSpan,
+                  ),
+                );
+              }
+              sanitizedOpen = _formatSanitizedOpenBlockTag(
+                tag,
+                node.attrs,
+                options: options,
+                controlFree: controlFree,
+                omitId: true,
+              );
+            } else {
+              sanitizedOpen = _formatSanitizedOpenBlockTag(
+                tag,
+                node.attrs,
+                options: options,
+                controlFree: controlFree,
+              );
+            }
+            target.add(RawHtmlInlineNode(sanitizedOpen, span: openSpan));
+            walkList(node.children, target);
+            target.add(RawHtmlInlineNode('</$tag>', span: closeSpan));
+            continue;
+          }
+          walkList(node.children, target);
+      }
+    }
+  }
+
+  walkList(nodes, out);
+}
+
+LinkNode _rebuildOpenBlockLinkNode(
+  LinkNode existing,
+  List<MarkdownInlineNode> frozenChildren,
+) {
+  if (isBlockedLinkNode(existing)) {
+    return createBlockedLinkNode(
+      title: existing.title,
+      children: frozenChildren,
+      isAutolink: existing.isAutolink,
+      anchorId: rawLinkAnchorId(existing),
+      anchorName: rawLinkAnchorName(existing),
+      span: existing.span,
+      frozen: true,
+    );
+  }
+  return createFrozenLinkNode(
+    destination: existing.destination,
+    title: existing.title,
+    children: frozenChildren,
+    isAutolink: existing.isAutolink,
+    anchorId: rawLinkAnchorId(existing),
+    anchorName: rawLinkAnchorName(existing),
+    span: existing.span,
+  );
+}
+
+bool _inlinesContainRawHtml(List<MarkdownInlineNode> nodes) {
+  for (int i = 0; i < nodes.length; i++) {
+    final MarkdownInlineNode n = nodes[i];
+    switch (n) {
+      case RawHtmlInlineNode():
+        return true;
+      case EmphasisNode():
+        if (_inlinesContainRawHtml(rawEmphasisChildren(n))) {
+          return true;
+        }
+      case StrongNode():
+        if (_inlinesContainRawHtml(rawStrongChildren(n))) {
+          return true;
+        }
+      case StrikethroughNode():
+        if (_inlinesContainRawHtml(rawStrikethroughChildren(n))) {
+          return true;
+        }
+      case HighlightNode():
+        if (_inlinesContainRawHtml(rawHighlightChildren(n))) {
+          return true;
+        }
+      case SubscriptNode():
+        if (_inlinesContainRawHtml(rawSubscriptChildren(n))) {
+          return true;
+        }
+      case SuperscriptNode():
+        if (_inlinesContainRawHtml(rawSuperscriptChildren(n))) {
+          return true;
+        }
+      case LinkNode():
+        if (_inlinesContainRawHtml(rawLinkChildren(n))) {
+          return true;
+        }
+      case ImageNode():
+        if (_inlinesContainRawHtml(n.children)) {
+          return true;
+        }
+      case KbdInlineNode():
+        if (_inlinesContainRawHtml(rawKbdChildren(n))) {
+          return true;
+        }
+      case AbbrInlineNode():
+        if (_inlinesContainRawHtml(rawAbbrChildren(n))) {
+          return true;
+        }
+      case AnchorInlineNode():
+        if (_inlinesContainRawHtml(rawAnchorChildren(n))) {
+          return true;
+        }
+      case TextNode() ||
+          SoftBreakNode() ||
+          HardBreakNode() ||
+          CodeSpanNode() ||
+          MathInlineNode() ||
+          FootnoteRefNode() ||
+          InlineBreakNode() ||
+          PictureInlineNode():
+        break;
+    }
+  }
+  return false;
+}
+
+ImageNode _rebuildOpenBlockImageNode(
+  ImageNode existing,
+  List<MarkdownInlineNode> frozenChildren,
+) {
+  if (isBlockedImageNode(existing)) {
+    return createBlockedImageNode(
+      alt: existing.alt,
+      title: existing.title,
+      width: existing.width,
+      height: existing.height,
+      widthText: existing.widthText,
+      heightText: existing.heightText,
+      align: existing.align,
+      children: frozenChildren,
+      span: existing.span,
+      frozen: true,
+    );
+  }
+  return createFrozenImageNode(
+    destination: existing.destination,
+    alt: existing.alt,
+    title: existing.title,
+    width: existing.width,
+    height: existing.height,
+    widthText: existing.widthText,
+    heightText: existing.heightText,
+    align: existing.align,
+    children: frozenChildren,
+    span: existing.span,
+  );
+}
+
+String _formatSanitizedOpenBlockTag(
+  String tagName,
+  List<HtmlAttribute> attrs, {
+  required MarkdownOptions options,
+  required bool controlFree,
+  bool omitId = false,
+}) {
+  if (attrs.isEmpty) {
+    return '<$tagName>';
+  }
+  final bool lowercaseIds = lowercasesAuthorIds(options);
+  final StringBuffer out = StringBuffer()
+    ..write('<')
+    ..write(tagName);
+  for (final HtmlAttribute attr in attrs) {
+    final String lowerName = attr.name.toLowerCase();
+    if (omitId && lowerName == 'id') {
+      continue;
+    }
+    if (!attr.hasValue) {
+      if (githubBooleanHtmlAttrs.contains(lowerName)) {
+        out
+          ..write(' ')
+          ..write(lowerName)
+          ..write('=""');
+      } else {
+        out
+          ..write(' ')
+          ..write(lowerName);
+      }
+      continue;
+    }
+    final String decoded = attr.value;
+    if (lowerName == 'cite') {
+      final String trimmedUrl = decoded.trim();
+      if (trimmedUrl.isEmpty ||
+          (options.sanitizeUrls && !options.urlPolicy.isAllowed(trimmedUrl))) {
+        continue;
+      }
+      out.write(' cite="');
+      writeEscapedHtml(out, trimmedUrl);
+      out.write('"');
+      continue;
+    }
+    if (lowerName == 'id') {
+      final String cleanedId = githubAuthorIdOf(
+        decoded,
+        lowercase: lowercaseIds,
+        controlFree: controlFree,
+      );
+      if (cleanedId.isEmpty) {
+        continue;
+      }
+      out.write(' id="');
+      writeEscapedHtml(out, ensureUserContentPrefix(cleanedId));
+      out.write('"');
+      continue;
+    }
+    out
+      ..write(' ')
+      ..write(lowerName)
+      ..write('="');
+    writeEscapedHtml(out, decoded);
+    out.write('"');
+  }
+  out.write('>');
+  return out.toString();
+}
+
+/// Synchronizes an open-block [HtmlTree] in place after post-passes
+/// (`_applyGfmAutolinks`, `_applyEmojiShortcodes`, `_applySmartPunctuation`,
+/// `_applyAbbreviations`) rewrote one or more mapped-back [TextNode]s.
+void syncOpenBlockHtmlTree(
+  HtmlTree tree,
+  Map<TextNode, List<MarkdownInlineNode>> replacements,
+) {
+  void expand(MarkdownInlineNode node, List<HtmlNode> out) {
+    if (node is TextNode) {
+      final List<MarkdownInlineNode>? next = replacements[node];
+      if (next != null) {
+        for (int i = 0; i < next.length; i++) {
+          expand(next[i], out);
+        }
+      } else if (node.text.isNotEmpty) {
+        out.add(
+          HtmlText(
+            node.text,
+            literalStart: node.span.startOffset,
+            literalEnd: node.span.endOffset,
+            mdOrigin: node,
+          ),
+        );
+      }
+      return;
+    }
+    out.add(
+      HtmlElement(
+        _HtmlTag.span.index,
+        const <HtmlAttribute>[],
+        literalStart: node.span.startOffset,
+        literalEnd: node.span.endOffset,
+        startTagEnd: node.span.endOffset,
+        isMarkdownOrigin: true,
+        mdOrigin: node,
+        isMdAtom: true,
+      ),
+    );
+  }
+
+  void walk(HtmlElement parent) {
+    final List<HtmlNode> children = parent.children;
+    List<HtmlNode>? rewritten;
+    for (int i = 0; i < children.length; i++) {
+      final HtmlNode child = children[i];
+      if (child is HtmlElement) {
+        if (!child._isMdAtom && child.children.isNotEmpty) {
+          walk(child);
+        }
+        rewritten?.add(child);
+        continue;
+      }
+      if (child is HtmlText) {
+        final Object? origin = child._mdOrigin;
+        if (origin is TextNode && replacements.containsKey(origin)) {
+          rewritten ??= children.sublist(0, i);
+          expand(origin, rewritten);
+          continue;
+        }
+        if (origin is List<TextNode>) {
+          bool anyChanged = false;
+          for (int k = 0; k < origin.length; k++) {
+            if (replacements.containsKey(origin[k])) {
+              anyChanged = true;
+              break;
+            }
+          }
+          if (anyChanged) {
+            rewritten ??= children.sublist(0, i);
+            for (int k = 0; k < origin.length; k++) {
+              expand(origin[k], rewritten);
+            }
+            continue;
+          }
+        }
+      }
+      rewritten?.add(child);
+    }
+    if (rewritten != null) {
+      children
+        ..clear()
+        ..addAll(rewritten);
+    }
+  }
+
+  walk(tree.root);
 }
 
 /// The tokens of [html] under [profile], each described as `<name a="v">`

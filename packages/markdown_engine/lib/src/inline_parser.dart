@@ -1159,6 +1159,18 @@ final class _SpanContext {
   /// Whether any resolved HTML block in this parse produced a heading group
   /// whose slug base differs from [HeadingNode.text].
   bool hasCustomHeadingSlugs = false;
+
+  /// Open-block container HTML tag ID for the inline parse currently in flight
+  /// (paragraph by default, or `h1`..`h6` for a heading).
+  int openBlockTagId = htmlParagraphTagId;
+
+  /// Whether the inline parse currently in flight should retain its open-block
+  /// [HtmlTree] for attachment to the enclosing block node.
+  bool captureOpenBlockTree = false;
+
+  /// The open-block [HtmlTree] produced by the most recent inline parse when
+  /// [captureOpenBlockTree] was enabled and raw HTML was resolved.
+  HtmlTree? lastOpenBlockTree;
 }
 
 /// The footnote citations an [_InlineResolver] tracks: the cited labels in
@@ -1296,6 +1308,9 @@ final class _InlineResolver {
     _totalTokens = 0;
     _expandedOutputBytes = 0;
     _budgetTruncated = false;
+    _sc.openBlockTagId = htmlParagraphTagId;
+    _sc.captureOpenBlockTree = false;
+    _sc.lastOpenBlockTree = null;
   }
 
   /// Forgets the references collected so far and the line-lookup cursor.
@@ -2065,6 +2080,9 @@ final class _InlineResolver {
   ) {
     _blockCreatedHeading = true;
     _resolvedHeadingCount++;
+    _sc.openBlockTagId = htmlHeadingTagIdOf(raw.level);
+    _sc.captureOpenBlockTree = options.resolveHtml;
+    _sc.lastOpenBlockTree = null;
     final List<MarkdownInlineNode> children = _resolveInline(
       raw.rawText,
       raw.span,
@@ -2072,6 +2090,10 @@ final class _InlineResolver {
       recordedTextMapBase(raw.span, raw.textStartRel, raw.textSegs),
       raw.textSegs,
     );
+    final HtmlTree? openBlockTree = _sc.lastOpenBlockTree;
+    _sc.lastOpenBlockTree = null;
+    _sc.openBlockTagId = htmlParagraphTagId;
+    _sc.captureOpenBlockTree = false;
     final String plain = children.length == 1 && children[0] is TextNode
         ? (children[0] as TextNode).text
         : _extractPlainText(children);
@@ -2089,8 +2111,9 @@ final class _InlineResolver {
         options.headingSlugStyle,
       );
     }
+    final HeadingNode heading;
     if (prev == null) {
-      return createFrozenHeadingNode(
+      heading = createFrozenHeadingNode(
         blockId: raw.blockId,
         span: raw.span,
         level: raw.level,
@@ -2101,28 +2124,40 @@ final class _InlineResolver {
         children: children,
         isSetext: raw.isSetext,
       );
+    } else {
+      prev as HeadingNode;
+      final bool samePlain = plain == prev.text;
+      if (!samePlain && !hasExplicit) {
+        _headingsStable = false;
+      }
+      final bool slugSafe =
+          _headingsStable || !options.headingSlugs || hasExplicit;
+      final bool keepId = _carryKept && samePlain && slugSafe;
+      _carryKept = keepId;
+      heading = createFrozenHeadingNode(
+        blockId: prev.blockId,
+        span: raw.span,
+        level: raw.level,
+        text: plain,
+        slug: slug,
+        slugBatch: slugBatch,
+        explicitId: explicitId,
+        children: children,
+        isSetext: raw.isSetext,
+        contentIdentity: keepId ? prev.contentIdentity : null,
+      );
     }
-    prev as HeadingNode;
-    final bool samePlain = plain == prev.text;
-    if (!samePlain && !hasExplicit) {
-      _headingsStable = false;
+    if (openBlockTree != null) {
+      attachHtmlRunAttachment(
+        heading,
+        HtmlRunAttachment(
+          runTree: openBlockTree,
+          startNodeIndex: 0,
+          endNodeIndex: openBlockTree.root.children.length,
+        ),
+      );
     }
-    final bool slugSafe =
-        _headingsStable || !options.headingSlugs || hasExplicit;
-    final bool keepId = _carryKept && samePlain && slugSafe;
-    _carryKept = keepId;
-    return createFrozenHeadingNode(
-      blockId: prev.blockId,
-      span: raw.span,
-      level: raw.level,
-      text: plain,
-      slug: slug,
-      slugBatch: slugBatch,
-      explicitId: explicitId,
-      children: children,
-      isSetext: raw.isSetext,
-      contentIdentity: keepId ? prev.contentIdentity : null,
-    );
+    return heading;
   }
 
   /// Resolves [raw] into its block node.
@@ -2153,17 +2188,34 @@ final class _InlineResolver {
       case RawFrontmatter():
         return raw.node;
       case RawParagraph():
+        _sc.openBlockTagId = htmlParagraphTagId;
+        _sc.captureOpenBlockTree = options.resolveHtml;
+        _sc.lastOpenBlockTree = null;
         final List<MarkdownInlineNode> ch = _parseInlineString(
           raw.rawText,
           raw.span,
           recordedTextMapBase(raw.span, raw.textStartRel, raw.textSegs),
           raw.textSegs,
         );
-        return createFrozenParagraphNode(
+        final HtmlTree? openBlockTree = _sc.lastOpenBlockTree;
+        _sc.lastOpenBlockTree = null;
+        _sc.captureOpenBlockTree = false;
+        final ParagraphNode paragraph = createFrozenParagraphNode(
           blockId: raw.blockId,
           span: raw.span,
           children: ch,
         );
+        if (openBlockTree != null) {
+          attachHtmlRunAttachment(
+            paragraph,
+            HtmlRunAttachment(
+              runTree: openBlockTree,
+              startNodeIndex: 0,
+              endNodeIndex: openBlockTree.root.children.length,
+            ),
+          );
+        }
+        return paragraph;
       case RawHeading():
         return _resolveHeading(raw, null, null);
       case RawCodeBlock():
@@ -2330,6 +2382,9 @@ final class _InlineResolver {
           contentIdentity: prev.contentIdentity,
         );
       case RawParagraph():
+        _sc.openBlockTagId = htmlParagraphTagId;
+        _sc.captureOpenBlockTree = options.resolveHtml;
+        _sc.lastOpenBlockTree = null;
         final List<MarkdownInlineNode> ch = _parseInlineStringWithCarry(
           raw.rawText,
           raw.span,
@@ -2337,12 +2392,26 @@ final class _InlineResolver {
           recordedTextMapBase(raw.span, raw.textStartRel, raw.textSegs),
           raw.textSegs,
         );
-        return createFrozenParagraphNode(
+        final HtmlTree? openBlockTree = _sc.lastOpenBlockTree;
+        _sc.lastOpenBlockTree = null;
+        _sc.captureOpenBlockTree = false;
+        final ParagraphNode paragraph = createFrozenParagraphNode(
           blockId: prev.blockId,
           span: raw.span,
           children: ch,
           contentIdentity: _carryKept ? prev.contentIdentity : null,
         );
+        if (openBlockTree != null) {
+          attachHtmlRunAttachment(
+            paragraph,
+            HtmlRunAttachment(
+              runTree: openBlockTree,
+              startNodeIndex: 0,
+              endNodeIndex: openBlockTree.root.children.length,
+            ),
+          );
+        }
+        return paragraph;
       case RawHeading():
         return _resolveHeading(raw, carry, prev);
       case RawCodeBlock():
@@ -4029,9 +4098,8 @@ final DebugCounterSlot<DebugStepCount> _inlineHtmlScanSteps =
 
 /// Runs [action] and returns its result paired with the steps the inline
 /// `<picture>` and `<kbd>` openers inside [action] took ahead of
-/// themselves: the code units the searches for their closers read, and the
-/// steps the readings of picture fragments took
-/// ([InlinePictureSweeps.debugSteps]). Counted in debug builds only.
+/// themselves: the code units the searches for their closers read when
+/// `resolveHtml` is off. Counted in debug builds only.
 @visibleForTesting
 (T, int) countInlineHtmlScanSteps<T>(T Function() action) {
   final DebugStepCount counter = DebugStepCount();
@@ -4569,19 +4637,23 @@ final class _InlineScanner {
   final _NextIndexCache _pictureClose = _NextIndexCache('</picture>');
   final _NextIndexCache _kbdClose = _NextIndexCache('</kbd>');
 
-  /// Under `resolveHtml`, the fragments of the `<picture>` openers before
-  /// the `</picture>` at [_pictureRunClose], from the opener at
-  /// [_pictureRunStart]; null until an opener reads one.
-  InlinePictureSweeps? _pictureRun;
-  int _pictureRunStart = -1;
-  int _pictureRunClose = -1;
-
-  /// The steps of [_pictureRun] counted so far.
-  int _pictureRunSteps = 0;
-
   /// The `</picture>` whose fragment from an earlier opener the
   /// attribute-pattern reading refused, or -1.
   int _pictureRefusedClose = -1;
+
+  /// Current nesting depth inside raw `<abbr>...</abbr>` tags during the
+  /// abbreviation post-pass so `*[ABBR]:` definitions never expand inside
+  /// explicit `<abbr>` elements.
+  int _rawAbbrDepth = 0;
+
+  /// [TextNode]s originally enclosed by a raw `<abbr>` element before
+  /// sanitization unwrapped it, skipped by [_applyAbbreviations].
+  Set<TextNode>? _noAbbrTextNodes;
+
+  /// Whether post-passes should record [TextNode] replacements into
+  /// [_postPassReplacements] to keep an open-block [HtmlTree] synchronized.
+  bool _trackPostPassReplacements = false;
+  Map<TextNode, List<MarkdownInlineNode>>? _postPassReplacements;
 
   /// Reads raw tags in place under the options' profile, made when the
   /// first raw tag is read.
@@ -4677,11 +4749,11 @@ final class _InlineScanner {
     _unscannedFrom = -1;
     _pictureClose.reset();
     _kbdClose.reset();
-    _pictureRun = null;
-    _pictureRunStart = -1;
-    _pictureRunClose = -1;
-    _pictureRunSteps = 0;
     _pictureRefusedClose = -1;
+    _rawAbbrDepth = 0;
+    _noAbbrTextNodes = null;
+    _trackPostPassReplacements = false;
+    _postPassReplacements = null;
   }
 
   int get _lastGtPos => _cachedLastGtPos ??= input.lastIndexOf('>');
@@ -5164,8 +5236,24 @@ final class _InlineScanner {
       // No walk reads the escaped smart punctuation a look-ahead kept.
       _smartLiterals = null;
     }
+    HtmlTree? openBlockTree;
     if (runHtmlPairing) {
-      nodes = _resolveRawHtmlInlinePairs(nodes);
+      final OpenBlockInlineResolution resolved = resolveOpenBlockInlines(
+        nodes,
+        containerTagId: resolver._sc.openBlockTagId,
+        blockSpan: blockSpan,
+        options: options,
+        controlFree: resolver._controlFree,
+        trackAbbrSuppression: runAbbr,
+        onStep: _countInlineHtmlPairingSteps,
+      );
+      nodes = resolved.inlines;
+      openBlockTree = resolved.tree;
+      _noAbbrTextNodes = resolved.noAbbrTextNodes;
+      _trackPostPassReplacements =
+          resolver._sc.captureOpenBlockTree &&
+          openBlockTree != null &&
+          (runAutolinks || runEmoji || runSmart || runAbbr);
     }
     // Only the abbreviation pass cuts text after the autolink pass, so the
     // runs of the nodes the passes before it make are kept for it alone.
@@ -5183,6 +5271,17 @@ final class _InlineScanner {
     if (runAbbr) {
       _runsReadLater = false;
       nodes = _applyAbbreviations(nodes);
+    }
+    final Map<TextNode, List<MarkdownInlineNode>>? replacements =
+        _postPassReplacements;
+    if (replacements != null && openBlockTree != null) {
+      syncOpenBlockHtmlTree(openBlockTree, replacements);
+    }
+    _trackPostPassReplacements = false;
+    _postPassReplacements = null;
+    _noAbbrTextNodes = null;
+    if (resolver._sc.captureOpenBlockTree) {
+      resolver._sc.lastOpenBlockTree = openBlockTree;
     }
     return freezeFreshList(_coalesceTextNodes(nodes));
   }
@@ -6233,9 +6332,8 @@ final class _InlineScanner {
   /// [htmlMarkupDeclarationEnd], which comes no later than the CommonMark
   /// end; what follows to [htmlEnd] is HTML text, so its tags are read as
   /// [_appendRawHtml] reads a raw tag at their offset and the text between
-  /// them is appended decoded. A `<picture>` in it may close past
-  /// [htmlEnd], and the scan then goes on from its end. Returns where the
-  /// scan goes on. Each code unit to [htmlEnd] is read once.
+  /// them is appended decoded. Returns where the scan goes on. Each code unit
+  /// to [htmlEnd] is read once.
   int _appendRawMarkupDeclaration(int pos, int htmlEnd) {
     final HtmlTokenProfile profile = htmlTokenProfileOf(options);
     final String raw = input.substring(pos, htmlEnd);
@@ -6334,16 +6432,29 @@ final class _InlineScanner {
     return htmlEnd;
   }
 
-  /// Appends the raw HTML tag from [pos] to [htmlEnd]: a line break, an
-  /// anchor, a `<picture>` (read on to its `</picture>`), an `<img>` or a
-  /// `<kbd>` the options turn into a node of its own, or else a raw node.
-  /// Returns where the scan goes on.
+  /// Appends the raw HTML tag from [pos] to [htmlEnd]. Under `resolveHtml`,
+  /// every raw HTML tag is kept as a [RawHtmlInlineNode] so the open-block
+  /// HTML5 tree builder pairs and resolves it in [_finishPostPasses]. Without
+  /// `resolveHtml`, a line break, an anchor, a `<picture>`, an `<img>`, or a
+  /// `<kbd>` enabled by options turns into its inline node directly, or else
+  /// a raw node. Returns where the scan goes on.
   ///
   /// Inlined into its callers: the call is a measurable share of reading a
   /// raw tag.
   @pragma('vm:prefer-inline')
   int _appendRawHtml(int pos, int htmlEnd) {
     final String rawHtml = input.substring(pos, htmlEnd);
+    if (options.resolveHtml) {
+      _sawRawHtmlInline = true;
+      _appendActiveItem(
+        _InlineItem.node(
+          RawHtmlInlineNode(rawHtml, span: _span(pos, htmlEnd)),
+          textStart: pos,
+          textEnd: htmlEnd,
+        ),
+      );
+      return htmlEnd;
+    }
     final int tagHint = rawHtml.length > 2 ? (rawHtml.codeUnitAt(1) | 0x20) : 0;
     if (tagHint == 0x62 && options.inlineBreaks && _isBrTag(rawHtml)) {
       _appendActiveItem(
@@ -6356,7 +6467,6 @@ final class _InlineScanner {
       return htmlEnd;
     }
     if (tagHint == 0x61 &&
-        !options.resolveHtml &&
         (options.explicitHeadingIds || options.headingSlugs) &&
         rawHtml.length >= 4 &&
         rawHtml.codeUnitAt(2) <= 0x20) {
@@ -6383,38 +6493,26 @@ final class _InlineScanner {
       }
     }
     if (tagHint == 0x70 &&
-        (options.figureBlocks || options.resolveHtml) &&
+        options.figureBlocks &&
         _matchesCaseInsensitiveAt(rawHtml, 0, '<picture')) {
       final int closePic = _pictureClose.find(input, pos);
-      if (closePic != -1 &&
-          (options.resolveHtml || closePic != _pictureRefusedClose)) {
+      if (closePic != -1 && closePic != _pictureRefusedClose) {
         final SourceSpan picSpan = _span(pos, closePic + 10);
-        final MarkdownInlineNode? picNode = options.resolveHtml
-            ? _pictureRunTo(
-                pos,
-                closePic,
-              ).parseAt(pos - _pictureRunStart, picSpan)
-            : _tryParsePicture(_countedSubstring(pos, closePic + 10), picSpan);
-        if (options.resolveHtml) {
-          _countInlineHtmlScanSteps(_pictureRun!.debugSteps - _pictureRunSteps);
-          _pictureRunSteps = _pictureRun!.debugSteps;
-        }
+        final MarkdownInlineNode? picNode = _tryParsePicture(
+          _countedSubstring(pos, closePic + 10),
+          picSpan,
+        );
         if (picNode != null) {
           _appendActiveItem(
             _InlineItem.node(picNode, textStart: pos, textEnd: closePic + 10),
           );
           return closePic + 10;
         }
-        if (!options.resolveHtml) {
-          _pictureRefusedClose = closePic;
-        }
+        _pictureRefusedClose = closePic;
       }
     }
     if (tagHint == 0x69 &&
-        (options.figureBlocks ||
-            options.kbd ||
-            options.headingSlugs ||
-            options.resolveHtml) &&
+        (options.figureBlocks || options.kbd || options.headingSlugs) &&
         rawHtml.length >= 6 &&
         _matchesCaseInsensitiveAt(rawHtml, 0, '<img')) {
       final int afterName = rawHtml.codeUnitAt(4);
@@ -6435,10 +6533,7 @@ final class _InlineScanner {
         }
       }
     }
-    if (tagHint == 0x6B &&
-        options.kbd &&
-        !options.resolveHtml &&
-        _opensKeycap(rawHtml)) {
+    if (tagHint == 0x6B && options.kbd && _opensKeycap(rawHtml)) {
       final int closeKbd = _kbdClose.find(input, htmlEnd);
       if (closeKbd != -1) {
         final String inner = input.substring(htmlEnd, closeKbd);
@@ -6457,9 +6552,6 @@ final class _InlineScanner {
         return closeKbd + 6;
       }
     }
-    if (options.resolveHtml) {
-      _sawRawHtmlInline = true;
-    }
     _appendActiveItem(
       _InlineItem.node(
         RawHtmlInlineNode(rawHtml, span: _span(pos, htmlEnd)),
@@ -6473,24 +6565,6 @@ final class _InlineScanner {
   String _countedSubstring(int start, int end) {
     _countInlineHtmlScanSteps(end - start);
     return input.substring(start, end);
-  }
-
-  /// The run of `<picture>` fragments that end at the `</picture>` at
-  /// [close], starting one at the opener at [pos] unless the run read
-  /// already ends there.
-  InlinePictureSweeps _pictureRunTo(int pos, int close) {
-    final InlinePictureSweeps? run = _pictureRun;
-    if (run != null && _pictureRunClose == close) {
-      return run;
-    }
-    _pictureRunStart = pos;
-    _pictureRunClose = close;
-    _pictureRunSteps = 0;
-    return _pictureRun = InlinePictureSweeps(
-      _countedSubstring(pos, close + 10),
-      options: options,
-      controlFree: resolver._controlFree,
-    );
   }
 
   PictureInlineNode? _tryParsePicture(String html, SourceSpan span) {
@@ -8363,6 +8437,7 @@ final class _InlineScanner {
           node,
         );
         if (autolinked != null) {
+          _recordPostPassReplacement(node, autolinked);
           out ??= nodes.sublist(0, idx);
           out.addAll(autolinked);
           continue;
@@ -9071,6 +9146,12 @@ final class _InlineScanner {
       switch (node) {
         case TextNode():
           rebuilt = _smartText(node, code);
+          if (rebuilt != null) {
+            _recordPostPassReplacement(
+              node,
+              freezeSingleton<MarkdownInlineNode>(rebuilt),
+            );
+          }
         case SoftBreakNode() || HardBreakNode() || InlineBreakNode():
           _smartBefore = _smartBeforeSpace;
         case CodeSpanNode():
@@ -9413,12 +9494,59 @@ final class _InlineScanner {
       before == 0x5B ||
       (before >= 0 && isUnicodeWhitespace(before));
 
+  void _recordPostPassReplacement(
+    TextNode oldNode,
+    List<MarkdownInlineNode> replacement,
+  ) {
+    final Set<TextNode>? noAbbr = _noAbbrTextNodes;
+    if (noAbbr != null && noAbbr.contains(oldNode)) {
+      for (int i = 0; i < replacement.length; i++) {
+        final MarkdownInlineNode piece = replacement[i];
+        if (piece is TextNode) {
+          noAbbr.add(piece);
+        }
+      }
+    }
+    if (_trackPostPassReplacements) {
+      (_postPassReplacements ??=
+              Map<TextNode, List<MarkdownInlineNode>>.identity())[oldNode] =
+          replacement;
+    }
+  }
+
+  /// Returns `+1` for a non-self-closing `<abbr>` start tag, `-1` for a
+  /// `</abbr>` end tag, and `0` for any other raw HTML inline node.
+  int _rawAbbrTagDelta(String rawHtml) {
+    if (rawHtml.length < 6 || rawHtml.codeUnitAt(0) != 0x3C) {
+      return 0;
+    }
+    final HtmlTagCursor tag = _tagCursor..controlFree = resolver._controlFree;
+    if (!tag.start(rawHtml, 0) || tag.name != 'abbr') {
+      return 0;
+    }
+    if (tag.skipToEnd() < 0) {
+      return 0;
+    }
+    if (tag.isEnd) {
+      return -1;
+    }
+    if (tag.selfClosingSlash && !options.resolveHtml) {
+      return 0;
+    }
+    return 1;
+  }
+
   List<MarkdownInlineNode> _applyAbbreviations(List<MarkdownInlineNode> nodes) {
     final RegExp? abbrPattern = resolver.abbrPattern;
     if (abbrPattern == null) {
       return nodes;
     }
+    _rawAbbrDepth = 0;
+    final Set<TextNode>? noAbbr = _noAbbrTextNodes;
     return _mapTextNodes(nodes, (TextNode t) {
+      if (noAbbr != null && noAbbr.contains(t)) {
+        return null;
+      }
       List<MarkdownInlineNode>? out;
       _DecodedRunReader? reader;
       int last = 0;
@@ -9452,27 +9580,46 @@ final class _InlineScanner {
         out.add(_cutText(t, reader, last, t.text.length, false));
       }
       return out;
-    });
+    }, skipRawAbbr: true);
   }
 
   List<MarkdownInlineNode> _mapTextNodes(
     List<MarkdownInlineNode> nodes,
-    List<MarkdownInlineNode>? Function(TextNode) fn,
-  ) {
+    List<MarkdownInlineNode>? Function(TextNode) fn, {
+    bool skipRawAbbr = false,
+  }) {
     List<MarkdownInlineNode>? out;
     final int len = nodes.length;
     for (int i = 0; i < len; i++) {
       final MarkdownInlineNode node = nodes[i];
+      if (skipRawAbbr && node is RawHtmlInlineNode) {
+        final int delta = _rawAbbrTagDelta(node.html);
+        if (delta != 0) {
+          _rawAbbrDepth += delta;
+          if (_rawAbbrDepth < 0) {
+            _rawAbbrDepth = 0;
+          }
+        }
+        out?.add(node);
+        continue;
+      }
       if (node is TextNode) {
-        final List<MarkdownInlineNode>? replacement = fn(node);
-        if (replacement != null) {
-          out ??= nodes.sublist(0, i);
-          out.addAll(replacement);
-          continue;
+        if (!skipRawAbbr || _rawAbbrDepth == 0) {
+          final List<MarkdownInlineNode>? replacement = fn(node);
+          if (replacement != null) {
+            _recordPostPassReplacement(node, replacement);
+            out ??= nodes.sublist(0, i);
+            out.addAll(replacement);
+            continue;
+          }
         }
       } else if (node is EmphasisNode) {
         final List<MarkdownInlineNode> ch = node.children;
-        final List<MarkdownInlineNode> mapped = _mapTextNodes(ch, fn);
+        final List<MarkdownInlineNode> mapped = _mapTextNodes(
+          ch,
+          fn,
+          skipRawAbbr: skipRawAbbr,
+        );
         if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
           out.add(
@@ -9486,7 +9633,11 @@ final class _InlineScanner {
         }
       } else if (node is StrongNode) {
         final List<MarkdownInlineNode> ch = node.children;
-        final List<MarkdownInlineNode> mapped = _mapTextNodes(ch, fn);
+        final List<MarkdownInlineNode> mapped = _mapTextNodes(
+          ch,
+          fn,
+          skipRawAbbr: skipRawAbbr,
+        );
         if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
           out.add(
@@ -9500,7 +9651,11 @@ final class _InlineScanner {
         }
       } else if (node is StrikethroughNode) {
         final List<MarkdownInlineNode> ch = node.children;
-        final List<MarkdownInlineNode> mapped = _mapTextNodes(ch, fn);
+        final List<MarkdownInlineNode> mapped = _mapTextNodes(
+          ch,
+          fn,
+          skipRawAbbr: skipRawAbbr,
+        );
         if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
           out.add(
@@ -9513,7 +9668,11 @@ final class _InlineScanner {
         }
       } else if (node is HighlightNode) {
         final List<MarkdownInlineNode> ch = node.children;
-        final List<MarkdownInlineNode> mapped = _mapTextNodes(ch, fn);
+        final List<MarkdownInlineNode> mapped = _mapTextNodes(
+          ch,
+          fn,
+          skipRawAbbr: skipRawAbbr,
+        );
         if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
           out.add(
@@ -9526,7 +9685,11 @@ final class _InlineScanner {
         }
       } else if (node is SubscriptNode) {
         final List<MarkdownInlineNode> ch = node.children;
-        final List<MarkdownInlineNode> mapped = _mapTextNodes(ch, fn);
+        final List<MarkdownInlineNode> mapped = _mapTextNodes(
+          ch,
+          fn,
+          skipRawAbbr: skipRawAbbr,
+        );
         if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
           out.add(
@@ -9539,7 +9702,11 @@ final class _InlineScanner {
         }
       } else if (node is SuperscriptNode) {
         final List<MarkdownInlineNode> ch = node.children;
-        final List<MarkdownInlineNode> mapped = _mapTextNodes(ch, fn);
+        final List<MarkdownInlineNode> mapped = _mapTextNodes(
+          ch,
+          fn,
+          skipRawAbbr: skipRawAbbr,
+        );
         if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
           out.add(
@@ -9552,7 +9719,11 @@ final class _InlineScanner {
         }
       } else if (node is LinkNode && !node.isAutolink) {
         final List<MarkdownInlineNode> ch = node.children;
-        final List<MarkdownInlineNode> mapped = _mapTextNodes(ch, fn);
+        final List<MarkdownInlineNode> mapped = _mapTextNodes(
+          ch,
+          fn,
+          skipRawAbbr: skipRawAbbr,
+        );
         if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
           out.add(
@@ -9566,7 +9737,11 @@ final class _InlineScanner {
       } else if (node is AnchorInlineNode) {
         final List<MarkdownInlineNode> ch = rawAnchorChildren(node);
         if (ch.isNotEmpty) {
-          final List<MarkdownInlineNode> mapped = _mapTextNodes(ch, fn);
+          final List<MarkdownInlineNode> mapped = _mapTextNodes(
+            ch,
+            fn,
+            skipRawAbbr: skipRawAbbr,
+          );
           if (!identical(mapped, ch)) {
             out ??= nodes.sublist(0, i);
             out.add(
@@ -9584,7 +9759,11 @@ final class _InlineScanner {
       } else if (options.resolveHtml && node is KbdInlineNode) {
         final List<MarkdownInlineNode> ch = node.children;
         if (ch.isNotEmpty) {
-          final List<MarkdownInlineNode> mapped = _mapTextNodes(ch, fn);
+          final List<MarkdownInlineNode> mapped = _mapTextNodes(
+            ch,
+            fn,
+            skipRawAbbr: skipRawAbbr,
+          );
           if (!identical(mapped, ch)) {
             out ??= nodes.sublist(0, i);
             out.add(
@@ -9601,51 +9780,7 @@ final class _InlineScanner {
     }
     return out ?? nodes;
   }
-
-  List<MarkdownInlineNode> _resolveRawHtmlInlinePairs(
-    List<MarkdownInlineNode> nodes,
-  ) {
-    final _InlineHtmlStackBuilder builder = _InlineHtmlStackBuilder(
-      resolver: resolver,
-    );
-    builder.processList(nodes);
-    return builder.finish();
-  }
 }
-
-const Set<String> _inlineGithubPhrasingTags = <String>{
-  'b',
-  'strong',
-  'i',
-  'em',
-  's',
-  'strike',
-  'del',
-  'ins',
-  'sub',
-  'sup',
-  'code',
-  'tt',
-  'samp',
-  'var',
-  'q',
-  'span',
-  'bdi',
-  'bdo',
-  'ruby',
-  'rt',
-  'rp',
-};
-
-/// Phrasing tags the paragraph pass pairs under [MarkdownHtmlTagSet.engine].
-const Set<String> _inlineEnginePhrasingTags = <String>{
-  ..._inlineGithubPhrasingTags,
-  ...engineHtmlPhrasingTags,
-};
-
-const Set<String> _inlineVoidAllowTags = <String>{'br', 'hr'};
-
-enum _InlineHtmlFrameKind { root, mdContainer, mdLink, htmlLink, kbd, rawTag }
 
 /// The layout of a text node's decoded runs, the record the inline scanner
 /// keeps for each text node whose text is not a copy of its span's source.
@@ -9829,946 +9964,6 @@ final class _DecodedRunReader {
         ..add(r[k + 3]);
     }
     return out;
-  }
-}
-
-final class _InlineHtmlFrame {
-  _InlineHtmlFrame.root()
-    : kind = _InlineHtmlFrameKind.root,
-      frameId = 0,
-      tagName = '#root',
-      sanitizedOpenTag = '',
-      mdNode = null,
-      hasHref = false,
-      destination = '',
-      title = null,
-      isBlocked = false,
-      isAutolink = false,
-      anchorId = null,
-      anchorName = null,
-      span = SourceSpan.zero,
-      children = <MarkdownInlineNode>[],
-      contentStart = 0;
-
-  _InlineHtmlFrame.mdContainer(this.mdNode, {required this.frameId})
-    : kind = _InlineHtmlFrameKind.mdContainer,
-      tagName = '',
-      sanitizedOpenTag = '',
-      hasHref = false,
-      destination = '',
-      title = null,
-      isBlocked = false,
-      isAutolink = false,
-      anchorId = null,
-      anchorName = null,
-      span = mdNode!.span,
-      children = <MarkdownInlineNode>[],
-      contentStart = 0;
-
-  _InlineHtmlFrame.mdLink(LinkNode link, {required this.frameId})
-    : kind = _InlineHtmlFrameKind.mdLink,
-      tagName = 'a',
-      sanitizedOpenTag = '',
-      mdNode = link,
-      hasHref = true,
-      destination = link.destination,
-      title = link.title,
-      isBlocked = isBlockedLinkNode(link),
-      isAutolink = link.isAutolink,
-      anchorId = rawLinkAnchorId(link),
-      anchorName = rawLinkAnchorName(link),
-      span = link.span,
-      children = <MarkdownInlineNode>[],
-      contentStart = 0;
-
-  _InlineHtmlFrame.htmlLink({
-    required this.hasHref,
-    required this.destination,
-    required this.title,
-    required this.isBlocked,
-    required this.anchorId,
-    required this.anchorName,
-    required this.span,
-  }) : kind = _InlineHtmlFrameKind.htmlLink,
-       frameId = 0,
-       tagName = 'a',
-       sanitizedOpenTag = '',
-       mdNode = null,
-       isAutolink = false,
-       children = <MarkdownInlineNode>[],
-       contentStart = 0;
-
-  _InlineHtmlFrame.kbd({required this.span})
-    : kind = _InlineHtmlFrameKind.kbd,
-      frameId = 0,
-      tagName = 'kbd',
-      sanitizedOpenTag = '',
-      mdNode = null,
-      hasHref = false,
-      destination = '',
-      title = null,
-      isBlocked = false,
-      isAutolink = false,
-      anchorId = null,
-      anchorName = null,
-      children = <MarkdownInlineNode>[],
-      contentStart = 0;
-
-  /// A phrasing element writes into [children], the list of the frame below
-  /// it, which already holds its opening tag: its content starts at
-  /// [contentStart] and its closing tag follows when it closes, so closing it
-  /// copies nothing.
-  _InlineHtmlFrame.rawTag({
-    required this.tagName,
-    required this.sanitizedOpenTag,
-    required this.span,
-    required this.children,
-    required this.contentStart,
-  }) : kind = _InlineHtmlFrameKind.rawTag,
-       frameId = 0,
-       mdNode = null,
-       hasHref = false,
-       destination = '',
-       title = null,
-       isBlocked = false,
-       isAutolink = false,
-       anchorId = null,
-       anchorName = null;
-
-  final _InlineHtmlFrameKind kind;
-  final int frameId;
-  final String tagName;
-  final String sanitizedOpenTag;
-  final MarkdownInlineNode? mdNode;
-  final bool hasHref;
-  final String destination;
-  final String? title;
-  final bool isBlocked;
-  final bool isAutolink;
-  final String? anchorId;
-  final String? anchorName;
-  final SourceSpan span;
-  final List<MarkdownInlineNode> children;
-  final int contentStart;
-
-  bool get isLinkLike =>
-      kind == _InlineHtmlFrameKind.mdLink ||
-      kind == _InlineHtmlFrameKind.htmlLink;
-}
-
-/// Pairs the raw HTML tags of one inline list into elements.
-///
-/// Each node is written into a frame's list once: a phrasing element shares
-/// the list of the frame below it, so closing one copies nothing. A closing
-/// tag searches the stack only while an element of its name is open, and
-/// pops every frame its search passes, Markdown frames included. A Markdown
-/// container or link closes its frame through the stack index recorded when
-/// the frame opened, so closing one a closing tag popped reads nothing, and
-/// a link searches for the open link only while one is open. An element a
-/// raw tag opens nests at most [MarkdownBudgets.maxHtmlInlineDepth] deep;
-/// an opening tag past that, unless it closes itself, is kept as text.
-final class _InlineHtmlStackBuilder {
-  _InlineHtmlStackBuilder({required _InlineResolver resolver})
-    : this._(
-        resolver,
-        resolver.options.htmlTagSet == MarkdownHtmlTagSet.engine,
-      );
-
-  _InlineHtmlStackBuilder._(this.resolver, this._engineTagSet)
-    : _maxHtmlDepth = resolver.budgets.maxHtmlInlineDepth,
-      _keptPhrasingTags = _engineTagSet
-          ? _inlineEnginePhrasingTags
-          : _inlineGithubPhrasingTags;
-
-  final _InlineResolver resolver;
-  final int _maxHtmlDepth;
-
-  /// Whether the options choose [MarkdownHtmlTagSet.engine].
-  final bool _engineTagSet;
-
-  /// The phrasing tags this list pairs into elements; any other phrasing
-  /// tag is dropped with its content kept.
-  final Set<String> _keptPhrasingTags;
-  final List<_InlineHtmlFrame> _stack = <_InlineHtmlFrame>[
-    _InlineHtmlFrame.root(),
-  ];
-  int _nextFrameId = 0;
-
-  /// Open frames that raw tags opened: `<a>`, `<kbd>` and phrasing elements.
-  int _htmlDepth = 0;
-
-  /// Open frames of a Markdown or an HTML link (at most one is open).
-  int _openLinks = 0;
-
-  /// Open frames of an HTML `<a>`.
-  int _openHtmlLinks = 0;
-
-  /// Open frames of an HTML `<kbd>`.
-  int _openKbd = 0;
-
-  /// Open phrasing frames by tag name.
-  Map<String, int>? _openRawTags;
-
-  /// The stack index of each Markdown container's or link's frame by frame
-  /// id less one, or -1 once a closing tag has popped it.
-  final List<int> _mdFrameIndex = <int>[];
-
-  MarkdownOptions get options => resolver.options;
-  HtmlTokenProfile get _profile => htmlTokenProfileOf(options);
-
-  /// Reads every raw tag of the list in place, made when the first is read.
-  late final HtmlTagCursor _rawTag = HtmlTagCursor(_profile)
-    ..controlFree = resolver._controlFree;
-
-  /// The attributes [_rawTag] keeps of each start tag that uses them.
-  late final HtmlAttributeBuffer _rawTagAttributes = HtmlAttributeBuffer();
-
-  /// The anchor an author `id` or `name` attribute [value] names, lowercased
-  /// where the options name anchors as GitHub does.
-  String _authorIdOf(String value) => githubAuthorIdOf(
-    value,
-    lowercase: lowercasesAuthorIds(options),
-    controlFree: resolver._controlFree,
-  );
-
-  List<MarkdownInlineNode> finish() {
-    while (_stack.length > 1) {
-      _popTop();
-    }
-    return _stack[0].children;
-  }
-
-  void processList(List<MarkdownInlineNode> nodes) {
-    for (int i = 0; i < nodes.length; i++) {
-      _processNode(nodes[i]);
-    }
-  }
-
-  /// Writes [node] into the top frame.
-  void _emit(MarkdownInlineNode node) {
-    _countInlineHtmlPairingSteps();
-    _stack.last.children.add(node);
-  }
-
-  void _push(_InlineHtmlFrame frame) {
-    _countInlineHtmlPairingSteps();
-    _stack.add(frame);
-    switch (frame.kind) {
-      case _InlineHtmlFrameKind.mdLink:
-        _openLinks++;
-        _setMdFrameIndex(frame.frameId, _stack.length - 1);
-      case _InlineHtmlFrameKind.mdContainer:
-        _setMdFrameIndex(frame.frameId, _stack.length - 1);
-      case _InlineHtmlFrameKind.htmlLink:
-        _openLinks++;
-        _openHtmlLinks++;
-        _htmlDepth++;
-      case _InlineHtmlFrameKind.kbd:
-        _openKbd++;
-        _htmlDepth++;
-      case _InlineHtmlFrameKind.rawTag:
-        final Map<String, int> open = _openRawTags ??= <String, int>{};
-        open[frame.tagName] = (open[frame.tagName] ?? 0) + 1;
-        _htmlDepth++;
-      case _InlineHtmlFrameKind.root:
-        break;
-    }
-  }
-
-  /// Records [index] as the stack index of the Markdown frame [frameId]. A
-  /// new frame takes the next id; a reopened one keeps its id.
-  void _setMdFrameIndex(int frameId, int index) {
-    assert(frameId >= 1 && frameId <= _mdFrameIndex.length + 1);
-    if (frameId > _mdFrameIndex.length) {
-      _mdFrameIndex.add(index);
-    } else {
-      _mdFrameIndex[frameId - 1] = index;
-    }
-  }
-
-  /// Opens a phrasing element: its opening tag goes into the top frame's
-  /// list, which the element then shares.
-  void _pushRawTag({
-    required String tagName,
-    required String sanitizedOpenTag,
-    required SourceSpan span,
-  }) {
-    _emit(RawHtmlInlineNode(sanitizedOpenTag, span: span));
-    final List<MarkdownInlineNode> out = _stack.last.children;
-    _push(
-      _InlineHtmlFrame.rawTag(
-        tagName: tagName,
-        sanitizedOpenTag: sanitizedOpenTag,
-        span: span,
-        children: out,
-        contentStart: out.length,
-      ),
-    );
-  }
-
-  /// Pops every frame from the top down to and including [index]. The frame
-  /// at [index] closes at [endTag], the span of the end tag the source writes
-  /// for it, when there is one; the frames above it have no end tag of
-  /// their own.
-  void _popDownTo(int index, {SourceSpan? endTag}) {
-    while (_stack.length - 1 > index) {
-      _popTop();
-    }
-    if (_stack.length - 1 == index) {
-      _popTop(endTag: endTag);
-    }
-  }
-
-  /// Closes the nearest open frame of [kind] (and, for a phrasing element,
-  /// of [tagName]) at the end tag spanning [endTag], with every frame above
-  /// it. The caller checks that one is open, so the search ends at it and
-  /// every frame it passes is popped.
-  void _closeNearest(
-    _InlineHtmlFrameKind kind,
-    String tagName,
-    SourceSpan endTag,
-  ) {
-    for (int i = _stack.length - 1; i >= 1; i--) {
-      _countInlineHtmlPairingSteps();
-      final _InlineHtmlFrame frame = _stack[i];
-      if (frame.kind == kind &&
-          (kind != _InlineHtmlFrameKind.rawTag || frame.tagName == tagName)) {
-        _popDownTo(i, endTag: endTag);
-        return;
-      }
-    }
-  }
-
-  /// The span of an element whose start tag spans [startTag]: from the start
-  /// tag's first unit to the last unit of [endTag], the end tag the source
-  /// writes for it, or, when the block end or an outer close ends it, to the
-  /// last unit of its last child, the last of [children] from
-  /// [contentStart], and to the start tag's last unit when it holds none.
-  /// An end tag the parser writes for an element the source does not close
-  /// carries this span. An inline node carries its block's lines, so the
-  /// span keeps the start tag's.
-  static SourceSpan _elementSpan(
-    SourceSpan startTag,
-    List<MarkdownInlineNode> children,
-    int contentStart,
-    SourceSpan? endTag,
-  ) {
-    final SourceSpan? last =
-        endTag ?? (children.length > contentStart ? children.last.span : null);
-    if (last == null || last.endOffset <= startTag.endOffset) {
-      return startTag;
-    }
-    return SourceSpan(
-      startOffset: startTag.startOffset,
-      endOffset: last.endOffset,
-      startLine: startTag.startLine,
-      endLine: startTag.endLine,
-    );
-  }
-
-  void _processNode(MarkdownInlineNode node) {
-    switch (node) {
-      case RawHtmlInlineNode():
-        _handleRawHtml(node);
-      case StrongNode():
-      case EmphasisNode():
-      case StrikethroughNode():
-      case HighlightNode():
-      case SubscriptNode():
-      case SuperscriptNode():
-      case KbdInlineNode():
-      case AbbrInlineNode():
-        final int fid = ++_nextFrameId;
-        _push(_InlineHtmlFrame.mdContainer(node, frameId: fid));
-        processList(_mdContainerChildren(node));
-        _closeMdFrame(fid);
-      case LinkNode():
-        _closeEnclosingLink(node.span);
-        final int fid = ++_nextFrameId;
-        _push(_InlineHtmlFrame.mdLink(node, frameId: fid));
-        processList(rawLinkChildren(node));
-        _closeMdFrame(fid);
-      case AnchorInlineNode():
-        final List<MarkdownInlineNode> ch = rawAnchorChildren(node);
-        if (ch.isEmpty) {
-          _emit(node);
-        } else {
-          final int fid = ++_nextFrameId;
-          _push(_InlineHtmlFrame.mdContainer(node, frameId: fid));
-          processList(ch);
-          _closeMdFrame(fid);
-        }
-      case TextNode():
-      case SoftBreakNode():
-      case HardBreakNode():
-      case CodeSpanNode():
-      case ImageNode():
-      case MathInlineNode():
-      case FootnoteRefNode():
-      case PictureInlineNode():
-      case InlineBreakNode():
-        _emit(node);
-    }
-  }
-
-  List<MarkdownInlineNode> _mdContainerChildren(MarkdownInlineNode node) =>
-      switch (node) {
-        StrongNode() => rawStrongChildren(node),
-        EmphasisNode() => rawEmphasisChildren(node),
-        StrikethroughNode() => rawStrikethroughChildren(node),
-        HighlightNode() => rawHighlightChildren(node),
-        SubscriptNode() => rawSubscriptChildren(node),
-        SuperscriptNode() => rawSuperscriptChildren(node),
-        KbdInlineNode() => rawKbdChildren(node),
-        AbbrInlineNode() => rawAbbrChildren(node),
-        AnchorInlineNode() => rawAnchorChildren(node),
-        _ => emptyFrozenInlineList,
-      };
-
-  /// Closes the Markdown frame [fid] with every frame above it, unless a
-  /// closing tag has popped it already.
-  void _closeMdFrame(int fid) {
-    _countInlineHtmlPairingSteps();
-    final int index = _mdFrameIndex[fid - 1];
-    if (index >= 0) {
-      _popDownTo(index);
-    }
-  }
-
-  /// Closes the open link a link spanning [at] opens inside, with every
-  /// frame above it, and reopens the phrasing elements and Markdown
-  /// containers it closed, so the new link opens inside them. The source
-  /// writes no start tag for a reopened phrasing element: it starts where
-  /// the new link starts, and the start tag written for it is the empty
-  /// span there.
-  void _closeEnclosingLink(SourceSpan at) {
-    if (_openLinks == 0) {
-      return;
-    }
-    int linkIdx = -1;
-    for (int i = _stack.length - 1; i >= 1; i--) {
-      _countInlineHtmlPairingSteps();
-      if (_stack[i].isLinkLike) {
-        linkIdx = i;
-        break;
-      }
-    }
-    if (linkIdx == -1) {
-      return;
-    }
-    final List<_InlineHtmlFrame> reopen = <_InlineHtmlFrame>[];
-    while (_stack.length - 1 > linkIdx) {
-      final _InlineHtmlFrame top = _stack.last;
-      if (top.kind == _InlineHtmlFrameKind.mdContainer ||
-          top.kind == _InlineHtmlFrameKind.rawTag ||
-          top.kind == _InlineHtmlFrameKind.kbd) {
-        reopen.add(top);
-      }
-      _popTop(skipEmptyContainer: true);
-    }
-    _popTop();
-    final SourceSpan reopenAt = SourceSpan(
-      startOffset: at.startOffset,
-      endOffset: at.startOffset,
-      startLine: at.startLine,
-      endLine: at.endLine,
-    );
-    for (int i = reopen.length - 1; i >= 0; i--) {
-      final _InlineHtmlFrame prev = reopen[i];
-      if (prev.kind == _InlineHtmlFrameKind.mdContainer) {
-        _push(_InlineHtmlFrame.mdContainer(prev.mdNode, frameId: prev.frameId));
-      } else if (prev.kind == _InlineHtmlFrameKind.rawTag) {
-        _pushRawTag(
-          tagName: prev.tagName,
-          sanitizedOpenTag: prev.sanitizedOpenTag,
-          span: reopenAt,
-        );
-      } else if (prev.kind == _InlineHtmlFrameKind.kbd) {
-        _push(_InlineHtmlFrame.kbd(span: reopenAt));
-      }
-    }
-  }
-
-  /// Pops the top frame and writes what it builds into the frame below. A
-  /// frame an end tag closes closes at [endTag], that tag's span; a frame
-  /// with no [endTag] is one the block end or an outer close ends.
-  void _popTop({bool skipEmptyContainer = false, SourceSpan? endTag}) {
-    if (_stack.length <= 1) {
-      return;
-    }
-    _countInlineHtmlPairingSteps();
-    final _InlineHtmlFrame frame = _stack.removeLast();
-    final List<MarkdownInlineNode> parentOut = _stack.last.children;
-    final List<MarkdownInlineNode> ch = frame.children;
-    switch (frame.kind) {
-      case _InlineHtmlFrameKind.mdLink:
-        _openLinks--;
-        _mdFrameIndex[frame.frameId - 1] = -1;
-      case _InlineHtmlFrameKind.mdContainer:
-        _mdFrameIndex[frame.frameId - 1] = -1;
-      case _InlineHtmlFrameKind.htmlLink:
-        _openLinks--;
-        _openHtmlLinks--;
-        _htmlDepth--;
-      case _InlineHtmlFrameKind.kbd:
-        _openKbd--;
-        _htmlDepth--;
-      case _InlineHtmlFrameKind.rawTag:
-        _openRawTags![frame.tagName] = _openRawTags![frame.tagName]! - 1;
-        _htmlDepth--;
-      case _InlineHtmlFrameKind.root:
-        break;
-    }
-
-    switch (frame.kind) {
-      case _InlineHtmlFrameKind.root:
-        return;
-      case _InlineHtmlFrameKind.mdContainer:
-        if (skipEmptyContainer && ch.isEmpty) {
-          return;
-        }
-        final List<MarkdownInlineNode> frozen = ch.isEmpty
-            ? emptyFrozenInlineList
-            : freezeFreshList(ch);
-        final MarkdownInlineNode orig = frame.mdNode!;
-        switch (orig) {
-          case StrongNode():
-            parentOut.add(
-              createFrozenStrongNode(
-                children: frozen,
-                delimiter: orig.delimiter,
-                span: orig.span,
-              ),
-            );
-          case EmphasisNode():
-            parentOut.add(
-              createFrozenEmphasisNode(
-                children: frozen,
-                delimiter: orig.delimiter,
-                span: orig.span,
-              ),
-            );
-          case StrikethroughNode():
-            parentOut.add(
-              createFrozenStrikethroughNode(children: frozen, span: orig.span),
-            );
-          case HighlightNode():
-            parentOut.add(
-              createFrozenHighlightNode(children: frozen, span: orig.span),
-            );
-          case SubscriptNode():
-            parentOut.add(
-              createFrozenSubscriptNode(children: frozen, span: orig.span),
-            );
-          case SuperscriptNode():
-            parentOut.add(
-              createFrozenSuperscriptNode(children: frozen, span: orig.span),
-            );
-          case KbdInlineNode():
-            parentOut.add(
-              createFrozenKbdInlineNode(children: frozen, span: orig.span),
-            );
-          case AbbrInlineNode():
-            parentOut.add(
-              createFrozenAbbrInlineNode(
-                title: orig.title,
-                children: frozen,
-                span: orig.span,
-              ),
-            );
-          case AnchorInlineNode():
-            parentOut.add(
-              createFrozenAnchorInlineNode(
-                id: orig.id,
-                name: orig.name,
-                children: frozen,
-                hasExplicitId: rawAnchorHasExplicitId(orig),
-                span: orig.span,
-              ),
-            );
-          default:
-            _countInlineHtmlPairingSteps(ch.length);
-            parentOut.addAll(ch);
-        }
-      case _InlineHtmlFrameKind.mdLink:
-        final bool hasAnchor =
-            frame.anchorId != null || frame.anchorName != null;
-        if (ch.isEmpty && !hasAnchor) {
-          return;
-        }
-        final List<MarkdownInlineNode> frozen = ch.isEmpty
-            ? emptyFrozenInlineList
-            : freezeFreshList(ch);
-        if (frame.isBlocked) {
-          parentOut.add(
-            createBlockedLinkNode(
-              title: frame.title,
-              children: frozen,
-              isAutolink: frame.isAutolink,
-              anchorId: frame.anchorId,
-              anchorName: frame.anchorName,
-              span: frame.span,
-              frozen: true,
-            ),
-          );
-        } else {
-          parentOut.add(
-            createFrozenLinkNode(
-              destination: frame.destination,
-              title: frame.title,
-              children: frozen,
-              isAutolink: frame.isAutolink,
-              anchorId: frame.anchorId,
-              anchorName: frame.anchorName,
-              span: frame.span,
-            ),
-          );
-        }
-      case _InlineHtmlFrameKind.htmlLink:
-        final bool hasAnchor =
-            frame.anchorId != null || frame.anchorName != null;
-        final List<MarkdownInlineNode> frozen = ch.isEmpty
-            ? emptyFrozenInlineList
-            : freezeFreshList(ch);
-        final SourceSpan span = _elementSpan(frame.span, ch, 0, endTag);
-        if (frame.hasHref && !frame.isBlocked) {
-          if (frozen.isNotEmpty || hasAnchor) {
-            parentOut.add(
-              createFrozenLinkNode(
-                destination: frame.destination,
-                title: frame.title,
-                children: frozen,
-                isAutolink: false,
-                anchorId: frame.anchorId,
-                anchorName: frame.anchorName,
-                span: span,
-              ),
-            );
-          }
-        } else if (hasAnchor) {
-          parentOut.add(
-            createFrozenAnchorInlineNode(
-              id: frame.anchorId ?? frame.anchorName!,
-              name: frame.anchorName,
-              children: frozen,
-              hasExplicitId: frame.anchorId != null,
-              span: span,
-            ),
-          );
-        } else if (frame.hasHref && frame.isBlocked) {
-          if (frozen.isNotEmpty) {
-            parentOut.add(
-              createBlockedLinkNode(
-                title: frame.title,
-                children: frozen,
-                isAutolink: false,
-                anchorId: null,
-                anchorName: null,
-                span: span,
-                frozen: true,
-              ),
-            );
-          }
-        } else {
-          _countInlineHtmlPairingSteps(ch.length);
-          parentOut.addAll(ch);
-        }
-      case _InlineHtmlFrameKind.kbd:
-        if (skipEmptyContainer && ch.isEmpty) {
-          return;
-        }
-        final List<MarkdownInlineNode> frozen = ch.isEmpty
-            ? emptyFrozenInlineList
-            : freezeFreshList(ch);
-        parentOut.add(
-          createFrozenKbdInlineNode(
-            children: frozen,
-            span: _elementSpan(frame.span, ch, 0, endTag),
-          ),
-        );
-      case _InlineHtmlFrameKind.rawTag:
-        // `ch` is `parentOut`, which holds the opening tag and the content.
-        if (skipEmptyContainer && ch.length == frame.contentStart) {
-          ch.removeLast();
-          return;
-        }
-        // The end tag spans itself when the source writes it, and the
-        // element otherwise.
-        _emit(
-          RawHtmlInlineNode(
-            '</${frame.tagName}>',
-            span:
-                endTag ??
-                _elementSpan(frame.span, ch, frame.contentStart, null),
-          ),
-        );
-    }
-  }
-
-  void _handleRawHtml(RawHtmlInlineNode node) {
-    final String raw = node.html;
-    if (raw.length < 3 || raw.codeUnitAt(0) != 0x3C) {
-      return;
-    }
-    final HtmlTokenProfile profile = _profile;
-    final int second = raw.codeUnitAt(1);
-    // Comments, declarations, CDATA sections and processing instructions are
-    // dropped. The scanner ends each raw one where HTML5 ends it and reads
-    // what follows, such as the ` d ]]>` of `<![CDATA[ c > d ]]>`, as HTML
-    // text of its own.
-    if (second == 0x21 || second == 0x3F) {
-      return;
-    }
-
-    final HtmlTagCursor tag = _rawTag;
-    if (!tag.start(raw, 0)) {
-      return;
-    }
-    final String tagName = tag.name;
-    // Only an `<a>` and a kept phrasing tag read attributes, and only those
-    // GitHub's attribute allowlist keeps; every other start tag is read past.
-    List<HtmlAttribute> attrs = const <HtmlAttribute>[];
-    if (!tag.isEnd) {
-      if (tagName == 'a' || _keptPhrasingTags.contains(tagName)) {
-        final HtmlAttributeBuffer kept = _rawTagAttributes;
-        tag.readAttributes(kept, isGithubAllowedHtmlAttr);
-        if (!kept.isEmpty) {
-          attrs = kept.toList();
-        }
-      } else {
-        tag.skipToEnd();
-      }
-    }
-    if (tag.end < 0) {
-      return;
-    }
-    if (options.gfmTagFilter && gfmTagFilterNames.contains(tagName)) {
-      _emit(TextNode(resolver._finalText(raw), span: node.span));
-      return;
-    }
-
-    // Closing tag `</tag>`, read to its end by the cursor.
-    if (tag.isEnd) {
-      if (tagName == 'a') {
-        if (_openHtmlLinks > 0) {
-          _closeNearest(_InlineHtmlFrameKind.htmlLink, tagName, node.span);
-        }
-        return;
-      }
-      if (tagName == 'kbd') {
-        if (_openKbd > 0) {
-          _closeNearest(_InlineHtmlFrameKind.kbd, tagName, node.span);
-        }
-        return;
-      }
-      if ((_openRawTags?[tagName] ?? 0) > 0) {
-        _closeNearest(_InlineHtmlFrameKind.rawTag, tagName, node.span);
-      }
-      return;
-    }
-
-    // Opening tag `<tag ...>`.
-    final bool isEmpty = opensEmptyElement(
-      tagName,
-      tag.selfClosingSlash,
-      profile,
-    );
-    // An element a raw tag opens past the depth limit is kept as text. An
-    // `<a>` first closes the open link, so it opens one level shallower. An
-    // element that holds nothing adds at most one leaf level and is read at
-    // any depth.
-    if (!isEmpty &&
-        _htmlDepth >= _maxHtmlDepth &&
-        (tagName == 'kbd' ||
-            _keptPhrasingTags.contains(tagName) ||
-            (tagName == 'a' && _htmlDepth - _openHtmlLinks >= _maxHtmlDepth))) {
-      _emit(TextNode(resolver._finalText(raw), span: node.span));
-      return;
-    }
-
-    if (tagName == 'a') {
-      _closeEnclosingLink(node.span);
-      String? rawHref;
-      String? title;
-      String? anchorId;
-      String? anchorName;
-      for (final HtmlAttribute attr in attrs) {
-        if (!attr.hasValue) {
-          continue;
-        }
-        final String decoded = attr.value;
-        switch (attr.name) {
-          case 'href':
-            rawHref ??= decoded;
-          case 'title':
-            title ??= decoded;
-          case 'id':
-            if (anchorId == null) {
-              final String c = _authorIdOf(decoded);
-              if (c.isNotEmpty) {
-                anchorId = c;
-              }
-            }
-          case 'name':
-            if (anchorName == null) {
-              final String c = _authorIdOf(decoded);
-              if (c.isNotEmpty) {
-                anchorName = c;
-              }
-            }
-        }
-      }
-      final String? trimmedHref = rawHref?.trim();
-      final bool hasHref = trimmedHref != null && trimmedHref.isNotEmpty;
-      final bool isBlocked =
-          hasHref &&
-          options.sanitizeUrls &&
-          !options.urlPolicy.isAllowed(trimmedHref);
-      final String destination = (hasHref && !isBlocked) ? trimmedHref : '';
-      final _InlineHtmlFrame frame = _InlineHtmlFrame.htmlLink(
-        hasHref: hasHref,
-        destination: destination,
-        title: title,
-        isBlocked: isBlocked,
-        anchorId: anchorId,
-        anchorName: anchorName,
-        span: node.span,
-      );
-      _push(frame);
-      if (isEmpty) {
-        _popTop();
-      }
-      return;
-    }
-
-    if (tagName == 'kbd') {
-      _push(_InlineHtmlFrame.kbd(span: node.span));
-      if (isEmpty) {
-        _popTop();
-      }
-      return;
-    }
-
-    if (_inlineVoidAllowTags.contains(tagName)) {
-      _emit(RawHtmlInlineNode('<$tagName>', span: node.span));
-      return;
-    }
-
-    if (_keptPhrasingTags.contains(tagName)) {
-      final String sanitizedOpen;
-      if (_engineTagSet && engineHtmlPhrasingTags.contains(tagName)) {
-        // The element's id becomes an anchor target before it, so the id is
-        // written once, on the anchor.
-        final String? anchorId = _cleanInlineId(attrs);
-        if (anchorId != null) {
-          _emit(
-            createFrozenAnchorInlineNode(
-              id: anchorId,
-              name: null,
-              children: emptyFrozenInlineList,
-              hasExplicitId: true,
-              span: node.span,
-            ),
-          );
-        }
-        sanitizedOpen = _formatSanitizedInlineOpenTag(
-          tagName,
-          attrs,
-          omitId: true,
-        );
-      } else {
-        sanitizedOpen = _formatSanitizedInlineOpenTag(tagName, attrs);
-      }
-      if (isEmpty) {
-        // A tag that closes itself is the whole element, so its end tag,
-        // which the source does not write, carries the tag's span.
-        _emit(RawHtmlInlineNode(sanitizedOpen, span: node.span));
-        _emit(RawHtmlInlineNode('</$tagName>', span: node.span));
-        return;
-      }
-      _pushRawTag(
-        tagName: tagName,
-        sanitizedOpenTag: sanitizedOpen,
-        span: node.span,
-      );
-      return;
-    }
-    // Non-allowlisted inline wrapper tag: drop tag while keeping inner nodes.
-  }
-
-  /// The clean value of the first `id` in [attrs], the one
-  /// [_formatSanitizedInlineOpenTag] writes, or `null` when it writes none.
-  String? _cleanInlineId(List<HtmlAttribute> attrs) {
-    for (final HtmlAttribute attr in attrs) {
-      if (attr.name != 'id') {
-        continue;
-      }
-      if (!attr.hasValue) {
-        return null;
-      }
-      final String cleaned = _authorIdOf(attr.value);
-      return cleaned.isEmpty ? null : cleaned;
-    }
-    return null;
-  }
-
-  /// The opening tag `<tagName ...>` with the attributes of [attrs], which
-  /// hold only those GitHub's attribute allowlist keeps, that the URL policy
-  /// keeps, leaving out `id` when [omitId].
-  String _formatSanitizedInlineOpenTag(
-    String tagName,
-    List<HtmlAttribute> attrs, {
-    bool omitId = false,
-  }) {
-    if (attrs.isEmpty) {
-      return '<$tagName>';
-    }
-    final StringBuffer out = StringBuffer()
-      ..write('<')
-      ..write(tagName);
-    for (final HtmlAttribute attr in attrs) {
-      final String lowerName = attr.name;
-      if (omitId && lowerName == 'id') {
-        continue;
-      }
-      if (!attr.hasValue) {
-        out
-          ..write(' ')
-          ..write(lowerName);
-        continue;
-      }
-      final String decoded = attr.value;
-      if (lowerName == 'cite') {
-        final String trimmedUrl = decoded.trim();
-        if (trimmedUrl.isEmpty ||
-            (options.sanitizeUrls &&
-                !options.urlPolicy.isAllowed(trimmedUrl))) {
-          continue;
-        }
-        out.write(' cite="');
-        writeEscapedHtml(out, trimmedUrl);
-        out.write('"');
-        continue;
-      }
-      if (lowerName == 'id') {
-        final String cleanedId = _authorIdOf(decoded);
-        if (cleanedId.isEmpty) {
-          continue;
-        }
-        out.write(' id="');
-        writeEscapedHtml(out, ensureUserContentPrefix(cleanedId));
-        out.write('"');
-        continue;
-      }
-      out
-        ..write(' ')
-        ..write(lowerName)
-        ..write('="');
-      writeEscapedHtml(out, decoded);
-      out.write('"');
-    }
-    out.write('>');
-    return out.toString();
   }
 }
 

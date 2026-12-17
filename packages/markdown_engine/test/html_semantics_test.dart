@@ -2283,11 +2283,9 @@ void main() {
 
     test('draws the images after an inline bogus comment as a raw image is '
         'drawn under resolveHtml', () {
-      // Mutation: emit each tag after the bogus comment's `>` as a raw node
-      // of its own instead of reading it as a raw tag at that offset is
-      // read -> the stack builder makes no image of an `<img>` or a
-      // `<picture>`, so the paragraph holds no ImageNode or
-      // PictureInlineNode and the image vanishes from the export.
+      // Mutation: keep the entire bogus comment through its CommonMark `?>` or
+      // `-->` end instead of ending at the HTML5 `>` -> the `<img>` and
+      // `<picture>` inside the tail vanish from both the AST and the export.
       const String img = '<img src="a.png" alt="i">';
       const String dark =
           '<source srcset="d.png" media="(prefers-color-scheme: dark)">';
@@ -2298,16 +2296,16 @@ void main() {
         for (final (String source, String html) in <(String, String)>[
           (
             'a <?x > $img ?> z\n',
-            '<p>a  <img src="a.png" alt="i" /> ?&gt; z</p>\n',
+            '<p>a  <img src="a.png" alt="i"> ?&gt; z</p>\n',
           ),
           (
             'a <!-- c --!> $img --> z\n',
-            '<p>a  <img src="a.png" alt="i" /> --&gt; z</p>\n',
+            '<p>a  <img src="a.png" alt="i"> --&gt; z</p>\n',
           ),
           // HTML5 reads `<img/src=…>` as an `img` with a `src`.
           (
             'a <?x > <img/src="a.png"> ?> z\n',
-            '<p>a  <img src="a.png" alt="" /> ?&gt; z</p>\n',
+            '<p>a  <img src="a.png"> ?&gt; z</p>\n',
           ),
         ]) {
           final MarkdownDocument doc = engine.parse(source, options: opts);
@@ -2915,6 +2913,122 @@ void main() {
         ),
         <String>['Div[P(aafter)]'],
       );
+    });
+
+    test('crossed formatting tags in paragraphs and headings reconstruct '
+        'active formatting and keep heading slug ids', () {
+      // Mutation: omit HTML5 active-formatting reconstruction on open-block
+      // paragraphs/headings -> `<i>` is not reopened around ` italic`.
+      for (final MarkdownOptions opts in <MarkdownOptions>[github, comment]) {
+        final MarkdownDocument pDoc = engine.parse(
+          '<b>bold <i>both</b> italic</i>\n',
+          options: opts,
+        );
+        expect(pDoc.toHtml(), '<p><b>bold <i>both</i></b><i> italic</i></p>\n');
+
+        final MarkdownDocument hDoc = engine.parse(
+          '# <b>bold <i>both</b> italic</i>\n',
+          options: opts,
+        );
+        final String headingOpen = opts.headingSlugs
+            ? '<h1 id="user-content-bold-both-italic">'
+            : '<h1>';
+        expect(
+          hDoc.toHtml(),
+          '$headingOpen'
+          '<b>bold <i>both</i></b><i> italic</i></h1>\n',
+        );
+      }
+    });
+
+    test('inline raw HTML href and src attributes in paragraphs and headings '
+        'preserve unencoded URLs and omit synthesized alt attributes', () {
+      // Mutation: render open-block raw HTML images/links through the
+      // Markdown AST renderer -> percent-encodes `/a b/café` and adds
+      // `alt=""` / ` />`.
+      for (final MarkdownOptions opts in <MarkdownOptions>[github, comment]) {
+        final MarkdownDocument doc = engine.parse(
+          'Visit <a href="/a b/café">place</a> and '
+          '<img src="/a b/café.png">\n\n'
+          '## <a href="/a b/café">Head</a>\n',
+          options: opts,
+        );
+        final String headingOpen = opts.headingSlugs
+            ? '<h2 id="user-content-head">'
+            : '<h2>';
+        expect(
+          doc.toHtml(),
+          '<p>Visit <a href="/a b/café">place</a> and '
+          '<img src="/a b/café.png"></p>\n'
+          '$headingOpen<a href="/a b/café">Head</a></h2>\n',
+        );
+      }
+    });
+
+    test('engine tag set phrasing ids in open blocks split into empty anchor '
+        'or span targets without duplicating id', () {
+      // Mutation: write `id` directly on `<mark>`/`<abbr>` in open-block
+      // serialization, or emit `<a>` inside a link.
+      final MarkdownOptions engineSet = github.copyWith(
+        htmlTagSet: MarkdownHtmlTagSet.engine,
+      );
+      expect(
+        engine.parse('<mark id="m">M</mark>\n', options: engineSet).toHtml(),
+        '<p><a id="user-content-m"></a><mark>M</mark></p>\n',
+      );
+      expect(
+        engine
+            .parse(
+              '[see <mark id="x">here</mark> and '
+              '<abbr id="y" title="t">Y</abbr>](https://example.com)\n',
+              options: engineSet,
+            )
+            .toHtml(),
+        '<p><a href="https://example.com">see '
+        '<span id="user-content-x"></span><mark>here</mark> and '
+        '<span id="user-content-y"></span><abbr title="t">Y</abbr></a></p>\n',
+      );
+      expect(
+        engine
+            .parse(
+              '<a href="https://example.com">a <mark id="x">b</mark></a>\n',
+              options: engineSet,
+            )
+            .toHtml(),
+        '<p><a href="https://example.com">a '
+        '<span id="user-content-x"></span><mark>b</mark></a></p>\n',
+      );
+      expect(
+        engine
+            .parse(
+              '## [h <small id="h">s</small>](https://example.com)\n',
+              options: engineSet,
+            )
+            .toHtml(),
+        '<h2 id="user-content-h-s"><a href="https://example.com">h '
+        '<span id="user-content-h"></span><small>s</small></a></h2>\n',
+      );
+    });
+
+    test('paragraph <img> without src emits no ImageNode while blocked src '
+        'keeps a blocked ImageNode', () {
+      // Mutation: map every open-block `<img>` through `_parseImageElement`
+      // without tracking whether `src` was present in source.
+      final MarkdownDocument noSrcDoc = engine.parse(
+        'Inline <img alt="a>b" SRCSET=x>\n',
+        options: github,
+      );
+      final ParagraphNode noSrc = noSrcDoc.blocks.single as ParagraphNode;
+      expect(noSrc.children.whereType<ImageNode>(), isEmpty);
+
+      final MarkdownDocument blockedDoc = engine.parse(
+        'Inline <img src="javascript:alert(1)" alt="bad">\n',
+        options: github,
+      );
+      final ParagraphNode blocked = blockedDoc.blocks.single as ParagraphNode;
+      final ImageNode img = blocked.children.whereType<ImageNode>().single;
+      expect(isBlockedImageNode(img), isTrue);
+      expect(img.alt, 'bad');
     });
   });
 }
