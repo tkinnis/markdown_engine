@@ -342,6 +342,7 @@ void main() {
               ),
             ],
             headingBindings: const <Never>[],
+            restOmitted: false,
           ),
         );
         final MarkdownDocument doc = MarkdownDocument(

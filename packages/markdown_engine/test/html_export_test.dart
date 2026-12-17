@@ -1689,6 +1689,7 @@ void main() {
           preResolved: ResolvedHtmlFragment(
             blocks: parsedRun.blocks,
             headingBindings: const <({HtmlElement element, List<int> path})>[],
+            restOmitted: false,
           ),
         );
         attachHtmlRunAttachment(
@@ -1830,6 +1831,7 @@ void main() {
           preResolved: ResolvedHtmlFragment(
             blocks: quotedMd.blocks,
             headingBindings: const <({HtmlElement element, List<int> path})>[],
+            restOmitted: false,
           ),
         );
         attachHtmlRunAttachment(

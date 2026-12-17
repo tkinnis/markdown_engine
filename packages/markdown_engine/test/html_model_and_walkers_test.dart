@@ -1296,6 +1296,7 @@ void main() {
             blocks: freezeFreshList(<MarkdownBlockNode>[innerHtmlHeading]),
             hasHeadings: true,
             headingBindings: const <({HtmlElement element, List<int> path})>[],
+            restOmitted: false,
           ),
         );
         attachHtmlRunAttachment(
@@ -1313,6 +1314,7 @@ void main() {
             blocks: freezeFreshList(<MarkdownBlockNode>[fnSec, innerHtml]),
             hasHeadings: true,
             headingBindings: const <({HtmlElement element, List<int> path})>[],
+            restOmitted: false,
           ),
         );
         attachHtmlRunAttachment(
@@ -2541,6 +2543,7 @@ void main() {
           preResolved: ResolvedHtmlFragment(
             blocks: freezeFreshList(<MarkdownBlockNode>[refPara]),
             headingBindings: const <({HtmlElement element, List<int> path})>[],
+            restOmitted: false,
           ),
         );
         final FootnoteDefinitionNode uncitedFn =

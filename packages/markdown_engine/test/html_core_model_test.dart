@@ -59,6 +59,15 @@ String _readGithubFixture(String fileName) {
   return readCorpusFile('github/inputs/$fileName');
 }
 
+/// Expects [blocks] to be the one-cell table `maxHtmlTableRows: 0`
+/// resolves: a table whose row cap leaves no row keeps its count.
+void _expectRowCappedTable(List<MarkdownBlockNode> blocks) {
+  final TableNode table = blocks.single as TableNode;
+  expect(table.headers, isEmpty);
+  expect(table.rows, isEmpty);
+  expect(table.omittedRowCount, 1);
+}
+
 void main() {
   const MarkdownEngine engine = MarkdownEngine();
   const IncrementalMarkdownParser incremental = IncrementalMarkdownParser();
@@ -210,10 +219,7 @@ void main() {
       for (final MarkdownBlockNode b in reconciledCapped.blocks) {
         expect(hasCachedBlockContentHash(b), isTrue);
       }
-      final List<MarkdownBlockNode> cappedResolved =
-          matchedCapped.resolvedBlocks;
-      expect(cappedResolved, isEmpty);
-      expect(identical(cappedResolved, emptyFrozenBlockList), isTrue);
+      _expectRowCappedTable(matchedCapped.resolvedBlocks);
       expect(debugHtmlFragmentParseCount, 2);
 
       // Changing blockId via rebindBlockIdsWithAllocator updates child IDs.
@@ -310,11 +316,7 @@ void main() {
         ),
         isFalse,
       );
-      expect(matchedQuoteHtml.resolvedBlocks, isEmpty);
-      expect(
-        identical(matchedQuoteHtml.resolvedBlocks, emptyFrozenBlockList),
-        isTrue,
-      );
+      _expectRowCappedTable(matchedQuoteHtml.resolvedBlocks);
 
       final IncrementalParseResult incQuoteCapped = incremental
           .parseIncremental(
@@ -336,11 +338,7 @@ void main() {
         identical(incQuoteHtml.contentIdentity, prevQuoteHtml.contentIdentity),
         isFalse,
       );
-      expect(incQuoteHtml.resolvedBlocks, isEmpty);
-      expect(
-        identical(incQuoteHtml.resolvedBlocks, emptyFrozenBlockList),
-        isTrue,
-      );
+      _expectRowCappedTable(incQuoteHtml.resolvedBlocks);
 
       // ListNode / ListItemNode wrapping an HTML table.
       const String listSrc = '- <table><tr><td>Cell</td></tr></table>\n';
@@ -419,11 +417,7 @@ void main() {
         ),
         isTrue,
       );
-      expect(matchedItemHtml.resolvedBlocks, isEmpty);
-      expect(
-        identical(matchedItemHtml.resolvedBlocks, emptyFrozenBlockList),
-        isTrue,
-      );
+      _expectRowCappedTable(matchedItemHtml.resolvedBlocks);
 
       final IncrementalParseResult incListCapped = incremental.parseIncremental(
         listSrc,
@@ -445,11 +439,7 @@ void main() {
         identical(incItem.contentIdentity, prevItem.contentIdentity),
         isFalse,
       );
-      expect(incItemHtml.resolvedBlocks, isEmpty);
-      expect(
-        identical(incItemHtml.resolvedBlocks, emptyFrozenBlockList),
-        isTrue,
-      );
+      _expectRowCappedTable(incItemHtml.resolvedBlocks);
 
       // FootnoteSectionNode / FootnoteDefinitionNode wrapping an HTML table.
       const String fnSrc =
@@ -537,11 +527,7 @@ void main() {
         isTrue,
       );
       expect(identical(recFnCapped.footnotes.single, matchedFnDef), isTrue);
-      expect(matchedFnHtml.resolvedBlocks, isEmpty);
-      expect(
-        identical(matchedFnHtml.resolvedBlocks, emptyFrozenBlockList),
-        isTrue,
-      );
+      _expectRowCappedTable(matchedFnHtml.resolvedBlocks);
 
       final IncrementalParseResult incFnCapped = incremental.parseIncremental(
         fnSrc,
@@ -567,8 +553,7 @@ void main() {
         identical(incFnCapped.document.footnotes.single, incFnDef),
         isTrue,
       );
-      expect(incFnHtml.resolvedBlocks, isEmpty);
-      expect(identical(incFnHtml.resolvedBlocks, emptyFrozenBlockList), isTrue);
+      _expectRowCappedTable(incFnHtml.resolvedBlocks);
 
       // DefinitionListNode wrapping an HTML table.
       const String dlSrc =
@@ -629,11 +614,7 @@ void main() {
         ),
         isTrue,
       );
-      expect(matchedDlHtml.resolvedBlocks, isEmpty);
-      expect(
-        identical(matchedDlHtml.resolvedBlocks, emptyFrozenBlockList),
-        isTrue,
-      );
+      _expectRowCappedTable(matchedDlHtml.resolvedBlocks);
 
       final IncrementalParseResult incDlCapped = incremental.parseIncremental(
         dlSrc,
@@ -647,8 +628,7 @@ void main() {
           incDl.groups.single.definitions.single[1] as HtmlBlockNode;
       expect(incDl.blockId, prevDl.blockId);
       expect(identical(incDl.contentIdentity, prevDl.contentIdentity), isFalse);
-      expect(incDlHtml.resolvedBlocks, isEmpty);
-      expect(identical(incDlHtml.resolvedBlocks, emptyFrozenBlockList), isTrue);
+      _expectRowCappedTable(incDlHtml.resolvedBlocks);
     });
 
     test('unifies entity decoding onto HTML5 table, preserves blocked HTML links '
@@ -783,7 +763,23 @@ void main() {
         ],
       );
 
-      // Captioned top-level <table> consumes 1 maxHtmlBlocks slot.
+      // A captioned top-level <table> takes one maxHtmlBlocks slot and its
+      // caption's paragraph another; with one slot the caption is refused
+      // and nothing after it converts.
+      final MarkdownDocument twoBlockDoc = engine.parse(
+        tableFixture,
+        options: const MarkdownOptions(
+          budgets: MarkdownBudgets(maxHtmlBlocks: 2),
+        ),
+      );
+      final HtmlBlockNode twoBlockHtml =
+          twoBlockDoc.blocks.single as HtmlBlockNode;
+      expect(twoBlockHtml.resolvedBlocks, hasLength(1));
+      final TableNode twoBlockTable =
+          twoBlockHtml.resolvedBlocks.single as TableNode;
+      expect(twoBlockTable.captions, hasLength(1));
+      expect(twoBlockTable.rows, hasLength(505));
+      expect(twoBlockHtml.resolvedRestOmitted, isFalse);
       final MarkdownDocument oneBlockDoc = engine.parse(
         tableFixture,
         options: const MarkdownOptions(
@@ -792,8 +788,8 @@ void main() {
       );
       final HtmlBlockNode oneBlockHtml =
           oneBlockDoc.blocks.single as HtmlBlockNode;
-      expect(oneBlockHtml.resolvedBlocks, hasLength(1));
-      expect(oneBlockHtml.resolvedBlocks.single, isA<TableNode>());
+      expect(oneBlockHtml.resolvedBlocks, isEmpty);
+      expect(oneBlockHtml.resolvedRestOmitted, isTrue);
 
       // Explicit maxHtmlTableRows: 500 caps at 1 header + 499 body rows and
       // counts the 6 omitted rows.

@@ -17,9 +17,11 @@ import 'package:markdown_engine/src/ast.dart'
         createFrozenListNode,
         detailsDefaultSummaryLabel,
         rawAlignedAnchorId,
+        rawPreResolvedHtmlFragment,
         rebindFrozenListNode,
         rebindFrozenTable,
-        rebindMatchedBlock;
+        rebindMatchedBlock,
+        resolveHtmlBlockFragmentTransient;
 import 'package:markdown_engine/src/block_parser.dart'
     show
         IncrementalBlockConvergenceResult,
@@ -43,9 +45,16 @@ import 'package:markdown_engine/src/html_block_parser.dart'
         HtmlText,
         HtmlTokenProfile,
         HtmlTree,
+        ResolvedHtmlFragment,
         buildHtmlTree,
+        debugHtmlConversionSteps,
         debugHtmlSkippedTagOf,
-        htmlTagNameOf;
+        debugResetHtmlConversionSteps,
+        htmlTagNameOf,
+        omissionsOfFragment,
+        rebindResolvedHtmlFragmentIds,
+        shiftResolvedHtmlFragment,
+        withResolvedHtmlFragmentBlocks;
 import 'package:markdown_engine/src/resumable_boundaries.dart'
     show ResumableBoundaryTable, boundaryRecordStride;
 import 'package:markdown_engine/src/streaming.dart'
@@ -4483,6 +4492,828 @@ void main() {
       expect(someNode, isNot(noneNode));
       expect(someNode.contentHash, isNot(noneNode.contentHash));
       expect(someNode.shiftSpan(4, 1).omittedEntryCount, 3);
+    });
+  });
+
+  group('HTML fragment admission', () {
+    const MarkdownOmission rest = MarkdownOmission(
+      kind: MarkdownOmissionKind.htmlBlockRest,
+    );
+    const List<MarkdownOmission> restOnly = <MarkdownOmission>[rest];
+
+    HtmlBlockNode htmlOf(MarkdownDocument doc) =>
+        doc.blocks.single as HtmlBlockNode;
+
+    List<String> textsOf(List<MarkdownBlockNode> blocks) => <String>[
+      for (final MarkdownBlockNode block in blocks) block.toPlainText(),
+    ];
+
+    MarkdownOptions blocksCap(MarkdownOptions base, int cap) =>
+        _withBudgets(base, MarkdownBudgets(maxHtmlBlocks: cap));
+
+    MarkdownOptions inlinesCap(MarkdownOptions base, int cap) =>
+        _withBudgets(base, MarkdownBudgets(maxHtmlInlines: cap));
+
+    // Mutation: admit a container after its children (red: the list the
+    // budget cuts in its second item is dropped with the item it kept).
+    test('a list cut in its items keeps the items before the cut', () {
+      for (final (String name, MarkdownOptions base) in _readings) {
+        final MarkdownDocument doc = _parseHtml(
+          '<ul><li>1</li><li>2</li><li>3</li></ul><p>after</p>',
+          blocksCap(base, 3),
+        );
+        final HtmlBlockNode html = htmlOf(doc);
+        final ListNode list = html.resolvedBlocks.single as ListNode;
+        expect(textsOf(list.items), <String>['1'], reason: name);
+        expect(html.resolvedRestOmitted, isTrue, reason: name);
+        expect(html.omissions, restOnly, reason: name);
+        // Under resolveHtml the last block of the cut fragment carries the
+        // rest itself; with it off the HTML block alone reports it.
+        expect(
+          list.omissions,
+          base.resolveHtml ? restOnly : isEmpty,
+          reason: name,
+        );
+        expect(_rendered(doc), isNot(contains('after')), reason: name);
+        expect(_rendered(doc), isNot(contains('2')), reason: name);
+      }
+    });
+
+    // Mutations: give the aligned block no slot of its own (red: a third
+    // paragraph is kept); record the rest on the HTML block alone (red: the
+    // aligned block reports nothing); leave the rest out of the content
+    // hash (red: the cut and the whole block hash alike).
+    test('a div cut inside keeps its paragraphs and carries the rest', () {
+      for (final (int cap, String html, List<String> kept)
+          in <(int, String, List<String>)>[
+            (
+              3,
+              '<div><p>1</p><p>2</p><p>3</p><p>4</p><p>5</p></div>',
+              <String>['1', '2'],
+            ),
+            (2, '<div><p>one</p><p>two</p></div>', <String>['one']),
+          ]) {
+        final MarkdownOptions github = blocksCap(
+          const MarkdownOptions.github(),
+          cap,
+        );
+        final HtmlBlockNode cutHtml = htmlOf(_parseHtml(html, github));
+        final HtmlBlockNode wholeHtml = htmlOf(
+          _parseHtml(
+            '<div>${<String>[for (final String t in kept) '<p>$t</p>'].join()}'
+            '</div>',
+            github,
+          ),
+        );
+        final AlignedBlockNode cut =
+            cutHtml.resolvedBlocks.single as AlignedBlockNode;
+        final AlignedBlockNode whole =
+            wholeHtml.resolvedBlocks.single as AlignedBlockNode;
+        expect(textsOf(cut.children), kept, reason: html);
+        expect(textsOf(whole.children), kept, reason: html);
+        expect(cutHtml.resolvedRestOmitted, isTrue, reason: html);
+        expect(wholeHtml.resolvedRestOmitted, isFalse, reason: html);
+        expect(cut.omissions, restOnly, reason: html);
+        expect(whole.omissions, isEmpty, reason: html);
+        expect(wholeHtml.omissions, isEmpty, reason: html);
+        for (int i = 0; i < kept.length; i++) {
+          expect(
+            cut.children[i].contentHash,
+            whole.children[i].contentHash,
+            reason: html,
+          );
+        }
+        expect(blockContentEqualsNoHash(cut, whole), isFalse, reason: html);
+        expect(cut.contentHash, isNot(whole.contentHash), reason: html);
+        expect(cut, isNot(whole), reason: html);
+      }
+    });
+
+    // Mutations: admit the first block without a check (red: `x` is kept);
+    // record a rest when nothing was refused (red: the comment has a rest).
+    test('a block cut to nothing keeps no block and reports the rest', () {
+      for (final (String name, MarkdownOptions base) in _readings) {
+        final MarkdownOptions zero = blocksCap(base, 0);
+        final HtmlBlockNode cut = htmlOf(
+          _parseHtml('<div><p>x</p></div>', zero),
+        );
+        expect(cut.resolvedBlocks, isEmpty, reason: name);
+        expect(cut.resolvedRestOmitted, isTrue, reason: name);
+        expect(cut.omissions, restOnly, reason: name);
+        final HtmlBlockNode comment = htmlOf(
+          _parseHtml('<!-- only comment -->', zero),
+        );
+        expect(comment.resolvedBlocks, isEmpty, reason: name);
+        expect(comment.resolvedRestOmitted, isFalse, reason: name);
+        expect(comment.omissions, isEmpty, reason: name);
+      }
+    });
+
+    // Mutation: skip a refused inline and carry on (red: the rule and the
+    // code block after the cut are kept).
+    test('the first refused inline ends the conversion', () {
+      for (final (String name, MarkdownOptions base) in _readings) {
+        final HtmlBlockNode html = htmlOf(
+          _parseHtml(
+            '<p>a b</p><p>c</p><hr><pre>code</pre>',
+            inlinesCap(base, 1),
+          ),
+        );
+        final List<MarkdownBlockNode> blocks = html.resolvedBlocks;
+        expect(blocks, hasLength(1), reason: name);
+        expect(blocks.single, isA<ParagraphNode>(), reason: name);
+        expect(blocks.single.toPlainText(), 'a b', reason: name);
+        expect(html.resolvedRestOmitted, isTrue, reason: name);
+        expect(html.omissions, restOnly, reason: name);
+      }
+    });
+
+    // Mutation: admit a quote or a details block after its children (red:
+    // the quote is dropped with the paragraphs it kept, and the details
+    // block takes no slot so it keeps both paragraphs).
+    test('a quote or details block cut inside keeps what came before', () {
+      for (final (String name, MarkdownOptions base) in _readings) {
+        final HtmlBlockNode quoteHtml = htmlOf(
+          _parseHtml(
+            '<blockquote><p>a</p><p>b</p><p>c</p></blockquote>',
+            blocksCap(base, 3),
+          ),
+        );
+        final BlockQuoteNode quote =
+            quoteHtml.resolvedBlocks.single as BlockQuoteNode;
+        expect(textsOf(quote.children), <String>['a', 'b'], reason: name);
+        expect(quoteHtml.resolvedRestOmitted, isTrue, reason: name);
+
+        final HtmlBlockNode detailsHtml = htmlOf(
+          _parseHtml(
+            '<details><summary>S</summary><p>a</p><p>b</p></details>',
+            blocksCap(base, 2),
+          ),
+        );
+        final DetailsBlockNode details =
+            detailsHtml.resolvedBlocks.single as DetailsBlockNode;
+        expect(details.summary, 'S', reason: name);
+        expect(textsOf(details.children), <String>['a'], reason: name);
+        expect(detailsHtml.resolvedRestOmitted, isTrue, reason: name);
+        expect(detailsHtml.omissions, restOnly, reason: name);
+      }
+    });
+
+    // Mutations: test the budget in a loop guard before the node is known
+    // to be non-empty (red: the white space, the comment or the empty quote
+    // after the last paragraph records a rest); admit a container when it
+    // opens rather than with its first kept child (red: the empty quote
+    // records a rest).
+    test('a block budget used up exactly by the last block leaves no rest', () {
+      for (final (String name, MarkdownOptions base) in _readings) {
+        for (final String tail in <String>[
+          '  \n<!-- c -->',
+          '<!-- trailing -->',
+          '<blockquote></blockquote>',
+          '<blockquote><!-- c --> </blockquote>',
+        ]) {
+          final String source = '<p>1</p><p>2</p>$tail';
+          final String why = '$name: $tail';
+          final HtmlBlockNode fit = htmlOf(
+            _parseHtml(source, blocksCap(base, 2)),
+          );
+          expect(textsOf(fit.resolvedBlocks), <String>['1', '2'], reason: why);
+          expect(fit.resolvedRestOmitted, isFalse, reason: why);
+          expect(fit.omissions, isEmpty, reason: why);
+          for (final MarkdownBlockNode block in fit.resolvedBlocks) {
+            expect(block.omissions, isEmpty, reason: why);
+          }
+          final HtmlBlockNode cut = htmlOf(
+            _parseHtml(source, blocksCap(base, 1)),
+          );
+          expect(textsOf(cut.resolvedBlocks), <String>['1'], reason: why);
+          expect(cut.resolvedRestOmitted, isTrue, reason: why);
+          expect(cut.omissions, restOnly, reason: why);
+        }
+      }
+    });
+
+    // Mutation: refuse an inline that fills the budget exactly (red: the
+    // exact fit records a rest).
+    test('an inline budget used up exactly leaves no rest', () {
+      const String source = '<p><b>one</b> <i>two</i> <u>three</u></p>';
+      for (final (String name, MarkdownOptions base) in _readings) {
+        // The bold, its text, a space, the italic, its text, then a space,
+        // the underline's two raw tags and its text; GitHub's sanitizer
+        // drops `u`, so there the text joins the space before it.
+        final int exact = base.resolveHtml ? 6 : 9;
+        final HtmlBlockNode fit = htmlOf(
+          _parseHtml(source, inlinesCap(base, exact)),
+        );
+        expect(
+          fit.resolvedBlocks.single.toPlainText(),
+          'one two three',
+          reason: name,
+        );
+        expect(fit.resolvedRestOmitted, isFalse, reason: name);
+        final HtmlBlockNode short = htmlOf(
+          _parseHtml(source, inlinesCap(base, exact - 1)),
+        );
+        expect(
+          short.resolvedBlocks.single.toPlainText(),
+          'one two',
+          reason: name,
+        );
+        expect(short.resolvedRestOmitted, isTrue, reason: name);
+        final HtmlBlockNode three = htmlOf(
+          _parseHtml(source, inlinesCap(base, 3)),
+        );
+        final ParagraphNode first =
+            three.resolvedBlocks.single as ParagraphNode;
+        expect(first.toPlainText().trim(), 'one', reason: name);
+        expect(first.children.first, isA<StrongNode>(), reason: name);
+        expect(three.resolvedRestOmitted, isTrue, reason: name);
+      }
+    });
+
+    // Mutation: drop restOmitted from any fragment rebuild (red at that
+    // rebuild).
+    test('every fragment rebuild keeps the rest', () {
+      for (final (String name, MarkdownOptions base) in _readings) {
+        final HtmlBlockNode html = htmlOf(
+          _parseHtml('<p>a</p><p>b</p>', blocksCap(base, 1)),
+        );
+        expect(html.resolvedRestOmitted, isTrue, reason: name);
+        final ResolvedHtmlFragment fragment =
+            rawPreResolvedHtmlFragment(html) ??
+            resolveHtmlBlockFragmentTransient(
+              html,
+              options: blocksCap(base, 1),
+              trackSpans: true,
+            );
+        expect(fragment.restOmitted, isTrue, reason: name);
+        expect(omissionsOfFragment(fragment), restOnly, reason: name);
+        expect(
+          shiftResolvedHtmlFragment(fragment, 3, 1).restOmitted,
+          isTrue,
+          reason: name,
+        );
+        expect(
+          withResolvedHtmlFragmentBlocks(fragment, fragment.blocks).restOmitted,
+          isTrue,
+          reason: name,
+        );
+        expect(
+          rebindResolvedHtmlFragmentIds(
+            fragment,
+            html.blockId,
+            '${html.blockId}x',
+          ).restOmitted,
+          isTrue,
+          reason: name,
+        );
+        final HtmlBlockNode shifted = html.shiftSpan(3, 1);
+        expect(shifted.resolvedRestOmitted, isTrue, reason: name);
+        expect(shifted.omissions, restOnly, reason: name);
+        expect(
+          shifted.resolvedBlocks.single.omissions,
+          base.resolveHtml ? restOnly : isEmpty,
+          reason: name,
+        );
+      }
+    });
+
+    // Mutation: drop the context carry of the HTML block slug recompute's
+    // rebuilds (red: the aligned block rebuilt for its heading's new slug
+    // loses the rest).
+    test('the rest survives the rebuild that gives a heading its slug', () {
+      const MarkdownEngine engine = MarkdownEngine();
+      const MarkdownOptions github = MarkdownOptions.github(
+        budgets: MarkdownBudgets(maxHtmlBlocks: 3),
+      );
+      AlignedBlockNode alignedOf(MarkdownDocument doc) =>
+          (doc.blocks.last as HtmlBlockNode).resolvedBlocks.single
+              as AlignedBlockNode;
+
+      final MarkdownDocument doc = engine.parse(
+        '# Dup\n\n<div>\n<h1>Dup</h1>\n<p>kept</p>\n<p>cut</p>\n</div>\n',
+        options: github,
+      );
+      expect(
+        doc.outline.map((MarkdownOutlineItem item) => item.slug).toList(),
+        <String>['dup', 'dup-1'],
+      );
+      expect((doc.blocks[1] as HtmlBlockNode).resolvedRestOmitted, isTrue);
+      final AlignedBlockNode aligned = alignedOf(doc);
+      expect((aligned.children.first as HeadingNode).slug, 'dup-1');
+      expect(textsOf(aligned.children), <String>['Dup', 'kept']);
+      expect(aligned.omissions, restOnly);
+      final AlignedBlockNode uncut = alignedOf(
+        engine.parse(
+          '# Dup\n\n<div>\n<h1>Dup</h1>\n<p>kept</p>\n</div>\n',
+          options: github,
+        ),
+      );
+      expect((uncut.children.first as HeadingNode).slug, 'dup-1');
+      expect(uncut.omissions, isEmpty);
+      expect(aligned.contentHash, isNot(uncut.contentHash));
+
+      // An edit above the block moves its heading's slug; the paragraph
+      // between keeps the HTML block out of the reparsed blocks, so the
+      // slug recompute rebuilds the aligned block it holds.
+      const IncrementalMarkdownParser incremental = IncrementalMarkdownParser();
+      const String before = 'x\n\n<div><h2>A</h2><p>2</p><p>3</p></div>\n';
+      const String after = '# A\n\n$before';
+      final IncrementalParseResult first = incremental.parseIncremental(
+        before,
+        options: github,
+      );
+      expect(alignedOf(first.document).omissions, restOnly);
+      final IncrementalParseResult edited = incremental.parseIncremental(
+        after,
+        options: github,
+        previousResult: first,
+        edit: const MarkdownTextEdit(
+          startOffset: 0,
+          oldEndOffset: 0,
+          newEndOffset: 5,
+        ),
+      );
+      final MarkdownDocument full = engine.parse(after, options: github);
+      final AlignedBlockNode rebuilt = alignedOf(edited.document);
+      expect(textsOf(rebuilt.children), <String>['A', '2']);
+      expect((rebuilt.children.first as HeadingNode).slug, 'a-1');
+      expect(rebuilt.omissions, restOnly);
+      expect(blockContentEqualsNoHash(rebuilt, alignedOf(full)), isTrue);
+      expect(rebuilt.contentHash, alignedOf(full).contentHash);
+      expect(
+        (edited.document.blocks.last as HtmlBlockNode).resolvedRestOmitted,
+        isTrue,
+      );
+      final String exported = edited.document.toHtml();
+      expect(exported, contains('<h2 id="user-content-a-1">A</h2>'));
+      expect(exported, full.toHtml());
+    });
+
+    // Mutation: record the rest only where spans are tracked (red: the
+    // untracked conversion reports no rest).
+    test('tracked and untracked conversions agree on every fact', () {
+      for (final (String name, MarkdownOptions base) in _readings) {
+        for (final (String html, MarkdownBudgets budgets)
+            in <(String, MarkdownBudgets)>[
+              (
+                '<ul><li>1</li><li>2</li></ul><p>after</p>',
+                const MarkdownBudgets(maxHtmlBlocks: 3),
+              ),
+              (
+                '<blockquote><p>a</p><p>b</p></blockquote>',
+                const MarkdownBudgets(maxHtmlBlocks: 2),
+              ),
+              ('<div><p>x</p></div>', const MarkdownBudgets(maxHtmlBlocks: 0)),
+              (
+                '<p>a b</p><p>c</p><hr>',
+                const MarkdownBudgets(maxHtmlInlines: 1),
+              ),
+              (
+                '<p>1</p><p>2</p><!-- c -->',
+                const MarkdownBudgets(maxHtmlBlocks: 2),
+              ),
+            ]) {
+          final String why = '$name: $html';
+          final MarkdownOptions options = _withBudgets(base, budgets);
+          final HtmlBlockNode block = htmlOf(_parseHtml(html, options));
+          final ResolvedHtmlFragment tracked =
+              resolveHtmlBlockFragmentTransient(
+                block,
+                options: options,
+                trackSpans: true,
+              );
+          final ResolvedHtmlFragment untracked =
+              resolveHtmlBlockFragmentTransient(
+                block,
+                options: options,
+                trackSpans: false,
+              );
+          expect(tracked.restOmitted, block.resolvedRestOmitted, reason: why);
+          expect(untracked.restOmitted, tracked.restOmitted, reason: why);
+          expect(
+            textsOf(untracked.blocks),
+            textsOf(tracked.blocks),
+            reason: why,
+          );
+          expect(
+            <List<MarkdownOmission>>[
+              for (final MarkdownBlockNode b in untracked.blocks) b.omissions,
+            ],
+            <List<MarkdownOmission>>[
+              for (final MarkdownBlockNode b in tracked.blocks) b.omissions,
+            ],
+            reason: why,
+          );
+        }
+      }
+    });
+
+    // Mutation: keep walking the fragment's nodes after a refusal (red: the
+    // converter steps onto each omitted paragraph).
+    test('a refusal ends the walk over the rest of the fragment', () {
+      final String source = '<p>first</p>${'<p>more</p>' * 10000}';
+      for (final (String name, MarkdownOptions base) in _readings) {
+        debugResetHtmlConversionSteps();
+        final HtmlBlockNode html = htmlOf(
+          _parseHtml(source, blocksCap(base, 2)),
+        );
+        expect(textsOf(html.resolvedBlocks), <String>[
+          'first',
+          'more',
+        ], reason: name);
+        expect(html.resolvedRestOmitted, isTrue, reason: name);
+        expect(debugHtmlConversionSteps, lessThan(10), reason: name);
+      }
+    });
+
+    // Mutation: keep a container the stop left empty (red: an empty
+    // heading follows the cut).
+    test('nothing is admitted after the stop', () {
+      final String source = '<h2>A</h2><p>a b</p>${'<h2>Late</h2><hr>' * 3}';
+      for (final (String name, MarkdownOptions base) in _readings) {
+        final MarkdownDocument doc = _parseHtml(source, inlinesCap(base, 2));
+        final HtmlBlockNode html = htmlOf(doc);
+        expect(textsOf(html.resolvedBlocks), <String>[
+          'A',
+          'a b',
+        ], reason: name);
+        expect(html.resolvedRestOmitted, isTrue, reason: name);
+        if (base.resolveHtml) {
+          expect(
+            doc.outline.map((MarkdownOutlineItem item) => item.slug).toList(),
+            <String>['a'],
+            reason: name,
+          );
+        }
+      }
+    });
+
+    // Mutations: admit white-space text when it is built, before the build
+    // knows whether it ends the build (red: each exact fit reports a rest,
+    // and the paragraph after trailing white space is refused); give a
+    // container holding only white space no slot (red: `x y` fits three
+    // inlines); read a character reference to a space as content under
+    // resolveHtml (red: the quote holding one refuses the last paragraph).
+    test('white space that ends an inline build takes no slot', () {
+      for (final (String name, MarkdownOptions base) in _readings) {
+        for (final (String html, MarkdownBudgets budgets, List<String> kept)
+            in <(String, MarkdownBudgets, List<String>)>[
+              (
+                '<p>x <b>y</b>\n</p>',
+                const MarkdownBudgets(maxHtmlInlines: 3),
+                <String>['x y'],
+              ),
+              (
+                '<p>x <b>y</b> </p>',
+                const MarkdownBudgets(maxHtmlInlines: 3),
+                <String>['x y'],
+              ),
+              (
+                '<p>a <span>b</span> </p>',
+                const MarkdownBudgets(maxHtmlInlines: 2),
+                <String>['a b'],
+              ),
+              (
+                '<h2>T <a href="https://e.com">l</a> </h2>',
+                const MarkdownBudgets(maxHtmlInlines: 3),
+                <String>['T l'],
+              ),
+              (
+                '<p>1</p><p>2</p><span></span>',
+                const MarkdownBudgets(maxHtmlBlocks: 2),
+                <String>['1', '2'],
+              ),
+              (
+                '<p>1</p><p>2</p><b></b>',
+                const MarkdownBudgets(maxHtmlBlocks: 2),
+                <String>['1', '2'],
+              ),
+              (
+                '<p>1</p><p>2</p><a href="https://e.com"></a>',
+                const MarkdownBudgets(maxHtmlBlocks: 2),
+                <String>['1', '2'],
+              ),
+              (
+                '<p><b>x</b> </p><p>y</p>',
+                const MarkdownBudgets(maxHtmlInlines: 3),
+                <String>['x', 'y'],
+              ),
+              (
+                '<p>1</p><span></span>\n<p>a</p>',
+                const MarkdownBudgets(maxHtmlInlines: 2),
+                <String>['1', 'a'],
+              ),
+            ]) {
+          final String why = '$name: $html';
+          final HtmlBlockNode fit = htmlOf(
+            _parseHtml(html, _withBudgets(base, budgets)),
+          );
+          expect(textsOf(fit.resolvedBlocks), kept, reason: why);
+          expect(fit.resolvedRestOmitted, isFalse, reason: why);
+          expect(fit.omissions, isEmpty, reason: why);
+          for (final MarkdownBlockNode block in fit.resolvedBlocks) {
+            expect(block.omissions, isEmpty, reason: why);
+          }
+        }
+        // Under resolveHtml a character reference to a space is white
+        // space too; with it off the reference is kept as written.
+        if (base.resolveHtml) {
+          final HtmlBlockNode entity = htmlOf(
+            _parseHtml(
+              '<p>1</p><blockquote>&#32;</blockquote><p>2</p>',
+              blocksCap(base, 2),
+            ),
+          );
+          expect(textsOf(entity.resolvedBlocks), <String>['1', '2']);
+          expect(entity.resolvedRestOmitted, isFalse);
+        }
+        // White space between kept content takes its slot.
+        final HtmlBlockNode cut = htmlOf(
+          _parseHtml('<p>x<b> </b>y</p>', inlinesCap(base, 3)),
+        );
+        expect(textsOf(cut.resolvedBlocks), <String>['x'], reason: name);
+        expect(cut.resolvedRestOmitted, isTrue, reason: name);
+        final HtmlBlockNode whole = htmlOf(
+          _parseHtml('<p>x<b> </b>y</p>', inlinesCap(base, 4)),
+        );
+        expect(textsOf(whole.resolvedBlocks), <String>['x y'], reason: name);
+        expect(whole.resolvedRestOmitted, isFalse, reason: name);
+      }
+    });
+
+    // Mutations: let a rowspan reach past the kept rows (red: the cell
+    // spans three rows of two); stop trimming at the last row (red: an
+    // empty row follows the cut); keep a cell the stop cut before its
+    // first node (red: an empty row follows the cut). Breaking out of the
+    // cell conversions at the stop is an optimisation alone: every later
+    // conversion refuses its first node.
+    test('a table cut inside keeps its rows up to the cut', () {
+      const String inlineTable =
+          '<table><tr><th>h1</th><th>h2</th></tr>'
+          '<tr><td rowspan="3">a</td><td>b</td></tr>'
+          '<tr><td>c</td></tr><tr><td>d</td></tr></table>';
+      const String blockTable =
+          '<table><caption>C</caption>'
+          '<tr><td><p>a</p></td><td rowspan="3"><p>b</p></td></tr>'
+          '<tr><td><p>c</p></td></tr><tr><td><p>d</p></td></tr></table>';
+      String cellText(TableCellNode cell) => cell.toPlainText();
+      List<List<(String, int)>> rowsOf(TableNode table) =>
+          <List<(String, int)>>[
+            for (final List<TableCellNode> row in table.rows)
+              <(String, int)>[
+                for (final TableCellNode cell in row)
+                  (cellText(cell), cell.rowspan),
+              ],
+          ];
+      TableNode tableOf(HtmlBlockNode html) =>
+          html.resolvedBlocks.whereType<TableNode>().single;
+
+      for (final (String name, MarkdownOptions base) in _readings) {
+        for (final (int cap, List<List<(String, int)>> rows, bool rest)
+            in <(int, List<List<(String, int)>>, bool)>[
+              (2, <List<(String, int)>>[], true),
+              (
+                4,
+                <List<(String, int)>>[
+                  <(String, int)>[('a', 1), ('b', 1)],
+                ],
+                true,
+              ),
+              (
+                5,
+                <List<(String, int)>>[
+                  <(String, int)>[('a', 2), ('b', 1)],
+                  <(String, int)>[('', 1), ('c', 1)],
+                ],
+                true,
+              ),
+              (
+                6,
+                <List<(String, int)>>[
+                  <(String, int)>[('a', 3), ('b', 1)],
+                  <(String, int)>[('', 1), ('c', 1)],
+                  <(String, int)>[('', 1), ('d', 1)],
+                ],
+                false,
+              ),
+            ]) {
+          final String why = '$name: inlines $cap';
+          final HtmlBlockNode html = htmlOf(
+            _parseHtml(inlineTable, inlinesCap(base, cap)),
+          );
+          final TableNode table = tableOf(html);
+          expect(table.headers.map(cellText), <String>[
+            'h1',
+            'h2',
+          ], reason: why);
+          expect(rowsOf(table), rows, reason: why);
+          expect(html.resolvedRestOmitted, rest, reason: why);
+          expect(
+            table.omissions,
+            rest && base.resolveHtml ? restOnly : isEmpty,
+            reason: why,
+          );
+        }
+
+        // GitHub's sanitizer lifts the caption out of the table, as a
+        // paragraph before it.
+        for (final (int cap, List<List<String>> rows, bool rest)
+            in <(int, List<List<String>>, bool)>[
+              (
+                3,
+                <List<String>>[
+                  <String>['a', ''],
+                ],
+                true,
+              ),
+              (
+                5,
+                <List<String>>[
+                  <String>['a', 'b'],
+                  <String>['c', ''],
+                ],
+                true,
+              ),
+              (
+                6,
+                <List<String>>[
+                  <String>['a', 'b'],
+                  <String>['c', ''],
+                  <String>['d', ''],
+                ],
+                false,
+              ),
+            ]) {
+          final String why = '$name: blocks $cap';
+          final HtmlBlockNode html = htmlOf(
+            _parseHtml(blockTable, blocksCap(base, cap)),
+          );
+          final TableNode table = tableOf(html);
+          final List<String> captions = base.resolveHtml
+              ? textsOf(html.resolvedBlocks.whereType<ParagraphNode>().toList())
+              : <String>[
+                  for (final List<MarkdownBlockNode> caption in table.captions)
+                    ...textsOf(caption),
+                ];
+          expect(captions, <String>['C'], reason: why);
+          expect(
+            <List<String>>[
+              for (final List<TableCellNode> row in table.rows)
+                <String>[
+                  for (final TableCellNode cell in row)
+                    textsOf(cell.blocks).join(),
+                ],
+            ],
+            rows,
+            reason: why,
+          );
+          expect(
+            table.rows.first[1].rowspan,
+            rows.length == 1 ? 1 : rows.length,
+            reason: why,
+          );
+          expect(html.resolvedRestOmitted, rest, reason: why);
+        }
+      }
+    });
+
+    // Mutation: keep every definition group the stop closes (red: an
+    // empty group follows the cut).
+    test('a definition list cut in a term keeps the groups before it', () {
+      for (final (String name, MarkdownOptions base) in _readings) {
+        final HtmlBlockNode html = htmlOf(
+          _parseHtml(
+            '<dl><dt>A</dt><dd>a</dd><dt>B</dt><dd>b</dd></dl>',
+            inlinesCap(base, 2),
+          ),
+        );
+        final DefinitionListNode list =
+            html.resolvedBlocks.single as DefinitionListNode;
+        expect(list.groups, hasLength(1), reason: name);
+        expect(
+          <String>[
+            for (final MarkdownInlineNode node in list.groups.single.term)
+              node.toPlainText(),
+          ].join(),
+          'A',
+          reason: name,
+        );
+        expect(textsOf(list.groups.single.definitions.single), <String>[
+          'a',
+        ], reason: name);
+        expect(html.resolvedRestOmitted, isTrue, reason: name);
+      }
+    });
+
+    // Mutations: report the stop of a split paragraph's or a GFM table
+    // cell's conversion on no node (red: nothing reports the omitted tail
+    // or paragraphs); drop the context carry of the document-wide slug
+    // recompute's rebuilds (red: the rebuilt aligned block loses the rest).
+    test('a split paragraph or table cell cut inside reports the rest', () {
+      const MarkdownEngine engine = MarkdownEngine();
+      MarkdownOptions github(int cap) =>
+          blocksCap(const MarkdownOptions.github(), cap);
+      const String split = 'para <div><p>a</p><p>b</p><p>c</p></div> tail\n';
+      for (final (int cap, List<String> kept) in <(int, List<String>)>[
+        (3, <String>['a']),
+        (5, <String>['a', 'b', 'c']),
+      ]) {
+        final MarkdownDocument doc = engine.parse(split, options: github(cap));
+        expect(doc.blocks, hasLength(2), reason: '$cap');
+        expect(doc.blocks.first.toPlainText().trim(), 'para', reason: '$cap');
+        expect(doc.blocks.first.omissions, isEmpty, reason: '$cap');
+        final AlignedBlockNode aligned = doc.blocks.last as AlignedBlockNode;
+        expect(textsOf(aligned.children), kept, reason: '$cap');
+        expect(aligned.omissions, restOnly, reason: '$cap');
+        expect(_rendered(doc), isNot(contains('tail')), reason: '$cap');
+      }
+      final MarkdownDocument whole = engine.parse(split, options: github(100));
+      for (final MarkdownBlockNode block in whole.blocks) {
+        expect(block.omissions, isEmpty);
+      }
+      expect(_rendered(whole), contains('tail'));
+
+      // An edit above the split block moves its heading's slug; the
+      // paragraph between keeps the split blocks out of the reparse, so the
+      // document-wide slug recompute rebuilds the aligned block it cut.
+      const IncrementalMarkdownParser incremental = IncrementalMarkdownParser();
+      const String before =
+          'x\n\npara <div><h2>A</h2><p>2</p><p>3</p></div> tail\n';
+      const String after = '# A\n\n$before';
+      final IncrementalParseResult first = incremental.parseIncremental(
+        before,
+        options: github(4),
+      );
+      expect(
+        (first.document.blocks.last as AlignedBlockNode).omissions,
+        restOnly,
+      );
+      final IncrementalParseResult edited = incremental.parseIncremental(
+        after,
+        options: github(4),
+        previousResult: first,
+        edit: const MarkdownTextEdit(
+          startOffset: 0,
+          oldEndOffset: 0,
+          newEndOffset: 5,
+        ),
+      );
+      final AlignedBlockNode rebuilt =
+          edited.document.blocks.last as AlignedBlockNode;
+      final AlignedBlockNode full =
+          engine.parse(after, options: github(4)).blocks.last
+              as AlignedBlockNode;
+      expect((rebuilt.children.first as HeadingNode).slug, 'a-1');
+      expect(textsOf(rebuilt.children), <String>['A', '2']);
+      expect(rebuilt.omissions, restOnly);
+      expect(rebuilt.contentHash, full.contentHash);
+
+      const String cellTable = '| h |\n| - |\n| <p>a</p><p>b</p><p>c</p> |\n';
+      final TableNode cut =
+          engine.parse(cellTable, options: github(1)).blocks.single
+              as TableNode;
+      final List<MarkdownBlockNode> cutBlocks = cut.rows.single.single.blocks;
+      expect(textsOf(cutBlocks), <String>['a']);
+      expect(cutBlocks.single.omissions, restOnly);
+      final TableNode fits =
+          engine.parse(cellTable, options: github(3)).blocks.single
+              as TableNode;
+      final List<MarkdownBlockNode> fitBlocks = fits.rows.single.single.blocks;
+      expect(textsOf(fitBlocks), <String>['a', 'b', 'c']);
+      for (final MarkdownBlockNode block in fitBlocks) {
+        expect(block.omissions, isEmpty);
+      }
+    });
+
+    // Mutation: drop the content of a link the budget refuses (red: the
+    // paragraph loses its text).
+    test('a distributed link the budget refuses leaves its content', () {
+      const String source = '<div><a href="https://e.com"><p>x</p></a></div>';
+      ParagraphNode paragraphOf(HtmlBlockNode html) {
+        final MarkdownBlockNode first = html.resolvedBlocks.single;
+        return (first is AlignedBlockNode ? first.children.single : first)
+            as ParagraphNode;
+      }
+
+      for (final (String name, MarkdownOptions base) in _readings) {
+        final HtmlBlockNode cut = htmlOf(
+          _parseHtml(source, inlinesCap(base, 1)),
+        );
+        final ParagraphNode cutParagraph = paragraphOf(cut);
+        expect(cutParagraph.toPlainText(), 'x', reason: name);
+        expect(cutParagraph.children.single, isA<TextNode>(), reason: name);
+        expect(cut.resolvedRestOmitted, isTrue, reason: name);
+        final HtmlBlockNode linked = htmlOf(
+          _parseHtml(source, inlinesCap(base, 2)),
+        );
+        expect(
+          paragraphOf(linked).children.single,
+          isA<LinkNode>(),
+          reason: name,
+        );
+        expect(linked.resolvedRestOmitted, isFalse, reason: name);
+      }
     });
   });
 }

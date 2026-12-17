@@ -527,6 +527,13 @@ final class MarkdownOmission {
   String toString() => 'MarkdownOmission(${kind.name}, count: $count)';
 }
 
+/// Package-internal: the omissions of a node or fragment that ends where
+/// `MarkdownBudgets.maxHtmlBlocks` or `MarkdownBudgets.maxHtmlInlines`
+/// stopped an HTML conversion, as one unmodifiable list.
+const List<MarkdownOmission> htmlBlockRestOmissions = <MarkdownOmission>[
+  MarkdownOmission(kind: MarkdownOmissionKind.htmlBlockRest),
+];
+
 /// Words a host gives an [omission] in place of [MarkdownOmission.notice].
 typedef MarkdownOmissionText = String Function(MarkdownOmission omission);
 
@@ -1471,6 +1478,14 @@ void attachHtmlRunAttachment(
   _htmlRunAttachmentExpando[block] = attachment;
 }
 
+/// Whether [block] is the last block an HTML conversion emitted before a
+/// budget stopped it ([HtmlInheritedContext.restOmitted]); no lookup runs
+/// while no context was ever written.
+@pragma('vm:prefer-inline')
+bool _carriesHtmlBlockRest(MarkdownBlockNode block) =>
+    _anyInheritedContextWritten &&
+    (htmlInheritedContextOf(block)?.restOmitted ?? false);
+
 @pragma('vm:prefer-inline')
 bool _sameHtmlInheritedContext(MarkdownBlockNode a, MarkdownBlockNode b) {
   if (!_anyInheritedContextWritten) {
@@ -1634,8 +1649,14 @@ sealed class MarkdownBlockNode {
   /// A [TableNode] reports its omitted rows, then its omitted columns; a
   /// [ListNode] its omitted items; a [FrontmatterNode] its omitted entries.
   /// An [HtmlBlockNode] answers from its resolved fragment, resolving it as
-  /// [HtmlBlockNode.resolvedBlocks] does. The list is unmodifiable.
-  List<MarkdownOmission> get omissions => const <MarkdownOmission>[];
+  /// [HtmlBlockNode.resolvedBlocks] does. A block of any kind that is the
+  /// last block an HTML conversion under `MarkdownOptions.resolveHtml`
+  /// emitted before `MarkdownBudgets.maxHtmlBlocks` or
+  /// `MarkdownBudgets.maxHtmlInlines` stopped it ends its list with
+  /// [MarkdownOmissionKind.htmlBlockRest]. The list is unmodifiable.
+  List<MarkdownOmission> get omissions => _carriesHtmlBlockRest(this)
+      ? htmlBlockRestOmissions
+      : const <MarkdownOmission>[];
 
   /// Extracts normalized plain text representation of this block.
   String toPlainText();
@@ -2487,16 +2508,22 @@ final class ListNode extends MarkdownBlockNode {
   int get omittedItemCount => _omittedItemCount;
 
   /// One [MarkdownOmissionKind.htmlListItems] omission when
-  /// [omittedItemCount] is not `0`.
+  /// [omittedItemCount] is not `0`, then the HTML conversion's rest when
+  /// this list carries it.
   @override
-  List<MarkdownOmission> get omissions => _omittedItemCount == 0
-      ? const <MarkdownOmission>[]
-      : List<MarkdownOmission>.unmodifiable(<MarkdownOmission>[
-          MarkdownOmission(
-            kind: MarkdownOmissionKind.htmlListItems,
-            count: _omittedItemCount,
-          ),
-        ]);
+  List<MarkdownOmission> get omissions {
+    final bool rest = _carriesHtmlBlockRest(this);
+    if (_omittedItemCount == 0) {
+      return rest ? htmlBlockRestOmissions : const <MarkdownOmission>[];
+    }
+    return List<MarkdownOmission>.unmodifiable(<MarkdownOmission>[
+      MarkdownOmission(
+        kind: MarkdownOmissionKind.htmlListItems,
+        count: _omittedItemCount,
+      ),
+      if (rest) htmlBlockRestOmissions.single,
+    ]);
+  }
 
   /// Ordered items belonging to this list.
   List<ListItemNode> get items {
@@ -2940,12 +2967,14 @@ final class TableNode extends MarkdownBlockNode {
   /// and the slots a `rowspan` from an earlier row covers, less the cap.
   int get omittedColumnCount => _omissions.columns;
 
-  /// The omitted rows, then the omitted columns, each when not `0`.
+  /// The omitted rows, then the omitted columns, each when not `0`, then
+  /// the HTML conversion's rest when this table carries it.
   @override
   List<MarkdownOmission> get omissions {
     final _TableOmissions counts = _omissions;
+    final bool rest = _carriesHtmlBlockRest(this);
     if (counts.rows == 0 && counts.columns == 0) {
-      return const <MarkdownOmission>[];
+      return rest ? htmlBlockRestOmissions : const <MarkdownOmission>[];
     }
     return List<MarkdownOmission>.unmodifiable(<MarkdownOmission>[
       if (counts.rows != 0)
@@ -2958,6 +2987,7 @@ final class TableNode extends MarkdownBlockNode {
           kind: MarkdownOmissionKind.htmlTableColumns,
           count: counts.columns,
         ),
+      if (rest) htmlBlockRestOmissions.single,
     ]);
   }
 
@@ -3682,10 +3712,27 @@ final class HtmlBlockNode extends MarkdownBlockNode {
   List<MarkdownBlockNode> get resolvedBlocks => _resolveFragment().blocks;
 
   /// What the limits left out of this block's resolved fragment, resolving
-  /// it as [resolvedBlocks] does.
+  /// it as [resolvedBlocks] does: [MarkdownOmissionKind.htmlBlockRest] when
+  /// [resolvedRestOmitted] is `true`.
+  ///
+  /// Under `MarkdownOptions.resolveHtml` the last of [resolvedBlocks]
+  /// carries the same rest in its own [MarkdownBlockNode.omissions]. A
+  /// consumer that draws [resolvedBlocks] reads the rest there, and one that
+  /// draws this block whole reads it here, so the rest is drawn once.
   @override
-  List<MarkdownOmission> get omissions =>
-      omissionsOfFragment(_resolveFragment());
+  List<MarkdownOmission> get omissions => _carriesHtmlBlockRest(this)
+      ? htmlBlockRestOmissions
+      : omissionsOfFragment(_resolveFragment());
+
+  /// Whether `MarkdownBudgets.maxHtmlBlocks` or
+  /// `MarkdownBudgets.maxHtmlInlines` stopped the conversion of [literal],
+  /// resolving it as [resolvedBlocks] does.
+  ///
+  /// When `true`, [resolvedBlocks] hold the part of the HTML before the
+  /// first node a budget refused, in document order, and the rest is
+  /// omitted. It is `false` when the budgets ran out exactly at the last
+  /// node, or when only white space or comments followed it.
+  bool get resolvedRestOmitted => _resolveFragment().restOmitted;
 
   ResolvedHtmlFragment _resolveFragment() {
     final ResolvedHtmlFragment? pre = _preResolved;

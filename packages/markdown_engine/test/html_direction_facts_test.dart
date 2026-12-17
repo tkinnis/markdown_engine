@@ -1370,6 +1370,7 @@ void main() {
           ]),
           hasHeadings: true,
           headingBindings: const <({HtmlElement element, List<int> path})>[],
+          restOmitted: false,
         ),
       );
       final ({
@@ -1666,6 +1667,7 @@ void main() {
           ]),
           hasHeadings: true,
           headingBindings: const <({HtmlElement element, List<int> path})>[],
+          restOmitted: false,
         ),
       );
       final ({
@@ -1713,6 +1715,7 @@ void main() {
         ]),
         hasHeadings: true,
         headingBindings: const <({HtmlElement element, List<int> path})>[],
+        restOmitted: false,
       );
       for (final MarkdownOptions options in const <MarkdownOptions>[
         MarkdownOptions(),
