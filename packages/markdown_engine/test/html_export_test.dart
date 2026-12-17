@@ -303,8 +303,9 @@ void main() {
         'a <span id="user-content-x">i</span>\n\n<div id="user-content-x">b</div>\n',
         'doc-',
       );
-      // Inline ids carry the parse-time segment, which the prefix replaces.
-      expect(out, contains('<span id="doc-x">'));
+      // An author id is written as the author wrote it after the prefix, in
+      // a paragraph as in an HTML block.
+      expect(out, contains('<span id="doc-user-content-x">'));
       expect(out, contains('<div id="doc-user-content-x">'));
     });
 

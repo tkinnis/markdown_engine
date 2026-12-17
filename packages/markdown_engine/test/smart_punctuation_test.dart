@@ -52,7 +52,7 @@ void main() {
                 'srcset="d.png"><img src="a.png"></picture>\'s',
             githubSmart,
             '<p><picture><source media="(prefers-color-scheme: dark)" '
-                'srcset="d.png"><img src="a.png" alt=""></picture>’s</p>\n',
+                'srcset="d.png"><img src="a.png"></picture>’s</p>\n',
           ),
         ];
     for (final (String source, MarkdownOptions options, String html) in cases) {

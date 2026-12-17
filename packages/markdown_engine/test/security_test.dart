@@ -141,13 +141,13 @@ void main() {
           MarkdownBudgets.defaultMaxHtmlInlineDepth,
         );
         final String html = doc.toHtml();
-        // The 64 unclosed keys, the keys of the 21 `<b><i><kbd>` groups
-        // that fit beside the open link (21 x 3 + 1 = 64 levels), and the 64
-        // of the 200 bare keys (`<kbd/>` at depth 64 is non-void under html5).
-        expect('<kbd>'.allMatches(html), hasLength(64 + 21 + 64));
-        // The 300 anchors of the HTML block (`<a id="k"/>` at depth 64 is
-        // non-void under html5).
-        expect(RegExp('<a id=').allMatches(html), hasLength(300));
+        // Past the bound an element is not drawn, but the export keeps its
+        // tags: the 200 unclosed keys, the keys of the 50 `<b><i><kbd>`
+        // groups, the 200 bare keys and the `<kbd/>` past 64 bold elements.
+        expect('<kbd>'.allMatches(html), hasLength(200 + 50 + 200 + 1));
+        // The 300 anchors of the HTML block and the `<a id="k"/>` past 64
+        // bold elements.
+        expect(RegExp('<a id=').allMatches(html), hasLength(300 + 1));
         // One picture of the 200 holds the image; the rest give none.
         expect('<img'.allMatches(html), hasLength(1));
         expect('<br>'.allMatches(html), hasLength(300));

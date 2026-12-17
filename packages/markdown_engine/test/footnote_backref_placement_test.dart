@@ -446,8 +446,8 @@ void main() {
             options: MarkdownOptions.github(),
             expectedPlacement: FootnoteBackrefPlacement.joinLastParagraph,
             expectedLiInner:
-                '<p><img src="a.png" alt="" align="left" />'
-                '<img src="b.png" alt="" align="right" /> $_backref1</p>\n',
+                '<p><img align="left" src="a.png">'
+                '<img align="right" src="b.png"> $_backref1</p>\n',
           ),
           (
             label: 'standalone Type 7 HTML img block (default)',

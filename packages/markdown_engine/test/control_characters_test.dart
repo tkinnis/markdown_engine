@@ -406,7 +406,8 @@ void main() {
         expect(image.destination, 'https://example.com/${r}i.png');
         final String html = doc.toHtml();
         final Map<String, String> a = attributesOf(html, 'a');
-        expect(Uri.decodeFull(a['href']!), 'https://example.com/${r}x');
+        // The href is written as GitHub writes it, U+FFFD unescaped.
+        expect(a['href'], 'https://example.com/${r}x');
         expect(a['id'], 'user-content-i${r}d');
         expect(a['name'], 'user-content-n${r}m');
         expect(
@@ -444,7 +445,7 @@ void main() {
           );
           final String delHtml = del.toHtml();
           final Map<String, String> inlineA = attributesOf(delHtml, 'a');
-          expect(Uri.decodeFull(inlineA['href']!), 'https://example.com/${r}x');
+          expect(inlineA['href'], 'https://example.com/${r}x');
           expect(inlineA['id'], 'user-content-a${r}b');
           expect(inlineA['name'], 'user-content-a${r}c');
           expect(
