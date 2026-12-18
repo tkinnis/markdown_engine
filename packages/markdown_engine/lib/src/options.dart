@@ -125,17 +125,18 @@ enum MarkdownHtmlTagSet {
   /// at the fragment root is its own paragraph.
   github,
 
-  /// [github]'s allowlist plus the phrasing tags `<abbr>`, `<cite>`, `<dfn>`,
-  /// `<mark>`, `<small>` and `<u>`, a table's `<caption>`, `<center>`,
-  /// `<figure>` and `<figcaption>`. In paragraphs, headings and table cells the
-  /// phrasing tags stay tag pairs, as with `resolveHtml` off. When an HTML
-  /// block is resolved into blocks, each of them resolves as it does with
-  /// `resolveHtml` off, and a table's first `<caption>` becomes a centred
-  /// paragraph directly before the table. Attribute, URL and dangerous-element
-  /// rules are those of [github]. An `id` on a kept phrasing tag is an anchor
-  /// target; in a paragraph, heading or table cell the HTML export writes it as
-  /// an empty `<a id>` before the tag, or as an empty `<span id>` inside a
-  /// link, where an `<a>` cannot nest. An `id` on a `<caption>` is not written.
+  /// [github]'s allowlist plus the phrasing tags `<abbr>`, `<bdi>`, `<bdo>`,
+  /// `<cite>`, `<dfn>`, `<mark>`, `<small>` and `<u>`, a table's `<caption>`,
+  /// `<center>`, `<figure>` and `<figcaption>`. In paragraphs, headings and
+  /// table cells the phrasing tags stay tag pairs, as with `resolveHtml` off.
+  /// When an HTML block is resolved into blocks, each of them resolves as it
+  /// does with `resolveHtml` off, and a table's first `<caption>` becomes a
+  /// centred paragraph directly before the table. Attribute, URL and
+  /// dangerous-element rules are those of [github]. An `id` on a kept phrasing
+  /// tag is an anchor target; in a paragraph, heading or table cell the HTML
+  /// export writes it as an empty `<a id>` before the tag, or as an empty
+  /// `<span id>` inside a link, where an `<a>` cannot nest. An `id` on a
+  /// `<caption>` is not written.
   engine,
 }
 

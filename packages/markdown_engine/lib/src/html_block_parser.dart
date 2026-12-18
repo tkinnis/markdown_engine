@@ -3650,13 +3650,6 @@ final class _HtmlAstBuilder {
   TableAlignment _elemAlignment(HtmlElement element) =>
       _extractAlignment(element, resolveHtml: _resolveHtml);
 
-  /// The direction the `dir` of [element] gives ([parseHtmlDirValue]),
-  /// [HtmlDirection.none] when it has no attribute: the converter's one
-  /// reading of `dir`.
-  HtmlDirection _elemDirection(HtmlElement element) => element.attrs.isEmpty
-      ? HtmlDirection.none
-      : parseHtmlDirValue(element.attr('dir') ?? '');
-
   /// The direction a block home records for [element]: its `dir` under
   /// `resolveHtml`, and none with `resolveHtml` off, which records no
   /// direction.
@@ -3758,9 +3751,15 @@ final class _HtmlAstBuilder {
     return false;
   }
 
+  /// Whether an active wrapper is an element whose content GitHub reads
+  /// with no autolinks and no math. A [HtmlWrapperKind.span] entry is none:
+  /// the one an `<a>` with no link adds for its direction alone stands for
+  /// no link.
   bool _hasActiveSkipTagWrapper() {
     for (int i = 0; i < _activeWrappers.length; i++) {
-      if (githubAutolinkSkipTags.contains(_activeWrappers[i].tagName)) {
+      final HtmlWrapperEntry entry = _activeWrappers[i];
+      if (entry.kind != HtmlWrapperKind.span &&
+          githubAutolinkSkipTags.contains(entry.tagName)) {
         return true;
       }
     }
@@ -3784,10 +3783,18 @@ final class _HtmlAstBuilder {
       !skipMath &&
       !_hasActiveSkipTagWrapper();
 
+  /// The entry [elem] adds to the active wrappers while the blocks it holds
+  /// convert, and the anchor it gives them.
+  ///
+  /// Under `resolveHtml` every entry records the element's `dir`, and an
+  /// `<a>` with a valid `dir` and no link, which adds no link entry, adds a
+  /// [HtmlWrapperKind.span] entry, so the blocks it is distributed over keep
+  /// its direction.
   ({HtmlWrapperEntry? entry, String? anchorId}) _wrapperInfoFor(
     HtmlElement elem,
   ) {
     final String tag = _nameOf(elem);
+    final HtmlDirection direction = _blockDirection(elem);
     if (tag == 'a') {
       final String? id = _resolveHtml ? _extractCleanId(elem) : null;
       final String? name = _resolveHtml ? _extractCleanName(elem) : null;
@@ -3799,15 +3806,22 @@ final class _HtmlAstBuilder {
         anchorId: id,
         anchorName: name,
       );
-      final HtmlWrapperEntry? entry = linkCtx == null
-          ? null
-          : HtmlWrapperEntry(
+      final HtmlWrapperEntry? entry = linkCtx != null
+          ? HtmlWrapperEntry(
               kind: HtmlWrapperKind.link,
               tagName: 'a',
               destination: linkCtx.destination,
               title: linkCtx.title,
               isBlocked: linkCtx.isBlocked,
-            );
+              direction: direction,
+            )
+          : direction != HtmlDirection.none
+          ? HtmlWrapperEntry(
+              kind: HtmlWrapperKind.span,
+              tagName: 'a',
+              direction: direction,
+            )
+          : null;
       return (entry: entry, anchorId: anchorId);
     }
     final String? anchorId = _resolveHtml ? _extractCleanId(elem) : null;
@@ -3825,7 +3839,12 @@ final class _HtmlAstBuilder {
         ? _cleanAttrText(elem.attr('title'))
         : null;
     return (
-      entry: HtmlWrapperEntry(kind: kind, tagName: tag, title: title),
+      entry: HtmlWrapperEntry(
+        kind: kind,
+        tagName: tag,
+        title: title,
+        direction: direction,
+      ),
       anchorId: anchorId,
     );
   }
@@ -8378,14 +8397,32 @@ final class _HtmlAstBuilder {
       return;
     }
 
+    // The direction scope tokens around the node or nodes the element
+    // becomes, which take two inline slots beside the element's own.
+    final (RawHtmlInlineNode, RawHtmlInlineNode)? scope = _inlineScopeOf(
+      node,
+      tag,
+    );
+    final int scopeSlots = scope == null ? 0 : 2;
+
     if (tag == 'code' || (_resolveHtml && tag == 'tt')) {
       final SourceSpan codeSpan = _spanForElement(node);
       if (_containsOnlySimpleCodeChildren(node.children)) {
-        if (!_admitInline()) {
+        if (!_admitInline(1 + scopeSlots)) {
           return;
         }
         final String codeText = _extractCodeLiteral(node.children);
         final CodeSpanNode span = CodeSpanNode(codeText, span: codeSpan);
+        if (scope != null) {
+          _emitScoped(
+            scope,
+            <MarkdownInlineNode>[span],
+            out: out,
+            activeLink: activeLink,
+            span: codeSpan,
+          );
+          return;
+        }
         out.add(
           activeLink == null
               ? span
@@ -8395,7 +8432,7 @@ final class _HtmlAstBuilder {
         );
       } else {
         // The raw tag pair takes its two slots before the first child.
-        final int container = _openContainer(2);
+        final int container = _openContainer(2 + scopeSlots);
         final List<MarkdownInlineNode> inner = <MarkdownInlineNode>[];
         for (final HtmlNode child in _coalesceHtmlTextNodes(node.children)) {
           if (_stopped) {
@@ -8411,13 +8448,25 @@ final class _HtmlAstBuilder {
         }
         if (_keepInlineContainer(
           _closeContainer(container),
-          2,
+          2 + scopeSlots,
           hasContent: inner.isNotEmpty,
         )) {
-          out
-            ..add(RawHtmlInlineNode('<$tag>', span: codeSpan))
-            ..addAll(inner)
-            ..add(RawHtmlInlineNode('</$tag>', span: codeSpan));
+          final List<MarkdownInlineNode> pair = <MarkdownInlineNode>[
+            RawHtmlInlineNode('<$tag>', span: codeSpan),
+            ...inner,
+            RawHtmlInlineNode('</$tag>', span: codeSpan),
+          ];
+          if (scope == null) {
+            out.addAll(pair);
+          } else {
+            _emitScoped(
+              scope,
+              pair,
+              out: out,
+              activeLink: null,
+              span: codeSpan,
+            );
+          }
         }
       }
       return;
@@ -8441,7 +8490,8 @@ final class _HtmlAstBuilder {
         // content.
         final bool ownsNode =
             ownLink != null || namesAnchor || activeLink != null;
-        final int? container = ownsNode ? _openContainer(1) : null;
+        final int slots = (ownsNode ? 1 : 0) + scopeSlots;
+        final int? container = slots == 0 ? null : _openContainer(slots);
         final List<MarkdownInlineNode> inner = <MarkdownInlineNode>[];
         for (final HtmlNode child in _coalesceHtmlTextNodes(node.children)) {
           if (_stopped) {
@@ -8461,28 +8511,39 @@ final class _HtmlAstBuilder {
         }
         if (!_keepInlineContainer(
           _closeContainer(container),
-          1,
+          slots,
           hasContent: inner.isNotEmpty,
           keptEmpty: namesAnchor,
         )) {
           return;
         }
-        if (ownLink != null && !ownLink.isBlocked) {
-          out.add(_buildHtmlLinkNode(ownLink, inner, span: aSpan));
+        final MarkdownInlineNode? built;
+        if (!ownsNode) {
+          built = null;
+        } else if (ownLink != null && !ownLink.isBlocked) {
+          built = _buildHtmlLinkNode(ownLink, inner, span: aSpan);
         } else if (namesAnchor) {
-          out.add(
-            createFrozenAnchorInlineNode(
-              id: id ?? name!,
-              name: name,
-              children: _freezeInlines(inner),
-              hasExplicitId: id != null,
-              span: aSpan,
-            ),
+          built = createFrozenAnchorInlineNode(
+            id: id ?? name!,
+            name: name,
+            children: _freezeInlines(inner),
+            hasExplicitId: id != null,
+            span: aSpan,
           );
         } else {
-          out.add(
-            _buildHtmlLinkNode(ownLink ?? activeLink!, inner, span: aSpan),
+          built = _buildHtmlLinkNode(
+            ownLink ?? activeLink!,
+            inner,
+            span: aSpan,
           );
+        }
+        final List<MarkdownInlineNode> nodes = built == null
+            ? inner
+            : <MarkdownInlineNode>[built];
+        if (scope == null) {
+          out.addAll(nodes);
+        } else {
+          _emitScoped(scope, nodes, out: out, activeLink: null, span: aSpan);
         }
         return;
       }
@@ -8491,7 +8552,8 @@ final class _HtmlAstBuilder {
         return;
       }
       final _HtmlLinkContext? linkCtx = _extractLinkContext(node) ?? activeLink;
-      final int? container = linkCtx == null ? null : _openContainer(1);
+      final int slots = (linkCtx == null ? 0 : 1) + scopeSlots;
+      final int? container = slots == 0 ? null : _openContainer(slots);
       final List<MarkdownInlineNode> inner = <MarkdownInlineNode>[];
       for (final HtmlNode child in node.children) {
         if (_stopped) {
@@ -8510,10 +8572,19 @@ final class _HtmlAstBuilder {
       }
       if (_keepInlineContainer(
         _closeContainer(container),
-        1,
+        slots,
         hasContent: inner.isNotEmpty,
       )) {
-        out.add(_buildHtmlLinkNode(linkCtx!, inner, span: aSpan));
+        final List<MarkdownInlineNode> nodes = linkCtx == null
+            ? inner
+            : <MarkdownInlineNode>[
+                _buildHtmlLinkNode(linkCtx, inner, span: aSpan),
+              ];
+        if (scope == null) {
+          out.addAll(nodes);
+        } else {
+          _emitScoped(scope, nodes, out: out, activeLink: null, span: aSpan);
+        }
       }
       return;
     }
@@ -8568,7 +8639,8 @@ final class _HtmlAstBuilder {
         return;
       }
     }
-    final int? container = slots == 0 ? null : _openContainer(slots);
+    final int total = slots + scopeSlots;
+    final int? container = total == 0 ? null : _openContainer(total);
     final List<MarkdownInlineNode> children = <MarkdownInlineNode>[];
     for (final HtmlNode child in _coalesceHtmlTextNodes(node.children)) {
       if (_stopped) {
@@ -8596,11 +8668,29 @@ final class _HtmlAstBuilder {
       }
       return;
     }
+    if (slots == 0) {
+      // Content that stands alone inside its scope, which is kept with no
+      // content only as the raw tag pairs are.
+      if (_keepInlineContainer(
+        _closeContainer(container),
+        scopeSlots,
+        hasContent: children.isNotEmpty,
+      )) {
+        _emitScoped(
+          scope!,
+          children,
+          out: out,
+          activeLink: activeLink,
+          span: elemSpan,
+        );
+      }
+      return;
+    }
     // A `kbd`, a titled `abbr` and a `q` are kept with no content.
     final bool keptEmpty = tag == 'kbd' || tag == 'abbr' || tag == 'q';
     if (!_keepInlineContainer(
       _closeContainer(container),
-      slots,
+      total,
       hasContent: children.isNotEmpty,
       keptEmpty: keptEmpty,
     )) {
@@ -8611,84 +8701,135 @@ final class _HtmlAstBuilder {
       return;
     }
     final List<MarkdownInlineNode> frozen = _freezeInlines(children);
-    switch (tag) {
-      case 'kbd':
-        _wrapOrAddInline(
-          createFrozenKbdInlineNode(children: frozen, span: elemSpan),
-          out: out,
-          activeLink: activeLink,
-        );
-      case 'abbr':
-        _wrapOrAddInline(
-          createFrozenAbbrInlineNode(
-            title: abbrTitle,
-            children: frozen,
-            span: elemSpan,
-          ),
-          out: out,
-          activeLink: activeLink,
-        );
-      case 'strong':
-      case 'b':
-        _wrapOrAddInline(
-          createFrozenStrongNode(
-            children: frozen,
-            delimiter: '**',
-            span: elemSpan,
-          ),
-          out: out,
-          activeLink: activeLink,
-        );
-      case 'em':
-      case 'i':
-      case 'cite':
-      case 'dfn':
-        _wrapOrAddInline(
-          createFrozenEmphasisNode(
-            children: frozen,
-            delimiter: '*',
-            span: elemSpan,
-          ),
-          out: out,
-          activeLink: activeLink,
-        );
-      case 'del':
-      case 's':
-      case 'strike':
-        _wrapOrAddInline(
-          createFrozenStrikethroughNode(children: frozen, span: elemSpan),
-          out: out,
-          activeLink: activeLink,
-        );
-      case 'mark':
-        _wrapOrAddInline(
-          createFrozenHighlightNode(children: frozen, span: elemSpan),
-          out: out,
-          activeLink: activeLink,
-        );
-      case 'sub':
-        _wrapOrAddInline(
-          createFrozenSubscriptNode(children: frozen, span: elemSpan),
-          out: out,
-          activeLink: activeLink,
-        );
-      case 'sup':
-        _wrapOrAddInline(
-          createFrozenSuperscriptNode(children: frozen, span: elemSpan),
-          out: out,
-          activeLink: activeLink,
-        );
-      default:
-        // `u`, `ins`, `small`, `q`, `samp` and `var`.
-        _emitRawTagPair(
-          open: '<$tag>',
-          close: '</$tag>',
-          children: frozen,
-          out: out,
-          activeLink: activeLink,
-          span: elemSpan,
-        );
+    final MarkdownInlineNode? converted = switch (tag) {
+      'kbd' => createFrozenKbdInlineNode(children: frozen, span: elemSpan),
+      'abbr' => createFrozenAbbrInlineNode(
+        title: abbrTitle,
+        children: frozen,
+        span: elemSpan,
+      ),
+      'strong' || 'b' => createFrozenStrongNode(
+        children: frozen,
+        delimiter: '**',
+        span: elemSpan,
+      ),
+      'em' || 'i' || 'cite' || 'dfn' => createFrozenEmphasisNode(
+        children: frozen,
+        delimiter: '*',
+        span: elemSpan,
+      ),
+      'del' || 's' || 'strike' => createFrozenStrikethroughNode(
+        children: frozen,
+        span: elemSpan,
+      ),
+      'mark' => createFrozenHighlightNode(children: frozen, span: elemSpan),
+      'sub' => createFrozenSubscriptNode(children: frozen, span: elemSpan),
+      'sup' => createFrozenSuperscriptNode(children: frozen, span: elemSpan),
+      // `u`, `ins`, `small`, `q`, `samp` and `var`, written as a raw tag
+      // pair.
+      _ => null,
+    };
+    if (scope != null) {
+      _emitScoped(
+        scope,
+        converted == null
+            ? <MarkdownInlineNode>[
+                RawHtmlInlineNode('<$tag>', span: elemSpan),
+                ...frozen,
+                RawHtmlInlineNode('</$tag>', span: elemSpan),
+              ]
+            : <MarkdownInlineNode>[converted],
+        out: out,
+        activeLink: activeLink,
+        span: elemSpan,
+      );
+    } else if (converted != null) {
+      _wrapOrAddInline(converted, out: out, activeLink: activeLink);
+    } else {
+      _emitRawTagPair(
+        open: '<$tag>',
+        close: '</$tag>',
+        children: frozen,
+        out: out,
+        activeLink: activeLink,
+        span: elemSpan,
+      );
     }
+  }
+
+  /// The direction scope tokens of the inline element [node], named [tag]
+  /// ([_htmlDirectionScopeTokens]), or `null` when it is no scope.
+  ///
+  /// A `bdi` or `bdo` is a scope wherever the walk meets it, which is
+  /// wherever it is kept: under `resolveHtml` the sanitizer removes it
+  /// outside the engine tag set, and with `resolveHtml` off the tag set is
+  /// not read. Any other element is a scope when its `dir` is valid and it
+  /// is kept: under `resolveHtml` every element the walk meets is, and with
+  /// `resolveHtml` off, an element the engine tag set keeps, which are the
+  /// tags a paragraph keeps in that mode.
+  ///
+  /// The tokens take the element's lines, as every inline does, which an
+  /// inline build replaces with its holder's ([_inlineLines]).
+  (RawHtmlInlineNode, RawHtmlInlineNode)? _inlineScopeOf(
+    HtmlElement node,
+    String tag,
+  ) {
+    final HtmlDirection direction = _elemDirection(node);
+    final String? ownOpenTag;
+    if (_isOwnDirectionScope(tag)) {
+      ownOpenTag = _resolveHtml
+          ? _formatSanitizedOpenBlockTag(
+              tag,
+              node.attrs,
+              options: options,
+              controlFree: controlFree,
+              omitId: true,
+            )
+          : direction == HtmlDirection.none
+          ? '<$tag>'
+          : '<$tag dir="${direction.name}">';
+    } else if (direction == HtmlDirection.none ||
+        (!_resolveHtml &&
+            !isResolvedHtmlTagAllowed(tag, MarkdownHtmlTagSet.engine))) {
+      return null;
+    } else {
+      ownOpenTag = null;
+    }
+    final int start = node.literalStart;
+    final int startTagEnd = node._startTagEnd;
+    final int end = node.literalEnd;
+    final int endTagStart = node._endTagStart;
+    final int startLine = node.startLineDelta;
+    final int endLine = node.endLineDelta;
+    return _htmlDirectionScopeTokens(
+      tag,
+      direction,
+      openSpan: _spanForLiteralRange(start, startTagEnd, startLine, endLine),
+      closeSpan: _spanForLiteralRange(
+        endTagStart >= 0 ? endTagStart : end,
+        end,
+        startLine,
+        endLine,
+      ),
+      ownOpenTag: ownOpenTag,
+    );
+  }
+
+  /// Adds [nodes] inside the direction [scope] tokens to [out], all inside
+  /// [activeLink] when there is one.
+  void _emitScoped(
+    (RawHtmlInlineNode, RawHtmlInlineNode) scope,
+    List<MarkdownInlineNode> nodes, {
+    required List<MarkdownInlineNode> out,
+    required _HtmlLinkContext? activeLink,
+    required SourceSpan span,
+  }) {
+    _wrapOrAddInlines(
+      <MarkdownInlineNode>[scope.$1, ...nodes, scope.$2],
+      out: out,
+      activeLink: activeLink,
+      span: span,
+    );
   }
 
   /// The converter's one drawn-inline walker, reset before each inline list
@@ -17971,6 +18112,56 @@ final List<String?> _openBlockPhrasingOpens = <String?>[
     _openBlockPhrasingTags.contains(tag.tagName) ? '<${tag.tagName}>' : null,
 ];
 
+/// The direction the `dir` of [element] gives ([parseHtmlDirValue]),
+/// [HtmlDirection.none] when it has no attribute: the converter's one
+/// reading of `dir`, which reads no attribute of an element that has none.
+HtmlDirection _elemDirection(HtmlElement element) => element.attrs.isEmpty
+    ? HtmlDirection.none
+    : parseHtmlDirValue(element.attr('dir') ?? '');
+
+/// Whether [tag] names an element that is its own direction scope: a kept
+/// `bdi` or `bdo`.
+bool _isOwnDirectionScope(String tag) => tag == 'bdi' || tag == 'bdo';
+
+/// The open scope token of each [HtmlDirection] other than none, by index.
+const List<String> _directionScopeOpens = <String>[
+  '',
+  '<span dir="ltr">',
+  '<span dir="rtl">',
+  '<span dir="auto">',
+];
+
+/// The pair of direction scope tokens both converter walks write around the
+/// converted content of an inline element [tag] whose `dir` gives
+/// [direction], or around the content of a kept `bdi` or `bdo`.
+///
+/// A `bdi` or `bdo` is its own scope: its tokens are [ownOpenTag], the
+/// element's sanitized start tag, and its end tag. Any other element is
+/// scoped by `<span dir="…">`, the [direction] keyword in lower case, and
+/// `</span>` around the node it converts to, which is unchanged. The open
+/// token spans [openSpan], the start tag it stands for; the close token
+/// spans [closeSpan], the end tag, or the zero-length span at the element's
+/// end when it has none.
+(RawHtmlInlineNode open, RawHtmlInlineNode close) _htmlDirectionScopeTokens(
+  String tag,
+  HtmlDirection direction, {
+  required SourceSpan openSpan,
+  required SourceSpan closeSpan,
+  String? ownOpenTag,
+}) {
+  if (_isOwnDirectionScope(tag)) {
+    return (
+      RawHtmlInlineNode(ownOpenTag ?? '<$tag>', span: openSpan),
+      RawHtmlInlineNode('</$tag>', span: closeSpan),
+    );
+  }
+  assert(direction != HtmlDirection.none, 'an element with no dir is no scope');
+  return (
+    RawHtmlInlineNode(_directionScopeOpens[direction.index], span: openSpan),
+    RawHtmlInlineNode('</span>', span: closeSpan),
+  );
+}
+
 /// Phrasing tags mapped back as flat `RawHtmlInlineNode` pairs in open
 /// blocks, each an element of the element model ([_HtmlTag]).
 const Set<String> _openBlockPhrasingTags = <String>{
@@ -17990,8 +18181,6 @@ const Set<String> _openBlockPhrasingTags = <String>{
   'var',
   'q',
   'span',
-  'bdi',
-  'bdo',
   'ruby',
   'rt',
   'rp',
@@ -18592,6 +18781,36 @@ void _mapOpenBlockNodes(
     return null;
   }
 
+  // Adds [nodes], the conversion of the element [node] named [tag], to
+  // [target], inside direction scope tokens when its `dir` is valid.
+  void addScoped(
+    HtmlElement node,
+    String tag,
+    List<MarkdownInlineNode> nodes,
+    List<MarkdownInlineNode> target,
+  ) {
+    final HtmlDirection direction = _elemDirection(node);
+    if (direction == HtmlDirection.none) {
+      target.addAll(nodes);
+      return;
+    }
+    final (
+      RawHtmlInlineNode open,
+      RawHtmlInlineNode close,
+    ) = _htmlDirectionScopeTokens(
+      tag,
+      direction,
+      openSpan: spanOf(node.literalStart, node._startTagEnd),
+      closeSpan: node._endTagStart >= 0
+          ? spanOf(node._endTagStart, node.literalEnd)
+          : spanOf(node.literalEnd, node.literalEnd),
+    );
+    target
+      ..add(open)
+      ..addAll(nodes)
+      ..add(close);
+  }
+
   void walkList(List<HtmlNode> list, List<MarkdownInlineNode> target) {
     for (int i = 0; i < list.length; i++) {
       final HtmlNode node = list[i];
@@ -18835,60 +19054,62 @@ void _mapOpenBlockNodes(
             final List<MarkdownInlineNode> frozen = ch.isEmpty
                 ? emptyFrozenInlineList
                 : _freezeInlines(ch);
+            final MarkdownInlineNode? built;
             if (hasHref && !isBlocked) {
-              if (frozen.isNotEmpty || hasAnchor) {
-                target.add(
-                  createFrozenLinkNode(
-                    destination: trimmedHref,
-                    title: title,
-                    children: frozen,
-                    isAutolink: false,
-                    anchorId: anchorId,
-                    anchorName: anchorName,
-                    span: elemSpan,
-                  ),
-                );
-              }
+              built = frozen.isNotEmpty || hasAnchor
+                  ? createFrozenLinkNode(
+                      destination: trimmedHref,
+                      title: title,
+                      children: frozen,
+                      isAutolink: false,
+                      anchorId: anchorId,
+                      anchorName: anchorName,
+                      span: elemSpan,
+                    )
+                  : null;
             } else if (hasAnchor) {
-              target.add(
-                createFrozenAnchorInlineNode(
-                  id: anchorId ?? anchorName!,
-                  name: anchorName,
-                  children: frozen,
-                  hasExplicitId: anchorId != null,
-                  span: elemSpan,
-                ),
+              built = createFrozenAnchorInlineNode(
+                id: anchorId ?? anchorName!,
+                name: anchorName,
+                children: frozen,
+                hasExplicitId: anchorId != null,
+                span: elemSpan,
               );
             } else if (hasHref && isBlocked) {
-              if (frozen.isNotEmpty) {
-                target.add(
-                  createBlockedLinkNode(
-                    title: title,
-                    children: frozen,
-                    isAutolink: false,
-                    anchorId: null,
-                    anchorName: null,
-                    span: elemSpan,
-                    frozen: true,
-                  ),
-                );
-              }
+              built = frozen.isNotEmpty
+                  ? createBlockedLinkNode(
+                      title: title,
+                      children: frozen,
+                      isAutolink: false,
+                      anchorId: null,
+                      anchorName: null,
+                      span: elemSpan,
+                      frozen: true,
+                    )
+                  : null;
             } else {
-              target.addAll(ch);
+              // Content that stands alone.
+              if (ch.isNotEmpty) {
+                addScoped(node, 'a', ch, target);
+              }
+              continue;
+            }
+            if (built != null) {
+              addScoped(node, 'a', <MarkdownInlineNode>[built], target);
             }
             continue;
           }
           if (tag == _HtmlTag.kbd) {
             final List<MarkdownInlineNode> ch = <MarkdownInlineNode>[];
             walkList(node.children, ch);
-            target.add(
+            addScoped(node, 'kbd', <MarkdownInlineNode>[
               createFrozenKbdInlineNode(
                 children: ch.isEmpty
                     ? emptyFrozenInlineList
                     : _freezeInlines(ch),
                 span: elemSpan,
               ),
-            );
+            ], target);
             continue;
           }
           walkList(node.children, target);

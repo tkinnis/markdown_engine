@@ -22,6 +22,10 @@ import 'support/repo_root.dart';
 
 const MarkdownEngine _engine = MarkdownEngine();
 
+/// The public node class of [block], every table read as a [TableNode].
+String _kindOf(MarkdownBlockNode block) =>
+    block is TableNode ? 'TableNode' : block.runtimeType.toString();
+
 const List<({String name, MarkdownOptions options, String mode, String suffix})>
 _presets =
     <({String name, MarkdownOptions options, String mode, String suffix})>[
@@ -74,15 +78,12 @@ void main() {
           final List<MarkdownBlockNode> blocks = _engine
               .parse('<b>x <div>y</div> z</b>\n', options: preset.options)
               .blocks;
-          expect(
-            blocks.map((MarkdownBlockNode b) => b.runtimeType.toString()),
-            <String>[
-              'ParagraphNode',
-              'AlignedBlockNode',
-              'ParagraphNode',
-              'ParagraphNode',
-            ],
-          );
+          expect(blocks.map(_kindOf), <String>[
+            'ParagraphNode',
+            'AlignedBlockNode',
+            'ParagraphNode',
+            'ParagraphNode',
+          ]);
           final ParagraphNode first = blocks[0] as ParagraphNode;
           expect(isAnonymousParagraph(first), isFalse);
           expect(_plain(first), 'x ');
@@ -178,15 +179,12 @@ void main() {
               options: preset.options,
             )
             .blocks;
-        expect(
-          blocks.map((MarkdownBlockNode b) => b.runtimeType.toString()),
-          <String>[
-            'ParagraphNode',
-            'TableNode',
-            'ParagraphNode',
-            'ParagraphNode',
-          ],
-        );
+        expect(blocks.map(_kindOf), <String>[
+          'ParagraphNode',
+          'TableNode',
+          'ParagraphNode',
+          'ParagraphNode',
+        ]);
         expect(_plain(blocks[0]), 'Para ');
         expect(isAnonymousParagraph(blocks[2] as ParagraphNode), isTrue);
         expect(_plain(blocks[2]), 'after.');
@@ -206,10 +204,7 @@ void main() {
                       .single
                   as ListNode;
           final List<MarkdownBlockNode> item = list.items.first.children;
-          expect(
-            item.map((MarkdownBlockNode b) => b.runtimeType.toString()),
-            <String>['ParagraphNode', 'TableNode'],
-          );
+          expect(item.map(_kindOf), <String>['ParagraphNode', 'TableNode']);
           expect(isAnonymousParagraph(item.first as ParagraphNode), isTrue);
           expect(_plain(item.first), 'tight');
           expect(
@@ -280,16 +275,13 @@ void main() {
             options: const MarkdownOptions.github(),
           )
           .blocks;
-      expect(
-        blocks.map((MarkdownBlockNode b) => b.runtimeType.toString()),
-        <String>[
-          'ParagraphNode',
-          'ParagraphNode',
-          'TableNode',
-          'ParagraphNode',
-          'ParagraphNode',
-        ],
-      );
+      expect(blocks.map(_kindOf), <String>[
+        'ParagraphNode',
+        'ParagraphNode',
+        'TableNode',
+        'ParagraphNode',
+        'ParagraphNode',
+      ]);
       expect(_plain(blocks[1]), 'In para');
       expect(isAnonymousParagraph(blocks[1] as ParagraphNode), isTrue);
       expect(_plain(blocks[2]), 'p');
@@ -306,10 +298,7 @@ void main() {
                   .single
               as ListNode;
       final List<MarkdownBlockNode> item = list.items.single.children;
-      expect(
-        item.map((MarkdownBlockNode b) => b.runtimeType.toString()),
-        <String>['ParagraphNode', 'TableNode'],
-      );
+      expect(item.map(_kindOf), <String>['ParagraphNode', 'TableNode']);
       expect(_plain(item.first), 'item In item');
       expect(_plain(item.last), 'i');
     });
@@ -321,10 +310,7 @@ void main() {
             options: const MarkdownOptions.github(),
           )
           .blocks;
-      expect(
-        blocks.map((MarkdownBlockNode b) => b.runtimeType.toString()),
-        <String>['HeadingNode', 'TableNode'],
-      );
+      expect(blocks.map(_kindOf), <String>['HeadingNode', 'TableNode']);
       final HeadingNode heading = blocks[0] as HeadingNode;
       expect(heading.text, 'Head In head');
       expect(heading.slug, 'head-in-headin-heading');
@@ -354,10 +340,7 @@ void main() {
           final List<MarkdownBlockNode> first = rawTableCellBlocks(
             node.rows[0][0],
           );
-          expect(
-            first.map((MarkdownBlockNode b) => b.runtimeType.toString()),
-            <String>['ParagraphNode', 'ListNode'],
-          );
+          expect(first.map(_kindOf), <String>['ParagraphNode', 'ListNode']);
           expect(isAnonymousParagraph(first[0] as ParagraphNode), isTrue);
           expect(_plain(first[0]), 'a');
           final ListNode list = first[1] as ListNode;
@@ -367,10 +350,11 @@ void main() {
           final List<MarkdownBlockNode> second = rawTableCellBlocks(
             node.rows[1][0],
           );
-          expect(
-            second.map((MarkdownBlockNode b) => b.runtimeType.toString()),
-            <String>['ParagraphNode', 'AlignedBlockNode', 'ParagraphNode'],
-          );
+          expect(second.map(_kindOf), <String>[
+            'ParagraphNode',
+            'AlignedBlockNode',
+            'ParagraphNode',
+          ]);
           expect(isAnonymousParagraph(second[0] as ParagraphNode), isTrue);
           expect(_plain(second[0]), 'b');
           final AlignedBlockNode div = second[1] as AlignedBlockNode;

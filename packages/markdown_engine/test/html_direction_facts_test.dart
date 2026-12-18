@@ -14,6 +14,8 @@ import 'package:markdown_engine/src/html_block_parser.dart'
 import 'package:markdown_engine/src/reconcile.dart' show pairSingleWindowBlock;
 import 'package:test/test.dart';
 
+import 'support/repo_root.dart';
+
 // The direction values an HTML `dir` attribute gives, the one reading of an
 // `align` value, and the packed fields that hold a direction on list items,
 // aligned blocks, figures, disclosure blocks, definition groups, definition
@@ -436,6 +438,88 @@ const List<String> _rebuildHomes = <String>[
   'aligned presentation ltr none center false',
   'ParagraphNode p',
 ];
+
+/// [inlines] as short strings: a raw token's HTML, a text's text, and the
+/// kind and plain text of any other node.
+List<String> _shape(List<MarkdownInlineNode> inlines) => <String>[
+  for (final MarkdownInlineNode n in inlines)
+    switch (n) {
+      RawHtmlInlineNode(:final String html) => html,
+      TextNode(:final String text) => text,
+      LinkNode() => 'link ${n.destination} (${n.toPlainText()})',
+      KbdInlineNode() => 'kbd (${n.toPlainText()})',
+      AnchorInlineNode() => 'anchor ${n.id} (${n.toPlainText()})',
+      StrongNode() => 'strong (${n.toPlainText()})',
+      SubscriptNode() => 'sub (${n.toPlainText()})',
+      _ => '${n.runtimeType} (${n.toPlainText()})',
+    },
+];
+
+/// The inlines of the one paragraph the HTML block [source] resolves to.
+List<MarkdownInlineNode> _htmlInlines(
+  String source, [
+  MarkdownOptions options = const MarkdownOptions.github(),
+]) => _onlyBlock<ParagraphNode>(source, options).children;
+
+/// The inlines of the Markdown paragraph [source].
+List<MarkdownInlineNode> _paragraphInlines(
+  String source, [
+  MarkdownOptions options = const MarkdownOptions.github(),
+]) => (_engine.parse(source, options: options).blocks.single as ParagraphNode)
+    .children;
+
+/// The blocks the HTML block text [source] converts to under the GitHub
+/// preset.
+List<MarkdownBlockNode> _fragmentOf(String source) => parseHtmlBlockFragment(
+  source,
+  parentBlockId: 'b',
+  options: const MarkdownOptions.github(),
+).blocks;
+
+/// [inner] inside the scope tokens of an inline element with `dir="rtl"`.
+List<String> _inRtl(List<String> inner) => <String>[
+  '<span dir="rtl">',
+  ...inner,
+  '</span>',
+];
+
+/// Every inline scope and distributed wrapper input of the converter
+/// groups, each a closed block.
+const List<String> _scopeInputs = <String>[
+  '<p><span dir="rtl">x</span> y</p>',
+  '<p><a href="/x" dir="rtl">t</a></p>',
+  '<p><kbd dir="rtl">k</kbd></p>',
+  '<p><a dir="rtl">t</a></p>',
+  '<p><a id="x" dir="rtl">t</a></p>',
+  '<p><b dir="rtl">x</b></p>',
+  '<p><sub dir="rtl">x</sub></p>',
+  '<p><u dir="rtl">x</u></p>',
+  'Text <a href="/x" dir="rtl">t</a> and <kbd dir="rtl">k</kbd>',
+  'Text <span dir="rtl">s</span> <b dir="rtl">b</b>',
+  '<bdi>x</bdi>',
+  '<p><bdi>x</bdi></p>',
+  '<bdo dir="rtl">x</bdo>',
+  '<p><bdo dir="rtl">x</bdo></p>',
+  '<div><bdi>x</bdi> <span dir="rtl">y</span></div>',
+  '<span dir="rtl">\n<p>x</p>\n</span>',
+  '<a id="n" dir="rtl">\n<p>x</p>\n</a>',
+  '<p><span dir="rtl">x</p>',
+  '- <span dir="rtl"><ul><li>a</li><li>b</li></ul></span>',
+  '<p>between</p>',
+  '- <span dir="rtl"><ul><li>a<ul><li>x</li></ul></li></ul></span>',
+  _anchorAroundLinks,
+  '<a id="n" dir="rtl">\n<p>see https://example.com/x and \$x\$ and '
+      'www.example.com</p>\n</a>',
+  '<p><font dir="rtl">x</font> <span dir="rtl">y</span></p>',
+  'Text <kbd dir="rtl">k',
+  '<p><b\ndir="rtl">x</b\n></p>',
+];
+
+/// An `<a>` that names an anchor and links nowhere, around a paragraph
+/// holding a URL, dollar math and a `www.` autolink.
+const String _anchorAroundLinks =
+    '<a id="n">\n<p>see https://example.com/x and \$x\$ and '
+    'www.example.com</p>\n</a>';
 
 void main() {
   group('values and packed fields', () {
@@ -2806,6 +2890,493 @@ void main() {
       }
       expect(node, isA<ParagraphNode>());
       expect(node.toPlainText(), 'x');
+    });
+  });
+
+  group('converter inline scopes', () {
+    test('a span with dir becomes scope tokens around its content', () {
+      // Mutation: the generic path unwraps a `span` with a `dir`.
+      expect(
+        _shape(_htmlInlines('<p><span dir="rtl">x</span> y</p>')),
+        <String>[
+          ..._inRtl(<String>['x']),
+          ' y',
+        ],
+      );
+    });
+
+    test('a link, a keycap and an anchor with dir sit inside scope tokens', () {
+      // Mutation: write the tokens for `span` only.
+      const String linked = '<p><a href="/x" dir="rtl">t</a></p>';
+      final List<MarkdownInlineNode> link = _htmlInlines(linked);
+      expect(_shape(link), _inRtl(<String>['link /x (t)']));
+      expect(
+        (link[1].span.startOffset, link[1].span.endOffset),
+        (linked.indexOf('<a'), linked.indexOf('</p>')),
+      );
+      expect(
+        _shape(_htmlInlines('<p><kbd dir="rtl">k</kbd></p>')),
+        _inRtl(<String>['kbd (k)']),
+      );
+      // An `<a>` with no `href`, `id` or `name` is unwrapped under
+      // `resolveHtml`, with its `dir`, as GitHub unwraps it; with
+      // `resolveHtml` off it is kept, and its content stands alone inside
+      // the scope.
+      expect(_shape(_htmlInlines('<p><a dir="rtl">t</a></p>')), <String>['t']);
+      expect(
+        _shape(
+          _htmlInlines('<p><a dir="rtl">t</a></p>', const MarkdownOptions()),
+        ),
+        _inRtl(<String>['t']),
+      );
+      expect(
+        _shape(_htmlInlines('<p><a id="x" dir="rtl">t</a></p>')),
+        _inRtl(<String>['anchor x (t)']),
+      );
+    });
+
+    test('a formatting element and a raw pair with dir sit inside scope '
+        'tokens', () {
+      // Mutation: the typed branches ignore `dir`.
+      expect(
+        _shape(_htmlInlines('<p><b dir="rtl">x</b></p>')),
+        _inRtl(<String>['strong (x)']),
+      );
+      expect(
+        _shape(_htmlInlines('<p><sub dir="rtl">x</sub></p>')),
+        _inRtl(<String>['sub (x)']),
+      );
+      expect(
+        _shape(_htmlInlines('<p><u dir="rtl">x</u></p>', _engineSet)),
+        _inRtl(<String>['<u>', 'x', '</u>']),
+      );
+    });
+
+    test('a Markdown paragraph puts scope tokens around a link and a keycap '
+        'with dir', () {
+      // Mutation: the open-block walk ignores `dir`.
+      expect(
+        _shape(
+          _paragraphInlines(
+            'Text <a href="/x" dir="rtl">t</a> and <kbd dir="rtl">k</kbd>',
+          ),
+        ),
+        <String>[
+          'Text ',
+          ..._inRtl(<String>['link /x (t)']),
+          ' and ',
+          ..._inRtl(<String>['kbd (k)']),
+        ],
+      );
+    });
+
+    test('a Markdown paragraph scope token spans the tag it stands for', () {
+      // Mutations: give both tokens the element's span; give an implicit
+      // close the start tag's span.
+      const String linked = 'Text <a href="/x" dir="rtl">t</a> end';
+      final List<MarkdownInlineNode> link = _paragraphInlines(linked);
+      expect(_shape(link.sublist(1, 4)), _inRtl(<String>['link /x (t)']));
+      expect(
+        (link[1].span.startOffset, link[1].span.endOffset),
+        (linked.indexOf('<a'), linked.indexOf('t</a>')),
+      );
+      expect(
+        (link[3].span.startOffset, link[3].span.endOffset),
+        (linked.indexOf('</a>'), linked.indexOf(' end')),
+      );
+      const String unclosed = 'Text <kbd dir="rtl">k';
+      final List<MarkdownInlineNode> kbd = _paragraphInlines(unclosed);
+      expect(_shape(kbd), <String>[
+        'Text ',
+        ..._inRtl(<String>['kbd (k)']),
+      ]);
+      expect(
+        (kbd[1].span.startOffset, kbd[1].span.endOffset),
+        (unclosed.indexOf('<kbd'), unclosed.length - 1),
+      );
+      expect(
+        (kbd.last.span.startOffset, kbd.last.span.endOffset),
+        (unclosed.length, unclosed.length),
+      );
+    });
+
+    test('a Markdown paragraph keeps the author raw pairs that carry dir '
+        'and adds no scope', () {
+      // Guard. Mutation: wrap a raw pair that carries `dir` in a second
+      // scope.
+      expect(
+        _shape(
+          _paragraphInlines('Text <span dir="rtl">s</span> <b dir="rtl">b</b>'),
+        ),
+        <String>[
+          'Text ',
+          '<span dir="rtl">',
+          's',
+          '</span>',
+          ' ',
+          '<b dir="rtl">',
+          'b',
+          '</b>',
+        ],
+      );
+    });
+
+    test('bdi and bdo are kept as their own scope under the engine tag set '
+        'only', () {
+      // Mutations: leave `bdi` out of `engineHtmlPhrasingTags` (the engine
+      // set is red); add it to `_githubAllowedHtmlTags` (the GitHub set is
+      // red).
+      expect(_shape(_paragraphInlines('<bdi>x</bdi>')), <String>['x']);
+      expect(_shape(_htmlInlines('<p><bdi>x</bdi></p>')), <String>['x']);
+      expect(_shape(_paragraphInlines('<bdi>x</bdi>', _engineSet)), <String>[
+        '<bdi>',
+        'x',
+        '</bdi>',
+      ]);
+      expect(_shape(_htmlInlines('<p><bdi>x</bdi></p>', _engineSet)), <String>[
+        '<bdi>',
+        'x',
+        '</bdi>',
+      ]);
+      for (final List<MarkdownInlineNode> bdo in <List<MarkdownInlineNode>>[
+        _paragraphInlines('<bdo dir="rtl">x</bdo>', _engineSet),
+        _htmlInlines('<p><bdo dir="rtl">x</bdo></p>', _engineSet),
+      ]) {
+        expect(_shape(bdo), <String>['<bdo dir="rtl">', 'x', '</bdo>']);
+      }
+    });
+
+    test('resolveHtml off writes the scope tokens in an HTML block', () {
+      // Mutation: gate the inline tokens on `_resolveHtml`.
+      expect(
+        _shape(
+          _htmlInlines(
+            '<div><bdi>x</bdi> <span dir="rtl">y</span></div>',
+            const MarkdownOptions(),
+          ),
+        ),
+        <String>[
+          '<bdi>',
+          'x',
+          '</bdi>',
+          ' ',
+          ..._inRtl(<String>['y']),
+        ],
+      );
+    });
+
+    test('resolveHtml off scopes an element in an HTML block only where the '
+        'engine tag set keeps it', () {
+      // Mutation: scope every element with `dir` when `resolveHtml` is off.
+      expect(
+        _shape(
+          _htmlInlines(
+            '<p><font dir="rtl">x</font> <span dir="rtl">y</span></p>',
+            const MarkdownOptions(),
+          ),
+        ),
+        <String>[
+          'x ',
+          ..._inRtl(<String>['y']),
+        ],
+      );
+    });
+
+    test('a scope token takes the lines of the paragraph that holds it', () {
+      // Every inline of a paragraph carries the paragraph's lines, a token
+      // whose tag spans a line feed included. Mutation: give the tokens the
+      // lines of their own tags.
+      const String source = '<p><b\ndir="rtl">x</b\n></p>';
+      final ParagraphNode paragraph = _onlyBlock<ParagraphNode>(source);
+      final List<MarkdownInlineNode> bold = paragraph.children;
+      expect(_shape(bold), _inRtl(<String>['strong (x)']));
+      expect((paragraph.span.startLine, paragraph.span.endLine), (1, 3));
+      for (final MarkdownInlineNode token in <MarkdownInlineNode>[
+        bold.first,
+        bold.last,
+      ]) {
+        expect((token.span.startLine, token.span.endLine), (1, 3));
+      }
+      expect(
+        (bold.first.span.startOffset, bold.first.span.endOffset),
+        (source.indexOf('<b'), source.indexOf('x')),
+      );
+      expect(
+        (bold.last.span.startOffset, bold.last.span.endOffset),
+        (source.indexOf('</b'), source.indexOf('</p>')),
+      );
+    });
+
+    test('a scope token spans the tag it stands for', () {
+      // Mutations: give both tokens the element's span; give an implicit
+      // close the paragraph end's span.
+      const String closed = '<p><b dir="rtl">x</b></p>';
+      final List<MarkdownInlineNode> bold = _htmlInlines(closed);
+      expect(_shape(bold), _inRtl(<String>['strong (x)']));
+      expect(
+        (bold.first.span.startOffset, bold.first.span.endOffset),
+        (closed.indexOf('<b'), closed.indexOf('x')),
+      );
+      expect(
+        (bold.last.span.startOffset, bold.last.span.endOffset),
+        (closed.indexOf('</b>'), closed.indexOf('</p>')),
+      );
+      const String unclosed = '<p><span dir="rtl">x</p>';
+      final List<MarkdownInlineNode> span = _htmlInlines(unclosed);
+      expect(_shape(span), _inRtl(<String>['x']));
+      expect(
+        (span.first.span.startOffset, span.first.span.endOffset),
+        (unclosed.indexOf('<span'), unclosed.indexOf('x')),
+      );
+      expect(
+        (span.last.span.startOffset, span.last.span.endOffset),
+        (unclosed.indexOf('</p>'), unclosed.indexOf('</p>')),
+      );
+    });
+
+    test('scope tokens take inline slots, so 2,001 spans with dir keep a '
+        'source prefix', () {
+      // Mutation: the tokens skip admission (all 2,001 kept).
+      const String one = '<span dir="rtl">x</span>';
+      final String source = '<p>${one * 2001}</p>';
+      final HtmlBlockNode html =
+          _engine
+                  .parse(source, options: const MarkdownOptions.github())
+                  .blocks
+                  .single
+              as HtmlBlockNode;
+      final ParagraphNode paragraph =
+          html.resolvedBlocks.single as ParagraphNode;
+      final List<MarkdownInlineNode> kept = paragraph.children;
+      final int spans = kept.length ~/ 3;
+      expect(kept, hasLength(spans * 3));
+      expect(spans, const MarkdownBudgets().maxHtmlInlines ~/ 3);
+      for (int i = 0; i < spans; i++) {
+        expect(
+          _shape(kept.sublist(i * 3, i * 3 + 3)),
+          _inRtl(<String>['x']),
+          reason: '$i',
+        );
+        expect(
+          kept[i * 3].span.startOffset,
+          '<p>'.length + i * one.length,
+          reason: '$i',
+        );
+      }
+      expect(
+        paragraph.omissions.last,
+        const MarkdownOmission(kind: MarkdownOmissionKind.htmlBlockRest),
+      );
+      expect(html.resolvedRestOmitted, isTrue);
+    });
+
+    test('the byte-identity corpus holds every converter input', () {
+      // Mutation: leave an input out of `corpus/extensions/html_direction.md`.
+      final String corpus = readCorpusFile('extensions/html_direction.md');
+      for (final String input in <String>[
+        ..._directionInputs,
+        _rebuildSource,
+        ..._scopeInputs,
+      ]) {
+        expect(corpus, contains(input), reason: input);
+      }
+    });
+  });
+
+  group('converter distributed wrappers', () {
+    test('a distributed span with dir records its direction in the chain, '
+        'not as inline tokens', () {
+      // Mutation: apply the direction as inline tokens in
+      // `_applyActiveWrappers`.
+      final ParagraphNode paragraph =
+          _fragmentOf('<span dir="rtl"><p>x</p></span>').single
+              as ParagraphNode;
+      expect(paragraph.children.whereType<RawHtmlInlineNode>(), isEmpty);
+      final HtmlWrapperEntry entry = htmlInheritedContextOf(
+        paragraph,
+      )!.wrappers.single;
+      expect(entry.kind, HtmlWrapperKind.span);
+      expect(entry.direction, HtmlDirection.rtl);
+    });
+
+    test('an a with dir and no link records a span entry', () {
+      // An `<a>` around a block is kept only with an `href`, `id` or
+      // `name`; this one names an anchor and links nowhere. Mutation: drop
+      // the entry of an `<a>` with no link context.
+      final ParagraphNode paragraph =
+          _fragmentOf('<a id="n" dir="rtl"><p>x</p></a>').single
+              as ParagraphNode;
+      expect(_shape(paragraph.children), <String>['anchor n ()', 'x']);
+      final HtmlWrapperEntry entry = htmlInheritedContextOf(
+        paragraph,
+      )!.wrappers.single;
+      expect(
+        (entry.kind, entry.tagName, entry.direction),
+        (HtmlWrapperKind.span, 'a', HtmlDirection.rtl),
+      );
+    });
+
+    test('an a with dir and no link keeps the autolinks and math of the '
+        'blocks it holds', () {
+      // The entry an `<a>` adds for its direction alone is no link, so the
+      // blocks it holds read autolinks and math as they do without it.
+      // Mutation: count that entry as an `<a>` that skips autolinks and
+      // math.
+      List<String> inlines(String source) => _shape(
+        _resolvedOf(
+          source,
+          const MarkdownOptions.github(),
+        ).whereType<ParagraphNode>().single.children,
+      );
+      final List<String> plain = inlines(_anchorAroundLinks);
+      expect(plain, <String>[
+        'anchor n ()',
+        'see ',
+        'link https://example.com/x (https://example.com/x)',
+        ' and ',
+        'MathInlineNode (x)',
+        ' and ',
+        'link http://www.example.com (www.example.com)',
+      ]);
+      expect(
+        inlines(_anchorAroundLinks.replaceFirst('id="n"', 'id="n" dir="rtl"')),
+        plain,
+      );
+    });
+
+    test('entries and contexts that differ only in direction are unequal', () {
+      // Mutation: leave `direction` out of `==` (or `hashCode`).
+      const HtmlWrapperEntry none = HtmlWrapperEntry(
+        kind: HtmlWrapperKind.span,
+        tagName: 'span',
+      );
+      const HtmlWrapperEntry rtl = HtmlWrapperEntry(
+        kind: HtmlWrapperKind.span,
+        tagName: 'span',
+        direction: HtmlDirection.rtl,
+      );
+      expect(rtl, isNot(none));
+      expect(rtl.hashCode, isNot(none.hashCode));
+      const HtmlInheritedContext noneContext = HtmlInheritedContext(
+        wrappers: <HtmlWrapperEntry>[none],
+      );
+      const HtmlInheritedContext rtlContext = HtmlInheritedContext(
+        wrappers: <HtmlWrapperEntry>[rtl],
+      );
+      expect(rtlContext, isNot(noneContext));
+      expect(rtlContext.hashCode, isNot(noneContext.hashCode));
+    });
+
+    test('a partially reconciled list keeps the chain entry', () {
+      // In a Markdown list item the span holds the list (no implied `p`
+      // closes it), and the list is a block of the item, which the list
+      // reconcile pairs. Mutation: skip `carryRunAttachment`'s context write
+      // at `_PendingListReconcile.materialize`'s exit.
+      const String before =
+          '- <span dir="rtl"><ul><li>a</li><li>b</li></ul></span>\n';
+      final String after = before.replaceFirst('<li>b', '<li>c');
+      final MarkdownDocument previous = _engine.parse(
+        before,
+        options: const MarkdownOptions.github(),
+      );
+      final MarkdownDocument next = _engine.parse(
+        after,
+        options: const MarkdownOptions.github(),
+      );
+      ListNode inner(MarkdownDocument doc) =>
+          ((doc.blocks.single as ListNode).items.single.children.single
+              as ListNode);
+      final ListNode reconciled = inner(reconcileBlockIds(previous, next));
+      // The partial-list path: the list is rebuilt keeping its id, the
+      // unchanged item is the previous one, and the edited item is new.
+      expect(reconciled.blockId, inner(previous).blockId);
+      expect(
+        identical(reconciled.contentIdentity, inner(previous).contentIdentity),
+        isFalse,
+      );
+      expect(
+        identical(reconciled.contentIdentity, inner(next).contentIdentity),
+        isFalse,
+      );
+      expect(
+        identical(
+          reconciled.items.first.contentIdentity,
+          inner(previous).items.first.contentIdentity,
+        ),
+        isTrue,
+      );
+      expect(
+        identical(
+          reconciled.items.last.contentIdentity,
+          inner(previous).items.last.contentIdentity,
+        ),
+        isFalse,
+      );
+      expect(reconciled.items.last.toPlainText(), 'c');
+      final HtmlInheritedContext context = htmlInheritedContextOf(reconciled)!;
+      expect(context.wrappers.single.direction, HtmlDirection.rtl);
+      expect(context, htmlInheritedContextOf(inner(next)));
+    });
+
+    test('a list reconciled inside a nested item keeps the chain entry', () {
+      // Mutation: skip `carryRunAttachment`'s context write at
+      // `_PendingListReconcile.materialize`'s exit, which the nested list
+      // reaches through `_PendingItemNestedReconcile.materialize`.
+      const String before =
+          '- <span dir="rtl"><ul><li>a<ul><li>x</li></ul></li></ul></span>\n';
+      final String after = before.replaceFirst('<li>x', '<li>y');
+      final MarkdownDocument previous = _engine.parse(
+        before,
+        options: const MarkdownOptions.github(),
+      );
+      final MarkdownDocument next = _engine.parse(
+        after,
+        options: const MarkdownOptions.github(),
+      );
+      ({ListNode outer, ListItemNode item, ListNode nested}) parts(
+        MarkdownDocument doc,
+      ) {
+        final ListNode outer =
+            (doc.blocks.single as ListNode).items.single.children.single
+                as ListNode;
+        final ListItemNode item = outer.items.single;
+        return (
+          outer: outer,
+          item: item,
+          nested: item.children.last as ListNode,
+        );
+      }
+
+      final ({ListNode outer, ListItemNode item, ListNode nested}) reconciled =
+          parts(reconcileBlockIds(previous, next));
+      final ({ListNode outer, ListItemNode item, ListNode nested}) fresh =
+          parts(next);
+      expect(reconciled.item.blockId, parts(previous).item.blockId);
+      expect(reconciled.nested.toPlainText(), 'y');
+      // A list item holds no wrapper context, so the item-nested exit
+      // carries none and only the list exits are on this axis.
+      expect(htmlInheritedContextOf(fresh.item), isNull);
+      for (final (MarkdownBlockNode got, MarkdownBlockNode want)
+          in <(MarkdownBlockNode, MarkdownBlockNode)>[
+            (reconciled.outer, fresh.outer),
+            (reconciled.item, fresh.item),
+            (reconciled.nested, fresh.nested),
+          ]) {
+        expect(
+          identical(got.contentIdentity, want.contentIdentity),
+          isFalse,
+          reason: want.blockId,
+        );
+        expect(
+          htmlInheritedContextOf(got),
+          htmlInheritedContextOf(want),
+          reason: want.blockId,
+        );
+      }
+      expect(
+        htmlInheritedContextOf(reconciled.nested)!.wrappers.single.direction,
+        HtmlDirection.rtl,
+      );
     });
   });
 }

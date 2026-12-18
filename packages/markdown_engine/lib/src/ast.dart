@@ -1378,6 +1378,7 @@ final class HtmlWrapperEntry {
     this.isBlocked = false,
     this.anchorId,
     this.anchorName,
+    this.direction = HtmlDirection.none,
   });
 
   final HtmlWrapperKind kind;
@@ -1387,6 +1388,11 @@ final class HtmlWrapperEntry {
   final bool isBlocked;
   final String? anchorId;
   final String? anchorName;
+
+  /// The direction the wrapper's `dir` gives the blocks it is distributed
+  /// over, [HtmlDirection.none] when it has none. It is kept here, as an
+  /// enclosing direction, and never as inline tokens inside those blocks.
+  final HtmlDirection direction;
 
   @override
   bool operator ==(Object other) =>
@@ -1398,7 +1404,8 @@ final class HtmlWrapperEntry {
           title == other.title &&
           isBlocked == other.isBlocked &&
           anchorId == other.anchorId &&
-          anchorName == other.anchorName;
+          anchorName == other.anchorName &&
+          direction == other.direction;
 
   @override
   int get hashCode => Object.hash(
@@ -1409,6 +1416,7 @@ final class HtmlWrapperEntry {
     isBlocked,
     anchorId,
     anchorName,
+    direction,
   );
 }
 

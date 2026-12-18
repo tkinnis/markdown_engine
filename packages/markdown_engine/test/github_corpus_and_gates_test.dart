@@ -3569,7 +3569,7 @@ final class ExtraTableNode extends TableNode {
         );
         // The one copy of the corpus count: the key checks above pass when a
         // corpus file and its golden entry are deleted together; this does not.
-        expect(rawGolden['entryCount'], 1621);
+        expect(rawGolden['entryCount'], 1622);
         // Each step that changes default output lists its keys here in its
         // own commit.
         expect(
@@ -3577,6 +3577,7 @@ final class ExtraTableNode extends TableNode {
           unorderedEquals(<String>[
             'corpus/extensions/definition_list_bodies.md',
             'corpus/extensions/figure-two-captions.md',
+            'corpus/extensions/html_direction.md',
             'corpus/github/inputs/html-tag-set-figure-between.md',
             'corpus/github/inputs/html-tag-set-figure-first.md',
             'corpus/github/inputs/html5-entities.md',

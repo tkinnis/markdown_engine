@@ -1344,6 +1344,8 @@ const Set<String> _githubAllowedHtmlTags = <String>{
 /// blocks, and in the HTML export.
 const Set<String> engineHtmlPhrasingTags = <String>{
   'abbr',
+  'bdi',
+  'bdo',
   'cite',
   'dfn',
   'mark',
