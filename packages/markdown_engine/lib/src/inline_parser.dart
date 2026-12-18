@@ -663,6 +663,13 @@ final class Phase2Result {
 
 /// Resolves inline syntax, links, images, emphasis, autolinks, math, footnotes,
 /// slugs, and extensions across a Phase 1 block tree.
+///
+/// [linkDefinitionsOverride], [footnoteDefinitionsOverride] and
+/// [abbreviationsOverride] stand for [phase1]'s own definition tables: the
+/// blocks resolve against them, and the footnote section holds the bodies
+/// of [footnoteDefinitionsOverride]. A body lying outside [phase1]'s source
+/// resolves against [footnoteBodySource], the normalized source from the
+/// offset [footnoteBodySourceBase] on, which holds every such body.
 Phase2Result parseInlines(
   Phase1Result phase1,
   MarkdownOptions options, {
@@ -670,7 +677,10 @@ Phase2Result parseInlines(
   List<String>? seedHeadingTexts,
   int seedHeadingCount = 0,
   Map<String, MarkdownLinkDefinition>? linkDefinitionsOverride,
+  Map<String, RawFootnoteDef>? footnoteDefinitionsOverride,
   Map<String, String>? abbreviationsOverride,
+  String? footnoteBodySource,
+  int footnoteBodySourceBase = 0,
   FallbackIdCarryOver? idCarryOver,
 }) {
   final _InlineResolver resolver = _InlineResolver(
@@ -679,7 +689,7 @@ Phase2Result parseInlines(
     linkDefinitions: linkDefinitionsForLookup(
       linkDefinitionsOverride ?? phase1.linkDefinitions,
     ),
-    rawFootnotes: phase1.footnoteDefinitions,
+    rawFootnotes: footnoteDefinitionsOverride ?? phase1.footnoteDefinitions,
     abbreviations: abbreviationsOverride ?? phase1.abbreviations,
     idPrefix: phase1.idPrefix,
     normalizedSource: phase1.normalizedSource,
@@ -690,6 +700,9 @@ Phase2Result parseInlines(
     githubControlSite: phase1.githubControlSite,
     mayHoistLists: phase1.mayHoistLists,
   );
+  resolver._sc
+    ..footnoteBodySource = footnoteBodySource
+    ..footnoteBodySourceBase = footnoteBodySourceBase;
   return resolver.resolveDocument(
     phase1.blocks,
     phase1.boundaryRecords,
@@ -796,17 +809,33 @@ final class ReusableBlockInlineResolver {
   final _InlineResolver _resolver;
 
   /// Resolves all inlines across [phase1] reusing internal scratch buffers.
+  ///
+  /// [linkDefinitionsOverride], [footnoteDefinitionsOverride] and
+  /// [abbreviationsOverride] stand for [phase1]'s own definition tables in
+  /// this parse, and a body outside [phase1]'s source resolves against
+  /// [footnoteBodySource] from [footnoteBodySourceBase] on, as in
+  /// [parseInlines].
   Phase2Result parse(
     Phase1Result phase1, {
     HeadingSlugGenerator? slugGenerator,
     List<String>? seedHeadingTexts,
     int seedHeadingCount = 0,
+    Map<String, MarkdownLinkDefinition>? linkDefinitionsOverride,
+    Map<String, RawFootnoteDef>? footnoteDefinitionsOverride,
+    Map<String, String>? abbreviationsOverride,
+    String? footnoteBodySource,
+    int footnoteBodySourceBase = 0,
   }) {
     _resolver.resetForDocument(
       phase1,
       seedSlugs: slugGenerator,
       seedHeadingTexts: seedHeadingTexts,
       seedHeadingCount: seedHeadingCount,
+      linkDefinitionsOverride: linkDefinitionsOverride,
+      footnoteDefinitionsOverride: footnoteDefinitionsOverride,
+      abbreviationsOverride: abbreviationsOverride,
+      footnoteBodySource: footnoteBodySource,
+      footnoteBodySourceBase: footnoteBodySourceBase,
     );
     return _resolver.resolveDocument(
       phase1.blocks,
@@ -847,6 +876,10 @@ final class ReusableBlockInlineResolver {
   /// `maxOutputBytes` count across the whole document, as in a full parse.
   /// The totals in the result, in [after] and in the boundary records then
   /// count from the document start.
+  ///
+  /// [linkDefinitionsOverride], [footnoteDefinitionsOverride] and
+  /// [abbreviationsOverride] stand for [phase1]'s own definition tables in
+  /// this parse, as in [parse]; the result holds no footnote section.
   (Phase2Result, Int32List) parseStreaming(
     Phase1Result phase1,
     Int32List after, {
@@ -856,6 +889,9 @@ final class ReusableBlockInlineResolver {
     int seedHeadingCount = 0,
     int tokensBefore = 0,
     int bytesBefore = 0,
+    Map<String, MarkdownLinkDefinition>? linkDefinitionsOverride,
+    Map<String, RawFootnoteDef>? footnoteDefinitionsOverride,
+    Map<String, String>? abbreviationsOverride,
   }) {
     if (trailingListMeta != null) {
       trailingListMeta.itemInlineAfter = null;
@@ -865,6 +901,9 @@ final class ReusableBlockInlineResolver {
       phase1,
       seedHeadingTexts: seedHeadingTexts,
       seedHeadingCount: seedHeadingCount,
+      linkDefinitionsOverride: linkDefinitionsOverride,
+      footnoteDefinitionsOverride: footnoteDefinitionsOverride,
+      abbreviationsOverride: abbreviationsOverride,
     );
     r._totalTokens = tokensBefore;
     r._expandedOutputBytes = bytesBefore;
@@ -1253,6 +1292,13 @@ final class _SpanContext {
 
   String normalizedSource;
   int sourceBaseOffset;
+
+  /// The normalized source, from the offset [footnoteBodySourceBase] on,
+  /// holding each footnote body the resolver reads that lies outside the
+  /// source of the blocks it resolves, or null when every body lies there.
+  String? footnoteBodySource;
+  int footnoteBodySourceBase = 0;
+
   List<MarkdownFootnoteReference>? _undefinedFootnoteRefs;
 
   /// The source the line cursor walks: [_undefCursorOffset], an offset into
@@ -1532,15 +1578,26 @@ final class _InlineResolver {
     _sc._undefCachedSource = null;
   }
 
+  /// Prepares this resolver for [phase1]'s blocks, resolving them against
+  /// the definition tables given as overrides, and [phase1]'s own tables
+  /// for the others; a footnote body outside [phase1]'s source resolves
+  /// against [footnoteBodySource] from [footnoteBodySourceBase] on.
   void resetForDocument(
     Phase1Result phase1, {
     HeadingSlugGenerator? seedSlugs,
     List<String>? seedHeadingTexts,
     int seedHeadingCount = 0,
+    Map<String, MarkdownLinkDefinition>? linkDefinitionsOverride,
+    Map<String, RawFootnoteDef>? footnoteDefinitionsOverride,
+    Map<String, String>? abbreviationsOverride,
+    String? footnoteBodySource,
+    int footnoteBodySourceBase = 0,
   }) {
-    linkDefinitions = linkDefinitionsForLookup(phase1.linkDefinitions);
-    rawFootnotes = phase1.footnoteDefinitions;
-    abbreviations = phase1.abbreviations;
+    linkDefinitions = linkDefinitionsForLookup(
+      linkDefinitionsOverride ?? phase1.linkDefinitions,
+    );
+    rawFootnotes = footnoteDefinitionsOverride ?? phase1.footnoteDefinitions;
+    abbreviations = abbreviationsOverride ?? phase1.abbreviations;
     idPrefix = phase1.idPrefix;
     _sc.controlFree = phase1.githubControlSite < 0;
     _sc.mayHoistLists =
@@ -1549,6 +1606,8 @@ final class _InlineResolver {
     _sc.footnoteListAncestry = null;
     _sc.normalizedSource = phase1.normalizedSource;
     _sc.sourceBaseOffset = phase1.baseOffset;
+    _sc.footnoteBodySource = footnoteBodySource;
+    _sc.footnoteBodySourceBase = footnoteBodySourceBase;
     _seedSlugs = seedSlugs;
     _seedHeadingTexts = seedHeadingTexts ?? _emptySeedHeadingTexts;
     _seedHeadingCount = seedHeadingCount;
@@ -1577,6 +1636,8 @@ final class _InlineResolver {
     _sc.footnoteListAncestry = null;
     _sc.normalizedSource = '';
     _sc.sourceBaseOffset = 0;
+    _sc.footnoteBodySource = null;
+    _sc.footnoteBodySourceBase = 0;
     _seedSlugs = null;
     _seedHeadingTexts = _emptySeedHeadingTexts;
     _seedHeadingCount = 0;
@@ -1722,6 +1783,8 @@ final class _InlineResolver {
     _CarryContext? suffixCarry,
   ) {
     _headingsStable = false;
+    final String blockSource = _sc.normalizedSource;
+    final int blockBase = _sc.sourceBaseOffset;
     final FootnoteCitationOrder footnotes = _footnotes ??=
         FootnoteCitationOrder();
     // Whether the main body cited a footnote. When it did, a key a body
@@ -1746,6 +1809,7 @@ final class _InlineResolver {
         if (rawDef == null) {
           continue;
         }
+        _enterBodySource(rawDef.span, blockSource, blockBase);
         final FootnoteDefinitionNode? prevDef = carry?._matchOutside(
           rawDef,
           nestsLists: _nestsLists,
@@ -1899,6 +1963,7 @@ final class _InlineResolver {
     for (final MapEntry<String, RawFootnoteDef> entry in rawFootnotes.entries) {
       if (!mainBodyCited || !footnotes.isCited(entry.key)) {
         final RawFootnoteDef rawDef = entry.value;
+        _enterBodySource(rawDef.span, blockSource, blockBase);
         final FootnoteDefinitionNode? prevDef = carry?._matchOutside(
           rawDef,
           nestsLists: _nestsLists,
@@ -1956,9 +2021,40 @@ final class _InlineResolver {
       }
     }
 
+    _sc.normalizedSource = blockSource;
+    _sc.sourceBaseOffset = blockBase;
     _bodyCitationOrdinal = -1;
     return (blocks: finalBlocks, footnotes: freezeFreshList(allFootnotes));
   }
+
+  /// Points the source a body's lines are counted in at the one holding the
+  /// body spanning [bodySpan]: [blockSource], the source of the blocks from
+  /// the offset [blockBase] on, when it holds the body, and otherwise
+  /// [_SpanContext.footnoteBodySource].
+  void _enterBodySource(
+    SourceSpan bodySpan,
+    String blockSource,
+    int blockBase,
+  ) {
+    final String? bodySource = _sc.footnoteBodySource;
+    if (bodySource == null || _holdsSpan(blockSource, blockBase, bodySpan)) {
+      _sc.normalizedSource = blockSource;
+      _sc.sourceBaseOffset = blockBase;
+    } else {
+      _sc.normalizedSource = bodySource;
+      _sc.sourceBaseOffset = _sc.footnoteBodySourceBase;
+    }
+    assert(
+      _holdsSpan(_sc.normalizedSource, _sc.sourceBaseOffset, bodySpan),
+      'a footnote body outside the source of the blocks needs the source '
+      'that holds it',
+    );
+  }
+
+  /// Whether [source], the normalized source from the offset [base] on,
+  /// holds all of [span].
+  static bool _holdsSpan(String source, int base, SourceSpan span) =>
+      span.startOffset >= base && span.endOffset - base <= source.length;
 
   List<MarkdownBlockNode> _applyCustomHeadingSlugs(
     List<MarkdownBlockNode> blocks,

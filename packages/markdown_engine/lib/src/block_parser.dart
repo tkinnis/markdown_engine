@@ -1189,6 +1189,54 @@ IncrementalBlockConvergenceResult parseBlocksWithConvergence({
   );
 }
 
+/// The link labels and abbreviation keys a document defines before the
+/// start of a parse of its tail, which the parse's caps count with its own:
+/// a link label is taken while the document holds fewer than 65,536
+/// labels, and an abbreviation line is a definition while it holds fewer
+/// than 512 keys, as in a full parse of the document.
+///
+/// A label or key the seed holds is not new: a link definition of it is
+/// consumed but not taken, as the first definition of a label wins, and an
+/// abbreviation definition of it is taken without counting again, as the
+/// last definition of a key gives its title.
+final class DefinitionKeySeed {
+  /// Creates a seed from a membership test and a count for each kind.
+  const DefinitionKeySeed({
+    required this.linkLabelCount,
+    required this.holdsLinkLabel,
+    required this.abbreviationKeyCount,
+    required this.holdsAbbreviationKey,
+  });
+
+  /// Creates a seed holding [linkLabels] (normalized) and
+  /// [abbreviationKeys] (trimmed).
+  factory DefinitionKeySeed.fromKeys({
+    Iterable<String> linkLabels = const <String>[],
+    Iterable<String> abbreviationKeys = const <String>[],
+  }) {
+    final Set<String> labels = linkLabels.toSet();
+    final Set<String> keys = abbreviationKeys.toSet();
+    return DefinitionKeySeed(
+      linkLabelCount: labels.length,
+      holdsLinkLabel: labels.contains,
+      abbreviationKeyCount: keys.length,
+      holdsAbbreviationKey: keys.contains,
+    );
+  }
+
+  /// The distinct link labels defined before the parse.
+  final int linkLabelCount;
+
+  /// Whether a normalized link label is defined before the parse.
+  final bool Function(String normalizedLabel) holdsLinkLabel;
+
+  /// The distinct abbreviation keys defined before the parse.
+  final int abbreviationKeyCount;
+
+  /// Whether an abbreviation key is defined before the parse.
+  final bool Function(String key) holdsAbbreviationKey;
+}
+
 /// Reusable Phase 1 block parser for already-normalized Markdown slices,
 /// keeping [_BlockEngine], line-range buffers, and cursors across chunks.
 final class ReusableNormalizedBlockParser {
@@ -1208,6 +1256,17 @@ final class ReusableNormalizedBlockParser {
   /// Whether parses record resumable boundaries with the block parser's own
   /// rule and log each top-level block's close (streaming boundary tables).
   bool streamRecording = false;
+
+  /// Whether parses log every abbreviation definition they take
+  /// ([lastAbbreviationLog]).
+  bool logAbbreviations = false;
+
+  /// With [logAbbreviations], every abbreviation definition the last parse
+  /// took, in source order: its key, its title and the document offset
+  /// where its line starts. A definition the parse took back at the
+  /// omitted rest is not in it.
+  List<(String, String, int)> get lastAbbreviationLog =>
+      _engine?._abbreviationLog ?? const <(String, String, int)>[];
 
   /// The last parse's close log (see `_BlockEngine.topCloseLog`).
   Int32List? get lastTopCloseLog => _engine?.topCloseLog;
@@ -1314,6 +1373,12 @@ final class ReusableNormalizedBlockParser {
   /// whose earlier items, before [baseOffset], make it loose: the root list
   /// that item opens is loose, as it is in the whole document, whatever the
   /// items in [normalizedSource] hold.
+  ///
+  /// [keySeed] holds the link labels and abbreviation keys the document
+  /// defines before [baseOffset], so the parse takes the definitions a full
+  /// parse takes there: its result holds the link definitions a full parse
+  /// takes from [normalizedSource], and the abbreviation keys it defines
+  /// there with the last title each takes there.
   Phase1Result parse(
     String normalizedSource, {
     int baseOffset = 0,
@@ -1325,6 +1390,7 @@ final class ReusableNormalizedBlockParser {
     int topSlotsBefore = 0,
     bool reportBlockUse = false,
     bool looseList = false,
+    DefinitionKeySeed? keySeed,
   }) {
     FrontmatterNode? frontmatterNode;
     final int bom = baseOffset == 0 && baseLine == 1
@@ -1387,6 +1453,8 @@ final class ReusableNormalizedBlockParser {
     engine.topSlotsBefore = topSlotsBefore;
     engine.reportBlockUse = reportBlockUse;
     engine.looseLeadingList = looseList;
+    engine.keySeed = keySeed;
+    engine.logsAbbreviationsForCaller = logAbbreviations;
     if (reportBlockUse) {
       (engine._hazards ??= _StreamingHazardStore()).reset();
     }
@@ -3241,6 +3309,19 @@ final class _BlockEngine {
   /// make it loose.
   bool looseLeadingList = false;
 
+  /// The link labels and abbreviation keys defined before the source, which
+  /// the caps on both count ([DefinitionKeySeed]), or null when the source
+  /// starts the document.
+  DefinitionKeySeed? keySeed;
+
+  /// Whether a caller reads the abbreviation definitions taken
+  /// ([_abbreviationLog]) whatever [_logsAbbreviations] needs.
+  bool logsAbbreviationsForCaller = false;
+
+  /// The keys [_abbreviations] holds that [keySeed] holds too, which the
+  /// cap on abbreviation keys has counted already.
+  int _seededAbbreviationKeys = 0;
+
   /// Two integers per top-level block of the last result: blocks opened
   /// through it and top-level slots it used. Filled when [reportBlockUse].
   Int32List? blockUse;
@@ -3354,6 +3435,7 @@ final class _BlockEngine {
     _footnoteDefs = null;
     _abbreviations = null;
     _abbreviationLog = null;
+    _seededAbbreviationKeys = 0;
     _idCounter = 0;
     firstBlockId = null;
     _blockCount = 0;
@@ -3458,12 +3540,14 @@ final class _BlockEngine {
   /// [_logsAbbreviations] is false.
   List<(String, String, int)>? _abbreviationLog;
 
-  /// Whether the definitions [_abbreviations] takes are logged: only a
-  /// refusal of the definition-list pass leaves definitions past the rest,
-  /// as building the top-level blocks takes them from blocks the line loop
-  /// kept, so the log is kept when that pass runs.
+  /// Whether the definitions [_abbreviations] takes are logged: when a
+  /// caller reads them ([logsAbbreviationsForCaller]), and when the
+  /// definition-list pass runs, as only a refusal of that pass leaves
+  /// definitions past the rest (building the top-level blocks takes them
+  /// from blocks the line loop kept).
   bool get _logsAbbreviations =>
-      options.definitionLists && _hasPotentialDefList;
+      logsAbbreviationsForCaller ||
+      (options.definitionLists && _hasPotentialDefList);
 
   int _idCounter = 0;
 
@@ -6673,9 +6757,13 @@ final class _BlockEngine {
       final int endLine = startLine + match.lineEnds;
       final String norm = normalizeLinkLabel(match.label);
       Map<String, MarkdownLinkDefinition>? defs = _linkDefinitions;
+      final DefinitionKeySeed? seed = keySeed;
       if (norm.isNotEmpty &&
-          (defs == null ||
-              (defs.length < _maxLinkDefinitions && !defs.containsKey(norm)))) {
+          (seed == null
+              ? (defs == null ||
+                    (defs.length < _maxLinkDefinitions &&
+                        !defs.containsKey(norm)))
+              : _takesSeededLinkLabel(seed, defs, norm))) {
         final Map<String, MarkdownLinkDefinition> target = defs ??=
             <String, MarkdownLinkDefinition>{};
         _linkDefinitions = target;
@@ -7240,6 +7328,30 @@ final class _BlockEngine {
     return null;
   }
 
+  /// Whether a link definition of [norm] is taken under [seed], with [defs]
+  /// the labels this parse took: the label is new to the document, and the
+  /// document holds fewer than [_maxLinkDefinitions] labels. Every label in
+  /// [defs] is new, as a label [seed] holds is never taken.
+  static bool _takesSeededLinkLabel(
+    DefinitionKeySeed seed,
+    Map<String, MarkdownLinkDefinition>? defs,
+    String norm,
+  ) =>
+      seed.linkLabelCount + (defs?.length ?? 0) < _maxLinkDefinitions &&
+      (defs == null || !defs.containsKey(norm)) &&
+      !seed.holdsLinkLabel(norm);
+
+  /// The distinct abbreviation keys the document holds so far: the ones
+  /// [keySeed] holds and the new ones this parse took.
+  @pragma('vm:prefer-inline')
+  int get _abbreviationKeyCount {
+    final int own = _abbreviations?.length ?? 0;
+    final DefinitionKeySeed? seed = keySeed;
+    return seed == null
+        ? own
+        : seed.abbreviationKeyCount + own - _seededAbbreviationKeys;
+  }
+
   /// Records the abbreviation definitions among the lines of [text] and
   /// returns the text of the other lines, or null when every line is one.
   /// [text] is the text of the paragraph spanning [span] whose recorded map
@@ -7266,14 +7378,19 @@ final class _BlockEngine {
       final String line = lines[origIdx];
       final int start = lineStart;
       lineStart += line.length + 1;
-      if ((_abbreviations?.length ?? 0) < _maxAbbreviations &&
-          line.contains('*[')) {
+      if (_abbreviationKeyCount < _maxAbbreviations && line.contains('*[')) {
         final RegExpMatch? m = _abbrDefPattern.firstMatch(line.trim());
         if (m != null) {
           final String abbr = m.group(1)!.trim();
           final String title = m.group(2)!.trim();
           if (abbr.isNotEmpty) {
-            (_abbreviations ??= <String, String>{})[abbr] = title;
+            final Map<String, String> abbreviations = _abbreviations ??=
+                <String, String>{};
+            if (!abbreviations.containsKey(abbr) &&
+                (keySeed?.holdsAbbreviationKey(abbr) ?? false)) {
+              _seededAbbreviationKeys++;
+            }
+            abbreviations[abbr] = title;
             if (_logsAbbreviations) {
               (_abbreviationLog ??= <(String, String, int)>[]).add((
                 abbr,
@@ -7393,12 +7510,23 @@ final class _BlockEngine {
       // A later definition replaces an earlier one, so the definitions
       // before the rest are taken again in order.
       Map<String, String>? abbreviations;
+      int seeded = 0;
+      final DefinitionKeySeed? seed = keySeed;
       for (final (String abbr, String title, int start) in log) {
         if (start < rest) {
-          (abbreviations ??= <String, String>{})[abbr] = title;
+          final Map<String, String> taken = abbreviations ??=
+              <String, String>{};
+          if (seed != null &&
+              !taken.containsKey(abbr) &&
+              seed.holdsAbbreviationKey(abbr)) {
+            seeded++;
+          }
+          taken[abbr] = title;
         }
       }
       _abbreviations = abbreviations;
+      _seededAbbreviationKeys = seeded;
+      log.removeWhere(((String, String, int) e) => e.$3 >= rest);
     }
     return kept == blocks.length ? blocks : blocks.sublist(0, kept);
   }
