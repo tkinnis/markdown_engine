@@ -97,12 +97,15 @@ final class _Run {
     }
   }
 
-  /// Streams [chunks] and compares every [every]th snapshot and
-  /// the finished document with a fresh parse.
-  void stream(
+  /// Streams [chunks], compares every [every]th snapshot and the finished
+  /// document with a fresh parse, and returns the finished document. The
+  /// edit after finish inserts a character at [editAt], or at the middle of
+  /// the text when it is null.
+  MarkdownDocument stream(
     List<String> chunks, {
     int every = 1,
     bool editAfterFinish = true,
+    int? editAt,
   }) {
     debugResetStreamingCounters();
     final StringBuffer sent = StringBuffer();
@@ -144,7 +147,7 @@ final class _Run {
       );
     }
     if (editAfterFinish && source.length > 4) {
-      final int at = source.length ~/ 2;
+      final int at = editAt ?? source.length ~/ 2;
       final String edited = source.replaceRange(at, at, 'x');
       final IncrementalParseResult res =
           IncrementalMarkdownParser(engine: engine).parseIncremental(
@@ -159,6 +162,7 @@ final class _Run {
       _compare(res.document, edited, 'edit after finish');
     }
     expect(failures, isEmpty, reason: failures.take(3).join('\n'));
+    return fin;
   }
 
   void _compare(MarkdownDocument doc, String source, String where) {
@@ -787,6 +791,19 @@ void main() {
     }
   });
 
+  test('frozen list items joining the tail leave their boundary records '
+      'once', () {
+    // The item's freeze took the record at the list's start; the tail parse
+    // the definition sends it back to records it again.
+    for (final String set in <String>['D', 'F', 'E']) {
+      _Run(
+        'frozen records $set',
+        _optionSets[set]!,
+      ).stream(<String>['-\n- [b]\n', '\n[b]:b\n', 'x\n']);
+      expect(debugStreamingDefinitionDiscards, 1);
+    }
+  });
+
   test('a definition inside a frozen item stays defined', () {
     _Run('frozen definition', const MarkdownOptions.gfm()).stream(<String>[
       ..._chunks('Use [a].\n\n- one\n', 3),
@@ -993,6 +1010,8 @@ void main() {
         c.settledBlocks,
       );
       final MarkdownDocument published = c.currentDocument;
+      // A reader has taken the published headings' slugs.
+      published.outline;
       final List<int> counts = <int>[];
       void onNotify() => counts.add(c.settledPrefixBlockCount);
       c.addListener(onNotify);
@@ -1177,6 +1196,265 @@ void main() {
         '- [^b]: second\n- five\n',
       ]);
       expect(debugStreamingReplacedRuns, greaterThan(0));
+    });
+
+    group('whose budget use changes', () {
+      final String a38 = 'a' * 38;
+      final String a39 = 'a' * 39;
+      final String b19 = 'b' * 19;
+      final String b29 = 'b' * 29;
+      MarkdownOptions bytes(int limit) => const MarkdownOptions.gfm().copyWith(
+        budgets: MarkdownBudgets(maxOutputBytes: limit),
+      );
+
+      test('keeps the runs after it when no limit is reached', () {
+        final r = change(
+          'use kept after',
+          const MarkdownOptions.gfm(),
+          'Use [a] here.\n\nMid.\n\nMore.\n\n',
+          '[a]: /late\n',
+        );
+        expect(identical(r.after.blocks[1], r.before[1]), isTrue);
+        expect(debugStreamingDefinitionDiscards, 0);
+        expect(debugStreamingReplacedRuns, 1);
+      });
+
+      test('parses again from the block whose total passes a limit', () {
+        // `a` takes 40 bytes in the first run: `b`'s 20 do not fit in
+        // the third, and the run between them keeps its blocks.
+        final r = change(
+          'rise',
+          bytes(50),
+          '[b]: /$b19\n\nOne [a].\n\nMid.\n\nTwo [b].\n\nThree.\n\nFour.\n\n',
+          '[a]: /$a39\n',
+        );
+        expect(r.before, hasLength(greaterThanOrEqualTo(4)));
+        expect(r.after.blocks[0].blockId, r.before[0].blockId);
+        expect(identical(r.after.blocks[1], r.before[1]), isTrue);
+        expect(identical(r.after.blocks[2], r.before[2]), isFalse);
+        expect(r.after.blocks[2].toPlainText(), 'Two [b].');
+        expect(debugStreamingDefinitionDiscards, 1);
+      });
+
+      test('parses again from the block whose token total reaches the '
+          'limit', () {
+        // `y` stops being a definition: the first run's tokens rise from 5
+        // to 8, and the third, 5 tokens from 9, stops at the limit of 13.
+        final r = change(
+          'token rise',
+          const MarkdownOptions.gfm().copyWith(
+            budgets: const MarkdownBudgets(maxTokens: 13),
+          ),
+          'One [x][y].\n\nMid.\n\nTwo *p*.\n\nThree.\n\n[y]: /y "t"',
+          ' z\n',
+        );
+        expect(r.before, hasLength(greaterThanOrEqualTo(3)));
+        expect(r.after.blocks[0].blockId, r.before[0].blockId);
+        expect(identical(r.after.blocks[1], r.before[1]), isTrue);
+        expect(identical(r.after.blocks[2], r.before[2]), isFalse);
+        expect(debugStreamingDefinitionDiscards, 1);
+      });
+
+      test('parses again from the first refused block after a fall', () {
+        // `a` stops being a definition: the first run spends nothing, and
+        // the third, which refused `b`, takes it.
+        final r = change(
+          'fall',
+          bytes(50),
+          'One [a].\n\nMid.\n\nTwo [b].\n\nThree.\n\nFour.\n\n'
+              '[b]: /$b19\n\n[a]: /$a39 "t"',
+          ' z\n',
+        );
+        expect(r.after.blocks[0].blockId, r.before[0].blockId);
+        expect(identical(r.after.blocks[1], r.before[1]), isTrue);
+        expect(identical(r.after.blocks[2], r.before[2]), isFalse);
+        expect(r.after.blocks[2].toPlainText(), 'Two b.');
+        expect(debugStreamingDefinitionDiscards, 1);
+      });
+
+      test('counts toward the blocks after it one below a limit', () {
+        // `a` and `b` take 59 of 60 bytes, so the run citing `b` keeps its
+        // blocks, and `c`'s 2 bytes later on do not fit.
+        const String rest = 'Five [c].\n\nSix.\n\nSeven.\n\n';
+        final String settled =
+            '[b]: /$b19\n\nOne [a].\n\nTwo [b].\n\nThree.\n\nFour.\n\n';
+        final r = change('one below', bytes(60), settled, '[a]: /$a38\n\n');
+        expect(identical(r.after.blocks[1], r.before[1]), isTrue);
+        expect(debugStreamingDefinitionDiscards, 0);
+        final MarkdownDocument fin = _Run('one below', bytes(60)).stream(
+          <String>[
+            ..._chunks(settled, 4),
+            '[a]: /$a38\n\n',
+            ..._chunks(rest, 4),
+            '[c]: /c\n',
+          ],
+        );
+        expect(fin.blocks[1].toPlainText(), 'Two b.');
+        expect(fin.blocks[4].toPlainText(), 'Five [c].');
+      });
+
+      test('counts toward the blocks after it one below a token limit', () {
+        // The first run settles reading `y`, then `y` stops being a
+        // definition: its tokens rise from 5 to 8, the blocks after it stay
+        // below the limit of 20 and keep theirs, and the block after them
+        // starts one below it and stops after its first token.
+        const String settled =
+            'One [x][y].\n\nTwo *p*.\n\nThree.\n\nFour.\n\n[y]: /y "t"';
+        final _Run run = _Run(
+          'token one below',
+          const MarkdownOptions.gfm().copyWith(
+            budgets: const MarkdownBudgets(maxTokens: 20),
+          ),
+        );
+        final MarkdownDocument fin = run.stream(<String>[
+          settled,
+          ' z\n\n',
+          ..._chunks('Five *a* *b* *c*.\n\nSix.\n\nSeven.\n\n', 4),
+        ]);
+        expect(debugStreamingReplacedRuns, 1);
+        expect(debugStreamingDefinitionDiscards, 0);
+        expect(fin.blocks[5].toPlainText(), 'Five *a* *b* *c*.');
+      });
+
+      test('leaves the finished boundary table a full parse records', () {
+        final _Run run = _Run('finish table', const MarkdownOptions.gfm());
+        final MarkdownDocument fin = run.stream(<String>[
+          ..._chunks('Use [a] here.\n\nMid.\n\nMore.\n\nLast.\n\n', 4),
+          '[a]: /late\n',
+        ]);
+        expect(cachedResumableBoundaries(fin), isNotNull);
+        expect(debugStreamingDefinitionDiscards, 0);
+      });
+
+      test('reaches frozen list items whose total passes a limit, and their '
+          'refusal after a fall', () {
+        final _Run run = _Run('frozen budget', bytes(60));
+        run.stream(<String>[
+          ..._chunks(
+            '[b]: /$b29\n\nOne [a].\n\n- two [b]\n- three\n- four\n',
+            3,
+          ),
+          '- [a]: /$a39 "t"',
+          ' z\n- six\n',
+        ]);
+        expect(debugStreamingFrozenListItems, greaterThan(0));
+      });
+
+      test('reaches frozen list items whose token total reaches the '
+          'limit', () {
+        // `y` stops being a definition: the first run's tokens rise by 3,
+        // and the frozen items' total after them reaches the limit of 15.
+        _Run(
+          'frozen token budget',
+          const MarkdownOptions.gfm().copyWith(
+            budgets: const MarkdownBudgets(maxTokens: 15),
+          ),
+        ).stream(<String>[
+          ..._chunks('One [x][y].\n\n- two *p* **q**\n- three\n- four\n', 3),
+          ..._chunks('- [y]: /y "t"', 3),
+          ' z\n- six *r*\n',
+        ]);
+        expect(debugStreamingFrozenListItems, greaterThan(0));
+      });
+
+      test('leaves a finished document whose settled block refused an '
+          'expansion without a table', () {
+        // The second heading refused `r`'s expansion when it settled, and
+        // the edit inside it parses in full, as an edit of a full parse
+        // that hit a budget does.
+        final _Run run = _Run(
+          'refused at finish',
+          const MarkdownOptions.extended().copyWith(
+            budgets: const MarkdownBudgets(maxOutputBytes: 37),
+          ),
+        );
+        final MarkdownDocument fin = run.stream(<String>[
+          '\nTwo [b] and *e*.\n\n\n#',
+          ' A [foo][r]\n\n# ',
+          'A [foo]',
+          '[',
+          'r]\n',
+          '\n[',
+          'r]: /rrrr',
+          'rrrr',
+          'rr',
+          'rrrr',
+          'rrrr',
+          'r',
+          '\n\nC',
+          'ite[',
+          '^n] and[^m].\n\n',
+        ], editAt: 31);
+        expect(cachedResumableBoundaries(fin), isNull);
+      });
+
+      test('keeps frozen list items below a limit and counts their totals '
+          'on', () {
+        // `a` adds 20 bytes before the frozen items, which stay: their 20
+        // and the run's 20 leave 20, so `c`'s 21 after the list do not fit.
+        final String a19 = 'a' * 19;
+        final String c20 = 'c' * 20;
+        final MarkdownDocument fin = _Run('frozen totals', bytes(60))
+            .stream(<String>[
+              ..._chunks(
+                '[b]: /$b19\n\nOne [a].\n\n- two [b]\n- three\n- four\n',
+                3,
+              ),
+              '- [a]: /$a19\n',
+              '\nFive [c].\n\nSix.\n\n',
+              '[c]: /$c20\n',
+            ]);
+        expect(fin.blocks[2].toPlainText(), 'Five [c].');
+        expect(debugStreamingFrozenListItems, greaterThan(0));
+        expect(debugStreamingReplacedRuns, greaterThan(0));
+        expect(debugStreamingDefinitionDiscards, 0);
+      });
+
+      test('reaches a list whose frozen items refused after a fall', () {
+        // The list's frozen items refused `b` behind the first run's 40
+        // bytes; a shorter title for `A` leaves room for it, and the list
+        // settled with the refusal of its frozen items.
+        final String t40 = 't' * 40;
+        final r = change(
+          'frozen refusal settled',
+          const MarkdownOptions.extended().copyWith(
+            budgets: const MarkdownBudgets(maxOutputBytes: 50),
+          ),
+          '[b]: /$b19\n\n*[A]: $t40\n\nOne A.\n\n- two [b]\n- three\n'
+              '- four\n\nAfter.\n\nMore.\n\n',
+          '*[A]: s\n',
+        );
+        expect(r.before[1], isA<ListNode>());
+        expect(r.before[1].toPlainText(), contains('two [b]'));
+        expect(r.after.blocks[1].toPlainText(), contains('two b'));
+      });
+    });
+
+    group('whose heading text changes', () {
+      test('is written in place and moves the slugs after it', () {
+        final r = change(
+          'slugs',
+          const MarkdownOptions.gfm(),
+          '# A [foo][r]\n\n# A foo\n\nText.\n\n# A foo\n\nMore.\n\nEnd.\n\n',
+          '[r]: x\n',
+        );
+        expect(r.after.blocks[0].blockId, r.before[0].blockId);
+        expect(r.after.blocks[1].blockId, r.before[1].blockId);
+        expect(identical(r.after.blocks[2], r.before[2]), isTrue);
+        expect(debugStreamingDefinitionDiscards, 0);
+        expect(
+          <String>[for (final MarkdownOutlineItem o in r.after.outline) o.slug],
+          <String>['a-foo', 'a-foo-1', 'a-foo-2'],
+        );
+      });
+
+      test('moves the slug of a frozen list item', () {
+        _Run('frozen slug', const MarkdownOptions.gfm()).stream(<String>[
+          ..._chunks('# A [foo][r]\n\n- # A foo\n- two\n- three\n', 3),
+          '- [r]: x\n- five\n',
+        ]);
+        expect(debugStreamingFrozenListItems, greaterThan(0));
+      });
     });
   });
 

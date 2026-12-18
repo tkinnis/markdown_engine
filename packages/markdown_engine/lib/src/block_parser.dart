@@ -1277,6 +1277,11 @@ final class ReusableNormalizedBlockParser {
   /// Top-level blocks the last parse opened, before any post-pass.
   int get lastRootChildCount => _engine?.rootChildCount ?? 0;
 
+  /// Of [lastRootChildCount], the top-level blocks that built a block, before
+  /// any post-pass: a paragraph that holds only link reference or
+  /// abbreviation definitions builds none.
+  int get lastBuiltRootCount => _engine?.builtRootCount ?? 0;
+
   /// The opener character (`frontmatterOpenerChar`) of the unclosed
   /// frontmatter opener the last parse started on at the document start,
   /// or 0 when it started on none. An unclosed opener keeps a full parse
@@ -3335,6 +3340,9 @@ final class _BlockEngine {
   /// frontmatter), filled by [finalize] when [reportBlockUse].
   Int32List? _entryRoots;
 
+  /// The root children [finalize] built a block from.
+  int builtRootCount = 0;
+
   /// Pairs of (start offset, blocks opened after it was built) for the
   /// definition lists the post-pass built, when [reportBlockUse].
   Int32List? _defListUse;
@@ -4366,6 +4374,7 @@ final class _BlockEngine {
       }
     }
     final int slotsLeft = budgets.maxBlocks - topSlotsBefore;
+    final int builtBefore = topBlocks.length;
     for (int i = 0; i < rootChildren.length; i++) {
       if (topBlocks.length >= slotsLeft) {
         _budgetExceeded = true;
@@ -4395,6 +4404,7 @@ final class _BlockEngine {
         }
       }
     }
+    builtRootCount = topBlocks.length - builtBefore;
     final List<RawBlock> transformed = _postProcessBlocks(topBlocks);
     if (_anyMayHoistLists && !identical(transformed, topBlocks)) {
       _markTransformedMayHoist(topBlocks, transformed);

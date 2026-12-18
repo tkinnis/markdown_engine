@@ -1753,8 +1753,8 @@ void main() {
 
     // 4,092 plain-text items consume 4,092 tokens (1 token each); the 4,093rd
     // item resolves 'item ' + '*b*' in 4 tokens (reaching 4,096) and leaves
-    // ' *c*' literal, whereas a mutant ignoring _openListTokensBefore runs
-    // _fastList from token 0 and turns '*c*' into <em>c</em>.
+    // ' *c*' literal, whereas a mutant ignoring the frozen items' tokens
+    // runs _fastList from token 0 and turns '*c*' into <em>c</em>.
     final StreamingMarkdownController c = StreamingMarkdownController(
       options: opts,
     );
