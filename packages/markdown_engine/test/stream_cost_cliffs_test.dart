@@ -2,11 +2,13 @@ import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/block_parser.dart'
     show ReusableNormalizedBlockParser, normalizeMarkdownSource;
 import 'package:markdown_engine/src/document.dart';
+import 'package:markdown_engine/src/resolution_log.dart';
 import 'package:markdown_engine/src/resumable_boundaries.dart'
     show ResumableBoundaryTable;
 import 'package:markdown_engine/src/streaming.dart';
 import 'package:test/test.dart';
 
+import 'support/medium_document.dart';
 import 'support/streamed_table_oracle.dart';
 
 const MarkdownEngine _defaultEngine = MarkdownEngine();
@@ -2655,5 +2657,278 @@ void main() {
       expect(bp.isFinalCutBoundary(6), isTrue);
       expect(bp.isFinalItemFreezeBoundary(6), isTrue);
     }
+  });
+
+  group('streams with definitions', _definitionStreamCosts);
+}
+
+/// [text] in [count] chunks of equal length, as the release gate splits its
+/// streamed documents.
+List<String> _equalChunks(String text, int count) => <String>[
+  for (int i = 0; i < count; i++)
+    text.substring(
+      (i * text.length) ~/ count,
+      ((i + 1) * text.length) ~/ count,
+    ),
+];
+
+/// [text] in chunks of [size] code units.
+List<String> _sizedChunks(String text, int size) => <String>[
+  for (int i = 0; i < text.length; i += size)
+    text.substring(i, i + size < text.length ? i + size : text.length),
+];
+
+/// The work a stream of a document holding definitions did: the code units
+/// its tail parses read plus those of the settled runs it resolved again.
+final class _DefinitionStreamWork {
+  _DefinitionStreamWork(String text, int chunks, MarkdownOptions options) {
+    final MarkdownEngine engine = MarkdownEngine(defaultOptions: options);
+    debugResetStreamingCounters();
+    final StreamingMarkdownController c = StreamingMarkdownController(
+      engine: engine,
+      options: options,
+    );
+    for (final String chunk in _equalChunks(text, chunks)) {
+      c.append(chunk);
+      final int settled = c.settledPrefixBlockCount;
+      if (settled > 0 && firstSettledAppend < 0) {
+        firstSettledAppend = appends;
+      }
+      if (settled == 0 && firstSettledAppend >= 0) {
+        unsettledAfterFirstSettle++;
+      }
+      appends++;
+    }
+    fullParsesBeforeFinish = debugStreamingFullParses;
+    final MarkdownDocument finished = c.finish();
+    units = debugStreamingTailParseUnits + debugStreamingReresolveUnits;
+    fullParses = debugStreamingFullParses;
+    bodiesResolved = debugStreamingFootnoteBodiesResolved;
+    footnotes = finished.footnotes.length;
+    _expectEqualsFull(finished, engine.parse(text), 'finished stream');
+  }
+
+  int appends = 0;
+  int firstSettledAppend = -1;
+  int unsettledAfterFirstSettle = 0;
+  int fullParsesBeforeFinish = 0;
+  int fullParses = 0;
+  int units = 0;
+  int bodiesResolved = 0;
+  int footnotes = 0;
+}
+
+void _definitionStreamCosts() {
+  const MarkdownOptions gfm = MarkdownOptions.gfm();
+  const MarkdownOptions extended = MarkdownOptions.extended();
+
+  // Mutations: every definition change resolves every settled run again;
+  // finish() takes the full parse when the stream holds a definition;
+  // settledPrefixBlockCount reports 0 while the stream holds a definition;
+  // a footnote body is never reused from the step before.
+  test('the medium document parses a fixed multiple of its length, settles '
+      'from its first blocks on and keeps its footnote bodies', () {
+    final String text = mediumDefinitionsDocument();
+    final _DefinitionStreamWork work = _DefinitionStreamWork(text, 200, gfm);
+    expect(work.fullParses, 0, reason: 'full parses');
+    expect(work.units, lessThanOrEqualTo(3 * text.length), reason: 'units');
+    expect(work.firstSettledAppend, inInclusiveRange(0, 5));
+    expect(work.unsettledAfterFirstSettle, 0);
+    expect(work.footnotes, 19);
+    expect(
+      work.bodiesResolved,
+      lessThanOrEqualTo(2 * work.footnotes),
+      reason: 'footnote bodies resolved',
+    );
+  });
+
+  // Mutation: every definition change resolves every settled run again.
+  test('the ten-fold document with ten times the definitions parses at most '
+      'ten times the one-fold document\'s work plus one document length', () {
+    final String one = mediumDefinitionsDocument();
+    final String ten = mediumDefinitionsDocument(
+      copies: 10,
+      distinctLabels: true,
+    );
+    final _DefinitionStreamWork onefold = _DefinitionStreamWork(one, 200, gfm);
+    // The same chunk length as the one-fold stream.
+    final _DefinitionStreamWork tenfold = _DefinitionStreamWork(ten, 2000, gfm);
+    expect(tenfold.fullParses, 0);
+    expect(tenfold.unsettledAfterFirstSettle, 0);
+    expect(
+      tenfold.units,
+      lessThanOrEqualTo(10 * onefold.units + one.length),
+      reason: 'ten-fold ${tenfold.units} against one-fold ${onefold.units}',
+    );
+    expect(tenfold.bodiesResolved, lessThanOrEqualTo(2 * tenfold.footnotes));
+  });
+
+  /// Streams [settledText] in 7-code-unit chunks, then appends [definitions]
+  /// in one chunk, and returns the counters that append moved.
+  ({int runs, int units}) defineAfterUses(
+    MarkdownOptions options,
+    String settledText,
+    String definitions,
+  ) {
+    final MarkdownEngine engine = MarkdownEngine(defaultOptions: options);
+    final StreamingMarkdownController c = StreamingMarkdownController(
+      engine: engine,
+      options: options,
+    );
+    for (final String chunk in _sizedChunks(settledText, 7)) {
+      c.append(chunk);
+    }
+    expect(c.settledPrefixBlockCount, greaterThan(40));
+    debugResetStreamingCounters();
+    c.append(definitions);
+    final ({int runs, int units}) moved = (
+      runs: debugStreamingReresolvedRuns,
+      units: debugStreamingReresolveUnits,
+    );
+    expect(debugStreamingFullParses, 0);
+    final String text = '$settledText$definitions';
+    _expectEqualsFull(c.currentDocument, engine.parse(text), 'after define');
+    _expectEqualsFull(c.finish(), engine.parse(text), 'finish');
+    return moved;
+  }
+
+  String plainParagraphs(int count) => <String>[
+    for (int i = 0; i < count; i++) 'Plain paragraph $i with *text*.\n\n',
+  ].join();
+
+  // Mutation: every definition change resolves every settled run again.
+  test('link definitions after every block resolve again only the blocks '
+      'that use them', () {
+    const String uses = 'Use [a] one.\n\nUse [b] two.\n\nUse [a] and [b].\n\n';
+    final ({int runs, int units}) moved = defineAfterUses(
+      gfm,
+      '$uses${plainParagraphs(50)}',
+      '[a]: /a\n\n[b]: /b\n',
+    );
+    expect(moved.runs, 3);
+    expect(moved.units, lessThanOrEqualTo(uses.length));
+  });
+
+  // Mutation: every settled run is a candidate of an abbreviation key that
+  // takes effect.
+  test('an abbreviation defined after every block resolves again only the '
+      'blocks that hold its key', () {
+    const String uses = 'The AST one.\n\nThe AST two.\n\n';
+    final ({int runs, int units}) moved = defineAfterUses(
+      extended,
+      '$uses${plainParagraphs(50)}',
+      '*[AST]: Abstract Syntax Tree\n',
+    );
+    expect(moved.runs, 2);
+    expect(moved.units, lessThanOrEqualTo(uses.length));
+  });
+
+  // Mutation: a footnote body that changes puts its key in the change set.
+  test('a footnote body streaming in resolves no settled block again and '
+      'announces nothing', () {
+    const MarkdownEngine engine = MarkdownEngine(defaultOptions: extended);
+    final StreamingMarkdownController c = StreamingMarkdownController(
+      engine: engine,
+      options: extended,
+    );
+    for (final String chunk in _sizedChunks(
+      'Cite [^n] here.\n\nNext.\n\n',
+      1,
+    )) {
+      c.append(chunk);
+    }
+    expect(c.settledPrefixBlockCount, greaterThan(0));
+    final String body = List<String>.filled(40, 'word').join(' ');
+    int? runsAtDefinition;
+    Object? citingIdentity;
+    int zeroNotifications = 0;
+    int bodyAppends = 0;
+    c.addListener(() {
+      if (runsAtDefinition != null && c.settledPrefixBlockCount == 0) {
+        zeroNotifications++;
+      }
+    });
+    for (final String chunk in _sizedChunks('[^n]: $body\n', 1)) {
+      c.append(chunk);
+      if (runsAtDefinition == null) {
+        if (c.currentDocument.footnotes.isNotEmpty) {
+          runsAtDefinition = debugStreamingReresolvedRuns;
+          citingIdentity = c.settledBlocks[0].contentIdentity;
+        }
+      } else {
+        bodyAppends++;
+      }
+    }
+    expect(bodyAppends, greaterThan(150));
+    expect(debugStreamingReresolvedRuns, runsAtDefinition);
+    expect(
+      identical(c.settledBlocks[0].contentIdentity, citingIdentity),
+      isTrue,
+    );
+    expect(zeroNotifications, 0);
+    final String text = 'Cite [^n] here.\n\nNext.\n\n[^n]: $body\n';
+    _expectEqualsFull(c.currentDocument, engine.parse(text), 'streamed');
+    _expectEqualsFull(c.finish(), engine.parse(text), 'finish');
+  });
+
+  // Mutation: allocate a log for every block a stream resolves.
+  test('a bracket-heavy stream with no definitions logs one read per '
+      'reference candidate and nothing for other blocks', () {
+    final StringBuffer text = StringBuffer();
+    final List<ResolutionLogEntry> expected = <ResolutionLogEntry>[];
+    for (int i = 0; i < 60; i++) {
+      if (i % 3 == 0) {
+        text.write('Paragraph $i cites [ref-$i] here.\n\n');
+        expected.add(LinkLabelRead.miss('ref-$i'));
+      } else {
+        text.write('Paragraph $i has an [inline](/u-$i) link and `[x]`.\n\n');
+      }
+    }
+    debugResetStreamingCounters();
+    final StreamingMarkdownController c = StreamingMarkdownController(
+      engine: _gfmEngine,
+      options: const MarkdownOptions.gfm(),
+    );
+    for (final String chunk in _equalChunks(text.toString(), 50)) {
+      c.append(chunk);
+    }
+    expect(c.settledPrefixBlockCount, greaterThan(40));
+    final List<List<ResolutionLogEntry>?> logs = debugStreamingResolutionLogs(
+      c,
+    );
+    expect(
+      logs.whereType<List<ResolutionLogEntry>>().length,
+      expected.length,
+      reason: 'blocks with a log',
+    );
+    expect(<ResolutionLogEntry>[
+      for (final List<ResolutionLogEntry>? log in logs) ...?log,
+    ], expected);
+    expect(debugStreamingReresolvedRuns, 0);
+  });
+
+  // Mutation: the paragraph fast path takes no chunk while the stream holds
+  // a definition.
+  test('the paragraph fast path takes chunks while the stream holds a '
+      'definition', () {
+    final String text =
+        '[a]: /a\n\nLead paragraph.\n\n'
+        '${List<String>.filled(60, 'Uses [a] and more words').join(' ')}';
+    final StreamingMarkdownController c = StreamingMarkdownController(
+      engine: _gfmEngine,
+      options: const MarkdownOptions.gfm(),
+    );
+    final List<String> chunks = _sizedChunks(text, 5);
+    int i = 0;
+    for (; i < chunks.length && c.settledPrefixBlockCount < 1; i++) {
+      c.append(chunks[i]);
+    }
+    expect(c.currentDocument.linkDefinitions.keys, contains('a'));
+    debugResetStreamingCounters();
+    for (; i < chunks.length; i++) {
+      c.append(chunks[i]);
+    }
+    expect(debugStreamingFastInlineAppends, greaterThan(chunks.length ~/ 2));
+    _expectEqualsFull(c.currentDocument, _gfmEngine.parse(text), 'streamed');
   });
 }

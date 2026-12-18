@@ -145,13 +145,7 @@ String _readShowcase(String path) {
 int Function() _strayBoldStreamOp(MarkdownOptions options) {
   final MarkdownEngine engine = MarkdownEngine(defaultOptions: options);
   final String source = buildStrayBoldBlockDocument();
-  final List<String> chunks = <String>[
-    for (int i = 0; i < _strayBoldChunkCount; i++)
-      source.substring(
-        (i * source.length) ~/ _strayBoldChunkCount,
-        ((i + 1) * source.length) ~/ _strayBoldChunkCount,
-      ),
-  ];
+  final List<String> chunks = equalStreamChunks(source, _strayBoldChunkCount);
   final StreamingMarkdownController controller = StreamingMarkdownController(
     engine: engine,
     options: options,

@@ -487,7 +487,7 @@ final class CoreWorkloadSpec {
   final void Function()? prepareSample;
 }
 
-/// Builds the complete `0.2.1`-API pure-Dart core workload suite (`28` workloads).
+/// Builds the complete `0.2.1`-API pure-Dart core workload suite (`29` workloads).
 List<CoreWorkloadSpec> buildCoreWorkloadSpecs({bool tiny = false}) {
   const MarkdownOptions defaultOptions = MarkdownOptions();
   const MarkdownOptions commonMarkOptions = MarkdownOptions.commonMark();
@@ -862,6 +862,18 @@ List<CoreWorkloadSpec> buildCoreWorkloadSpecs({bool tiny = false}) {
           return acc;
         };
       },
+    ),
+    CoreWorkloadSpec(
+      id: 'core_medium_stream_200_chunks_gfm',
+      label:
+          'Medium document with definitions streamed in 200 chunks + finish '
+          'metadata [.gfm()] (per chunk)',
+      warmupSamples: tiny ? 1 : 4,
+      samples: measuredSamples,
+      batchIterations: tiny ? 1 : 2,
+      unitDivisor: mediumStreamChunkCount,
+      buildOperation: () =>
+          _mediumStreamOp(engine: gfmEngine, options: gfmOptions),
     ),
     _firstEditOnlySpec(
       engine: gfmEngine,
@@ -1497,4 +1509,54 @@ double _roundTiming(double us) {
     return (us * 10000.0).roundToDouble() / 10000.0;
   }
   return (us * 100.0).roundToDouble() / 100.0;
+}
+
+/// The chunks `core_medium_stream_200_chunks_gfm` streams the medium
+/// document in.
+const int mediumStreamChunkCount = 200;
+
+/// [source] split into [count] chunks of equal length, the last taking the
+/// remainder.
+List<String> equalStreamChunks(String source, int count) => <String>[
+  for (int i = 0; i < count; i++)
+    source.substring(
+      (i * source.length) ~/ count,
+      ((i + 1) * source.length) ~/ count,
+    ),
+];
+
+/// The operation of `core_medium_stream_200_chunks_gfm`: the medium document,
+/// whose link and footnote definitions follow their uses, appended to a reset
+/// controller in [mediumStreamChunkCount] equal chunks, then `finish()` and
+/// its metadata. The build checks once that the finished document's HTML
+/// equals a full parse's.
+int Function() _mediumStreamOp({
+  required MarkdownEngine engine,
+  required MarkdownOptions options,
+}) {
+  final String source = buildMediumBenchmarkDocument();
+  final List<String> chunks = equalStreamChunks(source, mediumStreamChunkCount);
+  final StreamingMarkdownController controller = StreamingMarkdownController(
+    engine: engine,
+    options: options,
+  );
+  for (final String chunk in chunks) {
+    controller.append(chunk);
+  }
+  final MarkdownDocument verified = controller.finish();
+  consumeDocumentMetadata(verified);
+  if (verified.toHtml() != engine.parse(source).toHtml()) {
+    throw StateError(
+      'The streamed medium document\'s finish() HTML diverged from a full '
+      'parse.',
+    );
+  }
+  return () {
+    controller.reset();
+    int acc = 0;
+    for (final String chunk in chunks) {
+      acc ^= controller.append(chunk).blocks.length;
+    }
+    return acc ^ consumeDocumentMetadata(controller.finish());
+  };
 }

@@ -173,7 +173,7 @@ void main() {
       final List<CoreWorkloadSpec> coreSpecs = buildCoreWorkloadSpecs(
         tiny: true,
       );
-      expect(coreSpecs.length, 28);
+      expect(coreSpecs.length, 29);
       expect(flutterWorkloadDescriptors.length, 17);
 
       final SelectedGateWorkloads onlyCore = selectGateWorkloads(

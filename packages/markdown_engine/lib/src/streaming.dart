@@ -185,6 +185,13 @@ bool debugHasStopRest(StreamingMarkdownController controller) =>
 @visibleForTesting
 int debugStreamingFastTableAppends = 0;
 
+/// Appends that `StreamingMarkdownController` published through its
+/// paragraph, block-quote or list-item fast path, which resolves only the
+/// tail's one paragraph, since the last [debugResetStreamingCounters].
+/// Counted only while asserts are enabled. Package-internal.
+@visibleForTesting
+int debugStreamingFastInlineAppends = 0;
+
 /// Whether [controller] publishes the full parse of a buffer whose
 /// unterminated last line closes a watched frontmatter opener, which holds
 /// the frontmatter alone while the controller keeps its settled blocks and
@@ -260,6 +267,7 @@ void debugResetStreamingCounters() {
   debugStreamingFrozenListItems = 0;
   debugStreamingStopRestUnits = 0;
   debugStreamingFastTableAppends = 0;
+  debugStreamingFastInlineAppends = 0;
 }
 
 /// The normalized text [controller] holds: the settled and frozen-item prefix,
@@ -280,6 +288,19 @@ String? debugStreamingNormalizedText(StreamingMarkdownController controller) {
       : raw;
   return '${source.substring(0, tailOffset)}${controller._tail}$dead';
 }
+
+/// The logs of what [controller]'s resolutions read from the definition
+/// tables: one per settled block, then one per resolution the frozen
+/// open-list items froze from, then one per raw block of the last tail
+/// parse, each null for a block that read nothing. Package-internal.
+@visibleForTesting
+List<List<ResolutionLogEntry>?> debugStreamingResolutionLogs(
+  StreamingMarkdownController controller,
+) => <List<ResolutionLogEntry>?>[
+  ...controller._settledLogs,
+  ...controller._frozenLogs,
+  ...controller._tailLogs,
+];
 
 /// The budget use of [controller]'s document: the totals the controller
 /// keeps for its settled prefix plus the last tail parse's own use, that
@@ -317,6 +338,14 @@ bool debugHasClearedUndefinedFootnoteBuckets(
 /// Incremental streaming Markdown parser tailored for token-by-token feeds such
 /// as LLM completions, freezing settled top-level blocks and re-parsing only
 /// the active trailing slice on each chunk.
+///
+/// Link reference, footnote and abbreviation definitions do not stop blocks
+/// from settling. Each block records the labels it looked up and the values
+/// they returned, so a definition that arrives later resolves again only the
+/// settled blocks that read its label, and those whose footnote numbers,
+/// budget totals or heading slugs the change moves (see
+/// [settledPrefixBlockCount]). Every published document equals
+/// `MarkdownEngine.parse` of the buffer.
 final class StreamingMarkdownController {
   /// Creates a [StreamingMarkdownController].
   StreamingMarkdownController({
@@ -2022,7 +2051,8 @@ final class StreamingMarkdownController {
         !needsNorm &&
         _fastTailKind != _fastNone &&
         (_fastTailKind == _fastCode || _inlineFastPathTakes(chunk, opts))) {
-      switch (_fastTailKind) {
+      final int fastKind = _fastTailKind;
+      switch (fastKind) {
         case _fastPara:
           if (nlCount == 0) {
             handled = _appendFastPara(chunk, opts, trailingNewline: false);
@@ -2042,6 +2072,15 @@ final class StreamingMarkdownController {
         case _fastTable:
           handled = _tryFastTableAppend(chunk, nlCount, firstNlIdx, opts);
       }
+      assert(() {
+        if (handled &&
+            (fastKind == _fastPara ||
+                fastKind == _fastQuote ||
+                fastKind == _fastList)) {
+          debugStreamingFastInlineAppends++;
+        }
+        return true;
+      }());
     }
     if (!handled) {
       if (!needsNorm) {
@@ -3718,7 +3757,8 @@ final class StreamingMarkdownController {
   /// the stream at the document start), the finished document is a full
   /// parse and carries that parse's table, whether or not [replaceText] ran.
   /// Otherwise each tail parse records boundaries with the block parser's own
-  /// rule, and the controller assembles the table from them.
+  /// rule, and the controller assembles the table from them; link, footnote
+  /// and abbreviation definitions do not change the route.
   /// It attaches none, and the first edit reparses the whole document
   /// exactly, when:
   ///

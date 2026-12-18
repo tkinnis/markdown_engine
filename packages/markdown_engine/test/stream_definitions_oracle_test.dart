@@ -8,6 +8,7 @@ import 'package:markdown_engine/src/streaming.dart';
 import 'package:test/test.dart';
 
 import 'support/line_invariants.dart' show allPaths;
+import 'support/medium_document.dart';
 import 'support/streamed_table_oracle.dart' show boundaryRecords;
 
 /// Everything a reader compares of [doc], block ids left out: the HTML, the
@@ -210,66 +211,6 @@ List<String> _thenAppend(String prefix, List<String> rest) => <String>[
   ..._chunks(prefix, 7),
   ...rest,
 ];
-
-/// A document holding [copies] times 19 module sections like the gate's medium
-/// document: a heading, a paragraph citing a footnote and a reference link,
-/// an image, a definition list, a table, a code block, a task list, a block
-/// quote, then the link and footnote definitions after their uses.
-String _mediumDocument({int copies = 1}) {
-  final StringBuffer out = StringBuffer()
-    ..writeln('---')
-    ..writeln('title: Platform SDK Reference Manual')
-    ..writeln('---')
-    ..writeln()
-    ..writeln('# Platform SDK Reference Manual {#sdk-manual}')
-    ..writeln()
-    ..writeln(
-      'A **CommonMark** pipeline for *high-throughput* rendering. See the '
-      '[API docs](https://example.com/api) or ~~legacy hooks~~ AST.',
-    )
-    ..writeln()
-    ..writeln('*[AST]: Abstract Syntax Tree')
-    ..writeln();
-  for (int copy = 0; copy < copies; copy++) {
-    for (int section = 1; section <= 19; section++) {
-      out
-        ..writeln('## $section. Subsystem Module $section {#module-$section}')
-        ..writeln()
-        ..writeln(
-          'Module **$section** (<span class="badge">m$section</span>) '
-          'validates payloads and produces AST trees[^mod-$section]. It '
-          'resolves [module $section docs][mod-$section-ref] while keeping '
-          '`inline_code_$section()` crisp.',
-        )
-        ..writeln()
-        ..writeln('![Module $section](https://example.com/m-$section.svg)')
-        ..writeln()
-        ..writeln('Latency Invariant $section')
-        ..writeln(': Sub-millisecond inline resolution across $section.')
-        ..writeln()
-        ..writeln('| Option | Default |')
-        ..writeln('| :--- | ---: |')
-        ..writeln('| `gfmTables` | `true` in $section |')
-        ..writeln()
-        ..writeln('```dart')
-        ..writeln('void runModule$section() {}')
-        ..writeln('```')
-        ..writeln()
-        ..writeln('- [x] Verified container closure ($section)')
-        ..writeln('- [ ] Benchmark theme tokens ($section)')
-        ..writeln()
-        ..writeln('> Subsystem $section runs synchronously.')
-        ..writeln()
-        ..writeln(
-          '[mod-$section-ref]: https://example.com/modules/$section "Module $section"',
-        )
-        ..writeln()
-        ..writeln('[^mod-$section]: Footnote note for module $section.')
-        ..writeln();
-    }
-  }
-  return out.toString();
-}
 
 void main() {
   final String y30 = 'y' * 30;
@@ -920,19 +861,22 @@ void main() {
 
   test('the medium document streams in 200 chunks and settles', () {
     final _Run run = _Run('medium', const MarkdownOptions.gfm());
-    run.stream(_equalChunks(_mediumDocument(), 200));
+    run.stream(_equalChunks(mediumDefinitionsDocument(), 200));
     expect(run.maxSettled, greaterThan(0));
   });
 
   test('the medium document under extended options', () {
     final _Run run = _Run('medium E', const MarkdownOptions.extended());
-    run.stream(_equalChunks(_mediumDocument(), 200));
+    run.stream(_equalChunks(mediumDefinitionsDocument(), 200));
     expect(run.maxSettled, greaterThan(0));
   });
 
   test('the ten-fold document streams in 200 chunks and settles', () {
     final _Run run = _Run('ten-fold', const MarkdownOptions.gfm());
-    run.stream(_equalChunks(_mediumDocument(copies: 10), 200), every: 10);
+    run.stream(
+      _equalChunks(mediumDefinitionsDocument(copies: 10), 200),
+      every: 10,
+    );
     expect(run.maxSettled, greaterThan(0));
   });
 

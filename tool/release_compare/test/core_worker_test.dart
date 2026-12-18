@@ -172,5 +172,37 @@ void main() {
         expect(s.medianUs, greaterThan(0.0), reason: s.id);
       }
     });
+
+    test('the streamed medium-document workload streams the medium document in 200 equal chunks per op, gates in card and release runs, and runs '
+        '(Mutation: drop the workload, report it in card runs, or split the document into other chunks)', () {
+      // Mutation: drop the workload, report it in card runs, or split the
+      // document into other chunks.
+      final List<CoreWorkloadSpec> specs = selectCoreWorkloads(
+        buildCoreWorkloadSpecs(tiny: true),
+        workloadIds: const <String>['core_medium_stream_200_chunks_gfm'],
+      );
+      expect(specs, hasLength(1));
+      final CoreWorkloadSpec spec = specs.single;
+      expect(spec.unitDivisor, 200);
+      expect(spec.prepareSample, isNull);
+      expect(reportedInCard.contains(spec.id), isFalse);
+      final String source = buildMediumBenchmarkDocument();
+      final List<String> chunks = equalStreamChunks(
+        source,
+        mediumStreamChunkCount,
+      );
+      expect(chunks, hasLength(200));
+      expect(chunks.join(), source);
+      expect(chunks.map((String c) => c.length).toSet(), <int>{
+        source.length ~/ 200,
+        source.length ~/ 200 + 1,
+      });
+      final WorkerRoundPayload payload = executeCoreWorkloadsRound(
+        specs,
+        enforceHeavySampleFloor: false,
+      );
+      expect(payload.samples.single.id, spec.id);
+      expect(payload.samples.single.medianUs, greaterThan(0.0));
+    });
   });
 }
