@@ -53,6 +53,7 @@ import 'block_gap.dart'
 import 'block_renderer.dart'
     show
         VisibleBlocks,
+        blockquoteVerticalPadding,
         containerOwnHorizontalInset,
         resolveCanvasNestedContainerOverflow;
 import 'code_tab_stops.dart'
@@ -1399,6 +1400,50 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         _totalHeight,
       );
     }
+  }
+
+  /// The painted box of every blockquote in the laid-out block at top-level
+  /// [slotIndex], in layout order (each quote before the quotes inside it),
+  /// relative to that block's top-left corner and before any horizontal
+  /// scroll, or an empty list when [slotIndex] is out of range.
+  @visibleForTesting
+  List<Rect> debugBlockQuoteRects(int slotIndex) {
+    if (slotIndex < 0 || slotIndex >= _entries.length) {
+      return const <Rect>[];
+    }
+    final List<Rect> out = <Rect>[];
+    void visit(_CanvasNodeLayout layout, Offset origin) {
+      if (layout is _CanvasBlockQuoteLayout) {
+        final bool overflows = layout.overflowsHorizontally;
+        out.add(
+          origin &
+              Size(
+                overflows ? layout.contentWidth : layout.width,
+                overflows ? layout.contentHeight : layout.height,
+              ),
+        );
+        for (int i = 0; i < layout.children.length; i++) {
+          visit(
+            layout.children[i],
+            origin + Offset(layout.childDx, layout.childOffsetsY[i]),
+          );
+        }
+      } else if (layout is _CanvasListLayout) {
+        for (int i = 0; i < layout.itemCount; i++) {
+          final _CanvasListItemLayout item = layout.itemAt(i);
+          for (int j = 0; j < item.children.length; j++) {
+            visit(
+              item.children[j],
+              origin +
+                  Offset(item.contentDx, item.offsetY + item.childOffsetsY[j]),
+            );
+          }
+        }
+      }
+    }
+
+    visit(_entries[slotIndex].layout, Offset.zero);
+    return out;
   }
 
   /// Resolved column widths of the laid-out table at top-level [slotIndex], or
@@ -4948,7 +4993,6 @@ final class _ResolvedCanvasStyles {
                 previousLayout.width == maxWidth
             ? previousLayout
             : null;
-        final double padV = bm.blockquotePaddingVertical;
         final double baseShiftX = (startsHScroll && isRtl)
             ? (maxWidth - contentWidth)
             : 0.0;
@@ -4964,7 +5008,15 @@ final class _ResolvedCanvasStyles {
           showFrontmatter: true,
           fallbackOptions: fallbackOptions,
         );
-        double cy = padV;
+        final ({double top, double bottom}) quotePadding =
+            blockquoteVerticalPadding(
+              node,
+              bm,
+              showFrontmatter: true,
+              fallbackOptions: fallbackOptions,
+              visible: visible,
+            );
+        double cy = quotePadding.top;
         int lastVisibleIdx = -1;
         for (int i = 0; i < node.children.length; i++) {
           final bool isEmpty = visible.isEmptyAt(i);
@@ -5055,7 +5107,10 @@ final class _ResolvedCanvasStyles {
             fallbackOptions: fallbackOptions,
           );
         }
-        final double contentHeight = math.max(padV * 2.0, cy + padV);
+        final double contentHeight = math.max(
+          quotePadding.top + quotePadding.bottom,
+          cy + quotePadding.bottom,
+        );
         final double barExtent = (startsHScroll && horizontalScrollbar)
             ? scrollbarBandExtent
             : 0.0;

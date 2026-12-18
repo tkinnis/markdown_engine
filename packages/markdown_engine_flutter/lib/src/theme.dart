@@ -366,6 +366,12 @@ final class MarkdownBlockMetrics {
   final double blockquotePaddingEnd;
 
   /// Top and bottom inner padding on blockquotes.
+  ///
+  /// A blockquote whose first or last visible content is a blockquote,
+  /// directly or through lists, aligned blocks, HTML blocks, the top of a
+  /// footnote definition or the end of a definition list, leaves its padding
+  /// at that edge to the inner blockquote, so nested quote bars start and end
+  /// together.
   final double blockquotePaddingVertical;
 
   /// Fallback alpha applied to [MarkdownThemeData.codeBackground] when
@@ -3567,6 +3573,12 @@ final class MarkdownThemeData {
 
   /// Exports a deterministic, self-contained CSS stylesheet matching this theme
   /// and an optional [dark] palette under `@media (prefers-color-scheme: dark)`.
+  ///
+  /// A blockquote whose first or last child is a blockquote takes no padding
+  /// at that edge, as [MarkdownBlockMetrics.blockquotePaddingVertical]
+  /// describes. A selector cannot follow an edge through lists, wrappers or
+  /// comments, so the stylesheet collapses only a blockquote that is the
+  /// direct first or last child.
   String toCss({MarkdownThemeData? dark}) {
     final StringBuffer css = StringBuffer();
     final MarkdownBlockMetrics bm = blockMetrics;
@@ -3690,6 +3702,10 @@ final class MarkdownThemeData {
       '  border-inline-start: ${_cssPx(bm.blockquoteBorderWidth)} solid var(--md-quote-border);',
     );
     css.writeln('}');
+    css.writeln('blockquote:has(> blockquote:first-child) { padding-top: 0; }');
+    css.writeln(
+      'blockquote:has(> blockquote:last-child) { padding-bottom: 0; }',
+    );
 
     css.writeln('.markdown-alert {');
     css.writeln('  margin: 0 0 ${_cssPx(blockSpacing)};');

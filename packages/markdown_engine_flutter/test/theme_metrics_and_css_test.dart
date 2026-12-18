@@ -3250,6 +3250,23 @@ Body
       );
     });
   });
+
+  group('blockquote edge CSS', () {
+    // Mutation: omit the two `:has` rules from `toCss()` -> neither rule is
+    // in the stylesheet.
+    test('toCss leaves the padding at an edge to a directly nested first or '
+        'last blockquote', () {
+      final String css = const MarkdownThemeData.light().toCss();
+      expect(
+        _cssRuleBody(css, 'blockquote:has(> blockquote:first-child)'),
+        <String>['padding-top: 0;'],
+      );
+      expect(
+        _cssRuleBody(css, 'blockquote:has(> blockquote:last-child)'),
+        <String>['padding-bottom: 0;'],
+      );
+    });
+  });
 }
 
 /// The declarations of the `toCss` rule whose selector is exactly [selector],

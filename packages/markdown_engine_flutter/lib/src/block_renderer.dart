@@ -48,7 +48,13 @@ import 'package:markdown_engine/src/security.dart'
 
 import 'block_anchor_registry.dart';
 import 'block_gap.dart'
-    show BlockGapContext, blockGap, listItemGapAfter, listUsesScalarItemGap;
+    show
+        BlockEdge,
+        BlockGapContext,
+        blockEdgeChain,
+        blockGap,
+        listItemGapAfter,
+        listUsesScalarItemGap;
 import 'block_scope.dart';
 import 'built_in_math.dart';
 import 'built_in_mermaid.dart';
@@ -1371,6 +1377,12 @@ const EdgeInsets _defaultBlockQuoteFastPaddingRtl = EdgeInsets.fromLTRB(
 );
 const EdgeInsetsDirectional _defaultBlockQuoteContainerPadding =
     EdgeInsetsDirectional.fromSTEB(18.0, 10.0, 12.0, 10.0);
+const EdgeInsetsDirectional _defaultBlockQuoteContainerPaddingNoTop =
+    EdgeInsetsDirectional.fromSTEB(18.0, 0.0, 12.0, 10.0);
+const EdgeInsetsDirectional _defaultBlockQuoteContainerPaddingNoBottom =
+    EdgeInsetsDirectional.fromSTEB(18.0, 10.0, 12.0, 0.0);
+const EdgeInsetsDirectional _defaultBlockQuoteContainerPaddingNoVertical =
+    EdgeInsetsDirectional.fromSTEB(18.0, 0.0, 12.0, 0.0);
 const EdgeInsetsDirectional _defaultAlertPadding =
     EdgeInsetsDirectional.fromSTEB(18.0, 10.0, 14.0, 12.0);
 const BorderRadiusDirectional _defaultAlertBorderRadius =
@@ -2697,20 +2709,91 @@ double _listOwnInset(
 double _drawnBorderWidth(double width) => themeDrawsLine(width) ? width : 0.0;
 
 /// The inset of a multi-block quote's box: its drawn start border and its own
-/// padding.
-EdgeInsetsDirectional _blockQuoteContainerPadding(MarkdownBlockMetrics bm) {
+/// padding, with [top] and [bottom] in place of
+/// [MarkdownBlockMetrics.blockquotePaddingVertical] when given.
+EdgeInsetsDirectional _blockQuoteContainerPadding(
+  MarkdownBlockMetrics bm, {
+  double? top,
+  double? bottom,
+}) {
   final double border = _drawnBorderWidth(bm.blockquoteBorderWidth);
-  return border == 4.0 &&
-          bm.blockquotePaddingStart == 14.0 &&
-          bm.blockquotePaddingEnd == 12.0 &&
-          bm.blockquotePaddingVertical == 10.0
-      ? _defaultBlockQuoteContainerPadding
-      : EdgeInsetsDirectional.fromSTEB(
-          border + bm.blockquotePaddingStart,
-          bm.blockquotePaddingVertical,
-          bm.blockquotePaddingEnd,
-          bm.blockquotePaddingVertical,
-        );
+  final double resolvedTop = top ?? bm.blockquotePaddingVertical;
+  final double resolvedBottom = bottom ?? bm.blockquotePaddingVertical;
+  if (border == 4.0 &&
+      bm.blockquotePaddingStart == 14.0 &&
+      bm.blockquotePaddingEnd == 12.0) {
+    final EdgeInsetsDirectional? cached = switch ((
+      resolvedTop,
+      resolvedBottom,
+    )) {
+      (10.0, 10.0) => _defaultBlockQuoteContainerPadding,
+      (0.0, 10.0) => _defaultBlockQuoteContainerPaddingNoTop,
+      (10.0, 0.0) => _defaultBlockQuoteContainerPaddingNoBottom,
+      (0.0, 0.0) => _defaultBlockQuoteContainerPaddingNoVertical,
+      _ => null,
+    };
+    if (cached != null) {
+      return cached;
+    }
+  }
+  return EdgeInsetsDirectional.fromSTEB(
+    border + bm.blockquotePaddingStart,
+    resolvedTop,
+    bm.blockquotePaddingEnd,
+    resolvedBottom,
+  );
+}
+
+/// The top and bottom padding of [node]'s box.
+///
+/// An edge whose visible child reaches a blockquote, directly or through the
+/// blocks [blockEdgeChain] walks, takes no padding: the inner blockquote's
+/// padding stands at that edge, so nested quote bars start and end together.
+/// Every other edge, and both edges of a quote with no visible child, take
+/// [MarkdownBlockMetrics.blockquotePaddingVertical].
+///
+/// [visible], when given, is the [VisibleBlocks] over [node]'s children built
+/// with [showFrontmatter] and [fallbackOptions], the one the quote's column
+/// reads; otherwise one is built here. Only its first and last visible
+/// indexes are read.
+({double top, double bottom}) blockquoteVerticalPadding(
+  BlockQuoteNode node,
+  MarkdownBlockMetrics bm, {
+  required bool showFrontmatter,
+  MarkdownOptions? fallbackOptions,
+  VisibleBlocks? visible,
+}) {
+  final double padding = bm.blockquotePaddingVertical;
+  final List<MarkdownBlockNode> children = visible?.blocks ?? node.children;
+  assert(children.length == node.children.length);
+  if (children.isEmpty) {
+    return (top: padding, bottom: padding);
+  }
+  final VisibleBlocks reader =
+      visible ??
+      VisibleBlocks(
+        children,
+        showFrontmatter: showFrontmatter,
+        fallbackOptions: fallbackOptions,
+      );
+  final int first = reader.firstVisibleIndex;
+  if (first < 0) {
+    return (top: padding, bottom: padding);
+  }
+  bool reachesQuote(int index, BlockEdge edge) =>
+      blockEdgeChain(
+            children[index],
+            edge,
+            showFrontmatter: showFrontmatter,
+            fallbackOptions: fallbackOptions,
+          ).last
+          is BlockQuoteNode;
+  return (
+    top: reachesQuote(first, BlockEdge.top) ? 0.0 : padding,
+    bottom: reachesQuote(reader.lastVisibleIndex, BlockEdge.bottom)
+        ? 0.0
+        : padding,
+  );
 }
 
 /// The inset of an alert's card: its drawn start border and its own padding.
@@ -3249,6 +3332,13 @@ Widget _maybeWrapNestedContainerOverflow(
   );
 }
 
+/// Lays [blocks] out in a column with the gaps [blockGap] gives between the
+/// blocks that draw content.
+///
+/// [visibleBlocks], when given, is the [VisibleBlocks] over [blocks] built
+/// with `showFrontmatter: false` and the column's fallback options; the
+/// column reads it in place of building its own, so a container that reads
+/// its edge children from the same reader runs each emptiness check once.
 Widget _buildBlockColumn(
   BuildContext context,
   List<MarkdownBlockNode> blocks,
@@ -3267,20 +3357,24 @@ Widget _buildBlockColumn(
   Object? reuseFacts,
   bool? inListItemTight,
   bool isMarginTransparentContainer = false,
+  VisibleBlocks? visibleBlocks,
 }) {
   if (blocks.isEmpty) {
     return const SizedBox.shrink();
   }
+  assert(visibleBlocks == null || identical(visibleBlocks.blocks, blocks));
   final MarkdownThemeData theme = renderContext.theme;
   final MarkdownOptions? effectiveFallbackOptions =
       fallbackOptions ?? renderContext.documentOptions;
-  final VisibleBlocks? visible = blocks.length == 1 && textDirection == null
-      ? null
-      : VisibleBlocks(
-          blocks,
-          showFrontmatter: false,
-          fallbackOptions: effectiveFallbackOptions,
-        );
+  final VisibleBlocks? visible =
+      visibleBlocks ??
+      (blocks.length == 1 && textDirection == null
+          ? null
+          : VisibleBlocks(
+              blocks,
+              showFrontmatter: false,
+              fallbackOptions: effectiveFallbackOptions,
+            ));
 
   bool isSplitLeadHeadingAt(int index) {
     final MarkdownBlockNode block = blocks[index];
@@ -4592,9 +4686,27 @@ Widget _buildBlockQuote(
   final MarkdownBlockRenderContext quoteContext = effectiveContext.copyWith(
     theme: quoteTheme,
   );
+  final MarkdownOptions? columnOptions = quoteContext.documentOptions;
+  final List<MarkdownBlockNode> children = node.children;
+  final VisibleBlocks visible = VisibleBlocks(
+    children,
+    showFrontmatter: false,
+    fallbackOptions: columnOptions,
+  );
+  final ({double top, double bottom}) vertical = blockquoteVerticalPadding(
+    node,
+    bm,
+    showFrontmatter: false,
+    fallbackOptions: columnOptions,
+    visible: visible,
+  );
   final Widget container = MarkdownFlowPadding(
     expandWidth: true,
-    padding: _blockQuoteContainerPadding(bm),
+    padding: _blockQuoteContainerPadding(
+      bm,
+      top: vertical.top,
+      bottom: vertical.bottom,
+    ),
     decoration: BoxDecoration(
       color: theme.effectiveBlockquoteBackground,
       border: BorderDirectional(
@@ -4604,7 +4716,12 @@ Widget _buildBlockQuote(
         ),
       ),
     ),
-    child: _buildBlockColumn(context, node.children, quoteContext),
+    child: _buildBlockColumn(
+      context,
+      children,
+      quoteContext,
+      visibleBlocks: visible,
+    ),
   );
   if (effectiveContext.nestedInsetMemo == null) {
     return container;
