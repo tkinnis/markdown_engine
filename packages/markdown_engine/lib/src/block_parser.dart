@@ -84,7 +84,8 @@ final class Phase1Result {
   final bool budgetExceeded;
 
   /// Resumable boundary table in [normalizedSource] where the block parser
-  /// state is completely idle.
+  /// state is completely idle; `null` for a streaming parse that reports
+  /// its block use, whose caller reads [boundaryRecords] alone.
   final ResumableBoundaryTable? resumableBoundaries;
 
   /// The backing records of [resumableBoundaries], or of the dirty records of
@@ -1373,6 +1374,9 @@ final class ReusableNormalizedBlockParser {
   /// store ([isFinalCutBoundary], [isFinalItemFreezeBoundary]) and sets
   /// [trailingListMeta] in `finalize` when the result ends in the parser's
   /// trailing root [RawList] of at least two items (or `null` otherwise).
+  /// Such a parse builds no `Phase1Result.resumableBoundaries`, and the
+  /// next one refills its `Phase1Result.boundaryRecords`, so a caller reads
+  /// the records before it parses again.
   ///
   /// With [looseList], [normalizedSource] starts with an item of a list
   /// whose earlier items, before [baseOffset], make it loose: the root list
@@ -3396,6 +3400,12 @@ final class _BlockEngine {
   /// seeded count and what the tail opened before it in a streaming tail.
   int _firstBoundaryBlocksBefore = 0;
   Int32List? _boundaryBuffer;
+
+  /// The records buffer of the last parse that reported its block use, kept
+  /// for the next such parse to fill: a streaming parse's records are read
+  /// before the next parse starts. A parse that does not report its block
+  /// use takes a buffer of its own, which its resumable table keeps.
+  Int32List? _spareBoundaryBuffer;
   Int32List? _finalizedDirtyBoundaries;
 
   /// Blocks the definition-list pass has opened so far, which every
@@ -3862,18 +3872,13 @@ final class _BlockEngine {
     Int32List? buf = _boundaryBuffer;
     final int slot = count * boundaryRecordStride;
     if (buf == null) {
-      int initTriples;
-      if (_lazyScanningActive) {
-        initTriples = 8;
+      final Int32List? spare = reportBlockUse ? _spareBoundaryBuffer : null;
+      if (spare != null) {
+        _spareBoundaryBuffer = null;
+        buf = spare;
       } else {
-        initTriples = (lineCount >> 2) + 8;
-        if (initTriples < 16) {
-          initTriples = 16;
-        } else if (initTriples > 256) {
-          initTriples = 256;
-        }
+        buf = Int32List(_initialBoundaryInts());
       }
-      buf = Int32List(initTriples * boundaryRecordStride);
       buf[0] = _firstBoundaryOffset;
       buf[1] = _firstBoundaryLine;
       buf[boundaryBlocksBeforeSlot] = _firstBoundaryBlocksBefore;
@@ -3889,6 +3894,24 @@ final class _BlockEngine {
     buf[slot + boundaryBlocksBeforeSlot] = _blockCount;
     _boundaryCount = count + 1;
     _lastRecordedOffset = offset;
+  }
+
+  /// The length of a new boundary records buffer: room for a record per
+  /// four lines, from 16 to 256 records, or 8 while lines are scanned
+  /// lazily.
+  int _initialBoundaryInts() {
+    int records;
+    if (_lazyScanningActive) {
+      records = 8;
+    } else {
+      records = (lineCount >> 2) + 8;
+      if (records < 16) {
+        records = 16;
+      } else if (records > 256) {
+        records = 256;
+      }
+    }
+    return records * boundaryRecordStride;
   }
 
   @pragma('vm:prefer-inline')
@@ -4435,14 +4458,21 @@ final class _BlockEngine {
         }
         _firstBoundaryBlockIdx = blockIdx;
         if (buildBoundaryTable) {
-          final Int32List single = Int32List(boundaryRecordStride);
+          final Int32List single;
+          if (reportBlockUse) {
+            single = _spareBoundaryBuffer ??= Int32List(_initialBoundaryInts());
+          } else {
+            single = Int32List(boundaryRecordStride);
+          }
           single[0] = _firstBoundaryOffset;
           single[1] = _firstBoundaryLine;
           single[2] = blockIdx;
           single[boundaryBlocksBeforeSlot] = _firstBoundaryBlocksBefore;
           boundaryRecords = single;
           boundaryRecordCount = 1;
-          resumableBoundaries = ResumableBoundaryTable.flat(single, 1);
+          if (!reportBlockUse) {
+            resumableBoundaries = ResumableBoundaryTable.flat(single, 1);
+          }
         }
       } else {
         final Int32List activeBuf = buf!;
@@ -4465,7 +4495,11 @@ final class _BlockEngine {
         boundaryRecords = activeBuf;
         boundaryRecordCount = count;
         if (buildBoundaryTable) {
-          resumableBoundaries = ResumableBoundaryTable.flat(activeBuf, count);
+          if (reportBlockUse) {
+            _spareBoundaryBuffer = activeBuf;
+          } else {
+            resumableBoundaries = ResumableBoundaryTable.flat(activeBuf, count);
+          }
         } else {
           _finalizedDirtyBoundaries = activeBuf;
         }

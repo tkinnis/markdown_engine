@@ -1,6 +1,8 @@
+import 'dart:typed_data';
+
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/block_parser.dart'
-    show ReusableNormalizedBlockParser, normalizeMarkdownSource;
+    show Phase1Result, ReusableNormalizedBlockParser, normalizeMarkdownSource;
 import 'package:markdown_engine/src/document.dart';
 import 'package:markdown_engine/src/resolution_log.dart';
 import 'package:markdown_engine/src/resumable_boundaries.dart'
@@ -2124,6 +2126,62 @@ void main() {
     bp.parse('- \$\$ 0\n- \$\$ 1\n', reportBlockUse: true);
     expect(bp.isFinalCutBoundary(7), isFalse);
     expect(bp.isFinalItemFreezeBoundary(7), isTrue);
+  });
+
+  // A parse that reports its block use is a streaming one, whose records
+  // are read before the next parse: it fills one records buffer from parse
+  // to parse and builds no resumable table, and its records read as the
+  // parse found them. Mutations: allocate a new buffer for each parse;
+  // build the table for a parse that reports its block use.
+  test('a parse reporting block use refills one records buffer', () {
+    final ReusableNormalizedBlockParser bp = ReusableNormalizedBlockParser(
+      const MarkdownOptions.gfm(),
+    )..streamRecording = true;
+    const String tail = 'Para one.\n\n## Heading\n\nPara two.\n\n- a\n';
+
+    final Phase1Result first = bp.parse(
+      tail,
+      baseOffset: 40,
+      baseLine: 5,
+      recordAfter: 30,
+      reportBlockUse: true,
+    );
+    final Int32List? firstRecords = first.boundaryRecords;
+    expect(first.boundaryRecordCount, 4);
+    expect(firstRecords, isNotNull);
+    expect(first.resumableBoundaries, isNull);
+    expect(
+      <int>[for (int q = 0; q < 4; q++) firstRecords![q * 6]],
+      <int>[40, 51, 63, 74],
+    );
+
+    // The tail's start is already decided, so the one record is past it.
+    final Phase1Result second = bp.parse(
+      'Only.\n\nOther.\n',
+      baseOffset: 90,
+      baseLine: 12,
+      recordAfter: 90,
+      reportBlockUse: true,
+    );
+    expect(second.boundaryRecordCount, 1);
+    expect(identical(second.boundaryRecords, firstRecords), isTrue);
+    expect(second.boundaryRecords![0], 97);
+    expect(second.resumableBoundaries, isNull);
+
+    final Phase1Result third = bp.parse(
+      tail,
+      baseOffset: 40,
+      baseLine: 5,
+      recordAfter: 30,
+      reportBlockUse: true,
+    );
+    expect(identical(third.boundaryRecords, firstRecords), isTrue);
+    expect(third.boundaryRecordCount, 4);
+    expect(third.boundaryRecords![6], 51);
+
+    final Phase1Result full = bp.parse(tail);
+    expect(full.resumableBoundaries, isNotNull);
+    expect(identical(full.boundaryRecords, firstRecords), isFalse);
   });
 
   test(
