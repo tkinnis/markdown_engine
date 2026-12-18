@@ -15,6 +15,37 @@ HeadingNode _quotedHeading(MarkdownDocument doc, int index) =>
     (doc.blocks[index] as BlockQuoteNode).children.single as HeadingNode;
 
 void main() {
+  group('a document\'s packed lazy facts', () {
+    // Mutation: overlap the heading count with the clean line-feed bits.
+    for (final (String label, List<String> chunks, bool clean)
+        in <(String, List<String>, bool)>[
+          ('clean chunks', <String>['# a\n', '# b\n# c\n'], true),
+          (
+            'a chunk with a carriage return',
+            <String>['# a\r\n', '# b\n# c\n'],
+            false,
+          ),
+        ]) {
+      test(
+        'the heading count reads the same before and after the line-feed scan of $label',
+        () {
+          final MarkdownDocument doc = createFrozenDocument(
+            sourceChunks: chunks,
+            sourceChunkCount: chunks.length,
+            sourceLength: chunks.fold(0, (int n, String c) => n + c.length),
+            blocks: const <MarkdownBlockNode>[],
+            headingCount: 3,
+            omittedFrom: null,
+          );
+          expect(debugDocumentHeadingCount(doc), 3);
+          expect(isDeferredDocumentSourceCleanLf(doc), clean);
+          expect(isDeferredDocumentSourceCleanLf(doc), clean);
+          expect(debugDocumentHeadingCount(doc), 3);
+        },
+      );
+    }
+  });
+
   group('MarkdownDocument.resolveFacets', () {
     test('an empty set leaves every lazy facet deferred', () {
       // Mutation: materialize outline, remote images or slugs when the set is

@@ -145,6 +145,7 @@ List<T> _toUniformFrozenList<T>(List<T> list, List<T> emptyView) {
 /// list's end when null), read by index: a frozen list is a view, whose
 /// `sublist` and spread copy through an iterator.
 List<T> copyListRange<T>(List<T> list, int start, [int? end]) {
+  assert(start >= 0 && start <= list.length);
   final int stop = end ?? list.length;
   if (stop <= start) {
     return <T>[];
