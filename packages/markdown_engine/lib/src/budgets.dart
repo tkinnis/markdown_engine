@@ -141,20 +141,24 @@ final class MarkdownBudgets {
   /// Maximum inline AST nodes emitted when resolving an HTML block fragment.
   final int maxHtmlInlines;
 
-  /// Maximum nesting depth of inline HTML elements that raw HTML tags open in
-  /// a paragraph, heading or table cell under `MarkdownOptions.resolveHtml`.
+  /// Maximum nesting depth of the inline HTML elements that raw HTML tags
+  /// open in an HTML block, and in a paragraph, heading or table cell under
+  /// `MarkdownOptions.resolveHtml`.
   ///
   /// Every `<a>`, `<kbd>` and phrasing element that
   /// `MarkdownOptions.htmlTagSet` keeps (`<b>`, `<i>`, `<sub>`, `<span>` and
   /// the rest, and `<abbr>`, `<cite>`, `<dfn>`, `<mark>`, `<small>` and `<u>`
   /// under `MarkdownHtmlTagSet.engine`) that is open counts one level, whether
   /// or not its closing tag follows. An opening tag that would open an element
-  /// deeper than this is kept as text, and a closing tag pairs with the nearest
-  /// open element of its name as it does below the limit. A tag that closes
-  /// itself (`<a id="x"/>`, `<kbd/>`, `<i/>`) holds nothing, so it is read at
-  /// any depth and adds at most one leaf level. Markdown emphasis, links and
-  /// other Markdown containers count against [maxNestingDepth] instead, and the
-  /// elements of an HTML block against [maxHtmlBlockDepth].
+  /// deeper than this creates no element: a skipped-tag marker stands in its
+  /// place, which the views do not draw and the HTML export writes as its
+  /// sanitized tag, the text after it joins the deepest open element, and a
+  /// closing tag pairs with the nearest open element of its name as it does
+  /// below the limit. A tag that closes itself (`<a id="x"/>`, `<kbd/>`, `<i/>`) holds
+  /// nothing, so it is read at any depth and adds at most one leaf level.
+  /// Markdown emphasis, links and other Markdown containers count against
+  /// [maxNestingDepth] instead, and the HTML elements that are not phrasing
+  /// content against [maxHtmlBlockDepth].
   final int maxHtmlInlineDepth;
 
   /// Returns a copy of these budgets with the specified fields replaced.

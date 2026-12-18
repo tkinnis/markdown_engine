@@ -162,14 +162,14 @@ const MarkdownOptions hardenedOptions = MarkdownOptions.gfm(
 | `maxHtmlBytes` | `250,000` | Cumulative raw HTML code units before escaping. |
 | `maxTokens` | `500,000` | Inline scanner and delimiter work units. |
 | `maxOutputBytes` | `4,194,304` | Rendered HTML and reference expansion size. |
-| `maxHtmlBlockDepth` | `32` | HTML element nesting depth inside an HTML block. |
+| `maxHtmlBlockDepth` | `32` | Nesting depth of the open HTML elements that are not phrasing content. Past it a tag creates no element: nothing of it is drawn, its text joins the deepest open element, and the HTML export writes the tag. |
 | `maxHtmlTableRows` | `500` | Total rows per HTML `<table>`. |
 | `maxHtmlTableColumns` | `64` | Columns per HTML `<table>` row. |
 | `maxHtmlColspan` | `16` | `colspan` expansion on a single `<td>` or `<th>`. |
 | `maxHtmlListItems` | `1,000` | `<li>` items per HTML block fragment. |
 | `maxHtmlBlocks` | `1,000` | Block AST nodes per HTML block fragment. |
 | `maxHtmlInlines` | `4,000` | Inline AST nodes per HTML block fragment. |
-| `maxHtmlInlineDepth` | `64` | Nesting depth of inline HTML elements outside HTML blocks. |
+| `maxHtmlInlineDepth` | `64` | Nesting depth of the open phrasing HTML elements (`<a>`, `<kbd>`, `<b>`, `<span>` and the rest) in an HTML block, and in a paragraph, heading or table cell under `resolveHtml`. Past it a tag creates no element: nothing of it is drawn, its text joins the deepest open element, and the HTML export writes the tag. |
 
 ## Core API Summary
 
