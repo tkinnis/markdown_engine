@@ -1277,14 +1277,37 @@ void main() {
         );
       }
 
-      // 2. Streaming with container post-passes enabled defers HtmlBlockNodes
-      // until finish() and matches full parse on finish().
+      // 2. Streaming with container post-passes enabled settles HtmlBlockNodes
+      // that open no container mid-stream, holds a container opener and the
+      // blocks inside it until it closes, and matches full parse on finish().
       final StreamingMarkdownController deferCtrl = StreamingMarkdownController(
         options: customDeferOpts,
       );
       addTearDown(deferCtrl.dispose);
       deferCtrl.append(multiBlock.substring(0, splitAt));
-      expect(deferCtrl.settledBlocks.whereType<HtmlBlockNode>(), isEmpty);
+      final List<HtmlBlockNode> midDeferSettled = deferCtrl.settledBlocks
+          .whereType<HtmlBlockNode>()
+          .toList();
+      expect(midDeferSettled, isNotEmpty);
+      expectCustomTable(midDeferSettled.first);
+      final StreamingMarkdownController openerCtrl =
+          StreamingMarkdownController(options: customDeferOpts);
+      addTearDown(openerCtrl.dispose);
+      openerCtrl.append('<details>\n\n$multiBlock\n\n');
+      expect(openerCtrl.settledBlocks, isEmpty);
+      final MarkdownDocument openerClosed = openerCtrl.append(
+        '</details>\n\nafter\n\nmore\n',
+      );
+      expect(
+        openerClosed.toHtml(),
+        engine
+            .parse(
+              '<details>\n\n$multiBlock\n\n</details>\n\nafter\n\nmore\n',
+              options: customDeferOpts,
+            )
+            .toHtml(),
+      );
+      expect(openerCtrl.settledBlocks.first, isA<DetailsBlockNode>());
       deferCtrl.append(multiBlock.substring(splitAt));
       final MarkdownDocument finishedDefer = deferCtrl.finish();
       final MarkdownDocument fullDeferDoc = engine.parse(

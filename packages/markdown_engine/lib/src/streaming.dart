@@ -66,8 +66,8 @@ Uint8List _buildStreamBlockStarterLut() {
   return lut;
 }
 
-/// Disables the settle deferral for HTML blocks, definition lists and HTML
-/// containers holding a definition list that
+/// Disables the settle deferral for HTML container openers, definition
+/// lists and HTML containers holding a definition list that
 /// `StreamingMarkdownController` applies, so tests can reach the boundary
 /// table's open-state fallback, which that deferral otherwise keeps
 /// unreachable. Package-internal: the library exports only the controller.
@@ -654,8 +654,9 @@ final class StreamingMarkdownController {
     if (lastSlot >= 0 && log[2 * lastSlot + 1] != 0) {
       // A definition list or HTML container is still open after the last
       // settled block, so the next tail parse cannot start from the idle
-      // state a full parse has there. The settle deferral for HTML blocks and
-      // definition lists keeps this unreachable; this check backs it up.
+      // state a full parse has there. The settle deferral for HTML container
+      // openers and definition lists keeps this unreachable; this check
+      // backs it up.
       _tbValid = false;
       return;
     }
@@ -3254,6 +3255,8 @@ final class StreamingMarkdownController {
     int bestOffset = 0;
     int bestLine = 1;
     bool bestAfterBlank = false;
+    final bool closeLogReadable =
+        !bp.lastHadUnclosedFrontmatter && !phase1.budgetExceeded;
 
     for (int i = 0; i < pairCount; i++) {
       _cutFlags[i] = 0;
@@ -3261,7 +3264,7 @@ final class StreamingMarkdownController {
       final MarkdownBlockNode nextBlock = tailBlocks[i + 1];
 
       if (!debugDisableStreamSettleDeferral &&
-          _mustDeferBoundary(candidate, opts)) {
+          _mustDeferBoundary(i, candidate, opts, closeLogReadable)) {
         break;
       }
 
@@ -3519,15 +3522,38 @@ final class StreamingMarkdownController {
     return p - digitsStart >= 1 && p - digitsStart <= 9;
   }
 
+  /// Whether block [index] of the last tail parse's result, [candidate],
+  /// must stay in the tail, and with it every block after it.
+  ///
+  /// An HTML block waits while an HTML container the container post-passes
+  /// fold (`<details>`, `<figure>`, `<div>` and, under `resolveHtml`,
+  /// `<center>`) is open after it: a closing tag arriving later folds the
+  /// opener and the blocks after it into one container, which a settled
+  /// opener could not join. The block parser decides that with the close log
+  /// it writes as each top-level block closes
+  /// (`ReusableNormalizedBlockParser.lastBlockLeavesContainerOpen`), so any
+  /// other HTML block settles as a paragraph does. The log describes the
+  /// document only when [closeLogReadable] (the parse ended inside the block
+  /// budget with no unclosed frontmatter opener); otherwise every HTML block
+  /// waits. A block that holds a definition list always waits
+  /// ([_holdsDefinitionList]).
   @pragma('vm:never-inline')
-  static bool _mustDeferBoundary(
+  bool _mustDeferBoundary(
+    int index,
     MarkdownBlockNode candidate,
     MarkdownOptions opts,
+    bool closeLogReadable,
   ) {
     if (candidate is HtmlBlockNode) {
-      return opts.detailsBlocks ||
-          foldsFigureContainers(opts) ||
-          opts.alignedBlocks;
+      if (!opts.detailsBlocks &&
+          !foldsFigureContainers(opts) &&
+          !opts.alignedBlocks) {
+        return false;
+      }
+      return !closeLogReadable ||
+          _blockParser.lastBlockLeavesContainerOpen(
+            _tailRecord(index, streamRawBlockSlot),
+          );
     }
     return opts.definitionLists && _holdsDefinitionList(candidate);
   }

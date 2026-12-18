@@ -1248,6 +1248,18 @@ final class ReusableNormalizedBlockParser {
   /// top-level slots that block used (see [parse]).
   Int32List? get lastBlockUse => _engine?.blockUse;
 
+  /// With `reportBlockUse`, whether a definition list or an HTML container
+  /// the container post-passes fold was still open once the last top-level
+  /// line block that block [index] of the last parse's result covers
+  /// closed: the close log's flag of that block's last root slot (see
+  /// `_BlockEngine.topCloseLog`). A block that covers no root slot (the
+  /// text a figure leaves after its closing tag) reads the flag of the
+  /// block before it, and frontmatter reads `false`. The flag describes the
+  /// document only when the parse ended with no unclosed frontmatter opener
+  /// and inside the block budget.
+  bool lastBlockLeavesContainerOpen(int index) =>
+      _engine!.blockOpenAfter![index] != 0;
+
   /// With `reportBlockUse`, metadata for the [RawList] ending the last parse's
   /// `blocks` when that list is the parser's trailing root child and holds at
   /// least two items; `null` otherwise.
@@ -3233,6 +3245,11 @@ final class _BlockEngine {
   /// through it and top-level slots it used. Filled when [reportBlockUse].
   Int32List? blockUse;
 
+  /// Per top-level block of the last result, the [topCloseLog] flag of the
+  /// last root slot it covers (`1` while a definition list or HTML
+  /// container is open after it). Filled when [reportBlockUse].
+  Uint8List? blockOpenAfter;
+
   /// The root-child index of each built top-level entry (-1 for
   /// frontmatter), filled by [finalize] when [reportBlockUse].
   Int32List? _entryRoots;
@@ -4411,11 +4428,16 @@ final class _BlockEngine {
     if (use.length < 2 * n) {
       use = blockUse = Int32List(2 * n + 64);
     }
+    Uint8List openAfter = blockOpenAfter ??= Uint8List(n + 64);
+    if (openAfter.length < n) {
+      openAfter = blockOpenAfter = Uint8List(n + 64);
+    }
     final Int32List log = topCloseLog!;
     final int entryCount = entries.length;
     int p = 0;
     int opened = _blockCountStart;
     int defCursor = 0;
+    int open = 0;
     for (int k = 0; k < n; k++) {
       final RawBlock o = out[k];
       int slots = 0;
@@ -4446,8 +4468,14 @@ final class _BlockEngine {
       } else if (lastRoot >= 0) {
         opened = log[2 * lastRoot];
       }
+      if (lastRoot >= 0) {
+        open = log[2 * lastRoot + 1];
+      } else if (lastRoot == -1) {
+        open = 0;
+      }
       use[2 * k] = opened;
       use[2 * k + 1] = slots;
+      openAfter[k] = open;
     }
   }
 
