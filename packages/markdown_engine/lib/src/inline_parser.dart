@@ -1370,6 +1370,9 @@ final class ReusableBlockInlineResolver {
   /// See [lastTotalTokens].
   int get lastExpandedOutputBytes => _resolver._expandedOutputBytes;
 
+  /// The footnote bodies the last [resolveFootnoteSection] resolved.
+  int get lastResolvedBodies => _resolver._resolvedBodies;
+
   /// Resolves the footnote definitions of a stream's whole document after
   /// its main body, as the footnote step of a full parse does: the cited
   /// definitions in [citations]' number order, each body's citations
@@ -1383,6 +1386,12 @@ final class ReusableBlockInlineResolver {
   /// heading texts, which the bodies' heading slugs follow. The bodies'
   /// citations are taken out of [citations] again, so it holds the main
   /// body's alone after the call.
+  ///
+  /// With [bodyCache], each body is resolved with a log of what it read and
+  /// kept in the cache, and a body the cache holds is reused instead of
+  /// resolved when nothing it shows can have changed
+  /// ([FootnoteBodyCache]); the definition nodes and the section are reused
+  /// with it when their numbers and reference counts are unchanged.
   FootnoteSectionResult resolveFootnoteSection({
     required Map<String, RawFootnoteDef> footnoteDefinitions,
     required Map<String, MarkdownLinkDefinition> linkDefinitions,
@@ -1393,11 +1402,15 @@ final class ReusableBlockInlineResolver {
     required int bytesBefore,
     List<String>? seedHeadingTexts,
     int seedHeadingCount = 0,
+    FootnoteBodyCache? bodyCache,
   }) {
     final _InlineResolver r = _resolver;
     final _InlineScanner scanner = r.scanner;
     final ResolutionRecorder? recorder = scanner._recorder;
-    scanner._recorder = null;
+    scanner._recorder = bodyCache == null
+        ? null
+        : (recorder ?? ResolutionRecorder());
+    r._bodyCache = bodyCache;
     try {
       r.resetForParagraph();
       r.linkDefinitions = linkDefinitionsForLookup(linkDefinitions);
@@ -1433,6 +1446,7 @@ final class ReusableBlockInlineResolver {
     } finally {
       r._sc.footnoteBodySourceOf = null;
       r._unshareCitationOrder();
+      r._bodyCache = null;
       scanner._recorder = recorder;
     }
   }
@@ -1863,6 +1877,93 @@ typedef FootnoteStepResult = ({
   List<FootnoteDefinitionNode> footnotes,
 });
 
+/// The footnote bodies a stream's footnote step resolved, by label, for
+/// the next step ([ReusableBlockInlineResolver.resolveFootnoteSection]).
+///
+/// A body's output is a function of its text, the options, the totals it
+/// starts from, the heading texts before it and the values its reads of the
+/// definition tables returned, its citations' numbers and occurrences among
+/// them. The next step reuses a body, instead of resolving it, when
+///
+/// - its definition is the same object, or spans the same source holding
+///   the same text;
+/// - each read in its log returns the value it returned, no abbreviation
+///   key that took effect since appears in its text, and its citations,
+///   registered again in this walk, take the numbers and occurrences they
+///   took;
+/// - it refused no expansion and stopped on no token budget, and the totals
+///   it starts from plus its own use stay within both limits, so every
+///   budget check it passed passes again; and
+/// - it holds no heading, whose slug would follow the headings before it.
+///
+/// The definition node around a reused body, and the section around reused
+/// definitions, are reused too when the number and reference count they
+/// show are unchanged. Bodies the step does not reach are dropped.
+final class FootnoteBodyCache {
+  /// The bodies of the last step, by label.
+  Map<String, _CachedFootnoteBody> _bodies = <String, _CachedFootnoteBody>{};
+
+  /// The bodies of the step running, by label.
+  Map<String, _CachedFootnoteBody> _next = <String, _CachedFootnoteBody>{};
+
+  /// The section of the last step, or null when it cited no definition.
+  FootnoteSectionNode? _section;
+
+  /// Forgets every body and the section.
+  void clear() {
+    _bodies = <String, _CachedFootnoteBody>{};
+    _next = <String, _CachedFootnoteBody>{};
+    _section = null;
+  }
+}
+
+/// A footnote body the footnote step resolved, with what its reuse is
+/// judged by ([FootnoteBodyCache]).
+final class _CachedFootnoteBody {
+  _CachedFootnoteBody({
+    required this.raw,
+    required this.text,
+    required this.cited,
+    required this.children,
+    required this.log,
+    required this.tokens,
+    required this.bytes,
+    required this.reusable,
+    required this.abbreviations,
+    required this.undefinedReferences,
+  });
+
+  /// The definition the body was resolved from, and its source text.
+  final RawFootnoteDef raw;
+  final String text;
+
+  /// Whether the body was resolved as a cited definition's, which the list
+  /// ancestry of its blocks follows.
+  final bool cited;
+
+  /// The resolved body.
+  final List<MarkdownBlockNode> children;
+
+  /// The reads the body made, or null when it read nothing.
+  final List<ResolutionLogEntry>? log;
+
+  /// The inline tokens and expanded bytes the body used itself.
+  final int tokens;
+  final int bytes;
+
+  /// Whether the body refused nothing and holds no heading.
+  final bool reusable;
+
+  /// The abbreviations the body was resolved with.
+  final Map<String, String> abbreviations;
+
+  /// The undefined footnote references the body holds.
+  final List<MarkdownFootnoteReference> undefinedReferences;
+
+  /// The definition node last built around [children].
+  FootnoteDefinitionNode? node;
+}
+
 final class _InlineResolver {
   _InlineResolver({
     required this.options,
@@ -1991,6 +2092,18 @@ final class _InlineResolver {
   int _lastCitationPosition = -1;
 
   int _synthCounter = 0;
+
+  /// The footnote bodies the last [resolveFootnoteStep] resolved.
+  int _resolvedBodies = 0;
+
+  /// The body cache of the footnote step running, or null
+  /// ([ReusableBlockInlineResolver.resolveFootnoteSection]).
+  FootnoteBodyCache? _bodyCache;
+
+  /// The abbreviation map [_gainedAbbreviationKeys] last compared with, and
+  /// the keys of [abbreviations] it lacks.
+  Map<String, String>? _gainedFrom;
+  List<String> _gainedKeys = const <String>[];
   int _totalTokens = 0;
   int _expandedOutputBytes = 0;
   bool _budgetTruncated = false;
@@ -2266,6 +2379,12 @@ final class _InlineResolver {
     _CarryContext? suffixCarry,
   ) {
     _headingsStable = false;
+    _resolvedBodies = 0;
+    final FootnoteBodyCache? cache = carry == null ? _bodyCache : null;
+    if (cache != null) {
+      cache._next = <String, _CachedFootnoteBody>{};
+      _gainedFrom = null;
+    }
     final String blockSource = _sc.normalizedSource;
     final int blockBase = _sc.sourceBaseOffset;
     final FootnoteCitationOrder footnotes = _footnotes ??=
@@ -2313,7 +2432,12 @@ final class _InlineResolver {
           bodyKeptIdentityByLabel ??= <String, bool>{};
           bodyKeptIdentityByLabel[label] = _carryKept;
         } else {
-          resolvedBodies[label] = _resolveBlockListFresh(rawDef.children);
+          resolvedBodies[label] = _resolveFootnoteBody(
+            label,
+            rawDef,
+            cache,
+            cited: true,
+          );
         }
         _sc.footnoteListAncestry = prevFnAncestry;
         _sc.activeListAncestry = prevActiveAncestry;
@@ -2360,16 +2484,12 @@ final class _InlineResolver {
             carry.uncarriedFootnoteCount++;
           }
           orderedCited.add(
-            _finishFootnoteDefinition(
+            _footnoteDefinition(
+              cache?._next[label],
               rawDef,
-              createFrozenFootnoteDefinitionNode(
-                blockId: rawDef.blockId,
-                span: rawDef.span,
-                label: rawDef.label,
-                index: fnIndex,
-                referenceCount: fnRefCount,
-                children: body,
-              ),
+              fnIndex,
+              fnRefCount,
+              body,
             ),
           );
         }
@@ -2398,6 +2518,7 @@ final class _InlineResolver {
         }
       }
       final FootnoteSectionNode? prevSec = carry?.prevFootnoteSection;
+      final FootnoteSectionNode? lastSec = cache?._section;
       String secId = '${idPrefix}footnote-section';
       Object? secIdentity;
       if (prevSec != null) {
@@ -2422,21 +2543,29 @@ final class _InlineResolver {
           }
         }
       }
+      final FootnoteSectionNode section =
+          lastSec != null &&
+              lastSec.blockId == secId &&
+              _sameDefinitions(rawFootnoteSectionDefs(lastSec), orderedCited)
+          ? lastSec
+          : createFrozenFootnoteSectionNode(
+              blockId: secId,
+              definitions: freezeFreshList(orderedCited),
+              span: SourceSpan(
+                startOffset: minStartOffset,
+                endOffset: maxEndOffset,
+                startLine: minStartLine,
+                endLine: maxEndLine,
+              ),
+              contentIdentity: secIdentity,
+            );
+      cache?._section = section;
       finalBlocks = freezeFreshList(<MarkdownBlockNode>[
         ...resolvedBlocks,
-        createFrozenFootnoteSectionNode(
-          blockId: secId,
-          definitions: freezeFreshList(orderedCited),
-          span: SourceSpan(
-            startOffset: minStartOffset,
-            endOffset: maxEndOffset,
-            startLine: minStartLine,
-            endLine: maxEndLine,
-          ),
-          contentIdentity: secIdentity,
-        ),
+        section,
       ]);
     } else {
+      cache?._section = null;
       finalBlocks = resolvedBlocks;
     }
 
@@ -2480,25 +2609,18 @@ final class _InlineResolver {
             ),
           );
         } else {
-          final List<MarkdownBlockNode> body = _resolveBlockListFresh(
-            rawDef.children,
+          final List<MarkdownBlockNode> body = _resolveFootnoteBody(
+            entry.key,
+            rawDef,
+            cache,
+            cited: false,
           );
           _sc.footnoteListAncestry = prevFnAncestry;
           if (carry != null) {
             carry.uncarriedFootnoteCount++;
           }
           allFootnotes.add(
-            _finishFootnoteDefinition(
-              rawDef,
-              createFrozenFootnoteDefinitionNode(
-                blockId: rawDef.blockId,
-                span: rawDef.span,
-                label: rawDef.label,
-                index: 0,
-                referenceCount: 0,
-                children: body,
-              ),
-            ),
+            _footnoteDefinition(cache?._next[entry.key], rawDef, 0, 0, body),
           );
         }
       }
@@ -2507,7 +2629,246 @@ final class _InlineResolver {
     _sc.normalizedSource = blockSource;
     _sc.sourceBaseOffset = blockBase;
     _bodyCitationOrdinal = -1;
+    if (cache != null) {
+      cache._bodies = cache._next;
+      _gainedFrom = null;
+      _gainedKeys = const <String>[];
+    }
     return (blocks: finalBlocks, footnotes: freezeFreshList(allFootnotes));
+  }
+
+  /// Resolves the body of footnote [label], defined by [raw], in the footnote
+  /// step, as a cited definition's when [cited]. With [cache], a body it
+  /// holds is reused when nothing it shows can have changed
+  /// ([FootnoteBodyCache]), its citations registered again, its use added to
+  /// the totals and its undefined references to the document's; a body
+  /// resolved is logged and kept in [cache].
+  List<MarkdownBlockNode> _resolveFootnoteBody(
+    String label,
+    RawFootnoteDef raw,
+    FootnoteBodyCache? cache, {
+    required bool cited,
+  }) {
+    if (cache == null) {
+      _resolvedBodies++;
+      return _resolveBlockListFresh(raw.children);
+    }
+    final _CachedFootnoteBody? kept = cache._bodies[label];
+    if (kept != null &&
+        _mayReuseBody(kept, raw, cited) &&
+        _registerBodyCitationsAgain(kept)) {
+      _totalTokens += kept.tokens;
+      _expandedOutputBytes += kept.bytes;
+      if (kept.undefinedReferences.isNotEmpty) {
+        (_sc._undefinedFootnoteRefs ??= <MarkdownFootnoteReference>[]).addAll(
+          kept.undefinedReferences,
+        );
+      }
+      cache._next[label] = kept;
+      return kept.children;
+    }
+    _resolvedBodies++;
+    final ResolutionRecorder recorder = scanner._recorder!..begin();
+    final int tokens = _totalTokens;
+    final int bytes = _expandedOutputBytes;
+    final int headings = _resolvedHeadingCount;
+    final int refs = _sc._undefinedFootnoteRefs?.length ?? 0;
+    final List<MarkdownBlockNode> body = _resolveBlockListFresh(raw.children);
+    final List<MarkdownFootnoteReference>? allRefs = _sc._undefinedFootnoteRefs;
+    final int base = _sc.sourceBaseOffset;
+    cache._next[label] = _CachedFootnoteBody(
+      raw: raw,
+      text: _sc.normalizedSource.substring(
+        raw.span.startOffset - base,
+        raw.span.endOffset - base,
+      ),
+      cited: cited,
+      children: body,
+      log: recorder.takeEntries(),
+      tokens: _totalTokens - tokens,
+      bytes: _expandedOutputBytes - bytes,
+      reusable:
+          (recorder.flags & resolutionRefusedFlag) == 0 &&
+          _resolvedHeadingCount == headings,
+      abbreviations: abbreviations,
+      undefinedReferences: allRefs == null || allRefs.length == refs
+          ? const <MarkdownFootnoteReference>[]
+          : List<MarkdownFootnoteReference>.unmodifiable(allRefs.sublist(refs)),
+    );
+    return body;
+  }
+
+  /// Whether the body [kept] may stand for the body of [raw] resolved now,
+  /// as a cited definition's when [cited], before its citations are
+  /// registered again: the same text, the same values for every read it
+  /// made, no abbreviation key new since that its text may hold, and room
+  /// in both budgets for its own use with nothing refused.
+  bool _mayReuseBody(_CachedFootnoteBody kept, RawFootnoteDef raw, bool cited) {
+    if (!kept.reusable || kept.cited != cited) {
+      return false;
+    }
+    if (!identical(kept.raw, raw)) {
+      final SourceSpan span = raw.span;
+      if (kept.raw.span != span ||
+          span.endOffset - span.startOffset != kept.text.length ||
+          !_sc.normalizedSource.startsWith(
+            kept.text,
+            span.startOffset - _sc.sourceBaseOffset,
+          )) {
+        return false;
+      }
+    }
+    if (_totalTokens + kept.tokens >= budgets.maxTokens ||
+        _expandedOutputBytes + kept.bytes > budgets.maxOutputBytes) {
+      return false;
+    }
+    final List<ResolutionLogEntry>? log = kept.log;
+    if (log != null) {
+      for (final ResolutionLogEntry read in log) {
+        switch (read) {
+          case LinkLabelRead():
+            final MarkdownLinkDefinition? def = linkDefinitions[read.label];
+            if (read.found
+                ? def == null ||
+                      def.destination != read.destination ||
+                      def.title != read.title
+                : def != null) {
+              return false;
+            }
+          case FootnoteCitationRead():
+            if (rawFootnotes.containsKey(read.key) != read.defined) {
+              return false;
+            }
+          case AbbreviationRead():
+            if (abbreviations[read.key] != read.title) {
+              return false;
+            }
+        }
+      }
+    }
+    if (!identical(kept.abbreviations, abbreviations)) {
+      for (final String key in _gainedAbbreviationKeys(kept.abbreviations)) {
+        if (kept.text.contains(key)) {
+          return false;
+        }
+        for (final MarkdownBlockNode block in kept.children) {
+          if (block.toPlainText().contains(key)) {
+            return false;
+          }
+        }
+      }
+    }
+    return true;
+  }
+
+  /// The keys of [abbreviations] that [from] lacks.
+  List<String> _gainedAbbreviationKeys(Map<String, String> from) {
+    if (identical(_gainedFrom, from)) {
+      return _gainedKeys;
+    }
+    final List<String> gained = <String>[
+      for (final String key in abbreviations.keys)
+        if (!from.containsKey(key)) key,
+    ];
+    _gainedFrom = from;
+    _gainedKeys = gained;
+    return gained;
+  }
+
+  /// Registers the citations of the body [kept] again, at the next walk
+  /// positions, and returns whether each took the number and occurrence it
+  /// took when the body was resolved; when one did not, none stays
+  /// registered.
+  bool _registerBodyCitationsAgain(_CachedFootnoteBody kept) {
+    final List<ResolutionLogEntry>? log = kept.log;
+    if (log == null) {
+      return true;
+    }
+    final FootnoteCitationOrder order = _footnotes!;
+    final int firstOrdinal = _bodyCitationOrdinal;
+    final int lastPosition = _lastCitationPosition;
+    for (int i = 0; i < log.length; i++) {
+      final ResolutionLogEntry read = log[i];
+      if (read is! FootnoteCitationRead || read.position < 0) {
+        continue;
+      }
+      final int position = FootnoteCitationOrder.bodyPosition(
+        _bodyCitationOrdinal++,
+      );
+      assert(_recordCitationPosition(position));
+      final ({int number, int occurrence}) citation = order.register(
+        read.key,
+        position,
+      );
+      if (citation.number != read.number ||
+          citation.occurrence != read.occurrence) {
+        int ordinal = firstOrdinal;
+        for (int j = 0; j <= i; j++) {
+          final ResolutionLogEntry done = log[j];
+          if (done is FootnoteCitationRead && done.position >= 0) {
+            order.remove(
+              done.key,
+              FootnoteCitationOrder.bodyPosition(ordinal++),
+            );
+          }
+        }
+        _bodyCitationOrdinal = firstOrdinal;
+        _lastCitationPosition = lastPosition;
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// The definition node of [raw] numbered [index] and cited [referenceCount]
+  /// times around [body]: the node [kept] last built around it when it
+  /// shows the same, and otherwise a new one, kept in [kept].
+  FootnoteDefinitionNode _footnoteDefinition(
+    _CachedFootnoteBody? kept,
+    RawFootnoteDef raw,
+    int index,
+    int referenceCount,
+    List<MarkdownBlockNode> body,
+  ) {
+    final FootnoteDefinitionNode? last = kept?.node;
+    if (last != null &&
+        identical(kept!.children, body) &&
+        last.index == index &&
+        last.referenceCount == referenceCount &&
+        last.blockId == raw.blockId &&
+        last.label == raw.label &&
+        last.span == raw.span) {
+      return last;
+    }
+    final FootnoteDefinitionNode node = _finishFootnoteDefinition(
+      raw,
+      createFrozenFootnoteDefinitionNode(
+        blockId: raw.blockId,
+        span: raw.span,
+        label: raw.label,
+        index: index,
+        referenceCount: referenceCount,
+        children: body,
+      ),
+    );
+    kept?.node = node;
+    return node;
+  }
+
+  /// Whether [a] and [b] hold the same definition nodes in the same order.
+  static bool _sameDefinitions(
+    List<FootnoteDefinitionNode> a,
+    List<FootnoteDefinitionNode> b,
+  ) {
+    if (a.length != b.length) {
+      return false;
+    }
+    for (int i = 0; i < a.length; i++) {
+      if (!identical(a[i], b[i])) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /// Points the source a body's lines are counted in at the one holding the

@@ -219,6 +219,13 @@ int debugStreamingKeptRuns = 0;
 @visibleForTesting
 int debugStreamingReplacedRuns = 0;
 
+/// Footnote bodies `StreamingMarkdownController`'s footnote step resolved
+/// rather than kept from an earlier step, since the last
+/// [debugResetStreamingCounters]. Counted only while asserts are enabled.
+/// Package-internal.
+@visibleForTesting
+int debugStreamingFootnoteBodiesResolved = 0;
+
 /// Sets every streaming debug counter to 0.
 @visibleForTesting
 void debugResetStreamingCounters() {
@@ -227,6 +234,7 @@ void debugResetStreamingCounters() {
   debugStreamingReresolveUnits = 0;
   debugStreamingKeptRuns = 0;
   debugStreamingReplacedRuns = 0;
+  debugStreamingFootnoteBodiesResolved = 0;
   debugStreamingTailParses = 0;
   debugStreamingFullParses = 0;
   debugStreamingRestarts = 0;
@@ -648,6 +656,10 @@ final class StreamingMarkdownController {
   FootnoteSectionResult? _footnoteResult;
   Object? _footnoteInputs;
 
+  /// The footnote bodies the last footnote step resolved, which the next
+  /// one reuses where nothing they show changed.
+  final FootnoteBodyCache _footnoteBodies = FootnoteBodyCache();
+
   /// [_activeBlocks] followed by the footnote section, as published.
   List<MarkdownBlockNode> _publishedActive = emptyFrozenBlockList;
 
@@ -1035,15 +1047,15 @@ final class StreamingMarkdownController {
   /// before any other early exit.
   ///
   /// A definition that changes what a settled block read resolves the
-  /// settled run holding it again. When the run's output is unchanged its
-  /// blocks stay, and nothing is announced. When its blocks keep their kinds
-  /// and spans they are replaced in place, keeping their block IDs, nested
-  /// ones included, and a block whose content is unchanged keeps its
-  /// `contentIdentity`; the replacement of a published block is announced
-  /// through the same pair of notifications. Otherwise, and for the blocks
-  /// after a run whose budget use changed or after a citation whose
-  /// footnote number or occurrence moved, the blocks are parsed again as
-  /// above.
+  /// settled run holding it again, and so does a footnote citation whose
+  /// number or occurrence such a change moved. When the run's output is
+  /// unchanged its blocks stay, and nothing is announced. When its blocks
+  /// keep their kinds and spans they are replaced in place, keeping their
+  /// block IDs, nested ones included, and a block whose content is unchanged
+  /// keeps its `contentIdentity`; the replacement of a published block is
+  /// announced through the same pair of notifications. Otherwise, and for
+  /// the blocks after a run whose budget use changed, the blocks are parsed
+  /// again as above.
   ///
   /// Frozen leading [ListItemNode]s inside an active top-level [ListNode] keep
   /// their identity across appends while that list stays active, are not part
@@ -2293,6 +2305,7 @@ final class StreamingMarkdownController {
     if (footnotes.isEmpty) {
       _footnoteResult = null;
       _footnoteInputs = null;
+      _footnoteBodies.clear();
       _publishedActive = _activeBlocks;
       return;
     }
@@ -2330,7 +2343,12 @@ final class StreamingMarkdownController {
         bodySource: _sourceHolding,
         tokensBefore: _mainTokens,
         bytesBefore: _mainBytes,
+        bodyCache: _footnoteBodies,
       );
+      assert(() {
+        debugStreamingFootnoteBodiesResolved += resolver.lastResolvedBodies;
+        return true;
+      }());
       if (result.bodyHeadingCount > 0 && opts.headingSlugs) {
         // A heading in a body takes its slug after every main-body
         // heading's.
@@ -2346,7 +2364,12 @@ final class StreamingMarkdownController {
             bytesBefore: _mainBytes,
             seedHeadingTexts: texts,
             seedHeadingCount: texts.length,
+            bodyCache: _footnoteBodies,
           );
+          assert(() {
+            debugStreamingFootnoteBodiesResolved += resolver.lastResolvedBodies;
+            return true;
+          }());
         }
       }
       _footnoteResult = result;
@@ -2880,11 +2903,14 @@ final class StreamingMarkdownController {
   ///
   /// A run whose resolution reads what it read before and uses what it
   /// used is kept; one whose blocks keep their kinds and spans is written
-  /// in place ([_resolveRunAgain]). The runs a change reaches that cannot
-  /// be written so, the runs after a run whose token or expanded-byte use
-  /// changed, the runs from the first holding a citation whose number or
-  /// occurrence moved, and frozen items that read a changed label or whose
-  /// seeds moved join the tail.
+  /// in place ([_resolveRunAgain]). A run written in place whose footnote
+  /// citations moved changes the numbers or occurrences of later
+  /// citations: the runs holding them join the work ([_addRenumberedRuns]),
+  /// which stays in source order since each lies after the run that added
+  /// it. The runs a change reaches that cannot be written in place, the
+  /// runs after a run whose token or expanded-byte use changed, and frozen
+  /// items that read a changed label, whose citations moved or whose seeds
+  /// moved join the tail.
   ///
   /// A key that became effective was read by no unit, since a resolution
   /// logs only the abbreviations it applied, so its readers are found in
@@ -2908,9 +2934,9 @@ final class StreamingMarkdownController {
       runs.sort();
     }
     int reach = _noReach;
-    bool citationsMoved = false;
     int last = -1;
-    for (final int run in runs) {
+    for (int i = 0; i < runs.length; i++) {
+      final int run = runs[i];
       if (run == last) {
         continue;
       }
@@ -2925,12 +2951,16 @@ final class StreamingMarkdownController {
       if (outcome.reach < reach) {
         reach = outcome.reach;
       }
-      citationsMoved = citationsMoved || outcome.citationsMoved;
+      if (outcome.citationsMoved && _addRenumberedRuns(run, runs, i + 1)) {
+        frozen = true;
+      }
     }
     final int settled = _settledBlocks.length;
-    if (citationsMoved) {
-      reach = _firstMovedCitation(reach);
-    }
+    assert(
+      _settledCitationsCurrent(reach < settled ? reach : settled),
+      'a settled citation shows a footnote number or occurrence it no longer '
+      'has',
+    );
     if (reach < settled) {
       assert(() {
         debugStreamingDefinitionDiscards++;
@@ -2950,30 +2980,79 @@ final class StreamingMarkdownController {
     return false;
   }
 
-  /// The first settled run, before [reach], holding a citation whose
-  /// number or occurrence is not the one it resolved with, or the settled
-  /// count when only a frozen item holds one, or [reach].
-  int _firstMovedCitation(int reach) {
-    final int settled = _settledBlocks.length;
-    int first = reach;
-    for (final _Citation c in _settledCitations) {
-      if (_citations.numberOf(c.key) != c.number ||
-          _citations.occurrenceOf(c.key, c.position) != c.occurrence) {
-        final int run = _runStartOf(_blockAt(c.offset));
-        if (run < first) {
-          first = run;
+  /// Inserts into [runs], in order among its entries from [from] on, the
+  /// first block of each settled run after settled run [run] holding a
+  /// citation whose number or occurrence is no longer the one it resolved
+  /// with, and returns whether a frozen item holds one.
+  ///
+  /// A citation's number is the rank of its key's first citation and its
+  /// occurrence the count of its key's citations before it
+  /// ([FootnoteCitationOrder]), so citations [run] added, removed or moved
+  /// reach only the citations after its start, and those of [run] itself
+  /// were registered afresh.
+  bool _addRenumberedRuns(int run, List<int> runs, int from) {
+    final List<_Citation> settled = _settledCitations;
+    int added = -1;
+    for (
+      int c = _settledCitationAt(_offsetBeforeBlock(_runEndBlock(run)));
+      c < settled.length;
+      c++
+    ) {
+      final _Citation citation = settled[c];
+      if (!_showsCurrentNumber(citation)) {
+        final int moved = _runStartOf(_blockAt(citation.offset));
+        if (moved == added) {
+          continue;
+        }
+        added = moved;
+        int lo = from;
+        int hi = runs.length;
+        while (lo < hi) {
+          final int mid = (lo + hi) >> 1;
+          if (runs[mid] < moved) {
+            lo = mid + 1;
+          } else {
+            hi = mid;
+          }
+        }
+        if (lo == runs.length || runs[lo] != moved) {
+          runs.insert(lo, moved);
         }
       }
     }
-    if (first > settled && _openListItems.isNotEmpty) {
-      for (final _Citation c in _frozenCitations) {
-        if (_citations.numberOf(c.key) != c.number ||
-            _citations.occurrenceOf(c.key, c.position) != c.occurrence) {
-          return settled;
+    if (_openListItems.isNotEmpty) {
+      for (final _Citation citation in _frozenCitations) {
+        if (!_showsCurrentNumber(citation)) {
+          return true;
         }
       }
     }
-    return first;
+    return false;
+  }
+
+  /// Whether [citation] holds the number and occurrence [_citations] gives
+  /// it now.
+  bool _showsCurrentNumber(_Citation citation) =>
+      _citations.numberOf(citation.key) == citation.number &&
+      _citations.occurrenceOf(citation.key, citation.position) ==
+          citation.occurrence;
+
+  /// Whether every citation of the settled blocks before block [end] holds
+  /// the number and occurrence [_citations] gives it now; checked in debug
+  /// builds.
+  bool _settledCitationsCurrent(int end) {
+    final int to = end < _settledBlocks.length
+        ? _settledMeta[_metaStride * end + _metaOffsetBefore]
+        : _noReach;
+    for (final _Citation citation in _settledCitations) {
+      if (citation.offset >= to) {
+        break;
+      }
+      if (!_showsCurrentNumber(citation)) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /// Adds to [runs] the first block of each settled run that may apply
@@ -3660,6 +3739,7 @@ final class StreamingMarkdownController {
     _mainBytes = 0;
     _footnoteResult = null;
     _footnoteInputs = null;
+    _footnoteBodies.clear();
     _publishedActive = emptyFrozenBlockList;
     _fastTailKind = _fastNone;
     _fastParaRawStart = 0;

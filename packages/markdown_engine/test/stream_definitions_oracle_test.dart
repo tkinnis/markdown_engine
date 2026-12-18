@@ -507,6 +507,51 @@ void main() {
       '# A [foo][r]\n\n# A foo\n\nText.\n\n# A foo\n\n[r]: x\n',
       <String>[],
     ),
+    (
+      // A later main-body citation of `c` renumbers `b`, which only the body
+      // of `a` cites.
+      'footnote citing a footnote, renumbered',
+      'X[^a].\n\n[^a]: A cites[^b]\n\n[^b]: B\n\n[^c]: C\n\nP\n\nY[^c].\n',
+      <String>[],
+    ),
+    (
+      // A later main-body citation of `b` moves the occurrence of the body's
+      // citation of it.
+      'a body citation whose occurrence moves',
+      'X[^a].\n\n[^a]: A cites[^b]\n\n[^b]: B\n\nP\n\nY[^b].\n',
+      <String>[],
+    ),
+    (
+      'a footnote body reading a late label',
+      'Cite[^n].\n\n[^n]: see [late]\n\nP\n\nQ\n\n[late]: /x\n',
+      <String>[],
+    ),
+    (
+      'a footnote body citing a late footnote',
+      'X[^a].\n\n[^a]: A cites[^b]\n\nP\n\nQ\n\n[^b]: B\n',
+      <String>[],
+    ),
+    (
+      'a footnote body holding a late abbreviation',
+      'Cite[^n].\n\n[^n]: the AST\n\nP\n\nQ\n\n*[AST]: tree\n',
+      <String>['E'],
+    ),
+    (
+      'a footnote body holding a late abbreviation as a character reference',
+      'Cite[^n].\n\n[^n]: the &#65;ST\n\nP\n\nQ\n\n*[AST]: tree\n',
+      <String>['E'],
+    ),
+    (
+      'a footnote body with an undefined citation',
+      'Cite[^a].\n\n[^a]: A cites[^none]\n\nP\n\nQ\n',
+      <String>[],
+    ),
+    (
+      'a renumbered citation two runs on',
+      'A[^a].\n\nB[^b].\n\nC[^c].\n\nD[^c][^b].\n\n[^c]: third\n\nP\n\n'
+          '[^b]: second\n\nQ\n\n[^a]: first\n',
+      <String>[],
+    ),
   ];
 
   for (final (String name, String source, List<String> sets) in corpus) {
@@ -1086,6 +1131,149 @@ void main() {
       expect(debugStreamingReresolvedRuns, 1);
       expect(debugStreamingReplacedRuns, 0);
       expect(debugStreamingDefinitionDiscards, 1);
+    });
+
+    test('renumbers a later run in place', () {
+      // `c` cited twice gives way to `b` and `e` cited once each, so the run
+      // citing them uses what it used; `d`, cited in the run after it, which
+      // reads no changed label, takes number 3.
+      const String base =
+          '[^d]: dd\n\nR [^b] [^c] [^c] [^e].\n\nS [^d].\n\nMid.\n\n'
+          'More.\n\n';
+      const MarkdownOptions options = MarkdownOptions.gfm();
+      final _Run run = _Run('renumbered', options);
+      final StreamingMarkdownController c = run.controller;
+      for (final String chunk in _chunks('$base[^c]: cc\n', 4)) {
+        c.append(chunk);
+      }
+      final List<MarkdownBlockNode> before = List<MarkdownBlockNode>.of(
+        c.settledBlocks,
+      );
+      expect(before, hasLength(greaterThanOrEqualTo(3)));
+      final List<int> counts = <int>[];
+      c.addListener(() => counts.add(c.settledPrefixBlockCount));
+      debugResetStreamingCounters();
+      const String text = '$base[^b]: bb\n\n[^e]: ee\n';
+      final MarkdownDocument doc = c.replaceText(text);
+      expect(_facts(doc), _facts(run.engine.parse(text, options: options)));
+      expect(debugStreamingDefinitionDiscards, 0);
+      expect(debugStreamingReresolvedRuns, 2);
+      expect(debugStreamingReplacedRuns, 2);
+      expect(doc.blocks[1].blockId, before[1].blockId);
+      expect(identical(doc.blocks[2], before[2]), isTrue);
+      expect(counts.first, 0);
+      expect(
+        _facts(c.finish()),
+        _facts(run.engine.parse(text, options: options)),
+      );
+      expect(run.failures, isEmpty);
+    });
+
+    test('renumbers the citations of frozen list items', () {
+      // The frozen items cite `c`, whose number moves when `b` is defined:
+      // they join the tail, and the run before them is written in place.
+      _Run('frozen renumbered', const MarkdownOptions.gfm()).stream(<String>[
+        ..._chunks('B[^b].\n\n[^c]: third\n\n- see[^c]\n- two\n- three\n', 3),
+        '- [^b]: second\n- five\n',
+      ]);
+      expect(debugStreamingReplacedRuns, greaterThan(0));
+    });
+  });
+
+  group('footnote bodies', () {
+    /// Streams [prefix] in small chunks and returns the run.
+    _Run streamed(String label, MarkdownOptions options, String prefix) {
+      final _Run run = _Run(label, options);
+      for (final String chunk in _chunks(prefix, 4)) {
+        run.controller.append(chunk);
+      }
+      return run;
+    }
+
+    test('are kept while the main body grows', () {
+      const String prefix =
+          'Cite[^n] and [r].\n\n[^n]: note [r]\n\n[r]: /r\n\n';
+      final _Run run = streamed('kept', const MarkdownOptions.gfm(), prefix);
+      final List<MarkdownBlockNode> body =
+          run.controller.currentDocument.footnotes.single.children;
+      debugResetStreamingCounters();
+      final StringBuffer text = StringBuffer(prefix);
+      for (int i = 0; i < 30; i++) {
+        final String para = 'Paragraph $i with *emphasis* and [r].\n\n';
+        text.write(para);
+        for (final String chunk in _chunks(para, 5)) {
+          run.controller.append(chunk);
+        }
+      }
+      final MarkdownDocument doc = run.controller.currentDocument;
+      expect(
+        _facts(doc),
+        _facts(run.engine.parse(text.toString(), options: run.options)),
+      );
+      expect(debugStreamingFootnoteBodiesResolved, 0);
+      expect(identical(doc.footnotes.single.children, body), isTrue);
+      expect(run.failures, isEmpty);
+    });
+
+    test('keep their blocks when only a reference count changes', () {
+      const String prefix = 'Cite[^n].\n\n[^n]: note\n\nP\n\n';
+      final _Run run = streamed('count', const MarkdownOptions.gfm(), prefix);
+      final FootnoteDefinitionNode was =
+          run.controller.currentDocument.footnotes.single;
+      debugResetStreamingCounters();
+      final MarkdownDocument doc = run.controller.append('Again[^n].\n');
+      expect(
+        _facts(doc),
+        _facts(run.engine.parse('${prefix}Again[^n].\n', options: run.options)),
+      );
+      final FootnoteDefinitionNode now = doc.footnotes.single;
+      expect(now.referenceCount, 2);
+      expect(was.referenceCount, 1);
+      expect(identical(now.children, was.children), isTrue);
+      expect(debugStreamingFootnoteBodiesResolved, 0);
+      expect(run.failures, isEmpty);
+    });
+
+    test('keep their definition when nothing they show changed', () {
+      const String prefix = 'Cite[^n].\n\n[^n]: note\n\nP\n\n';
+      final _Run run = streamed('same', const MarkdownOptions.gfm(), prefix);
+      final FootnoteDefinitionNode was =
+          run.controller.currentDocument.footnotes.single;
+      final MarkdownDocument doc = run.controller.append('More text.\n');
+      expect(identical(doc.footnotes.single, was), isTrue);
+    });
+
+    test('count their use toward the bodies after them', () {
+      // `a`'s body takes its link and is kept on every later step; `b`'s
+      // refuses its link once `a`'s use is counted, and is resolved again.
+      final MarkdownOptions options = const MarkdownOptions.gfm().copyWith(
+        budgets: const MarkdownBudgets(maxOutputBytes: 40),
+      );
+      final String r25 = 'r' * 25;
+      final String s25 = 's' * 25;
+      _Run('use order', options).stream(
+        _chunks(
+          'A[^a][^b].\n\n[^a]: [r]\n\n[^b]: [s]\n\n[r]: /$r25\n\n'
+          '[s]: /$s25\n\nP\n\nQ\n\nR\n',
+          4,
+        ),
+      );
+    });
+
+    test('are resolved again when a budget leaves no headroom', () {
+      // The main body's use rises past what the body's own use leaves of
+      // the limit: the body is resolved again and refuses its link.
+      final MarkdownOptions options = const MarkdownOptions.extended().copyWith(
+        budgets: const MarkdownBudgets(maxOutputBytes: 80),
+      );
+      final String r40 = 'r' * 40;
+      final String prefix = 'A[^n] [m].\n\n[^n]: body [r].\n\n[r]: /$r40\n\n';
+      final _Run run = streamed('headroom', options, prefix);
+      debugResetStreamingCounters();
+      final String all = '$prefix[m]: /${'m' * 50}\n';
+      final MarkdownDocument doc = run.controller.append('[m]: /${'m' * 50}\n');
+      expect(_facts(doc), _facts(run.engine.parse(all, options: options)));
+      expect(debugStreamingFootnoteBodiesResolved, 1);
     });
   });
 }
