@@ -1643,7 +1643,8 @@ $tail
         // paragraph that reads them is resolved again in place, keeping its
         // block id and the settled prefix, and announced through the discard
         // pair, so its slot must show the resolved link & footnote marker at
-        // once while the stream stays active.
+        // once while the stream stays active. The tail paragraph that only
+        // definitions follow settles too.
         final String settledParagraphId = stream.document.blocks.first.blockId;
         stream.append(
           '\n\n[docs]: https://example.com/docs\n[^1]: Resolved footnote body.',
@@ -1651,7 +1652,7 @@ $tail
         await tester.pump();
 
         expect(stream.isFinished, isFalse);
-        expect(stream.settledPrefixBlockCount, 2);
+        expect(stream.settledPrefixBlockCount, 3);
         expect(stream.document.blocks.first.blockId, settledParagraphId);
         expect(find.text('See [docs] now[^1].'), findsNothing);
         expect(find.textContaining('See docs now'), findsOneWidget);
