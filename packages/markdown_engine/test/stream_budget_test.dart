@@ -627,6 +627,82 @@ void main() {
         }
       },
     );
+
+    // Mutations: clear the omitted rest when a later chunk parses the tail
+    // again, or when a chunk arrives after the stop (red: a later snapshot,
+    // or the finished document, has no omitted rest and no marker).
+    test(
+      'once a snapshot leaves the rest out, every later snapshot and the '
+      'finished document leave it out from the same place, with the marker',
+      () {
+        const List<String> texts = <String>[
+          'a\n\nb\n\nc d e\nf\n\n- x\n- y\n\n# h\n\ntail text\n',
+          'a\n\nb\n\n   \n\t\n  c\n\nd\n',
+          '> q\n> r\n\n- a\n- b\n\n```\ncode\n```\nafter\n',
+          '| a |\n|---|\n| 1 |\n\npara\n\nmore *x*\n',
+          'a\r\n\r\nb\r\n\r\nc\r\nd\r\n',
+        ];
+        int beforeStop = 0;
+        int afterStop = 0;
+        for (final int maxBlocks in <int>[1, 2, 3]) {
+          final MarkdownEngine e = _budget(maxBlocks: maxBlocks);
+          for (final String text in texts) {
+            for (final int size in <int>[1, 2, 3, 5, 7]) {
+              final String why =
+                  'maxBlocks $maxBlocks, chunks of $size, '
+                  '"${escapeForReport(text)}"';
+              final StreamingMarkdownController c = StreamingMarkdownController(
+                engine: e,
+              );
+              SourceSpan? first;
+              for (int i = 0; i < text.length; i += size) {
+                c.append(text.substring(i, min(i + size, text.length)));
+                final String at = '$why at "${escapeForReport(c.buffer)}"';
+                final SourceSpan? rest = c.document.omittedRest;
+                if (first != null) {
+                  expect(rest, isNotNull, reason: at);
+                  expect(rest!.startOffset, first.startOffset, reason: at);
+                  expect(rest.startLine, first.startLine, reason: at);
+                  expect(
+                    c.document.toHtml(),
+                    endsWith(_restMarker),
+                    reason: at,
+                  );
+                  if (debugHasStopRest(c)) {
+                    afterStop++;
+                  } else {
+                    beforeStop++;
+                  }
+                }
+                first ??= rest;
+                expect(
+                  rest?.startOffset,
+                  e.parse(c.buffer).omittedRest?.startOffset,
+                  reason: at,
+                );
+              }
+              final MarkdownDocument finished = c.finish();
+              expect(
+                finished.omittedRest?.startOffset,
+                first?.startOffset,
+                reason: '$why: finished',
+              );
+              if (first != null) {
+                expect(
+                  finished.toHtml(),
+                  endsWith(_restMarker),
+                  reason: '$why: finished',
+                );
+              }
+            }
+          }
+        }
+        // Both routes publish a set rest after it was first set: a tail parse
+        // that refuses an unterminated line, and an append after the stop.
+        expect(beforeStop, greaterThan(0));
+        expect(afterStop, greaterThan(0));
+      },
+    );
   });
 
   group('a closer after a budget stop restarts at the document start', () {

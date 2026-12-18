@@ -282,6 +282,56 @@ void main() {
         '<p><b>x</b> <kbd>k</kbd> <a href="https://u.example/">l</a></p>\n',
       );
     });
+
+    // Mutation: keep a skipped-tag marker's attributes as written instead of
+    // passing them through the sanitizer's attribute filter (red: the export
+    // writes `javascript:` and `onclick`).
+    test('a tag past the bound, exported from its skipped-tag marker, keeps '
+        'no unsafe URL or event handler under every sanitizing preset', () {
+      const String source =
+          'p <b><b><a href="javascript:x" onclick=y title=t>l</a></b></b> '
+          'end\n';
+      for (final MapEntry<String, MarkdownOptions> preset
+          in <String, MarkdownOptions>{
+            'default': const MarkdownOptions(sanitizeHtml: true),
+            'default, resolveHtml': const MarkdownOptions(
+              sanitizeHtml: true,
+              resolveHtml: true,
+            ),
+            'github': const MarkdownOptions.github(),
+            'githubComment': const MarkdownOptions.githubComment(),
+          }.entries) {
+        final MarkdownOptions options = preset.value.copyWith(
+          budgets: const MarkdownBudgets(maxHtmlInlineDepth: 2),
+        );
+        final MarkdownDocument doc = _engine.parse(source, options: options);
+        final ParagraphNode para = doc.blocks.single as ParagraphNode;
+        if (options.resolveHtml) {
+          // The two `<b>` are elements; the `<a>` past them is a marker only.
+          expect(
+            para.children.whereType<RawHtmlInlineNode>().map(
+              (RawHtmlInlineNode n) => n.html,
+            ),
+            <String>['<b>', '<b>', '</b>', '</b>'],
+            reason: preset.key,
+          );
+          expect(
+            para.children.whereType<LinkNode>(),
+            isEmpty,
+            reason: preset.key,
+          );
+        }
+        expect(doc.renderedTextOf(para).text, 'p l end', reason: preset.key);
+        final String html = doc.toHtml();
+        expect(html, isNot(contains('javascript:')), reason: preset.key);
+        expect(html, isNot(contains('onclick')), reason: preset.key);
+        expect(
+          html,
+          '<p>p <b><b><a title="t">l</a></b></b> end</p>\n',
+          reason: preset.key,
+        );
+      }
+    });
   });
 
   group('unclosed inline elements', () {
