@@ -179,7 +179,10 @@ void main() {
   });
 
   group('DoS, ReDoS & Depth Hardening', () {
-    test('eliminates ReDoS and quadratic inline scans cleanly under 50ms', () {
+    test('eliminates ReDoS and quadratic inline scans', () {
+      // Each input is 4,000 to 50,000 code units, so a quadratic scan takes
+      // seconds; the whole set takes tens of milliseconds alone, and the bound
+      // leaves room for the test files that run beside it.
       final Stopwatch sw = Stopwatch()..start();
 
       engine.renderToHtml(
@@ -200,7 +203,7 @@ void main() {
       engine.renderToHtml('${'<a x=1 ' * 5000}<b >');
 
       sw.stop();
-      expect(sw.elapsedMilliseconds, lessThan(250));
+      expect(sw.elapsedMilliseconds, lessThan(1000));
     });
 
     test(
