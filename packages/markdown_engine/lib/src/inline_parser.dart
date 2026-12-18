@@ -1371,7 +1371,7 @@ final class ReusableBlockInlineResolver {
   int get lastExpandedOutputBytes => _resolver._expandedOutputBytes;
 
   /// The footnote bodies the last [resolveFootnoteSection] resolved.
-  int get lastResolvedBodies => _resolver._resolvedBodies;
+  int get lastResolvedBodies => _resolver._footnotes?.resolvedBodies ?? 0;
 
   /// Resolves the footnote definitions of a stream's whole document after
   /// its main body, as the footnote step of a full parse does: the cited
@@ -1410,7 +1410,7 @@ final class ReusableBlockInlineResolver {
     scanner._recorder = bodyCache == null
         ? null
         : (recorder ?? ResolutionRecorder());
-    r._bodyCache = bodyCache;
+    r._footnoteState.bodyCache = bodyCache;
     try {
       r.resetForParagraph();
       r.linkDefinitions = linkDefinitionsForLookup(linkDefinitions);
@@ -1422,7 +1422,7 @@ final class ReusableBlockInlineResolver {
           seedHeadingTexts ?? _InlineResolver._emptySeedHeadingTexts;
       r._seedHeadingCount = seedHeadingCount;
       r._resolvedHeadingCount = 0;
-      r._detailsCitationFrames.clear();
+      r._sc.detailsCitationFrames.clear();
       r._shareCitationOrder(citations);
       r._totalTokens = tokensBefore;
       r._expandedOutputBytes = bytesBefore;
@@ -1446,7 +1446,7 @@ final class ReusableBlockInlineResolver {
     } finally {
       r._sc.footnoteBodySourceOf = null;
       r._unshareCitationOrder();
-      r._bodyCache = null;
+      r._footnotes!.bodyCache = null;
       scanner._recorder = recorder;
     }
   }
@@ -1702,6 +1702,12 @@ final class _SpanContext {
   /// source facts.
   bool controlFree;
 
+  /// The details blocks whose parts are resolving, outermost first, as
+  /// triples of source offsets: the block's start, and the start and end of
+  /// its summary's source. [_InlineResolver._mainBodyCitationPosition] reads
+  /// them.
+  final List<int> detailsCitationFrames = <int>[];
+
   /// Whether lists nest as GitHub draws them and Phase 1 marked a top-level
   /// block or footnote definition of the document [rawBlockMayHoistLists]
   /// ([Phase1Result.mayHoistLists]); while false, no block's mark is read.
@@ -1909,6 +1915,29 @@ final class FootnoteBodyCache {
   /// The section of the last step, or null when it cited no definition.
   FootnoteSectionNode? _section;
 
+  /// The abbreviation map [_gainedKeysOf] last compared with in the step
+  /// running, and the keys it lacks.
+  Map<String, String>? _gainedFrom;
+  List<String> _gainedKeys = const <String>[];
+
+  /// The keys of [abbreviations] that [from] lacks, kept for the next call
+  /// with the same [from] in the step running.
+  List<String> _gainedKeysOf(
+    Map<String, String> from,
+    Map<String, String> abbreviations,
+  ) {
+    if (identical(_gainedFrom, from)) {
+      return _gainedKeys;
+    }
+    final List<String> gained = <String>[
+      for (final String key in abbreviations.keys)
+        if (!from.containsKey(key)) key,
+    ];
+    _gainedFrom = from;
+    _gainedKeys = gained;
+    return gained;
+  }
+
   /// Forgets every body and the section.
   void clear() {
     _bodies = <String, _CachedFootnoteBody>{};
@@ -1962,6 +1991,77 @@ final class _CachedFootnoteBody {
 
   /// The definition node last built around [children].
   FootnoteDefinitionNode? node;
+}
+
+/// The footnote state of an [_InlineResolver]: the citation order its
+/// citations register in, the walk position of a footnote body's next
+/// citation, and the footnote step's body cache and count of resolved
+/// bodies. Only a document that cites a footnote or holds a footnote
+/// definition reads it, so the resolver holds it on this object, made when
+/// first read, and stays within the instance size the VM allocates inline.
+final class _FootnoteState {
+  /// The citation order citations register in: the resolver's own, made at
+  /// the first citation and kept, cleared, for each document after; or, from
+  /// [share] until [unshare], a caller's.
+  FootnoteCitationOrder? order;
+
+  /// The resolver's own citation order while [order] is a caller's.
+  FootnoteCitationOrder? _own;
+
+  /// Whether [order] is a caller's citation order.
+  bool _shares = false;
+
+  /// The walk ordinal the next citation inside a footnote body takes
+  /// ([FootnoteCitationOrder.bodyPosition]) while
+  /// [_InlineResolver.resolveFootnoteStep] resolves the bodies, or `-1`
+  /// while the main body resolves, where a citation's position is its source
+  /// offset as [_InlineResolver._mainBodyCitationPosition] places it.
+  int bodyCitationOrdinal = -1;
+
+  /// The position of the last citation registered in this resolution, which
+  /// a debug assertion holds ascending.
+  int lastCitationPosition = -1;
+
+  /// The footnote bodies the last [_InlineResolver.resolveFootnoteStep]
+  /// resolved.
+  int resolvedBodies = 0;
+
+  /// The body cache of the footnote step running, or null
+  /// ([ReusableBlockInlineResolver.resolveFootnoteSection]).
+  FootnoteBodyCache? bodyCache;
+
+  /// [order], made when it is null.
+  FootnoteCitationOrder get registering => order ??= FootnoteCitationOrder();
+
+  /// Registers the citations that follow in [caller], which holds the
+  /// citations before them, until [unshare].
+  void share(FootnoteCitationOrder caller) {
+    if (!_shares) {
+      _own = order;
+      _shares = true;
+    }
+    order = caller;
+    lastCitationPosition = -1;
+  }
+
+  /// Takes back the resolver's own citation order from a caller's.
+  @pragma('vm:prefer-inline')
+  void unshare() {
+    if (_shares) {
+      order = _own;
+      _own = null;
+      _shares = false;
+    }
+  }
+
+  /// Takes back the resolver's own citation order and clears it, and the
+  /// walk positions, for a new document.
+  void reset() {
+    unshare();
+    order?.clear();
+    bodyCitationOrdinal = -1;
+    lastCitationPosition = -1;
+  }
 }
 
 final class _InlineResolver {
@@ -2043,67 +2143,24 @@ final class _InlineResolver {
   int _seedHeadingCount;
   HeadingSlugBatch? _slugBatch;
 
-  /// The footnote citations, made when a document first cites a footnote and
-  /// kept, cleared, for each document after; or, from a call that gives one
-  /// ([_shareCitationOrder]) until the next reset, the caller's.
-  FootnoteCitationOrder? _footnotes;
+  /// The footnote state ([_FootnoteState]), made when a document first cites
+  /// a footnote, reaches the footnote step or takes a caller's citation
+  /// order, and kept, cleared, for each document after.
+  _FootnoteState? _footnotes;
 
-  /// This resolver's own citations while [_footnotes] is a caller's.
-  FootnoteCitationOrder? _ownFootnotes;
-
-  /// Whether [_footnotes] is a caller's citation order.
-  bool _sharesFootnotes = false;
+  /// [_footnotes], made when it is null.
+  _FootnoteState get _footnoteState => _footnotes ??= _FootnoteState();
 
   /// Registers this resolution's citations in [order], which holds the
   /// citations before them, until the next reset.
-  void _shareCitationOrder(FootnoteCitationOrder order) {
-    if (!_sharesFootnotes) {
-      _ownFootnotes = _footnotes;
-      _sharesFootnotes = true;
-    }
-    _footnotes = order;
-    _lastCitationPosition = -1;
-  }
+  void _shareCitationOrder(FootnoteCitationOrder order) =>
+      _footnoteState.share(order);
 
   /// Takes back this resolver's own citation order from a caller's.
   @pragma('vm:prefer-inline')
-  void _unshareCitationOrder() {
-    if (_sharesFootnotes) {
-      _footnotes = _ownFootnotes;
-      _ownFootnotes = null;
-      _sharesFootnotes = false;
-    }
-  }
-
-  /// The walk ordinal the next citation inside a footnote body takes
-  /// ([FootnoteCitationOrder.bodyPosition]) while
-  /// [resolveFootnoteStep] resolves the bodies, or `-1` while the main body
-  /// resolves, where a citation's position is its source offset as
-  /// [_mainBodyCitationPosition] places it.
-  int _bodyCitationOrdinal = -1;
-
-  /// The details blocks whose parts are resolving, outermost first, as
-  /// triples of source offsets: the block's start, and the start and end of
-  /// its summary's source. [_mainBodyCitationPosition] reads them.
-  final List<int> _detailsCitationFrames = <int>[];
-
-  /// The position of the last citation registered in this resolution, which
-  /// a debug assertion holds ascending.
-  int _lastCitationPosition = -1;
+  void _unshareCitationOrder() => _footnotes?.unshare();
 
   int _synthCounter = 0;
-
-  /// The footnote bodies the last [resolveFootnoteStep] resolved.
-  int _resolvedBodies = 0;
-
-  /// The body cache of the footnote step running, or null
-  /// ([ReusableBlockInlineResolver.resolveFootnoteSection]).
-  FootnoteBodyCache? _bodyCache;
-
-  /// The abbreviation map [_gainedAbbreviationKeys] last compared with, and
-  /// the keys of [abbreviations] it lacks.
-  Map<String, String>? _gainedFrom;
-  List<String> _gainedKeys = const <String>[];
   int _totalTokens = 0;
   int _expandedOutputBytes = 0;
   bool _budgetTruncated = false;
@@ -2188,11 +2245,8 @@ final class _InlineResolver {
     _seedHeadingTexts = seedHeadingTexts ?? _emptySeedHeadingTexts;
     _seedHeadingCount = seedHeadingCount;
     _slugBatch = null;
-    _unshareCitationOrder();
-    _footnotes?.clear();
-    _bodyCitationOrdinal = -1;
-    _detailsCitationFrames.clear();
-    _lastCitationPosition = -1;
+    _footnotes?.reset();
+    _sc.detailsCitationFrames.clear();
     _cachedAbbrPattern = null;
     _resolvedHeadingCount = 0;
     _sc.hasCustomHeadingSlugs = false;
@@ -2379,16 +2433,16 @@ final class _InlineResolver {
     _CarryContext? suffixCarry,
   ) {
     _headingsStable = false;
-    _resolvedBodies = 0;
-    final FootnoteBodyCache? cache = carry == null ? _bodyCache : null;
+    final _FootnoteState state = _footnoteState;
+    state.resolvedBodies = 0;
+    final FootnoteBodyCache? cache = carry == null ? state.bodyCache : null;
     if (cache != null) {
       cache._next = <String, _CachedFootnoteBody>{};
-      _gainedFrom = null;
+      cache._gainedFrom = null;
     }
     final String blockSource = _sc.normalizedSource;
     final int blockBase = _sc.sourceBaseOffset;
-    final FootnoteCitationOrder footnotes = _footnotes ??=
-        FootnoteCitationOrder();
+    final FootnoteCitationOrder footnotes = state.registering;
     // Whether the main body cited a footnote. When it did, a key a body
     // resolved in this step cites counts as cited from then on, and the
     // definitions no citation reached leave it out.
@@ -2396,7 +2450,7 @@ final class _InlineResolver {
     final Map<String, List<MarkdownBlockNode>> resolvedBodies =
         <String, List<MarkdownBlockNode>>{};
     Map<String, bool>? bodyKeptIdentityByLabel;
-    _bodyCitationOrdinal = 0;
+    state.bodyCitationOrdinal = 0;
 
     // Resolve cited footnotes iteratively so footnote-in-footnote references
     // are discovered in citation order without risking cycles: a body's
@@ -2628,11 +2682,11 @@ final class _InlineResolver {
 
     _sc.normalizedSource = blockSource;
     _sc.sourceBaseOffset = blockBase;
-    _bodyCitationOrdinal = -1;
+    state.bodyCitationOrdinal = -1;
     if (cache != null) {
       cache._bodies = cache._next;
-      _gainedFrom = null;
-      _gainedKeys = const <String>[];
+      cache._gainedFrom = null;
+      cache._gainedKeys = const <String>[];
     }
     return (blocks: finalBlocks, footnotes: freezeFreshList(allFootnotes));
   }
@@ -2650,12 +2704,12 @@ final class _InlineResolver {
     required bool cited,
   }) {
     if (cache == null) {
-      _resolvedBodies++;
+      _footnotes!.resolvedBodies++;
       return _resolveBlockListFresh(raw.children);
     }
     final _CachedFootnoteBody? kept = cache._bodies[label];
     if (kept != null &&
-        _mayReuseBody(kept, raw, cited) &&
+        _mayReuseBody(kept, raw, cited, cache) &&
         _registerBodyCitationsAgain(kept)) {
       _totalTokens += kept.tokens;
       _expandedOutputBytes += kept.bytes;
@@ -2667,7 +2721,7 @@ final class _InlineResolver {
       cache._next[label] = kept;
       return kept.children;
     }
-    _resolvedBodies++;
+    _footnotes!.resolvedBodies++;
     final ResolutionRecorder recorder = scanner._recorder!..begin();
     final int tokens = _totalTokens;
     final int bytes = _expandedOutputBytes;
@@ -2703,7 +2757,12 @@ final class _InlineResolver {
   /// registered again: the same text, the same values for every read it
   /// made, no abbreviation key new since that its text may hold, and room
   /// in both budgets for its own use with nothing refused.
-  bool _mayReuseBody(_CachedFootnoteBody kept, RawFootnoteDef raw, bool cited) {
+  bool _mayReuseBody(
+    _CachedFootnoteBody kept,
+    RawFootnoteDef raw,
+    bool cited,
+    FootnoteBodyCache cache,
+  ) {
     if (!kept.reusable || kept.cited != cited) {
       return false;
     }
@@ -2747,7 +2806,10 @@ final class _InlineResolver {
       }
     }
     if (!identical(kept.abbreviations, abbreviations)) {
-      for (final String key in _gainedAbbreviationKeys(kept.abbreviations)) {
+      for (final String key in cache._gainedKeysOf(
+        kept.abbreviations,
+        abbreviations,
+      )) {
         if (kept.text.contains(key)) {
           return false;
         }
@@ -2761,20 +2823,6 @@ final class _InlineResolver {
     return true;
   }
 
-  /// The keys of [abbreviations] that [from] lacks.
-  List<String> _gainedAbbreviationKeys(Map<String, String> from) {
-    if (identical(_gainedFrom, from)) {
-      return _gainedKeys;
-    }
-    final List<String> gained = <String>[
-      for (final String key in abbreviations.keys)
-        if (!from.containsKey(key)) key,
-    ];
-    _gainedFrom = from;
-    _gainedKeys = gained;
-    return gained;
-  }
-
   /// Registers the citations of the body [kept] again, at the next walk
   /// positions, and returns whether each took the number and occurrence it
   /// took when the body was resolved; when one did not, none stays
@@ -2784,16 +2832,17 @@ final class _InlineResolver {
     if (log == null) {
       return true;
     }
-    final FootnoteCitationOrder order = _footnotes!;
-    final int firstOrdinal = _bodyCitationOrdinal;
-    final int lastPosition = _lastCitationPosition;
+    final _FootnoteState state = _footnotes!;
+    final FootnoteCitationOrder order = state.order!;
+    final int firstOrdinal = state.bodyCitationOrdinal;
+    final int lastPosition = state.lastCitationPosition;
     for (int i = 0; i < log.length; i++) {
       final ResolutionLogEntry read = log[i];
       if (read is! FootnoteCitationRead || read.position < 0) {
         continue;
       }
       final int position = FootnoteCitationOrder.bodyPosition(
-        _bodyCitationOrdinal++,
+        state.bodyCitationOrdinal++,
       );
       assert(_recordCitationPosition(position));
       final ({int number, int occurrence}) citation = order.register(
@@ -2812,8 +2861,8 @@ final class _InlineResolver {
             );
           }
         }
-        _bodyCitationOrdinal = firstOrdinal;
-        _lastCitationPosition = lastPosition;
+        state.bodyCitationOrdinal = firstOrdinal;
+        state.lastCitationPosition = lastPosition;
         return false;
       }
     }
@@ -4655,7 +4704,7 @@ final class _InlineResolver {
     final bool framed = summaryText.isNotEmpty;
     if (framed) {
       final TextSourceMap map = TextSourceMap(summary.mapBase, summary.mapSegs);
-      _detailsCitationFrames
+      _sc.detailsCitationFrames
         ..add(raw.span.startOffset)
         ..add(map.sourceStartOf(0))
         ..add(map.sourceEndOf(summaryText.length));
@@ -5274,7 +5323,7 @@ final class _InlineResolver {
       _normalizeFootnoteLabels ? normalizeLinkLabel(rawLabel) : rawLabel;
 
   void _popDetailsCitationFrame() {
-    final List<int> frames = _detailsCitationFrames;
+    final List<int> frames = _sc.detailsCitationFrames;
     frames.length = frames.length - 3;
   }
 
@@ -5288,7 +5337,7 @@ final class _InlineResolver {
   /// maps its own source range onto itself, so positions stay distinct and
   /// the innermost block maps first.
   int _mainBodyCitationPosition(int offset) {
-    final List<int> frames = _detailsCitationFrames;
+    final List<int> frames = _sc.detailsCitationFrames;
     int position = offset;
     for (int i = frames.length - 3; i >= 0; i -= 3) {
       final int start = frames[i];
@@ -5306,14 +5355,15 @@ final class _InlineResolver {
   /// Records [position] as the last citation's; called in a debug
   /// assertion, so it runs in debug builds only.
   bool _recordCitationPosition(int position) {
-    _lastCitationPosition = position;
+    _footnotes!.lastCitationPosition = position;
     return true;
   }
 
   /// The citation of the defined footnote [label] at [span], numbered by
-  /// [_footnotes] at its position: [_mainBodyCitationPosition] of its source
-  /// offset in the main body, the next walk position inside a footnote body
-  /// ([_bodyCitationOrdinal]). A resolution registers its citations in
+  /// the citation order of [_footnotes] at its position:
+  /// [_mainBodyCitationPosition] of its source offset in the main body, the
+  /// next walk position inside a footnote body
+  /// ([_FootnoteState.bodyCitationOrdinal]). A resolution registers its citations in
   /// ascending position, so each registration appends. `null` when [label]
   /// is not defined.
   ///
@@ -5329,17 +5379,20 @@ final class _InlineResolver {
       return null;
     }
     _leafResolvedFootnoteRef = true;
-    final int position = _bodyCitationOrdinal < 0
+    final _FootnoteState state = _footnoteState;
+    final int position = state.bodyCitationOrdinal < 0
         ? _mainBodyCitationPosition(span.startOffset)
-        : FootnoteCitationOrder.bodyPosition(_bodyCitationOrdinal++);
+        : FootnoteCitationOrder.bodyPosition(state.bodyCitationOrdinal++);
     assert(
-      position > _lastCitationPosition,
+      position > state.lastCitationPosition,
       'footnote citation of $key at position $position registered after '
-      'position $_lastCitationPosition',
+      'position ${state.lastCitationPosition}',
     );
     assert(_recordCitationPosition(position));
-    final ({int number, int occurrence}) citation =
-        (_footnotes ??= FootnoteCitationOrder()).register(key, position);
+    final ({int number, int occurrence}) citation = state.registering.register(
+      key,
+      position,
+    );
     recorder?.add(
       FootnoteCitationRead.citation(
         key,

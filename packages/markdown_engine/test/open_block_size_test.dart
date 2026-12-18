@@ -104,14 +104,18 @@ void main() {
   // A parse resolves a document's inlines through one resolver, so a
   // resolver past the inline allocation limit costs every parse and every
   // edit a call into the runtime. What only some documents need lives on
-  // objects it holds: the footnote citations on one made when a document
-  // cites or defines a footnote, and the map builder of a table cell holding
-  // an unescaped pipe on its span context; an incremental parse's id
-  // carry-over is an argument of the one call that reads it. Mutations: put
-  // the footnote citations back on the resolver (red: 31 fields, 256
-  // bytes); put the pipe map builder or the id carry-over back on it (red:
-  // 29 fields); add any field to it (red: the count moves, and with it the
-  // size this test states).
+  // objects it holds: the footnote state (the citation order, the walk
+  // positions and the footnote step's body cache) on one made when a
+  // document cites or defines a footnote or a stream shares its citation
+  // order; the map builder of a table cell holding an unescaped pipe and the
+  // details blocks a citation's position is mapped through on its span
+  // context; and the abbreviation keys a reused footnote body is checked
+  // against on the stream's body cache. An incremental parse's id carry-over
+  // is an argument of the one call that reads it. Mutations: put the
+  // footnote state back on the resolver (red: 34 fields, 288 bytes); put the
+  // details frames, the pipe map builder or the id carry-over back on it
+  // (red: 29 fields); add any field to it (red: the count moves, and with it
+  // the size this test states).
   test('an inline resolver declares 28 fields, 240 bytes once aligned, '
       'within the inline allocation limit', () {
     final List<String> fields = _declaredFields(
