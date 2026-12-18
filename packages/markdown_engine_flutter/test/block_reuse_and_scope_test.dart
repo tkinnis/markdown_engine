@@ -2211,15 +2211,18 @@ void main() {
         expect(find.text('Copy'), findsNWidgets(4));
 
         // Cited footnote definition with nested unclosed Mermaid alongside a
-        // closed Mermaid block.
+        // closed Mermaid block, settled (a paragraph follows it) although the
+        // stream holds a footnote definition.
         final StreamingMarkdownController fnStream =
             StreamingMarkdownController();
         addTearDown(fnStream.dispose);
         fnStream.append(
           'See note[^fn1].\n\n'
           '```mermaid\nflowchart TD\n  P1 --> P2\n```\n\n'
+          'After the diagram.\n\n'
           '[^fn1]:\n    ```mermaid\n    invalid_diagram_type\n    F1 --> \n',
         );
+        expect(fnStream.settledPrefixBlockCount, 2);
         await tester.pumpWidget(
           MaterialApp(
             home: Scaffold(

@@ -1546,7 +1546,7 @@ $tail
     );
 
     testWidgets(
-      'mid-stream reference/footnote definitions shrinking settledPrefixBlockCount and replaceText() on settled blocks refresh _StreamingBlockSlot without stale text',
+      'mid-stream reference/footnote definitions resolving settled blocks in place and replaceText() on settled blocks refresh _StreamingBlockSlot without stale text',
       (WidgetTester tester) async {
         await tester.runAsync(MarkdownBuiltInRenderers.warmUp);
         addTearDown(() async {
@@ -1639,15 +1639,20 @@ $tail
           isFalse,
         );
 
-        // Mid-stream reference + footnote definitions arrive -> settledPrefixBlockCount drops to 0!
-        // Stream stays active and block-0 must immediately resolve its link & footnote marker.
+        // Mid-stream reference + footnote definitions arrive: the settled
+        // paragraph that reads them is resolved again in place, keeping its
+        // block id and the settled prefix, and announced through the discard
+        // pair, so its slot must show the resolved link & footnote marker at
+        // once while the stream stays active.
+        final String settledParagraphId = stream.document.blocks.first.blockId;
         stream.append(
           '\n\n[docs]: https://example.com/docs\n[^1]: Resolved footnote body.',
         );
         await tester.pump();
 
         expect(stream.isFinished, isFalse);
-        expect(stream.settledPrefixBlockCount, 0);
+        expect(stream.settledPrefixBlockCount, 2);
+        expect(stream.document.blocks.first.blockId, settledParagraphId);
         expect(find.text('See [docs] now[^1].'), findsNothing);
         expect(find.textContaining('See docs now'), findsOneWidget);
         expect(find.textContaining('Resolved footnote body.'), findsOneWidget);
