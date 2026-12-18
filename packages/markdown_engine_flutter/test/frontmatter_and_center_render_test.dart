@@ -638,4 +638,276 @@ Body
       },
     );
   });
+
+  group('Alignment none keeps the inherited alignment', () {
+    Future<void> pumpGithub(
+      WidgetTester tester,
+      String source, {
+      TextDirection ambient = TextDirection.ltr,
+    }) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Directionality(
+            textDirection: ambient,
+            child: Scaffold(
+              body: MarkdownView(
+                source,
+                options: const MarkdownOptions.github(),
+                selectable: false,
+              ),
+            ),
+          ),
+        ),
+      );
+    }
+
+    void useWideView(WidgetTester tester) {
+      tester.view.physicalSize = const Size(900, 600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+    }
+
+    TextAlign textAlignOf(WidgetTester tester, String text) {
+      final Finder finder = find.byWidgetPredicate(
+        (Widget w) => w is FastMarkdownText && w.plainText == text,
+      );
+      expect(finder, findsOneWidget);
+      return tester.widget<FastMarkdownText>(finder).resolvedTextAlign;
+    }
+
+    /// The glyph centre of [target] in [source], in [direct] (the same
+    /// content placed straight in the aligned container) and in [bare] (the
+    /// content with no container), so a case cannot pass on a container
+    /// that draws its content where a bare block would sit.
+    Future<(double, double, double)> measureForms(
+      WidgetTester tester, {
+      required String source,
+      required String direct,
+      required String bare,
+      required String target,
+      TextDirection ambient = TextDirection.ltr,
+    }) async {
+      await pumpGithub(tester, source, ambient: ambient);
+      final double sourceDx = _measureGlyphCenterDx(tester, target);
+      await pumpGithub(tester, direct, ambient: ambient);
+      final double directDx = _measureGlyphCenterDx(tester, target);
+      await pumpGithub(tester, bare, ambient: ambient);
+      final double bareDx = _measureGlyphCenterDx(tester, target);
+      return (sourceDx, directDx, bareDx);
+    }
+
+    testWidgets('a div with no align inside a centred div stays centred', (
+      WidgetTester tester,
+    ) async {
+      // Mutations that must fail this test:
+      // (a) map alignment none to `TextAlign.start` in `_buildAlignedBlock`
+      //     -> `inner` is start-aligned.
+      // (b) derive the column's cross alignment from the node's own
+      //     alignment alone -> the `dir` div's paragraphs sit at the start.
+      useWideView(tester);
+      final (
+        double sourceDx,
+        double directDx,
+        double bareDx,
+      ) = await measureForms(
+        tester,
+        source: '<div align="center"><div>inner</div></div>\n',
+        direct: '<div align="center">inner</div>\n',
+        bare: '<div>inner</div>\n',
+        target: 'inner',
+      );
+      expect((directDx - 450.0).abs(), lessThanOrEqualTo(2.0));
+      expect(bareDx, lessThan(200.0));
+      await pumpGithub(tester, '<div align="center"><div>inner</div></div>\n');
+      expect(textAlignOf(tester, 'inner'), TextAlign.center);
+      expect((sourceDx - directDx).abs(), lessThanOrEqualTo(0.5));
+
+      await pumpGithub(
+        tester,
+        '<div align="center"><div dir="rtl"><p>alpha</p><p>beta</p></div>'
+        '</div>\n',
+      );
+      expect(textAlignOf(tester, 'alpha'), TextAlign.center);
+      expect(textAlignOf(tester, 'beta'), TextAlign.center);
+      expect(
+        (_measureGlyphCenterDx(tester, 'alpha') - 450.0).abs(),
+        lessThanOrEqualTo(2.0),
+      );
+    });
+
+    testWidgets('a paragraph with dir inside a right-aligned div stays right', (
+      WidgetTester tester,
+    ) async {
+      // Mutation that must fail this test: map alignment none to
+      // `TextAlign.start` in `_buildAlignedBlock` -> the `dir` paragraph's
+      // wrapper draws `right` at the start.
+      useWideView(tester);
+      final (
+        double sourceDx,
+        double directDx,
+        double bareDx,
+      ) = await measureForms(
+        tester,
+        source: '<div align="right"><p dir="rtl">right</p></div>\n',
+        direct: '<div align="right"><p>right</p></div>\n',
+        bare: '<p>right</p>\n',
+        target: 'right',
+      );
+      expect(directDx, greaterThan(700.0));
+      expect(bareDx, lessThan(200.0));
+      await pumpGithub(
+        tester,
+        '<div align="right"><p dir="rtl">right</p></div>\n',
+      );
+      expect(textAlignOf(tester, 'right'), TextAlign.right);
+      expect((sourceDx - directDx).abs(), lessThanOrEqualTo(0.5));
+    });
+
+    testWidgets(
+      'a list with dir inside a centred div sits where the list does',
+      (WidgetTester tester) async {
+        // Mutation that must fail this test: map alignment none to
+        // `TextAlign.start` in `_buildAlignedBlock` -> the `dir` list's wrapper
+        // draws `item` at the start.
+        useWideView(tester);
+        final (
+          double sourceDx,
+          double directDx,
+          double bareDx,
+        ) = await measureForms(
+          tester,
+          source:
+              '<div align="center"><ul dir="rtl"><li>item</li></ul></div>\n',
+          direct: '<div align="center"><ul><li>item</li></ul></div>\n',
+          bare: '<ul><li>item</li></ul>\n',
+          target: 'item',
+        );
+        expect((directDx - bareDx).abs(), greaterThan(100.0));
+        expect((sourceDx - directDx).abs(), lessThanOrEqualTo(0.5));
+      },
+    );
+
+    testWidgets(
+      'a table with dir inside a centred div sits where the table does',
+      (WidgetTester tester) async {
+        // Guard: a table draws each cell by its column's alignment and reads
+        // no inherited alignment, so the `dir` wrapper must draw `cell`
+        // where the container draws it without one.
+        useWideView(tester);
+        final (double sourceDx, double directDx, double _) = await measureForms(
+          tester,
+          source:
+              '<div align="center"><table dir="rtl"><tr><td>cell</td></tr>'
+              '</table></div>\n',
+          direct:
+              '<div align="center"><table><tr><td>cell</td></tr></table>'
+              '</div>\n',
+          bare: '<table><tr><td>cell</td></tr></table>\n',
+          target: 'cell',
+        );
+        expect((sourceDx - directDx).abs(), lessThanOrEqualTo(0.5));
+      },
+    );
+
+    testWidgets('a div with no align at the top level keeps the start', (
+      WidgetTester tester,
+    ) async {
+      // Mutation that must fail this test: centre the column of a wrapper
+      // whose alignment is none -> `alpha` moves to the middle of the view.
+      useWideView(tester);
+      await pumpGithub(tester, '<div><p>alpha</p><p>beta</p></div>\n');
+      expect(textAlignOf(tester, 'alpha'), TextAlign.start);
+      expect(_measureGlyphCenterDx(tester, 'alpha'), lessThan(200.0));
+    });
+
+    testWidgets(
+      'a dir div inside a right-aligned div draws its blocks at the right',
+      (WidgetTester tester) async {
+        // Mutation that must fail this test: centre the column of a wrapper
+        // whose alignment is none -> `alpha` moves to the middle of the view.
+        useWideView(tester);
+        final (
+          double sourceDx,
+          double directDx,
+          double bareDx,
+        ) = await measureForms(
+          tester,
+          source:
+              '<div align="right"><div dir="rtl"><p>alpha</p><p>beta</p>'
+              '</div></div>\n',
+          direct: '<div align="right"><p>alpha</p><p>beta</p></div>\n',
+          bare: '<p>alpha</p><p>beta</p>\n',
+          target: 'alpha',
+        );
+        expect(directDx, greaterThan(700.0));
+        expect(bareDx, lessThan(200.0));
+        expect((sourceDx - directDx).abs(), lessThanOrEqualTo(0.5));
+      },
+    );
+
+    testWidgets(
+      'under a right-to-left view an inherited left or right stays physical',
+      (WidgetTester tester) async {
+        // Mutation that must fail this test: key the wrapper's column
+        // direction on the node's own alignment -> the `none` wrapper's
+        // column resolves its end or start against the right-to-left view
+        // and draws `alpha` on the wrong side.
+        useWideView(tester);
+        final (
+          double rightDx,
+          double rightDirectDx,
+          double rightBareDx,
+        ) = await measureForms(
+          tester,
+          source:
+              '<div align="right"><div><p>alpha</p><p>beta</p></div></div>\n',
+          direct: '<div align="right"><p>alpha</p><p>beta</p></div>\n',
+          bare: '<p>alpha</p><p>beta</p>\n',
+          target: 'alpha',
+          ambient: TextDirection.rtl,
+        );
+        expect(rightDirectDx, greaterThan(700.0));
+        expect(rightBareDx, greaterThan(700.0));
+        expect((rightDx - rightDirectDx).abs(), lessThanOrEqualTo(0.5));
+
+        final (
+          double leftDx,
+          double leftDirectDx,
+          double leftBareDx,
+        ) = await measureForms(
+          tester,
+          source:
+              '<div align="left"><div><p>alpha</p><p>beta</p></div></div>\n',
+          direct: '<div align="left"><p>alpha</p><p>beta</p></div>\n',
+          bare: '<p>alpha</p><p>beta</p>\n',
+          target: 'alpha',
+          ambient: TextDirection.rtl,
+        );
+        expect(leftDirectDx, lessThan(200.0));
+        expect(leftBareDx, greaterThan(700.0));
+        expect((leftDx - leftDirectDx).abs(), lessThanOrEqualTo(0.5));
+      },
+    );
+
+    testWidgets('an explicit inner align overrides the inherited one', (
+      WidgetTester tester,
+    ) async {
+      // Mutation that must fail this test: keep the inherited alignment in
+      // `_buildAlignedBlock` whatever the node's own alignment -> `left` and
+      // `own` are centred.
+      useWideView(tester);
+      await pumpGithub(
+        tester,
+        '<div align="center"><div align="left">left</div></div>\n\n'
+        '<div align="center"><p dir="rtl" align="left">own</p></div>\n',
+      );
+      expect(textAlignOf(tester, 'left'), TextAlign.left);
+      expect(_measureGlyphCenterDx(tester, 'left'), lessThan(200.0));
+      expect(textAlignOf(tester, 'own'), TextAlign.left);
+      expect(_measureGlyphCenterDx(tester, 'own'), lessThan(200.0));
+    });
+  });
 }

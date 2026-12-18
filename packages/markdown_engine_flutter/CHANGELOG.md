@@ -68,6 +68,7 @@ Lockstep minor release aligned with `markdown_engine` 0.3.0. The public API of 0
   - A block-final `<br>` or hard line break adds no trailing empty line (Fixed).
   - A paragraph or table cell whose content draws no text, preserved space or inline atom takes no text line while keeping any cell padding, minimum column width and inline anchors (Fixed).
   - An empty or whitespace-only heading draws its top padding and level 1-2 bottom rule with no text line, and an empty or whitespace-only blockquote draws its padding, background and start border with no text line (Fixed).
+  - An aligned container with no `align` of its own (a `<div>` with no `align`, or the wrapper of an element that carries only `dir`) keeps the alignment of the container around it, so `<div align="center"><div>x</div></div>` stays centred, and an inherited left or right stays on that side in a right-to-left view (Fixed).
   - A paragraph, aligned container or HTML block whose content draws nothing adds no sibling block spacing while still mounting its anchors, and an alert whose body draws nothing adds no body spacing below its title (Fixed).
   - A table or figure caption that draws no text adds no caption spacing, and a figure whose body draws nothing adds no gap beside its caption (Fixed).
   - Spaces around script and abbreviation elements collapse with adjacent prose, and a script or abbreviation whose content draws nothing builds no inline box while still mounting any anchors inside it (Fixed).

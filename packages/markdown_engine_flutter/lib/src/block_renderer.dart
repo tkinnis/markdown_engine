@@ -5809,11 +5809,18 @@ Widget _buildAlignedBlock(
   AlignedBlockNode node,
   MarkdownBlockRenderContext renderContext,
 ) {
-  final TextAlign textAlign = _textAlignForTableAlignment(node.alignment);
+  // A container with no alignment of its own (a `<div>` with no `align`, or
+  // the wrapper of an element with only `dir`) keeps the alignment of the
+  // container around it, as CSS `text-align` inherits.
+  final TextAlign textAlign = node.alignment == TableAlignment.none
+      ? renderContext.textAlign
+      : _textAlignForTableAlignment(node.alignment);
   final CrossAxisAlignment crossAlign = _crossAxisForTextAlign(textAlign);
+  // A physical left or right lays the column out left to right, so its start
+  // or end cross alignment means left or right under any ambient direction;
+  // the outer column's direction does not reach the columns inside it.
   final TextDirection? physicalDirection =
-      node.alignment == TableAlignment.left ||
-          node.alignment == TableAlignment.right
+      textAlign == TextAlign.left || textAlign == TextAlign.right
       ? TextDirection.ltr
       : null;
   final MarkdownBlockRenderContext alignedContext = renderContext.copyWith(
