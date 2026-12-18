@@ -10,6 +10,7 @@ import 'budgets.dart';
 import 'debug_counters.dart';
 import 'emoji.dart';
 import 'entities.dart';
+import 'footnote_citation_order.dart';
 import 'github_dollar_math.dart';
 import 'html_block_parser.dart';
 import 'link_definitions.dart';
@@ -1374,33 +1375,13 @@ final class _SpanContext {
   }
 }
 
-/// The footnote citations an [_InlineResolver] tracks: the cited labels in
-/// order of first citation, the number and the citation count of each, made
-/// at the first citation, and the bodies resolved for the cited definitions,
-/// made when a document defines a footnote. The resolver makes this object
-/// when it first needs one of them and keeps it, cleared, for each document
-/// after.
-final class _FootnoteCitations {
-  /// The cited labels, in order of first citation.
-  List<String>? order;
-
-  /// The number of each cited label: its place in [order], from 1.
-  Map<String, int>? indexByLabel;
-
-  /// How many times each cited label is cited.
-  Map<String, int>? refCountByLabel;
-
-  /// The body resolved for each cited definition.
-  Map<String, List<MarkdownBlockNode>>? bodies;
-
-  /// Empties each of the collections made so far.
-  void clear() {
-    order?.clear();
-    indexByLabel?.clear();
-    refCountByLabel?.clear();
-    bodies?.clear();
-  }
-}
+/// What [_InlineResolver.resolveFootnoteStep] gives: the top-level blocks
+/// with the footnote section appended when any definition is cited, and
+/// every footnote definition for `MarkdownDocument.footnotes`.
+typedef FootnoteStepResult = ({
+  List<MarkdownBlockNode> blocks,
+  List<FootnoteDefinitionNode> footnotes,
+});
 
 final class _InlineResolver {
   _InlineResolver({
@@ -1481,9 +1462,25 @@ final class _InlineResolver {
   int _seedHeadingCount;
   HeadingSlugBatch? _slugBatch;
 
-  /// The footnote citations, made when a document first cites or defines a
-  /// footnote.
-  _FootnoteCitations? _footnotes;
+  /// The footnote citations, made when a document first cites a footnote and
+  /// kept, cleared, for each document after.
+  FootnoteCitationOrder? _footnotes;
+
+  /// The walk ordinal the next citation inside a footnote body takes
+  /// ([FootnoteCitationOrder.bodyPosition]) while
+  /// [resolveFootnoteStep] resolves the bodies, or `-1` while the main body
+  /// resolves, where a citation's position is its source offset as
+  /// [_mainBodyCitationPosition] places it.
+  int _bodyCitationOrdinal = -1;
+
+  /// The details blocks whose parts are resolving, outermost first, as
+  /// triples of source offsets: the block's start, and the start and end of
+  /// its summary's source. [_mainBodyCitationPosition] reads them.
+  final List<int> _detailsCitationFrames = <int>[];
+
+  /// The position of the last citation registered in this resolution, which
+  /// a debug assertion holds ascending.
+  int _lastCitationPosition = -1;
 
   int _synthCounter = 0;
   int _totalTokens = 0;
@@ -1557,6 +1554,9 @@ final class _InlineResolver {
     _seedHeadingCount = seedHeadingCount;
     _slugBatch = null;
     _footnotes?.clear();
+    _bodyCitationOrdinal = -1;
+    _detailsCitationFrames.clear();
+    _lastCitationPosition = -1;
     _cachedAbbrPattern = null;
     _resolvedHeadingCount = 0;
     _sc.hasCustomHeadingSlugs = false;
@@ -1691,21 +1691,56 @@ final class _InlineResolver {
       );
     }
 
+    final FootnoteStepResult step = resolveFootnoteStep(
+      resolvedBlocks,
+      carry,
+      suffixCarry,
+    );
+    return Phase2Result(
+      blocks: _applyCustomHeadingSlugs(step.blocks),
+      footnotes: step.footnotes,
+      undefinedFootnoteReferences: _finalizeUndefinedFootnoteRefs(),
+      totalTokens: _totalTokens,
+      expandedOutputBytes: _expandedOutputBytes,
+      budgetTruncated: _budgetTruncated,
+      headingCount: _resolvedHeadingCount,
+    );
+  }
+
+  /// The footnote step of a resolution whose document defines a footnote,
+  /// run after its top-level [resolvedBlocks]: walks the cited definitions in
+  /// number order, resolving each body (a body's citations register after
+  /// every main-body citation, in walk order, and append to the walk), builds
+  /// their [FootnoteDefinitionNode]s with their numbers and reference counts
+  /// and the [FootnoteSectionNode] appended to [resolvedBlocks], then
+  /// resolves the definitions no citation reached, in definition order, for
+  /// `MarkdownDocument.footnotes`. With [carry], each definition outside its
+  /// window and the section take their previous ids.
+  FootnoteStepResult resolveFootnoteStep(
+    List<MarkdownBlockNode> resolvedBlocks,
+    FallbackIdCarryOver? carry,
+    _CarryContext? suffixCarry,
+  ) {
     _headingsStable = false;
-    final _FootnoteCitations footnotes = _footnotes ??= _FootnoteCitations();
-    final List<String>? citedOrder = footnotes.order;
-    final Map<String, int>? indexByLabel = footnotes.indexByLabel;
-    final Map<String, int>? refCountByLabel = footnotes.refCountByLabel;
+    final FootnoteCitationOrder footnotes = _footnotes ??=
+        FootnoteCitationOrder();
+    // Whether the main body cited a footnote. When it did, a key a body
+    // resolved in this step cites counts as cited from then on, and the
+    // definitions no citation reached leave it out.
+    final bool mainBodyCited = footnotes.citedCount > 0;
     final Map<String, List<MarkdownBlockNode>> resolvedBodies =
-        footnotes.bodies ??= <String, List<MarkdownBlockNode>>{};
+        <String, List<MarkdownBlockNode>>{};
     Map<String, bool>? bodyKeptIdentityByLabel;
+    _bodyCitationOrdinal = 0;
 
     // Resolve cited footnotes iteratively so footnote-in-footnote references
-    // are discovered in citation order without risking cycles.
-    if (citedOrder != null) {
+    // are discovered in citation order without risking cycles: a body's
+    // citations register after every earlier one, so a key it cites first
+    // joins the end of the walk.
+    if (mainBodyCited) {
       int queueIdx = 0;
-      while (queueIdx < citedOrder.length) {
-        final String label = citedOrder[queueIdx];
+      while (queueIdx < footnotes.citedCount) {
+        final String label = footnotes.keyAt(queueIdx);
         queueIdx++;
         final RawFootnoteDef? rawDef = rawFootnotes[label];
         if (rawDef == null) {
@@ -1741,16 +1776,16 @@ final class _InlineResolver {
     // Construct cited FootnoteDefinitionNodes once with final referenceCounts.
     final List<FootnoteDefinitionNode> orderedCited =
         <FootnoteDefinitionNode>[];
-    if (citedOrder != null) {
-      for (int i = 0; i < citedOrder.length; i++) {
-        final String label = citedOrder[i];
+    if (mainBodyCited) {
+      for (int i = 0; i < footnotes.citedCount; i++) {
+        final String label = footnotes.keyAt(i);
         final List<MarkdownBlockNode>? body = resolvedBodies[label];
         if (body == null) {
           continue;
         }
         final RawFootnoteDef rawDef = rawFootnotes[label]!;
-        final int fnIndex = indexByLabel![label]!;
-        final int fnRefCount = refCountByLabel![label] ?? 1;
+        final int fnIndex = footnotes.numberOf(label);
+        final int fnRefCount = footnotes.referenceCount(label);
         final FootnoteDefinitionNode? prevDef = carry?._matchedOutside(label);
         if (prevDef != null) {
           final bool bodyKept = bodyKeptIdentityByLabel?[label] ?? false;
@@ -1862,7 +1897,7 @@ final class _InlineResolver {
     final List<FootnoteDefinitionNode> allFootnotes =
         List<FootnoteDefinitionNode>.of(orderedCited);
     for (final MapEntry<String, RawFootnoteDef> entry in rawFootnotes.entries) {
-      if (indexByLabel == null || !indexByLabel.containsKey(entry.key)) {
+      if (!mainBodyCited || !footnotes.isCited(entry.key)) {
         final RawFootnoteDef rawDef = entry.value;
         final FootnoteDefinitionNode? prevDef = carry?._matchOutside(
           rawDef,
@@ -1921,15 +1956,8 @@ final class _InlineResolver {
       }
     }
 
-    return Phase2Result(
-      blocks: _applyCustomHeadingSlugs(finalBlocks),
-      footnotes: freezeFreshList(allFootnotes),
-      undefinedFootnoteReferences: _finalizeUndefinedFootnoteRefs(),
-      totalTokens: _totalTokens,
-      expandedOutputBytes: _expandedOutputBytes,
-      budgetTruncated: _budgetTruncated,
-      headingCount: _resolvedHeadingCount,
-    );
+    _bodyCitationOrdinal = -1;
+    return (blocks: finalBlocks, footnotes: freezeFreshList(allFootnotes));
   }
 
   List<MarkdownBlockNode> _applyCustomHeadingSlugs(
@@ -3633,22 +3661,39 @@ final class _InlineResolver {
     _CarryContext? carry,
     MarkdownBlockNode? prev,
   ) {
+    // The summary resolves before the children wherever it stands in the
+    // source; the frame places its citations' positions in that order.
     final TagBodySlice summary = raw.summaryBody;
+    final String summaryText = raw.summaryRaw;
+    final bool framed = summaryText.isNotEmpty;
+    if (framed) {
+      final TextSourceMap map = TextSourceMap(summary.mapBase, summary.mapSegs);
+      _detailsCitationFrames
+        ..add(raw.span.startOffset)
+        ..add(map.sourceStartOf(0))
+        ..add(map.sourceEndOf(summaryText.length));
+    }
     final List<MarkdownInlineNode> sumInlines = _resolveInline(
-      raw.summaryRaw,
+      summaryText,
       raw.span,
       carry,
       summary.mapBase,
       summary.mapSegs,
     );
     if (prev == null) {
+      final List<MarkdownBlockNode> children = _resolveBlockListFresh(
+        raw.children,
+      );
+      if (framed) {
+        _popDetailsCitationFrame();
+      }
       return createFrozenDetailsBlockNode(
         blockId: raw.blockId,
         span: raw.span,
         summary: _extractPlainText(sumInlines),
         summaryInlines: sumInlines,
         initiallyOpen: raw.initiallyOpen,
-        children: _resolveBlockListFresh(raw.children),
+        children: children,
         hasSummaryElement: raw.hasSummaryElement,
         summaryDirection: HtmlDirection.none,
       );
@@ -3660,6 +3705,9 @@ final class _InlineResolver {
       carry,
       rawDetailsChildren(prev),
     );
+    if (framed) {
+      _popDetailsCitationFrame();
+    }
     final bool keepId =
         sumKept &&
         _carryKept &&
@@ -4237,30 +4285,70 @@ final class _InlineResolver {
   String _footnoteKey(String rawLabel) =>
       _normalizeFootnoteLabels ? normalizeLinkLabel(rawLabel) : rawLabel;
 
+  void _popDetailsCitationFrame() {
+    final List<int> frames = _detailsCitationFrames;
+    frames.length = frames.length - 3;
+  }
+
+  /// The position of a main-body citation at source [offset]: the offset,
+  /// with the parts of each enclosing details block in the order they
+  /// resolve. A details block at `start` whose summary's source runs from
+  /// `summaryStart` to `summaryEnd` resolves its summary first, so within
+  /// the block the summary's offsets move to begin at `start` and the
+  /// children's offsets before the summary move past them, to end at
+  /// `summaryEnd`; offsets past the summary keep their place. Each block
+  /// maps its own source range onto itself, so positions stay distinct and
+  /// the innermost block maps first.
+  int _mainBodyCitationPosition(int offset) {
+    final List<int> frames = _detailsCitationFrames;
+    int position = offset;
+    for (int i = frames.length - 3; i >= 0; i -= 3) {
+      final int start = frames[i];
+      final int summaryStart = frames[i + 1];
+      final int summaryEnd = frames[i + 2];
+      if (position >= summaryStart && position < summaryEnd) {
+        position = start + (position - summaryStart);
+      } else if (position >= start && position < summaryStart) {
+        position += summaryEnd - summaryStart;
+      }
+    }
+    return position;
+  }
+
+  /// Records [position] as the last citation's; called in a debug
+  /// assertion, so it runs in debug builds only.
+  bool _recordCitationPosition(int position) {
+    _lastCitationPosition = position;
+    return true;
+  }
+
+  /// The citation of the defined footnote [label] at [span], numbered by
+  /// [_footnotes] at its position: [_mainBodyCitationPosition] of its source
+  /// offset in the main body, the next walk position inside a footnote body
+  /// ([_bodyCitationOrdinal]). A resolution registers its citations in
+  /// ascending position, so each registration appends. `null` when [label]
+  /// is not defined.
   FootnoteRefNode? _registerFootnoteRef(String label, SourceSpan span) {
     final String key = _footnoteKey(label);
     if (!rawFootnotes.containsKey(key)) {
       return null;
     }
     _leafResolvedFootnoteRef = true;
-    final _FootnoteCitations footnotes = _footnotes ??= _FootnoteCitations();
-    final List<String> citedOrder = footnotes.order ??= <String>[];
-    final Map<String, int> indexByLabel = footnotes.indexByLabel ??=
-        <String, int>{};
-    final Map<String, int> refCountByLabel = footnotes.refCountByLabel ??=
-        <String, int>{};
-    int? index = indexByLabel[key];
-    if (index == null) {
-      citedOrder.add(key);
-      index = citedOrder.length;
-      indexByLabel[key] = index;
-    }
-    final int occurrence = (refCountByLabel[key] ?? 0) + 1;
-    refCountByLabel[key] = occurrence;
+    final int position = _bodyCitationOrdinal < 0
+        ? _mainBodyCitationPosition(span.startOffset)
+        : FootnoteCitationOrder.bodyPosition(_bodyCitationOrdinal++);
+    assert(
+      position > _lastCitationPosition,
+      'footnote citation of $key at position $position registered after '
+      'position $_lastCitationPosition',
+    );
+    assert(_recordCitationPosition(position));
+    final ({int number, int occurrence}) citation =
+        (_footnotes ??= FootnoteCitationOrder()).register(key, position);
     return FootnoteRefNode(
       label: key,
-      index: index,
-      occurrenceIndex: occurrence,
+      index: citation.number,
+      occurrenceIndex: citation.occurrence,
       span: span,
     );
   }
