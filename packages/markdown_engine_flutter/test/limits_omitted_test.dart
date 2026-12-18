@@ -7,13 +7,26 @@ import 'package:flutter/rendering.dart'
 import 'package:flutter/services.dart'
     show LogicalKeyboardKey, MethodCall, SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:markdown_engine/markdown_engine.dart'
+    show ListNode, ParagraphNode, TableNode;
+// ignore: implementation_imports
+import 'package:markdown_engine/src/html_block_parser.dart'
+    show debugHtmlFragmentParseCount, debugResetHtmlFragmentParseCount;
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
+import 'package:markdown_engine_flutter/src/block_renderer.dart'
+    show canBeVisuallyEmptyBlock;
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show
         MarkdownHorizontalOverflowBox,
         MarkdownParagraphLeaf,
         RenderHorizontalOverflowBox,
         RenderMarkdownParagraph;
+import 'package:markdown_engine_flutter/src/flow_padding.dart'
+    show MarkdownFlowPadding;
+import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
+    show MarkdownStreamingCanvasLeaf, isCanvasSupportedBlock;
+import 'package:markdown_engine_flutter/src/table_span_layout.dart'
+    show MarkdownTable;
 
 const MarkdownThemeData _theme = MarkdownThemeData.light();
 
@@ -35,6 +48,20 @@ const String _list =
     '<ul><li>1</li><li>2</li><li>3</li><li>4</li><li>5</li></ul>\n';
 
 const String _itemsNotice = '… 2 more items omitted';
+
+const String _restNotice = '… the rest of this HTML block is omitted';
+
+/// A YAML frontmatter of [keys] entries, then [extra], then a body
+/// paragraph.
+String _yaml(int keys, {String extra = ''}) {
+  final StringBuffer out = StringBuffer('---\n');
+  for (int i = 0; i < keys; i++) {
+    out.write('k$i: v$i\n');
+  }
+  out.write(extra);
+  out.write('---\n\nbody\n');
+  return out.toString();
+}
 
 String? _copied;
 
@@ -812,16 +839,6 @@ void main() {
   });
 
   group('frontmatter notice', () {
-    String yaml(int keys, {String extra = ''}) {
-      final StringBuffer out = StringBuffer('---\n');
-      for (int i = 0; i < keys; i++) {
-        out.write('k$i: v$i\n');
-      }
-      out.write(extra);
-      out.write('---\n\nbody\n');
-      return out.toString();
-    }
-
     const String notice = '… 6 more frontmatter entries omitted';
 
     // Mutation: draw the notice inside the default card only (the
@@ -837,7 +854,7 @@ void main() {
       ) async {
         await _pumpAcrossAllViews(
           tester,
-          yaml(1030),
+          _yaml(1030),
           options: const MarkdownOptions.github(),
           delegates: delegates,
           verify: (String view) async {
@@ -883,7 +900,7 @@ void main() {
           home: Scaffold(
             body: SingleChildScrollView(
               child: MarkdownView(
-                yaml(1029, extra: 'not a mapping line\n'),
+                _yaml(1029, extra: 'not a mapping line\n'),
                 options: const MarkdownOptions.github(),
                 scrollable: false,
               ),
@@ -900,7 +917,7 @@ void main() {
           home: Scaffold(
             body: SingleChildScrollView(
               child: MarkdownView(
-                yaml(1030),
+                _yaml(1030),
                 options: const MarkdownOptions.github(),
                 showFrontmatter: false,
                 scrollable: false,
@@ -1037,6 +1054,476 @@ void main() {
       expect(copies['host']!.$1, isNot(contains('cut')));
       expect(copies['host'], copies['default']);
     });
+  });
+
+  group('the rest of an HTML block', () {
+    const List<(String, MarkdownOptions)> readings =
+        <(String, MarkdownOptions)>[
+          ('resolveHtml off', MarkdownOptions()),
+          ('github', MarkdownOptions.github()),
+        ];
+
+    MarkdownOptions capped(MarkdownOptions base, MarkdownBudgets budgets) =>
+        base.copyWith(budgets: budgets);
+
+    /// The gap between two paragraphs in [MarkdownView] under [options].
+    Future<double> paragraphGap(
+      WidgetTester tester,
+      MarkdownOptions options,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MarkdownTheme(
+              data: _theme,
+              child: MarkdownView('before\n\nafter\n', options: options),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      return tester.getTopLeft(find.text('after')).dy -
+          tester.getBottomLeft(find.text('before')).dy;
+    }
+
+    // Mutations: draw a fragment's rest whenever a budget stopped its
+    // conversion (the github reading draws the notice twice, since the last
+    // kept block carries the rest itself); leave a run's rest on a node of
+    // any other kind undrawn (the github reading's list, aligned block,
+    // paragraph and table cell paragraph lose their notice); draw the rest
+    // only for an HTML block, after its fragment (the table cell's
+    // paragraph loses its notice).
+    for (final (String name, MarkdownOptions base) in readings) {
+      for (final (
+            String source,
+            MarkdownBudgets budgets,
+            List<String> kept,
+            List<String> dropped,
+          )
+          in <(String, MarkdownBudgets, List<String>, List<String>)>[
+            (
+              '<ul><li>1</li><li>2</li><li>3</li></ul><p>after</p>\n',
+              const MarkdownBudgets(maxHtmlBlocks: 3),
+              <String>['1'],
+              <String>['2', '3', 'after'],
+            ),
+            // The div takes a block of the budget where it is an aligned
+            // block, and none where it is transparent.
+            (
+              '<div><p>1</p><p>2</p><p>3</p><p>4</p><p>5</p></div>\n',
+              const MarkdownBudgets(maxHtmlBlocks: 3),
+              <String>['1', '2', if (!base.resolveHtml) '3'],
+              <String>[if (base.resolveHtml) '3', '4', '5'],
+            ),
+            (
+              '<p>a b</p><p>c</p><hr><pre>code</pre>\n',
+              const MarkdownBudgets(maxHtmlInlines: 1),
+              <String>['a b'],
+              <String>['c', 'code'],
+            ),
+            (
+              '| h |\n| - |\n| <p>a</p><p>b</p> |\n',
+              const MarkdownBudgets(maxHtmlBlocks: 1),
+              <String>['a'],
+              <String>['b'],
+            ),
+          ]) {
+        // With resolveHtml off a table cell's HTML stays inline, so no
+        // conversion is cut there.
+        if (!base.resolveHtml && source.startsWith('|')) {
+          continue;
+        }
+        testWidgets('the kept blocks, then the notice once ($name): '
+            '${source.trim()}', (WidgetTester tester) async {
+          await _pumpAcrossAllViews(
+            tester,
+            source,
+            options: capped(base, budgets),
+            verify: (String view) async {
+              expect(_text(_restNotice), findsOneWidget, reason: view);
+              for (final String text in dropped) {
+                expect(_text(text), findsNothing, reason: '$view: $text');
+              }
+              final Rect notice = _leafRect(tester, _restNotice);
+              for (final String text in kept) {
+                expect(
+                  notice.top,
+                  greaterThan(_leafRect(tester, text).bottom),
+                  reason: '$view: $text',
+                );
+              }
+              if (source.startsWith('|')) {
+                // The cell's last kept paragraph carries the rest, so the
+                // notice follows it inside the cell.
+                expect(
+                  find.ancestor(
+                    of: _text(_restNotice),
+                    matching: find.byType(MarkdownTable, skipOffstage: false),
+                  ),
+                  findsOneWidget,
+                  reason: view,
+                );
+              }
+            },
+          );
+        });
+      }
+    }
+
+    // Mutation: draw nothing for a fragment with no kept block (no notice
+    // is drawn).
+    for (final (String name, MarkdownOptions base) in readings) {
+      for (final bool virtualize in <bool>[false, true]) {
+        testWidgets('a block cut to nothing draws only its notice ($name, '
+            'virtualizeContainerItems: $virtualize)', (
+          WidgetTester tester,
+        ) async {
+          await _pumpAcrossAllViews(
+            tester,
+            '<div><p>x</p></div>\n',
+            options: capped(base, const MarkdownBudgets(maxHtmlBlocks: 0)),
+            renderOptions: MarkdownRenderOptions(
+              virtualizeContainerItems: virtualize,
+            ),
+            verify: (String view) async {
+              expect(_text(_restNotice), findsOneWidget, reason: view);
+              expect(_text('x'), findsNothing, reason: view);
+            },
+          );
+        });
+      }
+    }
+
+    // Mutations: leave the emptiness check without the rest term (the
+    // notice is gone); draw `blockSpacing` above the notice of a block that
+    // draws nothing above it (the gap above the notice grows), for the
+    // block cut to nothing and for a kept block that draws nothing, whether
+    // the HTML block or that kept block carries the rest.
+    for (final (String name, MarkdownOptions base) in readings) {
+      for (final (String html, MarkdownBudgets budgets)
+          in <(String, MarkdownBudgets)>[
+            ('<div><p>x</p></div>', const MarkdownBudgets(maxHtmlBlocks: 0)),
+            (
+              '<p><a id="x"></a></p><p>y</p>',
+              const MarkdownBudgets(maxHtmlBlocks: 1),
+            ),
+          ]) {
+        testWidgets('the notice of a block that draws nothing above it '
+            'takes the block\'s place ($name): $html', (
+          WidgetTester tester,
+        ) async {
+          final MarkdownOptions options = capped(base, budgets);
+          final double gap = await paragraphGap(tester, options);
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: MarkdownTheme(
+                  data: _theme,
+                  child: MarkdownView(
+                    'before\n\n$html\n\nafter\n',
+                    options: options,
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(find.text(_restNotice), findsOneWidget);
+          expect(find.text('x'), findsNothing);
+          expect(find.text('y'), findsNothing);
+          final Rect rect = tester.getRect(find.text(_restNotice));
+          expect(
+            rect.top - tester.getBottomLeft(find.text('before')).dy,
+            closeTo(gap, 0.01),
+          );
+          expect(
+            tester.getTopLeft(find.text('after')).dy - rect.bottom,
+            closeTo(gap, 0.01),
+          );
+        });
+      }
+    }
+
+    // Mutations: drop the rest term from the paragraph arm of the emptiness
+    // check (the lineless paragraph carrying the rest is left out after
+    // `z`, so its notice follows `z` with no gap); drop the rest term from
+    // the aligned block arm (the same for the aligned block holding only a
+    // lineless paragraph).
+    for (final (String name, MarkdownOptions base) in readings) {
+      for (final (String html, int blocks) in <(String, int)>[
+        ('<p>z</p><p><a id="x"></a></p><p>y</p>', 2),
+        // The div takes a block of the budget where it is an aligned
+        // block, and none where it is transparent.
+        (
+          '<p>z</p><div><p><a id="x"></a></p><p>y</p></div>',
+          base.resolveHtml ? 3 : 2,
+        ),
+      ]) {
+        testWidgets('the notice of a kept block that draws nothing after a '
+            'kept sibling sits a paragraph gap below that sibling ($name): '
+            '$html', (WidgetTester tester) async {
+          final MarkdownOptions options = capped(
+            base,
+            MarkdownBudgets(maxHtmlBlocks: blocks),
+          );
+          final double gap = await paragraphGap(tester, options);
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: MarkdownTheme(
+                  data: _theme,
+                  child: MarkdownView('$html\n', options: options),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(find.text(_restNotice), findsOneWidget);
+          expect(find.text('y'), findsNothing);
+          expect(
+            tester.getTopLeft(find.text(_restNotice)).dy -
+                tester.getBottomLeft(find.text('z')).dy,
+            closeTo(gap, 0.01),
+          );
+        });
+      }
+    }
+
+    // Mutation: draw a run's rest only for a top-level block (neither the
+    // quote nor the list item draws the notice).
+    for (final String source in <String>[
+      '> <div><p>1</p><p>2</p><p>3</p><p>4</p><p>5</p></div>\n',
+      '- <div><p>1</p><p>2</p><p>3</p><p>4</p><p>5</p></div>\n',
+    ]) {
+      testWidgets('the notice sits inside the container that holds the '
+          'block: ${source.trim()}', (WidgetTester tester) async {
+        await _pumpAcrossAllViews(
+          tester,
+          source,
+          options: const MarkdownOptions.github(
+            budgets: MarkdownBudgets(maxHtmlBlocks: 3),
+          ),
+          verify: (String view) async {
+            expect(_text(_restNotice), findsOneWidget, reason: view);
+            expect(_text('3'), findsNothing, reason: view);
+            final Rect first = _leafRect(tester, '1');
+            final Rect notice = _leafRect(tester, _restNotice);
+            expect(
+              notice.top,
+              greaterThan(_leafRect(tester, '2').bottom),
+              reason: view,
+            );
+            // At the container's content inset.
+            expect(notice.left, closeTo(first.left, 0.01), reason: view);
+            if (source.startsWith('>')) {
+              // Inside the quote's padding and bar.
+              final Finder quote = find
+                  .ancestor(
+                    of: _text('1'),
+                    matching: find.byType(
+                      MarkdownFlowPadding,
+                      skipOffstage: false,
+                    ),
+                  )
+                  .last;
+              expect(
+                find.descendant(of: quote, matching: _text(_restNotice)),
+                findsOneWidget,
+                reason: view,
+              );
+              final Rect box = tester.getRect(quote);
+              expect(box.left, lessThan(notice.left), reason: view);
+              expect(box.bottom, greaterThan(notice.bottom), reason: view);
+            }
+          },
+        );
+      });
+    }
+  });
+
+  group('streaming canvas', () {
+    const MarkdownBuilderDelegates delegates = MarkdownBuilderDelegates();
+    const MarkdownEngine engine = MarkdownEngine();
+
+    MarkdownBlockNode resolvedOf(String html, MarkdownBudgets budgets) =>
+        (engine
+                    .parse(
+                      '$html\n',
+                      options: MarkdownOptions.github(budgets: budgets),
+                    )
+                    .blocks
+                    .single
+                as HtmlBlockNode)
+            .resolvedBlocks
+            .single;
+
+    // Mutations: drop the table arm's omission test (the capped table is
+    // canvas-supported); drop the list arm's omission test (the capped list
+    // is canvas-supported); read only the wrappers and heading level of a
+    // block's inherited context (the paragraph carrying the rest is
+    // canvas-supported).
+    test('a block that reports an omission is left to the widget path', () {
+      const String table =
+          '<table><tr><td>a</td></tr><tr><td>b</td></tr></table>';
+      const String list = '<ul><li>1</li><li>2</li></ul>';
+      for (final (String html, MarkdownBudgets cut, Matcher kind)
+          in <(String, MarkdownBudgets, Matcher)>[
+            (
+              table,
+              const MarkdownBudgets(maxHtmlTableRows: 1),
+              isA<TableNode>(),
+            ),
+            (list, const MarkdownBudgets(maxHtmlListItems: 1), isA<ListNode>()),
+            (
+              '<p>a</p><p>b</p>',
+              const MarkdownBudgets(maxHtmlBlocks: 1),
+              isA<ParagraphNode>(),
+            ),
+          ]) {
+        final MarkdownBlockNode capped = resolvedOf(html, cut);
+        expect(capped, kind, reason: html);
+        expect(capped.omissions, isNotEmpty, reason: html);
+        expect(
+          isCanvasSupportedBlock(capped, delegates),
+          isFalse,
+          reason: html,
+        );
+      }
+      // The same shapes with nothing left out stay on the canvas.
+      for (final String html in <String>[table, list, '<p>a</p>']) {
+        expect(
+          isCanvasSupportedBlock(
+            resolvedOf(html, const MarkdownBudgets()),
+            delegates,
+          ),
+          isTrue,
+          reason: html,
+        );
+      }
+    });
+
+    // Mutations: test the omissions of every block at the top of the
+    // canvas check (the HTML block's fragment is parsed); test an HTML
+    // block's omissions in the emptiness gate (the fragment is parsed).
+    test('the canvas check and the emptiness gate parse no HTML fragment', () {
+      final StreamingMarkdownController stream = StreamingMarkdownController(
+        options: const MarkdownOptions(
+          budgets: MarkdownBudgets(maxHtmlBlocks: 0),
+        ),
+      );
+      addTearDown(stream.dispose);
+      stream.append('intro\n\n<div><p>x</p></div>\n\nmore\n');
+      final HtmlBlockNode html = stream.document.blocks
+          .whereType<HtmlBlockNode>()
+          .single;
+      debugResetHtmlFragmentParseCount();
+      expect(isCanvasSupportedBlock(html, delegates), isFalse);
+      expect(canBeVisuallyEmptyBlock(html, false), isTrue);
+      expect(debugHtmlFragmentParseCount, 0);
+    });
+
+    Widget streamingApp(
+      StreamingMarkdownController stream, {
+      bool showFrontmatter = true,
+    }) => MaterialApp(
+      home: Scaffold(
+        body: MarkdownTheme(
+          data: _theme,
+          child: MarkdownView.streaming(
+            controller: stream,
+            showFrontmatter: showFrontmatter,
+          ),
+        ),
+      ),
+    );
+
+    // Mutation: test the omissions of every block at the top of the canvas
+    // check (the hidden frontmatter leaves the canvas).
+    testWidgets('a hidden frontmatter with omitted entries stays on the '
+        'canvas', (WidgetTester tester) async {
+      final StreamingMarkdownController stream = StreamingMarkdownController(
+        options: const MarkdownOptions.github(),
+      );
+      addTearDown(stream.dispose);
+      await tester.pumpWidget(streamingApp(stream, showFrontmatter: false));
+      stream.append('${_yaml(1030)}\nmore\n');
+      await tester.pump();
+      expect(stream.document.blocks.first.omissions, isNotEmpty);
+      // The whole document is on the canvas, with no widget-path prefix.
+      expect(find.byType(MarkdownStreamingCanvasLeaf), findsOneWidget);
+      expect(
+        find.byType(SliverMarkdownDocument, skipOffstage: false),
+        findsNothing,
+      );
+    });
+
+    // An HTML block never reaches the canvas, whatever its counts, so this
+    // case pins the notice only; the table arm of the canvas check is
+    // pinned by 'a block that reports an omission is left to the widget
+    // path'.
+    testWidgets('a streamed table draws its notice while it is over its row '
+        'cap, and none once it is back under the cap', (
+      WidgetTester tester,
+    ) async {
+      final StreamingMarkdownController stream = StreamingMarkdownController(
+        options: const MarkdownOptions.github(
+          budgets: MarkdownBudgets(maxHtmlTableRows: 1),
+        ),
+      );
+      addTearDown(stream.dispose);
+      await tester.pumpWidget(streamingApp(stream));
+      stream.append('intro\n\n| A | B |\n| - | - |\n| 1 | 2 |\n');
+      await tester.pump();
+      expect(find.byType(MarkdownStreamingCanvasLeaf), findsOneWidget);
+
+      stream.append(
+        '\n<table><tr><td>r1</td></tr><tr><td>r2</td></tr></table>\n',
+      );
+      await tester.pump();
+      expect(find.byType(MarkdownStreamingCanvasLeaf), findsNothing);
+      expect(find.text('r1'), findsOneWidget);
+      expect(find.text('r2'), findsNothing);
+      expect(find.text('… 1 more row omitted'), findsOneWidget);
+
+      stream.replaceText(
+        'intro\n\n| A | B |\n| - | - |\n| 1 | 2 |\n\n'
+        '<table><tr><td>r1</td></tr></table>\n',
+      );
+      await tester.pump();
+      expect(find.text('r1'), findsOneWidget);
+      expect(find.textContaining('omitted'), findsNothing);
+      stream.finish();
+      await tester.pumpAndSettle();
+      expect(find.textContaining('omitted'), findsNothing);
+    });
+
+    // The second source is a stray `<b>` run, mapped onto paragraphs, whose
+    // last kept node is a paragraph carrying the rest.
+    for (final String html in <String>[
+      '<p>a</p><p>b</p>',
+      '<b>a</b><p>b</p><p>c</p>',
+    ]) {
+      testWidgets('a streamed paragraph carrying the rest draws its notice on '
+          'the widget path: $html', (WidgetTester tester) async {
+        final StreamingMarkdownController stream = StreamingMarkdownController(
+          options: const MarkdownOptions.github(
+            budgets: MarkdownBudgets(maxHtmlBlocks: 1),
+          ),
+        );
+        addTearDown(stream.dispose);
+        await tester.pumpWidget(streamingApp(stream));
+        stream.append('intro\n\nmore\n\n$html\n');
+        await tester.pump();
+        expect(find.byType(MarkdownStreamingCanvasLeaf), findsNothing);
+        expect(find.text('a'), findsOneWidget);
+        expect(find.text('b'), findsNothing);
+        expect(find.text('c'), findsNothing);
+        expect(find.text(_restNotice), findsOneWidget);
+        stream.finish();
+        await tester.pumpAndSettle();
+        expect(find.text(_restNotice), findsOneWidget);
+      });
+    }
   });
 
   test('the default notice colour contrasts with the page in both themes', () {

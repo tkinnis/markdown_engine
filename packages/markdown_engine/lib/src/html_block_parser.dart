@@ -93,6 +93,23 @@ final class ResolvedHtmlFragment {
 List<MarkdownOmission> omissionsOfFragment(ResolvedHtmlFragment fragment) =>
     fragment.restOmitted ? htmlBlockRestOmissions : const <MarkdownOmission>[];
 
+/// Package-internal: whether the rest of [fragment]'s conversion goes after
+/// its blocks.
+///
+/// It holds when a budget stopped the conversion ([omissionsOfFragment]) and
+/// the fragment's last kept block does not carry that rest in its own
+/// omissions, as it does under `MarkdownOptions.resolveHtml`; with no kept
+/// block the rest always follows. It reads [fragment] alone, never
+/// [HtmlBlockNode.omissions], which would resolve and keep the fragment.
+bool htmlRestFollowsFragment(ResolvedHtmlFragment fragment) {
+  if (omissionsOfFragment(fragment).isEmpty) {
+    return false;
+  }
+  final List<MarkdownBlockNode> kept = fragment.blocks;
+  return kept.isEmpty ||
+      !(htmlInheritedContextOf(kept.last)?.restOmitted ?? false);
+}
+
 bool _anyHeadingGroupSlugTextWritten = false;
 final Expando<String> _headingGroupSlugTextExpando = Expando<String>(
   'HeadingGroupSlugText',

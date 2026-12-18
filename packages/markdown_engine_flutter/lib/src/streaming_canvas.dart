@@ -269,12 +269,16 @@ bool isCanvasSupportedBlock(
   int startItemIndex = 0,
   MarkdownOptions? options,
 }) {
+  // A block that carries the rest of an HTML conversion draws its notice on
+  // the widget path; the context is not empty then.
   final HtmlInheritedContext? inherited = htmlInheritedContextOf(block);
   if (inherited != null && !inherited.isEmpty) {
     return false;
   }
   switch (block) {
     case FrontmatterNode():
+      // Hidden frontmatter draws no notice, so its omitted entries keep it
+      // on the canvas.
       return !showFrontmatter;
     case HeadingNode():
       return allowHeadings && canBuildFastSimpleInlines(block.children);
@@ -296,6 +300,10 @@ bool isCanvasSupportedBlock(
       }
       return true;
     case ListNode():
+      // A list that left items out draws its notice on the widget path.
+      if (block.omissions.isNotEmpty) {
+        return false;
+      }
       final int start = startItemIndex.clamp(0, block.items.length);
       for (int i = start; i < block.items.length; i++) {
         assert(() {
@@ -337,6 +345,11 @@ bool isCanvasSupportedBlock(
       }
       return true;
     case TableNode():
+      // A table that left rows or columns out draws its notices on the
+      // widget path.
+      if (block.omissions.isNotEmpty) {
+        return false;
+      }
       if (tableHasRowspan(block) ||
           tableHoldsBlocks(block) ||
           block.captions.isNotEmpty) {

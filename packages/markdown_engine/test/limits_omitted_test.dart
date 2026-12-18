@@ -52,6 +52,7 @@ import 'package:markdown_engine/src/html_block_parser.dart'
         debugHtmlSkippedTagOf,
         debugResetHtmlConversionSteps,
         debugResetHtmlFragmentParseCount,
+        htmlRestFollowsFragment,
         htmlTagNameOf,
         omissionsOfFragment,
         rebindResolvedHtmlFragmentIds,
@@ -5365,6 +5366,49 @@ void main() {
           reason: name,
         );
         expect(linked.resolvedRestOmitted, isFalse, reason: name);
+      }
+    });
+
+    // Mutation: answer whether the fragment reports an omission alone (red:
+    // the github reading of the cut list, whose last kept block carries the
+    // rest itself).
+    test('the rest follows a fragment only when no kept block carries it', () {
+      const String restNotice = '… the rest of this HTML block is omitted';
+      for (final (String name, MarkdownOptions base) in _readings) {
+        for (final (
+              String html,
+              MarkdownOptions options,
+              bool follows,
+              String text,
+            )
+            in <(String, MarkdownOptions, bool, String)>[
+              (
+                '<ul><li>1</li><li>2</li><li>3</li></ul><p>after</p>',
+                blocksCap(base, 3),
+                !base.resolveHtml,
+                '1\n\n$restNotice',
+              ),
+              ('<div><p>x</p></div>', blocksCap(base, 0), true, restNotice),
+              (
+                '<ul><li>1</li><li>2</li></ul><p>after</p>',
+                base,
+                false,
+                '1\n2\n\nafter',
+              ),
+            ]) {
+          final String why = '$name: $html';
+          final MarkdownDocument doc = _parseHtml(html, options);
+          final HtmlBlockNode block = htmlOf(doc);
+          final ResolvedHtmlFragment fragment =
+              rawPreResolvedHtmlFragment(block) ??
+              resolveHtmlBlockFragmentTransient(
+                block,
+                options: options,
+                trackSpans: true,
+              );
+          expect(htmlRestFollowsFragment(fragment), follows, reason: why);
+          expect(_rendered(doc), text, reason: why);
+        }
       }
     });
   });

@@ -749,20 +749,6 @@ final class _RenderedTextAstBuilder {
     _emitRun(notice);
   }
 
-  /// Whether the rest of an HTML conversion goes after [fragment]'s blocks:
-  /// a budget stopped [fragment]'s conversion and its last block does not
-  /// carry that rest in its own omissions. It reads the fragment the walk
-  /// writes ([omissionsOfFragment]), never [HtmlBlockNode.omissions], which
-  /// would resolve and keep the fragment.
-  bool _htmlRestFollows(ResolvedHtmlFragment fragment) {
-    if (omissionsOfFragment(fragment).isEmpty) {
-      return false;
-    }
-    final List<MarkdownBlockNode> kept = fragment.blocks;
-    return kept.isEmpty ||
-        !(htmlInheritedContextOf(kept.last)?.restOmitted ?? false);
-  }
-
   void _writeBlock(MarkdownBlockNode block, int offD, int lineD) {
     if (!withSpans) {
       if (!includeOmissions) {
@@ -861,7 +847,7 @@ final class _RenderedTextAstBuilder {
           _writeBlockList(fragment.blocks, resolved.offD, resolved.lineD);
           _inTrackedHtmlFragment = prevTracked;
         }
-        if (includeOmissions && _htmlRestFollows(fragment)) {
+        if (includeOmissions && htmlRestFollowsFragment(fragment)) {
           _writeOmissionNotice(htmlBlockRestOmissions.single, start);
         }
       case MathBlockNode():

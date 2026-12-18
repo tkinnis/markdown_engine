@@ -28,6 +28,7 @@ import 'package:markdown_engine/src/ast.dart'
         forEachActiveTableCell,
         forEachChildBlockList,
         forEachFigurePart,
+        htmlBlockRestOmissions,
         htmlBlockResolutionOptions,
         htmlInheritedContextOf,
         htmlTableGrid,
@@ -47,7 +48,11 @@ import 'package:markdown_engine/src/float_hosts.dart'
     show MarkdownFloatSide, floatCountOf, floatSideOf;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/html_block_parser.dart'
-    show ResolvedHtmlFragment, parseHtmlBlockFragment;
+    show
+        ResolvedHtmlFragment,
+        htmlRestFollowsFragment,
+        omissionsOfFragment,
+        parseHtmlBlockFragment;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/security.dart'
     show lowercasesAuthorIds, lowercasesAuthorIdsFor;
@@ -2036,11 +2041,43 @@ Widget buildMarkdownBlockWidget(
           built: built,
         )
       : built;
+  final Widget drawn = node is! HtmlBlockNode && inherited?.restOmitted == true
+      ? FirstChildBaselineColumn(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            wrapped,
+            buildOmissionNotice(
+              context,
+              htmlBlockRestOmissions.single,
+              renderContext,
+              spaceAbove: !_drawsNothingAboveRest(
+                node,
+                renderContext.documentOptions,
+              ),
+            ),
+          ],
+        )
+      : wrapped;
   if (isTopLevel) {
-    return wrapped;
+    return drawn;
   }
-  return _wrapNestedBlockScope(renderContext, node, wrapped);
+  return _wrapNestedBlockScope(renderContext, node, drawn);
 }
+
+/// Whether [node]'s own builder draws nothing, so the notice of the HTML
+/// conversion's rest that [node] carries takes no space above it.
+///
+/// Read only for a node that carries that rest, apart from which it answers
+/// as [isVisuallyEmptyBlock] does.
+bool _drawsNothingAboveRest(MarkdownBlockNode node, MarkdownOptions? options) =>
+    _canBeEmptyChild(node) &&
+    _drawsNothing(
+      node,
+      showFrontmatter: false,
+      fallbackOptions: options,
+      restDraws: false,
+    );
 
 /// Count of single-pass nested container inset pre-passes executed in debug
 /// builds.
@@ -2177,6 +2214,11 @@ bool canBeVisuallyEmptyBlock(MarkdownBlockNode block, bool showFrontmatter) {
 /// float, an [AlignedBlockNode] whose children are all visually empty, or an
 /// [HtmlBlockNode] whose resolved fragment draws no content).
 ///
+/// A block that reports an omission is never empty, since its notice takes
+/// room: an [HtmlBlockNode] reads it from the fragment the check resolves
+/// anyway, and any other kind from its [MarkdownBlockNode.omissions], which
+/// for a paragraph or an aligned block is the rest of an HTML conversion.
+///
 /// The answer is a fact of the block's content under [fallbackOptions], so it
 /// is kept per [MarkdownBlockNode.contentIdentity] and options: a block shown
 /// again, by another host or after an edit that left it unchanged, is not
@@ -2223,15 +2265,22 @@ bool isVisuallyEmptyBlock(
 final Expando<({MarkdownOptions? options, bool empty})> _visuallyEmptyExpando =
     Expando<({MarkdownOptions? options, bool empty})>();
 
+/// With [restDraws] off, the rest of an HTML conversion that [block] carries
+/// counts as no content, which tells whether [block]'s own builder draws
+/// anything above that rest's notice.
 bool _drawsNothing(
   MarkdownBlockNode block, {
   required bool showFrontmatter,
   MarkdownOptions? fallbackOptions,
+  bool restDraws = true,
 }) {
   switch (block) {
     case FrontmatterNode():
       return !showFrontmatter;
     case ParagraphNode():
+      if (restDraws && block.omissions.isNotEmpty) {
+        return false;
+      }
       if (fallbackOptions != null &&
           fallbackOptions.resolveHtml &&
           floatCountOf(block, fallbackOptions: fallbackOptions) > 0) {
@@ -2243,6 +2292,9 @@ bool _drawsNothing(
         softBreakAsHardBreak: fallbackOptions?.softBreakAsHardBreak ?? false,
       );
     case AlignedBlockNode():
+      if (restDraws && block.omissions.isNotEmpty) {
+        return false;
+      }
       return !VisibleBlocks(
         block.children,
         showFrontmatter: false,
@@ -2253,6 +2305,9 @@ bool _drawsNothing(
         block,
         fallbackOptions: fallbackOptions,
       );
+      if (omissionsOfFragment(fragment).isNotEmpty) {
+        return false;
+      }
       final MarkdownOptions effectiveOptions = htmlBlockResolutionOptions(
         block,
         fallbackOptions ?? const MarkdownOptions(),
@@ -2264,8 +2319,9 @@ bool _drawsNothing(
       ).anyVisible(0, fragment.blocks.length);
     case TableNode():
       if (tableColumnCount(block) > 0 ||
-          block.omittedRowCount > 0 ||
-          block.omittedColumnCount > 0) {
+          (restDraws
+              ? block.omissions.isNotEmpty
+              : block.omittedRowCount > 0 || block.omittedColumnCount > 0)) {
         return false;
       }
       final List<List<MarkdownBlockNode>> captions = block.captions;
@@ -7029,7 +7085,6 @@ Widget _buildHtmlBlockFallback(
   MarkdownBlockRenderContext renderContext, {
   bool emitTopLevelSemantics = false,
 }) {
-  final MarkdownThemeData theme = renderContext.theme;
   final MarkdownBuilderDelegates delegates = renderContext.delegates;
   final MarkdownBlockRenderContext htmlRenderContext =
       (!delegates.buildersReadPositionsLate &&
@@ -7041,44 +7096,98 @@ Widget _buildHtmlBlockFallback(
     fallbackOptions: renderContext.documentOptions,
   );
   final List<MarkdownBlockNode> blocks = fragment.blocks;
-  if (blocks.isNotEmpty) {
-    if (blocks.length == 1) {
-      return _buildHtmlChildBlock(
-        context,
-        blocks.first,
-        htmlRenderContext,
-        emitTopLevelSemantics: emitTopLevelSemantics,
-      );
-    }
-    final MarkdownOptions effectiveOptions = htmlBlockResolutionOptions(
-      node,
-      renderContext.documentOptions ?? const MarkdownOptions(),
-    );
-    return _buildBlockColumn(
-      context,
-      blocks,
-      htmlRenderContext,
-      spacing: theme.blockSpacing,
-      fallbackOptions: effectiveOptions,
-      childBuilder:
-          (
-            BuildContext ctx,
-            MarkdownBlockNode block, {
-            bool suppressHeadingDivider = false,
-            bool suppressHeadingTopPadding = false,
-          }) => _buildHtmlChildBlock(
-            ctx,
-            block,
+  if (!htmlRestFollowsFragment(fragment)) {
+    return blocks.isEmpty
+        ? const SizedBox.shrink()
+        : _buildHtmlFragmentBlocks(
+            context,
+            node,
+            blocks,
             htmlRenderContext,
             emitTopLevelSemantics: emitTopLevelSemantics,
-            suppressHeadingDivider: suppressHeadingDivider,
-            suppressHeadingTopPadding: suppressHeadingTopPadding,
+          );
+  }
+  // A budget stopped the conversion and no kept block carries the rest, so
+  // its notice follows the kept blocks here, with no space above it when
+  // they draw nothing.
+  final Widget notice = buildOmissionNotice(
+    context,
+    htmlBlockRestOmissions.single,
+    renderContext,
+    spaceAbove:
+        blocks.isNotEmpty &&
+        VisibleBlocks(
+          blocks,
+          showFrontmatter: false,
+          fallbackOptions: htmlBlockResolutionOptions(
+            node,
+            renderContext.documentOptions ?? const MarkdownOptions(),
           ),
-      reuseFacts: emitTopLevelSemantics,
-      isMarginTransparentContainer: true,
+        ).anyVisible(0, blocks.length),
+  );
+  if (blocks.isEmpty) {
+    return notice;
+  }
+  return FirstChildBaselineColumn(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    mainAxisSize: MainAxisSize.min,
+    children: <Widget>[
+      _buildHtmlFragmentBlocks(
+        context,
+        node,
+        blocks,
+        htmlRenderContext,
+        emitTopLevelSemantics: emitTopLevelSemantics,
+      ),
+      notice,
+    ],
+  );
+}
+
+/// Builds the non-empty [blocks] that [node]'s fragment resolved to: the one
+/// block itself, or a column of them.
+Widget _buildHtmlFragmentBlocks(
+  BuildContext context,
+  HtmlBlockNode node,
+  List<MarkdownBlockNode> blocks,
+  MarkdownBlockRenderContext htmlRenderContext, {
+  required bool emitTopLevelSemantics,
+}) {
+  if (blocks.length == 1) {
+    return _buildHtmlChildBlock(
+      context,
+      blocks.first,
+      htmlRenderContext,
+      emitTopLevelSemantics: emitTopLevelSemantics,
     );
   }
-  return const SizedBox.shrink();
+  final MarkdownOptions effectiveOptions = htmlBlockResolutionOptions(
+    node,
+    htmlRenderContext.documentOptions ?? const MarkdownOptions(),
+  );
+  return _buildBlockColumn(
+    context,
+    blocks,
+    htmlRenderContext,
+    spacing: htmlRenderContext.theme.blockSpacing,
+    fallbackOptions: effectiveOptions,
+    childBuilder:
+        (
+          BuildContext ctx,
+          MarkdownBlockNode block, {
+          bool suppressHeadingDivider = false,
+          bool suppressHeadingTopPadding = false,
+        }) => _buildHtmlChildBlock(
+          ctx,
+          block,
+          htmlRenderContext,
+          emitTopLevelSemantics: emitTopLevelSemantics,
+          suppressHeadingDivider: suppressHeadingDivider,
+          suppressHeadingTopPadding: suppressHeadingTopPadding,
+        ),
+    reuseFacts: emitTopLevelSemantics,
+    isMarginTransparentContainer: true,
+  );
 }
 
 TextAlign _textAlignForTableAlignment(TableAlignment alignment) {
