@@ -755,47 +755,83 @@ final class _DocumentTotals {
   SourceSpan? _restSpan;
 }
 
+/// The deferred parse of a [createDeferredParseDocument] snapshot and what
+/// it gave.
+final class _DeferredParse {
+  _DeferredParse(this.parse);
+
+  /// The parse of the source whose blocks, frontmatter and omitted rest the
+  /// document holds.
+  final MarkdownDocument Function(String source) parse;
+  MarkdownDocument? parsed;
+  _DocumentTotals? totals;
+  bool totalsResolved = false;
+}
+
+/// A document's lazily built source, outline and remote images. A streaming
+/// snapshot makes one per append, so its facts share one packed field and a
+/// deferred parse's state lives apart.
 final class _DocumentLazyState {
   _DocumentLazyState({
     List<String>? sourceChunks,
     this.sourceChunkCount = 0,
     this.sourceLength = 0,
-    required this.lazyOutline,
-    required this.lazyRemoteImages,
-    this.knownNoHeadings = false,
+    required bool lazyOutline,
+    required bool lazyRemoteImages,
+    bool knownNoHeadings = false,
     int headingCount = -1,
-    this.parse,
+    MarkdownDocument Function(String source)? parse,
   }) : sourceChunks = sourceChunks ?? _emptySourceChunks,
-       _headingCount = headingCount;
+       _bits =
+           (lazyOutline ? _lazyOutlineBit : 0) |
+           (lazyRemoteImages ? _lazyRemoteImagesBit : 0) |
+           (knownNoHeadings ? _knownNoHeadingsBit : 0) |
+           ((headingCount + 1) << _headingCountShift),
+       _deferred = parse == null ? null : _DeferredParse(parse);
 
   static final List<String> _emptySourceChunks = <String>[];
+
+  static const int _lazyOutlineBit = 1;
+  static const int _lazyRemoteImagesBit = 2;
+  static const int _knownNoHeadingsBit = 4;
+
+  /// Set once [isCleanLfChunks] has scanned the chunks.
+  static const int _cleanLfKnownBit = 8;
+
+  /// The scanned chunks hold no carriage return and no NUL.
+  static const int _cleanLfBit = 16;
+  static const int _headingCountShift = 5;
 
   final List<String> sourceChunks;
   final int sourceChunkCount;
   final int sourceLength;
-  final bool lazyOutline;
-  final bool lazyRemoteImages;
-  final bool knownNoHeadings;
+
+  /// The flags above, the clean line-feed scan's answer, and from
+  /// [_headingCountShift] the document's heading count plus one (`0` when
+  /// unknown).
+  int _bits;
+  final _DeferredParse? _deferred;
+  String? _resolvedSource;
+  List<MarkdownOutlineItem>? _resolvedOutline;
+  List<String>? _resolvedRemoteImages;
+
+  bool get lazyOutline => (_bits & _lazyOutlineBit) != 0;
+  bool get lazyRemoteImages => (_bits & _lazyRemoteImagesBit) != 0;
+  bool get knownNoHeadings => (_bits & _knownNoHeadingsBit) != 0;
 
   /// For a deferred parse ([createDeferredParseDocument]), the parse of the
   /// source whose blocks, frontmatter and omitted rest the document holds;
   /// null otherwise.
-  final MarkdownDocument Function(String source)? parse;
-  MarkdownDocument? _parsed;
-  _DocumentTotals? _parsedTotals;
-  bool _parsedTotalsResolved = false;
+  MarkdownDocument Function(String source)? get parse => _deferred?.parse;
 
   /// Headings in the whole document, or `-1` when unknown. Only a fresh
   /// `MarkdownEngine.parse` knows it.
-  final int _headingCount;
-  String? _resolvedSource;
-  int _cleanLfState = 0;
-  List<MarkdownOutlineItem>? _resolvedOutline;
-  List<String>? _resolvedRemoteImages;
+  int get _headingCount => (_bits >> _headingCountShift) - 1;
 
   bool isCleanLfChunks() {
-    if (_cleanLfState != 0) {
-      return _cleanLfState > 0;
+    final int bits = _bits;
+    if ((bits & _cleanLfKnownBit) != 0) {
+      return (bits & _cleanLfBit) != 0;
     }
     final List<String> chunks = sourceChunks;
     for (int i = 0; i < sourceChunkCount; i++) {
@@ -803,27 +839,33 @@ final class _DocumentLazyState {
       for (int j = 0; j < chunk.length; j++) {
         final int cu = chunk.codeUnitAt(j);
         if (cu == 0x0D || cu == 0x00) {
-          _cleanLfState = -1;
+          _bits = bits | _cleanLfKnownBit;
           return false;
         }
       }
     }
-    _cleanLfState = 1;
+    _bits = bits | _cleanLfKnownBit | _cleanLfBit;
     return true;
   }
 
   /// Runs [parse] on the source once.
-  MarkdownDocument resolveParse() => _parsed ??= parse!(resolveSource());
+  MarkdownDocument resolveParse() {
+    final _DeferredParse deferred = _deferred!;
+    return deferred.parsed ??= deferred.parse(resolveSource());
+  }
 
   /// The totals of a streaming snapshot holding the omitted rest of
   /// [resolveParse], or null when it omitted nothing.
   _DocumentTotals? resolveParseTotals() {
-    if (!_parsedTotalsResolved) {
-      _parsedTotalsResolved = true;
+    final _DeferredParse deferred = _deferred!;
+    if (!deferred.totalsResolved) {
+      deferred.totalsResolved = true;
       final SourceSpan? rest = resolveParse().omittedRest;
-      _parsedTotals = rest == null ? null : _DocumentTotals.streamedRest(rest);
+      deferred.totals = rest == null
+          ? null
+          : _DocumentTotals.streamedRest(rest);
     }
-    return _parsedTotals;
+    return deferred.totals;
   }
 
   String resolveSource() {
