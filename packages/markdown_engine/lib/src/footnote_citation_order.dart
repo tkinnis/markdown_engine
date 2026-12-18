@@ -56,6 +56,18 @@ final class FootnoteCitationOrder {
   /// How many citations of [key] are registered.
   int referenceCount(String key) => _positions[key]?.length ?? 0;
 
+  /// The occurrence of the citation of [key] registered at [position]: 1
+  /// plus the number of the key's positions before it, or `0` when no
+  /// citation of [key] is registered there.
+  int occurrenceOf(String key, int position) {
+    final List<int>? ps = _positions[key];
+    if (ps == null) {
+      return 0;
+    }
+    final int at = _lowerBound(ps, position);
+    return at < ps.length && ps[at] == position ? at + 1 : 0;
+  }
+
   /// Registers a citation of [key] at [position] and returns its number and
   /// occurrence. A citation at a position the key already holds counts after
   /// the ones there.

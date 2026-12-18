@@ -492,6 +492,21 @@ void main() {
       '<b>\n\nUse [a].\n\nMid.\n\n[a]: /a\n',
       <String>['G', 'C'],
     ),
+    (
+      'a settled run and frozen items read a late label',
+      'Use [a].\n\nMid.\n\n- see [a]\n- two\n- three\n- [a]: /u\n- five\n',
+      <String>[],
+    ),
+    (
+      'a late footnote between two settled citations of another key',
+      'A[^a].\n\nB[^b].\n\nC[^a].\n\nD.\n\n[^b]: bee\n\n[^a]: ay\n',
+      <String>[],
+    ),
+    (
+      'a heading resolved again ahead of a colliding heading',
+      '# A [foo][r]\n\n# A foo\n\nText.\n\n# A foo\n\n[r]: x\n',
+      <String>[],
+    ),
   ];
 
   for (final (String name, String source, List<String> sets) in corpus) {
@@ -581,6 +596,9 @@ void main() {
       ]),
       every: 200,
     );
+    // The leading run takes its definition line again and is written in
+    // place.
+    expect(debugStreamingReplacedRuns, greaterThan(0));
   });
 
   test('R3 a budget fall re-takes a refused expansion', () {
@@ -730,7 +748,10 @@ void main() {
       '- [a]: /u\n',
       ..._chunks('- three\n- four\n- five\n- six\n', 2),
     ]);
-    expect(debugStreamingDefinitionDiscards, 1);
+    // The definition's arrival resolves the run that reads it once, in
+    // place; the item holding it freezes and settles with no further change.
+    expect(debugStreamingReresolvedRuns, 1);
+    expect(debugStreamingReplacedRuns, 1);
   });
 
   test('replaceText cutting inside a definition line', () {
@@ -851,5 +872,220 @@ void main() {
     final _Run run = _Run('ten-fold', const MarkdownOptions.gfm());
     run.stream(_equalChunks(_mediumDocument(copies: 10), 200), every: 10);
     expect(run.maxSettled, greaterThan(0));
+  });
+
+  group('a settled run a definition reaches', () {
+    /// Streams [texts] first, then replaces the buffer with each later text
+    /// of [texts], comparing each document and the finished one with a
+    /// fresh parse.
+    void replaceEach(
+      String label,
+      MarkdownOptions options,
+      List<String> texts, {
+      int chunk = 4,
+    }) {
+      final _Run run = _Run(label, options);
+      final StreamingMarkdownController c = run.controller;
+      for (final String piece in _chunks(texts.first, chunk)) {
+        c.append(piece);
+      }
+      expect(
+        _facts(c.currentDocument),
+        _facts(run.engine.parse(texts.first, options: options)),
+      );
+      for (final String text in texts.skip(1)) {
+        expect(
+          _facts(c.replaceText(text)),
+          _facts(run.engine.parse(text, options: options)),
+        );
+      }
+      expect(
+        _facts(c.finish()),
+        _facts(run.engine.parse(texts.last, options: options)),
+      );
+      expect(run.failures, isEmpty);
+    }
+
+    test('whose definition is rewritten to a destination as long', () {
+      // The run reads the same label and spends the same bytes each time:
+      // only the destination it consumed tells the resolutions apart. The
+      // first text arrives whole, so the run settles reading `/one`.
+      const String base = 'Use [a].\n\nMid.\n\nMore.\n\n';
+      replaceEach('equal length', const MarkdownOptions.gfm(), <String>[
+        '$base[a]: /one\n',
+        '$base[a]: /two\n',
+        '$base[a]: /one\n',
+      ], chunk: 1 << 20);
+    });
+
+    test('moves the footnote numbers of a later run', () {
+      // `c` cited twice gives way to `b` and `e` cited once each: the run's
+      // budget use is unchanged, and `d`, cited after it, takes number 3.
+      const String base =
+          '[^d]: dd\n\nR [^b] [^c] [^c] [^e].\n\nS [^d].\n\nMid.\n\n';
+      replaceEach('moved numbers', const MarkdownOptions.gfm(), <String>[
+        '$base[^c]: cc\n',
+        '$base[^b]: bb\n\n[^e]: ee\n',
+      ]);
+    });
+
+    /// Streams [settled] in small chunks, then appends [change], and
+    /// returns the settled blocks before the change, the document after it
+    /// and the settled counts listeners saw during the change.
+    ({
+      List<MarkdownBlockNode> before,
+      MarkdownDocument after,
+      List<int> counts,
+      _Run run,
+    })
+    change(String label, MarkdownOptions options, String settled, String add) {
+      final _Run run = _Run(label, options);
+      final StreamingMarkdownController c = run.controller;
+      for (final String chunk in _chunks(settled, 4)) {
+        c.append(chunk);
+      }
+      final List<MarkdownBlockNode> before = List<MarkdownBlockNode>.of(
+        c.settledBlocks,
+      );
+      final MarkdownDocument published = c.currentDocument;
+      final List<int> counts = <int>[];
+      void onNotify() => counts.add(c.settledPrefixBlockCount);
+      c.addListener(onNotify);
+      debugResetStreamingCounters();
+      final MarkdownDocument after = c.append(add);
+      c.removeListener(onNotify);
+      expect(
+        _facts(after),
+        _facts(run.engine.parse('$settled$add', options: options)),
+      );
+      // A document published before the change still holds its blocks.
+      for (int i = 0; i < before.length; i++) {
+        expect(identical(published.blocks[i], before[i]), isTrue);
+      }
+      expect(run.failures, isEmpty);
+      return (before: before, after: after, counts: counts, run: run);
+    }
+
+    test('is written in place and keeps its block id', () {
+      final r = change(
+        'in place',
+        const MarkdownOptions.gfm(),
+        'Use [a] here.\n\nMid.\n\nMore.\n\n',
+        '[a]: /late\n',
+      );
+      expect(r.before, hasLength(greaterThanOrEqualTo(2)));
+      final MarkdownBlockNode was = r.before[0];
+      final MarkdownBlockNode now = r.after.blocks[0];
+      expect(identical(now, was), isFalse);
+      expect(now.blockId, was.blockId);
+      expect(debugStreamingReresolvedRuns, 1);
+      expect(debugStreamingReplacedRuns, 1);
+      // A published settled block changed: the discard pair announces it.
+      expect(r.counts.first, 0);
+    });
+
+    test('keeps the ids of the blocks nested in it', () {
+      final r = change(
+        'nested ids',
+        const MarkdownOptions.gfm(),
+        '- one [a]\n- two\n  - deep [a]\n\nMid.\n\nMore.\n\n',
+        '[a]: /late\n',
+      );
+      final ListNode was = r.before[0] as ListNode;
+      final ListNode now = r.after.blocks[0] as ListNode;
+      expect(identical(now, was), isFalse);
+      expect(now.blockId, was.blockId);
+      expect(
+        <String>[for (final ListItemNode i in now.items) i.blockId],
+        <String>[for (final ListItemNode i in was.items) i.blockId],
+      );
+      final ListNode wasInner = was.items[1].children[1] as ListNode;
+      final ListNode nowInner = now.items[1].children[1] as ListNode;
+      expect(nowInner.blockId, wasInner.blockId);
+      expect(nowInner.items[0].blockId, wasInner.items[0].blockId);
+    });
+
+    test('whose reads return what they returned is kept unannounced', () {
+      // The key lies only in a code span, so the run's resolution applies
+      // nothing and its blocks stay.
+      final r = change(
+        'kept',
+        const MarkdownOptions.extended(),
+        'Code `AST` only.\n\nMid.\n\nMore.\n\n',
+        '*[AST]: tree\n\nAST after.\n\n- one\n- two',
+      );
+      expect(debugStreamingReresolvedRuns, 1);
+      expect(debugStreamingKeptRuns, 1);
+      expect(debugStreamingReplacedRuns, 0);
+      expect(debugStreamingDefinitionDiscards, 0);
+      for (int i = 0; i < r.before.length; i++) {
+        expect(identical(r.after.blocks[i], r.before[i]), isTrue);
+      }
+      expect(r.counts, isNot(contains(0)));
+      // After a kept run the blocks the stream settles count toward the
+      // block budget as in a full parse.
+      const String settled = 'Code `AST` only.\n\nMid.\n\nMore.\n\n';
+      _Run(
+        'kept then budget',
+        const MarkdownOptions.extended().copyWith(
+          budgets: const MarkdownBudgets(maxBlocks: 8),
+        ),
+      ).stream(<String>[
+        ..._chunks(settled, 4),
+        '*[AST]: tree\n\nAST',
+        ..._chunks('\n\nB1\n\nB2\n\nB3\n\nB4\n\nB5\n\nB6\n\nB7\n\nB8\n\n', 4),
+      ]);
+      expect(debugStreamingKeptRuns, 1);
+    });
+
+    test('whose top-level kinds change is parsed again from its start', () {
+      // Defining `i` turns the first image's alt text from a details
+      // container into text: the same block count, other kinds.
+      const MarkdownOptions options = MarkdownOptions.github();
+      const String settled =
+          '![<details>][i] ![<div align="center">][j]\n\nlater\n\nmore\n\n';
+      final MarkdownEngine engine = MarkdownEngine(defaultOptions: options);
+      final List<MarkdownBlockNode> without = engine
+          .parse(settled, options: options)
+          .blocks;
+      final List<MarkdownBlockNode> with_ = engine
+          .parse('$settled[i]: /x\n', options: options)
+          .blocks;
+      expect(with_.length, without.length);
+      expect(
+        <Type>[for (final MarkdownBlockNode b in with_) b.runtimeType],
+        isNot(<Type>[for (final MarkdownBlockNode b in without) b.runtimeType]),
+      );
+      change('kinds', options, settled, '[i]: /x\n');
+      expect(debugStreamingReresolvedRuns, 1);
+      expect(debugStreamingReplacedRuns, 0);
+      expect(debugStreamingDefinitionDiscards, 1);
+    });
+
+    test('whose top-level spans change is parsed again from its start', () {
+      const MarkdownOptions options = MarkdownOptions.github();
+      const String settled =
+          '![<details>][i] ![<details>][j]\n\nlater\n\nmore\n\n';
+      final MarkdownEngine engine = MarkdownEngine(defaultOptions: options);
+      final List<MarkdownBlockNode> without = engine
+          .parse(settled, options: options)
+          .blocks;
+      final List<MarkdownBlockNode> with_ = engine
+          .parse('$settled[i]: /x\n', options: options)
+          .blocks;
+      expect(with_.length, without.length);
+      expect(
+        <Type>[for (final MarkdownBlockNode b in with_) b.runtimeType],
+        <Type>[for (final MarkdownBlockNode b in without) b.runtimeType],
+      );
+      expect(
+        <SourceSpan>[for (final MarkdownBlockNode b in with_) b.span],
+        isNot(<SourceSpan>[for (final MarkdownBlockNode b in without) b.span]),
+      );
+      change('spans', options, settled, '[i]: /x\n');
+      expect(debugStreamingReresolvedRuns, 1);
+      expect(debugStreamingReplacedRuns, 0);
+      expect(debugStreamingDefinitionDiscards, 1);
+    });
   });
 }

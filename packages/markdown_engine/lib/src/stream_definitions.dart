@@ -327,6 +327,25 @@ final class StreamDefinitionTable {
     },
   );
 
+  /// How many settled link labels and abbreviation definitions start from
+  /// [from] up to [to]: those a parse of that text seeded with [keySeedAt]
+  /// [from] takes.
+  ({int links, int abbreviations}) settledCountsIn(int from, int to) {
+    int links = 0;
+    for (final int start in _settledLinkStarts) {
+      if (start >= from && start < to) {
+        links++;
+      }
+    }
+    int abbreviations = 0;
+    for (final (String _, String _, int start) in _settledAbbreviationLog) {
+      if (start >= from && start < to) {
+        abbreviations++;
+      }
+    }
+    return (links: links, abbreviations: abbreviations);
+  }
+
   /// Replaces the provisional layer with the definitions a tail parse's
   /// Phase 1 reported, [links] and [footnotes] by its maps and
   /// [abbreviations] by its abbreviation log, and returns what changed

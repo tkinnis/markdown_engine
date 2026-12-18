@@ -612,6 +612,23 @@ void main() {
       expect(whole.abbreviationKeyCount, 2);
       expect(whole.linkLabelCount, 1);
     });
+
+    test('counts the settled definitions a range holds', () {
+      const String text = '*[A]: a\n\n[x]: /x\n\n*[B]: b\n\n*[A]: again\n\n';
+      final _Stream s = _Stream(text, _extended);
+      s.step(text.length, text.length);
+      final int xAt = text.indexOf('[x]');
+      final int bAt = text.indexOf('*[B]');
+      expect(s.table.settledCountsIn(0, text.length), (
+        links: 1,
+        abbreviations: 3,
+      ));
+      expect(s.table.settledCountsIn(xAt, bAt), (links: 1, abbreviations: 0));
+      expect(s.table.settledCountsIn(bAt, text.length), (
+        links: 0,
+        abbreviations: 2,
+      ));
+    });
   });
 
   group('StreamDependencyIndex', () {

@@ -20,8 +20,15 @@ import 'stream_definitions.dart';
 import 'unicode.dart';
 
 /// A footnote citation the main body registered: its key, its position in
-/// the citation order and the source offset of its `[`.
-typedef _Citation = ({String key, int position, int offset});
+/// the citation order, the source offset of its `[`, and the number and
+/// occurrence it registered with.
+typedef _Citation = ({
+  String key,
+  int position,
+  int offset,
+  int number,
+  int occurrence,
+});
 
 final class _PrefixedList<T extends MarkdownBlockNode> extends ListBase<T>
     with PackageUnmodifiableListMixin<T> {
@@ -182,16 +189,44 @@ int debugFrozenListItemCount(StreamingMarkdownController controller) =>
 /// Discards that `StreamingMarkdownController` made because a definition
 /// changed what a settled block or a frozen open-list item read, since the
 /// last [debugResetStreamingCounters]: each truncation of the settled blocks
-/// at the first run that read a changed label, and each join of the frozen
-/// items back into the tail. Counted only while asserts are enabled.
-/// Package-internal.
+/// at a run a change reaches and cannot be written in place, and each join
+/// of the frozen items back into the tail. Counted only while asserts are
+/// enabled. Package-internal.
 @visibleForTesting
 int debugStreamingDefinitionDiscards = 0;
+
+/// Settled runs `StreamingMarkdownController` resolved again on their own
+/// because a definition changed what they read, since the last
+/// [debugResetStreamingCounters]. Counted only while asserts are enabled.
+/// Package-internal.
+@visibleForTesting
+int debugStreamingReresolvedRuns = 0;
+
+/// Code units of the settled runs counted by [debugStreamingReresolvedRuns].
+/// Counted only while asserts are enabled. Package-internal.
+@visibleForTesting
+int debugStreamingReresolveUnits = 0;
+
+/// Runs of [debugStreamingReresolvedRuns] whose resolution read the same
+/// values and used the same budgets as before, so their blocks were kept.
+/// Counted only while asserts are enabled. Package-internal.
+@visibleForTesting
+int debugStreamingKeptRuns = 0;
+
+/// Runs of [debugStreamingReresolvedRuns] whose blocks were replaced in
+/// place, keeping their block ids. Counted only while asserts are enabled.
+/// Package-internal.
+@visibleForTesting
+int debugStreamingReplacedRuns = 0;
 
 /// Sets every streaming debug counter to 0.
 @visibleForTesting
 void debugResetStreamingCounters() {
   debugStreamingDefinitionDiscards = 0;
+  debugStreamingReresolvedRuns = 0;
+  debugStreamingReresolveUnits = 0;
+  debugStreamingKeptRuns = 0;
+  debugStreamingReplacedRuns = 0;
   debugStreamingTailParses = 0;
   debugStreamingFullParses = 0;
   debugStreamingRestarts = 0;
@@ -490,13 +525,18 @@ final class StreamingMarkdownController {
   static const int _flagAfterBlankBefore = 1;
   static const int _flagReopenableAtEnd = 2;
   static const int _flagCutBefore = 4;
+  static const int _flagRefused = 8;
+  static const int _flagUnlogged = 16;
 
   /// Per-settled-block budget and rollback metadata (`8` integers per settled
   /// block in settled order): `blocksOpened`, `topSlots`, `tokens`, `bytes`,
   /// `offsetBefore`, `lineBefore`, `headingsBefore`, and `flags` (bit 0
   /// `afterBlankBefore`, bit 1 `reopenableAtEnd`, bit 2 `cutBefore`: a final
-  /// cut lies before the block, so it starts a settled run). Truncated
-  /// automatically with `_settledBlocks`.
+  /// cut lies before the block, so it starts a settled run; bit 3 `refused`:
+  /// the resolution of the raw block it is the first block of refused an
+  /// expansion or stopped on the token budget; bit 4 `unlogged`: its reads
+  /// are not one resolution's, as in a list frozen items settled into).
+  /// Truncated automatically with `_settledBlocks`.
   Int32List _settledMeta = Int32List(_metaStride * 64);
 
   /// Scratch per-candidate cut flags and `(cutOffset, cutLine)` coordinates
@@ -524,6 +564,17 @@ final class StreamingMarkdownController {
   /// differs from their source. A settled block's reads are recorded at the
   /// first block its raw block resolved into.
   final StreamDependencyIndex _readers = StreamDependencyIndex();
+
+  /// The log of each settled block's resolution, by index: the log of the
+  /// raw block it is the first block of, or null for a block that read
+  /// nothing or that resolved from the raw block of the block before it.
+  /// Truncated with `_settledBlocks`.
+  final List<List<ResolutionLogEntry>?> _settledLogs =
+      <List<ResolutionLogEntry>?>[];
+
+  /// The records of the last resolution of a settled run on its own
+  /// ([_resolveRunAgain]), as [_tailRecords] holds the tail's.
+  Int32List _sliceRecords = Int32List(0);
 
   /// The first unit [_readers] names frozen open-list items by: past every
   /// settled block index.
@@ -633,6 +684,19 @@ final class StreamingMarkdownController {
   ReusableBlockInlineResolver get _blockInlineResolver =>
       _reusableBlockResolver ??= ReusableBlockInlineResolver(effectiveOptions)
         ..recording = true;
+
+  /// The parser and resolver of a settled run resolved again on its own,
+  /// apart from the tail's, whose last results the settle reads.
+  ReusableBlockInlineResolver get _sliceInlineResolver =>
+      _reusableSliceResolver ??= ReusableBlockInlineResolver(effectiveOptions)
+        ..recording = true;
+  ReusableBlockInlineResolver? _reusableSliceResolver;
+
+  ReusableNormalizedBlockParser get _sliceParser =>
+      _reusableSliceParser ??= ReusableNormalizedBlockParser(effectiveOptions)
+        ..streamRecording = true
+        ..logAbbreviations = true;
+  ReusableNormalizedBlockParser? _reusableSliceParser;
 
   ReusableNormalizedBlockParser get _blockParser =>
       _reusableBlockParser ??= ReusableNormalizedBlockParser(effectiveOptions)
@@ -948,8 +1012,7 @@ final class StreamingMarkdownController {
   /// block, or an open-ended block settled without a blank line after it —
   /// that it parses again), on the first [append] after [finish], on a
   /// repeated [finish], when a link, footnote or abbreviation definition that
-  /// arrives later changes what a settled block read (the blocks from the
-  /// first settled run that read it on are parsed again), and when a
+  /// arrives later changes what a settled block read, and when a
   /// frontmatter opener closes after blocks settled, after leading list
   /// items froze, or
   /// after a block-budget stop: a terminated closer line restarts the stream
@@ -970,6 +1033,17 @@ final class StreamingMarkdownController {
   /// that caches per-index state for settled blocks resets it on every
   /// notification whose count is `0` or smaller than the count it cached,
   /// before any other early exit.
+  ///
+  /// A definition that changes what a settled block read resolves the
+  /// settled run holding it again. When the run's output is unchanged its
+  /// blocks stay, and nothing is announced. When its blocks keep their kinds
+  /// and spans they are replaced in place, keeping their block IDs, nested
+  /// ones included, and a block whose content is unchanged keeps its
+  /// `contentIdentity`; the replacement of a published block is announced
+  /// through the same pair of notifications. Otherwise, and for the blocks
+  /// after a run whose budget use changed or after a citation whose
+  /// footnote number or occurrence moved, the blocks are parsed again as
+  /// above.
   ///
   /// Frozen leading [ListItemNode]s inside an active top-level [ListNode] keep
   /// their identity across appends while that list stays active, are not part
@@ -1058,6 +1132,7 @@ final class StreamingMarkdownController {
     if (_settledBlocks.isNotEmpty && _publishedSettledCount > 0) {
       _discardPending = true;
     }
+    _settledLogs.clear();
     if (_settledShared) {
       _settledBlocks = <MarkdownBlockNode>[];
       _settledShared = false;
@@ -1071,6 +1146,9 @@ final class StreamingMarkdownController {
     if (targetLen < _settledBlocks.length &&
         targetLen < _publishedSettledCount) {
       _discardPending = true;
+    }
+    if (_settledLogs.length > targetLen) {
+      _settledLogs.length = targetLen;
     }
     if (_settledShared) {
       _settledBlocks = _settledBlocks.sublist(0, targetLen);
@@ -2673,6 +2751,8 @@ final class StreamingMarkdownController {
             key: entry.key,
             position: entry.position,
             offset: entry.offset,
+            number: entry.number,
+            occurrence: entry.occurrence,
           ));
         }
       }
@@ -2708,65 +2788,577 @@ final class StreamingMarkdownController {
   List<ResolutionLogEntry>? _tailLog(int raw) =>
       raw < _tailLogs.length ? _tailLogs[raw] : null;
 
-  /// Discards the settled runs and frozen items that read a label whose
-  /// answer [changes] changed, from the first of them on, and returns
-  /// whether it discarded any: the tail then starts where that first one
-  /// did and is parsed again with the current definitions.
+  /// Whether raw block [raw] of the last tail resolution refused an
+  /// expansion or stopped on the token budget, as [_flagRefused].
+  int _tailRefusedFlag(int raw) {
+    final int at = raw * resolutionUseStride + resolutionFlagsSlot;
+    return at < _tailUse.length && (_tailUse[at] & resolutionRefusedFlag) != 0
+        ? _flagRefused
+        : 0;
+  }
+
+  /// Sets the log of settled block [index] ([_settledLogs]).
+  void _setSettledLog(int index, List<ResolutionLogEntry>? log) {
+    while (_settledLogs.length < index) {
+      _settledLogs.add(null);
+    }
+    if (_settledLogs.length == index) {
+      _settledLogs.add(log);
+    } else {
+      _settledLogs[index] = log;
+    }
+  }
+
+  /// Whether settled block [block] starts a settled run.
+  @pragma('vm:prefer-inline')
+  bool _startsRun(int block) =>
+      block == 0 ||
+      (_settledMeta[_metaStride * block + _metaFlags] & _flagCutBefore) != 0;
+
+  /// The block after the settled run that starts at [block]: the first
+  /// block of the next run, or the settled count.
+  int _runEndBlock(int block) {
+    final int settled = _settledBlocks.length;
+    int b = block + 1;
+    while (b < settled && !_startsRun(b)) {
+      b++;
+    }
+    return b;
+  }
+
+  /// The offset settled block [block], or the frozen items or the tail when
+  /// [block] is the settled count, starts at.
+  int _offsetBeforeBlock(int block) => block < _settledBlocks.length
+      ? _settledMeta[_metaStride * block + _metaOffsetBefore]
+      : _settledBlocksOffset;
+
+  /// The settled normalized text from [start] to [end].
+  String _settledText(int start, int end) {
+    int s = _segmentAt(start);
+    int base = _segmentStarts[s];
+    String segment = _segments[s];
+    if (end <= base + segment.length) {
+      return segment.substring(start - base, end - base);
+    }
+    final StringBuffer out = StringBuffer(segment.substring(start - base));
+    for (s++; s < _segments.length; s++) {
+      base = _segmentStarts[s];
+      segment = _segments[s];
+      if (end <= base + segment.length) {
+        out.write(segment.substring(0, end - base));
+        break;
+      }
+      out.write(segment);
+    }
+    return out.toString();
+  }
+
+  /// The index in [_settledCitations] of the first citation at or past
+  /// [offset], a settled offset at which a settled run starts: every
+  /// citation of the runs before it lies before it.
+  int _settledCitationAt(int offset) {
+    final List<_Citation> list = _settledCitations;
+    int lo = 0;
+    int hi = list.length;
+    while (lo < hi) {
+      final int mid = (lo + hi) >> 1;
+      if (list[mid].offset < offset) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
+  }
+
+  /// Marks a settled block no run reaches.
+  static const int _noReach = 0x7FFFFFFF;
+
+  /// Resolves again, in source order, the settled runs and frozen items
+  /// that read a label whose answer [changes] changed, and returns whether
+  /// the tail must be parsed again.
+  ///
+  /// A run whose resolution reads what it read before and uses what it
+  /// used is kept; one whose blocks keep their kinds and spans is written
+  /// in place ([_resolveRunAgain]). The runs a change reaches that cannot
+  /// be written so, the runs after a run whose token or expanded-byte use
+  /// changed, the runs from the first holding a citation whose number or
+  /// occurrence moved, and frozen items that read a changed label or whose
+  /// seeds moved join the tail.
   ///
   /// A key that became effective was read by no unit, since a resolution
   /// logs only the abbreviations it applied, so its readers are found in
-  /// the text: the first settled run or frozen item whose source holds it,
-  /// or whose resolved text, differing from its source, holds it.
-  bool _discardReaders(StreamDefinitionChanges changes) {
-    final List<int> units = _readers.unitsReading(changes);
-    int first = units.isEmpty ? -1 : units[0];
-    for (final String key in changes.newlyEffectiveAbbreviationKeys) {
-      final int unit = _firstAbbreviationCandidate(key);
-      if (unit >= 0 && (first < 0 || unit < first)) {
-        first = unit;
+  /// the text ([_addAbbreviationCandidates]).
+  bool _resolveReadersAgain(StreamDefinitionChanges changes) {
+    final List<int> runs = <int>[];
+    bool frozen = false;
+    for (final int unit in _readers.unitsReading(changes)) {
+      if (unit >= _frozenUnit) {
+        frozen = true;
+      } else {
+        runs.add(_runStartOf(unit));
       }
     }
-    if (first < 0) {
-      return false;
+    for (final String key in changes.newlyEffectiveAbbreviationKeys) {
+      if (_addAbbreviationCandidates(key, runs)) {
+        frozen = true;
+      }
     }
+    if (runs.length > 1) {
+      runs.sort();
+    }
+    int reach = _noReach;
+    bool citationsMoved = false;
+    int last = -1;
+    for (final int run in runs) {
+      if (run == last) {
+        continue;
+      }
+      last = run;
+      if (run >= reach) {
+        break;
+      }
+      final ({int reach, bool citationsMoved}) outcome = _resolveRunAgain(
+        run,
+        changes,
+      );
+      if (outcome.reach < reach) {
+        reach = outcome.reach;
+      }
+      citationsMoved = citationsMoved || outcome.citationsMoved;
+    }
+    final int settled = _settledBlocks.length;
+    if (citationsMoved) {
+      reach = _firstMovedCitation(reach);
+    }
+    if (reach < settled) {
+      assert(() {
+        debugStreamingDefinitionDiscards++;
+        return true;
+      }());
+      _unsettleFrom(reach, keepText: true);
+      return true;
+    }
+    if (_openListItems.isNotEmpty && (frozen || reach == settled)) {
+      assert(() {
+        debugStreamingDefinitionDiscards++;
+        return true;
+      }());
+      _unfreezeOpenList();
+      return true;
+    }
+    return false;
+  }
+
+  /// The first settled run, before [reach], holding a citation whose
+  /// number or occurrence is not the one it resolved with, or the settled
+  /// count when only a frozen item holds one, or [reach].
+  int _firstMovedCitation(int reach) {
+    final int settled = _settledBlocks.length;
+    int first = reach;
+    for (final _Citation c in _settledCitations) {
+      if (_citations.numberOf(c.key) != c.number ||
+          _citations.occurrenceOf(c.key, c.position) != c.occurrence) {
+        final int run = _runStartOf(_blockAt(c.offset));
+        if (run < first) {
+          first = run;
+        }
+      }
+    }
+    if (first > settled && _openListItems.isNotEmpty) {
+      for (final _Citation c in _frozenCitations) {
+        if (_citations.numberOf(c.key) != c.number ||
+            _citations.occurrenceOf(c.key, c.position) != c.occurrence) {
+          return settled;
+        }
+      }
+    }
+    return first;
+  }
+
+  /// Adds to [runs] the first block of each settled run that may apply
+  /// abbreviation [key], and returns whether the frozen items may: a run
+  /// or the frozen items' text holds the key, or a block whose text
+  /// differs from its source resolves to hold it. A key holds no line
+  /// feed, so no match spans text from two runs.
+  bool _addAbbreviationCandidates(String key, List<int> runs) {
+    for (int s = 0; s < _segments.length; s++) {
+      final String segment = _segments[s];
+      final int base = _segmentStarts[s];
+      int from = 0;
+      while (from < segment.length) {
+        final int at = segment.indexOf(key, from);
+        if (at < 0) {
+          break;
+        }
+        final int run = _runStartOf(_blockAt(base + at));
+        runs.add(run);
+        final int next = _offsetBeforeBlock(_runEndBlock(run)) - base;
+        from = next > at ? next : at + 1;
+      }
+    }
+    bool frozen = false;
+    for (final int unit in _readers.decodedUnits) {
+      if (unit >= _frozenUnit) {
+        frozen = true;
+        continue;
+      }
+      final int run = _runStartOf(unit);
+      final int end = _runEndBlock(run);
+      for (int b = run; b < end; b++) {
+        if (_settledBlocks[b].toPlainText().contains(key)) {
+          runs.add(run);
+          break;
+        }
+      }
+    }
+    return frozen || (_openListItems.isNotEmpty && _frozenText.contains(key));
+  }
+
+  /// Resolves settled run [b0] again on its own, with the seeds a tail parse
+  /// starting at it takes and the current definitions, and returns the
+  /// first settled block the change reaches past what it wrote ([_noReach]
+  /// for none) and whether its footnote citations moved.
+  ///
+  /// - A resolution that read what the run read before, refused nothing
+  ///   either time and used the same budgets made the same blocks: the run
+  ///   is kept, and nothing is announced.
+  /// - A resolution whose top-level blocks have the kinds and spans of the
+  ///   run's, and whose headings have the run's texts, is written in place:
+  ///   the blocks keep their ids, nested ones included
+  ///   ([FallbackIdCarryOver.inPlace]), and a published block that changed
+  ///   is announced through the discard pair. When the run's token or
+  ///   expanded-byte use changed, the totals of every later block moved,
+  ///   so the change reaches the next run.
+  /// - Otherwise the change reaches the run itself.
+  ///
+  /// The citations the run registered leave the citation order before the
+  /// resolution, which registers its own.
+  ({int reach, bool citationsMoved}) _resolveRunAgain(
+    int b0,
+    StreamDefinitionChanges changes,
+  ) {
+    final MarkdownOptions opts = effectiveOptions;
+    final int b1 = _runEndBlock(b0);
+    final int at0 = _metaStride * b0;
+    final int start = _settledMeta[at0 + _metaOffsetBefore];
+    final int end = _offsetBeforeBlock(b1);
+    final String text = _settledText(start, end);
+    assert(
+      text == _normalizedBuffer().substring(start, end),
+      'a settled run\'s text is not the buffer\'s',
+    );
     assert(() {
-      debugStreamingDefinitionDiscards++;
+      debugStreamingReresolvedRuns++;
+      debugStreamingReresolveUnits += text.length;
       return true;
     }());
-    if (first >= _frozenUnit) {
-      _unfreezeOpenList();
-    } else {
-      _unsettleFrom(_runStartOf(first), keepText: true);
+    final int citFrom = _settledCitationAt(start);
+    final int citTo = _settledCitationAt(end);
+    for (int i = citFrom; i < citTo; i++) {
+      final _Citation c = _settledCitations[i];
+      _citations.remove(c.key, c.position);
+    }
+
+    final ReusableNormalizedBlockParser bp = _sliceParser;
+    final Phase1Result phase1 = bp.parse(
+      text,
+      baseOffset: start,
+      baseLine: _settledMeta[at0 + _metaLineBefore],
+      afterBlank: (_settledMeta[at0 + _metaFlags] & _flagAfterBlankBefore) != 0,
+      idPrefix: _takeSliceIdPrefix(),
+      recordAfter: end,
+      blocksBefore: _totalAfter(b0, _metaBlocksOpened),
+      topSlotsBefore: _totalAfter(b0, _metaTopSlots),
+      reportBlockUse: true,
+      keySeed: _definitions.keySeedAt(start),
+    );
+    assert(() {
+      final ({int links, int abbreviations}) settled = _definitions
+          .settledCountsIn(start, end);
+      return settled.links == phase1.linkDefinitions.length &&
+          settled.abbreviations == bp.lastAbbreviationLog.length;
+    }(), 'a settled run resolved again takes other definitions than it did');
+
+    final List<MarkdownBlockNode> prev = _settledBlocks.sublist(b0, b1);
+    bool oldRefused = false;
+    bool oldLogged = true;
+    for (int b = b0; b < b1; b++) {
+      final int flags = _settledMeta[_metaStride * b + _metaFlags];
+      oldRefused = oldRefused || (flags & _flagRefused) != 0;
+      oldLogged = oldLogged && (flags & _flagUnlogged) == 0;
+    }
+    final int headingsBefore = _settledMeta[at0 + _metaHeadingsBefore];
+    final ReusableBlockInlineResolver resolver = _sliceInlineResolver;
+    final (Phase2Result phase2, Int32List records) = resolver.parseStreaming(
+      phase1,
+      _sliceRecords,
+      blockUse: bp.lastBlockUse!,
+      seedHeadingTexts:
+          opts.headingSlugs && phase1.hasHeading && headingsBefore > 0
+          ? _settledHeadingTexts
+          : null,
+      seedHeadingCount: headingsBefore,
+      tokensBefore: _totalAfter(b0, _metaTokens),
+      bytesBefore: _totalAfter(b0, _metaBytes),
+      linkDefinitionsOverride: _definitions.linkDefinitions,
+      footnoteDefinitionsOverride: _definitions.footnoteDefinitions,
+      abbreviationsOverride: _definitions.abbreviations,
+      citations: _citations,
+      idCarryOver: FallbackIdCarryOver.inPlace(
+        prevBlocks: prev,
+        abbreviationsUnchanged: changes.abbreviationKeys.isEmpty,
+        oldWithinBudgets: !oldRefused,
+      ),
+    );
+    _sliceRecords = records;
+    final List<List<ResolutionLogEntry>?> logs = resolver.lastLogs;
+    final Int32List use = resolver.lastInlineUse;
+    final List<_Citation> fresh = <_Citation>[];
+    _collectCitations(logs, fresh);
+    final List<MarkdownBlockNode> blocks = phase2.blocks;
+
+    if (!_sameKindsAndSpans(prev, blocks) ||
+        !_sameHeadingTexts(
+          opts.headingSlugs && phase1.hasHeading ? blocks : const [],
+          b0,
+          b1,
+          opts,
+        )) {
+      // The run's old citations are out of the order; its new ones leave it
+      // too, and the run joins the tail.
+      _removeCitations(fresh);
+      return (reach: b0, citationsMoved: false);
+    }
+
+    bool sameUse = true;
+    for (int k = 0; k < blocks.length; k++) {
+      final int at = _metaStride * (b0 + k);
+      final int r = k * streamBlockRecordStride;
+      if (records[r + streamTokensAfterSlot] !=
+              _settledMeta[at + _metaTokens] ||
+          records[r + streamBytesAfterSlot] != _settledMeta[at + _metaBytes]) {
+        sameUse = false;
+        break;
+      }
+    }
+    bool newRefused = false;
+    for (
+      int i = resolutionFlagsSlot;
+      i < use.length;
+      i += resolutionUseStride
+    ) {
+      newRefused = newRefused || (use[i] & resolutionRefusedFlag) != 0;
+    }
+    if (sameUse &&
+        oldLogged &&
+        !oldRefused &&
+        !newRefused &&
+        _sameReads(b0, b1, logs)) {
+      assert(() {
+        debugStreamingKeptRuns++;
+        for (int k = 0; k < blocks.length; k++) {
+          if (!blockContentEqualsNoHash(prev[k], blocks[k])) {
+            return false;
+          }
+        }
+        return true;
+      }(), 'a settled run whose reads are unchanged resolved to other blocks');
+      return (reach: _noReach, citationsMoved: false);
+    }
+
+    _writeRunInPlace(b0, blocks, records, logs, use, phase2, start, end);
+    bool citationsMoved = citTo - citFrom != fresh.length;
+    for (int i = 0; !citationsMoved && i < fresh.length; i++) {
+      final _Citation was = _settledCitations[citFrom + i];
+      citationsMoved =
+          was.key != fresh[i].key || was.position != fresh[i].position;
+    }
+    _settledCitations.replaceRange(citFrom, citTo, fresh);
+    int reach = _noReach;
+    if (!sameUse) {
+      _rewriteBoundaryTotals(start, end);
+      if (b1 < _settledBlocks.length || _openListItems.isNotEmpty) {
+        reach = b1;
+      }
+    }
+    return (reach: reach, citationsMoved: citationsMoved);
+  }
+
+  /// A fresh id prefix for the blocks a settled run resolved again on its
+  /// own makes that match no previous block: a tail group of its own, so
+  /// no id it gives is taken.
+  String _takeSliceIdPrefix() {
+    final int group = ++_tailGroupId;
+    return group < _settledIdPrefixes.length
+        ? _settledIdPrefixes[group]
+        : 's$group-';
+  }
+
+  /// Whether [next] holds as many blocks as [prev], each of the same kind
+  /// and span as the block at its index.
+  static bool _sameKindsAndSpans(
+    List<MarkdownBlockNode> prev,
+    List<MarkdownBlockNode> next,
+  ) {
+    if (prev.length != next.length) {
+      return false;
+    }
+    for (int k = 0; k < prev.length; k++) {
+      if (prev[k].runtimeType != next[k].runtimeType ||
+          prev[k].span != next[k].span) {
+        return false;
+      }
     }
     return true;
   }
 
-  /// The first settled block, or [_frozenUnit], that may apply abbreviation
-  /// [key]: whose settled text holds it, or whose text differs from its
-  /// source and resolves to hold it; -1 when none may.
-  int _firstAbbreviationCandidate(String key) {
-    int best = -1;
-    for (int s = 0; s < _segments.length; s++) {
-      final int at = _segments[s].indexOf(key);
-      if (at >= 0) {
-        best = _blockAt(_segmentStarts[s] + at);
-        break;
+  /// Whether the headings of [blocks], settled run [b0] to [b1] resolved
+  /// again, have the texts the settled heading texts hold for the run. A
+  /// settle records the headings of a parse that holds a heading under
+  /// slugs, so [blocks] is empty for a resolution that holds none.
+  bool _sameHeadingTexts(
+    List<MarkdownBlockNode> blocks,
+    int b0,
+    int b1,
+    MarkdownOptions opts,
+  ) {
+    final int from = _settledMeta[_metaStride * b0 + _metaHeadingsBefore];
+    final int to = b1 < _settledBlocks.length
+        ? _settledMeta[_metaStride * b1 + _metaHeadingsBefore]
+        : (_openListItems.isNotEmpty
+              ? _openListHeadingsBefore
+              : _settledHeadingTexts.length);
+    final List<String> texts = <String>[];
+    for (final MarkdownBlockNode block in blocks) {
+      _collectHeadingTexts(block, opts, texts);
+    }
+    if (texts.length != to - from) {
+      return false;
+    }
+    for (int i = 0; i < texts.length; i++) {
+      if (texts[i] != _settledHeadingTexts[from + i]) {
+        return false;
       }
     }
-    for (final int unit in _readers.decodedUnits) {
-      if (best >= 0 && unit >= best) {
+    return true;
+  }
+
+  /// Whether [logs], the reads of settled run [b0] to [b1] resolved again,
+  /// are the reads the run's blocks logged, entry by entry.
+  bool _sameReads(int b0, int b1, List<List<ResolutionLogEntry>?> logs) {
+    final List<ResolutionLogEntry> was = <ResolutionLogEntry>[
+      for (int b = b0; b < b1 && b < _settledLogs.length; b++)
+        ...?_settledLogs[b],
+    ];
+    final List<ResolutionLogEntry> now = <ResolutionLogEntry>[
+      for (final List<ResolutionLogEntry>? log in logs) ...?log,
+    ];
+    return resolutionLogsEqual(was, now);
+  }
+
+  /// Writes [blocks], settled run [b0] resolved again with [records],
+  /// [logs] and [use] by [phase2], over the run, which spans [start] to
+  /// [end]: the blocks, their totals, flags and logs, the labels they read
+  /// and the run's undefined footnote references. A published block
+  /// replaced is announced through the discard pair.
+  void _writeRunInPlace(
+    int b0,
+    List<MarkdownBlockNode> blocks,
+    Int32List records,
+    List<List<ResolutionLogEntry>?> logs,
+    Int32List use,
+    Phase2Result phase2,
+    int start,
+    int end,
+  ) {
+    assert(() {
+      debugStreamingReplacedRuns++;
+      return true;
+    }());
+    if (_settledShared) {
+      _settledBlocks = List<MarkdownBlockNode>.of(_settledBlocks);
+      _settledShared = false;
+    }
+    if (b0 < _publishedSettledCount) {
+      _discardPending = true;
+    }
+    _settledSnapshotDirty = true;
+    for (int k = 0; k < blocks.length; k++) {
+      final int index = b0 + k;
+      final int r = k * streamBlockRecordStride;
+      final int raw = records[r + streamRawBlockSlot];
+      final bool firstOfRaw =
+          k == 0 ||
+          records[r - streamBlockRecordStride + streamRawBlockSlot] != raw;
+      _settledBlocks[index] = blocks[k];
+      final int at = _metaStride * index;
+      _settledMeta[at + _metaTokens] = records[r + streamTokensAfterSlot];
+      _settledMeta[at + _metaBytes] = records[r + streamBytesAfterSlot];
+      int flags =
+          _settledMeta[at + _metaFlags] & ~(_flagRefused | _flagUnlogged);
+      _readers.remove(index);
+      if (firstOfRaw) {
+        final List<ResolutionLogEntry>? log = raw < logs.length
+            ? logs[raw]
+            : null;
+        final int useFlags = raw * resolutionUseStride + resolutionFlagsSlot;
+        final int resolved = useFlags < use.length ? use[useFlags] : 0;
+        if ((resolved & resolutionRefusedFlag) != 0) {
+          flags |= _flagRefused;
+        }
+        _readers.record(index, <List<ResolutionLogEntry>?>[
+          log,
+        ], decoded: (resolved & resolutionDecodedFlag) != 0);
+        _setSettledLog(index, log);
+      } else {
+        _setSettledLog(index, null);
+      }
+      _settledMeta[at + _metaFlags] = flags;
+    }
+    final List<MarkdownFootnoteReference>? settledRefs =
+        _settledUndefinedFootnotes;
+    final List<MarkdownFootnoteReference> runRefs =
+        phase2.undefinedFootnoteReferences;
+    if ((settledRefs != null && settledRefs.isNotEmpty) || runRefs.isNotEmpty) {
+      final List<MarkdownFootnoteReference> refs =
+          <MarkdownFootnoteReference>[];
+      bool placed = false;
+      for (final MarkdownFootnoteReference ref
+          in settledRefs ?? const <MarkdownFootnoteReference>[]) {
+        final int at = ref.span.startOffset;
+        if (at >= start && !placed) {
+          refs.addAll(runRefs);
+          placed = true;
+        }
+        if (at < start || at >= end) {
+          refs.add(ref);
+        }
+      }
+      if (!placed) {
+        refs.addAll(runRefs);
+      }
+      _settledUndefinedFootnotes = refs.isEmpty ? null : refs;
+    }
+  }
+
+  /// Writes the token and expanded-byte totals of the boundary records from
+  /// [start] to [end], a settled run whose use changed, from the totals of
+  /// the blocks before each.
+  void _rewriteBoundaryTotals(int start, int end) {
+    for (int q = 0; q < _tbN; q++) {
+      final int at = q * boundaryRecordStride;
+      final int offset = _tb[at];
+      if (offset < start) {
+        continue;
+      }
+      if (offset > end) {
         break;
       }
-      if (unit >= _frozenUnit ||
-          _settledBlocks[unit].toPlainText().contains(key)) {
-        best = unit;
-        break;
-      }
+      final int block = _tb[at + 2];
+      _tb[at + boundaryTokensBeforeSlot] = _totalAfter(block, _metaTokens);
+      _tb[at + boundaryBytesBeforeSlot] = _totalAfter(block, _metaBytes);
     }
-    if (best < 0 && _openListItems.isNotEmpty && _frozenText.contains(key)) {
-      best = _frozenUnit;
-    }
-    return best;
   }
 
   /// The settled block whose run holds [offset], a settled offset: the last
@@ -3438,11 +4030,11 @@ final class StreamingMarkdownController {
   /// Phase 1 is seeded with the link labels and abbreviation keys defined
   /// below the tail, and the definitions it reports replace the provisional
   /// layer of [_definitions]. When that changes a label's answer, the
-  /// settled runs and frozen items from the first one that read the label
-  /// join the tail ([_discardReaders]) and the tail is parsed again, so
-  /// every block resolves with the answers the whole document gives. Phase
-  /// 2 resolves the tail against the table, its citations numbered among
-  /// the ones before it.
+  /// settled runs and frozen items that read the label are resolved again
+  /// ([_resolveReadersAgain]): kept, written in place, or joined to the
+  /// tail, which is then parsed again, so every block resolves with the
+  /// answers the whole document gives. Phase 2 resolves the tail against
+  /// the table, its citations numbered among the ones before it.
   ///
   /// Frozen open-list items were resolved with the looseness the open list
   /// last published. Under `resolveHtml` that looseness decides how an
@@ -3553,12 +4145,6 @@ final class StreamingMarkdownController {
         ? _openListBlocksBefore - 1
         : _totalAfter(settled, _metaBlocksOpened);
     final int seedTopSlots = _totalAfter(settled, _metaTopSlots);
-    final int seedTokens = hasOpenList
-        ? _openListTokensBefore
-        : _totalAfter(settled, _metaTokens);
-    final int seedBytes = hasOpenList
-        ? _openListBytesBefore
-        : _totalAfter(settled, _metaBytes);
     final ReusableNormalizedBlockParser bp = _blockParser;
     final Phase1Result phase1 = bp.parse(
       tailSlice,
@@ -3580,9 +4166,17 @@ final class StreamingMarkdownController {
       textChangedFrom: _textChangedFrom,
     );
     _textChangedFrom = _noTextChange;
-    if (changes.changesAnswers && _discardReaders(changes)) {
+    if (changes.changesAnswers && _resolveReadersAgain(changes)) {
       return null;
     }
+    // A run resolved again in place may have changed the totals before the
+    // tail.
+    final int seedTokens = hasOpenList
+        ? _openListTokensBefore
+        : _totalAfter(settled, _metaTokens);
+    final int seedBytes = hasOpenList
+        ? _openListBytesBefore
+        : _totalAfter(settled, _metaBytes);
     _removeCitations(_tailCitations);
     _tailCitations = <_Citation>[];
     final bool definitions = !_definitions.isEmpty;
@@ -4306,6 +4900,7 @@ final class StreamingMarkdownController {
         final int raw = _tailRecord(j, streamRawBlockSlot);
         final bool firstOfRaw =
             j == 0 || _tailRecord(j - 1, streamRawBlockSlot) != raw;
+        int extraFlags = 0;
 
         if (j == 0 && _openListItems.isNotEmpty) {
           // The frozen items settle inside the list they belong to: what
@@ -4318,6 +4913,8 @@ final class StreamingMarkdownController {
           ], decoded: _frozenDecoded || _tailDecoded(raw));
           _settledCitations.addAll(_frozenCitations);
           _frozenCitations = <_Citation>[];
+          _setSettledLog(index, null);
+          extraFlags = _flagUnlogged | _tailRefusedFlag(raw);
           _frozenLogs = <List<ResolutionLogEntry>?>[];
           _frozenDecoded = false;
           _frozenPieces = <String>[];
@@ -4345,6 +4942,10 @@ final class StreamingMarkdownController {
             _readers.record(index, <List<ResolutionLogEntry>?>[
               _tailLog(raw),
             ], decoded: _tailDecoded(raw));
+            _setSettledLog(index, _tailLog(raw));
+            extraFlags = _tailRefusedFlag(raw);
+          } else {
+            _setSettledLog(index, null);
           }
         }
 
@@ -4369,6 +4970,7 @@ final class StreamingMarkdownController {
           reopenableAtEnd: reopenableAtEnd,
           cutBefore: j == 0 || (_cutFlags[j - 1] & _cutFlagValid) != 0,
         );
+        _settledMeta[_metaStride * index + _metaFlags] |= extraFlags;
 
         if (validCut) {
           runningOffset = _cutCoords[2 * j];
@@ -4561,18 +5163,26 @@ final class StreamingMarkdownController {
   void _recordSettledBlockHeadings(
     MarkdownBlockNode candidate,
     MarkdownOptions opts,
+  ) => _collectHeadingTexts(candidate, opts, _settledHeadingTexts);
+
+  /// Adds the texts of the headings in [candidate] that take a slug from
+  /// the settled heading texts to [out].
+  static void _collectHeadingTexts(
+    MarkdownBlockNode candidate,
+    MarkdownOptions opts,
+    List<String> out,
   ) {
     if (candidate is HeadingNode) {
       if (opts.headingSlugs &&
           !(opts.explicitHeadingIds && candidate.explicitId != null)) {
-        _settledHeadingTexts.add(candidate.text);
+        out.add(candidate.text);
       }
     } else if (candidate is! ParagraphNode &&
         candidate is! CodeBlockNode &&
         candidate is! ThematicBreakNode &&
         candidate is! FrontmatterNode &&
         blockContainsHeading(candidate)) {
-      collectSettledHeadingTexts(candidate, opts, _settledHeadingTexts);
+      collectSettledHeadingTexts(candidate, opts, out);
     }
   }
 

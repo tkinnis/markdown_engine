@@ -78,6 +78,45 @@ final class FallbackIdCarryOver {
     );
   }
 
+  /// A carry-over for resolving the same text again in place: the blocks a
+  /// resolution of the source [prevBlocks] spans makes take the ids of the
+  /// previous ones they match, as blocks before an edit window do.
+  ///
+  /// A leaf keeps its content identity only when the facts it read are
+  /// unchanged: a leaf that saw a bracket never does, since the link or
+  /// footnote it read may have changed; with [abbreviationsUnchanged] false
+  /// no leaf does; and with [oldWithinBudgets] false, the previous blocks
+  /// having refused an expansion or stopped on the token budget, none does.
+  factory FallbackIdCarryOver.inPlace({
+    required List<MarkdownBlockNode> prevBlocks,
+    required bool abbreviationsUnchanged,
+    required bool oldWithinBudgets,
+  }) {
+    final int count = prevBlocks.length;
+    return FallbackIdCarryOver._(
+      prevBlocks: prevBlocks,
+      prevNonFnCount: count,
+      prevFoldBlocks: prevBlocks,
+      prevFoldNonFnCount: count,
+      prevFootnoteSection: null,
+      prevFootnotesByLabel: const <String, FootnoteDefinitionNode>{},
+      normStart: _noEditWindow,
+      normOldEnd: _noEditWindow,
+      normNewEnd: _noEditWindow,
+      offsetDelta: 0,
+      oldWithinBudgets: oldWithinBudgets,
+      linkDefsUnchanged: false,
+      abbrsUnchanged: abbreviationsUnchanged,
+      footnoteKeysUnchanged: false,
+      usedPrevMask: Uint8List(count),
+      foldUsedPrevMask: null,
+    );
+  }
+
+  /// The window of [FallbackIdCarryOver.inPlace]: past every source offset,
+  /// so every block lies before it.
+  static const int _noEditWindow = 0x7FFFFFFF;
+
   FallbackIdCarryOver._({
     required this.prevBlocks,
     required this.prevNonFnCount,
@@ -986,6 +1025,12 @@ final class ReusableBlockInlineResolver {
   /// slice's footnote citations are numbered among them and registered in
   /// it; the caller takes them out again before it resolves the slice
   /// anew.
+  ///
+  /// With [idCarryOver] ([FallbackIdCarryOver.inPlace]), each top-level
+  /// block that matches a previous block starting and ending where it does
+  /// takes that block's id, and the ids of the blocks nested in it that
+  /// match, as the blocks before an edit window do in a full parse with a
+  /// carry-over.
   (Phase2Result, Int32List) parseStreaming(
     Phase1Result phase1,
     Int32List after, {
@@ -999,6 +1044,7 @@ final class ReusableBlockInlineResolver {
     Map<String, RawFootnoteDef>? footnoteDefinitionsOverride,
     Map<String, String>? abbreviationsOverride,
     FootnoteCitationOrder? citations,
+    FallbackIdCarryOver? idCarryOver,
   }) {
     if (trailingListMeta != null) {
       trailingListMeta.itemInlineAfter = null;
@@ -1034,6 +1080,9 @@ final class ReusableBlockInlineResolver {
     if (recorder != null) {
       _beginRawBlockUnits(recorder, len);
     }
+    final _CarryContext? carry = idCarryOver == null
+        ? null
+        : r._beginInPlaceCarry(idCarryOver);
     for (int i = 0; i < len; i++) {
       final RawBlock b = raw[i];
       final int from = out.length;
@@ -1097,7 +1146,9 @@ final class ReusableBlockInlineResolver {
           ),
         );
       } else {
-        final MarkdownBlockNode resolved = r._resolveBlockFresh(b);
+        final MarkdownBlockNode resolved = carry == null
+            ? r._resolveBlockFresh(b)
+            : r._resolveInPlace(b, carry);
         final List<MarkdownBlockNode>? split = r._sc.pendingSplitBlocks;
         if (split != null) {
           r._sc.pendingSplitBlocks = null;
@@ -2636,6 +2687,46 @@ final class _InlineResolver {
       records[s + boundaryTokensBeforeSlot] = _totalTokens;
       records[s + boundaryBytesBeforeSlot] = _expandedOutputBytes;
     }
+  }
+
+  /// Starts a resolution in place with [carry] ([FallbackIdCarryOver.inPlace])
+  /// and returns its context: every block lies before the window.
+  _CarryContext _beginInPlaceCarry(FallbackIdCarryOver carry) {
+    _leafSawOpenBracket = false;
+    _leafResolvedFootnoteRef = false;
+    _headingsStable = true;
+    _carryKept = true;
+    return _CarryContext(carry, isPrefixOutside: true);
+  }
+
+  /// Resolves the top-level [raw] in place: against the previous block of
+  /// [carry] that starts and ends where it does and has its shape, keeping
+  /// that block's id, or fresh when none does. A heading a fresh block makes
+  /// may change the slugs after it, so no later heading keeps its content
+  /// identity.
+  MarkdownBlockNode _resolveInPlace(RawBlock raw, _CarryContext carry) {
+    final FallbackIdCarryOver over = carry.over;
+    final int p = over.findPrevBlockStartingAt(raw.span.startOffset);
+    if (p >= 0 && over.usedPrevMask[p] == 0) {
+      final MarkdownBlockNode prev = over.prevBlocks[p];
+      if (prev.span.endOffset == raw.span.endOffset &&
+          !(_nestsLists && isListNestingRebuilt(prev)) &&
+          _rawTreeMatchesBlock(raw, prev)) {
+        over.usedPrevMask[p] = 1;
+        over._searchCursor = p + 1;
+        final MarkdownBlockNode resolved = _resolveBlock(raw, carry, prev);
+        if (_sc.pendingSplitBlocks != null) {
+          over.usedPrevMask[p] = 0;
+        }
+        return resolved;
+      }
+    }
+    _blockCreatedHeading = false;
+    final MarkdownBlockNode resolved = _resolveBlockFresh(raw);
+    if (_blockCreatedHeading) {
+      _headingsStable = false;
+    }
+    return resolved;
   }
 
   List<MarkdownBlockNode> _resolveTopLevelBlocksWithCarry(

@@ -111,6 +111,18 @@ void main() {
       expect(order.referenceCount('a'), 4);
     });
 
+    test('a registered citation reads its occurrence back', () {
+      final FootnoteCitationOrder order = FootnoteCitationOrder();
+      order.register('a', 50);
+      order.register('a', 70);
+      expect(order.occurrenceOf('a', 70), 2);
+      order.register('a', 60);
+      expect(order.occurrenceOf('a', 70), 3);
+      expect(order.occurrenceOf('a', 50), 1);
+      expect(order.occurrenceOf('a', 55), 0);
+      expect(order.occurrenceOf('b', 50), 0);
+    });
+
     test('an earlier citation of a cited key moves its number', () {
       final FootnoteCitationOrder order = FootnoteCitationOrder();
       order.register('a', 10);
