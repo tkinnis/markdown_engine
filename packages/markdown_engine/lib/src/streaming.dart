@@ -1590,7 +1590,10 @@ final class StreamingMarkdownController {
     // Where the text this call adds starts in the tail, while a frontmatter
     // closer is watched for.
     final int scanFrom = _fmCheckFrom >= 0 ? _tail.length : -1;
-    if (!wasFinished && !needsNorm && _fastTailKind != _fastNone) {
+    if (!wasFinished &&
+        !needsNorm &&
+        _fastTailKind != _fastNone &&
+        (_fastTailKind == _fastCode || _inlineFastPathTakes(chunk, opts))) {
       switch (_fastTailKind) {
         case _fastPara:
           if (nlCount == 0) {
@@ -2779,6 +2782,9 @@ final class StreamingMarkdownController {
     if (onlyBlock.span.endOffset != baseOff + tailLen) {
       return;
     }
+    if (onlyBlock is! CodeBlockNode && !_inlineFastPathTakes(tail, opts)) {
+      return;
+    }
 
     if (onlyBlock is ParagraphNode) {
       if (tail.codeUnitAt(tailLen - 1) != 0x0A) {
@@ -2955,6 +2961,17 @@ final class StreamingMarkdownController {
       }
     }
   }
+
+  /// Whether a fast path that resolves inline text alone (a paragraph, a
+  /// block quote's or list item's paragraph, a table row) may take [text].
+  ///
+  /// Under `resolveHtml` a tag can resolve into blocks: a paragraph splits
+  /// at a block element, and a list item or table cell holds the blocks its
+  /// HTML opens. Only a tail parse builds those, so under `resolveHtml` text
+  /// that holds `<` takes the tail parse.
+  @pragma('vm:prefer-inline')
+  static bool _inlineFastPathTakes(String text, MarkdownOptions opts) =>
+      !opts.resolveHtml || !text.contains('<');
 
   @pragma('vm:prefer-inline')
   static int _trimRightEnd(String tail, int minIndex, int tailLen) =>
