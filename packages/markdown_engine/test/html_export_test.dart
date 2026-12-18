@@ -16,6 +16,7 @@ import 'package:markdown_engine/src/ast.dart'
         createHtmlTableCellNode,
         detailsDefaultSummaryLabel,
         rawDetailsHasSummaryElement;
+import 'package:markdown_engine/src/block_direction.dart' show HtmlDirection;
 import 'package:markdown_engine/src/html_block_parser.dart'
     show HtmlElement, ResolvedHtmlFragment;
 import 'package:markdown_engine/src/html_renderer.dart'
@@ -781,6 +782,7 @@ void main() {
       'exports captions, colspan, rowspan, omitted covered fillers, and block cells',
       () {
         final TableCellNode blockCell = createHtmlTableCellNode(
+          direction: HtmlDirection.none,
           children: const <MarkdownInlineNode>[TextNode('para')],
           blocks: <MarkdownBlockNode>[
             const ParagraphNode(
@@ -897,6 +899,7 @@ void main() {
       'writes anonymous paragraphs bare and explicit paragraphs with <p> inside block cells',
       () {
         final TableCellNode mixedCell = createHtmlTableCellNode(
+          direction: HtmlDirection.none,
           children: const <MarkdownInlineNode>[TextNode('bare')],
           blocks: <MarkdownBlockNode>[
             createAnonymousParagraphNode(
@@ -1148,6 +1151,7 @@ void main() {
       'header-only rich table with zero body rows emits <thead> and omits <tbody>',
       () {
         final TableCellNode headerBlockCell = createHtmlTableCellNode(
+          direction: HtmlDirection.none,
           children: const <MarkdownInlineNode>[TextNode('H')],
           blocks: const <MarkdownBlockNode>[
             ParagraphNode(

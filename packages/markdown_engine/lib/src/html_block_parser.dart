@@ -2862,6 +2862,7 @@ final class _ParsedCell {
     required this.colspan,
     required this.rowspan,
     required this.isTh,
+    required this.direction,
     this.blocks = const <MarkdownBlockNode>[],
     this.span = SourceSpan.zero,
   });
@@ -2872,6 +2873,9 @@ final class _ParsedCell {
   final int colspan;
   final int rowspan;
   final bool isTh;
+
+  /// The cell's own `dir`, under resolveHtml.
+  final HtmlDirection direction;
   final SourceSpan span;
 }
 
@@ -2887,12 +2891,16 @@ final class _TableCellEntry {
     required this.colspan,
     required this.rowspan,
     required this.isTh,
+    required this.direction,
   });
 
   final HtmlElement element;
   final int colspan;
   final int rowspan;
   final bool isTh;
+
+  /// The cell's own `dir`, under resolveHtml.
+  final HtmlDirection direction;
 
   /// Whether the grid placed this cell within the column cap.
   bool placed = false;
@@ -2902,9 +2910,25 @@ final class _TableCellEntry {
 }
 
 final class _ParsedRow {
-  const _ParsedRow(this.cells);
+  const _ParsedRow(this.cells, [this.direction = HtmlDirection.none]);
 
   final List<_TableCellEntry> cells;
+
+  /// The `dir` of the row's `tr`, under resolveHtml; none for the cells a
+  /// table holds outside a `tr`.
+  final HtmlDirection direction;
+}
+
+/// The kept rows of one row group of an HTML table: a `thead`, `tbody` or
+/// `tfoot`, or the rows a table holds outside one.
+final class _ParsedRowGroup {
+  const _ParsedRowGroup(this.rows, this.direction);
+
+  final List<_ParsedRow> rows;
+
+  /// The `dir` of the group's element, under resolveHtml; none for the rows
+  /// a table holds outside a row group.
+  final HtmlDirection direction;
 }
 
 /// The one mapping from ranges of an HTML block's trimmed literal to source
@@ -3626,6 +3650,27 @@ final class _HtmlAstBuilder {
   TableAlignment _elemAlignment(HtmlElement element) =>
       _extractAlignment(element, resolveHtml: _resolveHtml);
 
+  /// The direction the `dir` of [element] gives ([parseHtmlDirValue]),
+  /// [HtmlDirection.none] when it has no attribute: the converter's one
+  /// reading of `dir`.
+  HtmlDirection _elemDirection(HtmlElement element) => element.attrs.isEmpty
+      ? HtmlDirection.none
+      : parseHtmlDirValue(element.attr('dir') ?? '');
+
+  /// The direction a block home records for [element]: its `dir` under
+  /// `resolveHtml`, and none with `resolveHtml` off, which records no
+  /// direction.
+  HtmlDirection _blockDirection(HtmlElement element) =>
+      _resolveHtml ? _elemDirection(element) : HtmlDirection.none;
+
+  /// The scope of the one aligned block a `p` that keeps its own `align` or
+  /// `dir` wraps its [childCount] converted blocks in under
+  /// `resolveHtml`: [AlignedBlockScope.presentation] over the element's one
+  /// node, [AlignedBlockScope.container] over several.
+  static AlignedBlockScope _presentedScope(int childCount) => childCount == 1
+      ? AlignedBlockScope.presentation
+      : AlignedBlockScope.container;
+
   /// Whether [element] is a `th` or a `td`.
   bool _isTableCellElement(HtmlElement element) {
     final String name = _nameOf(element);
@@ -3649,23 +3694,27 @@ final class _HtmlAstBuilder {
   };
 
   /// The aligned block an element whose own `align` (or, under
-  /// `resolveHtml: false`, its `text-align` style) reads [align] wraps
-  /// [children] in, with the explicit-alignment bit set so it equals the
-  /// public [AlignedBlockNode] of that alignment.
+  /// `resolveHtml: false`, its `text-align` style) reads [align], or whose
+  /// `dir` reads [direction], wraps [children] in, as [scope].
+  ///
+  /// The explicit-alignment bit is set when [align] is not none, so a `div`
+  /// scope equals the public [AlignedBlockNode] of that alignment.
   AlignedBlockNode _alignedByAttribute({
     required TableAlignment align,
     required List<MarkdownBlockNode> children,
     required SourceSpan span,
     required String idPrefix,
+    AlignedBlockScope scope = AlignedBlockScope.div,
+    HtmlDirection direction = HtmlDirection.none,
   }) => createFrozenAlignedBlockNode(
     blockId: _nextNestedBlockId(idPrefix),
     alignment: align,
-    hasExplicitAlign: true,
+    hasExplicitAlign: align != TableAlignment.none,
     children: children,
     anchorId: null,
     span: span,
-    scope: AlignedBlockScope.div,
-    direction: HtmlDirection.none,
+    scope: scope,
+    direction: direction,
   );
 
   bool _containsBlockDescendant(HtmlElement elem) {
@@ -5314,6 +5363,99 @@ final class _HtmlAstBuilder {
       return;
     }
     final String tag = _nameOf(elem);
+    if (_presentsOwnNode(tag)) {
+      final HtmlDirection direction = _blockDirection(elem);
+      if (direction != HtmlDirection.none) {
+        _appendPresentedBlock(
+          elem,
+          tag,
+          direction,
+          out: out,
+          idPrefix: idPrefix,
+        );
+        return;
+      }
+    }
+    _appendBlockElementOf(elem, tag, out: out, idPrefix: idPrefix);
+  }
+
+  /// Whether the element [tag] names, kept under `resolveHtml`, converts to
+  /// a node of its own that a `presentation` scope can stand over: the
+  /// elements whose `dir` [_appendPresentedBlock] records. A `p` and a
+  /// heading record theirs with their `align`, where they convert.
+  bool _presentsOwnNode(String tag) => switch (tag) {
+    'ul' ||
+    'ol' ||
+    'blockquote' ||
+    'table' ||
+    'pre' ||
+    'details' ||
+    'dl' ||
+    'hr' => true,
+    'figure' => keepsHtmlElement(options, 'figure'),
+    _ => false,
+  };
+
+  /// Whether [node] is the node of its own that the element [tag] names, one
+  /// of the elements [_presentsOwnNode] admits, converts to: a list or a
+  /// definition list holding no item converts to its bare content instead.
+  static bool _isOwnNode(String tag, MarkdownBlockNode node) => switch (tag) {
+    'ul' || 'ol' => node is ListNode,
+    'blockquote' => node is BlockQuoteNode,
+    'table' => node is TableNode,
+    'pre' => node is CodeBlockNode,
+    'details' => node is DetailsBlockNode,
+    'dl' => node is DefinitionListNode,
+    'hr' => node is ThematicBreakNode,
+    'figure' => node is FigureBlockNode,
+    _ => false,
+  };
+
+  /// Appends to [out] the element [elem], named [tag], whose `dir` reads
+  /// [direction], wrapped in one aligned block of that direction with no
+  /// alignment: a `presentation` scope over the element's own node when it
+  /// converts to that node alone, or a `container` scope over the nodes it
+  /// converts to otherwise (bare content beside or in place of a list's
+  /// items).
+  ///
+  /// The wrapper opens its block slot around the element, as an `align`
+  /// wrapper does, and takes it before the element's first kept node.
+  void _appendPresentedBlock(
+    HtmlElement elem,
+    String tag,
+    HtmlDirection direction, {
+    required List<MarkdownBlockNode> out,
+    required String idPrefix,
+  }) {
+    final int slot = _openContainer(0);
+    final List<MarkdownBlockNode> converted = <MarkdownBlockNode>[];
+    _appendBlockElementOf(elem, tag, out: converted, idPrefix: idPrefix);
+    if (!_keepBlockContainer(
+      _closeContainer(slot),
+      hasContent: converted.isNotEmpty,
+    )) {
+      return;
+    }
+    final AlignedBlockNode wrapper = _alignedByAttribute(
+      align: TableAlignment.none,
+      children: _freezeBlocks(converted),
+      span: _spanForElement(elem),
+      idPrefix: idPrefix,
+      scope: converted.length == 1 && _isOwnNode(tag, converted.single)
+          ? AlignedBlockScope.presentation
+          : AlignedBlockScope.container,
+      direction: direction,
+    );
+    _attachActiveContext(wrapper);
+    out.add(wrapper);
+  }
+
+  void _appendBlockElementOf(
+    HtmlElement elem,
+    String tag, {
+    required List<MarkdownBlockNode> out,
+    required String idPrefix,
+  }) {
     final SourceSpan elemSpan = _spanForElement(elem);
 
     if (tag == 'hr') {
@@ -5444,8 +5586,11 @@ final class _HtmlAstBuilder {
           ? _extractCleanId(elem)
           : _nonEmptyOrNull(elem.attr('id'));
       final TableAlignment align = _elemAlignment(elem);
-      // The block an `align` attribute wraps the heading in opens around it.
-      final int? alignSlot = align == TableAlignment.none
+      final HtmlDirection direction = _blockDirection(elem);
+      // The block an `align` or a `dir` attribute wraps the heading in opens
+      // around it.
+      final int? alignSlot =
+          align == TableAlignment.none && direction == HtmlDirection.none
           ? null
           : _openContainer(0);
 
@@ -5544,11 +5689,14 @@ final class _HtmlAstBuilder {
           )) {
             return;
           }
+          // The group is a kept element with no node of its own.
           final AlignedBlockNode aligned = _alignedByAttribute(
             align: align,
             children: _freezeBlocks(groupBlocks),
             span: elemSpan,
             idPrefix: idPrefix,
+            scope: AlignedBlockScope.container,
+            direction: direction,
           );
           _attachActiveContext(aligned);
           out.add(aligned);
@@ -5592,6 +5740,10 @@ final class _HtmlAstBuilder {
           children: _freezeBlocks(<MarkdownBlockNode>[headingNode!]),
           span: elemSpan,
           idPrefix: idPrefix,
+          scope: _resolveHtml
+              ? AlignedBlockScope.presentation
+              : AlignedBlockScope.div,
+          direction: direction,
         );
         _attachActiveContext(aligned);
         out.add(aligned);
@@ -5605,9 +5757,11 @@ final class _HtmlAstBuilder {
 
     if (tag == 'p') {
       final TableAlignment align = _elemAlignment(elem);
-      // The block an `align` attribute wraps the paragraph in opens around
-      // it.
-      final int? alignSlot = align == TableAlignment.none
+      final HtmlDirection direction = _blockDirection(elem);
+      // The block an `align` or a `dir` attribute wraps the paragraph in
+      // opens around it.
+      final int? alignSlot =
+          align == TableAlignment.none && direction == HtmlDirection.none
           ? null
           : _openContainer(0);
       final List<MarkdownBlockNode> converted;
@@ -5691,6 +5845,10 @@ final class _HtmlAstBuilder {
           children: converted,
           span: elemSpan,
           idPrefix: idPrefix,
+          scope: _resolveHtml
+              ? _presentedScope(converted.length)
+              : AlignedBlockScope.div,
+          direction: direction,
         );
         _attachActiveContext(aligned);
         out.add(aligned);
@@ -5722,8 +5880,11 @@ final class _HtmlAstBuilder {
           children: children,
           anchorId: anchorId,
           span: elemSpan,
-          scope: AlignedBlockScope.div,
-          direction: HtmlDirection.none,
+          // Under resolveHtml the element is kept with no node of its own.
+          scope: _resolveHtml
+              ? AlignedBlockScope.container
+              : AlignedBlockScope.div,
+          direction: _blockDirection(elem),
         );
         _attachActiveContext(aligned);
         out.add(aligned);
@@ -5755,7 +5916,7 @@ final class _HtmlAstBuilder {
         anchorId: anchorId,
         isCenterTag: false,
         scope: AlignedBlockScope.div,
-        direction: HtmlDirection.none,
+        direction: _blockDirection(elem),
         span: elemSpan,
         children: children,
       );
@@ -5835,12 +5996,14 @@ final class _HtmlAstBuilder {
     final List<HtmlNode> beforeSummary = <HtmlNode>[];
     final List<HtmlNode> afterSummary = <HtmlNode>[];
     bool foundSummary = false;
+    HtmlDirection summaryDirection = HtmlDirection.none;
 
     for (final HtmlNode child in elem.children) {
       if (!foundSummary &&
           child is HtmlElement &&
           _nameOf(child) == 'summary') {
         foundSummary = true;
+        summaryDirection = _blockDirection(child);
         _beginInlines(span);
         summaryInlines = _buildNormalizedInlines(child.children);
         _endInlines();
@@ -5882,7 +6045,7 @@ final class _HtmlAstBuilder {
       initiallyOpen: initiallyOpen,
       children: bodyBlocks,
       hasSummaryElement: !_resolveHtml || foundSummary,
-      summaryDirection: HtmlDirection.none,
+      summaryDirection: summaryDirection,
       span: span,
     );
   }
@@ -5956,7 +6119,9 @@ final class _HtmlAstBuilder {
           ? figureCaptionIndex(blocksBefore.length, bodyBlocks.length)
           : null,
       span: span,
-      captionDirection: HtmlDirection.none,
+      captionDirection: captionElement == null
+          ? HtmlDirection.none
+          : _blockDirection(captionElement),
     );
   }
 
@@ -6026,7 +6191,7 @@ final class _HtmlAstBuilder {
       taskState: null,
       children: itemBlocks,
       span: elemSpan,
-      direction: HtmlDirection.none,
+      direction: _blockDirection(elem),
     );
     return createFrozenListNode(
       blockId: _nextNestedBlockId(idPrefix),
@@ -6322,7 +6487,7 @@ final class _HtmlAstBuilder {
           children: entry.blocks,
           span: _spanForElement(entry.elem),
           tight: entry.tight == allTight ? null : entry.tight,
-          direction: HtmlDirection.none,
+          direction: _blockDirection(entry.elem),
         ),
       );
     }
@@ -6373,6 +6538,18 @@ final class _HtmlAstBuilder {
 
     List<MarkdownInlineNode>? currentTerm;
     List<List<MarkdownBlockNode>> currentDefs = <List<MarkdownBlockNode>>[];
+    // The open group's term direction and one [HtmlDirection] code per entry
+    // of [currentDefs], under resolveHtml.
+    HtmlDirection currentTermDirection = HtmlDirection.none;
+    List<int> currentDefDirections = <int>[];
+    // The groups opened so far: the group opened [n]th is the list's group
+    // [n], as each group flushes before the next opens and only a budget
+    // stop drops one, the last.
+    int groupsOpened = 0;
+    // The `(firstGroup, groupCount, direction)` triple of each `div` the
+    // walk enters, in tree order, under resolveHtml; a `div` that opens no
+    // group keeps a count of `0` and is dropped at the end.
+    List<int>? divScopes;
     final List<HtmlNode> pendingBare = <HtmlNode>[];
     HtmlNode? groupFirstNode;
     HtmlNode? groupLastNode;
@@ -6453,6 +6630,7 @@ final class _HtmlAstBuilder {
         currentDefs[currentDefs.length - 1] = merged;
       } else {
         currentDefs.add(bareBlocks);
+        currentDefDirections.add(0);
       }
     }
 
@@ -6480,14 +6658,18 @@ final class _HtmlAstBuilder {
           createFrozenDefinitionGroup(
             term: term,
             definitions: freezeFreshList<List<MarkdownBlockNode>>(currentDefs),
-            termDirection: HtmlDirection.none,
-            definitionDirections: null,
+            termDirection: currentTermDirection,
+            definitionDirections: currentDefDirections.any((int d) => d != 0)
+                ? Uint8List.fromList(currentDefDirections)
+                : null,
             span: groupSpan,
           ),
         );
       }
       currentTerm = null;
       currentDefs = <List<MarkdownBlockNode>>[];
+      currentTermDirection = HtmlDirection.none;
+      currentDefDirections = <int>[];
       groupFirstNode = null;
       groupLastNode = null;
       groupWrapperDiv = null;
@@ -6505,6 +6687,23 @@ final class _HtmlAstBuilder {
           if (childTag == 'div') {
             final int groupsBefore = groups.length;
             final bool hadOpenTerm = currentTerm != null;
+            final int openedBefore = groupsOpened;
+            final List<int>? scopes = _resolveHtml
+                ? (divScopes ??= <int>[])
+                : null;
+            final int scopeAt = scopes?.length ?? 0;
+            if (scopes != null) {
+              // A `div` with no valid `dir` is auto, as GitHub marks it.
+              final HtmlDirection direction = _elemDirection(child);
+              scopes.addAll(<int>[
+                openedBefore,
+                0,
+                (direction == HtmlDirection.none
+                        ? HtmlDirection.auto
+                        : direction)
+                    .index,
+              ]);
+            }
             visitDlChildren(child.children, child);
             if (!hadOpenTerm &&
                 currentTerm != null &&
@@ -6512,11 +6711,16 @@ final class _HtmlAstBuilder {
               groupWrapperDiv = child;
               flushGroup();
             }
+            if (scopes != null) {
+              scopes[scopeAt + 1] = groupsOpened - openedBefore;
+            }
             continue;
           }
           if (childTag == 'dt') {
             openList();
             flushGroup();
+            groupsOpened++;
+            currentTermDirection = _blockDirection(child);
             groupFirstNode = child;
             groupLastNode = child;
             groupWrapperDiv = wrapperDiv;
@@ -6536,6 +6740,7 @@ final class _HtmlAstBuilder {
           if (childTag == 'dd') {
             openList();
             if (currentTerm == null) {
+              groupsOpened++;
               currentTerm = emptyFrozenInlineList;
               groupFirstNode = child;
               groupWrapperDiv = wrapperDiv;
@@ -6549,6 +6754,7 @@ final class _HtmlAstBuilder {
             );
             if (defBlocks.isNotEmpty) {
               currentDefs.add(defBlocks);
+              currentDefDirections.add(_blockDirection(child).index);
             }
             continue;
           }
@@ -6559,7 +6765,10 @@ final class _HtmlAstBuilder {
           final bool isWs =
               child is HtmlText && _isAllCollapsibleWhitespace(child.text);
           if (!isWs) {
-            currentTerm ??= emptyFrozenInlineList;
+            if (currentTerm == null) {
+              groupsOpened++;
+              currentTerm = emptyFrozenInlineList;
+            }
             groupFirstNode ??= child;
             groupLastNode = child;
           }
@@ -6592,10 +6801,32 @@ final class _HtmlAstBuilder {
         blockId: _nextNestedBlockId(idPrefix),
         groups: freezeFreshList<DefinitionGroup>(groups),
         fromHtml: true,
-        divScopes: null,
+        divScopes: _keptScopes(divScopes, groups.length),
         span: _spanForElement(elem),
       ),
     );
+  }
+
+  /// The `(first, count, direction)` triples of [scopes] that reach into the
+  /// [kept] entries a conversion kept, each clamped to them, or `null` when
+  /// none does: a triple with no entry, or past the kept ones, is dropped.
+  static Int32List? _keptScopes(List<int>? scopes, int kept) {
+    if (scopes == null) {
+      return null;
+    }
+    final List<int> out = <int>[];
+    for (int i = 0; i + 2 < scopes.length; i += 3) {
+      final int first = scopes[i];
+      final int count = scopes[i + 1];
+      if (count == 0 || first >= kept) {
+        continue;
+      }
+      out
+        ..add(first)
+        ..add(first + count > kept ? kept - first : count)
+        ..add(scopes[i + 2]);
+    }
+    return out.isEmpty ? null : Int32List.fromList(out);
   }
 
   bool _containsBlockElement(List<HtmlNode> nodes) {
@@ -6658,9 +6889,9 @@ final class _HtmlAstBuilder {
     final bool keepCaptions =
         !_resolveHtml || keepsHtmlElement(options, 'caption');
     final List<List<MarkdownBlockNode>> captions = <List<MarkdownBlockNode>>[];
-    final List<List<_ParsedRow>> theadGroups = <List<_ParsedRow>>[];
-    final List<List<_ParsedRow>> bodyGroups = <List<_ParsedRow>>[];
-    final List<List<_ParsedRow>> tfootGroups = <List<_ParsedRow>>[];
+    final List<_ParsedRowGroup> theadGroups = <_ParsedRowGroup>[];
+    final List<_ParsedRowGroup> bodyGroups = <_ParsedRowGroup>[];
+    final List<_ParsedRowGroup> tfootGroups = <_ParsedRowGroup>[];
     final List<_ParsedRow> implicitBodyRows = <_ParsedRow>[];
     final List<_TableCellEntry> looseCells = <_TableCellEntry>[];
     // The captions and kept cells in tree order: each is converted in this
@@ -6692,7 +6923,12 @@ final class _HtmlAstBuilder {
     void flushImplicitBodyGroup() {
       flushLooseCells(implicitBodyRows);
       if (implicitBodyRows.isNotEmpty) {
-        bodyGroups.add(List<_ParsedRow>.of(implicitBodyRows));
+        bodyGroups.add(
+          _ParsedRowGroup(
+            List<_ParsedRow>.of(implicitBodyRows),
+            HtmlDirection.none,
+          ),
+        );
         implicitBodyRows.clear();
       }
     }
@@ -6709,6 +6945,7 @@ final class _HtmlAstBuilder {
         ),
         rowspan: _parseRowspan(cellElem.attr('rowspan')),
         isTh: _nameOf(cellElem) == 'th',
+        direction: _blockDirection(cellElem),
       );
       conversions.add((element: cellElem, cell: entry));
       return entry;
@@ -6734,6 +6971,7 @@ final class _HtmlAstBuilder {
         colspan: entry.colspan,
         rowspan: entry.rowspan,
         isTh: entry.isTh,
+        direction: entry.direction,
         span: span,
       );
     }
@@ -6763,15 +7001,15 @@ final class _HtmlAstBuilder {
         }
         cells.add(recordCell(child));
       }
-      return cells.isEmpty ? null : _ParsedRow(cells);
+      return cells.isEmpty ? null : _ParsedRow(cells, _blockDirection(trElem));
     }
 
     void collectSectionRows(
-      List<HtmlNode> children,
-      List<List<_ParsedRow>> groupList,
+      HtmlElement section,
+      List<_ParsedRowGroup> groupList,
     ) {
       final List<_ParsedRow> sectionRows = <_ParsedRow>[];
-      for (final HtmlNode child in children) {
+      for (final HtmlNode child in section.children) {
         if (child is! HtmlElement) {
           continue;
         }
@@ -6796,7 +7034,7 @@ final class _HtmlAstBuilder {
       }
       flushLooseCells(sectionRows);
       if (sectionRows.isNotEmpty) {
-        groupList.add(sectionRows);
+        groupList.add(_ParsedRowGroup(sectionRows, _blockDirection(section)));
       }
     }
 
@@ -6816,13 +7054,13 @@ final class _HtmlAstBuilder {
             break;
           case 'thead':
             flushImplicitBodyGroup();
-            collectSectionRows(child.children, theadGroups);
+            collectSectionRows(child, theadGroups);
           case 'tbody':
             flushImplicitBodyGroup();
-            collectSectionRows(child.children, bodyGroups);
+            collectSectionRows(child, bodyGroups);
           case 'tfoot':
             flushImplicitBodyGroup();
-            collectSectionRows(child.children, tfootGroups);
+            collectSectionRows(child, tfootGroups);
           case 'tr':
             flushLooseCells(implicitBodyRows);
             if (totalRows < maxRows) {
@@ -6851,20 +7089,21 @@ final class _HtmlAstBuilder {
     flushImplicitBodyGroup();
 
     int theadRowCount = 0;
-    for (final List<_ParsedRow> g in theadGroups) {
-      theadRowCount += g.length;
+    for (final _ParsedRowGroup g in theadGroups) {
+      theadRowCount += g.rows.length;
     }
+    final List<_ParsedRowGroup> rowGroups = <_ParsedRowGroup>[
+      ...theadGroups,
+      ...bodyGroups,
+      ...tfootGroups,
+    ];
 
     final List<HtmlTableRawGroup<_TableCellEntry>> rawGroups =
         <HtmlTableRawGroup<_TableCellEntry>>[
-          for (final List<_ParsedRow> group in <List<_ParsedRow>>[
-            ...theadGroups,
-            ...bodyGroups,
-            ...tfootGroups,
-          ])
+          for (final _ParsedRowGroup group in rowGroups)
             HtmlTableRawGroup<_TableCellEntry>(
               rows: <List<({_TableCellEntry cell, int colspan, int rowspan})>>[
-                for (final _ParsedRow row in group)
+                for (final _ParsedRow row in group.rows)
                   <({_TableCellEntry cell, int colspan, int rowspan})>[
                     for (final _TableCellEntry cell in row.cells)
                       (
@@ -6897,12 +7136,39 @@ final class _HtmlAstBuilder {
       }
       final _TableCellEntry? cell = conversion.cell;
       if (cell == null) {
+        final HtmlElement captionElem = conversion.element;
+        final HtmlDirection direction = _blockDirection(captionElem);
+        if (direction == HtmlDirection.none) {
+          final List<MarkdownBlockNode> capBlocks = _convertBlockChildren(
+            captionElem.children,
+            idPrefix: idPrefix,
+          );
+          if (capBlocks.isNotEmpty) {
+            captions.add(capBlocks);
+          }
+          continue;
+        }
+        // A caption with `dir` is a kept element with no node of its own:
+        // one aligned block of that direction holds its blocks.
+        final int slot = _openContainer(0);
         final List<MarkdownBlockNode> capBlocks = _convertBlockChildren(
-          conversion.element.children,
+          captionElem.children,
           idPrefix: idPrefix,
         );
-        if (capBlocks.isNotEmpty) {
-          captions.add(capBlocks);
+        if (_keepBlockContainer(
+          _closeContainer(slot),
+          hasContent: capBlocks.isNotEmpty,
+        )) {
+          final AlignedBlockNode wrapper = _alignedByAttribute(
+            align: TableAlignment.none,
+            children: capBlocks,
+            span: _spanForElement(captionElem),
+            idPrefix: idPrefix,
+            scope: AlignedBlockScope.container,
+            direction: direction,
+          );
+          _attachActiveContext(wrapper);
+          captions.add(_freezeBlocks(<MarkdownBlockNode>[wrapper]));
         }
       } else if (cell.placed) {
         final _ParsedCell converted = convertCell(cell);
@@ -6927,10 +7193,11 @@ final class _HtmlAstBuilder {
     }
 
     final bool admitted = _closeContainer(table);
-    // The rows a budget stop leaves: every row up to the last one holding a
-    // converted cell. A cell the stop cut before its first node, or after
-    // the stop, is left empty in a kept row.
-    int keptRowCount = grid.rows.length;
+    // The rows the table keeps: none when its column cap leaves no column,
+    // else every row up to the last one holding a converted cell after a
+    // budget stop. A cell the stop cut before its first node, or after the
+    // stop, is left empty in a kept row.
+    int keptRowCount = maxCols == 0 ? 0 : grid.rows.length;
     if (_stopped) {
       while (keptRowCount > 0 &&
           !grid.rows[keptRowCount - 1].any(
@@ -6940,8 +7207,11 @@ final class _HtmlAstBuilder {
         keptRowCount--;
       }
     }
+    final Int32List? rowScopes = _resolveHtml
+        ? _tableRowScopes(rowGroups, keptRowCount)
+        : null;
 
-    if (maxCols == 0 || keptRowCount == 0) {
+    if (keptRowCount == 0) {
       // A table whose caps or stop leave no cell keeps its captions and
       // counts; one with neither is no table.
       if (!_keepBlockContainer(
@@ -6953,17 +7223,30 @@ final class _HtmlAstBuilder {
       )) {
         return null;
       }
-      return createFrozenTableNode(
-        blockId: _nextNestedBlockId(idPrefix),
-        alignments: const <TableAlignment>[],
-        headers: emptyFrozenTableCellList,
-        rows: emptyFrozenTableRowList,
-        captions: frozenCaptions,
-        span: _spanForElement(tableElem),
-        omittedRowCount: omittedRowCount,
-        omittedColumnCount: omittedColumnCount,
-        holdsBlocks: captionsHoldBlocks,
-      );
+      return _resolveHtml
+          ? createHtmlTableNode(
+              blockId: _nextNestedBlockId(idPrefix),
+              alignments: const <TableAlignment>[],
+              headers: emptyFrozenTableCellList,
+              rows: emptyFrozenTableRowList,
+              captions: frozenCaptions,
+              span: _spanForElement(tableElem),
+              rowScopes: rowScopes,
+              omittedRowCount: omittedRowCount,
+              omittedColumnCount: omittedColumnCount,
+              holdsBlocks: captionsHoldBlocks,
+            )
+          : createFrozenTableNode(
+              blockId: _nextNestedBlockId(idPrefix),
+              alignments: const <TableAlignment>[],
+              headers: emptyFrozenTableCellList,
+              rows: emptyFrozenTableRowList,
+              captions: frozenCaptions,
+              span: _spanForElement(tableElem),
+              omittedRowCount: omittedRowCount,
+              omittedColumnCount: omittedColumnCount,
+              holdsBlocks: captionsHoldBlocks,
+            );
     }
     if (!_keepBlockContainer(admitted, hasContent: true)) {
       return null;
@@ -7024,16 +7307,22 @@ final class _HtmlAstBuilder {
                 ),
               ])
             : cell.children;
-        if (cell.blocks.isNotEmpty) {
-          holdsBlocks = true;
-          final List<MarkdownBlockNode> cellBlocks = (boldTh && isHeaderCell)
-              ? _boldBlockCellBlocks(cell.blocks, cell.span)
-              : cell.blocks;
+        if (cell.blocks.isNotEmpty || cell.direction != HtmlDirection.none) {
+          final List<MarkdownBlockNode> cellBlocks;
+          if (cell.blocks.isEmpty) {
+            cellBlocks = cell.blocks;
+          } else {
+            holdsBlocks = true;
+            cellBlocks = (boldTh && isHeaderCell)
+                ? _boldBlockCellBlocks(cell.blocks, cell.span)
+                : cell.blocks;
+          }
           rowCells[p.col] = createHtmlTableCellNode(
             children: children,
             blocks: cellBlocks,
             alignment: cell.alignment,
             span: cell.span,
+            direction: cell.direction,
             colspan: p.colspan,
             rowspan: effectiveRowspan,
             isHtmlHeaderCell: isHeaderCell,
@@ -7094,6 +7383,21 @@ final class _HtmlAstBuilder {
       alignmentList,
     );
 
+    if (_resolveHtml) {
+      return createHtmlTableNode(
+        blockId: _nextNestedBlockId(idPrefix),
+        alignments: alignments,
+        headers: finalHeaders,
+        rows: finalRows,
+        captions: frozenCaptions,
+        span: _spanForElement(tableElem),
+        rowScopes: rowScopes,
+        omittedRowCount: omittedRowCount,
+        omittedColumnCount: omittedColumnCount,
+        hasRowSpans: hasRowSpans,
+        holdsBlocks: holdsBlocks,
+      );
+    }
     return createFrozenTableNode(
       blockId: _nextNestedBlockId(idPrefix),
       alignments: alignments,
@@ -7106,6 +7410,38 @@ final class _HtmlAstBuilder {
       hasRowSpans: hasRowSpans,
       holdsBlocks: holdsBlocks,
     );
+  }
+
+  /// The row direction scopes of a table whose row groups are [groups], in
+  /// grid order, and whose first [keptRows] grid rows are kept: one
+  /// `(firstRow, rowCount, direction)` triple per group with a direction,
+  /// then one per row of it with a direction, in grid row indices (the
+  /// header row, when there is one, is row `0`), each clamped to the kept
+  /// rows; `null` when none is left.
+  static Int32List? _tableRowScopes(
+    List<_ParsedRowGroup> groups,
+    int keptRows,
+  ) {
+    List<int>? scopes;
+    int first = 0;
+    for (final _ParsedRowGroup group in groups) {
+      final List<_ParsedRow> rows = group.rows;
+      if (group.direction != HtmlDirection.none) {
+        (scopes ??= <int>[]).addAll(<int>[
+          first,
+          rows.length,
+          group.direction.index,
+        ]);
+      }
+      for (int r = 0; r < rows.length; r++) {
+        final HtmlDirection direction = rows[r].direction;
+        if (direction != HtmlDirection.none) {
+          (scopes ??= <int>[]).addAll(<int>[first + r, 1, direction.index]);
+        }
+      }
+      first += rows.length;
+    }
+    return _keptScopes(scopes, keptRows);
   }
 
   List<MarkdownInlineNode> _buildNormalizedInlineCell(List<HtmlNode> nodes) {
@@ -18210,6 +18546,7 @@ resolveOpenTableCellFromTree(
       blocks: cellBlocks,
       alignment: alignment,
       span: cellSpan,
+      direction: HtmlDirection.none,
     ),
     cellElement: cellElem,
     holdsBlocks: cellBlocks.isNotEmpty,

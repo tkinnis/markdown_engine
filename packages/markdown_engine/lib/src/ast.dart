@@ -786,8 +786,12 @@ const int _tableCellFrozenBit = 1;
 /// The HTML header (`<th>`) bit of [TableCellNode._flags].
 const int _tableCellHtmlHeaderBit = 2;
 
+/// Where the HTML cell's [HtmlDirection] code starts in
+/// [TableCellNode._flags].
+const int _tableCellDirectionShift = 2;
+
 /// Where the cell's `rowspan` count starts in [TableCellNode._flags].
-const int _tableCellRowspanShift = 2;
+const int _tableCellRowspanShift = 4;
 
 /// The frozen-lists bit of [TableNode._flags].
 const int _tableFrozenBit = 1;
@@ -827,6 +831,8 @@ final class TableCellNode {
        _childOffsetDelta = 0,
        _childLineDelta = 0;
 
+  /// [directionCode] is an [HtmlDirection] code, which only the HTML cell
+  /// class passes.
   const TableCellNode._frozen({
     required List<MarkdownInlineNode> children,
     required this.alignment,
@@ -834,16 +840,20 @@ final class TableCellNode {
     this.colspan = 1,
     int rowspan = 1,
     bool isHtmlHeaderCell = false,
+    int directionCode = 0,
   }) : assert(colspan >= 1, 'colspan must be at least 1'),
        assert(rowspan >= 1, 'rowspan must be at least 1'),
        _children = children,
        _flags =
            _tableCellFrozenBit |
            (isHtmlHeaderCell ? _tableCellHtmlHeaderBit : 0) |
+           (directionCode << _tableCellDirectionShift) |
            (rowspan << _tableCellRowspanShift),
        _childOffsetDelta = 0,
        _childLineDelta = 0;
 
+  /// [directionCode] is an [HtmlDirection] code, which only the HTML cell
+  /// class passes.
   const TableCellNode._shifted({
     required List<MarkdownInlineNode> children,
     required this.alignment,
@@ -853,11 +863,13 @@ final class TableCellNode {
     this.colspan = 1,
     int rowspan = 1,
     bool isHtmlHeaderCell = false,
+    int directionCode = 0,
   }) : assert(colspan >= 1, 'colspan must be at least 1'),
        assert(rowspan >= 1, 'rowspan must be at least 1'),
        _children = children,
        _flags =
            (isHtmlHeaderCell ? _tableCellHtmlHeaderBit : 0) |
+           (directionCode << _tableCellDirectionShift) |
            (rowspan << _tableCellRowspanShift),
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta;
@@ -868,7 +880,9 @@ final class TableCellNode {
   ///
   /// - bit 0 (value `1`): frozen-children flag;
   /// - bit 1 (value `2`): HTML `<th>` header cell flag;
-  /// - bits 2 and up: positive [rowspan] count.
+  /// - bits 2-3: the HTML cell's [HtmlDirection] code, `0` on every other
+  ///   cell;
+  /// - bits 4 and up: positive [rowspan] count.
   final int _flags;
   final int _childOffsetDelta;
   final int _childLineDelta;
@@ -876,6 +890,9 @@ final class TableCellNode {
   bool get _frozen => (_flags & _tableCellFrozenBit) != 0;
 
   bool get _isHtmlHeaderCell => (_flags & _tableCellHtmlHeaderBit) != 0;
+
+  /// The [HtmlDirection] code in bits 2-3 of [_flags].
+  int get _directionCode => (_flags >> _tableCellDirectionShift) & 3;
 
   int get _flagFacts => _flags & ~_tableCellFrozenBit;
 
@@ -967,20 +984,28 @@ final class TableCellNode {
   }
 }
 
-/// Package-internal block-holding [TableCellNode] subclass created through
+/// Package-internal [TableCellNode] subclass of an HTML `th` or `td` that
+/// holds blocks or carries a direction, created through
 /// [createHtmlTableCellNode].
+///
+/// Its direction is the cell's own `dir`, an [HtmlDirection] code in the
+/// packed facts; a row's or a row group's `dir` is the table's, not the
+/// cell's.
 final class _HtmlTableCellNode extends TableCellNode {
+  /// [directionCode] is the cell's [HtmlDirection] code.
   const _HtmlTableCellNode._frozen({
     required super.children,
     required List<MarkdownBlockNode> blocks,
     required super.alignment,
     required super.span,
+    required super.directionCode,
     super.colspan = 1,
     super.rowspan = 1,
     super.isHtmlHeaderCell = false,
   }) : _blocks = blocks,
        super._frozen();
 
+  /// [directionCode] is the cell's [HtmlDirection] code.
   const _HtmlTableCellNode._shifted({
     required super.children,
     required List<MarkdownBlockNode> blocks,
@@ -988,6 +1013,7 @@ final class _HtmlTableCellNode extends TableCellNode {
     required super.span,
     required super.childOffsetDelta,
     required super.childLineDelta,
+    required super.directionCode,
     super.colspan = 1,
     super.rowspan = 1,
     super.isHtmlHeaderCell = false,
@@ -1023,6 +1049,7 @@ final class _HtmlTableCellNode extends TableCellNode {
       span: span.shift(offsetDelta, lineDelta),
       childOffsetDelta: _childOffsetDelta + offsetDelta,
       childLineDelta: _childLineDelta + lineDelta,
+      directionCode: _directionCode,
       colspan: colspan,
       rowspan: rowspan,
       isHtmlHeaderCell: _isHtmlHeaderCell,
@@ -1581,6 +1608,7 @@ T _runTreeCopyOf<T extends MarkdownBlockNode>(T block) {
     final AlertNode b => AlertNode._runTreeCopy(b),
     final ListNode b => ListNode._runTreeCopy(b),
     final ListItemNode b => ListItemNode._runTreeCopy(b),
+    final _HtmlTableNode b => _HtmlTableNode._runTreeCopy(b),
     final TableNode b => TableNode._runTreeCopy(b),
     final ThematicBreakNode b => ThematicBreakNode._runTreeCopy(b),
     final HtmlBlockNode b => HtmlBlockNode._runTreeCopy(b),
@@ -3542,7 +3570,8 @@ final class TableNode extends MarkdownBlockNode {
 ///
 /// Built only through [createHtmlTableNode]. It overrides no getter the
 /// parse and render paths read, so those calls stay devirtualized; its
-/// `shiftSpan`, `==`, `hashCode` and content hash carry [rowScopes], and
+/// `shiftSpan`, run-tree copy, `==`, `hashCode` and content hash carry
+/// [rowScopes], and
 /// every rebuild goes through [rebindFrozenTable], which keeps the class.
 final class _HtmlTableNode extends TableNode {
   const _HtmlTableNode._frozen({
@@ -3584,6 +3613,12 @@ final class _HtmlTableNode extends TableNode {
     required super.contentIdentity,
   }) : rowScopes = source.rowScopes,
        super._shiftedCopy();
+
+  /// A copy of [source], row scopes included, with the run-tree bit set, as
+  /// [TableNode]'s run-tree copy is.
+  _HtmlTableNode._runTreeCopy(_HtmlTableNode super.source)
+    : rowScopes = source.rowScopes,
+      super._runTreeCopy();
 
   /// The row direction scopes as `(firstRow, rowCount, direction)` triples
   /// in tree order, or `null` when no row group or row carries a direction.
@@ -7821,19 +7856,22 @@ TableCellNode createFrozenTableCellNode({
   isHtmlHeaderCell: isHtmlHeaderCell,
 );
 
-/// Package-internal factory creating a frozen [TableCellNode] with optional
-/// block children, backed by `_HtmlTableCellNode` when [blocks] is non-empty.
+/// Package-internal factory creating a frozen [TableCellNode] of an HTML
+/// `th` or `td` with optional block children and the cell's own [direction]
+/// (its `dir`), backed by the HTML cell class when [blocks] is non-empty or
+/// [direction] is not [HtmlDirection.none], and by the plain cell otherwise.
 @internal
 TableCellNode createHtmlTableCellNode({
   required List<MarkdownInlineNode> children,
   required List<MarkdownBlockNode> blocks,
   required TableAlignment alignment,
   required SourceSpan span,
+  required HtmlDirection direction,
   int colspan = 1,
   int rowspan = 1,
   bool isHtmlHeaderCell = false,
 }) {
-  if (blocks.isEmpty) {
+  if (blocks.isEmpty && direction == HtmlDirection.none) {
     return TableCellNode._frozen(
       children: children,
       alignment: alignment,
@@ -7848,6 +7886,7 @@ TableCellNode createHtmlTableCellNode({
     blocks: blocks,
     alignment: alignment,
     span: span,
+    directionCode: direction.index,
     colspan: colspan,
     rowspan: rowspan,
     isHtmlHeaderCell: isHtmlHeaderCell,
@@ -7855,7 +7894,7 @@ TableCellNode createHtmlTableCellNode({
 }
 
 /// Package-internal helper copying [source] while preserving its HTML header
-/// flag, `colspan`, `rowspan`, and block children.
+/// flag, `colspan`, `rowspan`, block children and direction.
 TableCellNode rebindFrozenTableCell(
   TableCellNode source, {
   List<MarkdownInlineNode>? children,
@@ -7871,6 +7910,7 @@ TableCellNode rebindFrozenTableCell(
   final int resolvedRowspan = rowspan ?? source.rowspan;
   final bool resolvedHeader = isHtmlHeaderCell ?? source._isHtmlHeaderCell;
   final SourceSpan resolvedSpan = span ?? source.span;
+  final int directionCode = source._directionCode;
   if (children == null &&
       blocks == null &&
       (source._childOffsetDelta != 0 || source._childLineDelta != 0)) {
@@ -7882,6 +7922,7 @@ TableCellNode rebindFrozenTableCell(
         span: resolvedSpan,
         childOffsetDelta: source._childOffsetDelta,
         childLineDelta: source._childLineDelta,
+        directionCode: directionCode,
         colspan: resolvedColspan,
         rowspan: resolvedRowspan,
         isHtmlHeaderCell: resolvedHeader,
@@ -7900,12 +7941,13 @@ TableCellNode rebindFrozenTableCell(
   }
   final List<MarkdownInlineNode> resolvedChildren = children ?? source.children;
   final List<MarkdownBlockNode> resolvedBlocks = blocks ?? source.blocks;
-  if (resolvedBlocks.isNotEmpty) {
+  if (resolvedBlocks.isNotEmpty || directionCode != 0) {
     return _HtmlTableCellNode._frozen(
       children: resolvedChildren,
       blocks: resolvedBlocks,
       alignment: resolvedAlignment,
       span: resolvedSpan,
+      directionCode: directionCode,
       colspan: resolvedColspan,
       rowspan: resolvedRowspan,
       isHtmlHeaderCell: resolvedHeader,
@@ -9188,6 +9230,12 @@ List<MarkdownInlineNode> rawTableCellInlines(TableCellNode n) => n._children;
 List<MarkdownBlockNode> rawTableCellBlocks(TableCellNode n) =>
     n is _HtmlTableCellNode ? n._blocks : emptyFrozenBlockList;
 bool rawTableCellIsHtmlHeader(TableCellNode n) => n._isHtmlHeaderCell;
+
+/// The direction an HTML `th` or `td` cell's own `dir` gives:
+/// [HtmlDirection.none] for every cell but the HTML cell class
+/// [createHtmlTableCellNode] builds for a cell with a direction.
+HtmlDirection rawTableCellDirection(TableCellNode n) =>
+    htmlDirectionOfCode(n._directionCode);
 
 /// Package-internal check returning whether [table] holds any block-level
 /// captions or block-holding cells.
@@ -11077,6 +11125,10 @@ int _tableRowContentHash(List<TableCellNode> cells, bool holdsBlocks) {
     }
     if (cell._isHtmlHeaderCell) {
       h = _hashCombine(h, 1);
+    }
+    final int direction = cell._directionCode;
+    if (direction != 0) {
+      h = _hashCombine(h, 16 + direction);
     }
     h = _hashCombine(h, _inlinesContentHash(cell._children));
     if (holdsBlocks) {

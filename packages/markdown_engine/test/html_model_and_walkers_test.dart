@@ -106,6 +106,7 @@ void main() {
           endLine: 3,
         );
         final TableCellNode blockCell = createHtmlTableCellNode(
+          direction: HtmlDirection.none,
           children: emptyFrozenInlineList,
           blocks: freezeFreshList(<MarkdownBlockNode>[cellP1, cellP2]),
           alignment: TableAlignment.left,
@@ -115,6 +116,7 @@ void main() {
           isHtmlHeaderCell: true,
         );
         final TableCellNode blockCellOtherBlocks = createHtmlTableCellNode(
+          direction: HtmlDirection.none,
           children: emptyFrozenInlineList,
           blocks: freezeFreshList(<MarkdownBlockNode>[cellP1]),
           alignment: TableAlignment.left,
@@ -124,6 +126,7 @@ void main() {
           isHtmlHeaderCell: true,
         );
         final TableCellNode blockCellOtherRowspan = createHtmlTableCellNode(
+          direction: HtmlDirection.none,
           children: emptyFrozenInlineList,
           blocks: freezeFreshList(<MarkdownBlockNode>[cellP1, cellP2]),
           alignment: TableAlignment.left,
@@ -1154,6 +1157,7 @@ void main() {
           alignments: freezeFreshList(<TableAlignment>[TableAlignment.none]),
           headers: freezeFreshList(<TableCellNode>[
             createHtmlTableCellNode(
+              direction: HtmlDirection.none,
               children: emptyFrozenInlineList,
               blocks: freezeFreshList(<MarkdownBlockNode>[dupCell]),
               alignment: TableAlignment.none,
@@ -1429,6 +1433,7 @@ void main() {
           alignments: freezeFreshList(<TableAlignment>[TableAlignment.none]),
           headers: freezeFreshList(<TableCellNode>[
             createHtmlTableCellNode(
+              direction: HtmlDirection.none,
               children: emptyFrozenInlineList,
               blocks: freezeFreshList(<MarkdownBlockNode>[cellHeading]),
               alignment: TableAlignment.none,
@@ -1439,6 +1444,7 @@ void main() {
           rows: freezeFreshList(<List<TableCellNode>>[
             freezeFreshList(<TableCellNode>[
               createHtmlTableCellNode(
+                direction: HtmlDirection.none,
                 children: emptyFrozenInlineList,
                 blocks: freezeFreshList(<MarkdownBlockNode>[cellImgPara]),
                 alignment: TableAlignment.none,
@@ -1527,6 +1533,7 @@ void main() {
           rows: freezeFreshList(<List<TableCellNode>>[
             freezeFreshList(<TableCellNode>[
               createHtmlTableCellNode(
+                direction: HtmlDirection.none,
                 children: emptyFrozenInlineList,
                 blocks: freezeFreshList(<MarkdownBlockNode>[cellBlock]),
                 alignment: TableAlignment.none,

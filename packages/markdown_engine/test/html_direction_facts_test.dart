@@ -17,9 +17,11 @@ import 'package:test/test.dart';
 // The direction values an HTML `dir` attribute gives, the one reading of an
 // `align` value, and the packed fields that hold a direction on list items,
 // aligned blocks, figures, disclosure blocks, definition groups, definition
-// lists and HTML tables. Nothing writes a direction from a parse here,
-// so every node below is built by hand through the package-internal
-// creators, and every rebuild function is checked to carry the bits.
+// lists, HTML tables and HTML cells. The first groups build their nodes by
+// hand through the package-internal creators and check that every rebuild
+// function carries the bits; the converter groups read the directions the
+// HTML converter writes from a parse, and check that every rebuild of a
+// parsed tree keeps them.
 
 const SourceSpan _itemSpan = SourceSpan(
   startOffset: 10,
@@ -264,6 +266,177 @@ TableAlignment? _convertedDivAlign(
   return only is AlignedBlockNode ? only.alignment : null;
 }
 
+const MarkdownEngine _engine = MarkdownEngine();
+
+/// The engine tag set over the GitHub file-view preset.
+final MarkdownOptions _engineSet = const MarkdownOptions.github().copyWith(
+  htmlTagSet: MarkdownHtmlTagSet.engine,
+);
+
+/// The blocks the one HTML block of [source] resolves to under [options].
+List<MarkdownBlockNode> _resolvedOf(String source, MarkdownOptions options) =>
+    (_engine.parse(source, options: options).blocks.single as HtmlBlockNode)
+        .resolvedBlocks;
+
+/// The one block the HTML block [source] resolves to under [options].
+T _onlyBlock<T extends MarkdownBlockNode>(
+  String source, [
+  MarkdownOptions options = const MarkdownOptions.github(),
+]) => _resolvedOf(source, options).single as T;
+
+/// Every direction home of [blocks] and the kind of every other block, in
+/// tree order, read through the public getters, so a shifted node is read
+/// through its shifted view.
+List<String> _homes(List<MarkdownBlockNode> blocks) {
+  final List<String> out = <String>[];
+  void walk(List<MarkdownBlockNode> list) {
+    for (final MarkdownBlockNode b in list) {
+      switch (b) {
+        case AlignedBlockNode():
+          out.add(
+            'aligned ${rawAlignedScope(b).name} ${rawAlignedDirection(b).name} '
+            '${b.alignment.name} center ${rawAlignedIsCenterTag(b)}',
+          );
+          walk(b.children);
+        case ListNode():
+          out.add('list');
+          walk(b.items);
+        case ListItemNode():
+          out.add('item ${rawListItemDirection(b).name}');
+          walk(b.children);
+        case TableNode():
+          out.add('table html ${rawTableIsHtml(b)} ${rawTableRowScopes(b)}');
+          for (final List<MarkdownBlockNode> caption in b.captions) {
+            out.add('caption');
+            walk(caption);
+          }
+          for (final List<TableCellNode> row in <List<TableCellNode>>[
+            b.headers,
+            ...b.rows,
+          ]) {
+            for (final TableCellNode cell in row) {
+              out.add(
+                'cell ${cell.toPlainText()} '
+                '${rawTableCellDirection(cell).name}',
+              );
+              walk(cell.blocks);
+            }
+          }
+        case DetailsBlockNode():
+          out.add('details ${rawDetailsSummaryDirection(b).name}');
+          walk(b.children);
+        case DefinitionListNode():
+          out.add('dl ${rawDefinitionListDivScopes(b)}');
+          for (final DefinitionGroup g in b.groups) {
+            out.add(
+              'group ${rawDefinitionTermDirection(g).name} '
+              '${rawDefinitionDirections(g)}',
+            );
+            for (final List<MarkdownBlockNode> body in g.definitions) {
+              walk(body);
+            }
+          }
+        case FigureBlockNode():
+          out.add('figure ${rawFigureCaptionDirection(b).name}');
+          walk(b.children);
+        case BlockQuoteNode():
+          out.add('quote');
+          walk(b.children);
+        case HtmlBlockNode():
+          out.add('html');
+          walk(b.resolvedBlocks);
+        default:
+          out.add('${b.runtimeType} ${b.toPlainText()}');
+      }
+    }
+  }
+
+  walk(blocks);
+  return out;
+}
+
+/// The child of [wrapper], a `presentation` scope with [direction] and no
+/// alignment, after checking the wrapper's facts.
+MarkdownBlockNode _presented(
+  MarkdownBlockNode wrapper,
+  HtmlDirection direction, {
+  String reason = '',
+}) {
+  expect(wrapper, isA<AlignedBlockNode>(), reason: reason);
+  final AlignedBlockNode aligned = wrapper as AlignedBlockNode;
+  expect(
+    rawAlignedScope(aligned),
+    AlignedBlockScope.presentation,
+    reason: reason,
+  );
+  expect(rawAlignedDirection(aligned), direction, reason: reason);
+  expect(aligned.alignment, TableAlignment.none, reason: reason);
+  expect(rawAlignedHasExplicitAlign(aligned), isFalse, reason: reason);
+  return aligned.children.single;
+}
+
+/// Every input the converter groups parse, for the check that
+/// `resolveHtml: false` writes no direction home.
+const List<String> _directionInputs = <String>[
+  '<div dir="rtl">x</div>',
+  '<p dir="rtl">Hello.</p>',
+  '<p dir="rtl" align="center">x</p>',
+  '<ul dir="rtl"><li dir="rtl">a</li></ul>',
+  '<li dir="ltr">a</li>',
+  '<table dir="rtl"><caption dir="rtl">c</caption><thead dir="ltr"><tr>'
+      '<th>h</th></tr></thead><tbody dir="auto"><tr dir="rtl">'
+      '<td dir="ltr">x</td><td>y</td></tr></tbody></table>',
+  '<pre dir="rtl">x</pre>',
+  '<blockquote dir="rtl">q</blockquote>',
+  '<details dir="rtl"><summary dir="rtl">s</summary>b</details>',
+  '<dl dir="rtl"><dt dir="rtl">t</dt><dd dir="ltr">d</dd><dd>e</dd></dl>',
+  '<dl><div dir="rtl"><dt>a</dt><dd>b</dd></div>'
+      '<div><dt>c</dt><dd>d</dd></div></dl>',
+  '<hr dir="rtl">',
+  '<h2 dir="rtl">t</h2>',
+  '<h2 dir="rtl">t<p>x</p></h2>',
+  '<center dir="rtl">x</center>',
+  '<div><figure dir="rtl"><img src="a.png"><figcaption dir="rtl">c'
+      '</figcaption></figure></div>',
+  '- <div dir="rtl">مرحبا\n- English\n',
+];
+
+/// One HTML block holding every direction home the converter writes under
+/// the GitHub preset, with a heading inside each container so a slug walk
+/// rebuilds it.
+const String _rebuildSource =
+    '<ul dir="rtl"><li dir="rtl"><h3>Item</h3></li></ul>\n'
+    '<table><thead dir="ltr"><tr><th dir="rtl">h</th></tr></thead>'
+    '<tbody dir="auto"><tr dir="rtl"><td dir="ltr"><h3>Cell</h3></td>'
+    '<td>y</td></tr></tbody></table>\n'
+    '<details><summary dir="rtl">s</summary><h3>Body</h3></details>\n'
+    '<dl><div dir="rtl"><dt dir="ltr">t</dt><dd dir="rtl"><h3>Def</h3></dd>'
+    '<dd>e</dd></div></dl>\n'
+    '<div dir="rtl"><p dir="ltr">p</p></div>';
+
+/// The homes of [_rebuildSource]'s blocks under the GitHub preset.
+const List<String> _rebuildHomes = <String>[
+  'aligned presentation rtl none center false',
+  'list',
+  'item rtl',
+  'HeadingNode Item',
+  'table html true [0, 1, 1, 1, 1, 3, 1, 1, 2]',
+  'cell h rtl',
+  'cell  none',
+  'cell Cell ltr',
+  'HeadingNode Cell',
+  'cell y none',
+  'details rtl',
+  'HeadingNode Body',
+  'dl [0, 1, 2]',
+  'group ltr [2, 0]',
+  'HeadingNode Def',
+  'ParagraphNode e',
+  'aligned div rtl none center false',
+  'aligned presentation ltr none center false',
+  'ParagraphNode p',
+];
+
 void main() {
   group('values and packed fields', () {
     test('parseHtmlDirValue matches the keywords in any ASCII case, '
@@ -494,9 +667,11 @@ void main() {
     test('a public aligned block equals the parsed node for every element '
         'whose align a parser reads', () {
       // Mutations: the public constructor leaves the explicit-align bit off;
-      // the converter's one wrapper for an element's own align (a heading,
-      // a paragraph and a div reach it) or either fold of a `<div align>`
-      // around Markdown blocks leaves the bit off.
+      // the converter's one wrapper for an element's own align (a heading
+      // and a paragraph with resolveHtml off, and a div, reach it) or either
+      // fold of a `<div align>` around Markdown blocks leaves the bit off.
+      // Under resolveHtml a heading's and a paragraph's own align is a
+      // `presentation` scope, which the converter groups pin.
       const MarkdownOptions resolve = MarkdownOptions(resolveHtml: true);
       for (final (String source, MarkdownOptions options)
           in <(String, MarkdownOptions)>[
@@ -512,8 +687,8 @@ void main() {
             ),
             ('<div align="center"><p>x</p></div>\n', resolve),
             ('<div align="center"><p>x</p><p>y</p></div>\n', resolve),
-            ('<h1 align="center">x</h1>\n', resolve),
-            ('<p align="center">x</p>\n', resolve),
+            ('<h1 align="center">x</h1>\n', const MarkdownOptions()),
+            ('<p align="center">x</p>\n', const MarkdownOptions()),
           ]) {
         final MarkdownBlockNode top = const MarkdownEngine()
             .parse(source, options: options)
@@ -1760,6 +1935,877 @@ void main() {
         expect(reconciled.blocks.last.blockId, 'dl');
         expectDlTreeFacts(reconciled.blocks.last, 'reconcileBlockIds');
       }
+    });
+  });
+
+  group('converter block homes', () {
+    test('a div with no dir is a div scope with no direction', () {
+      // Guard. Mutation: the reader gives auto to an element with no `dir`.
+      for (final String source in <String>[
+        '<div>مرحبا.</div>',
+        '<div title="t">مرحبا.</div>',
+      ]) {
+        final AlignedBlockNode div = _onlyBlock(source);
+        expect(rawAlignedScope(div), AlignedBlockScope.div, reason: source);
+        expect(rawAlignedDirection(div), HtmlDirection.none, reason: source);
+        expect(
+          isAnonymousParagraph(div.children.single as ParagraphNode),
+          isTrue,
+          reason: source,
+        );
+      }
+    });
+
+    test('a div records its dir in any ASCII case', () {
+      // Mutation: the div site passes `HtmlDirection.none`.
+      for (final String source in <String>[
+        '<div dir="rtl">x</div>',
+        '<div dir="RTL">x</div>',
+      ]) {
+        final AlignedBlockNode div = _onlyBlock(source);
+        expect(rawAlignedScope(div), AlignedBlockScope.div, reason: source);
+        expect(rawAlignedDirection(div), HtmlDirection.rtl, reason: source);
+      }
+    });
+
+    test('a div records its dir with alignedBlocks off', () {
+      // Mutation: gate the direction write on `options.alignedBlocks`.
+      final AlignedBlockNode div = _onlyBlock(
+        '<div dir="rtl">x</div>',
+        const MarkdownOptions.github().copyWith(alignedBlocks: false),
+      );
+      expect(rawAlignedDirection(div), HtmlDirection.rtl);
+    });
+
+    test('each div that groups terms in a dl records a scope', () {
+      // Mutations: skip the triple at the `dl` walk; write none for a `div`
+      // with no `dir`; count only the groups flushed inside the `div` (red:
+      // the two-group `div` records one).
+      final DefinitionListNode dl = _onlyBlock(
+        '<dl><div dir="rtl"><dt>a</dt><dd>b</dd></div>'
+        '<div><dt>c</dt><dd>d</dd></div></dl>',
+      );
+      expect(dl.groups, hasLength(2));
+      expect(rawDefinitionListDivScopes(dl), _twoDivScopes);
+      final DefinitionListNode two = _onlyBlock(
+        '<dl><div dir="rtl"><dt>a</dt><dd>b</dd><dt>c</dt><dd>d</dd></div>'
+        '<dt>e</dt><dd>f</dd></dl>',
+      );
+      expect(two.groups, hasLength(3));
+      expect(
+        rawDefinitionListDivScopes(two),
+        _scopes(<(int, int, HtmlDirection)>[(0, 2, HtmlDirection.rtl)]),
+      );
+      final DefinitionListNode none = _onlyBlock(
+        '<dl><dt>a</dt><dd>b</dd></dl>',
+      );
+      expect(rawDefinitionListDivScopes(none), isNull);
+    });
+
+    test('a group opened by bare content or a lone dd counts toward the '
+        'div scopes after it', () {
+      // Mutation: bare content opening a group does not count it (red: the
+      // rtl `div` records group 1, the bare text's group).
+      final DefinitionListNode bare = _onlyBlock(
+        '<dl><div><dt>a</dt><dd>b</dd></div>text'
+        '<div dir="rtl"><dt>c</dt><dd>d</dd></div></dl>',
+      );
+      expect(bare.groups, hasLength(3));
+      expect(
+        rawDefinitionListDivScopes(bare),
+        _scopes(<(int, int, HtmlDirection)>[
+          (0, 1, HtmlDirection.auto),
+          (2, 1, HtmlDirection.rtl),
+        ]),
+      );
+      // Mutation: a `dd` with no open term opening a group does not count
+      // it (red: the rtl `div` records group 0, the lone `dd`'s group).
+      final DefinitionListNode lone = _onlyBlock(
+        '<dl><dd>z</dd><div dir="rtl"><dt>c</dt><dd>d</dd></div></dl>',
+      );
+      expect(lone.groups, hasLength(2));
+      expect(
+        rawDefinitionListDivScopes(lone),
+        _scopes(<(int, int, HtmlDirection)>[(1, 1, HtmlDirection.rtl)]),
+      );
+    });
+
+    test('a div scope past the groups a budget keeps is dropped', () {
+      // Mutation: keep a scope whose first group is past the kept ones (red:
+      // the list records `(1, 0, rtl)` for the group the stop dropped).
+      final DefinitionListNode dl = _onlyBlock(
+        '<dl><div><dt>a</dt><dd><p>b</p></dd></div>'
+        '<div dir="rtl"><dd><p>d</p></dd></div></dl>',
+        const MarkdownOptions.github().copyWith(
+          budgets: const MarkdownBudgets(maxHtmlBlocks: 2),
+        ),
+      );
+      expect(dl.groups, hasLength(1));
+      expect(
+        rawDefinitionListDivScopes(dl),
+        _scopes(<(int, int, HtmlDirection)>[(0, 1, HtmlDirection.auto)]),
+      );
+    });
+
+    test('a div opened in a list item ends with the item', () {
+      // Mutation: write the div's direction on the enclosing list item as
+      // well.
+      const String source = '- <div dir="rtl">مرحبا\n- English\n';
+      final MarkdownDocument github = _engine.parse(
+        source,
+        options: const MarkdownOptions.github(),
+      );
+      final MarkdownDocument comment = _engine.parse(
+        source,
+        options: const MarkdownOptions.githubComment(),
+      );
+      expect(github.blocks, comment.blocks);
+      final ListNode list = github.blocks.single as ListNode;
+      expect(_homes(<MarkdownBlockNode>[list]), <String>[
+        'list',
+        'item none',
+        'html',
+        'aligned div rtl none center false',
+        'ParagraphNode مرحبا',
+        'item none',
+        'ParagraphNode English',
+      ]);
+    });
+
+    test('a p with dir is a presentation scope over its paragraph', () {
+      // Mutation: `p` ignores `dir`.
+      final MarkdownBlockNode child = _presented(
+        _onlyBlock('<p dir="rtl">Hello.</p>'),
+        HtmlDirection.rtl,
+      );
+      expect(child, isA<ParagraphNode>());
+      expect(child.toPlainText(), 'Hello.');
+    });
+
+    test('a p with dir and align takes one wrapper', () {
+      // Mutation: build a second wrapper for the `dir`.
+      final AlignedBlockNode wrapper = _onlyBlock(
+        '<p dir="rtl" align="center">x</p>',
+      );
+      expect(rawAlignedScope(wrapper), AlignedBlockScope.presentation);
+      expect(wrapper.alignment, TableAlignment.center);
+      expect(rawAlignedHasExplicitAlign(wrapper), isTrue);
+      expect(rawAlignedDirection(wrapper), HtmlDirection.rtl);
+      expect(wrapper.children.single, isA<ParagraphNode>());
+    });
+
+    test('every block element with dir is a presentation scope over its '
+        'node', () {
+      // Mutation: leave one element kind out of the wrapper rule (each kind
+      // reddens its own row).
+      final List<(String, MarkdownOptions, Matcher)> rows =
+          <(String, MarkdownOptions, Matcher)>[
+            (
+              '<ul dir="rtl"><li>a</li></ul>',
+              const MarkdownOptions.github(),
+              isA<ListNode>(),
+            ),
+            (
+              '<ol dir="rtl"><li>a</li></ol>',
+              const MarkdownOptions.github(),
+              isA<ListNode>(),
+            ),
+            (
+              '<table dir="rtl"><tr><td>x</td></tr></table>',
+              const MarkdownOptions.github(),
+              isA<TableNode>(),
+            ),
+            (
+              '<pre dir="rtl">x</pre>',
+              const MarkdownOptions.github(),
+              isA<CodeBlockNode>(),
+            ),
+            (
+              '<blockquote dir="rtl">q</blockquote>',
+              const MarkdownOptions.github(),
+              isA<BlockQuoteNode>(),
+            ),
+            (
+              '<details dir="rtl"><summary>s</summary>b</details>',
+              const MarkdownOptions.github(),
+              isA<DetailsBlockNode>(),
+            ),
+            (
+              '<dl dir="rtl"><dt>t</dt><dd>d</dd></dl>',
+              const MarkdownOptions.github(),
+              isA<DefinitionListNode>(),
+            ),
+            (
+              '<hr dir="rtl">',
+              const MarkdownOptions.github(),
+              isA<ThematicBreakNode>(),
+            ),
+            (
+              '<h2 dir="rtl">t</h2>',
+              const MarkdownOptions.github(),
+              isA<HeadingNode>(),
+            ),
+            (
+              '<figure dir="rtl"><img src="a.png"></figure>',
+              _engineSet,
+              isA<FigureBlockNode>(),
+            ),
+          ];
+      for (final (String source, MarkdownOptions options, Matcher kind)
+          in rows) {
+        // The figure extension folds a `<figure>` that starts a block, so
+        // the figure row sits inside a `div`, where the HTML converter
+        // reads it.
+        final MarkdownBlockNode wrapper = source.startsWith('<figure')
+            ? _onlyBlock<AlignedBlockNode>(
+                '<div>$source</div>',
+                options,
+              ).children.single
+            : _onlyBlock(source, options);
+        final MarkdownBlockNode child = _presented(
+          wrapper,
+          HtmlDirection.rtl,
+          reason: source,
+        );
+        expect(child, kind, reason: source);
+      }
+    });
+
+    test('an element with dir that converts to nodes other than its own is '
+        'one container scope over them', () {
+      // Mutations: the wrapper is a presentation scope whenever it holds one
+      // node (red: a list with no item gives a presentation scope over a
+      // paragraph); the wrapper is a presentation scope over any count (red:
+      // the leading text and the list are two nodes).
+      for (final (String source, List<Type> kinds) in <(String, List<Type>)>[
+        (
+          '<dl dir="rtl">lead<dt>t</dt><dd>d</dd></dl>',
+          <Type>[ParagraphNode, DefinitionListNode],
+        ),
+        ('<ul dir="rtl">lead<li>a</li></ul>', <Type>[ParagraphNode, ListNode]),
+        ('<dl dir="rtl">only text</dl>', <Type>[ParagraphNode]),
+        ('<ul dir="rtl">only text</ul>', <Type>[ParagraphNode]),
+      ]) {
+        final AlignedBlockNode wrapper = _onlyBlock(source);
+        expect(
+          rawAlignedScope(wrapper),
+          AlignedBlockScope.container,
+          reason: source,
+        );
+        expect(rawAlignedDirection(wrapper), HtmlDirection.rtl, reason: source);
+        expect(wrapper.alignment, TableAlignment.none, reason: source);
+        expect(
+          wrapper.children.map((MarkdownBlockNode b) => b.runtimeType),
+          kinds,
+          reason: source,
+        );
+      }
+    });
+
+    test('a wrapper an inline element distributes over keeps that '
+        "element's context", () {
+      // Mutations: attach no inherited context to the presentation wrapper;
+      // attach none to the caption wrapper.
+      final AlignedBlockNode pre =
+          _onlyBlock<AlignedBlockNode>(
+                '<div><b><pre dir="rtl">x</pre></b></div>',
+              ).children.single
+              as AlignedBlockNode;
+      expect(rawAlignedScope(pre), AlignedBlockScope.presentation);
+      expect(
+        htmlInheritedContextOf(
+          pre,
+        )?.wrappers.map((HtmlWrapperEntry w) => w.tagName),
+        <String>['b'],
+      );
+      final TableNode table =
+          _onlyBlock<AlignedBlockNode>(
+                '<div><b><table><caption dir="rtl">c</caption>'
+                '<tr><td>x</td></tr></table></b></div>',
+                _engineSet,
+              ).children.single
+              as TableNode;
+      final AlignedBlockNode caption =
+          table.captions.single.single as AlignedBlockNode;
+      expect(rawAlignedScope(caption), AlignedBlockScope.container);
+      expect(
+        htmlInheritedContextOf(
+          caption,
+        )?.wrappers.map((HtmlWrapperEntry w) => w.tagName),
+        <String>['b'],
+      );
+    });
+
+    test('a heading group with dir is one container scope over the group', () {
+      // Mutation: wrap only the heading.
+      final AlignedBlockNode wrapper = _onlyBlock(
+        '<h2 dir="rtl">t<p>x</p></h2>',
+      );
+      expect(rawAlignedScope(wrapper), AlignedBlockScope.container);
+      expect(rawAlignedDirection(wrapper), HtmlDirection.rtl);
+      expect(
+        wrapper.children.map((MarkdownBlockNode b) => b.runtimeType),
+        <Type>[HeadingNode, ParagraphNode],
+      );
+    });
+
+    test('a center and a table caption with dir are container scopes under '
+        'the engine tag set', () {
+      // Mutation: drop the `dir` at each site.
+      final AlignedBlockNode center = _onlyBlock(
+        '<center dir="rtl">x</center>',
+        _engineSet,
+      );
+      expect(rawAlignedScope(center), AlignedBlockScope.container);
+      expect(rawAlignedDirection(center), HtmlDirection.rtl);
+      expect(rawAlignedIsCenterTag(center), isTrue);
+      expect(center.alignment, TableAlignment.center);
+      final TableNode table = _onlyBlock(
+        '<table><caption dir="rtl">c</caption><tr><td>x</td></tr></table>',
+        _engineSet,
+      );
+      final AlignedBlockNode caption =
+          table.captions.single.single as AlignedBlockNode;
+      expect(rawAlignedScope(caption), AlignedBlockScope.container);
+      expect(rawAlignedDirection(caption), HtmlDirection.rtl);
+      expect(caption.children.single, isA<ParagraphNode>());
+      expect(caption.children.single.toPlainText(), 'c');
+      final TableNode plain = _onlyBlock(
+        '<table><caption>c</caption><tr><td>x</td></tr></table>',
+        _engineSet,
+      );
+      expect(plain.captions.single.single, isA<ParagraphNode>());
+    });
+
+    test('a div anchor is the converted author id', () {
+      // Guard over the div mapping. Mutation: read the raw `id` attribute.
+      const String source = '<div id="Setup">x</div>';
+      expect(rawAlignedAnchorId(_onlyBlock(source)), 'setup');
+      expect(
+        rawAlignedAnchorId(
+          _onlyBlock(source, const MarkdownOptions(resolveHtml: true)),
+        ),
+        'Setup',
+      );
+    });
+
+    test('a div and a presentation scope span their elements', () {
+      // Mutations: give a wrapper the HTML block's span; end an unclosed
+      // div at the end of the element that closes it.
+      const String closed = '<p>a</p>\n<div dir="rtl">x</div>';
+      final AlignedBlockNode div =
+          _resolvedOf(closed, const MarkdownOptions.github()).last
+              as AlignedBlockNode;
+      expect(div.span.startOffset, closed.indexOf('<div'));
+      expect(div.span.endOffset, closed.length);
+      const String unclosed = '<blockquote><div dir="rtl">x</blockquote>';
+      final AlignedBlockNode inner =
+          _onlyBlock<BlockQuoteNode>(unclosed).children.single
+              as AlignedBlockNode;
+      expect(inner.span.startOffset, unclosed.indexOf('<div'));
+      expect(inner.span.endOffset, unclosed.indexOf('x') + 1);
+      const String presented = '<p>a</p>\n<pre dir="rtl">x</pre>';
+      final AlignedBlockNode wrapper =
+          _resolvedOf(presented, const MarkdownOptions.github()).last
+              as AlignedBlockNode;
+      expect(wrapper.span.startOffset, presented.indexOf('<pre'));
+      expect(wrapper.span.endOffset, presented.length);
+      expect(wrapper.span, wrapper.children.single.span);
+    });
+
+    test('resolveHtml off writes no direction home and no wrapper', () {
+      // Guard. Mutation: drop the `resolveHtml` guard from the converter's
+      // block direction reading.
+      for (final String source in _directionInputs) {
+        final List<String> homes = _homes(
+          _engine.parse(source, options: const MarkdownOptions()).blocks,
+        );
+        for (final String line in homes) {
+          for (final String fact in const <String>[
+            ' rtl',
+            ' ltr',
+            ' auto',
+            'presentation',
+            'container',
+            'html true',
+            '[',
+          ]) {
+            expect(line, isNot(contains(fact)), reason: '$source: $line');
+          }
+        }
+      }
+    });
+  });
+
+  group('converter part homes', () {
+    test('list items record their dir and keep their tightness', () {
+      // Mutations: the list conversion passes none; the standalone item
+      // conversion passes none.
+      final ListNode list = _onlyBlock(
+        '<ul><li dir="rtl">a</li><li><p>b</p></li></ul>',
+      );
+      expect(list.items.map(rawListItemDirection), <HtmlDirection>[
+        HtmlDirection.rtl,
+        HtmlDirection.none,
+      ]);
+      expect(list.isItemTight(0), isTrue);
+      expect(list.isItemTight(1), isFalse);
+      final ListNode standalone = _onlyBlock('<li dir="ltr">a</li>');
+      expect(rawListItemDirection(standalone.items.single), HtmlDirection.ltr);
+    });
+
+    test('a shifted item keeps its dir and gives an unmodifiable children '
+        'view', () {
+      // Guard: a parsed item's children are frozen, so the frozen bit is
+      // read the same either way here; the hand-built case above pins
+      // `_frozen`. Mutation: `_shifted` keeps only the low bits of the
+      // state (`state & 7`).
+      final ListItemNode item = _onlyBlock<ListNode>(
+        '<ul><li dir="rtl">a</li></ul>',
+      ).items.single;
+      for (final ListItemNode shifted in <ListItemNode>[
+        item.shiftSpan(5, 1),
+        item.shiftSpan(5, 1).shiftSpan(-5, -1),
+      ]) {
+        expect(rawListItemDirection(shifted), HtmlDirection.rtl);
+        expect(
+          () => shifted.children.add(
+            createEmptyParagraphNode(blockId: 'e', span: SourceSpan.zero),
+          ),
+          throwsUnsupportedError,
+        );
+      }
+    });
+
+    test('row groups, rows and cells record their dir in grid row indices', () {
+      // Mutations: fold the row's `dir` into each cell; build through
+      // `createFrozenTableNode`; count rows from the first body row.
+      final TableNode table = _onlyBlock(
+        '<table><thead dir="ltr"><tr><th>h</th></tr></thead>'
+        '<tbody dir="auto"><tr dir="rtl"><td dir="ltr">x</td><td>y</td></tr>'
+        '</tbody></table>',
+      );
+      expect(rawTableIsHtml(table), isTrue);
+      expect(
+        rawTableRowScopes(table),
+        _scopes(<(int, int, HtmlDirection)>[
+          (0, 1, HtmlDirection.ltr),
+          (1, 1, HtmlDirection.auto),
+          (1, 1, HtmlDirection.rtl),
+        ]),
+      );
+      expect(rawTableCellDirection(table.headers.first), HtmlDirection.none);
+      final TableCellNode x = table.rows.single[0];
+      final TableCellNode y = table.rows.single[1];
+      expect(rawTableCellDirection(x), HtmlDirection.ltr);
+      expect(x.runtimeType, isNot(TableCellNode));
+      expect(x.blocks, isEmpty);
+      expect(rawTableCellDirection(y), HtmlDirection.none);
+      expect(y.runtimeType, TableCellNode);
+    });
+
+    test('a table with no dir is the HTML table class under resolveHtml '
+        'alone', () {
+      // Mutation: build the HTML table class with resolveHtml off.
+      const String source = '<table><tr><td>x</td></tr></table>';
+      final TableNode github = _onlyBlock(source);
+      expect(rawTableIsHtml(github), isTrue);
+      expect(rawTableRowScopes(github), isNull);
+      final TableNode plain = _onlyBlock(source, const MarkdownOptions());
+      expect(rawTableIsHtml(plain), isFalse);
+    });
+
+    test('a row scope past the kept rows is clamped to them', () {
+      // Mutation: keep the unclamped count (red: the stopped table keeps a
+      // scope of three rows).
+      final TableNode capped = _onlyBlock(
+        '<table><tbody dir="rtl"><tr><td>a</td></tr><tr><td>b</td></tr>'
+        '<tr><td>c</td></tr></tbody></table>',
+        const MarkdownOptions.github().copyWith(
+          budgets: const MarkdownBudgets(maxHtmlTableRows: 1),
+        ),
+      );
+      expect(capped.rows, hasLength(1));
+      expect(
+        rawTableRowScopes(capped),
+        _scopes(<(int, int, HtmlDirection)>[(0, 1, HtmlDirection.rtl)]),
+      );
+      final TableNode stopped = _onlyBlock(
+        '<table><tbody dir="rtl"><tr><td><p>a</p></td></tr>'
+        '<tr><td><p>b</p></td></tr><tr><td><p>c</p></td></tr></tbody>'
+        '</table>',
+        const MarkdownOptions.github().copyWith(
+          budgets: const MarkdownBudgets(maxHtmlBlocks: 2),
+        ),
+      );
+      expect(stopped.rows, hasLength(1));
+      expect(
+        rawTableRowScopes(stopped),
+        _scopes(<(int, int, HtmlDirection)>[(0, 1, HtmlDirection.rtl)]),
+      );
+    });
+
+    test('a table a column cap leaves with no cell is the HTML table class '
+        'with no row scope', () {
+      // Mutations: build the table with no cell through
+      // `createFrozenTableNode` (red: the base class); give it the scopes of
+      // rows it does not keep (red: `(0, 1, rtl)` over no row).
+      final TableNode table = _onlyBlock(
+        '<table><tbody dir="rtl"><tr><td>a</td></tr></tbody></table>',
+        const MarkdownOptions.github().copyWith(
+          budgets: const MarkdownBudgets(maxHtmlTableColumns: 0),
+        ),
+      );
+      expect(table.headers, isEmpty);
+      expect(table.rows, isEmpty);
+      expect(table.omittedColumnCount, 1);
+      expect(rawTableIsHtml(table), isTrue);
+      expect(rawTableRowScopes(table), isNull);
+    });
+
+    test('a table an inline element at the start of a paragraph distributes '
+        'over keeps the HTML table class and its row scopes', () {
+      // Mutation: the run-tree copy of a table builds the base class (red:
+      // the table loses its class and row scopes).
+      final List<MarkdownBlockNode> blocks = _engine
+          .parse(
+            '<b><table><tr dir="rtl"><td dir="ltr">x</td></tr></table></b>',
+            options: const MarkdownOptions.github(),
+          )
+          .blocks;
+      final TableNode table = blocks.whereType<TableNode>().single;
+      expect(rawTableIsHtml(table), isTrue);
+      expect(
+        rawTableRowScopes(table),
+        _scopes(<(int, int, HtmlDirection)>[(0, 1, HtmlDirection.rtl)]),
+      );
+      expect(
+        rawTableCellDirection(table.rows.single.single),
+        HtmlDirection.ltr,
+      );
+    });
+
+    test('a shifted HTML cell rebound with its own content keeps its '
+        'direction', () {
+      // Mutation: the shifted branch of `rebindFrozenTableCell` writes no
+      // direction (red: none).
+      final TableNode table = _onlyBlock(
+        '<table><tr><td dir="ltr">x</td></tr></table>',
+      );
+      final TableCellNode shifted = table.rows.single.single.shiftSpan(5, 1);
+      final TableCellNode rebound = rebindFrozenTableCell(
+        shifted,
+        alignment: TableAlignment.center,
+      );
+      expect(rebound.alignment, TableAlignment.center);
+      expect(rebound.span, shifted.span);
+      expect(rawTableCellDirection(rebound), HtmlDirection.ltr);
+      expect(rebound.runtimeType, shifted.runtimeType);
+    });
+
+    test('summaries, terms, definitions and engine-set captions record their '
+        'dir', () {
+      // Mutation: drop each `dir` (one per home).
+      final DetailsBlockNode details = _onlyBlock(
+        '<details><summary dir="rtl">s</summary>b</details>',
+      );
+      expect(rawDetailsSummaryDirection(details), HtmlDirection.rtl);
+      final DefinitionGroup group = _onlyBlock<DefinitionListNode>(
+        '<dl><dt dir="rtl">t</dt><dd dir="ltr">d</dd><dd>e</dd></dl>',
+      ).groups.single;
+      expect(rawDefinitionTermDirection(group), HtmlDirection.rtl);
+      expect(
+        rawDefinitionDirections(group),
+        _codes(<HtmlDirection>[HtmlDirection.ltr, HtmlDirection.none]),
+      );
+      expect(
+        rawDefinitionDirections(
+          _onlyBlock<DefinitionListNode>(
+            '<dl><dt>t</dt><dd>d</dd></dl>',
+          ).groups.single,
+        ),
+        isNull,
+      );
+      final FigureBlockNode figure =
+          _onlyBlock<AlignedBlockNode>(
+                '<div><figure><img src="a.png">'
+                '<figcaption dir="rtl">c</figcaption></figure></div>',
+                _engineSet,
+              ).children.single
+              as FigureBlockNode;
+      expect(rawFigureCaptionDirection(figure), HtmlDirection.rtl);
+    });
+
+    test('the GitHub tag set keeps no figure and no caption direction', () {
+      // Guard. Mutation: keep `figure` and `figcaption` under the GitHub
+      // tag set (`resolvedHtmlAllowedTags` gives the engine set for both).
+      final List<MarkdownBlockNode> blocks = _resolvedOf(
+        '<div><figure><img src="a.png"><figcaption dir="rtl">c</figcaption>'
+        '</figure></div>',
+        const MarkdownOptions.github(),
+      );
+      for (final String line in _homes(blocks)) {
+        expect(line, isNot(startsWith('figure')));
+        expect(line, isNot(contains('rtl')));
+      }
+    });
+  });
+
+  group('converter rebuilds', () {
+    test('a parsed tree holds every home', () {
+      // Mutations: drop `rowScopes` in `rebindFrozenTable` (the top-level
+      // rename rebuilds every table); drop the cell direction in
+      // `rebindFrozenTableCell`.
+      expect(
+        _homes(_resolvedOf(_rebuildSource, const MarkdownOptions.github())),
+        _rebuildHomes,
+      );
+    });
+
+    test('shiftSpan keeps every home', () {
+      // Mutation: drop the cell direction in `_HtmlTableCellNode.shiftSpan`.
+      final MarkdownDocument doc = _engine.parse(
+        _rebuildSource,
+        options: const MarkdownOptions.github(),
+      );
+      final HtmlBlockNode html = doc.blocks.single as HtmlBlockNode;
+      expect(_homes(<MarkdownBlockNode>[html.shiftSpan(5, 1)]), <String>[
+        'html',
+        ..._rebuildHomes,
+      ]);
+      expect(
+        _homes(<MarkdownBlockNode>[
+          for (final MarkdownBlockNode b in html.resolvedBlocks)
+            b.shiftSpan(5, 1),
+        ]),
+        _rebuildHomes,
+      );
+    });
+
+    test('reconcileBlockIds keeps every home of an unchanged block', () {
+      // Mutation: drop the cell direction in `rebindFrozenTableCell`.
+      final MarkdownDocument previous = _engine.parse(
+        'para\n\n$_rebuildSource',
+        options: const MarkdownOptions.github(),
+      );
+      final MarkdownDocument next = _engine.parse(
+        'a longer para\n\n$_rebuildSource',
+        options: const MarkdownOptions.github(),
+      );
+      final MarkdownDocument reconciled = reconcileBlockIds(previous, next);
+      expect(reconciled.blocks.last.blockId, previous.blocks.last.blockId);
+      expect(reconciled.blocks.last.span.startOffset, 15);
+      expect(_homes(<MarkdownBlockNode>[reconciled.blocks.last]), <String>[
+        'html',
+        ..._rebuildHomes,
+      ]);
+    });
+
+    test('the converter anchor rebuilds keep every home', () {
+      // Mutations: drop the cell direction in `rebindFrozenTableCell`; drop
+      // `rowScopes` in `rebindFrozenTable`; drop the summary, term or
+      // definition directions in their rebind helpers.
+      for (final String element in <String>[
+        '<table><thead dir="ltr"><tr><th dir="rtl">h</th></tr></thead>'
+            '<tbody dir="auto"><tr dir="rtl"><td dir="ltr">x</td></tr>'
+            '</tbody></table>',
+        '<details><summary dir="rtl">s</summary>b</details>',
+        '<dl><div dir="rtl"><dt dir="ltr">t</dt><dd dir="rtl">d</dd>'
+            '<dd>e</dd></div></dl>',
+        '<ul><li dir="rtl">a</li></ul>',
+      ]) {
+        final List<MarkdownBlockNode> plain = _resolvedOf(
+          '<div>$element</div>',
+          const MarkdownOptions.github(),
+        );
+        final List<MarkdownBlockNode> anchored = _resolvedOf(
+          '<div><a id="k">$element</a></div>',
+          const MarkdownOptions.github(),
+        );
+        expect(anchored, isNot(plain), reason: element);
+        expect(_homes(anchored), _homes(plain), reason: element);
+      }
+    });
+
+    test('the heading-slug rebinds and walks keep every home', () {
+      // Mutations: drop the cell direction in `rebindFrozenTableCell`; drop
+      // `rowScopes` in `rebindFrozenTable`.
+      final MarkdownOptions noSlugs = const MarkdownOptions.github().copyWith(
+        headingSlugs: false,
+      );
+      final MarkdownDocument doc = _engine.parse(
+        _rebuildSource,
+        options: noSlugs,
+      );
+      final HtmlBlockNode html = doc.blocks.single as HtmlBlockNode;
+      expect(_homes(html.resolvedBlocks), _rebuildHomes);
+      final ({
+        List<MarkdownBlockNode> blocks,
+        List<MarkdownOutlineItem> outline,
+      })
+      walked = recomputeSlugsAndOutline(
+        doc.blocks,
+        const MarkdownOptions.github(),
+      );
+      expect(walked.outline, hasLength(4));
+      expect(_homes(walked.blocks), <String>['html', ..._rebuildHomes]);
+      final ResolvedHtmlFragment fragment = rawPreResolvedHtmlFragment(html)!;
+      final HeadingSlugBatch batch = HeadingSlugBatch();
+      final ({ResolvedHtmlFragment fragment, bool allHeadingsSlugSafe})
+      carried = rebindCarriedHtmlFragmentHeadings(
+        fragment,
+        options: const MarkdownOptions.github(),
+        headingsStable: true,
+        obtainSlugBatch: () => batch,
+        onHeadingCreated: () {},
+      );
+      expect(
+        identical(carried.fragment.blocks.first, fragment.blocks.first),
+        isFalse,
+      );
+      expect(_homes(carried.fragment.blocks), _rebuildHomes);
+    });
+
+    test('rebindBlockIdsWithAllocator and rebindChangedBlock keep every '
+        'home', () {
+      // Mutations: drop the cell direction in `rebindFrozenTableCell`; drop
+      // `rowScopes` in `rebindFrozenTable`.
+      final List<MarkdownBlockNode> blocks = _resolvedOf(
+        _rebuildSource,
+        const MarkdownOptions.github(),
+      );
+      expect(
+        _homes(<MarkdownBlockNode>[
+          for (final MarkdownBlockNode b in blocks)
+            rebindBlockIdsWithAllocator(b, (String id) => 'n-$id'),
+        ]),
+        _rebuildHomes,
+      );
+      final List<MarkdownBlockNode> next = _resolvedOf(
+        _rebuildSource.replaceAll('<h3>', '<h4>').replaceAll('</h3>', '</h4>'),
+        const MarkdownOptions.github(),
+      );
+      expect(next, hasLength(blocks.length));
+      expect(
+        _homes(<MarkdownBlockNode>[
+          for (int i = 0; i < blocks.length; i++)
+            rebindChangedBlock(
+              blocks[i],
+              next[i],
+              children:
+                  (List<MarkdownBlockNode> p, List<MarkdownBlockNode> n) => n,
+              allocateId: (String id) => id,
+            ),
+        ]),
+        _homes(next),
+      );
+    });
+
+    test('an item hoisted past ten lists keeps its dir', () {
+      // The over-deep `ul` moves in the HTML tree before conversion, its
+      // `li` with its attributes, and the converter builds the hoisted
+      // item. Mutation: the list conversion passes none.
+      final String source =
+          '${'<ul><li>x' * 11}<ul><li dir="rtl"><p>deep</p></li></ul>'
+          '${'</li></ul>' * 11}';
+      final List<MarkdownBlockNode> blocks = _engine
+          .parse(source, options: const MarkdownOptions.github())
+          .blocks;
+      int depth = 0;
+      ListItemNode? deep;
+      void walk(List<MarkdownBlockNode> list, int lists) {
+        for (final MarkdownBlockNode b in list) {
+          switch (b) {
+            case ListNode():
+              if (lists + 1 > depth) {
+                depth = lists + 1;
+              }
+              walk(b.items, lists + 1);
+            case ListItemNode():
+              if (b.toPlainText() == 'deep') {
+                deep = b;
+              }
+              walk(b.children, lists);
+            case HtmlBlockNode():
+              walk(b.resolvedBlocks, lists);
+            default:
+          }
+        }
+      }
+
+      walk(blocks, 0);
+      expect(depth, 10);
+      expect(rawListItemDirection(deep!), HtmlDirection.rtl);
+    });
+  });
+
+  group('converter budgets', () {
+    test('10,000 sibling divs with dir keep a source prefix of 500', () {
+      // Mutations: let the direction write open a second container slot
+      // (fewer divs kept); skip `_admitBlock` for the aligned block (1,000
+      // divs kept).
+      const String one = '<div dir="rtl">x</div>';
+      final String source = List<String>.filled(10000, one).join('\n');
+      final HtmlBlockNode html =
+          _engine
+                  .parse(source, options: const MarkdownOptions.github())
+                  .blocks
+                  .single
+              as HtmlBlockNode;
+      final List<MarkdownBlockNode> kept = html.resolvedBlocks;
+      expect(kept, hasLength(500));
+      const MarkdownOmission rest = MarkdownOmission(
+        kind: MarkdownOmissionKind.htmlBlockRest,
+      );
+      for (int i = 0; i < kept.length; i++) {
+        final AlignedBlockNode div = kept[i] as AlignedBlockNode;
+        expect(rawAlignedDirection(div), HtmlDirection.rtl, reason: '$i');
+        expect(div.span.startOffset, i * (one.length + 1), reason: '$i');
+        expect(div.children.single.toPlainText(), 'x', reason: '$i');
+        expect(
+          div.omissions.contains(rest),
+          i == kept.length - 1,
+          reason: '$i',
+        );
+      }
+      expect(kept.last.omissions.last, rest);
+      expect(html.resolvedRestOmitted, isTrue);
+    });
+
+    test('10,000 sibling divs with dir flatten to a prefix of paragraphs '
+        'with resolveHtml off', () {
+      // Guard: resolveHtml off writes no div scope, and each flattened div
+      // is one paragraph taking one `maxHtmlBlocks` slot. Mutation: keep an
+      // unaligned div as an aligned block with resolveHtml off (red: 500
+      // kept).
+      const String one = '<div dir="rtl">x</div>';
+      final String source = List<String>.filled(10000, one).join('\n');
+      final HtmlBlockNode html =
+          _engine.parse(source).blocks.single as HtmlBlockNode;
+      final List<MarkdownBlockNode> kept = html.resolvedBlocks;
+      expect(kept, hasLength(const MarkdownBudgets().maxHtmlBlocks));
+      int previous = -1;
+      for (final MarkdownBlockNode block in kept) {
+        expect(block, isA<ParagraphNode>());
+        expect(block.toPlainText(), 'x');
+        expect(block.span.startOffset, greaterThan(previous));
+        previous = block.span.startOffset;
+      }
+      expect(html.resolvedRestOmitted, isTrue);
+    });
+
+    test('40 nested divs with dir keep 32 scopes, each with its dir', () {
+      // Mutation: the tree skips the block depth bound for `div`.
+      final String source = '${'<div dir="rtl">' * 40}x${'</div>' * 40}';
+      MarkdownBlockNode node = _onlyBlock(source);
+      for (int depth = 0; depth < 32; depth++) {
+        expect(node, isA<AlignedBlockNode>(), reason: '$depth');
+        final AlignedBlockNode div = node as AlignedBlockNode;
+        expect(rawAlignedDirection(div), HtmlDirection.rtl, reason: '$depth');
+        node = div.children.single;
+      }
+      expect(node, isA<ParagraphNode>());
+      expect(node.toPlainText(), 'x');
     });
   });
 }
