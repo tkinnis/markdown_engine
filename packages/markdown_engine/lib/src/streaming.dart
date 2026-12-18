@@ -2158,13 +2158,12 @@ final class StreamingMarkdownController {
       _truncateSettledBlocks(_safeSettledCount);
     }
 
-    final int parseStartOff = _tailOffset;
     final int settledBase = _settledBlocks.length;
     final (Phase1Result phase1, Phase2Result? maybePhase2) = _parseSeededTail(
-      _tail,
       settledBase,
       slugs: true,
     );
+    final int parseStartOff = _tailOffset;
 
     if (maybePhase2 == null) {
       _hasDefinitions = true;
@@ -2597,11 +2596,73 @@ final class StreamingMarkdownController {
   /// for [debugStreamingBudgetUse]. Phase 2 is skipped, and its result is
   /// null, when the tail holds definitions, which take the full-parse
   /// route. [slugs] says whether settled heading texts seed the slugs.
+  ///
+  /// Frozen open-list items were resolved with the looseness the open list
+  /// last published. Under `resolveHtml` that looseness decides how an
+  /// item's paragraph resolves its tags: a tight item's as content of its
+  /// `<li>`, which a block element does not split, and a loose item's as a
+  /// `<p>`, which one does. A tail parse that changes the list's looseness
+  /// therefore joins frozen items holding a tag back into the tail and
+  /// parses it again, so every item resolves with the looseness of the
+  /// whole list. A list turns loose as text arrives, and tight again only
+  /// when `MarkdownBudgets.maxBlocks` leaves out the item whose blank line
+  /// made it loose, so this happens rarely for a list. A caller reads
+  /// [_tail] and [_tailOffset] after the call.
   (Phase1Result, Phase2Result?) _parseSeededTail(
-    String tailSlice,
     int settled, {
     required bool slugs,
   }) {
+    final (Phase1Result, Phase2Result?) result = _parseSeededTailOnce(
+      settled,
+      slugs: slugs,
+    );
+    final Phase2Result? phase2 = result.$2;
+    if (phase2 != null && _frozenItemsNeedResolving(phase2)) {
+      _unfreezeOpenList();
+      return _parseSeededTailOnce(settled, slugs: slugs);
+    }
+    return result;
+  }
+
+  /// Whether [phase2], the tail parse after frozen open-list items, gives
+  /// their list a looseness other than the one the items were resolved
+  /// with, and the items hold a tag that `resolveHtml` resolves. Frozen
+  /// items that make the list loose keep it loose, as the tail parse
+  /// continues a loose list.
+  bool _frozenItemsNeedResolving(Phase2Result phase2) {
+    if (_openListItems.isEmpty ||
+        !_openListPrefixTight ||
+        !effectiveOptions.resolveHtml) {
+      return false;
+    }
+    final List<MarkdownBlockNode> blocks = phase2.blocks;
+    if (blocks.isEmpty) {
+      return false;
+    }
+    final MarkdownBlockNode first = blocks[0];
+    if (first is! ListNode || first.tight == _openListTailTight) {
+      return false;
+    }
+    final int tag = _normalizedBuffer().indexOf('<', _openListSpanStartOffset);
+    return tag >= 0 && tag < _openListTailOffset;
+  }
+
+  /// Joins the frozen open-list items back into the tail, which then starts
+  /// where it did before the first of them froze.
+  void _unfreezeOpenList() {
+    final String frozen = _normalizedBuffer().substring(
+      _settledBlocksOffset,
+      _openListTailOffset,
+    );
+    _clearOpenList(restoreHeadings: true);
+    _tail = '$frozen$_tail';
+  }
+
+  (Phase1Result, Phase2Result?) _parseSeededTailOnce(
+    int settled, {
+    required bool slugs,
+  }) {
+    final String tailSlice = _tail;
     assert(() {
       debugStreamingTailParses++;
       debugStreamingTailParseUnits += tailSlice.length;
@@ -2629,6 +2690,7 @@ final class StreamingMarkdownController {
       blocksBefore: seedBlocks,
       topSlotsBefore: seedTopSlots,
       reportBlockUse: true,
+      looseList: hasOpenList && !_openListPrefixTight,
     );
     if (phase1.linkDefinitions.isNotEmpty ||
         phase1.footnoteDefinitions.isNotEmpty ||
@@ -2668,19 +2730,18 @@ final class StreamingMarkdownController {
 
   bool _reparseTail(MarkdownOptions opts) {
     assert(_stopOffset < 0, 'a tail parse while a stop is recorded');
-    final String tailSlice = _tail;
-    if (tailSlice.isEmpty && _settledBlocks.isEmpty && _openListItems.isEmpty) {
+    if (_tail.isEmpty && _settledBlocks.isEmpty && _openListItems.isEmpty) {
       _reparseTailColdFallback(opts);
       return false;
     }
 
-    final int parseStartOff = _tailOffset;
     final int settledBeforeParse = _settledBlocks.length;
     final (Phase1Result phase1, Phase2Result? maybePhase2) = _parseSeededTail(
-      tailSlice,
       settledBeforeParse,
       slugs: opts.headingSlugs,
     );
+    final String tailSlice = _tail;
+    final int parseStartOff = _tailOffset;
     _tailRestOffset = phase1.omittedFromOffset;
     _tailRestLine = phase1.omittedFromLine;
     _tailRestEndLine = phase1.lineCount;

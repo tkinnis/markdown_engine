@@ -159,7 +159,9 @@ final class TrailingListMeta {
   final RawList list;
 
   /// Smallest item index in [list] that has internal blank lines or a blank
-  /// line before the next item, or `-1` when [list] is tight.
+  /// line before the next item, or `-1` when no item of [list] does: [list]
+  /// is tight, or loose only through the earlier items a `looseList` parse
+  /// continues.
   final int firstLooseIndex;
 
   /// Cumulative document blocks opened after each item `0 .. list.items.length - 1`.
@@ -1295,6 +1297,11 @@ final class ReusableNormalizedBlockParser {
   /// store ([isFinalCutBoundary], [isFinalItemFreezeBoundary]) and sets
   /// [trailingListMeta] in `finalize` when the result ends in the parser's
   /// trailing root [RawList] of at least two items (or `null` otherwise).
+  ///
+  /// With [looseList], [normalizedSource] starts with an item of a list
+  /// whose earlier items, before [baseOffset], make it loose: the root list
+  /// that item opens is loose, as it is in the whole document, whatever the
+  /// items in [normalizedSource] hold.
   Phase1Result parse(
     String normalizedSource, {
     int baseOffset = 0,
@@ -1305,6 +1312,7 @@ final class ReusableNormalizedBlockParser {
     int blocksBefore = 0,
     int topSlotsBefore = 0,
     bool reportBlockUse = false,
+    bool looseList = false,
   }) {
     FrontmatterNode? frontmatterNode;
     final int bom = baseOffset == 0 && baseLine == 1
@@ -1366,6 +1374,7 @@ final class ReusableNormalizedBlockParser {
     engine._blockCountStart = engine._blockCount;
     engine.topSlotsBefore = topSlotsBefore;
     engine.reportBlockUse = reportBlockUse;
+    engine.looseLeadingList = looseList;
     if (reportBlockUse) {
       (engine._hazards ??= _StreamingHazardStore()).reset();
     }
@@ -3214,6 +3223,11 @@ final class _BlockEngine {
 
   /// Whether [finalize] fills [blockUse] (streaming tail parses).
   bool reportBlockUse = false;
+
+  /// Whether the list the source's first line opens at the root starts
+  /// loose: the source continues a list whose earlier items, outside it,
+  /// make it loose.
+  bool looseLeadingList = false;
 
   /// Two integers per top-level block of the last result: blocks opened
   /// through it and top-level slots it used. Filled when [reportBlockUse].
@@ -5263,6 +5277,11 @@ final class _BlockEngine {
         delimiter: _listDelimiter,
         bulletChar: _listBulletChar,
       );
+      if (looseLeadingList &&
+          tipNow is _DocOpenBlock &&
+          tipNow.children.isEmpty) {
+        listBlock.tight = false;
+      }
       _addChild(listBlock, cursor);
     }
 
