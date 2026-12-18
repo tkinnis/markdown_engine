@@ -953,9 +953,10 @@ void main() {
     // text streams the next text as a new controller does: the same
     // snapshots, and the same settled runs resolved again when its own late
     // definitions arrive, though the second block, which reads nothing,
-    // stands where the first text's block read the label defined late. Mutations: a definition table, reader index or
-    // citation order whose clear() keeps what it holds, or a reset that
-    // keeps the settled text segments.
+    // stands where the first text's block read the label defined late.
+    // Mutations: a definition table, reader index or citation order whose
+    // clear() keeps what it holds, or a reset that keeps the settled text
+    // segments.
     const String first =
         'Cite[^n] and [a].\n\nUse [b].\n\n*[K]: Key\n\nK here\n\n'
         '[a]: /a\n\n[^n]: note\n\nEnd one.\n\nEnd two.\n\nEnd three.\n';
