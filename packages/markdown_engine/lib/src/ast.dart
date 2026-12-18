@@ -141,6 +141,32 @@ List<T> _toUniformFrozenList<T>(List<T> list, List<T> emptyView) {
   return UnmodifiableListView<T>(List<T>.of(list, growable: false));
 }
 
+/// A fresh growable list of [list]'s elements from [start] to [end] (the
+/// list's end when null), read by index: a frozen list is a view, whose
+/// `sublist` and spread copy through an iterator.
+List<T> copyListRange<T>(List<T> list, int start, [int? end]) {
+  final int stop = end ?? list.length;
+  if (stop <= start) {
+    return <T>[];
+  }
+  final List<T> out = List<T>.filled(stop - start, list[start], growable: true);
+  for (int i = start + 1; i < stop; i++) {
+    out[i - start] = list[i];
+  }
+  return out;
+}
+
+/// A fresh growable list of [list]'s elements, read by index, followed by
+/// [last].
+List<T> copyListAdding<T>(List<T> list, T last) {
+  final int n = list.length;
+  final List<T> out = List<T>.filled(n + 1, last, growable: true);
+  for (int i = 0; i < n; i++) {
+    out[i] = list[i];
+  }
+  return out;
+}
+
 /// Freezes a freshly created, non-escaped [list] into an immutable [List] with
 /// minimal allocation overhead.
 List<T> freezeFreshList<T>(List<T> list) {

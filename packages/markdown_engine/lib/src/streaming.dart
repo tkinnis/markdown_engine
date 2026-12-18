@@ -1443,10 +1443,9 @@ final class StreamingMarkdownController {
       start: _openListStart,
       tight: _openListPrefixTight && tailList.tight,
       delimiter: _openListDelimiter,
-      items: freezeFreshList(<ListItemNode>[
-        ..._openListItems,
-        ...rawListItems(tailList),
-      ]),
+      items: freezeFreshList(
+        _joinedItems(_openListItems, rawListItems(tailList)),
+      ),
       span: createUncheckedSpan(
         startOffset: _openListSpanStartOffset,
         endOffset: tailList.span.endOffset,
@@ -1454,6 +1453,29 @@ final class StreamingMarkdownController {
         endLine: tailList.span.endLine,
       ),
     );
+  }
+
+  /// A fresh list of [frozen] followed by [tail], read by index.
+  static List<ListItemNode> _joinedItems(
+    List<ListItemNode> frozen,
+    List<ListItemNode> tail,
+  ) {
+    final int n = frozen.length;
+    final int m = tail.length;
+    if (n + m == 0) {
+      return <ListItemNode>[];
+    }
+    final List<ListItemNode> out = List<ListItemNode>.filled(
+      n + m,
+      n > 0 ? frozen[0] : tail[0],
+    );
+    for (int i = 1; i < n; i++) {
+      out[i] = frozen[i];
+    }
+    for (int j = 0; j < m; j++) {
+      out[n + j] = tail[j];
+    }
+    return out;
   }
 
   /// Single owner for publishing an active open list into [_activeBlocks].
@@ -1491,10 +1513,7 @@ final class StreamingMarkdownController {
     );
     _activeBlocks = (trailingBlocks == null || trailingBlocks.length <= 1)
         ? freezeFreshList(<MarkdownBlockNode>[merged])
-        : freezeFreshList(<MarkdownBlockNode>[
-            merged,
-            ...trailingBlocks.sublist(1),
-          ]);
+        : freezeFreshList(copyListRange(trailingBlocks, 0)..[0] = merged);
   }
 
   @pragma('vm:prefer-inline')
@@ -1754,9 +1773,7 @@ final class StreamingMarkdownController {
     if (prevItemChildren.length == 1) {
       nextItemChildren = freezeFreshList(<MarkdownBlockNode>[nextPara]);
     } else {
-      final List<MarkdownBlockNode> copied = List<MarkdownBlockNode>.of(
-        prevItemChildren,
-      );
+      final List<MarkdownBlockNode> copied = prevItemChildren.toList();
       copied[copied.length - 1] = nextPara;
       nextItemChildren = freezeFreshList(copied);
     }
@@ -1775,7 +1792,7 @@ final class StreamingMarkdownController {
     if (prevTailItems.length == 1) {
       nextTailItems = freezeFreshList(<ListItemNode>[nextLastItem]);
     } else {
-      final List<ListItemNode> copied = List<ListItemNode>.of(prevTailItems);
+      final List<ListItemNode> copied = prevTailItems.toList();
       copied[copied.length - 1] = nextLastItem;
       nextTailItems = freezeFreshList(copied);
     }
@@ -1860,7 +1877,7 @@ final class StreamingMarkdownController {
         _publishFastTable(
           prevTable,
           alignments,
-          freezeFreshList(<List<TableCellNode>>[...prevRows, builtRow]),
+          freezeFreshList(copyListAdding(prevRows, builtRow)),
           newSpan,
         );
         return true;
@@ -1890,7 +1907,7 @@ final class StreamingMarkdownController {
         _publishFastTable(
           prevTable,
           alignments,
-          freezeFreshList(<List<TableCellNode>>[...prevRows, builtRow]),
+          freezeFreshList(copyListAdding(prevRows, builtRow)),
           newSpan,
         );
         return true;
@@ -1911,9 +1928,7 @@ final class StreamingMarkdownController {
         startLine: prevTable.span.startLine,
         endLine: prevTable.span.endLine,
       );
-      final List<List<TableCellNode>> nextRows = List<List<TableCellNode>>.of(
-        prevRows,
-      );
+      final List<List<TableCellNode>> nextRows = prevRows.toList();
       final List<TableCellNode> builtRow = _resolveFastTableRow(
         nextTail,
         _fastTableLastLineStart,
@@ -1956,9 +1971,7 @@ final class StreamingMarkdownController {
           newSpan.endLine,
         );
         _syncActiveUndefinedFootnotesFrom(_tailOffset + prevRowStart);
-        final List<List<TableCellNode>> copied = List<List<TableCellNode>>.of(
-          prevRows,
-        );
+        final List<List<TableCellNode>> copied = prevRows.toList();
         copied[copied.length - 1] = builtRow;
         nextRows = freezeFreshList(copied);
       }
@@ -1992,10 +2005,7 @@ final class StreamingMarkdownController {
         newSpan.endLine,
       );
       _syncActiveUndefinedFootnotesFrom(_tailOffset + nlPos + 1);
-      nextRows = freezeFreshList(<List<TableCellNode>>[
-        ...prevRows,
-        newBuiltRow,
-      ]);
+      nextRows = freezeFreshList(copyListAdding(prevRows, newBuiltRow));
     } else {
       final List<TableCellNode> updatedLastRow = _resolveFastTableRow(
         nextTail,
@@ -2452,7 +2462,7 @@ final class StreamingMarkdownController {
       if (keep == prev.length) {
         return;
       }
-      _activeUndefinedFootnotes = freezeFreshList(prev.sublist(0, keep));
+      _activeUndefinedFootnotes = freezeFreshList(copyListRange(prev, 0, keep));
       return;
     }
     final List<MarkdownFootnoteReference> merged = <MarkdownFootnoteReference>[
@@ -4999,7 +5009,7 @@ final class StreamingMarkdownController {
       final List<ListItemNode> rawTail = rawListItems(tailList);
       _publishActiveOpenList(
         tailItems: newlyFrozen > 0
-            ? freezeFreshList(rawTail.sublist(newlyFrozen))
+            ? freezeFreshList(copyListRange(rawTail, newlyFrozen))
             : rawTail,
         tailTight: tailList.tight,
         endOffset: tailList.span.endOffset,
@@ -5025,7 +5035,7 @@ final class StreamingMarkdownController {
         }
         _activeUndefinedFootnotes = firstActive >= tailUndefined.length
             ? const <MarkdownFootnoteReference>[]
-            : freezeFreshList(tailUndefined.sublist(firstActive));
+            : freezeFreshList(copyListRange(tailUndefined, firstActive));
       }
     }
 
@@ -5769,7 +5779,7 @@ final class StreamingMarkdownController {
           ? emptyFrozenBlockList
           : m - bestCount == 1
           ? freezeFreshList(<MarkdownBlockNode>[tailBlocks[bestCount]])
-          : freezeFreshList(tailBlocks.sublist(bestCount));
+          : freezeFreshList(copyListRange(tailBlocks, bestCount));
     } else {
       _activeBlocks = tailBlocks;
     }
