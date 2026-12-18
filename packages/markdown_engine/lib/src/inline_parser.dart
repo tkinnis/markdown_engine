@@ -752,6 +752,32 @@ final class ReusableParagraphInlineResolver {
       _resolver._finalizeUndefinedFootnoteRefs();
 }
 
+/// Integers [ReusableBlockInlineResolver.parseStreaming] records per output
+/// block: the inline tokens and expanded bytes used after it, the blocks
+/// opened through the raw block it resolved from, the top-level slots it
+/// uses, and the index of that raw block.
+const int streamBlockRecordStride = 5;
+
+/// Record slot holding the inline tokens used after the block, counted from
+/// the document start.
+const int streamTokensAfterSlot = 0;
+
+/// Record slot holding the expanded bytes used after the block, counted
+/// from the document start.
+const int streamBytesAfterSlot = 1;
+
+/// Record slot holding the blocks `MarkdownBudgets.maxBlocks` counts
+/// through the raw block the block resolved from, counted from the
+/// document start.
+const int streamBlocksOpenedSlot = 2;
+
+/// Record slot holding the top-level slots the block uses: the raw block's
+/// on the last block it resolved into, and none on the blocks before it.
+const int streamTopSlotsSlot = 3;
+
+/// Record slot holding the index of the raw block the block resolved from.
+const int streamRawBlockSlot = 4;
+
 /// Reusable document-level inline resolver for streaming active-tail parses,
 /// avoiding re-allocating scanner buffers on every non-paragraph chunk.
 final class ReusableBlockInlineResolver {
@@ -799,11 +825,20 @@ final class ReusableBlockInlineResolver {
   Int32List _itemAfterScratch = Int32List(64);
 
   /// Streaming: as [parse] for a definition-free recording slice. Fills the
-  /// slice's boundary records as a full parse does, writes the inline tokens
-  /// and expanded bytes used after each top-level block into [after] (two ints
-  /// per block; grown when short and returned), and, when [trailingListMeta] is
-  /// provided, attaches per-item token and byte totals onto that exact trailing
-  /// [RawList].
+  /// slice's boundary records as a full parse does, writes a record of
+  /// [streamBlockRecordStride] integers for each top-level block of the
+  /// result into [after] (grown when short and returned), and, when
+  /// [trailingListMeta] is provided, attaches per-item token and byte totals
+  /// onto that exact trailing [RawList].
+  ///
+  /// A raw block resolves into one block, or, when a paragraph or heading
+  /// splits at a raw block element under `resolveHtml`, into several. Each
+  /// record names the raw block its block came from and carries that raw
+  /// block's use from [blockUse] (the block parser's two integers per raw
+  /// block, `lastBlockUse`; zeros when `null`): the blocks opened through
+  /// it on every block it resolved into, and its top-level slots on the
+  /// last of them alone, so a prefix of the result that ends at a raw
+  /// block's last block sums to what the raw blocks in it used.
   ///
   /// [tokensBefore] and [bytesBefore] are the inline tokens and expanded
   /// bytes the document used before the slice, so `maxTokens` and
@@ -813,6 +848,7 @@ final class ReusableBlockInlineResolver {
   (Phase2Result, Int32List) parseStreaming(
     Phase1Result phase1,
     Int32List after, {
+    Int32List? blockUse,
     TrailingListMeta? trailingListMeta,
     List<String>? seedHeadingTexts,
     int seedHeadingCount = 0,
@@ -834,7 +870,10 @@ final class ReusableBlockInlineResolver {
     lastBytesStart = r._expandedOutputBytes;
     final List<RawBlock> raw = phase1.blocks;
     final int len = raw.length;
-    Int32List a = after.length >= len * 2 ? after : Int32List(len * 2 + 64);
+    const int stride = streamBlockRecordStride;
+    Int32List a = after.length >= len * stride
+        ? after
+        : Int32List((len + 64) * stride);
     final Int32List? records = phase1.boundaryRecords;
     final int end = phase1.boundaryRecordCount * boundaryRecordStride;
     int slot = 0;
@@ -842,6 +881,7 @@ final class ReusableBlockInlineResolver {
     final List<MarkdownBlockNode> out = <MarkdownBlockNode>[];
     for (int i = 0; i < len; i++) {
       final RawBlock b = raw[i];
+      final int from = out.length;
       if (nextOffset < b.span.endOffset) {
         slot = r._fillRecordsBefore(
           records!,
@@ -906,17 +946,16 @@ final class ReusableBlockInlineResolver {
         final List<MarkdownBlockNode>? split = r._sc.pendingSplitBlocks;
         if (split != null) {
           r._sc.pendingSplitBlocks = null;
-          a = _recordSplitBlocks(out, split, a, len - i - 1);
-          continue;
+          out.addAll(split);
+          a = _roomAfterSplit(a, from, out.length, len - i - 1);
+        } else {
+          out.add(r._finishTopLevel(b, resolved));
         }
-        out.add(r._finishTopLevel(b, resolved));
       }
       // Until a block splits, the output holds one block for each raw block
       // and [a] has room for all of them; a split grows [a] for the blocks
       // still to come.
-      final int k = out.length - 1;
-      a[2 * k] = r._totalTokens;
-      a[2 * k + 1] = r._expandedOutputBytes;
+      _recordRawBlock(a, from, out.length, i, blockUse);
     }
     if (records != null) {
       r._fillRemainingRecords(records, slot, end, out.length);
@@ -938,31 +977,48 @@ final class ReusableBlockInlineResolver {
     );
   }
 
-  /// Adds the blocks [split] of a raw block that split to [out], records the
-  /// inline tokens and expanded bytes used after each of them in [after],
-  /// and returns [after], grown when it has no room for them and for the
-  /// [rawBlocksLeft] blocks after them, one each until another split.
+  /// Returns [after], or a copy of its first [from] records grown when it
+  /// has no room for the [to] blocks of the output after a raw block split
+  /// and for the [rawBlocksLeft] raw blocks after it, one block each until
+  /// another split.
   @pragma('vm:never-inline')
-  Int32List _recordSplitBlocks(
-    List<MarkdownBlockNode> out,
-    List<MarkdownBlockNode> split,
+  static Int32List _roomAfterSplit(
     Int32List after,
+    int from,
+    int to,
     int rawBlocksLeft,
   ) {
-    final int from = out.length;
-    out.addAll(split);
-    Int32List a = after;
-    final int needed = 2 * (out.length + rawBlocksLeft);
-    if (a.length < needed) {
-      a = Int32List(needed + 64)..setRange(0, 2 * from, after);
+    const int stride = streamBlockRecordStride;
+    final int needed = stride * (to + rawBlocksLeft);
+    if (after.length >= needed) {
+      return after;
     }
+    return Int32List(needed + 64 * stride)..setRange(0, stride * from, after);
+  }
+
+  /// Writes the records of the blocks `[from, to)` of the output, which raw
+  /// block [rawIndex] resolved into, into [after] (see [parseStreaming]).
+  @pragma('vm:prefer-inline')
+  void _recordRawBlock(
+    Int32List after,
+    int from,
+    int to,
+    int rawIndex,
+    Int32List? blockUse,
+  ) {
+    const int stride = streamBlockRecordStride;
     final int tokens = _resolver._totalTokens;
     final int bytes = _resolver._expandedOutputBytes;
-    for (int k = from; k < out.length; k++) {
-      a[2 * k] = tokens;
-      a[2 * k + 1] = bytes;
+    final int opened = blockUse == null ? 0 : blockUse[2 * rawIndex];
+    final int slots = blockUse == null ? 0 : blockUse[2 * rawIndex + 1];
+    for (int k = from; k < to; k++) {
+      final int at = stride * k;
+      after[at + streamTokensAfterSlot] = tokens;
+      after[at + streamBytesAfterSlot] = bytes;
+      after[at + streamBlocksOpenedSlot] = opened;
+      after[at + streamTopSlotsSlot] = k == to - 1 ? slots : 0;
+      after[at + streamRawBlockSlot] = rawIndex;
     }
-    return a;
   }
 
   /// Whether any unmatched footnote reference was collected since the last

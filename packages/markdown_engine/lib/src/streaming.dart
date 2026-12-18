@@ -511,10 +511,55 @@ final class StreamingMarkdownController {
   /// negative.
   int _tbHorizon = -1;
 
-  /// Inline tokens and expanded bytes, counted from the document start,
-  /// after each top-level block of the last tail parse, two integers per
-  /// block.
-  Int32List _tbAfter = Int32List(128);
+  /// The last tail parse's record of each top-level block of its result,
+  /// [streamBlockRecordStride] integers per block in result order, which
+  /// `ReusableBlockInlineResolver.parseStreaming` writes: the inline tokens
+  /// and expanded bytes used after the block, the blocks opened through and
+  /// the top-level slots used by the raw block it resolved from, and that
+  /// raw block's index. A raw block that splits under `resolveHtml`
+  /// resolves into several blocks, so every reader of a tail block's budget
+  /// use reads it here by the block's index in the result.
+  Int32List _tailRecords = Int32List(64 * streamBlockRecordStride);
+
+  /// Slot [slot] of the record of block [block] of the last tail parse's
+  /// result.
+  @pragma('vm:prefer-inline')
+  int _tailRecord(int block, int slot) =>
+      _tailRecords[streamBlockRecordStride * block + slot];
+
+  /// Whether block [block] of the last tail parse's result of [count]
+  /// blocks is the last one its raw block resolved into: only there does a
+  /// cut leave the raw block whole, and do the settled totals add up to
+  /// what the raw blocks before the cut used.
+  @pragma('vm:prefer-inline')
+  bool _tailBlockEndsRawBlock(int block, int count) =>
+      block + 1 == count ||
+      _tailRecord(block, streamRawBlockSlot) !=
+          _tailRecord(block + 1, streamRawBlockSlot);
+
+  /// Stores the settled metadata of tail block [block], just added to
+  /// [_settledBlocks], from its record.
+  @pragma('vm:prefer-inline')
+  void _storeTailBlockMeta(
+    int block, {
+    required int offsetBefore,
+    required int lineBefore,
+    required int headingsBefore,
+    required bool afterBlankBefore,
+    required bool reopenableAtEnd,
+  }) {
+    _storeSettledMeta(
+      blocksOpened: _tailRecord(block, streamBlocksOpenedSlot),
+      ownTopSlots: _tailRecord(block, streamTopSlotsSlot),
+      tokens: _tailRecord(block, streamTokensAfterSlot),
+      bytes: _tailRecord(block, streamBytesAfterSlot),
+      offsetBefore: offsetBefore,
+      lineBefore: lineBefore,
+      headingsBefore: headingsBefore,
+      afterBlankBefore: afterBlankBefore,
+      reopenableAtEnd: reopenableAtEnd,
+    );
+  }
 
   void _tbReset() {
     _tbN = 0;
@@ -2147,17 +2192,13 @@ final class StreamingMarkdownController {
     }
 
     final Phase2Result phase2 = maybePhase2;
-    final Int32List use = _blockParser.lastBlockUse!;
     for (int k = 0; k < phase2.blocks.length; k++) {
       final MarkdownBlockNode block = k == 0 && _openListItems.isNotEmpty
           ? _materializeMergedOpenList(phase2.blocks[0] as ListNode)
           : phase2.blocks[k];
       _settledBlocks.add(block);
-      _storeSettledMeta(
-        blocksOpened: use[2 * k],
-        ownTopSlots: use[2 * k + 1],
-        tokens: _tbAfter[2 * k],
-        bytes: _tbAfter[2 * k + 1],
+      _storeTailBlockMeta(
+        k,
         offsetBefore: _settledBlocksOffset,
         lineBefore: _settledBlocksLine,
         headingsBefore: _settledHeadingTexts.length,
@@ -2595,9 +2636,10 @@ final class StreamingMarkdownController {
       return (phase1, null);
     }
     final ReusableBlockInlineResolver resolver = _blockInlineResolver;
-    final (Phase2Result phase2, Int32List after) = resolver.parseStreaming(
+    final (Phase2Result phase2, Int32List records) = resolver.parseStreaming(
       phase1,
-      _tbAfter,
+      _tailRecords,
+      blockUse: bp.lastBlockUse,
       trailingListMeta: bp.trailingListMeta,
       seedHeadingTexts:
           slugs && phase1.hasHeading && _settledHeadingTexts.isNotEmpty
@@ -2607,12 +2649,11 @@ final class StreamingMarkdownController {
       tokensBefore: seedTokens,
       bytesBefore: seedBytes,
     );
-    _tbAfter = after;
+    _tailRecords = records;
     assert(() {
-      final Int32List use = bp.lastBlockUse!;
       int ownSlots = 0;
-      for (int k = 0; k < phase1.blocks.length; k++) {
-        ownSlots += use[2 * k + 1];
+      for (int k = 0; k < phase2.blocks.length; k++) {
+        ownSlots += _tailRecord(k, streamTopSlotsSlot);
       }
       _debugBudgetUse = (
         blocksOpened: phase1.totalBlockCount,
@@ -3163,6 +3204,12 @@ final class StreamingMarkdownController {
         break;
       }
 
+      if (!_tailBlockEndsRawBlock(i, m)) {
+        // The raw block goes on past [candidate], so no cut here leaves it
+        // whole; a later block of it may still end at a cut.
+        continue;
+      }
+
       final int localEnd = candidate.span.endOffset - parseStartOff;
       final int localNextStart = nextBlock.span.startOffset - parseStartOff;
       if (candidate is! FrontmatterNode &&
@@ -3257,8 +3304,6 @@ final class StreamingMarkdownController {
     }
 
     if (bestCount > 0) {
-      final Int32List use = bp.lastBlockUse!;
-      final Int32List after = _tbAfter;
       int runningOffset = _settledBlocksOffset;
       int runningLine = _settledBlocksLine;
       bool runningAfterBlank = _settledBlocksAfterBlank;
@@ -3306,11 +3351,8 @@ final class StreamingMarkdownController {
         );
 
         _settledBlocks.add(block);
-        _storeSettledMeta(
-          blocksOpened: use[2 * j],
-          ownTopSlots: use[2 * j + 1],
-          tokens: after[2 * j],
-          bytes: after[2 * j + 1],
+        _storeTailBlockMeta(
+          j,
           offsetBefore: runningOffset,
           lineBefore: runningLine,
           headingsBefore: headingsBefore,

@@ -4,8 +4,9 @@
 // reads it, and it runs under `resolveHtml`, so a resolver whose options
 // leave `resolveHtml` off neither captures around a block nor clears that
 // state at a reset. A streamed slice whose paragraph splits into more
-// blocks than its record buffer has room for records, after each block it
-// holds, the totals after the raw block that block comes from.
+// blocks than its record buffer has room for records, for each block it
+// holds, the raw block that block comes from, the totals after that raw
+// block, and that raw block's block-budget use.
 //
 // Each test names the mutation that fails it.
 import 'dart:typed_data';
@@ -18,7 +19,13 @@ import 'package:markdown_engine/src/inline_parser.dart'
         Phase2Result,
         ReusableBlockInlineResolver,
         ReusableParagraphInlineResolver,
-        countHtmlResolutionStateWrites;
+        countHtmlResolutionStateWrites,
+        streamBlockRecordStride,
+        streamBlocksOpenedSlot,
+        streamBytesAfterSlot,
+        streamRawBlockSlot,
+        streamTokensAfterSlot,
+        streamTopSlotsSlot;
 import 'package:markdown_engine/src/text_source_map.dart' show TextSourceMap;
 import 'package:test/test.dart';
 
@@ -110,7 +117,9 @@ void main() {
     // the record buffer has room for, and forty-two blocks follow it.
     // Mutations: write a split's blocks with no record after them, or grow
     // the buffer for the split's blocks alone (red: records that are not the
-    // totals after the raw block each block comes from, or a range error).
+    // totals after the raw block each block comes from, or a range error);
+    // read a block's use at its index in the result rather than at its raw
+    // block's (red: the blocks after the split, or a range error).
     test('a paragraph that splits into eighty blocks, then forty-two more', () {
       final String split = List<String>.generate(
         40,
@@ -121,14 +130,15 @@ void main() {
           '${List<String>.generate(40, (int i) => 'n$i *a*\n\n').join()}'
           '# Head\n\nTail `c`\n';
       for (final (String name, MarkdownOptions options) in _withResolveHtml) {
-        final Phase1Result phase1 = ReusableNormalizedBlockParser(
-          options,
-        ).parse(doc);
+        final ReusableNormalizedBlockParser parser =
+            ReusableNormalizedBlockParser(options)..streamRecording = true;
+        final Phase1Result phase1 = parser.parse(doc, reportBlockUse: true);
+        final Int32List use = Int32List.fromList(parser.lastBlockUse!);
         final ReusableBlockInlineResolver resolver =
             ReusableBlockInlineResolver(options);
         final List<MarkdownBlockNode> whole = resolver.parse(phase1).blocks;
         final (Phase2Result streamed, Int32List after) = resolver
-            .parseStreaming(phase1, Int32List(0));
+            .parseStreaming(phase1, Int32List(0), blockUse: use);
         expect(streamed.blocks, whole, reason: name);
         expect(whole.length, greaterThan(120), reason: name);
 
@@ -150,14 +160,32 @@ void main() {
               return (prefix.totalTokens, prefix.expandedOutputBytes);
             }(),
         ];
-        for (int k = 0; k < whole.length; k++) {
+        int rawOf(int k) {
           final int start = whole[k].span.startOffset;
           // A split's last, empty paragraph starts at its raw block's end.
-          final int r = rawEnds.indexWhere((int end) => start <= end);
+          return rawEnds.indexWhere((int end) => start <= end);
+        }
+
+        for (int k = 0; k < whole.length; k++) {
+          final int r = rawOf(k);
+          final int at = streamBlockRecordStride * k;
+          final bool endsRaw = k == whole.length - 1 || rawOf(k + 1) != r;
           expect(
-            (after[2 * k], after[2 * k + 1]),
+            (
+              after[at + streamTokensAfterSlot],
+              after[at + streamBytesAfterSlot],
+            ),
             rawTotals[r],
             reason: '$name block $k',
+          );
+          expect(
+            (
+              after[at + streamRawBlockSlot],
+              after[at + streamBlocksOpenedSlot],
+              after[at + streamTopSlotsSlot],
+            ),
+            (r, use[2 * r], endsRaw ? use[2 * r + 1] : 0),
+            reason: '$name block $k use',
           );
         }
       }
