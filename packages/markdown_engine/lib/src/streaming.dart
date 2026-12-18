@@ -247,6 +247,15 @@ int debugStreamingReplacedRuns = 0;
 @visibleForTesting
 int debugStreamingFootnoteBodiesResolved = 0;
 
+/// Definition steps `StreamingMarkdownController` took since the last
+/// [debugResetStreamingCounters]: each replacement of its provisional
+/// definitions after a tail parse, each footnote section it resolved, each
+/// fast path it resolved against its definition tables, and the first copy
+/// of its text below the tail. Counted only while asserts are enabled.
+/// Package-internal.
+@visibleForTesting
+int debugStreamingDefinitionSteps = 0;
+
 /// Sets every streaming debug counter to 0.
 @visibleForTesting
 void debugResetStreamingCounters() {
@@ -256,6 +265,7 @@ void debugResetStreamingCounters() {
   debugStreamingKeptRuns = 0;
   debugStreamingReplacedRuns = 0;
   debugStreamingFootnoteBodiesResolved = 0;
+  debugStreamingDefinitionSteps = 0;
   debugStreamingTailParses = 0;
   debugStreamingFullParses = 0;
   debugStreamingRestarts = 0;
@@ -289,6 +299,18 @@ String? debugStreamingNormalizedText(StreamingMarkdownController controller) {
   return '${source.substring(0, tailOffset)}${controller._tail}$dead';
 }
 
+/// The code units the strings of [controller]'s settled segments hold:
+/// none until a definition change first reads the settled text, and then at
+/// most twice the length of the text they hold. Package-internal.
+@visibleForTesting
+int debugStreamingSettledTextHeld(StreamingMarkdownController controller) {
+  int held = 0;
+  for (final String segment in controller._segments) {
+    held += segment.length;
+  }
+  return held;
+}
+
 /// The logs of what [controller]'s resolutions read from the definition
 /// tables: one per settled block, then one per resolution the frozen
 /// open-list items froze from, then one per raw block of the last tail
@@ -298,6 +320,12 @@ List<List<ResolutionLogEntry>?> debugStreamingResolutionLogs(
   StreamingMarkdownController controller,
 ) => <List<ResolutionLogEntry>?>[
   ...controller._settledLogs,
+  for (
+    int i = controller._settledLogs.length;
+    i < controller._settledBlocks.length;
+    i++
+  )
+    null,
   ...controller._frozenLogs,
   ...controller._tailLogs,
 ];
@@ -351,7 +379,8 @@ final class StreamingMarkdownController {
   StreamingMarkdownController({
     this.engine = const MarkdownEngine(),
     MarkdownOptions? options,
-  }) : _options = options {
+  }) : _options = options,
+       _budget = _budgetPrefixFor(options ?? engine.defaultOptions) {
     _currentDocument = createFrozenDocument(
       source: '',
       options: effectiveOptions,
@@ -362,6 +391,14 @@ final class StreamingMarkdownController {
       normalizedSource: '',
       html: '',
       omittedFrom: null,
+    );
+  }
+
+  static StreamBudgetPrefix _budgetPrefixFor(MarkdownOptions options) {
+    final MarkdownBudgets budgets = options.effectiveBudgets;
+    return StreamBudgetPrefix(
+      maxTokens: budgets.maxTokens,
+      maxOutputBytes: budgets.maxOutputBytes,
     );
   }
 
@@ -596,10 +633,7 @@ final class StreamingMarkdownController {
   /// totals before any settled block, and the settled blocks whose
   /// resolution refused an expansion or stopped on tokens, in step with
   /// [_settledBlocks].
-  late final StreamBudgetPrefix _budget = StreamBudgetPrefix(
-    maxTokens: effectiveOptions.effectiveBudgets.maxTokens,
-    maxOutputBytes: effectiveOptions.effectiveBudgets.maxOutputBytes,
-  );
+  final StreamBudgetPrefix _budget;
 
   /// Whether the resolution of the open list some frozen items froze from
   /// refused an expansion or stopped on tokens.
@@ -634,6 +668,8 @@ final class StreamingMarkdownController {
   /// The log of each settled block's resolution, by index: the log of the
   /// raw block it is the first block of, or null for a block that read
   /// nothing or that resolved from the raw block of the block before it.
+  /// It ends after the last block that read something, so a stream whose
+  /// blocks read nothing keeps it empty; a block past its end read nothing.
   /// Truncated with `_settledBlocks`.
   final List<List<ResolutionLogEntry>?> _settledLogs =
       <List<ResolutionLogEntry>?>[];
@@ -669,21 +705,101 @@ final class StreamingMarkdownController {
   /// block of its Phase 1 ([ReusableBlockInlineResolver.lastLogs]).
   List<List<ResolutionLogEntry>?> _tailLogs =
       const <List<ResolutionLogEntry>?>[];
-  Int32List _tailUse = Int32List(0);
+  Int32List _tailUse = _noTailUse;
 
-  /// The normalized text below [_settledBlocksOffset], one segment per
-  /// settle, each starting at the offset of the same index in
-  /// [_segmentStarts].
+  /// Whether a unit of the last resolution of the tail read a label or
+  /// noted a flag ([ReusableBlockInlineResolver.lastUnitsNoted]): while it
+  /// is `false`, every unit's log is null and its flags are clear.
+  bool _tailNoted = false;
+
+  static final Int32List _noTailUse = Int32List(0);
+
+  /// The normalized text below [_settledBlocksOffset] once
+  /// [_segmentsKept]: one segment per settle (two when the settle took
+  /// frozen open-list items), each starting at the offset of the same index
+  /// in [_segmentStarts] and holding the number of code units of the same
+  /// index in [_segmentLengths] from the start of its string.
+  ///
+  /// A settle that leaves no more text in the tail than it settles keeps
+  /// the tail parse's string whole as its segment instead of copying the
+  /// settled part, so a segment's string is at most twice its length;
+  /// [_segmentText] gives the segment alone.
   final List<String> _segments = <String>[];
   final List<int> _segmentStarts = <int>[];
+  final List<int> _segmentLengths = <int>[];
+
+  /// Whether [_segments] and [_frozenPieces] hold the text below
+  /// [_tailOffset]. That text is read when a definition change resolves
+  /// settled output again, and rarely otherwise, so a stream keeps none of
+  /// it until the first read ([_keepSegments]), and a stream that never
+  /// reads it copies none of its text.
+  bool _segmentsKept = false;
+
+  /// Makes [_segments] and [_frozenPieces] hold the text below
+  /// [_tailOffset]: the first call since the stream started fills one
+  /// settled segment and the frozen items' piece from the normalized
+  /// buffer, and each settle and freeze after it adds its own.
+  void _keepSegments() {
+    if (_segmentsKept) {
+      return;
+    }
+    assert(() {
+      debugStreamingDefinitionSteps++;
+      return true;
+    }());
+    _segmentsKept = true;
+    assert(
+      _segments.isEmpty && _frozenPieces.isEmpty,
+      'text kept before the first read',
+    );
+    final int end = _settledBlocksOffset;
+    final int frozenEnd = _openListItems.isEmpty ? end : _openListTailOffset;
+    if (frozenEnd == 0) {
+      return;
+    }
+    final String text = _normalizedBuffer();
+    if (end > 0) {
+      _addSegment(0, text.substring(0, end), end);
+    }
+    if (frozenEnd > end) {
+      _frozenPieces = <String>[text.substring(end, frozenEnd)];
+    }
+  }
+
+  /// Adds the settled segment of [length] code units of [text] from its
+  /// start, which starts at [start].
+  void _addSegment(int start, String text, int length) {
+    assert(length > 0 && length <= text.length);
+    assert(
+      _segmentStarts.isEmpty ||
+          _segmentStarts.last + _segmentLengths.last == start,
+      'settled segments are contiguous',
+    );
+    _segmentStarts.add(start);
+    _segments.add(text);
+    _segmentLengths.add(length);
+  }
+
+  /// The text of settled segment [s] alone, its string cut to its length
+  /// when it holds more.
+  String _segmentText(int s) {
+    final String text = _segments[s];
+    final int length = _segmentLengths[s];
+    if (text.length == length) {
+      return text;
+    }
+    return _segments[s] = text.substring(0, length);
+  }
 
   /// The normalized text of the frozen open-list items, from
-  /// [_settledBlocksOffset] to [_openListTailOffset], one piece per append
-  /// that froze items, joined when read ([_frozenText]).
+  /// [_settledBlocksOffset] to [_openListTailOffset], once [_segmentsKept]:
+  /// one piece per append that froze items, joined when read
+  /// ([_frozenText]).
   List<String> _frozenPieces = <String>[];
 
-  /// [_frozenPieces] joined.
+  /// [_frozenPieces] joined, kept from this first read on.
   String get _frozenText {
+    _keepSegments();
     final List<String> pieces = _frozenPieces;
     if (pieces.isEmpty) {
       return '';
@@ -785,6 +901,11 @@ final class StreamingMarkdownController {
   Int32List _tb = Int32List(boundaryRecordStride * 64);
   int _tbN = 0;
 
+  /// Whether a settled run was resolved again in place since [_tb] was
+  /// last emptied, which can move the budget totals before the blocks
+  /// after it that records taken earlier carry ([_tbWriteBudgetTotals]).
+  bool _tbTotalsMoved = false;
+
   /// Whether the settled prefix's table is exact. Once cleared, it stays
   /// cleared until `_clearParsingState`, and [finish] attaches no table.
   bool _tbValid = true;
@@ -856,6 +977,7 @@ final class StreamingMarkdownController {
 
   void _tbReset() {
     _tbN = 0;
+    _tbTotalsMoved = false;
     _tbValid = !_tbReplaced;
     _tbHorizon = -1;
   }
@@ -980,13 +1102,25 @@ final class StreamingMarkdownController {
 
   /// The inline tokens the settled blocks and the frozen open-list items
   /// used: what the tail counts from.
-  int get _tokensBeforeTail =>
-      _tokensBefore(_settledBlocks.length) + _frozenTokens;
+  @pragma('vm:prefer-inline')
+  int get _tokensBeforeTail {
+    assert(
+      _settledBlocks.length == _budget.length,
+      'the budget is not in step',
+    );
+    return _budget.totalTokens + _frozenTokens;
+  }
 
   /// The expanded bytes the settled blocks and the frozen open-list items
   /// used: what the tail counts from.
-  int get _bytesBeforeTail =>
-      _bytesBefore(_settledBlocks.length) + _frozenBytes;
+  @pragma('vm:prefer-inline')
+  int get _bytesBeforeTail {
+    assert(
+      _settledBlocks.length == _budget.length,
+      'the budget is not in step',
+    );
+    return _budget.totalBytes + _frozenBytes;
+  }
 
   @pragma('vm:prefer-inline')
   bool _isReopenableAtEnd(int index) =>
@@ -1458,7 +1592,9 @@ final class StreamingMarkdownController {
       startLine: prevPara.span.startLine,
       endLine: prevPara.span.endLine,
     );
-    final StreamTailDefinitions? definitions = _fastTailDefinitions();
+    final StreamTailDefinitions? definitions = _definitions.isEmpty
+        ? null
+        : _fastTailDefinitions();
     _activeBlocks = freezeFreshList(<MarkdownBlockNode>[
       createFrozenParagraphNode(
         blockId: prevPara.blockId,
@@ -1467,23 +1603,32 @@ final class StreamingMarkdownController {
           newSpan,
           contentStart: _tailOffset + _fastParaRawStart,
           definitions: definitions,
+          // Without definitions the tail's logs come from its next tail
+          // parse, which every settle follows.
+          record: definitions != null,
         ),
         span: newSpan,
       ),
     ]);
-    _takeFastTailResolution(definitions);
+    if (definitions != null) {
+      _takeFastTailResolution();
+    }
     _syncActiveUndefinedFootnotesFrom(0);
     return true;
   }
 
   /// The tables and totals a fast path resolves the tail's one paragraph
-  /// with, the tail's earlier citations taken out of [_citations]: null
-  /// while the stream holds no definition, when the paragraph resolves with
-  /// none and fresh totals inside the budgets [_hasSafeFastBudgets] checks.
-  StreamTailDefinitions? _fastTailDefinitions() {
-    if (_definitions.isEmpty) {
-      return null;
-    }
+  /// with once the stream holds a definition, the tail's earlier citations
+  /// taken out of [_citations]. Without one the paragraph resolves with no
+  /// definition and fresh totals inside the budgets [_hasSafeFastBudgets]
+  /// checks.
+  @pragma('vm:never-inline')
+  StreamTailDefinitions _fastTailDefinitions() {
+    assert(() {
+      debugStreamingDefinitionSteps++;
+      return true;
+    }());
+    assert(!_definitions.isEmpty);
     _removeCitations(_tailCitations);
     _tailCitations = <_Citation>[];
     return StreamTailDefinitions(
@@ -1496,16 +1641,15 @@ final class StreamingMarkdownController {
     );
   }
 
-  /// Takes what a fast path's resolution with [definitions] registered and
-  /// used: its citations, which become the tail's, and the main body's
-  /// totals.
-  void _takeFastTailResolution(StreamTailDefinitions? definitions) {
-    if (definitions == null) {
-      return;
-    }
+  /// Takes what a fast path's resolution with [_fastTailDefinitions]
+  /// registered and used: its citations, which become the tail's, and the
+  /// main body's totals.
+  @pragma('vm:never-inline')
+  void _takeFastTailResolution() {
     final ReusableBlockInlineResolver resolver = _blockInlineResolver;
     _tailLogs = resolver.lastLogs;
     _tailUse = resolver.lastInlineUse;
+    _tailNoted = resolver.lastUnitsNoted;
     _collectCitations(_tailLogs, _tailCitations);
     _mainTokens = resolver.lastTotalTokens;
     _mainBytes = resolver.lastExpandedOutputBytes;
@@ -1535,7 +1679,9 @@ final class StreamingMarkdownController {
       startLine: prevPara.span.startLine,
       endLine: prevPara.span.endLine,
     );
-    final StreamTailDefinitions? definitions = _fastTailDefinitions();
+    final StreamTailDefinitions? definitions = _definitions.isEmpty
+        ? null
+        : _fastTailDefinitions();
     final ParagraphNode nextPara = createFrozenParagraphNode(
       blockId: prevPara.blockId,
       children: _blockInlineResolver.parseParagraph(
@@ -1543,10 +1689,13 @@ final class StreamingMarkdownController {
         newParaSpan,
         contentStart: _tailOffset + _fastParaRawStart,
         definitions: definitions,
+        record: definitions != null,
       ),
       span: newParaSpan,
     );
-    _takeFastTailResolution(definitions);
+    if (definitions != null) {
+      _takeFastTailResolution();
+    }
     _syncActiveUndefinedFootnotesFrom(0);
     _activeBlocks = freezeFreshList(<MarkdownBlockNode>[
       createFrozenBlockQuoteNode(
@@ -1594,6 +1743,9 @@ final class StreamingMarkdownController {
         rawText,
         newParaSpan,
         contentStart: _tailOffset + _fastParaRawStart,
+        // A stream without definitions keeps no log of a fast path's
+        // resolution; the tail's next parse records it.
+        record: false,
       ),
       span: newParaSpan,
     );
@@ -1906,12 +2058,20 @@ final class StreamingMarkdownController {
       sourceMap: null,
       sourceBase: tailOffset,
     );
+    assert(
+      _definitions.isEmpty,
+      'a table resolves row by row only in a tail parse once the stream '
+      'holds a definition',
+    );
     return _blockInlineResolver.resolveTableRow(
       cells,
       alignments,
       line: line,
       cellSources: cellSources,
       reset: reset,
+      // A stream without definitions keeps no log of a fast path's
+      // resolution; the tail's next parse records it.
+      record: false,
     );
   }
 
@@ -2335,7 +2495,34 @@ final class StreamingMarkdownController {
   }
 
   void _publishTailDocument(MarkdownOptions opts) {
-    _resolveFootnotes(opts);
+    if (_footnoteResult == null && _definitions.isEmpty) {
+      // No footnote section, no definition and no body reference: what
+      // [_publishDefinitionsDocument] adds is empty.
+      assert(_footnoteInputs == null && _footnoteBodies.isEmpty);
+      _publishedActive = _activeBlocks;
+      _currentDocument = createStreamingDocument(
+        sourceChunks: _rawChunks,
+        sourceChunkCount: _rawChunks.length,
+        sourceLength: _rawLength,
+        options: opts,
+        blocks: _buildAllBlocks(),
+        frontmatter: _frontmatter,
+        hasBlocks: _settledBlocks.isNotEmpty || _activeBlocks.isNotEmpty,
+        undefinedFootnoteReferences: _buildStreamingUndefinedFootnotes(),
+        omittedRest: _publishedOmittedRest(),
+      );
+      return;
+    }
+    _publishDefinitionsDocument(opts);
+  }
+
+  /// [_publishTailDocument] once the stream holds a definition or resolved
+  /// a footnote section: the section, the tables and the bodies'
+  /// undefined references join the document.
+  @pragma('vm:never-inline')
+  void _publishDefinitionsDocument(MarkdownOptions opts) {
+    _resolveFootnoteSection(opts);
+    final bool definitions = !_definitions.isEmpty;
     _currentDocument = createStreamingDocument(
       sourceChunks: _rawChunks,
       sourceChunkCount: _rawChunks.length,
@@ -2348,12 +2535,12 @@ final class StreamingMarkdownController {
       undefinedFootnoteReferences: _withBodyReferences(
         _buildStreamingUndefinedFootnotes(),
       ),
-      linkDefinitions: _definitions.isEmpty
-          ? const <String, MarkdownLinkDefinition>{}
-          : _definitions.linkDefinitions,
-      abbreviations: _definitions.isEmpty
-          ? const <String, String>{}
-          : _definitions.abbreviations,
+      linkDefinitions: definitions
+          ? _definitions.linkDefinitions
+          : const <String, MarkdownLinkDefinition>{},
+      abbreviations: definitions
+          ? _definitions.abbreviations
+          : const <String, String>{},
       omittedRest: _publishedOmittedRest(),
     );
   }
@@ -2365,15 +2552,23 @@ final class StreamingMarkdownController {
   /// [mainRefs], the main body's undefined footnote references, joined in
   /// source order with those of the footnote bodies [_resolveFootnotes]
   /// resolved.
+  @pragma('vm:prefer-inline')
   List<MarkdownFootnoteReference> _withBodyReferences(
     List<MarkdownFootnoteReference> mainRefs,
   ) {
-    final List<MarkdownFootnoteReference> bodyRefs =
-        _footnoteResult?.undefinedFootnoteReferences ??
-        const <MarkdownFootnoteReference>[];
-    if (bodyRefs.isEmpty) {
+    final FootnoteSectionResult? footnotes = _footnoteResult;
+    if (footnotes == null || footnotes.undefinedFootnoteReferences.isEmpty) {
       return mainRefs;
     }
+    return _joinBodyReferences(mainRefs, footnotes.undefinedFootnoteReferences);
+  }
+
+  /// [_withBodyReferences] once a body holds an undefined reference.
+  @pragma('vm:never-inline')
+  List<MarkdownFootnoteReference> _joinBodyReferences(
+    List<MarkdownFootnoteReference> mainRefs,
+    List<MarkdownFootnoteReference> bodyRefs,
+  ) {
     if (mainRefs.isEmpty) {
       return bodyRefs;
     }
@@ -2393,7 +2588,29 @@ final class StreamingMarkdownController {
   /// last result is kept while every input it read is unchanged: the
   /// tables, the main body's totals and the order and reference counts of
   /// the cited keys.
+  ///
+  /// A stream that holds no definition and resolved no section, the common
+  /// case, takes the check here alone.
+  @pragma('vm:prefer-inline')
   void _resolveFootnotes(MarkdownOptions opts) {
+    if (_footnoteResult == null && _definitions.isEmpty) {
+      // What the empty case below leaves holds already: no section, no
+      // inputs and no cached body.
+      assert(_footnoteInputs == null && _footnoteBodies.isEmpty);
+      _publishedActive = _activeBlocks;
+      return;
+    }
+    _resolveFootnoteSection(opts);
+  }
+
+  /// [_resolveFootnotes] once a definition exists or a section was
+  /// resolved.
+  @pragma('vm:never-inline')
+  void _resolveFootnoteSection(MarkdownOptions opts) {
+    assert(() {
+      debugStreamingDefinitionSteps++;
+      return true;
+    }());
     final Map<String, RawFootnoteDef> footnotes = _definitions.isEmpty
         ? const <String, RawFootnoteDef>{}
         : _definitions.footnoteDefinitions;
@@ -2554,6 +2771,7 @@ final class StreamingMarkdownController {
     if (start >= _settledBlocksOffset) {
       return (source: _frozenText, base: _settledBlocksOffset);
     }
+    _keepSegments();
     final int s = _segmentAt(start);
     return (source: _segments[s], base: _segmentStarts[s]);
   }
@@ -2809,12 +3027,14 @@ final class StreamingMarkdownController {
     while (_segmentStarts.isNotEmpty && _segmentStarts.last >= offset) {
       _segmentStarts.removeLast();
       _segments.removeLast();
+      _segmentLengths.removeLast();
     }
     if (_segments.isNotEmpty) {
       final int last = _segments.length - 1;
       final int start = _segmentStarts[last];
-      if (start + _segments[last].length > offset) {
+      if (start + _segmentLengths[last] > offset) {
         _segments[last] = _segments[last].substring(0, offset - start);
+        _segmentLengths[last] = offset - start;
       }
     }
     _tbTruncate(offset);
@@ -2840,15 +3060,19 @@ final class StreamingMarkdownController {
 
   /// The settled normalized text from [offset] to [_settledBlocksOffset].
   String _settledTextFrom(int offset) {
-    if (offset >= _settledBlocksOffset || _segments.isEmpty) {
+    if (offset >= _settledBlocksOffset) {
       return '';
     }
+    _keepSegments();
     final int first = _segmentAt(offset);
     final StringBuffer out = StringBuffer(
-      _segments[first].substring(offset - _segmentStarts[first]),
+      _segments[first].substring(
+        offset - _segmentStarts[first],
+        _segmentLengths[first],
+      ),
     );
     for (int s = first + 1; s < _segments.length; s++) {
-      out.write(_segments[s]);
+      out.write(_segmentText(s));
     }
     return out.toString();
   }
@@ -2865,7 +3089,8 @@ final class StreamingMarkdownController {
     List<List<ResolutionLogEntry>?> logs,
     List<_Citation> out,
   ) {
-    for (final List<ResolutionLogEntry>? log in logs) {
+    for (int i = 0; i < logs.length; i++) {
+      final List<ResolutionLogEntry>? log = logs[i];
       if (log == null) {
         continue;
       }
@@ -2920,7 +3145,14 @@ final class StreamingMarkdownController {
   }
 
   /// Sets the log of settled block [index] ([_settledLogs]).
+  @pragma('vm:prefer-inline')
   void _setSettledLog(int index, List<ResolutionLogEntry>? log) {
+    if (log == null) {
+      if (index < _settledLogs.length) {
+        _settledLogs[index] = null;
+      }
+      return;
+    }
     while (_settledLogs.length < index) {
       _settledLogs.add(null);
     }
@@ -2956,21 +3188,26 @@ final class StreamingMarkdownController {
 
   /// The settled normalized text from [start] to [end].
   String _settledText(int start, int end) {
+    _keepSegments();
     int s = _segmentAt(start);
     int base = _segmentStarts[s];
     String segment = _segments[s];
-    if (end <= base + segment.length) {
+    int length = _segmentLengths[s];
+    if (end <= base + length) {
       return segment.substring(start - base, end - base);
     }
-    final StringBuffer out = StringBuffer(segment.substring(start - base));
+    final StringBuffer out = StringBuffer(
+      segment.substring(start - base, length),
+    );
     for (s++; s < _segments.length; s++) {
       base = _segmentStarts[s];
       segment = _segments[s];
-      if (end <= base + segment.length) {
+      length = _segmentLengths[s];
+      if (end <= base + length) {
         out.write(segment.substring(0, end - base));
         break;
       }
-      out.write(segment);
+      out.write(_segmentText(s));
     }
     return out.toString();
   }
@@ -3289,11 +3526,14 @@ final class StreamingMarkdownController {
   /// Adds to [runs] the first block of each settled run that may apply
   /// abbreviation [key], and returns whether the frozen items may: a run
   /// or the frozen items' text holds the key, or a block whose text
-  /// differs from its source resolves to hold it. A key holds no line
-  /// feed, so no match spans text from two runs.
+  /// differs from its source resolves to hold it: one flagged
+  /// [resolutionDecodedFlag], or one whose source holds a `\|`, the source
+  /// of an unescaped pipe. A key holds no line feed, so no match spans text
+  /// from two runs.
   bool _addAbbreviationCandidates(String key, List<int> runs) {
+    _keepSegments();
     for (int s = 0; s < _segments.length; s++) {
-      final String segment = _segments[s];
+      final String segment = _segmentText(s);
       final int base = _segmentStarts[s];
       int from = 0;
       while (from < segment.length) {
@@ -3306,6 +3546,20 @@ final class StreamingMarkdownController {
         final int next = _offsetBeforeBlock(_runEndBlock(run)) - base;
         from = next > at ? next : at + 1;
       }
+      from = 0;
+      while (from < segment.length) {
+        final int at = _escapedPipeFrom(segment, from);
+        if (at < 0) {
+          break;
+        }
+        final int run = _runStartOf(_blockAt(base + at));
+        final int end = _runEndBlock(run);
+        if (_runTextHolds(run, end, key)) {
+          runs.add(run);
+        }
+        final int next = _offsetBeforeBlock(end) - base;
+        from = next > at ? next : at + 1;
+      }
     }
     bool frozen = false;
     for (final int unit in _readers.decodedUnits) {
@@ -3314,16 +3568,35 @@ final class StreamingMarkdownController {
         continue;
       }
       final int run = _runStartOf(unit);
-      final int end = _runEndBlock(run);
-      for (int b = run; b < end; b++) {
-        if (_settledBlocks[b].toPlainText().contains(key)) {
-          runs.add(run);
-          break;
-        }
+      if (_runTextHolds(run, _runEndBlock(run), key)) {
+        runs.add(run);
       }
     }
-    return frozen || (_openListItems.isNotEmpty && _frozenText.contains(key));
+    if (frozen || _openListItems.isEmpty) {
+      return frozen;
+    }
+    final String frozenText = _frozenText;
+    return frozenText.contains(key) || _escapedPipeFrom(frozenText, 0) >= 0;
   }
+
+  /// Whether a settled block from [run] to [end] resolved to text that
+  /// holds [key].
+  bool _runTextHolds(int run, int end, String key) {
+    for (int b = run; b < end; b++) {
+      if (_settledBlocks[b].toPlainText().contains(key)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// The first offset at or after [from] in [source] of a `\|`, the source
+  /// of an unescaped pipe in resolved text, or -1. A table cell's text drops
+  /// the backslash, so a key holding `|` can match a cell whose source does
+  /// not hold it. A tab's pad never reaches text an abbreviation applies
+  /// to: it survives only in code content.
+  static int _escapedPipeFrom(String source, int from) =>
+      source.indexOf(r'\|', from);
 
   /// Resolves settled run [b0] again on its own, with the seeds a tail parse
   /// starting at it takes and the current definitions, and returns what the
@@ -3700,6 +3973,7 @@ final class StreamingMarkdownController {
       }
       _settledUndefinedFootnotes = refs.isEmpty ? null : refs;
     }
+    _tbTotalsMoved = true;
     return _budget.replaceRun(b0, own, blocks.length);
   }
 
@@ -3707,7 +3981,9 @@ final class StreamingMarkdownController {
   /// record from [_budget]: the totals before the block the record names,
   /// one of the [mainBlocks] blocks of the main body or the end of it. A
   /// settled run resolved again in place moves the totals of the records
-  /// after it, which the settles recorded before.
+  /// after it, which the settles recorded before ([_tbTotalsMoved]); every
+  /// other record carries the totals of the parse that took it, which
+  /// equal these.
   void _tbWriteBudgetTotals(int mainBlocks) {
     for (int q = 0; q < _tbN; q++) {
       final int at = q * boundaryRecordStride;
@@ -3903,7 +4179,9 @@ final class StreamingMarkdownController {
     if (_tbValid && _tbCheck(phase1, phase2, phase2.blocks, parseStartOff)) {
       final int savedN = _tbN;
       _tbTake(phase1, -1, settledBase);
-      _tbWriteBudgetTotals(settledBase + phase2.blocks.length);
+      if (_tbTotalsMoved) {
+        _tbWriteBudgetTotals(settledBase + phase2.blocks.length);
+      }
       totBlocks = phase1.totalBlockCount;
       totTokens = footnoteResult?.totalTokens ?? phase2.totalTokens;
       totBytes =
@@ -4015,17 +4293,33 @@ final class StreamingMarkdownController {
     _definitions.clear();
     _readers.clear();
     _citations.clear();
-    _settledCitations = <_Citation>[];
-    _frozenCitations = <_Citation>[];
-    _tailCitations = <_Citation>[];
-    _frozenLogs = <List<ResolutionLogEntry>?>[];
+    // A list the stream left empty is kept: no other object holds it.
+    if (_settledCitations.isNotEmpty) {
+      _settledCitations = <_Citation>[];
+    }
+    if (_frozenCitations.isNotEmpty) {
+      _frozenCitations = <_Citation>[];
+    }
+    if (_tailCitations.isNotEmpty) {
+      _tailCitations = <_Citation>[];
+    }
+    if (_frozenLogs.isNotEmpty) {
+      _frozenLogs = <List<ResolutionLogEntry>?>[];
+    }
     _frozenDecoded = false;
     _frozenGroups = 0;
     _tailLogs = const <List<ResolutionLogEntry>?>[];
-    _tailUse = Int32List(0);
-    _segments.clear();
-    _segmentStarts.clear();
-    _frozenPieces = <String>[];
+    _tailUse = _noTailUse;
+    _tailNoted = false;
+    if (_segmentsKept) {
+      _segments.clear();
+      _segmentStarts.clear();
+      _segmentLengths.clear();
+      _segmentsKept = false;
+    }
+    if (_frozenPieces.isNotEmpty) {
+      _frozenPieces = <String>[];
+    }
     _textChangedFrom = 0;
     _mainTokens = 0;
     _mainBytes = 0;
@@ -4449,17 +4743,27 @@ final class StreamingMarkdownController {
     if (first is! ListNode || first.tight == _openListTailTight) {
       return false;
     }
-    return _frozenText.contains(
+    return _readFrozenText().contains(
       '<',
       _openListSpanStartOffset - _settledBlocksOffset,
     );
   }
 
+  /// The frozen open-list items' text: [_frozenText] once the stream keeps
+  /// its text below the tail, or else read from the normalized buffer
+  /// without keeping it, so a list's looseness check copies no settled text.
+  String _readFrozenText() => _segmentsKept
+      ? _frozenText
+      : _normalizedBuffer().substring(
+          _settledBlocksOffset,
+          _openListTailOffset,
+        );
+
   /// Joins the frozen open-list items back into the tail, which then starts
   /// where it did before the first of them froze, and takes back the
   /// boundary records their freezing took.
   void _unfreezeOpenList() {
-    final String frozen = _frozenText;
+    final String frozen = _readFrozenText();
     assert(
       frozen ==
           _normalizedBuffer().substring(
@@ -4533,22 +4837,23 @@ final class StreamingMarkdownController {
       looseList: hasOpenList && !_openListPrefixTight,
       keySeed: _definitions.settledIsEmpty ? null : _definitions.keySeed,
     );
-    final StreamDefinitionChanges changes = _definitions.replaceProvisional(
+    final bool changesNothing = _definitions.replacesNothing(
       links: phase1.linkDefinitions,
       footnotes: phase1.footnoteDefinitions,
       abbreviations: bp.lastAbbreviationLog,
-      textChangedFrom: _textChangedFrom,
     );
-    _textChangedFrom = _noTextChange;
-    if (changes.changesAnswers && _resolveReadersAgain(changes)) {
+    if (!changesNothing && _takeTailDefinitions(phase1)) {
       return null;
     }
+    _textChangedFrom = _noTextChange;
     // A run resolved again in place may have changed the totals before the
     // tail.
     final int seedTokens = _tokensBeforeTail;
     final int seedBytes = _bytesBeforeTail;
-    _removeCitations(_tailCitations);
-    _tailCitations = <_Citation>[];
+    if (_tailCitations.isNotEmpty) {
+      _removeCitations(_tailCitations);
+      _tailCitations = <_Citation>[];
+    }
     final bool definitions = !_definitions.isEmpty;
     final ReusableBlockInlineResolver resolver = _blockInlineResolver;
     final (Phase2Result phase2, Int32List records) = resolver.parseStreaming(
@@ -4571,11 +4876,20 @@ final class StreamingMarkdownController {
           : null,
       abbreviationsOverride: definitions ? _definitions.abbreviations : null,
       citations: definitions ? _citations : null,
+      // A settle reads the tail's flags alone; each block's use comes from
+      // the records.
+      unitUse: false,
     );
     _tailRecords = records;
     _tailLogs = resolver.lastLogs;
-    _tailUse = resolver.lastInlineUse;
-    _collectCitations(_tailLogs, _tailCitations);
+    _tailNoted = resolver.lastUnitsNoted;
+    // The tail's flags are all a settle reads of its use, and a tail that
+    // noted none has none to read.
+    _tailUse = _tailNoted ? resolver.lastInlineUse : _noTailUse;
+    if (definitions) {
+      // Only a defined footnote key registers a citation.
+      _collectCitations(_tailLogs, _tailCitations);
+    }
     _mainTokens = phase2.totalTokens;
     _mainBytes = phase2.expandedOutputBytes;
     assert(() {
@@ -4592,6 +4906,25 @@ final class StreamingMarkdownController {
       return true;
     }());
     return (phase1, phase2);
+  }
+
+  /// Makes [phase1]'s definitions the provisional layer and resolves again
+  /// the readers of each answer that changed. Returns whether a settled run
+  /// or frozen item joined the tail, which the caller then parses again.
+  @pragma('vm:never-inline')
+  bool _takeTailDefinitions(Phase1Result phase1) {
+    assert(() {
+      debugStreamingDefinitionSteps++;
+      return true;
+    }());
+    final StreamDefinitionChanges changes = _definitions.replaceProvisional(
+      links: phase1.linkDefinitions,
+      footnotes: phase1.footnoteDefinitions,
+      abbreviations: _blockParser.lastAbbreviationLog,
+      textChangedFrom: _textChangedFrom,
+    );
+    _textChangedFrom = _noTextChange;
+    return changes.changesAnswers && _resolveReadersAgain(changes);
   }
 
   bool _reparseTail(MarkdownOptions opts) {
@@ -5065,12 +5398,14 @@ final class StreamingMarkdownController {
         itemInlineAfter[2 * (k - 1) + 1] - _bytesBefore(_settledBlocks.length);
     _openListTailOffset = rawTail[k].span.startOffset;
     _openListTailLine = rawTail[k].span.startLine;
-    _frozenPieces.add(
-      tailSlice.substring(
-        frozenFrom - parseStartOff,
-        _openListTailOffset - parseStartOff,
-      ),
-    );
+    if (_segmentsKept) {
+      _frozenPieces.add(
+        tailSlice.substring(
+          frozenFrom - parseStartOff,
+          _openListTailOffset - parseStartOff,
+        ),
+      );
+    }
     _definitions.settleThrough(_openListTailOffset);
     _takeTailCitationsBefore(_openListTailOffset, _frozenCitations);
     final int listRaw = _tailRecord(tailBlocks.length - 1, streamRawBlockSlot);
@@ -5262,7 +5597,10 @@ final class StreamingMarkdownController {
       int runningOffset = _settledBlocksOffset;
       int runningLine = _settledBlocksLine;
       bool runningAfterBlank = _settledBlocksAfterBlank;
-      final String frozenText = _frozenText;
+      final String frozenText = _segmentsKept ? _frozenText : '';
+      // A tail whose units read nothing and noted no flag holds no log, no
+      // decoded text and no refusal for a block to take.
+      final bool tailNoted = _tailNoted;
 
       for (int j = 0; j < bestCount; j++) {
         MarkdownBlockNode block = tailBlocks[j];
@@ -5315,11 +5653,17 @@ final class StreamingMarkdownController {
             _recordSettledBlockHeadings(block, opts);
           }
           reopenableAtEnd = !validCut || cutReopenable;
-          if (firstOfRaw) {
-            _readers.record(index, <List<ResolutionLogEntry>?>[
-              _tailLog(raw),
-            ], decoded: _tailDecoded(raw));
-            _setSettledLog(index, _tailLog(raw));
+          if (firstOfRaw && tailNoted) {
+            final List<ResolutionLogEntry>? log = _tailLog(raw);
+            final bool decoded = _tailDecoded(raw);
+            // A block that read nothing and whose text is its source is not
+            // held, as for a later block of the same raw block.
+            if (log != null || decoded) {
+              _readers.record(index, <List<ResolutionLogEntry>?>[
+                log,
+              ], decoded: decoded);
+            }
+            _setSettledLog(index, log);
             refused = _tailRefused(raw);
           } else {
             _setSettledLog(index, null);
@@ -5383,11 +5727,21 @@ final class StreamingMarkdownController {
       final int consumed = bestOffset - parseStartOff;
       _definitions.settleThrough(bestOffset);
       _takeTailCitationsBefore(bestOffset, _settledCitations);
-      final String settledText =
-          '$frozenText${tailSlice.substring(0, consumed > tailLen ? tailLen : consumed)}';
-      if (settledText.isNotEmpty) {
-        _segmentStarts.add(_settledBlocksOffset);
-        _segments.add(settledText);
+      if (frozenText.isNotEmpty) {
+        _addSegment(_settledBlocksOffset, frozenText, frozenText.length);
+      }
+      if (_segmentsKept && consumed > 0) {
+        assert(_settledBlocksOffset + frozenText.length == parseStartOff);
+        final int settledLength = consumed > tailLen ? tailLen : consumed;
+        // The tail's string is kept whole while what it holds past the
+        // settled part does not pass that part in length.
+        _addSegment(
+          parseStartOff,
+          tailLen - settledLength <= settledLength
+              ? tailSlice
+              : tailSlice.substring(0, settledLength),
+          settledLength,
+        );
       }
       _advanceSettledTailState(
         consumed >= tailLen

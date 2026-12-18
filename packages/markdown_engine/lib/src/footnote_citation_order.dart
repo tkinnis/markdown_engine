@@ -143,6 +143,9 @@ final class FootnoteCitationOrder {
 
   /// Forgets every citation.
   void clear() {
+    if (_positions.isEmpty) {
+      return;
+    }
     _positions.clear();
     _firsts.clear();
     _firstKeys.clear();

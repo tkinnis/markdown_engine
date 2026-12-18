@@ -7,6 +7,7 @@
 library;
 
 import 'dart:collection';
+import 'dart:typed_data';
 
 import 'ast.dart' show MarkdownLinkDefinition;
 import 'block_parser.dart' show DefinitionKeySeed, RawFootnoteDef;
@@ -81,7 +82,8 @@ typedef _AbbreviationAnswer = ({String? title, int place});
 
 /// The definitions the last tail parse's Phase 1 reported.
 final class _ProvisionalLayer {
-  _ProvisionalLayer(this.links, this.footnotes, this.abbreviationLog) {
+  _ProvisionalLayer(this.links, this.footnotes, this.abbreviationLog)
+    : isEmpty = links.isEmpty && footnotes.isEmpty && abbreviationLog.isEmpty {
     for (final (String key, String title, int offset) in abbreviationLog) {
       abbreviationFirst.putIfAbsent(key, () => offset);
       abbreviationTitle[key] = title;
@@ -110,8 +112,8 @@ final class _ProvisionalLayer {
   /// The title of each key's last definition.
   final Map<String, String> abbreviationTitle = <String, String>{};
 
-  bool get isEmpty =>
-      links.isEmpty && footnotes.isEmpty && abbreviationLog.isEmpty;
+  /// Whether the layer holds no definition.
+  final bool isEmpty;
 }
 
 /// Every link, footnote and abbreviation definition a stream holds, in two
@@ -176,6 +178,10 @@ final class StreamDefinitionTable {
 
   _ProvisionalLayer _provisional = _ProvisionalLayer.empty;
 
+  /// How many definitions the settled layer holds: its link labels,
+  /// footnote keys and abbreviation log entries.
+  int _settledCount = 0;
+
   /// Where the settled layer ends: every settled definition starts before
   /// it and every provisional one at or after it.
   int _settledThrough = 0;
@@ -194,10 +200,16 @@ final class StreamDefinitionTable {
   int get settledThrough => _settledThrough;
 
   /// Whether the settled layer holds no definition.
-  bool get settledIsEmpty =>
-      _settledLinks.isEmpty &&
-      _settledFootnotes.isEmpty &&
-      _settledAbbreviationLog.isEmpty;
+  bool get settledIsEmpty {
+    assert(
+      _settledCount ==
+          _settledLinks.length +
+              _settledFootnotes.length +
+              _settledAbbreviationLog.length,
+      'the settled count is not the settled layer\'s',
+    );
+    return _settledCount == 0;
+  }
 
   /// Whether the table holds no definition, settled or provisional.
   bool get isEmpty => settledIsEmpty && _provisional.isEmpty;
@@ -355,6 +367,47 @@ final class StreamDefinitionTable {
   /// from the text the last replacement's parse read: a footnote body that
   /// ends at or before it, with the same span as before, is the same body.
   StreamDefinitionChanges replaceProvisional({
+    required Map<String, MarkdownLinkDefinition> links,
+    required Map<String, RawFootnoteDef> footnotes,
+    required List<(String, String, int)> abbreviations,
+    required int textChangedFrom,
+  }) {
+    if (replacesNothing(
+      links: links,
+      footnotes: footnotes,
+      abbreviations: abbreviations,
+    )) {
+      return StreamDefinitionChanges.none;
+    }
+    return _replaceProvisional(
+      links: links,
+      footnotes: footnotes,
+      abbreviations: abbreviations,
+      textChangedFrom: textChangedFrom,
+    );
+  }
+
+  /// Whether [replaceProvisional] with [links], [footnotes] and
+  /// [abbreviations] changes nothing: nothing was or is provisional and no
+  /// settled answer was taken back.
+  @pragma('vm:prefer-inline')
+  bool replacesNothing({
+    required Map<String, MarkdownLinkDefinition> links,
+    required Map<String, RawFootnoteDef> footnotes,
+    required List<(String, String, int)> abbreviations,
+  }) =>
+      _provisional.isEmpty &&
+      links.isEmpty &&
+      footnotes.isEmpty &&
+      abbreviations.isEmpty &&
+      _takenLinks == null &&
+      _takenFootnotes == null &&
+      _takenAbbreviations == null;
+
+  /// [replaceProvisional] where a layer holds a definition or a settled
+  /// answer was taken back.
+  @pragma('vm:never-inline')
+  StreamDefinitionChanges _replaceProvisional({
     required Map<String, MarkdownLinkDefinition> links,
     required Map<String, RawFootnoteDef> footnotes,
     required List<(String, String, int)> abbreviations,
@@ -575,6 +628,7 @@ final class StreamDefinitionTable {
         _settledLinks[e.key] = e.value;
         _settledLinkStarts.add(start);
         _settledLinkLabels.add(e.key);
+        _settledCount++;
       }
     }
     Map<String, RawFootnoteDef>? keptFootnotes;
@@ -587,6 +641,7 @@ final class StreamDefinitionTable {
         _settledFootnotes[e.key] = e.value;
         _settledFootnoteStarts.add(start);
         _settledFootnoteKeys.add(e.key);
+        _settledCount++;
       }
     }
     List<(String, String, int)>? keptAbbreviations;
@@ -613,12 +668,16 @@ final class StreamDefinitionTable {
         entries.add(_settledAbbreviationLog.length);
       }
       _settledAbbreviationLog.add((key, title, start));
+      _settledCount++;
     }
-    _provisional = _ProvisionalLayer(
-      keptLinks ?? <String, MarkdownLinkDefinition>{},
-      keptFootnotes ?? <String, RawFootnoteDef>{},
-      keptAbbreviations ?? const <(String, String, int)>[],
-    );
+    _provisional =
+        keptLinks == null && keptFootnotes == null && keptAbbreviations == null
+        ? _ProvisionalLayer.empty
+        : _ProvisionalLayer(
+            keptLinks ?? <String, MarkdownLinkDefinition>{},
+            keptFootnotes ?? <String, RawFootnoteDef>{},
+            keptAbbreviations ?? const <(String, String, int)>[],
+          );
   }
 
   /// Takes back the settled definitions that start at or after [offset]; the
@@ -642,6 +701,7 @@ final class StreamDefinitionTable {
           taken[label] = _linkAnswerWith(p, label);
         }
         _settledLinks.remove(label);
+        _settledCount--;
       }
       _linkView = null;
     }
@@ -657,6 +717,7 @@ final class StreamDefinitionTable {
           taken[key] = _footnoteAnswerWith(p, key);
         }
         _settledFootnotes.remove(key);
+        _settledCount--;
       }
       _footnoteView = null;
     }
@@ -672,6 +733,7 @@ final class StreamDefinitionTable {
       }
       while (log.isNotEmpty && log.last.$3 >= offset) {
         final String key = log.removeLast().$1;
+        _settledCount--;
         final List<int> entries = _settledAbbreviationEntries[key]!;
         entries.removeLast();
         if (entries.isEmpty) {
@@ -685,6 +747,18 @@ final class StreamDefinitionTable {
 
   /// Forgets every definition, settled and provisional.
   void clear() {
+    _settledThrough = 0;
+    if (_settledCount == 0 &&
+        identical(_provisional, _ProvisionalLayer.empty) &&
+        _takenLinks == null &&
+        _takenFootnotes == null &&
+        _takenAbbreviations == null &&
+        _linkView == null &&
+        _footnoteView == null &&
+        _abbreviationView == null) {
+      // Nothing was defined, taken back or read since the last clear.
+      return;
+    }
     _settledLinks.clear();
     _settledLinkStarts.clear();
     _settledLinkLabels.clear();
@@ -694,8 +768,8 @@ final class StreamDefinitionTable {
     _settledAbbreviationLog.clear();
     _settledAbbreviationEntries.clear();
     _settledAbbreviationStarts.clear();
+    _settledCount = 0;
     _provisional = _ProvisionalLayer.empty;
-    _settledThrough = 0;
     _takenLinks = null;
     _takenFootnotes = null;
     _takenAbbreviations = null;
@@ -843,6 +917,11 @@ final class StreamDependencyIndex {
 
   /// Forgets every unit.
   void clear() {
+    if (_units.isEmpty) {
+      // A unit the index holds read a label or is decoded; with none, every
+      // map is empty.
+      return;
+    }
     _linkReaders.clear();
     _footnoteReaders.clear();
     _abbreviationReaders.clear();
@@ -919,7 +998,10 @@ final class StreamDependencyIndex {
 ///
 /// Two Fenwick (binary indexed) trees over the uses give the totals before
 /// a block and take a change of one block's use in `O(log n)` for `n`
-/// blocks. [replaceRun] writes a run's new use and says which later block,
+/// blocks. An added block enters the trees when a total before an earlier
+/// block, a replaced run or a truncation first reads them, so a stream
+/// that only adds blocks and reads the totals after the last one keeps no
+/// tree. [replaceRun] writes a run's new use and says which later block,
 /// if any, the change can reach:
 ///
 /// - after a *fall* in either total, the first refused block after the run:
@@ -941,64 +1023,161 @@ final class StreamBudgetPrefix {
   /// The expanded-byte limit: an expansion that would pass it is refused.
   final int maxOutputBytes;
 
-  final List<int> _tokens = <int>[];
-  final List<int> _bytes = <int>[];
-  final List<bool> _refusedFlags = <bool>[];
+  /// [_stride] integers per block: its own tokens, its own expanded bytes,
+  /// and `1` when it refused an expansion or stopped on tokens, else `0`.
+  /// Its capacity doubles as blocks are added and is kept when blocks are
+  /// taken back, so a stream reset and run again grows it no more. The
+  /// totals fit in 32 bits, as the stream's settled records hold them.
+  Int32List _use = Int32List(_initialBlocks * _stride);
 
-  /// Fenwick trees over [_tokens] and [_bytes], indexed from 1.
-  final List<int> _tokenTree = <int>[0];
-  final List<int> _byteTree = <int>[0];
+  /// Fenwick trees over the tokens and the expanded bytes, indexed from 1
+  /// (slot 0 unused), with the capacity of [_use]. They cover the first
+  /// [_treeLength] blocks; [_extendTrees] takes in the rest.
+  Int32List _tokenTree = Int32List(_initialBlocks + 1);
+  Int32List _byteTree = Int32List(_initialBlocks + 1);
+
+  /// How many blocks the prefix holds.
+  int _length = 0;
+
+  /// How many blocks the trees cover, at most [_length].
+  int _treeLength = 0;
 
   /// The refused blocks, ascending.
   final List<int> _refused = <int>[];
 
+  /// The sums of every block's tokens and expanded bytes: what
+  /// [totalTokens] and [totalBytes] read, so a stream that adds a block and
+  /// reads the totals after it walks no tree for either.
+  int _totalTokens = 0;
+  int _totalBytes = 0;
+
+  static const int _stride = 3;
+  static const int _initialBlocks = 16;
+
   /// How many blocks the prefix holds.
-  int get length => _tokens.length;
+  int get length => _length;
 
   /// The inline tokens [block] used itself.
-  int tokensOf(int block) => _tokens[block];
+  int tokensOf(int block) {
+    RangeError.checkValidIndex(block, this, 'block', _length);
+    return _use[block * _stride];
+  }
 
   /// The expanded bytes [block] used itself.
-  int bytesOf(int block) => _bytes[block];
+  int bytesOf(int block) {
+    RangeError.checkValidIndex(block, this, 'block', _length);
+    return _use[block * _stride + 1];
+  }
 
   /// Whether [block]'s resolution refused an expansion or stopped on
   /// tokens.
-  bool isRefused(int block) => _refusedFlags[block];
+  bool isRefused(int block) {
+    RangeError.checkValidIndex(block, this, 'block', _length);
+    return _use[block * _stride + 2] != 0;
+  }
 
   /// The refused blocks, ascending.
   List<int> get refusedBlocks => UnmodifiableListView<int>(_refused);
 
   /// The inline tokens used before [block].
-  int tokensBefore(int block) => _sum(_tokenTree, block);
+  int tokensBefore(int block) {
+    assert(block >= 0 && block <= _length);
+    if (block == _length) {
+      return _totalTokens;
+    }
+    _extendTrees();
+    return _sum(_tokenTree, block);
+  }
 
   /// The expanded bytes used before [block].
-  int bytesBefore(int block) => _sum(_byteTree, block);
+  int bytesBefore(int block) {
+    assert(block >= 0 && block <= _length);
+    if (block == _length) {
+      return _totalBytes;
+    }
+    _extendTrees();
+    return _sum(_byteTree, block);
+  }
 
   /// The inline tokens used through [block].
-  int tokensAfter(int block) => _sum(_tokenTree, block + 1);
+  int tokensAfter(int block) => tokensBefore(block + 1);
 
   /// The expanded bytes used through [block].
-  int bytesAfter(int block) => _sum(_byteTree, block + 1);
+  int bytesAfter(int block) => bytesBefore(block + 1);
 
   /// The inline tokens every block used.
-  int get totalTokens => _sum(_tokenTree, length);
+  @pragma('vm:prefer-inline')
+  int get totalTokens {
+    assert(_totalTokens == _ownSum(0));
+    return _totalTokens;
+  }
 
   /// The expanded bytes every block used.
-  int get totalBytes => _sum(_byteTree, length);
+  @pragma('vm:prefer-inline')
+  int get totalBytes {
+    assert(_totalBytes == _ownSum(1));
+    return _totalBytes;
+  }
+
+  /// The sum of slot [slot] of every block's use, read from [_use] alone.
+  int _ownSum(int slot) {
+    int s = 0;
+    for (int at = slot; at < _length * _stride; at += _stride) {
+      s += _use[at];
+    }
+    return s;
+  }
 
   /// Appends a block that used [tokens] and [bytes] and, when [refused],
   /// refused an expansion or stopped on tokens.
+  @pragma('vm:prefer-inline')
   void add(int tokens, int bytes, {required bool refused}) {
     assert(tokens >= 0 && bytes >= 0);
-    final int block = _tokens.length;
-    _tokens.add(tokens);
-    _bytes.add(bytes);
-    _refusedFlags.add(refused);
-    _append(_tokenTree, tokens);
-    _append(_byteTree, bytes);
+    assert(
+      _totalTokens + tokens < 1 << 31 && _totalBytes + bytes < 1 << 31,
+      'totals past 32 bits',
+    );
+    final int block = _length;
+    if ((block + 1) * _stride > _use.length) {
+      _grow();
+    }
+    final int at = block * _stride;
+    _use[at] = tokens;
+    _use[at + 1] = bytes;
+    _use[at + 2] = refused ? 1 : 0;
+    _length = block + 1;
+    _totalTokens += tokens;
+    _totalBytes += bytes;
     if (refused) {
       _refused.add(block);
     }
+  }
+
+  /// Doubles the capacity of [_use] and the trees.
+  void _grow() {
+    final int blocks = (_tokenTree.length - 1) * 2;
+    _use = Int32List(blocks * _stride)..setRange(0, _length * _stride, _use);
+    _tokenTree = Int32List(blocks + 1)
+      ..setRange(0, _treeLength + 1, _tokenTree);
+    _byteTree = Int32List(blocks + 1)..setRange(0, _treeLength + 1, _byteTree);
+  }
+
+  /// Takes the blocks added since the trees were last read into them.
+  @pragma('vm:prefer-inline')
+  void _extendTrees() {
+    if (_treeLength < _length) {
+      _extendTreesFrom(_treeLength);
+    }
+  }
+
+  @pragma('vm:never-inline')
+  void _extendTreesFrom(int from) {
+    for (int block = from; block < _length; block++) {
+      final int at = block * _stride;
+      _append(_tokenTree, block + 1, _use[at]);
+      _append(_byteTree, block + 1, _use[at + 1]);
+    }
+    _treeLength = _length;
   }
 
   /// Appends [count] blocks whose uses [use] holds from unit [from] on, in
@@ -1020,30 +1199,32 @@ final class StreamBudgetPrefix {
   /// change can reach, or -1 when it reaches none.
   int replaceRun(int start, List<int> use, int count, {int from = 0}) {
     assert(start >= 0 && start + count <= length);
+    _extendTrees();
     int tokenDelta = 0;
     int byteDelta = 0;
     for (int i = 0; i < count; i++) {
       final int block = start + i;
       final int at = (from + i) * resolutionUseStride;
+      final int own = block * _stride;
       final int tokens = use[at + resolutionTokensSlot];
       final int bytes = use[at + resolutionBytesSlot];
       final bool refused =
           use[at + resolutionFlagsSlot] & resolutionRefusedFlag != 0;
       assert(tokens >= 0 && bytes >= 0);
-      final int dt = tokens - _tokens[block];
+      final int dt = tokens - _use[own];
       if (dt != 0) {
-        _tokens[block] = tokens;
-        _update(_tokenTree, block, dt);
+        _use[own] = tokens;
+        _update(_tokenTree, _length, block, dt);
         tokenDelta += dt;
       }
-      final int db = bytes - _bytes[block];
+      final int db = bytes - _use[own + 1];
       if (db != 0) {
-        _bytes[block] = bytes;
-        _update(_byteTree, block, db);
+        _use[own + 1] = bytes;
+        _update(_byteTree, _length, block, db);
         byteDelta += db;
       }
-      if (refused != _refusedFlags[block]) {
-        _refusedFlags[block] = refused;
+      if (refused != (_use[own + 2] != 0)) {
+        _use[own + 2] = refused ? 1 : 0;
         if (refused) {
           StreamDependencyIndex._insert(_refused, block);
         } else {
@@ -1051,6 +1232,8 @@ final class StreamBudgetPrefix {
         }
       }
     }
+    _totalTokens += tokenDelta;
+    _totalBytes += byteDelta;
     final int end = start + count;
     int reached = -1;
     if (tokenDelta < 0 || byteDelta < 0) {
@@ -1059,13 +1242,19 @@ final class StreamBudgetPrefix {
     if (tokenDelta > 0) {
       reached = _earlier(
         reached,
-        _firstPastFrom(_tokenTree, end, maxTokens, inclusive: true),
+        _firstPastFrom(_tokenTree, _length, end, maxTokens, inclusive: true),
       );
     }
     if (byteDelta > 0) {
       reached = _earlier(
         reached,
-        _firstPastFrom(_byteTree, end, maxOutputBytes, inclusive: false),
+        _firstPastFrom(
+          _byteTree,
+          _length,
+          end,
+          maxOutputBytes,
+          inclusive: false,
+        ),
       );
     }
     return reached;
@@ -1079,16 +1268,23 @@ final class StreamBudgetPrefix {
 
   /// Keeps the first [length] blocks.
   void truncate(int length) {
-    if (length >= _tokens.length) {
+    if (length >= _length) {
       return;
     }
-    _tokens.length = length;
-    _bytes.length = length;
-    _refusedFlags.length = length;
-    _tokenTree.length = length + 1;
-    _byteTree.length = length + 1;
     while (_refused.isNotEmpty && _refused.last >= length) {
       _refused.removeLast();
+    }
+    if (length == 0) {
+      _totalTokens = 0;
+      _totalBytes = 0;
+    } else {
+      _extendTrees();
+      _totalTokens = _sum(_tokenTree, length);
+      _totalBytes = _sum(_byteTree, length);
+    }
+    _length = length;
+    if (_treeLength > length) {
+      _treeLength = length;
     }
   }
 
@@ -1098,7 +1294,7 @@ final class StreamBudgetPrefix {
   static int _earlier(int a, int b) => a < 0 ? b : (b < 0 || a < b ? a : b);
 
   /// The sum of the first [count] values of [tree].
-  static int _sum(List<int> tree, int count) {
+  static int _sum(Int32List tree, int count) {
     int s = 0;
     for (int k = count; k > 0; k -= k & -k) {
       s += tree[k];
@@ -1106,27 +1302,36 @@ final class StreamBudgetPrefix {
     return s;
   }
 
-  static void _append(List<int> tree, int value) {
-    final int k = tree.length;
-    tree.add(value + _sum(tree, k - 1) - _sum(tree, k - (k & -k)));
+  /// Writes [value] as block `k - 1`, the last of the first [k] blocks of
+  /// [tree]: its node sums the value and the nodes that cover the blocks of
+  /// its range before it.
+  static void _append(Int32List tree, int k, int value) {
+    final int low = k - (k & -k);
+    int node = value;
+    for (int j = k - 1; j > low; j -= j & -j) {
+      node += tree[j];
+    }
+    tree[k] = node;
   }
 
-  static void _update(List<int> tree, int block, int delta) {
-    for (int k = block + 1; k < tree.length; k += k & -k) {
+  /// Adds [delta] to [block] of the first [n] blocks of [tree].
+  static void _update(Int32List tree, int n, int block, int delta) {
+    for (int k = block + 1; k <= n; k += k & -k) {
       tree[k] += delta;
     }
   }
 
-  /// The first block at or after [block] whose total after it reaches
-  /// [limit] ([inclusive]) or passes it, or -1. The totals never fall from
-  /// one block to the next, so the search descends the tree once.
+  /// The first block at or after [block] of the first [n] blocks of [tree]
+  /// whose total after it reaches [limit] ([inclusive]) or passes it, or
+  /// -1. The totals never fall from one block to the next, so the search
+  /// descends the tree once.
   static int _firstPastFrom(
-    List<int> tree,
+    Int32List tree,
+    int n,
     int block,
     int limit, {
     required bool inclusive,
   }) {
-    final int n = tree.length - 1;
     if (block >= n) {
       return -1;
     }

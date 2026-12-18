@@ -2660,6 +2660,57 @@ void main() {
   });
 
   group('streams with definitions', _definitionStreamCosts);
+
+  // A stream holding no definition replaces no provisional layer, resolves
+  // no footnote section, resolves no fast path against the tables and
+  // copies none of its settled text, whatever the options; reading a
+  // bracketed label is what the stream keeps for a later definition.
+  // Mutations: replace the provisional layer after every tail parse; read
+  // the frozen items' text for a list's looseness through the kept text.
+  test('a stream holding no definition takes no definition step', () {
+    final String text =
+        '${_buildBody(4)}'
+        '| a | b |\n| - | - |\n| 1 | 2 |\n| 3 | 4 |\n\n'
+        '- [x] done <b>tag</b>\n- [ ] open\n\n- loose item\n\n'
+        'See [not a label] and ![image](https://example.com/i.png).\n\n'
+        '<div>\n\nblock html\n\n</div>\n\n'
+        'Last line.\n';
+    for (final (String name, MarkdownOptions options)
+        in <(String, MarkdownOptions)>[
+          ('gfm', const MarkdownOptions.gfm()),
+          ('extended', const MarkdownOptions.extended()),
+          ('github', const MarkdownOptions.github()),
+        ]) {
+      for (final int size in <int>[1, 7, 40]) {
+        final MarkdownEngine engine = MarkdownEngine(defaultOptions: options);
+        final StreamingMarkdownController c = StreamingMarkdownController(
+          engine: engine,
+          options: options,
+        );
+        debugResetStreamingCounters();
+        for (final String chunk in _sizedChunks(text, size)) {
+          c.append(chunk);
+        }
+        final String why = '$name in chunks of $size';
+        expect(c.settledPrefixBlockCount, greaterThan(10), reason: why);
+        _expectEqualsFull(c.finish(), engine.parse(text), why);
+        expect(debugStreamingTailParses, greaterThan(0), reason: why);
+        expect(debugStreamingDefinitionSteps, 0, reason: why);
+      }
+    }
+    // The count reads the steps: one definition takes them.
+    final StreamingMarkdownController c = StreamingMarkdownController(
+      options: const MarkdownOptions.gfm(),
+    );
+    debugResetStreamingCounters();
+    for (final String chunk in _sizedChunks(
+      '${text}Cite[^n].\n\n[^n]: n\n',
+      7,
+    )) {
+      c.append(chunk);
+    }
+    expect(debugStreamingDefinitionSteps, greaterThan(0));
+  });
 }
 
 /// [text] in [count] chunks of equal length, as the release gate splits its

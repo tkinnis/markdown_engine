@@ -5,9 +5,12 @@ library;
 
 /// The flag of a recorded resolution whose text holds text that differs
 /// from its source run: a character reference, a backslash escape, a smart
-/// punctuation or emoji replacement, a replaced control character, a tab
-/// pad or unescaped pipe, or a leaf whose raw HTML the HTML resolution
-/// paired.
+/// punctuation or emoji replacement, a replaced control character, or a
+/// leaf whose raw HTML the HTML resolution paired. Written only where
+/// abbreviations apply: it names a unit whose text an abbreviation key
+/// that takes effect may match where its source does not. A tab pad or an
+/// unescaped pipe, whose source is a tab or a `\|`, is not flagged: the
+/// stream finds those by its settled source when a key takes effect.
 const int resolutionDecodedFlag = 1;
 
 /// The flag of a recorded resolution that refused an expanded-byte
@@ -251,18 +254,21 @@ final class ResolutionRecorder {
     flags = 0;
   }
 
+  /// Whether a read or a flag was noted since [begin].
+  @pragma('vm:prefer-inline')
+  bool get noted => flags != 0 || _entries != null;
+
   /// Notes [entry] as the unit's next read.
   void add(ResolutionLogEntry entry) {
     (_entries ??= <ResolutionLogEntry>[]).add(entry);
   }
 
-  /// The unit's reads, or null when it read nothing; the next unit starts a
-  /// new log.
+  /// The unit's reads, or null when it read nothing. The recorder lets go
+  /// of the list it returns, so the next unit starts a new log and nothing
+  /// changes the list after it.
   List<ResolutionLogEntry>? takeEntries() {
     final List<ResolutionLogEntry>? entries = _entries;
     _entries = null;
-    return entries == null
-        ? null
-        : List<ResolutionLogEntry>.unmodifiable(entries);
+    return entries;
   }
 }

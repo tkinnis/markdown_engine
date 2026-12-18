@@ -799,6 +799,150 @@ void main() {
     expect(run.failures, isEmpty);
   });
 
+  test('an abbreviation reaches a settled cell through an unescaped pipe', () {
+    // The cell's source holds `A\\|B` and its text `A|B`: the key matches
+    // the text alone, and the table resolved no character the scanner
+    // flags, so the key's search finds the table by the `\\|` in its
+    // settled source.
+    // Mutation: search the settled text for the key alone.
+    final _Run run = _Run('settled pipe', const MarkdownOptions.extended());
+    final MarkdownDocument fin = run.stream(
+      _thenAppend('| x |\n| - |\n| A\\|B |\n\nP\n\n', <String>[
+        '*[A|B]: title\n',
+      ]),
+    );
+    expect(run.maxSettled, greaterThanOrEqualTo(2));
+    expect(fin.toHtml(), contains('<abbr title="title">A|B</abbr>'));
+  });
+
+  test('an abbreviation reaches a frozen item\'s cell through an unescaped '
+      'pipe', () {
+    // The first item of an open list holds the table; it froze before the
+    // definition arrives outside the list, so the key's search finds the
+    // cell by the `\\|` in the frozen items' text.
+    // Mutation: search the frozen items' text for the key alone.
+    final _Run run = _Run('frozen pipe', const MarkdownOptions.extended());
+    const String text =
+        '- a\n\n  | x |\n  | - |\n  | A\\|B |\n\n- b\n\n- c\n\n- d\n\n'
+        '*[A|B]: t\n\nz\n';
+    final MarkdownDocument fin = run.stream(_equalChunks(text, 4));
+    expect(run.failures, isEmpty);
+    expect(fin.toHtml(), contains('<abbr title="t">A|B</abbr>'));
+  });
+
+  test('settled text is held at most twice once a definition reads it', () {
+    // A definition reaching a settled run makes the stream keep its settled
+    // text; a later settle that leaves more text in the tail than it settles
+    // copies its settled part instead of keeping the tail's string.
+    // Mutation: always keep the tail's string as the settled segment.
+    final _Run run = _Run('held text', const MarkdownOptions.gfm());
+    final StreamingMarkdownController c = run.controller;
+    c.append('Use [a].\n\nQ\n\n');
+    expect(debugStreamingSettledTextHeld(c), 0);
+    c.append('[a]: /x\n\n');
+    final int keptAt = debugStreamingSettledTextHeld(c);
+    expect(keptAt, greaterThan(0));
+    final String long = 'L' * 400;
+    final String text = 'Use [a].\n\nQ\n\n[a]: /x\n\nP\n\n$long';
+    final MarkdownDocument doc = c.append('P\n\n$long');
+    expect(_facts(doc), _facts(run.engine.parse(text, options: run.options)));
+    final int settledEnd = text.length - long.length;
+    expect(debugStreamingSettledTextHeld(c), lessThanOrEqualTo(2 * settledEnd));
+    expect(run.failures, isEmpty);
+  });
+
+  test('the footnote section goes when replaceText takes its definition', () {
+    // The table is empty again while the last publish resolved a section,
+    // so the footnote step runs once more and drops it.
+    // Mutation: skip the footnote step whenever the table is empty.
+    final _Run run = _Run('section taken', const MarkdownOptions.gfm());
+    final StreamingMarkdownController c = run.controller;
+    for (final String chunk in _chunks(
+      'Cite[^n].\n\nP\n\nQ\n\n[^n]: note',
+      4,
+    )) {
+      c.append(chunk);
+    }
+    expect(c.currentDocument.footnotes, hasLength(1));
+    expect(c.settledPrefixBlockCount, greaterThan(0));
+    const String cut = 'Cite[^n].\n\nP\n\nQ\n\n[^n';
+    expect(
+      _facts(c.replaceText(cut)),
+      _facts(run.engine.parse(cut, options: run.options)),
+    );
+    expect(run.failures, isEmpty);
+  });
+
+  test('reset forgets the footnote bodies it resolved', () {
+    // Mutation: a body cache whose clear() keeps its bodies.
+    const String text = 'Cite[^n].\n\nP\n\n[^n]: note\n\nQ\n';
+    final _Run run = _Run('reset bodies', const MarkdownOptions.gfm());
+    final StreamingMarkdownController c = run.controller;
+    int resolvedOver() {
+      debugResetStreamingCounters();
+      for (final String chunk in _chunks(text, 5)) {
+        c.append(chunk);
+      }
+      return debugStreamingFootnoteBodiesResolved;
+    }
+
+    final int first = resolvedOver();
+    expect(first, greaterThan(0));
+    c.reset();
+    expect(resolvedOver(), first);
+    expect(
+      _facts(c.finish()),
+      _facts(run.engine.parse(text, options: run.options)),
+    );
+  });
+
+  test('a reset stream reads, resolves again and numbers as a new one', () {
+    // A stream reset after definitions, readers, citations and kept settled
+    // text streams the next text as a new controller does: the same
+    // snapshots, and the same settled runs resolved again when its own late
+    // definitions arrive, though the second block, which reads nothing,
+    // stands where the first text's block read the label defined late. Mutations: a definition table, reader index or
+    // citation order whose clear() keeps what it holds, or a reset that
+    // keeps the settled text segments.
+    const String first =
+        'Cite[^n] and [a].\n\nUse [b].\n\n*[K]: Key\n\nK here\n\n'
+        '[a]: /a\n\n[^n]: note\n\nEnd one.\n\nEnd two.\n\nEnd three.\n';
+    const String second =
+        'Plain K.\n\nNothing here.\n\nUse [a] and [^m].\n\nMore [b].\n\n'
+        '[b]: /b\n\n[^m]: m\n\nZ\n';
+    const MarkdownOptions options = MarkdownOptions.extended();
+    final _Run fresh = _Run('fresh', options);
+    final _Run reused = _Run('reused', options);
+    List<String> streamFacts(StreamingMarkdownController c) {
+      debugResetStreamingCounters();
+      final List<String> facts = <String>[
+        for (final String chunk in _chunks(second, 9)) _facts(c.append(chunk)),
+        _facts(c.finish()),
+      ];
+      return <String>[
+        ...facts,
+        'runs $debugStreamingReresolvedRuns kept $debugStreamingKeptRuns '
+            'replaced $debugStreamingReplacedRuns discards '
+            '$debugStreamingDefinitionDiscards',
+      ];
+    }
+
+    for (final String chunk in _chunks(first, 9)) {
+      reused.controller.append(chunk);
+    }
+    expect(reused.controller.settledPrefixBlockCount, greaterThan(4));
+    expect(debugStreamingSettledTextHeld(reused.controller), greaterThan(0));
+    reused.controller.reset();
+    final List<String> expected = streamFacts(fresh.controller);
+    expect(streamFacts(reused.controller), expected);
+    expect(
+      expected[expected.length - 2],
+      _facts(fresh.engine.parse(second, options: options)),
+    );
+    expect(fresh.failures, isEmpty);
+    expect(reused.failures, isEmpty);
+  });
+
   test('replaceText unsettling a decoded block before an abbreviation', () {
     // The list holds a character reference, so its text differs from its
     // source. replaceText keeps the text before it and takes the list back,

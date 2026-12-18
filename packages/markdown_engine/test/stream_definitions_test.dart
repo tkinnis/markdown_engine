@@ -412,6 +412,32 @@ void main() {
       expect(s.table.abbreviations, isEmpty);
     });
 
+    // The table answers whether it is empty from a count its writers keep,
+    // with no look at its maps.
+    // Mutation: a settle or a truncation of one kind leaves the count.
+    test('the table is empty again once a truncation takes back all', () {
+      for (final (String kind, String defs) in <(String, String)>[
+        ('link', '[a]: /u\n\n'),
+        ('footnote', '[^f]: body\n\n'),
+        ('abbreviation', '*[K]: k\n\n'),
+      ]) {
+        final _Stream s = _Stream('${defs}x [a] K [^f]\n', _extended);
+        expect(s.table.isEmpty, isTrue, reason: kind);
+        s.step(defs.length, defs.length);
+        expect(s.table.settledIsEmpty, isFalse, reason: kind);
+        s.step();
+        s.table.truncateSettled(0);
+        s.table.replaceProvisional(
+          links: const <String, MarkdownLinkDefinition>{},
+          footnotes: const <String, RawFootnoteDef>{},
+          abbreviations: const <(String, String, int)>[],
+          textChangedFrom: 0,
+        );
+        expect(s.table.settledIsEmpty, isTrue, reason: kind);
+        expect(s.table.isEmpty, isTrue, reason: kind);
+      }
+    });
+
     test('a definition taken back and parsed again changes nothing', () {
       const String defs = '[a]: /u\n\n*[K]: k\n\n';
       final _Stream s = _Stream('${defs}x [a] K\n', _extended);
@@ -723,6 +749,44 @@ void main() {
   });
 
   group('StreamBudgetPrefix', () {
+    // Blocks added after the last read of a total before an earlier block
+    // enter the sums when a total, a replaced run or a truncation next reads
+    // them. Mutations: a read that does not take the added blocks in; a
+    // truncation that sums trees missing them.
+    test('blocks added after a read enter every later sum', () {
+      final StreamBudgetPrefix p = StreamBudgetPrefix(
+        maxTokens: 1000,
+        maxOutputBytes: 1000,
+      );
+      for (int i = 1; i <= 5; i++) {
+        p.add(i, 10 * i, refused: false);
+      }
+      expect(p.tokensBefore(3), 1 + 2 + 3);
+      for (int i = 6; i <= 9; i++) {
+        p.add(i, 10 * i, refused: false);
+      }
+      expect(p.totalTokens, 45);
+      expect(p.tokensBefore(8), 36);
+      expect(p.bytesBefore(7), 280);
+      for (int i = 10; i <= 12; i++) {
+        p.add(i, 10 * i, refused: false);
+      }
+      final Int32List use = Int32List(resolutionUseStride)
+        ..[resolutionTokensSlot] = 100;
+      p.replaceRun(10, use, 1);
+      expect(p.tokensBefore(11), 45 + 10 + 100);
+      expect(p.totalTokens, 45 + 10 + 100 + 12);
+      for (int i = 13; i <= 14; i++) {
+        p.add(i, 10 * i, refused: false);
+      }
+      p.truncate(13);
+      expect(p.totalTokens, 45 + 10 + 100 + 12 + 13);
+      expect(p.totalBytes, 10 * (91 - 11));
+      p.add(1, 1, refused: false);
+      expect(p.tokensBefore(13), 45 + 10 + 100 + 12 + 13);
+      expect(p.bytesAfter(13), 10 * (91 - 11) + 1);
+    });
+
     // Mutation: a replaced run's use is not written into the sums.
     test('the totals before each block equal the sums of the uses', () {
       final Random random = Random(20261217);

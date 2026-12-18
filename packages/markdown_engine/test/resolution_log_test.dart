@@ -266,33 +266,28 @@ void main() {
   });
 
   group('the decoded flag', () {
-    final MarkdownOptions smart = _gfm.copyWith(smartPunctuation: true);
-    final MarkdownOptions emoji = _gfm.copyWith(emoji: true);
+    // The flag names a unit whose text an abbreviation key that takes
+    // effect may match where its source does not, so it is written where
+    // abbreviations apply.
+    final MarkdownOptions abbr = _gfm.copyWith(abbreviations: true);
+    final MarkdownOptions smart = abbr.copyWith(smartPunctuation: true);
+    final MarkdownOptions emoji = abbr.copyWith(emoji: true);
+    final MarkdownOptions github = const MarkdownOptions.github().copyWith(
+      abbreviations: true,
+    );
     final List<(String, MarkdownOptions, String, bool)> cases =
         <(String, MarkdownOptions, String, bool)>[
-          ('source copy', _gfm, 'Plain AST text.\n', false),
-          ('character reference', _gfm, '&#65;ST here.\n', true),
-          ('backslash escape', _gfm, 'A\\*ST here.\n', true),
-          ('quotes, smart punctuation off', _gfm, 'say "hi"\n', false),
+          ('source copy', abbr, 'Plain AST text.\n', false),
+          ('character reference', abbr, '&#65;ST here.\n', true),
+          ('backslash escape', abbr, 'A\\*ST here.\n', true),
+          ('quotes, smart punctuation off', abbr, 'say "hi"\n', false),
           ('quotes, smart punctuation on', smart, 'say "hi"\n', true),
-          ('shortcode, emoji off', _gfm, 'a :smile: b\n', false),
+          ('shortcode, emoji off', abbr, 'a :smile: b\n', false),
           ('shortcode, emoji on', emoji, 'a :smile: b\n', true),
-          ('table cell pipe', _gfm, '| a \\| b |\n| --- |\n| c |\n', true),
-          ('tab in the source', _gfm, 'a\tAST b\n', true),
-          ('table cells', _gfm, '| a | b |\n| --- | --- |\n| c | d |\n', false),
-          (
-            'raw HTML paired',
-            const MarkdownOptions.github(),
-            'a <span>b</span> c\n',
-            true,
-          ),
-          ('no raw HTML', const MarkdownOptions.github(), 'a b c\n', false),
-          (
-            'control character',
-            const MarkdownOptions.github(),
-            'a\u0007b\n',
-            true,
-          ),
+          ('table cells', abbr, '| a | b |\n| --- | --- |\n| c | d |\n', false),
+          ('raw HTML paired', github, 'a <span>b</span> c\n', true),
+          ('no raw HTML', github, 'a b c\n', false),
+          ('control character', github, 'a\u0007b\n', true),
         ];
     for (final (String name, MarkdownOptions options, String body, bool on)
         in cases) {
@@ -305,6 +300,34 @@ void main() {
         );
       });
     }
+
+    // A tab pad or an unescaped pipe comes from a tab or a `\|` in the
+    // source, which the stream finds by its settled text when a key takes
+    // effect, so the resolution reads no block's source for them.
+    // Mutation: scan each block's source for a tab or a `\|` again.
+    for (final (String name, String body) in <(String, String)>[
+      ('table cell pipe', '| a \\| b |\n| --- |\n| c |\n'),
+      ('tab in the source', 'a\tAST b\n'),
+    ]) {
+      test('$name: not flagged', () {
+        final _Run run = _Run(body, abbr);
+        expect(run.flags(0) & resolutionDecodedFlag, 0);
+      });
+    }
+
+    // Without abbreviations no key takes effect, so no unit is flagged.
+    // Mutation: write the flag whatever the options.
+    test('not written where abbreviations do not apply', () {
+      for (final (String body, MarkdownOptions options)
+          in <(String, MarkdownOptions)>[
+            ('&#65;ST here.\n', _gfm),
+            ('A\\*ST here.\n', _gfm),
+            ('a <span>b</span> c\n', const MarkdownOptions.github()),
+          ]) {
+        final _Run run = _Run(body, options);
+        expect(run.flags(0) & resolutionDecodedFlag, 0, reason: body);
+      }
+    });
   });
 
   group('own use', () {
@@ -334,6 +357,39 @@ void main() {
       }
       expect(tokensBefore, run.result.totalTokens);
       expect(bytesBefore, run.result.expandedOutputBytes);
+    });
+
+    // A unit that reads nothing and notes no flag ends without a log or a
+    // flag, and still gives its own use. Mutations: write no totals for a
+    // unit that noted nothing; end a noted unit without marking the call
+    // noted.
+    test('a unit that notes nothing gives its own use and no log', () {
+      const String body = 'One *x*.\n\nTwo **y** [a].\n\nThree `z`.\n';
+      final _Run quiet = _Run('One *x*.\n\nThree `z`.\n', _gfm);
+      expect(quiet.resolver.lastUnitsNoted, isFalse);
+      final _Run run = _Run(body, _gfm, tokensBefore: 3, bytesBefore: 2);
+      expect(run.resolver.lastUnitsNoted, isTrue);
+      expect(run.log(0), isNull);
+      expect(run.log(1), <ResolutionLogEntry>[_miss('a')]);
+      expect(run.log(2), isNull);
+      int tokensBefore = 3;
+      int bytesBefore = 2;
+      for (int i = 0; i < 3; i++) {
+        final int at = i * streamBlockRecordStride;
+        final int tokensAfter = run.records[at + streamTokensAfterSlot];
+        final int bytesAfter = run.records[at + streamBytesAfterSlot];
+        expect(run.ownTokens(i), tokensAfter - tokensBefore, reason: '$i');
+        expect(run.ownBytes(i), bytesAfter - bytesBefore, reason: '$i');
+        expect(run.ownTokens(i), greaterThan(0), reason: '$i');
+        expect(run.flags(i), 0, reason: '$i');
+        tokensBefore = tokensAfter;
+        bytesBefore = bytesAfter;
+      }
+      for (int i = 0; i < 2; i++) {
+        expect(quiet.log(i), isNull);
+        expect(quiet.flags(i), 0);
+        expect(quiet.ownTokens(i), greaterThan(0));
+      }
     });
 
     // Mutation: drop the refused flag at the token stop.
@@ -393,6 +449,44 @@ void main() {
         contentStart: 0,
       );
       expect(resolver.lastLogs, <List<ResolutionLogEntry>?>[null]);
+    });
+
+    // A stream's fast path that keeps no log of its resolution asks for
+    // none: the call records nothing, and the next call records again.
+    // Mutation: record whatever the call asks (red: a log is written).
+    test('a paragraph or row call asked for no record writes none', () {
+      final ReusableBlockInlineResolver resolver = ReusableBlockInlineResolver(
+        _extended,
+      )..recording = true;
+      const String text = 'See [a] and [^1] *x*.';
+      const SourceSpan span = SourceSpan(
+        startOffset: 0,
+        endOffset: text.length,
+        startLine: 1,
+        endLine: 1,
+      );
+      final List<MarkdownInlineNode> recorded = resolver.parseParagraph(
+        text,
+        span,
+        contentStart: 0,
+      );
+      expect(resolver.lastLogs.single, isNotNull);
+      final List<MarkdownInlineNode> unrecorded = resolver.parseParagraph(
+        text,
+        span,
+        contentStart: 0,
+        record: false,
+      );
+      expect(resolver.lastLogs, isEmpty);
+      expect(resolver.lastInlineUse, isEmpty);
+      expect(unrecorded, recorded);
+      expect(resolver.recording, isTrue);
+      resolver.parseParagraph(text, span, contentStart: 0);
+      expect(resolver.lastLogs.single, <ResolutionLogEntry>[
+        _miss('a'),
+        const FootnoteCitationRead.miss(FootnoteGate.bracket, '1', 12),
+        _miss('^1'),
+      ]);
     });
 
     test('a whole-document parse records nothing', () {

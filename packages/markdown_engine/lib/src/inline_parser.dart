@@ -892,11 +892,29 @@ final class ReusableBlockInlineResolver {
   /// candidate whatever the tables hold, so a unit that read a label while
   /// it was undefined names it; the output is the same as without
   /// recording. [parse] does not record.
-  bool get recording => _resolver._scanner?._recorder != null;
+  bool get recording => _recorder != null;
   set recording(bool on) {
-    _resolver.scanner._recorder = on ? ResolutionRecorder() : null;
+    _recorder = on ? ResolutionRecorder() : null;
     lastLogs = const <List<ResolutionLogEntry>?>[];
-    lastInlineUse = _noInlineUse;
+    _unitTotalsPending = 0;
+    _lastInlineUse = _noInlineUse;
+    lastUnitsNoted = false;
+  }
+
+  /// The recorder of [recording], or null.
+  ResolutionRecorder? _recorder;
+
+  /// Makes [recorder] the scanner's for the call that starts: each entry
+  /// point sets the recorder it resolves with, so none has to put one back
+  /// when it ends.
+  @pragma('vm:prefer-inline')
+  void _resolveWith(ResolutionRecorder? recorder) {
+    final _InlineScanner? scanner = _resolver._scanner;
+    if (scanner != null) {
+      scanner._recorder = recorder;
+    } else if (recorder != null) {
+      _resolver.scanner._recorder = recorder;
+    }
   }
 
   /// Under [recording], the log of each unit the last recording call
@@ -911,9 +929,29 @@ final class ReusableBlockInlineResolver {
   /// [lastLogs]: the inline tokens and expanded bytes the unit used itself,
   /// and its flags ([resolutionDecodedFlag], [resolutionRefusedFlag]).
   /// Empty without [recording].
-  Int32List lastInlineUse = _noInlineUse;
+  Int32List get lastInlineUse {
+    final int units = _unitTotalsPending;
+    if (units > 0) {
+      _unitTotalsPending = 0;
+      _takeUnitUse(units);
+    }
+    return _lastInlineUse;
+  }
+
+  Int32List _lastInlineUse = _noInlineUse;
+
+  /// The units of the last [parseStreaming] whose slots in
+  /// [_lastInlineUse] still hold the totals after each unit, which the
+  /// first read of [lastInlineUse] turns into each unit's own use
+  /// ([_takeUnitUse]); `0` once it has.
+  int _unitTotalsPending = 0;
 
   static final Int32List _noInlineUse = Int32List(0);
+
+  /// Under [recording], whether a unit of the last recording call noted a
+  /// read or a flag: `false` when every log of [lastLogs] is null and every
+  /// unit's flags in [lastInlineUse] are clear.
+  bool lastUnitsNoted = false;
 
   /// Under [recording], [lastLogs] and [lastInlineUse] for the one unit of
   /// a paragraph or row call: its reads since [recorder] began it, and the
@@ -923,11 +961,13 @@ final class ReusableBlockInlineResolver {
     int tokensStart,
     int bytesStart,
   ) {
+    lastUnitsNoted = recorder.noted;
     lastLogs = <List<ResolutionLogEntry>?>[recorder.takeEntries()];
-    lastInlineUse = Int32List(resolutionUseStride)
+    _unitTotalsPending = 0;
+    _lastInlineUse = Int32List(resolutionUseStride)
       ..[resolutionTokensSlot] = _resolver._totalTokens - tokensStart
       ..[resolutionBytesSlot] = _resolver._expandedOutputBytes - bytesStart
-      ..[resolutionFlagsSlot] = recorder.flags;
+      ..[resolutionFlagsSlot] = _unitFlags(recorder);
   }
 
   /// Resolves all inlines across [phase1] reusing internal scratch buffers.
@@ -959,25 +999,12 @@ final class ReusableBlockInlineResolver {
       footnoteBodySource: footnoteBodySource,
       footnoteBodySourceBase: footnoteBodySourceBase,
     );
-    final _InlineScanner? scanner = _resolver._scanner;
-    final ResolutionRecorder? recorder = scanner?._recorder;
-    if (recorder == null) {
-      return _resolver.resolveDocument(
-        phase1.blocks,
-        phase1.boundaryRecords,
-        phase1.boundaryRecordCount,
-      );
-    }
-    scanner!._recorder = null;
-    try {
-      return _resolver.resolveDocument(
-        phase1.blocks,
-        phase1.boundaryRecords,
-        phase1.boundaryRecordCount,
-      );
-    } finally {
-      scanner._recorder = recorder;
-    }
+    _resolveWith(null);
+    return _resolver.resolveDocument(
+      phase1.blocks,
+      phase1.boundaryRecords,
+      phase1.boundaryRecordCount,
+    );
   }
 
   /// The inline token count the last [parseStreaming] started at.
@@ -1019,7 +1046,11 @@ final class ReusableBlockInlineResolver {
   ///
   /// Under [recording], each raw block is one unit of [lastLogs] and
   /// [lastInlineUse], at its index in [phase1]'s blocks; a trailing list
-  /// resolved item by item is one unit.
+  /// resolved item by item is one unit. With [unitUse] `false`,
+  /// [lastInlineUse] holds each unit's flags alone, its token and byte
+  /// slots `0`, and is empty while no unit noted a flag
+  /// ([lastUnitsNoted]): for a caller that reads a unit's use from [after]
+  /// or not at all.
   ///
   /// With [citations], the citations of the document before the slice, the
   /// slice's footnote citations are numbered among them and registered in
@@ -1045,6 +1076,7 @@ final class ReusableBlockInlineResolver {
     Map<String, String>? abbreviationsOverride,
     FootnoteCitationOrder? citations,
     FallbackIdCarryOver? idCarryOver,
+    bool unitUse = true,
   }) {
     if (trailingListMeta != null) {
       trailingListMeta.itemInlineAfter = null;
@@ -1076,9 +1108,10 @@ final class ReusableBlockInlineResolver {
     int slot = 0;
     int nextOffset = records != null && end > 0 ? records[0] : _noRecordOffset;
     final List<MarkdownBlockNode> out = <MarkdownBlockNode>[];
-    final ResolutionRecorder? recorder = r._scanner?._recorder;
+    final ResolutionRecorder? recorder = _recorder;
+    _resolveWith(recorder);
     if (recorder != null) {
-      _beginRawBlockUnits(recorder, len);
+      _beginRawBlockUnits(recorder, len, unitUse: unitUse);
     }
     final _CarryContext? carry = idCarryOver == null
         ? null
@@ -1163,8 +1196,21 @@ final class ReusableBlockInlineResolver {
       // still to come.
       _recordRawBlock(a, from, out.length, i, blockUse);
       if (recorder != null) {
-        _endRawBlockUnit(recorder, phase1, i);
+        if (unitUse) {
+          // The totals after the unit, which [_takeUnitUse] turns into its
+          // own use when [lastInlineUse] is first read.
+          final Int32List use = _lastInlineUse;
+          final int at = i * resolutionUseStride;
+          use[at + resolutionTokensSlot] = r._totalTokens;
+          use[at + resolutionBytesSlot] = r._expandedOutputBytes;
+        }
+        if (recorder.noted) {
+          _endNotedUnit(recorder, i, len);
+        }
       }
+    }
+    if (recorder != null && unitUse) {
+      _unitTotalsPending = len;
     }
     if (records != null) {
       r._fillRemainingRecords(records, slot, end, out.length);
@@ -1187,74 +1233,104 @@ final class ReusableBlockInlineResolver {
   }
 
   /// Under [recording], starts the units of [parseStreaming]'s [len] raw
-  /// blocks: [lastLogs] and [lastInlineUse] made for them, and the first
+  /// blocks: [lastInlineUse] made for them, or with [unitUse] `false` left
+  /// empty until a unit notes a flag ([_endNotedUnit]), [lastLogs] the
+  /// shared list of [len] nulls until a unit reads a label, and the first
   /// unit begun.
+  ///
+  /// A unit that notes no read and no flag, the common case, ends with its
+  /// totals written and nothing else, and the recorder holds nothing for the
+  /// next unit to forget.
   @pragma('vm:never-inline')
-  void _beginRawBlockUnits(ResolutionRecorder recorder, int len) {
-    lastLogs = List<List<ResolutionLogEntry>?>.filled(len, null);
-    lastInlineUse = Int32List(len * resolutionUseStride);
+  void _beginRawBlockUnits(
+    ResolutionRecorder recorder,
+    int len, {
+    required bool unitUse,
+  }) {
+    lastLogs = _nullLogs(len);
+    _unitTotalsPending = 0;
+    _lastInlineUse = unitUse
+        ? Int32List(len * resolutionUseStride)
+        : _noInlineUse;
+    lastUnitsNoted = false;
     recorder.begin();
   }
 
-  /// Ends the unit of raw block [i] of [phase1] and begins the next: takes
-  /// its log into [lastLogs], and its own use and flags into
-  /// [lastInlineUse], its use counted from the totals the unit before it
-  /// ended at ([lastTokensStart] and [lastBytesStart] for the first). A
-  /// block whose source holds a tab or an escaped pipe is flagged
-  /// [resolutionDecodedFlag]: a tab pad or an unescaped pipe in its text
-  /// is not its source.
+  /// An unmodifiable list of [len] nulls, shared by the calls whose units
+  /// read nothing.
+  static List<List<ResolutionLogEntry>?> _nullLogs(int len) {
+    final List<List<List<ResolutionLogEntry>?>> cache = _nullLogsByLength;
+    while (cache.length <= len) {
+      cache.add(
+        List<List<ResolutionLogEntry>?>.unmodifiable(
+          List<List<ResolutionLogEntry>?>.filled(cache.length, null),
+        ),
+      );
+    }
+    return cache[len];
+  }
+
+  static final List<List<List<ResolutionLogEntry>?>> _nullLogsByLength =
+      <List<List<ResolutionLogEntry>?>>[];
+
+  /// Ends the unit of raw block [i] of [len], which [recorder] noted a read
+  /// or a flag for, and begins the next: takes its log into [lastLogs] and
+  /// its flags, as [_unitFlags] gives them, into [lastInlineUse], made for
+  /// the [len] units here when the call left it empty.
   @pragma('vm:never-inline')
-  void _endRawBlockUnit(
-    ResolutionRecorder recorder,
-    Phase1Result phase1,
-    int i,
-  ) {
-    final Int32List use = lastInlineUse;
-    final int at = i * resolutionUseStride;
-    final int tokens = _resolver._totalTokens;
-    final int bytes = _resolver._expandedOutputBytes;
+  void _endNotedUnit(ResolutionRecorder recorder, int i, int len) {
+    lastUnitsNoted = true;
+    final List<ResolutionLogEntry>? entries = recorder.takeEntries();
+    if (entries != null) {
+      List<List<ResolutionLogEntry>?> logs = lastLogs;
+      if (identical(logs, _nullLogs(logs.length))) {
+        logs = lastLogs = List<List<ResolutionLogEntry>?>.filled(
+          logs.length,
+          null,
+        );
+      }
+      logs[i] = entries;
+    }
+    if (_lastInlineUse.isEmpty) {
+      _lastInlineUse = Int32List(len * resolutionUseStride);
+    }
+    _lastInlineUse[i * resolutionUseStride + resolutionFlagsSlot] = _unitFlags(
+      recorder,
+    );
+    recorder.begin();
+  }
+
+  /// Turns the totals after each of the [len] units [parseStreaming] wrote
+  /// into [lastInlineUse] into each unit's own use: the totals after it
+  /// less the totals after the unit before it, or the totals the call
+  /// started at ([lastTokensStart], [lastBytesStart]) for the first.
+  void _takeUnitUse(int len) {
+    final Int32List use = _lastInlineUse;
     int tokensBefore = lastTokensStart;
     int bytesBefore = lastBytesStart;
-    if (i > 0) {
-      // The slots of the unit before hold its own use; the totals after it
-      // are this unit's start.
-      tokensBefore = _unitTokensAfter;
-      bytesBefore = _unitBytesAfter;
+    for (
+      int at = 0;
+      at < len * resolutionUseStride;
+      at += resolutionUseStride
+    ) {
+      final int tokens = use[at + resolutionTokensSlot];
+      final int bytes = use[at + resolutionBytesSlot];
+      use[at + resolutionTokensSlot] = tokens - tokensBefore;
+      use[at + resolutionBytesSlot] = bytes - bytesBefore;
+      tokensBefore = tokens;
+      bytesBefore = bytes;
     }
-    _unitTokensAfter = tokens;
-    _unitBytesAfter = bytes;
-    final RawBlock block = phase1.blocks[i];
-    if (_sourceHoldsSynthesis(
-      phase1.normalizedSource,
-      block.span.startOffset - phase1.baseOffset,
-      block.span.endOffset - phase1.baseOffset,
-    )) {
-      recorder.flags |= resolutionDecodedFlag;
-    }
-    lastLogs[i] = recorder.takeEntries();
-    use[at + resolutionTokensSlot] = tokens - tokensBefore;
-    use[at + resolutionBytesSlot] = bytes - bytesBefore;
-    use[at + resolutionFlagsSlot] = recorder.flags;
-    recorder.begin();
   }
 
-  /// The totals after the last unit [_endRawBlockUnit] ended.
-  int _unitTokensAfter = 0;
-  int _unitBytesAfter = 0;
-
-  /// Whether [source] holds, from [start] to [end] (exclusive, clamped to
-  /// it), a tab or a `\|`, the source of a tab pad or an unescaped pipe.
-  static bool _sourceHoldsSynthesis(String source, int start, int end) {
-    final int to = end < source.length ? end : source.length;
-    for (int k = start < 0 ? 0 : start; k < to; k++) {
-      final int cu = source.codeUnitAt(k);
-      if (cu == 0x09 ||
-          (cu == 0x5C && k + 1 < to && source.codeUnitAt(k + 1) == 0x7C)) {
-        return true;
-      }
-    }
-    return false;
-  }
+  /// The flags [recorder] noted for the unit it ends, without
+  /// [resolutionDecodedFlag] where abbreviations do not apply: the flag
+  /// names a unit whose text an abbreviation key that takes effect may
+  /// match where its source does not, and without abbreviations no key
+  /// takes effect.
+  @pragma('vm:prefer-inline')
+  int _unitFlags(ResolutionRecorder recorder) => _resolver.options.abbreviations
+      ? recorder.flags
+      : recorder.flags & ~resolutionDecodedFlag;
 
   /// Returns [after], or a copy of its first [from] records grown when it
   /// has no room for the [to] blocks of the output after a raw block split
@@ -1326,11 +1402,16 @@ final class ReusableBlockInlineResolver {
   /// a stream's unsettled tail does: against their tables, its citations
   /// numbered among and registered in their citation order, and its tokens
   /// and expanded bytes counted from their totals.
+  ///
+  /// With [record] `false` the call records nothing under [recording], for
+  /// a caller that keeps no log of it, and leaves [lastLogs] and
+  /// [lastInlineUse] empty.
   List<MarkdownInlineNode> parseParagraph(
     String input,
     SourceSpan span, {
     required int contentStart,
     StreamTailDefinitions? definitions,
+    bool record = true,
   }) {
     assert(
       span.startLine == span.endLine,
@@ -1349,7 +1430,8 @@ final class ReusableBlockInlineResolver {
       r._totalTokens = tokensStart = definitions.tokensBefore;
       r._expandedOutputBytes = bytesStart = definitions.bytesBefore;
     }
-    final ResolutionRecorder? recorder = r._scanner?._recorder;
+    final ResolutionRecorder? recorder = record ? _recorder : null;
+    _resolveWith(recorder);
     if (recorder != null) {
       return _parseParagraphRecording(
         recorder,
@@ -1360,7 +1442,19 @@ final class ReusableBlockInlineResolver {
         bytesStart,
       );
     }
+    if (_recorder != null) {
+      _noLastUnits();
+    }
     return r._parseInlineString(input, span, contentStart, null);
+  }
+
+  /// Leaves [lastLogs] and [lastInlineUse] empty, for a call that records
+  /// nothing.
+  void _noLastUnits() {
+    lastLogs = const <List<ResolutionLogEntry>?>[];
+    _unitTotalsPending = 0;
+    _lastInlineUse = _noInlineUse;
+    lastUnitsNoted = false;
   }
 
   /// The tokens and expanded bytes the document used once the last
@@ -1405,11 +1499,9 @@ final class ReusableBlockInlineResolver {
     FootnoteBodyCache? bodyCache,
   }) {
     final _InlineResolver r = _resolver;
-    final _InlineScanner scanner = r.scanner;
-    final ResolutionRecorder? recorder = scanner._recorder;
-    scanner._recorder = bodyCache == null
-        ? null
-        : (recorder ?? ResolutionRecorder());
+    _resolveWith(
+      bodyCache == null ? null : (_recorder ?? ResolutionRecorder()),
+    );
     r._footnoteState.bodyCache = bodyCache;
     try {
       r.resetForParagraph();
@@ -1447,7 +1539,6 @@ final class ReusableBlockInlineResolver {
       r._sc.footnoteBodySourceOf = null;
       r._unshareCitationOrder();
       r._footnotes!.bodyCache = null;
-      scanner._recorder = recorder;
     }
   }
 
@@ -1483,20 +1574,23 @@ final class ReusableBlockInlineResolver {
   /// sits, as the cells of a parsed table do, and an unmatched footnote
   /// reference is recorded at the source its text maps to, on [line].
   /// Under [recording], the row is the one unit of [lastLogs] and
-  /// [lastInlineUse], its use counted from the totals the call starts at.
+  /// [lastInlineUse], its use counted from the totals the call starts at;
+  /// with [record] `false` the call records nothing and leaves them empty.
   List<TableCellNode> resolveTableRow(
     List<String> rawCells,
     List<TableAlignment> alignments, {
     required int line,
     required TableCellSources cellSources,
     bool reset = true,
+    bool record = true,
   }) {
     assert(line >= 1, 'a table row is on a document line');
     if (reset) {
       _resolver.resetForParagraph();
     }
     _resolver._tablePipeAt = 0;
-    final ResolutionRecorder? recorder = _resolver._scanner?._recorder;
+    final ResolutionRecorder? recorder = record ? _recorder : null;
+    _resolveWith(recorder);
     if (recorder != null) {
       return _resolveTableRowRecording(
         recorder,
@@ -1505,6 +1599,9 @@ final class ReusableBlockInlineResolver {
         line,
         cellSources,
       );
+    }
+    if (_recorder != null) {
+      _noLastUnits();
     }
     return _resolver._resolveTableRow(
       rawCells,
@@ -1516,9 +1613,7 @@ final class ReusableBlockInlineResolver {
     );
   }
 
-  /// [resolveTableRow] under [recording], after its reset. A row whose
-  /// cells hold a tab or a pipe, which a cell holds only from an escaped
-  /// pipe, is flagged [resolutionDecodedFlag].
+  /// [resolveTableRow] under [recording], after its reset.
   @pragma('vm:never-inline')
   List<TableCellNode> _resolveTableRowRecording(
     ResolutionRecorder recorder,
@@ -1538,12 +1633,6 @@ final class ReusableBlockInlineResolver {
       cellSources,
       0,
     );
-    for (final String cell in rawCells) {
-      if (cell.contains('|') || cell.contains('\t')) {
-        recorder.flags |= resolutionDecodedFlag;
-        break;
-      }
-    }
     _endCallUnit(recorder, tokensStart, bytesStart);
     return cells;
   }
@@ -1938,8 +2027,14 @@ final class FootnoteBodyCache {
     return gained;
   }
 
+  /// Whether the cache holds no body and no section.
+  bool get isEmpty => _bodies.isEmpty && _next.isEmpty && _section == null;
+
   /// Forgets every body and the section.
   void clear() {
+    if (isEmpty) {
+      return;
+    }
     _bodies = <String, _CachedFootnoteBody>{};
     _next = <String, _CachedFootnoteBody>{};
     _section = null;
