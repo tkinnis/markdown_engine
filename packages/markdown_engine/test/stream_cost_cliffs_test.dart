@@ -1423,7 +1423,8 @@ void main() {
     );
     _expectEqualsFull(cc.finish(), _defaultEngine.parse(cc.buffer), '14c');
 
-    // (d) Definitions route clears _openListItems.
+    // (d) A definition the frozen items read joins them back into the tail,
+    // and the list then settles before the definition.
     final StreamingMarkdownController cd = StreamingMarkdownController();
     for (int i = 0; i < 50; i++) {
       cd.append('- [x]\n');
@@ -1431,7 +1432,7 @@ void main() {
     expect(debugFrozenListItemCount(cd), 49);
     cd.append('\n[x]: https://example.com\n');
     expect(debugFrozenListItemCount(cd), 0);
-    expect(cd.settledPrefixBlockCount, 0);
+    expect(cd.settledPrefixBlockCount, 1);
     _expectEqualsFull(cd.finish(), _defaultEngine.parse(cd.buffer), '14d');
 
     // (e) Dead-chunk closer scan with frozen list items under maxBlocks: 6.

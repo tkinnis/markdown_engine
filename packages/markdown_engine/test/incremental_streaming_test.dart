@@ -304,8 +304,9 @@ Tail paragraph.
         }
 
         // 2. A footnote definition that a settled block cited before it
-        // arrived parses that block again; blocks settle again, and the
-        // footnote section follows the active blocks.
+        // arrived parses that block again; blocks settle again, the block
+        // before the definition included, and the footnote section follows
+        // them as the one active block.
         final StreamingMarkdownController fnStream =
             StreamingMarkdownController(options: const MarkdownOptions.gfm());
         fnStream.append('Intro paragraph[^1]\n\nMiddle paragraph\n\nTail');
@@ -313,12 +314,12 @@ Tail paragraph.
         final MarkdownBlockNode citing = fnStream.settledBlocks.first;
 
         fnStream.append('\n\n[^1]: Footnote text');
-        expect(fnStream.settledPrefixBlockCount, 2);
-        expect(fnStream.settledBlockCount, 2);
+        expect(fnStream.settledPrefixBlockCount, 3);
+        expect(fnStream.settledBlockCount, 3);
         expect(identical(fnStream.settledBlocks.first, citing), isFalse);
         expect(
           fnStream.activeBlocks.length,
-          fnStream.currentDocument.blocks.length - 2,
+          fnStream.currentDocument.blocks.length - 3,
         );
         expect(
           fnStream.currentDocument.blocks.last,
@@ -337,7 +338,7 @@ Tail paragraph.
         // Resuming append after finish resets prefix count cleanly when definitions exist.
         fnStream.append(' continued');
         expect(fnStream.isFinished, isFalse);
-        expect(fnStream.settledPrefixBlockCount, 2);
+        expect(fnStream.settledPrefixBlockCount, 3);
         expect(
           fnStream.finish().toHtml(),
           engine.renderToHtml(fnStream.buffer),

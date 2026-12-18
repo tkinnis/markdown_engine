@@ -4955,7 +4955,8 @@ final class StreamingMarkdownController {
     final bool trackHeadings = opts.headingSlugs && phase1.hasHeading;
     final List<MarkdownBlockNode> tailBlocks = phase2.blocks;
 
-    if (tailBlocks.length > 1) {
+    if (tailBlocks.length > 1 ||
+        (tailBlocks.length == 1 && _holdsDefinitions(phase1))) {
       _settleLeadingTailBlocks(
         parseStartOff,
         settledBeforeParse,
@@ -5453,7 +5454,19 @@ final class StreamingMarkdownController {
     required Phase2Result phase2,
   }) {
     final int m = tailBlocks.length;
-    if (m <= 1) {
+    // The tail's last block may settle too when definitions follow it: a
+    // definition builds no block of the main body, so the text after the
+    // last block is theirs.
+    final int definitionsAt = m == 0
+        ? -1
+        : _definitionsAfter(
+            tailBlocks[m - 1],
+            parseStartOff,
+            tailSlice,
+            phase1,
+          );
+    final int pairCount = definitionsAt < 0 ? m - 1 : m;
+    if (pairCount <= 0) {
       _activeBlocks = tailBlocks;
       return;
     }
@@ -5466,7 +5479,6 @@ final class StreamingMarkdownController {
       }
     }
 
-    final int pairCount = m - 1;
     if (_cutFlags.length < pairCount) {
       int cap = _cutFlags.length;
       while (cap < pairCount) {
@@ -5487,7 +5499,7 @@ final class StreamingMarkdownController {
     for (int i = 0; i < pairCount; i++) {
       _cutFlags[i] = 0;
       final MarkdownBlockNode candidate = tailBlocks[i];
-      final MarkdownBlockNode nextBlock = tailBlocks[i + 1];
+      final MarkdownBlockNode? nextBlock = i + 1 < m ? tailBlocks[i + 1] : null;
 
       if (!debugDisableStreamSettleDeferral &&
           _mustDeferBoundary(i, candidate, opts, closeLogReadable)) {
@@ -5501,7 +5513,9 @@ final class StreamingMarkdownController {
       }
 
       final int localEnd = candidate.span.endOffset - parseStartOff;
-      final int localNextStart = nextBlock.span.startOffset - parseStartOff;
+      final int localNextStart = nextBlock == null
+          ? definitionsAt
+          : nextBlock.span.startOffset - parseStartOff;
       if (candidate is! FrontmatterNode &&
           (localEnd <= 0 ||
               localEnd > localNextStart ||
@@ -5751,12 +5765,49 @@ final class StreamingMarkdownController {
         bestLine,
         nextAfterBlank: bestAfterBlank,
       );
-      _activeBlocks = m - bestCount == 1
+      _activeBlocks = bestCount == m
+          ? emptyFrozenBlockList
+          : m - bestCount == 1
           ? freezeFreshList(<MarkdownBlockNode>[tailBlocks[bestCount]])
           : freezeFreshList(tailBlocks.sublist(bestCount));
     } else {
       _activeBlocks = tailBlocks;
     }
+  }
+
+  /// Whether [phase1], a tail parse, took a link, footnote or abbreviation
+  /// definition.
+  @pragma('vm:prefer-inline')
+  static bool _holdsDefinitions(Phase1Result phase1) =>
+      phase1.linkDefinitions.isNotEmpty ||
+      phase1.footnoteDefinitions.isNotEmpty ||
+      phase1.abbreviations.isNotEmpty;
+
+  /// The tail offset in [tailSlice], parsed from [parseStartOff], where the
+  /// definitions after [last], the tail parse's last block, start: the first
+  /// character after it that is not a space, tab or line feed, when
+  /// [phase1] took a definition, left nothing out and has text there. Only a
+  /// definition, which builds no block of the main body, lies past the last
+  /// block of such a parse. -1 otherwise.
+  static int _definitionsAfter(
+    MarkdownBlockNode last,
+    int parseStartOff,
+    String tailSlice,
+    Phase1Result phase1,
+  ) {
+    if (!_holdsDefinitions(phase1) ||
+        phase1.budgetExceeded ||
+        phase1.omittedFromOffset >= 0) {
+      return -1;
+    }
+    final int end = last.span.endOffset - parseStartOff;
+    for (int i = end < 0 ? 0 : end; i < tailSlice.length; i++) {
+      final int cu = tailSlice.codeUnitAt(i);
+      if (cu != 0x0A && !isSpaceOrTab(cu)) {
+        return i;
+      }
+    }
+    return -1;
   }
 
   /// Whether the block starting at [blockStart] in [tail] starts on the

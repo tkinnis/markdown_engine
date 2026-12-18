@@ -830,6 +830,58 @@ void main() {
     expect(fin.toHtml(), contains('<abbr title="t">A|B</abbr>'));
   });
 
+  test('the last block of the main body settles before the definitions '
+      'after it and keeps its id at finish', () {
+    // A definition builds no block of the main body, so the block before it
+    // is the tail's last block; it settles at the cut before the
+    // definition, and finish parses the definition alone.
+    // Mutation: settle only a block another block of the tail follows.
+    for (final (String name, MarkdownOptions options, String text)
+        in <(String, MarkdownOptions, String)>[
+          (
+            'footnote',
+            const MarkdownOptions.gfm(),
+            'See note[^fn1].\n\n```mermaid\nflowchart TD\n  P1 --> P2\n```\n\n'
+                '[^fn1]:\n    ```mermaid\n    invalid_diagram_type\n    F1 --> \n',
+          ),
+          (
+            'link',
+            const MarkdownOptions.gfm(),
+            'Use [a].\n\n```\ncode\n```\n\n[a]: /a\n',
+          ),
+          (
+            'abbreviation',
+            const MarkdownOptions.extended(),
+            'The AST.\n\n> quoted\n\n*[AST]: Abstract Syntax Tree\n',
+          ),
+          (
+            'one block',
+            const MarkdownOptions.gfm(),
+            '```\ncode\n```\n\n[^n]: note\n',
+          ),
+        ]) {
+      final _Run run = _Run(name, options);
+      final MarkdownDocument streamed = run.controller.append(text);
+      final List<MarkdownBlockNode> main = run.engine
+          .parse(text, options: options)
+          .blocks
+          .where((MarkdownBlockNode b) => b is! FootnoteSectionNode)
+          .toList();
+      expect(run.controller.settledPrefixBlockCount, main.length, reason: name);
+      final List<String> ids = <String>[
+        for (int i = 0; i < main.length; i++) streamed.blocks[i].blockId,
+      ];
+      final MarkdownDocument fin = run.controller.finish();
+      expect(
+        <String>[for (int i = 0; i < main.length; i++) fin.blocks[i].blockId],
+        ids,
+        reason: name,
+      );
+      expect(_facts(fin), _facts(run.engine.parse(text, options: options)));
+      expect(run.failures, isEmpty, reason: name);
+    }
+  });
+
   test('settled text is held at most twice once a definition reads it', () {
     // A definition reaching a settled run makes the stream keep its settled
     // text; a later settle that leaves more text in the tail than it settles
