@@ -17,6 +17,7 @@ import 'link_definitions.dart';
 import 'list_nesting.dart';
 import 'options.dart';
 import 'raw_inline_directive.dart';
+import 'resolution_log.dart';
 import 'security.dart';
 import 'slugs.dart';
 import 'text_source_map.dart';
@@ -808,13 +809,60 @@ final class ReusableBlockInlineResolver {
 
   final _InlineResolver _resolver;
 
+  /// Whether [parseStreaming], [parseParagraph] and [resolveTableRow] record
+  /// what each unit they resolve read: every link label, footnote candidate
+  /// and applied abbreviation, with the value each read returned, into
+  /// [lastLogs], and the unit's own use and flags into [lastInlineUse].
+  ///
+  /// A recording resolution reads every reference label and footnote
+  /// candidate whatever the tables hold, so a unit that read a label while
+  /// it was undefined names it; the output is the same as without
+  /// recording. [parse] does not record.
+  bool get recording => _resolver._scanner?._recorder != null;
+  set recording(bool on) {
+    _resolver.scanner._recorder = on ? ResolutionRecorder() : null;
+    lastLogs = const <List<ResolutionLogEntry>?>[];
+    lastInlineUse = _noInlineUse;
+  }
+
+  /// Under [recording], the log of each unit the last recording call
+  /// resolved, null for a unit that read nothing: one per raw top-level
+  /// block of [parseStreaming]'s Phase 1, in order, or the one paragraph or
+  /// row of [parseParagraph] or [resolveTableRow]. Empty without
+  /// [recording].
+  List<List<ResolutionLogEntry>?> lastLogs =
+      const <List<ResolutionLogEntry>?>[];
+
+  /// Under [recording], [resolutionUseStride] integers per unit of
+  /// [lastLogs]: the inline tokens and expanded bytes the unit used itself,
+  /// and its flags ([resolutionDecodedFlag], [resolutionRefusedFlag]).
+  /// Empty without [recording].
+  Int32List lastInlineUse = _noInlineUse;
+
+  static final Int32List _noInlineUse = Int32List(0);
+
+  /// Under [recording], [lastLogs] and [lastInlineUse] for the one unit of
+  /// a paragraph or row call: its reads since [recorder] began it, and the
+  /// use since the totals [tokensStart] and [bytesStart] it started at.
+  void _endCallUnit(
+    ResolutionRecorder recorder,
+    int tokensStart,
+    int bytesStart,
+  ) {
+    lastLogs = <List<ResolutionLogEntry>?>[recorder.takeEntries()];
+    lastInlineUse = Int32List(resolutionUseStride)
+      ..[resolutionTokensSlot] = _resolver._totalTokens - tokensStart
+      ..[resolutionBytesSlot] = _resolver._expandedOutputBytes - bytesStart
+      ..[resolutionFlagsSlot] = recorder.flags;
+  }
+
   /// Resolves all inlines across [phase1] reusing internal scratch buffers.
   ///
   /// [linkDefinitionsOverride], [footnoteDefinitionsOverride] and
   /// [abbreviationsOverride] stand for [phase1]'s own definition tables in
   /// this parse, and a body outside [phase1]'s source resolves against
   /// [footnoteBodySource] from [footnoteBodySourceBase] on, as in
-  /// [parseInlines].
+  /// [parseInlines]. It records nothing, under [recording] too.
   Phase2Result parse(
     Phase1Result phase1, {
     HeadingSlugGenerator? slugGenerator,
@@ -837,11 +885,25 @@ final class ReusableBlockInlineResolver {
       footnoteBodySource: footnoteBodySource,
       footnoteBodySourceBase: footnoteBodySourceBase,
     );
-    return _resolver.resolveDocument(
-      phase1.blocks,
-      phase1.boundaryRecords,
-      phase1.boundaryRecordCount,
-    );
+    final _InlineScanner? scanner = _resolver._scanner;
+    final ResolutionRecorder? recorder = scanner?._recorder;
+    if (recorder == null) {
+      return _resolver.resolveDocument(
+        phase1.blocks,
+        phase1.boundaryRecords,
+        phase1.boundaryRecordCount,
+      );
+    }
+    scanner!._recorder = null;
+    try {
+      return _resolver.resolveDocument(
+        phase1.blocks,
+        phase1.boundaryRecords,
+        phase1.boundaryRecordCount,
+      );
+    } finally {
+      scanner._recorder = recorder;
+    }
   }
 
   /// The inline token count the last [parseStreaming] started at.
@@ -880,6 +942,10 @@ final class ReusableBlockInlineResolver {
   /// [linkDefinitionsOverride], [footnoteDefinitionsOverride] and
   /// [abbreviationsOverride] stand for [phase1]'s own definition tables in
   /// this parse, as in [parse]; the result holds no footnote section.
+  ///
+  /// Under [recording], each raw block is one unit of [lastLogs] and
+  /// [lastInlineUse], at its index in [phase1]'s blocks; a trailing list
+  /// resolved item by item is one unit.
   (Phase2Result, Int32List) parseStreaming(
     Phase1Result phase1,
     Int32List after, {
@@ -920,6 +986,10 @@ final class ReusableBlockInlineResolver {
     int slot = 0;
     int nextOffset = records != null && end > 0 ? records[0] : _noRecordOffset;
     final List<MarkdownBlockNode> out = <MarkdownBlockNode>[];
+    final ResolutionRecorder? recorder = r._scanner?._recorder;
+    if (recorder != null) {
+      _beginRawBlockUnits(recorder, len);
+    }
     for (int i = 0; i < len; i++) {
       final RawBlock b = raw[i];
       final int from = out.length;
@@ -997,6 +1067,9 @@ final class ReusableBlockInlineResolver {
       // and [a] has room for all of them; a split grows [a] for the blocks
       // still to come.
       _recordRawBlock(a, from, out.length, i, blockUse);
+      if (recorder != null) {
+        _endRawBlockUnit(recorder, phase1, i);
+      }
     }
     if (records != null) {
       r._fillRemainingRecords(records, slot, end, out.length);
@@ -1016,6 +1089,76 @@ final class ReusableBlockInlineResolver {
       ),
       a,
     );
+  }
+
+  /// Under [recording], starts the units of [parseStreaming]'s [len] raw
+  /// blocks: [lastLogs] and [lastInlineUse] made for them, and the first
+  /// unit begun.
+  @pragma('vm:never-inline')
+  void _beginRawBlockUnits(ResolutionRecorder recorder, int len) {
+    lastLogs = List<List<ResolutionLogEntry>?>.filled(len, null);
+    lastInlineUse = Int32List(len * resolutionUseStride);
+    recorder.begin();
+  }
+
+  /// Ends the unit of raw block [i] of [phase1] and begins the next: takes
+  /// its log into [lastLogs], and its own use and flags into
+  /// [lastInlineUse], its use counted from the totals the unit before it
+  /// ended at ([lastTokensStart] and [lastBytesStart] for the first). A
+  /// block whose source holds a tab or an escaped pipe is flagged
+  /// [resolutionDecodedFlag]: a tab pad or an unescaped pipe in its text
+  /// is not its source.
+  @pragma('vm:never-inline')
+  void _endRawBlockUnit(
+    ResolutionRecorder recorder,
+    Phase1Result phase1,
+    int i,
+  ) {
+    final Int32List use = lastInlineUse;
+    final int at = i * resolutionUseStride;
+    final int tokens = _resolver._totalTokens;
+    final int bytes = _resolver._expandedOutputBytes;
+    int tokensBefore = lastTokensStart;
+    int bytesBefore = lastBytesStart;
+    if (i > 0) {
+      // The slots of the unit before hold its own use; the totals after it
+      // are this unit's start.
+      tokensBefore = _unitTokensAfter;
+      bytesBefore = _unitBytesAfter;
+    }
+    _unitTokensAfter = tokens;
+    _unitBytesAfter = bytes;
+    final RawBlock block = phase1.blocks[i];
+    if (_sourceHoldsSynthesis(
+      phase1.normalizedSource,
+      block.span.startOffset - phase1.baseOffset,
+      block.span.endOffset - phase1.baseOffset,
+    )) {
+      recorder.flags |= resolutionDecodedFlag;
+    }
+    lastLogs[i] = recorder.takeEntries();
+    use[at + resolutionTokensSlot] = tokens - tokensBefore;
+    use[at + resolutionBytesSlot] = bytes - bytesBefore;
+    use[at + resolutionFlagsSlot] = recorder.flags;
+    recorder.begin();
+  }
+
+  /// The totals after the last unit [_endRawBlockUnit] ended.
+  int _unitTokensAfter = 0;
+  int _unitBytesAfter = 0;
+
+  /// Whether [source] holds, from [start] to [end] (exclusive, clamped to
+  /// it), a tab or a `\|`, the source of a tab pad or an unescaped pipe.
+  static bool _sourceHoldsSynthesis(String source, int start, int end) {
+    final int to = end < source.length ? end : source.length;
+    for (int k = start < 0 ? 0 : start; k < to; k++) {
+      final int cu = source.codeUnitAt(k);
+      if (cu == 0x09 ||
+          (cu == 0x5C && k + 1 < to && source.codeUnitAt(k + 1) == 0x7C)) {
+        return true;
+      }
+    }
+    return false;
   }
 
   /// Returns [after], or a copy of its first [from] records grown when it
@@ -1080,7 +1223,8 @@ final class ReusableBlockInlineResolver {
   /// `contentStart + p`, and an unmatched footnote reference is recorded at
   /// the same offsets. [span] is one line, because streaming extends only a
   /// one-line paragraph in place, so every node and reference is on that
-  /// line and no source text is read.
+  /// line and no source text is read. Under [recording], the paragraph is
+  /// the one unit of [lastLogs] and [lastInlineUse].
   List<MarkdownInlineNode> parseParagraph(
     String input,
     SourceSpan span, {
@@ -1092,7 +1236,30 @@ final class ReusableBlockInlineResolver {
     );
     assert(contentStart >= 0);
     _resolver.resetForParagraph();
+    final ResolutionRecorder? recorder = _resolver._scanner?._recorder;
+    if (recorder != null) {
+      return _parseParagraphRecording(recorder, input, span, contentStart);
+    }
     return _resolver._parseInlineString(input, span, contentStart, null);
+  }
+
+  /// [parseParagraph] under [recording], after its reset.
+  @pragma('vm:never-inline')
+  List<MarkdownInlineNode> _parseParagraphRecording(
+    ResolutionRecorder recorder,
+    String input,
+    SourceSpan span,
+    int contentStart,
+  ) {
+    recorder.begin();
+    final List<MarkdownInlineNode> nodes = _resolver._parseInlineString(
+      input,
+      span,
+      contentStart,
+      null,
+    );
+    _endCallUnit(recorder, 0, 0);
+    return nodes;
   }
 
   /// Resolves inline nodes for a single table row reusing internal scratch
@@ -1104,6 +1271,8 @@ final class ReusableBlockInlineResolver {
   /// through where it starts in the source and where each `\|` it unescapes
   /// sits, as the cells of a parsed table do, and an unmatched footnote
   /// reference is recorded at the source its text maps to, on [line].
+  /// Under [recording], the row is the one unit of [lastLogs] and
+  /// [lastInlineUse], its use counted from the totals the call starts at.
   List<TableCellNode> resolveTableRow(
     List<String> rawCells,
     List<TableAlignment> alignments, {
@@ -1116,6 +1285,16 @@ final class ReusableBlockInlineResolver {
       _resolver.resetForParagraph();
     }
     _resolver._tablePipeAt = 0;
+    final ResolutionRecorder? recorder = _resolver._scanner?._recorder;
+    if (recorder != null) {
+      return _resolveTableRowRecording(
+        recorder,
+        rawCells,
+        alignments,
+        line,
+        cellSources,
+      );
+    }
     return _resolver._resolveTableRow(
       rawCells,
       alignments,
@@ -1124,6 +1303,38 @@ final class ReusableBlockInlineResolver {
       cellSources,
       0,
     );
+  }
+
+  /// [resolveTableRow] under [recording], after its reset. A row whose
+  /// cells hold a tab or a pipe, which a cell holds only from an escaped
+  /// pipe, is flagged [resolutionDecodedFlag].
+  @pragma('vm:never-inline')
+  List<TableCellNode> _resolveTableRowRecording(
+    ResolutionRecorder recorder,
+    List<String> rawCells,
+    List<TableAlignment> alignments,
+    int line,
+    TableCellSources cellSources,
+  ) {
+    recorder.begin();
+    final int tokensStart = _resolver._totalTokens;
+    final int bytesStart = _resolver._expandedOutputBytes;
+    final List<TableCellNode> cells = _resolver._resolveTableRow(
+      rawCells,
+      alignments,
+      line,
+      null,
+      cellSources,
+      0,
+    );
+    for (final String cell in rawCells) {
+      if (cell.contains('|') || cell.contains('\t')) {
+        recorder.flags |= resolutionDecodedFlag;
+        break;
+      }
+    }
+    _endCallUnit(recorder, tokensStart, bytesStart);
+    return cells;
   }
 }
 
@@ -1664,7 +1875,13 @@ final class _InlineResolver {
   /// [_finalText] makes its two tests in place and calls out only for a
   /// document that holds a control site.
   @pragma('vm:never-inline')
-  String _replaceControls(String text) => replaceGithubControlCharacters(text);
+  String _replaceControls(String text) {
+    final String replaced = replaceGithubControlCharacters(text);
+    if (!identical(replaced, text)) {
+      _noteFlag(resolutionDecodedFlag);
+    }
+    return replaced;
+  }
 
   /// Whether the document being resolved has no control site
   /// ([Phase1Result.githubControlSite] is -1), which leaves no final text
@@ -1696,12 +1913,23 @@ final class _InlineResolver {
     return _cachedAbbrPattern;
   }
 
+  /// Notes [flag] on the unit a recording resolution is resolving; nothing
+  /// without recording.
+  @pragma('vm:prefer-inline')
+  void _noteFlag(int flag) {
+    final ResolutionRecorder? recorder = _scanner?._recorder;
+    if (recorder != null) {
+      recorder.flags |= flag;
+    }
+  }
+
   bool tryConsumeExpandedBytes(int bytes) {
     if (bytes <= 0) {
       return true;
     }
     if (_expandedOutputBytes + bytes > budgets.maxOutputBytes) {
       _budgetTruncated = true;
+      _noteFlag(resolutionRefusedFlag);
       return false;
     }
     _expandedOutputBytes += bytes;
@@ -4011,6 +4239,7 @@ final class _InlineResolver {
     }
     if (_totalTokens >= budgets.maxTokens) {
       _budgetTruncated = true;
+      _noteFlag(resolutionRefusedFlag);
       return freezeSingleton<MarkdownInlineNode>(
         TextNode(
           _finalText(input),
@@ -4424,9 +4653,16 @@ final class _InlineResolver {
   /// ([_bodyCitationOrdinal]). A resolution registers its citations in
   /// ascending position, so each registration appends. `null` when [label]
   /// is not defined.
+  ///
+  /// A recording resolution logs the candidate with the citation's number
+  /// and occurrence, or as a miss.
   FootnoteRefNode? _registerFootnoteRef(String label, SourceSpan span) {
     final String key = _footnoteKey(label);
+    final ResolutionRecorder? recorder = _scanner?._recorder;
     if (!rawFootnotes.containsKey(key)) {
+      recorder?.add(
+        FootnoteCitationRead.miss(FootnoteGate.bracket, key, span.startOffset),
+      );
       return null;
     }
     _leafResolvedFootnoteRef = true;
@@ -4441,6 +4677,15 @@ final class _InlineResolver {
     assert(_recordCitationPosition(position));
     final ({int number, int occurrence}) citation =
         (_footnotes ??= FootnoteCitationOrder()).register(key, position);
+    recorder?.add(
+      FootnoteCitationRead.citation(
+        key,
+        span.startOffset,
+        position: position,
+        number: citation.number,
+        occurrence: citation.occurrence,
+      ),
+    );
     return FootnoteRefNode(
       label: key,
       index: citation.number,
@@ -5270,6 +5515,12 @@ final class _InlineScanner {
 
   final _InlineResolver resolver;
 
+  /// The recorder of a recording resolution
+  /// ([ReusableBlockInlineResolver.recording]), or null: each read of a
+  /// definition table, and each fact a later change of the tables is judged
+  /// against, is noted here when it is set.
+  ResolutionRecorder? _recorder;
+
   late String input;
 
   /// The span of the block whose text the scanner resolves; every span
@@ -5888,6 +6139,7 @@ final class _InlineScanner {
       resolver._totalTokens++;
       if (resolver._totalTokens > budgets.maxTokens) {
         resolver._budgetTruncated = true;
+        resolver._noteFlag(resolutionRefusedFlag);
         _appendText(input.substring(pos), _span(pos, len), pos, len);
         break;
       }
@@ -5977,17 +6229,29 @@ final class _InlineScanner {
   int _tryHandleBang(int pos, int len) {
     if (pos + 1 < len && input.codeUnitAt(pos + 1) == 0x5B) {
       resolver._leafSawOpenBracket = true;
+      final ResolutionRecorder? recorder = _recorder;
       if (options.footnotes &&
-          resolver.rawFootnotes.isNotEmpty &&
+          (resolver.rawFootnotes.isNotEmpty || recorder != null) &&
           pos + 3 < len &&
           input.codeUnitAt(pos + 2) == 0x5E) {
         final int closeFn = _findFootnoteClose(pos + 3);
-        if (closeFn != -1 &&
-            resolver.rawFootnotes.containsKey(
-              resolver._footnoteKey(input.substring(pos + 3, closeFn)),
-            )) {
-          _appendText('!', _span(pos, pos + 1), pos, pos + 1);
-          return pos + 1;
+        if (closeFn != -1) {
+          final String key = resolver._footnoteKey(
+            input.substring(pos + 3, closeFn),
+          );
+          final bool defined = resolver.rawFootnotes.containsKey(key);
+          if (recorder != null) {
+            final int offset = _span(pos + 1, closeFn + 1).startOffset;
+            recorder.add(
+              defined
+                  ? FootnoteCitationRead.bang(key, offset)
+                  : FootnoteCitationRead.miss(FootnoteGate.bang, key, offset),
+            );
+          }
+          if (defined) {
+            _appendText('!', _span(pos, pos + 1), pos, pos + 1);
+            return pos + 1;
+          }
         }
       }
       return _handleOpenBracket(pos, isImage: true);
@@ -6033,6 +6297,9 @@ final class _InlineScanner {
       nodes = resolved.inlines;
       openBlockTree = resolved.tree;
       _noAbbrTextNodes = resolved.noAbbrTextNodes;
+      // The pairing may drop or unwrap raw tags, joining the text around
+      // them.
+      _recorder?.flags |= resolutionDecodedFlag;
       _trackPostPassReplacements =
           resolver._sc.captureOpenBlockTree &&
           openBlockTree != null &&
@@ -6179,6 +6446,7 @@ final class _InlineScanner {
   ) {
     final TextNode node = TextNode(resolver._finalText(text), span: span);
     _recordWholeRun(node);
+    _recorder?.flags |= resolutionDecodedFlag;
     final _InlineItem item = _InlineItem.node(
       node,
       textStart: textStart,
@@ -6434,6 +6702,7 @@ final class _InlineScanner {
           if (options.mathSyntax.readsGithubForms) {
             final TextNode paren = TextNode('(', span: _span(pos, pos + 2));
             _recordWholeRun(paren);
+            _recorder?.flags |= resolutionDecodedFlag;
             _appendActiveItem(
               _InlineItem.node(paren, textStart: pos, textEnd: pos + 2)
                 ..delimChar = 0x28
@@ -7147,6 +7416,9 @@ final class _InlineScanner {
           ),
           span: _span(pos + textStart, pos + end),
         );
+        if (_recorder != null && node.text != source) {
+          _recorder!.flags |= resolutionDecodedFlag;
+        }
         if (edits == null || edits.isEmpty) {
           _noteTableRuns(node, pos + textStart, pos + end);
         } else {
@@ -7769,8 +8041,12 @@ final class _InlineScanner {
         pos + markerLen + 1 < input.length &&
         input.codeUnitAt(pos + markerLen) == 0x5E &&
         options.footnotes;
-    // Check footnote reference `[^label]` when enabled and not an image.
-    if (caret && !isImage && resolver.rawFootnotes.isNotEmpty) {
+    // Check footnote reference `[^label]` when enabled and not an image;
+    // a recording resolution reads the candidate with no footnote defined
+    // too, and the registration logs the miss.
+    if (caret &&
+        !isImage &&
+        (resolver.rawFootnotes.isNotEmpty || _recorder != null)) {
       final int close = _findFootnoteClose(pos + 2);
       if (close != -1) {
         final String label = input.substring(pos + 2, close);
@@ -7892,8 +8168,12 @@ final class _InlineScanner {
       }
     }
 
-    // Case 2: Reference link/image (`[foo][bar]`, `[foo][]`, or `[foo]`).
-    if (!matched && resolver.linkDefinitions.isNotEmpty) {
+    // Case 2: Reference link/image (`[foo][bar]`, `[foo][]`, or `[foo]`). A
+    // recording resolution reads the label with no link defined too, and
+    // logs what the lookup returned.
+    final ResolutionRecorder? recorder = _recorder;
+    String? lookedUp;
+    if (!matched && (resolver.linkDefinitions.isNotEmpty || recorder != null)) {
       String? refLabel;
       int nextAfterRef = afterBracket;
 
@@ -7929,6 +8209,9 @@ final class _InlineScanner {
           afterBracket = nextAfterRef;
           matched = true;
           resolvedByRefDef = true;
+          lookedUp = normalized;
+        } else if (recorder != null) {
+          recorder.add(LinkLabelRead.miss(normalized));
         }
       }
     }
@@ -7939,6 +8222,9 @@ final class _InlineScanner {
       if (!resolver.tryConsumeExpandedBytes(expandedBytes)) {
         matched = false;
       }
+      recorder?.add(
+        LinkLabelRead.hit(lookedUp!, destination!, title, refused: !matched),
+      );
     }
 
     if (!matched) {
@@ -9808,6 +10094,7 @@ final class _InlineScanner {
         return null;
       }
       out.write(text.substring(last));
+      _recorder?.flags |= resolutionDecodedFlag;
       return freezeSingleton<MarkdownInlineNode>(
         _rewriteRunsOf(
           t,
@@ -9930,6 +10217,7 @@ final class _InlineScanner {
         case TextNode():
           rebuilt = _smartText(node, code);
           if (rebuilt != null) {
+            _recorder?.flags |= resolutionDecodedFlag;
             _recordPostPassReplacement(
               node,
               freezeSingleton<MarkdownInlineNode>(rebuilt),
@@ -10346,7 +10634,12 @@ final class _InlineScanner {
       for (final Match m in abbrPattern.allMatches(t.text)) {
         final String abbr = m.group(1)!;
         final String? title = resolver.abbreviations[abbr];
-        if (title == null || !resolver.tryConsumeExpandedBytes(title.length)) {
+        if (title == null) {
+          break;
+        }
+        final bool taken = resolver.tryConsumeExpandedBytes(title.length);
+        _recorder?.add(AbbreviationRead(abbr, title, refused: !taken));
+        if (!taken) {
           break;
         }
         if (out == null) {
