@@ -107,6 +107,22 @@ int debugStreamingRestartsAfterStop = 0;
 @visibleForTesting
 int debugStreamingCloserScanUnits = 0;
 
+/// Unterminated last lines of three or more code units that the
+/// frontmatter closer watch of `StreamingMarkdownController` read whole for
+/// a closer since the last [debugResetStreamingCounters]; text appended to
+/// a line that closes the opener is read alone and not counted. Counted
+/// only while asserts are enabled. Package-internal.
+@visibleForTesting
+int debugStreamingCloserLineChecks = 0;
+
+/// Deferred full parses that documents published by
+/// `StreamingMarkdownController` while the buffer ended on a line that
+/// closes a watched frontmatter opener ran when first read, since the last
+/// [debugResetStreamingCounters]. Counted only while asserts are enabled.
+/// Package-internal.
+@visibleForTesting
+int debugStreamingDeferredParses = 0;
+
 /// UTF-16 code units reparsed in Phase 1 tail parses (`_parseSeededTail`) of
 /// `StreamingMarkdownController` since the last [debugResetStreamingCounters].
 /// Counted only while asserts are enabled. Package-internal.
@@ -141,6 +157,15 @@ bool debugHasStopRest(StreamingMarkdownController controller) =>
 @visibleForTesting
 int debugStreamingFastTableAppends = 0;
 
+/// Whether [controller] publishes the full parse of a buffer whose
+/// unterminated last line closes a watched frontmatter opener, which holds
+/// the frontmatter alone while the controller keeps its settled blocks and
+/// frozen list items for the line as text. Package-internal.
+@visibleForTesting
+bool debugStreamingEndsOnFrontmatterCloser(
+  StreamingMarkdownController controller,
+) => controller._endsOnFrontmatterCloser;
+
 /// Number of frozen leading `ListItemNode`s held in [controller]'s active
 /// open list. Package-internal.
 @visibleForTesting
@@ -155,6 +180,8 @@ void debugResetStreamingCounters() {
   debugStreamingRestarts = 0;
   debugStreamingRestartsAfterStop = 0;
   debugStreamingCloserScanUnits = 0;
+  debugStreamingCloserLineChecks = 0;
+  debugStreamingDeferredParses = 0;
   debugStreamingTailParseUnits = 0;
   debugStreamingFrozenListItems = 0;
   debugStreamingStopRestUnits = 0;
@@ -351,6 +378,17 @@ final class StreamingMarkdownController {
   int get _tailOffset =>
       _openListItems.isNotEmpty ? _openListTailOffset : _settledBlocksOffset;
 
+  /// Whether the buffer ends on an unterminated line that closes the
+  /// watched frontmatter opener ([_fmClosesFrom]). A full parse reads that
+  /// line as the closer, so the whole buffer before it is frontmatter and
+  /// the document has no body, while the parsing state the controller keeps
+  /// reads the line as text, which it is again once more text makes it no
+  /// closer. Meanwhile the controller publishes the full parse, deferred
+  /// ([_publishFrontmatterCloserDocument]), and reports no settled block.
+  @pragma('vm:prefer-inline')
+  bool get _endsOnFrontmatterCloser =>
+      _fmCheckFrom >= 0 && _fmClosesFrom == _fmCheckFrom;
+
   @pragma('vm:prefer-inline')
   int get _tailLine =>
       _openListItems.isNotEmpty ? _openListTailLine : _settledBlocksLine;
@@ -367,13 +405,28 @@ final class StreamingMarkdownController {
   /// settled on a frontmatter opener no line has closed, the normalized
   /// offset of the first line not yet checked for a closer; -1 otherwise.
   /// That parse rejected every line before it. A closer makes everything
-  /// from the document start through it frontmatter, so its arrival
-  /// discards the kept state and parses again from the document start.
+  /// from the document start through it frontmatter, so a terminated
+  /// closer discards the kept state and parses again from the document
+  /// start, and while the buffer ends on an unterminated one the full parse
+  /// is published over the kept state ([_endsOnFrontmatterCloser]).
   int _fmCheckFrom = -1;
 
   /// The opener character (`frontmatterOpenerChar`) while [_fmCheckFrom]
   /// is set.
   int _fmOpenerChar = 0;
+
+  /// The value of [_fmCheckFrom] whose unterminated line was read and found
+  /// never to close the watched opener ([FrontmatterLastLine.neverCloses]);
+  /// -1 otherwise. The line is not read again. Cleared wherever the watch
+  /// is armed, since the text at an offset may differ then.
+  int _fmNeverClosesFrom = -1;
+
+  /// The value of [_fmCheckFrom] whose unterminated line, the buffer's last,
+  /// closes the watched opener ([FrontmatterLastLine.closes]); -1
+  /// otherwise. Text appended to that line is read alone
+  /// ([readFrontmatterCloserLineGrowth]). Cleared wherever the watch is
+  /// armed.
+  int _fmClosesFrom = -1;
 
   /// While a block-budget stop is recorded and [_fmCheckFrom] lies in the
   /// text appended after it, the index in [_deadChunks] of the chunk that
@@ -742,22 +795,32 @@ final class StreamingMarkdownController {
   ///
   /// They stay frozen until the controller discards them (see
   /// [settledPrefixBlockCount] for when it does). Empty during the
-  /// notification that publishes a discard of settled blocks.
+  /// notification that publishes a discard of settled blocks, and while the
+  /// document holds frontmatter closed by the buffer's unterminated last
+  /// line.
   List<MarkdownBlockNode> get settledBlocks =>
-      _signalPhase ? emptyFrozenBlockList : _settledBlocksView();
+      _signalPhase || _endsOnFrontmatterCloser
+      ? emptyFrozenBlockList
+      : _settledBlocksView();
 
   /// Trailing active blocks currently open/re-parsed on new chunks.
   ///
   /// Every block of the document during the notification that publishes a
-  /// discard of settled blocks (see [settledPrefixBlockCount]).
+  /// discard of settled blocks (see [settledPrefixBlockCount]), and while
+  /// the document holds frontmatter closed by the buffer's unterminated last
+  /// line.
   List<MarkdownBlockNode> get activeBlocks =>
-      _signalPhase ? rawDocumentBlocks(_currentDocument) : _activeBlocks;
+      _signalPhase || _endsOnFrontmatterCloser
+      ? rawDocumentBlocks(_currentDocument)
+      : _activeBlocks;
 
   /// Count of settled top-level blocks currently frozen.
   ///
   /// 0 during the notification that publishes a discard of settled blocks
-  /// (see [settledPrefixBlockCount]).
-  int get settledBlockCount => _signalPhase ? 0 : _settledBlocks.length;
+  /// (see [settledPrefixBlockCount]), and while the document holds
+  /// frontmatter closed by the buffer's unterminated last line.
+  int get settledBlockCount =>
+      _signalPhase || _endsOnFrontmatterCloser ? 0 : _settledBlocks.length;
 
   /// Exact prefix length of `currentDocument.blocks` whose block objects are
   /// frozen and identical by reference across subsequent active-tail chunks,
@@ -781,8 +844,12 @@ final class StreamingMarkdownController {
   /// that it parses again), on the first [append] after [finish], on a
   /// repeated [finish], on the definitions route, and when a frontmatter
   /// opener closes after blocks settled, after leading list items froze, or
-  /// after a block-budget stop (a restart at the document start, at most once
-  /// per closed opener). Every discard of published settled blocks, including
+  /// after a block-budget stop: a terminated closer line restarts the stream
+  /// at the document start, once per opener, and while the buffer's
+  /// unterminated last line closes the opener the document holds the
+  /// frontmatter alone and the count is `0`, until more text makes that line
+  /// no closer and the blocks it kept settle again. Every discard of
+  /// published settled blocks, including
   /// a truncation at the end that the same call parses again, is first
   /// published as its own notification with a count of `0`, during which
   /// [settledBlockCount] is `0`, [settledBlocks] is empty and [activeBlocks]
@@ -804,7 +871,7 @@ final class StreamingMarkdownController {
   int get settledPrefixBlockCount => _signalPhase ? 0 : _settledPrefixCount();
 
   int _settledPrefixCount() {
-    if (_hasDefinitions && !_isFinished) {
+    if ((_hasDefinitions && !_isFinished) || _endsOnFrontmatterCloser) {
       return 0;
     }
     final int docLen = rawDocumentBlocks(_currentDocument).length;
@@ -1571,12 +1638,15 @@ final class StreamingMarkdownController {
   /// stop growing while its `source` follows the buffer, and every append
   /// still publishes a document and notifies listeners. Each published
   /// document's `MarkdownDocument.omittedRest` is the one a full parse of
-  /// the buffer gives, except while the buffer's unterminated last line
-  /// would close a frontmatter opener, which the stream decides when that
-  /// line ends or at finish. Inline markup past `maxTokens` is literal text
-  /// from the chunk where the buffer reaches it. A frontmatter closer that
+  /// the buffer gives. Inline markup past `maxTokens` is literal text from
+  /// the chunk where the buffer reaches it. A frontmatter closer that
   /// arrives after blocks settled, after leading list items froze, or after
-  /// such a stop restarts the stream at the document start. When that
+  /// such a stop restarts the stream at the document start when its line
+  /// ends. While the buffer ends on an unterminated line that closes the
+  /// opener, which a full parse reads as the closer, the published document
+  /// is that full parse, run when the document is first read, with a
+  /// settled prefix of 0; the stream keeps parsing the line as text, so the
+  /// chunk that makes it no closer costs no parse of the buffer. When a
   /// restart discards published settled blocks and blocks settle again in
   /// the same call, the call notifies twice, first with a settled prefix of
   /// 0 (see [settledPrefixBlockCount]); a restart that discards no published
@@ -1604,7 +1674,7 @@ final class StreamingMarkdownController {
 
     if (_stopOffset >= 0) {
       if (_appendAfterStop(chunk, opts, afterCr: afterCr)) {
-        _publishTailDocument(opts);
+        _publishAppendedDocument(opts);
       }
       _notifyAfterAppend();
       return _currentDocument;
@@ -1683,10 +1753,49 @@ final class StreamingMarkdownController {
       publish = _reparseTail(opts);
     }
     if (publish) {
-      _publishTailDocument(opts);
+      _publishAppendedDocument(opts);
     }
     _notifyAfterAppend();
     return _currentDocument;
+  }
+
+  /// Publishes the document of an append: the full parse while the buffer
+  /// ends on a line that closes the watched opener
+  /// ([_endsOnFrontmatterCloser]), the parsing state's otherwise.
+  void _publishAppendedDocument(MarkdownOptions opts) {
+    if (_endsOnFrontmatterCloser) {
+      _publishFrontmatterCloserDocument(opts);
+    } else {
+      _publishTailDocument(opts);
+    }
+  }
+
+  /// Publishes, while the buffer ends on an unterminated line that closes
+  /// the watched opener ([_endsOnFrontmatterCloser]), the document
+  /// `MarkdownEngine.parse` gives for the buffer: the frontmatter, closed by
+  /// that line, and no body. The parse runs when the document is first read
+  /// (`createDeferredParseDocument`), so a stream that ends on such a line
+  /// chunk after chunk, or on one such line after another, parses nothing
+  /// it does not read.
+  void _publishFrontmatterCloserDocument(
+    MarkdownOptions opts, {
+    String? normalizedSource,
+  }) {
+    final MarkdownEngine e = engine;
+    _currentDocument = createDeferredParseDocument(
+      sourceChunks: _rawChunks,
+      sourceChunkCount: _rawChunks.length,
+      sourceLength: _rawLength,
+      options: opts,
+      normalizedSource: normalizedSource,
+      parse: (String source) {
+        assert(() {
+          debugStreamingDeferredParses++;
+          return true;
+        }());
+        return e.parse(source, options: opts);
+      },
+    );
   }
 
   @pragma('vm:prefer-inline')
@@ -1695,18 +1804,21 @@ final class StreamingMarkdownController {
       _notifyListeners();
     } else {
       // The prefix _notifyListeners would record: after an append the
-      // published document holds every settled block, and on the
+      // published document holds every settled block, unless it is the
+      // full parse of a buffer ending on a frontmatter closer, and on the
       // definitions route the settled list is empty.
-      _publishedSettledCount = _settledBlocks.length;
+      _publishedSettledCount = _endsOnFrontmatterCloser
+          ? 0
+          : _settledBlocks.length;
     }
   }
 
   /// `append` while a block-budget stop is recorded: no later text changes
   /// a full parse before the stop line, so [chunk] is normalized onto
   /// [_deadChunks] and nothing is parsed, unless it terminates a line that
-  /// closes a watched frontmatter opener. The closer scan runs first, and a
-  /// closer restarts at the document start, which clears the stop. Returns
-  /// whether the caller publishes the tail document.
+  /// closes a watched frontmatter opener. The closer scan runs first, and
+  /// such a closer restarts at the document start, which clears the stop.
+  /// Returns whether the caller publishes the appended document.
   bool _appendAfterStop(
     String chunk,
     MarkdownOptions opts, {
@@ -1982,6 +2094,8 @@ final class StreamingMarkdownController {
           // Everything after the settled prefix is new text, so every line
           // of it is checked for a closer.
           _fmCheckFrom = _settledBlocksOffset;
+          _fmNeverClosesFrom = -1;
+          _fmClosesFrom = -1;
           if (_scanForFrontmatterCloser(0)) {
             _restartAtDocumentStart(newNorm);
           }
@@ -2004,16 +2118,20 @@ final class StreamingMarkdownController {
         fullNormOverride: newNorm,
       );
     } else if (_reparseTail(opts)) {
-      _currentDocument = createStreamingDocument(
-        source: fullText,
-        options: opts,
-        blocks: _buildAllBlocks(),
-        frontmatter: _frontmatter,
-        hasBlocks: _settledBlocks.isNotEmpty || _activeBlocks.isNotEmpty,
-        undefinedFootnoteReferences: _buildStreamingUndefinedFootnotes(),
-        normalizedSource: newNorm,
-        omittedRest: _publishedOmittedRest(),
-      );
+      if (_endsOnFrontmatterCloser) {
+        _publishFrontmatterCloserDocument(opts, normalizedSource: newNorm);
+      } else {
+        _currentDocument = createStreamingDocument(
+          source: fullText,
+          options: opts,
+          blocks: _buildAllBlocks(),
+          frontmatter: _frontmatter,
+          hasBlocks: _settledBlocks.isNotEmpty || _activeBlocks.isNotEmpty,
+          undefinedFootnoteReferences: _buildStreamingUndefinedFootnotes(),
+          normalizedSource: newNorm,
+          omittedRest: _publishedOmittedRest(),
+        );
+      }
     }
     _notifyListeners();
     return _currentDocument;
@@ -2074,8 +2192,8 @@ final class StreamingMarkdownController {
   /// link reference, footnote or abbreviation definitions, when neither a
   /// block settled nor leading items of an open list froze, or when a
   /// frontmatter opener closes on the unterminated last line (which restarts
-  /// the stream at the document start), the finished document is a full parse
-  /// and carries that parse's table, whether or not [replaceText] ran.
+  /// the stream at the document start), the finished document is a full
+  /// parse and carries that parse's table, whether or not [replaceText] ran.
   /// Otherwise each tail parse records boundaries with the block parser's own
   /// rule, and the controller assembles the table from them.
   /// It attaches none, and the first edit reparses the whole document
@@ -2119,16 +2237,10 @@ final class StreamingMarkdownController {
       return _currentDocument;
     }
 
-    if (_fmCheckFrom >= 0 &&
-        !_hasDefinitions &&
-        isFrontmatterCloserLine(
-          _tail,
-          _fmCheckFrom - _tailOffset,
-          _tail.length,
-          _fmOpenerChar,
-        )) {
-      // A full parse reads the unterminated last line as the closer. With
-      // nothing settled after the restart, the full-parse route below runs.
+    if (_endsOnFrontmatterCloser) {
+      // At finish the unterminated last line that closes the opener is
+      // final. With nothing settled after the restart, the full-parse route
+      // below runs.
       _restartAtDocumentStart(_normalizedBuffer());
     }
 
@@ -2385,9 +2497,9 @@ final class StreamingMarkdownController {
 
   /// Checks each line that the tail text from [addedFrom] (a tail offset)
   /// terminates, from the line at [_fmCheckFrom] on, with
-  /// [isFrontmatterCloserLine]. Returns whether one of them closes the
-  /// watched opener; otherwise moves [_fmCheckFrom] to the start of the
-  /// tail's last, unterminated line.
+  /// [isFrontmatterCloserLine], and returns whether one of them closes the
+  /// watched opener. Otherwise [_fmCheckFrom] is left at the start of the
+  /// tail's last, unterminated line, which [_readTailLastLine] reads.
   ///
   /// Only the added text is searched for line feeds, so each code unit is
   /// searched once over a stream however its lines are chunked. The tail
@@ -2401,6 +2513,7 @@ final class StreamingMarkdownController {
         debugStreamingCloserScanUnits += tail.length - addedFrom;
         return true;
       }());
+      _readTailLastLine(addedFrom);
       return false;
     }
     final int base = _tailOffset;
@@ -2424,11 +2537,62 @@ final class StreamingMarkdownController {
       return true;
     }());
     _fmCheckFrom = base + start;
+    _readTailLastLine(start);
     return false;
   }
 
+  /// Reads the tail's unterminated last line, from [_fmCheckFrom], for a
+  /// closer into [_fmClosesFrom] and [_fmNeverClosesFrom]. [addedFrom] is
+  /// the tail offset where the text this call added to the line starts. A
+  /// line that closed the opener before that text is read from there alone
+  /// ([readFrontmatterCloserLineGrowth]), and a line that never closes is
+  /// not read, so a line is read whole only while it holds fewer than three
+  /// code units and once when it first holds three or more.
+  void _readTailLastLine(int addedFrom) {
+    if (_fmClosesFrom == _fmCheckFrom) {
+      _recordLastLine(
+        readFrontmatterCloserLineGrowth(_tail, addedFrom, _tail.length),
+      );
+    } else if (_fmNeverClosesFrom != _fmCheckFrom) {
+      _readWholeLastLine(_tail, _fmCheckFrom - _tailOffset, _tail.length);
+    }
+  }
+
+  /// Reads [source] from [start] to [end], the whole unterminated last line
+  /// at [_fmCheckFrom], for a closer ([readFrontmatterLastLine]).
+  void _readWholeLastLine(String source, int start, int end) {
+    final FrontmatterLastLine read = readFrontmatterLastLine(
+      source,
+      start,
+      end,
+      _fmOpenerChar,
+    );
+    assert(() {
+      if (read != FrontmatterLastLine.open) {
+        debugStreamingCloserLineChecks++;
+      }
+      return true;
+    }());
+    _recordLastLine(read);
+  }
+
+  /// Records what a read of the unterminated last line at [_fmCheckFrom]
+  /// found.
+  void _recordLastLine(FrontmatterLastLine read) {
+    switch (read) {
+      case FrontmatterLastLine.open:
+        break;
+      case FrontmatterLastLine.closes:
+        _fmClosesFrom = _fmCheckFrom;
+      case FrontmatterLastLine.neverCloses:
+        _fmClosesFrom = -1;
+        _fmNeverClosesFrom = _fmCheckFrom;
+    }
+  }
+
   /// The closer scan for the text appended after a block-budget stop: as
-  /// [_scanForFrontmatterCloser], over the last chunk of [_deadChunks].
+  /// [_scanForFrontmatterCloser], over the last chunk of [_deadChunks],
+  /// then the unterminated last line ([_readDeadLastLine]).
   ///
   /// Only that chunk is searched for line feeds. A line it terminates that
   /// started earlier, in the tail or in earlier dead chunks, is joined from
@@ -2444,6 +2608,7 @@ final class StreamingMarkdownController {
         debugStreamingCloserScanUnits += added.length;
         return true;
       }());
+      _readDeadLastLine(0);
       return false;
     }
     final int chunkStart =
@@ -2458,22 +2623,7 @@ final class StreamingMarkdownController {
         opener,
       );
     } else {
-      final StringBuffer line = StringBuffer();
-      int from;
-      if (_fmDeadChunk < 0) {
-        line.write(_tail.substring(_fmCheckFrom - _tailOffset));
-        from = 0;
-      } else {
-        line.write(
-          dead[_fmDeadChunk].substring(_fmCheckFrom - _fmDeadChunkStart),
-        );
-        from = _fmDeadChunk + 1;
-      }
-      for (int i = from; i < last; i++) {
-        line.write(dead[i]);
-      }
-      line.write(added.substring(0, nl));
-      final String joined = line.toString();
+      final String joined = _joinDeadLine(added.substring(0, nl), last);
       closes = isFrontmatterCloserLine(joined, 0, joined.length, opener);
     }
     if (closes) {
@@ -2505,7 +2655,56 @@ final class StreamingMarkdownController {
     _fmCheckFrom = chunkStart + start;
     _fmDeadChunk = last;
     _fmDeadChunkStart = chunkStart;
+    _readDeadLastLine(start);
     return false;
+  }
+
+  /// [_readTailLastLine] for the text after a block-budget stop, where the
+  /// text this call added to the line starts at [addedFrom] in the last
+  /// chunk of [_deadChunks]. A whole read joins the line from the chunks
+  /// that hold it ([_joinDeadLine]).
+  void _readDeadLastLine(int addedFrom) {
+    final String added = _deadChunks.last;
+    if (_fmClosesFrom == _fmCheckFrom) {
+      _recordLastLine(
+        readFrontmatterCloserLineGrowth(added, addedFrom, added.length),
+      );
+    } else if (_fmNeverClosesFrom != _fmCheckFrom) {
+      final String joined = _joinDeadLine(
+        added.substring(addedFrom),
+        _deadChunks.length - 1,
+      );
+      _readWholeLastLine(joined, 0, joined.length);
+    }
+  }
+
+  /// The line at [_fmCheckFrom], which starts in the tail or in a dead chunk
+  /// before the one at index [last] of [_deadChunks], joined from its start
+  /// through the chunks before [last], followed by [end], its text in that
+  /// chunk. A line that starts in the chunk at [last] is [end] alone.
+  String _joinDeadLine(String end, int last) {
+    final List<String> dead = _deadChunks;
+    final int lastStart =
+        _tailOffset + _tail.length + _deadLength - dead[last].length;
+    if (_fmCheckFrom >= lastStart) {
+      return end;
+    }
+    final StringBuffer line = StringBuffer();
+    int from;
+    if (_fmDeadChunk < 0) {
+      line.write(_tail.substring(_fmCheckFrom - _tailOffset));
+      from = 0;
+    } else {
+      line.write(
+        dead[_fmDeadChunk].substring(_fmCheckFrom - _fmDeadChunkStart),
+      );
+      from = _fmDeadChunk + 1;
+    }
+    for (int i = from; i < last; i++) {
+      line.write(dead[i]);
+    }
+    line.write(end);
+    return line.toString();
   }
 
   /// The omitted-rest bookkeeping for a stop the tail parse [phase1] just
@@ -2702,7 +2901,7 @@ final class StreamingMarkdownController {
     final (Phase2Result phase2, Int32List records) = resolver.parseStreaming(
       phase1,
       _tailRecords,
-      blockUse: bp.lastBlockUse,
+      blockUse: bp.lastBlockUse!,
       trailingListMeta: bp.trailingListMeta,
       seedHeadingTexts:
           slugs && phase1.hasHeading && _settledHeadingTexts.isNotEmpty
@@ -2849,6 +3048,8 @@ final class StreamingMarkdownController {
         // must discard them.
         _fmOpenerChar = openerChar;
         _fmCheckFrom = _tailOffset + _tail.lastIndexOf('\n') + 1;
+        _fmNeverClosesFrom = -1;
+        _fmClosesFrom = -1;
         assert(
           tailSlice.indexOf('\n', tailSlice.indexOf('\n') + 1) != -1 ||
               stop == leadingBomOffset(tailSlice),

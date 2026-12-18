@@ -253,6 +253,76 @@ List<(int, int, MarkdownDocument, int, int)> _listen(
   return seen;
 }
 
+/// The presets that read frontmatter, each as it is and with `resolveHtml`
+/// flipped.
+final Map<String, MarkdownEngine> _frontmatterEngines = () {
+  final Map<String, MarkdownEngine> engines = <String, MarkdownEngine>{};
+  <String, MarkdownOptions>{
+    'default': const MarkdownOptions(),
+    'extended': const MarkdownOptions.extended(),
+    'github': const MarkdownOptions.github(),
+  }.forEach((String name, MarkdownOptions o) {
+    engines[name] = MarkdownEngine(defaultOptions: o);
+    engines['$name, resolveHtml ${!o.resolveHtml}'] = MarkdownEngine(
+      defaultOptions: o.copyWith(resolveHtml: !o.resolveHtml),
+    );
+  });
+  return engines;
+}();
+
+/// Two long lines that close the opener while only whitespace follows
+/// `---`: text ends the first, a line feed the second.
+final String _closingLinesText =
+    '---\nintro\n\npara\n\n---${' ' * 4000}x\n\n'
+    '---${' \t' * 2000}\n\nbody\n';
+
+/// [text] cut into chunks of [size] code units.
+List<String> _chunksOf(String text, int size) => <String>[
+  for (int i = 0; i < text.length; i += size)
+    text.substring(i, i + size < text.length ? i + size : text.length),
+];
+
+/// The settled prefix [c] reports is the start of its document: each of
+/// the first `settledPrefixBlockCount` blocks is the settled block at its
+/// index.
+void _expectSettledPrefix(StreamingMarkdownController c, String why) {
+  final List<MarkdownBlockNode> blocks = c.document.blocks;
+  final List<MarkdownBlockNode> settled = c.settledBlocks;
+  final int prefix = c.settledPrefixBlockCount;
+  expect(prefix, lessThanOrEqualTo(blocks.length), reason: '$why: prefix');
+  expect(c.settledBlockCount, settled.length, reason: '$why: settled count');
+  for (int i = 0; i < prefix; i++) {
+    expect(identical(blocks[i], settled[i]), isTrue, reason: '$why: block $i');
+  }
+}
+
+/// Streams [chunks] under [engine] and expects every published snapshot,
+/// and the finished document, to equal a fresh parse of the buffer,
+/// `omittedRest` included, with the settled prefix the start of each
+/// snapshot.
+void _expectEverySnapshotFresh(
+  MarkdownEngine engine,
+  List<String> chunks,
+  String why,
+) {
+  final StreamingMarkdownController c = StreamingMarkdownController(
+    engine: engine,
+  );
+  for (int i = 0; i < chunks.length; i++) {
+    c.append(chunks[i]);
+    final String at = '$why: after ${escapeForReport(c.buffer)}';
+    final MarkdownDocument full = engine.parse(c.buffer);
+    _expectEqualsFull(c.document, full, at);
+    expect(c.document.omittedRest, full.omittedRest, reason: '$at: rest');
+    _expectM1(c, at);
+    _expectSettledPrefix(c, at);
+  }
+  final MarkdownDocument full = engine.parse(c.buffer);
+  final MarkdownDocument finished = c.finish();
+  _expectEqualsFull(finished, full, '$why: finish');
+  expect(finished.omittedRest, full.omittedRest, reason: '$why: finish rest');
+}
+
 void main() {
   test('asserts are on, so the debug counters count', () {
     bool on = false;
@@ -575,6 +645,180 @@ void main() {
     });
   });
 
+  // A full parse reads an unterminated last line that closes the opener as
+  // the closer, so while the buffer ends on such a line every snapshot
+  // holds the frontmatter alone and reports no settled block, and the chunk
+  // that makes the line text again takes it back. Whitespace appended to
+  // such a line, Unicode whitespace included, keeps it a closer. Each input
+  // streams at chunk sizes 1, 3 and 7 under every preset that reads
+  // frontmatter, with resolveHtml as the preset has it and flipped.
+  // Mutations: check only the terminated lines on append (the snapshot
+  // ending on `---` shows a thematic break and a setext heading); take a
+  // line shorter than three code units as one that can never close (at
+  // chunk size 1 the closer is never seen); keep a closing line a closer
+  // whatever is appended to it (`----` shows frontmatter); read any text
+  // appended to a closing line as ending it (`--- ` shows a thematic
+  // break); report the blocks kept for the line as text as settled while
+  // the document holds the frontmatter alone; skip the restart at finish.
+  group('a snapshot ending on a line that closes the opener equals a fresh '
+      'parse', () {
+    const List<String> inputs = <String>[
+      '---\ntitle: t\n---',
+      '---\ntitle: t\n---\n\n# After\n\nBody.\n',
+      '---\ntitle: A Report\nauthor: A Team\ndate: 2026-01-01\ntags:\n'
+          '  - one\n  - two\ndraft: false\n---\n\n# Heading\n\nParagraph.\n\n'
+          '---\n\nA rule above.\n',
+      '---\na: b\n\nintro\n\n...\n\nbody\n',
+      '+++\nt = 1\n\nintro\n\nmore\n+++\n\nbody\n',
+      '---\ntitle: t\n----\n\nbody\n',
+      '---\ntitle: t\n--- x\n\nbody\n',
+      '---\ntitle: t\n--- \t\nbody\n',
+      '---\nintro\n\n- item one\n- item two\n---\n',
+      '﻿---\ntitle: t\n\nintro\n\n---\n\nbody\n',
+      '---\r\ntitle: t\r\n\r\nintro\r\n\r\n---\r\n\r\nbody\r\n',
+      '---\rtitle: t\r\rintro\r\r---\r\rbody\r',
+      '---\nintro\n\npara 1\n\n----\n\npara 2\n\n----\n\nend\n',
+      '---\nintro\n\npara\n\n...and more\n\nend\n',
+      '---\nintro\n\n| a | b |\n---|---\n| 1 | 2 |\n\nend\n',
+      '---\nintro\n\npara\n\n---  \t  ',
+      '---\nintro\n\npara\n\n---   x\n\nmore\n',
+      '---\nintro\n\npara\n\n--- \u00a0\u3000\n\nbody\n',
+      '---\nintro\n\npara\n\n--- \u00a0\u3000x\n\nbody\n',
+    ];
+    _frontmatterEngines.forEach((String preset, MarkdownEngine engine) {
+      for (final String input in inputs) {
+        test('$preset: ${escapeForReport(input)}', () {
+          for (final int size in <int>[1, 3, 7]) {
+            _expectEverySnapshotFresh(
+              engine,
+              _chunksOf(input, size),
+              'size $size',
+            );
+          }
+        });
+      }
+    });
+  });
+
+  // The same after a block-budget stop, where the text after the stop is
+  // not parsed: the unterminated last line is read across the chunks that
+  // hold it, from the tail or from the text after the stop. At chunk size
+  // 9, and in the split cases, the `---` line of the last input starts in
+  // the tail and ends in the text after the stop. Under maxBlocks 0 the
+  // full parse leaves the frontmatter out and every line omitted.
+  // Mutations: check only the terminated lines after a stop; leave out the
+  // part of such a line that is in the tail; publish the stopped blocks
+  // while the buffer ends on a closing line; take the omitted rest of that
+  // document from the stream rather than from the full parse.
+  group('after a block-budget stop, a snapshot ending on a line that closes '
+      'the opener equals a fresh parse', () {
+    const List<String> inputs = <String>[
+      '---\na: 1\n\np1\n\np2\n\np3\n---\nafter\n\nmore\n',
+      '---\na: 1\n\np1\n\np2\n\np3\n---',
+      '---\na: 1\n\np1\n\np2\n\np3\n...\n\nmore\n',
+      '+++\nt = 1\n\np1\n\np2\n\np3\n+++\n\nmore\n',
+      '---\na: 1\n\np1\n\np2\n\np3\n----\n\nmore\n',
+      '---\na: 1\n\np1\n\np2\n\np3\n---  x\n\nmore\n',
+      '---\nintro\n\npara\n\n---x\n\nq\n---',
+    ];
+    for (final int maxBlocks in <int>[0, 1, 2, 3]) {
+      final MarkdownEngine engine = MarkdownEngine(
+        defaultOptions: MarkdownOptions(
+          budgets: MarkdownBudgets(maxBlocks: maxBlocks),
+        ),
+      );
+      for (final String input in inputs) {
+        test('maxBlocks $maxBlocks: ${escapeForReport(input)}', () {
+          for (final int size in <int>[1, 3, 7, 9]) {
+            _expectEverySnapshotFresh(
+              engine,
+              _chunksOf(input, size),
+              'size $size',
+            );
+          }
+        });
+      }
+      test('maxBlocks $maxBlocks: a closing line split between the tail and '
+          'the text after the stop', () {
+        for (final List<String> chunks in <List<String>>[
+          <String>['---\nintro\n\npara\n\n-', '-', '-'],
+          <String>['---\nintro\n\npara\n\n--', '-', ' ', 'x'],
+          <String>['---\nintro\n\npara\n\n---x\n\nq\n-', '--'],
+          <String>['---\nintro\n\npara\n\n---x\n\nq\n--', '-', '\n'],
+        ]) {
+          _expectEverySnapshotFresh(engine, chunks, _describe(chunks));
+        }
+      });
+    }
+  });
+
+  // A watch armed afresh checks the unterminated last line afresh: a line
+  // the stream found never to close, at the offset where new text puts a
+  // closer, does not hide that closer, and a line the stream found to close
+  // there does not make the new text a closer. Mutations: keep either
+  // verdict on that line across a `replaceText` that keeps the settled
+  // prefix; keep it across the parse from the document start that arms the
+  // watch after `reset`.
+  test('a watch armed afresh reads the unterminated last line afresh', () {
+    for (final (String opener, String closer) in <(String, String)>[
+      ('+++\nt = 1', '+++'),
+      ('---\nt: 1', '---'),
+    ]) {
+      final String head = '$opener\n\nintro\n\n';
+      final StreamingMarkdownController c = StreamingMarkdownController();
+      c
+        ..append(head)
+        ..append('${closer}x');
+      final String why = 'replaceText after ${escapeForReport(c.buffer)}';
+      expect(c.settledBlockCount, greaterThan(0), reason: why);
+      c.replaceText('$head$closer');
+      final MarkdownDocument full = _default.parse(c.buffer);
+      expect(full.frontmatter, isNotNull, reason: why);
+      _expectEqualsFull(c.document, full, why);
+      _expectEqualsFull(c.finish(), full, '$why: finish');
+
+      final StreamingMarkdownController r = StreamingMarkdownController();
+      r
+        ..append(head)
+        ..append('${closer}x')
+        ..reset()
+        ..append(head);
+      final String resetWhy = 'reset, then ${escapeForReport(head)}';
+      expect(r.settledBlockCount, greaterThan(0), reason: resetWhy);
+      r.append(closer);
+      _expectEqualsFull(r.document, _default.parse(r.buffer), resetWhy);
+
+      // The closing line starts where the watch arms again, and the blank
+      // text there reads as a closer only through a kept verdict, which
+      // would hide the settled blocks and restart at finish.
+      final String settledHead = '${head}more\n\n';
+      final StreamingMarkdownController k = StreamingMarkdownController()
+        ..append(settledHead)
+        ..append(closer);
+      expect(k.document.frontmatter, isNotNull);
+      debugResetStreamingCounters();
+      k.replaceText('$settledHead   ');
+      final String closedWhy = 'replaceText after a closing last line';
+      expect(k.settledBlockCount, greaterThan(0), reason: closedWhy);
+      _expectEqualsFull(k.document, _default.parse(k.buffer), closedWhy);
+      _expectEqualsFull(k.finish(), _default.parse(k.buffer), closedWhy);
+      expect(debugStreamingRestarts, 0, reason: closedWhy);
+
+      final StreamingMarkdownController q = StreamingMarkdownController()
+        ..append(head)
+        ..append(closer)
+        ..reset()
+        ..append(head);
+      debugResetStreamingCounters();
+      q.append('   ');
+      final String resetClosedWhy = 'reset after a closing last line';
+      expect(q.settledBlockCount, greaterThan(0), reason: resetClosedWhy);
+      _expectEqualsFull(q.document, _default.parse(q.buffer), resetClosedWhy);
+      _expectEqualsFull(q.finish(), _default.parse(q.buffer), resetClosedWhy);
+      expect(debugStreamingRestarts, 0, reason: resetClosedWhy);
+    }
+  });
+
   group('replaceText with a retained prefix checks all of its new text', () {
     for (final (String before, String after) in <(String, String)>[
       (
@@ -647,6 +891,41 @@ void main() {
 
     test('a restart at finish with settled blocks', () {
       expectSignal(<Object>['+++\nt = 1\n\nintro\n\n', 'more\n+++', _finish]);
+    });
+
+    // While the buffer ends on a line that closes the opener, the document
+    // holds the frontmatter alone, published with a settled prefix of 0, and
+    // the chunk that makes the line text again publishes the blocks kept
+    // for it, the same objects, as settled. Mutation: report the kept
+    // blocks as settled meanwhile.
+    test('a closing last line publishes no settled block, and the kept '
+        'blocks settle again when it turns to text', () {
+      final StreamingMarkdownController c = StreamingMarkdownController()
+        ..append('+++\nt = 1\n\nintro\n\nmore\n\n');
+      final List<MarkdownBlockNode> kept = List<MarkdownBlockNode>.of(
+        c.settledBlocks,
+      );
+      expect(kept, isNotEmpty);
+      final List<(int, int, MarkdownDocument, int, int)> seen = _listen(c);
+      c.append('+++');
+      expect(seen, hasLength(1));
+      expect(seen.single.$1, 0);
+      expect(_kinds(c.document), 'FrontmatterNode');
+      expect(c.settledPrefixBlockCount, 0);
+      expect(c.settledBlockCount, 0);
+      expect(c.settledBlocks, isEmpty);
+      expect(
+        identical(c.activeBlocks.single, c.document.blocks.single),
+        isTrue,
+      );
+      c.append('x');
+      expect(seen, hasLength(2));
+      expect(c.settledPrefixBlockCount, greaterThanOrEqualTo(kept.length));
+      for (int i = 0; i < kept.length; i++) {
+        expect(identical(c.settledBlocks[i], kept[i]), isTrue, reason: '$i');
+        expect(identical(c.document.blocks[i], kept[i]), isTrue, reason: '$i');
+      }
+      _expectEqualsFull(c.finish(), _default.parse(c.buffer), 'finish');
     });
 
     test('the retained replaceText closer', () {
@@ -830,11 +1109,13 @@ void main() {
 
     test('a stream that called replaceText and restarts at finish carries '
         "the full parse's table", () {
+      debugResetStreamingCounters();
       final (StreamingMarkdownController c, _) = _run(_default, <Object>[
         '+++\nt = 1\n\nintro\n\n',
         const _Replace('+++\nt = 1\n\nintro\n\nmore\n'),
         'x\n+++',
       ]);
+      expect(debugStreamingRestarts, 0);
       debugResetStreamingCounters();
       final MarkdownDocument finished = c.finish();
       expect(debugStreamingRestarts, 1);
@@ -931,6 +1212,106 @@ void main() {
       ]);
       _expectEqualsFull(c.finish(), _default.parse(text), 'separators');
       expect(debugStreamingRestarts, 0);
+    });
+
+    // Once the unterminated last line holds three code units and is no
+    // closer, no appended text makes it one, and while it is a closer only
+    // the text appended to it decides whether it stays one, so each line is
+    // read whole once however many chunks extend it, before a block-budget
+    // stop and after one. Mutations: read the whole line on every append;
+    // read a closing line whole on every append, or on every append after a
+    // stop.
+    test('the unterminated last line is read for a closer once per line', () {
+      const MarkdownEngine stopping = MarkdownEngine(
+        defaultOptions: MarkdownOptions(budgets: MarkdownBudgets(maxBlocks: 1)),
+      );
+      final String longLines =
+          '---\nintro\n\n- ${'item words ' * 2000}\n\n'
+          '.. ${'more words ' * 2000}\n---\n\nbody\n';
+      for (final (String text, MarkdownEngine engine)
+          in <(String, MarkdownEngine)>[
+            (longLines, _default),
+            (longLines, stopping),
+            (_closingLinesText, _default),
+            (_closingLinesText, stopping),
+          ]) {
+        debugResetStreamingCounters();
+        final StreamingMarkdownController c = StreamingMarkdownController(
+          engine: engine,
+        );
+        for (final String chunk in _chunksOf(text, 1)) {
+          c.append(chunk);
+        }
+        expect(debugStreamingRestarts, 1);
+        expect(debugStreamingCloserLineChecks, greaterThan(0));
+        expect(
+          debugStreamingCloserLineChecks,
+          lessThanOrEqualTo('\n'.allMatches(text).length + 1),
+        );
+        _expectEqualsFull(c.finish(), engine.parse(text), 'line checks');
+      }
+    });
+
+    // A line that closes the opener only while it is the buffer's last
+    // line, as `---` does on its way to `----`, `...` on its way to
+    // `...and more` and `---` on its way to a `---|---` delimiter row, or
+    // one that only whitespace follows, publishes the full parse without
+    // running it, and the stream goes on parsing the tail as it does with
+    // no opener. Mutations: restart at the document start on such a line,
+    // which parses the whole buffer for each one and again when it turns
+    // to text; run the full parse when publishing.
+    test('a line that closes the opener only while it is the last line '
+        'costs what the text costs with no opener', () {
+      String body(String block) =>
+          '---\nintro\n\n${List<String>.generate(400, (int i) => block.replaceAll('#', '$i')).join()}';
+      int tailUnits(String text) {
+        debugResetStreamingCounters();
+        final StreamingMarkdownController c = StreamingMarkdownController();
+        for (final String chunk in _chunksOf(text, 1)) {
+          c.append(chunk);
+        }
+        return debugStreamingTailParseUnits;
+      }
+
+      for (final (String name, String text) in <(String, String)>[
+        ('a `----` rule', body('para #\n\n----\n\n')),
+        ('a `...` paragraph', body('para #\n\n...and more\n\n')),
+        (
+          'a `---|---` delimiter row',
+          body('| a | b |\n---|---\n| # | 2 |\n\n'),
+        ),
+        ('a `---` and spaces', '${body('para #\n\n')}---${' ' * 400}'),
+      ]) {
+        final int noOpener = tailUnits('***${text.substring(3)}');
+        final int units = tailUnits(text);
+        expect(debugStreamingRestarts, 0, reason: name);
+        expect(debugStreamingDeferredParses, 0, reason: name);
+        expect(units, lessThan(noOpener + text.length), reason: name);
+        final StreamingMarkdownController c = StreamingMarkdownController()
+          ..append(text);
+        _expectEqualsFull(c.finish(), _default.parse(text), name);
+      }
+    });
+
+    // Mutation: run the full parse when publishing.
+    test('the document of a buffer ending on a closing line runs the full '
+        'parse once, when first read', () {
+      final StreamingMarkdownController c = StreamingMarkdownController()
+        ..append('---\nintro\n\npara\n\n');
+      expect(c.settledBlockCount, greaterThan(0));
+      debugResetStreamingCounters();
+      for (final String chunk in <String>['-', '-', '-', ' ']) {
+        c.append(chunk);
+      }
+      expect(debugStreamingDeferredParses, 0);
+      final MarkdownDocument document = c.document;
+      final MarkdownDocument full = _default.parse(c.buffer);
+      _expectEqualsFull(document, full, 'first read');
+      expect(document.omittedRest, full.omittedRest);
+      expect(document.frontmatter?.entries, full.frontmatter?.entries);
+      expect(debugStreamingDeferredParses, 1);
+      _expectEqualsFull(document, full, 'second read');
+      expect(debugStreamingDeferredParses, 1);
     });
 
     test('the closer scan searches each normalized code unit at most once', () {

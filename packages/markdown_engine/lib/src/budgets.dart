@@ -154,8 +154,9 @@ final class MarkdownBudgets {
   /// place, which the views do not draw and the HTML export writes as its
   /// sanitized tag, the text after it joins the deepest open element, and a
   /// closing tag pairs with the nearest open element of its name as it does
-  /// below the limit. A tag that closes itself (`<a id="x"/>`, `<kbd/>`, `<i/>`) holds
-  /// nothing, so it is read at any depth and adds at most one leaf level.
+  /// below the limit. A tag that closes itself (`<a id="x"/>`, `<kbd/>`,
+  /// `<i/>`) holds nothing, so it is read at any depth and adds at most one
+  /// leaf level.
   /// Markdown emphasis, links and other Markdown containers count against
   /// [maxNestingDepth] instead, and the HTML elements that are not phrasing
   /// content against [maxHtmlBlockDepth].

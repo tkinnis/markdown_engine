@@ -59,6 +59,8 @@ const Map<String, String> _documents = <String, String>{
   'stray closer': '</details>\n\nafter\n\n</div>\n\nmore\n',
   'unclosed frontmatter then b':
       '---\n<b>\n\none\n\n<details>\n\ntwo\n\n</details>\n\nthree\n',
+  'frontmatter then b':
+      '---\n<b>\n\none\n---\n\n<details>\n\ntwo\n\n</details>\n\nthree\n',
   'figure text after closer':
       '<figure>\n\nimg\n\n</figure> trailing\n\nafter\n\nmore\n',
 };

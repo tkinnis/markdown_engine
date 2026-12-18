@@ -511,25 +511,8 @@ void _expectStreamedEqualsFull(
   }
 }
 
-/// Whether the full parse of [source] under [engine] reads the last line
-/// of [source], which has no line ending, as a frontmatter closer. A stream
-/// that settled blocks under the opener decides that line when its line
-/// ending arrives or at finish, so the document it publishes before then
-/// holds the blocks it parsed without the closer.
-bool _closesOnUnterminatedLine(MarkdownEngine engine, String source) {
-  final String norm = _normalized(source);
-  final int lastLineFeed = norm.lastIndexOf('\n');
-  if (lastLineFeed < 0 || lastLineFeed == norm.length - 1) {
-    return false;
-  }
-  return engine.parse(source).frontmatter != null &&
-      engine.parse(norm.substring(0, lastLineFeed + 1)).frontmatter == null;
-}
-
 /// Streams [chunks] under [engine], expecting every published document
-/// and the finished one to equal the full parse of the buffer, except a
-/// document published while the buffer's unterminated last line is the
-/// frontmatter closer ([_closesOnUnterminatedLine]).
+/// and the finished one to equal the full parse of the buffer.
 void _expectStreamEqualsFull(
   MarkdownEngine engine,
   List<String> chunks,
@@ -540,9 +523,6 @@ void _expectStreamEqualsFull(
   );
   for (int i = 0; i < chunks.length; i++) {
     c.append(chunks[i]);
-    if (_closesOnUnterminatedLine(engine, c.buffer)) {
-      continue;
-    }
     _expectStreamedEqualsFull(engine, c.currentDocument, c.buffer, '$why #$i');
   }
   _expectStreamedEqualsFull(engine, c.finish(), c.buffer, '$why finish');

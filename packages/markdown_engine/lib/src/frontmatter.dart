@@ -134,6 +134,53 @@ bool isFrontmatterCloserLine(
   return c == 0x2B && source.substring(start, end).trimRight() == '+++';
 }
 
+/// How an unterminated last line stands as a closer
+/// ([isFrontmatterCloserLine]) for a stream that appends text to it. A full
+/// parse reads such a line as the closer while it is one.
+enum FrontmatterLastLine {
+  /// Fewer than three code units: appended text decides the line.
+  open,
+
+  /// A closer. It stays one while only whitespace that `String.trimRight`
+  /// removes is appended ([readFrontmatterCloserLineGrowth]).
+  closes,
+
+  /// No closer, and no appended text makes it one: either its first three
+  /// code units are not a closer's, or a code unit after them is not such
+  /// whitespace.
+  neverCloses,
+}
+
+/// How the unterminated last line of normalized [source] from [start] to
+/// [end] stands as a closer of frontmatter whose opener is made of
+/// [openerChar].
+FrontmatterLastLine readFrontmatterLastLine(
+  String source,
+  int start,
+  int end,
+  int openerChar,
+) {
+  if (end - start < 3) {
+    return FrontmatterLastLine.open;
+  }
+  return isFrontmatterCloserLine(source, start, end, openerChar)
+      ? FrontmatterLastLine.closes
+      : FrontmatterLastLine.neverCloses;
+}
+
+/// How an unterminated last line that closes the opener
+/// ([FrontmatterLastLine.closes]) stands once [source] from [start] to
+/// [end], which holds no line feed, is appended to it: it stays a closer
+/// when that text holds only whitespace that `String.trimRight` removes,
+/// and never closes otherwise. Only the appended text is read.
+FrontmatterLastLine readFrontmatterCloserLineGrowth(
+  String source,
+  int start,
+  int end,
+) => source.substring(start, end).trimRight().isEmpty
+    ? FrontmatterLastLine.closes
+    : FrontmatterLastLine.neverCloses;
+
 /// Attempts to parse leading YAML (`---`) or TOML (`+++`) frontmatter at the
 /// very beginning of normalized [source] (past at most one leading `U+FEFF`
 /// byte-order mark at offset `0`).

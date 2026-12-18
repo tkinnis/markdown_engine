@@ -103,43 +103,18 @@ void _expectStreamChunkParity(
       );
     }
     final MarkdownDocument fullAtChunk = engine.parse(controller.buffer);
-    final String buf = controller.buffer;
-    final bool unterminatedCloserAfterSettle =
-        options.frontmatter &&
-        controller.settledBlockCount > 0 &&
-        controller.currentDocument.frontmatter == null &&
-        fullAtChunk.frontmatter != null &&
-        buf.isNotEmpty &&
-        buf.codeUnitAt(buf.length - 1) != 0x0A &&
-        buf.codeUnitAt(buf.length - 1) != 0x0D;
-    if (unterminatedCloserAfterSettle) {
-      // StreamingMarkdownController restarts on a terminated closer line during
-      // append and checks an unterminated closing line in finish().
-      final StreamingMarkdownController sub = StreamingMarkdownController(
-        options: options,
-      );
-      for (int j = 0; j <= i; j++) {
-        sub.append(chunks[j]);
-      }
-      expect(
-        finishedDocumentDifference(sub.finish(), fullAtChunk),
-        isEmpty,
-        reason: '$label chunk $i finish at unterminated closer',
-      );
-    } else {
-      expect(
-        controller.currentDocument.toHtml(),
-        fullAtChunk.toHtml(),
-        reason: '$label chunk $i html',
-      );
-      expect(
-        controller.currentDocument.blocks
-            .map((MarkdownBlockNode b) => b.span)
-            .toList(),
-        fullAtChunk.blocks.map((MarkdownBlockNode b) => b.span).toList(),
-        reason: '$label chunk $i spans',
-      );
-    }
+    expect(
+      controller.currentDocument.toHtml(),
+      fullAtChunk.toHtml(),
+      reason: '$label chunk $i html',
+    );
+    expect(
+      controller.currentDocument.blocks
+          .map((MarkdownBlockNode b) => b.span)
+          .toList(),
+      fullAtChunk.blocks.map((MarkdownBlockNode b) => b.span).toList(),
+      reason: '$label chunk $i spans',
+    );
   }
   final MarkdownDocument finished = controller.finish();
   expect(

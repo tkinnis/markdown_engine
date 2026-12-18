@@ -162,8 +162,8 @@ const MarkdownOptions hardenedOptions = MarkdownOptions.gfm(
 | `maxHtmlBytes` | `250,000` | Cumulative raw HTML code units before escaping. |
 | `maxTokens` | `500,000` | Inline scanner and delimiter work units. |
 | `maxOutputBytes` | `4,194,304` | Rendered HTML and reference expansion size. |
-| `maxHtmlBlockDepth` | `32` | Nesting depth of the open HTML elements that are not phrasing content. Past it a tag creates no element: nothing of it is drawn, its text joins the deepest open element, and the HTML export writes the tag. |
-| `maxHtmlTableRows` | `500` | Total rows per HTML `<table>`. |
+| `maxHtmlBlockDepth` | `32` | Nesting depth of the open HTML elements that are not phrasing content. Past it a tag creates no element: nothing of it is drawn, its text joins the deepest open element, and the HTML export writes the tag. A paragraph, heading or `<pre>` opens one level past the bound, and an element the sanitizer removes with its content takes its content with it. |
+| `maxHtmlTableRows` | `1,000` | Total rows per HTML `<table>`. |
 | `maxHtmlTableColumns` | `64` | Columns per HTML `<table>` row. |
 | `maxHtmlColspan` | `16` | `colspan` expansion on a single `<td>` or `<th>`. |
 | `maxHtmlListItems` | `1,000` | `<li>` items per HTML block fragment. |

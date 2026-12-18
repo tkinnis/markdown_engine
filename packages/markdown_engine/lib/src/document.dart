@@ -46,7 +46,7 @@ final class MarkdownDocument {
     required String source,
     this.options = const MarkdownOptions(),
     List<MarkdownBlockNode> blocks = const <MarkdownBlockNode>[],
-    this.frontmatter,
+    MarkdownFrontmatter? frontmatter,
     List<MarkdownOutlineItem> outline = const <MarkdownOutlineItem>[],
     List<FootnoteDefinitionNode> footnotes = const <FootnoteDefinitionNode>[],
     List<MarkdownFootnoteReference> undefinedFootnoteReferences =
@@ -62,6 +62,7 @@ final class MarkdownDocument {
   }) : _source = source,
        _sourceDeferred = false,
        _blocks = blocks,
+       _frontmatter = frontmatter,
        _outline = outline,
        _footnotes = footnotes,
        _undefinedFootnoteReferences = undefinedFootnoteReferences,
@@ -81,7 +82,7 @@ final class MarkdownDocument {
     required String? source,
     required this.options,
     required List<MarkdownBlockNode> blocks,
-    required this.frontmatter,
+    required MarkdownFrontmatter? frontmatter,
     required List<MarkdownOutlineItem> outline,
     required List<FootnoteDefinitionNode> footnotes,
     required List<MarkdownFootnoteReference> undefinedFootnoteReferences,
@@ -97,6 +98,7 @@ final class MarkdownDocument {
   }) : _source = source ?? '',
        _sourceDeferred = source == null,
        _blocks = blocks,
+       _frontmatter = frontmatter,
        _outline = outline,
        _footnotes = footnotes,
        _undefinedFootnoteReferences = undefinedFootnoteReferences,
@@ -122,9 +124,15 @@ final class MarkdownDocument {
   final MarkdownOptions options;
 
   final List<MarkdownBlockNode> _blocks;
+  final MarkdownFrontmatter? _frontmatter;
 
   /// Extracted YAML or TOML frontmatter, if present and enabled.
-  final MarkdownFrontmatter? frontmatter;
+  MarkdownFrontmatter? get frontmatter {
+    final _DocumentLazyState? lazy = _lazy;
+    return lazy != null && lazy.parse != null
+        ? lazy.resolveParse().frontmatter
+        : _frontmatter;
+  }
 
   final List<MarkdownOutlineItem> _outline;
   final List<FootnoteDefinitionNode> _footnotes;
@@ -146,6 +154,16 @@ final class MarkdownDocument {
   /// The resumable boundary table and exact budget totals, or `null` for a
   /// document with no table, no budget hit, and zero totals.
   final _DocumentTotals? _totals;
+
+  /// [_totals], or for a deferred parse ([createDeferredParseDocument]) the
+  /// totals of a streaming snapshot holding that parse's omitted rest.
+  _DocumentTotals? get _effectiveTotals {
+    final _DocumentLazyState? lazy = _lazy;
+    return lazy != null && lazy.parse != null
+        ? lazy.resolveParseTotals()
+        : _totals;
+  }
+
   final bool _collectionsFrozen;
   final _DocumentLazyState? _lazy;
 
@@ -214,7 +232,7 @@ final class MarkdownDocument {
   /// start is the start of a line that holds text, or the start of a
   /// dropped frontmatter block.
   SourceSpan? get omittedRest {
-    final _DocumentTotals? totals = _totals;
+    final _DocumentTotals? totals = _effectiveTotals;
     if (totals == null || totals.restOffset < 0) {
       return null;
     }
@@ -231,7 +249,7 @@ final class MarkdownDocument {
   }
 
   /// The normalized offset [omittedRest] starts at, or -1 when it is null.
-  int get _restOffset => _totals?.restOffset ?? -1;
+  int get _restOffset => _effectiveTotals?.restOffset ?? -1;
 
   static void _consumeFacet(Object? _) {}
 
@@ -746,6 +764,7 @@ final class _DocumentLazyState {
     required this.lazyRemoteImages,
     this.knownNoHeadings = false,
     int headingCount = -1,
+    this.parse,
   }) : sourceChunks = sourceChunks ?? _emptySourceChunks,
        _headingCount = headingCount;
 
@@ -757,6 +776,14 @@ final class _DocumentLazyState {
   final bool lazyOutline;
   final bool lazyRemoteImages;
   final bool knownNoHeadings;
+
+  /// For a deferred parse ([createDeferredParseDocument]), the parse of the
+  /// source whose blocks, frontmatter and omitted rest the document holds;
+  /// null otherwise.
+  final MarkdownDocument Function(String source)? parse;
+  MarkdownDocument? _parsed;
+  _DocumentTotals? _parsedTotals;
+  bool _parsedTotalsResolved = false;
 
   /// Headings in the whole document, or `-1` when unknown. Only a fresh
   /// `MarkdownEngine.parse` knows it.
@@ -783,6 +810,20 @@ final class _DocumentLazyState {
     }
     _cleanLfState = 1;
     return true;
+  }
+
+  /// Runs [parse] on the source once.
+  MarkdownDocument resolveParse() => _parsed ??= parse!(resolveSource());
+
+  /// The totals of a streaming snapshot holding the omitted rest of
+  /// [resolveParse], or null when it omitted nothing.
+  _DocumentTotals? resolveParseTotals() {
+    if (!_parsedTotalsResolved) {
+      _parsedTotalsResolved = true;
+      final SourceSpan? rest = resolveParse().omittedRest;
+      _parsedTotals = rest == null ? null : _DocumentTotals.streamedRest(rest);
+    }
+    return _parsedTotals;
   }
 
   String resolveSource() {
@@ -976,6 +1017,67 @@ MarkdownDocument createStreamingDocument({
   );
 }
 
+/// Package-internal constructor creating a streaming snapshot that is
+/// `MarkdownEngine.parse` of its source, the first [sourceChunkCount] of
+/// [sourceChunks]: [parse] runs on that source when the document's blocks,
+/// frontmatter or omitted rest are first read, so publishing it costs
+/// nothing however long the source is. The parse must have no document
+/// body, as for a source that frontmatter covers to its last line: the
+/// snapshot's footnotes, footnote references, and link and abbreviation
+/// definitions are empty, and its outline, remote images and HTML are built
+/// from its blocks.
+MarkdownDocument createDeferredParseDocument({
+  required List<String> sourceChunks,
+  required int sourceChunkCount,
+  required int sourceLength,
+  required MarkdownOptions options,
+  String? normalizedSource,
+  required MarkdownDocument Function(String source) parse,
+}) {
+  final _DocumentLazyState lazy = _DocumentLazyState(
+    sourceChunks: sourceChunks,
+    sourceChunkCount: sourceChunkCount,
+    sourceLength: sourceLength,
+    lazyOutline: true,
+    lazyRemoteImages: true,
+    parse: parse,
+  );
+  return MarkdownDocument._frozen(
+    source: null,
+    options: options,
+    blocks: _DeferredParseBlocks(lazy),
+    frontmatter: null,
+    outline: const <MarkdownOutlineItem>[],
+    footnotes: const <FootnoteDefinitionNode>[],
+    undefinedFootnoteReferences: const <MarkdownFootnoteReference>[],
+    remoteImageAddresses: const <String>[],
+    linkDefinitions: const <String, MarkdownLinkDefinition>{},
+    abbreviations: const <String, String>{},
+    normalizedSource: normalizedSource,
+    html: null,
+    idGeneration: null,
+    githubControlSite: 0,
+    totals: null,
+    lazy: lazy,
+  );
+}
+
+/// The blocks of a deferred parse ([createDeferredParseDocument]), read
+/// from the parse when first asked for.
+final class _DeferredParseBlocks extends ListBase<MarkdownBlockNode>
+    with PackageUnmodifiableListMixin<MarkdownBlockNode> {
+  _DeferredParseBlocks(this._lazy);
+
+  final _DocumentLazyState _lazy;
+
+  @override
+  int get length => _lazy.resolveParse()._blocks.length;
+
+  @override
+  MarkdownBlockNode operator [](int index) =>
+      _lazy.resolveParse()._blocks[index];
+}
+
 /// Returns whether [doc]'s outline has already been eagerly or lazily resolved.
 bool hasResolvedDocumentOutline(MarkdownDocument doc) {
   final _DocumentLazyState? lazy = doc._lazy;
@@ -1063,17 +1165,17 @@ int documentGithubControlSite(MarkdownDocument doc) => doc._githubControlSite;
 /// Package-internal accessor returning the resumable boundary table recorded
 /// by the block parser for [doc].
 ResumableBoundaryTable? cachedResumableBoundaries(MarkdownDocument doc) =>
-    doc._totals?.resumableBoundaries;
+    doc._effectiveTotals?.resumableBoundaries;
 
 /// Package-internal accessor returning whether [doc] reached a block, token,
 /// or expanded-output budget during parsing.
 bool hasDocumentHitBudget(MarkdownDocument doc) =>
-    doc._totals?.budgetHit ?? false;
+    doc._effectiveTotals?.budgetHit ?? false;
 
 /// Package-internal accessor returning where [doc]'s omitted rest starts
 /// ([MarkdownDocument.omittedRest]), or `null` when it omitted nothing.
 DocumentRestStart? documentOmittedFrom(MarkdownDocument doc) {
-  final _DocumentTotals? totals = doc._totals;
+  final _DocumentTotals? totals = doc._effectiveTotals;
   if (totals == null || totals.restOffset < 0) {
     return null;
   }
@@ -1088,23 +1190,23 @@ DocumentRestStart? documentOmittedFrom(MarkdownDocument doc) {
 /// blocks included, which is the count `MarkdownBudgets.maxBlocks` limits.
 /// Incremental edits keep it exact.
 int documentTotalBlockCount(MarkdownDocument doc) =>
-    doc._totals?.totalBlockCount ?? 0;
+    doc._effectiveTotals?.totalBlockCount ?? 0;
 
 /// Package-internal accessor returning the expanded reference-link and
 /// abbreviation code units in [doc]. Incremental edits keep it exact.
 int documentExpandedOutputBytes(MarkdownDocument doc) =>
-    doc._totals?.expandedOutputBytes ?? 0;
+    doc._effectiveTotals?.expandedOutputBytes ?? 0;
 
 /// Package-internal accessor returning the inline scanner tokens in [doc].
 /// Incremental edits keep it exact.
 int documentInlineTokenCount(MarkdownDocument doc) =>
-    doc._totals?.inlineTokenCount ?? 0;
+    doc._effectiveTotals?.inlineTokenCount ?? 0;
 
 /// Returns the active slice-segment count of [doc]'s resumable boundary table
 /// (`0` when absent or empty, `1` when flat).
 @visibleForTesting
 int debugBoundarySegmentCount(MarkdownDocument doc) =>
-    doc._totals?.resumableBoundaries?.segmentCount ?? 0;
+    doc._effectiveTotals?.resumableBoundaries?.segmentCount ?? 0;
 
 /// Package-internal accessor returning the raw top-level blocks list of [doc].
 List<MarkdownBlockNode> rawDocumentBlocks(MarkdownDocument doc) => doc._blocks;
@@ -1195,11 +1297,11 @@ MarkdownDocument replaceDocumentBlocks(
     html: doc._html,
     idGeneration: nextGen,
     githubControlSite: doc._githubControlSite,
-    resumableBoundaries: doc._totals?.resumableBoundaries,
-    budgetHit: doc._totals?.budgetHit ?? false,
-    totalBlockCount: doc._totals?.totalBlockCount ?? 0,
-    expandedOutputBytes: doc._totals?.expandedOutputBytes ?? 0,
-    inlineTokenCount: doc._totals?.inlineTokenCount ?? 0,
+    resumableBoundaries: doc._effectiveTotals?.resumableBoundaries,
+    budgetHit: doc._effectiveTotals?.budgetHit ?? false,
+    totalBlockCount: doc._effectiveTotals?.totalBlockCount ?? 0,
+    expandedOutputBytes: doc._effectiveTotals?.expandedOutputBytes ?? 0,
+    inlineTokenCount: doc._effectiveTotals?.inlineTokenCount ?? 0,
     omittedFrom: documentOmittedFrom(doc),
   );
 }

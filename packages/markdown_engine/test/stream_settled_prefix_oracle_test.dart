@@ -571,16 +571,25 @@ void main() {
 
             final bool enteredDefs = debugStreamingNormalizedText(c) == null;
             final bool restarted = debugStreamingRestarts > restartsBeforeCall;
+            // The document is the full parse of a buffer whose unterminated
+            // last line closes the frontmatter opener: it holds the
+            // frontmatter alone, and the settled blocks and frozen items
+            // kept for the line as text come back when it turns to text.
+            final bool closedOnLastLine = debugStreamingEndsOnFrontmatterCloser(
+              c,
+            );
             final bool allowedDiscardCause =
                 activeCall == _CallKind.reset ||
                 activeCall == _CallKind.replaceText ||
                 activeCall == _CallKind.postFinishAppend ||
                 activeCall == _CallKind.repeatedFinish ||
                 enteredDefs ||
-                restarted;
+                restarted ||
+                closedOnLastLine;
 
             final bool isDiscardSignal = prefix == 0 && prevPrefix > 0;
-            final int frozenCount = (!isDiscardSignal && !c.isFinished)
+            final int frozenCount =
+                (!isDiscardSignal && !c.isFinished && !closedOnLastLine)
                 ? debugFrozenListItemCount(c)
                 : 0;
 

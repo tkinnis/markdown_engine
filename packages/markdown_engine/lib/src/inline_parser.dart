@@ -835,10 +835,11 @@ final class ReusableBlockInlineResolver {
   /// splits at a raw block element under `resolveHtml`, into several. Each
   /// record names the raw block its block came from and carries that raw
   /// block's use from [blockUse] (the block parser's two integers per raw
-  /// block, `lastBlockUse`; zeros when `null`): the blocks opened through
-  /// it on every block it resolved into, and its top-level slots on the
-  /// last of them alone, so a prefix of the result that ends at a raw
-  /// block's last block sums to what the raw blocks in it used.
+  /// block, `lastBlockUse` of the parse that gave [phase1], which a parse
+  /// with `reportBlockUse` fills): the blocks opened through it on every
+  /// block it resolved into, and its top-level slots on the last of them
+  /// alone, so a prefix of the result that ends at a raw block's last block
+  /// sums to what the raw blocks in it used.
   ///
   /// [tokensBefore] and [bytesBefore] are the inline tokens and expanded
   /// bytes the document used before the slice, so `maxTokens` and
@@ -848,7 +849,7 @@ final class ReusableBlockInlineResolver {
   (Phase2Result, Int32List) parseStreaming(
     Phase1Result phase1,
     Int32List after, {
-    Int32List? blockUse,
+    required Int32List blockUse,
     TrailingListMeta? trailingListMeta,
     List<String>? seedHeadingTexts,
     int seedHeadingCount = 0,
@@ -1004,13 +1005,13 @@ final class ReusableBlockInlineResolver {
     int from,
     int to,
     int rawIndex,
-    Int32List? blockUse,
+    Int32List blockUse,
   ) {
     const int stride = streamBlockRecordStride;
     final int tokens = _resolver._totalTokens;
     final int bytes = _resolver._expandedOutputBytes;
-    final int opened = blockUse == null ? 0 : blockUse[2 * rawIndex];
-    final int slots = blockUse == null ? 0 : blockUse[2 * rawIndex + 1];
+    final int opened = blockUse[2 * rawIndex];
+    final int slots = blockUse[2 * rawIndex + 1];
     for (int k = from; k < to; k++) {
       final int at = stride * k;
       after[at + streamTokensAfterSlot] = tokens;
