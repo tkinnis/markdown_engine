@@ -89,6 +89,7 @@ export 'src/delegates.dart'
         MarkdownMathInlineBuilder,
         MarkdownMermaidDiagram,
         MarkdownMermaidTapCallback,
+        MarkdownOmissionBuilder,
         MarkdownWebLinkCallback;
 export 'src/document_reader.dart' show MarkdownDocumentReader;
 export 'src/fast_text.dart'

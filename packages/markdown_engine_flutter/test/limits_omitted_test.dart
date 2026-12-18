@@ -1,0 +1,1054 @@
+import 'dart:math' as math;
+
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart'
+    show DebugSemanticsDumpOrder, SemanticsNode;
+import 'package:flutter/services.dart'
+    show LogicalKeyboardKey, MethodCall, SystemChannels;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
+import 'package:markdown_engine_flutter/src/fast_text.dart'
+    show
+        MarkdownHorizontalOverflowBox,
+        MarkdownParagraphLeaf,
+        RenderHorizontalOverflowBox,
+        RenderMarkdownParagraph;
+
+const MarkdownThemeData _theme = MarkdownThemeData.light();
+
+const String _table =
+    '<table>'
+    '<tr><td>a</td><td>b</td><td>c</td><td>d</td></tr>'
+    '<tr><td>1</td><td>2</td><td>3</td><td>4</td></tr>'
+    '<tr><td>5</td><td>6</td><td>7</td><td>8</td></tr>'
+    '</table>\n';
+
+const MarkdownOptions _tableOptions = MarkdownOptions.github(
+  budgets: MarkdownBudgets(maxHtmlTableRows: 1, maxHtmlTableColumns: 1),
+);
+
+const String _rowsNotice = '… 2 more rows omitted';
+const String _columnsNotice = '… 3 more columns omitted';
+
+const String _list =
+    '<ul><li>1</li><li>2</li><li>3</li><li>4</li><li>5</li></ul>\n';
+
+const String _itemsNotice = '… 2 more items omitted';
+
+String? _copied;
+
+void _mockClipboard() {
+  TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .setMockMethodCallHandler(SystemChannels.platform, (
+        MethodCall call,
+      ) async {
+        if (call.method == 'Clipboard.setData') {
+          final Map<Object?, Object?> args =
+              call.arguments as Map<Object?, Object?>;
+          _copied = args['text'] as String?;
+        }
+        return null;
+      });
+  addTearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null);
+  });
+}
+
+Future<String> _copy(WidgetTester tester, FocusNode focus) async {
+  _copied = null;
+  Actions.invoke(focus.context!, CopySelectionTextIntent.copy);
+  await tester.pump();
+  return _copied ?? '';
+}
+
+Future<String> _selectAllCopy(WidgetTester tester, FocusNode focus) async {
+  focus.requestFocus();
+  await tester.pump();
+  Actions.invoke(
+    focus.context!,
+    const SelectAllTextIntent(SelectionChangedCause.keyboard),
+  );
+  await tester.pump();
+  return _copy(tester, focus);
+}
+
+Future<String> _dragCopy(
+  WidgetTester tester,
+  FocusNode focus,
+  Offset from,
+  Offset to,
+) async {
+  final TestGesture drag = await tester.createGesture(
+    kind: PointerDeviceKind.mouse,
+  );
+  await drag.down(from);
+  await tester.pump();
+  await drag.moveTo(to);
+  await tester.pump();
+  await drag.up();
+  await tester.pump();
+  return _copy(tester, focus);
+}
+
+Finder _text(String text) => find.text(text, skipOffstage: false);
+
+RenderMarkdownParagraph _leaf(WidgetTester tester, String text) =>
+    tester.renderObject<RenderMarkdownParagraph>(
+      find.descendant(
+        of: _text(text),
+        matching: find.byType(MarkdownParagraphLeaf, skipOffstage: false),
+      ),
+    );
+
+Rect _leafRect(WidgetTester tester, String text) => tester.getRect(_text(text));
+
+/// Semantics labels in traversal order.
+List<String> _semanticsLabels(WidgetTester tester) {
+  final SemanticsNode root = tester
+      .renderObject(find.byType(MaterialApp))
+      .owner!
+      .semanticsOwner!
+      .rootSemanticsNode!;
+  final List<String> labels = <String>[];
+  void visit(SemanticsNode node) {
+    final String label = node.getSemanticsData().label;
+    if (label.isNotEmpty) {
+      labels.add(label);
+    }
+    for (final SemanticsNode child in node.debugListChildrenInOrder(
+      DebugSemanticsDumpOrder.traversalOrder,
+    )) {
+      visit(child);
+    }
+  }
+
+  visit(root);
+  return labels;
+}
+
+double _contrast(Color a, Color b) {
+  final double la = a.computeLuminance();
+  final double lb = b.computeLuminance();
+  return (math.max(la, lb) + 0.05) / (math.min(la, lb) + 0.05);
+}
+
+/// Mounts [source] in each view that draws block notices and calls [verify]
+/// after each: the scrolling and non-scrolling [MarkdownView], a
+/// [SliverMarkdownDocument] and [MarkdownView.streaming] fed in chunks.
+Future<void> _pumpAcrossAllViews(
+  WidgetTester tester,
+  String source, {
+  MarkdownOptions options = const MarkdownOptions(),
+  MarkdownRenderOptions renderOptions = const MarkdownRenderOptions(),
+  MarkdownBuilderDelegates delegates = const MarkdownBuilderDelegates(),
+  TextDirection? textDirection,
+  required Future<void> Function(String view) verify,
+}) async {
+  await tester.binding.setSurfaceSize(const Size(800, 1600));
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+
+  Future<void> mount(String label, Widget view) async {
+    Widget body = MarkdownTheme(data: _theme, child: view);
+    if (textDirection != null) {
+      body = Directionality(textDirection: textDirection, child: body);
+    }
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: KeyedSubtree(key: ValueKey<String>(label), child: body),
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull, reason: label);
+    await verify(label);
+  }
+
+  await mount(
+    'MarkdownView',
+    MarkdownView(
+      source,
+      options: options,
+      renderOptions: renderOptions,
+      delegates: delegates,
+    ),
+  );
+  await mount(
+    'MarkdownView(scrollable: false)',
+    SingleChildScrollView(
+      child: MarkdownView(
+        source,
+        options: options,
+        renderOptions: renderOptions,
+        delegates: delegates,
+        scrollable: false,
+      ),
+    ),
+  );
+  await mount(
+    'SliverMarkdownDocument',
+    CustomScrollView(
+      slivers: <Widget>[
+        SliverMarkdownDocument(
+          document: const MarkdownEngine().parse(source, options: options),
+          renderOptions: renderOptions,
+          delegates: delegates,
+        ),
+      ],
+    ),
+  );
+
+  final StreamingMarkdownController stream = StreamingMarkdownController(
+    options: options,
+  );
+  addTearDown(stream.dispose);
+  Widget streamingView() => MarkdownView.streaming(
+    controller: stream,
+    renderOptions: renderOptions,
+    delegates: delegates,
+  );
+  const String label = 'MarkdownView.streaming';
+  Widget wrap(Widget view) {
+    Widget body = MarkdownTheme(data: _theme, child: view);
+    if (textDirection != null) {
+      body = Directionality(textDirection: textDirection, child: body);
+    }
+    return MaterialApp(
+      home: Scaffold(
+        body: KeyedSubtree(key: const ValueKey<String>(label), child: body),
+      ),
+    );
+  }
+
+  await tester.pumpWidget(wrap(streamingView()));
+  final int chunk = (source.length / 3).ceil();
+  for (int start = 0; start < source.length; start += chunk) {
+    stream.append(
+      source.substring(start, math.min(source.length, start + chunk)),
+    );
+    await tester.pump();
+  }
+  stream.finish();
+  await tester.pumpAndSettle();
+  expect(tester.takeException(), isNull, reason: label);
+  await verify(label);
+}
+
+Widget _customCard(BuildContext context, FrontmatterNode node) =>
+    const SizedBox(height: 40.0, child: Text('custom card'));
+
+void main() {
+  group('table notices', () {
+    // Mutations: draw the columns notice before the rows notice (the order
+    // checks fail); `findable: true` on the default notice (the cell
+    // highlight stops painting, since the leaves do not align with the
+    // rendered text); lay the notice text out in the block direction (the
+    // ellipsis lands at the right end under right-to-left).
+    testWidgets('the rows notice then the columns notice follow the table in '
+        'every view', (WidgetTester tester) async {
+      final SemanticsHandle semantics = tester.ensureSemantics();
+      await _pumpAcrossAllViews(
+        tester,
+        _table,
+        options: _tableOptions,
+        verify: (String view) async {
+          expect(_text(_rowsNotice), findsOneWidget, reason: view);
+          expect(_text(_columnsNotice), findsOneWidget, reason: view);
+          final Rect cell = _leafRect(tester, 'a');
+          final Rect rows = _leafRect(tester, _rowsNotice);
+          final Rect columns = _leafRect(tester, _columnsNotice);
+          expect(rows.top, greaterThan(cell.bottom), reason: view);
+          expect(columns.top, greaterThanOrEqualTo(rows.bottom), reason: view);
+          expect(rows.left, closeTo(columns.left, 0.01), reason: view);
+
+          // Outside the horizontal overflow box.
+          for (final String notice in <String>[_rowsNotice, _columnsNotice]) {
+            expect(
+              find.descendant(
+                of: find.byType(
+                  MarkdownHorizontalOverflowBox,
+                  skipOffstage: false,
+                ),
+                matching: _text(notice),
+              ),
+              findsNothing,
+              reason: '$view $notice',
+            );
+          }
+
+          // Announced without the ellipsis, after the cells.
+          final List<String> labels = _semanticsLabels(tester);
+          final int cellAt = labels.indexOf('a');
+          final int rowsAt = labels.indexOf('2 more rows omitted');
+          final int columnsAt = labels.indexOf('3 more columns omitted');
+          expect(cellAt, isNonNegative, reason: '$view $labels');
+          expect(rowsAt, greaterThan(cellAt), reason: '$view $labels');
+          expect(columnsAt, greaterThan(rowsAt), reason: '$view $labels');
+          expect(
+            labels.where((String l) => l.contains('…')),
+            isEmpty,
+            reason: '$view $labels',
+          );
+
+          // Laid out left to right under the page's left-to-right direction.
+          final RenderMarkdownParagraph leaf = _leaf(tester, _rowsNotice);
+          expect(leaf.isContentLeaf, isFalse, reason: view);
+          expect(leaf.textDirection, TextDirection.ltr, reason: view);
+        },
+      );
+      semantics.dispose();
+    });
+
+    testWidgets('find skips the notices and still highlights a cell', (
+      WidgetTester tester,
+    ) async {
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MarkdownView(
+              _table,
+              options: _tableOptions,
+              controller: controller,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(controller.find('omitted'), isEmpty);
+      final List<MarkdownTextMatch> matches = controller.find('a');
+      expect(matches, hasLength(1));
+      controller.setHighlights(matches);
+      await tester.pump();
+      expect(_leaf(tester, 'a').hasHighlight, isTrue);
+    });
+
+    // The default notice registers no selectable of its own; the
+    // `SelectionContainer.disabled` around every notice is what keeps a host
+    // widget out, and the host-notice copy test is the one that dropping it
+    // reddens.
+    testWidgets('a drag copies no notice; Select All copies the notices only '
+        'in rendered copy', (WidgetTester tester) async {
+      _mockClipboard();
+      for (final MarkdownTextStyle style in MarkdownTextStyle.values) {
+        final FocusNode focus = FocusNode();
+        addTearDown(focus.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MarkdownView(
+                _table,
+                key: ValueKey<MarkdownTextStyle>(style),
+                options: _tableOptions,
+                focusNode: focus,
+                renderOptions: MarkdownRenderOptions(copyTextStyle: style),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+
+        final String dragged = await _dragCopy(
+          tester,
+          focus,
+          _leafRect(tester, 'a').topLeft + const Offset(1, 2),
+          _leafRect(tester, _columnsNotice).bottomRight - const Offset(1, 2),
+        );
+        expect(dragged, contains('a'), reason: '$style');
+        expect(dragged, isNot(contains('omitted')), reason: '$style');
+
+        final String all = await _selectAllCopy(tester, focus);
+        if (style == MarkdownTextStyle.rendered) {
+          expect(all, contains(_rowsNotice), reason: '$style');
+          expect(all, contains(_columnsNotice), reason: '$style');
+          expect(
+            all.indexOf(_rowsNotice),
+            lessThan(all.indexOf(_columnsNotice)),
+          );
+        } else {
+          expect(all, _table.trimRight(), reason: '$style');
+          expect(all, isNot(contains('omitted')), reason: '$style');
+        }
+      }
+    });
+
+    testWidgets('under a right-to-left page the notices sit at the right edge '
+        'and read left to right', (WidgetTester tester) async {
+      await _pumpAcrossAllViews(
+        tester,
+        _table,
+        options: _tableOptions,
+        textDirection: TextDirection.rtl,
+        verify: (String view) async {
+          for (final String notice in <String>[_rowsNotice, _columnsNotice]) {
+            final RenderMarkdownParagraph leaf = _leaf(tester, notice);
+            final Rect rect = _leafRect(tester, notice);
+            expect(rect.right, closeTo(800.0, 1.0), reason: '$view $notice');
+            expect(leaf.textDirection, TextDirection.ltr, reason: view);
+            final Rect ellipsis = leaf.textRangeRect(0, 1)!;
+            final Rect last = leaf.textRangeRect(
+              notice.length - 1,
+              notice.length,
+            )!;
+            expect(ellipsis.left, lessThan(last.left), reason: '$view $notice');
+          }
+        },
+      );
+    });
+
+    testWidgets('the notices stay put when the table scrolls sideways', (
+      WidgetTester tester,
+    ) async {
+      final StringBuffer wide = StringBuffer('<table>');
+      for (int r = 0; r < 4; r++) {
+        wide.write('<tr>');
+        for (int c = 0; c < 8; c++) {
+          wide.write('<td>LongCellPayload_${r}_$c</td>');
+        }
+        wide.write('</tr>');
+      }
+      wide.write('</table>\n');
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 420.0,
+              height: 600.0,
+              child: MarkdownView(
+                wide.toString(),
+                options: const MarkdownOptions.github(
+                  budgets: MarkdownBudgets(
+                    maxHtmlTableRows: 2,
+                    maxHtmlTableColumns: 6,
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      const String rows = '… 2 more rows omitted';
+      const String columns = '… 2 more columns omitted';
+      final Finder boxFinder = find.byType(MarkdownHorizontalOverflowBox);
+      final RenderHorizontalOverflowBox box = tester
+          .renderObject<RenderHorizontalOverflowBox>(boxFinder);
+      expect(box.debugMaxScrollOffset, greaterThan(100.0));
+      final Offset rowsBefore = tester.getTopLeft(find.text(rows));
+      final Offset columnsBefore = tester.getTopLeft(find.text(columns));
+      final TestPointer pointer = TestPointer(1, PointerDeviceKind.trackpad);
+      final Offset center = tester.getCenter(boxFinder);
+      await tester.sendEventToBinding(pointer.panZoomStart(center));
+      await tester.sendEventToBinding(
+        pointer.panZoomUpdate(center, pan: const Offset(-100.0, 0.0)),
+      );
+      await tester.pump();
+      expect(box.debugScrollOffset, closeTo(100.0, 1.0));
+      expect(tester.getTopLeft(find.text(rows)), rowsBefore);
+      expect(tester.getTopLeft(find.text(columns)), columnsBefore);
+      await tester.sendEventToBinding(pointer.panZoomEnd());
+      await tester.pump();
+    });
+
+    testWidgets('Tab never stops on a notice', (WidgetTester tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MarkdownView(
+              '$_table\n[link](https://example.com)\n',
+              options: _tableOptions,
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      final Finder notices = find.ancestor(
+        of: find.byType(MarkdownParagraphLeaf),
+        matching: find.byWidgetPredicate(
+          (Widget w) =>
+              w is Semantics &&
+              w.properties.label != null &&
+              w.properties.label!.endsWith('omitted'),
+        ),
+      );
+      expect(notices, findsNWidgets(2));
+      final Set<Element> noticeElements = notices.evaluate().toSet();
+      int stops = 0;
+      for (int i = 0; i < 8; i++) {
+        await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+        await tester.pump();
+        final BuildContext? focused =
+            FocusManager.instance.primaryFocus?.context;
+        if (focused == null) {
+          continue;
+        }
+        stops++;
+        bool insideNotice = false;
+        focused.visitAncestorElements((Element e) {
+          if (noticeElements.contains(e)) {
+            insideNotice = true;
+            return false;
+          }
+          return true;
+        });
+        expect(insideNotice, isFalse, reason: 'Tab $i');
+      }
+      expect(stops, greaterThan(0));
+    });
+  });
+
+  group('table notices in an aligned container', () {
+    // Mutations: lay the table and its notices out in a column aligned to
+    // its start (the right-aligned and the centred-beside-a-paragraph cells
+    // move to the start edge); place the unit by the alignment under a tight
+    // width too (the lone centred table moves away from where it is drawn
+    // with no notice).
+    for (final (String align, String before) in <(String, String)>[
+      ('right', ''),
+      ('center', ''),
+      ('center', '<p>beside</p>\n'),
+    ]) {
+      testWidgets('a capped table keeps the place the $align-aligned '
+          'container gives it${before.isEmpty ? '' : ' beside a paragraph'} '
+          'and its notice sits at the start edge', (WidgetTester tester) async {
+        const String table =
+            '<table>'
+            '<tr><td>a</td><td>b</td></tr>'
+            '<tr><td>c</td><td>d</td></tr>'
+            '</table>';
+        final String source =
+            '<p>start</p>\n\n<div align="$align">\n$before$table\n</div>\n';
+        final Map<String, double> uncapped = <String, double>{};
+        await _pumpAcrossAllViews(
+          tester,
+          source,
+          options: const MarkdownOptions.github(),
+          verify: (String view) async {
+            uncapped[view] = _leafRect(tester, 'a').left;
+            if (align == 'right' || before.isNotEmpty) {
+              // The container places the table away from its start edge.
+              expect(uncapped[view], greaterThan(100.0), reason: view);
+            }
+          },
+        );
+        await _pumpAcrossAllViews(
+          tester,
+          source,
+          options: const MarkdownOptions.github(
+            budgets: MarkdownBudgets(maxHtmlTableRows: 1),
+          ),
+          verify: (String view) async {
+            const String notice = '… 1 more row omitted';
+            expect(_text(notice), findsOneWidget, reason: view);
+            expect(_text('c'), findsNothing, reason: view);
+            final Rect cell = _leafRect(tester, 'a');
+            expect(cell.left, closeTo(uncapped[view]!, 0.01), reason: view);
+            expect(
+              _leafRect(tester, notice).left,
+              closeTo(_leafRect(tester, 'start').left, 0.01),
+              reason: view,
+            );
+          },
+        );
+      });
+    }
+  });
+
+  group('cell-less tables', () {
+    const String twoByTwo =
+        '<table><tr><td>a</td><td>b</td></tr>'
+        '<tr><td>c</td><td>d</td></tr></table>\n';
+
+    Future<double> referenceTop(WidgetTester tester, bool virtualize) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MarkdownTheme(
+              data: _theme,
+              child: MarkdownView(
+                'x\n',
+                renderOptions: MarkdownRenderOptions(
+                  virtualizeContainerItems: virtualize,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      return tester.getTopLeft(find.text('x')).dy;
+    }
+
+    // Mutations: keep the empty-table early return before the notices (no
+    // notice is drawn); draw `blockSpacing` above a notice with nothing
+    // above it (the notice sits one block spacing lower than the first line
+    // of a paragraph).
+    for (final bool virtualize in <bool>[false, true]) {
+      for (final (MarkdownBudgets budgets, String notice)
+          in <(MarkdownBudgets, String)>[
+            (
+              const MarkdownBudgets(maxHtmlTableColumns: 0),
+              '… 2 more columns omitted',
+            ),
+            (
+              const MarkdownBudgets(maxHtmlTableRows: 0),
+              '… 2 more rows omitted',
+            ),
+          ]) {
+        testWidgets('$notice is all a cell-less table draws '
+            '(virtualizeContainerItems: $virtualize)', (
+          WidgetTester tester,
+        ) async {
+          final double top = await referenceTop(tester, virtualize);
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: MarkdownTheme(
+                  data: _theme,
+                  child: MarkdownView(
+                    twoByTwo,
+                    options: MarkdownOptions.github(budgets: budgets),
+                    renderOptions: MarkdownRenderOptions(
+                      virtualizeContainerItems: virtualize,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          expect(find.text(notice), findsOneWidget);
+          for (final String cell in <String>['a', 'b', 'c', 'd']) {
+            expect(find.text(cell), findsNothing);
+          }
+          expect(find.textContaining('omitted'), findsOneWidget);
+          expect(tester.getTopLeft(find.text(notice)).dy, closeTo(top, 0.01));
+        });
+      }
+    }
+  });
+
+  group('cell-less tables between blocks', () {
+    // Mutations: leave the emptiness check's table arm without the count
+    // term (the block column skips the table as empty, so its notice is
+    // gone); draw `blockSpacing` above a notice with nothing above it (the
+    // gap above the notice grows).
+    Future<double> paragraphGap(WidgetTester tester) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MarkdownTheme(
+              data: _theme,
+              child: MarkdownView(
+                '<p>before</p><p>after</p>\n',
+                options: const MarkdownOptions.github(),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      return tester.getTopLeft(find.text('after')).dy -
+          tester.getBottomLeft(find.text('before')).dy;
+    }
+
+    for (final (MarkdownBudgets budgets, String notice)
+        in <(MarkdownBudgets, String)>[
+          (
+            const MarkdownBudgets(maxHtmlTableColumns: 0),
+            '… 2 more columns omitted',
+          ),
+          (const MarkdownBudgets(maxHtmlTableRows: 0), '… 2 more rows omitted'),
+        ]) {
+      testWidgets('$notice takes a block\'s place among its siblings', (
+        WidgetTester tester,
+      ) async {
+        final double gap = await paragraphGap(tester);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MarkdownTheme(
+                data: _theme,
+                child: MarkdownView(
+                  '<p>before</p><table><tr><td>a</td><td>b</td></tr>'
+                  '<tr><td>c</td><td>d</td></tr></table><p>after</p>\n',
+                  options: MarkdownOptions.github(budgets: budgets),
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.text(notice), findsOneWidget);
+        final Rect rect = tester.getRect(find.text(notice));
+        expect(
+          rect.top - tester.getBottomLeft(find.text('before')).dy,
+          closeTo(gap, 0.01),
+        );
+        expect(
+          tester.getTopLeft(find.text('after')).dy - rect.bottom,
+          closeTo(gap, 0.01),
+        );
+      });
+    }
+  });
+
+  group('list notice', () {
+    // Mutations: place the notice at the list's outer edge instead of the
+    // content inset (the start edges differ); skip the notice for an empty
+    // list (the zero-item list draws nothing); draw `blockSpacing` above
+    // the zero-item list's notice (its gap to the block above grows).
+    for (final (String name, MarkdownOptions options)
+        in <(String, MarkdownOptions)>[
+          (
+            'github',
+            const MarkdownOptions.github(
+              budgets: MarkdownBudgets(maxHtmlListItems: 3),
+            ),
+          ),
+          (
+            'default',
+            const MarkdownOptions(
+              budgets: MarkdownBudgets(maxHtmlListItems: 3),
+            ),
+          ),
+        ]) {
+      testWidgets('the notice follows the last item at the content start '
+          '($name)', (WidgetTester tester) async {
+        await _pumpAcrossAllViews(
+          tester,
+          _list,
+          options: options,
+          verify: (String view) async {
+            expect(_text(_itemsNotice), findsOneWidget, reason: view);
+            expect(_text('4'), findsNothing, reason: view);
+            final Rect last = _leafRect(tester, '3');
+            final Rect notice = _leafRect(tester, _itemsNotice);
+            expect(notice.top, greaterThan(last.bottom), reason: view);
+            expect(notice.left, closeTo(last.left, 0.01), reason: view);
+          },
+        );
+      });
+    }
+
+    // Mutation: inset an ordered list's notice by the bullet column instead
+    // of the number column (the notice's start edge leaves the items').
+    testWidgets('an ordered list\'s notice follows the last item at the '
+        'content start', (WidgetTester tester) async {
+      await _pumpAcrossAllViews(
+        tester,
+        '<ol><li>1</li><li>2</li><li>3</li><li>4</li><li>5</li></ol>\n',
+        options: const MarkdownOptions.github(
+          budgets: MarkdownBudgets(maxHtmlListItems: 3),
+        ),
+        verify: (String view) async {
+          expect(_text(_itemsNotice), findsOneWidget, reason: view);
+          final Rect last = _leafRect(tester, '3');
+          final Rect notice = _leafRect(tester, _itemsNotice);
+          expect(notice.top, greaterThan(last.bottom), reason: view);
+          expect(notice.left, closeTo(last.left, 0.01), reason: view);
+        },
+      );
+    });
+
+    // Mutation: inset an ordered list's notice by the bullet column instead
+    // of the number column (the zero-item notice's start edge leaves the
+    // content start of a one-item ordered list).
+    testWidgets('a list with no items left draws only its notice', (
+      WidgetTester tester,
+    ) async {
+      const String source =
+          '<ul><li>1</li><li>2</li><li>3</li><li>4</li><li>5</li></ul>'
+          '<a id="x"></a><ol><li>6</li></ol><p>after</p>\n';
+      for (final MarkdownOptions options in <MarkdownOptions>[
+        const MarkdownOptions.github(
+          budgets: MarkdownBudgets(maxHtmlListItems: 3),
+        ),
+        const MarkdownOptions(budgets: MarkdownBudgets(maxHtmlListItems: 3)),
+      ]) {
+        // The content start of a one-item ordered list with the same start
+        // number.
+        final Map<String, double> contentStart = <String, double>{};
+        await _pumpAcrossAllViews(
+          tester,
+          '<ol><li>6</li></ol>\n',
+          options: options,
+          verify: (String view) async {
+            contentStart[view] = _leafRect(tester, '6').left;
+          },
+        );
+        await _pumpAcrossAllViews(
+          tester,
+          source,
+          options: options,
+          verify: (String view) async {
+            const String one = '… 1 more item omitted';
+            expect(_text(one), findsOneWidget, reason: view);
+            expect(_text('6'), findsNothing, reason: view);
+            expect(_text('after'), findsOneWidget, reason: view);
+            final Rect first = _leafRect(tester, _itemsNotice);
+            final Rect empty = _leafRect(tester, one);
+            final Rect after = _leafRect(tester, 'after');
+            // Inset to where an item's content would start.
+            expect(
+              empty.left,
+              closeTo(contentStart[view]!, 0.01),
+              reason: view,
+            );
+            // No space above the notice: the gap above it is the gap
+            // between blocks, the same as the gap below it.
+            expect(
+              empty.top - first.bottom,
+              closeTo(after.top - empty.bottom, 0.01),
+              reason: view,
+            );
+          },
+        );
+      }
+    });
+  });
+
+  group('frontmatter notice', () {
+    String yaml(int keys, {String extra = ''}) {
+      final StringBuffer out = StringBuffer('---\n');
+      for (int i = 0; i < keys; i++) {
+        out.write('k$i: v$i\n');
+      }
+      out.write(extra);
+      out.write('---\n\nbody\n');
+      return out.toString();
+    }
+
+    const String notice = '… 6 more frontmatter entries omitted';
+
+    // Mutation: draw the notice inside the default card only (the
+    // builder case loses it).
+    for (final MarkdownBuilderDelegates delegates
+        in const <MarkdownBuilderDelegates>[
+          MarkdownBuilderDelegates(),
+          MarkdownBuilderDelegates(frontmatterBuilder: _customCard),
+        ]) {
+      testWidgets('the notice follows the card '
+          '(${delegates.frontmatterBuilder == null ? 'default' : 'builder'})', (
+        WidgetTester tester,
+      ) async {
+        await _pumpAcrossAllViews(
+          tester,
+          yaml(1030),
+          options: const MarkdownOptions.github(),
+          delegates: delegates,
+          verify: (String view) async {
+            expect(_text(notice), findsOneWidget, reason: view);
+            final Rect rect = _leafRect(tester, notice);
+            // The body paragraph lies past a lazy view's built extent below
+            // the default card's 1,024 entries.
+            if (_text('body').evaluate().isNotEmpty) {
+              expect(
+                rect.bottom,
+                lessThan(_leafRect(tester, 'body').top),
+                reason: view,
+              );
+            }
+            if (delegates.frontmatterBuilder == null) {
+              final Finder lastEntry = find.textContaining(
+                'k1023',
+                skipOffstage: false,
+              );
+              expect(lastEntry, findsOneWidget, reason: view);
+              expect(
+                rect.top,
+                greaterThan(tester.getRect(lastEntry).bottom),
+                reason: view,
+              );
+            } else {
+              expect(
+                rect.top,
+                greaterThan(tester.getRect(_text('custom card')).bottom),
+                reason: view,
+              );
+            }
+          },
+        );
+      });
+    }
+
+    testWidgets('a failed parse and hidden frontmatter draw no notice', (
+      WidgetTester tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: MarkdownView(
+                yaml(1029, extra: 'not a mapping line\n'),
+                options: const MarkdownOptions.github(),
+                scrollable: false,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(_text('body'), findsOneWidget);
+      expect(find.textContaining('omitted', skipOffstage: false), findsNothing);
+
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              child: MarkdownView(
+                yaml(1030),
+                options: const MarkdownOptions.github(),
+                showFrontmatter: false,
+                scrollable: false,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(_text('body'), findsOneWidget);
+      expect(find.textContaining('omitted', skipOffstage: false), findsNothing);
+      expect(find.text('k0', skipOffstage: false), findsNothing);
+    });
+  });
+
+  group('host notices', () {
+    // Mutations: draw the default when a builder is set (the `…` text is in
+    // the tree); skip `SelectionContainer.disabled` for a host widget (the
+    // drag copies `cut …`).
+    testWidgets('omissionBuilder receives each omission in drawing order and '
+        'replaces the default', (WidgetTester tester) async {
+      final List<MarkdownOmission> seen = <MarkdownOmission>[];
+      Widget builder(BuildContext context, MarkdownOmission omission) {
+        seen.add(omission);
+        return Text('cut ${omission.kind.name} ${omission.count}');
+      }
+
+      final MarkdownBuilderDelegates delegates = MarkdownBuilderDelegates(
+        omissionBuilder: builder,
+      );
+      const String source = '$_table\n$_list';
+      const MarkdownOptions options = MarkdownOptions.github(
+        budgets: MarkdownBudgets(
+          maxHtmlTableRows: 1,
+          maxHtmlTableColumns: 1,
+          maxHtmlListItems: 3,
+        ),
+      );
+      await _pumpAcrossAllViews(
+        tester,
+        source,
+        options: options,
+        delegates: delegates,
+        verify: (String view) async {
+          final List<MarkdownOmission> order = <MarkdownOmission>[];
+          for (final MarkdownOmission o in seen) {
+            if (!order.contains(o)) {
+              order.add(o);
+            }
+          }
+          seen.clear();
+          // A streaming view also builds the notices of the partial
+          // documents it shows on the way, so only the settled views pin the
+          // order of the calls.
+          if (view != 'MarkdownView.streaming') {
+            expect(order, const <MarkdownOmission>[
+              MarkdownOmission(
+                kind: MarkdownOmissionKind.htmlTableRows,
+                count: 2,
+              ),
+              MarkdownOmission(
+                kind: MarkdownOmissionKind.htmlTableColumns,
+                count: 3,
+              ),
+              MarkdownOmission(
+                kind: MarkdownOmissionKind.htmlListItems,
+                count: 2,
+              ),
+            ], reason: view);
+          }
+          expect(_text('cut htmlTableRows 2'), findsOneWidget, reason: view);
+          expect(_text('cut htmlTableColumns 3'), findsOneWidget, reason: view);
+          expect(_text('cut htmlListItems 2'), findsOneWidget, reason: view);
+          expect(
+            find.textContaining('…', skipOffstage: false),
+            findsNothing,
+            reason: view,
+          );
+        },
+      );
+    });
+
+    testWidgets('a host notice adds nothing to a copy', (
+      WidgetTester tester,
+    ) async {
+      _mockClipboard();
+      Widget builder(BuildContext context, MarkdownOmission omission) =>
+          Text('cut ${omission.kind.name} ${omission.count}');
+      const String source = '$_table\n$_list';
+      const MarkdownOptions options = MarkdownOptions.github(
+        budgets: MarkdownBudgets(
+          maxHtmlTableRows: 1,
+          maxHtmlTableColumns: 1,
+          maxHtmlListItems: 3,
+        ),
+      );
+      final Map<String, (String, String)> copies = <String, (String, String)>{};
+      for (final (String name, MarkdownBuilderDelegates delegates)
+          in <(String, MarkdownBuilderDelegates)>[
+            ('default', const MarkdownBuilderDelegates()),
+            ('host', MarkdownBuilderDelegates(omissionBuilder: builder)),
+          ]) {
+        final FocusNode focus = FocusNode();
+        addTearDown(focus.dispose);
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MarkdownView(
+                source,
+                key: ValueKey<String>(name),
+                options: options,
+                delegates: delegates,
+                focusNode: focus,
+                renderOptions: const MarkdownRenderOptions(
+                  copyTextStyle: MarkdownTextStyle.rendered,
+                ),
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        final Finder lastNotice = name == 'host'
+            ? find.text('cut htmlListItems 2')
+            : find.text(_itemsNotice);
+        final String dragged = await _dragCopy(
+          tester,
+          focus,
+          tester.getTopLeft(find.text('a')) + const Offset(1, 2),
+          tester.getBottomRight(lastNotice) - const Offset(1, 2),
+        );
+        final String all = await _selectAllCopy(tester, focus);
+        copies[name] = (dragged, all);
+      }
+      expect(copies['host']!.$1, isNot(contains('cut')));
+      expect(copies['host'], copies['default']);
+    });
+  });
+
+  test('the default notice colour contrasts with the page in both themes', () {
+    for (final MarkdownThemeData theme in const <MarkdownThemeData>[
+      MarkdownThemeData.light(),
+      MarkdownThemeData.dark(),
+    ]) {
+      expect(
+        _contrast(theme.muted, theme.effectivePageBackground),
+        greaterThanOrEqualTo(4.5),
+        reason: '${theme.muted}',
+      );
+    }
+  });
+}

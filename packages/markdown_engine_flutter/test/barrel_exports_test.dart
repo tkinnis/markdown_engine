@@ -57,6 +57,16 @@ void main() {
     expect(block.omissions, isEmpty);
   });
 
+  test('the barrel exports the omission builder type', () {
+    // Mutation: drop MarkdownOmissionBuilder from the barrel's show list.
+    Widget notice(BuildContext c, MarkdownOmission o) => const SizedBox();
+    final MarkdownOmissionBuilder builder = notice;
+    final MarkdownBuilderDelegates delegates = MarkdownBuilderDelegates(
+      omissionBuilder: builder,
+    );
+    expect(delegates.omissionBuilder, same(builder));
+  });
+
   test('the barrel exports the list nesting rule', () {
     // Mutation: drop MarkdownListNesting from the barrel's show list.
     expect(

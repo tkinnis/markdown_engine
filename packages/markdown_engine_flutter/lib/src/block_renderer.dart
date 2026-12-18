@@ -3,7 +3,13 @@ import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart'
     show ValueListenable, listEquals, precisionErrorTolerance;
-import 'package:flutter/rendering.dart' show SelectionRegistrar;
+import 'package:flutter/rendering.dart'
+    show
+        BoxHitTestResult,
+        ContainerBoxParentData,
+        ContainerRenderObjectMixin,
+        RenderBoxContainerDefaultsMixin,
+        SelectionRegistrar;
 import 'package:flutter/services.dart' show Clipboard, ClipboardData;
 import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart';
@@ -1921,9 +1927,27 @@ Widget buildMarkdownBlockWidget(
     case FrontmatterNode():
       final MarkdownFrontmatterBuilder? frontmatterBuilder =
           childRenderContext.delegates.frontmatterBuilder;
-      built = frontmatterBuilder != null
+      final Widget card = frontmatterBuilder != null
           ? frontmatterBuilder(context, node)
           : _buildFrontmatterCard(node, theme);
+      final int omittedEntries = node.omittedEntryCount;
+      built = omittedEntries <= 0
+          ? card
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                card,
+                buildOmissionNotice(
+                  context,
+                  MarkdownOmission(
+                    kind: MarkdownOmissionKind.frontmatterEntries,
+                    count: omittedEntries,
+                  ),
+                  childRenderContext,
+                ),
+              ],
+            );
     case HeadingNode():
       built = _buildHeading(
         context,
@@ -2239,7 +2263,9 @@ bool _drawsNothing(
         fallbackOptions: effectiveOptions,
       ).anyVisible(0, fragment.blocks.length);
     case TableNode():
-      if (tableColumnCount(block) > 0) {
+      if (tableColumnCount(block) > 0 ||
+          block.omittedRowCount > 0 ||
+          block.omittedColumnCount > 0) {
         return false;
       }
       final List<List<MarkdownBlockNode>> captions = block.captions;
@@ -4928,7 +4954,10 @@ Widget _buildList(
 ) {
   final List<ListItemNode> items = node.items;
   if (items.isEmpty) {
-    return const SizedBox.shrink();
+    if (node.omittedItemCount <= 0) {
+      return const SizedBox.shrink();
+    }
+    return _listItemsNotice(context, node, renderContext, spaceAbove: false);
   }
   final MarkdownRenderEnvironment env =
       renderContext.environment ?? MarkdownRenderEnvironment.resolve(context);
@@ -5033,8 +5062,26 @@ Widget _buildList(
       children: listChildren,
     );
   }
+  final Widget listContent = node.omittedItemCount <= 0
+      ? listWidget
+      : FirstChildBaselineColumn(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            listWidget,
+            _listItemsNotice(
+              context,
+              node,
+              effectiveContext,
+              env: env,
+              markerStyle: markerStyle,
+              orderedWidth: orderedWidth,
+              markerGap: markerGapBox.width,
+            ),
+          ],
+        );
   if (effectiveContext.nestedInsetMemo == null) {
-    return listWidget;
+    return listContent;
   }
   return _maybeWrapNestedContainerOverflow(
     context,
@@ -5047,7 +5094,59 @@ Widget _buildList(
       env.textScaler,
     ),
     env: env,
-    child: listWidget,
+    child: listContent,
+  );
+}
+
+/// The notice for the items [node] left out, inset from the start edge to
+/// where its items' content starts: the marker column [_buildListItem]
+/// reserves (an ordered number or a bullet) and the gap after it.
+///
+/// Only an HTML list leaves items out, and an HTML list item carries no task
+/// state, so no notice follows a task checkbox column.
+///
+/// [env], [markerStyle], [orderedWidth] and [markerGap] are the values the
+/// list's items are built with; each is resolved here when omitted, as for a
+/// list with no items.
+Widget _listItemsNotice(
+  BuildContext context,
+  ListNode node,
+  MarkdownBlockRenderContext renderContext, {
+  bool spaceAbove = true,
+  MarkdownRenderEnvironment? env,
+  TextStyle? markerStyle,
+  double? orderedWidth,
+  double? markerGap,
+}) {
+  final MarkdownThemeData theme = renderContext.theme;
+  final MarkdownListMetrics lm = theme.listMetrics;
+  final MarkdownRenderEnvironment resolvedEnv =
+      env ??
+      renderContext.environment ??
+      MarkdownRenderEnvironment.resolve(context);
+  final double markerWidth;
+  if (node.ordered) {
+    markerWidth =
+        orderedWidth ?? _listOrderedMarkerWidth(node, lm, resolvedEnv, theme);
+  } else {
+    final TextStyle style = markerStyle ?? _listMarkerStyle(resolvedEnv, theme);
+    markerWidth = lm.effectiveUnorderedMarkerWidth(
+      style.fontSize ?? kDefaultFontSize,
+    );
+  }
+  final double inset =
+      markerWidth + (markerGap ?? _listMarkerGapBox(lm, theme).width!);
+  return Padding(
+    padding: EdgeInsetsDirectional.only(start: inset),
+    child: buildOmissionNotice(
+      context,
+      MarkdownOmission(
+        kind: MarkdownOmissionKind.htmlListItems,
+        count: node.omittedItemCount,
+      ),
+      renderContext,
+      spaceAbove: spaceAbove,
+    ),
   );
 }
 
@@ -5331,15 +5430,23 @@ Widget _buildTable(
   }
 
   if (columnCount == 0) {
-    if (captionItems == null) {
-      return const SizedBox.shrink();
-    }
-    return tableOverflowBox(
-      textDirection: resolvedDirection,
-      theme: theme,
-      showScrollbar: renderContext.renderOptions.horizontalScrollbar,
-      focusBorderRadius: tm.borderRadius,
-      child: MarkdownTableUnit(captions: captionItems),
+    final Widget? captionBox = captionItems == null
+        ? null
+        : tableOverflowBox(
+            textDirection: resolvedDirection,
+            theme: theme,
+            showScrollbar: renderContext.renderOptions.horizontalScrollbar,
+            focusBorderRadius: tm.borderRadius,
+            child: MarkdownTableUnit(captions: captionItems),
+          );
+    return _withTableNotices(
+      context,
+      node,
+      renderContext,
+      captionBox,
+      unitDraws:
+          captionItems != null &&
+          captionItems.any((MarkdownTableCaption c) => c.drawsLine),
     );
   }
 
@@ -5662,42 +5769,341 @@ Widget _buildTable(
     child: unitWidget,
   );
 
-  final int omitted = node.omittedRowCount;
-  if (omitted <= 0) {
-    return overflowBox;
+  return _withTableNotices(
+    context,
+    node,
+    renderContext,
+    overflowBox,
+    unitDraws: true,
+  );
+}
+
+/// Returns [unit], the table's drawn unit (or `null` when the table draws no
+/// unit), followed by the notices of the rows and then the columns the table
+/// left out, each below and outside the unit's horizontal scroll.
+///
+/// The notices are drawn from [TableNode.omittedRowCount] and
+/// [TableNode.omittedColumnCount]; the rest of an HTML run that a table may
+/// also report is drawn by the block dispatch. When [unitDraws] is `false`
+/// nothing is drawn above the first notice, so it takes no space above.
+///
+/// The unit keeps the place it takes with no notice; each notice sits at the
+/// start edge.
+Widget _withTableNotices(
+  BuildContext context,
+  TableNode node,
+  MarkdownBlockRenderContext renderContext,
+  Widget? unit, {
+  required bool unitDraws,
+}) {
+  final int rows = node.omittedRowCount;
+  final int columns = node.omittedColumnCount;
+  if (rows <= 0 && columns <= 0) {
+    return unit ?? const SizedBox.shrink();
   }
-  final String noticeText =
-      '… $omitted more ${omitted == 1 ? 'row' : 'rows'} omitted';
-  final TextStyle noticeStyle = theme
-      .bodyTextStyle(color: theme.muted)
-      .copyWith(fontSize: theme.fontSize * tm.captionFontScale);
-  final TextStyle effectiveNoticeStyle =
-      env?.resolveTextStyle(noticeStyle) ??
-      DefaultTextStyle.of(context).style.merge(noticeStyle);
-  final TextScaler resolvedTextScaler =
-      env?.textScaler ?? MediaQuery.textScalerOf(context);
-  final Locale? resolvedLocale =
-      env?.locale ?? Localizations.maybeLocaleOf(context);
-  return Column(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    mainAxisSize: MainAxisSize.min,
-    children: <Widget>[
-      overflowBox,
-      Padding(
-        padding: EdgeInsets.only(top: tm.captionBottomSpacing),
-        child: FastMarkdownText(
-          span: TextSpan(text: noticeText, style: effectiveNoticeStyle),
-          plainText: noticeText,
-          effectiveStyle: effectiveNoticeStyle,
-          resolvedTextAlign: TextAlign.start,
-          resolvedTextDirection: resolvedDirection,
-          resolvedTextScaler: resolvedTextScaler,
-          resolvedLocale: resolvedLocale,
-          selectionRegistrar: null,
-          findable: false,
+  bool drawnAbove = unitDraws;
+  final List<Widget> children = <Widget>[?unit];
+  for (final MarkdownOmission omission in <MarkdownOmission>[
+    if (rows > 0)
+      MarkdownOmission(kind: MarkdownOmissionKind.htmlTableRows, count: rows),
+    if (columns > 0)
+      MarkdownOmission(
+        kind: MarkdownOmissionKind.htmlTableColumns,
+        count: columns,
+      ),
+  ]) {
+    children.add(
+      buildOmissionNotice(
+        context,
+        omission,
+        renderContext,
+        spaceAbove: drawnAbove,
+      ),
+    );
+    drawnAbove = true;
+  }
+  if (unit == null) {
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      mainAxisSize: MainAxisSize.min,
+      children: children,
+    );
+  }
+  return _UnitWithNotices(
+    textAlign: renderContext.textAlign,
+    children: children,
+  );
+}
+
+/// Lays out a table unit (the first child) with the notices below it, so
+/// the unit lands where the block column would put it alone.
+///
+/// The unit receives the width constraints this widget receives: under a
+/// tight width it fills that width as it does alone. Under a loose width it
+/// sits at [textAlign]'s side, the side an aligned block column places it
+/// on. Each notice sits at the start edge.
+final class _UnitWithNotices extends MultiChildRenderObjectWidget {
+  const _UnitWithNotices({required this.textAlign, required super.children});
+
+  final TextAlign textAlign;
+
+  @override
+  _RenderUnitWithNotices createRenderObject(BuildContext context) =>
+      _RenderUnitWithNotices(textAlign, Directionality.of(context));
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderUnitWithNotices renderObject,
+  ) {
+    renderObject
+      ..textAlign = textAlign
+      ..textDirection = Directionality.of(context);
+  }
+}
+
+final class _UnitWithNoticesParentData
+    extends ContainerBoxParentData<RenderBox> {}
+
+final class _RenderUnitWithNotices extends RenderBox
+    with
+        ContainerRenderObjectMixin<RenderBox, _UnitWithNoticesParentData>,
+        RenderBoxContainerDefaultsMixin<RenderBox, _UnitWithNoticesParentData> {
+  _RenderUnitWithNotices(this._textAlign, this._textDirection);
+
+  TextAlign get textAlign => _textAlign;
+  TextAlign _textAlign;
+  set textAlign(TextAlign value) {
+    if (_textAlign == value) {
+      return;
+    }
+    _textAlign = value;
+    markNeedsLayout();
+  }
+
+  TextDirection get textDirection => _textDirection;
+  TextDirection _textDirection;
+  set textDirection(TextDirection value) {
+    if (_textDirection == value) {
+      return;
+    }
+    _textDirection = value;
+    markNeedsLayout();
+  }
+
+  @override
+  void setupParentData(RenderBox child) {
+    if (child.parentData is! _UnitWithNoticesParentData) {
+      child.parentData = _UnitWithNoticesParentData();
+    }
+  }
+
+  /// The share of the free width that goes before the unit.
+  double get _unitFreeShare {
+    final bool rtl = _textDirection == TextDirection.rtl;
+    switch (_textAlign) {
+      case TextAlign.left:
+        return 0.0;
+      case TextAlign.right:
+        return 1.0;
+      case TextAlign.center:
+        return 0.5;
+      case TextAlign.start:
+      case TextAlign.justify:
+        return rtl ? 1.0 : 0.0;
+      case TextAlign.end:
+        return rtl ? 0.0 : 1.0;
+    }
+  }
+
+  static BoxConstraints _unitConstraints(BoxConstraints constraints) =>
+      BoxConstraints(
+        minWidth: constraints.minWidth,
+        maxWidth: constraints.maxWidth,
+      );
+
+  static BoxConstraints _noticeConstraints(BoxConstraints constraints) =>
+      BoxConstraints(maxWidth: constraints.maxWidth);
+
+  Size _computeSize(
+    BoxConstraints constraints,
+    Size Function(RenderBox child, BoxConstraints constraints) sizeOf,
+  ) {
+    double width = 0.0;
+    double height = 0.0;
+    RenderBox? child = firstChild;
+    bool isUnit = true;
+    while (child != null) {
+      final Size size = sizeOf(
+        child,
+        isUnit
+            ? _unitConstraints(constraints)
+            : _noticeConstraints(constraints),
+      );
+      width = math.max(width, size.width);
+      height += size.height;
+      isUnit = false;
+      child = childAfter(child);
+    }
+    return constraints.constrain(Size(width, height));
+  }
+
+  @override
+  double computeMinIntrinsicWidth(double height) {
+    double width = 0.0;
+    for (RenderBox? c = firstChild; c != null; c = childAfter(c)) {
+      width = math.max(width, c.getMinIntrinsicWidth(double.infinity));
+    }
+    return width;
+  }
+
+  @override
+  double computeMaxIntrinsicWidth(double height) {
+    double width = 0.0;
+    for (RenderBox? c = firstChild; c != null; c = childAfter(c)) {
+      width = math.max(width, c.getMaxIntrinsicWidth(double.infinity));
+    }
+    return width;
+  }
+
+  @override
+  double computeMinIntrinsicHeight(double width) {
+    double height = 0.0;
+    for (RenderBox? c = firstChild; c != null; c = childAfter(c)) {
+      height += c.getMinIntrinsicHeight(width);
+    }
+    return height;
+  }
+
+  @override
+  double computeMaxIntrinsicHeight(double width) {
+    double height = 0.0;
+    for (RenderBox? c = firstChild; c != null; c = childAfter(c)) {
+      height += c.getMaxIntrinsicHeight(width);
+    }
+    return height;
+  }
+
+  @override
+  Size computeDryLayout(BoxConstraints constraints) => _computeSize(
+    constraints,
+    (RenderBox child, BoxConstraints c) => child.getDryLayout(c),
+  );
+
+  @override
+  double? computeDryBaseline(
+    BoxConstraints constraints,
+    TextBaseline baseline,
+  ) => firstChild?.getDryBaseline(_unitConstraints(constraints), baseline);
+
+  @override
+  void performLayout() {
+    size = _computeSize(constraints, (RenderBox child, BoxConstraints c) {
+      child.layout(c, parentUsesSize: true);
+      return child.size;
+    });
+    final bool rtl = _textDirection == TextDirection.rtl;
+    double y = 0.0;
+    RenderBox? child = firstChild;
+    bool isUnit = true;
+    while (child != null) {
+      final double free = math.max(0.0, size.width - child.size.width);
+      final double share = isUnit ? _unitFreeShare : (rtl ? 1.0 : 0.0);
+      (child.parentData! as _UnitWithNoticesParentData).offset = Offset(
+        free * share,
+        y,
+      );
+      y += child.size.height;
+      isUnit = false;
+      child = childAfter(child);
+    }
+  }
+
+  @override
+  double? computeDistanceToActualBaseline(TextBaseline baseline) =>
+      defaultComputeDistanceToFirstActualBaseline(baseline);
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) =>
+      defaultHitTestChildren(result, position: position);
+
+  @override
+  void paint(PaintingContext context, Offset offset) =>
+      defaultPaint(context, offset);
+}
+
+/// Builds the notice for [omission], drawn after the content of the block
+/// that reports it.
+///
+/// The one owner of a notice's look. The default draws [MarkdownOmission.notice]
+/// in the theme's muted colour at the table caption scale, laid out left to
+/// right because its words are English, and aligned to the start edge of the
+/// block's direction. It is announced as [MarkdownOmission.description],
+/// without the ellipsis, holds no link and takes no focus. When the delegates
+/// set [MarkdownBuilderDelegates.omissionBuilder], that builder's widget is
+/// drawn in place of the default.
+///
+/// Either way the notice registers no selectable and is not findable, so a
+/// drag selection, its copy and find pass over it. With [spaceAbove] the
+/// notice keeps the theme's `blockSpacing` above it; the first notice of a
+/// block that draws nothing above it passes `false`. A notice is never a
+/// block: block gaps and block visibility never see it.
+Widget buildOmissionNotice(
+  BuildContext context,
+  MarkdownOmission omission,
+  MarkdownBlockRenderContext renderContext, {
+  bool spaceAbove = true,
+}) {
+  final MarkdownThemeData theme = renderContext.theme;
+  final MarkdownOmissionBuilder? hostBuilder =
+      renderContext.delegates.omissionBuilder;
+  final Widget content;
+  if (hostBuilder != null) {
+    content = hostBuilder(context, omission);
+  } else {
+    final MarkdownRenderEnvironment? env = renderContext.environment;
+    final TextDirection blockDirection =
+        env?.textDirection ??
+        Directionality.maybeOf(context) ??
+        TextDirection.ltr;
+    final String text = omission.notice;
+    final TextStyle style = theme
+        .bodyTextStyle(color: theme.muted)
+        .copyWith(
+          fontSize: theme.fontSize * theme.tableMetrics.captionFontScale,
+        );
+    final TextStyle effectiveStyle =
+        env?.resolveTextStyle(style) ??
+        DefaultTextStyle.of(context).style.merge(style);
+    content = Semantics(
+      container: true,
+      label: omission.description,
+      child: ExcludeSemantics(
+        child: Align(
+          alignment: AlignmentDirectional.centerStart.resolve(blockDirection),
+          child: FastMarkdownText(
+            span: TextSpan(text: text, style: effectiveStyle),
+            plainText: text,
+            effectiveStyle: effectiveStyle,
+            resolvedTextAlign: TextAlign.left,
+            resolvedTextDirection: TextDirection.ltr,
+            resolvedTextScaler:
+                env?.textScaler ?? MediaQuery.textScalerOf(context),
+            resolvedLocale: env?.locale ?? Localizations.maybeLocaleOf(context),
+            selectionRegistrar: null,
+            findable: false,
+          ),
         ),
       ),
-    ],
+    );
+  }
+  final Widget notice = SelectionContainer.disabled(child: content);
+  if (!spaceAbove) {
+    return notice;
+  }
+  return Padding(
+    padding: EdgeInsets.only(top: theme.blockSpacing),
+    child: notice,
   );
 }
 

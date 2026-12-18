@@ -12,6 +12,7 @@ import 'package:markdown_engine/markdown_engine.dart'
         FootnoteSectionNode,
         FrontmatterNode,
         ImageNode,
+        MarkdownOmission,
         MarkdownOptions,
         MarkdownUrlPolicy,
         MathBlockNode,
@@ -213,6 +214,16 @@ typedef MarkdownFrontmatterBuilder = Widget Function(
   FrontmatterNode node,
 );
 
+/// Builder that draws the notice for content a limit left out of a block.
+///
+/// The views call it once for each omission they draw, in drawing order, and
+/// draw its result in place of the default notice. The engine wraps the
+/// result so that it registers no selectable: selection and find pass over it.
+typedef MarkdownOmissionBuilder = Widget Function(
+  BuildContext context,
+  MarkdownOmission omission,
+);
+
 /// Builder that decorates an abbreviation.
 ///
 /// [child] is the engine-built label: the abbreviation's text with its dotted
@@ -352,6 +363,7 @@ final class MarkdownBuilderDelegates {
     this.definitionListBuilder,
     this.frontmatterBuilder,
     this.abbrBuilder,
+    this.omissionBuilder,
   }) : _hasImageBuilder = imageBuilder != null || imageRequestBuilder != null,
        _hasInlineConsumerBuilder =
            imageBuilder != null ||
@@ -543,6 +555,15 @@ final class MarkdownBuilderDelegates {
   /// does not call it.
   final MarkdownAbbrBuilder? abbrBuilder;
 
+  /// Optional builder that draws an omitted-content notice; see
+  /// [MarkdownOmissionBuilder].
+  ///
+  /// Called for each notice the views draw below a block whose content a
+  /// limit left out, in drawing order, and never for a block with nothing
+  /// omitted. Its result replaces the default notice; the engine keeps it out
+  /// of selection and find.
+  final MarkdownOmissionBuilder? omissionBuilder;
+
   final bool _hasImageBuilder;
   final bool _hasInlineConsumerBuilder;
   final bool _hasConsumerNodeBuilder;
@@ -576,6 +597,7 @@ final class MarkdownBuilderDelegates {
     MarkdownDefinitionListBuilder? definitionListBuilder,
     MarkdownFrontmatterBuilder? frontmatterBuilder,
     MarkdownAbbrBuilder? abbrBuilder,
+    MarkdownOmissionBuilder? omissionBuilder,
   }) {
     return MarkdownBuilderDelegates(
       imagePolicy: imagePolicy ?? this.imagePolicy,
@@ -605,6 +627,7 @@ final class MarkdownBuilderDelegates {
           definitionListBuilder ?? this.definitionListBuilder,
       frontmatterBuilder: frontmatterBuilder ?? this.frontmatterBuilder,
       abbrBuilder: abbrBuilder ?? this.abbrBuilder,
+      omissionBuilder: omissionBuilder ?? this.omissionBuilder,
     );
   }
 
@@ -670,7 +693,8 @@ final class MarkdownBuilderDelegates {
           footnoteSectionBuilder == other.footnoteSectionBuilder &&
           definitionListBuilder == other.definitionListBuilder &&
           frontmatterBuilder == other.frontmatterBuilder &&
-          abbrBuilder == other.abbrBuilder;
+          abbrBuilder == other.abbrBuilder &&
+          omissionBuilder == other.omissionBuilder;
 
   @override
   int get hashCode => Object.hashAll(<Object?>[
@@ -698,6 +722,7 @@ final class MarkdownBuilderDelegates {
     definitionListBuilder,
     frontmatterBuilder,
     abbrBuilder,
+    omissionBuilder,
   ]);
 }
 

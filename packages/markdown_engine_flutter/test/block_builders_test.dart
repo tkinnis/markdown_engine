@@ -67,6 +67,8 @@ Widget _items(BuildContext c, DefinitionListNode n, List<Widget> w) =>
     const SizedBox();
 Widget _front(BuildContext c, FrontmatterNode n) => const SizedBox();
 Widget _abbr(BuildContext c, AbbrInlineNode n, Widget w) => w;
+Widget _notice(BuildContext c, MarkdownOmission o) => const SizedBox();
+Widget _otherNotice(BuildContext c, MarkdownOmission o) => const SizedBox();
 
 void main() {
   group('delegates value semantics', () {
@@ -118,6 +120,41 @@ void main() {
           }
         }
       }
+    });
+  });
+
+  group('omission builder value semantics', () {
+    // Mutation: leave omissionBuilder out of `==` (the unequal pairs compare
+    // equal) or out of `copyWith` (the copy drops it).
+    test('omissionBuilder takes part in ==, hashCode and copyWith', () {
+      const MarkdownBuilderDelegates base = MarkdownBuilderDelegates();
+      const MarkdownBuilderDelegates d = MarkdownBuilderDelegates(
+        omissionBuilder: _notice,
+      );
+      expect(base.omissionBuilder, isNull);
+      expect(d == base, isFalse);
+      expect(base == d, isFalse);
+      expect(
+        d == const MarkdownBuilderDelegates(omissionBuilder: _otherNotice),
+        isFalse,
+      );
+      expect(d, const MarkdownBuilderDelegates(omissionBuilder: _notice));
+      expect(
+        d.hashCode,
+        const MarkdownBuilderDelegates(omissionBuilder: _notice).hashCode,
+      );
+      expect(base.copyWith(omissionBuilder: _notice), d);
+      expect(d.copyWith(abbrBuilder: _abbr).omissionBuilder, same(_notice));
+    });
+
+    test('omissionBuilder is not a consumer node builder', () {
+      // It receives an omission, never a node or a span, so it takes no part
+      // in the position-capture flags.
+      const MarkdownBuilderDelegates d = MarkdownBuilderDelegates(
+        omissionBuilder: _notice,
+      );
+      expect(hasConsumerNodeBuilders(d), isFalse);
+      expect(hasInlineConsumerBuilders(d), isFalse);
     });
   });
 
