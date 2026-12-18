@@ -1115,7 +1115,6 @@ void main() {
             ),
             isFalse,
           );
-          expect(debugHasClearedUndefinedFootnoteBuckets(stream), isTrue);
 
           // Reuse after reset() and replaceText('') clears internal buckets to
           // null / const empty without leaving stale or empty mutable lists.

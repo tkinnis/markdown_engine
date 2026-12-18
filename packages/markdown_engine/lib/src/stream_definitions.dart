@@ -143,7 +143,9 @@ final class StreamDefinitionTable {
   final Map<String, MarkdownLinkDefinition> _settledLinks =
       <String, MarkdownLinkDefinition>{};
 
-  /// The start offsets of [_settledLinks], ascending.
+  /// The start offsets of [_settledLinks], in the order Phase 1 took them:
+  /// each settle's after every earlier settle's, so a truncation at a
+  /// settle boundary takes back a suffix.
   final List<int> _settledLinkStarts = <int>[];
 
   /// The labels of [_settledLinkStarts], in the same order.
@@ -153,7 +155,8 @@ final class StreamDefinitionTable {
   final Map<String, RawFootnoteDef> _settledFootnotes =
       <String, RawFootnoteDef>{};
 
-  /// The start offsets of [_settledFootnotes], ascending.
+  /// The start offsets of [_settledFootnotes], in the order Phase 1 took
+  /// them, as [_settledLinkStarts].
   final List<int> _settledFootnoteStarts = <int>[];
 
   /// The keys of [_settledFootnoteStarts], in the same order.
@@ -189,6 +192,15 @@ final class StreamDefinitionTable {
 
   /// Where the settled layer ends.
   int get settledThrough => _settledThrough;
+
+  /// Whether the settled layer holds no definition.
+  bool get settledIsEmpty =>
+      _settledLinks.isEmpty &&
+      _settledFootnotes.isEmpty &&
+      _settledAbbreviationLog.isEmpty;
+
+  /// Whether the table holds no definition, settled or provisional.
+  bool get isEmpty => settledIsEmpty && _provisional.isEmpty;
 
   /// The link definition [label] (normalized) resolves to: the settled
   /// layer's first definition, or else the provisional layer's.
@@ -528,6 +540,7 @@ final class StreamDefinitionTable {
   /// same order.
   void settleThrough(int offset) {
     assert(offset >= _settledThrough, 'the settled layer only grows here');
+    final int from = _settledThrough;
     _settledThrough = offset;
     final _ProvisionalLayer p = _provisional;
     if (p.isEmpty) {
@@ -539,7 +552,7 @@ final class StreamDefinitionTable {
       if (start >= offset) {
         (keptLinks ??= <String, MarkdownLinkDefinition>{})[e.key] = e.value;
       } else if (!_settledLinks.containsKey(e.key)) {
-        assert(_ascendingAfter(_settledLinkStarts, start));
+        assert(start >= from);
         _settledLinks[e.key] = e.value;
         _settledLinkStarts.add(start);
         _settledLinkLabels.add(e.key);
@@ -551,7 +564,7 @@ final class StreamDefinitionTable {
       if (start >= offset) {
         (keptFootnotes ??= <String, RawFootnoteDef>{})[e.key] = e.value;
       } else if (!_settledFootnotes.containsKey(e.key)) {
-        assert(_ascendingAfter(_settledFootnoteStarts, start));
+        assert(start >= from);
         _settledFootnotes[e.key] = e.value;
         _settledFootnoteStarts.add(start);
         _settledFootnoteKeys.add(e.key);
@@ -671,9 +684,6 @@ final class StreamDefinitionTable {
     _footnoteView = null;
     _abbreviationView = null;
   }
-
-  static bool _ascendingAfter(List<int> starts, int start) =>
-      starts.isEmpty || starts.last <= start;
 }
 
 /// The reads of one unit, by namespace.

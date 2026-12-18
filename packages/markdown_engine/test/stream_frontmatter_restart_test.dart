@@ -952,8 +952,8 @@ void main() {
     });
 
     test('a call whose one notification carries a prefix of 0 notifies once: '
-        'a restart after a stop with nothing settled, a restart that settles '
-        'nothing again, and an append that enters the definitions route', () {
+        'a restart after a stop with nothing settled, and a restart that '
+        'settles nothing again', () {
       final MarkdownEngine one = MarkdownEngine(
         defaultOptions: const MarkdownOptions(
           budgets: MarkdownBudgets(maxBlocks: 1),
@@ -971,7 +971,6 @@ void main() {
             (three, <String>['---\n# h\n\np\n\nq\n', 'r\n'], '---\n', 2),
             (three, <String>['+++\n# h\n\np\n\nq\n', 'r\n'], '+++\n', 2),
             (_default, <String>['+++\nt = 1\n\nintro\n\n'], '+++\n', 1),
-            (_default, <String>['a\n\nb\n\nc\n'], '\n[x]: u\n', 2),
           ]) {
         final String why = '${_describe(before)} | ${escapeForReport(call)}';
         final StreamingMarkdownController c = StreamingMarkdownController(
@@ -1056,7 +1055,14 @@ void main() {
         );
       });
 
-      test('a repeated finish on the definitions route', () {
+      test('a definition that changes what a settled block read', () {
+        expectTwo(
+          (StreamingMarkdownController c) => c.append('see [x]\n\nb\n\nc\n'),
+          (StreamingMarkdownController c) => c.append('\n[x]: u\n'),
+        );
+      });
+
+      test('a repeated finish with definitions', () {
         expectTwo(
           (StreamingMarkdownController c) => c
             ..append('p\n\nx [a]\n\n[a]: /u\n\ny')

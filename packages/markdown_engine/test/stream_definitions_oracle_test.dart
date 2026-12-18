@@ -1,0 +1,855 @@
+// A stream holding link, footnote and abbreviation definitions settles its
+// blocks, and after every append and at finish its document equals a fresh
+// parse of the same text.
+import 'package:markdown_engine/markdown_engine.dart';
+import 'package:markdown_engine/src/document.dart'
+    show cachedResumableBoundaries;
+import 'package:markdown_engine/src/streaming.dart';
+import 'package:test/test.dart';
+
+import 'support/line_invariants.dart' show allPaths;
+import 'support/streamed_table_oracle.dart' show boundaryRecords;
+
+/// Everything a reader compares of [doc], block ids left out: the HTML, the
+/// plain text, every block's kind and span, the omitted rest, the link
+/// definitions, the abbreviations in order, the footnotes, the undefined
+/// footnote references and the outline.
+String _facts(MarkdownDocument doc) {
+  final StringBuffer out = StringBuffer()
+    ..writeln(doc.toHtml())
+    ..writeln(doc.toPlainText());
+  for (final List<MarkdownBlockNode> path in allPaths(doc)) {
+    final MarkdownBlockNode b = path.last;
+    out.writeln('${'  ' * path.length}${b.runtimeType}${b.span}');
+  }
+  out.writeln('rest ${doc.omittedRest}');
+  doc.linkDefinitions.forEach((String k, MarkdownLinkDefinition d) {
+    out.writeln('link $k ${d.destination} ${d.title} ${d.span}');
+  });
+  doc.abbreviations.forEach((String k, String v) {
+    out.writeln('abbr $k $v');
+  });
+  for (final FootnoteDefinitionNode f in doc.footnotes) {
+    out.writeln(
+      'footnote ${f.label} #${f.index} x${f.referenceCount} ${f.span} '
+      '${f.children.map((MarkdownBlockNode c) => '${c.runtimeType}${c.span}').join(',')}',
+    );
+  }
+  for (final MarkdownFootnoteReference r in doc.undefinedFootnoteReferences) {
+    out.writeln('undefined ${r.label} ${r.span}');
+  }
+  for (final MarkdownOutlineItem o in doc.outline) {
+    out.writeln('outline ${o.level} ${o.text} ${o.slug} ${o.span}');
+  }
+  return out.toString();
+}
+
+/// The checks every stream of a case makes, and what it saw.
+final class _Run {
+  _Run(this.label, this.options)
+    : engine = MarkdownEngine(defaultOptions: options);
+
+  final String label;
+  final MarkdownOptions options;
+  final MarkdownEngine engine;
+  late final StreamingMarkdownController controller =
+      StreamingMarkdownController(engine: engine, options: options)
+        ..addListener(_onNotify);
+
+  /// The most settled blocks any snapshot of the stream reported.
+  int maxSettled = 0;
+
+  List<MarkdownBlockNode> _published = const <MarkdownBlockNode>[];
+  final List<String> failures = <String>[];
+
+  void _onNotify() {
+    final StreamingMarkdownController c = controller;
+    final int prefix = c.settledPrefixBlockCount;
+    final List<MarkdownBlockNode> blocks = c.currentDocument.blocks;
+    final List<MarkdownBlockNode> settled = c.settledBlocks;
+    if (settled.length != prefix) {
+      failures.add('$label: settledBlocks ${settled.length} vs prefix $prefix');
+    }
+    for (int i = 0; i < prefix; i++) {
+      if (!identical(blocks[i], settled[i])) {
+        failures.add('$label: block $i is not the settled block');
+        break;
+      }
+    }
+    if (prefix == 0) {
+      _published = const <MarkdownBlockNode>[];
+      return;
+    }
+    // Without a notification of 0 first, a published settled block stays.
+    if (prefix < _published.length) {
+      failures.add('$label: settled prefix fell to $prefix with no discard');
+    }
+    final int kept = prefix < _published.length ? prefix : _published.length;
+    for (int i = 0; i < kept; i++) {
+      if (!identical(blocks[i], _published[i])) {
+        failures.add('$label: published settled block $i replaced unannounced');
+        break;
+      }
+    }
+    _published = List<MarkdownBlockNode>.of(blocks.take(prefix));
+    if (prefix > maxSettled) {
+      maxSettled = prefix;
+    }
+  }
+
+  /// Streams [chunks] and compares every [every]th snapshot and
+  /// the finished document with a fresh parse.
+  void stream(
+    List<String> chunks, {
+    int every = 1,
+    bool editAfterFinish = true,
+  }) {
+    debugResetStreamingCounters();
+    final StringBuffer sent = StringBuffer();
+    for (int i = 0; i < chunks.length; i++) {
+      sent.write(chunks[i]);
+      final MarkdownDocument doc = controller.append(chunks[i]);
+      if (i % every == 0 || i == chunks.length - 1) {
+        _compare(doc, sent.toString(), 'append $i');
+      }
+    }
+    expect(
+      debugStreamingFullParses,
+      0,
+      reason: '$label: a full parse before finish',
+    );
+    // With a block settled or an item frozen, finish parses the tail alone.
+    final bool seeded =
+        controller.settledPrefixBlockCount > 0 ||
+        debugFrozenListItemCount(controller) > 0;
+    final MarkdownDocument fin = controller.finish();
+    if (seeded) {
+      expect(
+        debugStreamingFullParses,
+        0,
+        reason: '$label: finish took a full parse',
+      );
+    }
+    final String source = sent.toString();
+    _compare(fin, source, 'finish');
+    // A finished document that carries a boundary table carries the one a
+    // full parse records.
+    if (cachedResumableBoundaries(fin) != null) {
+      expect(
+        boundaryRecords(cachedResumableBoundaries(fin)),
+        boundaryRecords(
+          cachedResumableBoundaries(engine.parse(source, options: options)),
+        ),
+        reason: '$label: boundary records at finish',
+      );
+    }
+    if (editAfterFinish && source.length > 4) {
+      final int at = source.length ~/ 2;
+      final String edited = source.replaceRange(at, at, 'x');
+      final IncrementalParseResult res =
+          IncrementalMarkdownParser(engine: engine).parseIncremental(
+            edited,
+            previousDocument: fin,
+            edit: MarkdownTextEdit(
+              startOffset: at,
+              oldEndOffset: at,
+              newEndOffset: at + 1,
+            ),
+          );
+      _compare(res.document, edited, 'edit after finish');
+    }
+    expect(failures, isEmpty, reason: failures.take(3).join('\n'));
+  }
+
+  void _compare(MarkdownDocument doc, String source, String where) {
+    final String got = _facts(doc);
+    final String want = _facts(engine.parse(source, options: options));
+    if (got != want) {
+      int p = 0;
+      while (p < got.length && p < want.length && got[p] == want[p]) {
+        p++;
+      }
+      final int from = p > 80 ? p - 80 : 0;
+      fail(
+        '$label $where differs from a fresh parse of ${source.length} code '
+        'units at ${got.substring(from, p + 40 > got.length ? got.length : p + 40)}'
+        '\n--- want ---\n'
+        '${want.substring(from, p + 40 > want.length ? want.length : p + 40)}',
+      );
+    }
+  }
+}
+
+List<String> _chunks(String source, int size) => <String>[
+  for (int i = 0; i < source.length; i += size)
+    source.substring(i, i + size > source.length ? source.length : i + size),
+];
+
+List<String> _equalChunks(String source, int count) => <String>[
+  for (int i = 0; i < count; i++)
+    source.substring(
+      (i * source.length) ~/ count,
+      ((i + 1) * source.length) ~/ count,
+    ),
+];
+
+const Map<String, MarkdownOptions> _optionSets = <String, MarkdownOptions>{
+  'D': MarkdownOptions(),
+  'F': MarkdownOptions.gfm(),
+  'E': MarkdownOptions.extended(),
+  'G': MarkdownOptions.github(),
+  'C': MarkdownOptions.githubComment(),
+};
+
+/// The stream that settles [prefix] and then appends each of [rest].
+List<String> _thenAppend(String prefix, List<String> rest) => <String>[
+  ..._chunks(prefix, 7),
+  ...rest,
+];
+
+/// A document holding [copies] times 19 module sections like the gate's medium
+/// document: a heading, a paragraph citing a footnote and a reference link,
+/// an image, a definition list, a table, a code block, a task list, a block
+/// quote, then the link and footnote definitions after their uses.
+String _mediumDocument({int copies = 1}) {
+  final StringBuffer out = StringBuffer()
+    ..writeln('---')
+    ..writeln('title: Platform SDK Reference Manual')
+    ..writeln('---')
+    ..writeln()
+    ..writeln('# Platform SDK Reference Manual {#sdk-manual}')
+    ..writeln()
+    ..writeln(
+      'A **CommonMark** pipeline for *high-throughput* rendering. See the '
+      '[API docs](https://example.com/api) or ~~legacy hooks~~ AST.',
+    )
+    ..writeln()
+    ..writeln('*[AST]: Abstract Syntax Tree')
+    ..writeln();
+  for (int copy = 0; copy < copies; copy++) {
+    for (int section = 1; section <= 19; section++) {
+      out
+        ..writeln('## $section. Subsystem Module $section {#module-$section}')
+        ..writeln()
+        ..writeln(
+          'Module **$section** (<span class="badge">m$section</span>) '
+          'validates payloads and produces AST trees[^mod-$section]. It '
+          'resolves [module $section docs][mod-$section-ref] while keeping '
+          '`inline_code_$section()` crisp.',
+        )
+        ..writeln()
+        ..writeln('![Module $section](https://example.com/m-$section.svg)')
+        ..writeln()
+        ..writeln('Latency Invariant $section')
+        ..writeln(': Sub-millisecond inline resolution across $section.')
+        ..writeln()
+        ..writeln('| Option | Default |')
+        ..writeln('| :--- | ---: |')
+        ..writeln('| `gfmTables` | `true` in $section |')
+        ..writeln()
+        ..writeln('```dart')
+        ..writeln('void runModule$section() {}')
+        ..writeln('```')
+        ..writeln()
+        ..writeln('- [x] Verified container closure ($section)')
+        ..writeln('- [ ] Benchmark theme tokens ($section)')
+        ..writeln()
+        ..writeln('> Subsystem $section runs synchronously.')
+        ..writeln()
+        ..writeln(
+          '[mod-$section-ref]: https://example.com/modules/$section "Module $section"',
+        )
+        ..writeln()
+        ..writeln('[^mod-$section]: Footnote note for module $section.')
+        ..writeln();
+    }
+  }
+  return out.toString();
+}
+
+void main() {
+  final String y30 = 'y' * 30;
+  final String x80 = 'x' * 80;
+  final String r40 = 'r' * 40;
+  final String m50 = 'm' * 50;
+
+  /// The corpus: each case's name, its text, and the option sets it runs
+  /// under (all five when empty).
+  final List<(String, String, List<String>)>
+  corpus = <(String, String, List<String>)>[
+    (
+      'R1 title from the last definition',
+      '*[HTML]: First\n\nHTML here.\n\nmore\n\n*[HTML]: Second\n',
+      <String>['E'],
+    ),
+    (
+      'R1 place from the first definition',
+      '*[A]: a1\n\n*[B]: b1\n\nA B\n\npara\n\n*[A]: a2\n',
+      <String>['E'],
+    ),
+    (
+      'R1 place from a settled first definition',
+      '*[A]: a1\n\nfirst\n\n*[B]: b1\n\nsecond\n\nthird\n\nA B\n\npara\n\n'
+          '*[A]: a2\n',
+      <String>['E'],
+    ),
+    (
+      // Both definitions of A settle, then a later key builds the map again.
+      'R1 place from the first of two settled definitions',
+      '*[A]: a1\n\nx\n\n*[B]: b1\n\ny\n\n*[A]: a2\n\nz A B\n\nw\n\nv\n\n'
+          '*[C]: c\n',
+      <String>['E'],
+    ),
+    (
+      'definition in a block quote after settled runs',
+      'Lead.\n\nMore.\n\nUse [q].\n\nMid.\n\n> [q]: /quoted\n> text\n\nEnd [q].\n',
+      <String>[],
+    ),
+    (
+      'R1 title from the last settled definition',
+      '*[K]: one\n\nfirst\n\n*[K]: two\n\nsecond\n\nthird\n\n*[Z]: zed\n\n'
+          'K end.\n',
+      <String>['E'],
+    ),
+    ('R6 bang gate', 'See ![^1].\n\nP\n\nQ\n\n[^1]: n\n', <String>[]),
+    ('R6 bracket gate', 'See [^1].\n\nP\n\nQ\n\n[^1]: n\n', <String>[]),
+    ('R6 link gate', 'See [a].\n\nP\n\nQ\n\n[a]: /x\n', <String>[]),
+    (
+      'definitions before uses',
+      '[a]: /a\n[^n]: note\n\nUse [a] and[^n].\n\nAgain [a].\n',
+      <String>[],
+    ),
+    (
+      'definitions after uses, adjacent',
+      'Use [a][b] and [c][].\n\n[b]: /b\n[c]: /c "C"\n\nTail.\n',
+      <String>[],
+    ),
+    (
+      'definitions all at the end',
+      '# Read me\n\nSee [one], [two] and [three].\n\n## Use\n\nRun [two].\n\n[one]: /1\n[two]: /2\n[three]: /3\n',
+      <String>[],
+    ),
+    (
+      'footnotes at the end in citation order',
+      'A[^a] B[^b] C[^c].\n\nMore[^a].\n\n[^a]: first\n\n[^b]: second\n\n[^c]: third\n',
+      <String>[],
+    ),
+    (
+      'footnotes at the end in reverse order',
+      'A[^a].\n\nB[^b].\n\nC[^c].\n\n[^c]: third\n\n[^b]: second\n\n[^a]: first\n',
+      <String>[],
+    ),
+    (
+      'interleaved across settle boundaries',
+      'P1 [l1][^f1].\n\n[l1]: /1\n\nP2 [l2][^f2] [l1].\n\n[^f1]: one\n\nP3.\n\n[l2]: /2\n\n[^f2]: two [l1]\n\nP4.\n',
+      <String>[],
+    ),
+    (
+      'settled then tail duplicate',
+      '[a]: /first\n\nUse [a].\n\nMore.\n\n[a]: /second\n\nAnd [a].\n',
+      <String>[],
+    ),
+    (
+      'footnote duplicate',
+      '[^a]: first\n\nUse[^a].\n\nMore.\n\n[^a]: second\n\nAnd[^a].\n',
+      <String>[],
+    ),
+    (
+      'two provisional duplicates',
+      'Use [a].\n\n[a]: /one\n[a]: /two\n',
+      <String>[],
+    ),
+    (
+      'definition in a block quote',
+      'Use [q].\n\nMid.\n\n> [q]: /quoted\n> text\n\nEnd [q].\n',
+      <String>[],
+    ),
+    (
+      'definition in a list item',
+      'Use [li].\n\n- one\n- [li]: /item\n- three\n\nEnd [li].\n',
+      <String>[],
+    ),
+    (
+      'definition in a footnote body',
+      'Use[^n] and [fb].\n\nMid.\n\n[^n]: body\n\n    [fb]: /from-body\n\nEnd [fb].\n',
+      <String>[],
+    ),
+    (
+      'definition in details',
+      'Use [d].\n\n<details>\n<summary>S</summary>\n\n[d]: /in-details\n\n</details>\n\nEnd [d].\n',
+      <String>['G', 'C', 'E'],
+    ),
+    (
+      'definition in an aligned div',
+      'Use [d].\n\n<div align="center">\n\n[d]: /in-div\n\n</div>\n\nEnd [d].\n',
+      <String>['G', 'C'],
+    ),
+    (
+      'flip title followed by text',
+      'Use [a].\n\nMid.\n\n[a]: /u \'title\'x\n',
+      <String>[],
+    ),
+    (
+      'flip destination on the next line',
+      'Use [a].\n\nMid.\n\n[a]:\n/next\n',
+      <String>[],
+    ),
+    (
+      'flip title on the next line',
+      'Use [a].\n\nMid.\n\n[a]: /u\n"next title"\n',
+      <String>[],
+    ),
+    ('flip setext underline', 'Use [a].\n\nMid.\n\n[a]: /u\n===\n', <String>[]),
+    (
+      'flip blank line in a title',
+      'Use [a].\n\nMid.\n\n[a]: /u "one\n\ntwo"\n',
+      <String>[],
+    ),
+    (
+      'label folding and whitespace',
+      'Use [ẞ  Straße] and [foo\nbar].\n\nMid.\n\n[SS straße]: /fold\n[Foo Bar]: /ws\n',
+      <String>[],
+    ),
+    (
+      'emphasis around and inside',
+      '*Use [a]* and [*b*].\n\nMid.\n\n[a]: /a\n[*b*]: /b\n',
+      <String>[],
+    ),
+    (
+      'destination change of a defined label',
+      '[a]: /one\n\nUse [a].\n\nMid.\n\n[a]: /two\n',
+      <String>[],
+    ),
+    (
+      'footnote citing a footnote',
+      'Cite[^a].\n\nMid.\n\n[^b]: B\n\n[^a]: A cites[^b]\n',
+      <String>[],
+    ),
+    (
+      'undefined citation stays',
+      'Cite[^none] and `[^code]`.\n\nMid.\n\n[^other]: O\n',
+      <String>[],
+    ),
+    (
+      'uncited body citing a key',
+      'Cite[^a].\n\nMid.\n\n[^u]: U cites[^a]\n\n[^a]: A\n',
+      <String>[],
+    ),
+    (
+      'repeated citations across runs',
+      'One[^a][^b].\n\nTwo[^b].\n\nThree[^a].\n\n[^b]: B\n\n[^a]: A\n',
+      <String>[],
+    ),
+    (
+      'abbreviation defined after uses',
+      'The AST here.\n\nAnd AST there.\n\n*[AST]: Abstract Syntax Tree\n',
+      <String>['E'],
+    ),
+    (
+      'abbreviation in code, link and abbr',
+      'Code `AST`, [AST](/AST) and <abbr>AST</abbr>.\n\nMid.\n\n*[AST]: tree\n',
+      <String>['E'],
+    ),
+    (
+      'abbreviation as a character reference',
+      'The &#65;ST here.\n\nMid.\n\n*[AST]: tree\n',
+      <String>['E'],
+    ),
+    (
+      'abbreviation key extending another',
+      'AST and AST tree.\n\nMid.\n\n*[AST tree]: long\n\n*[AST]: short\n',
+      <String>['E'],
+    ),
+    (
+      'headings with colliding slugs',
+      '# Intro [r]\n\n# Intro x\n\nText.\n\n## Intro\n\n[r]: /r\n',
+      <String>[],
+    ),
+    (
+      'front matter then definitions',
+      '---\na: 1\n---\n\nUse [a].\n\nMid.\n\n[a]: /a\n',
+      <String>['E', 'G'],
+    ),
+    ('CR LF input', 'Use [a].\r\n\r\nMid.\r\n\r\n[a]: /crlf\r\n', <String>[]),
+    ('lone CR input', 'Use [a].\r\rMid.\r\r[a]: /cr\r', <String>[]),
+    (
+      'R9 equal count, different kinds',
+      '![<details>][i] ![<div align="center">][j]\n\nlater\n\nmore\n\n[i]: /x\n',
+      <String>['G', 'C'],
+    ),
+    (
+      'R9 equal kinds, different spans',
+      '![<details>][i] ![<details>][j]\n\nlater\n\nmore\n\n[i]: /x\n',
+      <String>['G', 'C'],
+    ),
+    (
+      'R10 a split container',
+      '[<details>][i]\n\nlater para\n\nmore\n\n[i]: /x\n',
+      <String>['G', 'C'],
+    ),
+    (
+      'R10 HTML block then a definition',
+      '<b>\n\nUse [a].\n\nMid.\n\n[a]: /a\n',
+      <String>['G', 'C'],
+    ),
+  ];
+
+  for (final (String name, String source, List<String> sets) in corpus) {
+    for (final MapEntry<String, MarkdownOptions> o in _optionSets.entries) {
+      if (sets.isNotEmpty && !sets.contains(o.key)) {
+        continue;
+      }
+      for (final MarkdownFootnoteLabelMatching matching
+          in MarkdownFootnoteLabelMatching.values) {
+        final MarkdownOptions options = o.value.copyWith(
+          footnoteLabelMatching: matching,
+        );
+        test('$name under ${o.key}, ${matching.name} labels', () {
+          for (final int size in <int>[1, 3, 7]) {
+            _Run(
+              '$name ${o.key} ${matching.name} /$size',
+              options,
+            ).stream(_chunks(source, size));
+          }
+        });
+      }
+    }
+  }
+
+  test('R2a the 513th abbreviation key stays paragraph text', () {
+    final String keys = <String>[
+      for (int i = 0; i < 512; i++) '*[K$i]: t$i',
+    ].join('\n\n');
+    final _Run run = _Run('R2a', const MarkdownOptions.extended());
+    run.stream(
+      _thenAppend('$keys\n\nK0 here.\n\nP\n\n', <String>[
+        '*[EXTRA]: late\nEXTRA\n',
+      ]),
+      every: 200,
+    );
+    expect(run.maxSettled, greaterThan(0));
+  });
+
+  test('R2b a duplicate below the cap does not count', () {
+    final String keys = <String>[
+      for (int i = 0; i < 511; i++) '*[K$i]: t$i',
+    ].join('\n\n');
+    _Run('R2b', const MarkdownOptions.extended()).stream(
+      _thenAppend('$keys\n\nP\n\nQ\n\n', <String>[
+        '\n*[K0]: again\n\n*[NEW]: n\n\nNEW K0\n',
+      ]),
+      every: 200,
+    );
+  });
+
+  test('R2c a duplicate at the cap stays text', () {
+    final String keys = <String>[
+      for (int i = 0; i < 512; i++) '*[K$i]: t$i',
+    ].join('\n\n');
+    _Run('R2c', const MarkdownOptions.extended()).stream(
+      _thenAppend('$keys\n\nK0\n\nQ\n\n', <String>['\n*[K0]: again\n\nK0\n']),
+      every: 200,
+    );
+  });
+
+  test('R2d the 65,537th link label is not taken', () {
+    final StringBuffer defs = StringBuffer();
+    for (int i = 0; i < 65536; i++) {
+      defs.writeln('[l$i]: /$i');
+    }
+    defs.writeln();
+    const String rest =
+        'P\n\n[extra]: /extra\n[l0]: /dup\n\nUse [l0] [l65535] [extra].\n';
+    final _Run run = _Run(
+      'R2d',
+      const MarkdownOptions.gfm().copyWith(maxInputLength: 1 << 21),
+    );
+    run.stream(
+      <String>[..._equalChunks(defs.toString(), 8), ..._chunks(rest, 9)],
+      every: 100,
+      editAfterFinish: false,
+    );
+  });
+
+  test('R2e a run resolved again is seeded at its own start', () {
+    final String keys = <String>[
+      for (int i = 0; i < 600; i++) '*[Q$i]: q$i',
+    ].join('\n\n');
+    _Run('R2e', const MarkdownOptions.extended()).stream(
+      _thenAppend('Lead [x]\n*[AB]: ab\n\nAB\n\n$keys\n\nP\n\n', <String>[
+        '[x]: /u\n',
+      ]),
+      every: 200,
+    );
+  });
+
+  test('R3 a budget fall re-takes a refused expansion', () {
+    final MarkdownOptions options = const MarkdownOptions.gfm().copyWith(
+      budgets: const MarkdownBudgets(maxOutputBytes: 100),
+    );
+    _Run('R3', options).stream(<String>[
+      'One [a].\n\nTwo [b].\n\nThree\n\n',
+      '[b]: /$y30\n\n',
+      '[a]: /$x80 "t"',
+      ' z\n',
+    ]);
+  });
+
+  test('R3 with tokens', () {
+    final MarkdownOptions options = const MarkdownOptions.gfm().copyWith(
+      budgets: const MarkdownBudgets(maxTokens: 12),
+    );
+    _Run('R3 tokens', options).stream(<String>[
+      'One [a] *e*.\n\nTwo [b] *f* *g*.\n\nThree\n\n',
+      '[b]: /b\n\n',
+      '[a]: /a "t"',
+      ' z\n',
+    ]);
+  });
+
+  test('R4 a footnote body counts after the main body', () {
+    final MarkdownOptions options = const MarkdownOptions.extended().copyWith(
+      budgets: const MarkdownBudgets(maxOutputBytes: 80),
+    );
+    _Run('R4', options).stream(<String>[
+      ..._chunks('A[^n] [m].\n\n[^n]: body [r].\n\n[r]: /$r40\n\n', 5),
+      '[m]: /$m50\n',
+    ]);
+  });
+
+  test('R5 a footnote body streams in', () {
+    final String body = List<String>.filled(40, 'word').join(' ');
+    _Run('R5', const MarkdownOptions.extended()).stream(
+      _chunks(
+        'Cite [^n] here.\n\n- item[^n]\n- two\n- three\n\n[^n]: $body\n',
+        1,
+      ),
+    );
+  });
+
+  test('R7a an abbreviation removed and restored with replaceText', () {
+    final _Run run = _Run('R7a', const MarkdownOptions.extended());
+    final StreamingMarkdownController c = run.controller;
+    const String withDef =
+        '*[AST]: Abstract\n\nAST one.\n\nAST two.\n\nAST three.\n\n';
+    for (final String chunk in _chunks(withDef, 5)) {
+      c.append(chunk);
+    }
+    const String without =
+        'AST one.\n\nAST two.\n\nAST three.\n\nAST four.\n\n';
+    MarkdownDocument doc = c.replaceText(without);
+    expect(
+      _facts(doc),
+      _facts(run.engine.parse(without, options: run.options)),
+    );
+    doc = c.append('more\n\n');
+    expect(
+      _facts(doc),
+      _facts(run.engine.parse('${without}more\n\n', options: run.options)),
+    );
+    final String restored = '${without}more\n\n*[AST]: Abstract\n';
+    doc = c.replaceText(restored);
+    expect(
+      _facts(doc),
+      _facts(run.engine.parse(restored, options: run.options)),
+    );
+    doc = c.finish();
+    expect(
+      _facts(doc),
+      _facts(run.engine.parse(restored, options: run.options)),
+    );
+    expect(run.failures, isEmpty);
+  });
+
+  test('R7a an abbreviation that flips out and back in', () {
+    // `*[AST]: x` followed by `===` is a heading, and text after it makes it
+    // a definition again.
+    _Run('R7a flip', const MarkdownOptions.extended()).stream(<String>[
+      ..._chunks('AST one.\n\nAST two.\n\n', 4),
+      '*[AST]: tree\n',
+      '=',
+      '==\n',
+      'x\n\nAST end.\n',
+    ]);
+  });
+
+  test('R7b frozen list items read an abbreviation', () {
+    _Run('R7b abbr', const MarkdownOptions.extended()).stream(<String>[
+      ..._chunks('- AST one\n- AST two\n- three\n', 3),
+      '\n*[AST]: Abstract\n',
+    ]);
+  });
+
+  test('R7b frozen list items read a link label', () {
+    _Run('R7b link', const MarkdownOptions.gfm()).stream(<String>[
+      ..._chunks('- see [a]\n- two\n', 3),
+      '- [a]: /u\n- four\n',
+    ]);
+    // The definition's arrival joins the frozen items to the tail once; it
+    // stays defined while the item holding it is frozen.
+    expect(debugStreamingDefinitionDiscards, 1);
+  });
+
+  test('frozen list items citing a footnote join the tail', () {
+    // The frozen items' citations leave the citation order with them, so
+    // the tail parse that takes the items back registers each once.
+    _Run('frozen citation', const MarkdownOptions.gfm()).stream(<String>[
+      ..._chunks('[^n]: note\n\n- see [a] and[^n]\n- two\n', 3),
+      '- [a]: /u\n- four\n',
+    ]);
+    expect(debugStreamingDefinitionDiscards, 1);
+  });
+
+  test('a body heading takes its slug after a main heading still growing', () {
+    for (final String set in <String>['E', 'G']) {
+      _Run('body heading $set', _optionSets[set]!).stream(<String>[
+        ..._chunks('Cite[^n].\n\n[^n]: note\n\n    # Intro\n\nP\n\n# Intr', 3),
+        'o\n',
+      ]);
+    }
+  });
+
+  test('a body heading takes its slug after a frozen item\'s heading', () {
+    // The frozen item's heading is among the settled heading texts, and the
+    // open list leading the active blocks holds that item too.
+    for (final String set in <String>['E', 'G']) {
+      _Run('frozen heading $set', _optionSets[set]!).stream(
+        _chunks(
+          'Cite[^n].\n\n[^n]: note\n\n    # Intro\n\nP\n\n'
+          '- # Intro\n- two\n- three\n- four\n',
+          3,
+        ),
+      );
+      expect(debugStreamingFrozenListItems, greaterThan(0));
+    }
+  });
+
+  test('a definition inside a frozen item stays defined', () {
+    _Run('frozen definition', const MarkdownOptions.gfm()).stream(<String>[
+      ..._chunks('Use [a].\n\n- one\n', 3),
+      '- [a]: /u\n',
+      ..._chunks('- three\n- four\n- five\n- six\n', 2),
+    ]);
+    expect(debugStreamingDefinitionDiscards, 1);
+  });
+
+  test('replaceText cutting inside a definition line', () {
+    final _Run run = _Run('cut', const MarkdownOptions.gfm());
+    final StreamingMarkdownController c = run.controller;
+    for (final String chunk in _chunks(
+      'Use [a].\n\nMid.\n\n[a]: /long-destination\n\nEnd.\n\nMore.\n\n',
+      6,
+    )) {
+      c.append(chunk);
+    }
+    const String cut = 'Use [a].\n\nMid.\n\n[a]: /lo';
+    expect(
+      _facts(c.replaceText(cut)),
+      _facts(run.engine.parse(cut, options: run.options)),
+    );
+    expect(
+      _facts(c.finish()),
+      _facts(run.engine.parse(cut, options: run.options)),
+    );
+    expect(run.failures, isEmpty);
+  });
+
+  test('replaceText rewriting a footnote body that keeps its span', () {
+    final _Run run = _Run('body rewrite', const MarkdownOptions.gfm());
+    final StreamingMarkdownController c = run.controller;
+    for (final String chunk in _chunks(
+      'Cite[^n].\n\nP\n\nQ\n\n[^n]: abc\n',
+      4,
+    )) {
+      c.append(chunk);
+    }
+    const String rewritten = 'Cite[^n].\n\nP\n\nQ\n\n[^n]: xyz\n';
+    expect(
+      _facts(c.replaceText(rewritten)),
+      _facts(run.engine.parse(rewritten, options: run.options)),
+    );
+    expect(
+      _facts(c.finish()),
+      _facts(run.engine.parse(rewritten, options: run.options)),
+    );
+    expect(run.failures, isEmpty);
+  });
+
+  test('replaceText unsettling a decoded block before an abbreviation', () {
+    // The list holds a character reference, so its text differs from its
+    // source. replaceText keeps the text before it and takes the list back,
+    // since a later line could continue it; an abbreviation that then takes
+    // effect searches only the blocks still settled.
+    final _Run run = _Run(
+      'unsettled decoded',
+      const MarkdownOptions.extended(),
+    );
+    final StreamingMarkdownController c = run.controller;
+    for (final String chunk in _chunks('A.\n\n- x &amp; y\n\nP', 3)) {
+      c.append(chunk);
+    }
+    expect(c.settledPrefixBlockCount, 2);
+    const String cut = 'A.\n\n- x &amp; y\n\n';
+    expect(
+      _facts(c.replaceText(cut)),
+      _facts(run.engine.parse(cut, options: run.options)),
+    );
+    expect(c.settledPrefixBlockCount, 1);
+    const String all = '$cut*[AST]: tree\n\nAST\n';
+    expect(
+      _facts(c.append('*[AST]: tree\n\nAST\n')),
+      _facts(run.engine.parse(all, options: run.options)),
+    );
+    expect(
+      _facts(c.finish()),
+      _facts(run.engine.parse(all, options: run.options)),
+    );
+    expect(run.failures, isEmpty);
+  });
+
+  test('append after finish with a definition change', () {
+    final _Run run = _Run('after finish', const MarkdownOptions.gfm());
+    final StreamingMarkdownController c = run.controller;
+    for (final String chunk in _chunks('Use [a].\n\nMid.\n\n', 4)) {
+      c.append(chunk);
+    }
+    c.finish();
+    const String all = 'Use [a].\n\nMid.\n\n[a]: /late\n';
+    expect(
+      _facts(c.append('[a]: /late\n')),
+      _facts(run.engine.parse(all, options: run.options)),
+    );
+    expect(
+      _facts(c.finish()),
+      _facts(run.engine.parse(all, options: run.options)),
+    );
+    expect(run.failures, isEmpty);
+  });
+
+  test('maxBlocks with a definition after the stop line', () {
+    final MarkdownOptions options = const MarkdownOptions.gfm().copyWith(
+      budgets: const MarkdownBudgets(maxBlocks: 3),
+    );
+    _Run('stop', options).stream(
+      _chunks('Use [a].\n\nTwo.\n\nThree.\n\nFour.\n\n[a]: /after-stop\n', 4),
+    );
+  });
+
+  test('the medium document streams in 200 chunks and settles', () {
+    final _Run run = _Run('medium', const MarkdownOptions.gfm());
+    run.stream(_equalChunks(_mediumDocument(), 200));
+    expect(run.maxSettled, greaterThan(0));
+  });
+
+  test('the medium document under extended options', () {
+    final _Run run = _Run('medium E', const MarkdownOptions.extended());
+    run.stream(_equalChunks(_mediumDocument(), 200));
+    expect(run.maxSettled, greaterThan(0));
+  });
+
+  test('the ten-fold document streams in 200 chunks and settles', () {
+    final _Run run = _Run('ten-fold', const MarkdownOptions.gfm());
+    run.stream(_equalChunks(_mediumDocument(copies: 10), 200), every: 10);
+    expect(run.maxSettled, greaterThan(0));
+  });
+}

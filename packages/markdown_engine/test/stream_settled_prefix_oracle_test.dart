@@ -548,6 +548,7 @@ void main() {
 
           _CallKind activeCall = _CallKind.append;
           int restartsBeforeCall = 0;
+          int definitionDiscardsBeforeCall = 0;
           int prevPrefix = 0;
           bool hadSettledInEpoch = false;
           // The first node seen at each settled index, and the first item
@@ -569,7 +570,9 @@ void main() {
               expect(identical(docBlocks[k], settledSnap[k]), isTrue);
             }
 
-            final bool enteredDefs = debugStreamingNormalizedText(c) == null;
+            // A definition changed what a settled block or frozen item read.
+            final bool enteredDefs =
+                debugStreamingDefinitionDiscards > definitionDiscardsBeforeCall;
             final bool restarted = debugStreamingRestarts > restartsBeforeCall;
             // The document is the full parse of a buffer whose unterminated
             // last line closes the frontmatter opener: it holds the
@@ -715,6 +718,7 @@ void main() {
           void runCall(_CallKind kind, void Function() fn) {
             activeCall = kind;
             restartsBeforeCall = debugStreamingRestarts;
+            definitionDiscardsBeforeCall = debugStreamingDefinitionDiscards;
             fn();
           }
 

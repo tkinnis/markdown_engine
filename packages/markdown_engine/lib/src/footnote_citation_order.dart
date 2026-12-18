@@ -82,7 +82,7 @@ final class FootnoteCitationOrder {
   }
 
   /// Removes one citation of [key] at [position]; a key left with no
-  /// citation is no longer cited.
+  /// citation is not cited.
   void remove(String key, int position) {
     final List<int>? ps = _positions[key];
     if (ps == null) {
@@ -102,6 +102,30 @@ final class FootnoteCitationOrder {
       _positions.remove(key);
     } else {
       _insertFirst(key, ps[0]);
+    }
+  }
+
+  /// Removes every citation at or past [position]; a key left with no
+  /// citation is not cited.
+  void removeFrom(int position) {
+    List<String>? reaching;
+    for (final MapEntry<String, List<int>> e in _positions.entries) {
+      if (e.value.last >= position) {
+        (reaching ??= <String>[]).add(e.key);
+      }
+    }
+    if (reaching == null) {
+      return;
+    }
+    for (final String key in reaching) {
+      final List<int> ps = _positions[key]!;
+      final int at = _lowerBound(ps, position);
+      if (at == 0) {
+        _removeFirst(key, ps[0]);
+        _positions.remove(key);
+      } else {
+        ps.length = at;
+      }
     }
   }
 

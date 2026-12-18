@@ -793,6 +793,41 @@ const int streamTopSlotsSlot = 3;
 /// Record slot holding the index of the raw block the block resolved from.
 const int streamRawBlockSlot = 4;
 
+/// The definition tables and budget totals a stream's unsettled tail
+/// resolves with: the document's link, footnote and abbreviation tables, the
+/// citations before the tail, and the inline tokens and expanded bytes used
+/// before it.
+final class StreamTailDefinitions {
+  /// Creates the tables and totals for one resolution of a tail.
+  const StreamTailDefinitions({
+    required this.links,
+    required this.footnotes,
+    required this.abbreviations,
+    required this.citations,
+    required this.tokensBefore,
+    required this.bytesBefore,
+  });
+
+  /// The link definitions, normalized label to definition.
+  final Map<String, MarkdownLinkDefinition> links;
+
+  /// The footnote definitions, key to definition.
+  final Map<String, RawFootnoteDef> footnotes;
+
+  /// The abbreviations, key to title.
+  final Map<String, String> abbreviations;
+
+  /// The citations of the document before the tail, which the tail's
+  /// citations are registered in.
+  final FootnoteCitationOrder citations;
+
+  /// The inline tokens used before the tail.
+  final int tokensBefore;
+
+  /// The expanded bytes used before the tail.
+  final int bytesBefore;
+}
+
 /// Reusable document-level inline resolver for streaming active-tail parses,
 /// avoiding re-allocating scanner buffers on every non-paragraph chunk.
 final class ReusableBlockInlineResolver {
@@ -946,6 +981,11 @@ final class ReusableBlockInlineResolver {
   /// Under [recording], each raw block is one unit of [lastLogs] and
   /// [lastInlineUse], at its index in [phase1]'s blocks; a trailing list
   /// resolved item by item is one unit.
+  ///
+  /// With [citations], the citations of the document before the slice, the
+  /// slice's footnote citations are numbered among them and registered in
+  /// it; the caller takes them out again before it resolves the slice
+  /// anew.
   (Phase2Result, Int32List) parseStreaming(
     Phase1Result phase1,
     Int32List after, {
@@ -958,6 +998,7 @@ final class ReusableBlockInlineResolver {
     Map<String, MarkdownLinkDefinition>? linkDefinitionsOverride,
     Map<String, RawFootnoteDef>? footnoteDefinitionsOverride,
     Map<String, String>? abbreviationsOverride,
+    FootnoteCitationOrder? citations,
   }) {
     if (trailingListMeta != null) {
       trailingListMeta.itemInlineAfter = null;
@@ -971,6 +1012,9 @@ final class ReusableBlockInlineResolver {
       footnoteDefinitionsOverride: footnoteDefinitionsOverride,
       abbreviationsOverride: abbreviationsOverride,
     );
+    if (citations != null) {
+      r._shareCitationOrder(citations);
+    }
     r._totalTokens = tokensBefore;
     r._expandedOutputBytes = bytesBefore;
     lastTokensStart = r._totalTokens;
@@ -1225,31 +1269,133 @@ final class ReusableBlockInlineResolver {
   /// one-line paragraph in place, so every node and reference is on that
   /// line and no source text is read. Under [recording], the paragraph is
   /// the one unit of [lastLogs] and [lastInlineUse].
+  ///
+  /// Without [definitions] the paragraph resolves with no definition and
+  /// fresh budget totals. With them it resolves as a paragraph that starts
+  /// a stream's unsettled tail does: against their tables, its citations
+  /// numbered among and registered in their citation order, and its tokens
+  /// and expanded bytes counted from their totals.
   List<MarkdownInlineNode> parseParagraph(
     String input,
     SourceSpan span, {
     required int contentStart,
+    StreamTailDefinitions? definitions,
   }) {
     assert(
       span.startLine == span.endLine,
       'a paragraph resolved from its content start is one line',
     );
     assert(contentStart >= 0);
-    _resolver.resetForParagraph();
-    final ResolutionRecorder? recorder = _resolver._scanner?._recorder;
-    if (recorder != null) {
-      return _parseParagraphRecording(recorder, input, span, contentStart);
+    final _InlineResolver r = _resolver;
+    r.resetForParagraph();
+    int tokensStart = 0;
+    int bytesStart = 0;
+    if (definitions != null) {
+      r.linkDefinitions = linkDefinitionsForLookup(definitions.links);
+      r.rawFootnotes = definitions.footnotes;
+      r.abbreviations = definitions.abbreviations;
+      r._shareCitationOrder(definitions.citations);
+      r._totalTokens = tokensStart = definitions.tokensBefore;
+      r._expandedOutputBytes = bytesStart = definitions.bytesBefore;
     }
-    return _resolver._parseInlineString(input, span, contentStart, null);
+    final ResolutionRecorder? recorder = r._scanner?._recorder;
+    if (recorder != null) {
+      return _parseParagraphRecording(
+        recorder,
+        input,
+        span,
+        contentStart,
+        tokensStart,
+        bytesStart,
+      );
+    }
+    return r._parseInlineString(input, span, contentStart, null);
   }
 
-  /// [parseParagraph] under [recording], after its reset.
+  /// The tokens and expanded bytes the document used once the last
+  /// [parseParagraph] or [parseStreaming] resolved.
+  int get lastTotalTokens => _resolver._totalTokens;
+
+  /// See [lastTotalTokens].
+  int get lastExpandedOutputBytes => _resolver._expandedOutputBytes;
+
+  /// Resolves the footnote definitions of a stream's whole document after
+  /// its main body, as the footnote step of a full parse does: the cited
+  /// definitions in [citations]' number order, each body's citations
+  /// registered after every main-body citation [citations] holds, then the
+  /// definitions no citation reached, in definition order.
+  ///
+  /// [footnoteDefinitions], [linkDefinitions] and [abbreviations] are the
+  /// document's tables, [bodySource] gives the source that holds each body,
+  /// [tokensBefore] and [bytesBefore] are the main body's totals, and
+  /// [seedHeadingTexts] (the first [seedHeadingCount] of them) are its
+  /// heading texts, which the bodies' heading slugs follow. The bodies'
+  /// citations are taken out of [citations] again, so it holds the main
+  /// body's alone after the call.
+  FootnoteSectionResult resolveFootnoteSection({
+    required Map<String, RawFootnoteDef> footnoteDefinitions,
+    required Map<String, MarkdownLinkDefinition> linkDefinitions,
+    required Map<String, String> abbreviations,
+    required FootnoteCitationOrder citations,
+    required FootnoteBodySourceOf bodySource,
+    required int tokensBefore,
+    required int bytesBefore,
+    List<String>? seedHeadingTexts,
+    int seedHeadingCount = 0,
+  }) {
+    final _InlineResolver r = _resolver;
+    final _InlineScanner scanner = r.scanner;
+    final ResolutionRecorder? recorder = scanner._recorder;
+    scanner._recorder = null;
+    try {
+      r.resetForParagraph();
+      r.linkDefinitions = linkDefinitionsForLookup(linkDefinitions);
+      r.rawFootnotes = footnoteDefinitions;
+      r.abbreviations = abbreviations;
+      r._sc.mayHoistLists = r._nestsLists;
+      r._sc.footnoteBodySourceOf = bodySource;
+      r._seedHeadingTexts =
+          seedHeadingTexts ?? _InlineResolver._emptySeedHeadingTexts;
+      r._seedHeadingCount = seedHeadingCount;
+      r._resolvedHeadingCount = 0;
+      r._detailsCitationFrames.clear();
+      r._shareCitationOrder(citations);
+      r._totalTokens = tokensBefore;
+      r._expandedOutputBytes = bytesBefore;
+      final FootnoteStepResult step = r.resolveFootnoteStep(
+        emptyFrozenBlockList,
+        null,
+        null,
+      );
+      citations.removeFrom(FootnoteCitationOrder.bodyPosition(0));
+      final List<MarkdownBlockNode> blocks = r._applyCustomHeadingSlugs(
+        step.blocks,
+      );
+      return (
+        section: blocks.isEmpty ? null : blocks.last as FootnoteSectionNode,
+        footnotes: step.footnotes,
+        undefinedFootnoteReferences: r._finalizeUndefinedFootnoteRefs(),
+        totalTokens: r._totalTokens,
+        expandedOutputBytes: r._expandedOutputBytes,
+        bodyHeadingCount: r._resolvedHeadingCount,
+      );
+    } finally {
+      r._sc.footnoteBodySourceOf = null;
+      r._unshareCitationOrder();
+      scanner._recorder = recorder;
+    }
+  }
+
+  /// [parseParagraph] under [recording], after its reset, from the totals
+  /// [tokensStart] and [bytesStart].
   @pragma('vm:never-inline')
   List<MarkdownInlineNode> _parseParagraphRecording(
     ResolutionRecorder recorder,
     String input,
     SourceSpan span,
     int contentStart,
+    int tokensStart,
+    int bytesStart,
   ) {
     recorder.begin();
     final List<MarkdownInlineNode> nodes = _resolver._parseInlineString(
@@ -1258,7 +1404,7 @@ final class ReusableBlockInlineResolver {
       contentStart,
       null,
     );
-    _endCallUnit(recorder, 0, 0);
+    _endCallUnit(recorder, tokensStart, bytesStart);
     return nodes;
   }
 
@@ -1510,6 +1656,12 @@ final class _SpanContext {
   String? footnoteBodySource;
   int footnoteBodySourceBase = 0;
 
+  /// The source holding a footnote body that lies outside the source of the
+  /// blocks, when no single [footnoteBodySource] holds every such body: the
+  /// normalized source from the returned `base` offset on, holding the span
+  /// it is given.
+  FootnoteBodySourceOf? footnoteBodySourceOf;
+
   List<MarkdownFootnoteReference>? _undefinedFootnoteRefs;
 
   /// The source the line cursor walks: [_undefCursorOffset], an offset into
@@ -1632,6 +1784,26 @@ final class _SpanContext {
   }
 }
 
+/// Gives the normalized source holding a footnote body's span: the source
+/// from the offset `base` on.
+typedef FootnoteBodySourceOf =
+    ({String source, int base}) Function(SourceSpan bodySpan);
+
+/// What [ReusableBlockInlineResolver.resolveFootnoteSection] gives: the
+/// footnote section, or null when no definition is cited; every footnote
+/// definition, cited ones first, for `MarkdownDocument.footnotes`; the
+/// undefined footnote references the bodies hold, in source order; the
+/// inline tokens and expanded bytes the document used once its bodies
+/// resolved; and the headings the bodies hold.
+typedef FootnoteSectionResult = ({
+  FootnoteSectionNode? section,
+  List<FootnoteDefinitionNode> footnotes,
+  List<MarkdownFootnoteReference> undefinedFootnoteReferences,
+  int totalTokens,
+  int expandedOutputBytes,
+  int bodyHeadingCount,
+});
+
 /// What [_InlineResolver.resolveFootnoteStep] gives: the top-level blocks
 /// with the footnote section appended when any definition is cited, and
 /// every footnote definition for `MarkdownDocument.footnotes`.
@@ -1720,8 +1892,36 @@ final class _InlineResolver {
   HeadingSlugBatch? _slugBatch;
 
   /// The footnote citations, made when a document first cites a footnote and
-  /// kept, cleared, for each document after.
+  /// kept, cleared, for each document after; or, from a call that gives one
+  /// ([_shareCitationOrder]) until the next reset, the caller's.
   FootnoteCitationOrder? _footnotes;
+
+  /// This resolver's own citations while [_footnotes] is a caller's.
+  FootnoteCitationOrder? _ownFootnotes;
+
+  /// Whether [_footnotes] is a caller's citation order.
+  bool _sharesFootnotes = false;
+
+  /// Registers this resolution's citations in [order], which holds the
+  /// citations before them, until the next reset.
+  void _shareCitationOrder(FootnoteCitationOrder order) {
+    if (!_sharesFootnotes) {
+      _ownFootnotes = _footnotes;
+      _sharesFootnotes = true;
+    }
+    _footnotes = order;
+    _lastCitationPosition = -1;
+  }
+
+  /// Takes back this resolver's own citation order from a caller's.
+  @pragma('vm:prefer-inline')
+  void _unshareCitationOrder() {
+    if (_sharesFootnotes) {
+      _footnotes = _ownFootnotes;
+      _ownFootnotes = null;
+      _sharesFootnotes = false;
+    }
+  }
 
   /// The walk ordinal the next citation inside a footnote body takes
   /// ([FootnoteCitationOrder.bodyPosition]) while
@@ -1819,10 +2019,12 @@ final class _InlineResolver {
     _sc.sourceBaseOffset = phase1.baseOffset;
     _sc.footnoteBodySource = footnoteBodySource;
     _sc.footnoteBodySourceBase = footnoteBodySourceBase;
+    _sc.footnoteBodySourceOf = null;
     _seedSlugs = seedSlugs;
     _seedHeadingTexts = seedHeadingTexts ?? _emptySeedHeadingTexts;
     _seedHeadingCount = seedHeadingCount;
     _slugBatch = null;
+    _unshareCitationOrder();
     _footnotes?.clear();
     _bodyCitationOrdinal = -1;
     _detailsCitationFrames.clear();
@@ -1838,6 +2040,7 @@ final class _InlineResolver {
   }
 
   void resetForParagraph() {
+    _unshareCitationOrder();
     linkDefinitions = const <String, MarkdownLinkDefinition>{};
     rawFootnotes = const <String, RawFootnoteDef>{};
     abbreviations = const <String, String>{};
@@ -1849,6 +2052,7 @@ final class _InlineResolver {
     _sc.sourceBaseOffset = 0;
     _sc.footnoteBodySource = null;
     _sc.footnoteBodySourceBase = 0;
+    _sc.footnoteBodySourceOf = null;
     _seedSlugs = null;
     _seedHeadingTexts = _emptySeedHeadingTexts;
     _seedHeadingCount = 0;
@@ -2258,16 +2462,23 @@ final class _InlineResolver {
   /// Points the source a body's lines are counted in at the one holding the
   /// body spanning [bodySpan]: [blockSource], the source of the blocks from
   /// the offset [blockBase] on, when it holds the body, and otherwise
-  /// [_SpanContext.footnoteBodySource].
+  /// [_SpanContext.footnoteBodySource], or the source
+  /// [_SpanContext.footnoteBodySourceOf] gives for the body.
   void _enterBodySource(
     SourceSpan bodySpan,
     String blockSource,
     int blockBase,
   ) {
     final String? bodySource = _sc.footnoteBodySource;
-    if (bodySource == null || _holdsSpan(blockSource, blockBase, bodySpan)) {
+    final FootnoteBodySourceOf? bodySourceOf = _sc.footnoteBodySourceOf;
+    if (_holdsSpan(blockSource, blockBase, bodySpan) ||
+        (bodySource == null && bodySourceOf == null)) {
       _sc.normalizedSource = blockSource;
       _sc.sourceBaseOffset = blockBase;
+    } else if (bodySource == null) {
+      final ({String source, int base}) holding = bodySourceOf!(bodySpan);
+      _sc.normalizedSource = holding.source;
+      _sc.sourceBaseOffset = holding.base;
     } else {
       _sc.normalizedSource = bodySource;
       _sc.sourceBaseOffset = _sc.footnoteBodySourceBase;

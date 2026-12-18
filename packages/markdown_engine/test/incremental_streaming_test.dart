@@ -303,22 +303,30 @@ Tail paragraph.
           expect(identical(docSnap2[i], settledSnap[i]), isTrue);
         }
 
-        // 2. Definitions / footnotes drop settledPrefixBlockCount to 0 during active streaming.
+        // 2. A footnote definition that a settled block cited before it
+        // arrived parses that block again; blocks settle again, and the
+        // footnote section follows the active blocks.
         final StreamingMarkdownController fnStream =
             StreamingMarkdownController(options: const MarkdownOptions.gfm());
         fnStream.append('Intro paragraph[^1]\n\nMiddle paragraph\n\nTail');
         expect(fnStream.settledPrefixBlockCount, 2);
+        final MarkdownBlockNode citing = fnStream.settledBlocks.first;
 
         fnStream.append('\n\n[^1]: Footnote text');
-        expect(fnStream.settledPrefixBlockCount, 0);
-        expect(fnStream.settledBlockCount, 0);
+        expect(fnStream.settledPrefixBlockCount, 2);
+        expect(fnStream.settledBlockCount, 2);
+        expect(identical(fnStream.settledBlocks.first, citing), isFalse);
         expect(
           fnStream.activeBlocks.length,
-          fnStream.currentDocument.blocks.length,
+          fnStream.currentDocument.blocks.length - 2,
         );
         expect(
           fnStream.currentDocument.blocks.last,
           isA<FootnoteSectionNode>(),
+        );
+        expect(
+          fnStream.currentDocument.toHtml(),
+          engine.renderToHtml(fnStream.buffer),
         );
 
         final MarkdownDocument finishedFn = fnStream.finish();
@@ -329,7 +337,7 @@ Tail paragraph.
         // Resuming append after finish resets prefix count cleanly when definitions exist.
         fnStream.append(' continued');
         expect(fnStream.isFinished, isFalse);
-        expect(fnStream.settledPrefixBlockCount, 0);
+        expect(fnStream.settledPrefixBlockCount, 2);
         expect(
           fnStream.finish().toHtml(),
           engine.renderToHtml(fnStream.buffer),

@@ -10,11 +10,18 @@ import 'budgets.dart';
 import 'document.dart';
 import 'engine.dart';
 import 'entities.dart' show replaceGithubControlCharacters;
+import 'footnote_citation_order.dart';
 import 'frontmatter.dart';
 import 'inline_parser.dart';
 import 'options.dart';
+import 'resolution_log.dart';
 import 'security.dart' show foldsFigureContainers;
+import 'stream_definitions.dart';
 import 'unicode.dart';
+
+/// A footnote citation the main body registered: its key, its position in
+/// the citation order and the source offset of its `[`.
+typedef _Citation = ({String key, int position, int offset});
 
 final class _PrefixedList<T extends MarkdownBlockNode> extends ListBase<T>
     with PackageUnmodifiableListMixin<T> {
@@ -172,9 +179,19 @@ bool debugStreamingEndsOnFrontmatterCloser(
 int debugFrozenListItemCount(StreamingMarkdownController controller) =>
     controller._openListItems.length;
 
+/// Discards that `StreamingMarkdownController` made because a definition
+/// changed what a settled block or a frozen open-list item read, since the
+/// last [debugResetStreamingCounters]: each truncation of the settled blocks
+/// at the first run that read a changed label, and each join of the frozen
+/// items back into the tail. Counted only while asserts are enabled.
+/// Package-internal.
+@visibleForTesting
+int debugStreamingDefinitionDiscards = 0;
+
 /// Sets every streaming debug counter to 0.
 @visibleForTesting
 void debugResetStreamingCounters() {
+  debugStreamingDefinitionDiscards = 0;
   debugStreamingTailParses = 0;
   debugStreamingFullParses = 0;
   debugStreamingRestarts = 0;
@@ -191,15 +208,10 @@ void debugResetStreamingCounters() {
 /// The normalized text [controller] holds: the settled and frozen-item prefix,
 /// read from the raw buffer through the controller's own normalization fact as
 /// `replaceText` reads it, followed by the unsettled tail and the text
-/// appended after a block-budget stop. Null on the definitions route, where
-/// the controller parses the raw buffer itself and keeps no tail. On every
-/// other route it equals `normalizeMarkdownSource(controller.buffer)`.
-/// Package-internal.
+/// appended after a block-budget stop. It equals
+/// `normalizeMarkdownSource(controller.buffer)`. Package-internal.
 @visibleForTesting
 String? debugStreamingNormalizedText(StreamingMarkdownController controller) {
-  if (controller._hasDefinitions) {
-    return null;
-  }
   final String dead = controller._deadChunks.join();
   final int tailOffset = controller._tailOffset;
   if (tailOffset == 0) {
@@ -221,10 +233,10 @@ String? debugStreamingNormalizedText(StreamingMarkdownController controller) {
 /// inline scanner counts the token that crosses the budget, so a document
 /// can reach `maxTokens + 1`), and `bytes` the expanded output
 /// `maxOutputBytes` limits. After a block-budget stop it reports the
-/// stopped parse's figures. When the last parse was a full parse (the
-/// definitions route, or `finish` through `MarkdownEngine.parse`), it
-/// reports that document's totals, with its top-level block count as
-/// `topSlots`. Recorded only while asserts are enabled. Package-internal.
+/// stopped parse's figures. When the last parse was a full parse (`finish`
+/// through `MarkdownEngine.parse`), it reports that document's totals, with
+/// its top-level block count as `topSlots`. Recorded only while asserts are
+/// enabled. Package-internal.
 @visibleForTesting
 ({int blocksOpened, int topSlots, int tokens, int bytes})
 debugStreamingBudgetUse(StreamingMarkdownController controller) =>
@@ -477,12 +489,14 @@ final class StreamingMarkdownController {
   static const int _metaFlags = 7;
   static const int _flagAfterBlankBefore = 1;
   static const int _flagReopenableAtEnd = 2;
+  static const int _flagCutBefore = 4;
 
   /// Per-settled-block budget and rollback metadata (`8` integers per settled
   /// block in settled order): `blocksOpened`, `topSlots`, `tokens`, `bytes`,
   /// `offsetBefore`, `lineBefore`, `headingsBefore`, and `flags` (bit 0
-  /// `afterBlankBefore`, bit 1 `reopenableAtEnd`). Truncated automatically
-  /// with `_settledBlocks`.
+  /// `afterBlankBefore`, bit 1 `reopenableAtEnd`, bit 2 `cutBefore`: a final
+  /// cut lies before the block, so it starts a settled run). Truncated
+  /// automatically with `_settledBlocks`.
   Int32List _settledMeta = Int32List(_metaStride * 64);
 
   /// Scratch per-candidate cut flags and `(cutOffset, cutLine)` coordinates
@@ -497,8 +511,94 @@ final class StreamingMarkdownController {
     tokens: 0,
     bytes: 0,
   );
-  bool _hasDefinitions = false;
   bool _isFinished = false;
+
+  /// Every link, footnote and abbreviation definition the stream holds, in
+  /// a settled layer below the tail and the provisional layer the last
+  /// tail parse reported, and the answer for each label.
+  final StreamDefinitionTable _definitions = StreamDefinitionTable();
+
+  /// The labels each settled block, by index, and each group of frozen
+  /// open-list items (from [_frozenUnit] on, one unit per append that froze
+  /// items) read when they resolved, and the blocks whose text
+  /// differs from their source. A settled block's reads are recorded at the
+  /// first block its raw block resolved into.
+  final StreamDependencyIndex _readers = StreamDependencyIndex();
+
+  /// The first unit [_readers] names frozen open-list items by: past every
+  /// settled block index.
+  static const int _frozenUnit = 0x3FFFFFFF;
+
+  /// The frozen item groups [_readers] holds a unit for.
+  int _frozenGroups = 0;
+
+  /// The footnote citations of the main body: the settled blocks', the
+  /// frozen items' and the tail's, which number every citation.
+  final FootnoteCitationOrder _citations = FootnoteCitationOrder();
+
+  /// The citations [_citations] holds for the settled blocks, the frozen
+  /// items and the tail, each with the source offset of its `[`.
+  List<_Citation> _settledCitations = <_Citation>[];
+  List<_Citation> _frozenCitations = <_Citation>[];
+  List<_Citation> _tailCitations = <_Citation>[];
+
+  /// The logs of the resolutions the frozen items froze from that read a
+  /// label, and whether any of them holds text that differs from its
+  /// source.
+  List<List<ResolutionLogEntry>?> _frozenLogs = <List<ResolutionLogEntry>?>[];
+  bool _frozenDecoded = false;
+
+  /// The logs and use of the last resolution of the tail, one entry per raw
+  /// block of its Phase 1 ([ReusableBlockInlineResolver.lastLogs]).
+  List<List<ResolutionLogEntry>?> _tailLogs =
+      const <List<ResolutionLogEntry>?>[];
+  Int32List _tailUse = Int32List(0);
+
+  /// The normalized text below [_settledBlocksOffset], one segment per
+  /// settle, each starting at the offset of the same index in
+  /// [_segmentStarts].
+  final List<String> _segments = <String>[];
+  final List<int> _segmentStarts = <int>[];
+
+  /// The normalized text of the frozen open-list items, from
+  /// [_settledBlocksOffset] to [_openListTailOffset], one piece per append
+  /// that froze items, joined when read ([_frozenText]).
+  List<String> _frozenPieces = <String>[];
+
+  /// [_frozenPieces] joined.
+  String get _frozenText {
+    final List<String> pieces = _frozenPieces;
+    if (pieces.isEmpty) {
+      return '';
+    }
+    if (pieces.length > 1) {
+      final String joined = pieces.join();
+      _frozenPieces = <String>[joined];
+      return joined;
+    }
+    return pieces[0];
+  }
+
+  /// The lowest offset at which the text may differ from the text the last
+  /// tail parse read, which the definition table judges footnote bodies by.
+  int _textChangedFrom = 0;
+
+  /// [_textChangedFrom] while no text changed since the last tail parse.
+  static const int _noTextChange = 0x7FFFFFFF;
+
+  /// The inline tokens and expanded bytes the main body used after the last
+  /// resolution of the tail, which the footnote bodies count from.
+  int _mainTokens = 0;
+  int _mainBytes = 0;
+
+  /// The footnote section and definitions the last publish resolved, and
+  /// what they were resolved from ([_footnoteInputs]); null while the
+  /// stream defines no footnote.
+  FootnoteSectionResult? _footnoteResult;
+  Object? _footnoteInputs;
+
+  /// [_activeBlocks] followed by the footnote section, as published.
+  List<MarkdownBlockNode> _publishedActive = emptyFrozenBlockList;
 
   /// Whether the raw buffer differs from its normalized text. A fact about
   /// the raw buffer: written only where the raw buffer is written.
@@ -531,11 +631,13 @@ final class StreamingMarkdownController {
   MarkdownOptions get effectiveOptions => _options ?? engine.defaultOptions;
 
   ReusableBlockInlineResolver get _blockInlineResolver =>
-      _reusableBlockResolver ??= ReusableBlockInlineResolver(effectiveOptions);
+      _reusableBlockResolver ??= ReusableBlockInlineResolver(effectiveOptions)
+        ..recording = true;
 
   ReusableNormalizedBlockParser get _blockParser =>
       _reusableBlockParser ??= ReusableNormalizedBlockParser(effectiveOptions)
-        ..streamRecording = true;
+        ..streamRecording = true
+        ..logAbbreviations = true;
 
   // The boundary table of the settled prefix. Each tail parse records
   // resumable boundaries with the block parser's own rule, its budget
@@ -600,6 +702,7 @@ final class StreamingMarkdownController {
     required int headingsBefore,
     required bool afterBlankBefore,
     required bool reopenableAtEnd,
+    required bool cutBefore,
   }) {
     _storeSettledMeta(
       blocksOpened: _tailRecord(block, streamBlocksOpenedSlot),
@@ -611,6 +714,7 @@ final class StreamingMarkdownController {
       headingsBefore: headingsBefore,
       afterBlankBefore: afterBlankBefore,
       reopenableAtEnd: reopenableAtEnd,
+      cutBefore: cutBefore,
     );
   }
 
@@ -742,6 +846,7 @@ final class StreamingMarkdownController {
     required int headingsBefore,
     required bool afterBlankBefore,
     required bool reopenableAtEnd,
+    required bool cutBefore,
   }) {
     final int index = _settledBlocks.length - 1;
     final int at = _metaStride * index;
@@ -759,7 +864,8 @@ final class StreamingMarkdownController {
     _settledMeta[at + _metaHeadingsBefore] = headingsBefore;
     _settledMeta[at + _metaFlags] =
         (afterBlankBefore ? _flagAfterBlankBefore : 0) |
-        (reopenableAtEnd ? _flagReopenableAtEnd : 0);
+        (reopenableAtEnd ? _flagReopenableAtEnd : 0) |
+        (cutBefore ? _flagCutBefore : 0);
   }
 
   /// Whether the raw buffer ends with a carriage return. Normalization has
@@ -812,7 +918,7 @@ final class StreamingMarkdownController {
   List<MarkdownBlockNode> get activeBlocks =>
       _signalPhase || _endsOnFrontmatterCloser
       ? rawDocumentBlocks(_currentDocument)
-      : _activeBlocks;
+      : _publishedActive;
 
   /// Count of settled top-level blocks currently frozen.
   ///
@@ -826,9 +932,8 @@ final class StreamingMarkdownController {
   /// frozen and identical by reference across subsequent active-tail chunks,
   /// until the controller discards them.
   ///
-  /// Returns `0` when no blocks have settled yet or when link, footnote, or
-  /// abbreviation definitions force full-document reparsing during active
-  /// streaming (`!isFinished`). When positive, `0 <= settledPrefixBlockCount <=
+  /// Returns `0` when no blocks have settled yet. When positive,
+  /// `0 <= settledPrefixBlockCount <=
   /// currentDocument.blocks.length`, every index `0 <= i < settledPrefixBlockCount`
   /// satisfies `identical(currentDocument.blocks[i], settledBlocks[i])`
   /// (inclusive of any leading [FrontmatterNode] when `options.frontmatter` is
@@ -842,8 +947,11 @@ final class StreamingMarkdownController {
   /// settled block that can reopen at its end — a list, an indented code
   /// block, or an open-ended block settled without a blank line after it —
   /// that it parses again), on the first [append] after [finish], on a
-  /// repeated [finish], on the definitions route, and when a frontmatter
-  /// opener closes after blocks settled, after leading list items froze, or
+  /// repeated [finish], when a link, footnote or abbreviation definition that
+  /// arrives later changes what a settled block read (the blocks from the
+  /// first settled run that read it on are parsed again), and when a
+  /// frontmatter opener closes after blocks settled, after leading list
+  /// items froze, or
   /// after a block-budget stop: a terminated closer line restarts the stream
   /// at the document start, once per opener, and while the buffer's
   /// unterminated last line closes the opener the document holds the
@@ -855,8 +963,8 @@ final class StreamingMarkdownController {
   /// [settledBlockCount] is `0`, [settledBlocks] is empty and [activeBlocks]
   /// holds every block of the call's final document; listeners are then
   /// notified again with the real count. A call whose one notification
-  /// already carries a count of `0` ([reset], [append] on the definitions
-  /// route, and a discard that leaves nothing settled) notifies once, and
+  /// already carries a count of `0` ([reset], and a discard that leaves
+  /// nothing settled) notifies once, and
   /// so does a call that discards no published settled block. Block IDs
   /// are reissued after the discard and may name different blocks. A consumer
   /// that caches per-index state for settled blocks resets it on every
@@ -871,7 +979,7 @@ final class StreamingMarkdownController {
   int get settledPrefixBlockCount => _signalPhase ? 0 : _settledPrefixCount();
 
   int _settledPrefixCount() {
-    if ((_hasDefinitions && !_isFinished) || _endsOnFrontmatterCloser) {
+    if (_endsOnFrontmatterCloser) {
       return 0;
     }
     final int docLen = rawDocumentBlocks(_currentDocument).length;
@@ -893,7 +1001,7 @@ final class StreamingMarkdownController {
     _listeners.add(listener);
   }
 
-  /// Removes a previously registered [listener].
+  /// Removes a registered [listener].
   void removeListener(void Function() listener) {
     _listeners.remove(listener);
   }
@@ -1072,18 +1180,15 @@ final class StreamingMarkdownController {
   @pragma('vm:prefer-inline')
   List<MarkdownBlockNode> _buildAllBlocks() {
     final int settledLen = _settledBlocks.length;
+    final List<MarkdownBlockNode> active = _publishedActive;
     if (settledLen == 0) {
-      return _activeBlocks;
+      return active;
     }
-    if (_activeBlocks.isEmpty) {
+    if (active.isEmpty) {
       return _settledBlocksView();
     }
     _settledShared = true;
-    return _PrefixedList<MarkdownBlockNode>(
-      _settledBlocks,
-      settledLen,
-      _activeBlocks,
-    );
+    return _PrefixedList<MarkdownBlockNode>(_settledBlocks, settledLen, active);
   }
 
   @pragma('vm:never-inline')
@@ -1172,6 +1277,7 @@ final class StreamingMarkdownController {
       startLine: prevPara.span.startLine,
       endLine: prevPara.span.endLine,
     );
+    final StreamTailDefinitions? definitions = _fastTailDefinitions();
     _activeBlocks = freezeFreshList(<MarkdownBlockNode>[
       createFrozenParagraphNode(
         blockId: prevPara.blockId,
@@ -1179,12 +1285,55 @@ final class StreamingMarkdownController {
           rawText,
           newSpan,
           contentStart: _tailOffset + _fastParaRawStart,
+          definitions: definitions,
         ),
         span: newSpan,
       ),
     ]);
+    _takeFastTailResolution(definitions);
     _syncActiveUndefinedFootnotesFrom(0);
     return true;
+  }
+
+  /// The tables and totals a fast path resolves the tail's one paragraph
+  /// with, the tail's earlier citations taken out of [_citations]: null
+  /// while the stream holds no definition, when the paragraph resolves with
+  /// none and fresh totals inside the budgets [_hasSafeFastBudgets] checks.
+  StreamTailDefinitions? _fastTailDefinitions() {
+    if (_definitions.isEmpty) {
+      return null;
+    }
+    _removeCitations(_tailCitations);
+    _tailCitations = <_Citation>[];
+    final bool hasOpenList = _openListItems.isNotEmpty;
+    final int settled = _settledBlocks.length;
+    return StreamTailDefinitions(
+      links: _definitions.linkDefinitions,
+      footnotes: _definitions.footnoteDefinitions,
+      abbreviations: _definitions.abbreviations,
+      citations: _citations,
+      tokensBefore: hasOpenList
+          ? _openListTokensBefore
+          : _totalAfter(settled, _metaTokens),
+      bytesBefore: hasOpenList
+          ? _openListBytesBefore
+          : _totalAfter(settled, _metaBytes),
+    );
+  }
+
+  /// Takes what a fast path's resolution with [definitions] registered and
+  /// used: its citations, which become the tail's, and the main body's
+  /// totals.
+  void _takeFastTailResolution(StreamTailDefinitions? definitions) {
+    if (definitions == null) {
+      return;
+    }
+    final ReusableBlockInlineResolver resolver = _blockInlineResolver;
+    _tailLogs = resolver.lastLogs;
+    _tailUse = resolver.lastInlineUse;
+    _collectCitations(_tailLogs, _tailCitations);
+    _mainTokens = resolver.lastTotalTokens;
+    _mainBytes = resolver.lastExpandedOutputBytes;
   }
 
   bool _tryFastQuoteAppend(String chunk, MarkdownOptions opts) {
@@ -1211,15 +1360,18 @@ final class StreamingMarkdownController {
       startLine: prevPara.span.startLine,
       endLine: prevPara.span.endLine,
     );
+    final StreamTailDefinitions? definitions = _fastTailDefinitions();
     final ParagraphNode nextPara = createFrozenParagraphNode(
       blockId: prevPara.blockId,
       children: _blockInlineResolver.parseParagraph(
         rawText,
         newParaSpan,
         contentStart: _tailOffset + _fastParaRawStart,
+        definitions: definitions,
       ),
       span: newParaSpan,
     );
+    _takeFastTailResolution(definitions);
     _syncActiveUndefinedFootnotesFrom(0);
     _activeBlocks = freezeFreshList(<MarkdownBlockNode>[
       createFrozenBlockQuoteNode(
@@ -1232,6 +1384,11 @@ final class StreamingMarkdownController {
   }
 
   bool _tryFastListAppend(String chunk, MarkdownOptions opts) {
+    assert(
+      _definitions.isEmpty,
+      'a list resolves item by item only in a tail parse once the stream '
+      'holds a definition',
+    );
     final int nextLen = _tail.length + chunk.length;
     if (!_hasSafeFastBudgets(opts, nextLen)) {
       return false;
@@ -1333,6 +1490,11 @@ final class StreamingMarkdownController {
     if (nlCount > 1) {
       return false;
     }
+    assert(
+      _definitions.isEmpty,
+      'a table resolves row by row only in a tail parse once the stream holds '
+      'a definition',
+    );
     final int chunkLen = chunk.length;
     final int oldTailLen = _tail.length;
     final int nextLen = oldTailLen + chunkLen;
@@ -1681,6 +1843,10 @@ final class StreamingMarkdownController {
     }
 
     final int chunkLen = chunk.length;
+    final int appendedAt = _tailOffset + _tail.length;
+    if (appendedAt < _textChangedFrom) {
+      _textChangedFrom = appendedAt;
+    }
     int nlCount = 0;
     int firstNlIdx = -1;
     bool needsNorm = afterCr;
@@ -1732,21 +1898,15 @@ final class StreamingMarkdownController {
       }
     }
     if (!handled) {
-      if (_hasDefinitions) {
-        _tail = '';
-        _reparseTailColdFallback(opts);
-        publish = false;
+      if (!needsNorm) {
+        _tail = _tail.isEmpty ? chunk : '$_tail$chunk';
       } else {
-        if (!needsNorm) {
-          _tail = _tail.isEmpty ? chunk : '$_tail$chunk';
-        } else {
-          _appendNormalizedChunk(chunk, afterCr: afterCr);
-        }
-        if (scanFrom >= 0 && _scanForFrontmatterCloser(scanFrom)) {
-          _restartAtDocumentStart(_normalizedBuffer());
-        }
-        publish = _reparseTail(opts);
+        _appendNormalizedChunk(chunk, afterCr: afterCr);
       }
+      if (scanFrom >= 0 && _scanForFrontmatterCloser(scanFrom)) {
+        _restartAtDocumentStart(_normalizedBuffer());
+      }
+      publish = _reparseTail(opts);
     } else if (scanFrom >= 0 && _scanForFrontmatterCloser(scanFrom)) {
       // A fast path appended a closer line without parsing it.
       _restartAtDocumentStart(_normalizedBuffer());
@@ -1805,8 +1965,7 @@ final class StreamingMarkdownController {
     } else {
       // The prefix _notifyListeners would record: after an append the
       // published document holds every settled block, unless it is the
-      // full parse of a buffer ending on a frontmatter closer, and on the
-      // definitions route the settled list is empty.
+      // full parse of a buffer ending on a frontmatter closer.
       _publishedSettledCount = _endsOnFrontmatterCloser
           ? 0
           : _settledBlocks.length;
@@ -1991,6 +2150,7 @@ final class StreamingMarkdownController {
   }
 
   void _publishTailDocument(MarkdownOptions opts) {
+    _resolveFootnotes(opts);
     _currentDocument = createStreamingDocument(
       sourceChunks: _rawChunks,
       sourceChunkCount: _rawChunks.length,
@@ -1998,10 +2158,224 @@ final class StreamingMarkdownController {
       options: opts,
       blocks: _buildAllBlocks(),
       frontmatter: _frontmatter,
-      hasBlocks: _settledBlocks.isNotEmpty || _activeBlocks.isNotEmpty,
-      undefinedFootnoteReferences: _buildStreamingUndefinedFootnotes(),
+      hasBlocks: _settledBlocks.isNotEmpty || _publishedActive.isNotEmpty,
+      footnotes: _publishedFootnotes,
+      undefinedFootnoteReferences: _withBodyReferences(
+        _buildStreamingUndefinedFootnotes(),
+      ),
+      linkDefinitions: _definitions.isEmpty
+          ? const <String, MarkdownLinkDefinition>{}
+          : _definitions.linkDefinitions,
+      abbreviations: _definitions.isEmpty
+          ? const <String, String>{}
+          : _definitions.abbreviations,
       omittedRest: _publishedOmittedRest(),
     );
+  }
+
+  /// The footnote definitions of the last [_resolveFootnotes].
+  List<FootnoteDefinitionNode> get _publishedFootnotes =>
+      _footnoteResult?.footnotes ?? const <FootnoteDefinitionNode>[];
+
+  /// [mainRefs], the main body's undefined footnote references, joined in
+  /// source order with those of the footnote bodies [_resolveFootnotes]
+  /// resolved.
+  List<MarkdownFootnoteReference> _withBodyReferences(
+    List<MarkdownFootnoteReference> mainRefs,
+  ) {
+    final List<MarkdownFootnoteReference> bodyRefs =
+        _footnoteResult?.undefinedFootnoteReferences ??
+        const <MarkdownFootnoteReference>[];
+    if (bodyRefs.isEmpty) {
+      return mainRefs;
+    }
+    if (mainRefs.isEmpty) {
+      return bodyRefs;
+    }
+    final List<MarkdownFootnoteReference> merged =
+        <MarkdownFootnoteReference>[...mainRefs, ...bodyRefs]..sort(
+          (MarkdownFootnoteReference a, MarkdownFootnoteReference b) =>
+              a.span.startOffset.compareTo(b.span.startOffset),
+        );
+    return freezeFreshList(merged);
+  }
+
+  /// Resolves the footnote section of the document a call publishes, as the
+  /// footnote step of a full parse does after the main body
+  /// (`ReusableBlockInlineResolver.resolveFootnoteSection`), and sets
+  /// [_publishedActive]: [_activeBlocks] followed by the section when a
+  /// definition is cited. A stream that defines no footnote has none. The
+  /// last result is kept while every input it read is unchanged: the
+  /// tables, the main body's totals and the order and reference counts of
+  /// the cited keys.
+  void _resolveFootnotes(MarkdownOptions opts) {
+    final Map<String, RawFootnoteDef> footnotes = _definitions.isEmpty
+        ? const <String, RawFootnoteDef>{}
+        : _definitions.footnoteDefinitions;
+    if (footnotes.isEmpty) {
+      _footnoteResult = null;
+      _footnoteInputs = null;
+      _publishedActive = _activeBlocks;
+      return;
+    }
+    final Map<String, MarkdownLinkDefinition> links =
+        _definitions.linkDefinitions;
+    final Map<String, String> abbreviations = _definitions.abbreviations;
+    final StringBuffer cited = StringBuffer();
+    for (int i = 0; i < _citations.citedCount; i++) {
+      final String key = _citations.keyAt(i);
+      cited
+        ..write(key)
+        ..write('\u0000')
+        ..write(_citations.referenceCount(key))
+        ..write('\u0000');
+    }
+    final List<Object> inputs = <Object>[
+      footnotes,
+      links,
+      abbreviations,
+      _mainTokens,
+      _mainBytes,
+      cited.toString(),
+      _headingInputs(),
+    ];
+    final Object? previous = _footnoteInputs;
+    if (_footnoteResult == null ||
+        previous is! List<Object> ||
+        !_sameInputs(previous, inputs)) {
+      final ReusableBlockInlineResolver resolver = _blockInlineResolver;
+      FootnoteSectionResult result = resolver.resolveFootnoteSection(
+        footnoteDefinitions: footnotes,
+        linkDefinitions: links,
+        abbreviations: abbreviations,
+        citations: _citations,
+        bodySource: _sourceHolding,
+        tokensBefore: _mainTokens,
+        bytesBefore: _mainBytes,
+      );
+      if (result.bodyHeadingCount > 0 && opts.headingSlugs) {
+        // A heading in a body takes its slug after every main-body
+        // heading's.
+        final List<String> texts = _mainBodyHeadingTexts(opts);
+        if (texts.isNotEmpty) {
+          result = resolver.resolveFootnoteSection(
+            footnoteDefinitions: footnotes,
+            linkDefinitions: links,
+            abbreviations: abbreviations,
+            citations: _citations,
+            bodySource: _sourceHolding,
+            tokensBefore: _mainTokens,
+            bytesBefore: _mainBytes,
+            seedHeadingTexts: texts,
+            seedHeadingCount: texts.length,
+          );
+        }
+      }
+      _footnoteResult = result;
+      _footnoteInputs = inputs;
+    }
+    final FootnoteSectionNode? section = _footnoteResult!.section;
+    _publishedActive = section == null
+        ? _activeBlocks
+        : freezeFreshList(<MarkdownBlockNode>[..._activeBlocks, section]);
+  }
+
+  /// What a footnote body's heading slug reads of the main body while a
+  /// body holds a heading: the settled heading texts, by the list and its
+  /// length (the list is only ever appended to), and the active blocks'
+  /// heading texts; nothing while no body holds a heading.
+  Object _headingInputs() {
+    final FootnoteSectionResult? last = _footnoteResult;
+    if (last == null || last.bodyHeadingCount == 0) {
+      return 0;
+    }
+    return (
+      _settledHeadingTexts,
+      _settledHeadingTexts.length,
+      _activeHeadingTexts(effectiveOptions).join('\u0000'),
+    );
+  }
+
+  static bool _sameInputs(List<Object> a, List<Object> b) {
+    for (int i = 0; i < a.length; i++) {
+      final Object x = a[i];
+      final Object y = b[i];
+      if (x is Map ? !identical(x, y) : x != y) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// The heading texts of the main body, which seed the heading slugs of the
+  /// footnote bodies as a full parse's main body does: the settled heading
+  /// texts, frozen open-list items included, then the active blocks'.
+  List<String> _mainBodyHeadingTexts(MarkdownOptions opts) {
+    final List<String> active = _activeHeadingTexts(opts);
+    return active.isEmpty
+        ? _settledHeadingTexts
+        : <String>[..._settledHeadingTexts, ...active];
+  }
+
+  /// The heading texts of [_activeBlocks] that [_settledHeadingTexts] does
+  /// not hold: every active block's, less the frozen items' that lead an
+  /// open list.
+  List<String> _activeHeadingTexts(MarkdownOptions opts) {
+    final List<String> texts = <String>[];
+    final List<MarkdownBlockNode> blocks = _activeBlocks;
+    for (int i = 0; i < blocks.length; i++) {
+      final MarkdownBlockNode block = blocks[i];
+      if (i == 0 && _openListItems.isNotEmpty && block is ListNode) {
+        final List<ListItemNode> items = rawListItems(block);
+        for (int j = _openListItems.length; j < items.length; j++) {
+          collectSettledHeadingTexts(items[j], opts, texts);
+        }
+      } else if (block is HeadingNode) {
+        if (!(opts.explicitHeadingIds && block.explicitId != null)) {
+          texts.add(block.text);
+        }
+      } else if (block is! ParagraphNode &&
+          block is! CodeBlockNode &&
+          block is! ThematicBreakNode &&
+          block is! FrontmatterNode &&
+          block is! FootnoteSectionNode &&
+          blockContainsHeading(block)) {
+        collectSettledHeadingTexts(block, opts, texts);
+      }
+    }
+    return texts;
+  }
+
+  /// The normalized source holding [span], which lies in the text the
+  /// controller holds: the tail, the frozen items' text or a settled
+  /// segment, with the offset it starts at.
+  ({String source, int base}) _sourceHolding(SourceSpan span) {
+    final int start = span.startOffset;
+    final int tailOffset = _tailOffset;
+    if (start >= tailOffset) {
+      return (source: _tail, base: tailOffset);
+    }
+    if (start >= _settledBlocksOffset) {
+      return (source: _frozenText, base: _settledBlocksOffset);
+    }
+    final int s = _segmentAt(start);
+    return (source: _segments[s], base: _segmentStarts[s]);
+  }
+
+  /// The index of the settled segment holding [offset], below
+  /// [_settledBlocksOffset].
+  int _segmentAt(int offset) {
+    int lo = 0;
+    int hi = _segmentStarts.length;
+    while (hi - lo > 1) {
+      final int mid = (lo + hi) >> 1;
+      if (_segmentStarts[mid] <= offset) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
   }
 
   /// The omitted rest of the document a publish builds from the parsing
@@ -2080,10 +2454,12 @@ final class StreamingMarkdownController {
         _truncateSettledBlocks(_safeSettledCount);
         _settledSnapshotDirty = true;
       }
+      _discardFrozenDefinitionState();
       _clearOpenList(restoreHeadings: true);
       _unsettleTrailingReopenable();
       _clearStop();
       _tail = newNorm.substring(_settledBlocksOffset);
+      _textChangedFrom = _settledBlocksOffset;
       if (_fmCheckFrom >= 0) {
         if (_settledBlocksOffset == 0) {
           // Every settled block was trailing-reopenable: the parse from the
@@ -2110,7 +2486,6 @@ final class StreamingMarkdownController {
     _tbReplaced = true;
     _tbValid = false;
     if (_rawLength == 0 ||
-        _hasDefinitions ||
         (_tail.isEmpty && _settledBlocks.isEmpty && _openListItems.isEmpty)) {
       _reparseTailColdFallback(
         opts,
@@ -2121,13 +2496,23 @@ final class StreamingMarkdownController {
       if (_endsOnFrontmatterCloser) {
         _publishFrontmatterCloserDocument(opts, normalizedSource: newNorm);
       } else {
+        _resolveFootnotes(opts);
         _currentDocument = createStreamingDocument(
           source: fullText,
           options: opts,
           blocks: _buildAllBlocks(),
           frontmatter: _frontmatter,
-          hasBlocks: _settledBlocks.isNotEmpty || _activeBlocks.isNotEmpty,
-          undefinedFootnoteReferences: _buildStreamingUndefinedFootnotes(),
+          hasBlocks: _settledBlocks.isNotEmpty || _publishedActive.isNotEmpty,
+          footnotes: _publishedFootnotes,
+          undefinedFootnoteReferences: _withBodyReferences(
+            _buildStreamingUndefinedFootnotes(),
+          ),
+          linkDefinitions: _definitions.isEmpty
+              ? const <String, MarkdownLinkDefinition>{}
+              : _definitions.linkDefinitions,
+          abbreviations: _definitions.isEmpty
+              ? const <String, String>{}
+              : _definitions.abbreviations,
           normalizedSource: newNorm,
           omittedRest: _publishedOmittedRest(),
         );
@@ -2150,12 +2535,32 @@ final class StreamingMarkdownController {
     if (target == _settledBlocks.length) {
       return;
     }
+    _unsettleFrom(target, keepText: false);
+  }
+
+  /// Moves settled blocks from [target], the first block of a settled run,
+  /// on back into the tail: the parsing state and the definition state
+  /// below the tail end where the run starts. With [keepText], frozen
+  /// open-list items join the tail first and the run's text and every
+  /// settled text after it are put back before the tail, so the next tail
+  /// parse reads them again; without it, the caller replaces the tail.
+  void _unsettleFrom(int target, {required bool keepText}) {
+    assert(
+      target == 0 ||
+          (_settledMeta[_metaStride * target + _metaFlags] & _flagCutBefore) !=
+              0,
+      'settled blocks unsettled from a block that starts no settled run',
+    );
     final int at = _metaStride * target;
     final int offsetBefore = _settledMeta[at + _metaOffsetBefore];
     final int lineBefore = _settledMeta[at + _metaLineBefore];
     final int headingsBefore = _settledMeta[at + _metaHeadingsBefore];
     final bool afterBlankBefore =
         (_settledMeta[at + _metaFlags] & _flagAfterBlankBefore) != 0;
+    if (keepText && _openListItems.isNotEmpty) {
+      _unfreezeOpenList();
+    }
+    final String text = keepText ? _settledTextFrom(offsetBefore) : '';
     _truncateSettledBlocks(target);
     _settledSnapshotDirty = true;
     if (_safeSettledCount > target) {
@@ -2179,6 +2584,215 @@ final class StreamingMarkdownController {
         _settledUndefinedFootnotes = null;
       }
     }
+    _truncateDefinitionState(target, offsetBefore);
+    if (keepText) {
+      _tail = '$text$_tail';
+      _fastTailKind = _fastNone;
+      _advanceTailGroup();
+    }
+  }
+
+  /// Ends the definition state below the tail at settled block [target],
+  /// which starts at [offset]: the settled definitions, the readers, the
+  /// citations and the settled text from there on are taken back, and the
+  /// boundary records past [offset] dropped.
+  void _truncateDefinitionState(int target, int offset) {
+    _definitions.truncateSettled(offset);
+    _readers.truncateFrom(target);
+    if (_settledCitations.any((_Citation c) => c.offset >= offset)) {
+      final List<_Citation> kept = <_Citation>[];
+      for (final _Citation c in _settledCitations) {
+        if (c.offset < offset) {
+          kept.add(c);
+        } else {
+          _citations.remove(c.key, c.position);
+        }
+      }
+      _settledCitations = kept;
+    }
+    while (_segmentStarts.isNotEmpty && _segmentStarts.last >= offset) {
+      _segmentStarts.removeLast();
+      _segments.removeLast();
+    }
+    if (_segments.isNotEmpty) {
+      final int last = _segments.length - 1;
+      final int start = _segmentStarts[last];
+      if (start + _segments[last].length > offset) {
+        _segments[last] = _segments[last].substring(0, offset - start);
+      }
+    }
+    // The table goes back to what the settle that ended at [offset] left,
+    // or to the start of the document.
+    if (offset == 0) {
+      _tbN = 0;
+      _tbHorizon = -1;
+    } else {
+      while (_tbN > 0 && _tb[(_tbN - 1) * boundaryRecordStride] > offset) {
+        _tbN--;
+      }
+      if (_tbHorizon > offset) {
+        _tbHorizon = offset;
+      }
+    }
+  }
+
+  /// The settled normalized text from [offset] to [_settledBlocksOffset].
+  String _settledTextFrom(int offset) {
+    if (offset >= _settledBlocksOffset || _segments.isEmpty) {
+      return '';
+    }
+    final int first = _segmentAt(offset);
+    final StringBuffer out = StringBuffer(
+      _segments[first].substring(offset - _segmentStarts[first]),
+    );
+    for (int s = first + 1; s < _segments.length; s++) {
+      out.write(_segments[s]);
+    }
+    return out.toString();
+  }
+
+  /// Takes each citation of [list] out of [_citations].
+  void _removeCitations(List<_Citation> list) {
+    for (final _Citation c in list) {
+      _citations.remove(c.key, c.position);
+    }
+  }
+
+  /// Adds the registered citations [logs] read to [out].
+  static void _collectCitations(
+    List<List<ResolutionLogEntry>?> logs,
+    List<_Citation> out,
+  ) {
+    for (final List<ResolutionLogEntry>? log in logs) {
+      if (log == null) {
+        continue;
+      }
+      for (final ResolutionLogEntry entry in log) {
+        if (entry is FootnoteCitationRead && entry.position >= 0) {
+          out.add((
+            key: entry.key,
+            position: entry.position,
+            offset: entry.offset,
+          ));
+        }
+      }
+    }
+  }
+
+  /// Moves the tail's citations before [offset] into [target], and returns
+  /// [target].
+  List<_Citation> _takeTailCitationsBefore(int offset, List<_Citation> target) {
+    if (_tailCitations.isEmpty) {
+      return target;
+    }
+    final List<_Citation> kept = <_Citation>[];
+    for (final _Citation c in _tailCitations) {
+      if (c.offset < offset) {
+        target.add(c);
+      } else {
+        kept.add(c);
+      }
+    }
+    _tailCitations = kept;
+    return target;
+  }
+
+  /// Whether raw block [raw] of the last tail resolution holds text that
+  /// differs from its source.
+  bool _tailDecoded(int raw) {
+    final int at = raw * resolutionUseStride + resolutionFlagsSlot;
+    return at < _tailUse.length && (_tailUse[at] & resolutionDecodedFlag) != 0;
+  }
+
+  /// The log of raw block [raw] of the last tail resolution.
+  List<ResolutionLogEntry>? _tailLog(int raw) =>
+      raw < _tailLogs.length ? _tailLogs[raw] : null;
+
+  /// Discards the settled runs and frozen items that read a label whose
+  /// answer [changes] changed, from the first of them on, and returns
+  /// whether it discarded any: the tail then starts where that first one
+  /// did and is parsed again with the current definitions.
+  ///
+  /// A key that became effective was read by no unit, since a resolution
+  /// logs only the abbreviations it applied, so its readers are found in
+  /// the text: the first settled run or frozen item whose source holds it,
+  /// or whose resolved text, differing from its source, holds it.
+  bool _discardReaders(StreamDefinitionChanges changes) {
+    final List<int> units = _readers.unitsReading(changes);
+    int first = units.isEmpty ? -1 : units[0];
+    for (final String key in changes.newlyEffectiveAbbreviationKeys) {
+      final int unit = _firstAbbreviationCandidate(key);
+      if (unit >= 0 && (first < 0 || unit < first)) {
+        first = unit;
+      }
+    }
+    if (first < 0) {
+      return false;
+    }
+    assert(() {
+      debugStreamingDefinitionDiscards++;
+      return true;
+    }());
+    if (first >= _frozenUnit) {
+      _unfreezeOpenList();
+    } else {
+      _unsettleFrom(_runStartOf(first), keepText: true);
+    }
+    return true;
+  }
+
+  /// The first settled block, or [_frozenUnit], that may apply abbreviation
+  /// [key]: whose settled text holds it, or whose text differs from its
+  /// source and resolves to hold it; -1 when none may.
+  int _firstAbbreviationCandidate(String key) {
+    int best = -1;
+    for (int s = 0; s < _segments.length; s++) {
+      final int at = _segments[s].indexOf(key);
+      if (at >= 0) {
+        best = _blockAt(_segmentStarts[s] + at);
+        break;
+      }
+    }
+    for (final int unit in _readers.decodedUnits) {
+      if (best >= 0 && unit >= best) {
+        break;
+      }
+      if (unit >= _frozenUnit ||
+          _settledBlocks[unit].toPlainText().contains(key)) {
+        best = unit;
+        break;
+      }
+    }
+    if (best < 0 && _openListItems.isNotEmpty && _frozenText.contains(key)) {
+      best = _frozenUnit;
+    }
+    return best;
+  }
+
+  /// The settled block whose run holds [offset], a settled offset: the last
+  /// block that starts its run at or before it.
+  int _blockAt(int offset) {
+    int lo = 0;
+    int hi = _settledBlocks.length;
+    while (hi - lo > 1) {
+      final int mid = (lo + hi) >> 1;
+      if (_settledMeta[_metaStride * mid + _metaOffsetBefore] <= offset) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo;
+  }
+
+  /// The first block of the settled run holding settled block [block].
+  int _runStartOf(int block) {
+    int b = block;
+    while (b > 0 &&
+        (_settledMeta[_metaStride * b + _metaFlags] & _flagCutBefore) == 0) {
+      b--;
+    }
+    return b;
   }
 
   /// Finalizes the stream, producing the exact same semantic AST and HTML as
@@ -2188,8 +2802,7 @@ final class StreamingMarkdownController {
   /// The finished document carries the resumable boundary table and budget
   /// totals a full parse records, so the first
   /// `IncrementalMarkdownParser.parseIncremental` edit of it resumes at a
-  /// boundary instead of reparsing the whole document. When the stream holds
-  /// link reference, footnote or abbreviation definitions, when neither a
+  /// boundary instead of reparsing the whole document. When neither a
   /// block settled nor leading items of an open list froze, or when a
   /// frontmatter opener closes on the unterminated last line (which restarts
   /// the stream at the document start), the finished document is a full
@@ -2244,7 +2857,7 @@ final class StreamingMarkdownController {
       _restartAtDocumentStart(_normalizedBuffer());
     }
 
-    if (_hasDefinitions || (_settledBlocks.isEmpty && _openListItems.isEmpty)) {
+    if (_settledBlocks.isEmpty && _openListItems.isEmpty) {
       assert(() {
         debugStreamingFullParses++;
         return true;
@@ -2255,6 +2868,7 @@ final class StreamingMarkdownController {
       _settledBlocks.addAll(finalDoc.blocks);
       _settledSnapshotDirty = true;
       _activeBlocks = emptyFrozenBlockList;
+      _publishedActive = emptyFrozenBlockList;
       _activeUndefinedFootnotes = const <MarkdownFootnoteReference>[];
       _safeSettledCount = 0;
       _settledBlocksOffset = 0;
@@ -2271,39 +2885,12 @@ final class StreamingMarkdownController {
       _truncateSettledBlocks(_safeSettledCount);
     }
 
-    final int settledBase = _settledBlocks.length;
-    final (Phase1Result phase1, Phase2Result? maybePhase2) = _parseSeededTail(
-      settledBase,
+    final (Phase1Result phase1, Phase2Result phase2) = _parseSeededTail(
       slugs: true,
     );
+    final int settledBase = _settledBlocks.length;
     final int parseStartOff = _tailOffset;
 
-    if (maybePhase2 == null) {
-      _hasDefinitions = true;
-      _fmCheckFrom = -1;
-      assert(() {
-        debugStreamingFullParses++;
-        return true;
-      }());
-      final MarkdownDocument finalDoc = engine.parse(fullSource, options: opts);
-      _debugRecordFullParse(finalDoc);
-      _resetSettledBlocks();
-      _settledBlocks.addAll(finalDoc.blocks);
-      _settledSnapshotDirty = true;
-      _activeBlocks = emptyFrozenBlockList;
-      _activeUndefinedFootnotes = const <MarkdownFootnoteReference>[];
-      _safeSettledCount = 0;
-      _settledBlocksOffset = 0;
-      _settledBlocksLine = 1;
-      _settledBlocksAfterBlank = true;
-      _clearOpenList(restoreHeadings: false);
-      _frontmatter = finalDoc.frontmatter;
-      _currentDocument = finalDoc;
-      _notifyListeners();
-      return finalDoc;
-    }
-
-    final Phase2Result phase2 = maybePhase2;
     for (int k = 0; k < phase2.blocks.length; k++) {
       final MarkdownBlockNode block = k == 0 && _openListItems.isNotEmpty
           ? _materializeMergedOpenList(phase2.blocks[0] as ListNode)
@@ -2316,10 +2903,38 @@ final class StreamingMarkdownController {
         headingsBefore: _settledHeadingTexts.length,
         afterBlankBefore: _settledBlocksAfterBlank,
         reopenableAtEnd: true,
+        cutBefore: k == 0,
       );
     }
     _settledSnapshotDirty = true;
+    // The final tail's blocks end the main body, and the settled heading
+    // texts do not hold theirs: the footnote step reads them as active.
+    _activeBlocks = settledBase == _settledBlocks.length
+        ? emptyFrozenBlockList
+        : freezeFreshList(_settledBlocks.sublist(settledBase));
+    _resolveFootnotes(opts);
     _activeBlocks = emptyFrozenBlockList;
+    _publishedActive = emptyFrozenBlockList;
+    final FootnoteSectionResult? footnoteResult = _footnoteResult;
+    final FootnoteSectionNode? section = footnoteResult?.section;
+    if (section != null) {
+      // The section follows the main body, as in a full parse, and settles
+      // with the final tail.
+      _settledBlocks.add(section);
+      final int last = _settledBlocks.length - 2;
+      _storeSettledMeta(
+        blocksOpened: _settledMeta[_metaStride * last + _metaBlocksOpened],
+        ownTopSlots: 0,
+        tokens: footnoteResult!.totalTokens,
+        bytes: footnoteResult.expandedOutputBytes,
+        offsetBefore: _settledBlocksOffset,
+        lineBefore: _settledBlocksLine,
+        headingsBefore: _settledHeadingTexts.length,
+        afterBlankBefore: _settledBlocksAfterBlank,
+        reopenableAtEnd: true,
+        cutBefore: false,
+      );
+    }
 
     // The final tail decides every remaining record. finish() may be
     // followed by append(), so the settled table state is left as it was.
@@ -2332,8 +2947,9 @@ final class StreamingMarkdownController {
       final int savedN = _tbN;
       _tbTake(phase1, -1, settledBase);
       totBlocks = phase1.totalBlockCount;
-      totTokens = phase2.totalTokens;
-      totBytes = phase2.expandedOutputBytes;
+      totTokens = footnoteResult?.totalTokens ?? phase2.totalTokens;
+      totBytes =
+          footnoteResult?.expandedOutputBytes ?? phase2.expandedOutputBytes;
       final MarkdownBudgets budgets = opts.effectiveBudgets;
       if (totBlocks < budgets.maxBlocks &&
           totTokens < budgets.maxTokens &&
@@ -2356,12 +2972,16 @@ final class StreamingMarkdownController {
       options: opts,
       blocks: _settledBlocksView(),
       frontmatter: _frontmatter,
-      footnotes: phase2.footnotes,
-      undefinedFootnoteReferences: _combineUndefinedFootnotes(
-        phase2.undefinedFootnoteReferences,
+      footnotes: _publishedFootnotes,
+      undefinedFootnoteReferences: _withBodyReferences(
+        _combineUndefinedFootnotes(phase2.undefinedFootnoteReferences),
       ),
-      linkDefinitions: phase1.linkDefinitions,
-      abbreviations: phase1.abbreviations,
+      linkDefinitions: _definitions.isEmpty
+          ? phase1.linkDefinitions
+          : _definitions.linkDefinitions,
+      abbreviations: _definitions.isEmpty
+          ? phase1.abbreviations
+          : _definitions.abbreviations,
       normalizedSource: _sawNormalization ? null : fullSource,
       idGeneration: table == null ? null : 0,
       resumableBoundaries: table,
@@ -2429,7 +3049,26 @@ final class StreamingMarkdownController {
     _tailIdPrefix = '';
     _frontmatter = null;
     _fmCheckFrom = -1;
-    _hasDefinitions = false;
+    _definitions.clear();
+    _readers.clear();
+    _citations.clear();
+    _settledCitations = <_Citation>[];
+    _frozenCitations = <_Citation>[];
+    _tailCitations = <_Citation>[];
+    _frozenLogs = <List<ResolutionLogEntry>?>[];
+    _frozenDecoded = false;
+    _frozenGroups = 0;
+    _tailLogs = const <List<ResolutionLogEntry>?>[];
+    _tailUse = Int32List(0);
+    _segments.clear();
+    _segmentStarts.clear();
+    _frozenPieces = <String>[];
+    _textChangedFrom = 0;
+    _mainTokens = 0;
+    _mainBytes = 0;
+    _footnoteResult = null;
+    _footnoteInputs = null;
+    _publishedActive = emptyFrozenBlockList;
     _fastTailKind = _fastNone;
     _fastParaRawStart = 0;
     _fastTableLastLineStart = 0;
@@ -2791,11 +3430,19 @@ final class StreamingMarkdownController {
   }
 
   /// Parses the tail with every budget counter seeded from the totals of
-  /// the [settled] blocks and any frozen open-list items before it, so budgets
+  /// the settled blocks and any frozen open-list items before it, so budgets
   /// count across the whole document, and records the parse's own budget use
-  /// for [debugStreamingBudgetUse]. Phase 2 is skipped, and its result is
-  /// null, when the tail holds definitions, which take the full-parse
-  /// route. [slugs] says whether settled heading texts seed the slugs.
+  /// for [debugStreamingBudgetUse]. [slugs] says whether settled heading
+  /// texts seed the slugs.
+  ///
+  /// Phase 1 is seeded with the link labels and abbreviation keys defined
+  /// below the tail, and the definitions it reports replace the provisional
+  /// layer of [_definitions]. When that changes a label's answer, the
+  /// settled runs and frozen items from the first one that read the label
+  /// join the tail ([_discardReaders]) and the tail is parsed again, so
+  /// every block resolves with the answers the whole document gives. Phase
+  /// 2 resolves the tail against the table, its citations numbered among
+  /// the ones before it.
   ///
   /// Frozen open-list items were resolved with the looseness the open list
   /// last published. Under `resolveHtml` that looseness decides how an
@@ -2808,18 +3455,13 @@ final class StreamingMarkdownController {
   /// when `MarkdownBudgets.maxBlocks` leaves out the item whose blank line
   /// made it loose, so this happens rarely for a list. A caller reads
   /// [_tail] and [_tailOffset] after the call.
-  (Phase1Result, Phase2Result?) _parseSeededTail(
-    int settled, {
-    required bool slugs,
-  }) {
-    final (Phase1Result, Phase2Result?) result = _parseSeededTailOnce(
-      settled,
+  (Phase1Result, Phase2Result) _parseSeededTail({required bool slugs}) {
+    final (Phase1Result, Phase2Result) result = _parseSeededTailOnce(
       slugs: slugs,
     );
-    final Phase2Result? phase2 = result.$2;
-    if (phase2 != null && _frozenItemsNeedResolving(phase2)) {
+    if (_frozenItemsNeedResolving(result.$2)) {
       _unfreezeOpenList();
-      return _parseSeededTailOnce(settled, slugs: slugs);
+      return _parseSeededTailOnce(slugs: slugs);
     }
     return result;
   }
@@ -2843,25 +3485,63 @@ final class StreamingMarkdownController {
     if (first is! ListNode || first.tight == _openListTailTight) {
       return false;
     }
-    final int tag = _normalizedBuffer().indexOf('<', _openListSpanStartOffset);
-    return tag >= 0 && tag < _openListTailOffset;
+    return _frozenText.contains(
+      '<',
+      _openListSpanStartOffset - _settledBlocksOffset,
+    );
   }
 
   /// Joins the frozen open-list items back into the tail, which then starts
   /// where it did before the first of them froze.
   void _unfreezeOpenList() {
-    final String frozen = _normalizedBuffer().substring(
-      _settledBlocksOffset,
-      _openListTailOffset,
+    final String frozen = _frozenText;
+    assert(
+      frozen ==
+          _normalizedBuffer().substring(
+            _settledBlocksOffset,
+            _openListTailOffset,
+          ),
+      'the frozen items\' text is not the buffer\'s',
     );
+    _discardFrozenDefinitionState();
     _clearOpenList(restoreHeadings: true);
     _tail = '$frozen$_tail';
+    _fastTailKind = _fastNone;
   }
 
-  (Phase1Result, Phase2Result?) _parseSeededTailOnce(
-    int settled, {
-    required bool slugs,
-  }) {
+  /// Takes back what the frozen open-list items hold of the definition
+  /// state: their definitions, readers, citations, logs and text.
+  void _discardFrozenDefinitionState() {
+    _definitions.truncateSettled(_settledBlocksOffset);
+    _readers.truncateFrom(_frozenUnit);
+    _frozenGroups = 0;
+    _removeCitations(_frozenCitations);
+    _frozenCitations = <_Citation>[];
+    _frozenLogs = <List<ResolutionLogEntry>?>[];
+    _frozenDecoded = false;
+    _frozenPieces = <String>[];
+  }
+
+  (Phase1Result, Phase2Result) _parseSeededTailOnce({required bool slugs}) {
+    while (true) {
+      final (Phase1Result, Phase2Result)? result = _parseSeededTailAttempt(
+        slugs: slugs,
+      );
+      if (result != null) {
+        return result;
+      }
+    }
+  }
+
+  /// One tail parse of [_parseSeededTailOnce]: null when its Phase 1
+  /// changed an answer a settled run or frozen item read, which then joined
+  /// the tail.
+  (Phase1Result, Phase2Result)? _parseSeededTailAttempt({required bool slugs}) {
+    final int settled = _settledBlocks.length;
+    assert(
+      settled == _safeSettledCount,
+      'a tail parse with blocks settled past the last final cut',
+    );
     final String tailSlice = _tail;
     assert(() {
       debugStreamingTailParses++;
@@ -2891,12 +3571,21 @@ final class StreamingMarkdownController {
       topSlotsBefore: seedTopSlots,
       reportBlockUse: true,
       looseList: hasOpenList && !_openListPrefixTight,
+      keySeed: _definitions.settledIsEmpty ? null : _definitions.keySeed,
     );
-    if (phase1.linkDefinitions.isNotEmpty ||
-        phase1.footnoteDefinitions.isNotEmpty ||
-        phase1.abbreviations.isNotEmpty) {
-      return (phase1, null);
+    final StreamDefinitionChanges changes = _definitions.replaceProvisional(
+      links: phase1.linkDefinitions,
+      footnotes: phase1.footnoteDefinitions,
+      abbreviations: bp.lastAbbreviationLog,
+      textChangedFrom: _textChangedFrom,
+    );
+    _textChangedFrom = _noTextChange;
+    if (changes.changesAnswers && _discardReaders(changes)) {
+      return null;
     }
+    _removeCitations(_tailCitations);
+    _tailCitations = <_Citation>[];
+    final bool definitions = !_definitions.isEmpty;
     final ReusableBlockInlineResolver resolver = _blockInlineResolver;
     final (Phase2Result phase2, Int32List records) = resolver.parseStreaming(
       phase1,
@@ -2910,8 +3599,21 @@ final class StreamingMarkdownController {
       seedHeadingCount: _settledHeadingTexts.length,
       tokensBefore: seedTokens,
       bytesBefore: seedBytes,
+      linkDefinitionsOverride: definitions
+          ? _definitions.linkDefinitions
+          : null,
+      footnoteDefinitionsOverride: definitions
+          ? _definitions.footnoteDefinitions
+          : null,
+      abbreviationsOverride: definitions ? _definitions.abbreviations : null,
+      citations: definitions ? _citations : null,
     );
     _tailRecords = records;
+    _tailLogs = resolver.lastLogs;
+    _tailUse = resolver.lastInlineUse;
+    _collectCitations(_tailLogs, _tailCitations);
+    _mainTokens = phase2.totalTokens;
+    _mainBytes = phase2.expandedOutputBytes;
     assert(() {
       int ownSlots = 0;
       for (int k = 0; k < phase2.blocks.length; k++) {
@@ -2935,22 +3637,15 @@ final class StreamingMarkdownController {
       return false;
     }
 
-    final int settledBeforeParse = _settledBlocks.length;
-    final (Phase1Result phase1, Phase2Result? maybePhase2) = _parseSeededTail(
-      settledBeforeParse,
+    final (Phase1Result phase1, Phase2Result phase2) = _parseSeededTail(
       slugs: opts.headingSlugs,
     );
+    final int settledBeforeParse = _settledBlocks.length;
     final String tailSlice = _tail;
     final int parseStartOff = _tailOffset;
     _tailRestOffset = phase1.omittedFromOffset;
     _tailRestLine = phase1.omittedFromLine;
     _tailRestEndLine = phase1.lineCount;
-    if (maybePhase2 == null) {
-      _hasDefinitions = true;
-      _reparseTailColdFallback(opts);
-      return false;
-    }
-    final Phase2Result phase2 = maybePhase2;
 
     if (parseStartOff == 0) {
       // A closer on the unterminated last line stops being one when the
@@ -3170,7 +3865,9 @@ final class StreamingMarkdownController {
       return;
     }
 
-    if (onlyBlock is ListNode) {
+    // A list or table fast path resolves with no definition, which a
+    // stream holding one would give a different answer.
+    if (onlyBlock is ListNode && _definitions.isEmpty) {
       if (tail.codeUnitAt(tailLen - 1) != 0x0A && phase1.blocks.isNotEmpty) {
         final bool hasOpenList = _openListItems.isNotEmpty;
         final List<ListItemNode> tailItems = hasOpenList
@@ -3241,7 +3938,7 @@ final class StreamingMarkdownController {
       return;
     }
 
-    if (onlyBlock is TableNode) {
+    if (onlyBlock is TableNode && _definitions.isEmpty) {
       if (onlyBlock.alignments.isEmpty || phase1.blocks.isEmpty) {
         return;
       }
@@ -3367,6 +4064,8 @@ final class StreamingMarkdownController {
       debugStreamingFrozenListItems += k;
       return true;
     }());
+    // Where the items this call freezes start: past any frozen before.
+    final int frozenFrom = _tailOffset;
     if (_openListItems.isEmpty) {
       _openListBlockId = tailList.blockId;
       _openListOrdered = tailList.ordered;
@@ -3399,6 +4098,28 @@ final class StreamingMarkdownController {
     _openListBytesBefore = itemInlineAfter[2 * (k - 1) + 1];
     _openListTailOffset = rawTail[k].span.startOffset;
     _openListTailLine = rawTail[k].span.startLine;
+    _frozenPieces.add(
+      tailSlice.substring(
+        frozenFrom - parseStartOff,
+        _openListTailOffset - parseStartOff,
+      ),
+    );
+    _definitions.settleThrough(_openListTailOffset);
+    _takeTailCitationsBefore(_openListTailOffset, _frozenCitations);
+    final int listRaw = _tailRecord(tailBlocks.length - 1, streamRawBlockSlot);
+    final List<ResolutionLogEntry>? listLog = _tailLog(listRaw);
+    final bool listDecoded = _tailDecoded(listRaw);
+    if (listLog != null || listDecoded) {
+      if (listLog != null) {
+        _frozenLogs.add(listLog);
+      }
+      _frozenDecoded = _frozenDecoded || listDecoded;
+      _readers.record(
+        _frozenUnit + _frozenGroups++,
+        <List<ResolutionLogEntry>?>[listLog],
+        decoded: listDecoded,
+      );
+    }
     final List<MarkdownFootnoteReference> phase2Refs =
         phase2.undefinedFootnoteReferences;
     if (phase2Refs.isNotEmpty) {
@@ -3572,6 +4293,7 @@ final class StreamingMarkdownController {
       int runningOffset = _settledBlocksOffset;
       int runningLine = _settledBlocksLine;
       bool runningAfterBlank = _settledBlocksAfterBlank;
+      final String frozenText = _frozenText;
 
       for (int j = 0; j < bestCount; j++) {
         MarkdownBlockNode block = tailBlocks[j];
@@ -3580,8 +4302,25 @@ final class StreamingMarkdownController {
         final bool cutReopenable = (flags & _cutFlagReopenable) != 0;
         final bool reopenableAtEnd;
         final int headingsBefore;
+        final int index = _settledBlocks.length;
+        final int raw = _tailRecord(j, streamRawBlockSlot);
+        final bool firstOfRaw =
+            j == 0 || _tailRecord(j - 1, streamRawBlockSlot) != raw;
 
         if (j == 0 && _openListItems.isNotEmpty) {
+          // The frozen items settle inside the list they belong to: what
+          // they read is that block's.
+          _readers.truncateFrom(_frozenUnit);
+          _frozenGroups = 0;
+          _readers.record(index, <List<ResolutionLogEntry>?>[
+            ..._frozenLogs,
+            _tailLog(raw),
+          ], decoded: _frozenDecoded || _tailDecoded(raw));
+          _settledCitations.addAll(_frozenCitations);
+          _frozenCitations = <_Citation>[];
+          _frozenLogs = <List<ResolutionLogEntry>?>[];
+          _frozenDecoded = false;
+          _frozenPieces = <String>[];
           final ListNode tailList = block as ListNode;
           headingsBefore = _openListHeadingsBefore;
           block = _materializeMergedOpenList(tailList);
@@ -3602,6 +4341,11 @@ final class StreamingMarkdownController {
             _recordSettledBlockHeadings(block, opts);
           }
           reopenableAtEnd = !validCut || cutReopenable;
+          if (firstOfRaw) {
+            _readers.record(index, <List<ResolutionLogEntry>?>[
+              _tailLog(raw),
+            ], decoded: _tailDecoded(raw));
+          }
         }
 
         // A post-pass that opens blocks inside a block charges them after all
@@ -3623,6 +4367,7 @@ final class StreamingMarkdownController {
           headingsBefore: headingsBefore,
           afterBlankBefore: runningAfterBlank,
           reopenableAtEnd: reopenableAtEnd,
+          cutBefore: j == 0 || (_cutFlags[j - 1] & _cutFlagValid) != 0,
         );
 
         if (validCut) {
@@ -3656,6 +4401,14 @@ final class StreamingMarkdownController {
         }
       }
       final int consumed = bestOffset - parseStartOff;
+      _definitions.settleThrough(bestOffset);
+      _takeTailCitationsBefore(bestOffset, _settledCitations);
+      final String settledText =
+          '$frozenText${tailSlice.substring(0, consumed > tailLen ? tailLen : consumed)}';
+      if (settledText.isNotEmpty) {
+        _segmentStarts.add(_settledBlocksOffset);
+        _segments.add(settledText);
+      }
       _advanceSettledTailState(
         consumed >= tailLen
             ? ''
@@ -3829,6 +4582,7 @@ final class StreamingMarkdownController {
     String? fullSourceOverride,
     String? fullNormOverride,
   }) {
+    _publishedActive = emptyFrozenBlockList;
     if (_rawLength == 0) {
       _activeBlocks = emptyFrozenBlockList;
       _settledUndefinedFootnotes = null;
@@ -3846,34 +4600,6 @@ final class StreamingMarkdownController {
         html: '',
         omittedFrom: null,
       );
-      return;
-    }
-    if (_hasDefinitions) {
-      // The definitions route parses the whole buffer on every call, so no
-      // closer needs watching.
-      _fmCheckFrom = -1;
-      assert(() {
-        debugStreamingFullParses++;
-        return true;
-      }());
-      _clearStop();
-      final String fullSource = fullSourceOverride ?? buffer;
-      final MarkdownDocument doc = engine.parse(fullSource, options: opts);
-      _debugRecordFullParse(doc);
-      _resetSettledBlocks();
-      _settledSnapshot = emptyFrozenBlockList;
-      _settledSnapshotDirty = false;
-      _safeSettledCount = 0;
-      _activeBlocks = doc.blocks;
-      _activeUndefinedFootnotes = const <MarkdownFootnoteReference>[];
-      _settledBlocksOffset = 0;
-      _settledBlocksLine = 1;
-      _settledBlocksAfterBlank = true;
-      _clearOpenList(restoreHeadings: false);
-      _frontmatter = doc.frontmatter;
-      _settledHeadingTexts = _newSettledHeadingTexts();
-      _fastTailKind = _fastNone;
-      _currentDocument = doc;
       return;
     }
     _activeBlocks = emptyFrozenBlockList;
