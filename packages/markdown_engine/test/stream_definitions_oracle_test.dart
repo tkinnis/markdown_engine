@@ -1047,6 +1047,42 @@ void main() {
     expect(run.failures, isEmpty);
   });
 
+  test('the last block before a block-budget stop stays in the tail', () {
+    // A tail parse that took a definition and stopped at maxBlocks leaves
+    // the refused text after its last block: that text is left out, not a
+    // definition, so the last block keeps waiting for the block after it.
+    // Mutation: settle the last block before any text after it when the
+    // parse took a definition, whether or not the parse stopped.
+    final MarkdownOptions options = const MarkdownOptions.gfm().copyWith(
+      budgets: const MarkdownBudgets(maxBlocks: 2),
+    );
+    for (final String text in <String>[
+      '[a]: /a\n\nOne [a].\n\nTwo.\n\nThree.\n',
+      '[a]: /a\n\nOne.\n\n- x\n- y\n\nThree.\n',
+    ]) {
+      for (final int size in <int>[1, 3, 7, text.length]) {
+        final String why = '$text in chunks of $size';
+        final _Run run = _Run('stop $size', options);
+        final StreamingMarkdownController c = run.controller;
+        final StringBuffer sent = StringBuffer();
+        for (final String chunk in _chunks(text, size)) {
+          sent.write(chunk);
+          expect(
+            _facts(c.append(chunk)),
+            _facts(run.engine.parse(sent.toString(), options: options)),
+            reason: why,
+          );
+          expect(c.settledPrefixBlockCount, 0, reason: why);
+        }
+        final MarkdownDocument fin = c.finish();
+        expect(_facts(fin), _facts(run.engine.parse(text, options: options)));
+        expect(fin.blocks, hasLength(1), reason: why);
+        expect(fin.omittedRest, isNotNull, reason: why);
+        expect(run.failures, isEmpty, reason: why);
+      }
+    }
+  });
+
   test('maxBlocks with a definition after the stop line', () {
     final MarkdownOptions options = const MarkdownOptions.gfm().copyWith(
       budgets: const MarkdownBudgets(maxBlocks: 3),
