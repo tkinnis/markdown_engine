@@ -1221,9 +1221,13 @@ Future<LayoutBuildSummary> buildRunLayouts({
   }
   final List<String> mismatches = prePadMismatches(plainOf);
   if (mismatches.isNotEmpty) {
-    throw LayoutBuildError(
-      'The code before the first pad differs between plain builds: '
-      '${mismatches.join(', ')} against ${plainOf.keys.first}.',
+    // The compiler's dispatch-table packing decides which code leads a
+    // build, so a difference here is recorded in the run's layouts and
+    // reported, not refused.
+    log?.call(
+      'Note: the code before the first pad differs between plain builds: '
+      '${mismatches.join(', ')} against ${plainOf.keys.first}; the '
+      "compiler's dispatch-table packing places it.",
     );
   }
   return LayoutBuildSummary(sides: builds, prePadDifferences: mismatches);

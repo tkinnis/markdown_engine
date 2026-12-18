@@ -360,11 +360,12 @@ void main() {
       );
     });
 
-    test('buildRunLayouts refuses plain builds whose code before the first pad differs between packages '
-        '(Mutation: skip the pre-pad identity check)', () async {
-      // Mutation: skip the pre-pad identity check.
-      await expectLater(
-        buildRunLayouts(
+    test(
+      'buildRunLayouts records, and does not refuse, plain builds whose code before the first pad differs between packages '
+      '(Mutation: refuse the difference, or drop it from the summary)',
+      () async {
+        // Mutation: refuse the difference, or drop it from the summary.
+        final LayoutBuildSummary built = await buildRunLayouts(
           purpose: LayoutPurpose.release,
           stagedDirOf: _stagedDirOf,
           runDir: '/run',
@@ -383,16 +384,10 @@ void main() {
                   ]
                 : null,
           ),
-        ),
-        throwsA(
-          isA<LayoutBuildError>().having(
-            (LayoutBuildError e) => e.message,
-            'message',
-            contains('differs between plain builds: H'),
-          ),
-        ),
-      );
-    });
+        );
+        expect(built.prePadDifferences, <String>['H']);
+      },
+    );
 
     test('buildRunLayouts judges hot-function classes over slots 0-24 only, and refuses a side below 8 of 16 there '
         '(Mutation: count the extension slots in the hot-function check, or skip it)', () async {
