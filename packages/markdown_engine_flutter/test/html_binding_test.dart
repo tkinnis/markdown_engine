@@ -560,9 +560,11 @@ void main() {
 
     // Mutation: leave MarkdownListRowPlan.sameLayout ignoring inheritedContext
     // (stale bold rows reused after toggling to italic); skip inherited wrapper
-    // style application in buildMarkdownListItemRow (items lose bold/italic).
+    // style application in buildMarkdownListItemRow (items lose bold/italic);
+    // let a list that opens a link split into item rows (`litem-19` is not
+    // built at mount).
     testWidgets(
-      'virtualized 16+ item list in SliverMarkdownDocument applies inherited wrapper style, link target, anchors, and heading rule and invalidates rows on toggle',
+      'virtualized 16+ item list in SliverMarkdownDocument applies inherited wrapper style and heading rule and invalidates rows on toggle, and a list inside a link is one row with one link target and anchor',
       (WidgetTester tester) async {
         const HtmlInheritedContext boldCtx = HtmlInheritedContext(
           wrappers: <HtmlWrapperEntry>[
@@ -714,7 +716,9 @@ void main() {
           isNot(FontWeight.w700),
         );
 
-        // 20-item virtualized list under <a href="..." id="vlist-anchor">.
+        // A 20-item list under <a href="..." id="vlist-anchor"> opens a link,
+        // so it is one row: every item builds at mount, under one link target
+        // and one anchor.
         final List<(String, String?)> tapped = <(String, String?)>[];
         final MarkdownController mdController = MarkdownController();
         final ScrollController linkScroll = ScrollController();
@@ -787,7 +791,7 @@ void main() {
         );
         await tester.pump();
 
-        expect(find.text('litem-19'), findsNothing);
+        expect(find.text('litem-19'), findsOneWidget);
         expect(find.byType(MarkdownAnchorTarget), findsOneWidget);
         expect(
           tester
