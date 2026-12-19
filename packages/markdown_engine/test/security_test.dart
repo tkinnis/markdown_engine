@@ -282,6 +282,8 @@ void main() {
       };
       expect(union, <String>{
         'abbr',
+        'bdi',
+        'bdo',
         'caption',
         'center',
         'cite',
