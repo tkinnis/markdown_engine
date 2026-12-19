@@ -3607,4 +3607,279 @@ void main() {
       // test's exception).
     });
   });
+
+  group('matched text after a theme change', () {
+    const Color darkPage = Color(0xFF0F172A);
+    const Color lightPage = Color(0xFFFFFFFF);
+    const Color light = Color(0xFFE2E8F0);
+    const Color paleFind = Color(0x40FFD700);
+    const Color deepFind = Color(0xFF202020);
+    final MarkdownThemeData base = const MarkdownThemeData.dark().copyWith(
+      pageBackground: darkPage,
+      codeBackground: const Color(0xFF161B22),
+      blockquoteBackground: const Color(0xFF1E293B),
+      findMatchColor: paleFind,
+    );
+
+    Color pageOf(MarkdownThemeData t) => t.effectivePageBackground;
+    Color codeOf(MarkdownThemeData t) =>
+        Color.alphaBlend(t.codeBackground, t.effectivePageBackground);
+    Color quoteOf(MarkdownThemeData t) => Color.alphaBlend(
+      t.effectiveBlockquoteBackground,
+      t.effectivePageBackground,
+    );
+
+    /// Pumps one view of [data] themed [theme]; a later call with another
+    /// theme updates the same view.
+    Future<void> pumpThemed(
+      WidgetTester tester,
+      String data,
+      MarkdownController controller,
+      MarkdownThemeData theme, {
+      bool virtualizeContainerItems = false,
+    }) async {
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MarkdownView(
+              data,
+              controller: controller,
+              theme: theme,
+              selectable: false,
+              renderOptions: MarkdownRenderOptions(
+                virtualizeContainerItems: virtualizeContainerItems,
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+    }
+
+    /// Adds a line to [failures] unless every offset of `needle` in the leaf
+    /// holding [text] paints the find fill of [theme] with the text colour
+    /// the rule gives for that fill over [surface].
+    void expectFollows(
+      WidgetTester tester,
+      String label,
+      String text,
+      MarkdownThemeData theme,
+      Color surface,
+      List<String> failures,
+    ) {
+      final MarkdownTextLeaf leaf = _leafHolding(tester, text);
+      final int start = leaf.leafText.indexOf('needle');
+      final Color fill = theme.findMatchColor;
+      final Color want = markdownTextOnFill(fill: fill, surface: surface);
+      for (int o = start; o < start + 'needle'.length; o++) {
+        final Color? paintedFill = leaf.debugFindFillAt(o);
+        final Color? paintedText = leaf.debugFindTextColorAt(o);
+        if (paintedFill != fill || paintedText != want) {
+          failures.add(
+            '$label: fill ${_hexOrNull(paintedFill)} and text '
+            '${_hexOrNull(paintedText)} at $o where ${_hex(fill)} and '
+            '${_hex(want)}',
+          );
+          return;
+        }
+      }
+    }
+
+    testWidgets('the matched text of a paragraph, a fenced code block and a '
+        'quote follows a change of each colour behind it on the next frame', (
+      WidgetTester tester,
+    ) async {
+      const String data =
+          'para needle\n\n```\ncode needle\n```\n\n> quote needle\n';
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      await pumpThemed(tester, data, controller, base);
+      controller.setHighlights(controller.find('needle'));
+      await tester.pump();
+      await tester.pump();
+      final List<(String, String, Color Function(MarkdownThemeData))> parts =
+          <(String, String, Color Function(MarkdownThemeData))>[
+            ('paragraph', 'para needle', pageOf),
+            ('fenced code', 'code needle', codeOf),
+            ('quote', 'quote needle', quoteOf),
+          ];
+      final List<String> failures = <String>[];
+      for (final (
+            String name,
+            String needle,
+            Color Function(MarkdownThemeData) surface,
+          )
+          in parts) {
+        expectFollows(
+          tester,
+          'first $name',
+          needle,
+          base,
+          surface(base),
+          failures,
+        );
+      }
+      expect(failures, isEmpty);
+
+      // Each step changes one colour of the theme before it and turns the
+      // rule's colour over the named parts.
+      MarkdownThemeData previous = base;
+      for (final (String change, MarkdownThemeData next, List<String> flips)
+          in <(String, MarkdownThemeData, List<String>)>[
+            (
+              'pageBackground',
+              base.copyWith(pageBackground: lightPage),
+              <String>['paragraph'],
+            ),
+            (
+              'codeBackground',
+              base.copyWith(pageBackground: lightPage, codeBackground: light),
+              <String>['fenced code'],
+            ),
+            (
+              'blockquoteBackground',
+              base.copyWith(
+                pageBackground: lightPage,
+                codeBackground: light,
+                blockquoteBackground: light,
+              ),
+              <String>['quote'],
+            ),
+            (
+              'findMatchColor',
+              base.copyWith(
+                pageBackground: lightPage,
+                codeBackground: light,
+                blockquoteBackground: light,
+                findMatchColor: deepFind,
+              ),
+              <String>['paragraph', 'fenced code', 'quote'],
+            ),
+          ]) {
+        for (final (
+              String name,
+              String _,
+              Color Function(MarkdownThemeData) surface,
+            )
+            in parts) {
+          final bool flipped =
+              markdownTextOnFill(
+                fill: previous.findMatchColor,
+                surface: surface(previous),
+              ) !=
+              markdownTextOnFill(
+                fill: next.findMatchColor,
+                surface: surface(next),
+              );
+          expect(
+            flipped,
+            flips.contains(name),
+            reason: 'a change of $change turns the colour over $name',
+          );
+        }
+        await pumpThemed(tester, data, controller, next);
+        for (final (
+              String name,
+              String needle,
+              Color Function(MarkdownThemeData) surface,
+            )
+            in parts) {
+          expectFollows(
+            tester,
+            '$name after a change of $change',
+            needle,
+            next,
+            surface(next),
+            failures,
+          );
+        }
+        previous = next;
+      }
+      expect(failures, isEmpty);
+      // Mutation that fails this test: removing the top-level block host's
+      // report of a theme change (the paragraph, the code block and the
+      // quote keep the colours of the theme before).
+    });
+
+    testWidgets('the matched text in item 12 of a list built item by item '
+        'follows a change of the page and of the find fill', (
+      WidgetTester tester,
+    ) async {
+      final String data = <String>[
+        for (int i = 1; i <= 20; i++) '- item $i${i == 12 ? ' needle' : ''}',
+      ].join('\n');
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      await pumpThemed(
+        tester,
+        data,
+        controller,
+        base,
+        virtualizeContainerItems: true,
+      );
+      expect(
+        find.byType(MarkdownContainerItemWidget).evaluate().length,
+        greaterThan(1),
+        reason: 'built item by item',
+      );
+      controller.setHighlights(controller.find('needle'));
+      await tester.pump();
+      await tester.pump();
+      final List<String> failures = <String>[];
+      expectFollows(
+        tester,
+        'first item 12',
+        'item 12 needle',
+        base,
+        darkPage,
+        failures,
+      );
+      expect(failures, isEmpty);
+      MarkdownThemeData previous = base;
+      for (final (String change, MarkdownThemeData next)
+          in <(String, MarkdownThemeData)>[
+            ('pageBackground', base.copyWith(pageBackground: lightPage)),
+            (
+              'findMatchColor',
+              base.copyWith(
+                pageBackground: lightPage,
+                findMatchColor: deepFind,
+              ),
+            ),
+          ]) {
+        expect(
+          markdownTextOnFill(
+            fill: previous.findMatchColor,
+            surface: pageOf(previous),
+          ),
+          isNot(
+            markdownTextOnFill(
+              fill: next.findMatchColor,
+              surface: pageOf(next),
+            ),
+          ),
+          reason: 'a change of $change turns the colour over the item',
+        );
+        await pumpThemed(
+          tester,
+          data,
+          controller,
+          next,
+          virtualizeContainerItems: true,
+        );
+        expectFollows(
+          tester,
+          'item 12 after a change of $change',
+          'item 12 needle',
+          next,
+          pageOf(next),
+          failures,
+        );
+        previous = next;
+      }
+      expect(failures, isEmpty);
+      // Mutation that fails this test: removing the container item host's
+      // report of a theme change.
+    });
+  });
 }

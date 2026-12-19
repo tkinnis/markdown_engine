@@ -1721,15 +1721,42 @@ final class MarkdownController extends ChangeNotifier {
     _installHighlights(null, null, MarkdownHighlights.none);
   }
 
+  /// Stores [byBlock] as the matches per block and applies again only the
+  /// blocks whose painting changes: a block that gained or lost matches or
+  /// whose match list differs, and the blocks of the old and the new current
+  /// match when the current match changes.
   void _installHighlights(
     Map<String, List<MarkdownTextMatch>>? byBlock,
     Map<String, Object?>? identity,
     MarkdownHighlights next,
   ) {
-    final Set<String> affected = <String>{
-      ...?_matchesByBlock?.keys,
-      ...?byBlock?.keys,
-    };
+    final Map<String, List<MarkdownTextMatch>>? stored = _matchesByBlock;
+    final Set<String> affected = <String>{};
+    if (stored != null) {
+      for (final MapEntry<String, List<MarkdownTextMatch>> entry
+          in stored.entries) {
+        if (!listEquals(entry.value, byBlock?[entry.key])) {
+          affected.add(entry.key);
+        }
+      }
+    }
+    if (byBlock != null) {
+      for (final String id in byBlock.keys) {
+        if (stored == null || !stored.containsKey(id)) {
+          affected.add(id);
+        }
+      }
+    }
+    final MarkdownTextMatch? oldCurrent = _highlightState.current;
+    final MarkdownTextMatch? newCurrent = next.current;
+    if (oldCurrent != newCurrent) {
+      if (oldCurrent != null) {
+        affected.add(oldCurrent.blockId);
+      }
+      if (newCurrent != null) {
+        affected.add(newCurrent.blockId);
+      }
+    }
     final bool hasAny = byBlock != null && byBlock.isNotEmpty;
     _matchesByBlock = hasAny ? byBlock : null;
     _highlightIdentity = hasAny ? identity : null;
@@ -1764,11 +1791,15 @@ final class MarkdownController extends ChangeNotifier {
   }
 
   /// Drops the matches of blocks that left [document] or whose content
-  /// identity changed, and applies the rest again.
+  /// identity changed, and applies those blocks again.
   ///
   /// A block's rendered text is a function of its content and of the
   /// document's options; an option change reparses every block, so an
-  /// unchanged content identity means unchanged rendered text.
+  /// unchanged content identity means unchanged rendered text. The blocks
+  /// that keep their matches need nothing: their match lists are unchanged,
+  /// the current match stays or was in a dropped block, a leaf whose span
+  /// changes reports it through [MarkdownTextLeaf.onHighlightDropped], and a
+  /// block that mounts applies its matches when it registers.
   void _pruneHighlights() {
     final Map<String, List<MarkdownTextMatch>>? byBlock = _matchesByBlock;
     if (byBlock == null) {
@@ -1815,9 +1846,7 @@ final class MarkdownController extends ChangeNotifier {
               ),
       );
     }
-    for (final String id in <String>{...dropped, ...?_matchesByBlock?.keys}) {
-      _queueHighlight(id);
-    }
+    dropped.forEach(_queueHighlight);
   }
 
   /// Applies the highlights of [blockId] to its mounted leaves: at once when
@@ -4411,6 +4440,24 @@ void recordFindDrawing(
   MarkdownFindDrawing drawing,
 ) {
   controller._recordFindDrawing(drawing);
+}
+
+/// Tells [controller] that the theme of the host of block [blockId] changed,
+/// so the block's highlights are applied again after the frame that builds
+/// the new theme: the find fills and the colour of the text drawn over them
+/// read the theme and the fills behind each leaf. Block hosts call it from
+/// `didUpdateWidget`, during build, where a queued block already waits for
+/// the frame's end; `afterNextFrame` keeps that wait for a call made outside
+/// a frame.
+void markdownBlockAppearanceChanged(
+  MarkdownController controller,
+  String blockId,
+) {
+  if (controller._isDisposed ||
+      controller._matchesByBlock?.containsKey(blockId) != true) {
+    return;
+  }
+  controller._queueHighlight(blockId, afterNextFrame: true);
 }
 
 /// The number of surfaces [controller] has resolved behind the leaves it

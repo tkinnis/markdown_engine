@@ -784,6 +784,11 @@ final class _MarkdownTopLevelBlockWidgetState
         findDrawingOf(widget.renderContext.delegates),
       );
     }
+    final MarkdownController? controller = widget.renderContext.blockController;
+    if (controller != null &&
+        oldWidget.renderContext.theme != widget.renderContext.theme) {
+      markdownBlockAppearanceChanged(controller, widget.node.blockId);
+    }
   }
 
   @override
@@ -1301,6 +1306,11 @@ final class _MarkdownContainerItemWidgetState
         widget.renderContext.blockController!,
         findDrawingOf(widget.renderContext.delegates),
       );
+    }
+    final MarkdownController? controller = widget.renderContext.blockController;
+    if (controller != null &&
+        oldWidget.renderContext.theme != widget.renderContext.theme) {
+      markdownBlockAppearanceChanged(controller, widget.list.blockId);
     }
   }
 

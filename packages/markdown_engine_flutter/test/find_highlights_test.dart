@@ -195,6 +195,62 @@ void main() {
       // updateContent, and removing the onHighlightDropped callback.
     });
 
+    testWidgets('a block that gains matches beside a highlighted block is '
+        'applied alone', (WidgetTester tester) async {
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(_view('a needle\n\nb needle\n', controller));
+      await _settle(tester);
+      final List<MarkdownTextMatch> found = controller.find('needle');
+      expect(found, hasLength(2));
+      expect(found.first.blockId, isNot(found.last.blockId));
+      controller.setHighlights(<MarkdownTextMatch>[found.first]);
+      await _settle(tester);
+      expect(_painted(tester)[_match], <String>['needle']);
+
+      final int applied = controller.debugHighlightApplications;
+      controller.setHighlights(found);
+      await _settle(tester);
+      expect(_painted(tester)[_match], <String>['needle', 'needle']);
+      expect(controller.debugHighlightApplications - applied, 1);
+      // Mutation that fails this test: removing the check in
+      // _installHighlights that queues a block absent from the stored
+      // matches (`!stored.containsKey(id)`).
+    });
+
+    testWidgets('a block whose match list narrows or widens is applied alone', (
+      WidgetTester tester,
+    ) async {
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _view('needle x needle\n\nother needle\n', controller),
+      );
+      await _settle(tester);
+      final List<MarkdownTextMatch> found = controller.find('needle');
+      expect(found, hasLength(3));
+      expect(found[0].blockId, found[1].blockId);
+      expect(found[2].blockId, isNot(found[0].blockId));
+      controller.setHighlights(found);
+      await _settle(tester);
+      expect(_painted(tester)[_match], <String>['needle', 'needle', 'needle']);
+
+      int applied = controller.debugHighlightApplications;
+      controller.setHighlights(<MarkdownTextMatch>[found[0], found[2]]);
+      await _settle(tester);
+      expect(_painted(tester)[_match], <String>['needle', 'needle']);
+      expect(controller.debugHighlightApplications - applied, 1);
+
+      applied = controller.debugHighlightApplications;
+      controller.setHighlights(found);
+      await _settle(tester);
+      expect(_painted(tester)[_match], <String>['needle', 'needle', 'needle']);
+      expect(controller.debugHighlightApplications - applied, 1);
+      // Mutation that fails this test: replacing the match-list comparison
+      // in _installHighlights (`listEquals`) with a check that queues a
+      // stored block only when it loses all its matches.
+    });
+
     testWidgets(
       'a document edit keeps unchanged blocks and drops edited ones',
       (WidgetTester tester) async {
@@ -515,6 +571,140 @@ void main() {
       }
       expect(await reveal, MarkdownRevealResult.matchShown);
       expect(_painted(tester)[_current], <String>['needle']);
+    });
+
+    testWidgets('a current advance applies the old and the new current block '
+        'only, and a scroll resolves only the leaves it mounts', (
+      WidgetTester tester,
+    ) async {
+      tester.view.physicalSize = const Size(800, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final String data = <String>[
+        for (int i = 0; i < 5000; i++) 'line $i needle',
+      ].join('\n\n');
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _app(
+          Builder(
+            builder: (BuildContext context) => MarkdownView(
+              data,
+              controller: controller,
+              theme: _theme(context),
+            ),
+          ),
+          height: 2400,
+        ),
+      );
+      await _settle(tester);
+      final List<MarkdownTextLeaf> mounted = _leaves(tester).toList();
+      expect(mounted.length, greaterThanOrEqualTo(21));
+      expect(
+        mounted.any((MarkdownTextLeaf l) => l.leafText == 'line 20 needle'),
+        isTrue,
+        reason: 'the first 21 blocks are mounted',
+      );
+      final List<MarkdownTextMatch> found = controller.find('needle');
+      expect(found, hasLength(5000));
+
+      int resolved = debugMarkdownSurfaceResolutions(controller);
+      controller.setHighlights(found, current: found.first);
+      await _settle(tester);
+      final int highlighted = _leaves(tester)
+          .where((MarkdownTextLeaf l) => l.hasHighlight)
+          .length;
+      expect(highlighted, mounted.length);
+      expect(
+        debugMarkdownSurfaceResolutions(controller) - resolved,
+        highlighted,
+      );
+
+      for (int k = 1; k <= 20; k++) {
+        final int applied = controller.debugHighlightApplications;
+        controller.setHighlights(found, current: found[k]);
+        await tester.pump();
+        expect(
+          controller.debugHighlightApplications - applied,
+          2,
+          reason: 'advance to match $k',
+        );
+      }
+      expect(_painted(tester)[_current], <String>['needle']);
+
+      final ScrollPosition position = tester
+          .state<ScrollableState>(find.byType(Scrollable).first)
+          .position;
+      for (int step = 0; step < 20; step++) {
+        final Set<MarkdownTextLeaf> before = Set<MarkdownTextLeaf>.identity()
+          ..addAll(_leaves(tester));
+        resolved = debugMarkdownSurfaceResolutions(controller);
+        position.jumpTo(position.pixels + 300);
+        await _settle(tester);
+        final int fresh = _leaves(tester)
+            .where((MarkdownTextLeaf l) => !before.contains(l))
+            .length;
+        expect(fresh, greaterThan(0), reason: 'scroll step $step mounts');
+        expect(
+          debugMarkdownSurfaceResolutions(controller) - resolved,
+          fresh,
+          reason: 'scroll step $step',
+        );
+      }
+      // Mutation that fails this test: queueing every highlighted block in
+      // _installHighlights (each advance applies every mounted highlighted
+      // block).
+    });
+
+    testWidgets('a streamed chunk that changes only the last block applies '
+        'at most that block', (WidgetTester tester) async {
+      tester.view.physicalSize = const Size(800, 2400);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(tester.view.reset);
+      final StreamingMarkdownController stream = StreamingMarkdownController()
+        ..append(
+          <String>[for (int i = 0; i < 50; i++) 'block $i needle'].join('\n\n'),
+        );
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _app(
+          Builder(
+            builder: (BuildContext context) => MarkdownView.streaming(
+              controller: stream,
+              markdownController: controller,
+              theme: _theme(context),
+            ),
+          ),
+          height: 2400,
+        ),
+      );
+      await _settle(tester);
+      final List<MarkdownTextMatch> found = controller.find('needle');
+      expect(found, hasLength(50));
+      controller.setHighlights(found);
+      await _settle(tester);
+      expect(
+        _leaves(tester).where((MarkdownTextLeaf l) => l.hasHighlight).length,
+        50,
+        reason: 'every highlighted block is mounted',
+      );
+
+      for (int chunk = 0; chunk < 30; chunk++) {
+        final int applied = controller.debugHighlightApplications;
+        stream.append(' more');
+        await _settle(tester);
+        expect(
+          controller.debugHighlightApplications - applied,
+          lessThanOrEqualTo(1),
+          reason: 'chunk $chunk',
+        );
+      }
+      expect(controller.highlights.value.matches, hasLength(49));
+      expect(_painted(tester)[_match], hasLength(49));
+      // Mutation that fails this test: queueing every highlighted block in
+      // _pruneHighlights (each chunk applies every mounted highlighted
+      // block).
     });
   });
 }
