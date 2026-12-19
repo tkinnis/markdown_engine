@@ -98,15 +98,23 @@ final class MarkdownReadingPlace {
   final double offsetFraction;
 
   /// Stable [MarkdownBlockNode.blockId] of the active item of a virtualized
-  /// list, or `null`.
+  /// list or row of a split HTML container, or `null`.
   ///
-  /// Looked up before [itemIndex], the order [blockId] has over [blockIndex].
-  /// Only a list rendered with
+  /// A row of a split container names the block it builds, at any depth: a
+  /// child of a `<div>` or of a resolved HTML block, or an item of a list
+  /// inside one. Looked up before [itemIndex], the order [blockId] has over
+  /// [blockIndex]. Only a block rendered row by row with
   /// `MarkdownRenderOptions.virtualizeContainerItems` reports it; a place that
   /// names an item of any other block is read as a fraction of that block.
   final String? itemId;
 
-  /// Zero-based index of the active item of a virtualized list, or `null`.
+  /// Zero-based position of the active item of a virtualized list or row of
+  /// a split HTML container among the rows of the place's block, or `null`.
+  ///
+  /// For a row inside a split container this counts every row of the
+  /// top-level block before it, not the item's index in its own list: in a
+  /// `<div>` holding a paragraph and two 20-item lists, the second list's
+  /// first item is row 21.
   final int? itemIndex;
 
   /// Stable [MarkdownBlockNode.blockId] of a block nested inside the place's
@@ -411,6 +419,16 @@ final class MarkdownController extends ChangeNotifier {
       return _SplitRows(table, row, table.rowCountOfBlock(first.visibleIndex));
     }
     return null;
+  }
+
+  /// The rows a virtualizing view would split the top-level block [top]
+  /// into, read with no host table, or `null` when it is one row.
+  _SplitRows? _hostFreeRowsOf(MarkdownBlockNode top) {
+    final MarkdownRowTable? table = splitRowsOf(
+      top,
+      fallbackOptions: _document.options,
+    );
+    return table == null ? null : _SplitRows(table, 0, table.rowCount);
   }
 
   /// The split row [path] passes through, or `null` when [path]'s top block
@@ -1473,7 +1491,7 @@ final class MarkdownController extends ChangeNotifier {
     }
     final int? count =
         _splitOf(block)?.count ??
-        rowChildrenOf(block, fallbackOptions: _document.options)?.length;
+        splitRowsOf(block, fallbackOptions: _document.options)?.rowCount;
     return count == null
         ? fraction
         : ((wantItem + fraction) / count).clamp(0.0, 1.0);
@@ -2094,10 +2112,13 @@ final class MarkdownController extends ChangeNotifier {
         continue;
       }
       for (; placed <= entry.itemIndex; placed++) {
-        final String text = _document
-            .renderedTextOf(split.rowAt(placed).path.last)
-            .text;
-        final int at = text.isEmpty ? -1 : whole.indexOf(text, cursor);
+        final ({String text, int at}) found = _rowTextIn(
+          whole,
+          split.rowAt(placed).blocks,
+          cursor,
+        );
+        final String text = found.text;
+        final int at = found.at;
         if (placed == entry.itemIndex) {
           final List<MarkdownTextLeaf> leaves = _contentLeavesOf(entry.context);
           if (leaves.isNotEmpty) {
@@ -2124,6 +2145,26 @@ final class MarkdownController extends ChangeNotifier {
     return groups;
   }
 
+  /// The rendered text of a row that builds [rowBlocks] and where it starts
+  /// in [whole], its top block's rendered text, at or after [from]: `-1`
+  /// when it is empty or not found.
+  ({String text, int at}) _rowTextIn(
+    String whole,
+    List<MarkdownBlockNode> rowBlocks,
+    int from,
+  ) {
+    final String first = _document.renderedTextOf(rowBlocks.first).text;
+    final int at = first.isEmpty ? -1 : whole.indexOf(first, from);
+    if (rowBlocks.length == 1 || at < 0) {
+      return (text: first, at: at);
+    }
+    final String last = _document.renderedTextOf(rowBlocks.last).text;
+    final int lastAt = last.isEmpty ? -1 : whole.indexOf(last, at);
+    return lastAt < 0
+        ? (text: first, at: at)
+        : (text: whole.substring(at, lastAt + last.length), at: at);
+  }
+
   /// Id of the block of the row [path] passes through: the split row the
   /// attached host builds, or, with no such host, the child of a top block
   /// that may split into rows; `null` when [path]'s top block has no rows.
@@ -2131,7 +2172,8 @@ final class MarkdownController extends ChangeNotifier {
     if (path.length < 2) {
       return null;
     }
-    final MarkdownRowDescriptor? row = _rowOfPath(path);
+    final MarkdownRowDescriptor? row =
+        _rowOfPath(path) ?? _hostFreeRowsOf(path.first)?.rowOfPath(path);
     if (row != null) {
       return row.path.last.blockId;
     }
@@ -2924,26 +2966,14 @@ final class MarkdownController extends ChangeNotifier {
     double fraction,
   ) {
     final _SplitRows? split = _splitOf(block);
-    final MarkdownOptions options = _document.options;
-    final int? count =
-        split?.count ?? splitRowCountOf(block, fallbackOptions: options);
+    final int? count = split?.count ?? _hostFreeRowsOf(block)?.count;
     if (count == null) {
       return (row: null, fraction: fraction);
     }
     int? given;
     final String? id = place.itemId;
     if (id != null) {
-      if (split != null) {
-        given = split.rowInBlockOf(id);
-      } else {
-        final int at = rowChildrenOf(
-          block,
-          fallbackOptions: options,
-        )!.indexWhere((MarkdownBlockNode child) => child.blockId == id);
-        if (at >= 0) {
-          given = at;
-        }
-      }
+      given = (split ?? _hostFreeRowsOf(block))!.rowInBlockOf(id);
     }
     final int? index = place.itemIndex;
     if (given == null && index != null) {
@@ -4054,16 +4084,19 @@ final class MarkdownController extends ChangeNotifier {
     if (nestedId != null && _nestedPathOf(block, nestedId) == null) {
       return false;
     }
-    final List<MarkdownBlockNode>? rows = rowChildrenOf(
+    final List<MarkdownBlockNode>? children = rowChildrenOf(
       block,
       fallbackOptions: _document.options,
     );
-    if (rows != null) {
+    if (children != null) {
+      final _SplitRows? rows = _hostFreeRowsOf(block);
       if (itemId != null) {
-        return rows.any((MarkdownBlockNode row) => row.blockId == itemId);
+        return rows != null
+            ? rows.rowInBlockOf(itemId) != null
+            : children.any((MarkdownBlockNode c) => c.blockId == itemId);
       }
       if (itemIndex != null) {
-        return itemIndex < rows.length;
+        return itemIndex < (rows?.count ?? children.length);
       }
     }
     return true;
@@ -5342,7 +5375,7 @@ final class _SplitRows {
       return null;
     }
     final MarkdownRowDescriptor descriptor = table.rows[row];
-    return descriptor.path.last.blockId == id ? descriptor.rowInBlock : null;
+    return descriptor.builds(id) ? descriptor.rowInBlock : null;
   }
 
   /// The deepest row of the block that [path], which starts at the block,

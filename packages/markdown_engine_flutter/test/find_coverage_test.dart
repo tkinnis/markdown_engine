@@ -896,8 +896,8 @@ void main() {
         Widget buildItemHost(MarkdownBuilderDelegates delegates) => _app(
           Builder(
             builder: (BuildContext context) => MarkdownContainerItemWidget(
-              list: list,
-              item: list.items.first,
+              topBlock: list,
+              rowBlock: list.items.first,
               itemIndex: 0,
               renderContext: MarkdownBlockRenderContext(
                 theme: _theme(context),

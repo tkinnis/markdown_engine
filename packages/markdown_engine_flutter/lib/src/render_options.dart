@@ -96,10 +96,21 @@ final class MarkdownRenderOptions {
   /// jumps, nested jumps, `initialPlace` and find reveal reach an item that is
   /// not built by building it.
   ///
-  /// Ignored by non-scrolling views and by streaming views. A list nested in
-  /// another block is built whole inside its row.
+  /// It also builds a long HTML container row by row: a `<div>` (an
+  /// `AlignedBlockNode`) or an HTML block resolved when its document was
+  /// parsed, whose children give at least [virtualizedListMinItems] rows,
+  /// builds each child as its own row, and a long list or container among
+  /// those children splits the same way, at any depth. Each row sits where
+  /// the container built whole puts it, and a reading place inside it names
+  /// its row. Blocks inside one HTML `<a>` stay one row, so the link keeps
+  /// one target.
   ///
-  /// Defaults to `true`; pass `false` to build every list whole.
+  /// Ignored by non-scrolling views and by streaming views. A list or
+  /// container nested in a list item, a quote or any block other than these
+  /// containers is built whole inside its row.
+  ///
+  /// Defaults to `true`; pass `false` to build every list and container
+  /// whole.
   final bool virtualizeContainerItems;
 
   /// Whether a scrollable view keeps its scroll offset pinned to

@@ -1,11 +1,22 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
+import 'package:markdown_engine_flutter/src/block_anchor_registry.dart'
+    show MarkdownRowDecorationAnchor;
+import 'package:markdown_engine_flutter/src/block_renderer.dart'
+    show MarkdownBlockLinkTarget, MarkdownContainerItemWidget;
 import 'package:markdown_engine_flutter/src/container_rows.dart'
-    show MarkdownRowDescriptor, MarkdownRowTable, rowTableOf;
+    show MarkdownRowDescriptor, MarkdownRowTable, rowChildrenOf, rowTableOf;
 import 'package:markdown_engine_flutter/src/controller.dart'
     show debugControllerRowTables;
+import 'package:markdown_engine_flutter/src/fast_text.dart'
+    show FastMarkdownText, MarkdownTextLeaf;
+import 'package:markdown_engine_flutter/src/inline_renderer.dart'
+    show MarkdownAnchorTarget;
+import 'package:markdown_engine_flutter/src/list_bullet.dart'
+    show MarkdownListBullet, RenderMarkdownListBullet;
 
 const MarkdownEngine _engine = MarkdownEngine();
 
@@ -45,6 +56,221 @@ void _expectUnsplit(MarkdownRowDescriptor row, MarkdownBlockNode block) {
   expect(row.listItemIndex, isNull);
   expect(row.trailingNotices, isEmpty);
 }
+
+const MarkdownRenderOptions _rowsOn = MarkdownRenderOptions(
+  virtualizeContainerItems: true,
+);
+const MarkdownRenderOptions _rowsOff = MarkdownRenderOptions(
+  virtualizeContainerItems: false,
+);
+
+/// [count] `<p>` elements, one per line, reading `para k` unless [body]
+/// gives the paragraph's inner HTML.
+String _paras(int count, {String Function(int k)? body}) => <String>[
+  for (int k = 0; k < count; k++)
+    '<p>${body != null ? body(k) : 'para $k'}</p>',
+].join('\n');
+
+/// [count] `<li>` elements, one per line, reading `item k` unless [body]
+/// gives the item's inner HTML.
+String _lis(int count, {String Function(int k)? body}) => <String>[
+  for (int k = 0; k < count; k++)
+    '<li>${body != null ? body(k) : 'item $k'}</li>',
+].join('\n');
+
+/// The resolved container of a document whose one block is an HTML block
+/// resolving to one block.
+AlignedBlockNode _divOf(MarkdownDocument doc) =>
+    (doc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+        as AlignedBlockNode;
+
+Future<({MarkdownController controller, ScrollController scroll})> _pumpView(
+  WidgetTester tester,
+  MarkdownDocument doc, {
+  MarkdownRenderOptions options = _rowsOn,
+  double height = 300.0,
+  MarkdownThemeData? theme,
+  MarkdownBuilderDelegates delegates = const MarkdownBuilderDelegates(),
+  MarkdownBlockDecorations? decorations,
+  Color? backdrop,
+  MarkdownController? controller,
+  ScrollController? scroll,
+}) async {
+  final MarkdownController c = controller ?? MarkdownController();
+  final ScrollController s = scroll ?? ScrollController();
+  if (controller == null) {
+    addTearDown(c.dispose);
+  }
+  if (scroll == null) {
+    addTearDown(s.dispose);
+  }
+  final Widget view = MarkdownView.document(
+    document: doc,
+    controller: c,
+    scrollController: s,
+    renderOptions: options,
+    theme: theme,
+    delegates: delegates,
+    blockDecorations: decorations,
+  );
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: Align(
+          alignment: Alignment.topLeft,
+          child: SizedBox(
+            width: 600,
+            height: height,
+            child: backdrop == null
+                ? view
+                : DecoratedBox(
+                    decoration: BoxDecoration(color: backdrop),
+                    child: view,
+                  ),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pump();
+  return (controller: c, scroll: s);
+}
+
+/// The mounted content leaves whose text is exactly [text].
+List<MarkdownTextLeaf> _leavesReading(WidgetTester tester, String text) =>
+    <MarkdownTextLeaf>[
+      for (final RenderObject ro
+          in Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+        if (ro case final MarkdownTextLeaf leaf
+            when leaf.isContentLeaf && leaf.leafText == text)
+          leaf,
+    ];
+
+/// The one mounted content leaf reading [text], or `null` when none is
+/// mounted.
+MarkdownTextLeaf? _leafReading(WidgetTester tester, String text) {
+  final List<MarkdownTextLeaf> leaves = _leavesReading(tester, text);
+  expect(leaves.length, lessThanOrEqualTo(1), reason: 'one leaf reads $text');
+  return leaves.isEmpty ? null : leaves.single;
+}
+
+/// Mounted content leaves whose text starts with [prefix].
+int _mountedLeaves(WidgetTester tester, String prefix) => <MarkdownTextLeaf>[
+  for (final RenderObject ro
+      in Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+    if (ro case final MarkdownTextLeaf leaf
+        when leaf.isContentLeaf && leaf.leafText.startsWith(prefix))
+      leaf,
+].length;
+
+/// [box]'s rectangle with its top as a scroll offset of the view and its
+/// left edge in global coordinates.
+Rect _contentRect(RenderBox box) => Rect.fromLTWH(
+  box.localToGlobal(Offset.zero).dx,
+  RenderAbstractViewport.of(box).getOffsetToReveal(box, 0.0).offset,
+  box.size.width,
+  box.size.height,
+);
+
+/// Scroll offset at which the leaf reading [text] starts.
+double _topOf(WidgetTester tester, String text) =>
+    _contentRect(_leafReading(tester, text)!.leafBox).top;
+
+/// Scrolls [scroll] down from the top in short steps and records the
+/// rectangle of each leaf in [texts] the first time it is mounted.
+Future<Map<String, Rect>> _collectRects(
+  WidgetTester tester,
+  ScrollController scroll,
+  List<String> texts,
+) async {
+  final Map<String, Rect> rects = <String, Rect>{};
+  scroll.jumpTo(0);
+  await tester.pump();
+  for (int i = 0; i < 400; i++) {
+    for (final String t in texts) {
+      if (rects.containsKey(t)) {
+        continue;
+      }
+      final MarkdownTextLeaf? leaf = _leafReading(tester, t);
+      if (leaf != null) {
+        rects[t] = _contentRect(leaf.leafBox);
+      }
+    }
+    if (rects.length == texts.length ||
+        scroll.position.pixels >= scroll.position.maxScrollExtent) {
+      break;
+    }
+    scroll.jumpTo(
+      (scroll.position.pixels + 100).clamp(
+        0.0,
+        scroll.position.maxScrollExtent,
+      ),
+    );
+    await tester.pump();
+  }
+  return rects;
+}
+
+/// Scrolls [scroll] down from the top until the leaf reading [text] is
+/// mounted, then puts its top [into] pixels above the viewport top.
+Future<double> _scrollLeafToTop(
+  WidgetTester tester,
+  ScrollController scroll,
+  String text, {
+  double into = 2.0,
+}) async {
+  scroll.jumpTo(0);
+  await tester.pump();
+  for (int i = 0; i < 400 && _leafReading(tester, text) == null; i++) {
+    scroll.jumpTo(
+      (scroll.position.pixels + 150).clamp(
+        0.0,
+        scroll.position.maxScrollExtent,
+      ),
+    );
+    await tester.pump();
+  }
+  final double top = _topOf(tester, text);
+  scroll.jumpTo(top + into);
+  await tester.pump();
+  await tester.pump();
+  return scroll.position.pixels;
+}
+
+/// Rectangles of the mounted list bullets, keyed by the text of the item
+/// leaf beside each, read at the view's present offset.
+Map<String, Rect> _bulletsBeside(WidgetTester tester, String prefix) {
+  final List<RenderMarkdownListBullet> bullets = tester
+      .renderObjectList<RenderMarkdownListBullet>(
+        find.byType(MarkdownListBullet, skipOffstage: false),
+      )
+      .toList();
+  final List<MarkdownTextLeaf> leaves = <MarkdownTextLeaf>[
+    for (final RenderObject ro
+        in Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+      if (ro case final MarkdownTextLeaf leaf
+          when leaf.isContentLeaf && leaf.leafText.startsWith(prefix))
+        leaf,
+  ];
+  final Map<String, Rect> out = <String, Rect>{};
+  for (final MarkdownTextLeaf leaf in leaves) {
+    final Rect at = _contentRect(leaf.leafBox);
+    for (final RenderMarkdownListBullet bullet in bullets) {
+      final Rect b = _contentRect(bullet);
+      if (b.top >= at.top - 1 && b.top < at.bottom) {
+        out[leaf.leafText] = b;
+      }
+    }
+  }
+  return out;
+}
+
+/// The resolved container of the HTML block at [index] of [doc].
+AlignedBlockNode _divOfAt(MarkdownDocument doc, int index) =>
+    (doc.blocks[index] as HtmlBlockNode).resolvedBlocks.single
+        as AlignedBlockNode;
+
+void _noPaint(Canvas canvas, MarkdownBlockDecorationDetails details) {}
 
 void main() {
   group('row table', () {
@@ -262,6 +488,854 @@ void main() {
         table.rows.any((MarkdownRowDescriptor row) => row.hostsFloats),
         isFalse,
       );
+    });
+  });
+
+  group('split containers', () {
+    // Mutation: `rowChildrenOf` ignores aligned blocks (the div is one row
+    // and every paragraph is built).
+    testWidgets('a long right-to-left div builds only its visible children, '
+        'each where the whole column puts it', (WidgetTester tester) async {
+      final MarkdownDocument doc = _github(
+        '<div dir="rtl">\n${_paras(40)}\n</div>\n',
+      );
+      final List<String> texts = <String>[
+        for (int k = 0; k < 40; k++) 'para $k',
+      ];
+      final ({MarkdownController controller, ScrollController scroll}) whole =
+          await _pumpView(tester, doc, options: _rowsOff);
+      expect(_mountedLeaves(tester, 'para '), 40);
+      final Map<String, Rect> wholeRects = await _collectRects(
+        tester,
+        whole.scroll,
+        texts,
+      );
+      final double wholeExtent = whole.scroll.position.maxScrollExtent;
+      await tester.pumpWidget(const SizedBox.shrink());
+      final ({MarkdownController controller, ScrollController scroll}) rows =
+          await _pumpView(tester, doc);
+      expect(_mountedLeaves(tester, 'para '), inExclusiveRange(1, 40));
+      expect(
+        debugControllerRowTables(rows.controller).single.rows,
+        hasLength(40),
+      );
+      final Map<String, Rect> rowRects = await _collectRects(
+        tester,
+        rows.scroll,
+        texts,
+      );
+      expect(rowRects.keys, unorderedEquals(texts));
+      for (final String t in texts) {
+        final Rect a = rowRects[t]!;
+        final Rect b = wholeRects[t]!;
+        expect(a.left, closeTo(b.left, 0.01), reason: t);
+        expect(a.top, closeTo(b.top, 0.01), reason: t);
+        expect(a.size, b.size, reason: t);
+      }
+      expect(rows.scroll.position.maxScrollExtent, closeTo(wholeExtent, 0.5));
+    });
+
+    // Mutation: a list inside a split container stays one row (every item
+    // is built).
+    testWidgets('a long list inside a div builds only its visible items, '
+        'with the markers of the list outside the div', (
+      WidgetTester tester,
+    ) async {
+      final MarkdownDocument wrapped = _github(
+        '<div>\n<ul>\n${_lis(300)}\n</ul>\n</div>\n',
+      );
+      final MarkdownDocument bare = _github('<ul>\n${_lis(300)}\n</ul>\n');
+      final ({MarkdownController controller, ScrollController scroll}) a =
+          await _pumpView(tester, bare);
+      a.scroll.jumpTo(1500);
+      await tester.pump();
+      await tester.pump();
+      final Map<String, Rect> bareBullets = _bulletsBeside(tester, 'item ');
+      await tester.pumpWidget(const SizedBox.shrink());
+      final ({MarkdownController controller, ScrollController scroll}) b =
+          await _pumpView(tester, wrapped);
+      expect(_mountedLeaves(tester, 'item '), inExclusiveRange(1, 60));
+      b.scroll.jumpTo(1500);
+      await tester.pump();
+      await tester.pump();
+      expect(_mountedLeaves(tester, 'item '), inExclusiveRange(1, 60));
+      final Map<String, Rect> wrappedBullets = _bulletsBeside(tester, 'item ');
+      expect(wrappedBullets, isNotEmpty);
+      expect(wrappedBullets.keys, unorderedEquals(bareBullets.keys));
+      for (final String k in wrappedBullets.keys) {
+        expect(wrappedBullets[k], bareBullets[k], reason: k);
+      }
+    });
+
+    // Mutations: `_measureVirtualList` returns `null` for a block that is
+    // not a list; `_resolvePlaceWithItems` ignores `itemId` outside lists.
+    testWidgets('a reading place in a split div names its paragraph and '
+        'restores to the same offset', (WidgetTester tester) async {
+      final MarkdownDocument doc = _github('<div>\n${_paras(40)}\n</div>\n');
+      final AlignedBlockNode div = _divOf(doc);
+      final ({MarkdownController controller, ScrollController scroll}) h =
+          await _pumpView(tester, doc);
+      final double offset = await _scrollLeafToTop(tester, h.scroll, 'para 30');
+      final MarkdownReadingPlace place = h.controller.readingPlace;
+      expect(place.blockId, doc.blocks.single.blockId);
+      expect(place.itemId, div.children[30].blockId);
+      expect(place.itemIndex, 30);
+      h.scroll.jumpTo(0);
+      await tester.pump();
+      await tester.pump();
+      expect(h.controller.readingPlace.itemIndex, isNot(30));
+      final Future<bool> jumped = h.controller.jumpToPlace(place);
+      await tester.pumpAndSettle();
+      expect(await jumped, isTrue);
+      expect(h.scroll.position.pixels, closeTo(offset, 1.0));
+      expect(h.controller.readingPlace.itemId, div.children[30].blockId);
+    });
+
+    // Mutation: keep the two-entry `[block, item]` path (the row of item
+    // 250 is not found below the div).
+    testWidgets('a line in item 250 of a list in a div maps to that item '
+        'and back', (WidgetTester tester) async {
+      final MarkdownDocument doc = _github(
+        '<div>\n<ul>\n${_lis(300)}\n</ul>\n</div>\n',
+      );
+      final ListNode list = _divOf(doc).children.single as ListNode;
+      final ListItemNode item = list.items[250];
+      final ({MarkdownController controller, ScrollController scroll}) h =
+          await _pumpView(tester, doc);
+      final MarkdownRowTable table = debugControllerRowTables(h.controller)
+          .single;
+      final MarkdownRowDescriptor row =
+          table.rows[table.rowOfId(item.blockId)!];
+      expect(row.path, hasLength(4));
+      expect(row.path.last, same(item));
+      expect(row.rowInBlock, 250);
+      expect(row.listItemIndex, 250);
+      final MarkdownReadingPlace place = MarkdownReadingPlace(
+        blockIndex: 0,
+        blockId: doc.blocks.single.blockId,
+        itemId: item.blockId,
+        itemIndex: 250,
+      );
+      expect(h.controller.lineOfPlace(place), item.span.startLine);
+      final Future<bool> moved = h.controller.scrollToLine(
+        item.span.startLine,
+        duration: Duration.zero,
+      );
+      await tester.pumpAndSettle();
+      expect(await moved, isTrue);
+      expect(h.controller.readingPlace.itemId, item.blockId);
+      expect(h.controller.readingPlace.itemIndex, 250);
+      expect(_leafReading(tester, 'item 250'), isNotNull);
+    });
+
+    // Mutations (each alone): keep `path.length <= (itemIndex == null ? 1 :
+    // 2)` in `scrollToLine`; keep `containerDepth = 2`; keep
+    // `containerDepth == 2 ? wantItem : null`; keep the depth-2 check in
+    // `_resolvePlaceWithItems`.
+    testWidgets('a line jump that aligns nested blocks puts a heading in '
+        'item 250 of a list in a div at the top, and its place restores', (
+      WidgetTester tester,
+    ) async {
+      final MarkdownDocument doc = _github(
+        '<div>\n<ul>\n${_lis(300, body: (int k) => k == 250 ? '<p>lead 250</p>\n<p>more 250</p>\n<h3>Deep heading</h3>\n<p>after 250</p>' : 'item $k')}\n</ul>\n</div>\n',
+      );
+      final ListNode list = _divOf(doc).children.single as ListNode;
+      final ListItemNode item = list.items[250];
+      final HeadingNode heading = item.children.whereType<HeadingNode>().single;
+      final ({MarkdownController controller, ScrollController scroll}) h =
+          await _pumpView(
+            tester,
+            doc,
+            options: const MarkdownRenderOptions(
+              virtualizeContainerItems: true,
+              alignNestedBlocks: true,
+            ),
+          );
+      final Future<bool> moved = h.controller.scrollToLine(
+        heading.span.startLine,
+        duration: Duration.zero,
+      );
+      await tester.pumpAndSettle();
+      expect(await moved, isTrue);
+      final double top = _topOf(tester, 'Deep heading');
+      expect(h.scroll.position.pixels, closeTo(top, 1.0));
+      final MarkdownReadingPlace place = h.controller.readingPlace;
+      expect(place.nestedBlockId, heading.blockId);
+      expect(place.itemId, item.blockId);
+      expect(place.itemIndex, 250);
+      final double at = h.scroll.position.pixels;
+      h.scroll.jumpTo(0);
+      await tester.pump();
+      await tester.pump();
+      final Future<bool> back = h.controller.jumpToPlace(place);
+      await tester.pumpAndSettle();
+      expect(await back, isTrue);
+      expect(h.scroll.position.pixels, closeTo(at, 1.0));
+      expect(h.controller.readingPlace.nestedBlockId, heading.blockId);
+    });
+
+    // Mutation: keep the depth-2 check in `_resolvePlaceWithItems` (a place
+    // whose nested block is its row's own block keeps that nested block).
+    testWidgets('a line jump that aligns nested blocks to a paragraph row of '
+        'a split div names the row and no nested block', (
+      WidgetTester tester,
+    ) async {
+      final MarkdownDocument doc = _github('<div>\n${_paras(40)}\n</div>\n');
+      final MarkdownBlockNode para = _divOf(doc).children[30];
+      final ({MarkdownController controller, ScrollController scroll}) h =
+          await _pumpView(
+            tester,
+            doc,
+            options: const MarkdownRenderOptions(
+              virtualizeContainerItems: true,
+              alignNestedBlocks: true,
+            ),
+          );
+      expect(doc.blockPathAtLine(para.span.startLine), hasLength(3));
+      final Future<bool> moved = h.controller.scrollToLine(
+        para.span.startLine,
+        duration: Duration.zero,
+      );
+      await tester.pumpAndSettle();
+      expect(await moved, isTrue);
+      expect(h.controller.readingPlace.itemId, para.blockId);
+      expect(h.controller.readingPlace.itemIndex, 30);
+      expect(h.controller.readingPlace.nestedBlockId, isNull);
+      final double at = h.scroll.position.pixels;
+      h.scroll.jumpTo(0);
+      await tester.pump();
+      await tester.pump();
+      final Future<bool> back = h.controller.jumpToPlace(
+        MarkdownReadingPlace(
+          blockIndex: 0,
+          blockId: doc.blocks.single.blockId,
+          itemId: para.blockId,
+          itemIndex: 30,
+          nestedBlockId: para.blockId,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(await back, isTrue);
+      expect(h.scroll.position.pixels, closeTo(at, 1.0));
+      expect(h.controller.readingPlace.itemId, para.blockId);
+      expect(h.controller.readingPlace.nestedBlockId, isNull);
+    });
+
+    // Mutation: mount only list rows (the anchor's row is never built).
+    testWidgets('an anchor on paragraph 35 of an unmounted split div is '
+        'mounted and revealed', (WidgetTester tester) async {
+      final MarkdownDocument doc = _github(
+        'intro\n\n<div>\n${_paras(40, body: (int k) => k == 35 ? 'para $k <a id="p35"></a>' : 'para $k')}\n</div>\n',
+      );
+      final ({MarkdownController controller, ScrollController scroll}) h =
+          await _pumpView(tester, doc);
+      expect(_leafReading(tester, 'para 35'), isNull);
+      final Future<bool> moved = h.controller.scrollToAnchor(
+        'p35',
+        duration: Duration.zero,
+      );
+      await tester.pumpAndSettle();
+      expect(await moved, isTrue);
+      final MarkdownTextLeaf? leaf = _leafReading(tester, 'para 35');
+      expect(leaf, isNotNull);
+      final double top = _contentRect(leaf!.leafBox).top;
+      expect(top, greaterThanOrEqualTo(h.scroll.position.pixels - 1));
+      expect(top, lessThan(h.scroll.position.pixels + 300));
+      expect(
+        h.controller.readingPlace.itemId,
+        _divOfAt(doc, 1).children[35].blockId,
+      );
+    });
+
+    // Mutations: `_leafGroupsOf` falls back to one context (the match in
+    // row 38 is not shown); `revealMatch` looks only for `ListItemNode`
+    // (the jump names no row).
+    testWidgets('find paints matches in two rows of a split div and reveals '
+        'the one in row 38', (WidgetTester tester) async {
+      final MarkdownDocument doc = _github(
+        '<div>\n${_paras(40, body: (int k) => k == 2 || k == 38 ? 'para $k needle' : 'para $k')}\n</div>\n',
+      );
+      final AlignedBlockNode div = _divOf(doc);
+      final ({MarkdownController controller, ScrollController scroll}) h =
+          await _pumpView(tester, doc);
+      final List<MarkdownTextMatch> matches = h.controller.find('needle');
+      expect(matches, hasLength(2));
+      h.controller.setHighlights(matches);
+      await tester.pump();
+      await tester.pump();
+      final MarkdownTextLeaf two = _leafReading(tester, 'para 2 needle')!;
+      final int at2 = two.leafText.indexOf('needle');
+      expect(two.debugFindFillAt(at2), isNotNull);
+      final Future<MarkdownRevealResult> shown = h.controller.revealMatch(
+        matches[1],
+        duration: Duration.zero,
+      );
+      await tester.pumpAndSettle();
+      expect(await shown, MarkdownRevealResult.matchShown);
+      expect(h.controller.readingPlace.itemId, div.children[38].blockId);
+      final MarkdownTextLeaf last = _leafReading(tester, 'para 38 needle')!;
+      expect(last.debugFindFillAt(last.leafText.indexOf('needle')), isNotNull);
+    });
+
+    // Mutation: cast the block to `ListNode` in the decorating row builder.
+    testWidgets('decorations build on every row of a split div with the '
+        'row position and count', (WidgetTester tester) async {
+      final MarkdownDocument doc = _github('<div>\n${_paras(40)}\n</div>\n');
+      final AlignedBlockNode div = _divOf(doc);
+      final ValueNotifier<Set<String>> ids = ValueNotifier<Set<String>>(
+        <String>{div.children[1].blockId},
+      );
+      addTearDown(ids.dispose);
+      await _pumpView(
+        tester,
+        doc,
+        decorations: MarkdownBlockDecorations(blockIds: ids, painter: _noPaint),
+      );
+      expect(tester.takeException(), isNull);
+      final List<MarkdownRowDecorationAnchor> anchors = tester
+          .widgetList<MarkdownRowDecorationAnchor>(
+            find.byType(MarkdownRowDecorationAnchor),
+          )
+          .toList();
+      expect(anchors.length, greaterThan(1));
+      for (final MarkdownRowDecorationAnchor anchor in anchors) {
+        expect(anchor.blockId, doc.blocks.single.blockId);
+        expect(anchor.itemCount, 40);
+      }
+      expect(
+        anchors.map((MarkdownRowDecorationAnchor a) => a.itemIndex).toList(),
+        <int>[for (int k = 0; k < anchors.length; k++) k],
+      );
+    });
+
+    // Mutation: split synthetic nodes (forty rows under the GitHub
+    // options).
+    test('a synthetic HTML block is one row under any fallback options', () {
+      const HtmlBlockNode synthetic = HtmlBlockNode(
+        blockId: 'synthetic',
+        literal:
+            '<div>\n<p>p0</p>\n<p>p1</p>\n<p>p2</p>\n<p>p3</p>\n<p>p4</p>\n'
+            '<p>p5</p>\n<p>p6</p>\n<p>p7</p>\n<p>p8</p>\n<p>p9</p>\n'
+            '<p>p10</p>\n<p>p11</p>\n<p>p12</p>\n<p>p13</p>\n<p>p14</p>\n'
+            '<p>p15</p>\n<p>p16</p>\n<p>p17</p>\n</div>\n',
+      );
+      for (final MarkdownOptions options in <MarkdownOptions>[
+        const MarkdownOptions.github(),
+        const MarkdownOptions(),
+      ]) {
+        final MarkdownRowTable table = rowTableOf(
+          <MarkdownBlockNode>[synthetic],
+          fallbackOptions: options,
+          virtualizeContainerItems: true,
+        );
+        expect(table.rows, hasLength(1));
+        _expectUnsplit(table.rows.single, synthetic);
+      }
+    });
+
+    // Mutations: split it into zero rows (the run has no row children
+    // list of its own); fill `trailingNotices` from the row's own block.
+    test('a resolved run with no blocks that reports its rest is one row '
+        'with no trailing notice', () {
+      final MarkdownDocument doc = _github(
+        '<div>\n<p>a</p>\n</div>\n',
+        budgets: const MarkdownBudgets(maxHtmlBlocks: 0),
+      );
+      final HtmlBlockNode run = doc.blocks.single as HtmlBlockNode;
+      expect(run.resolvedBlocks, isEmpty);
+      expect(run.omissions, isNotEmpty);
+      expect(
+        rowChildrenOf(run, fallbackOptions: const MarkdownOptions.github()),
+        isNull,
+      );
+      final MarkdownRowTable table = _table(doc.blocks);
+      expect(table.rows, hasLength(1));
+      _expectUnsplit(table.rows.single, run);
+    });
+
+    // Mutations: list the notices outermost first; take only the first
+    // split ancestor's notices.
+    test('the last row of a split div holds the run\'s rest, after the '
+        'notice of the split list it ends', () {
+      final MarkdownDocument cut = _github(
+        '<div>\n${_paras(40)}\n</div>\n',
+        budgets: const MarkdownBudgets(maxHtmlBlocks: 30),
+      );
+      final AlignedBlockNode div = _divOf(cut);
+      expect(div.omissions, hasLength(1));
+      expect(div.omissions.single.kind, MarkdownOmissionKind.htmlBlockRest);
+      final MarkdownRowTable table = _table(cut.blocks);
+      expect(table.rows, hasLength(div.children.length));
+      for (int r = 0; r < table.rows.length - 1; r++) {
+        expect(table.rows[r].trailingNotices, isEmpty, reason: 'row $r');
+      }
+      expect(table.rows.last.trailingNotices, div.omissions);
+
+      final MarkdownDocument listCut = _github(
+        '<div>\n<p>intro</p>\n<ul>\n${_lis(40)}\n</ul>\n</div>\n'
+        '<p>after</p><p>more</p><p>x</p>\n',
+        budgets: const MarkdownBudgets(maxHtmlListItems: 20, maxHtmlBlocks: 43),
+      );
+      final AlignedBlockNode outer = _divOf(listCut);
+      final ListNode list = outer.children.last as ListNode;
+      expect(list.items, hasLength(20));
+      expect(list.omissions.single.kind, MarkdownOmissionKind.htmlListItems);
+      expect(outer.omissions.single.kind, MarkdownOmissionKind.htmlBlockRest);
+      final MarkdownRowTable listTable = _table(listCut.blocks);
+      expect(listTable.rows, hasLength(21));
+      for (int r = 0; r < 20; r++) {
+        expect(listTable.rows[r].trailingNotices, isEmpty, reason: 'row $r');
+      }
+      expect(listTable.rows.last.path.last, same(list.items.last));
+      expect(listTable.rows.last.trailingNotices, <MarkdownOmission>[
+        ...list.omissions,
+        ...outer.omissions,
+      ]);
+    });
+
+    // Mutation: always leave the HTML block's rest out of its closing
+    // notices (the arm that lists the rest when its last resolved block does
+    // not carry it).
+    test('a split HTML block whose last resolved block does not carry the '
+        'rest lists it on its last row', () {
+      const MarkdownOptions plain = MarkdownOptions(
+        budgets: MarkdownBudgets(maxHtmlBlocks: 30),
+      );
+      final MarkdownDocument doc = _engine.parse(
+        '${_paras(40)}\n',
+        options: plain,
+      );
+      final HtmlBlockNode run = doc.blocks.single as HtmlBlockNode;
+      expect(run.omissions, isNotEmpty);
+      expect(run.resolvedBlocks.last.omissions, isEmpty);
+      final MarkdownRowTable table = rowTableOf(
+        doc.blocks,
+        fallbackOptions: plain,
+        virtualizeContainerItems: true,
+      );
+      expect(table.rows, hasLength(30));
+      for (int r = 0; r < table.rows.length - 1; r++) {
+        expect(table.rows[r].trailingNotices, isEmpty, reason: 'row $r');
+      }
+      expect(table.rows.last.trailingNotices, run.omissions);
+
+      const MarkdownOptions github = MarkdownOptions.github(
+        budgets: MarkdownBudgets(maxHtmlBlocks: 30),
+      );
+      final MarkdownDocument carried = _engine.parse(
+        '${_paras(40)}\n',
+        options: github,
+      );
+      final MarkdownRowTable carriedTable = rowTableOf(
+        carried.blocks,
+        fallbackOptions: github,
+        virtualizeContainerItems: true,
+      );
+      expect(carriedTable.rows, hasLength(30));
+      for (final MarkdownRowDescriptor row in carriedTable.rows) {
+        expect(row.trailingNotices, isEmpty);
+      }
+    });
+
+    // Mutations: index `document.blocks` (the frontmatter moves the row by
+    // one); mark the div's first row.
+    testWidgets('a float in paragraph 3 of a split div marks that row '
+        'alone, counted over visible rows', (WidgetTester tester) async {
+      final MarkdownDocument doc = _github(
+        '---\ntitle: rows\n---\n\n<div>\n${_paras(40, body: (int k) => k == 3 ? 'para 3 <img src="a.png" align="left" alt="f">' : 'para $k')}\n</div>\n',
+      );
+      expect(doc.blocks.first, isA<FrontmatterNode>());
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 600,
+              height: 300,
+              child: MarkdownView.document(
+                document: doc,
+                controller: controller,
+                showFrontmatter: false,
+                renderOptions: _rowsOn,
+              ),
+            ),
+          ),
+        ),
+      );
+      final MarkdownRowTable table = debugControllerRowTables(controller)
+          .single;
+      expect(table.rows, hasLength(40));
+      expect(table.floatHostRows, <int>[3]);
+    });
+
+    // Mutations: pass `rowInBlock` to `buildMarkdownListItemRow` (the
+    // numbering shifts and the last rows throw); register mounted item
+    // contexts by `listItemIndex` (the two lists collide); build every
+    // row that is not a list item through `buildBlock` of the top block.
+    testWidgets('a div holding a paragraph and three lists numbers its rows '
+        'across the lists and each list by its own items', (
+      WidgetTester tester,
+    ) async {
+      String items(String tag, String name) =>
+          '<$tag>\n${_lis(20, body: (int k) => '$name $k')}\n</$tag>';
+      final MarkdownDocument doc = _github(
+        '<div>\n<p>intro</p>\n${items('ol', 'ord')}\n${items('ul', 'una')}\n'
+        '${items('ul', 'unb')}\n</div>\n',
+      );
+      final AlignedBlockNode div = _divOf(doc);
+      final ListNode second = div.children[3] as ListNode;
+      final ({MarkdownController controller, ScrollController scroll}) h =
+          await _pumpView(tester, doc);
+      final MarkdownRowTable table = debugControllerRowTables(h.controller)
+          .single;
+      expect(table.rows, hasLength(61));
+      final MarkdownRowDescriptor firstOrdered = table.rows[1];
+      expect(firstOrdered.rowInBlock, 1);
+      expect(firstOrdered.listItemIndex, 0);
+      expect(
+        find.byWidgetPredicate(
+          (Widget w) => w is FastMarkdownText && w.plainText == '1.',
+        ),
+        findsOneWidget,
+      );
+      expect(_leafReading(tester, 'ord 0'), isNotNull);
+      final double offset = await _scrollLeafToTop(tester, h.scroll, 'unb 5');
+      expect(_leafReading(tester, 'ord 0'), isNull);
+      expect(_leafReading(tester, 'una 0'), isNull);
+      final Map<ListNode, String> names = <ListNode, String>{
+        div.children[1] as ListNode: 'ord',
+        div.children[2] as ListNode: 'una',
+        second: 'unb',
+      };
+      int checked = 0;
+      for (final MarkdownContainerItemWidget row
+          in tester.widgetList<MarkdownContainerItemWidget>(
+            find.byType(MarkdownContainerItemWidget),
+          )) {
+        final MarkdownRowDescriptor d =
+            table.rows[table.rowOfId(row.rowBlock.blockId)!];
+        expect(row.itemIndex, d.rowInBlock);
+        final ListNode owner = d.path[d.path.length - 2] as ListNode;
+        expect(d.path.last, same(owner.items[d.listItemIndex!]));
+        expect(
+          _leafReading(tester, '${names[owner]} ${d.listItemIndex}'),
+          isNotNull,
+          reason: 'row ${d.rowInBlock}',
+        );
+        checked++;
+      }
+      expect(checked, greaterThan(3));
+      final MarkdownReadingPlace place = h.controller.readingPlace;
+      expect(place.itemId, second.items[5].blockId);
+      expect(place.itemIndex, 46);
+      h.scroll.jumpTo(0);
+      await tester.pump();
+      await tester.pump();
+      final Future<bool> back = h.controller.jumpToPlace(place);
+      await tester.pumpAndSettle();
+      expect(await back, isTrue);
+      expect(h.scroll.position.pixels, closeTo(offset, 1.0));
+    });
+
+    // Mutation: stop splitting below the top block (the inner div is one
+    // row and its paragraphs have no row).
+    testWidgets('a div inside a div splits into the inner paragraphs, whose '
+        'places restore', (WidgetTester tester) async {
+      final MarkdownDocument doc = _github(
+        '<div>\n<div>\n${_paras(40)}\n</div>\n</div>\n',
+      );
+      final AlignedBlockNode outer = _divOf(doc);
+      final AlignedBlockNode inner = outer.children.single as AlignedBlockNode;
+      final ({MarkdownController controller, ScrollController scroll}) h =
+          await _pumpView(tester, doc);
+      final MarkdownRowTable table = debugControllerRowTables(h.controller)
+          .single;
+      expect(table.rows, hasLength(40));
+      final MarkdownRowDescriptor row =
+          table.rows[table.rowOfId(inner.children[25].blockId)!];
+      expect(row.path, <MarkdownBlockNode>[
+        doc.blocks.single,
+        outer,
+        inner,
+        inner.children[25],
+      ]);
+      expect(row.rowInBlock, 25);
+      expect(table.rowOfId(inner.blockId), 0);
+      final double offset = await _scrollLeafToTop(tester, h.scroll, 'para 25');
+      final MarkdownReadingPlace place = h.controller.readingPlace;
+      expect(place.itemId, inner.children[25].blockId);
+      expect(place.itemIndex, 25);
+      h.scroll.jumpTo(0);
+      await tester.pump();
+      await tester.pump();
+      final Future<bool> back = h.controller.jumpToPlace(place);
+      await tester.pumpAndSettle();
+      expect(await back, isTrue);
+      expect(h.scroll.position.pixels, closeTo(offset, 1.0));
+    });
+
+    // Mutations: build rows without the ancestor's alignment twin (the
+    // rows start at the left); put the anchor on every row.
+    testWidgets('a centred div centres each row as its column does and '
+        'mounts its anchor on the first row only', (WidgetTester tester) async {
+      final MarkdownDocument doc = _github(
+        '<div align="center" id="box">\n${_paras(40)}\n</div>\n',
+      );
+      final List<String> texts = <String>[
+        for (int k = 0; k < 40; k++) 'para $k',
+      ];
+      final ({MarkdownController controller, ScrollController scroll}) whole =
+          await _pumpView(tester, doc, options: _rowsOff);
+      final Map<String, Rect> wholeRects = await _collectRects(
+        tester,
+        whole.scroll,
+        texts,
+      );
+      await tester.pumpWidget(const SizedBox.shrink());
+      final ({MarkdownController controller, ScrollController scroll}) rows =
+          await _pumpView(tester, doc);
+      int anchorsOf(String slug) => tester
+          .widgetList<MarkdownAnchorTarget>(
+            find.byType(MarkdownAnchorTarget, skipOffstage: false),
+          )
+          .where((MarkdownAnchorTarget t) => t.slugs.contains(slug))
+          .length;
+      expect(anchorsOf('box'), 1);
+      expect(
+        find.ancestor(
+          of: find.byWidgetPredicate(
+            (Widget w) => w is MarkdownAnchorTarget && w.slugs.contains('box'),
+          ),
+          matching: find.byType(MarkdownContainerItemWidget),
+        ),
+        findsOneWidget,
+      );
+      final Map<String, Rect> rowRects = await _collectRects(
+        tester,
+        rows.scroll,
+        texts,
+      );
+      for (final String t in texts) {
+        expect(rowRects[t]!.left, closeTo(wholeRects[t]!.left, 0.01));
+        expect(rowRects[t]!.top, closeTo(wholeRects[t]!.top, 0.01));
+        expect(rowRects[t]!.size, wholeRects[t]!.size, reason: t);
+      }
+      expect(wholeRects['para 0']!.left, greaterThan(100));
+      expect(anchorsOf('box'), 0);
+      final Future<bool> moved = rows.controller.scrollToAnchor(
+        'box',
+        duration: Duration.zero,
+      );
+      await tester.pumpAndSettle();
+      expect(await moved, isTrue);
+      expect(rows.scroll.position.pixels, closeTo(0, 1.0));
+      expect(anchorsOf('box'), 1);
+    });
+  });
+
+  group('facts the rows keep', () {
+    // Mutation: register the top block's context as every row's host (the
+    // walk from row 30 misses its host and the guard fires).
+    testWidgets('a match in row 30 of a split div reads the page under a '
+        'consumer fill', (WidgetTester tester) async {
+      const MarkdownThemeData theme = MarkdownThemeData.dark();
+      final MarkdownDocument doc = _github(
+        '<div>\n${_paras(40, body: (int k) => k == 30 ? 'para 30 needle' : 'para $k')}\n</div>\n',
+      );
+      final ({MarkdownController controller, ScrollController scroll}) h =
+          await _pumpView(
+            tester,
+            doc,
+            theme: theme,
+            backdrop: const Color(0xFFE2E8F0),
+          );
+      await _scrollLeafToTop(tester, h.scroll, 'para 30 needle');
+      h.controller.setHighlights(h.controller.find('needle'));
+      await tester.pump();
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      final MarkdownTextLeaf leaf = _leafReading(tester, 'para 30 needle')!;
+      final int start = leaf.leafText.indexOf('needle');
+      final Color want = markdownTextOnFill(
+        fill: theme.findMatchColor,
+        surface: theme.effectivePageBackground,
+      );
+      expect(want, const Color(0xFFFFFFFF));
+      for (int o = start; o < start + 'needle'.length; o++) {
+        expect(leaf.debugFindTextColorAt(o), want, reason: 'text at $o');
+      }
+    });
+
+    // Mutation: drop the theme report from the container row host (the
+    // match keeps the colour of the theme before).
+    testWidgets('a match in row 30 of a split div follows a change of the '
+        'page colour', (WidgetTester tester) async {
+      const Color paleFind = Color(0x40FFD700);
+      final MarkdownThemeData dark = const MarkdownThemeData.dark().copyWith(
+        pageBackground: const Color(0xFF0F172A),
+        findMatchColor: paleFind,
+      );
+      final MarkdownThemeData light = dark.copyWith(
+        pageBackground: const Color(0xFFFFFFFF),
+      );
+      final MarkdownDocument doc = _github(
+        '<div>\n${_paras(40, body: (int k) => k == 30 ? 'para 30 needle' : 'para $k')}\n</div>\n',
+      );
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      final ScrollController scroll = ScrollController();
+      addTearDown(scroll.dispose);
+      await _pumpView(
+        tester,
+        doc,
+        theme: dark,
+        controller: controller,
+        scroll: scroll,
+      );
+      await _scrollLeafToTop(tester, scroll, 'para 30 needle');
+      controller.setHighlights(controller.find('needle'));
+      await tester.pump();
+      await tester.pump();
+      Color textAt(MarkdownThemeData theme) => markdownTextOnFill(
+        fill: theme.findMatchColor,
+        surface: theme.effectivePageBackground,
+      );
+      expect(textAt(dark), isNot(textAt(light)));
+      MarkdownTextLeaf leaf = _leafReading(tester, 'para 30 needle')!;
+      int start = leaf.leafText.indexOf('needle');
+      expect(leaf.debugFindTextColorAt(start), textAt(dark));
+      await _pumpView(
+        tester,
+        doc,
+        theme: light,
+        controller: controller,
+        scroll: scroll,
+      );
+      await tester.pump();
+      leaf = _leafReading(tester, 'para 30 needle')!;
+      start = leaf.leafText.indexOf('needle');
+      expect(leaf.debugFindTextColorAt(start), textAt(light));
+    });
+
+    // Mutation: split inside the run (forty rows, forty link targets).
+    testWidgets('blocks inside one link are one row with one link target', (
+      WidgetTester tester,
+    ) async {
+      final MarkdownDocument doc = _github(
+        '<a href="https://example.com/u">\n${_paras(40)}\n</a>\n',
+      );
+      final HtmlBlockNode run = doc.blocks.single as HtmlBlockNode;
+      expect(run.resolvedBlocks, hasLength(40));
+      expect(_table(doc.blocks).rows, hasLength(1));
+      final ({MarkdownController controller, ScrollController scroll}) h =
+          await _pumpView(
+            tester,
+            doc,
+            delegates: MarkdownBuilderDelegates(
+              onTapLink: (String destination, String? title) {},
+            ),
+          );
+      expect(debugControllerRowTables(h.controller), isEmpty);
+      expect(
+        find.byType(MarkdownBlockLinkTarget, skipOffstage: false),
+        findsOneWidget,
+      );
+      final Finder inLink = find.descendant(
+        of: find.byType(MarkdownBlockLinkTarget, skipOffstage: false),
+        matching: find.byWidgetPredicate((Widget w) => true),
+        skipOffstage: false,
+      );
+      expect(inLink, findsWidgets);
+      expect(_mountedLeaves(tester, 'para '), 40);
+    });
+
+    // Mutation: `lastChildIndex` without `+ blocks.length - 1` (the run's
+    // row builds its first paragraph alone, and every later row sits
+    // higher than the unsplit column puts it).
+    testWidgets('a link around three paragraphs of a split div is one row '
+        'building all three where the whole column puts them', (
+      WidgetTester tester,
+    ) async {
+      final MarkdownDocument doc = _github(
+        '<div>\n${<String>[for (int k = 0; k < 40; k++) switch (k) {
+            10 => '<a href="https://example.com/u"><p>para 10</p>',
+            12 => '<p>para 12</p></a>',
+            _ => '<p>para $k</p>',
+          }].join('\n')}\n</div>\n',
+      );
+      final AlignedBlockNode div = _divOf(doc);
+      final MarkdownBuilderDelegates delegates = MarkdownBuilderDelegates(
+        onTapLink: (String destination, String? title) {},
+      );
+      final List<String> texts = <String>[
+        for (int k = 0; k < 40; k++) 'para $k',
+      ];
+      final MarkdownRowTable table = _table(doc.blocks);
+      expect(table.rows, hasLength(38));
+      expect(table.rows[10].blocks, <MarkdownBlockNode>[
+        div.children[10],
+        div.children[11],
+        div.children[12],
+      ]);
+      expect(table.rows[11].path.last, same(div.children[13]));
+
+      final ({MarkdownController controller, ScrollController scroll}) whole =
+          await _pumpView(tester, doc, options: _rowsOff, delegates: delegates);
+      final Map<String, Rect> wholeRects = await _collectRects(
+        tester,
+        whole.scroll,
+        texts,
+      );
+      final double wholeExtent = whole.scroll.position.maxScrollExtent;
+      await tester.pumpWidget(const SizedBox.shrink());
+
+      final ({MarkdownController controller, ScrollController scroll}) rows =
+          await _pumpView(tester, doc, delegates: delegates);
+      expect(
+        debugControllerRowTables(rows.controller).single.rows,
+        hasLength(38),
+      );
+      final Map<String, Rect> rowRects = await _collectRects(
+        tester,
+        rows.scroll,
+        texts,
+      );
+      expect(rowRects.keys, unorderedEquals(texts));
+      for (final String t in texts) {
+        final Rect a = rowRects[t]!;
+        final Rect b = wholeRects[t]!;
+        expect(a.left, closeTo(b.left, 0.01), reason: t);
+        expect(a.top, closeTo(b.top, 0.01), reason: t);
+        expect(a.size, b.size, reason: t);
+      }
+      expect(rows.scroll.position.maxScrollExtent, closeTo(wholeExtent, 0.5));
+
+      final List<MarkdownTextMatch> matches = rows.controller.find('para 11');
+      expect(matches, hasLength(1));
+      rows.scroll.jumpTo(0);
+      await tester.pump();
+      final Future<MarkdownRevealResult> shown = rows.controller.revealMatch(
+        matches.single,
+        duration: Duration.zero,
+      );
+      await tester.pumpAndSettle();
+      expect(await shown, MarkdownRevealResult.matchShown);
+      expect(rows.controller.readingPlace.itemIndex, 10);
+
+      final Finder target = find.byType(
+        MarkdownBlockLinkTarget,
+        skipOffstage: false,
+      );
+      expect(target, findsOneWidget);
+      final RenderObject targetBox = tester.renderObject(target);
+      for (final String t in <String>['para 10', 'para 11', 'para 12']) {
+        RenderObject? node = _leafReading(tester, t)!.leafBox;
+        while (node != null && !identical(node, targetBox)) {
+          node = node.parent;
+        }
+        expect(node, same(targetBox), reason: t);
+      }
     });
   });
 }

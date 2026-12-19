@@ -1,9 +1,9 @@
 import 'dart:async';
 import 'dart:math' as math;
-import 'dart:typed_data' show Int32List;
+import 'dart:typed_data' show Float64List, Int32List;
 
 import 'package:flutter/foundation.dart'
-    show ValueListenable, listEquals, precisionErrorTolerance;
+    show ValueListenable, immutable, listEquals, precisionErrorTolerance;
 import 'package:flutter/rendering.dart'
     show
         BoxHitTestResult,
@@ -896,12 +896,20 @@ final class _MarkdownTopLevelBlockWidgetState
   }
 }
 
+/// What one block above a split row gives the row's layout: a list's
+/// [MarkdownListRowPlan] or a container's [MarkdownContainerRowPlan].
+abstract interface class MarkdownRowPlanLink {
+  /// Whether [other] gives the rows under its block exactly the layout this
+  /// link gives.
+  bool sameLayoutAs(MarkdownRowPlanLink other);
+}
+
 /// Layout facts one list shares across all of its item rows.
 ///
 /// A virtualized list builds its items one at a time, so the facts
 /// [_buildList] computes once per list are computed once per plan instead and
 /// handed to every item through [buildMarkdownListItemRow].
-final class MarkdownListRowPlan {
+final class MarkdownListRowPlan implements MarkdownRowPlanLink {
   MarkdownListRowPlan._(
     this._perItemGaps, {
     required this.env,
@@ -1052,6 +1060,10 @@ final class MarkdownListRowPlan {
   /// or `null` otherwise.
   final String? headingRuleLastItemId;
 
+  @override
+  bool sameLayoutAs(MarkdownRowPlanLink other) =>
+      other is MarkdownListRowPlan && sameLayout(other);
+
   /// Whether [other] lays every item out exactly as this plan does.
   bool sameLayout(MarkdownListRowPlan other) {
     if (env != other.env ||
@@ -1197,12 +1209,13 @@ Widget buildMarkdownListItemRow(
   return _wrapNestedBlockScope(effectiveContext, item, built);
 }
 
-/// Builds the sliver row of one list item, avoiding stateful wrapper overhead
-/// when [MarkdownBlockRenderContext.blockController] is `null`.
+/// Builds one sliver row of a top-level block split into rows, avoiding
+/// stateful wrapper overhead when [MarkdownBlockRenderContext.blockController]
+/// is `null`.
 Widget buildContainerItemWidget({
   required Key key,
-  required ListNode list,
-  required ListItemNode item,
+  required MarkdownBlockNode topBlock,
+  required MarkdownBlockNode rowBlock,
   required int itemIndex,
   required MarkdownBlockRenderContext renderContext,
   required double bottomSpacing,
@@ -1212,8 +1225,8 @@ Widget buildContainerItemWidget({
   if (renderContext.blockController != null) {
     return MarkdownContainerItemWidget(
       key: key,
-      list: list,
-      item: item,
+      topBlock: topBlock,
+      rowBlock: rowBlock,
       itemIndex: itemIndex,
       renderContext: renderContext,
       bottomSpacing: bottomSpacing,
@@ -1234,15 +1247,16 @@ Widget buildContainerItemWidget({
   );
 }
 
-/// Sliver row of one item of a virtualized list, registering the list's
-/// [MarkdownBlockNode.blockId] and its own item position with
-/// [MarkdownController] while mounted.
+/// Sliver row of a top-level block split into rows (an item of a
+/// virtualized list, or a row of a split container at any depth),
+/// registering the top block's [MarkdownBlockNode.blockId] and the row's own
+/// position with [MarkdownController] while mounted.
 final class MarkdownContainerItemWidget extends StatefulWidget {
   /// Creates a [MarkdownContainerItemWidget].
   const MarkdownContainerItemWidget({
     super.key,
-    required this.list,
-    required this.item,
+    required this.topBlock,
+    required this.rowBlock,
     required this.itemIndex,
     required this.renderContext,
     required this.bottomSpacing,
@@ -1250,13 +1264,14 @@ final class MarkdownContainerItemWidget extends StatefulWidget {
     this.spanHandle,
   });
 
-  /// List the item belongs to.
-  final ListNode list;
+  /// Top-level block the row belongs to.
+  final MarkdownBlockNode topBlock;
 
-  /// Item this row renders.
-  final ListItemNode item;
+  /// First block this row renders: a list item, or a child of a split
+  /// container.
+  final MarkdownBlockNode rowBlock;
 
-  /// Zero-based index of [item] in [list].
+  /// Zero-based position of the row among [topBlock]'s rows.
   final int itemIndex;
 
   /// Shared rendering context.
@@ -1265,10 +1280,10 @@ final class MarkdownContainerItemWidget extends StatefulWidget {
   /// Spacing applied after this row.
   final double bottomSpacing;
 
-  /// Pre-built item widget reused across spacing edits.
+  /// Pre-built row widget reused across spacing edits.
   final Widget prebuiltInner;
 
-  /// Optional handle backing the list's [MarkdownBlockScope].
+  /// Optional handle backing the top block's [MarkdownBlockScope].
   final BlockSpanHandle? spanHandle;
 
   @override
@@ -1297,8 +1312,8 @@ final class _MarkdownContainerItemWidgetState
           oldWidget.renderContext.blockController,
           widget.renderContext.blockController,
         ) ||
-        oldWidget.list.blockId != widget.list.blockId ||
-        oldWidget.item.blockId != widget.item.blockId ||
+        oldWidget.topBlock.blockId != widget.topBlock.blockId ||
+        oldWidget.rowBlock.blockId != widget.rowBlock.blockId ||
         oldWidget.itemIndex != widget.itemIndex) {
       _unregister(oldWidget.renderContext.blockController, oldWidget);
       _register(widget.renderContext.blockController, widget);
@@ -1313,7 +1328,7 @@ final class _MarkdownContainerItemWidgetState
     final MarkdownController? controller = widget.renderContext.blockController;
     if (controller != null &&
         oldWidget.renderContext.theme != widget.renderContext.theme) {
-      markdownBlockAppearanceChanged(controller, widget.list.blockId);
+      markdownBlockAppearanceChanged(controller, widget.topBlock.blockId);
     }
   }
 
@@ -1333,11 +1348,11 @@ final class _MarkdownContainerItemWidgetState
       return;
     }
     recordFindDrawing(controller, findDrawingOf(w.renderContext.delegates));
-    controller.registerBlock(w.list.blockId, context);
+    controller.registerBlock(w.topBlock.blockId, context);
     registerControllerContainerItem(
       controller,
-      w.list.blockId,
-      w.item.blockId,
+      w.topBlock.blockId,
+      w.rowBlock.blockId,
       w.itemIndex,
       context,
     );
@@ -1351,7 +1366,7 @@ final class _MarkdownContainerItemWidgetState
       return;
     }
     unregisterControllerContainerItem(controller, context);
-    controller.unregisterBlock(w.list.blockId, context);
+    controller.unregisterBlock(w.topBlock.blockId, context);
   }
 
   @override
@@ -1870,6 +1885,53 @@ typedef _BlockLink = ({
   VoidCallback? onTap,
 });
 
+/// Whether [entry] is one a block link target may open from: a link entry.
+bool _isBlockLinkEntry(HtmlWrapperEntry entry) =>
+    entry.kind == HtmlWrapperKind.link;
+
+/// Whether [block]'s inherited wrappers hold a link entry, so under some
+/// render context it opens a block link target around itself.
+bool blockMayOpenBlockLink(MarkdownBlockNode block) {
+  final HtmlInheritedContext? inherited = htmlInheritedContextOf(block);
+  if (inherited == null) {
+    return false;
+  }
+  for (final HtmlWrapperEntry entry in inherited.wrappers) {
+    if (_isBlockLinkEntry(entry)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Whether the consecutive blocks [a] and [b] may open the identical live
+/// link entry under some render context, so [_blockLinkRuns] may draw them
+/// inside one block link target: their inherited wrappers share a link
+/// entry.
+///
+/// This is the one rule of which blocks may form one link run: a column's
+/// [_blockLinkRuns] extends a run only across a pair it holds for, and the
+/// row table keeps every such run in one row, so no run a column draws
+/// crosses a row.
+bool blocksMayShareBlockLink(MarkdownBlockNode a, MarkdownBlockNode b) {
+  final HtmlInheritedContext? first = htmlInheritedContextOf(a);
+  final HtmlInheritedContext? second = htmlInheritedContextOf(b);
+  if (first == null || second == null) {
+    return false;
+  }
+  for (final HtmlWrapperEntry x in first.wrappers) {
+    if (!_isBlockLinkEntry(x)) {
+      continue;
+    }
+    for (final HtmlWrapperEntry y in second.wrappers) {
+      if (identical(x, y)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
 /// The link a block whose inherited [wrappers] are these opens: the
 /// innermost link entry that resolves under [renderContext], when it is not
 /// the link already around the block ([MarkdownBlockRenderContext
@@ -1880,7 +1942,7 @@ _BlockLink? _newBlockLinkOf(
 ) {
   for (int i = wrappers.length - 1; i >= 0; i--) {
     final HtmlWrapperEntry entry = wrappers[i];
-    if (entry.kind != HtmlWrapperKind.link) {
+    if (!_isBlockLinkEntry(entry)) {
       continue;
     }
     final ({String destination, VoidCallback? onTap})? resolved =
@@ -2089,6 +2151,12 @@ Widget _wrapHtmlInheritedBlock({
 }
 
 /// Builds a native Flutter widget for any [MarkdownBlockNode].
+///
+/// With [slice], [node] is a block split into sliver rows and only the part
+/// of one row is built: its slice of children inside [node]'s column and
+/// wrappers, [node]'s anchors on its first row and what [node] draws below
+/// its children on its last; the notices [node] reports go to the row's
+/// trailing notices instead.
 Widget buildMarkdownBlockWidget(
   BuildContext context,
   MarkdownBlockNode node,
@@ -2097,7 +2165,17 @@ Widget buildMarkdownBlockWidget(
   bool? emitTopLevelSemantics,
   bool suppressHeadingDivider = false,
   bool suppressHeadingTopPadding = false,
+  MarkdownRowSlice? slice,
 }) {
+  if (slice != null && node is ListNode) {
+    return buildMarkdownListItemRow(
+      context,
+      node,
+      slice.start,
+      renderContext,
+      slice.listPlan!,
+    );
+  }
   final HtmlInheritedContext? inherited = htmlInheritedContextOf(node);
   final bool hasInherited = inherited != null && !inherited.isEmpty;
   final _ResolvedHtmlInherited resolved = _resolveHtmlInherited(
@@ -2195,6 +2273,7 @@ Widget buildMarkdownBlockWidget(
         node,
         childRenderContext,
         emitTopLevelSemantics: isTopLevel,
+        slice: slice,
       );
     case DetailsBlockNode():
       built = _MarkdownDetailsBlock(
@@ -2203,7 +2282,12 @@ Widget buildMarkdownBlockWidget(
         renderContext: childRenderContext,
       );
     case AlignedBlockNode():
-      built = _buildAlignedBlock(context, node, childRenderContext);
+      built = _buildAlignedBlock(
+        context,
+        node,
+        childRenderContext,
+        slice: slice,
+      );
     case FigureBlockNode():
       built = _buildFigureBlock(context, node, childRenderContext);
     case MathBlockNode():
@@ -2224,11 +2308,15 @@ Widget buildMarkdownBlockWidget(
           linkDestination: linkDestination,
           linkTitle: linkTitle,
           linkOnTap: linkOnTap,
-          newAnchorSlugs: newAnchorSlugs,
+          newAnchorSlugs: slice == null || slice.opens
+              ? newAnchorSlugs
+              : const <String>[],
+          emitHeadingRule: slice == null || slice.closes,
           built: built,
         )
       : built;
-  final Widget drawn = node is! HtmlBlockNode && inherited?.restOmitted == true
+  final Widget drawn =
+      slice == null && node is! HtmlBlockNode && inherited?.restOmitted == true
       ? FirstChildBaselineColumn(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
@@ -2246,7 +2334,9 @@ Widget buildMarkdownBlockWidget(
           ],
         )
       : wrapped;
-  if (isTopLevel) {
+  // A split block's own anchor and span scope stay off its rows: each row
+  // holds its own blocks' scopes, and the top block's comes from the row.
+  if (isTopLevel || slice != null) {
     return drawn;
   }
   return _wrapNestedBlockScope(renderContext, node, drawn);
@@ -3616,7 +3706,9 @@ typedef _BlockLinkRun = ({
 ///
 /// The converter shares one entry across the blocks of one `<a>`, so the
 /// entry's identity decides membership: two sibling `<a>` elements with the
-/// same attributes stay two links.
+/// same attributes stay two links. A run extends only across a pair
+/// [blocksMayShareBlockLink] holds for, the rule the row table keeps runs
+/// in one row by.
 List<_BlockLinkRun>? _blockLinkRuns(
   List<MarkdownBlockNode> blocks,
   MarkdownBlockRenderContext renderContext,
@@ -3644,7 +3736,10 @@ List<_BlockLinkRun>? _blockLinkRuns(
 
   for (int i = 0; i < blocks.length; i++) {
     final _BlockLink? link = _activeBlockLinkOf(blocks[i], renderContext);
-    if (link != null && open != null && identical(link.entry, open.entry)) {
+    if (link != null &&
+        open != null &&
+        identical(link.entry, open.entry) &&
+        blocksMayShareBlockLink(blocks[i - 1], blocks[i])) {
       continue;
     }
     close(i - 1);
@@ -3655,50 +3750,145 @@ List<_BlockLinkRun>? _blockLinkRuns(
   return runs;
 }
 
-/// Lays [blocks] out in a column with the gaps [blockGap] gives between the
-/// blocks that draw content.
+/// The part of a block split into sliver rows that one row builds, read by
+/// the block's builder in place of the whole block.
+@immutable
+final class MarkdownRowSlice {
+  /// Creates the slice of the children [start] to [end] of a split block.
+  const MarkdownRowSlice({
+    required this.start,
+    required this.end,
+    required this.opens,
+    required this.closes,
+    this.inner,
+    this.listPlan,
+  });
+
+  /// Index of the first child the row builds, among the block's row
+  /// children.
+  final int start;
+
+  /// Index of the last child the row builds (equal to [start] unless the row
+  /// is a run of children that share one link).
+  final int end;
+
+  /// Whether the row is the block's first row, which mounts the block's
+  /// anchors.
+  final bool opens;
+
+  /// Whether the row is the block's last row, which draws what the block
+  /// draws below its children.
+  final bool closes;
+
+  /// The slice of the child at [start] when that child splits too, or
+  /// `null` when the row builds its children whole.
+  final MarkdownRowSlice? inner;
+
+  /// The plan of the list's items when the block is a list, whose item
+  /// [start] the row builds.
+  final MarkdownListRowPlan? listPlan;
+}
+
+/// The vertical spacing a column gives its blocks: the gap below each
+/// block, the extra space above the block after a lineless heading-group
+/// lead, and the block whose first baseline is the column's.
 ///
-/// [visibleBlocks], when given, is the [VisibleBlocks] over [blocks] built
-/// with `showFrontmatter: false` and the column's fallback options; the
-/// column reads it in place of building its own, so a container that reads
-/// its edge children from the same reader runs each emptiness check once.
-Widget _buildBlockColumn(
-  BuildContext context,
-  List<MarkdownBlockNode> blocks,
-  MarkdownBlockRenderContext renderContext, {
-  double? spacing,
-  CrossAxisAlignment crossAxisAlignment = CrossAxisAlignment.stretch,
-  TextDirection? textDirection,
-  MarkdownOptions? fallbackOptions,
-  Widget Function(
-    BuildContext context,
-    MarkdownBlockNode block,
-    MarkdownBlockRenderContext renderContext, {
-    bool suppressHeadingDivider,
-    bool suppressHeadingTopPadding,
-  })?
-  childBuilder,
-  Object? reuseFacts,
-  bool? inListItemTight,
-  bool isMarginTransparentContainer = false,
-  VisibleBlocks? visibleBlocks,
-}) {
-  if (blocks.isEmpty) {
-    return const SizedBox.shrink();
+/// One owner for a column built whole and for the rows of a container split
+/// into rows, so each row sits where the whole column puts its blocks.
+final class MarkdownColumnGaps {
+  MarkdownColumnGaps._(
+    this._after,
+    this._extraTop,
+    this.firstBaselineBlock,
+    this.hasEmpty,
+  );
+
+  final Float64List _after;
+  final Float64List? _extraTop;
+
+  /// Index of the block whose first baseline is the column's.
+  final int firstBaselineBlock;
+
+  /// Whether some block of the column draws nothing.
+  final bool hasEmpty;
+
+  /// Number of blocks.
+  int get length => _after.length;
+
+  /// Space below block [index]: between it and the next block, or, for the
+  /// last block, below the column's last block.
+  double after(int index) => _after[index];
+
+  /// Space above block [index] beyond its own.
+  double extraTopOf(int index) => _extraTop?[index] ?? 0.0;
+
+  /// Whether [other] spaces every block exactly as this does.
+  bool sameAs(MarkdownColumnGaps other) {
+    if (identical(this, other)) {
+      return true;
+    }
+    if (firstBaselineBlock != other.firstBaselineBlock ||
+        hasEmpty != other.hasEmpty ||
+        _after.length != other._after.length) {
+      return false;
+    }
+    for (int i = 0; i < _after.length; i++) {
+      if (_after[i] != other._after[i] ||
+          extraTopOf(i) != other.extraTopOf(i)) {
+        return false;
+      }
+    }
+    return true;
   }
-  assert(visibleBlocks == null || identical(visibleBlocks.blocks, blocks));
-  final MarkdownThemeData theme = renderContext.theme;
-  final MarkdownOptions? effectiveFallbackOptions =
-      fallbackOptions ?? renderContext.documentOptions;
-  final VisibleBlocks? visible =
-      visibleBlocks ??
-      (blocks.length == 1 && textDirection == null
-          ? null
-          : VisibleBlocks(
-              blocks,
-              showFrontmatter: false,
-              fallbackOptions: effectiveFallbackOptions,
-            ));
+}
+
+/// What a column of [blocks] reads of them to place them: its gap rule,
+/// which blocks lead a split heading group, and the gaps it gives.
+final class _ColumnFacts {
+  _ColumnFacts(
+    this.blocks,
+    this.renderContext, {
+    required double? spacing,
+    required bool? inListItemTight,
+    required MarkdownOptions? fallbackOptions,
+    required TextDirection? textDirection,
+    required VisibleBlocks? visibleBlocks,
+    required this.isMarginTransparentContainer,
+  }) : fallbackOptions = fallbackOptions ?? renderContext.documentOptions,
+       gapContext = inListItemTight != null
+           ? BlockGapContext.listItemChild(
+               itemTight: inListItemTight,
+               theme: renderContext.theme,
+             )
+           : BlockGapContext.blockContainer(
+               spacing ??
+                   renderContext.theme.blockSpacing *
+                       renderContext
+                           .theme
+                           .blockMetrics
+                           .nestedBlockSpacingFactor,
+               theme: renderContext.theme,
+             ) {
+    visible =
+        visibleBlocks ??
+        (blocks.length == 1 && textDirection == null
+            ? null
+            : VisibleBlocks(
+                blocks,
+                showFrontmatter: false,
+                fallbackOptions: this.fallbackOptions,
+              ));
+  }
+
+  final List<MarkdownBlockNode> blocks;
+  final MarkdownBlockRenderContext renderContext;
+  final MarkdownOptions? fallbackOptions;
+  final BlockGapContext gapContext;
+  final bool isMarginTransparentContainer;
+
+  /// The emptiness reader of [blocks], or `null` for one block with no
+  /// direction of its own, which the column builds as that block alone.
+  late final VisibleBlocks? visible;
 
   bool isSplitLeadHeadingAt(int index) {
     final MarkdownBlockNode block = blocks[index];
@@ -3710,8 +3900,9 @@ Widget _buildBlockColumn(
             block.level) {
       return true;
     }
-    if (visible != null) {
-      final int next = visible.nextVisibleIndex(index);
+    final VisibleBlocks? reader = visible;
+    if (reader != null) {
+      final int next = reader.nextVisibleIndex(index);
       if (next < blocks.length &&
           htmlInheritedContextOf(blocks[next])?.headingLevel == block.level) {
         return true;
@@ -3732,18 +3923,189 @@ Widget _buildBlockColumn(
     );
   }
 
-  double linelessLeadTopPadding(int leadIndex) => headingChromeOf(
-    (blocks[leadIndex] as HeadingNode).level,
-    theme.blockMetrics,
-    theme,
-  ).topPadding;
+  double linelessLeadTopPadding(int leadIndex) {
+    final MarkdownThemeData theme = renderContext.theme;
+    return headingChromeOf(
+      (blocks[leadIndex] as HeadingNode).level,
+      theme.blockMetrics,
+      theme,
+    ).topPadding;
+  }
+
+  double _gap(
+    MarkdownBlockNode? above,
+    List<MarkdownBlockNode> between,
+    MarkdownBlockNode? below,
+  ) => blockGap(
+    gapContext,
+    above,
+    between,
+    below,
+    fallbackOptions: fallbackOptions,
+  );
+
+  late final MarkdownColumnGaps gaps = _readGaps();
+
+  MarkdownColumnGaps _readGaps() {
+    final int n = blocks.length;
+    final Float64List after = Float64List(n);
+    Float64List? extra;
+    void setExtra(int index, double value) {
+      if (value != 0.0) {
+        (extra ??= Float64List(n))[index] = value;
+      }
+    }
+
+    final VisibleBlocks? reader = visible;
+    if (reader == null) {
+      return MarkdownColumnGaps._(after, null, 0, false);
+    }
+    bool hasEmpty = false;
+    for (int i = 0; i < n; i++) {
+      if (reader.isEmptyAt(i)) {
+        hasEmpty = true;
+        break;
+      }
+    }
+    int firstBaseline = 0;
+    if (!hasEmpty) {
+      for (int i = 0; i < n - 1; i++) {
+        after[i] = isLinelessSplitLeadHeadingAt(i)
+            ? 0.0
+            : _gap(blocks[i], const <MarkdownBlockNode>[], blocks[i + 1]);
+        if (i > 0 && isLinelessSplitLeadHeadingAt(i - 1)) {
+          setExtra(i, linelessLeadTopPadding(i - 1));
+        }
+      }
+      if (n > 1 && isLinelessSplitLeadHeadingAt(n - 2)) {
+        setExtra(n - 1, linelessLeadTopPadding(n - 2));
+      }
+      while (firstBaseline < n - 1 &&
+          isLinelessSplitLeadHeadingAt(firstBaseline)) {
+        firstBaseline++;
+      }
+      return MarkdownColumnGaps._(after, extra, firstBaseline, false);
+    }
+    final int firstVisible = reader.firstVisibleIndex;
+    if (firstVisible < 0) {
+      if (!isMarginTransparentContainer) {
+        after[n - 1] = _gap(null, blocks, null);
+      }
+      return MarkdownColumnGaps._(after, null, 0, true);
+    }
+    if (firstVisible > 0) {
+      after[firstVisible - 1] = _gap(
+        null,
+        blocks.sublist(0, firstVisible),
+        blocks[firstVisible],
+      );
+    }
+    bool found = false;
+    int current = firstVisible;
+    double pending = 0.0;
+    while (current < n) {
+      final bool isLinelessLead = isLinelessSplitLeadHeadingAt(current);
+      if (!found && !isLinelessLead) {
+        firstBaseline = current;
+        found = true;
+      }
+      if (!isLinelessLead) {
+        setExtra(current, pending);
+        pending = 0.0;
+      } else {
+        pending += linelessLeadTopPadding(current);
+      }
+      final int next = reader.nextVisibleIndex(current);
+      if (next < n) {
+        after[next - 1] = isLinelessLead
+            ? 0.0
+            : _gap(
+                blocks[current],
+                next > current + 1
+                    ? blocks.sublist(current + 1, next)
+                    : const <MarkdownBlockNode>[],
+                blocks[next],
+              );
+        current = next;
+      } else {
+        if (current + 1 < n) {
+          after[n - 1] = _gap(
+            blocks[current],
+            blocks.sublist(current + 1),
+            null,
+          );
+        }
+        break;
+      }
+    }
+    return MarkdownColumnGaps._(after, extra, firstBaseline, true);
+  }
+}
+
+/// Lays [blocks] out in a column with the gaps [blockGap] gives between the
+/// blocks that draw content ([MarkdownColumnGaps]).
+///
+/// [visibleBlocks], when given, is the [VisibleBlocks] over [blocks] built
+/// with `showFrontmatter: false` and the column's fallback options; the
+/// column reads it in place of building its own, so a container that reads
+/// its edge children from the same reader runs each emptiness check once.
+///
+/// With [slice], the column holds only the blocks of one sliver row of a
+/// split container, placed as the whole column places them, the gaps
+/// between them included and the gap below the last left to the row.
+Widget _buildBlockColumn(
+  BuildContext context,
+  List<MarkdownBlockNode> blocks,
+  MarkdownBlockRenderContext renderContext, {
+  double? spacing,
+  CrossAxisAlignment crossAxisAlignment = CrossAxisAlignment.stretch,
+  TextDirection? textDirection,
+  MarkdownOptions? fallbackOptions,
+  Widget Function(
+    BuildContext context,
+    MarkdownBlockNode block,
+    MarkdownBlockRenderContext renderContext, {
+    bool suppressHeadingDivider,
+    bool suppressHeadingTopPadding,
+    MarkdownRowSlice? slice,
+  })?
+  childBuilder,
+  Object? reuseFacts,
+  bool? inListItemTight,
+  bool isMarginTransparentContainer = false,
+  VisibleBlocks? visibleBlocks,
+  MarkdownRowSlice? slice,
+}) {
+  if (blocks.isEmpty) {
+    return const SizedBox.shrink();
+  }
+  assert(visibleBlocks == null || identical(visibleBlocks.blocks, blocks));
+  final _ColumnFacts facts = _ColumnFacts(
+    blocks,
+    renderContext,
+    spacing: spacing,
+    inListItemTight: inListItemTight,
+    fallbackOptions: fallbackOptions,
+    textDirection: textDirection,
+    visibleBlocks: visibleBlocks,
+    isMarginTransparentContainer: isMarginTransparentContainer,
+  );
+  final MarkdownThemeData theme = renderContext.theme;
 
   // Each run of two or more blocks that open the same live link of one HTML
   // `<a>` is drawn inside one block link target, its members built inside
-  // that link so none opens it again.
-  final List<_BlockLinkRun>? linkRuns = blocks.length > 1
+  // that link so none opens it again. A row of a split container holds a
+  // run whole or none of it.
+  List<_BlockLinkRun>? linkRuns = blocks.length > 1
       ? _blockLinkRuns(blocks, renderContext)
       : null;
+  if (linkRuns != null && slice != null) {
+    final List<_BlockLinkRun> inSlice = <_BlockLinkRun>[
+      for (final _BlockLinkRun run in linkRuns)
+        if (run.start >= slice.start && run.end <= slice.end) run,
+    ];
+    linkRuns = inSlice.isEmpty ? null : inSlice;
+  }
   List<int>? runOfBlock;
   if (linkRuns != null) {
     runOfBlock = List<int>.filled(blocks.length, -1);
@@ -3760,9 +4122,39 @@ Widget _buildBlockColumn(
     final MarkdownBlockRenderContext childContext = run < 0
         ? renderContext
         : linkRuns![run].memberContext;
-    final bool suppressDivider = isSplitLeadHeadingAt(index);
+    final bool suppressDivider = facts.isSplitLeadHeadingAt(index);
     final bool suppressTopPadding =
-        suppressDivider && isLinelessSplitLeadHeadingAt(index);
+        suppressDivider && facts.isLinelessSplitLeadHeadingAt(index);
+    final MarkdownRowSlice? inner = slice != null && index == slice.start
+        ? slice.inner
+        : null;
+    if (inner != null) {
+      // A split child is built for this row alone, outside the nested
+      // reuse slot, and takes the space above it on its first row only.
+      final Widget part = childBuilder != null
+          ? childBuilder(
+              context,
+              block,
+              childContext,
+              suppressHeadingDivider: suppressDivider,
+              suppressHeadingTopPadding: suppressTopPadding,
+              slice: inner,
+            )
+          : buildMarkdownBlockWidget(
+              context,
+              block,
+              childContext,
+              suppressHeadingDivider: suppressDivider,
+              suppressHeadingTopPadding: suppressTopPadding,
+              slice: inner,
+            );
+      return extraTopPadding > 0.0 && inner.opens
+          ? MarkdownFlowPadding(
+              padding: EdgeInsets.only(top: extraTopPadding),
+              child: part,
+            )
+          : part;
+    }
     final Object? effectiveFacts =
         !suppressDivider && !suppressTopPadding && extraTopPadding == 0.0
         ? reuseFacts
@@ -3881,22 +4273,27 @@ Widget _buildBlockColumn(
     );
   }
 
-  final BlockGapContext gapContext = inListItemTight != null
-      ? BlockGapContext.listItemChild(itemTight: inListItemTight, theme: theme)
-      : BlockGapContext.blockContainer(
-          spacing ??
-              theme.blockSpacing * theme.blockMetrics.nestedBlockSpacingFactor,
-          theme: theme,
-        );
-  final VisibleBlocks resolvedVisible = visible!;
-  bool hasEmpty = false;
-  for (int i = 0; i < blocks.length; i++) {
-    if (resolvedVisible.isEmptyAt(i)) {
-      hasEmpty = true;
-      break;
+  final MarkdownColumnGaps gaps = facts.gaps;
+  if (slice != null) {
+    final List<Widget> children = <Widget>[];
+    int baseline = 0;
+    for (int i = slice.start; i <= slice.end; i++) {
+      if (i == gaps.firstBaselineBlock) {
+        baseline = children.length;
+      }
+      addBlockChild(
+        children,
+        i,
+        buildChildAt(i, extraTopPadding: gaps.extraTopOf(i)),
+      );
+      final double g = gaps.after(i);
+      if (i < slice.end && g > 0.0) {
+        addGap(children, g);
+      }
     }
+    return columnOf(children, baseline);
   }
-  if (!hasEmpty) {
+  if (!gaps.hasEmpty) {
     if (blocks.length == 1) {
       return FirstChildBaselineColumn(
         crossAxisAlignment: crossAxisAlignment,
@@ -3910,186 +4307,99 @@ Widget _buildBlockColumn(
         ],
       );
     }
-    final double firstGap = isLinelessSplitLeadHeadingAt(0)
-        ? 0.0
-        : blockGap(
-            gapContext,
-            blocks[0],
-            const <MarkdownBlockNode>[],
-            blocks[1],
-            fallbackOptions: effectiveFallbackOptions,
-          );
+    final double firstGap = gaps.after(0);
     bool uniform = true;
-    List<double>? pairGaps;
-    for (int i = 1; i < blocks.length - 1; i++) {
-      final double pairGap = isLinelessSplitLeadHeadingAt(i)
-          ? 0.0
-          : blockGap(
-              gapContext,
-              blocks[i],
-              const <MarkdownBlockNode>[],
-              blocks[i + 1],
-              fallbackOptions: effectiveFallbackOptions,
-            );
-      if (uniform && pairGap != firstGap) {
-        uniform = false;
-        pairGaps = List<double>.filled(blocks.length - 1, firstGap);
-      }
-      if (pairGaps != null) {
-        pairGaps[i] = pairGap;
-      }
+    for (int i = 1; i < blocks.length - 1 && uniform; i++) {
+      uniform = gaps.after(i) == firstGap;
     }
     if (uniform && linkRuns == null) {
-      int firstBaselineChildIndex = 0;
-      while (firstBaselineChildIndex < blocks.length - 1 &&
-          isLinelessSplitLeadHeadingAt(firstBaselineChildIndex)) {
-        firstBaselineChildIndex++;
-      }
       return FirstChildBaselineColumn(
         crossAxisAlignment: crossAxisAlignment,
         textDirection: textDirection,
         mainAxisSize: MainAxisSize.min,
         spacing: firstGap,
-        firstBaselineChildIndex: firstBaselineChildIndex,
+        firstBaselineChildIndex: gaps.firstBaselineBlock,
         children: <Widget>[
           for (int i = 0; i < blocks.length; i++)
             KeyedSubtree(
               key: ValueKey<String>(blocks[i].blockId),
-              child: buildChildAt(
-                i,
-                extraTopPadding: i > 0 && isLinelessSplitLeadHeadingAt(i - 1)
-                    ? linelessLeadTopPadding(i - 1)
-                    : 0.0,
-              ),
+              child: buildChildAt(i, extraTopPadding: gaps.extraTopOf(i)),
             ),
         ],
       );
     }
-    final List<Widget> spacedChildren = <Widget>[];
-    int firstBaselineChildIndex = 0;
-    bool foundBaselineChild = false;
-    for (int i = 0; i < blocks.length; i++) {
-      if (!foundBaselineChild && !isLinelessSplitLeadHeadingAt(i)) {
-        firstBaselineChildIndex = spacedChildren.length;
-        foundBaselineChild = true;
-      }
-      addBlockChild(
-        spacedChildren,
-        i,
-        buildChildAt(
-          i,
-          extraTopPadding: i > 0 && isLinelessSplitLeadHeadingAt(i - 1)
-              ? linelessLeadTopPadding(i - 1)
-              : 0.0,
-        ),
-      );
-      if (i < blocks.length - 1) {
-        final double g = pairGaps == null ? firstGap : pairGaps[i];
-        if (g > 0.0) {
-          addGap(spacedChildren, g);
-        }
-      }
-    }
-    return columnOf(spacedChildren, firstBaselineChildIndex);
   }
-  final int firstVisibleBlockIndex = resolvedVisible.firstVisibleIndex;
   final List<Widget> children = <Widget>[];
   int firstBaselineChildIndex = 0;
-  bool foundBaselineChild = false;
-  if (firstVisibleBlockIndex < 0) {
-    for (int i = 0; i < blocks.length; i++) {
-      addBlockChild(children, i, buildChildAt(i));
+  for (int i = 0; i < blocks.length; i++) {
+    if (i == gaps.firstBaselineBlock) {
+      firstBaselineChildIndex = children.length;
     }
-    if (!isMarginTransparentContainer) {
-      final double trailingGap = blockGap(
-        gapContext,
-        null,
-        blocks,
-        null,
-        fallbackOptions: effectiveFallbackOptions,
-      );
-      if (trailingGap > 0.0) {
-        addGap(children, trailingGap);
-      }
-    }
-  } else {
-    if (firstVisibleBlockIndex > 0) {
-      for (int i = 0; i < firstVisibleBlockIndex; i++) {
-        addBlockChild(children, i, buildChildAt(i));
-      }
-      final double leadingGap = blockGap(
-        gapContext,
-        null,
-        blocks.sublist(0, firstVisibleBlockIndex),
-        blocks[firstVisibleBlockIndex],
-        fallbackOptions: effectiveFallbackOptions,
-      );
-      if (leadingGap > 0.0) {
-        addGap(children, leadingGap);
-      }
-    }
-    int current = firstVisibleBlockIndex;
-    double pendingExtraTopPadding = 0.0;
-    while (current < blocks.length) {
-      final bool isLinelessLead = isLinelessSplitLeadHeadingAt(current);
-      if (!foundBaselineChild && !isLinelessLead) {
-        firstBaselineChildIndex = children.length;
-        foundBaselineChild = true;
-      }
-      final double extraPad = isLinelessLead ? 0.0 : pendingExtraTopPadding;
-      if (!isLinelessLead) {
-        pendingExtraTopPadding = 0.0;
-      }
-      addBlockChild(
-        children,
-        current,
-        buildChildAt(current, extraTopPadding: extraPad),
-      );
-      if (isLinelessLead) {
-        pendingExtraTopPadding += linelessLeadTopPadding(current);
-      }
-      final int next = resolvedVisible.nextVisibleIndex(current);
-      if (next < blocks.length) {
-        for (int k = current + 1; k < next; k++) {
-          addBlockChild(children, k, buildChildAt(k));
-        }
-        final double pairGap = isLinelessLead
-            ? 0.0
-            : blockGap(
-                gapContext,
-                blocks[current],
-                next > current + 1
-                    ? blocks.sublist(current + 1, next)
-                    : const <MarkdownBlockNode>[],
-                blocks[next],
-                fallbackOptions: effectiveFallbackOptions,
-              );
-        if (pairGap > 0.0) {
-          addGap(children, pairGap);
-        }
-        current = next;
-      } else {
-        if (current + 1 < blocks.length) {
-          for (int k = current + 1; k < blocks.length; k++) {
-            addBlockChild(children, k, buildChildAt(k));
-          }
-          final double trailingGap = blockGap(
-            gapContext,
-            blocks[current],
-            blocks.sublist(current + 1),
-            null,
-            fallbackOptions: effectiveFallbackOptions,
-          );
-          if (trailingGap > 0.0) {
-            addGap(children, trailingGap);
-          }
-        }
-        break;
-      }
+    addBlockChild(
+      children,
+      i,
+      buildChildAt(i, extraTopPadding: gaps.extraTopOf(i)),
+    );
+    final double g = gaps.after(i);
+    if (g > 0.0) {
+      addGap(children, g);
     }
   }
   return columnOf(children, firstBaselineChildIndex);
 }
+
+/// The gaps of the column [container] lays its row children out in, built
+/// with [renderContext] as the context reaching [container]: one owner with
+/// the column its builder builds.
+MarkdownColumnGaps _containerColumnGapsOf(
+  MarkdownBlockNode container,
+  MarkdownBlockRenderContext renderContext, {
+  required TextDirection? textDirection,
+}) {
+  final _ContainerColumn column = _containerColumnOf(container, renderContext);
+  return _ColumnFacts(
+    column.blocks,
+    renderContext,
+    spacing: column.spacing,
+    inListItemTight: null,
+    fallbackOptions: column.fallbackOptions,
+    textDirection: textDirection,
+    visibleBlocks: null,
+    isMarginTransparentContainer: true,
+  ).gaps;
+}
+
+/// The blocks a container that splits into rows lays out in its column, and
+/// the spacing and fallback options that column takes: an aligned
+/// container's children, or an HTML block's resolved blocks.
+typedef _ContainerColumn = ({
+  List<MarkdownBlockNode> blocks,
+  double? spacing,
+  MarkdownOptions? fallbackOptions,
+});
+
+_ContainerColumn _containerColumnOf(
+  MarkdownBlockNode container,
+  MarkdownBlockRenderContext renderContext,
+) => switch (container) {
+  AlignedBlockNode() => (
+    blocks: container.children,
+    spacing: null,
+    fallbackOptions: renderContext.documentOptions,
+  ),
+  HtmlBlockNode() => (
+    blocks: resolveHtmlBlockForRender(
+      container,
+      fallbackOptions: renderContext.documentOptions,
+    ).blocks,
+    spacing: renderContext.theme.blockSpacing,
+    fallbackOptions: htmlBlockResolutionOptions(
+      container,
+      renderContext.documentOptions ?? const MarkdownOptions(),
+    ),
+  ),
+  _ => throw ArgumentError.value(container, 'container', 'not a container'),
+};
 
 Widget _buildFrontmatterCard(FrontmatterNode node, MarkdownThemeData theme) {
   final Map<String, Object?> entries = node.entries;
@@ -6710,27 +7020,52 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
   }
 }
 
-Widget _buildAlignedBlock(
-  BuildContext context,
+/// How an aligned container lays its children out: the text alignment its
+/// children take, the cross alignment of its column, and the direction that
+/// column lays out in, `null` for the ambient one.
+typedef MarkdownAlignedLayout = ({
+  TextAlign textAlign,
+  CrossAxisAlignment crossAxisAlignment,
+  TextDirection? textDirection,
+});
+
+/// The layout of [node] inside a container whose text alignment is
+/// [inherited]; one owner for the block builder and the rows of a split
+/// container.
+MarkdownAlignedLayout alignedBlockLayoutOf(
   AlignedBlockNode node,
-  MarkdownBlockRenderContext renderContext,
+  TextAlign inherited,
 ) {
   // A container with no alignment of its own (a `<div>` with no `align`, or
   // the wrapper of an element with only `dir`) keeps the alignment of the
   // container around it, as CSS `text-align` inherits.
   final TextAlign textAlign = node.alignment == TableAlignment.none
-      ? renderContext.textAlign
+      ? inherited
       : _textAlignForTableAlignment(node.alignment);
-  final CrossAxisAlignment crossAlign = _crossAxisForTextAlign(textAlign);
   // A physical left or right lays the column out left to right, so its start
   // or end cross alignment means left or right under any ambient direction;
   // the outer column's direction does not reach the columns inside it.
-  final TextDirection? physicalDirection =
-      textAlign == TextAlign.left || textAlign == TextAlign.right
-      ? TextDirection.ltr
-      : null;
-  final MarkdownBlockRenderContext alignedContext = renderContext.copyWith(
+  return (
     textAlign: textAlign,
+    crossAxisAlignment: _crossAxisForTextAlign(textAlign),
+    textDirection: textAlign == TextAlign.left || textAlign == TextAlign.right
+        ? TextDirection.ltr
+        : null,
+  );
+}
+
+Widget _buildAlignedBlock(
+  BuildContext context,
+  AlignedBlockNode node,
+  MarkdownBlockRenderContext renderContext, {
+  MarkdownRowSlice? slice,
+}) {
+  final MarkdownAlignedLayout layout = alignedBlockLayoutOf(
+    node,
+    renderContext.textAlign,
+  );
+  final MarkdownBlockRenderContext alignedContext = renderContext.copyWith(
+    textAlign: layout.textAlign,
   );
   final Widget alignedWidget = MarkdownFlowPadding(
     padding: EdgeInsets.zero,
@@ -6739,12 +7074,15 @@ Widget _buildAlignedBlock(
       context,
       node.children,
       alignedContext,
-      crossAxisAlignment: crossAlign,
-      textDirection: physicalDirection,
+      crossAxisAlignment: layout.crossAxisAlignment,
+      textDirection: layout.textDirection,
       isMarginTransparentContainer: true,
+      slice: slice,
     ),
   );
-  if (renderContext.resolveHtml && renderContext.controller != null) {
+  if ((slice == null || slice.opens) &&
+      renderContext.resolveHtml &&
+      renderContext.controller != null) {
     final String? anchorId = rawAlignedAnchorId(node);
     if (anchorId != null && anchorId.isNotEmpty) {
       return MarkdownAnchorTarget(
@@ -6755,6 +7093,77 @@ Widget _buildAlignedBlock(
     }
   }
   return alignedWidget;
+}
+
+/// What an aligned container or a resolved HTML block above a split row
+/// gives the row: the alignment twin of its column (the text alignment its
+/// children take, the column's cross alignment and direction, and the
+/// environment the row is built under) and the gaps its column gives, so
+/// each row sits where the whole column puts its blocks.
+final class MarkdownContainerRowPlan implements MarkdownRowPlanLink {
+  MarkdownContainerRowPlan._({
+    required this.environment,
+    required this.textAlign,
+    required this.crossAxisAlignment,
+    required this.textDirection,
+    required this.gaps,
+  });
+
+  /// The plan of [container], reached with [renderContext], whose text
+  /// alignment is the one [container] inherits.
+  factory MarkdownContainerRowPlan.of(
+    MarkdownBlockNode container,
+    MarkdownBlockRenderContext renderContext,
+  ) {
+    TextAlign textAlign = renderContext.textAlign;
+    CrossAxisAlignment cross = CrossAxisAlignment.stretch;
+    TextDirection? direction;
+    if (container is AlignedBlockNode) {
+      final MarkdownAlignedLayout layout = alignedBlockLayoutOf(
+        container,
+        textAlign,
+      );
+      textAlign = layout.textAlign;
+      cross = layout.crossAxisAlignment;
+      direction = layout.textDirection;
+    }
+    return MarkdownContainerRowPlan._(
+      environment: renderContext.environment,
+      textAlign: textAlign,
+      crossAxisAlignment: cross,
+      textDirection: direction,
+      gaps: _containerColumnGapsOf(
+        container,
+        renderContext,
+        textDirection: direction,
+      ),
+    );
+  }
+
+  /// Environment the rows are built under.
+  final MarkdownRenderEnvironment? environment;
+
+  /// Text alignment the container's children take.
+  final TextAlign textAlign;
+
+  /// Cross alignment of the container's column.
+  final CrossAxisAlignment crossAxisAlignment;
+
+  /// Direction the container's column lays out in, `null` for the ambient
+  /// one.
+  final TextDirection? textDirection;
+
+  /// The gaps of the container's column.
+  final MarkdownColumnGaps gaps;
+
+  @override
+  bool sameLayoutAs(MarkdownRowPlanLink other) =>
+      other is MarkdownContainerRowPlan &&
+      environment == other.environment &&
+      textAlign == other.textAlign &&
+      crossAxisAlignment == other.crossAxisAlignment &&
+      textDirection == other.textDirection &&
+      gaps.sameAs(other.gaps);
 }
 
 Widget _buildFigureBlock(
@@ -7395,6 +7804,7 @@ Widget _buildHtmlChildBlock(
   required bool emitTopLevelSemantics,
   bool suppressHeadingDivider = false,
   bool suppressHeadingTopPadding = false,
+  MarkdownRowSlice? slice,
 }) {
   final MarkdownBlockRenderContext childContext =
       !renderContext.resolveHtml && renderContext.nestedBlockWrap != 0
@@ -7407,6 +7817,7 @@ Widget _buildHtmlChildBlock(
     emitTopLevelSemantics: block is HeadingNode ? emitTopLevelSemantics : null,
     suppressHeadingDivider: suppressHeadingDivider,
     suppressHeadingTopPadding: suppressHeadingTopPadding,
+    slice: slice,
   );
 }
 
@@ -7415,6 +7826,7 @@ Widget _buildHtmlBlockFallback(
   HtmlBlockNode node,
   MarkdownBlockRenderContext renderContext, {
   bool emitTopLevelSemantics = false,
+  MarkdownRowSlice? slice,
 }) {
   final MarkdownBuilderDelegates delegates = renderContext.delegates;
   final MarkdownBlockRenderContext htmlRenderContext =
@@ -7427,6 +7839,17 @@ Widget _buildHtmlBlockFallback(
     fallbackOptions: renderContext.documentOptions,
   );
   final List<MarkdownBlockNode> blocks = fragment.blocks;
+  if (slice != null) {
+    // A row of a split run: its rest is on the row that closes the run.
+    return _buildHtmlFragmentBlocks(
+      context,
+      node,
+      blocks,
+      htmlRenderContext,
+      emitTopLevelSemantics: emitTopLevelSemantics,
+      slice: slice,
+    );
+  }
   if (!htmlRestFollowsFragment(fragment)) {
     return blocks.isEmpty
         ? const SizedBox.shrink()
@@ -7483,6 +7906,7 @@ Widget _buildHtmlFragmentBlocks(
   List<MarkdownBlockNode> blocks,
   MarkdownBlockRenderContext htmlRenderContext, {
   required bool emitTopLevelSemantics,
+  MarkdownRowSlice? slice,
 }) {
   if (blocks.length == 1) {
     return _buildHtmlChildBlock(
@@ -7490,6 +7914,7 @@ Widget _buildHtmlFragmentBlocks(
       blocks.first,
       htmlRenderContext,
       emitTopLevelSemantics: emitTopLevelSemantics,
+      slice: slice?.inner,
     );
   }
   final MarkdownOptions effectiveOptions = htmlBlockResolutionOptions(
@@ -7509,6 +7934,7 @@ Widget _buildHtmlFragmentBlocks(
           MarkdownBlockRenderContext childContext, {
           bool suppressHeadingDivider = false,
           bool suppressHeadingTopPadding = false,
+          MarkdownRowSlice? slice,
         }) => _buildHtmlChildBlock(
           ctx,
           block,
@@ -7516,9 +7942,11 @@ Widget _buildHtmlFragmentBlocks(
           emitTopLevelSemantics: emitTopLevelSemantics,
           suppressHeadingDivider: suppressHeadingDivider,
           suppressHeadingTopPadding: suppressHeadingTopPadding,
+          slice: slice,
         ),
     reuseFacts: emitTopLevelSemantics,
     isMarginTransparentContainer: true,
+    slice: slice,
   );
 }
 
