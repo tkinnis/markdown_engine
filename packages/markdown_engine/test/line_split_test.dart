@@ -291,6 +291,21 @@ void main() {
       },
     );
 
+    test('keeps every code unit below a carriage return but the line feed '
+        'and NUL as line content', () {
+      // Mutation: return null for every code unit at or below `\r` that is
+      // not a line feed.
+      const String s = 'a\tb\u000Bc\n\u000C\u0001x\n\t';
+      expect(
+        _pairs(debugTrySplitCleanNormalizedLines(s)!),
+        equals(_pairs(debugSplitLineRanges(s, 0))),
+      );
+      expect(
+        _pairs(debugTrySplitCleanNormalizedLines(s, startOffset: 2)!),
+        equals(_pairs(debugSplitLineRanges(s, 2))),
+      );
+    });
+
     test('throws a RangeError for a negative start offset', () {
       // Mutation: clamp a negative start offset to 0.
       expect(

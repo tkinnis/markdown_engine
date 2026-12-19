@@ -1847,6 +1847,10 @@ bool _isCleanLfPrefix(String source, int end) {
 /// Each line is a `(start, end)` pair of offsets into [source], `end`
 /// excluding the line feed. Throws a [RangeError] when [startOffset] is
 /// negative; a [startOffset] at or past the end gives no lines.
+///
+/// An inner loop passes over the code units above `\r`, which are most of a
+/// line, testing each once; only a code unit at or below `\r` reaches the
+/// line-end and normalization tests and the range bookkeeping.
 @pragma('vm:prefer-inline')
 ({Int32List ranges, int lineCount})? _trySplitCleanNormalizedLinesFrom(
   String source,
@@ -1870,10 +1874,14 @@ bool _isCleanLfPrefix(String source, int end) {
   int rangesLen = ranges.length;
   int slot = 0;
   int lineStart = startOffset;
-  for (int i = startOffset; i < len; i++) {
-    final int cu = source.codeUnitAt(i);
-    if (cu > 0x0D) {
-      continue;
+  int i = startOffset;
+  while (true) {
+    int cu = 0;
+    while (i < len && (cu = source.codeUnitAt(i)) > 0x0D) {
+      i++;
+    }
+    if (i >= len) {
+      break;
     }
     if (cu == 0x0A) {
       if (slot + 1 >= rangesLen) {
@@ -1888,6 +1896,7 @@ bool _isCleanLfPrefix(String source, int end) {
     } else if (cu == 0x0D || cu == 0x00) {
       return null;
     }
+    i++;
   }
   if (lineStart < len) {
     if (slot + 1 >= rangesLen) {
@@ -6894,10 +6903,16 @@ final class _BlockEngine {
   /// The literal of [block]: its contiguous run, or its first [lineCount]
   /// recorded lines, each one's spaces from a partly consumed tab before
   /// its source, followed by a line end each; empty with no line.
+  ///
+  /// A contiguous run ends at its last line's end, so when the source has a
+  /// line feed there the literal is one copy of the source through it.
   @pragma('vm:prefer-inline')
   String _codeLiteral(_CodeOpenBlock block, int lineCount) {
     if (block.rawContiguous) {
-      return '${source.substring(block.rawStart, block.rawEnd)}\n';
+      final int end = block.rawEnd;
+      return end < source.length && source.codeUnitAt(end) == 0x0A
+          ? source.substring(block.rawStart, end + 1)
+          : '${source.substring(block.rawStart, end)}\n';
     }
     return _recordedCodeLiteral(block, lineCount);
   }
