@@ -1,16 +1,22 @@
 import 'dart:async' show unawaited;
 import 'dart:typed_data' show Int32List;
 
+import 'package:flutter/gestures.dart'
+    show GestureRecognizer, PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart' show MethodCall, SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show
+        FastMarkdownText,
         MarkdownParagraphLeaf,
         MarkdownTextLeaf,
         RenderMarkdownParagraph,
-        createMarkdownRichText;
+        createMarkdownRichText,
+        markdownTextLeafOf,
+        selectedBaseRangeOf;
 import 'package:markdown_engine_flutter/src/find_highlight.dart'
     show MarkdownFindPaint;
 import 'package:markdown_engine_flutter/src/inline_controls.dart'
@@ -216,6 +222,174 @@ Widget _isolatedFastLeaf({
       ),
     ),
   );
+}
+
+String? _copied;
+
+/// Records what a copy writes to the clipboard in [_copied].
+void _mockClipboard() {
+  TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .setMockMethodCallHandler(SystemChannels.platform, (
+        MethodCall call,
+      ) async {
+        if (call.method == 'Clipboard.setData') {
+          final Map<Object?, Object?> args =
+              call.arguments as Map<Object?, Object?>;
+          _copied = args['text'] as String?;
+        }
+        return null;
+      });
+  addTearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null);
+  });
+}
+
+/// [data] under `MarkdownOptions.github()` in a left-to-right selection
+/// focused through [focus]: a [SelectionArea] around a view that is not
+/// selectable itself, or, with [renderOptions], the view's own selection.
+Future<void> _pumpSelection(
+  WidgetTester tester,
+  FocusNode focus,
+  String data, {
+  double? letterSpacing,
+  MarkdownRenderOptions? renderOptions,
+  MarkdownBuilderDelegates delegates = const MarkdownBuilderDelegates(),
+}) async {
+  final Widget view = renderOptions == null
+      ? SelectionArea(
+          focusNode: focus,
+          child: MarkdownView(
+            data,
+            options: const MarkdownOptions.github(),
+            delegates: delegates,
+            selectable: false,
+          ),
+        )
+      : MarkdownView(
+          data,
+          options: const MarkdownOptions.github(),
+          delegates: delegates,
+          focusNode: focus,
+          renderOptions: renderOptions,
+        );
+  final Widget page = Directionality(
+    textDirection: TextDirection.ltr,
+    child: Scaffold(body: view),
+  );
+  await tester.pumpWidget(
+    MaterialApp(
+      home: letterSpacing == null
+          ? page
+          : MediaQuery(
+              data: MediaQueryData(letterSpacingOverride: letterSpacing),
+              child: page,
+            ),
+    ),
+  );
+  await tester.pump();
+  focus.requestFocus();
+  await tester.pump();
+}
+
+/// What a copy of the current selection writes to the clipboard.
+Future<String?> _copy(WidgetTester tester, FocusNode focus) async {
+  _copied = null;
+  Actions.invoke(focus.context!, CopySelectionTextIntent.copy);
+  await tester.pump();
+  return _copied;
+}
+
+/// What Select All followed by a copy writes to the clipboard.
+Future<String?> _selectAllCopy(WidgetTester tester, FocusNode focus) async {
+  Actions.invoke(
+    focus.context!,
+    const SelectAllTextIntent(SelectionChangedCause.keyboard),
+  );
+  await tester.pump();
+  return _copy(tester, focus);
+}
+
+/// What Select All followed by a copy writes to the clipboard when both
+/// arrive while [rp] waits for layout, so the paragraph's delegate holds the
+/// Select All until the next frame.
+Future<String?> _selectAllCopyBeforeLayout(
+  WidgetTester tester,
+  FocusNode focus,
+  RenderParagraph rp,
+) async {
+  rp.markNeedsLayout();
+  Actions.invoke(
+    focus.context!,
+    const SelectAllTextIntent(SelectionChangedCause.keyboard),
+  );
+  return _copy(tester, focus);
+}
+
+/// A mouse drag from [from] to [to], in global coordinates.
+Future<void> _drag(WidgetTester tester, Offset from, Offset to) async {
+  final TestGesture gesture = await tester.createGesture(
+    kind: PointerDeviceKind.mouse,
+  );
+  await gesture.down(from);
+  await tester.pump();
+  await gesture.moveTo(to);
+  await tester.pump();
+  await gesture.up();
+  await tester.pump();
+}
+
+/// The global point inside the glyph at layout offset [offset] of [rp], one
+/// pixel from its logical start ([atStart]) or its logical end.
+Offset _glyphPoint(RenderParagraph rp, int offset, {required bool atStart}) {
+  final TextBox box = rp
+      .getBoxesForSelection(
+        TextSelection(baseOffset: offset, extentOffset: offset + 1),
+      )
+      .first;
+  final bool leftEdge = (box.direction == TextDirection.ltr) == atStart;
+  return rp.localToGlobal(
+    Offset(leftEdge ? box.left + 1 : box.right - 1, (box.top + box.bottom) / 2),
+  );
+}
+
+/// Drags over the flanked paragraph [rp] from inside `Hello` (after its
+/// `H`) to the logical end of `שלום`.
+Future<void> _dragHelloToEnd(WidgetTester tester, RenderParagraph rp) {
+  final String layout = _layoutText(rp);
+  return _drag(
+    tester,
+    _glyphPoint(rp, layout.indexOf('ello'), atStart: true),
+    _glyphPoint(rp, layout.length - 1, atStart: false),
+  );
+}
+
+/// The selectable that the rich leaf [rp] registers in its selection area.
+Selectable _richSelectable(WidgetTester tester, RenderParagraph rp) => tester
+    .stateList<State>(find.byType(SelectionContainer))
+    .whereType<Selectable>()
+    .singleWhere((Selectable s) => identical(markdownTextLeafOf(s), rp));
+
+/// A double click at [at], in global coordinates.
+Future<void> _doubleClick(WidgetTester tester, Offset at) async {
+  final TestGesture gesture = await tester.createGesture(
+    kind: PointerDeviceKind.mouse,
+  );
+  await gesture.down(at);
+  await tester.pump();
+  await gesture.up();
+  await tester.pump(const Duration(milliseconds: 50));
+  await gesture.down(at);
+  await tester.pump();
+  await gesture.up();
+  await tester.pump(const Duration(milliseconds: 500));
+}
+
+/// Expects [copied] to hold neither an engine mark nor U+FFFC.
+void _expectNoInsertedUnit(String? copied) {
+  expect(copied, isNotNull);
+  expect(copied, isNot(contains(_rlm)));
+  expect(copied, isNot(contains(_ph)));
 }
 
 void main() {
@@ -506,6 +680,378 @@ void main() {
       await tester.pump();
       await tester.pump();
       expect(_paintedText(rp.text), 'tail');
+    });
+  });
+
+  group('rich delegate copy', () {
+    // Mutation: the delegate returns `super.getSelectedContent()`.
+    testWidgets('Select All and a drag across a flanked keycap copy no '
+        'inserted mark', (WidgetTester tester) async {
+      _mockClipboard();
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      await _pumpSelection(tester, focus, _flanked);
+      final RenderParagraph rp = _richLeafHolding(tester, 'Hello');
+      expect(_layoutText(rp), contains('$_rlm$_ph$_rlm'));
+
+      expect(await _selectAllCopy(tester, focus), 'Hello مرحبا x שלום');
+
+      await _dragHelloToEnd(tester, rp);
+      final String? dragged = await _copy(tester, focus);
+      _expectNoInsertedUnit(dragged);
+      expect(dragged, startsWith('ello مرحبا '));
+      expect(dragged, endsWith(' שלום'));
+    });
+
+    // Mutation: the Select All branch returns
+    // `toPlainText(includeSemanticsLabels: false)`.
+    testWidgets('Select All held until layout copies the keycap text with no '
+        'U+FFFC', (WidgetTester tester) async {
+      _mockClipboard();
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      await _pumpSelection(tester, focus, 'a <kbd>x</kbd> b');
+      final RenderParagraph rp = _richLeafHolding(tester, 'a ');
+      expect(_layoutText(rp), 'a $_ph b');
+      expect(await _selectAllCopy(tester, focus), 'a x b');
+      expect(await _selectAllCopyBeforeLayout(tester, focus, rp), 'a x b');
+
+      await _pumpSelection(tester, focus, _flanked);
+      final RenderParagraph flanked = _richLeafHolding(tester, 'Hello');
+      expect(_layoutText(flanked), contains('$_rlm$_ph$_rlm'));
+      expect(
+        await _selectAllCopyBeforeLayout(tester, focus, flanked),
+        'Hello مرحبا x שלום',
+      );
+    });
+
+    // Mutations: return layout offsets; read a fragment's selection as
+    // offsets in its own run.
+    testWidgets('selectedBaseRange reports the selection in content '
+        'offsets', (WidgetTester tester) async {
+      _mockClipboard();
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      await _pumpSelection(tester, focus, _flanked);
+      final RenderParagraph rp = _richLeafHolding(tester, 'Hello');
+      expect(_layoutText(rp), contains('$_rlm$_ph$_rlm'));
+      final Selectable selectable = _richSelectable(tester, rp);
+      const String content = 'Hello مرحبا $_ph שלום';
+      expect((rp as MarkdownTextLeaf).leafText, content);
+      expect(selectedBaseRangeOf(selectable), isNull);
+
+      // From inside `Hello` to the end: no flank mark is counted.
+      await _dragHelloToEnd(tester, rp);
+      expect(selectedBaseRangeOf(selectable), (1, content.length));
+
+      // The keycap alone: its placeholder and one past it.
+      final RenderBox keycap = rp.firstChild!;
+      await _doubleClick(
+        tester,
+        keycap.localToGlobal(keycap.size.center(Offset.zero)),
+      );
+      expect(await _copy(tester, focus), 'x');
+      final int placeholder = content.indexOf(_ph);
+      expect(selectedBaseRangeOf(selectable), (placeholder, placeholder + 1));
+
+      Actions.invoke(
+        focus.context!,
+        const SelectAllTextIntent(SelectionChangedCause.keyboard),
+      );
+      await tester.pump();
+      expect(selectedBaseRangeOf(selectable), (0, content.length));
+
+      // A drag that starts in the run after the keycap.
+      await _pumpSelection(tester, focus, 'a <kbd>x</kbd> bcd');
+      final RenderParagraph second = _richLeafHolding(tester, 'bcd');
+      final String layout = _layoutText(second);
+      expect(layout, 'a $_ph bcd');
+      await _drag(
+        tester,
+        _glyphPoint(second, layout.indexOf('c'), atStart: true),
+        _glyphPoint(second, layout.length - 1, atStart: false),
+      );
+      expect(await _copy(tester, focus), 'cd');
+      expect(selectedBaseRangeOf(_richSelectable(tester, second)), (
+        layout.indexOf('c'),
+        layout.length,
+      ));
+    });
+
+    // Mutation: a nested selectable whose selection is collapsed gives its
+    // placeholder as the range's start.
+    testWidgets('a drag that ends at a keycap\'s start or starts at its end '
+        'leaves the keycap out of selectedBaseRange', (
+      WidgetTester tester,
+    ) async {
+      _mockClipboard();
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      await _pumpSelection(tester, focus, 'ab <kbd>x</kbd> cd');
+      final RenderParagraph rp = _richLeafHolding(tester, 'ab');
+      final RenderParagraph keycap = _richLeafHolding(tester, 'x');
+      const String content = 'ab $_ph cd';
+      expect((rp as MarkdownTextLeaf).leafText, content);
+      final Selectable selectable = _richSelectable(tester, rp);
+      final int placeholder = content.indexOf(_ph);
+
+      // From `b` to the start of the keycap's text and back, which leave the
+      // keycap unselected.
+      await _drag(
+        tester,
+        _glyphPoint(rp, 1, atStart: true),
+        _glyphPoint(keycap, 0, atStart: true),
+      );
+      expect(await _copy(tester, focus), 'b ');
+      expect(selectedBaseRangeOf(selectable), (1, placeholder));
+      await _drag(
+        tester,
+        _glyphPoint(keycap, 0, atStart: true),
+        _glyphPoint(rp, 1, atStart: true),
+      );
+      expect(await _copy(tester, focus), 'b ');
+      expect(selectedBaseRangeOf(selectable), (1, placeholder));
+
+      // From the end of the keycap's text, where the keycap reports a
+      // collapsed selection, to the end of `cd`.
+      await _drag(
+        tester,
+        _glyphPoint(keycap, 0, atStart: false),
+        _glyphPoint(rp, _layoutText(rp).length - 1, atStart: false),
+      );
+      expect(await _copy(tester, focus), ' cd');
+      expect(selectedBaseRangeOf(selectable), (
+        placeholder + 1,
+        content.length,
+      ));
+    });
+
+    // Mutation: the composer finds no placeholder for a selectable that owns
+    // no render object (the text of the builder's bare `RichText` is then
+    // copied after the paragraph's own text, and its placeholder drops out of
+    // the range).
+    testWidgets('the text a builder\'s inline widgets draw copies in their '
+        'places and selects at their placeholders', (
+      WidgetTester tester,
+    ) async {
+      _mockClipboard();
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      // A `Text` registers the selectable of its own selection container; a
+      // bare `RichText` registers its text's fragments, which own no render
+      // object.
+      await _pumpSelection(
+        tester,
+        focus,
+        r'ab $y$ cd $z$ ef',
+        delegates: MarkdownBuilderDelegates(
+          mathInlineBuilder:
+              (
+                BuildContext _,
+                MathInlineNode node,
+                TextStyle style,
+                GestureRecognizer? _,
+              ) => WidgetSpan(
+                child: node.latex == 'y'
+                    ? Text('formula', style: style)
+                    : Builder(
+                        builder: (BuildContext context) => RichText(
+                          text: TextSpan(text: 'bare', style: style),
+                          selectionRegistrar: SelectionContainer.maybeOf(
+                            context,
+                          ),
+                          selectionColor: const Color(0x6600AAFF),
+                        ),
+                      ),
+              ),
+        ),
+      );
+      final RenderParagraph rp = _richLeafHolding(tester, 'ab');
+      const String content = 'ab $_ph cd $_ph ef';
+      expect((rp as MarkdownTextLeaf).leafText, content);
+      final RenderParagraph formula = tester.renderObject<RenderParagraph>(
+        find.descendant(of: find.text('formula'), matching: _richText),
+      );
+      final RenderParagraph bare = tester.renderObject<RenderParagraph>(
+        find.text('bare', findRichText: true),
+      );
+      expect(formula, isNot(isA<MarkdownTextLeaf>()));
+      expect(bare, isNot(isA<MarkdownTextLeaf>()));
+      final Selectable selectable = _richSelectable(tester, rp);
+
+      expect(await _selectAllCopy(tester, focus), 'ab formula cd bare ef');
+
+      // From inside the `Text` to the end of `ef`.
+      await _drag(
+        tester,
+        _glyphPoint(formula, 1, atStart: true),
+        _glyphPoint(rp, _layoutText(rp).length - 1, atStart: false),
+      );
+      expect(await _copy(tester, focus), 'ormula cd bare ef');
+      expect(selectedBaseRangeOf(selectable), (
+        content.indexOf(_ph),
+        content.length,
+      ));
+
+      // From inside the bare `RichText` to the end of `ef`.
+      await _drag(
+        tester,
+        _glyphPoint(bare, 1, atStart: true),
+        _glyphPoint(rp, _layoutText(rp).length - 1, atStart: false),
+      );
+      expect(await _copy(tester, focus), 'are ef');
+      expect(selectedBaseRangeOf(selectable), (
+        content.lastIndexOf(_ph),
+        content.length,
+      ));
+    });
+
+    // Mutation: a held Select All reads a nested fast leaf's selected text
+    // instead of its content text.
+    testWidgets('Select All held until layout copies a nested fast leaf\'s '
+        'text', (WidgetTester tester) async {
+      _mockClipboard();
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      const TextStyle style = TextStyle(fontSize: 14);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SelectionArea(
+              focusNode: focus,
+              child: MarkdownRichText.rich(
+                TextSpan(
+                  style: style,
+                  children: <InlineSpan>[
+                    const TextSpan(text: 'ab '),
+                    WidgetSpan(
+                      child: Builder(
+                        builder: (BuildContext context) => FastMarkdownText(
+                          span: const TextSpan(text: 'fast', style: style),
+                          plainText: 'fast',
+                          effectiveStyle: style,
+                          resolvedTextAlign: TextAlign.start,
+                          resolvedTextDirection: TextDirection.ltr,
+                          resolvedTextScaler: TextScaler.noScaling,
+                          selectionRegistrar: SelectionContainer.maybeOf(
+                            context,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const TextSpan(text: ' cd'),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      focus.requestFocus();
+      await tester.pump();
+      final RenderParagraph rp = _richLeafHolding(tester, 'ab');
+      expect(
+        (Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+            .whereType<RenderMarkdownParagraph>(),
+        hasLength(1),
+      );
+      expect(await _selectAllCopy(tester, focus), 'ab fast cd');
+      expect(await _selectAllCopyBeforeLayout(tester, focus, rp), 'ab fast cd');
+    });
+
+    // Mutation: the held Select All reports the length of the layout text.
+    testWidgets('selectedBaseRange spans the content text while a Select All '
+        'is held until layout', (WidgetTester tester) async {
+      _mockClipboard();
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      await _pumpSelection(tester, focus, _flanked);
+      final RenderParagraph rp = _richLeafHolding(tester, 'Hello');
+      expect(_layoutText(rp), contains('$_rlm$_ph$_rlm'));
+      final Selectable selectable = _richSelectable(tester, rp);
+      final String content = (rp as MarkdownTextLeaf).leafText;
+      expect(content, isNot(contains(_rlm)));
+
+      rp.markNeedsLayout();
+      Actions.invoke(
+        focus.context!,
+        const SelectAllTextIntent(SelectionChangedCause.keyboard),
+      );
+      expect(rp.debugNeedsLayout, isTrue);
+      expect(selectedBaseRangeOf(selectable), (0, content.length));
+      await tester.pump();
+      expect(selectedBaseRangeOf(selectable), (0, content.length));
+    });
+
+    // Mutation: find inserted units by span identity when composing the copy
+    // (the spacing override rebuilds every span).
+    testWidgets('a letter-spacing override that rebuilds every span copies '
+        'no inserted unit', (WidgetTester tester) async {
+      _mockClipboard();
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      await _pumpSelection(tester, focus, _flanked, letterSpacing: 1);
+      final RenderParagraph rp = _richLeafHolding(tester, 'Hello');
+      expect(_layoutText(rp), contains('$_rlm$_ph$_rlm'));
+      expect(rp.text.style?.letterSpacing, 1);
+
+      expect(await _selectAllCopy(tester, focus), 'Hello مرحبا x שלום');
+      expect(
+        await _selectAllCopyBeforeLayout(tester, focus, rp),
+        'Hello مرحبا x שלום',
+      );
+      await tester.pump();
+      await _dragHelloToEnd(tester, rp);
+      _expectNoInsertedUnit(await _copy(tester, focus));
+    });
+
+    // Mutation: strip every directional control code unit from the copy.
+    testWidgets('an author-typed U+200F stays in the copy', (
+      WidgetTester tester,
+    ) async {
+      _mockClipboard();
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      await _pumpSelection(tester, focus, 'a $_rlm b <kbd>x</kbd>');
+      final RenderParagraph rp = _richLeafHolding(tester, 'a ');
+      expect(_layoutText(rp), 'a $_rlm b $_ph');
+      expect(await _selectAllCopy(tester, focus), 'a $_rlm b x');
+      expect(
+        await _selectAllCopyBeforeLayout(tester, focus, rp),
+        'a $_rlm b x',
+      );
+
+      await _pumpSelection(
+        tester,
+        focus,
+        'Hello $_rlm مرحبا <kbd>x</kbd> שלום',
+      );
+      final RenderParagraph flanked = _richLeafHolding(tester, 'Hello');
+      expect(_layoutText(flanked), contains('$_rlm$_ph$_rlm'));
+      expect(await _selectAllCopy(tester, focus), 'Hello $_rlm مرحبا x שלום');
+    });
+
+    // Mutation: the delegate returns `super.getSelectedContent()`.
+    testWidgets('a rendered-style copy across a flanked keycap holds no '
+        'inserted mark', (WidgetTester tester) async {
+      _mockClipboard();
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      await _pumpSelection(
+        tester,
+        focus,
+        _flanked,
+        renderOptions: const MarkdownRenderOptions(
+          copyTextStyle: MarkdownTextStyle.rendered,
+        ),
+      );
+      final RenderParagraph rp = _richLeafHolding(tester, 'Hello');
+      expect(_layoutText(rp), contains('$_rlm$_ph$_rlm'));
+      await _dragHelloToEnd(tester, rp);
+      final String? dragged = await _copy(tester, focus);
+      _expectNoInsertedUnit(dragged);
+      expect(dragged, startsWith('ello مرحبا'));
     });
   });
 

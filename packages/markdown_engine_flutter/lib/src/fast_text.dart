@@ -499,12 +499,24 @@ MarkdownTextLeaf? markdownTextLeafOf(Selectable selectable) {
   if (selectable is _MarkdownTextSelectable) {
     return selectable._box;
   }
+  return _richDelegateOf(selectable)?._paragraph;
+}
+
+/// The delegate of the rich paragraph that registers [selectable], or `null`
+/// for any other [Selectable].
+///
+/// A rich paragraph registers the state of its [SelectionContainer], whose
+/// delegate selects the paragraph's text and the selectables its inline
+/// widgets draw.
+_SafeRichTextSelectionContainerDelegate? _richDelegateOf(
+  Selectable selectable,
+) {
   if (selectable case final State state) {
     final Widget widget = state.widget;
     if (widget is SelectionContainer) {
       final SelectionContainerDelegate? delegate = widget.delegate;
       if (delegate is _SafeRichTextSelectionContainerDelegate) {
-        return delegate._paragraph;
+        return delegate;
       }
     }
   }
@@ -3980,6 +3992,37 @@ int _compareScreenOrderHorizontally(Rect a, Rect b) {
 
 typedef _SafeSelectionInfo = ({int contentLength, SelectedContentRange? range});
 
+/// What a rich paragraph's selection holds, in its content text.
+final class _RichSelection {
+  _RichSelection(this.content, this.placeholderOffsets);
+
+  /// The paragraph's content text.
+  final String content;
+
+  /// The content offset of each placeholder, in text order.
+  final List<int> placeholderOffsets;
+
+  /// The selected content ranges of the paragraph's own text runs, in the
+  /// delegate's order. The paragraph's text is split into runs at its
+  /// placeholders, so the text between two placeholders holds at most one
+  /// range and the copy reads them in any order.
+  final List<(int, int)> own = <(int, int)>[];
+
+  /// The copied text of the nested selectables under each placeholder, by
+  /// placeholder index, in the delegate's order.
+  final Map<int, List<String>> nested = <int, List<String>>{};
+
+  /// The copied text of nested selectables no placeholder was found for.
+  final List<String> unplaced = <String>[];
+}
+
+/// The selection of the rich paragraph that [selectable] selects, in that
+/// paragraph's content offsets (see
+/// `_SafeRichTextSelectionContainerDelegate.selectedBaseRange`), or `null`
+/// for any other [Selectable] or when nothing in it is selected.
+(int, int)? selectedBaseRangeOf(Selectable selectable) =>
+    _richDelegateOf(selectable)?.selectedBaseRange();
+
 final class _SafeRichTextSelectionContainerDelegate
     extends StaticSelectionContainerDelegate {
   _SafeRichTextSelectionContainerDelegate(this._textKey);
@@ -4711,17 +4754,264 @@ final class _SafeRichTextSelectionContainerDelegate
     return _calculateLocalRange(selections, layoutReady: ready);
   }
 
+  /// The copy of the selection, composed by [_composeCopy] for a Select All
+  /// held until layout and for every other selection alike.
   @override
   SelectedContent? getSelectedContent() {
-    if (_pendingSelectAll) {
-      final String plainText =
-          _paragraph?.text.toPlainText(includeSemanticsLabels: false) ?? '';
-      return plainText.isEmpty ? null : SelectedContent(plainText: plainText);
-    }
-    if (_isSubtreeLayoutReady()) {
+    final bool all = _pendingSelectAll;
+    if (!all && _isSubtreeLayoutReady()) {
       _resortIfNeeded();
     }
-    return super.getSelectedContent();
+    final String? text = _composeCopy(all: all);
+    return text == null || (all && text.isEmpty)
+        ? null
+        : SelectedContent(plainText: text);
+  }
+
+  /// The selection in the paragraph's content offsets (offsets in its
+  /// [MarkdownTextLeaf.leafText]) as `(start, end)` with `start < end`, or
+  /// `null` when nothing in the paragraph is selected.
+  ///
+  /// An end inside one of the paragraph's own text runs is the content offset
+  /// of the layout offset it selects, so no inserted code unit is counted. An
+  /// end inside a selectable that an inline widget draws is that widget's
+  /// placeholder: its content offset for the start, and one past it for the
+  /// end. A selectable an inline widget draws whose selection is collapsed,
+  /// as when a drag starts at the end of its text, selects none of the widget
+  /// and gives no end. A Select All held until layout is
+  /// `(0, leafText.length)`.
+  ///
+  /// Rendered copy over a paragraph with inline widgets and the find paint's
+  /// selected ranges read the paragraph's selection in this range.
+  (int, int)? selectedBaseRange() {
+    final _SafeRenderParagraph? paragraph = _paragraph;
+    if (paragraph == null) {
+      return null;
+    }
+    if (_pendingSelectAll) {
+      return (0, paragraph.leafText.length);
+    }
+    List<int>? placeholderOffsets;
+    Map<RenderObject, int>? children;
+    int? start;
+    int? end;
+    for (final Selectable s in selectables) {
+      final SelectedContentRange? range = s.getSelection();
+      if (range == null) {
+        continue;
+      }
+      final int lo = math.min(range.startOffset, range.endOffset);
+      final int hi = math.max(range.startOffset, range.endOffset);
+      final int from;
+      final int to;
+      if (paragraph.selectableBelongsToParagraph(s)) {
+        from = contentOffsetOf(paragraph.tables, lo);
+        to = contentOffsetOf(paragraph.tables, hi);
+      } else {
+        if (lo == hi) {
+          continue;
+        }
+        children ??= _placeholderChildren(paragraph);
+        placeholderOffsets ??= collectPlaceholderOffsets(paragraph.leafText);
+        final int? placeholder = _placeholderOf(paragraph, s, children);
+        if (placeholder == null || placeholder >= placeholderOffsets.length) {
+          continue;
+        }
+        final int at = placeholderOffsets[placeholder];
+        from = at;
+        to = at + 1;
+      }
+      start = start == null ? from : math.min(start, from);
+      end = end == null ? to : math.max(end, to);
+    }
+    return start == null || end == null || start >= end ? null : (start, end);
+  }
+
+  /// The copied text of the selection, or of the whole paragraph when [all]
+  /// is true, or `null` when nothing in the paragraph is selected.
+  ///
+  /// The copy reads the paragraph's content text in reading order: each of
+  /// the paragraph's own text runs contributes the part of it that is
+  /// selected, and each placeholder contributes the copied text of the
+  /// selectables its inline widget draws, so neither U+FFFC nor a code unit
+  /// the engine inserted is written. Under [all] every own run is whole and
+  /// each nested selectable contributes all of its text.
+  String? _composeCopy({required bool all}) {
+    final _SafeRenderParagraph? paragraph = _paragraph;
+    if (paragraph == null) {
+      return null;
+    }
+    final _RichSelection? selection = _collectSelection(paragraph, all: all);
+    if (selection == null) {
+      return null;
+    }
+    final String content = selection.content;
+    final StringBuffer out = StringBuffer();
+    void writeOwn(int from, int to) {
+      for (final (int s, int e) in selection.own) {
+        final int lo = math.max(from, s);
+        final int hi = math.min(to, e);
+        if (lo < hi) {
+          out.write(content.substring(lo, hi));
+        }
+      }
+    }
+
+    int from = 0;
+    for (int i = 0; i < selection.placeholderOffsets.length; i++) {
+      final int at = selection.placeholderOffsets[i];
+      writeOwn(from, at);
+      selection.nested[i]?.forEach(out.write);
+      from = at + 1;
+    }
+    writeOwn(from, content.length);
+    selection.unplaced.forEach(out.write);
+    return out.toString();
+  }
+
+  /// What the selection holds in [paragraph]'s content text, or `null` when
+  /// nothing in it is selected. Under [all] every own run and every nested
+  /// selectable counts as wholly selected.
+  _RichSelection? _collectSelection(
+    _SafeRenderParagraph paragraph, {
+    required bool all,
+  }) {
+    final String content = paragraph.leafText;
+    final List<int> placeholderOffsets = collectPlaceholderOffsets(content);
+    final _RichSelection selection = _RichSelection(
+      content,
+      placeholderOffsets,
+    );
+    bool selected = false;
+    if (all) {
+      selection.own.add((0, content.length));
+      selected = true;
+    }
+    Map<RenderObject, int>? children;
+    for (final Selectable s in selectables) {
+      if (paragraph.selectableBelongsToParagraph(s)) {
+        if (all) {
+          continue;
+        }
+        // A fragment of the paragraph reports its selection in layout
+        // offsets of the paragraph's whole text, not of its own run.
+        final SelectedContentRange? range = s.getSelection();
+        if (range == null) {
+          continue;
+        }
+        selected = true;
+        final int lo = contentOffsetOf(
+          paragraph.tables,
+          math.min(range.startOffset, range.endOffset),
+        );
+        final int hi = contentOffsetOf(
+          paragraph.tables,
+          math.max(range.startOffset, range.endOffset),
+        );
+        if (lo < hi) {
+          selection.own.add((lo, hi));
+        }
+        continue;
+      }
+      final String? text = all
+          ? _wholeTextOf(s)
+          : s.getSelectedContent()?.plainText;
+      if (text == null) {
+        continue;
+      }
+      selected = true;
+      children ??= _placeholderChildren(paragraph);
+      final int? placeholder = _placeholderOf(paragraph, s, children);
+      if (placeholder == null || placeholder >= placeholderOffsets.length) {
+        selection.unplaced.add(text);
+      } else {
+        (selection.nested[placeholder] ??= <String>[]).add(text);
+      }
+    }
+    return selected ? selection : null;
+  }
+
+  /// All the text [selectable] copies when it is wholly selected, for a
+  /// Select All held until layout: a nested rich paragraph composes its own
+  /// whole copy and a fast leaf gives its content text.
+  ///
+  /// Any other selectable (such as a fragment of a text widget a builder
+  /// draws) gives what it has selected. It receives the Select All only when
+  /// the hold is released after layout, since selecting it needs its layout,
+  /// so a copy taken before then leaves its text out.
+  static String? _wholeTextOf(Selectable selectable) {
+    final _SafeRichTextSelectionContainerDelegate? rich = _richDelegateOf(
+      selectable,
+    );
+    if (rich != null) {
+      return rich._composeCopy(all: true);
+    }
+    if (selectable is _MarkdownTextSelectable) {
+      return selectable._box.leafText;
+    }
+    return selectable.getSelectedContent()?.plainText;
+  }
+
+  /// [paragraph]'s children, each with the index of the placeholder it
+  /// draws (the children follow the placeholders in text order).
+  static Map<RenderObject, int> _placeholderChildren(
+    _SafeRenderParagraph paragraph,
+  ) {
+    final Map<RenderObject, int> out = Map<RenderObject, int>.identity();
+    RenderBox? child = paragraph.firstChild;
+    while (child != null) {
+      out[child] = out.length;
+      child = paragraph.childAfter(child);
+    }
+    return out;
+  }
+
+  /// The index of the placeholder whose inline widget draws [selectable], or
+  /// `null` when none does.
+  ///
+  /// A selectable that is or owns a render object is found by its ancestor
+  /// among [paragraph]'s children; any other one (such as a fragment of a
+  /// text widget a builder draws) by the child that holds the centre of its
+  /// first bounding box.
+  static int? _placeholderOf(
+    _SafeRenderParagraph paragraph,
+    Selectable selectable,
+    Map<RenderObject, int> children,
+  ) {
+    RenderObject? node = switch (selectable) {
+      final RenderObject ro => ro,
+      final State state =>
+        state.mounted ? state.context.findRenderObject() : null,
+      _ => markdownTextLeafOf(selectable)?.leafBox,
+    };
+    if (node != null) {
+      while (node != null) {
+        final RenderObject? parent = node.parent;
+        if (identical(parent, paragraph)) {
+          return children[node];
+        }
+        node = parent;
+      }
+      return null;
+    }
+    final List<Rect> boxes = selectable.boundingBoxes;
+    if (boxes.isEmpty || !paragraph.hasSize) {
+      return null;
+    }
+    final Offset at = MatrixUtils.transformPoint(
+      selectable.getTransformTo(paragraph),
+      boxes.first.center,
+    );
+    for (final MapEntry<RenderObject, int> entry in children.entries) {
+      final RenderBox child = entry.key as RenderBox;
+      final Offset? offset = (child.parentData as TextParentData?)?.offset;
+      if (offset != null &&
+          child.hasSize &&
+          (offset & child.size).contains(at)) {
+        return entry.value;
+      }
+    }
+    return null;
   }
 
   void _flushInactiveSelections() {
