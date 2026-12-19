@@ -1069,10 +1069,9 @@ void main() {
 
     testWidgets('a mark in a streamed block quote draws in foreground at both '
         'canvas quote sites', (WidgetTester tester) async {
-      // The canvas draws a document of more than one block. Mutation: build
-      // either canvas quote theme (the shared one, or the one a quote inside
-      // a quote builds from its theme override) with copyWith instead of
-      // markdownContainerTheme (red on that site's case).
+      // Mutation: build either canvas quote theme (the shared one, or the
+      // one a quote inside a quote builds from its theme override) with
+      // copyWith instead of markdownContainerTheme (red on that site's case).
       await _pumpStreaming(tester, 'Lead.\n\n> ==outer==', theme: dark);
       _expectLeaves(
         tester,

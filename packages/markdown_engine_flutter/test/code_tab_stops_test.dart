@@ -1930,7 +1930,6 @@ Future<_CodeText> _pumpSite(
     case _Site.canvas:
       await pump(
         MarkdownView.streaming(
-          // A view of one block is not drawn on the canvas.
           controller: stream('Code:\n\n```\n$code\n```\n'),
           theme: _theme,
         ),

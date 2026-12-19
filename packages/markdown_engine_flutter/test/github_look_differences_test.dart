@@ -3416,7 +3416,6 @@ void main() {
     testWidgets('the streaming canvas', (WidgetTester tester) async {
       final StreamingMarkdownController stream = StreamingMarkdownController();
       addTearDown(stream.dispose);
-      // A single block draws as widgets; a second block brings the canvas.
       stream.append('a `c`\n\nz\n');
       await tester.pumpWidget(
         MaterialApp(

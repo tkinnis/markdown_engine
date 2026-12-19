@@ -438,11 +438,14 @@ final class _MarkdownViewState extends State<MarkdownView>
       _settledCanvasSupported = true;
       return false;
     }
-    // The one reset site, above every block-count return. The controller
+    // The one reset site, above the empty-document return. The controller
     // publishes every discard of settled blocks with a settled prefix of 0,
     // and a prefix below the checked count means checked blocks are gone;
-    // either way the cached check no longer describes the blocks, even when
-    // the notification carries a single block.
+    // either way the cached check no longer describes the blocks.
+    //
+    // A document of one block takes the canvas on the same checks as a
+    // longer one, so a stream's first block is laid out once, on the canvas
+    // that goes on drawing it as later blocks arrive.
     final int settledEnd = streamCtrl.settledPrefixBlockCount.clamp(
       0,
       blocks.length,
@@ -455,10 +458,6 @@ final class _MarkdownViewState extends State<MarkdownView>
     }
     if (blocks.isEmpty) {
       return _lastUsedStreamingCanvas;
-    }
-    if (blocks.length == 1 &&
-        !(blocks[0] is ListNode && (blocks[0] as ListNode).items.length > 1)) {
-      return false;
     }
     if (!_settledCanvasSupported) {
       return false;

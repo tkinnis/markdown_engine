@@ -208,7 +208,7 @@ flowchart LR
 
 | Stream Mode | Layout Strategy |
 | :--- | :--- |
-| `canvasFull` | Renders eligible simple-prose streams (including multi-item single-list streams) directly on `MarkdownStreamingCanvasLeaf`, sharing frozen list-item layouts and painters across chunks. |
+| `canvasFull` | Renders eligible simple-prose streams, a stream of one block among them, directly on `MarkdownStreamingCanvasLeaf`, sharing frozen list-item layouts and painters across chunks. |
 | `hybridCanvasTail` | Splits a frozen settled-prefix `SliverMarkdownDocument` (at `settledPrefixBlockCount`) above a trailing `MarkdownStreamingSliverAdapter` + `MarkdownStreamingCanvasLeaf`. |
 | `hybridWidgetTail` | Pairs a settled prefix sliver with a slot-isolated trailing `SliverMarkdownDocument` while active blocks invoke rich or custom builders. |
 | `widgetFull` | Renders the full document inside `SliverMarkdownDocument` (or a non-scrolling `Column`) on fallback or post-`finish()` handoff. |

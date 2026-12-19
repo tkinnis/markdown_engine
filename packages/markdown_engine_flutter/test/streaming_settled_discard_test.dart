@@ -7,8 +7,8 @@ import 'package:markdown_engine_flutter/src/streaming_canvas.dart';
 /// `MarkdownView.streaming` caches how many settled blocks it has checked
 /// as drawable on the streaming canvas. The controller publishes every
 /// discard of settled blocks first with a settled prefix of 0, and the view
-/// resets that check on a prefix of 0 or a shrink before any shortcut for
-/// empty or one-block documents, so a document whose settled blocks were
+/// resets that check on a prefix of 0 or a shrink before its shortcut for an
+/// empty document, so a document whose settled blocks were
 /// discarded never keeps the canvas for a block the canvas does not draw.
 
 /// What a view shows: its canvas leaves, its settled slivers, and the text

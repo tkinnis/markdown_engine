@@ -148,8 +148,7 @@ Future<List<Rect>> _widgetRects(
 
 /// The quote rects the streaming canvas lays out for [markdown]'s first
 /// block, relative to the outermost quote, outermost first. A closing
-/// paragraph follows [markdown], since a one-block stream is drawn by the
-/// widget path.
+/// paragraph follows [markdown].
 Future<List<Rect>> _canvasRects(WidgetTester tester, String markdown) async {
   tester.view.physicalSize = const Size(1000.0, 2400.0);
   tester.view.devicePixelRatio = 1.0;

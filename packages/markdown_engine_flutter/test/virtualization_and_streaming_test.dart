@@ -14,6 +14,22 @@ import 'package:markdown_engine_flutter/src/streaming_canvas.dart';
 import 'package:tex_math_flutter/tex_math_flutter.dart' show TexMath;
 import 'package:vector_graphics/vector_graphics.dart' show VectorGraphic;
 
+/// The plain text of every text run the view's streaming canvases draw, in
+/// order.
+List<String> _canvasTexts(WidgetTester tester) => <String>[
+  for (final Element e in find.byType(MarkdownStreamingCanvasLeaf).evaluate())
+    for (final ({
+          String plainText,
+          InlineSpan? span,
+          Offset offset,
+          double width,
+          int lineCount,
+        })
+        run
+        in (e.renderObject! as RenderMarkdownStreamingCanvas).debugTextRuns)
+      run.plainText,
+];
+
 void main() {
   group('Zero-reparse theme toggle', () {
     testWidgets(
@@ -324,7 +340,43 @@ void main() {
       tick.value++;
       await tester.pump();
 
-      expect(find.text('Chunk driven by listenable.'), findsOneWidget);
+      expect(_canvasTexts(tester), <String>['Chunk driven by listenable.']);
+    });
+
+    testWidgets('draws a first block on the canvas that keeps drawing it as '
+        'later blocks arrive', (WidgetTester tester) async {
+      // Mutation: send a one-block document to the widget path in
+      // `_computeUseStreamingCanvas` (red: the first chunk builds a settled
+      // sliver and no canvas, and the second chunk replaces it with a new
+      // canvas render object).
+      final StreamingMarkdownController stream = StreamingMarkdownController(
+        options: const MarkdownOptions.gfm(),
+      );
+      addTearDown(stream.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MarkdownView.streaming(controller: stream, selectable: false),
+          ),
+        ),
+      );
+
+      stream.append('First ');
+      await tester.pump();
+      expect(find.byType(SliverMarkdownDocument), findsNothing);
+      expect(_canvasTexts(tester), <String>['First']);
+      final RenderObject canvas = tester.renderObject(
+        find.byType(MarkdownStreamingCanvasLeaf),
+      );
+
+      stream.append('paragraph.\n\nSecond ');
+      await tester.pump();
+      expect(find.byType(SliverMarkdownDocument), findsNothing);
+      expect(
+        tester.renderObject(find.byType(MarkdownStreamingCanvasLeaf)),
+        same(canvas),
+      );
+      expect(_canvasTexts(tester), <String>['First paragraph.', 'Second']);
     });
   });
 
@@ -422,7 +474,7 @@ void main() {
 
         stream.append('First push chunk.');
         await tester.pump();
-        expect(find.text('First push chunk.'), findsOneWidget);
+        expect(_canvasTexts(tester), <String>['First push chunk.']);
 
         stream.finish();
         await tester.pump();
@@ -432,10 +484,11 @@ void main() {
         stream.reset();
         await tester.pump();
         expect(find.text('First push chunk.'), findsNothing);
+        expect(_canvasTexts(tester), isEmpty);
 
         stream.append('Second stream after reset.');
         await tester.pump();
-        expect(find.text('Second stream after reset.'), findsOneWidget);
+        expect(_canvasTexts(tester), <String>['Second stream after reset.']);
       },
     );
 
