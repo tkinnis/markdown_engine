@@ -1,4 +1,5 @@
 import 'ast.dart';
+import 'block_direction.dart' show HtmlDirection;
 import 'options.dart';
 import 'security.dart';
 import 'url_utils.dart';
@@ -169,6 +170,22 @@ void writeTableAlignmentAttr(StringBuffer buffer, TableAlignment alignment) {
       buffer.write(tableAlignCenterAttr);
     case TableAlignment.right:
       buffer.write(tableAlignRightAttr);
+  }
+}
+
+/// Writes an HTML `dir` attribute for [direction] to [buffer], with the
+/// keyword in lower case, or nothing for [HtmlDirection.none].
+@pragma('vm:prefer-inline')
+void writeHtmlDirAttr(StringBuffer buffer, HtmlDirection direction) {
+  switch (direction) {
+    case HtmlDirection.none:
+      return;
+    case HtmlDirection.ltr:
+      buffer.write(' dir="ltr"');
+    case HtmlDirection.rtl:
+      buffer.write(' dir="rtl"');
+    case HtmlDirection.auto:
+      buffer.write(' dir="auto"');
   }
 }
 

@@ -1,3 +1,4 @@
+import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:markdown_engine/markdown_engine.dart';
@@ -520,6 +521,92 @@ const List<String> _scopeInputs = <String>[
 const String _anchorAroundLinks =
     '<a id="n">\n<p>see https://example.com/x and \$x\$ and '
     'www.example.com</p>\n</a>';
+
+/// An aligned block of [scope] over [children] (or [child], or one
+/// paragraph), with the explicit-align bit set when [alignment] is not none
+/// and the block is not a `<center>`, as the converter sets it.
+AlignedBlockNode _exportDiv({
+  AlignedBlockScope scope = AlignedBlockScope.div,
+  TableAlignment alignment = TableAlignment.none,
+  HtmlDirection direction = HtmlDirection.none,
+  bool center = false,
+  MarkdownBlockNode? child,
+  List<MarkdownBlockNode>? children,
+}) => createFrozenAlignedBlockNode(
+  blockId: 'ab',
+  alignment: alignment,
+  children: freezeFreshList(
+    children ?? <MarkdownBlockNode>[child ?? _para('p', 'a')],
+  ),
+  anchorId: null,
+  isCenterTag: center,
+  hasExplicitAlign: !center && alignment != TableAlignment.none,
+  scope: scope,
+  direction: direction,
+  span: _itemSpan,
+);
+
+/// A loose bullet list of [items], one plain item unless told otherwise.
+ListNode _exportList({List<ListItemNode>? items}) => createFrozenListNode(
+  blockId: 'ls',
+  ordered: false,
+  start: 1,
+  tight: false,
+  delimiter: '-',
+  items: freezeFreshList(
+    items ??
+        <ListItemNode>[_item(taskState: null, direction: HtmlDirection.none)],
+  ),
+  span: _itemSpan,
+);
+
+/// An HTML table with [headers] (header `h` unless told otherwise) over
+/// [rows] (rows `a` and `b` unless told otherwise, `b` a cell holding a
+/// paragraph when [rich] holds), with [rowScopes] and [captions].
+TableNode _exportTable({
+  List<TableCellNode>? headers,
+  List<List<TableCellNode>>? rows,
+  Int32List? rowScopes,
+  List<List<MarkdownBlockNode>> captions = const <List<MarkdownBlockNode>>[],
+  bool rich = false,
+}) {
+  final List<List<TableCellNode>> body =
+      rows ??
+      <List<TableCellNode>>[
+        <TableCellNode>[_cell('a')],
+        <TableCellNode>[
+          if (rich)
+            createHtmlTableCellNode(
+              children: emptyFrozenInlineList,
+              blocks: freezeFreshList(<MarkdownBlockNode>[_para('b', 'b')]),
+              alignment: TableAlignment.none,
+              span: _bodySpan,
+              direction: HtmlDirection.none,
+            )
+          else
+            _cell('b'),
+        ],
+      ];
+  return createHtmlTableNode(
+    blockId: 'tb',
+    alignments: freezeFreshList(<TableAlignment>[TableAlignment.none]),
+    headers: freezeFreshList(headers ?? <TableCellNode>[_cell('h')]),
+    rows: freezeFreshList(<List<TableCellNode>>[
+      for (final List<TableCellNode> row in body) freezeFreshList(row),
+    ]),
+    captions: freezeFreshList(<List<MarkdownBlockNode>>[
+      for (final List<MarkdownBlockNode> c in captions) freezeFreshList(c),
+    ]),
+    span: _itemSpan,
+    rowScopes: rowScopes,
+    holdsBlocks:
+        captions.isNotEmpty ||
+        body.any(
+          (List<TableCellNode> row) =>
+              row.any((TableCellNode c) => rawTableCellBlocks(c).isNotEmpty),
+        ),
+  );
+}
 
 void main() {
   group('values and packed fields', () {
@@ -3422,6 +3509,459 @@ void main() {
           ),
         );
       }
+    });
+  });
+
+  group('export', () {
+    const HtmlRenderer github = HtmlRenderer(options: MarkdownOptions.github());
+    final HtmlRenderer engineSet = HtmlRenderer(options: _engineSet);
+
+    test('a div in one HTML block exports its attributes as written, once', () {
+      // Mutation: write the HTML block's resolved blocks through the AST
+      // arms.
+      final String html = _engine
+          .parse(
+            '<div title="t" dir="rtl" lang="ar">\n<p>x</p>\n</div>\n',
+            options: const MarkdownOptions.github(),
+          )
+          .toHtml();
+      expect(html, startsWith('<div title="t" dir="rtl" lang="ar">'));
+      expect('dir='.allMatches(html), hasLength(1));
+    });
+
+    test('a pre in an HTML block exports its dir keyword in its own case', () {
+      // Mutation: write the dir keyword lower case on the serializer path.
+      final String html = _engine
+          .parse(
+            '<pre dir="AUTO">x</pre>\n',
+            options: const MarkdownOptions.github(),
+          )
+          .toHtml();
+      expect(html, contains('<pre dir="AUTO">'));
+      expect('dir='.allMatches(html), hasLength(1));
+    });
+
+    test('a div, a center and a presentation wrapper write align only when '
+        'the source has it and dir on their element', () {
+      // Mutations: write `align` unconditionally under `resolveHtml`; a
+      // presentation wrapper writes a `<div>`; drop the dir writer of the
+      // div and center branch.
+      expect(
+        github.render(<MarkdownBlockNode>[_exportDiv()]),
+        '<div>\n<p>a</p>\n</div>\n',
+      );
+      expect(
+        github.render(<MarkdownBlockNode>[
+          _exportDiv(
+            alignment: TableAlignment.center,
+            direction: HtmlDirection.rtl,
+          ),
+        ]),
+        '<div align="center" dir="rtl">\n<p>a</p>\n</div>\n',
+      );
+      expect(
+        engineSet.render(<MarkdownBlockNode>[
+          _exportDiv(
+            scope: AlignedBlockScope.container,
+            alignment: TableAlignment.center,
+            center: true,
+            direction: HtmlDirection.rtl,
+          ),
+        ]),
+        '<center dir="rtl">\n<p>a</p>\n</center>\n',
+      );
+      expect(
+        github.render(<MarkdownBlockNode>[
+          _exportDiv(
+            scope: AlignedBlockScope.presentation,
+            alignment: TableAlignment.center,
+            direction: HtmlDirection.rtl,
+          ),
+        ]),
+        '<p align="center" dir="rtl">a</p>\n',
+      );
+      final List<(MarkdownBlockNode, String)> presented =
+          <(MarkdownBlockNode, String)>[
+            (_exportList(), '<ul dir="rtl">\n'),
+            (_table(scoped: false), '<table dir="rtl">\n'),
+            (
+              createFrozenCodeBlockNode(
+                blockId: 'c',
+                literal: 'x\n',
+                span: _bodySpan,
+              ),
+              '<pre dir="rtl"><code>x\n</code></pre>\n',
+            ),
+            (
+              createFrozenThematicBreakNode(blockId: 'h', span: _bodySpan),
+              '<hr dir="rtl" />\n',
+            ),
+          ];
+      for (final (MarkdownBlockNode child, String opening) in presented) {
+        final String html = github.render(<MarkdownBlockNode>[
+          _exportDiv(
+            scope: AlignedBlockScope.presentation,
+            direction: HtmlDirection.rtl,
+            child: child,
+          ),
+        ]);
+        expect(html, startsWith(opening), reason: child.runtimeType.toString());
+        expect('dir='.allMatches(html), hasLength(1));
+        expect(html, isNot(contains('<div')));
+      }
+    });
+
+    test('a presentation wrapper over display math or an alert writes its '
+        'align and dir on the element the renderer writes for it', () {
+      // Mutation: take the child's opening tag from the file view's element
+      // table, which names a `p` for display math and a `blockquote` for an
+      // alert.
+      final List<MarkdownBlockNode> math = _resolvedOf(
+        '<p dir="rtl" align="right">\$\$x\$\$</p>\n',
+        const MarkdownOptions.github(),
+      );
+      expect(math.single, isA<AlignedBlockNode>());
+      expect(
+        rawAlignedChildren(math.single as AlignedBlockNode).single,
+        isA<MathBlockNode>(),
+      );
+      expect(
+        github.render(math),
+        '<div align="right" dir="rtl" class="math math-display">'
+        '\$\$\nx\n\$\$</div>\n',
+      );
+      final String alert = github.render(<MarkdownBlockNode>[
+        _exportDiv(
+          scope: AlignedBlockScope.presentation,
+          alignment: TableAlignment.center,
+          direction: HtmlDirection.rtl,
+          child: createFrozenAlertNode(
+            blockId: 'al',
+            kind: AlertKind.note,
+            title: 'Note',
+            children: freezeFreshList(<MarkdownBlockNode>[_para('p', 'a')]),
+            span: _bodySpan,
+          ),
+        ),
+      ]);
+      expect(
+        alert,
+        startsWith(
+          '<div align="center" dir="rtl" class="markdown-alert '
+          'markdown-alert-note">',
+        ),
+      );
+      expect('dir='.allMatches(alert), hasLength(1));
+    });
+
+    test('a presentation wrapper whose child writes no opening tag of its '
+        'own keeps its align and dir on a div around it', () {
+      // Mutation: write the child's HTML alone when its opening tag is not
+      // found.
+      final MarkdownHtmlResult hooked = github.renderWithResult(
+        _resolvedOf(
+          '<p dir="rtl" align="right">\$\$x\$\$</p>\n',
+          const MarkdownOptions.github(),
+        ),
+        render: MarkdownHtmlRenderOptions(
+          mathHtml: (String latex, {required bool display}) =>
+              '<span class="k">$latex</span>\n',
+        ),
+      );
+      expect(
+        hooked.html,
+        '<div align="right" dir="rtl">\n<span class="k">x</span>\n</div>\n',
+      );
+    });
+
+    test('a list item writes its own dir in every item form', () {
+      // Mutation: the `li` writer ignores its home.
+      for (final bool tight in <bool>[true, false]) {
+        for (final bool? task in <bool?>[null, true]) {
+          for (final bool empty in <bool>[false, true]) {
+            final String html = github.render(<MarkdownBlockNode>[
+              createFrozenListItemNode(
+                blockId: 'li',
+                taskState: task,
+                children: empty
+                    ? emptyFrozenBlockList
+                    : freezeFreshList(<MarkdownBlockNode>[_para('p', 'a')]),
+                span: _itemSpan,
+                direction: HtmlDirection.rtl,
+                tight: tight,
+              ),
+            ]);
+            expect(
+              html,
+              startsWith('<li dir="rtl">'),
+              reason: 'tight $tight task $task empty $empty',
+            );
+            expect('dir='.allMatches(html), hasLength(1));
+          }
+        }
+      }
+    });
+
+    test('a heading group writes its align and dir on the heading', () {
+      // Mutation: the container branch writes its blocks with no
+      // attributes.
+      final String html = github.render(<MarkdownBlockNode>[
+        _exportDiv(
+          scope: AlignedBlockScope.container,
+          alignment: TableAlignment.center,
+          direction: HtmlDirection.rtl,
+          children: <MarkdownBlockNode>[
+            createFrozenHeadingNode(
+              blockId: 'h',
+              level: 2,
+              text: 't',
+              children: freezeFreshList(<MarkdownInlineNode>[TextNode('t')]),
+              isSetext: false,
+              span: _bodySpan,
+            ),
+            _para('p', 'x'),
+          ],
+        ),
+      ]);
+      expect(html, '<h2 align="center" dir="rtl">t</h2>\n<p>x</p>\n');
+    });
+
+    test('cells, rows, summaries, terms, definitions, figure captions and '
+        'table captions write their own dir', () {
+      // Mutations, one per site: drop the dir writer call of the pipe-table
+      // cell, the placed cell, the pipe-table row, the placed row, the
+      // summary, the term, the definition, the figure caption and the table
+      // caption.
+      final TableCellNode ltrCell = createHtmlTableCellNode(
+        children: freezeFreshList(<MarkdownInlineNode>[TextNode('c')]),
+        blocks: emptyFrozenBlockList,
+        alignment: TableAlignment.none,
+        span: _bodySpan,
+        direction: HtmlDirection.ltr,
+      );
+      final TableCellNode blockCell = createHtmlTableCellNode(
+        children: emptyFrozenInlineList,
+        blocks: freezeFreshList(<MarkdownBlockNode>[_para('q', 'q')]),
+        alignment: TableAlignment.none,
+        span: _bodySpan,
+        direction: HtmlDirection.rtl,
+      );
+      expect(
+        github.render(<MarkdownBlockNode>[
+          _exportTable(
+            rows: <List<TableCellNode>>[
+              <TableCellNode>[ltrCell],
+            ],
+          ),
+        ]),
+        contains('<td dir="ltr">c</td>'),
+      );
+      expect(
+        github.render(<MarkdownBlockNode>[
+          _exportTable(
+            rows: <List<TableCellNode>>[
+              <TableCellNode>[blockCell],
+            ],
+          ),
+        ]),
+        contains('<td dir="rtl">\n<p>q</p>\n</td>'),
+      );
+      // The innermost scope covering a row wins: rows 0 and 2 are rtl,
+      // row 1 ltr.
+      final Int32List nested = _scopes(<(int, int, HtmlDirection)>[
+        (0, 3, HtmlDirection.rtl),
+        (1, 1, HtmlDirection.ltr),
+      ]);
+      for (final bool rich in <bool>[false, true]) {
+        final String firstOnly = github.render(<MarkdownBlockNode>[
+          _exportTable(
+            rowScopes: _scopes(<(int, int, HtmlDirection)>[
+              (0, 1, HtmlDirection.rtl),
+            ]),
+            rich: rich,
+          ),
+        ]);
+        expect(firstOnly, contains('<thead>\n<tr dir="rtl">\n'));
+        expect('<tr dir='.allMatches(firstOnly), hasLength(1));
+        final String inner = github.render(<MarkdownBlockNode>[
+          _exportTable(
+            rows: <List<TableCellNode>>[
+              <TableCellNode>[_cell('a')],
+              <TableCellNode>[
+                if (rich)
+                  createHtmlTableCellNode(
+                    children: emptyFrozenInlineList,
+                    blocks: freezeFreshList(<MarkdownBlockNode>[
+                      _para('b', 'b'),
+                    ]),
+                    alignment: TableAlignment.none,
+                    span: _bodySpan,
+                    direction: HtmlDirection.none,
+                  )
+                else
+                  _cell('b'),
+              ],
+            ],
+            rowScopes: nested,
+          ),
+        ]);
+        expect(
+          RegExp('<tr[^>]*>').allMatches(inner).map((Match m) => m[0]),
+          <String>['<tr dir="rtl">', '<tr dir="ltr">', '<tr dir="rtl">'],
+          reason: 'rich $rich',
+        );
+      }
+      // A table with no header row: its first body row is grid row 0.
+      for (final bool rich in <bool>[false, true]) {
+        final String headerless = github.render(<MarkdownBlockNode>[
+          _exportTable(
+            headers: <TableCellNode>[],
+            rowScopes: _scopes(<(int, int, HtmlDirection)>[
+              (0, 1, HtmlDirection.rtl),
+            ]),
+            rich: rich,
+          ),
+        ]);
+        expect(
+          RegExp('<tr[^>]*>').allMatches(headerless).map((Match m) => m[0]),
+          <String>[if (!rich) '<tr>', '<tr dir="rtl">', '<tr>'],
+          reason: 'rich $rich',
+        );
+        expect(headerless, contains('<tbody>\n<tr dir="rtl">\n'));
+      }
+      expect(
+        github.render(<MarkdownBlockNode>[_details()]),
+        contains('<summary dir="rtl">sum</summary>'),
+      );
+      final String dl = github.render(<MarkdownBlockNode>[
+        _defList(
+          scoped: false,
+          groups: freezeFreshList(<DefinitionGroup>[_group()]),
+        ),
+      ]);
+      expect(
+        dl,
+        '<dl>\n<dt dir="rtl">term</dt>\n<dd dir="ltr">one</dd>\n'
+        '<dd>two</dd>\n</dl>\n',
+      );
+      expect(
+        engineSet.render(<MarkdownBlockNode>[_figure()]),
+        contains('<figcaption dir="rtl">cap</figcaption>'),
+      );
+      final String caption = engineSet.render(<MarkdownBlockNode>[
+        _exportTable(
+          captions: <List<MarkdownBlockNode>>[
+            <MarkdownBlockNode>[
+              _exportDiv(
+                scope: AlignedBlockScope.container,
+                direction: HtmlDirection.rtl,
+                child: _para('cp', 'c'),
+              ),
+            ],
+          ],
+        ),
+      ]);
+      expect(caption, contains('<caption dir="rtl">c</caption>'));
+      expect(caption, isNot(contains('<div')));
+    });
+
+    test(
+      'inline scope tokens of an HTML block write as their sanitized tags',
+      () {
+        // Guard over the token writer. Mutation: skip the raw tokens whose
+        // text starts with `<span dir`.
+        final String html = engineSet.render(
+          _resolvedOf('<p><bdi>x</bdi> <b dir="rtl">y</b></p>\n', _engineSet),
+        );
+        expect(html, contains('<bdi>x</bdi>'));
+        expect(html, contains('<span dir="rtl"><strong>y</strong></span>'));
+      },
+    );
+
+    test('a public aligned block with no alignment writes align="none" with '
+        'resolveHtml off and no align with it on', () {
+      // Mutation: gate `align` on the explicit-align bit in both modes.
+      final AlignedBlockNode node = AlignedBlockNode(
+        blockId: 'a',
+        alignment: TableAlignment.none,
+        children: <MarkdownBlockNode>[_para('p', 'x')],
+      );
+      expect(
+        const HtmlRenderer().render(<MarkdownBlockNode>[node]),
+        '<div align="none">\n<p>x</p>\n</div>\n',
+      );
+      expect(
+        github.render(<MarkdownBlockNode>[node]),
+        '<div>\n<p>x</p>\n</div>\n',
+      );
+    });
+
+    test('the same nodes write no dir with resolveHtml off', () {
+      // Mutation: drop the `resolveHtml` guard of the dir writer.
+      const HtmlRenderer plain = HtmlRenderer();
+      final List<MarkdownBlockNode> nodes = <MarkdownBlockNode>[
+        _exportDiv(direction: HtmlDirection.rtl),
+        _exportDiv(
+          scope: AlignedBlockScope.presentation,
+          direction: HtmlDirection.rtl,
+        ),
+        _exportList(
+          items: <ListItemNode>[
+            _item(taskState: null, direction: HtmlDirection.rtl),
+          ],
+        ),
+        _exportTable(
+          rows: <List<TableCellNode>>[
+            <TableCellNode>[
+              createHtmlTableCellNode(
+                children: freezeFreshList(<MarkdownInlineNode>[TextNode('c')]),
+                blocks: emptyFrozenBlockList,
+                alignment: TableAlignment.none,
+                span: _bodySpan,
+                direction: HtmlDirection.ltr,
+              ),
+            ],
+          ],
+          rowScopes: _twoRowScopes,
+        ),
+        _details(),
+        _defList(
+          scoped: false,
+          groups: freezeFreshList(<DefinitionGroup>[_group()]),
+        ),
+        _figure(),
+      ];
+      for (final MarkdownBlockNode node in nodes) {
+        expect(
+          plain.render(<MarkdownBlockNode>[node]),
+          isNot(contains('dir=')),
+          reason: node.runtimeType.toString(),
+        );
+      }
+    });
+
+    test('[difference: export-dir-auto] the file view marks blocks '
+        'dir="auto" and the export writes none', () {
+      // Mutation: write `dir="auto"` on every paragraph.
+      final Set<String> marked = <String>{};
+      for (final String name in <String>['rtl-dir-blocks', 'rtl-dir-author']) {
+        final String expected = File(
+          corpusPath('github/expected/$name.html'),
+        ).readAsStringSync();
+        for (final Match m in RegExp(
+          r'<([a-z0-9]+)\b[^>]*\bdir="auto"',
+        ).allMatches(expected)) {
+          marked.add(m[1]!);
+        }
+        final String html = _engine
+            .parse(
+              File(corpusPath('github/inputs/$name.md')).readAsStringSync(),
+              options: const MarkdownOptions.github(),
+            )
+            .toHtml();
+        expect(html, isNot(contains('dir="auto"')), reason: name);
+      }
+      expect(marked, containsAll(<String>['p', 'ol', 'ul', 'h2', 'div']));
     });
   });
 }

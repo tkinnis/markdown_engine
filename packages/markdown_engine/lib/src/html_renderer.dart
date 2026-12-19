@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:meta/meta.dart' show visibleForTesting;
 
 import 'ast.dart';
+import 'block_direction.dart' show HtmlDirection, htmlDirectionOfCode;
 import 'budgets.dart';
 import 'entities.dart' show firstGithubControlSite;
 import 'html_block_parser.dart';
@@ -118,6 +119,10 @@ final class HtmlRenderer {
   /// rest of its document unless the caller passes [omittedRest]. An empty
   /// [blocks] with no [omittedRest], as the empty source parses to, renders
   /// `''`.
+  ///
+  /// Resolved blocks rendered on their own under `resolveHtml` (with no
+  /// run of the source to write from) write `align` on a `<div>` only when
+  /// its source gave one and `dir` on the element that carries it.
   String render(List<MarkdownBlockNode> blocks, {SourceSpan? omittedRest}) {
     if (blocks.isEmpty && omittedRest == null) {
       return '';
@@ -779,12 +784,33 @@ final class _HtmlRenderState {
   /// trailing newlines stay deferred until the next non-empty block or wrapper
   /// close.
   String _renderBlockToString(MarkdownBlockNode block) {
+    final _HtmlRenderState sub = _openSubBuffer();
+    sub.renderBlock(block);
+    return _takeSubBuffer(sub);
+  }
+
+  /// Renders [blocks] into a temporary child buffer, as [renderBlocks]
+  /// writes them, so a wrapper can add its attributes to the opening tag
+  /// of the element they write.
+  String _renderBlocksToString(List<MarkdownBlockNode> blocks) {
+    final _HtmlRenderState sub = _openSubBuffer();
+    sub.renderBlocks(blocks);
+    return _takeSubBuffer(sub);
+  }
+
+  /// A child render state writing to its own buffer, with the output budget
+  /// this state has left.
+  _HtmlRenderState _openSubBuffer() {
     final int remaining = _maxOutputBytes - _writtenCodeUnits;
-    final _HtmlRenderState sub = _HtmlRenderState._subBuffer(
+    return _HtmlRenderState._subBuffer(
       this,
       maxOutputBytes: remaining > 0 ? remaining : 0,
     );
-    sub.renderBlock(block);
+  }
+
+  /// The HTML [sub] ([_openSubBuffer]) wrote, after carrying its raw HTML
+  /// byte count and its truncation back to this state.
+  String _takeSubBuffer(_HtmlRenderState sub) {
     _rawHtmlBytesEmitted = sub._rawHtmlBytesEmitted;
     if (sub.truncated) {
       truncated = true;
@@ -1171,22 +1197,41 @@ final class _HtmlRenderState {
             !tableHoldsBlocks(block) &&
             rawTableCaptions(block).isEmpty) {
           final GfmTableCellTrees? cellTrees = _gfmCellTreesOf(block);
-          buffer.write('<table>\n<thead>\n<tr>\n');
           final List<TableCellNode> headers = rawTableHeaders(block);
+          final List<List<TableCellNode>> rows = rawTableRows(block);
+          final int bodyStart = headers.isEmpty ? 0 : 1;
+          final Uint8List? rowDirections = _tableRowDirections(
+            block,
+            bodyStart + rows.length,
+          );
+          _writeWithDir(
+            '<table>\n<thead>\n<tr>\n',
+            '<table>\n<thead>\n<tr',
+            _rowDirectionAt(rowDirections, headers.isEmpty ? -1 : 0),
+          );
           forEachActiveTableCell(headers, (
             TableCellNode header,
             int col,
             int span,
           ) {
+            final HtmlDirection direction = _exportedDirection(
+              rawTableCellDirection(header),
+            );
             if (span > 1) {
               buffer
                 ..write('<th colspan="')
                 ..write(span)
                 ..write('"');
               writeTableAlignmentAttr(buffer, header.alignment);
+              writeHtmlDirAttr(buffer, direction);
               buffer.write('>');
-            } else {
+            } else if (direction == HtmlDirection.none) {
               buffer.write(_thOpenTags[header.alignment.index]);
+            } else {
+              buffer.write('<th');
+              writeTableAlignmentAttr(buffer, header.alignment);
+              writeHtmlDirAttr(buffer, direction);
+              buffer.write('>');
             }
             final ({HtmlTree tree, HtmlElement cell})? cellTree = cellTrees
                 ?.cellAt(0, col);
@@ -1198,7 +1243,6 @@ final class _HtmlRenderState {
             buffer.write('</th>\n');
           });
           buffer.write('</tr>\n</thead>\n');
-          final List<List<TableCellNode>> rows = rawTableRows(block);
           if (rows.isNotEmpty) {
             buffer.write('<tbody>\n');
             for (int r = 0; r < rows.length; r++) {
@@ -1206,21 +1250,34 @@ final class _HtmlRenderState {
                 break;
               }
               final List<TableCellNode> row = rows[r];
-              buffer.write('<tr>\n');
+              _writeWithDir(
+                '<tr>\n',
+                '<tr',
+                _rowDirectionAt(rowDirections, bodyStart + r),
+              );
               forEachActiveTableCell(row, (
                 TableCellNode cell,
                 int col,
                 int span,
               ) {
+                final HtmlDirection direction = _exportedDirection(
+                  rawTableCellDirection(cell),
+                );
                 if (span > 1) {
                   buffer
                     ..write('<td colspan="')
                     ..write(span)
                     ..write('"');
                   writeTableAlignmentAttr(buffer, cell.alignment);
+                  writeHtmlDirAttr(buffer, direction);
                   buffer.write('>');
-                } else {
+                } else if (direction == HtmlDirection.none) {
                   buffer.write(_tdOpenTags[cell.alignment.index]);
+                } else {
+                  buffer.write('<td');
+                  writeTableAlignmentAttr(buffer, cell.alignment);
+                  writeHtmlDirAttr(buffer, direction);
+                  buffer.write('>');
                 }
                 final ({HtmlTree tree, HtmlElement cell})? cellTree = cellTrees
                     ?.cellAt(r + 1, col);
@@ -1252,10 +1309,13 @@ final class _HtmlRenderState {
         if (block.initiallyOpen) {
           buffer.write(' open');
         }
+        final HtmlDirection summaryDirection = _exportedDirection(
+          rawDetailsSummaryDirection(block),
+        );
         if (!options.resolveHtml || rawDetailsHasSummaryElement(block)) {
           final List<MarkdownInlineNode> summaryInlines =
               rawDetailsSummaryInlines(block);
-          buffer.write('>\n<summary>');
+          _writeWithDir('>\n<summary>', '>\n<summary', summaryDirection);
           if (summaryInlines.isNotEmpty) {
             renderInlines(summaryInlines);
           } else {
@@ -1269,7 +1329,7 @@ final class _HtmlRenderState {
             String semanticLabel,
           })
           summary = detailsSummaryOf(block, resolveHtml: options.resolveHtml);
-          buffer.write('><summary>');
+          _writeWithDir('><summary>', '><summary', summaryDirection);
           if (summary.inlines.isNotEmpty) {
             renderInlines(summary.inlines);
           }
@@ -1282,6 +1342,17 @@ final class _HtmlRenderState {
         buffer.write('</details>\n');
       case AlignedBlockNode():
         final bool isCenter = rawAlignedIsCenterTag(block);
+        if (options.resolveHtml && !isCenter) {
+          final AlignedBlockScope scope = rawAlignedScope(block);
+          if (scope == AlignedBlockScope.presentation) {
+            _renderPresentedBlock(block);
+            return;
+          }
+          if (scope == AlignedBlockScope.container) {
+            _renderContainerBlock(block);
+            return;
+          }
+        }
         final String alignedTag = markdownAlignedTagOf(isCenter: isCenter);
         if (isCenter) {
           buffer.write('<center');
@@ -1291,13 +1362,17 @@ final class _HtmlRenderState {
               ..write(block.alignment.name)
               ..write('"');
           }
-        } else {
+        } else if (!options.resolveHtml) {
           buffer
             ..write('<div align="')
             ..write(block.alignment.name)
             ..write('"');
+        } else {
+          buffer.write('<div');
+          _writeAlignedAlignAttr(block);
         }
         if (options.resolveHtml) {
+          writeHtmlDirAttr(buffer, rawAlignedDirection(block));
           final String? anchorId = rawAlignedAnchorId(block);
           if (anchorId != null && anchorId.isNotEmpty) {
             buffer.write(' id="');
@@ -1321,7 +1396,11 @@ final class _HtmlRenderState {
           renderBlock(children[i]);
         }
         if (block.hasCaption) {
-          buffer.write('<figcaption>');
+          _writeWithDir(
+            '<figcaption>',
+            '<figcaption',
+            _exportedDirection(rawFigureCaptionDirection(block)),
+          );
           final List<MarkdownInlineNode> capInlines = rawFigureCaptionInlines(
             block,
           );
@@ -1358,22 +1437,31 @@ final class _HtmlRenderState {
             break;
           }
           final DefinitionGroup group = groups[i];
-          buffer.write('<dt>');
+          _writeWithDir(
+            '<dt>',
+            '<dt',
+            _exportedDirection(rawDefinitionTermDirection(group)),
+          );
           renderInlines(rawDefinitionTerm(group));
           buffer.write('</dt>\n');
           final List<List<MarkdownBlockNode>> defs = rawDefinitionBodies(group);
+          final Uint8List? defDirections = rawDefinitionDirections(group);
           for (int j = 0; j < defs.length; j++) {
             if (_outputBudgetReached) {
               break;
             }
             final List<MarkdownBlockNode> def = defs[j];
+            final HtmlDirection defDirection =
+                defDirections == null || j >= defDirections.length
+                ? HtmlDirection.none
+                : _exportedDirection(htmlDirectionOfCode(defDirections[j]));
             if (def.length == 1 && def.first is ParagraphNode) {
               final ParagraphNode p = def.first as ParagraphNode;
-              buffer.write('<dd>');
+              _writeWithDir('<dd>', '<dd', defDirection);
               _renderOpenBlockInlines(p, rawParagraphInlines(p));
               buffer.write('</dd>\n');
             } else {
-              buffer.write('<dd>\n');
+              _writeWithDir('<dd>\n', '<dd', defDirection);
               renderBlocks(def);
               buffer.write('</dd>\n');
             }
@@ -1397,6 +1485,182 @@ final class _HtmlRenderState {
     }
   }
 
+  /// Writes the `align` attribute of the aligned block [block] when its
+  /// source gave one (its explicit-align bit), and nothing otherwise.
+  @pragma('vm:prefer-inline')
+  void _writeAlignedAlignAttr(AlignedBlockNode block) {
+    if (rawAlignedHasExplicitAlign(block)) {
+      writeTableAlignmentAttr(buffer, block.alignment);
+    }
+  }
+
+  /// The direction [home] gives the `dir` attribute of the element that
+  /// holds it: [home] under `resolveHtml`, and none with it off, which
+  /// writes no `dir`.
+  @pragma('vm:prefer-inline')
+  HtmlDirection _exportedDirection(HtmlDirection home) =>
+      options.resolveHtml ? home : HtmlDirection.none;
+
+  /// Writes [literal], an opening tag (with any text before it) whose name
+  /// ends [open]'s text, with [direction]'s `dir` attribute added after the
+  /// name when [direction] is not none.
+  @pragma('vm:prefer-inline')
+  void _writeWithDir(String literal, String open, HtmlDirection direction) {
+    if (direction == HtmlDirection.none) {
+      buffer.write(literal);
+      return;
+    }
+    assert(literal.startsWith(open));
+    buffer.write(open);
+    writeHtmlDirAttr(buffer, direction);
+    buffer.write(literal.substring(open.length));
+  }
+
+  /// The direction each of the first [rowCount] grid rows of [table] takes
+  /// from its row scopes, as [HtmlDirection] codes (the header row, when
+  /// there is one, is row `0`), the innermost scope covering a row winning;
+  /// `null` when no row scope is recorded.
+  static Uint8List? _tableRowDirections(TableNode table, int rowCount) {
+    final Int32List? scopes = rawTableRowScopes(table);
+    if (scopes == null) {
+      return null;
+    }
+    final Uint8List directions = Uint8List(rowCount);
+    // Scopes run in tree order, a row group's before its rows', so a later
+    // scope is the inner one.
+    for (int i = 0; i + 2 < scopes.length; i += 3) {
+      final int first = scopes[i];
+      final int end = first + scopes[i + 1];
+      for (int r = first < 0 ? 0 : first; r < end && r < rowCount; r++) {
+        directions[r] = scopes[i + 2];
+      }
+    }
+    return directions;
+  }
+
+  /// The `dir` direction of grid row [row] from [directions]
+  /// ([_tableRowDirections]): none for a row past them or a negative [row].
+  @pragma('vm:prefer-inline')
+  HtmlDirection _rowDirectionAt(Uint8List? directions, int row) =>
+      directions == null || row < 0 || row >= directions.length
+      ? HtmlDirection.none
+      : _exportedDirection(htmlDirectionOfCode(directions[row]));
+
+  /// Writes an [AlignedBlockScope.presentation] wrapper under `resolveHtml`:
+  /// its one child's element, with the wrapper's `align` (when its source
+  /// gave one) and `dir` on the child's own opening tag.
+  void _renderPresentedBlock(AlignedBlockNode block) {
+    final List<MarkdownBlockNode> children = rawAlignedChildren(block);
+    _writeWithOpeningAttrs(
+      _renderBlocksToString(children),
+      children.length == 1 ? _renderedOpeningTagOf(children.first) : null,
+      block,
+    );
+  }
+
+  /// Writes an [AlignedBlockScope.container] wrapper with no `<center>` under
+  /// `resolveHtml`: a kept element with no node of its own, so the wrapper
+  /// writes its blocks with no element. A heading group (the wrapper's
+  /// first block is a heading) carries the wrapper's `align` and `dir` on
+  /// the heading's opening tag; a table caption list's wrapper is read by
+  /// [_renderTableCaption], which writes its `dir` on `<caption>`.
+  void _renderContainerBlock(AlignedBlockNode block) {
+    final List<MarkdownBlockNode> children = rawAlignedChildren(block);
+    final MarkdownBlockNode? first = children.isEmpty ? null : children.first;
+    if (first is! HeadingNode ||
+        (!rawAlignedHasExplicitAlign(block) &&
+            rawAlignedDirection(block) == HtmlDirection.none)) {
+      renderBlocks(children);
+      return;
+    }
+    _writeWithOpeningAttrs(
+      _renderBlocksToString(children),
+      markdownHeadingTagOf(first.level),
+      block,
+    );
+  }
+
+  /// The name of the opening tag this renderer's arm for [block] writes
+  /// first, or `null` when that arm writes no element of its own first (an
+  /// anonymous paragraph, an HTML block, front matter) or writes a `dir` of
+  /// its own on it (a list item, an aligned block).
+  static String? _renderedOpeningTagOf(MarkdownBlockNode block) =>
+      switch (block) {
+        HeadingNode() => markdownHeadingTagOf(block.level),
+        ParagraphNode() => isAnonymousParagraph(block) ? null : 'p',
+        CodeBlockNode() => 'pre',
+        MathBlockNode() => 'div',
+        BlockQuoteNode() => 'blockquote',
+        AlertNode() => 'div',
+        ListNode() => markdownListTagOf(ordered: block.ordered),
+        ListItemNode() => null,
+        TableNode() => 'table',
+        ThematicBreakNode() => 'hr',
+        DetailsBlockNode() => 'details',
+        FigureBlockNode() => 'figure',
+        AlignedBlockNode() => null,
+        DefinitionListNode() => 'dl',
+        FootnoteSectionNode() => 'section',
+        FootnoteDefinitionNode() => 'li',
+        FrontmatterNode() => null,
+        HtmlBlockNode() => null,
+      };
+
+  /// Writes [html], the renderer's output for the children of the wrapper
+  /// [block], with [block]'s `align` (when its source gave one) and `dir`
+  /// added after the name of the opening tag [tag] that [html] starts with.
+  /// When [html] does not start with that tag (a hook wrote it, or [tag] is
+  /// `null`), [html] is written inside a `<div>` that carries them, so the
+  /// export keeps both facts; an empty [html] (the output budget cut it)
+  /// writes nothing.
+  void _writeWithOpeningAttrs(
+    String html,
+    String? tag,
+    AlignedBlockNode block,
+  ) {
+    if (html.isEmpty) {
+      return;
+    }
+    final int nameEnd = tag == null ? -1 : _leadingTagNameEnd(html, tag);
+    if (nameEnd < 0) {
+      buffer.write('<div');
+      _writeAlignedAlignAttr(block);
+      writeHtmlDirAttr(buffer, rawAlignedDirection(block));
+      buffer
+        ..write('>\n')
+        ..write(html);
+      if (!html.endsWith('\n')) {
+        buffer.writeln();
+      }
+      buffer.write('</div>\n');
+      return;
+    }
+    buffer.write(html.substring(0, nameEnd));
+    _writeAlignedAlignAttr(block);
+    writeHtmlDirAttr(buffer, rawAlignedDirection(block));
+    buffer.write(html.substring(nameEnd));
+  }
+
+  /// The offset just past [tag] when [html] starts with an opening tag of
+  /// that name (a `<`, [tag], then `>`, `/` or white space), or `-1`.
+  static int _leadingTagNameEnd(String html, String tag) {
+    final int end = tag.length + 1;
+    if (html.length <= end ||
+        html.codeUnitAt(0) != 0x3C ||
+        !html.startsWith(tag, 1)) {
+      return -1;
+    }
+    final int next = html.codeUnitAt(end);
+    // `>`, `/`, space, tab or line feed.
+    return next == 0x3E ||
+            next == 0x2F ||
+            next == 0x20 ||
+            next == 0x09 ||
+            next == 0x0A
+        ? end
+        : -1;
+  }
+
   /// Renders a [TableNode] carrying captions, row spans, or block-holding
   /// cells using [htmlTableGrid] for exact 2D cell placement.
   void _renderRichTable(TableNode block) {
@@ -1414,8 +1678,13 @@ final class _HtmlRenderState {
     }
     final bool hasHeader = rawTableHeaders(block).isNotEmpty;
     final HtmlTableGrid<TableCellNode> grid = htmlTableGrid(block);
+    final Uint8List? rowDirections = _tableRowDirections(block, grid.rowCount);
     if (hasHeader && grid.rowCount > 0) {
-      buffer.write('<thead>\n<tr>\n');
+      _writeWithDir(
+        '<thead>\n<tr>\n',
+        '<thead>\n<tr',
+        _rowDirectionAt(rowDirections, 0),
+      );
       _renderPlacedTableRow(grid.rows[0], cellTrees, isHeaderRow: true);
       buffer.write('</tr>\n</thead>\n');
     }
@@ -1426,7 +1695,7 @@ final class _HtmlRenderState {
         if (_outputBudgetReached) {
           break;
         }
-        buffer.write('<tr>\n');
+        _writeWithDir('<tr>\n', '<tr', _rowDirectionAt(rowDirections, r));
         _renderPlacedTableRow(grid.rows[r], cellTrees, isHeaderRow: false);
         buffer.write('</tr>\n');
       }
@@ -1436,21 +1705,40 @@ final class _HtmlRenderState {
   }
 
   /// Writes one table caption block list inside `<caption>...</caption>`.
+  ///
+  /// Under `resolveHtml`, a caption with `dir` is a list of one
+  /// [AlignedBlockScope.container] wrapper with no `<center>`: its `dir` is
+  /// written on `<caption>` and its blocks inside it.
   void _renderTableCaption(List<MarkdownBlockNode> captionBlocks) {
     if (captionBlocks.isEmpty) {
       buffer.write('<caption></caption>\n');
       return;
     }
-    final MarkdownBlockNode first = captionBlocks.first;
+    HtmlDirection direction = HtmlDirection.none;
+    MarkdownBlockNode first = captionBlocks.first;
+    if (options.resolveHtml &&
+        captionBlocks.length == 1 &&
+        first is AlignedBlockNode &&
+        rawAlignedScope(first) == AlignedBlockScope.container &&
+        !rawAlignedIsCenterTag(first)) {
+      direction = _exportedDirection(rawAlignedDirection(first));
+      captionBlocks = rawAlignedChildren(first);
+      if (captionBlocks.isEmpty) {
+        _writeWithDir('<caption>', '<caption', direction);
+        buffer.write('</caption>\n');
+        return;
+      }
+      first = captionBlocks.first;
+    }
     if (captionBlocks.length == 1 &&
         first is ParagraphNode &&
         htmlInheritedContextOf(first) == null) {
-      buffer.write('<caption>');
+      _writeWithDir('<caption>', '<caption', direction);
       _renderOpenBlockInlines(first, rawParagraphInlines(first));
       buffer.write('</caption>\n');
       return;
     }
-    buffer.write('<caption>\n');
+    _writeWithDir('<caption>\n', '<caption', direction);
     renderBlocks(captionBlocks);
     buffer.write('</caption>\n');
   }
@@ -1515,6 +1803,7 @@ final class _HtmlRenderState {
           ..write(placed.rowspan)
           ..write('"');
       }
+      writeHtmlDirAttr(buffer, _exportedDirection(rawTableCellDirection(cell)));
       final ({HtmlTree tree, HtmlElement cell})? cellTree = cellTrees?.cellAt(
         placed.row,
         placed.col,
@@ -1549,13 +1838,16 @@ final class _HtmlRenderState {
 
   void _renderListItem(ListItemNode item, {required bool tight}) {
     final List<MarkdownBlockNode> children = rawListItemChildren(item);
+    final HtmlDirection direction = _exportedDirection(
+      rawListItemDirection(item),
+    );
     if (children.isEmpty) {
       if (item.taskState != null) {
-        buffer.write('<li>');
+        _writeWithDir('<li>', '<li', direction);
         writeTaskCheckboxHtml(buffer, checked: item.taskState!);
         buffer.write('</li>\n');
       } else {
-        buffer.write('<li></li>\n');
+        _writeWithDir('<li></li>\n', '<li', direction);
       }
       return;
     }
@@ -1572,7 +1864,7 @@ final class _HtmlRenderState {
           final ({String html, int end})? run = _splitOpenBlockRun(children, i);
           if (run != null) {
             if (isFirst) {
-              buffer.write('<li>');
+              _writeWithDir('<li>', '<li', direction);
               if (item.taskState != null) {
                 writeTaskCheckboxHtml(buffer, checked: item.taskState!);
                 buffer.write(' ');
@@ -1593,7 +1885,7 @@ final class _HtmlRenderState {
         final bool isLast = i == children.length - 1;
         if (child is ParagraphNode) {
           if (isFirst) {
-            buffer.write('<li>');
+            _writeWithDir('<li>', '<li', direction);
             if (item.taskState != null) {
               writeTaskCheckboxHtml(buffer, checked: item.taskState!);
               buffer.write(' ');
@@ -1609,7 +1901,7 @@ final class _HtmlRenderState {
           }
         } else {
           if (isFirst) {
-            buffer.write('<li>\n');
+            _writeWithDir('<li>\n', '<li', direction);
             if (item.taskState != null) {
               writeTaskCheckboxHtml(buffer, checked: item.taskState!);
               buffer.writeln();
@@ -1626,7 +1918,7 @@ final class _HtmlRenderState {
     }
 
     // Loose list item.
-    buffer.write('<li>\n');
+    _writeWithDir('<li>\n', '<li', direction);
     final MarkdownBlockNode first = children[0];
     final bool? taskState = item.taskState;
     if (taskState != null && first is ParagraphNode) {
