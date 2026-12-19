@@ -47,7 +47,8 @@ import 'inline_controls.dart'
         InlineControlKind,
         InlineControlScope,
         InlineRunControl,
-        InlineRunTables;
+        InlineRunTables,
+        MarkdownLinkFocus;
 import 'link_resolver.dart';
 import 'rendered_alignment.dart' show MarkdownAtomKey;
 import 'shifted_runs.dart' show ShiftedRun;
@@ -201,16 +202,11 @@ final class _MarkdownInteractiveActionState
           child: DecoratedBox(
             position: DecorationPosition.foreground,
             decoration: _isFocusHighlighted
-                ? BoxDecoration(
-                    borderRadius:
-                        widget.borderRadius ??
-                        (widget.focusBorderRadius == 4.0
-                            ? const BorderRadius.all(Radius.circular(4.0))
-                            : BorderRadius.circular(widget.focusBorderRadius)),
-                    border: themeBorderAll(
-                      widget.focusBorderColor,
-                      widget.focusBorderWidth,
-                    ),
+                ? MarkdownLinkFocus.ringDecoration(
+                    color: widget.focusBorderColor,
+                    width: widget.focusBorderWidth,
+                    radius: widget.focusBorderRadius,
+                    borderRadius: widget.borderRadius,
                   )
                 : const BoxDecoration(),
             child: onActivate != null
@@ -228,11 +224,11 @@ final class _MarkdownInteractiveActionState
 
 /// The live link around the inline widget being built: its [LinkNode], its
 /// destination as written (trimmed), its parsed address, its activation,
-/// `null` when the link has no action, and whether the paragraph's text run
-/// holds the link's focus.
+/// `null` when the link has no action, whether it lies inside a block link
+/// target, and whether the paragraph's text run holds the link's focus.
 ///
 /// Every widget built inside the link shares one instance, so the link's
-/// [text] is built once for all of them. Two links with the same five fields
+/// [text] is built once for all of them. Two links with the same six fields
 /// are equal, which lets a semantics node handed an equal link skip its
 /// update.
 final class _EnclosingLink {
@@ -241,12 +237,19 @@ final class _EnclosingLink {
     required this.destination,
     required this.url,
     required this.onTap,
+    required this.insideBlockLinkTarget,
   });
 
   final LinkNode node;
   final String destination;
   final Uri? url;
   final VoidCallback? onTap;
+
+  /// Whether the link is drawn inside a block link target, whose focus node
+  /// is the one Tab stop of the HTML `<a>` the link copies: the link records
+  /// no control, and the widgets inside it take no focus of their own
+  /// ([_LinkNodeMode.inRunLink]), the held-back card's title included.
+  final bool insideBlockLinkTarget;
 
   /// Whether the link is an [InlineControlKind.link] control of the
   /// paragraph's text run, which is then the link's one Tab stop: a live
@@ -257,6 +260,10 @@ final class _EnclosingLink {
   /// ([_LinkNodeMode.inRunLink]), except the engine's held-back card, which
   /// is a stop of its own between the link's pieces.
   late final bool inTextRun;
+
+  /// Whether the widgets inside the link take no focus of their own: the
+  /// text run or a block link target holds the link's one Tab stop.
+  bool get focusHeldOutside => inTextRun || insideBlockLinkTarget;
 
   /// The plain text of the link's content less its footnote references,
   /// which are nodes of their own, with whitespace runs read as one space
@@ -274,10 +281,18 @@ final class _EnclosingLink {
       other.destination == destination &&
       other.url == url &&
       other.onTap == onTap &&
+      other.insideBlockLinkTarget == insideBlockLinkTarget &&
       other.inTextRun == inTextRun;
 
   @override
-  int get hashCode => Object.hash(node, destination, url, onTap, inTextRun);
+  int get hashCode => Object.hash(
+    node,
+    destination,
+    url,
+    onTap,
+    insideBlockLinkTarget,
+    inTextRun,
+  );
 }
 
 int _debugLinkTextBuilds = 0;
@@ -306,10 +321,10 @@ enum _LinkNodeMode {
   /// held-back card that is its link's outermost widget.
   siblings,
 
-  /// The widget is part of a link the paragraph's text run holds
-  /// ([_EnclosingLink.inTextRun]): its node is a child of that link's node,
-  /// and it keeps the link's tap and click cursor but takes no focus, since
-  /// the link's text-run control is the link's one Tab stop.
+  /// The widget is part of a link whose one Tab stop is held outside it
+  /// ([_EnclosingLink.focusHeldOutside]): by the paragraph's text run, whose
+  /// link node holds the widget's node, or by the block link target around
+  /// the block. It keeps the link's tap and click cursor but takes no focus.
   inRunLink,
 }
 
@@ -1184,6 +1199,7 @@ Widget buildFastOrRichInlineText(
   bool lowercaseAuthorIds = false,
   bool softBreakAsHardBreak = false,
   Object? selectionToken,
+  bool insideBlockLinkTarget = false,
 }) {
   final Widget? lineless = inlineLeafFor(
     context,
@@ -1244,6 +1260,7 @@ Widget buildFastOrRichInlineText(
     lowercaseAuthorIds: lowercaseAuthorIds,
     softBreakAsHardBreak: softBreakAsHardBreak,
     selectionToken: selectionToken,
+    insideBlockLinkTarget: insideBlockLinkTarget,
   );
   final EdgeInsetsGeometry? contentPadding = chrome.contentPadding;
   final double? minWidth = chrome.minWidth;
@@ -1320,6 +1337,7 @@ final class MarkdownInlineText extends StatefulWidget {
     this.lowercaseAuthorIds = false,
     this.softBreakAsHardBreak = false,
     this.selectionToken,
+    this.insideBlockLinkTarget = false,
   });
 
   /// Inline AST nodes to render.
@@ -1373,6 +1391,12 @@ final class MarkdownInlineText extends StatefulWidget {
 
   /// See `RenderMarkdownParagraph.selectionToken`.
   final Object? selectionToken;
+
+  /// Whether the run is drawn inside a block link target, the one Tab stop
+  /// and link node of the HTML `<a>` around its block. A text link here is
+  /// that link's own copy: it records no link control, and the widgets
+  /// inside it take no focus of their own.
+  final bool insideBlockLinkTarget;
 
   @override
   State<MarkdownInlineText> createState() => _MarkdownInlineTextState();
@@ -2352,6 +2376,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
   bool? _cachedResolveHtml;
   bool? _cachedLowercaseAuthorIds;
   bool? _cachedSoftBreakAsHardBreak;
+  bool? _cachedInsideBlockLinkTarget;
   Object? _cachedSelectionToken;
 
   @override
@@ -2416,6 +2441,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         widget.resolveHtml == _cachedResolveHtml &&
         widget.lowercaseAuthorIds == _cachedLowercaseAuthorIds &&
         widget.softBreakAsHardBreak == _cachedSoftBreakAsHardBreak &&
+        widget.insideBlockLinkTarget == _cachedInsideBlockLinkTarget &&
         identical(widget.selectionToken, _cachedSelectionToken)) {
       return cached;
     }
@@ -2521,6 +2547,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     _cachedResolveHtml = widget.resolveHtml;
     _cachedLowercaseAuthorIds = widget.lowercaseAuthorIds;
     _cachedSoftBreakAsHardBreak = widget.softBreakAsHardBreak;
+    _cachedInsideBlockLinkTarget = widget.insideBlockLinkTarget;
     _cachedSelectionToken = widget.selectionToken;
     return built;
   }
@@ -2578,18 +2605,34 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     );
   }
 
+  /// Returns the pooled tap recognizer for [key], or a new one, calling
+  /// [onTap] on a pointer tap.
+  ///
+  /// With [announced] `false` it follows the tap through `onTapUp`, so the
+  /// span's semantics node carries no tap and no link flag of its own: the
+  /// node of the block link target around the paragraph is the link's one
+  /// node.
   TapGestureRecognizer _acquireRecognizer(
     String key,
     VoidCallback onTap,
     Map<String, List<TapGestureRecognizer>>? pool,
-    List<_TrackedRecognizer> nextRecognizers,
-  ) {
+    List<_TrackedRecognizer> nextRecognizers, {
+    bool announced = true,
+  }) {
     final List<TapGestureRecognizer>? bucket = pool?[key];
     final TapGestureRecognizer recognizer =
         (bucket != null && bucket.isNotEmpty)
         ? bucket.removeAt(0)
         : TapGestureRecognizer();
-    recognizer.onTap = onTap;
+    if (announced) {
+      recognizer
+        ..onTapUp = null
+        ..onTap = onTap;
+    } else {
+      recognizer
+        ..onTap = null
+        ..onTapUp = (TapUpDetails _) => onTap();
+    }
     nextRecognizers.add(_TrackedRecognizer(key, recognizer));
     return recognizer;
   }
@@ -3888,6 +3931,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         onTap,
         recognizerPool,
         nextRecognizers,
+        announced: !widget.insideBlockLinkTarget,
       );
     }
 
@@ -3906,6 +3950,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       destination: destination,
       url: parsedUri,
       onTap: onTap,
+      insideBlockLinkTarget: widget.insideBlockLinkTarget,
     );
     _enclosingLink = link;
     final List<InlineSpan> linkChildren;
@@ -3933,12 +3978,13 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           ? linkChildren
           : <InlineSpan>[anchorSpan, ...linkChildren],
     );
-    // One focus owner per link. A live link whose content is exactly one
-    // inline widget keeps that widget's own link focus; one that draws
-    // nothing has no stop; every other live link is one control of the
-    // text run, read from the built spans before the paragraph's flank
-    // marks exist.
+    // One focus owner per link. Inside a block link target the target is
+    // the stop; elsewhere a live link whose content is exactly one inline
+    // widget keeps that widget's own link focus; one that draws nothing has
+    // no stop; every other live link is one control of the text run, read
+    // from the built spans before the paragraph's flank marks exist.
     link.inTextRun =
+        !link.insideBlockLinkTarget &&
         onTap != null &&
         _drawnLinkContentOf(linkChildren) == _DrawnLinkContent.more;
     if (link.inTextRun) {
@@ -4112,7 +4158,9 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       link: link,
       content: (BuildContext _, FocusNode? Function() _) => (
         child: atom,
-        mode: link.inTextRun ? _LinkNodeMode.inRunLink : _LinkNodeMode.merged,
+        mode: link.focusHeldOutside
+            ? _LinkNodeMode.inRunLink
+            : _LinkNodeMode.merged,
       ),
     );
   }
@@ -4545,7 +4593,9 @@ Widget _drawLinkedImage({
 /// and keeps its focus node inside a link the text run holds, as the card's
 /// own stop between the link's pieces; everything else, a builder's widget
 /// included, is part of the link's node, or of the link's text-run control
-/// ([_LinkNodeMode.inRunLink]).
+/// ([_LinkNodeMode.inRunLink]). Inside a block link target the card too is
+/// part of the target's link node, with no focus of its own; its Load button
+/// keeps its own.
 Widget _buildLinkedImageWidget({
   Key? key,
   required ImageNode node,
@@ -4570,7 +4620,8 @@ Widget _buildLinkedImageWidget({
         remoteImagesApproved: remoteImagesApproved,
         textStyle: textStyle,
       );
-      final bool heldBack = _drawsHeldBackCard(image);
+      final bool besideLink =
+          !link.insideBlockLinkTarget && _drawsHeldBackCard(image);
       return (
         child: _drawLinkedImage(
           context: context,
@@ -4580,11 +4631,11 @@ Widget _buildLinkedImageWidget({
           theme: theme,
           delegates: delegates,
           onRequestLoadRemoteImages: onRequestLoadRemoteImages,
-          siblingLink: heldBack ? (link: link, focusNode: focusNode()) : null,
+          siblingLink: besideLink ? (link: link, focusNode: focusNode()) : null,
         ),
-        mode: heldBack
+        mode: besideLink
             ? _LinkNodeMode.siblings
-            : link.inTextRun
+            : link.focusHeldOutside
             ? _LinkNodeMode.inRunLink
             : _LinkNodeMode.merged,
       );

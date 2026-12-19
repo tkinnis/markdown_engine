@@ -1,5 +1,6 @@
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine/markdown_engine.dart'
     show
@@ -36,15 +37,39 @@ Future<bool> _scrollAnchor(
 }
 
 /// Taps the centre of the first line box of [target] inside the one
-/// `FastMarkdownText` paragraph whose plain text contains it.
+/// paragraph whose plain text contains it.
 ///
-/// `MarkdownView` paints paragraphs through `RenderMarkdownParagraph`, which
-/// keeps its text painter private, so the target's position is measured by
-/// laying out the paragraph's own span at the render box's width.
+/// A paragraph holding a link with an action is a `RenderParagraph`, which
+/// measures the target itself. Any other paragraph is a `FastMarkdownText`
+/// painted through `RenderMarkdownParagraph`, which keeps its text painter
+/// private, so the target's position is measured by laying out the
+/// paragraph's own span at the render box's width.
 Future<void> _tapSubstringInMarkdownText(
   WidgetTester tester,
   String target,
 ) async {
+  final Set<RenderParagraph> rich = <RenderParagraph>{
+    for (final RenderObject object in tester.allRenderObjects)
+      if (object is RenderParagraph &&
+          object.text
+              .toPlainText(includeSemanticsLabels: false)
+              .contains(target))
+        object,
+  };
+  if (rich.isNotEmpty) {
+    expect(rich, hasLength(1));
+    final RenderParagraph paragraph = rich.single;
+    final int idx = paragraph.text
+        .toPlainText(includeSemanticsLabels: false)
+        .indexOf(target);
+    final List<TextBox> boxes = paragraph.getBoxesForSelection(
+      TextSelection(baseOffset: idx, extentOffset: idx + target.length),
+    );
+    expect(boxes, isNotEmpty);
+    await tester.tapAt(paragraph.localToGlobal(boxes.first.toRect().center));
+    await tester.pumpAndSettle();
+    return;
+  }
   final Finder textFinder = find.byWidgetPredicate(
     (Widget w) => w is FastMarkdownText && w.plainText.contains(target),
   );

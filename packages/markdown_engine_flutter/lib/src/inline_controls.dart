@@ -26,6 +26,7 @@ import 'package:flutter/material.dart' show TooltipTheme, TooltipThemeData;
 import 'package:flutter/painting.dart'
     show
         BorderRadius,
+        BorderRadiusGeometry,
         BoxDecoration,
         Decoration,
         EdgeInsets,
@@ -44,6 +45,7 @@ import 'package:flutter/rendering.dart'
         RenderBox,
         RenderObject,
         RenderParagraph,
+        RenderProxyBox,
         SemanticsConfiguration,
         SemanticsNode,
         TextParentData;
@@ -80,7 +82,9 @@ import 'package:flutter/widgets.dart'
         Rect,
         ScrollPosition,
         Scrollable,
+        Semantics,
         SingleChildLayoutDelegate,
+        SingleChildRenderObjectWidget,
         Size,
         SizedBox,
         State,
@@ -98,6 +102,7 @@ import 'package:flutter/widgets.dart'
 import 'controller.dart' show MarkdownController, normalizeMarkdownAnchorKey;
 import 'shifted_runs.dart' show ShiftedRun;
 import 'text_layout.dart' show MarkdownTextLayout;
+import 'theme.dart' show themeBorderAll;
 
 /// Maximum number of inline controls per paragraph that allocate a keyboard
 /// focus node and a dedicated semantics node. Controls at or past this index
@@ -389,41 +394,298 @@ typedef InlineControlParagraphBuilder = Widget Function(
   InlineControlFocusState focusState,
 );
 
-/// Focus node representing a single focusable [InlineRunControl] range inside
-/// a paragraph, overriding `rect` with the first shifted box in reading order
-/// so `ReadingOrderTraversalPolicy` orders wrapped inline controls by where
-/// they start.
-final class _TextRangeFocusNode extends FocusNode {
-  _TextRangeFocusNode({
-    required this.controlId,
-    required this._resolveRect,
-    super.debugLabel,
-  });
+/// Focus node of one link, whose `rect` its owner resolves in global
+/// coordinates, so `ReadingOrderTraversalPolicy` orders the link by where it
+/// starts.
+final class _LinkFocusNode extends FocusNode {
+  _LinkFocusNode({required this._resolveRect, super.debugLabel});
 
-  final String controlId;
   final Rect Function() _resolveRect;
 
   @override
   Rect get rect => _resolveRect();
 }
 
-final class _AttachedControlFocus {
-  const _AttachedControlFocus({
-    required this.node,
-    required this.attachment,
-    required this.listener,
+/// The focus behaviour of one link, shared by its two users: each focusable
+/// text-run control of an [InlineControlScope], and the block link target
+/// around the blocks of an HTML `<a>`.
+///
+/// It owns one focus node, attached to the user's context in reading order,
+/// whose traversal rectangle the user resolves in global coordinates (the
+/// first box of a text range, the box of a block target). Enter, numpad
+/// Enter and Space call the link's activation. A focus change calls the
+/// user back, which reveals the link through [revealWhenLaidOut] at the
+/// rectangle [revealRectOf] picks, after the frame when the link's box is
+/// still to be laid out; the node's listener runs after the traversal
+/// policy's own request, so the link is the last thing revealed.
+/// [applyLinkSemantics] writes the link node's flags (`isLink`, `linkUrl`,
+/// `onTap`, `isFocused`, and `onFocus` except on iOS), and [semantics] is a
+/// block target's link node. [ringDecoration] is the ring drawn around a
+/// focused box; a paragraph paints its text-run ring per line box from its
+/// focused control. A ring shows while the link holds primary focus,
+/// whichever input moved focus there.
+final class MarkdownLinkFocus {
+  /// Creates the focus node of one link and attaches it to [context].
+  ///
+  /// [rect] resolves the traversal rectangle in global coordinates,
+  /// [activation] returns the link's current action (`null` when it has
+  /// none), and `onFocusChange` runs on every focus change of the node.
+  MarkdownLinkFocus({
+    required BuildContext context,
+    required Rect Function() rect,
+    required VoidCallback? Function() activation,
+    required this._onFocusChange,
+    String? debugLabel,
+  }) : _node = _LinkFocusNode(resolveRect: rect, debugLabel: debugLabel) {
+    _attachment = _node.attach(
+      context,
+      onKeyEvent: (FocusNode _, KeyEvent event) =>
+          activate(event, activation()),
+    );
+    _node.addListener(_onFocusChange);
+  }
+
+  final _LinkFocusNode _node;
+  final VoidCallback _onFocusChange;
+  late final FocusAttachment _attachment;
+  bool _disposed = false;
+
+  /// Whether the link holds primary keyboard focus.
+  bool get hasPrimaryFocus => _node.hasPrimaryFocus;
+
+  /// Requests keyboard focus on the link.
+  void requestFocus() => _node.requestFocus();
+
+  /// Moves the node to the focus scope of the context it was attached to,
+  /// called from the user's `build` and `didChangeDependencies`.
+  void reparent() => _attachment.reparent();
+
+  /// The link's semantics node around [child], holding [child]'s nodes: a
+  /// link to [url] tapped through [onTap], with the focus flags
+  /// [applyLinkSemantics] writes from whether the link holds focus at this
+  /// build.
+  Widget semantics({
+    required Uri? url,
+    required VoidCallback onTap,
+    required Widget child,
+  }) => Semantics(
+    container: true,
+    link: true,
+    linkUrl: url,
+    onTap: onTap,
+    child: _LinkFocusSemantics(
+      focused: hasPrimaryFocus,
+      requestFocus: requestFocus,
+      child: child,
+    ),
+  );
+
+  /// Reveals the link in the box [box] returns, at the rectangle [rectOf]
+  /// gives in that box's coordinates (none when it gives `null`): at once
+  /// when the box is laid out, and otherwise after the frame, while the link
+  /// still holds focus.
+  void revealWhenLaidOut(
+    RenderBox? Function() box,
+    Rect? Function(RenderBox box) rectOf,
+  ) {
+    final RenderBox? target = box();
+    if (target == null || !target.attached) {
+      return;
+    }
+    if (!target.hasSize || target.debugNeedsLayout) {
+      SchedulerBinding.instance.addPostFrameCallback((Duration _) {
+        if (!_disposed && hasPrimaryFocus) {
+          revealWhenLaidOut(box, rectOf);
+        }
+      });
+      return;
+    }
+    final Rect? rect = rectOf(target);
+    if (rect != null) {
+      reveal(target, rect);
+    }
+  }
+
+  /// Detaches and disposes the node.
+  void dispose() {
+    _disposed = true;
+    _node.removeListener(_onFocusChange);
+    _node.dispose();
+  }
+
+  /// Calls [onActivate] for an Enter, numpad Enter or Space key press or
+  /// repeat, and reports whether the event was handled.
+  static KeyEventResult activate(KeyEvent event, VoidCallback? onActivate) {
+    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
+      return KeyEventResult.ignored;
+    }
+    final LogicalKeyboardKey key = event.logicalKey;
+    if (key != LogicalKeyboardKey.enter &&
+        key != LogicalKeyboardKey.numpadEnter &&
+        key != LogicalKeyboardKey.space) {
+      return KeyEventResult.ignored;
+    }
+    if (onActivate == null) {
+      return KeyEventResult.ignored;
+    }
+    onActivate();
+    return KeyEventResult.handled;
+  }
+
+  /// The rectangle [reveal] shows for a link drawn in [object]: its
+  /// [bounds], or its [first] line box when the bounds are taller than the
+  /// enclosing viewport. Both are in [object]'s coordinates.
+  static Rect revealRectOf(
+    RenderObject object, {
+    required Rect bounds,
+    required Rect first,
+  }) {
+    final RenderAbstractViewport? viewport = RenderAbstractViewport.maybeOf(
+      object,
+    );
+    if (viewport case final RenderBox viewportBox) {
+      if (viewportBox.hasSize &&
+          viewportBox.size.height > 0.0 &&
+          bounds.height > viewportBox.size.height) {
+        return first;
+      }
+    }
+    return bounds;
+  }
+
+  /// Reveals [rect], in [object]'s coordinates, through every enclosing
+  /// scrollable.
+  static void reveal(RenderObject object, Rect rect) {
+    object.showOnScreen(descendant: object, rect: rect);
+  }
+
+  /// The ring drawn in the foreground around a focused box: [color] at
+  /// [width], its corners rounded by [radius] unless [borderRadius] gives
+  /// them.
+  static BoxDecoration ringDecoration({
+    required Color color,
+    required double width,
+    required double radius,
+    BorderRadiusGeometry? borderRadius,
+  }) => BoxDecoration(
+    borderRadius:
+        borderRadius ??
+        (radius == 4.0
+            ? const BorderRadius.all(Radius.circular(4.0))
+            : BorderRadius.all(Radius.circular(radius))),
+    border: themeBorderAll(color, width),
+  );
+
+  /// Writes a link's flags to [config]: `isLink`, its [url] when given, and
+  /// [onTap] when it has one; for a focusable link (one with [focusable]
+  /// set) whether it is [focused], and, when [requestFocus] is given, the
+  /// accessibility focus and `onFocus` actions that request it (`onFocus`
+  /// except on iOS).
+  static void applyLinkSemantics(
+    SemanticsConfiguration config, {
+    Uri? url,
+    required VoidCallback? onTap,
+    bool focusable = false,
+    bool focused = false,
+    VoidCallback? requestFocus,
+  }) {
+    config.isLink = true;
+    if (url != null) {
+      config.linkUrl = url;
+    }
+    if (onTap != null) {
+      config.onTap = onTap;
+    }
+    if (focusable) {
+      _applyFocusFlags(config, focused: focused, requestFocus: requestFocus);
+    }
+  }
+
+  /// The focus half of [applyLinkSemantics].
+  static void _applyFocusFlags(
+    SemanticsConfiguration config, {
+    required bool focused,
+    required VoidCallback? requestFocus,
+  }) {
+    config.isFocused = focused;
+    if (requestFocus != null) {
+      config.onDidGainAccessibilityFocus = requestFocus;
+      if (defaultTargetPlatform != TargetPlatform.iOS) {
+        config.onFocus = requestFocus;
+      }
+    }
+  }
+}
+
+/// The focus flags of a block link, merged into the link's semantics node
+/// above it: it adds no node of its own.
+final class _LinkFocusSemantics extends SingleChildRenderObjectWidget {
+  const _LinkFocusSemantics({
+    required this.focused,
+    required this.requestFocus,
+    super.child,
   });
 
-  final _TextRangeFocusNode node;
-  final FocusAttachment attachment;
-  final VoidCallback listener;
+  final bool focused;
+  final VoidCallback requestFocus;
+
+  @override
+  _RenderLinkFocusSemantics createRenderObject(BuildContext context) =>
+      _RenderLinkFocusSemantics(focused: focused, requestFocus: requestFocus);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderLinkFocusSemantics renderObject,
+  ) {
+    renderObject
+      ..focused = focused
+      ..requestFocus = requestFocus;
+  }
+}
+
+final class _RenderLinkFocusSemantics extends RenderProxyBox {
+  _RenderLinkFocusSemantics({
+    required this._focused,
+    required this._requestFocus,
+  });
+
+  bool get focused => _focused;
+  bool _focused;
+  set focused(bool value) {
+    if (value == _focused) {
+      return;
+    }
+    _focused = value;
+    markNeedsSemanticsUpdate();
+  }
+
+  VoidCallback get requestFocus => _requestFocus;
+  VoidCallback _requestFocus;
+  set requestFocus(VoidCallback value) {
+    if (value == _requestFocus) {
+      return;
+    }
+    _requestFocus = value;
+    markNeedsSemanticsUpdate();
+  }
+
+  @override
+  void describeSemanticsConfiguration(SemanticsConfiguration config) {
+    super.describeSemanticsConfiguration(config);
+    MarkdownLinkFocus._applyFocusFlags(
+      config,
+      focused: _focused,
+      requestFocus: _requestFocus,
+    );
+  }
 }
 
 /// Stateful host mounted around a rich paragraph only when
 /// `tables.controls.isNotEmpty`.
 ///
-/// Owns keyboard focus nodes (`_TextRangeFocusNode`, capped at
-/// [maxControlsPerParagraph]), Enter/Space activation, live focused-control
+/// Owns one [MarkdownLinkFocus] per focusable control (capped at
+/// [maxControlsPerParagraph]): its focus node and Enter/Space activation, live focused-control
 /// notifications for focus-ring painting, line-accurate `showOnScreen(rect:)`
 /// reveal on focus gain, anchor registration / [MarkdownAnchorRectSource]
 /// queries for [MarkdownController], and, only when
@@ -471,8 +733,8 @@ final class InlineControlScope extends StatefulWidget {
 final class _InlineControlScopeState extends State<InlineControlScope>
     implements MarkdownAnchorRectSource, InlineControlFocusState {
   final ValueNotifier<String?> _focusedControlId = ValueNotifier<String?>(null);
-  final Map<String, _AttachedControlFocus> _focusEntries =
-      <String, _AttachedControlFocus>{};
+  final Map<String, MarkdownLinkFocus> _focusEntries =
+      <String, MarkdownLinkFocus>{};
   Map<String, InlineRunControl> _controlsById =
       const <String, InlineRunControl>{};
   MarkdownController? _registeredController;
@@ -513,9 +775,8 @@ final class _InlineControlScopeState extends State<InlineControlScope>
     }
     _registeredSlugs = const <String>{};
     _registeredController = null;
-    for (final _AttachedControlFocus entry in _focusEntries.values) {
-      entry.node.removeListener(entry.listener);
-      entry.node.dispose();
+    for (final MarkdownLinkFocus focus in _focusEntries.values) {
+      focus.dispose();
     }
     _focusEntries.clear();
     _focusedControlId.dispose();
@@ -584,11 +845,7 @@ final class _InlineControlScopeState extends State<InlineControlScope>
         if (!activeFocusableIds.contains(id)) id,
     ];
     for (final String id in retired) {
-      final _AttachedControlFocus? entry = _focusEntries.remove(id);
-      if (entry != null) {
-        entry.node.removeListener(entry.listener);
-        entry.node.dispose();
-      }
+      _focusEntries.remove(id)?.dispose();
       if (_focusedControlId.value == id) {
         _focusedControlId.value = null;
       }
@@ -597,11 +854,11 @@ final class _InlineControlScopeState extends State<InlineControlScope>
     if (focusable.isEmpty) {
       return;
     }
-    final Map<String, _AttachedControlFocus> ordered =
-        <String, _AttachedControlFocus>{};
+    final Map<String, MarkdownLinkFocus> ordered =
+        <String, MarkdownLinkFocus>{};
     for (final InlineRunControl control in focusable) {
       final String id = control.id;
-      final _AttachedControlFocus? existing = _focusEntries[id];
+      final MarkdownLinkFocus? existing = _focusEntries[id];
       if (existing != null) {
         ordered[id] = existing;
       } else {
@@ -609,23 +866,15 @@ final class _InlineControlScopeState extends State<InlineControlScope>
           debugInlineControlFocusNodeCount++;
           return true;
         }());
-        final _TextRangeFocusNode node = _TextRangeFocusNode(
-          controlId: id,
-          resolveRect: () => _focusRectFor(id),
+        late final MarkdownLinkFocus focus;
+        focus = MarkdownLinkFocus(
+          context: context,
+          rect: () => _focusRectFor(id),
+          activation: () => _controlsById[id]?.onActivate,
+          onFocusChange: () => _handleFocusChange(id, focus),
           debugLabel: id,
         );
-        final FocusAttachment attachment = node.attach(
-          context,
-          onKeyEvent: (FocusNode _, KeyEvent event) =>
-              _handleKeyEvent(id, event),
-        );
-        void listener() => _handleFocusChange(id, node);
-        node.addListener(listener);
-        ordered[id] = _AttachedControlFocus(
-          node: node,
-          attachment: attachment,
-          listener: listener,
-        );
+        ordered[id] = focus;
       }
     }
     _focusEntries
@@ -634,58 +883,27 @@ final class _InlineControlScopeState extends State<InlineControlScope>
   }
 
   void _reparentFocusNodes() {
-    for (final _AttachedControlFocus entry in _focusEntries.values) {
-      entry.attachment.reparent();
+    for (final MarkdownLinkFocus focus in _focusEntries.values) {
+      focus.reparent();
     }
   }
 
-  KeyEventResult _handleKeyEvent(String controlId, KeyEvent event) {
-    if (event is! KeyDownEvent && event is! KeyRepeatEvent) {
-      return KeyEventResult.ignored;
-    }
-    final LogicalKeyboardKey key = event.logicalKey;
-    if (key != LogicalKeyboardKey.enter &&
-        key != LogicalKeyboardKey.numpadEnter &&
-        key != LogicalKeyboardKey.space) {
-      return KeyEventResult.ignored;
-    }
-    final VoidCallback? onActivate = _controlsById[controlId]?.onActivate;
-    if (onActivate == null) {
-      return KeyEventResult.ignored;
-    }
-    onActivate();
-    return KeyEventResult.handled;
-  }
-
-  void _handleFocusChange(String controlId, _TextRangeFocusNode node) {
-    if (node.hasPrimaryFocus) {
+  void _handleFocusChange(String controlId, MarkdownLinkFocus focus) {
+    if (focus.hasPrimaryFocus) {
       _focusedControlId.value = controlId;
-      _revealFocusedControl(controlId);
+      _revealFocusedControl(controlId, focus);
     } else if (_focusedControlId.value == controlId) {
       _focusedControlId.value = null;
     }
   }
 
-  void _revealFocusedControl(String controlId) {
-    final RenderParagraph? paragraph = _findParagraph();
-    if (paragraph == null || !paragraph.attached) {
-      return;
-    }
-    if (!paragraph.hasSize || paragraph.debugNeedsLayout) {
-      SchedulerBinding.instance.addPostFrameCallback((Duration _) {
-        if (!mounted || _focusedControlId.value != controlId) {
-          return;
-        }
-        _revealFocusedControl(controlId);
-      });
-      return;
-    }
-    final InlineRunControl? control = _controlsById[controlId];
-    if (control == null) {
-      return;
-    }
-    final Rect revealRect = _revealRectForControl(paragraph, control);
-    paragraph.showOnScreen(descendant: paragraph, rect: revealRect);
+  void _revealFocusedControl(String controlId, MarkdownLinkFocus focus) {
+    focus.revealWhenLaidOut(_findParagraph, (RenderBox paragraph) {
+      final InlineRunControl? control = _controlsById[controlId];
+      return control == null
+          ? null
+          : _revealRectForControl(paragraph as RenderParagraph, control);
+    });
   }
 
   RenderParagraph? _findParagraph() {
@@ -736,17 +954,11 @@ final class _InlineControlScopeState extends State<InlineControlScope>
         for (int i = 1; i < boxes.length; i++) {
           union = union.expandToInclude(boxes[i].toRect());
         }
-        final RenderAbstractViewport? viewport = RenderAbstractViewport.maybeOf(
+        return MarkdownLinkFocus.revealRectOf(
           paragraph,
+          bounds: union,
+          first: boxes.first.toRect(),
         );
-        if (viewport case final RenderBox viewportBox) {
-          if (viewportBox.hasSize &&
-              viewportBox.size.height > 0.0 &&
-              union.height > viewportBox.size.height) {
-            return boxes.first.toRect();
-          }
-        }
-        return union;
       }
     }
     return _caretRectFor(paragraph, control.start);
@@ -833,11 +1045,11 @@ final class _InlineControlScopeState extends State<InlineControlScope>
 
   @override
   bool isFocused(String controlId) =>
-      _focusEntries[controlId]?.node.hasPrimaryFocus ?? false;
+      _focusEntries[controlId]?.hasPrimaryFocus ?? false;
 
   @override
   void requestFocus(String controlId) {
-    _focusEntries[controlId]?.node.requestFocus();
+    _focusEntries[controlId]?.requestFocus();
   }
 
   /// Returns the innermost abbreviation control with a tooltip whose range
@@ -1500,8 +1712,7 @@ void _applyRecognizerToConfiguration(
     case TapGestureRecognizer(onTap: final VoidCallback? handler):
     case DoubleTapGestureRecognizer(onDoubleTap: final VoidCallback? handler):
       if (handler != null) {
-        configuration.onTap = handler;
-        configuration.isLink = true;
+        MarkdownLinkFocus.applyLinkSemantics(configuration, onTap: handler);
       }
     case LongPressGestureRecognizer(
       onLongPress: final VoidCallback? onLongPress,
@@ -1516,22 +1727,22 @@ void _applyRecognizerToConfiguration(
   }
 }
 
-void _applyFocusToConfiguration(
+/// Writes [control]'s link node flags: a link with its activation, and the
+/// focus flags of a focusable control.
+void _applyLinkToConfiguration(
   SemanticsConfiguration configuration,
   InlineRunControl control,
   InlineControlFocusState? focusState,
 ) {
-  if (!control.isFocusable) {
-    return;
-  }
-  configuration.isFocused = focusState?.isFocused(control.id) ?? false;
-  if (focusState != null) {
-    configuration.onDidGainAccessibilityFocus = () =>
-        focusState.requestFocus(control.id);
-    if (defaultTargetPlatform != TargetPlatform.iOS) {
-      configuration.onFocus = () => focusState.requestFocus(control.id);
-    }
-  }
+  MarkdownLinkFocus.applyLinkSemantics(
+    configuration,
+    onTap: control.onActivate,
+    focusable: control.isFocusable,
+    focused: focusState?.isFocused(control.id) ?? false,
+    requestFocus: focusState == null
+        ? null
+        : () => focusState.requestFocus(control.id),
+  );
 }
 
 /// Assembles child [SemanticsNode]s for a paragraph backed by [layout],
@@ -1836,13 +2047,8 @@ InlineSemanticsNodes assembleInlineSemantics({
                 SemanticsConfiguration()
                   ..sortKey = OrdinalSortKey(cursor.ordinal++)
                   ..textDirection = initialDirection
-                  ..label = control.semanticsLabel ?? fallbackLabel.toString()
-                  ..isLink = true;
-            final VoidCallback? onActivate = control.onActivate;
-            if (onActivate != null) {
-              configuration.onTap = onActivate;
-            }
-            _applyFocusToConfiguration(configuration, control, focusState);
+                  ..label = control.semanticsLabel ?? fallbackLabel.toString();
+            _applyLinkToConfiguration(configuration, control, focusState);
             _applyHiddenFromPaintClip(parentNode, configuration, currentRect);
             final SemanticsNode controlNode = cursor.acquireControl(control.id)
               ..updateWith(config: configuration)
@@ -1974,7 +2180,6 @@ InlineSemanticsNodes assembleInlineSemantics({
                   ..sortKey = OrdinalSortKey(linkOrdinal)
                   ..textDirection = initialDirection
                   ..label = control.semanticsLabel ?? combinedLabel.toString()
-                  ..isLink = true
                   ..explicitChildNodes =
                       includeChildren && linkChildren.isNotEmpty;
             if (!configuration.explicitChildNodes) {
@@ -1982,11 +2187,7 @@ InlineSemanticsNodes assembleInlineSemantics({
                 cursor.newChildCache.forget(unused.key);
               }
             }
-            final VoidCallback? onActivate = control.onActivate;
-            if (onActivate != null) {
-              configuration.onTap = onActivate;
-            }
-            _applyFocusToConfiguration(configuration, control, focusState);
+            _applyLinkToConfiguration(configuration, control, focusState);
             _applyHiddenFromPaintClip(parentNode, configuration, currentRect);
             linkNode
               ..rect = currentRect
