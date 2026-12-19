@@ -126,6 +126,8 @@ xychart-beta horizontal
 
 Because `flutter_md` 0.3.1 depends on Flutter widgets and cannot run in a pure-Dart AOT CLI binary, parser benchmarks across `markdown_engine`, `flutter_md`, and `package:markdown` execute interleaved inside the `flutter test` JIT VM.
 
+The suite prints every parser and widget row in two regimes: a cold figure after a short warm-up, which shows JIT warm-up, and a warmed (steady state) figure after a warm-up long enough for every package to reach its optimized JIT code, which stands in for a release AOT build and is the comparison bar. The tables in this section and the next hold the cold figures. [`tool/compare/README.md`](https://github.com/tkinnis/markdown_engine/blob/main/tool/compare/README.md) describes both regimes and how the warm-up lengths are chosen.
+
 | Workload | Payload | `markdown_engine` p50 (p95) | `flutter_md 0.3.1` p50 (p95) | `package:markdown 7.3.1` p50 (p95) |
 | :--- | ---: | ---: | ---: | ---: |
 | Small doc AST | 937 B | 9.65 us (p95 11.58 us, 92.63 MiB/s; AST+HTML 13.22 us, p95 14.10 us) | **8.02 us** (p95 9.21 us, 111.42 MiB/s) | 217.89 us (p95 224.64 us, 4.10 MiB/s) |
