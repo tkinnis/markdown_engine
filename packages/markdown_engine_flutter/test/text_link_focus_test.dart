@@ -886,6 +886,59 @@ void main() {
       expect(await _tabStopCount(tester), 0);
     });
 
+    // A link that draws nothing takes no Tab stop, whether it holds text or
+    // blocks; a block link that draws anything keeps its one stop.
+    //
+    // Mutations: (a) wrap a block that draws nothing in its target
+    // (`<p></p>` alone is a stop); (b) keep a run's target whatever its
+    // members draw (the two empty paragraphs are one stop).
+    testWidgets('a link that draws nothing, of text or of blocks, has no '
+        'target, no focus node and no stop', (WidgetTester tester) async {
+      for (final String source in <String>[
+        '[](u)\n',
+        '<a href="u">\n<p></p>\n</a>\n',
+        '<a href="u">\n<p></p>\n<p></p>\n</a>\n',
+        '<a href="u">\n<div></div>\n</a>\n',
+      ]) {
+        await tester.pumpWidget(const SizedBox());
+        await _pump(
+          tester,
+          source,
+          options: const MarkdownOptions.github(),
+          delegates: _recording(<_Tap>[]),
+        );
+        expect(
+          find.byType(MarkdownBlockLinkTarget, skipOffstage: false),
+          findsNothing,
+          reason: source,
+        );
+        expect(_focusNodesLabelled(_blockLinkFocus), isEmpty, reason: source);
+        expect(_linkControls(tester), isEmpty, reason: source);
+        expect(await _tabStopCount(tester), 0, reason: source);
+      }
+
+      await tester.pumpWidget(const SizedBox());
+      await _pump(
+        tester,
+        '<a href="u">\n<p></p>\n</a>\n\n[next](v)\n',
+        options: const MarkdownOptions.github(),
+        delegates: _recording(<_Tap>[]),
+      );
+      final List<FocusNode> stops = await _tabStops(tester);
+      expect(stops, hasLength(1));
+      expect(_stopKind(stops.single.debugLabel), 'link');
+
+      await tester.pumpWidget(const SizedBox());
+      await _pump(
+        tester,
+        '<a href="u">\n<p></p>\n<p>y</p>\n</a>\n',
+        options: const MarkdownOptions.github(),
+        delegates: _recording(<_Tap>[]),
+      );
+      expect(find.byType(MarkdownBlockLinkTarget), findsOneWidget);
+      expect(await _blockLinkStopCount(tester), 1);
+    });
+
     // Mutation: build an atom's link inside a block link target merged when
     // the text run does not hold the link (the keycap's own link focus node
     // is a second stop for the one link).

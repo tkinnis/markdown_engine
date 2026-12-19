@@ -2786,13 +2786,20 @@ void main() {
           'Invalid image data',
         );
 
-        // The image follows the link's text: it is a node inside the link's
-        // node, named by the link's words, as a decorative image in a link
-        // adds no name of its own, and a footnote reference in the link is a
-        // node of its own that names nothing.
+        // An empty-alt image in a link that has words is decorative: it
+        // adds no node of its own, so the link is read once, by its words,
+        // and a footnote reference in the link is a node of its own that
+        // names nothing. An image with an alt keeps its own node, named by
+        // its alt.
+        //
+        // Mutations that must fail this block: label the frame of every
+        // linked image (the empty-alt image is a node named 'Docs'); give a
+        // link node children for any placeholder in it, node or none (its
+        // words are a second node named 'Docs').
         for (final String source in <String>[
           '[Docs ![]($_png "Image title")]($u "Link title")',
           '[Docs[^1] ![]($_png)]($u)\n\n[^1]: note\n',
+          '<a href="$u">Docs <img src="$_png" alt=""></a>',
         ]) {
           await pump(
             tester,
@@ -2801,9 +2808,28 @@ void main() {
             options: htmlData,
             delegates: recording(taps),
           );
-          final SemanticsNode image = _widgetsInLinks(tester).single;
-          expect(image.getSemanticsData().label, 'Docs', reason: source);
+          expect(_rawImage(tester), isNotNull, reason: source);
+          expect(_widgetsInLinks(tester), isEmpty, reason: source);
+          final List<SemanticsNode> named = <SemanticsNode>[
+            for (final SemanticsNode node in _spokenNodes(tester))
+              if (node.getSemanticsData().label.contains('Docs')) node,
+          ];
+          expect(named, hasLength(1), reason: source);
+          expect(
+            named.single.getSemanticsData().label.trim(),
+            'Docs',
+            reason: source,
+          );
+          expect(named.single, isSemantics(isLink: true), reason: source);
         }
+        await pump(
+          tester,
+          view,
+          '[Docs ![logo]($_png)]($u)',
+          options: htmlData,
+          delegates: recording(taps),
+        );
+        expect(_widgetsInLinks(tester).single.getSemanticsData().label, 'logo');
 
         await pump(
           tester,
@@ -2825,8 +2851,8 @@ void main() {
       // T5a. Mutation: build the link's text on each read of
       // `_EnclosingLink.text` (a getter in place of the late field); each
       // image then walks the link again, and the count is the image count.
-      testWidgets('the empty-alt images of one link build its text once in '
-          '$view', (WidgetTester tester) async {
+      testWidgets('the empty-alt images of one link read its text once and '
+          'add no node in $view', (WidgetTester tester) async {
         const int images = 8;
         final String source =
             '[Docs ${List<String>.filled(images, '![]($_png)').join(' ')}]'
@@ -2839,11 +2865,7 @@ void main() {
           options: _dataImages,
           delegates: recording(<(String, String?)>[]),
         );
-        final List<SemanticsNode> named = _widgetsInLinks(tester);
-        expect(named, hasLength(images));
-        for (final SemanticsNode node in named) {
-          expect(node.getSemanticsData().label, 'Docs');
-        }
+        expect(_widgetsInLinks(tester), isEmpty);
         expect(debugLinkTextBuilds, 1);
       });
 

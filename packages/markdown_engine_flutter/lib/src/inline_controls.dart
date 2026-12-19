@@ -2766,11 +2766,13 @@ InlineSemanticsNodes assembleInlineSemantics({
               maxWidth: maxWidth,
               maxHeight: maxHeight,
             );
-            final bool hasPlaceholders = controlSlices.any(
-              (_PositionedSemanticsSlice cs) => cs.info.isPlaceholder,
+            // A placeholder that gives no node (a decorative image) leaves
+            // the link one node read by its words, as a link of text alone.
+            final bool placeholdersGiveNodes = placeholderNodes.any(
+              (List<SemanticsNode> nodes) => nodes.isNotEmpty,
             );
             final bool includeChildren =
-                hasPlaceholders || nestedControls.isNotEmpty;
+                placeholdersGiveNodes || nestedControls.isNotEmpty;
             final _LinkLabelBuilder combinedLabel = _LinkLabelBuilder();
             int placeholderCursor = 0;
             for (final _PositionedSemanticsSlice cs in controlSlices) {

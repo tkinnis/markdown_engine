@@ -2062,6 +2062,21 @@ _ResolvedHtmlInherited _resolveHtmlInherited(
   );
 }
 
+/// Whether [block] draws anything, so that the HTML `<a>` around it takes a
+/// target: a block link around a block that draws nothing (an empty
+/// paragraph, say) has no target, no focus node and no Tab stop, as a text
+/// link that draws nothing has none.
+bool _drawsInsideBlockLink(
+  MarkdownBlockNode block,
+  MarkdownBlockRenderContext renderContext,
+) =>
+    !canBeVisuallyEmptyBlock(block, false) ||
+    !isVisuallyEmptyBlock(
+      block,
+      showFrontmatter: false,
+      fallbackOptions: renderContext.documentOptions,
+    );
+
 Widget _wrapHtmlInheritedBlock({
   required MarkdownBlockNode node,
   required MarkdownBlockRenderContext renderContext,
@@ -2109,7 +2124,9 @@ Widget _wrapHtmlInheritedBlock({
       );
     }
   }
-  if (linkOnTap != null && linkDestination != null) {
+  if (linkOnTap != null &&
+      linkDestination != null &&
+      _drawsInsideBlockLink(node, renderContext)) {
     result = MarkdownBlockLinkTarget(
       destination: linkDestination,
       title: linkTitle,
@@ -3712,6 +3729,7 @@ typedef _BlockLinkRun = ({
 List<_BlockLinkRun>? _blockLinkRuns(
   List<MarkdownBlockNode> blocks,
   MarkdownBlockRenderContext renderContext,
+  VisibleBlocks visible,
 ) {
   List<_BlockLinkRun>? runs;
   _BlockLink? open;
@@ -3719,6 +3737,11 @@ List<_BlockLinkRun>? _blockLinkRuns(
   void close(int end) {
     final _BlockLink? link = open;
     if (link == null || end <= start) {
+      return;
+    }
+    // A run that draws nothing takes no target: each member is then built
+    // alone, and a member that draws nothing takes none either.
+    if (!visible.anyVisible(start, end + 1)) {
       return;
     }
     (runs ??= <_BlockLinkRun>[]).add((
@@ -3851,7 +3874,7 @@ final class _ColumnFacts {
     required double? spacing,
     required bool? inListItemTight,
     required MarkdownOptions? fallbackOptions,
-    required TextDirection? textDirection,
+    required bool buildsSoleBlockAlone,
     required VisibleBlocks? visibleBlocks,
     required this.isMarginTransparentContainer,
   }) : fallbackOptions = fallbackOptions ?? renderContext.documentOptions,
@@ -3871,7 +3894,7 @@ final class _ColumnFacts {
              ) {
     visible =
         visibleBlocks ??
-        (blocks.length == 1 && textDirection == null
+        (buildsSoleBlockAlone
             ? null
             : VisibleBlocks(
                 blocks,
@@ -3886,8 +3909,8 @@ final class _ColumnFacts {
   final BlockGapContext gapContext;
   final bool isMarginTransparentContainer;
 
-  /// The emptiness reader of [blocks], or `null` for one block with no
-  /// direction of its own, which the column builds as that block alone.
+  /// The emptiness reader of [blocks], or `null` for a column that builds
+  /// its one block alone ([_columnBuildsSoleBlockAlone]).
   late final VisibleBlocks? visible;
 
   bool isSplitLeadHeadingAt(int index) {
@@ -4042,6 +4065,25 @@ final class _ColumnFacts {
   }
 }
 
+/// Whether a column of [blocks] builds its one block alone, at the column's
+/// full width, in place of a column around it.
+///
+/// It does for one block with no direction of its own whose cross alignment
+/// stretches it or puts it at the start, where the full width places it the
+/// same. A centred or end-aligned column keeps its column, so a block narrower
+/// than the column (a table that shrinks to fit) sits in its middle or at its
+/// end, as a browser places a table inside `<div align="center">` or
+/// `<div align="right">`.
+bool _columnBuildsSoleBlockAlone(
+  List<MarkdownBlockNode> blocks, {
+  required CrossAxisAlignment crossAxisAlignment,
+  required TextDirection? textDirection,
+}) =>
+    blocks.length == 1 &&
+    textDirection == null &&
+    (crossAxisAlignment == CrossAxisAlignment.stretch ||
+        crossAxisAlignment == CrossAxisAlignment.start);
+
 /// Lays [blocks] out in a column with the gaps [blockGap] gives between the
 /// blocks that draw content ([MarkdownColumnGaps]).
 ///
@@ -4080,13 +4122,18 @@ Widget _buildBlockColumn(
     return const SizedBox.shrink();
   }
   assert(visibleBlocks == null || identical(visibleBlocks.blocks, blocks));
+  final bool buildsSoleBlockAlone = _columnBuildsSoleBlockAlone(
+    blocks,
+    crossAxisAlignment: crossAxisAlignment,
+    textDirection: textDirection,
+  );
   final _ColumnFacts facts = _ColumnFacts(
     blocks,
     renderContext,
     spacing: spacing,
     inListItemTight: inListItemTight,
     fallbackOptions: fallbackOptions,
-    textDirection: textDirection,
+    buildsSoleBlockAlone: buildsSoleBlockAlone,
     visibleBlocks: visibleBlocks,
     isMarginTransparentContainer: isMarginTransparentContainer,
   );
@@ -4097,7 +4144,7 @@ Widget _buildBlockColumn(
   // that link so none opens it again. A row of a split container holds a
   // run whole or none of it.
   List<_BlockLinkRun>? linkRuns = blocks.length > 1
-      ? _blockLinkRuns(blocks, renderContext)
+      ? _blockLinkRuns(blocks, renderContext, facts.visible!)
       : null;
   if (linkRuns != null && slice != null) {
     final List<_BlockLinkRun> inSlice = <_BlockLinkRun>[
@@ -4184,7 +4231,7 @@ Widget _buildBlockColumn(
     });
   }
 
-  if (blocks.length == 1 && textDirection == null) {
+  if (buildsSoleBlockAlone) {
     return buildChildAt(0);
   }
 
@@ -4354,6 +4401,7 @@ Widget _buildBlockColumn(
 MarkdownColumnGaps _containerColumnGapsOf(
   MarkdownBlockNode container,
   MarkdownBlockRenderContext renderContext, {
+  required CrossAxisAlignment crossAxisAlignment,
   required TextDirection? textDirection,
 }) {
   final _ContainerColumn column = _containerColumnOf(container, renderContext);
@@ -4363,7 +4411,11 @@ MarkdownColumnGaps _containerColumnGapsOf(
     spacing: column.spacing,
     inListItemTight: null,
     fallbackOptions: column.fallbackOptions,
-    textDirection: textDirection,
+    buildsSoleBlockAlone: _columnBuildsSoleBlockAlone(
+      column.blocks,
+      crossAxisAlignment: crossAxisAlignment,
+      textDirection: textDirection,
+    ),
     visibleBlocks: null,
     isMarginTransparentContainer: true,
   ).gaps;
@@ -7135,6 +7187,7 @@ final class MarkdownContainerRowPlan implements MarkdownRowPlanLink {
       gaps: _containerColumnGapsOf(
         container,
         renderContext,
+        crossAxisAlignment: cross,
         textDirection: direction,
       ),
     );

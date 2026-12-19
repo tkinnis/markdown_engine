@@ -4652,7 +4652,9 @@ MarkdownImageRefusal? _remoteRefusal(
 /// Inside a live [link] the decoded image is part of the link's node: it
 /// carries a plain label from [_linkedImageName] and no image flag, since a
 /// platform that gives a node one role would announce an image and drop the
-/// link. [siblingLink] is set only for the held-back card that is the link's
+/// link. An image with an empty alt in a link that has words is decorative
+/// and carries no label, so the link is read once, by its words.
+/// [siblingLink] is set only for the held-back card that is the link's
 /// outermost widget, which then carries the link itself.
 Widget _drawImage({
   Key? key,
@@ -4734,9 +4736,10 @@ Widget _drawImage({
       : node.alt;
   // The label goes on the frame, not around the Image: errorBuilder's card
   // is returned without the frame builder and names itself.
-  final ImageFrameBuilder? linkedFrame = link == null
+  final String? linkedName = link == null ? null : _linkedImageName(node, link);
+  final ImageFrameBuilder? linkedFrame = linkedName == null
       ? null
-      : _linkedImageFrame(_linkedImageName(node, link));
+      : _linkedImageFrame(linkedName);
 
   if (destination.toLowerCase().startsWith('data:image/')) {
     final Uint8List? bytes = _decodeSafeDataImage(destination);
@@ -4795,23 +4798,23 @@ Widget _drawImage({
   );
 }
 
-/// The name of the engine's decoded image inside [link]: its alt, else the
-/// link's own text, else the image's title, else the link's title, else the
-/// link's destination as written.
+/// The name of the engine's decoded image inside [link]: its alt, else
+/// `null` when the link has words of its own, else the image's title, else
+/// the link's title, else the link's destination as written.
 ///
 /// It follows how a browser names a link from its content: an image with an
-/// empty alt adds nothing to a link that has words, falls back to its title
-/// in a link that has none, then the link to its own title, and a screen
-/// reader speaks the address of a link with no name at all. The link's text
-/// is [_EnclosingLink.text], built once for the link; this image's empty alt
-/// adds nothing to it.
-String _linkedImageName(ImageNode node, _EnclosingLink link) {
+/// empty alt is decorative and adds nothing to a link that has words, which
+/// its own words name, so the image takes no name and no node of its own;
+/// in a link that has none it falls back to its title, then the link to its
+/// own title, and a screen reader speaks the address of a link with no name
+/// at all. The link's text is [_EnclosingLink.text], built once for the
+/// link.
+String? _linkedImageName(ImageNode node, _EnclosingLink link) {
   if (node.alt.isNotEmpty) {
     return node.alt;
   }
-  final String linkText = link.text;
-  if (linkText.isNotEmpty) {
-    return linkText;
+  if (link.text.isNotEmpty) {
+    return null;
   }
   final String? imageTitle = node.title;
   if (imageTitle != null && imageTitle.isNotEmpty) {

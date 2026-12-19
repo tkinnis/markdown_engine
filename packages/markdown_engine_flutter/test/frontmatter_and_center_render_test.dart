@@ -5,7 +5,9 @@ import 'package:flutter/services.dart' show MethodCall, SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/fast_text.dart'
-    show FastMarkdownText;
+    show FastMarkdownText, RenderHorizontalOverflowBox;
+import 'package:markdown_engine_flutter/src/table_span_layout.dart'
+    show MarkdownTable;
 
 String _resolveRepoRoot() {
   if (File('corpus/github/manifest.json').existsSync()) {
@@ -637,6 +639,109 @@ Body
         expect(_measureGlyphCenterDx(tester, 'after'), lessThan(200.0));
       },
     );
+  });
+
+  group('A table inside an aligned div', () {
+    const String smallTable = '<table><tr><td>cell</td></tr></table>';
+
+    Future<void> pumpGithub(WidgetTester tester, String source) async {
+      tester.view.physicalSize = const Size(900, 600);
+      tester.view.devicePixelRatio = 1.0;
+      addTearDown(() {
+        tester.view.resetPhysicalSize();
+        tester.view.resetDevicePixelRatio();
+      });
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MarkdownView(
+              source,
+              options: const MarkdownOptions.github(),
+              selectable: false,
+            ),
+          ),
+        ),
+      );
+    }
+
+    /// The global rectangle of the one table [source] draws.
+    Future<Rect> tableRectIn(WidgetTester tester, String source) async {
+      await pumpGithub(tester, source);
+      final RenderBox box = tester.renderObject<RenderBox>(
+        find.byType(MarkdownTable),
+      );
+      return box.localToGlobal(Offset.zero) & box.size;
+    }
+
+    // A browser centres a table inside `<div align="center">` as a box (the
+    // HTML rendering rules give a block inside an aligned div auto inline
+    // margins), and GitHub's file view keeps that rule; a README that
+    // centres a table relies on it.
+    //
+    // Mutation that must fail this test: build a one-block column as its
+    // block alone whatever its cross alignment -> every table sits at the
+    // start of the view.
+    testWidgets('sits in the middle of a centred div, directly or through a '
+        'dir-only wrapper, and at the end of a right-aligned one', (
+      WidgetTester tester,
+    ) async {
+      final Rect bare = await tableRectIn(tester, '$smallTable\n');
+      expect(bare.left, 0.0);
+      expect(bare.width, lessThan(300.0));
+      for (final String source in <String>[
+        '<div align="center">$smallTable</div>\n',
+        '<div align="center">\n\n| a | b |\n| --- | --- |\n| 1 | 2 |\n\n'
+            '</div>\n',
+        '<div align="center"><div dir="rtl">$smallTable</div></div>\n',
+        '<div align="center">$smallTable<p>after</p></div>\n',
+      ]) {
+        final Rect table = await tableRectIn(tester, source);
+        expect(table.center.dx, closeTo(450.0, 0.5), reason: source);
+        expect(table.width, lessThan(300.0), reason: source);
+      }
+      final Rect right = await tableRectIn(
+        tester,
+        '<div align="right">$smallTable</div>\n',
+      );
+      expect(right.right, closeTo(900.0, 0.5));
+      expect(right.width, bare.width);
+    });
+
+    // Mutation that must fail this test: centre a centred column's one block
+    // through an `UnconstrainedBox` -> the wide table is laid out at its full
+    // width, centred past both edges, with no scroll box around it.
+    testWidgets('wider than the view, it keeps its scroll box at the full '
+        'width', (WidgetTester tester) async {
+      final String wide =
+          '<table><tr>'
+          '${List<String>.generate(40, (int i) => '<td>column$i</td>').join()}'
+          '</tr></table>';
+      Future<(Rect, Rect, double)> measure(String source) async {
+        final Rect table = await tableRectIn(tester, source);
+        final RenderHorizontalOverflowBox box = tester
+            .renderObject<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            );
+        return (
+          box.localToGlobal(Offset.zero) & box.size,
+          table,
+          box.debugMaxScrollOffset,
+        );
+      }
+
+      final (Rect bareBox, Rect bareTable, double bareScroll) = await measure(
+        '$wide\n',
+      );
+      expect(bareBox.left, 0.0);
+      expect(bareBox.width, 900.0);
+      expect(bareScroll, greaterThan(0.0));
+      final (Rect box, Rect table, double scroll) = await measure(
+        '<div align="center">$wide</div>\n',
+      );
+      expect(box, bareBox);
+      expect(table, bareTable);
+      expect(scroll, bareScroll);
+    });
   });
 
   group('Alignment none keeps the inherited alignment', () {
