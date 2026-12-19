@@ -12,12 +12,24 @@ import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/code_tab_stops.dart'
     show codeTabMetricsOf, nextCodeTabStop;
 import 'package:markdown_engine_flutter/src/fast_text.dart'
-    show MarkdownTextLeaf, RenderMarkdownParagraph;
+    show
+        MarkdownTextLeaf,
+        RenderMarkdownParagraph,
+        debugLaidOutPlaceholderDimensions,
+        debugRtlPlaceholderProbeCount,
+        debugRtlPlaceholderSlots;
 import 'package:markdown_engine_flutter/src/inline_controls.dart'
     show InlineRunTables;
 import 'package:markdown_engine_flutter/src/rendered_alignment.dart'
     show alignLeavesToRenderedText;
 import 'package:markdown_engine_flutter/src/shifted_runs.dart' show ShiftedRun;
+import 'package:markdown_engine_flutter/src/text_layout.dart'
+    show
+        MarkdownMirroredText,
+        MarkdownTextLayout,
+        collectPlaceholderOffsets,
+        debugResetRtlScopeTreeBuildCount,
+        debugRtlScopeTreeBuildCount;
 
 // Inline direction scopes: a `bdi`, a `bdo` and an inline element with a
 // valid `dir` isolate their text in both `resolveHtml` modes, with controls
@@ -286,6 +298,40 @@ void _expectNoControl(String? text) {
   expect(text, isNotNull);
   expect(text, isNot(matches(RegExp('[\u2066-\u2069\u202A-\u202E]'))));
 }
+
+/// The inline children of [leaf]'s rich paragraph, in logical order.
+List<RenderBox> _inlineChildren(_Leaf leaf) {
+  final RenderParagraph p = leaf.box as RenderParagraph;
+  final List<RenderBox> out = <RenderBox>[];
+  RenderBox? child = p.firstChild;
+  while (child != null) {
+    out.add(child);
+    child = p.childAfter(child);
+  }
+  return out;
+}
+
+/// The global left edge of [box].
+double _globalLeft(RenderBox box) => box.localToGlobal(Offset.zero).dx;
+
+/// The global left edge of [text]'s glyphs in [leaf].
+double _textGlobalLeft(_Leaf leaf, String text) =>
+    leaf.box.localToGlobal(Offset(leaf.extentOf(text).$1, 0)).dx;
+
+/// The logical indices of [leaf]'s inline children, ordered left to right.
+List<int> _visualOrder(_Leaf leaf) {
+  final List<RenderBox> children = _inlineChildren(leaf);
+  return List<int>.generate(children.length, (int i) => i)..sort(
+    (int a, int b) =>
+        _globalLeft(children[a]).compareTo(_globalLeft(children[b])),
+  );
+}
+
+/// The slot each logical placeholder of [p] takes: its permutation, or the
+/// identity when the paragraph keeps the logical order.
+List<int> _slots(RenderParagraph p, int count) =>
+    debugRtlPlaceholderSlots(p).permutation ??
+    List<int>.generate(count, (int i) => i);
 
 const String _userName = 'User <bdi>إيان</bdi>: 3 posts';
 
@@ -857,6 +903,178 @@ void main() {
         leaf.leftOf(tab + 1) - line.left,
         moreOrLessEquals(stop, epsilon: 0.01),
       );
+    });
+  });
+  group('the placeholder permutation over the scope tree', () {
+    // Guard: each keycap anchors on a space inside its own scope, so the
+    // keycaps keep these places when the walks cross the inserted controls
+    // as glyph neighbours or a placeholder after the isolate counts as
+    // inside it; the case pins that the scope tree keeps them there.
+    testWidgets('keycaps inside and after an ltr span of a right-to-left '
+        'paragraph keep their places', (WidgetTester tester) async {
+      await _pump(
+        tester,
+        'مرحبا <span dir="ltr">a <kbd>x</kbd> b</span> <kbd>y</kbd>',
+        direction: TextDirection.rtl,
+      );
+      final _Leaf leaf = _leafHolding(tester, 'مرحبا');
+      expect(leaf.layout, 'مرحبا ${_lri}a $_ph b$_pdi $_ph');
+      final [RenderBox x, RenderBox y] = _inlineChildren(leaf);
+      expect(
+        _textGlobalLeft(leaf, 'مرحبا'),
+        greaterThan(_textGlobalLeft(leaf, 'b')),
+      );
+      expect(_textGlobalLeft(leaf, 'b'), greaterThan(_globalLeft(x)));
+      expect(_globalLeft(x), greaterThan(_textGlobalLeft(leaf, 'a')));
+      expect(_textGlobalLeft(leaf, 'a'), greaterThan(_globalLeft(y)));
+    });
+
+    // Mutation: fall back to the paragraph's direction instead of the
+    // innermost scope's. A backward walk let across the scope's start meets
+    // the right-to-left space before the isolate, which never anchors a
+    // left-to-right keycap, so that mutation leaves the case green.
+    testWidgets('two keycaps inside an ltr span of a right-to-left '
+        'paragraph run left to right', (WidgetTester tester) async {
+      await _pump(
+        tester,
+        'مرحبا <span dir="ltr"><kbd>xxx</kbd> <kbd>y</kbd></span>',
+        direction: TextDirection.rtl,
+      );
+      final _Leaf leaf = _leafHolding(tester, 'مرحبا');
+      expect(leaf.layout, 'مرحبا $_lri$_ph $_ph$_pdi');
+      final List<RenderBox> keycaps = _inlineChildren(leaf);
+      final [RenderBox xxx, RenderBox y] = keycaps;
+      expect(_globalLeft(xxx), lessThan(_globalLeft(y)));
+      expect(_globalLeft(y), lessThan(_textGlobalLeft(leaf, 'مرحبا')));
+      final RenderParagraph p = leaf.box as RenderParagraph;
+      final List<int> slots = _slots(p, keycaps.length);
+      final List<PlaceholderDimensions> dims =
+          debugLaidOutPlaceholderDimensions(p)!;
+      for (int i = 0; i < keycaps.length; i++) {
+        expect(dims[slots[i]].size, keycaps[i].size, reason: 'keycap $i');
+      }
+    });
+
+    // Mutation: `remLogical` runs do not break at isolate boundaries (the
+    // second input's keycaps, which have no neighbour to anchor on, run as
+    // one reversed run, `[3, 2, 1, 0]`; the first input's anchor on their
+    // spaces).
+    testWidgets('two sibling rtl spans in a left-to-right paragraph reverse '
+        'each its own keycaps', (WidgetTester tester) async {
+      for (final String data in <String>[
+        '<span dir="rtl"><kbd>1</kbd> <kbd>2</kbd></span> '
+            '<span dir="rtl"><kbd>3</kbd> <kbd>4</kbd></span>',
+        '<span dir="rtl"><kbd>1</kbd><kbd>2</kbd></span> '
+            '<span dir="rtl"><kbd>3</kbd><kbd>4</kbd></span>',
+      ]) {
+        await _pump(tester, data);
+        final _Leaf leaf = _leafHolding(tester, _ph);
+        expect(_count(leaf.layout, _rli), 2, reason: data);
+        expect(_visualOrder(leaf), <int>[1, 0, 3, 2], reason: data);
+      }
+    });
+
+    // Mutation: override scopes take the scan's direction instead of
+    // forcing theirs (the second input's letters give the scan left to
+    // right; the first input's scan falls back to the scope's direction).
+    testWidgets('keycaps inside an rtl bdo in a left-to-right paragraph run '
+        'right to left', (WidgetTester tester) async {
+      for (final String data in <String>[
+        '<bdo dir="rtl"><kbd>1</kbd><kbd>2</kbd></bdo>',
+        '<bdo dir="rtl">abc <kbd>1</kbd> <kbd>2</kbd> def</bdo>',
+      ]) {
+        await _pump(tester, data);
+        final _Leaf leaf = _leafHolding(tester, _ph);
+        expect(leaf.layout, startsWith('$_rli$_rlo'), reason: data);
+        final [RenderBox one, RenderBox two] = _inlineChildren(leaf);
+        expect(_globalLeft(two), lessThan(_globalLeft(one)), reason: data);
+      }
+    });
+
+    // Mutation: the mirror lays its copy out with the logical placeholder
+    // dimensions instead of the permuted ones the paragraph painted with.
+    testWidgets('the mirror places every keycap\'s placeholder where the '
+        'paragraph places the keycap', (WidgetTester tester) async {
+      int permuted = 0;
+      for (final (String data, TextDirection direction)
+          in <(String, TextDirection)>[
+            (
+              'مرحبا <span dir="ltr">a <kbd>xxx</kbd> b</span> <kbd>y</kbd>',
+              TextDirection.rtl,
+            ),
+            (
+              'مرحبا <span dir="ltr"><kbd>xxx</kbd> <kbd>y</kbd></span>',
+              TextDirection.rtl,
+            ),
+            (
+              '<span dir="rtl"><kbd>1</kbd> <kbd>22</kbd></span> '
+                  '<span dir="rtl"><kbd>333</kbd> <kbd>4444</kbd></span>',
+              TextDirection.ltr,
+            ),
+            (
+              '<bdo dir="rtl"><kbd>1</kbd><kbd>222</kbd></bdo>',
+              TextDirection.ltr,
+            ),
+          ]) {
+        await _pump(tester, data, direction: direction);
+        final _Leaf leaf = _leafHolding(tester, _ph);
+        final RenderParagraph p = leaf.box as RenderParagraph;
+        final List<RenderBox> keycaps = _inlineChildren(leaf);
+        final List<int> slots = _slots(p, keycaps.length);
+        final List<PlaceholderDimensions> dims =
+            debugLaidOutPlaceholderDimensions(p)!;
+        final List<int> offsets = collectPlaceholderOffsets(leaf.layout);
+        final MarkdownMirroredText mirror =
+            ((p as dynamic).textLayout as MarkdownTextLayout).mirror(p.text);
+        for (int i = 0; i < keycaps.length; i++) {
+          final int slot = slots[i];
+          if (slot != i) {
+            permuted++;
+          }
+          expect(dims[slot].size, keycaps[i].size, reason: '$data: $i');
+          final ui.TextBox box = mirror
+              .boxesForRange(offsets[slot], offsets[slot] + 1)
+              .single;
+          final Offset at = (keycaps[i].parentData! as TextParentData).offset!;
+          expect(
+            box.left,
+            moreOrLessEquals(at.dx, epsilon: 0.01),
+            reason: '$data: $i',
+          );
+          expect(
+            box.right,
+            moreOrLessEquals(at.dx + keycaps[i].size.width, epsilon: 0.01),
+            reason: '$data: $i',
+          );
+        }
+      }
+      // Keycaps of different widths take permuted slots, so a mirror laid
+      // out with the logical dimensions moves them.
+      expect(permuted, greaterThan(0));
+    });
+
+    // Mutation: build the scope tree for every right-to-left line.
+    testWidgets('a right-to-left paragraph with keycaps and no inserted '
+        'control builds no scope tree', (WidgetTester tester) async {
+      debugResetRtlScopeTreeBuildCount();
+      await _pump(
+        tester,
+        'مرحبا <kbd>x</kbd> <kbd>yy</kbd>',
+        direction: TextDirection.rtl,
+      );
+      final _Leaf plain = _leafHolding(tester, 'مرحبا');
+      expect(
+        debugRtlPlaceholderProbeCount(plain.box as RenderParagraph),
+        greaterThan(0),
+      );
+      expect(debugRtlScopeTreeBuildCount, 0);
+
+      await _pump(
+        tester,
+        'مرحبا <span dir="ltr"><kbd>xxx</kbd> <kbd>y</kbd></span>',
+        direction: TextDirection.rtl,
+      );
+      expect(debugRtlScopeTreeBuildCount, greaterThan(0));
     });
   });
 }

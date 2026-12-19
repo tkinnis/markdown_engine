@@ -688,9 +688,15 @@ final class _SafeRenderParagraph extends RenderParagraph
       return;
     }
     final bool shiftsChanged = !_tables.sameShifts(value);
+    final bool insertedChanged = !_tables.sameInserted(value);
     final bool controlsChanged =
-        !_tables.sameControls(value) || !_tables.sameInserted(value);
+        !_tables.sameControls(value) || insertedChanged;
     _tables = value;
+    if (insertedChanged && _hasCachedRtlPermutation) {
+      // The placeholder permutation runs over the scopes the inserted
+      // controls open.
+      markNeedsLayout();
+    }
     if (shiftsChanged) {
       _shiftedGeometry = null;
       if (isLayoutClean) {
@@ -1045,6 +1051,7 @@ final class _SafeRenderParagraph extends RenderParagraph
   TextWidthBasis? _cachedRtlTextWidthBasis;
   ui.TextHeightBehavior? _cachedRtlTextHeightBehavior;
   List<PlaceholderDimensions>? _cachedRtlLogicalDims;
+  InlineRunTables? _cachedRtlTables;
   List<int>? _cachedRtlPermutation;
   List<int>? _cachedRtlSlotLines;
   List<double>? _cachedRtlLineTops;
@@ -1526,6 +1533,7 @@ final class _SafeRenderParagraph extends RenderParagraph
     _cachedRtlTextWidthBasis = null;
     _cachedRtlTextHeightBehavior = null;
     _cachedRtlLogicalDims = null;
+    _cachedRtlTables = null;
     _cachedRtlPermutation = null;
     _cachedRtlSlotLines = null;
     _cachedRtlLineTops = null;
@@ -1562,7 +1570,8 @@ final class _SafeRenderParagraph extends RenderParagraph
         _cachedRtlStrutStyle == strutStyle &&
         _cachedRtlTextWidthBasis == textWidthBasis &&
         _cachedRtlTextHeightBehavior == textHeightBehavior &&
-        placeholderDimensionsEqual(_cachedRtlLogicalDims, logicalDims);
+        placeholderDimensionsEqual(_cachedRtlLogicalDims, logicalDims) &&
+        (_cachedRtlTables?.sameInserted(_tables) ?? false);
   }
 
   void _storeRtlPermutationCache({
@@ -1588,6 +1597,7 @@ final class _SafeRenderParagraph extends RenderParagraph
       logicalDims,
       growable: false,
     );
+    _cachedRtlTables = _tables;
     _cachedRtlPermutation = result.permutation;
     _cachedRtlSlotLines = result.slotLines;
     _cachedRtlLineTops = result.lineTops;
@@ -2349,6 +2359,7 @@ final class _SafeRenderParagraph extends RenderParagraph
       paragraph: this,
       plainText: plainText,
       placeholderOffsets: placeholderOffsets,
+      insertedOffsets: _tables.insertedOffsets,
       probeDims: probeDims,
       minWidth: minWidth,
       maxWidth: maxWidth,
@@ -3228,6 +3239,16 @@ int debugRtlPlaceholderProbeCount(RenderParagraph paragraph) =>
         slotLines: paragraph._cachedRtlSlotLines,
       )
     : (permutation: null, slotLines: null);
+
+/// The placeholder dimensions [paragraph] last laid its text out with, in
+/// slot order after the RTL placeholder permutation, when it is backed by
+/// [_SafeRenderParagraph]; `null` otherwise or before a layout.
+@visibleForTesting
+List<PlaceholderDimensions>? debugLaidOutPlaceholderDimensions(
+  RenderParagraph paragraph,
+) => paragraph is _SafeRenderParagraph
+    ? paragraph._lastLaidOutPlaceholderDimensions
+    : null;
 
 int _debugLineBoxProbeLayoutCount = 0;
 

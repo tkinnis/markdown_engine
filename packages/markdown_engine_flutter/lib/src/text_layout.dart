@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:typed_data' show Int32List;
 import 'dart:ui'
     as ui
     show BoxHeightStyle, BoxWidthStyle, GlyphInfo, LineMetrics, TextBox;
@@ -471,6 +472,20 @@ int lineIndexForBox(
   return bestLine;
 }
 
+int _debugRtlScopeTreeBuildCount = 0;
+
+/// Number of bidi scope trees [computeRtlPlaceholderPermutation] built in
+/// assert-enabled builds since the last [debugResetRtlScopeTreeBuildCount]
+/// call.
+@visibleForTesting
+int get debugRtlScopeTreeBuildCount => _debugRtlScopeTreeBuildCount;
+
+/// Resets [debugRtlScopeTreeBuildCount] to `0`.
+@visibleForTesting
+void debugResetRtlScopeTreeBuildCount() {
+  _debugRtlScopeTreeBuildCount = 0;
+}
+
 /// Output of [computeRtlPlaceholderPermutation]: maps each logical placeholder
 /// index `i` to the SkParagraph slot index `permutation[i]` (or `null` when
 /// the assignment is the identity permutation).
@@ -513,16 +528,34 @@ final class RtlPlaceholderPermutationResult {
 /// out between [minWidth] and [maxWidth], and disposes it immediately in
 /// `finally`. Returns `permutation: null` when SkParagraph's assignment is
 /// already the identity permutation.
+///
+/// [insertedOffsets] are the layout offsets of the code units the engine
+/// inserted into [plainText] (`InlineRunTables.insertedOffsets`). The
+/// isolate and override controls among them open and close the bidi scopes
+/// the permutation runs over: each placeholder resolves its direction inside
+/// its innermost scope (an override scope gives its own direction), its
+/// neighbour walks stay inside that scope and stop at a nested one, and
+/// runs of unanchored placeholders break where their isolates differ. The
+/// scope tree is built once per call, and only when a right-to-left line
+/// holding two or more placeholders is permuted in a paragraph that holds an
+/// inserted control; a control an author typed is ordinary text to it.
+///
+/// This is the one placeholder permutation: the paragraph lays its text out
+/// with the dimensions it gives, and [MarkdownTextLayout.mirror] reads
+/// those same dimensions.
 RtlPlaceholderPermutationResult computeRtlPlaceholderPermutation({
   required RenderParagraph paragraph,
   required String plainText,
   required List<int> placeholderOffsets,
+  required Int32List? insertedOffsets,
   required List<PlaceholderDimensions> probeDims,
   required double minWidth,
   required double maxWidth,
 }) {
   final TextDirection textDirection = paragraph.textDirection;
   final TextPainter probe = TextPainter(text: paragraph.text);
+  _BidiScopeTree? scopes;
+  bool scopesResolved = false;
   try {
     configureParagraphPainter(probe, paragraph, dimensions: probeDims);
     probe.layout(minWidth: minWidth, maxWidth: maxWidth);
@@ -602,12 +635,21 @@ RtlPlaceholderPermutationResult computeRtlPlaceholderPermutation({
           lineHasRtl = hasRtlCodeUnitInRange(plainText, scanStart, scanEnd);
         }
         if (lineHasRtl) {
+          if (!scopesResolved) {
+            scopesResolved = true;
+            scopes = _BidiScopeTree.build(
+              plainText,
+              insertedOffsets,
+              textDirection,
+            );
+          }
           if (_computeLinePermutation(
             probe: probe,
             plainText: plainText,
             placeholderOffsets: placeholderOffsets,
             rawInlineBoxes: rawInlineBoxes,
             textDirection: textDirection,
+            scopes: scopes,
             groupStart: groupStart,
             countOnLine: m,
             lineTop: lineTop,
@@ -646,6 +688,7 @@ bool _computeLinePermutation({
   required List<int> placeholderOffsets,
   required List<ui.TextBox> rawInlineBoxes,
   required TextDirection textDirection,
+  required _BidiScopeTree? scopes,
   required int groupStart,
   required int countOnLine,
   required double lineTop,
@@ -672,26 +715,59 @@ bool _computeLinePermutation({
         : a.globalSlotIndex.compareTo(b.globalSlotIndex);
   });
 
-  final List<TextDirection> phDirs = List<TextDirection>.generate(
+  // The innermost scope of each placeholder, and the isolate that holds it
+  // (the scope itself, or the isolate an override scope sits in); index 0,
+  // the paragraph, when no scope tree was built.
+  final List<int> phScopes = List<int>.generate(
     m,
-    (int i) => _resolvePlaceholderDirection(
-      plainText,
-      placeholderOffsets[groupStart + i],
-      textDirection,
-    ),
+    (int i) => scopes == null
+        ? 0
+        : scopes.innermostAt(placeholderOffsets[groupStart + i]),
     growable: false,
   );
+  final List<int> phIsolates = List<int>.generate(
+    m,
+    (int i) => scopes == null ? 0 : scopes.isolateOf(phScopes[i]),
+    growable: false,
+  );
+  final List<TextDirection> phDirs = List<TextDirection>.generate(m, (int i) {
+    final int ph = placeholderOffsets[groupStart + i];
+    if (scopes == null) {
+      return _resolvePlaceholderDirection(
+        plainText,
+        ph,
+        0,
+        plainText.length,
+        textDirection,
+        null,
+      );
+    }
+    final int scope = phScopes[i];
+    if (scopes.isOverride(scope)) {
+      return scopes.directionOf(scope);
+    }
+    return _resolvePlaceholderDirection(
+      plainText,
+      ph,
+      scopes.startOf(scope),
+      scopes.endOf(scope),
+      scopes.directionOf(scope),
+      scopes,
+    );
+  }, growable: false);
   final List<_NeighborBox?> prevBoxes = List<_NeighborBox?>.filled(m, null);
   final List<_NeighborBox?> nextBoxes = List<_NeighborBox?>.filled(m, null);
   for (int i = 0; i < m; i++) {
     final int globalIdx = groupStart + i;
     final int ph = placeholderOffsets[globalIdx];
-    final int prevStop = globalIdx == 0
-        ? 0
-        : placeholderOffsets[globalIdx - 1] + 1;
-    final int nextStop = globalIdx + 1 == totalCount
+    int prevStop = globalIdx == 0 ? 0 : placeholderOffsets[globalIdx - 1] + 1;
+    int nextStop = globalIdx + 1 == totalCount
         ? plainText.length
         : placeholderOffsets[globalIdx + 1];
+    if (scopes != null) {
+      prevStop = math.max(prevStop, scopes.startOf(phScopes[i]));
+      nextStop = math.min(nextStop, scopes.endOf(phScopes[i]));
+    }
     prevBoxes[i] = _findPrevVisibleBox(
       probe,
       plainText,
@@ -699,6 +775,7 @@ bool _computeLinePermutation({
       ph,
       lineTop,
       lineBottom,
+      scopes,
     );
     nextBoxes[i] = _findNextVisibleBox(
       probe,
@@ -707,6 +784,7 @@ bool _computeLinePermutation({
       nextStop,
       lineTop,
       lineBottom,
+      scopes,
     );
   }
 
@@ -831,8 +909,8 @@ bool _computeLinePermutation({
   }
 
   // Resolve any remaining placeholders without same-direction neighbours,
-  // splitting opposing-direction runs wherever intervening paragraph-direction
-  // strong text separates distinct runs.
+  // splitting opposing-direction runs wherever their isolates differ or
+  // intervening paragraph-direction strong text separates distinct runs.
   final List<int> remLogical = <int>[];
   final List<int> remSlots = <int>[];
   for (int i = 0; i < m; i++) {
@@ -854,6 +932,10 @@ bool _computeLinePermutation({
       int runEnd = runStart + 1;
       while (runEnd < visualOrder.length &&
           phDirs[visualOrder[runEnd]] == runDir) {
+        if (phIsolates[visualOrder[runEnd - 1]] !=
+            phIsolates[visualOrder[runEnd]]) {
+          break;
+        }
         if (runDir != textDirection) {
           final int prevLogical = visualOrder[runEnd - 1];
           final int currLogical = visualOrder[runEnd];
@@ -1084,6 +1166,191 @@ bool hasRtlCodeUnitInRange(String text, int start, int end) {
   return false;
 }
 
+/// The bidi scopes the engine's inserted isolate and override controls open
+/// over a paragraph's layout text, for the placeholder permutation.
+///
+/// Scope 0 is the paragraph: `[0, length)` in the paragraph's direction. An
+/// inserted LRI, RLI, LRO or RLO opens a scope at the code unit after it; an
+/// inserted PDI closes the innermost open isolate and every scope opened
+/// inside it, an inserted PDF the innermost open override, and a scope left
+/// open closes at the text's end. A control the engine did not insert, and
+/// an inserted pop with nothing to close, is ordinary text to the tree.
+/// Scopes are listed in opening order, so they nest by index.
+final class _BidiScopeTree {
+  _BidiScopeTree._(
+    this._starts,
+    this._ends,
+    this._directions,
+    this._overrides,
+    this._isolates,
+    this._controls,
+  );
+
+  /// The first offset inside each scope.
+  final List<int> _starts;
+
+  /// The offset of each scope's closing control, or the text's length.
+  final List<int> _ends;
+
+  final List<TextDirection> _directions;
+  final List<bool> _overrides;
+
+  /// The isolate holding each scope: the scope itself for an isolate, the
+  /// isolate an override sits in, and 0 for the paragraph.
+  final List<int> _isolates;
+
+  /// The scope each inserted control in the tree opens or closes, by the
+  /// control's layout offset.
+  final Map<int, int> _controls;
+
+  /// Builds the tree for [text] from the controls at [insertedOffsets], or
+  /// returns `null` when no inserted code unit is an isolate, override or
+  /// pop control.
+  static _BidiScopeTree? build(
+    String text,
+    Int32List? insertedOffsets,
+    TextDirection paragraphDirection,
+  ) {
+    if (insertedOffsets == null) {
+      return null;
+    }
+    final int length = text.length;
+    bool any = false;
+    for (final int offset in insertedOffsets) {
+      if (offset >= 0 &&
+          offset < length &&
+          _isScopeControlCodeUnit(text.codeUnitAt(offset))) {
+        any = true;
+        break;
+      }
+    }
+    if (!any) {
+      return null;
+    }
+    assert(() {
+      _debugRtlScopeTreeBuildCount++;
+      return true;
+    }());
+    final List<int> starts = <int>[0];
+    final List<int> ends = <int>[length];
+    final List<TextDirection> directions = <TextDirection>[paragraphDirection];
+    final List<bool> overrides = <bool>[false];
+    final List<int> isolates = <int>[0];
+    final Map<int, int> controls = <int, int>{};
+    final List<int> open = <int>[];
+    for (final int offset in insertedOffsets) {
+      if (offset < 0 || offset >= length) {
+        continue;
+      }
+      final int cu = text.codeUnitAt(offset);
+      switch (cu) {
+        case 0x2066 || 0x2067 || 0x202D || 0x202E:
+          final int scope = starts.length;
+          final bool isolate = cu == 0x2066 || cu == 0x2067;
+          starts.add(offset + 1);
+          ends.add(length);
+          directions.add(
+            cu == 0x2067 || cu == 0x202E
+                ? TextDirection.rtl
+                : TextDirection.ltr,
+          );
+          overrides.add(!isolate);
+          isolates.add(
+            isolate ? scope : (open.isEmpty ? 0 : isolates[open.last]),
+          );
+          controls[offset] = scope;
+          open.add(scope);
+        case 0x2069:
+          int k = open.length - 1;
+          while (k >= 0 && overrides[open[k]]) {
+            k--;
+          }
+          if (k < 0) {
+            continue;
+          }
+          for (int j = k; j < open.length; j++) {
+            ends[open[j]] = offset;
+          }
+          controls[offset] = open[k];
+          open.length = k;
+        case 0x202C:
+          if (open.isEmpty || !overrides[open.last]) {
+            continue;
+          }
+          final int scope = open.removeLast();
+          ends[scope] = offset;
+          controls[offset] = scope;
+      }
+    }
+    return _BidiScopeTree._(
+      starts,
+      ends,
+      directions,
+      overrides,
+      isolates,
+      controls,
+    );
+  }
+
+  /// The deepest scope holding [offset].
+  int innermostAt(int offset) {
+    for (int k = _starts.length - 1; k > 0; k--) {
+      if (_starts[k] <= offset && offset < _ends[k]) {
+        return k;
+      }
+    }
+    return 0;
+  }
+
+  /// The first offset inside [scope].
+  int startOf(int scope) => _starts[scope];
+
+  /// The offset where [scope]'s content ends.
+  int endOf(int scope) => _ends[scope];
+
+  TextDirection directionOf(int scope) => _directions[scope];
+
+  /// Whether [scope] forces its direction on everything in it.
+  bool isOverride(int scope) => _overrides[scope];
+
+  /// The isolate holding [scope].
+  int isolateOf(int scope) => _isolates[scope];
+
+  /// Whether [offset] holds an inserted control that opens or closes a
+  /// scope of the tree.
+  bool isControl(int offset) => _controls.containsKey(offset);
+
+  /// The offset of the control opening the scope that the control at
+  /// [offset] closes, or [offset] when it closes none.
+  int openerBefore(int offset) {
+    final int? scope = _controls[offset];
+    if (scope == null || _starts[scope] - 1 == offset) {
+      return offset;
+    }
+    return _starts[scope] - 1;
+  }
+
+  /// The offset of the control closing the scope that the control at
+  /// [offset] opens (the text's length when it closes there), or [offset]
+  /// when it opens none.
+  int closerAfter(int offset) {
+    final int? scope = _controls[offset];
+    if (scope == null || _starts[scope] - 1 != offset) {
+      return offset;
+    }
+    return _ends[scope];
+  }
+}
+
+/// Whether [cu] is LRI, RLI, LRO, RLO, PDF or PDI.
+bool _isScopeControlCodeUnit(int cu) =>
+    cu == 0x2066 ||
+    cu == 0x2067 ||
+    cu == 0x2069 ||
+    cu == 0x202C ||
+    cu == 0x202D ||
+    cu == 0x202E;
+
 bool _isBidiControlCodeUnit(int cu) =>
     cu == 0x200E ||
     cu == 0x200F ||
@@ -1091,15 +1358,32 @@ bool _isBidiControlCodeUnit(int cu) =>
     (cu >= 0x202A && cu <= 0x202E) ||
     (cu >= 0x2066 && cu <= 0x2069);
 
+/// The direction the placeholder at [phOffset] takes inside its innermost
+/// scope `[scopeStart, scopeEnd)`, whose direction is [scopeDirection]: the
+/// direction of the strong context on both sides when they agree, and
+/// [scopeDirection] otherwise.
+///
+/// The scans stay inside the scope, and each scope of [scopes] nested in it
+/// is one neutral object they step over.
 TextDirection _resolvePlaceholderDirection(
   String plainText,
   int phOffset,
-  TextDirection paragraphDirection,
+  int scopeStart,
+  int scopeEnd,
+  TextDirection scopeDirection,
+  _BidiScopeTree? scopes,
 ) {
-  final int paragraph = paragraphDirection == TextDirection.rtl ? -1 : 1;
+  final int paragraph = scopeDirection == TextDirection.rtl ? -1 : 1;
   int prevContext = 0;
   int strongBefore = 0;
-  for (int i = phOffset - 1; i >= 0; i--) {
+  for (int i = phOffset - 1; i >= scopeStart; i--) {
+    if (scopes != null) {
+      final int opener = scopes.openerBefore(i);
+      if (opener != i) {
+        i = opener;
+        continue;
+      }
+    }
     final int cu = plainText.codeUnitAt(i);
     if (cu == 0x0A) {
       break;
@@ -1129,13 +1413,20 @@ TextDirection _resolvePlaceholderDirection(
       : prevContext;
 
   int nextStrong = 0;
-  for (int i = phOffset + 1; i < plainText.length; i++) {
+  for (int i = phOffset + 1; i < scopeEnd; i++) {
+    if (scopes != null) {
+      final int closer = scopes.closerAfter(i);
+      if (closer != i) {
+        i = closer;
+        continue;
+      }
+    }
     final int cu = plainText.codeUnitAt(i);
     if (cu == 0x0A) {
       break;
     }
     int cp = cu;
-    if (cu >= 0xD800 && cu <= 0xDBFF && i + 1 < plainText.length) {
+    if (cu >= 0xD800 && cu <= 0xDBFF && i + 1 < scopeEnd) {
       final int low = plainText.codeUnitAt(i + 1);
       if (low >= 0xDC00 && low <= 0xDFFF) {
         cp = 0x10000 + ((cu - 0xD800) << 10) + (low - 0xDC00);
@@ -1154,7 +1445,7 @@ TextDirection _resolvePlaceholderDirection(
   if (prevStrong != 0 && prevStrong == nextStrong) {
     return prevStrong < 0 ? TextDirection.rtl : TextDirection.ltr;
   }
-  return paragraphDirection;
+  return scopeDirection;
 }
 
 /// Returns whether [plainText] between [start] and [end] holds a line break or
@@ -1227,6 +1518,10 @@ ui.TextBox? _unionLineBoxes(
   return ui.TextBox.fromLTRBD(minLeft, minTop!, maxRight!, maxBottom!, dir);
 }
 
+/// The nearest visible box on the placeholder's line before [endExclusive]
+/// and at or after [prevStop], skipping bidi controls; `null` at a line
+/// break, off the line, or at a control of [scopes], which bounds a scope
+/// nested in the placeholder's own and is never a glyph neighbour.
 _NeighborBox? _findPrevVisibleBox(
   TextPainter probe,
   String plainText,
@@ -1234,10 +1529,14 @@ _NeighborBox? _findPrevVisibleBox(
   int endExclusive,
   double lineTop,
   double lineBottom,
+  _BidiScopeTree? scopes,
 ) {
   int end = endExclusive;
   while (end > prevStop &&
       _isBidiControlCodeUnit(plainText.codeUnitAt(end - 1))) {
+    if (scopes != null && scopes.isControl(end - 1)) {
+      return null;
+    }
     end--;
   }
   if (end <= prevStop || plainText.codeUnitAt(end - 1) == 0x0A) {
@@ -1274,7 +1573,8 @@ _NeighborBox? _findPrevVisibleBox(
   int steps = 0;
   while (start >= prevStop && steps < 32) {
     steps++;
-    if (plainText.codeUnitAt(start) == 0x0A) {
+    if (plainText.codeUnitAt(start) == 0x0A ||
+        (scopes != null && scopes.isControl(start))) {
       return null;
     }
     final List<ui.TextBox> boxes = probe.getBoxesForSelection(
@@ -1293,6 +1593,9 @@ _NeighborBox? _findPrevVisibleBox(
       end = start;
       while (end > prevStop &&
           _isBidiControlCodeUnit(plainText.codeUnitAt(end - 1))) {
+        if (scopes != null && scopes.isControl(end - 1)) {
+          return null;
+        }
         end--;
       }
       if (end <= prevStop || plainText.codeUnitAt(end - 1) == 0x0A) {
@@ -1306,6 +1609,10 @@ _NeighborBox? _findPrevVisibleBox(
   return null;
 }
 
+/// The nearest visible box on the placeholder's line at or after
+/// [startInclusive] and before [nextStop], skipping bidi controls; `null` at
+/// a line break, off the line, or at a control of [scopes], which bounds a
+/// scope nested in the placeholder's own and is never a glyph neighbour.
 _NeighborBox? _findNextVisibleBox(
   TextPainter probe,
   String plainText,
@@ -1313,10 +1620,14 @@ _NeighborBox? _findNextVisibleBox(
   int nextStop,
   double lineTop,
   double lineBottom,
+  _BidiScopeTree? scopes,
 ) {
   int start = startInclusive;
   while (start < nextStop &&
       _isBidiControlCodeUnit(plainText.codeUnitAt(start))) {
+    if (scopes != null && scopes.isControl(start)) {
+      return null;
+    }
     start++;
   }
   if (start >= nextStop || plainText.codeUnitAt(start) == 0x0A) {
@@ -1353,7 +1664,8 @@ _NeighborBox? _findNextVisibleBox(
   int steps = 0;
   while (end <= nextStop && steps < 32) {
     steps++;
-    if (plainText.codeUnitAt(end - 1) == 0x0A) {
+    if (plainText.codeUnitAt(end - 1) == 0x0A ||
+        (scopes != null && scopes.isControl(end - 1))) {
       return null;
     }
     final List<ui.TextBox> boxes = probe.getBoxesForSelection(
@@ -1372,6 +1684,9 @@ _NeighborBox? _findNextVisibleBox(
       start = end;
       while (start < nextStop &&
           _isBidiControlCodeUnit(plainText.codeUnitAt(start))) {
+        if (scopes != null && scopes.isControl(start)) {
+          return null;
+        }
         start++;
       }
       if (start >= nextStop || plainText.codeUnitAt(start) == 0x0A) {
