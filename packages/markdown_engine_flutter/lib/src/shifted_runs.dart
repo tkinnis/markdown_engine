@@ -1,34 +1,22 @@
 import 'dart:math' as math;
-import 'dart:typed_data' show Float32List, Float64List, Int32List;
 import 'dart:ui'
     as ui
     show
-        BlendMode,
         BoxHeightStyle,
         BoxWidthStyle,
         Canvas,
-        ClipOp,
-        Color,
-        Image,
         LineMetrics,
         Offset,
-        Paint,
         Paragraph,
-        Path,
-        Picture,
-        PointMode,
-        RRect,
-        RSTransform,
-        RSuperellipse,
         Rect,
-        TextBox,
-        Vertices;
+        TextBox;
 
 import 'package:flutter/foundation.dart'
     show immutable, listEquals, visibleForTesting;
 import 'package:flutter/painting.dart'
     show TextAffinity, TextPosition, TextScaler, TextSelection;
 
+import 'forwarding_canvas.dart' show ForwardingCanvas;
 import 'text_layout.dart' show MarkdownTextLayout, lineIndexForBox;
 
 /// Maximum number of [ShiftedRun] entries per paragraph that receive vertical
@@ -482,218 +470,21 @@ void paintParagraphText(
 /// [ui.Canvas] wrapper that forwards every operation unchanged to its inner
 /// canvas except [drawParagraph], which routes through [paintParagraphText]
 /// using the supplied [ShiftedRunGeometry].
-final class ShiftedRunCanvas implements ui.Canvas {
-  /// Creates a [ShiftedRunCanvas] wrapping [_inner] with [_geometry].
-  ShiftedRunCanvas(this._inner, this._geometry);
+final class ShiftedRunCanvas extends ForwardingCanvas {
+  /// Creates a [ShiftedRunCanvas] wrapping [inner] with [_geometry].
+  ShiftedRunCanvas(super.inner, this._geometry);
 
-  final ui.Canvas _inner;
   final ShiftedRunGeometry _geometry;
-
-  @override
-  void save() => _inner.save();
-
-  @override
-  void saveLayer(ui.Rect? bounds, ui.Paint paint) =>
-      _inner.saveLayer(bounds, paint);
-
-  @override
-  void restore() => _inner.restore();
-
-  @override
-  void restoreToCount(int count) => _inner.restoreToCount(count);
-
-  @override
-  int getSaveCount() => _inner.getSaveCount();
-
-  @override
-  void translate(double dx, double dy) => _inner.translate(dx, dy);
-
-  @override
-  void scale(double sx, [double? sy]) => _inner.scale(sx, sy);
-
-  @override
-  void rotate(double radians) => _inner.rotate(radians);
-
-  @override
-  void skew(double sx, double sy) => _inner.skew(sx, sy);
-
-  @override
-  void transform(Float64List matrix4) => _inner.transform(matrix4);
-
-  @override
-  Float64List getTransform() => _inner.getTransform();
-
-  @override
-  void clipRect(
-    ui.Rect rect, {
-    ui.ClipOp clipOp = ui.ClipOp.intersect,
-    bool doAntiAlias = true,
-  }) => _inner.clipRect(rect, clipOp: clipOp, doAntiAlias: doAntiAlias);
-
-  @override
-  void clipRRect(ui.RRect rrect, {bool doAntiAlias = true}) =>
-      _inner.clipRRect(rrect, doAntiAlias: doAntiAlias);
-
-  @override
-  void clipRSuperellipse(
-    ui.RSuperellipse rsuperellipse, {
-    bool doAntiAlias = true,
-  }) => _inner.clipRSuperellipse(rsuperellipse, doAntiAlias: doAntiAlias);
-
-  @override
-  void clipPath(ui.Path path, {bool doAntiAlias = true}) =>
-      _inner.clipPath(path, doAntiAlias: doAntiAlias);
-
-  @override
-  ui.Rect getLocalClipBounds() => _inner.getLocalClipBounds();
-
-  @override
-  ui.Rect getDestinationClipBounds() => _inner.getDestinationClipBounds();
-
-  @override
-  void drawColor(ui.Color color, ui.BlendMode blendMode) =>
-      _inner.drawColor(color, blendMode);
-
-  @override
-  void drawLine(ui.Offset p1, ui.Offset p2, ui.Paint paint) =>
-      _inner.drawLine(p1, p2, paint);
-
-  @override
-  void drawPaint(ui.Paint paint) => _inner.drawPaint(paint);
-
-  @override
-  void drawRect(ui.Rect rect, ui.Paint paint) => _inner.drawRect(rect, paint);
-
-  @override
-  void drawRRect(ui.RRect rrect, ui.Paint paint) =>
-      _inner.drawRRect(rrect, paint);
-
-  @override
-  void drawDRRect(ui.RRect outer, ui.RRect inner, ui.Paint paint) =>
-      _inner.drawDRRect(outer, inner, paint);
-
-  @override
-  void drawRSuperellipse(ui.RSuperellipse rsuperellipse, ui.Paint paint) =>
-      _inner.drawRSuperellipse(rsuperellipse, paint);
-
-  @override
-  void drawOval(ui.Rect rect, ui.Paint paint) => _inner.drawOval(rect, paint);
-
-  @override
-  void drawCircle(ui.Offset c, double radius, ui.Paint paint) =>
-      _inner.drawCircle(c, radius, paint);
-
-  @override
-  void drawArc(
-    ui.Rect rect,
-    double startAngle,
-    double sweepAngle,
-    bool useCenter,
-    ui.Paint paint,
-  ) => _inner.drawArc(rect, startAngle, sweepAngle, useCenter, paint);
-
-  @override
-  void drawPath(ui.Path path, ui.Paint paint) => _inner.drawPath(path, paint);
-
-  @override
-  void drawImage(ui.Image image, ui.Offset offset, ui.Paint paint) =>
-      _inner.drawImage(image, offset, paint);
-
-  @override
-  void drawImageRect(
-    ui.Image image,
-    ui.Rect src,
-    ui.Rect dst,
-    ui.Paint paint,
-  ) => _inner.drawImageRect(image, src, dst, paint);
-
-  @override
-  void drawImageNine(
-    ui.Image image,
-    ui.Rect center,
-    ui.Rect dst,
-    ui.Paint paint,
-  ) => _inner.drawImageNine(image, center, dst, paint);
-
-  @override
-  void drawPicture(ui.Picture picture) => _inner.drawPicture(picture);
 
   @override
   void drawParagraph(ui.Paragraph paragraph, ui.Offset offset) {
     paintParagraphText(
-      _inner,
+      inner,
       offset,
       (ui.Canvas c, ui.Offset o) => c.drawParagraph(paragraph, o),
       _geometry,
     );
   }
-
-  @override
-  void drawPoints(
-    ui.PointMode pointMode,
-    List<ui.Offset> points,
-    ui.Paint paint,
-  ) => _inner.drawPoints(pointMode, points, paint);
-
-  @override
-  void drawRawPoints(
-    ui.PointMode pointMode,
-    Float32List points,
-    ui.Paint paint,
-  ) => _inner.drawRawPoints(pointMode, points, paint);
-
-  @override
-  void drawVertices(
-    ui.Vertices vertices,
-    ui.BlendMode blendMode,
-    ui.Paint paint,
-  ) => _inner.drawVertices(vertices, blendMode, paint);
-
-  @override
-  void drawAtlas(
-    ui.Image atlas,
-    List<ui.RSTransform> transforms,
-    List<ui.Rect> rects,
-    List<ui.Color>? colors,
-    ui.BlendMode? blendMode,
-    ui.Rect? cullRect,
-    ui.Paint paint,
-  ) => _inner.drawAtlas(
-    atlas,
-    transforms,
-    rects,
-    colors,
-    blendMode,
-    cullRect,
-    paint,
-  );
-
-  @override
-  void drawRawAtlas(
-    ui.Image atlas,
-    Float32List rstTransforms,
-    Float32List rects,
-    Int32List? colors,
-    ui.BlendMode? blendMode,
-    ui.Rect? cullRect,
-    ui.Paint paint,
-  ) => _inner.drawRawAtlas(
-    atlas,
-    rstTransforms,
-    rects,
-    colors,
-    blendMode,
-    cullRect,
-    paint,
-  );
-
-  @override
-  void drawShadow(
-    ui.Path path,
-    ui.Color color,
-    double elevation,
-    bool transparentOccluder,
-  ) => _inner.drawShadow(path, color, elevation, transparentOccluder);
 }
 
 /// Returns the active [ShiftedRun] (index `< maxShiftedRunsPerParagraph`)

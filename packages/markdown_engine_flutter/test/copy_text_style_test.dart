@@ -7,6 +7,10 @@ import 'package:flutter/services.dart' show MethodCall, SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/block_selection.dart';
+import 'package:markdown_engine_flutter/src/fast_text.dart'
+    show MarkdownTextLeaf;
+import 'package:markdown_engine_flutter/src/find_highlight.dart'
+    show MarkdownFindPaint;
 
 const MarkdownRenderOptions _rendered = MarkdownRenderOptions(
   copyTextStyle: MarkdownTextStyle.rendered,
@@ -235,47 +239,202 @@ void main() {
         // when the render context changes.
       });
 
-      testWidgets('a selection survives setHighlights and clearHighlights', (
+      for (final (String, String) leafCase in const <(String, String)>[
+        ('a plain paragraph', 'alpha needle needle omega\n'),
+        (
+          'a paragraph with an inline image',
+          'alpha needle needle omega ![p](a.png)\n',
+        ),
+      ]) {
+        testWidgets('a selection across a match in ${leafCase.$1} survives '
+            'setHighlights, a current-match advance and clearHighlights, and '
+            'copies as without find ($scrollable)', (
+          WidgetTester tester,
+        ) async {
+          _mockClipboard();
+          final FocusNode focus = FocusNode();
+          addTearDown(focus.dispose);
+          final MarkdownController controller = MarkdownController();
+          addTearDown(controller.dispose);
+          await tester.binding.setSurfaceSize(const Size(800, 2000));
+          addTearDown(() => tester.binding.setSurfaceSize(null));
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: MarkdownView(
+                  leafCase.$2,
+                  focusNode: focus,
+                  controller: controller,
+                  scrollable: scrollable,
+                  delegates: const MarkdownBuilderDelegates(
+                    imagePolicy: MarkdownImagePolicy.block,
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+          // The tree walk can visit a render object more than once.
+          final MarkdownTextLeaf leaf =
+              (Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+                  .whereType<MarkdownTextLeaf>()
+                  .singleWhere(
+                    (MarkdownTextLeaf l) =>
+                        l.isContentLeaf && l.leafText.contains('alpha'),
+                  );
+          expect(
+            leaf.leafBox is RenderParagraph,
+            leafCase.$2.contains('!['),
+            reason: '${leaf.leafBox.runtimeType}',
+          );
+          final int start = leaf.leafText.indexOf('alpha') + 2;
+          final int end = leaf.leafText.indexOf('omega') + 2;
+          Offset at(int offset) => leaf.leafBox.localToGlobal(
+            leaf.textRangeRect(offset, offset + 1)!.centerLeft +
+                const Offset(1, 0),
+          );
+          await _drag(tester, at(start), at(end));
+          final List<(int, int)> selected = leaf.selectedRanges();
+          expect(selected, <(int, int)>[(start, end)]);
+          final String before = await _copy(tester, focus);
+          expect(before, 'pha needle needle om');
+
+          final List<MarkdownTextMatch> found = controller.find('needle');
+          expect(found, hasLength(2));
+          controller.setHighlights(found, current: found.first);
+          await tester.pump();
+          await tester.pump();
+          expect(leaf.hasHighlight, isTrue);
+          expect(leaf.selectedRanges(), selected);
+          expect(await _copy(tester, focus), before);
+          controller.setHighlights(found, current: found.last);
+          await tester.pump();
+          await tester.pump();
+          expect(leaf.selectedRanges(), selected);
+          expect(await _copy(tester, focus), before);
+          controller.clearHighlights();
+          await tester.pump();
+          await tester.pump();
+          expect(leaf.selectedRanges(), selected);
+          expect(await _copy(tester, focus), before);
+
+          // A highlight given to the leaf itself.
+          final int n = leaf.leafText.indexOf('needle');
+          leaf.setHighlightRanges(
+            <(int, int)>[(n, n + 6)],
+            0,
+            const MarkdownFindPaint(
+              match: Color(0x66EAB308),
+              current: Color(0xFFF97316),
+              surface: Color(0xFFFFFFFF),
+            ),
+          );
+          await tester.pump();
+          await tester.pump();
+          expect(leaf.hasHighlight, isTrue);
+          expect(leaf.selectedRanges(), selected);
+          expect(await _copy(tester, focus), before);
+          // Mutation that fails this test: clearing the selection when a
+          // leaf's highlight is applied.
+        });
+      }
+
+      testWidgets('a selection edge that reaches a paragraph with an inline '
+          'image while its layout is dirty lands after layout through a '
+          'current-match advance, and copies as without find ($scrollable)', (
         WidgetTester tester,
       ) async {
         _mockClipboard();
         final FocusNode focus = FocusNode();
         addTearDown(focus.dispose);
-        final MarkdownController controller = MarkdownController();
-        addTearDown(controller.dispose);
         await tester.binding.setSurfaceSize(const Size(800, 2000));
         addTearDown(() => tester.binding.setSurfaceSize(null));
         await tester.pumpWidget(
           MaterialApp(
             home: Scaffold(
               body: MarkdownView(
-                'alpha needle omega\n',
+                'alpha needle needle omega ![p](a.png)\n',
                 focusNode: focus,
-                controller: controller,
+                scrollable: scrollable,
+                delegates: const MarkdownBuilderDelegates(
+                  imagePolicy: MarkdownImagePolicy.block,
+                ),
               ),
             ),
           ),
         );
         await tester.pump();
-        final Rect rect = tester.getRect(find.textContaining('alpha'));
-        await _drag(
-          tester,
-          rect.topLeft + const Offset(1, 5),
-          rect.bottomRight - const Offset(1, 5),
+        // The tree walk can visit a render object more than once.
+        final MarkdownTextLeaf leaf =
+            (Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+                .whereType<MarkdownTextLeaf>()
+                .singleWhere(
+                  (MarkdownTextLeaf l) =>
+                      l.isContentLeaf && l.leafText.contains('alpha'),
+                );
+        final RenderParagraph paragraph = leaf.leafBox as RenderParagraph;
+        final int start = leaf.leafText.indexOf('alpha') + 2;
+        final int end = leaf.leafText.indexOf('omega') + 2;
+        Offset at(int offset) => leaf.leafBox.localToGlobal(
+          leaf.textRangeRect(offset, offset + 1)!.centerLeft +
+              const Offset(1, 0),
         );
-        final String before = await _copy(tester, focus);
-        expect(before, isNotEmpty);
+        await _drag(tester, at(start), at(end));
+        expect(leaf.selectedRanges(), <(int, int)>[(start, end)]);
 
-        controller.setHighlights(controller.find('needle'));
+        // Both matches highlighted, the first current. Splitting the
+        // paragraph's span gives it new selectables, whose registration
+        // replays the selection's edges on its own.
+        final int first = leaf.leafText.indexOf('needle');
+        final int second = leaf.leafText.lastIndexOf('needle');
+        final List<(int, int)> matches = <(int, int)>[
+          (first, first + 6),
+          (second, second + 6),
+        ];
+        const MarkdownFindPaint findPaint = MarkdownFindPaint(
+          match: Color(0x66EAB308),
+          current: Color(0xFFF97316),
+          surface: Color(0xFFFFFFFF),
+        );
+        leaf.setHighlightRanges(matches, 0, findPaint);
         await tester.pump();
         await tester.pump();
-        expect(await _copy(tester, focus), before);
-        controller.clearHighlights();
+        expect(leaf.selectedRanges(), <(int, int)>[(start, end)]);
+        final String before = await _copy(tester, focus);
+        expect(before, 'pha needle needle om');
+
+        // One frame: a relayout pending (as a width change or an image
+        // settling its size leaves it), the current match moving to the
+        // second, which changes only colours and so keeps the selectables,
+        // and the end edge moving two code units on. The paragraph's own
+        // selection delegate holds the edge until after layout.
+        final Offset newEnd = at(end + 2);
+        paragraph.markNeedsLayout();
+        leaf.setHighlightRanges(matches, 1, findPaint);
+        expect(paragraph.debugNeedsLayout, isTrue);
+        (paragraph.registrar! as SelectionHandler).dispatchSelectionEvent(
+          SelectionEdgeUpdateEvent.forEnd(globalPosition: newEnd),
+        );
+        expect(leaf.selectedRanges(), <(int, int)>[
+          (start, end),
+        ], reason: 'the edge is held');
         await tester.pump();
         await tester.pump();
-        expect(await _copy(tester, focus), before);
-        // Mutation that fails this test: clearing the selection when a block's
-        // highlight is applied.
+        expect(leaf.hasHighlight, isTrue);
+        expect(leaf.selectedRanges(), <(int, int)>[(start, end + 2)]);
+        final String after = await _copy(tester, focus);
+        expect(after, 'pha needle needle omeg');
+
+        // The copy of the same selection without find.
+        leaf.clearHighlightRanges();
+        await tester.pump();
+        await tester.pump();
+        expect(leaf.hasHighlight, isFalse);
+        expect(leaf.selectedRanges(), <(int, int)>[(start, end + 2)]);
+        expect(await _copy(tester, focus), after);
+        // Mutation that fails this test: skipping didChangeSelectables() when
+        // the paragraph's selection delegate flushes what it held for layout
+        // (the held edge never lands and the selection keeps its old end).
       });
     }
 

@@ -6,6 +6,8 @@ import 'dart:ui'
         BoxHeightStyle,
         BoxWidthStyle,
         LineMetrics,
+        Offset,
+        Paragraph,
         ParagraphBuilder,
         PictureRecorder,
         PlaceholderAlignment,
@@ -63,6 +65,7 @@ import 'code_tab_stops.dart'
         layoutCodeTabStopsText,
         layoutInlineCodeTabs;
 import 'find_highlight.dart';
+import 'forwarding_canvas.dart' show ForwardingCanvas;
 import 'inline_controls.dart'
     show
         InlineControlFocusState,
@@ -489,6 +492,24 @@ abstract interface class MarkdownTextLeaf {
   @visibleForTesting
   Color? debugFindFillAt(int offset);
 
+  /// How many selected find variants the leaf has laid out.
+  @visibleForTesting
+  int get debugFindVariantLayouts;
+
+  /// Whether the leaf holds a selected find variant.
+  @visibleForTesting
+  bool get debugHasFindVariant;
+
+  /// The selected find variant the leaf holds, if any.
+  @visibleForTesting
+  MarkdownMirroredText? get debugFindVariant;
+
+  /// The region X, in the leaf's own coordinates, where the selection over
+  /// the find highlight draws the leaf's own text layout; `null` when no
+  /// flip piece is selected.
+  @visibleForTesting
+  List<Rect>? get debugFindRegion;
+
   /// The leaf's own selection as sorted, disjoint `(start, end)` ranges of
   /// content offsets with `start < end`; empty when nothing in the leaf is
   /// selected. A backward selection is normalised.
@@ -636,8 +657,16 @@ final class _SafeRenderParagraph extends RenderParagraph
   bool _needsLayoutFlag = true;
   VoidCallback? onDidLayout;
   InlineSpan? _highlightBase;
-  MarkdownFindPaint? _findPaint;
+
+  /// The active find highlight: its ranges in layout offsets, the index of
+  /// the current match and the paint.
+  ({List<(int, int)> ranges, int currentIndex, MarkdownFindPaint paint})?
+  _highlightRequest;
   List<(int, int, Color)>? _findParts;
+
+  /// The selection over the find highlight, created at the first paint with
+  /// a highlight and a selection.
+  MarkdownFindSelection? _findSelection;
   InlineRunTables _tables;
   ValueListenable<String?>? _focusedControlId;
   InlineControlFocusState? _focusState;
@@ -1068,8 +1097,11 @@ final class _SafeRenderParagraph extends RenderParagraph
         return;
       }
       _highlightBase = null;
-      _findPaint = null;
+      _highlightRequest = null;
       _findParts = null;
+      // Text equal to the highlighted span asks for no paint, so the variant
+      // is released here.
+      _findSelection?.discard();
       super.text = value;
       onHighlightDropped?.call();
       return;
@@ -1084,27 +1116,29 @@ final class _SafeRenderParagraph extends RenderParagraph
     MarkdownFindPaint paint,
   ) {
     final InlineSpan base = _highlightBase ?? text;
+    final List<(int, int)> layoutRanges = _layoutRangesOf(_tables, ranges);
     final ({InlineSpan span, List<(int, int, Color)> parts}) next =
-        highlightInlineSpan(
-          base,
-          _layoutRangesOf(_tables, ranges),
-          currentIndex,
-          paint,
-        );
+        highlightInlineSpan(base, layoutRanges, currentIndex, paint);
     if (identical(next.span, base)) {
       clearHighlightRanges();
       return;
     }
     _highlightBase = base;
-    _findPaint = paint;
+    _highlightRequest = (
+      ranges: layoutRanges,
+      currentIndex: currentIndex,
+      paint: paint,
+    );
     _findParts = next.parts;
+    _findSelection?.discard();
     super.text = next.span;
   }
 
   @override
   void clearHighlightRanges() {
-    _findPaint = null;
+    _highlightRequest = null;
     _findParts = null;
+    _findSelection?.discard();
     final InlineSpan? base = _highlightBase;
     if (base != null) {
       _highlightBase = null;
@@ -1112,12 +1146,27 @@ final class _SafeRenderParagraph extends RenderParagraph
     }
   }
 
+  /// Reads the glyph colour through the same flip parts, pieces and region
+  /// X as [paint], so a selected flipping glyph reports the variant's colour.
   @override
   Color? debugFindTextColorAt(int offset) {
     final int at = layoutOffsetOf(_tables, offset, afterInserted: true);
-    return _findPaint == null || _findPartAt(_findParts, at) == null
-        ? null
-        : _paintedTextColorAt(text, at);
+    final MarkdownFindHighlight? highlight = _findHighlight;
+    if (highlight == null || _findPartAt(_findParts, at) == null) {
+      return null;
+    }
+    final List<Rect>? region = _findRegion(highlight);
+    if (region == null) {
+      return _paintedTextColorAt(text, at);
+    }
+    final List<ui.TextBox> glyph = _findDisplayBoxes(at, at + 1);
+    final bool own =
+        glyph.isNotEmpty &&
+        region.any((Rect r) => r.contains(glyph.first.toRect().center));
+    return _paintedTextColorAt(
+      own ? text : _findSelection!.variantSpanFor(highlight, selectionColor!),
+      at,
+    );
   }
 
   @override
@@ -1125,6 +1174,114 @@ final class _SafeRenderParagraph extends RenderParagraph
     _findParts,
     layoutOffsetOf(_tables, offset, afterInserted: true),
   )?.$3;
+
+  /// The find highlight the paragraph's text holds, or `null` without one.
+  MarkdownFindHighlight? get _findHighlight {
+    final ({
+      List<(int, int)> ranges,
+      int currentIndex,
+      MarkdownFindPaint paint,
+    })?
+    request = _highlightRequest;
+    final InlineSpan? base = _highlightBase;
+    final List<(int, int, Color)>? parts = _findParts;
+    if (request == null || base == null || parts == null || parts.isEmpty) {
+      return null;
+    }
+    return (
+      base: base,
+      ranges: request.ranges,
+      currentIndex: request.currentIndex,
+      paint: request.paint,
+      parts: parts,
+    );
+  }
+
+  /// The display boxes of the layout range `[start, end)` at the height of
+  /// their lines: `σ`-routed, with the shifted runs applied.
+  List<ui.TextBox> _findDisplayBoxes(int start, int end) =>
+      getBoxesForSelection(
+        TextSelection(baseOffset: start, extentOffset: end),
+        boxHeightStyle: ui.BoxHeightStyle.max,
+      );
+
+  /// The selected ranges in layout offsets, with the find highlight [paint]
+  /// and the debug colour reader read them through.
+  List<(int, int)> _selectedLayoutRanges() =>
+      _layoutRangesOf(_tables, selectedRanges());
+
+  /// The region X of the selection over the find highlight [highlight], or
+  /// `null` when no flip piece is selected.
+  List<Rect>? _findRegion(MarkdownFindHighlight highlight) {
+    final List<(int, int)> selected = _selectedLayoutRanges();
+    if (selected.isEmpty) {
+      return null;
+    }
+    return (_findSelection ??= MarkdownFindSelection()).regionFor(
+      highlight: highlight,
+      selectionColor: selectionColor,
+      selected: selected,
+      layoutVersion: _layoutVersion,
+      boxes: _findDisplayBoxes,
+    );
+  }
+
+  /// What [paint] draws for the selection over the find highlight, or `null`
+  /// when no flip piece is selected, which releases the variant.
+  MarkdownFindSelectionDraw? _resolveFindSelection() {
+    final MarkdownFindHighlight? highlight = _findHighlight;
+    final List<(int, int)> selected = highlight == null
+        ? const <(int, int)>[]
+        : _selectedLayoutRanges();
+    if (highlight == null || selected.isEmpty) {
+      _findSelection?.discard();
+      return null;
+    }
+    return (_findSelection ??= MarkdownFindSelection()).resolve(
+      highlight: highlight,
+      selectionColor: selectionColor,
+      selected: selected,
+      layoutVersion: _layoutVersion,
+      layout: textLayout,
+      boxes: _findDisplayBoxes,
+    );
+  }
+
+  /// Advances the layout version after a change to the paragraph's text
+  /// layout, which releases the selected find variant laid out for the old
+  /// one.
+  void _textLayoutChanged() {
+    _layoutVersion++;
+    _findSelection?.discard();
+  }
+
+  @override
+  set selectionColor(Color? value) {
+    if (value != selectionColor) {
+      _findSelection?.discard();
+    }
+    super.selectionColor = value;
+  }
+
+  @override
+  @visibleForTesting
+  int get debugFindVariantLayouts =>
+      _findSelection?.debugFindVariantLayouts ?? 0;
+
+  @override
+  @visibleForTesting
+  bool get debugHasFindVariant => _findSelection?.hasVariant ?? false;
+
+  @override
+  @visibleForTesting
+  MarkdownMirroredText? get debugFindVariant => _findSelection?.debugVariant;
+
+  @override
+  @visibleForTesting
+  List<Rect>? get debugFindRegion {
+    final MarkdownFindHighlight? highlight = _findHighlight;
+    return highlight == null ? null : _findRegion(highlight);
+  }
 
   /// The selection the registrar delegate holds for this paragraph, read
   /// through its `selectedBaseRange`; empty with no such registrar.
@@ -1157,7 +1314,7 @@ final class _SafeRenderParagraph extends RenderParagraph
     super.textAlign = value;
     if (changed) {
       _shiftedGeometry = null;
-      _layoutVersion++;
+      _textLayoutChanged();
       if (childCount >= 2) {
         markNeedsLayout();
       }
@@ -1329,7 +1486,7 @@ final class _SafeRenderParagraph extends RenderParagraph
   void markNeedsLayout() {
     _needsLayoutFlag = true;
     _shiftedGeometry = null;
-    _layoutVersion++;
+    _textLayoutChanged();
     _remappedPlaceholderOffsets = null;
     _remappedPlaceholderBoxes = null;
     _postSigmaPlaceholderBoxes = null;
@@ -1344,7 +1501,7 @@ final class _SafeRenderParagraph extends RenderParagraph
   void systemFontsDidChange() {
     _needsLayoutFlag = true;
     _shiftedGeometry = null;
-    _layoutVersion++;
+    _textLayoutChanged();
     _remappedPlaceholderOffsets = null;
     _remappedPlaceholderBoxes = null;
     _postSigmaPlaceholderBoxes = null;
@@ -1953,7 +2110,7 @@ final class _SafeRenderParagraph extends RenderParagraph
   /// Lays the paragraph and its inline children out at [constraints].
   void _layoutParagraph() {
     _shiftedGeometry = null;
-    _layoutVersion++;
+    _textLayoutChanged();
     _remappedPlaceholderOffsets = null;
     _remappedPlaceholderBoxes = null;
     _postSigmaPlaceholderBoxes = null;
@@ -2387,16 +2544,26 @@ final class _SafeRenderParagraph extends RenderParagraph
     final ShiftedRunGeometry? geometry = _tables.shiftedRuns.isEmpty
         ? null
         : _resolveShiftedGeometry();
-    if (!filterHandles && (geometry == null || geometry.regions.isEmpty)) {
+    final MarkdownFindSelectionDraw? findDraw = _resolveFindSelection();
+    if (!filterHandles &&
+        (geometry == null || geometry.regions.isEmpty) &&
+        findDraw == null) {
       super.paint(context, offset);
     } else {
       PaintingContext effectiveContext = filterHandles
           ? _HorizontalHandleFilteringPaintingContext(context, this, offset)
           : context;
       if (geometry != null && geometry.regions.isNotEmpty) {
-        effectiveContext = _ShiftedRunPaintingContext(
+        effectiveContext = _CanvasWrappingPaintingContext(
           effectiveContext,
-          geometry,
+          (Canvas inner) => ShiftedRunCanvas(inner, geometry),
+        );
+      }
+      if (findDraw != null) {
+        // Outermost, so the find passes wrap the shifted-run passes.
+        effectiveContext = _CanvasWrappingPaintingContext(
+          effectiveContext,
+          (Canvas inner) => _FindTextCanvas(inner, findDraw, offset),
         );
       }
       super.paint(effectiveContext, offset);
@@ -2418,8 +2585,10 @@ final class _SafeRenderParagraph extends RenderParagraph
     onDidLayout = null;
     _deferredShiftSync = null;
     onHighlightDropped = null;
-    _findPaint = null;
+    _highlightRequest = null;
     _findParts = null;
+    _findSelection?.discard();
+    _findSelection = null;
     _remappedPlaceholderOffsets = null;
     _remappedPlaceholderBoxes = null;
     _postSigmaPlaceholderBoxes = null;
@@ -2430,13 +2599,20 @@ final class _SafeRenderParagraph extends RenderParagraph
   }
 }
 
-final class _ShiftedRunPaintingContext implements PaintingContext {
-  _ShiftedRunPaintingContext(this._inner, this._geometry);
+/// A [PaintingContext] that forwards everything to [_inner] and hands out
+/// its canvas wrapped by [_wrap].
+///
+/// The inner canvas is read again on every access and wrapped anew when it
+/// changed, because painting a composited child (such as a selection
+/// handle's leader layer) ends the inner context's recording and starts a
+/// new canvas.
+final class _CanvasWrappingPaintingContext implements PaintingContext {
+  _CanvasWrappingPaintingContext(this._inner, this._wrap);
 
   final PaintingContext _inner;
-  final ShiftedRunGeometry _geometry;
+  final Canvas Function(Canvas inner) _wrap;
   Canvas? _wrappedCanvas;
-  ShiftedRunCanvas? _shiftedCanvas;
+  Canvas? _wrapper;
 
   @override
   Rect get estimatedBounds => _inner.estimatedBounds;
@@ -2446,9 +2622,9 @@ final class _ShiftedRunPaintingContext implements PaintingContext {
     final Canvas innerCanvas = _inner.canvas;
     if (!identical(_wrappedCanvas, innerCanvas)) {
       _wrappedCanvas = innerCanvas;
-      _shiftedCanvas = ShiftedRunCanvas(innerCanvas, _geometry);
+      _wrapper = _wrap(innerCanvas);
     }
-    return _shiftedCanvas!;
+    return _wrapper!;
   }
 
   @override
@@ -2657,6 +2833,38 @@ final class _ShiftedRunPaintingContext implements PaintingContext {
     VoidCallback painter,
   ) {
     _inner.clipPathAndPaint(path, clipBehavior, bounds, painter);
+  }
+}
+
+/// The canvas a rich paragraph draws its text on while a selection covers a
+/// flip piece of its find highlight: it forwards every call to [inner]
+/// except [drawParagraph], which draws the paragraph's own text inside the
+/// region X and the selected variant outside it, through hard-edged clips
+/// around [inner]'s draw, so the passes wrap whatever [inner] does with a
+/// paragraph (such as the shifted-run passes).
+final class _FindTextCanvas extends ForwardingCanvas {
+  _FindTextCanvas(super.inner, this._draw, this._offset);
+
+  final MarkdownFindSelectionDraw _draw;
+
+  /// The offset the paragraph paints at, which the region's rectangles are
+  /// relative to.
+  final ui.Offset _offset;
+
+  @override
+  void drawParagraph(ui.Paragraph paragraph, ui.Offset offset) {
+    // The text painter draws at the paragraph's offset plus its own paint
+    // offset, which the variant's painter, laid out alike, adds too.
+    final ui.Offset paintOffset = offset - _offset;
+    MarkdownFindSelection.paintPasses(
+      inner,
+      _offset,
+      _draw,
+      paintText: (void Function(Canvas canvas, Offset offset) draw) =>
+          draw(inner, _offset),
+      normal: (Canvas canvas, Offset at) =>
+          canvas.drawParagraph(paragraph, at + paintOffset),
+    );
   }
 }
 
@@ -6160,12 +6368,14 @@ final class RenderMarkdownParagraph extends RenderBox
   }
 
   /// How many selected find variants this leaf has laid out.
+  @override
   @visibleForTesting
   int get debugFindVariantLayouts =>
       _findSelection?.debugFindVariantLayouts ?? 0;
 
   /// Whether this leaf holds a selected find variant or the mirror painter
   /// that lays one out.
+  @override
   @visibleForTesting
   bool get debugHasFindVariant =>
       (_findSelection?.hasVariant ?? false) ||
@@ -6176,12 +6386,14 @@ final class RenderMarkdownParagraph extends RenderBox
   int get debugTextLayoutCount => _debugTextLayoutCount;
 
   /// The selected find variant this leaf holds, if any.
+  @override
   @visibleForTesting
   MarkdownMirroredText? get debugFindVariant => _findSelection?.debugVariant;
 
   /// The region X, in this leaf's own coordinates, where the selection over
   /// the find highlight draws the leaf's own text layout; `null` when no
   /// flip piece is selected.
+  @override
   @visibleForTesting
   List<Rect>? get debugFindRegion {
     final MarkdownFindHighlight? highlight = _findHighlight;
