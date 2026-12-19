@@ -45,7 +45,6 @@ import 'package:markdown_engine_flutter/src/diagram_view.dart'
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show
-        FastMarkdownText,
         FastTextChrome,
         MarkdownHorizontalOverflowBox,
         MarkdownParagraphLeaf,
@@ -1499,10 +1498,18 @@ void main() {
       // `pushHandleLayers(null, null)` resets `_hasActiveHandleLayers` so
       // subsequent repaints skip walks (kills omitting reset at
       // `fast_text.dart:2744`).
-      final Finder richContainerFinder = find.descendant(
-        of: find.byType(FastMarkdownText),
-        matching: find.byType(SelectionContainer),
-      );
+      // The sibling paragraph holds a live text link, so it is drawn rich
+      // with its text-run controls; its selection container is the nearest
+      // one around its text.
+      final Finder richContainerFinder = find
+          .ancestor(
+            of: find.byWidgetPredicate(
+              (Widget w) =>
+                  w is RichText && w.text.toPlainText().contains('Sibling'),
+            ),
+            matching: find.byType(SelectionContainer),
+          )
+          .first;
       expect(richContainerFinder, findsOneWidget);
       final SelectionContainer richContainer = tester
           .widget<SelectionContainer>(richContainerFinder);

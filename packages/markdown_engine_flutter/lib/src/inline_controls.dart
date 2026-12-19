@@ -1293,6 +1293,11 @@ final class _InlineSemanticsCursor {
   int childIndex = 0;
   int placeholderIndex = 0;
   int nextPieceKey = 0;
+
+  /// While a link control's pieces are built, the nodes each placeholder
+  /// gives, one entry per placeholder in reading order, so the link's label
+  /// can name its widgets.
+  List<List<SemanticsNode>>? placeholderLog;
   double ordinal = 0.0;
   TextDirection currentDirection;
 
@@ -1348,8 +1353,63 @@ final class _InlineSemanticsCursor {
       currentChild = childAfter(box);
     }
     placeholderIndex += 1;
+    placeholderLog?.add(consumed);
     return consumed;
   }
+}
+
+/// A link's label built from its pieces in reading order: text pieces as
+/// they are written, and each widget's label with a space between it and
+/// its neighbours when neither side of the join is whitespace, so two
+/// adjacent widgets (`Key A`, `Key B`) are announced as two words.
+final class _LinkLabelBuilder {
+  final StringBuffer _buffer = StringBuffer();
+  int _lastCodeUnit = 0x20;
+  bool _lastWasWidget = false;
+
+  void addText(String text) {
+    if (text.isEmpty) {
+      return;
+    }
+    _write(text, separate: _lastWasWidget);
+    _lastWasWidget = false;
+  }
+
+  /// Adds the label [node] announces: its own label, or else its
+  /// descendants' labels in child order.
+  void addWidget(SemanticsNode node) {
+    final String own = node.label;
+    if (own.isEmpty) {
+      node.visitChildren((SemanticsNode child) {
+        addWidget(child);
+        return true;
+      });
+      return;
+    }
+    _write(own, separate: true);
+    _lastWasWidget = true;
+  }
+
+  void _write(String text, {required bool separate}) {
+    if (separate &&
+        _buffer.isNotEmpty &&
+        !_isLabelSpace(_lastCodeUnit) &&
+        !_isLabelSpace(text.codeUnitAt(0))) {
+      _buffer.write(' ');
+    }
+    _buffer.write(text);
+    _lastCodeUnit = text.codeUnitAt(text.length - 1);
+  }
+
+  static bool _isLabelSpace(int codeUnit) =>
+      codeUnit == 0x20 ||
+      codeUnit == 0x09 ||
+      codeUnit == 0x0A ||
+      codeUnit == 0x0D ||
+      codeUnit == 0xA0;
+
+  @override
+  String toString() => _buffer.toString();
 }
 
 List<ui.StringAttribute> _sliceStringAttributes(
@@ -1478,6 +1538,12 @@ void _applyFocusToConfiguration(
 /// partitioning `span.getSemanticsInformation()` in UTF-16 layout coordinates
 /// at active [InlineRunControl], gesture-recognizer, and `WidgetSpan`
 /// placeholder boundaries.
+///
+/// An [InlineControlKind.link] control is one link node holding its pieces
+/// as children: its text as plain text, an abbreviation as a node with its
+/// tooltip, and its inline widgets' nodes; the link's node alone carries the
+/// link's tap. Its label is its pieces' labels in reading order, each
+/// widget's label set apart from its neighbours by a space.
 ///
 /// Returns the nodes it made, by control ID (each keyed `ValueKey<String>`)
 /// and piece index (each keyed `ValueKey<int>`), which the next assembly takes
@@ -1635,10 +1701,14 @@ InlineSemanticsNodes assembleInlineSemantics({
     overCapRanges: overCapRanges,
   );
 
+  // Inside a link control ([inLink]) every recognizer is the link's own,
+  // which the link's node carries: its pieces are plain text, and an
+  // abbreviation inside it is a node with its tooltip and no tap.
   List<SemanticsNode> buildSegment({
     required List<_PositionedSemanticsSlice> segmentSlices,
     required List<InlineRunControl> segmentControls,
     required SemanticsNode parentNode,
+    bool inLink = false,
   }) {
     final List<SemanticsNode> out = <SemanticsNode>[];
 
@@ -1829,7 +1899,9 @@ InlineSemanticsNodes assembleInlineSemantics({
             if (tip != null && tip.isNotEmpty) {
               configuration.tooltip = tip;
             }
-            _applyRecognizerToConfiguration(configuration, recognizer);
+            if (!inLink) {
+              _applyRecognizerToConfiguration(configuration, recognizer);
+            }
             _applyHiddenFromPaintClip(parentNode, configuration, currentRect);
             final SemanticsNode abbrNode = cursor.acquireControl(control.id)
               ..rect = currentRect;
@@ -1855,11 +1927,16 @@ InlineSemanticsNodes assembleInlineSemantics({
                   candidate,
             ];
             final SemanticsNode linkNode = cursor.acquireControl(control.id);
+            final List<List<SemanticsNode>> placeholderNodes =
+                <List<SemanticsNode>>[];
+            cursor.placeholderLog = placeholderNodes;
             final List<SemanticsNode> linkChildren = buildSegment(
               segmentSlices: controlSlices,
               segmentControls: nestedControls,
               parentNode: parentNode,
+              inLink: true,
             );
+            cursor.placeholderLog = null;
             final List<ui.TextBox> rects = boxesForRange(
               control.start,
               control.end,
@@ -1881,10 +1958,15 @@ InlineSemanticsNodes assembleInlineSemantics({
             );
             final bool includeChildren =
                 hasPlaceholders || nestedControls.isNotEmpty;
-            final StringBuffer combinedLabel = StringBuffer();
+            final _LinkLabelBuilder combinedLabel = _LinkLabelBuilder();
+            int placeholderCursor = 0;
             for (final _PositionedSemanticsSlice cs in controlSlices) {
               if (!cs.info.isPlaceholder) {
-                combinedLabel.write(cs.info.semanticsLabel ?? cs.info.text);
+                combinedLabel.addText(cs.info.semanticsLabel ?? cs.info.text);
+              } else if (placeholderCursor < placeholderNodes.length) {
+                placeholderNodes[placeholderCursor++].forEach(
+                  combinedLabel.addWidget,
+                );
               }
             }
             final SemanticsConfiguration configuration =
@@ -1930,7 +2012,10 @@ InlineSemanticsNodes assembleInlineSemantics({
         slice.start,
         slice.end,
       );
-      if (!suppressOwnNode && slice.info.requiresOwnNode) {
+      final bool ownsNode = inLink
+          ? slice.info.semanticsIdentifier != null
+          : slice.info.requiresOwnNode;
+      if (!suppressOwnNode && ownsNode) {
         flushPlain();
         if (slice.end <= slice.start) {
           continue;
@@ -1956,7 +2041,9 @@ InlineSemanticsNodes assembleInlineSemantics({
             slice.info.semanticsLabel ?? slice.info.text,
             attributes: slice.info.stringAttributes,
           );
-        _applyRecognizerToConfiguration(configuration, slice.info.recognizer);
+        if (!inLink) {
+          _applyRecognizerToConfiguration(configuration, slice.info.recognizer);
+        }
         _applyHiddenFromPaintClip(parentNode, configuration, currentRect);
         final (int pieceIndex, SemanticsNode childNode) = cursor.acquirePiece();
         childNode

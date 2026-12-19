@@ -227,11 +227,12 @@ final class _MarkdownInteractiveActionState
 }
 
 /// The live link around the inline widget being built: its [LinkNode], its
-/// destination as written (trimmed), its parsed address and its activation,
-/// `null` when the link has no action.
+/// destination as written (trimmed), its parsed address, its activation,
+/// `null` when the link has no action, and whether the paragraph's text run
+/// holds the link's focus.
 ///
 /// Every widget built inside the link shares one instance, so the link's
-/// [text] is built once for all of them. Two links with the same four fields
+/// [text] is built once for all of them. Two links with the same five fields
 /// are equal, which lets a semantics node handed an equal link skip its
 /// update.
 final class _EnclosingLink {
@@ -246,6 +247,16 @@ final class _EnclosingLink {
   final String destination;
   final Uri? url;
   final VoidCallback? onTap;
+
+  /// Whether the link is an [InlineControlKind.link] control of the
+  /// paragraph's text run, which is then the link's one Tab stop: a live
+  /// link whose content is not exactly one inline widget.
+  ///
+  /// It is set once the link's spans are built, before any widget inside the
+  /// link builds. The widgets inside such a link take no focus of their own
+  /// ([_LinkNodeMode.inRunLink]), except the engine's held-back card, which
+  /// is a stop of its own between the link's pieces.
+  late final bool inTextRun;
 
   /// The plain text of the link's content less its footnote references,
   /// which are nodes of their own, with whitespace runs read as one space
@@ -262,10 +273,11 @@ final class _EnclosingLink {
       other.node == node &&
       other.destination == destination &&
       other.url == url &&
-      other.onTap == onTap;
+      other.onTap == onTap &&
+      other.inTextRun == inTextRun;
 
   @override
-  int get hashCode => Object.hash(node, destination, url, onTap);
+  int get hashCode => Object.hash(node, destination, url, onTap, inTextRun);
 }
 
 int _debugLinkTextBuilds = 0;
@@ -293,23 +305,34 @@ enum _LinkNodeMode {
   /// link's node itself, with a control beside it. Only the engine's
   /// held-back card that is its link's outermost widget.
   siblings,
+
+  /// The widget is part of a link the paragraph's text run holds
+  /// ([_EnclosingLink.inTextRun]): its node is a child of that link's node,
+  /// and it keeps the link's tap and click cursor but takes no focus, since
+  /// the link's text-run control is the link's one Tab stop.
+  inRunLink,
 }
 
-/// The content of an [_InlineLink]: the widget, built in the link's context
-/// with the focus node of its [FocusableActionDetector] (`null` while the
-/// link has no action), and the mode its semantics node takes.
+/// The content of an [_InlineLink]: the widget, built in the link's context,
+/// and the mode its semantics node takes. [focusNode] returns the focus node
+/// of the link's [FocusableActionDetector], allocating it on the first call
+/// (`null` while the link has no action); content that draws the link's node
+/// itself reads it.
 typedef _LinkContentBuilder = ({Widget child, _LinkNodeMode mode}) Function(
   BuildContext context,
-  FocusNode? focusNode,
+  FocusNode? Function() focusNode,
 );
 
 /// A live link around one inline widget: pointer, keyboard and semantics
 /// activation, the click cursor, and the link's semantics node.
 ///
 /// It is one widget type in every [_LinkNodeMode], and its focus node lives
-/// in its state, so a change of mode (an image approved, or a builder's
-/// output changing) changes only properties: the [FocusableActionDetector]
-/// and its focus node stay mounted, and keyboard focus on the link survives.
+/// in its state, so a change between [_LinkNodeMode.merged] and
+/// [_LinkNodeMode.siblings] (an image approved, or a builder's output
+/// changing) changes only properties: the [FocusableActionDetector] and its
+/// focus node stay mounted, and keyboard focus on the link survives. In
+/// [_LinkNodeMode.inRunLink] it allocates no focus node and builds no
+/// [FocusableActionDetector]; a [MouseRegion] keeps the click cursor.
 final class _InlineLink extends StatefulWidget {
   const _InlineLink({super.key, required this.link, required this.content});
 
@@ -339,7 +362,7 @@ final class _InlineLinkState extends State<_InlineLink> {
   Widget build(BuildContext context) {
     final _EnclosingLink link = widget.link;
     final VoidCallback? onTap = link.onTap;
-    final FocusNode? focusNode = onTap == null
+    FocusNode? focusNode() => onTap == null
         ? _focusNode
         : (_focusNode ??= FocusNode(debugLabel: 'Markdown link'));
     final (:Widget child, :_LinkNodeMode mode) = widget.content(
@@ -348,31 +371,34 @@ final class _InlineLinkState extends State<_InlineLink> {
     );
     Widget current = child;
     if (onTap != null) {
-      current = FocusableActionDetector(
-        focusNode: focusNode,
-        includeFocusSemantics: mode != _LinkNodeMode.siblings,
-        mouseCursor: SystemMouseCursors.click,
-        shortcuts: _activateShortcuts,
-        actions: <Type, Action<Intent>>{
-          ActivateIntent: CallbackAction<ActivateIntent>(
-            onInvoke: (ActivateIntent _) {
-              onTap();
-              return null;
-            },
-          ),
-        },
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onTap: onTap,
-          // The link's semantics node carries the tap; the detector adds none
-          // of its own.
-          excludeFromSemantics: true,
-          child: DefaultSelectionStyle.merge(
-            mouseCursor: SystemMouseCursors.click,
-            child: current,
-          ),
+      final Widget tappable = GestureDetector(
+        behavior: HitTestBehavior.opaque,
+        onTap: onTap,
+        // The link's semantics node carries the tap; the detector adds none
+        // of its own.
+        excludeFromSemantics: true,
+        child: DefaultSelectionStyle.merge(
+          mouseCursor: SystemMouseCursors.click,
+          child: current,
         ),
       );
+      current = mode == _LinkNodeMode.inRunLink
+          ? MouseRegion(cursor: SystemMouseCursors.click, child: tappable)
+          : FocusableActionDetector(
+              focusNode: focusNode(),
+              includeFocusSemantics: mode == _LinkNodeMode.merged,
+              mouseCursor: SystemMouseCursors.click,
+              shortcuts: _activateShortcuts,
+              actions: <Type, Action<Intent>>{
+                ActivateIntent: CallbackAction<ActivateIntent>(
+                  onInvoke: (ActivateIntent _) {
+                    onTap();
+                    return null;
+                  },
+                ),
+              },
+              child: tappable,
+            );
     }
     return _LinkSemantics(mode: mode, link: link, child: current);
   }
@@ -426,7 +452,7 @@ final class _RenderLinkSemantics extends RenderProxyBox {
   @override
   void describeSemanticsConfiguration(SemanticsConfiguration config) {
     super.describeSemanticsConfiguration(config);
-    if (_mode == _LinkNodeMode.siblings) {
+    if (_mode != _LinkNodeMode.merged) {
       return;
     }
     // A boundary keeps the link's flags out of the paragraph's own node.
@@ -1433,6 +1459,11 @@ final class _InlineBuildAccumulator {
   Map<InlineSpan, List<_PendingInlineControl>>? _pendingControls;
   int _controlOrdinal = 0;
 
+  /// The placeholders of the engine's held-back cards drawn as the outermost
+  /// widget of a live link, by identity; [resolveTables] splits a link
+  /// control around each one.
+  Set<InlineSpan>? _heldBackCards;
+
   /// The direction the paragraph is laid out in: +1 or -1.
   int get laidOutDirection => env.textDirection == TextDirection.rtl ? -1 : 1;
 
@@ -1519,10 +1550,26 @@ final class _InlineBuildAccumulator {
         );
   }
 
-  /// Hoists pending inline controls from [child] into this accumulator with
-  /// fresh ordinals when an empty inline box omits its wrapper widget and
+  /// Marks [card], the placeholder of the engine's held-back card that is
+  /// the outermost widget of a live link, so [resolveTables] splits the
+  /// link's control around it: the card keeps a Tab stop of its own between
+  /// the link's pieces.
+  void recordHeldBackCard(InlineSpan card) {
+    (_heldBackCards ??= Set<InlineSpan>.identity()).add(card);
+  }
+
+  /// Hoists pending inline controls from [child] into this accumulator, with
+  /// fresh ordinals, when an empty inline box omits its wrapper widget and
   /// returns [child]'s spans directly into the parent run.
+  ///
+  /// [child] holds no held-back card mark: a card stands for an image, and an
+  /// image either draws an inline box, so the box around it is not empty, or
+  /// floats, which keeps the box's wrapper too.
   void adoptPendingControls(_InlineBuildAccumulator child) {
+    assert(
+      child._heldBackCards == null,
+      'An inline box holding an image always keeps its wrapper.',
+    );
     final Map<InlineSpan, List<_PendingInlineControl>>? source =
         child._pendingControls;
     if (source == null || source.isEmpty) {
@@ -1548,7 +1595,9 @@ final class _InlineBuildAccumulator {
   /// layout order after [finish] has inserted any deferred bidi flank marks.
   ///
   /// Nested shifts are flattened into disjoint, sorted [ShiftedRun] intervals
-  /// accumulating outer and inner `(factor, baseFontSize)` terms.
+  /// accumulating outer and inner `(factor, baseFontSize)` terms. A link
+  /// control is split around each footnote reference control and held-back
+  /// card inside its range ([_splitLinkControls]).
   InlineRunTables resolveTables(InlineSpan root) {
     final Map<InlineSpan, ({double factor, double baseFontSize})>? shifts =
         _pendingShifts;
@@ -1562,6 +1611,12 @@ final class _InlineBuildAccumulator {
     }
     final List<ShiftedRun> shiftedRuns = <ShiftedRun>[];
     final List<InlineRunControl> controls = <InlineRunControl>[];
+    // The key of each entry of [controls], at the same index.
+    final List<String> controlKeys = <String>[];
+    final Set<InlineSpan>? heldBackCards = _heldBackCards;
+    List<int>? cardOffsets;
+    bool hasLink = false;
+    bool hasFootnoteRef = false;
     final List<({double factor, double baseFontSize})> stack =
         <({double factor, double baseFontSize})>[];
     int offset = 0;
@@ -1602,6 +1657,9 @@ final class _InlineBuildAccumulator {
       if (spanControls != null) {
         for (int i = 0; i < spanControls.length; i++) {
           final _PendingInlineControl pending = spanControls[i];
+          hasLink |= pending.kind == InlineControlKind.link;
+          hasFootnoteRef |= pending.kind == InlineControlKind.footnoteRef;
+          controlKeys.add(pending.key);
           controls.add(
             InlineRunControl(
               id: pending.id,
@@ -1628,6 +1686,9 @@ final class _InlineBuildAccumulator {
           }
         }
       } else if (span is PlaceholderSpan) {
+        if (heldBackCards != null && heldBackCards.contains(span)) {
+          (cardOffsets ??= <int>[]).add(offset);
+        }
         offset += 1;
       }
       if (spanControls != null && offset != controlStart) {
@@ -1656,14 +1717,106 @@ final class _InlineBuildAccumulator {
     if (shiftedRuns.isEmpty && controls.isEmpty) {
       return InlineRunTables.empty;
     }
+    final List<InlineRunControl> resolved =
+        hasLink && (hasFootnoteRef || cardOffsets != null)
+        ? _splitLinkControls(
+            controls,
+            controlKeys,
+            cardOffsets ?? const <int>[],
+          )
+        : controls;
     return InlineRunTables(
       shiftedRuns: shiftedRuns.isEmpty
           ? const <ShiftedRun>[]
           : List<ShiftedRun>.unmodifiable(shiftedRuns),
-      controls: controls.isEmpty
+      controls: resolved.isEmpty
           ? const <InlineRunControl>[]
-          : List<InlineRunControl>.unmodifiable(controls),
+          : List<InlineRunControl>.unmodifiable(resolved),
     );
+  }
+
+  /// Splits each [InlineControlKind.link] control of [controls] around the
+  /// footnote reference controls and the held-back cards (one code unit at
+  /// each of [cardOffsets]) inside its range, as a browser's parser splits a
+  /// link at a nested one: the reference or card keeps its own stop and node,
+  /// and the link's text on each side of it is one link control, with the
+  /// link's activation and a fresh id from [keys], the key of each entry of
+  /// [controls]. An empty piece is dropped.
+  ///
+  /// Returns [controls] itself when no link holds either, and otherwise the
+  /// controls in layout order: by start, an enclosing control before the
+  /// controls inside it.
+  List<InlineRunControl> _splitLinkControls(
+    List<InlineRunControl> controls,
+    List<String> keys,
+    List<int> cardOffsets,
+  ) {
+    List<InlineRunControl>? out;
+    for (int i = 0; i < controls.length; i++) {
+      final InlineRunControl control = controls[i];
+      if (control.kind != InlineControlKind.link) {
+        out?.add(control);
+        continue;
+      }
+      final List<(int start, int end)> cuts = <(int, int)>[
+        for (final InlineRunControl inner in controls)
+          if (inner.kind == InlineControlKind.footnoteRef &&
+              inner.end > inner.start &&
+              inner.start >= control.start &&
+              inner.end <= control.end)
+            (inner.start, inner.end),
+        for (final int card in cardOffsets)
+          if (card >= control.start && card < control.end) (card, card + 1),
+      ];
+      if (cuts.isEmpty) {
+        out?.add(control);
+        continue;
+      }
+      cuts.sort(((int, int) a, (int, int) b) => a.$1.compareTo(b.$1));
+      final List<InlineRunControl> split = out ??= controls.sublist(0, i);
+      void addPiece(int start, int end) {
+        if (end <= start) {
+          return;
+        }
+        split.add(
+          InlineRunControl(
+            id:
+                '${InlineControlKind.link.name}:${keys[i]}:'
+                '${_controlOrdinal++}',
+            start: start,
+            end: end,
+            kind: InlineControlKind.link,
+            onActivate: control.onActivate,
+          ),
+        );
+      }
+
+      int pieceStart = control.start;
+      for (final (int start, int end) in cuts) {
+        addPiece(pieceStart, start);
+        if (end > pieceStart) {
+          pieceStart = end;
+        }
+      }
+      addPiece(pieceStart, control.end);
+    }
+    if (out == null) {
+      return controls;
+    }
+    final List<int> order = List<int>.generate(out.length, (int i) => i);
+    final List<InlineRunControl> pieces = out;
+    order.sort((int a, int b) {
+      final InlineRunControl x = pieces[a];
+      final InlineRunControl y = pieces[b];
+      if (x.start != y.start) {
+        return x.start.compareTo(y.start);
+      }
+      if (x.end != y.end) {
+        return y.end.compareTo(x.end);
+      }
+      return a.compareTo(b);
+    });
+    return <InlineRunControl>[for (final int i in order) pieces[i]];
   }
 
   /// Holds [atom] in a span whose flank [finish] settles, with [before] as
@@ -3707,6 +3860,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
 
     VoidCallback? onTap;
     TapGestureRecognizer? recognizer;
+    final String linkKey = '$destination\u0000${node.title ?? ''}';
 
     if (hasAction) {
       onTap = () {
@@ -3729,9 +3883,8 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           }
         }
       };
-      final String recognizerKey = '$destination\u0000${node.title ?? ''}';
       recognizer = _acquireRecognizer(
-        recognizerKey,
+        linkKey,
         onTap,
         recognizerPool,
         nextRecognizers,
@@ -3748,12 +3901,13 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         : _applyLinkUnderline(style.copyWith(color: linkColor), true);
 
     final _EnclosingLink? outerLink = _enclosingLink;
-    _enclosingLink = _EnclosingLink(
+    final _EnclosingLink link = _EnclosingLink(
       node: node,
       destination: destination,
       url: parsedUri,
       onTap: onTap,
     );
+    _enclosingLink = link;
     final List<InlineSpan> linkChildren;
     try {
       linkChildren = _buildInlines(
@@ -3773,12 +3927,29 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     } finally {
       _enclosingLink = outerLink;
     }
-    return TextSpan(
+    final TextSpan linkSpan = TextSpan(
       style: linkStyle,
       children: anchorSpan == null
           ? linkChildren
           : <InlineSpan>[anchorSpan, ...linkChildren],
     );
+    // One focus owner per link. A live link whose content is exactly one
+    // inline widget keeps that widget's own link focus; one that draws
+    // nothing has no stop; every other live link is one control of the
+    // text run, read from the built spans before the paragraph's flank
+    // marks exist.
+    link.inTextRun =
+        onTap != null &&
+        _drawnLinkContentOf(linkChildren) == _DrawnLinkContent.more;
+    if (link.inTextRun) {
+      acc.recordControl(
+        linkSpan,
+        kind: InlineControlKind.link,
+        key: linkKey,
+        onActivate: onTap,
+      );
+    }
+    return linkSpan;
   }
 
   /// The back-link run of a footnote definition, drawn after its last
@@ -3927,17 +4098,22 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
   }
 
   /// Wraps [atom], an inline widget with no control of its own, in the
-  /// enclosing link when it is the outermost widget of a live link.
+  /// enclosing link when it is the outermost widget of a live link: part of
+  /// the link's node, or of the link's text-run control when the text run
+  /// holds the link ([_LinkNodeMode.inRunLink]).
   Widget _wrapAtomInLink(Widget atom, {required bool isLink, Key? key}) {
     if (!isLink) {
       return atom;
     }
     assert(_enclosingLink != null);
+    final _EnclosingLink link = _enclosingLink!;
     return _InlineLink(
       key: key,
-      link: _enclosingLink!,
-      content: (BuildContext _, FocusNode? _) =>
-          (child: atom, mode: _LinkNodeMode.merged),
+      link: link,
+      content: (BuildContext _, FocusNode? Function() _) => (
+        child: atom,
+        mode: link.inTextRun ? _LinkNodeMode.inRunLink : _LinkNodeMode.merged,
+      ),
     );
   }
 
@@ -3979,15 +4155,26 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         child: child,
       );
     }
-    return _flankVisibleWidgetSpan(
-      WidgetSpan(
-        alignment: PlaceholderAlignment.baseline,
-        baseline: TextBaseline.alphabetic,
-        style: const TextStyle(decoration: TextDecoration.none),
-        child: child,
-      ),
-      acc,
+    final WidgetSpan span = WidgetSpan(
+      alignment: PlaceholderAlignment.baseline,
+      baseline: TextBaseline.alphabetic,
+      style: const TextStyle(decoration: TextDecoration.none),
+      child: child,
     );
+    if (isLink &&
+        _enclosingLink!.onTap != null &&
+        _holdsBackLinkedImage(
+          context,
+          node,
+          _enclosingLink!,
+          delegates: widget.delegates,
+          urlPolicy: widget.urlPolicy,
+          remoteImagesApproved: widget.remoteImagesApproved,
+          textStyle: style,
+        )) {
+      acc.recordHeldBackCard(span);
+    }
+    return _flankVisibleWidgetSpan(span, acc);
   }
 
   /// Builds the inline image [node]: wrapped in the enclosing link when it is
@@ -4229,6 +4416,93 @@ bool _drawsHeldBackCard(_LinkedImage image) =>
     image.custom == null &&
     image.refusal == MarkdownImageRefusal.remoteNeedsApproval;
 
+/// Whether the widget build of the linked image [node], the outermost widget
+/// of [link], draws the engine's held-back card: the reading of
+/// [_requestLinkedImage] and [_drawsHeldBackCard] that
+/// [_buildLinkedImageWidget] makes, taken at span build so the text run
+/// splits the link around the card.
+///
+/// The request builder is called only for an image that waits for approval,
+/// the one case in which its answer decides.
+bool _holdsBackLinkedImage(
+  BuildContext context,
+  ImageNode node,
+  _EnclosingLink link, {
+  required MarkdownBuilderDelegates delegates,
+  required MarkdownUrlPolicy urlPolicy,
+  required bool remoteImagesApproved,
+  TextStyle? textStyle,
+}) {
+  final MarkdownImageRefusal? refusal = _resolveImage(
+    node,
+    delegates: delegates,
+    urlPolicy: urlPolicy,
+    remoteImagesApproved: remoteImagesApproved,
+  ).refusal;
+  return refusal == MarkdownImageRefusal.remoteNeedsApproval &&
+      _drawsHeldBackCard(
+        _requestLinkedImage(
+          context,
+          node,
+          link,
+          delegates: delegates,
+          urlPolicy: urlPolicy,
+          remoteImagesApproved: remoteImagesApproved,
+          textStyle: textStyle,
+        ),
+      );
+}
+
+/// What the built content of a link draws, for the link's one focus owner.
+enum _DrawnLinkContent {
+  /// No text and no inline widget.
+  nothing,
+
+  /// Exactly one inline widget and no text.
+  oneWidget,
+
+  /// Any text, or two or more inline widgets.
+  more,
+}
+
+/// Reads what [spans], a link's built content, draws: its text code units
+/// and its placeholders, at any depth. A deferred flank holds its atom with
+/// no mark yet, so it counts as that one placeholder. The walk stops at the
+/// first code unit or the second placeholder.
+_DrawnLinkContent _drawnLinkContentOf(List<InlineSpan> spans) {
+  int placeholders = 0;
+  bool visit(InlineSpan span) {
+    if (span is PlaceholderSpan) {
+      placeholders++;
+      return placeholders < 2;
+    }
+    if (span is TextSpan) {
+      final String? text = span.text;
+      if (text != null && text.isNotEmpty) {
+        return false;
+      }
+      final List<InlineSpan>? children = span.children;
+      if (children != null) {
+        for (final InlineSpan child in children) {
+          if (!visit(child)) {
+            return false;
+          }
+        }
+      }
+    }
+    return true;
+  }
+
+  for (final InlineSpan span in spans) {
+    if (!visit(span)) {
+      return _DrawnLinkContent.more;
+    }
+  }
+  return placeholders == 0
+      ? _DrawnLinkContent.nothing
+      : _DrawnLinkContent.oneWidget;
+}
+
 /// The widget for a linked [image]: the request builder's, else the
 /// engine's own drawing inside [link].
 Widget _drawLinkedImage({
@@ -4267,8 +4541,11 @@ Widget _drawLinkedImage({
 /// one [_InlineLink] whose content is the image.
 ///
 /// The engine's held-back card stands beside the link's node
-/// ([_LinkNodeMode.siblings]), so its Load button keeps a node of its own;
-/// everything else, a builder's widget included, is part of the link's node.
+/// ([_LinkNodeMode.siblings]), so its Load button keeps a node of its own,
+/// and keeps its focus node inside a link the text run holds, as the card's
+/// own stop between the link's pieces; everything else, a builder's widget
+/// included, is part of the link's node, or of the link's text-run control
+/// ([_LinkNodeMode.inRunLink]).
 Widget _buildLinkedImageWidget({
   Key? key,
   required ImageNode node,
@@ -4283,7 +4560,7 @@ Widget _buildLinkedImageWidget({
   return _InlineLink(
     key: key,
     link: link,
-    content: (BuildContext context, FocusNode? focusNode) {
+    content: (BuildContext context, FocusNode? Function() focusNode) {
       final _LinkedImage image = _requestLinkedImage(
         context,
         node,
@@ -4303,9 +4580,13 @@ Widget _buildLinkedImageWidget({
           theme: theme,
           delegates: delegates,
           onRequestLoadRemoteImages: onRequestLoadRemoteImages,
-          siblingLink: heldBack ? (link: link, focusNode: focusNode) : null,
+          siblingLink: heldBack ? (link: link, focusNode: focusNode()) : null,
         ),
-        mode: heldBack ? _LinkNodeMode.siblings : _LinkNodeMode.merged,
+        mode: heldBack
+            ? _LinkNodeMode.siblings
+            : link.inTextRun
+            ? _LinkNodeMode.inRunLink
+            : _LinkNodeMode.merged,
       );
     },
   );

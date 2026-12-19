@@ -4266,17 +4266,24 @@ void main() {
         await slowClick.removePointer();
         await tester.pump();
 
-        final SemanticsNode see = find.semantics
-            .byLabel(RegExp(r'^See\s*$'))
+        // The link is one node holding its words; the abbreviation is a node
+        // inside it carrying the title, and the link's node alone carries
+        // the tap.
+        final SemanticsNode link = find.semantics
+            .byLabel('See HTML')
             .evaluate()
             .single;
         final SemanticsNode html = find.semantics
             .byLabel('HTML')
             .evaluate()
             .single;
-        expect(see, isSemantics(isLink: true, hasTapAction: true));
-        expect(html, isSemantics(isLink: true, hasTapAction: true));
+        expect(
+          link,
+          isSemantics(isLink: true, hasTapAction: true, isFocusable: true),
+        );
+        expect(html, isSemantics(isLink: false, hasTapAction: false));
         expect(html.getSemanticsData().tooltip, 'HyperText');
+        expect(html.parent, same(link));
         semantics.dispose();
       },
     );

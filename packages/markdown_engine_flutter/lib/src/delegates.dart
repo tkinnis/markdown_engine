@@ -144,7 +144,8 @@ final class MarkdownImageRequest {
 /// drawn for a refused one.
 ///
 /// Inside a live link the builder's widget, like an [MarkdownImageBuilder]'s,
-/// is part of the link's one semantics node:
+/// takes part in the link's semantics node. When the widget is all the link
+/// holds, the link is that one node:
 ///
 /// * its labels name the link;
 /// * its flags join the link's, so an [Image] with a `semanticLabel` brings
@@ -152,17 +153,23 @@ final class MarkdownImageRequest {
 /// * a control inside it gets no node of its own, and activating it follows
 ///   the link.
 ///
-/// The one exception is a `<sub>` or `<sup>` in a link that also holds a
-/// footnote reference, or an image held back for approval that the engine
-/// draws its own card for. That link's node does not merge what is below it,
-/// so those controls keep their nodes: the widget's plain labels still name
-/// the link, but a node the widget forms itself, such as a
-/// `Semantics(container: true)` or a control, stays a node of its own inside
-/// the link's node.
+/// When the link also holds text or other widgets, the link is one node of
+/// its paragraph's text with the widget's nodes inside it: the widget's
+/// labels join the link's name in reading order, and a node the widget forms
+/// itself, such as a `Semantics(container: true)` or a control, stays a node
+/// of its own inside the link's node. The engine's own card for an image
+/// held back for approval is a node and a Tab stop of its own between the
+/// link's pieces.
 ///
 /// A builder that draws a linked image names it with a plain label, such as
 /// `Semantics(label: ...)` over an [Image] with `excludeFromSemantics: true`,
 /// and reads [MarkdownImageRequest.linkDestination] to know it is linked.
+///
+/// The builder can be called twice for one image in one build: for a remote
+/// image awaiting approval inside a link with an action, the paragraph asks
+/// it while building its text, to learn whether the engine's card is drawn,
+/// and again when the image's widget is built. A builder answers from the
+/// request alone, without side effects, so the two calls agree.
 typedef MarkdownImageRequestBuilder = Widget? Function(
   BuildContext context,
   MarkdownImageRequest request,

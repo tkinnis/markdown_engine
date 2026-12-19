@@ -129,6 +129,27 @@ Future<void> _tapText(WidgetTester tester, String target) async {
   final Finder textFinder = find.byWidgetPredicate(
     (Widget w) => w is FastMarkdownText && w.plainText.contains(target),
   );
+  if (textFinder.evaluate().isEmpty) {
+    // A paragraph holding a live text link is drawn with its text-run
+    // controls, as a rich paragraph.
+    final RenderParagraph paragraph = tester.allRenderObjects
+        .whereType<RenderParagraph>()
+        .firstWhere(
+          (RenderParagraph p) => p.text
+              .toPlainText(includeSemanticsLabels: false)
+              .contains(target),
+        );
+    final int idx = paragraph.text
+        .toPlainText(includeSemanticsLabels: false)
+        .indexOf(target);
+    final List<TextBox> boxes = paragraph.getBoxesForSelection(
+      TextSelection(baseOffset: idx, extentOffset: idx + target.length),
+    );
+    expect(boxes, isNotEmpty);
+    await tester.tapAt(paragraph.localToGlobal(boxes.first.toRect().center));
+    await tester.pumpAndSettle();
+    return;
+  }
   expect(textFinder, findsOneWidget);
   final FastMarkdownText text = tester.widget<FastMarkdownText>(textFinder);
   final RenderBox box = tester.renderObject<RenderBox>(textFinder);
@@ -186,6 +207,11 @@ SemanticsNode _spokenWith(WidgetTester tester, String text) {
   return matches.single;
 }
 
+/// The one spoken node whose label is [text].
+SemanticsNode _spokenLabelled(WidgetTester tester, String text) => _spokenNodes(
+  tester,
+).singleWhere((SemanticsNode node) => node.getSemanticsData().label == text);
+
 /// The spoken nodes carrying the link flag.
 List<SemanticsNode> _spokenLinks(WidgetTester tester) => <SemanticsNode>[
   for (final SemanticsNode node in _spokenNodes(tester))
@@ -197,6 +223,19 @@ Iterable<SemanticsNode> _ancestorsOf(SemanticsNode node) sync* {
     yield p;
   }
 }
+
+/// The spoken nodes of inline widgets inside a link node: the nodes of a
+/// paragraph's placeholders with a link node above them.
+List<SemanticsNode> _widgetsInLinks(WidgetTester tester) => <SemanticsNode>[
+  for (final SemanticsNode node in _spokenNodes(tester))
+    if ((node.tags ?? const <SemanticsTag>{}).any(
+          (SemanticsTag t) => t is PlaceholderSpanIndexSemanticsTag,
+        ) &&
+        _ancestorsOf(
+          node,
+        ).any((SemanticsNode a) => a.getSemanticsData().flagsCollection.isLink))
+      node,
+];
 
 /// Performs [action] on [node] as a screen reader does.
 void _activate(
@@ -2747,10 +2786,10 @@ void main() {
           'Invalid image data',
         );
 
-        // The image is the link's second widget after its text: it names its
-        // node by the link's words, as a decorative image in a link adds no
-        // name of its own, and a footnote reference in the link is a node of
-        // its own that names nothing.
+        // The image follows the link's text: it is a node inside the link's
+        // node, named by the link's words, as a decorative image in a link
+        // adds no name of its own, and a footnote reference in the link is a
+        // node of its own that names nothing.
         for (final String source in <String>[
           '[Docs ![]($_png "Image title")]($u "Link title")',
           '[Docs[^1] ![]($_png)]($u)\n\n[^1]: note\n',
@@ -2762,13 +2801,7 @@ void main() {
             options: htmlData,
             delegates: recording(taps),
           );
-          // The text link's node carries no address; the image's does.
-          final SemanticsNode image = _spokenLinks(tester)
-              .where(
-                (SemanticsNode n) =>
-                    n.getSemanticsData().linkUrl == Uri.parse(u),
-              )
-              .single;
+          final SemanticsNode image = _widgetsInLinks(tester).single;
           expect(image.getSemanticsData().label, 'Docs', reason: source);
         }
 
@@ -2806,11 +2839,7 @@ void main() {
           options: _dataImages,
           delegates: recording(<(String, String?)>[]),
         );
-        final List<SemanticsNode> named = _spokenLinks(tester)
-            .where(
-              (SemanticsNode n) => n.getSemanticsData().linkUrl == Uri.parse(u),
-            )
-            .toList();
+        final List<SemanticsNode> named = _widgetsInLinks(tester);
         expect(named, hasLength(images));
         for (final SemanticsNode node in named) {
           expect(node.getSemanticsData().label, 'Docs');
@@ -3271,10 +3300,10 @@ void main() {
         });
       }
 
-      // T13. Mutation: wrap only the first linked widget of a link.
-      testWidgets('every widget of a link is a link node in $view', (
-        WidgetTester tester,
-      ) async {
+      // T13. Mutation: wrap only the first linked widget of a link (a tap
+      // on the second image follows nothing).
+      testWidgets('every widget of a link follows it and is a node inside '
+          'the one link node in $view', (WidgetTester tester) async {
         final List<(String, String?)> taps = <(String, String?)>[];
         await pump(
           tester,
@@ -3283,11 +3312,20 @@ void main() {
           options: _dataImages,
           delegates: recording(taps),
         );
-        for (final String name in <String>['a', 'b']) {
-          final SemanticsNode node = _spokenLinks(tester).singleWhere(
-            (SemanticsNode s) => s.getSemanticsData().label == name,
-          );
-          _activate(node);
+        final SemanticsNode link = _spokenLinks(tester).single;
+        expect(
+          <String>[
+            for (final SemanticsNode s in _widgetsInLinks(tester))
+              s.getSemanticsData().label,
+          ],
+          <String>['a', 'b'],
+        );
+        for (final SemanticsNode s in _widgetsInLinks(tester)) {
+          expect(_ancestorsOf(s), contains(link));
+        }
+        for (final Element image in find.byType(Image).evaluate()) {
+          await tester.tapAt(tester.getCenter(find.byWidget(image.widget)));
+          await tester.pump();
         }
         expect(taps, <(String, String?)>[(u, null), (u, null)]);
 
@@ -3298,14 +3336,18 @@ void main() {
           options: _dataImages,
           delegates: recording(taps),
         );
-        final List<String> labels = <String>[
-          for (final SemanticsNode s in _spokenLinks(tester))
-            s.getSemanticsData().label,
-        ];
-        expect(labels, containsAll(<String>['icon', 'Visit ', ' docs']));
         expect(
-          _spokenWith(tester, 'icon'),
-          isSemantics(isImage: false, isFocusable: true),
+          _spokenLinks(tester).single,
+          isSemantics(
+            label: 'Visit icon docs',
+            isLink: true,
+            isFocusable: true,
+            hasTapAction: true,
+          ),
+        );
+        expect(
+          _spokenLabelled(tester, 'icon'),
+          isSemantics(isImage: false, isLink: false, isFocusable: false),
         );
       });
 
@@ -3358,8 +3400,10 @@ void main() {
         );
       });
 
-      // T15. Mutation: wrap the atom in a link node that does not merge
-      // (shown failing for kbd and for built-in math).
+      // T15. Mutations: wrap the atom in a link node that does not merge
+      // (shown failing for kbd and for built-in math); split a link at its
+      // script or abbreviation (the scripts' and abbreviations' rows gain a
+      // second link node).
       testWidgets('an atom in a link is one link node named by its words in '
           '$view', (WidgetTester tester) async {
         final List<(String, String?)> taps = <(String, String?)>[];
@@ -3369,26 +3413,23 @@ void main() {
               String name,
               bool builtInMath,
               MarkdownOptions options,
-              bool expectFocusable,
             )
             row
-            in <(String, String, bool, MarkdownOptions, bool)>[
-              ('[<kbd>Cmd</kbd>]($u)', 'Key Cmd', true, plain, true),
-              ('[x^2^]($u)', 'x2', true, plain, false),
-              ('[x<sup>2</sup>]($u)', 'x2', true, _html, false),
+            in <(String, String, bool, MarkdownOptions)>[
+              ('[<kbd>Cmd</kbd>]($u)', 'Key Cmd', true, plain),
+              ('[x^2^]($u)', 'x2', true, plain),
+              ('[x<sup>2</sup>]($u)', 'x2', true, _html),
               (
                 '[<abbr title="HyperText Markup Language">HTML</abbr>]($u)',
                 'HTML',
                 true,
                 plain,
-                false,
               ),
               (
                 '[HTML]($u)\n\n*[HTML]: HyperText Markup Language\n',
                 'HTML',
                 true,
                 plain,
-                false,
               ),
               (
                 r'[$x$]'
@@ -3396,7 +3437,6 @@ void main() {
                 'Math: x',
                 false,
                 plain,
-                true,
               ),
             ]) {
           await pump(
@@ -3406,48 +3446,24 @@ void main() {
             options: row.$4,
             delegates: recording(taps, enableBuiltInMath: row.$3),
           );
-          final List<SemanticsNode> spokenLinks = _spokenLinks(tester);
-          if (row.$5) {
-            final SemanticsNode node = spokenLinks.singleWhere(
-              (SemanticsNode s) => s.getSemanticsData().label == row.$2,
+          // One link node and one Tab stop, whether the link is one atom or
+          // text in the paragraph's run.
+          final SemanticsNode node = _spokenLinks(tester).single;
+          expect(node.getSemanticsData().label, row.$2, reason: row.$1);
+          expect(
+            node,
+            isSemantics(isLink: true, hasTapAction: true, isFocusable: true),
+            reason: row.$1,
+          );
+          if (row.$2 == 'HTML') {
+            // An abbreviation is text in the link's run: a node inside the
+            // link's node carries the abbreviation's title.
+            final SemanticsNode abbr = _spokenNodes(tester).singleWhere(
+              (SemanticsNode s) =>
+                  s.getSemanticsData().tooltip == 'HyperText Markup Language',
             );
-            expect(
-              node,
-              isSemantics(isLink: true, hasTapAction: true, isFocusable: true),
-              reason: row.$1,
-            );
-          } else if (row.$2 == 'HTML') {
-            // An abbreviation is text in the link's run: one node carries
-            // the link's action and the abbreviation's title.
-            final SemanticsNode node = spokenLinks.singleWhere(
-              (SemanticsNode s) => s.getSemanticsData().label == row.$2,
-            );
-            expect(
-              node,
-              isSemantics(isLink: true, hasTapAction: true),
-              reason: row.$1,
-            );
-            expect(
-              node.getSemanticsData().tooltip,
-              'HyperText Markup Language',
-              reason: row.$1,
-            );
-          } else {
-            expect(
-              <String>[
-                for (final SemanticsNode s in spokenLinks)
-                  s.getSemanticsData().label,
-              ],
-              row.$2.split(''),
-              reason: row.$1,
-            );
-            for (final SemanticsNode link in spokenLinks) {
-              expect(
-                link,
-                isSemantics(isLink: true, hasTapAction: true),
-                reason: row.$1,
-              );
-            }
+            expect(abbr.getSemanticsData().label, 'HTML', reason: row.$1);
+            expect(_ancestorsOf(abbr), contains(node), reason: row.$1);
           }
         }
 
@@ -3582,7 +3598,8 @@ void main() {
         expect(taps, <(String, String?)>[('#fn-1', null)]);
 
         // A linked image beside a footnote reference inside an inline script
-        // emits the linked image node beside the footnote link.
+        // is a node inside the link's piece before the reference, and the
+        // reference is a link node beside that piece.
         await pump(
           tester,
           view,
@@ -3590,10 +3607,15 @@ void main() {
           options: htmlData,
           delegates: recording(taps),
         );
-        final SemanticsNode named = _spokenWith(tester, 'logo');
+        final SemanticsNode named = _widgetsInLinks(tester).single;
+        expect(named.getSemanticsData().label, 'logo');
+        expect(named, isSemantics(isLink: false, isImage: false));
+        final SemanticsNode namedLink = _ancestorsOf(named).firstWhere(
+          (SemanticsNode a) => a.getSemanticsData().flagsCollection.isLink,
+        );
         expect(
-          named,
-          isSemantics(isLink: true, isImage: false, hasTapAction: true),
+          namedLink,
+          isSemantics(isLink: true, isFocusable: true, hasTapAction: true),
         );
         final SemanticsNode siblingFootnote = _spokenWith(tester, 'Footnote 1');
         expect(
@@ -3605,7 +3627,7 @@ void main() {
             hasTapAction: true,
           ),
         );
-        expect(_ancestorsOf(siblingFootnote), isNot(contains(named)));
+        expect(_ancestorsOf(siblingFootnote), isNot(contains(namedLink)));
         expect(_spokenWith(tester, 'see'), isSemantics(isLink: false));
 
         // A request builder's widget in place of the held-back card merges
@@ -3632,8 +3654,9 @@ void main() {
         expect(custom.getSemanticsData().linkUrl, Uri.parse(u));
         expect(_spokenLinks(tester), <SemanticsNode>[custom]);
 
-        // Text, a request-builder image, and a footnote reference inside a
-        // linked inline script each emit their own sibling node.
+        // Text and a request-builder image inside a linked inline script are
+        // one link node before the footnote reference, which is a link node
+        // of its own beside it.
         await pump(
           tester,
           view,
@@ -3641,13 +3664,13 @@ void main() {
           options: htmlData,
           delegates: recording(taps, imageRequestBuilder: container),
         );
-        expect(
-          _spokenWith(tester, 'x'),
-          isSemantics(isLink: true, hasTapAction: true),
+        final SemanticsNode xLink = _spokenLinks(tester).singleWhere(
+          (SemanticsNode n) => n.getSemanticsData().label == 'x custom',
         );
-        final SemanticsNode customImg = _spokenWith(tester, 'custom');
-        expect(customImg, isSemantics(isLink: true, hasTapAction: true));
-        expect(customImg.getSemanticsData().linkUrl, Uri.parse(u));
+        expect(xLink, isSemantics(isLink: true, hasTapAction: true));
+        final SemanticsNode customImg = _spokenLabelled(tester, 'custom');
+        expect(customImg, isSemantics(isLink: false, hasTapAction: false));
+        expect(_ancestorsOf(customImg), contains(xLink));
         final SemanticsNode trailingFootnote = _spokenWith(
           tester,
           'Footnote 1',
@@ -3661,7 +3684,7 @@ void main() {
             hasTapAction: true,
           ),
         );
-        expect(_ancestorsOf(trailingFootnote), isNot(contains(customImg)));
+        expect(_ancestorsOf(trailingFootnote), isNot(contains(xLink)));
       });
 
       // T18. Mutations: wrap refused links (the image gains a link node);
