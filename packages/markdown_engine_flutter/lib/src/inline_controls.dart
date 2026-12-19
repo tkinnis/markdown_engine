@@ -275,7 +275,8 @@ final class InlineRunControl {
 }
 
 /// Per-paragraph metadata carrier holding layout-offset tables for vertically
-/// shifted runs, inline controls and engine-inserted code units.
+/// shifted runs, inline controls, engine-inserted code units and the tabs of
+/// code text that take a tab stop.
 @immutable
 final class InlineRunTables {
   /// Creates an [InlineRunTables] carrier.
@@ -283,13 +284,15 @@ final class InlineRunTables {
     this.shiftedRuns = const <ShiftedRun>[],
     this.controls = const <InlineRunControl>[],
     this.insertedOffsets,
+    this.codeTabOffsets,
   });
 
   const InlineRunTables._(this.shiftedRuns, this.controls)
-    : insertedOffsets = null;
+    : insertedOffsets = null,
+      codeTabOffsets = null;
 
-  /// Shared empty carrier with no shifted runs, no inline controls and no
-  /// inserted units.
+  /// Shared empty carrier with no shifted runs, no inline controls, no
+  /// inserted units and no code tabs.
   static const InlineRunTables empty = InlineRunTables._(
     <ShiftedRun>[],
     <InlineRunControl>[],
@@ -309,6 +312,15 @@ final class InlineRunTables {
   /// removed; [contentOffsetOf] and [layoutOffsetOf] map between the two.
   final Int32List? insertedOffsets;
 
+  /// The layout offsets of the tabs the run keeps in code text (a code span,
+  /// or text in a raw `<code>` or `<tt>` the drawn text preserves), each of
+  /// which a leaf that lays its own text out draws to the next tab stop of
+  /// its line; ascending, or `null` when the run holds none.
+  ///
+  /// A tab is a content character, never an inserted unit, so rendered text,
+  /// copy, find and semantics keep it.
+  final Int32List? codeTabOffsets;
+
   /// Whether both [shiftedRuns] and [controls] are empty.
   bool get isEmpty => shiftedRuns.isEmpty && controls.isEmpty;
 
@@ -317,6 +329,9 @@ final class InlineRunTables {
 
   /// Whether the run holds a code unit the engine inserted.
   bool get hasInsertedUnits => insertedOffsets != null;
+
+  /// Whether the run holds a tab in code text ([codeTabOffsets]).
+  bool get hasCodeTabs => codeTabOffsets != null;
 
   /// Whether [controls] contains at least one non-empty control that emits its
   /// own semantics node (excluding [InlineControlKind.anchor] markers).
@@ -361,6 +376,11 @@ final class InlineRunTables {
       identical(insertedOffsets, other.insertedOffsets) ||
       listEquals(insertedOffsets, other.insertedOffsets);
 
+  /// Returns whether [codeTabOffsets] matches [other]'s [codeTabOffsets].
+  bool sameCodeTabs(InlineRunTables other) =>
+      identical(codeTabOffsets, other.codeTabOffsets) ||
+      listEquals(codeTabOffsets, other.codeTabOffsets);
+
   @override
   bool operator ==(Object other) {
     if (identical(this, other)) {
@@ -369,7 +389,8 @@ final class InlineRunTables {
     return other is InlineRunTables &&
         sameShifts(other) &&
         sameControls(other) &&
-        sameInserted(other);
+        sameInserted(other) &&
+        sameCodeTabs(other);
   }
 
   @override
@@ -377,6 +398,7 @@ final class InlineRunTables {
     Object.hashAll(shiftedRuns),
     Object.hashAll(controls),
     insertedOffsets == null ? null : Object.hashAll(insertedOffsets!),
+    codeTabOffsets == null ? null : Object.hashAll(codeTabOffsets!),
   );
 }
 
@@ -492,8 +514,8 @@ final class _PendingInlineControl {
 
 /// Builds the [InlineRunTables] of one run while its spans are built: the
 /// vertical shifts and inline controls recorded against the spans that hold
-/// them, and the code units the engine inserts, which only [insertUnit]
-/// writes.
+/// them, the code units the engine inserts, which only [insertUnit] writes,
+/// and the spans of code text that hold a tab ([recordCodeTabs]).
 ///
 /// [resolve] walks the finished span tree once and turns each record into
 /// layout offsets. The records are keyed by span identity and live only in
@@ -516,6 +538,18 @@ final class InlineRunTablesBuilder {
   /// The spans [insertUnit] wrote, by identity; [resolve] records where each
   /// one stands.
   Set<InlineSpan>? _insertedUnits;
+
+  /// The spans of code text whose text holds a tab, by identity; [resolve]
+  /// records where each of their tabs stands.
+  Set<InlineSpan>? _codeTabSpans;
+
+  /// Marks [span], a span of code text (a code span's literal, or text a
+  /// raw `<code>` or `<tt>` preserves) whose own text holds a tab, so
+  /// [resolve] records the layout offset of each of its tabs in
+  /// [InlineRunTables.codeTabOffsets].
+  void recordCodeTabs(TextSpan span) {
+    (_codeTabSpans ??= Set<InlineSpan>.identity()).add(span);
+  }
 
   /// Associates a vertical shift `(factor, baseFontSize)` with [span] by
   /// object identity for resolution in [resolve].
@@ -595,8 +629,9 @@ final class InlineRunTablesBuilder {
   }
 
   /// Moves the pending inline controls of [child] into this builder, with
-  /// fresh ordinals, when an empty inline box omits its wrapper widget and
-  /// returns [child]'s spans directly into the parent run.
+  /// fresh ordinals, and its marks of code text holding a tab, when an empty
+  /// inline box omits its wrapper widget and returns [child]'s spans directly
+  /// into the parent run.
   ///
   /// [child] holds no held-back card mark: a card stands for an image, and an
   /// image either draws an inline box, so the box around it is not empty, or
@@ -612,6 +647,10 @@ final class InlineRunTablesBuilder {
       child._insertedUnits == null,
       'A run is adopted before it is finished, so it holds no inserted unit.',
     );
+    final Set<InlineSpan>? tabSpans = child._codeTabSpans;
+    if (tabSpans != null) {
+      (_codeTabSpans ??= Set<InlineSpan>.identity()).addAll(tabSpans);
+    }
     final Map<InlineSpan, List<_PendingInlineControl>>? source =
         child._pendingControls;
     if (source == null || source.isEmpty) {
@@ -633,14 +672,16 @@ final class InlineRunTablesBuilder {
     }
   }
 
-  /// Resolves the recorded shifts, inline controls and inserted units
-  /// against [root], the finished span tree, in UTF-16 layout order.
+  /// Resolves the recorded shifts, inline controls, inserted units and code
+  /// tabs against [root], the finished span tree, in UTF-16 layout order.
   ///
   /// Nested shifts are flattened into disjoint, sorted [ShiftedRun] intervals
   /// accumulating outer and inner `(factor, baseFontSize)` terms. A link
   /// control is split around each footnote reference control and held-back
   /// card inside its range ([_splitLinkControls]). Each inserted unit's
-  /// layout offset goes into [InlineRunTables.insertedOffsets].
+  /// layout offset goes into [InlineRunTables.insertedOffsets], and the
+  /// layout offset of each tab in a span [recordCodeTabs] marked into
+  /// [InlineRunTables.codeTabOffsets].
   InlineRunTables resolve(InlineSpan root) {
     final Map<InlineSpan, ({double factor, double baseFontSize})>? shifts =
         _pendingShifts;
@@ -651,7 +692,9 @@ final class InlineRunTablesBuilder {
     final bool hasControls =
         pendingControls != null && pendingControls.isNotEmpty;
     final bool hasUnits = units != null && units.isNotEmpty;
-    if (!hasShifts && !hasControls && !hasUnits) {
+    final Set<InlineSpan>? tabSpans = _codeTabSpans;
+    final bool hasTabs = tabSpans != null && tabSpans.isNotEmpty;
+    if (!hasShifts && !hasControls && !hasUnits && !hasTabs) {
       return InlineRunTables.empty;
     }
     final List<ShiftedRun> shiftedRuns = <ShiftedRun>[];
@@ -659,6 +702,7 @@ final class InlineRunTablesBuilder {
     // The key of each entry of [controls], at the same index.
     final List<String> controlKeys = <String>[];
     final List<int> insertedOffsets = <int>[];
+    final List<int> codeTabOffsets = <int>[];
     final Set<InlineSpan>? heldBackCards = _heldBackCards;
     List<int>? cardOffsets;
     bool hasLink = false;
@@ -728,6 +772,15 @@ final class InlineRunTablesBuilder {
       if (span is TextSpan) {
         final String? text = span.text;
         if (text != null) {
+          if (hasTabs && tabSpans.contains(span)) {
+            for (
+              int i = text.indexOf('\t');
+              i >= 0;
+              i = text.indexOf('\t', i + 1)
+            ) {
+              codeTabOffsets.add(offset + i);
+            }
+          }
           offset += text.length;
         }
         final List<InlineSpan>? children = span.children;
@@ -765,7 +818,10 @@ final class InlineRunTablesBuilder {
     }
 
     visit(root);
-    if (shiftedRuns.isEmpty && controls.isEmpty && insertedOffsets.isEmpty) {
+    if (shiftedRuns.isEmpty &&
+        controls.isEmpty &&
+        insertedOffsets.isEmpty &&
+        codeTabOffsets.isEmpty) {
       return InlineRunTables.empty;
     }
     final List<InlineRunControl> resolved =
@@ -786,6 +842,9 @@ final class InlineRunTablesBuilder {
       insertedOffsets: insertedOffsets.isEmpty
           ? null
           : Int32List.fromList(insertedOffsets),
+      codeTabOffsets: codeTabOffsets.isEmpty
+          ? null
+          : Int32List.fromList(codeTabOffsets),
     );
   }
 

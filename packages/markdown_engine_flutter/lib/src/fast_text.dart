@@ -60,7 +60,8 @@ import 'code_tab_stops.dart'
         codeTabStopsReach,
         codeTabStopsReachWidth,
         codeTabStopsReachesPast,
-        layoutCodeTabStopsText;
+        layoutCodeTabStopsText,
+        layoutInlineCodeTabs;
 import 'find_highlight.dart';
 import 'inline_controls.dart'
     show
@@ -5779,6 +5780,7 @@ final class RenderMarkdownParagraph extends RenderBox
     this._tables = InlineRunTables.empty,
     // ignore: prefer_initializing_formals
   }) : _plainText = plainText,
+       _contentSpan = text,
        _registrar = registrar,
        // ignore: prefer_initializing_formals
        _selectionColor = selectionColor,
@@ -5815,6 +5817,24 @@ final class RenderMarkdownParagraph extends RenderBox
   }
 
   final TextPainter _textPainter;
+
+  /// The span the widget gave, which [_textPainter] holds with the code tabs
+  /// of [tables] spaced to their stops and any find highlight painted over
+  /// it.
+  InlineSpan _contentSpan;
+
+  /// The content span with its code tabs spaced by the last code-tab pass,
+  /// and the text widths that pass laid it out at; `null` until the pass
+  /// runs and after every change to the text layout.
+  TextSpan? _spacedText;
+  double? _spacedMinWidth;
+  double? _spacedMaxWidth;
+
+  /// The painter that answers the intrinsic sizes, the dry layout and the
+  /// dry baseline of a paragraph whose code tabs take stops, so those
+  /// measurements leave the painter's text and the spacing of its width as
+  /// they are.
+  TextPainter? _codeTabProbe;
   String _plainText;
   SelectionRegistrar? _registrar;
   Color? _selectionColor;
@@ -5823,8 +5843,16 @@ final class RenderMarkdownParagraph extends RenderBox
   EdgeInsets? _resolvedContentPadding;
   _MarkdownTextSelectable? _selectable;
   _MarkdownParagraphLeafElement? _leafElement;
+
+  /// The span the find highlight is painted over: the content span, or the
+  /// spaced text when the run's code tabs take stops.
   InlineSpan? _highlightBase;
-  MarkdownFindPaint? _findPaint;
+
+  /// The active find highlight: its ranges in layout offsets, the index of
+  /// the current match and the paint, which a new spacing of the code tabs
+  /// paints again over the new spaced text.
+  ({List<(int, int)> ranges, int currentIndex, MarkdownFindPaint paint})?
+  _highlightRequest;
   List<(int, int, Color)>? _findParts;
   InlineRunTables _tables;
   ShiftedRunGeometry? _shiftedGeometry;
@@ -5840,6 +5868,7 @@ final class RenderMarkdownParagraph extends RenderBox
     }
     final bool shiftsChanged = !_tables.sameShifts(value);
     final bool insertedChanged = !_tables.sameInserted(value);
+    final bool codeTabsChanged = !_tables.sameCodeTabs(value);
     _tables = value;
     if (shiftsChanged) {
       _shiftedGeometry = null;
@@ -5849,6 +5878,13 @@ final class RenderMarkdownParagraph extends RenderBox
     if (insertedChanged) {
       markNeedsSemanticsUpdate();
     }
+    if (codeTabsChanged) {
+      if (!value.hasCodeTabs) {
+        // The painter may hold the spaced text, which no pass replaces.
+        _installText(_contentSpan);
+      }
+      _markTextLayoutChanged();
+    }
   }
 
   /// Lazily created [TextPainterLayout] over this leaf's [TextPainter].
@@ -5856,7 +5892,7 @@ final class RenderMarkdownParagraph extends RenderBox
     textPainter: _textPainter,
     minWidth: () => _laidOutMinWidth ?? 0.0,
     maxWidth: () => _laidOutMaxWidth ?? double.infinity,
-    codeTabStops: () => _codeTabStops,
+    codeTabStops: () => _codeTabStops || _tables.hasCodeTabs,
     textLength: () => _plainText.length,
     layoutVersion: () => _layoutVersion,
     ensureLaidOut: () {
@@ -5915,9 +5951,7 @@ final class RenderMarkdownParagraph extends RenderBox
   @override
   String get leafText => contentTextOf(
     _tables,
-    (_highlightBase ?? _textPainter.text!).toPlainText(
-      includeSemanticsLabels: false,
-    ),
+    _contentSpan.toPlainText(includeSemanticsLabels: false),
   );
 
   @override
@@ -5927,19 +5961,19 @@ final class RenderMarkdownParagraph extends RenderBox
     MarkdownFindPaint paint,
   ) {
     final InlineSpan base = _highlightBase ?? _textPainter.text!;
+    final List<(int, int)> layoutRanges = _layoutRangesOf(_tables, ranges);
     final ({InlineSpan span, List<(int, int, Color)> parts}) next =
-        highlightInlineSpan(
-          base,
-          _layoutRangesOf(_tables, ranges),
-          currentIndex,
-          paint,
-        );
+        highlightInlineSpan(base, layoutRanges, currentIndex, paint);
     if (identical(next.span, base)) {
       clearHighlightRanges();
       return;
     }
     _highlightBase = base;
-    _findPaint = paint;
+    _highlightRequest = (
+      ranges: layoutRanges,
+      currentIndex: currentIndex,
+      paint: paint,
+    );
     _findParts = next.parts;
     _textPainter.text = next.span;
     _relayoutAfterSpanSwap();
@@ -5947,7 +5981,7 @@ final class RenderMarkdownParagraph extends RenderBox
 
   @override
   void clearHighlightRanges() {
-    _findPaint = null;
+    _highlightRequest = null;
     _findParts = null;
     final InlineSpan? base = _highlightBase;
     if (base == null) {
@@ -5958,10 +5992,35 @@ final class RenderMarkdownParagraph extends RenderBox
     _relayoutAfterSpanSwap();
   }
 
+  /// Installs [base] in the painter, with the stored find highlight painted
+  /// over it when one is active, and records the parts it paints.
+  void _installText(InlineSpan base) {
+    final ({
+      List<(int, int)> ranges,
+      int currentIndex,
+      MarkdownFindPaint paint,
+    })?
+    request = _highlightRequest;
+    if (request == null) {
+      _textPainter.text = base;
+      return;
+    }
+    final ({InlineSpan span, List<(int, int, Color)> parts}) next =
+        highlightInlineSpan(
+          base,
+          request.ranges,
+          request.currentIndex,
+          request.paint,
+        );
+    _highlightBase = base;
+    _findParts = next.parts;
+    _textPainter.text = next.span;
+  }
+
   @override
   Color? debugFindTextColorAt(int offset) {
     final int at = layoutOffsetOf(_tables, offset, afterInserted: true);
-    return _findPaint == null || _findPartAt(_findParts, at) == null
+    return _highlightRequest == null || _findPartAt(_findParts, at) == null
         ? null
         : _paintedTextColorAt(_textPainter.text!, at);
   }
@@ -5972,8 +6031,17 @@ final class RenderMarkdownParagraph extends RenderBox
     layoutOffsetOf(_tables, offset, afterInserted: true),
   )?.$3;
 
+  /// Lays the painter's text out again after a find highlight was painted
+  /// over it or cleared from it, which keeps the spacing of its code tabs.
+  /// The intrinsic widths of a run whose code tabs take stops are measured
+  /// on the probe from the content span, which a highlight does not change,
+  /// so they are kept.
   void _relayoutAfterSpanSwap() {
-    _markTextLayoutChanged();
+    _forgetPainterLayout();
+    if (_codeTabContent == null) {
+      _intrinsicWidths = null;
+    }
+    markNeedsLayout();
     _selectable?.didUpdateContent();
   }
 
@@ -6058,25 +6126,31 @@ final class RenderMarkdownParagraph extends RenderBox
     bool needsPaint = false;
     bool semanticsChanged = false;
 
-    final InlineSpan? previousSpan = _textPainter.text;
-    final InlineSpan? highlightBase = _highlightBase;
+    // The incoming span is compared with the content span, not with the
+    // painter's text, which may hold the spaced code tabs or a highlight.
+    final InlineSpan previousContent = _contentSpan;
+    final RenderComparison contentComparison = identical(previousContent, text)
+        ? RenderComparison.identical
+        : previousContent.compareTo(text);
     bool highlightDropped = false;
-    bool keepHighlight = false;
-    if (highlightBase != null) {
-      keepHighlight =
-          identical(highlightBase, text) ||
-          highlightBase.compareTo(text) == RenderComparison.identical;
-      if (!keepHighlight) {
+    if (contentComparison != RenderComparison.identical) {
+      final InlineSpan? previousSpan = _textPainter.text;
+      // The painter of a run whose code tabs take stops may hold the spaced
+      // text, so a new span is spaced and laid out again.
+      final RenderComparison comparison = _tables.hasCodeTabs
+          ? RenderComparison.layout
+          : identical(previousSpan, previousContent)
+          ? contentComparison
+          : previousSpan == null
+          ? RenderComparison.layout
+          : previousSpan.compareTo(text);
+      _contentSpan = text;
+      if (_highlightBase != null) {
         _highlightBase = null;
-        _findPaint = null;
+        _highlightRequest = null;
         _findParts = null;
         highlightDropped = true;
       }
-    }
-    if (!keepHighlight && !identical(previousSpan, text)) {
-      final RenderComparison comparison = previousSpan == null
-          ? RenderComparison.layout
-          : previousSpan.compareTo(text);
       switch (comparison) {
         case RenderComparison.identical:
           break;
@@ -6309,8 +6383,10 @@ final class RenderMarkdownParagraph extends RenderBox
   @override
   void dispose() {
     onHighlightDropped = null;
-    _findPaint = null;
+    _highlightRequest = null;
     _findParts = null;
+    _codeTabProbe?.dispose();
+    _codeTabProbe = null;
     _selectable?.dispose();
     _selectable = null;
     _textLayout?.dispose();
@@ -6337,7 +6413,9 @@ final class RenderMarkdownParagraph extends RenderBox
           ? _chrome.dividerSpacing + _chrome.dividerThickness
           : 0.0);
 
-  void _layoutFor(double minWidth, double maxWidth) {
+  /// The widths the text is laid out between for a box laid out between
+  /// [minWidth] and [maxWidth], after the chrome's padding and width bounds.
+  ({double min, double max}) _textWidthsFor(double minWidth, double maxWidth) {
     final double hPad = _horizontalPad;
     final double? cap = _chrome.maxWidth;
     final double effMinW = cap != null ? math.min(minWidth, cap) : minWidth;
@@ -6354,10 +6432,30 @@ final class RenderMarkdownParagraph extends RenderBox
     final double textMinW = fillWidth
         ? textMaxW
         : math.max(0.0, boundedMinW - hPad);
+    return (min: textMinW, max: textMaxW);
+  }
+
+  /// The content span when the run's code tabs take stops, which the
+  /// code-tab pass spaces, else `null`.
+  TextSpan? get _codeTabContent {
+    final InlineSpan content = _contentSpan;
+    return _tables.hasCodeTabs && content is TextSpan ? content : null;
+  }
+
+  void _layoutFor(double minWidth, double maxWidth) {
+    final ({double min, double max}) textWidths = _textWidthsFor(
+      minWidth,
+      maxWidth,
+    );
+    final double textMinW = textWidths.min;
+    final double textMaxW = textWidths.max;
     if (_laidOutMinWidth == textMinW && _laidOutMaxWidth == textMaxW) {
       return;
     }
-    if (_codeTabStops) {
+    final TextSpan? codeTabContent = _codeTabContent;
+    if (codeTabContent != null) {
+      _layoutCodeTabs(codeTabContent, textMinW, textMaxW);
+    } else if (_codeTabStops) {
       layoutCodeTabStopsText(
         _textPainter,
         minWidth: textMinW,
@@ -6373,6 +6471,43 @@ final class RenderMarkdownParagraph extends RenderBox
     _layoutVersion++;
   }
 
+  /// Lays the painter out between [minWidth] and [maxWidth] with the code
+  /// tabs of [content] spaced to their stops for those widths: the code-tab
+  /// pass runs once for each pair of widths, and a layout at the widths of
+  /// the last pass lays its spaced text out again. A new spacing paints the
+  /// stored find highlight over the new spaced text and keeps the selection,
+  /// since spacing changes no offset.
+  void _layoutCodeTabs(TextSpan content, double minWidth, double maxWidth) {
+    if (_spacedText != null &&
+        _spacedMinWidth == minWidth &&
+        _spacedMaxWidth == maxWidth) {
+      layoutCodeTabStopsText(
+        _textPainter,
+        minWidth: minWidth,
+        maxWidth: maxWidth,
+      );
+      return;
+    }
+    final TextSpan spaced = layoutInlineCodeTabs(
+      _textPainter,
+      content: content,
+      tabOffsets: _tables.codeTabOffsets!,
+      minWidth: minWidth,
+      maxWidth: maxWidth,
+    );
+    _spacedText = spaced;
+    _spacedMinWidth = minWidth;
+    _spacedMaxWidth = maxWidth;
+    if (_highlightRequest != null) {
+      _installText(spaced);
+      layoutCodeTabStopsText(
+        _textPainter,
+        minWidth: minWidth,
+        maxWidth: maxWidth,
+      );
+    }
+  }
+
   /// Forgets the widths the painter was last laid out at, so the next
   /// [_layoutFor] lays it out again.
   void _forgetPainterLayout() {
@@ -6385,9 +6520,11 @@ final class RenderMarkdownParagraph extends RenderBox
 
   /// The one place a change to the text layout lands: the text, its style,
   /// scaler, locale or direction, the chrome's padding or width bounds, the
-  /// tab stops or the system fonts. It forgets the painter's layout and the
-  /// intrinsic widths measured from it, and marks the leaf for layout.
+  /// tab stops, the code tabs or the system fonts. It forgets the painter's
+  /// layout, the spacing of the code tabs and the intrinsic widths measured
+  /// from it, and marks the leaf for layout.
   void _markTextLayoutChanged() {
+    _spacedText = null;
     _forgetPainterLayout();
     _intrinsicWidths = null;
     markNeedsLayout();
@@ -6408,27 +6545,42 @@ final class RenderMarkdownParagraph extends RenderBox
     if (memo != null) {
       return memo;
     }
-    _layoutFor(0.0, double.infinity);
-    assert(() {
-      _debugUnboundedIntrinsicLayoutCount++;
-      return true;
-    }());
-    // With code tab stops the layout at no width limit is as wide as every
-    // line needs, past the text's own max intrinsic width.
-    final double maxText = _codeTabStops
-        ? math.max(_textPainter.maxIntrinsicWidth, _textPainter.width)
-        : _textPainter.maxIntrinsicWidth;
+    final TextSpan? codeTabContent = _codeTabContent;
+    final double maxText;
     final double minText;
-    if (_codeTabStops) {
-      // Lays the painter out at the widths it tries, so the next layout
-      // starts afresh.
-      minText = codeTabStopsMinIntrinsicWidth(
-        _textPainter,
-        _textPainter.minIntrinsicWidth,
+    if (codeTabContent != null) {
+      // The code tabs take the stops of the lines of each layout: max-content
+      // is read from the pass at no width limit, as wide as every line needs,
+      // and min-content from the pass at no width, where the text breaks at
+      // every opportunity, held for any line it insets.
+      final TextPainter probe = _layoutCodeTabProbe(
+        codeTabContent,
+        0.0,
+        double.infinity,
       );
-      _forgetPainterLayout();
+      _debugCountUnboundedIntrinsicLayout();
+      maxText = math.max(probe.maxIntrinsicWidth, probe.width);
+      _layoutCodeTabProbe(codeTabContent, 0.0, 0.0);
+      minText = codeTabStopsMinIntrinsicWidth(probe, probe.minIntrinsicWidth);
     } else {
-      minText = _textPainter.minIntrinsicWidth;
+      _layoutFor(0.0, double.infinity);
+      _debugCountUnboundedIntrinsicLayout();
+      // With code tab stops the layout at no width limit is as wide as every
+      // line needs, past the text's own max intrinsic width.
+      maxText = _codeTabStops
+          ? math.max(_textPainter.maxIntrinsicWidth, _textPainter.width)
+          : _textPainter.maxIntrinsicWidth;
+      if (_codeTabStops) {
+        // Lays the painter out at the widths it tries, so the next layout
+        // starts afresh.
+        minText = codeTabStopsMinIntrinsicWidth(
+          _textPainter,
+          _textPainter.minIntrinsicWidth,
+        );
+        _forgetPainterLayout();
+      } else {
+        minText = _textPainter.minIntrinsicWidth;
+      }
     }
     final ({double min, double max}) widths = (
       min: _capIntrinsicWidth(minText + _horizontalPad),
@@ -6437,6 +6589,40 @@ final class RenderMarkdownParagraph extends RenderBox
     _intrinsicWidths = widths;
     _restoreLayoutIfSized();
     return widths;
+  }
+
+  void _debugCountUnboundedIntrinsicLayout() {
+    assert(() {
+      _debugUnboundedIntrinsicLayoutCount++;
+      return true;
+    }());
+  }
+
+  /// The probe painter with the code tabs of [content] spaced to their stops
+  /// and laid out for a box between [minWidth] and [maxWidth], which leaves
+  /// the painter's text, its spacing and its layout as they are.
+  TextPainter _layoutCodeTabProbe(
+    TextSpan content,
+    double minWidth,
+    double maxWidth,
+  ) {
+    final ({double min, double max}) textWidths = _textWidthsFor(
+      minWidth,
+      maxWidth,
+    );
+    final TextPainter probe = (_codeTabProbe ??= TextPainter())
+      ..textAlign = _textPainter.textAlign
+      ..textDirection = _textPainter.textDirection
+      ..textScaler = _textPainter.textScaler
+      ..locale = _textPainter.locale;
+    layoutInlineCodeTabs(
+      probe,
+      content: content,
+      tabOffsets: _tables.codeTabOffsets!,
+      minWidth: textWidths.min,
+      maxWidth: textWidths.max,
+    );
+    return probe;
   }
 
   /// [raw] raised to the chrome's min width and then held to its max width.
@@ -6457,6 +6643,11 @@ final class RenderMarkdownParagraph extends RenderBox
 
   @override
   double computeMinIntrinsicHeight(double width) {
+    final TextSpan? codeTabContent = _codeTabContent;
+    if (codeTabContent != null) {
+      return _layoutCodeTabProbe(codeTabContent, 0.0, width).height +
+          _extraHeight;
+    }
     _layoutFor(0.0, width);
     final double h = _textPainter.height + _extraHeight;
     _restoreLayoutIfSized();
@@ -6495,6 +6686,15 @@ final class RenderMarkdownParagraph extends RenderBox
     covariant BoxConstraints constraints,
     TextBaseline baseline,
   ) {
+    final TextSpan? codeTabContent = _codeTabContent;
+    if (codeTabContent != null) {
+      return _padTop +
+          _layoutCodeTabProbe(
+            codeTabContent,
+            constraints.minWidth,
+            constraints.maxWidth,
+          ).computeDistanceToActualBaseline(TextBaseline.alphabetic);
+    }
     _layoutFor(constraints.minWidth, constraints.maxWidth);
     final double value =
         _padTop +
@@ -6505,7 +6705,26 @@ final class RenderMarkdownParagraph extends RenderBox
 
   @override
   Size computeDryLayout(covariant BoxConstraints constraints) {
+    final TextSpan? codeTabContent = _codeTabContent;
+    if (codeTabContent != null) {
+      return _sizeFor(
+        constraints,
+        _layoutCodeTabProbe(
+          codeTabContent,
+          constraints.minWidth,
+          constraints.maxWidth,
+        ),
+      );
+    }
     _layoutFor(constraints.minWidth, constraints.maxWidth);
+    final Size dry = _sizeFor(constraints, _textPainter);
+    _restoreLayoutIfSized();
+    return dry;
+  }
+
+  /// The size of this box at [constraints] around the text [painter] holds,
+  /// laid out at the text widths of those constraints.
+  Size _sizeFor(BoxConstraints constraints, TextPainter painter) {
     final double? cap = _chrome.maxWidth;
     final double cappedMaxW = cap != null
         ? math.min(constraints.maxWidth, cap)
@@ -6514,41 +6733,21 @@ final class RenderMarkdownParagraph extends RenderBox
         (_chrome.expandWidth || _chrome.dividerColor != null) &&
         cappedMaxW.isFinite;
     final double contentW = _chrome.minWidth != null
-        ? math.max(_chrome.minWidth!, _textPainter.width + _horizontalPad)
-        : _textPainter.width + _horizontalPad;
+        ? math.max(_chrome.minWidth!, painter.width + _horizontalPad)
+        : painter.width + _horizontalPad;
     final double rawW = fillWidth
         ? cappedMaxW
         : math.min(cap ?? double.infinity, contentW);
-    final double width = constraints.constrainWidth(rawW);
-    final Size dry = Size(
-      width,
-      constraints.constrainHeight(_textPainter.height + _extraHeight),
+    return Size(
+      constraints.constrainWidth(rawW),
+      constraints.constrainHeight(painter.height + _extraHeight),
     );
-    _restoreLayoutIfSized();
-    return dry;
   }
 
   @override
   void performLayout() {
     _layoutFor(constraints.minWidth, constraints.maxWidth);
-    final double? cap = _chrome.maxWidth;
-    final double cappedMaxW = cap != null
-        ? math.min(constraints.maxWidth, cap)
-        : constraints.maxWidth;
-    final bool fillWidth =
-        (_chrome.expandWidth || _chrome.dividerColor != null) &&
-        cappedMaxW.isFinite;
-    final double contentW = _chrome.minWidth != null
-        ? math.max(_chrome.minWidth!, _textPainter.width + _horizontalPad)
-        : _textPainter.width + _horizontalPad;
-    final double rawW = fillWidth
-        ? cappedMaxW
-        : math.min(cap ?? double.infinity, contentW);
-    final double width = constraints.constrainWidth(rawW);
-    size = Size(
-      width,
-      constraints.constrainHeight(_textPainter.height + _extraHeight),
-    );
+    size = _sizeFor(constraints, _textPainter);
     _needsLayoutFlag = false;
     _selectable?.didChangeLayout();
   }

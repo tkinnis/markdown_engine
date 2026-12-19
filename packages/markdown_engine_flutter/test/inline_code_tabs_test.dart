@@ -1,0 +1,832 @@
+import 'dart:io';
+import 'dart:typed_data';
+import 'dart:ui' as ui show LineMetrics, TextBox;
+
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart' show MethodCall, SystemChannels;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:markdown_engine/markdown_engine.dart';
+import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/code_tab_stops.dart'
+    show codeTabMetricsOf, debugCodeTabLayouts, nextCodeTabStop;
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/fast_text.dart'
+    show FastMarkdownText, MarkdownTextLeaf, RenderMarkdownParagraph;
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/inline_controls.dart'
+    show InlineRunTables;
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/inline_renderer.dart'
+    show buildFastSimpleInlineSpan;
+
+// The test font draws every glyph one em wide, so a code style of size `s`
+// has a unit of `s`; the tests read the unit and half a `0` from the code
+// style through codeTabMetricsOf.
+
+const Color _match = Color(0xFF00AA00);
+const Color _current = Color(0xFFAA0000);
+const Color _chip = Color(0xFF1565C0);
+
+String? _copied;
+
+void _mockClipboard() {
+  TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .setMockMethodCallHandler(SystemChannels.platform, (
+        MethodCall call,
+      ) async {
+        if (call.method == 'Clipboard.setData') {
+          final Map<Object?, Object?> args =
+              call.arguments as Map<Object?, Object?>;
+          _copied = args['text'] as String?;
+        }
+        return null;
+      });
+  addTearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null);
+  });
+}
+
+Future<String> _copy(WidgetTester tester, FocusNode focus) async {
+  _copied = null;
+  Actions.invoke(focus.context!, CopySelectionTextIntent.copy);
+  await tester.pump();
+  return _copied ?? '';
+}
+
+Future<String> _selectAllCopy(WidgetTester tester, FocusNode focus) async {
+  focus.requestFocus();
+  await tester.pump();
+  Actions.invoke(
+    focus.context!,
+    const SelectAllTextIntent(SelectionChangedCause.keyboard),
+  );
+  await tester.pump();
+  return _copy(tester, focus);
+}
+
+Widget _view(
+  String data, {
+  MarkdownOptions options = const MarkdownOptions(),
+  double width = 600,
+  TextDirection direction = TextDirection.ltr,
+  MarkdownBuilderDelegates delegates = const MarkdownBuilderDelegates(),
+  MarkdownController? controller,
+  FocusNode? focus,
+}) => MaterialApp(
+  home: Scaffold(
+    body: Directionality(
+      textDirection: direction,
+      child: Align(
+        alignment: Alignment.topLeft,
+        child: SizedBox(
+          width: width,
+          height: 600,
+          child: Builder(
+            builder: (BuildContext context) => MarkdownView(
+              data,
+              options: options,
+              delegates: delegates,
+              controller: controller,
+              focusNode: focus,
+              theme: MarkdownThemeData.fromTheme(context).copyWith(
+                findMatchColor: _match,
+                currentFindMatchColor: _current,
+                inlineCodeBackground: _chip,
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  ),
+);
+
+Future<void> _pump(
+  WidgetTester tester,
+  String data, {
+  MarkdownOptions options = const MarkdownOptions(),
+  double width = 600,
+  TextDirection direction = TextDirection.ltr,
+  MarkdownBuilderDelegates delegates = const MarkdownBuilderDelegates(),
+  MarkdownController? controller,
+  FocusNode? focus,
+}) async {
+  await tester.pumpWidget(
+    _view(
+      data,
+      options: options,
+      width: width,
+      direction: direction,
+      delegates: delegates,
+      controller: controller,
+      focus: focus,
+    ),
+  );
+  await tester.pump();
+}
+
+/// The render object of the text leaf whose text holds [text].
+RenderBox _leafHolding(WidgetTester tester, String text) {
+  for (final RenderObject ro
+      in Set<RenderObject>.identity()..addAll(tester.allRenderObjects)) {
+    if (ro is RenderMarkdownParagraph && ro.leafText.contains(text)) {
+      return ro;
+    }
+    if (ro is RenderParagraph &&
+        ro.text.toPlainText(includeSemanticsLabels: false).contains(text)) {
+      return ro;
+    }
+  }
+  throw StateError('no leaf holds ${text.replaceAll('\t', r'\t')}');
+}
+
+RenderMarkdownParagraph _fastLeaf(WidgetTester tester, String text) {
+  final RenderBox leaf = _leafHolding(tester, text);
+  expect(leaf, isA<RenderMarkdownParagraph>());
+  return leaf as RenderMarkdownParagraph;
+}
+
+/// The effective style of the character at [offset] of [root].
+TextStyle _styleAt(InlineSpan root, int offset) {
+  int at = 0;
+  TextStyle? found;
+  bool walk(InlineSpan span, TextStyle style) {
+    if (span is! TextSpan) {
+      at += 1;
+      return at <= offset;
+    }
+    final TextStyle merged = span.style == null
+        ? style
+        : style.merge(span.style);
+    final String? text = span.text;
+    if (text != null) {
+      if (offset < at + text.length) {
+        found = merged;
+        return false;
+      }
+      at += text.length;
+    }
+    for (final InlineSpan child in span.children ?? const <InlineSpan>[]) {
+      if (!walk(child, merged)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  walk(root, const TextStyle());
+  return found!;
+}
+
+/// The tab metrics of the code style of the character at [offset], which is
+/// not a tab, so its style carries no tab's letter spacing.
+({double unit, double halfCh, double tabAdvance}) _metricsAt(
+  RenderMarkdownParagraph p,
+  int offset,
+) {
+  expect(p.leafText.codeUnitAt(offset), isNot(0x09));
+  return codeTabMetricsOf(
+    _styleAt(p.paintedText, offset),
+    p.textLayout.textScaler,
+  );
+}
+
+ui.TextBox _box(RenderMarkdownParagraph p, int offset) =>
+    p.textLayout.boxesForRange(offset, offset + 1).first;
+
+ui.LineMetrics _lineOf(RenderMarkdownParagraph p, ui.TextBox box) {
+  final List<ui.LineMetrics> lines = p.textLayout.lineMetrics;
+  final double middle = (box.top + box.bottom) / 2;
+  return lines.firstWhere(
+    (ui.LineMetrics line) => middle <= line.baseline + line.descent,
+    orElse: () => lines.last,
+  );
+}
+
+/// How far the left edge of the character at [offset] is from the start of
+/// its line, in a left-to-right paragraph.
+double _fromLineStart(RenderMarkdownParagraph p, int offset) {
+  final ui.TextBox box = _box(p, offset);
+  return box.left - _lineOf(p, box).left;
+}
+
+/// How far the right edge of the character at [offset] is from the right
+/// edge of its line, in a right-to-left paragraph.
+double _fromRightEdge(RenderMarkdownParagraph p, int offset) {
+  final ui.TextBox box = _box(p, offset);
+  final ui.LineMetrics line = _lineOf(p, box);
+  return line.left + line.width - box.right;
+}
+
+/// A copy of [span] that equals it and shares none of its spans.
+InlineSpan _copySpan(InlineSpan span) => span is TextSpan
+    ? TextSpan(
+        text: span.text,
+        style: span.style,
+        children: span.children?.map(_copySpan).toList(),
+      )
+    : span;
+
+/// The texts of the painted spans that carry a find fill.
+List<String> _painted(RenderMarkdownParagraph p) {
+  final List<String> out = <String>[];
+  void visit(InlineSpan span) {
+    if (span is TextSpan) {
+      final Color? fill = span.style?.backgroundColor;
+      if ((fill == _match || fill == _current) && span.text != null) {
+        out.add(span.text!);
+      }
+      span.children?.forEach(visit);
+    }
+  }
+
+  visit(p.paintedText);
+  return out;
+}
+
+void main() {
+  group('inline-code tabs in the fast leaf', () {
+    testWidgets('one tab ends at eight units from the line start', (
+      WidgetTester tester,
+    ) async {
+      await _pump(tester, '`a\tb`');
+      final RenderMarkdownParagraph p = _fastLeaf(tester, 'a\tb');
+      final double unit = _metricsAt(p, 0).unit;
+      expect(_fromLineStart(p, 0), moreOrLessEquals(0, epsilon: 0.01));
+      expect(_fromLineStart(p, 2), moreOrLessEquals(8 * unit, epsilon: 0.01));
+
+      // A link with no action makes no recognizer, so the run keeps the
+      // fast leaf.
+      await _pump(tester, '`a\tb` [link](u)');
+      final RenderMarkdownParagraph linked = _fastLeaf(tester, 'a\tb');
+      expect(
+        _fromLineStart(linked, 2),
+        moreOrLessEquals(8 * unit, epsilon: 0.01),
+      );
+      // Mutation that fails this test: no pass in RenderMarkdownParagraph's
+      // layout (the tab draws one glyph).
+    });
+
+    testWidgets('the stop is measured from the line start, not the code run', (
+      WidgetTester tester,
+    ) async {
+      await _pump(tester, 'xyz `\tq`');
+      final RenderMarkdownParagraph p = _fastLeaf(tester, 'xyz \tq');
+      final ({double unit, double halfCh, double tabAdvance}) m = _metricsAt(
+        p,
+        5,
+      );
+      final double x = _fromLineStart(p, 4);
+      expect(x, greaterThan(0));
+      final double stop = nextCodeTabStop(x, m.unit, m.halfCh);
+      expect(stop - x, greaterThanOrEqualTo(m.halfCh - 0.01));
+      expect(stop % (8 * m.unit), moreOrLessEquals(0, epsilon: 0.01));
+      expect(_fromLineStart(p, 5), moreOrLessEquals(stop, epsilon: 0.01));
+      // Mutation that fails this test: measure x from the code run's start.
+    });
+
+    testWidgets('on a wrapped line the stop is measured from that line', (
+      WidgetTester tester,
+    ) async {
+      const String data = 'aaaa bbbb `a\tb`';
+      await _pump(tester, data, width: 170);
+      final RenderMarkdownParagraph p = _fastLeaf(tester, 'a\tb');
+      final int a = 'aaaa bbbb '.length;
+      final ui.TextBox codeStart = _box(p, a);
+      final List<ui.LineMetrics> lines = p.textLayout.lineMetrics;
+      expect(lines, hasLength(2));
+      expect(_lineOf(p, codeStart).lineNumber, 1);
+      expect(_fromLineStart(p, a), moreOrLessEquals(0, epsilon: 0.01));
+      final double unit = _metricsAt(p, a).unit;
+      expect(
+        _fromLineStart(p, a + 2),
+        moreOrLessEquals(8 * unit, epsilon: 0.01),
+      );
+      // Mutation that fails this test: measure x from the paragraph's start.
+    });
+
+    testWidgets('two tabs: the second ends at sixteen units', (
+      WidgetTester tester,
+    ) async {
+      await _pump(tester, '`\t\tz`');
+      final RenderMarkdownParagraph p = _fastLeaf(tester, '\t\tz');
+      final double unit = _metricsAt(p, 2).unit;
+      expect(_box(p, 2).left, moreOrLessEquals(16 * unit, epsilon: 0.01));
+      // Mutations that fail this test: ignore earlier tabs' spacing on the
+      // line; space a tab that starts its line as stop - x - bare.
+    });
+
+    testWidgets('a right-to-left paragraph measures from its right edge', (
+      WidgetTester tester,
+    ) async {
+      await _pump(tester, '`a\tb`', direction: TextDirection.rtl);
+      final RenderMarkdownParagraph p = _fastLeaf(tester, 'a\tb');
+      expect(p.textDirection, TextDirection.rtl);
+      final ({double unit, double halfCh, double tabAdvance}) m = _metricsAt(
+        p,
+        0,
+      );
+      // The tab's leading edge is the right edge of its own box, one glyph
+      // from the line's right edge.
+      final ui.TextBox tab = _box(p, 1);
+      expect(tab.direction, TextDirection.rtl);
+      expect(_fromRightEdge(p, 2), moreOrLessEquals(8 * m.unit, epsilon: 0.01));
+
+      // Hebrew letters before the code: the tab sits at the paragraph's
+      // level, so its leading edge is its right edge, the left edge of `a`,
+      // and a caret at the tab can read `a`'s other edge instead. The prefix
+      // is chosen so that the two readings take different stops.
+      await _pump(tester, 'ש `a\tb`', direction: TextDirection.rtl);
+      final RenderMarkdownParagraph probe = _fastLeaf(tester, 'a\tb');
+      double width(int offset) =>
+          _box(probe, offset).right - _box(probe, offset).left;
+      final double letter = width(0);
+      final double space = width(1);
+      final double a = width(2);
+      int? letters;
+      for (int n = 1; n <= 40 && letters == null; n++) {
+        final double x = n * letter + space + a;
+        if ((nextCodeTabStop(x, m.unit, m.halfCh) -
+                    nextCodeTabStop(x - a, m.unit, m.halfCh))
+                .abs() >
+            1) {
+          letters = n;
+        }
+      }
+      expect(letters, isNotNull);
+      final String prefix = 'ש' * letters!;
+      await _pump(tester, '$prefix `a\tb`', direction: TextDirection.rtl);
+      final RenderMarkdownParagraph hebrew = _fastLeaf(tester, 'a\tb');
+      final int t = '$prefix a'.length;
+      final ui.TextBox tabBox = _box(hebrew, t);
+      final ui.LineMetrics line = _lineOf(hebrew, tabBox);
+      final double x = line.left + line.width - _box(hebrew, t - 1).left;
+      expect(x, moreOrLessEquals(letters * letter + space + a, epsilon: 0.01));
+      final double stop = nextCodeTabStop(x, m.unit, m.halfCh);
+      expect(stop % (8 * m.unit), moreOrLessEquals(0, epsilon: 0.01));
+      expect(
+        _fromRightEdge(hebrew, t + 1),
+        moreOrLessEquals(stop, epsilon: 0.01),
+      );
+      // Mutations that fail this test: measure from the left edge; read the
+      // tab's edge from a caret offset.
+    });
+
+    testWidgets('a spacing that moves a tab to the next line converges', (
+      WidgetTester tester,
+    ) async {
+      const String data = '`a\tbbbb\tc`';
+      await _pump(tester, data, width: 600);
+      final int before = debugCodeTabLayouts;
+      await _pump(tester, data, width: 150);
+      final RenderMarkdownParagraph p = _fastLeaf(tester, 'a\tbbbb\tc');
+      expect(debugCodeTabLayouts - before, 3);
+      final double unit = _metricsAt(p, 0).unit;
+      final List<ui.LineMetrics> lines = p.textLayout.lineMetrics;
+      expect(lines, hasLength(2));
+      for (final int tab in <int>[1, 6]) {
+        final ui.TextBox box = _box(p, tab);
+        final double end = box.right - _lineOf(p, box).left;
+        expect(
+          end / (8 * unit),
+          moreOrLessEquals((end / (8 * unit)).roundToDouble(), epsilon: 1e-3),
+          reason: 'tab $tab ends at $end',
+        );
+      }
+      expect(_lineOf(p, _box(p, 6)).lineNumber, 1);
+      // Mutation that fails this test: keep step 2's layout without
+      // recomputing.
+    });
+
+    testWidgets('a line the spacing moves that holds two tabs converges', (
+      WidgetTester tester,
+    ) async {
+      // The spacing of the first layout moves the break so that `r\ts\tt`
+      // starts the second line; the second tab on that line is placed from
+      // the second layout less the spacing the tab before it had there.
+      const String data = '`p\tq r\ts\tt`';
+      await _pump(tester, data, width: 600);
+      final int before = debugCodeTabLayouts;
+      await _pump(tester, data, width: 132);
+      final RenderMarkdownParagraph p = _fastLeaf(tester, 'p\tq r\ts\tt');
+      expect(debugCodeTabLayouts - before, 3);
+      final double unit = _metricsAt(p, 0).unit;
+      const List<int> tabs = <int>[1, 5, 7];
+      final List<int> lineOfTab = <int>[
+        for (final int tab in tabs) _lineOf(p, _box(p, tab)).lineNumber,
+      ];
+      expect(lineOfTab, <int>[0, 1, 1]);
+      for (final int tab in tabs) {
+        final ui.TextBox box = _box(p, tab);
+        final double end = box.right - _lineOf(p, box).left;
+        expect(
+          end / (8 * unit),
+          moreOrLessEquals((end / (8 * unit)).roundToDouble(), epsilon: 1e-3),
+          reason: 'tab $tab ends at $end',
+        );
+      }
+      // Mutation that fails this test: in the solver, leave out the spacing
+      // the earlier tabs on the line had in the layout read
+      // (`laidOutShift += 0`).
+    });
+
+    testWidgets('a selection and a find highlight survive a width change', (
+      WidgetTester tester,
+    ) async {
+      _mockClipboard();
+      const String data = 'word word `a\tq`';
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      await _pump(
+        tester,
+        data,
+        width: 400,
+        focus: focus,
+        controller: controller,
+      );
+      final RenderMarkdownParagraph p = _fastLeaf(tester, 'a\tq');
+      final int q = 'word word a\t'.length;
+      final double wide = _fromLineStart(p, q);
+
+      expect(await _selectAllCopy(tester, focus), 'word word a\tq');
+      await _pump(
+        tester,
+        data,
+        width: 170,
+        focus: focus,
+        controller: controller,
+      );
+      expect(identical(_fastLeaf(tester, 'a\tq'), p), isTrue);
+      expect(_fromLineStart(p, q), isNot(moreOrLessEquals(wide)));
+      expect(await _copy(tester, focus), 'word word a\tq');
+
+      // A drag over the paragraph, then the width changes back.
+      final Offset origin = p.localToGlobal(Offset.zero);
+      final TestGesture g = await tester.createGesture(
+        kind: PointerDeviceKind.mouse,
+      );
+      await g.down(origin + const Offset(1, 5));
+      await tester.pump();
+      await g.moveTo(origin + Offset(p.size.width - 1, p.size.height - 2));
+      await tester.pump();
+      await g.up();
+      await tester.pump();
+      final String dragged = await _copy(tester, focus);
+      expect(dragged, contains('a\tq'));
+      await _pump(
+        tester,
+        data,
+        width: 400,
+        focus: focus,
+        controller: controller,
+      );
+      expect(_fromLineStart(p, q), moreOrLessEquals(wide, epsilon: 0.01));
+      expect(await _copy(tester, focus), dragged);
+
+      final List<MarkdownTextMatch> found = controller.find('q');
+      expect(found, hasLength(1));
+      controller.setHighlights(found, current: found.first);
+      await tester.pump();
+      expect(_painted(p), <String>['q']);
+      await _pump(
+        tester,
+        data,
+        width: 170,
+        focus: focus,
+        controller: controller,
+      );
+      expect(p.hasHighlight, isTrue);
+      expect(_painted(p), <String>['q']);
+      expect(p.debugFindFillAt(q), _current);
+      expect(p.debugFindFillAt(q - 2), isNull);
+      // Mutations that fail this test: tell the selectable to start afresh
+      // when the tabs are spaced again (the selection is lost); drop the
+      // stored highlight request on re-spacing (the highlight disappears).
+    });
+
+    testWidgets('rendered text, copy and find keep the tab', (
+      WidgetTester tester,
+    ) async {
+      _mockClipboard();
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      const String data = '`a\tb`';
+      final MarkdownDocument doc = const MarkdownEngine().parse(data);
+      expect(doc.renderedTextOf(doc.blocks.single).text, 'a\tb');
+      await _pump(tester, data, focus: focus, controller: controller);
+      final RenderMarkdownParagraph p = _fastLeaf(tester, 'a\tb');
+      final double unit = _metricsAt(p, 0).unit;
+      expect(_fromLineStart(p, 2), moreOrLessEquals(8 * unit, epsilon: 0.01));
+      expect(await _selectAllCopy(tester, focus), 'a\tb');
+      final List<MarkdownTextMatch> found = controller.find('a\tb');
+      expect(found, hasLength(1));
+      controller.setHighlights(found, current: found.first);
+      await tester.pump();
+      expect(p.hasHighlight, isTrue);
+      expect(_painted(p).join(), 'a\tb');
+      expect(_fromLineStart(p, 2), moreOrLessEquals(8 * unit, epsilon: 0.01));
+      // Mutation that fails this test: substitute spaces for the tab in the
+      // span.
+    });
+
+    for (final ({String label, String data, MarkdownOptions options}) form
+        in <({String label, String data, MarkdownOptions options})>[
+          (
+            label: 'a raw <code> under MarkdownOptions()',
+            data: '<code>a\tb</code>',
+            options: const MarkdownOptions(),
+          ),
+          (
+            label: 'a raw <tt> under MarkdownOptions.github()',
+            data: '<tt>a\tb</tt>',
+            options: const MarkdownOptions.github(),
+          ),
+        ]) {
+      testWidgets('${form.label} takes the code span\'s stop', (
+        WidgetTester tester,
+      ) async {
+        final MarkdownDocument doc = const MarkdownEngine().parse(
+          form.data,
+          options: form.options,
+        );
+        final ParagraphNode paragraph = doc.blocks.single as ParagraphNode;
+        expect(
+          paragraph.children.whereType<TextNode>().map((TextNode n) => n.text),
+          contains('a\tb'),
+        );
+        await _pump(tester, form.data, options: form.options);
+        final RenderMarkdownParagraph p = _fastLeaf(tester, 'a\tb');
+        final double unit = _metricsAt(p, 0).unit;
+        expect(p.tables.codeTabOffsets, Int32List.fromList(<int>[1]));
+        expect(_fromLineStart(p, 2), moreOrLessEquals(8 * unit, epsilon: 0.01));
+        // Mutation that fails this test: no mark on the rich builder's text
+        // span that holds a preserved tab.
+      });
+    }
+
+    testWidgets('a tab in prose draws one space', (WidgetTester tester) async {
+      await _pump(tester, 'a\tb');
+      final RenderMarkdownParagraph p = _fastLeaf(tester, 'a b');
+      expect(p.tables.hasCodeTabs, isFalse);
+    });
+
+    testWidgets('the cost: no pass without a tab, one extra layout per width', (
+      WidgetTester tester,
+    ) async {
+      final String manual = File('../../doc/API_MANUAL.md').readAsStringSync();
+      int before = debugCodeTabLayouts;
+      await _pump(tester, manual);
+      expect(find.byType(MarkdownView), findsOneWidget);
+      expect(debugCodeTabLayouts - before, 0);
+
+      before = debugCodeTabLayouts;
+      await _pump(tester, '`a\tb`');
+      expect(debugCodeTabLayouts - before, 2);
+      final RenderMarkdownParagraph p = _fastLeaf(tester, 'a\tb');
+
+      before = debugCodeTabLayouts;
+      await _pump(tester, '`a\tb`');
+      expect(debugCodeTabLayouts - before, 0);
+      expect(identical(_fastLeaf(tester, 'a\tb'), p), isTrue);
+
+      before = debugCodeTabLayouts;
+      await _pump(tester, '`a\tb`', width: 300);
+      expect(debugCodeTabLayouts - before, 2);
+
+      // A find highlight at the same width lays the spaced text out again
+      // without spacing it again.
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      await _pump(tester, '`a\tb`', width: 300, controller: controller);
+      final RenderMarkdownParagraph highlighted = _fastLeaf(tester, 'a\tb');
+      before = debugCodeTabLayouts;
+      final List<MarkdownTextMatch> found = controller.find('b');
+      controller.setHighlights(found, current: found.first);
+      await tester.pump();
+      expect(highlighted.hasHighlight, isTrue);
+      expect(debugCodeTabLayouts - before, 0);
+      controller.clearHighlights();
+      await tester.pump();
+
+      // A span equal to the leaf's content span, but not the same one,
+      // changes no layout.
+      final FastMarkdownText widget = tester.widget<FastMarkdownText>(
+        find.byWidgetPredicate(
+          (Widget w) => w is FastMarkdownText && w.plainText == 'a\tb',
+        ),
+      );
+      final InlineSpan equal = _copySpan(widget.textSpan!);
+      expect(identical(equal, widget.textSpan), isFalse);
+      before = debugCodeTabLayouts;
+      p.updateContent(
+        text: equal,
+        plainText: widget.plainText,
+        textAlign: widget.resolvedTextAlign,
+        textDirection: widget.resolvedTextDirection,
+        textScaler: widget.resolvedTextScaler,
+        locale: widget.resolvedLocale,
+        chrome: widget.chrome,
+      );
+      expect(p.debugNeedsLayout, isFalse);
+      await tester.pump();
+      expect(debugCodeTabLayouts - before, 0);
+      // Mutations that fail this test: run the pass for every leaf; no
+      // per-width check (the pass reruns at the same width); compare the
+      // incoming span with the painter's spaced text in updateContent (the
+      // second build lays out again).
+    });
+
+    testWidgets('the intrinsic sizes and the dry layout keep the spacing', (
+      WidgetTester tester,
+    ) async {
+      await _pump(tester, '`\t\tz`');
+      final RenderMarkdownParagraph p = _fastLeaf(tester, '\t\tz');
+      final double unit = _metricsAt(p, 2).unit;
+      final InlineSpan painted = p.paintedText;
+      // The line starts with a tab, which the layout insets, so `z` is
+      // measured from the paragraph's left edge.
+      expect(_box(p, 2).left, moreOrLessEquals(16 * unit, epsilon: 0.01));
+      expect(p.getDryLayout(p.constraints), p.size);
+      expect(
+        p.getDryBaseline(p.constraints, TextBaseline.alphabetic),
+        moreOrLessEquals(p.directAlphabeticBaseline, epsilon: 0.01),
+      );
+      // Both tabs start the line's one word, so `z` ends at seventeen units
+      // at every width.
+      expect(
+        p.getMaxIntrinsicWidth(double.infinity),
+        moreOrLessEquals(17 * unit, epsilon: 0.01),
+      );
+      expect(
+        p.getMinIntrinsicWidth(double.infinity),
+        moreOrLessEquals(17 * unit, epsilon: 0.01),
+      );
+      expect(p.getMinIntrinsicHeight(0), p.size.height);
+      expect(identical(p.paintedText, painted), isTrue);
+      expect(_box(p, 2).left, moreOrLessEquals(16 * unit, epsilon: 0.01));
+      // Mutations that fail this test: measure the intrinsic sizes on the
+      // leaf's painter (its spaced text is replaced); read min-content from
+      // the layout at no width limit.
+    });
+
+    testWidgets('a find highlight in a table cell spaces the tabs no more', (
+      WidgetTester tester,
+    ) async {
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      const String data = '| `a\tb` | x |\n| --- | --- |\n';
+      await _pump(tester, data, controller: controller);
+      final RenderMarkdownParagraph p = _fastLeaf(tester, 'a\tb');
+      final double unit = _metricsAt(p, 0).unit;
+      expect(_fromLineStart(p, 2), moreOrLessEquals(8 * unit, epsilon: 0.01));
+      final int before = debugCodeTabLayouts;
+      final List<MarkdownTextMatch> found = controller.find('b');
+      expect(found, hasLength(1));
+      controller.setHighlights(found, current: found.first);
+      await tester.pump();
+      expect(p.hasHighlight, isTrue);
+      expect(p.debugFindFillAt(2), _current);
+      controller.clearHighlights();
+      await tester.pump();
+      expect(p.hasHighlight, isFalse);
+      expect(debugCodeTabLayouts - before, 0);
+      expect(_fromLineStart(p, 2), moreOrLessEquals(8 * unit, epsilon: 0.01));
+      // Mutations that fail this test: clear the intrinsic widths of a run
+      // whose code tabs take stops when a highlight is painted or cleared
+      // (the table measures them again and the pass reruns); measure them on
+      // the leaf's painter.
+    });
+
+    testWidgets('the chip fill covers the whole stop', (
+      WidgetTester tester,
+    ) async {
+      await _pump(tester, '`a\tb`');
+      final RenderMarkdownParagraph p = _fastLeaf(tester, 'a\tb');
+      for (int i = 0; i < 3; i++) {
+        expect(_styleAt(p.paintedText, i).backgroundColor, _chip);
+      }
+      final ui.TextBox a = _box(p, 0);
+      final ui.TextBox tab = _box(p, 1);
+      final ui.TextBox b = _box(p, 2);
+      expect(tab.left, moreOrLessEquals(a.right, epsilon: 0.01));
+      expect(tab.right, moreOrLessEquals(b.left, epsilon: 0.01));
+      final double unit = _metricsAt(p, 0).unit;
+      expect(tab.right - a.left, moreOrLessEquals(8 * unit, epsilon: 0.01));
+      // Mutation that fails this test: give the tab leaf the paragraph's
+      // style.
+    });
+  });
+
+  group('rich runs keep drawing the tab as one glyph', () {
+    for (final ({String label, String data}) form
+        in <({String label, String data})>[
+          (label: 'a run with a live link', data: '`a\tb` [link](u)'),
+          (label: 'a run with a keycap', data: '<kbd>K</kbd> `a\tb`'),
+        ]) {
+      testWidgets(form.label, (WidgetTester tester) async {
+        await _pump(
+          tester,
+          form.data,
+          delegates: MarkdownBuilderDelegates(
+            onTapLink: (String _, String? _) {},
+          ),
+        );
+        expect(tester.takeException(), isNull);
+        final RenderBox leaf = _leafHolding(tester, 'a\tb');
+        expect(leaf, isNot(isA<RenderMarkdownParagraph>()));
+        expect(leaf, isA<RenderParagraph>());
+        final RenderParagraph paragraph = leaf as RenderParagraph;
+        final String text = paragraph.text.toPlainText(
+          includeSemanticsLabels: false,
+        );
+        final int tab = text.indexOf('a\tb') + 1;
+        final List<TextBox> boxes = paragraph.getBoxesForSelection(
+          TextSelection(baseOffset: tab, extentOffset: tab + 1),
+        );
+        final TextStyle style = _styleAt(paragraph.text, tab);
+        final double glyph =
+            codeTabMetricsOf(style, paragraph.textScaler).tabAdvance +
+            (style.letterSpacing ?? 0);
+        expect(
+          boxes.first.right - boxes.first.left,
+          moreOrLessEquals(glyph, epsilon: 0.01),
+        );
+        // Mutation that fails this test: assert in the rich paragraph that
+        // its tables hold no tab offsets (the case fails in debug).
+      });
+    }
+  });
+
+  group('the carrier and the build gate', () {
+    test('codeTabOffsets is a column of the carrier', () {
+      final InlineRunTables tabs = InlineRunTables(
+        codeTabOffsets: Int32List.fromList(<int>[1]),
+      );
+      expect(tabs == InlineRunTables.empty, isFalse);
+      expect(tabs.hashCode == InlineRunTables.empty.hashCode, isFalse);
+      expect(tabs.isEmpty, isTrue);
+      expect(tabs.hasCodeTabs, isTrue);
+      expect(
+        tabs == InlineRunTables(codeTabOffsets: Int32List.fromList(<int>[1])),
+        isTrue,
+      );
+      // Mutation that fails this test: leave codeTabOffsets out of ==.
+    });
+
+    testWidgets('the fast builder records each tab of a code span', (
+      WidgetTester tester,
+    ) async {
+      await tester.pumpWidget(
+        MaterialApp(home: Builder(builder: (_) => const SizedBox())),
+      );
+      final MarkdownThemeData theme = MarkdownThemeData.fromTheme(
+        tester.element(find.byType(SizedBox)),
+      );
+      Int32List? offsetsOf(String source) => buildFastSimpleInlineSpan(
+        (const MarkdownEngine().parse(source).blocks.single as ParagraphNode)
+            .children,
+        const TextStyle(fontSize: 16),
+        theme,
+      ).codeTabOffsets;
+      expect(offsetsOf('`a\tb`'), Int32List.fromList(<int>[1]));
+      expect(offsetsOf('`ab`'), isNull);
+      expect(offsetsOf('x *y* `a\tb\tc`'), Int32List.fromList(<int>[5, 7]));
+    });
+
+    testWidgets('the rich builder records layout offsets', (
+      WidgetTester tester,
+    ) async {
+      // The keycap is a placeholder and the Arabic letters before it make the
+      // run flank it with two inserted marks, so the tab's layout offset is
+      // three past its offset in the content text before them.
+      await _pump(tester, 'Hello مرحبا <kbd>x</kbd> שלום `a\tb`');
+      final RenderParagraph leaf =
+          _leafHolding(tester, 'a\tb') as RenderParagraph;
+      final InlineRunTables tables =
+          (leaf as dynamic).tables as InlineRunTables;
+      final String layoutText = leaf.text.toPlainText(
+        includeSemanticsLabels: false,
+      );
+      final String contentText = (leaf as MarkdownTextLeaf).leafText;
+      expect(tables.insertedOffsets, isNotNull);
+      expect(
+        tables.codeTabOffsets,
+        Int32List.fromList(<int>[layoutText.indexOf('\t')]),
+      );
+      expect(
+        layoutText.indexOf('\t') - contentText.indexOf('\t'),
+        tables.insertedOffsets!.length,
+      );
+      // Mutation that fails this test: record the content offset instead of
+      // the layout offset in the rich walk.
+    });
+  });
+}

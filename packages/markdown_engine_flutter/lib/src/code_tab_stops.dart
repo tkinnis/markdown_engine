@@ -1,4 +1,5 @@
 import 'dart:collection' show LinkedHashMap;
+import 'dart:typed_data' show Int32List;
 import 'dart:ui' as ui show LineMetrics;
 
 import 'package:flutter/foundation.dart'
@@ -151,6 +152,256 @@ double nextCodeTabStop(double x, double unit, double halfCh) {
     stop = previous;
   }
   return stop;
+}
+
+/// Where a tab ends and the letter spacing that ends it there.
+///
+/// [x] is the tab's start from its line's start edge, counting how far
+/// earlier tabs on the line moved it, [bare] its advance with no letter
+/// spacing, and [unit] and [halfCh] as [nextCodeTabStop] takes them.
+/// [lineStartInset] says the tab starts a line that the layout insets at its
+/// start edge ([codeTabStopsInsetsLineStart]): that line starts half the
+/// tab's letter spacing in, so a spacing `s` ends the tab at
+/// `s / 2 + bare + s`, and the stop is the first one past the line's start.
+/// Otherwise the spacing ends the tab at the first stop past [x]. The spacing
+/// may be negative.
+({double stop, double spacing}) codeTabLetterSpacing({
+  required double x,
+  required double bare,
+  required double unit,
+  required double halfCh,
+  required bool lineStartInset,
+}) {
+  if (lineStartInset) {
+    final double stop = nextCodeTabStop(0, unit, halfCh);
+    return (stop: stop, spacing: (stop - bare) * 2 / 3);
+  }
+  final double stop = nextCodeTabStop(x, unit, halfCh);
+  return (stop: stop, spacing: stop - x - bare);
+}
+
+/// The space advance a stop interval counts eight of ([nextCodeTabStop]'s
+/// `unit`), half the advance of `0` (its `halfCh`) and the tab glyph's own
+/// advance, for code text in [style] under [textScaler].
+///
+/// The unit carries the style's letter and word spacing; the other two carry
+/// neither. The advances are measured once per style and scaler and kept
+/// until the system fonts change.
+({double unit, double halfCh, double tabAdvance}) codeTabMetricsOf(
+  TextStyle style,
+  TextScaler textScaler,
+) {
+  _ensureSystemFontsListener();
+  final _StyleMetrics metrics = _metricsOf(style, textScaler);
+  return (
+    unit: metrics.spaceAdvance,
+    halfCh: metrics.zeroAdvance / 2,
+    tabAdvance: metrics.tabAdvance,
+  );
+}
+
+/// The number of painter layouts [layoutInlineCodeTabs] has made, for
+/// package tests.
+@visibleForTesting
+int debugCodeTabLayouts = 0;
+
+/// Lays [painter] out between [minWidth] and [maxWidth] with each tab of
+/// [content] at [tabOffsets] drawn to the next tab stop of its line, as a
+/// browser draws a preserved tab in inline code at `tab-size: 8`, and
+/// returns the span [painter] then holds.
+///
+/// [content] is the run's span as built and [tabOffsets] the layout offsets
+/// of the tabs that take a stop, ascending; every other tab keeps its own
+/// advance. [painter] belongs to the caller, which has set its alignment,
+/// direction, scaler and locale; its text becomes the returned span,
+/// which has the text of [content], each spaced tab its own leaf that keeps
+/// the style of the span that held it and carries the letter spacing that
+/// ends it at its stop.
+///
+/// Each tab's cluster ends at [nextCodeTabStop] of its start: the distance
+/// from the start edge of its line (the line's left edge in a left-to-right
+/// paragraph, its right edge in a right-to-left one, so the alignment moves
+/// no stop) to the tab's leading edge, read from the tab's own box, plus how
+/// far the earlier tabs on the line moved it. The unit and the least gap come
+/// from the tab's own style ([codeTabMetricsOf]) and the spacing from
+/// [codeTabLetterSpacing], with a tab that starts a line the layout insets
+/// ([codeTabStopsInsetsLineStart]) spaced from the line's start.
+///
+/// The text is laid out first with every tab at no letter spacing, which
+/// places each tab and gives its bare advance, and then with each tab's
+/// spacing, through [layoutCodeTabStopsText]. When the spacing moves a line
+/// break so that a tab sits on another line, the spacings are computed again
+/// from that layout and the text is laid out once more: at most three
+/// layouts, the last of which is kept.
+TextSpan layoutInlineCodeTabs(
+  TextPainter painter, {
+  required TextSpan content,
+  required Int32List tabOffsets,
+  required double minWidth,
+  required double maxWidth,
+}) {
+  final _FlatText flat = _inlineFlatTexts[content] ??= _FlatText.of(content);
+  final TextDirection direction = painter.textDirection!;
+  final _InlineTabSolver solver = _InlineTabSolver(
+    flat: flat,
+    tabs: tabOffsets,
+    textScaler: painter.textScaler,
+    ltr: direction == TextDirection.ltr,
+    insetsLineStart: codeTabStopsInsetsLineStart(painter.textAlign, direction),
+  );
+  TextSpan spaced = _SpacedSpanBuilder(<int, double>{
+    for (final int tab in tabOffsets) tab: 0.0,
+  }).build(content) as TextSpan;
+  painter
+    ..text = spaced
+    ..layout(minWidth: minWidth, maxWidth: maxWidth);
+  debugCodeTabLayouts++;
+  List<int> lines = solver.solve(painter, measureBare: true);
+  for (int pass = 0; pass < 2; pass++) {
+    spaced = _SpacedSpanBuilder(solver.spacing).build(content) as TextSpan;
+    painter.text = spaced;
+    layoutCodeTabStopsText(painter, minWidth: minWidth, maxWidth: maxWidth);
+    debugCodeTabLayouts++;
+    if (pass == 1 || listEquals(solver.linesOf(painter), lines)) {
+      break;
+    }
+    lines = solver.solve(painter, measureBare: false);
+  }
+  return spaced;
+}
+
+/// The flattened text of each content span [layoutInlineCodeTabs] lays out,
+/// kept for as long as the span lives.
+final Expando<_FlatText> _inlineFlatTexts = Expando<_FlatText>(
+  'inline code tab text',
+);
+
+/// Places the tabs of one inline run from a layout of it.
+final class _InlineTabSolver {
+  _InlineTabSolver({
+    required this.flat,
+    required this.tabs,
+    required this.textScaler,
+    required this.ltr,
+    required this.insetsLineStart,
+  }) : bare = List<double>.filled(tabs.length, 0);
+
+  final _FlatText flat;
+  final Int32List tabs;
+  final TextScaler textScaler;
+  final bool ltr;
+
+  /// Whether the layout insets each line at its start edge
+  /// ([codeTabStopsInsetsLineStart]).
+  final bool insetsLineStart;
+
+  /// Each tab's advance with no letter spacing, from the first layout.
+  final List<double> bare;
+
+  /// The letter spacing of each tab, by its offset, from the last [solve].
+  final Map<int, double> spacing = <int, double>{};
+
+  /// The box of the tab at [tab] in [painter]'s layout, or null when the
+  /// layout draws none.
+  static TextBox? _boxOf(TextPainter painter, int tab) {
+    final List<TextBox> boxes = painter.getBoxesForSelection(
+      TextSelection(baseOffset: tab, extentOffset: tab + 1),
+    );
+    return boxes.isEmpty ? null : boxes.first;
+  }
+
+  /// The index of the line of [lines] that holds [box].
+  static int _lineOf(List<ui.LineMetrics> lines, TextBox box) {
+    final double middle = (box.top + box.bottom) / 2;
+    for (int i = 0; i < lines.length - 1; i++) {
+      if (middle <= lines[i].baseline + lines[i].descent) {
+        return i;
+      }
+    }
+    return lines.length - 1;
+  }
+
+  /// The line of each tab in [painter]'s layout, -1 for a tab it draws no
+  /// box for.
+  List<int> linesOf(TextPainter painter) {
+    final List<ui.LineMetrics> lines = painter.computeLineMetrics();
+    return <int>[
+      for (final int tab in tabs)
+        switch (_boxOf(painter, tab)) {
+          final TextBox box => _lineOf(lines, box),
+          null => -1,
+        },
+    ];
+  }
+
+  /// Computes [spacing] from [painter]'s layout, which has the tabs at the
+  /// current [spacing] (none on the first call, which reads [bare] when
+  /// [measureBare]), and returns the line of each tab in that layout.
+  List<int> solve(TextPainter painter, {required bool measureBare}) {
+    final List<ui.LineMetrics> lines = painter.computeLineMetrics();
+    final List<int> lineOfTab = List<int>.filled(tabs.length, -1);
+    final Map<int, double> next = <int, double>{};
+    int line = -1;
+    // How far the text after the previous tab on the line moves once it is
+    // spaced, and how far the tabs before on the line moved it in the layout
+    // read.
+    double shift = 0;
+    double laidOutShift = 0;
+    for (int i = 0; i < tabs.length; i++) {
+      final int tab = tabs[i];
+      final double laidOut = spacing[tab] ?? 0;
+      final TextBox? box = _boxOf(painter, tab);
+      if (box == null || lines.isEmpty) {
+        next[tab] = 0;
+        continue;
+      }
+      if (measureBare) {
+        bare[i] = box.right - box.left;
+      }
+      final int at = _lineOf(lines, box);
+      lineOfTab[i] = at;
+      if (at != line) {
+        line = at;
+        shift = 0;
+        laidOutShift = 0;
+      }
+      final ui.LineMetrics metrics = lines[at];
+      final double leading = box.direction == TextDirection.ltr
+          ? box.left
+          : box.right;
+      // The tab's start with no tab before it on the line spaced.
+      final double start =
+          (ltr
+              ? leading - metrics.left
+              : metrics.left + metrics.width - leading) -
+          laidOutShift;
+      final bool inset =
+          insetsLineStart &&
+          painter.getLineBoundary(TextPosition(offset: tab)).start == tab;
+      // A spaced tab that starts a line the layout insets moves the text
+      // after it by half its spacing more than its spacing.
+      laidOutShift += inset ? laidOut * 1.5 : laidOut;
+      final ({double unit, double halfCh, double tabAdvance}) metricsOfTab =
+          codeTabMetricsOf(flat.runs[flat.runIndexAt(tab)].style, textScaler);
+      if (!metricsOfTab.unit.isFinite || metricsOfTab.unit <= 0) {
+        next[tab] = 0;
+        continue;
+      }
+      final ({double stop, double spacing}) placed = codeTabLetterSpacing(
+        x: start + shift,
+        bare: bare[i],
+        unit: metricsOfTab.unit,
+        halfCh: metricsOfTab.halfCh,
+        lineStartInset: inset,
+      );
+      next[tab] = placed.spacing;
+      shift = placed.stop - (start + bare[i]);
+    }
+    spacing
+      ..clear()
+      ..addAll(next);
+    return lineOfTab;
+  }
 }
 
 /// Whether a line of [text] starts with a character whose letter spacing is
@@ -958,18 +1209,15 @@ final class _LineSolver {
       // spacing the text after it gives it.
       final double bare =
           advance - (flat.runs[flat.runIndexAt(tab)].style.letterSpacing ?? 0);
-      final double stop;
-      if (insetsLineStart && tab == lineStart) {
-        // The line starts half the tab's letter spacing in, so a spacing s
-        // ends the tab at s / 2 + bare + s.
-        stop = nextCodeTabStop(0, unit, halfCh);
-        spacing[tab] = (stop - bare) * 2 / 3;
-      } else {
-        final double x = start + shift;
-        stop = nextCodeTabStop(x, unit, halfCh);
-        spacing[tab] = stop - x - bare;
-      }
-      shift = stop - (start + advance);
+      final ({double stop, double spacing}) placed = codeTabLetterSpacing(
+        x: start + shift,
+        bare: bare,
+        unit: unit,
+        halfCh: halfCh,
+        lineStartInset: insetsLineStart && tab == lineStart,
+      );
+      spacing[tab] = placed.spacing;
+      shift = placed.stop - (start + advance);
     }
   }
 

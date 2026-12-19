@@ -617,8 +617,13 @@ String _drawnSingleChildText(
 }
 
 /// Builds a pure [InlineSpan] and plain-text string for a verified-simple
-/// [nodes] list (caller must ensure [canBuildFastSimpleInlines] is `true`).
-({InlineSpan span, String plainText}) buildFastSimpleInlineSpan(
+/// [nodes] list (caller must ensure [canBuildFastSimpleInlines] is `true`),
+/// with the offsets of the tabs its code spans hold
+/// ([InlineRunTables.codeTabOffsets]; the span holds no placeholder, so an
+/// offset in the plain text is its layout offset), or `null` when they hold
+/// none.
+({InlineSpan span, String plainText, Int32List? codeTabOffsets})
+buildFastSimpleInlineSpan(
   List<MarkdownInlineNode> nodes,
   TextStyle effectiveStyle,
   MarkdownThemeData theme, {
@@ -626,7 +631,11 @@ String _drawnSingleChildText(
   bool softBreakAsHardBreak = false,
 }) {
   if (nodes.isEmpty) {
-    return (span: TextSpan(text: '', style: effectiveStyle), plainText: '');
+    return (
+      span: TextSpan(text: '', style: effectiveStyle),
+      plainText: '',
+      codeTabOffsets: null,
+    );
   }
   if (nodes.length == 1) {
     final MarkdownInlineNode single = nodes.first;
@@ -636,14 +645,18 @@ String _drawnSingleChildText(
           return (
             span: TextSpan(text: '', style: effectiveStyle),
             plainText: '',
+            codeTabOffsets: null,
           );
         }
         final TextStyle codeStyle =
             cachedCodeSpanStyle ??
             inlineCodeRunStyle(effectiveStyle, theme, keepForeground: false);
+        final List<int> tabs = <int>[];
+        _addCodeTabOffsets(tabs, single.literal, 0);
         return (
           span: TextSpan(text: single.literal, style: codeStyle),
           plainText: single.literal,
+          codeTabOffsets: tabs.isEmpty ? null : Int32List.fromList(tabs),
         );
       case TextNode():
         final DrawnInline walker = DrawnInline(
@@ -655,6 +668,7 @@ String _drawnSingleChildText(
         return (
           span: TextSpan(text: text, style: effectiveStyle),
           plainText: text,
+          codeTabOffsets: null,
         );
       case SoftBreakNode():
         final DrawnInline walker = DrawnInline(
@@ -666,6 +680,7 @@ String _drawnSingleChildText(
         return (
           span: TextSpan(text: text, style: effectiveStyle),
           plainText: text,
+          codeTabOffsets: null,
         );
       case HardBreakNode():
       case InlineBreakNode():
@@ -678,6 +693,7 @@ String _drawnSingleChildText(
         return (
           span: TextSpan(text: text, style: effectiveStyle),
           plainText: text,
+          codeTabOffsets: null,
         );
       case StrongNode():
         if (single.children.length == 1 && single.children.first is TextNode) {
@@ -692,6 +708,7 @@ String _drawnSingleChildText(
               style: effectiveStyle.copyWith(fontWeight: FontWeight.w700),
             ),
             plainText: text,
+            codeTabOffsets: null,
           );
         }
       case EmphasisNode():
@@ -707,6 +724,7 @@ String _drawnSingleChildText(
               style: effectiveStyle.copyWith(fontStyle: FontStyle.italic),
             ),
             plainText: text,
+            codeTabOffsets: null,
           );
         }
       default:
@@ -718,19 +736,34 @@ String _drawnSingleChildText(
   final DrawnInline walker = DrawnInline(
     softBreakAsHardBreak: softBreakAsHardBreak,
   );
+  final List<int> codeTabs = <int>[];
   final List<InlineSpan> spans = _buildSimpleInlineChildren(
     nodes,
     effectiveStyle,
     theme,
     plainBuffer,
     walker,
+    codeTabs,
     parentIndex: null,
     cachedCodeSpanStyle: cachedCodeSpanStyle,
   );
   return (
     span: TextSpan(style: effectiveStyle, children: spans),
     plainText: plainBuffer.toString(),
+    codeTabOffsets: codeTabs.isEmpty ? null : Int32List.fromList(codeTabs),
   );
+}
+
+/// Adds to [tabs] the offset of each tab of [literal], a code span's text
+/// that starts at offset [start].
+void _addCodeTabOffsets(List<int> tabs, String literal, int start) {
+  for (
+    int i = literal.indexOf('\t');
+    i >= 0;
+    i = literal.indexOf('\t', i + 1)
+  ) {
+    tabs.add(start + i);
+  }
 }
 
 void _appendStyledSimpleSpan(
@@ -739,7 +772,8 @@ void _appendStyledSimpleSpan(
   TextStyle childStyle,
   MarkdownThemeData theme,
   StringBuffer plainBuffer,
-  DrawnInline walker, {
+  DrawnInline walker,
+  List<int> codeTabs, {
   required int parentIndex,
 }) {
   if (children.isEmpty) {
@@ -786,6 +820,7 @@ void _appendStyledSimpleSpan(
     theme,
     plainBuffer,
     walker,
+    codeTabs,
     parentIndex: parentIndex,
   );
   if (childSpans.isNotEmpty) {
@@ -793,12 +828,15 @@ void _appendStyledSimpleSpan(
   }
 }
 
+/// Builds the spans of [nodes] into [plainBuffer]'s run, adding the offset
+/// of each tab a code span holds to [codeTabs].
 List<InlineSpan> _buildSimpleInlineChildren(
   List<MarkdownInlineNode> nodes,
   TextStyle style,
   MarkdownThemeData theme,
   StringBuffer plainBuffer,
-  DrawnInline walker, {
+  DrawnInline walker,
+  List<int> codeTabs, {
   required int? parentIndex,
   TextStyle? cachedCodeSpanStyle,
 }) {
@@ -858,6 +896,7 @@ List<InlineSpan> _buildSimpleInlineChildren(
           break;
         }
         flushPlain();
+        _addCodeTabOffsets(codeTabs, literal, plainBuffer.length);
         plainBuffer.write(literal);
         final TextStyle codeStyle =
             cachedCodeSpanStyle ??
@@ -872,6 +911,7 @@ List<InlineSpan> _buildSimpleInlineChildren(
           theme,
           plainBuffer,
           walker,
+          codeTabs,
           parentIndex: i,
         );
       case StrongNode():
@@ -883,6 +923,7 @@ List<InlineSpan> _buildSimpleInlineChildren(
           theme,
           plainBuffer,
           walker,
+          codeTabs,
           parentIndex: i,
         );
       case StrikethroughNode():
@@ -899,6 +940,7 @@ List<InlineSpan> _buildSimpleInlineChildren(
           theme,
           plainBuffer,
           walker,
+          codeTabs,
           parentIndex: i,
         );
       case HighlightNode():
@@ -910,6 +952,7 @@ List<InlineSpan> _buildSimpleInlineChildren(
           theme,
           plainBuffer,
           walker,
+          codeTabs,
           parentIndex: i,
         );
       default:
@@ -1219,13 +1262,13 @@ Widget buildFastOrRichInlineText(
         environment ?? MarkdownRenderEnvironment.resolve(context);
     final TextStyle effectiveStyle =
         effectiveStyleOverride ?? env.resolveTextStyle(baseStyle);
-    final ({InlineSpan span, String plainText}) built =
-        buildFastSimpleInlineSpan(
-          nodes,
-          effectiveStyle,
-          theme,
-          softBreakAsHardBreak: softBreakAsHardBreak,
-        );
+    final ({InlineSpan span, String plainText, Int32List? codeTabOffsets})
+    built = buildFastSimpleInlineSpan(
+      nodes,
+      effectiveStyle,
+      theme,
+      softBreakAsHardBreak: softBreakAsHardBreak,
+    );
     return FastMarkdownText(
       span: built.span,
       plainText: built.plainText,
@@ -1240,6 +1283,9 @@ Widget buildFastOrRichInlineText(
       useLeafRenderBox: true,
       chrome: chrome,
       selectionToken: selectionToken,
+      tables: built.codeTabOffsets == null
+          ? InlineRunTables.empty
+          : InlineRunTables(codeTabOffsets: built.codeTabOffsets),
     );
   }
   final Widget rich = MarkdownInlineText(
@@ -2764,12 +2810,18 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           return const TextSpan();
         }
         acc.recordText(drawn);
-        return TextSpan(
+        final TextSpan textSpan = TextSpan(
           text: drawn,
           style: _applyLinkUnderline(style, underlineLinkText),
           recognizer: linkRecognizer,
           mouseCursor: linkCursor,
         );
+        // The drawn text keeps a tab only inside a raw `<code>` or `<tt>`,
+        // which preserves it as code text.
+        if (drawn.contains('\t')) {
+          acc.tables.recordCodeTabs(textSpan);
+        }
+        return textSpan;
       case SoftBreakNode():
         final String drawn = walker.softBreak(nodes, index);
         if (drawn.isEmpty) {
@@ -2809,12 +2861,16 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           ),
           underlineLinkText,
         );
-        return TextSpan(
+        final TextSpan codeSpan = TextSpan(
           text: literal,
           style: codeStyle,
           recognizer: linkRecognizer,
           mouseCursor: linkCursor,
         );
+        if (literal.contains('\t')) {
+          acc.tables.recordCodeTabs(codeSpan);
+        }
+        return codeSpan;
       case EmphasisNode():
         return buildDecoratedChildSpan(
           node.children,

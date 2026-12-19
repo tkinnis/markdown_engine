@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:typed_data' show Int32List;
 import 'dart:ui' as ui show LineMetrics, Picture, PictureRecorder, TextBox;
 
 import 'package:flutter/foundation.dart'
@@ -4842,13 +4843,13 @@ final class _ResolvedCanvasStyles {
         final TextStyle effectiveStyle = themeOverride == null
             ? headingStyleFor(node.level)
             : env.resolveTextStyle(activeTheme.headingTextStyle(node.level));
-        final ({InlineSpan span, String plainText}) built =
-            buildFastSimpleInlineSpan(
-              node.children,
-              effectiveStyle,
-              activeTheme,
-              softBreakAsHardBreak: softBreakAsHardBreak,
-            );
+        final ({InlineSpan span, String plainText, Int32List? codeTabOffsets})
+        built = buildFastSimpleInlineSpan(
+          node.children,
+          effectiveStyle,
+          activeTheme,
+          softBreakAsHardBreak: softBreakAsHardBreak,
+        );
         final TextPainter? prevPainter = previousLayout is _CanvasHeadingLayout
             ? previousLayout.painter
             : null;
@@ -4912,14 +4913,14 @@ final class _ResolvedCanvasStyles {
             : (identical(effStyle, _quoteBodyStyle)
                   ? quoteCodeSpanStyle
                   : null);
-        final ({InlineSpan span, String plainText}) built =
-            buildFastSimpleInlineSpan(
-              node.children,
-              effStyle,
-              activeTheme,
-              cachedCodeSpanStyle: cachedCodeStyle,
-              softBreakAsHardBreak: softBreakAsHardBreak,
-            );
+        final ({InlineSpan span, String plainText, Int32List? codeTabOffsets})
+        built = buildFastSimpleInlineSpan(
+          node.children,
+          effStyle,
+          activeTheme,
+          cachedCodeSpanStyle: cachedCodeStyle,
+          softBreakAsHardBreak: softBreakAsHardBreak,
+        );
         final TextPainter? prevPainter =
             previousLayout is _CanvasParagraphLayout
             ? previousLayout.painter
@@ -5970,14 +5971,14 @@ final class _ResolvedCanvasStyles {
             debugCanvasTableSpanBuilds++;
             return true;
           }());
-          final ({InlineSpan span, String plainText}) built =
-              buildFastSimpleInlineSpan(
-                cell.children,
-                style,
-                activeTheme,
-                cachedCodeSpanStyle: codeSpanStyle,
-                softBreakAsHardBreak: softBreakAsHardBreak,
-              );
+          final ({InlineSpan span, String plainText, Int32List? codeTabOffsets})
+          built = buildFastSimpleInlineSpan(
+            cell.children,
+            style,
+            activeTheme,
+            cachedCodeSpanStyle: codeSpanStyle,
+            softBreakAsHardBreak: softBreakAsHardBreak,
+          );
           final TextPainter? cachedPainter = cached?.painter;
           final TextPainter tp;
           if (cached != null &&

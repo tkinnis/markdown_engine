@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:math' as math;
+import 'dart:typed_data' show Int32List;
 
 import 'package:flutter/foundation.dart'
     show ValueListenable, listEquals, precisionErrorTolerance;
@@ -77,7 +78,7 @@ import 'diagram_view.dart' show fencedBlockCopyText;
 import 'fast_text.dart';
 import 'find_text.dart' show findDrawingOf;
 import 'flow_padding.dart';
-import 'inline_controls.dart' show MarkdownLinkFocus;
+import 'inline_controls.dart' show InlineRunTables, MarkdownLinkFocus;
 import 'inline_renderer.dart';
 import 'link_resolver.dart' show resolveMarkdownLink;
 import 'list_bullet.dart';
@@ -4408,13 +4409,13 @@ Widget _buildHeading(
     final TextStyle effectiveStyle = env.resolveTextStyle(
       theme.headingTextStyle(node.level),
     );
-    final ({InlineSpan span, String plainText}) built =
-        buildFastSimpleInlineSpan(
-          node.children,
-          effectiveStyle,
-          theme,
-          softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
-        );
+    final ({InlineSpan span, String plainText, Int32List? codeTabOffsets})
+    built = buildFastSimpleInlineSpan(
+      node.children,
+      effectiveStyle,
+      theme,
+      softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
+    );
     headingCore = FastMarkdownText(
       span: built.span,
       plainText: built.plainText,
@@ -4429,6 +4430,9 @@ Widget _buildHeading(
       useLeafRenderBox: true,
       chrome: chrome,
       selectionToken: _selectionTokenOf(node, renderContext),
+      tables: built.codeTabOffsets == null
+          ? InlineRunTables.empty
+          : InlineRunTables(codeTabOffsets: built.codeTabOffsets),
     );
   } else {
     final Color? ruleColor = chrome.dividerColor;
@@ -5042,13 +5046,13 @@ Widget _buildBlockQuote(
       final TextStyle effectiveStyle = env.resolveTextStyle(
         quoteTheme.bodyTextStyle(),
       );
-      final ({InlineSpan span, String plainText}) built =
-          buildFastSimpleInlineSpan(
-            para.children,
-            effectiveStyle,
-            quoteTheme,
-            softBreakAsHardBreak: effectiveContext.softBreakAsHardBreak,
-          );
+      final ({InlineSpan span, String plainText, Int32List? codeTabOffsets})
+      built = buildFastSimpleInlineSpan(
+        para.children,
+        effectiveStyle,
+        quoteTheme,
+        softBreakAsHardBreak: effectiveContext.softBreakAsHardBreak,
+      );
       final Widget fastQuote = FastMarkdownText(
         span: built.span,
         plainText: built.plainText,
@@ -5062,6 +5066,9 @@ Widget _buildBlockQuote(
         selectionMouseCursor: env.selectionMouseCursor,
         chrome: quoteChrome,
         selectionToken: _selectionTokenOf(node, effectiveContext),
+        tables: built.codeTabOffsets == null
+            ? InlineRunTables.empty
+            : InlineRunTables(codeTabOffsets: built.codeTabOffsets),
       );
       if (effectiveContext.nestedInsetMemo == null) {
         return fastQuote;
