@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:typed_data' show Int32List;
 import 'dart:ui'
     as ui
     show
@@ -69,6 +70,9 @@ import 'inline_controls.dart'
         InlineRunTables,
         InlineSemanticsNodes,
         assembleInlineSemantics,
+        contentOffsetOf,
+        contentTextOf,
+        layoutOffsetOf,
         shouldAssembleInlineSemantics;
 import 'row_repaint.dart'
     show DirectAlphabeticBaselineBox, paintInsideHorizontalScroll;
@@ -358,6 +362,26 @@ TextSpan _applyOverrideSpan(TextStyle overrideStyle, TextSpan span) {
   );
 }
 
+/// [ranges], content ranges of a leaf with tables [tables], as layout ranges:
+/// each start lands after any inserted code unit at its position and each
+/// end before one, so a range neither starts nor ends on an inserted unit.
+/// Returns [ranges] itself when the leaf holds no inserted unit.
+List<(int, int)> _layoutRangesOf(
+  InlineRunTables tables,
+  List<(int, int)> ranges,
+) {
+  if (!tables.hasInsertedUnits) {
+    return ranges;
+  }
+  return <(int, int)>[
+    for (final (int start, int end) in ranges)
+      (
+        layoutOffsetOf(tables, start, afterInserted: true),
+        layoutOffsetOf(tables, end),
+      ),
+  ];
+}
+
 /// The painted find part of [parts] that holds [offset], if any.
 (int, int, Color)? _findPartAt(List<(int, int, Color)>? parts, int offset) {
   if (parts == null) {
@@ -412,8 +436,15 @@ Color? _paintedTextColorAt(InlineSpan span, int offset) {
 
 /// Package-internal view of a render object that draws a block's text, used to
 /// paint find highlights and to map a selection onto a block's rendered text.
+///
+/// Every offset and range on this interface is a content offset: an index into
+/// [leafText], which holds no code unit the engine inserted into the leaf's
+/// layout text. The leaf converts each range to layout offsets once, inside
+/// the method that takes it.
 abstract interface class MarkdownTextLeaf {
-  /// The text of the leaf as painted, with U+FFFC for each inline widget.
+  /// The content text of the leaf: the text it paints, with U+FFFC for each
+  /// inline widget and without the code units the engine inserted (such as
+  /// the directional marks around an inline widget).
   String get leafText;
 
   /// Whether the leaf draws block content, as opposed to chrome such as a list
@@ -607,7 +638,8 @@ final class _SafeRenderParagraph extends RenderParagraph
       return;
     }
     final bool shiftsChanged = !_tables.sameShifts(value);
-    final bool controlsChanged = !_tables.sameControls(value);
+    final bool controlsChanged =
+        !_tables.sameControls(value) || !_tables.sameInserted(value);
     _tables = value;
     if (shiftsChanged) {
       _shiftedGeometry = null;
@@ -1001,8 +1033,10 @@ final class _SafeRenderParagraph extends RenderParagraph
   bool get hasHighlight => _highlightBase != null;
 
   @override
-  String get leafText =>
-      (_highlightBase ?? text).toPlainText(includeSemanticsLabels: false);
+  String get leafText => contentTextOf(
+    _tables,
+    (_highlightBase ?? text).toPlainText(includeSemanticsLabels: false),
+  );
 
   @override
   set text(InlineSpan value) {
@@ -1030,7 +1064,12 @@ final class _SafeRenderParagraph extends RenderParagraph
   ) {
     final InlineSpan base = _highlightBase ?? text;
     final ({InlineSpan span, List<(int, int, Color)> parts}) next =
-        highlightInlineSpan(base, ranges, currentIndex, paint);
+        highlightInlineSpan(
+          base,
+          _layoutRangesOf(_tables, ranges),
+          currentIndex,
+          paint,
+        );
     if (identical(next.span, base)) {
       clearHighlightRanges();
       return;
@@ -1053,13 +1092,18 @@ final class _SafeRenderParagraph extends RenderParagraph
   }
 
   @override
-  Color? debugFindTextColorAt(int offset) =>
-      _findPaint == null || _findPartAt(_findParts, offset) == null
-      ? null
-      : _paintedTextColorAt(text, offset);
+  Color? debugFindTextColorAt(int offset) {
+    final int at = layoutOffsetOf(_tables, offset, afterInserted: true);
+    return _findPaint == null || _findPartAt(_findParts, at) == null
+        ? null
+        : _paintedTextColorAt(text, at);
+  }
 
   @override
-  Color? debugFindFillAt(int offset) => _findPartAt(_findParts, offset)?.$3;
+  Color? debugFindFillAt(int offset) => _findPartAt(
+    _findParts,
+    layoutOffsetOf(_tables, offset, afterInserted: true),
+  )?.$3;
 
   @override
   Rect? textRangeRect(int start, int end) {
@@ -1067,7 +1111,10 @@ final class _SafeRenderParagraph extends RenderParagraph
       return null;
     }
     final List<ui.TextBox> boxes = getBoxesForSelection(
-      TextSelection(baseOffset: start, extentOffset: end),
+      TextSelection(
+        baseOffset: layoutOffsetOf(_tables, start, afterInserted: true),
+        extentOffset: layoutOffsetOf(_tables, end),
+      ),
     );
     return boxes.isEmpty ? null : boxes.first.toRect();
   }
@@ -5502,11 +5549,15 @@ final class RenderMarkdownParagraph extends RenderBox
       return;
     }
     final bool shiftsChanged = !_tables.sameShifts(value);
+    final bool insertedChanged = !_tables.sameInserted(value);
     _tables = value;
     if (shiftsChanged) {
       _shiftedGeometry = null;
       markNeedsPaint();
       _selectable?.didChangeLayout();
+    }
+    if (insertedChanged) {
+      markNeedsSemanticsUpdate();
     }
   }
 
@@ -5572,8 +5623,11 @@ final class RenderMarkdownParagraph extends RenderBox
   InlineSpan get paintedText => _textPainter.text!;
 
   @override
-  String get leafText => (_highlightBase ?? _textPainter.text!).toPlainText(
-    includeSemanticsLabels: false,
+  String get leafText => contentTextOf(
+    _tables,
+    (_highlightBase ?? _textPainter.text!).toPlainText(
+      includeSemanticsLabels: false,
+    ),
   );
 
   @override
@@ -5584,7 +5638,12 @@ final class RenderMarkdownParagraph extends RenderBox
   ) {
     final InlineSpan base = _highlightBase ?? _textPainter.text!;
     final ({InlineSpan span, List<(int, int, Color)> parts}) next =
-        highlightInlineSpan(base, ranges, currentIndex, paint);
+        highlightInlineSpan(
+          base,
+          _layoutRangesOf(_tables, ranges),
+          currentIndex,
+          paint,
+        );
     if (identical(next.span, base)) {
       clearHighlightRanges();
       return;
@@ -5610,13 +5669,18 @@ final class RenderMarkdownParagraph extends RenderBox
   }
 
   @override
-  Color? debugFindTextColorAt(int offset) =>
-      _findPaint == null || _findPartAt(_findParts, offset) == null
-      ? null
-      : _paintedTextColorAt(_textPainter.text!, offset);
+  Color? debugFindTextColorAt(int offset) {
+    final int at = layoutOffsetOf(_tables, offset, afterInserted: true);
+    return _findPaint == null || _findPartAt(_findParts, at) == null
+        ? null
+        : _paintedTextColorAt(_textPainter.text!, at);
+  }
 
   @override
-  Color? debugFindFillAt(int offset) => _findPartAt(_findParts, offset)?.$3;
+  Color? debugFindFillAt(int offset) => _findPartAt(
+    _findParts,
+    layoutOffsetOf(_tables, offset, afterInserted: true),
+  )?.$3;
 
   void _relayoutAfterSpanSwap() {
     _markTextLayoutChanged();
@@ -5631,15 +5695,13 @@ final class RenderMarkdownParagraph extends RenderBox
     if (!isLayoutClean) {
       _layoutFor(constraints.minWidth, constraints.maxWidth);
     }
+    final TextSelection selection = TextSelection(
+      baseOffset: layoutOffsetOf(_tables, start, afterInserted: true),
+      extentOffset: layoutOffsetOf(_tables, end),
+    );
     final List<ui.TextBox> boxes = _tables.shiftedRuns.isEmpty
-        ? _textPainter.getBoxesForSelection(
-            TextSelection(baseOffset: start, extentOffset: end),
-          )
-        : shiftBoxes(
-            textLayout,
-            TextSelection(baseOffset: start, extentOffset: end),
-            _tables.shiftedRuns,
-          );
+        ? _textPainter.getBoxesForSelection(selection)
+        : shiftBoxes(textLayout, selection, _tables.shiftedRuns);
     return boxes.isEmpty
         ? null
         : boxes.first.toRect().shift(Offset(_padLeft, _padTop));
@@ -6235,7 +6297,7 @@ final class RenderMarkdownParagraph extends RenderBox
   void describeSemanticsConfiguration(SemanticsConfiguration config) {
     super.describeSemanticsConfiguration(config);
     config
-      ..attributedLabel = AttributedString(_plainText)
+      ..attributedLabel = AttributedString(contentTextOf(_tables, _plainText))
       ..textDirection = textDirection;
   }
 
@@ -6343,8 +6405,11 @@ final class _MarkdownTextSelectable extends ChangeNotifier
   @override
   SelectionGeometry get value => _geometry;
 
+  /// The length of the leaf's content text: its layout text less the code
+  /// units the engine inserted.
   @override
-  int get contentLength => _box._plainText.length;
+  int get contentLength =>
+      contentOffsetOf(_box._tables, _box._plainText.length);
 
   @override
   Size get size => _box.hasSize ? _box.size : Size.zero;
@@ -6646,15 +6711,40 @@ final class _MarkdownTextSelectable extends ChangeNotifier
     final String text = _box._plainText;
     final int a = math.min(_start!, _end!).clamp(0, text.length);
     final int b = math.max(_start!, _end!).clamp(0, text.length);
-    return SelectedContent(plainText: text.substring(a, b));
+    final Int32List? inserted = _box._tables.insertedOffsets;
+    if (inserted == null) {
+      return SelectedContent(plainText: text.substring(a, b));
+    }
+    // The selected layout slice with the inserted units inside it dropped.
+    final StringBuffer out = StringBuffer();
+    int from = a;
+    for (int i = 0; i < inserted.length; i++) {
+      final int at = inserted[i];
+      if (at < a) {
+        continue;
+      }
+      if (at >= b) {
+        break;
+      }
+      out.write(text.substring(from, at));
+      from = at + 1;
+    }
+    out.write(text.substring(from, b));
+    return SelectedContent(plainText: out.toString());
   }
 
+  /// The selection in content offsets: the layout endpoints with the
+  /// inserted code units before each one left out.
   @override
   SelectedContentRange? getSelection() {
     if (!hasSelection) {
       return null;
     }
-    return SelectedContentRange(startOffset: _start!, endOffset: _end!);
+    final InlineRunTables tables = _box._tables;
+    return SelectedContentRange(
+      startOffset: contentOffsetOf(tables, _start!),
+      endOffset: contentOffsetOf(tables, _end!),
+    );
   }
 
   @override

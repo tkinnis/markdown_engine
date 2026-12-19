@@ -169,40 +169,36 @@ void main() {
       expect(b.toRendered(1, 1, isEnd: true), 5);
     });
 
-    // Mutation: omit symmetric directional-mark flanking absorption in
-    // `alignLeavesToRenderedText`, or consume marks greedily across adjacent
-    // placeholders so `'مرجع\u200F\uFFFC\u200F\u200F\uFFFC\u200F.'` returns null.
-    test('absorbs symmetric directional flanks around single and adjacent placeholders while keeping unpaired marks', () {
+    // Mutation: absorb a directional mark on each side of a placeholder into
+    // its wildcard run, so the typed pair around `[1]` places against text
+    // that holds no mark.
+    test('places content text around placeholders and keeps every '
+        'directional mark as a character', () {
       const String rlm = '\u200F';
       const String lrm = '\u200E';
       const String ph = markdownPlaceholderCharacter;
 
       final RenderedAlignment singleRtl = alignLeavesToRenderedText(
         'نص عربي مع مرجع[1].',
-        <String>['نص عربي مع مرجع$rlm$ph$rlm.'],
+        <String>['نص عربي مع مرجع$ph.'],
       )!;
-      expect(singleRtl.toLeafRanges(0, 18, 19), <(int, int)>[(18, 19)]);
+      expect(singleRtl.toLeafRanges(0, 18, 19), <(int, int)>[(16, 17)]);
       expect(singleRtl.toRendered(0, 15, isEnd: false), 15);
-      expect(singleRtl.toRendered(0, 18, isEnd: true), 18);
+      expect(singleRtl.toRendered(0, 16, isEnd: true), 18);
 
       final RenderedAlignment adjacentRtl = alignLeavesToRenderedText(
         'مرجع[1][2].',
-        <String>['مرجع$rlm$ph$rlm$rlm$ph$rlm.'],
+        <String>['مرجع$ph$ph.'],
       )!;
       expect(adjacentRtl.toLeafRanges(0, 0, 4), <(int, int)>[(0, 4)]);
       expect(adjacentRtl.toLeafRanges(0, 4, 10), isEmpty);
-      expect(adjacentRtl.toLeafRanges(0, 10, 11), <(int, int)>[(10, 11)]);
+      expect(adjacentRtl.toLeafRanges(0, 10, 11), <(int, int)>[(6, 7)]);
       expect(adjacentRtl.toRendered(0, 4, isEnd: false), 4);
-      expect(adjacentRtl.toRendered(0, 10, isEnd: true), 10);
+      expect(adjacentRtl.toRendered(0, 6, isEnd: true), 10);
 
-      final RenderedAlignment singleLtrInRtl = alignLeavesToRenderedText(
-        'Definition body indented from the right edge[1].',
-        <String>['Definition body indented from the right edge$lrm$ph$lrm.'],
-      )!;
-      expect(singleLtrInRtl.toLeafRanges(0, 47, 48), <(int, int)>[(47, 48)]);
-
-      // An unpaired user-authored directional mark before an unflanked
-      // placeholder stays part of the text piece.
+      // A mark the author typed is a character of the content text: it
+      // places against the same character in the rendered text, and nowhere
+      // else.
       final RenderedAlignment? unpairedMatch = alignLeavesToRenderedText(
         'abc${rlm}def',
         <String>['abc$rlm${ph}def'],
@@ -212,11 +208,20 @@ void main() {
         alignLeavesToRenderedText('abcdef', <String>['abc$rlm${ph}def']),
         isNull,
       );
-      final RenderedAlignment? mismatchedFlank = alignLeavesToRenderedText(
-        'abc[1]def',
-        <String>['abc$rlm$ph${lrm}def'],
+      final RenderedAlignment typedPair = alignLeavesToRenderedText(
+        'abc$rlm[1]${rlm}def',
+        <String>['abc$rlm$ph${rlm}def'],
+      )!;
+      expect(typedPair.toLeafRanges(0, 3, 4), <(int, int)>[(3, 4)]);
+      expect(typedPair.toLeafRanges(0, 7, 8), <(int, int)>[(5, 6)]);
+      expect(
+        alignLeavesToRenderedText('abc[1]def', <String>['abc$rlm$ph${rlm}def']),
+        isNull,
       );
-      expect(mismatchedFlank, isNull);
+      expect(
+        alignLeavesToRenderedText('abc[1]def', <String>['abc$rlm$ph${lrm}def']),
+        isNull,
+      );
     });
   });
 
@@ -240,7 +245,6 @@ void main() {
           ' ',
           '\n',
         ];
-        const List<String> flanks = <String>['', '\u200E', '\u200F'];
         int nonNullTrials = 0;
 
         for (int trial = 0; trial < 2000; trial++) {
@@ -266,11 +270,7 @@ void main() {
                   leafStartedPh = true;
                 }
                 leafEndedPh = true;
-                final String flank = flanks[rng.nextInt(flanks.length)];
-                leafBuf
-                  ..write(flank)
-                  ..write(ph)
-                  ..write(flank);
+                leafBuf.write(ph);
                 slots.add(const PlaceholderSlot(AtomKind.none, <LeafPiece>[]));
                 if (rng.nextBool()) {
                   renderedBuf.write(vocab[rng.nextInt(vocab.length)]);

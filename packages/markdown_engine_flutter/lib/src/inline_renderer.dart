@@ -46,12 +46,11 @@ import 'inline_controls.dart'
         InlineControlFocusState,
         InlineControlKind,
         InlineControlScope,
-        InlineRunControl,
         InlineRunTables,
+        InlineRunTablesBuilder,
         MarkdownLinkFocus;
 import 'link_resolver.dart';
 import 'rendered_alignment.dart' show MarkdownAtomKey;
-import 'shifted_runs.dart' show ShiftedRun;
 import 'theme.dart';
 
 /// Package-internal keyboard- and pointer-accessible interactive wrapper used
@@ -1426,26 +1425,6 @@ final class _DeferredFlank {
   int after = 0;
 }
 
-final class _PendingInlineControl {
-  const _PendingInlineControl({
-    required this.id,
-    required this.key,
-    required this.kind,
-    this.onActivate,
-    this.semanticsLabel,
-    this.tooltip,
-    this.anchorSlugs = const <String>[],
-  });
-
-  final String id;
-  final String key;
-  final InlineControlKind kind;
-  final VoidCallback? onActivate;
-  final String? semanticsLabel;
-  final String? tooltip;
-  final List<String> anchorSlugs;
-}
-
 final class _InlineBuildAccumulator {
   _InlineBuildAccumulator(this.env, this.walker);
 
@@ -1473,20 +1452,9 @@ final class _InlineBuildAccumulator {
   /// not yet known; every atom after that one waits too.
   int _awaitingAfter = 0;
 
-  /// Vertical shift definitions keyed by container [InlineSpan] identity,
-  /// resolved into disjoint UTF-16 [ShiftedRun] intervals by [resolveTables]
-  /// after [finish] inserts any deferred bidi flank marks.
-  Map<InlineSpan, ({double factor, double baseFontSize})>? _pendingShifts;
-
-  /// Pending inline controls keyed by [InlineSpan] identity, resolved into
-  /// UTF-16 [InlineRunControl] ranges by [resolveTables] after [finish].
-  Map<InlineSpan, List<_PendingInlineControl>>? _pendingControls;
-  int _controlOrdinal = 0;
-
-  /// The placeholders of the engine's held-back cards drawn as the outermost
-  /// widget of a live link, by identity; [resolveTables] splits a link
-  /// control around each one.
-  Set<InlineSpan>? _heldBackCards;
+  /// The tables of the run being built: its shifts, controls and inserted
+  /// code units.
+  final InlineRunTablesBuilder tables = InlineRunTablesBuilder();
 
   /// The direction the paragraph is laid out in: +1 or -1.
   int get laidOutDirection => env.textDirection == TextDirection.rtl ? -1 : 1;
@@ -1524,323 +1492,6 @@ final class _InlineBuildAccumulator {
     if (firstStrongLetter == 0) {
       firstStrongLetter = child.firstStrongLetter;
     }
-  }
-
-  /// Associates a vertical shift `(factor, baseFontSize)` with [span] by
-  /// object identity for post-[finish] resolution in [resolveTables].
-  void recordShift(
-    InlineSpan span, {
-    required double factor,
-    required double baseFontSize,
-  }) {
-    final Map<InlineSpan, ({double factor, double baseFontSize})> shifts =
-        _pendingShifts ??=
-            Map<InlineSpan, ({double factor, double baseFontSize})>.identity();
-    shifts[span] = (factor: factor, baseFontSize: baseFontSize);
-  }
-
-  /// Whether any pending inline controls have been recorded on this
-  /// accumulator.
-  bool get hasPendingControls =>
-      _pendingControls != null && _pendingControls!.isNotEmpty;
-
-  /// Associates an inline control with [span] by object identity for
-  /// post-[finish] resolution in [resolveTables].
-  void recordControl(
-    InlineSpan span, {
-    required InlineControlKind kind,
-    required String key,
-    VoidCallback? onActivate,
-    String? semanticsLabel,
-    String? tooltip,
-    List<String> anchorSlugs = const <String>[],
-  }) {
-    final String id = '${kind.name}:$key:${_controlOrdinal++}';
-    final Map<InlineSpan, List<_PendingInlineControl>> controls =
-        _pendingControls ??=
-            Map<InlineSpan, List<_PendingInlineControl>>.identity();
-    controls
-        .putIfAbsent(span, () => <_PendingInlineControl>[])
-        .add(
-          _PendingInlineControl(
-            id: id,
-            key: key,
-            kind: kind,
-            onActivate: onActivate,
-            semanticsLabel: semanticsLabel,
-            tooltip: tooltip,
-            anchorSlugs: anchorSlugs,
-          ),
-        );
-  }
-
-  /// Marks [card], the placeholder of the engine's held-back card that is
-  /// the outermost widget of a live link, so [resolveTables] splits the
-  /// link's control around it: the card keeps a Tab stop of its own between
-  /// the link's pieces.
-  void recordHeldBackCard(InlineSpan card) {
-    (_heldBackCards ??= Set<InlineSpan>.identity()).add(card);
-  }
-
-  /// Hoists pending inline controls from [child] into this accumulator, with
-  /// fresh ordinals, when an empty inline box omits its wrapper widget and
-  /// returns [child]'s spans directly into the parent run.
-  ///
-  /// [child] holds no held-back card mark: a card stands for an image, and an
-  /// image either draws an inline box, so the box around it is not empty, or
-  /// floats, which keeps the box's wrapper too.
-  void adoptPendingControls(_InlineBuildAccumulator child) {
-    assert(
-      child._heldBackCards == null,
-      'An inline box holding an image always keeps its wrapper.',
-    );
-    final Map<InlineSpan, List<_PendingInlineControl>>? source =
-        child._pendingControls;
-    if (source == null || source.isEmpty) {
-      return;
-    }
-    for (final MapEntry<InlineSpan, List<_PendingInlineControl>> entry
-        in source.entries) {
-      for (final _PendingInlineControl pending in entry.value) {
-        recordControl(
-          entry.key,
-          kind: pending.kind,
-          key: pending.key,
-          onActivate: pending.onActivate,
-          semanticsLabel: pending.semanticsLabel,
-          tooltip: pending.tooltip,
-          anchorSlugs: pending.anchorSlugs,
-        );
-      }
-    }
-  }
-
-  /// Resolves recorded shifts and inline controls against [root] in UTF-16
-  /// layout order after [finish] has inserted any deferred bidi flank marks.
-  ///
-  /// Nested shifts are flattened into disjoint, sorted [ShiftedRun] intervals
-  /// accumulating outer and inner `(factor, baseFontSize)` terms. A link
-  /// control is split around each footnote reference control and held-back
-  /// card inside its range ([_splitLinkControls]).
-  InlineRunTables resolveTables(InlineSpan root) {
-    final Map<InlineSpan, ({double factor, double baseFontSize})>? shifts =
-        _pendingShifts;
-    final Map<InlineSpan, List<_PendingInlineControl>>? pendingControls =
-        _pendingControls;
-    final bool hasShifts = shifts != null && shifts.isNotEmpty;
-    final bool hasControls =
-        pendingControls != null && pendingControls.isNotEmpty;
-    if (!hasShifts && !hasControls) {
-      return InlineRunTables.empty;
-    }
-    final List<ShiftedRun> shiftedRuns = <ShiftedRun>[];
-    final List<InlineRunControl> controls = <InlineRunControl>[];
-    // The key of each entry of [controls], at the same index.
-    final List<String> controlKeys = <String>[];
-    final Set<InlineSpan>? heldBackCards = _heldBackCards;
-    List<int>? cardOffsets;
-    bool hasLink = false;
-    bool hasFootnoteRef = false;
-    final List<({double factor, double baseFontSize})> stack =
-        <({double factor, double baseFontSize})>[];
-    int offset = 0;
-    int runStart = 0;
-
-    void flush(int end) {
-      if (stack.isEmpty || end <= runStart) {
-        return;
-      }
-      final ({double factor, double baseFontSize}) outer = stack.first;
-      final List<(double factor, double baseFontSize)>? extra = stack.length > 1
-          ? List<(double, double)>.unmodifiable(<(double, double)>[
-              for (int i = 1; i < stack.length; i++)
-                (stack[i].factor, stack[i].baseFontSize),
-            ])
-          : null;
-      shiftedRuns.add(
-        ShiftedRun(
-          start: runStart,
-          end: end,
-          factor: outer.factor,
-          baseFontSize: outer.baseFontSize,
-          extraTerms: extra,
-        ),
-      );
-    }
-
-    void visit(InlineSpan span) {
-      final ({double factor, double baseFontSize})? shift = shifts?[span];
-      if (shift != null) {
-        flush(offset);
-        stack.add(shift);
-        runStart = offset;
-      }
-      final List<_PendingInlineControl>? spanControls = pendingControls?[span];
-      final int controlStart = offset;
-      final int controlFirstIndex = controls.length;
-      if (spanControls != null) {
-        for (int i = 0; i < spanControls.length; i++) {
-          final _PendingInlineControl pending = spanControls[i];
-          hasLink |= pending.kind == InlineControlKind.link;
-          hasFootnoteRef |= pending.kind == InlineControlKind.footnoteRef;
-          controlKeys.add(pending.key);
-          controls.add(
-            InlineRunControl(
-              id: pending.id,
-              start: controlStart,
-              end: controlStart,
-              kind: pending.kind,
-              onActivate: pending.onActivate,
-              semanticsLabel: pending.semanticsLabel,
-              tooltip: pending.tooltip,
-              anchorSlugs: pending.anchorSlugs,
-            ),
-          );
-        }
-      }
-      if (span is TextSpan) {
-        final String? text = span.text;
-        if (text != null) {
-          offset += text.length;
-        }
-        final List<InlineSpan>? children = span.children;
-        if (children != null) {
-          for (int i = 0; i < children.length; i++) {
-            visit(children[i]);
-          }
-        }
-      } else if (span is PlaceholderSpan) {
-        if (heldBackCards != null && heldBackCards.contains(span)) {
-          (cardOffsets ??= <int>[]).add(offset);
-        }
-        offset += 1;
-      }
-      if (spanControls != null && offset != controlStart) {
-        for (int i = 0; i < spanControls.length; i++) {
-          final _PendingInlineControl pending = spanControls[i];
-          controls[controlFirstIndex + i] = InlineRunControl(
-            id: pending.id,
-            start: controlStart,
-            end: offset,
-            kind: pending.kind,
-            onActivate: pending.onActivate,
-            semanticsLabel: pending.semanticsLabel,
-            tooltip: pending.tooltip,
-            anchorSlugs: pending.anchorSlugs,
-          );
-        }
-      }
-      if (shift != null) {
-        flush(offset);
-        stack.removeLast();
-        runStart = offset;
-      }
-    }
-
-    visit(root);
-    if (shiftedRuns.isEmpty && controls.isEmpty) {
-      return InlineRunTables.empty;
-    }
-    final List<InlineRunControl> resolved =
-        hasLink && (hasFootnoteRef || cardOffsets != null)
-        ? _splitLinkControls(
-            controls,
-            controlKeys,
-            cardOffsets ?? const <int>[],
-          )
-        : controls;
-    return InlineRunTables(
-      shiftedRuns: shiftedRuns.isEmpty
-          ? const <ShiftedRun>[]
-          : List<ShiftedRun>.unmodifiable(shiftedRuns),
-      controls: resolved.isEmpty
-          ? const <InlineRunControl>[]
-          : List<InlineRunControl>.unmodifiable(resolved),
-    );
-  }
-
-  /// Splits each [InlineControlKind.link] control of [controls] around the
-  /// footnote reference controls and the held-back cards (one code unit at
-  /// each of [cardOffsets]) inside its range, as a browser's parser splits a
-  /// link at a nested one: the reference or card keeps its own stop and node,
-  /// and the link's text on each side of it is one link control, with the
-  /// link's activation and a fresh id from [keys], the key of each entry of
-  /// [controls]. An empty piece is dropped.
-  ///
-  /// Returns [controls] itself when no link holds either, and otherwise the
-  /// controls in layout order: by start, an enclosing control before the
-  /// controls inside it.
-  List<InlineRunControl> _splitLinkControls(
-    List<InlineRunControl> controls,
-    List<String> keys,
-    List<int> cardOffsets,
-  ) {
-    List<InlineRunControl>? out;
-    for (int i = 0; i < controls.length; i++) {
-      final InlineRunControl control = controls[i];
-      if (control.kind != InlineControlKind.link) {
-        out?.add(control);
-        continue;
-      }
-      final List<(int start, int end)> cuts = <(int, int)>[
-        for (final InlineRunControl inner in controls)
-          if (inner.kind == InlineControlKind.footnoteRef &&
-              inner.end > inner.start &&
-              inner.start >= control.start &&
-              inner.end <= control.end)
-            (inner.start, inner.end),
-        for (final int card in cardOffsets)
-          if (card >= control.start && card < control.end) (card, card + 1),
-      ];
-      if (cuts.isEmpty) {
-        out?.add(control);
-        continue;
-      }
-      cuts.sort(((int, int) a, (int, int) b) => a.$1.compareTo(b.$1));
-      final List<InlineRunControl> split = out ??= controls.sublist(0, i);
-      void addPiece(int start, int end) {
-        if (end <= start) {
-          return;
-        }
-        split.add(
-          InlineRunControl(
-            id:
-                '${InlineControlKind.link.name}:${keys[i]}:'
-                '${_controlOrdinal++}',
-            start: start,
-            end: end,
-            kind: InlineControlKind.link,
-            onActivate: control.onActivate,
-          ),
-        );
-      }
-
-      int pieceStart = control.start;
-      for (final (int start, int end) in cuts) {
-        addPiece(pieceStart, start);
-        if (end > pieceStart) {
-          pieceStart = end;
-        }
-      }
-      addPiece(pieceStart, control.end);
-    }
-    if (out == null) {
-      return controls;
-    }
-    final List<int> order = List<int>.generate(out.length, (int i) => i);
-    final List<InlineRunControl> pieces = out;
-    order.sort((int a, int b) {
-      final InlineRunControl x = pieces[a];
-      final InlineRunControl y = pieces[b];
-      if (x.start != y.start) {
-        return x.start.compareTo(y.start);
-      }
-      if (x.end != y.end) {
-        return y.end.compareTo(x.end);
-      }
-      return a.compareTo(b);
-    });
-    return <InlineRunControl>[for (final int i in order) pieces[i]];
   }
 
   /// Holds [atom] in a span whose flank [finish] settles, with [before] as
@@ -1884,10 +1535,10 @@ final class _InlineBuildAccumulator {
       final int after = flank.after != 0 ? flank.after : paragraph;
       final int direction = before == after ? before : paragraph;
       if (direction != laidOut) {
-        final TextSpan mark = _flankMark(direction);
+        final int mark = direction < 0 ? 0x200F : 0x200E;
         flank.children
-          ..insert(0, mark)
-          ..add(mark);
+          ..insert(0, tables.insertUnit(mark))
+          ..add(tables.insertUnit(mark));
       }
     }
   }
@@ -1983,12 +1634,6 @@ int _firstStrongLetterIn(String text) {
   }
   return 0;
 }
-
-/// The mark that gives an atom [direction]: U+200F for right to left,
-/// U+200E for left to right.
-TextSpan _flankMark(int direction) => direction < 0
-    ? const TextSpan(text: '\u200F')
-    : const TextSpan(text: '\u200E');
 
 /// [span], an atom the layout holds as one neutral U+FFFC, flanked so it
 /// lands where GitHub draws it.
@@ -2503,7 +2148,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       style: effectiveStyle,
       children: effectiveSpans,
     );
-    final InlineRunTables tables = acc.resolveTables(baseSpan);
+    final InlineRunTables tables = acc.tables.resolve(baseSpan);
     final Widget built;
     if (!acc.hasWidgetSpan &&
         tables.controls.isEmpty &&
@@ -2917,7 +2562,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
               // distinguishes multiple empty anchor markers in one paragraph.
               // ignore: prefer_const_constructors
               final TextSpan marker = TextSpan(children: const <InlineSpan>[]);
-              acc.recordControl(
+              acc.tables.recordControl(
                 marker,
                 kind: InlineControlKind.anchor,
                 key: anchorId,
@@ -3493,7 +3138,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           style: kbdStyle,
           children: kbdChildren,
         );
-        final InlineRunTables kbdTables = childAcc.resolveTables(kbdSpan);
+        final InlineRunTables kbdTables = childAcc.tables.resolve(kbdSpan);
         final Widget keycap = Semantics(
           key: isLink ? null : atomKey,
           label: 'Key ${node.toPlainText()}',
@@ -3520,7 +3165,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
                 ),
               ),
             ),
-            child: kbdTables.isEmpty
+            child: kbdTables.isEmpty && !kbdTables.hasInsertedUnits
                 ? MarkdownRichText.rich(kbdSpan)
                 : _buildRichWithControls(kbdSpan, kbdTables),
           ),
@@ -3579,7 +3224,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
             style: node.children.isEmpty ? null : style,
             children: anchorChildren,
           );
-          acc.recordControl(
+          acc.tables.recordControl(
             anchorSpan,
             kind: InlineControlKind.anchor,
             key: slugs.first,
@@ -3663,7 +3308,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           : TextSpan(style: scriptStyle, children: built.spans);
     }
     final TextSpan span = TextSpan(style: scriptStyle, children: built.spans);
-    acc.recordShift(
+    acc.tables.recordShift(
       span,
       factor: isSuperscript
           ? -chrome.superscriptOffsetFactor
@@ -3741,7 +3386,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       if (belowDepthBound &&
           title.isNotEmpty &&
           (built.drewContent || acc.hasFloatedMedia != hadFloatedMedia)) {
-        acc.recordControl(
+        acc.tables.recordControl(
           span,
           kind: InlineControlKind.abbr,
           key: title,
@@ -3771,11 +3416,11 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           acc: childAcc,
         );
     if (!built.drewContent && !childAcc.hasFloatedMedia) {
-      if (childAcc.hasWidgetSpan || childAcc.hasPendingControls) {
+      if (childAcc.hasWidgetSpan || childAcc.tables.hasPendingControls) {
         if (childAcc.hasWidgetSpan) {
           acc.hasWidgetSpan = true;
         }
-        acc.adoptPendingControls(childAcc);
+        acc.tables.adoptPendingControls(childAcc.tables);
         return TextSpan(children: built.spans);
       }
       return const TextSpan();
@@ -3790,8 +3435,9 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       style: abbrStyle,
       children: built.spans,
     );
-    final InlineRunTables labelTables = childAcc.resolveTables(labelSpan);
-    final Widget labelWidget = labelTables.isEmpty
+    final InlineRunTables labelTables = childAcc.tables.resolve(labelSpan);
+    final Widget labelWidget =
+        labelTables.isEmpty && !labelTables.hasInsertedUnits
         ? MarkdownRichText.rich(labelSpan)
         : _buildRichWithControls(labelSpan, labelTables);
     final Widget builtWidget = builder(
@@ -3858,7 +3504,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         // prefix link anchor at its exact UTF-16 offset.
         // ignore: prefer_const_constructors
         final TextSpan marker = TextSpan(children: const <InlineSpan>[]);
-        acc.recordControl(
+        acc.tables.recordControl(
           marker,
           kind: InlineControlKind.anchor,
           key: anchorSlugs.first,
@@ -3988,7 +3634,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         onTap != null &&
         _drawnLinkContentOf(linkChildren) == _DrawnLinkContent.more;
     if (link.inTextRun) {
-      acc.recordControl(
+      acc.tables.recordControl(
         linkSpan,
         kind: InlineControlKind.link,
         key: linkKey,
@@ -4062,14 +3708,14 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
             )
           : null;
       if (number != null) {
-        acc.recordShift(
+        acc.tables.recordShift(
           number,
           factor: -chrome.superscriptOffsetFactor,
           baseFontSize: noteSize,
         );
       }
       final TextSpan link = TextSpan(children: <InlineSpan>[arrow, ?number]);
-      acc.recordControl(
+      acc.tables.recordControl(
         link,
         kind: InlineControlKind.backLink,
         key: '${run.label}:$occurrence',
@@ -4127,12 +3773,12 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       recognizer: recognizer,
       mouseCursor: SystemMouseCursors.click,
     );
-    acc.recordShift(
+    acc.tables.recordShift(
       span,
       factor: -chrome.footnoteRefOffsetFactor,
       baseFontSize: baseSize,
     );
-    acc.recordControl(
+    acc.tables.recordControl(
       span,
       kind: InlineControlKind.footnoteRef,
       key: refAnchorId,
@@ -4220,7 +3866,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           remoteImagesApproved: widget.remoteImagesApproved,
           textStyle: style,
         )) {
-      acc.recordHeldBackCard(span);
+      acc.tables.recordHeldBackCard(span);
     }
     return _flankVisibleWidgetSpan(span, acc);
   }

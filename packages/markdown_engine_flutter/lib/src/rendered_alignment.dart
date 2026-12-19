@@ -161,9 +161,8 @@ final class PlacedPiece {
 
   /// Maps content [offset] in this leaf to its UTF-16 rendered offset.
   ///
-  /// An offset inside a placeholder run (or its absorbed directional flanks)
-  /// maps to the start of that run when [isEnd] is `false`, and to its end
-  /// when [isEnd] is `true`.
+  /// An offset inside a placeholder run maps to the start of that run when
+  /// [isEnd] is `false`, and to its end when [isEnd] is `true`.
   int toRendered(int offset, {required bool isEnd}) {
     int flat = 0;
     for (int i = 0; i < _subPieces.length; i++) {
@@ -363,19 +362,12 @@ _ParsedLeaf _parseLeafContent(String text) {
       }
       break;
     }
-    final bool hasFlank =
-        ph > start &&
-        ph + 1 < text.length &&
-        (text.codeUnitAt(ph - 1) == 0x200F ||
-            text.codeUnitAt(ph - 1) == 0x200E) &&
-        text.codeUnitAt(ph - 1) == text.codeUnitAt(ph + 1);
-    final int pieceEnd = hasFlank ? ph - 1 : ph;
-    if (pieceEnd > start) {
-      items.add((start, pieceEnd));
+    if (ph > start) {
+      items.add((start, ph));
     }
     items.add((-1, placeholderCount));
     placeholderCount++;
-    start = hasFlank ? ph + 2 : ph + 1;
+    start = ph + 1;
   }
   return _ParsedLeaf(items, placeholderCount);
 }
@@ -1165,10 +1157,10 @@ List<PlaceholderSlot> _placeholderSlotsForFlatLeaf(String text) {
 ///
 /// Both a leftmost and a rightmost greedy placement are computed; they agree
 /// exactly when no other placement exists, so a leaf is never mapped to text
-/// that merely equals its own. A placeholder flanked symmetrically by matching
-/// directional marks (`U+200E` or `U+200F`) absorbs that flanking pair as part
-/// of its wildcard run, while unpaired marks remain literal leaf text. Returns
-/// `null` when a piece is missing or the placement is ambiguous.
+/// that merely equals its own. Each of [leafTexts] is a leaf's content text,
+/// which holds no code unit the engine inserted, so a directional mark in it
+/// is one the author typed and places as literal text. Returns `null` when a
+/// piece is missing or the placement is ambiguous.
 RenderedAlignment? alignLeavesToRenderedText(
   String rendered,
   List<String> leafTexts,

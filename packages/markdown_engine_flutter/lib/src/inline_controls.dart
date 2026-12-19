@@ -1,4 +1,5 @@
 import 'dart:math' as math;
+import 'dart:typed_data' show Int32List;
 import 'dart:ui' as ui show StringAttribute, TextBox;
 
 import 'package:flutter/foundation.dart'
@@ -32,8 +33,10 @@ import 'package:flutter/painting.dart'
         EdgeInsets,
         EdgeInsetsGeometry,
         MatrixUtils,
+        PlaceholderSpan,
         Radius,
         TextAlign,
+        TextSpan,
         TextStyle,
         positionDependentBox;
 import 'package:flutter/rendering.dart'
@@ -117,9 +120,13 @@ bool debugForceAssembleInlineSemantics = false;
 
 /// Package-internal routing predicate returning `true` when
 /// `_SafeRenderParagraph` should assemble semantics through
-/// [assembleInlineSemantics] rather than delegating to `RenderParagraph`.
+/// [assembleInlineSemantics] rather than delegating to `RenderParagraph`:
+/// when the run holds a control with a node of its own or a code unit the
+/// engine inserted, which `RenderParagraph` would announce.
 bool shouldAssembleInlineSemantics(InlineRunTables tables) =>
-    debugForceAssembleInlineSemantics || tables.hasSemanticControl;
+    debugForceAssembleInlineSemantics ||
+    tables.hasSemanticControl ||
+    tables.hasInsertedUnits;
 
 /// Number of inline-control focus nodes allocated in assert-enabled builds
 /// since the last [debugResetInlineControlFocusNodeCount] call.
@@ -268,18 +275,21 @@ final class InlineRunControl {
 }
 
 /// Per-paragraph metadata carrier holding layout-offset tables for vertically
-/// shifted runs and inline controls.
+/// shifted runs, inline controls and engine-inserted code units.
 @immutable
 final class InlineRunTables {
   /// Creates an [InlineRunTables] carrier.
   const InlineRunTables({
     this.shiftedRuns = const <ShiftedRun>[],
     this.controls = const <InlineRunControl>[],
+    this.insertedOffsets,
   });
 
-  const InlineRunTables._(this.shiftedRuns, this.controls);
+  const InlineRunTables._(this.shiftedRuns, this.controls)
+    : insertedOffsets = null;
 
-  /// Shared empty carrier with no shifted runs and no inline controls.
+  /// Shared empty carrier with no shifted runs, no inline controls and no
+  /// inserted units.
   static const InlineRunTables empty = InlineRunTables._(
     <ShiftedRun>[],
     <InlineRunControl>[],
@@ -291,11 +301,22 @@ final class InlineRunTables {
   /// Inline controls recorded in layout order.
   final List<InlineRunControl> controls;
 
+  /// The layout offsets of the code units the engine inserted into the run
+  /// (each written by [InlineRunTablesBuilder.insertUnit]), strictly
+  /// ascending, or `null` when nothing was inserted.
+  ///
+  /// The run's content text is its layout text with these code units
+  /// removed; [contentOffsetOf] and [layoutOffsetOf] map between the two.
+  final Int32List? insertedOffsets;
+
   /// Whether both [shiftedRuns] and [controls] are empty.
   bool get isEmpty => shiftedRuns.isEmpty && controls.isEmpty;
 
   /// Whether either [shiftedRuns] or [controls] is non-empty.
   bool get isNotEmpty => !isEmpty;
+
+  /// Whether the run holds a code unit the engine inserted.
+  bool get hasInsertedUnits => insertedOffsets != null;
 
   /// Whether [controls] contains at least one non-empty control that emits its
   /// own semantics node (excluding [InlineControlKind.anchor] markers).
@@ -335,17 +356,522 @@ final class InlineRunTables {
       identical(controls, other.controls) ||
       listEquals(controls, other.controls);
 
+  /// Returns whether [insertedOffsets] matches [other]'s [insertedOffsets].
+  bool sameInserted(InlineRunTables other) =>
+      identical(insertedOffsets, other.insertedOffsets) ||
+      listEquals(insertedOffsets, other.insertedOffsets);
+
   @override
   bool operator ==(Object other) {
     if (identical(this, other)) {
       return true;
     }
-    return other is InlineRunTables && sameShifts(other) && sameControls(other);
+    return other is InlineRunTables &&
+        sameShifts(other) &&
+        sameControls(other) &&
+        sameInserted(other);
   }
 
   @override
-  int get hashCode =>
-      Object.hash(Object.hashAll(shiftedRuns), Object.hashAll(controls));
+  int get hashCode => Object.hash(
+    Object.hashAll(shiftedRuns),
+    Object.hashAll(controls),
+    insertedOffsets == null ? null : Object.hashAll(insertedOffsets!),
+  );
+}
+
+/// The content offset of layout offset [layout] in a run with tables [t]:
+/// [layout] less the number of inserted code units before it.
+int contentOffsetOf(InlineRunTables t, int layout) {
+  final Int32List? inserted = t.insertedOffsets;
+  if (inserted == null) {
+    return layout;
+  }
+  return layout - _countBelow(inserted, layout);
+}
+
+/// The layout offset of content offset [content] in a run with tables [t].
+///
+/// Where inserted code units stand at that position, the offset lands before
+/// them, or after them when [afterInserted] is true; a leaf converts the
+/// start of a range with [afterInserted], so a range never starts on an
+/// inserted unit.
+int layoutOffsetOf(
+  InlineRunTables t,
+  int content, {
+  bool afterInserted = false,
+}) {
+  final Int32List? inserted = t.insertedOffsets;
+  if (inserted == null) {
+    return content;
+  }
+  // The number k of inserted units before the result is the one with
+  // inserted[k] - k > content (or, before them, >= content), the first unit
+  // that stands past the position.
+  int lo = 0;
+  int hi = inserted.length;
+  while (lo < hi) {
+    final int mid = (lo + hi) >> 1;
+    final int contentAt = inserted[mid] - mid;
+    if (afterInserted ? contentAt <= content : contentAt < content) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return content + lo;
+}
+
+/// The content text of a run with tables [t] and layout text [layoutText]:
+/// [layoutText] with every inserted code unit removed, or [layoutText]
+/// itself when the run holds none.
+String contentTextOf(InlineRunTables t, String layoutText) {
+  final Int32List? inserted = t.insertedOffsets;
+  if (inserted == null) {
+    return layoutText;
+  }
+  final StringBuffer out = StringBuffer();
+  int from = 0;
+  for (int i = 0; i < inserted.length; i++) {
+    final int at = inserted[i];
+    if (at >= layoutText.length) {
+      break;
+    }
+    out.write(layoutText.substring(from, at));
+    from = at + 1;
+  }
+  if (from < layoutText.length) {
+    out.write(layoutText.substring(from));
+  }
+  return out.toString();
+}
+
+/// The number of entries of [sorted] below [value].
+int _countBelow(Int32List sorted, int value) {
+  int lo = 0;
+  int hi = sorted.length;
+  while (lo < hi) {
+    final int mid = (lo + hi) >> 1;
+    if (sorted[mid] < value) {
+      lo = mid + 1;
+    } else {
+      hi = mid;
+    }
+  }
+  return lo;
+}
+
+/// Whether [codeUnit] is one the engine inserts into a run's layout text: an
+/// isolate, override or pop control, a directional mark, or the inline-block
+/// separator.
+bool _isInsertableUnit(int codeUnit) => switch (codeUnit) {
+  0x2066 || 0x2067 || 0x202D || 0x202E || 0x202C || 0x2069 => true,
+  0x200E || 0x200F || 0x0020 => true,
+  _ => false,
+};
+
+final class _PendingInlineControl {
+  const _PendingInlineControl({
+    required this.id,
+    required this.key,
+    required this.kind,
+    this.onActivate,
+    this.semanticsLabel,
+    this.tooltip,
+    this.anchorSlugs = const <String>[],
+  });
+
+  final String id;
+  final String key;
+  final InlineControlKind kind;
+  final VoidCallback? onActivate;
+  final String? semanticsLabel;
+  final String? tooltip;
+  final List<String> anchorSlugs;
+}
+
+/// Builds the [InlineRunTables] of one run while its spans are built: the
+/// vertical shifts and inline controls recorded against the spans that hold
+/// them, and the code units the engine inserts, which only [insertUnit]
+/// writes.
+///
+/// [resolve] walks the finished span tree once and turns each record into
+/// layout offsets. The records are keyed by span identity and live only in
+/// this builder, so nothing after [resolve] finds a span by identity.
+final class InlineRunTablesBuilder {
+  /// Vertical shift definitions keyed by container [InlineSpan] identity,
+  /// resolved into disjoint UTF-16 [ShiftedRun] intervals by [resolve].
+  Map<InlineSpan, ({double factor, double baseFontSize})>? _pendingShifts;
+
+  /// Pending inline controls keyed by [InlineSpan] identity, resolved into
+  /// UTF-16 [InlineRunControl] ranges by [resolve].
+  Map<InlineSpan, List<_PendingInlineControl>>? _pendingControls;
+  int _controlOrdinal = 0;
+
+  /// The placeholders of the engine's held-back cards drawn as the outermost
+  /// widget of a live link, by identity; [resolve] splits a link control
+  /// around each one.
+  Set<InlineSpan>? _heldBackCards;
+
+  /// The spans [insertUnit] wrote, by identity; [resolve] records where each
+  /// one stands.
+  Set<InlineSpan>? _insertedUnits;
+
+  /// Associates a vertical shift `(factor, baseFontSize)` with [span] by
+  /// object identity for resolution in [resolve].
+  void recordShift(
+    InlineSpan span, {
+    required double factor,
+    required double baseFontSize,
+  }) {
+    final Map<InlineSpan, ({double factor, double baseFontSize})> shifts =
+        _pendingShifts ??=
+            Map<InlineSpan, ({double factor, double baseFontSize})>.identity();
+    shifts[span] = (factor: factor, baseFontSize: baseFontSize);
+  }
+
+  /// Whether any pending inline controls have been recorded on this builder.
+  bool get hasPendingControls =>
+      _pendingControls != null && _pendingControls!.isNotEmpty;
+
+  /// Associates an inline control with [span] by object identity for
+  /// resolution in [resolve].
+  void recordControl(
+    InlineSpan span, {
+    required InlineControlKind kind,
+    required String key,
+    VoidCallback? onActivate,
+    String? semanticsLabel,
+    String? tooltip,
+    List<String> anchorSlugs = const <String>[],
+  }) {
+    final String id = '${kind.name}:$key:${_controlOrdinal++}';
+    final Map<InlineSpan, List<_PendingInlineControl>> controls =
+        _pendingControls ??=
+            Map<InlineSpan, List<_PendingInlineControl>>.identity();
+    controls
+        .putIfAbsent(span, () => <_PendingInlineControl>[])
+        .add(
+          _PendingInlineControl(
+            id: id,
+            key: key,
+            kind: kind,
+            onActivate: onActivate,
+            semanticsLabel: semanticsLabel,
+            tooltip: tooltip,
+            anchorSlugs: anchorSlugs,
+          ),
+        );
+  }
+
+  /// Marks [card], the placeholder of the engine's held-back card that is
+  /// the outermost widget of a live link, so [resolve] splits the link's
+  /// control around it: the card keeps a Tab stop of its own between the
+  /// link's pieces.
+  void recordHeldBackCard(InlineSpan card) {
+    (_heldBackCards ??= Set<InlineSpan>.identity()).add(card);
+  }
+
+  /// Returns a span of the one code unit [codeUnit], which the run's content
+  /// does not hold, for the caller to place in the run; [resolve] records
+  /// its layout offset in [InlineRunTables.insertedOffsets].
+  ///
+  /// [codeUnit] is an isolate, override or pop control, a directional mark,
+  /// or the inline-block separator. The span takes [style] (`null` inherits
+  /// the style around it) and carries no semantics label and no recognizer.
+  /// Each call returns a new span.
+  TextSpan insertUnit(int codeUnit, {TextStyle? style}) {
+    assert(
+      _isInsertableUnit(codeUnit),
+      'U+${codeUnit.toRadixString(16).toUpperCase()} is not a code unit the '
+      'engine inserts.',
+    );
+    final TextSpan unit = TextSpan(
+      text: String.fromCharCode(codeUnit),
+      style: style,
+    );
+    (_insertedUnits ??= Set<InlineSpan>.identity()).add(unit);
+    return unit;
+  }
+
+  /// Moves the pending inline controls of [child] into this builder, with
+  /// fresh ordinals, when an empty inline box omits its wrapper widget and
+  /// returns [child]'s spans directly into the parent run.
+  ///
+  /// [child] holds no held-back card mark: a card stands for an image, and an
+  /// image either draws an inline box, so the box around it is not empty, or
+  /// floats, which keeps the box's wrapper too. [child] holds no inserted
+  /// unit either: its run is adopted before it is finished, and finishing a
+  /// run is what writes the units.
+  void adoptPendingControls(InlineRunTablesBuilder child) {
+    assert(
+      child._heldBackCards == null,
+      'An inline box holding an image always keeps its wrapper.',
+    );
+    assert(
+      child._insertedUnits == null,
+      'A run is adopted before it is finished, so it holds no inserted unit.',
+    );
+    final Map<InlineSpan, List<_PendingInlineControl>>? source =
+        child._pendingControls;
+    if (source == null || source.isEmpty) {
+      return;
+    }
+    for (final MapEntry<InlineSpan, List<_PendingInlineControl>> entry
+        in source.entries) {
+      for (final _PendingInlineControl pending in entry.value) {
+        recordControl(
+          entry.key,
+          kind: pending.kind,
+          key: pending.key,
+          onActivate: pending.onActivate,
+          semanticsLabel: pending.semanticsLabel,
+          tooltip: pending.tooltip,
+          anchorSlugs: pending.anchorSlugs,
+        );
+      }
+    }
+  }
+
+  /// Resolves the recorded shifts, inline controls and inserted units
+  /// against [root], the finished span tree, in UTF-16 layout order.
+  ///
+  /// Nested shifts are flattened into disjoint, sorted [ShiftedRun] intervals
+  /// accumulating outer and inner `(factor, baseFontSize)` terms. A link
+  /// control is split around each footnote reference control and held-back
+  /// card inside its range ([_splitLinkControls]). Each inserted unit's
+  /// layout offset goes into [InlineRunTables.insertedOffsets].
+  InlineRunTables resolve(InlineSpan root) {
+    final Map<InlineSpan, ({double factor, double baseFontSize})>? shifts =
+        _pendingShifts;
+    final Map<InlineSpan, List<_PendingInlineControl>>? pendingControls =
+        _pendingControls;
+    final Set<InlineSpan>? units = _insertedUnits;
+    final bool hasShifts = shifts != null && shifts.isNotEmpty;
+    final bool hasControls =
+        pendingControls != null && pendingControls.isNotEmpty;
+    final bool hasUnits = units != null && units.isNotEmpty;
+    if (!hasShifts && !hasControls && !hasUnits) {
+      return InlineRunTables.empty;
+    }
+    final List<ShiftedRun> shiftedRuns = <ShiftedRun>[];
+    final List<InlineRunControl> controls = <InlineRunControl>[];
+    // The key of each entry of [controls], at the same index.
+    final List<String> controlKeys = <String>[];
+    final List<int> insertedOffsets = <int>[];
+    final Set<InlineSpan>? heldBackCards = _heldBackCards;
+    List<int>? cardOffsets;
+    bool hasLink = false;
+    bool hasFootnoteRef = false;
+    final List<({double factor, double baseFontSize})> stack =
+        <({double factor, double baseFontSize})>[];
+    int offset = 0;
+    int runStart = 0;
+
+    void flush(int end) {
+      if (stack.isEmpty || end <= runStart) {
+        return;
+      }
+      final ({double factor, double baseFontSize}) outer = stack.first;
+      final List<(double factor, double baseFontSize)>? extra = stack.length > 1
+          ? List<(double, double)>.unmodifiable(<(double, double)>[
+              for (int i = 1; i < stack.length; i++)
+                (stack[i].factor, stack[i].baseFontSize),
+            ])
+          : null;
+      shiftedRuns.add(
+        ShiftedRun(
+          start: runStart,
+          end: end,
+          factor: outer.factor,
+          baseFontSize: outer.baseFontSize,
+          extraTerms: extra,
+        ),
+      );
+    }
+
+    void visit(InlineSpan span) {
+      if (hasUnits && units.contains(span)) {
+        insertedOffsets.add(offset);
+        offset += 1;
+        return;
+      }
+      final ({double factor, double baseFontSize})? shift = shifts?[span];
+      if (shift != null) {
+        flush(offset);
+        stack.add(shift);
+        runStart = offset;
+      }
+      final List<_PendingInlineControl>? spanControls = pendingControls?[span];
+      final int controlStart = offset;
+      final int controlFirstIndex = controls.length;
+      if (spanControls != null) {
+        for (int i = 0; i < spanControls.length; i++) {
+          final _PendingInlineControl pending = spanControls[i];
+          hasLink |= pending.kind == InlineControlKind.link;
+          hasFootnoteRef |= pending.kind == InlineControlKind.footnoteRef;
+          controlKeys.add(pending.key);
+          controls.add(
+            InlineRunControl(
+              id: pending.id,
+              start: controlStart,
+              end: controlStart,
+              kind: pending.kind,
+              onActivate: pending.onActivate,
+              semanticsLabel: pending.semanticsLabel,
+              tooltip: pending.tooltip,
+              anchorSlugs: pending.anchorSlugs,
+            ),
+          );
+        }
+      }
+      if (span is TextSpan) {
+        final String? text = span.text;
+        if (text != null) {
+          offset += text.length;
+        }
+        final List<InlineSpan>? children = span.children;
+        if (children != null) {
+          for (int i = 0; i < children.length; i++) {
+            visit(children[i]);
+          }
+        }
+      } else if (span is PlaceholderSpan) {
+        if (heldBackCards != null && heldBackCards.contains(span)) {
+          (cardOffsets ??= <int>[]).add(offset);
+        }
+        offset += 1;
+      }
+      if (spanControls != null && offset != controlStart) {
+        for (int i = 0; i < spanControls.length; i++) {
+          final _PendingInlineControl pending = spanControls[i];
+          controls[controlFirstIndex + i] = InlineRunControl(
+            id: pending.id,
+            start: controlStart,
+            end: offset,
+            kind: pending.kind,
+            onActivate: pending.onActivate,
+            semanticsLabel: pending.semanticsLabel,
+            tooltip: pending.tooltip,
+            anchorSlugs: pending.anchorSlugs,
+          );
+        }
+      }
+      if (shift != null) {
+        flush(offset);
+        stack.removeLast();
+        runStart = offset;
+      }
+    }
+
+    visit(root);
+    if (shiftedRuns.isEmpty && controls.isEmpty && insertedOffsets.isEmpty) {
+      return InlineRunTables.empty;
+    }
+    final List<InlineRunControl> resolved =
+        hasLink && (hasFootnoteRef || cardOffsets != null)
+        ? _splitLinkControls(
+            controls,
+            controlKeys,
+            cardOffsets ?? const <int>[],
+          )
+        : controls;
+    return InlineRunTables(
+      shiftedRuns: shiftedRuns.isEmpty
+          ? const <ShiftedRun>[]
+          : List<ShiftedRun>.unmodifiable(shiftedRuns),
+      controls: resolved.isEmpty
+          ? const <InlineRunControl>[]
+          : List<InlineRunControl>.unmodifiable(resolved),
+      insertedOffsets: insertedOffsets.isEmpty
+          ? null
+          : Int32List.fromList(insertedOffsets),
+    );
+  }
+
+  /// Splits each [InlineControlKind.link] control of [controls] around the
+  /// footnote reference controls and the held-back cards (one code unit at
+  /// each of [cardOffsets]) inside its range, as a browser's parser splits a
+  /// link at a nested one: the reference or card keeps its own stop and node,
+  /// and the link's text on each side of it is one link control, with the
+  /// link's activation and a fresh id from [keys], the key of each entry of
+  /// [controls]. An empty piece is dropped.
+  ///
+  /// Returns [controls] itself when no link holds either, and otherwise the
+  /// controls in layout order: by start, an enclosing control before the
+  /// controls inside it.
+  List<InlineRunControl> _splitLinkControls(
+    List<InlineRunControl> controls,
+    List<String> keys,
+    List<int> cardOffsets,
+  ) {
+    List<InlineRunControl>? out;
+    for (int i = 0; i < controls.length; i++) {
+      final InlineRunControl control = controls[i];
+      if (control.kind != InlineControlKind.link) {
+        out?.add(control);
+        continue;
+      }
+      final List<(int start, int end)> cuts = <(int, int)>[
+        for (final InlineRunControl inner in controls)
+          if (inner.kind == InlineControlKind.footnoteRef &&
+              inner.end > inner.start &&
+              inner.start >= control.start &&
+              inner.end <= control.end)
+            (inner.start, inner.end),
+        for (final int card in cardOffsets)
+          if (card >= control.start && card < control.end) (card, card + 1),
+      ];
+      if (cuts.isEmpty) {
+        out?.add(control);
+        continue;
+      }
+      cuts.sort(((int, int) a, (int, int) b) => a.$1.compareTo(b.$1));
+      final List<InlineRunControl> split = out ??= controls.sublist(0, i);
+      void addPiece(int start, int end) {
+        if (end <= start) {
+          return;
+        }
+        split.add(
+          InlineRunControl(
+            id:
+                '${InlineControlKind.link.name}:${keys[i]}:'
+                '${_controlOrdinal++}',
+            start: start,
+            end: end,
+            kind: InlineControlKind.link,
+            onActivate: control.onActivate,
+          ),
+        );
+      }
+
+      int pieceStart = control.start;
+      for (final (int start, int end) in cuts) {
+        addPiece(pieceStart, start);
+        if (end > pieceStart) {
+          pieceStart = end;
+        }
+      }
+      addPiece(pieceStart, control.end);
+    }
+    if (out == null) {
+      return controls;
+    }
+    final List<int> order = List<int>.generate(out.length, (int i) => i);
+    final List<InlineRunControl> pieces = out;
+    order.sort((int a, int b) {
+      final InlineRunControl x = pieces[a];
+      final InlineRunControl y = pieces[b];
+      if (x.start != y.start) {
+        return x.start.compareTo(y.start);
+      }
+      if (x.end != y.end) {
+        return y.end.compareTo(x.end);
+      }
+      return a.compareTo(b);
+    });
+    return <InlineRunControl>[for (final int i in order) pieces[i]];
+  }
 }
 
 bool _isTooltipAbbr(InlineRunControl control) {
@@ -1750,6 +2276,10 @@ void _applyLinkToConfiguration(
 /// at active [InlineRunControl], gesture-recognizer, and `WidgetSpan`
 /// placeholder boundaries.
 ///
+/// The code units the engine inserted ([InlineRunTables.insertedOffsets]) are
+/// not text: no label holds one and no piece starts or ends on one, while a
+/// control's range may hold them.
+///
 /// An [InlineControlKind.link] control is one link node holding its pieces
 /// as children: its text as plain text, an abbreviation as a node with its
 /// tooltip, and its inline widgets' nodes; the link's node alone carries the
@@ -1809,12 +2339,35 @@ InlineSemanticsNodes assembleInlineSemantics({
     }
   }
 
+  final List<_PositionedSemanticsSlice> slices = <_PositionedSemanticsSlice>[];
+
+  // An inserted code unit is cut out of the text it sits in, so a slice
+  // never holds one and no piece starts or ends on one.
+  final Int32List? inserted = tables.insertedOffsets;
+  if (inserted != null) {
+    for (int i = 0; i < inserted.length; i++) {
+      splitBoundaries
+        ..add(inserted[i])
+        ..add(inserted[i] + 1);
+    }
+  }
   final List<int> sortedBoundaries = splitBoundaries.toList()..sort();
+
+  bool isInsertedUnit(int start, int end) =>
+      inserted != null &&
+      end == start + 1 &&
+      _countBelow(inserted, end) - _countBelow(inserted, start) == 1;
+
+  void addSlice(int start, int end, InlineSpanSemanticsInformation info) {
+    if (isInsertedUnit(start, end)) {
+      return;
+    }
+    slices.add(_PositionedSemanticsSlice(start: start, end: end, info: info));
+  }
 
   // Walk raw semantics info advancing a UTF-16 layout cursor strictly by
   // info.text.length (never info.semanticsLabel.length). Entries with an
   // explicit semanticsLabel or isPlaceholder are kept whole.
-  final List<_PositionedSemanticsSlice> slices = <_PositionedSemanticsSlice>[];
   int layoutCursor = 0;
   for (int i = 0; i < rawInfos.length; i++) {
     final InlineSpanSemanticsInformation info = rawInfos[i];
@@ -1824,9 +2377,7 @@ InlineSemanticsNodes assembleInlineSemantics({
     layoutCursor = infoEnd;
 
     if (info.isPlaceholder || info.semanticsLabel != null || infoLen == 0) {
-      slices.add(
-        _PositionedSemanticsSlice(start: infoStart, end: infoEnd, info: info),
-      );
+      addSlice(infoStart, infoEnd, info);
       continue;
     }
 
@@ -1841,11 +2392,11 @@ InlineSemanticsNodes assembleInlineSemantics({
       }
       final int localStart = segStart - infoStart;
       final int localEnd = boundary - infoStart;
-      slices.add(
-        _PositionedSemanticsSlice(
-          start: segStart,
-          end: boundary,
-          info: InlineSpanSemanticsInformation(
+      if (!isInsertedUnit(segStart, boundary)) {
+        addSlice(
+          segStart,
+          boundary,
+          InlineSpanSemanticsInformation(
             info.text.substring(localStart, localEnd),
             semanticsIdentifier: info.semanticsIdentifier,
             stringAttributes: _sliceStringAttributes(
@@ -1855,30 +2406,26 @@ InlineSemanticsNodes assembleInlineSemantics({
             ),
             recognizer: info.recognizer,
           ),
-        ),
-      );
+        );
+      }
       segStart = boundary;
     }
     if (segStart == infoStart) {
-      slices.add(
-        _PositionedSemanticsSlice(start: infoStart, end: infoEnd, info: info),
-      );
-    } else if (segStart < infoEnd) {
+      addSlice(infoStart, infoEnd, info);
+    } else if (segStart < infoEnd && !isInsertedUnit(segStart, infoEnd)) {
       final int localStart = segStart - infoStart;
-      slices.add(
-        _PositionedSemanticsSlice(
-          start: segStart,
-          end: infoEnd,
-          info: InlineSpanSemanticsInformation(
-            info.text.substring(localStart),
-            semanticsIdentifier: info.semanticsIdentifier,
-            stringAttributes: _sliceStringAttributes(
-              info.stringAttributes,
-              localStart,
-              infoLen,
-            ),
-            recognizer: info.recognizer,
+      addSlice(
+        segStart,
+        infoEnd,
+        InlineSpanSemanticsInformation(
+          info.text.substring(localStart),
+          semanticsIdentifier: info.semanticsIdentifier,
+          stringAttributes: _sliceStringAttributes(
+            info.stringAttributes,
+            localStart,
+            infoLen,
           ),
+          recognizer: info.recognizer,
         ),
       );
     }
