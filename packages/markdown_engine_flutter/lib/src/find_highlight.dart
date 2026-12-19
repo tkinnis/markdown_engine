@@ -1,5 +1,12 @@
 import 'package:flutter/foundation.dart' show immutable;
 import 'package:flutter/painting.dart';
+import 'package:flutter/rendering.dart'
+    show
+        DecorationPosition,
+        RenderBox,
+        RenderDecoratedBox,
+        RenderObject,
+        RenderSliver;
 
 /// Returns opaque black or opaque white, whichever has the higher WCAG 2
 /// contrast ratio with [fill] composited over [surface].
@@ -45,6 +52,95 @@ Color? markdownTableRowFill({
     return stripe;
   }
   return null;
+}
+
+/// A render object that paints a fill behind some of its descendants, read
+/// by [resolveMarkdownSurface].
+abstract interface class MarkdownFillSource {
+  /// The fill this render object paints behind [child], or `null` when it
+  /// paints none there.
+  ///
+  /// [child] is this render object itself when the walk starts at it, and
+  /// otherwise the child of this render object the walk came up through.
+  Color? fillBehind(RenderObject child);
+}
+
+/// Scratch state of one application of highlights to a block.
+final class MarkdownFindPass {
+  /// The number of times [resolveMarkdownSurface] ran in this pass.
+  int resolutions = 0;
+}
+
+/// Returns the opaque colour [leaf]'s text is drawn over: the fills painted
+/// behind it, from [leaf] up to and including [stopAt], composited outermost
+/// first over [page].
+///
+/// [stopAt] is the render object of the row host the leaf was found under,
+/// an ancestor of [leaf]. Each render object on the way contributes the fill
+/// it paints behind the child the walk came up through: a
+/// [MarkdownFillSource] through [MarkdownFillSource.fillBehind], and a
+/// [RenderDecoratedBox] that paints a [BoxDecoration] behind its child
+/// through the decoration's [BoxDecoration.color]. The walk stops at the
+/// first opaque fill, since nothing behind it shows through.
+///
+/// Gradients, images and foreground decorations are not read. A consumer
+/// fill is read when it is drawn with `DecoratedBox` or
+/// `Container(decoration:)`; a `ColoredBox` or `Container(color:)`, a
+/// consumer `Table`'s row decorations, the canvas callbacks of
+/// `MarkdownBlockDecorations` and anything above [stopAt] are not read, and
+/// the page colour is [page], which the views take from the theme's
+/// `effectivePageBackground`.
+///
+/// A walk that meets a [RenderSliver] or the root before [stopAt] fails an
+/// assertion naming [leaf] and [stopAt] in debug builds; release builds
+/// composite the fills collected below that point. Each call counts one
+/// resolution on [pass].
+Color resolveMarkdownSurface(
+  RenderBox leaf, {
+  required RenderObject stopAt,
+  required Color page,
+  required MarkdownFindPass pass,
+}) {
+  pass.resolutions++;
+  final List<Color> fills = <Color>[];
+  RenderObject child = leaf;
+  RenderObject? node = leaf;
+  while (true) {
+    if (node == null || (node is RenderSliver && !identical(node, stopAt))) {
+      assert(
+        false,
+        'resolveMarkdownSurface walked up from ${leaf.toStringShort()} to '
+        '${node == null ? 'the root' : node.toStringShort()} without meeting '
+        'its row host ${stopAt.toStringShort()}.',
+      );
+      break;
+    }
+    final Color? fill = switch (node) {
+      final MarkdownFillSource source => source.fillBehind(child),
+      RenderDecoratedBox(
+        position: DecorationPosition.background,
+        decoration: final BoxDecoration decoration,
+      ) =>
+        decoration.color,
+      _ => null,
+    };
+    if (fill != null && fill.a > 0) {
+      fills.add(fill);
+      if (fill.a == 1.0) {
+        break;
+      }
+    }
+    if (identical(node, stopAt)) {
+      break;
+    }
+    child = node;
+    node = node.parent;
+  }
+  Color surface = page;
+  for (int i = fills.length - 1; i >= 0; i--) {
+    surface = Color.alphaBlend(fills[i], surface);
+  }
+  return surface;
 }
 
 /// The colours a text leaf paints its find matches with: [match] behind the

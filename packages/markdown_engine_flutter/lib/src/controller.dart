@@ -52,7 +52,8 @@ import 'block_renderer.dart'
     show MarkdownContainerItemWidget, MarkdownTopLevelBlockWidget;
 import 'container_rows.dart';
 import 'fast_text.dart' show MarkdownTextLeaf, hasOverflowingHorizontalAncestor;
-import 'find_highlight.dart' show MarkdownFindPaint;
+import 'find_highlight.dart'
+    show MarkdownFindPass, MarkdownFindPaint, resolveMarkdownSurface;
 import 'find_text.dart';
 import 'inline_controls.dart' show MarkdownAnchorRectSource;
 import 'inline_renderer.dart' show rawAnchorDirectiveSlug;
@@ -1874,6 +1875,7 @@ final class MarkdownController extends ChangeNotifier {
   }
 
   int _debugHighlightApplications = 0;
+  int _debugSurfaceResolutions = 0;
 
   /// Number of times highlights were applied to a mounted block.
   @visibleForTesting
@@ -1914,11 +1916,8 @@ final class MarkdownController extends ChangeNotifier {
       MarkdownContainerItemWidget() => host.renderContext.theme,
       _ => MarkdownTheme.of(context),
     };
-    final MarkdownFindPaint paint = MarkdownFindPaint(
-      match: theme.findMatchColor,
-      current: theme.currentFindMatchColor,
-      surface: theme.effectivePageBackground,
-    );
+    final Color page = theme.effectivePageBackground;
+    final MarkdownFindPass pass = MarkdownFindPass();
     final MarkdownTextMatch? current = _highlightState.current;
     for (final _LeafGroup group in groups) {
       final RenderedAlignment? alignment = matches == null
@@ -1932,6 +1931,7 @@ final class MarkdownController extends ChangeNotifier {
         continue;
       }
       final int groupEnd = group.base + group.length;
+      RenderObject? host;
       for (int i = 0; i < group.leaves.length; i++) {
         final List<(int, int)> normal = <(int, int)>[];
         final List<(int, int)> marked = <(int, int)>[];
@@ -1961,10 +1961,20 @@ final class MarkdownController extends ChangeNotifier {
         leaf.setHighlightRanges(
           <(int, int)>[...normal, ...marked],
           normal.length,
-          paint,
+          MarkdownFindPaint(
+            match: theme.findMatchColor,
+            current: theme.currentFindMatchColor,
+            surface: resolveMarkdownSurface(
+              leaf.leafBox,
+              stopAt: host ??= group.hostContext.findRenderObject()!,
+              page: page,
+              pass: pass,
+            ),
+          ),
         );
       }
     }
+    _debugSurfaceResolutions += pass.resolutions;
   }
 
   /// The mounted content leaves of block [blockId], grouped by the stretch of
@@ -2006,6 +2016,7 @@ final class MarkdownController extends ChangeNotifier {
                 ]),
           0,
           whole?.length ?? 0,
+          context,
         ),
       ];
     }
@@ -2043,6 +2054,7 @@ final class MarkdownController extends ChangeNotifier {
                       ]),
                 at < 0 ? 0 : at,
                 text.length,
+                entry.context,
               ),
             );
           }
@@ -4401,6 +4413,12 @@ void recordFindDrawing(
   controller._recordFindDrawing(drawing);
 }
 
+/// The number of surfaces [controller] has resolved behind the leaves it
+/// painted find matches on, one per leaf per application of highlights.
+@visibleForTesting
+int debugMarkdownSurfaceResolutions(MarkdownController controller) =>
+    controller._debugSurfaceResolutions;
+
 /// Records that [context], registered under the list [blockId], renders item
 /// [itemId] at [itemIndex] of that list.
 void registerControllerContainerItem(
@@ -5138,11 +5156,23 @@ final class _MountedItemMetrics {
 
 /// Mounted text leaves that sit in one stretch of a block's rendered text,
 /// starting at [base] and [length] long, with their [alignment] to it.
+///
+/// [hostContext] is the context the group is built from, the row host its
+/// leaves sit under: the block's context for a group over the whole block,
+/// and the item's context for a group over one item of a list built item by
+/// item.
 final class _LeafGroup {
-  const _LeafGroup(this.leaves, this.alignment, this.base, this.length);
+  const _LeafGroup(
+    this.leaves,
+    this.alignment,
+    this.base,
+    this.length,
+    this.hostContext,
+  );
 
   final List<MarkdownTextLeaf> leaves;
   final RenderedAlignment? alignment;
   final int base;
   final int length;
+  final BuildContext hostContext;
 }

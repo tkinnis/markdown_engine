@@ -519,6 +519,11 @@ final class MarkdownBuilderDelegates {
   /// Called only for an [AlertNode]: under `alertPlacement: topLevel` a quoted
   /// alert stays a block quote and never reaches it. Replaces the engine's
   /// alert chrome, including its semantics label. Runs at build time.
+  ///
+  /// Find colours matched text in the builder's output over the fills the
+  /// builder draws with `DecoratedBox` or `Container(decoration:)`; a
+  /// `ColoredBox` or `Container(color:)` fill is not read, and with no read
+  /// fill the text is coloured over the theme's `effectivePageBackground`.
   final MarkdownAlertBuilder? alertBuilder;
 
   /// Optional builder that draws the footnote section; see
@@ -526,12 +531,22 @@ final class MarkdownBuilderDelegates {
   ///
   /// Not called when the section has no definitions. Anchor registration for
   /// `fn-<label>` stays inside the engine-built notes.
+  ///
+  /// Find colours matched text in the builder's output over the fills the
+  /// builder draws with `DecoratedBox` or `Container(decoration:)`; a
+  /// `ColoredBox` or `Container(color:)` fill is not read, and with no read
+  /// fill the text is coloured over the theme's `effectivePageBackground`.
   final MarkdownFootnoteSectionBuilder? footnoteSectionBuilder;
 
   /// Optional builder that draws a definition list; see
   /// [MarkdownDefinitionListBuilder].
   ///
   /// Not called when the list has no groups.
+  ///
+  /// Find colours matched text in the builder's output over the fills the
+  /// builder draws with `DecoratedBox` or `Container(decoration:)`; a
+  /// `ColoredBox` or `Container(color:)` fill is not read, and with no read
+  /// fill the text is coloured over the theme's `effectivePageBackground`.
   final MarkdownDefinitionListBuilder? definitionListBuilder;
 
   /// Optional builder that draws a shown frontmatter card; see

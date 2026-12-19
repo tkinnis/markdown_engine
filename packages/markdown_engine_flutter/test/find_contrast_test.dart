@@ -7,12 +7,16 @@ import 'package:flutter/rendering.dart'
     show
         ContainerLayer,
         PaintingContext,
+        RenderConstrainedBox,
+        RenderDecoratedBox,
         RenderParagraph,
         RenderRepaintBoundary;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine/markdown_engine.dart'
     show HeadingNode, TableCellNode, TableNode, TextNode;
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
+import 'package:markdown_engine_flutter/src/block_renderer.dart'
+    show MarkdownContainerItemWidget;
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show
         FastMarkdownText,
@@ -21,7 +25,13 @@ import 'package:markdown_engine_flutter/src/fast_text.dart'
         MarkdownTextLeaf,
         RenderMarkdownParagraph;
 import 'package:markdown_engine_flutter/src/find_highlight.dart'
-    show MarkdownFindPaint, markdownTableRowFill;
+    show
+        MarkdownFindPass,
+        MarkdownFindPaint,
+        markdownTableRowFill,
+        resolveMarkdownSurface;
+import 'package:markdown_engine_flutter/src/flow_padding.dart'
+    show RenderMarkdownFlowPadding;
 import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
     show
         MarkdownStreamingCanvasLeaf,
@@ -2518,6 +2528,9 @@ void main() {
         // instead of _sumRange(_rowHeights, row, effRowspan) in
         // RenderMarkdownTable.paint (column 0 takes the second row's fill
         // instead of its starting row's fill, red).
+        // Mutation: derive the cell's row in RenderMarkdownTable.fillBehind
+        // from where the cell lies instead of its parent data (the matched
+        // text in the spanned cell reads the unstriped row's fill, red).
         const String unstripedStartHtml =
             '<table>\n'
             '  <thead><tr><th>Col A</th><th>Col B</th></tr></thead>\n'
@@ -2565,10 +2578,18 @@ void main() {
           return runs;
         }
 
-        const List<({String label, MarkdownThemeData theme})> variants =
+        final List<({String label, MarkdownThemeData theme})> variants =
             <({String label, MarkdownThemeData theme})>[
-              (label: 'light', theme: MarkdownThemeData.light()),
-              (label: 'dark', theme: MarkdownThemeData.dark()),
+              (label: 'light', theme: const MarkdownThemeData.light()),
+              (label: 'dark', theme: const MarkdownThemeData.dark()),
+              // Light stripes on a dark page flip the matched text's colour,
+              // so the spanned cell's text tells which row fill was read.
+              (
+                label: 'dark with light stripes',
+                theme: const MarkdownThemeData.dark().copyWith(
+                  tableStripeBackground: const Color(0xFFE2E8F0),
+                ),
+              ),
             ];
         for (final ({String label, MarkdownThemeData theme}) variant
             in variants) {
@@ -2763,6 +2784,34 @@ void main() {
             expect(bodyRow2Fills.single.rect.left, closeTo(0.0, 0.01));
             expect(bodyRow2Fills.single.rect.width, closeTo(col0Width, 0.01));
 
+            // The matched text of the spanned cell, which reaches into body
+            // row 2, is coloured over its starting row's stripe.
+            final Color page = variant.theme.effectivePageBackground;
+            final Color findFill = variant.theme.findMatchColor;
+            final MarkdownTextLeaf spanned = _leafHolding(
+              tester,
+              'bottom match',
+            );
+            final int spannedMatch = spanned.leafText.indexOf('match');
+            final Color overStripe = markdownTextOnFill(
+              fill: findFill,
+              surface: Color.alphaBlend(stripeFill, page),
+            );
+            if (variant.label == 'dark with light stripes') {
+              expect(
+                markdownTextOnFill(fill: findFill, surface: page),
+                isNot(overStripe),
+                reason: 'the stripe and the page give different text colours',
+              );
+            }
+            for (int o = spannedMatch; o < spannedMatch + 5; o++) {
+              expect(
+                spanned.debugFindTextColorAt(o),
+                overStripe,
+                reason: '${variant.label} spanned cell text at $o',
+              );
+            }
+
             // No horizontal divider line crosses column 0 between body rows 1 and 2.
             final List<({Offset p1, Offset p2, Color color})> spyLines =
                 spy.lines;
@@ -2865,7 +2914,7 @@ void main() {
     Future<void> expectPixel(
       WidgetTester tester,
       String data, {
-      required Color Function(MarkdownThemeData theme) expected,
+      required Color Function(MarkdownThemeData theme, Color page) expected,
     }) async {
       const MarkdownThemeData theme = MarkdownThemeData.dark();
       const Color page = Color(0xFF0F172A);
@@ -2895,7 +2944,7 @@ void main() {
           image.dispose();
         }
       }))!;
-      final Color want = Color.alphaBlend(expected(theme), page);
+      final Color want = expected(theme, page);
       expect(
         _within1(pixel, want),
         isTrue,
@@ -2904,6 +2953,18 @@ void main() {
             '${_hex(want)}',
       );
     }
+
+    testWidgets('the space of a match in a fenced code block paints the find '
+        'fill over the code card over the page', (WidgetTester tester) async {
+      await expectPixel(
+        tester,
+        '```\na b\n```',
+        expected: (MarkdownThemeData t, Color page) => Color.alphaBlend(
+          t.findMatchColor,
+          Color.alphaBlend(t.codeBackground, page),
+        ),
+      );
+    });
 
     for (final (String, String) leafCase in const <(String, String)>[
       ('a plain paragraph', ''),
@@ -2914,7 +2975,8 @@ void main() {
         await expectPixel(
           tester,
           'a b${leafCase.$2}',
-          expected: (MarkdownThemeData t) => t.findMatchColor,
+          expected: (MarkdownThemeData t, Color page) =>
+              Color.alphaBlend(t.findMatchColor, page),
         );
       });
 
@@ -2925,9 +2987,9 @@ void main() {
         await expectPixel(
           tester,
           '`a b`${leafCase.$2}',
-          expected: (MarkdownThemeData t) => Color.alphaBlend(
-            t.findMatchColor,
-            t.effectiveInlineCodeBackground,
+          expected: (MarkdownThemeData t, Color page) => Color.alphaBlend(
+            Color.alphaBlend(t.findMatchColor, t.effectiveInlineCodeBackground),
+            page,
           ),
         );
         // Mutation that fails this test: emitting the find fill without the
@@ -3162,6 +3224,387 @@ void main() {
       }
       // Mutation that fails this test: recolouring a part regardless of the
       // alpha of its find fill.
+    });
+  });
+
+  group('matched text over the fills behind it', () {
+    const Color light = Color(0xFFE2E8F0);
+    const String colspanTable =
+        '<table>\n'
+        '  <thead><tr><th>h</th><th>i</th></tr></thead>\n'
+        '  <tbody>\n'
+        '    <tr><td>a</td><td>b</td></tr>\n'
+        '    <tr><td colspan="2">needle</td></tr>\n'
+        '  </tbody>\n'
+        '</table>\n';
+
+    /// Whether [leaf] has an ancestor that [test] accepts.
+    bool hasAncestor(MarkdownTextLeaf leaf, bool Function(RenderObject) test) {
+      for (RenderObject? n = leaf.leafBox.parent; n != null; n = n.parent) {
+        if (test(n)) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    bool paintsOwnFill(MarkdownTextLeaf leaf) {
+      final RenderBox box = leaf.leafBox;
+      return box is RenderMarkdownParagraph && box.fillBehind(box) != null;
+    }
+
+    bool inFlowPadding(MarkdownTextLeaf leaf) => hasAncestor(
+      leaf,
+      (RenderObject n) =>
+          n is RenderMarkdownFlowPadding && n.decoration?.color != null,
+    );
+
+    bool inDecoratedBox(MarkdownTextLeaf leaf) => hasAncestor(
+      leaf,
+      (RenderObject n) =>
+          n is RenderDecoratedBox &&
+          (n.decoration as BoxDecoration).color != null,
+    );
+
+    bool inTable(MarkdownTextLeaf leaf) =>
+        hasAncestor(leaf, (RenderObject n) => n is RenderMarkdownTable);
+
+    /// The constructs whose matched text sits on an engine fill: the source,
+    /// its options, the render path the fill reaches the text through, and
+    /// the opaque surface built from the theme's tokens over [page].
+    final List<
+      ({
+        String name,
+        String data,
+        MarkdownOptions? options,
+        bool Function(MarkdownTextLeaf leaf) path,
+        Color Function(MarkdownThemeData t, Color page) surface,
+      })
+    >
+    constructs =
+        <
+          ({
+            String name,
+            String data,
+            MarkdownOptions? options,
+            bool Function(MarkdownTextLeaf leaf) path,
+            Color Function(MarkdownThemeData t, Color page) surface,
+          })
+        >[
+          (
+            name: 'single-paragraph quote',
+            data: '> needle',
+            options: null,
+            path: paintsOwnFill,
+            surface: (MarkdownThemeData t, Color page) =>
+                Color.alphaBlend(t.effectiveBlockquoteBackground, page),
+          ),
+          (
+            name: 'multi-block quote',
+            data: '> needle\n>\n> more',
+            options: null,
+            path: inFlowPadding,
+            surface: (MarkdownThemeData t, Color page) =>
+                Color.alphaBlend(t.effectiveBlockquoteBackground, page),
+          ),
+          (
+            name: 'NOTE alert',
+            data: '> [!NOTE]\n> needle',
+            options: null,
+            path: inFlowPadding,
+            surface: (MarkdownThemeData t, Color page) =>
+                Color.alphaBlend(t.alertPalette.note.background, page),
+          ),
+          (
+            name: 'table header',
+            data: '| needle | h |\n| --- | --- |\n| a | b |\n| c | d |',
+            options: null,
+            path: inTable,
+            surface: (MarkdownThemeData t, Color page) =>
+                Color.alphaBlend(t.effectiveTableHeaderBackground, page),
+          ),
+          (
+            name: 'table plain row',
+            data: '| h | i |\n| --- | --- |\n| needle | b |\n| c | d |',
+            options: null,
+            path: inTable,
+            surface: (MarkdownThemeData t, Color page) => page,
+          ),
+          (
+            name: 'table stripe row',
+            data: '| h | i |\n| --- | --- |\n| a | b |\n| needle | d |',
+            options: null,
+            path: inTable,
+            surface: (MarkdownThemeData t, Color page) =>
+                Color.alphaBlend(t.effectiveTableStripeBackground, page),
+          ),
+          (
+            name: 'colspan table stripe row',
+            data: colspanTable,
+            options: const MarkdownOptions.github(),
+            path: inTable,
+            surface: (MarkdownThemeData t, Color page) =>
+                Color.alphaBlend(t.effectiveTableStripeBackground, page),
+          ),
+          (
+            name: 'fenced code',
+            data: '```\nneedle\n```',
+            options: null,
+            path: inDecoratedBox,
+            surface: (MarkdownThemeData t, Color page) =>
+                Color.alphaBlend(t.codeBackground, page),
+          ),
+        ];
+
+    /// Checks that every offset of [needle] paints [findFill] with the text
+    /// and line colour the rule gives over [surface], and adds the first
+    /// failure to [failures].
+    void checkOverSurface(
+      WidgetTester tester,
+      String label,
+      String needle, {
+      required Color findFill,
+      required Color surface,
+      required List<String> failures,
+    }) {
+      _checkMatchedText(
+        tester,
+        label,
+        needle,
+        findFill: findFill,
+        spanFill: null,
+        page: surface,
+        failures: failures,
+      );
+      final MarkdownTextLeaf leaf = _leafHolding(tester, needle);
+      final int start = leaf.leafText.indexOf(needle);
+      final Color want = markdownTextOnFill(fill: findFill, surface: surface);
+      for (int o = start; o < start + needle.length; o++) {
+        final Color? text = leaf.debugFindTextColorAt(o);
+        if (text != want) {
+          failures.add(
+            '$label: text ${_hexOrNull(text)} at $o where ${_hex(want)} '
+            'over ${_hex(surface)}',
+          );
+          return;
+        }
+      }
+    }
+
+    for (final _FindTheme findTheme in _findThemes) {
+      testWidgets('every matched part in ${findTheme.name} draws its text by '
+          'the rule over the engine fills behind it', (
+        WidgetTester tester,
+      ) async {
+        final List<String> failures = <String>[];
+        for (final construct in constructs) {
+          for (final bool current in <bool>[false, true]) {
+            late MarkdownThemeData theme;
+            final MarkdownController controller = await _pumpFind(
+              tester,
+              construct.data,
+              appTheme: findTheme.app,
+              theme: (BuildContext context) => theme = findTheme.theme(context),
+              options: construct.options,
+              page: findTheme.page,
+            );
+            await _highlight(tester, controller, 'needle', current: current);
+            expect(
+              construct.path(_leafHolding(tester, 'needle')),
+              isTrue,
+              reason: '${construct.name} reaches its text by its render path',
+            );
+            checkOverSurface(
+              tester,
+              '${construct.name} (${current ? 'current' : 'match'})',
+              'needle',
+              findFill: current
+                  ? theme.currentFindMatchColor
+                  : theme.findMatchColor,
+              surface: construct.surface(theme, findTheme.page),
+              failures: failures,
+            );
+          }
+        }
+        expect(failures, isEmpty);
+        // Mutation that fails this test: compositing the collected fills
+        // over transparent instead of the page (the plain row's surface is
+        // translucent, which markdownTextOnFill asserts against).
+      });
+    }
+
+    testWidgets('light engine fills on a dark page turn the matched text '
+        'black, construct by construct', (WidgetTester tester) async {
+      const MarkdownThemeData dark = MarkdownThemeData.dark();
+      final MarkdownThemeData theme = dark.copyWith(
+        codeBackground: light,
+        blockquoteBackground: light,
+        alertPalette: dark.alertPalette.copyWith(
+          note: dark.alertPalette.note.copyWith(background: light),
+        ),
+        tableHeaderBackground: light,
+        tableStripeBackground: light,
+        highlightFill: light,
+      );
+      const Color page = Color(0xFF0F172A);
+      final Color findFill = theme.findMatchColor;
+      expect(markdownTextOnFill(fill: findFill, surface: page), _white);
+      expect(markdownTextOnFill(fill: findFill, surface: light), _black);
+      final List<String> failures = <String>[];
+      for (final construct in constructs) {
+        if (construct.name == 'table plain row') {
+          continue;
+        }
+        final MarkdownController controller = await _pumpFind(
+          tester,
+          construct.data,
+          theme: (_) => theme,
+          options: construct.options,
+          page: page,
+        );
+        await _highlight(tester, controller, 'needle');
+        expect(construct.surface(theme, page), light);
+        checkOverSurface(
+          tester,
+          construct.name,
+          'needle',
+          findFill: findFill,
+          surface: light,
+          failures: failures,
+        );
+      }
+      expect(failures, isEmpty);
+      // Mutations that fail this test, each on its own construct: the
+      // resolver skipping RenderDecoratedBox (fenced code); skipping the
+      // leaf's own fillBehind (single-paragraph quote); skipping
+      // RenderMarkdownFlowPadding's (multi-block quote, alert); skipping
+      // RenderMarkdownTable's (header, stripe, colspan stripe).
+    });
+
+    testWidgets('nested translucent fills are composited outermost first', (
+      WidgetTester tester,
+    ) async {
+      const Color alertFill = Color(0xCCFFFFFF);
+      const Color quoteFill = Color(0xCC000000);
+      const MarkdownThemeData dark = MarkdownThemeData.dark();
+      final MarkdownThemeData theme = dark.copyWith(
+        blockquoteBackground: quoteFill,
+        alertPalette: dark.alertPalette.copyWith(
+          note: dark.alertPalette.note.copyWith(background: alertFill),
+        ),
+      );
+      const Color page = Color(0xFF0F172A);
+      final Color findFill = theme.findMatchColor;
+      final Color outermostFirst = Color.alphaBlend(
+        quoteFill,
+        Color.alphaBlend(alertFill, page),
+      );
+      final Color innermostFirst = Color.alphaBlend(
+        alertFill,
+        Color.alphaBlend(quoteFill, page),
+      );
+      expect(
+        markdownTextOnFill(fill: findFill, surface: outermostFirst),
+        isNot(markdownTextOnFill(fill: findFill, surface: innermostFirst)),
+        reason: 'the two orders pick different text colours',
+      );
+      final MarkdownController controller = await _pumpFind(
+        tester,
+        '> [!NOTE]\n> > needle',
+        theme: (_) => theme,
+        page: page,
+      );
+      await _highlight(tester, controller, 'needle');
+      final List<String> failures = <String>[];
+      checkOverSurface(
+        tester,
+        'quote inside an alert',
+        'needle',
+        findFill: findFill,
+        surface: outermostFirst,
+        failures: failures,
+      );
+      expect(failures, isEmpty);
+      // Mutation that fails this test: compositing the collected fills
+      // innermost first.
+    });
+
+    testWidgets('a match in an item of a list built item by item reads the '
+        'fills up to its item, not a consumer fill above the view', (
+      WidgetTester tester,
+    ) async {
+      const MarkdownThemeData theme = MarkdownThemeData.dark();
+      const Color page = Color(0xFF0F172A);
+      final Color findFill = theme.findMatchColor;
+      expect(markdownTextOnFill(fill: findFill, surface: light), _black);
+      final String data = <String>[
+        for (int i = 1; i <= 20; i++) '- item $i${i == 12 ? ' needle' : ''}',
+      ].join('\n');
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: DecoratedBox(
+              decoration: const BoxDecoration(color: light),
+              child: MarkdownView(
+                data,
+                controller: controller,
+                theme: theme,
+                selectable: false,
+                renderOptions: const MarkdownRenderOptions(
+                  virtualizeContainerItems: true,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      final MarkdownTextLeaf leaf = _leafHolding(tester, 'needle');
+      final List<RenderObject> itemHosts = <RenderObject>[
+        for (final Element e
+            in find.byType(MarkdownContainerItemWidget).evaluate())
+          e.findRenderObject()!,
+      ];
+      expect(itemHosts.length, greaterThan(1), reason: 'built item by item');
+      expect(hasAncestor(leaf, itemHosts.contains), isTrue);
+      await _highlight(tester, controller, 'needle');
+      expect(tester.takeException(), isNull);
+      final int start = leaf.leafText.indexOf('needle');
+      final Color want = markdownTextOnFill(fill: findFill, surface: page);
+      expect(want, _white);
+      for (int o = start; o < start + 'needle'.length; o++) {
+        expect(leaf.debugFindTextColorAt(o), want, reason: 'text at $o');
+      }
+
+      // A host that is not above the leaf: the walk meets the list's sliver
+      // first, and the guard names the leaf and the host.
+      final RenderConstrainedBox stray = RenderConstrainedBox(
+        additionalConstraints: const BoxConstraints(),
+      );
+      expect(
+        () => resolveMarkdownSurface(
+          leaf.leafBox,
+          stopAt: stray,
+          page: page,
+          pass: MarkdownFindPass(),
+        ),
+        throwsA(
+          isA<AssertionError>().having(
+            (AssertionError e) => '${e.message}',
+            'message',
+            allOf(
+              contains(leaf.leafBox.toStringShort()),
+              contains(stray.toStringShort()),
+            ),
+          ),
+        ),
+      );
+      // Mutation that fails this test: passing the block's active context
+      // as the host of every item group (the walk from item 12 misses its
+      // host, and the guard's AssertionError naming the leaf is taken as the
+      // test's exception).
     });
   });
 }

@@ -3,7 +3,11 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
+import 'package:markdown_engine_flutter/src/controller.dart'
+    show debugMarkdownSurfaceResolutions;
 import 'package:markdown_engine_flutter/src/fast_text.dart';
+import 'package:markdown_engine_flutter/src/table_span_layout.dart'
+    show MarkdownTable, RenderMarkdownTable;
 
 const Color _match = Color(0xFF00AA00);
 const Color _current = Color(0xFFAA0000);
@@ -333,6 +337,7 @@ void main() {
       await tester.drag(find.byType(Scrollable).first, const Offset(0, -900));
       await _settle(tester);
       expect(controller.debugHighlightApplications, 0);
+      expect(debugMarkdownSurfaceResolutions(controller), 0);
       expect(controller.debugHighlightStateAllocated, isFalse);
       expect(
         _leaves(tester).any((MarkdownTextLeaf l) => l.hasHighlight),
@@ -348,9 +353,44 @@ void main() {
         _leaves(tester).any((MarkdownTextLeaf l) => l.hasHighlight),
         false,
       );
+      expect(debugMarkdownSurfaceResolutions(controller), 0);
       // Mutations that fail this test: allocating the highlights notifier in
-      // the controller constructor, and queueing a highlight application for
-      // every registered block.
+      // the controller constructor, queueing a highlight application for
+      // every registered block, and resolving a surface when a block
+      // attaches.
+    });
+
+    testWidgets('a long table reads one cell fill per highlighted leaf', (
+      WidgetTester tester,
+    ) async {
+      final String data = <String>[
+        '| head |',
+        '| --- |',
+        for (int i = 0; i < 1000; i++) '| row $i needle |',
+      ].join('\n');
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(_view(data, controller));
+      await _settle(tester);
+      final RenderMarkdownTable table = tester.renderObject(
+        find.byType(MarkdownTable),
+      );
+      expect(table.debugTableFillReads, 0);
+      expect(debugMarkdownSurfaceResolutions(controller), 0);
+      final List<MarkdownTextMatch> found = controller.find('needle');
+      expect(found, hasLength(1000));
+      controller.setHighlights(found);
+      await _settle(tester);
+      final int highlighted = _leaves(tester)
+          .where((MarkdownTextLeaf l) => l.hasHighlight)
+          .length;
+      expect(highlighted, greaterThan(0));
+      expect(table.debugTableFillReads, highlighted);
+      expect(debugMarkdownSurfaceResolutions(controller), highlighted);
+      // Mutation that fails this test: finding the cell's row in
+      // RenderMarkdownTable.fillBehind by walking the table's children
+      // (each child's placement read counts, so the reads exceed one per
+      // leaf).
     });
 
     testWidgets('a sliver document paints like a view', (

@@ -1,6 +1,8 @@
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
+import 'find_highlight.dart' show MarkdownFillSource;
+
 /// The one box a block container draws its inset and chrome with: the space
 /// between its edge and its content, the decoration painted behind that
 /// content, and whether it takes the full width it is offered.
@@ -94,7 +96,8 @@ ImageConfiguration _configurationFor(
 /// width, layout is [RenderPadding]'s. Intrinsic widths are always
 /// [RenderPadding]'s: the child's intrinsic width plus the horizontal
 /// [padding].
-class RenderMarkdownFlowPadding extends RenderPadding {
+class RenderMarkdownFlowPadding extends RenderPadding
+    implements MarkdownFillSource {
   /// Creates the render box of a container inset by [padding].
   RenderMarkdownFlowPadding({
     required super.padding,
@@ -196,6 +199,11 @@ class RenderMarkdownFlowPadding extends RenderPadding {
     return decoration != null &&
         decoration.hitTest(size, position, textDirection: textDirection);
   }
+
+  /// The colour of [decoration], which this box paints behind its child
+  /// across the whole box.
+  @override
+  Color? fillBehind(RenderObject child) => _decoration?.color;
 
   @override
   void paint(PaintingContext context, Offset offset) {

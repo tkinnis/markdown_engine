@@ -3,7 +3,7 @@ import 'dart:math' as math;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
-import 'find_highlight.dart' show markdownTableRowFill;
+import 'find_highlight.dart' show MarkdownFillSource, markdownTableRowFill;
 import 'table_auto_layout.dart' show SpanningCell, resolveAutoTableColumnWidths;
 import 'theme.dart' show themeDrawsLine;
 
@@ -254,7 +254,8 @@ final class MarkdownTable extends MultiChildRenderObjectWidget {
 final class RenderMarkdownTable extends RenderBox
     with
         ContainerRenderObjectMixin<RenderBox, _TableParentData>,
-        RenderBoxContainerDefaultsMixin<RenderBox, _TableParentData> {
+        RenderBoxContainerDefaultsMixin<RenderBox, _TableParentData>
+    implements MarkdownFillSource {
   /// Creates a [RenderMarkdownTable].
   RenderMarkdownTable({
     required int columnCount,
@@ -1097,6 +1098,29 @@ final class RenderMarkdownTable extends RenderBox
   void clearSemantics() {
     _rowSemanticsNodes.clear();
     super.clearSemantics();
+  }
+
+  /// The number of cell placements [fillBehind] has read from its
+  /// children's parent data.
+  @visibleForTesting
+  int debugTableFillReads = 0;
+
+  /// The fill this table paints behind the cell [child], one of its
+  /// children: the fill of the row the cell starts in, read from the cell's
+  /// parent data, which is what [paint] draws across the cell's grid slots.
+  @override
+  Color? fillBehind(RenderObject child) {
+    final ParentData? data = child.parentData;
+    if (data is! _TableParentData) {
+      return null;
+    }
+    debugTableFillReads++;
+    final int row = data.row;
+    final int col = data.column;
+    if (row < 0 || row >= _rowCount || col < 0 || col >= _columnCount) {
+      return null;
+    }
+    return _cellFill(row: row);
   }
 
   Color? _cellFill({required int row}) => markdownTableRowFill(

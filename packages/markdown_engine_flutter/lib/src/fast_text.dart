@@ -5423,6 +5423,7 @@ final class RenderMarkdownParagraph extends RenderBox
     implements
         MouseTrackerAnnotation,
         MarkdownTextLeaf,
+        MarkdownFillSource,
         DirectAlphabeticBaselineBox {
   /// Creates a [RenderMarkdownParagraph].
   RenderMarkdownParagraph({
@@ -6237,6 +6238,12 @@ final class RenderMarkdownParagraph extends RenderBox
       ..attributedLabel = AttributedString(_plainText)
       ..textDirection = textDirection;
   }
+
+  /// The chrome background this paragraph paints behind its own text, read
+  /// when [child] is this paragraph; `null` for any other render object.
+  @override
+  Color? fillBehind(RenderObject child) =>
+      identical(child, this) ? _chrome.backgroundColor : null;
 
   @override
   void paint(PaintingContext context, Offset offset) {
