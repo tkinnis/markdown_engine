@@ -53,6 +53,9 @@ import 'package:markdown_engine_flutter/src/fast_text.dart'
         RenderHorizontalOverflowBox,
         RenderMarkdownParagraph;
 // ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/find_highlight.dart'
+    show MarkdownFindPaint;
+// ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/inline_renderer.dart'
     show MarkdownInteractiveAction;
 // ignore: implementation_imports
@@ -2292,8 +2295,11 @@ void main() {
       leaf.setHighlightRanges(
         <(int, int)>[(0, 3)],
         0,
-        const Color(0xFFFFFF00),
-        const Color(0xFFFF8800),
+        const MarkdownFindPaint(
+          match: Color(0xFFFFFF00),
+          current: Color(0xFFFF8800),
+          surface: Color(0xFFFFFFFF),
+        ),
       );
       await tester.pump();
       expect(leaf.debugUnboundedIntrinsicLayoutCount, 2);

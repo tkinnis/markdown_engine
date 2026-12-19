@@ -1,16 +1,27 @@
 import 'dart:math' as math;
+import 'dart:typed_data' show ByteData;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart'
-    show ContainerLayer, PaintingContext, RenderParagraph;
+    show
+        ContainerLayer,
+        PaintingContext,
+        RenderParagraph,
+        RenderRepaintBoundary;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine/markdown_engine.dart'
     show HeadingNode, TableCellNode, TableNode, TextNode;
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/fast_text.dart'
-    show FastMarkdownText, MarkdownRenderEnvironment, RenderMarkdownParagraph;
+    show
+        FastMarkdownText,
+        FastTextChrome,
+        MarkdownRenderEnvironment,
+        MarkdownTextLeaf,
+        RenderMarkdownParagraph;
 import 'package:markdown_engine_flutter/src/find_highlight.dart'
-    show markdownTableRowFill;
+    show MarkdownFindPaint, markdownTableRowFill;
 import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
     show
         MarkdownStreamingCanvasLeaf,
@@ -355,6 +366,380 @@ int _compareFillLeft(
   ({Rect rect, Color color}) a,
   ({Rect rect, Color color}) b,
 ) => a.rect.left.compareTo(b.rect.left);
+
+/// The span [leaf] paints, find highlight included.
+InlineSpan _paintedSpanOf(MarkdownTextLeaf leaf) {
+  final RenderBox box = leaf.leafBox;
+  return box is RenderMarkdownParagraph
+      ? box.paintedText
+      : (box as RenderParagraph).text;
+}
+
+/// The text and line colour the glyph at [offset] of [span] draws in, with
+/// each colour inherited from the innermost span that sets it and a
+/// `foreground` paint taking precedence over a text colour, as the paragraph
+/// builder resolves them. A line with no colour of its own draws in the text
+/// colour; `line` is `null` where the glyph draws no underline,
+/// strikethrough or overline.
+({Color? text, Color? line}) _paintedColorsAt(InlineSpan span, int offset) {
+  int at = 0;
+  ({Color? text, Color? line})? found;
+  bool visit(
+    InlineSpan node,
+    Color? color,
+    Color? foreground,
+    Color? line,
+    TextDecoration? decoration,
+  ) {
+    if (node is! TextSpan) {
+      at += 1;
+      return false;
+    }
+    final TextStyle? style = node.style;
+    final Color? nodeColor = style?.color ?? color;
+    final Color? nodeForeground = style?.foreground?.color ?? foreground;
+    final Color? nodeLine = style?.decorationColor ?? line;
+    final TextDecoration? nodeDecoration = style?.decoration ?? decoration;
+    final String? text = node.text;
+    if (text != null) {
+      if (offset < at + text.length) {
+        final Color? glyph = nodeForeground ?? nodeColor;
+        final bool drawsLine =
+            nodeDecoration != null && nodeDecoration != TextDecoration.none;
+        found = (text: glyph, line: drawsLine ? nodeLine ?? glyph : null);
+        return true;
+      }
+      at += text.length;
+    }
+    for (final InlineSpan child in node.children ?? const <InlineSpan>[]) {
+      if (visit(child, nodeColor, nodeForeground, nodeLine, nodeDecoration)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  visit(span, null, null, null, null);
+  return found ?? (text: null, line: null);
+}
+
+/// The one mounted content leaf whose text holds [text].
+MarkdownTextLeaf _leafHolding(WidgetTester tester, String text) {
+  final List<MarkdownTextLeaf> leaves = <MarkdownTextLeaf>[
+    for (final RenderObject ro
+        in Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+      if (ro case final MarkdownTextLeaf leaf
+          when leaf.isContentLeaf && leaf.leafText.contains(text))
+        leaf,
+  ];
+  expect(leaves, hasLength(1), reason: 'one content leaf holds "$text"');
+  return leaves.single;
+}
+
+String _hexOrNull(Color? c) => c == null ? 'null' : _hex(c);
+
+/// Pumps a [MarkdownView] of [data] with a live link handler and a find
+/// controller, over a [ColoredBox] of [page] inside a [RepaintBoundary] keyed
+/// [boundaryKey]. [theme] builds the view's theme under [appTheme].
+Future<MarkdownController> _pumpFind(
+  WidgetTester tester,
+  String data, {
+  required MarkdownThemeData Function(BuildContext context) theme,
+  required Color page,
+  ThemeData? appTheme,
+  MarkdownOptions? options,
+  Key? boundaryKey,
+}) async {
+  final MarkdownController controller = MarkdownController();
+  addTearDown(controller.dispose);
+  await tester.pumpWidget(
+    MaterialApp(
+      theme: appTheme,
+      home: Scaffold(
+        body: Builder(
+          builder: (BuildContext context) => RepaintBoundary(
+            key: boundaryKey,
+            child: ColoredBox(
+              color: page,
+              child: MarkdownView(
+                data,
+                key: ValueKey<String>(data),
+                controller: controller,
+                theme: theme(context),
+                options: options,
+                selectable: false,
+                delegates: MarkdownBuilderDelegates(
+                  imagePolicy: MarkdownImagePolicy.block,
+                  onTapLink: (String _, String? _) {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pump();
+  return controller;
+}
+
+/// Highlights every match of [pattern], with the only match current when
+/// [current] is set, and lets the highlight install.
+Future<List<MarkdownTextMatch>> _highlight(
+  WidgetTester tester,
+  MarkdownController controller,
+  Pattern pattern, {
+  bool current = false,
+}) async {
+  final List<MarkdownTextMatch> found = controller.find(pattern);
+  expect(found, isNotEmpty, reason: 'find "$pattern"');
+  controller.setHighlights(found, current: current ? found.single : null);
+  await tester.pump();
+  await tester.pump();
+  return found;
+}
+
+/// Checks every offset of [needle] in the leaf that holds it: the painted
+/// fill is [findFill] over [spanFill] (or [findFill] alone), the glyph colour
+/// contrasts at least 4.5 with that fill over [page], and the line colour is
+/// the glyph colour. Adds the first failure to [failures].
+void _checkMatchedText(
+  WidgetTester tester,
+  String label,
+  String needle, {
+  required Color findFill,
+  required Color? spanFill,
+  required Color page,
+  required List<String> failures,
+}) {
+  final MarkdownTextLeaf leaf = _leafHolding(tester, needle);
+  final int start = leaf.leafText.indexOf(needle);
+  final Color expectedFill = spanFill == null
+      ? findFill
+      : Color.alphaBlend(findFill, spanFill);
+  final Color composite = Color.alphaBlend(expectedFill, page);
+  for (int o = start; o < start + needle.length; o++) {
+    final Color? fill = leaf.debugFindFillAt(o);
+    final Color? text = leaf.debugFindTextColorAt(o);
+    final ({Color? text, Color? line}) painted = _paintedColorsAt(
+      _paintedSpanOf(leaf),
+      o,
+    );
+    if (fill != expectedFill) {
+      failures.add(
+        '$label: fill ${_hexOrNull(fill)} where ${_hex(expectedFill)}',
+      );
+      return;
+    }
+    if (text == null) {
+      failures.add('$label: no find text colour at $o');
+      return;
+    }
+    final double ratio = _contrast(text, composite);
+    if (ratio < 4.5) {
+      failures.add(
+        '$label: text ${_hex(text)} contrasts ${ratio.toStringAsFixed(2)} '
+        'on ${_hex(composite)}',
+      );
+      return;
+    }
+    if (painted.line != null && painted.line != text) {
+      failures.add(
+        '$label: line ${_hexOrNull(painted.line)} where text ${_hex(text)}',
+      );
+      return;
+    }
+  }
+}
+
+/// A theme of the contrast matrix: how the view's theme is built, under
+/// which app theme, and the page colour the test expects under the view.
+typedef _FindTheme = ({
+  String name,
+  ThemeData? app,
+  MarkdownThemeData Function(BuildContext context) theme,
+  Color page,
+});
+
+/// A construct of the contrast matrix: the source, its options, the theme
+/// change it needs and the span fill its matched text sits on.
+typedef _FindConstruct = ({
+  String name,
+  String data,
+  MarkdownOptions? options,
+  MarkdownThemeData Function(MarkdownThemeData theme)? adjust,
+  Color? Function(MarkdownThemeData theme) spanFill,
+});
+
+final ColorScheme _m3Light = ColorScheme.fromSeed(
+  seedColor: const Color(0xFF6750A4),
+);
+final ColorScheme _m3Dark = ColorScheme.fromSeed(
+  seedColor: const Color(0xFF6750A4),
+  brightness: Brightness.dark,
+);
+const Color _scaffold = Color(0xFF1A2228);
+
+final List<_FindTheme> _findThemes = <_FindTheme>[
+  (
+    name: 'light()',
+    app: null,
+    theme: (_) => const MarkdownThemeData.light(),
+    page: const Color(0xFFFFFFFF),
+  ),
+  (
+    name: 'dark()',
+    app: null,
+    theme: (_) => const MarkdownThemeData.dark(),
+    page: const Color(0xFF0F172A),
+  ),
+  (
+    name: 'M3 light',
+    app: null,
+    theme: (_) => MarkdownThemeData.fromColorScheme(_m3Light),
+    page: _m3Light.surface,
+  ),
+  (
+    name: 'M3 dark',
+    app: null,
+    theme: (_) => MarkdownThemeData.fromColorScheme(_m3Dark),
+    page: _m3Dark.surface,
+  ),
+  (
+    name: 'fromTheme with a custom scaffold',
+    app: ThemeData(
+      colorScheme: ColorScheme.fromSeed(
+        seedColor: const Color(0xFF00897B),
+        brightness: Brightness.dark,
+      ),
+      scaffoldBackgroundColor: _scaffold,
+    ),
+    theme: MarkdownThemeData.fromTheme,
+    page: _scaffold,
+  ),
+];
+
+const Color _paintMarkFill = Color(0x8022C55E);
+
+final MarkdownOptions _engineTags = MarkdownOptions.github().copyWith(
+  htmlTagSet: MarkdownHtmlTagSet.engine,
+);
+
+/// The constructs matched over the page. A keycap's text, nested at any
+/// depth, is drawn inside the keycap's widget, where find reaches it but
+/// paints nothing, so no construct here has a keycap fill under the match.
+final List<_FindConstruct> _pageConstructs = <_FindConstruct>[
+  (
+    name: 'heading',
+    data: '# needle',
+    options: null,
+    adjust: null,
+    spanFill: (_) => null,
+  ),
+  (
+    name: 'body',
+    data: 'needle',
+    options: null,
+    adjust: null,
+    spanFill: (_) => null,
+  ),
+  (
+    name: 'live link',
+    data: '[needle](https://example.com)',
+    options: null,
+    adjust: null,
+    spanFill: (_) => null,
+  ),
+  (
+    name: 'emphasis',
+    data: '*needle*',
+    options: null,
+    adjust: null,
+    spanFill: (_) => null,
+  ),
+  (
+    name: 'strikethrough',
+    data: '~~needle~~',
+    options: null,
+    adjust: null,
+    spanFill: (_) => null,
+  ),
+  (
+    name: 'strikethrough link',
+    data: '[~~needle~~](https://example.com)',
+    options: null,
+    adjust: null,
+    spanFill: (_) => null,
+  ),
+  (
+    name: 'abbr',
+    data: '<abbr title="t">needle</abbr>',
+    options: _engineTags,
+    adjust: null,
+    spanFill: (_) => null,
+  ),
+  (
+    name: 'inline code',
+    data: '`needle`',
+    options: null,
+    adjust: null,
+    spanFill: (MarkdownThemeData t) => t.effectiveInlineCodeBackground,
+  ),
+  (
+    name: '==mark==',
+    data: '==needle==',
+    options: null,
+    adjust: null,
+    spanFill: (MarkdownThemeData t) => t.highlightFill,
+  ),
+  (
+    name: '<mark>',
+    data: '<mark>needle</mark>',
+    options: _engineTags,
+    adjust: null,
+    spanFill: (MarkdownThemeData t) => t.highlightFill,
+  ),
+  (
+    name: '==mark== with a Paint highlightStyle',
+    data: '==needle==',
+    options: null,
+    adjust: (MarkdownThemeData t) => t.copyWith(
+      highlightStyle: TextStyle(background: Paint()..color = _paintMarkFill),
+    ),
+    // A Paint keeps its colour in single precision, so the fill is read back
+    // from the theme's Paint.
+    spanFill: (MarkdownThemeData t) => t.highlightStyle!.background!.color,
+  ),
+];
+
+/// The colour of the pixel at [at] in [image], or fails when it lies outside.
+Future<Color> _pixelAt(ui.Image image, Offset at) async {
+  final ByteData? bytes = await image.toByteData(
+    format: ui.ImageByteFormat.rawRgba,
+  );
+  final int x = at.dx.floor();
+  final int y = at.dy.floor();
+  expect(x >= 0 && x < image.width && y >= 0 && y < image.height, isTrue);
+  final int i = (y * image.width + x) * 4;
+  return Color.fromARGB(
+    bytes!.getUint8(i + 3),
+    bytes.getUint8(i),
+    bytes.getUint8(i + 1),
+    bytes.getUint8(i + 2),
+  );
+}
+
+/// Whether every channel of [a] and [b] is within one 8-bit step.
+bool _within1(Color a, Color b) {
+  final int x = a.toARGB32();
+  final int y = b.toARGB32();
+  for (int shift = 0; shift < 32; shift += 8) {
+    if ((((x >> shift) & 0xFF) - ((y >> shift) & 0xFF)).abs() > 1) {
+      return false;
+    }
+  }
+  return true;
+}
 
 void main() {
   group('markdownTextOnFill', () {
@@ -2405,5 +2790,378 @@ void main() {
         }
       },
     );
+  });
+
+  group('matched text over the page', () {
+    for (final _FindTheme findTheme in _findThemes) {
+      testWidgets('every matched part in ${findTheme.name} draws its text and '
+          'lines by the rule over its fill on the page', (
+        WidgetTester tester,
+      ) async {
+        final List<String> failures = <String>[];
+        for (final _FindConstruct construct in _pageConstructs) {
+          for (final bool current in <bool>[false, true]) {
+            late MarkdownThemeData theme;
+            final MarkdownController controller = await _pumpFind(
+              tester,
+              construct.data,
+              appTheme: findTheme.app,
+              theme: (BuildContext context) {
+                final MarkdownThemeData base = findTheme.theme(context);
+                theme = construct.adjust?.call(base) ?? base;
+                return theme;
+              },
+              options: construct.options,
+              page: findTheme.page,
+            );
+            await _highlight(tester, controller, 'needle', current: current);
+            _checkMatchedText(
+              tester,
+              '${construct.name} (${current ? 'current' : 'match'})',
+              'needle',
+              findFill: current
+                  ? theme.currentFindMatchColor
+                  : theme.findMatchColor,
+              spanFill: construct.spanFill(theme),
+              page: findTheme.page,
+              failures: failures,
+            );
+          }
+        }
+        expect(failures, isEmpty);
+        // Mutations that fail this test: dropping `color:` from the part
+        // style (contrast); dropping `decorationColor:` (the link and the
+        // strikethrough link lines); compositing without the span fill (the
+        // chip and mark fills in every theme); reading only
+        // `style.backgroundColor` (the Paint highlightStyle case).
+      });
+    }
+
+    testWidgets('text under a mark inherits its fill through a plain run and '
+        'an emphasis child', (WidgetTester tester) async {
+      const Color light = Color(0xFFE2E8F0);
+      final MarkdownThemeData theme = const MarkdownThemeData.dark().copyWith(
+        highlightFill: light,
+      );
+      final MarkdownController controller = await _pumpFind(
+        tester,
+        '==needle *em*==',
+        theme: (_) => theme,
+        page: const Color(0xFF0F172A),
+      );
+      await _highlight(tester, controller, 'needle em');
+      final MarkdownTextLeaf leaf = _leafHolding(tester, 'needle em');
+      final int start = leaf.leafText.indexOf('needle em');
+      final Color fill = Color.alphaBlend(theme.findMatchColor, light);
+      for (int o = start; o < start + 'needle em'.length; o++) {
+        expect(leaf.debugFindFillAt(o), fill, reason: 'fill at $o');
+        expect(leaf.debugFindTextColorAt(o), _black, reason: 'text at $o');
+      }
+      // Mutation that fails this test: reading only the span's own style,
+      // not the inherited stack (the null-style plain run and the emphasis
+      // child have no fill of their own).
+    });
+
+    Future<void> expectPixel(
+      WidgetTester tester,
+      String data, {
+      required Color Function(MarkdownThemeData theme) expected,
+    }) async {
+      const MarkdownThemeData theme = MarkdownThemeData.dark();
+      const Color page = Color(0xFF0F172A);
+      final GlobalKey boundaryKey = GlobalKey();
+      final MarkdownController controller = await _pumpFind(
+        tester,
+        data,
+        theme: (_) => theme,
+        page: page,
+        boundaryKey: boundaryKey,
+      );
+      await _highlight(tester, controller, 'a b');
+      final MarkdownTextLeaf leaf = _leafHolding(tester, 'a b');
+      final int space = leaf.leafText.indexOf('a b') + 1;
+      final Rect rect = leaf.textRangeRect(space, space + 1)!;
+      final RenderRepaintBoundary boundary =
+          boundaryKey.currentContext!.findRenderObject()!
+              as RenderRepaintBoundary;
+      final Offset at = boundary.globalToLocal(
+        leaf.leafBox.localToGlobal(rect.center),
+      );
+      final Color pixel = (await tester.runAsync(() async {
+        final ui.Image image = await boundary.toImage();
+        try {
+          return await _pixelAt(image, at);
+        } finally {
+          image.dispose();
+        }
+      }))!;
+      final Color want = Color.alphaBlend(expected(theme), page);
+      expect(
+        _within1(pixel, want),
+        isTrue,
+        reason:
+            '${leaf.leafBox.runtimeType}: pixel ${_hex(pixel)} where '
+            '${_hex(want)}',
+      );
+    }
+
+    for (final (String, String) leafCase in const <(String, String)>[
+      ('a plain paragraph', ''),
+      ('a paragraph with a trailing inline image', ' ![x](a.png)'),
+    ]) {
+      testWidgets('the space of a match in ${leafCase.$1} paints the find '
+          'fill over the page', (WidgetTester tester) async {
+        await expectPixel(
+          tester,
+          'a b${leafCase.$2}',
+          expected: (MarkdownThemeData t) => t.findMatchColor,
+        );
+      });
+
+      testWidgets('the space of a match on a code chip in ${leafCase.$1} '
+          'paints the find fill over the chip over the page', (
+        WidgetTester tester,
+      ) async {
+        await expectPixel(
+          tester,
+          '`a b`${leafCase.$2}',
+          expected: (MarkdownThemeData t) => Color.alphaBlend(
+            t.findMatchColor,
+            t.effectiveInlineCodeBackground,
+          ),
+        );
+        // Mutation that fails this test: emitting the find fill without the
+        // chip under it.
+      });
+
+      testWidgets('clearing the highlights in ${leafCase.$1} drops the '
+          'recorded parts', (WidgetTester tester) async {
+        const MarkdownThemeData theme = MarkdownThemeData.dark();
+        final MarkdownController controller = await _pumpFind(
+          tester,
+          'a b${leafCase.$2}',
+          theme: (_) => theme,
+          page: const Color(0xFF0F172A),
+        );
+        await _highlight(tester, controller, 'a b');
+        final MarkdownTextLeaf leaf = _leafHolding(tester, 'a b');
+        expect(
+          leaf.leafBox is RenderMarkdownParagraph,
+          leafCase.$2.isEmpty,
+          reason: '${leaf.leafBox.runtimeType}',
+        );
+        expect(leaf.debugFindFillAt(0), theme.findMatchColor);
+        controller.clearHighlights();
+        await tester.pump();
+        await tester.pump();
+        expect(leaf.hasHighlight, isFalse);
+        for (int o = 0; o < leaf.leafText.length; o++) {
+          expect(leaf.debugFindFillAt(o), isNull, reason: 'fill at $o');
+          expect(leaf.debugFindTextColorAt(o), isNull, reason: 'text at $o');
+        }
+        // Mutation that fails this test: keeping the recorded parts when the
+        // leaf clears its highlight ranges.
+      });
+
+      testWidgets('a new text in ${leafCase.$1} drops the recorded parts', (
+        WidgetTester tester,
+      ) async {
+        const MarkdownThemeData theme = MarkdownThemeData.dark();
+        final MarkdownController controller = await _pumpFind(
+          tester,
+          'a b${leafCase.$2}',
+          theme: (_) => theme,
+          page: const Color(0xFF0F172A),
+        );
+        await _highlight(tester, controller, 'a b');
+        final MarkdownTextLeaf leaf = _leafHolding(tester, 'a b');
+        expect(leaf.debugFindFillAt(0), theme.findMatchColor);
+        // The controller answers a dropped highlight by repainting the
+        // leaf's ranges, which records parts of its own; detached here, the
+        // leaf's own drop is what is read.
+        leaf.onHighlightDropped = null;
+        const TextSpan next = TextSpan(text: 'x y z');
+        final RenderBox box = leaf.leafBox;
+        if (box is RenderMarkdownParagraph) {
+          box.updateContent(
+            text: next,
+            plainText: 'x y z',
+            textAlign: TextAlign.start,
+            textDirection: TextDirection.ltr,
+            textScaler: TextScaler.noScaling,
+            locale: null,
+            chrome: FastTextChrome.none,
+          );
+        } else {
+          (box as RenderParagraph).text = next;
+        }
+        expect(leaf.hasHighlight, isFalse);
+        for (int o = 0; o < 'x y z'.length; o++) {
+          expect(leaf.debugFindFillAt(o), isNull, reason: 'fill at $o');
+          expect(leaf.debugFindTextColorAt(o), isNull, reason: 'text at $o');
+        }
+        // Mutation that fails this test: keeping the recorded parts when a
+        // new text drops the leaf's highlight.
+      });
+    }
+  });
+
+  group('matched text beside inline widgets', () {
+    /// The parent of [target] in [span], or `null` when [target] is not in
+    /// it.
+    TextSpan? parentOf(InlineSpan span, InlineSpan target) {
+      if (span is! TextSpan) {
+        return null;
+      }
+      for (final InlineSpan child in span.children ?? const <InlineSpan>[]) {
+        if (identical(child, target)) {
+          return span;
+        }
+        final TextSpan? found = parentOf(child, target);
+        if (found != null) {
+          return found;
+        }
+      }
+      return null;
+    }
+
+    PlaceholderSpan placeholderOf(InlineSpan span) {
+      PlaceholderSpan? found;
+      span.visitChildren((InlineSpan s) {
+        if (s is PlaceholderSpan) {
+          found = s;
+          return false;
+        }
+        return true;
+      });
+      return found!;
+    }
+
+    for (final (String, String) widgetCase in const <(String, String)>[
+      ('an inline image', 'before ![pic](a.png) needle after'),
+      ('a keycap', 'x <kbd>K</kbd> needle'),
+    ]) {
+      testWidgets('beside ${widgetCase.$1}, the widget span stays the same '
+          'instance and only the text of a match is painted', (
+        WidgetTester tester,
+      ) async {
+        const MarkdownThemeData theme = MarkdownThemeData.dark();
+        const Color page = Color(0xFF0F172A);
+        final MarkdownController controller = await _pumpFind(
+          tester,
+          widgetCase.$2,
+          theme: (_) => theme,
+          page: page,
+          options: _engineTags,
+        );
+        final MarkdownTextLeaf leaf = _leafHolding(tester, ' needle');
+        final InlineSpan base = _paintedSpanOf(leaf);
+        final PlaceholderSpan widget = placeholderOf(base);
+        final TextSpan baseParent = parentOf(base, widget)!;
+        final int slot = leaf.leafText.indexOf('￼');
+        final int needle = leaf.leafText.indexOf(' needle');
+        expect(needle, slot + 1);
+
+        await _highlight(tester, controller, 'needle');
+        final List<String> failures = <String>[];
+        _checkMatchedText(
+          tester,
+          'needle',
+          'needle',
+          findFill: theme.findMatchColor,
+          spanFill: null,
+          page: page,
+          failures: failures,
+        );
+        expect(failures, isEmpty);
+        expect(identical(placeholderOf(_paintedSpanOf(leaf)), widget), isTrue);
+
+        // The controller places a match around a widget, never over it, so
+        // the leaf is given a range that holds the widget directly.
+        leaf.setHighlightRanges(
+          <(int, int)>[(0, needle + ' needle'.length)],
+          1,
+          MarkdownFindPaint(
+            match: theme.findMatchColor,
+            current: theme.currentFindMatchColor,
+            surface: page,
+          ),
+        );
+        await tester.pump();
+        final InlineSpan painted = _paintedSpanOf(leaf);
+        final TextSpan? paintedParent = parentOf(painted, widget);
+        expect(paintedParent, isNotNull, reason: 'the same widget span');
+        expect(identical(paintedParent!.style, baseParent.style), isTrue);
+        final Color text = markdownTextOnFill(
+          fill: theme.findMatchColor,
+          surface: page,
+        );
+        for (int o = 0; o < needle + ' needle'.length; o++) {
+          final bool isSlot = o == slot;
+          expect(
+            leaf.debugFindFillAt(o),
+            isSlot ? isNull : theme.findMatchColor,
+            reason: 'fill at $o',
+          );
+          expect(
+            leaf.debugFindTextColorAt(o),
+            isSlot ? isNull : text,
+            reason: 'text at $o',
+          );
+        }
+        // Mutation that fails this test: wrapping the placeholder in a
+        // coloured TextSpan (its parent is a new span, not the one it sat in).
+      });
+    }
+  });
+
+  group('a transparent find fill', () {
+    testWidgets('leaves matched text and its lines in their own colours '
+        'while the current match follows the rule', (
+      WidgetTester tester,
+    ) async {
+      const MarkdownThemeData theme = MarkdownThemeData.dark(
+        findMatchColor: Color(0x00000000),
+      );
+      const Color page = Color(0xFF0F172A);
+      final MarkdownController controller = await _pumpFind(
+        tester,
+        '[needle](https://example.com) and ~~needle~~',
+        theme: (_) => theme,
+        page: page,
+      );
+      final MarkdownTextLeaf leaf = _leafHolding(tester, 'needle and');
+      final String text = leaf.leafText;
+      final int first = text.indexOf('needle');
+      final int second = text.lastIndexOf('needle');
+      final List<({Color? text, Color? line})> before =
+          <({Color? text, Color? line})>[
+            for (int o = 0; o < text.length; o++)
+              _paintedColorsAt(_paintedSpanOf(leaf), o),
+          ];
+      final List<MarkdownTextMatch> found = controller.find('needle');
+      expect(found, hasLength(2));
+      controller.setHighlights(found, current: found.last);
+      await tester.pump();
+      await tester.pump();
+      expect(leaf.hasHighlight, isTrue);
+      for (int o = first; o < first + 'needle'.length; o++) {
+        expect(leaf.debugFindTextColorAt(o), isNull, reason: 'text at $o');
+        expect(leaf.debugFindFillAt(o), isNull, reason: 'fill at $o');
+        expect(_paintedColorsAt(_paintedSpanOf(leaf), o), before[o]);
+      }
+      final Color fill = theme.currentFindMatchColor;
+      for (int o = second; o < second + 'needle'.length; o++) {
+        expect(leaf.debugFindFillAt(o), fill);
+        final Color text = markdownTextOnFill(fill: fill, surface: page);
+        expect(leaf.debugFindTextColorAt(o), text);
+        expect(_paintedColorsAt(_paintedSpanOf(leaf), o), (
+          text: text,
+          line: text,
+        ));
+      }
+      // Mutation that fails this test: recolouring a part regardless of the
+      // alpha of its find fill.
+    });
   });
 }

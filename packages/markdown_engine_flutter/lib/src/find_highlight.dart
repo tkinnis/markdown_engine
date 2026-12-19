@@ -1,3 +1,4 @@
+import 'package:flutter/foundation.dart' show immutable;
 import 'package:flutter/painting.dart';
 
 /// Returns opaque black or opaque white, whichever has the higher WCAG 2
@@ -46,42 +47,95 @@ Color? markdownTableRowFill({
   return null;
 }
 
-/// Returns [base] with `backgroundColor` painted behind [ranges], where each
-/// range is a `[start, end)` pair of offsets in the text of [base] (an inline
-/// widget counts as one unit). A span that carries a `semanticsLabel` is kept
-/// whole and unpainted, because splitting it would change what it announces.
+/// The colours a text leaf paints its find matches with: [match] behind the
+/// matches before the current one, [current] behind the current match and
+/// the ones after it, and [surface], the opaque colour the leaf's text is
+/// drawn over.
+@immutable
+final class MarkdownFindPaint {
+  /// Creates the colours a leaf paints its find matches with.
+  const MarkdownFindPaint({
+    required this.match,
+    required this.current,
+    required this.surface,
+  });
+
+  /// The find fill behind a match that is not the current one.
+  final Color match;
+
+  /// The find fill behind the current match.
+  final Color current;
+
+  /// The opaque colour the leaf's text is drawn over.
+  final Color surface;
+
+  @override
+  bool operator ==(Object other) =>
+      other is MarkdownFindPaint &&
+      other.match == match &&
+      other.current == current &&
+      other.surface == surface;
+
+  @override
+  int get hashCode => Object.hash(match, current, surface);
+}
+
+/// Returns [base] with the find fills of [paint] painted behind [ranges],
+/// and the painted parts as `(start, end, fill)` sorted by `start`.
 ///
-/// The ranges from [currentIndex] on use [currentColor], the ones before it
-/// [matchColor].
-/// Subtrees no range touches are shared with [base]; a split span keeps its
-/// recognizer, mouse cursor and hover callbacks on every part.
-InlineSpan highlightInlineSpan(
+/// Each range is a `[start, end)` pair of offsets in the text of [base] (an
+/// inline widget counts as one unit). The ranges from [currentIndex] on use
+/// [MarkdownFindPaint.current], the ones before it [MarkdownFindPaint.match].
+/// The span is cut at the range boundaries and only there.
+///
+/// A part whose find fill is painted takes as its fill the find fill
+/// composited over the fill of the span it sits in (an inline code chip, a
+/// mark), or the find fill itself where that span has none. Its text and its
+/// underline, strikethrough or dotted line draw in the colour
+/// [markdownTextOnFill] gives for that fill over [MarkdownFindPaint.surface],
+/// through a `foreground` paint where the span it sits in draws its text with
+/// one. A part whose find fill has alpha 0 is painted nothing and keeps its
+/// own text and decoration colours.
+///
+/// A span that carries a `semanticsLabel` is kept whole and unpainted,
+/// because splitting it would change what it announces, and an inline widget
+/// is one unpainted unit returned as the same instance. Subtrees no range
+/// touches are shared with [base]; a split span keeps its recognizer, mouse
+/// cursor and hover callbacks on every part.
+({InlineSpan span, List<(int start, int end, Color fill)> parts})
+highlightInlineSpan(
   InlineSpan base,
   List<(int, int)> ranges,
   int currentIndex,
-  Color matchColor,
-  Color currentColor,
+  MarkdownFindPaint paint,
 ) {
   if (ranges.isEmpty) {
-    return base;
+    return (span: base, parts: const <(int, int, Color)>[]);
   }
-  final _Highlighter highlighter = _Highlighter(
-    ranges,
-    currentIndex,
-    matchColor,
-    currentColor,
-  );
-  return highlighter.visit(base);
+  final _Highlighter highlighter = _Highlighter(ranges, currentIndex, paint);
+  final InlineSpan span = highlighter.visit(base);
+  return (span: span, parts: highlighter.parts);
 }
 
 final class _Highlighter {
-  _Highlighter(this.ranges, this.currentIndex, this.match, this.current);
+  _Highlighter(this.ranges, this.currentIndex, this.paint);
 
   final List<(int, int)> ranges;
   final int currentIndex;
-  final Color match;
-  final Color current;
+  final MarkdownFindPaint paint;
+  final List<(int, int, Color)> parts = <(int, int, Color)>[];
   int _offset = 0;
+
+  /// The fill of the span being visited, inherited from the nearest span
+  /// that sets one; `null` where none does.
+  Color? _spanFill;
+
+  /// Whether the span being visited draws its text with a `foreground`
+  /// paint, set by it or inherited.
+  bool _foregroundPaint = false;
+
+  /// The text colour for each part fill, for this leaf and surface.
+  final Map<Color, Color> _textOnFill = <Color, Color>{};
 
   bool _touches(int start, int end) {
     for (final (int, int) r in ranges) {
@@ -94,6 +148,32 @@ final class _Highlighter {
 
   static int _length(InlineSpan span) =>
       span.toPlainText(includeSemanticsLabels: false).length;
+
+  /// The fill a part with find fill [findFill] paints: [findFill] over the
+  /// inherited span fill, or `null` when [findFill] paints nothing.
+  Color? _partFill(Color findFill) {
+    if (findFill.a == 0) {
+      return null;
+    }
+    final Color? spanFill = _spanFill;
+    return spanFill == null ? findFill : Color.alphaBlend(findFill, spanFill);
+  }
+
+  /// The style of a part painted with [fill]: the fill, and the rule's text
+  /// colour for it over the surface on the glyphs and their lines.
+  TextStyle _partStyle(Color fill) {
+    final Color text = _textOnFill.putIfAbsent(
+      fill,
+      () => markdownTextOnFill(fill: fill, surface: paint.surface),
+    );
+    return _foregroundPaint
+        ? TextStyle(
+            backgroundColor: fill,
+            foreground: Paint()..color = text,
+            decorationColor: text,
+          )
+        : TextStyle(backgroundColor: fill, color: text, decorationColor: text);
+  }
 
   InlineSpan visit(InlineSpan span) {
     final int start = _offset;
@@ -108,14 +188,24 @@ final class _Highlighter {
       _offset = spanEnd;
       return span;
     }
-    final List<InlineSpan> parts = <InlineSpan>[];
+    final Color? outerFill = _spanFill;
+    final bool outerForeground = _foregroundPaint;
+    final TextStyle? style = span.style;
+    if (style != null) {
+      _spanFill = style.backgroundColor ?? style.background?.color ?? outerFill;
+      _foregroundPaint = outerForeground || style.foreground != null;
+    }
+    final List<InlineSpan> children = <InlineSpan>[];
     if (text != null && text.isNotEmpty) {
       int at = start;
-      void emit(int from, int to, Color? color) {
-        parts.add(
+      void emit(int from, int to, Color? fill) {
+        if (fill != null) {
+          parts.add((from, to, fill));
+        }
+        children.add(
           TextSpan(
             text: text.substring(from - start, to - start),
-            style: color == null ? null : TextStyle(backgroundColor: color),
+            style: fill == null ? null : _partStyle(fill),
             recognizer: span.recognizer,
             mouseCursor: span.mouseCursor,
             onEnter: span.onEnter,
@@ -129,7 +219,7 @@ final class _Highlighter {
         final int lo = ranges[i].$1 < start ? start : ranges[i].$1;
         final int hi = ranges[i].$2 > textEnd ? textEnd : ranges[i].$2;
         if (lo < hi) {
-          cuts.add((lo, hi, i >= currentIndex ? current : match));
+          cuts.add((lo, hi, i >= currentIndex ? paint.current : paint.match));
         }
       }
       cuts.sort(((int, int, Color) a, (int, int, Color) b) => a.$1 - b.$1);
@@ -140,7 +230,7 @@ final class _Highlighter {
         if (cut.$1 > at) {
           emit(at, cut.$1, null);
         }
-        emit(cut.$1, cut.$2, cut.$3);
+        emit(cut.$1, cut.$2, _partFill(cut.$3));
         at = cut.$2;
       }
       if (at < textEnd) {
@@ -148,16 +238,18 @@ final class _Highlighter {
       }
     }
     _offset = textEnd;
-    final List<InlineSpan>? children = span.children;
-    if (children != null) {
-      for (final InlineSpan child in children) {
-        parts.add(visit(child));
+    final List<InlineSpan>? spanChildren = span.children;
+    if (spanChildren != null) {
+      for (final InlineSpan child in spanChildren) {
+        children.add(visit(child));
       }
     }
+    _spanFill = outerFill;
+    _foregroundPaint = outerForeground;
     _offset = spanEnd;
     return TextSpan(
-      style: span.style,
-      children: parts,
+      style: style,
+      children: children,
       locale: span.locale,
       spellOut: span.spellOut,
     );

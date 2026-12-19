@@ -2591,11 +2591,17 @@ void main() {
             findRp,
             Offset(findRect.center.dx, findRect.center.dy),
           );
+          // A matched glyph draws in markdownTextOnFill's colour for its fill,
+          // black on this green, and an Ahem glyph covers its whole box, while
+          // the unmatched text draws in translucent grey.
           expect(
-            (interior.g * 255).round() - (interior.r * 255).round(),
-            greaterThan(80),
+            (interior.r * 255).round() < 16 &&
+                (interior.g * 255).round() < 16 &&
+                (interior.b * 255).round() < 16,
+            isTrue,
             reason:
-                'Expected green highlight inside shifted [1], got $interior',
+                'Expected the black matched glyph inside shifted [1], got '
+                '$interior',
           );
 
           final Color topRing = pixelInBoundary(

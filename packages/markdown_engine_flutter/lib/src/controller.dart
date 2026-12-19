@@ -52,6 +52,7 @@ import 'block_renderer.dart'
     show MarkdownContainerItemWidget, MarkdownTopLevelBlockWidget;
 import 'container_rows.dart';
 import 'fast_text.dart' show MarkdownTextLeaf, hasOverflowingHorizontalAncestor;
+import 'find_highlight.dart' show MarkdownFindPaint;
 import 'find_text.dart';
 import 'inline_controls.dart' show MarkdownAnchorRectSource;
 import 'inline_renderer.dart' show rawAnchorDirectiveSlug;
@@ -1913,6 +1914,11 @@ final class MarkdownController extends ChangeNotifier {
       MarkdownContainerItemWidget() => host.renderContext.theme,
       _ => MarkdownTheme.of(context),
     };
+    final MarkdownFindPaint paint = MarkdownFindPaint(
+      match: theme.findMatchColor,
+      current: theme.currentFindMatchColor,
+      surface: theme.effectivePageBackground,
+    );
     final MarkdownTextMatch? current = _highlightState.current;
     for (final _LeafGroup group in groups) {
       final RenderedAlignment? alignment = matches == null
@@ -1955,8 +1961,7 @@ final class MarkdownController extends ChangeNotifier {
         leaf.setHighlightRanges(
           <(int, int)>[...normal, ...marked],
           normal.length,
-          theme.findMatchColor,
-          theme.currentFindMatchColor,
+          paint,
         );
       }
     }

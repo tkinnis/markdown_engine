@@ -3308,9 +3308,21 @@ final class MarkdownThemeData {
   final TextStyle? highlightStyle;
 
   /// Background fill color painted behind inactive find-in-preview matches.
+  ///
+  /// Matched text and its underline, strikethrough or dotted line draw in
+  /// black or white, chosen by `markdownTextOnFill` for this fill composited
+  /// over the fill of the span the text sits in (an inline code chip, a mark)
+  /// and the page ([effectivePageBackground]). A fill with alpha 0 paints
+  /// nothing and leaves the text colour alone.
   final Color findMatchColor;
 
   /// Background fill color painted behind the active find-in-preview match.
+  ///
+  /// Matched text and its underline, strikethrough or dotted line draw in
+  /// black or white, chosen by `markdownTextOnFill` for this fill composited
+  /// over the fill of the span the text sits in (an inline code chip, a mark)
+  /// and the page ([effectivePageBackground]). A fill with alpha 0 paints
+  /// nothing and leaves the text colour alone.
   final Color currentFindMatchColor;
 
   /// Optional foreground color for checked GFM task-list checkmarks.

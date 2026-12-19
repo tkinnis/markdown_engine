@@ -3498,7 +3498,7 @@ void main() {
                       child: Padding(
                         padding: const EdgeInsets.all(24.0),
                         child: MarkdownView(
-                          'x<sup>2</sup>',
+                          'x<sup>2 2</sup>',
                           controller: controller,
                           theme: theme,
                           scrollable: false,
@@ -3514,7 +3514,7 @@ void main() {
         );
         await tester.pump();
 
-        final List<MarkdownTextMatch> matches = controller.find('2');
+        final List<MarkdownTextMatch> matches = controller.find('2 2');
         expect(matches, hasLength(1));
         controller.setHighlights(matches);
         await tester.pump();
@@ -3528,11 +3528,15 @@ void main() {
           boundaryKey,
         );
 
+        // The fill is read at the raised space: a matched glyph draws in
+        // markdownTextOnFill's black and an Ahem glyph covers its whole box.
+        expect(leaf.leafText, 'x2 2');
+        final double spaceX = leaf.textRangeRect(2, 3)!.center.dx;
         final Color raisedPixel = _pixelInBoundary(
           rgba,
           boundaryKey,
           leaf,
-          const Offset(27.0, -1.0),
+          Offset(spaceX, -1.0),
         );
         expect(
           (raisedPixel.g * 255).round() - (raisedPixel.r * 255).round(),
@@ -3543,7 +3547,7 @@ void main() {
           rgba,
           boundaryKey,
           leaf,
-          const Offset(27.0, 17.0),
+          Offset(spaceX, 17.0),
         );
         expect(
           _isWhiteBg(baselinePixel),

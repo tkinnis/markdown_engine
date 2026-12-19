@@ -358,6 +358,58 @@ TextSpan _applyOverrideSpan(TextStyle overrideStyle, TextSpan span) {
   );
 }
 
+/// The painted find part of [parts] that holds [offset], if any.
+(int, int, Color)? _findPartAt(List<(int, int, Color)>? parts, int offset) {
+  if (parts == null) {
+    return null;
+  }
+  for (final (int, int, Color) part in parts) {
+    if (part.$1 > offset) {
+      break;
+    }
+    if (offset < part.$2) {
+      return part;
+    }
+  }
+  return null;
+}
+
+/// The colour the glyph at [offset] of [span] is drawn with: the colour of
+/// the innermost `foreground` paint that encloses it, else its innermost text
+/// colour, as the paragraph builder resolves them.
+Color? _paintedTextColorAt(InlineSpan span, int offset) {
+  int at = 0;
+  Color? found;
+  bool visit(InlineSpan node, Color? color, Color? foreground) {
+    if (node is! TextSpan) {
+      at += node is PlaceholderSpan
+          ? 1
+          : node.toPlainText(includeSemanticsLabels: false).length;
+      return at > offset;
+    }
+    final TextStyle? style = node.style;
+    final Color? nodeColor = style?.color ?? color;
+    final Color? nodeForeground = style?.foreground?.color ?? foreground;
+    final String? text = node.text;
+    if (text != null) {
+      if (offset < at + text.length) {
+        found = nodeForeground ?? nodeColor;
+        return true;
+      }
+      at += text.length;
+    }
+    for (final InlineSpan child in node.children ?? const <InlineSpan>[]) {
+      if (visit(child, nodeColor, nodeForeground)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  visit(span, null, null);
+  return found;
+}
+
 /// Package-internal view of a render object that draws a block's text, used to
 /// paint find highlights and to map a selection onto a block's rendered text.
 abstract interface class MarkdownTextLeaf {
@@ -376,17 +428,31 @@ abstract interface class MarkdownTextLeaf {
   VoidCallback? get onHighlightDropped;
   set onHighlightDropped(VoidCallback? value);
 
-  /// Paints [ranges] (offsets in [leafText]) with [match], the one at
-  /// [currentIndex] with [current].
+  /// Paints [ranges] (offsets in [leafText]) with the fills of [paint]: the
+  /// ranges from [currentIndex] on with [MarkdownFindPaint.current], the ones
+  /// before it with [MarkdownFindPaint.match].
+  ///
+  /// The matched parts take the text and line colour [markdownTextOnFill]
+  /// gives for their fill over [MarkdownFindPaint.surface], as
+  /// [highlightInlineSpan] states.
   void setHighlightRanges(
     List<(int, int)> ranges,
     int currentIndex,
-    Color match,
-    Color current,
+    MarkdownFindPaint paint,
   );
 
   /// Removes any highlight, restoring the text the leaf was given.
   void clearHighlightRanges();
+
+  /// The colour the glyph at [offset] (an offset [setHighlightRanges] takes)
+  /// is drawn with when a painted find part holds it, else `null`.
+  @visibleForTesting
+  Color? debugFindTextColorAt(int offset);
+
+  /// The fill of the painted find part that holds [offset] (an offset
+  /// [setHighlightRanges] takes), else `null`.
+  @visibleForTesting
+  Color? debugFindFillAt(int offset);
 
   /// The rectangle, in the leaf's own coordinates, of the first line box of
   /// `[start, end)` in [leafText], or `null` before the leaf has a layout.
@@ -518,6 +584,8 @@ final class _SafeRenderParagraph extends RenderParagraph
   bool _needsLayoutFlag = true;
   VoidCallback? onDidLayout;
   InlineSpan? _highlightBase;
+  MarkdownFindPaint? _findPaint;
+  List<(int, int, Color)>? _findParts;
   InlineRunTables _tables;
   ValueListenable<String?>? _focusedControlId;
   InlineControlFocusState? _focusState;
@@ -945,6 +1013,8 @@ final class _SafeRenderParagraph extends RenderParagraph
         return;
       }
       _highlightBase = null;
+      _findPaint = null;
+      _findParts = null;
       super.text = value;
       onHighlightDropped?.call();
       return;
@@ -956,33 +1026,40 @@ final class _SafeRenderParagraph extends RenderParagraph
   void setHighlightRanges(
     List<(int, int)> ranges,
     int currentIndex,
-    Color match,
-    Color current,
+    MarkdownFindPaint paint,
   ) {
     final InlineSpan base = _highlightBase ?? text;
-    final InlineSpan next = highlightInlineSpan(
-      base,
-      ranges,
-      currentIndex,
-      match,
-      current,
-    );
-    if (identical(next, base)) {
+    final ({InlineSpan span, List<(int, int, Color)> parts}) next =
+        highlightInlineSpan(base, ranges, currentIndex, paint);
+    if (identical(next.span, base)) {
       clearHighlightRanges();
       return;
     }
     _highlightBase = base;
-    super.text = next;
+    _findPaint = paint;
+    _findParts = next.parts;
+    super.text = next.span;
   }
 
   @override
   void clearHighlightRanges() {
+    _findPaint = null;
+    _findParts = null;
     final InlineSpan? base = _highlightBase;
     if (base != null) {
       _highlightBase = null;
       super.text = base;
     }
   }
+
+  @override
+  Color? debugFindTextColorAt(int offset) =>
+      _findPaint == null || _findPartAt(_findParts, offset) == null
+      ? null
+      : _paintedTextColorAt(text, offset);
+
+  @override
+  Color? debugFindFillAt(int offset) => _findPartAt(_findParts, offset)?.$3;
 
   @override
   Rect? textRangeRect(int start, int end) {
@@ -2291,6 +2368,8 @@ final class _SafeRenderParagraph extends RenderParagraph
     onDidLayout = null;
     _deferredShiftSync = null;
     onHighlightDropped = null;
+    _findPaint = null;
+    _findParts = null;
     _remappedPlaceholderOffsets = null;
     _remappedPlaceholderBoxes = null;
     _postSigmaPlaceholderBoxes = null;
@@ -5407,6 +5486,8 @@ final class RenderMarkdownParagraph extends RenderBox
   _MarkdownTextSelectable? _selectable;
   _MarkdownParagraphLeafElement? _leafElement;
   InlineSpan? _highlightBase;
+  MarkdownFindPaint? _findPaint;
+  List<(int, int, Color)>? _findParts;
   InlineRunTables _tables;
   ShiftedRunGeometry? _shiftedGeometry;
   TextPainterLayout? _textLayout;
@@ -5498,28 +5579,26 @@ final class RenderMarkdownParagraph extends RenderBox
   void setHighlightRanges(
     List<(int, int)> ranges,
     int currentIndex,
-    Color match,
-    Color current,
+    MarkdownFindPaint paint,
   ) {
     final InlineSpan base = _highlightBase ?? _textPainter.text!;
-    final InlineSpan next = highlightInlineSpan(
-      base,
-      ranges,
-      currentIndex,
-      match,
-      current,
-    );
-    if (identical(next, base)) {
+    final ({InlineSpan span, List<(int, int, Color)> parts}) next =
+        highlightInlineSpan(base, ranges, currentIndex, paint);
+    if (identical(next.span, base)) {
       clearHighlightRanges();
       return;
     }
     _highlightBase = base;
-    _textPainter.text = next;
+    _findPaint = paint;
+    _findParts = next.parts;
+    _textPainter.text = next.span;
     _relayoutAfterSpanSwap();
   }
 
   @override
   void clearHighlightRanges() {
+    _findPaint = null;
+    _findParts = null;
     final InlineSpan? base = _highlightBase;
     if (base == null) {
       return;
@@ -5528,6 +5607,15 @@ final class RenderMarkdownParagraph extends RenderBox
     _textPainter.text = base;
     _relayoutAfterSpanSwap();
   }
+
+  @override
+  Color? debugFindTextColorAt(int offset) =>
+      _findPaint == null || _findPartAt(_findParts, offset) == null
+      ? null
+      : _paintedTextColorAt(_textPainter.text!, offset);
+
+  @override
+  Color? debugFindFillAt(int offset) => _findPartAt(_findParts, offset)?.$3;
 
   void _relayoutAfterSpanSwap() {
     _markTextLayoutChanged();
@@ -5627,6 +5715,8 @@ final class RenderMarkdownParagraph extends RenderBox
           highlightBase.compareTo(text) == RenderComparison.identical;
       if (!keepHighlight) {
         _highlightBase = null;
+        _findPaint = null;
+        _findParts = null;
         highlightDropped = true;
       }
     }
@@ -5866,6 +5956,8 @@ final class RenderMarkdownParagraph extends RenderBox
   @override
   void dispose() {
     onHighlightDropped = null;
+    _findPaint = null;
+    _findParts = null;
     _selectable?.dispose();
     _selectable = null;
     _textLayout?.dispose();

@@ -1500,6 +1500,11 @@ void main() {
   group('highlightInlineSpan', () {
     const Color match = Color(0xFFFFFF00);
     const Color current = Color(0xFFFF8800);
+    const MarkdownFindPaint paint = MarkdownFindPaint(
+      match: match,
+      current: current,
+      surface: Color(0xFFFFFFFF),
+    );
 
     test('splits text, keeps the recognizer, paints the current colour', () {
       final TextSpan base = TextSpan(
@@ -1507,13 +1512,9 @@ void main() {
         style: const TextStyle(fontSize: 10),
         mouseCursor: SystemMouseCursors.click,
       );
-      final InlineSpan out = highlightInlineSpan(
-        base,
-        <(int, int)>[(0, 5), (6, 11)],
-        1,
-        match,
-        current,
-      );
+      final ({InlineSpan span, List<(int, int, Color)> parts}) result =
+          highlightInlineSpan(base, <(int, int)>[(0, 5), (6, 11)], 1, paint);
+      final InlineSpan out = result.span;
       final List<TextSpan> parts = (out as TextSpan).children!.cast<TextSpan>();
       expect(parts.map((TextSpan s) => s.text), <String?>[
         'hello',
@@ -1523,11 +1524,53 @@ void main() {
       expect(parts[0].style!.backgroundColor, match);
       expect(parts[1].style, isNull);
       expect(parts[2].style!.backgroundColor, current);
+      expect(result.parts, <(int, int, Color)>[
+        (0, 5, match),
+        (6, 11, current),
+      ]);
+      // Opaque yellow and orange over white both take black text and lines.
+      expect(parts[0].style!.color, const Color(0xFF000000));
+      expect(parts[0].style!.decorationColor, const Color(0xFF000000));
       expect(
         parts.every((TextSpan s) => s.mouseCursor == SystemMouseCursors.click),
         isTrue,
       );
       expect(out.toPlainText(), 'hello world');
+    });
+
+    test('colours a part under an inherited foreground paint through '
+        'foreground, never color', () {
+      const Color black = Color(0xFF000000);
+      final TextSpan base = TextSpan(
+        style: TextStyle(foreground: Paint()..color = const Color(0xFFCC0000)),
+        children: const <InlineSpan>[
+          TextSpan(text: 'needle'),
+          TextSpan(
+            text: 'needle',
+            style: TextStyle(fontStyle: FontStyle.italic),
+          ),
+        ],
+      );
+      final InlineSpan out = highlightInlineSpan(
+        base,
+        <(int, int)>[(0, 6), (6, 12)],
+        2,
+        paint,
+      ).span;
+      final List<TextStyle> styles = <TextStyle>[
+        for (final InlineSpan child in (out as TextSpan).children!)
+          for (final InlineSpan part in (child as TextSpan).children!)
+            (part as TextSpan).style!,
+      ];
+      expect(styles, hasLength(2));
+      for (final TextStyle style in styles) {
+        expect(style.color, isNull);
+        expect(style.foreground!.color, black);
+        expect(style.decorationColor, black);
+        expect(style.backgroundColor, match);
+      }
+      // Mutations that fail this test: always emitting `color:` for a part,
+      // and not inheriting the foreground flag into the italic child.
     });
 
     test('counts a widget span as one unit and shares untouched subtrees', () {
@@ -1543,9 +1586,8 @@ void main() {
         base,
         <(int, int)>[(5, 6)],
         0,
-        match,
-        current,
-      );
+        paint,
+      ).span;
       final TextSpan out = highlighted as TextSpan;
       expect(identical(out.children![0], untouched), isTrue);
       final TextSpan last = out.children![2] as TextSpan;
