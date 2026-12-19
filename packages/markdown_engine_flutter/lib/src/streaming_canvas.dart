@@ -58,7 +58,10 @@ import 'block_renderer.dart'
         containerOwnHorizontalInset,
         resolveCanvasNestedContainerOverflow;
 import 'code_tab_stops.dart'
-    show applyMarkdownCodeTabStops, layoutCodeTabStopsText;
+    show
+        applyMarkdownCodeTabStops,
+        layoutCodeTabStopsText,
+        layoutInlineCodeTabs;
 import 'delegates.dart';
 import 'design_values.dart';
 import 'fast_text.dart';
@@ -356,15 +359,20 @@ bool isCanvasSupportedBlock(
           block.captions.isNotEmpty) {
         return false;
       }
+      // A cell whose code text holds a tab is drawn by the widget path,
+      // whose cell leaves draw each such tab to the stop of its line at the
+      // column's width; the canvas measures a cell once with no width limit.
       for (int i = 0; i < block.headers.length; i++) {
-        if (!canBuildFastSimpleInlines(block.headers[i].children)) {
+        final List<MarkdownInlineNode> cell = block.headers[i].children;
+        if (!canBuildFastSimpleInlines(cell) || _holdsCodeTab(cell)) {
           return false;
         }
       }
       for (int r = 0; r < block.rows.length; r++) {
         final List<TableCellNode> row = block.rows[r];
         for (int c = 0; c < row.length; c++) {
-          if (!canBuildFastSimpleInlines(row[c].children)) {
+          final List<MarkdownInlineNode> cell = row[c].children;
+          if (!canBuildFastSimpleInlines(cell) || _holdsCodeTab(cell)) {
             return false;
           }
         }
@@ -381,6 +389,30 @@ bool isCanvasSupportedBlock(
     case FootnoteSectionNode():
       return false;
   }
+}
+
+/// Whether a code span in [nodes], inlines [canBuildFastSimpleInlines]
+/// accepts, holds a tab.
+bool _holdsCodeTab(List<MarkdownInlineNode> nodes) {
+  for (int i = 0; i < nodes.length; i++) {
+    final MarkdownInlineNode node = nodes[i];
+    switch (node) {
+      case CodeSpanNode():
+        if (node.literal.contains('\t')) {
+          return true;
+        }
+      case EmphasisNode(:final List<MarkdownInlineNode> children):
+      case StrongNode(:final List<MarkdownInlineNode> children):
+      case StrikethroughNode(:final List<MarkdownInlineNode> children):
+      case HighlightNode(:final List<MarkdownInlineNode> children):
+        if (_holdsCodeTab(children)) {
+          return true;
+        }
+      default:
+        break;
+    }
+  }
+  return false;
 }
 
 /// Direct leaf widget rendering streamed Markdown blocks on
@@ -1546,6 +1578,16 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
             ),
         ],
     ];
+  }
+
+  /// The painter of the first text run whose plain text is [plainText],
+  /// exposed for package widget tests.
+  @visibleForTesting
+  TextPainter debugTextRunPainter(String plainText) {
+    _ensureSlices();
+    return _slices
+        .firstWhere((_SelectableSlice s) => s.plainText == plainText)
+        .painter;
   }
 
   /// Internal text runs (plain text, span, canvas offset, width, and line
@@ -4779,6 +4821,31 @@ final class _ResolvedCanvasStyles {
     );
   }
 
+  /// Lays [painter] out at exactly [width] with [span], a paragraph's or a
+  /// heading's fast span, drawing each tab its code spans hold at
+  /// [codeTabOffsets] to the next tab stop of its line through
+  /// [layoutInlineCodeTabs]; a span with no such tab is laid out as it is.
+  static void _layoutInlineText(
+    TextPainter painter, {
+    required InlineSpan span,
+    required Int32List? codeTabOffsets,
+    required double width,
+  }) {
+    if (codeTabOffsets == null) {
+      painter
+        ..text = span
+        ..layout(minWidth: width, maxWidth: width);
+      return;
+    }
+    layoutInlineCodeTabs(
+      painter,
+      content: span as TextSpan,
+      tabOffsets: codeTabOffsets,
+      minWidth: width,
+      maxWidth: width,
+    );
+  }
+
   double? _bodyBaseline;
   double get bodyBaseline => _bodyBaseline ??= measureBodyAlphabeticBaseline(
     style: bodyStyle,
@@ -4853,16 +4920,15 @@ final class _ResolvedCanvasStyles {
         final TextPainter? prevPainter = previousLayout is _CanvasHeadingLayout
             ? previousLayout.painter
             : null;
-        final TextPainter tp;
-        if (prevPainter != null) {
-          tp = prevPainter
-            ..text = built.span
-            ..textAlign = textAlign
-            ..layout(minWidth: maxWidth, maxWidth: maxWidth);
-        } else {
-          tp = _newPainter(span: built.span, textAlign: textAlign)
-            ..layout(minWidth: maxWidth, maxWidth: maxWidth);
-        }
+        final TextPainter tp =
+            prevPainter ?? _newPainter(span: built.span, textAlign: textAlign);
+        tp.textAlign = textAlign;
+        _layoutInlineText(
+          tp,
+          span: built.span,
+          codeTabOffsets: built.codeTabOffsets,
+          width: maxWidth,
+        );
         final double? dividerY = hasDivider
             ? topPad + tp.height + chrome.dividerSpacing
             : null;
@@ -4925,16 +4991,15 @@ final class _ResolvedCanvasStyles {
             previousLayout is _CanvasParagraphLayout
             ? previousLayout.painter
             : null;
-        final TextPainter tp;
-        if (prevPainter != null) {
-          tp = prevPainter
-            ..text = built.span
-            ..textAlign = textAlign
-            ..layout(minWidth: maxWidth, maxWidth: maxWidth);
-        } else {
-          tp = _newPainter(span: built.span, textAlign: textAlign)
-            ..layout(minWidth: maxWidth, maxWidth: maxWidth);
-        }
+        final TextPainter tp =
+            prevPainter ?? _newPainter(span: built.span, textAlign: textAlign);
+        tp.textAlign = textAlign;
+        _layoutInlineText(
+          tp,
+          span: built.span,
+          codeTabOffsets: built.codeTabOffsets,
+          width: maxWidth,
+        );
         return _CanvasParagraphLayout(
           height: tp.height,
           textRuns: <_CanvasTextRun>[

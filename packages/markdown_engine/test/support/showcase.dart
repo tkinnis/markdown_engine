@@ -399,6 +399,10 @@ final List<ShowcaseCombination> showcaseCombinations = <ShowcaseCombination>[
     (List<Object> a, Object n) =>
         n is ListNode && n.items.any((ListItemNode item) => item.tight != null),
   ),
+  ShowcaseCombination(
+    'a tab inside a code span',
+    (List<Object> a, Object n) => n is CodeSpanNode && n.literal.contains('\t'),
+  ),
 ];
 
 /// Whether [ancestors] holds a [T].

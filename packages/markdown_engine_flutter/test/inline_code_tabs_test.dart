@@ -21,6 +21,9 @@ import 'package:markdown_engine_flutter/src/inline_controls.dart'
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/inline_renderer.dart'
     show buildFastSimpleInlineSpan;
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
+    show MarkdownStreamingCanvasLeaf, RenderMarkdownStreamingCanvas;
 
 // The test font draws every glyph one em wide, so a code style of size `s`
 // has a unit of `s`; the tests read the unit and half a `0` from the code
@@ -127,6 +130,79 @@ Future<void> _pump(
     ),
   );
   await tester.pump();
+}
+
+Widget _streamingView(StreamingMarkdownController stream) => MaterialApp(
+  home: Scaffold(
+    body: Directionality(
+      textDirection: TextDirection.ltr,
+      child: Align(
+        alignment: Alignment.topLeft,
+        child: SizedBox(
+          width: 600,
+          height: 600,
+          child: Builder(
+            builder: (BuildContext context) => MarkdownView.streaming(
+              controller: stream,
+              theme: MarkdownThemeData.fromTheme(context).copyWith(
+                findMatchColor: _match,
+                currentFindMatchColor: _current,
+                inlineCodeBackground: _chip,
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  ),
+);
+
+/// Streams [data] in one chunk into a streaming view and returns the canvas
+/// that draws it, or `null` when the view draws it with widgets.
+Future<RenderMarkdownStreamingCanvas?> _stream(
+  WidgetTester tester,
+  String data,
+) async {
+  final StreamingMarkdownController stream = StreamingMarkdownController();
+  addTearDown(stream.dispose);
+  stream.append(data);
+  await tester.pumpWidget(_streamingView(stream));
+  await tester.pump();
+  final Finder canvas = find.byType(MarkdownStreamingCanvasLeaf);
+  if (canvas.evaluate().isEmpty) {
+    return null;
+  }
+  return tester.renderObject<RenderMarkdownStreamingCanvas>(canvas);
+}
+
+ui.TextBox _canvasBox(TextPainter tp, int offset) => tp
+    .getBoxesForSelection(
+      TextSelection(baseOffset: offset, extentOffset: offset + 1),
+    )
+    .first;
+
+/// How far the left edge of the character at [offset] of a canvas painter
+/// is from the start of its line, in a left-to-right paragraph.
+double _canvasFromLineStart(TextPainter tp, int offset) {
+  final ui.TextBox box = _canvasBox(tp, offset);
+  final double middle = (box.top + box.bottom) / 2;
+  final List<ui.LineMetrics> lines = tp.computeLineMetrics();
+  final ui.LineMetrics line = lines.firstWhere(
+    (ui.LineMetrics line) => middle <= line.baseline + line.descent,
+    orElse: () => lines.last,
+  );
+  return box.left - line.left;
+}
+
+/// The tab metrics of the code style of the character at [offset] of a
+/// canvas painter, which is not a tab.
+({double unit, double halfCh, double tabAdvance}) _canvasMetricsAt(
+  TextPainter tp,
+  int offset,
+) {
+  final String text = tp.text!.toPlainText(includeSemanticsLabels: false);
+  expect(text.codeUnitAt(offset), isNot(0x09));
+  return codeTabMetricsOf(_styleAt(tp.text!, offset), tp.textScaler);
 }
 
 /// The render object of the text leaf whose text holds [text].
@@ -722,6 +798,227 @@ void main() {
       expect(tab.right - a.left, moreOrLessEquals(8 * unit, epsilon: 0.01));
       // Mutation that fails this test: give the tab leaf the paragraph's
       // style.
+    });
+  });
+
+  group('inline-code tabs on the streaming canvas', () {
+    testWidgets('one tab ends at eight units, as in the fast leaf', (
+      WidgetTester tester,
+    ) async {
+      const String data = 'Lead.\n\n`a\tb`\n';
+      final RenderMarkdownStreamingCanvas canvas = (await _stream(
+        tester,
+        data,
+      ))!;
+      final TextPainter tp = canvas.debugTextRunPainter('a\tb');
+      final double unit = _canvasMetricsAt(tp, 0).unit;
+      expect(_canvasFromLineStart(tp, 0), moreOrLessEquals(0, epsilon: 0.01));
+      final double canvasStop = _canvasFromLineStart(tp, 2);
+      expect(canvasStop, moreOrLessEquals(8 * unit, epsilon: 0.01));
+
+      await _pump(tester, data);
+      expect(
+        _fromLineStart(_fastLeaf(tester, 'a\tb'), 2),
+        moreOrLessEquals(canvasStop, epsilon: 0.01),
+      );
+      // Mutation that fails this test: lay the canvas paragraph's painter
+      // out with layout (the tab draws one glyph).
+    });
+
+    testWidgets('a paragraph that grows keeps the stop on its reused painter', (
+      WidgetTester tester,
+    ) async {
+      final StreamingMarkdownController stream = StreamingMarkdownController();
+      addTearDown(stream.dispose);
+      stream.append('Lead.\n\n`a\tb` x');
+      await tester.pumpWidget(_streamingView(stream));
+      await tester.pump();
+      final RenderMarkdownStreamingCanvas canvas = tester
+          .renderObject<RenderMarkdownStreamingCanvas>(
+            find.byType(MarkdownStreamingCanvasLeaf),
+          );
+      final TextPainter first = canvas.debugTextRunPainter('a\tb x');
+      final double unit = _canvasMetricsAt(first, 0).unit;
+      expect(
+        _canvasFromLineStart(first, 2),
+        moreOrLessEquals(8 * unit, epsilon: 0.01),
+      );
+
+      stream.append(' y');
+      await tester.pump();
+      final TextPainter grown = canvas.debugTextRunPainter('a\tb x y');
+      expect(grown, same(first));
+      expect(
+        _canvasFromLineStart(grown, 2),
+        moreOrLessEquals(8 * unit, epsilon: 0.01),
+      );
+      // Mutation that fails this test: lay a reused painter out with layout
+      // (the grown paragraph draws the tab as one glyph).
+    });
+
+    for (final ({String label, String data, String text, int at}) form
+        in <({String label, String data, String text, int at})>[
+          (
+            label: 'a heading',
+            data: 'Lead.\n\n# x `\tq`\n',
+            text: 'x \tq',
+            at: 3,
+          ),
+          (
+            label: 'a quoted paragraph',
+            data: 'Lead.\n\n> `a\tb`\n',
+            text: 'a\tb',
+            at: 2,
+          ),
+        ]) {
+      testWidgets('${form.label} takes the widget path\'s stop', (
+        WidgetTester tester,
+      ) async {
+        final RenderMarkdownStreamingCanvas canvas = (await _stream(
+          tester,
+          form.data,
+        ))!;
+        final TextPainter tp = canvas.debugTextRunPainter(form.text);
+        final ({double unit, double halfCh, double tabAdvance}) m =
+            _canvasMetricsAt(tp, form.at);
+        final double x = _canvasFromLineStart(tp, form.at - 1);
+        final double stop = nextCodeTabStop(x, m.unit, m.halfCh);
+        expect(stop % (8 * m.unit), moreOrLessEquals(0, epsilon: 0.01));
+        final double canvasStop = _canvasFromLineStart(tp, form.at);
+        expect(canvasStop, moreOrLessEquals(stop, epsilon: 0.01));
+
+        await _pump(tester, form.data);
+        expect(
+          _fromLineStart(_fastLeaf(tester, form.text), form.at),
+          moreOrLessEquals(canvasStop, epsilon: 0.01),
+        );
+        // Mutation that fails the heading case: run the pass only in the
+        // canvas paragraph arm.
+      });
+    }
+
+    testWidgets('two tabs: the second ends at sixteen units', (
+      WidgetTester tester,
+    ) async {
+      final RenderMarkdownStreamingCanvas canvas = (await _stream(
+        tester,
+        'Lead.\n\n`\t\tz`\n',
+      ))!;
+      final TextPainter tp = canvas.debugTextRunPainter('\t\tz');
+      final double unit = _canvasMetricsAt(tp, 2).unit;
+      expect(
+        _canvasBox(tp, 2).left,
+        moreOrLessEquals(16 * unit, epsilon: 0.01),
+      );
+      // Mutation that fails this test: space a tab that starts its line as
+      // stop - x - bare (pass lineStartInset: false), which leaves the line
+      // start's inset out of the first tab's spacing.
+    });
+
+    testWidgets('a table whose cell holds a tab is drawn by the widget path', (
+      WidgetTester tester,
+    ) async {
+      const String withTab = 'Lead.\n\n| `a\tb` | x |\n| --- | --- |\n';
+      expect(await _stream(tester, withTab), isNull);
+      final RenderMarkdownParagraph p = _fastLeaf(tester, 'a\tb');
+      final double unit = _metricsAt(p, 0).unit;
+      expect(_fromLineStart(p, 2), moreOrLessEquals(8 * unit, epsilon: 0.01));
+
+      const String withoutTab = 'Lead.\n\n| `a b` | x |\n| --- | --- |\n';
+      final RenderMarkdownStreamingCanvas? canvas = await _stream(
+        tester,
+        withoutTab,
+      );
+      expect(canvas, isNotNull);
+      expect(canvas!.debugTextRuns.map((r) => r.plainText), contains('a b'));
+      // Mutation that fails this test: drop the tab check from the table
+      // arm of isCanvasSupportedBlock (the canvas draws the tab as one
+      // glyph).
+    });
+
+    for (final ({String label, String data}) form
+        in <({String label, String data})>[
+          (
+            label: 'a body cell under a header with no tab',
+            data: 'Lead.\n\n| k | x |\n| --- | --- |\n| `a\tb` | y |\n',
+          ),
+          (
+            label: 'a cell whose code span sits inside strong emphasis',
+            data: 'Lead.\n\n| **`a\tb`** | x |\n| --- | --- |\n',
+          ),
+          (
+            label: 'a cell whose code span sits inside emphasis',
+            data: 'Lead.\n\n| k |\n| --- |\n| *`a\tb`* |\n',
+          ),
+        ]) {
+      testWidgets('a table with a tab in ${form.label} leaves the canvas', (
+        WidgetTester tester,
+      ) async {
+        expect(await _stream(tester, form.data), isNull);
+        final RenderMarkdownParagraph p = _fastLeaf(tester, 'a\tb');
+        final double unit = _metricsAt(p, 0).unit;
+        expect(_fromLineStart(p, 2), moreOrLessEquals(8 * unit, epsilon: 0.01));
+        // Mutations that fail this test: drop the body-row tab check from
+        // the table arm of isCanvasSupportedBlock (the body cell case); drop
+        // the emphasis cases from its code-tab walk (the emphasis cases).
+      });
+    }
+
+    testWidgets('the cost: a stream with no tab runs no pass', (
+      WidgetTester tester,
+    ) async {
+      const List<String> chunks = <String>[
+        '# Hybrid Mixed-Content ',
+        'Stream\n\n\$\$\n\\int_{0}^{\\infty} e^{-x^2}\\,dx = ',
+        '\\frac{\\sqrt{\\pi}}{2}\n\$\$\n\n',
+        '```mermaid\nflowchart LR\n  S["Settled Sliver"] --> ',
+        'T["Tail Canvas"]\n```\n\n',
+        '> [!TIP]\n> Settled math, Mermaid, and alert blocks stay frozen ',
+        'while trailing prose streams incrementally.\n\n',
+        'Trailing ',
+        'prose ',
+        '`tokens` ',
+        'stream ',
+        'into ',
+        'the ',
+        'dedicated ',
+        'tail ',
+        'canvas ',
+        'without ',
+        'rebuilding ',
+        'settled ',
+        'widgets.\n\n',
+        '- Preserves ',
+        'frozen **TexMath** ',
+        'and **VectorGraphic** ',
+        'render objects\n',
+        '- Keeps ',
+        '`selection` ',
+        'continuous ',
+        'across ',
+        'slivers.\n',
+        '\nA closing paragraph.\n',
+      ];
+      expect(chunks, hasLength(30));
+      final StreamingMarkdownController stream = StreamingMarkdownController();
+      addTearDown(stream.dispose);
+      await tester.pumpWidget(_streamingView(stream));
+      final int before = debugCodeTabLayouts;
+      int canvasFrames = 0;
+      for (final String chunk in chunks) {
+        stream.append(chunk);
+        await tester.pump();
+        if (find.byType(MarkdownStreamingCanvasLeaf).evaluate().isNotEmpty) {
+          canvasFrames++;
+        }
+      }
+      expect(canvasFrames, greaterThan(0));
+      expect(debugCodeTabLayouts - before, 0);
+      stream.finish();
+      await tester.pump();
+      expect(debugCodeTabLayouts - before, 0);
+      // Mutation that fails this test: run the pass on every canvas
+      // paragraph.
     });
   });
 
