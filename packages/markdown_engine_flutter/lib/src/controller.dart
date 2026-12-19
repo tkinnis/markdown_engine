@@ -57,7 +57,6 @@ import 'find_highlight.dart'
 import 'find_text.dart';
 import 'inline_controls.dart' show MarkdownAnchorRectSource;
 import 'inline_renderer.dart' show rawAnchorDirectiveSlug;
-import 'render_options.dart';
 import 'rendered_alignment.dart';
 import 'theme.dart' show MarkdownTheme, MarkdownThemeData;
 
@@ -349,6 +348,7 @@ final class MarkdownController extends ChangeNotifier {
       _readingPlace = _resolvePlaceAgainstBlocks(
         _document.blocks,
         initialPlace,
+        fallbackOptions: _document.options,
       ) {
     _readingPlaceNotifier = ValueNotifier<MarkdownReadingPlace>(_readingPlace);
   }
@@ -383,10 +383,45 @@ final class MarkdownController extends ChangeNotifier {
   /// virtualized list, or `null` while no such context is mounted.
   Map<BuildContext, ({String itemId, int itemIndex})>? _itemOfContext;
 
-  /// Hosts that build list items one by one, or `null` when none does.
-  Set<BlockVisibilitySource>? _virtualHosts;
+  /// The row table of each host that splits blocks into rows, or `null`
+  /// when none does.
+  Map<BlockVisibilitySource, MarkdownRowTable>? _rowTables;
 
-  bool get _virtualizeItems => _virtualHosts != null;
+  /// The rows the top-level block [top] is split into by the attached host
+  /// that shows it, or `null` when that host builds [top] as one row or no
+  /// attached host splits blocks.
+  _SplitRows? _splitOf(MarkdownBlockNode top) {
+    final Map<BlockVisibilitySource, MarkdownRowTable>? tables = _rowTables;
+    if (tables == null) {
+      return null;
+    }
+    final String id = top.blockId;
+    for (final MarkdownRowTable table in tables.values) {
+      final int? row = table.rowOfId(id);
+      if (row == null) {
+        continue;
+      }
+      final MarkdownRowDescriptor first = table.rows[row];
+      if (first.path.first.blockId != id) {
+        continue;
+      }
+      if (first.rowInBlock == null) {
+        return null;
+      }
+      return _SplitRows(table, row, table.rowCountOfBlock(first.visibleIndex));
+    }
+    return null;
+  }
+
+  /// The split row [path] passes through, or `null` when [path]'s top block
+  /// is one row.
+  MarkdownRowDescriptor? _rowOfPath(List<MarkdownBlockNode> path) =>
+      path.length < 2 ? null : _splitOf(path.first)?.rowOfPath(path);
+
+  /// Depth of the row that holds the last block of [path]: the length of
+  /// that row's path, `1` when [path]'s top block is one row.
+  int _rowDepthOf(List<MarkdownBlockNode> path) =>
+      _rowOfPath(path)?.path.length ?? 1;
 
   /// Anchor registries of the hosts that align nested blocks, or `null` when
   /// none does.
@@ -728,17 +763,11 @@ final class MarkdownController extends ChangeNotifier {
       }
       fraction = 0.0;
     }
-    if (block is ListNode) {
-      final ({int? itemIndex, double fraction}) resolved = _itemFraction(
-        block,
-        place,
-        fraction,
-      );
-      if (resolved.itemIndex != null) {
-        return _document.lineOf(<MarkdownBlockNode>[
-          block,
-          block.items[resolved.itemIndex!],
-        ], resolved.fraction);
+    if (rowChildrenOf(block, fallbackOptions: _document.options) != null) {
+      final _ItemPlace resolved = _itemFraction(block, place, fraction);
+      final MarkdownRowDescriptor? row = resolved.row;
+      if (row != null) {
+        return _document.lineOf(row.path, resolved.fraction);
       }
       fraction = resolved.fraction;
     }
@@ -947,21 +976,16 @@ final class MarkdownController extends ChangeNotifier {
     /// One pass from wherever the viewport is to the anchor of `target`;
     /// the result is [showAnchor]'s.
     Future<bool?> reachAnchor() async {
-      if (_virtualizeItems) {
-        final MarkdownBlockNode top = target.path.first;
-        if (isVirtualizedList(top) &&
-            target.path.length >= 2 &&
-            target.path[1] is ListItemNode &&
-            anchorInTarget() == null) {
-          final bool mounted = await _mountVirtualItem(
-            top as ListNode,
-            target.topBlockIndex,
-            target.path[1] as ListItemNode,
-            navEpoch,
-          );
-          if (!mounted || !stillTargeted()) {
-            return false;
-          }
+      final MarkdownRowDescriptor? row = _rowOfPath(target.path);
+      if (row != null && anchorInTarget() == null) {
+        final bool mounted = await _mountVirtualItem(
+          target.path.first,
+          target.topBlockIndex,
+          row,
+          navEpoch,
+        );
+        if (!mounted || !stillTargeted()) {
+          return false;
         }
       }
       final BuildContext? mountedAnchor = anchorInTarget();
@@ -1070,25 +1094,14 @@ final class MarkdownController extends ChangeNotifier {
     return false;
   }
 
-  /// Item id and index of [target] when it sits inside an item of a
-  /// virtualized list, or `null` otherwise.
+  /// Id and row position of the split row [target] sits in, or `null` when
+  /// its top block is one row.
   ({String itemId, int itemIndex})? _anchorVirtualItem(_AnchorTarget target) {
-    final MarkdownBlockNode top = target.path.first;
-    if (!_virtualizeItems ||
-        !isVirtualizedList(top) ||
-        target.path.length < 2 ||
-        target.path[1] is! ListItemNode) {
+    final MarkdownRowDescriptor? row = _rowOfPath(target.path);
+    if (row == null) {
       return null;
     }
-    final ListNode list = top as ListNode;
-    final String id = target.path[1].blockId;
-    final int at = list.items.indexWhere(
-      (ListItemNode item) => item.blockId == id,
-    );
-    if (at < 0) {
-      return null;
-    }
-    return (itemId: id, itemIndex: at);
+    return (itemId: row.path.last.blockId, itemIndex: row.rowInBlock!);
   }
 
   /// Target reading place for [target], preserving virtualized list item
@@ -1157,17 +1170,15 @@ final class MarkdownController extends ChangeNotifier {
     int containerDepth = 1;
     int? itemIndex;
     String? itemId;
-    if (_virtualizeItems && isVirtualizedList(top) && path[1] is ListItemNode) {
-      final String id = path[1].blockId;
-      final int at = (top as ListNode).items.indexWhere(
-        (ListItemNode item) => item.blockId == id,
-      );
-      if (at < 0) {
+    final _SplitRows? split = _splitOf(top);
+    if (split != null) {
+      final MarkdownRowDescriptor? row = split.rowOfPath(path);
+      if (row == null) {
         return false;
       }
-      containerDepth = 2;
-      itemIndex = at;
-      itemId = id;
+      containerDepth = row.path.length;
+      itemIndex = row.rowInBlock;
+      itemId = row.path.last.blockId;
     }
     if (path.length <= containerDepth) {
       return false;
@@ -1201,24 +1212,23 @@ final class MarkdownController extends ChangeNotifier {
     return true;
   }
 
-  /// Scrolls so the item [item] of the virtualized [list] at [listIndex] is
-  /// mounted, and waits for the frame that mounts it.
+  /// Scrolls so the split row [row] of the top-level block [top] at
+  /// [topIndex] is mounted, and waits for the frame that mounts it.
   Future<bool> _mountVirtualItem(
-    ListNode list,
-    int listIndex,
-    ListItemNode item,
+    MarkdownBlockNode top,
+    int topIndex,
+    MarkdownRowDescriptor row,
     int navEpoch,
   ) async {
     final ScrollPosition? pos = _resolveActiveScrollPosition();
     if (pos == null || !pos.hasContentDimensions) {
       return false;
     }
-    final int index = list.items.indexOf(item);
     final MarkdownReadingPlace place = MarkdownReadingPlace(
-      blockIndex: listIndex,
-      blockId: list.blockId,
-      itemId: item.blockId,
-      itemIndex: index < 0 ? 0 : index,
+      blockIndex: topIndex,
+      blockId: top.blockId,
+      itemId: row.path.last.blockId,
+      itemIndex: row.rowInBlock,
     );
     final bool reached = await _convergeViewportToPlace(
       pos,
@@ -1305,8 +1315,7 @@ final class MarkdownController extends ChangeNotifier {
     final double leafFraction = _lineFractionInSpan(clampedLine, leaf.span);
     final int resolvedLine = document.lineOf(path, leafFraction);
     final MarkdownReadingPlace approach = _placeOfPath(path, resolvedLine);
-    if (_nestedHosts == null ||
-        path.length <= (approach.itemIndex == null ? 1 : 2)) {
+    if (_nestedHosts == null || path.length <= _rowDepthOf(path)) {
       return jumpToPlace(approach, duration: duration, curve: curve);
     }
     if (!documentChanged) {
@@ -1336,8 +1345,19 @@ final class MarkdownController extends ChangeNotifier {
   ) {
     final MarkdownBlockNode topBlock = path.first;
     final int targetIndex = _indexForBlockId(topBlock.blockId) ?? 0;
+    final MarkdownRowDescriptor? row = _rowOfPath(path);
     final double fraction;
-    if (topBlock is FootnoteSectionNode && topBlock.definitions.isNotEmpty) {
+    if (row != null) {
+      final MarkdownBlockNode rowBlock = path[row.path.length - 1];
+      return MarkdownReadingPlace(
+        blockIndex: targetIndex,
+        blockId: topBlock.blockId,
+        offsetFraction: _lineFractionInSpan(resolvedLine, rowBlock.span),
+        itemId: rowBlock.blockId,
+        itemIndex: row.rowInBlock,
+      );
+    } else if (topBlock is FootnoteSectionNode &&
+        topBlock.definitions.isNotEmpty) {
       final FootnoteDefinitionNode definition =
           path.length >= 2 && path[1] is FootnoteDefinitionNode
           ? path[1] as FootnoteDefinitionNode
@@ -1351,18 +1371,6 @@ final class MarkdownController extends ChangeNotifier {
       fraction = count == 1
           ? definitionFraction
           : ((k + definitionFraction) / count).clamp(0.0, 1.0);
-    } else if (_virtualizeItems &&
-        isVirtualizedList(topBlock) &&
-        path.length >= 2 &&
-        path[1] is ListItemNode) {
-      final ListItemNode item = path[1] as ListItemNode;
-      return MarkdownReadingPlace(
-        blockIndex: targetIndex,
-        blockId: topBlock.blockId,
-        offsetFraction: _lineFractionInSpan(resolvedLine, item.span),
-        itemId: item.blockId,
-        itemIndex: (topBlock as ListNode).items.indexOf(item),
-      );
     } else {
       fraction = _lineFractionInSpan(resolvedLine, topBlock.span);
     }
@@ -1452,6 +1460,25 @@ final class MarkdownController extends ChangeNotifier {
     return (docIndex: visible.first, fraction: 0.0);
   }
 
+  /// The share of the top-level block [block] above a jump's target: the
+  /// row [wantItem] of a block that splits into rows at [fraction] of that
+  /// row, or [fraction] of the whole block.
+  double _searchFractionOf(
+    MarkdownBlockNode block,
+    int? wantItem,
+    double fraction,
+  ) {
+    if (wantItem == null) {
+      return fraction;
+    }
+    final int? count =
+        _splitOf(block)?.count ??
+        rowChildrenOf(block, fallbackOptions: _document.options)?.length;
+    return count == null
+        ? fraction
+        : ((wantItem + fraction) / count).clamp(0.0, 1.0);
+  }
+
   /// Plans the move of [pos] to [place], resolved against the current
   /// document, keeping [search] while it [_BlockSearch.steersToward] the
   /// target's visible index among the current visible blocks. `null` when no
@@ -1493,9 +1520,7 @@ final class MarkdownController extends ChangeNotifier {
       docIndex: docIndex,
       fraction: fraction,
       wantItem: wantItem,
-      searchFraction: wantItem != null && targetBlock is ListNode
-          ? ((wantItem + fraction) / targetBlock.items.length).clamp(0.0, 1.0)
-          : fraction,
+      searchFraction: _searchFractionOf(targetBlock, wantItem, fraction),
       nestedPath: nestedPath,
       nestedLine: nestedLine,
       search:
@@ -2010,9 +2035,9 @@ final class MarkdownController extends ChangeNotifier {
   /// the block's rendered text each group sits in.
   ///
   /// A block built as one widget is a single group over the whole rendered
-  /// text. A list whose items are built one by one is a group for each
-  /// mounted item, placed at the offset its rendered text has inside the
-  /// list's. A group whose leaves cannot be placed uniquely has no alignment.
+  /// text. A block split into rows is a group for each mounted row, placed
+  /// at the offset the row's rendered text has inside the block's. A group
+  /// whose leaves cannot be placed uniquely has no alignment.
   List<_LeafGroup> _leafGroupsOf(String blockId, MarkdownBlockNode? block) {
     final List<BuildContext>? contexts = _blockContexts[blockId];
     final Map<BuildContext, ({String itemId, int itemIndex})>? itemOf =
@@ -2023,8 +2048,9 @@ final class MarkdownController extends ChangeNotifier {
     final String? whole = block == null
         ? null
         : _document.renderedTextOf(block).text;
+    final _SplitRows? split = block == null ? null : _splitOf(block);
     if (itemOf == null ||
-        block is! ListNode ||
+        split == null ||
         whole == null ||
         !contexts.any(itemOf.containsKey)) {
       final BuildContext? context = _activeContext(_blockContexts, blockId);
@@ -2064,11 +2090,13 @@ final class MarkdownController extends ChangeNotifier {
     int cursor = 0;
     int placed = 0;
     for (final ({int itemIndex, BuildContext context}) entry in mounted) {
-      if (entry.itemIndex >= block.items.length) {
+      if (entry.itemIndex >= split.count) {
         continue;
       }
       for (; placed <= entry.itemIndex; placed++) {
-        final String text = _document.renderedTextOf(block.items[placed]).text;
+        final String text = _document
+            .renderedTextOf(split.rowAt(placed).path.last)
+            .text;
         final int at = text.isEmpty ? -1 : whole.indexOf(text, cursor);
         if (placed == entry.itemIndex) {
           final List<MarkdownTextLeaf> leaves = _contentLeavesOf(entry.context);
@@ -2094,6 +2122,22 @@ final class MarkdownController extends ChangeNotifier {
       }
     }
     return groups;
+  }
+
+  /// Id of the block of the row [path] passes through: the split row the
+  /// attached host builds, or, with no such host, the child of a top block
+  /// that may split into rows; `null` when [path]'s top block has no rows.
+  String? _rowIdOfPath(List<MarkdownBlockNode> path) {
+    if (path.length < 2) {
+      return null;
+    }
+    final MarkdownRowDescriptor? row = _rowOfPath(path);
+    if (row != null) {
+      return row.path.last.blockId;
+    }
+    return rowChildrenOf(path.first, fallbackOptions: _document.options) == null
+        ? null
+        : path[1].blockId;
   }
 
   /// Brings [match] into view: opens the closed `<details>` that hide its
@@ -2183,7 +2227,7 @@ final class MarkdownController extends ChangeNotifier {
       MarkdownReadingPlace(
         blockIndex: blockIndex,
         blockId: match.blockId,
-        itemId: path.whereType<ListItemNode>().firstOrNull?.blockId,
+        itemId: _rowIdOfPath(path),
       ),
     );
     final int epoch = _navigationEpoch;
@@ -2314,18 +2358,24 @@ final class MarkdownController extends ChangeNotifier {
       final int docIndex = jump.docIndex;
       final int? wantItem = jump.wantItem;
       final List<_MountedBlockMetrics> mounted = _measureMountedBlocks(pos);
+      final MarkdownRowDescriptor? wantRow =
+          wantItem == null || docIndex >= _document.blocks.length
+          ? null
+          : _splitOf(_document.blocks[docIndex])?.rowAt(wantItem);
       ({double topOffset, double height})? target;
       double? itemHop;
       int containerDepth = 1;
       for (final _MountedBlockMetrics item in mounted) {
         if (item.blockIndex == docIndex) {
-          if (wantItem != null && item is _MountedListMetrics) {
+          if (wantItem != null &&
+              wantRow != null &&
+              item is _MountedListMetrics) {
             final _MountedItemMetrics? row = item.itemAt(wantItem);
             if (row == null) {
               itemHop = item.stepToward(wantItem, pos);
             } else {
               target = (topOffset: row.topOffset, height: row.height);
-              containerDepth = 2;
+              containerDepth = wantRow.path.length;
             }
           } else {
             target = (topOffset: item.topOffset, height: item.height);
@@ -2346,7 +2396,7 @@ final class MarkdownController extends ChangeNotifier {
               _nestedTargetIn(
                 nestedPath,
                 containerDepth,
-                containerDepth == 2 ? wantItem : null,
+                containerDepth > 1 ? wantItem : null,
               );
           if (nested != null) {
             target = (topOffset: nested.topOffset, height: nested.height);
@@ -2616,11 +2666,11 @@ final class MarkdownController extends ChangeNotifier {
     return contexts != null && contexts.any(itemOf.containsKey);
   }
 
-  /// Measures the mounted item rows of the virtualized list [blockId] and
-  /// derives the extent of the whole list from them.
+  /// Measures the mounted rows of the split block [blockId] and derives the
+  /// extent of the whole block from them.
   ///
-  /// The list's top and bottom are exact when its first and last item are
-  /// mounted; otherwise they extend the nearest mounted item by the mean row
+  /// The block's top and bottom are exact when its first and last row are
+  /// mounted; otherwise they extend the nearest mounted row by the mean row
   /// pitch times the number of rows between.
   _MountedListMetrics? _measureVirtualList(
     String blockId,
@@ -2629,9 +2679,9 @@ final class MarkdownController extends ChangeNotifier {
     ScrollPosition position,
     Map<BuildContext, ({String itemId, int itemIndex})> itemOf,
   ) {
-    final MarkdownBlockNode block = _document.blocks[docIndex];
+    final _SplitRows? split = _splitOf(_document.blocks[docIndex]);
     final List<BuildContext>? contexts = _blockContexts[blockId];
-    if (block is! ListNode || contexts == null) {
+    if (split == null || contexts == null) {
       return null;
     }
     final List<_MountedItemMetrics> items = <_MountedItemMetrics>[];
@@ -2685,7 +2735,7 @@ final class MarkdownController extends ChangeNotifier {
     final double bottom =
         last.topOffset +
         last.height +
-        (block.items.length - 1 - last.itemIndex) * pitch;
+        (split.count - 1 - last.itemIndex) * pitch;
     return _MountedListMetrics(
       blockIndex: docIndex,
       visibleIndex: visibleIndex,
@@ -2694,7 +2744,7 @@ final class MarkdownController extends ChangeNotifier {
       height: bottom - top,
       items: items,
       pitch: pitch,
-      hasLastItem: last.itemIndex == block.items.length - 1,
+      hasLastItem: last.itemIndex == split.count - 1,
     );
   }
 
@@ -2859,53 +2909,65 @@ final class MarkdownController extends ChangeNotifier {
     return context;
   }
 
-  /// The one owner of how a place's item fields map onto the list [block].
+  /// The one owner of how a place's item fields map onto the rows of
+  /// [block].
   ///
-  /// A host that virtualizes items resolves a place to an item: the given
-  /// `itemId`, else the given `itemIndex`, else the item the block fraction
-  /// bins into by item count. Any other host reads an item place as the
-  /// equivalent fraction of the whole list, so a place saved under one mode
-  /// restores under the other. Lists below the virtualization threshold keep
-  /// their fraction.
-  ({int? itemIndex, double fraction}) _itemFraction(
-    ListNode block,
+  /// A host that splits [block] into rows resolves a place to a row: the row
+  /// of the given `itemId`, else the given `itemIndex`, else the row the
+  /// block fraction bins into by row count. Any other view reads an item
+  /// place as the equivalent fraction of the whole block, over the rows the
+  /// block splits into, so a place saved under one mode restores under the
+  /// other. A block below the split bound keeps its fraction.
+  _ItemPlace _itemFraction(
+    MarkdownBlockNode block,
     MarkdownReadingPlace place,
     double fraction,
   ) {
-    final int count = block.items.length;
-    if (count < MarkdownRenderOptions.virtualizedListMinItems) {
-      return (itemIndex: null, fraction: fraction);
+    final _SplitRows? split = _splitOf(block);
+    final MarkdownOptions options = _document.options;
+    final int? count =
+        split?.count ?? splitRowCountOf(block, fallbackOptions: options);
+    if (count == null) {
+      return (row: null, fraction: fraction);
     }
     int? given;
     final String? id = place.itemId;
     if (id != null) {
-      final int at = block.items.indexWhere(
-        (ListItemNode item) => item.blockId == id,
-      );
-      if (at >= 0) {
-        given = at;
+      if (split != null) {
+        given = split.rowInBlockOf(id);
+      } else {
+        final int at = rowChildrenOf(
+          block,
+          fallbackOptions: options,
+        )!.indexWhere((MarkdownBlockNode child) => child.blockId == id);
+        if (at >= 0) {
+          given = at;
+        }
       }
     }
     final int? index = place.itemIndex;
     if (given == null && index != null) {
       given = index.clamp(0, count - 1);
     }
-    if (!_virtualizeItems) {
+    if (split == null) {
       return (
-        itemIndex: null,
+        row: null,
         fraction: given == null
             ? fraction
             : ((given + fraction) / count).clamp(0.0, 1.0),
       );
     }
     if (given != null) {
-      return (itemIndex: given, fraction: fraction);
+      return (row: split.rowAt(given), fraction: fraction);
     }
     final int bin = (fraction * count + _footnoteBinTolerance).floor().clamp(
       0,
       count - 1,
     );
-    return (itemIndex: bin, fraction: (fraction * count - bin).clamp(0.0, 1.0));
+    return (
+      row: split.rowAt(bin),
+      fraction: (fraction * count - bin).clamp(0.0, 1.0),
+    );
   }
 
   /// The host-aware owner of what this controller's views make of a place's
@@ -2920,7 +2982,11 @@ final class MarkdownController extends ChangeNotifier {
     List<MarkdownBlockNode> blocks,
     MarkdownReadingPlace place,
   ) {
-    MarkdownReadingPlace base = _resolvePlaceAgainstBlocks(blocks, place);
+    MarkdownReadingPlace base = _resolvePlaceAgainstBlocks(
+      blocks,
+      place,
+      fallbackOptions: _document.options,
+    );
     final MarkdownBlockNode block = blocks[base.blockIndex];
     final String? nestedId = base.nestedBlockId;
     if (nestedId != null) {
@@ -2930,8 +2996,7 @@ final class MarkdownController extends ChangeNotifier {
           path,
           _document.lineOf(path, base.offsetFraction),
         );
-        if (!_alignNested ||
-            path.length <= (approach.itemIndex == null ? 1 : 2)) {
+        if (!_alignNested || path.length <= _rowDepthOf(path)) {
           return approach;
         }
         return MarkdownReadingPlace(
@@ -2950,16 +3015,16 @@ final class MarkdownController extends ChangeNotifier {
         itemIndex: base.itemIndex,
       );
     }
-    if (block is! ListNode) {
+    if (rowChildrenOf(block, fallbackOptions: _document.options) == null) {
       return base;
     }
-    final ({int? itemIndex, double fraction}) resolved = _itemFraction(
+    final _ItemPlace resolved = _itemFraction(
       block,
       place,
       base.offsetFraction,
     );
-    final int? index = resolved.itemIndex;
-    if (index == null) {
+    final MarkdownRowDescriptor? row = resolved.row;
+    if (row == null) {
       if (base.itemId == null &&
           base.itemIndex == null &&
           resolved.fraction == base.offsetFraction) {
@@ -2975,8 +3040,8 @@ final class MarkdownController extends ChangeNotifier {
       blockIndex: base.blockIndex,
       blockId: base.blockId,
       offsetFraction: resolved.fraction,
-      itemId: block.items[index].blockId,
-      itemIndex: index,
+      itemId: row.path.last.blockId,
+      itemIndex: row.rowInBlock,
     );
   }
 
@@ -3989,12 +4054,16 @@ final class MarkdownController extends ChangeNotifier {
     if (nestedId != null && _nestedPathOf(block, nestedId) == null) {
       return false;
     }
-    if (block is ListNode) {
+    final List<MarkdownBlockNode>? rows = rowChildrenOf(
+      block,
+      fallbackOptions: _document.options,
+    );
+    if (rows != null) {
       if (itemId != null) {
-        return block.items.any((ListItemNode item) => item.blockId == itemId);
+        return rows.any((MarkdownBlockNode row) => row.blockId == itemId);
       }
       if (itemIndex != null) {
-        return itemIndex < block.items.length;
+        return itemIndex < rows.length;
       }
     }
     return true;
@@ -4007,7 +4076,11 @@ final class MarkdownController extends ChangeNotifier {
       (_isStreamingActive && !_hasPlaceTargetArrived(pending)) ||
           _visibleDocIndices().isEmpty
       ? pending
-      : _resolvePlaceAgainstBlocks(_document.blocks, pending);
+      : _resolvePlaceAgainstBlocks(
+          _document.blocks,
+          pending,
+          fallbackOptions: _document.options,
+        );
 
   void _setPendingInitialPlace(MarkdownReadingPlace place) {
     if (_isDisposed) {
@@ -4235,9 +4308,9 @@ final class MarkdownController extends ChangeNotifier {
       return;
     }
     sources.removeWhere((BlockVisibilitySource s) => identical(s, source));
-    _virtualHosts?.remove(source);
-    if (_virtualHosts?.isEmpty ?? false) {
-      _virtualHosts = null;
+    _rowTables?.remove(source);
+    if (_rowTables?.isEmpty ?? false) {
+      _rowTables = null;
     }
     source.setLayoutSettledCallback(null);
     if (sources.isEmpty) {
@@ -4378,7 +4451,7 @@ final class MarkdownController extends ChangeNotifier {
     _anchorSlugsByContext.clear();
     _blockContexts.clear();
     _itemOfContext = null;
-    _virtualHosts = null;
+    _rowTables = null;
     _nestedHosts = null;
     _clearNestedPath();
     _blockIdToIndexCache = null;
@@ -4546,31 +4619,43 @@ int debugControllerAnchorRegistryCount(MarkdownController controller) =>
 int debugControllerPostFrameScrollSyncs(MarkdownController controller) =>
     controller._debugPostFrameScrollSyncs;
 
-/// Marks [source] as a host that builds the items of lists one by one, or
-/// clears the mark, so [controller] resolves places inside such lists to items.
-void setControllerContainerItemsHost(
+/// Gives [controller] the row [table] the host [source] builds its rows
+/// from, when some block of it splits into rows, or takes the table of
+/// [source] back when [table] is `null`; [controller] resolves places inside
+/// split blocks through that table.
+void setControllerRowTable(
   MarkdownController controller,
   BlockVisibilitySource source,
-  bool enabled,
+  MarkdownRowTable? table,
 ) {
   if (controller._isDisposed) {
     return;
   }
-  if (enabled) {
-    (controller._virtualHosts ??= Set<BlockVisibilitySource>.identity()).add(
-      source,
-    );
+  if (table != null) {
+    (controller._rowTables ??=
+            Map<BlockVisibilitySource, MarkdownRowTable>.identity())[source] =
+        table;
     return;
   }
-  final Set<BlockVisibilitySource>? hosts = controller._virtualHosts;
-  if (hosts == null) {
+  final Map<BlockVisibilitySource, MarkdownRowTable>? tables =
+      controller._rowTables;
+  if (tables == null) {
     return;
   }
-  hosts.remove(source);
-  if (hosts.isEmpty) {
-    controller._virtualHosts = null;
+  tables.remove(source);
+  if (tables.isEmpty) {
+    controller._rowTables = null;
   }
 }
+
+/// The row tables of the hosts attached to [controller] that split blocks
+/// into rows.
+@visibleForTesting
+List<MarkdownRowTable> debugControllerRowTables(
+  MarkdownController controller,
+) => List<MarkdownRowTable>.unmodifiable(
+  controller._rowTables?.values ?? const <MarkdownRowTable>[],
+);
 
 /// Registers [context] as a mounted disclosure for [blockId] on [controller].
 void registerControllerDetailsBlock(
@@ -4707,13 +4792,15 @@ double _placeFractionOn(MarkdownReadingPlace place, {required bool named}) =>
 
 /// [place] matched to a top-level block of [blocks] by [_placeBlockIndex],
 /// with the fields [_placeNamesBlock] and [_placeFractionOn] keep: the
-/// nested block and, for a list, the item fields stay when the matched block
-/// is the block the place named, and are dropped otherwise, as
-/// [MarkdownReadingPlace.copyWith] drops them when the block changes.
+/// nested block and, for a block that may split into rows, the item fields
+/// stay when the matched block is the block the place named, and are
+/// dropped otherwise, as [MarkdownReadingPlace.copyWith] drops them when the
+/// block changes.
 MarkdownReadingPlace _resolvePlaceAgainstBlocks(
   List<MarkdownBlockNode> blocks,
-  MarkdownReadingPlace? place,
-) {
+  MarkdownReadingPlace? place, {
+  required MarkdownOptions fallbackOptions,
+}) {
   if (place == null) {
     return MarkdownReadingPlace.start;
   }
@@ -4732,7 +4819,9 @@ MarkdownReadingPlace _resolvePlaceAgainstBlocks(
   }
   final int index = _placeBlockIndex(blocks, place, idIndex);
   final bool named = _placeNamesBlock(blocks, place, idIndex);
-  final bool keepsItem = named && blocks[index] is ListNode;
+  final bool keepsItem =
+      named &&
+      rowChildrenOf(blocks[index], fallbackOptions: fallbackOptions) != null;
   return MarkdownReadingPlace(
     blockIndex: index,
     blockId: blocks[index].blockId,
@@ -5222,4 +5311,49 @@ final class _LeafGroup {
   final int base;
   final int length;
   final BuildContext hostContext;
+}
+
+/// The split row a place resolves to, or `null` for the whole block, and the
+/// fraction of that row or block.
+typedef _ItemPlace = ({MarkdownRowDescriptor? row, double fraction});
+
+/// The rows a host's row table gives one split top-level block.
+final class _SplitRows {
+  _SplitRows(this.table, this.firstRow, this.count);
+
+  /// The host's row table.
+  final MarkdownRowTable table;
+
+  /// Row of the block's first row in [table].
+  final int firstRow;
+
+  /// Number of rows of the block.
+  final int count;
+
+  /// The block's row at [rowInBlock].
+  MarkdownRowDescriptor rowAt(int rowInBlock) =>
+      table.rows[firstRow + rowInBlock];
+
+  /// Position among the block's rows of the row that builds the block whose
+  /// id is [id], or `null` when no row of the block builds it.
+  int? rowInBlockOf(String id) {
+    final int? row = table.rowOfId(id);
+    if (row == null || row < firstRow || row >= firstRow + count) {
+      return null;
+    }
+    final MarkdownRowDescriptor descriptor = table.rows[row];
+    return descriptor.path.last.blockId == id ? descriptor.rowInBlock : null;
+  }
+
+  /// The deepest row of the block that [path], which starts at the block,
+  /// passes through, or `null` when [path] passes through none.
+  MarkdownRowDescriptor? rowOfPath(List<MarkdownBlockNode> path) {
+    for (int i = path.length - 1; i >= 1; i--) {
+      final int? k = rowInBlockOf(path[i].blockId);
+      if (k != null && rowAt(k).path.length == i + 1) {
+        return rowAt(k);
+      }
+    }
+    return null;
+  }
 }

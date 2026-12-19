@@ -13,7 +13,7 @@ import 'package:markdown_engine_flutter/src/block_renderer.dart'
 import 'package:markdown_engine_flutter/src/block_selection.dart'
     show MarkdownBlockSelectionHost;
 import 'package:markdown_engine_flutter/src/container_rows.dart'
-    show MarkdownContainerRows;
+    show MarkdownRowTable;
 import 'package:markdown_engine_flutter/src/controller.dart'
     show debugControllerPostFrameScrollSyncs, findAnchorBlockPath;
 import 'package:markdown_engine_flutter/src/fast_text.dart'
@@ -134,8 +134,8 @@ bool _rowMounted(String id) =>
 ListNode _list(MarkdownDocument d) => d.blocks.whereType<ListNode>().first;
 
 void main() {
-  // Mutation: scan the block list on every call (drop the `_rowsByBlocks`
-  // lookup in `MarkdownContainerRows.of`).
+  // Mutation: scan the block list on every call (drop the cached table
+  // lookup in `rowTableOf`).
   testWidgets('every host that shows a document scans its blocks for long '
       'lists once', (WidgetTester tester) async {
     for (final String source in <String>[
@@ -143,7 +143,7 @@ void main() {
       'long\n\n${<String>[for (int i = 0; i < 20; i++) '- item $i'].join('\n')}\n',
     ]) {
       final MarkdownDocument doc = const MarkdownEngine().parse(source);
-      final int before = MarkdownContainerRows.debugScanCount;
+      final int before = MarkdownRowTable.debugScanCount;
       for (int i = 0; i < 3; i++) {
         await tester.pumpWidget(
           MaterialApp(
@@ -163,7 +163,7 @@ void main() {
           ),
         );
       }
-      expect(MarkdownContainerRows.debugScanCount - before, 1);
+      expect(MarkdownRowTable.debugScanCount - before, 1);
     }
   });
 

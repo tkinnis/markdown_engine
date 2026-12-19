@@ -13,7 +13,7 @@ import 'package:markdown_engine_flutter/src/block_renderer.dart'
     show MarkdownBlockRenderContext, MarkdownListRowPlan;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/container_rows.dart'
-    show MarkdownContainerRows;
+    show rowTableOf;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show MarkdownRenderEnvironment;
@@ -124,7 +124,7 @@ void main() {
         expect(mixedPlan.itemGapAfter(1), lm.tightItemSpacing);
 
         // Build a 25-item mixed HTML list at top level so SliverMarkdownDocument
-        // activates MarkdownContainerRows virtualization.
+        // builds the list item by item.
         final StringBuffer manyHtml = StringBuffer('<ul>');
         for (int i = 0; i < 25; i++) {
           if (i % 3 == 0) {
@@ -146,7 +146,14 @@ void main() {
           blocks: <MarkdownBlockNode>[manyList],
           options: github,
         );
-        expect(MarkdownContainerRows.of(topListDoc.blocks), isNotNull);
+        expect(
+          rowTableOf(
+            topListDoc.blocks,
+            fallbackOptions: topListDoc.options,
+            virtualizeContainerItems: true,
+          ).hasSplitBlocks,
+          isTrue,
+        );
 
         // Measure non-virtualized gaps for the first 10 items.
         await tester.pumpWidget(
@@ -917,7 +924,14 @@ void main() {
         final MarkdownDocument initialDoc = buildVirtualizedListDoc(
           item1Tight: true,
         );
-        expect(MarkdownContainerRows.of(initialDoc.blocks), isNotNull);
+        expect(
+          rowTableOf(
+            initialDoc.blocks,
+            fallbackOptions: initialDoc.options,
+            virtualizeContainerItems: true,
+          ).hasSplitBlocks,
+          isTrue,
+        );
 
         await tester.pumpWidget(
           _wrapViewport(
@@ -1009,7 +1023,14 @@ void main() {
           ],
           options: github,
         );
-        expect(MarkdownContainerRows.of(doc.blocks), isNotNull);
+        expect(
+          rowTableOf(
+            doc.blocks,
+            fallbackOptions: doc.options,
+            virtualizeContainerItems: true,
+          ).hasSplitBlocks,
+          isTrue,
+        );
 
         final ValueNotifier<Set<String>> decoratedIds =
             ValueNotifier<Set<String>>(<String>{outerList.blockId});
