@@ -122,7 +122,9 @@ final class HtmlRenderer {
   ///
   /// Resolved blocks rendered on their own under `resolveHtml` (with no
   /// run of the source to write from) write `align` on a `<div>` only when
-  /// its source gave one and `dir` on the element that carries it.
+  /// its source gave one and `dir` on the element that carries it; the
+  /// blocks of an element with no node of its own are written inside a
+  /// `<div>` that carries its `align` and `dir`.
   String render(List<MarkdownBlockNode> blocks, {SourceSpan? omittedRest}) {
     if (blocks.isEmpty && omittedRest == null) {
       return '';
@@ -1559,23 +1561,25 @@ final class _HtmlRenderState {
   }
 
   /// Writes an [AlignedBlockScope.container] wrapper with no `<center>` under
-  /// `resolveHtml`: a kept element with no node of its own, so the wrapper
-  /// writes its blocks with no element. A heading group (the wrapper's
-  /// first block is a heading) carries the wrapper's `align` and `dir` on
-  /// the heading's opening tag; a table caption list's wrapper is read by
-  /// [_renderTableCaption], which writes its `dir` on `<caption>`.
+  /// `resolveHtml`: a kept element with no node of its own. The wrapper
+  /// knows its blocks and not the element, so with neither an `align` its
+  /// source gave nor a `dir` it writes its blocks with no element; a heading
+  /// group (the wrapper's first block is a heading) carries them on the
+  /// heading's opening tag; any other writes its blocks inside a `<div>`
+  /// that carries them ([_writeWithOpeningAttrs]). A table caption list's
+  /// wrapper is read by [_renderTableCaption], which writes its `dir` on
+  /// `<caption>`.
   void _renderContainerBlock(AlignedBlockNode block) {
     final List<MarkdownBlockNode> children = rawAlignedChildren(block);
-    final MarkdownBlockNode? first = children.isEmpty ? null : children.first;
-    if (first is! HeadingNode ||
-        (!rawAlignedHasExplicitAlign(block) &&
-            rawAlignedDirection(block) == HtmlDirection.none)) {
+    if (!rawAlignedHasExplicitAlign(block) &&
+        rawAlignedDirection(block) == HtmlDirection.none) {
       renderBlocks(children);
       return;
     }
+    final MarkdownBlockNode? first = children.isEmpty ? null : children.first;
     _writeWithOpeningAttrs(
       _renderBlocksToString(children),
-      markdownHeadingTagOf(first.level),
+      first is HeadingNode ? markdownHeadingTagOf(first.level) : null,
       block,
     );
   }
@@ -2136,7 +2140,7 @@ final class _HtmlRenderState {
         if (_outputBudgetReached) {
           return;
         }
-        _renderInline(nodes[i]);
+        _renderInlineAt(nodes, i);
       }
       return;
     }
@@ -2166,7 +2170,7 @@ final class _HtmlRenderState {
           if (_outputBudgetReached) {
             break;
           }
-          _renderInline(nodes[i]);
+          _renderInlineAt(nodes, i);
         }
       }
     } finally {
@@ -2176,6 +2180,43 @@ final class _HtmlRenderState {
         _rawWrapperSuppressedStack = savedRawStack;
       }
     }
+  }
+
+  /// Writes `nodes[i]`. A keycap whose own start tag is the token before it
+  /// ([_isOwnKeycapStartTag]), as the inline parser keeps a `<kbd>` with a
+  /// valid `dir` under `resolveHtml: false`, writes its children alone: its
+  /// tags, `dir` included, are the scope tokens around it, written as raw
+  /// HTML.
+  @pragma('vm:prefer-inline')
+  void _renderInlineAt(List<MarkdownInlineNode> nodes, int i) {
+    final MarkdownInlineNode node = nodes[i];
+    if (node is KbdInlineNode &&
+        i > 0 &&
+        _isOwnKeycapStartTag(nodes[i - 1], node)) {
+      renderInlines(node.children);
+      return;
+    }
+    _renderInline(node);
+  }
+
+  /// Whether [token] is the start tag of [keycap] itself: a raw `kbd` start
+  /// tag whose non-empty span starts where the keycap's span starts, which
+  /// no other tag of a parsed source does.
+  static bool _isOwnKeycapStartTag(
+    MarkdownInlineNode token,
+    KbdInlineNode keycap,
+  ) {
+    if (token is! RawHtmlInlineNode) {
+      return false;
+    }
+    final SourceSpan span = token.span;
+    final String html = token.html;
+    return span.startOffset == keycap.span.startOffset &&
+        span.endOffset > span.startOffset &&
+        html.length > 4 &&
+        (html.codeUnitAt(1) | 0x20) == 0x6B &&
+        (html.codeUnitAt(2) | 0x20) == 0x62 &&
+        (html.codeUnitAt(3) | 0x20) == 0x64;
   }
 
   /// Writes [children] as the content of an `<a>` element written under

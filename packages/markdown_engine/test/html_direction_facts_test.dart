@@ -2342,6 +2342,142 @@ void main() {
       }
     });
 
+    test('a figure that starts a block records its dir and its caption dir '
+        'as the converter records them inside a div', () {
+      // Mutations: the figure extension records no figure direction (red:
+      // no wrapper); it records no caption direction (red: the caption is
+      // none); it reads either direction with `resolveHtml` off.
+      const String figure =
+          '<figure dir="rtl">\n<img src="a.png">\n'
+          '<figcaption dir="ltr">c</figcaption>\n</figure>';
+      final MarkdownDocument folded = _engine.parse(
+        figure,
+        options: _engineSet,
+      );
+      final AlignedBlockNode fromExtension =
+          folded.blocks.single as AlignedBlockNode;
+      final AlignedBlockNode fromConverter =
+          _onlyBlock<AlignedBlockNode>(
+                '<div>$figure</div>',
+                _engineSet,
+              ).children.single
+              as AlignedBlockNode;
+      for (final AlignedBlockNode wrapper in <AlignedBlockNode>[
+        fromExtension,
+        fromConverter,
+      ]) {
+        expect(rawAlignedScope(wrapper), AlignedBlockScope.presentation);
+        expect(rawAlignedDirection(wrapper), HtmlDirection.rtl);
+        expect(wrapper.alignment, TableAlignment.none);
+        expect(rawAlignedHasExplicitAlign(wrapper), isFalse);
+        expect(rawAlignedIsCenterTag(wrapper), isFalse);
+        final FigureBlockNode node = wrapper.children.single as FigureBlockNode;
+        expect(wrapper.span, node.span);
+        expect(node.caption, 'c');
+        expect(rawFigureCaptionDirection(node), HtmlDirection.ltr);
+      }
+      expect(fromExtension.span.startOffset, 0);
+      expect(fromExtension.span.endOffset, figure.length);
+      expect(
+        folded.toHtml(),
+        '<figure dir="rtl">\n<p><img src="a.png"></p>\n'
+        '<figcaption dir="ltr">c</figcaption>\n</figure>\n',
+      );
+      final String converted = HtmlRenderer(
+        options: _engineSet,
+      ).render(<MarkdownBlockNode>[fromConverter]);
+      expect(converted, startsWith('<figure dir="rtl">\n'));
+      expect(converted, contains('<figcaption dir="ltr">c</figcaption>'));
+      for (final MarkdownOptions off in <MarkdownOptions>[
+        const MarkdownOptions(),
+        _engineSet.copyWith(resolveHtml: false),
+      ]) {
+        final FigureBlockNode plain =
+            _engine.parse(figure, options: off).blocks.single
+                as FigureBlockNode;
+        expect(rawFigureCaptionDirection(plain), HtmlDirection.none);
+      }
+      // A caption that is an HTML block of its own, between blank lines,
+      // records its dir the same way. Mutation: that caption takes no
+      // direction (red: the caption is none).
+      const String apart =
+          '<figure dir="rtl">\n<img src="a.png">\n\n'
+          '<figcaption dir="ltr">c</figcaption>\n\n</figure>';
+      final MarkdownDocument split = _engine.parse(apart, options: _engineSet);
+      final AlignedBlockNode splitWrapper =
+          split.blocks.single as AlignedBlockNode;
+      expect(rawAlignedDirection(splitWrapper), HtmlDirection.rtl);
+      final FigureBlockNode splitFigure =
+          splitWrapper.children.single as FigureBlockNode;
+      expect(splitFigure.caption, 'c');
+      expect(rawFigureCaptionDirection(splitFigure), HtmlDirection.ltr);
+      expect(
+        split.toHtml(),
+        '<figure dir="rtl">\n<p><img src="a.png"></p>\n'
+        '<figcaption dir="ltr">c</figcaption>\n</figure>\n',
+      );
+    });
+
+    test('an incremental parse of a figure that starts a block carries it '
+        'only while its directions are unchanged', () {
+      // A link definition added in the same edit sends the parse through the
+      // block carry, which pairs each new block with the previous one: an
+      // unchanged figure is carried with its id and identity, and an edited
+      // one is built anew. Mutation: the carried aligned block takes no
+      // direction (red: the carried figure's homes lose its rtl).
+      const String before =
+          'Lead.\n\n<figure dir="rtl">\n<img src="a.png">\n'
+          '<figcaption dir="ltr">c</figcaption>\n</figure>\n\nTail.\n';
+      const String definition = '\n[ref]: https://example.com\n';
+      final MarkdownDocument previous = _engine.parse(
+        before,
+        options: _engineSet,
+      );
+      MarkdownDocument reparse(String after) =>
+          const IncrementalMarkdownParser(engine: _engine)
+              .parseIncremental(
+                after,
+                previousDocument: previous,
+                options: _engineSet,
+              )
+              .document;
+      final MarkdownDocument same = reparse('$before$definition');
+      expect(
+        _homes(same.blocks),
+        _homes(_engine.parse('$before$definition', options: _engineSet).blocks),
+      );
+      expect(same.blocks[1].blockId, previous.blocks[1].blockId);
+      expect(
+        identical(
+          same.blocks[1].contentIdentity,
+          previous.blocks[1].contentIdentity,
+        ),
+        isTrue,
+      );
+      for (final String edited in <String>[
+        before.replaceFirst('figure dir="rtl"', 'figure dir="ltr"'),
+        before.replaceFirst('figcaption dir="ltr"', 'figcaption dir="rtl"'),
+        before.replaceFirst('figure dir="rtl"', 'figure'),
+      ]) {
+        final String after = '$edited$definition';
+        final MarkdownDocument next = reparse(after);
+        final MarkdownDocument fresh = _engine.parse(
+          after,
+          options: _engineSet,
+        );
+        expect(_homes(next.blocks), _homes(fresh.blocks), reason: after);
+        expect(next.toHtml(), fresh.toHtml(), reason: after);
+        expect(
+          identical(
+            next.blocks[1].contentIdentity,
+            previous.blocks[1].contentIdentity,
+          ),
+          isFalse,
+          reason: after,
+        );
+      }
+    });
+
     test('an element with dir that converts to nodes other than its own is '
         'one container scope over them', () {
       // Mutations: the wrapper is a presentation scope whenever it holds one
@@ -3724,6 +3860,68 @@ void main() {
         ),
       ]);
       expect(html, '<h2 align="center" dir="rtl">t</h2>\n<p>x</p>\n');
+    });
+
+    test('a container scope whose first block is no heading writes a div '
+        'that carries its align and dir', () {
+      // Mutation: the container branch writes its blocks with no element
+      // unless the first is a heading (red: the dir is lost).
+      for (final (String source, String inner) in <(String, String)>[
+        (
+          '<ul dir="rtl">lead<li>a</li></ul>',
+          'lead\n<ul>\n<li>a</li>\n</ul>\n',
+        ),
+        (
+          '<dl dir="rtl">lead<dt>t</dt><dd>d</dd></dl>',
+          'lead\n<dl>\n<dt>t</dt>\n<dd>d</dd>\n</dl>\n',
+        ),
+      ]) {
+        final List<MarkdownBlockNode> blocks = _resolvedOf(
+          source,
+          const MarkdownOptions.github(),
+        );
+        expect(
+          rawAlignedScope(blocks.single as AlignedBlockNode),
+          AlignedBlockScope.container,
+          reason: source,
+        );
+        expect(
+          github.render(blocks),
+          '<div dir="rtl">\n$inner</div>\n',
+          reason: source,
+        );
+      }
+      final List<MarkdownBlockNode> two = <MarkdownBlockNode>[
+        _para('p', 'a'),
+        _para('q', 'b'),
+      ];
+      expect(
+        github.render(<MarkdownBlockNode>[
+          _exportDiv(
+            scope: AlignedBlockScope.container,
+            direction: HtmlDirection.ltr,
+            children: two,
+          ),
+        ]),
+        '<div dir="ltr">\n<p>a</p>\n<p>b</p>\n</div>\n',
+      );
+      expect(
+        github.render(<MarkdownBlockNode>[
+          _exportDiv(
+            scope: AlignedBlockScope.container,
+            alignment: TableAlignment.right,
+            children: two,
+          ),
+        ]),
+        '<div align="right">\n<p>a</p>\n<p>b</p>\n</div>\n',
+      );
+      // A container with neither writes its blocks alone.
+      expect(
+        github.render(<MarkdownBlockNode>[
+          _exportDiv(scope: AlignedBlockScope.container, children: two),
+        ]),
+        '<p>a</p>\n<p>b</p>\n',
+      );
     });
 
     test('cells, rows, summaries, terms, definitions, figure captions and '

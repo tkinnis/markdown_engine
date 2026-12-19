@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:meta/meta.dart';
 
 import 'ast.dart';
+import 'block_direction.dart' show HtmlDirection, htmlStartTagDirection;
 import 'budgets.dart';
 import 'debug_counters.dart';
 import 'entities.dart';
@@ -788,6 +789,8 @@ final class RawAlignedBlock extends RawBlock {
     this.anchorId,
     this.isCenterTag = false,
     this.hasExplicitAlign = false,
+    this.scope = AlignedBlockScope.div,
+    this.direction = HtmlDirection.none,
     super.endsWithBlankLine,
   });
 
@@ -796,6 +799,13 @@ final class RawAlignedBlock extends RawBlock {
   final String? anchorId;
   final bool isCenterTag;
   final bool hasExplicitAlign;
+
+  /// Which element the aligned block stands for: a `div` scope, or a
+  /// `presentation` scope over the one figure a figure's `dir` wraps.
+  final AlignedBlockScope scope;
+
+  /// The direction the block records, none with `resolveHtml` off.
+  final HtmlDirection direction;
 }
 
 /// Intermediate Phase 1 figure container block.
@@ -807,11 +817,16 @@ final class RawFigureBlock extends RawBlock {
     required this.captionRaw,
     required this.captionIndex,
     required this.captionBody,
+    this.captionDirection = HtmlDirection.none,
     super.endsWithBlankLine,
   });
 
   final List<RawBlock> children;
   final String? captionRaw;
+
+  /// The direction the caption's `<figcaption>` start tag gives under
+  /// `resolveHtml`, none with `resolveHtml` off or with no caption.
+  final HtmlDirection captionDirection;
 
   /// The number of [children] before the caption, recorded when the caption
   /// is taken; `null` when the figure has no caption.
@@ -8625,26 +8640,62 @@ final class _BlockEngine {
       return null;
     }
 
-    return _FigureParseAttempt(
-      node: RawFigureBlock(
-        blockId: _nextId(),
-        span: SourceSpan(
-          startOffset: openBlock.span.startOffset,
-          endOffset: closeSpan.endOffset,
-          startLine: openBlock.span.startLine,
-          endLine: closeSpan.endLine,
-        ),
-        children: freezeFreshList(
-          _topLevelAlertsOnly ? _demoteInnerAlerts(inner) : inner,
-        ),
-        captionRaw: caption?.body.text,
-        captionIndex: caption?.index,
-        captionBody: caption?.body,
+    final SourceSpan span = SourceSpan(
+      startOffset: openBlock.span.startOffset,
+      endOffset: closeSpan.endOffset,
+      startLine: openBlock.span.startLine,
+      endLine: closeSpan.endLine,
+    );
+    // The figure's own `dir` wraps it in one aligned block of that
+    // direction, a `presentation` scope over the figure, as the HTML
+    // converter wraps a figure it reads; the wrapper takes its id first.
+    final String lit = openBlock.literal;
+    final HtmlDirection direction = _startTagDirection(
+      lit,
+      _trimmedSliceBounds(lit, 0, lit.length).start,
+    );
+    final String? wrapperId = direction == HtmlDirection.none
+        ? null
+        : _nextId();
+    final RawFigureBlock figure = RawFigureBlock(
+      blockId: _nextId(),
+      span: span,
+      children: freezeFreshList(
+        _topLevelAlertsOnly ? _demoteInnerAlerts(inner) : inner,
       ),
+      captionRaw: caption?.body.text,
+      captionIndex: caption?.index,
+      captionBody: caption?.body,
+      captionDirection: caption?.direction ?? HtmlDirection.none,
+    );
+    return _FigureParseAttempt(
+      node: wrapperId == null
+          ? figure
+          : RawAlignedBlock(
+              blockId: wrapperId,
+              span: span,
+              alignment: TableAlignment.none,
+              children: freezeSingleton<RawBlock>(figure),
+              scope: AlignedBlockScope.presentation,
+              direction: direction,
+            ),
       nextBlockIndex: nextIndex,
       trailing: trailing,
     );
   }
+
+  /// The direction the `dir` of the start tag at [offset] of [literal]
+  /// gives ([htmlStartTagDirection]) under `resolveHtml`, which records
+  /// directions; none with it off, as the HTML converter records none.
+  HtmlDirection _startTagDirection(String literal, int offset) =>
+      options.resolveHtml
+      ? htmlStartTagDirection(
+          literal,
+          offset,
+          htmlTokenProfileOf(options),
+          controlFree: githubControlSite < 0,
+        )
+      : HtmlDirection.none;
 
   static _FigureOpenLiteralMatch _matchFigureOpen(String lit) {
     if (_isFigureOpen(lit)) {
@@ -8807,7 +8858,14 @@ final class _BlockEngine {
         trailing: null,
         caption:
             currentCaption ??
-            (body: _tagBodyOf(nb, directCaption), index: inner.length),
+            (
+              body: _tagBodyOf(nb, directCaption),
+              index: inner.length,
+              direction: _startTagDirection(
+                lit,
+                _trimmedSliceBounds(lit, 0, lit.length).start,
+              ),
+            ),
       );
     }
 
@@ -9006,7 +9064,18 @@ final class _BlockEngine {
               lines[capEnd].end,
             );
         if (element != null) {
-          caption = (body: _tagBodyOf(nb, element.body), index: inner.length);
+          caption = (
+            body: _tagBodyOf(nb, element.body),
+            index: inner.length,
+            direction: _startTagDirection(
+              lit,
+              _trimmedSliceBounds(
+                lit,
+                lines[capStart].start,
+                lines[capEnd].end,
+              ).start,
+            ),
+          );
           final int restStart = _trimmedSliceBounds(
             lit,
             element.end,
@@ -10539,7 +10608,8 @@ final class _FigureParseAttempt {
     required this.trailing,
   });
 
-  final RawFigureBlock node;
+  /// The figure, or the aligned block its `dir` wraps it in.
+  final RawBlock node;
   final int nextBlockIndex;
   final RawHtmlBlock? trailing;
 }
@@ -10558,9 +10628,14 @@ final class _FigureChunkOutcome {
   final _FigureCaption? caption;
 }
 
-/// A figure's caption: the body of its first `<figcaption>` element and the
-/// number of the figure's blocks that come before it.
-typedef _FigureCaption = ({TagBodySlice body, int index});
+/// A figure's caption: the body of its first `<figcaption>` element, the
+/// number of the figure's blocks that come before it, and the direction its
+/// start tag gives ([_BlockEngine._startTagDirection]).
+typedef _FigureCaption = ({
+  TagBodySlice body,
+  int index,
+  HtmlDirection direction,
+});
 
 int? _findHtmlOpenTagEnd(String s, int offset, String lowerTagName) {
   final int nameEnd = offset + lowerTagName.length;

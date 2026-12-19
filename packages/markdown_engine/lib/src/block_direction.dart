@@ -69,6 +69,29 @@ HtmlDirection parseHtmlDirValue(String raw) {
   }
 }
 
+/// The direction the first `dir` attribute of the start tag whose `<` is at
+/// [offset] of [html] gives ([parseHtmlDirValue]), read in place by a tag
+/// cursor under [profile]: none when the tag has no valid `dir`, or when no
+/// start tag is there. [controlFree] says the source holds no control site,
+/// as [HtmlTagCursor.controlFree] reads it.
+HtmlDirection htmlStartTagDirection(
+  String html,
+  int offset,
+  HtmlTokenProfile profile, {
+  required bool controlFree,
+}) {
+  final HtmlTagCursor tag = HtmlTagCursor(profile)..controlFree = controlFree;
+  if (!tag.start(html, offset) || tag.isEnd) {
+    return HtmlDirection.none;
+  }
+  while (tag.moveNextAttribute()) {
+    if (tag.attributeNameIs('dir')) {
+      return parseHtmlDirValue(tag.attributeValue);
+    }
+  }
+  return HtmlDirection.none;
+}
+
 /// Reads an HTML `align` attribute value, or a CSS `text-align` value.
 ///
 /// The value is trimmed and lowercased; `center` gives

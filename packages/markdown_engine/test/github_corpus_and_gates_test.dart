@@ -3659,12 +3659,10 @@ final class ExtraTableNode extends TableNode {
           unorderedEquals(<String>[
             'corpus/extensions/definition_list_bodies.md',
             'corpus/extensions/figure-two-captions.md',
-            'corpus/extensions/html_direction.md',
             'corpus/github/inputs/html-tag-set-figure-between.md',
             'corpus/github/inputs/html-tag-set-figure-first.md',
             'corpus/github/inputs/html5-entities.md',
             'corpus/github/inputs/inline-kbd-bare-vs-attributed.md',
-            'corpus/github/inputs/rtl-dir-author.md',
             'corpus/github/inputs/superscript-spaces-and-brackets.md',
             'corpus/github/inputs/tilde-spaced-strikethrough.md',
             'corpus/spec/commonmark_0.31.2.json#106',

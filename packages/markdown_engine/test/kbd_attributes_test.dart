@@ -4,6 +4,8 @@
 // Mutation for every keycap case below: keep the exact `<kbd>` compare in
 // the scanner's keycap recognition, so each attributed form stays a raw tag.
 import 'package:markdown_engine/markdown_engine.dart';
+import 'package:markdown_engine/src/block_direction.dart'
+    show DirectionScopeCloses, HtmlDirection, directionScopeCloses;
 import 'package:markdown_engine/src/html_block_parser.dart'
     show HtmlTagRead, HtmlTokenProfile, readHtmlTag;
 import 'package:markdown_engine/src/inline_parser.dart'
@@ -177,6 +179,101 @@ void main() {
         TextNode('K', span: _line1(15, 16)),
       ]);
       expect(_html('<kbd class="k">K', defaults), '<p><kbd class="k">K</p>\n');
+    });
+
+    // A keycap whose start tag carries a valid `dir` keeps that direction as
+    // a scope: its own start and end tags are the scope tokens around it,
+    // as a raw pair's tags are, with the spans the converter gives its
+    // tokens under `resolveHtml`. Mutation: give the keycap no tokens (red:
+    // the shape and the export lose the dir).
+    test('a keycap with dir sits inside its own tags as scope tokens', () {
+      const String source = 'Text <kbd dir="rtl">k</kbd> end';
+      final List<MarkdownInlineNode> inlines = _inlines(source, defaults);
+      expect(inlines, <MarkdownInlineNode>[
+        TextNode('Text ', span: _line1(0, 5)),
+        RawHtmlInlineNode('<kbd dir="rtl">', span: _line1(5, 20)),
+        KbdInlineNode(
+          children: <MarkdownInlineNode>[TextNode('k', span: _line1(20, 21))],
+          span: _line1(5, 27),
+        ),
+        RawHtmlInlineNode('</kbd>', span: _line1(21, 27)),
+        TextNode(' end', span: _line1(27, 31)),
+      ]);
+      // The converter's reading of the same paragraph differs only in the
+      // text of its tokens.
+      final List<MarkdownInlineNode> resolved = _inlines(
+        source,
+        const MarkdownOptions.github(),
+      );
+      expect(resolved, hasLength(inlines.length));
+      for (int i = 0; i < inlines.length; i++) {
+        expect(resolved[i].span, inlines[i].span, reason: '$i');
+        expect(resolved[i].runtimeType, inlines[i].runtimeType, reason: '$i');
+      }
+      final DirectionScopeCloses closes = directionScopeCloses(
+        inlines,
+        resolveHtml: false,
+      );
+      final RawHtmlInlineNode open = inlines[1] as RawHtmlInlineNode;
+      expect(closes.scopeOf(open)?.direction, HtmlDirection.rtl);
+      expect(closes.closeOf(open), same(inlines[3]));
+    });
+
+    // Mutation: write the keycap's own `<kbd>` tags between its scope
+    // tokens (red: `<kbd dir="rtl"><kbd>k</kbd></kbd>`).
+    test('a keycap with dir exports one <kbd> carrying its dir in a '
+        'paragraph, a heading and a table cell', () {
+      expect(
+        _html('Text <kbd dir="rtl">k</kbd> end', defaults),
+        '<p>Text <kbd dir="rtl">k</kbd> end</p>\n',
+      );
+      expect(
+        _html('# H <KBD DIR=ltr>k</KBD>', defaults),
+        '<h1>H <KBD DIR=ltr>k</KBD></h1>\n',
+      );
+      expect(
+        _html('| a |\n| - |\n| <kbd dir="auto">k</kbd> |', defaults),
+        contains('<td><kbd dir="auto">k</kbd></td>'),
+      );
+    });
+
+    // Only a start tag that begins where the keycap begins is the keycap's
+    // own; a raw `kbd` tag of its own before a plain keycap is written as
+    // the source has it, and the keycap writes its `<kbd>`. Mutation: take
+    // any raw `kbd` start tag before a keycap as the keycap's own (red:
+    // `<p><kbd/>k</p>`).
+    test('a raw kbd tag before a keycap without dir stays its own tag', () {
+      for (final String source in <String>[
+        '<kbd/><kbd>k</kbd>',
+        '<kbd dir="rtl"></kbd><kbd>k</kbd>',
+      ]) {
+        expect(_html(source, defaults), '<p>$source</p>\n', reason: source);
+      }
+    });
+
+    // Mutation: open a scope for any `dir` value (red: `up` gets tokens).
+    test('a keycap whose dir is no direction takes no scope', () {
+      expect(_inlines('<kbd dir="up">k</kbd>', defaults), <MarkdownInlineNode>[
+        KbdInlineNode(
+          children: <MarkdownInlineNode>[TextNode('k', span: _line1(14, 15))],
+          span: _line1(0, 21),
+        ),
+      ]);
+      expect(_html('<kbd dir="up">k</kbd>', defaults), '<p><kbd>k</kbd></p>\n');
+    });
+
+    // Mutation: read the `dir` with a second pass of the tag cursor (red:
+    // two reads).
+    test('the tag cursor reads a keycap dir in its one pass', () {
+      final (
+        List<MarkdownInlineNode> inlines,
+        int reads,
+      ) = countKeycapTagCursorReads(
+        () => _inlines('<kbd class="k" dir="rtl">K</kbd>', defaults),
+      );
+      expect(inlines.first, isA<RawHtmlInlineNode>());
+      expect(inlines[1], isA<KbdInlineNode>());
+      expect(reads, 1);
     });
 
     // Mutation: read any start tag whose name begins with `kbd`.

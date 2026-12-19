@@ -644,6 +644,8 @@ bool _rawTreeMatchesBlock(RawBlock raw, MarkdownBlockNode prev) {
           raw.anchorId == rawAlignedAnchorId(prev) &&
           raw.isCenterTag == rawAlignedIsCenterTag(prev) &&
           raw.hasExplicitAlign == rawAlignedHasExplicitAlign(prev) &&
+          raw.scope == rawAlignedScope(prev) &&
+          raw.direction == rawAlignedDirection(prev) &&
           _rawListMatchesBlocks(raw.children, rawAlignedChildren(prev));
     case RawFigureBlock():
       if (prev is! FigureBlockNode) {
@@ -653,6 +655,7 @@ bool _rawTreeMatchesBlock(RawBlock raw, MarkdownBlockNode prev) {
       final bool hasPrevCap = prev.caption != null;
       return hasRawCap == hasPrevCap &&
           _rawFigureCaptionPosition(raw) == prev.captionPosition &&
+          raw.captionDirection == rawFigureCaptionDirection(prev) &&
           _rawListMatchesBlocks(raw.children, rawFigureChildren(prev));
     case RawDefinitionList():
       return prev is DefinitionListNode &&
@@ -3946,8 +3949,8 @@ final class _InlineResolver {
           isCenterTag: raw.isCenterTag,
           hasExplicitAlign: raw.hasExplicitAlign,
           children: _resolveBlockListFresh(raw.children),
-          scope: AlignedBlockScope.div,
-          direction: HtmlDirection.none,
+          scope: raw.scope,
+          direction: raw.direction,
         );
       case RawFigureBlock():
         return _resolveFigureBlock(raw, null, null);
@@ -4223,7 +4226,9 @@ final class _InlineResolver {
             _carryKept &&
             raw.anchorId == rawAlignedAnchorId(prev) &&
             raw.isCenterTag == rawAlignedIsCenterTag(prev) &&
-            raw.hasExplicitAlign == rawAlignedHasExplicitAlign(prev);
+            raw.hasExplicitAlign == rawAlignedHasExplicitAlign(prev) &&
+            raw.scope == rawAlignedScope(prev) &&
+            raw.direction == rawAlignedDirection(prev);
         _carryKept = keepId;
         return createFrozenAlignedBlockNode(
           blockId: prev.blockId,
@@ -4234,8 +4239,8 @@ final class _InlineResolver {
           hasExplicitAlign: raw.hasExplicitAlign,
           children: ch,
           contentIdentity: keepId ? prev.contentIdentity : null,
-          scope: AlignedBlockScope.div,
-          direction: HtmlDirection.none,
+          scope: raw.scope,
+          direction: raw.direction,
         );
       case RawFigureBlock():
         return _resolveFigureBlock(raw, carry, prev);
@@ -4931,10 +4936,15 @@ final class _InlineResolver {
         caption: cap == null ? null : _extractPlainText(capInlines),
         captionInlines: capInlines,
         captionIndex: resolvedCaptionIndex,
-        captionDirection: HtmlDirection.none,
+        captionDirection: raw.captionDirection,
       );
     }
-    final bool keepId = beforeKept && capKept && afterKept;
+    final bool keepId =
+        beforeKept &&
+        capKept &&
+        afterKept &&
+        raw.captionDirection ==
+            rawFigureCaptionDirection(prev as FigureBlockNode);
     _carryKept = keepId;
     return createFrozenFigureBlockNode(
       blockId: prev.blockId,
@@ -4944,7 +4954,7 @@ final class _InlineResolver {
       captionInlines: capInlines,
       captionIndex: resolvedCaptionIndex,
       contentIdentity: keepId ? prev.contentIdentity : null,
-      captionDirection: HtmlDirection.none,
+      captionDirection: raw.captionDirection,
     );
   }
 
@@ -5821,8 +5831,8 @@ void _countRawAbbrTagCursorRead() {
 
 /// Runs [action] and returns its result paired with the number of raw tags
 /// the inline scanner read through its tag cursor inside [action] to tell
-/// whether they open a keycap: every `kbd` tag but a plain `<kbd>`. Counted
-/// in debug builds only.
+/// whether they open a keycap, and in which direction: every `kbd` tag but
+/// a plain `<kbd>`. Counted in debug builds only.
 @visibleForTesting
 (T, int) countKeycapTagCursorReads<T>(T Function() action) {
   final DebugStepCount counter = DebugStepCount();
@@ -8402,23 +8412,51 @@ final class _InlineScanner {
         }
       }
     }
-    if (tagHint == 0x6B && options.kbd && _opensKeycap(rawHtml)) {
-      final int closeKbd = _kbdClose.find(input, htmlEnd);
+    if (tagHint == 0x6B && options.kbd) {
+      final HtmlDirection? keycap = _keycapOpenerDirection(rawHtml);
+      final int closeKbd = keycap == null ? -1 : _kbdClose.find(input, htmlEnd);
       if (closeKbd != -1) {
-        final String inner = input.substring(htmlEnd, closeKbd);
+        final int end = closeKbd + 6;
+        final KbdInlineNode node = createFrozenKbdInlineNode(
+          children: freezeSingleton<MarkdownInlineNode>(
+            TextNode(
+              input.substring(htmlEnd, closeKbd),
+              span: _span(htmlEnd, closeKbd),
+            ),
+          ),
+          span: _span(pos, end),
+        );
+        if (keycap == HtmlDirection.none) {
+          _appendActiveItem(
+            _InlineItem.node(node, textStart: pos, textEnd: end),
+          );
+          return end;
+        }
+        // A keycap with a valid `dir` keeps it as an inline direction scope,
+        // as a raw pair does: its own start and end tags are the scope
+        // tokens around it, each spanning its tag, as the converter's
+        // tokens span theirs.
         _appendActiveItem(
           _InlineItem.node(
-            createFrozenKbdInlineNode(
-              children: freezeSingleton<MarkdownInlineNode>(
-                TextNode(inner, span: _span(htmlEnd, closeKbd)),
-              ),
-              span: _span(pos, closeKbd + 6),
-            ),
+            RawHtmlInlineNode(rawHtml, span: _span(pos, htmlEnd)),
             textStart: pos,
-            textEnd: closeKbd + 6,
+            textEnd: htmlEnd,
           ),
         );
-        return closeKbd + 6;
+        _appendActiveItem(
+          _InlineItem.node(node, textStart: htmlEnd, textEnd: closeKbd),
+        );
+        _appendActiveItem(
+          _InlineItem.node(
+            RawHtmlInlineNode(
+              input.substring(closeKbd, end),
+              span: _span(closeKbd, end),
+            ),
+            textStart: closeKbd,
+            textEnd: end,
+          ),
+        );
+        return end;
       }
     }
     _appendActiveItem(
@@ -8467,16 +8505,20 @@ final class _InlineScanner {
     );
   }
 
-  /// Whether the raw tag [rawHtml] opens a keycap: a `kbd` start tag with a
-  /// `>` and no self-closing slash, whatever its attributes, read in place
-  /// by the tag cursor as [readHtmlTag] reads it. The keycap keeps none of
-  /// the attributes. The scanner reads keycaps only under
-  /// `resolveHtml: false`, so the cursor reads under the legacy profile. A
-  /// plain `<kbd>`, in any case, answers from its five code units before
-  /// the cursor reads anything.
+  /// The direction of the keycap the raw tag [rawHtml] opens, or `null`
+  /// when it opens none: a `kbd` start tag with a `>` and no self-closing
+  /// slash opens one, whatever its attributes, read in place by the tag
+  /// cursor as [readHtmlTag] reads it. The keycap keeps none of the
+  /// attributes but its first `dir`, whose value ([parseHtmlDirValue]) is
+  /// the direction, none when it has no valid one. The scanner reads
+  /// keycaps only under `resolveHtml: false`, so the cursor reads under the
+  /// legacy profile. A plain `<kbd>`, in any case, answers from its five
+  /// code units before the cursor reads anything.
   @pragma('vm:prefer-inline')
-  bool _opensKeycap(String rawHtml) =>
-      _isPlainKbdStartTag(rawHtml) || _opensKeycapWithCursor(rawHtml);
+  HtmlDirection? _keycapOpenerDirection(String rawHtml) =>
+      _isPlainKbdStartTag(rawHtml)
+      ? HtmlDirection.none
+      : _keycapOpenerDirectionWithCursor(rawHtml);
 
   /// Whether [rawHtml] is `<kbd>`, ignoring the case of the name.
   static bool _isPlainKbdStartTag(String rawHtml) =>
@@ -8486,17 +8528,25 @@ final class _InlineScanner {
       (rawHtml.codeUnitAt(2) | 0x20) == 0x62 &&
       (rawHtml.codeUnitAt(3) | 0x20) == 0x64;
 
-  /// [_opensKeycap] of a tag that is no plain `<kbd>`, read by the tag
-  /// cursor.
+  /// [_keycapOpenerDirection] of a tag that is no plain `<kbd>`, read by
+  /// the tag cursor in one pass.
   @pragma('vm:never-inline')
-  bool _opensKeycapWithCursor(String rawHtml) {
+  HtmlDirection? _keycapOpenerDirectionWithCursor(String rawHtml) {
     _countKeycapTagCursorRead();
     final HtmlTagCursor tag = _tagCursor..controlFree = resolver._controlFree;
-    return tag.start(rawHtml, 0) &&
-        !tag.isEnd &&
-        tag.nameIs('kbd') &&
-        tag.skipToEnd() >= 0 &&
-        !tag.selfClosingSlash;
+    if (!tag.start(rawHtml, 0) || tag.isEnd || !tag.nameIs('kbd')) {
+      return null;
+    }
+    String? dir;
+    while (tag.moveNextAttribute()) {
+      if (dir == null && tag.attributeNameIs('dir')) {
+        dir = tag.attributeValue;
+      }
+    }
+    if (tag.end < 0 || tag.selfClosingSlash) {
+      return null;
+    }
+    return dir == null ? HtmlDirection.none : parseHtmlDirValue(dir);
   }
 
   /// The image the `<img>` tag [rawHtml] gives, read in place by the tag
