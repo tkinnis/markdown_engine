@@ -1,3 +1,7 @@
+// ignore: implementation_imports
+import 'package:markdown_engine/src/block_direction.dart'
+    show GithubDirectionMark, githubAutoDirectionTags, githubFileViewWrappers;
+
 /// Named presentation-chrome rules applied by [normalizeGithubHtmlForComparison].
 ///
 /// Every rule strips only GitHub `/markdown` and file-view presentation
@@ -27,8 +31,11 @@
 /// 6. [stripFootnoteSectionHeadingChrome] & [canonicalizeElementChrome]:
 ///    screen-reader `<h2 id="footnote-label" class="sr-only">` heading, scoped
 ///    footnote/task-list/code chrome classes and `data-footnote*` attributes,
-///    and element-scoped `dir="auto"`, `rel="nofollow"`, `aria-*`,
-///    `tabindex="0"`, and task-checkbox `id=""`.
+///    `rel="nofollow"`, `aria-*`, `tabindex="0"`, task-checkbox `id=""`, and
+///    `dir="auto"` written exactly so on an element GitHub's file view marks:
+///    a tag of `githubAutoDirectionTags` or of a `githubFileViewWrappers`
+///    element whose mark is auto. A `dir="auto"` on any other element, or
+///    written any other way, is compared.
 /// 7. Serialization differences that carry no content:
 ///    a. [decodeTextNodeQuotes]: `&quot;` between a `>` and the next `<`
 ///    becomes `"` outside `<pre>`, because GitHub escapes only `&`, `<` and
@@ -575,23 +582,15 @@ String canonicalizeElementChrome(String segment) {
   });
 }
 
-const Set<String> _autoDirChromeTags = <String>{
-  'p',
-  'h1',
-  'h2',
-  'h3',
-  'h4',
-  'h5',
-  'h6',
-  'div',
-  'ul',
-  'ol',
-  'li',
-  'blockquote',
-  'details',
-  'summary',
-  'table',
-  'section',
+/// The tags whose `dir="auto"` rule 6 strips: [githubAutoDirectionTags],
+/// and the tag of every element of [githubFileViewWrappers] marked auto.
+final Set<String> _autoDirectionMarkTags = <String>{
+  ...githubAutoDirectionTags,
+  for (final wrapper in githubFileViewWrappers) ...<String>[
+    if (wrapper.mark == GithubDirectionMark.auto) wrapper.tag,
+    for (final element in wrapper.inner)
+      if (element.mark == GithubDirectionMark.auto) element.tag,
+  ],
 };
 
 final RegExp _githubResponsiveImgStyle = RegExp(
@@ -615,9 +614,7 @@ bool _shouldStripScopedChromeAttr({
   required bool isTaskCheckboxInput,
 }) {
   if (attrName == 'dir') {
-    return _autoDirChromeTags.contains(tagName) &&
-        attrValue != null &&
-        attrValue.trim().toLowerCase() == 'auto';
+    return attrValue == 'auto' && _autoDirectionMarkTags.contains(tagName);
   }
   if (attrName == 'rel') {
     return tagName == 'a' &&

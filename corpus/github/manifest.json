@@ -1474,6 +1474,60 @@
       "expectedSha256": "8251570cd7e97aa3c51dc530ee922bc4edfc78571af53f241ab868671ecf6616"
     },
     {
+      "id": "rtl-dir-blocks",
+      "mode": "file",
+      "authority": "github",
+      "section": "look_rtl",
+      "targetCard": "engine-flutter-render-options-theme",
+      "inputPath": "corpus/github/inputs/rtl-dir-blocks.md",
+      "expectedPath": "corpus/github/expected/rtl-dir-blocks.html",
+      "differenceIds": [
+        "builders-extensions/rtl-directional-layout"
+      ],
+      "description": "Which block elements the file view marks with `dir=\"auto\"`: a paragraph, an ordered list, a highlighted fence's wrapper and the footnotes heading, list and paragraph are marked; a raw definition list, a disclosure and its summary, a plain fence's wrapper, a block quote, list items, a table and the footnotes section are not; a figure is removed, its image drawn as a marked paragraph and its caption as bare text.",
+      "capturedAt": "2026-12-19",
+      "capturedMode": "file",
+      "inputSha256": "63dab6d477a94e7e988fec271ccab82d0293d678efa13bd2ac771bed5285e5e8",
+      "expectedSha256": "07337582ef82edc0e365b90bd236b8eaca6658e337e947ce651acf8ee3c11bad"
+    },
+    {
+      "id": "rtl-dir-author",
+      "mode": "file",
+      "authority": "github",
+      "recordedException": "GitHub keeps the Markdown paragraph that follows `<div dir=\"rtl\">` after a blank line inside that `div`, up to the `</div>` that closes it; the engine ends the HTML block at the blank line, so it writes the `div` empty and the paragraph after it.",
+      "expectedEngineSha256": "693c2de310c8194e0d87b3711a309a6ebc628abce74ab16b0ea52ef575584602",
+      "fixedBy": "HS7",
+      "section": "look_rtl",
+      "targetCard": "engine-flutter-render-options-theme",
+      "inputPath": "corpus/github/inputs/rtl-dir-author.md",
+      "expectedPath": "corpus/github/expected/rtl-dir-author.html",
+      "differenceIds": [
+        "builders-extensions/rtl-directional-layout"
+      ],
+      "description": "An author's `dir` on block parts and inline elements in the file view: it is kept as written on list items, row groups, rows, cells, summaries, terms, definitions, a `pre`, spans, links and keycaps; `bdi` and `bdo` are removed with their text kept; an author-written list, paragraph and every `div` without its own `dir` are marked `dir=\"auto\"`, a `div` with `dir=\"rtl\"` keeps it, and the paragraph inside it is marked.",
+      "capturedAt": "2026-12-19",
+      "capturedMode": "file",
+      "inputSha256": "ad517e02e140fdf38365b5cb2eb6f3d1df9b485fd208f645ac9b37f5c2b6e9bd",
+      "expectedSha256": "9243e630eec18c2492f6aa949960aa8bb0e17e781c450b8b7a1c19265cea4aa1"
+    },
+    {
+      "id": "rtl-dir-pre-auto",
+      "mode": "file",
+      "authority": "github",
+      "section": "look_rtl",
+      "targetCard": "engine-flutter-render-options-theme",
+      "inputPath": "corpus/github/inputs/rtl-dir-pre-auto.md",
+      "expectedPath": "corpus/github/expected/rtl-dir-pre-auto.html",
+      "differenceIds": [
+        "builders-extensions/rtl-directional-layout"
+      ],
+      "description": "A `pre` element's `dir` in the file view: `auto` in any case and `rtl` are kept as written, and a `pre` without `dir` gets none.",
+      "capturedAt": "2026-12-19",
+      "capturedMode": "file",
+      "inputSha256": "87ba5365ce73aef18a036de625566336be8d3f4d57ed959275900ac161357f37",
+      "expectedSha256": "d7ad85bc28aba201422722b9413b68c1623d5930883e77de3fc9eac7edf5e6d8"
+    },
+    {
       "id": "copy-soft-break-as-space",
       "mode": "file",
       "authority": "preview",

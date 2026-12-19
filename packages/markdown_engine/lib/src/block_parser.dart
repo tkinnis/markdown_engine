@@ -427,10 +427,14 @@ final class RawMathBlock extends RawBlock {
     required super.blockId,
     required super.span,
     required this.latex,
+    this.isFenced = false,
     super.endsWithBlankLine,
   });
 
   final String latex;
+
+  /// Whether a ```` ```math ```` fence wrote the block.
+  final bool isFenced;
 }
 
 /// Intermediate Phase 1 blockquote container.
@@ -7109,6 +7113,7 @@ final class _BlockEngine {
             blockId: block.blockId,
             span: span,
             latex: literal.trim(),
+            isFenced: true,
             endsWithBlankLine: block.endsWithBlank,
           );
         }

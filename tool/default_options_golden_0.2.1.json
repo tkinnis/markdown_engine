@@ -4,7 +4,7 @@
   "originMainCommit": "3ab36c9",
   "generatedBy": "dart run tool/generate_default_options_golden.dart",
   "generatorEngineRef": "3ab36c9e372340ef56d8ff76daa57993f4a82bd7",
-  "entryCount": 1622,
+  "entryCount": 1625,
   "intendedDifferences": {
     "corpus/extensions/definition_list_bodies.md": {
       "changelog": "A definition's body parses as blocks: a list, quote, heading or indented code after a definition's `:` marker draws as that block, the four-column continuation lines included, and a body split by a blank line before indented continuation lines is one run of blocks (Fixed).",
@@ -33,6 +33,10 @@
     "corpus/github/inputs/inline-kbd-bare-vs-attributed.md": {
       "changelog": "A `<kbd>` start tag with attributes under `resolveHtml: false` parses to a `KbdInlineNode`, which the HTML export writes as `<kbd>` (Fixed).",
       "output": "<p>Press <kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>P</kbd>.</p>\n"
+    },
+    "corpus/github/inputs/rtl-dir-author.md": {
+      "changelog": "A `<kbd>` start tag with attributes under `resolveHtml: false` parses to a `KbdInlineNode`, which the HTML export writes as `<kbd>` (Fixed).",
+      "output": "<ul><li dir=\"rtl\">li rtl</li></ul>\n<table><tbody dir=\"rtl\"><tr dir=\"rtl\"><td dir=\"rtl\">td rtl</td></tr></tbody></table>\n<details><summary dir=\"rtl\">summary rtl</summary>body</details>\n<dl><dt dir=\"rtl\">dt rtl</dt><dd dir=\"rtl\">dd rtl</dd></dl>\n<figure>\n<img src=\"a.png\"><figcaption dir=\"rtl\">figcaption rtl</figcaption>\n</figure>\n<pre dir=\"rtl\">pre rtl</pre>\n<p><span dir=\"rtl\">span rtl</span> <a href=\"https://example.com\" dir=\"rtl\">a rtl</a> <kbd dir=\"rtl\">kbd rtl</kbd></p>\n<p>Paragraph: <span dir=\"rtl\">span rtl</span> <a href=\"https://example.com\" dir=\"rtl\">a rtl</a> <kbd>kbd</kbd> <bdi>bdi text</bdi> <bdo dir=\"rtl\">bdo text</bdo></p>\n<div><bdi>bdi in block</bdi> <bdo dir=\"rtl\">bdo in block</bdo></div>\n<div dir=\"rtl\">\n<p>Markdown inside rtl div</p>\n</div>\n<div>\nraw div text\n</div>\n"
     },
     "corpus/github/inputs/superscript-spaces-and-brackets.md": {
       "changelog": "A single-tilde or caret span whose content holds whitespace is not a subscript or superscript in any preset; `MarkdownScriptRule.any` keeps the earlier reading (Changed).",
@@ -333,6 +337,9 @@
     "corpus/github/inputs/rtl-alert-bar-and-corners.md": "<div class=\"markdown-alert markdown-alert-note\">\n<p class=\"markdown-alert-title\">Note</p>\n<p>تنبيه عربي لاختبار اتجاه الإطار والزوايا الدائرية.</p>\n</div>\n",
     "corpus/github/inputs/rtl-blockquote-bar.md": "<blockquote>\n<p>اقتباس عربي لاختبار اتجاه الشريط الجانبي والحواف.</p>\n</blockquote>\n",
     "corpus/github/inputs/rtl-definition-list-indent.md": "<dl>\n<dt>مصطلح</dt>\n<dd>تعريف عربي لاختبار المسافة البادئة.</dd>\n</dl>\n",
+    "corpus/github/inputs/rtl-dir-author.md": "<ul><li dir=\"rtl\">li rtl</li></ul>\n<table><tbody dir=\"rtl\"><tr dir=\"rtl\"><td dir=\"rtl\">td rtl</td></tr></tbody></table>\n<details><summary dir=\"rtl\">summary rtl</summary>body</details>\n<dl><dt dir=\"rtl\">dt rtl</dt><dd dir=\"rtl\">dd rtl</dd></dl>\n<figure>\n<img src=\"a.png\"><figcaption dir=\"rtl\">figcaption rtl</figcaption>\n</figure>\n<pre dir=\"rtl\">pre rtl</pre>\n<p><span dir=\"rtl\">span rtl</span> <a href=\"https://example.com\" dir=\"rtl\">a rtl</a> <kbd dir=\"rtl\">kbd rtl</kbd></p>\n<p>Paragraph: <span dir=\"rtl\">span rtl</span> <a href=\"https://example.com\" dir=\"rtl\">a rtl</a> <kbd dir=\"rtl\">kbd</kbd> <bdi>bdi text</bdi> <bdo dir=\"rtl\">bdo text</bdo></p>\n<div><bdi>bdi in block</bdi> <bdo dir=\"rtl\">bdo in block</bdo></div>\n<div dir=\"rtl\">\n<p>Markdown inside rtl div</p>\n</div>\n<div>\nraw div text\n</div>\n",
+    "corpus/github/inputs/rtl-dir-blocks.md": "<p>Paragraph with a note.<sup class=\"footnote-ref\"><a href=\"#fn-n\" id=\"fnref-n\" data-footnote-ref>1</a></sup></p>\n<dl>\n<dt>term مرحبا</dt>\n<dd>definition</dd>\n</dl>\n<figure>\n<img src=\"a.png\" alt=\"fig\">\n<figcaption>caption مرحبا</figcaption>\n</figure>\n<details>\n<summary>summary</summary>\n<p>body paragraph</p>\n</details>\n<pre><code>plain fence\n</code></pre>\n<pre><code class=\"language-dart\">void main() {}\n</code></pre>\n<blockquote>\n<p>quote</p>\n</blockquote>\n<ol>\n<li>one</li>\n<li>two</li>\n</ol>\n<table>\n<thead>\n<tr>\n<th>a</th>\n<th>b</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>1</td>\n<td>2</td>\n</tr>\n</tbody>\n</table>\n<section class=\"footnotes\" data-footnotes>\n<ol>\n<li id=\"fn-n\">\n<p>The note مرحبا. <a href=\"#fnref-n\" class=\"footnote-backref\" data-footnote-backref data-footnote-backref-idx=\"1\" aria-label=\"Back to reference 1\">↩</a></p>\n</li>\n</ol>\n</section>\n",
+    "corpus/github/inputs/rtl-dir-pre-auto.md": "<pre dir=\"auto\">pre auto مرحبا</pre>\n<pre dir=\"AUTO\">pre upper</pre>\n<pre dir=\"rtl\">pre rtl</pre>\n<pre>pre plain</pre>\n",
     "corpus/github/inputs/rtl-footnote-backlink-gap.md": "<p>نص عربي مع مرجع<sup class=\"footnote-ref\"><a href=\"#fn-1\" id=\"fnref-1\" data-footnote-ref>1</a></sup>.</p>\n<section class=\"footnotes\" data-footnotes>\n<ol>\n<li id=\"fn-1\">\n<p>حاشية عربية لاختبار مسافة سهم الرجوع. <a href=\"#fnref-1\" class=\"footnote-backref\" data-footnote-backref data-footnote-backref-idx=\"1\" aria-label=\"Back to reference 1\">↩</a></p>\n</li>\n</ol>\n</section>\n",
     "corpus/github/inputs/rtl-unaligned-table-cells.md": "<table>\n<thead>\n<tr>\n<th>عمود أول</th>\n<th>عمود ثان</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>خلية غير محاذاة</td>\n<td>١٢٣</td>\n</tr>\n</tbody>\n</table>\n",
     "corpus/github/inputs/smart-punctuation-literal.md": "<p>a – b — c … “q” and ‘s’</p>\n",

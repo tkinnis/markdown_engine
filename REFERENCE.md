@@ -47,7 +47,7 @@ The official CommonMark 0.31.2 JSON test suite covers:
 
 | Suite | Path | Scope |
 | :--- | :--- | :--- |
-| **GitHub Renderer** | `corpus/github/` | `339` recorded GitHub renderer fixtures (the repository file view, read back through the contents API (`Accept: application/vnd.github.html`) for `file` rows and `POST /markdown` with `mode=gfm` for `gfm` rows) captured via `tool/capture_github_corpus.dart` and evaluated via `tool/verify_spec.dart --github`. |
+| **GitHub Renderer** | `corpus/github/` | `342` recorded GitHub renderer fixtures (the repository file view, read back through the contents API (`Accept: application/vnd.github.html`) for `file` rows and `POST /markdown` with `mode=gfm` for `gfm` rows) captured via `tool/capture_github_corpus.dart` and evaluated via `tool/verify_spec.dart --github`. |
 | **Extensions** | `corpus/extensions/` | GitHub alerts, YAML/TOML frontmatter, footnotes, definition lists, inline/display math in each math syntax, subscript/superscript/highlight/emoji/smartypants formatting, heading slugs, HTML blocks, and the tags and table captions each `htmlTagSet` keeps. |
 | **Security** | `corpus/security/` | XSS HTML injection vectors, unsafe URL schemes (`javascript:`, `vbscript:`, `data:`), deep block, Markdown inline and inline HTML nesting stress tests, large GFM (`large_table.md`) and HTML (`html_large_table.md`) table bounds, and handler, style and URL vectors on the tags `MarkdownHtmlTagSet.engine` adds. |
 | **Streaming** | `corpus/streaming/` | Chunked streaming response sequences and incremental editor diff updates. |
@@ -56,7 +56,7 @@ The official CommonMark 0.31.2 JSON test suite covers:
 
 ## GitHub Renderer Corpus (`corpus/github/`)
 
-`tool/capture_github_corpus.dart` records verbatim GitHub HTML — the repository file view, read back through the contents API (`Accept: application/vnd.github.html`) for `file` rows and `POST /markdown` with `mode=gfm` for `gfm` rows (`X-GitHub-Api-Version: 2022-11-28`) — across `339` fixtures (`339` captured, `0` pending), and `tool/sync_reference.dart --verify --require-github-captured` validates every captured digest below:
+`tool/capture_github_corpus.dart` records verbatim GitHub HTML — the repository file view, read back through the contents API (`Accept: application/vnd.github.html`) for `file` rows and `POST /markdown` with `mode=gfm` for `gfm` rows (`X-GitHub-Api-Version: 2022-11-28`) — across `342` fixtures (`342` captured, `0` pending), and `tool/sync_reference.dart --verify --require-github-captured` validates every captured digest below:
 
 | Fixture ID | Mode | Authority | Capture Date | Expected HTML SHA-256 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -143,6 +143,9 @@ The official CommonMark 0.31.2 JSON test suite covers:
 | `rtl-footnote-backlink-gap` | `file` | `preview` | `2026-12-12` | `c13e117247273ba03c3af8f86b4a6ebf1605193e89415147125c4a5c9787b6b6` |
 | `rtl-unaligned-table-cells` | `file` | `preview` | `2026-12-12` | `8055fd54ad331f15ac6f9119bc71fb06f85c534c7768a759ec866222047a6a2b` |
 | `fence-languages` | `file` | `github` | `2026-12-13` | `8251570cd7e97aa3c51dc530ee922bc4edfc78571af53f241ab868671ecf6616` |
+| `rtl-dir-blocks` | `file` | `github` | `2026-12-19` | `07337582ef82edc0e365b90bd236b8eaca6658e337e947ce651acf8ee3c11bad` |
+| `rtl-dir-author` | `file` | `github` | `2026-12-19` | `9243e630eec18c2492f6aa949960aa8bb0e17e781c450b8b7a1c19265cea4aa1` |
+| `rtl-dir-pre-auto` | `file` | `github` | `2026-12-19` | `d7ad85bc28aba201422722b9413b68c1623d5930883e77de3fc9eac7edf5e6d8` |
 | `copy-soft-break-as-space` | `file` | `preview` | `2026-12-12` | `5b676aa76f4fee10efbb907ba0cfe60de9dee72259ab0074b2b5267333002f8c` |
 | `copy-alert-title-and-list-markers` | `gfm` | `preview` | `2026-11-28` | `2141ac6b4f33fdad978389e01cc521d69692b08505e55d9ca8bcf62b4ff4aed9` |
 | `copy-frontmatter-and-footnote-backlinks` | `file` | `preview` | `2026-12-12` | `d50b7ca182024dcb0585c3767b2c6551c9640bfef92cfc2d421eb08f3fc6bee2` |
@@ -411,6 +414,7 @@ Fixtures whose engine output differs from GitHub's recording. Each carries its e
 | `container-nesting-cap` | `engine-budgets` | GitHub draws a list inside ten lists of its own kind as items of the tenth list and nests all 68 quotes; the engine's `maxNestingDepth` (64) turns quote levels 65-68 and the list lines `L33`-`L35` into text. |
 | `heading-slug-empty` | `engine-github-slugs-footnotes` | GitHub gives the third empty-slug heading (`### ***` after `#` and `## 😀`) no anchor and no markdown-heading wrapper; probes of the same text alone and after `#` give an anchor, so no single slug rule derives it. |
 | `fence-languages` | `engine-flutter-render-options-theme` | GitHub names a highlighted fence by its grammar scope, so `Dart` and `DART` are `dart`, `py` and `python3` are `python`, `rb` and `ruby,linenos` are `ruby`, `C#` is `cs`, `objective-c` is `objc` and `txt` takes a text scope with no source name, and draws `mermaid`, `geojson`, `topojson` and `stl` as diagram placeholders; the engine writes each fence as `<pre><code class="language-…">` with its info string as written. |
+| `rtl-dir-author` | `engine-flutter-render-options-theme` | GitHub keeps the Markdown paragraph that follows `<div dir="rtl">` after a blank line inside that `div`, up to the `</div>` that closes it; the engine ends the HTML block at the blank line, so it writes the `div` empty and the paragraph after it. |
 | `copy-frontmatter-and-footnote-backlinks` | `engine-text-and-lines` | GitHub's file view draws the YAML frontmatter as a table above the body; `github()` extracts it as a `FrontmatterNode`, which `toHtml` does not write. |
 | `frontmatter-nested-yaml` | `engine-flutter-block-builders` | GitHub's file view draws the YAML frontmatter as a table, the nested map as a nested table; `github()` extracts it as a `FrontmatterNode`, which `toHtml` does not write. |
 | `html5-cell-markdown` | `engine-html-semantics` | GitHub keeps the Markdown after the blank line inside the open `<td>`; the engine closes the table at the end of its HTML block and draws the Markdown after it, dropping the orphan `<td>` around `plain`. |

@@ -2,6 +2,8 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:markdown_engine/markdown_engine.dart';
+import 'package:markdown_engine/src/block_direction.dart'
+    show githubAutoDirectionTags;
 import 'package:test/test.dart';
 
 import '../../../tool/benchmark_suite.dart' hide main;
@@ -97,12 +99,12 @@ void main() {
   final String manifestPath = '$repoRoot/corpus/github/manifest.json';
 
   group('GitHub corpus manifest, modes, inputs, and targetCards', () {
-    test('manifest declares 339 unique fixtures with existing inputs', () {
+    test('manifest declares 342 unique fixtures with existing inputs', () {
       // Mutation: drop a fixture, duplicate an ID, reference a missing .md file, or record a fixture in a mode other than file or gfm.
       final GithubCorpusManifest manifest = loadGithubCorpusManifest(
         manifestPath,
       );
-      expect(manifest.fixtures.length, 339);
+      expect(manifest.fixtures.length, 342);
       final Set<String> ids = <String>{};
       final Set<String> diffIds = <String>{};
       for (final GithubCorpusFixture f in manifest.fixtures) {
@@ -122,7 +124,7 @@ void main() {
     });
 
     test(
-      'every imported file fixture has a gfm -comment twin with the same input bytes, and the 79 single file recordings are the fixtures outside the imported groups',
+      'every imported file fixture has a gfm -comment twin with the same input bytes, and the 82 single file recordings are the fixtures outside the imported groups',
       () {
         // Mutations: delete one imported `-comment` fixture (red); point a twin at other input bytes (red); record a twin in file mode (red).
         const List<String> importedGroupPrefixes = <String>[
@@ -171,7 +173,7 @@ void main() {
           );
           twins++;
         }
-        expect(singleFileRecordings, 79);
+        expect(singleFileRecordings, 82);
         expect(twins, 121);
         for (final String id in singleRecordingAllowlist.keys) {
           expect(byId[id]?.mode, 'file', reason: id);
@@ -304,7 +306,7 @@ void main() {
           workspaceRoot: repoRoot,
           requireAllCaptured: true,
         );
-        expect(result.totalFixtures, 339);
+        expect(result.totalFixtures, 342);
         expect(result.pendingFixtures, 0);
         expect(result.errors, isEmpty);
       },
@@ -1207,6 +1209,86 @@ void main() {
           ),
           '<pre><code>ok\n</code></pre>',
         );
+      },
+    );
+
+    test(
+      'strips dir="auto" exactly as written and only on the tags GitHub marks auto, so a mark on any other element fails the comparison',
+      () {
+        // Mutations: keep `_autoDirChromeTags`; keep the `trim()` of the
+        // `dir` value.
+        for (final String tag in githubAutoDirectionTags) {
+          expect(
+            normalizeGithubHtmlForComparison(
+              '<$tag dir="auto">x</$tag>',
+              mode: 'file',
+            ),
+            '<$tag>x</$tag>',
+            reason: tag,
+          );
+        }
+        for (final String tag in <String>[
+          'li',
+          'blockquote',
+          'details',
+          'summary',
+          'table',
+          'section',
+          'pre',
+        ]) {
+          expect(
+            normalizeGithubHtmlForComparison(
+              '<$tag dir="auto">x</$tag>',
+              mode: 'file',
+            ),
+            '<$tag dir="auto">x</$tag>',
+            reason: tag,
+          );
+        }
+        expect(
+          normalizeGithubHtmlForComparison(
+            '<p dir=" auto">x</p>',
+            mode: 'file',
+          ),
+          '<p dir=" auto">x</p>',
+        );
+        expect(
+          normalizeGithubHtmlForComparison('<p dir="AUTO">x</p>', mode: 'file'),
+          '<p dir="AUTO">x</p>',
+        );
+
+        // A recorded fixture with a mark injected on a list item differs
+        // from the engine's output for the same input.
+        final GithubCorpusFixture blocks =
+            loadGithubCorpusManifest(manifestPath).fixtures.singleWhere(
+              (GithubCorpusFixture f) => f.id == 'rtl-dir-blocks',
+            );
+        final String recorded = File(
+          '$repoRoot/${blocks.expectedPath}',
+        ).readAsStringSync();
+        final String engine = normalizeGithubHtmlForComparison(
+          const MarkdownEngine().renderToHtml(
+            File('$repoRoot/${blocks.inputPath}').readAsStringSync(),
+            options: defaultOptionsForGithubFixture(blocks),
+          ),
+          mode: 'file',
+        );
+        expect(
+          normalizeGithubHtmlForComparison(recorded, mode: 'file'),
+          engine,
+        );
+        expect(recorded, contains('<li>one</li>'));
+        for (final String injected in <String>[
+          '<li dir="auto">one</li>',
+          '<li dir=" auto">one</li>',
+        ]) {
+          final String normalized = normalizeGithubHtmlForComparison(
+            recorded.replaceFirst('<li>one</li>', injected),
+            mode: 'file',
+          );
+          expect(normalized, contains(injected), reason: injected);
+          expect(normalized, isNot(engine), reason: injected);
+        }
       },
     );
 
@@ -3569,7 +3651,7 @@ final class ExtraTableNode extends TableNode {
         );
         // The one copy of the corpus count: the key checks above pass when a
         // corpus file and its golden entry are deleted together; this does not.
-        expect(rawGolden['entryCount'], 1622);
+        expect(rawGolden['entryCount'], 1625);
         // Each step that changes default output lists its keys here in its
         // own commit.
         expect(
@@ -3582,6 +3664,7 @@ final class ExtraTableNode extends TableNode {
             'corpus/github/inputs/html-tag-set-figure-first.md',
             'corpus/github/inputs/html5-entities.md',
             'corpus/github/inputs/inline-kbd-bare-vs-attributed.md',
+            'corpus/github/inputs/rtl-dir-author.md',
             'corpus/github/inputs/superscript-spaces-and-brackets.md',
             'corpus/github/inputs/tilde-spaced-strikethrough.md',
             'corpus/spec/commonmark_0.31.2.json#106',
@@ -5320,7 +5403,7 @@ final class ExtraTableNode extends TableNode {
     });
 
     // Mutation: delete one recorded exception, or restore MarkdownOptions().
-    test('the corpus is green with 266 passed and 73 recorded exceptions', () {
+    test('the corpus is green with 268 passed and 74 recorded exceptions', () {
       final GithubCorpusEvaluation e = evaluateGithubCorpus(
         manifestPath: manifestPath,
         workspaceRoot: repoRoot,
@@ -5329,8 +5412,8 @@ final class ExtraTableNode extends TableNode {
       expect(e.isGreen, isTrue);
       expect(e.failed, 0);
       expect(e.uncaptured, 0);
-      expect(e.passed, 266);
-      expect(e.recordedExceptions, 73);
+      expect(e.passed, 268);
+      expect(e.recordedExceptions, 74);
     });
 
     // Mutation: add an exception with neither engine HTML nor a digest.
@@ -5374,7 +5457,7 @@ final class ExtraTableNode extends TableNode {
         expect(e.failed, 1);
         expect(e.failures.single.id, 'html5-open-b-block-all');
         expect(e.failures.single.reason, 'recorded_exception_mismatch');
-        expect(e.recordedExceptions, 72);
+        expect(e.recordedExceptions, 73);
       } finally {
         temp.deleteSync(recursive: true);
       }

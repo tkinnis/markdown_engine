@@ -1,11 +1,14 @@
 /// The meaning of the HTML `dir` and `align` attribute values: one reading
 /// of each, shared by every converter path that maps an element to a node,
-/// and the inline direction scopes a paragraph's tags open.
+/// the inline direction scopes a paragraph's tags open, and each block's
+/// direction role as GitHub's file view gives it.
 library;
 
 import 'package:meta/meta.dart';
 
 import 'ast.dart';
+import 'drawn_inline.dart' show isMermaidFence;
+import 'github_languages.dart' show githubHighlightsFence;
 import 'html_block_parser.dart'
     show
         HtmlAttribute,
@@ -15,6 +18,8 @@ import 'html_block_parser.dart'
         htmlTokenProfileFor,
         opensEmptyElement,
         readHtmlTag;
+import 'html_parse_form.dart' show markdownBlockElementTagOf;
+import 'options.dart';
 import 'security.dart' show falseModeScopeTags;
 
 /// The direction an HTML element's `dir` attribute gives it.
@@ -485,3 +490,622 @@ void _flattenInlines(
     }
   }
 }
+
+/// The `dir` GitHub's file view writes on an element it draws.
+enum GithubDirectionMark {
+  /// `dir="auto"`, whatever the element's tag.
+  auto,
+
+  /// No `dir`.
+  none,
+
+  /// `dir="auto"` when the element's tag is one of
+  /// [githubAutoDirectionTags], and no `dir` otherwise.
+  byTag;
+
+  /// Whether an element named [tag] (lowercase) with this mark carries
+  /// `dir="auto"`, when it has no `dir` of its own.
+  bool marksAuto(String tag) => switch (this) {
+    GithubDirectionMark.auto => true,
+    GithubDirectionMark.none => false,
+    GithubDirectionMark.byTag => githubAutoDirectionTags.contains(tag),
+  };
+}
+
+/// The element tags GitHub's file view marks `dir="auto"` when the element
+/// has no `dir` of its own, whether Markdown or the author wrote it.
+///
+/// The corpus normaliser strips `dir="auto"` from these tags only, so a mark
+/// on any other element is compared.
+const Set<String> githubAutoDirectionTags = <String>{
+  'p',
+  'h1',
+  'h2',
+  'h3',
+  'h4',
+  'h5',
+  'h6',
+  'ul',
+  'ol',
+  'div',
+};
+
+/// One element of a [GithubFileViewWrapper]: its tag, its first class
+/// (`null` when it has none) and the mark the file view gives it.
+typedef GithubFileViewElement = ({
+  String tag,
+  String? className,
+  GithubDirectionMark mark,
+});
+
+/// The wrappers GitHub's file view adds around a block, or draws in place of
+/// the element the parse form writes for it, each with the `dir` it carries.
+///
+/// The marks are the recorded ones. The corpus normaliser removes each
+/// wrapper with the rule that names it and reads [githubAutoDirectionTags]
+/// for the marks it strips.
+enum GithubFileViewWrapper {
+  /// `div.markdown-heading` around a heading.
+  heading(
+    tag: 'div',
+    className: 'markdown-heading',
+    mark: GithubDirectionMark.auto,
+  ),
+
+  /// `div.highlight` around a fence GitHub highlights
+  /// ([githubHighlightsFence]).
+  highlightedFence(
+    tag: 'div',
+    className: 'highlight',
+    mark: GithubDirectionMark.auto,
+  ),
+
+  /// `div.snippet-clipboard-content` around any other fence and around
+  /// indented code.
+  plainFence(
+    tag: 'div',
+    className: 'snippet-clipboard-content',
+    mark: GithubDirectionMark.none,
+  ),
+
+  /// `div.markdown-alert` in place of an alert's `blockquote`.
+  alert(
+    tag: 'div',
+    className: 'markdown-alert',
+    mark: GithubDirectionMark.auto,
+  ),
+
+  /// `markdown-accessiblity-table` around every table, frontmatter's
+  /// included.
+  table(
+    tag: 'markdown-accessiblity-table',
+    className: null,
+    mark: GithubDirectionMark.none,
+  ),
+
+  /// The enrichment `section` in place of a fence drawn as a diagram, whose
+  /// two `div`s hold the fence's source.
+  enrichedFence(
+    tag: 'section',
+    className: 'js-render-needs-enrichment',
+    mark: GithubDirectionMark.none,
+    inner: <GithubFileViewElement>[
+      (
+        tag: 'div',
+        className: 'js-render-enrichment-target',
+        mark: GithubDirectionMark.auto,
+      ),
+      (
+        tag: 'div',
+        className: 'render-plaintext-hidden',
+        mark: GithubDirectionMark.auto,
+      ),
+    ],
+  ),
+
+  /// `section.footnotes`, holding the screen-reader heading and the list of
+  /// footnotes.
+  footnoteSection(
+    tag: 'section',
+    className: 'footnotes',
+    mark: GithubDirectionMark.none,
+    inner: <GithubFileViewElement>[
+      (tag: 'h2', className: 'sr-only', mark: GithubDirectionMark.auto),
+      (tag: 'ol', className: null, mark: GithubDirectionMark.auto),
+    ],
+  ),
+
+  /// `math-renderer.js-display-math` in place of a math fence.
+  fencedMath(
+    tag: 'math-renderer',
+    className: 'js-display-math',
+    mark: GithubDirectionMark.none,
+  );
+
+  const GithubFileViewWrapper({
+    required this.tag,
+    required this.className,
+    required this.mark,
+    this.inner = const <GithubFileViewElement>[],
+  });
+
+  /// The wrapper's tag.
+  final String tag;
+
+  /// The wrapper's first class, or `null` when it has none.
+  final String? className;
+
+  /// The `dir` the file view gives the wrapper.
+  final GithubDirectionMark mark;
+
+  /// The elements the wrapper holds in place of the block's own content, in
+  /// order, for a wrapper that holds such elements.
+  final List<GithubFileViewElement> inner;
+}
+
+/// Every [GithubFileViewWrapper], in the order the table lists them.
+const List<GithubFileViewWrapper> githubFileViewWrappers =
+    GithubFileViewWrapper.values;
+
+/// The outermost element that carries a block's content in GitHub's file
+/// view ([githubDrawnElementOf]).
+@immutable
+final class GithubDrawnElement {
+  const GithubDrawnElement._(this.tag, this.mark, [this.wrapper]);
+
+  /// The element's tag.
+  final String tag;
+
+  /// The `dir` the file view gives the element.
+  final GithubDirectionMark mark;
+
+  /// The wrapper the element belongs to, or `null` when the element is the
+  /// one the parse form writes.
+  final GithubFileViewWrapper? wrapper;
+
+  /// Whether the file view marks the element `dir="auto"`, when it has no
+  /// `dir` of its own.
+  bool get marksAuto => mark.marksAuto(tag);
+
+  @override
+  bool operator ==(Object other) =>
+      other is GithubDrawnElement &&
+      other.tag == tag &&
+      other.mark == mark &&
+      other.wrapper == wrapper;
+
+  @override
+  int get hashCode => Object.hash(tag, mark, wrapper);
+
+  @override
+  String toString() =>
+      'GithubDrawnElement($tag, ${mark.name}, '
+      '${wrapper?.name})';
+}
+
+/// The element [wrapper] draws: the wrapper itself, or the footnotes list
+/// inside the footnotes section.
+GithubDrawnElement _wrapperElement(GithubFileViewWrapper wrapper) {
+  if (wrapper == GithubFileViewWrapper.footnoteSection) {
+    final GithubFileViewElement list = wrapper.inner.last;
+    return GithubDrawnElement._(list.tag, list.mark, wrapper);
+  }
+  return GithubDrawnElement._(wrapper.tag, wrapper.mark, wrapper);
+}
+
+/// An element the parse form writes, marked by its tag.
+GithubDrawnElement _byTag(String tag) =>
+    GithubDrawnElement._(tag, GithubDirectionMark.byTag);
+
+/// The outermost element that carries [block]'s own content in GitHub's
+/// file view, read under [options].
+///
+/// It is the wrapper of [githubFileViewWrappers] that the file view adds
+/// around the block or draws in its place (the footnotes list for a footnote
+/// section); otherwise the element the parse form writes
+/// ([markdownBlockElementTagOf]) for a Markdown block; and for a node an
+/// HTML element wrote, that element: `div` (or `center`) for a `div`
+/// scope, the kept element for a `container` scope, and its one child's
+/// element for a `presentation` scope.
+///
+/// A paragraph and `$$` display math draw a `p` wherever they sit: whether
+/// GitHub writes that `p` is [directionRoleOf]'s bare rule. A Markdown
+/// definition list, which GitHub draws as paragraphs, draws a `p`; an HTML
+/// block draws the first element its source opens, `#text` when it opens
+/// none. A fence draws the diagram placeholder only when the engine draws it
+/// as a diagram under [options] ([isMermaidFence]); a fence GitHub would
+/// enrich that the engine draws as code is a highlighted fence. The result
+/// is never `null`.
+GithubDrawnElement githubDrawnElementOf(
+  MarkdownBlockNode block, {
+  required MarkdownOptions options,
+}) => switch (block) {
+  HeadingNode() => _wrapperElement(GithubFileViewWrapper.heading),
+  AlertNode() => _wrapperElement(GithubFileViewWrapper.alert),
+  TableNode() ||
+  FrontmatterNode() => _wrapperElement(GithubFileViewWrapper.table),
+  FootnoteSectionNode() => _wrapperElement(
+    GithubFileViewWrapper.footnoteSection,
+  ),
+  CodeBlockNode() => _codeBlockElement(block, options),
+  MathBlockNode() =>
+    rawMathBlockIsFenced(block)
+        ? _wrapperElement(GithubFileViewWrapper.fencedMath)
+        : _byTag('p'),
+  ParagraphNode() => _byTag('p'),
+  DefinitionListNode() => _byTag(rawDefinitionListFromHtml(block) ? 'dl' : 'p'),
+  AlignedBlockNode() => _alignedElement(block, options),
+  HtmlBlockNode() => _byTag(_firstStartTagOf(block.literal)),
+  BlockQuoteNode() ||
+  ListNode() ||
+  ListItemNode() ||
+  ThematicBreakNode() ||
+  DetailsBlockNode() ||
+  FigureBlockNode() ||
+  FootnoteDefinitionNode() => _byTag(markdownBlockElementTagOf(block)!),
+};
+
+/// The element a code block draws: an HTML `pre` holding no `code` as
+/// itself, a fence the engine draws as a diagram in the enrichment wrapper,
+/// a fence GitHub highlights in the highlight wrapper, and every other
+/// fence, indented code and an HTML `pre` holding `code` in the snippet
+/// wrapper.
+GithubDrawnElement _codeBlockElement(
+  CodeBlockNode block,
+  MarkdownOptions options,
+) {
+  if (rawCodeBlockIsBarePre(block)) {
+    return _byTag('pre');
+  }
+  if (block.isFenced && isMermaidFence(block, options: options)) {
+    return _wrapperElement(GithubFileViewWrapper.enrichedFence);
+  }
+  return _wrapperElement(
+    githubHighlightsFence(block)
+        ? GithubFileViewWrapper.highlightedFence
+        : GithubFileViewWrapper.plainFence,
+  );
+}
+
+/// The element an [AlignedBlockNode] draws, by its scope.
+///
+/// A `container` scope's kept element is read from the node: a `<center>`
+/// for the centre tag, a heading for a heading group (its first block is
+/// the heading, or its blocks carry the group's heading level), and a `p`
+/// otherwise. A `container` with a `dir` may also stand for a list or
+/// definition list holding no item or a table caption; its role is the
+/// `dir`'s whatever its element.
+GithubDrawnElement _alignedElement(
+  AlignedBlockNode block,
+  MarkdownOptions options,
+) {
+  final List<MarkdownBlockNode> children = block.children;
+  switch (rawAlignedScope(block)) {
+    case AlignedBlockScope.div:
+      return _byTag(markdownBlockElementTagOf(block)!);
+    case AlignedBlockScope.presentation:
+      // The converter gives a `presentation` scope exactly one child; a
+      // wrapper over several converted blocks is a `container`.
+      return githubDrawnElementOf(children.single, options: options);
+    case AlignedBlockScope.container:
+      if (rawAlignedIsCenterTag(block)) {
+        return _byTag('center');
+      }
+      if (children.isNotEmpty &&
+          (children.first is HeadingNode ||
+              htmlInheritedContextOf(children.first)?.headingLevel != null)) {
+        return _wrapperElement(GithubFileViewWrapper.heading);
+      }
+      return _byTag('p');
+  }
+}
+
+/// The lowercase name of the first start tag in [literal], or `#text` when
+/// it holds none.
+String _firstStartTagOf(String literal) {
+  for (int i = literal.indexOf('<'); i >= 0; i = literal.indexOf('<', i + 1)) {
+    int end = i + 1;
+    while (end < literal.length && _isTagNameUnit(literal.codeUnitAt(end))) {
+      end++;
+    }
+    if (end > i + 1 && _isAsciiLetter(literal.codeUnitAt(i + 1))) {
+      return literal.substring(i + 1, end).toLowerCase();
+    }
+  }
+  return '#text';
+}
+
+bool _isAsciiLetter(int c) => (c | 0x20) >= 0x61 && (c | 0x20) <= 0x7A;
+
+bool _isTagNameUnit(int c) =>
+    _isAsciiLetter(c) || (c >= 0x30 && c <= 0x39) || c == 0x2D;
+
+/// What a [DirectionRole] says about a block's or part's base direction.
+enum DirectionRoleKind {
+  /// The block's own `dir`, or the `dir` of an element around it, sets its
+  /// direction ([DirectionRole.direction]).
+  explicit,
+
+  /// The block takes its direction from its own first strong character, as
+  /// GitHub's `dir="auto"` does.
+  own,
+
+  /// The block takes the direction of the block that holds it.
+  parent,
+
+  /// The block draws no element of its own: the blocks or units inside it
+  /// carry the roles.
+  transparent,
+}
+
+/// A block's or part's direction role ([directionRoleOf],
+/// [directionRoleOfPart]).
+@immutable
+final class DirectionRole {
+  const DirectionRole._(this.kind, this.direction);
+
+  /// [DirectionRoleKind.explicit] with [direction], which is not
+  /// [HtmlDirection.none].
+  factory DirectionRole.explicit(HtmlDirection direction) {
+    assert(direction != HtmlDirection.none);
+    return _explicitRoles[direction.index];
+  }
+
+  /// [DirectionRoleKind.own].
+  static const DirectionRole own = DirectionRole._(
+    DirectionRoleKind.own,
+    HtmlDirection.none,
+  );
+
+  /// [DirectionRoleKind.parent].
+  static const DirectionRole parent = DirectionRole._(
+    DirectionRoleKind.parent,
+    HtmlDirection.none,
+  );
+
+  /// [DirectionRoleKind.transparent].
+  static const DirectionRole transparent = DirectionRole._(
+    DirectionRoleKind.transparent,
+    HtmlDirection.none,
+  );
+
+  /// The role's kind.
+  final DirectionRoleKind kind;
+
+  /// The direction an explicit role sets, [HtmlDirection.auto] for an
+  /// element that scans its own text; [HtmlDirection.none] for every other
+  /// kind.
+  final HtmlDirection direction;
+
+  @override
+  bool operator ==(Object other) =>
+      other is DirectionRole &&
+      other.kind == kind &&
+      other.direction == direction;
+
+  @override
+  int get hashCode => Object.hash(kind, direction);
+
+  @override
+  String toString() => kind == DirectionRoleKind.explicit
+      ? 'explicit(${direction.name})'
+      : kind.name;
+}
+
+/// The explicit roles by [HtmlDirection.index]; index 0 is unused.
+const List<DirectionRole> _explicitRoles = <DirectionRole>[
+  DirectionRole._(DirectionRoleKind.explicit, HtmlDirection.none),
+  DirectionRole._(DirectionRoleKind.explicit, HtmlDirection.ltr),
+  DirectionRole._(DirectionRoleKind.explicit, HtmlDirection.rtl),
+  DirectionRole._(DirectionRoleKind.explicit, HtmlDirection.auto),
+];
+
+/// What only a walk of the tree knows about where a block or part sits,
+/// read by [directionRoleOf] and [directionRoleOfPart].
+@immutable
+final class DirectionSlot {
+  /// Creates a slot.
+  const DirectionSlot({
+    this.presented = HtmlDirection.none,
+    this.scoped = HtmlDirection.none,
+    this.inTightItem = false,
+    this.inMarkdownDefinitionGroup = false,
+  });
+
+  /// The slot of a top-level block.
+  static const DirectionSlot root = DirectionSlot();
+
+  /// The direction of the `presentation` wrapper whose one child the block
+  /// is, [HtmlDirection.none] when it has none.
+  final HtmlDirection presented;
+
+  /// The direction of the `(first, count, direction)` triple of a table's
+  /// row scopes or a definition list's div scopes that covers the part,
+  /// [HtmlDirection.none] when none covers it.
+  ///
+  /// Only [directionRoleOfPart] reads it. A walk leaves it out of the slot
+  /// of the blocks inside the part: GitHub marks an element such as a `p`
+  /// there `dir="auto"` whatever the scope says, and a bare block there takes
+  /// the part's direction as its parent's.
+  final HtmlDirection scoped;
+
+  /// Whether the block sits in a list item that its list calls tight
+  /// ([ListNode.isItemTight]).
+  final bool inTightItem;
+
+  /// Whether the block sits in a group of a Markdown definition list.
+  final bool inMarkdownDefinitionGroup;
+
+  @override
+  bool operator ==(Object other) =>
+      other is DirectionSlot &&
+      other.presented == presented &&
+      other.scoped == scoped &&
+      other.inTightItem == inTightItem &&
+      other.inMarkdownDefinitionGroup == inMarkdownDefinitionGroup;
+
+  @override
+  int get hashCode =>
+      Object.hash(presented, scoped, inTightItem, inMarkdownDefinitionGroup);
+}
+
+/// A part of a block: an element GitHub draws inside a block that is not a
+/// block of its own.
+enum DirectionPart {
+  /// An `li`.
+  listItem,
+
+  /// A `tr`.
+  tableRow,
+
+  /// A `td` or a `th`.
+  tableCell,
+
+  /// A `summary`.
+  summary,
+
+  /// A `dt`.
+  term,
+
+  /// A `dd`.
+  definition,
+
+  /// A `figcaption`.
+  figureCaption,
+
+  /// An alert's title, which GitHub draws as a `p`.
+  alertTitle,
+
+  /// A group of a Markdown definition list, which GitHub draws as one
+  /// paragraph.
+  definitionGroup,
+}
+
+/// The direction role of a [part] whose own `dir` reads [home], sitting in
+/// [slot].
+///
+/// A part with a direction of its own is explicit, and so is a part a
+/// direction scope covers ([DirectionSlot.scoped]). Otherwise an alert's
+/// title and a Markdown definition group, which GitHub draws as paragraphs,
+/// take their own direction, and every other part takes its parent's.
+DirectionRole directionRoleOfPart(
+  DirectionPart part,
+  HtmlDirection home, {
+  DirectionSlot slot = DirectionSlot.root,
+}) {
+  if (home != HtmlDirection.none) {
+    return DirectionRole.explicit(home);
+  }
+  if (slot.scoped != HtmlDirection.none) {
+    return DirectionRole.explicit(slot.scoped);
+  }
+  return switch (part) {
+    DirectionPart.alertTitle ||
+    DirectionPart.definitionGroup => DirectionRole.own,
+    DirectionPart.listItem ||
+    DirectionPart.tableRow ||
+    DirectionPart.tableCell ||
+    DirectionPart.summary ||
+    DirectionPart.term ||
+    DirectionPart.definition ||
+    DirectionPart.figureCaption => DirectionRole.parent,
+  };
+}
+
+/// The direction role of [node] sitting in [slot], read under [options].
+///
+/// - A list item and a footnote are parts ([directionRoleOfPart]).
+/// - Explicit, nearest first: the node's own `dir` (an
+///   [AlignedBlockNode]'s), the `dir` of the `presentation` wrapper around
+///   it ([DirectionSlot.presented]), and the innermost distributed inline
+///   wrapper with a `dir` in its [HtmlInheritedContext]. A direction scope
+///   ([DirectionSlot.scoped]) covers parts, not the blocks inside them.
+/// - Transparent: an [HtmlBlockNode], whose resolved blocks stand for
+///   themselves; a `presentation` wrapper with no `dir`; and a Markdown
+///   [DefinitionListNode], whose groups each act as one paragraph
+///   ([DirectionPart.definitionGroup]).
+/// - Parent for a bare block, which GitHub writes with no element of its
+///   own: an anonymous paragraph, and a paragraph or `$$` display math in a
+///   tight item or a Markdown definition group.
+/// - Otherwise own when GitHub marks the element the block draws
+///   ([githubDrawnElementOf]) `dir="auto"`, and parent when it does not:
+///   plain fences, fences drawn as diagrams, math fences, quotes, tables,
+///   details and the rest.
+DirectionRole directionRoleOf(
+  MarkdownBlockNode node,
+  DirectionSlot slot, {
+  required MarkdownOptions options,
+}) {
+  switch (node) {
+    case ListItemNode():
+      return directionRoleOfPart(
+        DirectionPart.listItem,
+        rawListItemDirection(node),
+        slot: slot,
+      );
+    case FootnoteDefinitionNode():
+      return directionRoleOfPart(
+        DirectionPart.listItem,
+        HtmlDirection.none,
+        slot: slot,
+      );
+    case HtmlBlockNode():
+      return DirectionRole.transparent;
+    case DefinitionListNode() when !rawDefinitionListFromHtml(node):
+      return DirectionRole.transparent;
+    case AlignedBlockNode():
+      final HtmlDirection home = rawAlignedDirection(node);
+      if (home != HtmlDirection.none) {
+        return DirectionRole.explicit(home);
+      }
+      if (rawAlignedScope(node) == AlignedBlockScope.presentation) {
+        return DirectionRole.transparent;
+      }
+    default:
+      break;
+  }
+  if (slot.presented != HtmlDirection.none) {
+    return DirectionRole.explicit(slot.presented);
+  }
+  final HtmlDirection inherited = _distributedDirectionOf(node);
+  if (inherited != HtmlDirection.none) {
+    return DirectionRole.explicit(inherited);
+  }
+  if (_isBare(node, slot)) {
+    return DirectionRole.parent;
+  }
+  return githubDrawnElementOf(node, options: options).marksAuto
+      ? DirectionRole.own
+      : DirectionRole.parent;
+}
+
+/// The direction of the innermost inline wrapper with a `dir` distributed
+/// over [node], [HtmlDirection.none] when none is.
+HtmlDirection _distributedDirectionOf(MarkdownBlockNode node) {
+  final List<HtmlWrapperEntry>? wrappers = htmlInheritedContextOf(
+    node,
+  )?.wrappers;
+  if (wrappers == null) {
+    return HtmlDirection.none;
+  }
+  for (int i = wrappers.length - 1; i >= 0; i--) {
+    final HtmlDirection direction = wrappers[i].direction;
+    if (direction != HtmlDirection.none) {
+      return direction;
+    }
+  }
+  return HtmlDirection.none;
+}
+
+/// Whether GitHub writes [node], sitting in [slot], with no element of its
+/// own.
+bool _isBare(MarkdownBlockNode node, DirectionSlot slot) => switch (node) {
+  ParagraphNode() =>
+    isAnonymousParagraph(node) ||
+        slot.inTightItem ||
+        slot.inMarkdownDefinitionGroup,
+  MathBlockNode() =>
+    !rawMathBlockIsFenced(node) &&
+        (slot.inTightItem || slot.inMarkdownDefinitionGroup),
+  _ => false,
+};

@@ -4367,11 +4367,13 @@ final class _HtmlAstBuilder {
         isFenced: node.isFenced,
         isFenceClosed: node.isFenceClosed,
         codeUnitOffset: node.codeUnitOffset,
+        barePre: rawCodeBlockIsBarePre(node),
         span: node.span,
       ),
       MathBlockNode() => createFrozenMathBlockNode(
         blockId: newId,
         latex: node.latex,
+        fenced: rawMathBlockIsFenced(node),
         span: node.span,
       ),
       BlockQuoteNode() => createFrozenBlockQuoteNode(
@@ -5454,6 +5456,17 @@ final class _HtmlAstBuilder {
     _ => false,
   };
 
+  /// Whether the `pre` element [elem] holds a `code` element among its
+  /// children.
+  bool _holdsCodeElement(HtmlElement elem) {
+    for (final HtmlNode child in elem.children) {
+      if (child is HtmlElement && _nameOf(child) == 'code') {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /// Appends to [out] the element [elem], named [tag], whose `dir` reads
   /// [direction], wrapped in one aligned block of that direction with no
   /// alignment: a `presentation` scope over the element's own node when it
@@ -5531,6 +5544,7 @@ final class _HtmlAstBuilder {
         literal: literal,
         info: language ?? '',
         language: language,
+        barePre: !_holdsCodeElement(elem),
         span: elemSpan,
       );
       _attachActiveContext(code);

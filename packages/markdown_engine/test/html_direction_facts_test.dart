@@ -3316,6 +3316,29 @@ void main() {
       final HtmlInheritedContext context = htmlInheritedContextOf(reconciled)!;
       expect(context.wrappers.single.direction, HtmlDirection.rtl);
       expect(context, htmlInheritedContextOf(inner(next)));
+      // The list's direction role reads the chain entry. Mutation: the role
+      // ignores `HtmlInheritedContext`.
+      const DirectionSlot inItem = DirectionSlot(inTightItem: true);
+      expect(
+        directionRoleOf(
+          reconciled,
+          inItem,
+          options: const MarkdownOptions.github(),
+        ),
+        DirectionRole.explicit(HtmlDirection.rtl),
+      );
+      expect(
+        directionRoleOf(
+          reconciled,
+          inItem,
+          options: const MarkdownOptions.github(),
+        ),
+        directionRoleOf(
+          inner(next),
+          inItem,
+          options: const MarkdownOptions.github(),
+        ),
+      );
     });
 
     test('a list reconciled inside a nested item keeps the chain entry', () {
@@ -3377,6 +3400,28 @@ void main() {
         htmlInheritedContextOf(reconciled.nested)!.wrappers.single.direction,
         HtmlDirection.rtl,
       );
+      // Each reconciled list's direction role reads its chain entry, as a
+      // fresh parse's does. Mutation: the role ignores
+      // `HtmlInheritedContext`.
+      for (final (ListNode got, ListNode want) in <(ListNode, ListNode)>[
+        (reconciled.outer, fresh.outer),
+        (reconciled.nested, fresh.nested),
+      ]) {
+        final DirectionRole role = directionRoleOf(
+          got,
+          DirectionSlot.root,
+          options: const MarkdownOptions.github(),
+        );
+        expect(role, DirectionRole.explicit(HtmlDirection.rtl));
+        expect(
+          role,
+          directionRoleOf(
+            want,
+            DirectionSlot.root,
+            options: const MarkdownOptions.github(),
+          ),
+        );
+      }
     });
   });
 }

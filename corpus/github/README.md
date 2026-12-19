@@ -26,6 +26,8 @@ Four fixture groups record each input twice, as a `file` fixture `<id>` and a `g
 
 The `fence-languages` fixture pins, fence by fence, which fenced code blocks the file view highlights (`div.highlight`), which it draws plain (a `<pre>` in the clipboard wrapper, with `lang` when the fence names a language), display math, and the diagram placeholders; `packages/markdown_engine/test/github_languages_test.dart` holds `githubHighlightsFence` to it.
 
+The `rtl-dir-blocks`, `rtl-dir-author` and `rtl-dir-pre-auto` fixtures pin where the file view writes `dir="auto"` and where it keeps an author's `dir`: on Markdown and author blocks, on the wrappers it adds, on block parts and inline elements, and on a `pre`; `packages/markdown_engine/test/direction_roles_test.dart` holds the direction roles and the file-view wrapper table to them and to every other `file` fixture, block by block, and the normaliser compares a `dir="auto"` on any element outside the tags the file view marks.
+
 ## Capturing & Verifying
 
 Capture missing or stale expected HTML outputs (whenever a fixture's live `inputSha256` or `mode` differs from `manifest.json`, or pass `--all` to refresh every fixture) using an authenticated GitHub CLI (`gh`) session, supplying `--capture-repo=<owner/name>` (or `MARKDOWN_ENGINE_CAPTURE_REPO`) when capturing `file` fixtures, which updates both `manifest.json` and [`REFERENCE.md`](../../REFERENCE.md) only for fixtures captured in that run:

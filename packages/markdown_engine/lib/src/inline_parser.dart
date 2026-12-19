@@ -607,7 +607,8 @@ bool _rawTreeMatchesBlock(RawBlock raw, MarkdownBlockNode prev) {
     case RawHtmlBlock():
       return prev is HtmlBlockNode && raw.blockType == prev.blockType;
     case RawMathBlock():
-      return prev is MathBlockNode;
+      return prev is MathBlockNode &&
+          rawMathBlockIsFenced(prev) == raw.isFenced;
     case RawTable():
       return prev is TableNode &&
           raw.alignments.length == prev.alignments.length &&
@@ -3852,6 +3853,7 @@ final class _InlineResolver {
           blockId: raw.blockId,
           span: raw.span,
           latex: _finalText(raw.latex),
+          fenced: raw.isFenced,
         );
       case RawBlockQuote():
         return createFrozenBlockQuoteNode(
@@ -4138,6 +4140,7 @@ final class _InlineResolver {
           blockId: prev.blockId,
           span: raw.span,
           latex: _finalText(raw.latex),
+          fenced: raw.isFenced,
           contentIdentity: prev.contentIdentity,
         );
       case RawBlockQuote():

@@ -2313,7 +2313,7 @@ final class CodeBlockNode extends MarkdownBlockNode {
     this.isFenceClosed = true,
     this.codeUnitOffset = 0,
     super.span,
-  });
+  }) : _barePre = false;
 
   const CodeBlockNode._frozen({
     required super.blockId,
@@ -2323,9 +2323,10 @@ final class CodeBlockNode extends MarkdownBlockNode {
     this.isFenced = false,
     this.isFenceClosed = true,
     this.codeUnitOffset = 0,
+    bool barePre = false,
     required super.span,
     super.contentIdentity,
-  });
+  }) : _barePre = barePre;
 
   /// A copy of [source] that stands for it with the run-tree bit set, as
   /// [attachHtmlRunAttachment] binds an attachment to it.
@@ -2336,6 +2337,7 @@ final class CodeBlockNode extends MarkdownBlockNode {
       isFenced = source.isFenced,
       isFenceClosed = source.isFenceClosed,
       codeUnitOffset = source.codeUnitOffset,
+      _barePre = source._barePre,
       super._runTreeCopy();
 
   /// Full unescaped info string from a fenced code block (or `''`).
@@ -2357,6 +2359,10 @@ final class CodeBlockNode extends MarkdownBlockNode {
   /// UTF-16 offset where [literal] starts in the normalized document source.
   final int codeUnitOffset;
 
+  /// Whether an HTML `<pre>` element holding no `<code>` element wrote this
+  /// block, read through [rawCodeBlockIsBarePre].
+  final bool _barePre;
+
   @override
   int _computeContentHash() {
     int h = _hashCombine(4, info.hashCode);
@@ -2365,6 +2371,9 @@ final class CodeBlockNode extends MarkdownBlockNode {
     h = _hashCombine(h, isFenced ? 1 : 0);
     if (!isFenceClosed) {
       h = _hashCombine(h, 1);
+    }
+    if (_barePre) {
+      h = _hashCombine(h, 2);
     }
     return _hashFinish(h);
   }
@@ -2390,6 +2399,7 @@ final class CodeBlockNode extends MarkdownBlockNode {
         isFenced: isFenced,
         isFenceClosed: isFenceClosed,
         codeUnitOffset: codeUnitOffset + offsetDelta,
+        barePre: _barePre,
         span: span._shiftNonZero(offsetDelta, lineDelta),
         contentIdentity: id,
       ),
@@ -2410,6 +2420,7 @@ final class CodeBlockNode extends MarkdownBlockNode {
           isFenced == other.isFenced &&
           isFenceClosed == other.isFenceClosed &&
           codeUnitOffset == other.codeUnitOffset &&
+          _barePre == other._barePre &&
           _sameHtmlInheritedContext(this, other);
 
   @override
@@ -2423,6 +2434,7 @@ final class CodeBlockNode extends MarkdownBlockNode {
       isFenced,
       isFenceClosed,
       codeUnitOffset,
+      _barePre,
     ),
     this,
   );
@@ -4945,30 +4957,39 @@ final class FigureBlockNode extends MarkdownBlockNode {
 /// Display-math block delimited by `$$ ... $$`.
 final class MathBlockNode extends MarkdownBlockNode {
   /// Creates a [MathBlockNode].
-  const MathBlockNode({
-    required super.blockId,
-    required this.latex,
-    super.span,
-  });
+  const MathBlockNode({required super.blockId, required this.latex, super.span})
+    : _fenced = false;
 
   const MathBlockNode._frozen({
     required super.blockId,
     required this.latex,
+    bool fenced = false,
     required super.span,
     super.contentIdentity,
-  });
+  }) : _fenced = fenced;
 
   /// A copy of [source] that stands for it with the run-tree bit set, as
   /// [attachHtmlRunAttachment] binds an attachment to it.
   MathBlockNode._runTreeCopy(MathBlockNode super.source)
     : latex = source.latex,
+      _fenced = source._fenced,
       super._runTreeCopy();
 
   /// Raw LaTeX expression content.
   final String latex;
 
+  /// Whether a ```` ```math ```` fence wrote this block, read through
+  /// [rawMathBlockIsFenced].
+  final bool _fenced;
+
   @override
-  int _computeContentHash() => _hashFinish(_hashCombine(15, latex.hashCode));
+  int _computeContentHash() {
+    int h = _hashCombine(15, latex.hashCode);
+    if (_fenced) {
+      h = _hashCombine(h, 1);
+    }
+    return _hashFinish(h);
+  }
 
   @override
   String toPlainText() => latex;
@@ -4984,6 +5005,7 @@ final class MathBlockNode extends MarkdownBlockNode {
       MathBlockNode._frozen(
         blockId: blockId,
         latex: latex,
+        fenced: _fenced,
         span: span._shiftNonZero(offsetDelta, lineDelta),
         contentIdentity: id,
       ),
@@ -4999,11 +5021,14 @@ final class MathBlockNode extends MarkdownBlockNode {
           blockId == other.blockId &&
           span == other.span &&
           latex == other.latex &&
+          _fenced == other._fenced &&
           _sameHtmlInheritedContext(this, other);
 
   @override
-  int get hashCode =>
-      _mixInheritedContextHash(Object.hash(blockId, span, latex), this);
+  int get hashCode => _mixInheritedContextHash(
+    Object.hash(blockId, span, latex, _fenced),
+    this,
+  );
 }
 
 /// The frozen-children bit of [DefinitionListNode._flags].
@@ -7555,6 +7580,7 @@ CodeBlockNode createFrozenCodeBlockNode({
   bool isFenced = false,
   bool isFenceClosed = true,
   int codeUnitOffset = 0,
+  bool barePre = false,
   required SourceSpan span,
   Object? contentIdentity,
 }) => CodeBlockNode._frozen(
@@ -7565,6 +7591,7 @@ CodeBlockNode createFrozenCodeBlockNode({
   isFenced: isFenced,
   isFenceClosed: isFenceClosed,
   codeUnitOffset: codeUnitOffset,
+  barePre: barePre,
   span: span,
   contentIdentity: contentIdentity,
 );
@@ -7674,11 +7701,13 @@ HtmlBlockNode rebindFrozenHtmlBlock(
 MathBlockNode createFrozenMathBlockNode({
   required String blockId,
   required String latex,
+  bool fenced = false,
   required SourceSpan span,
   Object? contentIdentity,
 }) => MathBlockNode._frozen(
   blockId: blockId,
   latex: latex,
+  fenced: fenced,
   span: span,
   contentIdentity: contentIdentity,
 );
@@ -9742,6 +9771,16 @@ detailsSummaryOf(DetailsBlockNode node, {required bool resolveHtml}) {
 }
 
 List<MarkdownBlockNode> rawAlignedChildren(AlignedBlockNode n) => n._children;
+
+/// Whether an HTML `<pre>` element holding no `<code>` element wrote [n].
+///
+/// GitHub's file view draws such a `pre` as written, and draws a `pre` that
+/// holds `<code>` in the wrapper it draws indented code in.
+bool rawCodeBlockIsBarePre(CodeBlockNode n) => n._barePre;
+
+/// Whether a ```` ```math ```` fence wrote [n], rather than display math
+/// written with `$$` or `\[` in a paragraph's place.
+bool rawMathBlockIsFenced(MathBlockNode n) => n._fenced;
 String? rawAlignedAnchorId(AlignedBlockNode n) => n._anchorId;
 bool rawAlignedIsCenterTag(AlignedBlockNode n) => n._isCenterTag;
 bool rawAlignedHasExplicitAlign(AlignedBlockNode n) => n._hasExplicitAlign;
@@ -11612,7 +11651,8 @@ bool _blockFieldsContentEqual(
           a.language == b.language &&
           a.literal == b.literal &&
           a.isFenced == b.isFenced &&
-          a.isFenceClosed == b.isFenceClosed;
+          a.isFenceClosed == b.isFenceClosed &&
+          a._barePre == b._barePre;
     case BlockQuoteNode():
       return b is BlockQuoteNode && blocksEq(a._children, b._children);
     case AlertNode():
@@ -11675,7 +11715,7 @@ bool _blockFieldsContentEqual(
           _inlinesContentEqual(a._captionInlines, b._captionInlines) &&
           blocksEq(a._children, b._children);
     case MathBlockNode():
-      return b is MathBlockNode && a.latex == b.latex;
+      return b is MathBlockNode && a.latex == b.latex && a._fenced == b._fenced;
     case DefinitionListNode():
       return b is DefinitionListNode &&
           a._flagFacts == b._flagFacts &&
@@ -11987,6 +12027,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
         isFenced: next.isFenced,
         isFenceClosed: next.isFenceClosed,
         codeUnitOffset: next.codeUnitOffset,
+        barePre: next._barePre,
         span: next.span,
         contentIdentity: prev.contentIdentity,
       );
@@ -12366,6 +12407,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
       return MathBlockNode._frozen(
         blockId: prev.blockId,
         latex: next.latex,
+        fenced: next._fenced,
         span: next.span,
         contentIdentity: prev.contentIdentity,
       );
@@ -12653,6 +12695,7 @@ MarkdownBlockNode? _rebindLeafBlockIdBody(
         isFenced: node.isFenced,
         isFenceClosed: node.isFenceClosed,
         codeUnitOffset: node.codeUnitOffset,
+        barePre: node._barePre,
         span: node.span,
         contentIdentity: node.contentIdentity,
       );
@@ -12723,6 +12766,7 @@ MarkdownBlockNode? _rebindLeafBlockIdBody(
       return MathBlockNode._frozen(
         blockId: assignedId,
         latex: node.latex,
+        fenced: node._fenced,
         span: node.span,
         contentIdentity: node.contentIdentity,
       );
