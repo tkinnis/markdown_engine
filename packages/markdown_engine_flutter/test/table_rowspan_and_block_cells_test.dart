@@ -2177,8 +2177,15 @@ void main() {
           final Rect captionRect = tester.getRect(
             find.text('Wide grid caption'),
           );
+          // The caption's box spans the grid; its one line sits in the
+          // middle of that box, as a centred column places its text.
+          final RenderBox captionBox = tester
+              .renderObject<RenderMarkdownTableUnit>(
+                find.byType(MarkdownTableUnit),
+              )
+              .firstChild!;
           expect(tableRect.width, greaterThan(420.0));
-          expect(captionRect.width, closeTo(tableRect.width, 0.5));
+          expect(captionBox.size.width, closeTo(tableRect.width, 0.5));
           expect(
             captionRect.center.dx,
             closeTo(tableRect.center.dx, 0.5),
