@@ -1,3 +1,4 @@
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -392,6 +393,36 @@ void main() {
       await _settle(tester);
       await tester.drag(find.byType(Scrollable).first, const Offset(0, -900));
       await _settle(tester);
+      // A selection drag across the mounted paragraphs.
+      final List<RenderMarkdownParagraph> mounted =
+          (Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+              .whereType<RenderMarkdownParagraph>()
+              .where((RenderMarkdownParagraph p) {
+                final double top = p.localToGlobal(Offset.zero).dy;
+                return p.isContentLeaf && top > 0 && top < 300;
+              })
+              .toList()
+            ..sort(
+              (RenderMarkdownParagraph a, RenderMarkdownParagraph b) => a
+                  .localToGlobal(Offset.zero)
+                  .dy
+                  .compareTo(b.localToGlobal(Offset.zero).dy),
+            );
+      expect(mounted.length, greaterThan(3));
+      final TestGesture selecting = await tester.createGesture(
+        kind: PointerDeviceKind.mouse,
+      );
+      await selecting.down(mounted.first.localToGlobal(const Offset(2, 4)));
+      await tester.pump();
+      await selecting.moveTo(mounted[3].localToGlobal(const Offset(40, 4)));
+      await tester.pump();
+      await selecting.up();
+      await tester.pump();
+      expect(mounted.first.selectedRanges(), isNotEmpty);
+      for (final RenderMarkdownParagraph p in mounted) {
+        expect(p.debugFindVariantLayouts, 0);
+        expect(p.debugHasFindVariant, isFalse);
+      }
       expect(controller.debugHighlightApplications, 0);
       expect(debugMarkdownSurfaceResolutions(controller), 0);
       expect(controller.debugHighlightStateAllocated, isFalse);
@@ -412,8 +443,8 @@ void main() {
       expect(debugMarkdownSurfaceResolutions(controller), 0);
       // Mutations that fail this test: allocating the highlights notifier in
       // the controller constructor, queueing a highlight application for
-      // every registered block, and resolving a surface when a block
-      // attaches.
+      // every registered block, resolving a surface when a block attaches,
+      // and building the selected find variant when a leaf attaches.
     });
 
     testWidgets('a long table reads one cell fill per highlighted leaf', (
@@ -705,6 +736,177 @@ void main() {
       // Mutation that fails this test: queueing every highlighted block in
       // _pruneHighlights (each chunk applies every mounted highlighted
       // block).
+    });
+  });
+
+  group('a selection over highlights', () {
+    final ColorScheme m3Dark = ColorScheme.fromSeed(
+      seedColor: const Color(0xFF6750A4),
+      brightness: Brightness.dark,
+    );
+    final Color m3Selection = m3Dark.primary.withValues(alpha: 0.4);
+
+    /// Pumps a selectable view of [data] under [theme] and a selection
+    /// colour of [selection], highlights every `needle` with no current
+    /// match, and returns the fenced code block's leaf.
+    Future<RenderMarkdownParagraph> pumpCode(
+      WidgetTester tester,
+      String data,
+      MarkdownController controller, {
+      required MarkdownThemeData theme,
+      required Color selection,
+      FocusNode? focusNode,
+    }) async {
+      await tester.pumpWidget(
+        _app(
+          DefaultSelectionStyle(
+            selectionColor: selection,
+            child: MarkdownView(
+              data,
+              key: ValueKey<MarkdownController>(controller),
+              controller: controller,
+              theme: theme,
+              focusNode: focusNode,
+            ),
+          ),
+          height: 2400,
+        ),
+      );
+      await _settle(tester);
+      controller.setHighlights(controller.find('needle'));
+      await _settle(tester);
+      final List<RenderMarkdownParagraph> leaves =
+          (Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+              .whereType<RenderMarkdownParagraph>()
+              .where(
+                (RenderMarkdownParagraph p) =>
+                    p.isContentLeaf && p.leafText.contains('needle'),
+              )
+              .toList();
+      expect(leaves, hasLength(1), reason: 'one leaf holds the code');
+      expect(leaves.single.hasHighlight, isTrue);
+      return leaves.single;
+    }
+
+    /// Drags a mouse down the first [lines] lines of [leaf], one frame per
+    /// line.
+    Future<void> dragLines(
+      WidgetTester tester,
+      RenderMarkdownParagraph leaf,
+      int lines,
+    ) async {
+      final String text = leaf.leafText;
+      int lineStart(int line) {
+        int at = 0;
+        for (int i = 0; i < line; i++) {
+          at = text.indexOf('\n', at) + 1;
+        }
+        return at;
+      }
+
+      Offset pointAt(int line) => leaf.localToGlobal(
+        leaf.textRangeRect(lineStart(line) + 2, lineStart(line) + 3)!.center,
+      );
+      final TestGesture gesture = await tester.createGesture(
+        kind: PointerDeviceKind.mouse,
+      );
+      await gesture.down(pointAt(0));
+      await tester.pump();
+      for (int line = 1; line < lines; line++) {
+        await gesture.moveTo(pointAt(line));
+        await tester.pump();
+      }
+      await gesture.up();
+      await tester.pump();
+    }
+
+    String code(int lines) =>
+        '```\n${<String>[for (int i = 0; i < lines; i++) 'x needle $i'].join('\n')}\n```\n';
+
+    testWidgets('a drag across 30 matched lines of a code block lays the '
+        'leaf out no time and the variant once, and in light() no variant', (
+      WidgetTester tester,
+    ) async {
+      final MarkdownThemeData dark = MarkdownThemeData.fromColorScheme(m3Dark);
+      final Color surface = Color.alphaBlend(
+        dark.codeBackground,
+        dark.effectivePageBackground,
+      );
+      expect(
+        markdownTextOnFill(fill: dark.findMatchColor, surface: surface),
+        isNot(
+          markdownTextOnFill(
+            fill: dark.findMatchColor,
+            surface: Color.alphaBlend(m3Selection, surface),
+          ),
+        ),
+        reason: 'the match flips under the selection',
+      );
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      final RenderMarkdownParagraph leaf = await pumpCode(
+        tester,
+        code(40),
+        controller,
+        theme: dark,
+        selection: m3Selection,
+      );
+      final int layouts = leaf.debugTextLayoutCount;
+      await dragLines(tester, leaf, 30);
+      expect(leaf.selectedRanges(), isNotEmpty);
+      expect(leaf.debugTextLayoutCount - layouts, 0);
+      expect(leaf.debugFindVariantLayouts, 1);
+
+      final MarkdownController lightController = MarkdownController();
+      addTearDown(lightController.dispose);
+      final RenderMarkdownParagraph light = await pumpCode(
+        tester,
+        code(41),
+        lightController,
+        theme: const MarkdownThemeData.light(),
+        selection: DefaultSelectionStyle.defaultColor,
+      );
+      await dragLines(tester, light, 30);
+      expect(light.selectedRanges(), isNotEmpty);
+      expect(light.debugFindVariantLayouts, 0);
+      expect(light.debugHasFindVariant, isFalse);
+      // Mutation that fails this test: painting the selected colours by
+      // splitting the spans at the selection's ends (the leaf is laid out at
+      // every frame of the drag).
+    });
+
+    testWidgets('a drag and Select All over a 5,000-line code block lay the '
+        'variant out at most once', (WidgetTester tester) async {
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      final RenderMarkdownParagraph leaf = await pumpCode(
+        tester,
+        code(5000),
+        controller,
+        theme: MarkdownThemeData.fromColorScheme(m3Dark),
+        selection: m3Selection,
+        focusNode: focus,
+      );
+      expect(controller.highlights.value.matches, hasLength(5000));
+      final int layouts = leaf.debugTextLayoutCount;
+      await dragLines(tester, leaf, 30);
+      expect(leaf.debugFindVariantLayouts, 1);
+      focus.requestFocus();
+      await tester.pump();
+      Actions.invoke(
+        focus.context!,
+        const SelectAllTextIntent(SelectionChangedCause.keyboard),
+      );
+      await tester.pump();
+      await tester.pump();
+      expect(leaf.selectedRanges(), <(int, int)>[(0, leaf.leafText.length)]);
+      expect(leaf.debugFindVariantLayouts, lessThanOrEqualTo(1));
+      expect(leaf.debugTextLayoutCount - layouts, 0);
+      // Mutation that fails this test: releasing the variant at every
+      // selection change instead of keeping it while the highlight, the
+      // selection colour and the layout stay the same.
     });
   });
 }

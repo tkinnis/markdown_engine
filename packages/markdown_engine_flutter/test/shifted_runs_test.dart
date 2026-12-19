@@ -42,6 +42,7 @@ import 'package:markdown_engine_flutter/src/fast_text.dart'
         debugParagraphLayoutVersion,
         debugParagraphTables,
         debugRtlPlaceholderProbeCount,
+        debugRtlPlaceholderSlots,
         debugSetParagraphTables,
         markdownTextLayoutOf;
 // ignore: implementation_imports
@@ -67,6 +68,7 @@ import 'package:markdown_engine_flutter/src/shifted_runs.dart'
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/text_layout.dart'
     show
+        MarkdownMirroredText,
         MarkdownTextLayout,
         RenderParagraphLayout,
         TextPainterLayout,
@@ -1385,9 +1387,9 @@ void main() {
             layout,
             runs,
           );
-          final void Function(Canvas, Offset) drawMirror = layout.mirror(
-            mirrorSpan,
-          );
+          final void Function(Canvas, Offset) drawMirror = layout
+              .mirror(mirrorSpan)
+              .paint;
 
           const int imgW = 180;
           const int imgH = 96;
@@ -1434,6 +1436,155 @@ void main() {
             isTrue,
           );
         }
+      },
+    );
+
+    // Mutation that reddens this test: releaseMirror() disposes nothing (the
+    // seam keeps its mirror painter and the released copy's painter is not
+    // disposed).
+    testWidgets(
+      'mirror reports the leaf\'s unshifted boxes on leaf and rich layouts, and releaseMirror disposes its painter',
+      (WidgetTester tester) async {
+        const String wrapped = 'aaaa bbbb cc';
+        const TextSpan baseSpan = TextSpan(text: wrapped, style: _ahem16Loose);
+        const TextSpan mirrorSpan = TextSpan(
+          text: wrapped,
+          style: TextStyle(
+            inherit: false,
+            fontFamily: 'Ahem',
+            fontSize: 16.0,
+            height: 1.5,
+            color: _mirrorColor,
+          ),
+        );
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.ltr,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                SizedBox(
+                  width: 80.0,
+                  child: MarkdownParagraphLeaf(
+                    text: baseSpan,
+                    plainText: wrapped,
+                    textAlign: TextAlign.start,
+                    textDirection: TextDirection.ltr,
+                    textScaler: TextScaler.noScaling,
+                  ),
+                ),
+                SizedBox(
+                  width: 80.0,
+                  child: createMarkdownRichText(
+                    baseSpan,
+                    style: _ahem16Loose,
+                    textDirection: TextDirection.ltr,
+                    textScaler: TextScaler.noScaling,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        );
+        final RenderMarkdownParagraph leaf = tester
+            .renderObject<RenderMarkdownParagraph>(
+              find.byType(MarkdownParagraphLeaf),
+            );
+        final RenderParagraph rich = tester.renderObject<RenderParagraph>(
+          _findMarkdownRichParagraph(),
+        );
+        // No shifted run asks either seam for its glyph painter, so the only
+        // mirror painter is the one mirror() allocates.
+        for (final RenderBox box in <RenderBox>[leaf, rich]) {
+          final MarkdownTextLayout layout = markdownTextLayoutOf(box)!;
+          bool holdsMirror() => switch (layout) {
+            final TextPainterLayout l => l.hasMirrorPainter,
+            final RenderParagraphLayout l => l.hasMirrorPainter,
+            _ => throw StateError('unknown layout'),
+          };
+          expect(holdsMirror(), isFalse, reason: '${box.runtimeType}');
+          final MarkdownMirroredText copy = layout.mirror(mirrorSpan);
+          expect(holdsMirror(), isTrue);
+          for (final (int, int) range in const <(int, int)>[
+            (0, 4),
+            (5, 9),
+            (3, 7),
+            (10, 12),
+            (0, 12),
+          ]) {
+            expect(
+              copy.boxesForRange(range.$1, range.$2),
+              layout.boxesForRange(range.$1, range.$2),
+              reason: '${box.runtimeType} $range',
+            );
+          }
+          expect(
+            copy.boxesForRange(5, 9).first.top,
+            greaterThan(10.0),
+            reason: 'the copy wraps at the paragraph\'s width',
+          );
+          layout.releaseMirror();
+          expect(holdsMirror(), isFalse, reason: '${box.runtimeType}');
+          expect(copy.debugDisposed, isTrue);
+        }
+        expect(debugHasParagraphMirrorPainter(rich), isFalse);
+      },
+    );
+
+    // Mutation that reddens this test: the shared paragraph configuration
+    // drops `textScaler` (the probe breaks the lines unscaled and puts the
+    // second image on the first line).
+    testWidgets(
+      'the RTL placeholder probe reads the paragraph\'s text scaler through the shared configuration',
+      (WidgetTester tester) async {
+        const Key first = ValueKey<String>('first');
+        const Key second = ValueKey<String>('second');
+        await tester.pumpWidget(
+          Directionality(
+            textDirection: TextDirection.rtl,
+            child: Align(
+              alignment: Alignment.topRight,
+              child: SizedBox(
+                width: 350.0,
+                child: createMarkdownRichText(
+                  const TextSpan(
+                    style: _ahem16,
+                    children: <InlineSpan>[
+                      TextSpan(text: 'مرحبا '),
+                      WidgetSpan(
+                        child: SizedBox(key: first, width: 20, height: 10),
+                      ),
+                      TextSpan(text: ' نص '),
+                      WidgetSpan(
+                        child: SizedBox(key: second, width: 20, height: 10),
+                      ),
+                      TextSpan(text: ' نهاية'),
+                    ],
+                  ),
+                  style: _ahem16,
+                  textDirection: TextDirection.rtl,
+                  textScaler: const TextScaler.linear(2.0),
+                ),
+              ),
+            ),
+          ),
+        );
+        final RenderParagraph paragraph = tester.renderObject<RenderParagraph>(
+          _findMarkdownRichParagraph(),
+        );
+        expect(debugRtlPlaceholderProbeCount(paragraph), greaterThan(0));
+        // Painted: the scaled text wraps, so the second image starts line 2.
+        final Rect firstRect = tester.getRect(find.byKey(first));
+        final Rect secondRect = tester.getRect(find.byKey(second));
+        final Rect paragraphRect = tester.getRect(_findMarkdownRichParagraph());
+        expect(firstRect.top - paragraphRect.top, lessThan(32.0));
+        expect(secondRect.top, greaterThan(firstRect.bottom));
+        final ({List<int>? permutation, List<int>? slotLines}) slots =
+            debugRtlPlaceholderSlots(paragraph);
+        expect(slots.slotLines, isNotNull);
+        int slotOf(int i) => slots.permutation?[i] ?? i;
+        expect(slots.slotLines![slotOf(0)], 0);
+        expect(slots.slotLines![slotOf(1)], 1);
       },
     );
 
@@ -1489,9 +1640,9 @@ void main() {
         final ui.TextBox boxX = leafLayout.boxesForRange(1, 2).single;
         expect(boxX.left, closeTo(128.0, 0.5));
 
-        final void Function(Canvas, Offset) drawMirror = leafLayout.mirror(
-          mirrorSpan,
-        );
+        final void Function(Canvas, Offset) drawMirror = leafLayout
+            .mirror(mirrorSpan)
+            .paint;
         const int imgW = 240;
         const int imgH = 32;
         final ui.PictureRecorder recorder = ui.PictureRecorder();

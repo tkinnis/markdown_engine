@@ -1,14 +1,9 @@
 import 'dart:math' as math;
 import 'dart:ui'
     as ui
-    show
-        BoxHeightStyle,
-        BoxWidthStyle,
-        GlyphInfo,
-        LineMetrics,
-        TextBox,
-        TextHeightBehavior;
+    show BoxHeightStyle, BoxWidthStyle, GlyphInfo, LineMetrics, TextBox;
 
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:flutter/rendering.dart';
 // ignore: implementation_imports
 import 'package:markdown_engine/src/unicode_bidi.dart'
@@ -20,8 +15,8 @@ import 'package:markdown_engine/src/unicode_bidi.dart'
 import 'code_tab_stops.dart' show layoutCodeTabStopsText;
 
 /// Package-internal text-layout seam exposing unshifted paragraph geometry
-/// queries, paint-only mirrored span painting, and shared placeholder
-/// coordinates across paragraph render objects.
+/// queries, a mirrored layout of a recoloured span that paints and reports
+/// boxes, and shared placeholder coordinates across paragraph render objects.
 abstract interface class MarkdownTextLayout {
   /// Returns the unshifted text boxes covering UTF-16 range `[start, end)`.
   List<ui.TextBox> boxesForRange(
@@ -60,11 +55,85 @@ abstract interface class MarkdownTextLayout {
   /// Resolved paragraph [TextDirection].
   TextDirection get textDirection;
 
-  /// Lays out [span] (which has identical text and metric-affecting styles to
-  /// the laid-out paragraph, differing only in paint colors) with the exact
-  /// layout configuration of this paragraph, returning a callback that paints
-  /// the mirrored layout onto a [Canvas] at an [Offset].
-  void Function(Canvas canvas, Offset offset) mirror(InlineSpan span);
+  /// Lays out [span] with the exact layout configuration of this paragraph
+  /// and returns the laid-out copy, which paints and reports boxes.
+  ///
+  /// The caller builds [span] from the text this paragraph paints, so it has
+  /// the same text and the same metric-affecting styles and differs only in
+  /// its paint colours; its boxes are then this paragraph's unshifted boxes.
+  /// The seam keeps one mirror: the copy is valid until the next [mirror] or
+  /// [releaseMirror] call, and a repeated call with the identical [span] and
+  /// an unchanged layout returns it without laying it out again.
+  MarkdownMirroredText mirror(InlineSpan span);
+
+  /// Disposes the painter of the last [mirror], if any; the next [mirror]
+  /// allocates a new one.
+  void releaseMirror();
+}
+
+/// A laid-out copy of a paragraph's text in other colours, returned by
+/// [MarkdownTextLayout.mirror].
+final class MarkdownMirroredText {
+  MarkdownMirroredText._(this._painter);
+
+  final TextPainter _painter;
+
+  /// Paints the copy onto [canvas] with its top-left corner at [offset].
+  void paint(Canvas canvas, Offset offset) => _painter.paint(canvas, offset);
+
+  /// Whether the painter behind the copy has been disposed, which
+  /// [MarkdownTextLayout.releaseMirror] does.
+  @visibleForTesting
+  bool get debugDisposed => _painter.debugDisposed;
+
+  /// The copy's boxes covering UTF-16 range `[start, end)`.
+  List<ui.TextBox> boxesForRange(
+    int start,
+    int end, {
+    ui.BoxHeightStyle boxHeightStyle = ui.BoxHeightStyle.tight,
+    ui.BoxWidthStyle boxWidthStyle = ui.BoxWidthStyle.tight,
+  }) => _painter.getBoxesForSelection(
+    TextSelection(baseOffset: start, extentOffset: end),
+    boxHeightStyle: boxHeightStyle,
+    boxWidthStyle: boxWidthStyle,
+  );
+}
+
+/// The width [paragraph] lays its text out at under a box width of
+/// [maxWidth]: [maxWidth] when the text wraps or ends in an ellipsis, and no
+/// limit otherwise.
+double paragraphLayoutMaxWidth(RenderParagraph paragraph, double maxWidth) =>
+    paragraph.softWrap || paragraph.overflow == TextOverflow.ellipsis
+    ? maxWidth
+    : double.infinity;
+
+/// Gives [painter] the layout inputs of [paragraph]: its alignment,
+/// direction, text scaler, maximum lines, ellipsis, locale, strut, width
+/// basis and height behaviour, and [dimensions] as its placeholder
+/// dimensions when they are not `null`.
+///
+/// The one owner of a paragraph's layout inputs for every painter that lays
+/// out a copy of its text. The caller sets [painter]'s text first, since the
+/// placeholder dimensions are checked against it, and lays it out after,
+/// with [paragraphLayoutMaxWidth] as the width rule.
+void configureParagraphPainter(
+  TextPainter painter,
+  RenderParagraph paragraph, {
+  required List<PlaceholderDimensions>? dimensions,
+}) {
+  painter
+    ..textAlign = paragraph.textAlign
+    ..textDirection = paragraph.textDirection
+    ..textScaler = paragraph.textScaler
+    ..maxLines = paragraph.maxLines
+    ..ellipsis = paragraph.overflow == TextOverflow.ellipsis ? '\u2026' : null
+    ..locale = paragraph.locale
+    ..strutStyle = paragraph.strutStyle
+    ..textWidthBasis = paragraph.textWidthBasis
+    ..textHeightBehavior = paragraph.textHeightBehavior;
+  if (dimensions != null) {
+    painter.setPlaceholderDimensions(dimensions);
+  }
 }
 
 /// [MarkdownTextLayout] backed directly by a [TextPainter].
@@ -158,8 +227,11 @@ final class TextPainterLayout implements MarkdownTextLayout {
   @override
   TextDirection get textDirection => _textPainter.textDirection!;
 
+  /// Whether the painter of the last [mirror] is held.
+  bool get hasMirrorPainter => _mirrorSpanPainter != null;
+
   @override
-  void Function(Canvas canvas, Offset offset) mirror(InlineSpan span) {
+  MarkdownMirroredText mirror(InlineSpan span) {
     _prepare();
     final int version = _layoutVersion();
     TextPainter? painter = _mirrorSpanPainter;
@@ -192,17 +264,19 @@ final class TextPainterLayout implements MarkdownTextLayout {
       _mirrorSpan = span;
       _mirrorVersion = version;
     }
-    final TextPainter activePainter = painter;
-    return activePainter.paint;
+    return MarkdownMirroredText._(painter);
   }
 
-  /// Releases any lazily allocated mirror [TextPainter].
-  void dispose() {
+  @override
+  void releaseMirror() {
     _mirrorSpanPainter?.dispose();
     _mirrorSpanPainter = null;
     _mirrorSpan = null;
     _mirrorVersion = -1;
   }
+
+  /// Releases any lazily allocated mirror [TextPainter].
+  void dispose() => releaseMirror();
 }
 
 /// [MarkdownTextLayout] backed by a [RenderParagraph] subclass that exposes
@@ -261,29 +335,17 @@ final class RenderParagraphLayout implements MarkdownTextLayout {
   }
 
   void _configureAndLayout(TextPainter painter, InlineSpan span) {
-    final BoxConstraints effectiveConstraints = _paragraph.constraints;
-    final double maxWidth =
-        _paragraph.softWrap || _paragraph.overflow == TextOverflow.ellipsis
-        ? effectiveConstraints.maxWidth
-        : double.infinity;
-    painter
-      ..text = span
-      ..textAlign = _paragraph.textAlign
-      ..textDirection = _paragraph.textDirection
-      ..textScaler = _paragraph.textScaler
-      ..maxLines = _paragraph.maxLines
-      ..ellipsis = _paragraph.overflow == TextOverflow.ellipsis
-          ? '\u2026'
-          : null
-      ..locale = _paragraph.locale
-      ..strutStyle = _paragraph.strutStyle
-      ..textWidthBasis = _paragraph.textWidthBasis
-      ..textHeightBehavior = _paragraph.textHeightBehavior;
-    final List<PlaceholderDimensions>? dims = _placeholderDimensions();
-    if (dims != null) {
-      painter.setPlaceholderDimensions(dims);
-    }
-    painter.layout(minWidth: effectiveConstraints.minWidth, maxWidth: maxWidth);
+    final BoxConstraints constraints = _paragraph.constraints;
+    painter.text = span;
+    configureParagraphPainter(
+      painter,
+      _paragraph,
+      dimensions: _placeholderDimensions(),
+    );
+    painter.layout(
+      minWidth: constraints.minWidth,
+      maxWidth: paragraphLayoutMaxWidth(_paragraph, constraints.maxWidth),
+    );
   }
 
   @override
@@ -332,7 +394,7 @@ final class RenderParagraphLayout implements MarkdownTextLayout {
   TextDirection get textDirection => _paragraph.textDirection;
 
   @override
-  void Function(Canvas canvas, Offset offset) mirror(InlineSpan span) {
+  MarkdownMirroredText mirror(InlineSpan span) {
     final int version = _layoutVersion();
     TextPainter? painter = _mirrorSpanPainter;
     if (painter == null ||
@@ -343,8 +405,15 @@ final class RenderParagraphLayout implements MarkdownTextLayout {
       _mirrorSpan = span;
       _mirrorSpanVersion = version;
     }
-    final TextPainter activePainter = painter;
-    return activePainter.paint;
+    return MarkdownMirroredText._(painter);
+  }
+
+  @override
+  void releaseMirror() {
+    _mirrorSpanPainter?.dispose();
+    _mirrorSpanPainter = null;
+    _mirrorSpan = null;
+    _mirrorSpanVersion = -1;
   }
 
   /// Releases any lazily allocated mirror [TextPainter] instances.
@@ -352,10 +421,7 @@ final class RenderParagraphLayout implements MarkdownTextLayout {
     _mirrorPainter?.dispose();
     _mirrorPainter = null;
     _mirrorPainterVersion = -1;
-    _mirrorSpanPainter?.dispose();
-    _mirrorSpanPainter = null;
-    _mirrorSpan = null;
-    _mirrorSpanVersion = -1;
+    releaseMirror();
   }
 }
 
@@ -442,40 +508,23 @@ final class RtlPlaceholderPermutationResult {
 /// placeholder index `i` to the SkParagraph placeholder slot index `σ[i]`
 /// adjacent to its logical neighbour.
 ///
-/// Runs a single temporary [TextPainter] probe and disposes it immediately in
+/// Runs a single temporary [TextPainter] probe over [paragraph]'s text,
+/// configured through [configureParagraphPainter] with [probeDims] and laid
+/// out between [minWidth] and [maxWidth], and disposes it immediately in
 /// `finally`. Returns `permutation: null` when SkParagraph's assignment is
 /// already the identity permutation.
 RtlPlaceholderPermutationResult computeRtlPlaceholderPermutation({
-  required InlineSpan text,
+  required RenderParagraph paragraph,
   required String plainText,
   required List<int> placeholderOffsets,
   required List<PlaceholderDimensions> probeDims,
   required double minWidth,
   required double maxWidth,
-  required TextAlign textAlign,
-  required TextDirection textDirection,
-  required TextScaler textScaler,
-  int? maxLines,
-  TextOverflow overflow = TextOverflow.clip,
-  Locale? locale,
-  StrutStyle? strutStyle,
-  TextWidthBasis textWidthBasis = TextWidthBasis.parent,
-  ui.TextHeightBehavior? textHeightBehavior,
 }) {
-  final TextPainter probe = TextPainter(
-    text: text,
-    textAlign: textAlign,
-    textDirection: textDirection,
-    textScaler: textScaler,
-    maxLines: maxLines,
-    ellipsis: overflow == TextOverflow.ellipsis ? '\u2026' : null,
-    locale: locale,
-    strutStyle: strutStyle,
-    textWidthBasis: textWidthBasis,
-    textHeightBehavior: textHeightBehavior,
-  );
+  final TextDirection textDirection = paragraph.textDirection;
+  final TextPainter probe = TextPainter(text: paragraph.text);
   try {
-    probe.setPlaceholderDimensions(probeDims);
+    configureParagraphPainter(probe, paragraph, dimensions: probeDims);
     probe.layout(minWidth: minWidth, maxWidth: maxWidth);
 
     final List<ui.TextBox>? rawInlineBoxes = probe.inlinePlaceholderBoxes;

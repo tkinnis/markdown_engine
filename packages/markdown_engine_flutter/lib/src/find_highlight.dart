@@ -1,4 +1,7 @@
-import 'package:flutter/foundation.dart' show immutable;
+import 'dart:ui' as ui show ClipOp, TextBox;
+
+import 'package:flutter/foundation.dart'
+    show FlutterError, immutable, listEquals;
 import 'package:flutter/painting.dart';
 import 'package:flutter/rendering.dart'
     show
@@ -7,6 +10,8 @@ import 'package:flutter/rendering.dart'
         RenderDecoratedBox,
         RenderObject,
         RenderSliver;
+
+import 'text_layout.dart' show MarkdownMirroredText, MarkdownTextLayout;
 
 /// Returns opaque black or opaque white, whichever has the higher WCAG 2
 /// contrast ratio with [fill] composited over [surface].
@@ -350,4 +355,357 @@ final class _Highlighter {
       spellOut: span.spellOut,
     );
   }
+}
+
+/// The find highlight a text leaf paints: the span it paints the highlight
+/// over, the ranges and current index it was given in layout offsets, its
+/// paint, and the parts [highlightInlineSpan] recorded for it.
+typedef MarkdownFindHighlight = ({
+  InlineSpan base,
+  List<(int, int)> ranges,
+  int currentIndex,
+  MarkdownFindPaint paint,
+  List<(int, int, Color)> parts,
+});
+
+/// What a text leaf draws for a selection over its find parts: `variant`,
+/// its text laid out with the matched text coloured over the selection, and
+/// `region`, the rectangles in the leaf's text coordinates whose union is
+/// where it draws its own text layout instead. An empty `region` draws the
+/// variant everywhere.
+typedef MarkdownFindSelectionDraw = ({
+  MarkdownMirroredText variant,
+  List<Rect> region,
+});
+
+/// The selection over the find highlight of one text leaf, which each text
+/// leaf owns one of.
+///
+/// A matched part whose text colour over the leaf's surface differs from its
+/// text colour over the selection composited on that surface is a flip part.
+/// The selected ranges cut each flip part into selected and unselected
+/// pieces. Where a flip piece is selected, the leaf draws its text twice
+/// around its own text draw, with hard-edged clips that partition the
+/// pixels: its own text layout inside the region X, and the variant (the
+/// same text laid out by [MarkdownTextLayout.mirror] with the highlight
+/// coloured over the selection) outside it. X is the union of the unselected
+/// pieces' boxes, each grown by half its line's height so an unselected
+/// glyph's overhang keeps its colour, less the selected pieces' boxes. The
+/// selection itself is drawn before the text, unclipped, under both draws.
+///
+/// The selection changes no span and no layout: the leaf lays out the
+/// variant once while a selection covers a flip piece, and releases it on a
+/// new or cleared highlight, a relayout, a change of selection colour, the
+/// leaf's disposal and a paint with no selected flip piece. Offsets here are
+/// layout offsets, the space the leaf's boxes are read in.
+final class MarkdownFindSelection {
+  /// Whether each part fill flips, for [_flipSelection] over the surface of
+  /// [_flipPaint]: the flip memo.
+  final Map<Color, bool> _flips = <Color, bool>{};
+  Color? _flipSelection;
+  MarkdownFindPaint? _flipPaint;
+
+  /// The region of the last [regionFor], with the inputs it was computed
+  /// for; a `null` region means no flip piece is selected.
+  List<Rect>? _region;
+  bool _hasRegion = false;
+  List<(int, int, Color)>? _regionParts;
+  List<(int, int)> _regionSelected = const <(int, int)>[];
+  Color? _regionSelection;
+  int _regionVersion = -1;
+
+  MarkdownMirroredText? _variant;
+  InlineSpan? _variantSpan;
+  MarkdownTextLayout? _variantLayout;
+  List<(int, int, Color)>? _variantParts;
+  Color? _variantSelection;
+  int _variantVersion = -1;
+
+  int _debugFindVariantLayouts = 0;
+
+  /// How many times this leaf has laid out a variant, read by the leaf's
+  /// test accessor.
+  int get debugFindVariantLayouts => _debugFindVariantLayouts;
+
+  /// Whether a variant is held.
+  bool get hasVariant => _variant != null;
+
+  /// The variant held, read by the leaf's test accessor.
+  MarkdownMirroredText? get debugVariant => _variant;
+
+  /// Releases the variant, calling [MarkdownTextLayout.releaseMirror] on the
+  /// layout that made it, and forgets the cached region.
+  void discard() {
+    _hasRegion = false;
+    _region = null;
+    _regionParts = null;
+    _regionSelected = const <(int, int)>[];
+    _releaseVariant();
+  }
+
+  void _releaseVariant() {
+    final MarkdownTextLayout? layout = _variantLayout;
+    _variant = null;
+    _variantSpan = null;
+    _variantLayout = null;
+    _variantParts = null;
+    _variantSelection = null;
+    _variantVersion = -1;
+    layout?.releaseMirror();
+  }
+
+  /// The region X for [highlight] under a selection of [selectionColor] over
+  /// [selected] (sorted layout ranges), or `null` when no flip piece is
+  /// selected. [boxes] returns the leaf's display boxes of a layout range
+  /// with `BoxHeightStyle.max`, shifted runs included; the result is kept
+  /// until the selection, the selection colour, the highlight or
+  /// [layoutVersion] changes.
+  List<Rect>? regionFor({
+    required MarkdownFindHighlight highlight,
+    required Color? selectionColor,
+    required List<(int, int)> selected,
+    required int layoutVersion,
+    required List<ui.TextBox> Function(int start, int end) boxes,
+  }) {
+    if (selectionColor == null || selectionColor.a == 0 || selected.isEmpty) {
+      return null;
+    }
+    if (_hasRegion &&
+        identical(_regionParts, highlight.parts) &&
+        _regionSelection == selectionColor &&
+        _regionVersion == layoutVersion &&
+        listEquals(_regionSelected, selected)) {
+      return _region;
+    }
+    final List<(int, int)> selectedPieces = <(int, int)>[];
+    final List<(int, int)> unselectedPieces = <(int, int)>[];
+    for (final (int start, int end, Color fill) in highlight.parts) {
+      if (!_isFlip(fill, highlight.paint, selectionColor)) {
+        continue;
+      }
+      int at = start;
+      for (final (int from, int to) in selected) {
+        final int lo = from < at ? at : from;
+        final int hi = to > end ? end : to;
+        if (lo >= hi) {
+          continue;
+        }
+        if (lo > at) {
+          unselectedPieces.add((at, lo));
+        }
+        selectedPieces.add((lo, hi));
+        at = hi;
+      }
+      if (at < end) {
+        unselectedPieces.add((at, end));
+      }
+    }
+    List<Rect>? region;
+    if (selectedPieces.isNotEmpty) {
+      region = <Rect>[];
+      if (unselectedPieces.isNotEmpty) {
+        final List<Rect> cuts = <Rect>[
+          for (final (int start, int end) in selectedPieces)
+            for (final ui.TextBox box in boxes(start, end)) box.toRect(),
+        ];
+        for (final (int start, int end) in unselectedPieces) {
+          for (final ui.TextBox box in boxes(start, end)) {
+            final Rect rect = box.toRect();
+            List<Rect> pieces = <Rect>[rect.inflate(rect.height * 0.5)];
+            for (final Rect cut in cuts) {
+              pieces = <Rect>[
+                for (final Rect piece in pieces) ..._subtract(piece, cut),
+              ];
+            }
+            region.addAll(pieces);
+          }
+        }
+      }
+    }
+    _hasRegion = true;
+    _region = region;
+    _regionParts = highlight.parts;
+    _regionSelection = selectionColor;
+    _regionVersion = layoutVersion;
+    _regionSelected = selected;
+    return region;
+  }
+
+  /// Whether the text colour of a part with [fill] differs between the
+  /// surface of [paint] and [selection] composited over it.
+  bool _isFlip(Color fill, MarkdownFindPaint paint, Color selection) {
+    if (_flipSelection != selection || _flipPaint != paint) {
+      _flips.clear();
+      _flipSelection = selection;
+      _flipPaint = paint;
+    }
+    return _flips.putIfAbsent(
+      fill,
+      () =>
+          markdownTextOnFill(
+            fill: fill,
+            surface: Color.alphaBlend(selection, paint.surface),
+          ) !=
+          markdownTextOnFill(fill: fill, surface: paint.surface),
+    );
+  }
+
+  /// The span the variant paints: [highlight] painted over its base with the
+  /// selection of [selectionColor] composited on its surface.
+  InlineSpan variantSpanFor(
+    MarkdownFindHighlight highlight,
+    Color selectionColor,
+  ) {
+    final InlineSpan? held = _variantSpan;
+    if (held != null &&
+        identical(_variantParts, highlight.parts) &&
+        _variantSelection == selectionColor) {
+      return held;
+    }
+    final MarkdownFindPaint paint = highlight.paint;
+    return highlightInlineSpan(
+      highlight.base,
+      highlight.ranges,
+      highlight.currentIndex,
+      MarkdownFindPaint(
+        match: paint.match,
+        current: paint.current,
+        surface: Color.alphaBlend(selectionColor, paint.surface),
+      ),
+    ).span;
+  }
+
+  /// What the leaf draws for [highlight] under a selection of
+  /// [selectionColor] over [selected], or `null` when no flip piece is
+  /// selected, which releases the variant. The variant is laid out by
+  /// [layout] at the first call that needs it and kept while the highlight,
+  /// the selection colour and [layoutVersion] stay the same.
+  MarkdownFindSelectionDraw? resolve({
+    required MarkdownFindHighlight highlight,
+    required Color? selectionColor,
+    required List<(int, int)> selected,
+    required int layoutVersion,
+    required MarkdownTextLayout layout,
+    required List<ui.TextBox> Function(int start, int end) boxes,
+  }) {
+    final List<Rect>? region = regionFor(
+      highlight: highlight,
+      selectionColor: selectionColor,
+      selected: selected,
+      layoutVersion: layoutVersion,
+      boxes: boxes,
+    );
+    if (region == null) {
+      if (_variant != null) {
+        _releaseVariant();
+      }
+      return null;
+    }
+    final Color selection = selectionColor!;
+    MarkdownMirroredText? variant = _variant;
+    if (variant == null ||
+        !identical(_variantLayout, layout) ||
+        !identical(_variantParts, highlight.parts) ||
+        _variantSelection != selection ||
+        _variantVersion != layoutVersion) {
+      if (variant != null) {
+        _releaseVariant();
+      }
+      final InlineSpan span = variantSpanFor(highlight, selection);
+      variant = layout.mirror(span);
+      _debugFindVariantLayouts++;
+      _variant = variant;
+      _variantSpan = span;
+      _variantLayout = layout;
+      _variantParts = highlight.parts;
+      _variantSelection = selection;
+      _variantVersion = layoutVersion;
+      assert(_debugVariantBoxesMatch(variant, layout, highlight.parts));
+    }
+    return (variant: variant, region: region);
+  }
+
+  /// Draws a leaf's text for [draw] at [offset]: [paintText] runs the leaf's
+  /// text draw with the given draw function, [normal] draws the leaf's own
+  /// text layout. With an empty region the variant draws alone; otherwise
+  /// [normal] draws inside the region and the variant outside it, each
+  /// through a hard-edged clip and with no bounds clip, so ink outside the
+  /// leaf's box is drawn as when nothing is selected.
+  static void paintPasses(
+    Canvas canvas,
+    Offset offset,
+    MarkdownFindSelectionDraw draw, {
+    required void Function(void Function(Canvas canvas, Offset offset) draw)
+    paintText,
+    required void Function(Canvas canvas, Offset offset) normal,
+  }) {
+    final List<Rect> region = draw.region;
+    if (region.isEmpty) {
+      paintText(draw.variant.paint);
+      return;
+    }
+    canvas.save();
+    if (region.length == 1) {
+      canvas.clipRect(region.single.shift(offset), doAntiAlias: false);
+    } else {
+      final Path path = Path();
+      for (final Rect rect in region) {
+        path.addRect(rect.shift(offset));
+      }
+      canvas.clipPath(path, doAntiAlias: false);
+    }
+    paintText(normal);
+    canvas.restore();
+    canvas.save();
+    for (final Rect rect in region) {
+      canvas.clipRect(
+        rect.shift(offset),
+        clipOp: ui.ClipOp.difference,
+        doAntiAlias: false,
+      );
+    }
+    paintText(draw.variant.paint);
+    canvas.restore();
+  }
+
+  /// Whether [variant] reports, for every part of [parts], the boxes
+  /// [layout] reports, so the variant draws over the leaf's own glyphs.
+  static bool _debugVariantBoxesMatch(
+    MarkdownMirroredText variant,
+    MarkdownTextLayout layout,
+    List<(int, int, Color)> parts,
+  ) {
+    for (final (int start, int end, Color _) in parts) {
+      final List<ui.TextBox> mirrored = variant.boxesForRange(start, end);
+      final List<ui.TextBox> own = layout.boxesForRange(start, end);
+      if (!listEquals(mirrored, own)) {
+        throw FlutterError(
+          'The selected find variant of [$start, $end) reports $mirrored '
+          'where the leaf reports $own: the variant was built from a span '
+          'other than the one the leaf paints.',
+        );
+      }
+    }
+    return true;
+  }
+}
+
+/// [rect] less [cut], as at most four disjoint rectangles.
+List<Rect> _subtract(Rect rect, Rect cut) {
+  if (rect.isEmpty) {
+    return const <Rect>[];
+  }
+  if (!rect.overlaps(cut)) {
+    return <Rect>[rect];
+  }
+  final double top = cut.top > rect.top ? cut.top : rect.top;
+  final double bottom = cut.bottom < rect.bottom ? cut.bottom : rect.bottom;
+  return <Rect>[
+    if (cut.top > rect.top) Rect.fromLTRB(rect.left, rect.top, rect.right, top),
+    if (cut.bottom < rect.bottom)
+      Rect.fromLTRB(rect.left, bottom, rect.right, rect.bottom),
+    if (cut.left > rect.left) Rect.fromLTRB(rect.left, top, cut.left, bottom),
+    if (cut.right < rect.right)
+      Rect.fromLTRB(cut.right, top, rect.right, bottom),
+  ];
 }

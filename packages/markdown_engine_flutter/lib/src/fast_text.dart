@@ -94,17 +94,20 @@ import 'shifted_runs.dart'
 import 'table_span_layout.dart' show RenderMarkdownTableUnit;
 import 'text_layout.dart'
     show
+        MarkdownMirroredText,
         MarkdownTextLayout,
         RenderParagraphLayout,
         RtlPlaceholderPermutationResult,
         TextPainterLayout,
         collectPlaceholderOffsets,
         computeRtlPlaceholderPermutation,
+        configureParagraphPainter,
         hasHardLineWithMultiplePlaceholders,
         hasRtlCodeUnit,
         hasStrongDirInRange,
         isPotentialRtlCodeUnit,
         lineIndexForBox,
+        paragraphLayoutMaxWidth,
         permutePlaceholderDimensions,
         placeholderDimensionsEqual,
         rtlBoxesMatchPermutation;
@@ -485,6 +488,11 @@ abstract interface class MarkdownTextLeaf {
   /// [setHighlightRanges] takes), else `null`.
   @visibleForTesting
   Color? debugFindFillAt(int offset);
+
+  /// The leaf's own selection as sorted, disjoint `(start, end)` ranges of
+  /// content offsets with `start < end`; empty when nothing in the leaf is
+  /// selected. A backward selection is normalised.
+  List<(int, int)> selectedRanges();
 
   /// The rectangle, in the leaf's own coordinates, of the first line box of
   /// `[start, end)` in [leafText], or `null` before the leaf has a layout.
@@ -1118,6 +1126,17 @@ final class _SafeRenderParagraph extends RenderParagraph
     layoutOffsetOf(_tables, offset, afterInserted: true),
   )?.$3;
 
+  /// The selection the registrar delegate holds for this paragraph, read
+  /// through its `selectedBaseRange`; empty with no such registrar.
+  @override
+  List<(int, int)> selectedRanges() {
+    final SelectionRegistrar? active = registrar;
+    final (int, int)? range = active is _SafeRichTextSelectionContainerDelegate
+        ? active.selectedBaseRange()
+        : null;
+    return range == null ? const <(int, int)>[] : <(int, int)>[range];
+  }
+
   @override
   Rect? textRangeRect(int start, int end) {
     if (!attached || !hasSize || end <= start) {
@@ -1357,9 +1376,7 @@ final class _SafeRenderParagraph extends RenderParagraph
   }
 
   double _effectiveMaxLayoutWidth(double maxWidth) =>
-      softWrap || overflow == TextOverflow.ellipsis
-      ? maxWidth
-      : double.infinity;
+      paragraphLayoutMaxWidth(this, maxWidth);
 
   bool _matchesRtlPermutationCache({
     required double minWidth,
@@ -1853,17 +1870,10 @@ final class _SafeRenderParagraph extends RenderParagraph
     if (!_codeTabStops || !codeTabStopsInsetsLines(text)) {
       return null;
     }
-    return (_codeTabStopsProbe ??= TextPainter())
-      ..text = text
-      ..textAlign = textAlign
-      ..textDirection = textDirection
-      ..textScaler = textScaler
-      ..maxLines = maxLines
-      ..ellipsis = overflow == TextOverflow.ellipsis ? '\u2026' : null
-      ..locale = locale
-      ..strutStyle = strutStyle
-      ..textWidthBasis = textWidthBasis
-      ..textHeightBehavior = textHeightBehavior;
+    final TextPainter probe = (_codeTabStopsProbe ??= TextPainter())
+      ..text = text;
+    configureParagraphPainter(probe, this, dimensions: null);
+    return probe;
   }
 
   @override
@@ -2054,20 +2064,9 @@ final class _SafeRenderParagraph extends RenderParagraph
     final List<PlaceholderDimensions> skiaProbeDims = sigma == null
         ? probeDims
         : permutePlaceholderDimensions(probeDims, sigma);
-    final TextPainter probe = TextPainter(
-      text: text,
-      textAlign: textAlign,
-      textDirection: textDirection,
-      textScaler: textScaler,
-      maxLines: maxLines,
-      ellipsis: overflow == TextOverflow.ellipsis ? '\u2026' : null,
-      locale: locale,
-      strutStyle: strutStyle,
-      textWidthBasis: textWidthBasis,
-      textHeightBehavior: textHeightBehavior,
-    );
+    final TextPainter probe = TextPainter(text: text);
     try {
-      probe.setPlaceholderDimensions(skiaProbeDims);
+      configureParagraphPainter(probe, this, dimensions: skiaProbeDims);
       probe.layout(minWidth: minWidth, maxWidth: maxWidth);
 
       final List<ui.LineMetrics> lineMetrics = probe.computeLineMetrics();
@@ -2190,21 +2189,12 @@ final class _SafeRenderParagraph extends RenderParagraph
   }) {
     _debugRtlProbeCount++;
     return computeRtlPlaceholderPermutation(
-      text: text,
+      paragraph: this,
       plainText: plainText,
       placeholderOffsets: placeholderOffsets,
       probeDims: probeDims,
       minWidth: minWidth,
       maxWidth: maxWidth,
-      textAlign: textAlign,
-      textDirection: textDirection,
-      textScaler: textScaler,
-      maxLines: maxLines,
-      overflow: overflow,
-      locale: locale,
-      strutStyle: strutStyle,
-      textWidthBasis: textWidthBasis,
-      textHeightBehavior: textHeightBehavior,
     );
   }
 
@@ -3017,6 +3007,19 @@ void debugSetParagraphTables(RenderObject renderObject, InlineRunTables value) {
 @visibleForTesting
 int debugRtlPlaceholderProbeCount(RenderParagraph paragraph) =>
     paragraph is _SafeRenderParagraph ? paragraph._debugRtlProbeCount : 0;
+
+/// The placeholder permutation and the line of each placeholder slot that
+/// [paragraph]'s last RTL placeholder probe found, when it is backed by
+/// [_SafeRenderParagraph]; both `null` before a probe.
+@visibleForTesting
+({List<int>? permutation, List<int>? slotLines}) debugRtlPlaceholderSlots(
+  RenderParagraph paragraph,
+) => paragraph is _SafeRenderParagraph
+    ? (
+        permutation: paragraph._cachedRtlPermutation,
+        slotLines: paragraph._cachedRtlSlotLines,
+      )
+    : (permutation: null, slotLines: null);
 
 int _debugLineBoxProbeLayoutCount = 0;
 
@@ -5854,10 +5857,15 @@ final class RenderMarkdownParagraph extends RenderBox
   ({List<(int, int)> ranges, int currentIndex, MarkdownFindPaint paint})?
   _highlightRequest;
   List<(int, int, Color)>? _findParts;
+
+  /// The selection over the find highlight, created at the first paint with
+  /// a highlight and a selection.
+  MarkdownFindSelection? _findSelection;
   InlineRunTables _tables;
   ShiftedRunGeometry? _shiftedGeometry;
   TextPainterLayout? _textLayout;
   int _layoutVersion = 0;
+  int _debugTextLayoutCount = 0;
   int _debugPushLeaderLayersCallCount = 0;
 
   /// Per-paragraph shifted-run and inline-control tables.
@@ -6017,12 +6025,29 @@ final class RenderMarkdownParagraph extends RenderBox
     _textPainter.text = next.span;
   }
 
+  /// Reads the glyph colour through the same flip parts, pieces and region
+  /// X as [paint], so a selected flipping glyph reports the variant's colour.
   @override
   Color? debugFindTextColorAt(int offset) {
     final int at = layoutOffsetOf(_tables, offset, afterInserted: true);
-    return _highlightRequest == null || _findPartAt(_findParts, at) == null
-        ? null
-        : _paintedTextColorAt(_textPainter.text!, at);
+    final MarkdownFindHighlight? highlight = _findHighlight;
+    if (highlight == null || _findPartAt(_findParts, at) == null) {
+      return null;
+    }
+    final List<Rect>? region = _findRegion(highlight);
+    if (region == null) {
+      return _paintedTextColorAt(_textPainter.text!, at);
+    }
+    final List<ui.TextBox> glyph = _findDisplayBoxes(at, at + 1);
+    final bool own =
+        glyph.isNotEmpty &&
+        region.any((Rect r) => r.contains(glyph.first.toRect().center));
+    return _paintedTextColorAt(
+      own
+          ? _textPainter.text!
+          : _findSelection!.variantSpanFor(highlight, _effectiveSelectionColor),
+      at,
+    );
   }
 
   @override
@@ -6030,6 +6055,143 @@ final class RenderMarkdownParagraph extends RenderBox
     _findParts,
     layoutOffsetOf(_tables, offset, afterInserted: true),
   )?.$3;
+
+  /// The selectable's selection, normalised and mapped to content offsets.
+  @override
+  List<(int, int)> selectedRanges() {
+    final _MarkdownTextSelectable? selectable = _selectable;
+    if (selectable == null || !selectable.hasSelection) {
+      return const <(int, int)>[];
+    }
+    final int len = _plainText.length;
+    final int a = selectable._start!.clamp(0, len);
+    final int b = selectable._end!.clamp(0, len);
+    final int lo = contentOffsetOf(_tables, math.min(a, b));
+    final int hi = contentOffsetOf(_tables, math.max(a, b));
+    return lo < hi ? <(int, int)>[(lo, hi)] : const <(int, int)>[];
+  }
+
+  /// The colour this leaf paints its selection with.
+  Color get _effectiveSelectionColor =>
+      _selectionColor ?? const Color(0x6633B5E5);
+
+  /// The find highlight the painter's text holds, or `null` without one.
+  MarkdownFindHighlight? get _findHighlight {
+    final ({
+      List<(int, int)> ranges,
+      int currentIndex,
+      MarkdownFindPaint paint,
+    })?
+    request = _highlightRequest;
+    final InlineSpan? base = _highlightBase;
+    final List<(int, int, Color)>? parts = _findParts;
+    if (request == null || base == null || parts == null || parts.isEmpty) {
+      return null;
+    }
+    return (
+      base: base,
+      ranges: request.ranges,
+      currentIndex: request.currentIndex,
+      paint: request.paint,
+      parts: parts,
+    );
+  }
+
+  /// The display boxes of the layout range `[start, end)` at the height of
+  /// their lines, shifted runs included.
+  List<ui.TextBox> _findDisplayBoxes(int start, int end) {
+    final TextSelection range = TextSelection(
+      baseOffset: start,
+      extentOffset: end,
+    );
+    return _tables.shiftedRuns.isEmpty
+        ? _textPainter.getBoxesForSelection(
+            range,
+            boxHeightStyle: ui.BoxHeightStyle.max,
+          )
+        : shiftBoxes(
+            textLayout,
+            range,
+            _tables.shiftedRuns,
+            boxHeightStyle: ui.BoxHeightStyle.max,
+          );
+  }
+
+  /// The selected ranges in layout offsets, with the find highlight [paint]
+  /// and the debug colour reader read them through.
+  List<(int, int)> _selectedLayoutRanges() =>
+      _layoutRangesOf(_tables, selectedRanges());
+
+  /// The region X of the selection over the find highlight [highlight], or
+  /// `null` when no flip piece is selected.
+  List<Rect>? _findRegion(MarkdownFindHighlight highlight) {
+    final List<(int, int)> selected = _selectedLayoutRanges();
+    if (selected.isEmpty) {
+      return null;
+    }
+    return (_findSelection ??= MarkdownFindSelection()).regionFor(
+      highlight: highlight,
+      selectionColor: _effectiveSelectionColor,
+      selected: selected,
+      layoutVersion: _layoutVersion,
+      boxes: _findDisplayBoxes,
+    );
+  }
+
+  /// What [paint] draws for the selection over the find highlight, or `null`
+  /// when no flip piece is selected, which releases the variant.
+  MarkdownFindSelectionDraw? _resolveFindSelection() {
+    final MarkdownFindHighlight? highlight = _findHighlight;
+    final List<(int, int)> selected = highlight == null
+        ? const <(int, int)>[]
+        : _selectedLayoutRanges();
+    if (highlight == null || selected.isEmpty) {
+      _findSelection?.discard();
+      return null;
+    }
+    return (_findSelection ??= MarkdownFindSelection()).resolve(
+      highlight: highlight,
+      selectionColor: _effectiveSelectionColor,
+      selected: selected,
+      layoutVersion: _layoutVersion,
+      layout: textLayout,
+      boxes: _findDisplayBoxes,
+    );
+  }
+
+  /// How many selected find variants this leaf has laid out.
+  @visibleForTesting
+  int get debugFindVariantLayouts =>
+      _findSelection?.debugFindVariantLayouts ?? 0;
+
+  /// Whether this leaf holds a selected find variant or the mirror painter
+  /// that lays one out.
+  @visibleForTesting
+  bool get debugHasFindVariant =>
+      (_findSelection?.hasVariant ?? false) ||
+      (_textLayout?.hasMirrorPainter ?? false);
+
+  /// How many times this leaf has laid out its text.
+  @visibleForTesting
+  int get debugTextLayoutCount => _debugTextLayoutCount;
+
+  /// The selected find variant this leaf holds, if any.
+  @visibleForTesting
+  MarkdownMirroredText? get debugFindVariant => _findSelection?.debugVariant;
+
+  /// The region X, in this leaf's own coordinates, where the selection over
+  /// the find highlight draws the leaf's own text layout; `null` when no
+  /// flip piece is selected.
+  @visibleForTesting
+  List<Rect>? get debugFindRegion {
+    final MarkdownFindHighlight? highlight = _findHighlight;
+    final Offset pad = Offset(_padLeft, _padTop);
+    return highlight == null
+        ? null
+        : _findRegion(highlight)
+              ?.map((Rect r) => r.shift(pad))
+              .toList(growable: false);
+  }
 
   /// Lays the painter's text out again after a find highlight was painted
   /// over it or cleared from it, which keeps the spacing of its code tabs.
@@ -6149,6 +6311,7 @@ final class RenderMarkdownParagraph extends RenderBox
         _highlightBase = null;
         _highlightRequest = null;
         _findParts = null;
+        _findSelection?.discard();
         highlightDropped = true;
       }
       switch (comparison) {
@@ -6255,6 +6418,7 @@ final class RenderMarkdownParagraph extends RenderBox
       return;
     }
     _selectionColor = value;
+    _findSelection?.discard();
     if (_selectable?.hasSelection ?? false) {
       markNeedsPaint();
     }
@@ -6385,6 +6549,8 @@ final class RenderMarkdownParagraph extends RenderBox
     onHighlightDropped = null;
     _highlightRequest = null;
     _findParts = null;
+    _findSelection?.discard();
+    _findSelection = null;
     _codeTabProbe?.dispose();
     _codeTabProbe = null;
     _selectable?.dispose();
@@ -6469,6 +6635,11 @@ final class RenderMarkdownParagraph extends RenderBox
     _cachedAlphabeticBaseline = null;
     _shiftedGeometry = null;
     _layoutVersion++;
+    _findSelection?.discard();
+    assert(() {
+      _debugTextLayoutCount++;
+      return true;
+    }());
   }
 
   /// Lays the painter out between [minWidth] and [maxWidth] with the code
@@ -6516,6 +6687,7 @@ final class RenderMarkdownParagraph extends RenderBox
     _cachedAlphabeticBaseline = null;
     _shiftedGeometry = null;
     _layoutVersion++;
+    _findSelection?.discard();
   }
 
   /// The one place a change to the text layout lands: the text, its style,
@@ -6823,19 +6995,28 @@ final class RenderMarkdownParagraph extends RenderBox
 
     final _MarkdownTextSelectable? selectable = _selectable;
     if (selectable != null && selectable.hasSelection) {
-      final Paint highlightPaint = Paint()
-        ..color = _selectionColor ?? const Color(0x6633B5E5);
+      final Paint highlightPaint = Paint()..color = _effectiveSelectionColor;
       for (final ui.TextBox box in selectable.selectionBoxes) {
         canvas.drawRect(box.toRect().shift(textOffset), highlightPaint);
       }
     }
 
-    paintParagraphText(
-      canvas,
-      textOffset,
-      _textPainter.paint,
-      _resolveShiftedGeometry(),
-    );
+    final ShiftedRunGeometry? geometry = _resolveShiftedGeometry();
+    final MarkdownFindSelectionDraw? findDraw = _findParts == null
+        ? null
+        : _resolveFindSelection();
+    if (findDraw == null) {
+      paintParagraphText(canvas, textOffset, _textPainter.paint, geometry);
+    } else {
+      MarkdownFindSelection.paintPasses(
+        canvas,
+        textOffset,
+        findDraw,
+        normal: _textPainter.paint,
+        paintText: (void Function(Canvas canvas, Offset offset) draw) =>
+            paintParagraphText(canvas, textOffset, draw, geometry),
+      );
+    }
 
     final Color? ruleColor = _chrome.dividerColor;
     if (ruleColor != null && _chrome.dividerThickness > 0.0) {

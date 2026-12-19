@@ -2,6 +2,7 @@ import 'dart:math' as math;
 import 'dart:typed_data' show ByteData;
 import 'dart:ui' as ui;
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart'
     show
@@ -32,6 +33,7 @@ import 'package:markdown_engine_flutter/src/find_highlight.dart'
         resolveMarkdownSurface;
 import 'package:markdown_engine_flutter/src/flow_padding.dart'
     show RenderMarkdownFlowPadding;
+import 'package:markdown_engine_flutter/src/shifted_runs.dart' show shiftBoxes;
 import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
     show
         MarkdownStreamingCanvasLeaf,
@@ -39,6 +41,8 @@ import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
         RenderMarkdownStreamingCanvas;
 import 'package:markdown_engine_flutter/src/table_span_layout.dart'
     show MarkdownTable, MarkdownTableCell, RenderMarkdownTable;
+import 'package:markdown_engine_flutter/src/text_layout.dart'
+    show MarkdownMirroredText;
 import 'package:markdown_engine_flutter/src/theme.dart'
     show markdownContainerTheme;
 
@@ -749,6 +753,120 @@ bool _within1(Color a, Color b) {
     }
   }
   return true;
+}
+
+/// The selection colour of the selection cases: Material's `primary` at 0.4
+/// over the M3 dark scheme.
+final Color _m3DarkSelection = _m3Dark.primary.withValues(alpha: 0.4);
+
+/// Pumps a selectable [MarkdownView] of [data] with [controller] under a
+/// [DefaultSelectionStyle] of [selection], over a [ColoredBox] of [page]
+/// inside a [RepaintBoundary] keyed [boundaryKey], [inset] in from the
+/// boundary's top-left corner. The same [controller] and [data] keep the
+/// view's state across pumps, so a new [selection] changes only the colour.
+Future<void> _pumpSelectable(
+  WidgetTester tester,
+  String data,
+  MarkdownController controller, {
+  required MarkdownThemeData theme,
+  required Color page,
+  required Color selection,
+  Key? boundaryKey,
+  EdgeInsets inset = EdgeInsets.zero,
+  TextDirection direction = TextDirection.ltr,
+}) async {
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: RepaintBoundary(
+          key: boundaryKey,
+          child: ColoredBox(
+            color: page,
+            child: Padding(
+              padding: inset,
+              child: Directionality(
+                textDirection: direction,
+                child: DefaultSelectionStyle(
+                  selectionColor: selection,
+                  child: MarkdownView(
+                    data,
+                    key: ValueKey<String>(data),
+                    controller: controller,
+                    theme: theme,
+                    delegates: const MarkdownBuilderDelegates(
+                      imagePolicy: MarkdownImagePolicy.block,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pump();
+}
+
+/// The global position of the left edge of the glyph at content [offset] of
+/// [leaf], one pixel in, at the middle of its line.
+Offset _glyphStart(MarkdownTextLeaf leaf, int offset) {
+  final Rect rect = leaf.textRangeRect(offset, offset + 1)!;
+  return leaf.leafBox.localToGlobal(rect.centerLeft + const Offset(1, 0));
+}
+
+/// The global position of the centre of the glyph at content [offset] of
+/// [leaf].
+Offset _glyphCentre(MarkdownTextLeaf leaf, int offset) =>
+    leaf.leafBox.localToGlobal(leaf.textRangeRect(offset, offset + 1)!.center);
+
+/// Presses a mouse at [from] and drags it to [to], leaving it down.
+Future<TestGesture> _pressAndDrag(
+  WidgetTester tester,
+  Offset from,
+  Offset to,
+) async {
+  final TestGesture gesture = await tester.createGesture(
+    kind: PointerDeviceKind.mouse,
+  );
+  await gesture.down(from);
+  await tester.pump();
+  await gesture.moveTo(to);
+  await tester.pump();
+  return gesture;
+}
+
+/// The pixels of the [RepaintBoundary] keyed [boundaryKey] at the global
+/// points [at].
+Future<List<Color>> _pixelsAt(
+  WidgetTester tester,
+  GlobalKey boundaryKey,
+  List<Offset> at,
+) async {
+  final RenderRepaintBoundary boundary =
+      boundaryKey.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+  return (await tester.runAsync(() async {
+    final ui.Image image = await boundary.toImage();
+    try {
+      return <Color>[
+        for (final Offset point in at)
+          await _pixelAt(image, boundary.globalToLocal(point)),
+      ];
+    } finally {
+      image.dispose();
+    }
+  }))!;
+}
+
+/// Expects the rule to turn matched text on [fill] from white over [page]
+/// to black over [selection] composited on [page], so the case is
+/// meaningful.
+void _expectFlips(Color fill, Color page, Color selection) {
+  expect(markdownTextOnFill(fill: fill, surface: page), _white);
+  expect(
+    markdownTextOnFill(fill: fill, surface: Color.alphaBlend(selection, page)),
+    _black,
+  );
 }
 
 void main() {
@@ -3880,6 +3998,641 @@ void main() {
       expect(failures, isEmpty);
       // Mutation that fails this test: removing the container item host's
       // report of a theme change.
+    });
+  });
+
+  group('matched text under a selection', () {
+    final MarkdownThemeData m3Dark = MarkdownThemeData.fromColorScheme(_m3Dark);
+    final Color page = _m3Dark.surface;
+
+    /// The fast leaf of [text], which the case needs to be one.
+    RenderMarkdownParagraph fastLeaf(WidgetTester tester, String text) {
+      final MarkdownTextLeaf leaf = _leafHolding(tester, text);
+      expect(leaf.leafBox, isA<RenderMarkdownParagraph>());
+      return leaf.leafBox as RenderMarkdownParagraph;
+    }
+
+    testWidgets('a drag to the middle of a match draws the selected part '
+        'black and the rest white, and extending and clearing the '
+        'selection follow', (WidgetTester tester) async {
+      final GlobalKey boundaryKey = GlobalKey();
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      const String data = 'x needle y';
+      await _pumpSelectable(
+        tester,
+        data,
+        controller,
+        theme: m3Dark,
+        page: page,
+        selection: _m3DarkSelection,
+        boundaryKey: boundaryKey,
+      );
+      await _highlight(tester, controller, 'needle');
+      final RenderMarkdownParagraph leaf = fastLeaf(tester, 'needle');
+      final int s = leaf.leafText.indexOf('needle');
+      _expectFlips(m3Dark.findMatchColor, page, _m3DarkSelection);
+
+      final TestGesture gesture = await _pressAndDrag(
+        tester,
+        _glyphStart(leaf, s),
+        _glyphStart(leaf, s + 3),
+      );
+      expect(leaf.selectedRanges(), <(int, int)>[(s, s + 3)]);
+      List<Color> pixels = await _pixelsAt(tester, boundaryKey, <Offset>[
+        for (int o = s; o < s + 6; o++) _glyphCentre(leaf, o),
+      ]);
+      for (int i = 0; i < 6; i++) {
+        final Color want = i < 3 ? _black : _white;
+        expect(leaf.debugFindTextColorAt(s + i), want, reason: 'text at $i');
+        expect(
+          _within1(pixels[i], want),
+          isTrue,
+          reason: 'glyph $i: ${_hex(pixels[i])} where ${_hex(want)}',
+        );
+      }
+
+      await gesture.moveTo(_glyphStart(leaf, s + 5) + const Offset(14, 0));
+      await tester.pump();
+      expect(leaf.selectedRanges(), <(int, int)>[(s, s + 6)]);
+      pixels = await _pixelsAt(tester, boundaryKey, <Offset>[
+        for (int o = s; o < s + 6; o++) _glyphCentre(leaf, o),
+      ]);
+      for (int i = 0; i < 6; i++) {
+        expect(leaf.debugFindTextColorAt(s + i), _black, reason: 'text $i');
+        expect(_within1(pixels[i], _black), isTrue, reason: 'glyph $i');
+      }
+      await gesture.up();
+      await tester.pump();
+
+      // A click away from the text clears the selection.
+      await tester.tapAt(
+        leaf.leafBox.localToGlobal(Offset(1, leaf.size.height + 40)),
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pump();
+      expect(leaf.selectedRanges(), isEmpty);
+      pixels = await _pixelsAt(tester, boundaryKey, <Offset>[
+        for (int o = s; o < s + 6; o++) _glyphCentre(leaf, o),
+      ]);
+      for (int i = 0; i < 6; i++) {
+        expect(leaf.debugFindTextColorAt(s + i), _white, reason: 'text $i');
+        expect(_within1(pixels[i], _white), isTrue, reason: 'glyph $i');
+      }
+      expect(leaf.debugHasFindVariant, isFalse);
+      // Mutations that fail this test: building the variant over `surface`
+      // instead of the selection composited on it (`nee` stays white);
+      // drawing the variant without clipping the region out of it (`dle`
+      // turns black).
+    });
+
+    testWidgets('a drag in the frame of a current-match advance paints the '
+        'new parts under the new selection', (WidgetTester tester) async {
+      final GlobalKey boundaryKey = GlobalKey();
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      const String data = 'x needle needle y';
+      await _pumpSelectable(
+        tester,
+        data,
+        controller,
+        theme: m3Dark,
+        page: page,
+        selection: _m3DarkSelection,
+        boundaryKey: boundaryKey,
+      );
+      final List<MarkdownTextMatch> found = controller.find('needle');
+      expect(found, hasLength(2));
+      controller.setHighlights(found, current: found.first);
+      await tester.pump();
+      await tester.pump();
+      final RenderMarkdownParagraph leaf = fastLeaf(tester, 'needle needle');
+      final int s = leaf.leafText.indexOf('needle');
+      _expectFlips(m3Dark.findMatchColor, page, _m3DarkSelection);
+      // The current fill draws black over both surfaces.
+      expect(
+        markdownTextOnFill(fill: m3Dark.currentFindMatchColor, surface: page),
+        _black,
+      );
+
+      // The drag reaches the middle of the first match while it is the
+      // current one, whose fill flips nothing.
+      final TestGesture gesture = await _pressAndDrag(
+        tester,
+        _glyphStart(leaf, s),
+        _glyphStart(leaf, s + 3),
+      );
+      expect(leaf.selectedRanges(), <(int, int)>[(s, s + 3)]);
+      expect(leaf.debugHasFindVariant, isFalse);
+      // One frame: a drag event that keeps the selection, and the current
+      // match moving to the second.
+      await gesture.moveTo(_glyphStart(leaf, s + 3) + const Offset(2, 0));
+      controller.setHighlights(found, current: found.last);
+      await tester.pump();
+      await tester.pump();
+      expect(leaf.selectedRanges(), <(int, int)>[(s, s + 3)]);
+      final List<Color> pixels = await _pixelsAt(tester, boundaryKey, <Offset>[
+        for (int o = s; o < s + 13; o++) _glyphCentre(leaf, o),
+      ]);
+      for (int i = 0; i < 13; i++) {
+        if (i == 6) {
+          continue;
+        }
+        final Color want = i < 3 || i > 6 ? _black : _white;
+        expect(leaf.debugFindTextColorAt(s + i), want, reason: 'text at $i');
+        expect(
+          _within1(pixels[i], want),
+          isTrue,
+          reason: 'glyph $i: ${_hex(pixels[i])} where ${_hex(want)}',
+        );
+      }
+      await gesture.up();
+      // Mutation that fails this test: reading the highlight the leaf held
+      // at the first selected paint instead of the one it holds at this
+      // paint (`nee` keeps the white of the current fill, which flips
+      // nothing).
+    });
+
+    testWidgets('a selected match inside a superscript draws in the selected '
+        'colour at the raised position, and its region follows the raised '
+        'boxes', (WidgetTester tester) async {
+      final GlobalKey boundaryKey = GlobalKey();
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      const String data = 'x ^needle^ y';
+      await _pumpSelectable(
+        tester,
+        data,
+        controller,
+        theme: m3Dark,
+        page: page,
+        selection: _m3DarkSelection,
+        boundaryKey: boundaryKey,
+      );
+      await _highlight(tester, controller, 'needle');
+      final RenderMarkdownParagraph leaf = fastLeaf(tester, 'needle');
+      final int s = leaf.leafText.indexOf('needle');
+      expect(leaf.tables.shiftedRuns, isNotEmpty);
+      final Rect raised = leaf.textRangeRect(s, s + 1)!;
+      final Rect unraised = leaf.textLayout
+          .boxesForRange(s, s + 1)
+          .single
+          .toRect();
+      expect(raised.top, lessThan(unraised.top - 2));
+
+      // Half the match: the region is cut by the raised boxes of the
+      // selected glyphs.
+      TestGesture gesture = await _pressAndDrag(
+        tester,
+        _glyphStart(leaf, s),
+        _glyphStart(leaf, s + 3),
+      );
+      expect(leaf.selectedRanges(), <(int, int)>[(s, s + 3)]);
+      final List<Rect> region = leaf.debugFindRegion!;
+      expect(region, isNotEmpty);
+      // The raised line-height boxes of the selected glyphs, in the leaf's
+      // coordinates.
+      final Offset pad =
+          leaf.textRangeRect(s, s + 1)!.topLeft -
+          shiftBoxes(
+            leaf.textLayout,
+            TextSelection(baseOffset: s, extentOffset: s + 1),
+            leaf.tables.shiftedRuns,
+          ).first.toRect().topLeft;
+      final List<Rect> selectedBoxes = <Rect>[
+        for (final ui.TextBox box in shiftBoxes(
+          leaf.textLayout,
+          TextSelection(baseOffset: s, extentOffset: s + 3),
+          leaf.tables.shiftedRuns,
+          boxHeightStyle: ui.BoxHeightStyle.max,
+        ))
+          box.toRect().shift(pad),
+      ];
+      for (final Rect box in selectedBoxes) {
+        for (final Rect r in region) {
+          final Rect overlap = r.intersect(box);
+          expect(
+            overlap.width > 0.01 && overlap.height > 0.01,
+            isFalse,
+            reason: 'the region $r overlaps the raised selected box $box',
+          );
+        }
+      }
+      for (int o = s + 3; o < s + 6; o++) {
+        final Offset centre = leaf.textRangeRect(o, o + 1)!.center;
+        expect(
+          region.any((Rect r) => r.contains(centre)),
+          isTrue,
+          reason: 'the region holds the raised glyph $o',
+        );
+      }
+      await gesture.up();
+      await tester.pump();
+
+      // The whole match: drawn black where it is raised.
+      gesture = await _pressAndDrag(
+        tester,
+        _glyphStart(leaf, s),
+        _glyphStart(leaf, s + 5) + const Offset(10, 0),
+      );
+      expect(leaf.selectedRanges(), <(int, int)>[(s, s + 6)]);
+      final List<Color> pixels = await _pixelsAt(tester, boundaryKey, <Offset>[
+        for (int o = s; o < s + 6; o++) _glyphCentre(leaf, o),
+      ]);
+      for (int i = 0; i < 6; i++) {
+        expect(
+          _within1(pixels[i], _black),
+          isTrue,
+          reason: 'raised glyph $i: ${_hex(pixels[i])}',
+        );
+      }
+      await gesture.up();
+      // Mutation that fails this test: reading the region's boxes without
+      // the shifted runs (the region keeps the band above the unraised
+      // selected boxes, which the raised ones cover).
+    });
+
+    testWidgets('the space of a selected match paints the find fill over the '
+        'selection over the surface', (WidgetTester tester) async {
+      for (final (String, Color Function(MarkdownThemeData t)) leafCase
+          in <(String, Color Function(MarkdownThemeData t))>[
+            ('x a b y', (MarkdownThemeData t) => page),
+            (
+              '```\nx a b y\n```',
+              (MarkdownThemeData t) => Color.alphaBlend(t.codeBackground, page),
+            ),
+          ]) {
+        final GlobalKey boundaryKey = GlobalKey();
+        final MarkdownController controller = MarkdownController();
+        addTearDown(controller.dispose);
+        await _pumpSelectable(
+          tester,
+          leafCase.$1,
+          controller,
+          theme: m3Dark,
+          page: page,
+          selection: _m3DarkSelection,
+          boundaryKey: boundaryKey,
+        );
+        await _highlight(tester, controller, 'a b');
+        final RenderMarkdownParagraph leaf = fastLeaf(tester, 'a b');
+        final int s = leaf.leafText.indexOf('a b');
+        final Color surface = leafCase.$2(m3Dark);
+        _expectFlips(m3Dark.findMatchColor, surface, _m3DarkSelection);
+        final TestGesture gesture = await _pressAndDrag(
+          tester,
+          _glyphStart(leaf, s - 2),
+          _glyphStart(leaf, s + 4),
+        );
+        final List<Color> pixels = await _pixelsAt(
+          tester,
+          boundaryKey,
+          <Offset>[_glyphCentre(leaf, s + 1), _glyphCentre(leaf, s)],
+        );
+        final Color want = Color.alphaBlend(
+          m3Dark.findMatchColor,
+          Color.alphaBlend(_m3DarkSelection, surface),
+        );
+        expect(
+          _within1(pixels.first, want),
+          isTrue,
+          reason: '${leafCase.$1}: ${_hex(pixels.first)} where ${_hex(want)}',
+        );
+        expect(_within1(pixels.last, _black), isTrue, reason: leafCase.$1);
+        await gesture.up();
+      }
+      // Mutation that fails this test: drawing the selection over the text
+      // instead of under it (the space shows the selection over the fill).
+    });
+
+    testWidgets('the region\'s edges are hard: every pixel of the column at '
+        'a fractional edge draws once', (WidgetTester tester) async {
+      final GlobalKey boundaryKey = GlobalKey();
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      const String data = 'needlexxxxxxx';
+      await _pumpSelectable(
+        tester,
+        data,
+        controller,
+        theme: m3Dark,
+        page: page,
+        selection: _m3DarkSelection,
+        boundaryKey: boundaryKey,
+        inset: const EdgeInsets.only(left: 0.4, top: 0.3),
+      );
+      await _highlight(tester, controller, 'needle');
+      final RenderMarkdownParagraph leaf = fastLeaf(tester, 'needle');
+      final TestGesture gesture = await _pressAndDrag(
+        tester,
+        _glyphStart(leaf, 0),
+        _glyphStart(leaf, 3),
+      );
+      expect(leaf.selectedRanges(), <(int, int)>[(0, 3)]);
+      final List<Rect> region = leaf.debugFindRegion!;
+      // The region's right edge lies inside the glyph after the match.
+      final double edge = region.map((Rect r) => r.right).reduce(math.max);
+      final Rect after = leaf.textRangeRect(6, 7)!;
+      final Rect next = leaf.textRangeRect(7, 8)!;
+      final Rect glyph = edge < after.right ? after : next;
+      expect(edge, greaterThan(glyph.left + 2));
+      expect(edge, lessThan(glyph.right - 2));
+      final RenderRepaintBoundary boundary =
+          boundaryKey.currentContext!.findRenderObject()!
+              as RenderRepaintBoundary;
+      final double x = boundary
+          .globalToLocal(leaf.localToGlobal(Offset(edge, 0)))
+          .dx;
+      final double fraction = x - x.floorToDouble();
+      expect(fraction, inInclusiveRange(0.1, 0.9));
+      final List<Offset> column = <Offset>[];
+      final List<Offset> inside = <Offset>[];
+      for (double y = glyph.top + 1.5; y < glyph.bottom - 1.5; y += 1) {
+        column.add(leaf.localToGlobal(Offset(edge, y)));
+        inside.add(leaf.localToGlobal(Offset(edge - 3, y)));
+      }
+      final List<Color> pixels = await _pixelsAt(tester, boundaryKey, <Offset>[
+        ...column,
+        ...inside,
+      ]);
+      for (int i = 0; i < column.length; i++) {
+        final Color at = pixels[i];
+        final Color ink = pixels[column.length + i];
+        expect(
+          _within1(at, ink),
+          isTrue,
+          reason: 'row $i: ${_hex(at)} where the glyph draws ${_hex(ink)}',
+        );
+      }
+      await gesture.up();
+      // Mutation that fails this test: anti-aliased clips (the glyph is drawn
+      // twice at partial coverage in the edge column).
+    });
+
+    for (final TextDirection direction in TextDirection.values) {
+      testWidgets('a fully selected italic match draws its overhang in the '
+          'selected colour (${direction.name})', (WidgetTester tester) async {
+        final GlobalKey boundaryKey = GlobalKey();
+        final MarkdownController controller = MarkdownController();
+        addTearDown(controller.dispose);
+        const String data = '*needle*';
+        await _pumpSelectable(
+          tester,
+          data,
+          controller,
+          theme: m3Dark,
+          page: page,
+          selection: _m3DarkSelection,
+          boundaryKey: boundaryKey,
+          direction: direction,
+          // Room right of the view, where the overhang of a right-to-left
+          // paragraph's last glyph is drawn.
+          inset: const EdgeInsets.only(right: 40),
+        );
+        await _highlight(tester, controller, 'needle');
+        final RenderMarkdownParagraph leaf = fastLeaf(tester, 'needle');
+        final Rect last = leaf.textRangeRect(5, 6)!;
+        if (direction == TextDirection.rtl) {
+          // The last glyph ends at the paragraph's right edge, so its
+          // overhang lies outside the paragraph's box.
+          expect(last.right, closeTo(leaf.size.width, 0.5));
+        } else {
+          expect(last.right, lessThan(leaf.size.width - 20));
+        }
+        final TestGesture gesture = await _pressAndDrag(
+          tester,
+          leaf.localToGlobal(last.centerRight + const Offset(-1, 0)),
+          leaf.localToGlobal(leaf.textRangeRect(0, 1)!.centerLeft),
+        );
+        expect(leaf.selectedRanges(), <(int, int)>[(0, 6)]);
+        // The slanted glyph reaches past its box at the top of the line:
+        // the pixel at its box's right edge, half a pixel in from the top.
+        final Offset overhang = leaf.localToGlobal(
+          Offset(last.right + 0.5, last.top + 0.5),
+        );
+        final List<Color> pixels = await _pixelsAt(
+          tester,
+          boundaryKey,
+          <Offset>[overhang],
+        );
+        expect(
+          _within1(pixels.single, _black),
+          isTrue,
+          reason: 'overhang ${_hex(pixels.single)}',
+        );
+        await gesture.up();
+        // Mutations that fail this test: clipping the variant to the
+        // selected pieces' tight boxes (both directions); intersecting the
+        // clips with the paragraph's bounds (right to left, where the
+        // overhang lies outside the box).
+      });
+    }
+
+    testWidgets('a tab in a selected code span draws the selected colour on '
+        'the glyphs after it', (WidgetTester tester) async {
+      final GlobalKey boundaryKey = GlobalKey();
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      // A lighter selection, under which the chip's match turns black.
+      final Color selection = _m3Dark.primary.withValues(alpha: 0.6);
+      const String data = 'x `a\tneedle`';
+      await _pumpSelectable(
+        tester,
+        data,
+        controller,
+        theme: m3Dark,
+        page: page,
+        selection: selection,
+        boundaryKey: boundaryKey,
+      );
+      await _highlight(tester, controller, 'needle');
+      final RenderMarkdownParagraph leaf = fastLeaf(tester, 'needle');
+      expect(leaf.tables.hasCodeTabs, isTrue);
+      final int s = leaf.leafText.indexOf('needle');
+      final Color fill = Color.alphaBlend(
+        m3Dark.findMatchColor,
+        m3Dark.effectiveInlineCodeBackground,
+      );
+      _expectFlips(fill, page, selection);
+      final TestGesture gesture = await _pressAndDrag(
+        tester,
+        _glyphStart(leaf, s),
+        _glyphStart(leaf, s + 5) + const Offset(10, 0),
+      );
+      expect(leaf.selectedRanges(), <(int, int)>[(s, s + 6)]);
+      expect(leaf.debugFindVariantLayouts, 1);
+      final List<Color> pixels = await _pixelsAt(tester, boundaryKey, <Offset>[
+        for (int o = s; o < s + 6; o++) _glyphCentre(leaf, o),
+      ]);
+      for (int i = 0; i < 6; i++) {
+        expect(
+          _within1(pixels[i], _black),
+          isTrue,
+          reason: 'glyph $i: ${_hex(pixels[i])}',
+        );
+      }
+      await gesture.up();
+      // Mutation that fails this test: building the variant from the content
+      // span instead of the spaced span the leaf paints (the variant's boxes
+      // after the tab differ from the leaf's and the debug check fails).
+    });
+
+    testWidgets('only a change of selection colour turns the selected colours '
+        'on the next frame with no new highlight', (WidgetTester tester) async {
+      final GlobalKey boundaryKey = GlobalKey();
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      const String data = 'x needle y';
+      // Under the first colour the match keeps white; under the second it
+      // turns black.
+      final Color first = _m3Dark.primaryContainer.withValues(alpha: 0.4);
+      expect(
+        markdownTextOnFill(
+          fill: m3Dark.findMatchColor,
+          surface: Color.alphaBlend(first, page),
+        ),
+        _white,
+      );
+      _expectFlips(m3Dark.findMatchColor, page, _m3DarkSelection);
+      Future<void> pump(Color selection) => _pumpSelectable(
+        tester,
+        data,
+        controller,
+        theme: m3Dark,
+        page: page,
+        selection: selection,
+        boundaryKey: boundaryKey,
+      );
+      await pump(first);
+      await _highlight(tester, controller, 'needle');
+      final RenderMarkdownParagraph leaf = fastLeaf(tester, 'needle');
+      final int s = leaf.leafText.indexOf('needle');
+      final TestGesture gesture = await _pressAndDrag(
+        tester,
+        _glyphStart(leaf, s),
+        _glyphStart(leaf, s + 5) + const Offset(10, 0),
+      );
+      await gesture.up();
+      await tester.pump();
+      expect(leaf.selectedRanges(), <(int, int)>[(s, s + 6)]);
+      List<Color> pixels = await _pixelsAt(tester, boundaryKey, <Offset>[
+        _glyphCentre(leaf, s),
+      ]);
+      expect(_within1(pixels.single, _white), isTrue);
+      final int applications = controller.debugHighlightApplications;
+
+      await pump(_m3DarkSelection);
+      expect(leaf.selectionColor, _m3DarkSelection);
+      pixels = await _pixelsAt(tester, boundaryKey, <Offset>[
+        for (int o = s; o < s + 6; o++) _glyphCentre(leaf, o),
+      ]);
+      for (int i = 0; i < 6; i++) {
+        expect(leaf.debugFindTextColorAt(s + i), _black, reason: 'text $i');
+        expect(_within1(pixels[i], _black), isTrue, reason: 'glyph $i');
+      }
+      expect(controller.debugHighlightApplications, applications);
+      // Mutation that fails this test: keying the flip memo without the
+      // selection colour (the match stays white under the second colour).
+    });
+
+    testWidgets('the variant is released and its painter disposed when the '
+        'selection clears, the highlight is applied again, the selection '
+        'colour changes, a paint selects no flip piece and the leaf goes', (
+      WidgetTester tester,
+    ) async {
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      const String data = 'x needle y';
+      Future<void> pump() => _pumpSelectable(
+        tester,
+        data,
+        controller,
+        theme: m3Dark,
+        page: page,
+        selection: _m3DarkSelection,
+      );
+      await pump();
+      await _highlight(tester, controller, 'needle');
+      final RenderMarkdownParagraph leaf = fastLeaf(tester, 'needle');
+      final int s = leaf.leafText.indexOf('needle');
+      _expectFlips(m3Dark.findMatchColor, page, _m3DarkSelection);
+      final List<MarkdownMirroredText> variants = <MarkdownMirroredText>[];
+
+      /// Selects across the match and returns the variant it lays out.
+      Future<void> selectAcross() async {
+        // Past the double-click interval, so the press starts a new drag.
+        await tester.pump(const Duration(seconds: 1));
+        final TestGesture gesture = await _pressAndDrag(
+          tester,
+          _glyphStart(leaf, s + 1),
+          _glyphStart(leaf, s + 4),
+        );
+        await gesture.up();
+        await tester.pump();
+        expect(leaf.selectedRanges(), <(int, int)>[(s + 1, s + 4)]);
+        expect(leaf.debugHasFindVariant, isTrue);
+        variants.add(leaf.debugFindVariant!);
+      }
+
+      void expectReleased(String after) {
+        expect(leaf.debugHasFindVariant, isFalse, reason: after);
+        expect(variants.last.debugDisposed, isTrue, reason: after);
+      }
+
+      // Clearing the selection.
+      await selectAcross();
+      await tester.tapAt(
+        leaf.localToGlobal(Offset(1, leaf.size.height + 40)),
+        kind: PointerDeviceKind.mouse,
+      );
+      await tester.pump();
+      expectReleased('a cleared selection');
+
+      // Applying the highlight again.
+      await selectAcross();
+      // No current match: every range takes the match fill, which flips.
+      leaf.setHighlightRanges(
+        <(int, int)>[(s, s + 6)],
+        1,
+        MarkdownFindPaint(
+          match: m3Dark.findMatchColor,
+          current: m3Dark.currentFindMatchColor,
+          surface: page,
+        ),
+      );
+      expectReleased('a new highlight');
+      await tester.pump();
+
+      // A new selection colour.
+      await selectAcross();
+      leaf.selectionColor = _m3Dark.primary.withValues(alpha: 0.41);
+      expectReleased('a new selection colour');
+      leaf.selectionColor = _m3DarkSelection;
+      await tester.pump();
+
+      // A paint with no selected flip piece: the selection moves off the
+      // match.
+      await selectAcross();
+      final TestGesture gesture = await _pressAndDrag(
+        tester,
+        _glyphStart(leaf, 0),
+        _glyphStart(leaf, 1),
+      );
+      await gesture.up();
+      await tester.pump();
+      expect(leaf.selectedRanges(), <(int, int)>[(0, 1)]);
+      expectReleased('a paint with no selected flip piece');
+
+      // Unmounting.
+      await selectAcross();
+      await tester.pumpWidget(const SizedBox());
+      expect(variants.last.debugDisposed, isTrue, reason: 'an unmount');
+      for (final MarkdownMirroredText variant in variants) {
+        expect(variant.debugDisposed, isTrue);
+      }
+      // Mutation that fails this test: dropping the variant without
+      // releaseMirror() (the seam keeps its mirror painter and the dropped
+      // variant's painter is not disposed).
     });
   });
 }
