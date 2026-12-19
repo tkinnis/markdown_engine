@@ -49,12 +49,36 @@ Matcher _landsOn(WidgetTester tester, String text) {
 }
 
 /// Taps the centre of the first line box of [target] inside the one
-/// `FastMarkdownText` paragraph whose plain text contains it, measured by
-/// laying out the paragraph's own span at the render box's width.
+/// paragraph whose plain text contains it. A paragraph holding a live text
+/// link draws with its text-run controls as a rich paragraph, measured by its
+/// own render paragraph; a plain one draws through `FastMarkdownText`,
+/// measured by laying out its span at the render box's width.
 Future<void> _tapText(WidgetTester tester, String target) async {
   final Finder textFinder = find.byWidgetPredicate(
     (Widget w) => w is FastMarkdownText && w.plainText.contains(target),
   );
+  if (textFinder.evaluate().isEmpty) {
+    // The render tree walk can reach one render object more than once.
+    final RenderParagraph paragraph = tester.allRenderObjects
+        .whereType<RenderParagraph>()
+        .where(
+          (RenderParagraph p) => p.text
+              .toPlainText(includeSemanticsLabels: false)
+              .contains(target),
+        )
+        .toSet()
+        .single;
+    final int idx = paragraph.text
+        .toPlainText(includeSemanticsLabels: false)
+        .indexOf(target);
+    final List<TextBox> boxes = paragraph.getBoxesForSelection(
+      TextSelection(baseOffset: idx, extentOffset: idx + target.length),
+    );
+    expect(boxes, isNotEmpty);
+    await tester.tapAt(paragraph.localToGlobal(boxes.first.toRect().center));
+    await tester.pumpAndSettle();
+    return;
+  }
   expect(textFinder, findsOneWidget);
   final FastMarkdownText text = tester.widget<FastMarkdownText>(textFinder);
   final RenderBox box = tester.renderObject<RenderBox>(textFinder);
