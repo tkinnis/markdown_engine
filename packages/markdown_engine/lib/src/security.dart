@@ -16,6 +16,7 @@ import 'html_block_parser.dart'
         htmlModelTagIdOf,
         htmlSkippedTagOf,
         htmlUnwrapCanMoveNodes,
+        isHtmlModelPhrasingTag,
         isHtmlModelTagId,
         joinHtmlTexts;
 import 'options.dart';
@@ -1368,6 +1369,19 @@ const Set<String> _engineResolvedHtmlTags = <String>{
   ...engineHtmlPhrasingTags,
   ...engineHtmlBlockTags,
 };
+
+/// The tags whose raw start tag opens an inline direction scope when it
+/// carries a valid `dir`, in both `resolveHtml` modes: the phrasing members
+/// of the engine tag set, as the element model classes them.
+///
+/// With `resolveHtml` off the drawing reads no tag set, so a paragraph's
+/// raw `<bdi>` or `<span dir>` is a scope under either set; under
+/// `resolveHtml` the sanitizer has already removed every tag the active set
+/// does not keep.
+final Set<String> falseModeScopeTags = Set<String>.unmodifiable(<String>{
+  for (final String tag in _engineResolvedHtmlTags)
+    if (isHtmlModelPhrasingTag(tag)) tag,
+});
 
 /// Returns the allowed lowercase HTML tag set for [tagSet] under `resolveHtml`.
 Set<String> resolvedHtmlAllowedTags(MarkdownHtmlTagSet tagSet) =>

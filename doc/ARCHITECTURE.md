@@ -264,6 +264,10 @@ flowchart LR
 
 ![Native Flutter rendering of HTML tables, description lists, inline typography, and collapsible disclosures](../packages/markdown_engine_flutter/screenshots/html_and_disclosures.png)
 
+### 6.5 Block Direction
+
+* **Inline Direction Scopes**: Which raw tag opens a scope, and its kind and direction, is one core reading (`inlineDirectionScopeOf`, `inlineDirectionScopeOfToken` in `block_direction.dart`): a `<bdi>` or `<bdo>`, or a tag of `falseModeScopeTags` (the phrasing members of the engine tag set, as the element model classes them) with a valid `dir`, in both `resolveHtml` modes. Which token closes each scope is one flat pairing (`directionScopeCloses`), computed over the paragraph's inline nodes in document order as HTML's "any other end tag" rule reads them, cached per inline list and computed only once the paragraph's drawing meets a token that opens a scope. The Flutter scope scan (`scopeFirstStrong`) reads the same pairing for an `auto` scope's first strong character, skipping the nested scopes that have a direction of their own (a `<bdo>` with no valid `dir` is read through). The paragraph's inline accumulator writes the isolate and override controls through `InlineRunTablesBuilder.insertUnit` at the scope tokens, closes the scopes a token ends, innermost first, and closes the rest at the paragraph's end; its scope stack, allocated only in a paragraph with a scope, gives the flanking inside a scope the scope's direction as its laid-out direction and rule N1 fallback, keeps the text inside out of the paragraph's first strong letter, and restores the outer context at the close, so an isolate is one neutral to the text around it. An inline widget inside a scope is wrapped in that scope's `Directionality`.
+
 ---
 
 ## 7. Verification & Monorepo Boundaries

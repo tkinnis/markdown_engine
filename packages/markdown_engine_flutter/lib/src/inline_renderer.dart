@@ -14,6 +14,15 @@ import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart'
     show rawAnchorHasExplicitId, rawLinkAnchorId, rawLinkAnchorName;
 // ignore: implementation_imports
+import 'package:markdown_engine/src/block_direction.dart'
+    show
+        DirectionScopeCloses,
+        HtmlDirection,
+        InlineDirectionScope,
+        InlineDirectionScopeKind,
+        directionScopeCloses,
+        inlineDirectionScopeOfToken;
+// ignore: implementation_imports
 import 'package:markdown_engine/src/drawn_inline.dart'
     show AtomKind, DrawnInline, atomKindOf, classify, inlinesDrawLine;
 // ignore: implementation_imports
@@ -35,6 +44,7 @@ import 'package:markdown_engine/src/unicode_bidi.dart'
         neutralContextDirection,
         neutralContextEuropeanNumber;
 
+import 'block_direction.dart' show firstStrongDirectionIn, scopeFirstStrong;
 import 'built_in_math.dart';
 import 'controller.dart';
 import 'delegates.dart';
@@ -1456,28 +1466,82 @@ final class _TrackedRecognizer {
 
 /// An atom whose flank waits for the paragraph's text after it.
 final class _DeferredFlank {
-  _DeferredFlank(this.children, this.before);
+  _DeferredFlank(this.children, this.before, this.embedding);
 
   /// The children of the span that holds the atom; the flank marks go in
   /// around it.
   final List<InlineSpan> children;
 
-  /// The context before the atom: +1, -1, or 0 when the paragraph direction
-  /// decides.
+  /// The context before the atom: +1, -1, or 0 when the direction it is
+  /// laid out in decides.
   final int before;
 
+  /// The direction of the inline direction scope the atom sits in, +1 or
+  /// -1, which is both its laid-out direction and its rule N1 fallback; 0
+  /// when it sits in no scope, where the paragraph's directions decide.
+  final int embedding;
+
   /// The context after the atom, in the same values; it stays 0 when the
-  /// atom ends its line or paragraph.
+  /// atom ends its line, its scope or its paragraph.
   int after = 0;
 }
 
+/// One inline direction scope open while a run is built.
+final class _OpenDirectionScope {
+  _OpenDirectionScope({
+    required this.close,
+    required this.direction,
+    required this.overrides,
+    required this.outerContextBefore,
+    required this.outerLastStrongLetter,
+    required this.outerWaiting,
+  });
+
+  /// The token that closes the scope ([DirectionScopeCloses.closeOf]), or
+  /// `null` when it closes at the run's end.
+  final RawHtmlInlineNode? close;
+
+  /// The scope's direction: +1 or -1.
+  final int direction;
+
+  /// Whether the scope overrides its content's direction (a `bdo`).
+  final bool overrides;
+
+  /// The context, last strong letter and atoms waiting for their context
+  /// after them outside the scope, which closing the scope restores: the
+  /// scope is one neutral to the text around it.
+  final int outerContextBefore;
+  final int outerLastStrongLetter;
+  final List<_DeferredFlank>? outerWaiting;
+}
+
 final class _InlineBuildAccumulator {
-  _InlineBuildAccumulator(this.env, this.walker);
+  _InlineBuildAccumulator(
+    this.env,
+    this.walker, {
+    required this.scopeRoot,
+    required this.resolveHtml,
+    this.atomDirection = 0,
+  });
 
   final MarkdownRenderEnvironment env;
   final DrawnInline walker;
   bool hasWidgetSpan = false;
   bool hasFloatedMedia = false;
+
+  /// The paragraph's inline nodes, over which [directionScopeCloses] pairs
+  /// the inline direction scopes; an atom's content is built over the same
+  /// paragraph.
+  final List<MarkdownInlineNode> scopeRoot;
+
+  /// Whether the paragraph was parsed with `MarkdownOptions.resolveHtml`,
+  /// the reading of its tokens.
+  final bool resolveHtml;
+
+  /// The direction of the innermost inline direction scope around the atom
+  /// whose content this run builds: +1 or -1, or 0 for a paragraph's own run
+  /// and for an atom outside every scope.
+  final int atomDirection;
 
   /// The direction the text since the line start gives a neutral after it
   /// under rule N1: +1, -1, or 0 when the paragraph direction decides.
@@ -1488,27 +1552,76 @@ final class _InlineBuildAccumulator {
   int lastStrongLetter = 0;
 
   /// The direction of the paragraph's first strong letter, 0 until one is
-  /// recorded.
+  /// recorded. Text inside an inline direction scope does not count, as
+  /// HTML's `dir=auto` scan skips a `bdi` and an element with a valid `dir`.
   int firstStrongLetter = 0;
 
   /// The atoms whose flank [finish] settles, in paragraph order.
   List<_DeferredFlank>? _deferred;
 
-  /// The index in [_deferred] of the first atom whose context after it is
-  /// not yet known; every atom after that one waits too.
-  int _awaitingAfter = 0;
+  /// The atoms of the innermost open scope, or of the paragraph outside
+  /// every scope, whose context after them is not yet known.
+  List<_DeferredFlank>? _waiting;
+
+  /// The pairing of the paragraph's inline direction scopes, computed at
+  /// the first token that opens one.
+  DirectionScopeCloses? _scopeCloses;
+
+  /// The inline direction scopes open at this point of the run, the
+  /// innermost last; allocated at the first scope.
+  List<_OpenDirectionScope>? _scopes;
 
   /// The tables of the run being built: its shifts, controls and inserted
   /// code units.
   final InlineRunTablesBuilder tables = InlineRunTablesBuilder();
 
-  /// The direction the paragraph is laid out in: +1 or -1.
-  int get laidOutDirection => env.textDirection == TextDirection.rtl ? -1 : 1;
+  /// The direction of the innermost open inline direction scope, or of the
+  /// scope around the atom this run builds: +1 or -1, or 0 at the
+  /// paragraph's own level.
+  int get embedding {
+    final List<_OpenDirectionScope>? scopes = _scopes;
+    return scopes != null && scopes.isNotEmpty
+        ? scopes.last.direction
+        : atomDirection;
+  }
+
+  /// The direction of the innermost inline direction scope this run opened
+  /// and has not closed yet, or `null` when none is open: the
+  /// [Directionality] an inline widget built here reads.
+  TextDirection? get scopeTextDirection {
+    final List<_OpenDirectionScope>? scopes = _scopes;
+    if (scopes == null || scopes.isEmpty) {
+      return null;
+    }
+    return scopes.last.direction < 0 ? TextDirection.rtl : TextDirection.ltr;
+  }
+
+  /// Whether the innermost open scope overrides its content's direction.
+  bool get overrides {
+    final List<_OpenDirectionScope>? scopes = _scopes;
+    return scopes != null && scopes.isNotEmpty && scopes.last.overrides;
+  }
+
+  bool get _inScope {
+    final List<_OpenDirectionScope>? scopes = _scopes;
+    return scopes != null && scopes.isNotEmpty;
+  }
+
+  /// The direction the text at this point is laid out in: +1 or -1. Inside
+  /// an inline direction scope it is the scope's.
+  int get laidOutDirection {
+    final int scoped = embedding;
+    if (scoped != 0) {
+      return scoped;
+    }
+    return env.textDirection == TextDirection.rtl ? -1 : 1;
+  }
 
   /// The direction GitHub's `dir="auto"` gives the paragraph: its first
-  /// strong letter's, else the laid-out direction.
-  int get paragraphDirection =>
-      firstStrongLetter != 0 ? firstStrongLetter : laidOutDirection;
+  /// strong letter's, else the direction the paragraph is laid out in.
+  int get paragraphDirection => firstStrongLetter != 0
+      ? firstStrongLetter
+      : (env.textDirection == TextDirection.rtl ? -1 : 1);
 
   void recordText(String text) {
     if (text.isEmpty) {
@@ -1531,11 +1644,11 @@ final class _InlineBuildAccumulator {
 
   /// Records the content of an atom that [child] built at this point: its
   /// first strong letter is the paragraph's when the paragraph has none
-  /// yet, as GitHub's `dir="auto"` reads the text inside a `kbd` or `abbr`.
-  /// The content stays out of the neutral context, since the atom is one
-  /// neutral in the layout.
+  /// yet and the atom sits in no scope, as GitHub's `dir="auto"` reads the
+  /// text inside a `kbd` or `abbr`. The content stays out of the neutral
+  /// context, since the atom is one neutral in the layout.
   void recordAtomContent(_InlineBuildAccumulator child) {
-    if (firstStrongLetter == 0) {
+    if (firstStrongLetter == 0 && !_inScope) {
       firstStrongLetter = child.firstStrongLetter;
     }
   }
@@ -1545,42 +1658,155 @@ final class _InlineBuildAccumulator {
   /// it.
   InlineSpan defer(WidgetSpan atom, int before) {
     final List<InlineSpan> children = <InlineSpan>[atom];
-    final List<_DeferredFlank> deferred = _deferred ??= <_DeferredFlank>[];
-    deferred.add(_DeferredFlank(children, before));
+    final _DeferredFlank flank = _DeferredFlank(children, before, embedding);
+    (_deferred ??= <_DeferredFlank>[]).add(flank);
+    (_waiting ??= <_DeferredFlank>[]).add(flank);
     return TextSpan(children: children);
   }
 
   /// Sets [context] as the context after every atom still waiting for one.
   void resolveAfter(int context) {
-    final List<_DeferredFlank>? deferred = _deferred;
-    if (deferred == null) {
+    final List<_DeferredFlank>? waiting = _waiting;
+    if (waiting == null || waiting.isEmpty) {
       return;
     }
-    for (int i = _awaitingAfter; i < deferred.length; i++) {
-      deferred[i].after = context;
+    for (final _DeferredFlank flank in waiting) {
+      flank.after = context;
     }
-    _awaitingAfter = deferred.length;
+    waiting.clear();
+  }
+
+  /// Opens the inline direction scope [token] opens, if it opens one: adds
+  /// its isolate control, and the override control of a `bdo`, to [out]
+  /// through [InlineRunTablesBuilder.insertUnit], and starts the scope's
+  /// own context.
+  ///
+  /// The paragraph's pairing ([directionScopeCloses]) is computed at the
+  /// first token that opens a scope, so a paragraph with none never
+  /// computes it. An `auto` scope takes its content's first strong
+  /// direction ([scopeFirstStrong]), else the view's direction; a `bdo` with
+  /// no valid `dir` takes the direction around it.
+  void openDirectionScopeAt(RawHtmlInlineNode token, List<InlineSpan> out) {
+    DirectionScopeCloses? closes = _scopeCloses;
+    if (closes == null) {
+      if (inlineDirectionScopeOfToken(token.html, resolveHtml: resolveHtml) ==
+          null) {
+        return;
+      }
+      closes = _scopeCloses = directionScopeCloses(
+        scopeRoot,
+        resolveHtml: resolveHtml,
+      );
+    }
+    final InlineDirectionScope? scope = closes.scopeOf(token);
+    if (scope == null) {
+      return;
+    }
+    final int direction = switch (scope.direction) {
+      HtmlDirection.ltr => 1,
+      HtmlDirection.rtl => -1,
+      HtmlDirection.none => laidOutDirection,
+      HtmlDirection.auto => switch (scopeFirstStrong(
+        scopeRoot,
+        token,
+        resolveHtml: resolveHtml,
+      )) {
+        0 => env.textDirection == TextDirection.rtl ? -1 : 1,
+        final int strong => strong,
+      },
+    };
+    final bool overrides =
+        scope.kind == InlineDirectionScopeKind.isolateOverride;
+    out.add(tables.insertUnit(direction < 0 ? 0x2067 : 0x2066));
+    if (overrides) {
+      out.add(tables.insertUnit(direction < 0 ? 0x202E : 0x202D));
+    }
+    (_scopes ??= <_OpenDirectionScope>[]).add(
+      _OpenDirectionScope(
+        close: closes.closeOf(token),
+        direction: direction,
+        overrides: overrides,
+        outerContextBefore: contextBefore,
+        outerLastStrongLetter: lastStrongLetter,
+        outerWaiting: _waiting,
+      ),
+    );
+    _waiting = null;
+    contextBefore = 0;
+    lastStrongLetter = 0;
+  }
+
+  /// Closes, at [token], every open scope the pairing closes there, the
+  /// innermost first, adding each one's controls to [out]. A scope opened
+  /// after one of them and still open closes with it.
+  void closeDirectionScopesAt(RawHtmlInlineNode token, List<InlineSpan> out) {
+    final List<_OpenDirectionScope>? scopes = _scopes;
+    if (scopes == null || scopes.isEmpty) {
+      return;
+    }
+    int at = 0;
+    while (at < scopes.length && !identical(scopes[at].close, token)) {
+      at++;
+    }
+    while (scopes.length > at) {
+      _closeInnermostScope(out);
+    }
+  }
+
+  /// Closes every scope still open, at the end of the run, and returns
+  /// [spans] with their controls after it.
+  List<InlineSpan> closeAllDirectionScopes(List<InlineSpan> spans) {
+    final List<_OpenDirectionScope>? scopes = _scopes;
+    if (scopes == null || scopes.isEmpty) {
+      return spans;
+    }
+    final List<InlineSpan> out = List<InlineSpan>.of(spans);
+    while (scopes.isNotEmpty) {
+      _closeInnermostScope(out);
+    }
+    return out;
+  }
+
+  /// Closes the innermost open scope: the atoms inside it still waiting take
+  /// the scope's direction as the context after them, as an isolating run
+  /// ends on its embedding direction (rule X10), its pop controls go into
+  /// [out], and the context outside it is restored, so the scope counts as
+  /// one neutral to the text around it.
+  void _closeInnermostScope(List<InlineSpan> out) {
+    final _OpenDirectionScope scope = _scopes!.removeLast();
+    resolveAfter(scope.direction);
+    if (scope.overrides) {
+      out.add(tables.insertUnit(0x202C));
+    }
+    out.add(tables.insertUnit(0x2069));
+    _waiting = scope.outerWaiting;
+    contextBefore = scope.outerContextBefore;
+    lastStrongLetter = scope.outerLastStrongLetter;
   }
 
   /// Settles every deferred flank once the paragraph's last inline is
   /// built; the paragraph end is the context after the atoms still
   /// waiting. Rule N1 gives an atom its neighbours' direction when they
-  /// agree and the paragraph direction otherwise, and the atom is flanked
-  /// when that opposes the laid-out direction.
+  /// agree and its fallback otherwise, and the atom is flanked when that
+  /// opposes the direction it is laid out in. Outside every scope the
+  /// fallback is the paragraph direction and the laid-out direction the
+  /// paragraph's; inside a scope both are the scope's.
   void finish() {
     final List<_DeferredFlank>? deferred = _deferred;
     if (deferred == null) {
       return;
     }
     _deferred = null;
-    _awaitingAfter = 0;
+    _waiting = null;
     final int paragraph = paragraphDirection;
-    final int laidOut = laidOutDirection;
+    final int laidOut = env.textDirection == TextDirection.rtl ? -1 : 1;
     for (final _DeferredFlank flank in deferred) {
-      final int before = flank.before != 0 ? flank.before : paragraph;
-      final int after = flank.after != 0 ? flank.after : paragraph;
-      final int direction = before == after ? before : paragraph;
-      if (direction != laidOut) {
+      final int fallback = flank.embedding != 0 ? flank.embedding : paragraph;
+      final int laid = flank.embedding != 0 ? flank.embedding : laidOut;
+      final int before = flank.before != 0 ? flank.before : fallback;
+      final int after = flank.after != 0 ? flank.after : fallback;
+      final int direction = before == after ? before : fallback;
+      if (direction != laid) {
         final int mark = direction < 0 ? 0x200F : 0x200E;
         flank.children
           ..insert(0, tables.insertUnit(mark))
@@ -1590,11 +1816,11 @@ final class _InlineBuildAccumulator {
   }
 
   void _recordBidiText(String text) {
-    if (firstStrongLetter == 0) {
-      firstStrongLetter = _firstStrongLetterIn(text);
+    if (firstStrongLetter == 0 && !_inScope) {
+      firstStrongLetter = firstStrongDirectionIn(text);
     }
-    final List<_DeferredFlank>? deferred = _deferred;
-    if (deferred != null && _awaitingAfter < deferred.length) {
+    final List<_DeferredFlank>? waiting = _waiting;
+    if (waiting != null && waiting.isNotEmpty) {
       final int? after = _leadingContext(text);
       if (after != null) {
         resolveAfter(after);
@@ -1662,50 +1888,47 @@ final class _InlineBuildAccumulator {
 int _resolvedContext(int context, int strongBefore) =>
     context == neutralContextEuropeanNumber ? strongBefore : context;
 
-/// The direction of the first strong letter in [text], or 0.
-int _firstStrongLetterIn(String text) {
-  for (int i = 0; i < text.length; i++) {
-    int cp = text.codeUnitAt(i);
-    if (cp >= 0xD800 && cp <= 0xDBFF && i + 1 < text.length) {
-      final int low = text.codeUnitAt(i + 1);
-      if (low >= 0xDC00 && low <= 0xDFFF) {
-        cp = 0x10000 + ((cp - 0xD800) << 10) + (low - 0xDC00);
-        i++;
-      }
-    }
-    final int direction = firstStrongDirection(cp);
-    if (direction != 0) {
-      return direction;
-    }
-  }
-  return 0;
-}
-
 /// [span], an atom the layout holds as one neutral U+FFFC, flanked so it
 /// lands where GitHub draws it.
 ///
 /// Rule N1 resolves the atom from both neighbours: the context before it
 /// and the context after it, each the direction of the nearest code point
 /// with a neutral context (an Arabic number counting as R, a European number
-/// resolved by rule W7) or the paragraph direction at a line or paragraph
-/// end. When the neighbours agree, the atom takes their direction, and
-/// otherwise the paragraph direction, which is GitHub's `dir="auto"`: the
-/// first strong letter, else the laid-out direction. The atom is flanked
-/// with U+200F or U+200E when that direction opposes the laid-out one. When
-/// the paragraph direction is known to be the laid-out one and the context
-/// before the atom does not oppose it, no flank can follow and the atom is
-/// returned as it is; otherwise it waits for [_InlineBuildAccumulator.finish].
+/// resolved by rule W7) or the fallback at a line, scope or paragraph end.
+/// When the neighbours agree, the atom takes their direction, and otherwise
+/// the fallback: outside every inline direction scope the paragraph
+/// direction, which is GitHub's `dir="auto"` (the first strong letter, else
+/// the laid-out direction), and inside one the scope's direction. The atom
+/// is flanked with U+200F or U+200E when that direction opposes the one it
+/// is laid out in. When the fallback is known to be the laid-out direction
+/// and the context before the atom does not oppose it, no flank can follow
+/// and the atom is returned as it is; otherwise it waits for
+/// [_InlineBuildAccumulator.finish]. Inside a scope that overrides its
+/// content the override sets the atom's direction, and it is never flanked.
 InlineSpan _flankVisibleWidgetSpan(
   WidgetSpan span,
   _InlineBuildAccumulator acc,
 ) {
   final int laidOut = acc.laidOutDirection;
   final int before = acc.contextBefore;
-  final InlineSpan out = acc.firstStrongLetter == laidOut && before != -laidOut
+  final InlineSpan out =
+      acc.overrides ||
+          ((acc.embedding != 0 || acc.firstStrongLetter == laidOut) &&
+              before != -laidOut)
       ? span
       : acc.defer(span, before);
   acc.recordVisibleAtom();
   return out;
+}
+
+/// [child], an inline widget's content, under the [Directionality] of the
+/// innermost inline direction scope [acc] holds open, or as it is outside
+/// every scope, where the ambient direction is already the block's.
+Widget _directedAtomChild(Widget child, _InlineBuildAccumulator acc) {
+  final TextDirection? direction = acc.scopeTextDirection;
+  return direction == null
+      ? child
+      : Directionality(textDirection: direction, child: child);
 }
 
 enum _InlineHtmlStyleTag {
@@ -2153,19 +2376,23 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         resolveHtml: widget.resolveHtml,
         softBreakAsHardBreak: widget.softBreakAsHardBreak,
       ),
+      scopeRoot: widget.nodes,
+      resolveHtml: widget.resolveHtml,
     );
     final TextStyle effectiveStyle = env.resolveTextStyle(widget.baseStyle);
 
-    final List<InlineSpan> spans = _buildInlines(
-      context,
-      widget.nodes,
-      effectiveStyle,
-      parentIndex: null,
-      linkRecognizer: null,
-      isLink: false,
-      recognizerPool: pool,
-      nextRecognizers: nextRecognizers,
-      acc: acc,
+    final List<InlineSpan> spans = acc.closeAllDirectionScopes(
+      _buildInlines(
+        context,
+        widget.nodes,
+        effectiveStyle,
+        parentIndex: null,
+        linkRecognizer: null,
+        isLink: false,
+        recognizerPool: pool,
+        nextRecognizers: nextRecognizers,
+        acc: acc,
+      ),
     );
     acc.finish();
     final List<InlineSpan> effectiveSpans = backLinkRun == null
@@ -2461,6 +2688,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       final TextStyle activeStyle = tagStack?.style ?? style;
       if (node is RawHtmlInlineNode) {
         final RawInlineDirective directive = walker.readRawTag(node.html);
+        acc.openDirectionScopeAt(node, result);
         switch (directive.kind) {
           case RawInlineDirectiveKind.openUnderline:
           case RawInlineDirectiveKind.openStrikethrough:
@@ -2619,6 +2847,9 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           case RawInlineDirectiveKind.none:
             break;
         }
+        // The token at [i] is this one, or the end tag of the widget pair
+        // this one opened, whose content the frame drew.
+        acc.closeDirectionScopesAt(nodes[i] as RawHtmlInlineNode, result);
         continue;
       }
 
@@ -3030,14 +3261,18 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           );
           if (custom is WidgetSpan) {
             acc.hasWidgetSpan = true;
-            final WidgetSpan keyedSpan =
+            final Widget keyedChild =
                 atomKey == null || custom.child.key is MarkdownAtomKey
+                ? custom.child
+                : KeyedSubtree(key: atomKey, child: custom.child);
+            final Widget directedChild = _directedAtomChild(keyedChild, acc);
+            final WidgetSpan keyedSpan = identical(directedChild, custom.child)
                 ? custom
                 : WidgetSpan(
                     alignment: custom.alignment,
                     baseline: custom.baseline,
                     style: custom.style,
-                    child: KeyedSubtree(key: atomKey, child: custom.child),
+                    child: directedChild,
                   );
             return _flankVisibleWidgetSpan(keyedSpan, acc);
           }
@@ -3063,10 +3298,13 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
               alignment: PlaceholderAlignment.baseline,
               baseline: TextBaseline.alphabetic,
               style: style,
-              child: _wrapAtomInLink(
-                builtInMath,
-                isLink: isLink,
-                key: isLink ? atomKey : null,
+              child: _directedAtomChild(
+                _wrapAtomInLink(
+                  builtInMath,
+                  isLink: isLink,
+                  key: isLink ? atomKey : null,
+                ),
+                acc,
               ),
             ),
             acc,
@@ -3109,10 +3347,13 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           WidgetSpan(
             alignment: PlaceholderAlignment.baseline,
             baseline: TextBaseline.alphabetic,
-            child: _wrapAtomInLink(
-              mathChip,
-              isLink: isLink,
-              key: isLink ? atomKey : null,
+            child: _directedAtomChild(
+              _wrapAtomInLink(
+                mathChip,
+                isLink: isLink,
+                key: isLink ? atomKey : null,
+              ),
+              acc,
             ),
           ),
           acc,
@@ -3161,20 +3402,25 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         final _InlineBuildAccumulator childAcc = _InlineBuildAccumulator(
           acc.env,
           walker,
+          scopeRoot: acc.scopeRoot,
+          resolveHtml: acc.resolveHtml,
+          atomDirection: acc.embedding,
         );
-        final List<InlineSpan> kbdChildren = _buildInlines(
-          context,
-          node.children,
-          kbdStyle,
-          parentIndex: index,
-          ownContext: true,
-          inlineHtmlDepth: inlineHtmlDepth,
-          kbdDepth: kbdDepth + 1,
-          linkRecognizer: null,
-          isLink: false,
-          recognizerPool: recognizerPool,
-          nextRecognizers: nextRecognizers,
-          acc: childAcc,
+        final List<InlineSpan> kbdChildren = childAcc.closeAllDirectionScopes(
+          _buildInlines(
+            context,
+            node.children,
+            kbdStyle,
+            parentIndex: index,
+            ownContext: true,
+            inlineHtmlDepth: inlineHtmlDepth,
+            kbdDepth: kbdDepth + 1,
+            linkRecognizer: null,
+            isLink: false,
+            recognizerPool: recognizerPool,
+            nextRecognizers: nextRecognizers,
+            acc: childAcc,
+          ),
         );
         childAcc.finish();
         acc.recordAtomContent(childAcc);
@@ -3230,10 +3476,13 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           WidgetSpan(
             alignment: PlaceholderAlignment.baseline,
             baseline: TextBaseline.alphabetic,
-            child: _wrapAtomInLink(
-              keycap,
-              isLink: isLink,
-              key: isLink ? atomKey : null,
+            child: _directedAtomChild(
+              _wrapAtomInLink(
+                keycap,
+                isLink: isLink,
+                key: isLink ? atomKey : null,
+              ),
+              acc,
             ),
           ),
           acc,
@@ -3454,6 +3703,9 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     final _InlineBuildAccumulator childAcc = _InlineBuildAccumulator(
       acc.env,
       acc.walker,
+      scopeRoot: acc.scopeRoot,
+      resolveHtml: acc.resolveHtml,
+      atomDirection: acc.embedding,
     );
     final ({List<InlineSpan> spans, bool drewContent}) built =
         _buildInlineFrame(
@@ -3471,13 +3723,16 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           nextRecognizers: nextRecognizers,
           acc: childAcc,
         );
+    final List<InlineSpan> labelSpans = childAcc.closeAllDirectionScopes(
+      built.spans,
+    );
     if (!built.drewContent && !childAcc.hasFloatedMedia) {
       if (childAcc.hasWidgetSpan || childAcc.tables.hasPendingControls) {
         if (childAcc.hasWidgetSpan) {
           acc.hasWidgetSpan = true;
         }
         acc.tables.adoptPendingControls(childAcc.tables);
-        return TextSpan(children: built.spans);
+        return TextSpan(children: labelSpans);
       }
       return const TextSpan();
     }
@@ -3487,10 +3742,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     }
     childAcc.finish();
     acc.recordAtomContent(childAcc);
-    final TextSpan labelSpan = TextSpan(
-      style: abbrStyle,
-      children: built.spans,
-    );
+    final TextSpan labelSpan = TextSpan(style: abbrStyle, children: labelSpans);
     final InlineRunTables labelTables = childAcc.tables.resolve(labelSpan);
     final Widget labelWidget =
         labelTables.isEmpty && !labelTables.hasInsertedUnits
@@ -3517,7 +3769,10 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       WidgetSpan(
         alignment: PlaceholderAlignment.baseline,
         baseline: TextBaseline.alphabetic,
-        child: _wrapAtomInLink(semanticAbbr, isLink: isLink),
+        child: _directedAtomChild(
+          _wrapAtomInLink(semanticAbbr, isLink: isLink),
+          acc,
+        ),
       ),
       acc,
     );
@@ -3909,7 +4164,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       alignment: PlaceholderAlignment.baseline,
       baseline: TextBaseline.alphabetic,
       style: const TextStyle(decoration: TextDecoration.none),
-      child: child,
+      child: _directedAtomChild(child, acc),
     );
     if (isLink &&
         _enclosingLink!.onTap != null &&

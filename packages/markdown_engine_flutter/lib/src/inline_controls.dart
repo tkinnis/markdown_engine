@@ -629,24 +629,25 @@ final class InlineRunTablesBuilder {
   }
 
   /// Moves the pending inline controls of [child] into this builder, with
-  /// fresh ordinals, and its marks of code text holding a tab, when an empty
-  /// inline box omits its wrapper widget and returns [child]'s spans directly
-  /// into the parent run.
+  /// fresh ordinals, its marks of code text holding a tab, and its inserted
+  /// units, when an empty inline box omits its wrapper widget and returns
+  /// [child]'s spans directly into the parent run.
   ///
   /// [child] holds no held-back card mark: a card stands for an image, and an
   /// image either draws an inline box, so the box around it is not empty, or
-  /// floats, which keeps the box's wrapper too. [child] holds no inserted
-  /// unit either: its run is adopted before it is finished, and finishing a
-  /// run is what writes the units.
+  /// floats, which keeps the box's wrapper too. Its inserted units are the
+  /// controls of the inline direction scopes it opened and closed; it holds
+  /// no flank mark, since its run is adopted before it is finished, and
+  /// finishing a run is what writes the marks.
   void adoptPendingControls(InlineRunTablesBuilder child) {
     assert(
       child._heldBackCards == null,
       'An inline box holding an image always keeps its wrapper.',
     );
-    assert(
-      child._insertedUnits == null,
-      'A run is adopted before it is finished, so it holds no inserted unit.',
-    );
+    final Set<InlineSpan>? units = child._insertedUnits;
+    if (units != null) {
+      (_insertedUnits ??= Set<InlineSpan>.identity()).addAll(units);
+    }
     final Set<InlineSpan>? tabSpans = child._codeTabSpans;
     if (tabSpans != null) {
       (_codeTabSpans ??= Set<InlineSpan>.identity()).addAll(tabSpans);

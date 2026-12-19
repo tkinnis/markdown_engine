@@ -1099,6 +1099,13 @@ int _contentRoomOf(int tagId) =>
 int htmlModelTagIdOf(String lowerName) =>
     _knownHtmlTagAt(lowerName, 0, lowerName.length)!.index;
 
+/// Whether the element model holds [lowerName], a lowercase name, as
+/// phrasing content ([_phrasingFact]).
+bool isHtmlModelPhrasingTag(String lowerName) {
+  final _HtmlTag? tag = _knownHtmlTagAt(lowerName, 0, lowerName.length);
+  return tag != null && _htmlTagFactsOf(tag.index) & _phrasingFact != 0;
+}
+
 /// The tag ids of the element model's elements whose facts include [fact].
 List<int> _modelTagIdsWith(int fact) => List<int>.unmodifiable(<int>[
   for (final _HtmlTag tag in _HtmlTag.values)

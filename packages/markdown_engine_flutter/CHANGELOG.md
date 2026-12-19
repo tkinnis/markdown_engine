@@ -50,6 +50,7 @@ Lockstep minor release aligned with `markdown_engine` 0.3.0. The public API of 0
 - **Output Differs From 0.2.1**: Each change below is detailed in its own entry here or in the `markdown_engine` 0.3.0 changelog.
   - The views draw the parser changes of `markdown_engine` 0.3.0: a leading `U+FEFF` is ignored before parsing; only `U+0020` and `U+0009` count as whitespace at paragraph tails, table cells, row edges and in indented-code blank lines; a document whose first line is `---` and whose second line is blank has no frontmatter; a numeric character reference to a surrogate code point decodes to `U+FFFD`; and a stream that discards settled blocks notifies twice.
   - Right-to-left text lays out mirrored: block quotes, alerts, lists, definition lists, footnotes, disclosures and unaligned table cells start on the right (Changed).
+  - `<bdi>`, `<bdo>` and an inline element with `dir` isolate their text, in both `resolveHtml` modes, wherever they are kept, except a `<kbd>` with `resolveHtml: false`, whose keycap keeps none of its attributes; inline widgets inside an isolate follow its direction (Changed).
   - `defaultCodeFontFallback` leaves out Courier New, so Arabic in code joins through the platform's own face; on Linux `monospace` resolves through fontconfig (Changed).
   - An ordered list that reaches 10 reserves a marker column sized from its largest number, wider than 0.2.1's fixed column (Changed).
   - Unordered list markers are painted shapes (Changed).

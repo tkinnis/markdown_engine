@@ -650,6 +650,16 @@ class _PreviewState extends State<Preview> {
 
 Ids stay with their blocks across incremental edits and `reconcileBlockIds`; after a fresh parse with no reconciliation, recompute them from the new document.
 
+#### Text direction
+
+An inline direction scope isolates its text, as a browser's user-agent stylesheet does: a `<bdi>` isolates its content in its `dir`, or by its first strong character when it has none; a `<bdo>` isolates its content and overrides every character in it to its `dir`, or to the direction around it when it has none, and with `dir="auto"` to its content's first strong character; any other inline element with a valid `dir` (`ltr`, `rtl` or `auto`, in any ASCII case, nothing around it) isolates its content in that direction. An `auto` scope with no strong character takes the view's direction. The view draws each scope with the Unicode isolate controls (and the override controls for a `<bdo>`), which copy, find, semantics and rendered text leave out.
+
+An inline end tag, a scope's own or any other inline element's, closes the innermost open element of its tag and every element opened after it, at its own position, read in document order across the paragraph's emphasis, links and other inline elements, so `<b><span dir="rtl">p</b> q</span>` ends the isolate at `</b>`; a scope with no end tag closes at the paragraph's end. Text inside a scope does not decide the paragraph's own first-strong direction, and a scope counts as one neutral character to the text around it.
+
+An inline widget inside a scope (an image, an `imageBuilder` or `imageRequestBuilder` widget, an `abbrBuilder` widget, a keycap, inline math) is built under a `Directionality` of the innermost scope's direction, so the widget it returns reads that direction; a builder that reads `Directionality.of` from the paragraph's own `context` reads the block's.
+
+With `resolveHtml: false` the views honour inline scopes in paragraphs, headings, table cells and HTML blocks whatever `htmlTagSet` says (the tag set is ignored in that mode), so `<bdi>` isolates under the default GitHub tag set; a block element's `dir` is not read in that mode, and neither is a `<kbd>`'s, since that mode turns a `<kbd>` start tag into a keycap that keeps none of its attributes (a keycap inside another scope still follows that scope). Under `resolveHtml` an element is a scope wherever the active tag set keeps it: `MarkdownHtmlTagSet.engine` keeps `<bdi>` and `<bdo>`, and the GitHub set removes them with their text kept.
+
 ### 7.2 Theming
 
 | Symbol | Constructors / Key Members | Behavior |
