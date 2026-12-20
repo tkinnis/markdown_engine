@@ -4,12 +4,19 @@
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart'
-    show FlutterError, debugPrint, immutable, listEquals, visibleForTesting;
+    show
+        FlutterError,
+        debugPrint,
+        immutable,
+        listEquals,
+        precisionErrorTolerance,
+        visibleForTesting;
 import 'package:flutter/rendering.dart';
 // ignore: implementation_imports
 import 'package:markdown_engine/src/float_hosts.dart' show MarkdownFloatSide;
 
-import 'fast_text.dart' show RenderHorizontalOverflowBox;
+import 'fast_text.dart'
+    show RenderHorizontalOverflowBox, RenderMarkdownFlowText;
 import 'flow_transparent.dart';
 import 'row_repaint.dart' show RenderMarkdownRowBox;
 
@@ -25,7 +32,19 @@ bool _debugFloatCapLogged = false;
 /// How many rows after a row that hosts a float the top-level flow carries
 /// that float: the blocks of the rows within this reach may receive floats
 /// and are built to lay their lines out beside them.
+///
+/// It also bounds a chain of floats, the rows from a row that hosts a float
+/// and receives none to the last row its floats and those of the hosts after
+/// it reach: the last of the [maxFloatReachRows] rows from a chain's start
+/// contains every float it carries ([endFloatReachAt]), so the row after it
+/// starts below the lowest float, as `clear: both` places a block. It moves
+/// that row down whenever a float reaches past the chain's last row: below a
+/// float taller than that many rows of content, and below the last floats of
+/// any run of more than that many rows that each receive a float, such as
+/// short floats that each reach into the row after them.
 const int maxFloatReachRows = 128;
+
+bool _debugReachCapLogged = false;
 
 /// Whether the top-level [row] may receive floats: it hosts one, or it lies
 /// within [maxFloatReachRows] rows after a row of [hostRows], the ascending
@@ -687,6 +706,201 @@ double floatBottomOf(RenderBox row) {
   }
   return bottom;
 }
+
+/// The row that starts the chain of floats a top-level [row] belongs to,
+/// once it is laid out under [constraints] after the row before it, whose
+/// chain [previousChainStart] started: that chain when [row] receives floats
+/// ([MarkdownFlowConstraints]); [row] itself when it receives none and is
+/// one of [hostRows], the ascending rows that host floats; `null` otherwise.
+///
+/// A chain runs from a row that hosts a float and receives none to the last
+/// row that receives a float from it or from the hosts after it, so a row
+/// laid out from its chain's start receives every float it would in a
+/// layout of the whole document.
+int? topLevelChainStartOf(
+  BoxConstraints constraints, {
+  required List<int> hostRows,
+  required int row,
+  required int? previousChainStart,
+}) {
+  if (constraints is MarkdownFlowConstraints &&
+      !constraints.exclusions.isEmpty) {
+    return previousChainStart ?? row;
+  }
+  return _holdsRow(hostRows, row) ? row : null;
+}
+
+/// Whether [row] is one of [hostRows], the ascending rows that host floats.
+bool rowHostsFloats(List<int> hostRows, int row) => _holdsRow(hostRows, row);
+
+/// Lays a top-level [row] out again as tall as the lowest float it received
+/// or placed when that float reaches below it ([floatBottomOf]), so nothing
+/// it carries reaches the row after it, and returns whether it grew.
+///
+/// The document's last row holds its floats this way, and so does the last
+/// row of a chain's reach ([endFloatReachAt]).
+bool layoutRowAroundFloats(RenderBox row) {
+  final double bottom = floatBottomOf(row);
+  if (bottom <= row.size.height + precisionErrorTolerance) {
+    return false;
+  }
+  final BoxConstraints rowConstraints = row.constraints;
+  final BoxConstraints taller = rowConstraints.copyWith(
+    minHeight: math.min(bottom, rowConstraints.maxHeight),
+  );
+  row.layout(
+    rowConstraints is MarkdownFlowConstraints
+        ? MarkdownFlowConstraints.from(
+            taller,
+            exclusions: rowConstraints.exclusions,
+          )
+        : taller,
+    parentUsesSize: true,
+  );
+  return true;
+}
+
+/// Ends the reach of the chain of floats [chainStart] starts at the top-level
+/// [row] laid out at [index], when it is the chain's last row, the
+/// [maxFloatReachRows]th from its start: the row grows to contain every
+/// float it carries ([layoutRowAroundFloats]), so the row after it starts
+/// below the lowest float and no chain is longer than [maxFloatReachRows]
+/// rows.
+///
+/// In a debug build, the first time the cap moves a row it logs it once.
+void endFloatReachAt(
+  RenderBox row, {
+  required int index,
+  required int? chainStart,
+}) {
+  if (chainStart == null || index - chainStart != maxFloatReachRows - 1) {
+    return;
+  }
+  if (!layoutRowAroundFloats(row)) {
+    return;
+  }
+  assert(() {
+    if (!_debugReachCapLogged) {
+      _debugReachCapLogged = true;
+      debugPrint(
+        'markdown_engine_flutter: a chain of floats reaches '
+        '$maxFloatReachRows rows; its last row contains its floats and the '
+        'rows after it start below them.',
+      );
+    }
+    return true;
+  }());
+}
+
+/// Hit tests the floats a top-level [row] placed at [position], in the row's
+/// coordinates, before anything else in the flow, and returns whether one
+/// was hit.
+///
+/// A float may reach below its row and below every box between the row and
+/// the flow text that draws it, each of which rejects a point outside its
+/// own size, so an ordinary hit test never reaches it there. When a float's
+/// image holds [position], that flow text is hit tested through its
+/// transform to [row], and every box from its parent up to [row] is then
+/// added to [result], as a hit test that reached the float through them
+/// adds them, so the hover and pointer regions around the float's run
+/// receive the point. Nothing is added when no image holds [position] or a
+/// box on the way ignores, absorbs or hides pointers.
+bool hitTestRowFloats(
+  BoxHitTestResult result, {
+  required RenderBox row,
+  required Offset position,
+}) {
+  final RenderBox flow = flowChildOf(row);
+  if (flow is! MarkdownFlowBox ||
+      !_imageHolds((flow as MarkdownFlowBox).placedFloats, position)) {
+    return false;
+  }
+  final RenderMarkdownFlowText? text = _flowTextWithFloatAt(flow, position);
+  if (text == null) {
+    return false;
+  }
+  final List<RenderBox> path = <RenderBox>[];
+  RenderObject? node = text.parent;
+  while (true) {
+    if (node is! RenderBox || _blocksPointers(node)) {
+      return false;
+    }
+    path.add(node);
+    if (identical(node, row)) {
+      break;
+    }
+    node = node.parent;
+  }
+  final bool hit = result.addWithPaintTransform(
+    transform: text.getTransformTo(row),
+    position: position,
+    hitTest: (BoxHitTestResult result, Offset local) =>
+        text.hitTest(result, position: local),
+  );
+  if (!hit) {
+    return false;
+  }
+  for (final RenderBox box in path) {
+    result.addWithPaintTransform(
+      transform: box.getTransformTo(row),
+      position: position,
+      hitTest: (BoxHitTestResult result, Offset local) {
+        result.add(BoxHitTestEntry(box, local));
+        return true;
+      },
+    );
+  }
+  return true;
+}
+
+/// Whether the image of one of [floats] holds [position].
+bool _imageHolds(FloatExclusions floats, Offset position) {
+  for (final FloatExclusion float in floats.floats) {
+    if (float.imageRect.contains(position)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// The flow text at or below [box], a [MarkdownFlowBox] one of whose placed
+/// floats holds [position] (in [box]'s coordinates), that draws that float:
+/// found by following, from container to container, the child whose placed
+/// floats hold the point.
+RenderMarkdownFlowText? _flowTextWithFloatAt(RenderBox box, Offset position) {
+  if (box is RenderMarkdownFlowText) {
+    return box;
+  }
+  RenderMarkdownFlowText? found;
+  box.visitChildren((RenderObject child) {
+    if (found != null || child is! RenderBox) {
+      return;
+    }
+    final RenderBox flow = flowChildOf(child);
+    if (flow is! MarkdownFlowBox) {
+      return;
+    }
+    final Matrix4 transform = Matrix4.identity();
+    box.applyPaintTransform(child, transform);
+    final Offset? offset = MatrixUtils.getAsTranslation(transform);
+    if (offset == null) {
+      return;
+    }
+    final Offset local = position - offset;
+    if (_imageHolds((flow as MarkdownFlowBox).placedFloats, local)) {
+      found = _flowTextWithFloatAt(flow, local);
+    }
+  });
+  return found;
+}
+
+/// Whether [box] keeps pointers from the boxes below it.
+bool _blocksPointers(RenderBox box) => switch (box) {
+  final RenderIgnorePointer ignore => ignore.ignoring,
+  final RenderAbsorbPointer absorb => absorb.absorbing,
+  final RenderOffstage offstage => offstage.offstage,
+  _ => false,
+};
 
 /// The floats whose images the decorations a box paints stay outside: those
 /// its [constraints] carry ([MarkdownFlowConstraints]) united with those the

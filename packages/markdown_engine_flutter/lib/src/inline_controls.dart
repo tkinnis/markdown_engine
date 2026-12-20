@@ -103,7 +103,8 @@ import 'package:flutter/widgets.dart'
         Widget;
 
 import 'controller.dart' show MarkdownController, normalizeMarkdownAnchorKey;
-import 'flow_transparent.dart' show MarkdownFlowTransparent;
+import 'flow_transparent.dart'
+    show MarkdownFlowTransparent, MarkdownOverlayPortalContent;
 import 'shifted_runs.dart' show ShiftedRun;
 import 'text_layout.dart' show MarkdownTextLayout;
 import 'theme.dart' show themeBorderAll;
@@ -2057,19 +2058,36 @@ final class _AbbrTooltipLayerState extends State<_AbbrTooltipLayer> {
     return OverlayPortal.overlayChildLayoutBuilder(
       controller: _portal,
       overlayChildBuilder: _buildTooltip,
-      child: MouseRegion(
-        onEnter: _handleEnter,
-        onHover: _handleHover,
-        onExit: _handleExit,
-        child: Listener(
-          behavior: HitTestBehavior.deferToChild,
-          onPointerDown: _handlePointerDown,
-          child: widget.child,
+      child: _OverlayPortalContent(
+        child: MouseRegion(
+          onEnter: _handleEnter,
+          onHover: _handleHover,
+          onExit: _handleExit,
+          child: Listener(
+            behavior: HitTestBehavior.deferToChild,
+            onPointerDown: _handlePointerDown,
+            child: widget.child,
+          ),
         ),
       ),
     );
   }
 }
+
+/// The child of the abbreviation layer's [OverlayPortal]: a proxy that names
+/// the portal's own render object, a layout surrogate that lays its child
+/// out as a proxy does, transparent to floats ([MarkdownOverlayPortalContent]),
+/// so a paragraph under the layer receives the floats of its container.
+final class _OverlayPortalContent extends SingleChildRenderObjectWidget {
+  const _OverlayPortalContent({super.child});
+
+  @override
+  RenderProxyBox createRenderObject(BuildContext context) =>
+      _RenderOverlayPortalContent();
+}
+
+final class _RenderOverlayPortalContent extends RenderProxyBox
+    implements MarkdownFlowTransparent, MarkdownOverlayPortalContent {}
 
 /// Places the abbreviation tooltip under its range, or above it when it does
 /// not fit below, centred on the range and kept inside the overlay.

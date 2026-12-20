@@ -495,23 +495,22 @@ void main() {
       },
     );
 
-    // Skipped: a document whose only block is a paragraph holding only a
-    // float has no extent until the document's last row contains its
-    // floats, and a float below its paragraph's box is hit only once hit
-    // testing tests the floats first; until then nothing in it is painted,
-    // hit or read.
+    // A document whose only block is a paragraph holding only a float: its
+    // last row contains the float, and the float, below its paragraph's
+    // box, is hit before the rows, through the hover region around its run.
+    // The image's attributes size the float before the image decodes.
+    // Mutation: hit test the float's image box alone, without the boxes
+    // between it and its row.
     testWidgets(
       'gives an abbr around the only float of a document its title and its '
       'hover',
       (WidgetTester tester) async {
         final SemanticsHandle semantics = tester.ensureSemantics();
+        const String image =
+            '<img src="$_png" width="40" height="40" align="left">';
         for (final (String source, String title) in <(String, String)>[
-          ('<abbr title="T"><img src="$_png" align="left"></abbr>\n', 'T'),
-          (
-            '<abbr title="Outer"><sup><img src="$_png" align="left"></sup>'
-                '</abbr>\n',
-            'Outer',
-          ),
+          ('<abbr title="T">$image</abbr>\n', 'T'),
+          ('<abbr title="Outer"><sup>$image</sup></abbr>\n', 'Outer'),
         ]) {
           await _pumpMarkdown(
             tester,
@@ -537,7 +536,6 @@ void main() {
         }
         semantics.dispose();
       },
-      skip: true,
     );
   });
 }

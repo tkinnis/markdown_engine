@@ -25,9 +25,15 @@ import 'fast_text.dart';
 import 'find_text.dart' show findDrawingOf;
 import 'float_flow.dart'
     show
-        MarkdownFlowConstraints,
-        floatBottomOf,
+        MarkdownFlowBox,
+        endFloatReachAt,
+        flowChildOf,
+        hitTestRowFloats,
+        layoutRowAroundFloats,
+        maxFloatReachRows,
+        rowHostsFloats,
         rowMayReceiveFloats,
+        topLevelChainStartOf,
         topLevelRowConstraints;
 import 'render_options.dart';
 import 'row_repaint.dart';
@@ -1571,16 +1577,19 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     final VisibleBlocks visible = _resolvedVisibleBlocks();
     // The rows that host floats, in row space; none while a stream is live,
     // whose rows are the stream's slots.
-    final List<int> floatHostRows =
+    final MarkdownRowTable? floatTable =
         streamLive || !widget.document.options.resolveHtml
-        ? const <int>[]
+        ? null
         : (rows ??
-                  rowTableOf(
-                    blocks,
-                    fallbackOptions: widget.document.options,
-                    virtualizeContainerItems: _virtualizesRows,
-                  ))
-              .floatHostRows;
+              rowTableOf(
+                blocks,
+                fallbackOptions: widget.document.options,
+                virtualizeContainerItems: _virtualizesRows,
+              ));
+    final List<int> floatHostRows = floatTable?.floatHostRows ?? const <int>[];
+    final _FloatChainRows? floatChainRows = floatHostRows.isEmpty
+        ? null
+        : _FloatChainRows(floatTable!, renderContext);
 
     Widget? buildBlock(BuildContext itemContext, int index) {
       final MarkdownBlockNode block = blocks[index];
@@ -2010,6 +2019,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       extentCache: _extentCache,
       cacheGeneration: _extentCache.generation,
       floatHostRows: floatHostRows,
+      floatChainRows: floatChainRows,
       onScrollExtentIncreased:
           _standaloneStreamEndFollower?.scheduleFollowFromLayout,
       delegate: delegate,
@@ -2460,6 +2470,7 @@ final class _MarkdownSliverList extends SliverList {
     required this.extentCache,
     required this.cacheGeneration,
     required this.floatHostRows,
+    required this.floatChainRows,
     this.onScrollExtentIncreased,
   });
 
@@ -2470,6 +2481,9 @@ final class _MarkdownSliverList extends SliverList {
   /// The ascending rows that host floats.
   final List<int> floatHostRows;
 
+  /// The rows the float chains read, or `null` while no row hosts a float.
+  final _FloatChainRows? floatChainRows;
+
   @override
   SliverMultiBoxAdaptorElement createElement() =>
       _MarkdownSliverListElement(this);
@@ -2477,11 +2491,13 @@ final class _MarkdownSliverList extends SliverList {
   @override
   _RenderMarkdownSliverList createRenderObject(BuildContext context) {
     return _RenderMarkdownSliverList(
-      extentCache,
-      cacheGeneration,
-      onScrollExtentIncreased,
-      childManager: context as SliverMultiBoxAdaptorElement,
-    )..floatHostRows = floatHostRows;
+        extentCache,
+        cacheGeneration,
+        onScrollExtentIncreased,
+        childManager: context as SliverMultiBoxAdaptorElement,
+      )
+      ..floatHostRows = floatHostRows
+      ..floatChainRows = floatChainRows;
   }
 
   @override
@@ -2495,7 +2511,8 @@ final class _MarkdownSliverList extends SliverList {
         cacheGeneration,
         onScrollExtentIncreased: onScrollExtentIncreased,
       )
-      ..floatHostRows = floatHostRows;
+      ..floatHostRows = floatHostRows
+      ..floatChainRows = floatChainRows;
   }
 
   @override
@@ -2557,11 +2574,152 @@ final class _MarkdownSliverListElement extends SliverMultiBoxAdaptorElement {
   }
 }
 
+int _debugChainRowsMaterialized = 0;
+int _debugLongestChainMaterialization = 0;
+int _debugChainSearches = 0;
+
+/// The rows a document sliver laid out above an inserted leading row, from
+/// the start of the chain of floats that reaches it, in assert-enabled
+/// builds since the last [debugResetFloatChainCounters].
+@visibleForTesting
+int get debugFloatChainRowsMaterialized => _debugChainRowsMaterialized;
+
+/// The most rows one leading insert of a document sliver materialized for
+/// its chain of floats, in assert-enabled builds since the last
+/// [debugResetFloatChainCounters].
+@visibleForTesting
+int get debugFloatChainLongestMaterialization =>
+    _debugLongestChainMaterialization;
+
+/// The searches for a chain of floats reaching an inserted leading row, in
+/// assert-enabled builds since the last [debugResetFloatChainCounters].
+@visibleForTesting
+int get debugFloatChainSearches => _debugChainSearches;
+
+/// Resets the float chain counters to `0`.
+@visibleForTesting
+void debugResetFloatChainCounters() {
+  _debugChainRowsMaterialized = 0;
+  _debugLongestChainMaterialization = 0;
+  _debugChainSearches = 0;
+}
+
+/// What the float chains of a document sliver read of its rows: the rows
+/// that host floats, the key of each host's chain record (the id of the
+/// block its row builds, an item's for an item row), and the content of each
+/// row a record compares.
+final class _FloatChainRows {
+  _FloatChainRows(this._table, this.context);
+
+  final MarkdownRowTable _table;
+
+  /// The render context the rows are built in; a record made under another
+  /// one is dropped.
+  final MarkdownBlockRenderContext context;
+
+  int get rowCount => _table.rowCount;
+
+  String keyOf(int row) => _table.rows[row].path.last.blockId;
+
+  /// The content of [row]: the content identity of the one block it builds,
+  /// or those of every block it builds.
+  Object identityOf(int row) {
+    final List<MarkdownBlockNode> blocks = _table.rows[row].blocks;
+    return blocks.length == 1
+        ? blocks.first.contentIdentity
+        : _RowContent(<Object>[
+            for (final MarkdownBlockNode block in blocks) block.contentIdentity,
+          ]);
+  }
+
+  /// Whether the identity of [row]'s content is [identity].
+  bool holds(int row, Object identity) {
+    final Object current = identityOf(row);
+    return identical(current, identity) ||
+        (current is _RowContent &&
+            identity is _RowContent &&
+            current.same(identity));
+  }
+
+  /// Whether the chain records made over [previous] may be kept: the rows
+  /// are built in the same render context.
+  bool keepsRecordsOf(_FloatChainRows previous) => context == previous.context;
+
+  /// Whether the block [key] names still has a row.
+  bool hasRow(String key) => _table.rowOfId(key) != null;
+}
+
+/// The content identities of the blocks one row builds.
+final class _RowContent {
+  _RowContent(this.identities);
+
+  final List<Object> identities;
+
+  bool same(_RowContent other) {
+    if (other.identities.length != identities.length) {
+      return false;
+    }
+    for (int i = 0; i < identities.length; i++) {
+      if (!identical(other.identities[i], identities[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+}
+
+/// A chain of floats as it was last laid out: the content of each of its
+/// rows, from its start to the last row a float of it reaches, and the
+/// width it was laid out at.
+final class _FloatChain {
+  _FloatChain(this.rows, this.width);
+
+  final List<Object> rows;
+  final double width;
+}
+
+/// A host's record: its chain, and how far the host lies after the chain's
+/// start, so the record holds while rows above it come and go.
+final class _FloatChainRecord {
+  _FloatChainRecord(this.chain, this.hostOffset);
+
+  final _FloatChain chain;
+  final int hostOffset;
+}
+
+/// The parent data of a document sliver's row: the chain of floats the row
+/// belongs to.
+final class _MarkdownRowParentData extends SliverMultiBoxAdaptorParentData {
+  /// The row that starts the chain of floats this row belongs to, set when
+  /// the row is laid out in the top-level flow after the row before it
+  /// ([topLevelChainStartOf]); `null` outside chains.
+  int? floatChainStart;
+}
+
 /// [RenderSliverList] subclass that batches leading-child scroll-offset
 /// corrections when `scrollOffset < precisionErrorTolerance` (for example under
 /// fast upward ballistic flings) so [RenderViewport] never exceeds
 /// `maxLayoutCycles`, and records measured child extents into
 /// [_MarkdownSliverExtentCache].
+///
+/// **Float chains.** A row receives the floats of the rows above it through
+/// the top-level flow, laid out forward ([topLevelRowConstraints]). Every
+/// row of a layout is laid out forward from the first child, which starts a
+/// chain or lies outside one:
+///
+/// * a row inserted above the first child inside the reach of a chain that
+///   starts above it is inserted with every row from the chain's start,
+///   found through the chain records of the hosts within
+///   [maxFloatReachRows] rows above it, and those rows are laid out forward
+///   ([_insertLeadingRows]);
+/// * garbage collection removes the rows above the cache region only up to
+///   the start of the chain of the first row it keeps, so a chain leaves as
+///   a whole;
+/// * a row kept above the cache region for its chain is painted, and
+///   reported by [paintsChild] (so it is in the semantics tree), while its
+///   floats reach the paint region ([_rowPaintsInto]);
+/// * hit testing tests the floats of the host rows first
+///   ([hitTestRowFloats]).
 final class _RenderMarkdownSliverList extends RenderSliverList {
   _RenderMarkdownSliverList(
     this._extentCache,
@@ -2590,6 +2748,457 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
     }
     _floatHostRows = value;
     markNeedsLayout();
+  }
+
+  /// The rows the float chains read, or `null` while no row hosts a float.
+  _FloatChainRows? get floatChainRows => _floatChainRows;
+  _FloatChainRows? _floatChainRows;
+  set floatChainRows(_FloatChainRows? value) {
+    final _FloatChainRows? previous = _floatChainRows;
+    if (identical(value, previous)) {
+      return;
+    }
+    _floatChainRows = value;
+    if (_chainRecords.isEmpty) {
+      return;
+    }
+    if (value == null || previous == null || !value.keepsRecordsOf(previous)) {
+      _chainRecords.clear();
+    } else {
+      _chainRecords.removeWhere(
+        (String key, _FloatChainRecord _) => !value.hasRow(key),
+      );
+    }
+  }
+
+  /// Each host's chain record, by the key of its row.
+  final Map<String, _FloatChainRecord> _chainRecords =
+      <String, _FloatChainRecord>{};
+
+  @override
+  void setupParentData(RenderObject child) {
+    if (child.parentData is! _MarkdownRowParentData) {
+      child.parentData = _MarkdownRowParentData();
+    }
+  }
+
+  static int? _chainStartOf(RenderBox row) =>
+      (row.parentData! as _MarkdownRowParentData).floatChainStart;
+
+  /// Records the chain of floats of [row], laid out at [index] after
+  /// [previous] (`null` for the first row of a layout), and ends the chain's
+  /// reach at it when it is the chain's last row ([endFloatReachAt]); a
+  /// chain the row does not continue ends at the row before it, and is
+  /// recorded for its hosts.
+  void _settleRow(RenderBox row, int index, RenderBox? previous) {
+    final int? previousStart = previous == null
+        ? null
+        : _chainStartOf(previous);
+    final int? start = topLevelChainStartOf(
+      row.constraints,
+      hostRows: _floatHostRows,
+      row: index,
+      previousChainStart: previousStart,
+    );
+    (row.parentData! as _MarkdownRowParentData).floatChainStart = start;
+    if (previousStart != null && start != previousStart) {
+      _recordChain(previousStart, index - 1);
+    }
+    endFloatReachAt(row, index: index, chainStart: start);
+  }
+
+  /// The index of the first of the ascending [_floatHostRows] at or after
+  /// [row].
+  int _firstHostAtOrAfter(int row) {
+    final List<int> hosts = _floatHostRows;
+    int low = 0;
+    int high = hosts.length;
+    while (low < high) {
+      final int mid = (low + high) >> 1;
+      if (hosts[mid] < row) {
+        low = mid + 1;
+      } else {
+        high = mid;
+      }
+    }
+    return low;
+  }
+
+  /// Whether [chain] holds for the rows from [start]: the rows exist, hold
+  /// the content they held, and are as wide.
+  bool _chainHolds(_FloatChain chain, int start) {
+    final _FloatChainRows? rows = _floatChainRows;
+    if (rows == null ||
+        start < 0 ||
+        start + chain.rows.length > rows.rowCount ||
+        chain.width != constraints.crossAxisExtent) {
+      return false;
+    }
+    for (int i = 0; i < chain.rows.length; i++) {
+      if (!rows.holds(start + i, chain.rows[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Records the chain from [start] to [end] for each of its hosts, unless
+  /// the first host's record already holds it.
+  void _recordChain(int start, int end) {
+    final _FloatChainRows? rows = _floatChainRows;
+    if (rows == null || end < start) {
+      return;
+    }
+    final List<int> hosts = _floatHostRows;
+    int i = _firstHostAtOrAfter(start);
+    if (i >= hosts.length || hosts[i] > end) {
+      return;
+    }
+    final _FloatChainRecord? known = _chainRecords[rows.keyOf(hosts[i])];
+    if (known != null &&
+        known.hostOffset == hosts[i] - start &&
+        known.chain.rows.length == end - start + 1 &&
+        _chainHolds(known.chain, start)) {
+      return;
+    }
+    final _FloatChain chain = _FloatChain(<Object>[
+      for (int row = start; row <= end; row++) rows.identityOf(row),
+    ], constraints.crossAxisExtent);
+    for (; i < hosts.length && hosts[i] <= end; i++) {
+      _chainRecords[rows.keyOf(hosts[i])] = _FloatChainRecord(
+        chain,
+        hosts[i] - start,
+      );
+    }
+  }
+
+  /// The start of the chain of floats that reaches [row], a row about to be
+  /// inserted above the first child, or `null` when none does: the earliest
+  /// host within [maxFloatReachRows] rows above [row] whose record holds and
+  /// reaches [row] gives its chain's start, and the earliest one with no
+  /// record that holds gives itself.
+  int? _chainStartAbove(int row) {
+    assert(() {
+      _debugChainSearches++;
+      return true;
+    }());
+    final List<int> hosts = _floatHostRows;
+    final _FloatChainRows? rows = _floatChainRows;
+    _FloatChain? checked;
+    bool holds = false;
+    for (
+      int i = _firstHostAtOrAfter(row - maxFloatReachRows);
+      i < hosts.length && hosts[i] < row;
+      i++
+    ) {
+      final int host = hosts[i];
+      final _FloatChainRecord? record = rows == null
+          ? null
+          : _chainRecords[rows.keyOf(host)];
+      if (record == null) {
+        return host;
+      }
+      final int start = host - record.hostOffset;
+      if (!identical(record.chain, checked)) {
+        checked = record.chain;
+        holds = _chainHolds(record.chain, start);
+      }
+      if (!holds) {
+        return host;
+      }
+      if (start + record.chain.rows.length > row) {
+        return start;
+      }
+    }
+    return null;
+  }
+
+  /// Inserts the row before the first child as a leading child, laid out,
+  /// and returns the new first child and the extent of the rows inserted, or
+  /// `null` and `0` when no row was.
+  ///
+  /// While a row hosts a float, a row inside the reach of a chain that
+  /// starts above it ([_chainStartAbove]) is inserted with every row from
+  /// the chain's start, at most [maxFloatReachRows] rows, and those rows are
+  /// laid out forward from the start, each after the one before it, so each
+  /// receives the floats it receives in a forward layout. The rows inserted
+  /// are given layout offsets back from the old first child's.
+  (RenderBox?, double) _insertLeadingRows(BoxConstraints plain) {
+    final RenderBox oldFirst = firstChild!;
+    final int row = indexOf(oldFirst) - 1;
+    final int? start = _floatHostRows.isEmpty ? null : _chainStartAbove(row);
+    if (start == null) {
+      final RenderBox? inserted = insertAndLayoutLeadingChild(
+        _rowConstraints(plain, row, null),
+        parentUsesSize: true,
+      );
+      return (inserted, inserted == null ? 0.0 : paintExtentOf(inserted));
+    }
+    for (int index = row; index >= start; index--) {
+      if (insertAndLayoutLeadingChild(
+            _rowConstraints(plain, index, null),
+            parentUsesSize: true,
+          ) ==
+          null) {
+        break;
+      }
+    }
+    if (identical(firstChild, oldFirst)) {
+      return (null, 0.0);
+    }
+    assert(() {
+      final int materialized = row - indexOf(firstChild!);
+      _debugChainRowsMaterialized += materialized;
+      _debugLongestChainMaterialization = math.max(
+        _debugLongestChainMaterialization,
+        materialized,
+      );
+      return true;
+    }());
+    double extent = 0.0;
+    RenderBox? previous;
+    for (
+      RenderBox? child = firstChild;
+      !identical(child, oldFirst);
+      child = childAfter(child)
+    ) {
+      final int index = indexOf(child!);
+      if (previous != null) {
+        child.layout(
+          _rowConstraints(plain, index, previous),
+          parentUsesSize: true,
+        );
+      }
+      _settleRow(child, index, previous);
+      extent += paintExtentOf(child);
+      previous = child;
+    }
+    double offset = childScrollOffset(oldFirst)!;
+    for (
+      RenderBox? child = childBefore(oldFirst);
+      child != null;
+      child = childBefore(child)
+    ) {
+      offset -= paintExtentOf(child);
+      (child.parentData! as SliverMultiBoxAdaptorParentData).layoutOffset = math
+          .max(0.0, offset);
+    }
+    return (firstChild, extent);
+  }
+
+  /// How many of the first [garbage] children garbage collection removes so
+  /// that a chain of floats leaves only as a whole: those above the start of
+  /// the chain of the first child it keeps.
+  int _leadingGarbageByChain(int garbage) {
+    if (garbage == 0 || _floatHostRows.isEmpty) {
+      return garbage;
+    }
+    RenderBox? kept = firstChild;
+    for (int i = 0; i < garbage && kept != null; i++) {
+      kept = childAfter(kept);
+    }
+    final int? start = kept == null ? null : _chainStartOf(kept);
+    if (start == null) {
+      return garbage;
+    }
+    return math.min(garbage, math.max(0, start - indexOf(firstChild!)));
+  }
+
+  /// Whether [row], from its layout offset to the lower of its own bottom
+  /// and the lowest float it placed, crosses the scroll offsets from [from]
+  /// to [to].
+  ///
+  /// Paint, [paintsChild] and the semantics visit read it, so a host above
+  /// the viewport whose float reaches into it is painted with that float.
+  bool _rowPaintsInto(RenderBox row, double from, double to) {
+    final double? start = childScrollOffset(row);
+    if (start == null || !row.hasSize) {
+      return false;
+    }
+    double end = start + paintExtentOf(row);
+    if (end <= from && _floatHostRows.isNotEmpty) {
+      final RenderBox flow = flowChildOf(row);
+      if (flow is MarkdownFlowBox) {
+        end = math.max(
+          end,
+          start + (flow as MarkdownFlowBox).placedFloats.bottom,
+        );
+      }
+    }
+    return start < to && end > from;
+  }
+
+  /// Whether [row] lies above the cache region, kept only for its chain of
+  /// floats.
+  bool _keptForChain(RenderBox row) {
+    final double? start = childScrollOffset(row);
+    return start != null &&
+        row.hasSize &&
+        start + paintExtentOf(row) <
+            constraints.scrollOffset + constraints.cacheOrigin;
+  }
+
+  /// A row kept above the cache region for its chain of floats is painted,
+  /// and reported here, while its floats reach the paint region; every other
+  /// row as the list reports it.
+  @override
+  bool paintsChild(RenderBox child) {
+    final bool mounted = super.paintsChild(child);
+    if (!mounted || _floatHostRows.isEmpty || geometry == null) {
+      return mounted;
+    }
+    return !_keptForChain(child) ||
+        _rowPaintsInto(
+          child,
+          constraints.scrollOffset,
+          constraints.scrollOffset + constraints.remainingPaintExtent,
+        );
+  }
+
+  /// For a row kept above the cache region for its chain of floats, a clip
+  /// that holds the row's box and its floats, so the row's semantics node is
+  /// kept (hidden, outside the paint region) with the nodes of the float
+  /// images that reach into the paint region; for every other row, the
+  /// viewport's clip.
+  @override
+  Rect? describeSemanticsClip(RenderObject? child) {
+    if (child is! RenderBox ||
+        _floatHostRows.isEmpty ||
+        geometry == null ||
+        !_keptForChain(child) ||
+        !paintsChild(child)) {
+      return super.describeSemanticsClip(child);
+    }
+    final RenderBox flow = flowChildOf(child);
+    final double floats = flow is MarkdownFlowBox
+        ? (flow as MarkdownFlowBox).placedFloats.bottom
+        : 0.0;
+    final Matrix4 transform = Matrix4.identity();
+    applyPaintTransform(child, transform);
+    return MatrixUtils.transformRect(
+      transform,
+      Offset.zero & Size(child.size.width, math.max(child.size.height, floats)),
+    );
+  }
+
+  @override
+  void visitChildrenForSemantics(RenderObjectVisitor visitor) {
+    if (_floatHostRows.isEmpty) {
+      super.visitChildrenForSemantics(visitor);
+      return;
+    }
+    super.visitChildrenForSemantics((RenderObject child) {
+      if (child is! RenderBox || paintsChild(child)) {
+        visitor(child);
+      }
+    });
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    if (_floatHostRows.isEmpty || firstChild == null) {
+      super.paint(context, offset);
+      return;
+    }
+    final Offset mainAxisUnit, crossAxisUnit, originOffset;
+    final bool addExtent;
+    switch (applyGrowthDirectionToAxisDirection(
+      constraints.axisDirection,
+      constraints.growthDirection,
+    )) {
+      case AxisDirection.up:
+        mainAxisUnit = const Offset(0.0, -1.0);
+        crossAxisUnit = const Offset(1.0, 0.0);
+        originOffset = offset + Offset(0.0, geometry!.paintExtent);
+        addExtent = true;
+      case AxisDirection.right:
+        mainAxisUnit = const Offset(1.0, 0.0);
+        crossAxisUnit = const Offset(0.0, 1.0);
+        originOffset = offset;
+        addExtent = false;
+      case AxisDirection.down:
+        mainAxisUnit = const Offset(0.0, 1.0);
+        crossAxisUnit = const Offset(1.0, 0.0);
+        originOffset = offset;
+        addExtent = false;
+      case AxisDirection.left:
+        mainAxisUnit = const Offset(-1.0, 0.0);
+        crossAxisUnit = const Offset(0.0, 1.0);
+        originOffset = offset + Offset(geometry!.paintExtent, 0.0);
+        addExtent = true;
+    }
+    final double from = constraints.scrollOffset;
+    final double to = from + constraints.remainingPaintExtent;
+    for (
+      RenderBox? child = firstChild;
+      child != null;
+      child = childAfter(child)
+    ) {
+      if (!_rowPaintsInto(child, from, to)) {
+        continue;
+      }
+      final double mainAxisDelta = childMainAxisPosition(child);
+      final double crossAxisDelta = childCrossAxisPosition(child);
+      Offset childOffset = Offset(
+        originOffset.dx +
+            mainAxisUnit.dx * mainAxisDelta +
+            crossAxisUnit.dx * crossAxisDelta,
+        originOffset.dy +
+            mainAxisUnit.dy * mainAxisDelta +
+            crossAxisUnit.dy * crossAxisDelta,
+      );
+      if (addExtent) {
+        childOffset += mainAxisUnit * paintExtentOf(child);
+      }
+      context.paintChild(child, childOffset);
+    }
+  }
+
+  /// Hit tests the floats of the host rows the sliver paints first
+  /// ([hitTestRowFloats]), in a list that grows downward, then the rows.
+  @override
+  bool hitTestChildren(
+    SliverHitTestResult result, {
+    required double mainAxisPosition,
+    required double crossAxisPosition,
+  }) {
+    if (_floatHostRows.isNotEmpty &&
+        applyGrowthDirectionToAxisDirection(
+              constraints.axisDirection,
+              constraints.growthDirection,
+            ) ==
+            AxisDirection.down) {
+      final BoxHitTestResult boxResult = BoxHitTestResult.wrap(result);
+      for (
+        RenderBox? child = lastChild;
+        child != null;
+        child = childBefore(child)
+      ) {
+        if (!rowHostsFloats(_floatHostRows, indexOf(child)) ||
+            !paintsChild(child)) {
+          continue;
+        }
+        final RenderBox row = child;
+        final Offset paintOffset = Offset(
+          childCrossAxisPosition(row),
+          childMainAxisPosition(row),
+        );
+        final Offset position =
+            Offset(crossAxisPosition, mainAxisPosition) - paintOffset;
+        if (boxResult.addWithOutOfBandPosition(
+          paintOffset: paintOffset,
+          hitTest: (BoxHitTestResult result) =>
+              hitTestRowFloats(result, row: row, position: position),
+        )) {
+          return true;
+        }
+      }
+    }
+    return super.hitTestChildren(
+      result,
+      mainAxisPosition: mainAxisPosition,
+      crossAxisPosition: crossAxisPosition,
+    );
   }
 
   /// The constraints of row [index], laid out forward after [previous], or
@@ -2777,10 +3386,10 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
       earliestScrollOffset > scrollOffset;
       earliestScrollOffset = childScrollOffset(earliestUsefulChild)!
     ) {
-      earliestUsefulChild = insertAndLayoutLeadingChild(
-        _rowConstraints(childConstraints, indexOf(firstChild!) - 1, null),
-        parentUsesSize: true,
+      final (RenderBox? inserted, double insertedExtent) = _insertLeadingRows(
+        childConstraints,
       );
+      earliestUsefulChild = inserted;
       if (earliestUsefulChild == null) {
         final SliverMultiBoxAdaptorParentData childParentData =
             firstChild!.parentData! as SliverMultiBoxAdaptorParentData;
@@ -2803,7 +3412,7 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
       }
 
       final double firstChildScrollOffset =
-          earliestScrollOffset - paintExtentOf(firstChild!);
+          earliestScrollOffset - insertedExtent;
       if (firstChildScrollOffset < -precisionErrorTolerance) {
         final SliverMultiBoxAdaptorParentData childParentData =
             firstChild!.parentData! as SliverMultiBoxAdaptorParentData;
@@ -2847,16 +3456,15 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
       }
       while (indexOf(firstChild!) > 0) {
         final double earliestScrollOffset = childScrollOffset(firstChild!)!;
-        final RenderBox? leading = insertAndLayoutLeadingChild(
-          _rowConstraints(childConstraints, indexOf(firstChild!) - 1, null),
-          parentUsesSize: true,
+        final (RenderBox? leading, double leadingExtent) = _insertLeadingRows(
+          childConstraints,
         );
         if (leading == null) {
           break;
         }
         earliestUsefulChild = leading;
         final double firstChildScrollOffset =
-            earliestScrollOffset - paintExtentOf(firstChild!);
+            earliestScrollOffset - leadingExtent;
         final SliverMultiBoxAdaptorParentData childParentData =
             firstChild!.parentData! as SliverMultiBoxAdaptorParentData;
         if (firstChildScrollOffset < -precisionErrorTolerance) {
@@ -2895,6 +3503,13 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
       trailingChildWithLayout = earliestUsefulChild;
     }
     trailingChildWithLayout ??= firstChild;
+    if (_floatHostRows.isNotEmpty) {
+      // Every row is laid out forward from the first, which starts a chain
+      // of floats or lies outside one, so each receives the floats of the
+      // rows above it and joins their chain.
+      _settleRow(earliestUsefulChild!, indexOf(earliestUsefulChild), null);
+      trailingChildWithLayout = earliestUsefulChild;
+    }
 
     bool inLayoutRange = true;
     RenderBox? child = earliestUsefulChild;
@@ -2931,6 +3546,9 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
         } else {
           child!.layout(rowConstraints, parentUsesSize: true);
         }
+        if (_floatHostRows.isNotEmpty) {
+          _settleRow(child!, index, previous);
+        }
         trailingChildWithLayout = child;
       }
       assert(child != null);
@@ -2966,24 +3584,14 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
       }
     }
     if (reachedEnd && _floatHostRows.isNotEmpty) {
-      // The document holds its floats: its last row extends to the lowest
-      // float bottom.
+      // The chain the last row belongs to ends with the document, which
+      // holds its floats: its last row extends to the lowest float bottom.
       final RenderBox last = lastChild!;
-      final double bottom = floatBottomOf(last);
-      if (bottom > paintExtentOf(last) + precisionErrorTolerance) {
-        final BoxConstraints rowConstraints = last.constraints;
-        final BoxConstraints taller = rowConstraints.copyWith(
-          minHeight: math.min(bottom, rowConstraints.maxHeight),
-        );
-        last.layout(
-          rowConstraints is MarkdownFlowConstraints
-              ? MarkdownFlowConstraints.from(
-                  taller,
-                  exclusions: rowConstraints.exclusions,
-                )
-              : taller,
-          parentUsesSize: true,
-        );
+      final int? open = _chainStartOf(last);
+      if (open != null) {
+        _recordChain(open, indexOf(last));
+      }
+      if (layoutRowAroundFloats(last)) {
         endScrollOffset = childScrollOffset(last)! + paintExtentOf(last);
       }
     }
@@ -2996,7 +3604,7 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
       }
     }
 
-    collectGarbage(leadingGarbage, trailingGarbage);
+    collectGarbage(_leadingGarbageByChain(leadingGarbage), trailingGarbage);
     _recordMeasuredExtents();
 
     assert(debugAssertChildListIsNonEmptyAndContiguous());

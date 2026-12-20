@@ -651,8 +651,9 @@ final class RenderFirstChildBaselineColumn extends RenderFlex
   }
 
   /// Lays the column's rows out as a document's top-level flow: each row
-  /// under [topLevelRowConstraints] after the row before it, the column as
-  /// tall as its rows or its lowest float, whichever is lower.
+  /// under [topLevelRowConstraints] after the row before it, the last row of
+  /// a chain's reach containing its floats ([endFloatReachAt]), the column
+  /// as tall as its rows or its lowest float, whichever is lower.
   Size _layoutTopLevelRows(BoxConstraints constraints) {
     final double width = constraints.maxWidth;
     final BoxConstraints plain = BoxConstraints.tightFor(width: width);
@@ -660,17 +661,23 @@ final class RenderFirstChildBaselineColumn extends RenderFlex
     double lowest = 0.0;
     int row = 0;
     RenderBox? previous;
+    int? chainStart;
     for (RenderBox? child = firstChild; child != null; row++) {
       final FlexParentData data = child.parentData! as FlexParentData;
-      child.layout(
-        topLevelRowConstraints(
-          plain,
-          hostRows: _floatHostRows,
-          row: row,
-          previous: previous,
-        ),
-        parentUsesSize: true,
+      final BoxConstraints rowConstraints = topLevelRowConstraints(
+        plain,
+        hostRows: _floatHostRows,
+        row: row,
+        previous: previous,
       );
+      child.layout(rowConstraints, parentUsesSize: true);
+      chainStart = topLevelChainStartOf(
+        rowConstraints,
+        hostRows: _floatHostRows,
+        row: row,
+        previousChainStart: chainStart,
+      );
+      endFloatReachAt(child, index: row, chainStart: chainStart);
       data.offset = Offset(0.0, y);
       final double bottom = floatBottomOf(child);
       if (bottom.isFinite) {
@@ -684,6 +691,32 @@ final class RenderFirstChildBaselineColumn extends RenderFlex
       }
     }
     return constraints.constrain(Size(width, math.max(y, lowest)));
+  }
+
+  /// For a column of a document's top-level rows, hit tests the floats of
+  /// the rows that host them first ([hitTestRowFloats]): a float reaches
+  /// below its own row, into rows hit tested before it.
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
+    if (_floatHostRows.isNotEmpty) {
+      int row = 0;
+      for (RenderBox? child = firstChild; child != null; row++) {
+        final FlexParentData data = child.parentData! as FlexParentData;
+        if (rowHostsFloats(_floatHostRows, row)) {
+          final RenderBox host = child;
+          if (result.addWithPaintOffset(
+            offset: data.offset,
+            position: position,
+            hitTest: (BoxHitTestResult result, Offset local) =>
+                hitTestRowFloats(result, row: host, position: local),
+          )) {
+            return true;
+          }
+        }
+        child = data.nextSibling;
+      }
+    }
+    return super.hitTestChildren(result, position: position);
   }
 
   @override
