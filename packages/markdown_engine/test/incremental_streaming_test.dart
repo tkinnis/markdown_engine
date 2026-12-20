@@ -1239,5 +1239,29 @@ Pairing `StreamingMarkdownController` with sliver-based widgets yields smooth 60
         expect(result.document.blocks, hasLength(1));
       }
     });
+
+    // The GitHub tag set unwraps `<center>` and `<figure>`: the sanitizer
+    // walks the run's tree and unwraps them in place, under the root the
+    // builder built, so the run's states do not describe its tree and
+    // an edit after them refolds the run from its start. Mutation: keep the
+    // states of a tree the sanitizer walked (red: the paragraph the run
+    // holds is lost).
+    test('an edit in a run whose tree the sanitizer walked equals a full '
+        'parse', () {
+      for (final MarkdownOptions options in presets) {
+        for (final (String before, String after) in const <(String, String)>[
+          ('<center>\n\nc', '<center>\n\nc '),
+          ('<center>\n\nc one\n\n', '<center>\n\nc one\n\nc'),
+          ('<figure>\n\nimg\n\nmore', '<figure>\n\nimg\n\nmore text'),
+        ]) {
+          editEqualsFull(
+            plain.parse(before, options: options),
+            after,
+            options,
+            '${options.githubSurface} $after',
+          );
+        }
+      }
+    });
   });
 }

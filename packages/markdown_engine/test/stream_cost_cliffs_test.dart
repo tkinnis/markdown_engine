@@ -4,12 +4,17 @@ import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/block_parser.dart'
     show Phase1Result, ReusableNormalizedBlockParser, normalizeMarkdownSource;
 import 'package:markdown_engine/src/document.dart';
+import 'package:markdown_engine/src/html_block_parser.dart'
+    show countFoldSourceUnits;
+import 'package:markdown_engine/src/html_fold.dart' show countFoldWalkedBlocks;
 import 'package:markdown_engine/src/resolution_log.dart';
 import 'package:markdown_engine/src/resumable_boundaries.dart'
     show ResumableBoundaryTable;
 import 'package:markdown_engine/src/streaming.dart';
 import 'package:test/test.dart';
 
+import '../../../tool/src/benchmark_workloads.dart'
+    show buildStrayBoldBlockDocument;
 import 'support/medium_document.dart';
 import 'support/streamed_table_oracle.dart';
 
@@ -2715,6 +2720,70 @@ void main() {
       bp.parse('$inPlaceSrc\n', reportBlockUse: true);
       expect(bp.isFinalCutBoundary(6), isTrue);
       expect(bp.isFinalItemFreezeBoundary(6), isTrue);
+    }
+  });
+
+  // A stray `<b>` above a medium document keeps the stream off base to the
+  // end. The fold cursor lets each block under it settle, so each chunk's
+  // tail parse reads the blocks since the last cut and its fold walks
+  // them from the snapshot stored with the last settled block: both stay
+  // a bounded multiple of the document, and so does the source the folds
+  // read, each from the first block it walks on. A stray `<u>` or
+  // `<font>`, which the sanitizer unwraps, costs the same. Mutations:
+  // settle nothing a run holds (red: the tail-parse units); fold every
+  // chunk from the stream's start (red: the walked blocks); read the whole
+  // buffer each fold (red: the source units); let the sanitizer's walk
+  // write the builder's tree (red: the `<u>` and `<font>` documents after
+  // a resume differ from a full parse).
+  test('a stray <b> stream in 200 chunks parses and folds linearly', () {
+    final String bold = buildStrayBoldBlockDocument();
+    for (final (String open, MarkdownOptions options)
+        in <(String, MarkdownOptions)>[
+          for (final String open in <String>[
+            '<b>',
+            '<u>',
+            '<font color="red">',
+          ]) ...<(String, MarkdownOptions)>[
+            (open, const MarkdownOptions.github()),
+            (open, const MarkdownOptions.githubComment()),
+          ],
+        ]) {
+      final String source = bold.replaceFirst('<b>', open);
+      final MarkdownEngine engine = MarkdownEngine(defaultOptions: options);
+      final int size = (source.length + 199) ~/ 200;
+      final List<String> chunks = <String>[
+        for (int i = 0; i < source.length; i += size)
+          source.substring(
+            i,
+            i + size < source.length ? i + size : source.length,
+          ),
+      ];
+      final StreamingMarkdownController c = StreamingMarkdownController(
+        engine: engine,
+      );
+      debugResetStreamingCounters();
+      final (
+        (MarkdownDocument finished, int walked),
+        int read,
+      ) = countFoldSourceUnits(
+        () => countFoldWalkedBlocks(() {
+          for (final String chunk in chunks) {
+            c.append(chunk);
+          }
+          return c.finish();
+        }),
+      );
+      final MarkdownDocument full = engine.parse(source);
+      _expectEqualsFull(finished, full, 'stray $open under $options');
+      final int markdownBlocks = documentMarkdownLayer(full).length;
+      expect(
+        debugStreamingTailParseUnits,
+        lessThan(3 * source.length),
+        reason: '$open $options',
+      );
+      expect(walked, lessThan(4 * markdownBlocks), reason: '$open $options');
+      // Each fold reads the source from the first block it walks on.
+      expect(read, lessThan(3 * source.length), reason: '$open $options');
     }
   });
 

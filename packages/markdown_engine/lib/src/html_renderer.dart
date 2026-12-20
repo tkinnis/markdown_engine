@@ -887,26 +887,36 @@ final class _HtmlRenderState {
   }
 
   /// The HTML of the run of the document stream whose first fold-layer node
-  /// is `blocks[start]`, with [first] its attachment and [runTree] the
+  /// is `blocks[start]`, with [first] its attachment and [firstTree] the
   /// run's tree, and the index after the run's nodes: the run is written
   /// once from its tree, the elements its nodes share written once, each
   /// Markdown leaf block it holds whole written as its own HTML.
+  ///
+  /// The run's nodes are those of one lineage ([HtmlFoldRunTree.lineage]):
+  /// a stream's settled nodes carry the tree the run had when they
+  /// settled, and a later tree of the run holds their closed subtrees at
+  /// the same places, so the run is written from the tree of its last
+  /// node, the latest.
   ({String html, int end}) _foldRun(
     List<MarkdownBlockNode> blocks,
     int start,
     HtmlRunAttachment first,
-    HtmlFoldRunTree runTree,
+    HtmlFoldRunTree firstTree,
   ) {
     List<({HtmlElement element, List<int> path})>? bindings =
         _withHeadingBindings(null, first, 0);
+    HtmlFoldRunTree runTree = firstTree;
     int endNode = first.endNodeIndex;
     int end = start + 1;
     while (end < blocks.length) {
       final HtmlRunAttachment? next = _runAttachment(blocks[end]);
-      if (next == null || !identical(next.runTree, runTree)) {
+      final Object? nextTree = next?.runTree;
+      if (nextTree is! HtmlFoldRunTree ||
+          !identical(nextTree.lineage, firstTree.lineage)) {
         break;
       }
-      bindings = _withHeadingBindings(bindings, next, end - start);
+      runTree = nextTree;
+      bindings = _withHeadingBindings(bindings, next!, end - start);
       if (next.endNodeIndex > endNode) {
         endNode = next.endNodeIndex;
       }

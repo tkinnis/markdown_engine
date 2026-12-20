@@ -464,6 +464,133 @@ List<String> _splitRandomChunks(String text, Random rng, int splitIndex) {
   return out;
 }
 
+/// The two GitHub presets, under which every parse reads raw HTML and the
+/// Markdown around it as one HTML5 document.
+final List<(String, MarkdownEngine)> _githubEngines =
+    <(String, MarkdownEngine)>[
+      ('file', MarkdownEngine(defaultOptions: MarkdownOptions.github())),
+      (
+        'comment',
+        MarkdownEngine(defaultOptions: MarkdownOptions.githubComment()),
+      ),
+    ];
+
+String _kindsOf(MarkdownDocument d) =>
+    d.blocks.map((MarkdownBlockNode b) => b.runtimeType.toString()).join(',');
+
+String _shown(String s) => s.replaceAll('\n', r'\n');
+
+/// [text] in [count] chunks of about equal length.
+List<String> _equalChunks(String text, int count) {
+  final int size = (text.length + count - 1) ~/ count;
+  return <String>[
+    for (int i = 0; i < text.length; i += size)
+      text.substring(i, i + size < text.length ? i + size : text.length),
+  ];
+}
+
+/// Streams [chunks] under [engine], expecting every published document and
+/// the finished one to equal a full parse of the buffer, the settled prefix
+/// never to pass the published blocks, and each settled fold-layer node to
+/// keep its identity in every later document and to equal the node of the
+/// finished stream's full parse at its index: a node settles only once
+/// nothing after it can change it. Returns the settled prefix after each
+/// append.
+List<int> _expectFoldStream(
+  MarkdownEngine engine,
+  List<String> chunks,
+  String why,
+) {
+  final StreamingMarkdownController c = StreamingMarkdownController(
+    engine: engine,
+  );
+  final List<MarkdownBlockNode> anchors = <MarkdownBlockNode>[];
+  final List<int> prefixes = <int>[];
+  void check(MarkdownDocument d, String at) {
+    final MarkdownDocument full = engine.parse(c.buffer);
+    final String reason = '$why at ${_shown(c.buffer)} ($at)';
+    expect(_kindsOf(d), _kindsOf(full), reason: reason);
+    expect(d.toHtml(), full.toHtml(), reason: reason);
+    final int prefix = c.settledPrefixBlockCount;
+    expect(prefix, lessThanOrEqualTo(d.blocks.length), reason: reason);
+    expect(c.settledBlocks, hasLength(prefix), reason: reason);
+    expect(c.activeBlocks, hasLength(d.blocks.length - prefix), reason: reason);
+    for (int k = 0; k < prefix; k++) {
+      expect(
+        identical(d.blocks[k], c.settledBlocks[k]),
+        isTrue,
+        reason: reason,
+      );
+      if (k < anchors.length) {
+        expect(
+          identical(d.blocks[k], anchors[k]),
+          isTrue,
+          reason: '$reason: settled node $k replaced',
+        );
+      } else {
+        anchors.add(d.blocks[k]);
+      }
+    }
+  }
+
+  for (int i = 0; i < chunks.length; i++) {
+    check(c.append(chunks[i]), 'append #$i');
+    prefixes.add(c.settledPrefixBlockCount);
+  }
+  final MarkdownDocument finished = c.finish();
+  check(finished, 'finish');
+  expect(c.settledPrefixBlockCount, finished.blocks.length, reason: why);
+  final MarkdownDocument full = engine.parse(c.buffer);
+  for (int k = 0; k < anchors.length; k++) {
+    final MarkdownBlockNode settled = anchors[k];
+    final MarkdownBlockNode node = full.blocks[k];
+    final String reason = '$why: settled node $k';
+    expect(settled.runtimeType, node.runtimeType, reason: reason);
+    expect(settled.span, node.span, reason: reason);
+    expect(settled.toPlainText(), node.toPlainText(), reason: reason);
+    expect(settled.contentHash, node.contentHash, reason: reason);
+  }
+  return prefixes;
+}
+
+/// A document under a stray `<b>`, or the start tag [open]: the element
+/// stays open to the end, so every later block is fed to the one run it
+/// opens, each its own mapped node with the element in its inherited
+/// context, or with none where the sanitizer unwraps it.
+String _strayBoldDocument({int sections = 3, String open = '<b>'}) {
+  final StringBuffer out = StringBuffer('$open\n\n');
+  for (int i = 0; i < sections; i++) {
+    out
+      ..write('## Section $i\n\n')
+      ..write('Paragraph $i with *emphasis*, `code` and a [link](/x$i).\n\n')
+      ..write('- item $i\n- second $i\n\n')
+      ..write('```\ncode $i\n```\n\n')
+      ..write('| a | b |\n| - | - |\n| $i | x |\n\n')
+      ..write('> quote $i\n\n');
+  }
+  return out.toString();
+}
+
+/// A `<div>` across blank lines over [inside] one-line paragraphs, then
+/// `</div>` and [after] paragraphs.
+String _divDocument(int inside, int after) {
+  final StringBuffer out = StringBuffer('<div>\n\n');
+  for (int i = 0; i < inside; i++) {
+    out.write('Inside $i.\n\n');
+  }
+  out.write('</div>\n\n');
+  for (int i = 0; i < after; i++) {
+    out.write('After $i.\n\n');
+  }
+  return out.toString();
+}
+
+/// [text] in chunks of one block each: a chunk ends after each blank line.
+List<String> _blockChunks(String text) => <String>[
+  for (final String block in text.split('\n\n'))
+    if (block.isNotEmpty) '$block\n\n',
+];
+
 void main() {
   // The streamed tail reads the script rule through the same resolver
   // options a full parse does, and an options change has no incremental
@@ -827,4 +954,181 @@ void main() {
     },
     timeout: const Timeout(Duration(minutes: 10)),
   );
+
+  // Under resolveHtml the stream folds its Markdown layer through the fold
+  // cursor: the snapshot stored with the last settled block, from which
+  // each chunk's tail is folded again. A fold-layer node settles once the
+  // settled input closed it, and the settled prefix counts fold-layer nodes.
+  group('the fold cursor', () {
+    // Mutations: settle the fold-layer nodes the tail's fold closed rather
+    // than those the settled input closed (the joins below and the
+    // settled-node checks redden); settle Markdown-layer blocks by
+    // fold-layer index (every case reddens).
+    test('chunked appends equal a full parse and settle closed nodes', () {
+      final List<(String, String)> sources = <(String, String)>[
+        ('stray b', _strayBoldDocument(sections: 2)),
+        ('div', _divDocument(4, 2)),
+        ('open b in an item', '- <b>x\n- y\n- z\n\nAfter list.\n'),
+        ('span join', '<span>\na</span>\n\n<span>\nb</span>\n\nend\n'),
+        (
+          'definition join',
+          '<span>\na</span>\n\n[ref]: /x\n\n<span>\nb</span>\n\nend\n',
+        ),
+        ('open td', '<table><tr><td>\n\ncell\n\n- item\n\nmore\n'),
+        ('details', '<details>\n\nbody\n\n</details>\n\nafter\n\nend\n'),
+        ('para tags', 'Para <b>x\n\nnext\n\n| a<ul><li>x</li>\n\nend\n'),
+      ];
+      for (final (String name, MarkdownEngine engine) in _githubEngines) {
+        for (final (String what, String source) in sources) {
+          for (final List<String> chunks in <List<String>>[
+            _blockChunks(source),
+            _equalChunks(source, 7),
+            _equalChunks(source, source.length ~/ 3),
+          ]) {
+            _expectFoldStream(
+              engine,
+              chunks,
+              '$what ($name, ${chunks.length})',
+            );
+          }
+        }
+      }
+    });
+
+    // A stray `<b>` stays open to the end; each block under it is its own
+    // mapped node, which settles once the next block settles. A stray `<u>`
+    // or `<font>`, which the sanitizer unwraps, settles each block the same
+    // way: the walk leaves the tree the run's snapshots describe as built.
+    // Mutations: settle nothing a run holds (the prefix stays 0); let the
+    // sanitizer's walk write the builder's tree (red: the `<u>` and
+    // `<font>` documents after a resume differ from a full parse).
+    test('a stray <b> stream settles each closed block', () {
+      for (final String open in <String>['<b>', '<u>', '<font color="red">']) {
+        final String source = _strayBoldDocument(sections: 4, open: open);
+        for (final (String name, MarkdownEngine engine) in _githubEngines) {
+          final List<int> prefixes = _expectFoldStream(
+            engine,
+            _equalChunks(source, 50),
+            'stray $open in 50 chunks ($name)',
+          );
+          final int blocks = engine.parse(source).blocks.length;
+          for (int i = 1; i < prefixes.length; i++) {
+            expect(prefixes[i], greaterThanOrEqualTo(prefixes[i - 1]));
+          }
+          // Every block but the open one and the one the fold holds back
+          // has settled before the last chunk arrives.
+          expect(
+            prefixes[prefixes.length - 2],
+            greaterThan(blocks - 6),
+            reason: '$open ($name)',
+          );
+          expect(prefixes.toSet().length, greaterThan(blocks ~/ 2));
+          _expectFoldStream(engine, <String>[
+            for (int i = 0; i < source.length; i++) source[i],
+          ], 'stray $open by character ($name)');
+        }
+      }
+    });
+
+    // A `<div>` across blank lines is one aligned block holding the rest:
+    // its node settles once `</div>` and a block after it settled, while
+    // the blocks inside it settle in the Markdown layer and the tail stays
+    // one block. Mutations: settle a container before its end tag settled
+    // (red: the node is replaced); keep the blocks of an open fold-layer
+    // node in the tail (red: the tail-parse probe).
+    test('a div settles its aligned block after </div>, its tail bounded', () {
+      final String source = _divDocument(40, 10);
+      final List<String> chunks = _blockChunks(source);
+      for (final (String name, MarkdownEngine engine) in _githubEngines) {
+        debugResetStreamingCounters();
+        final List<int> prefixes = _expectFoldStream(
+          engine,
+          chunks,
+          'div ($name)',
+        );
+        // The chunks up to `</div>` and the one after it settle no node;
+        // from then on the aligned block and each paragraph after it do.
+        final int closeAt = chunks.indexOf('</div>\n\n');
+        for (int i = 0; i <= closeAt; i++) {
+          expect(prefixes[i], 0, reason: 'chunk $i ($name)');
+        }
+        expect(prefixes[closeAt + 1], 1, reason: name);
+        expect(prefixes.last, 10, reason: name);
+        // Each tail parse reads the blocks since the last cut: a bounded
+        // multiple of the document, where a tail holding the div's content
+        // reads it again on every chunk.
+        expect(
+          debugStreamingTailParseUnits,
+          lessThan(4 * source.length),
+          reason: name,
+        );
+      }
+    });
+
+    // The settled prefix counts fold-layer nodes: the aligned block counts
+    // once for the 40 paragraphs it holds, and the prefix never passes the
+    // published blocks. Mutation: count settled Markdown-layer blocks (red:
+    // the prefix passes the settled nodes the controller lists).
+    test('the settled prefix counts fold-layer nodes', () {
+      final String source = _divDocument(40, 10);
+      for (final (String name, MarkdownEngine engine) in _githubEngines) {
+        final StreamingMarkdownController c = StreamingMarkdownController(
+          engine: engine,
+        );
+        bool sawAligned = false;
+        c.addListener(() {
+          final int prefix = c.settledPrefixBlockCount;
+          final List<MarkdownBlockNode> blocks = c.currentDocument.blocks;
+          expect(prefix, lessThanOrEqualTo(blocks.length), reason: name);
+          expect(c.settledBlockCount, prefix, reason: name);
+          expect(c.settledBlocks, hasLength(prefix), reason: name);
+          if (prefix > 0) {
+            expect(blocks.first, isA<AlignedBlockNode>(), reason: name);
+            expect(identical(c.settledBlocks.first, blocks.first), isTrue);
+            sawAligned = true;
+          }
+        });
+        for (final String chunk in _blockChunks(source)) {
+          c.append(chunk);
+        }
+        expect(sawAligned, isTrue, reason: name);
+        expect(c.settledPrefixBlockCount, 10, reason: name);
+        expect(c.finish().blocks, hasLength(11), reason: name);
+        expect(c.settledPrefixBlockCount, 11, reason: name);
+      }
+    });
+
+    // replaceText that keeps the settled prefix unsettles a trailing list
+    // that can reopen: the fold cursor rolls back to the snapshot stored
+    // with the last block it keeps. Mutation: keep the cursor where it
+    // stood (red: the fold goes on after the list it read before).
+    test('replaceText after a settled <b> rolls the fold cursor back', () {
+      for (final (String name, MarkdownEngine engine) in _githubEngines) {
+        final StreamingMarkdownController c = StreamingMarkdownController(
+          engine: engine,
+        );
+        for (final String chunk in <String>[
+          '<b>\n\n',
+          'p1\n\n',
+          '- item\n\n',
+          'p3',
+        ]) {
+          c.append(chunk);
+        }
+        expect(c.settledPrefixBlockCount, greaterThan(0), reason: name);
+        void expectFull(MarkdownDocument d, String at) {
+          final MarkdownDocument full = engine.parse(c.buffer);
+          expect(_kindsOf(d), _kindsOf(full), reason: '$name $at');
+          expect(d.toHtml(), full.toHtml(), reason: '$name $at');
+        }
+
+        expectFull(
+          c.replaceText('<b>\n\np1\n\n- item\n\n- more\n\nq\n'),
+          'replaceText',
+        );
+        expectFull(c.append('\nr\n\ns\n'), 'append');
+        expectFull(c.finish(), 'finish');
+      }
+    });
+  });
 }

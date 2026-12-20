@@ -15,10 +15,12 @@ import 'html_block_parser.dart'
         copyHtmlSkippedTag,
         htmlModelTagIdOf,
         htmlSkippedTagOf,
+        copyHtmlElementWith,
         htmlUnwrapCanMoveNodes,
         isHtmlModelPhrasingTag,
         isHtmlModelTagId,
-        joinHtmlTexts;
+        joinHtmlTexts,
+        ownedHtmlTextCopy;
 import 'options.dart';
 import 'slugs.dart' show MarkdownSlugStyle;
 import 'unicode.dart';
@@ -1520,12 +1522,25 @@ bool htmlRemovesWithContent(int tagId, MarkdownGithubSurface? surface) =>
 /// [MarkdownOptions.urlPolicy], [MarkdownOptions.effectiveImageUrlPolicy]).
 /// Sanitizing is idempotent: sanitizing a tree this returns changes
 /// nothing.
+///
+/// Under [keepsTree] the walk writes no node of [tree]: the tree returned
+/// shares each node the filter leaves as it is, attributes and subtree
+/// alike, and holds a copy of each element whose attributes or children
+/// it changes ([copyHtmlElementWith]), every element above it included,
+/// and a new text where two texts join; its root is [tree]'s only when the
+/// filter changed nothing. Under [memoizes] as well, the walk of an
+/// element's children is recorded on the element and read by a later walk
+/// under the same rules, which then leaves the element's subtree unread:
+/// for the elements of a run's tree, which never change once the run
+/// ended.
 HtmlTree sanitizeHtmlTree(
   HtmlTree tree, {
   required MarkdownHtmlTagSet tagSet,
   required MarkdownGithubSurface surface,
   required MarkdownOptions options,
   bool joinTexts = true,
+  bool keepsTree = false,
+  bool memoizes = false,
 }) {
   final _HtmlTreeSanitizer sanitizer = _HtmlTreeSanitizer(
     tree.names,
@@ -1534,13 +1549,19 @@ HtmlTree sanitizeHtmlTree(
     surface: surface,
     joinTexts: joinTexts,
     options: options,
+    writesTree: !keepsTree,
+    memoizes: keepsTree && memoizes,
   );
   assert(() {
     _htmlTreeSanitizerWalks.current?.count++;
     return true;
   }());
-  final HtmlElement root = tree.root;
-  sanitizer.filterChildren(root);
+  HtmlElement root = tree.root;
+  if (keepsTree) {
+    root = sanitizer.keptElement(root, root.attrs);
+  } else {
+    sanitizer.filterChildren(root);
+  }
   return HtmlTree.derived(
     root,
     tree.names,
@@ -1586,6 +1607,7 @@ final class HtmlInsertionSanitizer {
     required this.tagSet,
     required this.surface,
     required this.options,
+    this.keepsTree = false,
   }) : _rules = _HtmlTreeSanitizer(
          names,
          allowedTags: resolvedHtmlAllowedTags(tagSet),
@@ -1600,11 +1622,22 @@ final class HtmlInsertionSanitizer {
   final MarkdownGithubSurface surface;
   final MarkdownOptions options;
 
+  /// Whether the walk writes no node of the tree ([sanitizeHtmlTree]'s
+  /// `keepsTree`), so that the builder's states taken while it built the
+  /// tree go on describing it: the tree of a run of the document stream.
+  /// A tree the walk is not left filters its kept elements' attributes in
+  /// place all the same, the states holding the attributes they read.
+  final bool keepsTree;
+
   /// The walk's rules, which each element meets.
   final _HtmlTreeSanitizer _rules;
 
   /// Whether the tree is left to the walk.
   bool _walks = false;
+
+  /// Whether the walk reads and records what a walk made of each element's
+  /// children ([sanitizeHtmlTree]'s `memoizes`).
+  bool _memoizes = false;
 
   /// The elements noted with attributes, in the order they were created.
   final List<HtmlElement> _withAttributes = <HtmlElement>[];
@@ -1629,6 +1662,16 @@ final class HtmlInsertionSanitizer {
   /// reads more than its own tag.
   void noteWalk() {
     _walks = true;
+  }
+
+  /// Leaves the tree to the walk, through the record each element's last
+  /// walk left on it: the tree shares closed subtrees with a tree an
+  /// earlier walk read and wrote none of ([keepsTree]), or that no walk
+  /// read, so no element of them was noted here.
+  void noteSharedTree() {
+    assert(keepsTree, 'a tree shared with an earlier one is kept');
+    _walks = true;
+    _memoizes = true;
   }
 
   /// The tree whose elements were noted, [tree], as [sanitizeHtmlTree]
@@ -1675,6 +1718,8 @@ final class HtmlInsertionSanitizer {
     tagSet: tagSet,
     surface: surface,
     options: options,
+    keepsTree: keepsTree,
+    memoizes: _memoizes,
   );
 }
 
@@ -1730,6 +1775,52 @@ String _lowercased(String name) {
 }
 
 /// One run of [sanitizeHtmlTree].
+/// The rules a walk of [sanitizeHtmlTree] filters by.
+typedef _FilterRules = ({
+  Set<String> allowedTags,
+  MarkdownGithubSurface surface,
+  bool joinTexts,
+  bool sanitizeUrls,
+  MarkdownUrlPolicy urlPolicy,
+  MarkdownUrlPolicy imagePolicy,
+});
+
+/// What a walk that writes no node made of an element's children, recorded
+/// on the element, whose subtree never changes once a run of the document
+/// stream ended ([sanitizeHtmlTree]'s `memoizes`): a later walk under the
+/// same [rules] reads it in place of the subtree.
+final class _FilteredChildren {
+  _FilteredChildren(
+    this.rules,
+    this.children, {
+    required this.filtered,
+    required this.moves,
+  });
+
+  /// The rules of the walk that made the record.
+  final _FilterRules rules;
+
+  /// The children as filtered, or `null` when the filter leaves each as it
+  /// is.
+  final List<HtmlNode>? children;
+
+  /// Whether the walk unwrapped or removed a node of the subtree
+  /// ([HtmlTree.filteredElements]).
+  final bool filtered;
+
+  /// Whether the walk filtered a node of the subtree where a second reading
+  /// can place a node elsewhere ([HtmlTree.replayCanChange]).
+  final bool moves;
+
+  /// The element as the walk keeps it, when that is a copy
+  /// ([_HtmlTreeSanitizer.keptElement]).
+  HtmlElement? kept;
+}
+
+final Expando<_FilteredChildren> _filteredChildren = Expando<_FilteredChildren>(
+  'filtered children',
+);
+
 final class _HtmlTreeSanitizer {
   _HtmlTreeSanitizer(
     this.names, {
@@ -1738,9 +1829,30 @@ final class _HtmlTreeSanitizer {
     required this.surface,
     required this.joinTexts,
     required MarkdownOptions options,
+    this.writesTree = true,
+    this.memoizes = false,
   }) : sanitizeUrls = options.sanitizeUrls,
        urlPolicy = options.urlPolicy,
        imagePolicy = options.effectiveImageUrlPolicy;
+
+  /// Whether the walk filters the tree in place ([filterChildren]); else
+  /// it writes no node and gives copies where it changes one
+  /// ([keptElement]).
+  final bool writesTree;
+
+  /// Whether a walk that writes no node reads and records what a walk made
+  /// of an element's children ([_FilteredChildren]).
+  final bool memoizes;
+
+  /// The rules a record of this walk holds for ([_FilteredChildren]).
+  late final _FilterRules _ruleKey = (
+    allowedTags: allowedTags,
+    surface: surface,
+    joinTexts: joinTexts,
+    sanitizeUrls: sanitizeUrls,
+    urlPolicy: urlPolicy,
+    imagePolicy: imagePolicy,
+  );
 
   final HtmlTagNames names;
   final Set<String> allowedTags;
@@ -1766,17 +1878,98 @@ final class _HtmlTreeSanitizer {
 
   /// Filters the children of [parent] in place: each node kept stays, a
   /// removed one goes, an unwrapped one gives way to its filtered children,
-  /// and texts brought together are joined under [joinTexts]. The list is rewritten only
-  /// when a node goes or gives way.
+  /// and texts brought together are joined under [joinTexts]. The list is
+  /// rewritten only when a node goes or gives way.
   void filterChildren(HtmlElement parent) {
+    final List<HtmlNode>? out = _filtered(parent);
+    if (out != null) {
+      parent.children
+        ..clear()
+        ..addAll(out);
+    }
+  }
+
+  /// [element] as the filter keeps it, with [attrs], its filtered
+  /// attributes, and its children filtered: in place under [writesTree];
+  /// else [element] itself when neither changes, or its copy
+  /// ([copyHtmlElementWith]), the same copy in every walk that reads the
+  /// record of [element]'s children.
+  HtmlElement keptElement(HtmlElement element, List<HtmlAttribute> attrs) {
+    if (writesTree) {
+      element.attrs = attrs;
+      filterChildren(element);
+      return element;
+    }
+    final List<HtmlNode>? children = _filteredCopy(element);
+    if (children == null && identical(attrs, element.attrs)) {
+      return element;
+    }
+    if (!memoizes) {
+      return copyHtmlElementWith(element, attrs, children ?? element.children);
+    }
+    // An element with children holds the record [_filteredCopy] read or
+    // made under these rules; one with none holds its copy alone.
+    _FilteredChildren? record = _filteredChildren[element];
+    if (record == null || record.rules != _ruleKey) {
+      record = _FilteredChildren(_ruleKey, null, filtered: false, moves: false);
+      _filteredChildren[element] = record;
+    }
+    return record.kept ??= copyHtmlElementWith(
+      element,
+      attrs,
+      children ?? element.children,
+    );
+  }
+
+  /// The children of [element] as the filter leaves them, or `null` when
+  /// it leaves each as it is, written nowhere; under [memoizes], read from
+  /// and recorded on [element].
+  List<HtmlNode>? _filteredCopy(HtmlElement element) {
+    if (element.children.isEmpty) {
+      return null;
+    }
+    if (!memoizes) {
+      return _filtered(element);
+    }
+    final _FilteredChildren? record = _filteredChildren[element];
+    if (record != null && record.rules == _ruleKey) {
+      filtered = filtered || record.filtered;
+      replayCanChange = replayCanChange || record.moves;
+      return record.children;
+    }
+    final bool wasFiltered = filtered;
+    final bool wasMoving = replayCanChange;
+    filtered = false;
+    replayCanChange = false;
+    final List<HtmlNode>? out = _filtered(element);
+    _filteredChildren[element] = _FilteredChildren(
+      _ruleKey,
+      out,
+      filtered: filtered,
+      moves: replayCanChange,
+    );
+    filtered = filtered || wasFiltered;
+    replayCanChange = replayCanChange || wasMoving;
+    return out;
+  }
+
+  /// The children of [parent] as the filter leaves them, or `null` when it
+  /// leaves each as it is: each node kept stays ([keptElement]), a removed
+  /// one goes, an unwrapped one gives way to its filtered children, and
+  /// texts brought together are joined under [joinTexts]. Under
+  /// [writesTree] each kept element and the texts joined are written in
+  /// place; else no node is, a joined text being a new one.
+  List<HtmlNode>? _filtered(HtmlElement parent) {
     final List<HtmlNode> nodes = parent.children;
     List<HtmlNode>? out;
+    // The text this walk made by joining, which no other list holds.
+    HtmlText? owned;
     for (int i = 0; i < nodes.length; i++) {
       final HtmlNode node = nodes[i];
       switch (node) {
         case HtmlText():
           if (out != null) {
-            _keep(out, node);
+            owned = _keep(out, node, owned);
           }
         case HtmlElement():
           final int tagId = node.tagId;
@@ -1789,10 +1982,11 @@ final class _HtmlTreeSanitizer {
             final String tag = _lowerNameOf(tagId);
             final List<HtmlAttribute> attrs = _attributes(tag, node.attrs);
             if (tag != 'a' || _holdsAnchorAttribute(attrs)) {
-              node.attrs = attrs;
-              filterChildren(node);
+              final HtmlElement kept = keptElement(node, attrs);
               if (out != null) {
-                out.add(node);
+                out.add(kept);
+              } else if (!identical(kept, node)) {
+                out = nodes.sublist(0, i)..add(kept);
               }
               continue;
             }
@@ -1801,13 +1995,20 @@ final class _HtmlTreeSanitizer {
             replayCanChange = true;
           }
           filtered = true;
-          filterChildren(node);
-          if (!replayCanChange && htmlUnwrapCanMoveNodes(node, parent)) {
+          final List<HtmlNode> children;
+          if (writesTree) {
+            filterChildren(node);
+            children = node.children;
+          } else {
+            children = _filteredCopy(node) ?? node.children;
+          }
+          if (!replayCanChange &&
+              htmlUnwrapCanMoveNodes(node, parent, children)) {
             replayCanChange = true;
           }
           out ??= nodes.sublist(0, i);
-          for (final HtmlNode child in node.children) {
-            _keep(out, child);
+          for (final HtmlNode child in children) {
+            owned = _keep(out, child, owned);
           }
         default:
           final ({bool isEnd, int tagId, List<HtmlAttribute> attrs}) marker =
@@ -1827,29 +2028,39 @@ final class _HtmlTreeSanitizer {
               : copyHtmlSkippedTag(node, attrs);
           if (out != null) {
             out.add(kept);
-          } else if (!identical(kept, node)) {
+          } else if (identical(kept, node)) {
+            continue;
+          } else if (writesTree) {
             nodes[i] = kept;
+          } else {
+            out = nodes.sublist(0, i)..add(kept);
           }
       }
     }
-    if (out != null) {
-      nodes
-        ..clear()
-        ..addAll(out);
-    }
+    return out;
   }
 
   /// Appends [node] to [out], joined to the text before it when both are
-  /// texts and [joinTexts] holds.
-  void _keep(List<HtmlNode> out, HtmlNode node) {
+  /// texts and [joinTexts] holds, and returns the text the walk owns at
+  /// the end of [out]: [owned], the one it made, which it joins into in
+  /// place, or the copy it makes of a text it may not write ([writesTree]
+  /// off), or `null`.
+  HtmlText? _keep(List<HtmlNode> out, HtmlNode node, HtmlText? owned) {
     if (joinTexts && node is HtmlText && out.isNotEmpty) {
       final HtmlNode last = out.last;
       if (last is HtmlText) {
-        joinHtmlTexts(last, node);
-        return;
+        if (writesTree || identical(last, owned)) {
+          joinHtmlTexts(last, node);
+          return owned;
+        }
+        final HtmlText into = ownedHtmlTextCopy(last);
+        joinHtmlTexts(into, node);
+        out[out.length - 1] = into;
+        return into;
       }
     }
     out.add(node);
+    return owned;
   }
 
   /// The name of the element of [tagId], lowercased as the allowlists are

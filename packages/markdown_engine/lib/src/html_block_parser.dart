@@ -505,6 +505,124 @@ bool _holdsAmpersand(String source, int start, int end) {
   return false;
 }
 
+/// The normalized source a fold reads at the offsets its blocks' spans
+/// index, ending with a line feed as the blocks' spans count one after a
+/// last line that has none: the text from an offset on, its window, which
+/// a fold that feeds the blocks from that offset on reads alone; a read
+/// before the window takes the whole source once, from the maker it was
+/// given.
+final class FoldSource {
+  /// The whole of [text].
+  FoldSource(String text) : this._(_endingWithLineFeed(text), 0, 1, null);
+
+  /// The source from [offset] on, [text], whose first line is [line] (from
+  /// 1); [whole] gives the whole source when a read needs what comes
+  /// before [offset].
+  FoldSource.window(
+    String text, {
+    required int offset,
+    required int line,
+    required String Function() whole,
+  }) : this._(_endingWithLineFeed(text), offset, line, whole);
+
+  FoldSource._(this._text, this._offset, this._line, this._whole) {
+    assert(() {
+      _foldSourceUnits.current?.count += _text.length;
+      return true;
+    }());
+  }
+
+  static String _endingWithLineFeed(String text) =>
+      text.endsWith('\n') ? text : '$text\n';
+
+  String _text;
+  int _offset;
+  int _line;
+  final String Function()? _whole;
+
+  /// The offset of each line start of [_text] past its first, built when
+  /// a line is first read.
+  List<int>? _lineStarts;
+
+  /// The offset just past the source.
+  int get end => _offset + _text.length;
+
+  /// Makes the window the whole source, for a read before it.
+  void _widen(int offset) {
+    if (offset >= _offset) {
+      return;
+    }
+    final String whole = _endingWithLineFeed(_whole!());
+    assert(() {
+      _foldSourceUnits.current?.count += whole.length;
+      return true;
+    }());
+    _text = whole;
+    _offset = 0;
+    _line = 1;
+    _lineStarts = null;
+  }
+
+  /// The source from [start] to [end].
+  String substring(int start, int end) {
+    _widen(start);
+    return _text.substring(start - _offset, end - _offset);
+  }
+
+  /// The code unit at [index].
+  int codeUnitAt(int index) {
+    _widen(index);
+    return _text.codeUnitAt(index - _offset);
+  }
+
+  /// Whether the source from [start] to [end] holds an `&`.
+  bool holdsAmpersand(int start, int end) {
+    _widen(start);
+    return _holdsAmpersand(_text, start - _offset, end - _offset);
+  }
+
+  /// The source line, from 1, of [offset].
+  int lineOf(int offset) {
+    _widen(offset);
+    final String text = _text;
+    final List<int> starts = _lineStarts ??= () {
+      final List<int> out = <int>[0];
+      for (int i = 0; i < text.length; i++) {
+        if (text.codeUnitAt(i) == 0x0A) {
+          out.add(i + 1);
+        }
+      }
+      return out;
+    }();
+    final int at = offset - _offset;
+    int lo = 0;
+    int hi = starts.length - 1;
+    while (lo < hi) {
+      final int mid = (lo + hi + 1) >> 1;
+      if (starts[mid] <= at) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return _line + lo;
+  }
+}
+
+final DebugCounterSlot<DebugStepCount> _foldSourceUnits =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of code
+/// units of the source texts the folds inside [action] made: each window,
+/// and the whole source where a read reached before one. Counted in debug
+/// builds only.
+@visibleForTesting
+(T, int) countFoldSourceUnits<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _foldSourceUnits.run(counter, action);
+  return (result, counter.count);
+}
+
 List<MarkdownBlockNode> _freezeBlocks(List<MarkdownBlockNode> list) =>
     list.isEmpty
     ? emptyFrozenBlockList
@@ -3049,8 +3167,24 @@ final class _HtmlAstBuilder {
   ({String blockId, bool isSetext, String? explicitId})? primaryHeadingMeta;
 
   /// The HTML the converted tree is built from, which its nodes' literal
-  /// offsets index.
+  /// offsets index; in a fold conversion, [_foldSource] in its place.
   final String literal;
+
+  /// The offset just past [literal].
+  int get _literalEnd => _foldSource?.end ?? literal.length;
+
+  /// [literal] from [start] to [end].
+  String _literalRange(int start, int end) =>
+      _foldSource?.substring(start, end) ?? literal.substring(start, end);
+
+  /// The code unit of [literal] at [index].
+  int _literalUnitAt(int index) =>
+      _foldSource?.codeUnitAt(index) ?? literal.codeUnitAt(index);
+
+  /// Whether [literal] from [start] to [end] holds an `&`.
+  bool _literalHoldsAmpersand(int start, int end) =>
+      _foldSource?.holdsAmpersand(start, end) ??
+      _holdsAmpersand(literal, start, end);
 
   /// The names of the converted tree's elements by tag id.
   final HtmlTagNames names;
@@ -3130,9 +3264,10 @@ final class _HtmlAstBuilder {
   bool _fold = false;
 
   /// In a fold conversion: the source the tree's literal offsets index,
-  /// the HTML blocks the run fed (their block types), the run's tree, and
-  /// the maker of ids for the nodes it adds at a Markdown container's level.
-  String _foldSource = '';
+  /// read in place of [literal], the HTML blocks the run fed (their block
+  /// types), the run's tree, and the maker of ids for the nodes it adds at
+  /// a Markdown container's level.
+  FoldSource? _foldSource;
   List<HtmlBlockNode> _foldHtmlBlocks = const <HtmlBlockNode>[];
   HtmlTree? _foldTree;
   String Function()? _foldNextId;
@@ -3684,9 +3819,9 @@ final class _HtmlAstBuilder {
     int endLineDelta,
   ) {
     String? written;
-    if (literalEnd <= literal.length &&
-        _holdsAmpersand(literal, literalStart, literalEnd)) {
-      final String candidate = literal.substring(literalStart, literalEnd);
+    if (literalEnd <= _literalEnd &&
+        _literalHoldsAmpersand(literalStart, literalEnd)) {
+      final String candidate = _literalRange(literalStart, literalEnd);
       if (candidate != text &&
           decodeRawHtmlText(
                 candidate,
@@ -3745,9 +3880,9 @@ final class _HtmlAstBuilder {
     String? written;
     if (entityEdits != null &&
         exactWrittenMatch &&
-        mapped.end <= literal.length &&
-        _holdsAmpersand(literal, mapped.start, mapped.end)) {
-      final String candidate = literal.substring(mapped.start, mapped.end);
+        mapped.end <= _literalEnd &&
+        _literalHoldsAmpersand(mapped.start, mapped.end)) {
+      final String candidate = _literalRange(mapped.start, mapped.end);
       if (candidate != sliceText &&
           decodeRawHtmlText(
                 candidate,
@@ -3798,16 +3933,16 @@ final class _HtmlAstBuilder {
     if (startDelta == nodeEndDelta) {
       return spans.spanOf(subStart, subEnd, startDelta, startDelta);
     }
-    final int litLen = literal.length;
+    final int litLen = _literalEnd;
     for (int i = node.literalStart; i < subStart && i < litLen; i++) {
-      if (literal.codeUnitAt(i) == 0x0A) {
+      if (_literalUnitAt(i) == 0x0A) {
         startDelta++;
       }
     }
     int endDelta = startDelta;
     final int lineEndLimit = subEnd > subStart ? subEnd - 1 : subEnd;
     for (int i = subStart; i < lineEndLimit && i < litLen; i++) {
-      if (literal.codeUnitAt(i) == 0x0A) {
+      if (_literalUnitAt(i) == 0x0A) {
         endDelta++;
       }
     }
@@ -4224,12 +4359,12 @@ final class _HtmlAstBuilder {
     if (prev.literalEnd == next.literalStart) {
       return true;
     }
-    if (prev.literalEnd <= literal.length &&
-        _holdsAmpersand(literal, prev.literalStart, prev.literalEnd)) {
+    if (prev.literalEnd <= _literalEnd &&
+        _literalHoldsAmpersand(prev.literalStart, prev.literalEnd)) {
       return false;
     }
-    if (next.literalEnd <= literal.length &&
-        _holdsAmpersand(literal, next.literalStart, next.literalEnd)) {
+    if (next.literalEnd <= _literalEnd &&
+        _literalHoldsAmpersand(next.literalStart, next.literalEnd)) {
       return false;
     }
     return true;
@@ -4300,11 +4435,11 @@ final class _HtmlAstBuilder {
   ) {
     List<int>? entityEdits;
     bool exactWrittenMatch = false;
-    if (node.literalEnd <= literal.length) {
+    if (node.literalEnd <= _literalEnd) {
       final int litLen = node.literalEnd - node.literalStart;
-      if (_holdsAmpersand(literal, node.literalStart, node.literalEnd)) {
+      if (_literalHoldsAmpersand(node.literalStart, node.literalEnd)) {
         final List<int> edits = <int>[];
-        final String written = literal.substring(
+        final String written = _literalRange(
           node.literalStart,
           node.literalEnd,
         );
@@ -4780,8 +4915,8 @@ final class _HtmlAstBuilder {
   bool _isCollapsibleWhitespaceText(HtmlText node) =>
       (_resolveHtml ||
           openBlockSpan != null ||
-          node.literalEnd > literal.length ||
-          !_holdsAmpersand(literal, node.literalStart, node.literalEnd)) &&
+          node.literalEnd > _literalEnd ||
+          !_literalHoldsAmpersand(node.literalStart, node.literalEnd)) &&
       _isAllCollapsibleWhitespace(node.text);
 
   /// Whether [slice], part of a text node whose character references
@@ -5410,7 +5545,7 @@ final class _HtmlAstBuilder {
     final List<MarkdownBlockNode> frozen = _freezeBlocks(blocks);
     final HtmlBlockNode node = createFrozenHtmlBlockNode(
       blockId: blockId,
-      literal: start < 0 ? '' : _foldSource.substring(start, end),
+      literal: start < 0 ? '' : _foldSource!.substring(start, end),
       blockType: blockType,
       span: span,
       literalMap: null,
@@ -10746,9 +10881,9 @@ final class _HtmlAstBuilder {
     if (mapped != null && spans != null) {
       final int litStart = mapped.start;
       final int litEnd = mapped.end;
-      if (litEnd <= literal.length &&
+      if (litEnd <= _literalEnd &&
           litEnd - litStart == raw.length &&
-          (isWritten || !_holdsAmpersand(literal, litStart, litEnd))) {
+          (isWritten || !_literalHoldsAmpersand(litStart, litEnd))) {
         final int newLitStart = litStart + startAdvance;
         final int newLitEnd = litEnd - endRetract;
         if (newLitStart < newLitEnd) {
@@ -12892,14 +13027,17 @@ final Expando<_MarkdownBlockMark> _markdownBlockMarks =
 
 /// Appends [nextOrigin] (a [TextNode] or `List<TextNode>`) onto [into]'s
 /// `HtmlText._mdOrigin` when either text node carries open-block text-node
-/// origins.
+/// origins. [into] holds a list of its own: a later append into it writes
+/// no list another text holds.
 void _appendTextOrigin(HtmlText into, Object? nextOrigin) {
   final Object? existing = into._mdOrigin;
   if (existing == null && nextOrigin == null) {
     return;
   }
   if (existing == null) {
-    into._mdOrigin = nextOrigin;
+    into._mdOrigin = nextOrigin is List<TextNode>
+        ? List<TextNode>.of(nextOrigin)
+        : nextOrigin;
     return;
   }
   if (nextOrigin == null) {
@@ -12932,6 +13070,56 @@ void joinHtmlTexts(HtmlText into, HtmlText next) {
   if (next.endLineDelta > into.endLineDelta) {
     into.endLineDelta = next.endLineDelta;
   }
+}
+
+/// A copy of [text] at its offsets and lines that holds its own list of
+/// Markdown origins, so that [joinHtmlTexts] into the copy writes neither
+/// [text] nor a list [text] holds.
+HtmlText ownedHtmlTextCopy(HtmlText text) {
+  final Object? origin = text._mdOrigin;
+  return HtmlText(
+    text.text,
+    literalStart: text.literalStart,
+    literalEnd: text.literalEnd,
+    startLineDelta: text.startLineDelta,
+    endLineDelta: text.endLineDelta,
+    mdOrigin: origin is List<TextNode> ? List<TextNode>.of(origin) : origin,
+  );
+}
+
+/// A copy of [element] holding [attrs] and [children] in place of its own,
+/// with every fact of [element] a reader of a run's tree reads: its
+/// offsets and lines, the end of its start tag and the start of its end
+/// tag, its Markdown origin and the mark of the Markdown block that opened
+/// it. [element] and [children] are not written: a child keeps the parent
+/// it has.
+HtmlElement copyHtmlElementWith(
+  HtmlElement element,
+  List<HtmlAttribute> attrs,
+  List<HtmlNode> children,
+) {
+  final HtmlElement copy =
+      HtmlElement(
+          element.tagId,
+          attrs,
+          namespace: element.namespace,
+          literalStart: element.literalStart,
+          literalEnd: element.literalEnd,
+          startLineDelta: element.startLineDelta,
+          endLineDelta: element.endLineDelta,
+          startTagEnd: element._startTagEnd,
+          isMarkdownOrigin: element._isMarkdownOrigin,
+          mdOrigin: element._mdOrigin,
+          isMdAtom: element._isMdAtom,
+        )
+        .._endTagStart = element._endTagStart
+        .._seq = element._seq;
+  copy.children.addAll(children);
+  final _MarkdownBlockMark? mark = _markdownBlockMarks[element];
+  if (mark != null) {
+    _markdownBlockMarks[copy] = mark;
+  }
+  return copy;
 }
 
 /// Whether the tag id [tagId] names an element of the element model, whose
@@ -12990,10 +13178,16 @@ final Set<int> _walkPassesTagIds = <int>{
 };
 
 /// Whether unwrapping [element], whose children [sanitizeHtmlTree] has
-/// filtered, into [receiver], the element that takes its children, can
+/// filtered into [children] (its own children when the filter wrote them
+/// in place), into [receiver], the element that takes its children, can
 /// change where the tree builder places a node when it reads the tree
 /// again ([HtmlTree.replayCanChange] gives the rule this answers).
-bool htmlUnwrapCanMoveNodes(HtmlElement element, HtmlElement receiver) {
+bool htmlUnwrapCanMoveNodes(
+  HtmlElement element,
+  HtmlElement receiver, [
+  List<HtmlNode>? children,
+]) {
+  final List<HtmlNode> filtered = children ?? element.children;
   if (element.namespace != HtmlNamespace.html ||
       receiver.namespace != HtmlNamespace.html) {
     return true;
@@ -13012,19 +13206,19 @@ bool htmlUnwrapCanMoveNodes(HtmlElement element, HtmlElement receiver) {
       _unwrapReceiverMovesTagIds.contains(receiver.tagId)) {
     return true;
   }
-  for (final HtmlNode child in element.children) {
+  for (final HtmlNode child in filtered) {
     if (child is HtmlElement &&
         child.namespace == HtmlNamespace.html &&
         _rubyTextTagIds.contains(child.tagId)) {
       return true;
     }
   }
-  if (_holdsMarker(element.children)) {
+  if (_holdsMarker(filtered)) {
     return true;
   }
   return facts & _specialFact != 0 &&
       !_walkPassesTagIds.contains(tagId) &&
-      _listItemWalkReaches(element.children);
+      _listItemWalkReaches(filtered);
 }
 
 /// Whether [nodes] or their content hold a marker ([_HtmlSkippedTag]).
@@ -16500,6 +16694,7 @@ final class HtmlTreeBuilder {
     if (text.isEmpty) {
       return;
     }
+    final Object? origin = node._mdOrigin;
     _text(
       text,
       _SpannedHtmlToken.text(
@@ -16508,7 +16703,9 @@ final class HtmlTreeBuilder {
         endOffset: node.literalEnd,
         startLineDelta: node.startLineDelta,
         endLineDelta: node.endLineDelta,
-        mdOrigin: node._mdOrigin,
+        // The replayed text holds its own list, so the texts joined to it
+        // write none of the tree read: a run's tree shares its texts.
+        mdOrigin: origin is List<TextNode> ? List<TextNode>.of(origin) : origin,
       ),
     );
   }
@@ -20469,6 +20666,7 @@ final class HtmlTreeBuilder {
         tagSet: options.htmlTagSet,
         surface: surface,
         options: options,
+        keepsTree: true,
       )
       .._runOptions = options
       .._openBlockEnd = 0;
@@ -20480,11 +20678,17 @@ final class HtmlTreeBuilder {
   /// where the tree needs it, root images in paragraphs, GitHub's list
   /// nesting), and gives the builder back.
   ///
-  /// `kept` says the pipeline kept the tree the builder built, its root and
-  /// every node in place: no filter walked it, no second pass read it, no
-  /// image moved and no list was nested. Only then do the run's states
-  /// ([captureRunState]) describe the tree, so that a later parse can
-  /// resume from them.
+  /// No step of the pipeline writes a node of the tree the builder built:
+  /// the sanitizer's walk shares each node it leaves as it is and copies
+  /// the rest ([HtmlInsertionSanitizer.keepsTree]), the second pass builds
+  /// a tree of its own, and the image and list steps copy what they move.
+  /// `kept` says the builder repaired nothing ([HtmlTree.repairs]): its
+  /// tree only grew at its open elements, so the run's states
+  /// ([captureRunState]) describe it whatever the pipeline made of it, and
+  /// a later parse that resumes from one and ends its run through the same
+  /// pipeline gives the tree a parse from the run's start gives. A repair
+  /// (fostering, the adoption agency's furthest-block step, a table closed
+  /// by `<table>`) can move nodes a state counted.
   ({HtmlTree tree, bool kept}) endRun() {
     final MarkdownOptions options = _runOptions!;
     final HtmlInsertionSanitizer sanitizer = _insertionSanitizer!;
@@ -20496,7 +20700,9 @@ final class HtmlTreeBuilder {
   }
 
   /// [built], a run's tree as the builder built it, through the pipeline
-  /// [endRun] names, with whether that pipeline kept it.
+  /// [endRun] names. The tree given carries [built]'s repairs and element
+  /// kinds with its own, which a run that converges with this one reads as
+  /// those of the tree its builder built ([endRunConverged]).
   static ({HtmlTree tree, bool kept}) _finishRunTree(
     HtmlTree built,
     HtmlInsertionSanitizer sanitizer,
@@ -20522,7 +20728,23 @@ final class HtmlTreeBuilder {
     if (options.listNesting == MarkdownListNesting.github) {
       tree = nestResolvedHtmlLists(tree);
     }
-    return (tree: tree, kept: identical(tree.root, built.root));
+    final int repairs = tree.repairs | built.repairs;
+    final int elementKinds = tree.elementKinds | built.elementKinds;
+    final bool kept = built.repairs == 0;
+    if (repairs == tree.repairs && elementKinds == tree.elementKinds) {
+      return (tree: tree, kept: kept);
+    }
+    return (
+      tree: HtmlTree.derived(
+        tree.root,
+        tree.names,
+        repairs: repairs,
+        elementKinds: elementKinds,
+        filteredElements: tree.filteredElements,
+        replayCanChange: tree.replayCanChange,
+      ),
+      kept: kept,
+    );
   }
 
   /// Gives the builder back with no tree: a run whose one block mapped back
@@ -20800,6 +21022,11 @@ final class HtmlTreeBuilder {
     }
     final HtmlElement root = made.first;
     builder.root = root;
+    // The closed nodes the run shares with the tree [state] was taken from
+    // went through that tree's walk, which wrote none of them, or through
+    // none: the run's tree is walked, each shared subtree through the
+    // record its last walk left.
+    builder._insertionSanitizer!.noteSharedTree();
     for (final HtmlElement copy in made) {
       builder._stack.add(copy);
       if (copy is _SkippedRun) {
@@ -20807,9 +21034,6 @@ final class HtmlTreeBuilder {
       } else {
         builder._openReal.add(copy);
         builder._countOpen(copy, 1);
-        if (!identical(copy, root)) {
-          builder._insertionSanitizer!.noteElement(copy);
-        }
       }
     }
     builder
@@ -20983,11 +21207,12 @@ final class HtmlTreeBuilder {
   /// source: what the previous run built after it lies at or past it, but
   /// for an element's end, which can be its last content's before it.
   ///
-  /// [previousTree] is the tree the previous run ended with, which must be
-  /// the one it built ([endRun]'s `kept`). Answers the tree through the
-  /// pipeline [endRun] names, whether that pipeline kept it (the caller
-  /// refolds the run from its start when it did not), and how the
-  /// boundary's elements went into it ([HtmlRunConvergence]).
+  /// [previousTree] is the tree the previous run ended with ([endRun]),
+  /// whose repairs and element kinds include those of the tree its builder
+  /// built. Answers the tree through the pipeline [endRun] names, whether
+  /// the run's states describe it ([endRun]'s `kept`; the caller refolds
+  /// the run from its start when they do not), and how the boundary's
+  /// elements went into it ([HtmlRunConvergence]).
   ({HtmlTree tree, bool kept, HtmlRunConvergence convergence}) endRunConverged(
     HtmlRunBuilderState converged,
     HtmlTree previousTree, {
@@ -22732,7 +22957,7 @@ List<MarkdownInlineNode> foldFeedInlinesOf(List<MarkdownInlineNode> nodes) =>
 convertFoldRunTree(
   HtmlTree tree, {
   required MarkdownOptions options,
-  required String source,
+  required FoldSource source,
   required SourceSpan runSpan,
   required int Function(int offset) lineOf,
   required String Function() nextId,
@@ -22747,7 +22972,7 @@ convertFoldRunTree(
           parentBlockId: runId,
           options: options,
           budgets: options.effectiveBudgets,
-          literal: source,
+          literal: '',
           names: tree.names,
           spans: null,
           inheritedListAncestry: ListAncestry.none,

@@ -460,6 +460,42 @@ final class StreamingMarkdownController {
   List<MarkdownBlockNode> _activeBlocks = emptyFrozenBlockList;
   int _safeSettledCount = 0;
 
+  /// Under `resolveHtml`, the fold of the Markdown layer the stream folded
+  /// last: the settled blocks, then the tail's. Its run index's snapshots
+  /// at the boundaries after the settled blocks are the fold cursor, from
+  /// which the next fold goes on. `null` while no block the stream holds
+  /// has taken the fold off base.
+  HtmlStreamFold? _fold;
+
+  /// How many leading blocks of [_fold]'s layer are settled blocks the
+  /// stream still holds: the cursor stands after them. Lowered when settled
+  /// blocks are discarded or written in place, so the next fold goes on
+  /// from the snapshot stored with the last block kept.
+  int _foldKept = 0;
+
+  /// How many leading Markdown-layer blocks the settled fold-layer nodes
+  /// ([_foldSettled]) stand for: each was built from blocks before it, and
+  /// [_fold]'s run index maps the boundaries up to it. Lowered when settled
+  /// blocks are discarded alone; a run written in place keeps it, its nodes
+  /// written over in place too.
+  int _foldSettledEnd = 0;
+
+  /// Under `resolveHtml`, the settled fold-layer nodes once a fold found a
+  /// run: the settled prefix the controller publishes. `null` while it is
+  /// [_settledBlocks] itself, every settled block mapping to itself.
+  List<MarkdownBlockNode>? _foldSettled;
+  bool _foldSettledShared = false;
+  List<MarkdownBlockNode> _foldSettledSnapshot = emptyFrozenBlockList;
+  bool _foldSettledDirty = false;
+
+  /// The fold-layer nodes after the settled prefix in the document the
+  /// controller last published from a fold, or `null` when they are
+  /// [_publishedActive].
+  List<MarkdownBlockNode>? _publishedFoldActive;
+
+  /// The next id a fold of the stream gives a node a run adds.
+  int _foldNextId = 0;
+
   /// The settled prefix (`settledPrefixBlockCount`) of the document the
   /// controller last published.
   int _publishedSettledCount = 0;
@@ -1067,14 +1103,16 @@ final class StreamingMarkdownController {
       return;
     }
     if (k > 0 &&
-        _blockParser.lastBlockLeavesContainerOpen(
-          _tailRecord(k - 1, streamRawBlockSlot),
-        )) {
+        (_blockParser.lastBlockLeavesContainerOpen(
+              _tailRecord(k - 1, streamRawBlockSlot),
+            ) ||
+            _foldStopsAt(_settledBlocks.length))) {
       // A definition list or HTML container is still open after the last
       // settled block, so the next tail parse cannot start from the idle
-      // state a full parse has there. The settle deferral for HTML container
-      // openers and definition lists keeps this unreachable; this check
-      // backs it up.
+      // state a full parse has there; under `resolveHtml` the fold owns
+      // HTML containers, and the fold could not go on from there. The
+      // settle deferral for HTML container openers and definition lists
+      // keeps this unreachable; this check backs it up.
       _tbValid = false;
       return;
     }
@@ -1208,7 +1246,7 @@ final class StreamingMarkdownController {
   List<MarkdownBlockNode> get settledBlocks =>
       _signalPhase || _endsOnFrontmatterCloser
       ? emptyFrozenBlockList
-      : _settledBlocksView();
+      : (_foldSettled == null ? _settledBlocksView() : _foldSettledView());
 
   /// Trailing active blocks currently open/re-parsed on new chunks.
   ///
@@ -1219,7 +1257,9 @@ final class StreamingMarkdownController {
   List<MarkdownBlockNode> get activeBlocks =>
       _signalPhase || _endsOnFrontmatterCloser
       ? rawDocumentBlocks(_currentDocument)
-      : _publishedActive;
+      : (_foldSettled == null
+            ? _publishedActive
+            : (_publishedFoldActive ?? _publishedActive));
 
   /// Count of settled top-level blocks currently frozen.
   ///
@@ -1227,7 +1267,12 @@ final class StreamingMarkdownController {
   /// (see [settledPrefixBlockCount]), and while the document holds
   /// frontmatter closed by the buffer's unterminated last line.
   int get settledBlockCount =>
-      _signalPhase || _endsOnFrontmatterCloser ? 0 : _settledBlocks.length;
+      _signalPhase || _endsOnFrontmatterCloser ? 0 : _settledFoldCount;
+
+  /// How many settled top-level blocks the published document holds: under
+  /// `resolveHtml` counted in fold-layer nodes, so a run's node counts once
+  /// whatever number of Markdown blocks it holds.
+  int get _settledFoldCount => _foldSettled?.length ?? _settledBlocks.length;
 
   /// Exact prefix length of `currentDocument.blocks` whose block objects are
   /// frozen and identical by reference across subsequent active-tail chunks,
@@ -1242,6 +1287,12 @@ final class StreamingMarkdownController {
   /// matches `activeBlocks`. After [finish] completes without a subsequent
   /// [append], [replaceText], or [reset], this equals
   /// `currentDocument.blocks.length`.
+  ///
+  /// Under `MarkdownOptions.resolveHtml` the prefix counts the blocks of
+  /// `currentDocument`, the fold layer, where one block can stand for many
+  /// Markdown blocks: a block that an HTML element left open holds, or
+  /// that inline content left pending can still join, settles once the
+  /// input that closes it has settled.
   ///
   /// The controller discards settled blocks only on [reset], on
   /// [replaceText] (with or without a retained prefix, including a trailing
@@ -1297,7 +1348,8 @@ final class StreamingMarkdownController {
       return 0;
     }
     final int docLen = rawDocumentBlocks(_currentDocument).length;
-    return _settledBlocks.length <= docLen ? _settledBlocks.length : docLen;
+    final int settled = _settledFoldCount;
+    return settled <= docLen ? settled : docLen;
   }
 
   /// Whether [finish] has been called without a subsequent [reset].
@@ -1368,10 +1420,36 @@ final class StreamingMarkdownController {
     return _settledSnapshot;
   }
 
+  /// The settled fold-layer nodes as a frozen list, while they are not
+  /// [_settledBlocks] ([_foldSettled]).
+  List<MarkdownBlockNode> _foldSettledView() {
+    if (_foldSettledDirty) {
+      _foldSettledDirty = false;
+      final List<MarkdownBlockNode> nodes = _foldSettled!;
+      _foldSettledSnapshot = nodes.isEmpty
+          ? emptyFrozenBlockList
+          : freezeFreshList(List<MarkdownBlockNode>.of(nodes));
+    }
+    return _foldSettledSnapshot;
+  }
+
+  /// Clears the fold cursor and the settled fold-layer nodes.
+  void _clearFold() {
+    _fold = null;
+    _foldKept = 0;
+    _foldSettledEnd = 0;
+    _foldSettled = null;
+    _foldSettledShared = false;
+    _foldSettledSnapshot = emptyFrozenBlockList;
+    _foldSettledDirty = false;
+    _publishedFoldActive = null;
+  }
+
   void _resetSettledBlocks() {
     if (_settledBlocks.isNotEmpty && _publishedSettledCount > 0) {
       _discardPending = true;
     }
+    _clearFold();
     _settledLogs.clear();
     _budget.clear();
     if (_settledShared) {
@@ -1384,10 +1462,12 @@ final class StreamingMarkdownController {
   }
 
   void _truncateSettledBlocks(int targetLen) {
+    final int foldTarget = _foldCountAt(targetLen);
     if (targetLen < _settledBlocks.length &&
-        targetLen < _publishedSettledCount) {
+        foldTarget < _publishedSettledCount) {
       _discardPending = true;
     }
+    _truncateFold(targetLen, foldTarget);
     if (_settledLogs.length > targetLen) {
       _settledLogs.length = targetLen;
     }
@@ -1398,6 +1478,51 @@ final class StreamingMarkdownController {
     } else {
       _settledBlocks.length = targetLen;
     }
+  }
+
+  /// How many settled fold-layer nodes stay when the settled blocks are cut
+  /// to the first [targetLen]: every node before that boundary when the
+  /// fold is at base there, else the nodes before the run open there. With
+  /// no run among the settled nodes, [targetLen].
+  int _foldCountAt(int targetLen) {
+    final List<MarkdownBlockNode>? settled = _foldSettled;
+    if (settled == null) {
+      return targetLen;
+    }
+    final HtmlStreamFold? fold = _fold;
+    // The settled nodes stand for blocks before [_foldSettledEnd] alone.
+    if (fold == null || targetLen >= _foldSettledEnd) {
+      return settled.length;
+    }
+    final HtmlRunIndex runs = fold.runIndex;
+    final HtmlFoldRun? open = runs.runOpenAt(targetLen);
+    final int count = open != null
+        ? open.foldStart
+        : runs.foldIndexOf(targetLen);
+    return count < settled.length ? count : settled.length;
+  }
+
+  /// Rolls the fold cursor back to the snapshot stored with the last of
+  /// the first [targetLen] settled blocks, and keeps the first [foldTarget]
+  /// settled fold-layer nodes ([_foldCountAt]).
+  void _truncateFold(int targetLen, int foldTarget) {
+    if (targetLen < _foldKept) {
+      _foldKept = targetLen;
+    }
+    if (targetLen < _foldSettledEnd) {
+      _foldSettledEnd = targetLen;
+    }
+    final List<MarkdownBlockNode>? settled = _foldSettled;
+    if (settled == null || foldTarget >= settled.length) {
+      return;
+    }
+    if (_foldSettledShared) {
+      _foldSettled = settled.sublist(0, foldTarget);
+      _foldSettledShared = false;
+    } else {
+      settled.length = foldTarget;
+    }
+    _foldSettledDirty = true;
   }
 
   void _clearOpenList({required bool restoreHeadings}) {
@@ -1520,11 +1645,19 @@ final class StreamingMarkdownController {
   @pragma('vm:prefer-inline')
   List<MarkdownBlockNode> _buildAllBlocks() {
     final int settledLen = _settledBlocks.length;
-    List<MarkdownBlockNode> active = _publishedActive;
+    final List<MarkdownBlockNode> active = _publishedActive;
     _publishedMarkdownLayer = null;
     _publishedRunIndex = null;
-    if (effectiveOptions.resolveHtml && active.isNotEmpty) {
-      active = _foldPublishedActive(active, settledLen);
+    _publishedFoldActive = null;
+    if (effectiveOptions.resolveHtml &&
+        (_foldHoldsRun || _anyHoldsRawHtml(active, 0))) {
+      final List<MarkdownBlockNode>? folded = _foldPublished(
+        active,
+        settledLen,
+      );
+      if (folded != null) {
+        return folded;
+      }
     }
     if (settledLen == 0) {
       return active;
@@ -1541,46 +1674,136 @@ final class StreamingMarkdownController {
   List<MarkdownBlockNode>? _publishedMarkdownLayer;
   HtmlRunIndex? _publishedRunIndex;
 
-  /// The active blocks [_foldPublishedActive] folded last and their fold.
-  List<MarkdownBlockNode>? _foldedActiveFrom;
-  ({List<MarkdownBlockNode> blocks, HtmlRunIndex runIndex})? _foldedActive;
+  /// Whether a fold of the stream found a run that its settled blocks or
+  /// its cursor still hold: the stream's fold layer is then folded on
+  /// every publish.
+  bool get _foldHoldsRun =>
+      _foldSettled != null || (_fold != null && !_fold!.runIndex.isEmpty);
 
-  /// Under `resolveHtml`, the fold layer of [active], the tail's blocks and
-  /// the footnote section after the [settledLen] settled blocks. Every
-  /// settled block lies outside every run ([_tailRunMembers]), so the fold
-  /// starts at base where the settled prefix ends and the prefix is not
-  /// folded again. Records the document's Markdown layer and run index for
-  /// the snapshot.
-  List<MarkdownBlockNode> _foldPublishedActive(
+  /// Whether a block of [blocks] from [from] on holds raw HTML.
+  static bool _anyHoldsRawHtml(List<MarkdownBlockNode> blocks, int from) {
+    for (int i = from; i < blocks.length; i++) {
+      if (blockHoldsRawHtml(blocks[i])) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// The Markdown layer of the stream: the first [settledLen] settled
+  /// blocks, then [rest].
+  List<MarkdownBlockNode> _streamLayer(
+    int settledLen,
+    List<MarkdownBlockNode> rest,
+  ) {
+    if (settledLen == 0) {
+      return rest;
+    }
+    // The layer reads the settled list in place: it is copied before a
+    // block in it is written or the list is cut, as for a published
+    // document.
+    _settledShared = true;
+    return _PrefixedList<MarkdownBlockNode>(_settledBlocks, settledLen, rest);
+  }
+
+  /// Folds [layer], a Markdown layer of the stream whose first [settledLen]
+  /// blocks are settled, from the fold cursor: the stream's last fold, from
+  /// the first block of [layer] that is not the one that fold read at its
+  /// index, past the settled blocks it still holds ([_foldKept]). The fold
+  /// becomes the cursor's.
+  HtmlStreamFold _foldStream(List<MarkdownBlockNode> layer, int settledLen) {
+    final HtmlStreamFold fold = foldStreamLayer(
+      layer,
+      previous: _fold,
+      kept: _fold == null ? settledLen : _foldKept,
+      options: effectiveOptions,
+      sourceOf: _normalizedBuffer,
+      sourceFrom: _normalizedFrom,
+      holdsRawHtml: (int index) => blockHoldsRawHtml(layer[index]),
+      nextId: () => 'stream-h-${_foldNextId++}',
+    );
+    _fold = fold;
+    _foldKept = settledLen;
+    _foldSettledEnd = settledLen;
+    return fold;
+  }
+
+  /// Under `resolveHtml`, the fold layer of the stream: the settled
+  /// fold-layer nodes, then the fold of [active] after the [settledLen]
+  /// settled blocks, folded from the cursor. The nodes the settled input
+  /// closed ([settledFoldCount]) join the settled nodes. Records the
+  /// document's Markdown layer and run index. `null` when no run touches
+  /// the stream, whose fold layer is then its Markdown layer.
+  List<MarkdownBlockNode>? _foldPublished(
     List<MarkdownBlockNode> active,
     int settledLen,
   ) {
-    ({List<MarkdownBlockNode> blocks, HtmlRunIndex runIndex})? folded =
-        identical(active, _foldedActiveFrom) ? _foldedActive : null;
-    if (folded == null) {
-      folded = _foldStreamBlocks(active);
-      _foldedActiveFrom = active;
-      _foldedActive = folded;
-    }
-    if (folded.runIndex.isEmpty) {
-      return active;
-    }
-    _publishedRunIndex = folded.runIndex.shiftTopLevel(settledLen);
-    _publishedMarkdownLayer = settledLen == 0
-        ? active
-        : _PrefixedList<MarkdownBlockNode>(_settledBlocks, settledLen, active);
-    if (!folded.runIndex.convertsHeadings) {
-      return folded.blocks;
-    }
-    // The headings before the active blocks: the settled ones, less those
-    // of the frozen items an open list leads with, which the active list
-    // holds.
-    return _withFoldSlugs(
-      folded.blocks,
-      _openListItems.isEmpty
-          ? _settledHeadingTexts
-          : _settledHeadingTexts.sublist(0, _openListHeadingsBefore),
+    final HtmlStreamFold fold = _foldStream(
+      _streamLayer(settledLen, active),
+      settledLen,
     );
+    if (fold.runIndex.isEmpty && _foldSettled == null) {
+      return null;
+    }
+    return _publishFold(fold, settledLen);
+  }
+
+  /// The fold layer of [fold] as published: the settled fold-layer nodes,
+  /// grown by those [settledFoldCount] counts settled once the first
+  /// [settledLen] Markdown-layer blocks have (every node once the stream
+  /// [finished]), then the rest of [fold]'s nodes. A settled node keeps its
+  /// identity in every later document; the nodes after it are the fold's.
+  List<MarkdownBlockNode> _publishFold(
+    HtmlStreamFold fold,
+    int settledLen, {
+    bool finished = false,
+  }) {
+    final List<MarkdownBlockNode> blocks = fold.blocks;
+    final List<MarkdownBlockNode> settled = _foldSettled ??=
+        <MarkdownBlockNode>[];
+    final int had = settled.length;
+    // A node settled once stays settled: an open node a later block
+    // extends does not count as built from settled input alone, so the
+    // node before it can be the one held back after it settled.
+    int count = settledFoldCount(fold, settledLen, finished: finished);
+    if (count < had) {
+      count = had;
+    }
+    List<MarkdownBlockNode> after = had >= blocks.length
+        ? emptyFrozenBlockList
+        : (had == 0 ? blocks : freezeFreshList(copyListRange(blocks, had)));
+    if (fold.runIndex.convertsHeadings) {
+      final MarkdownOptions opts = effectiveOptions;
+      final List<String> before = <String>[];
+      for (final MarkdownBlockNode node in settled) {
+        collectSettledHeadingTexts(node, opts, before);
+      }
+      after = _withFoldSlugs(after, before);
+    }
+    if (count > had) {
+      if (_foldSettledShared) {
+        _foldSettled = List<MarkdownBlockNode>.of(settled);
+        _foldSettledShared = false;
+      }
+      _foldSettled!.addAll(after.take(count - had));
+      _foldSettledDirty = true;
+    }
+    final List<MarkdownBlockNode> rest = count == had
+        ? after
+        : freezeFreshList(copyListRange(after, count - had));
+    _publishedFoldActive = rest;
+    if (!fold.runIndex.isEmpty) {
+      _publishedMarkdownLayer = fold.layer;
+      _publishedRunIndex = fold.runIndex;
+    }
+    if (count == 0) {
+      return rest;
+    }
+    if (rest.isEmpty) {
+      return _foldSettledView();
+    }
+    _foldSettledShared = true;
+    return _PrefixedList<MarkdownBlockNode>(_foldSettled!, count, rest);
   }
 
   /// [blocks], folded blocks of the stream whose runs converted a heading,
@@ -1606,101 +1829,72 @@ final class StreamingMarkdownController {
     );
   }
 
-  /// The fold of [blocks], top-level blocks of the stream that start at
-  /// base, each block's raw HTML read from the block itself.
-  ({List<MarkdownBlockNode> blocks, HtmlRunIndex runIndex}) _foldStreamBlocks(
-    List<MarkdownBlockNode> blocks, {
-    bool mapRuns = true,
-  }) {
-    final List<bool> bits = <bool>[
-      for (final MarkdownBlockNode block in blocks) blockHoldsRawHtml(block),
-    ];
-    if (!bits.contains(true)) {
-      return (blocks: blocks, runIndex: HtmlRunIndex.empty);
-    }
-    final MarkdownOptions opts = effectiveOptions;
-    int next = 0;
-    return foldMarkdownLayer(
-      blocks,
-      options: opts,
-      sourceOf: _normalizedStreamText,
-      holdsRawHtml: (int index) => bits[index],
-      nextId: () => 'stream-h-${next++}',
-      controlFree: false,
-      mapRuns: mapRuns,
-    );
-  }
-
-  /// The blocks of a finished stream whose final tail and footnote section
-  /// settled from [settledBase] on: under `resolveHtml`, those blocks are
-  /// folded from base after the settled prefix before them, which lies
-  /// outside every run.
+  /// The fold layer of a finished stream, whose blocks all settled: under
+  /// `resolveHtml`, the settled fold-layer nodes and the fold, from the
+  /// cursor, of the blocks that settled from [settledBase] on, every one
+  /// of its nodes settled.
   List<MarkdownBlockNode> _finishedBlocks(
     int settledBase,
     MarkdownOptions opts,
   ) {
     _publishedMarkdownLayer = null;
     _publishedRunIndex = null;
+    _publishedFoldActive = null;
     final List<MarkdownBlockNode> settled = _settledBlocksView();
-    if (!opts.resolveHtml || settledBase >= settled.length) {
+    if (!opts.resolveHtml ||
+        (!_foldHoldsRun && !_anyHoldsRawHtml(settled, settledBase))) {
       return settled;
     }
-    final List<MarkdownBlockNode> rest = freezeFreshList(
-      settled.sublist(settledBase),
+    final HtmlStreamFold fold = foldStreamLayer(
+      settled,
+      previous: _fold,
+      kept: _fold == null
+          ? settledBase
+          : (_foldKept < settledBase ? _foldKept : settledBase),
+      options: opts,
+      sourceOf: _normalizedBuffer,
+      sourceFrom: _normalizedFrom,
+      holdsRawHtml: (int index) => blockHoldsRawHtml(settled[index]),
+      nextId: () => 'stream-h-${_foldNextId++}',
     );
-    final ({List<MarkdownBlockNode> blocks, HtmlRunIndex runIndex}) folded =
-        _foldStreamBlocks(rest);
-    if (folded.runIndex.isEmpty) {
+    _fold = fold;
+    _foldKept = settled.length;
+    _foldSettledEnd = settled.length;
+    if (fold.runIndex.isEmpty && _foldSettled == null) {
       return settled;
     }
-    _publishedRunIndex = folded.runIndex.shiftTopLevel(settledBase);
-    _publishedMarkdownLayer = settled;
-    List<MarkdownBlockNode> foldedRest = folded.blocks;
-    if (folded.runIndex.convertsHeadings) {
-      final List<String> before = <String>[];
-      for (int i = 0; i < settledBase; i++) {
-        collectSettledHeadingTexts(settled[i], opts, before);
-      }
-      foldedRest = _withFoldSlugs(foldedRest, before);
-    }
-    return freezeFreshList(<MarkdownBlockNode>[
-      ...settled.sublist(0, settledBase),
-      ...foldedRest,
-    ]);
+    return _publishFold(fold, settled.length, finished: true);
   }
 
-  /// The whole normalized text the stream holds: the settled segments, the
-  /// frozen open-list items' text and the tail.
-  String _normalizedStreamText() {
-    final String settled = _tailOffset == 0 ? '' : _settledTextFrom(0);
-    final String frozen = _tailOffset > _settledBlocksOffset ? _frozenText : '';
-    return '$settled$frozen$_tail';
-  }
-
-  /// Under `resolveHtml`, which of the tail's top-level blocks [tailBlocks]
-  /// a run of their fold touches: a block the run maps, or one that holds a
-  /// run's home. Such a block keeps the stream off base after it, or holds
-  /// a node the fold rebuilds, so it stays in the tail; `null` when no run
-  /// touches one.
-  Set<int>? _tailRunMembers(List<MarkdownBlockNode> tailBlocks) {
-    final HtmlRunIndex runs = _foldStreamBlocks(
-      tailBlocks,
-      mapRuns: false,
-    ).runIndex;
-    if (runs.isEmpty) {
+  /// Under `resolveHtml`, the fold of the Markdown layer the settle loop
+  /// reads: the settled blocks, then [tailBlocks], folded from the cursor;
+  /// `null` while no block the stream holds takes the fold off base.
+  HtmlStreamFold? _foldForSettle(List<MarkdownBlockNode> tailBlocks) {
+    if (!_foldHoldsRun && !_anyHoldsRawHtml(tailBlocks, 0)) {
       return null;
     }
-    final Set<int> members = <int>{};
-    for (final HtmlFoldRun run in runs.runs) {
-      if (run.homePath.isEmpty) {
-        for (int i = run.markdownStart; i < run.markdownEnd; i++) {
-          members.add(i);
-        }
-      } else {
-        members.add(run.homePath[0]);
-      }
-    }
-    return members;
+    final int settledLen = _settledBlocks.length;
+    return _foldStream(_streamLayer(settledLen, tailBlocks), settledLen);
+  }
+
+  /// Under `resolveHtml`, whether the fold could not go on from the boundary
+  /// before Markdown-layer block [index]: a fold-layer node is open there
+  /// and the fold took no snapshot ([HtmlRunIndex.resumesAt]).
+  bool _foldStopsAt(int index) {
+    final HtmlStreamFold? fold = _fold;
+    return effectiveOptions.resolveHtml &&
+        fold != null &&
+        index <= fold.layer.length &&
+        !fold.runIndex.resumesAt(index, fold.layer.length);
+  }
+
+  /// Whether the fold is off base at the boundary before Markdown-layer
+  /// block [index], one the cursor holds: a run is open there.
+  bool _foldOpenAt(int index) {
+    final HtmlStreamFold? fold = _fold;
+    return fold != null &&
+        index <= fold.layer.length &&
+        fold.runIndex.openAt(index);
   }
 
   @pragma('vm:never-inline')
@@ -2494,9 +2688,7 @@ final class StreamingMarkdownController {
       // The prefix _notifyListeners would record: after an append the
       // published document holds every settled block, unless it is the
       // full parse of a buffer ending on a frontmatter closer.
-      _publishedSettledCount = _endsOnFrontmatterCloser
-          ? 0
-          : _settledBlocks.length;
+      _publishedSettledCount = _endsOnFrontmatterCloser ? 0 : _settledFoldCount;
     }
   }
 
@@ -3909,7 +4101,8 @@ final class StreamingMarkdownController {
               ? _openListHeadingsBefore
               : _settledHeadingTexts.length);
     if (!_sameKindsAndSpans(prev, blocks) ||
-        texts.length != headingsTo - headingsBefore) {
+        texts.length != headingsTo - headingsBefore ||
+        (opts.resolveHtml && !_foldKeepsRunInPlace(b0, b1, blocks))) {
       // The run's old citations are out of the order; its new ones leave it
       // too, and the run joins the tail.
       _removeCitations(fresh);
@@ -4052,6 +4245,46 @@ final class StreamingMarkdownController {
         : 's$group-';
   }
 
+  /// Under `resolveHtml`, whether settled run [b0] to [b1] resolved again
+  /// as [blocks] can be written in place for the fold: the run refolded
+  /// from the cursor's state before it leaves the state after it as it was.
+  ///
+  /// That holds when the stream is at base before the run and after it, no
+  /// run of the fold touches it, and each of [blocks] folded from base maps
+  /// back to itself. A settled run the fold holds off base is fed to the
+  /// run around it, where a definition can change what it feeds (a full
+  /// reference that turns into a link under an open raw `<a>` is fed as
+  /// tokens), so the state after it is not kept: the run is parsed again.
+  bool _foldKeepsRunInPlace(int b0, int b1, List<MarkdownBlockNode> blocks) {
+    final HtmlStreamFold? fold = _fold;
+    if (fold != null && !fold.runIndex.isEmpty) {
+      // The cursor stands after the blocks before [_foldKept] alone.
+      if (b1 > _foldKept) {
+        return false;
+      }
+      for (final HtmlFoldRun run in fold.runIndex.runs) {
+        final int top = run.homePath.isEmpty
+            ? run.markdownStart
+            : run.homePath[0];
+        final int end = run.homePath.isEmpty ? run.markdownEnd : top + 1;
+        if (top < b1 && end > b0) {
+          return false;
+        }
+      }
+    }
+    if (!_anyHoldsRawHtml(blocks, 0)) {
+      return true;
+    }
+    return foldMarkdownLayer(
+      blocks,
+      options: effectiveOptions,
+      sourceOf: () => '',
+      holdsRawHtml: (int index) => blockHoldsRawHtml(blocks[index]),
+      nextId: () => 'stream-h-${_foldNextId++}',
+      mapRuns: false,
+    ).runIndex.isEmpty;
+  }
+
   /// Whether [next] holds as many blocks as [prev], each of the same kind
   /// and span as the block at its index.
   static bool _sameKindsAndSpans(
@@ -4109,8 +4342,29 @@ final class StreamingMarkdownController {
       _settledBlocks = List<MarkdownBlockNode>.of(_settledBlocks);
       _settledShared = false;
     }
-    if (b0 < _publishedSettledCount) {
+    // The run is at base ([_foldKeepsRunInPlace]): each block is its own
+    // fold-layer node, from the run's index in the fold layer on.
+    final List<MarkdownBlockNode>? foldSettled = _foldSettled;
+    final int foldAt = foldSettled == null
+        ? b0
+        : _fold!.runIndex.foldIndexOf(b0);
+    if (foldAt < _publishedSettledCount) {
       _discardPending = true;
+    }
+    if (foldSettled != null && foldAt < foldSettled.length) {
+      final List<MarkdownBlockNode> nodes = _foldSettledShared
+          ? List<MarkdownBlockNode>.of(foldSettled)
+          : foldSettled;
+      _foldSettled = nodes;
+      _foldSettledShared = false;
+      for (int k = 0; k < blocks.length && foldAt + k < nodes.length; k++) {
+        nodes[foldAt + k] = blocks[k];
+      }
+      _foldSettledDirty = true;
+    }
+    // The fold goes on from the cursor's state before the run.
+    if (b0 < _foldKept) {
+      _foldKept = b0;
     }
     _settledSnapshotDirty = true;
     for (int k = 0; k < blocks.length; k++) {
@@ -4280,7 +4534,25 @@ final class StreamingMarkdownController {
       final MarkdownDocument finalDoc = engine.parse(fullSource, options: opts);
       _debugRecordFullParse(finalDoc);
       _resetSettledBlocks();
-      _settledBlocks.addAll(finalDoc.blocks);
+      // The settled blocks are the Markdown layer; under `resolveHtml` the
+      // fold layer the parse built is the settled fold-layer nodes, and its
+      // fold the cursor.
+      final List<MarkdownBlockNode> markdownLayer = documentMarkdownLayer(
+        finalDoc,
+      );
+      _settledBlocks.addAll(markdownLayer);
+      final HtmlRunIndex runIndex = documentRunIndex(finalDoc);
+      if (!runIndex.isEmpty) {
+        _fold = (
+          layer: markdownLayer,
+          blocks: finalDoc.blocks,
+          runIndex: runIndex,
+        );
+        _foldKept = markdownLayer.length;
+        _foldSettledEnd = markdownLayer.length;
+        _foldSettled = List<MarkdownBlockNode>.of(finalDoc.blocks);
+        _foldSettledDirty = true;
+      }
       _settledSnapshotDirty = true;
       _activeBlocks = emptyFrozenBlockList;
       _publishedActive = emptyFrozenBlockList;
@@ -4401,14 +4673,6 @@ final class StreamingMarkdownController {
       settledBase,
       opts,
     );
-    if (_publishedRunIndex != null) {
-      // A run among the final tail's blocks maps them to other nodes: they
-      // stay active, as the published document holds them, and the settled
-      // blocks stay the prefix before them.
-      _truncateSettledBlocks(settledBase);
-      _settledSnapshotDirty = true;
-      _publishedActive = freezeFreshList(finishedBlocks.sublist(settledBase));
-    }
     _currentDocument = createFrozenDocument(
       source: fullSource,
       options: opts,
@@ -4593,6 +4857,36 @@ final class StreamingMarkdownController {
   String _normalizedBuffer() {
     final String raw = buffer;
     return _sawNormalization ? normalizeMarkdownSource(raw) : raw;
+  }
+
+  /// The normalized buffer from [offset] on, read from the tail, the frozen
+  /// open-list items' text and the settled text below them
+  /// ([_settledTextFrom]) rather than from the whole buffer: a fold that
+  /// goes on from the blocks settled since the last one reads their text
+  /// and the tail's alone.
+  String _normalizedFrom(int offset) {
+    final int tailAt = _tailOffset;
+    final String text;
+    if (offset >= tailAt) {
+      text = offset == tailAt ? _tail : _tail.substring(offset - tailAt);
+    } else {
+      final StringBuffer out = StringBuffer(_settledTextFrom(offset));
+      if (_openListItems.isNotEmpty) {
+        final String frozen = _frozenText;
+        out.write(
+          offset > _settledBlocksOffset
+              ? frozen.substring(offset - _settledBlocksOffset)
+              : frozen,
+        );
+      }
+      out.write(_tail);
+      text = out.toString();
+    }
+    assert(
+      text == _normalizedBuffer().substring(offset),
+      'the text from an offset is the buffer\'s',
+    );
+    return text;
   }
 
   /// Checks each line that the tail text from [addedFrom] (a tail offset)
@@ -5282,6 +5576,11 @@ final class StreamingMarkdownController {
     if (onlyBlock.span.endOffset != baseOff + tailLen) {
       return;
     }
+    // Off base, the active block is fed to the run open before it, which a
+    // fast append does not refold.
+    if (opts.resolveHtml && _foldOpenAt(_settledBlocks.length)) {
+      return;
+    }
     if (onlyBlock is! CodeBlockNode && !_inlineFastPathTakes(tail, opts)) {
       return;
     }
@@ -5562,6 +5861,10 @@ final class StreamingMarkdownController {
       return 0;
     }
     if (opts.resolveHtml) {
+      // Off base at the list's start, a run takes the list's items in.
+      if (_foldOpenAt(_settledBlocks.length)) {
+        return 0;
+      }
       // A raw tag in an item can reach the items after it, so an item that
       // holds raw HTML is not frozen, and neither is any item after it.
       for (int j = 0; j < k; j++) {
@@ -5711,9 +6014,10 @@ final class StreamingMarkdownController {
     bool bestAfterBlank = false;
     final bool closeLogReadable =
         !bp.lastHadUnclosedFrontmatter && !phase1.budgetExceeded;
-    final Set<int>? runMembers = opts.resolveHtml
-        ? _tailRunMembers(tailBlocks)
+    final HtmlStreamFold? fold = opts.resolveHtml
+        ? _foldForSettle(tailBlocks)
         : null;
+    final int foldBase = _settledBlocks.length;
 
     for (int i = 0; i < pairCount; i++) {
       _cutFlags[i] = 0;
@@ -5726,7 +6030,8 @@ final class StreamingMarkdownController {
             candidate,
             opts,
             closeLogReadable,
-            runMembers: runMembers,
+            fold: fold,
+            foldIndex: foldBase + i + 1,
           )) {
         break;
       }
@@ -6089,17 +6394,28 @@ final class StreamingMarkdownController {
   /// Whether block [index] of the last tail parse's result, [candidate],
   /// must stay in the tail, and with it every block after it.
   ///
-  /// An HTML block waits while an HTML container the container post-passes
-  /// fold (`<details>`, `<figure>`, `<div>` and, under `resolveHtml`,
-  /// `<center>`) is open after it: a closing tag arriving later folds the
-  /// opener and the blocks after it into one container, which a settled
-  /// opener could not join. The block parser decides that with the close log
-  /// it writes as each top-level block closes
+  /// Without `resolveHtml`, an HTML block waits while an HTML container
+  /// the container post-passes fold (`<details>`, `<figure>`, `<div>`) is
+  /// open after it: a closing tag arriving later folds the opener and the
+  /// blocks after it into one container, which a settled opener could not
+  /// join. The block parser decides that with the close log it writes as
+  /// each top-level block closes
   /// (`ReusableNormalizedBlockParser.lastBlockLeavesContainerOpen`), so any
   /// other HTML block settles as a paragraph does. The log describes the
   /// document only when [closeLogReadable] (the parse ended inside the block
   /// budget with no unclosed frontmatter opener); otherwise every HTML block
-  /// waits. A block that holds a definition list always waits
+  /// waits.
+  ///
+  /// Under `resolveHtml` the document stream's fold owns HTML containers,
+  /// and the block reads the fold's fact instead: [fold], the fold of the
+  /// settled blocks and the tail, at the boundary [foldIndex] after the
+  /// block. A block settles while the stream is at base after it, or while
+  /// the fold-layer node it belongs to is open there and the fold took its
+  /// snapshot, which the fold cursor goes on from
+  /// ([HtmlRunIndex.resumesAt]); a block after which the fold could not go
+  /// on waits.
+  ///
+  /// A block that holds a definition list always waits
   /// ([_holdsDefinitionList]).
   @pragma('vm:never-inline')
   bool _mustDeferBoundary(
@@ -6107,12 +6423,14 @@ final class StreamingMarkdownController {
     MarkdownBlockNode candidate,
     MarkdownOptions opts,
     bool closeLogReadable, {
-    Set<int>? runMembers,
+    HtmlStreamFold? fold,
+    int foldIndex = 0,
   }) {
     if (opts.resolveHtml) {
-      // The fold's fact: a block a run of the tail's fold touches leaves
-      // the stream off base, or holds a node the fold rebuilds.
-      return (runMembers != null && runMembers.contains(index)) ||
+      // The fold's fact: after the block a fold-layer node is open where
+      // the fold took no state, so the fold could not go on from there.
+      return (fold != null &&
+              !fold.runIndex.resumesAt(foldIndex, fold.layer.length)) ||
           (opts.definitionLists && _holdsDefinitionList(candidate));
     }
     if (candidate is HtmlBlockNode) {

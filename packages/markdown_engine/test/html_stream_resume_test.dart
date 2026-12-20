@@ -435,7 +435,7 @@ void main() {
       again = convertFoldRunTree(
         run.tree,
         options: narrow,
-        source: spans,
+        source: FoldSource(spans),
         runSpan: wide.blocks.single.span,
         lineOf: (int offset) => 1,
         nextId: () => 'again-${nextId++}',
@@ -530,7 +530,7 @@ void main() {
       final List<MarkdownBlockNode> blocks = convertFoldRunTree(
         moved,
         options: options,
-        source: source,
+        source: FoldSource(source),
         runSpan: paragraph.span,
         lineOf: (int offset) => 1,
         nextId: () => 'x-${next++}',

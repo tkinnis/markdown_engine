@@ -245,14 +245,18 @@ void main() {
             isEmpty,
             reason: '$opener $presetName once closed',
           );
-          // Without resolveHtml the closed container settles. Under
-          // resolveHtml a block that a run of the document stream touches
-          // stays in the tail, and every block after it with it, so a
-          // stream of the run alone equals a full parse at every snapshot.
+          // The closed container settles: without resolveHtml once its
+          // closer settles, and under resolveHtml its fold-layer node once
+          // the closer and a block after it settled.
           expect(
             c.settledBlocks,
-            options.resolveHtml ? isEmpty : isNotEmpty,
+            isNotEmpty,
             reason: '$opener $presetName once closed: settled blocks',
+          );
+          expect(
+            c.settledBlocks.first,
+            same(snapshot.blocks.first),
+            reason: '$opener $presetName once closed: the container',
           );
         }
       }

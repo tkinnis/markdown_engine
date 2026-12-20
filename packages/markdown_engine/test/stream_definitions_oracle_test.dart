@@ -1335,6 +1335,78 @@ void main() {
       expect(debugStreamingDefinitionDiscards, 0);
     });
 
+    // A raw `<a href>` or `<b>` left open keeps the stream off base: the
+    // paragraph after it settles inside the run, fed to it through the fold
+    // cursor. A definition that turns its full reference into a link
+    // changes what the paragraph feeds (a link under an open `a` is fed as
+    // tokens), so the state after it changes and the stream parses again
+    // from that run. Fed in chunks of five, the definition completing
+    // inside one. Mutation: write the run resolved again in place without
+    // the fold's state after it (red: the file view's document once the
+    // definition completes differs from a full parse, and the counts).
+    for (final (String name, String open) in <(String, String)>[
+      ('an open raw <a>', '<a href="u">'),
+      ('an open <b>', '<b>'),
+    ]) {
+      test('under $name is parsed again from the run', () {
+        const MarkdownOptions options = MarkdownOptions.github();
+        final String settled = '$open\n\n[x][y]\n\nmore\n\n';
+        final _Run run = _Run(name, options);
+        run.stream(_chunks('$settled[y]: /z\n\nafter\n', 5));
+        expect(run.maxSettled, greaterThan(0));
+        // The destination grows across chunks: each change reaches the run.
+        expect(debugStreamingReresolvedRuns, greaterThan(0));
+        expect(debugStreamingReplacedRuns, 0);
+        expect(debugStreamingDefinitionDiscards, greaterThan(0));
+      });
+    }
+
+    // One definition change writes a settled paragraph at base in place,
+    // then reaches a later settled run it cannot write in place and parses
+    // again from that run: the settled fold-layer nodes from that run on go
+    // with it, the paragraph's written in place before them staying. Fed
+    // one block per chunk and at other cuts, under both presets.
+    // Mutation: keep every settled fold-layer node when the cut falls past
+    // the boundary the in-place write rolled the cursor back to (red: the
+    // stale div node, and the stale footnote number).
+    for (final (String preset, MarkdownOptions options)
+        in <(String, MarkdownOptions)>[
+          ('G', const MarkdownOptions.github()),
+          ('C', const MarkdownOptions.githubComment()),
+        ]) {
+      for (final (String name, String source) in <(String, String)>[
+        (
+          'a reference in a later div',
+          '<div>\n\na\n\n</div>\n\n[x][y]\n\n<div>\n\n[x][y]\n\n</div>\n\n'
+              '[x][y]\n\n[y]: /z\n',
+        ),
+        (
+          'a later footnote number',
+          '<div>\n\na\n\n</div>\n\nt[^1] u[^2]\n\nv[^2]\n\n[^2]: two\n\n'
+              '[^1]: one\n',
+        ),
+      ]) {
+        test('written in place, then $name parsed again ($preset)', () {
+          final List<String> blocks = <String>[
+            for (final String block in source.split('\n\n'))
+              block.endsWith('\n') ? block : '$block\n\n',
+          ];
+          expect(blocks.join(), source);
+          final _Run byBlock = _Run('$name by block', options);
+          byBlock.stream(blocks);
+          expect(byBlock.maxSettled, greaterThan(0));
+          expect(debugStreamingReresolvedRuns, greaterThan(0));
+          for (final int count in <int>[5, 7, 13]) {
+            _Run(
+              '$name in $count',
+              options,
+            ).stream(_equalChunks(source, count));
+          }
+          _Run('$name by character', options).stream(_chunks(source, 1));
+        });
+      }
+    }
+
     test('renumbers a later run in place', () {
       // `c` cited twice gives way to `b` and `e` cited once each, so the run
       // citing them uses what it used; `d`, cited in the run after it, which

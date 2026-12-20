@@ -167,21 +167,39 @@ void main() {
       }
     });
 
-    // Mutation: settle a block a run of the tail touches.
+    // The first chunk ends in a block that may still become an HTML block
+    // joining the first span's text, or a definition between the spans:
+    // the snapshot after the settled first block still holds that pending
+    // text, so no node settles until the next block decides the join.
+    // Mutation: judge closure on the fold of the tail rather than of the
+    // settled input (red: the first span's node settles before the join).
     test('blocks that join across a blank line wait until the join is '
         'decided', () {
       for (final MarkdownEngine engine in <MarkdownEngine>[
         github,
         githubComment,
       ]) {
-        _expectSnapshotsEqualFull(engine, <String>[
-          '<span>\na</span>\n\n<span',
-          '>\nb</span>\n',
-        ], 'span join');
-        _expectSnapshotsEqualFull(engine, <String>[
-          '<span>\na</span>\n\n[ref',
-          ']: /x\n\n<span>\nb</span>\n',
-        ], 'definition join');
+        for (final (String why, List<String> chunks)
+            in <(String, List<String>)>[
+              (
+                'span join',
+                <String>['<span>\na</span>\n\n<span', '>\nb</span>\n'],
+              ),
+              (
+                'definition join',
+                <String>[
+                  '<span>\na</span>\n\n[ref',
+                  ']: /x\n\n<span>\nb</span>\n',
+                ],
+              ),
+            ]) {
+          final StreamingMarkdownController c = StreamingMarkdownController(
+            engine: engine,
+          );
+          c.append(chunks[0]);
+          expect(c.settledPrefixBlockCount, 0, reason: why);
+          _expectSnapshotsEqualFull(engine, chunks, why);
+        }
         _expectSnapshotsEqualFull(engine, <String>[
           '<div align="center">\n\n',
           'one\n\n',

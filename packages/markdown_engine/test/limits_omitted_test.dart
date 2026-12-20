@@ -5420,10 +5420,17 @@ void main() {
     // the paragraph after the run is kept. A stream fed one block per chunk
     // and an edit above the run each equal the full parse, the rest carrier
     // and the kept blocks included; the edit, and edits inside the run on
-    // either side of the stop, reparse their own block alone. Mutations:
-    // keep converting parts after the stop, past the loop and the part
-    // alike (red: the inner paragraph is kept); reparse in full when the
-    // previous document holds a run (red: the reparsed-block counts).
+    // either side of the stop, reparse their own block alone. A stream
+    // whose run settles Markdown-layer blocks before the stop goes on from
+    // the fold cursor, whose snapshot holds no admission state: each fold
+    // converts the run's tree whole, admitting from the run's start, and a
+    // run the budget stopped keeps no snapshots, so the stop falls where
+    // the full parse puts it. That stream pins the equality those give; no
+    // mutation of the cursor alone reaches it, since a full parse converts
+    // through the same fold. Mutations: keep converting parts after the
+    // stop, past the loop and the part alike (red: the inner paragraph is
+    // kept); reparse in full when the previous document holds a run (red:
+    // the reparsed-block counts).
     test('a run the budget stops leaves its later parts out with the rest', () {
       const String run =
           '<div>\n<p>a</p><p>b</p>\n\nInner *para*.\n\n</div>\n\nAfter.\n';
@@ -5460,6 +5467,19 @@ void main() {
           '</div>\n\n',
           'After.\n',
         ], 'one block per chunk');
+        _expectStreamEqualsFull(
+          MarkdownEngine(defaultOptions: blocksCap(base, 4)),
+          const <String>[
+            '<div>\n\n',
+            '<p>1</p>\n\n',
+            '<p>2</p>\n\n',
+            '<p>3</p>\n\n',
+            '<p>4</p>\n\n',
+            '</div>\n\n',
+            'After.\n',
+          ],
+          'the stop after settled blocks',
+        );
 
         const String after = '# Top\n\nIntro.\n\n$run';
         final IncrementalParseResult first = incremental.parseIncremental(
