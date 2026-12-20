@@ -154,6 +154,13 @@ final List<ShowcaseCombination> showcaseCombinations = <ShowcaseCombination>[
     (List<Object> a, Object n) =>
         n is ListNode && _within<FootnoteDefinitionNode>(a),
   ),
+  // A bullet list inside a footnote draws as an inline block, as GitHub's
+  // stylesheet draws it; an ordered one stays a block.
+  ShowcaseCombination(
+    'the inline-block list in a footnote',
+    (List<Object> a, Object n) =>
+        n is ListNode && !n.ordered && _within<FootnoteDefinitionNode>(a),
+  ),
   // Under the GitHub presets a list inside ten bullet lists draws as items
   // of the tenth.
   ShowcaseCombination(

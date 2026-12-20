@@ -79,7 +79,10 @@ import 'inline_controls.dart'
         layoutOffsetOf,
         shouldAssembleInlineSemantics;
 import 'row_repaint.dart'
-    show DirectAlphabeticBaselineBox, paintInsideHorizontalScroll;
+    show
+        DirectAlphabeticBaselineBox,
+        MarkdownLastBaselineBox,
+        paintInsideHorizontalScroll;
 import 'shifted_runs.dart'
     show
         ShiftedRegion,
@@ -643,7 +646,7 @@ bool isSelectableLayoutReady(Selectable selectable) {
 }
 
 final class _SafeRenderParagraph extends RenderParagraph
-    implements MarkdownTextLeaf, InlineRunHitSource {
+    implements MarkdownTextLeaf, InlineRunHitSource, MarkdownLastBaselineBox {
   _SafeRenderParagraph(
     super.text, {
     super.textAlign,
@@ -955,6 +958,47 @@ final class _SafeRenderParagraph extends RenderParagraph
 
   bool get debugHasMirrorPainter => _textLayout?.hasMirrorPainter ?? false;
 
+  /// The baseline of the paragraph's last line.
+  @override
+  double? get lastAlphabeticBaseline {
+    final List<ui.LineMetrics> lines = textLayout.lineMetrics;
+    return lines.isEmpty ? null : lines.last.baseline;
+  }
+
+  /// The baseline of the last line of the text laid out as
+  /// [computeDryLayout] lays it out under [constraints].
+  @override
+  double? computeDryLastAlphabeticBaseline(BoxConstraints constraints) {
+    TextPainter? probe = _codeTabStopsPainter();
+    final bool codeTabStops = probe != null;
+    probe ??= (_dryLastBaselineProbe ??= TextPainter())..text = text;
+    if (!codeTabStops) {
+      configureParagraphPainter(probe, this, dimensions: null);
+    }
+    probe.setPlaceholderDimensions(
+      layoutInlineChildren(
+        constraints.maxWidth,
+        ChildLayoutHelper.dryLayoutChild,
+        ChildLayoutHelper.getDryBaseline,
+      ),
+    );
+    final double maxWidth = super.softWrap || overflow == TextOverflow.ellipsis
+        ? constraints.maxWidth
+        : double.infinity;
+    if (codeTabStops) {
+      layoutCodeTabStopsText(
+        probe,
+        minWidth: constraints.minWidth,
+        maxWidth: maxWidth,
+        lineExtent: () => _superMaxIntrinsicWidth(double.infinity),
+      );
+    } else {
+      probe.layout(minWidth: constraints.minWidth, maxWidth: maxWidth);
+    }
+    final List<ui.LineMetrics> lines = probe.computeLineMetrics();
+    return lines.isEmpty ? null : lines.last.baseline;
+  }
+
   ShiftedRunGeometry? _resolveShiftedGeometry() {
     if (_tables.shiftedRuns.isEmpty) {
       return null;
@@ -998,6 +1042,10 @@ final class _SafeRenderParagraph extends RenderParagraph
   /// The painter that measures the intrinsic widths and the dry layout of a
   /// paragraph whose layout [codeTabStops] widens.
   TextPainter? _codeTabStopsProbe;
+
+  /// The painter that measures the dry last baseline of a paragraph that
+  /// holds inline widgets ([computeDryLastAlphabeticBaseline]).
+  TextPainter? _dryLastBaselineProbe;
 
   /// The constraints the text is laid out at: the given ones, with both
   /// widths [_codeTabStopsWidth] when the layout sets the paragraph's width
@@ -2633,6 +2681,8 @@ final class _SafeRenderParagraph extends RenderParagraph
     _inlineSemanticsCache = null;
     _codeTabStopsProbe?.dispose();
     _codeTabStopsProbe = null;
+    _dryLastBaselineProbe?.dispose();
+    _dryLastBaselineProbe = null;
     _textLayout?.dispose();
     _textLayout = null;
     _shiftedGeometry = null;
@@ -6348,7 +6398,8 @@ final class RenderMarkdownParagraph extends RenderBox
         MouseTrackerAnnotation,
         MarkdownTextLeaf,
         MarkdownFillSource,
-        DirectAlphabeticBaselineBox {
+        DirectAlphabeticBaselineBox,
+        MarkdownLastBaselineBox {
   /// Creates a [RenderMarkdownParagraph].
   RenderMarkdownParagraph({
     required InlineSpan text,
@@ -7431,6 +7482,33 @@ final class RenderMarkdownParagraph extends RenderBox
     return _cachedAlphabeticBaseline ??=
         _padTop +
         _textPainter.computeDistanceToActualBaseline(TextBaseline.alphabetic);
+  }
+
+  /// The baseline of the last line, below the chrome above the text.
+  @override
+  double? get lastAlphabeticBaseline {
+    final List<ui.LineMetrics> lines = textLayout.lineMetrics;
+    return lines.isEmpty ? null : _padTop + lines.last.baseline;
+  }
+
+  /// The baseline of the last line of the text laid out as
+  /// [computeDryLayout] lays it out under [constraints], below the chrome
+  /// above the text.
+  @override
+  double? computeDryLastAlphabeticBaseline(BoxConstraints constraints) {
+    final TextSpan? codeTabContent = _codeTabContent;
+    if (codeTabContent != null) {
+      final List<ui.LineMetrics> lines = _layoutCodeTabProbe(
+        codeTabContent,
+        constraints.minWidth,
+        constraints.maxWidth,
+      ).computeLineMetrics();
+      return lines.isEmpty ? null : _padTop + lines.last.baseline;
+    }
+    _layoutFor(constraints.minWidth, constraints.maxWidth);
+    final List<ui.LineMetrics> lines = _textPainter.computeLineMetrics();
+    _restoreLayoutIfSized();
+    return lines.isEmpty ? null : _padTop + lines.last.baseline;
   }
 
   @override

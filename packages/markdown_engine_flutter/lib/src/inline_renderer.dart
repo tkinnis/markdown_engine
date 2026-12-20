@@ -1,11 +1,17 @@
 import 'dart:async';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:flutter/foundation.dart'
     show ValueListenable, defaultTargetPlatform;
 import 'package:flutter/gestures.dart';
 import 'package:flutter/rendering.dart'
-    show RenderProxyBox, SemanticsConfiguration;
+    show
+        BoxHitTestResult,
+        BoxParentData,
+        RenderObjectWithChildMixin,
+        RenderProxyBox,
+        SemanticsConfiguration;
 import 'package:flutter/scheduler.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter/widgets.dart';
@@ -50,6 +56,7 @@ import 'controller.dart';
 import 'delegates.dart';
 import 'design_values.dart';
 import 'fast_text.dart';
+import 'flow_transparent.dart' show MarkdownFlowTransparent;
 import 'image_sizing.dart';
 import 'inline_controls.dart'
     show
@@ -61,6 +68,8 @@ import 'inline_controls.dart'
         MarkdownLinkFocus;
 import 'link_resolver.dart';
 import 'rendered_alignment.dart' show MarkdownAtomKey;
+import 'row_repaint.dart'
+    show markdownDryLastBaselineOf, markdownLastBaselineOf;
 import 'theme.dart';
 
 /// Package-internal keyboard- and pointer-accessible interactive wrapper used
@@ -450,7 +459,8 @@ final class _LinkSemantics extends SingleChildRenderObjectWidget {
   }
 }
 
-final class _RenderLinkSemantics extends RenderProxyBox {
+final class _RenderLinkSemantics extends RenderProxyBox
+    implements MarkdownFlowTransparent {
   _RenderLinkSemantics({required this._mode, required this._link});
 
   _LinkNodeMode get mode => _mode;
@@ -1041,14 +1051,18 @@ bool _nodeContainsFloatedMedia(MarkdownInlineNode node) => switch (node) {
 
 /// Returns a chrome-only [LinelessMarkdownInlines] box (wrapped directly in
 /// [MarkdownAnchorTarget] when [controller] is non-null and [nodes] contain
-/// inline anchor targets) when [nodes] draw no text line and no
-/// [backLinkRun] follows them, or `null` when the caller should build its text
-/// leaf.
+/// inline anchor targets) when [nodes] draw no text line and neither a
+/// [backLinkRun] nor an inline block ([inlineBlocks]) follows them, or `null`
+/// when the caller should build its text leaf.
+///
+/// A run that holds an inline block always draws a line: the footnote inline
+/// group of a bullet list (see [MarkdownInlineText.inlineBlocks]).
 Widget? inlineLeafFor(
   BuildContext context, {
   required List<MarkdownInlineNode> nodes,
   FastTextChrome chrome = FastTextChrome.none,
   FootnoteBackLinkRun? backLinkRun,
+  List<Widget> inlineBlocks = const <Widget>[],
   MarkdownController? controller,
   MarkdownRenderEnvironment? environment,
   bool resolveHtml = false,
@@ -1056,6 +1070,7 @@ Widget? inlineLeafFor(
   bool softBreakAsHardBreak = false,
 }) {
   if (backLinkRun != null ||
+      inlineBlocks.isNotEmpty ||
       inlinesDrawLine(
         nodes,
         resolveHtml: resolveHtml,
@@ -1225,8 +1240,8 @@ void _collectLinelessAnchorSlugs(
 
 /// Renders a list of [MarkdownInlineNode]s using [inlineLeafFor] when no line
 /// is drawn, [FastMarkdownText] when [nodes] contains only simple text/style
-/// inlines and no [backLinkRun] follows them, or [MarkdownInlineText]
-/// otherwise.
+/// inlines and neither a [backLinkRun] nor an inline block ([inlineBlocks])
+/// follows them, or [MarkdownInlineText] otherwise.
 ///
 /// [chrome] is what the lineless or fast leaf draws around the text; the
 /// [MarkdownInlineText] fallback applies only its content padding and its
@@ -1246,6 +1261,7 @@ Widget buildFastOrRichInlineText(
   TextStyle? effectiveStyleOverride,
   FastTextChrome chrome = FastTextChrome.none,
   FootnoteBackLinkRun? backLinkRun,
+  List<Widget> inlineBlocks = const <Widget>[],
   SourceSpan? positionSpan,
   bool resolveHtml = false,
   bool lowercaseAuthorIds = false,
@@ -1258,6 +1274,7 @@ Widget buildFastOrRichInlineText(
     nodes: nodes,
     chrome: chrome,
     backLinkRun: backLinkRun,
+    inlineBlocks: inlineBlocks,
     controller: controller,
     environment: environment,
     resolveHtml: resolveHtml,
@@ -1267,7 +1284,9 @@ Widget buildFastOrRichInlineText(
   if (lineless != null) {
     return lineless;
   }
-  if (backLinkRun == null && canBuildFastSimpleInlines(nodes)) {
+  if (backLinkRun == null &&
+      inlineBlocks.isEmpty &&
+      canBuildFastSimpleInlines(nodes)) {
     final MarkdownRenderEnvironment env =
         environment ?? MarkdownRenderEnvironment.resolve(context);
     final TextStyle effectiveStyle =
@@ -1310,6 +1329,7 @@ Widget buildFastOrRichInlineText(
     onRequestLoadRemoteImages: onRequestLoadRemoteImages,
     environment: environment,
     backLinkRun: backLinkRun,
+    inlineBlocks: inlineBlocks,
     positionSpan: positionSpan,
     resolveHtml: resolveHtml,
     lowercaseAuthorIds: lowercaseAuthorIds,
@@ -1370,6 +1390,166 @@ final class FootnoteBackLinkRun {
   final void Function(int occurrence) onNavigate;
 }
 
+/// One atomic inline block of a run: a bullet list of a footnote inline
+/// group ([MarkdownInlineText.inlineBlocks]), placed on the run's baseline by
+/// the baseline of its last line.
+///
+/// Its width is shrink-to-fit, the smaller of the list's max-content width
+/// and the width the line offers, and [topMargin] lies above the list inside
+/// the box.
+final class _InlineBlockBox extends SingleChildRenderObjectWidget {
+  const _InlineBlockBox({required this.topMargin, required Widget super.child});
+
+  /// The space above the list, inside the box.
+  final double topMargin;
+
+  @override
+  _RenderInlineBlockBox createRenderObject(BuildContext context) =>
+      _RenderInlineBlockBox(topMargin);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderInlineBlockBox renderObject,
+  ) {
+    renderObject.topMargin = topMargin;
+  }
+}
+
+/// The render box of [_InlineBlockBox].
+///
+/// It reports, as its baseline, the alphabetic baseline of its child's last
+/// line box below [topMargin] ([markdownLastBaselineOf]), and its bottom edge
+/// when the child holds no line box, as CSS places an inline block. Its dry
+/// baseline is the same line box's, from the child's dry layouts
+/// ([markdownDryLastBaselineOf]): [RenderBox] keeps a box's dry and laid-out
+/// baselines in one cache keyed by the constraints, so the paragraph that
+/// lays the box out reads whichever of the two it asked for first.
+final class _RenderInlineBlockBox extends RenderBox
+    with RenderObjectWithChildMixin<RenderBox> {
+  _RenderInlineBlockBox(this._topMargin);
+
+  double _topMargin;
+  double get topMargin => _topMargin;
+  set topMargin(double value) {
+    if (value == _topMargin) {
+      return;
+    }
+    _topMargin = value;
+    markNeedsLayout();
+  }
+
+  /// The width the child is laid out at under [constraints]: its max-content
+  /// width, at most the width offered.
+  double _shrinkToFitWidth(RenderBox child, BoxConstraints constraints) {
+    final double maxContent = child.getMaxIntrinsicWidth(double.infinity);
+    return constraints.constrainWidth(
+      math.min(maxContent, constraints.maxWidth),
+    );
+  }
+
+  BoxConstraints _childConstraints(
+    RenderBox child,
+    BoxConstraints constraints,
+  ) => BoxConstraints.tightFor(width: _shrinkToFitWidth(child, constraints));
+
+  @override
+  double computeMinIntrinsicWidth(double height) =>
+      child?.getMinIntrinsicWidth(double.infinity) ?? 0.0;
+
+  @override
+  double computeMaxIntrinsicWidth(double height) =>
+      child?.getMaxIntrinsicWidth(double.infinity) ?? 0.0;
+
+  @override
+  double computeMinIntrinsicHeight(double width) =>
+      _topMargin + (child?.getMinIntrinsicHeight(width) ?? 0.0);
+
+  @override
+  double computeMaxIntrinsicHeight(double width) =>
+      _topMargin + (child?.getMaxIntrinsicHeight(width) ?? 0.0);
+
+  @override
+  @protected
+  Size computeDryLayout(covariant BoxConstraints constraints) {
+    final RenderBox? child = this.child;
+    if (child == null) {
+      return constraints.constrain(Size(0.0, _topMargin));
+    }
+    final Size childSize = child.getDryLayout(
+      _childConstraints(child, constraints),
+    );
+    return constraints.constrain(
+      Size(childSize.width, _topMargin + childSize.height),
+    );
+  }
+
+  @override
+  double? computeDryBaseline(
+    covariant BoxConstraints constraints,
+    TextBaseline baseline,
+  ) {
+    final RenderBox? child = this.child;
+    if (child == null) {
+      return getDryLayout(constraints).height;
+    }
+    final double? last = markdownDryLastBaselineOf(
+      child,
+      _childConstraints(child, constraints),
+    );
+    return last == null ? getDryLayout(constraints).height : _topMargin + last;
+  }
+
+  @override
+  void performLayout() {
+    final RenderBox? child = this.child;
+    if (child == null) {
+      size = constraints.constrain(Size(0.0, _topMargin));
+      return;
+    }
+    child.layout(_childConstraints(child, constraints), parentUsesSize: true);
+    (child.parentData! as BoxParentData).offset = Offset(0.0, _topMargin);
+    size = constraints.constrain(
+      Size(child.size.width, _topMargin + child.size.height),
+    );
+  }
+
+  @override
+  double? computeDistanceToActualBaseline(TextBaseline baseline) {
+    final RenderBox? child = this.child;
+    if (child == null) {
+      return size.height;
+    }
+    final double? last = markdownLastBaselineOf(child);
+    return last == null ? size.height : _topMargin + last;
+  }
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final RenderBox? child = this.child;
+    if (child != null) {
+      context.paintChild(
+        child,
+        offset + (child.parentData! as BoxParentData).offset,
+      );
+    }
+  }
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
+    final RenderBox? child = this.child;
+    if (child == null) {
+      return false;
+    }
+    return result.addWithPaintOffset(
+      offset: (child.parentData! as BoxParentData).offset,
+      position: position,
+      hitTest: (BoxHitTestResult result, Offset transformed) =>
+          child.hitTest(result, position: transformed),
+    );
+  }
+}
+
 /// Internal rich-text widget rendering a list of [MarkdownInlineNode]s while
 /// owning and cleanly disposing all created [TapGestureRecognizer]s.
 final class MarkdownInlineText extends StatefulWidget {
@@ -1387,6 +1567,7 @@ final class MarkdownInlineText extends StatefulWidget {
     this.onRequestLoadRemoteImages,
     this.environment,
     this.backLinkRun,
+    this.inlineBlocks = const <Widget>[],
     this.positionSpan,
     this.resolveHtml = false,
     this.lowercaseAuthorIds = false,
@@ -1428,6 +1609,17 @@ final class MarkdownInlineText extends StatefulWidget {
   /// The footnote back-links drawn at the end of [nodes], in the same text
   /// run.
   final FootnoteBackLinkRun? backLinkRun;
+
+  /// The bullet lists of a footnote inline group, drawn after [nodes] in the
+  /// same text run, each as one atomic inline block, before the
+  /// [backLinkRun].
+  ///
+  /// A space separates [nodes] from the first block, adjacent blocks, and
+  /// the last block from the back-links. Each space is an engine-inserted
+  /// code unit ([InlineRunTablesBuilder.insertUnit]): it breaks and collapses
+  /// as a space in the layout, and no copy, find text, rendered alignment or
+  /// semantics label holds it, since rendered text writes a line break there.
+  final List<Widget> inlineBlocks;
 
   /// Optional enclosing block [SourceSpan] invalidating the inline render cache
   /// across position shifts when [nodes] is reused across shifts under
@@ -2337,9 +2529,12 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     final MarkdownRenderEnvironment env =
         widget.environment ?? MarkdownRenderEnvironment.resolve(context);
     final FootnoteBackLinkRun? backLinkRun = widget.backLinkRun;
+    final List<Widget> inlineBlocks = widget.inlineBlocks;
+    final bool appendsAfterNodes =
+        backLinkRun != null || inlineBlocks.isNotEmpty;
 
     final Widget? cached = _cachedRichText;
-    if (backLinkRun == null &&
+    if (!appendsAfterNodes &&
         cached != null &&
         identical(widget.nodes, _cachedNodes) &&
         widget.baseStyle == _cachedBaseStyle &&
@@ -2395,17 +2590,33 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       ),
     );
     acc.finish();
-    final List<InlineSpan> effectiveSpans = backLinkRun == null
-        ? spans
-        : (List<InlineSpan>.of(spans)..addAll(
-            _footnoteBackLinkSpans(
-              backLinkRun,
-              effectiveStyle,
-              recognizerPool: pool,
-              nextRecognizers: nextRecognizers,
-              acc: acc,
-            ),
-          ));
+    final List<InlineSpan> effectiveSpans;
+    if (!appendsAfterNodes) {
+      effectiveSpans = spans;
+    } else {
+      effectiveSpans = List<InlineSpan>.of(spans);
+      if (inlineBlocks.isNotEmpty) {
+        _appendInlineBlocks(
+          effectiveSpans,
+          inlineBlocks,
+          effectiveStyle,
+          afterText: widget.nodes.isNotEmpty,
+          beforeBackLinks: backLinkRun != null,
+          acc: acc,
+        );
+      }
+      if (backLinkRun != null) {
+        effectiveSpans.addAll(
+          _footnoteBackLinkSpans(
+            backLinkRun,
+            effectiveStyle,
+            recognizerPool: pool,
+            nextRecognizers: nextRecognizers,
+            acc: acc,
+          ),
+        );
+      }
+    }
 
     if (pool != null) {
       for (final List<TapGestureRecognizer> unused in pool.values) {
@@ -2453,7 +2664,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         env: env,
       );
     }
-    _cachedRichText = backLinkRun == null ? built : null;
+    _cachedRichText = appendsAfterNodes ? null : built;
     _cachedNodes = widget.nodes;
     _cachedBaseStyle = widget.baseStyle;
     _cachedTheme = widget.theme;
@@ -3969,6 +4180,45 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     return linkSpan;
   }
 
+  /// Appends [blocks] to [spans], the run's spans, each as one atomic inline
+  /// block on the baseline of its last line, with one separating space
+  /// before each block that follows the run's text ([afterText]) or another
+  /// block, and one after the last block when the back-links follow it
+  /// ([beforeBackLinks]).
+  ///
+  /// Each space is written through [InlineRunTablesBuilder.insertUnit] in
+  /// [style], the run's style, so the run's tables record it as an inserted
+  /// unit.
+  void _appendInlineBlocks(
+    List<InlineSpan> spans,
+    List<Widget> blocks,
+    TextStyle style, {
+    required bool afterText,
+    required bool beforeBackLinks,
+    required _InlineBuildAccumulator acc,
+  }) {
+    final MarkdownThemeData theme = widget.theme;
+    final double topMargin =
+        _footnoteInlineListTopMargin *
+        theme.listMetrics.scaleFactorFor(theme.fontSize);
+    for (int i = 0; i < blocks.length; i++) {
+      if (i > 0 || afterText) {
+        spans.add(acc.tables.insertUnit(0x20, style: style));
+      }
+      spans.add(
+        WidgetSpan(
+          alignment: PlaceholderAlignment.baseline,
+          baseline: TextBaseline.alphabetic,
+          child: _InlineBlockBox(topMargin: topMargin, child: blocks[i]),
+        ),
+      );
+    }
+    if (beforeBackLinks) {
+      spans.add(acc.tables.insertUnit(0x20, style: style));
+    }
+    acc.hasWidgetSpan = true;
+  }
+
   /// The back-link run of a footnote definition, drawn after its last
   /// paragraph's text or as a line of its own: `' '` when [run] leads with a
   /// space, then per occurrence an arrow, its raised occurrence number from
@@ -5271,6 +5521,10 @@ String _displayHostOrPath(String url) {
 /// Opacity of the abbreviation tooltip's fill, drawn in the theme's text
 /// colour so the pill contrasts with the page in either brightness.
 const double _abbrTooltipFillAlpha = 0.9;
+
+/// The space above a bullet list drawn as an inline block in a footnote,
+/// before the list metrics' scale: GitHub's 16-px top margin on such a list.
+const double _footnoteInlineListTopMargin = 16.0;
 
 /// Size of the abbreviation tooltip's text relative to the body font size.
 const double _abbrTooltipFontScale = 0.75;

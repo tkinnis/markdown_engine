@@ -577,6 +577,32 @@ An image-only note[^img] cited twice[^img], a note ending in code[^code], and an
 ''';
 }
 
+/// Bullet lists inside footnotes, which draw as inline blocks: a nested list
+/// on its parent item's line beside an adjacent list with the back-link after
+/// them, a two-item list with the back-link on its last line, a list inside a
+/// quote, an ordered list that stays a block, and a list as wide as the
+/// column.
+const String _footnoteInlineBlockListsGoldenMarkdown = '''
+# Footnote Lists
+
+Nested and adjacent[^nested], two items[^two], a quote[^quote], an ordered list[^ordered] and a wide item[^wide].
+
+[^nested]: - first
+      - nested
+
+    * beside
+
+[^two]: - one
+    - two
+
+[^quote]: > - quoted
+
+[^ordered]: 1. ordered one
+    2. ordered two
+
+[^wide]: - a long item that is wide enough to take the whole column and wrap onto a second line
+''';
+
 const String _rtlDirectionalGoldenMarkdown = r'''
 # RTL Directional Layout Showcase
 
@@ -1185,6 +1211,29 @@ void main() {
           ),
         );
         await _decodeGoldenImages(tester);
+        await _expectGolden(
+          find.byKey(const Key('golden-root')),
+          'goldens/$name.png',
+        );
+      });
+    }
+
+    // Mutations that must redden these goldens: build a bullet list in a
+    // footnote as a block, report the first baseline from the inline block,
+    // or drop the separating spaces.
+    for (final bool isDark in <bool>[false, true]) {
+      final String name =
+          'footnote_inline_block_lists_${isDark ? 'dark' : 'light'}';
+      testWidgets(name, (WidgetTester tester) async {
+        addTearDown(MarkdownBuiltInRenderers.clearCaches);
+        addTearDown(MarkdownBuiltInRenderers.dispose);
+
+        await _pumpGoldenDocument(
+          tester,
+          markdown: _footnoteInlineBlockListsGoldenMarkdown,
+          viewportSize: const Size(560.0, 600.0),
+          isDark: isDark,
+        );
         await _expectGolden(
           find.byKey(const Key('golden-root')),
           'goldens/$name.png',

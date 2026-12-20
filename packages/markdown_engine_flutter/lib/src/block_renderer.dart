@@ -33,6 +33,10 @@ import 'package:markdown_engine/src/ast.dart'
         htmlBlockResolutionOptions,
         htmlInheritedContextOf,
         htmlTableGrid,
+        // The one owner of whether a footnote's list is an inline block,
+        // shared with this builder.
+        // ignore: invalid_use_of_internal_member
+        isFootnoteInlineBlockList,
         rawAlignedAnchorId,
         rawHtmlBlockOptions,
         rawPreResolvedHtmlFragment,
@@ -121,6 +125,7 @@ final class MarkdownBlockRenderContext {
     this.inheritedHeadingLevel,
     this.inheritedWrapperStyle,
     this.mountedWrapperAnchors,
+    this.inFootnote = false,
   }) : nestedBlockWrap =
            (spanRoot != null && !suppressNestedBlockScope ? 1 : 0) |
            (blockAnchors != null && !suppressNestedBlockScope ? 2 : 0);
@@ -248,6 +253,10 @@ final class MarkdownBlockRenderContext {
   /// when no enclosing wrapper carried anchors.
   final List<String>? mountedWrapperAnchors;
 
+  /// Whether the blocks are built inside a footnote definition, at any depth,
+  /// where a bullet list is an inline block ([isFootnoteInlineBlockList]).
+  final bool inFootnote;
+
   /// What wraps a block built inside another block, from this context's own
   /// fields: bit `1` a [MarkdownBlockScope] on [spanRoot], bit `2` a
   /// [MarkdownBlockAnchor] in [blockAnchors]; `0` when nothing does.
@@ -261,6 +270,7 @@ final class MarkdownBlockRenderContext {
     int? listDepth,
     TextStyle? resolvedBodyStyle,
     MarkdownRenderEnvironment? environment,
+    bool? inFootnote,
   }) {
     final MarkdownThemeData nextTheme = theme ?? this.theme;
     final MarkdownRenderEnvironment? nextEnvironment =
@@ -299,6 +309,7 @@ final class MarkdownBlockRenderContext {
       inheritedHeadingLevel: inheritedHeadingLevel,
       inheritedWrapperStyle: inheritedWrapperStyle,
       mountedWrapperAnchors: mountedWrapperAnchors,
+      inFootnote: inFootnote ?? this.inFootnote,
     );
   }
 
@@ -345,6 +356,7 @@ final class MarkdownBlockRenderContext {
       inheritedHeadingLevel: inheritedHeadingLevel,
       inheritedWrapperStyle: inheritedWrapperStyle,
       mountedWrapperAnchors: mountedWrapperAnchors,
+      inFootnote: inFootnote,
     );
   }
 
@@ -383,6 +395,7 @@ final class MarkdownBlockRenderContext {
       inheritedHeadingLevel: inheritedHeadingLevel,
       inheritedWrapperStyle: inheritedWrapperStyle,
       mountedWrapperAnchors: mountedWrapperAnchors,
+      inFootnote: inFootnote,
     );
   }
 
@@ -421,6 +434,7 @@ final class MarkdownBlockRenderContext {
       inheritedHeadingLevel: inheritedHeadingLevel,
       inheritedWrapperStyle: inheritedWrapperStyle,
       mountedWrapperAnchors: mountedWrapperAnchors,
+      inFootnote: inFootnote,
     );
   }
 
@@ -462,6 +476,7 @@ final class MarkdownBlockRenderContext {
       inheritedHeadingLevel: inheritedHeadingLevel,
       inheritedWrapperStyle: inheritedWrapperStyle,
       mountedWrapperAnchors: mountedWrapperAnchors,
+      inFootnote: inFootnote,
     );
   }
 
@@ -499,6 +514,7 @@ final class MarkdownBlockRenderContext {
       inheritedHeadingLevel: inheritedHeadingLevel,
       inheritedWrapperStyle: inheritedWrapperStyle,
       mountedWrapperAnchors: mountedWrapperAnchors,
+      inFootnote: inFootnote,
     );
   }
 
@@ -537,6 +553,7 @@ final class MarkdownBlockRenderContext {
       inheritedHeadingLevel: inheritedHeadingLevel,
       inheritedWrapperStyle: inheritedWrapperStyle,
       mountedWrapperAnchors: mountedWrapperAnchors,
+      inFootnote: inFootnote,
     );
   }
 
@@ -577,6 +594,7 @@ final class MarkdownBlockRenderContext {
       inheritedHeadingLevel: inheritedHeadingLevel,
       inheritedWrapperStyle: inheritedWrapperStyle,
       mountedWrapperAnchors: mountedWrapperAnchors,
+      inFootnote: inFootnote,
     );
   }
 
@@ -611,7 +629,8 @@ final class MarkdownBlockRenderContext {
           enclosingBlockLink == other.enclosingBlockLink &&
           inheritedHeadingLevel == other.inheritedHeadingLevel &&
           inheritedWrapperStyle == other.inheritedWrapperStyle &&
-          listEquals(mountedWrapperAnchors, other.mountedWrapperAnchors);
+          listEquals(mountedWrapperAnchors, other.mountedWrapperAnchors) &&
+          inFootnote == other.inFootnote;
 
   @override
   int get hashCode => Object.hash(
@@ -646,6 +665,7 @@ final class MarkdownBlockRenderContext {
       mountedWrapperAnchors == null
           ? 0
           : Object.hashAll(mountedWrapperAnchors!),
+      inFootnote,
     ),
   );
 }
@@ -3836,9 +3856,11 @@ List<_BlockLinkRun>? _blockLinkRuns(
 /// The column of [children], each link run of [runs] drawn with its
 /// children, the gaps between them included, inside one block link target.
 ///
-/// [owners] holds, for each child, the index in [blocks] of the block it
-/// draws, or -1 for a gap; it is read only when [runs] is not `null`. The
-/// first-baseline child stays the same block.
+/// [owners] holds, for each child, the index in [blocks] of the first block
+/// it draws (a child may draw a footnote inline group of several), or -1 for
+/// a gap; it is read only when [runs] is not `null`. No child draws blocks
+/// of two runs, or of a run and of none. The first-baseline child stays the
+/// same block.
 Widget _linkRunColumn(
   List<Widget> children,
   int firstBaselineChildIndex, {
@@ -3866,9 +3888,14 @@ Widget _linkRunColumn(
   while (c < children.length) {
     if (r < runs.length && drawn[c] == runs[r].start) {
       final _BlockLinkRun run = runs[r++];
+      // The run's last child: the last one before the first child that
+      // draws a block after the run, its gaps left out.
       int last = c;
-      while (drawn[last] != run.end) {
+      while (last + 1 < drawn.length && drawn[last + 1] <= run.end) {
         last++;
+      }
+      while (drawn[last] < 0) {
+        last--;
       }
       final bool holdsBaseline =
           firstBaselineChildIndex >= c && firstBaselineChildIndex <= last;
@@ -4312,6 +4339,17 @@ bool _columnBuildsSoleBlockAlone(
   required TextDirection? textDirection,
 }) =>
     blocks.length == 1 &&
+    _columnBuildsSoleChildAlone(
+      crossAxisAlignment: crossAxisAlignment,
+      textDirection: textDirection,
+    );
+
+/// Whether a column with [crossAxisAlignment] and [textDirection] builds its
+/// one child alone, with no column around it.
+bool _columnBuildsSoleChildAlone({
+  required CrossAxisAlignment crossAxisAlignment,
+  required TextDirection? textDirection,
+}) =>
     textDirection == null &&
     (crossAxisAlignment == CrossAxisAlignment.stretch ||
         crossAxisAlignment == CrossAxisAlignment.start);
@@ -4327,6 +4365,14 @@ bool _columnBuildsSoleBlockAlone(
 /// With [slice], the column holds only the blocks of one sliver row of a
 /// split container, placed as the whole column places them, the gaps
 /// between them included and the gap below the last left to the row.
+///
+/// Inside a footnote ([MarkdownBlockRenderContext.inFootnote]), each
+/// footnote inline group of [blocks] ([_footnoteInlineGroupsOf]) is one
+/// child of the column, built by [_buildFootnoteInlineGroup], with the gap
+/// after its last block below it. [trailingBackLinks] are the definition's
+/// back-links, which follow the group that ends [blocks] in its text run;
+/// the caller passes them only when [blocks] ends in a bullet list that
+/// joins a group ([_joinsFootnoteInlineGroupAsList]).
 Widget _buildBlockColumn(
   BuildContext context,
   List<MarkdownBlockNode> blocks,
@@ -4349,34 +4395,29 @@ Widget _buildBlockColumn(
   bool isMarginTransparentContainer = false,
   VisibleBlocks? visibleBlocks,
   MarkdownRowSlice? slice,
+  FootnoteBackLinkRun? trailingBackLinks,
 }) {
   if (blocks.isEmpty) {
     return const SizedBox.shrink();
   }
   assert(visibleBlocks == null || identical(visibleBlocks.blocks, blocks));
-  final bool buildsSoleBlockAlone = _columnBuildsSoleBlockAlone(
-    blocks,
-    crossAxisAlignment: crossAxisAlignment,
-    textDirection: textDirection,
-  );
-  final _ColumnFacts facts = _ColumnFacts(
-    blocks,
-    renderContext,
-    spacing: spacing,
-    inListItemTight: inListItemTight,
-    fallbackOptions: fallbackOptions,
-    buildsSoleBlockAlone: buildsSoleBlockAlone,
-    visibleBlocks: visibleBlocks,
-    isMarginTransparentContainer: isMarginTransparentContainer,
-  );
-  final MarkdownThemeData theme = renderContext.theme;
+  // The emptiness reader of a column of two or more blocks, which never
+  // builds its one block alone.
+  final VisibleBlocks? visible = blocks.length > 1
+      ? visibleBlocks ??
+            VisibleBlocks(
+              blocks,
+              showFrontmatter: false,
+              fallbackOptions: fallbackOptions ?? renderContext.documentOptions,
+            )
+      : visibleBlocks;
 
   // Each run of two or more blocks that open the same live link of one HTML
   // `<a>` is drawn inside one block link target, its members built inside
   // that link so none opens it again. A row of a split container holds a
   // run whole or none of it.
   List<_BlockLinkRun>? linkRuns = blocks.length > 1
-      ? _blockLinkRuns(blocks, renderContext, facts.visible!)
+      ? _blockLinkRuns(blocks, renderContext, visible!)
       : null;
   if (linkRuns != null && slice != null) {
     final List<_BlockLinkRun> inSlice = <_BlockLinkRun>[
@@ -4394,13 +4435,63 @@ Widget _buildBlockColumn(
       }
     }
   }
+  MarkdownBlockRenderContext contextOf(int index) {
+    final int run = runOfBlock == null ? -1 : runOfBlock[index];
+    return run < 0 ? renderContext : linkRuns![run].memberContext;
+  }
+
+  final List<_FootnoteInlineGroup>? inlineGroups =
+      renderContext.inFootnote && slice == null && childBuilder == null
+      ? _footnoteInlineGroupsOf(
+          blocks,
+          tightItem: inListItemTight ?? false,
+          runOfBlock: runOfBlock,
+        )
+      : null;
+  assert(
+    trailingBackLinks == null ||
+        (inlineGroups != null && inlineGroups.last.end == blocks.length - 1),
+    'The back-links join only a footnote inline group that ends the column.',
+  );
+  if (inlineGroups != null &&
+      linkRuns == null &&
+      inlineGroups.length == 1 &&
+      inlineGroups.single.start == 0 &&
+      inlineGroups.single.end == blocks.length - 1 &&
+      _columnBuildsSoleChildAlone(
+        crossAxisAlignment: crossAxisAlignment,
+        textDirection: textDirection,
+      )) {
+    return _buildFootnoteInlineGroup(
+      context,
+      blocks,
+      inlineGroups.single,
+      renderContext,
+      trailingBackLinks: trailingBackLinks,
+    );
+  }
+  final bool buildsSoleBlockAlone =
+      inlineGroups == null &&
+      _columnBuildsSoleBlockAlone(
+        blocks,
+        crossAxisAlignment: crossAxisAlignment,
+        textDirection: textDirection,
+      );
+  final _ColumnFacts facts = _ColumnFacts(
+    blocks,
+    renderContext,
+    spacing: spacing,
+    inListItemTight: inListItemTight,
+    fallbackOptions: fallbackOptions,
+    buildsSoleBlockAlone: buildsSoleBlockAlone,
+    visibleBlocks: visible,
+    isMarginTransparentContainer: isMarginTransparentContainer,
+  );
+  final MarkdownThemeData theme = renderContext.theme;
 
   Widget buildChildAt(int index, {double extraTopPadding = 0.0}) {
     final MarkdownBlockNode block = blocks[index];
-    final int run = runOfBlock == null ? -1 : runOfBlock[index];
-    final MarkdownBlockRenderContext childContext = run < 0
-        ? renderContext
-        : linkRuns![run].memberContext;
+    final MarkdownBlockRenderContext childContext = contextOf(index);
     final bool suppressDivider = facts.isSplitLeadHeadingAt(index);
     final bool suppressTopPadding =
         suppressDivider && facts.isLinelessSplitLeadHeadingAt(index);
@@ -4467,8 +4558,8 @@ Widget _buildBlockColumn(
     return buildChildAt(0);
   }
 
-  // The block each child of the column draws, or -1 for a gap, kept only
-  // when link runs group children.
+  // The first block each child of the column draws, or -1 for a gap, kept
+  // only when link runs group children.
   final List<int>? childBlocks = linkRuns == null ? null : <int>[];
   void addBlockChild(List<Widget> into, int index, Widget child) {
     childBlocks?.add(index);
@@ -4514,7 +4605,7 @@ Widget _buildBlockColumn(
     }
     return columnOf(children, baseline);
   }
-  if (!gaps.hasEmpty) {
+  if (!gaps.hasEmpty && inlineGroups == null) {
     if (blocks.length == 1) {
       return FirstChildBaselineColumn(
         crossAxisAlignment: crossAxisAlignment,
@@ -4552,15 +4643,45 @@ Widget _buildBlockColumn(
   }
   final List<Widget> children = <Widget>[];
   int firstBaselineChildIndex = 0;
+  int nextGroup = 0;
   for (int i = 0; i < blocks.length; i++) {
-    if (i == gaps.firstBaselineBlock) {
+    final _FootnoteInlineGroup? group =
+        inlineGroups != null &&
+            nextGroup < inlineGroups.length &&
+            inlineGroups[nextGroup].start == i
+        ? inlineGroups[nextGroup++]
+        : null;
+    final int last = group?.end ?? i;
+    if (gaps.firstBaselineBlock >= i && gaps.firstBaselineBlock <= last) {
       firstBaselineChildIndex = children.length;
     }
-    addBlockChild(
-      children,
-      i,
-      buildChildAt(i, extraTopPadding: gaps.extraTopOf(i)),
-    );
+    if (group == null) {
+      addBlockChild(
+        children,
+        i,
+        buildChildAt(i, extraTopPadding: gaps.extraTopOf(i)),
+      );
+    } else {
+      final Widget built = _buildFootnoteInlineGroup(
+        context,
+        blocks,
+        group,
+        contextOf(i),
+        trailingBackLinks: last == blocks.length - 1 ? trailingBackLinks : null,
+      );
+      final double extraTop = gaps.extraTopOf(i);
+      addBlockChild(
+        children,
+        i,
+        extraTop > 0.0
+            ? MarkdownFlowPadding(
+                padding: EdgeInsets.only(top: extraTop),
+                child: built,
+              )
+            : built,
+      );
+      i = last;
+    }
     final double g = gaps.after(i);
     if (g > 0.0) {
       addGap(children, g);
@@ -4568,6 +4689,160 @@ Widget _buildBlockColumn(
   }
   return columnOf(children, firstBaselineChildIndex);
 }
+
+/// A maximal run of a footnote column's blocks drawn as one inline
+/// formatting context, as GitHub's stylesheet draws a bullet list in a
+/// footnote: blocks [start] to [end], the first of them a tight list item's
+/// text when [hasText], every other one a bullet list drawn as an inline
+/// block.
+@immutable
+final class _FootnoteInlineGroup {
+  const _FootnoteInlineGroup(this.start, this.end, {required this.hasText});
+
+  /// The index of the group's first block.
+  final int start;
+
+  /// The index of the group's last block, a bullet list.
+  final int end;
+
+  /// Whether the block at [start] is a tight item's text.
+  final bool hasText;
+}
+
+/// Whether [block] is a bullet list that joins a footnote inline group: a
+/// list [isFootnoteInlineBlockList] draws as an inline block.
+///
+/// An HTML wrapper the list carries (an enclosing `<a>` or text-level
+/// element of an HTML block) is built around the list inside its inline
+/// block, as the block builder builds it anywhere else.
+bool _joinsFootnoteInlineGroupAsList(MarkdownBlockNode block) =>
+    block is ListNode &&
+    // ignore: invalid_use_of_internal_member
+    isFootnoteInlineBlockList(block, inFootnote: true);
+
+/// The footnote inline groups of [blocks], the children of one container
+/// inside a footnote, or `null` when they hold none: each maximal run of
+/// bullet lists that join a group ([_joinsFootnoteInlineGroupAsList]),
+/// preceded, when [tightItem] (the blocks are a tight list item's children),
+/// by the item's text paragraph just before the run.
+///
+/// A loose item's paragraph is a paragraph of its own, as GitHub writes a
+/// `<p>` for it, so it is not joined.
+///
+/// [runOfBlock] holds, for each block, the index of the column's link run
+/// ([_blockLinkRuns]) it belongs to, or -1; `null` when the column has none.
+/// A group is one child of the column, and a run is drawn inside one block
+/// link target around whole children, so a group holds blocks of one run,
+/// or of none, and ends where the run does.
+List<_FootnoteInlineGroup>? _footnoteInlineGroupsOf(
+  List<MarkdownBlockNode> blocks, {
+  required bool tightItem,
+  List<int>? runOfBlock,
+}) {
+  bool sameRun(int a, int b) =>
+      runOfBlock == null || runOfBlock[a] == runOfBlock[b];
+  List<_FootnoteInlineGroup>? groups;
+  int i = 0;
+  while (i < blocks.length) {
+    if (!_joinsFootnoteInlineGroupAsList(blocks[i])) {
+      i++;
+      continue;
+    }
+    int end = i;
+    while (end + 1 < blocks.length &&
+        _joinsFootnoteInlineGroupAsList(blocks[end + 1]) &&
+        sameRun(end, end + 1)) {
+      end++;
+    }
+    final bool hasText =
+        tightItem &&
+        i > 0 &&
+        blocks[i - 1] is ParagraphNode &&
+        sameRun(i - 1, i);
+    (groups ??= <_FootnoteInlineGroup>[]).add(
+      _FootnoteInlineGroup(hasText ? i - 1 : i, end, hasText: hasText),
+    );
+    i = end + 1;
+  }
+  return groups;
+}
+
+/// Builds [group] of [blocks] with [renderContext], the context of the
+/// column's child it is (its link run's member context when it lies in
+/// one): one text leaf through [buildFastOrRichInlineText] holding the
+/// item's text, when the group has one, and then each bullet list as an
+/// inline block ([MarkdownInlineText.inlineBlocks]), followed by
+/// [trailingBackLinks] in the same run.
+///
+/// Each list is built by the block builder inside its inline block, where
+/// its own HTML wrappers are built around it, as anywhere else, and its
+/// selectables register with the paragraph's own selection delegate, so
+/// copy places them inside the paragraph's placeholders. The item's text
+/// carries the wrappers of the list around the item, which that list's
+/// build has resolved into [renderContext], and keeps its paragraph's
+/// nested block scope around the whole group.
+Widget _buildFootnoteInlineGroup(
+  BuildContext context,
+  List<MarkdownBlockNode> blocks,
+  _FootnoteInlineGroup group,
+  MarkdownBlockRenderContext renderContext, {
+  FootnoteBackLinkRun? trailingBackLinks,
+}) {
+  final ParagraphNode? text = group.hasText
+      ? blocks[group.start] as ParagraphNode
+      : null;
+  final List<Widget> lists = <Widget>[
+    for (
+      int i = group.hasText ? group.start + 1 : group.start;
+      i <= group.end;
+      i++
+    )
+      _footnoteInlineList(blocks[i], renderContext),
+  ];
+  final MarkdownThemeData theme = renderContext.theme;
+  final int? headingLevel = renderContext.inheritedHeadingLevel;
+  final Widget leaf = buildFastOrRichInlineText(
+    context,
+    nodes: text?.children ?? const <MarkdownInlineNode>[],
+    baseStyle: headingLevel != null
+        ? theme.headingTextStyle(headingLevel)
+        : theme.bodyTextStyle(),
+    theme: theme,
+    delegates: renderContext.delegates,
+    urlPolicy: renderContext.urlPolicy,
+    controller: renderContext.controller,
+    textAlign: renderContext.textAlign,
+    remoteImagesApproved: renderContext.remoteImagesApproved,
+    onRequestLoadRemoteImages: renderContext.onRequestLoadRemoteImages,
+    environment: renderContext.environment,
+    effectiveStyleOverride: headingLevel != null
+        ? null
+        : renderContext.resolvedBodyStyle,
+    backLinkRun: trailingBackLinks,
+    inlineBlocks: lists,
+    positionSpan: renderContext.inlinePositionSpan,
+    resolveHtml: renderContext.resolveHtml,
+    lowercaseAuthorIds: renderContext.lowercaseAuthorIds,
+    softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
+    insideBlockLinkTarget: renderContext.enclosingBlockLink != null,
+  );
+  return text == null ? leaf : _wrapNestedBlockScope(renderContext, text, leaf);
+}
+
+/// The bullet list [list] of a footnote inline group, built inside its
+/// inline block with the selection registrar found there, the enclosing
+/// paragraph's own selection delegate when the view is selectable.
+Widget _footnoteInlineList(
+  MarkdownBlockNode list,
+  MarkdownBlockRenderContext renderContext,
+) => Builder(
+  key: ValueKey<String>(list.blockId),
+  builder: (BuildContext inner) => buildMarkdownBlockWidget(
+    inner,
+    list,
+    renderContext.withSelectionRegistrar(SelectionContainer.maybeOf(inner)),
+  ),
+);
 
 /// The gaps of the column [container] lays its row children out in, built
 /// with [renderContext] as the context reaching [container]: one owner with
@@ -7807,8 +8082,9 @@ Widget _buildFootnoteSection(
 }
 
 /// The render context of a footnote definition's blocks: [renderContext]
-/// with [noteTheme] and one list level deeper, as a definition is an item of
-/// the footnotes' ordered list.
+/// with [noteTheme], one list level deeper, as a definition is an item of
+/// the footnotes' ordered list, and [MarkdownBlockRenderContext.inFootnote]
+/// set, which every block inside the definition inherits.
 ///
 /// It is the only builder of a definition's context, for a definition inside
 /// the footnote section and for one built alone.
@@ -7818,6 +8094,7 @@ MarkdownBlockRenderContext _footnoteNoteContext(
 ) => renderContext.copyWith(
   theme: noteTheme,
   listDepth: renderContext.listDepth + 1,
+  inFootnote: true,
 );
 
 Widget _buildFootnoteNote(
@@ -7958,6 +8235,16 @@ Widget _buildFootnoteDefinition(
           ],
         );
       }
+    case FootnoteBackrefPlacement.afterLastBlock
+        when _joinsFootnoteInlineGroupAsList(node.children.last):
+      // The last block is a bullet list drawn as an inline block: the
+      // back-links follow it on its last line, in its inline group's run.
+      bodyContent = _buildBlockColumn(
+        context,
+        node.children,
+        noteContext,
+        trailingBackLinks: backLinkRun(leadingSpace: false),
+      );
     case FootnoteBackrefPlacement.afterLastBlock:
       bodyContent = Column(
         crossAxisAlignment: CrossAxisAlignment.start,

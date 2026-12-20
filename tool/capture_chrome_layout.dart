@@ -2,9 +2,15 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'src/sha256.dart';
+
 const String _defaultOutputPath =
     'packages/markdown_engine_flutter/test/fixtures/chrome/'
     'inline_image_valign_chrome.json';
+
+const String _footnoteOutputPath =
+    'packages/markdown_engine_flutter/test/fixtures/chrome/'
+    'footnote_inline_block_chrome.json';
 
 const String _oneByOnePngDataUri =
     'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADU'
@@ -227,8 +233,19 @@ const List<_LayoutCaseSpec> _cases = <_LayoutCaseSpec>[
   ),
 ];
 
+/// The case set the tool measures when `--set` names none: inline image
+/// vertical alignment.
+const String _valignSetName = 'inline-image-valign';
+
+/// The case set of bullet lists inside footnotes, which GitHub's stylesheet
+/// draws as inline blocks.
+const String _footnoteSetName = 'footnote-inline-block';
+
+const List<String> _setNames = <String>[_valignSetName, _footnoteSetName];
+
 Future<void> main(List<String> args) async {
-  String outputPath = _defaultOutputPath;
+  String setName = _valignSetName;
+  String? outputPath;
   bool checkOnly = false;
 
   for (final String arg in args) {
@@ -236,10 +253,13 @@ Future<void> main(List<String> args) async {
       checkOnly = true;
     } else if (arg.startsWith('--output=')) {
       outputPath = arg.substring('--output='.length);
+    } else if (arg.startsWith('--set=')) {
+      setName = arg.substring('--set='.length);
     } else if (arg == '--help' || arg == '-h') {
       stdout.writeln(
         'Usage: dart run tool/capture_chrome_layout.dart '
-        '[--output=<path>] [--check]',
+        '[--set=<${_setNames.join('|')}>] [--output=<path>] [--check]\n'
+        'Without --set the $_valignSetName cases are measured.',
       );
       return;
     } else {
@@ -248,6 +268,16 @@ Future<void> main(List<String> args) async {
       return;
     }
   }
+  if (!_setNames.contains(setName)) {
+    stderr.writeln(
+      'Unknown case set: $setName (expected one of ${_setNames.join(', ')}).',
+    );
+    exitCode = 2;
+    return;
+  }
+  final bool footnoteSet = setName == _footnoteSetName;
+  final String effectiveOutputPath =
+      outputPath ?? (footnoteSet ? _footnoteOutputPath : _defaultOutputPath);
 
   final String? chromePath = _locateChromeExecutable();
   if (chromePath == null) {
@@ -261,13 +291,18 @@ Future<void> main(List<String> args) async {
 
   final String chromeVersion = await _readChromeVersion(chromePath);
   final Uint8List ahemBytes = _loadOrSynthesizeAhemFont();
-  final String html = _buildProbeHtml(base64Encode(ahemBytes));
+  final String ahemBase64 = base64Encode(ahemBytes);
+  final String html = footnoteSet
+      ? _buildFootnoteProbeHtml(ahemBase64)
+      : _buildProbeHtml(ahemBase64);
 
   final Directory tempDir = Directory.systemTemp.createTempSync(
     'markdown_engine_chrome_',
   );
   try {
-    final File htmlFile = File('${tempDir.path}/inline_image_valign.html');
+    final File htmlFile = File(
+      '${tempDir.path}/${footnoteSet ? 'footnote_inline_block' : 'inline_image_valign'}.html',
+    );
     htmlFile.writeAsStringSync(html);
 
     final ProcessResult result = await Process.run(chromePath, <String>[
@@ -305,69 +340,29 @@ Future<void> main(List<String> args) async {
       return;
     }
 
-    final List<Object?> rawCases = raw['cases']! as List<Object?>;
-    final List<Map<String, Object?>> normalizedCases = <Map<String, Object?>>[];
-    for (int i = 0; i < _cases.length; i++) {
-      final _LayoutCaseSpec spec = _cases[i];
-      final Map<String, Object?> measured =
-          rawCases[i]! as Map<String, Object?>;
-      normalizedCases.add(<String, Object?>{
-        'name': spec.name,
-        'align': spec.align,
-        'alignedWidth': spec.alignedWidth,
-        'alignedHeight': spec.alignedHeight,
-        'referenceAlign': spec.referenceAlign,
-        'referenceWidth': spec.referenceWidth,
-        'referenceHeight': spec.referenceHeight,
-        'lineTop': _round2((measured['lineTop']! as num).toDouble()),
-        'lineBottom': _round2((measured['lineBottom']! as num).toDouble()),
-        'baselineY': _round2((measured['baselineY']! as num).toDouble()),
-        'alignedImgTop': _round2(
-          (measured['alignedImgTop']! as num).toDouble(),
-        ),
-        'alignedImgBottom': _round2(
-          (measured['alignedImgBottom']! as num).toDouble(),
-        ),
-        'referenceImgTop': measured['referenceImgTop'] == null
-            ? null
-            : _round2((measured['referenceImgTop']! as num).toDouble()),
-        'referenceImgBottom': measured['referenceImgBottom'] == null
-            ? null
-            : _round2((measured['referenceImgBottom']! as num).toDouble()),
-      });
-    }
-
-    final Map<String, Object?> document = <String, Object?>{
-      'fontFamily': 'Ahem',
-      'fontSizePx': 20.0,
-      'lineHeight': 1.0,
-      'chromeVersion': chromeVersion,
-      'cases': normalizedCases,
-    };
+    final Map<String, Object?> document = footnoteSet
+        ? _footnoteDocument(raw, chromeVersion)
+        : _valignDocument(raw, chromeVersion);
+    final int caseCount = (document['cases']! as List<Object?>).length;
 
     const JsonEncoder encoder = JsonEncoder.withIndent('  ');
     final String formatted = '${encoder.convert(document)}\n';
-    final File outFile = File(outputPath);
+    final File outFile = File(effectiveOutputPath);
 
     if (checkOnly) {
       if (!outFile.existsSync()) {
-        stderr.writeln('Fixture file not found: $outputPath');
+        stderr.writeln('Fixture file not found: $effectiveOutputPath');
         exitCode = 1;
         return;
       }
       final String existing = outFile.readAsStringSync();
       final Map<String, Object?> existingDoc =
           jsonDecode(existing) as Map<String, Object?>;
-      final Object? existingCases = existingDoc['cases'];
-      final bool geometryMatches =
-          existingDoc['fontFamily'] == 'Ahem' &&
-          (existingDoc['fontSizePx'] as num?)?.toDouble() == 20.0 &&
-          (existingDoc['lineHeight'] as num?)?.toDouble() == 1.0 &&
-          jsonEncode(existingCases) == jsonEncode(normalizedCases);
-      if (!geometryMatches) {
+      if (!_sameMeasurements(existingDoc, document)) {
         stderr.writeln(
-          'Chrome layout measurements differ from $outputPath. '
-          'Run `dart run tool/capture_chrome_layout.dart` to update.',
+          'Chrome layout measurements differ from $effectiveOutputPath. '
+          'Run `dart run tool/capture_chrome_layout.dart'
+          '${footnoteSet ? ' --set=$setName' : ''}` to update.',
         );
         exitCode = 1;
         return;
@@ -375,14 +370,14 @@ Future<void> main(List<String> args) async {
       final Object? existingVersion = existingDoc['chromeVersion'];
       if (existingVersion != chromeVersion) {
         stdout.writeln(
-          'Verified $outputPath (${normalizedCases.length} cases) '
+          'Verified $effectiveOutputPath ($caseCount cases) '
           '(chrome version differs: $existingVersion vs $chromeVersion).',
         );
         return;
       }
       stdout.writeln(
-        'Verified $outputPath against $chromeVersion '
-        '(${normalizedCases.length} cases).',
+        'Verified $effectiveOutputPath against $chromeVersion '
+        '($caseCount cases).',
       );
       return;
     }
@@ -390,11 +385,68 @@ Future<void> main(List<String> args) async {
     outFile.parent.createSync(recursive: true);
     outFile.writeAsStringSync(formatted);
     stdout.writeln(
-      'Wrote $outputPath from $chromeVersion (${normalizedCases.length} cases).',
+      'Wrote $effectiveOutputPath from $chromeVersion ($caseCount cases).',
     );
   } finally {
     tempDir.deleteSync(recursive: true);
   }
+}
+
+/// Whether [existing] and [measured] hold the same measurements: every
+/// entry but the Chrome version that recorded them.
+bool _sameMeasurements(
+  Map<String, Object?> existing,
+  Map<String, Object?> measured,
+) {
+  final Set<String> keys = <String>{...existing.keys, ...measured.keys}
+    ..remove('chromeVersion');
+  for (final String key in keys) {
+    if (jsonEncode(existing[key]) != jsonEncode(measured[key])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+Map<String, Object?> _valignDocument(
+  Map<String, Object?> raw,
+  String chromeVersion,
+) {
+  final List<Object?> rawCases = raw['cases']! as List<Object?>;
+  final List<Map<String, Object?>> normalizedCases = <Map<String, Object?>>[];
+  for (int i = 0; i < _cases.length; i++) {
+    final _LayoutCaseSpec spec = _cases[i];
+    final Map<String, Object?> measured = rawCases[i]! as Map<String, Object?>;
+    normalizedCases.add(<String, Object?>{
+      'name': spec.name,
+      'align': spec.align,
+      'alignedWidth': spec.alignedWidth,
+      'alignedHeight': spec.alignedHeight,
+      'referenceAlign': spec.referenceAlign,
+      'referenceWidth': spec.referenceWidth,
+      'referenceHeight': spec.referenceHeight,
+      'lineTop': _round2((measured['lineTop']! as num).toDouble()),
+      'lineBottom': _round2((measured['lineBottom']! as num).toDouble()),
+      'baselineY': _round2((measured['baselineY']! as num).toDouble()),
+      'alignedImgTop': _round2((measured['alignedImgTop']! as num).toDouble()),
+      'alignedImgBottom': _round2(
+        (measured['alignedImgBottom']! as num).toDouble(),
+      ),
+      'referenceImgTop': measured['referenceImgTop'] == null
+          ? null
+          : _round2((measured['referenceImgTop']! as num).toDouble()),
+      'referenceImgBottom': measured['referenceImgBottom'] == null
+          ? null
+          : _round2((measured['referenceImgBottom']! as num).toDouble()),
+    });
+  }
+  return <String, Object?>{
+    'fontFamily': 'Ahem',
+    'fontSizePx': 20.0,
+    'lineHeight': 1.0,
+    'chromeVersion': chromeVersion,
+    'cases': normalizedCases,
+  };
 }
 
 double _round2(double value) => (value * 100.0).round() / 100.0;
@@ -561,6 +613,355 @@ window.addEventListener('load', function () {
 </body>
 </html>
 ''';
+}
+
+/// One footnote of the [_footnoteSetName] set: the Markdown a test renders,
+/// GitHub's markup for its definition, and the elements measured in it.
+final class _FootnoteCaseSpec {
+  const _FootnoteCaseSpec({
+    required this.name,
+    required this.markdown,
+    required this.definitionHtml,
+    required this.boxes,
+    required this.texts,
+  });
+
+  final String name;
+
+  /// The document a test renders: a paragraph citing the note, then the
+  /// note's definition.
+  final String markdown;
+
+  /// GitHub's markup for the definition: the `li` of the footnote section's
+  /// ordered list, as cmark-gfm writes it. `{id:<name>}` stands for the
+  /// `id` attribute that names a measured element.
+  final String definitionHtml;
+
+  /// The elements whose border boxes are measured, by name.
+  final List<String> boxes;
+
+  /// The elements whose first text node's glyphs are measured, by name.
+  final List<String> texts;
+}
+
+const List<_FootnoteCaseSpec> _footnoteCases = <_FootnoteCaseSpec>[
+  _FootnoteCaseSpec(
+    name: 'nested_and_adjacent',
+    markdown: 'Ref[^1]\n\n[^1]: - a\n      - b\n\n    * c\n',
+    definitionHtml:
+        '<li {id:definition}>\n'
+        '<ul {id:outerList}>\n'
+        '<li {id:itemA}>a\n'
+        '<ul {id:nestedList}>\n'
+        '<li {id:itemB}>b</li>\n'
+        '</ul>\n'
+        '</li>\n'
+        '</ul>\n'
+        '<ul {id:adjacentList}>\n'
+        '<li {id:itemC}>c</li>\n'
+        '</ul>\n'
+        '<a href="#fnref-1" data-footnote-backref="" '
+        'class="data-footnote-backref" {id:backLink}>↩</a>\n'
+        '</li>',
+    boxes: <String>[
+      'definition',
+      'outerList',
+      'itemA',
+      'nestedList',
+      'itemB',
+      'adjacentList',
+      'itemC',
+      'backLink',
+    ],
+    texts: <String>['itemA', 'itemB', 'itemC'],
+  ),
+  _FootnoteCaseSpec(
+    name: 'two_items',
+    markdown: 'Ref[^1]\n\n[^1]: - a\n    - b\n',
+    definitionHtml:
+        '<li {id:definition}>\n'
+        '<ul {id:list}>\n'
+        '<li {id:itemA}>a</li>\n'
+        '<li {id:itemB}>b</li>\n'
+        '</ul>\n'
+        '<a href="#fnref-1" data-footnote-backref="" '
+        'class="data-footnote-backref" {id:backLink}>\u21A9</a>\n'
+        '</li>',
+    boxes: <String>['definition', 'list', 'itemA', 'itemB', 'backLink'],
+    texts: <String>['itemA', 'itemB'],
+  ),
+  _FootnoteCaseSpec(
+    name: 'quote_holding_list',
+    markdown: 'Ref[^1]\n\n[^1]: > - q\n',
+    definitionHtml:
+        '<li {id:definition}>\n'
+        '<blockquote {id:quote}>\n'
+        '<ul {id:list}>\n'
+        '<li {id:item}>q</li>\n'
+        '</ul>\n'
+        '</blockquote>\n'
+        '<a href="#fnref-1" data-footnote-backref="" '
+        'class="data-footnote-backref" {id:backLink}>↩</a>\n'
+        '</li>',
+    boxes: <String>['definition', 'quote', 'list', 'item', 'backLink'],
+    texts: <String>['item'],
+  ),
+  _FootnoteCaseSpec(
+    name: 'wrapping_item',
+    markdown:
+        'Ref[^1]\n\n[^1]: - a long item text that is wide enough to need '
+        'most of the column width here ok more words to wrap wrap wrap\n',
+    definitionHtml:
+        '<li {id:definition}>\n'
+        '<ul {id:list}>\n'
+        '<li {id:item}>a long item text that is wide enough to need most of '
+        'the column width here ok more words to wrap wrap wrap</li>\n'
+        '</ul>\n'
+        '<a href="#fnref-1" data-footnote-backref="" '
+        'class="data-footnote-backref" {id:backLink}>↩</a>\n'
+        '</li>',
+    boxes: <String>['definition', 'list', 'item', 'backLink'],
+    texts: <String>['item'],
+  ),
+];
+
+/// The github-markdown-css 5.8.1 rules the footnote cases read, verbatim:
+/// the size variable they use, list and quote spacing, and the footnote
+/// rules that make a bullet list in a footnote an inline block. The fixture
+/// records the SHA-256 of this text, so a change to it shows in the fixture.
+const String _footnoteStylesheetRules = '''
+.markdown-body {
+  --base-size-16: 1rem;
+}
+
+.markdown-body blockquote {
+  margin: 0;
+  padding: 0 1em;
+  color: var(--fgColor-muted);
+  border-left: .25em solid var(--borderColor-default);
+}
+
+.markdown-body ul,
+.markdown-body ol {
+  margin-top: 0;
+  margin-bottom: 0;
+  padding-left: 2em;
+}
+
+.markdown-body p,
+.markdown-body blockquote,
+.markdown-body ul,
+.markdown-body ol,
+.markdown-body dl,
+.markdown-body table,
+.markdown-body pre,
+.markdown-body details {
+  margin-top: 0;
+  margin-bottom: var(--base-size-16);
+}
+
+.markdown-body blockquote>:first-child {
+  margin-top: 0;
+}
+
+.markdown-body blockquote>:last-child {
+  margin-bottom: 0;
+}
+
+.markdown-body ul ul,
+.markdown-body ul ol,
+.markdown-body ol ol,
+.markdown-body ol ul {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+.markdown-body li>p {
+  margin-top: var(--base-size-16);
+}
+
+.markdown-body li+li {
+  margin-top: .25em;
+}
+
+.markdown-body .footnotes {
+  font-size: 12px;
+  color: var(--fgColor-muted);
+  border-top: 1px solid var(--borderColor-default);
+}
+
+.markdown-body .footnotes ol {
+  padding-left: var(--base-size-16);
+}
+
+.markdown-body .footnotes ol ul {
+  display: inline-block;
+  padding-left: var(--base-size-16);
+  margin-top: var(--base-size-16);
+}
+
+.markdown-body .footnotes li {
+  position: relative;
+}
+
+.markdown-body .footnotes .data-footnote-backref g-emoji {
+  font-family: monospace;
+}
+''';
+
+/// The body text size, footnote text size, line height and column width of
+/// the footnote cases; a test renders the same Markdown with these values.
+const double _footnoteBodyFontSize = 16.0;
+const double _footnoteFontSize = 12.0;
+const double _footnoteLineHeight = 1.55;
+const double _footnoteColumnWidth = 600.0;
+
+String _footnoteDefinitionHtml(int caseIndex, _FootnoteCaseSpec spec) =>
+    spec.definitionHtml.replaceAllMapped(
+      RegExp(r'\{id:(\w+)\}'),
+      (Match m) => 'id="c$caseIndex-${m[1]}"',
+    );
+
+String _buildFootnoteProbeHtml(String ahemBase64) {
+  final StringBuffer body = StringBuffer();
+  body.writeln('<p id="ahem-check"><span id="ahem-span">xxxxx</span></p>');
+  for (int i = 0; i < _footnoteCases.length; i++) {
+    // GitHub's section also holds a visually hidden heading, positioned out
+    // of flow, which is left out.
+    body
+      ..writeln('<article class="markdown-body">')
+      ..writeln(
+        '<section data-footnotes="" class="footnotes" id="sec-$i">'
+        '<ol dir="auto">',
+      )
+      ..writeln(_footnoteDefinitionHtml(i, _footnoteCases[i]))
+      ..writeln('</ol>')
+      ..writeln('</section>')
+      ..writeln('</article>');
+  }
+  final String casesJson = jsonEncode(<Object?>[
+    for (final _FootnoteCaseSpec spec in _footnoteCases)
+      <String, Object?>{'boxes': spec.boxes, 'texts': spec.texts},
+  ]);
+
+  return '''<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+@font-face {
+  font-family: 'Ahem';
+  src: url('data:font/ttf;base64,$ahemBase64') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+}
+html {
+  font-size: ${_footnoteBodyFontSize}px;
+}
+html, body {
+  margin: 0;
+  padding: 0;
+}
+#ahem-check {
+  margin: 0;
+  font-family: 'Ahem';
+  font-size: 20px;
+  line-height: 1;
+  white-space: nowrap;
+}
+.markdown-body {
+  font-family: 'Ahem';
+  font-size: ${_footnoteBodyFontSize}px;
+  line-height: $_footnoteLineHeight;
+  width: ${_footnoteColumnWidth}px;
+  margin: 0 0 40px;
+  padding: 0;
+}
+$_footnoteStylesheetRules</style>
+</head>
+<body>
+$body
+<script id="out" type="application/json"></script>
+<script>
+window.addEventListener('load', function () {
+  var specs = $casesJson;
+  var ahemWidth = document.getElementById('ahem-span').getBoundingClientRect().width;
+  var cases = [];
+  for (var i = 0; i < specs.length; i++) {
+    var sec = document.getElementById('sec-' + i).getBoundingClientRect();
+    var rel = function (r) {
+      return [r.left - sec.left, r.top - sec.top, r.width, r.height];
+    };
+    var boxes = {};
+    for (var b = 0; b < specs[i].boxes.length; b++) {
+      var name = specs[i].boxes[b];
+      boxes[name] = rel(
+        document.getElementById('c' + i + '-' + name).getBoundingClientRect()
+      );
+    }
+    var texts = {};
+    for (var t = 0; t < specs[i].texts.length; t++) {
+      var textName = specs[i].texts[t];
+      var node = document.getElementById('c' + i + '-' + textName).firstChild;
+      var range = document.createRange();
+      range.setStart(node, 0);
+      range.setEnd(node, node.data.replace(/\\s+\$/, '').length);
+      texts[textName] = rel(range.getBoundingClientRect());
+    }
+    cases.push({boxes: boxes, texts: texts});
+  }
+  document.getElementById('out').textContent = JSON.stringify({
+    ahemCheckWidth: ahemWidth,
+    cases: cases
+  });
+});
+</script>
+</body>
+</html>
+''';
+}
+
+List<double> _roundedRect(Object? raw) => <double>[
+  for (final Object? v in raw! as List<Object?>)
+    _round2((v! as num).toDouble()),
+];
+
+Map<String, Object?> _footnoteDocument(
+  Map<String, Object?> raw,
+  String chromeVersion,
+) {
+  final List<Object?> rawCases = raw['cases']! as List<Object?>;
+  return <String, Object?>{
+    'fontFamily': 'Ahem',
+    'bodyFontSizePx': _footnoteBodyFontSize,
+    'footnoteFontSizePx': _footnoteFontSize,
+    'lineHeight': _footnoteLineHeight,
+    'columnWidthPx': _footnoteColumnWidth,
+    'stylesheet': 'github-markdown-css 5.8.1',
+    'stylesheetRulesSha256': sha256Utf8(_footnoteStylesheetRules),
+    'chromeVersion': chromeVersion,
+    'cases': <Map<String, Object?>>[
+      for (int i = 0; i < _footnoteCases.length; i++)
+        <String, Object?>{
+          'name': _footnoteCases[i].name,
+          'markdown': _footnoteCases[i].markdown,
+          'boxes': <String, Object?>{
+            for (final MapEntry<String, Object?> e
+                in ((rawCases[i]! as Map<String, Object?>)['boxes']!
+                        as Map<String, Object?>)
+                    .entries)
+              e.key: _roundedRect(e.value),
+          },
+          'texts': <String, Object?>{
+            for (final MapEntry<String, Object?> e
+                in ((rawCases[i]! as Map<String, Object?>)['texts']!
+                        as Map<String, Object?>)
+                    .entries)
+              e.key: _roundedRect(e.value),
+          },
+        },
+    ],
+  };
 }
 
 Uint8List _loadOrSynthesizeAhemFont() {

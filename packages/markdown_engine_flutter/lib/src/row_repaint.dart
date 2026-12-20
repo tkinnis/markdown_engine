@@ -4,6 +4,8 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:flutter/widgets.dart';
 
+import 'flow_transparent.dart';
+
 /// Package-internal interface for render boxes that expose their laid-out
 /// alphabetic baseline directly without populating `RenderBox._cachedBaselines`.
 abstract interface class DirectAlphabeticBaselineBox {
@@ -19,6 +21,106 @@ abstract interface class DirectAlphabeticBaselineBox {
   /// Implementations must never call `getDistanceToBaseline` on their own
   /// children here, because this getter runs while the parent is laying out.
   double? get directAlphabeticBaseline;
+}
+
+/// Package-internal interface for render boxes that report the alphabetic
+/// baseline of their last line box, as CSS reads an inline block's baseline:
+/// the paragraph render objects (their last line), the block columns and
+/// rows (their last child that has one), and the padding boxes (their
+/// child's, offset by the padding).
+///
+/// Each box also answers the same distance for a layout under given
+/// constraints without laying out ([computeDryLastAlphabeticBaseline]), as
+/// [RenderBox.computeDryBaseline] answers the first baseline: a box that
+/// reports a last baseline as its baseline must give its dry and its laid-out
+/// baseline alike, since [RenderBox] keeps both in one cache keyed by the
+/// constraints.
+abstract interface class MarkdownLastBaselineBox {
+  /// The distance from the top of this laid-out box to the alphabetic
+  /// baseline of its last line box, or `null` when it holds no line box.
+  double? get lastAlphabeticBaseline;
+
+  /// The [lastAlphabeticBaseline] this box has once laid out under
+  /// [constraints], computed from dry layouts alone.
+  double? computeDryLastAlphabeticBaseline(BoxConstraints constraints);
+}
+
+/// The distance from the top of the laid-out [box] to the alphabetic baseline
+/// of its last line box, read through the transparent proxies above the
+/// first [MarkdownLastBaselineBox] ([isFlowTransparent]); `null` when [box]
+/// reaches none, or that box holds no line box.
+double? markdownLastBaselineOf(RenderBox box) {
+  RenderBox current = box;
+  while (true) {
+    if (current case final MarkdownLastBaselineBox last) {
+      return last.lastAlphabeticBaseline;
+    }
+    if (!isFlowTransparent(current) ||
+        current is! RenderObjectWithChildMixin<RenderBox>) {
+      return null;
+    }
+    final RenderBox? child =
+        (current as RenderObjectWithChildMixin<RenderBox>).child;
+    if (child == null) {
+      return null;
+    }
+    current = child;
+  }
+}
+
+/// [markdownLastBaselineOf] for [box] laid out under [constraints], computed
+/// from dry layouts alone: the transparent proxies above the first
+/// [MarkdownLastBaselineBox] pass [constraints] on unchanged.
+double? markdownDryLastBaselineOf(RenderBox box, BoxConstraints constraints) {
+  RenderBox current = box;
+  while (true) {
+    if (current case final MarkdownLastBaselineBox last) {
+      return last.computeDryLastAlphabeticBaseline(constraints);
+    }
+    if (!isFlowTransparent(current) ||
+        current is! RenderObjectWithChildMixin<RenderBox>) {
+      return null;
+    }
+    final RenderBox? child =
+        (current as RenderObjectWithChildMixin<RenderBox>).child;
+    if (child == null) {
+      return null;
+    }
+    current = child;
+  }
+}
+
+/// The dry last line box baseline of a padding box inset by [padding] under
+/// [constraints], whose [child] is laid out under [constraints] less
+/// [padding], as [RenderPadding] lays it out.
+double? markdownDryPaddedLastBaseline(
+  RenderBox? child,
+  EdgeInsets padding,
+  BoxConstraints constraints,
+) {
+  if (child == null) {
+    return null;
+  }
+  final double? baseline = markdownDryLastBaselineOf(
+    child,
+    constraints.deflate(padding),
+  );
+  return baseline == null ? null : padding.top + baseline;
+}
+
+/// The last line box's alphabetic baseline of the flex [flex], from the top
+/// of [flex]: that of its last child, searching back from the end, that has
+/// one, offset by the child's position.
+double? _lastBaselineOfFlex(RenderFlex flex) {
+  for (RenderBox? child = flex.lastChild; child != null;) {
+    final FlexParentData data = child.parentData! as FlexParentData;
+    final double? baseline = markdownLastBaselineOf(child);
+    if (baseline != null) {
+      return data.offset.dy + baseline;
+    }
+    child = data.previousSibling;
+  }
+  return null;
 }
 
 double? _readDirectAlphabeticBaseline(
@@ -87,24 +189,20 @@ alignBaselinePair({
   );
 }
 
-({double? leaderBaseline, double? contentBaseline})
-_dryHorizontalEndChildBaselines(
+/// The constraints the horizontal flex [flex] lays each child out under
+/// within [constraints]: a non-flexible child its height bound alone, a
+/// flexible one its share of the width the others leave.
+BoxConstraints Function(RenderBox child) _dryHorizontalChildConstraints(
   RenderFlex flex,
   BoxConstraints constraints,
-  TextBaseline baseline,
 ) {
-  final RenderBox? first = flex.firstChild;
-  final RenderBox? last = flex.lastChild;
-  if (first == null || last == null || identical(first, last)) {
-    return (leaderBaseline: null, contentBaseline: null);
-  }
   final BoxConstraints nonFlexConstraints = BoxConstraints(
     maxHeight: constraints.maxHeight,
   );
   double allocatedWidth = 0.0;
   int childCount = 0;
   int totalFlex = 0;
-  RenderBox? child = first;
+  RenderBox? child = flex.firstChild;
   while (child != null) {
     final FlexParentData data = child.parentData! as FlexParentData;
     final int childFlex = data.flex ?? 0;
@@ -123,7 +221,7 @@ _dryHorizontalEndChildBaselines(
       ? math.max(0.0, constraints.maxWidth - allocatedWidth - totalSpacing)
       : double.infinity;
 
-  BoxConstraints constraintsFor(RenderBox box) {
+  return (RenderBox box) {
     final FlexParentData data = box.parentData! as FlexParentData;
     final int childFlex = data.flex ?? 0;
     if (childFlex > 0 && totalFlex > 0 && freeSpace.isFinite) {
@@ -136,8 +234,22 @@ _dryHorizontalEndChildBaselines(
       );
     }
     return nonFlexConstraints;
-  }
+  };
+}
 
+({double? leaderBaseline, double? contentBaseline})
+_dryHorizontalEndChildBaselines(
+  RenderFlex flex,
+  BoxConstraints constraints,
+  TextBaseline baseline,
+) {
+  final RenderBox? first = flex.firstChild;
+  final RenderBox? last = flex.lastChild;
+  if (first == null || last == null || identical(first, last)) {
+    return (leaderBaseline: null, contentBaseline: null);
+  }
+  final BoxConstraints Function(RenderBox) constraintsFor =
+      _dryHorizontalChildConstraints(flex, constraints);
   return (
     leaderBaseline: first.getDryBaseline(constraintsFor(first), baseline),
     contentBaseline: last.getDryBaseline(constraintsFor(last), baseline),
@@ -193,7 +305,7 @@ final class FirstChildBaselineColumn extends Column {
 
 /// Render box backing [FirstChildBaselineColumn].
 final class RenderFirstChildBaselineColumn extends RenderFlex
-    implements DirectAlphabeticBaselineBox {
+    implements DirectAlphabeticBaselineBox, MarkdownLastBaselineBox {
   /// Creates a [RenderFirstChildBaselineColumn].
   RenderFirstChildBaselineColumn({
     super.direction,
@@ -226,11 +338,7 @@ final class RenderFirstChildBaselineColumn extends RenderFlex
     covariant BoxConstraints constraints,
     TextBaseline baseline,
   ) {
-    final bool stretch = crossAxisAlignment == CrossAxisAlignment.stretch;
-    final double maxW = constraints.maxWidth;
-    final BoxConstraints childConstraints = stretch && maxW.isFinite
-        ? BoxConstraints(minWidth: maxW, maxWidth: maxW)
-        : BoxConstraints(maxWidth: maxW);
+    final BoxConstraints childConstraints = _dryChildConstraints(constraints);
     RenderBox? child = firstChild;
     double dy = 0.0;
     int i = 0;
@@ -268,6 +376,44 @@ final class RenderFirstChildBaselineColumn extends RenderFlex
       return result + (child.parentData! as BoxParentData).offset.dy;
     }
     return DirectAlphabeticBaselineBox.useFallback;
+  }
+
+  /// The last line box's baseline of the last child that has one.
+  @override
+  double? get lastAlphabeticBaseline => _lastBaselineOfFlex(this);
+
+  /// The dry last line box baseline of the last child that has one, below
+  /// the dry heights of the children above it, as [computeDryBaseline]
+  /// places the first.
+  @override
+  double? computeDryLastAlphabeticBaseline(BoxConstraints constraints) {
+    final BoxConstraints childConstraints = _dryChildConstraints(constraints);
+    final List<RenderBox> children = getChildrenAsList();
+    final List<double> tops = List<double>.filled(children.length, 0.0);
+    for (int i = 1; i < children.length; i++) {
+      tops[i] =
+          tops[i - 1] +
+          children[i - 1].getDryLayout(childConstraints).height +
+          spacing;
+    }
+    for (int i = children.length - 1; i >= 0; i--) {
+      final double? baseline = markdownDryLastBaselineOf(
+        children[i],
+        childConstraints,
+      );
+      if (baseline != null) {
+        return tops[i] + baseline;
+      }
+    }
+    return null;
+  }
+
+  /// The constraints each child is laid out under, within [constraints].
+  BoxConstraints _dryChildConstraints(BoxConstraints constraints) {
+    final double maxW = constraints.maxWidth;
+    return crossAxisAlignment == CrossAxisAlignment.stretch && maxW.isFinite
+        ? BoxConstraints(minWidth: maxW, maxWidth: maxW)
+        : BoxConstraints(maxWidth: maxW);
   }
 
   @override
@@ -436,7 +582,7 @@ final class MarkdownItemRow extends Row {
 
 /// Render box of a [MarkdownItemRow].
 final class RenderMarkdownItemRow extends RenderFlex
-    implements DirectAlphabeticBaselineBox {
+    implements DirectAlphabeticBaselineBox, MarkdownLastBaselineBox {
   /// Creates a [RenderMarkdownItemRow].
   RenderMarkdownItemRow({
     super.direction,
@@ -489,6 +635,73 @@ final class RenderMarkdownItemRow extends RenderFlex
   @override
   double get directAlphabeticBaseline =>
       _alignedBaseline ?? DirectAlphabeticBaselineBox.useFallback;
+
+  /// The last line box's baseline of the item's content, or of its marker
+  /// when the content holds no line box.
+  @override
+  double? get lastAlphabeticBaseline => _lastBaselineOfFlex(this);
+
+  /// The dry last line box baseline of the item's content, or of its
+  /// marker, each moved down as [performLayout] aligns the marker's and the
+  /// content's first baselines.
+  @override
+  double? computeDryLastAlphabeticBaseline(BoxConstraints constraints) {
+    final RenderBox? marker = firstChild;
+    final RenderBox? content = lastChild;
+    if (marker == null || content == null) {
+      return null;
+    }
+    final BoxConstraints Function(RenderBox) constraintsFor =
+        _dryHorizontalChildConstraints(this, constraints);
+    double markerDy = 0.0;
+    double contentDy = 0.0;
+    if (!identical(marker, content)) {
+      final double? markerBaseline = marker.getDryBaseline(
+        constraintsFor(marker),
+        TextBaseline.alphabetic,
+      );
+      final double? contentBaseline = markerBaseline == null
+          ? null
+          : content.getDryBaseline(
+              constraintsFor(content),
+              TextBaseline.alphabetic,
+            );
+      if (markerBaseline != null &&
+          contentBaseline != null &&
+          markerBaseline != contentBaseline) {
+        final ({
+          double markerDy,
+          double contentDy,
+          double alignedBaseline,
+          double rowHeight,
+        })
+        aligned = alignBaselinePair(
+          markerBaseline: markerBaseline,
+          contentBaseline: contentBaseline,
+          markerHeight: marker.getDryLayout(constraintsFor(marker)).height,
+          contentHeight: content.getDryLayout(constraintsFor(content)).height,
+        );
+        markerDy = aligned.markerDy;
+        contentDy = aligned.contentDy;
+      }
+    }
+    for (RenderBox? child = content; child != null;) {
+      final double? baseline = markdownDryLastBaselineOf(
+        child,
+        constraintsFor(child),
+      );
+      if (baseline != null) {
+        final double dy = identical(child, content)
+            ? contentDy
+            : identical(child, marker)
+            ? markerDy
+            : 0.0;
+        return dy + baseline;
+      }
+      child = (child.parentData! as FlexParentData).previousSibling;
+    }
+    return null;
+  }
 
   @override
   double? computeDistanceToActualBaseline(TextBaseline baseline) {
@@ -663,7 +876,8 @@ final class MarkdownRowPadding extends SingleChildRenderObjectWidget {
 }
 
 /// Render box of a [MarkdownRowPadding].
-final class RenderMarkdownRowBox extends RenderPadding {
+final class RenderMarkdownRowBox extends RenderPadding
+    implements MarkdownLastBaselineBox {
   /// Creates a [RenderMarkdownRowBox].
   RenderMarkdownRowBox({required super.padding, required bool adaptive})
     // ignore: prefer_initializing_formals
@@ -699,6 +913,27 @@ final class RenderMarkdownRowBox extends RenderPadding {
 
   @override
   bool get isRepaintBoundary => _promoted;
+
+  /// The child's last line box baseline, offset by the top padding.
+  @override
+  double? get lastAlphabeticBaseline {
+    final RenderBox? child = this.child;
+    if (child == null) {
+      return null;
+    }
+    final double? baseline = markdownLastBaselineOf(child);
+    return baseline == null
+        ? null
+        : (child.parentData! as BoxParentData).offset.dy + baseline;
+  }
+
+  @override
+  double? computeDryLastAlphabeticBaseline(BoxConstraints constraints) =>
+      markdownDryPaddedLastBaseline(
+        child,
+        padding.resolve(textDirection),
+        constraints,
+      );
 
   @override
   void markNeedsPaint() {

@@ -1,0 +1,218 @@
+{
+  "fontFamily": "Ahem",
+  "bodyFontSizePx": 16.0,
+  "footnoteFontSizePx": 12.0,
+  "lineHeight": 1.55,
+  "columnWidthPx": 600.0,
+  "stylesheet": "github-markdown-css 5.8.1",
+  "stylesheetRulesSha256": "3c23dbb7ca5ca204da93516b4b85276e47412e096f4c30efd000ea09789339d8",
+  "chromeVersion": "Google Chrome 159.0.8154.108",
+  "cases": [
+    {
+      "name": "nested_and_adjacent",
+      "markdown": "Ref[^1]\n\n[^1]: - a\n      - b\n\n    * c\n",
+      "boxes": {
+        "definition": [
+          16.0,
+          0.0,
+          584.0,
+          50.59
+        ],
+        "outerList": [
+          16.0,
+          16.0,
+          68.0,
+          34.59
+        ],
+        "itemA": [
+          32.0,
+          16.0,
+          52.0,
+          34.59
+        ],
+        "nestedList": [
+          56.0,
+          32.0,
+          28.0,
+          18.59
+        ],
+        "itemB": [
+          72.0,
+          32.0,
+          12.0,
+          18.59
+        ],
+        "adjacentList": [
+          96.0,
+          32.0,
+          28.0,
+          18.59
+        ],
+        "itemC": [
+          112.0,
+          32.0,
+          12.0,
+          18.59
+        ],
+        "backLink": [
+          136.0,
+          35.0,
+          7.23,
+          12.0
+        ]
+      },
+      "texts": {
+        "itemA": [
+          32.0,
+          35.0,
+          12.0,
+          12.0
+        ],
+        "itemB": [
+          72.0,
+          35.0,
+          12.0,
+          12.0
+        ],
+        "itemC": [
+          112.0,
+          35.0,
+          12.0,
+          12.0
+        ]
+      }
+    },
+    {
+      "name": "two_items",
+      "markdown": "Ref[^1]\n\n[^1]: - a\n    - b\n",
+      "boxes": {
+        "definition": [
+          16.0,
+          0.0,
+          584.0,
+          56.19
+        ],
+        "list": [
+          16.0,
+          16.0,
+          28.0,
+          40.19
+        ],
+        "itemA": [
+          32.0,
+          16.0,
+          12.0,
+          18.59
+        ],
+        "itemB": [
+          32.0,
+          37.59,
+          12.0,
+          18.59
+        ],
+        "backLink": [
+          56.0,
+          40.59,
+          7.23,
+          12.0
+        ]
+      },
+      "texts": {
+        "itemA": [
+          32.0,
+          19.0,
+          12.0,
+          12.0
+        ],
+        "itemB": [
+          32.0,
+          40.59,
+          12.0,
+          12.0
+        ]
+      }
+    },
+    {
+      "name": "quote_holding_list",
+      "markdown": "Ref[^1]\n\n[^1]: > - q\n",
+      "boxes": {
+        "definition": [
+          16.0,
+          0.0,
+          584.0,
+          69.19
+        ],
+        "quote": [
+          16.0,
+          0.0,
+          584.0,
+          34.59
+        ],
+        "list": [
+          28.0,
+          16.0,
+          28.0,
+          18.59
+        ],
+        "item": [
+          44.0,
+          16.0,
+          12.0,
+          18.59
+        ],
+        "backLink": [
+          16.0,
+          53.59,
+          7.23,
+          12.0
+        ]
+      },
+      "texts": {
+        "item": [
+          44.0,
+          19.0,
+          12.0,
+          12.0
+        ]
+      }
+    },
+    {
+      "name": "wrapping_item",
+      "markdown": "Ref[^1]\n\n[^1]: - a long item text that is wide enough to need most of the column width here ok more words to wrap wrap wrap\n",
+      "boxes": {
+        "definition": [
+          16.0,
+          0.0,
+          584.0,
+          90.38
+        ],
+        "list": [
+          16.0,
+          16.0,
+          584.0,
+          55.78
+        ],
+        "item": [
+          32.0,
+          16.0,
+          568.0,
+          55.78
+        ],
+        "backLink": [
+          16.0,
+          74.78,
+          7.23,
+          12.0
+        ]
+      },
+      "texts": {
+        "item": [
+          32.0,
+          19.0,
+          552.0,
+          49.19
+        ]
+      }
+    }
+  ]
+}

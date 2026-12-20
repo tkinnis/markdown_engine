@@ -476,7 +476,7 @@ void main() {
     // then puts its back-link on a line of its own); pass leadingSpace: true
     // for the anchor-only note or for afterLastBlock.
     testWidgets(
-      'placement and the leading space follow the definition: own line after a block or alone, no space after a lineless paragraph, one space after an image',
+      'placement and the leading space follow the definition: own line after a block that is not a bullet list or alone, in the run after a bullet list, no space after a lineless paragraph, one space after an image',
       (WidgetTester tester) async {
         final List<({String label, String source})>
         ownLine = <({String label, String source})>[
@@ -488,10 +488,6 @@ void main() {
           (
             label: 'ordered list last',
             source: 'Ref[^1]\n\n[^1]: Intro.\n\n    1. a\n    2. b\n',
-          ),
-          (
-            label: 'unordered list last',
-            source: 'Ref[^1]\n\n[^1]: Intro.\n\n    - a\n    - b\n',
           ),
           (label: 'empty', source: 'Ref[^1]\n\n[^1]:\n'),
         ];
@@ -547,6 +543,28 @@ void main() {
             reason: c.label,
           );
         }
+
+        // After a last bullet list, drawn as an inline block, the back-links
+        // follow the list in its run, after a space that is not text.
+        const String listLast = 'Ref[^1]\n\n[^1]: Intro.\n\n    - a\n    - b\n';
+        final String listRendered = _renderedFootnoteText(
+          _engine.parse(listLast),
+        );
+        expect(listRendered.endsWith('\n$_arrow'), isTrue);
+        await _pump(tester, listLast);
+        expect(find.byType(Wrap), findsNothing);
+        final List<MarkdownTextLeaf> listLeaves = _backLinkLeaves(tester);
+        expect(listLeaves, hasLength(1));
+        expect(
+          listLeaves.single.leafText,
+          '$markdownPlaceholderCharacter$_arrow',
+        );
+        expect(
+          alignLeavesToRenderedText(listRendered, <String>[
+            listLeaves.single.leafText,
+          ]),
+          isNotNull,
+        );
 
         const String imageOnly = 'Ref[^1]\n\n[^1]: ![]($_png)\n';
         final MarkdownDocument imageDoc = _engine.parse(

@@ -103,6 +103,7 @@ import 'package:flutter/widgets.dart'
         Widget;
 
 import 'controller.dart' show MarkdownController, normalizeMarkdownAnchorKey;
+import 'flow_transparent.dart' show MarkdownFlowTransparent;
 import 'shifted_runs.dart' show ShiftedRun;
 import 'text_layout.dart' show MarkdownTextLayout;
 import 'theme.dart' show themeBorderAll;
@@ -1269,7 +1270,8 @@ final class _LinkFocusSemantics extends SingleChildRenderObjectWidget {
   }
 }
 
-final class _RenderLinkFocusSemantics extends RenderProxyBox {
+final class _RenderLinkFocusSemantics extends RenderProxyBox
+    implements MarkdownFlowTransparent {
   _RenderLinkFocusSemantics({
     required this._focused,
     required this._requestFocus,

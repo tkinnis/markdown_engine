@@ -21,6 +21,7 @@ import 'package:markdown_engine/src/rendered_text.dart'
 import 'block_renderer.dart';
 import 'delegates.dart';
 import 'fast_text.dart';
+import 'flow_transparent.dart' show MarkdownFlowTransparent;
 import 'render_options.dart';
 import 'rendered_alignment.dart';
 
@@ -977,7 +978,8 @@ final class MarkdownBlockSelectionHost extends SingleChildRenderObjectWidget {
   }
 }
 
-final class _RenderBlockSelectionBox extends RenderProxyBox {
+final class _RenderBlockSelectionBox extends RenderProxyBox
+    implements MarkdownFlowTransparent {
   _RenderBlockSelectionBox(this._delegate, this._selectionEpoch) {
     _delegate._box = this;
   }

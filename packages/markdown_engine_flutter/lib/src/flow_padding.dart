@@ -2,6 +2,11 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
 import 'find_highlight.dart' show MarkdownFillSource;
+import 'row_repaint.dart'
+    show
+        MarkdownLastBaselineBox,
+        markdownDryPaddedLastBaseline,
+        markdownLastBaselineOf;
 
 /// The one box a block container draws its inset and chrome with: the space
 /// between its edge and its content, the decoration painted behind that
@@ -97,7 +102,7 @@ ImageConfiguration _configurationFor(
 /// [RenderPadding]'s: the child's intrinsic width plus the horizontal
 /// [padding].
 class RenderMarkdownFlowPadding extends RenderPadding
-    implements MarkdownFillSource {
+    implements MarkdownFillSource, MarkdownLastBaselineBox {
   /// Creates the render box of a container inset by [padding].
   RenderMarkdownFlowPadding({
     required super.padding,
@@ -204,6 +209,23 @@ class RenderMarkdownFlowPadding extends RenderPadding
   /// across the whole box.
   @override
   Color? fillBehind(RenderObject child) => _decoration?.color;
+
+  /// The child's last line box baseline, offset by the top of [padding].
+  @override
+  double? get lastAlphabeticBaseline {
+    final RenderBox? child = this.child;
+    if (child == null) {
+      return null;
+    }
+    final double? baseline = markdownLastBaselineOf(child);
+    return baseline == null
+        ? null
+        : (child.parentData! as BoxParentData).offset.dy + baseline;
+  }
+
+  @override
+  double? computeDryLastAlphabeticBaseline(BoxConstraints constraints) =>
+      markdownDryPaddedLastBaseline(child, _resolved, _effective(constraints));
 
   @override
   void paint(PaintingContext context, Offset offset) {

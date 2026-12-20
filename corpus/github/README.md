@@ -37,3 +37,15 @@ dart run tool/capture_github_corpus.dart --capture-repo=<owner/name>
 dart run tool/sync_reference.dart --verify --require-github-captured
 dart run tool/verify_spec.dart --github
 ```
+
+## Chrome Layout Fixtures
+
+Where GitHub's HTML leaves the geometry to the browser, the Flutter tests compare the engine's layout with Chrome's. `tool/capture_chrome_layout.dart` renders synthetic snippets in headless Chrome with the Ahem font and writes each case set's measurements to `packages/markdown_engine_flutter/test/fixtures/chrome/`. `--set=<name>` picks the set, and `--check` measures again and compares with the set's fixture, ignoring the recorded Chrome version:
+
+- `inline-image-valign`, the default set, writes `inline_image_valign_chrome.json`: an inline image's place on the line for each `align` value, under the tool's own minimal stylesheet, so it records no stylesheet checksum.
+- `footnote-inline-block` writes `footnote_inline_block_chrome.json`: bullet lists inside footnotes in GitHub's footnote markup (a nested and an adjacent list with the back-link, a two-item list, a list inside a quote, and an item wider than the column). The page carries inline the github-markdown-css 5.8.1 rules these cases read, and the fixture records the stylesheet's name and the SHA-256 of that rule text (`stylesheetRulesSha256`), so a change to the rules shows in the fixture.
+
+```bash
+dart run tool/capture_chrome_layout.dart --check
+dart run tool/capture_chrome_layout.dart --set=footnote-inline-block --check
+```

@@ -3,6 +3,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
 import 'block_decorations.dart';
+import 'flow_transparent.dart' show MarkdownFlowTransparent;
 
 /// Package-internal book of the render boxes of the blocks one host builds,
 /// keyed by `MarkdownBlockNode.blockId`, and the host's decoration hook.
@@ -320,7 +321,8 @@ final class MarkdownRowDecorationAnchor extends SingleChildRenderObjectWidget {
   }
 }
 
-final class _RenderBlockAnchor extends RenderProxyBox {
+final class _RenderBlockAnchor extends RenderProxyBox
+    implements MarkdownFlowTransparent {
   _RenderBlockAnchor(this._registry, this._blockId, this._textDirection);
 
   MarkdownBlockAnchorRegistry _registry;
