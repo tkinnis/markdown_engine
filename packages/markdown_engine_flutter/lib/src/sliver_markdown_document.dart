@@ -1121,6 +1121,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
         end: level == depth - 1 ? row.lastChildIndex : row.childIndices[level],
         opens: row.opens(level),
         closes: row.closes(level),
+        notices: row.closingNoticesAt(level),
         inner: slice,
         listPlan: link is MarkdownListRowPlan ? link : null,
       );
@@ -1129,13 +1130,21 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
   }
 
   /// What a split row's built widget reads beyond its blocks and [plan]:
-  /// where the row sits in each ancestor, and the blocks beside it, whose
-  /// heading-group facts its children read.
+  /// where the row sits in each ancestor, the blocks beside it, whose
+  /// heading-group facts its children read, and the notices of the
+  /// ancestors it closes.
   List<Object?> _rowFactsOf(MarkdownRowDescriptor row, MarkdownRowPlan plan) {
     final List<MarkdownBlockNode> path = row.path;
     if (path.length == 2 && plan.listPlan != null) {
       // An item of a top-level list reads its index for its ordered marker.
-      return <Object?>[if (plan.listPlan!.ordered) row.listItemIndex];
+      // A top-level list is a Markdown list, which omits nothing, and an
+      // HTML list sits inside its HTML block, so these notices are empty
+      // here; they are read so that every row's facts hold the notices its
+      // descriptor names, whichever shape the row takes.
+      return <Object?>[
+        if (plan.listPlan!.ordered) row.listItemIndex,
+        ...row.trailingNotices,
+      ];
     }
     final List<MarkdownBlockNode>? siblings = rowChildrenOf(
       path[path.length - 2],
@@ -1148,6 +1157,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       last,
       row.openedAncestors,
       row.closedAncestors,
+      ...row.trailingNotices,
       if (siblings != null && first > 0) siblings[first - 1].contentIdentity,
       if (siblings != null && last + 1 < siblings.length)
         siblings[last + 1].contentIdentity,

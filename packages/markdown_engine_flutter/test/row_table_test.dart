@@ -1021,6 +1021,65 @@ void main() {
       ]);
     });
 
+    // Mutations: flatten the per-level notices outermost first; give a
+    // level the notices of the level inside it.
+    test('a row\'s notices per closed ancestor flatten to its trailing '
+        'notices, innermost first', () {
+      final MarkdownDocument doc = _github(
+        '<div>\n<p>intro</p>\n<ul>\n${_lis(40)}\n</ul>\n</div>\n'
+        '<p>after</p><p>more</p><p>x</p>\n',
+        budgets: const MarkdownBudgets(maxHtmlListItems: 20, maxHtmlBlocks: 43),
+      );
+      final HtmlBlockNode run = doc.blocks.single as HtmlBlockNode;
+      final AlignedBlockNode div = _divOf(doc);
+      final ListNode list = div.children.last as ListNode;
+      final MarkdownRowTable table = _table(doc.blocks);
+      final MarkdownRowDescriptor last = table.rows.last;
+      expect(last.path, <MarkdownBlockNode>[run, div, list, list.items.last]);
+      expect(last.closedAncestors, 3);
+      // The run's rest is the div's, so the HTML block lists none.
+      expect(last.closingNotices, <List<MarkdownOmission>>[
+        list.omissions,
+        div.omissions,
+        const <MarkdownOmission>[],
+      ]);
+      expect(last.closingNoticesAt(2), list.omissions);
+      expect(last.closingNoticesAt(1), div.omissions);
+      expect(last.closingNoticesAt(0), isEmpty);
+      expect(last.trailingNotices, <MarkdownOmission>[
+        for (final List<MarkdownOmission> level in last.closingNotices)
+          ...level,
+      ]);
+      expect(
+        last.trailingNotices.first.kind,
+        MarkdownOmissionKind.htmlListItems,
+      );
+      expect(
+        last.trailingNotices.last.kind,
+        MarkdownOmissionKind.htmlBlockRest,
+      );
+
+      // A row that closes only the list lists the list's notices at its
+      // level and none at the levels it leaves open.
+      final MarkdownDocument open = _github(
+        '<div>\n<ul>\n${_lis(40)}\n</ul>\n<p>outro</p>\n</div>\n',
+        budgets: const MarkdownBudgets(maxHtmlListItems: 20),
+      );
+      final ListNode inner = _divOf(open).children.first as ListNode;
+      final MarkdownRowTable openTable = _table(open.blocks);
+      final MarkdownRowDescriptor listEnd = openTable.rows[19];
+      expect(listEnd.path.last, same(inner.items.last));
+      expect(listEnd.closedAncestors, 1);
+      expect(listEnd.closingNotices, <List<MarkdownOmission>>[inner.omissions]);
+      expect(listEnd.closingNoticesAt(2), inner.omissions);
+      expect(listEnd.closingNoticesAt(1), isEmpty);
+      expect(listEnd.closingNoticesAt(0), isEmpty);
+      expect(listEnd.trailingNotices, inner.omissions);
+      for (int r = 0; r < 19; r++) {
+        expect(openTable.rows[r].closingNotices, isEmpty, reason: 'row $r');
+      }
+    });
+
     // Mutation: always leave the HTML block's rest out of its closing
     // notices (the arm that lists the rest when its last resolved block does
     // not carry it).

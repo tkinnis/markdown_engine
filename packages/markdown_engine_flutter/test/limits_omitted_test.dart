@@ -8,13 +8,15 @@ import 'package:flutter/services.dart'
     show LogicalKeyboardKey, MethodCall, SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine/markdown_engine.dart'
-    show ListNode, ParagraphNode, TableNode;
+    show AlignedBlockNode, BlockQuoteNode, ListNode, ParagraphNode, TableNode;
+// ignore: implementation_imports
+import 'package:markdown_engine/src/ast.dart' show htmlInheritedContextOf;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/html_block_parser.dart'
     show debugHtmlFragmentParseCount, debugResetHtmlFragmentParseCount;
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/block_renderer.dart'
-    show canBeVisuallyEmptyBlock;
+    show MarkdownContainerItemWidget, canBeVisuallyEmptyBlock;
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show
         MarkdownHorizontalOverflowBox,
@@ -23,6 +25,8 @@ import 'package:markdown_engine_flutter/src/fast_text.dart'
         RenderMarkdownParagraph;
 import 'package:markdown_engine_flutter/src/flow_padding.dart'
     show MarkdownFlowPadding;
+import 'package:markdown_engine_flutter/src/row_repaint.dart'
+    show MarkdownRowPadding;
 import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
     show MarkdownStreamingCanvasLeaf, isCanvasSupportedBlock;
 import 'package:markdown_engine_flutter/src/table_span_layout.dart'
@@ -265,6 +269,71 @@ Future<void> _pumpAcrossAllViews(
 
 Widget _customCard(BuildContext context, FrontmatterNode node) =>
     const SizedBox(height: 40.0, child: Text('custom card'));
+
+/// [count] `<li>` elements, one per line, reading `item k`.
+String _lis(int count) =>
+    <String>[for (int k = 0; k < count; k++) '<li>item $k</li>'].join('\n');
+
+/// [count] `<p>` elements reading `para k`, one per line, or with a blank
+/// line between each two when [blank] is set.
+String _paras(int count, {bool blank = false}) =>
+    <String>[for (int k = 0; k < count; k++) '<p>para $k</p>']
+        .join(blank ? '\n\n' : '\n');
+
+/// Mounts [doc] in a scrolling [MarkdownView] tall enough to mount every
+/// row, a long container drawn one sliver row per child when [virtualize]
+/// is on and whole when it is off.
+Future<void> _pumpRows(
+  WidgetTester tester,
+  MarkdownDocument doc, {
+  bool virtualize = true,
+  MarkdownController? controller,
+  FocusNode? focusNode,
+  MarkdownRenderOptions renderOptions = const MarkdownRenderOptions(),
+  TextDirection textDirection = TextDirection.ltr,
+}) async {
+  await tester.binding.setSurfaceSize(const Size(800, 4000));
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: Directionality(
+          textDirection: textDirection,
+          child: MarkdownTheme(
+            data: _theme,
+            child: MarkdownView.document(
+              key: ValueKey<(bool, TextDirection)>((virtualize, textDirection)),
+              document: doc,
+              controller: controller,
+              focusNode: focusNode,
+              renderOptions: renderOptions.copyWith(
+                virtualizeContainerItems: virtualize,
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  expect(tester.takeException(), isNull);
+}
+
+/// The sliver row of a split block that builds the block whose id is
+/// [rowBlockId].
+Finder _row(String rowBlockId) => find.byWidgetPredicate(
+  (Widget w) =>
+      w.key == ValueKey<String>(rowBlockId) &&
+      (w is MarkdownRowPadding || w is MarkdownContainerItemWidget),
+  skipOffstage: false,
+);
+
+/// Whether the notice [text] is drawn inside the sliver row that builds
+/// [rowBlockId].
+bool _inRow(String text, String rowBlockId) => find
+    .ancestor(of: _text(text), matching: _row(rowBlockId))
+    .evaluate()
+    .isNotEmpty;
 
 void main() {
   group('table notices', () {
@@ -1339,6 +1408,463 @@ void main() {
         );
       });
     }
+  });
+
+  group('row notices', () {
+    const MarkdownEngine engine = MarkdownEngine();
+    const String fiveItems = '… 5 more items omitted';
+    const String twentyItems = '… 20 more items omitted';
+    const String twoItems = '… 2 more items omitted';
+    final String longList = '<ul>\n${_lis(25)}\n</ul>\n';
+    const MarkdownOptions listCap = MarkdownOptions.github(
+      budgets: MarkdownBudgets(maxHtmlListItems: 20),
+    );
+
+    // Mutation: draw the list notice only from the whole list's builder
+    // (the split view draws no notice).
+    testWidgets('a split list draws its notice once, in its last item row, '
+        'at the item content inset', (WidgetTester tester) async {
+      final MarkdownDocument doc = engine.parse(longList, options: listCap);
+      final ListNode list =
+          (doc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+              as ListNode;
+      expect(list.items, hasLength(20));
+      await _pumpRows(tester, doc, virtualize: false);
+      expect(_text(fiveItems), findsOneWidget);
+      final Rect whole = _leafRect(tester, fiveItems);
+
+      await _pumpRows(tester, doc);
+      expect(_row(list.items.first.blockId), findsOneWidget);
+      expect(_text(fiveItems), findsOneWidget);
+      expect(_inRow(fiveItems, list.items.last.blockId), isTrue);
+      final Rect notice = _leafRect(tester, fiveItems);
+      expect(notice.left, closeTo(whole.left, 0.01));
+      expect(notice.left, closeTo(_leafRect(tester, 'item 19').left, 0.01));
+      expect(notice.top, greaterThan(_leafRect(tester, 'item 19').bottom));
+    });
+
+    // Mutations: draw the closing notices outermost first (the rest notice
+    // rises above the list notice); draw only the innermost container's
+    // notices (the rest notice is missing).
+    testWidgets('the row that ends a split list and the split run around it '
+        'draws the list notice, then the rest notice', (
+      WidgetTester tester,
+    ) async {
+      final MarkdownDocument doc = engine.parse(
+        '<div>\n<p>intro</p>\n<ul>\n${_lis(40)}\n</ul>\n</div>\n'
+        '<p>after</p><p>more</p><p>x</p>\n',
+        options: const MarkdownOptions.github(
+          budgets: MarkdownBudgets(maxHtmlListItems: 20, maxHtmlBlocks: 43),
+        ),
+      );
+      final AlignedBlockNode div =
+          (doc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+              as AlignedBlockNode;
+      final ListNode list = div.children.last as ListNode;
+      expect(div.omissions.single.kind, MarkdownOmissionKind.htmlBlockRest);
+      await _pumpRows(tester, doc);
+      expect(_row(list.items.first.blockId), findsOneWidget);
+      expect(_text(twentyItems), findsOneWidget);
+      expect(_text(_restNotice), findsOneWidget);
+      expect(_text('after'), findsNothing);
+      final String lastRow = list.items.last.blockId;
+      expect(_inRow(twentyItems, lastRow), isTrue);
+      expect(_inRow(_restNotice, lastRow), isTrue);
+      final Rect items = _leafRect(tester, twentyItems);
+      final Rect rest = _leafRect(tester, _restNotice);
+      expect(items.top, greaterThan(_leafRect(tester, 'item 19').bottom));
+      expect(rest.top, greaterThan(items.bottom));
+      // The list notice at the item content inset, the rest at the div's.
+      expect(items.left, closeTo(_leafRect(tester, 'item 19').left, 0.01));
+      expect(rest.left, closeTo(_leafRect(tester, 'intro').left, 0.01));
+    });
+
+    // The list is the conversion's last block, so it carries the rest
+    // itself and its own row builder draws both notices. Mutation: drop the
+    // rest the list row builder draws (the rest notice is missing).
+    testWidgets('the row that ends a split list carrying the rest draws the '
+        'list notice, then the rest notice, where the whole list draws '
+        'them', (WidgetTester tester) async {
+      final MarkdownDocument doc = engine.parse(
+        '$longList<p>after</p>\n',
+        options: const MarkdownOptions.github(
+          budgets: MarkdownBudgets(maxHtmlListItems: 20, maxHtmlBlocks: 41),
+        ),
+      );
+      final ListNode list =
+          (doc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+              as ListNode;
+      expect(
+        list.omissions.map((MarkdownOmission o) => o.kind),
+        <MarkdownOmissionKind>[
+          MarkdownOmissionKind.htmlListItems,
+          MarkdownOmissionKind.htmlBlockRest,
+        ],
+      );
+      await _pumpRows(tester, doc, virtualize: false);
+      expect(_text(fiveItems), findsOneWidget);
+      expect(_text(_restNotice), findsOneWidget);
+      final Rect wholeItems = _leafRect(tester, fiveItems);
+      final Rect wholeRest = _leafRect(tester, _restNotice);
+
+      await _pumpRows(tester, doc);
+      expect(_row(list.items.first.blockId), findsOneWidget);
+      expect(_text('after'), findsNothing);
+      expect(_text(fiveItems), findsOneWidget);
+      expect(_text(_restNotice), findsOneWidget);
+      final String lastRow = list.items.last.blockId;
+      expect(_inRow(fiveItems, lastRow), isTrue);
+      expect(_inRow(_restNotice, lastRow), isTrue);
+      final Rect items = _leafRect(tester, fiveItems);
+      final Rect rest = _leafRect(tester, _restNotice);
+      expect(items.top, greaterThan(_leafRect(tester, 'item 19').bottom));
+      expect(rest.top, greaterThan(items.bottom));
+      expect(items, rectMoreOrLessEquals(wholeItems, epsilon: 0.01));
+      expect(rest, rectMoreOrLessEquals(wholeRest, epsilon: 0.01));
+    });
+
+    // A list that ends a heading group draws the group's rule below itself,
+    // so its notice sits above the rule. Mutation: draw the list notice
+    // outside the list's wrapper on its row (the notice falls below the
+    // rule).
+    testWidgets('the row that ends a split list closing a heading group '
+        'draws the list notice above the group\'s rule', (
+      WidgetTester tester,
+    ) async {
+      final MarkdownDocument doc = engine.parse(
+        '<h1>Title ${longList.trim()}</h1>\n',
+        options: listCap,
+      );
+      final ListNode list =
+          (doc.blocks.single as HtmlBlockNode).resolvedBlocks.last as ListNode;
+      expect(list.items, hasLength(20));
+      expect(htmlInheritedContextOf(list)?.endsHeadingGroup, isTrue);
+      await _pumpRows(tester, doc, virtualize: false);
+      expect(_text(fiveItems), findsOneWidget);
+      final Rect whole = _leafRect(tester, fiveItems);
+
+      await _pumpRows(tester, doc);
+      expect(_row(list.items.first.blockId), findsOneWidget);
+      expect(_text(fiveItems), findsOneWidget);
+      expect(_inRow(fiveItems, list.items.last.blockId), isTrue);
+      expect(
+        _leafRect(tester, fiveItems),
+        rectMoreOrLessEquals(whole, epsilon: 0.01),
+      );
+    });
+
+    // Mutation: list the row's own block among the notices it closes (the
+    // unsplit list's notice is drawn twice).
+    testWidgets('an unsplit list on the last row of a split run draws its '
+        'notice once', (WidgetTester tester) async {
+      final MarkdownDocument doc = engine.parse(
+        '<div>\n${_paras(20)}\n<ul>\n${_lis(10)}\n</ul>\n</div>\n',
+        options: const MarkdownOptions.github(
+          budgets: MarkdownBudgets(maxHtmlListItems: 8),
+        ),
+      );
+      final AlignedBlockNode div =
+          (doc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+              as AlignedBlockNode;
+      final ListNode list = div.children.last as ListNode;
+      expect(list.items, hasLength(8));
+      await _pumpRows(tester, doc);
+      expect(_row(div.children.first.blockId), findsOneWidget);
+      expect(_text(twoItems), findsOneWidget);
+      expect(_inRow(twoItems, list.blockId), isTrue);
+    });
+
+    // Mutation: draw a split block's rest notice on each of its rows (every
+    // row draws it).
+    testWidgets('a split div across blank lines draws its rest once, on its '
+        'last row', (WidgetTester tester) async {
+      final MarkdownDocument doc = engine.parse(
+        '<div>\n\n${_paras(40, blank: true)}\n\n</div>\n',
+        options: const MarkdownOptions.github(
+          budgets: MarkdownBudgets(maxHtmlBlocks: 30),
+        ),
+      );
+      final AlignedBlockNode div = doc.blocks.single as AlignedBlockNode;
+      expect(div.omissions.single.kind, MarkdownOmissionKind.htmlBlockRest);
+      await _pumpRows(tester, doc);
+      expect(_row(div.children.first.blockId), findsOneWidget);
+      expect(_text(_restNotice), findsOneWidget);
+      expect(div.children, hasLength(29));
+      expect(_inRow(_restNotice, div.children.last.blockId), isTrue);
+      const String last = 'para 28';
+      final Rect notice = _leafRect(tester, _restNotice);
+      expect(notice.top, greaterThan(_leafRect(tester, last).bottom));
+      expect(notice.left, closeTo(_leafRect(tester, last).left, 0.01));
+    });
+
+    // Mutation: draw the rest of a split HTML block only when it has no
+    // slice (the split view draws no notice).
+    testWidgets('a split HTML block whose last block does not carry the '
+        'rest draws it once, on its last row', (WidgetTester tester) async {
+      final MarkdownDocument doc = engine.parse(
+        '${_paras(40)}\n',
+        options: const MarkdownOptions(
+          budgets: MarkdownBudgets(maxHtmlBlocks: 30),
+        ),
+      );
+      final HtmlBlockNode run = doc.blocks.single as HtmlBlockNode;
+      expect(run.resolvedBlocks, hasLength(30));
+      expect(run.resolvedBlocks.last.omissions, isEmpty);
+      await _pumpRows(tester, doc);
+      expect(_row(run.resolvedBlocks.first.blockId), findsOneWidget);
+      expect(_text(_restNotice), findsOneWidget);
+      expect(_inRow(_restNotice, run.resolvedBlocks.last.blockId), isTrue);
+      expect(
+        _leafRect(tester, _restNotice).top,
+        greaterThan(_leafRect(tester, 'para 29').bottom),
+      );
+    });
+
+    // The notice of a split block draws where the whole block draws it, at
+    // the start edge of the block's direction: the right edge under a
+    // right-to-left page, the item content inset from that edge for a list.
+    // Mutation: draw a split list's notice on its row without the item
+    // content inset (the list notice reaches the right edge).
+    testWidgets('a split block\'s notice sits at the start edge of its '
+        'direction, reading left to right', (WidgetTester tester) async {
+      final MarkdownDocument divDoc = engine.parse(
+        '<div dir="rtl">\n\n${_paras(40, blank: true)}\n\n</div>\n',
+        options: const MarkdownOptions.github(
+          budgets: MarkdownBudgets(maxHtmlBlocks: 30),
+        ),
+      );
+      final AlignedBlockNode div = divDoc.blocks.single as AlignedBlockNode;
+      for (final TextDirection page in TextDirection.values) {
+        await _pumpRows(tester, divDoc, virtualize: false, textDirection: page);
+        expect(_text(_restNotice), findsOneWidget, reason: '$page');
+        final Rect whole = _leafRect(tester, _restNotice);
+
+        await _pumpRows(tester, divDoc, textDirection: page);
+        expect(_row(div.children.first.blockId), findsOneWidget);
+        expect(_text(_restNotice), findsOneWidget, reason: '$page');
+        expect(_inRow(_restNotice, div.children.last.blockId), isTrue);
+        final Rect notice = _leafRect(tester, _restNotice);
+        expect(notice.left, closeTo(whole.left, 0.01), reason: '$page');
+        expect(notice.right, closeTo(whole.right, 0.01), reason: '$page');
+        if (page == TextDirection.rtl) {
+          expect(notice.right, closeTo(800.0, 1.0));
+        }
+        final RenderMarkdownParagraph leaf = _leaf(tester, _restNotice);
+        expect(leaf.textDirection, TextDirection.ltr, reason: '$page');
+        expect(
+          leaf.textRangeRect(0, 1)!.left,
+          lessThan(
+            leaf
+                .textRangeRect(_restNotice.length - 1, _restNotice.length)!
+                .left,
+          ),
+          reason: '$page',
+        );
+      }
+
+      final MarkdownDocument listDoc = engine.parse(longList, options: listCap);
+      final ListNode list =
+          (listDoc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+              as ListNode;
+      await _pumpRows(
+        tester,
+        listDoc,
+        virtualize: false,
+        textDirection: TextDirection.rtl,
+      );
+      final Rect whole = _leafRect(tester, fiveItems);
+      await _pumpRows(tester, listDoc, textDirection: TextDirection.rtl);
+      expect(_inRow(fiveItems, list.items.last.blockId), isTrue);
+      final Rect notice = _leafRect(tester, fiveItems);
+      expect(notice.right, closeTo(whole.right, 0.01));
+      expect(notice.right, closeTo(_leafRect(tester, 'item 19').right, 0.01));
+      expect(notice.right, lessThan(799.0));
+    });
+
+    // A quote never splits into rows, so the run inside it draws its rest
+    // through the block path, inside the quote. Mutation: draw a run's rest
+    // only for a top-level block (the notice is missing).
+    testWidgets('a run inside a quote draws its rest inside the quote with '
+        'rows on', (WidgetTester tester) async {
+      final MarkdownDocument doc = engine.parse(
+        '> <div>\n>\n'
+        '${<String>[for (int k = 0; k < 40; k++) '> <p>para $k</p>'].join('\n>\n')}'
+        '\n>\n> </div>\n',
+        options: const MarkdownOptions.github(
+          budgets: MarkdownBudgets(maxHtmlBlocks: 30),
+        ),
+      );
+      final BlockQuoteNode quote = doc.blocks.single as BlockQuoteNode;
+      expect(
+        quote.children.single.omissions.single.kind,
+        MarkdownOmissionKind.htmlBlockRest,
+      );
+      await _pumpRows(tester, doc);
+      expect(_text(_restNotice), findsOneWidget);
+      final Rect first = _leafRect(tester, 'para 0');
+      final Rect notice = _leafRect(tester, _restNotice);
+      expect(notice.top, greaterThan(_leafRect(tester, 'para 28').bottom));
+      expect(notice.left, closeTo(first.left, 0.01));
+      final Finder box = find
+          .ancestor(
+            of: _text('para 0'),
+            matching: find.byType(MarkdownFlowPadding, skipOffstage: false),
+          )
+          .last;
+      expect(
+        find.descendant(of: box, matching: _text(_restNotice)),
+        findsOneWidget,
+      );
+      expect(tester.getRect(box).left, lessThan(notice.left));
+      expect(tester.getRect(box).bottom, greaterThan(notice.bottom));
+    });
+
+    // The edit rebuilds the list's last row for its new item too, so this
+    // case does not guard the reuse facts; the split div's rest edit below
+    // does.
+    testWidgets('an edit that changes a split list\'s omitted count redraws '
+        'its notice', (WidgetTester tester) async {
+      const IncrementalMarkdownParser parser = IncrementalMarkdownParser();
+      final IncrementalParseResult first = parser.parseIncremental(
+        longList,
+        options: listCap,
+      );
+      final ListNode before =
+          (first.document.blocks.single as HtmlBlockNode).resolvedBlocks.single
+              as ListNode;
+      await _pumpRows(tester, first.document);
+      expect(_text(fiveItems), findsOneWidget);
+      expect(_inRow(fiveItems, before.items.last.blockId), isTrue);
+      final int at = longList.indexOf('</ul>');
+      const String inserted = '<li>item 25</li>\n';
+      final IncrementalParseResult second = parser.parseIncremental(
+        longList.substring(0, at) + inserted + longList.substring(at),
+        previousResult: first,
+        editStartOffset: at,
+        editOldEndOffset: at,
+        editNewEndOffset: at + inserted.length,
+        options: listCap,
+      );
+      final ListNode after =
+          (second.document.blocks.single as HtmlBlockNode).resolvedBlocks.single
+              as ListNode;
+      expect(after.omittedItemCount, 6);
+      await _pumpRows(tester, second.document);
+      expect(_text('… 6 more items omitted'), findsOneWidget);
+      expect(_text(fiveItems), findsNothing);
+      expect(
+        _inRow('… 6 more items omitted', after.items.last.blockId),
+        isTrue,
+      );
+    });
+
+    // The edit keeps the last row's paragraph and the rows around it, so
+    // only the notices tell the row apart. Mutation: leave the row's
+    // notices out of its reuse facts (the last row keeps the notice it was
+    // built with).
+    testWidgets('an edit that ends or restores a split div\'s rest redraws '
+        'its last row', (WidgetTester tester) async {
+      const IncrementalMarkdownParser parser = IncrementalMarkdownParser();
+      const MarkdownOptions options = MarkdownOptions.github(
+        budgets: MarkdownBudgets(maxHtmlBlocks: 30),
+      );
+      final String cut = '<div>\n\n${_paras(40, blank: true)}\n\n</div>\n';
+      final int from = cut.indexOf('<p>para 28</p>') + '<p>para 28</p>'.length;
+      final int to = cut.indexOf('\n\n</div>');
+      final String whole = cut.substring(0, from) + cut.substring(to);
+      final IncrementalParseResult first = parser.parseIncremental(
+        cut,
+        options: options,
+      );
+      final IncrementalParseResult ended = parser.parseIncremental(
+        whole,
+        previousResult: first,
+        editStartOffset: from,
+        editOldEndOffset: to,
+        editNewEndOffset: from,
+        options: options,
+      );
+      final IncrementalParseResult restored = parser.parseIncremental(
+        cut,
+        previousResult: ended,
+        editStartOffset: from,
+        editOldEndOffset: from,
+        editNewEndOffset: to,
+        options: options,
+      );
+      final List<AlignedBlockNode> divs = <AlignedBlockNode>[
+        for (final IncrementalParseResult r in <IncrementalParseResult>[
+          first,
+          ended,
+          restored,
+        ])
+          r.document.blocks.single as AlignedBlockNode,
+      ];
+      expect(divs[0].omissions, <MarkdownOmission>[
+        MarkdownOmission(kind: MarkdownOmissionKind.htmlBlockRest),
+      ]);
+      expect(divs[1].omissions, isEmpty);
+      expect(divs[2].omissions, <MarkdownOmission>[
+        MarkdownOmission(kind: MarkdownOmissionKind.htmlBlockRest),
+      ]);
+      for (final AlignedBlockNode d in divs) {
+        expect(d.children, hasLength(29));
+        expect(
+          identical(
+            d.children.last.contentIdentity,
+            divs[0].children.last.contentIdentity,
+          ),
+          isTrue,
+        );
+      }
+      final String lastRow = divs[0].children.last.blockId;
+
+      await _pumpRows(tester, first.document);
+      expect(_inRow(_restNotice, lastRow), isTrue);
+      await _pumpRows(tester, ended.document);
+      expect(_text('para 28'), findsOneWidget);
+      expect(_text(_restNotice), findsNothing);
+      await _pumpRows(tester, restored.document);
+      expect(_text(_restNotice), findsOneWidget);
+      expect(_inRow(_restNotice, lastRow), isTrue);
+    });
+
+    // Mutation: register the row notice as a selectable, findable leaf (find
+    // matches it and a drag copies it).
+    testWidgets('find and a drag over the last rows pass over a row notice', (
+      WidgetTester tester,
+    ) async {
+      _mockClipboard();
+      final MarkdownDocument doc = engine.parse(longList, options: listCap);
+      final ListNode list =
+          (doc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+              as ListNode;
+      for (final MarkdownTextStyle style in MarkdownTextStyle.values) {
+        final MarkdownController controller = MarkdownController();
+        addTearDown(controller.dispose);
+        final FocusNode focus = FocusNode();
+        addTearDown(focus.dispose);
+        await _pumpRows(
+          tester,
+          doc,
+          controller: controller,
+          focusNode: focus,
+          renderOptions: MarkdownRenderOptions(copyTextStyle: style),
+        );
+        expect(_inRow(fiveItems, list.items.last.blockId), isTrue);
+        expect(controller.find('omitted'), isEmpty, reason: '$style');
+        expect(controller.find('item 19'), hasLength(1), reason: '$style');
+        final String dragged = await _dragCopy(
+          tester,
+          focus,
+          _leafRect(tester, 'item 18').topLeft + const Offset(1, 2),
+          _leafRect(tester, fiveItems).bottomRight - const Offset(1, 2),
+        );
+        expect(dragged, contains('item 18'), reason: '$style');
+        expect(dragged, contains('item 19'), reason: '$style');
+        expect(dragged, isNot(contains('omitted')), reason: '$style');
+      }
+    });
   });
 
   group('streaming canvas', () {

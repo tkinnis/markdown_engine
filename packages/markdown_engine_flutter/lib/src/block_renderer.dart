@@ -1101,13 +1101,19 @@ final class MarkdownListRowPlan implements MarkdownRowPlanLink {
 
 /// Builds item [index] of [list] with the layout facts of [plan], as
 /// [_buildList] builds it inside the whole list.
+///
+/// [notices] are what the list draws below its last item on the row that
+/// closes it, as [_buildList] draws them below the whole list: the omitted
+/// items' notice at the item content inset inside the list's wrapper, then
+/// the rest of an HTML conversion the list carries below that wrapper.
 Widget buildMarkdownListItemRow(
   BuildContext context,
   ListNode list,
   int index,
   MarkdownBlockRenderContext renderContext,
-  MarkdownListRowPlan plan,
-) {
+  MarkdownListRowPlan plan, {
+  List<MarkdownOmission> notices = const <MarkdownOmission>[],
+}) {
   final ListItemNode item = list.items[index];
   final _ResolvedHtmlInherited resolved = _resolveHtmlInherited(
     plan.inheritedContext,
@@ -1192,6 +1198,37 @@ Widget buildMarkdownListItemRow(
       child: built,
     );
   }
+  // The item's own scope holds the item alone, as inside the whole list;
+  // the list's notices and wrapper sit around it.
+  built = _wrapNestedBlockScope(effectiveContext, item, built);
+  final List<Widget> rest = <Widget>[];
+  if (notices.isNotEmpty) {
+    final List<Widget> items = <Widget>[];
+    for (final MarkdownOmission notice in notices) {
+      if (notice.kind == MarkdownOmissionKind.htmlListItems) {
+        items.add(
+          _listItemsNotice(
+            context,
+            list,
+            effectiveContext,
+            env: plan.env,
+            markerStyle: plan.markerStyle,
+            orderedWidth: plan.orderedWidth,
+            markerGap: plan.markerGapBox.width,
+          ),
+        );
+      } else {
+        rest.add(buildOmissionNotice(context, notice, renderContext));
+      }
+    }
+    if (items.isNotEmpty) {
+      built = FirstChildBaselineColumn(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        mainAxisSize: MainAxisSize.min,
+        children: <Widget>[built, ...items],
+      );
+    }
+  }
   if (plan.inheritedContext != null || resolved.effectiveWrapperStyle != null) {
     built = _wrapHtmlInheritedBlock(
       node: list,
@@ -1206,7 +1243,14 @@ Widget buildMarkdownListItemRow(
       built: built,
     );
   }
-  return _wrapNestedBlockScope(effectiveContext, item, built);
+  if (rest.isEmpty) {
+    return built;
+  }
+  return FirstChildBaselineColumn(
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    mainAxisSize: MainAxisSize.min,
+    children: <Widget>[built, ...rest],
+  );
 }
 
 /// Builds one sliver row of a top-level block split into rows, avoiding
@@ -2175,8 +2219,8 @@ Widget _wrapHtmlInheritedBlock({
 /// With [slice], [node] is a block split into sliver rows and only the part
 /// of one row is built: its slice of children inside [node]'s column and
 /// wrappers, [node]'s anchors on its first row and what [node] draws below
-/// its children on its last; the notices [node] reports go to the row's
-/// trailing notices instead.
+/// its children on its last, its notices ([MarkdownRowSlice.notices])
+/// included.
 Widget buildMarkdownBlockWidget(
   BuildContext context,
   MarkdownBlockNode node,
@@ -2194,6 +2238,7 @@ Widget buildMarkdownBlockWidget(
       slice.start,
       renderContext,
       slice.listPlan!,
+      notices: slice.notices,
     );
   }
   final HtmlInheritedContext? inherited = htmlInheritedContextOf(node);
@@ -2335,25 +2380,37 @@ Widget buildMarkdownBlockWidget(
           built: built,
         )
       : built;
-  final Widget drawn =
-      slice == null && node is! HtmlBlockNode && inherited?.restOmitted == true
-      ? FirstChildBaselineColumn(
+  // What [node] draws below its content: the rest of an HTML conversion it
+  // carries, or, on a row of a split block, the notices of the row that
+  // closes it. An HTML block draws its own, after its fragment.
+  final List<MarkdownOmission> below = node is HtmlBlockNode
+      ? const <MarkdownOmission>[]
+      : slice != null
+      ? slice.notices
+      : inherited?.restOmitted == true
+      ? htmlBlockRestOmissions
+      : const <MarkdownOmission>[];
+  final Widget drawn = below.isEmpty
+      ? wrapped
+      : FirstChildBaselineColumn(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             wrapped,
-            buildOmissionNotice(
-              context,
-              htmlBlockRestOmissions.single,
-              renderContext,
-              spaceAbove: !_drawsNothingAboveRest(
-                node,
-                renderContext.documentOptions,
+            for (int i = 0; i < below.length; i++)
+              buildOmissionNotice(
+                context,
+                below[i],
+                renderContext,
+                spaceAbove:
+                    i > 0 ||
+                    !_drawsNothingAboveRest(
+                      node,
+                      renderContext.documentOptions,
+                    ),
               ),
-            ),
           ],
-        )
-      : wrapped;
+        );
   // A split block's own anchor and span scope stay off its rows: each row
   // holds its own blocks' scopes, and the top block's comes from the row.
   if (isTopLevel || slice != null) {
@@ -3951,6 +4008,7 @@ final class MarkdownRowSlice {
     required this.end,
     required this.opens,
     required this.closes,
+    this.notices = const <MarkdownOmission>[],
     this.inner,
     this.listPlan,
   });
@@ -3970,6 +4028,12 @@ final class MarkdownRowSlice {
   /// Whether the row is the block's last row, which draws what the block
   /// draws below its children.
   final bool closes;
+
+  /// The omissions the block draws below its children on this row, in
+  /// order: empty unless [closes]. The block's builder draws them after the
+  /// row's children, inside the block's own wrappers and at the places it
+  /// draws them when built whole.
+  final List<MarkdownOmission> notices;
 
   /// The slice of the child at [start] when that child splits too, or
   /// `null` when the row builds its children whole.
@@ -8003,14 +8067,33 @@ Widget _buildHtmlBlockFallback(
   );
   final List<MarkdownBlockNode> blocks = fragment.blocks;
   if (slice != null) {
-    // A row of a split run: its rest is on the row that closes the run.
-    return _buildHtmlFragmentBlocks(
+    // A row of a split run: the row that closes the run draws its notices
+    // after the run's last blocks.
+    final Widget part = _buildHtmlFragmentBlocks(
       context,
       node,
       blocks,
       htmlRenderContext,
       emitTopLevelSemantics: emitTopLevelSemantics,
       slice: slice,
+    );
+    final List<MarkdownOmission> notices = slice.notices;
+    if (notices.isEmpty) {
+      return part;
+    }
+    return FirstChildBaselineColumn(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      mainAxisSize: MainAxisSize.min,
+      children: <Widget>[
+        part,
+        for (int i = 0; i < notices.length; i++)
+          buildOmissionNotice(
+            context,
+            notices[i],
+            renderContext,
+            spaceAbove: i > 0 || _htmlBlocksDraw(node, blocks, renderContext),
+          ),
+      ],
     );
   }
   if (!htmlRestFollowsFragment(fragment)) {
@@ -8031,16 +8114,7 @@ Widget _buildHtmlBlockFallback(
     context,
     htmlBlockRestOmissions.single,
     renderContext,
-    spaceAbove:
-        blocks.isNotEmpty &&
-        VisibleBlocks(
-          blocks,
-          showFrontmatter: false,
-          fallbackOptions: htmlBlockResolutionOptions(
-            node,
-            renderContext.documentOptions ?? const MarkdownOptions(),
-          ),
-        ).anyVisible(0, blocks.length),
+    spaceAbove: _htmlBlocksDraw(node, blocks, renderContext),
   );
   if (blocks.isEmpty) {
     return notice;
@@ -8060,6 +8134,23 @@ Widget _buildHtmlBlockFallback(
     ],
   );
 }
+
+/// Whether one of [blocks], the blocks [node]'s fragment resolved to, draws
+/// content, so the notice after them keeps its space above.
+bool _htmlBlocksDraw(
+  HtmlBlockNode node,
+  List<MarkdownBlockNode> blocks,
+  MarkdownBlockRenderContext renderContext,
+) =>
+    blocks.isNotEmpty &&
+    VisibleBlocks(
+      blocks,
+      showFrontmatter: false,
+      fallbackOptions: htmlBlockResolutionOptions(
+        node,
+        renderContext.documentOptions ?? const MarkdownOptions(),
+      ),
+    ).anyVisible(0, blocks.length);
 
 /// Builds the non-empty [blocks] that [node]'s fragment resolved to: the one
 /// block itself, or a column of them.

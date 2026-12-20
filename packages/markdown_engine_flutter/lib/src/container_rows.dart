@@ -225,6 +225,7 @@ final class MarkdownRowDescriptor {
     required this.childIndices,
     required this.rowInBlock,
     required this.listItemIndex,
+    required this.closingNotices,
     required this.trailingNotices,
     required this.openedAncestors,
     required this.closedAncestors,
@@ -264,9 +265,18 @@ final class MarkdownRowDescriptor {
   /// The item builder and the ordered-list reuse check read this.
   final int? listItemIndex;
 
+  /// For each split block this row is the last row of, innermost first
+  /// (`path[path.length - 2]` outward, one list per closed ancestor), the
+  /// omissions that block draws below its children on this row; never those
+  /// of `path.last`, which its own block builder draws.
+  ///
+  /// Each split block's builder reads its own list
+  /// ([closingNoticesAt]) and draws it inside its own wrappers, so the
+  /// innermost block's notices come first.
+  final List<List<MarkdownOmission>> closingNotices;
+
   /// The omissions of the split blocks this row is the last row of,
-  /// innermost first; never those of `path.last`, which its own block
-  /// builder draws.
+  /// innermost first: [closingNotices] flattened.
   final List<MarkdownOmission> trailingNotices;
 
   /// Number of the innermost ancestors (`path[path.length - 2]` outward)
@@ -282,6 +292,15 @@ final class MarkdownRowDescriptor {
 
   /// Whether this row is the last row of its ancestor `path[level]`.
   bool closes(int level) => level >= path.length - 1 - closedAncestors;
+
+  /// The notices the ancestor `path[level]` draws on this row: its list in
+  /// [closingNotices] when this row closes it, otherwise none.
+  List<MarkdownOmission> closingNoticesAt(int level) {
+    final int inner = path.length - 2 - level;
+    return inner < closingNotices.length
+        ? closingNotices[inner]
+        : const <MarkdownOmission>[];
+  }
 
   /// Index among the [rowChildrenOf] of `path[path.length - 2]` of the last
   /// block this row builds; read only on a row of a split block.
@@ -440,6 +459,7 @@ final class MarkdownRowTable {
         childIndices: const <int>[],
         rowInBlock: null,
         listItemIndex: null,
+        closingNotices: const <List<MarkdownOmission>>[],
         trailingNotices: const <MarkdownOmission>[],
         openedAncestors: 0,
         closedAncestors: 0,
@@ -474,9 +494,14 @@ final class MarkdownRowTable {
       opened++;
     }
     int closed = 0;
+    final List<List<MarkdownOmission>> levels = <List<MarkdownOmission>>[];
     final List<MarkdownOmission> notices = <MarkdownOmission>[];
     while (closed < lasts.length && lasts[lasts.length - 1 - closed]) {
-      notices.addAll(_closingNoticesOf(path[path.length - 2 - closed]));
+      final List<MarkdownOmission> level = _closingNoticesOf(
+        path[path.length - 2 - closed],
+      );
+      levels.add(level);
+      notices.addAll(level);
       closed++;
     }
     return MarkdownRowDescriptor._(
@@ -488,6 +513,9 @@ final class MarkdownRowTable {
       childIndices: List<int>.unmodifiable(childIndices),
       rowInBlock: rowInBlock,
       listItemIndex: path.last is ListItemNode ? childIndices.last : null,
+      closingNotices: levels.isEmpty
+          ? const <List<MarkdownOmission>>[]
+          : List<List<MarkdownOmission>>.unmodifiable(levels),
       trailingNotices: notices.isEmpty
           ? const <MarkdownOmission>[]
           : List<MarkdownOmission>.unmodifiable(notices),
