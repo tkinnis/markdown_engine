@@ -48,7 +48,8 @@ import 'package:markdown_engine/src/drawn_inline.dart' show AtomKind;
 import 'package:markdown_engine/src/raw_inline_directive.dart'
     show parseRawInlineDirective;
 // ignore: implementation_imports
-import 'package:markdown_engine/src/rendered_text.dart' show renderedAtomsOf;
+import 'package:markdown_engine/src/rendered_text.dart'
+    show RenderedBlockRange, renderedAtomsOf, renderedBlockRangesOf;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/security.dart'
     show githubAuthorIdOf, lowercasesAuthorIds;
@@ -2033,7 +2034,7 @@ final class MarkdownController extends ChangeNotifier {
     final MarkdownRenderedText? rendered = block == null
         ? null
         : _document.renderedTextOf(block);
-    final List<_LeafGroup> groups = _leafGroupsOf(blockId, block, rendered);
+    final List<_LeafGroup> groups = _targetGroupsOf(blockId, block, rendered);
     if (groups.isEmpty) {
       return;
     }
@@ -2106,10 +2107,15 @@ final class MarkdownController extends ChangeNotifier {
   /// the block's rendered text, [rendered], that each group sits in.
   ///
   /// A block built as one widget is a single group over the whole rendered
-  /// text. A block split into rows is a group for each mounted row, over the
-  /// range the row's rendered text has inside the block's. A group whose
-  /// targets cannot be placed has no placements.
-  List<_LeafGroup> _leafGroupsOf(
+  /// text, with the block's host as its row host. A block split into rows is
+  /// a group for each mounted row, with the row's host as its row host, over
+  /// the range the rendered-text walk recorded for the blocks the row builds
+  /// ([renderedBlockRangesOf], read by block id): from the start of the first
+  /// of them with a range to the end of the last. A row none of whose blocks
+  /// has a range draws no text, and its group has no placements, as has a
+  /// group whose targets cannot be placed. Rows that are not mounted cost
+  /// nothing.
+  List<_LeafGroup> _targetGroupsOf(
     String blockId,
     MarkdownBlockNode? block,
     MarkdownRenderedText? rendered,
@@ -2137,43 +2143,50 @@ final class MarkdownController extends ChangeNotifier {
       );
       return group == null ? const <_LeafGroup>[] : <_LeafGroup>[group];
     }
-    final String whole = rendered.text;
-    final List<({int itemIndex, BuildContext context})> mounted =
-        <({int itemIndex, BuildContext context})>[
-          for (final BuildContext c in contexts)
-            if (c.mounted && itemOf[c] != null)
-              (itemIndex: itemOf[c]!.itemIndex, context: c),
-        ]..sort(
-          (
-            ({int itemIndex, BuildContext context}) a,
-            ({int itemIndex, BuildContext context}) b,
-          ) => a.itemIndex.compareTo(b.itemIndex),
-        );
-    final List<_LeafGroup> groups = <_LeafGroup>[];
-    int cursor = 0;
-    int placed = 0;
-    for (final ({int itemIndex, BuildContext context}) entry in mounted) {
-      if (entry.itemIndex >= split.count) {
+    final List<({MarkdownRowDescriptor row, BuildContext context})> mounted =
+        <({MarkdownRowDescriptor row, BuildContext context})>[];
+    final Map<String, (int, int)?> ranges = <String, (int, int)?>{};
+    for (final BuildContext c in contexts) {
+      final int? itemIndex = c.mounted ? itemOf[c]?.itemIndex : null;
+      if (itemIndex == null || itemIndex >= split.count) {
         continue;
       }
-      for (; placed <= entry.itemIndex; placed++) {
-        final ({int at, int length}) found = _rowRangeIn(
-          whole,
-          split.rowAt(placed).blocks,
-          cursor,
-        );
-        final int at = found.at;
-        if (placed == entry.itemIndex) {
-          final _LeafGroup? group = at < 0
-              ? _leafGroupOf(entry.context, null, 0, 0)
-              : _leafGroupOf(entry.context, rendered, at, at + found.length);
-          if (group != null) {
-            groups.add(group);
+      final MarkdownRowDescriptor row = split.rowAt(itemIndex);
+      mounted.add((row: row, context: c));
+      for (final MarkdownBlockNode b in row.blocks) {
+        ranges[b.blockId] = null;
+      }
+    }
+    int unread = ranges.length;
+    for (final RenderedBlockRange range in renderedBlockRangesOf(rendered)) {
+      if (unread == 0) {
+        break;
+      }
+      final String id = range.node.blockId;
+      if (ranges.containsKey(id) && ranges[id] == null) {
+        ranges[id] = (range.start, range.end);
+        unread--;
+      }
+    }
+    final List<_LeafGroup> groups = <_LeafGroup>[];
+    for (final ({MarkdownRowDescriptor row, BuildContext context}) entry
+        in mounted) {
+      int from = -1;
+      int to = -1;
+      for (final MarkdownBlockNode b in entry.row.blocks) {
+        final (int, int)? range = ranges[b.blockId];
+        if (range != null) {
+          if (from < 0) {
+            from = range.$1;
           }
+          to = range.$2;
         }
-        if (at >= 0) {
-          cursor = at + found.length;
-        }
+      }
+      final _LeafGroup? group = from < 0
+          ? _leafGroupOf(entry.context, null, 0, 0)
+          : _leafGroupOf(entry.context, rendered, from, to);
+      if (group != null) {
+        groups.add(group);
       }
     }
     return groups;
@@ -2224,26 +2237,6 @@ final class MarkdownController extends ChangeNotifier {
 
     flatten(targets, top);
     return _LeafGroup(leaves, placements, from, to, host);
-  }
-
-  /// Where the rendered text of a row that builds [rowBlocks] starts in
-  /// [whole], its top block's rendered text, at or after [from], and how
-  /// long it is: `at` is `-1` when it is empty or not found.
-  ({int at, int length}) _rowRangeIn(
-    String whole,
-    List<MarkdownBlockNode> rowBlocks,
-    int from,
-  ) {
-    final String first = _document.renderedTextOf(rowBlocks.first).text;
-    final int at = first.isEmpty ? -1 : whole.indexOf(first, from);
-    if (rowBlocks.length == 1 || at < 0) {
-      return (at: at, length: first.length);
-    }
-    final String last = _document.renderedTextOf(rowBlocks.last).text;
-    final int lastAt = last.isEmpty ? -1 : whole.indexOf(last, at);
-    return lastAt < 0
-        ? (at: at, length: first.length)
-        : (at: at, length: lastAt + last.length - at);
   }
 
   /// Id of the block of the row [path] passes through: the split row the
@@ -2366,7 +2359,7 @@ final class MarkdownController extends ChangeNotifier {
     if (context == null) {
       return MarkdownRevealResult.blockReached;
     }
-    for (final _LeafGroup group in _leafGroupsOf(
+    for (final _LeafGroup group in _targetGroupsOf(
       match.blockId,
       block,
       rendered,
@@ -5430,8 +5423,8 @@ final class _LeafTarget {
 ///
 /// [hostContext] is the context the group is built from, the row host its
 /// leaves sit under: the block's context for a group over the whole block,
-/// and the item's context for a group over one item of a list built item by
-/// item.
+/// and the row's context for a group over one row of a block split into
+/// rows.
 final class _LeafGroup {
   const _LeafGroup(
     this.leaves,

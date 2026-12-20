@@ -9,6 +9,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine/markdown_engine.dart'
     show
+        AlignedBlockNode,
         BlockQuoteNode,
         DetailsBlockNode,
         ListNode,
@@ -304,6 +305,79 @@ InlineSpan _richTextInlineMath(
   baseline: TextBaseline.alphabetic,
   child: MarkdownRichText(node.latex, style: style),
 );
+
+/// A document of [source] parsed under GitHub's options.
+MarkdownDocument _githubDoc(
+  String source, {
+  MarkdownBudgets budgets = const MarkdownBudgets(),
+}) => const MarkdownEngine().parse(
+  source,
+  options: MarkdownOptions.github(budgets: budgets),
+);
+
+/// [count] lines of [tag] elements, the k-th holding [body] of k.
+String _elements(String tag, int count, String Function(int k) body) =>
+    <String>[for (int k = 0; k < count; k++) '<$tag>${body(k)}</$tag>']
+        .join('\n');
+
+/// Pumps a 600 by 300 scrolling [MarkdownView] of [doc] that builds a long
+/// list or container row by row.
+Future<({MarkdownController controller, ScrollController scroll})> _pumpRows(
+  WidgetTester tester,
+  MarkdownDocument doc,
+) async {
+  final MarkdownController controller = MarkdownController();
+  addTearDown(controller.dispose);
+  final ScrollController scroll = ScrollController();
+  addTearDown(scroll.dispose);
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: Align(
+          alignment: Alignment.topLeft,
+          child: SizedBox(
+            width: 600,
+            height: 300,
+            child: MarkdownView.document(
+              document: doc,
+              controller: controller,
+              scrollController: scroll,
+              renderOptions: const MarkdownRenderOptions(
+                virtualizeContainerItems: true,
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pump();
+  return (controller: controller, scroll: scroll);
+}
+
+/// The mounted content leaves whose content text is [text].
+List<MarkdownTextLeaf> _leavesOf(WidgetTester tester, String text) =>
+    <MarkdownTextLeaf>[
+      for (final MarkdownTextLeaf leaf in _contentLeaves(tester))
+        if (leaf.leafText == text) leaf,
+    ];
+
+/// Whether the whole content range `[start, end)` of [leaf] lies inside the
+/// mounted [MarkdownView].
+bool _shownInView(
+  WidgetTester tester,
+  MarkdownTextLeaf leaf,
+  int start,
+  int end,
+) {
+  final Rect viewport = tester.getRect(find.byType(MarkdownView));
+  final Rect rect = MatrixUtils.transformRect(
+    leaf.leafBox.getTransformTo(null),
+    leaf.textRangeRect(start, end)!,
+  );
+  return viewport.inflate(0.5).contains(rect.topLeft) &&
+      viewport.inflate(0.5).contains(rect.bottomRight);
+}
 
 void main() {
   tearDownAll(() async {
@@ -1732,6 +1806,231 @@ void main() {
       expect(visits, 2 * oneWalk);
       // Mutation that fails this test: taking the application's find text and
       // its groups from two rendered-text walks (three walks).
+    });
+  });
+
+  group('find coverage: rows of a split block', () {
+    testWidgets('a split list paints the keycaps of its mounted rows and '
+        'reveals the one in item 37', (WidgetTester tester) async {
+      final MarkdownDocument doc = _githubDoc(
+        '${<String>[for (int k = 0; k < 40; k++) switch (k) {
+            3 => '- item 3 <kbd>Ctrl A</kbd>',
+            37 => '- item 37 <kbd>Ctrl Z</kbd>',
+            _ => '- item $k',
+          }].join('\n')}\n',
+      );
+      final ListNode list = doc.blocks.single as ListNode;
+      final ({MarkdownController controller, ScrollController scroll}) h =
+          await _pumpRows(tester, doc);
+      expect(
+        _contentLeaves(tester).length,
+        lessThan(40),
+        reason: 'the list builds row by row',
+      );
+      final List<MarkdownTextMatch> found = h.controller.find('Ctrl');
+      expect(found, hasLength(2));
+      h.controller.setHighlights(found);
+      await _settle(tester);
+      expect(_filledText(_leafOf(tester, 'Ctrl A')), 'Ctrl');
+      final MarkdownRevealResult result = await _reveal(
+        tester,
+        h.controller.revealMatch(found[1], duration: Duration.zero),
+      );
+      expect(result, MarkdownRevealResult.matchShown);
+      expect(h.controller.readingPlace.itemId, list.items[37].blockId);
+      final MarkdownTextLeaf keycap = _leafOf(tester, 'Ctrl Z');
+      expect(_filledText(keycap), 'Ctrl');
+      expect(_shownInView(tester, keycap, 0, 4), isTrue);
+      // Mutation that fails this test: building nested targets only for the
+      // first row group of a split block (the keycaps of the later rows
+      // unpainted).
+    });
+
+    testWidgets('a split right-to-left div paints the keycaps of rows 2 and '
+        '38 and reveal names row 38', (WidgetTester tester) async {
+      final MarkdownDocument doc = _githubDoc(
+        '<div dir="rtl">\n${_elements('p', 40, (int k) => k == 2 || k == 38 ? 'para $k <kbd>Ctrl $k</kbd>' : 'para $k')}\n</div>\n',
+      );
+      final AlignedBlockNode div =
+          (doc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+              as AlignedBlockNode;
+      final ({MarkdownController controller, ScrollController scroll}) h =
+          await _pumpRows(tester, doc);
+      expect(_contentLeaves(tester).length, lessThan(40));
+      final List<MarkdownTextMatch> found = h.controller.find('Ctrl');
+      expect(found, hasLength(2));
+      h.controller.setHighlights(found);
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(_filledText(_leafOf(tester, 'Ctrl 2')), 'Ctrl');
+      final MarkdownRevealResult result = await _reveal(
+        tester,
+        h.controller.revealMatch(found[1], duration: Duration.zero),
+      );
+      expect(result, MarkdownRevealResult.matchShown);
+      expect(h.controller.readingPlace.itemId, div.children[38].blockId);
+      final MarkdownTextLeaf keycap = _leafOf(tester, 'Ctrl 38');
+      expect(_filledText(keycap), 'Ctrl');
+      expect(_shownInView(tester, keycap, 0, 4), isTrue);
+      // Mutation that fails this test: passing the top block's host as a row
+      // group's stopAt (the surface walk from row 2 meets the sliver first).
+    });
+
+    testWidgets('a keycap in item 250 of a list in a div is revealed by its '
+        'item, and highlighting it walks the rendered text twice', (
+      WidgetTester tester,
+    ) async {
+      final MarkdownDocument doc = _githubDoc(
+        '<div>\n<ul>\n${_elements('li', 300, (int k) => k == 250 ? 'item 250 <kbd>Ctrl K</kbd>' : 'item $k')}\n</ul>\n</div>\n',
+      );
+      final HtmlBlockNode top = doc.blocks.single as HtmlBlockNode;
+      final ListNode list =
+          (top.resolvedBlocks.single as AlignedBlockNode).children.single
+              as ListNode;
+      final ({MarkdownController controller, ScrollController scroll}) h =
+          await _pumpRows(tester, doc);
+      final List<MarkdownTextMatch> found = h.controller.find('Ctrl K');
+      expect(found, hasLength(1));
+      final MarkdownRevealResult result = await _reveal(
+        tester,
+        h.controller.revealMatch(found.single, duration: Duration.zero),
+      );
+      expect(result, MarkdownRevealResult.matchShown);
+      expect(h.controller.readingPlace.itemId, list.items[250].blockId);
+      final MarkdownTextLeaf keycap = _leafOf(tester, 'Ctrl K');
+      expect(_shownInView(tester, keycap, 0, 6), isTrue);
+      expect(
+        _contentLeaves(tester).length,
+        lessThan(100),
+        reason: 'only the rows around item 250 are mounted',
+      );
+
+      final MarkdownDocument document = h.controller.document;
+      final int oneWalk = countRenderedTextNodeVisits(
+        () => document.renderedTextOf(top),
+      ).$2;
+      expect(oneWalk, greaterThan(0));
+      final int applied = h.controller.debugHighlightApplications;
+      final int visits = countRenderedTextNodeVisits(
+        () => h.controller.setHighlights(found),
+      ).$2;
+      expect(h.controller.debugHighlightApplications, applied + 1);
+      // One walk checks the match's range and one serves the application.
+      expect(visits, 2 * oneWalk);
+      expect(_filledText(keycap), 'Ctrl K');
+      // Mutation that fails this test: finding each row's range by searching
+      // the rendered text of the rows before it (the visits grow with the
+      // rows above the mounted one).
+    });
+
+    testWidgets('a long HTML block resolved under the view\'s options paints '
+        'the match in row 30', (WidgetTester tester) async {
+      final MarkdownDocument doc = const MarkdownEngine().parse(
+        '<section>\n${_elements('p', 40, (int k) => k == 30 ? 'para 30 needle' : 'para $k')}\n</section>\n',
+      );
+      expect(doc.options.resolveHtml, isFalse);
+      // The block holds no fragment of its own: its rows resolve it through
+      // its memo, and the rendered-text walk resolves it for itself.
+      final AlignedBlockNode section =
+          (doc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+              as AlignedBlockNode;
+      final ({MarkdownController controller, ScrollController scroll}) h =
+          await _pumpRows(tester, doc);
+      expect(
+        _contentLeaves(tester).length,
+        lessThan(40),
+        reason: 'the block builds row by row',
+      );
+      final List<MarkdownTextMatch> found = h.controller.find('needle');
+      expect(found, hasLength(1));
+      h.controller.setHighlights(found);
+      final MarkdownRevealResult result = await _reveal(
+        tester,
+        h.controller.revealMatch(found.single, duration: Duration.zero),
+      );
+      expect(result, MarkdownRevealResult.matchShown);
+      expect(h.controller.readingPlace.itemId, section.children[30].blockId);
+      expect(_filledText(_leafOf(tester, 'para 30 needle')), 'needle');
+      // Mutation that fails this test: matching a row's blocks to the
+      // recorded block ranges by identity (the row's blocks come from the
+      // block's memo and the walk's from its own resolution, so row 30 finds
+      // no range and stays unpainted).
+    });
+
+    testWidgets('forty equal rows each paint their own keycap', (
+      WidgetTester tester,
+    ) async {
+      final MarkdownDocument doc = _githubDoc(
+        '<div>\n${_elements('p', 40, (int _) => 'same <kbd>K</kbd>')}\n</div>\n',
+      );
+      final HtmlBlockNode top = doc.blocks.single as HtmlBlockNode;
+      final AlignedBlockNode div =
+          top.resolvedBlocks.single as AlignedBlockNode;
+      final ({MarkdownController controller, ScrollController scroll}) h =
+          await _pumpRows(tester, doc);
+      final List<MarkdownTextMatch> found = h.controller.find('K');
+      expect(found, hasLength(40));
+      h.controller.setHighlights(found);
+      await _settle(tester);
+      final List<MarkdownTextLeaf> first = _leavesOf(tester, 'K');
+      expect(first.length, inInclusiveRange(10, 39));
+      for (final MarkdownTextLeaf leaf in first) {
+        expect(_filledText(leaf), 'K');
+      }
+      final Future<bool> jumped = h.controller.jumpToPlace(
+        MarkdownReadingPlace(
+          blockIndex: 0,
+          blockId: top.blockId,
+          itemId: div.children[35].blockId,
+        ),
+      );
+      await tester.pumpAndSettle();
+      expect(await jumped, isTrue);
+      expect(h.controller.readingPlace.itemId, div.children[35].blockId);
+      final List<MarkdownTextLeaf> later = _leavesOf(tester, 'K');
+      expect(later, isNotEmpty);
+      for (final MarkdownTextLeaf leaf in later) {
+        expect(_filledText(leaf), 'K');
+      }
+    });
+
+    testWidgets('the last row of a cut list paints and reveals its match '
+        'above the row notice', (WidgetTester tester) async {
+      final MarkdownDocument doc = _githubDoc(
+        '<ul>\n${_elements('li', 25, (int k) => k == 19 ? 'item 19 needle' : 'item $k')}\n</ul>\n',
+        budgets: const MarkdownBudgets(maxHtmlListItems: 20),
+      );
+      final ListNode list =
+          (doc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+              as ListNode;
+      expect(list.items, hasLength(20));
+      final ({MarkdownController controller, ScrollController scroll}) h =
+          await _pumpRows(tester, doc);
+      expect(_contentLeaves(tester).length, lessThan(20));
+      final List<MarkdownTextMatch> found = h.controller.find('needle');
+      expect(found, hasLength(1));
+      h.controller.setHighlights(found);
+      final MarkdownRevealResult result = await _reveal(
+        tester,
+        h.controller.revealMatch(found.single, duration: Duration.zero),
+      );
+      expect(result, MarkdownRevealResult.matchShown);
+      expect(h.controller.readingPlace.itemId, list.items.last.blockId);
+      expect(
+        <MarkdownTextLeaf>[
+          for (final RenderObject ro
+              in Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+            if (ro case final MarkdownTextLeaf leaf
+                when !leaf.isContentLeaf &&
+                    leaf.leafText == '… 5 more items omitted')
+              leaf,
+        ],
+        hasLength(1),
+        reason: 'the last row draws the notice',
+      );
+      expect(_filledText(_leafOf(tester, 'item 19 needle')), 'needle');
+      // Mutation that fails this test: drawing the notice as a content leaf
+      // (the last row's group does not place, its match unpainted).
     });
   });
 }
