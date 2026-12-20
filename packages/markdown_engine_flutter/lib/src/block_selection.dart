@@ -391,6 +391,10 @@ final class MarkdownBlockSelectionContainerDelegate
       <String>[
         for (final (MarkdownTextLeaf l, Selectable _) in leaves) l.leafText,
       ],
+      placeholderOffsets: <List<int>?>[
+        for (final (MarkdownTextLeaf l, Selectable _) in leaves)
+          l.leafPlaceholders,
+      ],
     );
     if (alignment == null) {
       return null;
@@ -417,7 +421,7 @@ final class MarkdownBlockSelectionContainerDelegate
       if (lo == hi) {
         continue;
       }
-      if (text.contains(markdownPlaceholderCharacter)) {
+      if (leaves[i].$1.leafPlaceholders.isNotEmpty) {
         return null;
       }
       if (firstLeaf == null) {

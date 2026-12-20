@@ -293,6 +293,18 @@ Future<void> _highlightAll(
 Widget _paddedAbbr(BuildContext _, AbbrInlineNode _, Widget child) =>
     Padding(padding: const EdgeInsets.all(2), child: child);
 
+/// An abbreviation builder that draws an object replacement character before
+/// the engine's label in a run of its own, which records no placeholders.
+Widget _authorCharacterAbbr(BuildContext _, AbbrInlineNode _, Widget child) =>
+    MarkdownRichText.rich(
+      TextSpan(
+        children: <InlineSpan>[
+          const TextSpan(text: '￼ '),
+          WidgetSpan(child: child),
+        ],
+      ),
+    );
+
 /// An inline math builder that draws the formula's source in an engine text
 /// leaf.
 InlineSpan _richTextInlineMath(
@@ -1759,8 +1771,8 @@ void main() {
       // (the quote's group does not place).
     });
 
-    testWidgets('an author-typed object replacement character keeps the '
-        'paragraph painted and the keycap unpainted', (
+    testWidgets('an author-typed object replacement character is text beside '
+        'an inline widget, which keeps its own matches', (
       WidgetTester tester,
     ) async {
       final MarkdownController controller = MarkdownController();
@@ -1769,15 +1781,112 @@ void main() {
       await _settle(tester);
       final List<MarkdownTextMatch> found = <MarkdownTextMatch>[
         ...controller.find('K'),
+        ...controller.find('￼ b'),
         ...controller.find('c'),
       ];
-      expect(found, hasLength(2));
+      expect(found, hasLength(3));
+      controller.setHighlights(found, current: found.first);
+      await _settle(tester);
+      expect(_filledLeaves(tester), <String, String>{
+        'a ￼ b ￼ c': '￼ bc',
+        'K': 'K',
+      });
+      expect(
+        await _reveal(tester, controller.revealMatch(found.first)),
+        MarkdownRevealResult.matchShown,
+      );
+
+      final MarkdownController chip = MarkdownController();
+      addTearDown(chip.dispose);
+      await tester.pumpWidget(
+        _view(
+          'a ￼ \$x y\$ b\n',
+          chip,
+          delegates: const MarkdownBuilderDelegates(enableBuiltInMath: false),
+        ),
+      );
+      await _settle(tester);
+      await _highlightAll(tester, chip, chip.find('x y'));
+      expect(_filledLeaves(tester), <String, String>{'x y': 'x y'});
+      // Mutation that fails this test: counting a leaf's placeholders from
+      // the object replacement characters of its content text instead of
+      // `MarkdownTextLeaf.leafPlaceholders` (the counts differ, so the keycap
+      // and the chip stay unpainted and the author's character is a
+      // placeholder's wildcard instead of text).
+    });
+
+    // Mutations: the keycap's tables are resolved without
+    // `holdsPlaceholders`, or the keycap draws its run through
+    // `MarkdownRichText.rich` when its tables hold only placeholders (either
+    // way its run records no placeholders and its two object replacement
+    // characters do not number its one widget: red, the keycap paints ` z`
+    // and the chip nothing); the same two for the abbreviation's label (red:
+    // nothing is painted).
+    testWidgets('a keycap and an abbreviation label that hold an inline '
+        'widget beside an author-typed object replacement character keep '
+        'their placeholders', (WidgetTester tester) async {
+      for (final (
+            String data,
+            MarkdownOptions options,
+            MarkdownBuilderDelegates delegates,
+          )
+          in <(String, MarkdownOptions, MarkdownBuilderDelegates)>[
+            (
+              'a <kbd>￼ z \$y w\$</kbd> b\n',
+              const MarkdownOptions.github(),
+              const MarkdownBuilderDelegates(enableBuiltInMath: false),
+            ),
+            (
+              'a <abbr title="t">￼ z <kbd>y w</kbd></abbr> b\n',
+              const MarkdownOptions(),
+              const MarkdownBuilderDelegates(abbrBuilder: _paddedAbbr),
+            ),
+          ]) {
+        final MarkdownController controller = MarkdownController();
+        addTearDown(controller.dispose);
+        await tester.pumpWidget(
+          _view(data, controller, options: options, delegates: delegates),
+        );
+        await _settle(tester);
+        final List<MarkdownTextMatch> found = <MarkdownTextMatch>[
+          ...controller.find('￼ z'),
+          ...controller.find('y w'),
+        ];
+        expect(found, hasLength(2), reason: data);
+        await _highlightAll(tester, controller, found);
+        expect(tester.takeException(), isNull);
+        expect(_filledLeaves(tester), <String, String>{
+          '￼ z ￼': '￼ z',
+          'y w': 'y w',
+        }, reason: data);
+      }
+    });
+
+    testWidgets('a builder run that holds an object replacement character '
+        'beside its widget keeps the paragraph painted', (
+      WidgetTester tester,
+    ) async {
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _view(
+          '<abbr title="t">HTML</abbr> c\n',
+          controller,
+          delegates: const MarkdownBuilderDelegates(
+            abbrBuilder: _authorCharacterAbbr,
+          ),
+        ),
+      );
+      await _settle(tester);
+      final List<MarkdownTextMatch> found = controller.find('c');
+      expect(found, hasLength(1));
       controller.setHighlights(found);
       await _settle(tester);
       expect(tester.takeException(), isNull);
-      expect(_filledLeaves(tester), <String, String>{'a ￼ b ￼ c': 'c'});
+      expect(_filledLeaves(tester), <String, String>{'￼ c': 'c'});
       // Mutation that fails this test: asserting that a leaf's element
-      // children match its object replacement characters.
+      // children match its placeholders (the builder's run records none, so
+      // its object replacement characters stand for them).
     });
 
     testWidgets('one highlight application walks the rendered text once', (

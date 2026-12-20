@@ -169,6 +169,32 @@ void main() {
       expect(b.toRendered(1, 1, isEnd: true), 5);
     });
 
+    // Mutation: ignore `placeholderOffsets` and take every object replacement
+    // character of a leaf's text as a placeholder (the author's character
+    // becomes a wildcard and the placeholder after it is read as text).
+    test('places an author-typed object replacement character as text when '
+        'the leaf names its placeholders', () {
+      final RenderedAlignment a = alignLeavesToRenderedText(
+        'x ￼ y',
+        <String>['x ￼ y'],
+        placeholderOffsets: <List<int>?>[const <int>[]],
+      )!;
+      expect(a.toLeafRanges(0, 0, 5), <(int, int)>[(0, 5)]);
+      expect(a.toRendered(0, 2, isEnd: false), 2);
+      expect(a.toRendered(0, 3, isEnd: true), 3);
+
+      final RenderedAlignment b = alignLeavesToRenderedText(
+        'x ￼ ALT y',
+        <String>['x ￼ ￼ y'],
+        placeholderOffsets: <List<int>?>[
+          const <int>[4],
+        ],
+      )!;
+      expect(b.toLeafRanges(0, 0, 9), <(int, int)>[(0, 4), (5, 7)]);
+      expect(b.toRendered(0, 4, isEnd: false), 4);
+      expect(b.toRendered(0, 5, isEnd: true), 7);
+    });
+
     // Mutation: absorb a directional mark on each side of a placeholder into
     // its wildcard run, so the typed pair around `[1]` places against text
     // that holds no mark.
@@ -401,6 +427,57 @@ void main() {
         expect(nonNullTrials, greaterThanOrEqualTo(200));
       },
     );
+
+    // Mutation: ignore `LeafPiece.placeholderOffsets` and take every object
+    // replacement character of the text as a placeholder (the slot count does
+    // not match, so the leaf does not place).
+    test('places a keycap beside an author-typed object replacement '
+        'character from the offsets the leaf names', () {
+      final List<PlacedPiece?>? placed = placeNestedPieces(
+        'a $ph b K c',
+        0,
+        9,
+        <LeafPiece>[
+          LeafPiece(
+            'a $ph b $ph c',
+            <PlaceholderSlot>[
+              const PlaceholderSlot(AtomKind.kbd, <LeafPiece>[
+                LeafPiece('K', <PlaceholderSlot>[]),
+              ]),
+            ],
+            placeholderOffsets: const <int>[6],
+          ),
+        ],
+        const <GraphicAnchor>[],
+        atoms: _packAtoms(<(int, int, AtomKind)>[(6, 7, AtomKind.kbd)]),
+      );
+      expect(placed, isNotNull);
+      final PlacedPiece outer = placed!.single!;
+      expect(outer.toLeafRanges(0, 9), <(int, int)>[(0, 6), (7, 9)]);
+      expect(outer.toRendered(2, isEnd: false), 2);
+      final PlacedPiece keycap = outer.perPlaceholder.single!.single;
+      expect(keycap.renderedStart, 6);
+      expect(keycap.toLeafRanges(6, 7), <(int, int)>[(0, 1)]);
+
+      // Offsets that are not ascending, or that do not stand on an object
+      // replacement character of the text, do not place.
+      for (final List<int> offsets in <List<int>>[
+        <int>[9],
+        <int>[0],
+        <int>[6, 2],
+      ]) {
+        expect(
+          placeNestedPieces('a $ph b K c', 0, 9, <LeafPiece>[
+            LeafPiece('a $ph b $ph c', <PlaceholderSlot>[
+              for (int i = 0; i < offsets.length; i++)
+                const PlaceholderSlot(AtomKind.none, <LeafPiece>[]),
+            ], placeholderOffsets: offsets),
+          ], const <GraphicAnchor>[]),
+          isNull,
+          reason: '$offsets',
+        );
+      }
+    });
 
     // Mutation: pair slots with every inline atom in the run rather than only
     // outermost atoms (red on nested keycaps and `$a$<kbd>$b$</kbd>`).

@@ -285,14 +285,16 @@ final class InlineRunTables {
     this.controls = const <InlineRunControl>[],
     this.insertedOffsets,
     this.codeTabOffsets,
+    this.placeholderOffsets,
   });
 
   const InlineRunTables._(this.shiftedRuns, this.controls)
     : insertedOffsets = null,
-      codeTabOffsets = null;
+      codeTabOffsets = null,
+      placeholderOffsets = null;
 
   /// Shared empty carrier with no shifted runs, no inline controls, no
-  /// inserted units and no code tabs.
+  /// inserted units, no code tabs and no placeholders.
   static const InlineRunTables empty = InlineRunTables._(
     <ShiftedRun>[],
     <InlineRunControl>[],
@@ -321,6 +323,16 @@ final class InlineRunTables {
   /// copy, find and semantics keep it.
   final Int32List? codeTabOffsets;
 
+  /// The content offsets of the run's placeholders, one for each inline
+  /// widget the run draws (each a `PlaceholderSpan`, one U+FFFC code unit),
+  /// strictly ascending, or `null` when the run holds none or its tables were
+  /// not resolved by [InlineRunTablesBuilder.resolve].
+  ///
+  /// This column is the one record of which code units of the run are
+  /// placeholders: a U+FFFC the author typed is text the run holds, never a
+  /// placeholder.
+  final Int32List? placeholderOffsets;
+
   /// Whether both [shiftedRuns] and [controls] are empty.
   bool get isEmpty => shiftedRuns.isEmpty && controls.isEmpty;
 
@@ -332,6 +344,9 @@ final class InlineRunTables {
 
   /// Whether the run holds a tab in code text ([codeTabOffsets]).
   bool get hasCodeTabs => codeTabOffsets != null;
+
+  /// Whether the run records a placeholder ([placeholderOffsets]).
+  bool get hasPlaceholders => placeholderOffsets != null;
 
   /// Whether [controls] contains at least one non-empty control that emits its
   /// own semantics node (excluding [InlineControlKind.anchor] markers).
@@ -381,6 +396,12 @@ final class InlineRunTables {
       identical(codeTabOffsets, other.codeTabOffsets) ||
       listEquals(codeTabOffsets, other.codeTabOffsets);
 
+  /// Returns whether [placeholderOffsets] matches [other]'s
+  /// [placeholderOffsets].
+  bool samePlaceholders(InlineRunTables other) =>
+      identical(placeholderOffsets, other.placeholderOffsets) ||
+      listEquals(placeholderOffsets, other.placeholderOffsets);
+
   @override
   bool operator ==(Object other) {
     if (identical(this, other)) {
@@ -390,7 +411,8 @@ final class InlineRunTables {
         sameShifts(other) &&
         sameControls(other) &&
         sameInserted(other) &&
-        sameCodeTabs(other);
+        sameCodeTabs(other) &&
+        samePlaceholders(other);
   }
 
   @override
@@ -399,6 +421,7 @@ final class InlineRunTables {
     Object.hashAll(controls),
     insertedOffsets == null ? null : Object.hashAll(insertedOffsets!),
     codeTabOffsets == null ? null : Object.hashAll(codeTabOffsets!),
+    placeholderOffsets == null ? null : Object.hashAll(placeholderOffsets!),
   );
 }
 
@@ -515,7 +538,8 @@ final class _PendingInlineControl {
 /// Builds the [InlineRunTables] of one run while its spans are built: the
 /// vertical shifts and inline controls recorded against the spans that hold
 /// them, the code units the engine inserts, which only [insertUnit] writes,
-/// and the spans of code text that hold a tab ([recordCodeTabs]).
+/// the spans of code text that hold a tab ([recordCodeTabs]), and the run's
+/// placeholders, which [resolve] finds in the finished span tree.
 ///
 /// [resolve] walks the finished span tree once and turns each record into
 /// layout offsets. The records are keyed by span identity and live only in
@@ -673,8 +697,9 @@ final class InlineRunTablesBuilder {
     }
   }
 
-  /// Resolves the recorded shifts, inline controls, inserted units and code
-  /// tabs against [root], the finished span tree, in UTF-16 layout order.
+  /// Resolves the recorded shifts, inline controls, inserted units, code tabs
+  /// and the run's placeholders against [root], the finished span tree, in
+  /// UTF-16 layout order.
   ///
   /// Nested shifts are flattened into disjoint, sorted [ShiftedRun] intervals
   /// accumulating outer and inner `(factor, baseFontSize)` terms. A link
@@ -682,8 +707,11 @@ final class InlineRunTablesBuilder {
   /// card inside its range ([_splitLinkControls]). Each inserted unit's
   /// layout offset goes into [InlineRunTables.insertedOffsets], and the
   /// layout offset of each tab in a span [recordCodeTabs] marked into
-  /// [InlineRunTables.codeTabOffsets].
-  InlineRunTables resolve(InlineSpan root) {
+  /// [InlineRunTables.codeTabOffsets]. The content offset of each
+  /// `PlaceholderSpan` goes into [InlineRunTables.placeholderOffsets]; the
+  /// caller passes [holdsPlaceholders] when the run holds an inline widget,
+  /// so the tree is walked even when nothing else was recorded.
+  InlineRunTables resolve(InlineSpan root, {bool holdsPlaceholders = false}) {
     final Map<InlineSpan, ({double factor, double baseFontSize})>? shifts =
         _pendingShifts;
     final Map<InlineSpan, List<_PendingInlineControl>>? pendingControls =
@@ -695,7 +723,11 @@ final class InlineRunTablesBuilder {
     final bool hasUnits = units != null && units.isNotEmpty;
     final Set<InlineSpan>? tabSpans = _codeTabSpans;
     final bool hasTabs = tabSpans != null && tabSpans.isNotEmpty;
-    if (!hasShifts && !hasControls && !hasUnits && !hasTabs) {
+    if (!hasShifts &&
+        !hasControls &&
+        !hasUnits &&
+        !hasTabs &&
+        !holdsPlaceholders) {
       return InlineRunTables.empty;
     }
     final List<ShiftedRun> shiftedRuns = <ShiftedRun>[];
@@ -704,6 +736,7 @@ final class InlineRunTablesBuilder {
     final List<String> controlKeys = <String>[];
     final List<int> insertedOffsets = <int>[];
     final List<int> codeTabOffsets = <int>[];
+    final List<int> placeholderOffsets = <int>[];
     final Set<InlineSpan>? heldBackCards = _heldBackCards;
     List<int>? cardOffsets;
     bool hasLink = false;
@@ -794,6 +827,8 @@ final class InlineRunTablesBuilder {
         if (heldBackCards != null && heldBackCards.contains(span)) {
           (cardOffsets ??= <int>[]).add(offset);
         }
+        // Every inserted unit before the placeholder is already recorded.
+        placeholderOffsets.add(offset - insertedOffsets.length);
         offset += 1;
       }
       if (spanControls != null && offset != controlStart) {
@@ -822,7 +857,8 @@ final class InlineRunTablesBuilder {
     if (shiftedRuns.isEmpty &&
         controls.isEmpty &&
         insertedOffsets.isEmpty &&
-        codeTabOffsets.isEmpty) {
+        codeTabOffsets.isEmpty &&
+        placeholderOffsets.isEmpty) {
       return InlineRunTables.empty;
     }
     final List<InlineRunControl> resolved =
@@ -846,6 +882,9 @@ final class InlineRunTablesBuilder {
       codeTabOffsets: codeTabOffsets.isEmpty
           ? null
           : Int32List.fromList(codeTabOffsets),
+      placeholderOffsets: placeholderOffsets.isEmpty
+          ? null
+          : Int32List.fromList(placeholderOffsets),
     );
   }
 

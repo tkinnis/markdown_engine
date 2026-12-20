@@ -2,7 +2,7 @@ import 'dart:math' as math;
 import 'dart:typed_data' show Int32List;
 
 import 'package:flutter/widgets.dart'
-    show Element, LocalKey, RenderObjectElement;
+    show Element, LocalKey, PlaceholderSpan, RenderObjectElement;
 // The aligner tags and pairs inline placeholder slots using core's AtomKind
 // without expanding the public core API.
 // ignore: implementation_imports
@@ -78,15 +78,26 @@ AtomKind atomKindOfPlaceholder(Element placeholderChild) {
 /// One text leaf or formula stand-in submitted to [placeNestedPieces].
 final class LeafPiece {
   /// Creates a [LeafPiece] from its content text and placeholder [slots].
-  const LeafPiece(this.contentText, this.slots, {this.isFormula = false});
+  const LeafPiece(
+    this.contentText,
+    this.slots, {
+    this.isFormula = false,
+    this.placeholderOffsets,
+  });
 
   /// Content text of the leaf (with `U+FFFC` for each inline placeholder), or
   /// `''` for a formula stand-in.
   final String contentText;
 
-  /// Placeholder slots corresponding one-to-one with `U+FFFC` code units in
+  /// Placeholder slots corresponding one-to-one with the placeholders of
   /// [contentText], in document order.
   final List<PlaceholderSlot> slots;
+
+  /// The offsets in [contentText] of the leaf's placeholders, strictly
+  /// ascending (`MarkdownTextLeaf.leafPlaceholders`), or `null` to take every
+  /// `U+FFFC` of [contentText] as one. A `U+FFFC` at no listed offset is
+  /// text and places as text.
+  final List<int>? placeholderOffsets;
 
   /// Whether this piece is an inline formula anchored directly at its
   /// enclosing [AtomKind.inlineMath] atom rather than matched by text search.
@@ -350,8 +361,31 @@ final class _ParsedLeaf {
   final int placeholderCount;
 }
 
-_ParsedLeaf _parseLeafContent(String text) {
+/// [text] split at its placeholders: the code units at [placeholders] when
+/// the leaf names them (each must be a `U+FFFC` of [text], strictly
+/// ascending, or the leaf does not place), else every `U+FFFC` of [text].
+_ParsedLeaf _parseLeafContent(String text, List<int>? placeholders) {
   final List<(int, int)> items = <(int, int)>[];
+  if (placeholders != null) {
+    int start = 0;
+    for (int i = 0; i < placeholders.length; i++) {
+      final int at = placeholders[i];
+      if (at < start ||
+          at >= text.length ||
+          text.codeUnitAt(at) != PlaceholderSpan.placeholderCodeUnit) {
+        return const _ParsedLeaf(<(int, int)>[], -1);
+      }
+      if (at > start) {
+        items.add((start, at));
+      }
+      items.add((-1, i));
+      start = at + 1;
+    }
+    if (text.length > start) {
+      items.add((start, text.length));
+    }
+    return _ParsedLeaf(items, placeholders.length);
+  }
   int placeholderCount = 0;
   int start = 0;
   while (start <= text.length) {
@@ -527,7 +561,10 @@ List<_RunSlotResult> _placeSlotRun(
         node.invalid = true;
         break;
       }
-      final _ParsedLeaf parsed = _parseLeafContent(leaf.contentText);
+      final _ParsedLeaf parsed = _parseLeafContent(
+        leaf.contentText,
+        leaf.placeholderOffsets,
+      );
       if (parsed.placeholderCount != leaf.slots.length) {
         node.invalid = true;
         break;
@@ -864,7 +901,10 @@ List<PlacedPiece?>? _placeLevel(
     if (leaf.isFormula) {
       return null;
     }
-    final _ParsedLeaf parsed = _parseLeafContent(leaf.contentText);
+    final _ParsedLeaf parsed = _parseLeafContent(
+      leaf.contentText,
+      leaf.placeholderOffsets,
+    );
     if (parsed.placeholderCount != leaf.slots.length) {
       return null;
     }
@@ -1096,7 +1136,7 @@ List<PlacedPiece?>? _placeLevel(
 
 /// Places nested [pieces] and top-level [anchors] inside `rendered[from..to)` using optional packed rendered [atoms] triples `(start, end, kind.index)`.
 ///
-/// Anchors partition `[from, to)` into free intervals that literal text pieces cannot cross; out-of-order, overlapping, empty, or out-of-bounds anchors make the group unplaced and return `null`. Within each maximal run of adjacent `U+FFFC` placeholders, outermost inline atoms (`kbd`, `inlineMath`, `image`, `picture`, `floatedImage`) pair one-to-one in order and kind with anchored slots found by descending transparently through [AtomKind.none] slots; an active `kbd` absorbs strictly interior inline atoms as well as trailing zero-length inline atoms up to the descendant inline-atom slot count of its paired `kbd` slot. Literal text pieces of [AtomKind.none] slots place inside the gaps bounded by adjacent anchored atoms, and any failure inside a slot or nested level stays local as `null` in its parent's [PlacedPiece.perPlaceholder].
+/// Anchors partition `[from, to)` into free intervals that literal text pieces cannot cross; out-of-order, overlapping, empty, or out-of-bounds anchors make the group unplaced and return `null`. Each leaf's placeholders are the offsets [LeafPiece.placeholderOffsets] names, else every `U+FFFC` of its text. Within each maximal run of adjacent placeholders, outermost inline atoms (`kbd`, `inlineMath`, `image`, `picture`, `floatedImage`) pair one-to-one in order and kind with anchored slots found by descending transparently through [AtomKind.none] slots; an active `kbd` absorbs strictly interior inline atoms as well as trailing zero-length inline atoms up to the descendant inline-atom slot count of its paired `kbd` slot. Literal text pieces of [AtomKind.none] slots place inside the gaps bounded by adjacent anchored atoms, and any failure inside a slot or nested level stays local as `null` in its parent's [PlacedPiece.perPlaceholder].
 List<PlacedPiece?>? placeNestedPieces(
   String rendered,
   int from,
@@ -1136,15 +1176,27 @@ List<PlacedPiece?>? placeNestedPieces(
   );
 }
 
-List<PlaceholderSlot> _placeholderSlotsForFlatLeaf(String text) {
-  int ph = text.indexOf(markdownPlaceholderCharacter);
-  if (ph < 0) {
-    return const <PlaceholderSlot>[];
-  }
+/// One empty [AtomKind.none] slot for each placeholder of a flat leaf: one per
+/// entry of [placeholders] when the leaf names them, else one per `U+FFFC` of
+/// [text].
+List<PlaceholderSlot> _placeholderSlotsForFlatLeaf(
+  String text,
+  List<int>? placeholders,
+) {
   int count = 0;
-  while (ph >= 0) {
-    count++;
-    ph = text.indexOf(markdownPlaceholderCharacter, ph + 1);
+  if (placeholders != null) {
+    count = placeholders.length;
+  } else {
+    for (
+      int ph = text.indexOf(markdownPlaceholderCharacter);
+      ph >= 0;
+      ph = text.indexOf(markdownPlaceholderCharacter, ph + 1)
+    ) {
+      count++;
+    }
+  }
+  if (count == 0) {
+    return const <PlaceholderSlot>[];
   }
   return List<PlaceholderSlot>.filled(
     count,
@@ -1159,15 +1211,28 @@ List<PlaceholderSlot> _placeholderSlotsForFlatLeaf(String text) {
 /// exactly when no other placement exists, so a leaf is never mapped to text
 /// that merely equals its own. Each of [leafTexts] is a leaf's content text,
 /// which holds no code unit the engine inserted, so a directional mark in it
-/// is one the author typed and places as literal text. Returns `null` when a
-/// piece is missing or the placement is ambiguous.
+/// is one the author typed and places as literal text. [placeholderOffsets],
+/// beside [leafTexts], names each leaf's placeholders
+/// (`MarkdownTextLeaf.leafPlaceholders`), so a `U+FFFC` the author typed
+/// places as literal text too; a missing list, or a `null` entry, takes
+/// every `U+FFFC` of that leaf as a placeholder. Returns `null` when a piece
+/// is missing or the placement is ambiguous.
 RenderedAlignment? alignLeavesToRenderedText(
   String rendered,
-  List<String> leafTexts,
-) {
+  List<String> leafTexts, {
+  List<List<int>?>? placeholderOffsets,
+}) {
+  assert(
+    placeholderOffsets == null || placeholderOffsets.length == leafTexts.length,
+    'One placeholder list for each leaf.',
+  );
   final List<LeafPiece> pieces = <LeafPiece>[
-    for (final String text in leafTexts)
-      LeafPiece(text, _placeholderSlotsForFlatLeaf(text)),
+    for (int i = 0; i < leafTexts.length; i++)
+      LeafPiece(
+        leafTexts[i],
+        _placeholderSlotsForFlatLeaf(leafTexts[i], placeholderOffsets?[i]),
+        placeholderOffsets: placeholderOffsets?[i],
+      ),
   ];
   final List<PlacedPiece?>? placed = placeNestedPieces(
     rendered,

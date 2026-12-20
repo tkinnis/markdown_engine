@@ -974,6 +974,38 @@ void main() {
       }
     });
 
+    // Mutation: the permutation reads the paragraph's placeholders from the
+    // object replacement characters of its layout text (red: five against
+    // four keycaps, so no permutation is taken).
+    testWidgets('an author-typed object replacement character leaves the '
+        'keycaps of an rtl span in their order', (WidgetTester tester) async {
+      Future<({List<int> order, List<int> slots})> orderOf(String data) async {
+        await _pump(tester, data);
+        final _Leaf leaf = _leafHolding(tester, _rli);
+        final RenderParagraph p = leaf.box as RenderParagraph;
+        final List<RenderBox> keycaps = _inlineChildren(leaf);
+        expect(keycaps, hasLength(4), reason: data);
+        final List<int> slots = _slots(p, keycaps.length);
+        final List<PlaceholderDimensions> dims =
+            debugLaidOutPlaceholderDimensions(p)!;
+        for (int i = 0; i < keycaps.length; i++) {
+          expect(dims[slots[i]].size, keycaps[i].size, reason: '$data: $i');
+        }
+        return (order: _visualOrder(leaf), slots: slots);
+      }
+
+      const String keycaps =
+          '<span dir="rtl"><kbd>1</kbd> <kbd>22</kbd></span> '
+          '<span dir="rtl"><kbd>333</kbd> <kbd>4444</kbd></span>';
+      final ({List<int> order, List<int> slots}) plain = await orderOf(keycaps);
+      expect(plain.order, <int>[1, 0, 3, 2]);
+      final ({List<int> order, List<int> slots}) authored = await orderOf(
+        '$keycaps $_ph',
+      );
+      expect(authored.order, plain.order);
+      expect(authored.slots, plain.slots);
+    });
+
     // Mutation: override scopes take the scan's direction instead of
     // forcing theirs (the second input's letters give the scan left to
     // right; the first input's scan falls back to the scope's direction).

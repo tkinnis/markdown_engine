@@ -170,6 +170,27 @@ void main() {
       // boundary block.
     });
 
+    testWidgets('a partial table selection over a cell that holds an '
+        'author-typed object replacement character copies it as text', (
+      WidgetTester tester,
+    ) async {
+      _mockClipboard();
+      const String source =
+          '| H1 | H2 |\n|---|---|\n| T1a ￼ | T1b |\n| T1c | T1d |\n';
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      await _pumpView(tester, focus, source);
+      await _drag(
+        tester,
+        tester.getTopLeft(find.textContaining('T1a')) + const Offset(1, 5),
+        tester.getBottomRight(find.textContaining('T1d')) - const Offset(1, 5),
+      );
+      expect(await _copy(tester, focus), 'T1a ￼\tT1b\nT1c\tT1d');
+      // Mutation that fails this test: rejecting a leaf whose content text
+      // holds an object replacement character instead of one that draws an
+      // inline widget (the copy falls back to the cell leaves' own text).
+    });
+
     testWidgets('a partial selection inside a paragraph copies its slice', (
       WidgetTester tester,
     ) async {

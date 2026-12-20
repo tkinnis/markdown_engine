@@ -454,6 +454,18 @@ abstract interface class MarkdownTextLeaf {
   /// the directional marks around an inline widget).
   String get leafText;
 
+  /// The content offsets of the leaf's placeholders in [leafText], strictly
+  /// ascending: one for each inline widget the leaf draws, in the order of
+  /// its render children.
+  ///
+  /// A run the engine's inline builders build records them
+  /// ([InlineRunTables.placeholderOffsets]), so a U+FFFC the author typed is
+  /// text here, never a placeholder. A leaf that draws no inline widget has
+  /// none. Only a leaf whose run was built elsewhere, such as a builder's
+  /// [MarkdownRichText.rich] around an inline widget, has every U+FFFC of
+  /// its text taken as a placeholder.
+  List<int> get leafPlaceholders;
+
   /// Whether the leaf draws block content, as opposed to chrome such as a list
   /// marker, a code-block badge or a copy label.
   bool get isContentLeaf;
@@ -691,10 +703,11 @@ final class _SafeRenderParagraph extends RenderParagraph
     final bool insertedChanged = !_tables.sameInserted(value);
     final bool controlsChanged =
         !_tables.sameControls(value) || insertedChanged;
+    final bool placeholdersChanged = !_tables.samePlaceholders(value);
     _tables = value;
-    if (insertedChanged && _hasCachedRtlPermutation) {
+    if ((insertedChanged || placeholdersChanged) && _hasCachedRtlPermutation) {
       // The placeholder permutation runs over the scopes the inserted
-      // controls open.
+      // controls open, between the placeholders the run records.
       markNeedsLayout();
     }
     if (shiftsChanged) {
@@ -1094,6 +1107,33 @@ final class _SafeRenderParagraph extends RenderParagraph
     _tables,
     (_highlightBase ?? text).toPlainText(includeSemanticsLabels: false),
   );
+
+  @override
+  List<int> get leafPlaceholders {
+    if (childCount == 0) {
+      return const <int>[];
+    }
+    return _tables.placeholderOffsets ?? collectPlaceholderOffsets(leafText);
+  }
+
+  /// The layout offsets in [plainText], the paragraph's layout text, of its
+  /// placeholders: [leafPlaceholders] mapped past the inserted units that
+  /// stand before each one (the flank marks around an inline widget), or,
+  /// for a run whose placeholders were not recorded, every U+FFFC of
+  /// [plainText].
+  List<int> _placeholderLayoutOffsets(String plainText) {
+    if (childCount == 0) {
+      return const <int>[];
+    }
+    final Int32List? recorded = _tables.placeholderOffsets;
+    if (recorded == null) {
+      return collectPlaceholderOffsets(plainText);
+    }
+    return <int>[
+      for (int i = 0; i < recorded.length; i++)
+        layoutOffsetOf(_tables, recorded[i], afterInserted: true),
+    ];
+  }
 
   @override
   set text(InlineSpan value) {
@@ -1571,7 +1611,8 @@ final class _SafeRenderParagraph extends RenderParagraph
         _cachedRtlTextWidthBasis == textWidthBasis &&
         _cachedRtlTextHeightBehavior == textHeightBehavior &&
         placeholderDimensionsEqual(_cachedRtlLogicalDims, logicalDims) &&
-        (_cachedRtlTables?.sameInserted(_tables) ?? false);
+        (_cachedRtlTables?.sameInserted(_tables) ?? false) &&
+        (_cachedRtlTables?.samePlaceholders(_tables) ?? false);
   }
 
   void _storeRtlPermutationCache({
@@ -1619,8 +1660,11 @@ final class _SafeRenderParagraph extends RenderParagraph
     }
 
     final String plainText = text.toPlainText(includeSemanticsLabels: false);
-    if ((textDirection != TextDirection.rtl && !hasRtlCodeUnit(plainText)) ||
-        !hasHardLineWithMultiplePlaceholders(plainText)) {
+    final List<int> placeholderOffsets =
+        textDirection != TextDirection.rtl && !hasRtlCodeUnit(plainText)
+        ? const <int>[]
+        : _placeholderLayoutOffsets(plainText);
+    if (!hasHardLineWithMultiplePlaceholders(plainText, placeholderOffsets)) {
       if (_hasCachedRtlPermutation) {
         _invalidateRtlPermutationCache();
       }
@@ -1630,7 +1674,6 @@ final class _SafeRenderParagraph extends RenderParagraph
       return null;
     }
 
-    final List<int> placeholderOffsets = collectPlaceholderOffsets(plainText);
     if (placeholderOffsets.length != logicalDims.length) {
       if (_hasCachedRtlPermutation) {
         _invalidateRtlPermutationCache();
@@ -1681,12 +1724,12 @@ final class _SafeRenderParagraph extends RenderParagraph
       return null;
     }
     final String plainText = text.toPlainText(includeSemanticsLabels: false);
-    if ((textDirection != TextDirection.rtl && !hasRtlCodeUnit(plainText)) ||
-        !hasHardLineWithMultiplePlaceholders(plainText)) {
+    if (textDirection != TextDirection.rtl && !hasRtlCodeUnit(plainText)) {
       return null;
     }
-    final List<int> placeholderOffsets = collectPlaceholderOffsets(plainText);
-    if (placeholderOffsets.length != logicalDims.length) {
+    final List<int> placeholderOffsets = _placeholderLayoutOffsets(plainText);
+    if (!hasHardLineWithMultiplePlaceholders(plainText, placeholderOffsets) ||
+        placeholderOffsets.length != logicalDims.length) {
       return null;
     }
     return _probeRtlPermutation(
@@ -1867,7 +1910,7 @@ final class _SafeRenderParagraph extends RenderParagraph
     }
     final List<int> offsets =
         knownOffsets ??
-        (_postSigmaPlaceholderOffsets = collectPlaceholderOffsets(
+        (_postSigmaPlaceholderOffsets = _placeholderLayoutOffsets(
           text.toPlainText(includeSemanticsLabels: false),
         ));
     final List<ui.TextBox> positioned = List<ui.TextBox>.generate(
@@ -4235,10 +4278,10 @@ final class _RichSelection {
   /// The content offset of each placeholder, in text order.
   final List<int> placeholderOffsets;
 
-  /// The selected content ranges of the paragraph's own text runs, in the
-  /// delegate's order. The paragraph's text is split into runs at its
-  /// placeholders, so the text between two placeholders holds at most one
-  /// range and the copy reads them in any order.
+  /// The selected content ranges of the paragraph's own text: each range a
+  /// text run of the paragraph selects and each U+FFFC the author typed that
+  /// the selection holds, in content order once [addTypedObjectCharacters]
+  /// has run.
   final List<(int, int)> own = <(int, int)>[];
 
   /// The copied text of the nested selectables under each placeholder, by
@@ -4247,6 +4290,16 @@ final class _RichSelection {
 
   /// The copied text of nested selectables no placeholder was found for.
   final List<String> unplaced = <String>[];
+
+  /// Adds each of [offsets], the U+FFFC code units the author typed that the
+  /// selection holds, to [own] as a range of its own, and sorts [own] in
+  /// content order.
+  void addTypedObjectCharacters(List<int> offsets) {
+    for (final int at in offsets) {
+      own.add((at, at + 1));
+    }
+    own.sort(((int, int) a, (int, int) b) => a.$1.compareTo(b.$1));
+  }
 }
 
 /// The selection of the rich paragraph that [selectable] selects, in that
@@ -4363,6 +4416,7 @@ final class _SafeRichTextSelectionContainerDelegate
 
   void _flushDeferredUpdatesAfterLayout() {
     _resortIfNeeded();
+    _resolvePendingEdges();
     final bool runSelectAll = _pendingSelectAll;
     _pendingSelectAll = false;
     final bool runSync = _needsSyncAfterLayout;
@@ -4370,6 +4424,7 @@ final class _SafeRichTextSelectionContainerDelegate
     if (runSelectAll) {
       if (selectables.isNotEmpty) {
         super.handleSelectAll(const SelectAllSelectionEvent());
+        _recordWholeParagraph();
       }
       layoutDidChange();
       return;
@@ -4562,6 +4617,10 @@ final class _SafeRichTextSelectionContainerDelegate
             globalSelectionEdgeLocation: edgeEvent.globalPosition,
             forEnd: edgeEvent.type == SelectionEventType.endEdgeUpdate,
           );
+          _recordEdge(
+            edgeEvent.globalPosition,
+            forEnd: edgeEvent.type == SelectionEventType.endEdgeUpdate,
+          );
           if (_paragraph?.isLayoutClean ?? false) {
             _schedulePostFrameFlush();
           }
@@ -4583,6 +4642,14 @@ final class _SafeRichTextSelectionContainerDelegate
     final SelectionResult result = super.dispatchSelectionEvent(event);
     final SelectionGeometry nextValue = value;
     final bool valueChanged = nextValue != prevValue;
+    // A word or paragraph selection that moves the selection leaves it to
+    // what the selectables hold; one that leaves it as it was keeps the
+    // recorded edges.
+    if (valueChanged &&
+        (event is SelectWordSelectionEvent ||
+            event is SelectParagraphSelectionEvent && !event.absorb)) {
+      _forgetEdges();
+    }
     if (valueChanged ||
         (event is SelectionEdgeUpdateEvent && nextValue.hasSelection)) {
       final _SafeRenderParagraph? host = _paragraph;
@@ -4598,10 +4665,12 @@ final class _SafeRichTextSelectionContainerDelegate
   void didChangeSelectables() {
     if (_isSubtreeLayoutReady()) {
       _resortIfNeeded();
+      _resolvePendingEdges();
       if (_pendingSelectAll) {
         _pendingSelectAll = false;
         if (selectables.isNotEmpty) {
           super.handleSelectAll(const SelectAllSelectionEvent());
+          _recordWholeParagraph();
         }
       }
     }
@@ -4612,6 +4681,7 @@ final class _SafeRichTextSelectionContainerDelegate
   SelectionResult handleClearSelection(ClearSelectionEvent event) {
     _pendingSelectAll = false;
     _needsSyncAfterLayout = false;
+    _forgetEdges();
     return super.handleClearSelection(event);
   }
 
@@ -4630,7 +4700,9 @@ final class _SafeRichTextSelectionContainerDelegate
       return SelectionResult.none;
     }
     _resortIfNeeded();
-    return super.handleSelectAll(event);
+    final SelectionResult result = super.handleSelectAll(event);
+    _recordWholeParagraph();
+    return result;
   }
 
   @override
@@ -4652,7 +4724,26 @@ final class _SafeRichTextSelectionContainerDelegate
     _resortIfNeeded();
     final SelectionResult result = _handleSelectParagraph(event);
     super.didReceiveSelectionBoundaryEvents();
+    if (event.absorb) {
+      _recordWholeParagraph();
+    }
     return result;
+  }
+
+  @override
+  SelectionResult handleGranularlyExtendSelection(
+    GranularlyExtendSelectionEvent event,
+  ) {
+    _forgetEdges(forEnd: event.isEnd);
+    return super.handleGranularlyExtendSelection(event);
+  }
+
+  @override
+  SelectionResult handleDirectionallyExtendSelection(
+    DirectionallyExtendSelectionEvent event,
+  ) {
+    _forgetEdges(forEnd: event.isEnd);
+    return super.handleDirectionallyExtendSelection(event);
   }
 
   SelectionResult _handleSelectParagraph(SelectParagraphSelectionEvent event) {
@@ -5011,8 +5102,9 @@ final class _SafeRichTextSelectionContainerDelegate
   /// placeholder: its content offset for the start, and one past it for the
   /// end. A selectable an inline widget draws whose selection is collapsed,
   /// as when a drag starts at the end of its text, selects none of the widget
-  /// and gives no end. A Select All held until layout is
-  /// `(0, leafText.length)`.
+  /// and gives no end. The range reaches over each U+FFFC the author typed
+  /// that the selection holds ([_typedObjectCharactersHeld]). A Select All
+  /// held until layout is `(0, leafText.length)`.
   ///
   /// Rendered copy over a paragraph with inline widgets and the find paint's
   /// selected ranges read the paragraph's selection in this range.
@@ -5026,6 +5118,7 @@ final class _SafeRichTextSelectionContainerDelegate
     }
     List<int>? placeholderOffsets;
     Map<RenderObject, int>? children;
+    final List<(int, int)> covered = <(int, int)>[];
     int? start;
     int? end;
     for (final Selectable s in selectables) {
@@ -5045,7 +5138,7 @@ final class _SafeRichTextSelectionContainerDelegate
           continue;
         }
         children ??= _placeholderChildren(paragraph);
-        placeholderOffsets ??= collectPlaceholderOffsets(paragraph.leafText);
+        placeholderOffsets ??= paragraph.leafPlaceholders;
         final int? placeholder = _placeholderOf(paragraph, s, children);
         if (placeholder == null || placeholder >= placeholderOffsets.length) {
           continue;
@@ -5054,10 +5147,176 @@ final class _SafeRichTextSelectionContainerDelegate
         from = at;
         to = at + 1;
       }
+      if (from < to) {
+        covered.add((from, to));
+      }
       start = start == null ? from : math.min(start, from);
       end = end == null ? to : math.max(end, to);
     }
+    final List<int> typed = _typedObjectCharactersHeld(paragraph, covered);
+    if (typed.isNotEmpty) {
+      start = start == null ? typed.first : math.min(start, typed.first);
+      end = end == null ? typed.last + 1 : math.max(end, typed.last + 1);
+    }
     return start == null || end == null || start >= end ? null : (start, end);
+  }
+
+  /// The content offset of the selection's start edge and of its end edge
+  /// in the paragraph, where the last edge update or Select All put them, or
+  /// `null` for an edge a word, paragraph or keyboard selection put, whose
+  /// selection the paragraph's selectables hold exactly.
+  int? _startEdge;
+  int? _endEdge;
+
+  /// The global position of an edge update that arrived while the paragraph
+  /// waited for layout, which [_resolvePendingEdges] places after layout.
+  Offset? _pendingStartEdge;
+  Offset? _pendingEndEdge;
+
+  /// Records where the edge at [globalPosition] falls in the paragraph's
+  /// content text, as an edge update moves it.
+  ///
+  /// A position before the paragraph's text is its start and one after it
+  /// is its end, so a selection that runs on from another block holds the
+  /// paragraph's first or last code unit.
+  void _recordEdge(Offset globalPosition, {required bool forEnd}) {
+    final int? at = _contentOffsetAtEdge(globalPosition);
+    final Offset? pending = at == null ? globalPosition : null;
+    if (forEnd) {
+      _endEdge = at;
+      _pendingEndEdge = pending;
+    } else {
+      _startEdge = at;
+      _pendingStartEdge = pending;
+    }
+  }
+
+  /// Places the edges recorded while the paragraph waited for layout.
+  void _resolvePendingEdges() {
+    final Offset? start = _pendingStartEdge;
+    final Offset? end = _pendingEndEdge;
+    if (start != null) {
+      _recordEdge(start, forEnd: false);
+    }
+    if (end != null) {
+      _recordEdge(end, forEnd: true);
+    }
+  }
+
+  /// Forgets the edge [forEnd] names, or both edges when it is `null`.
+  void _forgetEdges({bool? forEnd}) {
+    if (forEnd != true) {
+      _startEdge = null;
+      _pendingStartEdge = null;
+    }
+    if (forEnd != false) {
+      _endEdge = null;
+      _pendingEndEdge = null;
+    }
+  }
+
+  /// Records a selection of the whole paragraph.
+  void _recordWholeParagraph() {
+    _forgetEdges();
+    final _SafeRenderParagraph? paragraph = _paragraph;
+    if (paragraph != null) {
+      _startEdge = 0;
+      _endEdge = paragraph.leafText.length;
+    }
+  }
+
+  /// The content offset in the paragraph's text that a selection edge at
+  /// [globalPosition] selects, or `null` before the paragraph's layout.
+  int? _contentOffsetAtEdge(Offset globalPosition) {
+    final _SafeRenderParagraph? paragraph = _paragraph;
+    if (paragraph == null ||
+        !paragraph.attached ||
+        !paragraph.hasSize ||
+        !paragraph.isLayoutClean) {
+      return null;
+    }
+    final Matrix4? toLocal = Matrix4.tryInvert(paragraph.getTransformTo(null));
+    if (toLocal == null) {
+      return null;
+    }
+    final Offset at = SelectionUtils.adjustDragOffset(
+      Offset.zero & paragraph.size,
+      MatrixUtils.transformPoint(toLocal, globalPosition),
+      direction: paragraph.textDirection,
+    );
+    return contentOffsetOf(
+      paragraph.tables,
+      paragraph.getPositionForOffset(at).offset,
+    );
+  }
+
+  /// The content offsets, ascending, of the U+FFFC code units the author
+  /// typed that the selection holds in [paragraph]'s text.
+  ///
+  /// The paragraph's selectable runs end at every U+FFFC of its text, one the
+  /// author typed included, so no run selects that character: the selection
+  /// holds one when it lies within the selection's extent, the hull of
+  /// [covered] (the content ranges the paragraph's runs select and the
+  /// placeholders whose inline widgets' selectables select something) and of
+  /// the recorded edges. Only the parts of the extent that [covered] leaves
+  /// out are read.
+  List<int> _typedObjectCharactersHeld(
+    _SafeRenderParagraph paragraph,
+    List<(int, int)> covered, [
+    String? content,
+  ]) {
+    int? lo;
+    int? hi;
+    for (final (int from, int to) in covered) {
+      lo = lo == null ? from : math.min(lo, from);
+      hi = hi == null ? to : math.max(hi, to);
+    }
+    if (_startEdge != null || _endEdge != null) {
+      content ??= paragraph.leafText;
+      for (final int? edge in <int?>[_startEdge, _endEdge]) {
+        if (edge != null) {
+          final int at = edge.clamp(0, content.length);
+          lo = lo == null ? at : math.min(lo, at);
+          hi = hi == null ? at : math.max(hi, at);
+        }
+      }
+    }
+    if (lo == null || hi == null || lo >= hi) {
+      return const <int>[];
+    }
+    covered.sort(((int, int) a, (int, int) b) => a.$1.compareTo(b.$1));
+    final List<int> out = <int>[];
+    List<int>? placeholders;
+    void read(int from, int to) {
+      for (int i = from; i < to; i++) {
+        content ??= paragraph.leafText;
+        if (i >= content!.length) {
+          return;
+        }
+        if (content!.codeUnitAt(i) != PlaceholderSpan.placeholderCodeUnit) {
+          continue;
+        }
+        placeholders ??= paragraph.leafPlaceholders;
+        if (!placeholders!.contains(i)) {
+          out.add(i);
+        }
+      }
+    }
+
+    int at = lo;
+    for (final (int from, int to) in covered) {
+      if (at >= hi) {
+        break;
+      }
+      if (from > at) {
+        read(at, math.min(from, hi));
+      }
+      at = math.max(at, to);
+    }
+    if (at < hi) {
+      read(at, hi);
+    }
+    return out;
   }
 
   /// The copied text of the selection, or of the whole paragraph when [all]
@@ -5110,7 +5369,7 @@ final class _SafeRichTextSelectionContainerDelegate
     required bool all,
   }) {
     final String content = paragraph.leafText;
-    final List<int> placeholderOffsets = collectPlaceholderOffsets(content);
+    final List<int> placeholderOffsets = paragraph.leafPlaceholders;
     final _RichSelection selection = _RichSelection(
       content,
       placeholderOffsets,
@@ -5120,6 +5379,7 @@ final class _SafeRichTextSelectionContainerDelegate
       selection.own.add((0, content.length));
       selected = true;
     }
+    final List<(int, int)> covered = <(int, int)>[];
     Map<RenderObject, int>? children;
     for (final Selectable s in selectables) {
       if (paragraph.selectableBelongsToParagraph(s)) {
@@ -5143,6 +5403,7 @@ final class _SafeRichTextSelectionContainerDelegate
         );
         if (lo < hi) {
           selection.own.add((lo, hi));
+          covered.add((lo, hi));
         }
         continue;
       }
@@ -5159,9 +5420,25 @@ final class _SafeRichTextSelectionContainerDelegate
         selection.unplaced.add(text);
       } else {
         (selection.nested[placeholder] ??= <String>[]).add(text);
+        if (text.isNotEmpty) {
+          final int at = placeholderOffsets[placeholder];
+          covered.add((at, at + 1));
+        }
       }
     }
-    return selected ? selection : null;
+    if (all) {
+      return selection;
+    }
+    final List<int> typed = _typedObjectCharactersHeld(
+      paragraph,
+      covered,
+      content,
+    );
+    if (!selected && typed.isEmpty) {
+      return null;
+    }
+    selection.addTypedObjectCharacters(typed);
+    return selection;
   }
 
   /// All the text [selectable] copies when it is wholly selected, for a
@@ -5288,6 +5565,10 @@ final class _SafeRichTextSelectionContainerDelegate
   @override
   SelectionResult handleSelectionEdgeUpdate(SelectionEdgeUpdateEvent event) {
     _pendingSelectAll = false;
+    _recordEdge(
+      event.globalPosition,
+      forEnd: event.type == SelectionEventType.endEdgeUpdate,
+    );
     if (!_isSubtreeLayoutReady()) {
       _needsSyncAfterLayout = true;
       return SelectionResult.none;
@@ -6190,6 +6471,10 @@ final class RenderMarkdownParagraph extends RenderBox
     _tables,
     _contentSpan.toPlainText(includeSemanticsLabels: false),
   );
+
+  /// The leaf lays its text out with a painter and draws no inline widget.
+  @override
+  List<int> get leafPlaceholders => const <int>[];
 
   @override
   void setHighlightRanges(

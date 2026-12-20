@@ -506,6 +506,58 @@ void main() {
         same(InlineRunTables.empty),
       );
     });
+
+    // Mutation: record each placeholder's layout offset instead of its
+    // content offset (red: `[2, 4]`).
+    test('resolve records the content offset of each placeholder, and an '
+        'object replacement character in text is not one', () {
+      const WidgetSpan widget = WidgetSpan(
+        child: SizedBox(width: 4, height: 4),
+      );
+      final InlineRunTablesBuilder builder = InlineRunTablesBuilder();
+      final InlineRunTables tables = builder.resolve(
+        TextSpan(
+          children: <InlineSpan>[
+            const TextSpan(text: 'a'),
+            builder.insertUnit(0x200F),
+            widget,
+            const TextSpan(text: _ph),
+            widget,
+          ],
+        ),
+        holdsPlaceholders: true,
+      );
+      expect(tables.placeholderOffsets, <int>[1, 3]);
+      expect(tables.hasPlaceholders, isTrue);
+
+      // A run whose only record is a placeholder is resolved too, and one
+      // that holds none records no column.
+      const TextSpan onlyWidget = TextSpan(
+        children: <InlineSpan>[
+          TextSpan(text: 'x$_ph'),
+          widget,
+        ],
+      );
+      final InlineRunTables widgetOnly = InlineRunTablesBuilder().resolve(
+        onlyWidget,
+        holdsPlaceholders: true,
+      );
+      expect(widgetOnly.placeholderOffsets, <int>[2]);
+      expect(widgetOnly, isNot(InlineRunTables.empty));
+      expect(
+        InlineRunTablesBuilder().resolve(
+          const TextSpan(text: 'x$_ph'),
+          holdsPlaceholders: true,
+        ),
+        same(InlineRunTables.empty),
+      );
+      expect(
+        InlineRunTables(placeholderOffsets: Int32List.fromList(<int>[2])),
+        isNot(
+          InlineRunTables(placeholderOffsets: Int32List.fromList(<int>[3])),
+        ),
+      );
+    });
   });
 
   group('rich leaf', () {
@@ -723,6 +775,113 @@ void main() {
         await _selectAllCopyBeforeLayout(tester, focus, flanked),
         'Hello مرحبا x שלום',
       );
+    });
+
+    // Mutations: the delegate reads a paragraph's placeholders from the
+    // object replacement characters of its content text (red: the keycap's
+    // text takes the author's character's place, `a x b  c`, and its range
+    // is `(2, 3)`); the copy keeps the paragraph's own runs apart (red: the
+    // copy after layout drops the author's character, `a  b x c`).
+    testWidgets('an author-typed object replacement character beside a '
+        'keycap is copied as text and the keycap at its own placeholder', (
+      WidgetTester tester,
+    ) async {
+      _mockClipboard();
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      await _pumpSelection(tester, focus, 'a $_ph b <kbd>x</kbd> c');
+      final RenderParagraph rp = _richLeafHolding(tester, 'a ');
+      const String content = 'a $_ph b $_ph c';
+      expect((rp as MarkdownTextLeaf).leafText, content);
+      expect(await _selectAllCopy(tester, focus), 'a $_ph b x c');
+      expect(
+        await _selectAllCopyBeforeLayout(tester, focus, rp),
+        'a $_ph b x c',
+      );
+
+      await tester.pump();
+      final RenderBox keycap = rp.firstChild!;
+      await _doubleClick(
+        tester,
+        keycap.localToGlobal(keycap.size.center(Offset.zero)),
+      );
+      expect(await _copy(tester, focus), 'x');
+      expect(selectedBaseRangeOf(_richSelectable(tester, rp)), (6, 7));
+    });
+
+    // Mutations: the copy leaves out the object replacement characters the
+    // delegate finds the selection holding (red: `a x c` for the first case
+    // after layout); the selection's extent leaves out its recorded edges
+    // (red: ` x c` for the third case after layout).
+    testWidgets('Select All copies an author-typed object replacement '
+        'character against an inline widget or at either end of its '
+        'paragraph, after layout as held until layout', (
+      WidgetTester tester,
+    ) async {
+      _mockClipboard();
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      for (final (String data, String copied) in <(String, String)>[
+        ('a $_ph<kbd>x</kbd> c', 'a ${_ph}x c'),
+        ('a <kbd>x</kbd>$_ph c', 'a x$_ph c'),
+        ('$_ph <kbd>x</kbd> c', '$_ph x c'),
+        ('a <kbd>x</kbd> $_ph', 'a x $_ph'),
+      ]) {
+        await _pumpSelection(tester, focus, data);
+        final RenderParagraph rp = _richLeafHolding(tester, ' ');
+        final int length = (rp as MarkdownTextLeaf).leafText.length;
+        expect(await _selectAllCopy(tester, focus), copied, reason: data);
+        expect(selectedBaseRangeOf(_richSelectable(tester, rp)), (
+          0,
+          length,
+        ), reason: data);
+        expect(
+          await _selectAllCopyBeforeLayout(tester, focus, rp),
+          copied,
+          reason: data,
+        );
+        await tester.pump();
+      }
+    });
+
+    // Mutations: a drag's edges are not recorded where they fall (red: the
+    // drag from before the character copies ` ab`); a word selection that
+    // moves the selection keeps the edges of the selection before it (red:
+    // `${_ph}x`); a word selection forgets the edges when it leaves the
+    // selection as it was (red: ` ab x`).
+    testWidgets('a selection holds an author-typed object replacement '
+        'character at its paragraph\'s start only when it starts before '
+        'that character', (WidgetTester tester) async {
+      _mockClipboard();
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      await _pumpSelection(tester, focus, '$_ph ab <kbd>x</kbd>');
+      final RenderParagraph rp = _richLeafHolding(tester, 'ab');
+      final String layout = _layoutText(rp);
+      final Offset end = _glyphPoint(rp, layout.indexOf('b'), atStart: false);
+
+      await _drag(tester, _glyphPoint(rp, 0, atStart: true), end);
+      expect(await _copy(tester, focus), '$_ph ab');
+      expect(selectedBaseRangeOf(_richSelectable(tester, rp)), (0, 4));
+      await _drag(tester, _glyphPoint(rp, 1, atStart: true), end);
+      expect(await _copy(tester, focus), ' ab');
+
+      // A long press selects the word under it with no tap before it: one
+      // inside the selection leaves it as it was, and one on the keycap
+      // selects the keycap alone.
+      expect(await _selectAllCopy(tester, focus), '$_ph ab x');
+      await tester.longPressAt(
+        _glyphPoint(rp, layout.indexOf('a'), atStart: true),
+      );
+      await tester.pump();
+      expect(await _copy(tester, focus), '$_ph ab x');
+      await _drag(tester, _glyphPoint(rp, 0, atStart: true), end);
+      final RenderBox keycap = rp.firstChild!;
+      await tester.longPressAt(
+        keycap.localToGlobal(keycap.size.center(Offset.zero)),
+      );
+      await tester.pump();
+      expect(await _copy(tester, focus), 'x');
     });
 
     // Mutations: return layout offsets; read a fragment's selection as

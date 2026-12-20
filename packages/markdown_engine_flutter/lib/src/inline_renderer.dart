@@ -2421,7 +2421,10 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       style: effectiveStyle,
       children: effectiveSpans,
     );
-    final InlineRunTables tables = acc.tables.resolve(baseSpan);
+    final InlineRunTables tables = acc.tables.resolve(
+      baseSpan,
+      holdsPlaceholders: acc.hasWidgetSpan,
+    );
     final Widget built;
     if (!acc.hasWidgetSpan &&
         tables.controls.isEmpty &&
@@ -3440,7 +3443,10 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           style: kbdStyle,
           children: kbdChildren,
         );
-        final InlineRunTables kbdTables = childAcc.tables.resolve(kbdSpan);
+        final InlineRunTables kbdTables = childAcc.tables.resolve(
+          kbdSpan,
+          holdsPlaceholders: childAcc.hasWidgetSpan,
+        );
         final Widget keycap = Semantics(
           key: isLink ? null : atomKey,
           label: 'Key ${node.toPlainText()}',
@@ -3467,7 +3473,10 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
                 ),
               ),
             ),
-            child: kbdTables.isEmpty && !kbdTables.hasInsertedUnits
+            child:
+                kbdTables.isEmpty &&
+                    !kbdTables.hasInsertedUnits &&
+                    !kbdTables.hasPlaceholders
                 ? MarkdownRichText.rich(kbdSpan)
                 : _buildRichWithControls(kbdSpan, kbdTables),
           ),
@@ -3743,9 +3752,14 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     childAcc.finish();
     acc.recordAtomContent(childAcc);
     final TextSpan labelSpan = TextSpan(style: abbrStyle, children: labelSpans);
-    final InlineRunTables labelTables = childAcc.tables.resolve(labelSpan);
+    final InlineRunTables labelTables = childAcc.tables.resolve(
+      labelSpan,
+      holdsPlaceholders: childAcc.hasWidgetSpan,
+    );
     final Widget labelWidget =
-        labelTables.isEmpty && !labelTables.hasInsertedUnits
+        labelTables.isEmpty &&
+            !labelTables.hasInsertedUnits &&
+            !labelTables.hasPlaceholders
         ? MarkdownRichText.rich(labelSpan)
         : _buildRichWithControls(labelSpan, labelTables);
     final Widget builtWidget = builder(

@@ -1063,18 +1063,18 @@ bool rtlBoxesMatchPermutation({
 }
 
 /// Returns whether any hard-break line in [plainText] contains two or more
-/// `U+FFFC` placeholders.
-bool hasHardLineWithMultiplePlaceholders(String plainText) {
-  int countOnLine = 0;
-  for (int i = 0; i < plainText.length; i++) {
-    final int cu = plainText.codeUnitAt(i);
-    if (cu == 0x0A) {
-      countOnLine = 0;
-    } else if (cu == PlaceholderSpan.placeholderCodeUnit) {
-      countOnLine++;
-      if (countOnLine >= 2) {
-        return true;
-      }
+/// of the placeholders at [placeholderOffsets], ascending offsets in
+/// [plainText].
+bool hasHardLineWithMultiplePlaceholders(
+  String plainText,
+  List<int> placeholderOffsets,
+) {
+  for (int k = 1; k < placeholderOffsets.length; k++) {
+    final int from = placeholderOffsets[k - 1];
+    final int to = placeholderOffsets[k];
+    final int newline = plainText.indexOf('\n', from);
+    if (newline < 0 || newline > to) {
+      return true;
     }
   }
   return false;

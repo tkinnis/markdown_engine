@@ -1935,12 +1935,13 @@ final class MarkdownController extends ChangeNotifier {
   /// The find targets under [host], a block host: its mounted content
   /// leaves in tree order, each with the targets its inline widgets draw.
   ///
-  /// The element child k of a content leaf draws the k-th U+FFFC of the
-  /// leaf's content text, and [atomKindOfPlaceholder] of that child is the
-  /// slot's kind. A leaf whose element children do not number its U+FFFCs
-  /// (an author-typed U+FFFC is kept in content text) gets one empty
-  /// [AtomKind.none] slot per U+FFFC and no nested targets. A leaf that is
-  /// not a content leaf is skipped with its subtree.
+  /// The element child k of a content leaf draws the leaf's k-th placeholder
+  /// ([MarkdownTextLeaf.leafPlaceholders]), and [atomKindOfPlaceholder] of
+  /// that child is the slot's kind. A leaf whose element children do not
+  /// number its placeholders (a run built outside the engine's inline
+  /// builders, whose every U+FFFC stands for one) gets one empty
+  /// [AtomKind.none] slot per placeholder and no nested targets. A leaf that
+  /// is not a content leaf is skipped with its subtree.
   List<_LeafTarget> _findTargetsOf(BuildContext host) {
     void visit(Element element, List<_LeafTarget> into) {
       if (element is RenderObjectElement) {
@@ -1962,31 +1963,25 @@ final class MarkdownController extends ChangeNotifier {
   }
 
   /// The target of [leaf], drawn by [element], with the slots of its
-  /// U+FFFCs filled by [visit] over the element's children.
+  /// placeholders filled by [visit] over the element's children.
   _LeafTarget _leafTargetOf(
     Element element,
     MarkdownTextLeaf leaf,
     void Function(Element element, List<_LeafTarget> into) visit,
   ) {
     final String text = leaf.leafText;
-    int placeholders = 0;
-    for (
-      int at = text.indexOf(markdownPlaceholderCharacter);
-      at >= 0;
-      at = text.indexOf(markdownPlaceholderCharacter, at + 1)
-    ) {
-      placeholders++;
-    }
-    if (placeholders == 0) {
-      return _LeafTarget(leaf, text, const <_TargetSlot>[]);
+    final List<int> placeholders = leaf.leafPlaceholders;
+    if (placeholders.isEmpty) {
+      return _LeafTarget(leaf, text, placeholders, const <_TargetSlot>[]);
     }
     final List<Element> children = <Element>[];
     element.visitChildren(children.add);
-    if (children.length != placeholders) {
+    if (children.length != placeholders.length) {
       return _LeafTarget(
         leaf,
         text,
-        List<_TargetSlot>.filled(placeholders, (
+        placeholders,
+        List<_TargetSlot>.filled(placeholders.length, (
           kind: AtomKind.none,
           targets: const <_LeafTarget>[],
         )),
@@ -1998,7 +1993,7 @@ final class MarkdownController extends ChangeNotifier {
       visit(child, nested);
       slots.add((kind: atomKindOfPlaceholder(child), targets: nested));
     }
-    return _LeafTarget(leaf, text, slots);
+    return _LeafTarget(leaf, text, placeholders, slots);
   }
 
   int _debugHighlightApplications = 0;
@@ -5391,17 +5386,18 @@ final class _MountedItemMetrics {
   final double height;
 }
 
-/// The kind of the placeholder behind one U+FFFC of a leaf's content text,
-/// and the targets that placeholder draws, in tree order.
+/// The kind of one placeholder of a leaf's content text, and the targets
+/// that placeholder draws, in tree order.
 typedef _TargetSlot = ({AtomKind kind, List<_LeafTarget> targets});
 
-/// A mounted content leaf of a block, its content [text], and one slot for
-/// each U+FFFC of that text.
+/// A mounted content leaf of a block, its content [text], the offsets of its
+/// [placeholders] in that text, and one slot for each placeholder.
 final class _LeafTarget {
-  _LeafTarget(this.leaf, this.text, this.slots);
+  _LeafTarget(this.leaf, this.text, this.placeholders, this.slots);
 
   final MarkdownTextLeaf leaf;
   final String text;
+  final List<int> placeholders;
   final List<_TargetSlot> slots;
 
   /// The leaf and the pieces its placeholders draw, for [placeNestedPieces].
@@ -5410,7 +5406,7 @@ final class _LeafTarget {
       PlaceholderSlot(slot.kind, <LeafPiece>[
         for (final _LeafTarget nested in slot.targets) nested.piece,
       ]),
-  ]);
+  ], placeholderOffsets: placeholders);
 }
 
 /// The mounted text leaves of one stretch `[from, to)` of a block's rendered

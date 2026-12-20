@@ -4415,4 +4415,43 @@ void main() {
       },
     );
   });
+
+  group('Placeholders in a shifted run', () {
+    // Mutation: shifted positioning reads the paragraph's placeholders from
+    // the object replacement characters of its layout text (red: the keycap
+    // takes the shift of the author's character, which is not raised).
+    testWidgets('a keycap inside a superscript is raised beside an '
+        'author-typed object replacement character', (
+      WidgetTester tester,
+    ) async {
+      Future<double> keycapDy(String data) async {
+        await tester.pumpWidget(
+          MaterialApp(home: Scaffold(body: MarkdownView(data))),
+        );
+        await tester.pump();
+        final RenderParagraph paragraph =
+            (Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+                .whereType<RenderParagraph>()
+                .singleWhere(
+                  (RenderParagraph p) =>
+                      p.firstChild != null &&
+                      p.text
+                          .toPlainText(includeSemanticsLabels: false)
+                          .startsWith('a'),
+                );
+        final TextParentData data0 =
+            paragraph.firstChild!.parentData! as TextParentData;
+        final List<TextBox> boxes = paragraph.getBoxesForSelection(
+          const TextSelection(baseOffset: 0, extentOffset: 1),
+        );
+        return data0.offset!.dy - boxes.single.top;
+      }
+
+      final double plain = await keycapDy('a x<sup><kbd>K</kbd></sup>\n');
+      final double authored = await keycapDy('a ￼ x<sup><kbd>K</kbd></sup>\n');
+      final double unshifted = await keycapDy('a ￼ x<kbd>K</kbd>\n');
+      expect(plain, lessThan(unshifted - 1));
+      expect(authored, moreOrLessEquals(plain, epsilon: 0.01));
+    });
+  });
 }
