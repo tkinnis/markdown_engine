@@ -1392,6 +1392,245 @@ void _collectLinelessAnchorSlugs(
   }
 }
 
+/// The leaf of a built inline run: [span], whose root carries the run's
+/// style, with [tables] resolved against it.
+///
+/// [inlineLeafFor] chooses before a run is built; this chooses after,
+/// because the builder records the tabs of the run's code text
+/// ([InlineRunTables.codeTabOffsets]) as it builds it:
+///
+/// * with [flowText] (a run [inlineLeafFor] gives a floated image) it is a
+///   [MarkdownFlowText] that draws [flowChrome];
+/// * a run with no inline widget ([hasWidgetSpan]), no control, and no tap
+///   recognizer ([hasRecognizers]) or no shifted run is a
+///   [FastMarkdownText], drawn by its own leaf render box when the run has
+///   no recognizer; a run that holds tab offsets is one only without a
+///   recognizer, since that render box ([RenderMarkdownParagraph]) runs the
+///   tab pass;
+/// * any other run that holds tab offsets is a [MarkdownFlowText], which
+///   lays its own text out, so no tab offsets reach a rich paragraph;
+/// * any other run is a [MarkdownRichText].
+///
+/// A flow text or rich paragraph of a run with controls is built inside an
+/// [InlineControlScope]. [theme], [controller] and [resolveHtml] are the
+/// run's, and [textAlign] its alignment ([TextAlign.start] when `null`).
+///
+/// [env] is the environment the leaf is drawn in. A run drawn inside an
+/// inline widget of another run (a keycap's run, or an abbreviation's label
+/// for a custom builder) passes none: without tab offsets it is the
+/// [MarkdownRichText] it was, which reads its environment where it is
+/// mounted, and with them it is chosen where it is mounted, from the
+/// environment there, so its stops are measured from its own starting
+/// content edge (an inline-block is a block container, CSS Text 3 §4.2).
+Widget inlineRunLeafOf(
+  TextSpan span,
+  InlineRunTables tables, {
+  required bool hasWidgetSpan,
+  required bool hasRecognizers,
+  required bool flowText,
+  required MarkdownThemeData theme,
+  required MarkdownController? controller,
+  required bool resolveHtml,
+  required MarkdownRenderEnvironment? env,
+  TextAlign? textAlign,
+  Object? selectionToken,
+  FastTextChrome flowChrome = FastTextChrome.none,
+}) {
+  final bool holdsTabs = tables.codeTabOffsets != null;
+  if (env == null) {
+    if (!holdsTabs) {
+      return _runLeafWithControls(
+        tables,
+        theme: theme,
+        controller: controller,
+        resolveHtml: resolveHtml,
+        build: (focusedControlId, focusState) => _richRunLeaf(
+          span,
+          tables,
+          theme: theme,
+          env: null,
+          textAlign: textAlign,
+          focusedControlId: focusedControlId,
+          focusState: focusState,
+        ),
+      );
+    }
+    return Builder(
+      builder: (BuildContext context) => inlineRunLeafOf(
+        span,
+        tables,
+        hasWidgetSpan: hasWidgetSpan,
+        hasRecognizers: hasRecognizers,
+        flowText: flowText,
+        theme: theme,
+        controller: controller,
+        resolveHtml: resolveHtml,
+        env: MarkdownRenderEnvironment.resolve(context),
+        textAlign: textAlign ?? DefaultTextStyle.of(context).textAlign,
+        selectionToken: selectionToken,
+        flowChrome: flowChrome,
+      ),
+    );
+  }
+  if (!flowText &&
+      !hasWidgetSpan &&
+      tables.controls.isEmpty &&
+      (holdsTabs
+          ? !hasRecognizers
+          : !hasRecognizers || tables.shiftedRuns.isEmpty)) {
+    final TextSpan rootSpan = env.applySpacingOverrides(span);
+    return FastMarkdownText(
+      span: rootSpan,
+      plainText: rootSpan.toPlainText(includeSemanticsLabels: false),
+      effectiveStyle: span.style ?? const TextStyle(),
+      resolvedTextAlign: textAlign ?? TextAlign.start,
+      resolvedTextDirection: env.textDirection,
+      resolvedTextScaler: env.textScaler,
+      resolvedLocale: env.locale,
+      selectionRegistrar: env.selectionRegistrar,
+      selectionColor: env.selectionColor,
+      selectionMouseCursor: env.selectionMouseCursor,
+      useLeafRenderBox: !hasRecognizers,
+      selectionToken: selectionToken,
+      tables: tables,
+    );
+  }
+  final bool flow = flowText || holdsTabs;
+  return _runLeafWithControls(
+    tables,
+    theme: theme,
+    controller: controller,
+    resolveHtml: resolveHtml,
+    build: (focusedControlId, focusState) => flow
+        ? _flowRunLeaf(
+            span,
+            tables,
+            theme: theme,
+            env: env,
+            textAlign: textAlign,
+            chrome: flowText ? flowChrome : FastTextChrome.none,
+            focusedControlId: focusedControlId,
+            focusState: focusState,
+          )
+        : _richRunLeaf(
+            span,
+            tables,
+            theme: theme,
+            env: env,
+            textAlign: textAlign,
+            focusedControlId: focusedControlId,
+            focusState: focusState,
+          ),
+  );
+}
+
+/// The leaf [build] gives a run, inside an [InlineControlScope] that
+/// passes it the focused control and the focus state when [tables] holds
+/// controls, otherwise with neither.
+Widget _runLeafWithControls(
+  InlineRunTables tables, {
+  required MarkdownThemeData theme,
+  required MarkdownController? controller,
+  required bool resolveHtml,
+  required Widget Function(
+    ValueListenable<String?>? focusedControlId,
+    InlineControlFocusState? focusState,
+  )
+  build,
+}) {
+  if (tables.controls.isEmpty) {
+    return build(null, null);
+  }
+  return InlineControlScope(
+    tables: tables,
+    controller: controller,
+    resolveHtml: resolveHtml,
+    tooltipBackgroundColor: theme.foreground.withValues(
+      alpha: _abbrTooltipFillAlpha,
+    ),
+    tooltipTextStyle: TextStyle(
+      color: theme.effectivePageBackground,
+      fontSize: theme.fontSize * _abbrTooltipFontScale,
+      fontFamily: theme.fontFamily,
+    ),
+    builder: (
+      BuildContext context,
+      ValueListenable<String?> focusedControlId,
+      InlineControlFocusState focusState,
+    ) => build(focusedControlId, focusState),
+  );
+}
+
+/// A run's [MarkdownFlowText], with the environment's text-spacing
+/// overrides merged into [span], as a [MarkdownRichText] merges them.
+Widget _flowRunLeaf(
+  TextSpan span,
+  InlineRunTables tables, {
+  required MarkdownThemeData theme,
+  required MarkdownRenderEnvironment env,
+  required TextAlign? textAlign,
+  required FastTextChrome chrome,
+  required ValueListenable<String?>? focusedControlId,
+  required InlineControlFocusState? focusState,
+}) {
+  final MarkdownChromeMetrics metrics = theme.chromeMetrics;
+  return MarkdownFlowText(
+    span: env.applySpacingOverrides(span),
+    tables: tables,
+    textDirection: env.textDirection,
+    textAlign: textAlign ?? TextAlign.start,
+    textScaler: env.textScaler,
+    locale: env.locale,
+    chrome: chrome,
+    floatGap: theme.blockMetrics.floatGap,
+    selectionColor: env.selectionColor,
+    focusedControlId: focusedControlId,
+    focusState: focusState,
+    focusBorderColor: theme.accent,
+    focusBorderWidth: metrics.focusBorderWidth,
+    focusBorderRadius: metrics.focusBorderRadius,
+  );
+}
+
+/// A run's [MarkdownRichText]; without [env] it reads its direction, scaler,
+/// locale and selection colour where it is mounted.
+Widget _richRunLeaf(
+  TextSpan span,
+  InlineRunTables tables, {
+  required MarkdownThemeData theme,
+  required MarkdownRenderEnvironment? env,
+  required TextAlign? textAlign,
+  required ValueListenable<String?>? focusedControlId,
+  required InlineControlFocusState? focusState,
+}) {
+  if (focusedControlId == null) {
+    return createMarkdownRichText(
+      span,
+      textAlign: textAlign,
+      textDirection: env?.textDirection,
+      textScaler: env?.textScaler,
+      locale: env?.locale,
+      selectionColor: env?.selectionColor,
+      tables: tables,
+    );
+  }
+  final MarkdownChromeMetrics metrics = theme.chromeMetrics;
+  return createMarkdownRichText(
+    span,
+    textAlign: textAlign,
+    textDirection: env?.textDirection,
+    textScaler: env?.textScaler,
+    locale: env?.locale,
+    selectionColor: env?.selectionColor,
+    tables: tables,
+    focusedControlId: focusedControlId,
+    focusState: focusState,
+    focusBorderColor: theme.accent,
+    focusBorderWidth: metrics.focusBorderWidth,
+    focusBorderRadius: metrics.focusBorderRadius,
+  );
+}
+
 /// Renders a list of [MarkdownInlineNode]s using [inlineLeafFor] when no line
 /// is drawn, [FastMarkdownText] when [nodes] contains only simple text/style
 /// inlines and neither a [backLinkRun] nor an inline block ([inlineBlocks])
@@ -2817,35 +3056,20 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       baseSpan,
       holdsPlaceholders: acc.hasWidgetSpan,
     );
-    final Widget built;
-    if (!widget.flowText &&
-        !acc.hasWidgetSpan &&
-        tables.controls.isEmpty &&
-        (nextRecognizers.isEmpty || tables.shiftedRuns.isEmpty)) {
-      final TextSpan rootSpan = env.applySpacingOverrides(baseSpan);
-      built = FastMarkdownText(
-        span: rootSpan,
-        plainText: rootSpan.toPlainText(includeSemanticsLabels: false),
-        effectiveStyle: effectiveStyle,
-        resolvedTextAlign: widget.textAlign,
-        resolvedTextDirection: env.textDirection,
-        resolvedTextScaler: env.textScaler,
-        resolvedLocale: env.locale,
-        selectionRegistrar: env.selectionRegistrar,
-        selectionColor: env.selectionColor,
-        selectionMouseCursor: env.selectionMouseCursor,
-        useLeafRenderBox: nextRecognizers.isEmpty,
-        selectionToken: widget.selectionToken,
-        tables: tables,
-      );
-    } else {
-      built = _buildRichWithControls(
-        baseSpan,
-        tables,
-        textAlign: widget.textAlign,
-        env: env,
-      );
-    }
+    final Widget built = inlineRunLeafOf(
+      baseSpan,
+      tables,
+      hasWidgetSpan: acc.hasWidgetSpan,
+      hasRecognizers: nextRecognizers.isNotEmpty,
+      flowText: widget.flowText,
+      theme: widget.theme,
+      controller: widget.controller,
+      resolveHtml: widget.resolveHtml,
+      env: env,
+      textAlign: widget.textAlign,
+      selectionToken: widget.selectionToken,
+      flowChrome: widget.flowChrome,
+    );
     _cachedRichText = appendsAfterNodes ? null : built;
     _cachedNodes = widget.nodes;
     _cachedBaseStyle = widget.baseStyle;
@@ -2866,104 +3090,6 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     _cachedFlowText = widget.flowText;
     _cachedFlowChrome = widget.flowChrome;
     return built;
-  }
-
-  /// The run's leaf: a [MarkdownFlowText] when [MarkdownInlineText.flowText]
-  /// is set, otherwise a [MarkdownRichText].
-  Widget _buildRunLeaf(
-    InlineSpan span,
-    InlineRunTables tables, {
-    required TextAlign? textAlign,
-    required MarkdownRenderEnvironment? env,
-    ValueListenable<String?>? focusedControlId,
-    InlineControlFocusState? focusState,
-  }) {
-    final MarkdownThemeData theme = widget.theme;
-    final MarkdownChromeMetrics chrome = theme.chromeMetrics;
-    if (widget.flowText) {
-      return MarkdownFlowText(
-        span: span,
-        tables: tables,
-        textDirection:
-            env?.textDirection ??
-            Directionality.maybeOf(context) ??
-            TextDirection.ltr,
-        textAlign: textAlign ?? TextAlign.start,
-        textScaler: env?.textScaler ?? TextScaler.noScaling,
-        locale: env?.locale,
-        chrome: widget.flowChrome,
-        floatGap: theme.blockMetrics.floatGap,
-        selectionColor: env?.selectionColor,
-        focusedControlId: focusedControlId,
-        focusState: focusState,
-        focusBorderColor: theme.accent,
-        focusBorderWidth: chrome.focusBorderWidth,
-        focusBorderRadius: chrome.focusBorderRadius,
-      );
-    }
-    if (focusedControlId == null) {
-      return createMarkdownRichText(
-        span,
-        textAlign: textAlign,
-        textDirection: env?.textDirection,
-        textScaler: env?.textScaler,
-        locale: env?.locale,
-        selectionColor: env?.selectionColor,
-        tables: tables,
-      );
-    }
-    return createMarkdownRichText(
-      span,
-      textAlign: textAlign,
-      textDirection: env?.textDirection,
-      textScaler: env?.textScaler,
-      locale: env?.locale,
-      selectionColor: env?.selectionColor,
-      tables: tables,
-      focusedControlId: focusedControlId,
-      focusState: focusState,
-      focusBorderColor: theme.accent,
-      focusBorderWidth: chrome.focusBorderWidth,
-      focusBorderRadius: chrome.focusBorderRadius,
-    );
-  }
-
-  Widget _buildRichWithControls(
-    InlineSpan span,
-    InlineRunTables tables, {
-    TextAlign? textAlign,
-    MarkdownRenderEnvironment? env,
-  }) {
-    if (tables.controls.isEmpty) {
-      return _buildRunLeaf(span, tables, textAlign: textAlign, env: env);
-    }
-    final MarkdownThemeData theme = widget.theme;
-    return InlineControlScope(
-      tables: tables,
-      controller: widget.controller,
-      resolveHtml: widget.resolveHtml,
-      tooltipBackgroundColor: theme.foreground.withValues(
-        alpha: _abbrTooltipFillAlpha,
-      ),
-      tooltipTextStyle: TextStyle(
-        color: theme.effectivePageBackground,
-        fontSize: theme.fontSize * _abbrTooltipFontScale,
-        fontFamily: theme.fontFamily,
-      ),
-      builder:
-          (
-            BuildContext context,
-            ValueListenable<String?> focusedControlId,
-            InlineControlFocusState focusState,
-          ) => _buildRunLeaf(
-            span,
-            tables,
-            textAlign: textAlign,
-            env: env,
-            focusedControlId: focusedControlId,
-            focusState: focusState,
-          ),
-    );
   }
 
   /// Returns the pooled tap recognizer for [key], or a new one, calling
@@ -3849,6 +3975,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
           resolveHtml: acc.resolveHtml,
           atomDirection: acc.embedding,
         );
+        final int recognizersBefore = nextRecognizers.length;
         final List<InlineSpan> kbdChildren = childAcc.closeAllDirectionScopes(
           _buildInlines(
             context,
@@ -3913,12 +4040,17 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
                 ),
               ),
             ),
-            child:
-                kbdTables.isEmpty &&
-                    !kbdTables.hasInsertedUnits &&
-                    !kbdTables.hasPlaceholders
-                ? MarkdownRichText.rich(kbdSpan)
-                : _buildRichWithControls(kbdSpan, kbdTables),
+            child: inlineRunLeafOf(
+              kbdSpan,
+              kbdTables,
+              hasWidgetSpan: childAcc.hasWidgetSpan,
+              hasRecognizers: nextRecognizers.length != recognizersBefore,
+              flowText: false,
+              theme: theme,
+              controller: widget.controller,
+              resolveHtml: widget.resolveHtml,
+              env: null,
+            ),
           ),
         );
         return _flankVisibleWidgetSpan(
@@ -4156,6 +4288,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       resolveHtml: acc.resolveHtml,
       atomDirection: acc.embedding,
     );
+    final int recognizersBefore = nextRecognizers.length;
     final ({List<InlineSpan> spans, bool drewContent}) built =
         _buildInlineFrame(
           context,
@@ -4196,12 +4329,17 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       labelSpan,
       holdsPlaceholders: childAcc.hasWidgetSpan,
     );
-    final Widget labelWidget =
-        labelTables.isEmpty &&
-            !labelTables.hasInsertedUnits &&
-            !labelTables.hasPlaceholders
-        ? MarkdownRichText.rich(labelSpan)
-        : _buildRichWithControls(labelSpan, labelTables);
+    final Widget labelWidget = inlineRunLeafOf(
+      labelSpan,
+      labelTables,
+      hasWidgetSpan: childAcc.hasWidgetSpan,
+      hasRecognizers: nextRecognizers.length != recognizersBefore,
+      flowText: false,
+      theme: theme,
+      controller: widget.controller,
+      resolveHtml: widget.resolveHtml,
+      env: null,
+    );
     final Widget builtWidget = builder(
       context,
       node ??

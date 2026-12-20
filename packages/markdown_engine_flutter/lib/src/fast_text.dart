@@ -726,6 +726,26 @@ bool isSelectableLayoutReady(Selectable selectable) {
   return true;
 }
 
+int _debugRichParagraphsWithCodeTabs = 0;
+
+/// The number of rich paragraphs (the render object of [MarkdownRichText]
+/// and of the direct form of [FastMarkdownText]) given a carrier that holds
+/// tab offsets ([InlineRunTables.codeTabOffsets]) in assert-enabled builds
+/// since the last [debugResetRichParagraphsWithCodeTabs].
+///
+/// It stays 0: a rich paragraph never lays out tab stops, so a run that
+/// holds tab offsets is built as a fast leaf or a [MarkdownFlowText]
+/// (`inlineRunLeafOf`), and a rich paragraph given them fails an assertion
+/// after counting itself once.
+@visibleForTesting
+int get debugRichParagraphsWithCodeTabs => _debugRichParagraphsWithCodeTabs;
+
+/// Resets [debugRichParagraphsWithCodeTabs] to `0`.
+@visibleForTesting
+void debugResetRichParagraphsWithCodeTabs() {
+  _debugRichParagraphsWithCodeTabs = 0;
+}
+
 final class _SafeRenderParagraph extends RenderParagraph
     implements
         MarkdownParagraphHost,
@@ -751,7 +771,30 @@ final class _SafeRenderParagraph extends RenderParagraph
     this._focusBorderColor = const Color(0xFF000000),
     this._focusBorderWidth = 0.0,
     this._focusBorderRadius = 4.0,
-  });
+  }) {
+    assert(_debugHoldsNoCodeTabs(_tables), _debugCodeTabsMessage);
+  }
+
+  static const String _debugCodeTabsMessage =
+      'A rich paragraph lays out no tab stops: a run whose tables hold tab '
+      'offsets is built by inlineRunLeafOf as a fast leaf or a flow text.';
+
+  /// Whether this paragraph has counted itself in
+  /// [debugRichParagraphsWithCodeTabs].
+  bool _debugCountedCodeTabs = false;
+
+  /// Whether [tables] holds no tab offsets; a paragraph given them counts
+  /// itself in [debugRichParagraphsWithCodeTabs] once.
+  bool _debugHoldsNoCodeTabs(InlineRunTables tables) {
+    if (tables.codeTabOffsets == null) {
+      return true;
+    }
+    if (!_debugCountedCodeTabs) {
+      _debugCountedCodeTabs = true;
+      _debugRichParagraphsWithCodeTabs++;
+    }
+    return false;
+  }
 
   bool _needsLayoutFlag = true;
   @override
@@ -785,6 +828,7 @@ final class _SafeRenderParagraph extends RenderParagraph
   @override
   InlineRunTables get tables => _tables;
   set tables(InlineRunTables value) {
+    assert(_debugHoldsNoCodeTabs(value), _debugCodeTabsMessage);
     if (_tables == value) {
       return;
     }
@@ -2836,7 +2880,10 @@ void debugResetFlowTextInstances() {
 }
 
 /// A text run that holds a floated image ([FloatSpan]): its lines are laid
-/// out in bands beside the floats ([RenderMarkdownFlowText]).
+/// out in bands beside the floats ([RenderMarkdownFlowText]). A run that
+/// holds inline-code tabs and would otherwise be a [MarkdownRichText] is
+/// one too (`inlineRunLeafOf`), since it lays its own text out and runs the
+/// tab pass; with no float its text is one band at the full width.
 ///
 /// Its leaf's children are the run's inline widgets and its floated images,
 /// in text order, built from the same span tree and [InlineRunTables] a

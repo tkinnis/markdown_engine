@@ -14,7 +14,14 @@ import 'package:markdown_engine_flutter/src/code_tab_stops.dart'
     show codeTabMetricsOf, debugCodeTabLayouts, nextCodeTabStop;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/fast_text.dart'
-    show FastMarkdownText, MarkdownTextLeaf, RenderMarkdownParagraph;
+    show
+        FastMarkdownText,
+        MarkdownTextLeaf,
+        RenderMarkdownFlowText,
+        RenderMarkdownParagraph,
+        debugResetRichParagraphsWithCodeTabs,
+        debugRichParagraphsWithCodeTabs,
+        markdownTextLayoutOf;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/inline_controls.dart'
     show InlineRunTables;
@@ -22,8 +29,14 @@ import 'package:markdown_engine_flutter/src/inline_controls.dart'
 import 'package:markdown_engine_flutter/src/inline_renderer.dart'
     show buildFastSimpleInlineSpan;
 // ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/rendered_alignment.dart'
+    show markdownPlaceholderCharacter;
+// ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
     show MarkdownStreamingCanvasLeaf, RenderMarkdownStreamingCanvas;
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/text_layout.dart'
+    show MarkdownTextLayout;
 
 // The test font draws every glyph one em wide, so a code style of size `s`
 // has a unit of `s`; the tests read the unit and half a `0` from the code
@@ -75,6 +88,7 @@ Widget _view(
   String data, {
   MarkdownOptions options = const MarkdownOptions(),
   double width = 600,
+  double height = 600,
   TextDirection direction = TextDirection.ltr,
   MarkdownBuilderDelegates delegates = const MarkdownBuilderDelegates(),
   MarkdownController? controller,
@@ -87,7 +101,7 @@ Widget _view(
         alignment: Alignment.topLeft,
         child: SizedBox(
           width: width,
-          height: 600,
+          height: height,
           child: Builder(
             builder: (BuildContext context) => MarkdownView(
               data,
@@ -113,6 +127,7 @@ Future<void> _pump(
   String data, {
   MarkdownOptions options = const MarkdownOptions(),
   double width = 600,
+  double height = 600,
   TextDirection direction = TextDirection.ltr,
   MarkdownBuilderDelegates delegates = const MarkdownBuilderDelegates(),
   MarkdownController? controller,
@@ -123,6 +138,7 @@ Future<void> _pump(
       data,
       options: options,
       width: width,
+      height: height,
       direction: direction,
       delegates: delegates,
       controller: controller,
@@ -219,6 +235,69 @@ RenderBox _leafHolding(WidgetTester tester, String text) {
   }
   throw StateError('no leaf holds ${text.replaceAll('\t', r'\t')}');
 }
+
+/// The text leaf, of any kind, whose leaf text holds [text]; the first in
+/// tree order, so an outer run comes before a run inside its inline widgets.
+RenderObject _textLeafHolding(WidgetTester tester, String text) {
+  for (final RenderObject ro
+      in Set<RenderObject>.identity()..addAll(tester.allRenderObjects)) {
+    if (ro is MarkdownTextLeaf &&
+        (ro as MarkdownTextLeaf).leafText.contains(text)) {
+      return ro;
+    }
+  }
+  throw StateError('no leaf holds ${text.replaceAll('\t', r'\t')}');
+}
+
+/// The span [leaf] lays out, before any tab is spaced.
+InlineSpan _spanOf(RenderObject leaf) => switch (leaf) {
+  final RenderMarkdownParagraph p => p.paintedText,
+  final RenderMarkdownFlowText f => f.span,
+  final RenderParagraph r => r.text,
+  _ => throw StateError('not a text leaf: $leaf'),
+};
+
+/// The text [leaf] lays out, a placeholder character for each inline
+/// widget, so its offsets are layout offsets.
+String _layoutText(RenderObject leaf) =>
+    _spanOf(leaf).toPlainText(includeSemanticsLabels: false);
+
+/// The unit of the code style of the character at layout [offset] of
+/// [leaf], which is not a tab.
+double _unitIn(RenderObject leaf, int offset) {
+  expect(_layoutText(leaf).codeUnitAt(offset), isNot(0x09));
+  return codeTabMetricsOf(
+    _styleAt(_spanOf(leaf), offset),
+    markdownTextLayoutOf(leaf)!.textScaler,
+  ).unit;
+}
+
+/// How far the left edge of the character at layout [offset] of [leaf] is
+/// from the start of its line, in a left-to-right run.
+double _xInLine(RenderObject leaf, int offset) {
+  final MarkdownTextLayout layout = markdownTextLayoutOf(leaf)!;
+  final ui.TextBox box = layout.boxesForRange(offset, offset + 1).first;
+  final double middle = (box.top + box.bottom) / 2;
+  final List<ui.LineMetrics> lines = layout.lineMetrics;
+  final ui.LineMetrics line = lines.firstWhere(
+    (ui.LineMetrics line) => middle <= line.baseline + line.descent,
+    orElse: () => lines.last,
+  );
+  return box.left - line.left;
+}
+
+/// The text leaves the top of the guide builds in [_view]: fast leaves,
+/// rich paragraphs (with any other [RenderParagraph]) and flow texts.
+///
+/// The fast and rich counts follow the text of doc/API_MANUAL.md, so an
+/// edit to the top of the manual sets them again; the cost guards are the
+/// flow count of 0 and the two debug counters, which no edit to the manual
+/// moves while it holds no tab in inline code.
+const ({int fast, int rich, int flow}) _guideLeaves = (
+  fast: 134,
+  rich: 56,
+  flow: 0,
+);
 
 RenderMarkdownParagraph _fastLeaf(WidgetTester tester, String text) {
   final RenderBox leaf = _leafHolding(tester, text);
@@ -1022,44 +1101,419 @@ void main() {
     });
   });
 
-  group('rich runs keep drawing the tab as one glyph', () {
-    for (final ({String label, String data}) form
-        in <({String label, String data})>[
-          (label: 'a run with a live link', data: '`a\tb` [link](u)'),
-          (label: 'a run with a keycap', data: '<kbd>K</kbd> `a\tb`'),
-        ]) {
-      testWidgets(form.label, (WidgetTester tester) async {
-        await _pump(
-          tester,
-          form.data,
-          delegates: MarkdownBuilderDelegates(
-            onTapLink: (String _, String? _) {},
+  group('inline-code tabs in rich runs', () {
+    final MarkdownBuilderDelegates links = MarkdownBuilderDelegates(
+      onTapLink: (String _, String? _) {},
+    );
+
+    testWidgets('a run with a live link is a flow text that takes the stop', (
+      WidgetTester tester,
+    ) async {
+      debugResetRichParagraphsWithCodeTabs();
+      await _pump(tester, '`a\tb` [link](u)', delegates: links);
+      final RenderObject flow = _textLeafHolding(tester, 'a\tb');
+      expect(flow, isA<RenderMarkdownFlowText>());
+      final double unit = _unitIn(flow, 0);
+      expect(_xInLine(flow, 0), moreOrLessEquals(0, epsilon: 0.01));
+      expect(_xInLine(flow, 2), moreOrLessEquals(8 * unit, epsilon: 0.01));
+
+      // A link with no action makes no recognizer, so the run is the fast
+      // leaf, which takes the same stop.
+      await _pump(tester, '`a\tb` [link](u)');
+      final RenderObject fast = _textLeafHolding(tester, 'a\tb');
+      expect(fast, isA<RenderMarkdownParagraph>());
+      expect(_xInLine(fast, 2), moreOrLessEquals(8 * unit, epsilon: 0.01));
+      expect(debugRichParagraphsWithCodeTabs, 0);
+      // Mutation that fails this test: no pass in the flow text's single
+      // band (the tab draws one glyph).
+    });
+
+    for (final ({String label, String withTab, String withoutTab, bool keycap})
+        form
+        in <({String label, String withTab, String withoutTab, bool keycap})>[
+          (
+            label: 'a paragraph with a live link',
+            withTab: '`a\tb` [link](u)',
+            withoutTab: '`a b` [link](u)',
+            keycap: false,
           ),
-        );
+          (
+            label: 'a paragraph with a keycap',
+            withTab: '<kbd>K</kbd> `a\tb`',
+            withoutTab: '<kbd>K</kbd> `a b`',
+            keycap: true,
+          ),
+          (
+            label: 'a heading with a live link',
+            withTab: '# `a\tb` [l](u)',
+            withoutTab: '# `a b` [l](u)',
+            keycap: false,
+          ),
+          (
+            label: 'a table cell with a live link',
+            withTab: '| `a\tb` [l](u) |\n| --- |\n',
+            withoutTab: '| `a b` [l](u) |\n| --- |\n',
+            keycap: false,
+          ),
+        ]) {
+      testWidgets('${form.label} draws a tab with the flow text only', (
+        WidgetTester tester,
+      ) async {
+        debugResetRichParagraphsWithCodeTabs();
+        await _pump(tester, form.withTab, delegates: links);
         expect(tester.takeException(), isNull);
-        final RenderBox leaf = _leafHolding(tester, 'a\tb');
-        expect(leaf, isNot(isA<RenderMarkdownParagraph>()));
-        expect(leaf, isA<RenderParagraph>());
-        final RenderParagraph paragraph = leaf as RenderParagraph;
-        final String text = paragraph.text.toPlainText(
-          includeSemanticsLabels: false,
-        );
+        final RenderObject flow = _textLeafHolding(tester, 'a\tb');
+        expect(flow, isA<RenderMarkdownFlowText>());
+        final String text = _layoutText(flow);
         final int tab = text.indexOf('a\tb') + 1;
-        final List<TextBox> boxes = paragraph.getBoxesForSelection(
-          TextSelection(baseOffset: tab, extentOffset: tab + 1),
-        );
-        final TextStyle style = _styleAt(paragraph.text, tab);
-        final double glyph =
-            codeTabMetricsOf(style, paragraph.textScaler).tabAdvance +
-            (style.letterSpacing ?? 0);
-        expect(
-          boxes.first.right - boxes.first.left,
-          moreOrLessEquals(glyph, epsilon: 0.01),
-        );
-        // Mutation that fails this test: assert in the rich paragraph that
-        // its tables hold no tab offsets (the case fails in debug).
+        final double unit = _unitIn(flow, tab - 1);
+        final ({double unit, double halfCh, double tabAdvance}) m =
+            codeTabMetricsOf(
+              _styleAt(_spanOf(flow), tab - 1),
+              markdownTextLayoutOf(flow)!.textScaler,
+            );
+        final double x = _xInLine(flow, tab);
+        final double stop = nextCodeTabStop(x, unit, m.halfCh);
+        expect(stop % (8 * unit), moreOrLessEquals(0, epsilon: 0.01));
+        expect(_xInLine(flow, tab + 1), moreOrLessEquals(stop, epsilon: 0.01));
+        final int keycap = text.indexOf(markdownPlaceholderCharacter);
+        expect(keycap >= 0, form.keycap);
+        if (form.keycap) {
+          // The keycap is laid out before the pass measures: its placeholder
+          // is the keycap's width, which puts the tab past it.
+          final double width = tester
+              .getSize(
+                find
+                    .ancestor(
+                      of: find.text('K', findRichText: true),
+                      matching: find.byType(Container),
+                    )
+                    .first,
+              )
+              .width;
+          expect(width, greaterThan(0));
+          final ui.TextBox box = markdownTextLayoutOf(flow)!
+              .boxesForRange(keycap, keycap + 1)
+              .first;
+          expect(box.right - box.left, moreOrLessEquals(width, epsilon: 0.01));
+          expect(x, greaterThan(width));
+        }
+
+        await _pump(tester, form.withoutTab, delegates: links);
+        expect(tester.takeException(), isNull);
+        final RenderObject rich = _textLeafHolding(tester, 'a b');
+        expect(rich, isA<RenderParagraph>());
+        expect(rich, isNot(isA<RenderMarkdownFlowText>()));
+        expect(debugRichParagraphsWithCodeTabs, 0);
+        // Mutations that fail this test: build the run in the inline text
+        // state without inlineRunLeafOf (the rich paragraph's assertion
+        // fires); route every rich run to the flow text (the runs without a
+        // tab build a flow text); give the heading's run its own leaf choice
+        // (the heading case fails).
       });
     }
+
+    // An empty link with an action makes a tap recognizer and no control,
+    // so its run has neither an inline widget nor a control: only the
+    // recognizer keeps it off the fast leaf, whose render box takes no tap.
+    for (final ({String label, String data, MarkdownOptions options}) form
+        in <({String label, String data, MarkdownOptions options})>[
+          (
+            label: 'a paragraph',
+            data: '`a{}b` [](u)',
+            options: const MarkdownOptions(),
+          ),
+          (
+            label: 'a keycap',
+            data: 'xy <kbd>`a{}b` [](u)</kbd>',
+            options: const MarkdownOptions.github(),
+          ),
+          (
+            label: 'a custom abbreviation label',
+            data: 'xy <abbr title="t">`a{}b` [](u)</abbr>',
+            options: const MarkdownOptions(),
+          ),
+        ]) {
+      testWidgets('${form.label} whose run has only a tap recognizer draws a '
+          'tab with the flow text only', (WidgetTester tester) async {
+        final MarkdownBuilderDelegates delegates = MarkdownBuilderDelegates(
+          onTapLink: (String _, String? _) {},
+          abbrBuilder: (BuildContext _, AbbrInlineNode _, Widget child) =>
+              child,
+        );
+        debugResetRichParagraphsWithCodeTabs();
+        await _pump(
+          tester,
+          form.data.replaceAll('{}', '\t'),
+          options: form.options,
+          delegates: delegates,
+        );
+        expect(tester.takeException(), isNull);
+        final RenderObject flow = _textLeafHolding(tester, 'a\tb');
+        expect(flow, isA<RenderMarkdownFlowText>());
+        final RenderMarkdownFlowText box = flow as RenderMarkdownFlowText;
+        expect(box.tables.controls, isEmpty);
+        final int tab = _layoutText(box).indexOf('a\tb') + 1;
+        final double unit = _unitIn(box, tab - 1);
+        expect(_xInLine(box, tab - 1), moreOrLessEquals(0, epsilon: 0.01));
+        expect(
+          _xInLine(box, tab + 1),
+          moreOrLessEquals(8 * unit, epsilon: 0.01),
+        );
+
+        await _pump(
+          tester,
+          form.data.replaceAll('{}', ' '),
+          options: form.options,
+          delegates: delegates,
+        );
+        expect(tester.takeException(), isNull);
+        final RenderObject rich = _textLeafHolding(tester, 'a b');
+        expect(rich, isA<RenderParagraph>());
+        expect(rich, isNot(isA<RenderMarkdownFlowText>()));
+        expect(debugRichParagraphsWithCodeTabs, 0);
+        // Mutations that fail this test: route only runs with an inline
+        // widget or a control to the flow text (the paragraph's run mounts a
+        // rich paragraph with tab offsets and its assertion fires); count no
+        // recognizer for the keycap's run or the label's run (that run is a
+        // fast leaf whose render box takes no tap).
+      });
+    }
+
+    testWidgets('a rich paragraph given tab offsets fails its assertion', (
+      WidgetTester tester,
+    ) async {
+      await _pump(tester, '`a b` [](u)', delegates: links);
+      final RenderObject rich = _textLeafHolding(tester, 'a b');
+      expect(rich, isA<RenderParagraph>());
+      expect(rich, isNot(isA<RenderMarkdownParagraph>()));
+      expect(rich, isNot(isA<RenderMarkdownFlowText>()));
+      debugResetRichParagraphsWithCodeTabs();
+      final InlineRunTables tabs = InlineRunTables(
+        codeTabOffsets: Int32List.fromList(<int>[1]),
+      );
+      // The tables setter of the rich paragraph, which no public type
+      // declares.
+      expect(() => (rich as dynamic).tables = tabs, throwsAssertionError);
+      expect(debugRichParagraphsWithCodeTabs, 1);
+      expect(() => (rich as dynamic).tables = tabs, throwsAssertionError);
+      expect(debugRichParagraphsWithCodeTabs, 1);
+      // Mutations that fail this test: drop the assertion from the tables
+      // setter (nothing throws); count a paragraph each time it is given
+      // tab offsets (the count is 2).
+    });
+
+    testWidgets('a footnote inline group holding a tab is a flow text', (
+      WidgetTester tester,
+    ) async {
+      debugResetRichParagraphsWithCodeTabs();
+      await _pump(tester, 'Ref[^1]\n\n[^1]: - `a\tb`\n      - b\n');
+      expect(tester.takeException(), isNull);
+      final RenderObject flow = _textLeafHolding(tester, 'a\tb');
+      expect(flow, isA<RenderMarkdownFlowText>());
+      expect(
+        (flow as MarkdownTextLeaf).leafText,
+        'a\tb$markdownPlaceholderCharacter',
+      );
+      final double unit = _unitIn(flow, 0);
+      expect(_xInLine(flow, 2), moreOrLessEquals(8 * unit, epsilon: 0.01));
+      expect(debugRichParagraphsWithCodeTabs, 0);
+      // Mutation that fails this test: build the group's leaf outside
+      // inlineRunLeafOf (the rich paragraph's assertion fires).
+    });
+
+    // Under MarkdownOptions() a keycap keeps its text as written, so
+    // `` `a\tb` `` in it is no code span and `<code>` no preserve region:
+    // those inputs hold no tab that takes a stop and are not cases here.
+    String describe(MarkdownInlineNode n) => switch (n) {
+      CodeSpanNode() => 'code ${n.code}',
+      TextNode() => 'text ${n.text}',
+      RawHtmlInlineNode() => 'raw ${n.html}',
+      _ => '${n.runtimeType}',
+    };
+    for (final ({String data, List<String> keycap}) form
+        in <({String data, List<String> keycap})>[
+          (data: 'xy <kbd>`a\tb`</kbd>', keycap: <String>['code a\tb']),
+          (
+            data: 'xy <kbd><code>a\tb</code></kbd>',
+            keycap: <String>['raw <code>', 'text a\tb', 'raw </code>'],
+          ),
+        ]) {
+      final String data = form.data;
+      testWidgets(
+        'a keycap holding ${data.replaceAll('\t', r'\t')} takes the stop '
+        'from its own edge',
+        (WidgetTester tester) async {
+          const MarkdownOptions options = MarkdownOptions.github();
+          final ParagraphNode paragraph =
+              const MarkdownEngine().parse(data, options: options).blocks.single
+                  as ParagraphNode;
+          final KbdInlineNode kbd = paragraph.children
+              .whereType<KbdInlineNode>()
+              .single;
+          expect(kbd.children.map(describe), form.keycap);
+
+          debugResetRichParagraphsWithCodeTabs();
+          await _pump(tester, data, options: options);
+          expect(tester.takeException(), isNull);
+          final RenderObject leaf = _textLeafHolding(tester, 'a\tb');
+          expect(leaf, isA<RenderMarkdownParagraph>());
+          final RenderMarkdownParagraph p = leaf as RenderMarkdownParagraph;
+          expect(p.leafText, 'a\tb');
+          expect(p.tables.codeTabOffsets, Int32List.fromList(<int>[1]));
+          final double unit = _metricsAt(p, 0).unit;
+          // The keycap's starting content edge is its leaf's left edge,
+          // inside its padding, and it starts past the paragraph's edge by
+          // other than a multiple of the stop interval.
+          final RenderObject outer = _textLeafHolding(
+            tester,
+            'xy $markdownPlaceholderCharacter',
+          );
+          final double edge =
+              p.localToGlobal(Offset.zero).dx -
+              (outer as RenderBox).localToGlobal(Offset.zero).dx;
+          expect(edge, greaterThan(0));
+          expect(edge % (8 * unit), isNot(moreOrLessEquals(0, epsilon: 0.5)));
+          expect(_fromLineStart(p, 0), moreOrLessEquals(0, epsilon: 0.01));
+          expect(
+            _fromLineStart(p, 2),
+            moreOrLessEquals(8 * unit, epsilon: 0.01),
+          );
+          // A width change lays the keycap out again where it sits.
+          await _pump(tester, data, options: options, width: 500);
+          final RenderMarkdownParagraph again =
+              _textLeafHolding(tester, 'a\tb') as RenderMarkdownParagraph;
+          expect(
+            _fromLineStart(again, 2),
+            moreOrLessEquals(8 * unit, epsilon: 0.01),
+          );
+          expect(debugRichParagraphsWithCodeTabs, 0);
+          // Mutations that fail this test: build the keycap's leaf with no
+          // carrier (the tab draws one glyph); measure the stop from the
+          // paragraph's edge (it moves by the keycap's start).
+        },
+      );
+    }
+
+    testWidgets('a custom abbreviation label holding a tab takes the stop', (
+      WidgetTester tester,
+    ) async {
+      debugResetRichParagraphsWithCodeTabs();
+      await _pump(
+        tester,
+        'xy <abbr title="t">`a\tb`</abbr>',
+        delegates: MarkdownBuilderDelegates(
+          abbrBuilder: (BuildContext _, AbbrInlineNode _, Widget child) =>
+              child,
+        ),
+      );
+      expect(tester.takeException(), isNull);
+      final RenderObject leaf = _textLeafHolding(tester, 'a\tb');
+      expect(leaf, isA<RenderMarkdownParagraph>());
+      final RenderMarkdownParagraph p = leaf as RenderMarkdownParagraph;
+      final double unit = _metricsAt(p, 0).unit;
+      expect(_fromLineStart(p, 2), moreOrLessEquals(8 * unit, epsilon: 0.01));
+      expect(debugRichParagraphsWithCodeTabs, 0);
+      // Mutation that fails this test: build the label's leaf outside
+      // inlineRunLeafOf (the rich paragraph's assertion fires).
+    });
+
+    testWidgets(
+      'a selection and a find highlight on a flow text survive a width change',
+      (WidgetTester tester) async {
+        _mockClipboard();
+        const String data = 'word word `a\tq` [link](u)';
+        final FocusNode focus = FocusNode();
+        addTearDown(focus.dispose);
+        final MarkdownController controller = MarkdownController();
+        addTearDown(controller.dispose);
+        Future<void> pumpAt(double width) => _pump(
+          tester,
+          data,
+          width: width,
+          focus: focus,
+          controller: controller,
+          delegates: links,
+        );
+        await pumpAt(400);
+        final RenderObject flow = _textLeafHolding(tester, 'a\tq');
+        expect(flow, isA<RenderMarkdownFlowText>());
+        final RenderMarkdownFlowText box = flow as RenderMarkdownFlowText;
+        final int q = 'word word a\t'.length;
+        final double wide = _xInLine(box, q);
+
+        expect(await _selectAllCopy(tester, focus), 'word word a\tq link');
+        await pumpAt(170);
+        expect(identical(_textLeafHolding(tester, 'a\tq'), box), isTrue);
+        expect(_xInLine(box, q), isNot(moreOrLessEquals(wide)));
+        expect(await _copy(tester, focus), 'word word a\tq link');
+
+        // A drag over the paragraph, then the width changes back.
+        final Offset origin = box.localToGlobal(Offset.zero);
+        final TestGesture g = await tester.createGesture(
+          kind: PointerDeviceKind.mouse,
+        );
+        await g.down(origin + const Offset(1, 5));
+        await tester.pump();
+        await g.moveTo(
+          origin + Offset(box.size.width - 1, box.size.height - 2),
+        );
+        await tester.pump();
+        await g.up();
+        await tester.pump();
+        final String dragged = await _copy(tester, focus);
+        expect(dragged, contains('a\tq'));
+        await pumpAt(400);
+        expect(_xInLine(box, q), moreOrLessEquals(wide, epsilon: 0.01));
+        expect(await _copy(tester, focus), dragged);
+
+        final List<MarkdownTextMatch> found = controller.find('q');
+        expect(found, hasLength(1));
+        controller.setHighlights(found, current: found.first);
+        await tester.pump();
+        expect(box.hasHighlight, isTrue);
+        expect(box.debugFindFillAt(q), _current);
+        await pumpAt(170);
+        expect(box.hasHighlight, isTrue);
+        expect(box.debugFindFillAt(q), _current);
+        expect(box.debugFindFillAt(q - 2), isNull);
+        // Mutations that fail this test: tell the flow text's fragments to
+        // start afresh when its tabs are spaced again (the selection is
+        // lost); drop the stored highlight request on re-spacing (the
+        // highlight disappears).
+      },
+    );
+
+    testWidgets('the guide builds no flow text and spaces no tab', (
+      WidgetTester tester,
+    ) async {
+      final String manual = File('../../doc/API_MANUAL.md').readAsStringSync();
+      debugResetRichParagraphsWithCodeTabs();
+      final int before = debugCodeTabLayouts;
+      // Live links make the guide's linked runs rich runs; the tall view
+      // builds its first screens.
+      tester.view.physicalSize = const Size(800, 4000);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      await _pump(tester, manual, height: 4000, delegates: links);
+      expect(debugCodeTabLayouts - before, 0);
+      int fast = 0;
+      int rich = 0;
+      int flow = 0;
+      for (final RenderObject ro in tester.allRenderObjects) {
+        if (ro is RenderMarkdownParagraph) {
+          fast++;
+        } else if (ro is RenderMarkdownFlowText) {
+          flow++;
+        } else if (ro is RenderParagraph) {
+          rich++;
+        }
+      }
+      expect((fast: fast, rich: rich, flow: flow), _guideLeaves);
+      expect(debugRichParagraphsWithCodeTabs, 0);
+      // Mutation that fails this test: route a run with no tab to the flow
+      // text.
+    });
   });
 
   group('the carrier and the build gate', () {
@@ -1105,14 +1559,11 @@ void main() {
       // run flank it with two inserted marks, so the tab's layout offset is
       // three past its offset in the content text before them.
       await _pump(tester, 'Hello مرحبا <kbd>x</kbd> שלום `a\tb`');
-      final RenderParagraph leaf =
-          _leafHolding(tester, 'a\tb') as RenderParagraph;
-      final InlineRunTables tables =
-          (leaf as dynamic).tables as InlineRunTables;
-      final String layoutText = leaf.text.toPlainText(
-        includeSemanticsLabels: false,
-      );
-      final String contentText = (leaf as MarkdownTextLeaf).leafText;
+      final RenderObject leaf = _textLeafHolding(tester, 'a\tb');
+      expect(leaf, isA<RenderMarkdownFlowText>());
+      final InlineRunTables tables = (leaf as RenderMarkdownFlowText).tables;
+      final String layoutText = _layoutText(leaf);
+      final String contentText = leaf.leafText;
       expect(tables.insertedOffsets, isNotNull);
       expect(
         tables.codeTabOffsets,
