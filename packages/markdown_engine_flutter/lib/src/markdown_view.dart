@@ -20,6 +20,7 @@ import 'block_selection.dart';
 import 'controller.dart';
 import 'delegates.dart';
 import 'fast_text.dart';
+import 'omission_notice.dart';
 import 'render_options.dart';
 import 'row_repaint.dart';
 import 'sliver_markdown_document.dart';
@@ -243,8 +244,7 @@ final class _MarkdownViewPayload {
     this.canvasListenable,
     this.startBlockIndex = 0,
     this.endBlockIndex,
-    this.splitTopPadding = false,
-    this.splitBottomPadding = false,
+    required this.includeTopPadding,
     this.trailingBlockSpacing = false,
     this.isEmpty = false,
     required this.revision,
@@ -265,8 +265,13 @@ final class _MarkdownViewPayload {
   final ValueListenable<MarkdownStreamingCanvasPayload>? canvasListenable;
   final int startBlockIndex;
   final int? endBlockIndex;
-  final bool splitTopPadding;
-  final bool splitBottomPadding;
+
+  /// Whether a scrolling view's sliver for this payload draws [padding]'s
+  /// top: the first payload sliver does while the document draws a block.
+  /// No payload sliver draws the bottom, which the notice sliver after them
+  /// owns, and a non-scrolling view draws the whole padding around its
+  /// payload host itself.
+  final bool includeTopPadding;
   final bool trailingBlockSpacing;
   final bool isEmpty;
   final int revision;
@@ -327,6 +332,7 @@ final class _MarkdownViewState extends State<MarkdownView>
   bool _settledCanvasSupported = true;
   EdgeInsetsGeometry? _lastPayloadPadding;
   _MarkdownSelectionContainerDelegate? _selectionDelegate;
+  late final _DocumentNoticeSource _noticeSource;
   MarkdownBuilderDelegates? _cachedCanvasDelegatesRef;
   bool _cachedCanUseStreamingCanvasDelegates = false;
 
@@ -398,9 +404,26 @@ final class _MarkdownViewState extends State<MarkdownView>
     }
   }
 
+  /// Whether the view's document draws a block, the half of [_mountsContent]
+  /// that also decides whether the first payload sliver draws the top
+  /// padding.
+  bool get _documentDrawsBlock => documentHasVisibleBlock(
+    _document,
+    showFrontmatter: widget.showFrontmatter,
+  );
+
+  /// Whether the view mounts its content for [document]: while it draws a
+  /// block, or its rest is omitted and the document notice draws alone.
+  bool _mountsContent(MarkdownDocument document) =>
+      document.omittedRest != null ||
+      documentHasVisibleBlock(
+        document,
+        showFrontmatter: widget.showFrontmatter,
+      );
+
   MarkdownStreamingCanvasPayload _buildCanvasPayload({
     int startBlockIndex = 0,
-    bool includeTopPadding = true,
+    bool isTail = false,
     int settledPrefixCount = 0,
     required int revision,
   }) => MarkdownStreamingCanvasPayload(
@@ -411,7 +434,8 @@ final class _MarkdownViewState extends State<MarkdownView>
     renderOptions: widget.renderOptions,
     revision: revision,
     startBlockIndex: startBlockIndex,
-    includeTopPadding: includeTopPadding,
+    includeTopPadding: !isTail && _documentDrawsBlock,
+    includeBottomPadding: false,
     settledPrefixCount: settledPrefixCount,
   );
 
@@ -630,8 +654,7 @@ final class _MarkdownViewState extends State<MarkdownView>
     ValueListenable<MarkdownStreamingCanvasPayload>? canvasListenable,
     int startBlockIndex = 0,
     int? endBlockIndex,
-    bool splitTopPadding = false,
-    bool splitBottomPadding = false,
+    bool isTail = false,
     bool trailingBlockSpacing = false,
     bool isEmpty = false,
   }) {
@@ -655,8 +678,7 @@ final class _MarkdownViewState extends State<MarkdownView>
           : null,
       startBlockIndex: startBlockIndex,
       endBlockIndex: endBlockIndex,
-      splitTopPadding: splitTopPadding,
-      splitBottomPadding: splitBottomPadding,
+      includeTopPadding: !isTail && _documentDrawsBlock,
       trailingBlockSpacing: trailingBlockSpacing,
       isEmpty: isEmpty,
       revision: revision,
@@ -666,6 +688,7 @@ final class _MarkdownViewState extends State<MarkdownView>
   _MarkdownViewPayload _buildEmptyTailPayload() => _buildPayload(
     revision: ++_tailPayloadRevision,
     useStreamingCanvas: false,
+    isTail: true,
     isEmpty: true,
   );
 
@@ -704,6 +727,13 @@ final class _MarkdownViewState extends State<MarkdownView>
   }
 
   void _pushPayload({bool forceSliver = false}) {
+    _noticeSource.update(
+      document: _document,
+      theme: widget.theme,
+      delegates: widget.delegates,
+      showFrontmatter: widget.showFrontmatter,
+      padding: widget.padding,
+    );
     final StreamingMarkdownController? streamCtrl = widget.streamingController;
     if (streamCtrl == null) {
       _lastUsedStreamingCanvas = false;
@@ -819,7 +849,7 @@ final class _MarkdownViewState extends State<MarkdownView>
         final MarkdownStreamingCanvasPayload tailCanvasPayload =
             _buildCanvasPayload(
               startBlockIndex: settledCount,
-              includeTopPadding: false,
+              isTail: true,
               settledPrefixCount: 0,
               revision: ++_tailCanvasRevision,
             );
@@ -840,7 +870,6 @@ final class _MarkdownViewState extends State<MarkdownView>
             useStreamingCanvas: false,
             startBlockIndex: 0,
             endBlockIndex: settledCount,
-            splitTopPadding: true,
             trailingBlockSpacing: true,
           );
         }
@@ -855,7 +884,7 @@ final class _MarkdownViewState extends State<MarkdownView>
               useStreamingCanvas: true,
               canvasListenable: _tailCanvasNotifier,
               startBlockIndex: settledCount,
-              splitBottomPadding: true,
+              isTail: true,
             ),
           );
         }
@@ -905,7 +934,6 @@ final class _MarkdownViewState extends State<MarkdownView>
           useStreamingCanvas: false,
           startBlockIndex: 0,
           endBlockIndex: settledCount,
-          splitTopPadding: true,
           trailingBlockSpacing: true,
         );
       }
@@ -915,7 +943,7 @@ final class _MarkdownViewState extends State<MarkdownView>
             revision: ++_tailPayloadRevision,
             useStreamingCanvas: false,
             startBlockIndex: settledCount,
-            splitBottomPadding: true,
+            isTail: true,
           ),
         );
       }
@@ -1034,27 +1062,18 @@ final class _MarkdownViewState extends State<MarkdownView>
         )
       : _document.toPlainText();
 
-  static bool _hasVisibleBlocks(MarkdownDocument doc, bool showFrontmatter) {
-    final List<MarkdownBlockNode> blocks = doc.blocks;
-    if (blocks.isEmpty) {
-      return false;
-    }
-    if (showFrontmatter) {
-      return true;
-    }
-    for (int i = 0; i < blocks.length; i++) {
-      if (blocks[i] is! FrontmatterNode) {
-        return true;
-      }
-    }
-    return false;
-  }
-
   @override
   void initState() {
     super.initState();
     _attachControllers();
     _initializeDocument();
+    _noticeSource = _DocumentNoticeSource(
+      document: _document,
+      theme: widget.theme,
+      delegates: widget.delegates,
+      showFrontmatter: widget.showFrontmatter,
+      padding: widget.padding,
+    );
     final MarkdownReadingPlace? initialPlace = widget.initialPlace;
     if (initialPlace != null) {
       final MarkdownController? controller = widget.controller;
@@ -1114,7 +1133,7 @@ final class _MarkdownViewState extends State<MarkdownView>
         _tailCanvasNotifier = ValueNotifier<MarkdownStreamingCanvasPayload>(
           _buildCanvasPayload(
             startBlockIndex: settledCount,
-            includeTopPadding: false,
+            isTail: true,
             settledPrefixCount: 0,
             revision: ++_tailCanvasRevision,
           ),
@@ -1125,7 +1144,6 @@ final class _MarkdownViewState extends State<MarkdownView>
             useStreamingCanvas: false,
             startBlockIndex: 0,
             endBlockIndex: settledCount,
-            splitTopPadding: true,
             trailingBlockSpacing: true,
           ),
         );
@@ -1135,7 +1153,7 @@ final class _MarkdownViewState extends State<MarkdownView>
             useStreamingCanvas: true,
             canvasListenable: _tailCanvasNotifier,
             startBlockIndex: settledCount,
-            splitBottomPadding: true,
+            isTail: true,
           ),
         );
         _lastTailWasEmpty = false;
@@ -1146,7 +1164,6 @@ final class _MarkdownViewState extends State<MarkdownView>
             useStreamingCanvas: false,
             startBlockIndex: 0,
             endBlockIndex: settledCount,
-            splitTopPadding: true,
             trailingBlockSpacing: true,
           ),
         );
@@ -1155,7 +1172,7 @@ final class _MarkdownViewState extends State<MarkdownView>
             revision: ++_tailPayloadRevision,
             useStreamingCanvas: false,
             startBlockIndex: settledCount,
-            splitBottomPadding: true,
+            isTail: true,
           ),
         );
         _lastTailWasEmpty = false;
@@ -1384,7 +1401,7 @@ final class _MarkdownViewState extends State<MarkdownView>
       _syncFollowStreamEnd(wasActive: wasFollowActive);
       if (streamSwapped) {
         _streamEndFollower?.resetPin();
-        if (_hasVisibleBlocks(_document, widget.showFrontmatter)) {
+        if (_mountsContent(_document)) {
           _streamEndFollower?.scheduleFollow();
         }
       } else if (streamDocChanged ||
@@ -1412,6 +1429,7 @@ final class _MarkdownViewState extends State<MarkdownView>
     _tailPayloadNotifier?.dispose();
     _tailPayloadNotifier = null;
     _payloadNotifier.dispose();
+    _noticeSource.dispose();
     _streamActiveNotifier?.dispose();
     _streamActiveNotifier = null;
     _selectionDelegate?.dispose();
@@ -1598,11 +1616,10 @@ final class _MarkdownViewState extends State<MarkdownView>
     );
     if (!wasActive) {
       follower.resetPin();
-      if (_hasVisibleBlocks(_document, widget.showFrontmatter)) {
+      if (_mountsContent(_document)) {
         follower.scheduleFollow();
       }
-    } else if (attachedChanged &&
-        _hasVisibleBlocks(_document, widget.showFrontmatter)) {
+    } else if (attachedChanged && _mountsContent(_document)) {
       follower.scheduleFollow();
     }
   }
@@ -1612,7 +1629,7 @@ final class _MarkdownViewState extends State<MarkdownView>
     if (follower == null) {
       return;
     }
-    if (!_hasVisibleBlocks(_document, widget.showFrontmatter)) {
+    if (!_mountsContent(_document)) {
       follower.resetPin();
     } else {
       follower.scheduleFollow();
@@ -1675,8 +1692,7 @@ final class _MarkdownViewState extends State<MarkdownView>
 
     _syncStreamActiveNotifier();
     _syncControllerStreamingFlag();
-    if (!_hasMountedContent &&
-        _hasVisibleBlocks(latest, widget.showFrontmatter)) {
+    if (!_hasMountedContent && _mountsContent(latest)) {
       _hasMountedContent = true;
       setState(() {
         _cachedRootContent = null;
@@ -1727,6 +1743,19 @@ final class _MarkdownViewState extends State<MarkdownView>
             payloadListenable: _tailPayloadNotifier!,
             isTail: true,
           ),
+        ListenableBuilder(
+          listenable: _noticeSource,
+          builder: (BuildContext context, Widget? _) {
+            final _DocumentNoticeSource source = _noticeSource;
+            return SliverMarkdownOmissionNotice(
+              document: source.document,
+              theme: source.theme,
+              delegates: source.delegates,
+              showFrontmatter: source.showFrontmatter,
+              padding: source.padding,
+            );
+          },
+        ),
       ],
     );
     if (!widget.renderOptions.followStreamEnd) {
@@ -1738,13 +1767,42 @@ final class _MarkdownViewState extends State<MarkdownView>
     );
   }
 
+  /// The non-scrolling shell: the payload host and the document notice in
+  /// one column inside the view's padding, which this shell alone draws.
+  Widget _buildNonScrollingShell(
+    ValueListenable<bool>? streamActiveListenable,
+  ) => ListenableBuilder(
+    listenable: _noticeSource,
+    builder: (BuildContext context, Widget? payloadHost) {
+      final _DocumentNoticeSource source = _noticeSource;
+      return Padding(
+        padding: source.padding,
+        child: Column(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          mainAxisSize: MainAxisSize.min,
+          children: <Widget>[
+            _FillBoundedWidth(child: payloadHost!),
+            _FillBoundedWidth(
+              child: MarkdownOmissionNotice(
+                document: source.document,
+                theme: source.theme,
+                delegates: source.delegates,
+                showFrontmatter: source.showFrontmatter,
+              ),
+            ),
+          ],
+        ),
+      );
+    },
+    child: _NonScrollingPayloadHost(
+      payloadListenable: _payloadNotifier,
+      streamActiveListenable: streamActiveListenable,
+    ),
+  );
+
   @override
   Widget build(BuildContext context) {
-    final bool hasVisible = _hasVisibleBlocks(
-      _document,
-      widget.showFrontmatter,
-    );
-    if (hasVisible) {
+    if (_mountsContent(_document)) {
       _hasMountedContent = true;
     } else if (!_hasMountedContent || widget.streamingController == null) {
       _cachedRootContent = null;
@@ -1792,10 +1850,7 @@ final class _MarkdownViewState extends State<MarkdownView>
         : null;
     final Widget content;
     if (!widget.scrollable) {
-      content = _NonScrollingPayloadHost(
-        payloadListenable: _payloadNotifier,
-        streamActiveListenable: streamActiveListenable,
-      );
+      content = _buildNonScrollingShell(streamActiveListenable);
     } else {
       content = LayoutBuilder(
         builder: (BuildContext layoutContext, BoxConstraints constraints) {
@@ -1803,10 +1858,7 @@ final class _MarkdownViewState extends State<MarkdownView>
             return _buildScrollableShell();
           }
           _hadNonScrollingFallback = true;
-          return _NonScrollingPayloadHost(
-            payloadListenable: _payloadNotifier,
-            streamActiveListenable: streamActiveListenable,
-          );
+          return _buildNonScrollingShell(streamActiveListenable);
         },
       );
     }
@@ -2409,6 +2461,107 @@ final class _MarkdownSelectionContainerDelegate
   }
 }
 
+/// What the view's document notice is drawn from: the view's document and
+/// settings, notifying only when the notice draws differently, so a streamed
+/// append that keeps the facts rebuilds nothing.
+final class _DocumentNoticeSource extends ChangeNotifier {
+  _DocumentNoticeSource({
+    required this.document,
+    required this.theme,
+    required this.delegates,
+    required this.showFrontmatter,
+    required this.padding,
+  }) : _omitted = document.omittedRest != null,
+       _drawsBlock = documentHasVisibleBlock(
+         document,
+         showFrontmatter: showFrontmatter,
+       );
+
+  MarkdownDocument document;
+  MarkdownThemeData? theme;
+  MarkdownBuilderDelegates delegates;
+  bool showFrontmatter;
+  EdgeInsetsGeometry padding;
+  bool _omitted;
+  bool _drawsBlock;
+
+  void update({
+    required MarkdownDocument document,
+    required MarkdownThemeData? theme,
+    required MarkdownBuilderDelegates delegates,
+    required bool showFrontmatter,
+    required EdgeInsetsGeometry padding,
+  }) {
+    final bool omitted = document.omittedRest != null;
+    final bool drawsBlock = documentHasVisibleBlock(
+      document,
+      showFrontmatter: showFrontmatter,
+    );
+    // The frontmatter setting reaches the notice only through whether a
+    // block draws, so the second clause decides it; the padding is read by
+    // the non-scrolling shell and the notice sliver's bottom inset whether
+    // the rest is omitted or not.
+    final bool changed =
+        omitted != _omitted ||
+        (omitted && drawsBlock != _drawsBlock) ||
+        theme != this.theme ||
+        delegates != this.delegates ||
+        padding != this.padding;
+    this.document = document;
+    this.theme = theme;
+    this.delegates = delegates;
+    this.showFrontmatter = showFrontmatter;
+    this.padding = padding;
+    _omitted = omitted;
+    _drawsBlock = drawsBlock;
+    if (changed) {
+      notifyListeners();
+    }
+  }
+}
+
+/// Lays its child out at the full incoming width while that width is
+/// bounded, and at the child's own width while it is not, so a column of
+/// these fills a bounded width as a stretched column does and still lays out
+/// under a parent that gives unbounded width, where the streaming canvas
+/// takes its fallback width.
+final class _FillBoundedWidth extends SingleChildRenderObjectWidget {
+  const _FillBoundedWidth({required Widget super.child});
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderFillBoundedWidth();
+}
+
+final class _RenderFillBoundedWidth extends RenderProxyBox {
+  static BoxConstraints _childConstraints(BoxConstraints constraints) =>
+      constraints.hasBoundedWidth
+      ? constraints.tighten(width: constraints.maxWidth)
+      : constraints;
+
+  @override
+  Size computeDryLayout(covariant BoxConstraints constraints) {
+    final RenderBox? child = this.child;
+    if (child == null) {
+      return constraints.smallest;
+    }
+    return constraints.constrain(
+      child.getDryLayout(_childConstraints(constraints)),
+    );
+  }
+
+  @override
+  void performLayout() {
+    final RenderBox? child = this.child;
+    if (child == null) {
+      size = constraints.smallest;
+      return;
+    }
+    child.layout(_childConstraints(constraints), parentUsesSize: true);
+    size = constraints.constrain(child.size);
+  }
+}
+
 final class _SliverPayloadHost extends StatefulWidget {
   const _SliverPayloadHost({
     required this.payloadListenable,
@@ -2483,29 +2636,18 @@ final class _SliverPayloadHostState extends State<_SliverPayloadHost> {
         ),
       );
     }
+    // Every payload sliver takes the start and end insets; the bottom is the
+    // notice sliver's, after the payloads.
     EdgeInsetsGeometry? effectivePadding;
     if (p.padding != EdgeInsets.zero) {
-      if (p.splitTopPadding || p.splitBottomPadding) {
-        final EdgeInsets resolved = p.padding.resolve(
-          _environment.textDirection,
-        );
-        final EdgeInsets sliced = p.splitTopPadding
-            ? EdgeInsets.fromLTRB(
-                resolved.left,
-                resolved.top,
-                resolved.right,
-                0.0,
-              )
-            : EdgeInsets.fromLTRB(
-                resolved.left,
-                0.0,
-                resolved.right,
-                resolved.bottom,
-              );
-        effectivePadding = sliced == EdgeInsets.zero ? null : sliced;
-      } else {
-        effectivePadding = p.padding;
-      }
+      final EdgeInsets resolved = p.padding.resolve(_environment.textDirection);
+      final EdgeInsets sliced = EdgeInsets.fromLTRB(
+        resolved.left,
+        p.includeTopPadding ? resolved.top : 0.0,
+        resolved.right,
+        0.0,
+      );
+      effectivePadding = sliced == EdgeInsets.zero ? null : sliced;
     }
     return SliverMarkdownDocument(
       key: ValueKey<String>(
@@ -2761,11 +2903,14 @@ final class _NonScrollingPayloadHostState
   @override
   Widget build(BuildContext context) {
     final _MarkdownViewPayload p = widget.payloadListenable.value;
+    // The view's non-scrolling shell lays the padding out around this host
+    // and the document notice, so neither path here draws it.
     if (p.useStreamingCanvas && p.canvasListenable != null) {
       return MarkdownStreamingCanvasLeaf(
         listenable: p.canvasListenable!,
         ambientTheme: _ambientTheme,
         environment: _environment,
+        includePadding: false,
       );
     }
     final MarkdownThemeData resolvedTheme = p.theme ?? _ambientTheme;
@@ -3028,15 +3173,10 @@ final class _NonScrollingPayloadHostState
       }
     }
 
-    final Widget column = Column(
+    return Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       children: children,
     );
-
-    if (p.padding == EdgeInsets.zero) {
-      return column;
-    }
-    return Padding(padding: p.padding, child: column);
   }
 }

@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart'
@@ -167,7 +168,8 @@ double _contrast(Color a, Color b) {
 
 /// Mounts [source] in each view that draws block notices and calls [verify]
 /// after each: the scrolling and non-scrolling [MarkdownView], a
-/// [SliverMarkdownDocument] and [MarkdownView.streaming] fed in chunks.
+/// [SliverMarkdownDocument] with a [SliverMarkdownOmissionNotice] after it,
+/// and [MarkdownView.streaming] fed in chunks.
 Future<void> _pumpAcrossAllViews(
   WidgetTester tester,
   String source, {
@@ -218,15 +220,20 @@ Future<void> _pumpAcrossAllViews(
       ),
     ),
   );
+  final MarkdownDocument parsed = const MarkdownEngine().parse(
+    source,
+    options: options,
+  );
   await mount(
     'SliverMarkdownDocument',
     CustomScrollView(
       slivers: <Widget>[
         SliverMarkdownDocument(
-          document: const MarkdownEngine().parse(source, options: options),
+          document: parsed,
           renderOptions: renderOptions,
           delegates: delegates,
         ),
+        SliverMarkdownOmissionNotice(document: parsed, delegates: delegates),
       ],
     ),
   );
@@ -265,6 +272,217 @@ Future<void> _pumpAcrossAllViews(
   await tester.pumpAndSettle();
   expect(tester.takeException(), isNull, reason: label);
   await verify(label);
+}
+
+const String _documentNotice = '… the rest of the document is omitted';
+
+const EdgeInsets _noticePadding = EdgeInsets.all(24.0);
+
+MarkdownOptions _cutAfter(int maxBlocks) =>
+    MarkdownOptions(budgets: MarkdownBudgets(maxBlocks: maxBlocks));
+
+/// The streaming mode of the one mounted streamed view, read from the slivers
+/// and leaves it builds.
+String _streamMode() {
+  bool has(String key) => find
+      .byKey(ValueKey<String>(key), skipOffstage: false)
+      .evaluate()
+      .isNotEmpty;
+  if (has('markdown-streaming-tail-canvas-sliver')) {
+    return 'hybridCanvasTail';
+  }
+  if (has('markdown-tail-widget-sliver')) {
+    return 'hybridWidgetTail';
+  }
+  if (find
+      .byType(MarkdownStreamingCanvasLeaf, skipOffstage: false)
+      .evaluate()
+      .isNotEmpty) {
+    return 'canvasFull';
+  }
+  return 'widgetFull';
+}
+
+/// The disabled selection container a notice reading [text] draws in, as
+/// wide as the content.
+Finder _noticeBox(String text) => find.ancestor(
+  of: _text(text),
+  matching: find.byWidgetPredicate(
+    (Widget w) => w is SelectionContainer && w.delegate == null,
+  ),
+);
+
+/// Mounts [view] at the top of the page, as tall as it lays itself out.
+Future<void> _mountNoticeView(WidgetTester tester, Widget view) async {
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: MarkdownTheme(
+          data: _theme,
+          child: Align(alignment: Alignment.topCenter, child: view),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  expect(tester.takeException(), isNull);
+}
+
+/// Mounts [source] with [_noticePadding] in every view shape that draws the
+/// document notice, each as tall as its content: [MarkdownView] scrolling
+/// and not, a host's [SliverMarkdownDocument] with a
+/// [SliverMarkdownOmissionNotice] after it, and [MarkdownView.streaming]
+/// scrolling and not, fed one line at a time. A streamed view shows the
+/// notice exactly while the published document has its rest omitted, and
+/// [verify] runs for every such document and once the stream finishes, with
+/// the streaming mode it is drawn in.
+Future<void> _pumpDocumentNoticeViews(
+  WidgetTester tester,
+  String source, {
+  required MarkdownOptions options,
+  bool showFrontmatter = true,
+  MarkdownBuilderDelegates delegates = const MarkdownBuilderDelegates(),
+  String noticeText = _documentNotice,
+  required Future<void> Function(
+    String view,
+    MarkdownDocument shown,
+    String mode,
+  )
+  verify,
+}) async {
+  await tester.binding.setSurfaceSize(const Size(800, 1600));
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+  final MarkdownDocument parsed = const MarkdownEngine().parse(
+    source,
+    options: options,
+  );
+  for (final bool scrollable in <bool>[true, false]) {
+    final String label = 'MarkdownView(scrollable: $scrollable)';
+    await _mountNoticeView(
+      tester,
+      MarkdownView(
+        source,
+        key: ValueKey<String>(label),
+        options: options,
+        delegates: delegates,
+        showFrontmatter: showFrontmatter,
+        padding: _noticePadding,
+        scrollable: scrollable,
+        shrinkWrap: true,
+      ),
+    );
+    await verify(label, parsed, 'widgetFull');
+  }
+  const String host = 'SliverMarkdownDocument';
+  await _mountNoticeView(
+    tester,
+    CustomScrollView(
+      key: const ValueKey<String>(host),
+      shrinkWrap: true,
+      slivers: <Widget>[
+        SliverMarkdownDocument(
+          document: parsed,
+          delegates: delegates,
+          showFrontmatter: showFrontmatter,
+          padding: EdgeInsets.fromLTRB(
+            _noticePadding.left,
+            _noticePadding.top,
+            _noticePadding.right,
+            0.0,
+          ),
+        ),
+        SliverMarkdownOmissionNotice(
+          document: parsed,
+          delegates: delegates,
+          showFrontmatter: showFrontmatter,
+          padding: _noticePadding,
+        ),
+      ],
+    ),
+  );
+  await verify(host, parsed, 'widgetFull');
+
+  final List<String> lines = <String>[
+    for (final Match m in RegExp(r'[^\n]*\n|[^\n]+$').allMatches(source)) m[0]!,
+  ];
+  for (final bool scrollable in <bool>[true, false]) {
+    final String label = 'MarkdownView.streaming(scrollable: $scrollable)';
+    final StreamingMarkdownController stream = StreamingMarkdownController(
+      options: options,
+    );
+    addTearDown(stream.dispose);
+    await _mountNoticeView(
+      tester,
+      MarkdownView.streaming(
+        key: ValueKey<String>(label),
+        controller: stream,
+        delegates: delegates,
+        showFrontmatter: showFrontmatter,
+        padding: _noticePadding,
+        scrollable: scrollable,
+        shrinkWrap: true,
+      ),
+    );
+    for (final String line in lines) {
+      stream.append(line);
+      await tester.pump();
+      expect(tester.takeException(), isNull, reason: label);
+      final MarkdownDocument shown = stream.currentDocument;
+      final bool cut = shown.omittedRest != null;
+      expect(
+        _text(noticeText),
+        cut ? findsOneWidget : findsNothing,
+        reason: '$label after ${_escaped(line)}',
+      );
+      if (cut) {
+        await verify('$label, streaming', shown, _streamMode());
+      }
+    }
+    stream.finish();
+    await tester.pumpAndSettle();
+    expect(stream.currentDocument.omittedRest, isNotNull, reason: label);
+    await verify('$label, finished', stream.currentDocument, _streamMode());
+  }
+}
+
+/// [line] with its line feed written as `\\n`.
+String _escaped(String line) => line.replaceAll('\n', r'\n');
+
+/// Expects the notice reading [noticeText] inset by [_noticePadding] at the
+/// start, the end and the bottom of the one view on the page, and below the
+/// last block [shown] draws by the theme's block spacing, or at the top
+/// padding when it draws none.
+void _expectDocumentNoticePlacement(
+  WidgetTester tester,
+  String label,
+  MarkdownDocument shown, {
+  bool showFrontmatter = true,
+  String noticeText = _documentNotice,
+}) {
+  final Finder views = find.byWidgetPredicate(
+    (Widget w) => w is MarkdownView || w is CustomScrollView,
+  );
+  final Rect view = tester.getRect(views.first);
+  final Rect notice = tester.getRect(_noticeBox(noticeText));
+  expect(notice.left - view.left, _noticePadding.left, reason: label);
+  expect(view.right - notice.right, _noticePadding.right, reason: label);
+  expect(view.bottom - notice.bottom, _noticePadding.bottom, reason: label);
+  final List<MarkdownBlockNode> drawn = SliverMarkdownDocument.visibleBlocksFor(
+    shown,
+    showFrontmatter: showFrontmatter,
+  );
+  if (drawn.isEmpty) {
+    expect(notice.top - view.top, _noticePadding.top, reason: label);
+    return;
+  }
+  final Finder lastBlock = find.byKey(
+    ValueKey<String>(drawn.last.blockId),
+    skipOffstage: false,
+  );
+  final double contentBottom = lastBlock.evaluate().isNotEmpty
+      ? tester.getRect(lastBlock.first).bottom
+      : tester.getRect(find.byType(MarkdownStreamingCanvasLeaf).last).bottom;
+  expect(notice.top - contentBottom, _theme.blockSpacing, reason: label);
 }
 
 Widget _customCard(BuildContext context, FrontmatterNode node) =>
@@ -2050,6 +2268,582 @@ void main() {
         expect(find.text(_restNotice), findsOneWidget);
       });
     }
+  });
+
+  group('document notice', () {
+    // Mutation: drop the space above the document notice always (every case
+    // red: the notice sits on the last block).
+    for (final (String name, String source, int maxBlocks, Set<String> modes)
+        in <(String, String, int, Set<String>)>[
+          (
+            'after a footnote section',
+            'a[^1]\n\n[^1]: n\n\nb\n\nc\n',
+            3,
+            <String>{'widgetFull', 'hybridWidgetTail'},
+          ),
+          (
+            'after prose on the canvas',
+            'a\n\nb\n\nc\n',
+            2,
+            <String>{'canvasFull'},
+          ),
+          (
+            'after a canvas tail below a settled alert',
+            '> [!NOTE]\n> x\n\na\n\nb\n\nc\n',
+            3,
+            <String>{'hybridCanvasTail'},
+          ),
+        ]) {
+      testWidgets('one notice $name: a block spacing below the last block, '
+          'inset by the padding, the bottom padding below it once, in every '
+          'view shape and streaming mode', (WidgetTester tester) async {
+        final MarkdownOptions options = _cutAfter(maxBlocks);
+        final MarkdownDocument parsed = const MarkdownEngine().parse(
+          source,
+          options: options,
+        );
+        expect(parsed.omittedRest, isNotNull);
+        if (name.contains('footnote')) {
+          expect(parsed.blocks.last, isA<FootnoteSectionNode>());
+        }
+        final Set<String> streamedModes = <String>{};
+        await _pumpDocumentNoticeViews(
+          tester,
+          source,
+          options: options,
+          verify: (String view, MarkdownDocument shown, String mode) async {
+            if (view.contains('streaming(scrollable: true)')) {
+              streamedModes.add(mode);
+            }
+            _expectDocumentNoticePlacement(tester, '$view, $mode', shown);
+          },
+        );
+        expect(streamedModes, containsAll(modes));
+      });
+    }
+
+    // Mutation: mount the view on visible blocks alone (nothing shows, red).
+    for (final (String name, String source, int maxBlocks, bool frontmatter)
+        in <(String, String, int, bool)>[
+          ('maxBlocks 0', '# H\n\ntext\n', 0, true),
+          ('a hidden frontmatter', '---\na: 1\n---\n\ntext\n', 1, false),
+        ]) {
+      testWidgets('with no block drawn ($name) the notice alone sits at the '
+          'top padding, inset by the padding, the bottom padding below it '
+          'once, in every view shape and streaming mode', (
+        WidgetTester tester,
+      ) async {
+        final MarkdownOptions options = _cutAfter(maxBlocks);
+        final MarkdownDocument parsed = const MarkdownEngine().parse(
+          source,
+          options: options,
+        );
+        expect(parsed.omittedRest, isNotNull);
+        expect(
+          SliverMarkdownDocument.visibleBlocksFor(
+            parsed,
+            showFrontmatter: frontmatter,
+          ),
+          isEmpty,
+        );
+        final Set<String> streamedModes = <String>{};
+        await _pumpDocumentNoticeViews(
+          tester,
+          source,
+          options: options,
+          showFrontmatter: frontmatter,
+          verify: (String view, MarkdownDocument shown, String mode) async {
+            if (view.contains('streaming(scrollable: true)')) {
+              streamedModes.add(mode);
+            }
+            _expectDocumentNoticePlacement(
+              tester,
+              '$view, $mode',
+              shown,
+              showFrontmatter: frontmatter,
+            );
+          },
+        );
+        expect(
+          streamedModes,
+          contains(frontmatter ? 'widgetFull' : 'canvasFull'),
+        );
+
+        for (final bool scrollable in <bool>[true, false]) {
+          await _mountNoticeView(
+            tester,
+            MarkdownView(
+              '',
+              key: ValueKey<bool>(scrollable),
+              options: options,
+              padding: _noticePadding,
+              scrollable: scrollable,
+              shrinkWrap: true,
+            ),
+          );
+          expect(_text(_documentNotice), findsNothing);
+          expect(tester.getSize(find.byType(MarkdownView)), Size.zero);
+        }
+      });
+    }
+
+    // Mutation: read the canvas payload's bottom flag only where a laid-out
+    // block ends the height (the height holds the bottom padding, red).
+    testWidgets('a full canvas with no block drawn adds no bottom padding '
+        'beside the notice', (WidgetTester tester) async {
+      final StreamingMarkdownController stream = StreamingMarkdownController(
+        options: _cutAfter(1),
+      );
+      addTearDown(stream.dispose);
+      await _mountNoticeView(
+        tester,
+        MarkdownView.streaming(
+          controller: stream,
+          showFrontmatter: false,
+          padding: _noticePadding,
+          shrinkWrap: true,
+        ),
+      );
+      stream.append('---\na: 1\n---\n\ntext\n');
+      await tester.pump();
+      expect(stream.currentDocument.omittedRest, isNotNull);
+      expect(_streamMode(), 'canvasFull');
+      expect(
+        tester.getSize(find.byType(MarkdownStreamingCanvasLeaf)).height,
+        0.0,
+      );
+      final Rect view = tester.getRect(find.byType(MarkdownView));
+      final Rect notice = tester.getRect(_noticeBox(_documentNotice));
+      expect(notice.top - view.top, _noticePadding.top);
+      expect(view.bottom - notice.bottom, _noticePadding.bottom);
+    });
+
+    // Mutation: leave the padding out of what redraws the view's notice (the
+    // notice keeps no inset, and a non-scrolling view's content keeps no
+    // padding, red).
+    testWidgets('a padding change on a mounted view moves the notice and the '
+        'content, scrolling and not', (WidgetTester tester) async {
+      const String source = 'a\n\nb\n\nc\n';
+      final MarkdownOptions options = _cutAfter(2);
+      final MarkdownDocument parsed = const MarkdownEngine().parse(
+        source,
+        options: options,
+      );
+      for (final bool scrollable in <bool>[true, false]) {
+        final String label = 'scrollable: $scrollable';
+        for (final EdgeInsets padding in <EdgeInsets>[
+          EdgeInsets.zero,
+          _noticePadding,
+        ]) {
+          await _mountNoticeView(
+            tester,
+            MarkdownView(
+              source,
+              key: ValueKey<bool>(scrollable),
+              options: options,
+              padding: padding,
+              scrollable: scrollable,
+              shrinkWrap: true,
+            ),
+          );
+        }
+        _expectDocumentNoticePlacement(tester, label, parsed);
+        final Rect view = tester.getRect(find.byType(MarkdownView));
+        final Rect first = tester.getRect(
+          find.byKey(ValueKey<String>(parsed.blocks.first.blockId)),
+        );
+        expect(first.top - view.top, _noticePadding.top, reason: label);
+        expect(first.left - view.left, _noticePadding.left, reason: label);
+      }
+    });
+
+    // Mutation: leave out of what redraws the view's notice whether the
+    // document draws a block while its rest stays omitted (the notice keeps
+    // the old space above it, red).
+    testWidgets('an edit that starts or ends drawing a block while the rest '
+        'stays omitted moves the notice, scrolling and not', (
+      WidgetTester tester,
+    ) async {
+      const String hidden = '---\na: 1\n---\n\ntext\n';
+      const String prose = 'x\n\ny\n';
+      final MarkdownOptions options = _cutAfter(1);
+      for (final bool scrollable in <bool>[true, false]) {
+        for (final List<String> sources in <List<String>>[
+          <String>[hidden, prose],
+          <String>[prose, hidden],
+        ]) {
+          final MarkdownController controller = MarkdownController();
+          addTearDown(controller.dispose);
+          for (final String source in sources) {
+            final String label =
+                'scrollable: $scrollable, ${sources.map(_escaped)} at '
+                '${_escaped(source)}';
+            await _mountNoticeView(
+              tester,
+              MarkdownView(
+                source,
+                key: ValueKey<String>('$scrollable ${sources.first}'),
+                controller: controller,
+                options: options,
+                showFrontmatter: false,
+                padding: _noticePadding,
+                scrollable: scrollable,
+                shrinkWrap: true,
+              ),
+            );
+            final MarkdownDocument shown = controller.document;
+            expect(shown.omittedRest, isNotNull, reason: label);
+            _expectDocumentNoticePlacement(
+              tester,
+              label,
+              shown,
+              showFrontmatter: false,
+            );
+          }
+        }
+      }
+    });
+
+    // Mutation: leave out of what redraws the view's notice whether the
+    // document draws a block while its rest stays omitted (the notice keeps
+    // the old space above it when the frontmatter shows or hides, red).
+    testWidgets('showing or hiding the only kept block, a frontmatter, moves '
+        'the notice, scrolling and not', (WidgetTester tester) async {
+      const String source = '---\na: 1\n---\n\ntext\n';
+      final MarkdownOptions options = _cutAfter(1);
+      final MarkdownDocument parsed = const MarkdownEngine().parse(
+        source,
+        options: options,
+      );
+      expect(parsed.omittedRest, isNotNull);
+      for (final bool scrollable in <bool>[true, false]) {
+        for (final bool showFrontmatter in <bool>[true, false, true]) {
+          final String label =
+              'scrollable: $scrollable, showFrontmatter: $showFrontmatter';
+          await _mountNoticeView(
+            tester,
+            MarkdownView(
+              source,
+              key: ValueKey<bool>(scrollable),
+              options: options,
+              showFrontmatter: showFrontmatter,
+              padding: _noticePadding,
+              scrollable: scrollable,
+              shrinkWrap: true,
+            ),
+          );
+          _expectDocumentNoticePlacement(
+            tester,
+            label,
+            parsed,
+            showFrontmatter: showFrontmatter,
+          );
+        }
+      }
+    });
+
+    // Mutation: leave the theme out of what redraws the view's notice (the
+    // notice keeps the first theme's colour, red).
+    testWidgets('a theme change restyles the notice, scrolling and not', (
+      WidgetTester tester,
+    ) async {
+      const String source = 'a\n\nb\n\nc\n';
+      const MarkdownThemeData dark = MarkdownThemeData.dark();
+      expect(dark.muted, isNot(_theme.muted));
+      for (final bool scrollable in <bool>[true, false]) {
+        for (final MarkdownThemeData theme in <MarkdownThemeData>[
+          _theme,
+          dark,
+        ]) {
+          await _mountNoticeView(
+            tester,
+            MarkdownView(
+              source,
+              key: ValueKey<bool>(scrollable),
+              options: _cutAfter(2),
+              theme: theme,
+              padding: _noticePadding,
+              scrollable: scrollable,
+              shrinkWrap: true,
+            ),
+          );
+          expect(
+            tester.widget<Text>(_text(_documentNotice)).style?.color,
+            theme.muted,
+            reason: 'scrollable: $scrollable, ${theme.muted}',
+          );
+        }
+      }
+    });
+
+    // Mutation: stretch the non-scrolling shell's column under any width
+    // (the column forces an infinite width on the canvas, red).
+    testWidgets('a non-scrolling streamed view on the canvas lays out inside '
+        'a parent of unbounded width, its notice below the canvas', (
+      WidgetTester tester,
+    ) async {
+      final StreamingMarkdownController stream = StreamingMarkdownController(
+        options: _cutAfter(2),
+      );
+      addTearDown(stream.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MarkdownTheme(
+              data: _theme,
+              child: SingleChildScrollView(
+                scrollDirection: Axis.horizontal,
+                child: MarkdownView.streaming(
+                  controller: stream,
+                  padding: _noticePadding,
+                  scrollable: false,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      stream.append('a\n\nb\n\nc\n');
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(stream.currentDocument.omittedRest, isNotNull);
+      expect(_streamMode(), 'canvasFull');
+      final Rect view = tester.getRect(find.byType(MarkdownView));
+      final Rect canvas = tester.getRect(
+        find.byType(MarkdownStreamingCanvasLeaf),
+      );
+      final Rect notice = tester.getRect(_noticeBox(_documentNotice));
+      expect(canvas.width, greaterThan(0.0));
+      expect(canvas.left - view.left, _noticePadding.left);
+      expect(canvas.top - view.top, _noticePadding.top);
+      expect(notice.left - view.left, _noticePadding.left);
+      expect(notice.top - canvas.bottom, _theme.blockSpacing);
+      expect(view.bottom - notice.bottom, _noticePadding.bottom);
+    });
+
+    // Mutation: lay the payload slivers out inside one group sliver while the
+    // document's rest is omitted, so the slivers change type when the fact
+    // toggles (the disclosure closes and the selection is lost, red).
+    testWidgets('a streamed edit that sets or clears the omitted rest keeps an '
+        'open disclosure open and the selection', (WidgetTester tester) async {
+      _mockClipboard();
+      await tester.binding.setSurfaceSize(const Size(800, 1200));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      final StreamingMarkdownController stream = StreamingMarkdownController(
+        options: _cutAfter(5),
+      );
+      addTearDown(stream.dispose);
+      const String kept =
+          '<details>\n<summary>Summary</summary>\n\nInside text\n\n'
+          '</details>\n\nFirst paragraph\n';
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MarkdownTheme(
+              data: _theme,
+              child: MarkdownView.streaming(
+                controller: stream,
+                focusNode: focus,
+              ),
+            ),
+          ),
+        ),
+      );
+      stream.append(kept);
+      await tester.pumpAndSettle();
+      expect(stream.currentDocument.omittedRest, isNull);
+      await tester.tap(_text('Summary'));
+      await tester.pumpAndSettle();
+      expect(_text('Inside text'), findsOneWidget);
+      final Rect inside = _leafRect(tester, 'Inside text');
+      final String selected = await _dragCopy(
+        tester,
+        focus,
+        inside.centerLeft + const Offset(1, 0),
+        inside.centerRight - const Offset(1, 0),
+      );
+      expect(selected, contains('Inside'));
+      const String cut = '$kept\nSecond\n\nThird\n\nFourth\n';
+      for (final (String step, void Function() edit, bool omitted)
+          in <(String, void Function(), bool)>[
+            (
+              'append past the limit',
+              () => stream.append(cut.substring(kept.length)),
+              true,
+            ),
+            (
+              'replace with the kept text',
+              () => stream.replaceText(kept),
+              false,
+            ),
+            ('replace with the cut text', () => stream.replaceText(cut), true),
+          ]) {
+        edit();
+        await tester.pumpAndSettle();
+        expect(
+          stream.currentDocument.omittedRest != null,
+          omitted,
+          reason: step,
+        );
+        expect(
+          _text(_documentNotice),
+          omitted ? findsOneWidget : findsNothing,
+          reason: step,
+        );
+        expect(_text('Inside text'), findsOneWidget, reason: step);
+        expect(await _copy(tester, focus), selected, reason: step);
+      }
+    });
+
+    // Pins the end state: the range and the reading place come from the
+    // blocks the view registers, which the notice never joins, so a notice
+    // child added to the document sliver after its last block leaves both
+    // unchanged.
+    testWidgets('the visible range and the reading place at the end name the '
+        'last block', (WidgetTester tester) async {
+      await tester.binding.setSurfaceSize(const Size(800, 600));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      final ScrollController scroll = ScrollController();
+      addTearDown(scroll.dispose);
+      ValueListenable<MarkdownBlockRange>? range;
+      final String tall = List<String>.filled(60, 'line').join('  \n');
+      final String source =
+          '${<String>[for (int k = 0; k < 8; k++) 'para $k'].join('\n\n')}'
+          '\n\n$tall\n\nafter\n';
+      final MarkdownOptions options = _cutAfter(9);
+      final MarkdownDocument parsed = const MarkdownEngine().parse(
+        source,
+        options: options,
+      );
+      expect(parsed.omittedRest, isNotNull);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: MarkdownTheme(
+              data: _theme,
+              child: MarkdownView(
+                source,
+                options: options,
+                controller: controller,
+                scrollController: scroll,
+                delegates: MarkdownBuilderDelegates(
+                  omissionBuilder:
+                      (BuildContext context, MarkdownOmission omission) {
+                        range = MarkdownBlockVisibility.maybeOf(context);
+                        return Text('cut ${omission.kind.name}');
+                      },
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pumpAndSettle();
+      scroll.jumpTo(scroll.position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(_text('cut documentRest'), findsOneWidget);
+      final int last = parsed.blocks.length - 1;
+      expect(range, isNotNull);
+      expect(range!.value.endBlockIndex, last + 1);
+      expect(range!.value.startBlockIndex, last);
+      expect(controller.readingPlace.blockIndex, last);
+      expect(controller.readingPlace.blockId, parsed.blocks[last].blockId);
+    });
+
+    // Mutation: draw the notice whatever the document's rest (the uncut
+    // document shows it, red).
+    testWidgets('the two notice widgets draw the document notice after a '
+        'host\'s document and nothing while the rest is kept', (
+      WidgetTester tester,
+    ) async {
+      await tester.binding.setSurfaceSize(const Size(800, 1200));
+      addTearDown(() => tester.binding.setSurfaceSize(null));
+      for (final (String source, bool omitted) in <(String, bool)>[
+        ('a\n\nb\n\nc\n', true),
+        ('a\n\nb\n', false),
+      ]) {
+        final MarkdownDocument doc = const MarkdownEngine().parse(
+          source,
+          options: _cutAfter(2),
+        );
+        expect(doc.omittedRest != null, omitted);
+        for (final bool sliver in <bool>[true, false]) {
+          final String label = '${_escaped(source)}, sliver: $sliver';
+          await _mountNoticeView(
+            tester,
+            CustomScrollView(
+              key: ValueKey<String>(label),
+              shrinkWrap: true,
+              slivers: <Widget>[
+                SliverMarkdownDocument(document: doc),
+                if (sliver)
+                  SliverMarkdownOmissionNotice(document: doc)
+                else
+                  SliverToBoxAdapter(
+                    child: MarkdownOmissionNotice(document: doc),
+                  ),
+              ],
+            ),
+          );
+          final Rect host = tester.getRect(find.byKey(ValueKey<String>(label)));
+          final Rect last = tester.getRect(
+            find.byKey(ValueKey<String>(doc.blocks.last.blockId)).first,
+          );
+          if (!omitted) {
+            expect(_text(_documentNotice), findsNothing, reason: label);
+            expect(host.bottom, last.bottom, reason: label);
+            continue;
+          }
+          final Rect notice = tester.getRect(_noticeBox(_documentNotice));
+          expect(notice.top - last.bottom, _theme.blockSpacing, reason: label);
+          expect(notice.left, host.left, reason: label);
+          expect(notice.right, host.right, reason: label);
+          expect(host.bottom, notice.bottom, reason: label);
+        }
+      }
+    });
+
+    // Mutation: build the document notice's render context without the
+    // host's delegates (the default text draws, red).
+    testWidgets('omissionBuilder draws the document notice too, inside a '
+        'disabled selection container', (WidgetTester tester) async {
+      final List<MarkdownOmission> seen = <MarkdownOmission>[];
+      final MarkdownBuilderDelegates delegates = MarkdownBuilderDelegates(
+        omissionBuilder: (BuildContext context, MarkdownOmission omission) {
+          seen.add(omission);
+          return Text('cut ${omission.kind.name}');
+        },
+      );
+      await _pumpDocumentNoticeViews(
+        tester,
+        'a\n\nb\n\nc\n',
+        options: _cutAfter(2),
+        delegates: delegates,
+        noticeText: 'cut documentRest',
+        verify: (String view, MarkdownDocument shown, String mode) async {
+          expect(
+            find.textContaining('…', skipOffstage: false),
+            findsNothing,
+            reason: view,
+          );
+          expect(_noticeBox('cut documentRest'), findsOneWidget, reason: view);
+          _expectDocumentNoticePlacement(
+            tester,
+            '$view, $mode',
+            shown,
+            noticeText: 'cut documentRest',
+          );
+        },
+      );
+      expect(seen, isNotEmpty);
+      expect(seen.toSet(), <MarkdownOmission>{
+        const MarkdownOmission(kind: MarkdownOmissionKind.documentRest),
+      });
+    });
   });
 
   test('the default notice colour contrasts with the page in both themes', () {

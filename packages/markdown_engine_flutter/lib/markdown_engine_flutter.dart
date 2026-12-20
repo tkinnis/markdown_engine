@@ -97,6 +97,8 @@ export 'src/fast_text.dart'
 export 'src/find_highlight.dart' show markdownTextOnFill;
 export 'src/image_sizing.dart' show markdownImageFit, sizeMarkdownImage;
 export 'src/markdown_view.dart' show MarkdownView;
+export 'src/omission_notice.dart'
+    show MarkdownOmissionNotice, SliverMarkdownOmissionNotice;
 export 'src/render_options.dart'
     show MarkdownHeadingSemantics, MarkdownRenderOptions;
 export 'src/sliver_markdown_document.dart'

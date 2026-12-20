@@ -1621,7 +1621,9 @@ $tail
                 find.byType(SliverMarkdownDocument),
               )
               .padding,
-          const EdgeInsets.fromLTRB(16.0, 24.0, 16.0, 16.0),
+          // The bottom padding is drawn by the document notice sliver after
+          // the payload slivers.
+          const EdgeInsets.fromLTRB(16.0, 24.0, 16.0, 0.0),
         );
         expect(tester.takeException(), isNull);
 

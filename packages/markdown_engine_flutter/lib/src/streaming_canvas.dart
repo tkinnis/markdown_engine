@@ -95,6 +95,7 @@ final class MarkdownStreamingCanvasPayload {
     required this.revision,
     this.startBlockIndex = 0,
     this.includeTopPadding = true,
+    this.includeBottomPadding = true,
     this.settledPrefixCount = 0,
   });
 
@@ -126,6 +127,12 @@ final class MarkdownStreamingCanvasPayload {
   /// Set to `false` when mounted below a settled prefix sliver.
   final bool includeTopPadding;
 
+  /// Whether [padding]'s bottom inset is applied below the last rendered
+  /// block, and so is part of the height when no block is laid out.
+  ///
+  /// Set to `false` when a sliver after this one draws the bottom padding.
+  final bool includeBottomPadding;
+
   /// Number of leading blocks in `document.blocks` verified as settled by the
   /// streaming controller so layout sync can skip re-scanning them.
   final int settledPrefixCount;
@@ -137,6 +144,7 @@ final class MarkdownStreamingCanvasPayload {
           revision == other.revision &&
           startBlockIndex == other.startBlockIndex &&
           includeTopPadding == other.includeTopPadding &&
+          includeBottomPadding == other.includeBottomPadding &&
           settledPrefixCount == other.settledPrefixCount &&
           showFrontmatter == other.showFrontmatter &&
           renderOptions == other.renderOptions &&
@@ -149,6 +157,7 @@ final class MarkdownStreamingCanvasPayload {
     revision,
     startBlockIndex,
     includeTopPadding,
+    includeBottomPadding,
     settledPrefixCount,
     showFrontmatter,
     renderOptions,
@@ -425,6 +434,7 @@ final class MarkdownStreamingCanvasLeaf extends LeafRenderObjectWidget {
     required this.listenable,
     required this.ambientTheme,
     required this.environment,
+    this.includePadding = true,
   });
 
   /// Streaming payload listenable driving direct `RenderBox` relayout.
@@ -436,9 +446,18 @@ final class MarkdownStreamingCanvasLeaf extends LeafRenderObjectWidget {
   /// Ambient text/selection/directionality environment.
   final MarkdownRenderEnvironment environment;
 
+  /// Whether the payload's padding is laid out around the blocks; `false`
+  /// when the host lays the padding out around this leaf itself.
+  final bool includePadding;
+
   @override
   RenderMarkdownStreamingCanvas createRenderObject(BuildContext context) {
-    return RenderMarkdownStreamingCanvas(listenable, ambientTheme, environment);
+    return RenderMarkdownStreamingCanvas(
+      listenable,
+      ambientTheme,
+      environment,
+      includePadding: includePadding,
+    );
   }
 
   @override
@@ -450,6 +469,7 @@ final class MarkdownStreamingCanvasLeaf extends LeafRenderObjectWidget {
       listenable: listenable,
       ambientTheme: ambientTheme,
       environment: environment,
+      includePadding: includePadding,
     );
   }
 }
@@ -1139,8 +1159,9 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
   RenderMarkdownStreamingCanvas(
     this._listenable,
     this._ambientTheme,
-    this._environment,
-  ) {
+    this._environment, {
+    this._includePadding = true,
+  }) {
     _registrar = _environment.selectionRegistrar;
     if (_registrar != null) {
       _selectable = _StreamingCanvasSelectable(this);
@@ -1150,6 +1171,9 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
   ValueListenable<MarkdownStreamingCanvasPayload> _listenable;
   MarkdownThemeData _ambientTheme;
   MarkdownRenderEnvironment _environment;
+
+  /// Whether the payload's padding is laid out around the blocks.
+  bool _includePadding;
   SelectionRegistrar? _registrar;
   _StreamingCanvasSelectable? _selectable;
 
@@ -1433,8 +1457,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
       return;
     }
     final EdgeInsets pad =
-        _laidOutPadding ??
-        _resolvePadding(_listenable.value.padding, _textDirection);
+        _laidOutPadding ?? _paddingFor(_listenable.value, _textDirection);
     for (int i = 0; i < _entries.length; i++) {
       final _CanvasTopBlockEntry entry = _entries[i];
       _paintLayout(
@@ -1624,10 +1647,30 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
     ];
   }
 
-  static EdgeInsets _resolvePadding(
-    EdgeInsetsGeometry padding,
+  /// The insets laid out around [payload]'s blocks: none when the host lays
+  /// the padding out itself, otherwise the payload's padding with its top
+  /// and bottom as the payload's flags include them.
+  EdgeInsets _paddingFor(
+    MarkdownStreamingCanvasPayload payload,
     TextDirection direction,
-  ) => padding is EdgeInsets ? padding : padding.resolve(direction);
+  ) {
+    if (!_includePadding) {
+      return EdgeInsets.zero;
+    }
+    final EdgeInsetsGeometry padding = payload.padding;
+    final EdgeInsets resolved = padding is EdgeInsets
+        ? padding
+        : padding.resolve(direction);
+    if (payload.includeTopPadding && payload.includeBottomPadding) {
+      return resolved;
+    }
+    return EdgeInsets.fromLTRB(
+      resolved.left,
+      payload.includeTopPadding ? resolved.top : 0.0,
+      resolved.right,
+      payload.includeBottomPadding ? resolved.bottom : 0.0,
+    );
+  }
 
   static void _collectLiveNodePainters(
     _CanvasNodeLayout layout,
@@ -1805,8 +1848,11 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
     required ValueListenable<MarkdownStreamingCanvasPayload> listenable,
     required MarkdownThemeData ambientTheme,
     required MarkdownRenderEnvironment environment,
+    bool includePadding = true,
   }) {
     final bool listenableChanged = !identical(_listenable, listenable);
+    final bool paddingChanged = _includePadding != includePadding;
+    _includePadding = includePadding;
     final bool themeChanged = _ambientTheme != ambientTheme;
     final bool envChanged = _environment != environment;
     final bool registrarChanged = !identical(
@@ -1843,7 +1889,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
       }
     }
 
-    if (listenableChanged || themeChanged || envChanged) {
+    if (listenableChanged || themeChanged || envChanged || paddingChanged) {
       markNeedsLayout();
     }
   }
@@ -1974,13 +2020,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
     final MarkdownStreamingCanvasPayload payload = _listenable.value;
     final MarkdownThemeData theme = payload.themeOverride ?? _ambientTheme;
     final MarkdownRenderEnvironment env = _environment;
-    final EdgeInsets rawPad = _resolvePadding(
-      payload.padding,
-      env.textDirection,
-    );
-    final EdgeInsets pad = payload.includeTopPadding
-        ? rawPad
-        : EdgeInsets.fromLTRB(rawPad.left, 0.0, rawPad.right, rawPad.bottom);
+    final EdgeInsets pad = _paddingFor(payload, env.textDirection);
     final double availWidth = maxWidth.isFinite ? maxWidth : 800.0;
     final double contentWidth = math.max(0.0, availWidth - pad.horizontal);
     final List<MarkdownBlockNode> rawBlocks = payload.document.blocks;
@@ -2416,8 +2456,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
     }());
     _slices.clear();
     final EdgeInsets pad =
-        _laidOutPadding ??
-        _resolvePadding(_listenable.value.padding, _textDirection);
+        _laidOutPadding ?? _paddingFor(_listenable.value, _textDirection);
     final double baseX = pad.left;
     int offset = 0;
     for (int i = 0; i < _entries.length; i++) {
@@ -2471,8 +2510,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
     _copyTargetsDirty = false;
     _copyTargets.clear();
     final EdgeInsets pad =
-        _laidOutPadding ??
-        _resolvePadding(_listenable.value.padding, _textDirection);
+        _laidOutPadding ?? _paddingFor(_listenable.value, _textDirection);
     final double baseX = pad.left;
     for (int i = 0; i < _entries.length; i++) {
       final _CanvasTopBlockEntry entry = _entries[i];
@@ -2604,8 +2642,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
     _hScrollRegions.clear();
     _hScrollRegionsById.clear();
     final EdgeInsets pad =
-        _laidOutPadding ??
-        _resolvePadding(_listenable.value.padding, _textDirection);
+        _laidOutPadding ?? _paddingFor(_listenable.value, _textDirection);
     final double baseX = pad.left;
     final MarkdownThemeData theme = _effectiveTheme;
     final MarkdownChromeMetrics cm = theme.chromeMetrics;
@@ -3507,8 +3544,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
 
     final Canvas canvas = context.canvas;
     final EdgeInsets pad =
-        _laidOutPadding ??
-        _resolvePadding(_listenable.value.padding, _textDirection);
+        _laidOutPadding ?? _paddingFor(_listenable.value, _textDirection);
     final _ResolvedCanvasStyles styles =
         _styles ??
         (_styles = _ResolvedCanvasStyles(
