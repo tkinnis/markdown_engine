@@ -47,14 +47,17 @@ void main() {
       }
     });
 
-    // Mutation: take a comment, or a tag the GFM tag filter escapes, as a
-    // tag (red: no tokenizing, and the filtered tag reaches the tree).
+    // The three are read where the resolver pairs the paragraph's tags and
+    // again where the document stream's fold feeds the paragraph, which
+    // holds raw HTML. Mutation: take a comment, or a tag the GFM tag filter
+    // escapes, as a tag (red: no tokenizing, and the filtered tag reaches
+    // the tree).
     test('a comment and a filtered tag take the tokenizer', () {
       for (final MarkdownOptions options in _presets) {
         final (String html, int tokenizings) = countOpenBlockRawHtmlTokenizings(
           () => _html('a <!-- c --> b <xmp>x</xmp> <b>c</b>', options),
         );
-        expect(tokenizings, 3);
+        expect(tokenizings, 2 * 3);
         expect(html, '<p>a  b &lt;xmp&gt;x&lt;/xmp&gt; <b>c</b></p>\n');
       }
     });
@@ -104,7 +107,8 @@ void main() {
 
     // The list of active formatting elements compares the attributes as
     // written: four `b` elements whose classes differ are four entries,
-    // and each is reconstructed after the paragraph a raw `<p>` closes.
+    // and each is reconstructed after the paragraph a raw `<p>` closes, and
+    // again for the line feed the file view writes after the paragraph.
     // Mutation: filter each element's attributes as it is created (red:
     // the four entries are alike once their classes go, and the oldest
     // leaves the list, so three are reconstructed).
@@ -117,7 +121,10 @@ void main() {
         expect(
           html,
           '<p>a <b><b><b><b>x</b></b></b></b></p>'
-          '<p><b><b><b><b>y</b></b></b></b></p>\n',
+          '<p><b><b><b><b>y</b></b></b></b></p>'
+          '${options.githubSurface == MarkdownGithubSurface.comment ? '' : '<b><b><b><b>\n</b></b></b></b>'}'
+          '\n',
+          reason: '$options',
         );
       }
     });

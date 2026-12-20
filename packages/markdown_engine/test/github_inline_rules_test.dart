@@ -832,30 +832,56 @@ void main() {
         if (b is BlockQuoteNode && hasAlert(b.children)) {
           return true;
         }
+        if (b is ListNode &&
+            b.items.any((ListItemNode item) => hasAlert(item.children))) {
+          return true;
+        }
       }
       return false;
     }
 
-    // Mutation: drop `_demoteInnerAlerts` from the resolved container
-    // children; a resolveHtml container then keeps an alert.
-    test('containers extracted by resolveHtml demote inner alerts', () {
-      const String figure = '<figure>\n\n> [!NOTE]\n> inner\n\n</figure>\n';
-      final Map<String, MarkdownOptions> sources = <String, MarkdownOptions>{
-        '<details>\n<summary>s</summary>\n\n> [!NOTE]\n> inner\n\n</details>\n':
-            opts,
-        '<div align="center">\n\n> [!NOTE]\n> inner\n\n</div>\n': opts,
-        figure: opts.copyWith(htmlTagSet: MarkdownHtmlTagSet.engine),
-      };
-      for (final MapEntry<String, MarkdownOptions> src in sources.entries) {
-        expect(
-          hasAlert(_engine.parse(src.key, options: src.value).blocks),
-          isFalse,
-          reason: src.key,
-        );
+    // Under `resolveHtml` the block parser reads the Markdown alone, so a
+    // quote between raw container tags is a top-level block and its alert
+    // is extracted; the document stream's fold then places the alert inside
+    // the element the raw tags make. A quote inside a Markdown container
+    // stays a quote. Mutation: extract alerts at any depth (red: the quote
+    // inside the list item is an alert).
+    test('a top-level alert stays an alert inside raw HTML containers', () {
+      for (final (String source, MarkdownOptions options, Type container)
+          in <(String, MarkdownOptions, Type)>[
+            (
+              '<details>\n<summary>s</summary>\n\n> [!NOTE]\n> inner\n\n'
+                  '</details>\n',
+              opts,
+              DetailsBlockNode,
+            ),
+            (
+              '<div align="center">\n\n> [!NOTE]\n> inner\n\n</div>\n',
+              opts,
+              AlignedBlockNode,
+            ),
+            (
+              '<figure>\n\n> [!NOTE]\n> inner\n\n</figure>\n',
+              opts.copyWith(htmlTagSet: MarkdownHtmlTagSet.engine),
+              FigureBlockNode,
+            ),
+          ]) {
+        final List<MarkdownBlockNode> blocks = _engine
+            .parse(source, options: options)
+            .blocks;
+        expect(blocks.single.runtimeType, container, reason: source);
+        expect(hasAlert(blocks), isTrue, reason: source);
       }
       // GitHub's tag set drops `<figure>`, so it holds nothing and the
       // quote between its tags is a top-level alert.
+      const String figure = '<figure>\n\n> [!NOTE]\n> inner\n\n</figure>\n';
       expect(hasAlert(_engine.parse(figure, options: opts).blocks), isTrue);
+      expect(
+        hasAlert(
+          _engine.parse('- > [!NOTE]\n  > inner\n', options: opts).blocks,
+        ),
+        isFalse,
+      );
       expect(
         hasAlert(_engine.parse('> [!NOTE]\n> top\n', options: opts).blocks),
         isTrue,

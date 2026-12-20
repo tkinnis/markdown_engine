@@ -18,6 +18,7 @@ import 'package:markdown_engine/markdown_engine.dart'
         MarkdownOptions,
         ParagraphNode,
         TextNode;
+import 'package:markdown_engine/src/document.dart' show documentMarkdownLayer;
 import 'package:markdown_engine/src/html_block_parser.dart'
     show
         HtmlBuilderFacts,
@@ -352,8 +353,13 @@ void main() {
         ],
         <(String, int, int)>[('a  x', 369, 381), ('&  y', 408, 424)],
       );
+      // The block's own resolution, which the Markdown layer holds: the
+      // `p` it leaves open reads to the end of the document, so the
+      // document stream also reads it as a run.
       final HtmlBlockNode block =
-          MarkdownEngine().parse(html, options: _github).blocks.single
+          documentMarkdownLayer(
+                MarkdownEngine().parse(html, options: _github),
+              ).single
               as HtmlBlockNode;
       final ParagraphNode paragraph =
           block.resolvedBlocks.single as ParagraphNode;

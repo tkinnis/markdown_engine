@@ -519,9 +519,13 @@ void main() {
               .toList(),
           <String>['<b>', '</b>'],
         );
+        // The `b` is still open after the paragraph, so the file view,
+        // which writes the line feed after it, reconstructs it there.
         expect(
           boldDoc.toHtml(),
-          '<p>x <picture>q<b><img src="a.png"></b></picture></p>\n',
+          '<p>x <picture>q<b><img src="a.png"></b></picture></p>'
+          '${options.githubSurface == MarkdownGithubSurface.comment ? '' : '<b>\n</b>'}'
+          '\n',
         );
 
         // `</b>` closes `<b>`, so `<picture>` holds `<img>` directly.

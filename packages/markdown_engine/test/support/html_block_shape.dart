@@ -17,6 +17,17 @@ List<MarkdownBlockNode> resolvedBlocksOf(
   return (blocks.single as HtmlBlockNode).resolvedBlocks;
 }
 
+/// The blocks the view draws for [source] under [options]: its blocks,
+/// each HTML block replaced by the blocks it resolves to. A raw element left
+/// open reads the blocks after it into it, so such a source draws the
+/// blocks the document stream folds it to rather than one HTML block.
+List<MarkdownBlockNode> drawnBlocksOf(String source, MarkdownOptions options) =>
+    <MarkdownBlockNode>[
+      for (final MarkdownBlockNode block
+          in _engine.parse(source, options: options).blocks)
+        if (block is HtmlBlockNode) ...block.resolvedBlocks else block,
+    ];
+
 /// The shapes of the blocks [source]'s one HTML block resolves to under
 /// [options] ([blockShape]).
 List<String> resolvedShapeOf(String source, MarkdownOptions options) =>
@@ -28,14 +39,7 @@ List<String> resolvedShapeOf(String source, MarkdownOptions options) =>
 /// The shapes of [source]'s blocks under [options] ([blockShape]), each
 /// HTML block replaced by the blocks it resolves to.
 List<String> documentShapeOf(String source, MarkdownOptions options) =>
-    <String>[
-      for (final MarkdownBlockNode block
-          in _engine.parse(source, options: options).blocks)
-        if (block is HtmlBlockNode)
-          ...block.resolvedBlocks.map(blockShape)
-        else
-          blockShape(block),
-    ];
+    drawnBlocksOf(source, options).map(blockShape).toList();
 
 /// [block] written as its kind and content, ids and spans left out:
 /// `P(...)` for a paragraph, `H<n>(...)` for a heading,

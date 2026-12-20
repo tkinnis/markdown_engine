@@ -68,9 +68,13 @@ enum MarkdownAlertPlacement {
   anyDepth,
 
   /// GitHub rule: extracts alerts only from top-level document blockquotes,
-  /// keeping blockquotes nested inside lists, outer blockquotes, footnotes,
-  /// definition lists, `<details>`, `<figure>` or `<div align>` as
-  /// `BlockQuoteNode`s.
+  /// keeping blockquotes nested inside lists, outer blockquotes, footnotes
+  /// or definition lists as `BlockQuoteNode`s. With
+  /// [MarkdownOptions.resolveHtml] off, a blockquote inside a `<details>`,
+  /// `<figure>` or `<div align>` container the block parser folds stays a
+  /// `BlockQuoteNode` too; with it on, raw HTML does not nest the Markdown
+  /// around it, so a top-level blockquote between such tags is extracted
+  /// and the alert sits inside the element.
   topLevel,
 }
 

@@ -551,7 +551,11 @@ void main() {
         expect(_itemNamed(doc.blocks, 'L11').children.last, same(block));
         expect(htmlBlockLiteralMapOf(before), isNotNull);
         expect(htmlBlockLiteralMapOf(block), htmlBlockLiteralMapOf(before));
-        expect(block, before);
+        expect(block.literal, before.literal);
+        expect(block.span, before.span);
+        // Under `resolveHtml` an HTML block's content identity holds the
+        // lists around it, which the hoist changes.
+        expect(block.contentIdentity, isNot(before.contentIdentity));
         for (final String name in const <String>['A', 'B']) {
           final ParagraphNode paragraph =
               _itemNamed(doc.blocks, name).children.first as ParagraphNode;

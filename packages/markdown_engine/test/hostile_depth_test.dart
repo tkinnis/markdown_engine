@@ -7,6 +7,7 @@ import 'dart:isolate';
 
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart' show childBlockListsOf;
+import 'package:markdown_engine/src/document.dart' show documentMarkdownLayer;
 import 'package:markdown_engine/src/html_block_parser.dart'
     show
         HtmlBuilderFacts,
@@ -160,8 +161,10 @@ int _astDepth(List<MarkdownBlockNode> blocks) {
   for (final MarkdownBlockNode block in doc.blocks) {
     doc.renderedTextOf(block);
   }
+  // The HTML block is one of the Markdown layer, which the document stream
+  // folds into the blocks under `resolveHtml`.
   int htmlBlocks = 0;
-  List<MarkdownBlockNode> level = doc.blocks;
+  List<MarkdownBlockNode> level = documentMarkdownLayer(doc);
   while (level.isNotEmpty) {
     final MarkdownBlockNode first = level.first;
     if (first is HtmlBlockNode) {

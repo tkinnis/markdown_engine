@@ -111,21 +111,27 @@ void main() {
   // details blocks a citation's position is mapped through on its span
   // context; and the abbreviation keys a reused footnote body is checked
   // against on the stream's body cache. An incremental parse's id carry-over
-  // is an argument of the one call that reads it. Mutations: put the
-  // footnote state back on the resolver (red: 34 fields, 288 bytes); put the
-  // details frames, the pipe map builder or the id carry-over back on it
-  // (red: 29 fields); add any field to it (red: the count moves, and with it
-  // the size this test states).
-  test('an inline resolver declares 28 fields, 240 bytes once aligned, '
-      'within the inline allocation limit', () {
+  // is an argument of the one call that reads it. Under `resolveHtml` the
+  // resolver holds the "holds raw HTML" bits of the top-level blocks it
+  // resolved, which the document stream's fold reads, and at 29 fields it
+  // fills the limit. Mutations: put the footnote state back on the resolver
+  // (red: 35 fields, 288 bytes); put the details frames, the pipe map
+  // builder or the id carry-over back on it (red: 30 fields, 256 bytes);
+  // add any field to it (red: the count moves, and with it the size this
+  // test states).
+  test('an inline resolver declares 29 fields, 240 bytes, within the inline '
+      'allocation limit', () {
     final List<String> fields = _declaredFields(
       inlineSource,
       '_InlineResolver',
     );
-    expect(fields, hasLength(28), reason: fields.join(', '));
-    expect(fields, containsAll(<String>['_sc', '_footnotes', '_tablePipeAt']));
+    expect(fields, hasLength(29), reason: fields.join(', '));
+    expect(
+      fields,
+      containsAll(<String>['_sc', '_footnotes', '_tablePipeAt', '_topRawHtml']),
+    );
     expect(fields, isNot(contains('idCarryOver')));
-    expect(_declaredBytes(fields.length), 232);
+    expect(_declaredBytes(fields.length), 240);
     expect(_instanceSize(fields.length), 240);
     expect(
       _instanceSize(fields.length),

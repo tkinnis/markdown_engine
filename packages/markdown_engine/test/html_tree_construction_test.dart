@@ -255,7 +255,7 @@ void main() {
         rows.forEach((String name, ({String source, String drawn}) row) {
           test(name, () {
             expect(
-              collectMarkup(resolvedBlocksOf(row.source, options)),
+              collectMarkup(drawnBlocksOf(row.source, options)),
               row.drawn,
             );
           });
@@ -286,7 +286,7 @@ void main() {
         );
         final HtmlElement xmp = tree.root.children.single as HtmlElement;
         expect((xmp.children.single as HtmlText).text, '\n<b>x</b> &amp;');
-        expect(resolvedShapeOf(source, options), isEmpty);
+        expect(documentShapeOf(source, options), isEmpty);
         expect(_drawnWords(source, options), isEmpty);
       });
     }

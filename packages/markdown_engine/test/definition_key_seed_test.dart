@@ -14,6 +14,7 @@ import 'package:markdown_engine/src/block_parser.dart'
         RawFootnoteDef,
         ReusableNormalizedBlockParser,
         parseBlocks;
+import 'package:markdown_engine/src/document.dart' show documentMarkdownLayer;
 import 'package:markdown_engine/src/inline_parser.dart'
     show Phase2Result, ReusableBlockInlineResolver, parseInlines;
 import 'package:test/test.dart';
@@ -72,17 +73,29 @@ final class _Split {
   String html(List<MarkdownBlockNode> blocks) =>
       HtmlRenderer(options: options).render(blocks);
 
-  /// The full parse's blocks, every one of which lies in the tail (the
-  /// prefix holds definitions only) or is the footnote section.
+  /// The full parse's Markdown layer, every block of which lies in the tail
+  /// (the prefix holds definitions only) or is the footnote section. A
+  /// resolution of a range of a document is not folded (the caller folds
+  /// the document it splices), so a tail resolution answers the Markdown
+  /// layer, which is the full parse's blocks where the fold found no run.
+  List<MarkdownBlockNode> get fullBlocks => documentMarkdownLayer(full);
+
+  /// The HTML of [fullBlocks].
   String get fullHtml {
-    for (final MarkdownBlockNode b in full.blocks) {
+    for (final MarkdownBlockNode b in fullBlocks) {
       expect(
         b is FootnoteSectionNode || b.span.startOffset >= cut,
         isTrue,
         reason: 'setup: the prefix holds definitions only',
       );
     }
-    return html(full.blocks);
+    return html(fullBlocks);
+  }
+
+  /// The footnote definitions of [fullBlocks]' footnote section.
+  List<FootnoteDefinitionNode> get fullFootnotes {
+    final MarkdownBlockNode last = fullBlocks.last;
+    return last is FootnoteSectionNode ? last.definitions : full.footnotes;
   }
 
   /// The tail resolved with the whole document's tables, its bodies before
@@ -362,7 +375,7 @@ void main() {
         ('reusable', s.reusableTailResult),
       ]) {
         expect(s.html(r.blocks), s.fullHtml, reason: route);
-        expect(r.footnotes, s.full.footnotes, reason: route);
+        expect(r.footnotes, s.fullFootnotes, reason: route);
         expect(
           _references(r.undefinedFootnoteReferences),
           _references(s.full.undefinedFootnoteReferences),

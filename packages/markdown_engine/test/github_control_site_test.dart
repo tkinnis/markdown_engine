@@ -228,7 +228,9 @@ final List<PlacedControl> placedControls = <PlacedControl>[
   placed(
     'the author id of an aligned div',
     '<div id="a\u0001b" align="center">\n\nx\n\n</div>\n',
-    html: <String>['<div align="center" id="user-content-a${fffd}b">'],
+    // The div is written with its attributes in the order the source
+    // writes them, as GitHub's sanitizer keeps them.
+    html: <String>['<div id="user-content-a${fffd}b" align="center">'],
   ),
   placed(
     'a reference in the author id of an aligned div',

@@ -522,9 +522,11 @@ void main() {
             ),
             '<div>&lt;script</div>',
           );
-          final HtmlBlockNode unclosedHtml =
-              unclosedDoc.blocks.single as HtmlBlockNode;
-          expect(unclosedHtml.resolvedBlocks.single.toPlainText(), '<script');
+          // The `div` the block leaves open reads to the end of the
+          // document, which the document stream folds to an aligned block.
+          final AlignedBlockNode unclosedDiv =
+              unclosedDoc.blocks.single as AlignedBlockNode;
+          expect(unclosedDiv.children.single.toPlainText(), '<script');
 
           // Opening tagfilter checks post-name boundary before attribute
           // scanning so subsequent HTML tags (`<b>`) parse identically in
@@ -614,8 +616,9 @@ void main() {
         }
 
         // Without gfmTagFilter, unclosed `<script` at EOF is still stripped,
-        // leaving only the empty enclosing `<div>` as an empty AlignedBlockNode.
-        final HtmlBlockNode unfilteredUnclosed =
+        // leaving only the empty enclosing `<div>`, which reads to the end of
+        // the document, as an empty AlignedBlockNode.
+        final AlignedBlockNode emptyDiv =
             engine
                     .parse(
                       '<div><script',
@@ -626,9 +629,7 @@ void main() {
                     )
                     .blocks
                     .single
-                as HtmlBlockNode;
-        final AlignedBlockNode emptyDiv =
-            unfilteredUnclosed.resolvedBlocks.single as AlignedBlockNode;
+                as AlignedBlockNode;
         expect(emptyDiv.children, isEmpty);
       },
     );

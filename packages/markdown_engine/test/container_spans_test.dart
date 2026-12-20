@@ -4035,117 +4035,102 @@ void main() {
   });
 
   group('HTML sub-blocks and tag bodies', () {
-    // With `resolveHtml` on, the block parser folds `<figure>` and
-    // `<center>` only under the engine's tag set, and in a container it
-    // folds HTML containers only with `resolveHtml` on; with it off it folds
-    // them at the top level and in a definition body, whose literals have
-    // the body's indentation removed.
+    // With `resolveHtml` off the block parser folds HTML containers at the
+    // top level and in a definition body, whose literals have the body's
+    // indentation removed, and reads a summary or a caption as Markdown.
+    // With it on the document stream's fold reads them as HTML5 does, and a
+    // summary or a caption is the HTML text GitHub draws.
     final MarkdownOptions engineTags = const MarkdownOptions.github().copyWith(
       htmlTagSet: MarkdownHtmlTagSet.engine,
     );
 
-    test('an HTML block split around a figure or centre tag gives each piece '
-        'the span of its own source and a literal map that reproduces its '
-        'literal (mutation: a split forms a piece\'s span as the parent\'s '
-        'start plus a literal offset)', () {
-      // Each row: the source, the options, the type of the container the
-      // split builds and its source, and the source of every HTML block in
-      // document order. The adding mutation reddens, at the line-range
-      // split, the caption-first, trailing-block and definition-body rows
-      // and the list-item row whose later `<figcaption>` shares the
-      // caption's line (the piece from that caption's start);
-      // at the figure opener, the opener-content row; at the content before
-      // an inline figure close, the close-on-content rows; at the blocks
-      // around a centre close, the centre row (at each of its three
-      // offsets). The close-on-content rows whose close line is indented
-      // (by spaces, by a tab partly consumed by the quote marker, and at the
-      // top level, where the piece records a map) drop that indentation
-      // from the piece's literal; mapping the piece's literal straight
-      // through the dropped indentation reddens them.
+    test('an HTML block split around a figure tag gives each piece the span '
+        'of its own source and a literal map that reproduces its literal '
+        '(mutation: a split forms a piece\'s span as the parent\'s start plus '
+        'a literal offset)', () {
+      // The block parser splits an HTML block around a figure with
+      // `resolveHtml` off, at the top level and in a definition body, whose
+      // literals have the body's indentation removed; with it on, the
+      // document stream's fold reads the figure. Each row: the source, the
+      // options, the type of the container the split builds and its
+      // source, and the source of every HTML block in document order. The
+      // adding mutation reddens, at the line-range split, the
+      // caption-first, trailing-block and caption-line rows and the row
+      // whose later `<figcaption>` shares the caption's line (the piece
+      // from that caption's start); at the figure opener, the
+      // opener-content row; at the content before an inline figure close,
+      // the close-on-content rows. The close-on-content rows whose close
+      // line is indented (by spaces, by a tab, and at the top level, where
+      // the piece records a map) drop that indentation from the piece's
+      // literal; mapping the piece's literal straight through the dropped
+      // indentation reddens them.
+      const MarkdownOptions extended = MarkdownOptions.extended();
       final List<(String, MarkdownOptions, Type, String, List<String>)> rows =
           <(String, MarkdownOptions, Type, String, List<String>)>[
             (
-              '- <figure>\n  <figcaption>c</figcaption>\n'
-                  '  <img src="i.png">\n  </figure>',
-              engineTags,
+              'Term\n: def\n\n    <figure><img src="i.png">\n\n    </figure>',
+              extended,
               FigureBlockNode,
-              '- <figure>\n  <figcaption>c</figcaption>\n'
-                  '  <img src="i.png">\n  </figure>',
+              '<figure><img src="i.png">\n\n    </figure>',
               <String>['<img src="i.png">\n'],
             ),
             (
-              '> <figure><img src="i.png">\n>\n> </figure>',
-              engineTags,
+              'Term\n: def\n\n    <figure>\n    <p>a</p>\n'
+                  '       <img src="i.png"></figure>',
+              extended,
               FigureBlockNode,
-              '> <figure><img src="i.png">\n>\n> </figure>',
-              <String>['<img src="i.png">\n'],
+              '<figure>\n    <p>a</p>\n       <img src="i.png"></figure>',
+              <String>['<p>a</p>\n       <img src="i.png">'],
             ),
             (
-              '> <figure>\n> <p>a</p>\n> <img src="i.png"></figure>',
-              engineTags,
+              'Term\n: def\n\n    <figure>\n    <p>a</p>\n'
+                  '    \t<img src="i.png"></figure>',
+              extended,
               FigureBlockNode,
-              '> <figure>\n> <p>a</p>\n> <img src="i.png"></figure>',
-              <String>['<p>a</p>\n> <img src="i.png">'],
-            ),
-            (
-              '> <figure>\n> <p>a</p>\n>    <img src="i.png"></figure>',
-              engineTags,
-              FigureBlockNode,
-              '> <figure>\n> <p>a</p>\n>    <img src="i.png"></figure>',
-              <String>['<p>a</p>\n>    <img src="i.png">'],
-            ),
-            (
-              '> <figure>\n> <p>a</p>\n>\t  <img src="i.png"></figure>',
-              engineTags,
-              FigureBlockNode,
-              '> <figure>\n> <p>a</p>\n>\t  <img src="i.png"></figure>',
-              <String>['<p>a</p>\n>\t  <img src="i.png">'],
+              '<figure>\n    <p>a</p>\n    \t<img src="i.png"></figure>',
+              <String>['<p>a</p>\n    \t<img src="i.png">'],
             ),
             (
               '<figure>\n<p>a</p>\n   <img src="i.png"></figure>',
-              const MarkdownOptions.extended(),
+              extended,
               FigureBlockNode,
               '<figure>\n<p>a</p>\n   <img src="i.png"></figure>',
               <String>['<p>a</p>\n   <img src="i.png">'],
             ),
             (
-              '> <figure>\n> <img src="i.png">\n> </figure>\n> <p>t</p>',
-              engineTags,
+              'Term\n: def\n\n    <figure>\n    <img src="i.png">\n'
+                  '    </figure>\n    <p>t</p>',
+              extended,
               FigureBlockNode,
-              '> <figure>\n> <img src="i.png">\n> </figure>\n',
+              '<figure>\n    <img src="i.png">\n    </figure>\n',
               <String>['<img src="i.png">\n', '<p>t</p>'],
             ),
             (
-              '> <figure>\n> <figcaption>c</figcaption> <figcaption>d'
-                  '</figcaption>\n> <img src="i.png">\n> </figure>',
-              engineTags,
+              'Term\n: def\n\n    <figure>\n    <figcaption>c</figcaption> '
+                  '<figcaption>d</figcaption>\n    <img src="i.png">\n'
+                  '    </figure>',
+              extended,
               FigureBlockNode,
-              '> <figure>\n> <figcaption>c</figcaption> <figcaption>d'
-                  '</figcaption>\n> <img src="i.png">\n> </figure>',
+              '<figure>\n    <figcaption>c</figcaption> '
+                  '<figcaption>d</figcaption>\n    <img src="i.png">\n'
+                  '    </figure>',
               <String>['<figcaption>d</figcaption>\n', '<img src="i.png">\n'],
             ),
             (
-              '- <figure>\n  <img src="i.png">\n'
-                  '  <figcaption>c</figcaption><figcaption>d</figcaption>\n'
-                  '  </figure>',
-              engineTags,
+              'Term\n: def\n\n    <figure>\n    <img src="i.png">\n'
+                  '    <figcaption>c</figcaption><figcaption>d</figcaption>\n'
+                  '    </figure>',
+              extended,
               FigureBlockNode,
-              '- <figure>\n  <img src="i.png">\n'
-                  '  <figcaption>c</figcaption><figcaption>d</figcaption>\n'
-                  '  </figure>',
+              '<figure>\n    <img src="i.png">\n'
+                  '    <figcaption>c</figcaption><figcaption>d</figcaption>\n'
+                  '    </figure>',
               <String>['<img src="i.png">\n', '<figcaption>d</figcaption>\n'],
-            ),
-            (
-              '> <center>\n>\n> <div>a</div>\n> b</center> c\n',
-              engineTags,
-              AlignedBlockNode,
-              '> <center>\n>\n> <div>a</div>\n> b</center> ',
-              <String>['<div>a</div>\n> b', 'c\n'],
             ),
             (
               'Term\n: def\n\n    <figure>\n    <figcaption>c</figcaption>\n'
                   '    <img src="i.png">\n    </figure>',
-              const MarkdownOptions.extended(),
+              extended,
               FigureBlockNode,
               '<figure>\n    <figcaption>c</figcaption>\n'
                   '    <img src="i.png">\n    </figure>',
@@ -4154,7 +4139,7 @@ void main() {
             (
               'Term\n: def\n\n    <figure>\n    <p>a</p>\n'
                   '    <img src="i.png"></figure>',
-              const MarkdownOptions.extended(),
+              extended,
               FigureBlockNode,
               '<figure>\n    <p>a</p>\n    <img src="i.png"></figure>',
               <String>['<p>a</p>\n    <img src="i.png">'],
@@ -4263,41 +4248,19 @@ void main() {
     });
 
     test('every inline of a summary or a figure caption spans its own source, '
-        'at the top level, in a quote, in a list item and in a definition '
-        'body (mutation: the body resolved with no map)', () {
+        'at the top level and in a definition body, and under resolveHtml a '
+        'summary or a caption is its HTML text (mutation: the body resolved '
+        'with no map)', () {
       // Each row: the source and the options. The summary rows cover a
-      // summary in the details opener and in a block of its own, with
-      // `resolveHtml` on and off.
+      // summary in the details opener and in a block of its own.
       final List<(String, MarkdownOptions)> rows = <(String, MarkdownOptions)>[
         (
           '<details>\n<summary>a *b*</summary>\n\nx\n\n</details>',
           const MarkdownOptions.extended(),
         ),
         (
-          '<details>\n<summary>a *b*</summary>\n\nx\n\n</details>',
-          const MarkdownOptions.github(),
-        ),
-        (
           '<details>\n\n<summary>a *b*</summary>\n\nx\n\n</details>',
           const MarkdownOptions.extended(),
-        ),
-        (
-          '> <details>\n> <summary>a *b*</summary>\n>\n> x\n>\n> </details>',
-          const MarkdownOptions.github(),
-        ),
-        (
-          '> <details>\n> <summary>a *b*\n> c</summary>\n>\n> x\n>\n'
-              '> </details>',
-          const MarkdownOptions.github(),
-        ),
-        (
-          '> <details>\n>\n> <summary>a *b*</summary>\n>\n> x\n>\n'
-              '> </details>',
-          const MarkdownOptions.github(),
-        ),
-        (
-          '- <details>\n  <summary>a *b*</summary>\n\n  x\n\n  </details>',
-          const MarkdownOptions.github(),
         ),
         (
           'Term\n: def\n\n    <details>\n    <summary>a *b*</summary>\n\n'
@@ -4313,26 +4276,6 @@ void main() {
           '<figure>\n<img src="i.png">\n<figcaption>c *d*</figcaption>\n'
               '</figure>',
           const MarkdownOptions.extended(),
-        ),
-        (
-          '<figure>\n<img src="i.png">\n<figcaption>c *d*</figcaption>\n'
-              '</figure>',
-          engineTags,
-        ),
-        (
-          '> <figure>\n> <img src="i.png">\n> <figcaption>c *d*</figcaption>\n'
-              '> </figure>',
-          engineTags,
-        ),
-        (
-          '- <figure>\n  <img src="i.png">\n  <figcaption>c *d*</figcaption>\n'
-              '  </figure>',
-          engineTags,
-        ),
-        (
-          '> <figure>\n> <img src="i.png">\n> <figcaption>c *d*\n'
-              '> e</figcaption></figure>',
-          engineTags,
         ),
         (
           'Term\n: def\n\n    <figure>\n    <img src="i.png">\n'
@@ -4359,21 +4302,90 @@ void main() {
         expect(bodies.single, isNotEmpty, reason: why);
         _expectDocumentExact(doc, source, why);
       }
+      // Under `resolveHtml` the summary or caption, at the top level, in a
+      // quote and in a list item, is the text of the HTML GitHub draws: its
+      // `*` stays text, and its lines join as HTML5 white space does.
+      final List<(String, MarkdownOptions)>
+      htmlRows = <(String, MarkdownOptions)>[
+        (
+          '<details>\n<summary>a *b*</summary>\n\nx\n\n</details>',
+          const MarkdownOptions.github(),
+        ),
+        (
+          '> <details>\n> <summary>a *b*</summary>\n>\n> x\n>\n> </details>',
+          const MarkdownOptions.github(),
+        ),
+        (
+          '> <details>\n> <summary>a *b*\n> c</summary>\n>\n> x\n>\n'
+              '> </details>',
+          const MarkdownOptions.github(),
+        ),
+        (
+          '> <details>\n>\n> <summary>a *b*</summary>\n>\n> x\n>\n'
+              '> </details>',
+          const MarkdownOptions.github(),
+        ),
+        (
+          '- <details>\n  <summary>a *b*</summary>\n\n  x\n\n  </details>',
+          const MarkdownOptions.github(),
+        ),
+        (
+          '<figure>\n<img src="i.png">\n<figcaption>c *d*</figcaption>\n'
+              '</figure>',
+          engineTags,
+        ),
+        (
+          '> <figure>\n> <img src="i.png">\n> <figcaption>c *d*</figcaption>\n'
+              '> </figure>',
+          engineTags,
+        ),
+        (
+          '- <figure>\n  <img src="i.png">\n  <figcaption>c *d*</figcaption>\n'
+              '  </figure>',
+          engineTags,
+        ),
+        (
+          '> <figure>\n> <img src="i.png">\n> <figcaption>c *d*\n'
+              '> e</figcaption></figure>',
+          engineTags,
+        ),
+      ];
+      for (final (String source, MarkdownOptions options) in htmlRows) {
+        final String why = source.replaceAll('\n', r'\n');
+        final MarkdownDocument doc = const MarkdownEngine().parse(
+          source,
+          options: options,
+        );
+        // An HTML block the fold keeps whole draws the blocks it resolves to.
+        final List<MarkdownBlockNode> drawn = <MarkdownBlockNode>[
+          for (final MarkdownBlockNode b in _allBlocks(doc.blocks))
+            if (b is HtmlBlockNode) ..._allBlocks(b.resolvedBlocks) else b,
+        ];
+        final List<List<MarkdownInlineNode>> bodies =
+            <List<MarkdownInlineNode>>[
+              for (final MarkdownBlockNode b in drawn)
+                if (b is DetailsBlockNode)
+                  b.summaryInlines
+                else if (b is FigureBlockNode)
+                  b.captionInlines,
+            ];
+        expect(bodies, hasLength(1), reason: why);
+        expect(bodies.single, everyElement(isA<TextNode>()), reason: why);
+        expect(
+          bodies.single.map((MarkdownInlineNode n) => n.toPlainText()).join(),
+          anyOf(startsWith('a *b*'), startsWith('c *d*')),
+          reason: why,
+        );
+      }
     });
 
     test('an undefined footnote reference in a summary or a figure caption '
-        'spans its brackets and label on its own line, in a list item, a '
-        'quote and a definition body (mutation: the reference\'s line taken '
-        'from its block\'s start line)', () {
+        'spans its brackets and label on its own line in a definition body, '
+        'and under resolveHtml is the text GitHub draws (mutation: the '
+        'reference\'s line taken from its block\'s start line)', () {
       // Each row: the source, the options and the reference's line.
       final List<(String, MarkdownOptions, int)> rows =
           <(String, MarkdownOptions, int)>[
-            (
-              '- <details>\n  <summary>s [^u]</summary>\n\n  x\n\n'
-                  '  </details>',
-              const MarkdownOptions.github(),
-              2,
-            ),
             (
               'Term\n: def\n\n    <details>\n    <summary>s [^u]</summary>\n\n'
                   '    x\n\n    </details>',
@@ -4381,16 +4393,10 @@ void main() {
               5,
             ),
             (
-              '> <details>\n> <summary>a\n> b [^u]</summary>\n>\n> x\n>\n'
-                  '> </details>',
-              const MarkdownOptions.github(),
-              3,
-            ),
-            (
-              '> <figure>\n> <img src="i.png">\n'
-                  '> <figcaption>c [^u]</figcaption>\n> </figure>',
-              engineTags,
-              3,
+              'Term\n: def\n\n    <details>\n    <summary>a\n    b [^u]'
+                  '</summary>\n\n    x\n\n    </details>',
+              const MarkdownOptions.extended(),
+              6,
             ),
           ];
       for (final (String source, MarkdownOptions options, int line) in rows) {
@@ -4404,6 +4410,37 @@ void main() {
         expect(_sliceOf(source, span), '[^u]', reason: why);
         expect(span.startLine, line, reason: why);
         expect(span.endLine, line, reason: why);
+      }
+      // Under `resolveHtml` a summary or a caption is HTML text, in which
+      // `[^u]` is no footnote reference.
+      for (final (String source, MarkdownOptions options)
+          in <(String, MarkdownOptions)>[
+            (
+              '- <details>\n  <summary>s [^u]</summary>\n\n  x\n\n'
+                  '  </details>',
+              const MarkdownOptions.github(),
+            ),
+            (
+              '> <details>\n> <summary>a\n> b [^u]</summary>\n>\n> x\n>\n'
+                  '> </details>',
+              const MarkdownOptions.github(),
+            ),
+            (
+              '> <figure>\n> <img src="i.png">\n'
+                  '> <figcaption>c [^u]</figcaption>\n> </figure>',
+              engineTags,
+            ),
+          ]) {
+        final MarkdownDocument doc = const MarkdownEngine().parse(
+          source,
+          options: options,
+        );
+        expect(
+          doc.undefinedFootnoteReferences,
+          isEmpty,
+          reason: source.replaceAll('\n', r'\n'),
+        );
+        expect(doc.toHtml(), contains('[^u]'));
       }
     });
   });
