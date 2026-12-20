@@ -11,6 +11,8 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart';
+// ignore: implementation_imports
+import 'package:markdown_engine/src/float_hosts.dart' show floatHostIndicesOf;
 
 import 'block_anchor_registry.dart';
 import 'block_decorations.dart';
@@ -945,6 +947,43 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     return _rows = _splitRowTableOf(blocks);
   }
 
+  /// The visible indices of the blocks of this sliver that host floats,
+  /// while a stream is live: the document's float hosts
+  /// ([floatHostIndicesOf]) moved into this sliver's slice, a host outside
+  /// it left out. Empty without a walk while the document's options do not
+  /// resolve HTML.
+  List<int> _liveFloatHostRows(List<MarkdownBlockNode> blocks) {
+    final List<int> hosts = floatHostIndicesOf(widget.document);
+    if (hosts.isEmpty || blocks.isEmpty) {
+      return const <int>[];
+    }
+    final List<MarkdownBlockNode> all = widget.document.blocks;
+    final int start = widget.startBlockIndex.clamp(0, all.length);
+    if (start == 0 && blocks.length == all.length) {
+      return hosts;
+    }
+    // The slice holds the document's blocks from start on, in order, less
+    // those it hides; a hidden block takes no row.
+    final List<int> rows = <int>[];
+    int visible = 0;
+    int index = start;
+    for (final int host in hosts) {
+      if (host < start) {
+        continue;
+      }
+      for (; index < host && visible < blocks.length; index++) {
+        if (identical(blocks[visible], all[index])) {
+          visible++;
+        }
+      }
+      if (visible >= blocks.length || !identical(blocks[visible], all[host])) {
+        break;
+      }
+      rows.add(visible);
+    }
+    return rows;
+  }
+
   void _reconcileContainerRows() {
     final MarkdownRowTable previous = _rows!;
     final MarkdownRowTable? next = _splitRowTableOf(_visibleBlocks);
@@ -1575,8 +1614,9 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     final bool anyConsumerBuilder = hasConsumerNodeBuilders(widget.delegates);
     final bool baseNeedsScope = latePositions || anyConsumerBuilder;
     final VisibleBlocks visible = _resolvedVisibleBlocks();
-    // The rows that host floats, in row space; none while a stream is live,
-    // whose rows are the stream's slots.
+    // The rows that host floats, in row space. While a stream is live its
+    // rows are its blocks' slots, one per visible block, whose content can
+    // change under a row with no new table, so they keep no chain records.
     final MarkdownRowTable? floatTable =
         streamLive || !widget.document.options.resolveHtml
         ? null
@@ -1586,10 +1626,13 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
                 fallbackOptions: widget.document.options,
                 virtualizeContainerItems: _virtualizesRows,
               ));
-    final List<int> floatHostRows = floatTable?.floatHostRows ?? const <int>[];
-    final _FloatChainRows? floatChainRows = floatHostRows.isEmpty
+    final List<int> floatHostRows = streamLive
+        ? _liveFloatHostRows(blocks)
+        : floatTable?.floatHostRows ?? const <int>[];
+    final _FloatChainRows? floatChainRows =
+        floatTable == null || floatHostRows.isEmpty
         ? null
-        : _FloatChainRows(floatTable!, renderContext);
+        : _FloatChainRows(floatTable, renderContext);
 
     Widget? buildBlock(BuildContext itemContext, int index) {
       final MarkdownBlockNode block = blocks[index];
@@ -1636,6 +1679,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
                 ) ==
                 bottomSpacing &&
             entry.hasBlockScope == (spanHandle != null) &&
+            entry.mayReceiveFloats == receivesFloats &&
             existingSlot.selectionEpoch == selectionEpoch) {
           if (identical(entry.node, block)) {
             entry.blockIndex = index;
@@ -1649,8 +1693,8 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
           }
         }
         final MarkdownBlockRenderContext blockRenderContext = spanHandle != null
-            ? renderContext.withSpanRoot(spanHandle)
-            : renderContext;
+            ? rowContext.withSpanRoot(spanHandle)
+            : rowContext;
         final Widget slotWidget = _StreamingBlockSlot(
           key: ValueKey<String>(blockId),
           blockListenable: resolvedListenable ?? slotListenableFor(block),
@@ -1667,6 +1711,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
           hasBottomSpacing: hasBottomSpacing,
           usesConsumerNodeBuilder: false,
           hasBlockScope: spanHandle != null,
+          mayReceiveFloats: receivesFloats,
         );
         _rowBottomSpacings.record(blockId, bottomSpacing, blockSpacing);
         return slotWidget;

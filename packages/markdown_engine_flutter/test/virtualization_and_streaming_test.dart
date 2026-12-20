@@ -1,4 +1,5 @@
 import 'dart:isolate';
+import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -15,11 +16,15 @@ import 'package:markdown_engine_flutter/src/container_rows.dart'
 import 'package:markdown_engine_flutter/src/controller.dart'
     show debugControllerRowTables;
 import 'package:markdown_engine_flutter/src/fast_text.dart';
+import 'package:markdown_engine_flutter/src/float_flow.dart'
+    show FloatExclusion, MarkdownFlowConstraints;
 import 'package:markdown_engine_flutter/src/isolate_parse_io.dart';
 import 'package:markdown_engine_flutter/src/render_options.dart';
 import 'package:markdown_engine_flutter/src/streaming_canvas.dart';
 import 'package:tex_math_flutter/tex_math_flutter.dart' show TexMath;
 import 'package:vector_graphics/vector_graphics.dart' show VectorGraphic;
+
+import 'support/png_data_url.dart';
 
 /// The plain text of every text run the view's streaming canvases draw, in
 /// order.
@@ -36,6 +41,134 @@ List<String> _canvasTexts(WidgetTester tester) => <String>[
         in (e.renderObject! as RenderMarkdownStreamingCanvas).debugTextRuns)
       run.plainText,
 ];
+
+const MarkdownOptions _floatOptions = MarkdownOptions.github(
+  urlPolicy: MarkdownUrlPolicy.strict(allowSafeImageDataUrls: true),
+);
+
+/// Ahem at 16 px with 24 px lines and 16 px between blocks.
+MarkdownThemeData _floatTheme() => const MarkdownThemeData.light().copyWith(
+  fontFamily: 'Ahem',
+  codeFontFamily: 'Ahem',
+  fontSize: 16.0,
+  lineHeight: 1.5,
+  blockSpacing: 16.0,
+);
+
+/// A floated image [width] by [height] of one opaque grey.
+String _floatImg(String align, int width, int height) {
+  final int d = width.gcd(height);
+  final String source = pngDataUrl(
+    0x80,
+    0x80,
+    0x80,
+    width: width ~/ d,
+    height: height ~/ d,
+  );
+  return '<img align="$align" width="$width" height="$height" alt="" '
+      'src="$source">';
+}
+
+/// Each render object of the tree once.
+Set<RenderObject> _distinctRenderObjects(WidgetTester tester) =>
+    Set<RenderObject>.identity()..addAll(tester.allRenderObjects);
+
+/// The floats placed in the view, relative to it.
+List<Rect> _placedFloats(WidgetTester tester) {
+  final Offset origin = tester.getTopLeft(find.byType(MarkdownView));
+  return <Rect>[
+    for (final RenderMarkdownFlowText box in _distinctRenderObjects(
+      tester,
+    ).whereType<RenderMarkdownFlowText>())
+      for (final FloatExclusion float in box.placedFloats.floats)
+        float.imageRect.shift(box.localToGlobal(Offset.zero) - origin),
+  ];
+}
+
+/// The box of the content text leaf holding [text] relative to the view,
+/// the x of each of its lines' first glyph, and whether it was laid out
+/// beside floats it received; `null` when no mounted row builds it.
+({Rect box, List<double> starts, bool receives})? _flowLeaf(
+  WidgetTester tester,
+  String text,
+) {
+  final List<MarkdownTextLeaf> leaves = _distinctRenderObjects(tester)
+      .whereType<MarkdownTextLeaf>()
+      .where(
+        (MarkdownTextLeaf leaf) =>
+            leaf.isContentLeaf && leaf.leafText.contains(text),
+      )
+      .toList();
+  expect(leaves.length, lessThanOrEqualTo(1), reason: text);
+  if (leaves.isEmpty) {
+    return null;
+  }
+  final MarkdownTextLeaf leaf = leaves.single;
+  final RenderBox box = leaf as RenderBox;
+  final Offset at =
+      box.localToGlobal(Offset.zero) -
+      tester.getTopLeft(find.byType(MarkdownView));
+  final List<double> starts = <double>[];
+  double? lineTop;
+  for (int i = 0; i < leaf.leafText.length; i++) {
+    if (leaf.leafText[i].trim().isEmpty) {
+      continue;
+    }
+    final Rect? r = leaf.textRangeRect(i, i + 1);
+    if (r == null) {
+      continue;
+    }
+    if (lineTop == null || r.top > lineTop + 1) {
+      lineTop = r.top;
+      starts.add(at.dx + r.left);
+    }
+  }
+  final Constraints c = box.constraints;
+  return (
+    box: at & box.size,
+    starts: starts,
+    receives: c is MarkdownFlowConstraints && !c.exclusions.isEmpty,
+  );
+}
+
+/// Expects the streamed view to build every block in one widget-built
+/// sliver: no streaming canvas and no slice.
+void _expectOneWidgetFlow(WidgetTester tester, String how) {
+  expect(
+    find.byType(MarkdownStreamingCanvasLeaf),
+    findsNothing,
+    reason: '$how: canvas',
+  );
+  expect(
+    find.byType(MarkdownStreamingSliverAdapter),
+    findsNothing,
+    reason: '$how: canvas tail',
+  );
+  final List<SliverMarkdownDocument> slivers = tester
+      .widgetList<SliverMarkdownDocument>(find.byType(SliverMarkdownDocument))
+      .toList();
+  expect(slivers, hasLength(1), reason: '$how: slivers');
+  expect(slivers.single.startBlockIndex, 0, reason: '$how: start');
+  expect(slivers.single.endBlockIndex, isNull, reason: '$how: end');
+}
+
+void _noDecoration(Canvas canvas, MarkdownBlockDecorationDetails details) {}
+
+/// Pumps [view] in a 600 x 600 box.
+Future<void> _pumpFloatView(WidgetTester tester, Widget view) async {
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: Align(
+          alignment: Alignment.topLeft,
+          child: SizedBox(width: 600.0, height: 600.0, child: view),
+        ),
+      ),
+    ),
+  );
+  await tester.pump();
+  expect(tester.takeException(), isNull);
+}
 
 void main() {
   group('Zero-reparse theme toggle', () {
@@ -4623,6 +4756,226 @@ $tail
         expect(sliverSc.offset, sliverSc.position.maxScrollExtent);
       },
     );
+  });
+
+  group('Streamed documents with floats', () {
+    Widget streamingView(StreamingMarkdownController stream) =>
+        MarkdownView.streaming(
+          key: const ValueKey<String>('stream'),
+          controller: stream,
+          theme: _floatTheme(),
+          selectable: false,
+        );
+
+    // Mutation: resolve the stream mode without the float host check (the
+    // settled host is a slice above a canvas or widget tail).
+    testWidgets(
+      'a stream whose settled prefix holds a float host lays every block out '
+      'in one widget-built flow on every append, the paragraph after the host '
+      'wraps beside the float, and finish() equals the widget view',
+      (WidgetTester tester) async {
+        final StreamingMarkdownController stream = StreamingMarkdownController(
+          options: _floatOptions,
+        );
+        addTearDown(stream.dispose);
+        await _pumpFloatView(tester, streamingView(stream));
+
+        stream.append('${_floatImg('left', 200, 400)}Host.\n\n');
+        stream.append('Next aaa ');
+        await tester.pump();
+        expect(stream.settledPrefixBlockCount, 1);
+        final List<String> tokens = <String>[
+          'bbbb ',
+          'cccc ',
+          'ddd eee ffff gggg.',
+          '\n\nThird aaa bbbb ',
+          'cccc ddd.',
+          '\n\nFourth aaa.',
+        ];
+        for (int i = 0; i <= tokens.length; i++) {
+          final String how = 'append $i';
+          _expectOneWidgetFlow(tester, how);
+          expect(tester.takeException(), isNull, reason: how);
+          final Rect float = _placedFloats(tester).single;
+          expect(float, const Rect.fromLTWH(0.0, 0.0, 200.0, 400.0));
+          final ({Rect box, List<double> starts, bool receives}) next =
+              _flowLeaf(tester, 'Next aaa')!;
+          expect(next.receives, isTrue, reason: how);
+          expect(next.starts.first, closeTo(220.0, 0.5), reason: how);
+          if (i < tokens.length) {
+            stream.append(tokens[i]);
+            await tester.pump();
+          }
+        }
+
+        stream.finish();
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        const List<String> texts = <String>[
+          'Host.',
+          'Next aaa',
+          'Third aaa',
+          'Fourth aaa',
+        ];
+        final Map<String, ({Rect box, List<double> starts, bool receives})>
+        streamed = <String, ({Rect box, List<double> starts, bool receives})>{
+          for (final String text in texts) text: _flowLeaf(tester, text)!,
+        };
+        final List<Rect> streamedFloats = _placedFloats(tester);
+
+        await _pumpFloatView(
+          tester,
+          MarkdownView.document(
+            key: const ValueKey<String>('document'),
+            document: stream.currentDocument,
+            theme: _floatTheme(),
+            selectable: false,
+          ),
+        );
+        expect(_placedFloats(tester), streamedFloats);
+        for (final String text in texts) {
+          final ({Rect box, List<double> starts, bool receives}) built =
+              _flowLeaf(tester, text)!;
+          // The rows sit where the document's rows sit and lay their lines
+          // out alike; the box of the last row's text may reach down to the
+          // float its row contains.
+          expect(streamed[text]!.box.topLeft, built.box.topLeft, reason: text);
+          expect(streamed[text]!.starts, built.starts, reason: text);
+          expect(streamed[text]!.receives, built.receives, reason: text);
+        }
+        expect(streamed['Third aaa']!.receives, isTrue);
+        expect(streamed['Fourth aaa']!.receives, isTrue);
+      },
+    );
+
+    // Mutation: resolve the stream mode on any float host in the document
+    // (a host in the tail ends the hybrid mode before it settles).
+    testWidgets(
+      'a stream whose only float host is in the unsettled tail keeps its '
+      'hybrid mode until the host settles',
+      (WidgetTester tester) async {
+        final StreamingMarkdownController stream = StreamingMarkdownController(
+          options: _floatOptions,
+        );
+        addTearDown(stream.dispose);
+        await _pumpFloatView(tester, streamingView(stream));
+
+        stream.append('Lead aaa.\n\nMore lead.\n\n');
+        stream.append('${_floatImg('left', 200, 400)}Host ');
+        await tester.pump();
+        expect(stream.settledPrefixBlockCount, 2);
+        for (final String token in <String>['aaa ', 'bbbb.']) {
+          final List<SliverMarkdownDocument> slivers = tester
+              .widgetList<SliverMarkdownDocument>(
+                find.byType(SliverMarkdownDocument),
+              )
+              .toList();
+          expect(slivers, hasLength(2), reason: token);
+          expect(slivers.first.endBlockIndex, 2, reason: token);
+          expect(slivers.last.startBlockIndex, 2, reason: token);
+          expect(_placedFloats(tester), hasLength(1), reason: token);
+          stream.append(token);
+          await tester.pump();
+          expect(tester.takeException(), isNull);
+        }
+
+        stream.append('\n\nAfter aaa bbbb.');
+        await tester.pump();
+        expect(stream.settledPrefixBlockCount, 3);
+        _expectOneWidgetFlow(tester, 'settled host');
+        final ({Rect box, List<double> starts, bool receives}) after =
+            _flowLeaf(tester, 'After aaa')!;
+        expect(after.receives, isTrue);
+        expect(after.starts.first, closeTo(220.0, 0.5));
+      },
+    );
+
+    // Mutations: keep the slivers when a block starts hosting a float with
+    // no other change (the list's row does not contain its float); reuse a
+    // block's slot when its row's float facts change (the list built
+    // without them receives floats).
+    testWidgets(
+      'a streamed block that starts hosting a float is laid out in the flow '
+      'at once, and the blocks after it wrap beside the float',
+      (WidgetTester tester) async {
+        final StreamingMarkdownController stream = StreamingMarkdownController(
+          options: _floatOptions,
+        );
+        addTearDown(stream.dispose);
+        final ValueNotifier<Set<String>> decorated = ValueNotifier<Set<String>>(
+          const <String>{},
+        );
+        addTearDown(decorated.dispose);
+        // Decorations keep the stream on its widget-built paths.
+        await _pumpFloatView(
+          tester,
+          MarkdownView.streaming(
+            key: const ValueKey<String>('decorated stream'),
+            controller: stream,
+            theme: _floatTheme(),
+            selectable: false,
+            blockDecorations: MarkdownBlockDecorations(
+              blockIds: decorated,
+              painter: _noDecoration,
+            ),
+          ),
+        );
+
+        stream.append('- Item aaa bbbb ');
+        await tester.pump();
+        _expectOneWidgetFlow(tester, 'plain item');
+        expect(_placedFloats(tester), isEmpty);
+
+        stream.append('${_floatImg('left', 200, 800)} more');
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        expect(stream.currentDocument.blocks, hasLength(1));
+        _expectOneWidgetFlow(tester, 'host item');
+        final Rect float = _placedFloats(tester).single;
+        final ScrollPosition position = tester
+            .state<ScrollableState>(find.byType(Scrollable).first)
+            .position;
+        expect(position.maxScrollExtent, closeTo(float.bottom - 600.0, 0.5));
+
+        stream.append('\n\nNext aaa bbbb.');
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        final ({Rect box, List<double> starts, bool receives}) next = _flowLeaf(
+          tester,
+          'Next aaa',
+        )!;
+        expect(next.receives, isTrue);
+        expect(next.starts.first, closeTo(float.right + 20.0, 0.5));
+      },
+    );
+
+    // Mutation: draw a one-block stream on the canvas without the canvas
+    // checks of its block.
+    testWidgets('a one-block stream whose block hosts a float never mounts the '
+        'streaming canvas', (WidgetTester tester) async {
+      final StreamingMarkdownController stream = StreamingMarkdownController(
+        options: _floatOptions,
+      );
+      addTearDown(stream.dispose);
+      await _pumpFloatView(tester, streamingView(stream));
+
+      final String block =
+          '<p>${_floatImg('right', 200, 100)}</p> text aaa bbbb';
+      for (int end = 1; end <= block.length; end += 7) {
+        stream.append(
+          block.substring(end - 1, math.min(end + 6, block.length)),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        expect(find.byType(MarkdownStreamingCanvasLeaf), findsNothing);
+      }
+      expect(stream.currentDocument.blocks, hasLength(1));
+      expect(_placedFloats(tester), hasLength(1));
+      stream.finish();
+      await tester.pump();
+      expect(find.byType(MarkdownStreamingCanvasLeaf), findsNothing);
+      expect(_placedFloats(tester), hasLength(1));
+    });
   });
 }
 

@@ -53,6 +53,31 @@ const List<CandidateOnlyFlutterWorkload> candidateOnlyFlutterWorkloads =
         ),
         api: 'MarkdownOptions(resolveHtml: true) via MarkdownOptions.github()',
       ),
+      CandidateOnlyFlutterWorkload(
+        descriptor: FlutterWorkloadDescriptor(
+          id: 'flutter_float_flow_first_build',
+          label:
+              'README with a floated logo and 40 blocks MarkdownView.document '
+              'first build (MarkdownOptions.github)',
+          timedSamples: 81,
+        ),
+        api:
+            'MarkdownOptions(resolveHtml: true) via MarkdownOptions.github(), '
+            'with a floated <img align="right">',
+      ),
+      CandidateOnlyFlutterWorkload(
+        descriptor: FlutterWorkloadDescriptor(
+          id: 'flutter_float_flow_keystroke_github',
+          label:
+              'Keystroke document replace in a 5,000-line document with a '
+              'floated image every 10 blocks (30 edits, per-edit, '
+              'MarkdownOptions.github)',
+          timedSamples: 25,
+        ),
+        api:
+            'MarkdownOptions(resolveHtml: true) via MarkdownOptions.github(), '
+            'with floated <img align="left"> and <img align="right">',
+      ),
     ];
 
 /// The report's note on [candidateOnlyFlutterWorkloads]: each id with the

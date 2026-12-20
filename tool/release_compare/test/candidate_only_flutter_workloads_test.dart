@@ -24,6 +24,8 @@ void main() {
           'flutter_container_items_open',
           'flutter_container_items_open_virtual',
           'flutter_github_html_heavy_view_first_build',
+          'flutter_float_flow_first_build',
+          'flutter_float_flow_keystroke_github',
         ],
       );
       final CandidateOnlyFlutterWorkload githubHtmlHeavy =

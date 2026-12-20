@@ -1,7 +1,7 @@
 import 'dart:async' show scheduleMicrotask;
 
 import 'package:flutter/foundation.dart'
-    show ValueListenable, visibleForTesting;
+    show ValueListenable, listEquals, visibleForTesting;
 // Keeps MaterialLocalizations/SelectionArea compatibility with Flutter 3.32-3.50+ callers.
 // ignore: deprecated_member_use
 import 'package:flutter/material.dart'
@@ -11,7 +11,8 @@ import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart';
 // ignore: implementation_imports
-import 'package:markdown_engine/src/float_hosts.dart' show floatCountOf;
+import 'package:markdown_engine/src/float_hosts.dart'
+    show floatCountOf, floatHostIndicesOf, hasFloatHosts;
 
 import 'block_anchor_registry.dart';
 import 'block_decorations.dart';
@@ -311,6 +312,11 @@ final class _MarkdownViewState extends State<MarkdownView>
   final Map<String, ValueNotifier<MarkdownBlockNode>> _slotNotifiers =
       <String, ValueNotifier<MarkdownBlockNode>>{};
   List<MarkdownBlockNode> _lastStreamBlocks = const <MarkdownBlockNode>[];
+
+  /// The float hosts of the streamed document the widget-built slivers were
+  /// last built from ([floatHostIndicesOf]); a block that starts or stops
+  /// hosting a float changes which rows receive floats.
+  List<int> _lastStreamFloatHosts = const <int>[];
   int _lastSettledScanStart = 0;
   int _lastSettledCount = 0;
   bool _hadNonScrollingFallback = false;
@@ -609,7 +615,20 @@ final class _MarkdownViewState extends State<MarkdownView>
       blocks.length,
     );
     if (useFullCanvas) {
+      assert(
+        !hasFloatHosts(_document),
+        'The streaming canvas drew a block that hosts a float.',
+      );
       return (mode: _StreamRenderMode.canvasFull, settledCount: settledCount);
+    }
+    // A float host in the settled prefix lays its floats over the blocks
+    // after it, which a slice boundary would cut and the next snapshot move:
+    // the whole stream is one widget-built flow while one is settled. Hosts
+    // in the unsettled tail leave the hybrid modes to the tail slice, which
+    // is its own flow, until they settle.
+    final List<int> floatHosts = floatHostIndicesOf(_document);
+    if (floatHosts.isNotEmpty && floatHosts.first < settledCount) {
+      return (mode: _StreamRenderMode.widgetFull, settledCount: settledCount);
     }
     if (widget.scrollable &&
         !_hadNonScrollingFallback &&
@@ -727,6 +746,7 @@ final class _MarkdownViewState extends State<MarkdownView>
     _lastPayloadStreamActive = isActiveStream;
     _lastPayloadDocOptions = _document.options;
     _lastStreamMode = mode;
+    _lastStreamFloatHosts = floatHostIndicesOf(_document);
   }
 
   void _pushPayload({bool forceSliver = false}) {
@@ -921,7 +941,8 @@ final class _MarkdownViewState extends State<MarkdownView>
           _lastStreamMode != _StreamRenderMode.hybridWidgetTail ||
           _lastTailWasEmpty ||
           settledCount != _lastSettledCount ||
-          newLen != prevLen;
+          newLen != prevLen ||
+          !listEquals(floatHostIndicesOf(_document), _lastStreamFloatHosts);
       if (!tailStructuralChange && newLen > settledCount) {
         for (int i = newLen - 1; i >= settledCount; i--) {
           if (blocks[i].blockId != _lastStreamBlocks[i].blockId) {
@@ -996,7 +1017,8 @@ final class _MarkdownViewState extends State<MarkdownView>
         configChanged ||
         _lastStreamMode != _StreamRenderMode.widgetFull ||
         newLen != prevLen ||
-        prefixBlockIdChanged;
+        prefixBlockIdChanged ||
+        !listEquals(floatHostIndicesOf(_document), _lastStreamFloatHosts);
     if (!structuralChange && newLen > 0) {
       final int scanFrom = updateScanStart.clamp(0, newLen - 1);
       for (int i = newLen - 1; i >= scanFrom; i--) {

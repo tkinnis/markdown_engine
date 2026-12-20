@@ -299,7 +299,7 @@ void main() {
           for (final FlutterWorkloadDescriptor d in flutterWorkloadDescriptors)
             d.id,
         };
-        expect(candidateOnlyFlutterWorkloads, hasLength(3));
+        expect(candidateOnlyFlutterWorkloads, hasLength(5));
         for (final CandidateOnlyFlutterWorkload w
             in candidateOnlyFlutterWorkloads) {
           expect(compared, isNot(contains(w.descriptor.id)));
@@ -351,8 +351,14 @@ void main() {
               '(MarkdownRenderOptions(virtualizeContainerItems: true)), '
               'flutter_github_html_heavy_view_first_build '
               '(MarkdownOptions(resolveHtml: true) via '
-              'MarkdownOptions.github()). They exercise API 0.2.1 lacks, so '
-              'no side of a run builds or times them and no verdict covers '
+              'MarkdownOptions.github()), flutter_float_flow_first_build '
+              '(MarkdownOptions(resolveHtml: true) via '
+              'MarkdownOptions.github(), with a floated <img align="right">), '
+              'flutter_float_flow_keystroke_github '
+              '(MarkdownOptions(resolveHtml: true) via '
+              'MarkdownOptions.github(), with floated <img align="left"> and '
+              '<img align="right">). They exercise API 0.2.1 lacks, so no '
+              'side of a run builds or times them and no verdict covers '
               'them.',
             ),
           );
