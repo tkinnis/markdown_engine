@@ -1496,6 +1496,125 @@ void main() {
     );
 
     test(
+      '[difference: export-page-chrome] Rule 10 (stripMermaidEnrichmentChrome) writes a file-view Mermaid enrichment section as the fence the engine writes and keeps every other section',
+      () {
+        // Mutation: remove the call from normalizeGithubHtmlForComparison (file-view case red), match only a bare <pre> body (inner <code> case red), drop the final newline step (final-newline case red), key on any <section> (author-section case red), or find data-type="mermaid" by a substring search of the start tag (aria-label case red).
+        const String sectionHead =
+            '<section class="js-render-needs-enrichment render-needs-enrichment position-relative" data-identity="1c4931db-79d8-425e-8a14-0eb64dfabc32" data-host="https://viewscreen.githubusercontent.com" data-src="https://viewscreen.githubusercontent.com/markdown/mermaid?docs_host=https%3A%2F%2Fdocs.github.com" data-type="mermaid" aria-label="mermaid rendered output container">\n'
+            '  <div class="js-render-enrichment-target" data-json="{&quot;data&quot;:&quot;graph LR\\n  A --&gt; B\\n&quot;}" data-plain="graph LR\n'
+            '  A --&gt; B\n'
+            '" dir="auto">\n'
+            '    <div class="render-plaintext-hidden" dir="auto">\n'
+            '      ';
+        const String sectionTail =
+            '\n'
+            '    </div>\n'
+            '  </div>\n'
+            '  <span class="js-render-enrichment-loader d-flex flex-justify-center flex-items-center width-full" style="min-height:100px" role="presentation">\n'
+            '    <span data-view-component="true">\n'
+            '  <svg style="box-sizing: content-box; color: var(--color-icon-primary);" width="16" height="16" viewBox="0 0 16 16" fill="none" aria-hidden="true" data-view-component="true" class="octospinner mx-auto tmp-mx-auto anim-rotate">\n'
+            '    <circle cx="8" cy="8" r="7" stroke="currentColor" stroke-opacity="0.25" stroke-width="2" vector-effect="non-scaling-stroke" fill="none"></circle>\n'
+            '    <path d="M15 8a7.002 7.002 0 00-7-7" stroke="currentColor" stroke-width="2" stroke-linecap="round" vector-effect="non-scaling-stroke"></path>\n'
+            '</svg>    <span class="sr-only">Loading</span>\n'
+            '</span>\n'
+            '  </span>\n'
+            '</section>';
+        const String fileViewSection =
+            '$sectionHead'
+            '<pre lang="mermaid" aria-label="Raw mermaid code">graph LR\n'
+            '  A --&gt; B\n'
+            '</pre>'
+            '$sectionTail';
+        const String fence =
+            '<pre><code class="language-mermaid">graph LR\n  A --&gt; B\n</code></pre>';
+
+        // The file view, the comment view and the engine reach one form.
+        const String commentFence =
+            '<div class="highlight highlight-source-mermaid"><pre class="notranslate"><span class="pl-k">graph</span> <span class="pl-c1">LR</span>\n'
+            '  <span class="pl-ent">A</span> <span class="pl-k">--&gt;</span> <span class="pl-ent">B</span></pre></div>';
+        final String engineFence = const MarkdownEngine().renderToHtml(
+          '```mermaid\ngraph LR\n  A --> B\n```\n',
+          options: const MarkdownOptions.github(),
+        );
+        final String fileView = normalizeGithubHtmlForComparison(
+          fileViewSection,
+          mode: 'file',
+        );
+        expect(fileView, fence);
+        expect(
+          normalizeGithubHtmlForComparison(commentFence, mode: 'gfm'),
+          fileView,
+        );
+        expect(
+          normalizeGithubHtmlForComparison(engineFence, mode: 'file'),
+          fileView,
+        );
+
+        // An inner <code> around the hidden source is optional.
+        const String codeWrappedSection =
+            '$sectionHead'
+            '<pre lang="mermaid" aria-label="Raw mermaid code"><code>graph LR\n'
+            '  A --&gt; B\n'
+            '</code></pre>'
+            '$sectionTail';
+        expect(
+          normalizeGithubHtmlForComparison(codeWrappedSection, mode: 'file'),
+          fence,
+        );
+
+        // A hidden source without a final newline takes one.
+        const String noFinalNewlineSection =
+            '$sectionHead'
+            '<pre lang="mermaid" aria-label="Raw mermaid code">graph LR\n'
+            '  A --&gt; B</pre>'
+            '$sectionTail';
+        expect(stripMermaidEnrichmentChrome(noFinalNewlineSection), fence);
+
+        // A section inside an alert or a list item is written in place.
+        expect(
+          stripMermaidEnrichmentChrome(
+            '<div class="markdown-alert markdown-alert-note">\n'
+            '<p class="markdown-alert-title">Note</p>\n'
+            '$fileViewSection\n'
+            '</div>',
+          ),
+          '<div class="markdown-alert markdown-alert-note">\n'
+          '<p class="markdown-alert-title">Note</p>\n'
+          '$fence\n'
+          '</div>',
+        );
+        expect(
+          stripMermaidEnrichmentChrome(
+            '<ul>\n<li>Before\n$fileViewSection\nafter</li>\n</ul>',
+          ),
+          '<ul>\n<li>Before\n$fence\nafter</li>\n</ul>',
+        );
+
+        // Every other section is returned byte for byte: another enrichment
+        // type, author sections (one holding a raw Mermaid pre), a section
+        // whose attribute value holds the key's text, and a Mermaid section
+        // with no hidden source.
+        const List<String> keptSections = <String>[
+          '<section class="js-render-needs-enrichment render-needs-enrichment position-relative" data-type="geojson" aria-label="geojson rendered output container">\n'
+              '  <div class="render-plaintext-hidden" dir="auto">\n'
+              '    <pre lang="geojson" aria-label="Raw geojson code">{"type":"Point","coordinates":[0,0]}\n</pre>\n'
+              '  </div>\n'
+              '</section>',
+          '<section><p>x</p></section>',
+          '<section>\n<pre lang="mermaid">graph LR\n  A --&gt; B\n</pre>\n</section>',
+          "<section aria-label='data-type=\"mermaid\"'>\n"
+              '<pre lang="mermaid">graph LR\n  A --&gt; B\n</pre>\n</section>',
+          '<section data-type="mermaid" aria-label="mermaid rendered output container">\n'
+              '  <span class="js-render-enrichment-loader">Loading</span>\n'
+              '</section>',
+        ];
+        for (final String kept in keptSections) {
+          expect(stripMermaidEnrichmentChrome(kept), kept);
+        }
+      },
+    );
+
+    test(
       '[difference: export-page-chrome] Rule 4 (stripHighlightCodeFenceChrome) unwraps snippet-clipboard-content plain fences and keeps unwrapped <pre lang>',
       () {
         // Mutation: remove the clipboard-fence step, drop class="language-..." for every fence, rewrite unwrapped <pre lang>, append a trailing newline to the clipboard wrapper's code, or delete the snippet-clipboard-content / data-snippet-clipboard-copy-content guard (wrapped-div negatives red).

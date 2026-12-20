@@ -59,6 +59,13 @@ import 'package:markdown_engine/src/block_direction.dart'
 /// 9. [stripAccessibilityTableChrome]: `<markdown-accessiblity-table>` custom
 ///    element wrapper (preserving inner content and fostered caption text) and
 ///    `role="table"` on `<table>` outside `<pre>`.
+/// 10. [stripMermaidEnrichmentChrome]: the file view's Mermaid enrichment
+///    `<section>`, keyed on its `data-type="mermaid"` attribute, written as
+///    `<pre><code class="language-mermaid">` holding the text of its hidden
+///    `<pre lang="mermaid">` (an inner `<code>` optional) with a final line
+///    feed, the form rule 4 gives the comment view's highlighted fence
+///    (applied before rule 4). The `geojson`, `topojson` and `stl`
+///    placeholders and every other `<section>` stay compared.
 ///
 /// [keepListItemWhiteSpace] skips rule 7c, for a caller that builds a tree
 /// from the result and compares its text nodes, white space ones included.
@@ -70,6 +77,7 @@ String normalizeGithubHtmlForComparison(
   String out = html.replaceAll('\r\n', '\n').replaceAll('\r', '\n');
   out = stripFileViewPageWrapper(out);
   out = stripAccessibilityTableChrome(out);
+  out = stripMermaidEnrichmentChrome(out);
   out = stripHeadingPermalinkChrome(out);
   out = stripAlertTitleOcticonAndWhitespace(out);
   out = stripMathRendererChrome(out);
@@ -174,6 +182,93 @@ String stripAccessibilityTableChrome(String html) {
       },
     );
   });
+}
+
+final RegExp _sectionTagToken = RegExp(
+  r'''<(/?)section(?=[\s/>])((?:[^>"']|"[^"]*"|'[^']*')*)>''',
+  caseSensitive: false,
+);
+
+final RegExp _preElement = RegExp(
+  r'''<pre\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)</pre>''',
+  caseSensitive: false,
+);
+
+final RegExp _wholeCodeElement = RegExp(
+  r'^<code\b[^>]*>([\s\S]*)</code>$',
+  caseSensitive: false,
+);
+
+/// Rule 10: Writes each GitHub file-view Mermaid enrichment section, a
+/// `<section>` whose start tag carries the attribute `data-type="mermaid"`,
+/// as `<pre><code class="language-mermaid">TEXT</code></pre>`, where TEXT is
+/// the text of the first `<pre lang="mermaid">` inside the section (an inner
+/// `<code>` around it removed), entities kept as written and a final line
+/// feed added when it has none.
+///
+/// The attribute is read as an attribute, so the same text inside another
+/// attribute's value does not match. A section with another `data-type`, an
+/// author `<section>`, and a Mermaid section holding no `<pre lang="mermaid">`
+/// are returned as written.
+String stripMermaidEnrichmentChrome(String html) {
+  final List<RegExpMatch> tags = _sectionTagToken.allMatches(html).toList();
+  StringBuffer? out;
+  int cursor = 0;
+  for (int i = 0; i < tags.length; i++) {
+    final RegExpMatch open = tags[i];
+    if (open.start < cursor ||
+        open.group(1)!.isNotEmpty ||
+        _extractAttrValue(open.group(2)!, 'data-type') != 'mermaid') {
+      continue;
+    }
+    int depth = 1;
+    int close = i + 1;
+    for (; close < tags.length; close++) {
+      depth += tags[close].group(1)!.isEmpty ? 1 : -1;
+      if (depth == 0) {
+        break;
+      }
+    }
+    if (close == tags.length) {
+      continue;
+    }
+    final String? source = _mermaidEnrichmentSource(
+      html.substring(open.end, tags[close].start),
+    );
+    if (source == null) {
+      continue;
+    }
+    (out ??= StringBuffer())
+      ..write(html.substring(cursor, open.start))
+      ..write('<pre><code class="language-mermaid">$source</code></pre>');
+    cursor = tags[close].end;
+  }
+  if (out == null) {
+    return html;
+  }
+  out.write(html.substring(cursor));
+  return out.toString();
+}
+
+/// The text of the first `<pre lang="mermaid">` in [sectionBody], without an
+/// inner `<code>` around it and ending with a line feed when not empty, or
+/// `null` when the body holds no such `pre`.
+String? _mermaidEnrichmentSource(String sectionBody) {
+  for (final RegExpMatch pre in _preElement.allMatches(sectionBody)) {
+    if (_extractAttrValue(pre.group(1)!, 'lang') != 'mermaid') {
+      continue;
+    }
+    String text = pre.group(2)!;
+    final RegExpMatch? code = _wholeCodeElement.firstMatch(text);
+    if (code != null) {
+      text = code.group(1)!;
+    }
+    if (text.isNotEmpty && !text.endsWith('\n')) {
+      text = '$text\n';
+    }
+    return text;
+  }
+  return null;
 }
 
 /// Rule 7a: Replaces `&quot;` with `"` in text nodes of [segment], the runs
