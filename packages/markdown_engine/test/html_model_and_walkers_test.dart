@@ -6,13 +6,22 @@ import 'package:markdown_engine/src/ast_walkers.dart';
 import 'package:markdown_engine/src/block_direction.dart' show HtmlDirection;
 import 'package:markdown_engine/src/block_parser.dart'
     show Phase1Result, RawFootnoteDef, parseBlocks;
-import 'package:markdown_engine/src/document.dart' show createFrozenDocument;
+import 'package:markdown_engine/src/document.dart'
+    show
+        createFrozenDocument,
+        documentMarkdownLayer,
+        documentRunIndex,
+        rawDocumentBlocks;
 import 'package:markdown_engine/src/html_block_parser.dart'
     show HtmlElement, ResolvedHtmlFragment;
 import 'package:markdown_engine/src/inline_parser.dart'
     show FallbackIdCarryOver, Phase2Result, parseInlines;
 import 'package:markdown_engine/src/reconcile.dart'
-    show maxIdGenerationInBlock, reconcileBlockIds, reconcileFallbackWindow;
+    show
+        maxIdGenerationInBlock,
+        maxIdGenerationInDoc,
+        reconcileBlockIds,
+        reconcileFallbackWindow;
 import 'package:test/test.dart';
 
 SourceSpan _lineSpan(int startLine, int endLine, [int offsetBase = 0]) =>
@@ -2779,6 +2788,660 @@ void main() {
       expect(outline.$2, 1);
       expect(blockContainsHeading(cellHeading), isTrue);
       expect(countTotalBlocks(<MarkdownBlockNode>[cellHeading]), 2);
+    });
+  });
+
+  group('footnotes in runs', () {
+    const MarkdownOptions github = MarkdownOptions.github();
+    const IncrementalMarkdownParser incremental = IncrementalMarkdownParser();
+    const String divFootnotes =
+        '<div>\n\nText with a note.[^1]\n\nMore text.\n\n[^1]: The note.\n';
+    const String alignFootnotes =
+        '<div align="center">\n\nText with a note.[^1]\n\n'
+        '[^1]: The note.\n';
+
+    /// The incremental parse of [before] with [replace] in place of [find].
+    ({
+      IncrementalParseResult first,
+      IncrementalParseResult edited,
+      String after,
+    })
+    edit(String before, String find, String replace) {
+      final int at = before.indexOf(find);
+      expect(at, greaterThanOrEqualTo(0), reason: find);
+      final String after = before.replaceFirst(find, replace);
+      final IncrementalParseResult first = incremental.parseIncremental(
+        before,
+        options: github,
+      );
+      final IncrementalParseResult edited = incremental.parseIncremental(
+        after,
+        options: github,
+        previousResult: first,
+        edit: MarkdownTextEdit(
+          startOffset: at,
+          oldEndOffset: at + find.length,
+          newEndOffset: at + replace.length,
+        ),
+      );
+      return (first: first, edited: edited, after: after);
+    }
+
+    /// Expects [doc] to equal the full parse of [source] once that parse
+    /// takes [doc]'s ids.
+    void expectFullParse(MarkdownDocument doc, String source) {
+      final MarkdownDocument full = const MarkdownEngine().parse(
+        source,
+        options: github,
+      );
+      expect(doc == reconcileBlockIds(doc, full), isTrue, reason: source);
+      expect(doc.toHtml(), full.toHtml(), reason: source);
+    }
+
+    /// The fallback parse of [after], [before] edited in
+    /// `[start, oldEnd)` to end at `newEnd`, with its carry-over, as the
+    /// incremental parser's full reparse runs it.
+    ({
+      FallbackIdCarryOver carry,
+      Phase2Result phase2,
+      ({
+        List<MarkdownBlockNode> blocks,
+        List<FootnoteDefinitionNode> footnotes,
+        int nextIdGen,
+      })
+      reconciled,
+    })
+    fallback(
+      MarkdownDocument previous,
+      String after,
+      int start,
+      int oldEnd,
+      int newEnd,
+    ) {
+      final Phase1Result phase1 = parseBlocks(after, github);
+      final FallbackIdCarryOver carry = FallbackIdCarryOver(
+        prevBlocks: documentMarkdownLayer(previous),
+        prevFoldBlocks: rawDocumentBlocks(previous),
+        prevRunIndex: documentRunIndex(previous),
+        prevLinkDefinitions: previous.linkDefinitions,
+        prevAbbreviations: previous.abbreviations,
+        prevFootnotes: previous.footnotes,
+        nextLinkDefinitions: phase1.linkDefinitions,
+        nextAbbreviations: phase1.abbreviations,
+        nextRawFootnotes: phase1.footnoteDefinitions,
+        normStart: start,
+        normOldEnd: oldEnd,
+        normNewEnd: newEnd,
+        oldWithinBudgets: true,
+      );
+      final Phase2Result phase2 = parseInlines(
+        phase1,
+        github,
+        idCarryOver: carry,
+      );
+      return (
+        carry: carry,
+        phase2: phase2,
+        reconciled: reconcileFallbackWindow(
+          previous: previous,
+          nextBlocks: phase2.blocks,
+          nextFootnotes: phase2.footnotes,
+          carry: carry,
+        ),
+      );
+    }
+
+    // A section a run takes in is found through the last top-level node's
+    // attachment, with the run's container on its path, and a line inside
+    // a definition resolves through the container and the section. The
+    // parts are searched in source order, so a definition written above
+    // the text that cites it resolves too. Mutations: read `blocks.last`
+    // only (red: no section); return the path without its containers
+    // (red: no `div` on the path); search the parts in DOM order (red: the
+    // definition above its citation resolves to the paragraph).
+    test(
+      'a section in a run is found, and its lines resolve through the run',
+      () {
+        for (final (String source, int noteLine) in <(String, int)>[
+          (divFootnotes, 7),
+          (alignFootnotes, 5),
+          ('<div>\n\n[^1]: The note.\n\nText with a note.[^1]\n', 3),
+        ]) {
+          final MarkdownDocument doc = const MarkdownEngine().parse(
+            source,
+            options: github,
+          );
+          final AlignedBlockNode div = doc.blocks.single as AlignedBlockNode;
+          final ({
+            FootnoteSectionNode section,
+            List<MarkdownBlockNode> containers,
+          })?
+          located = footnoteSectionOf(rawDocumentBlocks(doc));
+          expect(located, isNotNull, reason: source);
+          expect(located!.containers, <MarkdownBlockNode>[div], reason: source);
+          expect(div.children.last, same(located.section), reason: source);
+          final FootnoteDefinitionNode definition =
+              located.section.definitions.single;
+          expect(doc.blockPathAtLine(noteLine), <MarkdownBlockNode>[
+            div,
+            located.section,
+            definition,
+            definition.children.single,
+          ], reason: source);
+          final int textLine =
+              source
+                  .split('\n')
+                  .indexWhere((String line) => line.startsWith('Text')) +
+              1;
+          expect(doc.blockPathAtLine(textLine), <MarkdownBlockNode>[
+            div,
+            div.children.first,
+          ], reason: source);
+        }
+      },
+    );
+
+    // An edit in a run reparses in full with the window's ids: the nested
+    // section is rebuilt with the cited definitions it holds, the div keeps
+    // its other children, a sibling edited in the window included, and an
+    // edit of one cited definition keeps the section's id and every
+    // unchanged definition's id. Mutations: plan no section in
+    // `_planChildBlocks` (red: the section takes a fresh id); route the
+    // top-level counts through `footnoteSectionOf` (red: the div takes a
+    // fresh id). Counting the cited definitions from `blocks.last` reddens
+    // the window reconcile's own cases in the group above; through a parse
+    // the document lists its section's definitions, so the count does not
+    // show here. Starting the section splice from `nextBlocks` is
+    // equivalent: a run node is never carried, so the rebuild along a path
+    // runs only for a carried container, which the window left as it was.
+    test('an edit in a run rebuilds the nested section with its ids', () {
+      final ({
+        IncrementalParseResult first,
+        IncrementalParseResult edited,
+        String after,
+      })
+      sibling = edit(divFootnotes, 'More text.', 'More text, edited.');
+      final AlignedBlockNode before =
+          sibling.first.document.blocks.single as AlignedBlockNode;
+      final AlignedBlockNode after =
+          sibling.edited.document.blocks.single as AlignedBlockNode;
+      expect(after.blockId, before.blockId);
+      expect(
+        <String>[for (final MarkdownBlockNode b in after.children) b.blockId],
+        <String>[for (final MarkdownBlockNode b in before.children) b.blockId],
+      );
+      expect(after.children[1].toPlainText(), 'More text, edited.');
+      expect(
+        footnoteSectionOf(
+          rawDocumentBlocks(sibling.edited.document),
+        )!.section.definitions.single.blockId,
+        sibling.first.document.footnotes.single.blockId,
+      );
+      expectFullParse(sibling.edited.document, sibling.after);
+
+      const String twoNotes =
+          '<div>\n\nText[^1] and[^2].\n\nMore text.\n\n[^1]: One.\n\n'
+          '[^2]: Two.\n';
+      final ({
+        IncrementalParseResult first,
+        IncrementalParseResult edited,
+        String after,
+      })
+      note = edit(twoNotes, 'One.', 'One, edited.');
+      FootnoteSectionNode sectionOf(MarkdownDocument doc) =>
+          footnoteSectionOf(rawDocumentBlocks(doc))!.section;
+      final FootnoteSectionNode oldSection = sectionOf(note.first.document);
+      final FootnoteSectionNode newSection = sectionOf(note.edited.document);
+      expect(newSection.blockId, oldSection.blockId);
+      expect(newSection.definitions, hasLength(2));
+      expect(
+        <String>[
+          for (final FootnoteDefinitionNode d in newSection.definitions)
+            d.blockId,
+        ],
+        <String>[
+          for (final FootnoteDefinitionNode d in oldSection.definitions)
+            d.blockId,
+        ],
+      );
+      expect(newSection.definitions[0].toPlainText(), 'One, edited.');
+      expect(
+        newSection.definitions[1].children.single.blockId,
+        oldSection.definitions[1].children.single.blockId,
+      );
+      expect(
+        identical(
+          newSection.definitions[1].contentIdentity,
+          oldSection.definitions[1].contentIdentity,
+        ),
+        isTrue,
+      );
+      expect(
+        <String>[
+          for (final FootnoteDefinitionNode d in note.edited.document.footnotes)
+            d.blockId,
+        ],
+        <String>[
+          for (final FootnoteDefinitionNode d in newSection.definitions)
+            d.blockId,
+        ],
+      );
+      expectFullParse(note.edited.document, note.after);
+    });
+
+    // The fold view's top-level count takes the run's container as a
+    // regular block: only a trailing section is left out of it.
+    // Mutation: route the top-level counts through `footnoteSectionOf`
+    // (red: the div is not counted).
+    test('the fallback carry counts a run holding the section as a block', () {
+      final MarkdownDocument doc = const MarkdownEngine().parse(
+        divFootnotes,
+        options: github,
+      );
+      final FallbackIdCarryOver carry = fallback(
+        doc,
+        divFootnotes,
+        0,
+        0,
+        0,
+      ).carry;
+      expect(carry.prevFoldNonFnCount, 1);
+      expect(carry.prevNonFnCount, documentMarkdownLayer(doc).length - 1);
+      expect(
+        identical(
+          carry.prevFootnoteSection,
+          footnoteSectionOf(rawDocumentBlocks(doc))!.section,
+        ),
+        isTrue,
+      );
+    });
+
+    // A fallback parse of a document with a footnote whose run gives more
+    // fold nodes than Markdown blocks, and of one whose run gives fewer,
+    // each equal the full parse; the window pairs each fold node with the
+    // previous fold node, so the run's nodes keep their ids. Mutations:
+    // index the fold layer with the Markdown-layer masks (red: a range
+    // error or a lost id); read the previous Markdown blocks in
+    // `reconcileFallbackWindow` (red: the run's node takes the id of the
+    // Markdown layer's `<div>` block or a fresh one).
+    test('a fallback over a run with more or fewer fold nodes than Markdown '
+        'blocks keeps the run node ids', () {
+      for (final (String source, String find, String replace)
+          in <(String, String, String)>[
+            (
+              '<b>\n<details><summary>s</summary>d</details><p>x</p>\n\n'
+                  'Text[^1].\n\n[^1]: n.\n',
+              '<p>x',
+              '<p>xy',
+            ),
+            (
+              '<b>\n<details><summary>s</summary>d</details><p>x</p>\n\n'
+                  'Text[^1].\n\n[^1]: n.\n',
+              'Text',
+              'Texts',
+            ),
+            (
+              '<div>\n\na\n\nb\n\nc\n\n</div>\n\nText[^1].\n\n[^1]: n.\n',
+              '\nb\n',
+              '\nbb\n',
+            ),
+          ]) {
+        final ({
+          IncrementalParseResult first,
+          IncrementalParseResult edited,
+          String after,
+        })
+        result = edit(source, find, replace);
+        final List<MarkdownBlockNode> before = result.first.document.blocks;
+        final List<MarkdownBlockNode> after = result.edited.document.blocks;
+        expect(
+          documentMarkdownLayer(result.first.document).length,
+          isNot(before.length),
+          reason: source,
+        );
+        expect(
+          <String>[for (final MarkdownBlockNode b in after) b.blockId],
+          <String>[for (final MarkdownBlockNode b in before) b.blockId],
+          reason: '$source: $find',
+        );
+        expect(after.first.runtimeType, before.first.runtimeType);
+        expectFullParse(result.edited.document, result.after);
+      }
+    });
+
+    // The carry reads the previous section from the fold view, where a run
+    // took it in or rebuilt it with its context, so a fallback whose window
+    // holds the run gives the rebuilt section the previous section's id and
+    // allocates no fresh one. Mutation: find the previous section in the
+    // Markdown layer (red: under the open `<b>`, the carry's section is the
+    // Markdown layer's, not the public one).
+    test(
+      'the fallback carry reads the previous section from the fold view',
+      () {
+        for (final String source in <String>[
+          divFootnotes,
+          '<b>\n\nText with a note.[^1]\n\nMore text.\n\n[^1]: The note.\n',
+        ]) {
+          final MarkdownDocument previous = const MarkdownEngine().parse(
+            source,
+            options: github,
+          );
+          final FootnoteSectionNode public = footnoteSectionOf(
+            previous.blocks,
+          )!.section;
+          final int at = source.indexOf('More');
+          final String after = source.replaceFirst('More', 'Most');
+          final FallbackIdCarryOver carry = fallback(
+            previous,
+            after,
+            at,
+            at + 4,
+            at + 4,
+          ).carry;
+          expect(
+            identical(carry.prevFootnoteSection, public),
+            isTrue,
+            reason: source,
+          );
+          final ({
+            IncrementalParseResult first,
+            IncrementalParseResult edited,
+            String after,
+          })
+          result = edit(source, 'More', 'Most');
+          final FootnoteSectionNode rebuilt = footnoteSectionOf(
+            result.edited.document.blocks,
+          )!.section;
+          expect(rebuilt.blockId, public.blockId, reason: source);
+          expect(
+            maxIdGenerationInDoc(result.edited.document),
+            maxIdGenerationInDoc(result.first.document),
+            reason: source,
+          );
+          expectFullParse(result.edited.document, result.after);
+        }
+      },
+    );
+
+    // A run that wraps the footnote section rebuilds its definitions with
+    // the run's context, and the document lists those definitions as its
+    // cited footnotes, as a reconcile of the document with itself does.
+    // Mutation: list the Markdown layer's definitions when the document is
+    // created (red: the listed definition is not the section's, and the
+    // document differs from its reconcile).
+    test('a document lists the definitions its fold section holds', () {
+      for (final String source in <String>[
+        '<b>\n\nText[^1].\n\n[^1]: n.\n\n[^2]: unused.\n',
+        divFootnotes,
+      ]) {
+        final MarkdownDocument doc = const MarkdownEngine().parse(
+          source,
+          options: github,
+        );
+        final FootnoteSectionNode section = footnoteSectionOf(
+          doc.blocks,
+        )!.section;
+        expect(
+          identical(doc.footnotes.first, section.definitions.single),
+          isTrue,
+          reason: source,
+        );
+        expect(
+          doc ==
+              reconcileBlockIds(
+                doc,
+                const MarkdownEngine().parse(source, options: github),
+              ),
+          isTrue,
+          reason: source,
+        );
+      }
+    });
+
+    // A document built from reconciled blocks writes each fold node
+    // outside every run back into its Markdown layer, so a second fallback
+    // reads the window ids the first one gave. Mutation: skip the
+    // write-back (red: the stored Markdown node is not the fold node).
+    test('two fallback parses keep the window ids of the first', () {
+      const String source = 'Before.\n\n<div>\n\nInside.\n\nAfter.\n';
+      final ({
+        IncrementalParseResult first,
+        IncrementalParseResult edited,
+        String after,
+      })
+      once = edit(source, 'Before.', 'New.\n\nBefore.');
+      final MarkdownDocument doc = once.edited.document;
+      final List<MarkdownBlockNode> layer = documentMarkdownLayer(doc);
+      final String idAfterFirst = doc.blocks.first.blockId;
+      expect(idAfterFirst, startsWith('inc'));
+      for (int i = 0; i < 2; i++) {
+        expect(identical(layer[i], doc.blocks[i]), isTrue, reason: '$i');
+      }
+      final int at = once.after.indexOf('Inside.');
+      final String twice = once.after.replaceFirst('Inside.', 'Inside!');
+      final IncrementalParseResult second = incremental.parseIncremental(
+        twice,
+        options: github,
+        previousResult: once.edited,
+        edit: MarkdownTextEdit(
+          startOffset: at,
+          oldEndOffset: at + 7,
+          newEndOffset: at + 7,
+        ),
+      );
+      expect(second.document.blocks.first.blockId, idAfterFirst);
+      expectFullParse(second.document, twice);
+    });
+
+    // With no run, the fold view is the Markdown view: the carry's fold
+    // fields are the Markdown fields themselves. Mutation: allocate the
+    // fold-view masks when no run exists (red: the masks differ).
+    test('a carry with no run keeps one view', () {
+      const String source = 'Text[^1].\n\nMore.\n\n[^1]: n.\n';
+      final MarkdownDocument previous = const MarkdownEngine().parse(
+        source,
+        options: github,
+      );
+      expect(documentRunIndex(previous).isEmpty, isTrue);
+      final FallbackIdCarryOver carry = fallback(
+        previous,
+        source,
+        0,
+        0,
+        0,
+      ).carry;
+      expect(identical(carry.prevFoldBlocks, carry.prevBlocks), isTrue);
+      expect(identical(carry.foldUsedPrevMask, carry.usedPrevMask), isTrue);
+      expect(identical(carry.foldCarriedTopMask, carry.carriedTopMask), isTrue);
+      expect(carry.foldUncarriedTopCount, carry.uncarriedTopCount);
+    });
+  });
+
+  group('run nodes through reconciliation and the slug recompute', () {
+    const MarkdownOptions github = MarkdownOptions.github();
+    MarkdownDocument parse(String source, [MarkdownOptions options = github]) =>
+        const MarkdownEngine().parse(source, options: options);
+
+    /// Expects [out], a node rebuilt to stand for [next], to carry [next]'s
+    /// run attachment and inherited context and to hash as [next] does.
+    void expectStandsFor(
+      MarkdownBlockNode out,
+      MarkdownBlockNode next,
+      String why,
+    ) {
+      expect(htmlRunAttachmentOf(next), isNotNull, reason: why);
+      expect(
+        identical(htmlRunAttachmentOf(out), htmlRunAttachmentOf(next)),
+        isTrue,
+        reason: why,
+      );
+      expect(
+        htmlInheritedContextOf(out),
+        htmlInheritedContextOf(next),
+        reason: why,
+      );
+      expect(out.contentHash, next.contentHash, reason: why);
+    }
+
+    /// [before] edited to [after] through `reconcileBlockIds`, the
+    /// reconciled document and the parse of [after].
+    ({MarkdownDocument reconciled, MarkdownDocument next}) reconcile(
+      String before,
+      String after, [
+      MarkdownOptions options = github,
+    ]) {
+      final MarkdownDocument next = parse(after, options);
+      return (
+        reconciled: reconcileBlockIds(parse(before, options), next),
+        next: next,
+      );
+    }
+
+    // Each reconcile exit that rebuilds a node with a fresh identity
+    // carries the run attachment and the inherited context of the node it
+    // stands for: the list plan under a stray `<b>` (a), the item plan of
+    // a nested list (b), the footnote definition and section plans (c),
+    // and a list a budget-cut run took in, which keeps the rest (d). The
+    // debug check after `reconcileBlockIds` is on in every case.
+    // Mutations: carry only the attachment in `carryRunAttachment` (a, b,
+    // c, d red: no context); skip the helper in
+    // `_PendingListReconcile.materialize` (a, b, d red); write the context
+    // only when the identities are equal (a, b, c, d red).
+    test('reconcile plans carry a run node\'s attachment and context', () {
+      // (a) The list plan.
+      final ({MarkdownDocument reconciled, MarkdownDocument next}) list =
+          reconcile(
+            '<b>\n\n- one\n- two\n- three\n',
+            '<b>\n\n- one\n- two!\n- three\n',
+          );
+      final ListNode nextList = list.next.blocks.single as ListNode;
+      final ListNode outList = list.reconciled.blocks.single as ListNode;
+      expect(identical(outList, nextList), isFalse);
+      expectStandsFor(outList, nextList, 'list plan');
+      expect(list.reconciled.toHtml(), list.next.toHtml());
+
+      // (b) The item plan of a nested list.
+      final ({MarkdownDocument reconciled, MarkdownDocument next}) item =
+          reconcile(
+            '<b>\n\n- one\n- two\n  - deep\n- three\n',
+            '<b>\n\n- one\n- two\n  - deeper\n- three\n',
+          );
+      expectStandsFor(
+        item.reconciled.blocks.single,
+        item.next.blocks.single,
+        'item plan',
+      );
+      expect(item.reconciled.toHtml(), item.next.toHtml());
+
+      // (c) The footnote definition and section plans.
+      final ({MarkdownDocument reconciled, MarkdownDocument next}) notes =
+          reconcile(
+            '<b>\n\nText[^1][^2].\n\n[^1]: one.\n\n[^2]: two.\n',
+            '<b>\n\nText[^1][^2].\n\n[^1]: one!\n\n[^2]: two.\n',
+          );
+      final FootnoteSectionNode nextSection =
+          notes.next.blocks.last as FootnoteSectionNode;
+      final FootnoteSectionNode outSection =
+          notes.reconciled.blocks.last as FootnoteSectionNode;
+      expectStandsFor(outSection, nextSection, 'section plan');
+      expect(
+        htmlInheritedContextOf(outSection.definitions[0].children.single),
+        htmlInheritedContextOf(nextSection.definitions[0].children.single),
+      );
+      expect(notes.reconciled.toHtml(), notes.next.toHtml());
+
+      // (d) A list a budget-cut run took in keeps the rest.
+      final MarkdownOptions cut = github.copyWith(
+        budgets: const MarkdownBudgets(maxHtmlBlocks: 0),
+      );
+      final ({MarkdownDocument reconciled, MarkdownDocument next}) rest =
+          reconcile(
+            '<b>\n\n- x\n- y\n\n<p>a</p>\n',
+            '<b>\n\n- x\n- y!\n\n<p>a</p>\n',
+            cut,
+          );
+      final MarkdownBlockNode restList = rest.reconciled.blocks.single;
+      expectStandsFor(restList, rest.next.blocks.single, 'rest');
+      expect(restList.omissions.last.kind, MarkdownOmissionKind.htmlBlockRest);
+      expect(
+        'omitted'.allMatches(rest.reconciled.toHtml()).length,
+        'omitted'.allMatches(rest.next.toHtml()).length,
+      );
+      expect(rest.reconciled.toHtml(), rest.next.toHtml());
+    });
+
+    /// The blocks of [source] after a heading `A`, their slugs recomputed,
+    /// with the parse they came from and the parse with `# A` above them.
+    ({
+      List<MarkdownBlockNode> before,
+      List<MarkdownBlockNode> recomputed,
+      MarkdownDocument full,
+    })
+    renameAbove(String source) {
+      final MarkdownDocument doc = parse(source);
+      final MarkdownDocument full = parse('# A\n\n$source');
+      final List<MarkdownBlockNode> recomputed = recomputeSlugsAndOutline(
+        <MarkdownBlockNode>[full.blocks.first, ...doc.blocks],
+        github,
+      ).blocks.sublist(1);
+      return (before: doc.blocks, recomputed: recomputed, full: full);
+    }
+
+    // A heading above a run renamed so the slug recompute rebuilds the
+    // run's nodes: the HTML block a run maps (e), the aligned block of a
+    // `<div>` across blank lines and the disclosure of a `<details>` across
+    // blank lines (the container arms), a Markdown heading a stray `<b>`
+    // takes in (the heading arm) and a GFM table whose cell holds a raw
+    // `<h2>` (the table arm). Each rebuilt node is a new instance that
+    // keeps its attachment and context, and its slug and export are a full
+    // parse's. The debug check after the recompute is on in every case.
+    // Mutations: skip `carryRunAttachment` in the recompute (red, every
+    // case, through the debug check); skip it in the container arms (red:
+    // the div and details cases); skip it in the heading arm (red: the
+    // heading case); write a run's Markdown parts as the tree recorded them
+    // when folded (red: the export keeps the slug `a`).
+    test('the slug recompute carries a run node\'s attachment and context', () {
+      for (final String source in <String>[
+        '<b>\n\n<h2>A</h2>\n',
+        '<div>\n\n## A\n\n2\n\n</div>\n',
+        '<b>\n<div>\n\n## A\n\n2\n\n</div>\n',
+        '<details><summary>s</summary>\n\n## A\n\n</details>\n',
+        '<b>\n\n## A\n\n</b>\n',
+        '| x |\n| - |\n| <h2>A</h2> |\n',
+      ]) {
+        final ({
+          List<MarkdownBlockNode> before,
+          List<MarkdownBlockNode> recomputed,
+          MarkdownDocument full,
+        })
+        renamed = renameAbove(source);
+        final MarkdownBlockNode old = renamed.before.first;
+        final MarkdownBlockNode rebuilt = renamed.recomputed.first;
+        expect(identical(rebuilt, old), isFalse, reason: source);
+        expect(htmlRunAttachmentOf(old), isNotNull, reason: source);
+        expect(
+          identical(htmlRunAttachmentOf(rebuilt), htmlRunAttachmentOf(old)),
+          isTrue,
+          reason: source,
+        );
+        expect(
+          htmlInheritedContextOf(rebuilt),
+          htmlInheritedContextOf(old),
+          reason: source,
+        );
+        expect(
+          createFrozenDocument(
+            options: github,
+            blocks: <MarkdownBlockNode>[
+              renamed.full.blocks.first,
+              ...renamed.recomputed,
+            ],
+            omittedFrom: null,
+          ).toHtml(),
+          renamed.full.toHtml(),
+          reason: source,
+        );
+      }
     });
   });
 }

@@ -252,6 +252,10 @@ const Map<String, String> _treeExceptions = <String, String>{
   'container-nesting-cap':
       'the engine stops nesting quotes and lists at its depth limit, where '
       'GitHub keeps nesting them',
+  'html5-raw-end-ul':
+      'the raw `</ul>` leaves `<li>next</li>` bare at the top level, which the '
+      'engine draws as a one-item bullet list where GitHub writes the bare '
+      'item',
 };
 
 /// Fixtures where GitHub draws a block in an element the documented table
@@ -1132,7 +1136,6 @@ void main() {
             'fence-languages div.js-render-enrichment-target',
             'fence-languages div.render-plaintext-hidden',
           ],
-          'rtl-dir-author p',
           'rtl-dir-blocks h2.sr-only',
         ]..sort(),
       );

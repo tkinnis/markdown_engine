@@ -12,6 +12,7 @@ import 'engine.dart';
 import 'entities.dart' show replaceGithubControlCharacters;
 import 'footnote_citation_order.dart';
 import 'frontmatter.dart';
+import 'html_fold.dart';
 import 'inline_parser.dart';
 import 'options.dart';
 import 'resolution_log.dart';
@@ -1519,7 +1520,12 @@ final class StreamingMarkdownController {
   @pragma('vm:prefer-inline')
   List<MarkdownBlockNode> _buildAllBlocks() {
     final int settledLen = _settledBlocks.length;
-    final List<MarkdownBlockNode> active = _publishedActive;
+    List<MarkdownBlockNode> active = _publishedActive;
+    _publishedMarkdownLayer = null;
+    _publishedRunIndex = null;
+    if (effectiveOptions.resolveHtml && active.isNotEmpty) {
+      active = _foldPublishedActive(active, settledLen);
+    }
     if (settledLen == 0) {
       return active;
     }
@@ -1528,6 +1534,173 @@ final class StreamingMarkdownController {
     }
     _settledShared = true;
     return _PrefixedList<MarkdownBlockNode>(_settledBlocks, settledLen, active);
+  }
+
+  /// The Markdown layer of the document [_buildAllBlocks] built last, when
+  /// its fold found a run, and that fold's run index; both `null` otherwise.
+  List<MarkdownBlockNode>? _publishedMarkdownLayer;
+  HtmlRunIndex? _publishedRunIndex;
+
+  /// The active blocks [_foldPublishedActive] folded last and their fold.
+  List<MarkdownBlockNode>? _foldedActiveFrom;
+  ({List<MarkdownBlockNode> blocks, HtmlRunIndex runIndex})? _foldedActive;
+
+  /// Under `resolveHtml`, the fold layer of [active], the tail's blocks and
+  /// the footnote section after the [settledLen] settled blocks. Every
+  /// settled block lies outside every run ([_tailRunMembers]), so the fold
+  /// starts at base where the settled prefix ends and the prefix is not
+  /// folded again. Records the document's Markdown layer and run index for
+  /// the snapshot.
+  List<MarkdownBlockNode> _foldPublishedActive(
+    List<MarkdownBlockNode> active,
+    int settledLen,
+  ) {
+    ({List<MarkdownBlockNode> blocks, HtmlRunIndex runIndex})? folded =
+        identical(active, _foldedActiveFrom) ? _foldedActive : null;
+    if (folded == null) {
+      folded = _foldStreamBlocks(active);
+      _foldedActiveFrom = active;
+      _foldedActive = folded;
+    }
+    if (folded.runIndex.isEmpty) {
+      return active;
+    }
+    _publishedRunIndex = folded.runIndex.shiftTopLevel(settledLen);
+    _publishedMarkdownLayer = settledLen == 0
+        ? active
+        : _PrefixedList<MarkdownBlockNode>(_settledBlocks, settledLen, active);
+    if (!folded.runIndex.convertsHeadings) {
+      return folded.blocks;
+    }
+    // The headings before the active blocks: the settled ones, less those
+    // of the frozen items an open list leads with, which the active list
+    // holds.
+    return _withFoldSlugs(
+      folded.blocks,
+      _openListItems.isEmpty
+          ? _settledHeadingTexts
+          : _settledHeadingTexts.sublist(0, _openListHeadingsBefore),
+    );
+  }
+
+  /// [blocks], folded blocks of the stream whose runs converted a heading,
+  /// with every heading slug recomputed in their order after [before], the
+  /// texts of the headings before them, as a full parse recomputes the
+  /// slugs of its fold layer.
+  List<MarkdownBlockNode> _withFoldSlugs(
+    List<MarkdownBlockNode> blocks,
+    List<String> before,
+  ) {
+    final MarkdownOptions opts = effectiveOptions;
+    if (!opts.headingSlugs) {
+      return blocks;
+    }
+    final HeadingSlugGenerator gen = HeadingSlugGenerator(
+      style: opts.headingSlugStyle,
+    );
+    for (final String text in before) {
+      gen.generate(text);
+    }
+    return freezeFreshList(
+      recomputeSlugsAndOutline(blocks, opts, slugGenerator: gen).blocks,
+    );
+  }
+
+  /// The fold of [blocks], top-level blocks of the stream that start at
+  /// base, each block's raw HTML read from the block itself.
+  ({List<MarkdownBlockNode> blocks, HtmlRunIndex runIndex}) _foldStreamBlocks(
+    List<MarkdownBlockNode> blocks, {
+    bool mapRuns = true,
+  }) {
+    final List<bool> bits = <bool>[
+      for (final MarkdownBlockNode block in blocks) blockHoldsRawHtml(block),
+    ];
+    if (!bits.contains(true)) {
+      return (blocks: blocks, runIndex: HtmlRunIndex.empty);
+    }
+    final MarkdownOptions opts = effectiveOptions;
+    int next = 0;
+    return foldMarkdownLayer(
+      blocks,
+      options: opts,
+      sourceOf: _normalizedStreamText,
+      holdsRawHtml: (int index) => bits[index],
+      nextId: () => 'stream-h-${next++}',
+      controlFree: false,
+      mapRuns: mapRuns,
+    );
+  }
+
+  /// The blocks of a finished stream whose final tail and footnote section
+  /// settled from [settledBase] on: under `resolveHtml`, those blocks are
+  /// folded from base after the settled prefix before them, which lies
+  /// outside every run.
+  List<MarkdownBlockNode> _finishedBlocks(
+    int settledBase,
+    MarkdownOptions opts,
+  ) {
+    _publishedMarkdownLayer = null;
+    _publishedRunIndex = null;
+    final List<MarkdownBlockNode> settled = _settledBlocksView();
+    if (!opts.resolveHtml || settledBase >= settled.length) {
+      return settled;
+    }
+    final List<MarkdownBlockNode> rest = freezeFreshList(
+      settled.sublist(settledBase),
+    );
+    final ({List<MarkdownBlockNode> blocks, HtmlRunIndex runIndex}) folded =
+        _foldStreamBlocks(rest);
+    if (folded.runIndex.isEmpty) {
+      return settled;
+    }
+    _publishedRunIndex = folded.runIndex.shiftTopLevel(settledBase);
+    _publishedMarkdownLayer = settled;
+    List<MarkdownBlockNode> foldedRest = folded.blocks;
+    if (folded.runIndex.convertsHeadings) {
+      final List<String> before = <String>[];
+      for (int i = 0; i < settledBase; i++) {
+        collectSettledHeadingTexts(settled[i], opts, before);
+      }
+      foldedRest = _withFoldSlugs(foldedRest, before);
+    }
+    return freezeFreshList(<MarkdownBlockNode>[
+      ...settled.sublist(0, settledBase),
+      ...foldedRest,
+    ]);
+  }
+
+  /// The whole normalized text the stream holds: the settled segments, the
+  /// frozen open-list items' text and the tail.
+  String _normalizedStreamText() {
+    final String settled = _tailOffset == 0 ? '' : _settledTextFrom(0);
+    final String frozen = _tailOffset > _settledBlocksOffset ? _frozenText : '';
+    return '$settled$frozen$_tail';
+  }
+
+  /// Under `resolveHtml`, which of the tail's top-level blocks [tailBlocks]
+  /// a run of their fold touches: a block the run maps, or one that holds a
+  /// run's home. Such a block keeps the stream off base after it, or holds
+  /// a node the fold rebuilds, so it stays in the tail; `null` when no run
+  /// touches one.
+  Set<int>? _tailRunMembers(List<MarkdownBlockNode> tailBlocks) {
+    final HtmlRunIndex runs = _foldStreamBlocks(
+      tailBlocks,
+      mapRuns: false,
+    ).runIndex;
+    if (runs.isEmpty) {
+      return null;
+    }
+    final Set<int> members = <int>{};
+    for (final HtmlFoldRun run in runs.runs) {
+      if (run.homePath.isEmpty) {
+        for (int i = run.markdownStart; i < run.markdownEnd; i++) {
+          members.add(i);
+        }
+      } else {
+        members.add(run.homePath[0]);
+      }
+    }
+    return members;
   }
 
   @pragma('vm:never-inline')
@@ -2516,6 +2689,8 @@ final class StreamingMarkdownController {
         sourceLength: _rawLength,
         options: opts,
         blocks: _buildAllBlocks(),
+        markdownLayer: _publishedMarkdownLayer,
+        runIndex: _publishedRunIndex,
         frontmatter: _frontmatter,
         hasBlocks: _settledBlocks.isNotEmpty || _activeBlocks.isNotEmpty,
         undefinedFootnoteReferences: _buildStreamingUndefinedFootnotes(),
@@ -2539,6 +2714,8 @@ final class StreamingMarkdownController {
       sourceLength: _rawLength,
       options: opts,
       blocks: _buildAllBlocks(),
+      markdownLayer: _publishedMarkdownLayer,
+      runIndex: _publishedRunIndex,
       frontmatter: _frontmatter,
       hasBlocks: _settledBlocks.isNotEmpty || _publishedActive.isNotEmpty,
       footnotes: _publishedFootnotes,
@@ -2925,6 +3102,8 @@ final class StreamingMarkdownController {
           source: fullText,
           options: opts,
           blocks: _buildAllBlocks(),
+          markdownLayer: _publishedMarkdownLayer,
+          runIndex: _publishedRunIndex,
           frontmatter: _frontmatter,
           hasBlocks: _settledBlocks.isNotEmpty || _publishedActive.isNotEmpty,
           footnotes: _publishedFootnotes,
@@ -4218,10 +4397,24 @@ final class StreamingMarkdownController {
     // state it guards is unchanged.
     _tbValid = validBefore;
 
+    final List<MarkdownBlockNode> finishedBlocks = _finishedBlocks(
+      settledBase,
+      opts,
+    );
+    if (_publishedRunIndex != null) {
+      // A run among the final tail's blocks maps them to other nodes: they
+      // stay active, as the published document holds them, and the settled
+      // blocks stay the prefix before them.
+      _truncateSettledBlocks(settledBase);
+      _settledSnapshotDirty = true;
+      _publishedActive = freezeFreshList(finishedBlocks.sublist(settledBase));
+    }
     _currentDocument = createFrozenDocument(
       source: fullSource,
       options: opts,
-      blocks: _settledBlocksView(),
+      blocks: finishedBlocks,
+      markdownLayer: _publishedMarkdownLayer,
+      runIndex: _publishedRunIndex,
       frontmatter: _frontmatter,
       footnotes: _publishedFootnotes,
       undefinedFootnoteReferences: _withBodyReferences(
@@ -5368,6 +5561,19 @@ final class StreamingMarkdownController {
     if (k < 1) {
       return 0;
     }
+    if (opts.resolveHtml) {
+      // A raw tag in an item can reach the items after it, so an item that
+      // holds raw HTML is not frozen, and neither is any item after it.
+      for (int j = 0; j < k; j++) {
+        if (blockHoldsRawHtml(rawTail[j])) {
+          k = j;
+          break;
+        }
+      }
+      if (k < 1) {
+        return 0;
+      }
+    }
     assert(() {
       debugStreamingFrozenListItems += k;
       return true;
@@ -5505,6 +5711,9 @@ final class StreamingMarkdownController {
     bool bestAfterBlank = false;
     final bool closeLogReadable =
         !bp.lastHadUnclosedFrontmatter && !phase1.budgetExceeded;
+    final Set<int>? runMembers = opts.resolveHtml
+        ? _tailRunMembers(tailBlocks)
+        : null;
 
     for (int i = 0; i < pairCount; i++) {
       _cutFlags[i] = 0;
@@ -5512,7 +5721,13 @@ final class StreamingMarkdownController {
       final MarkdownBlockNode? nextBlock = i + 1 < m ? tailBlocks[i + 1] : null;
 
       if (!debugDisableStreamSettleDeferral &&
-          _mustDeferBoundary(i, candidate, opts, closeLogReadable)) {
+          _mustDeferBoundary(
+            i,
+            candidate,
+            opts,
+            closeLogReadable,
+            runMembers: runMembers,
+          )) {
         break;
       }
 
@@ -5891,8 +6106,15 @@ final class StreamingMarkdownController {
     int index,
     MarkdownBlockNode candidate,
     MarkdownOptions opts,
-    bool closeLogReadable,
-  ) {
+    bool closeLogReadable, {
+    Set<int>? runMembers,
+  }) {
+    if (opts.resolveHtml) {
+      // The fold's fact: a block a run of the tail's fold touches leaves
+      // the stream off base, or holds a node the fold rebuilds.
+      return (runMembers != null && runMembers.contains(index)) ||
+          (opts.definitionLists && _holdsDefinitionList(candidate));
+    }
     if (candidate is HtmlBlockNode) {
       if (!opts.detailsBlocks &&
           !foldsFigureContainers(opts) &&

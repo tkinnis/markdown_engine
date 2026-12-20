@@ -1432,4 +1432,96 @@ void main() {
       },
     );
   });
+
+  group('heading slugs in runs', () {
+    const MarkdownOptions github = MarkdownOptions.github();
+    const MarkdownEngine engine = MarkdownEngine(defaultOptions: github);
+
+    List<String> idsOf(MarkdownDocument doc) => <String>[
+      for (final RegExpMatch m in RegExp(
+        r'<h[1-6] id="([^"]+)"',
+      ).allMatches(doc.toHtml()))
+        m[1]!,
+    ];
+
+    List<String> outlineOf(MarkdownDocument doc) => <String>[
+      for (final MarkdownOutlineItem item in doc.outline)
+        '${item.text}#${item.slug}',
+    ];
+
+    // A heading a run converts from raw HTML takes its slug in the fold
+    // layer's order with the headings around it, and a Markdown heading a
+    // run holds in a table cell is in the outline, in a full parse, a
+    // stream fed line by line and finished, and an edit above the run.
+    // Mutations: leave the fold layer's slugs as the run's conversion gave
+    // them (red: two headings share the id `a`); leave the slugs of the
+    // stream's published or finished folded blocks as the conversion gave
+    // them (red, each: the stream's ids differ from the full parse's); mark
+    // a group of a run holding headings
+    // only by the headings it converted (red: the cell's heading leaves the
+    // outline).
+    test(
+      'a run\'s headings take their slugs and outline in document order',
+      () {
+        for (final (String source, List<String> outline)
+            in <(String, List<String>)>[
+              ('# A\n\n<b>\n\n<h2>A</h2>\n\nText.\n', <String>['A#a', 'A#a-1']),
+              (
+                '# A\n\n<div>\n\n<h2>A</h2>\n\n## A\n',
+                <String>['A#a', 'A#a-1', 'A#a-2'],
+              ),
+              (
+                '# A\n\n<table><tr><td>\n\n## A\n\n</td></tr></table>\n',
+                <String>['A#a', 'A#a-1'],
+              ),
+            ]) {
+          final MarkdownDocument full = engine.parse(source);
+          expect(outlineOf(full), outline, reason: source);
+          expect(idsOf(full), <String>[
+            for (final String item in outline)
+              'user-content-${item.split('#').last}',
+          ], reason: source);
+
+          final StreamingMarkdownController controller =
+              StreamingMarkdownController(engine: engine, options: github);
+          for (final RegExpMatch line in RegExp(
+            r'[^\n]*\n',
+          ).allMatches(source)) {
+            controller.append(line[0]!);
+            final MarkdownDocument published = controller.currentDocument;
+            final MarkdownDocument parsed = engine.parse(controller.buffer);
+            expect(idsOf(published), idsOf(parsed), reason: controller.buffer);
+            expect(
+              outlineOf(published),
+              outlineOf(parsed),
+              reason: controller.buffer,
+            );
+          }
+          final MarkdownDocument finished = controller.finish();
+          expect(idsOf(finished), idsOf(full), reason: source);
+          expect(outlineOf(finished), outline, reason: source);
+
+          const IncrementalMarkdownParser incremental =
+              IncrementalMarkdownParser();
+          final String body = source.substring(5);
+          final IncrementalParseResult first = incremental.parseIncremental(
+            body,
+            options: github,
+          );
+          final IncrementalParseResult edited = incremental.parseIncremental(
+            source,
+            options: github,
+            previousResult: first,
+            edit: const MarkdownTextEdit(
+              startOffset: 0,
+              oldEndOffset: 0,
+              newEndOffset: 5,
+            ),
+          );
+          expect(idsOf(edited.document), idsOf(full), reason: source);
+          expect(outlineOf(edited.document), outline, reason: source);
+        }
+      },
+    );
+  });
 }

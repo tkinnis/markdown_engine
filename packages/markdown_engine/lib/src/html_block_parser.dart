@@ -3,7 +3,8 @@ import 'dart:typed_data';
 import 'package:meta/meta.dart';
 
 import 'ast.dart';
-import 'ast_walkers.dart' show recomputeResolvedHtmlBlockSlugs;
+import 'ast_walkers.dart'
+    show containsHeadingInBlocks, recomputeResolvedHtmlBlockSlugs;
 import 'block_direction.dart';
 import 'budgets.dart';
 import 'debug_counters.dart';
@@ -5105,6 +5106,7 @@ final class _HtmlAstBuilder {
       out.add(
         _foldGroup(
           converted.sublist(i, j),
+          idPrefix: idPrefix,
           restOmitted: root && _stopped && j == converted.length,
         ),
       );
@@ -5113,14 +5115,32 @@ final class _HtmlAstBuilder {
     return out;
   }
 
-  /// The [HtmlBlockNode] that [blocks], converted from content no Markdown
-  /// block's tag opened, gather into: its literal and span cover their
-  /// source, its block type is that of the HTML block it starts in (7 for
-  /// content from inline raw tags), and its resolved blocks are [blocks].
+  /// The [HtmlBlockNode] that [converted], blocks converted from content no
+  /// Markdown block's tag opened, gather into: its literal and span cover
+  /// their source, its block type is that of the HTML block it starts in (7
+  /// for content from inline raw tags), and its resolved blocks are
+  /// [converted], those under [idPrefix] taking the node's id as theirs.
   HtmlBlockNode _foldGroup(
-    List<MarkdownBlockNode> blocks, {
+    List<MarkdownBlockNode> converted, {
+    required String idPrefix,
     required bool restOmitted,
   }) {
+    // The blocks converted from HTML take the group node's id as the prefix
+    // of theirs, as an HTML block's resolved blocks do; Markdown parts keep
+    // their own ids.
+    final String blockId = _foldNextId!();
+    final List<MarkdownBlockNode> blocks = idPrefix == blockId
+        ? converted
+        : rebindResolvedHtmlFragmentIds(
+            ResolvedHtmlFragment(
+              blocks: _freezeBlocks(converted),
+              headingBindings:
+                  const <({HtmlElement element, List<int> path})>[],
+              restOmitted: false,
+            ),
+            idPrefix,
+            blockId,
+          ).blocks;
     int start = -1;
     int end = -1;
     int startLine = 0;
@@ -5167,7 +5187,7 @@ final class _HtmlAstBuilder {
     }
     final List<MarkdownBlockNode> frozen = _freezeBlocks(blocks);
     final HtmlBlockNode node = createFrozenHtmlBlockNode(
-      blockId: _foldNextId!(),
+      blockId: blockId,
       literal: start < 0 ? '' : _foldSource.substring(start, end),
       blockType: blockType,
       span: span,
@@ -5175,7 +5195,9 @@ final class _HtmlAstBuilder {
       options: options,
       preResolved: ResolvedHtmlFragment(
         blocks: frozen,
-        hasHeadings: _hasHeadings,
+        // A Markdown heading the group holds as a part is one of its
+        // headings too.
+        hasHeadings: containsHeadingInBlocks(frozen),
         maxUlDepth: _maxUlDepth,
         maxOlDepth: _maxOlDepth,
         headingBindings: _collectHeadingBindings(frozen),
@@ -9086,7 +9108,9 @@ final class _HtmlAstBuilder {
       case HtmlElement():
         break;
       case HtmlText():
-        if (openBlockSpan != null) {
+        // In a run of the document stream, text from raw HTML takes the
+        // raw-HTML text passes as an HTML block's text does.
+        if (openBlockSpan != null && !(_fold && node._mdOrigin == null)) {
           final Object? mdOrigin = node._mdOrigin;
           if (mdOrigin is TextNode) {
             if (!_admitText(mdOrigin.text)) {
@@ -13602,11 +13626,75 @@ String serializeResolvedHtml(
   );
 }
 
+/// Writes the HTML of a Markdown leaf block that a run of the document
+/// stream holds whole ([serializeFoldRunChildren]): [bare] for the
+/// paragraph of a tight item, written without its `<p>`.
+typedef FoldMarkdownBlockWriter =
+    void Function(StringBuffer out, MarkdownBlockNode block, bool bare);
+
+/// Whether [mark] records a Markdown leaf block, not a container.
+bool _isFoldLeafMark(_MarkdownBlockMark mark) => switch (mark.block) {
+  ListNode() ||
+  ListItemNode() ||
+  BlockQuoteNode() ||
+  AlertNode() ||
+  FootnoteSectionNode() ||
+  FootnoteDefinitionNode() => false,
+  _ => true,
+};
+
+/// Package-internal: serializes the children `[startNodeIndex,
+/// endNodeIndex)` of [home], an element of [tree], the tree of a run of
+/// the document stream, as the HTML export writes a run: raw HTML through
+/// the sanitizer's output as [serializeResolvedHtml] writes it, each
+/// Markdown leaf block the run holds whole through [writeMarkdownBlock],
+/// and each Markdown inline node fed as its parse form through
+/// [writeMarkdownInline].
+String serializeFoldRunChildren(
+  HtmlTree tree,
+  HtmlElement home,
+  int startNodeIndex,
+  int endNodeIndex, {
+  required MarkdownOptions options,
+  required FoldMarkdownBlockWriter writeMarkdownBlock,
+  required OpenBlockMarkdownInlineWriter writeMarkdownInline,
+  List<MarkdownBlockNode> blocks = const <MarkdownBlockNode>[],
+  List<({HtmlElement element, List<int> path})> headingBindings =
+      const <({HtmlElement element, List<int> path})>[],
+  String idPrefix = userContentIdPrefix,
+  MarkdownLinkFilter? linkFilter,
+  bool injectHeadingSlugIds = true,
+  bool controlFree = false,
+  bool inAnchor = false,
+}) {
+  final List<HtmlNode> children = home.children;
+  return _serializeResolvedHtmlNodes(
+    tree,
+    children,
+    startNodeIndex < 0 ? 0 : startNodeIndex,
+    endNodeIndex > children.length ? children.length : endNodeIndex,
+    options: options,
+    blocks: blocks,
+    headingBindings: headingBindings,
+    idPrefix: idPrefix,
+    linkFilter: linkFilter,
+    injectHeadingSlugIds: injectHeadingSlugIds,
+    injectExplicitHeadingIds: false,
+    controlFree: controlFree,
+    rawHtmlTextTransforms: true,
+    trimAllAsciiWs: true,
+    inAnchor: inAnchor,
+    writeMarkdownInline: writeMarkdownInline,
+    writeMarkdownBlock: writeMarkdownBlock,
+  );
+}
+
 String _serializeResolvedHtmlNodes(
   HtmlTree tree,
   List<HtmlNode> nodes,
   int start,
   int end, {
+  FoldMarkdownBlockWriter? writeMarkdownBlock,
   required MarkdownOptions options,
   required List<MarkdownBlockNode> blocks,
   required List<({HtmlElement element, List<int> path})> headingBindings,
@@ -13891,6 +13979,70 @@ String _serializeResolvedHtmlNodes(
     }
   }
 
+  // A Markdown container a run was seeded with: its start tag, the children
+  // its node keeps from before the run (never fed, so not in the tree),
+  // then what the run put in it.
+  void writeFoldContainerWithPrefix(
+    HtmlElement node,
+    _MarkdownBlockMark mark,
+    FoldMarkdownBlockWriter writeBlock,
+  ) {
+    final String tag = htmlTagNameOf(node.tagId, names);
+    out
+      ..write('<')
+      ..write(tag);
+    writeAttrs(tag, node.attrs, isKeptCaption: false);
+    out.write('>');
+    final List<HtmlNode> children = node.children;
+    int first = 0;
+    if (children.isNotEmpty) {
+      final HtmlNode lead = children[0];
+      if (lead is HtmlText && lead.text == '\n') {
+        writeNode(lead);
+        first = 1;
+      }
+    }
+    final MarkdownBlockNode block = mark.block;
+    final int count = mark.prefixCount;
+    if (block is ListNode) {
+      for (int i = 0; i < count && i < block.items.length; i++) {
+        writeBlock(out, block.items[i], block.isItemTight(i));
+        out.write('\n');
+      }
+    } else {
+      bool tight = false;
+      if (block is ListItemNode) {
+        final HtmlElement? parent = node._parent;
+        final MarkdownBlockNode? list = parent == null
+            ? null
+            : _markdownBlockMarks[parent]?.block;
+        if (list is ListNode) {
+          final int index = list.items.indexOf(block);
+          tight = index >= 0 && list.isItemTight(index);
+        }
+      }
+      final List<MarkdownBlockNode> kept = switch (block) {
+        ListItemNode() => block.children,
+        BlockQuoteNode() => block.children,
+        AlertNode() => block.children,
+        FootnoteDefinitionNode() => block.children,
+        _ => const <MarkdownBlockNode>[],
+      };
+      for (int i = 0; i < count && i < kept.length; i++) {
+        final MarkdownBlockNode child = kept[i];
+        writeBlock(out, child, tight && child is ParagraphNode);
+        out.write('\n');
+      }
+    }
+    for (int i = first; i < children.length; i++) {
+      writeNode(children[i]);
+    }
+    out
+      ..write('</')
+      ..write(tag)
+      ..write('>');
+  }
+
   writeNode = (HtmlNode node) {
     switch (node) {
       case HtmlText():
@@ -13938,6 +14090,42 @@ String _serializeResolvedHtmlNodes(
           }
         }
       case HtmlElement():
+        if (writeMarkdownBlock != null && node._isMarkdownOrigin) {
+          final _MarkdownBlockMark? blockMark = _markdownBlockMarks[node];
+          if (blockMark != null && blockMark.firstFragment) {
+            return;
+          }
+          if (blockMark != null && _isFoldLeafMark(blockMark)) {
+            // A carrier stands for its block whole; the element a tight
+            // item's paragraph's content is gathered under writes no tag.
+            final bool bare = node.tagId == _HtmlTag.span.index;
+            if (blockMark.carrier) {
+              writeMarkdownBlock(out, blockMark.block, bare);
+              return;
+            }
+            if (bare) {
+              for (int i = 0; i < node.children.length; i++) {
+                writeNode(node.children[i]);
+              }
+              return;
+            }
+          }
+          if (blockMark != null &&
+              blockMark.block is FootnoteSectionNode &&
+              !blockMark.isSectionList) {
+            // The footnote section a run took in is written as the export
+            // writes the section: its numbers, ids and back references
+            // come from the document, not from its parse form.
+            writeMarkdownBlock(out, blockMark.block, false);
+            return;
+          }
+          if (blockMark != null &&
+              blockMark.prefixCount > 0 &&
+              !_isFoldLeafMark(blockMark)) {
+            writeFoldContainerWithPrefix(node, blockMark, writeMarkdownBlock);
+            return;
+          }
+        }
         final MarkdownInlineNode? mdOrigin = node._mdOrigin;
         if (mdOrigin != null && writeMarkdownInline != null) {
           final bool entersAnchor =
@@ -18822,11 +19010,12 @@ final class HtmlTreeBuilder {
   }
 
   void _feedOpenBlockList(
-    List<MarkdownInlineNode> nodes, {
+    List<MarkdownInlineNode> list, {
     required SourceSpan blockSpan,
     required MarkdownOptions options,
     void Function([int count])? onStep,
   }) {
+    final List<MarkdownInlineNode> nodes = foldFeedInlinesOf(list);
     final bool keepMark = keepsHtmlElement(options, 'mark');
     for (int i = 0; i < nodes.length; i++) {
       onStep?.call();
@@ -20788,6 +20977,29 @@ convertSplitOpenBlockTree(
   );
 }
 
+final Expando<List<MarkdownInlineNode>> _foldFeedInlines =
+    Expando<List<MarkdownInlineNode>>('fold feed inlines');
+
+/// Package-internal: records [original], the inline nodes of an open block
+/// as the inline parser made them, raw tags as written, for [paired], the
+/// list the block holds once its raw tags are paired. The document stream
+/// feeds the block's raw tags as written ([foldFeedInlinesOf]).
+void recordFoldFeedInlines(
+  List<MarkdownInlineNode> paired,
+  List<MarkdownInlineNode> original,
+) {
+  if (paired.isNotEmpty && !identical(paired, original)) {
+    _foldFeedInlines[paired] = original;
+  }
+}
+
+/// Package-internal: the inline nodes the document stream feeds for
+/// [nodes], an open block's inline content: the nodes as the inline parser
+/// made them when [recordFoldFeedInlines] recorded them, else [nodes].
+@pragma('vm:prefer-inline')
+List<MarkdownInlineNode> foldFeedInlinesOf(List<MarkdownInlineNode> nodes) =>
+    nodes.isEmpty ? nodes : (_foldFeedInlines[nodes] ?? nodes);
+
 /// Package-internal: maps [tree], the tree of one run of the document
 /// stream ([HtmlTreeBuilder.endRun]), to the fold-layer nodes that take the
 /// place of the run's Markdown blocks, by the converter's mapping rules:
@@ -20832,7 +21044,12 @@ convertSplitOpenBlockTree(
 /// conversion, what was built is kept, and the run's last top-level node
 /// records the rest ([HtmlInheritedContext.restOmitted]), a run cut to
 /// nothing mapping to one [HtmlBlockNode] over the run that carries it.
-({List<MarkdownBlockNode> blocks, bool restOmitted}) convertFoldRunTree(
+({
+  List<MarkdownBlockNode> blocks,
+  bool restOmitted,
+  List<({HtmlElement element, List<int> path})> headingBindings,
+})
+convertFoldRunTree(
   HtmlTree tree, {
   required MarkdownOptions options,
   required String source,
@@ -20906,7 +21123,27 @@ convertSplitOpenBlockTree(
       builder._attachRest(last);
     }
   }
-  return (blocks: _freezeBlocks(blocks), restOmitted: builder._stopped);
+  final List<MarkdownBlockNode> frozen = _freezeBlocks(blocks);
+  return (
+    blocks: frozen,
+    restOmitted: builder._stopped,
+    headingBindings: builder._collectHeadingBindings(frozen),
+  );
+}
+
+/// Package-internal: the element of [tree], the tree of a run of the
+/// document stream, whose children the run's nodes map from: the root, or
+/// the element of the last of [homeBlocks], the intact Markdown containers
+/// from the top level down to the run's home.
+HtmlElement foldRunHomeElement(
+  HtmlTree tree,
+  List<MarkdownBlockNode> homeBlocks,
+) {
+  HtmlElement home = tree.root;
+  for (final MarkdownBlockNode container in homeBlocks) {
+    home = _foldHomeChild(home, container);
+  }
+  return home;
 }
 
 /// The element of [container], a Markdown container intact in a run's
@@ -20981,12 +21218,15 @@ final class GfmTableCellTrees {
 /// paragraphs) and whose children are the converter's inline projection;
 /// otherwise an inline cell holding [inlines]. Also returns the cell element,
 /// null when raw HTML broke the cell out of its table, in which case the cell
-/// holds [inlines].
+/// holds [inlines], and whether a budget stopped the cell's conversion before
+/// it kept a block, so that no block of the cell can carry the rest
+/// ([HtmlInheritedContext.restOmitted]) and the table carries it.
 ({
   TableCellNode cell,
   HtmlElement? cellElement,
   bool holdsBlocks,
   bool hasCustomHeadingSlugs,
+  bool restOmitted,
 })
 resolveOpenTableCellFromTree(
   HtmlTree tree, {
@@ -21016,6 +21256,7 @@ resolveOpenTableCellFromTree(
       cellElement: null,
       holdsBlocks: false,
       hasCustomHeadingSlugs: false,
+      restOmitted: false,
     );
   }
   final _HtmlAstBuilder astBuilder = _HtmlAstBuilder(
@@ -21038,6 +21279,7 @@ resolveOpenTableCellFromTree(
       cellElement: cellElem,
       holdsBlocks: false,
       hasCustomHeadingSlugs: false,
+      restOmitted: false,
     );
   }
   final List<MarkdownBlockNode> cellBlocks = astBuilder._convertBlockChildren(
@@ -21064,6 +21306,7 @@ resolveOpenTableCellFromTree(
     cellElement: cellElem,
     holdsBlocks: cellBlocks.isNotEmpty,
     hasCustomHeadingSlugs: astBuilder._hasCustomHeadingSlugs,
+    restOmitted: astBuilder._stopped && cellBlocks.isEmpty,
   );
 }
 

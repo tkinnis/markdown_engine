@@ -73,6 +73,8 @@ final class MarkdownEngine {
       expandedOutputBytes: phase2.expandedOutputBytes,
       inlineTokenCount: phase2.totalTokens,
       omittedFrom: phase1.omittedFrom,
+      markdownLayer: phase2.markdownLayer,
+      runIndex: phase2.runIndex,
     );
   }
 

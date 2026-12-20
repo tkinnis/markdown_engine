@@ -8,7 +8,10 @@
 // Each test names the mutation that fails it.
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/streaming.dart'
-    show debugResetStreamingCounters, debugStreamingTailParses;
+    show
+        debugResetStreamingCounters,
+        debugStreamingFastInlineAppends,
+        debugStreamingTailParses;
 import 'package:test/test.dart';
 
 String _kinds(MarkdownDocument d) =>
@@ -116,6 +119,75 @@ void main() {
         }
         expect(debugStreamingTailParses, 0, reason: line);
         expect(c.document.toHtml(), engine.parse(c.buffer).toHtml());
+      }
+    });
+  });
+  group('the document stream', () {
+    final MarkdownEngine githubComment = MarkdownEngine(
+      defaultOptions: MarkdownOptions.githubComment(),
+    );
+
+    // Mutation: let the fast append path take a chunk with no `<` while
+    // the open line holds one (check only the chunk for `<`).
+    test('a `<` in the open line keeps every later chunk on the tail '
+        'parse', () {
+      for (final MarkdownEngine engine in <MarkdownEngine>[
+        github,
+        githubComment,
+      ]) {
+        for (final String open in <String>[
+          'Para <',
+          'Para <b>x',
+          '| a<ul><li>x</li>',
+        ]) {
+          debugResetStreamingCounters();
+          _expectSnapshotsEqualFull(engine, <String>[
+            open,
+            ' more',
+            ' text',
+          ], 'open line $open');
+          expect(debugStreamingFastInlineAppends, 0, reason: open);
+        }
+      }
+    });
+
+    // Mutation: freeze list items that hold raw HTML.
+    test('a list whose first item leaves a <b> open, fed item by item, '
+        'equals a full parse', () {
+      for (final MarkdownEngine engine in <MarkdownEngine>[
+        github,
+        githubComment,
+      ]) {
+        _expectSnapshotsEqualFull(engine, <String>[
+          '- <b>x\n',
+          '- y\n',
+          '- z\n',
+          '\nAfter list.\n',
+        ], 'open b in an item');
+      }
+    });
+
+    // Mutation: settle a block a run of the tail touches.
+    test('blocks that join across a blank line wait until the join is '
+        'decided', () {
+      for (final MarkdownEngine engine in <MarkdownEngine>[
+        github,
+        githubComment,
+      ]) {
+        _expectSnapshotsEqualFull(engine, <String>[
+          '<span>\na</span>\n\n<span',
+          '>\nb</span>\n',
+        ], 'span join');
+        _expectSnapshotsEqualFull(engine, <String>[
+          '<span>\na</span>\n\n[ref',
+          ']: /x\n\n<span>\nb</span>\n',
+        ], 'definition join');
+        _expectSnapshotsEqualFull(engine, <String>[
+          '<div align="center">\n\n',
+          'one\n\n',
+          'two\n\n',
+          '</div>\n\nafter\n',
+        ], 'div across blank lines');
       }
     });
   });

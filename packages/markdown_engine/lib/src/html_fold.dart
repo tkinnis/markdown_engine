@@ -4,6 +4,8 @@
 /// the parse form cmark-gfm writes for those blocks.
 library;
 
+import 'dart:typed_data';
+
 import 'package:meta/meta.dart';
 
 import 'ast.dart';
@@ -62,10 +64,25 @@ final class HtmlFoldRun {
   final bool restOmitted;
 }
 
+/// The tree a run of the document stream maps from, with the element whose
+/// children its fold-layer nodes map from: what the HTML export writes a
+/// run from.
+@immutable
+final class HtmlFoldRunTree {
+  /// Creates the record of a run's tree and its home element.
+  const HtmlFoldRunTree(this.tree, this.home);
+
+  /// The run's tree.
+  final HtmlTree tree;
+
+  /// The root of [tree], or the element of the run's home container.
+  final HtmlElement home;
+}
+
 /// The runs of one fold of the document stream, in document order.
 @immutable
 final class HtmlRunIndex {
-  const HtmlRunIndex._(this.runs);
+  const HtmlRunIndex._(this.runs, {this.convertsHeadings = false});
 
   /// The index of a fold that found no run: its fold layer is the Markdown
   /// layer itself.
@@ -76,6 +93,179 @@ final class HtmlRunIndex {
 
   /// Whether the fold found no run.
   bool get isEmpty => runs.isEmpty;
+
+  /// Whether a run converted a heading element of its tree to a
+  /// [HeadingNode]: a heading no resolution of the Markdown layer gave its
+  /// slug in the fold layer's order, so the fold layer's heading slugs are
+  /// recomputed in that order.
+  final bool convertsHeadings;
+
+  /// This index for the fold of a list that [count] blocks, outside every
+  /// run and the same in both layers, come before at the top level.
+  HtmlRunIndex shiftTopLevel(int count) {
+    if (count == 0 || runs.isEmpty) {
+      return this;
+    }
+    List<int> shiftPath(List<int> path) =>
+        List<int>.unmodifiable(<int>[path[0] + count, ...path.skip(1)]);
+    return HtmlRunIndex._(
+      convertsHeadings: convertsHeadings,
+      List<HtmlFoldRun>.unmodifiable(<HtmlFoldRun>[
+        for (final HtmlFoldRun run in runs)
+          run.homePath.isEmpty
+              ? HtmlFoldRun(
+                  homePath: run.homePath,
+                  foldHomePath: run.foldHomePath,
+                  markdownStart: run.markdownStart + count,
+                  markdownEnd: run.markdownEnd + count,
+                  foldStart: run.foldStart + count,
+                  foldEnd: run.foldEnd + count,
+                  tree: run.tree,
+                  restOmitted: run.restOmitted,
+                )
+              : HtmlFoldRun(
+                  homePath: shiftPath(run.homePath),
+                  foldHomePath: shiftPath(run.foldHomePath),
+                  markdownStart: run.markdownStart,
+                  markdownEnd: run.markdownEnd,
+                  foldStart: run.foldStart,
+                  foldEnd: run.foldEnd,
+                  tree: run.tree,
+                  restOmitted: run.restOmitted,
+                ),
+      ]),
+    );
+  }
+}
+
+/// The blocks one open block split into when the inline resolver paired
+/// its raw tags alone ([recordFoldSplitGroup]), keyed on the first of them.
+final Expando<({int size, MarkdownBlockNode feed})> _foldSplitGroups =
+    Expando<({int size, MarkdownBlockNode feed})>('fold split groups');
+
+/// Package-internal: records that [blocks], consecutive in their child list,
+/// are the fragments one open block split into when its raw tags were
+/// paired with the block alone, and [feed], a node of the block's kind over
+/// its span whose inline content is the block's as the inline parser made
+/// it, raw tags as written. The fold feeds [feed] once for the fragments,
+/// and keeps the fragments when the stream is at base on both sides of
+/// them.
+void recordFoldSplitGroup(
+  List<MarkdownBlockNode> blocks,
+  MarkdownBlockNode feed,
+) {
+  _foldSplitGroups[blocks[0]] = (size: blocks.length, feed: feed);
+}
+
+/// Whether [block] holds raw HTML: an HTML block, or an open block, at any
+/// depth. The document stream's fold reads it for blocks no parser bit
+/// covers: a stream's tail, and the footnote section.
+bool blockHoldsRawHtml(MarkdownBlockNode block) => switch (block) {
+  HtmlBlockNode() => true,
+  ParagraphNode() || HeadingNode() || TableNode() =>
+    _foldSplitGroups[block] != null || _HtmlFoldWalk._isOpenBlock(block),
+  ListNode() => block.items.any(
+    (ListItemNode item) => item.children.any(blockHoldsRawHtml),
+  ),
+  ListItemNode() => block.children.any(blockHoldsRawHtml),
+  BlockQuoteNode() => block.children.any(blockHoldsRawHtml),
+  AlertNode() => block.children.any(blockHoldsRawHtml),
+  FootnoteSectionNode() => block.definitions.any(blockHoldsRawHtml),
+  FootnoteDefinitionNode() => block.children.any(blockHoldsRawHtml),
+  _ => false,
+};
+
+/// For each top-level node of a fold layer [foldLength] long whose runs
+/// [runIndex] lists, the index of the Markdown-layer block it is when it
+/// lies outside every run (the two layers share that node), or -1 for a
+/// node a run mapped or a container rebuilt around a run inside it.
+Int32List foldTopLevelOrigins(HtmlRunIndex runIndex, int foldLength) {
+  final Int32List out = Int32List(foldLength);
+  final Set<int> rebuilt = <int>{
+    for (final HtmlFoldRun run in runIndex.runs)
+      if (run.foldHomePath.isNotEmpty) run.foldHomePath[0],
+  };
+  final List<HtmlFoldRun> top = <HtmlFoldRun>[
+    for (final HtmlFoldRun run in runIndex.runs)
+      if (run.homePath.isEmpty) run,
+  ];
+  int next = 0;
+  int m = 0;
+  for (int k = 0; k < foldLength;) {
+    if (next < top.length && top[next].foldStart == k) {
+      final HtmlFoldRun run = top[next++];
+      for (; k < run.foldEnd; k++) {
+        out[k] = -1;
+      }
+      m = run.markdownEnd;
+      continue;
+    }
+    out[k] = rebuilt.contains(k) ? -1 : m;
+    m++;
+    k++;
+  }
+  return out;
+}
+
+/// [footnotes], a document's footnote definitions, with the definition
+/// that the footnote section of [blocks] holds for a label in place of each
+/// cited one of that label; [footnotes] itself when the section holds the
+/// same definitions or [blocks] holds none.
+///
+/// A run that takes the section in, or wraps it, rebuilds its definitions
+/// with the run's context, so the definitions of the fold layer's section
+/// are a document's cited footnotes, and those of the Markdown layer's
+/// section are the ones the resolver carries into a fallback parse.
+List<FootnoteDefinitionNode> footnotesOfSectionIn(
+  List<FootnoteDefinitionNode> footnotes,
+  List<MarkdownBlockNode> blocks,
+) {
+  final FootnoteSectionNode? section = footnoteSectionOf(blocks)?.section;
+  if (section == null) {
+    return footnotes;
+  }
+  final List<FootnoteDefinitionNode> cited = section.definitions;
+  List<FootnoteDefinitionNode>? out;
+  for (int i = 0; i < footnotes.length; i++) {
+    final FootnoteDefinitionNode def = footnotes[i];
+    for (final FootnoteDefinitionNode held in cited) {
+      if (held.label == def.label) {
+        if (!identical(held, def)) {
+          (out ??= List<FootnoteDefinitionNode>.of(footnotes))[i] = held;
+        }
+        break;
+      }
+    }
+  }
+  return out == null ? footnotes : freezeFreshList(out);
+}
+
+/// [markdownLayer] with each node of [foldBlocks] that lies outside every
+/// run of [runIndex] written in at its Markdown-layer index, so the two
+/// layers keep sharing those nodes after the fold layer's ids were
+/// reconciled; [markdownLayer] itself when [runIndex] is empty (the layers
+/// are one list) or nothing changed.
+List<MarkdownBlockNode> writeBackFoldBlocks(
+  List<MarkdownBlockNode> markdownLayer,
+  HtmlRunIndex runIndex,
+  List<MarkdownBlockNode> foldBlocks,
+) {
+  if (runIndex.isEmpty) {
+    return markdownLayer;
+  }
+  final Int32List origins = foldTopLevelOrigins(runIndex, foldBlocks.length);
+  List<MarkdownBlockNode>? out;
+  for (int k = 0; k < origins.length; k++) {
+    final int m = origins[k];
+    if (m < 0 || m >= markdownLayer.length) {
+      continue;
+    }
+    final MarkdownBlockNode node = foldBlocks[k];
+    if (!identical(markdownLayer[m], node)) {
+      (out ??= List<MarkdownBlockNode>.of(markdownLayer))[m] = node;
+    }
+  }
+  return out == null ? markdownLayer : freezeFreshList(out);
 }
 
 final DebugCounterSlot<DebugStepCount> _foldWalkedBlocks =
@@ -140,21 +330,28 @@ final DebugCounterSlot<DebugStepCount> _foldWalkedBlocks =
 /// the Markdown layer, so they feed nothing. [nextId] gives the id of each
 /// node a run adds. With no run, the fold layer is [markdownLayer] itself
 /// and the index is [HtmlRunIndex.empty].
+///
+/// [source] is the normalized source the blocks' spans index; a caller
+/// that holds it in pieces passes [sourceOf] instead, which the fold calls
+/// once, when a run first needs it.
 ({List<MarkdownBlockNode> blocks, HtmlRunIndex runIndex}) foldMarkdownLayer(
   List<MarkdownBlockNode> markdownLayer, {
   required MarkdownOptions options,
-  required String source,
+  String? source,
+  String Function()? sourceOf,
   required bool Function(int index) holdsRawHtml,
   required String Function() nextId,
   bool controlFree = false,
+  bool mapRuns = true,
   @visibleForTesting bool atomicFeeding = true,
 }) => _HtmlFoldWalk(
   markdownLayer,
   options: options,
-  source: source,
+  sourceOf: source != null ? () => source : sourceOf!,
   holdsRawHtml: holdsRawHtml,
   nextId: nextId,
   controlFree: controlFree,
+  mapRuns: mapRuns,
   atomicFeeding: atomicFeeding,
 ).fold();
 
@@ -191,22 +388,37 @@ final class _HtmlFoldWalk {
   _HtmlFoldWalk(
     this.layer, {
     required this.options,
-    required this.source,
+    required String Function() sourceOf,
     required this.holdsRawHtml,
     required this.nextId,
     required this.controlFree,
+    required this.mapRuns,
     required this.atomicFeeding,
   }) : feedsFinalNewline = githubSurfaceFacts(
          options.githubSurface,
-       ).feedsFinalNewline;
+       ).feedsFinalNewline,
+       _sourceOf = sourceOf;
 
   final List<MarkdownBlockNode> layer;
   final MarkdownOptions options;
-  final String source;
+  final String Function() _sourceOf;
+
+  /// The normalized source, read when a run first needs it. The block
+  /// parser reads a last line with no line feed as if it had one, and the
+  /// blocks' spans count it, so the source here ends with one.
+  late final String source = () {
+    final String text = _sourceOf();
+    return text.endsWith('\n') ? text : '$text\n';
+  }();
   final bool Function(int index) holdsRawHtml;
   final String Function() nextId;
   final bool controlFree;
   final bool atomicFeeding;
+
+  /// Whether each run's tree is mapped to fold-layer nodes; without it the
+  /// walk finds the runs alone, each mapped to no node, and reads no
+  /// source.
+  final bool mapRuns;
 
   /// Whether cmark-gfm's line feed after the last block reaches the HTML
   /// stage on the surface the options name.
@@ -248,6 +460,9 @@ final class _HtmlFoldWalk {
 
   final List<_EndedRun> _runs = <_EndedRun>[];
 
+  /// Whether a run's conversion bound a heading element of its tree.
+  bool _convertsHeadings = false;
+
   List<int>? _lineStarts;
 
   ({List<MarkdownBlockNode> blocks, HtmlRunIndex runIndex}) fold() {
@@ -266,7 +481,7 @@ final class _HtmlFoldWalk {
         break;
       }
     }
-    for (int i = 0; i < count; i++) {
+    for (int i = 0; i < count; i = _top + 1) {
       _top = i;
       if (!_running && !holdsRawHtml(i)) {
         continue;
@@ -275,7 +490,8 @@ final class _HtmlFoldWalk {
         _foldWalkedBlocks.current?.count++;
         return true;
       }());
-      _walk(layer[i], trailingNewline: i != _lastFed || feedsFinalNewline);
+      final int last = i + _groupSize(layer[i]) - 1;
+      _walk(layer[i], trailingNewline: last != _lastFed || feedsFinalNewline);
     }
     if (_running) {
       _endRun(atDocumentEnd: true);
@@ -307,7 +523,7 @@ final class _HtmlFoldWalk {
         final List<MarkdownBlockNode> children = block is AlertNode
             ? block.children
             : (block as BlockQuoteNode).children;
-        for (int k = 0; k < children.length; k++) {
+        for (int k = 0; k < children.length; k = _open.last.childIndex + 1) {
           _open.last.childIndex = k;
           _walk(children[k], trailingNewline: true);
         }
@@ -320,7 +536,7 @@ final class _HtmlFoldWalk {
           final FootnoteDefinitionNode definition = definitions[k];
           _enter(definition);
           final List<MarkdownBlockNode> children = definition.children;
-          for (int c = 0; c < children.length; c++) {
+          for (int c = 0; c < children.length; c = _open.last.childIndex + 1) {
             _open.last.childIndex = c;
             _walk(children[c], trailingNewline: true);
           }
@@ -343,16 +559,17 @@ final class _HtmlFoldWalk {
       item,
       bareStart: children.isEmpty || (tight && children.first is ParagraphNode),
     );
-    for (int c = 0; c < children.length; c++) {
+    for (int c = 0; c < children.length; c = _open.last.childIndex + 1) {
       _open.last.childIndex = c;
       final MarkdownBlockNode child = children[c];
       final bool tightParagraph = tight && child is ParagraphNode;
+      final int last = c + _groupSize(child) - 1;
       _walk(
         child,
         tightParagraph: tightParagraph,
         // A tight item writes its last paragraph's inline content up to its
         // end tag.
-        trailingNewline: !tightParagraph || c < children.length - 1,
+        trailingNewline: !tightParagraph || last < children.length - 1,
       );
     }
     _exit(item, trailingNewline: true);
@@ -382,19 +599,36 @@ final class _HtmlFoldWalk {
     _atBoundary();
   }
 
-  /// Walks [block], a leaf block.
+  /// How many blocks of its child list [block] stands for with the blocks
+  /// after it: the fragments of one open block the inline resolver split
+  /// ([recordFoldSplitGroup]), or 1.
+  static int _groupSize(MarkdownBlockNode block) =>
+      _foldSplitGroups[block]?.size ?? 1;
+
+  /// Walks [first], a leaf block, or the first of the fragments one open
+  /// block split into, which the walk feeds as that block and steps over.
   void _leaf(
-    MarkdownBlockNode block, {
+    MarkdownBlockNode first, {
     required bool trailingNewline,
     required bool tightParagraph,
   }) {
+    final ({int size, MarkdownBlockNode feed})? group = _foldSplitGroups[first];
+    final MarkdownBlockNode block = group?.feed ?? first;
     final bool isHtml = block is HtmlBlockNode;
-    final bool isOpen = !isHtml && _isOpenBlock(block);
+    final bool isOpen = group != null || (!isHtml && _isOpenBlock(block));
     if (!_running) {
       if (!isHtml && !isOpen) {
         return;
       }
       _beginRun();
+    }
+    if (group != null) {
+      // The walk stands on the group's last fragment from here on.
+      if (_open.isEmpty) {
+        _top += group.size - 1;
+      } else {
+        _open.last.childIndex += group.size - 1;
+      }
     }
     final HtmlTreeBuilder builder = _builder!;
     final bool own;
@@ -418,9 +652,12 @@ final class _HtmlFoldWalk {
     }
     _lastExited = null;
     if (!_running) {
-      if (own) {
+      if ((own || group != null) && builder.isAtRunBase()) {
         // At base again with its structure intact: the block keeps its own
-        // node, and no run started.
+        // node, and no run started. The fragments of a block whose raw tags
+        // split it, fed from base and back at base after it, keep the
+        // reading of the block alone, which is the inline resolver's. Off
+        // base, the block starts a run whatever its own element holds.
         _discardRun();
         return;
       }
@@ -557,6 +794,19 @@ final class _HtmlFoldWalk {
     } else {
       end = siblings.length;
     }
+    if (!mapRuns) {
+      _runHtmlBlocks.clear();
+      _lastExited = null;
+      _runs.add((
+        homePath: List<int>.unmodifiable(_startPath.sublist(0, depth)),
+        start: start,
+        end: end,
+        nodes: const <MarkdownBlockNode>[],
+        tree: tree,
+        restOmitted: false,
+      ));
+      return;
+    }
     final SourceSpan first = siblings[start].span;
     SourceSpan last = siblings[end - 1].span;
     for (int i = start; i < end; i++) {
@@ -564,36 +814,172 @@ final class _HtmlFoldWalk {
         last = siblings[i].span;
       }
     }
-    final ({List<MarkdownBlockNode> blocks, bool restOmitted}) converted =
-        convertFoldRunTree(
-          tree,
-          options: options,
-          source: source,
-          runSpan: createUncheckedSpan(
-            startOffset: first.startOffset,
-            endOffset: last.endOffset,
-            startLine: first.startLine,
-            endLine: last.endLine,
-          ),
-          lineOf: _lineOf,
-          nextId: nextId,
-          htmlBlocks: List<HtmlBlockNode>.of(_runHtmlBlocks),
-          homeBlocks: <MarkdownBlockNode>[
-            for (int i = 0; i < depth; i++) _seed[i].block,
-          ],
-          keptChildren: _keptChildrenBelow(depth),
-          controlFree: controlFree,
-        );
+    final ({
+      List<MarkdownBlockNode> blocks,
+      bool restOmitted,
+      List<({HtmlElement element, List<int> path})> headingBindings,
+    })
+    converted = convertFoldRunTree(
+      tree,
+      options: options,
+      source: source,
+      runSpan: createUncheckedSpan(
+        startOffset: first.startOffset,
+        endOffset: last.endOffset,
+        startLine: first.startLine,
+        endLine: last.endLine,
+      ),
+      lineOf: _lineOf,
+      nextId: nextId,
+      htmlBlocks: List<HtmlBlockNode>.of(_runHtmlBlocks),
+      homeBlocks: <MarkdownBlockNode>[
+        for (int i = 0; i < depth; i++) _seed[i].block,
+      ],
+      keptChildren: _keptChildrenBelow(depth),
+      controlFree: controlFree,
+    );
     _runHtmlBlocks.clear();
     _lastExited = null;
+    if (converted.headingBindings.isNotEmpty) {
+      _convertsHeadings = true;
+    }
     _runs.add((
       homePath: List<int>.unmodifiable(_startPath.sublist(0, depth)),
       start: start,
       end: end,
-      nodes: converted.blocks,
+      nodes: _attachRunNodes(
+        converted.blocks,
+        tree,
+        foldRunHomeElement(tree, <MarkdownBlockNode>[
+          for (int i = 0; i < depth; i++) _seed[i].block,
+        ]),
+        headingBindings: converted.headingBindings,
+        parts: siblings.sublist(start, end),
+      ),
       tree: tree,
       restOmitted: converted.restOmitted,
     ));
+  }
+
+  /// [nodes], the fold-layer nodes of one run, each bound to its
+  /// [HtmlRunAttachment]: the run's tree and [home], the element whose
+  /// children the nodes map from (the first node's range takes in all of
+  /// them, so the export writes the run once from its tree; every later
+  /// node's range is empty at their end), the heading bindings of each
+  /// node, the source-ordered paths to the Markdown parts [parts] hold, and
+  /// on the last node the path to a footnote section the run took in.
+  static List<MarkdownBlockNode> _attachRunNodes(
+    List<MarkdownBlockNode> nodes,
+    HtmlTree tree,
+    HtmlElement home, {
+    required List<({HtmlElement element, List<int> path})> headingBindings,
+    required List<MarkdownBlockNode> parts,
+  }) {
+    if (nodes.isEmpty) {
+      return nodes;
+    }
+    final Set<String> partIds = <String>{};
+    void collect(MarkdownBlockNode block) {
+      bool holds = false;
+      for (final List<MarkdownBlockNode> list in childBlockListsOf(block)) {
+        holds = true;
+        list.forEach(collect);
+      }
+      if (!holds || block is ParagraphNode || block is HeadingNode) {
+        partIds.add(block.blockId);
+      }
+    }
+
+    parts.forEach(collect);
+    final HtmlFoldRunTree runTree = HtmlFoldRunTree(tree, home);
+    final int count = home.children.length;
+    final List<MarkdownBlockNode> out = <MarkdownBlockNode>[];
+    for (int i = 0; i < nodes.length; i++) {
+      final MarkdownBlockNode node = nodes[i];
+      final List<({Object element, List<int> path})> bindings =
+          <({Object element, List<int> path})>[
+            for (final ({HtmlElement element, List<int> path}) binding
+                in headingBindings)
+              if (binding.path.isNotEmpty && binding.path[0] == i)
+                (element: binding.element, path: binding.path),
+          ];
+      final List<({SourceSpan span, List<int> path})> partPaths = _partPathsOf(
+        node,
+        partIds,
+      );
+      out.add(
+        attachHtmlRunAttachment(
+          node,
+          HtmlRunAttachment(
+            runTree: runTree,
+            startNodeIndex: i == 0 ? 0 : count,
+            endNodeIndex: count,
+            headingBindings: bindings.isEmpty ? null : bindings,
+            partToPath: partPaths.isEmpty ? null : partPaths,
+            footnoteSectionPath: i == nodes.length - 1
+                ? _footnoteSectionPathIn(node)
+                : null,
+          ),
+        ),
+      );
+    }
+    return out;
+  }
+
+  /// The child-index paths from [node] to the Markdown parts below it whose
+  /// ids [partIds] holds, in source order.
+  static List<({SourceSpan span, List<int> path})> _partPathsOf(
+    MarkdownBlockNode node,
+    Set<String> partIds,
+  ) {
+    final List<({SourceSpan span, List<int> path})> out =
+        <({SourceSpan span, List<int> path})>[];
+    final List<int> path = <int>[];
+    void walk(MarkdownBlockNode block) {
+      int index = 0;
+      for (final List<MarkdownBlockNode> list in childBlockListsOf(block)) {
+        for (final MarkdownBlockNode child in list) {
+          path.add(index++);
+          if (partIds.contains(child.blockId) &&
+              child.span != SourceSpan.zero) {
+            out.add((span: child.span, path: List<int>.unmodifiable(path)));
+          } else {
+            walk(child);
+          }
+          path.removeLast();
+        }
+      }
+    }
+
+    walk(node);
+    out.sort(
+      (
+        ({SourceSpan span, List<int> path}) a,
+        ({SourceSpan span, List<int> path}) b,
+      ) => a.span.startOffset.compareTo(b.span.startOffset),
+    );
+    return out;
+  }
+
+  /// The child-index path from [node] to a footnote section it holds, or
+  /// `null` when it holds none.
+  static List<int>? _footnoteSectionPathIn(MarkdownBlockNode node) {
+    final List<int> path = <int>[];
+    bool walk(MarkdownBlockNode block) {
+      int index = 0;
+      for (final List<MarkdownBlockNode> list in childBlockListsOf(block)) {
+        for (final MarkdownBlockNode child in list) {
+          path.add(index++);
+          if (child is FootnoteSectionNode || walk(child)) {
+            return true;
+          }
+          path.removeLast();
+        }
+      }
+      return false;
+    }
+
+    return walk(node) ? List<int>.unmodifiable(path) : null;
   }
 
   /// For each container the running run was seeded with below its home
@@ -671,6 +1057,7 @@ final class _HtmlFoldWalk {
       // An enclosed run is not listed: its nodes are among the children a
       // later run's node keeps ([_keptChildrenBelow]).
       runIndex: HtmlRunIndex._(
+        convertsHeadings: _convertsHeadings,
         List<HtmlFoldRun>.unmodifiable(<HtmlFoldRun>[
           for (final HtmlFoldRun? run in runs) ?run,
         ]),
@@ -814,8 +1201,8 @@ final class _HtmlFoldWalk {
     _ => false,
   };
 
-  static bool _holdsRawInline(List<MarkdownInlineNode> nodes) {
-    for (final MarkdownInlineNode node in nodes) {
+  static bool _holdsRawInline(List<MarkdownInlineNode> list) {
+    for (final MarkdownInlineNode node in foldFeedInlinesOf(list)) {
       if (node is RawHtmlInlineNode) {
         return true;
       }

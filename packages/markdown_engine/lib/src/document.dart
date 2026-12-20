@@ -7,6 +7,8 @@ import 'ast.dart';
 import 'ast_walkers.dart';
 import 'debug_counters.dart';
 import 'entities.dart' show firstGithubControlSite;
+import 'html_fold.dart'
+    show HtmlRunIndex, footnotesOfSectionIn, writeBackFoldBlocks;
 import 'html_render_options.dart';
 import 'html_renderer.dart';
 import 'options.dart';
@@ -959,19 +961,23 @@ MarkdownDocument createFrozenDocument({
   int expandedOutputBytes = 0,
   int inlineTokenCount = 0,
   required DocumentRestStart? omittedFrom,
+  List<MarkdownBlockNode>? markdownLayer,
+  HtmlRunIndex? runIndex,
 }) {
   final List<MarkdownBlockNode> resolvedBlocks = blocks ?? emptyFrozenBlockList;
   final bool lazyOutline = outline == null && resolvedBlocks.isNotEmpty;
   final bool lazyRemoteImages =
       remoteImageAddresses == null && resolvedBlocks.isNotEmpty;
   final bool needsLazy = source == null || lazyOutline || lazyRemoteImages;
-  return MarkdownDocument._frozen(
+  final MarkdownDocument doc = MarkdownDocument._frozen(
     source: source,
     options: options,
     blocks: resolvedBlocks,
     frontmatter: frontmatter,
     outline: outline ?? const <MarkdownOutlineItem>[],
-    footnotes: footnotes,
+    footnotes: runIndex == null || runIndex.isEmpty
+        ? footnotes
+        : footnotesOfSectionIn(footnotes, resolvedBlocks),
     undefinedFootnoteReferences: undefinedFootnoteReferences,
     remoteImageAddresses: remoteImageAddresses ?? const <String>[],
     linkDefinitions: linkDefinitions,
@@ -1008,6 +1014,8 @@ MarkdownDocument createFrozenDocument({
           )
         : null,
   );
+  _storeDocumentLayers(doc, markdownLayer, runIndex);
+  return doc;
 }
 
 /// Fast-path internal constructor for streaming document snapshots.
@@ -1029,15 +1037,19 @@ MarkdownDocument createStreamingDocument({
   Map<String, String> abbreviations = const <String, String>{},
   String? normalizedSource,
   required SourceSpan? omittedRest,
+  List<MarkdownBlockNode>? markdownLayer,
+  HtmlRunIndex? runIndex,
 }) {
   final bool lazyMeta = hasBlocks ?? blocks.isNotEmpty;
-  return MarkdownDocument._frozen(
+  final MarkdownDocument doc = MarkdownDocument._frozen(
     source: source,
     options: options,
     blocks: blocks,
     frontmatter: frontmatter,
     outline: const <MarkdownOutlineItem>[],
-    footnotes: footnotes,
+    footnotes: runIndex == null || runIndex.isEmpty
+        ? footnotes
+        : footnotesOfSectionIn(footnotes, blocks),
     undefinedFootnoteReferences: undefinedFootnoteReferences,
     remoteImageAddresses: const <String>[],
     linkDefinitions: linkDefinitions,
@@ -1057,6 +1069,10 @@ MarkdownDocument createStreamingDocument({
       lazyRemoteImages: lazyMeta,
     ),
   );
+  if (runIndex != null) {
+    _storeDocumentLayers(doc, markdownLayer, runIndex);
+  }
+  return doc;
 }
 
 /// Package-internal constructor creating a streaming snapshot that is
@@ -1253,6 +1269,37 @@ int debugBoundarySegmentCount(MarkdownDocument doc) =>
 /// Package-internal accessor returning the raw top-level blocks list of [doc].
 List<MarkdownBlockNode> rawDocumentBlocks(MarkdownDocument doc) => doc._blocks;
 
+/// The Markdown layer and the run index of a document whose fold found a
+/// run, keyed on the document; a document without an entry has one layer.
+final Expando<({List<MarkdownBlockNode> markdownLayer, HtmlRunIndex runIndex})>
+_documentLayers =
+    Expando<({List<MarkdownBlockNode> markdownLayer, HtmlRunIndex runIndex})>(
+      'document layers',
+    );
+
+void _storeDocumentLayers(
+  MarkdownDocument doc,
+  List<MarkdownBlockNode>? markdownLayer,
+  HtmlRunIndex? runIndex,
+) {
+  if (runIndex == null || runIndex.isEmpty || markdownLayer == null) {
+    return;
+  }
+  _documentLayers[doc] = (markdownLayer: markdownLayer, runIndex: runIndex);
+}
+
+/// Package-internal: the Markdown layer of [doc], the top-level blocks the
+/// block parser and the inline resolver made, which the document stream
+/// folded into [MarkdownDocument.blocks]; the blocks themselves when the
+/// fold found no run.
+List<MarkdownBlockNode> documentMarkdownLayer(MarkdownDocument doc) =>
+    _documentLayers[doc]?.markdownLayer ?? doc._blocks;
+
+/// Package-internal: the runs the document stream's fold found in [doc],
+/// empty when its blocks are its Markdown layer.
+HtmlRunIndex documentRunIndex(MarkdownDocument doc) =>
+    _documentLayers[doc]?.runIndex ?? HtmlRunIndex.empty;
+
 /// Package-internal accessor returning the raw outline list of [doc].
 List<MarkdownOutlineItem> rawDocumentOutline(MarkdownDocument doc) =>
     doc.outline;
@@ -1345,6 +1392,18 @@ MarkdownDocument replaceDocumentBlocks(
     expandedOutputBytes: doc._effectiveTotals?.expandedOutputBytes ?? 0,
     inlineTokenCount: doc._effectiveTotals?.inlineTokenCount ?? 0,
     omittedFrom: documentOmittedFrom(doc),
+    // Reconciled blocks stand for the fold layer node for node; their
+    // nodes outside every run are written into the Markdown layer.
+    markdownLayer: blocks.length == doc._blocks.length
+        ? writeBackFoldBlocks(
+            documentMarkdownLayer(doc),
+            documentRunIndex(doc),
+            blocks,
+          )
+        : null,
+    runIndex: blocks.length == doc._blocks.length
+        ? documentRunIndex(doc)
+        : null,
   );
 }
 

@@ -9,6 +9,8 @@ import 'budgets.dart';
 import 'document.dart';
 import 'engine.dart';
 import 'entities.dart' show githubControlSiteAfterEdit;
+import 'html_fold.dart'
+    show foldMarkdownLayer, footnotesOfSectionIn, writeBackFoldBlocks;
 import 'inline_parser.dart';
 import 'link_definitions.dart';
 import 'options.dart';
@@ -442,10 +444,13 @@ final class IncrementalMarkdownParser {
       );
     }
 
+    // A document whose fold found a run reparses in full, its ids carried
+    // through the window reconcile.
     if (prevDoc.footnotes.isNotEmpty ||
         hasDocumentHitBudget(prevDoc) ||
         prevBoundaries.isEmpty ||
-        prevBlocks.isEmpty) {
+        prevBlocks.isEmpty ||
+        !documentRunIndex(prevDoc).isEmpty) {
       return _fullReparseWithWindow(
         newSource,
         effective,
@@ -609,7 +614,13 @@ final class IncrementalMarkdownParser {
         dirtyPhase2.totalTokens;
     if (dirtyPhase2.budgetTruncated ||
         nextExpandedBytes > budgets.maxOutputBytes ||
-        nextTokenCount >= budgets.maxTokens) {
+        nextTokenCount >= budgets.maxTokens ||
+        _dirtyWindowLeavesBase(
+          dirtyPhase2,
+          newNorm,
+          effective,
+          controlFree: controlSite < 0,
+        )) {
       return _fullReparseWithWindow(
         newSource,
         effective,
@@ -810,6 +821,35 @@ final class IncrementalMarkdownParser {
     );
   }
 
+  /// Whether a block the edit window resolved to leaves the document
+  /// stream's base when fed from base: the window, folded alone, finds a
+  /// run. A document whose blocks each come back to base has no run, so
+  /// when neither the previous document nor the window holds one, the
+  /// spliced blocks are the fold layer.
+  static bool _dirtyWindowLeavesBase(
+    Phase2Result dirty,
+    String newNorm,
+    MarkdownOptions options, {
+    required bool controlFree,
+  }) {
+    final List<bool>? bits = dirty.holdsRawHtml;
+    if (bits == null || !bits.contains(true)) {
+      return false;
+    }
+    final List<MarkdownBlockNode> layer = dirty.markdownLayer;
+    int next = 0;
+    return !foldMarkdownLayer(
+      layer,
+      options: options,
+      source: newNorm,
+      holdsRawHtml: (int index) => index < bits.length && bits[index],
+      nextId: () => 'w-${next++}',
+      controlFree: controlFree,
+      // Whether a run forms is the whole question: no run's tree is mapped.
+      mapRuns: false,
+    ).runIndex.isEmpty;
+  }
+
   IncrementalParseResult _fullReparseUnwindowed(
     String newSource,
     MarkdownOptions effective, {
@@ -863,12 +903,18 @@ final class IncrementalMarkdownParser {
             )
           : 0,
     );
-    final List<MarkdownBlockNode> prevBlocks = rawDocumentBlocks(prevDoc);
     final FallbackIdCarryOver carry = FallbackIdCarryOver(
-      prevBlocks: prevBlocks,
+      prevBlocks: documentMarkdownLayer(prevDoc),
+      prevFoldBlocks: rawDocumentBlocks(prevDoc),
+      prevRunIndex: documentRunIndex(prevDoc),
       prevLinkDefinitions: linkDefinitionsForLookup(prevDoc.linkDefinitions),
       prevAbbreviations: prevDoc.abbreviations,
-      prevFootnotes: prevDoc.footnotes,
+      // The resolver reads the Markdown layer's definitions, the ones a
+      // run's context has not rebuilt.
+      prevFootnotes: footnotesOfSectionIn(
+        prevDoc.footnotes,
+        documentMarkdownLayer(prevDoc),
+      ),
       nextLinkDefinitions: linkDefinitionsForLookup(phase1.linkDefinitions),
       nextAbbreviations: phase1.abbreviations,
       nextRawFootnotes: phase1.footnoteDefinitions,
@@ -913,6 +959,14 @@ final class IncrementalMarkdownParser {
       expandedOutputBytes: phase2.expandedOutputBytes,
       inlineTokenCount: phase2.totalTokens,
       omittedFrom: phase1.omittedFrom,
+      // The reconciled fold nodes outside every run stand for their
+      // Markdown-layer blocks, which the next carry reads.
+      markdownLayer: writeBackFoldBlocks(
+        phase2.markdownLayer,
+        phase2.runIndex,
+        reconciled.blocks,
+      ),
+      runIndex: phase2.runIndex,
     );
     return IncrementalParseResult._(
       document: resolved,
@@ -1178,6 +1232,8 @@ MarkdownDocument _rewrapUnchangedDocument({
     expandedOutputBytes: documentExpandedOutputBytes(prevDoc),
     inlineTokenCount: documentInlineTokenCount(prevDoc),
     omittedFrom: documentOmittedFrom(prevDoc),
+    markdownLayer: documentMarkdownLayer(prevDoc),
+    runIndex: documentRunIndex(prevDoc),
   );
 }
 

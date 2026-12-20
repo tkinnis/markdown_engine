@@ -1293,7 +1293,7 @@ void main() {
       expect(htmlDetailsPathDoc.lineOf(path), 4);
     });
 
-    test('Test 6: all 190 targetCard engine-html-semantics GitHub corpus '
+    test('Test 6: all 251 targetCard engine-html-semantics GitHub corpus '
         'fixtures without a recorded exception match normalized expected '
         'HTML', () {
       // Mutations that must fail this test:
@@ -1315,7 +1315,7 @@ void main() {
                 f.recordedException == null,
           )
           .toList();
-      expect(targetFixtures, hasLength(190));
+      expect(targetFixtures, hasLength(251));
 
       for (final GithubCorpusFixture fixture in targetFixtures) {
         final String input = readRepoFile(fixture.inputPath);
@@ -2110,7 +2110,7 @@ void main() {
     });
 
     test('<div align> container id decoding uses the html5 profile', () {
-      // Mutation: pass HtmlTokenProfile.legacy in _parseDivAlignOpenSlice.
+      // Mutation: pass HtmlTokenProfile.legacy in HtmlTreeBuilder.beginRun.
       const String input =
           '<div align="center" id="d-&copy!&#x80;">\n\nBody\n\n</div>\n';
 
@@ -2124,7 +2124,7 @@ void main() {
     });
 
     test('<center> container id decoding uses the html5 profile', () {
-      // Mutation: pass HtmlTokenProfile.legacy in _parseCenterOpenSlice.
+      // Mutation: pass HtmlTokenProfile.legacy in HtmlTreeBuilder.beginRun.
       const String input =
           '<center id="c-&copy!&#x80;">\n\nBody\n\n</center>\n';
       final MarkdownOptions opts = const MarkdownOptions.github().copyWith(
@@ -2162,7 +2162,10 @@ void main() {
         const MarkdownOptions.githubComment(),
       ]) {
         final MarkdownDocument doc = engine.parse(source, options: opts);
-        expect(doc.blocks, hasLength(3));
+        // The text the CDATA section leaves waits for a block to end it, so
+        // the two raw blocks are one run: one HTML block whose anonymous
+        // paragraph holds both texts, as a browser lays out GitHub's HTML.
+        expect(doc.blocks, hasLength(2));
         // GitHub writes `]]&gt;` and `?&gt;`; how the export escapes `>` in
         // the text of a raw block is the serializer's, so the comparison
         // reads `&gt;` as `>`.
@@ -2177,14 +2180,12 @@ void main() {
           endsWith('<p>Inline  d ]]&gt; and  f ?&gt; and  end.</p>\n'),
         );
 
-        final HtmlBlockNode cdataBlock = doc.blocks[0] as HtmlBlockNode;
-        final HtmlBlockNode piBlock = doc.blocks[1] as HtmlBlockNode;
-        final ParagraphNode inlinePara = doc.blocks[2] as ParagraphNode;
+        final HtmlBlockNode rawBlocks = doc.blocks[0] as HtmlBlockNode;
+        final ParagraphNode inlinePara = doc.blocks[1] as ParagraphNode;
         // The rendered text drops a block's leading white space, as a
-        // browser lays it out, so ` b ]]>` and ` 0; ?>` read without their
-        // first space here; the export above keeps it.
-        expect(doc.renderedTextOf(cdataBlock).text, 'b ]]>');
-        expect(doc.renderedTextOf(piBlock).text, '0; ?>');
+        // browser lays it out, so ` b ]]>` reads without its first space
+        // here; the export above keeps it.
+        expect(doc.renderedTextOf(rawBlocks).text, 'b ]]> 0; ?>');
         expect(
           doc.renderedTextOf(inlinePara).text,
           'Inline d ]]> and f ?> and end.',
@@ -2470,7 +2471,12 @@ void main() {
         expect(blockDoc.toHtml(), '<div>a <kbd>y z</kbd></div>\n');
         expect(
           engine.parse('<div>a <b/>y z</div>\n', options: opts).toHtml(),
-          '<div>a <b>y z</b></div><b>\n</b>\n',
+          // The `<b>` the `</div>` closes is reconstructed for the line feed
+          // after the block, which reaches the HTML stage on the file view
+          // only.
+          opts.githubSurface == MarkdownGithubSurface.fileView
+              ? '<div>a <b>y z</b></div><b>\n</b>\n'
+              : '<div>a <b>y z</b></div>\n',
         );
       }
 

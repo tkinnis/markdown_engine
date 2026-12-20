@@ -2232,10 +2232,10 @@ void main() {
       );
       expect(github.blocks, comment.blocks);
       final ListNode list = github.blocks.single as ListNode;
+      // The div maps to an aligned block at its home, the item's child list.
       expect(_homes(<MarkdownBlockNode>[list]), <String>[
         'list',
         'item none',
-        'html',
         'aligned div rtl none center false',
         'ParagraphNode مرحبا',
         'item none',
@@ -2354,8 +2354,11 @@ void main() {
         figure,
         options: _engineSet,
       );
+      // The figure's HTML block is balanced, so it keeps its own node, and
+      // its resolution holds the wrapper the converter writes.
       final AlignedBlockNode fromExtension =
-          folded.blocks.single as AlignedBlockNode;
+          (folded.blocks.single as HtmlBlockNode).resolvedBlocks.single
+              as AlignedBlockNode;
       final AlignedBlockNode fromConverter =
           _onlyBlock<AlignedBlockNode>(
                 '<div>$figure</div>',
@@ -2378,9 +2381,11 @@ void main() {
       }
       expect(fromExtension.span.startOffset, 0);
       expect(fromExtension.span.endOffset, figure.length);
+      // The export writes the block's tree: the image is the figure's
+      // inline content.
       expect(
         folded.toHtml(),
-        '<figure dir="rtl">\n<p><img src="a.png"></p>\n'
+        '<figure dir="rtl">\n<img src="a.png">\n'
         '<figcaption dir="ltr">c</figcaption>\n</figure>\n',
       );
       final String converted = HtmlRenderer(
@@ -2413,7 +2418,7 @@ void main() {
       expect(rawFigureCaptionDirection(splitFigure), HtmlDirection.ltr);
       expect(
         split.toHtml(),
-        '<figure dir="rtl">\n<p><img src="a.png"></p>\n'
+        '<figure dir="rtl">\n<img src="a.png">\n'
         '<figcaption dir="ltr">c</figcaption>\n</figure>\n',
       );
     });
@@ -3646,6 +3651,40 @@ void main() {
         );
       }
     });
+  });
+
+  // A `<div dir="rtl">` across blank lines is one aligned block of the
+  // document stream whatever `alignedBlocks` says: its scope carries rtl
+  // from its start tag to its end tag. Mutation: fold only when
+  // `alignedBlocks` is on (red: with it off the div is no aligned block).
+  test('a div with dir across blank lines is one rtl aligned block, '
+      'alignedBlocks off too', () {
+    for (final MarkdownOptions options in <MarkdownOptions>[
+      const MarkdownOptions.github(),
+      const MarkdownOptions.github().copyWith(alignedBlocks: false),
+      const MarkdownOptions.githubComment().copyWith(alignedBlocks: false),
+    ]) {
+      for (final String source in <String>[
+        '<div dir="rtl">\n\nx\n\n</div>\n',
+        '<div dir="rtl">\n\nx\n\ny\n\n</div>\n\nafter\n',
+      ]) {
+        final MarkdownDocument doc = _engine.parse(source, options: options);
+        final AlignedBlockNode div = doc.blocks.first as AlignedBlockNode;
+        expect(rawAlignedScope(div), AlignedBlockScope.div, reason: source);
+        expect(rawAlignedDirection(div), HtmlDirection.rtl, reason: source);
+        expect(div.span.startOffset, 0, reason: source);
+        expect(
+          div.span.endOffset,
+          source.indexOf('</div>') + '</div>'.length,
+          reason: source,
+        );
+        expect(
+          div.children.map((MarkdownBlockNode b) => b.toPlainText()),
+          source.contains('y') ? <String>['x', 'y'] : <String>['x'],
+          reason: source,
+        );
+      }
+    }
   });
 
   group('export', () {

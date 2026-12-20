@@ -7,6 +7,7 @@ import 'block_direction.dart' show HtmlDirection, htmlDirectionOfCode;
 import 'budgets.dart';
 import 'entities.dart' show firstGithubControlSite;
 import 'html_block_parser.dart';
+import 'html_fold.dart' show HtmlFoldRunTree;
 import 'html_parse_form.dart';
 import 'html_render_options.dart';
 import 'list_nesting.dart' show ListAncestry;
@@ -831,6 +832,9 @@ final class _HtmlRenderState {
   ) {
     final HtmlRunAttachment? first = _runAttachment(blocks[start]);
     final Object? tree = first?.runTree;
+    if (tree is HtmlFoldRunTree && first!.startNodeIndex < first.endNodeIndex) {
+      return _foldRun(blocks, start, first, tree);
+    }
     if (first == null ||
         tree is! HtmlTree ||
         first.startNodeIndex >= first.endNodeIndex) {
@@ -880,6 +884,141 @@ final class _HtmlRenderState {
       writeMarkdownInline: _writeOpenBlockMarkdownInline,
     );
     return (html: html, end: end);
+  }
+
+  /// The HTML of the run of the document stream whose first fold-layer node
+  /// is `blocks[start]`, with [first] its attachment and [runTree] the
+  /// run's tree, and the index after the run's nodes: the run is written
+  /// once from its tree, the elements its nodes share written once, each
+  /// Markdown leaf block it holds whole written as its own HTML.
+  ({String html, int end}) _foldRun(
+    List<MarkdownBlockNode> blocks,
+    int start,
+    HtmlRunAttachment first,
+    HtmlFoldRunTree runTree,
+  ) {
+    List<({HtmlElement element, List<int> path})>? bindings =
+        _withHeadingBindings(null, first, 0);
+    int endNode = first.endNodeIndex;
+    int end = start + 1;
+    while (end < blocks.length) {
+      final HtmlRunAttachment? next = _runAttachment(blocks[end]);
+      if (next == null || !identical(next.runTree, runTree)) {
+        break;
+      }
+      bindings = _withHeadingBindings(bindings, next, end - start);
+      if (next.endNodeIndex > endNode) {
+        endNode = next.endNodeIndex;
+      }
+      end++;
+    }
+    final Map<int, HeadingNode>? headings = _foldRunHeadings(
+      blocks,
+      start,
+      end,
+    );
+    final String html = serializeFoldRunChildren(
+      runTree.tree,
+      runTree.home,
+      first.startNodeIndex,
+      endNode,
+      options: options,
+      blocks: start == 0 && end == blocks.length
+          ? blocks
+          : blocks.sublist(start, end),
+      headingBindings:
+          bindings ?? const <({HtmlElement element, List<int> path})>[],
+      idPrefix: _idPrefix,
+      linkFilter: _linkFilter,
+      injectHeadingSlugIds: _slugIds,
+      controlFree: _controlFree,
+      inAnchor: _inAnchorElement || _openLinkWrapperCount > 0,
+      writeMarkdownInline: _writeOpenBlockMarkdownInline,
+      writeMarkdownBlock: headings == null
+          ? _writeFoldRunBlock
+          : (StringBuffer out, MarkdownBlockNode block, bool bare) =>
+                _writeFoldRunBlock(
+                  out,
+                  block is HeadingNode
+                      ? _withHeldSlug(block, headings[block.span.startOffset])
+                      : block,
+                  bare,
+                ),
+    );
+    return (html: html, end: end);
+  }
+
+  /// [recorded], a heading part as a run's tree records it, with the slug
+  /// of [held], the heading the run holds for it: its inline content is
+  /// the recorded one, whose wrappers the tree writes itself.
+  static HeadingNode _withHeldSlug(HeadingNode recorded, HeadingNode? held) =>
+      held == null || held.slug == recorded.slug
+      ? recorded
+      : rebindFrozenHeadingNode(
+          held,
+          children: recorded.children,
+          span: recorded.span,
+        );
+
+  /// The Markdown headings the run nodes `blocks[start .. end)` hold as
+  /// parts, keyed by where each started when the run was folded: a node
+  /// that stands for its heading whole, and each heading its attachment's
+  /// part-to-path index reaches. The tree records each part as the block it
+  /// folded, whose wrappers the tree writes itself; a heading's slug is the
+  /// one fact of a part that a rebuild after the fold changes (the slug
+  /// recompute), so a heading is written with the slug the run holds.
+  /// Null when the nodes hold no heading part.
+  Map<int, HeadingNode>? _foldRunHeadings(
+    List<MarkdownBlockNode> blocks,
+    int start,
+    int end,
+  ) {
+    Map<int, HeadingNode>? headings;
+    for (int i = start; i < end; i++) {
+      final MarkdownBlockNode node = blocks[i];
+      final HtmlRunAttachment? att = _runAttachment(node);
+      if (att == null) {
+        continue;
+      }
+      if (node is HeadingNode) {
+        (headings ??= <int, HeadingNode>{})[node.span.startOffset -
+                att.offsetDelta] =
+            node;
+      }
+      final List<({SourceSpan span, List<int> path})>? paths = att.partToPath;
+      if (paths == null) {
+        continue;
+      }
+      for (final ({SourceSpan span, List<int> path}) part in paths) {
+        final MarkdownBlockNode? held = foldPartAtPath(node, part.path);
+        if (held is HeadingNode) {
+          (headings ??= <int, HeadingNode>{})[part.span.startOffset] = held;
+        }
+      }
+    }
+    return headings;
+  }
+
+  /// Writes [block], a Markdown leaf block a run of the document stream
+  /// holds whole, into [out]: as [renderBlock] writes it, or, [bare], the
+  /// paragraph of a tight item, its inline content alone.
+  void _writeFoldRunBlock(
+    StringBuffer out,
+    MarkdownBlockNode block,
+    bool bare,
+  ) {
+    final _HtmlRenderState sub = _openSubBuffer();
+    if (block is ListItemNode) {
+      sub._renderListItem(block, tight: bare);
+    } else if (bare && block is ParagraphNode) {
+      sub.renderInlines(block.children);
+    } else {
+      sub.renderBlock(block);
+    }
+    final String html = _takeSubBuffer(sub);
+    // The line feed after the block is the run tree's own text, as cmark-gfm
+    // writes it for the surface.
+    out.write(html.endsWith('\n') ? html.substring(0, html.length - 1) : html);
   }
 
   /// [bindings] with the heading bindings of [attachment], the attachment of

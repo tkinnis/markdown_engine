@@ -16,7 +16,12 @@ import 'package:markdown_engine/src/ast.dart'
         createHtmlTableCellNode,
         detailsDefaultSummaryLabel,
         rawDetailsHasSummaryElement;
+import 'package:markdown_engine/src/ast.dart'
+    as ast
+    show footnoteSectionOf, htmlInheritedContextOf;
 import 'package:markdown_engine/src/block_direction.dart' show HtmlDirection;
+import 'package:markdown_engine/src/document.dart'
+    show documentMarkdownLayer, documentRunIndex;
 import 'package:markdown_engine/src/html_block_parser.dart'
     show HtmlElement, ResolvedHtmlFragment;
 import 'package:markdown_engine/src/html_renderer.dart'
@@ -1371,17 +1376,20 @@ void main() {
           '<b>\n<div align="center"><p>Inside</p></div></b>\n',
           const MarkdownOptions.github(),
         );
-        final List<MarkdownBlockNode> nestedBlocks =
-            (nestedDoc.blocks.single as HtmlBlockNode).resolvedBlocks;
-        final String nestedOut = githubRenderer.render(nestedBlocks);
+        // The `div` is the run's aligned block, under the `<b>` it was
+        // distributed from; the run is written once from its tree.
+        final AlignedBlockNode nestedDiv =
+            nestedDoc.blocks.single as AlignedBlockNode;
+        final String nestedOut = githubRenderer.render(<MarkdownBlockNode>[
+          nestedDiv,
+        ]);
         expect('<b>'.allMatches(nestedOut).length, 1);
         expect('</b>'.allMatches(nestedOut).length, 1);
         expect(nestedOut, isNot(contains('<strong>')));
         expect(
           nestedOut,
-          '<b><div align="center">\n'
-          '<p>Inside</p>\n'
-          '</div></b>\n',
+          '<b>\n'
+          '<div align="center"><p>Inside</p></div></b>\n',
         );
 
         // `AnchorInlineNode` inside an open link wrapper renders as `<span>`.
@@ -2057,5 +2065,261 @@ void main() {
         );
       },
     );
+  });
+  group('the document stream in every parse', () {
+    const List<MarkdownOptions> presets = <MarkdownOptions>[
+      MarkdownOptions.github(),
+      MarkdownOptions.githubComment(),
+    ];
+
+    // Mutation: close the open formatting element at the end of its HTML
+    // block (the later blocks carry no wrapper).
+    test('a <b> left open carries over every later block, the fence '
+        'through its inherited context', () {
+      const String source =
+          '<b>\n\n# Head\n\n- item\n\n```\ncode\n```\n\n> quote\n\n'
+          '| a |\n| - |\n| b |\n\nTail.\n';
+      for (final MarkdownOptions options in presets) {
+        final MarkdownDocument doc = _engine.parse(source, options: options);
+        expect(doc.blocks, hasLength(6));
+        for (final MarkdownBlockNode block in doc.blocks) {
+          final HtmlInheritedContext? context = ast.htmlInheritedContextOf(
+            block,
+          );
+          expect(context, isNotNull, reason: '${block.runtimeType}');
+          expect(context!.wrappers.single.tagName, 'b');
+        }
+        expect(doc.blocks[2], isA<CodeBlockNode>());
+        expect(documentRunIndex(doc).isEmpty, isFalse);
+        expect(documentMarkdownLayer(doc).first, isA<HtmlBlockNode>());
+      }
+    });
+
+    // The cell left open in the first item takes in the rest of the
+    // document: cmark's `</p>` after the paragraph the table interrupted
+    // finds no paragraph open in the cell and inserts an empty one, then
+    // `inside`, the next item as a one-item list and `After list.` follow
+    // in the cell. Mutations: end the run where the cell's item ends (red:
+    // two items); drop the paragraph a stray `</p>` inserts (red: the cell
+    // starts with `inside`).
+    test('a cell left open in a list item takes in the rest of the '
+        'document', () {
+      const String source =
+          '- item <table><tr><td>\n\n  inside\n\n- next item\n\nAfter list.\n';
+      for (final MarkdownOptions options in presets) {
+        final MarkdownDocument doc = _engine.parse(source, options: options);
+        expect(doc.blocks, hasLength(1));
+        final ListNode list = doc.blocks.single as ListNode;
+        expect(list.items, hasLength(1));
+        final List<MarkdownBlockNode> itemBlocks = list.items.single.children;
+        expect(itemBlocks.first.toPlainText().trim(), 'item');
+        final HtmlBlockNode table = itemBlocks.last as HtmlBlockNode;
+        final TableNode grid = table.resolvedBlocks.single as TableNode;
+        expect(grid.headers, isEmpty);
+        final List<MarkdownBlockNode> cell = grid.rows.single.single.blocks;
+        expect(cell, hasLength(4));
+        expect(cell[0], isA<ParagraphNode>());
+        expect(cell[0].toPlainText(), isEmpty);
+        expect(cell[1].toPlainText(), 'inside');
+        final ListNode nested = cell[2] as ListNode;
+        expect(nested.items.single.toPlainText().trim(), 'next item');
+        expect(cell[3].toPlainText(), 'After list.');
+        expect(doc.toHtml(), contains('<td><p></p>\n<p>inside</p>'));
+      }
+    });
+
+    // Mutation: keep cmark's own end tag when a raw end tag closed its
+    // container (the quote then holds `still`).
+    test('a raw </blockquote> closes the quote: still follows at the top '
+        'level', () {
+      const String source = '> q\n> </blockquote>\n> still\n\nafter\n';
+      for (final MarkdownOptions options in presets) {
+        final MarkdownDocument doc = _engine.parse(source, options: options);
+        final BlockQuoteNode quote = doc.blocks.first as BlockQuoteNode;
+        expect(quote.toPlainText().trim(), 'q');
+        expect(doc.blocks[1].toPlainText(), contains('still'));
+      }
+    });
+
+    // `- <b>x` then `- y`: the `<b>` reconstructed inside the list takes the
+    // second item in, so the list keeps two items numbered 1 and 2, the
+    // second one bold, and `After list.` after it is bold too; the export
+    // writes the `<b>` once around the second item. Mutation: give a
+    // Markdown part a run rebuilds under a wrapper no inherited context
+    // (red: the second item and `After list.` are not bold).
+    test('a bare <li> under an open <b> joins the list as its second '
+        'item', () {
+      for (final (String marker, String tag) in <(String, String)>[
+        ('-', 'ul'),
+        ('1.', 'ol'),
+      ]) {
+        final String second = marker == '-' ? '-' : '2.';
+        final String source = '$marker <b>x\n$second y\n\nAfter list.\n';
+        for (final MarkdownOptions options in presets) {
+          final MarkdownDocument doc = _engine.parse(source, options: options);
+          expect(doc.blocks, hasLength(2), reason: source);
+          final ListNode list = doc.blocks.first as ListNode;
+          expect(list.ordered, tag == 'ol');
+          expect(list.start, 1);
+          expect(list.items, hasLength(2));
+          expect(
+            ast.htmlInheritedContextOf(list.items[0].children.single),
+            isNull,
+          );
+          expect(
+            ast
+                .htmlInheritedContextOf(list.items[1].children.single)!
+                .wrappers
+                .single
+                .tagName,
+            'b',
+          );
+          final MarkdownBlockNode after = doc.blocks.last;
+          expect(after.toPlainText(), 'After list.');
+          expect(
+            ast.htmlInheritedContextOf(after)!.wrappers.single.tagName,
+            'b',
+          );
+          final String html = doc.toHtml();
+          expect(html, startsWith('<$tag>\n<li><b>x</b></li><b>\n<li>y</li>'));
+          expect(html, contains('</b></$tag><b>\n<p>After list.</p>'));
+          expect('<li>'.allMatches(html), hasLength(2));
+          expect(html, isNot(contains('<strong>')));
+        }
+      }
+    });
+
+    // A `<div>` with attributes across blank lines is mapped from its tree,
+    // so the export writes its start tag as the source has it, once.
+    // Mutation: export a mapped aligned block through the AST arm (red: the
+    // title and lang attributes are lost).
+    test('a div with attributes across blank lines exports them in source '
+        'order, once', () {
+      const String source =
+          '<div title="t" dir="rtl" lang="ar">\n\nx\n\n</div>\n';
+      for (final MarkdownOptions options in <MarkdownOptions>[
+        ...presets,
+        const MarkdownOptions.github().copyWith(alignedBlocks: false),
+      ]) {
+        final MarkdownDocument doc = _engine.parse(source, options: options);
+        expect(doc.blocks.single, isA<AlignedBlockNode>());
+        final String html = doc.toHtml();
+        expect(html, startsWith('<div title="t" dir="rtl" lang="ar">\n'));
+        expect('dir='.allMatches(html), hasLength(1));
+        expect('title='.allMatches(html), hasLength(1));
+        expect('lang='.allMatches(html), hasLength(1));
+      }
+    });
+
+    // Mutation: run the fold when resolveHtml is false.
+    test('MarkdownOptions() keeps one layer and the 0.2.1 container '
+        'fold', () {
+      const String source = '<div align="center">\n\na\n\n</div>\n\n<b>\n\nx\n';
+      final MarkdownDocument doc = _engine.parse(source);
+      expect(documentRunIndex(doc).isEmpty, isTrue);
+      expect(identical(documentMarkdownLayer(doc), doc.blocks), isTrue);
+      expect(doc.blocks.first, isA<AlignedBlockNode>());
+      expect(doc.blocks.last, isA<ParagraphNode>());
+      expect(ast.htmlInheritedContextOf(doc.blocks.last), isNull);
+    });
+
+    // Mutations: return the section's path without its containers; read
+    // `blocks.last` only for the section.
+    test('an unclosed <div> takes the footnote section in, and line lookup '
+        'reaches a definition through it', () {
+      const String source =
+          '<div>\n\nText with a note.[^1]\n\nMore text.\n\n[^1]: The note.\n';
+      for (final MarkdownOptions options in presets) {
+        final MarkdownDocument doc = _engine.parse(source, options: options);
+        expect(doc.blocks, hasLength(1));
+        final AlignedBlockNode div = doc.blocks.single as AlignedBlockNode;
+        final ({
+          FootnoteSectionNode section,
+          List<MarkdownBlockNode> containers,
+        })?
+        found = ast.footnoteSectionOf(doc.blocks);
+        expect(found, isNotNull);
+        expect(found!.containers.single.blockId, div.blockId);
+        final List<MarkdownBlockNode> path = doc.blockPathAtLine(7);
+        expect(path.first.blockId, div.blockId);
+        expect(path.whereType<FootnoteSectionNode>(), hasLength(1));
+        expect(path.whereType<FootnoteDefinitionNode>(), hasLength(1));
+      }
+    });
+
+    // Mutations: skip the write-back of reconciled fold nodes into the
+    // stored Markdown layer; index the fold layer with the Markdown-layer
+    // masks.
+    test('an edit to a document holding a run equals a full parse, and the '
+        'two layers keep sharing the nodes outside every run', () {
+      const List<(String, String)> edits = <(String, String)>[
+        (
+          'Lead.\n\n<div>\n\none\n\ntwo\n\nthree\n\n</div>\n\nTail.[^1]\n\n[^1]: n\n',
+          'Lead!\n\n<div>\n\none\n\ntwo\n\nthree\n\n</div>\n\nTail.[^1]\n\n[^1]: n\n',
+        ),
+        (
+          'Lead.\n\n<details><summary>s</summary>x</details><p>y</p>\n\nTail.[^1]\n\n[^1]: n\n',
+          'Lead.\n\n<details><summary>s</summary>x</details><p>y</p>\n\nTail!.[^1]\n\n[^1]: n\n',
+        ),
+        ('<b>\n\none\n\ntwo\n\nthree\n', '<b>\n\none\n\nTWO\n\nthree\n'),
+      ];
+      for (final MarkdownOptions options in presets) {
+        // A paragraph inserted before a run takes a fresh id from the window
+        // reconcile; the Markdown layer holds that node too.
+        const String body =
+            'Lead.\n\n<div>\n\none\n\ntwo\n\n</div>\n\nTail.[^1]\n\n[^1]: n\n';
+        final MarkdownDocument plain = _engine.parse(body, options: options);
+        final MarkdownDocument inserted = _incremental
+            .parseIncremental('New.\n\n$body', previousDocument: plain)
+            .document;
+        expect(
+          identical(documentMarkdownLayer(inserted)[0], inserted.blocks[0]),
+          isTrue,
+        );
+        expect(
+          identical(documentMarkdownLayer(inserted)[1], inserted.blocks[1]),
+          isTrue,
+        );
+        for (final (String before, String after) in edits) {
+          final MarkdownDocument first = _engine.parse(
+            before,
+            options: options,
+          );
+          final IncrementalParseResult result = _incremental.parseIncremental(
+            after,
+            previousDocument: first,
+          );
+          final MarkdownDocument full = _engine.parse(after, options: options);
+          expect(result.document.toHtml(), full.toHtml(), reason: after);
+          expect(
+            result.document.toPlainText(style: MarkdownTextStyle.rendered),
+            full.toPlainText(style: MarkdownTextStyle.rendered),
+          );
+          expect(
+            result.document.blocks.first.blockId,
+            first.blocks.first.blockId,
+          );
+          final List<MarkdownBlockNode> layer = documentMarkdownLayer(
+            result.document,
+          );
+          if (layer.first is ParagraphNode) {
+            expect(
+              identical(layer.first, result.document.blocks.first),
+              isTrue,
+            );
+          }
+          // A second edit reads the written-back layer.
+          final IncrementalParseResult again = _incremental.parseIncremental(
+            before,
+            previousDocument: result.document,
+          );
+          expect(again.document.toHtml(), first.toHtml());
+          expect(
+            again.document.blocks.first.blockId,
+            first.blocks.first.blockId,
+          );
+        }
+      }
+    });
   });
 }

@@ -125,8 +125,9 @@ void main() {
       }
     }
 
-    test('the HTML before the end tag is a child of the details block and '
-        'the HTML after it is the next top-level block', () {
+    test('the HTML before the end tag is a child of the details block, read '
+        'as the paragraph it is, and the HTML after it is the next top-level '
+        'block', () {
       const String source =
           '<details>\n<summary>S</summary>\n\nText\n\n<p>X</p>\n</details>\n<p>Y</p>\n\nAfter.\n';
       final MarkdownDocument doc = _engine.parse(
@@ -137,7 +138,8 @@ void main() {
       final DetailsBlockNode details = doc.blocks[0] as DetailsBlockNode;
       expect(details.children, hasLength(2));
       expect(details.children[0], isA<ParagraphNode>());
-      final HtmlBlockNode before = details.children[1] as HtmlBlockNode;
+      final ParagraphNode before = details.children[1] as ParagraphNode;
+      expect(before.toPlainText().trim(), 'X');
       expect(
         source.substring(before.span.startOffset, before.span.endOffset),
         startsWith('<p>X</p>'),

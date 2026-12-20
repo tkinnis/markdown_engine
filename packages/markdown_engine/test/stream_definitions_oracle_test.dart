@@ -1279,7 +1279,7 @@ void main() {
       expect(debugStreamingKeptRuns, 1);
     });
 
-    test('whose top-level kinds change is parsed again from its start', () {
+    test('whose top-level kinds change equals a fresh parse', () {
       // Defining `i` turns the first image's alt text from a details
       // container into text: the same block count, other kinds.
       const MarkdownOptions options = MarkdownOptions.github();
@@ -1298,12 +1298,16 @@ void main() {
         isNot(<Type>[for (final MarkdownBlockNode b in without) b.runtimeType]),
       );
       change('kinds', options, settled, '[i]: /x\n');
-      expect(debugStreamingReresolvedRuns, 1);
+      // The raw `<details>` the undefined reference leaves in the first
+      // paragraph stays open to the end of the document, so the stream is
+      // off base after it and nothing settles: the definition reaches no
+      // settled run, and the document equals a fresh parse.
+      expect(debugStreamingReresolvedRuns, 0);
       expect(debugStreamingReplacedRuns, 0);
-      expect(debugStreamingDefinitionDiscards, 1);
+      expect(debugStreamingDefinitionDiscards, 0);
     });
 
-    test('whose top-level spans change is parsed again from its start', () {
+    test('whose top-level spans change equals a fresh parse', () {
       const MarkdownOptions options = MarkdownOptions.github();
       const String settled =
           '![<details>][i] ![<details>][j]\n\nlater\n\nmore\n\n';
@@ -1324,9 +1328,11 @@ void main() {
         isNot(<SourceSpan>[for (final MarkdownBlockNode b in without) b.span]),
       );
       change('spans', options, settled, '[i]: /x\n');
-      expect(debugStreamingReresolvedRuns, 1);
+      // As above: the open `<details>` keeps the first paragraph in the
+      // tail, so no settled run is parsed again.
+      expect(debugStreamingReresolvedRuns, 0);
       expect(debugStreamingReplacedRuns, 0);
-      expect(debugStreamingDefinitionDiscards, 1);
+      expect(debugStreamingDefinitionDiscards, 0);
     });
 
     test('renumbers a later run in place', () {

@@ -5339,6 +5339,154 @@ void main() {
       }
     });
 
+    // A cell whose conversion the budget stops before it keeps a block has
+    // no block to carry the rest, so the table carries it; a cell that kept
+    // a block carries it on that block, and the table does not. An edit
+    // above the table carries the table's identity and the rest with it.
+    // Mutation: write the bit only on a block cell's last block (red: the
+    // table cut to an empty cell reports nothing).
+    test('a GFM table cell cut to no block reports the rest on the table', () {
+      const IncrementalMarkdownParser incremental = IncrementalMarkdownParser();
+      for (final MarkdownOptions base in const <MarkdownOptions>[
+        MarkdownOptions.github(),
+        MarkdownOptions.githubComment(),
+      ]) {
+        final MarkdownOptions zero = blocksCap(base, 0);
+        for (final String source in <String>[
+          '| a |\n| - |\n| <p>a</p> |\n',
+          '| a |\n| - |\n| x <p>a</p> |\n',
+        ]) {
+          final MarkdownDocument doc = const MarkdownEngine().parse(
+            source,
+            options: zero,
+          );
+          final TableNode table = doc.blocks.single as TableNode;
+          expect(table.rows.single.single.blocks, isEmpty, reason: source);
+          expect(table.omissions, restOnly, reason: source);
+          expect(doc.omittedRest, isNull, reason: source);
+
+          final String after = 'Intro.\n\n$source';
+          final IncrementalParseResult first = incremental.parseIncremental(
+            source,
+            options: zero,
+          );
+          final IncrementalParseResult edited = incremental.parseIncremental(
+            after,
+            options: zero,
+            previousResult: first,
+            edit: const MarkdownTextEdit(
+              startOffset: 0,
+              oldEndOffset: 0,
+              newEndOffset: 8,
+            ),
+          );
+          final TableNode carried = edited.document.blocks.last as TableNode;
+          expect(carried.omissions, restOnly, reason: source);
+          final MarkdownDocument full = const MarkdownEngine().parse(
+            after,
+            options: zero,
+          );
+          expect(
+            edited.document == reconcileBlockIds(edited.document, full),
+            isTrue,
+            reason: source,
+          );
+        }
+        final TableNode kept =
+            const MarkdownEngine()
+                    .parse(
+                      '| a |\n| - |\n| x <p>a</p> |\n',
+                      options: blocksCap(base, 1),
+                    )
+                    .blocks
+                    .single
+                as TableNode;
+        expect(kept.omissions, isEmpty);
+        expect(kept.rows.single.single.blocks.single.omissions, restOnly);
+        final TableNode whole =
+            const MarkdownEngine()
+                    .parse('| a |\n| - |\n| <p>a</p> |\n', options: base)
+                    .blocks
+                    .single
+                as TableNode;
+        expect(whole.omissions, isEmpty);
+        expect(whole.rows.single.single.blocks.single.omissions, isEmpty);
+      }
+    });
+
+    // A run is one fragment for the HTML budgets: the stop inside the div
+    // ends the run's conversion, so the Markdown paragraph the div holds
+    // is left out with the rest, the div's aligned block carries it, and
+    // the paragraph after the run is kept. A stream fed one block per chunk
+    // and an edit above the run each equal the full parse, the rest carrier
+    // and the kept blocks included. Mutation: keep converting parts after
+    // the stop, past the loop and the part alike (red: the inner paragraph
+    // is kept).
+    test('a run the budget stops leaves its later parts out with the rest', () {
+      const String run =
+          '<div>\n<p>a</p><p>b</p>\n\nInner *para*.\n\n</div>\n\nAfter.\n';
+      const String source = '# Top\n\n$run';
+      const IncrementalMarkdownParser incremental = IncrementalMarkdownParser();
+      for (final MarkdownOptions base in const <MarkdownOptions>[
+        MarkdownOptions.github(),
+        MarkdownOptions.githubComment(),
+      ]) {
+        final MarkdownOptions options = blocksCap(base, 2);
+        final MarkdownEngine engine = MarkdownEngine(defaultOptions: options);
+        final MarkdownDocument doc = engine.parse(source);
+        expect(doc.blocks, hasLength(3));
+        final AlignedBlockNode aligned = doc.blocks[1] as AlignedBlockNode;
+        expect(textsOf(aligned.children), <String>['a']);
+        expect(aligned.omissions, restOnly);
+        expect(doc.blocks.last.toPlainText(), 'After.');
+        expect(doc.blocks.last.omissions, isEmpty);
+        expect(_rendered(doc), isNot(contains('Inner')));
+        final MarkdownDocument fits = engine.parse(
+          source,
+          options: blocksCap(base, 3),
+        );
+        expect(textsOf((fits.blocks[1] as AlignedBlockNode).children), <String>[
+          'a',
+          'b',
+          'Inner para.',
+        ]);
+
+        _expectStreamEqualsFull(engine, const <String>[
+          '# Top\n\n',
+          '<div>\n<p>a</p><p>b</p>\n\n',
+          'Inner *para*.\n\n',
+          '</div>\n\n',
+          'After.\n',
+        ], 'one block per chunk');
+
+        const String after = '# Top\n\nIntro.\n\n$run';
+        final IncrementalParseResult first = incremental.parseIncremental(
+          source,
+          options: options,
+        );
+        final IncrementalParseResult edited = incremental.parseIncremental(
+          after,
+          options: options,
+          previousResult: first,
+          edit: const MarkdownTextEdit(
+            startOffset: 7,
+            oldEndOffset: 7,
+            newEndOffset: 15,
+          ),
+        );
+        final MarkdownDocument full = engine.parse(after);
+        final AlignedBlockNode editedAligned =
+            edited.document.blocks[2] as AlignedBlockNode;
+        expect(textsOf(editedAligned.children), <String>['a']);
+        expect(editedAligned.omissions, restOnly);
+        expect(
+          edited.document == reconcileBlockIds(edited.document, full),
+          isTrue,
+        );
+        expect(edited.document.toHtml(), full.toHtml());
+      }
+    });
+
     // Mutation: drop the content of a link the budget refuses (red: the
     // paragraph loses its text).
     test('a distributed link the budget refuses leaves its content', () {

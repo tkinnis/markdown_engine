@@ -66,6 +66,12 @@ import 'package:markdown_engine/src/block_direction.dart'
 ///    feed, the form rule 4 gives the comment view's highlighted fence
 ///    (applied before rule 4). The `geojson`, `topojson` and `stl`
 ///    placeholders and every other `<section>` stay compared.
+/// 11. [stripPreParagraphAutoDirection]: `dir="auto"` written exactly so on
+///    a `<p>` inside a `<pre>`, which the file view marks as it marks every
+///    paragraph (rule 6 reads only what lies outside `<pre>`). A `<p>` that
+///    a `<pre>` takes in from a later block is a paragraph of the document,
+///    so its mark is chrome there too. A `dir="auto"` on any other element
+///    inside `<pre>` stays compared.
 ///
 /// [keepListItemWhiteSpace] skips rule 7c, for a caller that builds a tree
 /// from the result and compares its text nodes, white space ones included.
@@ -84,6 +90,7 @@ String normalizeGithubHtmlForComparison(
   out = stripHighlightCodeFenceChrome(out);
   out = stripCamoAndLightboxChrome(out);
   out = stripFootnoteSectionHeadingChrome(out);
+  out = stripPreParagraphAutoDirection(out);
   out = _transformOutsidePre(out, canonicalizeElementChrome);
   out = _transformOutsidePre(out, decodeTextNodeQuotes);
   out = _transformOutsidePre(out, _normalizeInterBlockBlankLines);
@@ -1056,6 +1063,14 @@ String _applyOutsidePre(
   }
   return out.toString();
 }
+
+/// Rule 11: writes each `<p dir="auto">` inside a `<pre>` element as `<p>`,
+/// leaving everything outside `<pre>` and every other start tag as written.
+String stripPreParagraphAutoDirection(String html) => _applyOutsidePre(
+  html,
+  (String outside) => outside,
+  onPre: (String pre) => pre.replaceAll('<p dir="auto">', '<p>'),
+);
 
 /// Applies [fn] outside `<pre>` and canonicalizes each `<pre>` element's
 /// opening `<pre>` and `<code>` tags with [canonicalizeElementChrome].

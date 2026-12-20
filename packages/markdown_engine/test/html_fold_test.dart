@@ -158,7 +158,12 @@ void main() {
           isTrue,
         );
         expect(_htmlBlockText(fold.blocks[1]), 'still');
-        expect(identical(fold.blocks[2], fold.layer[1]), isTrue);
+        // `still` waits for a block to end it, so the run takes in `after`,
+        // which maps to itself: a node that stands for it, with its id and
+        // content, and the run's attachment.
+        expect(fold.blocks[2].blockId, fold.layer[1].blockId);
+        expect(fold.blocks[2], fold.layer[1]);
+        expect(fold.blocks[2].contentHash, fold.layer[1].contentHash);
       });
 
       test('a raw </li> closes the item: still attaches to the first item, '
@@ -566,4 +571,64 @@ void main() {
       });
     });
   }
+
+  // A run holding `Term` and `: def` with definition lists on gives a
+  // definition list part, and the identity of the node the run maps reads
+  // the part: a link definition outside the run that the part's link
+  // reads changes it, so a reconcile does not keep the node of the
+  // previous definition. Mutation: hash and compare an HTML block a run
+  // maps by its literal only (red: the table's group node hashes and
+  // compares equal under both definitions).
+  test('a run node\'s identity follows its definition list part', () {
+    final MarkdownOptions options = const MarkdownOptions.github().copyWith(
+      definitionLists: true,
+    );
+    MarkdownDocument parse(String source) =>
+        const MarkdownEngine().parse(source, options: options);
+    DefinitionListNode? partOf(MarkdownBlockNode node) {
+      if (node is DefinitionListNode) {
+        return node;
+      }
+      final List<MarkdownBlockNode> children = switch (node) {
+        HtmlBlockNode() => node.resolvedBlocks,
+        AlignedBlockNode() => node.children,
+        TableNode() => <MarkdownBlockNode>[
+          for (final List<TableCellNode> row in node.rows)
+            for (final TableCellNode cell in row) ...cell.blocks,
+        ],
+        _ => const <MarkdownBlockNode>[],
+      };
+      for (final MarkdownBlockNode child in children) {
+        final DefinitionListNode? found = partOf(child);
+        if (found != null) {
+          return found;
+        }
+      }
+      return null;
+    }
+
+    for (final String run in <String>[
+      '<table><tr><td>\n\nTerm\n: def [x]\n\n</td></tr></table>\n',
+      '<div>\n\nTerm\n: def [x]\n\n</div>\n',
+    ]) {
+      final MarkdownDocument a = parse('$run\n[x]: /a\n');
+      final MarkdownDocument b = parse('$run\n[x]: /b\n');
+      final MarkdownBlockNode nodeA = a.blocks.single;
+      final MarkdownBlockNode nodeB = b.blocks.single;
+      expect(partOf(nodeA), isNotNull, reason: run);
+      expect(nodeA.contentHash, isNot(nodeB.contentHash), reason: run);
+      expect(nodeA == nodeB, isFalse, reason: run);
+      final MarkdownDocument reconciled = reconcileBlockIds(a, b);
+      expect(
+        identical(
+          reconciled.blocks.single.contentIdentity,
+          nodeA.contentIdentity,
+        ),
+        isFalse,
+        reason: run,
+      );
+      expect(reconciled.toHtml(), b.toHtml(), reason: run);
+      expect(reconciled.toHtml(), contains('href="/b"'), reason: run);
+    }
+  });
 }

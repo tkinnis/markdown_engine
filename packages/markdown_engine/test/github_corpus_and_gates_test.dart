@@ -1615,6 +1615,32 @@ void main() {
     );
 
     test(
+      '[difference: export-page-chrome] Rule 11 (stripPreParagraphAutoDirection) writes a file-view <p dir="auto"> inside <pre> as <p> and keeps every other dir',
+      () {
+        // Mutation: remove the call from normalizeGithubHtmlForComparison
+        // (the file-view case red), or apply the rule outside <pre> (the
+        // paragraph-outside case red).
+        const String inside = '<pre><p dir="auto">line</p></pre><p></p>';
+        expect(
+          stripPreParagraphAutoDirection(inside),
+          '<pre><p>line</p></pre><p></p>',
+        );
+        expect(
+          normalizeGithubHtmlForComparison(inside, mode: 'file'),
+          '<pre><p>line</p></pre><p></p>',
+        );
+        const String outside = '<div><p dir="auto">line</p></div>';
+        expect(stripPreParagraphAutoDirection(outside), outside);
+        const String otherInside = '<pre><span dir="auto">x</span></pre>';
+        expect(stripPreParagraphAutoDirection(otherInside), otherInside);
+        expect(
+          normalizeGithubHtmlForComparison(otherInside, mode: 'file'),
+          contains('<span dir="auto">'),
+        );
+      },
+    );
+
+    test(
       '[difference: export-page-chrome] Rule 4 (stripHighlightCodeFenceChrome) unwraps snippet-clipboard-content plain fences and keeps unwrapped <pre lang>',
       () {
         // Mutation: remove the clipboard-fence step, drop class="language-..." for every fence, rewrite unwrapped <pre lang>, append a trailing newline to the clipboard wrapper's code, or delete the snippet-clipboard-content / data-snippet-clipboard-copy-content guard (wrapped-div negatives red).
@@ -5078,7 +5104,9 @@ final class ExtraTableNode extends TableNode {
 
       final String unclosedCellSource = buildUnclosedCellListDocument();
       final MarkdownDocument unclosedCellDoc = engine.parse(unclosedCellSource);
-      expect(unclosedCellDoc.blocks.length, greaterThan(1));
+      // The cell left open in the first item takes in the rest of the
+      // document, so the list is the one top-level block.
+      expect(unclosedCellDoc.blocks, hasLength(1));
       expect(unclosedCellDoc.blocks.first, isA<ListNode>());
       final ListNode firstList = unclosedCellDoc.blocks.first as ListNode;
       final ListItemNode firstItem = firstList.items.first;
@@ -5091,12 +5119,12 @@ final class ExtraTableNode extends TableNode {
 
       final String strayBoldSource = buildStrayBoldBlockDocument();
       final MarkdownDocument strayBoldDoc = engine.parse(strayBoldSource);
+      // The `<b>` the first HTML block leaves open applies to every later
+      // block, each its own top-level block.
       expect(strayBoldDoc.blocks.length, greaterThan(1));
-      expect(strayBoldDoc.blocks.first, isA<HtmlBlockNode>());
-      final HtmlBlockNode strayBoldBlock =
-          strayBoldDoc.blocks.first as HtmlBlockNode;
-      expect(strayBoldBlock.literal, contains('<b>'));
-      expect(strayBoldBlock.literal, isNot(contains('</b>')));
+      expect(strayBoldSource.trimLeft(), startsWith('<b>'));
+      expect(strayBoldSource, isNot(contains('</b>')));
+      expect(strayBoldDoc.toHtml(), startsWith('<b>'));
     });
 
     test(
@@ -5520,7 +5548,7 @@ final class ExtraTableNode extends TableNode {
     });
 
     // Mutation: delete one recorded exception, or restore MarkdownOptions().
-    test('the corpus is green with 268 passed and 74 recorded exceptions', () {
+    test('the corpus is green with 330 passed and 12 recorded exceptions', () {
       final GithubCorpusEvaluation e = evaluateGithubCorpus(
         manifestPath: manifestPath,
         workspaceRoot: repoRoot,
@@ -5529,8 +5557,8 @@ final class ExtraTableNode extends TableNode {
       expect(e.isGreen, isTrue);
       expect(e.failed, 0);
       expect(e.uncaptured, 0);
-      expect(e.passed, 268);
-      expect(e.recordedExceptions, 74);
+      expect(e.passed, 330);
+      expect(e.recordedExceptions, 12);
     });
 
     // Mutation: add an exception with neither engine HTML nor a digest.
@@ -5558,13 +5586,33 @@ final class ExtraTableNode extends TableNode {
         final Map<String, Object?> json =
             jsonDecode(File(manifestPath).readAsStringSync())
                 as Map<String, Object?>;
+        // One exception written in the digest form, then the same with its
+        // digest changed.
+        const String id = 'heading-slug-empty';
+        Map<String, Object?>? fixture;
         for (final Object? e in json['fixtures'] as List<Object?>) {
           final Map<String, Object?> f = e as Map<String, Object?>;
-          if (f['id'] == 'html5-open-b-block-all') {
-            expect(f['expectedEngineSha256'], hasLength(64));
-            f['expectedEngineSha256'] = '1' * 64;
+          if (f['id'] == id) {
+            fixture = f;
           }
         }
+        final String engineHtml =
+            fixture!.remove('expectedEngineHtml')! as String;
+        fixture['expectedEngineSha256'] = sha256Utf8(
+          normalizeGithubHtmlForComparison(
+            engineHtml,
+            mode: fixture['mode']! as String,
+          ),
+        );
+        final File digest = File('${temp.path}/digest.json')
+          ..writeAsStringSync(jsonEncode(json));
+        final GithubCorpusEvaluation passing = evaluateGithubCorpus(
+          manifestPath: digest.path,
+          workspaceRoot: repoRoot,
+        );
+        expect(passing.failed, 0);
+        expect(passing.recordedExceptions, 12);
+        fixture['expectedEngineSha256'] = '1' * 64;
         final File changed = File('${temp.path}/manifest.json')
           ..writeAsStringSync(jsonEncode(json));
         final GithubCorpusEvaluation e = evaluateGithubCorpus(
@@ -5572,9 +5620,9 @@ final class ExtraTableNode extends TableNode {
           workspaceRoot: repoRoot,
         );
         expect(e.failed, 1);
-        expect(e.failures.single.id, 'html5-open-b-block-all');
+        expect(e.failures.single.id, id);
         expect(e.failures.single.reason, 'recorded_exception_mismatch');
-        expect(e.recordedExceptions, 73);
+        expect(e.recordedExceptions, 11);
       } finally {
         temp.deleteSync(recursive: true);
       }

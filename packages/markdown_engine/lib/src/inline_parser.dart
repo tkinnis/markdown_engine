@@ -13,6 +13,7 @@ import 'entities.dart';
 import 'footnote_citation_order.dart';
 import 'github_dollar_math.dart';
 import 'html_block_parser.dart';
+import 'html_fold.dart';
 import 'link_definitions.dart';
 import 'list_nesting.dart';
 import 'options.dart';
@@ -34,6 +35,7 @@ final class FallbackIdCarryOver {
   factory FallbackIdCarryOver({
     required List<MarkdownBlockNode> prevBlocks,
     List<MarkdownBlockNode>? prevFoldBlocks,
+    HtmlRunIndex prevRunIndex = HtmlRunIndex.empty,
     required Map<String, MarkdownLinkDefinition> prevLinkDefinitions,
     required Map<String, String> prevAbbreviations,
     required List<FootnoteDefinitionNode> prevFootnotes,
@@ -75,6 +77,7 @@ final class FallbackIdCarryOver {
       ),
       usedPrevMask: Uint8List(nonFnCount),
       foldUsedPrevMask: sameFoldView ? null : Uint8List(foldNonFnCount),
+      prevRunIndex: prevRunIndex,
     );
   }
 
@@ -110,6 +113,7 @@ final class FallbackIdCarryOver {
       footnoteKeysUnchanged: false,
       usedPrevMask: Uint8List(count),
       foldUsedPrevMask: null,
+      prevRunIndex: HtmlRunIndex.empty,
     );
   }
 
@@ -134,7 +138,87 @@ final class FallbackIdCarryOver {
     required this.footnoteKeysUnchanged,
     required this.usedPrevMask,
     required Uint8List? foldUsedPrevMask,
+    required this.prevRunIndex,
   }) : _foldUsedPrevMask = foldUsedPrevMask;
+
+  /// The runs of the previous document's fold: [prevFoldBlocks] is folded
+  /// from [prevBlocks] through them.
+  final HtmlRunIndex prevRunIndex;
+
+  /// Writes the fold-view fields after the resolution folded
+  /// [nextMarkdownLayer] through [nextRunIndex]: a fold node outside every
+  /// run of both documents takes its Markdown block's carried and used
+  /// bits, and a fold node inside a run is uncarried, its id coming from the
+  /// window reconcile by content hash. With no run in either document every
+  /// fold-view field stays the Markdown-view field itself.
+  void writeFoldView({
+    required List<MarkdownBlockNode> nextMarkdownLayer,
+    required HtmlRunIndex nextRunIndex,
+  }) {
+    if (prevRunIndex.isEmpty && nextRunIndex.isEmpty) {
+      _foldUsedPrevMask = null;
+      return;
+    }
+    int nextFoldLength = nextMarkdownLayer.length;
+    for (final HtmlFoldRun run in nextRunIndex.runs) {
+      if (run.homePath.isEmpty) {
+        nextFoldLength +=
+            (run.foldEnd - run.foldStart) -
+            (run.markdownEnd - run.markdownStart);
+      }
+    }
+    final Int32List nextOrigins = foldTopLevelOrigins(
+      nextRunIndex,
+      nextFoldLength,
+    );
+    final Int32List prevOrigins = foldTopLevelOrigins(
+      prevRunIndex,
+      prevFoldBlocks.length,
+    );
+    final Int32List prevFoldOf = Int32List(prevBlocks.length)
+      ..fillRange(0, prevBlocks.length, -1);
+    for (int p = 0; p < prevOrigins.length; p++) {
+      final int q = prevOrigins[p];
+      if (q >= 0 && q < prevFoldOf.length) {
+        prevFoldOf[q] = p;
+      }
+    }
+    final Uint8List used = Uint8List(prevFoldNonFnCount);
+    final Uint8List carried = Uint8List(nextFoldLength);
+    final Uint8List mdCarried = carriedTopMask;
+    _searchCursor = 0;
+    for (int k = 0; k < nextFoldLength; k++) {
+      final int m = nextOrigins[k];
+      if (m < 0 || m >= mdCarried.length || mdCarried[m] == 0) {
+        continue;
+      }
+      final SourceSpan span = nextMarkdownLayer[m].span;
+      final int q = span.endOffset <= normStart
+          ? findPrevBlockStartingAt(span.startOffset)
+          : findPrevBlockStartingAt(span.startOffset - offsetDelta);
+      final int p = q < 0 ? -1 : prevFoldOf[q];
+      if (p < 0 || p >= used.length) {
+        continue;
+      }
+      carried[k] = 1;
+      used[p] = 1;
+    }
+    final bool nextHasSection =
+        nextFoldLength > 0 &&
+        nextOrigins[nextFoldLength - 1] >= 0 &&
+        nextMarkdownLayer[nextOrigins[nextFoldLength - 1]]
+            is FootnoteSectionNode;
+    final int nonFn = nextHasSection ? nextFoldLength - 1 : nextFoldLength;
+    int uncarried = 0;
+    for (int k = 0; k < nonFn; k++) {
+      if (carried[k] == 0) {
+        uncarried++;
+      }
+    }
+    _foldUsedPrevMask = used;
+    _foldCarriedTopMask = carried;
+    _foldUncarriedTopCount = uncarried;
+  }
 
   /// Raw top-level blocks of the previous document (Markdown view).
   final List<MarkdownBlockNode> prevBlocks;
@@ -641,8 +725,8 @@ bool _rawTreeMatchesBlock(RawBlock raw, MarkdownBlockNode prev) {
     case RawAlignedBlock():
       return prev is AlignedBlockNode &&
           raw.alignment == prev.alignment &&
-          raw.anchorId == rawAlignedAnchorId(prev) &&
-          raw.isCenterTag == rawAlignedIsCenterTag(prev) &&
+          rawAlignedAnchorId(prev) == null &&
+          !rawAlignedIsCenterTag(prev) &&
           raw.hasExplicitAlign == rawAlignedHasExplicitAlign(prev) &&
           raw.scope == rawAlignedScope(prev) &&
           raw.direction == rawAlignedDirection(prev) &&
@@ -667,22 +751,49 @@ bool _rawTreeMatchesBlock(RawBlock raw, MarkdownBlockNode prev) {
   }
 }
 
+/// The fold of a resolved Markdown layer: the fold layer, the Markdown
+/// layer it was folded from, the index of its runs, and the "holds raw
+/// HTML" bit of each Markdown-layer block (`null` outside `resolveHtml`).
+typedef _Folded = ({
+  List<MarkdownBlockNode> blocks,
+  List<MarkdownBlockNode> markdownLayer,
+  HtmlRunIndex runIndex,
+  List<bool>? holdsRawHtml,
+});
+
 /// Phase 2 resolution output containing finalized immutable AST blocks,
 /// ordered footnotes, and document-wide inline budget counters.
 final class Phase2Result {
   /// Creates a [Phase2Result].
   const Phase2Result({
     required this.blocks,
+    List<MarkdownBlockNode>? markdownLayer,
+    this.runIndex = HtmlRunIndex.empty,
+    this.holdsRawHtml,
     required this.footnotes,
     this.undefinedFootnoteReferences = const <MarkdownFootnoteReference>[],
     this.totalTokens = 0,
     this.expandedOutputBytes = 0,
     this.budgetTruncated = false,
     this.headingCount = -1,
-  });
+  }) : _markdownLayer = markdownLayer;
 
-  /// Finalized top-level block AST nodes.
+  /// Finalized top-level block AST nodes: under `resolveHtml`, the fold
+  /// layer of the document stream.
   final List<MarkdownBlockNode> blocks;
+
+  final List<MarkdownBlockNode>? _markdownLayer;
+
+  /// The Markdown layer [blocks] was folded from: [blocks] itself when no
+  /// run was found.
+  List<MarkdownBlockNode> get markdownLayer => _markdownLayer ?? blocks;
+
+  /// The runs of the fold, empty when [blocks] is the Markdown layer.
+  final HtmlRunIndex runIndex;
+
+  /// Under `resolveHtml`, whether each block of [markdownLayer] holds raw
+  /// HTML; `null` otherwise.
+  final List<bool>? holdsRawHtml;
 
   /// Referenced footnotes in first-citation order (followed by any unreferenced
   /// definitions if inspected via `MarkdownDocument.footnotes`).
@@ -1864,6 +1975,11 @@ final class _SpanContext {
   /// nesting inside split open blocks and GFM table cells.
   ListAncestry activeListAncestry = ListAncestry.none;
 
+  /// Whether an inline raw tag was paired since the top-level loop last
+  /// cleared it: with the block parser's bit, whether the top-level block
+  /// being resolved holds raw HTML.
+  bool sawRawInlineHtml = false;
+
   /// Split block sequence produced when an open paragraph or heading splits
   /// into multiple blocks under `options.resolveHtml`; consumed immediately by
   /// the enclosing block-list resolution loop.
@@ -1871,6 +1987,11 @@ final class _SpanContext {
 
   /// Whether a cell of the GFM table being resolved holds blocks.
   bool tableHasBlockCells = false;
+
+  /// Whether a budget stopped the conversion of a cell of the GFM table
+  /// being resolved before the cell kept a block, so that the table carries
+  /// the rest.
+  bool tableRestOmitted = false;
 
   /// The trees of the cells holding raw HTML in the GFM table being
   /// resolved, created at the first such cell.
@@ -1943,6 +2064,7 @@ final class _SpanContext {
     activeListAncestry = ListAncestry.none;
     pendingSplitBlocks = null;
     tableHasBlockCells = false;
+    tableRestOmitted = false;
     tableCellTrees = null;
     activeTableBlockId = null;
   }
@@ -2457,6 +2579,26 @@ final class _InlineResolver {
     return true;
   }
 
+  /// Under `resolveHtml`, the "holds raw HTML" bit of each top-level block
+  /// of the Markdown layer resolved so far, in order: an HTML block at any
+  /// depth, or an inline raw tag paired inside it. `null` otherwise.
+  List<bool>? _topRawHtml;
+
+  /// Records the bit of the top-level block [raw] for the blocks of the
+  /// Markdown layer it resolved to, up to [length] blocks in all.
+  @pragma('vm:prefer-inline')
+  void _noteTopRawHtml(RawBlock raw, int length) {
+    final List<bool>? bits = _topRawHtml;
+    if (bits == null) {
+      return;
+    }
+    final bool holds = _sc.sawRawInlineHtml || rawBlockHoldsHtmlBlock(raw);
+    _sc.sawRawInlineHtml = false;
+    while (bits.length < length) {
+      bits.add(holds);
+    }
+  }
+
   /// Resolves [rawBlocks] and the footnotes, filling the token and
   /// expanded-byte slots of the first [recordCount] boundary [records] with
   /// the totals before each record's block. With [idCarryOver], the
@@ -2471,6 +2613,8 @@ final class _InlineResolver {
     final FallbackIdCarryOver? carry = idCarryOver;
     final List<MarkdownBlockNode> resolvedBlocks;
     _CarryContext? suffixCarry;
+    _topRawHtml = options.resolveHtml ? <bool>[] : null;
+    _sc.sawRawInlineHtml = false;
     if (carry == null) {
       resolvedBlocks = records == null
           ? _resolveTopLevelBlocksFresh(rawBlocks)
@@ -2490,8 +2634,12 @@ final class _InlineResolver {
       );
     }
     if (rawFootnotes.isEmpty) {
+      final _Folded folded = _foldDocument(resolvedBlocks, carry);
       return Phase2Result(
-        blocks: _applyCustomHeadingSlugs(resolvedBlocks),
+        blocks: _applyCustomHeadingSlugs(folded.blocks),
+        markdownLayer: folded.markdownLayer,
+        runIndex: folded.runIndex,
+        holdsRawHtml: folded.holdsRawHtml,
         footnotes: const <FootnoteDefinitionNode>[],
         undefinedFootnoteReferences: _finalizeUndefinedFootnoteRefs(),
         totalTokens: _totalTokens,
@@ -2506,14 +2654,83 @@ final class _InlineResolver {
       carry,
       suffixCarry,
     );
+    final _Folded folded = _foldDocument(step.blocks, carry);
     return Phase2Result(
-      blocks: _applyCustomHeadingSlugs(step.blocks),
+      blocks: _applyCustomHeadingSlugs(folded.blocks),
+      markdownLayer: folded.markdownLayer,
+      runIndex: folded.runIndex,
+      holdsRawHtml: folded.holdsRawHtml,
       footnotes: step.footnotes,
       undefinedFootnoteReferences: _finalizeUndefinedFootnoteRefs(),
       totalTokens: _totalTokens,
       expandedOutputBytes: _expandedOutputBytes,
       budgetTruncated: _budgetTruncated,
       headingCount: _resolvedHeadingCount,
+    );
+  }
+
+  /// Folds [markdownLayer], the resolved top-level blocks with the footnote
+  /// section last, into the fold layer under `resolveHtml`; with [carry],
+  /// writes the carry's fold-view fields through both documents' run
+  /// indexes. A resolution of a range of a document (a source base past 0)
+  /// is not folded: its caller folds the document it splices.
+  _Folded _foldDocument(
+    List<MarkdownBlockNode> markdownLayer,
+    FallbackIdCarryOver? carry,
+  ) {
+    final List<bool>? bits = _topRawHtml;
+    _topRawHtml = null;
+    if (bits == null) {
+      return (
+        blocks: markdownLayer,
+        markdownLayer: markdownLayer,
+        runIndex: HtmlRunIndex.empty,
+        holdsRawHtml: null,
+      );
+    }
+    while (bits.length < markdownLayer.length) {
+      // The footnote section, which no top-level loop resolved.
+      bits.add(blockHoldsRawHtml(markdownLayer[bits.length]));
+    }
+    if (_sc.sourceBaseOffset != 0 || !bits.contains(true)) {
+      if (carry != null) {
+        carry.writeFoldView(
+          nextMarkdownLayer: markdownLayer,
+          nextRunIndex: HtmlRunIndex.empty,
+        );
+      }
+      return (
+        blocks: markdownLayer,
+        markdownLayer: markdownLayer,
+        runIndex: HtmlRunIndex.empty,
+        holdsRawHtml: bits,
+      );
+    }
+    final ({List<MarkdownBlockNode> blocks, HtmlRunIndex runIndex}) folded =
+        foldMarkdownLayer(
+          markdownLayer,
+          options: options,
+          source: _sc.normalizedSource,
+          holdsRawHtml: (int index) => bits[index],
+          nextId: () => nextId('h'),
+          controlFree: _controlFree,
+        );
+    if (carry != null) {
+      carry.writeFoldView(
+        nextMarkdownLayer: markdownLayer,
+        nextRunIndex: folded.runIndex,
+      );
+    }
+    // A heading a run converted from its tree takes its slug in the fold
+    // layer's order, with every heading around it.
+    if (folded.runIndex.convertsHeadings) {
+      _sc.hasCustomHeadingSlugs = true;
+    }
+    return (
+      blocks: folded.blocks,
+      markdownLayer: markdownLayer,
+      runIndex: folded.runIndex,
+      holdsRawHtml: bits,
     );
   }
 
@@ -3117,6 +3334,7 @@ final class _InlineResolver {
       } else {
         out.add(_finishTopLevel(raw, resolved));
       }
+      _noteTopRawHtml(raw, out.length);
     }
     return freezeFreshList(out);
   }
@@ -3158,6 +3376,7 @@ final class _InlineResolver {
       } else {
         out.add(_finishTopLevel(raw, resolved));
       }
+      _noteTopRawHtml(raw, out.length);
     }
     _fillRemainingRecords(records, slot, end, out.length);
     return freezeFreshList(out);
@@ -3335,6 +3554,7 @@ final class _InlineResolver {
         if (_blockCreatedHeading) {
           _headingsStable = false;
         }
+        _noteTopRawHtml(raw, out.length);
         continue;
       }
 
@@ -3377,6 +3597,7 @@ final class _InlineResolver {
         out.add(_finishTopLevel(raw, resolved));
         foldCarriedList?.add(1);
       }
+      _noteTopRawHtml(raw, out.length);
     }
     if (foldCarriedList != null) {
       carry.carriedTopMask = Uint8List.fromList(foldCarriedList);
@@ -3613,6 +3834,16 @@ final class _InlineResolver {
       if (converted.blocks.length > 1) {
         _sc.pendingSplitBlocks = converted.blocks;
       }
+      final HeadingNode feed = createFrozenHeadingNode(
+        blockId: converted.blocks[0].blockId,
+        level: raw.level,
+        text: '',
+        children: children,
+        isSetext: raw.isSetext,
+        span: raw.span,
+      );
+      recordFoldFeedInlines(feed.children, foldFeedInlinesOf(children));
+      recordFoldSplitGroup(converted.blocks, feed);
       return converted.blocks[0];
     }
     final String plain = children.length == 1 && children[0] is TextNode
@@ -3723,6 +3954,13 @@ final class _InlineResolver {
       if (converted.blocks.length > 1) {
         _sc.pendingSplitBlocks = converted.blocks;
       }
+      final ParagraphNode feed = createFrozenParagraphNode(
+        blockId: converted.blocks[0].blockId,
+        span: raw.span,
+        children: ch,
+      );
+      recordFoldFeedInlines(feed.children, foldFeedInlinesOf(ch));
+      recordFoldSplitGroup(converted.blocks, feed);
       return converted.blocks[0];
     }
     final ParagraphNode paragraph = prev == null
@@ -3945,8 +4183,7 @@ final class _InlineResolver {
           blockId: raw.blockId,
           span: raw.span,
           alignment: raw.alignment,
-          anchorId: raw.anchorId,
-          isCenterTag: raw.isCenterTag,
+          anchorId: null,
           hasExplicitAlign: raw.hasExplicitAlign,
           children: _resolveBlockListFresh(raw.children),
           scope: raw.scope,
@@ -4224,8 +4461,8 @@ final class _InlineResolver {
         );
         final bool keepId =
             _carryKept &&
-            raw.anchorId == rawAlignedAnchorId(prev) &&
-            raw.isCenterTag == rawAlignedIsCenterTag(prev) &&
+            rawAlignedAnchorId(prev) == null &&
+            !rawAlignedIsCenterTag(prev) &&
             raw.hasExplicitAlign == rawAlignedHasExplicitAlign(prev) &&
             raw.scope == rawAlignedScope(prev) &&
             raw.direction == rawAlignedDirection(prev);
@@ -4234,8 +4471,7 @@ final class _InlineResolver {
           blockId: prev.blockId,
           span: raw.span,
           alignment: raw.alignment,
-          anchorId: raw.anchorId,
-          isCenterTag: raw.isCenterTag,
+          anchorId: null,
           hasExplicitAlign: raw.hasExplicitAlign,
           children: ch,
           contentIdentity: keepId ? prev.contentIdentity : null,
@@ -4478,6 +4714,7 @@ final class _InlineResolver {
       HtmlElement? cellElement,
       bool holdsBlocks,
       bool hasCustomHeadingSlugs,
+      bool restOmitted,
     })
     resolved = resolveOpenTableCellFromTree(
       cellTree,
@@ -4504,6 +4741,9 @@ final class _InlineResolver {
     }
     if (resolved.holdsBlocks) {
       _sc.tableHasBlockCells = true;
+    }
+    if (resolved.restOmitted) {
+      _sc.tableRestOmitted = true;
     }
     if (resolved.hasCustomHeadingSlugs) {
       _sc.hasCustomHeadingSlugs = true;
@@ -4656,6 +4896,7 @@ final class _InlineResolver {
       "a table's header row is inside its span, above its delimiter row",
     );
     _sc.tableHasBlockCells = false;
+    _sc.tableRestOmitted = false;
     _sc.tableCellTrees = null;
     _sc.activeTableBlockId = prev?.blockId ?? raw.blockId;
     _sc.activeTableRowCount = rowCount + 1;
@@ -4695,10 +4936,13 @@ final class _InlineResolver {
       rows = freezeFreshList(builtRows);
     }
     final bool holdsBlocks = _sc.tableHasBlockCells;
+    final bool restOmitted = _sc.tableRestOmitted;
     final GfmTableCellTrees? cellTrees = _sc.tableCellTrees;
     _sc.tableHasBlockCells = false;
+    _sc.tableRestOmitted = false;
     _sc.tableCellTrees = null;
     final TableNode table;
+    bool keptIdentity = false;
     if (prev == null) {
       table = createFrozenTableNode(
         blockId: raw.blockId,
@@ -4711,8 +4955,10 @@ final class _InlineResolver {
       );
     } else {
       final bool keepId =
-          allKept && tableHoldsBlocks(prev as TableNode) == holdsBlocks;
-      _carryKept = keepId;
+          allKept &&
+          tableHoldsBlocks(prev as TableNode) == holdsBlocks &&
+          (htmlInheritedContextOf(prev)?.restOmitted ?? false) == restOmitted;
+      _carryKept = keptIdentity = keepId;
       table = createFrozenTableNode(
         blockId: prev.blockId,
         span: raw.span,
@@ -4722,6 +4968,14 @@ final class _InlineResolver {
         holdsBlocks: holdsBlocks,
         contentIdentity: keepId ? prev.contentIdentity : null,
         hasRunTree: cellTrees != null,
+      );
+    }
+    // A cell cut to no block leaves the rest of its conversion to the
+    // table, the one node that holds it; a kept identity carries it already.
+    if (restOmitted && !keptIdentity) {
+      attachHtmlInheritedContext(
+        table,
+        const HtmlInheritedContext(restOmitted: true),
       );
     }
     return cellTrees == null
@@ -7105,7 +7359,9 @@ final class _InlineScanner {
       _smartLiterals = null;
     }
     HtmlTree? openBlockTree;
+    final List<MarkdownInlineNode> unpaired = nodes;
     if (runHtmlPairing) {
+      resolver._sc.sawRawInlineHtml = true;
       final OpenBlockInlineResolution resolved = resolveOpenBlockInlines(
         nodes,
         containerTagId: resolver._sc.openBlockTagId,
@@ -7157,7 +7413,13 @@ final class _InlineScanner {
     if (resolver._sc.captureOpenBlockTree) {
       resolver._sc.lastOpenBlockTree = openBlockTree;
     }
-    return freezeFreshList(_coalesceTextNodes(nodes));
+    final List<MarkdownInlineNode> out = freezeFreshList(
+      _coalesceTextNodes(nodes),
+    );
+    if (runHtmlPairing) {
+      recordFoldFeedInlines(out, unpaired);
+    }
+    return out;
   }
 
   int _scanPlainText(int start) {

@@ -4189,6 +4189,15 @@ final class HtmlBlockNode extends MarkdownBlockNode {
     if (pre != null && pre.hasHeadings) {
       h = _hashCombine(h, hashResolvedHtmlHeadingSlugs(pre));
     }
+    // A node a run of the document stream maps holds Markdown parts, whose
+    // content reads more than the literal: a link or footnote definition
+    // outside the run, for one.
+    if (pre != null && _hasRunTree) {
+      final List<MarkdownBlockNode> blocks = pre.blocks;
+      for (int i = 0; i < blocks.length; i++) {
+        h = _hashCombine(h, blocks[i].contentHash);
+      }
+    }
     return _hashFinish(h);
   }
 
@@ -4224,13 +4233,29 @@ final class HtmlBlockNode extends MarkdownBlockNode {
           literal == other.literal &&
           literalMapsEqual(_literalMap, other._literalMap) &&
           blockType == other.blockType &&
-          _sameHtmlInheritedContext(this, other);
+          _sameHtmlInheritedContext(this, other) &&
+          _sameRunParts(this, other);
 
   @override
   int get hashCode => _mixInheritedContextHash(
     Object.hash(blockId, span, literal, blockType),
     this,
   );
+}
+
+/// Whether [a] and [b], HTML blocks with equal literals, hold equal
+/// resolved blocks where either is a node a run of the document stream
+/// maps, whose Markdown parts read more than its literal.
+bool _sameRunParts(HtmlBlockNode a, HtmlBlockNode b) {
+  if (!a._hasRunTree && !b._hasRunTree) {
+    return true;
+  }
+  final ResolvedHtmlFragment? x = a._preResolved;
+  final ResolvedHtmlFragment? y = b._preResolved;
+  if (x == null || y == null) {
+    return identical(x, y);
+  }
+  return _listEquals(x.blocks, y.blocks);
 }
 
 /// The has-`<summary>`-element bit of [DetailsBlockNode._summaryFlags].
@@ -10361,6 +10386,14 @@ void _descendBlockListAtLine<T extends MarkdownBlockNode>(
   );
 }
 
+/// Package-internal: the node that the child-index path [partPath] of an
+/// [HtmlRunAttachment.partToPath] entry reaches from [parent], the run node
+/// the entry belongs to, or null when [parent] holds no such node.
+MarkdownBlockNode? foldPartAtPath(
+  MarkdownBlockNode parent,
+  List<int> partPath,
+) => _targetOfPartPath(parent, partPath);
+
 MarkdownBlockNode? _targetOfPartPath(
   MarkdownBlockNode parent,
   List<int> partPath,
@@ -11688,6 +11721,14 @@ bool _blockFieldsContentEqual(
       }
       final ResolvedHtmlFragment? aPre = a._preResolved;
       final ResolvedHtmlFragment? bPre = b._preResolved;
+      if (a._hasRunTree || b._hasRunTree) {
+        // The Markdown parts of a node a run maps read more than its
+        // literal.
+        if (aPre == null || bPre == null) {
+          return identical(aPre, bPre);
+        }
+        return blocksEq(aPre.blocks, bPre.blocks);
+      }
       if (aPre != null &&
           bPre != null &&
           (aPre.hasHeadings || bPre.hasHeadings)) {

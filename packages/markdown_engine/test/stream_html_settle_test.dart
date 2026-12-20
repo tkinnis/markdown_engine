@@ -176,7 +176,8 @@ void main() {
     }
 
     test('a non-container HTML block settles mid-stream under every '
-        'preset', () {
+        'preset, and under resolveHtml one whose element stays open does '
+        'not', () {
       for (final (String presetName, MarkdownOptions options) in _presets) {
         for (final String key in <String>['stray b', 'table', 'pre']) {
           final StreamingMarkdownController c = StreamingMarkdownController(
@@ -185,9 +186,13 @@ void main() {
           addTearDown(c.dispose);
           final String text = _documents[key]!;
           c.append(text.substring(0, text.lastIndexOf('\n\n') + 2));
+          // Under resolveHtml a `<b>` left open takes in every later block,
+          // so the stream is off base after it and nothing after it
+          // settles.
+          final bool staysOpen = options.resolveHtml && key == 'stray b';
           expect(
             c.settledBlocks.whereType<HtmlBlockNode>(),
-            isNotEmpty,
+            staysOpen ? isEmpty : isNotEmpty,
             reason: '$key $presetName',
           );
         }
@@ -240,10 +245,14 @@ void main() {
             isEmpty,
             reason: '$opener $presetName once closed',
           );
+          // Without resolveHtml the closed container settles. Under
+          // resolveHtml a block that a run of the document stream touches
+          // stays in the tail, and every block after it with it, so a
+          // stream of the run alone equals a full parse at every snapshot.
           expect(
             c.settledBlocks,
-            isNotEmpty,
-            reason: '$opener $presetName: the closed container settles',
+            options.resolveHtml ? isEmpty : isNotEmpty,
+            reason: '$opener $presetName once closed: settled blocks',
           );
         }
       }
@@ -304,10 +313,10 @@ void main() {
         'its length', () {
       // At 200 equal chunks, a `<b>` that never settles keeps the whole
       // document in the tail, so the stream parses about 100 times its
-      // length; settled, each chunk parses about the open tail only.
+      // length; settled, each chunk parses about the open tail only. Under
+      // resolveHtml the `<b>` takes in every later block, so they stay in
+      // the tail with it.
       for (final MarkdownOptions options in <MarkdownOptions>[
-        const MarkdownOptions.github(),
-        const MarkdownOptions.githubComment(),
         const MarkdownOptions.extended(),
       ]) {
         final String one = '<b>\n\n${_definitionFreeBody(40)}';

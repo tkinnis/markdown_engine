@@ -8,17 +8,12 @@ import 'budgets.dart';
 import 'debug_counters.dart';
 import 'entities.dart';
 import 'frontmatter.dart';
-import 'html_block_parser.dart' show HtmlTokenProfile, htmlTokenProfileOf;
+import 'html_block_parser.dart' show htmlTokenProfileOf;
 import 'link_definitions.dart';
 import 'list_nesting.dart' show ListAncestry, debugCountListNestingMarkRead;
 import 'options.dart';
 import 'resumable_boundaries.dart';
-import 'security.dart'
-    show
-        foldsFigureContainers,
-        githubAuthorIdOf,
-        keepsHtmlElement,
-        lowercasesAuthorIds;
+import 'security.dart' show foldsFigureContainers;
 import 'text_source_map.dart';
 import 'unicode.dart';
 import 'url_utils.dart';
@@ -227,6 +222,17 @@ bool rawBlockMayHoistLists(RawBlock raw) {
   debugCountListNestingMarkRead();
   return _rawMayHoistLists[raw] ?? false;
 }
+
+/// The top-level raw blocks that hold an HTML block at any depth, recorded
+/// under `resolveHtml` only.
+final Expando<bool> _rawHoldsHtmlBlock = Expando<bool>();
+
+/// Whether the top-level raw block [raw] holds an HTML block at any depth:
+/// the block parser's half of the "holds raw HTML" bit the document stream's
+/// fold reads under `resolveHtml` (the inline resolver adds inline raw tags).
+/// Always false unless the parse ran under `resolveHtml`.
+@pragma('vm:prefer-inline')
+bool rawBlockHoldsHtmlBlock(RawBlock raw) => _rawHoldsHtmlBlock[raw] ?? false;
 
 /// The map from positions in a raw block's text to normalized-source offsets
 /// that [textStartRel] and [textSegs] record for a block spanning [span], or
@@ -786,8 +792,6 @@ final class RawAlignedBlock extends RawBlock {
     required super.span,
     required this.alignment,
     required this.children,
-    this.anchorId,
-    this.isCenterTag = false,
     this.hasExplicitAlign = false,
     this.scope = AlignedBlockScope.div,
     this.direction = HtmlDirection.none,
@@ -796,8 +800,6 @@ final class RawAlignedBlock extends RawBlock {
 
   final TableAlignment alignment;
   final List<RawBlock> children;
-  final String? anchorId;
-  final bool isCenterTag;
   final bool hasExplicitAlign;
 
   /// Which element the aligned block stands for: a `div` scope, or a
@@ -3222,6 +3224,14 @@ final class _BlockEngine {
   /// [rawBlockMayHoistLists].
   bool _anyMayHoistLists = false;
 
+  /// Whether an HTML block was built since the top-level build loop last
+  /// cleared it: the loop clears it before each top-level block, so after
+  /// the block it tells whether the block holds an HTML block at any depth.
+  bool _builtHtmlBlock = false;
+
+  /// Whether any top-level block of the last build holds an HTML block.
+  bool _anyHoldsHtmlBlock = false;
+
   /// The block [_stackListAncestry] last found GitHub's list nesting marks.
   _OpenBlock? _nestingHost;
 
@@ -4398,6 +4408,7 @@ final class _BlockEngine {
     _blockCountAfterLoop = _blockCount;
     _anyMayHoistLists = false;
     _anyDefinitionMayHoistLists = false;
+    _anyHoldsHtmlBlock = false;
     final List<RawBlock> topBlocks = <RawBlock>[];
     final List<_OpenBlock> rootChildren = _root.children;
     Int32List? entryRoots;
@@ -4440,6 +4451,7 @@ final class _BlockEngine {
         break;
       }
       final _OpenBlock root = rootChildren[i];
+      _builtHtmlBlock = false;
       final RawBlock? built = _buildBlock(root, isTopLevel: true);
       if (built != null) {
         if (entryRoots != null) {
@@ -4448,6 +4460,10 @@ final class _BlockEngine {
         if (root.mayHoistLists) {
           _rawMayHoistLists[built] = true;
           _anyMayHoistLists = true;
+        }
+        if (_builtHtmlBlock && options.resolveHtml) {
+          _rawHoldsHtmlBlock[built] = true;
+          _anyHoldsHtmlBlock = true;
         }
         topBlocks.add(built);
         if (built is RawHtmlBlock) {
@@ -4459,6 +4475,9 @@ final class _BlockEngine {
     final List<RawBlock> transformed = _postProcessBlocks(topBlocks);
     if (_anyMayHoistLists && !identical(transformed, topBlocks)) {
       _markTransformedMayHoist(topBlocks, transformed);
+    }
+    if (_anyHoldsHtmlBlock && !identical(transformed, topBlocks)) {
+      _markTransformedHoldsHtmlBlock(topBlocks, transformed);
     }
     if (entryRoots != null) {
       _fillBlockUse(topBlocks, entryRoots, transformed);
@@ -6359,7 +6378,10 @@ final class _BlockEngine {
       return;
     }
     _inTopLevelDefList = false;
+    // Under `resolveHtml` the block parser tracks no HTML container: the
+    // document stream's fold owns them.
     if (block is _HtmlOpenBlock &&
+        !options.resolveHtml &&
         (options.detailsBlocks || _foldsFigures || options.alignedBlocks)) {
       if (_htmlContainerState == 0 && !_mayOpenHtmlContainerExtension(block)) {
         return;
@@ -6417,10 +6439,7 @@ final class _BlockEngine {
       (_foldsFigures &&
           _matchesAsciiIgnoreCaseSpan(source, pos, end, '<figure')) ||
       (options.alignedBlocks &&
-          (_matchesAsciiIgnoreCaseSpan(source, pos, end, '<div') ||
-              (options.resolveHtml &&
-                  keepsHtmlElement(options, 'center') &&
-                  _matchesAsciiIgnoreCaseSpan(source, pos, end, '<center'))));
+          _matchesAsciiIgnoreCaseSpan(source, pos, end, '<div'));
 
   static bool _paragraphStartsDefList(String text) {
     int pos = 0;
@@ -6456,273 +6475,110 @@ final class _BlockEngine {
     return remaining.length == 1 ? remaining.first : remaining.join('\n');
   }
 
+  /// The HTML container state after the top-level HTML block [literal],
+  /// from [initialState], under `resolveHtml: false`: 0 when no container
+  /// the container extensions fold is open, else the kind of the open one
+  /// (1 `<details>`, 2 `<figure>`, 3 `<div align>`).
   int _advanceHtmlContainerState(int initialState, String literal) {
-    if (!options.resolveHtml) {
-      int state = initialState;
-      int pos = 0;
-      final int len = literal.length;
-      while (pos < len) {
-        switch (state) {
-          case 0:
-            if (options.detailsBlocks &&
-                _matchesDetailsOpenSlice(literal, pos, len)) {
-              return 1;
-            }
-            if (_foldsFigures) {
-              if (_isFigureOpenSlice(literal, pos, len)) {
-                return 2;
-              }
-              int openStart = pos;
-              while (openStart < len &&
-                  _isRegExpWs(literal.codeUnitAt(openStart))) {
-                openStart++;
-              }
-              final int? tagEnd = _findHtmlOpenTagEnd(
-                literal,
-                openStart,
-                '<figure',
-              );
-              if (tagEnd != null) {
-                int k = tagEnd;
-                while (k < len) {
-                  final int cu = literal.codeUnitAt(k);
-                  if (cu != 0x20 && cu != 0x09) {
-                    break;
-                  }
-                  k++;
-                }
-                if (k >= len) {
-                  return 2;
-                }
-                final int remStart = literal.codeUnitAt(k) == 0x0A ? k + 1 : k;
-                final ({int start, int end}) remTrim = _trimmedSliceBounds(
-                  literal,
-                  remStart,
-                  len,
-                );
-                if (remTrim.start >= remTrim.end) {
-                  return 2;
-                }
-                state = 2;
-                pos = remStart;
-                continue;
-              }
-            }
-            if (options.alignedBlocks &&
-                _parseDivAlignSlice(literal, pos, len) != null) {
-              return 3;
-            }
-            return 0;
-          case 1:
-            return _isClosingTagSlice(literal, pos, len, '</details>') ? 0 : 1;
-          case 2:
-            if (_isClosingTagSlice(literal, pos, len, '</figure>')) {
-              return 0;
-            }
-            if (_isFigcaptionBodySlice(literal, pos, len)) {
-              return 2;
-            }
-            int lineStart = pos;
-            bool closed = false;
-            int trailingStart = len;
-            while (lineStart < len) {
-              final int nl = literal.indexOf('\n', lineStart);
-              final int lineEnd = nl == -1 ? len : nl;
-              final int nextStart = nl == -1 ? len : nl + 1;
-              final bool lineClosed = _matchFigureCloseLineBounds(
-                literal,
-                lineStart,
-                lineEnd,
-              ).closed;
-              if (lineClosed) {
-                closed = true;
-                trailingStart = nextStart;
-                break;
-              }
-              lineStart = nextStart;
-            }
-            if (!closed) {
-              return 2;
-            }
-            final ({int start, int end}) trail = _trimmedSliceBounds(
-              literal,
-              trailingStart,
-              len,
-            );
-            if (trail.start >= trail.end) {
-              return 0;
-            }
-            state = 0;
-            pos = trailingStart;
-            continue;
-          case 3:
-            return _isClosingTagSlice(literal, pos, len, '</div>') ? 0 : 3;
-        }
-        break;
-      }
-      return state;
-    }
-
-    // `resolveHtml: true`: encode open container state as `(depth << 3) | kind`
-    // (`kind`: 1 = `<details>`, 2 = `<figure>`, 3 = `<div align>`,
-    // 4 = `<center>`).
     int state = initialState;
     int pos = 0;
     final int len = literal.length;
     while (pos < len) {
-      if (state == 0) {
-        if (options.detailsBlocks &&
-            _matchesDetailsOpenSlice(literal, pos, len, resolveHtml: true)) {
-          return (1 << 3) | 1;
-        }
-        if (_foldsFigures) {
-          if (_isFigureOpenSlice(literal, pos, len)) {
-            return (1 << 3) | 2;
+      switch (state) {
+        case 0:
+          if (options.detailsBlocks &&
+              _matchesDetailsOpenSlice(literal, pos, len)) {
+            return 1;
           }
-          int openStart = pos;
-          while (openStart < len &&
-              _isRegExpWs(literal.codeUnitAt(openStart))) {
-            openStart++;
-          }
-          final int? tagEnd = _findHtmlOpenTagEnd(
-            literal,
-            openStart,
-            '<figure',
-          );
-          if (tagEnd != null) {
-            int k = tagEnd;
-            while (k < len) {
-              final int cu = literal.codeUnitAt(k);
-              if (cu != 0x20 && cu != 0x09) {
-                break;
+          if (_foldsFigures) {
+            if (_isFigureOpenSlice(literal, pos, len)) {
+              return 2;
+            }
+            int openStart = pos;
+            while (openStart < len &&
+                _isRegExpWs(literal.codeUnitAt(openStart))) {
+              openStart++;
+            }
+            final int? tagEnd = _findHtmlOpenTagEnd(
+              literal,
+              openStart,
+              '<figure',
+            );
+            if (tagEnd != null) {
+              int k = tagEnd;
+              while (k < len) {
+                final int cu = literal.codeUnitAt(k);
+                if (cu != 0x20 && cu != 0x09) {
+                  break;
+                }
+                k++;
               }
-              k++;
+              if (k >= len) {
+                return 2;
+              }
+              final int remStart = literal.codeUnitAt(k) == 0x0A ? k + 1 : k;
+              final ({int start, int end}) remTrim = _trimmedSliceBounds(
+                literal,
+                remStart,
+                len,
+              );
+              if (remTrim.start >= remTrim.end) {
+                return 2;
+              }
+              state = 2;
+              pos = remStart;
+              continue;
             }
-            if (k >= len) {
-              return (1 << 3) | 2;
-            }
-            final int remStart = literal.codeUnitAt(k) == 0x0A ? k + 1 : k;
-            final ({int start, int end}) remTrim = _trimmedSliceBounds(
-              literal,
-              remStart,
-              len,
-            );
-            if (remTrim.start >= remTrim.end) {
-              return (1 << 3) | 2;
-            }
-            state = (1 << 3) | 2;
-            pos = remStart;
-            continue;
           }
-        }
-        if (options.alignedBlocks &&
-            _parseDivAlignOpenSlice(
-                  literal,
-                  pos,
-                  len,
-                  htmlTokenProfileOf(options),
-                  lowercaseIds: lowercasesAuthorIds(options),
-                  controlFree: githubControlSite < 0,
-                ) !=
-                null) {
-          return (1 << 3) | 3;
-        }
-        if (options.alignedBlocks &&
-            keepsHtmlElement(options, 'center') &&
-            _parseCenterOpenSlice(
-                  literal,
-                  pos,
-                  len,
-                  htmlTokenProfileOf(options),
-                  lowercaseIds: lowercasesAuthorIds(options),
-                  controlFree: githubControlSite < 0,
-                ) !=
-                null) {
-          return (1 << 3) | 4;
-        }
-        return 0;
-      }
-      final int kind = state & 7;
-      final int depth = state >> 3;
-      if (kind == 2) {
-        if (_isClosingTagSlice(literal, pos, len, '</figure>')) {
+          if (options.alignedBlocks &&
+              _parseDivAlignSlice(literal, pos, len) != null) {
+            return 3;
+          }
           return 0;
-        }
-        if (_isFigcaptionBodySlice(literal, pos, len)) {
-          return state;
-        }
-        int lineStart = pos;
-        bool closed = false;
-        int trailingStart = len;
-        while (lineStart < len) {
-          final int nl = literal.indexOf('\n', lineStart);
-          final int lineEnd = nl == -1 ? len : nl;
-          final int nextStart = nl == -1 ? len : nl + 1;
-          final bool lineClosed = _matchFigureCloseLineBounds(
+        case 1:
+          return _isClosingTagSlice(literal, pos, len, '</details>') ? 0 : 1;
+        case 2:
+          if (_isClosingTagSlice(literal, pos, len, '</figure>')) {
+            return 0;
+          }
+          if (_isFigcaptionBodySlice(literal, pos, len)) {
+            return 2;
+          }
+          int lineStart = pos;
+          bool closed = false;
+          int trailingStart = len;
+          while (lineStart < len) {
+            final int nl = literal.indexOf('\n', lineStart);
+            final int lineEnd = nl == -1 ? len : nl;
+            final int nextStart = nl == -1 ? len : nl + 1;
+            final bool lineClosed = _matchFigureCloseLineBounds(
+              literal,
+              lineStart,
+              lineEnd,
+            ).closed;
+            if (lineClosed) {
+              closed = true;
+              trailingStart = nextStart;
+              break;
+            }
+            lineStart = nextStart;
+          }
+          if (!closed) {
+            return 2;
+          }
+          final ({int start, int end}) trail = _trimmedSliceBounds(
             literal,
-            lineStart,
-            lineEnd,
-          ).closed;
-          if (lineClosed) {
-            closed = true;
-            trailingStart = nextStart;
-            break;
+            trailingStart,
+            len,
+          );
+          if (trail.start >= trail.end) {
+            return 0;
           }
-          lineStart = nextStart;
-        }
-        if (!closed) {
-          return state;
-        }
-        final ({int start, int end}) trail = _trimmedSliceBounds(
-          literal,
-          trailingStart,
-          len,
-        );
-        if (trail.start >= trail.end) {
-          return 0;
-        }
-        state = 0;
-        pos = trailingStart;
-        continue;
-      }
-      if (kind == 1 || kind == 3 || kind == 4) {
-        // The end tag that closes the container ends it where it stands:
-        // the HTML after it on the block's lines starts a new state.
-        final ({int depth, int closeStart, int closeEnd}) scan =
-            _scanHtmlTagClose(
-              literal,
-              pos,
-              len,
-              kind == 1
-                  ? 'details'
-                  : kind == 3
-                  ? 'div'
-                  : 'center',
-              depth,
-            );
-        if (scan.depth > 0) {
-          return (scan.depth << 3) | kind;
-        }
-        int trailStart = scan.closeEnd;
-        while (trailStart < len &&
-            (literal.codeUnitAt(trailStart) == 0x20 ||
-                literal.codeUnitAt(trailStart) == 0x09)) {
-          trailStart++;
-        }
-        if (trailStart < len && literal.codeUnitAt(trailStart) == 0x0A) {
-          trailStart++;
-        }
-        final ({int start, int end}) trail = _trimmedSliceBounds(
-          literal,
-          trailStart,
-          len,
-        );
-        if (trail.start >= trail.end) {
-          return 0;
-        }
-        state = 0;
-        pos = trailStart;
-        continue;
+          state = 0;
+          pos = trailingStart;
+          continue;
+        case 3:
+          return _isClosingTagSlice(literal, pos, len, '</div>') ? 0 : 3;
       }
       break;
     }
@@ -7191,25 +7047,16 @@ final class _BlockEngine {
     }
 
     if (block is _BlockQuoteOpenBlock) {
-      List<RawBlock> children = <RawBlock>[];
+      final List<RawBlock> children = <RawBlock>[];
       final List<_OpenBlock> quoteChildren = block.children;
-      bool hasHtmlChild = false;
       for (int i = 0; i < quoteChildren.length; i++) {
         final RawBlock? built = _buildBlock(
           quoteChildren[i],
           isTopLevel: false,
         );
         if (built != null) {
-          if (options.resolveHtml && built is RawHtmlBlock) {
-            hasHtmlChild = true;
-          }
           children.add(built);
         }
-      }
-      if (options.resolveHtml &&
-          hasHtmlChild &&
-          (options.detailsBlocks || _foldsFigures || options.alignedBlocks)) {
-        children = _extractHtmlContainerExtensions(children);
       }
       if (options.alerts &&
           (isTopLevel || !_topLevelAlertsOnly) &&
@@ -7261,22 +7108,13 @@ final class _BlockEngine {
     }
 
     if (block is _ListItemOpenBlock) {
-      List<RawBlock> children = <RawBlock>[];
+      final List<RawBlock> children = <RawBlock>[];
       final List<_OpenBlock> openChildren = block.children;
-      bool hasHtmlChild = false;
       for (int i = 0; i < openChildren.length; i++) {
         final RawBlock? built = _buildBlock(openChildren[i], isTopLevel: false);
         if (built != null) {
-          if (options.resolveHtml && built is RawHtmlBlock) {
-            hasHtmlChild = true;
-          }
           children.add(built);
         }
-      }
-      if (options.resolveHtml &&
-          hasHtmlChild &&
-          (options.detailsBlocks || _foldsFigures || options.alignedBlocks)) {
-        children = _extractHtmlContainerExtensions(children);
       }
       int taskStateCode = -1;
       if (options.gfmTaskLists && children.isNotEmpty) {
@@ -7337,6 +7175,7 @@ final class _BlockEngine {
     }
 
     if (block is _HtmlOpenBlock) {
+      _builtHtmlBlock = true;
       final String literal = block.materializeLiteral(source);
       if (options.resolveHtml && _containsHtmlHeadingTag(literal)) {
         _hasHeading = true;
@@ -7361,22 +7200,13 @@ final class _BlockEngine {
     }
 
     if (block is _FootnoteDefOpenBlock) {
-      List<RawBlock> children = <RawBlock>[];
+      final List<RawBlock> children = <RawBlock>[];
       final List<_OpenBlock> openChildren = block.children;
-      bool hasHtmlChild = false;
       for (int i = 0; i < openChildren.length; i++) {
         final RawBlock? built = _buildBlock(openChildren[i], isTopLevel: false);
         if (built != null) {
-          if (options.resolveHtml && built is RawHtmlBlock) {
-            hasHtmlChild = true;
-          }
           children.add(built);
         }
-      }
-      if (options.resolveHtml &&
-          hasHtmlChild &&
-          (options.detailsBlocks || _foldsFigures || options.alignedBlocks)) {
-        children = _extractHtmlContainerExtensions(children);
       }
       final String key =
           options.footnoteLabelMatching ==
@@ -7530,6 +7360,22 @@ final class _BlockEngine {
     }
   }
 
+  /// Marks every block of [transformed] that is not one of [built] as
+  /// holding an HTML block: a block the top-level passes made may hold a
+  /// marked block's HTML.
+  void _markTransformedHoldsHtmlBlock(
+    List<RawBlock> built,
+    List<RawBlock> transformed,
+  ) {
+    final Set<RawBlock> kept = Set<RawBlock>.identity()..addAll(built);
+    for (int i = 0; i < transformed.length; i++) {
+      final RawBlock block = transformed[i];
+      if (!kept.contains(block)) {
+        _rawHoldsHtmlBlock[block] = true;
+      }
+    }
+  }
+
   List<RawBlock> _postProcessBlocks(List<RawBlock> blocks) {
     List<RawBlock> current = blocks;
     if (options.definitionLists && _hasPotentialDefList) {
@@ -7538,7 +7384,9 @@ final class _BlockEngine {
     if (_refusedOffset >= 0) {
       current = _cutAtOmittedRest(current);
     }
+    // Under `resolveHtml` the document stream's fold owns HTML containers.
     if (_hasTopLevelHtmlBlock &&
+        !options.resolveHtml &&
         (options.detailsBlocks || _foldsFigures || options.alignedBlocks)) {
       current = _extractHtmlContainerExtensions(current);
     }
@@ -8230,12 +8078,9 @@ final class _BlockEngine {
     return (text.toString(), builder.build(relativeTo: baseOffset + start));
   }
 
-  List<RawBlock> _extractHtmlContainerExtensions(
-    List<RawBlock> blocks, {
-    int depth = 0,
-  }) {
+  List<RawBlock> _extractHtmlContainerExtensions(List<RawBlock> blocks) {
+    assert(!options.resolveHtml);
     final List<RawBlock> out = <RawBlock>[];
-    final bool resolveHtml = options.resolveHtml;
     int i = 0;
     RawBlock? pendingBlock;
     while (pendingBlock != null || i < blocks.length) {
@@ -8245,99 +8090,41 @@ final class _BlockEngine {
       final int nextListIdx = fromPending ? i : i + 1;
 
       if (options.detailsBlocks && b is RawHtmlBlock) {
-        final ({bool open, ({int start, int end}) summary, bool hasSummary})?
-        openDetails = _parseDetailsOpen(b.literal, resolveHtml: resolveHtml);
+        final ({bool open, ({int start, int end}) summary})? openDetails =
+            _parseDetailsOpen(b.literal);
         if (openDetails != null) {
           final bool open = openDetails.open;
           TagBodySlice summary = _tagBodyOf(b, openDetails.summary);
-          bool hasSummary = openDetails.hasSummary;
           final List<RawBlock> inner = <RawBlock>[];
           int j = nextListIdx;
           bool closed = false;
           SourceSpan? closeSpan;
           RawHtmlBlock? trailingBlock;
-          if (resolveHtml) {
-            int nestDepth = 1;
-            while (j < blocks.length) {
-              final RawBlock nb = blocks[j];
-              if (nb is RawHtmlBlock) {
-                if (nestDepth == 1 && !hasSummary && inner.isEmpty) {
-                  final ({int start, int end})? sumBody = _summaryBodyRange(
-                    nb.literal,
-                    0,
-                    nb.literal.length,
-                  );
-                  if (sumBody != null) {
-                    summary = _tagBodyOf(nb, sumBody);
-                    hasSummary = true;
-                    j++;
-                    continue;
-                  }
-                }
-                if (nestDepth == 1 && _isClosingTag(nb.literal, '</details>')) {
-                  closed = true;
-                  closeSpan = nb.span;
-                  break;
-                }
-                final ({int depth, int closeStart, int closeEnd}) scan =
-                    _scanHtmlTagClose(
-                      nb.literal,
-                      0,
-                      nb.literal.length,
-                      'details',
-                      nestDepth,
-                    );
-                if (scan.depth <= 0) {
-                  final _ContainerEndSplit split = _splitAtContainerEndTag(
-                    nb,
-                    scan.closeStart,
-                    scan.closeEnd,
-                  );
-                  if (split.before != null) {
-                    inner.add(split.before!);
-                  }
-                  closed = true;
-                  closeSpan = split.closeSpan;
-                  trailingBlock = split.after;
-                  break;
-                }
-                nestDepth = scan.depth;
-              }
-              inner.add(nb);
-              j++;
+          while (j < blocks.length) {
+            final RawBlock nb = blocks[j];
+            if (nb is RawHtmlBlock && _isClosingTag(nb.literal, '</details>')) {
+              closed = true;
+              closeSpan = nb.span;
+              break;
             }
-          } else {
-            while (j < blocks.length) {
-              final RawBlock nb = blocks[j];
-              if (nb is RawHtmlBlock &&
-                  _isClosingTag(nb.literal, '</details>')) {
-                closed = true;
-                closeSpan = nb.span;
-                break;
+            if (summary.text.isEmpty && nb is RawHtmlBlock) {
+              final ({int start, int end})? sumBody = _tagBodyRange(
+                nb.literal,
+                0,
+                nb.literal.length,
+                '<summary>',
+                '</summary>',
+              );
+              if (sumBody != null) {
+                summary = _tagBodyOf(nb, sumBody);
+                j++;
+                continue;
               }
-              if (summary.text.isEmpty && nb is RawHtmlBlock) {
-                final ({int start, int end})? sumBody = _tagBodyRange(
-                  nb.literal,
-                  0,
-                  nb.literal.length,
-                  '<summary>',
-                  '</summary>',
-                );
-                if (sumBody != null) {
-                  summary = _tagBodyOf(nb, sumBody);
-                  j++;
-                  continue;
-                }
-              }
-              inner.add(nb);
-              j++;
             }
+            inner.add(nb);
+            j++;
           }
           if (closed && closeSpan != null) {
-            final List<RawBlock> resolvedInner =
-                resolveHtml && depth < options.maxNestingDepth
-                ? _extractHtmlContainerExtensions(inner, depth: depth + 1)
-                : inner;
             out.add(
               RawDetailsBlock(
                 blockId: _nextId(),
@@ -8350,11 +8137,9 @@ final class _BlockEngine {
                 summaryRaw: summary.text,
                 initiallyOpen: open,
                 children: freezeFreshList(
-                  _topLevelAlertsOnly
-                      ? _demoteInnerAlerts(resolvedInner)
-                      : resolvedInner,
+                  _topLevelAlertsOnly ? _demoteInnerAlerts(inner) : inner,
                 ),
-                hasSummaryElement: !resolveHtml || hasSummary,
+                hasSummaryElement: true,
                 summaryBody: summary,
               ),
             );
@@ -8380,207 +8165,39 @@ final class _BlockEngine {
       }
 
       if (options.alignedBlocks && b is RawHtmlBlock) {
-        if (resolveHtml) {
-          final ({TableAlignment alignment, String? anchorId})? divOpen =
-              _parseDivAlignOpenSlice(
-                b.literal,
-                0,
-                b.literal.length,
-                htmlTokenProfileOf(options),
-                lowercaseIds: lowercasesAuthorIds(options),
-                controlFree: githubControlSite < 0,
-              );
-          if (divOpen != null) {
-            final List<RawBlock> inner = <RawBlock>[];
-            int j = nextListIdx;
-            int nestDepth = 1;
-            SourceSpan? closeSpan;
-            RawHtmlBlock? trailingBlock;
-            while (j < blocks.length) {
-              final RawBlock nb = blocks[j];
-              if (nb is RawHtmlBlock) {
-                if (nestDepth == 1 && _isClosingTag(nb.literal, '</div>')) {
-                  closeSpan = nb.span;
-                  break;
-                }
-                final ({int depth, int closeStart, int closeEnd}) scan =
-                    _scanHtmlTagClose(
-                      nb.literal,
-                      0,
-                      nb.literal.length,
-                      'div',
-                      nestDepth,
-                    );
-                if (scan.depth <= 0) {
-                  final _ContainerEndSplit split = _splitAtContainerEndTag(
-                    nb,
-                    scan.closeStart,
-                    scan.closeEnd,
-                  );
-                  if (split.before != null) {
-                    inner.add(split.before!);
-                  }
-                  closeSpan = split.closeSpan;
-                  trailingBlock = split.after;
-                  break;
-                }
-                nestDepth = scan.depth;
-              }
-              inner.add(nb);
-              j++;
+        final TableAlignment? align = _parseDivAlign(b.literal);
+        if (align != null) {
+          final List<RawBlock> inner = <RawBlock>[];
+          int j = nextListIdx;
+          bool closed = false;
+          while (j < blocks.length) {
+            final RawBlock nb = blocks[j];
+            if (nb is RawHtmlBlock && _isClosingTag(nb.literal, '</div>')) {
+              closed = true;
+              break;
             }
-            if (closeSpan != null) {
-              final List<RawBlock> resolvedInner =
-                  depth < options.maxNestingDepth
-                  ? _extractHtmlContainerExtensions(inner, depth: depth + 1)
-                  : inner;
-              out.add(
-                RawAlignedBlock(
-                  blockId: _nextId(),
-                  span: SourceSpan(
-                    startOffset: b.span.startOffset,
-                    endOffset: closeSpan.endOffset,
-                    startLine: b.span.startLine,
-                    endLine: closeSpan.endLine,
-                  ),
-                  alignment: divOpen.alignment,
-                  hasExplicitAlign: true,
-                  anchorId: divOpen.anchorId,
-                  children: freezeFreshList(
-                    _topLevelAlertsOnly
-                        ? _demoteInnerAlerts(resolvedInner)
-                        : resolvedInner,
-                  ),
-                ),
-              );
-              pendingBlock = trailingBlock;
-              i = j + 1;
-              continue;
-            }
+            inner.add(nb);
+            j++;
           }
-          if (keepsHtmlElement(options, 'center')) {
-            final ({
-              TableAlignment alignment,
-              String? anchorId,
-              bool hasExplicitAlign,
-            })?
-            centerOpen = _parseCenterOpenSlice(
-              b.literal,
-              0,
-              b.literal.length,
-              htmlTokenProfileOf(options),
-              lowercaseIds: lowercasesAuthorIds(options),
-              controlFree: githubControlSite < 0,
+          if (closed) {
+            out.add(
+              RawAlignedBlock(
+                blockId: _nextId(),
+                span: SourceSpan(
+                  startOffset: b.span.startOffset,
+                  endOffset: blocks[j].span.endOffset,
+                  startLine: b.span.startLine,
+                  endLine: blocks[j].span.endLine,
+                ),
+                alignment: align,
+                hasExplicitAlign: true,
+                children: freezeFreshList(
+                  _topLevelAlertsOnly ? _demoteInnerAlerts(inner) : inner,
+                ),
+              ),
             );
-            if (centerOpen != null) {
-              final List<RawBlock> inner = <RawBlock>[];
-              int j = nextListIdx;
-              int nestDepth = 1;
-              bool closed = false;
-              SourceSpan? closeSpan;
-              RawHtmlBlock? trailingBlock;
-              while (j < blocks.length) {
-                final RawBlock nb = blocks[j];
-                if (nb is RawHtmlBlock) {
-                  if (nestDepth == 1 &&
-                      _isClosingTag(nb.literal, '</center>')) {
-                    closed = true;
-                    closeSpan = nb.span;
-                    break;
-                  }
-                  final ({int depth, int closeStart, int closeEnd}) scan =
-                      _scanHtmlTagClose(
-                        nb.literal,
-                        0,
-                        nb.literal.length,
-                        'center',
-                        nestDepth,
-                      );
-                  if (scan.depth <= 0) {
-                    final _ContainerEndSplit split = _splitAtContainerEndTag(
-                      nb,
-                      scan.closeStart,
-                      scan.closeEnd,
-                    );
-                    if (split.before != null) {
-                      inner.add(split.before!);
-                    }
-                    closed = true;
-                    closeSpan = split.closeSpan;
-                    trailingBlock = split.after;
-                    break;
-                  }
-                  nestDepth = scan.depth;
-                }
-                inner.add(nb);
-                j++;
-              }
-              if (closed && closeSpan != null) {
-                final List<RawBlock> resolvedInner =
-                    depth < options.maxNestingDepth
-                    ? _extractHtmlContainerExtensions(inner, depth: depth + 1)
-                    : inner;
-                out.add(
-                  RawAlignedBlock(
-                    blockId: _nextId(),
-                    span: SourceSpan(
-                      startOffset: b.span.startOffset,
-                      endOffset: closeSpan.endOffset,
-                      startLine: b.span.startLine,
-                      endLine: closeSpan.endLine,
-                    ),
-                    alignment: centerOpen.alignment,
-                    anchorId: centerOpen.anchorId,
-                    isCenterTag: true,
-                    hasExplicitAlign: centerOpen.hasExplicitAlign,
-                    children: freezeFreshList(
-                      _topLevelAlertsOnly
-                          ? _demoteInnerAlerts(resolvedInner)
-                          : resolvedInner,
-                    ),
-                  ),
-                );
-                pendingBlock = trailingBlock;
-                i = j + 1;
-                continue;
-              }
-            }
-          }
-        } else {
-          final TableAlignment? align = _parseDivAlign(b.literal);
-          if (align != null) {
-            final List<RawBlock> inner = <RawBlock>[];
-            int j = nextListIdx;
-            bool closed = false;
-            while (j < blocks.length) {
-              final RawBlock nb = blocks[j];
-              if (nb is RawHtmlBlock && _isClosingTag(nb.literal, '</div>')) {
-                closed = true;
-                break;
-              }
-              inner.add(nb);
-              j++;
-            }
-            if (closed) {
-              out.add(
-                RawAlignedBlock(
-                  blockId: _nextId(),
-                  span: SourceSpan(
-                    startOffset: b.span.startOffset,
-                    endOffset: blocks[j].span.endOffset,
-                    startLine: b.span.startLine,
-                    endLine: blocks[j].span.endLine,
-                  ),
-                  alignment: align,
-                  hasExplicitAlign: true,
-                  children: freezeFreshList(
-                    _topLevelAlertsOnly ? _demoteInnerAlerts(inner) : inner,
-                  ),
-                ),
-              );
-              i = j + 1;
-              continue;
-            }
+            i = j + 1;
+            continue;
           }
         }
       }
@@ -9154,105 +8771,6 @@ final class _BlockEngine {
       listAncestry: nb.listAncestry,
       endsWithBlankLine: isLastLine ? nb.endsWithBlankLine : false,
     );
-  }
-
-  /// [block], an HTML block whose literal holds the end tag that closes a
-  /// folded container from [closeStart] to [closeEnd], split at that tag:
-  /// the HTML on the lines before it, which stays inside the container
-  /// (null when blank; a line end is added when the tag shares its line);
-  /// the span the container ends with, through the end tag's line; and the
-  /// HTML after the end tag's line end, which follows the container (null
-  /// when blank). A split part takes the next block id, the part before the
-  /// tag first.
-  _ContainerEndSplit _splitAtContainerEndTag(
-    RawHtmlBlock block,
-    int closeStart,
-    int closeEnd,
-  ) {
-    final String lit = block.literal;
-    final SourceSpan span = block.span;
-    RawHtmlBlock? before;
-    final ({int start, int end}) preTrim = _trimmedSliceBounds(
-      lit,
-      0,
-      closeStart,
-    );
-    if (preTrim.start < preTrim.end) {
-      final int lastPreNl = lit.lastIndexOf('\n', closeStart - 1);
-      final bool hasFullPreLine = lastPreNl >= preTrim.end;
-      final int preEnd = hasFullPreLine ? lastPreNl + 1 : preTrim.end;
-      final SourceSpan preSpan = _htmlSubBlockSpan(
-        block,
-        0,
-        preEnd,
-        startLine: span.startLine,
-        endLine: span.startLine + _countNewlines(lit, 0, preTrim.end),
-      );
-      before = RawHtmlBlock(
-        blockId: _nextId(),
-        span: preSpan,
-        literal: hasFullPreLine
-            ? lit.substring(0, preEnd)
-            : '${lit.substring(0, preEnd)}\n',
-        literalMap: _htmlSubBlockMap(
-          block,
-          preSpan.startOffset,
-          0,
-          preEnd,
-          addsLineEnd: !hasFullPreLine,
-        ),
-        blockType: block.blockType,
-        listAncestry: block.listAncestry,
-        endsWithBlankLine: false,
-      );
-    }
-    int trailStart = closeEnd;
-    while (trailStart < lit.length &&
-        (lit.codeUnitAt(trailStart) == 0x20 ||
-            lit.codeUnitAt(trailStart) == 0x09)) {
-      trailStart++;
-    }
-    if (trailStart < lit.length && lit.codeUnitAt(trailStart) == 0x0A) {
-      trailStart++;
-    }
-    final ({int start, int end}) trailTrim = _trimmedSliceBounds(
-      lit,
-      trailStart,
-      lit.length,
-    );
-    if (trailTrim.start >= trailTrim.end) {
-      return (before: before, closeSpan: span, after: null);
-    }
-    assert(lit.endsWith('\n'), 'an HTML block literal ends with a line end');
-    final SourceSpan trailSpan = _htmlSubBlockSpan(
-      block,
-      trailStart,
-      null,
-      startLine: span.startLine + _countNewlines(lit, 0, trailStart),
-      endLine: span.endLine,
-    );
-    final RawHtmlBlock after = RawHtmlBlock(
-      blockId: _nextId(),
-      span: trailSpan,
-      literal: lit.substring(trailStart),
-      literalMap: _htmlSubBlockMap(
-        block,
-        trailSpan.startOffset,
-        trailStart,
-        lit.length,
-      ),
-      blockType: block.blockType,
-      listAncestry: block.listAncestry,
-      endsWithBlankLine: block.endsWithBlankLine,
-    );
-    final SourceSpan closeSpan = _htmlSubBlockSpan(
-      block,
-      0,
-      trailStart,
-      startLine: span.startLine,
-      endLine: span.startLine + _countNewlines(lit, 0, closeEnd),
-    );
-    return (before: before, closeSpan: closeSpan, after: after);
   }
 
   /// [body], the positions of a tag body in [holder]'s literal, as a
@@ -10388,15 +9906,6 @@ int countNewlinesSlice(String s, int start, int end) {
   return count;
 }
 
-/// An HTML block split at the end tag that closes a folded container: the
-/// HTML before the tag, the span the container ends with, and the HTML
-/// after the tag's line.
-typedef _ContainerEndSplit = ({
-  RawHtmlBlock? before,
-  SourceSpan closeSpan,
-  RawHtmlBlock? after,
-});
-
 /// The text between a tag pair inside an HTML literal, and the map from its
 /// positions to the source.
 final class TagBodySlice {
@@ -10449,28 +9958,7 @@ const TagBodySlice emptyTagBodySlice = TagBodySlice._(
   );
 }
 
-/// The positions of the trimmed summary body when the trimmed range [start]
-/// to [end] of [literal] is a `<summary>` element, its start tag allowed
-/// attributes; null when it is not.
-({int start, int end})? _summaryBodyRange(String literal, int start, int end) {
-  final ({int start, int end}) t = _trimmedSliceBounds(literal, start, end);
-  final int? openEnd = _findHtmlOpenTagEnd(literal, t.start, '<summary');
-  if (openEnd == null || openEnd > t.end) {
-    return null;
-  }
-  if (t.end - openEnd < 10 ||
-      !_startsWithAsciiIgnoreCase(literal, t.end - 10, '</summary>')) {
-    return null;
-  }
-  return _trimmedSliceBounds(literal, openEnd, t.end - 10);
-}
-
-bool _matchesDetailsOpenSlice(
-  String literal,
-  int start,
-  int end, {
-  bool resolveHtml = false,
-}) {
+bool _matchesDetailsOpenSlice(String literal, int start, int end) {
   final ({int start, int end}) t = _trimmedSliceBounds(literal, start, end);
   if (t.end - t.start < 9 ||
       !_startsWithAsciiIgnoreCase(literal, t.start, '<details')) {
@@ -10502,16 +9990,6 @@ bool _matchesDetailsOpenSlice(
     afterGt,
     t.end,
   );
-  if (resolveHtml) {
-    final int? sumOpenEnd = _findHtmlOpenTagEnd(
-      literal,
-      sumTrim.start,
-      '<summary',
-    );
-    return sumOpenEnd != null &&
-        sumOpenEnd <= sumTrim.end - 10 &&
-        _startsWithAsciiIgnoreCase(literal, sumTrim.end - 10, '</summary>');
-  }
   return sumTrim.end - sumTrim.start >= 19 &&
       _startsWithAsciiIgnoreCase(literal, sumTrim.start, '<summary>') &&
       _startsWithAsciiIgnoreCase(literal, sumTrim.end - 10, '</summary>');
@@ -10519,10 +9997,11 @@ bool _matchesDetailsOpenSlice(
 
 /// The facts of a `<details>` opener when [literal] is one: whether it
 /// opens expanded, and the positions of its trimmed summary body when the
-/// opener holds a summary element (`(0, 0)` and `hasSummary` false when it
-/// holds nothing after the start tag); null when [literal] is not an opener.
-({bool open, ({int start, int end}) summary, bool hasSummary})?
-_parseDetailsOpen(String literal, {bool resolveHtml = false}) {
+/// opener holds a summary element (`(0, 0)` when it holds nothing after the
+/// start tag); null when [literal] is not an opener.
+({bool open, ({int start, int end}) summary})? _parseDetailsOpen(
+  String literal,
+) {
   final ({int start, int end}) t = _trimmedSliceBounds(
     literal,
     0,
@@ -10553,15 +10032,19 @@ _parseDetailsOpen(String literal, {bool resolveHtml = false}) {
     afterGt++;
   }
   if (afterGt >= t.end) {
-    return (open: open, summary: (start: 0, end: 0), hasSummary: false);
+    return (open: open, summary: (start: 0, end: 0));
   }
-  final ({int start, int end})? summary = resolveHtml
-      ? _summaryBodyRange(literal, afterGt, t.end)
-      : _tagBodyRange(literal, afterGt, t.end, '<summary>', '</summary>');
+  final ({int start, int end})? summary = _tagBodyRange(
+    literal,
+    afterGt,
+    t.end,
+    '<summary>',
+    '</summary>',
+  );
   if (summary == null) {
     return null;
   }
-  return (open: open, summary: summary, hasSummary: true);
+  return (open: open, summary: summary);
 }
 
 bool _isFigureOpen(String literal) =>
@@ -10927,361 +10410,6 @@ TableAlignment? _parseDivAlignSlice(String literal, int start, int end) {
     i++;
   }
   return i == t.end - 1 ? alignment : null;
-}
-
-/// The anchor an author `id` value [attrVal], as written in the source, names:
-/// decoded by [decodeRawHtmlText], then, under the html5 profile, read by
-/// [githubAuthorIdOf], lowercased when [lowercaseIds] holds; under the legacy
-/// profile it is trimmed. [controlFree] says the document has no control
-/// site ([firstGithubControlSite]), so neither runs a control replacement.
-String _authorIdOfSlice(
-  String attrVal,
-  HtmlTokenProfile profile, {
-  required bool lowercaseIds,
-  required bool controlFree,
-}) {
-  final String decoded = decodeRawHtmlText(
-    attrVal,
-    profile,
-    attribute: true,
-    controlFree: controlFree,
-  );
-  return profile == HtmlTokenProfile.html5
-      ? githubAuthorIdOf(
-          decoded,
-          lowercase: lowercaseIds,
-          controlFree: controlFree,
-        )
-      : decoded.trim();
-}
-
-/// Parses a single-line `<div ...>` opening tag containing a valid `align`
-/// attribute (`left`, `center`, `right`, alongside arbitrary attributes such as
-/// `id`) and extracts its `id`, decoded by [decodeRawHtmlText], when present.
-({TableAlignment alignment, String? anchorId})? _parseDivAlignOpenSlice(
-  String literal,
-  int start,
-  int end,
-  HtmlTokenProfile profile, {
-  required bool lowercaseIds,
-  required bool controlFree,
-}) {
-  final ({int start, int end}) t = _trimmedSliceBounds(literal, start, end);
-  final int len = t.end - t.start;
-  if (len < 13 ||
-      literal.codeUnitAt(t.end - 1) != 0x3E ||
-      !_startsWithAsciiIgnoreCase(literal, t.start, '<div')) {
-    return null;
-  }
-  final int afterDiv = literal.codeUnitAt(t.start + 4);
-  if (!_isRegExpWs(afterDiv)) {
-    return null;
-  }
-  int i = t.start + 4;
-  final int limit = t.end - 1;
-  TableAlignment? alignment;
-  String? anchorId;
-
-  while (i < limit) {
-    while (i < limit && _isRegExpWs(literal.codeUnitAt(i))) {
-      i++;
-    }
-    if (i >= limit) {
-      break;
-    }
-    final int cu = literal.codeUnitAt(i);
-    if (cu == 0x3E) {
-      // Earlier `>` means multiple tags on the line; not a single opening tag.
-      return null;
-    }
-    if (cu == 0x2F) {
-      // Self-closing `<div ... />` is not an open container.
-      return null;
-    }
-    final int attrStart = i;
-    while (i < limit) {
-      final int c = literal.codeUnitAt(i);
-      if (_isRegExpWs(c) || c == 0x3D || c == 0x3E || c == 0x2F) {
-        break;
-      }
-      i++;
-    }
-    if (i == attrStart) {
-      return null;
-    }
-    final String attrName = literal.substring(attrStart, i).toLowerCase();
-    while (i < limit && _isRegExpWs(literal.codeUnitAt(i))) {
-      i++;
-    }
-    String? attrVal;
-    if (i < limit && literal.codeUnitAt(i) == 0x3D) {
-      i++;
-      while (i < limit && _isRegExpWs(literal.codeUnitAt(i))) {
-        i++;
-      }
-      if (i < limit) {
-        final int q = literal.codeUnitAt(i);
-        if (q == 0x22 || q == 0x27) {
-          i++;
-          final int valStart = i;
-          while (i < limit && literal.codeUnitAt(i) != q) {
-            i++;
-          }
-          if (i >= limit) {
-            return null;
-          }
-          attrVal = literal.substring(valStart, i);
-          i++;
-        } else {
-          final int valStart = i;
-          while (i < limit) {
-            final int c = literal.codeUnitAt(i);
-            if (_isRegExpWs(c) || c == 0x3E) {
-              break;
-            }
-            i++;
-          }
-          attrVal = literal.substring(valStart, i);
-        }
-      }
-    }
-    if (attrName == 'align' && attrVal != null && alignment == null) {
-      switch (attrVal.trim().toLowerCase()) {
-        case 'left':
-          alignment = TableAlignment.left;
-        case 'center':
-          alignment = TableAlignment.center;
-        case 'right':
-          alignment = TableAlignment.right;
-      }
-    } else if (attrName == 'id' && attrVal != null && anchorId == null) {
-      final String cleaned = _authorIdOfSlice(
-        attrVal,
-        profile,
-        lowercaseIds: lowercaseIds,
-        controlFree: controlFree,
-      );
-      if (cleaned.isNotEmpty) {
-        anchorId = cleaned;
-      }
-    }
-  }
-  if (alignment == null) {
-    return null;
-  }
-  return (alignment: alignment, anchorId: anchorId);
-}
-
-/// Parses a single-line `<center ...>` opening tag, reading an optional `id`,
-/// decoded by [decodeRawHtmlText], and an optional explicit `align` attribute
-/// (`left`, `center`, `right`, defaulting to [TableAlignment.center]).
-({TableAlignment alignment, String? anchorId, bool hasExplicitAlign})?
-_parseCenterOpenSlice(
-  String literal,
-  int start,
-  int end,
-  HtmlTokenProfile profile, {
-  required bool lowercaseIds,
-  required bool controlFree,
-}) {
-  final ({int start, int end}) t = _trimmedSliceBounds(literal, start, end);
-  final int len = t.end - t.start;
-  if (len < 8 ||
-      literal.codeUnitAt(t.start) != 0x3C ||
-      literal.codeUnitAt(t.end - 1) != 0x3E) {
-    return null;
-  }
-  final int c1 = literal.codeUnitAt(t.start + 1);
-  if ((c1 != 0x63 && c1 != 0x43) ||
-      !_startsWithAsciiIgnoreCase(literal, t.start, '<center')) {
-    return null;
-  }
-  final int afterCenterIdx = t.start + 7;
-  if (afterCenterIdx == t.end - 1) {
-    return (
-      alignment: TableAlignment.center,
-      anchorId: null,
-      hasExplicitAlign: false,
-    );
-  }
-  final int afterCenter = literal.codeUnitAt(afterCenterIdx);
-  if (!_isRegExpWs(afterCenter)) {
-    return null;
-  }
-  int i = afterCenterIdx;
-  final int limit = t.end - 1;
-  TableAlignment alignment = TableAlignment.center;
-  bool hasExplicitAlign = false;
-  String? anchorId;
-
-  while (i < limit) {
-    while (i < limit && _isRegExpWs(literal.codeUnitAt(i))) {
-      i++;
-    }
-    if (i >= limit) {
-      break;
-    }
-    final int cu = literal.codeUnitAt(i);
-    if (cu == 0x3E || cu == 0x2F) {
-      return null;
-    }
-    final int attrStart = i;
-    while (i < limit) {
-      final int c = literal.codeUnitAt(i);
-      if (_isRegExpWs(c) || c == 0x3D || c == 0x3E || c == 0x2F) {
-        break;
-      }
-      i++;
-    }
-    if (i == attrStart) {
-      return null;
-    }
-    final String attrName = literal.substring(attrStart, i).toLowerCase();
-    while (i < limit && _isRegExpWs(literal.codeUnitAt(i))) {
-      i++;
-    }
-    String? attrVal;
-    if (i < limit && literal.codeUnitAt(i) == 0x3D) {
-      i++;
-      while (i < limit && _isRegExpWs(literal.codeUnitAt(i))) {
-        i++;
-      }
-      if (i < limit) {
-        final int q = literal.codeUnitAt(i);
-        if (q == 0x22 || q == 0x27) {
-          i++;
-          final int valStart = i;
-          while (i < limit && literal.codeUnitAt(i) != q) {
-            i++;
-          }
-          if (i >= limit) {
-            return null;
-          }
-          attrVal = literal.substring(valStart, i);
-          i++;
-        } else {
-          final int valStart = i;
-          while (i < limit) {
-            final int c = literal.codeUnitAt(i);
-            if (_isRegExpWs(c) || c == 0x3E) {
-              break;
-            }
-            i++;
-          }
-          attrVal = literal.substring(valStart, i);
-        }
-      }
-    }
-    if (attrName == 'align' && attrVal != null && !hasExplicitAlign) {
-      switch (attrVal.trim().toLowerCase()) {
-        case 'left':
-          alignment = TableAlignment.left;
-          hasExplicitAlign = true;
-        case 'center':
-          alignment = TableAlignment.center;
-          hasExplicitAlign = true;
-        case 'right':
-          alignment = TableAlignment.right;
-          hasExplicitAlign = true;
-      }
-    } else if (attrName == 'id' && attrVal != null && anchorId == null) {
-      final String cleaned = _authorIdOfSlice(
-        attrVal,
-        profile,
-        lowercaseIds: lowercaseIds,
-        controlFree: controlFree,
-      );
-      if (cleaned.isNotEmpty) {
-        anchorId = cleaned;
-      }
-    }
-  }
-  return (
-    alignment: alignment,
-    anchorId: anchorId,
-    hasExplicitAlign: hasExplicitAlign,
-  );
-}
-
-/// The depth of [lowerTag] elements open after the range [start] to [end]
-/// of [literal], starting from [initialDepth], and the positions of the end
-/// tag that brings it to zero (`-1` when none does); the scan stops at that
-/// end tag.
-({int depth, int closeStart, int closeEnd}) _scanHtmlTagClose(
-  String literal,
-  int start,
-  int end,
-  String lowerTag,
-  int initialDepth,
-) {
-  final int tagLen = lowerTag.length;
-  int depth = initialDepth;
-  int i = start;
-  while (i < end) {
-    final int lt = literal.indexOf('<', i);
-    if (lt == -1 || lt + 1 >= end) {
-      break;
-    }
-    final int next = literal.codeUnitAt(lt + 1);
-    if (next == 0x2F) {
-      final int nameStart = lt + 2;
-      if (nameStart + tagLen <= end &&
-          _startsWithAsciiIgnoreCase(literal, nameStart, lowerTag)) {
-        int after = nameStart + tagLen;
-        while (after < end && _isRegExpWs(literal.codeUnitAt(after))) {
-          after++;
-        }
-        if (after < end && literal.codeUnitAt(after) == 0x3E) {
-          depth--;
-          if (depth <= 0) {
-            return (depth: 0, closeStart: lt, closeEnd: after + 1);
-          }
-          i = after + 1;
-          continue;
-        }
-      }
-    } else if (lt + 1 + tagLen < end &&
-        _startsWithAsciiIgnoreCase(literal, lt + 1, lowerTag)) {
-      final int afterName = literal.codeUnitAt(lt + 1 + tagLen);
-      if (afterName == 0x3E || _isRegExpWs(afterName) || afterName == 0x2F) {
-        int gt = lt + 1 + tagLen;
-        int quote = 0;
-        while (gt < end) {
-          final int c = literal.codeUnitAt(gt);
-          if (quote != 0) {
-            if (c == quote) {
-              quote = 0;
-            }
-          } else if (c == 0x22 || c == 0x27) {
-            quote = c;
-          } else if (c == 0x3E) {
-            break;
-          }
-          gt++;
-        }
-        if (gt < end) {
-          final bool selfClosing = literal.codeUnitAt(gt - 1) == 0x2F;
-          if (!selfClosing) {
-            depth++;
-          }
-          i = gt + 1;
-          continue;
-        }
-      }
-    }
-    i = lt + 1;
-  }
-  return (depth: depth, closeStart: -1, closeEnd: -1);
-}
-
-int _countNewlines(String s, int start, int end) {
-  int count = 0;
-  for (int i = start; i < end; i++) {
-    if (s.codeUnitAt(i) == 0x0A) {
-      count++;
-    }
-  }
-  return count;
 }
 
 bool _containsHtmlHeadingTag(String literal) {
