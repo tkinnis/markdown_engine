@@ -4,7 +4,15 @@
 // Each test names the mutation that fails it.
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+// ignore: implementation_imports
+import 'package:markdown_engine/src/float_hosts.dart' show MarkdownFloatSide;
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/fast_text.dart'
+    show RenderMarkdownFlowText;
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/float_flow.dart'
+    show FloatExclusion;
 
 const String _png =
     'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADU'
@@ -42,31 +50,31 @@ Future<void> _pump(
 
 final Finder _image = find.byType(Image, skipOffstage: false);
 
-/// The alignments of the [Align] widgets above the image.
-List<AlignmentGeometry> _alignsAboveImage(WidgetTester tester) =>
-    <AlignmentGeometry>[
-      for (final Align align in tester.widgetList<Align>(
-        find.ancestor(of: _image, matching: find.byType(Align)),
-      ))
-        align.alignment,
-    ];
+/// The sides of the floats the view's flow text placed.
+List<MarkdownFloatSide> _floatSides(WidgetTester tester) => <MarkdownFloatSide>[
+  for (final RenderObject ro
+      in Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+    if (ro is RenderMarkdownFlowText)
+      for (final FloatExclusion float in ro.placedFloats.floats) float.side,
+];
 
 void main() {
-  // Mutation: switch on the exact string `'left'` in the view's float
-  // placement, so `LEFT` places the image as no value does.
+  // Mutation: switch on the exact string `'left'` in the float-side reader,
+  // so `LEFT` places the image as no value does.
   testWidgets('align="LEFT" alone in an HTML block floats the image left', (
     WidgetTester tester,
   ) async {
     await _pump(tester, 'LEFT');
     expect(_image, findsOneWidget);
-    expect(_alignsAboveImage(tester), contains(Alignment.centerLeft));
+    expect(_floatSides(tester), <MarkdownFloatSide>[MarkdownFloatSide.left]);
+    expect(tester.getTopLeft(_image).dx, 0);
 
     await _pump(tester, 'LEFT', direction: TextDirection.rtl);
-    expect(_alignsAboveImage(tester), contains(Alignment.centerLeft));
+    expect(_floatSides(tester), <MarkdownFloatSide>[MarkdownFloatSide.left]);
     expect(tester.getTopLeft(_image).dx, 0);
 
     await _pump(tester, 'Right', direction: TextDirection.ltr);
-    expect(_alignsAboveImage(tester), contains(Alignment.centerRight));
+    expect(_floatSides(tester), <MarkdownFloatSide>[MarkdownFloatSide.right]);
     expect(tester.getTopRight(_image).dx, 400);
   });
 
@@ -76,9 +84,7 @@ void main() {
   ) async {
     await _pump(tester, 'foo');
     expect(_image, findsOneWidget);
-    final List<AlignmentGeometry> aligns = _alignsAboveImage(tester);
-    expect(aligns, isNot(contains(Alignment.centerLeft)));
-    expect(aligns, isNot(contains(Alignment.centerRight)));
+    expect(_floatSides(tester), isEmpty);
 
     await _pump(tester, 'foo', direction: TextDirection.rtl);
     expect(tester.getTopRight(_image).dx, 400);

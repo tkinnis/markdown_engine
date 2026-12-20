@@ -177,6 +177,33 @@ final class ShiftedRunGeometry {
   /// Whether at least one shifted region is active.
   bool get isNotEmpty => regions.isNotEmpty;
 
+  /// The geometry of one band of a paragraph laid out in bands: the regions
+  /// of its lines [firstLine] to [endLine] (exclusive), whose shifted glyphs
+  /// are drawn wherever they reach, and the Pass-1 clips cut to the band's
+  /// span from [top] to [bottom], so the band's painter draws its unshifted
+  /// text there and nowhere else.
+  ShiftedRunGeometry band({
+    required int firstLine,
+    required int endLine,
+    required double top,
+    required double bottom,
+  }) => ShiftedRunGeometry._(
+    regions: <ShiftedRegion>[
+      for (final ShiftedRegion region in regions)
+        if (region.lineIndex >= firstLine && region.lineIndex < endLine) region,
+    ],
+    unshiftedClips: <ui.Rect>[
+      for (final ui.Rect clip in unshiftedClips)
+        if (clip.bottom > top && clip.top < bottom)
+          ui.Rect.fromLTRB(
+            clip.left,
+            math.max(clip.top, top),
+            clip.right,
+            math.min(clip.bottom, bottom),
+          ),
+    ],
+  );
+
   /// Computes shifted regions and Pass-1 scissor clips for up to
   /// [maxShiftedRunsPerParagraph] runs in [runs] over [layout].
   factory ShiftedRunGeometry.compute(

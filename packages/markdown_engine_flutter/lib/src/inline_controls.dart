@@ -992,6 +992,19 @@ abstract interface class InlineRunHitSource {
   int? glyphOffsetAt(Offset localPosition);
 }
 
+/// Package-internal view of a render object that draws a text run in
+/// geometry of its own, read by [InlineControlScope] where a
+/// [RenderParagraph] answers through its own methods.
+abstract interface class InlineRunGeometrySource {
+  /// The boxes, in the render object's coordinates, the layout range
+  /// `[start, end)` is drawn in.
+  List<ui.TextBox> controlBoxes(int start, int end);
+
+  /// A caret-sized rectangle, in the render object's coordinates, at layout
+  /// offset [offset].
+  Rect controlCaretRect(int offset);
+}
+
 /// Read/request interface exposing keyboard focus state of inline controls in a
 /// paragraph to [assembleInlineSemantics].
 abstract interface class InlineControlFocusState {
@@ -1527,13 +1540,13 @@ final class _InlineControlScopeState extends State<InlineControlScope>
   void _revealFocusedControl(String controlId, MarkdownLinkFocus focus) {
     focus.revealWhenLaidOut(_findParagraph, (RenderBox paragraph) {
       final InlineRunControl? control = _controlsById[controlId];
-      return control == null
-          ? null
-          : _revealRectForControl(paragraph as RenderParagraph, control);
+      return control == null ? null : _revealRectForControl(paragraph, control);
     });
   }
 
-  RenderParagraph? _findParagraph() {
+  /// The render object that draws the scope's run: a [RenderParagraph] or
+  /// an [InlineRunGeometrySource].
+  RenderBox? _findParagraph() {
     if (!mounted) {
       return null;
     }
@@ -1541,13 +1554,13 @@ final class _InlineControlScopeState extends State<InlineControlScope>
     if (root == null) {
       return null;
     }
-    RenderParagraph? found;
+    RenderBox? found;
     void visit(RenderObject object) {
       if (found != null) {
         return;
       }
-      if (object is RenderParagraph) {
-        found = object;
+      if (object is RenderParagraph || object is InlineRunGeometrySource) {
+        found = object as RenderBox;
         return;
       }
       object.visitChildren(visit);
@@ -1557,24 +1570,38 @@ final class _InlineControlScopeState extends State<InlineControlScope>
     return found;
   }
 
-  Rect _caretRectFor(RenderParagraph paragraph, int rawOffset) {
-    final int textLength = paragraph.text
+  /// The boxes the run's render object [paragraph] draws the layout range
+  /// `[start, end)` in.
+  static List<ui.TextBox> _boxesOf(RenderBox paragraph, int start, int end) =>
+      switch (paragraph) {
+        final InlineRunGeometrySource source => source.controlBoxes(start, end),
+        final RenderParagraph text => text.getBoxesForSelection(
+          TextSelection(baseOffset: start, extentOffset: end),
+        ),
+        _ => const <ui.TextBox>[],
+      };
+
+  Rect _caretRectFor(RenderBox paragraph, int rawOffset) {
+    if (paragraph case final InlineRunGeometrySource source) {
+      return source.controlCaretRect(rawOffset);
+    }
+    final RenderParagraph text = paragraph as RenderParagraph;
+    final int textLength = text.text
         .toPlainText(includeSemanticsLabels: false)
         .length;
     final int clamped = rawOffset.clamp(0, textLength);
     final TextPosition pos = TextPosition(offset: clamped);
-    final Offset caret = paragraph.getOffsetForCaret(pos, Rect.zero);
-    final double height = paragraph.getFullHeightForCaret(pos);
+    final Offset caret = text.getOffsetForCaret(pos, Rect.zero);
+    final double height = text.getFullHeightForCaret(pos);
     return Rect.fromLTWH(caret.dx, caret.dy, 1.0, height > 0.0 ? height : 1.0);
   }
 
-  Rect _revealRectForControl(
-    RenderParagraph paragraph,
-    InlineRunControl control,
-  ) {
+  Rect _revealRectForControl(RenderBox paragraph, InlineRunControl control) {
     if (control.end > control.start) {
-      final List<ui.TextBox> boxes = paragraph.getBoxesForSelection(
-        TextSelection(baseOffset: control.start, extentOffset: control.end),
+      final List<ui.TextBox> boxes = _boxesOf(
+        paragraph,
+        control.start,
+        control.end,
       );
       if (boxes.isNotEmpty) {
         Rect union = boxes.first.toRect();
@@ -1592,7 +1619,7 @@ final class _InlineControlScopeState extends State<InlineControlScope>
   }
 
   Rect _focusRectFor(String controlId) {
-    final RenderParagraph? paragraph = _findParagraph();
+    final RenderBox? paragraph = _findParagraph();
     if (paragraph == null || !paragraph.attached || !paragraph.hasSize) {
       return Rect.zero;
     }
@@ -1602,8 +1629,10 @@ final class _InlineControlScopeState extends State<InlineControlScope>
     }
     Rect localRect;
     if (control.end > control.start) {
-      final List<ui.TextBox> boxes = paragraph.getBoxesForSelection(
-        TextSelection(baseOffset: control.start, extentOffset: control.end),
+      final List<ui.TextBox> boxes = _boxesOf(
+        paragraph,
+        control.start,
+        control.end,
       );
       localRect = boxes.isNotEmpty
           ? boxes.first.toRect()
@@ -1646,14 +1675,16 @@ final class _InlineControlScopeState extends State<InlineControlScope>
     if (matched == null) {
       return null;
     }
-    final RenderParagraph? paragraph = _findParagraph();
+    final RenderBox? paragraph = _findParagraph();
     if (paragraph == null || !paragraph.attached || !paragraph.hasSize) {
       return null;
     }
     final Rect localRect;
     if (matched.end > matched.start) {
-      final List<ui.TextBox> boxes = paragraph.getBoxesForSelection(
-        TextSelection(baseOffset: matched.start, extentOffset: matched.end),
+      final List<ui.TextBox> boxes = _boxesOf(
+        paragraph,
+        matched.start,
+        matched.end,
       );
       if (boxes.isNotEmpty) {
         Rect union = boxes.first.toRect();
@@ -1683,7 +1714,7 @@ final class _InlineControlScopeState extends State<InlineControlScope>
   /// holds the glyph drawn at [globalPosition], or `null` when the point is
   /// on no glyph or on a glyph outside every abbreviation.
   InlineRunControl? _abbrAtGlobalPosition(Offset globalPosition) {
-    final RenderParagraph? paragraph = _findParagraph();
+    final RenderBox? paragraph = _findParagraph();
     if (paragraph == null ||
         !paragraph.attached ||
         !paragraph.hasSize ||
@@ -1720,12 +1751,14 @@ final class _InlineControlScopeState extends State<InlineControlScope>
   /// Returns the union of [control]'s drawn line boxes in the paragraph's
   /// coordinates, with the paragraph, or `null` before a layout.
   ({RenderBox box, Rect rect})? _drawnRangeOf(InlineRunControl control) {
-    final RenderParagraph? paragraph = _findParagraph();
+    final RenderBox? paragraph = _findParagraph();
     if (paragraph == null || !paragraph.attached || !paragraph.hasSize) {
       return null;
     }
-    final List<ui.TextBox> boxes = paragraph.getBoxesForSelection(
-      TextSelection(baseOffset: control.start, extentOffset: control.end),
+    final List<ui.TextBox> boxes = _boxesOf(
+      paragraph,
+      control.start,
+      control.end,
     );
     if (boxes.isEmpty) {
       return null;

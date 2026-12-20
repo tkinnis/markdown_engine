@@ -150,6 +150,13 @@ final class MarkdownMirroredText {
   @visibleForTesting
   int get debugBandCount => _bands.length;
 
+  /// The copy of band [index] alone, drawn at its band's place with no cut:
+  /// the paragraph that paints its bands one by one clips it to the band.
+  MarkdownMirroredText band(int index) =>
+      MarkdownMirroredText._banded(<_MirrorBand>[
+        _MirrorBand(_bands[index].painter, _bands[index].origin, null),
+      ], _boxes);
+
   /// The copy's boxes covering UTF-16 range `[start, end)`.
   List<ui.TextBox> boxesForRange(
     int start,

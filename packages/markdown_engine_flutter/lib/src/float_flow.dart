@@ -280,24 +280,30 @@ final class FloatExclusions {
 /// hands no floats on, and that child avoids the floats as a whole.
 class MarkdownFlowConstraints extends BoxConstraints {
   /// Creates constraints that carry [exclusions].
-  const MarkdownFlowConstraints({
+  MarkdownFlowConstraints({
     super.minWidth,
     super.maxWidth,
     super.minHeight,
     super.maxHeight,
     required this.exclusions,
-  });
+  }) : assert(_debugCountCreated());
 
   /// The constraints of [constraints] carrying [exclusions].
   MarkdownFlowConstraints.from(
     BoxConstraints constraints, {
     required this.exclusions,
-  }) : super(
+  }) : assert(_debugCountCreated()),
+       super(
          minWidth: constraints.minWidth,
          maxWidth: constraints.maxWidth,
          minHeight: constraints.minHeight,
          maxHeight: constraints.maxHeight,
        );
+
+  static bool _debugCountCreated() {
+    _debugFlowConstraintsCreated++;
+    return true;
+  }
 
   /// The floats placed before the box, in its coordinates.
   final FloatExclusions exclusions;
@@ -335,6 +341,19 @@ class MarkdownFlowConstraints extends BoxConstraints {
   @override
   String toString() =>
       'MarkdownFlowConstraints(${super.toString()}, $exclusions)';
+}
+
+int _debugFlowConstraintsCreated = 0;
+
+/// The number of [MarkdownFlowConstraints] created in assert-enabled builds
+/// since the last [debugResetFlowConstraintsCreated].
+@visibleForTesting
+int get debugFlowConstraintsCreated => _debugFlowConstraintsCreated;
+
+/// Resets [debugFlowConstraintsCreated] to `0`.
+@visibleForTesting
+void debugResetFlowConstraintsCreated() {
+  _debugFlowConstraintsCreated = 0;
 }
 
 /// A box that lays its content out beside the floats of the

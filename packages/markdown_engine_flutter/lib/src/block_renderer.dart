@@ -50,7 +50,7 @@ import 'package:markdown_engine/src/drawn_inline.dart'
     show firstStepDraws, inlinesDrawLine, isMermaidFence;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/float_hosts.dart'
-    show MarkdownFloatSide, floatCountOf, floatSideOf;
+    show floatCountOf, floatSideOf;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/html_block_parser.dart'
     show
@@ -5210,6 +5210,18 @@ Widget _buildHeading(
     resolveHtml: renderContext.resolveHtml,
     lowercaseAuthorIds: renderContext.lowercaseAuthorIds,
     softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
+    run: (
+      baseStyle: theme.headingTextStyle(node.level),
+      theme: theme,
+      delegates: renderContext.delegates,
+      urlPolicy: renderContext.urlPolicy,
+      textAlign: renderContext.textAlign,
+      remoteImagesApproved: renderContext.remoteImagesApproved,
+      onRequestLoadRemoteImages: renderContext.onRequestLoadRemoteImages,
+      positionSpan: renderContext.inlinePositionSpan,
+      selectionToken: _selectionTokenOf(node, renderContext),
+      insideBlockLinkTarget: renderContext.enclosingBlockLink != null,
+    ),
   );
   final Widget headingCore;
   if (linelessHeading != null) {
@@ -5324,7 +5336,15 @@ Widget _buildParagraph(
       : renderContext.resolvedBodyStyle;
   if (node.children.length == 1) {
     final MarkdownInlineNode single = node.children.first;
-    if (single is ImageNode || single is PictureInlineNode) {
+    final String? singleAlign = switch (single) {
+      ImageNode(:final String? align) => align,
+      PictureInlineNode(:final String? align) => align,
+      _ => null,
+    };
+    // A floated image goes to the flow text, which lays it out out of the
+    // line; any other image alone in its paragraph is aligned as the text.
+    if ((single is ImageNode || single is PictureInlineNode) &&
+        floatSideOf(singleAlign) == null) {
       final TextStyle paragraphStyle =
           effectiveStyleOverride ??
           (renderContext.environment ??
@@ -5332,9 +5352,7 @@ Widget _buildParagraph(
               .resolveTextStyle(baseStyle);
       if (single is ImageNode) {
         return Align(
-          alignment:
-              _floatAlignment(single.align) ??
-              _alignmentForTextAlign(renderContext.textAlign),
+          alignment: _alignmentForTextAlign(renderContext.textAlign),
           child: buildMarkdownImageWidget(
             context: context,
             node: single,
@@ -5377,9 +5395,7 @@ Widget _buildParagraph(
           );
         }
         return Align(
-          alignment:
-              _floatAlignment(syntheticImage.align) ??
-              _alignmentForTextAlign(renderContext.textAlign),
+          alignment: _alignmentForTextAlign(renderContext.textAlign),
           child: buildMarkdownImageWidget(
             context: context,
             node: syntheticImage,
@@ -5829,6 +5845,18 @@ Widget _buildBlockQuote(
       resolveHtml: effectiveContext.resolveHtml,
       lowercaseAuthorIds: effectiveContext.lowercaseAuthorIds,
       softBreakAsHardBreak: effectiveContext.softBreakAsHardBreak,
+      run: (
+        baseStyle: quoteTheme.bodyTextStyle(),
+        theme: quoteTheme,
+        delegates: effectiveContext.delegates,
+        urlPolicy: effectiveContext.urlPolicy,
+        textAlign: effectiveContext.textAlign,
+        remoteImagesApproved: effectiveContext.remoteImagesApproved,
+        onRequestLoadRemoteImages: effectiveContext.onRequestLoadRemoteImages,
+        positionSpan: effectiveContext.inlinePositionSpan,
+        selectionToken: _selectionTokenOf(node, effectiveContext),
+        insideBlockLinkTarget: effectiveContext.enclosingBlockLink != null,
+      ),
     );
     if (linelessQuote != null) {
       if (effectiveContext.nestedInsetMemo == null) {
@@ -8539,18 +8567,6 @@ CrossAxisAlignment _crossAxisForTextAlign(TextAlign align) {
       return CrossAxisAlignment.start;
   }
 }
-
-/// Physical placement for an image whose `align` attribute [floatSideOf]
-/// reads as a float side, or `null` for any other value so the paragraph's
-/// text alignment applies.
-///
-/// `align="center"` is not a float: an enclosing `<p align="center">` centres
-/// the image through the text alignment.
-Alignment? _floatAlignment(String? align) => switch (floatSideOf(align)) {
-  MarkdownFloatSide.left => Alignment.centerLeft,
-  MarkdownFloatSide.right => Alignment.centerRight,
-  null => null,
-};
 
 AlignmentGeometry _alignmentForTextAlign(TextAlign align) {
   switch (align) {

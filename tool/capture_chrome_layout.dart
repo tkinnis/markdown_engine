@@ -12,6 +12,10 @@ const String _footnoteOutputPath =
     'packages/markdown_engine_flutter/test/fixtures/chrome/'
     'footnote_inline_block_chrome.json';
 
+const String _floatOutputPath =
+    'packages/markdown_engine_flutter/test/fixtures/chrome/'
+    'float_layout_chrome.json';
+
 const String _oneByOnePngDataUri =
     'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADU'
     'lEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
@@ -241,7 +245,15 @@ const String _valignSetName = 'inline-image-valign';
 /// draws as inline blocks.
 const String _footnoteSetName = 'footnote-inline-block';
 
-const List<String> _setNames = <String>[_valignSetName, _footnoteSetName];
+/// The case set of floated images (`img align="left|right"`) and the boxes
+/// beside and after them.
+const String _floatSetName = 'float-layout';
+
+const List<String> _setNames = <String>[
+  _valignSetName,
+  _footnoteSetName,
+  _floatSetName,
+];
 
 Future<void> main(List<String> args) async {
   String setName = _valignSetName;
@@ -276,8 +288,14 @@ Future<void> main(List<String> args) async {
     return;
   }
   final bool footnoteSet = setName == _footnoteSetName;
+  final bool floatSet = setName == _floatSetName;
   final String effectiveOutputPath =
-      outputPath ?? (footnoteSet ? _footnoteOutputPath : _defaultOutputPath);
+      outputPath ??
+      (footnoteSet
+          ? _footnoteOutputPath
+          : floatSet
+          ? _floatOutputPath
+          : _defaultOutputPath);
 
   final String? chromePath = _locateChromeExecutable();
   if (chromePath == null) {
@@ -294,6 +312,8 @@ Future<void> main(List<String> args) async {
   final String ahemBase64 = base64Encode(ahemBytes);
   final String html = footnoteSet
       ? _buildFootnoteProbeHtml(ahemBase64)
+      : floatSet
+      ? _buildFloatProbeHtml(ahemBase64)
       : _buildProbeHtml(ahemBase64);
 
   final Directory tempDir = Directory.systemTemp.createTempSync(
@@ -301,7 +321,7 @@ Future<void> main(List<String> args) async {
   );
   try {
     final File htmlFile = File(
-      '${tempDir.path}/${footnoteSet ? 'footnote_inline_block' : 'inline_image_valign'}.html',
+      '${tempDir.path}/${setName.replaceAll('-', '_')}.html',
     );
     htmlFile.writeAsStringSync(html);
 
@@ -342,6 +362,8 @@ Future<void> main(List<String> args) async {
 
     final Map<String, Object?> document = footnoteSet
         ? _footnoteDocument(raw, chromeVersion)
+        : floatSet
+        ? _floatDocument(raw, chromeVersion)
         : _valignDocument(raw, chromeVersion);
     final int caseCount = (document['cases']! as List<Object?>).length;
 
@@ -362,7 +384,7 @@ Future<void> main(List<String> args) async {
         stderr.writeln(
           'Chrome layout measurements differ from $effectiveOutputPath. '
           'Run `dart run tool/capture_chrome_layout.dart'
-          '${footnoteSet ? ' --set=$setName' : ''}` to update.',
+          '${setName == _valignSetName ? '' : ' --set=$setName'}` to update.',
         );
         exitCode = 1;
         return;
@@ -960,6 +982,846 @@ Map<String, Object?> _footnoteDocument(
               e.key: _roundedRect(e.value),
           },
         },
+    ],
+  };
+}
+
+/// One document of the [_floatSetName] set: the Markdown a test renders,
+/// GitHub's markup for it, and what is measured in it.
+final class _FloatCaseSpec {
+  const _FloatCaseSpec({
+    required this.name,
+    required this.markdown,
+    required this.html,
+    this.columnWidth = _floatColumnWidth,
+    this.images = const <String>[],
+    this.boxes = const <String>[],
+    this.lines = const <String>[],
+    this.glyphs = const <String, (String, int)>{},
+  });
+
+  final String name;
+
+  /// The document a test renders.
+  final String markdown;
+
+  /// GitHub's markup for [markdown]. `{id:<name>}` stands for the `id`
+  /// attribute that names a measured element, and
+  /// `{img:<name>,<align>,<width>,<height>}` for an image as GitHub writes
+  /// it, with that `id`.
+  final String html;
+
+  /// The width of the document's content box.
+  final double columnWidth;
+
+  /// The floated images whose content boxes (the image without its
+  /// padding) are measured, by name.
+  final List<String> images;
+
+  /// The elements whose border boxes are measured, by name.
+  final List<String> boxes;
+
+  /// The elements whose line boxes are measured, by name: for each line,
+  /// the left edge of its leftmost glyph, the top of its glyphs and the
+  /// right edge of its rightmost glyph.
+  final List<String> lines;
+
+  /// Single glyphs measured, by name: the element and the index of the
+  /// glyph in its text content.
+  final Map<String, (String, int)> glyphs;
+}
+
+const List<_FloatCaseSpec> _floatCases = <_FloatCaseSpec>[
+  _FloatCaseSpec(
+    name: 'a_paragraph_then_blocks',
+    markdown:
+        '<img align="left" width="100" height="120" src="a.png">First '
+        'paragraph text that is short.\n\nSecond paragraph.\n\n'
+        '- List item one\n\n> Quote text\n\n```\ncode\n```\n\nAfter.\n',
+    html:
+        '<p dir="auto" {id:host}>{img:float,left,100,120}First paragraph '
+        'text that is short.</p>\n'
+        '<p dir="auto" {id:second}>Second paragraph.</p>\n'
+        '<ul dir="auto" {id:list}>\n<li {id:item}>List item one</li>\n</ul>\n'
+        '<blockquote {id:quote}>\n<p dir="auto" {id:quoteText}>Quote text</p>\n'
+        '</blockquote>\n'
+        '<div class="snippet-clipboard-content notranslate position-relative '
+        'overflow-auto"><pre class="notranslate" {id:code}><code {id:codeText}>'
+        'code\n</code></pre></div>\n'
+        '<p dir="auto" {id:after}>After.</p>',
+    images: <String>['float'],
+    boxes: <String>['host', 'list', 'quote', 'code'],
+    lines: <String>['host', 'second', 'item', 'quoteText', 'codeText', 'after'],
+  ),
+  _FloatCaseSpec(
+    name: 'b_boxes_after_float',
+    markdown:
+        '<img align="left" width="100" height="120" src="a.png">Text.\n\n'
+        '| H |\n| --- |\n| cell one two three |\n\n---\n\n## Heading\n\n'
+        'After heading.\n',
+    html:
+        '<p dir="auto" {id:host}>{img:float,left,100,120}Text.</p>\n'
+        '<markdown-accessiblity-table><table {id:table}>\n<thead>\n<tr>\n'
+        '<th>H</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n'
+        '<td {id:cell}>cell one two three</td>\n</tr>\n</tbody>\n</table>'
+        '</markdown-accessiblity-table>\n'
+        '<hr {id:rule}>\n'
+        '<div class="markdown-heading" dir="auto"><h2 class="heading-element" '
+        '{id:heading}>Heading</h2></div>\n'
+        '<p dir="auto" {id:after}>After heading.</p>',
+    images: <String>['float'],
+    boxes: <String>['table', 'rule', 'heading'],
+    lines: <String>['host', 'cell', 'heading', 'after'],
+  ),
+  _FloatCaseSpec(
+    name: 'c_float_wider_than_column',
+    markdown:
+        '<img align="right" width="400" height="60" src="a.png">Narrow text '
+        'here.\n\nNext.\n',
+    html:
+        '<p dir="auto" {id:host}>{img:float,right,400,60}Narrow text here.'
+        '</p>\n<p dir="auto" {id:next}>Next.</p>',
+    columnWidth: 300,
+    images: <String>['float'],
+    lines: <String>['host', 'next'],
+  ),
+  _FloatCaseSpec(
+    name: 'd_rtl_paragraph_left_float',
+    markdown:
+        '<img align="left" width="100" height="40" src="a.png">של'
+        'ום עולם\n',
+    html:
+        '<p dir="auto" {id:host}>{img:float,left,100,40}שלו'
+        'ם עולם</p>',
+    images: <String>['float'],
+    boxes: <String>['host'],
+    lines: <String>['host'],
+  ),
+  _FloatCaseSpec(
+    name: 'd_mid_line_anchor',
+    markdown:
+        'xxxx xxxx xxxx xxxx xxxx xxxx xxx <img align="right" width="100" '
+        'height="40" src="a.png"> yyy yyy yyy yyy yyy yyy yyy yyy yyy yyy '
+        'yyy yyy yyy yyy yyy yyy\n',
+    html:
+        '<p dir="auto" {id:host}>xxxx xxxx xxxx xxxx xxxx xxxx xxx '
+        '{img:float,right,100,40} yyy yyy yyy yyy yyy yyy yyy yyy yyy yyy '
+        'yyy yyy yyy yyy yyy yyy</p>',
+    images: <String>['float'],
+    lines: <String>['host'],
+  ),
+  _FloatCaseSpec(
+    name: 'e_tight_item_start',
+    markdown:
+        '- <img align="left" width="100" height="120" src="a.png">Item A\n'
+        '- Item B\n\nAfter list.\n',
+    html:
+        '<ul dir="auto">\n<li {id:itemA}>{img:float,left,100,120}Item A</li>\n'
+        '<li {id:itemB}>Item B</li>\n</ul>\n'
+        '<p dir="auto" {id:after}>After list.</p>',
+    images: <String>['float'],
+    boxes: <String>['itemA', 'itemB'],
+    lines: <String>['itemA', 'itemB', 'after'],
+  ),
+  _FloatCaseSpec(
+    name: 'g_three_floats',
+    markdown:
+        '<img align="left" width="100" height="40" src="a.png">'
+        '<img align="left" width="100" height="60" src="b.png">'
+        '<img align="right" width="100" height="80" src="c.png">Three '
+        'floats.\n',
+    html:
+        '<p dir="auto" {id:host}>{img:first,left,100,40}'
+        '{img:second,left,100,60}{img:third,right,100,80}Three floats.</p>',
+    images: <String>['first', 'second', 'third'],
+    lines: <String>['host'],
+  ),
+  _FloatCaseSpec(
+    name: 'h_root_float_block',
+    markdown:
+        '<img align="right" width="100" height="120" src="a.png">\n\n'
+        'Text beside the root float that is long enough to wrap onto more '
+        'than one line here.\n',
+    html:
+        '<p dir="auto" {id:root}><a target="_blank" rel="noopener noreferrer" '
+        'href="a.png">{img:float,right,100,120}</a></p>\n'
+        '<p dir="auto" {id:text}>Text beside the root float that is long '
+        'enough to wrap onto more than one line here.</p>',
+    images: <String>['float'],
+    boxes: <String>['root', 'text'],
+    lines: <String>['text'],
+  ),
+  _FloatCaseSpec(
+    name: 'heading_beside_float',
+    markdown:
+        '<img align="left" width="100" height="120" src="a.png">Intro.\n\n'
+        '## Heading\n\nAfter.\n',
+    html:
+        '<p dir="auto" {id:host}>{img:float,left,100,120}Intro.</p>\n'
+        '<div class="markdown-heading" dir="auto"><h2 class="heading-element" '
+        '{id:heading}>Heading</h2></div>\n'
+        '<p dir="auto" {id:after}>After.</p>',
+    images: <String>['float'],
+    boxes: <String>['heading'],
+    lines: <String>['host', 'heading', 'after'],
+  ),
+  _FloatCaseSpec(
+    name: 'heading_holds_float',
+    markdown:
+        '## <img align="right" width="100" height="40" src="a.png">Heading '
+        'text\n\nAfter.\n',
+    html:
+        '<div class="markdown-heading" dir="auto"><h2 class="heading-element" '
+        '{id:heading}>{img:float,right,100,40}Heading text</h2></div>\n'
+        '<p dir="auto" {id:after}>After.</p>',
+    images: <String>['float'],
+    boxes: <String>['heading'],
+    lines: <String>['heading', 'after'],
+  ),
+  _FloatCaseSpec(
+    name: 'list_beside_float',
+    markdown:
+        '<img align="left" width="100" height="120" src="a.png">Intro.\n\n'
+        '- one\n- two\n',
+    html:
+        '<p dir="auto" {id:host}>{img:float,left,100,120}Intro.</p>\n'
+        '<ul dir="auto">\n<li {id:one}>one</li>\n<li {id:two}>two</li>\n</ul>',
+    images: <String>['float'],
+    boxes: <String>['one', 'two'],
+    lines: <String>['host', 'one', 'two'],
+  ),
+  _FloatCaseSpec(
+    name: 'tall_alert_beside_short_float',
+    markdown:
+        '<img align="left" width="100" height="40" src="a.png">Before.\n\n'
+        '> [!NOTE]\n> Alert body text long enough to wrap onto several lines '
+        'beside and below the float here.\n',
+    html:
+        '<p dir="auto" {id:host}>{img:float,left,100,40}Before.</p>\n'
+        '<div class="markdown-alert markdown-alert-note" dir="auto" '
+        '{id:alert}><p class="markdown-alert-title" dir="auto" {id:title}>'
+        '<svg class="octicon octicon-info mr-2" viewBox="0 0 16 16" '
+        'version="1.1" width="16" height="16" aria-hidden="true"></svg>Note'
+        '</p><p dir="auto" {id:body}>Alert body text long enough to wrap onto '
+        'several lines beside and below the float here.</p>\n</div>',
+    images: <String>['float'],
+    boxes: <String>['alert'],
+    lines: <String>['host', 'title', 'body'],
+  ),
+  _FloatCaseSpec(
+    name: 'float_in_open_details',
+    markdown:
+        '<details open>\n<summary>Summary</summary>\n\n'
+        '<img align="left" width="100" height="120" src="a.png">Inside.\n\n'
+        '</details>\n\nAfter details text that wraps beside the float.\n',
+    html:
+        '<details open="" {id:details}>\n<summary {id:summary}>Summary'
+        '</summary>\n<p dir="auto" {id:inside}>{img:float,left,100,120}'
+        'Inside.</p>\n</details>\n'
+        '<p dir="auto" {id:after}>After details text that wraps beside the '
+        'float.</p>',
+    images: <String>['float'],
+    boxes: <String>['details'],
+    lines: <String>['inside', 'after'],
+  ),
+  _FloatCaseSpec(
+    name: 'quote_one_paragraph_after_float',
+    markdown:
+        '<img align="left" width="100" height="120" src="a.png">Before.\n\n'
+        '> Quote text long enough to wrap beside and then below the float '
+        'here ok.\n',
+    html:
+        '<p dir="auto" {id:host}>{img:float,left,100,120}Before.</p>\n'
+        '<blockquote {id:quote}>\n<p dir="auto" {id:text}>Quote text long '
+        'enough to wrap beside and then below the float here ok.</p>\n'
+        '</blockquote>',
+    images: <String>['float'],
+    boxes: <String>['quote'],
+    lines: <String>['host', 'text'],
+  ),
+  _FloatCaseSpec(
+    name: 'quote_two_paragraphs_after_float',
+    markdown:
+        '<img align="left" width="100" height="120" src="a.png">Before.\n\n'
+        '> First quote paragraph.\n>\n> Second quote paragraph that wraps '
+        'below the float.\n',
+    html:
+        '<p dir="auto" {id:host}>{img:float,left,100,120}Before.</p>\n'
+        '<blockquote {id:quote}>\n<p dir="auto" {id:first}>First quote '
+        'paragraph.</p>\n<p dir="auto" {id:second}>Second quote paragraph '
+        'that wraps below the float.</p>\n</blockquote>',
+    images: <String>['float'],
+    boxes: <String>['quote'],
+    lines: <String>['host', 'first', 'second'],
+  ),
+  _FloatCaseSpec(
+    name: 'definition_list_after_float',
+    markdown:
+        '<img align="left" width="100" height="120" src="a.png">Before.\n\n'
+        '<dl>\n<dt>Term</dt>\n<dd>Definition text.</dd>\n</dl>\n',
+    html:
+        '<p dir="auto" {id:host}>{img:float,left,100,120}Before.</p>\n'
+        '<dl>\n<dt {id:term}>Term</dt>\n<dd {id:definition}>Definition text.'
+        '</dd>\n</dl>',
+    images: <String>['float'],
+    boxes: <String>['term', 'definition'],
+    lines: <String>['host', 'term', 'definition'],
+  ),
+  _FloatCaseSpec(
+    name: 'footnote_definition_float',
+    markdown:
+        'Ref[^1]\n\n[^1]: <img align="left" width="40" height="40" '
+        'src="a.png">\n',
+    html:
+        '<p dir="auto">Ref<sup><a href="#user-content-fn-1" '
+        'id="user-content-fnref-1" data-footnote-ref="">1</a></sup></p>\n'
+        '<section data-footnotes="" class="footnotes" {id:section}>'
+        '<ol dir="auto">\n<li id="user-content-fn-1">\n'
+        '<p dir="auto" {id:note}>{img:float,left,40,40} <a '
+        'href="#user-content-fnref-1" data-footnote-backref="" '
+        'class="data-footnote-backref" {id:backLink}>↩</a></p>\n</li>\n'
+        '</ol>\n</section>',
+    images: <String>['float'],
+    boxes: <String>['section', 'note', 'backLink'],
+  ),
+  _FloatCaseSpec(
+    name: 'aligned_block_after_float',
+    markdown:
+        '<img align="left" width="100" height="120" src="a.png">Before.\n\n'
+        '<div align="center">\n\nCentered text.\n\n</div>\n',
+    html:
+        '<p dir="auto" {id:host}>{img:float,left,100,120}Before.</p>\n'
+        '<div align="center" dir="auto" {id:block}>\n<p dir="auto" '
+        '{id:text}>Centered text.</p>\n</div>',
+    images: <String>['float'],
+    boxes: <String>['block'],
+    lines: <String>['host', 'text'],
+  ),
+  _FloatCaseSpec(
+    name: 'code_tabs_beside_float',
+    markdown:
+        '<img align="left" width="100" height="40" src="a.png">`a\tb` and '
+        '`abcdefghi\tz`\n',
+    html:
+        '<p dir="auto" {id:host}>{img:float,left,100,40}<code {id:short}>a\tb'
+        '</code> and <code {id:long}>abcdefghi\tz</code></p>',
+    images: <String>['float'],
+    boxes: <String>['short', 'long'],
+    lines: <String>['host'],
+    glyphs: <String, (String, int)>{
+      'shortA': ('short', 0),
+      'shortB': ('short', 2),
+      'longA': ('long', 0),
+      'longZ': ('long', 10),
+    },
+  ),
+];
+
+/// The github-markdown-css 5.8.1 rules the float cases read, verbatim: the
+/// size variables they use, the floated image's padding, and the margins and
+/// paddings of the blocks beside and after a float. The fixture records the
+/// SHA-256 of this text, so a change to it shows in the fixture.
+const String _floatStylesheetRules = '''
+.markdown-body {
+  --base-size-16: 1rem;
+  --base-size-24: 1.5rem;
+  --base-size-4: 0.25rem;
+  --base-size-40: 2.5rem;
+  --base-size-8: 0.5rem;
+}
+
+.markdown-body {
+  margin: 0;
+  font-size: 16px;
+  line-height: 1.5;
+  word-wrap: break-word;
+}
+
+.markdown-body details,
+.markdown-body figcaption,
+.markdown-body figure {
+  display: block;
+}
+
+.markdown-body summary {
+  display: list-item;
+}
+
+.markdown-body img {
+  border-style: none;
+  max-width: 100%;
+  box-sizing: content-box;
+}
+
+.markdown-body hr {
+  box-sizing: content-box;
+  overflow: hidden;
+  background: rgba(0,0,0,0);
+  border-bottom: 1px solid var(--borderColor-muted);
+  height: .25em;
+  padding: 0;
+  margin: var(--base-size-24) 0;
+  background-color: var(--borderColor-default);
+  border: 0;
+}
+
+.markdown-body hr::before {
+  display: table;
+  content: "";
+}
+
+.markdown-body hr::after {
+  display: table;
+  clear: both;
+  content: "";
+}
+
+.markdown-body table {
+  border-spacing: 0;
+  border-collapse: collapse;
+  display: block;
+  width: max-content;
+  max-width: 100%;
+  overflow: auto;
+  font-variant: tabular-nums;
+}
+
+.markdown-body td,
+.markdown-body th {
+  padding: 0;
+}
+
+.markdown-body h1,
+.markdown-body h2,
+.markdown-body h3,
+.markdown-body h4,
+.markdown-body h5,
+.markdown-body h6 {
+  margin-top: var(--base-size-24);
+  margin-bottom: var(--base-size-16);
+  font-weight: var(--base-text-weight-semibold, 600);
+  line-height: 1.25;
+}
+
+.markdown-body h2 {
+  font-weight: var(--base-text-weight-semibold, 600);
+  padding-bottom: .3em;
+  font-size: 1.5em;
+  border-bottom: 1px solid var(--borderColor-muted);
+}
+
+.markdown-body p {
+  margin-top: 0;
+  margin-bottom: 10px;
+}
+
+.markdown-body blockquote {
+  margin: 0;
+  padding: 0 1em;
+  color: var(--fgColor-muted);
+  border-left: .25em solid var(--borderColor-default);
+}
+
+.markdown-body ul,
+.markdown-body ol {
+  margin-top: 0;
+  margin-bottom: 0;
+  padding-left: 2em;
+}
+
+.markdown-body .octicon {
+  display: inline-block;
+  overflow: visible !important;
+  vertical-align: text-bottom;
+  fill: currentColor;
+}
+
+.markdown-body .mr-2 {
+  margin-right: var(--base-size-8, 8px) !important;
+}
+
+.markdown-body::before {
+  display: table;
+  content: "";
+}
+
+.markdown-body::after {
+  display: table;
+  clear: both;
+  content: "";
+}
+
+.markdown-body>*:first-child {
+  margin-top: 0 !important;
+}
+
+.markdown-body>*:last-child {
+  margin-bottom: 0 !important;
+}
+
+.markdown-body p,
+.markdown-body blockquote,
+.markdown-body ul,
+.markdown-body ol,
+.markdown-body dl,
+.markdown-body table,
+.markdown-body pre,
+.markdown-body details {
+  margin-top: 0;
+  margin-bottom: var(--base-size-16);
+}
+
+.markdown-body blockquote>:first-child {
+  margin-top: 0;
+}
+
+.markdown-body blockquote>:last-child {
+  margin-bottom: 0;
+}
+
+.markdown-body ul ul,
+.markdown-body ul ol,
+.markdown-body ol ol,
+.markdown-body ol ul {
+  margin-top: 0;
+  margin-bottom: 0;
+}
+
+.markdown-body li>p {
+  margin-top: var(--base-size-16);
+}
+
+.markdown-body li+li {
+  margin-top: .25em;
+}
+
+.markdown-body dl {
+  padding: 0;
+}
+
+.markdown-body dl dt {
+  padding: 0;
+  margin-top: var(--base-size-16);
+  font-size: 1em;
+  font-style: italic;
+  font-weight: var(--base-text-weight-semibold, 600);
+}
+
+.markdown-body dl dd {
+  padding: 0 var(--base-size-16);
+  margin-bottom: var(--base-size-16);
+}
+
+.markdown-body table th {
+  font-weight: var(--base-text-weight-semibold, 600);
+}
+
+.markdown-body table th,
+.markdown-body table td {
+  padding: 6px 13px;
+  border: 1px solid var(--borderColor-default);
+}
+
+.markdown-body table td>:last-child {
+  margin-bottom: 0;
+}
+
+.markdown-body img[align=right] {
+  padding-left: 20px;
+}
+
+.markdown-body img[align=left] {
+  padding-right: 20px;
+}
+
+.markdown-body code,
+.markdown-body tt {
+  padding: .2em .4em;
+  margin: 0;
+  font-size: 85%;
+  white-space: break-spaces;
+  background-color: var(--bgColor-neutral-muted);
+  border-radius: 6px;
+}
+
+.markdown-body pre code {
+  font-size: 100%;
+}
+
+.markdown-body pre>code {
+  padding: 0;
+  margin: 0;
+  word-break: normal;
+  white-space: pre;
+  background: rgba(0,0,0,0);
+  border: 0;
+}
+
+.markdown-body .highlight pre,
+.markdown-body pre {
+  padding: var(--base-size-16);
+  overflow: auto;
+  font-size: 85%;
+  line-height: 1.45;
+  color: var(--fgColor-default);
+  background-color: var(--bgColor-muted);
+  border-radius: 6px;
+}
+
+.markdown-body pre code,
+.markdown-body pre tt {
+  display: inline;
+  padding: 0;
+  margin: 0;
+  overflow: visible;
+  line-height: inherit;
+  word-wrap: normal;
+  background-color: rgba(0,0,0,0);
+  border: 0;
+}
+
+.markdown-body .footnotes {
+  font-size: 12px;
+  color: var(--fgColor-muted);
+  border-top: 1px solid var(--borderColor-default);
+}
+
+.markdown-body .footnotes ol {
+  padding-left: var(--base-size-16);
+}
+
+.markdown-body .footnotes li {
+  position: relative;
+}
+
+.markdown-body .markdown-alert {
+  padding: var(--base-size-8) var(--base-size-16);
+  margin-bottom: var(--base-size-16);
+  color: inherit;
+  border-left: .25em solid var(--borderColor-default);
+}
+
+.markdown-body .markdown-alert>:first-child {
+  margin-top: 0;
+}
+
+.markdown-body .markdown-alert>:last-child {
+  margin-bottom: 0;
+}
+
+.markdown-body .markdown-alert .markdown-alert-title {
+  display: flex;
+  font-weight: var(--base-text-weight-medium, 500);
+  align-items: center;
+  line-height: 1;
+}
+''';
+
+/// The body text size and column width of the float cases; a test renders
+/// the same Markdown with these values and the stylesheet's line height.
+const double _floatBodyFontSize = 16.0;
+const double _floatLineHeight = 1.5;
+const double _floatColumnWidth = 600.0;
+
+String _floatCaseHtml(int caseIndex, _FloatCaseSpec spec) => spec.html
+    .replaceAllMapped(
+      RegExp(r'\{img:(\w+),(\w+),(\d+),(\d+)\}'),
+      (Match m) =>
+          '<img id="c$caseIndex-${m[1]}" src="$_oneByOnePngDataUri" '
+          'align="${m[2]}" width="${m[3]}" height="${m[4]}" '
+          'style="max-width: 100%;">',
+    )
+    .replaceAllMapped(
+      RegExp(r'\{id:(\w+)\}'),
+      (Match m) => 'id="c$caseIndex-${m[1]}"',
+    );
+
+String _buildFloatProbeHtml(String ahemBase64) {
+  final StringBuffer body = StringBuffer();
+  body.writeln('<p id="ahem-check"><span id="ahem-span">xxxxx</span></p>');
+  for (int i = 0; i < _floatCases.length; i++) {
+    final _FloatCaseSpec spec = _floatCases[i];
+    body
+      ..writeln(
+        '<article class="markdown-body" id="doc-$i" '
+        'style="width: ${spec.columnWidth}px">',
+      )
+      ..writeln(_floatCaseHtml(i, spec))
+      ..writeln('</article>');
+  }
+  final String casesJson = jsonEncode(<Object?>[
+    for (final _FloatCaseSpec spec in _floatCases)
+      <String, Object?>{
+        'images': spec.images,
+        'boxes': spec.boxes,
+        'lines': spec.lines,
+        'glyphs': <String, Object?>{
+          for (final MapEntry<String, (String, int)> e in spec.glyphs.entries)
+            e.key: <Object?>[e.value.$1, e.value.$2],
+        },
+      },
+  ]);
+
+  return '''<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+@font-face {
+  font-family: 'Ahem';
+  src: url('data:font/ttf;base64,$ahemBase64') format('truetype');
+  font-weight: 400;
+  font-style: normal;
+}
+html {
+  font-size: ${_floatBodyFontSize}px;
+}
+html, body {
+  margin: 0;
+  padding: 0;
+}
+#ahem-check {
+  margin: 0;
+  font-family: 'Ahem';
+  font-size: 20px;
+  line-height: 1;
+  white-space: nowrap;
+}
+.markdown-body, .markdown-body code, .markdown-body pre {
+  font-family: 'Ahem';
+}
+.markdown-body {
+  padding: 0;
+  margin: 0 0 40px !important;
+}
+$_floatStylesheetRules</style>
+</head>
+<body>
+$body
+<script id="out" type="application/json"></script>
+<script>
+window.addEventListener('load', function () {
+  var specs = $casesJson;
+  var ahemWidth = document.getElementById('ahem-span').getBoundingClientRect().width;
+  var cases = [];
+  for (var i = 0; i < specs.length; i++) {
+    var doc = document.getElementById('doc-' + i).getBoundingClientRect();
+    var rel = function (r) {
+      return [r.left - doc.left, r.top - doc.top, r.width, r.height];
+    };
+    var el = function (name) {
+      return document.getElementById('c' + i + '-' + name);
+    };
+    var images = {};
+    specs[i].images.forEach(function (name) {
+      var img = el(name);
+      var r = img.getBoundingClientRect();
+      var s = getComputedStyle(img);
+      var pl = parseFloat(s.paddingLeft), pr = parseFloat(s.paddingRight);
+      images[name] = [r.left + pl - doc.left, r.top - doc.top,
+        r.width - pl - pr, r.height];
+    });
+    var boxes = {};
+    specs[i].boxes.forEach(function (name) {
+      boxes[name] = rel(el(name).getBoundingClientRect());
+    });
+    var lines = {};
+    specs[i].lines.forEach(function (name) {
+      var walker = document.createTreeWalker(el(name), NodeFilter.SHOW_TEXT);
+      var byTop = {};
+      var tops = [];
+      var node;
+      while ((node = walker.nextNode())) {
+        for (var k = 0; k < node.data.length; k++) {
+          if (/\\s/.test(node.data[k])) continue;
+          var range = document.createRange();
+          range.setStart(node, k);
+          range.setEnd(node, k + 1);
+          var g = range.getBoundingClientRect();
+          if (g.width === 0) continue;
+          var top = Math.round((g.top - doc.top) * 100) / 100;
+          var line = byTop[top];
+          if (!line) {
+            line = byTop[top] = [g.left - doc.left, top, g.right - doc.left];
+            tops.push(top);
+          } else {
+            line[0] = Math.min(line[0], g.left - doc.left);
+            line[2] = Math.max(line[2], g.right - doc.left);
+          }
+        }
+      }
+      tops.sort(function (a, b) { return a - b; });
+      lines[name] = tops.map(function (t) { return byTop[t]; });
+    });
+    var glyphs = {};
+    Object.keys(specs[i].glyphs).forEach(function (name) {
+      var target = specs[i].glyphs[name];
+      var walker = document.createTreeWalker(el(target[0]), NodeFilter.SHOW_TEXT);
+      var index = target[1];
+      var node;
+      while ((node = walker.nextNode())) {
+        if (index < node.data.length) {
+          var range = document.createRange();
+          range.setStart(node, index);
+          range.setEnd(node, index + 1);
+          glyphs[name] = rel(range.getBoundingClientRect());
+          break;
+        }
+        index -= node.data.length;
+      }
+    });
+    cases.push({images: images, boxes: boxes, lines: lines, glyphs: glyphs});
+  }
+  document.getElementById('out').textContent = JSON.stringify({
+    ahemCheckWidth: ahemWidth,
+    cases: cases
+  });
+});
+</script>
+</body>
+</html>
+''';
+}
+
+Map<String, Object?> _floatDocument(
+  Map<String, Object?> raw,
+  String chromeVersion,
+) {
+  final List<Object?> rawCases = raw['cases']! as List<Object?>;
+  Map<String, Object?> rects(Object? measured) => <String, Object?>{
+    for (final MapEntry<String, Object?> e
+        in (measured! as Map<String, Object?>).entries)
+      e.key: _roundedRect(e.value),
+  };
+  return <String, Object?>{
+    'fontFamily': 'Ahem',
+    'bodyFontSizePx': _floatBodyFontSize,
+    'lineHeight': _floatLineHeight,
+    'stylesheet': 'github-markdown-css 5.8.1',
+    'stylesheetRulesSha256': sha256Utf8(_floatStylesheetRules),
+    'chromeVersion': chromeVersion,
+    'cases': <Map<String, Object?>>[
+      for (int i = 0; i < _floatCases.length; i++)
+        () {
+          final Map<String, Object?> measured =
+              rawCases[i]! as Map<String, Object?>;
+          return <String, Object?>{
+            'name': _floatCases[i].name,
+            'markdown': _floatCases[i].markdown,
+            'columnWidthPx': _floatCases[i].columnWidth,
+            'images': rects(measured['images']),
+            'boxes': rects(measured['boxes']),
+            'lines': <String, Object?>{
+              for (final MapEntry<String, Object?> e
+                  in (measured['lines']! as Map<String, Object?>).entries)
+                e.key: <Object?>[
+                  for (final Object? line in e.value! as List<Object?>)
+                    _roundedRect(line),
+                ],
+            },
+            'glyphs': rects(measured['glyphs']),
+          };
+        }(),
     ],
   };
 }

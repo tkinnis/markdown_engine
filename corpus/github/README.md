@@ -44,8 +44,10 @@ Where GitHub's HTML leaves the geometry to the browser, the Flutter tests compar
 
 - `inline-image-valign`, the default set, writes `inline_image_valign_chrome.json`: an inline image's place on the line for each `align` value, under the tool's own minimal stylesheet, so it records no stylesheet checksum.
 - `footnote-inline-block` writes `footnote_inline_block_chrome.json`: bullet lists inside footnotes in GitHub's footnote markup (a nested and an adjacent list with the back-link, a two-item list, a list inside a quote, and an item wider than the column). The page carries inline the github-markdown-css 5.8.1 rules these cases read, and the fixture records the stylesheet's name and the SHA-256 of that rule text (`stylesheetRulesSha256`), so a change to the rules shows in the fixture.
+- `float-layout` writes `float_layout_chrome.json`: floated images (`img align="left|right"`) in GitHub's markup and the blocks beside and after them (a paragraph followed by a paragraph, list, quote and code block; a table, rule, heading and paragraph after a float; a float wider than a 300-px column; a right-to-left paragraph beside a left float; a mid-line anchor that does not fit beside its line; a float at a tight list item's start; three floats in one paragraph; GitHub's root image block; headings, list items, a tall alert, an open `details`, one- and two-paragraph quotes, a definition list, a footnote definition and an aligned block beside a float; inline-code tabs on a line a float narrows). Each case records the floats' image rectangles, each measured element's line boxes (leftmost glyph x, glyph top, rightmost glyph right), the boxes of the blocks beside the floats and single glyphs. The page carries inline the github-markdown-css 5.8.1 rules these cases read, and the fixture records the stylesheet's name and the SHA-256 of that rule text (`stylesheetRulesSha256`).
 
 ```bash
 dart run tool/capture_chrome_layout.dart --check
 dart run tool/capture_chrome_layout.dart --set=footnote-inline-block --check
+dart run tool/capture_chrome_layout.dart --set=float-layout --check
 ```

@@ -51,6 +51,8 @@ import 'package:flutter/services.dart'
         PointerExitEventListener,
         SystemMouseCursors;
 import 'package:flutter/widgets.dart';
+// ignore: implementation_imports
+import 'package:markdown_engine/src/float_hosts.dart' show MarkdownFloatSide;
 
 import 'code_tab_stops.dart'
     show
@@ -65,11 +67,18 @@ import 'code_tab_stops.dart'
         layoutCodeTabStopsText,
         layoutInlineCodeTabs;
 import 'find_highlight.dart';
+import 'float_flow.dart'
+    show
+        FloatExclusion,
+        FloatExclusions,
+        MarkdownFlowBox,
+        MarkdownFlowConstraints;
 import 'forwarding_canvas.dart' show ForwardingCanvas;
 import 'inline_controls.dart'
     show
         InlineControlFocusState,
         InlineRunControl,
+        InlineRunGeometrySource,
         InlineRunHitSource,
         InlineRunTables,
         InlineSemanticsNodes,
@@ -100,6 +109,9 @@ import 'shifted_runs.dart'
 import 'table_span_layout.dart' show RenderMarkdownTableUnit;
 import 'text_layout.dart'
     show
+        BandedTextInput,
+        BandedTextLayout,
+        FlowFloat,
         MarkdownMirroredText,
         MarkdownTextLayout,
         ParagraphLayoutInputs,
@@ -117,7 +129,8 @@ import 'text_layout.dart'
         paragraphLayoutMaxWidth,
         permutePlaceholderDimensions,
         placeholderDimensionsEqual,
-        rtlBoxesMatchPermutation;
+        rtlBoxesMatchPermutation,
+        TextBand;
 import 'text_metrics.dart' show FontVerticalMetrics;
 import 'theme.dart';
 
@@ -2716,6 +2729,1376 @@ final class _SafeRenderParagraph extends RenderParagraph
   }
 }
 
+/// A floated image in a text run: the placeholder of an image whose `align`
+/// names a side (`left` or `right`), which a [MarkdownFlowText] lays out out
+/// of the line, against that side, with the run's lines beside it.
+///
+/// Anywhere else it is an inline widget on the baseline.
+final class FloatSpan extends WidgetSpan {
+  /// Creates the placeholder of a floated [child] on [side].
+  const FloatSpan({required this.side, required super.child, super.style})
+    : super(
+        alignment: ui.PlaceholderAlignment.baseline,
+        baseline: TextBaseline.alphabetic,
+      );
+
+  /// The edge of the containing block the image sits against, the same in
+  /// either text direction.
+  final MarkdownFloatSide side;
+
+  @override
+  bool operator ==(Object other) =>
+      other is FloatSpan && other.side == side && super == other;
+
+  @override
+  int get hashCode => Object.hash(super.hashCode, side);
+}
+
+int _debugFlowTextInstances = 0;
+
+/// The number of [RenderMarkdownFlowText]s created in assert-enabled builds
+/// since the last [debugResetFlowTextInstances].
+@visibleForTesting
+int get debugFlowTextInstances => _debugFlowTextInstances;
+
+/// Resets [debugFlowTextInstances] to `0`.
+@visibleForTesting
+void debugResetFlowTextInstances() {
+  _debugFlowTextInstances = 0;
+}
+
+/// A text run that holds a floated image ([FloatSpan]): its lines are laid
+/// out in bands beside the floats ([RenderMarkdownFlowText]).
+///
+/// Its children are the run's inline widgets and its floated images, in
+/// text order, built from the same span tree and [InlineRunTables] a
+/// [MarkdownRichText] would be given.
+final class MarkdownFlowText extends MultiChildRenderObjectWidget {
+  /// Creates the flow text of [span].
+  MarkdownFlowText({
+    super.key,
+    required this.span,
+    required this.tables,
+    required this.textDirection,
+    this.textAlign = TextAlign.start,
+    this.textScaler = TextScaler.noScaling,
+    this.locale,
+    this.chrome = FastTextChrome.none,
+    this.floatGap = 20.0,
+    this.selectionColor,
+    this.focusedControlId,
+    this.focusState,
+    this.focusBorderColor = const Color(0xFF000000),
+    this.focusBorderWidth = 0.0,
+    this.focusBorderRadius = 4.0,
+  }) : super(children: WidgetSpan.extractFromInlineSpan(span, textScaler));
+
+  /// The run's span tree; each floated image is a [FloatSpan].
+  final InlineSpan span;
+
+  /// The run's tables.
+  final InlineRunTables tables;
+
+  /// The run's direction.
+  final TextDirection textDirection;
+
+  /// How the lines align.
+  final TextAlign textAlign;
+
+  /// The text scaler.
+  final TextScaler textScaler;
+
+  /// The locale that selects region-specific glyphs.
+  final Locale? locale;
+
+  /// What the leaf draws around its text.
+  final FastTextChrome chrome;
+
+  /// The gap a float leaves on its text side
+  /// (`MarkdownBlockMetrics.floatGap`).
+  final double floatGap;
+
+  /// The colour of the selection.
+  final Color? selectionColor;
+
+  /// The focused control's ID, for its focus ring and semantics.
+  final ValueListenable<String?>? focusedControlId;
+
+  /// The focus state of the run's controls.
+  final InlineControlFocusState? focusState;
+
+  /// The focus ring's colour.
+  final Color focusBorderColor;
+
+  /// The focus ring's width.
+  final double focusBorderWidth;
+
+  /// The focus ring's corner radius.
+  final double focusBorderRadius;
+
+  @override
+  RenderMarkdownFlowText createRenderObject(BuildContext context) =>
+      RenderMarkdownFlowText(
+        span: span,
+        tables: tables,
+        textDirection: textDirection,
+        textAlign: textAlign,
+        textScaler: textScaler,
+        locale: locale,
+        chrome: chrome,
+        floatGap: floatGap,
+        selectionColor: selectionColor,
+        focusedControlId: focusedControlId,
+        focusState: focusState,
+        focusBorderColor: focusBorderColor,
+        focusBorderWidth: focusBorderWidth,
+        focusBorderRadius: focusBorderRadius,
+      );
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    RenderMarkdownFlowText renderObject,
+  ) {
+    renderObject
+      ..tables = tables
+      ..span = span
+      ..textDirection = textDirection
+      ..textAlign = textAlign
+      ..textScaler = textScaler
+      ..locale = locale
+      ..chrome = chrome
+      ..floatGap = floatGap
+      ..selectionColor = selectionColor
+      ..focusedControlId = focusedControlId
+      ..focusState = focusState
+      ..focusBorderColor = focusBorderColor
+      ..focusBorderWidth = focusBorderWidth
+      ..focusBorderRadius = focusBorderRadius;
+  }
+}
+
+/// The render object of [MarkdownFlowText]: a text run laid out in bands
+/// beside its floated images and the floats its constraints carry
+/// ([MarkdownFlowConstraints]), through a [BandedTextLayout].
+///
+/// **Children.** Every child is laid out at the content width: an inline
+/// widget as a placeholder of the text, and a floated image as a float whose
+/// image is at most that wide. A float is drawn at its image rectangle, out
+/// of the lines; the lines and the floats placed before the run take the
+/// room beside it.
+///
+/// **Size.** The content box's height is the text's (none for a run whose
+/// only drawn content is floats), and [chrome] adds its paddings and rule;
+/// a float may reach below the box, and [placedFloats] carries it on.
+///
+/// **Paint.** Each band paints its painter through the shifted-run passes:
+/// pass 1 cut to the band's span of the paragraph, pass 2 to the shifted
+/// regions of the band's own lines, so a raised or lowered glyph on a band's
+/// first or last line is drawn whole. The find passes wrap each band's call,
+/// the selected variant drawn from the band's copy.
+///
+/// **Leaf.** Every offset the leaf contract takes or gives is a content
+/// offset, converted to the layout's offsets inside the leaf.
+final class RenderMarkdownFlowText extends RenderBox
+    with
+        ContainerRenderObjectMixin<RenderBox, TextParentData>,
+        RenderInlineChildrenContainerDefaults
+    implements
+        MarkdownTextLeaf,
+        MarkdownFillSource,
+        MarkdownFlowBox,
+        MarkdownLastBaselineBox,
+        InlineRunHitSource,
+        InlineRunGeometrySource {
+  /// Creates the render object of a run's flow text.
+  RenderMarkdownFlowText({
+    required this._span,
+    required this._tables,
+    required this._textDirection,
+    this._textAlign = TextAlign.start,
+    this._textScaler = TextScaler.noScaling,
+    this._locale,
+    this._chrome = FastTextChrome.none,
+    this._floatGap = 20.0,
+    this._selectionColor,
+    this._focusedControlId,
+    this._focusState,
+    this._focusBorderColor = const Color(0xFF000000),
+    this._focusBorderWidth = 0.0,
+    this._focusBorderRadius = 4.0,
+  }) {
+    assert(() {
+      _debugFlowTextInstances++;
+      return true;
+    }());
+    _readPlaceholders();
+  }
+
+  final BandedTextLayout _layout = BandedTextLayout();
+  int _layoutVersion = 0;
+
+  /// The span the layout paints: [_span], or its find highlight.
+  InlineSpan _span;
+
+  /// The span the run was given, while a find highlight is painted over it.
+  InlineSpan? _highlightBase;
+  ({List<(int, int)> ranges, int currentIndex, MarkdownFindPaint paint})?
+  _highlightRequest;
+  List<(int, int, Color)>? _findParts;
+  MarkdownFindSelection? _findSelection;
+
+  InlineRunTables _tables;
+  TextDirection _textDirection;
+  TextAlign _textAlign;
+  TextScaler _textScaler;
+  Locale? _locale;
+  FastTextChrome _chrome;
+  double _floatGap;
+  Color? _selectionColor;
+  ValueListenable<String?>? _focusedControlId;
+  InlineControlFocusState? _focusState;
+  Color _focusBorderColor;
+  double _focusBorderWidth;
+  double _focusBorderRadius;
+  InlineSemanticsNodes? _inlineSemanticsCache;
+  ShiftedRunGeometry? _shiftedGeometry;
+  List<(int, int)> _debugSelection = const <(int, int)>[];
+
+  /// The layout offset of each placeholder of the span, in text order.
+  List<int> _placeholderOffsets = const <int>[];
+
+  /// The side of each placeholder that is a floated image, `null` for an
+  /// inline widget, in text order.
+  List<MarkdownFloatSide?> _placeholderSides = const <MarkdownFloatSide?>[];
+
+  void _readPlaceholders() {
+    final List<int> offsets = <int>[];
+    final List<MarkdownFloatSide?> sides = <MarkdownFloatSide?>[];
+    int offset = 0;
+    (_highlightBase ?? _span).visitChildren((InlineSpan span) {
+      if (span is PlaceholderSpan) {
+        offsets.add(offset);
+        sides.add(span is FloatSpan ? span.side : null);
+        offset++;
+      } else if (span is TextSpan) {
+        offset += span.text?.length ?? 0;
+      }
+      return true;
+    });
+    _placeholderOffsets = offsets;
+    _placeholderSides = sides;
+  }
+
+  void _textLayoutChanged() {
+    _layoutVersion++;
+    _shiftedGeometry = null;
+    _findSelection?.discard();
+  }
+
+  /// The run's span tree.
+  InlineSpan get span => _highlightBase ?? _span;
+  set span(InlineSpan value) {
+    final InlineSpan? base = _highlightBase;
+    if (base != null) {
+      if (identical(base, value) ||
+          base.compareTo(value) == RenderComparison.identical) {
+        return;
+      }
+      _highlightBase = null;
+      _highlightRequest = null;
+      _findParts = null;
+      _span = value;
+      _readPlaceholders();
+      _textLayoutChanged();
+      markNeedsLayout();
+      onHighlightDropped?.call();
+      return;
+    }
+    if (identical(_span, value)) {
+      return;
+    }
+    final RenderComparison comparison = _span.compareTo(value);
+    _span = value;
+    if (comparison == RenderComparison.identical) {
+      return;
+    }
+    _readPlaceholders();
+    _textLayoutChanged();
+    markNeedsLayout();
+    markNeedsSemanticsUpdate();
+  }
+
+  /// The run's tables.
+  InlineRunTables get tables => _tables;
+  set tables(InlineRunTables value) {
+    if (_tables == value) {
+      return;
+    }
+    _tables = value;
+    _textLayoutChanged();
+    markNeedsLayout();
+    markNeedsSemanticsUpdate();
+  }
+
+  /// The run's direction.
+  TextDirection get textDirection => _textDirection;
+  set textDirection(TextDirection value) {
+    if (_textDirection == value) {
+      return;
+    }
+    _textDirection = value;
+    _textLayoutChanged();
+    markNeedsLayout();
+  }
+
+  /// How the lines align.
+  TextAlign get textAlign => _textAlign;
+  set textAlign(TextAlign value) {
+    if (_textAlign == value) {
+      return;
+    }
+    _textAlign = value;
+    _textLayoutChanged();
+    markNeedsLayout();
+  }
+
+  /// The text scaler.
+  TextScaler get textScaler => _textScaler;
+  set textScaler(TextScaler value) {
+    if (_textScaler == value) {
+      return;
+    }
+    _textScaler = value;
+    _textLayoutChanged();
+    markNeedsLayout();
+  }
+
+  /// The locale that selects region-specific glyphs.
+  Locale? get locale => _locale;
+  set locale(Locale? value) {
+    if (_locale == value) {
+      return;
+    }
+    _locale = value;
+    _textLayoutChanged();
+    markNeedsLayout();
+  }
+
+  /// What the leaf draws around its text.
+  FastTextChrome get chrome => _chrome;
+  set chrome(FastTextChrome value) {
+    if (_chrome == value) {
+      return;
+    }
+    _chrome = value;
+    markNeedsLayout();
+  }
+
+  /// The gap a float leaves on its text side.
+  double get floatGap => _floatGap;
+  set floatGap(double value) {
+    if (_floatGap == value) {
+      return;
+    }
+    _floatGap = value;
+    _textLayoutChanged();
+    markNeedsLayout();
+  }
+
+  /// The colour of the selection.
+  Color? get selectionColor => _selectionColor;
+  set selectionColor(Color? value) {
+    if (_selectionColor == value) {
+      return;
+    }
+    _selectionColor = value;
+    _findSelection?.discard();
+    markNeedsPaint();
+  }
+
+  /// The focused control's ID.
+  ValueListenable<String?>? get focusedControlId => _focusedControlId;
+  set focusedControlId(ValueListenable<String?>? value) {
+    if (identical(_focusedControlId, value)) {
+      return;
+    }
+    if (attached) {
+      _focusedControlId?.removeListener(_handleFocusedControlChanged);
+    }
+    _focusedControlId = value;
+    if (attached) {
+      _focusedControlId?.addListener(_handleFocusedControlChanged);
+    }
+    markNeedsPaint();
+    markNeedsSemanticsUpdate();
+  }
+
+  /// The focus state of the run's controls.
+  InlineControlFocusState? get focusState => _focusState;
+  set focusState(InlineControlFocusState? value) {
+    if (identical(_focusState, value)) {
+      return;
+    }
+    _focusState = value;
+    markNeedsSemanticsUpdate();
+  }
+
+  /// The focus ring's colour.
+  Color get focusBorderColor => _focusBorderColor;
+  set focusBorderColor(Color value) {
+    if (_focusBorderColor == value) {
+      return;
+    }
+    _focusBorderColor = value;
+    markNeedsPaint();
+  }
+
+  /// The focus ring's width.
+  double get focusBorderWidth => _focusBorderWidth;
+  set focusBorderWidth(double value) {
+    if (_focusBorderWidth == value) {
+      return;
+    }
+    _focusBorderWidth = value;
+    markNeedsPaint();
+  }
+
+  /// The focus ring's corner radius.
+  double get focusBorderRadius => _focusBorderRadius;
+  set focusBorderRadius(double value) {
+    if (_focusBorderRadius == value) {
+      return;
+    }
+    _focusBorderRadius = value;
+    markNeedsPaint();
+  }
+
+  void _handleFocusedControlChanged() {
+    markNeedsPaint();
+    markNeedsSemanticsUpdate();
+  }
+
+  @override
+  void attach(PipelineOwner owner) {
+    super.attach(owner);
+    _focusedControlId?.addListener(_handleFocusedControlChanged);
+  }
+
+  @override
+  void detach() {
+    _focusedControlId?.removeListener(_handleFocusedControlChanged);
+    super.detach();
+  }
+
+  /// The text layout, in the coordinates of the content box.
+  BandedTextLayout get textLayout => _layout;
+
+  // Chrome geometry.
+
+  EdgeInsets get _contentPadding =>
+      _chrome.contentPadding?.resolve(_textDirection) ?? EdgeInsets.zero;
+
+  /// Where the content box starts in the box.
+  Offset get _contentOrigin {
+    final EdgeInsets padding = _contentPadding;
+    return Offset(padding.left, _chrome.topPadding + padding.top);
+  }
+
+  double get _horizontalPad => _contentPadding.horizontal;
+
+  double get _extraHeight =>
+      _chrome.topPadding +
+      _contentPadding.vertical +
+      (_chrome.dividerColor != null
+          ? _chrome.dividerSpacing + _chrome.dividerThickness
+          : 0.0);
+
+  double _capWidth(double maxWidth) {
+    final double? cap = _chrome.maxWidth;
+    return cap == null ? maxWidth : math.min(maxWidth, cap);
+  }
+
+  double _contentWidthFor(BoxConstraints constraints) =>
+      math.max(0.0, _capWidth(constraints.maxWidth) - _horizontalPad);
+
+  Size _sizeFor(BoxConstraints constraints, Size text) {
+    final double cappedMaxW = _capWidth(constraints.maxWidth);
+    final bool fillWidth =
+        (_chrome.expandWidth || _chrome.dividerColor != null) &&
+        cappedMaxW.isFinite;
+    final double contentW = _chrome.minWidth != null
+        ? math.max(_chrome.minWidth!, text.width + _horizontalPad)
+        : text.width + _horizontalPad;
+    final double rawW = fillWidth
+        ? cappedMaxW
+        : math.min(_chrome.maxWidth ?? double.infinity, contentW);
+    return Size(
+      constraints.constrainWidth(rawW),
+      constraints.constrainHeight(text.height + _extraHeight),
+    );
+  }
+
+  /// The input of a layout at [contentWidth] whose children measure
+  /// [dimensions], carrying the floats of [constraints] when they carry any.
+  BandedTextInput _inputFor(
+    BoxConstraints constraints,
+    double contentWidth,
+    List<PlaceholderDimensions> dimensions,
+  ) {
+    final List<PlaceholderDimensions> drawn = <PlaceholderDimensions>[];
+    final List<FlowFloat> floats = <FlowFloat>[];
+    for (int i = 0; i < dimensions.length; i++) {
+      final MarkdownFloatSide? side = i < _placeholderSides.length
+          ? _placeholderSides[i]
+          : null;
+      if (side == null) {
+        drawn.add(dimensions[i]);
+      } else {
+        floats.add(
+          FlowFloat(
+            anchor: _placeholderOffsets[i],
+            side: side,
+            imageSize: dimensions[i].size,
+          ),
+        );
+      }
+    }
+    return BandedTextInput(
+      text: _span,
+      tables: _tables,
+      paragraph: ParagraphLayoutInputs(
+        textDirection: _textDirection,
+        textAlign: _textAlign,
+        textScaler: _textScaler,
+        locale: _locale,
+      ),
+      contentWidth: contentWidth,
+      placeholderDimensions: drawn,
+      floats: floats,
+      floatGap: _floatGap,
+      exclusions: constraints is MarkdownFlowConstraints
+          ? constraints.exclusions.translate(-_contentOrigin)
+          : FloatExclusions.none,
+      minWidth: math.max(0.0, constraints.minWidth - _horizontalPad),
+    );
+  }
+
+  List<PlaceholderDimensions> _dimensionsAt(
+    double contentWidth,
+    ChildLayouter layoutChild,
+    ChildBaselineGetter getBaseline,
+  ) => childCount == 0
+      ? const <PlaceholderDimensions>[]
+      : layoutInlineChildren(contentWidth, layoutChild, getBaseline);
+
+  @override
+  void performLayout() {
+    final BoxConstraints constraints = this.constraints;
+    final double contentWidth = _contentWidthFor(constraints);
+    final BandedTextInput input = _inputFor(
+      constraints,
+      contentWidth,
+      _dimensionsAt(
+        contentWidth,
+        ChildLayoutHelper.layoutChild,
+        ChildLayoutHelper.getBaseline,
+      ),
+    );
+    _layout.layout(input);
+    _textLayoutChanged();
+    final Offset origin = _contentOrigin;
+    positionInlineChildren(<ui.TextBox>[
+      for (final ui.TextBox box in _layout.placeholderBoxes)
+        ui.TextBox.fromLTRBD(
+          box.left + origin.dx,
+          box.top + origin.dy,
+          box.right + origin.dx,
+          box.bottom + origin.dy,
+          box.direction,
+        ),
+    ]);
+    size = _sizeFor(constraints, _layout.size);
+  }
+
+  @override
+  Size computeDryLayout(covariant BoxConstraints constraints) {
+    final double contentWidth = _contentWidthFor(constraints);
+    final BandedTextInput input = _inputFor(
+      constraints,
+      contentWidth,
+      _dimensionsAt(
+        contentWidth,
+        ChildLayoutHelper.dryLayoutChild,
+        ChildLayoutHelper.getDryBaseline,
+      ),
+    );
+    return _sizeFor(constraints, _layout.dryLayout(input));
+  }
+
+  /// The input of an intrinsic width query: each child at its own
+  /// intrinsic width, a float at its image's.
+  BandedTextInput _intrinsicInput({required bool min}) {
+    final List<PlaceholderDimensions> dimensions = <PlaceholderDimensions>[];
+    int i = 0;
+    for (
+      RenderBox? child = firstChild;
+      child != null;
+      child = childAfter(child), i++
+    ) {
+      final bool float =
+          i < _placeholderSides.length && _placeholderSides[i] != null;
+      final PlaceholderSpan? placeholder =
+          (child.parentData! as TextParentData).span;
+      dimensions.add(
+        PlaceholderDimensions(
+          size: Size(
+            min && !float
+                ? child.getMinIntrinsicWidth(double.infinity)
+                : child.getMaxIntrinsicWidth(double.infinity),
+            0.0,
+          ),
+          alignment: placeholder?.alignment ?? ui.PlaceholderAlignment.baseline,
+          baseline: placeholder?.baseline ?? TextBaseline.alphabetic,
+        ),
+      );
+    }
+    return _inputFor(const BoxConstraints(), double.infinity, dimensions);
+  }
+
+  @override
+  double computeMinIntrinsicWidth(double height) =>
+      _layout.minIntrinsicWidth(_intrinsicInput(min: true)) + _horizontalPad;
+
+  @override
+  double computeMaxIntrinsicWidth(double height) =>
+      _layout.maxIntrinsicWidth(_intrinsicInput(min: false)) + _horizontalPad;
+
+  @override
+  double computeMinIntrinsicHeight(double width) =>
+      computeDryLayout(BoxConstraints(maxWidth: width)).height;
+
+  @override
+  double computeMaxIntrinsicHeight(double width) =>
+      computeDryLayout(BoxConstraints(maxWidth: width)).height;
+
+  /// The lines of [constraints]' layout, from scratch painters.
+  List<ui.LineMetrics> _dryLines(BoxConstraints constraints) {
+    final double contentWidth = _contentWidthFor(constraints);
+    final BandedTextInput input = _inputFor(
+      constraints,
+      contentWidth,
+      _dimensionsAt(
+        contentWidth,
+        ChildLayoutHelper.dryLayoutChild,
+        ChildLayoutHelper.getDryBaseline,
+      ),
+    );
+    final BandedTextLayout scratch = BandedTextLayout();
+    try {
+      scratch.layout(input);
+      return scratch.lineMetrics;
+    } finally {
+      scratch.dispose();
+    }
+  }
+
+  @override
+  double? computeDistanceToActualBaseline(TextBaseline baseline) {
+    final List<ui.LineMetrics> lines = _layout.lineMetrics;
+    return lines.isEmpty ? null : lines.first.baseline + _contentOrigin.dy;
+  }
+
+  @override
+  double? computeDryBaseline(
+    covariant BoxConstraints constraints,
+    TextBaseline baseline,
+  ) {
+    final List<ui.LineMetrics> lines = _dryLines(constraints);
+    return lines.isEmpty ? null : lines.first.baseline + _contentOrigin.dy;
+  }
+
+  @override
+  double? get lastAlphabeticBaseline {
+    final List<ui.LineMetrics> lines = _layout.lineMetrics;
+    return lines.isEmpty ? null : lines.last.baseline + _contentOrigin.dy;
+  }
+
+  @override
+  double? computeDryLastAlphabeticBaseline(BoxConstraints constraints) {
+    final List<ui.LineMetrics> lines = _dryLines(constraints);
+    return lines.isEmpty ? null : lines.last.baseline + _contentOrigin.dy;
+  }
+
+  // The float flow.
+
+  @override
+  FloatExclusions get placedFloats =>
+      _layout.placedFloats.translate(_contentOrigin);
+
+  @override
+  double get firstLineStartInset => _layout.firstLineStartInset;
+
+  // Boxes in layout offsets and the content box's coordinates, with the
+  // shifted runs applied.
+
+  ShiftedRunGeometry? _resolveShiftedGeometry() {
+    if (_tables.shiftedRuns.isEmpty) {
+      return null;
+    }
+    return _shiftedGeometry ??= ShiftedRunGeometry.compute(
+      _layout,
+      _tables.shiftedRuns,
+    );
+  }
+
+  List<ui.TextBox> _boxes(
+    int start,
+    int end, {
+    ui.BoxHeightStyle boxHeightStyle = ui.BoxHeightStyle.tight,
+  }) => shiftBoxes(
+    _layout,
+    TextSelection(baseOffset: start, extentOffset: end),
+    _tables.shiftedRuns,
+    boxHeightStyle: boxHeightStyle,
+  );
+
+  /// [_boxes] with the image rectangle of each float anchored in
+  /// `[start, end)`: where a control or a semantics node that holds the
+  /// float is drawn, since its anchor takes no room in the lines. With
+  /// [margin], each float's margin box instead: the image and the gap on its
+  /// text side, the padding box a browser draws a focused link's ring
+  /// around.
+  List<ui.TextBox> _boxesWithFloats(int start, int end, {bool margin = false}) {
+    final List<ui.TextBox> boxes = _boxes(start, end);
+    final List<FloatExclusion> floats = _layout.floats;
+    int k = 0;
+    for (int i = 0; i < _placeholderSides.length && k < floats.length; i++) {
+      if (_placeholderSides[i] == null) {
+        continue;
+      }
+      final FloatExclusion float = floats[k++];
+      final Rect image = margin ? float.marginRect : float.imageRect;
+      final int anchor = _placeholderOffsets[i];
+      if (anchor >= start && anchor < end) {
+        boxes.add(
+          ui.TextBox.fromLTRBD(
+            image.left,
+            image.top,
+            image.right,
+            image.bottom,
+            _textDirection,
+          ),
+        );
+      }
+    }
+    return boxes;
+  }
+
+  @override
+  List<ui.TextBox> controlBoxes(int start, int end) {
+    final Offset origin = _contentOrigin;
+    return <ui.TextBox>[
+      for (final ui.TextBox box in _boxesWithFloats(start, end))
+        ui.TextBox.fromLTRBD(
+          box.left + origin.dx,
+          box.top + origin.dy,
+          box.right + origin.dx,
+          box.bottom + origin.dy,
+          box.direction,
+        ),
+    ];
+  }
+
+  @override
+  Rect controlCaretRect(int offset) {
+    final TextPosition position = TextPosition(
+      offset: offset.clamp(0, _layout.textLength),
+    );
+    final Offset caret = _layout.caretOffset(position) + _contentOrigin;
+    final double height = _layout.caretHeight(position);
+    return Rect.fromLTWH(caret.dx, caret.dy, 1.0, height > 0.0 ? height : 1.0);
+  }
+
+  // The text leaf.
+
+  @override
+  bool get isContentLeaf => true;
+
+  @override
+  RenderBox get leafBox => this;
+
+  @override
+  VoidCallback? onHighlightDropped;
+
+  @override
+  bool get hasHighlight => _highlightBase != null;
+
+  @override
+  String get leafText => contentTextOf(
+    _tables,
+    (_highlightBase ?? _span).toPlainText(includeSemanticsLabels: false),
+  );
+
+  @override
+  List<int> get leafPlaceholders {
+    if (_placeholderOffsets.isEmpty) {
+      return const <int>[];
+    }
+    final Int32List? recorded = _tables.placeholderOffsets;
+    if (recorded != null) {
+      return recorded.toList(growable: false);
+    }
+    return <int>[
+      for (final int offset in _placeholderOffsets)
+        contentOffsetOf(_tables, offset),
+    ];
+  }
+
+  @override
+  void setHighlightRanges(
+    List<(int, int)> ranges,
+    int currentIndex,
+    MarkdownFindPaint paint,
+  ) {
+    final InlineSpan base = _highlightBase ?? _span;
+    final List<(int, int)> layoutRanges = _layoutRangesOf(_tables, ranges);
+    final ({InlineSpan span, List<(int, int, Color)> parts}) next =
+        highlightInlineSpan(base, layoutRanges, currentIndex, paint);
+    if (identical(next.span, base)) {
+      clearHighlightRanges();
+      return;
+    }
+    _highlightBase = base;
+    _highlightRequest = (
+      ranges: layoutRanges,
+      currentIndex: currentIndex,
+      paint: paint,
+    );
+    _findParts = next.parts;
+    _span = next.span;
+    _textLayoutChanged();
+    markNeedsLayout();
+  }
+
+  @override
+  void clearHighlightRanges() {
+    _highlightRequest = null;
+    _findParts = null;
+    _findSelection?.discard();
+    final InlineSpan? base = _highlightBase;
+    if (base != null) {
+      _highlightBase = null;
+      _span = base;
+      _textLayoutChanged();
+      markNeedsLayout();
+    }
+  }
+
+  MarkdownFindHighlight? get _findHighlight {
+    final ({
+      List<(int, int)> ranges,
+      int currentIndex,
+      MarkdownFindPaint paint,
+    })?
+    request = _highlightRequest;
+    final InlineSpan? base = _highlightBase;
+    final List<(int, int, Color)>? parts = _findParts;
+    if (request == null || base == null || parts == null || parts.isEmpty) {
+      return null;
+    }
+    return (
+      base: base,
+      ranges: request.ranges,
+      currentIndex: request.currentIndex,
+      paint: request.paint,
+      parts: parts,
+    );
+  }
+
+  List<ui.TextBox> _findDisplayBoxes(int start, int end) =>
+      _boxes(start, end, boxHeightStyle: ui.BoxHeightStyle.max);
+
+  List<(int, int)> _selectedLayoutRanges() =>
+      _layoutRangesOf(_tables, selectedRanges());
+
+  List<Rect>? _findRegion(MarkdownFindHighlight highlight) {
+    final List<(int, int)> selected = _selectedLayoutRanges();
+    if (selected.isEmpty) {
+      return null;
+    }
+    return (_findSelection ??= MarkdownFindSelection()).regionFor(
+      highlight: highlight,
+      selectionColor: _selectionColor,
+      selected: selected,
+      layoutVersion: _layoutVersion,
+      boxes: _findDisplayBoxes,
+    );
+  }
+
+  MarkdownFindSelectionDraw? _resolveFindSelection() {
+    final MarkdownFindHighlight? highlight = _findHighlight;
+    final List<(int, int)> selected = highlight == null
+        ? const <(int, int)>[]
+        : _selectedLayoutRanges();
+    if (highlight == null || selected.isEmpty) {
+      _findSelection?.discard();
+      return null;
+    }
+    return (_findSelection ??= MarkdownFindSelection()).resolve(
+      highlight: highlight,
+      selectionColor: _selectionColor,
+      selected: selected,
+      layoutVersion: _layoutVersion,
+      layout: _layout,
+      boxes: _findDisplayBoxes,
+    );
+  }
+
+  @override
+  Color? debugFindTextColorAt(int offset) {
+    final int at = layoutOffsetOf(_tables, offset, afterInserted: true);
+    final MarkdownFindHighlight? highlight = _findHighlight;
+    if (highlight == null || _findPartAt(_findParts, at) == null) {
+      return null;
+    }
+    final List<Rect>? region = _findRegion(highlight);
+    if (region == null) {
+      return _paintedTextColorAt(_span, at);
+    }
+    final List<ui.TextBox> glyph = _findDisplayBoxes(at, at + 1);
+    final bool own =
+        glyph.isNotEmpty &&
+        region.any((Rect r) => r.contains(glyph.first.toRect().center));
+    return _paintedTextColorAt(
+      own ? _span : _findSelection!.variantSpanFor(highlight, _selectionColor!),
+      at,
+    );
+  }
+
+  @override
+  Color? debugFindFillAt(int offset) => _findPartAt(
+    _findParts,
+    layoutOffsetOf(_tables, offset, afterInserted: true),
+  )?.$3;
+
+  @override
+  @visibleForTesting
+  int get debugFindVariantLayouts =>
+      _findSelection?.debugFindVariantLayouts ?? 0;
+
+  @override
+  @visibleForTesting
+  bool get debugHasFindVariant => _findSelection?.hasVariant ?? false;
+
+  @override
+  @visibleForTesting
+  MarkdownMirroredText? get debugFindVariant => _findSelection?.debugVariant;
+
+  @override
+  @visibleForTesting
+  List<Rect>? get debugFindRegion {
+    final MarkdownFindHighlight? highlight = _findHighlight;
+    return highlight == null ? null : _findRegion(highlight);
+  }
+
+  /// The leaf's selection, in content offsets. A selection over the flow
+  /// text is registered by the selection layer; until it is, this is the
+  /// [debugSelectedRanges] a test sets.
+  @override
+  List<(int, int)> selectedRanges() => _debugSelection;
+
+  /// Sets the ranges [selectedRanges] reports, in content offsets, and
+  /// repaints.
+  @visibleForTesting
+  set debugSelectedRanges(List<(int, int)> ranges) {
+    _debugSelection = ranges;
+    markNeedsPaint();
+  }
+
+  @override
+  Rect? textRangeRect(int start, int end) {
+    if (!attached || !hasSize || end <= start) {
+      return null;
+    }
+    final List<ui.TextBox> boxes = _boxes(
+      layoutOffsetOf(_tables, start, afterInserted: true),
+      layoutOffsetOf(_tables, end),
+    );
+    return boxes.isEmpty ? null : boxes.first.toRect().shift(_contentOrigin);
+  }
+
+  @override
+  Color? fillBehind(RenderObject child) =>
+      identical(child, this) ? _chrome.backgroundColor : null;
+
+  // Hit testing.
+
+  /// The layout offset of the glyph drawn at [localPosition]: a float's
+  /// anchor on the float's image, which stands for the image in the run, as
+  /// an inline widget's placeholder does.
+  @override
+  int? glyphOffsetAt(Offset localPosition) {
+    final Offset local = localPosition - _contentOrigin;
+    final List<FloatExclusion> floats = _layout.floats;
+    if (floats.isNotEmpty) {
+      int k = 0;
+      for (int i = 0; i < _placeholderSides.length && k < floats.length; i++) {
+        if (_placeholderSides[i] == null) {
+          continue;
+        }
+        if (floats[k++].imageRect.contains(local)) {
+          return _placeholderOffsets[i];
+        }
+      }
+    }
+    final ShiftedRunGeometry? geometry = _resolveShiftedGeometry();
+    final ShiftedRegion? hitRegion = shiftedRegionAt(local, geometry);
+    final Offset unshifted = hitRegion != null
+        ? local.translate(0.0, -hitRegion.dy)
+        : local;
+    final GlyphInfo? glyph = _layout.glyphAt(unshifted);
+    if (glyph == null ||
+        !glyph.graphemeClusterLayoutBounds.contains(unshifted)) {
+      return null;
+    }
+    final int offset = glyph.graphemeClusterCodeUnitRange.start;
+    final ShiftedRun? activeRun = activeShiftedRunAt(
+      _tables.shiftedRuns,
+      offset,
+    );
+    final double runDy = activeRun?.resolveDy(_textScaler) ?? 0.0;
+    if (hitRegion == null) {
+      if (runDy != 0.0) {
+        return null;
+      }
+    } else if (runDy == 0.0 || (runDy - hitRegion.dy).abs() > 0.01) {
+      return null;
+    }
+    return offset;
+  }
+
+  @override
+  bool hitTestSelf(Offset position) => true;
+
+  @override
+  bool hitTest(BoxHitTestResult result, {required Offset position}) {
+    final bool inside = size.contains(position);
+    if (!inside &&
+        !_hitsFloat(position) &&
+        !hitsShiftedPaintBounds(
+          position - _contentOrigin,
+          _resolveShiftedGeometry(),
+        )) {
+      return false;
+    }
+    if (hitTestChildren(result, position: position) ||
+        (inside && hitTestSelf(position))) {
+      result.add(BoxHitTestEntry(this, position));
+      return true;
+    }
+    return false;
+  }
+
+  /// The box and the images of its floats, which may reach below it: what
+  /// the flow text paints, and what its semantics cover.
+  @override
+  Rect get paintBounds {
+    Rect bounds = Offset.zero & size;
+    final Offset origin = _contentOrigin;
+    for (final FloatExclusion float in _layout.floats) {
+      bounds = bounds.expandToInclude(float.imageRect.shift(origin));
+    }
+    return bounds;
+  }
+
+  @override
+  Rect get semanticBounds => paintBounds;
+
+  /// Whether [position] is on a float's image, which may reach below the
+  /// box.
+  bool _hitsFloat(Offset position) {
+    final Offset origin = _contentOrigin;
+    for (final FloatExclusion float in _layout.floats) {
+      if (float.imageRect.shift(origin).contains(position)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
+    RenderBox? child = lastChild;
+    while (child != null) {
+      final TextParentData data = child.parentData! as TextParentData;
+      final Offset? childOffset = data.offset;
+      if (childOffset != null) {
+        final RenderBox hitChild = child;
+        final bool isHit = result.addWithPaintOffset(
+          offset: childOffset,
+          position: position,
+          hitTest: (BoxHitTestResult res, Offset transformed) =>
+              hitChild.hitTest(res, position: transformed),
+        );
+        if (isHit) {
+          return true;
+        }
+      }
+      child = childBefore(child);
+    }
+    final int? offset = glyphOffsetAt(position);
+    if (offset == null) {
+      return false;
+    }
+    final InlineSpan? hit = _span.getSpanForPosition(
+      TextPosition(offset: offset),
+    );
+    if (hit case final HitTestTarget target) {
+      result.add(HitTestEntry(target));
+      return true;
+    }
+    return false;
+  }
+
+  @override
+  void applyPaintTransform(RenderBox child, Matrix4 transform) =>
+      defaultApplyPaintTransform(child, transform);
+
+  // Semantics.
+
+  @override
+  void describeSemanticsConfiguration(SemanticsConfiguration config) {
+    super.describeSemanticsConfiguration(config);
+    config
+      ..explicitChildNodes = true
+      ..isSemanticBoundary = true
+      ..textDirection = _textDirection;
+  }
+
+  @override
+  void assembleSemanticsNode(
+    SemanticsNode node,
+    SemanticsConfiguration config,
+    Iterable<SemanticsNode> children,
+  ) {
+    // The nodes are bounded by what the box paints, which holds the floats
+    // that reach below its lines, so a node that holds a float covers it.
+    final Rect painted = paintBounds;
+    _inlineSemanticsCache = assembleInlineSemantics(
+      layout: _layout,
+      span: _span,
+      tables: _tables,
+      focusState: _focusState,
+      node: node,
+      config: config,
+      children: children,
+      cache: _inlineSemanticsCache,
+      maxWidth: painted.right,
+      maxHeight: painted.bottom,
+      firstChild: firstChild,
+      childAfter: childAfter,
+      boxesForRange: controlBoxes,
+      showOnScreenRect: (Rect rect) {
+        if (attached) {
+          showOnScreen(descendant: this, rect: rect);
+        }
+      },
+    );
+  }
+
+  @override
+  void clearSemantics() {
+    super.clearSemantics();
+    _inlineSemanticsCache = null;
+  }
+
+  // Paint.
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final Canvas canvas = context.canvas;
+    final Color? bgColor = _chrome.backgroundColor;
+    if (bgColor != null) {
+      canvas.drawRect(offset & size, Paint()..color = bgColor);
+    }
+    final Color? barColor = _chrome.startBorderColor;
+    if (barColor != null && themeDrawsLine(_chrome.startBorderWidth)) {
+      final double barX = _textDirection == TextDirection.rtl
+          ? offset.dx + size.width - _chrome.startBorderWidth
+          : offset.dx;
+      canvas.drawRect(
+        Rect.fromLTWH(barX, offset.dy, _chrome.startBorderWidth, size.height),
+        Paint()..color = barColor,
+      );
+    }
+    // Floats are drawn before the lines beside them, as a browser draws
+    // floats before inline content.
+    _paintChildren(context, offset, floats: true);
+    _paintText(context.canvas, offset + _contentOrigin);
+    _paintChildren(context, offset, floats: false);
+    _paintFocusedControlRing(context.canvas, offset + _contentOrigin);
+    final Color? ruleColor = _chrome.dividerColor;
+    if (ruleColor != null && _chrome.dividerThickness > 0.0) {
+      context.canvas.drawRect(
+        Rect.fromLTWH(
+          offset.dx,
+          offset.dy + size.height - _chrome.dividerThickness,
+          size.width,
+          _chrome.dividerThickness,
+        ),
+        Paint()..color = ruleColor,
+      );
+    }
+  }
+
+  void _paintChildren(
+    PaintingContext context,
+    Offset offset, {
+    required bool floats,
+  }) {
+    int i = 0;
+    for (
+      RenderBox? child = firstChild;
+      child != null;
+      child = childAfter(child), i++
+    ) {
+      final bool isFloat =
+          i < _placeholderSides.length && _placeholderSides[i] != null;
+      if (isFloat != floats) {
+        continue;
+      }
+      final Offset? childOffset = (child.parentData! as TextParentData).offset;
+      if (childOffset != null) {
+        context.paintChild(child, childOffset + offset);
+      }
+    }
+  }
+
+  /// Paints the text of every band at [textOffset], the content box's
+  /// top-left corner, through the find passes when a selection covers a
+  /// find match.
+  void _paintText(Canvas canvas, Offset textOffset) {
+    final List<TextBand> bands = _layout.bands;
+    if (bands.isEmpty) {
+      return;
+    }
+    final ShiftedRunGeometry? geometry = _resolveShiftedGeometry();
+    final MarkdownFindSelectionDraw? findDraw = _findParts == null
+        ? null
+        : _resolveFindSelection();
+    int firstLine = 0;
+    double top = double.negativeInfinity;
+    for (int i = 0; i < bands.length; i++) {
+      final TextBand band = bands[i];
+      final bool last = i == bands.length - 1;
+      final double bottom = last ? double.infinity : band.keptRect.bottom;
+      final ShiftedRunGeometry? bandGeometry = geometry?.band(
+        firstLine: firstLine,
+        endLine: firstLine + band.lineCount,
+        top: top,
+        bottom: bottom,
+      );
+      void paintBand(void Function(Canvas canvas, Offset offset) draw) =>
+          _paintBandText(canvas, textOffset, draw, bandGeometry, top, bottom);
+      void own(Canvas c, Offset o) => band.painter.paint(c, o + band.origin);
+      if (findDraw == null) {
+        paintBand(own);
+      } else {
+        MarkdownFindSelection.paintPasses(
+          canvas,
+          textOffset,
+          (variant: findDraw.variant.band(i), region: findDraw.region),
+          normal: own,
+          paintText: paintBand,
+        );
+      }
+      firstLine += band.lineCount;
+      top = band.keptRect.bottom;
+    }
+  }
+
+  /// Draws one band's text with [draw] at [textOffset]: through the
+  /// shifted-run passes of [geometry] when its lines hold a shifted region,
+  /// pass 1 cut to the band's span from [top] to [bottom]; otherwise cut to
+  /// that span alone.
+  static void _paintBandText(
+    Canvas canvas,
+    Offset textOffset,
+    void Function(Canvas canvas, Offset offset) draw,
+    ShiftedRunGeometry? geometry,
+    double top,
+    double bottom,
+  ) {
+    if (geometry != null && geometry.regions.isNotEmpty) {
+      paintParagraphText(canvas, textOffset, draw, geometry);
+      return;
+    }
+    canvas
+      ..save()
+      ..clipRect(
+        Rect.fromLTRB(
+          -_flowClipExtent,
+          top.isFinite ? textOffset.dy + top : -_flowClipExtent,
+          _flowClipExtent,
+          bottom.isFinite ? textOffset.dy + bottom : _flowClipExtent,
+        ),
+        doAntiAlias: false,
+      );
+    draw(canvas, textOffset);
+    canvas.restore();
+  }
+
+  void _paintFocusedControlRing(Canvas canvas, Offset textOffset) {
+    final String? activeId = _focusedControlId?.value;
+    if (activeId == null ||
+        _tables.controls.isEmpty ||
+        !themeDrawsLine(_focusBorderWidth)) {
+      return;
+    }
+    InlineRunControl? target;
+    for (final InlineRunControl control in _tables.controls) {
+      if (control.id == activeId) {
+        target = control;
+        break;
+      }
+    }
+    if (target == null || target.end <= target.start) {
+      return;
+    }
+    final Paint paint = Paint()
+      ..style = PaintingStyle.stroke
+      ..strokeWidth = _focusBorderWidth
+      ..color = _focusBorderColor;
+    final Radius radius = Radius.circular(_focusBorderRadius);
+    for (final ui.TextBox box in _boxesWithFloats(
+      target.start,
+      target.end,
+      margin: true,
+    )) {
+      final Rect rect = box.toRect().shift(textOffset).inflate(1.0);
+      canvas.drawRRect(RRect.fromRectAndRadius(rect, radius), paint);
+    }
+  }
+
+  @override
+  void dispose() {
+    _focusedControlId?.removeListener(_handleFocusedControlChanged);
+    _focusedControlId = null;
+    _focusState = null;
+    _inlineSemanticsCache = null;
+    _findSelection?.discard();
+    _findSelection = null;
+    onHighlightDropped = null;
+    _layout.dispose();
+    super.dispose();
+  }
+}
+
+/// A clip extent past any painted text, for a band clip that cuts one edge
+/// only.
+const double _flowClipExtent = 1e9;
+
 /// A [PaintingContext] that forwards everything to [_inner] and hands out
 /// its canvas wrapped by [_wrap].
 ///
@@ -3278,6 +4661,9 @@ MarkdownTextLayout? markdownTextLayoutOf(RenderObject renderObject) {
     return renderObject.textLayout;
   }
   if (renderObject is _SafeRenderParagraph) {
+    return renderObject.textLayout;
+  }
+  if (renderObject is RenderMarkdownFlowText) {
     return renderObject.textLayout;
   }
   return null;

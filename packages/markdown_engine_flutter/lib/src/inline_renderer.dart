@@ -34,7 +34,8 @@ import 'package:markdown_engine/src/drawn_inline.dart'
 // ignore: implementation_imports
 import 'package:markdown_engine/src/entities.dart' show decodeRawHtmlEntities;
 // ignore: implementation_imports
-import 'package:markdown_engine/src/float_hosts.dart' show floatSideOf;
+import 'package:markdown_engine/src/float_hosts.dart'
+    show MarkdownFloatSide, floatSideOf;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/html_block_parser.dart'
     show HtmlTokenProfile, htmlImgAlignOf, htmlTokenProfileFor;
@@ -366,14 +367,96 @@ typedef _LinkContentBuilder = ({Widget child, _LinkNodeMode mode}) Function(
 /// focus node stay mounted, and keyboard focus on the link survives. In
 /// [_LinkNodeMode.inRunLink] it allocates no focus node and builds no
 /// [FocusableActionDetector]; a [MouseRegion] keeps the click cursor.
+///
+/// With a [ring], the link draws that ring around its content while it holds
+/// primary focus: the ring of a link whose content is one floated image.
 final class _InlineLink extends StatefulWidget {
-  const _InlineLink({super.key, required this.link, required this.content});
+  const _InlineLink({
+    super.key,
+    required this.link,
+    required this.content,
+    this.ring,
+  });
 
   final _EnclosingLink link;
   final _LinkContentBuilder content;
+  final _LinkFocusRing? ring;
 
   @override
   State<_InlineLink> createState() => _InlineLinkState();
+}
+
+/// The focus ring of a link whose content is one floated image: drawn around
+/// the content's box widened by [outsets], the float's gap on its text side,
+/// so it goes around the image's margin box as a browser draws a focused
+/// link's ring around a floated image's padding box.
+@immutable
+final class _LinkFocusRing {
+  const _LinkFocusRing({
+    required this.outsets,
+    required this.color,
+    required this.width,
+    required this.radius,
+  });
+
+  /// The ring of a link around an image floated to [side], in [theme].
+  factory _LinkFocusRing.float(
+    MarkdownFloatSide side,
+    MarkdownThemeData theme,
+  ) {
+    final double gap = theme.blockMetrics.floatGap;
+    return _LinkFocusRing(
+      outsets: side == MarkdownFloatSide.left
+          ? EdgeInsets.only(right: gap)
+          : EdgeInsets.only(left: gap),
+      color: theme.accent,
+      width: theme.chromeMetrics.focusBorderWidth,
+      radius: theme.chromeMetrics.focusBorderRadius,
+    );
+  }
+
+  final EdgeInsets outsets;
+  final Color color;
+  final double width;
+  final double radius;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _LinkFocusRing &&
+      other.outsets == outsets &&
+      other.color == color &&
+      other.width == width &&
+      other.radius == radius;
+
+  @override
+  int get hashCode => Object.hash(outsets, color, width, radius);
+}
+
+/// Paints [ring] in the foreground of the link's content, one pixel outside
+/// the widened box, as a paragraph rings a focused text-run control.
+final class _LinkFocusRingPainter extends CustomPainter {
+  const _LinkFocusRingPainter(this.ring);
+
+  final _LinkFocusRing ring;
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    if (!themeDrawsLine(ring.width)) {
+      return;
+    }
+    final Rect rect = ring.outsets.inflateRect(Offset.zero & size).inflate(1.0);
+    canvas.drawRRect(
+      RRect.fromRectAndRadius(rect, Radius.circular(ring.radius)),
+      Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = ring.width
+        ..color = ring.color,
+    );
+  }
+
+  @override
+  bool shouldRepaint(_LinkFocusRingPainter oldDelegate) =>
+      oldDelegate.ring != ring;
 }
 
 final class _InlineLinkState extends State<_InlineLink> {
@@ -385,10 +468,22 @@ final class _InlineLinkState extends State<_InlineLink> {
 
   FocusNode? _focusNode;
 
+  /// Whether the link holds primary focus, read only with a ring.
+  bool _ringShown = false;
+
   @override
   void dispose() {
     _focusNode?.dispose();
     super.dispose();
+  }
+
+  void _handleFocusChange(bool _) {
+    final bool shown = _focusNode?.hasPrimaryFocus ?? false;
+    if (shown != _ringShown && mounted) {
+      setState(() {
+        _ringShown = shown;
+      });
+    }
   }
 
   @override
@@ -419,6 +514,7 @@ final class _InlineLinkState extends State<_InlineLink> {
           ? MouseRegion(cursor: SystemMouseCursors.click, child: tappable)
           : FocusableActionDetector(
               focusNode: focusNode(),
+              onFocusChange: widget.ring == null ? null : _handleFocusChange,
               includeFocusSemantics: mode == _LinkNodeMode.merged,
               mouseCursor: SystemMouseCursors.click,
               shortcuts: _activateShortcuts,
@@ -432,6 +528,16 @@ final class _InlineLinkState extends State<_InlineLink> {
               },
               child: tappable,
             );
+    }
+    final _LinkFocusRing? ring = widget.ring;
+    if (ring != null) {
+      current = CustomPaint(
+        foregroundPainter:
+            _ringShown && mode == _LinkNodeMode.merged && onTap != null
+            ? _LinkFocusRingPainter(ring)
+            : null,
+        child: current,
+      );
     }
     return _LinkSemantics(mode: mode, link: link, child: current);
   }
@@ -1049,11 +1155,35 @@ bool _nodeContainsFloatedMedia(MarkdownInlineNode node) => switch (node) {
   RawHtmlInlineNode() => false,
 };
 
-/// Returns a chrome-only [LinelessMarkdownInlines] box (wrapped directly in
-/// [MarkdownAnchorTarget] when [controller] is non-null and [nodes] contain
-/// inline anchor targets) when [nodes] draw no text line and neither a
-/// [backLinkRun] nor an inline block ([inlineBlocks]) follows them, or `null`
-/// when the caller should build its text leaf.
+/// What a [MarkdownInlineText] that [inlineLeafFor] builds is built from,
+/// beside the inputs [inlineLeafFor] takes itself.
+typedef InlineRunInputs = ({
+  TextStyle baseStyle,
+  MarkdownThemeData theme,
+  MarkdownBuilderDelegates delegates,
+  MarkdownUrlPolicy urlPolicy,
+  TextAlign textAlign,
+  bool remoteImagesApproved,
+  VoidCallback? onRequestLoadRemoteImages,
+  SourceSpan? positionSpan,
+  Object? selectionToken,
+  bool insideBlockLinkTarget,
+});
+
+/// The leaf a block draws [nodes] with when the block's own builder does not
+/// decide it, or `null` when the caller should build its text leaf:
+///
+/// * under [resolveHtml], a run whose nodes hold a floated image
+///   (`img align="left|right"`) is a [MarkdownInlineText] built from [run]
+///   whose leaf is a [MarkdownFlowText] carrying [chrome], with the
+///   [backLinkRun] and [inlineBlocks] after the nodes; a run whose only drawn
+///   content is floats has no line, and the flow text gives it no text
+///   height;
+/// * nodes that draw no text line, with neither a [backLinkRun] nor an
+///   inline block ([inlineBlocks]) after them, are a chrome-only
+///   [LinelessMarkdownInlines] box (wrapped directly in
+///   [MarkdownAnchorTarget] when [controller] is non-null and [nodes]
+///   contain inline anchor targets).
 ///
 /// A run that holds an inline block always draws a line: the footnote inline
 /// group of a bullet list (see [MarkdownInlineText.inlineBlocks]).
@@ -1068,15 +1198,39 @@ Widget? inlineLeafFor(
   bool resolveHtml = false,
   bool lowercaseAuthorIds = false,
   bool softBreakAsHardBreak = false,
+  required InlineRunInputs run,
 }) {
+  if (resolveHtml && _containsFloatedMediaInline(nodes)) {
+    return MarkdownInlineText(
+      nodes: nodes,
+      baseStyle: run.baseStyle,
+      theme: run.theme,
+      delegates: run.delegates,
+      urlPolicy: run.urlPolicy,
+      controller: controller,
+      textAlign: run.textAlign,
+      remoteImagesApproved: run.remoteImagesApproved,
+      onRequestLoadRemoteImages: run.onRequestLoadRemoteImages,
+      environment: environment,
+      backLinkRun: backLinkRun,
+      inlineBlocks: inlineBlocks,
+      positionSpan: run.positionSpan,
+      resolveHtml: resolveHtml,
+      lowercaseAuthorIds: lowercaseAuthorIds,
+      softBreakAsHardBreak: softBreakAsHardBreak,
+      selectionToken: run.selectionToken,
+      insideBlockLinkTarget: run.insideBlockLinkTarget,
+      flowText: true,
+      flowChrome: chrome,
+    );
+  }
   if (backLinkRun != null ||
       inlineBlocks.isNotEmpty ||
       inlinesDrawLine(
         nodes,
         resolveHtml: resolveHtml,
         softBreakAsHardBreak: softBreakAsHardBreak,
-      ) ||
-      (resolveHtml && _containsFloatedMediaInline(nodes))) {
+      )) {
     return null;
   }
   final TextDirection textDirection =
@@ -1280,6 +1434,18 @@ Widget buildFastOrRichInlineText(
     resolveHtml: resolveHtml,
     lowercaseAuthorIds: lowercaseAuthorIds,
     softBreakAsHardBreak: softBreakAsHardBreak,
+    run: (
+      baseStyle: baseStyle,
+      theme: theme,
+      delegates: delegates,
+      urlPolicy: urlPolicy,
+      textAlign: textAlign,
+      remoteImagesApproved: remoteImagesApproved,
+      onRequestLoadRemoteImages: onRequestLoadRemoteImages,
+      positionSpan: positionSpan,
+      selectionToken: selectionToken,
+      insideBlockLinkTarget: insideBlockLinkTarget,
+    ),
   );
   if (lineless != null) {
     return lineless;
@@ -1574,6 +1740,8 @@ final class MarkdownInlineText extends StatefulWidget {
     this.softBreakAsHardBreak = false,
     this.selectionToken,
     this.insideBlockLinkTarget = false,
+    this.flowText = false,
+    this.flowChrome = FastTextChrome.none,
   });
 
   /// Inline AST nodes to render.
@@ -1644,6 +1812,15 @@ final class MarkdownInlineText extends StatefulWidget {
   /// that link's own copy: it records no link control, and the widgets
   /// inside it take no focus of their own.
   final bool insideBlockLinkTarget;
+
+  /// Whether the run is drawn by a [MarkdownFlowText], which lays its lines
+  /// out beside the run's floated images: [inlineLeafFor] sets it for a run
+  /// that holds one.
+  final bool flowText;
+
+  /// What the [MarkdownFlowText] draws around the text when [flowText] is
+  /// set.
+  final FastTextChrome flowChrome;
 
   @override
   State<MarkdownInlineText> createState() => _MarkdownInlineTextState();
@@ -2484,6 +2661,8 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
   bool? _cachedSoftBreakAsHardBreak;
   bool? _cachedInsideBlockLinkTarget;
   Object? _cachedSelectionToken;
+  bool? _cachedFlowText;
+  FastTextChrome? _cachedFlowChrome;
 
   @override
   void didChangeDependencies() {
@@ -2551,7 +2730,9 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         widget.lowercaseAuthorIds == _cachedLowercaseAuthorIds &&
         widget.softBreakAsHardBreak == _cachedSoftBreakAsHardBreak &&
         widget.insideBlockLinkTarget == _cachedInsideBlockLinkTarget &&
-        identical(widget.selectionToken, _cachedSelectionToken)) {
+        identical(widget.selectionToken, _cachedSelectionToken) &&
+        widget.flowText == _cachedFlowText &&
+        widget.flowChrome == _cachedFlowChrome) {
       return cached;
     }
 
@@ -2637,7 +2818,8 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       holdsPlaceholders: acc.hasWidgetSpan,
     );
     final Widget built;
-    if (!acc.hasWidgetSpan &&
+    if (!widget.flowText &&
+        !acc.hasWidgetSpan &&
         tables.controls.isEmpty &&
         (nextRecognizers.isEmpty || tables.shiftedRuns.isEmpty)) {
       final TextSpan rootSpan = env.applySpacingOverrides(baseSpan);
@@ -2681,16 +2863,45 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     _cachedSoftBreakAsHardBreak = widget.softBreakAsHardBreak;
     _cachedInsideBlockLinkTarget = widget.insideBlockLinkTarget;
     _cachedSelectionToken = widget.selectionToken;
+    _cachedFlowText = widget.flowText;
+    _cachedFlowChrome = widget.flowChrome;
     return built;
   }
 
-  Widget _buildRichWithControls(
+  /// The run's leaf: a [MarkdownFlowText] when [MarkdownInlineText.flowText]
+  /// is set, otherwise a [MarkdownRichText].
+  Widget _buildRunLeaf(
     InlineSpan span,
     InlineRunTables tables, {
-    TextAlign? textAlign,
-    MarkdownRenderEnvironment? env,
+    required TextAlign? textAlign,
+    required MarkdownRenderEnvironment? env,
+    ValueListenable<String?>? focusedControlId,
+    InlineControlFocusState? focusState,
   }) {
-    if (tables.controls.isEmpty) {
+    final MarkdownThemeData theme = widget.theme;
+    final MarkdownChromeMetrics chrome = theme.chromeMetrics;
+    if (widget.flowText) {
+      return MarkdownFlowText(
+        span: span,
+        tables: tables,
+        textDirection:
+            env?.textDirection ??
+            Directionality.maybeOf(context) ??
+            TextDirection.ltr,
+        textAlign: textAlign ?? TextAlign.start,
+        textScaler: env?.textScaler ?? TextScaler.noScaling,
+        locale: env?.locale,
+        chrome: widget.flowChrome,
+        floatGap: theme.blockMetrics.floatGap,
+        selectionColor: env?.selectionColor,
+        focusedControlId: focusedControlId,
+        focusState: focusState,
+        focusBorderColor: theme.accent,
+        focusBorderWidth: chrome.focusBorderWidth,
+        focusBorderRadius: chrome.focusBorderRadius,
+      );
+    }
+    if (focusedControlId == null) {
       return createMarkdownRichText(
         span,
         textAlign: textAlign,
@@ -2701,8 +2912,32 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         tables: tables,
       );
     }
+    return createMarkdownRichText(
+      span,
+      textAlign: textAlign,
+      textDirection: env?.textDirection,
+      textScaler: env?.textScaler,
+      locale: env?.locale,
+      selectionColor: env?.selectionColor,
+      tables: tables,
+      focusedControlId: focusedControlId,
+      focusState: focusState,
+      focusBorderColor: theme.accent,
+      focusBorderWidth: chrome.focusBorderWidth,
+      focusBorderRadius: chrome.focusBorderRadius,
+    );
+  }
+
+  Widget _buildRichWithControls(
+    InlineSpan span,
+    InlineRunTables tables, {
+    TextAlign? textAlign,
+    MarkdownRenderEnvironment? env,
+  }) {
+    if (tables.controls.isEmpty) {
+      return _buildRunLeaf(span, tables, textAlign: textAlign, env: env);
+    }
     final MarkdownThemeData theme = widget.theme;
-    final MarkdownChromeMetrics chrome = theme.chromeMetrics;
     return InlineControlScope(
       tables: tables,
       controller: widget.controller,
@@ -2720,19 +2955,13 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
             BuildContext context,
             ValueListenable<String?> focusedControlId,
             InlineControlFocusState focusState,
-          ) => createMarkdownRichText(
+          ) => _buildRunLeaf(
             span,
+            tables,
             textAlign: textAlign,
-            textDirection: env?.textDirection,
-            textScaler: env?.textScaler,
-            locale: env?.locale,
-            selectionColor: env?.selectionColor,
-            tables: tables,
+            env: env,
             focusedControlId: focusedControlId,
             focusState: focusState,
-            focusBorderColor: theme.accent,
-            focusBorderWidth: chrome.focusBorderWidth,
-            focusBorderRadius: chrome.focusBorderRadius,
           ),
     );
   }
@@ -4395,7 +4624,10 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     required _InlineBuildAccumulator acc,
   }) {
     acc.hasWidgetSpan = true;
-    if (widget.resolveHtml && floatSideOf(node.align) != null) {
+    final MarkdownFloatSide? floatSide = widget.resolveHtml
+        ? floatSideOf(node.align)
+        : null;
+    if (floatSide != null) {
       acc.hasFloatedMedia = true;
     }
     final Key? atomKey = atomKind == AtomKind.none
@@ -4410,6 +4642,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       node,
       style,
       isLink: isLink,
+      floatSide: floatSide,
       key: vAlign == InlineMediaVAlign.baseline ? atomKey : null,
     );
     if (vAlign != InlineMediaVAlign.baseline) {
@@ -4424,12 +4657,18 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         child: child,
       );
     }
-    final WidgetSpan span = WidgetSpan(
-      alignment: PlaceholderAlignment.baseline,
-      baseline: TextBaseline.alphabetic,
-      style: const TextStyle(decoration: TextDecoration.none),
-      child: _directedAtomChild(child, acc),
-    );
+    final WidgetSpan span = floatSide != null
+        ? FloatSpan(
+            side: floatSide,
+            style: const TextStyle(decoration: TextDecoration.none),
+            child: _directedAtomChild(child, acc),
+          )
+        : WidgetSpan(
+            alignment: PlaceholderAlignment.baseline,
+            baseline: TextBaseline.alphabetic,
+            style: const TextStyle(decoration: TextDecoration.none),
+            child: _directedAtomChild(child, acc),
+          );
     if (isLink &&
         _enclosingLink!.onTap != null &&
         _holdsBackLinkedImage(
@@ -4443,7 +4682,8 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         )) {
       acc.tables.recordHeldBackCard(span);
     }
-    return _flankVisibleWidgetSpan(span, acc);
+    // A floated image is out of the line: no bidi flank goes around it.
+    return floatSide != null ? span : _flankVisibleWidgetSpan(span, acc);
   }
 
   /// Builds the inline image [node]: wrapped in the enclosing link when it is
@@ -4454,6 +4694,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     ImageNode node,
     TextStyle style, {
     required bool isLink,
+    MarkdownFloatSide? floatSide,
     Key? key,
   }) {
     final _EnclosingLink? link = _enclosingLink;
@@ -4463,6 +4704,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         key: key,
         node: node,
         link: link!,
+        floatSide: floatSide,
         theme: widget.theme,
         delegates: widget.delegates,
         urlPolicy: widget.urlPolicy,
@@ -4821,6 +5063,7 @@ Widget _buildLinkedImageWidget({
   Key? key,
   required ImageNode node,
   required _EnclosingLink link,
+  MarkdownFloatSide? floatSide,
   required MarkdownThemeData theme,
   required MarkdownBuilderDelegates delegates,
   required MarkdownUrlPolicy urlPolicy,
@@ -4831,6 +5074,7 @@ Widget _buildLinkedImageWidget({
   return _InlineLink(
     key: key,
     link: link,
+    ring: floatSide == null ? null : _LinkFocusRing.float(floatSide, theme),
     content: (BuildContext context, FocusNode? Function() focusNode) {
       final _LinkedImage image = _requestLinkedImage(
         context,

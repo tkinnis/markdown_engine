@@ -1,0 +1,919 @@
+{
+  "fontFamily": "Ahem",
+  "bodyFontSizePx": 16.0,
+  "lineHeight": 1.5,
+  "stylesheet": "github-markdown-css 5.8.1",
+  "stylesheetRulesSha256": "1120f09fb9f967e5c1ef3e667d3627fb4790b2b0a10b31d50de914cb80d96f09",
+  "chromeVersion": "Google Chrome 159.0.8154.108",
+  "cases": [
+    {
+      "name": "a_paragraph_then_blocks",
+      "markdown": "<img align=\"left\" width=\"100\" height=\"120\" src=\"a.png\">First paragraph text that is short.\n\nSecond paragraph.\n\n- List item one\n\n> Quote text\n\n```\ncode\n```\n\nAfter.\n",
+      "columnWidthPx": 600.0,
+      "images": {
+        "float": [
+          0.0,
+          0.0,
+          100.0,
+          120.0
+        ]
+      },
+      "boxes": {
+        "host": [
+          0.0,
+          0.0,
+          600.0,
+          48.0
+        ],
+        "list": [
+          0.0,
+          104.0,
+          600.0,
+          24.0
+        ],
+        "quote": [
+          0.0,
+          144.0,
+          600.0,
+          24.0
+        ],
+        "code": [
+          0.0,
+          184.0,
+          600.0,
+          51.7
+        ]
+      },
+      "lines": {
+        "host": [
+          [
+            120.0,
+            4.0,
+            568.0
+          ],
+          [
+            120.0,
+            28.0,
+            216.0
+          ]
+        ],
+        "second": [
+          [
+            120.0,
+            68.0,
+            392.0
+          ]
+        ],
+        "item": [
+          [
+            120.0,
+            108.0,
+            328.0
+          ]
+        ],
+        "quoteText": [
+          [
+            16.0,
+            148.0,
+            176.0
+          ]
+        ],
+        "codeText": [
+          [
+            16.0,
+            202.0,
+            70.41
+          ]
+        ],
+        "after": [
+          [
+            0.0,
+            255.7,
+            96.0
+          ]
+        ]
+      },
+      "glyphs": {}
+    },
+    {
+      "name": "b_boxes_after_float",
+      "markdown": "<img align=\"left\" width=\"100\" height=\"120\" src=\"a.png\">Text.\n\n| H |\n| --- |\n| cell one two three |\n\n---\n\n## Heading\n\nAfter heading.\n",
+      "columnWidthPx": 600.0,
+      "images": {
+        "float": [
+          0.0,
+          0.0,
+          100.0,
+          120.0
+        ]
+      },
+      "boxes": {
+        "table": [
+          120.0,
+          40.0,
+          314.0,
+          72.0
+        ],
+        "rule": [
+          0.0,
+          136.0,
+          600.0,
+          4.0
+        ],
+        "heading": [
+          0.0,
+          164.0,
+          600.0,
+          37.19
+        ]
+      },
+      "lines": {
+        "host": [
+          [
+            120.0,
+            4.0,
+            200.0
+          ]
+        ],
+        "cell": [
+          [
+            133.0,
+            86.0,
+            421.0
+          ]
+        ],
+        "heading": [
+          [
+            0.0,
+            167.0,
+            168.0
+          ]
+        ],
+        "after": [
+          [
+            0.0,
+            221.19,
+            224.0
+          ]
+        ]
+      },
+      "glyphs": {}
+    },
+    {
+      "name": "c_float_wider_than_column",
+      "markdown": "<img align=\"right\" width=\"400\" height=\"60\" src=\"a.png\">Narrow text here.\n\nNext.\n",
+      "columnWidthPx": 300.0,
+      "images": {
+        "float": [
+          0.0,
+          0.0,
+          300.0,
+          60.0
+        ]
+      },
+      "boxes": {},
+      "lines": {
+        "host": [
+          [
+            0.0,
+            64.0,
+            272.0
+          ]
+        ],
+        "next": [
+          [
+            0.0,
+            104.0,
+            80.0
+          ]
+        ]
+      },
+      "glyphs": {}
+    },
+    {
+      "name": "d_rtl_paragraph_left_float",
+      "markdown": "<img align=\"left\" width=\"100\" height=\"40\" src=\"a.png\">שלום עולם\n",
+      "columnWidthPx": 600.0,
+      "images": {
+        "float": [
+          0.0,
+          0.0,
+          100.0,
+          40.0
+        ]
+      },
+      "boxes": {
+        "host": [
+          0.0,
+          0.0,
+          600.0,
+          24.0
+        ]
+      },
+      "lines": {
+        "host": [
+          [
+            507.19,
+            4.0,
+            600.0
+          ]
+        ]
+      },
+      "glyphs": {}
+    },
+    {
+      "name": "d_mid_line_anchor",
+      "markdown": "xxxx xxxx xxxx xxxx xxxx xxxx xxx <img align=\"right\" width=\"100\" height=\"40\" src=\"a.png\"> yyy yyy yyy yyy yyy yyy yyy yyy yyy yyy yyy yyy yyy yyy yyy yyy\n",
+      "columnWidthPx": 600.0,
+      "images": {
+        "float": [
+          500.0,
+          24.0,
+          100.0,
+          40.0
+        ]
+      },
+      "boxes": {},
+      "lines": {
+        "host": [
+          [
+            0.0,
+            4.0,
+            592.0
+          ],
+          [
+            0.0,
+            28.0,
+            432.0
+          ],
+          [
+            0.0,
+            52.0,
+            432.0
+          ],
+          [
+            0.0,
+            76.0,
+            48.0
+          ]
+        ]
+      },
+      "glyphs": {}
+    },
+    {
+      "name": "e_tight_item_start",
+      "markdown": "- <img align=\"left\" width=\"100\" height=\"120\" src=\"a.png\">Item A\n- Item B\n\nAfter list.\n",
+      "columnWidthPx": 600.0,
+      "images": {
+        "float": [
+          32.0,
+          0.0,
+          100.0,
+          120.0
+        ]
+      },
+      "boxes": {
+        "itemA": [
+          32.0,
+          0.0,
+          568.0,
+          24.0
+        ],
+        "itemB": [
+          32.0,
+          28.0,
+          568.0,
+          24.0
+        ]
+      },
+      "lines": {
+        "itemA": [
+          [
+            152.0,
+            4.0,
+            248.0
+          ]
+        ],
+        "itemB": [
+          [
+            152.0,
+            32.0,
+            248.0
+          ]
+        ],
+        "after": [
+          [
+            152.0,
+            72.0,
+            328.0
+          ]
+        ]
+      },
+      "glyphs": {}
+    },
+    {
+      "name": "g_three_floats",
+      "markdown": "<img align=\"left\" width=\"100\" height=\"40\" src=\"a.png\"><img align=\"left\" width=\"100\" height=\"60\" src=\"b.png\"><img align=\"right\" width=\"100\" height=\"80\" src=\"c.png\">Three floats.\n",
+      "columnWidthPx": 600.0,
+      "images": {
+        "first": [
+          0.0,
+          0.0,
+          100.0,
+          40.0
+        ],
+        "second": [
+          120.0,
+          0.0,
+          100.0,
+          60.0
+        ],
+        "third": [
+          500.0,
+          0.0,
+          100.0,
+          80.0
+        ]
+      },
+      "boxes": {},
+      "lines": {
+        "host": [
+          [
+            240.0,
+            4.0,
+            448.0
+          ]
+        ]
+      },
+      "glyphs": {}
+    },
+    {
+      "name": "h_root_float_block",
+      "markdown": "<img align=\"right\" width=\"100\" height=\"120\" src=\"a.png\">\n\nText beside the root float that is long enough to wrap onto more than one line here.\n",
+      "columnWidthPx": 600.0,
+      "images": {
+        "float": [
+          500.0,
+          0.0,
+          100.0,
+          120.0
+        ]
+      },
+      "boxes": {
+        "root": [
+          0.0,
+          0.0,
+          600.0,
+          0.0
+        ],
+        "text": [
+          0.0,
+          16.0,
+          600.0,
+          72.0
+        ]
+      },
+      "lines": {
+        "text": [
+          [
+            0.0,
+            20.0,
+            416.0
+          ],
+          [
+            0.0,
+            44.0,
+            432.0
+          ],
+          [
+            0.0,
+            68.0,
+            464.0
+          ]
+        ]
+      },
+      "glyphs": {}
+    },
+    {
+      "name": "heading_beside_float",
+      "markdown": "<img align=\"left\" width=\"100\" height=\"120\" src=\"a.png\">Intro.\n\n## Heading\n\nAfter.\n",
+      "columnWidthPx": 600.0,
+      "images": {
+        "float": [
+          0.0,
+          0.0,
+          100.0,
+          120.0
+        ]
+      },
+      "boxes": {
+        "heading": [
+          0.0,
+          48.0,
+          600.0,
+          37.19
+        ]
+      },
+      "lines": {
+        "host": [
+          [
+            120.0,
+            4.0,
+            216.0
+          ]
+        ],
+        "heading": [
+          [
+            120.0,
+            51.0,
+            288.0
+          ]
+        ],
+        "after": [
+          [
+            120.0,
+            105.19,
+            216.0
+          ]
+        ]
+      },
+      "glyphs": {}
+    },
+    {
+      "name": "heading_holds_float",
+      "markdown": "## <img align=\"right\" width=\"100\" height=\"40\" src=\"a.png\">Heading text\n\nAfter.\n",
+      "columnWidthPx": 600.0,
+      "images": {
+        "float": [
+          500.0,
+          24.0,
+          100.0,
+          40.0
+        ]
+      },
+      "boxes": {
+        "heading": [
+          0.0,
+          24.0,
+          600.0,
+          37.19
+        ]
+      },
+      "lines": {
+        "heading": [
+          [
+            0.0,
+            27.0,
+            288.0
+          ]
+        ],
+        "after": [
+          [
+            0.0,
+            81.19,
+            96.0
+          ]
+        ]
+      },
+      "glyphs": {}
+    },
+    {
+      "name": "list_beside_float",
+      "markdown": "<img align=\"left\" width=\"100\" height=\"120\" src=\"a.png\">Intro.\n\n- one\n- two\n",
+      "columnWidthPx": 600.0,
+      "images": {
+        "float": [
+          0.0,
+          0.0,
+          100.0,
+          120.0
+        ]
+      },
+      "boxes": {
+        "one": [
+          32.0,
+          40.0,
+          568.0,
+          24.0
+        ],
+        "two": [
+          32.0,
+          68.0,
+          568.0,
+          24.0
+        ]
+      },
+      "lines": {
+        "host": [
+          [
+            120.0,
+            4.0,
+            216.0
+          ]
+        ],
+        "one": [
+          [
+            120.0,
+            44.0,
+            168.0
+          ]
+        ],
+        "two": [
+          [
+            120.0,
+            72.0,
+            168.0
+          ]
+        ]
+      },
+      "glyphs": {}
+    },
+    {
+      "name": "tall_alert_beside_short_float",
+      "markdown": "<img align=\"left\" width=\"100\" height=\"40\" src=\"a.png\">Before.\n\n> [!NOTE]\n> Alert body text long enough to wrap onto several lines beside and below the float here.\n",
+      "columnWidthPx": 600.0,
+      "images": {
+        "float": [
+          0.0,
+          0.0,
+          100.0,
+          40.0
+        ]
+      },
+      "boxes": {
+        "alert": [
+          0.0,
+          40.0,
+          600.0,
+          120.0
+        ]
+      },
+      "lines": {
+        "host": [
+          [
+            120.0,
+            4.0,
+            232.0
+          ]
+        ],
+        "title": [
+          [
+            40.0,
+            48.0,
+            104.0
+          ]
+        ],
+        "body": [
+          [
+            16.0,
+            84.0,
+            576.0
+          ],
+          [
+            16.0,
+            108.0,
+            576.0
+          ],
+          [
+            16.0,
+            132.0,
+            256.0
+          ]
+        ]
+      },
+      "glyphs": {}
+    },
+    {
+      "name": "float_in_open_details",
+      "markdown": "<details open>\n<summary>Summary</summary>\n\n<img align=\"left\" width=\"100\" height=\"120\" src=\"a.png\">Inside.\n\n</details>\n\nAfter details text that wraps beside the float.\n",
+      "columnWidthPx": 600.0,
+      "images": {
+        "float": [
+          0.0,
+          24.0,
+          100.0,
+          120.0
+        ]
+      },
+      "boxes": {
+        "details": [
+          0.0,
+          0.0,
+          600.0,
+          48.0
+        ]
+      },
+      "lines": {
+        "inside": [
+          [
+            120.0,
+            28.0,
+            232.0
+          ]
+        ],
+        "after": [
+          [
+            120.0,
+            68.0,
+            584.0
+          ],
+          [
+            120.0,
+            92.0,
+            392.0
+          ]
+        ]
+      },
+      "glyphs": {}
+    },
+    {
+      "name": "quote_one_paragraph_after_float",
+      "markdown": "<img align=\"left\" width=\"100\" height=\"120\" src=\"a.png\">Before.\n\n> Quote text long enough to wrap beside and then below the float here ok.\n",
+      "columnWidthPx": 600.0,
+      "images": {
+        "float": [
+          0.0,
+          0.0,
+          100.0,
+          120.0
+        ]
+      },
+      "boxes": {
+        "quote": [
+          0.0,
+          40.0,
+          600.0,
+          72.0
+        ]
+      },
+      "lines": {
+        "host": [
+          [
+            120.0,
+            4.0,
+            232.0
+          ]
+        ],
+        "text": [
+          [
+            120.0,
+            44.0,
+            520.0
+          ],
+          [
+            120.0,
+            68.0,
+            536.0
+          ],
+          [
+            120.0,
+            92.0,
+            408.0
+          ]
+        ]
+      },
+      "glyphs": {}
+    },
+    {
+      "name": "quote_two_paragraphs_after_float",
+      "markdown": "<img align=\"left\" width=\"100\" height=\"120\" src=\"a.png\">Before.\n\n> First quote paragraph.\n>\n> Second quote paragraph that wraps below the float.\n",
+      "columnWidthPx": 600.0,
+      "images": {
+        "float": [
+          0.0,
+          0.0,
+          100.0,
+          120.0
+        ]
+      },
+      "boxes": {
+        "quote": [
+          0.0,
+          40.0,
+          600.0,
+          88.0
+        ]
+      },
+      "lines": {
+        "host": [
+          [
+            120.0,
+            4.0,
+            232.0
+          ]
+        ],
+        "first": [
+          [
+            120.0,
+            44.0,
+            472.0
+          ]
+        ],
+        "second": [
+          [
+            120.0,
+            84.0,
+            552.0
+          ],
+          [
+            120.0,
+            108.0,
+            472.0
+          ]
+        ]
+      },
+      "glyphs": {}
+    },
+    {
+      "name": "definition_list_after_float",
+      "markdown": "<img align=\"left\" width=\"100\" height=\"120\" src=\"a.png\">Before.\n\n<dl>\n<dt>Term</dt>\n<dd>Definition text.</dd>\n</dl>\n",
+      "columnWidthPx": 600.0,
+      "images": {
+        "float": [
+          0.0,
+          0.0,
+          100.0,
+          120.0
+        ]
+      },
+      "boxes": {
+        "term": [
+          0.0,
+          40.0,
+          600.0,
+          24.0
+        ],
+        "definition": [
+          40.0,
+          64.0,
+          560.0,
+          24.0
+        ]
+      },
+      "lines": {
+        "host": [
+          [
+            120.0,
+            4.0,
+            232.0
+          ]
+        ],
+        "term": [
+          [
+            120.0,
+            44.0,
+            184.0
+          ]
+        ],
+        "definition": [
+          [
+            120.0,
+            68.0,
+            376.0
+          ]
+        ]
+      },
+      "glyphs": {}
+    },
+    {
+      "name": "footnote_definition_float",
+      "markdown": "Ref[^1]\n\n[^1]: <img align=\"left\" width=\"40\" height=\"40\" src=\"a.png\">\n",
+      "columnWidthPx": 600.0,
+      "images": {
+        "float": [
+          16.0,
+          42.33,
+          40.0,
+          40.0
+        ]
+      },
+      "boxes": {
+        "section": [
+          0.0,
+          42.33,
+          600.0,
+          18.0
+        ],
+        "note": [
+          16.0,
+          42.33,
+          584.0,
+          18.0
+        ],
+        "backLink": [
+          76.0,
+          45.33,
+          7.23,
+          12.0
+        ]
+      },
+      "lines": {},
+      "glyphs": {}
+    },
+    {
+      "name": "aligned_block_after_float",
+      "markdown": "<img align=\"left\" width=\"100\" height=\"120\" src=\"a.png\">Before.\n\n<div align=\"center\">\n\nCentered text.\n\n</div>\n",
+      "columnWidthPx": 600.0,
+      "images": {
+        "float": [
+          0.0,
+          0.0,
+          100.0,
+          120.0
+        ]
+      },
+      "boxes": {
+        "block": [
+          0.0,
+          40.0,
+          600.0,
+          24.0
+        ]
+      },
+      "lines": {
+        "host": [
+          [
+            120.0,
+            4.0,
+            232.0
+          ]
+        ],
+        "text": [
+          [
+            248.0,
+            44.0,
+            472.0
+          ]
+        ]
+      },
+      "glyphs": {}
+    },
+    {
+      "name": "code_tabs_beside_float",
+      "markdown": "<img align=\"left\" width=\"100\" height=\"40\" src=\"a.png\">`a\tb` and `abcdefghi\tz`\n",
+      "columnWidthPx": 600.0,
+      "images": {
+        "float": [
+          0.0,
+          0.0,
+          100.0,
+          40.0
+        ]
+      },
+      "boxes": {
+        "short": [
+          120.0,
+          3.28,
+          155.05,
+          19.44
+        ],
+        "long": [
+          355.05,
+          3.28,
+          176.0,
+          19.44
+        ]
+      },
+      "lines": {
+        "host": [
+          [
+            291.05,
+            4.0,
+            339.05
+          ],
+          [
+            125.44,
+            6.0,
+            525.61
+          ]
+        ]
+      },
+      "glyphs": {
+        "shortA": [
+          125.44,
+          6.0,
+          13.61,
+          14.0
+        ],
+        "shortB": [
+          256.0,
+          6.0,
+          13.61,
+          14.0
+        ],
+        "longA": [
+          360.48,
+          6.0,
+          13.61,
+          14.0
+        ],
+        "longZ": [
+          512.0,
+          6.0,
+          13.61,
+          14.0
+        ]
+      }
+    }
+  ]
+}
