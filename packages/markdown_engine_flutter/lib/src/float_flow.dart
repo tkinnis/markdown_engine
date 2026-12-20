@@ -10,8 +10,11 @@ import 'package:flutter/foundation.dart'
         immutable,
         listEquals,
         precisionErrorTolerance,
+        protected,
         visibleForTesting;
 import 'package:flutter/rendering.dart';
+import 'package:flutter/widgets.dart'
+    show BuildContext, SingleChildRenderObjectWidget;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/float_hosts.dart' show MarkdownFloatSide;
 
@@ -412,9 +415,47 @@ abstract interface class MarkdownFlowBox {
   /// The floats the box placed in its last layout, in its coordinates.
   FloatExclusions get placedFloats;
 
+  /// The floats a layout under [constraints] would place, in the box's
+  /// coordinates, computed without a layout, as [RenderBox.getDryLayout]
+  /// computes the size: the dry run that answers the box's dry size under
+  /// [constraints] also answers these ([DryPlacedFloats]).
+  FloatExclusions getDryPlacedFloats(BoxConstraints constraints);
+
   /// How far a float pushes the start of the box's first line in from its
   /// start edge, where a list marker beside that line is drawn.
   double get firstLineStartInset;
+}
+
+/// The floats each dry layout of a [MarkdownFlowBox] placed, by the
+/// constraints of that dry layout.
+///
+/// The box records them from its [RenderBox.computeDryLayout] and reads
+/// them through [RenderBox.getDryLayout], so one dry run answers both its
+/// dry size and its dry floats, and a container asking its children for
+/// both runs each child's dry flow once. The box clears them in
+/// [RenderObject.markNeedsLayout], where its dry layouts are cleared.
+final class DryPlacedFloats {
+  final Map<BoxConstraints, FloatExclusions> _byConstraints =
+      <BoxConstraints, FloatExclusions>{};
+
+  /// Records the floats [placed] by a dry layout under [constraints].
+  void record(BoxConstraints constraints, FloatExclusions placed) {
+    if (placed.isEmpty) {
+      _byConstraints.remove(constraints);
+    } else {
+      _byConstraints[constraints] = placed;
+    }
+  }
+
+  /// The floats [box]'s dry layout under [constraints] placed, running that
+  /// dry layout when [box] has not cached it.
+  FloatExclusions read(RenderBox box, BoxConstraints constraints) {
+    box.getDryLayout(constraints);
+    return _byConstraints[constraints] ?? FloatExclusions.none;
+  }
+
+  /// Forgets every recorded dry layout.
+  void clear() => _byConstraints.clear();
 }
 
 /// The box a container places for [box]: [box] itself or, through the
@@ -459,15 +500,15 @@ FloatAvoidance floatAvoidanceOf(RenderBox box) {
       : FloatAvoidance.shrinkToBand;
 }
 
-/// Where a flow container placed a child, and the floats the child placed,
-/// in the container's coordinates.
-typedef FlowChildLayout = ({Offset offset, FloatExclusions placed});
+/// Where a flow container placed a child, the child's size, and the floats
+/// the child placed, in the container's coordinates.
+typedef FlowChildLayout = ({Offset offset, Size size, FloatExclusions placed});
 
 /// Lays [child] out as a block of a flow container, with its top at [top]
 /// and its start edge at [left], beside the floats of [exclusions] (the
 /// floats the container received united with those its children placed
 /// before [child], in the container's coordinates), and returns where it
-/// goes and the floats it placed.
+/// goes, its size and the floats it placed.
 ///
 /// [constraints] are the plain constraints the container gives [child]
 /// without floats; their width is bounded.
@@ -481,6 +522,10 @@ typedef FlowChildLayout = ({Offset offset, FloatExclusions placed});
 ///   [top] where it fits, against the band's start edge in [textDirection].
 ///   A child that no float crosses is laid out under [constraints] at
 ///   ([left], [top]).
+///
+/// With [dry], [child] is measured with [RenderBox.getDryLayout] and its
+/// floats read with [MarkdownFlowBox.getDryPlacedFloats], and nothing is
+/// laid out: the answer of a container's dry layout.
 FlowChildLayout layoutFlowChild(
   RenderBox child, {
   required BoxConstraints constraints,
@@ -488,26 +533,36 @@ FlowChildLayout layoutFlowChild(
   required double left,
   required double top,
   required TextDirection textDirection,
+  bool dry = false,
 }) {
+  Size lay(BoxConstraints constraints) {
+    if (dry) {
+      return child.getDryLayout(constraints);
+    }
+    child.layout(constraints, parentUsesSize: true);
+    return child.size;
+  }
+
   final RenderBox flow = flowChildOf(child);
   if (flow is MarkdownFlowBox) {
     final Offset offset = Offset(left, top);
-    child.layout(
-      MarkdownFlowConstraints.from(
-        constraints,
-        exclusions: exclusions.translate(-offset),
-      ),
-      parentUsesSize: true,
+    final MarkdownFlowConstraints inFlow = MarkdownFlowConstraints.from(
+      constraints,
+      exclusions: exclusions.translate(-offset),
     );
-    return (
-      offset: offset,
-      placed: (flow as MarkdownFlowBox).placedFloats.translate(offset),
-    );
+    final Size size = lay(inFlow);
+    final FloatExclusions placed = dry
+        ? (flow as MarkdownFlowBox).getDryPlacedFloats(inFlow)
+        : (flow as MarkdownFlowBox).placedFloats;
+    return (offset: offset, size: size, placed: placed.translate(offset));
   }
   final double width = constraints.maxWidth;
   if (exclusions.isEmpty || exclusions.bottom <= top || !width.isFinite) {
-    child.layout(constraints, parentUsesSize: true);
-    return (offset: Offset(left, top), placed: FloatExclusions.none);
+    return (
+      offset: Offset(left, top),
+      size: lay(constraints),
+      placed: FloatExclusions.none,
+    );
   }
   final FloatExclusions local = exclusions.translate(Offset(-left, 0));
   BoxConstraints at(double w) => BoxConstraints(
@@ -517,19 +572,20 @@ FlowChildLayout layoutFlowChild(
     maxHeight: constraints.maxHeight,
   );
   FloatBand band;
+  Size size;
   switch (floatAvoidanceOf(child)) {
     case FloatAvoidance.besideIfFits:
-      child.layout(at(width).loosen(), parentUsesSize: true);
+      size = lay(at(width).loosen());
       band = nextBandFor(
         local,
         top: top,
-        height: child.size.height,
+        height: size.height,
         width: width,
-        minWidth: child.size.width,
+        minWidth: size.width,
       );
     case FloatAvoidance.shrinkToBand:
-      child.layout(constraints, parentUsesSize: true);
-      double height = child.size.height;
+      size = lay(constraints);
+      double height = size.height;
       double y = top;
       band = nextBandFor(
         local,
@@ -543,11 +599,11 @@ FlowChildLayout layoutFlowChild(
         if (room >= width - _fitTolerance) {
           break;
         }
-        child.layout(at(room), parentUsesSize: true);
-        if (child.size.height <= height + _fitTolerance) {
+        size = lay(at(room));
+        if (size.height <= height + _fitTolerance) {
           break;
         }
-        height = child.size.height;
+        height = size.height;
         y = band.top;
         band = nextBandFor(
           local,
@@ -560,14 +616,21 @@ FlowChildLayout layoutFlowChild(
   }
   if (band.left <= _fitTolerance && band.right >= width - _fitTolerance) {
     // No float crosses the band: the child is laid out as without floats.
-    child.layout(constraints, parentUsesSize: true);
-    return (offset: Offset(left, band.top), placed: FloatExclusions.none);
+    return (
+      offset: Offset(left, band.top),
+      size: lay(constraints),
+      placed: FloatExclusions.none,
+    );
   }
   final double dx = switch (textDirection) {
     TextDirection.ltr => band.left,
-    TextDirection.rtl => band.right - child.size.width,
+    TextDirection.rtl => band.right - size.width,
   };
-  return (offset: Offset(left + dx, band.top), placed: FloatExclusions.none);
+  return (
+    offset: Offset(left + dx, band.top),
+    size: size,
+    placed: FloatExclusions.none,
+  );
 }
 
 /// In a debug build, the ancestor of [leaf] that breaks the flow of floats
@@ -901,6 +964,132 @@ bool _blocksPointers(RenderBox box) => switch (box) {
   final RenderOffstage offstage => offstage.offstage,
   _ => false,
 };
+
+/// The content of a box that contains its floats, such as a table cell: a
+/// flow of its own, as a box that establishes a block formatting context is
+/// in CSS 2.1 §9.4.1.
+///
+/// Its render object is a [RenderMarkdownFlowRoot].
+final class MarkdownFlowRoot extends SingleChildRenderObjectWidget {
+  /// Creates a flow root around [child].
+  const MarkdownFlowRoot({super.key, required super.child});
+
+  @override
+  RenderMarkdownFlowRoot createRenderObject(BuildContext context) =>
+      RenderMarkdownFlowRoot();
+}
+
+/// A box whose content is a flow of its own: it lays its child out under
+/// [MarkdownFlowConstraints] that carry no floats, so a flow text inside
+/// places its own floats and the containers between them lay their blocks
+/// out beside those floats, and grows to contain every float its content
+/// placed.
+///
+/// It hands no float on ([placedFloats] is empty), so the boxes beside and
+/// after it never receive its content's floats. Its dry layout and
+/// intrinsic heights are its child's dry flow under the same constraints
+/// ([MarkdownFlowBox.getDryPlacedFloats]), grown to the floats that flow
+/// places, so they match its layout. Its intrinsic widths and baselines are
+/// its child's: a flow text's max-content width holds its floats' margin
+/// boxes beside its text and its min-content width the widest of them, so a
+/// table sizes a column over a cell that holds a float from them.
+///
+/// A float may reach below the boxes between the root and the flow text
+/// that draws it, each of which rejects a point outside its own size, so
+/// the root hit tests its content's floats first ([hitTestRowFloats]).
+final class RenderMarkdownFlowRoot extends RenderProxyBox
+    implements MarkdownFlowBox {
+  /// Creates a flow root around [child].
+  RenderMarkdownFlowRoot([super.child]);
+
+  @override
+  FloatExclusions get placedFloats => FloatExclusions.none;
+
+  @override
+  FloatExclusions getDryPlacedFloats(BoxConstraints constraints) =>
+      FloatExclusions.none;
+
+  @override
+  double get firstLineStartInset => 0.0;
+
+  /// [constraints] carrying no floats: what the child is laid out under.
+  static MarkdownFlowConstraints _inFlow(BoxConstraints constraints) =>
+      MarkdownFlowConstraints.from(
+        constraints,
+        exclusions: FloatExclusions.none,
+      );
+
+  /// The root's size under [constraints] around a child of [childSize]
+  /// whose content placed [floats], in the child's coordinates.
+  static Size _sizeAround(
+    BoxConstraints constraints,
+    Size childSize,
+    FloatExclusions floats,
+  ) {
+    double width = childSize.width;
+    double height = childSize.height;
+    for (final FloatExclusion float in floats.floats) {
+      width = math.max(width, float.marginRect.right);
+      height = math.max(height, float.marginRect.bottom);
+    }
+    return constraints.constrain(Size(width, height));
+  }
+
+  @override
+  void performLayout() {
+    final RenderBox? child = this.child;
+    if (child == null) {
+      size = constraints.smallest;
+      return;
+    }
+    child.layout(_inFlow(constraints), parentUsesSize: true);
+    final RenderBox flow = flowChildOf(child);
+    size = _sizeAround(
+      constraints,
+      child.size,
+      flow is MarkdownFlowBox
+          ? (flow as MarkdownFlowBox).placedFloats
+          : FloatExclusions.none,
+    );
+  }
+
+  @override
+  @protected
+  Size computeDryLayout(covariant BoxConstraints constraints) {
+    final RenderBox? child = this.child;
+    if (child == null) {
+      return constraints.smallest;
+    }
+    final MarkdownFlowConstraints inFlow = _inFlow(constraints);
+    final Size childSize = child.getDryLayout(inFlow);
+    final RenderBox flow = flowChildOf(child);
+    return _sizeAround(
+      constraints,
+      childSize,
+      flow is MarkdownFlowBox
+          ? (flow as MarkdownFlowBox).getDryPlacedFloats(inFlow)
+          : FloatExclusions.none,
+    );
+  }
+
+  @override
+  double computeMinIntrinsicHeight(double width) =>
+      getDryLayout(BoxConstraints(maxWidth: width)).height;
+
+  @override
+  double computeMaxIntrinsicHeight(double width) =>
+      getDryLayout(BoxConstraints(maxWidth: width)).height;
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
+    final RenderBox? child = this.child;
+    if (child != null &&
+        hitTestRowFloats(result, row: child, position: position)) {
+      return true;
+    }
+    return super.hitTestChildren(result, position: position);
+  }
+}
 
 /// The floats whose images the decorations a box paints stay outside: those
 /// its [constraints] carry ([MarkdownFlowConstraints]) united with those the

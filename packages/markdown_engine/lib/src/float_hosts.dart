@@ -32,8 +32,8 @@ final DebugCounterSlot<DebugStepCount> _floatHostBlockWalks =
     DebugCounterSlot<DebugStepCount>();
 
 /// Runs [action] and returns its result paired with the number of uncached
-/// block nodes walked by [floatCountOf] inside [action]. Counted in debug
-/// builds only.
+/// block nodes walked by [floatCountOf] and table cells walked by
+/// [tableCellFloatCountOf] inside [action]. Counted in debug builds only.
 @visibleForTesting
 (T, int) countFloatHostBlockWalks<T>(T Function() action) {
   final DebugStepCount counter = DebugStepCount();
@@ -163,6 +163,59 @@ int floatCountOf(
     ),
   };
   _writeFloatCount(identity, _CachedFloatCount(eff, count));
+  return count;
+}
+
+final Expando<_CachedFloatCount> _cellFloatCountCache =
+    Expando<_CachedFloatCount>('tableCellFloatCountOf');
+
+/// Number of floated [ImageNode] and [PictureInlineNode] elements a table
+/// [cell]'s own content holds, at any depth, under [fallbackOptions]: those
+/// of its blocks when it holds blocks, otherwise those of its inline
+/// children, counted by the same walks as [floatCountOf].
+///
+/// A table cell contains its floats, so this count tells whether the cell
+/// lays its content out as a flow of its own; [floatCountOf] keeps answering
+/// `0` for the [TableNode] that holds it.
+///
+/// Returns `0` without walking or touching any cache when [fallbackOptions]
+/// has `resolveHtml` set to `false`, or when the cell holds nothing. Cached
+/// per cell content together with the options, so a cell moved by an
+/// incremental parse is walked once.
+int tableCellFloatCountOf(
+  TableCellNode cell, {
+  required MarkdownOptions fallbackOptions,
+}) {
+  if (!fallbackOptions.resolveHtml) {
+    return 0;
+  }
+  final List<MarkdownBlockNode> blocks = rawTableCellBlocks(cell);
+  final List<MarkdownInlineNode> inlines = rawTableCellInlines(cell);
+  if (blocks.isEmpty && inlines.isEmpty) {
+    return 0;
+  }
+  final Object content = blocks.isNotEmpty ? blocks : inlines;
+  _CachedFloatCount? cached;
+  try {
+    cached = _cellFloatCountCache[content];
+  } on ArgumentError {
+    cached = null;
+  }
+  if (cached != null &&
+      (identical(cached.options, fallbackOptions) ||
+          cached.options == fallbackOptions)) {
+    return cached.count;
+  }
+  _countFloatHostBlockWalk();
+  final int count = blocks.isNotEmpty
+      ? _sumBlockFloats(blocks, fallbackOptions)
+      : _countInlineFloats(inlines);
+  try {
+    _cellFloatCountCache[content] = _CachedFloatCount(fallbackOptions, count);
+  } on ArgumentError {
+    // A compile-time const list cannot host Expando values on all Dart
+    // runtimes; skip caching gracefully.
+  }
   return count;
 }
 

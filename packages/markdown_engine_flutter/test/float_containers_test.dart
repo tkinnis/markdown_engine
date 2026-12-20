@@ -28,10 +28,17 @@ import 'package:markdown_engine_flutter/src/fast_text.dart'
         MarkdownTextLeaf,
         RenderHorizontalOverflowBox,
         RenderLinelessInlines,
-        RenderMarkdownFlowText;
+        RenderMarkdownFlowText,
+        debugFlowTextInstances,
+        debugResetFlowTextInstances;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/float_flow.dart'
-    show FloatExclusion, FloatExclusions, MarkdownFlowBox, paintOutsideFloats;
+    show
+        FloatExclusion,
+        FloatExclusions,
+        MarkdownFlowBox,
+        RenderMarkdownFlowRoot,
+        paintOutsideFloats;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/flow_padding.dart'
     show RenderMarkdownFlowPadding;
@@ -44,6 +51,9 @@ import 'package:markdown_engine_flutter/src/row_repaint.dart'
         RenderFirstChildBaselineColumn,
         RenderMarkdownItemRow,
         RenderMarkdownRowBox;
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/table_span_layout.dart'
+    show MarkdownTable, RenderMarkdownTable;
 
 import 'support/png_data_url.dart';
 
@@ -163,6 +173,7 @@ Future<void> _pump(
   MarkdownBlockDecorations? blockDecorations,
   FocusNode? focusNode,
   GlobalKey? boundary,
+  MarkdownController? controller,
 }) async {
   await tester.binding.setSurfaceSize(const Size(800, 2400));
   addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -176,6 +187,7 @@ Future<void> _pump(
     renderOptions: renderOptions,
     blockDecorations: blockDecorations,
     focusNode: focusNode,
+    controller: controller,
   );
   await tester.pumpWidget(
     MaterialApp(
@@ -1555,6 +1567,285 @@ void main() {
       },
     );
   });
+
+  group('a table cell contains its floats', () {
+    final MarkdownTableMetrics metrics = _theme().tableMetrics;
+    final double padX = metrics.cellPaddingHorizontal;
+    final double padY = metrics.cellPaddingVertical;
+
+    // Mutations: intrinsics from the text alone (the column is as wide as
+    // the text); let the cell pass its floats out (the root reports them);
+    // a root that does not grow to its floats (the row is the text's height
+    // and the float reaches the next row).
+    testWidgets('a float in a cell under max-content column sizing widens the '
+        'column by its margin box, grows the cell to contain it and reaches no '
+        'other row', (WidgetTester tester) async {
+      await _pump(
+        tester,
+        '| a | b |\n'
+        '| --- | --- |\n'
+        '| ${_img('left', 40, 80)}xx | y |\n'
+        '| next | z |\n',
+        host: _Host.scrolling,
+      );
+      final RenderMarkdownTable table = _table(tester);
+      // Max-content: the float's margin box (40 + 20) beside the text (two
+      // 16 px glyphs), inside the cell's padding.
+      expect(table.debugColumnWidths[0], closeTo(2 * padX + 40 + 20 + 32, 1));
+      expect(table.debugRowHeights[1], closeTo(2 * padY + 80, 1));
+
+      final Rect tableRect = _rectOf(tester, table);
+      final Rect float = _float(tester);
+      expect(float.left, closeTo(tableRect.left + padX, 1));
+      expect(
+        float.top,
+        closeTo(tableRect.top + table.debugRowTops[1] + padY, 1),
+      );
+      expect(float.size, const Size(40, 80));
+      expect(
+        float.bottom,
+        lessThanOrEqualTo(tableRect.top + table.debugRowTops[2] + 0.5),
+      );
+      // The text beside the float starts at its margin edge; the next row's
+      // text starts at its own cell's content edge.
+      expect(_firstLine(tester, 'xx').left, closeTo(float.right + 20, 1));
+      expect(
+        _firstLine(tester, 'next').left,
+        closeTo(tableRect.left + padX, 1),
+      );
+
+      final RenderMarkdownFlowRoot root = _flowRoots(tester).single;
+      expect(root.placedFloats.isEmpty, isTrue);
+      expect(root.size.height, closeTo(80, 1));
+    });
+
+    // Mutations: ask a float for its dry baseline (the column's intrinsic
+    // height runs the flow text's dry layout, which asserts); drop the
+    // root's float hit test (the float's lower part, below the paragraphs,
+    // misses).
+    testWidgets('a float in a cell that holds blocks is placed beside the '
+        'cell\'s later blocks, sizes the column and is hit below them', (
+      WidgetTester tester,
+    ) async {
+      await _pump(
+        tester,
+        '<table><tr><td><p>${_img('left', 40, 80)}first words</p>'
+        '<p>ab</p></td><td>other</td></tr></table>\n',
+        host: _Host.scrolling,
+      );
+      final RenderMarkdownTable table = _table(tester);
+      // Max-content: the float's margin box (40 + 20) beside "first words"
+      // (11 glyphs), wider than "ab".
+      expect(table.debugColumnWidths[0], closeTo(2 * padX + 60 + 176, 1));
+
+      final Rect float = _float(tester);
+      final Rect tableRect = _rectOf(tester, table);
+      expect(float.left, closeTo(tableRect.left + padX, 1));
+      final Rect second = _firstLine(tester, 'ab');
+      expect(second.top, lessThan(float.bottom));
+      expect(second.left, closeTo(float.right + 20, 1));
+
+      final RenderMarkdownFlowRoot root = _flowRoots(tester).single;
+      expect(root.size.height, closeTo(80, 1));
+      final double contentBottom = _rectOf(tester, root.child!).bottom;
+      final double y = float.bottom - 4;
+      expect(contentBottom, lessThan(y));
+      expect(_hitsImage(tester, Offset(float.center.dx, y)), isTrue);
+    });
+
+    // Mutation: the root's dry layout and intrinsic heights are its
+    // child's (the float, taller than the text, is left out).
+    testWidgets('a cell root\'s dry layout and intrinsic heights hold its '
+        'floats', (WidgetTester tester) async {
+      for (final String source in <String>[
+        '| a | b |\n| --- | --- |\n| ${_img('left', 40, 80)}xx | y |\n',
+        '<table><tr><td><p>${_img('left', 40, 80)}first words</p>'
+            '<p>ab</p></td><td>other</td></tr></table>\n',
+      ]) {
+        await _pump(tester, source, host: _Host.scrolling);
+        final RenderMarkdownFlowRoot root = _flowRoots(tester).single;
+        expect(root.size.height, closeTo(80, 1));
+        expect(root.getDryLayout(root.constraints), root.size);
+        expect(root.getMinIntrinsicHeight(root.size.width), root.size.height);
+        expect(root.getMaxIntrinsicHeight(root.size.width), root.size.height);
+        final RenderMarkdownTable table = _table(tester);
+        expect(table.getDryLayout(table.constraints), table.size);
+        expect(tester.takeException(), isNull);
+      }
+    });
+
+    // Mutation: keep the inherited `mayReceiveFloats` in cells (the cell's
+    // paragraph is built as a flow text).
+    testWidgets('a table inside a float\'s reach whose cells hold no float '
+        'builds no flow text in its cells', (WidgetTester tester) async {
+      await _pump(
+        tester,
+        '${_img('left', 40, 200)}Lead text.\n\n'
+        '<table><tr><td><p>Cell words.</p><p>More words.</p></td>'
+        '<td>Other</td></tr></table>\n',
+        host: _Host.scrolling,
+      );
+      // The table is in the float's reach: it sits beside the float.
+      final Rect float = _float(tester);
+      final Rect tableRect = _rectOf(tester, _table(tester));
+      expect(tableRect.left, closeTo(float.right + 20, 1));
+      expect(tableRect.top, lessThan(float.bottom));
+
+      expect(
+        _flowTexts(tester).map((RenderMarkdownFlowText t) => t.leafText),
+        everyElement(isNot(anyOf(contains('words'), contains('Other')))),
+      );
+      expect(_leafHolding(tester, 'Cell words'), isNotNull);
+      expect(_flowRoots(tester), isEmpty);
+    });
+
+    // Mutations: wrap every cell in the root (the cells without a float gain
+    // a render object); decide the flag and the root per table, not per cell
+    // (the rich cells beside the floated one are built as flow texts under a
+    // root).
+    testWidgets('a cell without a float beside a cell that holds one adds no '
+        'render object and builds no flow text', (WidgetTester tester) async {
+      String table(String floated) =>
+          '<table><tr><td>${floated}xx</td>'
+          '<td><p>Block <em>one</em>.</p><p>Block two.</p></td>'
+          '<td><em>Inline</em> <a href="https://example.com/">link</a></td>'
+          '</tr></table>\n';
+      const List<String> others = <String>['Block one', 'Inline'];
+
+      debugResetFlowTextInstances();
+      await _pump(tester, table(''), host: _Host.scrolling);
+      expect(debugFlowTextInstances, 0);
+      expect(_flowRoots(tester), isEmpty);
+      final List<List<String>> plain = <List<String>>[
+        for (final String text in others) _cellSubtreeTypes(tester, text),
+      ];
+
+      debugResetFlowTextInstances();
+      await _pump(tester, table(_img('left', 40, 80)), host: _Host.scrolling);
+      // The floated cell's run is the one flow text, under the one root.
+      expect(debugFlowTextInstances, 1);
+      expect(_flowRoots(tester), hasLength(1));
+      expect(
+        _cellSubtreeTypes(tester, 'xx'),
+        contains('RenderMarkdownFlowRoot'),
+      );
+      for (int i = 0; i < others.length; i++) {
+        final List<String> beside = _cellSubtreeTypes(tester, others[i]);
+        expect(beside, isNot(contains('RenderMarkdownFlowRoot')));
+        expect(beside, isNot(contains('RenderMarkdownFlowText')));
+        expect(beside, plain[i], reason: others[i]);
+      }
+    });
+
+    // Guard: a root that breaks the surface walk (the walk does not reach the
+    // table's row fill through the root).
+    testWidgets('a find match in the text beside a float in a cell is '
+        'coloured over the cell\'s row fill', (WidgetTester tester) async {
+      const Color stripe = Color(0xFFE2E8F0);
+      final MarkdownThemeData theme = const MarkdownThemeData.dark().copyWith(
+        fontFamily: 'Ahem',
+        fontSize: 16.0,
+        tableStripeBackground: stripe,
+      );
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      await _pump(
+        tester,
+        '| a | b |\n'
+        '| --- | --- |\n'
+        '| one | two |\n'
+        '| ${_img('left', 40, 80)}find match here | z |\n',
+        host: _Host.scrolling,
+        theme: theme,
+        controller: controller,
+      );
+      final List<MarkdownTextMatch> found = controller.find('match');
+      expect(found, hasLength(1));
+      controller.setHighlights(found);
+      await tester.pump();
+      await tester.pump();
+
+      final MarkdownTextLeaf leaf = _leafHolding(tester, 'find match');
+      expect(leaf, isA<RenderMarkdownFlowText>());
+      final RenderMarkdownFlowRoot root = _flowRoots(tester).single;
+      RenderObject? up = (leaf as RenderBox).parent;
+      while (up != null && !identical(up, root)) {
+        up = up.parent;
+      }
+      expect(up, same(root), reason: 'the leaf lies inside the cell root');
+
+      final Color page = theme.effectivePageBackground;
+      final Color overStripe = markdownTextOnFill(
+        fill: theme.findMatchColor,
+        surface: Color.alphaBlend(stripe, page),
+      );
+      expect(
+        markdownTextOnFill(fill: theme.findMatchColor, surface: page),
+        isNot(overStripe),
+        reason: 'the stripe and the page give different text colours',
+      );
+      final int start = leaf.leafText.indexOf('match');
+      for (int o = start; o < start + 'match'.length; o++) {
+        expect(leaf.debugFindTextColorAt(o), overStripe, reason: 'text at $o');
+      }
+    });
+  });
+}
+
+/// The view's one widget table.
+RenderMarkdownTable _table(WidgetTester tester) =>
+    tester.renderObject<RenderMarkdownTable>(find.byType(MarkdownTable));
+
+/// Whether a pointer at [position], relative to the view, reaches a float
+/// image.
+bool _hitsImage(WidgetTester tester, Offset position) {
+  final HitTestResult result = tester.hitTestOnBinding(
+    position + _viewOrigin(tester),
+  );
+  final Set<RenderObject> images = <RenderObject>{
+    for (final Element e in find.byType(Image).evaluate()) e.renderObject!,
+  };
+  return result.path.any(
+    (HitTestEntry entry) =>
+        entry.target is RenderObject &&
+        images.any(
+          (RenderObject image) =>
+              _isAncestorOrSelf(image, entry.target as RenderObject),
+        ),
+  );
+}
+
+/// Whether [ancestor] is [node] or above it.
+bool _isAncestorOrSelf(RenderObject ancestor, RenderObject node) {
+  for (RenderObject? n = node; n != null; n = n.parent) {
+    if (identical(n, ancestor)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// The flow roots in the view.
+List<RenderMarkdownFlowRoot> _flowRoots(WidgetTester tester) =>
+    (Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+        .whereType<RenderMarkdownFlowRoot>()
+        .toList();
+
+/// The runtime types, depth first, of the subtree of the table cell whose
+/// content holds the text leaf that holds [text].
+List<String> _cellSubtreeTypes(WidgetTester tester, String text) {
+  RenderObject cell = _leafHolding(tester, text) as RenderObject;
+  while (cell.parent is! RenderMarkdownTable) {
+    cell = cell.parent!;
+  }
+  final List<String> types = <String>[];
+  void visit(RenderObject node) {
+    types.add(node.runtimeType.toString());
+    node.visitChildren(visit);
+  }
+
+  visit(cell);
+  return types;
 }
 
 /// The opaque grey of the test images.

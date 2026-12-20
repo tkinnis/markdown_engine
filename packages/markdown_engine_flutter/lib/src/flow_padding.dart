@@ -4,6 +4,7 @@ import 'package:flutter/widgets.dart';
 import 'find_highlight.dart' show MarkdownFillSource;
 import 'float_flow.dart'
     show
+        DryPlacedFloats,
         FloatExclusions,
         MarkdownFlowBox,
         MarkdownFlowConstraints,
@@ -175,10 +176,34 @@ class RenderMarkdownFlowPadding extends RenderPadding
       ? constraints.tighten(width: constraints.maxWidth)
       : constraints;
 
+  final DryPlacedFloats _dryFloats = DryPlacedFloats();
+
+  @override
+  FloatExclusions getDryPlacedFloats(BoxConstraints constraints) =>
+      _dryFloats.read(this, constraints);
+
+  @override
+  void markNeedsLayout() {
+    _dryFloats.clear();
+    super.markNeedsLayout();
+  }
+
   @override
   @protected
-  Size computeDryLayout(covariant BoxConstraints constraints) =>
-      super.computeDryLayout(_effective(constraints));
+  Size computeDryLayout(covariant BoxConstraints constraints) {
+    if (constraints is MarkdownFlowConstraints && constraints.hasBoundedWidth) {
+      final ({Size size, FloatExclusions placed}) laid = layoutPaddedInFlow(
+        this,
+        constraints,
+        _resolved,
+        expandWidth: _expandWidth,
+        dry: true,
+      );
+      _dryFloats.record(constraints, laid.placed);
+      return laid.size;
+    }
+    return super.computeDryLayout(_effective(constraints));
+  }
 
   @override
   double? computeDryBaseline(
@@ -358,6 +383,10 @@ class RenderMarkdownFlowRule extends RenderProxyBox implements MarkdownFlowBox {
 
   @override
   FloatExclusions get placedFloats => FloatExclusions.none;
+
+  @override
+  FloatExclusions getDryPlacedFloats(BoxConstraints constraints) =>
+      FloatExclusions.none;
 
   @override
   double get firstLineStartInset => 0.0;

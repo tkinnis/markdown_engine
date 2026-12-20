@@ -1140,12 +1140,12 @@ final class BandedTextLayout implements MarkdownTextLayout {
     _layoutVersion++;
   }
 
-  /// The size [layout] would give [input], from scratch painters; the last
-  /// layout is left as it is.
-  Size dryLayout(BandedTextInput input) {
+  /// The size [layout] would give [input] and the floats it would place,
+  /// from scratch painters; the last layout is left as it is.
+  ({Size size, FloatExclusions placed}) dryLayout(BandedTextInput input) {
     final _BandRun run = _layOut(input, _prepare(input));
     run.dispose();
-    return run.size;
+    return (size: run.size, placed: FloatExclusions(run.floats));
   }
 
   /// The min-content width of [input]: the larger of the text's own

@@ -198,6 +198,79 @@ void main() {
       expect(floatCountOf(doc.blocks[1], fallbackOptions: doc.options), 1);
     });
 
+    // Mutation: count a cell without the `resolveHtml` gate in
+    // `tableCellFloatCountOf` (red: the cell counts 1 under options whose
+    // `resolveHtml` is false, after a walk).
+    test('a table cell counts the floats of its own content', () {
+      const String pipeTable =
+          '| A | B |\n'
+          '| --- | --- |\n'
+          '| <img align="left" src="a.png"> | cell |\n';
+      final TableNode pipe =
+          _engine.parse(pipeTable, options: _github).blocks.single as TableNode;
+      final TableCellNode floated = pipe.rows.single.first;
+      final TableCellNode plain = pipe.rows.single.last;
+
+      // Under options whose `resolveHtml` is false a cell counts no float,
+      // without a walk, whatever its nodes hold.
+      final (int offCount, int offWalks) = countFloatHostBlockWalks(
+        () => tableCellFloatCountOf(
+          floated,
+          fallbackOptions: const MarkdownOptions(),
+        ),
+      );
+      expect(offCount, 0);
+      expect(offWalks, 0);
+
+      final (int count, int walks) = countFloatHostBlockWalks(
+        () => tableCellFloatCountOf(floated, fallbackOptions: _github),
+      );
+      expect(count, 1);
+      expect(walks, 1);
+      // The count is kept with the cell's content: a second ask walks none.
+      final (int again, int againWalks) = countFloatHostBlockWalks(
+        () => tableCellFloatCountOf(
+          pipe.rows.single.first,
+          fallbackOptions: _github,
+        ),
+      );
+      expect(again, 1);
+      expect(againWalks, 0);
+      expect(tableCellFloatCountOf(plain, fallbackOptions: _github), 0);
+      expect(
+        tableCellFloatCountOf(pipe.headers.first, fallbackOptions: _github),
+        0,
+      );
+      // The table itself still projects no float.
+      expect(floatCountOf(pipe, fallbackOptions: _github), 0);
+
+      // A cell that holds blocks counts the floats of its blocks.
+      const String blockTable =
+          '<table><tr><td><p><img align="right" src="a.png"> text</p>'
+          '<p>more</p></td><td>other</td></tr></table>\n';
+      final HtmlBlockNode html =
+          _engine.parse(blockTable, options: _github).blocks.single
+              as HtmlBlockNode;
+      final TableNode htmlTable = html.resolvedBlocks.single as TableNode;
+      final List<TableCellNode> cells = <TableCellNode>[
+        ...htmlTable.headers,
+        for (final List<TableCellNode> row in htmlTable.rows) ...row,
+      ];
+      final TableCellNode blockCell = cells.singleWhere(
+        (TableCellNode cell) => cell.blocks.isNotEmpty,
+      );
+      expect(tableCellFloatCountOf(blockCell, fallbackOptions: _github), 1);
+      expect(
+        cells
+            .where((TableCellNode cell) => !identical(cell, blockCell))
+            .map(
+              (TableCellNode cell) =>
+                  tableCellFloatCountOf(cell, fallbackOptions: _github),
+            ),
+        everyElement(0),
+      );
+    });
+
     // Mutation: walk `TableNode` cells or remove `TableNode` from the fast-0
     // check in `floatCountOf` (red: pipe/HTML tables report count 1 or walk > 0
     // blocks), or walk `entry.tableCaption` in `_countHtmlBlockFloats` (red:

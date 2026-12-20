@@ -71,6 +71,7 @@ import 'code_tab_stops.dart'
 import 'find_highlight.dart';
 import 'float_flow.dart'
     show
+        DryPlacedFloats,
         FloatExclusion,
         FloatExclusions,
         MarkdownFlowBox,
@@ -3512,6 +3513,7 @@ final class RenderMarkdownFlowText extends RenderBox
   @override
   void markNeedsLayout() {
     _needsLayoutFlag = true;
+    _dryFloats.clear();
     _fragments?.forEach((_FlowTextFragment f) => f.didChangeParagraphLayout());
     super.markNeedsLayout();
   }
@@ -3606,13 +3608,40 @@ final class RenderMarkdownFlowText extends RenderBox
     );
   }
 
+  /// The dimensions of the children laid out at [contentWidth] with
+  /// [layoutChild]. A floated image sits out of the lines, so only its size
+  /// is read: it is not asked for a baseline, which an image cannot give
+  /// under a dry layout.
   List<PlaceholderDimensions> _dimensionsAt(
     double contentWidth,
     ChildLayouter layoutChild,
     ChildBaselineGetter getBaseline,
-  ) => childCount == 0
-      ? const <PlaceholderDimensions>[]
-      : layoutInlineChildren(contentWidth, layoutChild, getBaseline);
+  ) {
+    if (childCount == 0) {
+      return const <PlaceholderDimensions>[];
+    }
+    final Set<RenderBox> floats = Set<RenderBox>.identity();
+    int i = 0;
+    for (
+      RenderBox? child = firstChild;
+      child != null && i < _placeholderSides.length;
+      child = childAfter(child), i++
+    ) {
+      if (_placeholderSides[i] != null) {
+        floats.add(child);
+      }
+    }
+    return layoutInlineChildren(
+      contentWidth,
+      layoutChild,
+      floats.isEmpty
+          ? getBaseline
+          : (RenderBox child, BoxConstraints constraints, TextBaseline b) =>
+                floats.contains(child)
+                ? null
+                : getBaseline(child, constraints, b),
+    );
+  }
 
   @override
   void performLayout() {
@@ -3671,7 +3700,9 @@ final class RenderMarkdownFlowText extends RenderBox
         ChildLayoutHelper.getDryBaseline,
       ),
     );
-    return _sizeFor(constraints, _layout.dryLayout(input));
+    final ({Size size, FloatExclusions placed}) dry = _layout.dryLayout(input);
+    _dryFloats.record(constraints, dry.placed.translate(_contentOrigin));
+    return _sizeFor(constraints, dry.size);
   }
 
   /// The input of an intrinsic width query: each child at its own
@@ -3773,6 +3804,12 @@ final class RenderMarkdownFlowText extends RenderBox
   @override
   FloatExclusions get placedFloats =>
       _layout.placedFloats.translate(_contentOrigin);
+
+  final DryPlacedFloats _dryFloats = DryPlacedFloats();
+
+  @override
+  FloatExclusions getDryPlacedFloats(BoxConstraints constraints) =>
+      _dryFloats.read(this, constraints);
 
   @override
   double get firstLineStartInset => _layout.firstLineStartInset;
@@ -8493,6 +8530,10 @@ final class RenderLinelessInlines extends RenderBox
 
   @override
   FloatExclusions get placedFloats => FloatExclusions.none;
+
+  @override
+  FloatExclusions getDryPlacedFloats(BoxConstraints constraints) =>
+      FloatExclusions.none;
 
   @override
   double get firstLineStartInset => 0.0;

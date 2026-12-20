@@ -50,7 +50,7 @@ import 'package:markdown_engine/src/drawn_inline.dart'
     show firstStepDraws, inlinesDrawLine, isMermaidFence;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/float_hosts.dart'
-    show floatCountOf, floatSideOf;
+    show floatCountOf, floatSideOf, tableCellFloatCountOf;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/html_block_parser.dart'
     show
@@ -81,6 +81,7 @@ import 'design_values.dart';
 import 'diagram_view.dart' show fencedBlockCopyText;
 import 'fast_text.dart';
 import 'find_text.dart' show findDrawingOf;
+import 'float_flow.dart' show MarkdownFlowRoot;
 import 'flow_padding.dart';
 import 'inline_controls.dart' show InlineRunTables, MarkdownLinkFocus;
 import 'inline_renderer.dart';
@@ -6865,12 +6866,21 @@ Widget _buildTable(
     return headerEnv = _environmentMergingStyle(base, headerStyle);
   }
 
+  final MarkdownOptions? cellOptions = renderContext.documentOptions;
+
+  // A table cell contains its floats: a cell whose own content holds a float
+  // lays it out as a flow of its own (`MarkdownFlowRoot`) and its blocks are
+  // built to receive floats; any other cell receives none, whatever reaches
+  // the table, and keeps its subtree.
   Widget buildCell(
     TableCellNode cell,
     int col, {
     required bool isHeader,
     int span = 1,
   }) {
+    final bool holdsFloats =
+        cellOptions != null &&
+        tableCellFloatCountOf(cell, fallbackOptions: cellOptions) > 0;
     final TableAlignment alignment = resolveAlignment(cell, col);
     final TextAlign textAlign = _textAlignForTableAlignment(alignment);
     final double? effFastMinW = span == 1
@@ -6896,9 +6906,13 @@ Widget _buildTable(
           resolvedBodyStyle:
               resolvedHeaderStyle ?? hEnv.resolveTextStyle(headerStyle),
           environment: hEnv,
+          mayReceiveFloats: holdsFloats,
         );
       } else {
-        cellContext = renderContext.copyWith(textAlign: textAlign);
+        cellContext = renderContext.copyWith(
+          textAlign: textAlign,
+          mayReceiveFloats: holdsFloats,
+        );
       }
       Widget blockColumn = _buildBlockColumn(
         context,
@@ -6922,7 +6936,9 @@ Widget _buildTable(
             alignment: boxAlign,
             widthFactor: 1.0,
             heightFactor: 1.0,
-            child: blockColumn,
+            child: holdsFloats
+                ? MarkdownFlowRoot(child: blockColumn)
+                : blockColumn,
           ),
         ),
       );
@@ -6989,6 +7005,7 @@ Widget _buildTable(
       softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
       insideBlockLinkTarget: renderContext.enclosingBlockLink != null,
       selectionToken: _selectionTokenOf(node, renderContext),
+      mayReceiveFloats: holdsFloats,
     );
     return ConstrainedBox(
       constraints: effRichConstraints,
@@ -6998,7 +7015,7 @@ Widget _buildTable(
           alignment: boxAlign,
           widthFactor: 1.0,
           heightFactor: 1.0,
-          child: textWidget,
+          child: holdsFloats ? MarkdownFlowRoot(child: textWidget) : textWidget,
         ),
       ),
     );
