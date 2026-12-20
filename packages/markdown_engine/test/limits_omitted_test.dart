@@ -5419,9 +5419,11 @@ void main() {
     // is left out with the rest, the div's aligned block carries it, and
     // the paragraph after the run is kept. A stream fed one block per chunk
     // and an edit above the run each equal the full parse, the rest carrier
-    // and the kept blocks included. Mutation: keep converting parts after
-    // the stop, past the loop and the part alike (red: the inner paragraph
-    // is kept).
+    // and the kept blocks included; the edit, and edits inside the run on
+    // either side of the stop, reparse their own block alone. Mutations:
+    // keep converting parts after the stop, past the loop and the part
+    // alike (red: the inner paragraph is kept); reparse in full when the
+    // previous document holds a run (red: the reparsed-block counts).
     test('a run the budget stops leaves its later parts out with the rest', () {
       const String run =
           '<div>\n<p>a</p><p>b</p>\n\nInner *para*.\n\n</div>\n\nAfter.\n';
@@ -5484,6 +5486,44 @@ void main() {
           isTrue,
         );
         expect(edited.document.toHtml(), full.toHtml());
+        // The edit above the run reparses its own block alone, and the run
+        // moves past it whole, its stop and rest with it.
+        expect(edited.reparsedBlockCount, 1);
+
+        // An edit inside the run, above the stop and after it, refolds the
+        // run around the edited block alone.
+        for (final (String from, String to) in const <(String, String)>[
+          ('<p>a</p>', '<p>A</p>'),
+          ('Inner *para*.', 'Inner *paragraph*.'),
+        ]) {
+          final String inside = after.replaceFirst(from, to);
+          final int at = after.indexOf(from);
+          final IncrementalParseResult insideEdit = incremental
+              .parseIncremental(
+                inside,
+                options: options,
+                previousResult: edited,
+                edit: MarkdownTextEdit(
+                  startOffset: at,
+                  oldEndOffset: at + from.length,
+                  newEndOffset: at + to.length,
+                ),
+              );
+          final MarkdownDocument insideFull = engine.parse(inside);
+          expect(insideEdit.reparsedBlockCount, 1, reason: to);
+          expect(
+            insideEdit.document ==
+                reconcileBlockIds(insideEdit.document, insideFull),
+            isTrue,
+            reason: to,
+          );
+          expect(
+            (insideEdit.document.blocks[2] as AlignedBlockNode).omissions,
+            restOnly,
+            reason: to,
+          );
+          expect(insideEdit.document.toHtml(), insideFull.toHtml(), reason: to);
+        }
       }
     });
 

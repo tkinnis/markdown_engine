@@ -3149,6 +3149,212 @@ final class _HtmlAstBuilder {
   /// those children as the fold layer holds them.
   Map<MarkdownBlockNode, List<MarkdownBlockNode>>? _foldKeptChildren;
 
+  /// Converts [elem], a Markdown part or a block element at a fold list's
+  /// level, through its memo when one is recorded for the context the
+  /// conversion stands in, appending what it maps to to [out], and answers
+  /// whether it did.
+  bool _foldUnitFromMemo(HtmlElement elem, List<MarkdownBlockNode> out) {
+    final _FoldUnitMemo? memo = _foldUnitMemos[elem];
+    if (memo != null && _foldMemoFits(memo)) {
+      final Set<MarkdownBlockNode> units = _foldUnits ??=
+          Set<MarkdownBlockNode>.identity();
+      for (int k = 0; k < memo.parts.length; k++) {
+        final MarkdownBlockNode part = memo.parts[k];
+        out.add(part);
+        if (memo.units[k]) {
+          units.add(part);
+        }
+        if (memo.originals[k]) {
+          (_foldOriginals ??= Set<MarkdownBlockNode>.identity()).add(part);
+        }
+      }
+      _blockCount += memo.blocks;
+      _inlineCount += memo.inlines;
+      if (memo.maxUlDepth > _maxUlDepth) {
+        _maxUlDepth = memo.maxUlDepth;
+      }
+      if (memo.maxOlDepth > _maxOlDepth) {
+        _maxOlDepth = memo.maxOlDepth;
+      }
+      if (memo.maxUlDepth > _unitMaxUl) {
+        _unitMaxUl = memo.maxUlDepth;
+      }
+      if (memo.maxOlDepth > _unitMaxOl) {
+        _unitMaxOl = memo.maxOlDepth;
+      }
+      if (memo.hasHeadings) {
+        _hasHeadings = true;
+        _unitHasHeadings = true;
+      }
+      if (memo.hasCustomHeadingSlugs) {
+        _hasCustomHeadingSlugs = true;
+        _unitHasCustomSlugs = true;
+      }
+      if (memo.headingElements.isNotEmpty) {
+        final Map<Object, HtmlElement> map = _headingElementByIdentity ??=
+            Map<Object, HtmlElement>.identity();
+        for (final (Object identity, HtmlElement element)
+            in memo.headingElements) {
+          map[identity] = element;
+        }
+      }
+      return true;
+    }
+    assert(() {
+      _foldUnitConversions.current?.count++;
+      return true;
+    }());
+    return false;
+  }
+
+  /// Whether [memo] stands for a conversion here: no budget refused a node,
+  /// no first fragment is pending, the active inline wrappers, heading
+  /// level and list nesting are the ones it was recorded under, and, when
+  /// the unit admitted a node, every open container holds its slot, no
+  /// white space waits for one, and the budgets have room for what it
+  /// admitted.
+  bool _foldMemoFits(_FoldUnitMemo memo) {
+    if (_stopped ||
+        (memo.admits &&
+            (_admittedSlots != _openSlots.length || _pendingSpaceSlots != 0)) ||
+        _foldFirstFragment != null ||
+        _activeHeadingLevel != memo.headingLevel ||
+        _ulDepth != memo.ulDepth ||
+        _olDepth != memo.olDepth ||
+        _activeWrappers.length != memo.wrappers.length ||
+        _enclosingListOrdered.length != memo.enclosingListOrdered.length ||
+        _blockCount + memo.blocks > budgets.maxHtmlBlocks ||
+        _inlineCount + memo.inlines > budgets.maxHtmlInlines) {
+      return false;
+    }
+    for (int i = 0; i < memo.wrappers.length; i++) {
+      if (_activeWrappers[i] != memo.wrappers[i]) {
+        return false;
+      }
+    }
+    for (int i = 0; i < memo.enclosingListOrdered.length; i++) {
+      if (_enclosingListOrdered[i] != memo.enclosingListOrdered[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Starts recording the conversion of a unit that appends to [out], or
+  /// answers `null` when a budget refused a node or a first fragment is
+  /// pending.
+  _FoldUnitRecording? _beginFoldUnit(List<MarkdownBlockNode> out) {
+    if (_stopped || _foldFirstFragment != null) {
+      return null;
+    }
+    final _FoldUnitRecording recording = _FoldUnitRecording(
+      outLength: out.length,
+      admittedSlots: _admittedSlots,
+      pendingSpaceSlots: _pendingSpaceSlots,
+      settled: _admittedSlots == _openSlots.length && _pendingSpaceSlots == 0,
+      blockCount: _blockCount,
+      inlineCount: _inlineCount,
+      headingElements: _headingElementByIdentity?.length ?? 0,
+      maxUlDepth: _unitMaxUl,
+      maxOlDepth: _unitMaxOl,
+      hasHeadings: _unitHasHeadings,
+      hasCustomHeadingSlugs: _unitHasCustomSlugs,
+      wrappers: List<HtmlWrapperEntry>.of(_activeWrappers),
+      headingLevel: _activeHeadingLevel,
+      ulDepth: _ulDepth,
+      olDepth: _olDepth,
+      enclosingListOrdered: List<bool>.of(_enclosingListOrdered),
+    );
+    // What the unit itself reaches is recorded apart from what came before.
+    _unitMaxUl = _ulDepth;
+    _unitMaxOl = _olDepth;
+    _unitHasHeadings = false;
+    _unitHasCustomSlugs = false;
+    return recording;
+  }
+
+  /// Ends [recording], the conversion of [elem], recording its memo when
+  /// no budget refused a node inside it, and, when it admitted a node,
+  /// every open container held its slot and no white space waited for one
+  /// before it and after it.
+  void _endFoldUnit(
+    HtmlElement elem,
+    _FoldUnitRecording recording,
+    List<MarkdownBlockNode> out,
+  ) {
+    final int maxUl = _unitMaxUl;
+    final int maxOl = _unitMaxOl;
+    final bool hasHeadings = _unitHasHeadings;
+    final bool hasCustom = _unitHasCustomSlugs;
+    // The unit around this one reached what this one did.
+    if (recording.maxUlDepth > _unitMaxUl) {
+      _unitMaxUl = recording.maxUlDepth;
+    }
+    if (recording.maxOlDepth > _unitMaxOl) {
+      _unitMaxOl = recording.maxOlDepth;
+    }
+    _unitHasHeadings = recording.hasHeadings || hasHeadings;
+    _unitHasCustomSlugs = recording.hasCustomHeadingSlugs || hasCustom;
+    final bool admits =
+        _blockCount != recording.blockCount ||
+        _inlineCount != recording.inlineCount ||
+        _admittedSlots != recording.admittedSlots ||
+        _pendingSpaceSlots != recording.pendingSpaceSlots;
+    if (_stopped ||
+        out.length < recording.outLength ||
+        (admits &&
+            (!recording.settled ||
+                _admittedSlots != _openSlots.length ||
+                _pendingSpaceSlots != 0))) {
+      return;
+    }
+    final Map<Object, HtmlElement>? bound = _headingElementByIdentity;
+    if (hasHeadings ||
+        hasCustom ||
+        (bound != null && bound.length > recording.headingElements)) {
+      // A heading the unit converts takes its slug, and its binding to
+      // the element it came from, in the conversion's order, which a memo
+      // does not replay: such a unit converts again.
+      return;
+    }
+    final List<MarkdownBlockNode> parts = List<MarkdownBlockNode>.unmodifiable(
+      out.sublist(recording.outLength),
+    );
+    final Set<MarkdownBlockNode>? units = _foldUnits;
+    final Set<MarkdownBlockNode>? originals = _foldOriginals;
+    final Map<Object, HtmlElement>? headings = _headingElementByIdentity;
+    _foldUnitMemos[elem] = _FoldUnitMemo(
+      admits: admits,
+      parts: parts,
+      units: <bool>[
+        for (final MarkdownBlockNode part in parts)
+          units?.contains(part) ?? false,
+      ],
+      originals: <bool>[
+        for (final MarkdownBlockNode part in parts)
+          originals?.contains(part) ?? false,
+      ],
+      blocks: _blockCount - recording.blockCount,
+      inlines: _inlineCount - recording.inlineCount,
+      maxUlDepth: maxUl,
+      maxOlDepth: maxOl,
+      hasHeadings: hasHeadings,
+      hasCustomHeadingSlugs: hasCustom,
+      headingElements: headings == null
+          ? const <(Object, HtmlElement)>[]
+          : <(Object, HtmlElement)>[
+              for (final MapEntry<Object, HtmlElement> entry
+                  in headings.entries.skip(recording.headingElements))
+                (entry.key, entry.value),
+            ],
+      wrappers: recording.wrappers,
+      headingLevel: recording.headingLevel,
+      ulDepth: recording.ulDepth,
+      olDepth: recording.olDepth,
+      enclosingListOrdered: recording.enclosingListOrdered,
+    );
+  }
+
   /// The children the container [mark] records held before the run, which
   /// its node keeps: as the fold layer holds them, or [own]'s first
   /// [_MarkdownBlockMark.prefixCount].
@@ -3190,6 +3396,14 @@ final class _HtmlAstBuilder {
   /// ([ResolvedHtmlFragment.maxUlDepth], [ResolvedHtmlFragment.maxOlDepth]).
   int _maxUlDepth = 0;
   int _maxOlDepth = 0;
+
+  /// What the unit being converted reached on its own
+  /// ([_beginFoldUnit]): the deepest lists, and whether it made a heading
+  /// or one whose slug a heading group's text gives.
+  int _unitMaxUl = 0;
+  int _unitMaxOl = 0;
+  bool _unitHasHeadings = false;
+  bool _unitHasCustomSlugs = false;
 
   /// The block and inline slots the conversion has admitted, which
   /// `MarkdownBudgets.maxHtmlBlocks` and `MarkdownBudgets.maxHtmlInlines`
@@ -4416,7 +4630,7 @@ final class _HtmlAstBuilder {
       ParagraphNode() => rebindFrozenParagraphNode(
         node,
         blockId: newId,
-        children: rawParagraphInlines(node),
+        children: node.children,
       ),
       HeadingNode() => () {
         final HeadingNode next = rebindFrozenHeadingNode(node, blockId: newId);
@@ -4442,20 +4656,20 @@ final class _HtmlAstBuilder {
       ),
       BlockQuoteNode() => createFrozenBlockQuoteNode(
         blockId: newId,
-        children: rawBlockQuoteChildren(node),
+        children: node.children,
         span: node.span,
       ),
       ListNode() => rebindFrozenListNode(
         node,
         blockId: newId,
-        items: rawListItems(node),
+        items: node.items,
       ),
       TableNode() => rebindFrozenTable(
         node,
         blockId: newId,
-        headers: rawTableHeaders(node),
-        rows: rawTableRows(node),
-        captions: rawTableCaptions(node),
+        headers: node.headers,
+        rows: node.rows,
+        captions: node.captions,
       ),
       ThematicBreakNode() => createFrozenThematicBreakNode(
         blockId: newId,
@@ -4464,24 +4678,24 @@ final class _HtmlAstBuilder {
       DetailsBlockNode() => rebindFrozenDetailsBlock(
         node,
         blockId: newId,
-        summaryInlines: rawDetailsSummaryInlines(node),
-        children: rawDetailsChildren(node),
+        summaryInlines: node.summaryInlines,
+        children: node.children,
       ),
       AlignedBlockNode() => rebindFrozenAlignedBlock(
         node,
         blockId: newId,
-        children: rawAlignedChildren(node),
+        children: node.children,
       ),
       FigureBlockNode() => rebindFrozenFigure(
         node,
         blockId: newId,
-        children: rawFigureChildren(node),
-        captionInlines: rawFigureCaptionInlines(node),
+        children: node.children,
+        captionInlines: node.captionInlines,
       ),
       DefinitionListNode() => rebindFrozenDefinitionList(
         node,
         blockId: newId,
-        groups: rawDefinitionGroups(node),
+        groups: node.groups,
       ),
       FrontmatterNode() ||
       AlertNode() ||
@@ -4890,7 +5104,12 @@ final class _HtmlAstBuilder {
                 tag == 'div' &&
                 _elemAlignment(node) == TableAlignment.none) {
               _collectTopLevelBlocks(node.children, out: out);
+            } else if (_fold && _foldUnitFromMemo(node, out)) {
+              // Converted through its memo.
             } else {
+              final _FoldUnitRecording? recording = _fold
+                  ? _beginFoldUnit(out)
+                  : null;
               final int beforeCount = out.length;
               _appendBlockElement(node, out: out, idPrefix: idPrefix);
               if (_resolveHtml &&
@@ -4914,6 +5133,9 @@ final class _HtmlAstBuilder {
                 for (int k = beforeCount; k < out.length; k++) {
                   units.add(out[k]);
                 }
+              }
+              if (recording != null) {
+                _endFoldUnit(node, recording, out);
               }
             }
           } else {
@@ -5020,7 +5242,7 @@ final class _HtmlAstBuilder {
             block,
             rebindFrozenAlignedBlock(
               block,
-              children: rawAlignedChildren(block),
+              children: block.children,
               anchorId: elemId,
             ),
           );
@@ -5230,6 +5452,38 @@ final class _HtmlAstBuilder {
     }
     final _MarkdownBlockMark mark = _markdownBlockMarks[elem]!;
     final MarkdownBlockNode block = mark.block;
+    // A list reads the blocks before it, and a container the run was
+    // seeded with the children it kept, so neither converts through a memo.
+    final bool memoable =
+        !(block is ListNode && !mark.carrier) &&
+        block is! FootnoteDefinitionNode &&
+        mark.prefixCount == 0 &&
+        _foldKeptChildren?[block] == null;
+    if (memoable && _foldUnitFromMemo(elem, out)) {
+      return;
+    }
+    if (!memoable) {
+      assert(() {
+        _foldUnitConversions.current?.count++;
+        return true;
+      }());
+    }
+    final _FoldUnitRecording? recording = memoable ? _beginFoldUnit(out) : null;
+    _appendFoldPartConverted(elem, mark, block, out: out, idPrefix: idPrefix);
+    if (recording != null) {
+      _endFoldUnit(elem, recording, out);
+    }
+  }
+
+  /// Converts [elem], a Markdown part whose [mark] records [block], with no
+  /// memo: [_appendFoldPart]'s rules.
+  void _appendFoldPartConverted(
+    HtmlElement elem,
+    _MarkdownBlockMark mark,
+    MarkdownBlockNode block, {
+    required List<MarkdownBlockNode> out,
+    required String idPrefix,
+  }) {
     if (mark.isSectionList) {
       out.addAll(_convertFoldChildList(elem.children, idPrefix: idPrefix));
       return;
@@ -5319,8 +5573,9 @@ final class _HtmlAstBuilder {
   /// [HtmlInheritedContext].
   MarkdownBlockNode _foldLeaf(MarkdownBlockNode block) {
     if (_activeWrappers.isEmpty && _activeHeadingLevel == null) {
-      (_foldOriginals ??= Set<MarkdownBlockNode>.identity()).add(block);
-      return block;
+      final MarkdownBlockNode part = foldPartWithSettledChildren(block);
+      (_foldOriginals ??= Set<MarkdownBlockNode>.identity()).add(part);
+      return part;
     }
     final MarkdownBlockNode fresh = _freshFoldCopy(block, wrap: true);
     _attachActiveContext(fresh);
@@ -5382,7 +5637,7 @@ final class _HtmlAstBuilder {
               for (final TableCellNode c in row) cell(c),
             ]),
         ]),
-        captions: rawTableCaptions(block),
+        captions: block.captions,
       ),
       HtmlBlockNode() => rebindFrozenHtmlBlock(block, contentIdentity: null),
       BlockQuoteNode() => createFrozenBlockQuoteNode(
@@ -6016,10 +6271,10 @@ final class _HtmlAstBuilder {
     FigureBlockNode figure,
     AnchorInlineNode anchor,
   ) {
-    final List<MarkdownInlineNode> capInlines = rawFigureCaptionInlines(figure);
+    final List<MarkdownInlineNode> capInlines = figure.captionInlines;
     return rebindFrozenFigure(
       figure,
-      children: rawFigureChildren(figure),
+      children: figure.children,
       captionInlines: _freezeInlines(<MarkdownInlineNode>[
         anchor,
         if (capInlines.isNotEmpty)
@@ -6059,7 +6314,7 @@ final class _HtmlAstBuilder {
         block,
         children: _freezeInlines(<MarkdownInlineNode>[
           anchorOn(block.span),
-          ...rawParagraphInlines(block),
+          ...block.children,
         ]),
       ),
       HeadingNode() => () {
@@ -6067,14 +6322,14 @@ final class _HtmlAstBuilder {
           block,
           children: _freezeInlines(<MarkdownInlineNode>[
             anchorOn(block.span),
-            ...rawHeadingInlines(block),
+            ...block.children,
           ]),
         );
         _carryHeadingMetadata(block, next);
         return next;
       }(),
       AlignedBlockNode() => () {
-        final List<MarkdownBlockNode> children = rawAlignedChildren(block);
+        final List<MarkdownBlockNode> children = block.children;
         if (children.isEmpty) {
           return null;
         }
@@ -6095,7 +6350,7 @@ final class _HtmlAstBuilder {
         );
       }(),
       BlockQuoteNode() => () {
-        final List<MarkdownBlockNode> children = rawBlockQuoteChildren(block);
+        final List<MarkdownBlockNode> children = block.children;
         if (children.isEmpty) {
           return null;
         }
@@ -6120,7 +6375,7 @@ final class _HtmlAstBuilder {
         // The anchor goes on the first part in source order: the caption
         // when it leads, else the first child; the other part takes it when
         // the first cannot.
-        final List<MarkdownBlockNode> children = rawFigureChildren(block);
+        final List<MarkdownBlockNode> children = block.children;
         final List<MarkdownInlineNode> capInlines = rawFigureCaptionInlines(
           block,
         );
@@ -6156,12 +6411,12 @@ final class _HtmlAstBuilder {
         block,
         summaryInlines: _freezeInlines(<MarkdownInlineNode>[
           anchorOn(block.span),
-          ...rawDetailsSummaryInlines(block),
+          ...block.summaryInlines,
         ]),
-        children: rawDetailsChildren(block),
+        children: block.children,
       ),
       ListNode() => () {
-        final List<ListItemNode> items = rawListItems(block);
+        final List<ListItemNode> items = block.items;
         if (items.isEmpty) {
           return null;
         }
@@ -6182,7 +6437,7 @@ final class _HtmlAstBuilder {
         );
       }(),
       ListItemNode() => () {
-        final List<MarkdownBlockNode> children = rawListItemChildren(block);
+        final List<MarkdownBlockNode> children = block.children;
         if (children.isEmpty) {
           return null;
         }
@@ -6203,9 +6458,9 @@ final class _HtmlAstBuilder {
         );
       }(),
       TableNode() => () {
-        final List<TableCellNode> headers = rawTableHeaders(block);
-        final List<List<TableCellNode>> rows = rawTableRows(block);
-        final List<List<MarkdownBlockNode>> captions = rawTableCaptions(block);
+        final List<TableCellNode> headers = block.headers;
+        final List<List<TableCellNode>> rows = block.rows;
+        final List<List<MarkdownBlockNode>> captions = block.captions;
         if (headers.isNotEmpty) {
           final TableCellNode first = headers.first;
           return rebindFrozenTable(
@@ -6215,7 +6470,7 @@ final class _HtmlAstBuilder {
                 first,
                 children: _freezeInlines(<MarkdownInlineNode>[
                   anchorOn(first.span),
-                  ...rawTableCellInlines(first),
+                  ...first.children,
                 ]),
               ),
               ...headers.skip(1),
@@ -6232,7 +6487,7 @@ final class _HtmlAstBuilder {
               firstCell,
               children: _freezeInlines(<MarkdownInlineNode>[
                 anchorOn(firstCell.span),
-                ...rawTableCellInlines(firstCell),
+                ...firstCell.children,
               ]),
             ),
             ...firstRow.skip(1),
@@ -6273,7 +6528,7 @@ final class _HtmlAstBuilder {
         return null;
       }(),
       DefinitionListNode() => () {
-        final List<DefinitionGroup> groups = rawDefinitionGroups(block);
+        final List<DefinitionGroup> groups = block.groups;
         if (groups.isEmpty) {
           return null;
         }
@@ -6285,9 +6540,9 @@ final class _HtmlAstBuilder {
               first,
               term: _freezeInlines(<MarkdownInlineNode>[
                 anchorOn(first.span),
-                ...rawDefinitionTerm(first),
+                ...first.term,
               ]),
-              definitions: rawDefinitionBodies(first),
+              definitions: first.definitions,
             ),
             ...groups.skip(1),
           ]),
@@ -6365,6 +6620,7 @@ final class _HtmlAstBuilder {
                   )))
           : null;
       _hasHeadings = true;
+      _unitHasHeadings = true;
       onHeadingCreated?.call();
     } else {
       usesCustomSlugText = false;
@@ -6384,6 +6640,7 @@ final class _HtmlAstBuilder {
     );
     if (usesCustomSlugText && wholeElementSlugText != null) {
       _hasCustomHeadingSlugs = true;
+      _unitHasCustomSlugs = true;
       attachHtmlHeadingGroupSlugText(heading, wholeElementSlugText);
     }
     if (_resolveHtml) {
@@ -7205,8 +7462,16 @@ final class _HtmlAstBuilder {
       if (++_olDepth > _maxOlDepth) {
         _maxOlDepth = _olDepth;
       }
-    } else if (++_ulDepth > _maxUlDepth) {
-      _maxUlDepth = _ulDepth;
+      if (_olDepth > _unitMaxOl) {
+        _unitMaxOl = _olDepth;
+      }
+    } else {
+      if (++_ulDepth > _maxUlDepth) {
+        _maxUlDepth = _ulDepth;
+      }
+      if (_ulDepth > _unitMaxUl) {
+        _unitMaxUl = _ulDepth;
+      }
     }
     _enclosingListOrdered.add(ordered);
     _listItemCount++;
@@ -7455,8 +7720,16 @@ final class _HtmlAstBuilder {
       if (++_olDepth > _maxOlDepth) {
         _maxOlDepth = _olDepth;
       }
-    } else if (++_ulDepth > _maxUlDepth) {
-      _maxUlDepth = _ulDepth;
+      if (_olDepth > _unitMaxOl) {
+        _unitMaxOl = _olDepth;
+      }
+    } else {
+      if (++_ulDepth > _maxUlDepth) {
+        _maxUlDepth = _ulDepth;
+      }
+      if (_ulDepth > _unitMaxUl) {
+        _unitMaxUl = _ulDepth;
+      }
     }
     _enclosingListOrdered.add(ordered);
 
@@ -7900,7 +8173,7 @@ final class _HtmlAstBuilder {
     bool changed = false;
     final List<MarkdownBlockNode> out = <MarkdownBlockNode>[];
     for (final MarkdownBlockNode block in blocks) {
-      if (block is ParagraphNode && rawParagraphInlines(block).isNotEmpty) {
+      if (block is ParagraphNode && block.children.isNotEmpty) {
         changed = true;
         final SourceSpan paraSpan = block.span == SourceSpan.zero
             ? fallbackSpan
@@ -7912,7 +8185,7 @@ final class _HtmlAstBuilder {
               block,
               children: _freezeInlines(<MarkdownInlineNode>[
                 createFrozenStrongNode(
-                  children: rawParagraphInlines(block),
+                  children: block.children,
                   delimiter: '**',
                   span: paraSpan,
                 ),
@@ -11624,7 +11897,7 @@ rebindCarriedHtmlFragmentHeadings(
             text: block.text,
             slug: null,
             explicitId: block.explicitId,
-            children: rawHeadingInlines(block),
+            children: block.children,
             isSetext: block.isSetext,
             span: block.span,
             contentIdentity: block.contentIdentity,
@@ -11640,7 +11913,7 @@ rebindCarriedHtmlFragmentHeadings(
           text: block.text,
           slugBatch: customSlugText == null ? obtainSlugBatch() : null,
           explicitId: block.explicitId,
-          children: rawHeadingInlines(block),
+          children: block.children,
           isSetext: block.isSetext,
           span: block.span,
           contentIdentity: headingsStable ? block.contentIdentity : null,
@@ -11649,7 +11922,7 @@ rebindCarriedHtmlFragmentHeadings(
         return rebound;
       }(),
       BlockQuoteNode() => () {
-        final List<MarkdownBlockNode> children = rawBlockQuoteChildren(block);
+        final List<MarkdownBlockNode> children = block.children;
         final List<MarkdownBlockNode> updated = walkList(children);
         return identical(updated, children)
             ? block
@@ -11673,7 +11946,7 @@ rebindCarriedHtmlFragmentHeadings(
               );
       }(),
       ListNode() => () {
-        final List<ListItemNode> items = rawListItems(block);
+        final List<ListItemNode> items = block.items;
         List<ListItemNode>? outItems;
         for (int i = 0; i < items.length; i++) {
           final ListItemNode item = items[i];
@@ -11691,47 +11964,47 @@ rebindCarriedHtmlFragmentHeadings(
               );
       }(),
       ListItemNode() => () {
-        final List<MarkdownBlockNode> children = rawListItemChildren(block);
+        final List<MarkdownBlockNode> children = block.children;
         final List<MarkdownBlockNode> updated = walkList(children);
         return identical(updated, children)
             ? block
             : rebindFrozenListItem(block, children: updated);
       }(),
       DetailsBlockNode() => () {
-        final List<MarkdownBlockNode> children = rawDetailsChildren(block);
+        final List<MarkdownBlockNode> children = block.children;
         final List<MarkdownBlockNode> updated = walkList(children);
         return identical(updated, children)
             ? block
             : rebindFrozenDetailsBlock(
                 block,
-                summaryInlines: rawDetailsSummaryInlines(block),
+                summaryInlines: block.summaryInlines,
                 children: updated,
               );
       }(),
       AlignedBlockNode() => () {
-        final List<MarkdownBlockNode> children = rawAlignedChildren(block);
+        final List<MarkdownBlockNode> children = block.children;
         final List<MarkdownBlockNode> updated = walkList(children);
         return identical(updated, children)
             ? block
             : rebindFrozenAlignedBlock(block, children: updated);
       }(),
       FigureBlockNode() => () {
-        final List<MarkdownBlockNode> children = rawFigureChildren(block);
+        final List<MarkdownBlockNode> children = block.children;
         final List<MarkdownBlockNode> updated = walkList(children);
         return identical(updated, children)
             ? block
             : rebindFrozenFigure(
                 block,
                 children: updated,
-                captionInlines: rawFigureCaptionInlines(block),
+                captionInlines: block.captionInlines,
               );
       }(),
       DefinitionListNode() => () {
-        final List<DefinitionGroup> groups = rawDefinitionGroups(block);
+        final List<DefinitionGroup> groups = block.groups;
         List<DefinitionGroup>? outGroups;
         for (int g = 0; g < groups.length; g++) {
           final DefinitionGroup group = groups[g];
-          final List<List<MarkdownBlockNode>> defs = rawDefinitionBodies(group);
+          final List<List<MarkdownBlockNode>> defs = group.definitions;
           List<List<MarkdownBlockNode>>? outDefs;
           for (int d = 0; d < defs.length; d++) {
             final List<MarkdownBlockNode> updated = walkList(defs[d]);
@@ -11744,7 +12017,7 @@ rebindCarriedHtmlFragmentHeadings(
             outGroups ??= List<DefinitionGroup>.of(groups);
             outGroups[g] = rebindFrozenDefinitionGroup(
               group,
-              term: rawDefinitionTerm(group),
+              term: group.term,
               definitions: freezeFreshList<List<MarkdownBlockNode>>(outDefs),
             );
           }
@@ -11774,7 +12047,7 @@ rebindCarriedHtmlFragmentHeadings(
           return outCells == null ? cells : _freezeCells(outCells);
         }
 
-        final List<List<MarkdownBlockNode>> captions = rawTableCaptions(block);
+        final List<List<MarkdownBlockNode>> captions = block.captions;
         List<List<MarkdownBlockNode>>? outCaptions;
         for (int c = 0; c < captions.length; c++) {
           final List<MarkdownBlockNode> updated = walkList(captions[c]);
@@ -11783,9 +12056,9 @@ rebindCarriedHtmlFragmentHeadings(
             outCaptions[c] = updated;
           }
         }
-        final List<TableCellNode> headers = rawTableHeaders(block);
+        final List<TableCellNode> headers = block.headers;
         final List<TableCellNode> updatedHeaders = walkCells(headers);
-        final List<List<TableCellNode>> rows = rawTableRows(block);
+        final List<List<TableCellNode>> rows = block.rows;
         List<List<TableCellNode>>? outRows;
         for (int r = 0; r < rows.length; r++) {
           final List<TableCellNode> updatedRow = walkCells(rows[r]);
@@ -12416,6 +12689,188 @@ final class _MarkdownBlockMark {
   final bool firstFragment;
 }
 
+/// What the conversion of one unit of a run's tree (a Markdown part, or a
+/// block element at a fold list's level) appended and what it changed,
+/// recorded on the unit's element, which never changes once closed: a
+/// later conversion of a tree that shares the element, in the same
+/// context, appends the same parts ([_HtmlAstBuilder._foldUnitFromMemo]).
+///
+/// The context is the active inline-wrapper chain, the heading level a
+/// heading group gives, and the list nesting around the unit; a list
+/// item's tightness is the tree's own, written into the element the unit
+/// is.
+@immutable
+final class _FoldUnitMemo {
+  const _FoldUnitMemo({
+    required this.admits,
+    required this.parts,
+    required this.units,
+    required this.originals,
+    required this.blocks,
+    required this.inlines,
+    required this.maxUlDepth,
+    required this.maxOlDepth,
+    required this.hasHeadings,
+    required this.hasCustomHeadingSlugs,
+    required this.headingElements,
+    required this.wrappers,
+    required this.headingLevel,
+    required this.ulDepth,
+    required this.olDepth,
+    required this.enclosingListOrdered,
+  });
+
+  /// Whether the unit admitted a node against the HTML budgets: only then
+  /// does its memo stand where every open container holds its slot.
+  final bool admits;
+  final List<MarkdownBlockNode> parts;
+  final List<bool> units;
+  final List<bool> originals;
+  final int blocks;
+  final int inlines;
+  final int maxUlDepth;
+  final int maxOlDepth;
+  final bool hasHeadings;
+  final bool hasCustomHeadingSlugs;
+  final List<(Object, HtmlElement)> headingElements;
+  final List<HtmlWrapperEntry> wrappers;
+  final int? headingLevel;
+  final int ulDepth;
+  final int olDepth;
+  final List<bool> enclosingListOrdered;
+
+  /// Whether the memo stands for a moved copy of its unit: its parts are
+  /// leaf blocks, which a move shifts whole. A part that holds blocks reads
+  /// them, and the paths to the Markdown parts among them, at the offsets it
+  /// was built at, so a moved copy of a unit that made one converts again.
+  bool get _movable {
+    for (final MarkdownBlockNode part in parts) {
+      for (final List<MarkdownBlockNode> list in childBlockListsOf(part)) {
+        if (list.isNotEmpty) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
+
+  /// This memo for a copy of its unit moved by [offsetDelta] and
+  /// [lineDelta], whose elements [copies] gives for the unit's.
+  _FoldUnitMemo _shifted(
+    int offsetDelta,
+    int lineDelta,
+    Map<HtmlElement, HtmlElement> copies,
+  ) => _FoldUnitMemo(
+    admits: admits,
+    parts: List<MarkdownBlockNode>.unmodifiable(<MarkdownBlockNode>[
+      for (final MarkdownBlockNode part in parts)
+        foldPartWithSettledChildren(part.shiftSpan(offsetDelta, lineDelta)),
+    ]),
+    units: units,
+    originals: originals,
+    blocks: blocks,
+    inlines: inlines,
+    maxUlDepth: maxUlDepth,
+    maxOlDepth: maxOlDepth,
+    hasHeadings: hasHeadings,
+    hasCustomHeadingSlugs: hasCustomHeadingSlugs,
+    headingElements: <(Object, HtmlElement)>[
+      for (final (Object identity, HtmlElement element) in headingElements)
+        (identity, copies[element] ?? element),
+    ],
+    wrappers: wrappers,
+    headingLevel: headingLevel,
+    ulDepth: ulDepth,
+    olDepth: olDepth,
+    enclosingListOrdered: enclosingListOrdered,
+  );
+}
+
+/// The converter's state when the conversion of a unit began, which its
+/// memo is recorded against ([_HtmlAstBuilder._endFoldUnit]).
+final class _FoldUnitRecording {
+  _FoldUnitRecording({
+    required this.outLength,
+    required this.admittedSlots,
+    required this.pendingSpaceSlots,
+    required this.settled,
+    required this.blockCount,
+    required this.inlineCount,
+    required this.headingElements,
+    required this.maxUlDepth,
+    required this.maxOlDepth,
+    required this.hasHeadings,
+    required this.hasCustomHeadingSlugs,
+    required this.wrappers,
+    required this.headingLevel,
+    required this.ulDepth,
+    required this.olDepth,
+    required this.enclosingListOrdered,
+  });
+
+  final int outLength;
+  final int admittedSlots;
+  final int pendingSpaceSlots;
+  final bool settled;
+  final int blockCount;
+  final int inlineCount;
+  final int headingElements;
+  final int maxUlDepth;
+  final int maxOlDepth;
+  final bool hasHeadings;
+  final bool hasCustomHeadingSlugs;
+  final List<HtmlWrapperEntry> wrappers;
+  final int? headingLevel;
+  final int ulDepth;
+  final int olDepth;
+  final List<bool> enclosingListOrdered;
+}
+
+/// [block], a Markdown part a run holds, with the inline children a later
+/// parse moved it by read into its own list: a part moved with its source
+/// reads its children through a delta, which every reader of a run's parts
+/// (the slug recompute among them) would otherwise have to follow. The
+/// node keeps [block]'s content identity, so it stands for the same content.
+MarkdownBlockNode foldPartWithSettledChildren(MarkdownBlockNode block) {
+  final (int offsetDelta, int lineDelta) = rawInlineChildShift(block);
+  if (offsetDelta == 0 && lineDelta == 0) {
+    return block;
+  }
+  return switch (block) {
+    ParagraphNode() => rebindFrozenParagraphNode(
+      block,
+      children: block.children,
+      contentIdentity: block.contentIdentity,
+    ),
+    HeadingNode() => rebindFrozenHeadingNode(
+      block,
+      children: block.children,
+      contentIdentity: block.contentIdentity,
+    ),
+    _ => block,
+  };
+}
+
+/// The memo of each unit element a fold conversion converted
+/// ([_FoldUnitMemo]).
+final Expando<_FoldUnitMemo> _foldUnitMemos = Expando<_FoldUnitMemo>(
+  'fold unit memos',
+);
+
+final DebugCounterSlot<DebugStepCount> _foldUnitConversions =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of units of
+/// runs' trees (Markdown parts, and block elements at a fold list's level)
+/// the converter converted inside [action] with no memo. Counted in debug
+/// builds only.
+@visibleForTesting
+(T, int) countFoldUnitConversions<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _foldUnitConversions.run(counter, action);
+  return (result, counter.count);
+}
+
 /// The mark of each element a Markdown block's tag opened in a run.
 final Expando<_MarkdownBlockMark> _markdownBlockMarks =
     Expando<_MarkdownBlockMark>('MarkdownBlockMark');
@@ -12724,6 +13179,550 @@ final class _SkippedRun extends HtmlElement {
 
   /// Whether the run's entries write markers.
   bool get writesMarkers => !removing && !discarded;
+}
+
+/// For an element a resumed run copied ([HtmlTreeBuilder.resumeRun]), the
+/// element it stands for: the element of the run the copy was made from,
+/// or that element's own origin.
+final Expando<HtmlElement> _restoredOrigins = Expando<HtmlElement>(
+  'restored origins',
+);
+
+/// The element [element] stands for across parses: the element a resumed
+/// run's copy was made from, through every copy, or [element] itself. Two
+/// states of a run hold the same open elements when their origins are the
+/// same.
+HtmlElement htmlElementOrigin(HtmlElement element) =>
+    _restoredOrigins[element] ?? element;
+
+/// A copy of [node] and its subtree moved by [offsetDelta] and [lineDelta]:
+/// a closed subtree of a previous parse's run tree at the offsets of the
+/// source a resumed run is folded from. The copy's elements record the
+/// marks and memos of the elements they copy, moved with them, so the
+/// copy converts as the subtree did ([_FoldUnitMemo]).
+HtmlNode _shiftedSubtreeCopy(HtmlNode node, int offsetDelta, int lineDelta) {
+  final Map<HtmlElement, HtmlElement> copies =
+      Map<HtmlElement, HtmlElement>.identity();
+  HtmlNode copyOf(HtmlNode node) {
+    switch (node) {
+      case HtmlText():
+        return HtmlText(
+          node.text,
+          literalStart: node.literalStart + offsetDelta,
+          literalEnd: node.literalEnd + offsetDelta,
+          startLineDelta: node.startLineDelta,
+          endLineDelta: node.endLineDelta,
+          mdOrigin: switch (node._mdOrigin) {
+            null => null,
+            final List<TextNode> list => <TextNode>[
+              for (final TextNode text in list)
+                text.shiftSpan(offsetDelta, lineDelta),
+            ],
+            final Object single => (single as TextNode).shiftSpan(
+              offsetDelta,
+              lineDelta,
+            ),
+          },
+        );
+      case _HtmlSkippedTag():
+        return _HtmlSkippedTag(
+          node.tagId,
+          node.attrs,
+          isEnd: node.isEnd,
+          literalStart: node.literalStart + offsetDelta,
+          literalEnd: node.literalEnd + offsetDelta,
+          startLineDelta: node.startLineDelta,
+          endLineDelta: node.endLineDelta,
+        );
+      case HtmlElement():
+        final HtmlElement copy = HtmlElement(
+          node.tagId,
+          node.attrs,
+          namespace: node.namespace,
+          literalStart: node.literalStart + offsetDelta,
+          literalEnd: node.literalEnd + offsetDelta,
+          startLineDelta: node.startLineDelta,
+          endLineDelta: node.endLineDelta,
+          startTagEnd: node._startTagEnd + offsetDelta,
+          isMarkdownOrigin: node._isMarkdownOrigin,
+          mdOrigin: node._mdOrigin?.shiftSpan(offsetDelta, lineDelta),
+          isMdAtom: node._isMdAtom,
+        );
+        copy
+          .._endTagStart = node._endTagStart < 0
+              ? -1
+              : node._endTagStart + offsetDelta
+          .._seq = node._seq;
+        final _MarkdownBlockMark? mark = _markdownBlockMarks[node];
+        if (mark != null) {
+          _markdownBlockMarks[copy] = _MarkdownBlockMark(
+            mark.block.shiftSpan(offsetDelta, lineDelta),
+            carrier: mark.carrier,
+            prefixCount: mark.prefixCount,
+            isSectionList: mark.isSectionList,
+            firstFragment: mark.firstFragment,
+          );
+        }
+        copies[node] = copy;
+        for (final HtmlNode child in node.children) {
+          final HtmlNode childCopy = copyOf(child);
+          childCopy._parent = copy;
+          copy.children.add(childCopy);
+        }
+        return copy;
+    }
+  }
+
+  final HtmlNode out = copyOf(node);
+  copies.forEach((HtmlElement from, HtmlElement to) {
+    final _FoldUnitMemo? memo = _foldUnitMemos[from];
+    if (memo != null && memo._movable) {
+      _foldUnitMemos[to] = memo._shifted(offsetDelta, lineDelta, copies);
+    }
+  });
+  return out;
+}
+
+/// One open element of a run's state ([HtmlRunBuilderState]): the element,
+/// and what of it a later feed reads that changes after the state is
+/// taken.
+@immutable
+final class _OpenEntryState {
+  const _OpenEntryState(
+    this.element, {
+    required this.attrs,
+    required this.childCount,
+    required this.literalEnd,
+    this.skippedCount = 0,
+    this.skippedMarker,
+    this.text,
+    this.textLength = 0,
+    this.textEnd = 0,
+    this.textOrigins = 0,
+  });
+
+  /// The element, or the skipped run, as the run's stack held it.
+  final HtmlElement element;
+
+  /// Its attributes as the builder read them, before the sanitizer filtered
+  /// them.
+  final List<HtmlAttribute> attrs;
+
+  /// How many children it held.
+  final int childCount;
+
+  /// Where it ended.
+  final int literalEnd;
+
+  /// For a skipped run, how many entries it held and the start marker its
+  /// last entry wrote, where its content and end markers go.
+  final int skippedCount;
+  final _HtmlSkippedTag? skippedMarker;
+
+  /// Its last child when that child was a text, with the length, end and
+  /// count of origins (`-1` for one origin held alone) the text had then:
+  /// "insert a character" appends to it.
+  final HtmlText? text;
+  final int textLength;
+  final int textEnd;
+  final int textOrigins;
+}
+
+/// The state of a run of the document stream at a block boundary of the
+/// Markdown layer ([HtmlTreeBuilder.captureRunState]): the stack of open
+/// elements with each element's children as they were, its skipped entries
+/// (whose position indexes a resumed run rebuilds from the stack in its
+/// order), the insertion modes, the pending table text, the list of active
+/// formatting elements, the counters, and whether anonymous inline content
+/// is pending. A run resumes from it ([HtmlTreeBuilder.resumeRun]).
+@immutable
+final class HtmlRunBuilderState {
+  const HtmlRunBuilderState._({
+    required List<_OpenEntryState> entries,
+    required List<HtmlElement?> formatting,
+    required List<List<HtmlAttribute>?> formattingAttrs,
+    required List<bool> formattingOpen,
+    required List<HtmlElement?> containers,
+    required _HtmlInsertionMode mode,
+    required _HtmlInsertionMode originalMode,
+    required List<_HtmlInsertionMode> templateModes,
+    required List<(String, _HtmlToken)> pendingTableText,
+    required HtmlTagNames names,
+    required int nextSeq,
+    required int htmlBlockDepth,
+    required int htmlInlineDepth,
+    required int skippedBlockUnits,
+    required int removingUnits,
+    required int realPops,
+    required int repairs,
+    required int elementKinds,
+    required int lineFeedsToDrop,
+    required int at,
+    required int openBlockEnd,
+    required bool framesetOk,
+    required bool sawAbbrElement,
+    required bool sawImgWithoutSrc,
+    required bool pendingInline,
+    required this.offsetDelta,
+    required this.lineDelta,
+  }) : _entries = entries,
+       _formatting = formatting,
+       _formattingAttrs = formattingAttrs,
+       _formattingOpen = formattingOpen,
+       _containers = containers,
+       _mode = mode,
+       _originalMode = originalMode,
+       _templateModes = templateModes,
+       _pendingTableText = pendingTableText,
+       _names = names,
+       _nextSeq = nextSeq,
+       _htmlBlockDepth = htmlBlockDepth,
+       _htmlInlineDepth = htmlInlineDepth,
+       _skippedBlockUnits = skippedBlockUnits,
+       _removingUnits = removingUnits,
+       _realPops = realPops,
+       _repairs = repairs,
+       _elementKinds = elementKinds,
+       _lineFeedsToDrop = lineFeedsToDrop,
+       _at = at,
+       _openBlockEnd = openBlockEnd,
+       _framesetOk = framesetOk,
+       _sawAbbrElement = sawAbbrElement,
+       _sawImgWithoutSrc = sawImgWithoutSrc,
+       _pendingInline = pendingInline;
+
+  final List<_OpenEntryState> _entries;
+  final List<HtmlElement?> _formatting;
+  final List<List<HtmlAttribute>?> _formattingAttrs;
+
+  /// Whether each entry of [_formatting] was on the stack of open elements:
+  /// an element's own flag changes once it closes, the state's does not.
+  final List<bool> _formattingOpen;
+  final List<HtmlElement?> _containers;
+  final _HtmlInsertionMode _mode;
+  final _HtmlInsertionMode _originalMode;
+  final List<_HtmlInsertionMode> _templateModes;
+  final List<(String, _HtmlToken)> _pendingTableText;
+  final HtmlTagNames _names;
+  final int _nextSeq;
+  final int _htmlBlockDepth;
+  final int _htmlInlineDepth;
+  final int _skippedBlockUnits;
+  final int _removingUnits;
+  final int _realPops;
+  final int _repairs;
+  final int _elementKinds;
+  final int _lineFeedsToDrop;
+  final int _at;
+  final int _openBlockEnd;
+  final bool _framesetOk;
+  final bool _sawAbbrElement;
+  final bool _sawImgWithoutSrc;
+  final bool _pendingInline;
+
+  /// The offset and line the state's elements are moved by to reach the
+  /// source of the document that holds the state: an edit before the run
+  /// moves every state of the run without copying it.
+  final int offsetDelta;
+  final int lineDelta;
+
+  /// How many entries the stack of open elements holds.
+  int get depth => _entries.length;
+
+  /// Whether a skipped entry is open in the state.
+  bool get holdsSkippedEntries =>
+      _entries.any((_OpenEntryState entry) => entry.element is _SkippedRun);
+
+  /// Whether the list of active formatting elements holds an entry.
+  bool get holdsFormatting => _formatting.isNotEmpty;
+
+  /// Whether character tokens wait in the table text: the builder inserts
+  /// them after the boundary, at the offsets they were read at before it.
+  bool get holdsPendingTableText => _pendingTableText.isNotEmpty;
+
+  /// This state moved by [offsetDelta] and [lineDelta] more.
+  HtmlRunBuilderState shifted(int offsetDelta, int lineDelta) =>
+      offsetDelta == 0 && lineDelta == 0
+      ? this
+      : _copy(
+          offsetDelta: this.offsetDelta + offsetDelta,
+          lineDelta: this.lineDelta + lineDelta,
+        );
+
+  HtmlRunBuilderState _copy({
+    List<_OpenEntryState>? entries,
+    List<HtmlElement?>? formatting,
+    List<HtmlElement?>? containers,
+    required int offsetDelta,
+    required int lineDelta,
+  }) => HtmlRunBuilderState._(
+    entries: entries ?? _entries,
+    formatting: formatting ?? _formatting,
+    formattingAttrs: _formattingAttrs,
+    formattingOpen: _formattingOpen,
+    containers: containers ?? _containers,
+    mode: _mode,
+    originalMode: _originalMode,
+    templateModes: _templateModes,
+    pendingTableText: _pendingTableText,
+    names: _names,
+    nextSeq: _nextSeq,
+    htmlBlockDepth: _htmlBlockDepth,
+    htmlInlineDepth: _htmlInlineDepth,
+    skippedBlockUnits: _skippedBlockUnits,
+    removingUnits: _removingUnits,
+    realPops: _realPops,
+    repairs: _repairs,
+    elementKinds: _elementKinds,
+    lineFeedsToDrop: _lineFeedsToDrop,
+    at: _at,
+    openBlockEnd: _openBlockEnd,
+    framesetOk: _framesetOk,
+    sawAbbrElement: _sawAbbrElement,
+    sawImgWithoutSrc: _sawImgWithoutSrc,
+    pendingInline: _pendingInline,
+    offsetDelta: offsetDelta,
+    lineDelta: lineDelta,
+  );
+
+  /// Whether [other] is the same state as this one: the same open elements
+  /// ([htmlElementOrigin]) in the same order with the same skipped entries,
+  /// each ending in a text or not as this one's does, the same active
+  /// formatting entries and markers, Markdown containers, modes, pending
+  /// table text and counters, and pending inline content alike. It compares
+  /// element identities and kinds, never the tree's contents, so it costs
+  /// the depth of the stack and the length of the list of active
+  /// formatting elements.
+  bool sameAs(HtmlRunBuilderState other) {
+    if (identical(this, other)) {
+      return true;
+    }
+    final List<_OpenEntryState> a = _entries;
+    final List<_OpenEntryState> b = other._entries;
+    if (a.length != b.length ||
+        _mode != other._mode ||
+        _originalMode != other._originalMode ||
+        _pendingInline != other._pendingInline ||
+        _htmlBlockDepth != other._htmlBlockDepth ||
+        _htmlInlineDepth != other._htmlInlineDepth ||
+        _skippedBlockUnits != other._skippedBlockUnits ||
+        _removingUnits != other._removingUnits ||
+        _lineFeedsToDrop != other._lineFeedsToDrop ||
+        _framesetOk != other._framesetOk ||
+        _formatting.length != other._formatting.length ||
+        _containers.length != other._containers.length ||
+        _templateModes.length != other._templateModes.length ||
+        _pendingTableText.length != other._pendingTableText.length) {
+      return false;
+    }
+    for (int i = 0; i < a.length; i++) {
+      final _OpenEntryState x = a[i];
+      final _OpenEntryState y = b[i];
+      if (!identical(
+            htmlElementOrigin(x.element),
+            htmlElementOrigin(y.element),
+          ) ||
+          x.skippedCount != y.skippedCount ||
+          (x.text == null) != (y.text == null)) {
+        return false;
+      }
+    }
+    for (int i = 0; i < _formatting.length; i++) {
+      final HtmlElement? x = _formatting[i];
+      final HtmlElement? y = other._formatting[i];
+      if (x == null || y == null) {
+        if (x != y) {
+          return false;
+        }
+        continue;
+      }
+      if (!identical(htmlElementOrigin(x), htmlElementOrigin(y)) ||
+          _formattingOpen[i] != other._formattingOpen[i]) {
+        return false;
+      }
+    }
+    for (int i = 0; i < _containers.length; i++) {
+      final HtmlElement? x = _containers[i];
+      final HtmlElement? y = other._containers[i];
+      if (x == null || y == null) {
+        if (x != y) {
+          return false;
+        }
+        continue;
+      }
+      if (!identical(htmlElementOrigin(x), htmlElementOrigin(y))) {
+        return false;
+      }
+    }
+    for (int i = 0; i < _templateModes.length; i++) {
+      if (_templateModes[i] != other._templateModes[i]) {
+        return false;
+      }
+    }
+    for (int i = 0; i < _pendingTableText.length; i++) {
+      if (_pendingTableText[i].$1 != other._pendingTableText[i].$1) {
+        return false;
+      }
+    }
+    return true;
+  }
+}
+
+/// How the elements of a run's state at its convergence boundary went into
+/// the run that converged ([HtmlTreeBuilder.endRunConverged]), so that the
+/// states the previous run took after that boundary can stand for the
+/// converged run ([translate]).
+final class HtmlRunConvergence {
+  HtmlRunConvergence._(
+    this._into,
+    this._formatting,
+    this._copies,
+    this._boundary,
+    this._offsetDelta,
+    this._stateOffsetDelta,
+    this._stateLineDelta,
+  );
+
+  /// For each element open at the boundary: the element that took its
+  /// children, how many more children that element held there, the text
+  /// the boundary's last text went on in with how much longer it was there
+  /// and where each ended, and where each element ended there.
+  final Map<HtmlElement, _ConvergedEntry> _into;
+
+  /// The previous run's active formatting entries at the boundary, each
+  /// with the entry the converged run held for it.
+  final Map<HtmlElement, HtmlElement> _formatting;
+
+  /// The previous run's children gained after the boundary, each with the
+  /// copy the converged run holds for it when the copy moved it.
+  final Map<HtmlNode, HtmlNode> _copies;
+
+  /// The boundary in the offsets of the previous run's tree.
+  final int _boundary;
+
+  /// The offset the previous run's nodes after the boundary are moved by to
+  /// reach the converged run's source.
+  final int _offsetDelta;
+
+  /// The offset and line the previous run's states were moved by, which
+  /// every state of that run shares.
+  final int _stateOffsetDelta;
+  final int _stateLineDelta;
+
+  /// [state], a state the previous run took at a boundary after the
+  /// convergence boundary, as the converged run holds it; `null` when an
+  /// element open or an active formatting entry in it was made after the
+  /// convergence boundary (the converged run holds it at the previous
+  /// source's offsets), or when the text the boundary's last text went on
+  /// in carries Markdown origins.
+  HtmlRunBuilderState? translate(HtmlRunBuilderState state) {
+    if (state.offsetDelta != _stateOffsetDelta ||
+        state.lineDelta != _stateLineDelta) {
+      return null;
+    }
+    final List<_OpenEntryState> entries = <_OpenEntryState>[];
+    for (final _OpenEntryState entry in state._entries) {
+      final HtmlElement element = entry.element;
+      final _ConvergedEntry? into = _into[element];
+      if (into == null ||
+          (entry.literalEnd > into.literalEnd &&
+              entry.literalEnd < _boundary)) {
+        // An end the element took from content before the boundary is the
+        // previous source's.
+        return null;
+      }
+      if (element is _SkippedRun) {
+        entries.add(
+          _OpenEntryState(
+            into.into,
+            attrs: entry.attrs,
+            childCount: 0,
+            literalEnd: entry.literalEnd,
+            skippedCount: entry.skippedCount,
+          ),
+        );
+        continue;
+      }
+      final HtmlText? text = entry.text;
+      final bool continued = text != null && identical(text, into.fromText);
+      if (continued && (into.textHasOrigins || entry.textOrigins != 0)) {
+        return null;
+      }
+      final HtmlNode? copied = text == null || continued ? null : _copies[text];
+      entries.add(
+        _OpenEntryState(
+          into.into,
+          attrs: entry.attrs,
+          childCount: entry.childCount + into.childOffset,
+          literalEnd: entry.literalEnd <= into.literalEnd
+              ? into.intoLiteralEnd
+              : entry.literalEnd + _offsetDelta,
+          text: continued ? into.intoText : (copied as HtmlText?) ?? text,
+          textLength: continued
+              ? entry.textLength + into.textOffset
+              : entry.textLength,
+          textEnd: !continued
+              ? (copied == null ? entry.textEnd : entry.textEnd + _offsetDelta)
+              : entry.textEnd > into.fromTextEnd
+              ? entry.textEnd + _offsetDelta
+              : into.intoTextEnd,
+          textOrigins: continued ? 0 : entry.textOrigins,
+        ),
+      );
+    }
+    final List<HtmlElement?> formatting = <HtmlElement?>[];
+    for (final HtmlElement? entry in state._formatting) {
+      if (entry == null) {
+        formatting.add(null);
+        continue;
+      }
+      final HtmlElement? mapped = _formatting[entry] ?? _into[entry]?.into;
+      if (mapped == null) {
+        return null;
+      }
+      formatting.add(mapped);
+    }
+    final List<HtmlElement?> containers = <HtmlElement?>[
+      for (final HtmlElement? container in state._containers)
+        container == null ? null : (_into[container]?.into ?? container),
+    ];
+    return state._copy(
+      entries: entries,
+      formatting: formatting,
+      containers: containers,
+      offsetDelta: 0,
+      lineDelta: 0,
+    );
+  }
+}
+
+/// How one element open at a run's convergence boundary went into the run
+/// that converged ([HtmlRunConvergence]).
+@immutable
+final class _ConvergedEntry {
+  const _ConvergedEntry({
+    required this.into,
+    required this.childOffset,
+    required this.literalEnd,
+    required this.intoLiteralEnd,
+    this.fromText,
+    this.intoText,
+    this.textOffset = 0,
+    this.fromTextEnd = 0,
+    this.intoTextEnd = 0,
+    this.textHasOrigins = false,
+  });
+
+  final HtmlElement into;
+  final int childOffset;
+  final int literalEnd;
+  final int intoLiteralEnd;
+  final HtmlText? fromText;
+  final HtmlText? intoText;
+  final int textOffset;
+  final int fromTextEnd;
+  final int intoTextEnd;
+  final bool textHasOrigins;
 }
 
 /// The tree [buildHtmlTree] builds from one HTML fragment, or a tree made
@@ -14836,6 +15835,7 @@ final class HtmlTreeBuilder {
     _openBlockEnd = -1;
     _insertionSanitizer = null;
     _runOptions = null;
+    _resumedFrom = null;
     _runContainers.clear();
     root = _placeholderRoot;
     names = _placeholderNames;
@@ -19479,13 +20479,29 @@ final class HtmlTreeBuilder {
   /// the pipeline [resolveHtmlTree] runs (the sanitizer, the second pass
   /// where the tree needs it, root images in paragraphs, GitHub's list
   /// nesting), and gives the builder back.
-  HtmlTree endRun() {
+  ///
+  /// `kept` says the pipeline kept the tree the builder built, its root and
+  /// every node in place: no filter walked it, no second pass read it, no
+  /// image moved and no list was nested. Only then do the run's states
+  /// ([captureRunState]) describe the tree, so that a later parse can
+  /// resume from them.
+  ({HtmlTree tree, bool kept}) endRun() {
     final MarkdownOptions options = _runOptions!;
     final HtmlInsertionSanitizer sanitizer = _insertionSanitizer!;
     _flushTableText();
     _endOfFile();
     final HtmlTree built = HtmlTree._(root, names, _repairs, _elementKinds);
     _release();
+    return _finishRunTree(built, sanitizer, options);
+  }
+
+  /// [built], a run's tree as the builder built it, through the pipeline
+  /// [endRun] names, with whether that pipeline kept it.
+  static ({HtmlTree tree, bool kept}) _finishRunTree(
+    HtmlTree built,
+    HtmlInsertionSanitizer sanitizer,
+    MarkdownOptions options,
+  ) {
     final MarkdownGithubSurface surface = options.githubSurface;
     HtmlTree tree = sanitizer.finish(built);
     if (built.repairs != 0 || tree.replayCanChange) {
@@ -19506,13 +20522,637 @@ final class HtmlTreeBuilder {
     if (options.listNesting == MarkdownListNesting.github) {
       tree = nestResolvedHtmlLists(tree);
     }
-    return tree;
+    return (tree: tree, kept: identical(tree.root, built.root));
   }
 
   /// Gives the builder back with no tree: a run whose one block mapped back
   /// to its own node.
   void discardRun() {
     _release();
+  }
+
+  // The run's state at a block boundary of the Markdown layer, and a run
+  // resumed from it: what incremental parsing reads to refold a run from
+  // the boundary before an edit rather than from the run's start.
+
+  /// The state of the running run at the block boundary the walk stands
+  /// on, every field of the builder that a later feed reads, or `null` when
+  /// the run cannot resume there: the tokenizer reads a raw-text element, a
+  /// `form` or a selected `option` is recorded, a table holds a foster
+  /// list, an open element is not the last child of an open parent, a
+  /// skipped entry writes markers outside an open element, or a Markdown
+  /// formatting element waits to be reconstructed.
+  ///
+  /// The state holds the open elements as references with how many
+  /// children each held and the text its last child held, since a run's
+  /// tree only grows at its open elements: a closed subtree never changes
+  /// again, so the elements' children up to those counts stay as they were
+  /// when the state was taken.
+  HtmlRunBuilderState? captureRunState() {
+    if (_readsRawText ||
+        _form != null ||
+        _selectedOptions.isNotEmpty ||
+        _selectedContents.isNotEmpty ||
+        _fosterParenting ||
+        _rawTextSkipped != null) {
+      return null;
+    }
+    final List<HtmlElement> stack = _stack;
+    final Map<HtmlElement, int> index = Map<HtmlElement, int>.identity();
+    final List<_OpenEntryState> entries = <_OpenEntryState>[];
+    for (int i = 0; i < stack.length; i++) {
+      final HtmlElement element = stack[i];
+      index[element] = i;
+      if (element is _SkippedRun) {
+        final _HtmlSkippedTag? marker = element.startMarker;
+        if (element.writesMarkers &&
+            (marker == null ||
+                marker._fosteredBefore != null ||
+                marker._parent == null ||
+                !marker._parent!._open)) {
+          return null;
+        }
+        entries.add(
+          _OpenEntryState(
+            element,
+            attrs: element.attrs,
+            childCount: 0,
+            literalEnd: element.literalEnd,
+            skippedCount: element.count,
+            skippedMarker: marker,
+          ),
+        );
+        continue;
+      }
+      if (element._fostered != null && element._fostered!.isNotEmpty) {
+        return null;
+      }
+      if (i > 0) {
+        final HtmlElement? parent = element._parent;
+        if (parent == null ||
+            !parent._open ||
+            parent.children.isEmpty ||
+            !identical(parent.children.last, element)) {
+          return null;
+        }
+      }
+      final List<HtmlNode> children = element.children;
+      final HtmlNode? last = children.isEmpty ? null : children.last;
+      HtmlText? text;
+      int textOrigins = 0;
+      if (last is HtmlText) {
+        text = last;
+        final Object? origin = last._mdOrigin;
+        textOrigins = origin == null
+            ? 0
+            : origin is List<TextNode>
+            ? origin.length
+            : -1;
+      }
+      entries.add(
+        _OpenEntryState(
+          element,
+          attrs: element.attrs,
+          childCount: children.length,
+          literalEnd: element.literalEnd,
+          text: text,
+          textLength: text?.text.length ?? 0,
+          textEnd: text?.literalEnd ?? 0,
+          textOrigins: textOrigins,
+        ),
+      );
+    }
+    for (final _OpenEntryState entry in entries) {
+      final HtmlElement element = entry.element;
+      if (element is! _SkippedRun ||
+          !element.writesMarkers ||
+          index.containsKey(element.startMarker!._parent)) {
+        continue;
+      }
+      return null;
+    }
+    final List<HtmlElement?> formatting = <HtmlElement?>[];
+    final List<List<HtmlAttribute>?> formattingAttrs = <List<HtmlAttribute>?>[];
+    final List<bool> formattingOpen = <bool>[];
+    for (final HtmlElement? entry in _formatting) {
+      if (entry != null && !entry._open) {
+        if (entry._isMarkdownOrigin && entry._mdOrigin != null) {
+          // Its reconstruction takes it out of the tree it sits in.
+          return null;
+        }
+      }
+      formatting.add(entry);
+      formattingAttrs.add(entry?.attrs);
+      formattingOpen.add(entry?._open ?? false);
+    }
+    final List<HtmlElement?> containers = List<HtmlElement?>.of(_runContainers);
+    return HtmlRunBuilderState._(
+      entries: entries,
+      formatting: formatting,
+      formattingAttrs: formattingAttrs,
+      formattingOpen: formattingOpen,
+      containers: containers,
+      mode: _mode,
+      originalMode: _originalMode,
+      templateModes: List<_HtmlInsertionMode>.of(_templateModes),
+      pendingTableText: List<(String, _HtmlToken)>.of(_pendingTableText),
+      names: names,
+      nextSeq: _nextSeq,
+      htmlBlockDepth: _htmlBlockDepth,
+      htmlInlineDepth: _htmlInlineDepth,
+      skippedBlockUnits: _skippedBlockUnits,
+      removingUnits: _removingUnits,
+      realPops: _realPops,
+      repairs: _repairs,
+      elementKinds: _elementKinds,
+      lineFeedsToDrop: _lineFeedsToDrop,
+      at: _at,
+      openBlockEnd: _openBlockEnd,
+      framesetOk: _framesetOk,
+      sawAbbrElement: _sawAbbrElement,
+      sawImgWithoutSrc: _sawImgWithoutSrc,
+      pendingInline: _holdsPendingInline(_current),
+      offsetDelta: 0,
+      lineDelta: 0,
+    );
+  }
+
+  /// Places a run of the document stream under [options] in [state], a
+  /// state [captureRunState] took, as [beginRun] places one at its start:
+  /// the feeds that follow build what they would have built had the run
+  /// gone on from where [state] was taken.
+  ///
+  /// The open elements are copies, each holding the children its element
+  /// held then (a last text copied at the length it had), so the tree the
+  /// state was taken from is never written. When [state]'s offset delta
+  /// moves them, the closed children are copied moved too
+  /// ([_shiftedSubtreeCopy]), so every node of the run's tree is at the
+  /// offsets of the source it is folded from. Answers `null` when [state]
+  /// cannot be placed moved: a moved open element records a Markdown block
+  /// or inline node.
+  static HtmlTreeBuilder? resumeRun(
+    HtmlRunBuilderState state, {
+    required MarkdownOptions options,
+    required bool controlFree,
+  }) {
+    final int d = state.offsetDelta;
+    final int ld = state.lineDelta;
+    if (d != 0 || ld != 0) {
+      for (final _OpenEntryState entry in state._entries) {
+        final HtmlElement element = entry.element;
+        if (element._isMarkdownOrigin || element._mdOrigin != null) {
+          return null;
+        }
+        final HtmlText? text = entry.text;
+        if (text != null && text._mdOrigin != null) {
+          return null;
+        }
+      }
+      for (final HtmlElement? entry in state._formatting) {
+        if (entry != null &&
+            (entry._isMarkdownOrigin || entry._mdOrigin != null)) {
+          return null;
+        }
+      }
+    }
+    final HtmlTreeBuilder builder = beginRun(
+      options: options,
+      controlFree: controlFree,
+    );
+    builder.names = state._names;
+    builder._clearOpenElements();
+    final Map<HtmlElement, HtmlElement> copies =
+        Map<HtmlElement, HtmlElement>.identity();
+    final Map<HtmlText, HtmlText> textCopies =
+        Map<HtmlText, HtmlText>.identity();
+    final List<_OpenEntryState> entries = state._entries;
+    final List<HtmlElement> made = <HtmlElement>[];
+    for (final _OpenEntryState entry in entries) {
+      final HtmlElement element = entry.element;
+      final HtmlElement copy;
+      if (element is _SkippedRun) {
+        copy =
+            _SkippedRun(
+                element.tagId,
+                entry.attrs,
+                namespace: element.namespace,
+                block: element.block,
+                removing: element.removing,
+                discarded: element.discarded,
+              )
+              ..count = entry.skippedCount
+              ..startMarker = entry.skippedMarker;
+      } else {
+        copy = HtmlElement(
+          element.tagId,
+          entry.attrs,
+          namespace: element.namespace,
+          literalStart: element.literalStart + d,
+          literalEnd: entry.literalEnd + d,
+          startLineDelta: element.startLineDelta,
+          endLineDelta: element.endLineDelta,
+          startTagEnd: element._startTagEnd + d,
+          isMarkdownOrigin: element._isMarkdownOrigin,
+          mdOrigin: element._mdOrigin,
+          isMdAtom: element._isMdAtom,
+        );
+      }
+      copy
+        .._seq = element._seq
+        .._open = true;
+      final _MarkdownBlockMark? mark = _markdownBlockMarks[element];
+      if (mark != null) {
+        _markdownBlockMarks[copy] = mark;
+      }
+      _restoredOrigins[copy] = htmlElementOrigin(element);
+      copies[element] = copy;
+      made.add(copy);
+    }
+    for (int i = 0; i < entries.length; i++) {
+      final _OpenEntryState entry = entries[i];
+      final HtmlElement element = entry.element;
+      if (element is _SkippedRun) {
+        continue;
+      }
+      final HtmlElement copy = copies[element]!;
+      final List<HtmlNode> children = element.children;
+      final int count = entry.childCount;
+      for (int c = 0; c < count; c++) {
+        HtmlNode child = children[c];
+        final HtmlElement? open = child is HtmlElement ? copies[child] : null;
+        if (open != null) {
+          copy.children.add(open);
+          open._parent = copy;
+          continue;
+        }
+        if (c == count - 1 && entry.text != null) {
+          // The text a later feed appends to is the builder's own copy.
+          final HtmlText text = _textCopyAt(entry, d);
+          textCopies[entry.text!] = text;
+          child = text;
+        } else if (d != 0 || ld != 0) {
+          child = _shiftedSubtreeCopy(child, d, ld);
+        }
+        copy.children.add(child);
+        child._parent = copy;
+        child._fosteredBefore = null;
+      }
+    }
+    final HtmlElement root = made.first;
+    builder.root = root;
+    for (final HtmlElement copy in made) {
+      builder._stack.add(copy);
+      if (copy is _SkippedRun) {
+        builder._indexSkipped(copy, open: true);
+      } else {
+        builder._openReal.add(copy);
+        builder._countOpen(copy, 1);
+        if (!identical(copy, root)) {
+          builder._insertionSanitizer!.noteElement(copy);
+        }
+      }
+    }
+    builder
+      .._nextSeq = state._nextSeq
+      .._htmlBlockDepth = state._htmlBlockDepth
+      .._htmlInlineDepth = state._htmlInlineDepth
+      .._skippedBlockUnits = state._skippedBlockUnits
+      .._removingUnits = state._removingUnits
+      .._realPops = state._realPops
+      .._repairs = state._repairs
+      .._elementKinds = state._elementKinds
+      .._lineFeedsToDrop = state._lineFeedsToDrop
+      .._at = state._at + d
+      .._openBlockEnd = state._openBlockEnd < 0 ? -1 : state._openBlockEnd + d
+      .._framesetOk = state._framesetOk
+      .._sawAbbrElement = state._sawAbbrElement
+      .._sawImgWithoutSrc = state._sawImgWithoutSrc
+      .._mode = state._mode
+      .._originalMode = state._originalMode;
+    builder._templateModes.addAll(state._templateModes);
+    for (final (String text, _HtmlToken token) in state._pendingTableText) {
+      builder._pendingTableText.add((
+        text,
+        d == 0 && ld == 0 ? token : _shiftedTextToken(token, d),
+      ));
+    }
+    for (int i = 0; i < state._formatting.length; i++) {
+      final HtmlElement? entry = state._formatting[i];
+      if (entry == null) {
+        builder._formatting.add(null);
+        continue;
+      }
+      final HtmlElement? open = state._formattingOpen[i] ? copies[entry] : null;
+      if (open != null) {
+        builder._formatting.add(open);
+        continue;
+      }
+      // An entry off the stack is read for its tag, attributes and place,
+      // and copied when reconstructed: a detached copy stands for it.
+      final HtmlElement detached =
+          HtmlElement(
+              entry.tagId,
+              state._formattingAttrs[i]!,
+              namespace: entry.namespace,
+              literalStart: entry.literalStart + d,
+              literalEnd: entry.literalEnd + d,
+              startLineDelta: entry.startLineDelta,
+              endLineDelta: entry.endLineDelta,
+              startTagEnd: entry._startTagEnd + d,
+              isMarkdownOrigin: entry._isMarkdownOrigin,
+              mdOrigin: entry._mdOrigin,
+              isMdAtom: entry._isMdAtom,
+            )
+            .._seq = entry._seq
+            .._open = false;
+      _restoredOrigins[detached] = htmlElementOrigin(entry);
+      builder._formatting.add(detached);
+    }
+    for (final HtmlElement? container in state._containers) {
+      builder._runContainers.add(
+        container == null ? null : (copies[container] ?? container),
+      );
+    }
+    if (d == 0 && ld == 0) {
+      builder._resumedFrom = (elements: copies, texts: textCopies);
+    }
+    return builder;
+  }
+
+  /// For a run [resumeRun] placed with no offset delta, the copy it made of
+  /// each element open in its state, and of each element's last text: the
+  /// other nodes before the boundary are the state's own, shared.
+  ({Map<HtmlElement, HtmlElement> elements, Map<HtmlText, HtmlText> texts})?
+  _resumedFrom;
+
+  /// [state], a state the run [resumeRun] resumed from took at an earlier
+  /// boundary, as the resumed run's tree holds it: each element open then
+  /// that is still open is the copy the resumed run made of it, its last
+  /// text too when it is the text the copy holds; every other node is
+  /// shared. `null` when the run was resumed moved by an offset delta,
+  /// whose copies this does not follow.
+  HtmlRunBuilderState? earlierStateAsResumed(HtmlRunBuilderState state) {
+    final ({
+      Map<HtmlElement, HtmlElement> elements,
+      Map<HtmlText, HtmlText> texts,
+    })?
+    from = _resumedFrom;
+    if (from == null || state.offsetDelta != 0 || state.lineDelta != 0) {
+      return null;
+    }
+    final Map<HtmlElement, HtmlElement> elements = from.elements;
+    final Map<HtmlText, HtmlText> texts = from.texts;
+    return state._copy(
+      entries: <_OpenEntryState>[
+        for (final _OpenEntryState entry in state._entries)
+          _OpenEntryState(
+            elements[entry.element] ?? entry.element,
+            attrs: entry.attrs,
+            childCount: entry.childCount,
+            literalEnd: entry.literalEnd,
+            skippedCount: entry.skippedCount,
+            skippedMarker: entry.skippedMarker,
+            text: entry.text == null
+                ? null
+                : (texts[entry.text!] ?? entry.text),
+            textLength: entry.textLength,
+            textEnd: entry.textEnd,
+            textOrigins: entry.textOrigins,
+          ),
+      ],
+      formatting: <HtmlElement?>[
+        for (int i = 0; i < state._formatting.length; i++)
+          state._formatting[i] == null
+              ? null
+              : state._formattingOpen[i]
+              ? (elements[state._formatting[i]!] ?? state._formatting[i])
+              : state._formatting[i],
+      ],
+      containers: <HtmlElement?>[
+        for (final HtmlElement? container in state._containers)
+          container == null ? null : (elements[container] ?? container),
+      ],
+      offsetDelta: 0,
+      lineDelta: 0,
+    );
+  }
+
+  /// A copy of the last text child [entry] records, at the length it had
+  /// then, moved by [d].
+  static HtmlText _textCopyAt(_OpenEntryState entry, int d) {
+    final HtmlText text = entry.text!;
+    final Object? origin = text._mdOrigin;
+    final Object? originAt = switch (entry.textOrigins) {
+      0 => null,
+      -1 => origin is List<TextNode> ? origin.first : origin,
+      final int count => List<TextNode>.of(
+        (origin! as List<TextNode>).take(count),
+      ),
+    };
+    return HtmlText(
+      text.text.substring(0, entry.textLength),
+      literalStart: text.literalStart + d,
+      literalEnd: entry.textEnd + d,
+      startLineDelta: text.startLineDelta,
+      endLineDelta: text.endLineDelta,
+      mdOrigin: originAt,
+    );
+  }
+
+  /// [token], a pending table character token, moved by [d].
+  static _HtmlToken _shiftedTextToken(_HtmlToken token, int d) =>
+      _SpannedHtmlToken.text(
+        token.rawText,
+        startOffset: token.startOffset + d,
+        endOffset: token.endOffset + d,
+        startLineDelta: token.startLineDelta,
+        endLineDelta: token.endLineDelta,
+        mdOrigin: token.mdOrigin,
+      );
+
+  /// Ends a run resumed with [resumeRun] whose state equals [converged], the
+  /// state the previous parse's run was in at the boundary the walk stands
+  /// on, with what that run built after the boundary: each open element
+  /// takes the children its counterpart in [converged] gained after it
+  /// (copies moved by [offsetDelta] and [lineDelta] past [converged]'s own
+  /// delta, when those move them: [_shiftedSubtreeCopy]), its last text the
+  /// text that counterpart's gained, and its counterpart's end. The
+  /// previous run's tree is not written.
+  ///
+  /// [boundaryOffset] is where the boundary is in the previous document's
+  /// source: what the previous run built after it lies at or past it, but
+  /// for an element's end, which can be its last content's before it.
+  ///
+  /// [previousTree] is the tree the previous run ended with, which must be
+  /// the one it built ([endRun]'s `kept`). Answers the tree through the
+  /// pipeline [endRun] names, whether that pipeline kept it (the caller
+  /// refolds the run from its start when it did not), and how the
+  /// boundary's elements went into it ([HtmlRunConvergence]).
+  ({HtmlTree tree, bool kept, HtmlRunConvergence convergence}) endRunConverged(
+    HtmlRunBuilderState converged,
+    HtmlTree previousTree, {
+    required int offsetDelta,
+    required int lineDelta,
+    required int boundaryOffset,
+  }) {
+    final MarkdownOptions options = _runOptions!;
+    final HtmlInsertionSanitizer sanitizer = _insertionSanitizer!;
+    final List<_OpenEntryState> old = converged._entries;
+    // The boundary in the offsets of the previous run's tree.
+    final int boundary = boundaryOffset - converged.offsetDelta;
+    assert(old.length == _stack.length, 'converged states hold one stack');
+    final int d = offsetDelta + converged.offsetDelta;
+    final int ld = lineDelta + converged.lineDelta;
+    final Map<HtmlElement, _ConvergedEntry> into =
+        Map<HtmlElement, _ConvergedEntry>.identity();
+    final Map<HtmlNode, HtmlNode> suffixCopies =
+        Map<HtmlNode, HtmlNode>.identity();
+    for (int i = 0; i < old.length; i++) {
+      final _OpenEntryState entry = old[i];
+      final HtmlElement element = entry.element;
+      final HtmlElement target = _stack[i];
+      if (element is _SkippedRun) {
+        into[element] = _ConvergedEntry(
+          into: target,
+          childOffset: 0,
+          literalEnd: entry.literalEnd,
+          intoLiteralEnd: target.literalEnd,
+        );
+        continue;
+      }
+      final int ownCount = target.children.length;
+      final int intoLiteralEnd = target.literalEnd;
+      final List<HtmlNode> gained = element.children;
+      final HtmlText? text = entry.text;
+      HtmlText? intoText;
+      int textOffset = 0;
+      int intoTextEnd = 0;
+      bool textHasOrigins = false;
+      if (text != null) {
+        final HtmlText own = target.children.last as HtmlText;
+        intoText = own;
+        textOffset = own.text.length - entry.textLength;
+        intoTextEnd = own.literalEnd;
+        textHasOrigins = own._mdOrigin != null || text._mdOrigin != null;
+        final String all = text.text;
+        if (all.length > entry.textLength) {
+          // The run's own last text, which no other tree holds, goes on with
+          // the text the previous run's gained, as "insert a character"
+          // appended it; the states the walk took hold it.
+          _appendTextOrigin(own, _gainedOrigins(text._mdOrigin, entry));
+          own._append(all.substring(entry.textLength));
+          own.literalEnd = text.literalEnd >= boundary
+              ? text.literalEnd + d
+              : text.literalEnd;
+        }
+      }
+      into[element] = _ConvergedEntry(
+        into: target,
+        childOffset: ownCount - entry.childCount,
+        literalEnd: entry.literalEnd,
+        intoLiteralEnd: intoLiteralEnd,
+        fromText: text,
+        intoText: intoText,
+        textOffset: textOffset,
+        fromTextEnd: entry.textEnd,
+        intoTextEnd: intoTextEnd,
+        textHasOrigins: textHasOrigins,
+      );
+      for (int c = entry.childCount; c < gained.length; c++) {
+        final HtmlNode child = gained[c];
+        final HtmlNode moved = d == 0 && ld == 0
+            ? child
+            : _shiftedSubtreeCopy(child, d, ld);
+        if (!identical(moved, child)) {
+          suffixCopies[child] = moved;
+        }
+        target.children.add(moved);
+        moved._parent = target;
+      }
+      if (element.endLineDelta > target.endLineDelta) {
+        target.endLineDelta = element.endLineDelta;
+      }
+    }
+    // Each element closes as its counterpart did, the innermost first: at
+    // its end tag, which came after the boundary, or where its content
+    // ends, its last child as this run holds it, as a pop without an end
+    // tag ends it.
+    for (int i = old.length - 1; i >= 0; i--) {
+      final HtmlElement element = old[i].element;
+      final HtmlElement target = _stack[i];
+      if (element is _SkippedRun) {
+        continue;
+      }
+      if (element._endTagStart >= 0) {
+        target._endTagStart = element._endTagStart + d;
+        target.literalEnd = element.literalEnd + d;
+        continue;
+      }
+      if (element.literalEnd >= boundary) {
+        if (element.literalEnd + d > target.literalEnd) {
+          target.literalEnd = element.literalEnd + d;
+        }
+      } else if (target.children.isNotEmpty &&
+          target.children.last.literalEnd > target.literalEnd) {
+        // It ended where its content before the boundary did, which this
+        // run holds as it is here.
+        target.literalEnd = target.children.last.literalEnd;
+      }
+    }
+    final Map<HtmlElement, HtmlElement> formatting =
+        Map<HtmlElement, HtmlElement>.identity();
+    for (int i = 0; i < converged._formatting.length; i++) {
+      final HtmlElement? from = converged._formatting[i];
+      final HtmlElement? to = i < _formatting.length ? _formatting[i] : null;
+      if (from != null && to != null) {
+        formatting[from] = to;
+      }
+    }
+    // Every open element closes as the previous run's did.
+    for (final HtmlElement entry in _stack) {
+      entry._open = false;
+    }
+    final HtmlTree built = HtmlTree._(
+      root,
+      names,
+      _repairs | previousTree.repairs,
+      _elementKinds | previousTree.elementKinds,
+    );
+    _release();
+    final ({HtmlTree tree, bool kept}) finished = _finishRunTree(
+      built,
+      sanitizer,
+      options,
+    );
+    return (
+      tree: finished.tree,
+      kept: finished.kept,
+      convergence: HtmlRunConvergence._(
+        into,
+        formatting,
+        suffixCopies,
+        boundary,
+        d,
+        converged.offsetDelta,
+        converged.lineDelta,
+      ),
+    );
+  }
+
+  /// The origins the text [entry]'s last text records gained after the
+  /// boundary, [previous] being that text's origins now.
+  static Object? _gainedOrigins(Object? previous, _OpenEntryState entry) {
+    final List<TextNode> gained = switch (previous) {
+      null => const <TextNode>[],
+      final List<TextNode> list => list.sublist(
+        entry.textOrigins < 0 ? 1 : entry.textOrigins,
+      ),
+      final Object single =>
+        entry.textOrigins == 0
+            ? <TextNode>[single as TextNode]
+            : const <TextNode>[],
+    };
+    return gained.isEmpty ? null : gained;
   }
 
   /// Whether the tokenizer reads the text of a raw-text element, where the
@@ -20001,7 +21641,7 @@ final class HtmlTreeBuilder {
     HtmlElement? element;
     if (tightParagraph && block is ParagraphNode) {
       _feedOpenBlockList(
-        block.children,
+        foldFeedInlinesOfHolder(block),
         blockSpan: span,
         options: _runOptions!,
       );
@@ -20136,9 +21776,17 @@ final class HtmlTreeBuilder {
     final int end = span.endOffset;
     switch (block) {
       case ParagraphNode():
-        _feedOpenBlockList(block.children, blockSpan: span, options: options);
+        _feedOpenBlockList(
+          foldFeedInlinesOfHolder(block),
+          blockSpan: span,
+          options: options,
+        );
       case HeadingNode():
-        _feedOpenBlockList(block.children, blockSpan: span, options: options);
+        _feedOpenBlockList(
+          foldFeedInlinesOfHolder(block),
+          blockSpan: span,
+          options: options,
+        );
       case CodeBlockNode():
         _feedMarkdownStartTag(_HtmlTag.code.index, start);
         _feedMarkdownText(block.literal, span);
@@ -20166,7 +21814,7 @@ final class HtmlTreeBuilder {
                     ],
             );
             _feedOpenBlockList(
-              cell.children,
+              foldFeedInlinesOfHolder(cell),
               blockSpan: cellSpan,
               options: options,
             );
@@ -20993,6 +22641,32 @@ void recordFoldFeedInlines(
   }
 }
 
+/// Package-internal: the inline nodes the document stream feeds for the
+/// inline content of [holder], a paragraph, heading or table cell: its
+/// nodes as the inline parser made them when [recordFoldFeedInlines]
+/// recorded them, moved with [holder] when a later parse shifted it, else
+/// its children.
+List<MarkdownInlineNode> foldFeedInlinesOfHolder(Object holder) {
+  final List<MarkdownInlineNode> own = switch (holder) {
+    ParagraphNode() => rawParagraphInlines(holder),
+    HeadingNode() => rawHeadingInlines(holder),
+    TableCellNode() => rawTableCellInlines(holder),
+    _ => const <MarkdownInlineNode>[],
+  };
+  final List<MarkdownInlineNode>? original = own.isEmpty
+      ? null
+      : _foldFeedInlines[own];
+  final (int offsetDelta, int lineDelta) = rawInlineChildShift(holder);
+  final List<MarkdownInlineNode> written = original ?? own;
+  if (offsetDelta == 0 && lineDelta == 0) {
+    return written;
+  }
+  return <MarkdownInlineNode>[
+    for (final MarkdownInlineNode node in written)
+      node.shiftSpan(offsetDelta, lineDelta),
+  ];
+}
+
 /// Package-internal: the inline nodes the document stream feeds for
 /// [nodes], an open block's inline content: the nodes as the inline parser
 /// made them when [recordFoldFeedInlines] recorded them, else [nodes].
@@ -21044,6 +22718,12 @@ List<MarkdownInlineNode> foldFeedInlinesOf(List<MarkdownInlineNode> nodes) =>
 /// conversion, what was built is kept, and the run's last top-level node
 /// records the rest ([HtmlInheritedContext.restOmitted]), a run cut to
 /// nothing mapping to one [HtmlBlockNode] over the run that carries it.
+///
+/// Each unit of the tree (a Markdown part, or a block element at a fold
+/// list's level) converts through the memo an earlier conversion recorded
+/// on its element when one stands for the context it is in, so a closed
+/// subtree a resumed run shares with a previous parse's tree, or copies
+/// from it at the source's offsets, is not converted again.
 ({
   List<MarkdownBlockNode> blocks,
   bool restOmitted,
@@ -21116,7 +22796,8 @@ convertFoldRunTree(
       MarkdownBlockNode last = blocks.last;
       // The rest is content of the node that carries it: a node of the
       // Markdown layer is copied first, so its own identity stays as it was.
-      if (builder._foldOriginals?.contains(last) ?? false) {
+      if ((builder._foldOriginals?.contains(last) ?? false) ||
+          (builder._foldUnits?.contains(last) ?? false)) {
         last = builder._freshFoldCopy(last, wrap: false);
         blocks[blocks.length - 1] = last;
       }

@@ -8,7 +8,11 @@ import 'ast_walkers.dart';
 import 'debug_counters.dart';
 import 'entities.dart' show firstGithubControlSite;
 import 'html_fold.dart'
-    show HtmlRunIndex, footnotesOfSectionIn, writeBackFoldBlocks;
+    show
+        HtmlRunIndex,
+        footnotesOfSectionIn,
+        transferFoldSplitGroups,
+        writeBackFoldBlocks;
 import 'html_render_options.dart';
 import 'html_renderer.dart';
 import 'options.dart';
@@ -1282,7 +1286,13 @@ void _storeDocumentLayers(
   List<MarkdownBlockNode>? markdownLayer,
   HtmlRunIndex? runIndex,
 ) {
-  if (runIndex == null || runIndex.isEmpty || markdownLayer == null) {
+  if (markdownLayer == null) {
+    return;
+  }
+  if (runIndex == null || runIndex.isEmpty) {
+    // One layer: the blocks a heading slug pass rebuilt keep the split
+    // groups the next edit's fold feeds as one block.
+    transferFoldSplitGroups(markdownLayer, doc._blocks);
     return;
   }
   _documentLayers[doc] = (markdownLayer: markdownLayer, runIndex: runIndex);

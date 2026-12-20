@@ -2067,6 +2067,12 @@ final class HeadingNode extends MarkdownBlockNode {
     h = _hashCombine(h, _nullableStringHash(explicitId));
     h = _hashCombine(h, isSetext ? 1 : 0);
     h = _hashCombine(h, _inlinesContentHash(_children));
+    // A heading group's slug base, the text of its whole element, is the
+    // group's content too.
+    final String? groupText = htmlHeadingGroupSlugTextOf(this);
+    if (groupText != null) {
+      h = _hashCombine(h, groupText.hashCode);
+    }
     return _hashFinish(h);
   }
 
@@ -2113,6 +2119,7 @@ final class HeadingNode extends MarkdownBlockNode {
         slug != other.slug ||
         explicitId != other.explicitId ||
         isSetext != other.isSetext ||
+        htmlHeadingGroupSlugTextOf(this) != htmlHeadingGroupSlugTextOf(other) ||
         !_sameHtmlInheritedContext(this, other)) {
       return false;
     }
@@ -3780,12 +3787,16 @@ final class _CachedHtmlFragment {
     required this.blockId,
     required this.options,
     required this.span,
+    required this.literal,
     required this.literalMap,
     required this.fragment,
   });
 
   final String blockId;
   final MarkdownOptions options;
+
+  /// The literal of the block [fragment] was resolved for.
+  final String literal;
 
   /// The span of the block [fragment] was resolved for, which every span in
   /// [fragment] is computed from.
@@ -3919,9 +3930,11 @@ ResolvedHtmlFragment? peekHtmlBlockFragment(
 }
 
 /// The one validity check of [block]'s view memo: the `Expando` entry keyed by
-/// [block]'s `contentIdentity` when it was resolved for [block]'s `blockId`
-/// under options with the same HTML resolution config as [effectiveOptions],
-/// or `null`.
+/// [block]'s `contentIdentity` when it was resolved for [block]'s `blockId`,
+/// from [block]'s literal and its literal map (the map the containers around
+/// the block write, which every span of the resolution is read through),
+/// under options with the same HTML resolution config as [effectiveOptions]
+/// (the tag set and the GitHub surface among them), or `null`.
 _CachedHtmlFragment? _validHtmlMemo(
   HtmlBlockNode block,
   MarkdownOptions effectiveOptions,
@@ -3931,6 +3944,8 @@ _CachedHtmlFragment? _validHtmlMemo(
   );
   if (cached != null &&
       cached.blockId == block.blockId &&
+      cached.literal == block.literal &&
+      literalMapsEqual(cached.literalMap, block._literalMap) &&
       _sameHtmlResolutionConfig(cached.options, effectiveOptions)) {
     return cached;
   }
@@ -4139,6 +4154,7 @@ final class HtmlBlockNode extends MarkdownBlockNode {
         blockId: blockId,
         options: effectiveOptions,
         span: span,
+        literal: literal,
         literalMap: _literalMap,
         fragment: parsed,
       ),
@@ -4149,8 +4165,8 @@ final class HtmlBlockNode extends MarkdownBlockNode {
   /// [memo]'s fragment at this node's spans: the fragment itself when it was
   /// resolved at this node's start offset and line, the fragment shifted by
   /// the difference (once per node) when it was resolved for a copy at
-  /// another position with the same literal map, or `null` when it cannot
-  /// stand for a conversion of this node.
+  /// another position (the memo's validity holds the literal map), or
+  /// `null` when it cannot stand for a conversion of this node.
   ResolvedHtmlFragment? _memoAtOwnSpan(_CachedHtmlFragment memo) {
     final SourceSpan at = memo.span;
     final bool memoTracks = at != SourceSpan.zero;
@@ -4159,9 +4175,6 @@ final class HtmlBlockNode extends MarkdownBlockNode {
     }
     if (!memoTracks) {
       return memo.fragment;
-    }
-    if (!literalMapsEqual(memo.literalMap, _literalMap)) {
-      return null;
     }
     final int offsetDelta = span.startOffset - at.startOffset;
     final int lineDelta = span.startLine - at.startLine;
@@ -4186,6 +4199,18 @@ final class HtmlBlockNode extends MarkdownBlockNode {
     int h = _hashCombine(11, blockType);
     h = _hashCombine(h, literal.hashCode);
     final ResolvedHtmlFragment? pre = _preResolved;
+    if (_options?.resolveHtml ?? false) {
+      // The context the block was resolved in: the map the containers
+      // around it write from its literal to the source, and the lists
+      // around it.
+      final Int32List? map = _literalMap;
+      if (map != null) {
+        h = _hashCombine(h, Object.hashAll(map));
+      }
+      if (pre != null) {
+        h = _hashCombine(h, pre.inheritedListAncestry.hashCode);
+      }
+    }
     if (pre != null && pre.hasHeadings) {
       h = _hashCombine(h, hashResolvedHtmlHeadingSlugs(pre));
     }
@@ -4233,6 +4258,7 @@ final class HtmlBlockNode extends MarkdownBlockNode {
           literal == other.literal &&
           literalMapsEqual(_literalMap, other._literalMap) &&
           blockType == other.blockType &&
+          _sameHtmlBlockContext(this, other) &&
           _sameHtmlInheritedContext(this, other) &&
           _sameRunParts(this, other);
 
@@ -4241,6 +4267,22 @@ final class HtmlBlockNode extends MarkdownBlockNode {
     Object.hash(blockId, span, literal, blockType),
     this,
   );
+}
+
+/// Whether [a] and [b], HTML blocks with equal literals, were resolved in
+/// the same context under `resolveHtml`: the same map from their literal to
+/// the source, which the containers around a block write (a quote's `>`
+/// markers, an item's indent), and the same lists around them. A block's
+/// resolution reads both, so two blocks resolved in different contexts are
+/// never one block's content.
+bool _sameHtmlBlockContext(HtmlBlockNode a, HtmlBlockNode b) {
+  if (!(a._options?.resolveHtml ?? false) &&
+      !(b._options?.resolveHtml ?? false)) {
+    return true;
+  }
+  return literalMapsEqual(a._literalMap, b._literalMap) &&
+      a._preResolved?.inheritedListAncestry ==
+          b._preResolved?.inheritedListAncestry;
 }
 
 /// Whether [a] and [b], HTML blocks with equal literals, hold equal
@@ -4255,7 +4297,8 @@ bool _sameRunParts(HtmlBlockNode a, HtmlBlockNode b) {
   if (x == null || y == null) {
     return identical(x, y);
   }
-  return _listEquals(x.blocks, y.blocks);
+  // A node moved by an edit reads its parts moved with it.
+  return _listEquals(a.resolvedBlocks, b.resolvedBlocks);
 }
 
 /// The has-`<summary>`-element bit of [DetailsBlockNode._summaryFlags].
@@ -9289,6 +9332,17 @@ bool rawTableIsHtml(TableNode n) => n is _HtmlTableNode;
 Int32List? rawTableRowScopes(TableNode n) => _tableRowScopesOf(n);
 List<List<TableCellNode>> rawTableRows(TableNode n) => n._rows;
 List<MarkdownInlineNode> rawTableCellInlines(TableCellNode n) => n._children;
+
+/// Package-internal: the offset and line the inline children of [n], a
+/// paragraph, heading or table cell, are moved by from the list its raw
+/// accessor answers ([rawParagraphInlines], [rawHeadingInlines],
+/// [rawTableCellInlines]); `(0, 0)` for any other node.
+(int, int) rawInlineChildShift(Object n) => switch (n) {
+  ParagraphNode() => (n._childOffsetDelta, n._childLineDelta),
+  HeadingNode() => (n._childOffsetDelta, n._childLineDelta),
+  TableCellNode() => (n._childOffsetDelta, n._childLineDelta),
+  _ => (0, 0),
+};
 List<MarkdownBlockNode> rawTableCellBlocks(TableCellNode n) =>
     n is _HtmlTableCellNode ? n._blocks : emptyFrozenBlockList;
 bool rawTableCellIsHtmlHeader(TableCellNode n) => n._isHtmlHeaderCell;
@@ -11673,6 +11727,7 @@ bool _blockFieldsContentEqual(
           (!compareHeadingSlugs || a.slug == b.slug) &&
           a.explicitId == b.explicitId &&
           a.isSetext == b.isSetext &&
+          htmlHeadingGroupSlugTextOf(a) == htmlHeadingGroupSlugTextOf(b) &&
           _inlinesContentEqual(a._children, b._children);
     case ParagraphNode():
       return b is ParagraphNode &&
@@ -11716,7 +11771,8 @@ bool _blockFieldsContentEqual(
     case HtmlBlockNode():
       if (b is! HtmlBlockNode ||
           a.blockType != b.blockType ||
-          a.literal != b.literal) {
+          a.literal != b.literal ||
+          !_sameHtmlBlockContext(a, b)) {
         return false;
       }
       final ResolvedHtmlFragment? aPre = a._preResolved;

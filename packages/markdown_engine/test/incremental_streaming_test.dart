@@ -1079,4 +1079,165 @@ Pairing `StreamingMarkdownController` with sliver-based widgets yields smooth 60
       },
     );
   });
+
+  group('edits inside a run of the document stream', () {
+    const List<MarkdownOptions> presets = <MarkdownOptions>[
+      MarkdownOptions.github(),
+      MarkdownOptions.githubComment(),
+    ];
+    const MarkdownEngine plain = MarkdownEngine();
+    const IncrementalMarkdownParser runs = IncrementalMarkdownParser();
+
+    MarkdownTextEdit editOf(String before, String after) {
+      int start = 0;
+      while (start < before.length &&
+          start < after.length &&
+          before.codeUnitAt(start) == after.codeUnitAt(start)) {
+        start++;
+      }
+      int tail = 0;
+      while (tail < before.length - start &&
+          tail < after.length - start &&
+          before.codeUnitAt(before.length - 1 - tail) ==
+              after.codeUnitAt(after.length - 1 - tail)) {
+        tail++;
+      }
+      return MarkdownTextEdit(
+        startOffset: start,
+        oldEndOffset: before.length - tail,
+        newEndOffset: after.length - tail,
+      );
+    }
+
+    /// [before]'s document edited into [after], expected to equal a full
+    /// parse of [after]: its export, and its blocks once the reconcile
+    /// pairs the full parse's ids with its own.
+    IncrementalParseResult editEqualsFull(
+      MarkdownDocument before,
+      String after,
+      MarkdownOptions options,
+      String why,
+    ) {
+      final IncrementalParseResult result = runs.parseIncremental(
+        after,
+        previousDocument: before,
+        options: options,
+        edit: editOf(before.source, after),
+      );
+      final MarkdownDocument full = plain.parse(after, options: options);
+      expect(result.document.toHtml(), full.toHtml(), reason: why);
+      expect(
+        result.document == reconcileBlockIds(result.document, full),
+        isTrue,
+        reason: why,
+      );
+      return result;
+    }
+
+    // The fold resumes at the edited paragraph from its snapshot there and
+    // converges after it: the container keeps every paragraph, its child
+    // list rebuilt from the ones before, the edited one and the ones after.
+    // Mutations: stop the fold at the Markdown layer's convergence (red:
+    // the paragraphs after the edit leave the container); drop the previous
+    // run's children after the convergence boundary (red: 49 paragraphs
+    // are lost).
+    test('an edit to paragraph 50 of 100 inside an open element keeps all 100 '
+        'paragraphs', () {
+      for (final MarkdownOptions options in presets) {
+        for (final (String open, String close) in <(String, String)>[
+          ('<div align="center">', '</div>'),
+          ('<details>\n<summary>S</summary>', '</details>'),
+          ('<table><tr><td>', ''),
+        ]) {
+          final StringBuffer source = StringBuffer('$open\n\n');
+          for (int i = 0; i < 100; i++) {
+            source.write('Paragraph $i.\n\n');
+          }
+          source.write('$close\n');
+          final MarkdownDocument doc = plain.parse(
+            source.toString(),
+            options: options,
+          );
+          final String edited = source.toString().replaceFirst(
+            'Paragraph 50.',
+            'Paragraph *fifty*.',
+          );
+          final String why = '${options.githubSurface} $open';
+          final IncrementalParseResult result = editEqualsFull(
+            doc,
+            edited,
+            options,
+            why,
+          );
+          expect(result.reparsedBlockCount, 1, reason: why);
+          expect(
+            RegExp('<p>Paragraph ').allMatches(result.document.toHtml()),
+            hasLength(100),
+            reason: why,
+          );
+        }
+      }
+    });
+
+    // An unclosed `<b>` or a `</div>` changes the state of the stream for
+    // every later block, so the fold refolds until the states match again;
+    // a closed run before the edit maps five Markdown blocks to one node,
+    // so the fold layer's indexes differ from the Markdown layer's. Mutation:
+    // splice the fold layer by the Markdown layer's index (red: the node
+    // before the edit is lost or kept twice).
+    test('inserting and deleting an unclosed <b> or a </div> equals a full '
+        'parse', () {
+      for (final MarkdownOptions options in presets) {
+        final StringBuffer source = StringBuffer(
+          '<div>\n\nA\n\nB\n\n</div>\n\n<div align="center">\n\n',
+        );
+        for (int i = 0; i < 20; i++) {
+          source.write('P$i.\n\n');
+        }
+        source.write('</div>\n\nTail.\n');
+        final String base = source.toString();
+        for (final String inserted in <String>['P10 <b>bold', '</div>']) {
+          final String withTag = base.replaceFirst('P10.', inserted);
+          final String why = '${options.githubSurface} $inserted';
+          editEqualsFull(
+            plain.parse(base, options: options),
+            withTag,
+            options,
+            '$why inserted',
+          );
+          editEqualsFull(
+            plain.parse(withTag, options: options),
+            base,
+            options,
+            '$why deleted',
+          );
+        }
+      }
+    });
+
+    // An HTML block `<span>` + `a</span>` leaves the anonymous inline
+    // content pending, so the next HTML block of inline content joins it on
+    // one line, as a full parse does, and the paragraph it replaces did
+    // not. Mutation: stop the fold at the Markdown layer's convergence (red:
+    // the two spans are written apart).
+    test('an edit that turns a paragraph into inline HTML joins it to the '
+        'pending inline content', () {
+      for (final MarkdownOptions options in presets) {
+        const String before = '<span>\na</span>\n\nfoo\n';
+        const String after = '<span>\na</span>\n\n<span>\nb</span>\n';
+        final IncrementalParseResult result = editEqualsFull(
+          plain.parse(before, options: options),
+          after,
+          options,
+          '${options.githubSurface}',
+        );
+        expect(
+          result.document.toHtml(),
+          isNot(contains('<p>foo</p>')),
+          reason: '${options.githubSurface}',
+        );
+        expect(result.document.blocks, hasLength(1));
+      }
+    });
+  });
 }

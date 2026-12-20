@@ -10,7 +10,14 @@ import 'document.dart';
 import 'engine.dart';
 import 'entities.dart' show githubControlSiteAfterEdit;
 import 'html_fold.dart'
-    show foldMarkdownLayer, footnotesOfSectionIn, writeBackFoldBlocks;
+    show
+        HtmlRefold,
+        HtmlRunIndex,
+        blockHoldsRawHtml,
+        footnotesOfSectionIn,
+        refoldMarkdownLayer,
+        transferFoldSplitGroups,
+        writeBackFoldBlocks;
 import 'inline_parser.dart';
 import 'link_definitions.dart';
 import 'options.dart';
@@ -444,13 +451,10 @@ final class IncrementalMarkdownParser {
       );
     }
 
-    // A document whose fold found a run reparses in full, its ids carried
-    // through the window reconcile.
     if (prevDoc.footnotes.isNotEmpty ||
         hasDocumentHitBudget(prevDoc) ||
         prevBoundaries.isEmpty ||
-        prevBlocks.isEmpty ||
-        !documentRunIndex(prevDoc).isEmpty) {
+        prevBlocks.isEmpty) {
       return _fullReparseWithWindow(
         newSource,
         effective,
@@ -474,6 +478,10 @@ final class IncrementalMarkdownParser {
       );
     }
 
+    // The block parser splices the Markdown layer; under `resolveHtml` the
+    // fold layer is refolded from it below.
+    final List<MarkdownBlockNode> prevLayer = documentMarkdownLayer(prevDoc);
+    final HtmlRunIndex prevRunIndex = documentRunIndex(prevDoc);
     final int mStart = prevBoundaries.lastAtOrBefore(normStart);
     final int resumeOffset = prevBoundaries.offsetAt(mStart);
     final int resumeLine = prevBoundaries.lineAt(mStart);
@@ -504,8 +512,8 @@ final class IncrementalMarkdownParser {
     // The dirty parse's first block replaces the previous block at the
     // resume boundary, so it is parsed under that block's id: a changed block
     // of the same kind then keeps its id without a copy.
-    final String? windowBlockId = prefixCount < prevBlocks.length
-        ? prevBlocks[prefixCount].blockId
+    final String? windowBlockId = prefixCount < prevLayer.length
+        ? prevLayer[prefixCount].blockId
         : null;
 
     // The edit leaves every control site outside it in place, so the new
@@ -535,8 +543,8 @@ final class IncrementalMarkdownParser {
 
     final int suffixStartIdx = conv.converged
         ? conv.convergedOldBlockIndex
-        : prevBlocks.length;
-    final int suffixCount = prevBlocks.length - suffixStartIdx;
+        : prevLayer.length;
+    final int suffixCount = prevLayer.length - suffixStartIdx;
     final int dirtyOldEnd = conv.converged
         ? conv.convergedOldOffset
         : oldNorm.length;
@@ -614,13 +622,7 @@ final class IncrementalMarkdownParser {
         dirtyPhase2.totalTokens;
     if (dirtyPhase2.budgetTruncated ||
         nextExpandedBytes > budgets.maxOutputBytes ||
-        nextTokenCount >= budgets.maxTokens ||
-        _dirtyWindowLeavesBase(
-          dirtyPhase2,
-          newNorm,
-          effective,
-          controlFree: controlSite < 0,
-        )) {
+        nextTokenCount >= budgets.maxTokens) {
       return _fullReparseWithWindow(
         newSource,
         effective,
@@ -628,7 +630,9 @@ final class IncrementalMarkdownParser {
         win: win,
       );
     }
-    List<MarkdownBlockNode> dirtyBlocks = dirtyPhase2.blocks;
+    // The window is resolved as a range of the document, which is not
+    // folded alone; its Markdown layer is what the splice takes.
+    List<MarkdownBlockNode> dirtyBlocks = dirtyPhase2.markdownLayer;
 
     final int lineDelta = conv.converged
         ? (conv.convergedNewLine - conv.convergedOldLine)
@@ -638,7 +642,7 @@ final class IncrementalMarkdownParser {
     if (dirtyBlocks.isNotEmpty && (oldMiddleLen > 0 || windowBlockId != null)) {
       final ({List<MarkdownBlockNode> blocks, int nextIdGen}) resolved =
           _resolveDirtyWindow(
-            prevBlocks: prevBlocks,
+            prevBlocks: prevLayer,
             prevStart: prefixCount,
             prevEnd: suffixStartIdx,
             dirtyBlocks: dirtyBlocks,
@@ -646,6 +650,9 @@ final class IncrementalMarkdownParser {
             windowBlockId: windowBlockId,
             dirtyIdPrefix: dirtyIdPrefix,
           );
+      // The window's blocks rebuilt for their ids keep the split groups
+      // the fold feeds as one block.
+      transferFoldSplitGroups(dirtyBlocks, resolved.blocks);
       dirtyBlocks = resolved.blocks;
       nextIdGen = resolved.nextIdGen;
     } else if (dirtyBlocks.isEmpty) {
@@ -659,22 +666,22 @@ final class IncrementalMarkdownParser {
       combined = const <MarkdownBlockNode>[];
     } else {
       final MarkdownBlockNode sentinel = prefixCount > 0
-          ? prevBlocks[0]
-          : (dirtyCount > 0 ? dirtyBlocks[0] : prevBlocks[suffixStartIdx]);
+          ? prevLayer[0]
+          : (dirtyCount > 0 ? dirtyBlocks[0] : prevLayer[suffixStartIdx]);
       final List<MarkdownBlockNode> fixed = List<MarkdownBlockNode>.filled(
         totalLen,
         sentinel,
         growable: false,
       );
       for (int i = 0; i < prefixCount; i++) {
-        fixed[i] = prevBlocks[i];
+        fixed[i] = prevLayer[i];
       }
       for (int i = 0; i < dirtyCount; i++) {
         fixed[prefixCount + i] = dirtyBlocks[i];
       }
       final int suffixDest = prefixCount + dirtyCount;
       for (int i = 0; i < suffixCount; i++) {
-        fixed[suffixDest + i] = prevBlocks[suffixStartIdx + i].shiftSpan(
+        fixed[suffixDest + i] = prevLayer[suffixStartIdx + i].shiftSpan(
           offsetDelta,
           lineDelta,
         );
@@ -682,20 +689,96 @@ final class IncrementalMarkdownParser {
       combined = fixed;
     }
 
+    // The fold layer: the Markdown layer itself when no run forms on either
+    // side of the edit; otherwise refolded from the previous fold around
+    // the edit, its window's ids paired with the previous fold's.
+    List<MarkdownBlockNode> layer = combined;
+    HtmlRunIndex runIndex = HtmlRunIndex.empty;
+    List<MarkdownBlockNode> foldBlocks = combined;
+    int foldStart = prefixCount;
+    int prevFoldEnd = suffixStartIdx;
+    int foldEnd = prefixCount + dirtyCount;
+    final List<bool>? dirtyBits = dirtyPhase2.holdsRawHtml;
+    if (effective.resolveHtml &&
+        (!prevRunIndex.isEmpty || (dirtyBits?.contains(true) ?? false))) {
+      int nextFoldId = 0;
+      final HtmlRefold refold = refoldMarkdownLayer(
+        combined,
+        options: effective,
+        source: newNorm,
+        holdsRawHtml: (int index) {
+          final int at = index - prefixCount;
+          return at >= 0 && at < dirtyCount && dirtyBits != null
+              ? at < dirtyBits.length && dirtyBits[at]
+              : blockHoldsRawHtml(combined[index]);
+        },
+        nextId: () => '${dirtyIdPrefix}fold-${nextFoldId++}',
+        controlFree: controlSite < 0,
+        previousBlocks: prevBlocks,
+        previousRunIndex: prevRunIndex,
+        editIndex: prefixCount,
+        convergeIndex: prefixCount + dirtyCount,
+        indexShift: dirtyCount - oldMiddleLen,
+        offsetDelta: offsetDelta,
+        lineDelta: lineDelta,
+      );
+      runIndex = refold.runIndex;
+      foldStart = refold.foldStart;
+      prevFoldEnd = refold.previousFoldEnd;
+      foldEnd = refold.foldEnd;
+      if (nextFoldId > 0 && nextIdGen <= baseGen) {
+        nextIdGen = baseGen + 1;
+      }
+      if (runIndex.isEmpty && prevRunIndex.isEmpty) {
+        foldBlocks = combined;
+      } else {
+        final List<MarkdownBlockNode> window = refold.blocks.sublist(
+          foldStart,
+          foldEnd,
+        );
+        final ({List<MarkdownBlockNode> blocks, int nextIdGen}) paired =
+            window.isEmpty
+            ? (blocks: window, nextIdGen: nextIdGen)
+            : reconcileBlockSlice(
+                prevBlocks: prevBlocks,
+                prevStart: foldStart,
+                prevEnd: prevFoldEnd,
+                nextBlocks: window,
+                initialMaxGen: nextIdGen,
+              );
+        if (paired.nextIdGen > nextIdGen) {
+          nextIdGen = paired.nextIdGen;
+        }
+        foldBlocks = identical(paired.blocks, window)
+            ? refold.blocks
+            : <MarkdownBlockNode>[
+                ...refold.blocks.take(foldStart),
+                ...paired.blocks,
+                ...refold.blocks.skip(foldEnd),
+              ];
+        if (!runIndex.isEmpty) {
+          // The reconciled fold nodes outside every run stand for their
+          // Markdown-layer blocks, which the next edit splices.
+          layer = writeBackFoldBlocks(combined, runIndex, foldBlocks);
+        }
+      }
+    }
+
     bool oldMiddleHadHeading = false;
-    for (int i = prefixCount; i < suffixStartIdx; i++) {
+    for (int i = foldStart; i < prevFoldEnd; i++) {
       if (blockContainsHeading(prevBlocks[i])) {
         oldMiddleHadHeading = true;
         break;
       }
     }
     final bool headingsChanged =
-        oldMiddleHadHeading || containsHeadingInBlocks(dirtyBlocks);
+        oldMiddleHadHeading ||
+        containsHeadingInBlocks(foldBlocks.sublist(foldStart, foldEnd));
 
     final List<MarkdownBlockNode> finalBlocks;
     final List<MarkdownOutlineItem>? outline;
     if (!headingsChanged) {
-      finalBlocks = wrapFixedUnmodifiableList(combined);
+      finalBlocks = wrapFixedUnmodifiableList(foldBlocks);
       outline = hasResolvedDocumentOutline(prevDoc)
           ? _shiftUnchangedOutline(
               rawDocumentOutline(prevDoc),
@@ -709,11 +792,16 @@ final class IncrementalMarkdownParser {
         List<MarkdownBlockNode> blocks,
         List<MarkdownOutlineItem> outline,
       })
-      rebuilt = recomputeSlugsAndOutline(combined, effective);
+      rebuilt = recomputeSlugsAndOutline(foldBlocks, effective);
       finalBlocks = rebuilt.blocks;
+      if (runIndex.isEmpty) {
+        // The one layer's headings rebuilt for their slugs keep the split
+        // groups the next edit's fold feeds as one block.
+        transferFoldSplitGroups(foldBlocks, finalBlocks);
+      }
       outline = hasResolvedDocumentOutline(prevDoc) ? rebuilt.outline : null;
     } else {
-      finalBlocks = wrapFixedUnmodifiableList(combined);
+      finalBlocks = wrapFixedUnmodifiableList(foldBlocks);
       outline = hasResolvedDocumentOutline(prevDoc)
           ? collectOutlineFromBlocks(finalBlocks, options: effective)
           : null;
@@ -725,17 +813,17 @@ final class IncrementalMarkdownParser {
     } else {
       final List<String> prevRemoteImages = rawDocumentRemoteImages(prevDoc);
       final List<String> dirtyImages = collectRemoteImagesFromBlocks(
-        dirtyBlocks,
+        finalBlocks.sublist(foldStart, foldEnd),
         options: effective,
       );
       if (prevRemoteImages.isEmpty && dirtyImages.isEmpty) {
         remoteImages = const <String>[];
       } else {
-        final List<String> oldMiddleImages = suffixStartIdx > prefixCount
+        final List<String> oldMiddleImages = prevFoldEnd > foldStart
             ? collectRemoteImagesFromBlockRange(
                 prevBlocks,
-                prefixCount,
-                suffixStartIdx,
+                foldStart,
+                prevFoldEnd,
                 options: effective,
               )
             : const <String>[];
@@ -811,6 +899,8 @@ final class IncrementalMarkdownParser {
       inlineTokenCount: nextTokenCount,
       // Every edit that can reach the block budget takes the full parse.
       omittedFrom: null,
+      markdownLayer: layer,
+      runIndex: runIndex,
     );
 
     return IncrementalParseResult._(
@@ -819,35 +909,6 @@ final class IncrementalMarkdownParser {
       reparsedBlockCount: dirtyCount,
       fellBackToFullParse: false,
     );
-  }
-
-  /// Whether a block the edit window resolved to leaves the document
-  /// stream's base when fed from base: the window, folded alone, finds a
-  /// run. A document whose blocks each come back to base has no run, so
-  /// when neither the previous document nor the window holds one, the
-  /// spliced blocks are the fold layer.
-  static bool _dirtyWindowLeavesBase(
-    Phase2Result dirty,
-    String newNorm,
-    MarkdownOptions options, {
-    required bool controlFree,
-  }) {
-    final List<bool>? bits = dirty.holdsRawHtml;
-    if (bits == null || !bits.contains(true)) {
-      return false;
-    }
-    final List<MarkdownBlockNode> layer = dirty.markdownLayer;
-    int next = 0;
-    return !foldMarkdownLayer(
-      layer,
-      options: options,
-      source: newNorm,
-      holdsRawHtml: (int index) => index < bits.length && bits[index],
-      nextId: () => 'w-${next++}',
-      controlFree: controlFree,
-      // Whether a run forms is the whole question: no run's tree is mapped.
-      mapRuns: false,
-    ).runIndex.isEmpty;
   }
 
   IncrementalParseResult _fullReparseUnwindowed(
