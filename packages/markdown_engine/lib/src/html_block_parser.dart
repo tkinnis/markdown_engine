@@ -10,6 +10,8 @@ import 'debug_counters.dart';
 import 'drawn_inline.dart';
 import 'entities.dart';
 import 'github_dollar_math.dart';
+import 'html_parse_form.dart'
+    show HtmlParseFormEmitter, markdownBlockElementTagOf, markdownElementTags;
 import 'list_nesting.dart' show ListAncestry, ListPlacement, placementOf;
 import 'options.dart';
 import 'raw_inline_directive.dart';
@@ -3121,6 +3123,44 @@ final class _HtmlAstBuilder {
   bool _hasHeadings = false;
   bool _hasCustomHeadingSlugs = false;
 
+  /// Whether the converter maps the tree of a run of the document stream
+  /// ([convertFoldRunTree]), whose elements a Markdown block's tag opened
+  /// map back to that block.
+  bool _fold = false;
+
+  /// In a fold conversion: the source the tree's literal offsets index,
+  /// the HTML blocks the run fed (their block types), the run's tree, and
+  /// the maker of ids for the nodes it adds at a Markdown container's level.
+  String _foldSource = '';
+  List<HtmlBlockNode> _foldHtmlBlocks = const <HtmlBlockNode>[];
+  HtmlTree? _foldTree;
+  String Function()? _foldNextId;
+
+  /// In a fold conversion: the blocks that are fold-layer nodes of their
+  /// own at a Markdown container's level (Markdown parts and containers,
+  /// the nodes rule 4 maps, and the HTML blocks other content gathers
+  /// into), and those of them that are the Markdown layer's own nodes.
+  Set<MarkdownBlockNode>? _foldUnits;
+  Set<MarkdownBlockNode>? _foldOriginals;
+
+  /// In a fold conversion, for a Markdown container the run was seeded
+  /// with whose children before the run hold the nodes of an earlier run,
+  /// those children as the fold layer holds them.
+  Map<MarkdownBlockNode, List<MarkdownBlockNode>>? _foldKeptChildren;
+
+  /// The children the container [mark] records held before the run, which
+  /// its node keeps: as the fold layer holds them, or [own]'s first
+  /// [_MarkdownBlockMark.prefixCount].
+  List<MarkdownBlockNode> _foldKept(
+    _MarkdownBlockMark mark,
+    List<MarkdownBlockNode> own,
+  ) => _foldKeptChildren?[mark.block] ?? own.take(mark.prefixCount).toList();
+
+  /// In a fold conversion, the tight item's paragraph whose first fragment
+  /// the next paragraph of inline content is, from its marker
+  /// ([_firstFragmentOf]) to the next block, or `null`.
+  ParagraphNode? _foldFirstFragment;
+
   /// Enclosing inline wrappers currently being distributed over block children.
   final List<HtmlWrapperEntry> _activeWrappers = <HtmlWrapperEntry>[];
 
@@ -3746,6 +3786,7 @@ final class _HtmlAstBuilder {
     for (final HtmlNode child in elem.children) {
       if (child is HtmlElement) {
         if (_isStructuralBlockTag(child.tagId) ||
+            _isFoldPart(child) ||
             _containsBlockDescendant(child)) {
           found = true;
           break;
@@ -3756,8 +3797,30 @@ final class _HtmlAstBuilder {
     return found;
   }
 
+  /// In a fold conversion, whether [node] is an element a Markdown block's
+  /// tag opened ([markdownBlockOfHtmlElement]): a block of its own, which
+  /// maps back to that block.
+  bool _isFoldPart(HtmlNode node) =>
+      _fold &&
+      node is HtmlElement &&
+      node._isMarkdownOrigin &&
+      !(_markdownBlockMarks[node]?.firstFragment ?? true);
+
+  /// In a fold conversion, the tight item's paragraph whose first fragment
+  /// [node] marks ([HtmlTreeBuilder._markFirstFragment]), or `null`.
+  ParagraphNode? _firstFragmentOf(HtmlNode node) {
+    if (!_fold || node is! HtmlElement || !node._isMarkdownOrigin) {
+      return null;
+    }
+    final _MarkdownBlockMark? mark = _markdownBlockMarks[node];
+    if (mark == null || !mark.firstFragment) {
+      return null;
+    }
+    return mark.block as ParagraphNode;
+  }
+
   bool _shouldDistributeInlineElement(HtmlElement elem) {
-    if (_isStructuralBlockTag(elem.tagId)) {
+    if (_isStructuralBlockTag(elem.tagId) || _isFoldPart(elem)) {
       return false;
     }
     if (_resolveHtml) {
@@ -4443,6 +4506,21 @@ final class _HtmlAstBuilder {
       pendingInlines.clear();
       return;
     }
+    final ParagraphNode? fragmentOf = _foldFirstFragment;
+    if (fragmentOf != null) {
+      // The first fragment of a tight item's paragraph: its own node.
+      _foldFirstFragment = null;
+      final List<HtmlNode> nodes = List<HtmlNode>.of(pendingInlines);
+      pendingInlines.clear();
+      final MarkdownBlockNode paragraph = _foldParagraphOf(
+        nodes,
+        fragmentOf,
+        end: nodes.last.literalEnd,
+      );
+      (_foldUnits ??= Set<MarkdownBlockNode>.identity()).add(paragraph);
+      out.add(paragraph);
+      return;
+    }
     final List<HtmlNode> coalesced = _coalesceHtmlTextNodes(pendingInlines);
     final SourceSpan span = _spanForNodes(coalesced);
     // The paragraph takes its block slot with its first inline.
@@ -4501,7 +4579,9 @@ final class _HtmlAstBuilder {
   bool _nodeIsBlockBoundary(HtmlNode node) => switch (node) {
     _HtmlSkippedTag() => _isBlockLevelSkippedTag(node),
     HtmlElement() =>
-      _isStructuralBlockTag(node.tagId) || _shouldDistributeInlineElement(node),
+      _isStructuralBlockTag(node.tagId) ||
+          _isFoldPart(node) ||
+          _shouldDistributeInlineElement(node),
     HtmlText() => false,
   };
 
@@ -4543,7 +4623,8 @@ final class _HtmlAstBuilder {
         }
         continue;
       }
-      if (n is HtmlElement && _isStructuralBlockTag(n.tagId)) {
+      if (n is HtmlElement &&
+          (_isStructuralBlockTag(n.tagId) || _isFoldPart(n))) {
         return false;
       }
       if (n is HtmlElement && _shouldDistributeInlineElement(n)) {
@@ -4599,7 +4680,8 @@ final class _HtmlAstBuilder {
         }
         continue;
       }
-      if (c is HtmlElement && _isStructuralBlockTag(c.tagId)) {
+      if (c is HtmlElement &&
+          (_isStructuralBlockTag(c.tagId) || _isFoldPart(c))) {
         break;
       }
       if (c is HtmlElement && _shouldDistributeInlineElement(c)) {
@@ -4763,9 +4845,19 @@ final class _HtmlAstBuilder {
         case _HtmlSkippedTag():
           if (_isBlockLevelSkippedTag(node)) {
             _flushPendingInlinesTo(pendingInlines, out, idPrefix: idPrefix);
+            _foldFirstFragment = null;
             onEmitted?.call(i);
           }
           continue;
+        case HtmlElement() when _firstFragmentOf(node) != null:
+          _foldFirstFragment = _firstFragmentOf(node);
+          continue;
+        case HtmlElement() when _isFoldPart(node):
+          _flushPendingInlinesTo(pendingInlines, out, idPrefix: idPrefix);
+          _foldFirstFragment = null;
+          onEmitted?.call(i);
+          _appendFoldPart(node, out: out, idPrefix: idPrefix);
+          onEmitted?.call(i + 1);
         case HtmlElement() when _shouldDistributeInlineElement(node):
           final bool consumedLeading = skipLeadingInlines && i == startIdx;
           final bool deferredTrailing = skipTrailingInlines && i == endIdx;
@@ -4785,9 +4877,11 @@ final class _HtmlAstBuilder {
             alreadyConsumedLeading: consumedLeading,
             deferTrailingToParent: deferredTrailing,
           );
+          _foldFirstFragment = null;
           onEmitted?.call(i + 1);
         case HtmlElement() when _isStructuralBlockTag(node.tagId):
           _flushPendingInlinesTo(pendingInlines, out, idPrefix: idPrefix);
+          _foldFirstFragment = null;
           onEmitted?.call(i);
           final String tag = _nameOf(node);
           if (isTopLevel) {
@@ -4811,6 +4905,13 @@ final class _HtmlAstBuilder {
                     idPrefix: idPrefix,
                     span: _spanForElement(node),
                   );
+                }
+              }
+              if (_fold && _foldsToOwnNode(tag)) {
+                final Set<MarkdownBlockNode> units = _foldUnits ??=
+                    Set<MarkdownBlockNode>.identity();
+                for (int k = beforeCount; k < out.length; k++) {
+                  units.add(out[k]);
                 }
               }
             }
@@ -4871,6 +4972,8 @@ final class _HtmlAstBuilder {
       }
     }
     _flushPendingInlinesTo(pendingInlines, out, idPrefix: idPrefix);
+    // A first fragment ends with the flow it starts in.
+    _foldFirstFragment = null;
     onEmitted?.call(endIdx + 1);
   }
 
@@ -4950,6 +5053,874 @@ final class _HtmlAstBuilder {
     final List<MarkdownBlockNode> out = <MarkdownBlockNode>[];
     _convertFlowNodes(nodes, out: out, idPrefix: idPrefix, isTopLevel: false);
     return _freezeBlocks(out);
+  }
+
+  // Mapping a run of the document stream at its home: the converter's
+  // rules for the elements a Markdown block's tag opened
+  // ([convertFoldRunTree]).
+
+  /// Whether the element [tag] maps to a fold-layer node of its own at a
+  /// Markdown container's level: every `div` (an [AlignedBlockNode]), a
+  /// `details`, and a `figure` or `center` the tag set keeps.
+  bool _foldsToOwnNode(String tag) =>
+      tag == 'div' ||
+      tag == 'details' ||
+      ((tag == 'figure' || tag == 'center') && keepsHtmlElement(options, tag));
+
+  /// Converts [nodes], the children of the run's root or of an element a
+  /// Markdown container opened, by the mapping rules: each Markdown part
+  /// and container to its own node, each element [_foldsToOwnNode] names
+  /// to its own node, and each maximal run of the blocks other content
+  /// converts to between them to one [HtmlBlockNode] whose literal and span
+  /// cover their source.
+  ///
+  /// At the run's [root], the last such [HtmlBlockNode] of a conversion a
+  /// budget stopped records the rest in its fragment.
+  List<MarkdownBlockNode> _convertFoldChildList(
+    List<HtmlNode> nodes, {
+    required String idPrefix,
+    bool root = false,
+  }) {
+    final List<MarkdownBlockNode> converted = <MarkdownBlockNode>[];
+    _convertFlowNodes(
+      nodes,
+      out: converted,
+      idPrefix: idPrefix,
+      isTopLevel: true,
+    );
+    final Set<MarkdownBlockNode> units = _foldUnits ??=
+        Set<MarkdownBlockNode>.identity();
+    final List<MarkdownBlockNode> out = <MarkdownBlockNode>[];
+    int i = 0;
+    while (i < converted.length) {
+      if (units.contains(converted[i])) {
+        out.add(converted[i]);
+        i++;
+        continue;
+      }
+      int j = i + 1;
+      while (j < converted.length && !units.contains(converted[j])) {
+        j++;
+      }
+      out.add(
+        _foldGroup(
+          converted.sublist(i, j),
+          restOmitted: root && _stopped && j == converted.length,
+        ),
+      );
+      i = j;
+    }
+    return out;
+  }
+
+  /// The [HtmlBlockNode] that [blocks], converted from content no Markdown
+  /// block's tag opened, gather into: its literal and span cover their
+  /// source, its block type is that of the HTML block it starts in (7 for
+  /// content from inline raw tags), and its resolved blocks are [blocks].
+  HtmlBlockNode _foldGroup(
+    List<MarkdownBlockNode> blocks, {
+    required bool restOmitted,
+  }) {
+    int start = -1;
+    int end = -1;
+    int startLine = 0;
+    int endLine = 0;
+    for (final MarkdownBlockNode block in blocks) {
+      final SourceSpan span = block.span;
+      if (span == SourceSpan.zero) {
+        continue;
+      }
+      if (start < 0 || span.startOffset < start) {
+        start = span.startOffset;
+        startLine = span.startLine;
+      }
+      if (span.endOffset > end) {
+        end = span.endOffset;
+        endLine = span.endLine;
+      }
+    }
+    final SourceSpan span = start < 0
+        ? SourceSpan.zero
+        : createUncheckedSpan(
+            startOffset: start,
+            endOffset: end,
+            startLine: startLine,
+            endLine: endLine < startLine ? startLine : endLine,
+          );
+    // The fed HTML blocks are in document order with disjoint spans: the
+    // last one starting at or before [start] is the only one that can
+    // hold it.
+    int blockType = 7;
+    final List<HtmlBlockNode> fed = _foldHtmlBlocks;
+    int lo = 0;
+    int hi = fed.length;
+    while (lo < hi) {
+      final int mid = (lo + hi) >> 1;
+      if (fed[mid].span.startOffset <= start) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    if (lo > 0 && start >= 0 && start < fed[lo - 1].span.endOffset) {
+      blockType = fed[lo - 1].blockType;
+    }
+    final List<MarkdownBlockNode> frozen = _freezeBlocks(blocks);
+    final HtmlBlockNode node = createFrozenHtmlBlockNode(
+      blockId: _foldNextId!(),
+      literal: start < 0 ? '' : _foldSource.substring(start, end),
+      blockType: blockType,
+      span: span,
+      literalMap: null,
+      options: options,
+      preResolved: ResolvedHtmlFragment(
+        blocks: frozen,
+        hasHeadings: _hasHeadings,
+        maxUlDepth: _maxUlDepth,
+        maxOlDepth: _maxOlDepth,
+        headingBindings: _collectHeadingBindings(frozen),
+        hasCustomHeadingSlugs: _hasCustomHeadingSlugs,
+        tree: _foldTree,
+        restOmitted: restOmitted,
+      ),
+    );
+    (_foldUnits ??= Set<MarkdownBlockNode>.identity()).add(node);
+    return node;
+  }
+
+  /// Converts [elem], an element whose start tag a Markdown block fed,
+  /// appending what it maps to to [out]:
+  ///
+  /// - an element that stands for its block whole maps to the block (rule
+  ///   2), rebuilt as a fresh instance under a wrapper chain;
+  /// - a container's element maps to that container's kind with the same
+  ///   block id and span start, its children by these same rules after the
+  ///   children it held before the run (rule 1);
+  /// - the element of an open block maps to the block's own node, its
+  ///   inline content paired by the builder (rule 3).
+  void _appendFoldPart(
+    HtmlElement elem, {
+    required List<MarkdownBlockNode> out,
+    required String idPrefix,
+  }) {
+    if (_stopped) {
+      return;
+    }
+    final _MarkdownBlockMark mark = _markdownBlockMarks[elem]!;
+    final MarkdownBlockNode block = mark.block;
+    if (mark.isSectionList) {
+      out.addAll(_convertFoldChildList(elem.children, idPrefix: idPrefix));
+      return;
+    }
+    final List<MarkdownBlockNode> parts = <MarkdownBlockNode>[];
+    if (mark.carrier) {
+      parts.add(_foldLeaf(block));
+    } else {
+      switch (block) {
+        case ListNode():
+          final ListNode? list = _foldList(
+            elem,
+            mark,
+            block,
+            leading: out,
+            idPrefix: idPrefix,
+          );
+          if (list != null) {
+            parts.add(list);
+          }
+        case ListItemNode():
+          parts.add(_foldBareItem(elem, mark, block, idPrefix: idPrefix));
+        case BlockQuoteNode() || AlertNode():
+          parts.add(_foldQuote(elem, mark, block, idPrefix: idPrefix));
+        case FootnoteSectionNode():
+          parts.add(_foldSection(elem, mark, block, idPrefix: idPrefix));
+        case FootnoteDefinitionNode():
+          out.addAll(<MarkdownBlockNode>[
+            ..._foldKept(mark, block.children),
+            ..._convertFoldChildList(elem.children, idPrefix: idPrefix),
+          ]);
+        case ParagraphNode():
+          parts.add(_foldParagraph(elem, block));
+        case HeadingNode():
+          _foldHeading(elem, block, out: parts, idPrefix: idPrefix);
+        case TableNode():
+          final TableNode? table = _convertTable(elem, idPrefix: idPrefix);
+          if (table != null) {
+            final MarkdownBlockNode bound = _withBlockId(table, block.blockId);
+            _attachActiveContext(bound);
+            parts.add(bound);
+          }
+        default:
+          // A leaf whose element holds its content under inline elements
+          // tree construction reconstructed there (a fence under a `<b>`
+          // left open): those wrap the block as an outer wrapper does.
+          final int pushed = _pushInnerWrappers(elem);
+          parts.add(_foldLeaf(block));
+          _activeWrappers.length -= pushed;
+      }
+    }
+    final Set<MarkdownBlockNode> units = _foldUnits ??=
+        Set<MarkdownBlockNode>.identity();
+    units.addAll(parts);
+    out.addAll(parts);
+  }
+
+  /// Pushes onto the active wrappers the entry of each inline element on
+  /// the chain of first element children from [elem] down to the first
+  /// element a Markdown node opened, and answers how many it pushed.
+  int _pushInnerWrappers(HtmlElement elem) {
+    int pushed = 0;
+    HtmlElement current = elem;
+    while (true) {
+      HtmlElement? next;
+      for (final HtmlNode child in current.children) {
+        if (child is HtmlElement) {
+          next = child;
+          break;
+        }
+      }
+      if (next == null || next._isMarkdownOrigin) {
+        return pushed;
+      }
+      final HtmlWrapperEntry? entry = _wrapperInfoFor(next).entry;
+      if (entry != null) {
+        _activeWrappers.add(entry);
+        pushed++;
+      }
+      current = next;
+    }
+  }
+
+  /// [block], a Markdown part, as the fold layer holds it here (rule 2):
+  /// the block itself, or under a wrapper chain or heading group a fresh
+  /// instance with the wrappers in its inline content and the chain in its
+  /// [HtmlInheritedContext].
+  MarkdownBlockNode _foldLeaf(MarkdownBlockNode block) {
+    if (_activeWrappers.isEmpty && _activeHeadingLevel == null) {
+      (_foldOriginals ??= Set<MarkdownBlockNode>.identity()).add(block);
+      return block;
+    }
+    final MarkdownBlockNode fresh = _freshFoldCopy(block, wrap: true);
+    _attachActiveContext(fresh);
+    return fresh;
+  }
+
+  /// A fresh instance of [block], its own content identity, with the active
+  /// wrappers applied to its inline content when [wrap] holds.
+  MarkdownBlockNode _freshFoldCopy(
+    MarkdownBlockNode block, {
+    required bool wrap,
+  }) {
+    List<MarkdownInlineNode> inlines(List<MarkdownInlineNode> nodes) =>
+        wrap ? _applyActiveWrappers(nodes) : nodes;
+    TableCellNode cell(TableCellNode c) =>
+        wrap ? rebindFrozenTableCell(c, children: inlines(c.children)) : c;
+    return switch (block) {
+      ParagraphNode() => rebindFrozenParagraphNode(
+        block,
+        children: inlines(block.children),
+      ),
+      HeadingNode() => () {
+        final HeadingNode next = rebindFrozenHeadingNode(
+          block,
+          children: inlines(block.children),
+        );
+        carryHtmlHeadingGroupSlugText(block, next);
+        return next;
+      }(),
+      CodeBlockNode() => createFrozenCodeBlockNode(
+        blockId: block.blockId,
+        literal: block.literal,
+        info: block.info,
+        language: block.language,
+        isFenced: block.isFenced,
+        isFenceClosed: block.isFenceClosed,
+        codeUnitOffset: block.codeUnitOffset,
+        barePre: rawCodeBlockIsBarePre(block),
+        span: block.span,
+      ),
+      MathBlockNode() => createFrozenMathBlockNode(
+        blockId: block.blockId,
+        latex: block.latex,
+        fenced: rawMathBlockIsFenced(block),
+        span: block.span,
+      ),
+      ThematicBreakNode() => createFrozenThematicBreakNode(
+        blockId: block.blockId,
+        span: block.span,
+      ),
+      TableNode() => rebindFrozenTable(
+        block,
+        headers: _freezeCells(<TableCellNode>[
+          for (final TableCellNode c in block.headers) cell(c),
+        ]),
+        rows: _freezeRows(<List<TableCellNode>>[
+          for (final List<TableCellNode> row in block.rows)
+            _freezeCells(<TableCellNode>[
+              for (final TableCellNode c in row) cell(c),
+            ]),
+        ]),
+        captions: rawTableCaptions(block),
+      ),
+      HtmlBlockNode() => rebindFrozenHtmlBlock(block, contentIdentity: null),
+      BlockQuoteNode() => createFrozenBlockQuoteNode(
+        blockId: block.blockId,
+        children: block.children,
+        span: block.span,
+      ),
+      AlertNode() => createFrozenAlertNode(
+        blockId: block.blockId,
+        kind: block.kind,
+        title: block.title,
+        children: block.children,
+        span: block.span,
+      ),
+      ListNode() => rebindFrozenListNode(block, items: block.items),
+      FootnoteSectionNode() => createFrozenFootnoteSectionNode(
+        blockId: block.blockId,
+        definitions: block.definitions,
+        span: block.span,
+      ),
+      DetailsBlockNode() ||
+      AlignedBlockNode() ||
+      FigureBlockNode() ||
+      DefinitionListNode() => _withBlockId(block, block.blockId),
+      FrontmatterNode() || ListItemNode() || FootnoteDefinitionNode() => block,
+    };
+  }
+
+  /// Whether [a] holds the instances [b] holds, in order.
+  static bool _sameBlocks(
+    List<MarkdownBlockNode> a,
+    List<MarkdownBlockNode> b,
+  ) {
+    if (a.length != b.length) {
+      return false;
+    }
+    for (int i = 0; i < a.length; i++) {
+      if (!identical(a[i], b[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// The span of [block]'s node rebuilt from [elem]: [block]'s start, and
+  /// the end of [elem]'s content (or of [kept], the last child kept from
+  /// before the run, when that ends later).
+  SourceSpan _foldSpanOf(
+    MarkdownBlockNode block,
+    HtmlElement elem, {
+    MarkdownBlockNode? kept,
+  }) {
+    int end = elem.literalEnd;
+    if (kept != null && kept.span.endOffset > end) {
+      end = kept.span.endOffset;
+    }
+    return _foldSpanTo(block, end);
+  }
+
+  /// The span of [block]'s node rebuilt from content that ends at [end]:
+  /// [block]'s start to [end].
+  SourceSpan _foldSpanTo(MarkdownBlockNode block, int end) {
+    final SourceSpan own = block.span;
+    if (end == own.endOffset) {
+      return own;
+    }
+    if (end < own.startOffset) {
+      end = own.startOffset;
+    }
+    final int Function(int offset)? lineOf = openBlockLineOf;
+    final int endLine = lineOf == null || end == own.startOffset
+        ? own.startLine
+        : lineOf(end - 1);
+    return createUncheckedSpan(
+      startOffset: own.startOffset,
+      endOffset: end,
+      startLine: own.startLine,
+      endLine: endLine < own.startLine ? own.startLine : endLine,
+    );
+  }
+
+  /// Records the active wrapper chain on [node] when the fold rebuilt it.
+  void _attachFoldContext(MarkdownBlockNode node, MarkdownBlockNode block) {
+    if (identical(node, block)) {
+      (_foldOriginals ??= Set<MarkdownBlockNode>.identity()).add(node);
+      return;
+    }
+    _attachActiveContext(node);
+  }
+
+  /// The children [elem], a block quote's or alert's element, maps to after
+  /// the children [quote] held before the run (rule 1).
+  MarkdownBlockNode _foldQuote(
+    HtmlElement elem,
+    _MarkdownBlockMark mark,
+    MarkdownBlockNode quote, {
+    required String idPrefix,
+  }) {
+    final List<MarkdownBlockNode> own = quote is AlertNode
+        ? quote.children
+        : (quote as BlockQuoteNode).children;
+    final List<MarkdownBlockNode> kept = _foldKept(mark, own);
+    final List<MarkdownBlockNode> children = <MarkdownBlockNode>[
+      ...kept,
+      ..._convertFoldChildList(elem.children, idPrefix: idPrefix),
+    ];
+    final MarkdownBlockNode node;
+    if (_sameBlocks(children, own)) {
+      node = quote;
+    } else {
+      final SourceSpan span = _foldSpanOf(
+        quote,
+        elem,
+        kept: kept.isEmpty ? null : kept.last,
+      );
+      node = quote is AlertNode
+          ? createFrozenAlertNode(
+              blockId: quote.blockId,
+              kind: quote.kind,
+              title: quote.title,
+              children: _freezeBlocks(children),
+              span: span,
+            )
+          : createFrozenBlockQuoteNode(
+              blockId: quote.blockId,
+              children: _freezeBlocks(children),
+              span: span,
+            );
+    }
+    _attachFoldContext(node, quote);
+    return node;
+  }
+
+  /// The footnote section [elem] maps to: its definitions before the run,
+  /// then each definition's element under the section's list (rule 1).
+  MarkdownBlockNode _foldSection(
+    HtmlElement elem,
+    _MarkdownBlockMark mark,
+    FootnoteSectionNode section, {
+    required String idPrefix,
+  }) {
+    final List<FootnoteDefinitionNode> own = section.definitions;
+    final List<FootnoteDefinitionNode> definitions = <FootnoteDefinitionNode>[
+      for (final MarkdownBlockNode kept in _foldKept(mark, own))
+        kept as FootnoteDefinitionNode,
+    ];
+    void collect(List<HtmlNode> nodes) {
+      for (final HtmlNode node in nodes) {
+        if (node is! HtmlElement || !node._isMarkdownOrigin) {
+          continue;
+        }
+        final _MarkdownBlockMark? childMark = _markdownBlockMarks[node];
+        if (childMark == null) {
+          continue;
+        }
+        if (childMark.isSectionList) {
+          collect(node.children);
+          continue;
+        }
+        final MarkdownBlockNode def = childMark.block;
+        if (def is FootnoteDefinitionNode) {
+          final List<MarkdownBlockNode> defChildren = def.children;
+          final List<MarkdownBlockNode> kept = _foldKept(
+            childMark,
+            defChildren,
+          );
+          final List<MarkdownBlockNode> children = <MarkdownBlockNode>[
+            ...kept,
+            ..._convertFoldChildList(node.children, idPrefix: idPrefix),
+          ];
+          definitions.add(
+            _sameBlocks(children, defChildren)
+                ? def
+                : createFrozenFootnoteDefinitionNode(
+                    blockId: def.blockId,
+                    label: def.label,
+                    index: def.index,
+                    referenceCount: def.referenceCount,
+                    children: _freezeBlocks(children),
+                    span: _foldSpanOf(
+                      def,
+                      node,
+                      kept: kept.isEmpty ? null : kept.last,
+                    ),
+                  ),
+          );
+        }
+      }
+    }
+
+    collect(elem.children);
+    bool same = definitions.length == own.length;
+    for (int i = 0; same && i < own.length; i++) {
+      same = identical(definitions[i], own[i]);
+    }
+    final MarkdownBlockNode node = same
+        ? section
+        : createFrozenFootnoteSectionNode(
+            blockId: section.blockId,
+            definitions: freezeFreshList<FootnoteDefinitionNode>(definitions),
+            span: _foldSpanOf(section, elem),
+          );
+    _attachFoldContext(node, section);
+    return node;
+  }
+
+  /// The one-item list a Markdown item's element [elem] maps to when no
+  /// list holds it: a list of the nearest enclosing list's kind, a bullet
+  /// list when there is none.
+  MarkdownBlockNode _foldBareItem(
+    HtmlElement elem,
+    _MarkdownBlockMark mark,
+    ListItemNode item, {
+    required String idPrefix,
+  }) {
+    final ListItemNode next = _foldItem(
+      elem,
+      mark,
+      item,
+      const <HtmlElement>[],
+      const <_BareListNode>[],
+      idPrefix: idPrefix,
+    );
+    final bool ordered =
+        _enclosingListOrdered.isNotEmpty && _enclosingListOrdered.last;
+    final ListNode list = createFrozenListNode(
+      blockId: _nextNestedBlockId(idPrefix),
+      ordered: ordered,
+      start: 1,
+      tight: item.tight ?? true,
+      delimiter: ordered ? '.' : '-',
+      items: freezeFreshList<ListItemNode>(<ListItemNode>[next]),
+      span: next.span,
+    );
+    _attachActiveContext(list);
+    return list;
+  }
+
+  /// The item a Markdown item's element [elem] maps to: its children before
+  /// the run, then [elem]'s children and the [attached] content after it,
+  /// converted under [shells], the inline elements that hold [elem] inside
+  /// its list.
+  ListItemNode _foldItem(
+    HtmlElement elem,
+    _MarkdownBlockMark mark,
+    ListItemNode item,
+    List<HtmlElement> shells,
+    List<_BareListNode> attached, {
+    required String idPrefix,
+  }) {
+    final List<MarkdownBlockNode> own = item.children;
+    final List<MarkdownBlockNode> kept = _foldKept(mark, own);
+    final List<MarkdownBlockNode> children = <MarkdownBlockNode>[
+      ...kept,
+      ..._convertFoldUnderShells(elem.children, shells, idPrefix: idPrefix),
+      ..._convertFoldBare(attached, idPrefix: idPrefix),
+    ];
+    if (_sameBlocks(children, own)) {
+      return item;
+    }
+    return rebindFrozenListItem(
+      item,
+      children: _freezeBlocks(children),
+      span: _foldSpanOf(item, elem, kept: kept.isEmpty ? null : kept.last),
+    );
+  }
+
+  /// [nodes] converted as a Markdown container's children with the entry
+  /// of each element of [shells] active.
+  List<MarkdownBlockNode> _convertFoldUnderShells(
+    List<HtmlNode> nodes,
+    List<HtmlElement> shells, {
+    required String idPrefix,
+  }) {
+    int pushed = 0;
+    for (final HtmlElement shell in shells) {
+      final HtmlWrapperEntry? entry = _wrapperInfoFor(shell).entry;
+      if (entry != null) {
+        _activeWrappers.add(entry);
+        pushed++;
+      }
+    }
+    final List<MarkdownBlockNode> converted = _convertFoldChildList(
+      nodes,
+      idPrefix: idPrefix,
+    );
+    _activeWrappers.length -= pushed;
+    return converted;
+  }
+
+  /// The content of a list that sits outside its items, [bare], converted
+  /// in runs that share their shells.
+  List<MarkdownBlockNode> _convertFoldBare(
+    List<_BareListNode> bare, {
+    required String idPrefix,
+  }) {
+    final List<MarkdownBlockNode> out = <MarkdownBlockNode>[];
+    int i = 0;
+    while (i < bare.length && !_stopped) {
+      final List<HtmlElement> shells = bare[i].shells;
+      final List<HtmlNode> run = <HtmlNode>[bare[i].node];
+      int j = i + 1;
+      while (j < bare.length && _sameShells(bare[j].shells, shells)) {
+        run.add(bare[j].node);
+        j++;
+      }
+      out.addAll(_convertFoldUnderShells(run, shells, idPrefix: idPrefix));
+      i = j;
+    }
+    return out;
+  }
+
+  static bool _sameShells(List<HtmlElement> a, List<HtmlElement> b) {
+    if (a.length != b.length) {
+      return false;
+    }
+    for (int i = 0; i < a.length; i++) {
+      if (!identical(a[i], b[i])) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// The list [elem], a Markdown list's element, maps to (rule 1): the
+  /// items it held before the run, then each item the tree puts in it.
+  /// Distribution comes first: an item under inline elements inside the
+  /// list stays an item of the list, the elements' wrappers on its
+  /// content. Content before the first item converts into [leading], drawn
+  /// before the list; content after an item attaches to that item.
+  ListNode? _foldList(
+    HtmlElement elem,
+    _MarkdownBlockMark mark,
+    ListNode list, {
+    required List<MarkdownBlockNode> leading,
+    required String idPrefix,
+  }) {
+    final List<_BareListNode> leadingBare = <_BareListNode>[];
+    final List<_PendingListItem> pendingItems = <_PendingListItem>[];
+
+    bool holdsItem(HtmlElement container) {
+      for (final HtmlNode c in container.children) {
+        if (c is HtmlElement) {
+          if (c.tagId == _HtmlTag.li.index) {
+            return true;
+          }
+          if (!_isStructuralBlockTag(c.tagId) &&
+              !_isFoldPart(c) &&
+              holdsItem(c)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    void collect(List<HtmlNode> nodes, List<HtmlElement> shells) {
+      for (final HtmlNode child in nodes) {
+        if (child is HtmlElement) {
+          if (child.tagId == _HtmlTag.li.index) {
+            pendingItems.add((
+              elem: child,
+              shells: shells.isEmpty
+                  ? const <HtmlElement>[]
+                  : List<HtmlElement>.of(shells),
+              attachedBare: <_BareListNode>[],
+              hasDirectP: false,
+            ));
+            continue;
+          }
+          if (!_isStructuralBlockTag(child.tagId) &&
+              !_isFoldPart(child) &&
+              holdsItem(child)) {
+            shells.add(child);
+            collect(child.children, shells);
+            shells.removeLast();
+            continue;
+          }
+        }
+        final _BareListNode entry = (
+          node: child,
+          shells: shells.isEmpty
+              ? const <HtmlElement>[]
+              : List<HtmlElement>.of(shells),
+        );
+        if (pendingItems.isEmpty) {
+          leadingBare.add(entry);
+        } else {
+          pendingItems.last.attachedBare.add(entry);
+        }
+      }
+    }
+
+    collect(elem.children, <HtmlElement>[]);
+    leading.addAll(_convertFoldBare(leadingBare, idPrefix: idPrefix));
+
+    final List<ListItemNode> own = list.items;
+    final List<ListItemNode> items = <ListItemNode>[
+      for (final MarkdownBlockNode kept in _foldKept(mark, own))
+        kept as ListItemNode,
+    ];
+    _enclosingListOrdered.add(list.ordered);
+    for (final _PendingListItem pending in pendingItems) {
+      if (_stopped) {
+        break;
+      }
+      final HtmlElement li = pending.elem;
+      final _MarkdownBlockMark? itemMark = li._isMarkdownOrigin
+          ? _markdownBlockMarks[li]
+          : null;
+      final MarkdownBlockNode? markdownItem = itemMark?.block;
+      if (itemMark != null && markdownItem is ListItemNode) {
+        items.add(
+          _foldItem(
+            li,
+            itemMark,
+            markdownItem,
+            pending.shells,
+            pending.attachedBare,
+            idPrefix: idPrefix,
+          ),
+        );
+        continue;
+      }
+      // An item raw HTML put into the Markdown list.
+      final List<MarkdownBlockNode> children = <MarkdownBlockNode>[
+        ..._convertFoldUnderShells(
+          li.children,
+          pending.shells,
+          idPrefix: idPrefix,
+        ),
+        ..._convertFoldBare(pending.attachedBare, idPrefix: idPrefix),
+      ];
+      items.add(
+        createFrozenListItemNode(
+          blockId: _nextNestedBlockId(idPrefix),
+          taskState: null,
+          children: _freezeBlocks(children),
+          span: _spanForElement(li),
+          direction: _blockDirection(li),
+        ),
+      );
+    }
+    _enclosingListOrdered.removeLast();
+    bool same = items.length == own.length;
+    for (int i = 0; same && i < own.length; i++) {
+      same = identical(items[i], own[i]);
+    }
+    final ListNode node = same
+        ? list
+        : rebindFrozenListNode(
+            list,
+            items: freezeFreshList<ListItemNode>(items),
+            span: _foldSpanOf(list, elem),
+          );
+    _attachFoldContext(node, list);
+    return node;
+  }
+
+  /// The paragraph an open paragraph's element [elem] maps to (rule 3): the
+  /// paragraph's own node and block id, its inline content paired by the
+  /// builder.
+  MarkdownBlockNode _foldParagraph(HtmlElement elem, ParagraphNode block) =>
+      _foldParagraphOf(elem.children, block, end: elem.literalEnd);
+
+  /// The paragraph [nodes], the inline content of an open paragraph
+  /// [block] or the first fragment of a tight item's paragraph, map to (rule
+  /// 3): [block]'s own node and block id from its start to [end], its
+  /// inline content paired by the builder.
+  MarkdownBlockNode _foldParagraphOf(
+    List<HtmlNode> nodes,
+    ParagraphNode block, {
+    required int end,
+  }) {
+    final List<MarkdownInlineNode> mapped = <MarkdownInlineNode>[];
+    _mapOpenBlockNodes(
+      nodes,
+      blockSpan: block.span,
+      options: options,
+      controlFree: controlFree,
+      noSrcImgStarts: null,
+      out: mapped,
+    );
+    final List<MarkdownInlineNode> inlines = _coalesceOpenBlockTextNodes(
+      mapped,
+    );
+    final SourceSpan span = _foldSpanTo(block, end);
+    final ParagraphNode node = inlines.isEmpty
+        ? createEmptyParagraphNode(blockId: block.blockId, span: span)
+        : createFrozenParagraphNode(
+            blockId: block.blockId,
+            children: _applyActiveWrappers(inlines),
+            span: span,
+          );
+    _attachActiveContext(node);
+    return node;
+  }
+
+  /// What an open heading's element [elem] maps to (rule 3): the heading's
+  /// own node with its inline content paired by the builder. A heading
+  /// element that holds blocks is distributed: its inline content before
+  /// the first block stays the heading, and each block after it records
+  /// the heading level, the last one ending the group.
+  void _foldHeading(
+    HtmlElement elem,
+    HeadingNode block, {
+    required List<MarkdownBlockNode> out,
+    required String idPrefix,
+  }) {
+    int split = elem.children.length;
+    if (_containsBlockDescendant(elem)) {
+      split = 0;
+      while (split < elem.children.length &&
+          !_nodeIsBlockBoundary(elem.children[split])) {
+        split++;
+      }
+    }
+    final List<MarkdownInlineNode> mapped = <MarkdownInlineNode>[];
+    _mapOpenBlockNodes(
+      split == elem.children.length
+          ? elem.children
+          : elem.children.sublist(0, split),
+      blockSpan: block.span,
+      options: options,
+      controlFree: controlFree,
+      noSrcImgStarts: null,
+      out: mapped,
+    );
+    final HeadingNode heading = rebindFrozenHeadingNode(
+      block,
+      children: _applyActiveWrappers(_coalesceOpenBlockTextNodes(mapped)),
+    );
+    carryHtmlHeadingGroupSlugText(block, heading);
+    _attachActiveContext(heading);
+    out.add(heading);
+    if (split == elem.children.length || _stopped) {
+      return;
+    }
+    final int? saved = _activeHeadingLevel;
+    _activeHeadingLevel = block.level;
+    final List<MarkdownBlockNode> rest = _convertBlockChildren(
+      elem.children.sublist(split),
+      idPrefix: idPrefix,
+    );
+    _activeHeadingLevel = saved;
+    for (int i = 0; i < rest.length; i++) {
+      final MarkdownBlockNode member = rest[i];
+      if (i == rest.length - 1) {
+        final HtmlInheritedContext? prev = htmlInheritedContextOf(member);
+        attachHtmlInheritedContext(
+          member,
+          HtmlInheritedContext(
+            wrappers: prev?.wrappers ?? const <HtmlWrapperEntry>[],
+            headingLevel: block.level,
+            endsHeadingGroup: true,
+          ),
+        );
+      }
+      out.add(member);
+    }
   }
 
   ParagraphNode? _createAnchorFallbackParagraph(
@@ -11385,6 +12356,61 @@ final class HtmlText extends HtmlNode {
   }
 }
 
+/// What an element a Markdown block's parse-form tag opened in a run of the
+/// document stream records: the block, and how the element maps back to it
+/// ([convertFoldRunTree]).
+final class _MarkdownBlockMark {
+  _MarkdownBlockMark(
+    this.block, {
+    this.carrier = false,
+    this.prefixCount = 0,
+    this.isSectionList = false,
+    this.firstFragment = false,
+  });
+
+  /// The Markdown block the element's start tag came from.
+  final MarkdownBlockNode block;
+
+  /// Whether the element stands for [block] whole: an atomic element token,
+  /// or a block whose fed content holds nothing but its own Markdown nodes,
+  /// so the element keeps none of it.
+  bool carrier;
+
+  /// For a container the run was seeded with, how many of its children come
+  /// before the child that holds the run's start: they were never fed, and
+  /// the container's node keeps them as they are.
+  final int prefixCount;
+
+  /// Whether the element is the list a footnote section writes around its
+  /// definitions.
+  final bool isSectionList;
+
+  /// Whether the element is the empty one that marks where the first
+  /// fragment of [block], a tight item's paragraph whose content left the
+  /// node it started in, starts: no block of its own, the inline content
+  /// after it up to the next block maps to [block]'s own node.
+  final bool firstFragment;
+}
+
+/// The mark of each element a Markdown block's tag opened in a run.
+final Expando<_MarkdownBlockMark> _markdownBlockMarks =
+    Expando<_MarkdownBlockMark>('MarkdownBlockMark');
+
+/// Package-internal: the Markdown block whose parse-form tag opened
+/// [element] in a run of the document stream, and whether [element] stands
+/// for that block whole, or `null` for any other element.
+({MarkdownBlockNode block, bool carrier})? markdownBlockOfHtmlElement(
+  HtmlElement element,
+) {
+  if (!element._isMarkdownOrigin) {
+    return null;
+  }
+  final _MarkdownBlockMark? mark = _markdownBlockMarks[element];
+  return mark == null || mark.firstFragment
+      ? null
+      : (block: mark.block, carrier: mark.carrier);
+}
+
 /// Appends [nextOrigin] (a [TextNode] or `List<TextNode>`) onto [into]'s
 /// `HtmlText._mdOrigin` when either text node carries open-block text-node
 /// origins.
@@ -11921,6 +12947,51 @@ final DebugCounterSlot<DebugStepCount> _htmlTreeBuilderCreations =
 final DebugCounterSlot<DebugStepCount> _openBlockRawHtmlTokenizings =
     DebugCounterSlot<DebugStepCount>();
 
+final DebugCounterSlot<DebugStepCount> _atomicBlockFeeds =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of Markdown
+/// blocks a run of the document stream fed as one atomic element token
+/// inside [action] ([HtmlTreeBuilder.feedClosedBlock]). Counted in debug
+/// builds only.
+@visibleForTesting
+(T, int) countAtomicBlockFeeds<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _atomicBlockFeeds.run(counter, action);
+  return (result, counter.count);
+}
+
+/// Where the nodes of a block the document stream is about to feed go: the
+/// current node, how many children it holds, the depth of the stack of open
+/// elements, and the text the block's first text may join (its length, end
+/// and Markdown origin before the block).
+typedef _BlockStart = ({
+  HtmlElement parent,
+  int before,
+  int depth,
+  HtmlText? lastText,
+  int lastTextLength,
+  int lastTextEnd,
+  Object? lastTextOrigin,
+});
+
+/// By tag id, whether the element is one Markdown inline content writes
+/// that HTML5 counts as a formatting element: [markdownElementTags] and
+/// HTML5's formatting elements share `em`, `strong` and `code`, and `a`,
+/// which an atomic block feed refuses on its own, is left out.
+final List<bool> _markdownFormattingTagIds = () {
+  final List<bool> ids = List<bool>.filled(_HtmlTag.values.length, false);
+  for (final String tag in markdownElementTags) {
+    final _HtmlTag? known = _knownHtmlTagAt(tag, 0, tag.length);
+    if (known != null &&
+        known != _HtmlTag.a &&
+        _htmlTagFactsOf(known.index) & _formattingFact != 0) {
+      ids[known.index] = true;
+    }
+  }
+  return List<bool>.unmodifiable(ids);
+}();
+
 /// Runs [action] and returns its result paired with the number of raw HTML
 /// inline nodes of open Markdown blocks the tree builder took through its
 /// tokenizer inside [action]: each node other than one whole start or end
@@ -12111,15 +13182,29 @@ HtmlTree nestResolvedHtmlLists(
     HtmlElement elem, {
     int? literalEnd,
     int? endLineDelta,
-  }) => HtmlElement(
-    elem.tagId,
-    elem.attrs,
-    namespace: elem.namespace,
-    literalStart: elem.literalStart,
-    literalEnd: literalEnd ?? elem.literalEnd,
-    startLineDelta: elem.startLineDelta,
-    endLineDelta: endLineDelta ?? elem.endLineDelta,
-  );
+    bool keepMark = false,
+  }) {
+    // A run's Markdown container keeps its mark through the copy that
+    // takes its new children (or, for an item split at an over-deep list,
+    // its first fragment), so it still maps back to its block.
+    final _MarkdownBlockMark? mark = keepMark && elem._isMarkdownOrigin
+        ? _markdownBlockMarks[elem]
+        : null;
+    final HtmlElement copy = HtmlElement(
+      elem.tagId,
+      elem.attrs,
+      namespace: elem.namespace,
+      literalStart: elem.literalStart,
+      literalEnd: literalEnd ?? elem.literalEnd,
+      startLineDelta: elem.startLineDelta,
+      endLineDelta: endLineDelta ?? elem.endLineDelta,
+      isMarkdownOrigin: mark != null,
+    );
+    if (mark != null) {
+      _markdownBlockMarks[copy] = mark;
+    }
+    return copy;
+  }
 
   late HtmlElement Function(HtmlElement elem, ListAncestry ancestry) transform;
 
@@ -12151,7 +13236,9 @@ HtmlTree nestResolvedHtmlLists(
     }
 
     anyChanged = true;
-    HtmlElement? openLi = copyShallow(li);
+    // The item's first fragment keeps a run's Markdown item mark, so it
+    // still maps back to its item.
+    HtmlElement? openLi = copyShallow(li, keepMark: true);
     final List<HtmlNode> openLiChildren = openLi.children;
 
     void closeOpenLiBefore(HtmlNode splitNode) {
@@ -12162,6 +13249,7 @@ HtmlTree nestResolvedHtmlLists(
         openLi!,
         literalEnd: splitNode.literalStart,
         endLineDelta: splitNode.startLineDelta,
+        keepMark: true,
       );
       closed.children.addAll(openLiChildren);
       hostOut.add(closed);
@@ -12256,7 +13344,7 @@ HtmlTree nestResolvedHtmlLists(
         return elem;
       }
       anyChanged = true;
-      final HtmlElement copy = copyShallow(elem);
+      final HtmlElement copy = copyShallow(elem, keepMark: true);
       copy.children.addAll(newChildren);
       return copy;
     }
@@ -12281,7 +13369,7 @@ HtmlTree nestResolvedHtmlLists(
       return elem;
     }
     anyChanged = true;
-    final HtmlElement copy = copyShallow(elem);
+    final HtmlElement copy = copyShallow(elem, keepMark: true);
     copy.children.addAll(newChildren);
     return copy;
   };
@@ -13271,6 +14359,7 @@ final class _BuilderTag {
     this.syntheticEnd = false,
     this.isMarkdownOrigin = false,
     this.mdOrigin,
+    this.mdMark,
   }) : startTagEnd = startTagEnd ?? end;
 
   final int tagId;
@@ -13288,6 +14377,11 @@ final class _BuilderTag {
   final bool syntheticEnd;
   final bool isMarkdownOrigin;
   final MarkdownInlineNode? mdOrigin;
+
+  /// The Markdown block whose parse-form tag this is, on a tag the document
+  /// stream feeds ([HtmlTreeBuilder.feedMarkdownContainerStart]): the
+  /// element it opens records it.
+  final _MarkdownBlockMark? mdMark;
 }
 
 /// The SVG element names HTML5's tag-name adjustment writes in mixed case,
@@ -13553,6 +14647,8 @@ final class HtmlTreeBuilder {
     _sawImgWithoutSrc = false;
     _openBlockEnd = -1;
     _insertionSanitizer = null;
+    _runOptions = null;
+    _runContainers.clear();
     root = _placeholderRoot;
     names = _placeholderNames;
     html = '';
@@ -13824,6 +14920,11 @@ final class HtmlTreeBuilder {
     0,
     growable: true,
   );
+
+  /// How many SVG and MathML elements are open: the foreign content a
+  /// Markdown block fed as one element token must not meet
+  /// ([canFeedAtomically]).
+  int _openForeignCount = 0;
 
   /// The list of active formatting elements; `null` is a marker.
   final List<HtmlElement?> _formatting = <HtmlElement?>[];
@@ -14104,6 +15205,7 @@ final class HtmlTreeBuilder {
               startTagEnd: node._startTagEnd,
               isMarkdownOrigin: node._isMarkdownOrigin,
               mdOrigin: node._mdOrigin,
+              mdMark: node._isMarkdownOrigin ? _markdownBlockMarks[node] : null,
             ),
           );
           if (node.namespace == HtmlNamespace.html &&
@@ -14169,6 +15271,7 @@ final class HtmlTreeBuilder {
     bool syntheticEnd = false,
     bool isMarkdownOrigin = false,
     MarkdownInlineNode? mdOrigin,
+    _MarkdownBlockMark? mdMark,
   }) => _BuilderTag(
     tagId,
     attrs,
@@ -14181,6 +15284,7 @@ final class HtmlTreeBuilder {
     syntheticEnd: syntheticEnd,
     isMarkdownOrigin: isMarkdownOrigin,
     mdOrigin: mdOrigin,
+    mdMark: mdMark,
   );
 
   /// Takes a replayed start tag as [_take] takes a start tag.
@@ -14268,6 +15372,7 @@ final class HtmlTreeBuilder {
     }
     _stack.clear();
     open.clear();
+    _openForeignCount = 0;
   }
 
   void _countOpen(HtmlElement element, int delta) {
@@ -14279,6 +15384,7 @@ final class HtmlTreeBuilder {
       }
     }
     if (element.namespace != HtmlNamespace.html) {
+      _openForeignCount += delta;
       return;
     }
     final int tagId = element.tagId;
@@ -14981,6 +16087,10 @@ final class HtmlTreeBuilder {
       isMarkdownOrigin: tag.isMarkdownOrigin,
       mdOrigin: tag.mdOrigin,
     );
+    final _MarkdownBlockMark? mark = tag.mdMark;
+    if (mark != null) {
+      _markdownBlockMarks[element] = mark;
+    }
     _insertionSanitizer?.noteElement(element);
     return element;
   }
@@ -17841,6 +18951,51 @@ final class HtmlTreeBuilder {
     }());
     final int baseStart = node.span.startOffset;
     final int baseEnd = node.span.endOffset;
+    _feedRawTokens(raw, (_HtmlToken tok) {
+      int s;
+      int e;
+      if (tok.kind != _HtmlTokenKind.text &&
+          tok.startOffset == 0 &&
+          tok.endOffset == raw.length) {
+        s = baseStart;
+        e = baseEnd;
+      } else {
+        s = baseStart + tok.startOffset;
+        if (s > baseEnd) {
+          s = baseEnd;
+        }
+        e = baseStart + tok.endOffset;
+        if (e > baseEnd) {
+          e = baseEnd;
+        }
+        if (e < s) {
+          e = s;
+        }
+      }
+      return _spannedTokenOf(
+        tok,
+        s,
+        e,
+        textOrigin: tok.kind == _HtmlTokenKind.text
+            ? TextNode(
+                tok.rawText,
+                span: SourceSpan(
+                  startOffset: s,
+                  endOffset: e,
+                  startLine: blockSpan.startLine,
+                  endLine: blockSpan.endLine,
+                ),
+              )
+            : null,
+      );
+    });
+  }
+
+  /// Feeds [raw] through the tokenizer, the tokenizer's state kept from the
+  /// chunk before, each token taken as [spanned] gives it with its source
+  /// offsets, and each comment the tokenizer reads taken in its place: the
+  /// one pull loop of raw HTML met inside Markdown content.
+  void _feedRawTokens(String raw, _HtmlToken Function(_HtmlToken) spanned) {
     _tokenizer.setChunk(raw);
     final List<_HtmlToken> tokens = _tokenizer.tokens;
     int pos = 0;
@@ -17848,64 +19003,7 @@ final class HtmlTreeBuilder {
       _tokenizer.cdataAsText = _current.namespace != HtmlNamespace.html;
       pos = _tokenizer.pull(pos);
       for (int i = 0; i < tokens.length; i++) {
-        final _HtmlToken tok = tokens[i];
-        int s;
-        int e;
-        if (tok.kind != _HtmlTokenKind.text &&
-            tok.startOffset == 0 &&
-            tok.endOffset == raw.length) {
-          s = baseStart;
-          e = baseEnd;
-        } else {
-          s = baseStart + tok.startOffset;
-          if (s > baseEnd) {
-            s = baseEnd;
-          }
-          e = baseStart + tok.endOffset;
-          if (e > baseEnd) {
-            e = baseEnd;
-          }
-          if (e < s) {
-            e = s;
-          }
-        }
-        final _HtmlToken mapped = switch (tok.kind) {
-          _HtmlTokenKind.text => _SpannedHtmlToken.text(
-            tok.rawText,
-            startOffset: s,
-            endOffset: e,
-            startLineDelta: 0,
-            endLineDelta: 0,
-            mdOrigin: TextNode(
-              tok.rawText,
-              span: SourceSpan(
-                startOffset: s,
-                endOffset: e,
-                startLine: blockSpan.startLine,
-                endLine: blockSpan.endLine,
-              ),
-            ),
-          ),
-          _HtmlTokenKind.openTag => _SpannedHtmlToken.open(
-            tok.name,
-            tok.attrs,
-            selfClosing: tok.selfClosing,
-            startOffset: s,
-            endOffset: e,
-            startLineDelta: 0,
-            endLineDelta: 0,
-            tagId: tok.tagId,
-          ),
-          _HtmlTokenKind.closeTag => _SpannedHtmlToken.close(
-            tok.name,
-            startOffset: s,
-            endOffset: e,
-            startLineDelta: 0,
-            endLineDelta: 0,
-            tagId: tok.tagId,
-          ),
-        };
-        _take(mapped);
+        _take(spanned(tokens[i]));
       }
       tokens.clear();
       if (_tokenizer.readCommentToken) {
@@ -17913,6 +19011,43 @@ final class HtmlTreeBuilder {
       }
     }
   }
+
+  /// [tok], a token the tokenizer read of raw HTML, as the token the builder
+  /// takes at source offsets [s] to [e], a text token recording
+  /// [textOrigin].
+  static _HtmlToken _spannedTokenOf(
+    _HtmlToken tok,
+    int s,
+    int e, {
+    TextNode? textOrigin,
+  }) => switch (tok.kind) {
+    _HtmlTokenKind.text => _SpannedHtmlToken.text(
+      tok.rawText,
+      startOffset: s,
+      endOffset: e,
+      startLineDelta: 0,
+      endLineDelta: 0,
+      mdOrigin: textOrigin,
+    ),
+    _HtmlTokenKind.openTag => _SpannedHtmlToken.open(
+      tok.name,
+      tok.attrs,
+      selfClosing: tok.selfClosing,
+      startOffset: s,
+      endOffset: e,
+      startLineDelta: 0,
+      endLineDelta: 0,
+      tagId: tok.tagId,
+    ),
+    _HtmlTokenKind.closeTag => _SpannedHtmlToken.close(
+      tok.name,
+      startOffset: s,
+      endOffset: e,
+      startLineDelta: 0,
+      endLineDelta: 0,
+      tagId: tok.tagId,
+    ),
+  };
 
   /// Takes [node]'s raw HTML when it is one whole start or end tag, as the
   /// inline scanner matches a raw tag, and answers whether it did. The
@@ -18101,6 +19236,1013 @@ final class HtmlTreeBuilder {
     );
     _insertionSanitizer?.noteElement(atom);
     _place(atom);
+  }
+
+  // The document stream's Markdown block feed: the blocks of one run of
+  // the stream, from [beginRun] to [endRun], each as the tags and text
+  // cmark-gfm writes for it (its parse form), every field of the builder
+  // kept from block to block.
+
+  /// The options of the run [beginRun] placed, or `null` while none is.
+  MarkdownOptions? _runOptions;
+
+  /// The parse-form elements of the Markdown containers the run holds open,
+  /// outermost first: `null` for one whose start tag opened no element.
+  final List<HtmlElement?> _runContainers = <HtmlElement?>[];
+
+  /// Places a run of the document stream under [options], with an empty
+  /// tree under a `body` context: the builder [feedMarkdownContainerStart],
+  /// [feedHtmlBlock], [feedOpenBlock] and [feedClosedBlock] then feed, and
+  /// [endRun] (or [discardRun]) gives back.
+  ///
+  /// A run that starts inside Markdown containers is seeded by feeding
+  /// their start tags first, outermost first, each with the count of its
+  /// children that come before the run.
+  static HtmlTreeBuilder beginRun({
+    required MarkdownOptions options,
+    required bool controlFree,
+  }) {
+    final MarkdownGithubSurface surface = options.githubSurface;
+    final HtmlTreeBuilder builder = HtmlTreeBuilder._obtain()
+      ..reset(
+        '',
+        profile: HtmlTokenProfile.html5,
+        gfmTagFilter: options.gfmTagFilter,
+        facts: HtmlBuilderFacts.github,
+        budgets: options.effectiveBudgets,
+        surface: surface,
+        trackLines: false,
+        controlFree: controlFree,
+      );
+    builder
+      .._insertionSanitizer = HtmlInsertionSanitizer(
+        builder.names,
+        tagSet: options.htmlTagSet,
+        surface: surface,
+        options: options,
+      )
+      .._runOptions = options
+      .._openBlockEnd = 0;
+    return builder;
+  }
+
+  /// Ends the run: takes the end of the input, then gives the tree through
+  /// the pipeline [resolveHtmlTree] runs (the sanitizer, the second pass
+  /// where the tree needs it, root images in paragraphs, GitHub's list
+  /// nesting), and gives the builder back.
+  HtmlTree endRun() {
+    final MarkdownOptions options = _runOptions!;
+    final HtmlInsertionSanitizer sanitizer = _insertionSanitizer!;
+    _flushTableText();
+    _endOfFile();
+    final HtmlTree built = HtmlTree._(root, names, _repairs, _elementKinds);
+    _release();
+    final MarkdownGithubSurface surface = options.githubSurface;
+    HtmlTree tree = sanitizer.finish(built);
+    if (built.repairs != 0 || tree.replayCanChange) {
+      tree = sanitizeHtmlTree(
+        replayHtmlTree(
+          tree,
+          facts: HtmlBuilderFacts.github,
+          budgets: options.effectiveBudgets,
+          surface: surface,
+        ),
+        tagSet: options.htmlTagSet,
+        surface: surface,
+        options: options,
+        joinTexts: false,
+      );
+    }
+    tree = wrapRootImagesInParagraphs(tree);
+    if (options.listNesting == MarkdownListNesting.github) {
+      tree = nestResolvedHtmlLists(tree);
+    }
+    return tree;
+  }
+
+  /// Gives the builder back with no tree: a run whose one block mapped back
+  /// to its own node.
+  void discardRun() {
+    _release();
+  }
+
+  /// Whether the tokenizer reads the text of a raw-text element, where the
+  /// parse form is characters until that element's end tag.
+  bool get _readsRawText => _tokenizer.state != HtmlTokenizerState.data;
+
+  /// Whether the closed Markdown block the run meets next may be fed as one
+  /// element token, processed as its outer start tag and then its outer end
+  /// tag:
+  ///
+  /// 1. the insertion mode is "in body", "in cell" or "in caption", and the
+  ///    tokenizer reads no raw-text element;
+  /// 2. no SVG or MathML element is open;
+  /// 3. no entry of the list of active formatting elements after its last
+  ///    marker is an `a`, and every such entry is on the stack of open
+  ///    elements, so text inside the block would reconstruct nothing;
+  /// 4. no such entry is an element Markdown inline content writes that
+  ///    HTML5 counts as a formatting element (`em`, `strong` and `code`):
+  ///    Noah's Ark compares the entries after the last marker, so the
+  ///    block's own entries would evict one of them.
+  ///
+  /// This getter reads conditions 1, 2, 4 and the `a` half of 3. The
+  /// on-the-stack half of condition 3 is read once, after the block's outer
+  /// start tag is taken ([_feedAtomicBlock]), since that tag's own steps
+  /// can pop formatting elements: an entry off the stack before the tag is
+  /// still off it after.
+  ///
+  /// Under these the block's content is processed the same whatever is
+  /// open outside its element. Each check reads a count or the entries
+  /// after the last marker, so the answer costs at most the length of that
+  /// part of the list.
+  bool get canFeedAtomically {
+    final _HtmlInsertionMode mode = _mode;
+    if ((mode != _HtmlInsertionMode.inBody &&
+            mode != _HtmlInsertionMode.inCell &&
+            mode != _HtmlInsertionMode.inCaption) ||
+        _readsRawText) {
+      return false;
+    }
+    if (_openForeignCount != 0) {
+      return false;
+    }
+    final List<HtmlElement?> list = _formatting;
+    for (int i = list.length - 1; i >= 0; i--) {
+      final HtmlElement? entry = list[i];
+      if (entry == null) {
+        break;
+      }
+      if (_isHtml(entry, _HtmlTag.a)) {
+        return false;
+      }
+      if (entry.namespace == HtmlNamespace.html &&
+          entry.tagId < _markdownFormattingTagIds.length &&
+          _markdownFormattingTagIds[entry.tagId]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Whether the stream is at base: the open elements are exactly the
+  /// parse-form elements of the Markdown containers the run holds open, no
+  /// active formatting entry is open or waits to be reconstructed, nothing
+  /// is pending in a table, a template or a raw-text element, and no
+  /// anonymous inline content waits for a block to end it.
+  bool isAtRunBase() {
+    if (_mode != _HtmlInsertionMode.inBody ||
+        _formatting.isNotEmpty ||
+        _templateModes.isNotEmpty ||
+        _pendingTableText.isNotEmpty ||
+        _readsRawText) {
+      return false;
+    }
+    final List<HtmlElement?> containers = _runContainers;
+    if (_stack.length != containers.length + 1) {
+      return false;
+    }
+    for (int i = 0; i < containers.length; i++) {
+      if (!identical(_stack[i + 1], containers[i])) {
+        return false;
+      }
+    }
+    return !_holdsPendingInline(_current);
+  }
+
+  /// Whether [parent] ends with anonymous inline content a block has not
+  /// ended yet: text that is not white space, or an inline element that
+  /// draws something, after the last block among its children. White
+  /// space, and inline elements that hold only white space (a reconstructed
+  /// `<i>\n</i>`), keep nothing pending.
+  static bool _holdsPendingInline(HtmlElement parent) {
+    final List<HtmlNode> children = parent.children;
+    for (int i = children.length - 1; i >= 0; i--) {
+      final HtmlNode node = children[i];
+      switch (node) {
+        case HtmlText():
+          if (!_isAllHtmlWhitespace(node.text)) {
+            return true;
+          }
+        case _HtmlSkippedTag():
+          if (_htmlTagFactsOf(node.tagId) & _phrasingFact == 0) {
+            return false;
+          }
+        case HtmlElement():
+          final _MarkdownBlockMark? mark = node._isMarkdownOrigin
+              ? _markdownBlockMarks[node]
+              : null;
+          if (mark != null) {
+            if (mark.firstFragment) {
+              continue;
+            }
+            return false;
+          }
+          if (node.namespace == HtmlNamespace.html &&
+              _htmlTagFactsOf(node.tagId) & _phrasingFact == 0) {
+            return false;
+          }
+          if (_drawsInline(node)) {
+            return true;
+          }
+      }
+    }
+    return false;
+  }
+
+  /// Whether the inline element [element] draws something: SVG or MathML
+  /// content, a Markdown inline leaf, a void element such as `img` or
+  /// `br`, or a descendant that does or that holds text other than white
+  /// space.
+  static bool _drawsInline(HtmlElement element) {
+    if (element.namespace != HtmlNamespace.html || element._isMdAtom) {
+      return true;
+    }
+    if (element.children.isEmpty) {
+      return _htmlTagFactsOf(element.tagId) & _voidFact != 0;
+    }
+    for (final HtmlNode child in element.children) {
+      if (child is HtmlText && !_isAllHtmlWhitespace(child.text)) {
+        return true;
+      }
+      if (child is HtmlElement && _drawsInline(child)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// The tag id of the element cmark-gfm writes around [block]
+  /// ([markdownBlockElementTagOf]), or `null` for a block it writes bare.
+  ///
+  /// An element the run's tag set drops is fed as a `div`: tree
+  /// construction takes `section`, `figure` and `center` as it takes
+  /// `div`, so the stand-in builds the same tree, and the element that
+  /// records the block stays through the sanitizer.
+  int? _markdownTagIdOf(
+    MarkdownBlockNode block, {
+    bool tightItemParagraph = false,
+  }) {
+    final String? tag = markdownBlockElementTagOf(
+      block,
+      tightItemParagraph: tightItemParagraph,
+    );
+    if (tag == null) {
+      return null;
+    }
+    final String fed = keepsHtmlElement(_runOptions!, tag) ? tag : 'div';
+    return _knownHtmlTagAt(fed, 0, fed.length)!.index;
+  }
+
+  /// Feeds the start tag [tagId] of a Markdown block at [at], recording
+  /// [mark] on the element it opens, and answers that element, or `null`
+  /// when the tag opened none.
+  HtmlElement? _feedMarkdownStartTag(
+    int tagId,
+    int at, {
+    _MarkdownBlockMark? mark,
+    int end = -1,
+    List<HtmlAttribute> attrs = const <HtmlAttribute>[],
+  }) {
+    _at = at;
+    _atLine = 0;
+    _lineFeedsToDrop = 0;
+    _flushTableText();
+    _lastInserted = null;
+    _startTag(
+      _BuilderTag(
+        tagId,
+        attrs,
+        selfClosing: false,
+        start: at,
+        end: end < 0 ? at : end,
+        startLine: 0,
+        endLine: 0,
+        isMarkdownOrigin: true,
+        mdMark: mark,
+      ),
+    );
+    _lineFeedsToDrop = 0;
+    final HtmlElement? inserted = _lastInserted;
+    return inserted != null &&
+            inserted.tagId == tagId &&
+            inserted._isMarkdownOrigin
+        ? inserted
+        : null;
+  }
+
+  /// Feeds the end tag [tagId] of a Markdown block at [at].
+  void _feedMarkdownEndTag(int tagId, int at) {
+    _at = at;
+    _atLine = 0;
+    _lineFeedsToDrop = 0;
+    _flushTableText();
+    _endTag(
+      _BuilderTag(
+        tagId,
+        const <HtmlAttribute>[],
+        selfClosing: false,
+        start: at,
+        end: at,
+        startLine: 0,
+        endLine: 0,
+        syntheticEnd: true,
+        isMarkdownOrigin: true,
+      ),
+    );
+  }
+
+  /// Feeds [text], the text of a Markdown block spanning [span], as one
+  /// character token.
+  void _feedMarkdownText(String text, SourceSpan span) {
+    if (text.isEmpty) {
+      return;
+    }
+    _at = span.startOffset;
+    _atLine = 0;
+    _lineFeedsToDrop = 0;
+    _text(
+      text,
+      _SpannedHtmlToken.text(
+        text,
+        startOffset: span.startOffset,
+        endOffset: span.endOffset,
+        startLineDelta: 0,
+        endLineDelta: 0,
+        mdOrigin: TextNode(text, span: span),
+      ),
+    );
+  }
+
+  /// Feeds the line feed cmark-gfm writes after a block, at [at].
+  void _feedNewline(int at) {
+    if (_readsRawText) {
+      _feedParseFormText('\n', at);
+      return;
+    }
+    _at = at;
+    _atLine = 0;
+    _lineFeedsToDrop = 0;
+    _text(
+      '\n',
+      _SpannedHtmlToken.text(
+        '\n',
+        startOffset: at,
+        endOffset: at,
+        startLineDelta: 0,
+        endLineDelta: 0,
+      ),
+    );
+  }
+
+  /// Feeds [html], a parse form written as text, through the tokenizer, each
+  /// token at [at]: the parse form of a block the tokenizer meets inside a
+  /// raw-text element, or of a block kind the feed writes no tags for.
+  void _feedParseFormText(String html, int at) {
+    _feedRawChunk(html, TextSourceMap(at, null), collapseTo: at);
+  }
+
+  /// Feeds [raw] through the tokenizer, the tokenizer's state kept from the
+  /// chunk before, each token's offsets mapped to the source through [map],
+  /// or set to [collapseTo] when it is given.
+  void _feedRawChunk(String raw, TextSourceMap map, {int collapseTo = -1}) {
+    if (raw.isEmpty) {
+      return;
+    }
+    _feedRawTokens(raw, (_HtmlToken tok) {
+      if (collapseTo >= 0) {
+        return _spannedTokenOf(tok, collapseTo, collapseTo);
+      }
+      final int s = map.sourceStartOf(tok.startOffset);
+      final int end = tok.endOffset > tok.startOffset
+          ? map.sourceEndOf(tok.endOffset)
+          : s;
+      return _spannedTokenOf(tok, s, end < s ? s : end);
+    });
+  }
+
+  /// Feeds the start tag of [block], a Markdown container the run enters (a
+  /// list, an item, a block quote or alert, the footnote section or one of
+  /// its definitions), and the line feed cmark-gfm writes after it unless
+  /// [bareStart]: an item whose content starts with the inline content of a
+  /// tight paragraph, or holds nothing.
+  ///
+  /// [prefixCount] is, for a container the run is seeded with, how many of
+  /// its children come before the run; the container's node keeps them as
+  /// they are.
+  void feedMarkdownContainerStart(
+    MarkdownBlockNode block, {
+    int prefixCount = 0,
+    bool bareStart = false,
+  }) {
+    final int at = block.span.startOffset;
+    final bool section = block is FootnoteSectionNode;
+    if (_readsRawText) {
+      final String tag = markdownBlockElementTagOf(block)!;
+      _feedParseFormText(
+        section ? '<$tag>\n<ol>\n' : (bareStart ? '<$tag>' : '<$tag>\n'),
+        at,
+      );
+      _runContainers.add(null);
+      if (section) {
+        _runContainers.add(null);
+      }
+      return;
+    }
+    _runContainers.add(
+      _feedMarkdownStartTag(
+        _markdownTagIdOf(block)!,
+        at,
+        mark: _MarkdownBlockMark(block, prefixCount: prefixCount),
+      ),
+    );
+    if (section) {
+      _feedNewline(at);
+      _runContainers.add(
+        _feedMarkdownStartTag(
+          _HtmlTag.ol.index,
+          at,
+          mark: _MarkdownBlockMark(block, isSectionList: true),
+        ),
+      );
+    }
+    if (!bareStart) {
+      _feedNewline(at);
+    }
+  }
+
+  /// Feeds the end tag of [block], the Markdown container the run leaves,
+  /// and the line feed after it when [trailingNewline] holds.
+  ///
+  /// Answers whether the container is intact: its start tag opened its
+  /// element, nothing closed that element before this end tag, and this
+  /// end tag closed it. A raw end tag that closed it early, an open element
+  /// that keeps this end tag out of scope, and an earlier end tag of its
+  /// name that closed it in another container's place each leave it not
+  /// intact.
+  bool feedMarkdownContainerEnd(
+    MarkdownBlockNode block, {
+    required bool trailingNewline,
+  }) {
+    final int at = block.span.endOffset;
+    final bool section = block is FootnoteSectionNode;
+    if (section) {
+      _runContainers.removeLast();
+    }
+    final HtmlElement? element = _runContainers.removeLast();
+    final bool openBefore = element != null && element._open;
+    _openBlockEnd = at;
+    if (_readsRawText) {
+      final String tag = markdownBlockElementTagOf(block)!;
+      _feedParseFormText(
+        '${section ? '</ol>\n' : ''}</$tag>${trailingNewline ? '\n' : ''}',
+        at,
+      );
+      return false;
+    }
+    if (section) {
+      _feedMarkdownEndTag(_HtmlTag.ol.index, at);
+      _feedNewline(at);
+    }
+    _feedMarkdownEndTag(_markdownTagIdOf(block)!, at);
+    final bool intact = openBefore && !element._open;
+    if (trailingNewline) {
+      _feedNewline(at);
+    }
+    return intact;
+  }
+
+  /// Feeds [block], an HTML block of the Markdown layer: its literal's
+  /// tokens, each token's offsets mapped to the source through the block's
+  /// literal map ([htmlBlockLiteralMapOf]), then the line feed cmark-gfm
+  /// writes after it when [trailingNewline] holds.
+  ///
+  /// Answers whether the block maps back to its own node: the stream was at
+  /// base before it and is at base after it, with its nodes where it put
+  /// them, which one element standing for the block then replaces.
+  bool feedHtmlBlock(HtmlBlockNode block, {required bool trailingNewline}) {
+    final SourceSpan span = block.span;
+    final bool baseBefore = isAtRunBase();
+    final _BlockStart start = _blockStart();
+    String raw = block.literal;
+    final bool endsWithLineFeed = raw.endsWith('\n');
+    if (!trailingNewline && endsWithLineFeed) {
+      raw = raw.substring(0, raw.length - 1);
+    }
+    _feedRawChunk(
+      raw,
+      TextSourceMap(span.startOffset, htmlBlockLiteralMapOf(block)),
+    );
+    bool own = false;
+    if (baseBefore && isAtRunBase()) {
+      final List<HtmlNode>? nodes = _detachBlockNodes(start);
+      if (nodes != null) {
+        _appendBlockCarrier(start.parent, block, nodes, carrier: true);
+        own = true;
+      }
+    }
+    if (trailingNewline && !endsWithLineFeed) {
+      _feedNewline(span.endOffset);
+    }
+    _openBlockEnd = span.endOffset;
+    return own;
+  }
+
+  /// Feeds [block], an open Markdown block (a paragraph, heading or GFM
+  /// table whose inline content holds raw tags): its parse-form tags (none
+  /// for the paragraph of a tight item, [tightParagraph]) around its inline
+  /// nodes, raw tags taken as tokens, then the line feed after it when
+  /// [trailingNewline] holds.
+  ///
+  /// Answers whether the block maps back to its own node, as
+  /// [feedHtmlBlock] does.
+  bool feedOpenBlock(
+    MarkdownBlockNode block, {
+    required bool tightParagraph,
+    required bool trailingNewline,
+  }) => _feedLeafBlock(
+    block,
+    tightParagraph: tightParagraph,
+    trailingNewline: trailingNewline,
+    atomic: false,
+  );
+
+  /// Feeds [block], a closed Markdown leaf block: one atomic element token
+  /// when [atomic] allows it and [canFeedAtomically] holds, its full parse
+  /// form otherwise (every tag cmark-gfm writes for it, its text as
+  /// character tokens), then the line feed after it when [trailingNewline]
+  /// holds.
+  void feedClosedBlock(
+    MarkdownBlockNode block, {
+    required bool tightParagraph,
+    required bool trailingNewline,
+    bool atomic = true,
+  }) {
+    if (block is FrontmatterNode) {
+      return;
+    }
+    _feedLeafBlock(
+      block,
+      tightParagraph: tightParagraph,
+      trailingNewline: trailingNewline,
+      atomic: atomic,
+    );
+  }
+
+  bool _feedLeafBlock(
+    MarkdownBlockNode block, {
+    required bool tightParagraph,
+    required bool trailingNewline,
+    required bool atomic,
+  }) {
+    final SourceSpan span = block.span;
+    _openBlockEnd = span.endOffset;
+    if (_readsRawText) {
+      _feedParseFormText(
+        HtmlParseFormEmitter(options: _runOptions!).emitBlock(
+          block,
+          includeTrailingNewline: trailingNewline,
+          tightItemParagraph: tightParagraph,
+        ),
+        span.startOffset,
+      );
+      return false;
+    }
+    final bool baseBefore = isAtRunBase();
+    final _BlockStart start = _blockStart();
+    HtmlElement? element;
+    if (tightParagraph && block is ParagraphNode) {
+      _feedOpenBlockList(
+        block.children,
+        blockSpan: span,
+        options: _runOptions!,
+      );
+      element = _wrapTightParagraph(start, block);
+    } else {
+      final int? tagId = _markdownTagIdOf(block);
+      if (atomic && tagId != null && canFeedAtomically) {
+        element = _feedAtomicBlock(block, tagId);
+      } else {
+        element = _feedLeafTokens(block);
+      }
+    }
+    final bool own =
+        element != null && _settleLeaf(start, element, baseBefore: baseBefore);
+    if (trailingNewline) {
+      _feedNewline(span.endOffset);
+    }
+    return own;
+  }
+
+  /// Feeds [block] as one atomic element token: its outer start tag
+  /// [tagId], then (for an element that is not void) its outer end tag, so
+  /// a block start still closes an open `p`, a heading an open heading and
+  /// a `table` an open table, with the block itself recorded on the element
+  /// in place of its content.
+  ///
+  /// The start tag's own steps can pop formatting elements (an open `p` it
+  /// closes holds a `b`), whose entries the block's text would then
+  /// reconstruct: when an entry after the last marker is off the stack once
+  /// the start tag is taken, the block's content is fed as its parse form
+  /// instead, and the element records the block as a token-fed one.
+  HtmlElement? _feedAtomicBlock(MarkdownBlockNode block, int tagId) {
+    final _MarkdownBlockMark mark = _MarkdownBlockMark(block, carrier: true);
+    final HtmlElement? element = _feedMarkdownStartTag(
+      tagId,
+      block.span.startOffset,
+      mark: mark,
+    );
+    if (element != null &&
+        tagId != _HtmlTag.hr.index &&
+        _reconstructsAfterLastMarker()) {
+      mark.carrier = false;
+      _feedLeafContent(block);
+    } else {
+      assert(() {
+        _atomicBlockFeeds.current?.count++;
+        return true;
+      }());
+    }
+    _feedLeafEnd(block, tagId);
+    if (element != null && mark.carrier) {
+      _endCarrierAtBlockEnd(element, block);
+    }
+    return element;
+  }
+
+  /// Whether an entry of the list of active formatting elements after its
+  /// last marker is off the stack of open elements, so the next text
+  /// reconstructs it.
+  bool _reconstructsAfterLastMarker() {
+    final List<HtmlElement?> list = _formatting;
+    for (int i = list.length - 1; i >= 0; i--) {
+      final HtmlElement? entry = list[i];
+      if (entry == null) {
+        return false;
+      }
+      if (!entry._open) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Extends [element], which stands for [block] whole, and the element
+  /// that holds it to [block]'s end, as far as the block's source goes.
+  void _endCarrierAtBlockEnd(HtmlElement element, MarkdownBlockNode block) {
+    final int end = block.span.endOffset;
+    _extend(element, end, 0);
+    final HtmlElement? parent = element._parent;
+    if (parent != null) {
+      _extend(parent, end, 0);
+    }
+  }
+
+  /// Feeds [block], a leaf block, as its full parse form and answers the
+  /// element its outer tag opened, which records the block, or `null` for
+  /// a block kind fed as text.
+  HtmlElement? _feedLeafTokens(MarkdownBlockNode block) {
+    final int? tagId = switch (block) {
+      ParagraphNode() ||
+      HeadingNode() ||
+      CodeBlockNode() ||
+      MathBlockNode() ||
+      ThematicBreakNode() ||
+      TableNode() => _markdownTagIdOf(block),
+      _ => null,
+    };
+    if (tagId == null) {
+      _feedParseFormText(
+        HtmlParseFormEmitter(
+          options: _runOptions!,
+        ).emitBlock(block, includeTrailingNewline: false),
+        block.span.startOffset,
+      );
+      return null;
+    }
+    final HtmlElement? element = _feedMarkdownStartTag(
+      tagId,
+      block.span.startOffset,
+      mark: _MarkdownBlockMark(block),
+    );
+    _feedLeafContent(block);
+    _feedLeafEnd(block, tagId);
+    return element;
+  }
+
+  /// Feeds the outer end tag [tagId] of [block], a leaf block, unless its
+  /// element is void.
+  void _feedLeafEnd(MarkdownBlockNode block, int tagId) {
+    if (tagId != _HtmlTag.hr.index) {
+      _feedMarkdownEndTag(tagId, block.span.endOffset);
+    }
+  }
+
+  /// Feeds what cmark-gfm writes inside the outer element of [block], a
+  /// paragraph, heading, code block, math block or GFM table: inline nodes
+  /// as their parse-form tags around their text, text as character tokens.
+  void _feedLeafContent(MarkdownBlockNode block) {
+    final MarkdownOptions options = _runOptions!;
+    final SourceSpan span = block.span;
+    final int start = span.startOffset;
+    final int end = span.endOffset;
+    switch (block) {
+      case ParagraphNode():
+        _feedOpenBlockList(block.children, blockSpan: span, options: options);
+      case HeadingNode():
+        _feedOpenBlockList(block.children, blockSpan: span, options: options);
+      case CodeBlockNode():
+        _feedMarkdownStartTag(_HtmlTag.code.index, start);
+        _feedMarkdownText(block.literal, span);
+        _feedMarkdownEndTag(_HtmlTag.code.index, end);
+      case MathBlockNode():
+        // The `<math-renderer>` cmark-gfm writes is an ordinary element, as
+        // a `span` is to tree construction.
+        _feedMarkdownStartTag(_HtmlTag.span.index, start);
+        _feedMarkdownText('\$\$\n${block.latex}\n\$\$', span);
+        _feedMarkdownEndTag(_HtmlTag.span.index, end);
+      case TableNode():
+        _feedNewline(start);
+        void feedRow(List<TableCellNode> cells, int cellTagId) {
+          _feedMarkdownStartTag(_HtmlTag.tr.index, start);
+          _feedNewline(start);
+          for (final TableCellNode cell in cells) {
+            final SourceSpan cellSpan = cell.span;
+            _feedMarkdownStartTag(
+              cellTagId,
+              cellSpan.startOffset,
+              attrs: cell.alignment == TableAlignment.none
+                  ? const <HtmlAttribute>[]
+                  : <HtmlAttribute>[
+                      HtmlAttribute('align', cell.alignment.name),
+                    ],
+            );
+            _feedOpenBlockList(
+              cell.children,
+              blockSpan: cellSpan,
+              options: options,
+            );
+            _feedMarkdownEndTag(cellTagId, cellSpan.endOffset);
+            _feedNewline(cellSpan.endOffset);
+          }
+          _feedMarkdownEndTag(_HtmlTag.tr.index, start);
+          _feedNewline(start);
+        }
+
+        if (block.headers.isNotEmpty) {
+          _feedMarkdownStartTag(_HtmlTag.thead.index, start);
+          _feedNewline(start);
+          feedRow(block.headers, _HtmlTag.th.index);
+          _feedMarkdownEndTag(_HtmlTag.thead.index, start);
+          _feedNewline(start);
+        }
+        if (block.rows.isNotEmpty) {
+          _feedMarkdownStartTag(_HtmlTag.tbody.index, start);
+          _feedNewline(start);
+          for (final List<TableCellNode> row in block.rows) {
+            feedRow(row, _HtmlTag.td.index);
+          }
+          _feedMarkdownEndTag(_HtmlTag.tbody.index, end);
+          _feedNewline(end);
+        }
+      default:
+        break;
+    }
+  }
+
+  /// Where the nodes of the block about to be fed go: the current node,
+  /// how many children it holds, the depth of the stack, and the text the
+  /// block's first text may join.
+  _BlockStart _blockStart() {
+    final HtmlElement parent = _current;
+    final List<HtmlNode> children = parent.children;
+    final HtmlNode? last = children.isEmpty ? null : children.last;
+    final HtmlText? lastText = last is HtmlText ? last : null;
+    return (
+      parent: parent,
+      before: children.length,
+      depth: _stack.length,
+      lastText: lastText,
+      lastTextLength: lastText?.text.length ?? 0,
+      lastTextEnd: lastText?.literalEnd ?? 0,
+      lastTextOrigin: lastText?._mdOrigin,
+    );
+  }
+
+  /// Takes out of the tree the nodes a block fed since [start] put into the
+  /// current node, the text it joined to the text before it split off, and
+  /// answers them; `null` when the block left the current node or the stack
+  /// changed, or its text joined text that came from Markdown.
+  List<HtmlNode>? _detachBlockNodes(_BlockStart start) {
+    final HtmlElement parent = start.parent;
+    if (!identical(_current, parent) ||
+        _stack.length != start.depth ||
+        parent.children.length < start.before) {
+      return null;
+    }
+    final HtmlText? joined = start.lastText;
+    final bool split =
+        joined != null && joined.text.length > start.lastTextLength;
+    if (split && start.lastTextOrigin != null) {
+      return null;
+    }
+    final List<HtmlNode> children = parent.children;
+    final List<HtmlNode> taken = children.sublist(start.before);
+    children.length = start.before;
+    if (split) {
+      final String all = joined.text;
+      final HtmlText head = HtmlText(
+        all.substring(start.lastTextLength),
+        literalStart: start.lastTextEnd,
+        literalEnd: joined.literalEnd,
+        mdOrigin: joined._mdOrigin,
+      );
+      joined
+        .._text = all.substring(0, start.lastTextLength)
+        .._mdOrigin = null
+        ..literalEnd = start.lastTextEnd;
+      taken.insert(0, head);
+    }
+    for (final HtmlNode node in taken) {
+      node._parent = null;
+    }
+    return taken;
+  }
+
+  /// Appends to [parent] an element standing for [block]: one that holds
+  /// [nodes] (the content of a tight item's paragraph, whose parse form
+  /// writes no element) or, as a [carrier], one that holds nothing.
+  HtmlElement _appendBlockCarrier(
+    HtmlElement parent,
+    MarkdownBlockNode block,
+    List<HtmlNode> nodes, {
+    required bool carrier,
+  }) {
+    final SourceSpan span = block.span;
+    final HtmlElement element = HtmlElement(
+      _HtmlTag.span.index,
+      const <HtmlAttribute>[],
+      literalStart: span.startOffset,
+      literalEnd: span.endOffset,
+      startTagEnd: span.startOffset,
+      isMarkdownOrigin: true,
+    );
+    _markdownBlockMarks[element] = _MarkdownBlockMark(block, carrier: carrier);
+    if (!carrier) {
+      for (final HtmlNode node in nodes) {
+        element.children.add(node);
+        node._parent = element;
+      }
+    }
+    parent.children.add(element);
+    element._parent = parent;
+    _extend(parent, element.literalEnd, element.endLineDelta);
+    return element;
+  }
+
+  /// Gathers the inline content a tight item's paragraph [block] just put
+  /// into the current node under one element that records the block, and
+  /// answers it; `null` when the content left the current node, which then
+  /// holds an element marking where the paragraph's first fragment starts
+  /// ([_markFirstFragment]).
+  HtmlElement? _wrapTightParagraph(_BlockStart start, ParagraphNode block) {
+    final List<HtmlNode>? nodes = _detachBlockNodes(start);
+    if (nodes == null) {
+      _markFirstFragment(start, block);
+      return null;
+    }
+    return _appendBlockCarrier(start.parent, block, nodes, carrier: false);
+  }
+
+  /// Puts an empty element that records [block], a tight item's paragraph
+  /// whose content left the node it started in (an element it opened is
+  /// still open, or a tag in it closed the node), before the first node the
+  /// paragraph put there, so the converter maps the paragraph's first
+  /// fragment, the inline content from that place to the next block, to
+  /// the paragraph's own node. The element goes in after the paragraph is
+  /// fed, never as the last child, so no step of tree construction reads it.
+  /// Nothing is marked when the paragraph put nothing there, or when its
+  /// first text joined text that came from Markdown.
+  void _markFirstFragment(_BlockStart start, ParagraphNode block) {
+    final HtmlElement parent = start.parent;
+    final List<HtmlNode> children = parent.children;
+    final int at = start.before;
+    final HtmlText? joined = start.lastText;
+    final bool split =
+        joined != null &&
+        joined.text.length > start.lastTextLength &&
+        at > 0 &&
+        children.length >= at &&
+        identical(children[at - 1], joined);
+    if (!split && children.length <= at) {
+      return;
+    }
+    if (split) {
+      if (start.lastTextOrigin != null) {
+        return;
+      }
+      final String all = joined.text;
+      final HtmlText tail = HtmlText(
+        all.substring(start.lastTextLength),
+        literalStart: start.lastTextEnd,
+        literalEnd: joined.literalEnd,
+        mdOrigin: joined._mdOrigin,
+      );
+      joined
+        .._text = all.substring(0, start.lastTextLength)
+        .._mdOrigin = null
+        ..literalEnd = start.lastTextEnd;
+      tail._parent = parent;
+      children.insert(at, tail);
+    }
+    final int offset = block.span.startOffset;
+    final HtmlElement marker = HtmlElement(
+      _HtmlTag.span.index,
+      const <HtmlAttribute>[],
+      literalStart: offset,
+      literalEnd: offset,
+      startTagEnd: offset,
+      isMarkdownOrigin: true,
+    );
+    _markdownBlockMarks[marker] = _MarkdownBlockMark(
+      block,
+      firstFragment: true,
+    );
+    marker._parent = parent;
+    children.insert(at, marker);
+  }
+
+  /// Makes [element], the element a leaf block fed since [start] opened,
+  /// stand for its block whole when the block maps back to itself: when its
+  /// content holds nothing but the block's own Markdown nodes, or when the
+  /// stream was at base before the block ([baseBefore]) and is at base
+  /// after it with the element the one node the block put there. Answers
+  /// whether it does.
+  bool _settleLeaf(
+    _BlockStart start,
+    HtmlElement element, {
+    required bool baseBefore,
+  }) {
+    final _MarkdownBlockMark? mark = _markdownBlockMarks[element];
+    if (mark == null) {
+      return false;
+    }
+    if (mark.carrier) {
+      return true;
+    }
+    if (!_holdsOnlyMarkdown(element) &&
+        !(baseBefore && isAtRunBase() && _aloneSince(start, element))) {
+      return false;
+    }
+    for (final HtmlNode child in element.children) {
+      child._parent = null;
+    }
+    element.children.clear();
+    mark.carrier = true;
+    // It ends where its block ends, as an atomic element token does.
+    _endCarrierAtBlockEnd(element, mark.block);
+    return true;
+  }
+
+  /// Whether [element] is the one node the block fed since [start] put
+  /// into the current node, white space aside, with the stack as it was.
+  bool _aloneSince(_BlockStart start, HtmlElement element) {
+    final HtmlElement parent = start.parent;
+    if (!identical(_current, parent) ||
+        _stack.length != start.depth ||
+        !identical(element._parent, parent)) {
+      return false;
+    }
+    final List<HtmlNode> children = parent.children;
+    for (int i = start.before; i < children.length; i++) {
+      final HtmlNode node = children[i];
+      if (identical(node, element) ||
+          (node is HtmlText && _isAllHtmlWhitespace(node.text))) {
+        continue;
+      }
+      return false;
+    }
+    return true;
+  }
+
+  /// Whether [element]'s subtree holds nothing but Markdown nodes: elements
+  /// a Markdown block or inline node opened, text from Markdown, and white
+  /// space.
+  static bool _holdsOnlyMarkdown(HtmlElement element) {
+    for (final HtmlNode child in element.children) {
+      switch (child) {
+        case HtmlText():
+          if (child._mdOrigin == null && !_isAllHtmlWhitespace(child.text)) {
+            return false;
+          }
+        case HtmlElement():
+          if (!child._isMarkdownOrigin || !_holdsOnlyMarkdown(child)) {
+            return false;
+          }
+        case _HtmlSkippedTag():
+          return false;
+      }
+    }
+    return true;
   }
 }
 
@@ -18644,6 +20786,150 @@ convertSplitOpenBlockTree(
     hasCustomHeadingSlugs: astBuilder._hasCustomHeadingSlugs,
     createdHeadings: astBuilder._hasHeadings,
   );
+}
+
+/// Package-internal: maps [tree], the tree of one run of the document
+/// stream ([HtmlTreeBuilder.endRun]), to the fold-layer nodes that take the
+/// place of the run's Markdown blocks, by the converter's mapping rules:
+///
+/// 0. an inline element that holds blocks is distributed first, each block
+///    recording the wrapper chain, and a heading element that holds blocks
+///    keeps its inline content as the heading;
+/// 1. an element a Markdown container's start tag opened maps to that
+///    container's kind with the same block id and span start, after the
+///    children it held before the run, its children by these same rules;
+/// 2. a Markdown part maps to itself, and under a wrapper chain to a fresh
+///    instance with the wrappers in its inline content and the chain in its
+///    [HtmlInheritedContext];
+/// 3. an open block whose element survived maps to its own node, its
+///    inline content paired by the builder, and the paragraph of a tight
+///    item whose content left its node maps its first fragment there;
+/// 4. every `div` maps to an [AlignedBlockNode], a `details` to a
+///    [DetailsBlockNode], and a `figure` or `center` the tag set keeps to
+///    its node;
+/// 5. each maximal run of the other children of the run's root, or of a
+///    Markdown container's element, maps to one [HtmlBlockNode] whose
+///    literal and span cover its source.
+///
+/// The run's home is the child list of the last of [homeBlocks], the
+/// Markdown containers from the top level down to it, each intact and so
+/// the parent of the next one's element in [tree]; with none, the home is
+/// the top level and the run maps from the tree's root. The nodes answered
+/// take the place of the run's blocks in that child list. A container
+/// inside the home that the run was seeded with keeps the children it held
+/// before the run: those [keptChildren] gives for it, where an earlier
+/// run's nodes are among them, and its own first children otherwise.
+///
+/// The tree's literal offsets are offsets into [source], the document, so
+/// every span maps through the one span helper with no literal map, its
+/// lines read through [lineOf]; [runSpan] covers the run. [htmlBlocks] are
+/// the HTML blocks the run fed, whose block types an [HtmlBlockNode] of
+/// rule 5 takes. [nextId] gives the id of each node the run adds at a
+/// Markdown container's level, and once the prefix of the ids of the nodes
+/// nested in them.
+///
+/// A run is one fragment for the HTML budgets: the first refusal stops the
+/// conversion, what was built is kept, and the run's last top-level node
+/// records the rest ([HtmlInheritedContext.restOmitted]), a run cut to
+/// nothing mapping to one [HtmlBlockNode] over the run that carries it.
+({List<MarkdownBlockNode> blocks, bool restOmitted}) convertFoldRunTree(
+  HtmlTree tree, {
+  required MarkdownOptions options,
+  required String source,
+  required SourceSpan runSpan,
+  required int Function(int offset) lineOf,
+  required String Function() nextId,
+  required List<HtmlBlockNode> htmlBlocks,
+  List<MarkdownBlockNode> homeBlocks = const <MarkdownBlockNode>[],
+  Map<MarkdownBlockNode, List<MarkdownBlockNode>>? keptChildren,
+  bool controlFree = false,
+}) {
+  final String runId = nextId();
+  final _HtmlAstBuilder builder =
+      _HtmlAstBuilder(
+          parentBlockId: runId,
+          options: options,
+          budgets: options.effectiveBudgets,
+          literal: source,
+          names: tree.names,
+          spans: null,
+          inheritedListAncestry: ListAncestry.none,
+          controlFree: controlFree,
+          openBlockSpan: runSpan,
+          openBlockLineOf: lineOf,
+        )
+        .._fold = true
+        .._foldSource = source
+        .._foldHtmlBlocks = htmlBlocks
+        .._foldTree = tree
+        .._foldNextId = nextId
+        .._foldKeptChildren = keptChildren;
+  HtmlElement home = tree.root;
+  for (final MarkdownBlockNode container in homeBlocks) {
+    home = _foldHomeChild(home, container);
+    if (container is ListNode) {
+      builder._enclosingListOrdered.add(container.ordered);
+    }
+  }
+  List<MarkdownBlockNode> blocks = builder._convertFoldChildList(
+    home.children,
+    idPrefix: runId,
+    root: true,
+  );
+  assert(builder._openSlots.isEmpty, 'every container closed');
+  if (builder._stopped) {
+    if (blocks.isEmpty) {
+      final HtmlBlockNode rest = createFrozenHtmlBlockNode(
+        blockId: nextId(),
+        literal: source.substring(runSpan.startOffset, runSpan.endOffset),
+        span: runSpan,
+        literalMap: null,
+        options: options,
+        preResolved: ResolvedHtmlFragment(
+          blocks: emptyFrozenBlockList,
+          headingBindings: const <({HtmlElement element, List<int> path})>[],
+          tree: tree,
+          restOmitted: true,
+        ),
+      );
+      builder._attachRest(rest);
+      blocks = <MarkdownBlockNode>[rest];
+    } else {
+      blocks = List<MarkdownBlockNode>.of(blocks);
+      MarkdownBlockNode last = blocks.last;
+      // The rest is content of the node that carries it: a node of the
+      // Markdown layer is copied first, so its own identity stays as it was.
+      if (builder._foldOriginals?.contains(last) ?? false) {
+        last = builder._freshFoldCopy(last, wrap: false);
+        blocks[blocks.length - 1] = last;
+      }
+      builder._attachRest(last);
+    }
+  }
+  return (blocks: _freezeBlocks(blocks), restOmitted: builder._stopped);
+}
+
+/// The element of [container], a Markdown container intact in a run's
+/// tree, among the children of [parent], its parent container's element
+/// (looking through the list a footnote section writes around its
+/// definitions).
+HtmlElement _foldHomeChild(HtmlElement parent, MarkdownBlockNode container) {
+  for (final HtmlNode node in parent.children) {
+    if (node is! HtmlElement || !node._isMarkdownOrigin) {
+      continue;
+    }
+    final _MarkdownBlockMark? mark = _markdownBlockMarks[node];
+    if (mark == null) {
+      continue;
+    }
+    if (mark.isSectionList) {
+      return _foldHomeChild(node, container);
+    }
+    if (identical(mark.block, container)) {
+      return node;
+    }
+  }
+  throw StateError('an intact container holds its element in the run tree');
 }
 
 /// The resolved trees of the cells of one GFM pipe table that hold raw HTML,

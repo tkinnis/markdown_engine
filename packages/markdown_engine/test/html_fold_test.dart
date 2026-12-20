@@ -1,0 +1,569 @@
+// The fold of the document stream under `resolveHtml`: the Markdown layer
+// (the top-level blocks the block parser and the inline resolver produce)
+// folded into the fold layer through one HTML5 tree builder fed the parse
+// form cmark-gfm writes. Base, runs and their index, the home of a run whose
+// raw end tags close Markdown containers, the mapping of Markdown parts under
+// a wrapper chain, bare items under an inline element, the footnote section
+// fed last, the rest of a run a budget stopped, and the spans of mapped
+// nodes.
+import 'package:markdown_engine/markdown_engine.dart';
+import 'package:markdown_engine/src/ast.dart'
+    show HtmlWrapperEntry, HtmlWrapperKind, htmlInheritedContextOf;
+import 'package:markdown_engine/src/html_fold.dart';
+import 'package:test/test.dart';
+
+const List<({String name, MarkdownOptions options})> _presets =
+    <({String name, MarkdownOptions options})>[
+      (name: '.github()', options: MarkdownOptions.github()),
+      (name: '.githubComment()', options: MarkdownOptions.githubComment()),
+    ];
+
+/// The Markdown layer of [source] under [options], as the block parser and
+/// the inline resolver produce it: raw tags stay inline nodes, and raw HTML
+/// blocks stay blocks of their own.
+List<MarkdownBlockNode> _markdownLayer(
+  String source,
+  MarkdownOptions options,
+) => const MarkdownEngine()
+    .parse(
+      source,
+      options: options.copyWith(
+        resolveHtml: false,
+        alignedBlocks: false,
+        detailsBlocks: false,
+        figureBlocks: false,
+      ),
+    )
+    .blocks;
+
+/// Whether [block] holds raw HTML: an HTML block, or an inline raw tag
+/// anywhere inside it.
+bool _holdsRawHtml(MarkdownBlockNode block) {
+  bool inlines(List<MarkdownInlineNode> nodes) => nodes.any(
+    (MarkdownInlineNode node) => switch (node) {
+      RawHtmlInlineNode() => true,
+      EmphasisNode() => inlines(node.children),
+      StrongNode() => inlines(node.children),
+      StrikethroughNode() => inlines(node.children),
+      LinkNode() => inlines(node.children),
+      _ => false,
+    },
+  );
+  bool blocks(List<MarkdownBlockNode> list) => list.any(_holdsRawHtml);
+  return switch (block) {
+    HtmlBlockNode() => true,
+    ParagraphNode() => inlines(block.children),
+    HeadingNode() => inlines(block.children),
+    TableNode() =>
+      block.headers.any((TableCellNode c) => inlines(c.children)) ||
+          block.rows.any(
+            (List<TableCellNode> r) =>
+                r.any((TableCellNode c) => inlines(c.children)),
+          ),
+    ListNode() => block.items.any((ListItemNode i) => blocks(i.children)),
+    BlockQuoteNode() => blocks(block.children),
+    AlertNode() => blocks(block.children),
+    FootnoteSectionNode() => block.definitions.any(
+      (FootnoteDefinitionNode d) => blocks(d.children),
+    ),
+    _ => false,
+  };
+}
+
+typedef _Fold = ({
+  List<MarkdownBlockNode> layer,
+  List<MarkdownBlockNode> blocks,
+  HtmlRunIndex runIndex,
+});
+
+_Fold _fold(String source, MarkdownOptions options) {
+  final List<MarkdownBlockNode> layer = _markdownLayer(source, options);
+  int next = 0;
+  final ({List<MarkdownBlockNode> blocks, HtmlRunIndex runIndex}) folded =
+      foldMarkdownLayer(
+        layer,
+        options: options,
+        source: source,
+        holdsRawHtml: (int i) => _holdsRawHtml(layer[i]),
+        nextId: () => 'fold-${next++}',
+      );
+  return (layer: layer, blocks: folded.blocks, runIndex: folded.runIndex);
+}
+
+/// The plain text of the one paragraph [block], an [HtmlBlockNode] a run
+/// gathers other content into, resolves to.
+String _htmlBlockText(MarkdownBlockNode block) {
+  expect(block, isA<HtmlBlockNode>());
+  final List<MarkdownBlockNode> resolved =
+      (block as HtmlBlockNode).resolvedBlocks;
+  expect(resolved, hasLength(1));
+  return resolved.single.toPlainText().trim();
+}
+
+void main() {
+  for (final ({String name, MarkdownOptions options}) preset in _presets) {
+    final MarkdownOptions options = preset.options;
+    group('${preset.name} base', () {
+      test('a document with no raw HTML folds to its own Markdown layer', () {
+        const String source = '# Title\n\n- a\n- b\n\n> q\n\n```\ncode\n```\n';
+        final _Fold fold = _fold(source, options);
+        expect(identical(fold.blocks, fold.layer), isTrue);
+        expect(fold.runIndex.isEmpty, isTrue);
+      });
+
+      test('a well-formed div across blank lines is one run mapping to one '
+          'aligned block whose children are the inner blocks', () {
+        const String source = '<div align="center">\n\na\n\nb\n\n</div>\n';
+        final _Fold fold = _fold(source, options);
+        expect(fold.layer, hasLength(4));
+        expect(fold.runIndex.runs, hasLength(1));
+        final HtmlFoldRun run = fold.runIndex.runs.single;
+        expect(
+          (run.markdownStart, run.markdownEnd, run.foldStart, run.foldEnd),
+          (0, 4, 0, 1),
+        );
+        expect(fold.blocks, hasLength(1));
+        final AlignedBlockNode aligned = fold.blocks.single as AlignedBlockNode;
+        expect(aligned.alignment, TableAlignment.center);
+        expect(aligned.children, hasLength(2));
+        expect(identical(aligned.children[0], fold.layer[1]), isTrue);
+        expect(identical(aligned.children[1], fold.layer[2]), isTrue);
+      });
+
+      test('at base a block whose raw-HTML bit is clear is not walked, and a '
+          'well-formed open block maps back to its own node', () {
+        const String source = 'a\n\nb <span>c</span> d\n\ne\n\nf\n';
+        final ((_Fold fold), int walked) = countFoldWalkedBlocks(
+          () => _fold(source, options),
+        );
+        expect(walked, 1);
+        expect(identical(fold.blocks, fold.layer), isTrue);
+        expect(fold.runIndex.isEmpty, isTrue);
+      });
+    });
+
+    group('${preset.name} home', () {
+      test('a raw </blockquote> closes the quote before its Markdown end: '
+          'the quote holds q, still follows at the top level', () {
+        const String source = '> q\n> </blockquote>\n> still\n\nafter\n';
+        final _Fold fold = _fold(source, options);
+        expect(fold.blocks, hasLength(3));
+        final BlockQuoteNode quote = fold.blocks[0] as BlockQuoteNode;
+        final BlockQuoteNode markdownQuote = fold.layer[0] as BlockQuoteNode;
+        expect(quote.blockId, markdownQuote.blockId);
+        expect(quote.span.startOffset, markdownQuote.span.startOffset);
+        expect(quote.children, hasLength(1));
+        expect(
+          identical(quote.children.single, markdownQuote.children[0]),
+          isTrue,
+        );
+        expect(_htmlBlockText(fold.blocks[1]), 'still');
+        expect(identical(fold.blocks[2], fold.layer[1]), isTrue);
+      });
+
+      test('a raw </li> closes the item: still attaches to the first item, '
+          'next stays in the same list', () {
+        const String source = '- q\n  </li>\n  still\n- next\n\nafter\n';
+        final _Fold fold = _fold(source, options);
+        expect(fold.blocks, hasLength(2));
+        final ListNode list = fold.blocks[0] as ListNode;
+        expect(list.blockId, fold.layer[0].blockId);
+        expect(list.items, hasLength(2));
+        final List<MarkdownBlockNode> first = list.items[0].children;
+        expect(first, hasLength(2));
+        expect(first[0].toPlainText().trim(), 'q');
+        expect(_htmlBlockText(first[1]), 'still');
+        expect(list.items[1].children.single.toPlainText().trim(), 'next');
+        expect(identical(fold.blocks[1], fold.layer[1]), isTrue);
+      });
+
+      test('a raw </ul> closes the inner list: the outer list holds outer, '
+          'the inner list and still, next is a one-item bullet list at the '
+          'top level, then after', () {
+        const String source =
+            '- outer\n  - inner\n    </ul>\n    still\n- next\n\nafter\n';
+        final _Fold fold = _fold(source, options);
+        expect(fold.blocks, hasLength(3));
+        final ListNode outer = fold.blocks[0] as ListNode;
+        expect(outer.blockId, fold.layer[0].blockId);
+        expect(outer.items, hasLength(1));
+        final List<MarkdownBlockNode> held = outer.items.single.children;
+        expect(held, hasLength(3));
+        expect(held[0].toPlainText().trim(), 'outer');
+        expect(held[1], isA<ListNode>());
+        expect(held[1].toPlainText().trim(), 'inner');
+        expect(_htmlBlockText(held[2]), 'still');
+        final ListNode next = fold.blocks[1] as ListNode;
+        expect(next.ordered, isFalse);
+        expect(next.items, hasLength(1));
+        expect(next.items.single.children.single.toPlainText().trim(), 'next');
+        expect(fold.blocks[2].toPlainText().trim(), 'after');
+      });
+
+      test('a raw </blockquote> as the quote\'s last block: the div after it '
+          'reaches the top level, so the home is the top level', () {
+        const String source = '> q\n> </blockquote>\n> <div>x</div>\n\nafter\n';
+        final _Fold fold = _fold(source, options);
+        expect(fold.blocks, hasLength(3));
+        final BlockQuoteNode quote = fold.blocks[0] as BlockQuoteNode;
+        final BlockQuoteNode markdownQuote = fold.layer[0] as BlockQuoteNode;
+        expect(quote.blockId, markdownQuote.blockId);
+        expect(quote.children, hasLength(1));
+        expect(
+          identical(quote.children.single, markdownQuote.children[0]),
+          isTrue,
+        );
+        expect(fold.blocks[1], isA<AlignedBlockNode>());
+        expect(fold.blocks[1].toPlainText().trim(), 'x');
+        expect(identical(fold.blocks[2], fold.layer[1]), isTrue);
+        final HtmlFoldRun run = fold.runIndex.runs.single;
+        expect(run.homePath, isEmpty);
+        expect(
+          (run.markdownStart, run.markdownEnd, run.foldStart, run.foldEnd),
+          (0, 1, 0, 2),
+        );
+      });
+
+      test('a run that is at base again inside an item has the item\'s '
+          'child list as its home, and the items after it are not fed', () {
+        const String source =
+            '- a\n- <div>\n\n  x\n\n  </div>\n- c\n- d\n\nafter\n';
+        final ((_Fold fold), int walked) = countFoldWalkedBlocks(
+          () => _fold(source, options),
+        );
+        expect(walked, 1);
+        final HtmlFoldRun run = fold.runIndex.runs.single;
+        expect(run.homePath, <int>[0, 1]);
+        expect(run.foldHomePath, <int>[0, 1]);
+        expect(
+          (run.markdownStart, run.markdownEnd, run.foldStart, run.foldEnd),
+          (0, 3, 0, 1),
+        );
+        expect(fold.blocks, hasLength(2));
+        final ListNode list = fold.blocks[0] as ListNode;
+        final ListNode markdownList = fold.layer[0] as ListNode;
+        expect(list.blockId, markdownList.blockId);
+        expect(list.items, hasLength(4));
+        for (final int k in <int>[0, 2, 3]) {
+          expect(identical(list.items[k], markdownList.items[k]), isTrue);
+        }
+        final ListItemNode item = list.items[1];
+        expect(item.blockId, markdownList.items[1].blockId);
+        final AlignedBlockNode aligned =
+            item.children.single as AlignedBlockNode;
+        expect(
+          identical(aligned.children.single, markdownList.items[1].children[1]),
+          isTrue,
+        );
+        expect(identical(fold.blocks[1], fold.layer[1]), isTrue);
+      });
+
+      test('a run that the item\'s own end tag brings to base has that item\'s '
+          'child list as its home', () {
+        const String source = '- <div>\n\n  x\n- c\n';
+        final _Fold fold = _fold(source, options);
+        final HtmlFoldRun run = fold.runIndex.runs.single;
+        expect(run.homePath, <int>[0, 0]);
+        expect(
+          (run.markdownStart, run.markdownEnd, run.foldStart, run.foldEnd),
+          (0, 2, 0, 1),
+        );
+        final ListNode list = fold.blocks.single as ListNode;
+        final ListNode markdownList = fold.layer.single as ListNode;
+        expect(identical(list.items[1], markdownList.items[1]), isTrue);
+        final AlignedBlockNode aligned =
+            list.items[0].children.single as AlignedBlockNode;
+        expect(
+          identical(aligned.children.single, markdownList.items[0].children[1]),
+          isTrue,
+        );
+      });
+
+      test('two runs in one block quote each have the quote as their home', () {
+        const String source =
+            '> <div>\n>\n> x\n> </div>\n>\n> mid\n>\n> <div>\n>\n> y\n> </div>\n';
+        final _Fold fold = _fold(source, options);
+        final List<HtmlFoldRun> runs = fold.runIndex.runs;
+        expect(runs, hasLength(2));
+        expect(runs[0].homePath, <int>[0]);
+        expect(runs[1].homePath, <int>[0]);
+        expect((runs[0].markdownStart, runs[0].markdownEnd), (0, 3));
+        expect((runs[0].foldStart, runs[0].foldEnd), (0, 1));
+        expect((runs[1].foldStart, runs[1].foldEnd), (2, 3));
+        final BlockQuoteNode quote = fold.blocks.single as BlockQuoteNode;
+        final BlockQuoteNode markdownQuote =
+            fold.layer.single as BlockQuoteNode;
+        expect(quote.children, hasLength(3));
+        expect(quote.children[0], isA<AlignedBlockNode>());
+        expect(identical(quote.children[1], markdownQuote.children[3]), isTrue);
+        expect(quote.children[2], isA<AlignedBlockNode>());
+      });
+
+      test('a later run whose home is above a block quote encloses an '
+          'earlier run inside the quote: the quote keeps the earlier run\'s '
+          'nodes', () {
+        const String source =
+            '> <div>\n>\n> x\n> </div>\n>\n> </blockquote>\n> still\n';
+        final _Fold fold = _fold(source, options);
+        final HtmlFoldRun run = fold.runIndex.runs.single;
+        expect(run.homePath, isEmpty);
+        expect(fold.blocks, hasLength(2));
+        final BlockQuoteNode quote = fold.blocks[0] as BlockQuoteNode;
+        expect(quote.blockId, fold.layer[0].blockId);
+        final AlignedBlockNode aligned =
+            quote.children.single as AlignedBlockNode;
+        expect(aligned.toPlainText().trim(), 'x');
+        expect(_htmlBlockText(fold.blocks[1]), 'still');
+      });
+
+      test(
+        'a div with a stray </div>: two follows the div at the top level',
+        () {
+          const String source =
+              '<div align="center">\n\none\n</div>\ntwo\n\n</div>\n\nafter\n';
+          final _Fold fold = _fold(source, options);
+          expect(fold.blocks, hasLength(3));
+          final AlignedBlockNode aligned = fold.blocks[0] as AlignedBlockNode;
+          expect(aligned.children.single.toPlainText().trim(), 'one');
+          expect(_htmlBlockText(fold.blocks[1]), 'two');
+          expect(fold.blocks[2].toPlainText().trim(), 'after');
+        },
+      );
+    });
+
+    group('${preset.name} distribution over parts', () {
+      test('a <b> left open above a heading, a list, a fence, a quote, a GFM '
+          'table and two paragraphs: each is its own fresh node holding the '
+          'b wrapper', () {
+        const String source =
+            '<b>\nbold text\n\n## Heading after\n\n- item one\n- item two\n\n'
+            '```\ncode line\n```\n\n> quoted line\n\n'
+            '| h1 | h2 |\n|----|----|\n| c1 | c2 |\n\n'
+            'A plain paragraph.\n\nTail paragraph.\n';
+        final _Fold fold = _fold(source, options);
+        expect(fold.layer, hasLength(8));
+        expect(fold.blocks, hasLength(8));
+        expect(_htmlBlockText(fold.blocks[0]), 'bold text');
+        for (int i = 1; i < 8; i++) {
+          final MarkdownBlockNode node = fold.blocks[i];
+          final MarkdownBlockNode part = fold.layer[i];
+          expect(node.runtimeType, part.runtimeType, reason: '$i');
+          expect(node.blockId, part.blockId, reason: '$i');
+          expect(
+            identical(node.contentIdentity, part.contentIdentity),
+            isFalse,
+            reason: 'block $i is a fresh instance',
+          );
+          final List<HtmlWrapperKind> kinds = <HtmlWrapperKind>[
+            for (final HtmlWrapperEntry entry
+                in htmlInheritedContextOf(node)?.wrappers ??
+                    const <HtmlWrapperEntry>[])
+              entry.kind,
+          ];
+          expect(kinds, <HtmlWrapperKind>[HtmlWrapperKind.bold], reason: '$i');
+        }
+        final CodeBlockNode fence = fold.blocks[3] as CodeBlockNode;
+        expect(fence.literal, (fold.layer[3] as CodeBlockNode).literal);
+        expect(fence.contentHash, isNot(fold.layer[3].contentHash));
+        final ParagraphNode tail = fold.blocks[7] as ParagraphNode;
+        expect(tail.children.single, isA<StrongNode>());
+      });
+    });
+
+    group('${preset.name} bare items under an inline element', () {
+      for (final bool ordered in <bool>[false, true]) {
+        test('<b> open above ${ordered ? '1.' : '-'} items: one list of two '
+            'items, the second bold, the paragraph after it bold', () {
+          final String source = ordered
+              ? '1. <b>x\n2. y\n\nAfter list.\n'
+              : '- <b>x\n- y\n\nAfter list.\n';
+          final _Fold fold = _fold(source, options);
+          expect(fold.blocks, hasLength(2));
+          final ListNode list = fold.blocks[0] as ListNode;
+          expect(list.blockId, fold.layer[0].blockId);
+          expect(list.ordered, ordered);
+          expect(list.start, 1);
+          expect(list.items, hasLength(2));
+          final ParagraphNode markdownFirst =
+              (fold.layer[0] as ListNode).items[0].children.single
+                  as ParagraphNode;
+          final ParagraphNode first =
+              list.items[0].children.single as ParagraphNode;
+          // The paragraph's own node and block id, its raw <b> paired with
+          // its text as the paragraph of a loose item pairs it.
+          expect(first.blockId, markdownFirst.blockId);
+          expect((first.children.first as RawHtmlInlineNode).html, '<b>');
+          expect(first.toPlainText(), 'x');
+          final ParagraphNode second =
+              list.items[1].children.single as ParagraphNode;
+          expect(second.children.single, isA<StrongNode>());
+          expect(second.toPlainText(), 'y');
+          final ParagraphNode after = fold.blocks[1] as ParagraphNode;
+          expect(after.children.single, isA<StrongNode>());
+          expect(
+            htmlInheritedContextOf(after)?.wrappers.single.kind,
+            HtmlWrapperKind.bold,
+          );
+        });
+      }
+    });
+
+    group('${preset.name} an item split at an over-deep list', () {
+      test('the Markdown item GitHub\'s list nesting splits at a raw list '
+          'inside ten lists keeps its own node and block id', () {
+        final StringBuffer source = StringBuffer('<b>\n\n');
+        for (int depth = 0; depth < 9; depth++) {
+          source.write('${'  ' * depth}- l$depth\n');
+        }
+        // The raw list left open keeps the paragraph's content from being
+        // gathered, so the list is a child of the item itself.
+        source.write('${'  ' * 9}- x<ul><li>y\n');
+        final _Fold fold = _fold(source.toString(), options);
+        // The innermost list and its first item, down the first item of
+        // each list.
+        (ListNode, ListItemNode) innermostOf(MarkdownBlockNode block) {
+          ListNode list = block as ListNode;
+          while (list.items.first.children.length > 1) {
+            list = list.items.first.children[1] as ListNode;
+          }
+          return (list, list.items.first);
+        }
+
+        final (_, ListItemNode markdownItem) = innermostOf(fold.layer.last);
+        final (ListNode list, ListItemNode item) = innermostOf(
+          fold.blocks.last,
+        );
+        expect(item.blockId, markdownItem.blockId);
+        expect(item.toPlainText().trim(), 'x');
+        // The raw item the split moves out of it follows it in its list.
+        expect(list.items, hasLength(2));
+        expect(list.items[1].toPlainText().trim(), 'y');
+      });
+    });
+
+    group('${preset.name} the paragraph of a tight item', () {
+      test('a tight item\'s paragraph that leaves a <b> open keeps its own '
+          'node and block id, mapped as the loose item\'s paragraph is', () {
+        ParagraphNode firstOf(String source) {
+          final _Fold fold = _fold(source, options);
+          final ListNode list = fold.blocks.single as ListNode;
+          final ParagraphNode markdownFirst =
+              (fold.layer.single as ListNode).items[0].children.single
+                  as ParagraphNode;
+          final ParagraphNode first =
+              list.items[0].children.single as ParagraphNode;
+          expect(first.blockId, markdownFirst.blockId, reason: source);
+          return first;
+        }
+
+        final ParagraphNode tight = firstOf('- a <b>x\n- y\n');
+        final ParagraphNode loose = firstOf('- a <b>x\n\n- y\n');
+        expect(tight.toPlainText(), 'a x');
+        expect(tight.children, loose.children);
+      });
+
+      test('a tight item\'s paragraph a raw <p> splits maps its first '
+          'fragment to its own node', () {
+        const String source = '- a <p><b>x</p> z\n- y\n';
+        final _Fold fold = _fold(source, options);
+        final ListNode list = fold.blocks.single as ListNode;
+        final ParagraphNode markdownFirst =
+            (fold.layer.single as ListNode).items[0].children.single
+                as ParagraphNode;
+        final List<MarkdownBlockNode> children = list.items[0].children;
+        expect(children.first, isA<ParagraphNode>());
+        expect(children.first.blockId, markdownFirst.blockId);
+        expect(children.first.toPlainText().trim(), 'a');
+        expect(
+          children.skip(1).map((MarkdownBlockNode b) => b.blockId),
+          isNot(contains(markdownFirst.blockId)),
+        );
+      });
+    });
+
+    group('${preset.name} footnote section', () {
+      test('an unclosed <div> takes in the footnote section, fed after the '
+          'main body', () {
+        const String source = '[^1]: note\n\n<div>\n\na[^1]\n';
+        final _Fold fold = _fold(source, options);
+        expect(fold.layer.last, isA<FootnoteSectionNode>());
+        expect(fold.blocks, hasLength(1));
+        final AlignedBlockNode aligned = fold.blocks.single as AlignedBlockNode;
+        expect(aligned.children, hasLength(2));
+        expect(identical(aligned.children.last, fold.layer.last), isTrue);
+      });
+    });
+
+    group('${preset.name} rest of a run', () {
+      MarkdownOptions limited(int maxHtmlBlocks) => options.copyWith(
+        budgets: options.budgets.copyWith(maxHtmlBlocks: maxHtmlBlocks),
+      );
+
+      test('maxHtmlBlocks: 3 cuts a div over raw paragraphs: the aligned '
+          'block keeps the admitted prefix and carries the rest', () {
+        const String source =
+            '<span>\nlead</span>\n\n<div>\n\n<p>1</p>\n\n<p>2</p>\n\n'
+            '<p>3</p>\n\nmd\n\n<p>4</p>\n\n<p>5</p>\n\n</div>\n';
+        final _Fold fold = _fold(source, limited(3));
+        expect(fold.runIndex.runs.single.restOmitted, isTrue);
+        expect(fold.blocks, hasLength(2));
+        expect(_htmlBlockText(fold.blocks[0]), 'lead');
+        expect(fold.blocks[0].omissions, isEmpty);
+        final AlignedBlockNode aligned = fold.blocks[1] as AlignedBlockNode;
+        expect(
+          aligned.children.map((MarkdownBlockNode b) => b.toPlainText()),
+          <String>['1'],
+        );
+        expect(aligned.omissions.last.kind, MarkdownOmissionKind.htmlBlockRest);
+      });
+
+      test('a run cut to nothing maps to one HTML block that carries the '
+          'rest', () {
+        const String source = '<div>\n\nmd\n\n</div>\n';
+        final _Fold fold = _fold(source, limited(0));
+        expect(fold.blocks, hasLength(1));
+        final HtmlBlockNode block = fold.blocks.single as HtmlBlockNode;
+        expect(block.resolvedBlocks, isEmpty);
+        expect(block.omissions.single.kind, MarkdownOmissionKind.htmlBlockRest);
+        expect(block.span.startOffset, 0);
+        expect(block.span.endOffset, source.length);
+      });
+    });
+
+    group('${preset.name} spans', () {
+      test('every fold-layer node of a div run spans its source', () {
+        const String source = '<div align="center">\n\na\n\nb\n\n</div>\n';
+        final _Fold fold = _fold(source, options);
+        final AlignedBlockNode aligned = fold.blocks.single as AlignedBlockNode;
+        expect(aligned.span.startOffset, 0);
+        expect(aligned.span.endOffset, source.indexOf('</div>') + 6);
+        expect((aligned.span.startLine, aligned.span.endLine), (1, 7));
+        for (int i = 0; i < 2; i++) {
+          expect(aligned.children[i].span, fold.layer[i + 1].span);
+        }
+      });
+
+      test('an unclosed div spans to its last content', () {
+        const String source = '<div>\n\na\n\nb\n';
+        final _Fold fold = _fold(source, options);
+        final AlignedBlockNode aligned = fold.blocks.single as AlignedBlockNode;
+        expect(aligned.span.startOffset, 0);
+        expect(aligned.span.endOffset, fold.layer.last.span.endOffset);
+      });
+
+      test('an HTML block inside a block quote maps its offsets through its '
+          'literal map', () {
+        const String source =
+            '> <div>\n>\n> x\n>\n> <p>\n> z\n> </div>\n\nafter\n';
+        final _Fold fold = _fold(source, options);
+        final BlockQuoteNode quote = fold.blocks.first as BlockQuoteNode;
+        final AlignedBlockNode aligned =
+            quote.children.single as AlignedBlockNode;
+        expect(aligned.span.startOffset, source.indexOf('<div>'));
+        expect(aligned.span.endOffset, source.indexOf('</div>') + 6);
+        expect((aligned.span.startLine, aligned.span.endLine), (1, 7));
+        expect(aligned.children.first.toPlainText().trim(), 'x');
+      });
+    });
+  }
+}
