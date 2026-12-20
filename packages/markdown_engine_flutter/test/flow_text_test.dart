@@ -9,9 +9,11 @@ import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui show Image, LineMetrics;
 
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
-import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter/services.dart'
+    show LogicalKeyboardKey, MethodCall, SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
 // ignore: implementation_imports
 import 'package:markdown_engine/src/drawn_inline.dart' show AtomKind;
@@ -23,7 +25,9 @@ import 'package:markdown_engine_flutter/src/fast_text.dart'
         MarkdownTextLeaf,
         RenderMarkdownFlowText,
         debugFlowTextInstances,
-        debugResetFlowTextInstances;
+        RenderHorizontalOverflowBox,
+        debugResetFlowTextInstances,
+        markdownTextLeafOf;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/find_highlight.dart'
     show MarkdownFindPaint, MarkdownFindPass, resolveMarkdownSurface;
@@ -263,6 +267,191 @@ Future<double> _codeTabInterval(WidgetTester tester) async {
 String _img(String align, int width, int height, {String alt = ''}) =>
     '<img align="$align" width="$width" height="$height" alt="$alt" '
     'src="$_png">';
+
+String? _copied;
+
+/// Records what a copy writes to the clipboard in [_copied].
+void _mockClipboard() {
+  TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+      .setMockMethodCallHandler(SystemChannels.platform, (
+        MethodCall call,
+      ) async {
+        if (call.method == 'Clipboard.setData') {
+          final Map<Object?, Object?> args =
+              call.arguments as Map<Object?, Object?>;
+          _copied = args['text'] as String?;
+        }
+        return null;
+      });
+  addTearDown(() {
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(SystemChannels.platform, null);
+  });
+}
+
+/// Pumps [source] [width] wide in a [SelectionArea] focused through [focus]
+/// around a view that is not selectable itself, or, with [renderOptions],
+/// in the view's own selection, under a [RepaintBoundary] keyed [boundary]
+/// and, with [selectionColor], a [DefaultSelectionStyle] of that colour.
+Future<void> _pumpSelection(
+  WidgetTester tester,
+  FocusNode focus,
+  String source, {
+  double width = 300,
+  MarkdownRenderOptions? renderOptions,
+  GlobalKey? boundary,
+  Color? selectionColor,
+}) async {
+  await tester.binding.setSurfaceSize(const Size(800, 1200));
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+  final Widget view = MarkdownView(
+    source,
+    key: UniqueKey(),
+    theme: _theme(),
+    options: _github,
+    padding: EdgeInsets.zero,
+    selectable: renderOptions != null,
+    focusNode: renderOptions == null ? null : focus,
+    renderOptions: renderOptions ?? const MarkdownRenderOptions(),
+  );
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: DefaultTextStyle(
+          style: const TextStyle(),
+          child: Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(
+              width: width,
+              height: 1000.0,
+              child: RepaintBoundary(
+                key: boundary,
+                child: DefaultSelectionStyle.merge(
+                  selectionColor: selectionColor,
+                  child: renderOptions == null
+                      ? SelectionArea(focusNode: focus, child: view)
+                      : view,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pump();
+  focus.requestFocus();
+  await tester.pump();
+  expect(tester.takeException(), isNull);
+}
+
+/// What a copy of the current selection writes to the clipboard.
+Future<String> _copy(WidgetTester tester, FocusNode focus) async {
+  _copied = null;
+  Actions.invoke(focus.context!, CopySelectionTextIntent.copy);
+  await tester.pump();
+  return _copied ?? '';
+}
+
+/// What Select All followed by a copy writes to the clipboard.
+Future<String> _selectAllCopy(WidgetTester tester, FocusNode focus) async {
+  Actions.invoke(
+    focus.context!,
+    const SelectAllTextIntent(SelectionChangedCause.keyboard),
+  );
+  await tester.pump();
+  return _copy(tester, focus);
+}
+
+/// A mouse drag from [from] to [to], in global coordinates.
+Future<void> _drag(WidgetTester tester, Offset from, Offset to) async {
+  final TestGesture gesture = await tester.createGesture(
+    kind: PointerDeviceKind.mouse,
+  );
+  await gesture.down(from);
+  await tester.pump();
+  await gesture.moveTo(to);
+  await tester.pump();
+  await gesture.up();
+  await tester.pump();
+}
+
+/// The global rectangle of the glyph at content [offset] of [box].
+Rect _globalGlyph(RenderMarkdownFlowText box, int offset) => box
+    .textRangeRect(offset, offset + 1)!
+    .shift(box.localToGlobal(Offset.zero));
+
+/// A drag from the start of the glyph at content [from] to the end of the
+/// glyph at content [to], which selects `[from, to + 1)`.
+Future<void> _dragGlyphs(
+  WidgetTester tester,
+  RenderMarkdownFlowText box,
+  int from,
+  int to,
+) => _drag(
+  tester,
+  _globalGlyph(box, from).centerLeft + const Offset(1, 0),
+  _globalGlyph(box, to).centerRight - const Offset(1, 0),
+);
+
+/// [count] mouse clicks at [at], in global coordinates, close enough in
+/// time to make a double or triple click.
+Future<void> _clicks(WidgetTester tester, Offset at, int count) async {
+  final TestGesture gesture = await tester.createGesture(
+    kind: PointerDeviceKind.mouse,
+  );
+  for (int i = 0; i < count; i++) {
+    await gesture.down(at);
+    await tester.pump();
+    await gesture.up();
+    await tester.pump(const Duration(milliseconds: 50));
+  }
+  await gesture.removePointer();
+  await tester.pump(const Duration(milliseconds: 500));
+}
+
+/// Shift held over a press of [key].
+Future<void> _shift(WidgetTester tester, LogicalKeyboardKey key) async {
+  await tester.sendKeyDownEvent(LogicalKeyboardKey.shiftLeft);
+  await tester.sendKeyEvent(key);
+  await tester.sendKeyUpEvent(LogicalKeyboardKey.shiftLeft);
+  await tester.pump();
+}
+
+/// The selectable that registers [box]'s selection: the state of the
+/// nearest [SelectionContainer] above it.
+Selectable _registeredFor(WidgetTester tester, RenderMarkdownFlowText box) {
+  final Element element = tester.allElements.singleWhere(
+    (Element e) => e is RenderObjectElement && identical(e.renderObject, box),
+  );
+  Selectable? found;
+  element.visitAncestorElements((Element ancestor) {
+    if (ancestor is StatefulElement && ancestor.widget is SelectionContainer) {
+      found = ancestor.state as Selectable;
+      return false;
+    }
+    return true;
+  });
+  return found!;
+}
+
+/// The selectables [box]'s selection container holds: the flow text's own
+/// fragments and the selectables its inline widgets draw.
+List<Selectable> _selectablesOf(
+  WidgetTester tester,
+  RenderMarkdownFlowText box,
+) {
+  final State state = _registeredFor(tester, box) as State;
+  final SelectionContainerDelegate delegate =
+      (state.widget as SelectionContainer).delegate!;
+  return (delegate as MultiSelectableSelectionContainerDelegate).selectables;
+}
+
+/// [text] with the next of [atoms] in place of each U+FFFC, in order.
+String _withAtoms(String text, List<String> atoms) {
+  int next = 0;
+  return text.replaceAllMapped('￼', (Match _) => atoms[next++]);
+}
 
 void main() {
   group('host paragraphs against the Chrome fixture', () {
@@ -729,9 +918,13 @@ void main() {
       );
       box
         ..selectionColor = const Color(0xFF101020)
-        ..setHighlightRanges(<(int, int)>[(1, text.length)], 1, paint)
-        ..debugSelectedRanges = <(int, int)>[(1, text.length)];
+        ..setHighlightRanges(<(int, int)>[(1, text.length)], 1, paint);
+      _registeredFor(
+        tester,
+        box,
+      ).dispatchSelectionEvent(const SelectAllSelectionEvent());
       await tester.pump();
+      expect(box.selectedRanges(), <(int, int)>[(1, text.length)]);
       expect(box.debugHasFindVariant, isTrue);
       final Uint8List pixels = await _pixels(tester, key);
       final int beside = 1;
@@ -1042,10 +1235,461 @@ void main() {
       final RenderMarkdownFlowText box = _flowTexts(tester).single;
       final int at = box.leafText.indexOf('needle');
       expect(box.debugFindFillAt(at), isNotNull);
-      final Element flow = tester.element(find.byType(MarkdownFlowText));
+      final Element flow = tester.allElements.singleWhere(
+        (Element e) =>
+            e is RenderObjectElement && identical(e.renderObject, box),
+      );
       final List<Element> slots = <Element>[];
       flow.visitChildren(slots.add);
       expect(atomKindOfPlaceholder(slots.single), AtomKind.floatedImage);
     });
+  });
+
+  group('selection', () {
+    // Two lines beside a 40 px float, the rest below it at the full width.
+    final String cutParagraph =
+        '${_img('left', 100, 40)}aaaa bbbb cccc dddd eeee ffff gggg hhhh '
+        'iiii jjjj kkkk llll mmmm nnnn oooo pppp\n';
+
+    /// The content offset of the last glyph of the first word of [box]'s
+    /// second band.
+    int endOfFirstWordBelowCut(RenderMarkdownFlowText box) {
+      expect(box.textLayout.bands, hasLength(greaterThan(1)));
+      expect(box.tables.hasInsertedUnits, isFalse);
+      final int cut = box.textLayout.bands[1].start;
+      return box.leafText.indexOf(' ', cut) - 1;
+    }
+
+    // Mutation: one selectable over the whole logical text.
+    testWidgets(
+      'Select All over a paragraph a float cuts into two bands copies its '
+      'text once, from one fragment per run between placeholders',
+      (WidgetTester tester) async {
+        _mockClipboard();
+        final FocusNode focus = FocusNode();
+        addTearDown(focus.dispose);
+        await _pumpSelection(
+          tester,
+          focus,
+          'aaaa ${_img('left', 100, 40)}bbbb cccc dddd eeee ffff gggg hhhh '
+          'iiii jjjj kkkk llll mmmm nnnn oooo pppp\n',
+        );
+        final RenderMarkdownFlowText box = _flowTexts(tester).single;
+        expect(box.textLayout.bands, hasLength(greaterThan(1)));
+        final String expected = _withAtoms(box.leafText, <String>['']);
+        expect(expected, startsWith('aaaa bbbb'));
+        expect(await _selectAllCopy(tester, focus), expected);
+        final List<Selectable> fragments = _selectablesOf(tester, box);
+        expect(fragments, hasLength(2));
+        expect(
+          <String>[
+            for (final Selectable s in fragments)
+              s.getSelectedContent()!.plainText,
+          ].join(),
+          expected,
+        );
+      },
+    );
+
+    // Mutation: build the fragments over the first band's text only.
+    testWidgets('a drag across the band cut copies the slice in order', (
+      WidgetTester tester,
+    ) async {
+      _mockClipboard();
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      await _pumpSelection(tester, focus, cutParagraph);
+      final RenderMarkdownFlowText box = _flowTexts(tester).single;
+      final String text = box.leafText;
+      final int from = text.indexOf('bbbb') + 1;
+      final int to = endOfFirstWordBelowCut(box);
+      expect(
+        _globalGlyph(box, to).top,
+        greaterThan(_globalGlyph(box, from).bottom),
+      );
+      await _dragGlyphs(tester, box, from, to);
+      expect(await _copy(tester, focus), text.substring(from, to + 1));
+    });
+
+    // Mutation: register the keycap's selectable with the block's selection
+    // instead of the flow text's.
+    testWidgets(
+      'a drag across the band cut over a keycap copies the keycap\'s text '
+      'once, in order',
+      (WidgetTester tester) async {
+        _mockClipboard();
+        final FocusNode focus = FocusNode();
+        addTearDown(focus.dispose);
+        await _pumpSelection(
+          tester,
+          focus,
+          '${_img('left', 100, 40)}aaaa bbbb cccc <kbd>K</kbd> dddd eeee '
+          'ffff gggg hhhh iiii jjjj kkkk llll mmmm\n',
+        );
+        final RenderMarkdownFlowText box = _flowTexts(tester).single;
+        final String text = box.leafText;
+        final int keycap = text.indexOf('￼', 1);
+        final int from = text.indexOf('bbbb') + 1;
+        final int to = endOfFirstWordBelowCut(box);
+        expect(keycap, inExclusiveRange(from, to));
+        await _dragGlyphs(tester, box, from, to);
+        final String copied = await _copy(tester, focus);
+        expect(copied, _withAtoms(text.substring(from, to + 1), <String>['K']));
+        expect('K'.allMatches(copied), hasLength(1));
+      },
+    );
+
+    // Mutations: build the flow text without its selection container;
+    // `markdownTextLeafOf` without the paragraph-host interface.
+    testWidgets(
+      'the flow text registers through its own selection container, which '
+      'markdownTextLeafOf maps to it, and Select All copies its text once',
+      (WidgetTester tester) async {
+        _mockClipboard();
+        final FocusNode focus = FocusNode();
+        addTearDown(focus.dispose);
+        await _pumpSelection(
+          tester,
+          focus,
+          '${_img('left', 100, 40)}Some <kbd>K</kbd> words beside the float '
+          'and more words below it\n',
+        );
+        final RenderMarkdownFlowText box = _flowTexts(tester).single;
+        expect(markdownTextLeafOf(_registeredFor(tester, box)), same(box));
+        expect(
+          await _selectAllCopy(tester, focus),
+          _withAtoms(box.leafText, <String>['', 'K']),
+        );
+      },
+    );
+
+    // Mutation: bind the selection delegate to its paragraph through a
+    // GlobalKey.
+    testWidgets(
+      'a page of 50 flow-text and 50 rich paragraphs mounts no GlobalKey '
+      'for their selection',
+      (WidgetTester tester) async {
+        Future<int> globalKeysFor(int count) async {
+          final String source = <String>[
+            for (int i = 0; i < count; i++) ...<String>[
+              '${_img('left', 20, 20)}Flow $i beside a float.',
+              'Rich $i with a <kbd>k</kbd> key.',
+            ],
+          ].join('\n\n');
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: SelectionArea(
+                  child: SingleChildScrollView(
+                    child: MarkdownView(
+                      source,
+                      key: UniqueKey(),
+                      theme: _theme(),
+                      options: _github,
+                      selectable: false,
+                      scrollable: false,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(_flowTexts(tester), hasLength(count));
+          expect(
+            find.byType(MarkdownRichText),
+            findsAtLeastNWidgets(2 * count),
+          );
+          return WidgetsBinding.instance.buildOwner!.globalKeyCount;
+        }
+
+        final int one = await globalKeysFor(1);
+        expect(await globalKeysFor(50), one);
+      },
+    );
+
+    // Mutation: a fragment copies its layout range's text.
+    testWidgets(
+      'source copy of a flow text whose run holds a flank mark holds no bidi '
+      'control',
+      (WidgetTester tester) async {
+        _mockClipboard();
+        final FocusNode focus = FocusNode();
+        addTearDown(focus.dispose);
+        await _pumpSelection(
+          tester,
+          focus,
+          '${_img('left', 100, 40)}Hello مرحبا <kbd>x</kbd> שלום tail '
+          'words go on past the float\n',
+        );
+        final RenderMarkdownFlowText box = _flowTexts(tester).single;
+        expect(box.tables.hasInsertedUnits, isTrue);
+        final String copied = await _selectAllCopy(tester, focus);
+        expect(copied, _withAtoms(box.leafText, <String>['', 'x']));
+        final String pieces = <String>[
+          for (final Selectable s in _selectablesOf(tester, box))
+            s.getSelectedContent()?.plainText ?? '',
+        ].join();
+        expect(pieces, contains('Hello'));
+        for (final String text in <String>[copied, pieces]) {
+          expect(text, isNot(contains('‏')));
+          expect(text, isNot(contains('‎')));
+        }
+      },
+    );
+
+    // Mutation: the block delegate's rendered copy skips flow-text leaves.
+    testWidgets(
+      'rendered copy over a flow text with a float and a keycap copies the '
+      'rendered slice',
+      (WidgetTester tester) async {
+        _mockClipboard();
+        final FocusNode focus = FocusNode();
+        addTearDown(focus.dispose);
+        final String source =
+            '${_img('left', 100, 40)}aaaa <q>bbbb</q> <kbd>K</kbd> cccc '
+            'dddd eeee ffff gggg hhhh iiii\n';
+        await _pumpSelection(
+          tester,
+          focus,
+          source,
+          renderOptions: const MarkdownRenderOptions(
+            copyTextStyle: MarkdownTextStyle.rendered,
+          ),
+        );
+        final RenderMarkdownFlowText box = _flowTexts(tester).single;
+        final String text = box.leafText;
+        await _dragGlyphs(
+          tester,
+          box,
+          text.indexOf('aaaa') + 2,
+          text.indexOf('hhhh') + 3,
+        );
+        final String rendered = const MarkdownEngine()
+            .parse(source, options: _github)
+            .toPlainText(style: MarkdownTextStyle.rendered);
+        final String expected = rendered.substring(
+          rendered.indexOf('aaaa') + 2,
+          rendered.indexOf('hhhh') + 4,
+        );
+        expect(expected, contains('K'));
+        expect(await _copy(tester, focus), expected);
+      },
+    );
+
+    // Mutation: the flow text's selection reveals no edge.
+    testWidgets(
+      'a drag past the right edge of a flow text in a table cell\'s overflow '
+      'box scrolls the box',
+      (WidgetTester tester) async {
+        final FocusNode focus = FocusNode();
+        addTearDown(focus.dispose);
+        await _pumpSelection(
+          tester,
+          focus,
+          '| a |\n|---|\n| ${_img('left', 20, 20)}${'w' * 40} |\n',
+        );
+        final RenderMarkdownFlowText box = _flowTexts(tester).single;
+        final RenderHorizontalOverflowBox overflow = tester
+            .renderObject<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox).first,
+            );
+        expect(overflow.isOverflowing, isTrue);
+        expect(overflow.debugScrollOffset, 0);
+        final int from = box.leafText.indexOf('w');
+        final Rect start = _globalGlyph(box, from);
+        await _drag(
+          tester,
+          start.centerLeft + const Offset(1, 0),
+          Offset(500, start.center.dy),
+        );
+        expect(overflow.debugScrollOffset, greaterThan(0));
+      },
+    );
+
+    // Mutations: drop the flow text's selection paint; paint the selection
+    // rectangles of the first band only.
+    testWidgets(
+      'a drag across the band cut paints the selection colour under the '
+      'selected text in each band and none under the rest',
+      (WidgetTester tester) async {
+        const Color selection = Color(0xFF00C000);
+        final GlobalKey key = GlobalKey();
+        final FocusNode focus = FocusNode();
+        addTearDown(focus.dispose);
+        await _pumpSelection(
+          tester,
+          focus,
+          cutParagraph,
+          boundary: key,
+          selectionColor: selection,
+        );
+        final RenderMarkdownFlowText box = _flowTexts(tester).single;
+        expect(box.selectionColor, selection);
+        final String text = box.leafText;
+        final int cut = box.textLayout.bands[1].start;
+        final int from = text.indexOf('bbbb') + 1;
+        // A space in each band inside the selection, and the space after it.
+        final int besideSpace = text.indexOf(' ', from);
+        final int belowSpace = text.indexOf(' ', cut);
+        final int to = text.indexOf(' ', belowSpace + 1) - 1;
+        final int after = to + 1;
+        expect(text[after], ' ');
+        expect(besideSpace, lessThan(cut));
+        expect(
+          _globalGlyph(box, belowSpace).top,
+          greaterThan(_globalGlyph(box, besideSpace).bottom),
+        );
+        await _dragGlyphs(tester, box, from, to);
+        final Offset origin = tester.getTopLeft(find.byKey(key));
+        final Uint8List pixels = await _pixels(tester, key);
+        Color at(int offset) {
+          final Rect glyph = _globalGlyph(box, offset).shift(-origin);
+          expect(glyph.width, 16.0);
+          return _pixel(tester, pixels, key, glyph.center);
+        }
+
+        expect(at(besideSpace), selection);
+        expect(at(belowSpace), selection);
+        final Color page = _pixel(tester, pixels, key, const Offset(4, 990));
+        expect(page, isNot(selection));
+        expect(at(after), page);
+      },
+    );
+
+    // Mutation: a double click selects the collapsed position under the
+    // pointer in place of its word.
+    testWidgets('a double click on a word below the band cut selects it', (
+      WidgetTester tester,
+    ) async {
+      _mockClipboard();
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      await _pumpSelection(tester, focus, cutParagraph);
+      final RenderMarkdownFlowText box = _flowTexts(tester).single;
+      final String text = box.leafText;
+      final int cut = box.textLayout.bands[1].start;
+      final int word = text.indexOf(' ', cut) + 1;
+      final String expected = text.substring(word, text.indexOf(' ', word));
+      expect(expected, hasLength(4));
+      await _clicks(tester, _globalGlyph(box, word + 1).center, 2);
+      expect(await _copy(tester, focus), expected);
+    });
+
+    // Mutation: a triple click selects the collapsed position under the
+    // pointer in place of its paragraph.
+    testWidgets(
+      'a triple click below the band cut selects the whole paragraph, across '
+      'the run before the float',
+      (WidgetTester tester) async {
+        _mockClipboard();
+        final FocusNode focus = FocusNode();
+        addTearDown(focus.dispose);
+        await _pumpSelection(
+          tester,
+          focus,
+          'aaaa ${_img('left', 100, 40)}bbbb cccc dddd eeee ffff gggg hhhh '
+          'iiii jjjj kkkk llll mmmm nnnn oooo pppp\n',
+        );
+        final RenderMarkdownFlowText box = _flowTexts(tester).single;
+        expect(_selectablesOf(tester, box), hasLength(2));
+        final String text = box.leafText;
+        final int below = text.indexOf('nnnn');
+        expect(below, greaterThan(box.textLayout.bands[1].start));
+        await _clicks(tester, _globalGlyph(box, below + 1).center, 3);
+        expect(await _copy(tester, focus), _withAtoms(text, <String>['']));
+      },
+    );
+
+    // Mutation: Shift+Right leaves the selection's end where it is.
+    testWidgets('Shift+Right after a drag across the cut adds one character', (
+      WidgetTester tester,
+    ) async {
+      _mockClipboard();
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      await _pumpSelection(tester, focus, cutParagraph);
+      final RenderMarkdownFlowText box = _flowTexts(tester).single;
+      final String text = box.leafText;
+      final int from = text.indexOf('bbbb') + 1;
+      final int to = endOfFirstWordBelowCut(box);
+      await _dragGlyphs(tester, box, from, to);
+      expect(await _copy(tester, focus), text.substring(from, to + 1));
+      await _shift(tester, LogicalKeyboardKey.arrowRight);
+      expect(await _copy(tester, focus), text.substring(from, to + 2));
+    });
+
+    // Mutation: Shift+Down places the end at the next line's start in place
+    // of the selection end's x.
+    testWidgets(
+      'Shift+Down from the last line beside the float moves the end to the '
+      'first line below it at the same x',
+      (WidgetTester tester) async {
+        _mockClipboard();
+        final FocusNode focus = FocusNode();
+        addTearDown(focus.dispose);
+        // A 92 px float and its 20 px gap put the lines beside it on the
+        // same 16 px glyph grid as the lines below it.
+        await _pumpSelection(
+          tester,
+          focus,
+          cutParagraph.replaceFirst('width="100"', 'width="92"'),
+        );
+        final RenderMarkdownFlowText box = _flowTexts(tester).single;
+        final String text = box.leafText;
+        final int cut = box.textLayout.bands[1].start;
+        final int from = text.indexOf('bbbb') + 1;
+        final int to = text.lastIndexOf(' ', cut - 2) - 2;
+        final Rect end = _globalGlyph(box, to);
+        expect(end.top, greaterThan(_globalGlyph(box, from).bottom));
+        expect(_globalGlyph(box, cut).top, greaterThan(end.bottom));
+        await _dragGlyphs(tester, box, from, to);
+        expect(await _copy(tester, focus), text.substring(from, to + 1));
+        // The glyph below the cut whose left edge is the selection end's x.
+        final double lineTop = _globalGlyph(box, cut).top;
+        int below = cut;
+        while (_globalGlyph(box, below).left < end.right) {
+          below++;
+        }
+        expect(_globalGlyph(box, below).left, end.right);
+        expect(_globalGlyph(box, below).top, lineTop);
+        expect(below, greaterThan(cut));
+        await _shift(tester, LogicalKeyboardKey.arrowDown);
+        expect(await _copy(tester, focus), text.substring(from, below));
+      },
+    );
+
+    // Mutation: show the text cursor only where no selection registrar is.
+    testWidgets(
+      'the pointer over the flow text shows the text cursor in a selection '
+      'and the default cursor without one',
+      (WidgetTester tester) async {
+        // A mouse pointer reports device 1.
+        final TestGesture mouse = await tester.createGesture(
+          kind: PointerDeviceKind.mouse,
+        );
+        await mouse.addPointer(location: Offset.zero);
+        addTearDown(mouse.removePointer);
+        Future<MouseCursor> cursorOverText() async {
+          final RenderMarkdownFlowText box = _flowTexts(tester).single;
+          await mouse.moveTo(Offset.zero);
+          await tester.pump();
+          await mouse.moveTo(
+            _globalGlyph(box, box.leafText.indexOf('b')).center,
+          );
+          await tester.pump();
+          return RendererBinding.instance.mouseTracker.debugDeviceActiveCursor(
+            1,
+          )!;
+        }
+
+        final FocusNode focus = FocusNode();
+        addTearDown(focus.dispose);
+        await _pumpSelection(tester, focus, cutParagraph);
+        expect(await cursorOverText(), SystemMouseCursors.text);
+        await _pump(tester, cutParagraph, selectable: false);
+        expect(await cursorOverText(), SystemMouseCursors.basic);
+      },
+    );
   });
 }

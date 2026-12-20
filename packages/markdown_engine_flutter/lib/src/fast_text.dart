@@ -39,6 +39,7 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding, SchedulerPhase;
 import 'package:flutter/services.dart'
     show
+        CharacterBoundary,
         HardwareKeyboard,
         KeyDownEvent,
         KeyEvent,
@@ -47,6 +48,7 @@ import 'package:flutter/services.dart'
         LogicalKeyboardKey,
         MouseCursor,
         MouseTrackerAnnotation,
+        ParagraphBoundary,
         PointerEnterEventListener,
         PointerExitEventListener,
         SystemMouseCursors;
@@ -554,6 +556,10 @@ abstract interface class MarkdownTextLeaf {
 
 /// Returns the [MarkdownTextLeaf] that [selectable] reads its text from, or
 /// `null` for any other [Selectable].
+///
+/// A fast leaf registers its own selectable; a paragraph host
+/// ([MarkdownParagraphHost]) registers the state of its selection container,
+/// whose delegate serves the host.
 MarkdownTextLeaf? markdownTextLeafOf(Selectable selectable) {
   if (selectable is _MarkdownTextSelectable) {
     return selectable._box;
@@ -561,12 +567,75 @@ MarkdownTextLeaf? markdownTextLeafOf(Selectable selectable) {
   return _richDelegateOf(selectable)?._paragraph;
 }
 
-/// The delegate of the rich paragraph that registers [selectable], or `null`
-/// for any other [Selectable].
+/// A render object whose layout readiness, in every build mode, is its own
+/// layout flag as well as its attachment and size: [isLayoutClean] is what
+/// the release-safe readiness check ([isSelectableLayoutReady]) asks it.
+abstract interface class MarkdownLayoutReadiness {
+  /// Whether the render object is attached, sized and laid out since its
+  /// last change.
+  bool get isLayoutClean;
+}
+
+/// What a paragraph whose text selection is a delegate over several
+/// selectables gives that delegate: the rich paragraph and the flow text
+/// ([RenderMarkdownFlowText]) alike.
 ///
-/// A rich paragraph registers the state of its [SelectionContainer], whose
-/// delegate selects the paragraph's text and the selectables its inline
-/// widgets draw.
+/// The host's own text is selected by its selectable fragments, one per run
+/// of text between placeholders, each reporting its selection in the
+/// layout offsets of the host's whole text; each placeholder's inline
+/// widget registers its own selectables with the same delegate. The
+/// delegate reads the host's leaf text and placeholders in content offsets
+/// ([MarkdownTextLeaf]), converts through [tables], and finds positions
+/// through [getPositionForOffset], in the host's own coordinates.
+///
+/// The host is bound to the delegate it serves by the widget that builds
+/// it, so the delegate reads its host directly.
+abstract interface class MarkdownParagraphHost
+    implements MarkdownTextLeaf, MarkdownLayoutReadiness {
+  /// The host's text layout, through the text-layout seam.
+  MarkdownTextLayout get textLayout;
+
+  /// The host's run tables.
+  InlineRunTables get tables;
+
+  /// The host's direction.
+  TextDirection get textDirection;
+
+  /// The position, in layout offsets, nearest [offset] in the host's own
+  /// coordinates.
+  TextPosition getPositionForOffset(Offset offset);
+
+  /// Whether [selectable] is one of the host's own selectable fragments.
+  bool selectableBelongsToParagraph(Selectable selectable);
+
+  /// The first of the host's children, which draw its placeholders in text
+  /// order.
+  RenderBox? get firstChild;
+
+  /// The child after [child].
+  RenderBox? childAfter(RenderBox child);
+
+  /// Called at the end of each layout of the host.
+  VoidCallback? get onDidLayout;
+  set onDidLayout(VoidCallback? value);
+}
+
+/// The ranges [MarkdownTextLeaf.selectedRanges] reports for a paragraph host
+/// whose selection [registrar] holds: its delegate's `selectedBaseRange`, or
+/// none.
+List<(int, int)> _hostSelectedRanges(SelectionRegistrar? registrar) {
+  final (int, int)? range = registrar is _SafeRichTextSelectionContainerDelegate
+      ? registrar.selectedBaseRange()
+      : null;
+  return range == null ? const <(int, int)>[] : <(int, int)>[range];
+}
+
+/// The delegate of the paragraph host that registers [selectable], or
+/// `null` for any other [Selectable].
+///
+/// A paragraph host registers the state of its [SelectionContainer], whose
+/// delegate selects the host's text and the selectables its inline widgets
+/// draw.
 _SafeRichTextSelectionContainerDelegate? _richDelegateOf(
   Selectable selectable,
 ) {
@@ -601,10 +670,8 @@ bool _isRenderObjectClean(RenderObject ro) {
   if (ro.debugNeedsLayout) {
     return false;
   }
-  if (ro is _SafeRenderParagraph && !ro.isLayoutClean) {
-    return false;
-  }
-  if (ro is RenderMarkdownParagraph && !ro.isLayoutClean) {
+  if (ro case final MarkdownLayoutReadiness readiness
+      when !readiness.isLayoutClean) {
     return false;
   }
   return true;
@@ -660,7 +727,10 @@ bool isSelectableLayoutReady(Selectable selectable) {
 }
 
 final class _SafeRenderParagraph extends RenderParagraph
-    implements MarkdownTextLeaf, InlineRunHitSource, MarkdownLastBaselineBox {
+    implements
+        MarkdownParagraphHost,
+        InlineRunHitSource,
+        MarkdownLastBaselineBox {
   _SafeRenderParagraph(
     super.text, {
     super.textAlign,
@@ -684,6 +754,7 @@ final class _SafeRenderParagraph extends RenderParagraph
   });
 
   bool _needsLayoutFlag = true;
+  @override
   VoidCallback? onDidLayout;
   InlineSpan? _highlightBase;
 
@@ -711,6 +782,7 @@ final class _SafeRenderParagraph extends RenderParagraph
   List<PlaceholderDimensions>? _lastLaidOutPlaceholderDimensions;
 
   /// Per-paragraph shifted-run and inline-control tables.
+  @override
   InlineRunTables get tables => _tables;
   set tables(InlineRunTables value) {
     if (_tables == value) {
@@ -959,6 +1031,7 @@ final class _SafeRenderParagraph extends RenderParagraph
 
   /// Lazily created [RenderParagraphLayout] over this paragraph's unshifted
   /// (`σ`-routed) geometry.
+  @override
   RenderParagraphLayout get textLayout => _textLayout ??= RenderParagraphLayout(
     paragraph: this,
     rawBoxesForSelection: rawBoxesForSelection,
@@ -1153,6 +1226,7 @@ final class _SafeRenderParagraph extends RenderParagraph
   List<PlaceholderDimensions>? _lineBoxResolvedDims;
   List<int>? _lineBoxFinalSigma;
 
+  @override
   bool get isLayoutClean =>
       attached && hasSize && !_needsLayoutFlag && !debugNeedsLayout;
 
@@ -1399,13 +1473,7 @@ final class _SafeRenderParagraph extends RenderParagraph
   /// The selection the registrar delegate holds for this paragraph, read
   /// through its `selectedBaseRange`; empty with no such registrar.
   @override
-  List<(int, int)> selectedRanges() {
-    final SelectionRegistrar? active = registrar;
-    final (int, int)? range = active is _SafeRichTextSelectionContainerDelegate
-        ? active.selectedBaseRange()
-        : null;
-    return range == null ? const <(int, int)>[] : <(int, int)>[range];
-  }
+  List<(int, int)> selectedRanges() => _hostSelectedRanges(registrar);
 
   @override
   Rect? textRangeRect(int start, int end) {
@@ -2770,12 +2838,15 @@ void debugResetFlowTextInstances() {
 /// A text run that holds a floated image ([FloatSpan]): its lines are laid
 /// out in bands beside the floats ([RenderMarkdownFlowText]).
 ///
-/// Its children are the run's inline widgets and its floated images, in
-/// text order, built from the same span tree and [InlineRunTables] a
-/// [MarkdownRichText] would be given.
-final class MarkdownFlowText extends MultiChildRenderObjectWidget {
+/// Its leaf's children are the run's inline widgets and its floated images,
+/// in text order, built from the same span tree and [InlineRunTables] a
+/// [MarkdownRichText] would be given. When a selection registrar is
+/// present, the leaf is built under its own selection container, as a
+/// [MarkdownRichText] is, whose delegate selects the leaf's text and the
+/// selectables its inline widgets draw.
+final class MarkdownFlowText extends StatelessWidget {
   /// Creates the flow text of [span].
-  MarkdownFlowText({
+  const MarkdownFlowText({
     super.key,
     required this.span,
     required this.tables,
@@ -2791,7 +2862,7 @@ final class MarkdownFlowText extends MultiChildRenderObjectWidget {
     this.focusBorderColor = const Color(0xFF000000),
     this.focusBorderWidth = 0.0,
     this.focusBorderRadius = 4.0,
-  }) : super(children: WidgetSpan.extractFromInlineSpan(span, textScaler));
+  });
 
   /// The run's span tree; each floated image is a [FloatSpan].
   final InlineSpan span;
@@ -2837,23 +2908,80 @@ final class MarkdownFlowText extends MultiChildRenderObjectWidget {
   final double focusBorderRadius;
 
   @override
+  Widget build(BuildContext context) {
+    if (SelectionContainer.maybeOf(context) == null) {
+      return _MarkdownFlowTextLeaf(flow: this, selectionColor: selectionColor);
+    }
+    final DefaultSelectionStyle style = DefaultSelectionStyle.of(context);
+    final Color resolvedSelectionColor =
+        selectionColor ??
+        style.selectionColor ??
+        DefaultSelectionStyle.defaultColor;
+    return _SafeSelectableTextContainer(
+      buildHost: (_SafeRichTextSelectionContainerDelegate delegate) =>
+          _MarkdownFlowTextLeaf(
+            flow: this,
+            selectionColor: resolvedSelectionColor,
+            selectionHost: delegate,
+            mouseCursor: style.mouseCursor,
+          ),
+    );
+  }
+}
+
+/// The leaf of a [MarkdownFlowText]: its render object, and the run's
+/// inline widgets and floated images as its children.
+///
+/// Under a selection, [selectionHost] is the delegate of the flow text's
+/// own selection container, which the leaf's fragments register with and
+/// its element binds the delegate to.
+final class _MarkdownFlowTextLeaf extends MultiChildRenderObjectWidget
+    implements _ParagraphHostWidget {
+  _MarkdownFlowTextLeaf({
+    required this.flow,
+    required this.selectionColor,
+    this.selectionHost,
+    this.mouseCursor,
+  }) : super(
+         children: WidgetSpan.extractFromInlineSpan(flow.span, flow.textScaler),
+       );
+
+  /// The flow text the leaf draws.
+  final MarkdownFlowText flow;
+
+  /// The colour of the selection.
+  final Color? selectionColor;
+
+  @override
+  final _SafeRichTextSelectionContainerDelegate? selectionHost;
+
+  /// The mouse cursor over the text while it is selectable.
+  final MouseCursor? mouseCursor;
+
+  @override
+  _ParagraphHostElement createElement() => _ParagraphHostElement(this);
+
+  @override
   RenderMarkdownFlowText createRenderObject(BuildContext context) =>
       RenderMarkdownFlowText(
-        span: span,
-        tables: tables,
-        textDirection: textDirection,
-        textAlign: textAlign,
-        textScaler: textScaler,
-        locale: locale,
-        chrome: chrome,
-        floatGap: floatGap,
-        selectionColor: selectionColor,
-        focusedControlId: focusedControlId,
-        focusState: focusState,
-        focusBorderColor: focusBorderColor,
-        focusBorderWidth: focusBorderWidth,
-        focusBorderRadius: focusBorderRadius,
-      );
+          span: flow.span,
+          tables: flow.tables,
+          textDirection: flow.textDirection,
+          textAlign: flow.textAlign,
+          textScaler: flow.textScaler,
+          locale: flow.locale,
+          chrome: flow.chrome,
+          floatGap: flow.floatGap,
+          selectionColor: selectionColor,
+          focusedControlId: flow.focusedControlId,
+          focusState: flow.focusState,
+          focusBorderColor: flow.focusBorderColor,
+          focusBorderWidth: flow.focusBorderWidth,
+          focusBorderRadius: flow.focusBorderRadius,
+        )
+        ..selectionMouseCursor = mouseCursor
+        ..onDidLayout = selectionHost?._handleParagraphDidLayout
+        ..registrar = selectionHost;
 
   @override
   void updateRenderObject(
@@ -2861,20 +2989,23 @@ final class MarkdownFlowText extends MultiChildRenderObjectWidget {
     RenderMarkdownFlowText renderObject,
   ) {
     renderObject
-      ..tables = tables
-      ..span = span
-      ..textDirection = textDirection
-      ..textAlign = textAlign
-      ..textScaler = textScaler
-      ..locale = locale
-      ..chrome = chrome
-      ..floatGap = floatGap
+      ..tables = flow.tables
+      ..span = flow.span
+      ..textDirection = flow.textDirection
+      ..textAlign = flow.textAlign
+      ..textScaler = flow.textScaler
+      ..locale = flow.locale
+      ..chrome = flow.chrome
+      ..floatGap = flow.floatGap
       ..selectionColor = selectionColor
-      ..focusedControlId = focusedControlId
-      ..focusState = focusState
-      ..focusBorderColor = focusBorderColor
-      ..focusBorderWidth = focusBorderWidth
-      ..focusBorderRadius = focusBorderRadius;
+      ..focusedControlId = flow.focusedControlId
+      ..focusState = flow.focusState
+      ..focusBorderColor = flow.focusBorderColor
+      ..focusBorderWidth = flow.focusBorderWidth
+      ..focusBorderRadius = flow.focusBorderRadius
+      ..selectionMouseCursor = mouseCursor
+      ..onDidLayout = selectionHost?._handleParagraphDidLayout
+      ..registrar = selectionHost;
   }
 }
 
@@ -2900,12 +3031,21 @@ final class MarkdownFlowText extends MultiChildRenderObjectWidget {
 ///
 /// **Leaf.** Every offset the leaf contract takes or gives is a content
 /// offset, converted to the layout's offsets inside the leaf.
+///
+/// **Selection.** With a [registrar], the text is selected by one fragment
+/// per run of text between placeholders, inline widgets and floats alike,
+/// each over its range of the layout text with its boxes through the bands,
+/// so a run a band cut divides has boxes in both bands. Each placeholder's
+/// widget registers its own selectables with the same registrar, the
+/// delegate of the flow text's selection container, which this box serves
+/// as its paragraph host ([MarkdownParagraphHost]).
 final class RenderMarkdownFlowText extends RenderBox
     with
         ContainerRenderObjectMixin<RenderBox, TextParentData>,
         RenderInlineChildrenContainerDefaults
     implements
-        MarkdownTextLeaf,
+        MarkdownParagraphHost,
+        MouseTrackerAnnotation,
         MarkdownFillSource,
         MarkdownFlowBox,
         MarkdownLastBaselineBox,
@@ -2963,7 +3103,24 @@ final class RenderMarkdownFlowText extends RenderBox
   double _focusBorderRadius;
   InlineSemanticsNodes? _inlineSemanticsCache;
   ShiftedRunGeometry? _shiftedGeometry;
-  List<(int, int)> _debugSelection = const <(int, int)>[];
+  bool _needsLayoutFlag = true;
+
+  @override
+  VoidCallback? onDidLayout;
+
+  /// The registrar the text's fragments register with: the delegate of the
+  /// flow text's selection container, or `null` outside a selection.
+  SelectionRegistrar? _registrar;
+
+  /// The text's selectable fragments, while a [registrar] is set.
+  List<_FlowTextFragment>? _fragments;
+
+  /// The layout text [_fragments] split.
+  String? _fragmentText;
+
+  /// The mouse cursor over the text while it is selectable; the text
+  /// cursor when `null`.
+  MouseCursor? selectionMouseCursor;
 
   /// The layout offset of each placeholder of the span, in text order.
   List<int> _placeholderOffsets = const <int>[];
@@ -3010,6 +3167,7 @@ final class RenderMarkdownFlowText extends RenderBox
       _findParts = null;
       _span = value;
       _readPlaceholders();
+      _syncFragments();
       _textLayoutChanged();
       markNeedsLayout();
       onHighlightDropped?.call();
@@ -3024,12 +3182,97 @@ final class RenderMarkdownFlowText extends RenderBox
       return;
     }
     _readPlaceholders();
+    _syncFragments();
     _textLayoutChanged();
     markNeedsLayout();
     markNeedsSemanticsUpdate();
   }
 
+  /// The registrar the text's fragments register with.
+  SelectionRegistrar? get registrar => _registrar;
+  set registrar(SelectionRegistrar? value) {
+    if (identical(_registrar, value)) {
+      return;
+    }
+    _disposeFragments();
+    _registrar = value;
+    _syncFragments();
+  }
+
+  /// Registers one fragment per run of the layout text between two
+  /// placeholders, as [RenderParagraph] splits its text, unless the
+  /// fragments registered split the same text.
+  void _syncFragments() {
+    final SelectionRegistrar? registrar = _registrar;
+    if (registrar == null) {
+      return;
+    }
+    final String text = span.toPlainText(includeSemanticsLabels: false);
+    if (_fragments != null && _fragmentText == text) {
+      return;
+    }
+    _disposeFragments();
+    final String placeholder = String.fromCharCode(
+      PlaceholderSpan.placeholderCodeUnit,
+    );
+    final List<_FlowTextFragment> fragments = <_FlowTextFragment>[];
+    int start = 0;
+    while (start < text.length) {
+      int end = text.indexOf(placeholder, start);
+      if (end == -1) {
+        end = text.length;
+      }
+      if (end > start) {
+        fragments.add(_FlowTextFragment(this, text, start, end));
+      }
+      start = end + 1;
+    }
+    _fragments = fragments;
+    _fragmentText = text;
+    fragments.forEach(registrar.add);
+  }
+
+  void _disposeFragments() {
+    final List<_FlowTextFragment>? fragments = _fragments;
+    if (fragments == null) {
+      return;
+    }
+    final bool hadHandles = alwaysNeedsCompositing;
+    for (final _FlowTextFragment fragment in fragments) {
+      _registrar?.remove(fragment);
+      fragment.dispose();
+    }
+    _fragments = null;
+    _fragmentText = null;
+    if (hadHandles && attached) {
+      markNeedsCompositingBitsUpdate();
+    }
+  }
+
+  @override
+  bool selectableBelongsToParagraph(Selectable selectable) =>
+      _fragments?.contains(selectable) ?? false;
+
+  @override
+  bool get alwaysNeedsCompositing =>
+      _fragments?.any((_FlowTextFragment f) => f._hasHandleLinks) ?? false;
+
+  @override
+  MouseCursor get cursor => _registrar != null
+      ? (selectionMouseCursor ?? SystemMouseCursors.text)
+      : MouseCursor.defer;
+
+  @override
+  PointerEnterEventListener? get onEnter => null;
+
+  @override
+  PointerExitEventListener? get onExit => null;
+
+  @override
+  bool get validForMouseTracker => attached;
+
   /// The run's tables.
+  @override
   InlineRunTables get tables => _tables;
   set tables(InlineRunTables value) {
     if (_tables == value) {
@@ -3042,6 +3285,7 @@ final class RenderMarkdownFlowText extends RenderBox
   }
 
   /// The run's direction.
+  @override
   TextDirection get textDirection => _textDirection;
   set textDirection(TextDirection value) {
     if (_textDirection == value) {
@@ -3192,7 +3436,19 @@ final class RenderMarkdownFlowText extends RenderBox
   }
 
   /// The text layout, in the coordinates of the content box.
+  @override
   BandedTextLayout get textLayout => _layout;
+
+  @override
+  bool get isLayoutClean =>
+      attached && hasSize && !_needsLayoutFlag && !debugNeedsLayout;
+
+  @override
+  void markNeedsLayout() {
+    _needsLayoutFlag = true;
+    _fragments?.forEach((_FlowTextFragment f) => f.didChangeParagraphLayout());
+    super.markNeedsLayout();
+  }
 
   // Chrome geometry.
 
@@ -3319,6 +3575,9 @@ final class RenderMarkdownFlowText extends RenderBox
         ),
     ]);
     size = _sizeFor(constraints, _layout.size);
+    _needsLayoutFlag = false;
+    _fragments?.forEach((_FlowTextFragment f) => f.didLayout());
+    onDidLayout?.call();
   }
 
   @override
@@ -3702,19 +3961,10 @@ final class RenderMarkdownFlowText extends RenderBox
     return highlight == null ? null : _findRegion(highlight);
   }
 
-  /// The leaf's selection, in content offsets. A selection over the flow
-  /// text is registered by the selection layer; until it is, this is the
-  /// [debugSelectedRanges] a test sets.
+  /// The selection the registrar delegate holds for the text, read through
+  /// its `selectedBaseRange`; empty with no such registrar.
   @override
-  List<(int, int)> selectedRanges() => _debugSelection;
-
-  /// Sets the ranges [selectedRanges] reports, in content offsets, and
-  /// repaints.
-  @visibleForTesting
-  set debugSelectedRanges(List<(int, int)> ranges) {
-    _debugSelection = ranges;
-    markNeedsPaint();
-  }
+  List<(int, int)> selectedRanges() => _hostSelectedRanges(_registrar);
 
   @override
   Rect? textRangeRect(int start, int end) {
@@ -3731,6 +3981,121 @@ final class RenderMarkdownFlowText extends RenderBox
   @override
   Color? fillBehind(RenderObject child) =>
       identical(child, this) ? _chrome.backgroundColor : null;
+
+  // Selection geometry, in the box's coordinates and layout offsets.
+
+  @override
+  TextPosition getPositionForOffset(Offset offset) => _layout.positionForOffset(
+    unshift(offset - _contentOrigin, _resolveShiftedGeometry()),
+  );
+
+  /// The rectangles of the text `[start, end)`.
+  List<Rect> _rangeRects(
+    int start,
+    int end, {
+    ui.BoxHeightStyle boxHeightStyle = ui.BoxHeightStyle.tight,
+  }) {
+    final Offset origin = _contentOrigin;
+    return <Rect>[
+      for (final ui.TextBox box in _boxes(
+        start,
+        end,
+        boxHeightStyle: boxHeightStyle,
+      ))
+        box.toRect().shift(origin),
+    ];
+  }
+
+  /// The top of the caret at [position], moved with its shifted run.
+  Offset _caretTopAt(TextPosition position) =>
+      _layout.caretOffset(position) +
+      _contentOrigin +
+      Offset(0.0, shiftedCaretDy(_tables.shiftedRuns, position, _textScaler));
+
+  /// The height of the caret at [position].
+  double _caretHeightAt(TextPosition position) => _layout.caretHeight(position);
+
+  /// The band whose painter holds the caret at [position].
+  TextBand? _bandHolding(TextPosition position) {
+    final List<TextBand> bands = _layout.bands;
+    for (int i = 0; i < bands.length; i++) {
+      final TextBand band = bands[i];
+      if (position.offset < band.end ||
+          (position.offset == band.end &&
+              (position.affinity == TextAffinity.upstream ||
+                  i == bands.length - 1))) {
+        return band;
+      }
+    }
+    return bands.isEmpty ? null : bands.last;
+  }
+
+  /// [query] of the painter of the band that holds [position], in layout
+  /// offsets: a word boundary or a line boundary.
+  TextRange _bandRangeAt(
+    TextPosition position,
+    TextRange Function(TextPainter painter, TextPosition at) query,
+  ) {
+    final TextBand? band = _bandHolding(position);
+    if (band == null) {
+      return TextRange.collapsed(position.offset);
+    }
+    final int at = position.offset.clamp(band.start, band.end);
+    final TextRange range = query(
+      band.painter,
+      TextPosition(
+        offset: band.painterOffsetOf(at),
+        affinity: position.affinity,
+      ),
+    );
+    final int mark = band.mark.length;
+    return TextRange(
+      start: band.layoutOffsetOf(math.max(range.start, mark)),
+      end: band.layoutOffsetOf(math.max(range.end, mark)),
+    );
+  }
+
+  /// The word at [position], in layout offsets.
+  TextRange _wordBoundaryAt(TextPosition position) => _bandRangeAt(
+    position,
+    (TextPainter painter, TextPosition at) => painter.getWordBoundary(at),
+  );
+
+  /// The line at [position], in layout offsets.
+  TextRange _lineBoundaryAt(TextPosition position) {
+    final TextBand? band = _bandHolding(position);
+    final TextRange line = _bandRangeAt(
+      position,
+      (TextPainter painter, TextPosition at) => painter.getLineBoundary(at),
+    );
+    if (band == null) {
+      return line;
+    }
+    return TextRange(
+      start: line.start.clamp(band.start, band.end),
+      end: line.end.clamp(band.start, band.end),
+    );
+  }
+
+  /// Paints each fragment's selection under the text.
+  void _paintSelection(Canvas canvas, Offset offset) {
+    final Color? color = _selectionColor;
+    final List<_FlowTextFragment>? fragments = _fragments;
+    if (color == null || fragments == null) {
+      return;
+    }
+    Paint? paint;
+    for (final _FlowTextFragment fragment in fragments) {
+      final (int, int)? range = fragment._selectedRange;
+      if (range == null) {
+        continue;
+      }
+      paint ??= Paint()..color = color;
+      for (final Rect rect in _rangeRects(range.$1, range.$2)) {
+        canvas.drawRect(rect.shift(offset), paint);
+      }
+    }
+  }
 
   // Hit testing.
 
@@ -3935,6 +4300,7 @@ final class RenderMarkdownFlowText extends RenderBox
     // Floats are drawn before the lines beside them, as a browser draws
     // floats before inline content.
     _paintChildren(context, offset, floats: true);
+    _paintSelection(context.canvas, offset);
     _paintText(context.canvas, offset + _contentOrigin);
     _paintChildren(context, offset, floats: false);
     _paintFocusedControlRing(context.canvas, offset + _contentOrigin);
@@ -3950,6 +4316,9 @@ final class RenderMarkdownFlowText extends RenderBox
         Paint()..color = ruleColor,
       );
     }
+    _fragments?.forEach(
+      (_FlowTextFragment f) => f._pushLeaderLayers(context, offset),
+    );
   }
 
   void _paintChildren(
@@ -4083,6 +4452,9 @@ final class RenderMarkdownFlowText extends RenderBox
 
   @override
   void dispose() {
+    _disposeFragments();
+    _registrar = null;
+    onDidLayout = null;
     _focusedControlId?.removeListener(_handleFocusedControlChanged);
     _focusedControlId = null;
     _focusState = null;
@@ -4098,6 +4470,621 @@ final class RenderMarkdownFlowText extends RenderBox
 /// A clip extent past any painted text, for a band clip that cuts one edge
 /// only.
 const double _flowClipExtent = 1e9;
+
+/// One selectable run of a flow text's text: the code units between two of
+/// its placeholders, inline widgets and floats alike, as [RenderParagraph]
+/// splits its text.
+///
+/// Its selection is a pair of positions in the layout offsets of the flow
+/// text's whole text, as a fragment of a [RenderParagraph] reports, and its
+/// geometry comes through the flow text's bands, so a run a band cut
+/// divides has boxes in both bands. Its copy is content text: the selected
+/// layout slice with every code unit the engine inserted left out.
+final class _FlowTextFragment extends ChangeNotifier
+    with Selectable
+    implements MarkdownLayoutAwareSelectable {
+  _FlowTextFragment(this._flow, this._text, this.start, this.end);
+
+  final RenderMarkdownFlowText _flow;
+
+  /// The flow text's whole layout text.
+  final String _text;
+
+  /// The layout offset where the run starts.
+  final int start;
+
+  /// The layout offset where the run ends.
+  final int end;
+
+  TextPosition? _selectionStart;
+  TextPosition? _selectionEnd;
+  SelectionGeometry _geometry = const SelectionGeometry(
+    status: SelectionStatus.none,
+    hasContent: true,
+  );
+  LayerLink? _startHandle;
+  LayerLink? _endHandle;
+  List<Rect>? _cachedBoxes;
+  Rect? _cachedRect;
+  bool _notifyScheduled = false;
+  bool _disposed = false;
+
+  @override
+  bool get isLayoutReady => _flow.isLayoutClean;
+
+  @override
+  SelectionGeometry get value => _geometry;
+
+  @override
+  int get contentLength => end - start;
+
+  @override
+  Size get size => _rect.size;
+
+  @override
+  Matrix4 getTransformTo(RenderObject? ancestor) =>
+      _flow.getTransformTo(ancestor);
+
+  @override
+  List<Rect> get boundingBoxes => _cachedBoxes ??= _computeBoxes();
+
+  List<Rect> _computeBoxes() {
+    final List<Rect> boxes = _flow._rangeRects(
+      start,
+      end,
+      boxHeightStyle: ui.BoxHeightStyle.max,
+    );
+    if (boxes.isNotEmpty) {
+      return boxes;
+    }
+    final TextPosition at = TextPosition(offset: start);
+    final Offset top = _flow._caretTopAt(at);
+    return <Rect>[Rect.fromLTWH(top.dx, top.dy, 0.0, _flow._caretHeightAt(at))];
+  }
+
+  /// The union of the run's boxes.
+  Rect get _rect {
+    final Rect? cached = _cachedRect;
+    if (cached != null) {
+      return cached;
+    }
+    final List<Rect> boxes = boundingBoxes;
+    Rect rect = boxes.first;
+    for (int i = 1; i < boxes.length; i++) {
+      rect = rect.expandToInclude(boxes[i]);
+    }
+    return _cachedRect = rect;
+  }
+
+  /// Drops the geometry cached for the flow text's last layout.
+  void didChangeParagraphLayout() {
+    _cachedBoxes = null;
+    _cachedRect = null;
+  }
+
+  /// Recomputes the selection's geometry after a layout of the flow text.
+  void didLayout() {
+    didChangeParagraphLayout();
+    if (_selectionStart != null && _selectionEnd != null) {
+      _updateGeometry();
+    }
+  }
+
+  /// The selected layout range, ordered, or `null` when nothing in the run
+  /// is selected.
+  (int, int)? get _selectedRange {
+    final TextPosition? a = _selectionStart;
+    final TextPosition? b = _selectionEnd;
+    if (a == null || b == null || a.offset == b.offset) {
+      return null;
+    }
+    return (math.min(a.offset, b.offset), math.max(a.offset, b.offset));
+  }
+
+  bool get _hasHandleLinks => _startHandle != null || _endHandle != null;
+
+  @override
+  SelectedContentRange? getSelection() {
+    final TextPosition? a = _selectionStart;
+    final TextPosition? b = _selectionEnd;
+    if (a == null || b == null) {
+      return null;
+    }
+    return SelectedContentRange(startOffset: a.offset, endOffset: b.offset);
+  }
+
+  /// The selected content text: the layout slice with the inserted code
+  /// units inside it left out.
+  @override
+  SelectedContent? getSelectedContent() {
+    final TextPosition? a = _selectionStart;
+    final TextPosition? b = _selectionEnd;
+    if (a == null || b == null) {
+      return null;
+    }
+    final int lo = math.min(a.offset, b.offset).clamp(start, end);
+    final int hi = math.max(a.offset, b.offset).clamp(start, end);
+    return SelectedContent(
+      plainText: _contentSliceOf(_flow._tables, _text, lo, hi),
+    );
+  }
+
+  @override
+  void pushHandleLayers(LayerLink? startHandle, LayerLink? endHandle) {
+    if (identical(_startHandle, startHandle) &&
+        identical(_endHandle, endHandle)) {
+      return;
+    }
+    final bool hadLinks = _hasHandleLinks;
+    _startHandle = startHandle;
+    _endHandle = endHandle;
+    if (!_flow.attached) {
+      return;
+    }
+    if (hadLinks != _hasHandleLinks) {
+      _flow.markNeedsCompositingBitsUpdate();
+    }
+    _flow.markNeedsPaint();
+  }
+
+  /// Pushes the leader layers the selection handles follow, for each edge
+  /// inside the visible band of any horizontal overflow box around the flow
+  /// text.
+  void _pushLeaderLayers(PaintingContext context, Offset offset) {
+    if (_selectionStart == null || _selectionEnd == null) {
+      return;
+    }
+    for (final (LayerLink? link, SelectionPoint? point)
+        in <(LayerLink?, SelectionPoint?)>[
+          (_startHandle, _geometry.startSelectionPoint),
+          (_endHandle, _geometry.endSelectionPoint),
+        ]) {
+      if (link != null &&
+          point != null &&
+          isSelectionPointInHorizontalBand(_flow, point)) {
+        context.pushLayer(
+          LeaderLayer(link: link, offset: offset + point.localPosition),
+          _paintNothing,
+          Offset.zero,
+        );
+      }
+    }
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _startHandle = null;
+    _endHandle = null;
+    super.dispose();
+  }
+
+  void _notify() {
+    if (_disposed) {
+      return;
+    }
+    if (SchedulerBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      if (_notifyScheduled) {
+        return;
+      }
+      _notifyScheduled = true;
+      SchedulerBinding.instance.addPostFrameCallback((Duration _) {
+        _notifyScheduled = false;
+        if (!_disposed) {
+          notifyListeners();
+        }
+      });
+      return;
+    }
+    notifyListeners();
+  }
+
+  void _updateGeometry() {
+    final SelectionGeometry next = _computeGeometry();
+    if (next == _geometry) {
+      return;
+    }
+    _geometry = next;
+    _notify();
+  }
+
+  SelectionGeometry _computeGeometry() {
+    final TextPosition? a = _selectionStart;
+    final TextPosition? b = _selectionEnd;
+    if (a == null || b == null) {
+      return const SelectionGeometry(
+        status: SelectionStatus.none,
+        hasContent: true,
+      );
+    }
+    final bool collapsed = a.offset == b.offset;
+    final bool reversed = a.offset > b.offset;
+    final double startHeight = _flow._caretHeightAt(a);
+    final double endHeight = collapsed ? startHeight : _flow._caretHeightAt(b);
+    final Offset startPoint = _flow._caretTopAt(a) + Offset(0.0, startHeight);
+    final Offset endPoint = collapsed
+        ? startPoint
+        : _flow._caretTopAt(b) + Offset(0.0, endHeight);
+    final bool flip = reversed != (_flow.textDirection == TextDirection.rtl);
+    final (
+      TextSelectionHandleType startType,
+      TextSelectionHandleType endType,
+    ) = switch ((collapsed, flip)) {
+      (true, _) => (
+        TextSelectionHandleType.collapsed,
+        TextSelectionHandleType.collapsed,
+      ),
+      (false, true) => (
+        TextSelectionHandleType.right,
+        TextSelectionHandleType.left,
+      ),
+      (false, false) => (
+        TextSelectionHandleType.left,
+        TextSelectionHandleType.right,
+      ),
+    };
+    return SelectionGeometry(
+      startSelectionPoint: SelectionPoint(
+        localPosition: startPoint,
+        lineHeight: startHeight,
+        handleType: startType,
+      ),
+      endSelectionPoint: SelectionPoint(
+        localPosition: endPoint,
+        lineHeight: endHeight,
+        handleType: endType,
+      ),
+      selectionRects: collapsed
+          ? const <Rect>[]
+          : _flow._rangeRects(
+              math.min(a.offset, b.offset),
+              math.max(a.offset, b.offset),
+            ),
+      status: collapsed
+          ? SelectionStatus.collapsed
+          : SelectionStatus.uncollapsed,
+      hasContent: true,
+    );
+  }
+
+  @override
+  SelectionResult dispatchSelectionEvent(SelectionEvent event) {
+    final TextPosition? oldStart = _selectionStart;
+    final TextPosition? oldEnd = _selectionEnd;
+    final SelectionResult result;
+    switch (event.type) {
+      case SelectionEventType.clear:
+        _selectionStart = null;
+        _selectionEnd = null;
+        result = SelectionResult.none;
+      case SelectionEventType.selectAll:
+        result = _selectAll();
+      case SelectionEventType.startEdgeUpdate:
+      case SelectionEventType.endEdgeUpdate:
+        result = _flow.hasSize
+            ? _updateEdge(event as SelectionEdgeUpdateEvent)
+            : SelectionResult.none;
+      case SelectionEventType.selectWord:
+        result = _flow.hasSize
+            ? _selectWord((event as SelectWordSelectionEvent).globalPosition)
+            : SelectionResult.none;
+      case SelectionEventType.selectParagraph:
+        final SelectParagraphSelectionEvent paragraph =
+            event as SelectParagraphSelectionEvent;
+        if (paragraph.absorb) {
+          _selectAll();
+          result = SelectionResult.next;
+        } else {
+          result = _flow.hasSize
+              ? _selectParagraph(paragraph.globalPosition)
+              : SelectionResult.none;
+        }
+      case SelectionEventType.granularlyExtendSelection:
+        result = _extendGranularly(event as GranularlyExtendSelectionEvent);
+      case SelectionEventType.directionallyExtendSelection:
+        result = _extendDirectionally(
+          event as DirectionallyExtendSelectionEvent,
+        );
+    }
+    if (oldStart != _selectionStart || oldEnd != _selectionEnd) {
+      _flow.markNeedsPaint();
+      _updateGeometry();
+    }
+    return result;
+  }
+
+  SelectionResult _selectAll() {
+    _selectionStart = TextPosition(offset: start);
+    _selectionEnd = TextPosition(offset: end, affinity: TextAffinity.upstream);
+    return SelectionResult.none;
+  }
+
+  /// [position] held inside the run; the run's end is upstream.
+  TextPosition _clamp(TextPosition position) {
+    if (position.offset > end ||
+        (position.offset == end &&
+            position.affinity == TextAffinity.downstream)) {
+      return TextPosition(offset: end, affinity: TextAffinity.upstream);
+    }
+    if (position.offset < start) {
+      return TextPosition(offset: start);
+    }
+    return position;
+  }
+
+  /// [offset] as a position held inside the run.
+  TextPosition _at(int offset) => _clamp(
+    TextPosition(
+      offset: offset,
+      affinity: offset >= end ? TextAffinity.upstream : TextAffinity.downstream,
+    ),
+  );
+
+  void _setEdge(TextPosition? position, {required bool isEnd}) {
+    if (isEnd) {
+      _selectionEnd = position;
+    } else {
+      _selectionStart = position;
+    }
+  }
+
+  /// [globalPosition] in the flow text's coordinates, or `null` when the
+  /// flow text's transform has no inverse.
+  Offset? _toLocal(Offset globalPosition) {
+    final Matrix4? toLocal = Matrix4.tryInvert(_flow.getTransformTo(null));
+    return toLocal == null
+        ? null
+        : MatrixUtils.transformPoint(toLocal, globalPosition);
+  }
+
+  SelectionResult _updateEdge(SelectionEdgeUpdateEvent event) {
+    final bool isEnd = event.type == SelectionEventType.endEdgeUpdate;
+    _setEdge(null, isEnd: isEnd);
+    final Offset? local = _toLocal(event.globalPosition);
+    if (local == null) {
+      return SelectionResult.none;
+    }
+    final Rect rect = _rect;
+    if (rect.isEmpty) {
+      final SelectionResult result = SelectionUtils.getResultBasedOnRect(
+        rect,
+        local,
+      );
+      _setEdge(
+        result == SelectionResult.next ? _at(end) : _at(start),
+        isEnd: isEnd,
+      );
+      return result;
+    }
+    final TextPosition position = _clamp(
+      _flow.getPositionForOffset(
+        SelectionUtils.adjustDragOffset(
+          rect,
+          local,
+          direction: _flow.textDirection,
+        ),
+      ),
+    );
+    final TextPosition? other = isEnd ? _selectionStart : _selectionEnd;
+    final TextPosition target = switch (event.granularity) {
+      TextGranularity.word when rect.contains(local) => _wordEdge(
+        position,
+        other,
+      ),
+      TextGranularity.paragraph =>
+        other != null && position.offset < other.offset ? _at(start) : _at(end),
+      _ => position,
+    };
+    _setEdge(target, isEnd: isEnd);
+    if (target.offset == end) {
+      return SelectionResult.next;
+    }
+    if (target.offset == start) {
+      return SelectionResult.previous;
+    }
+    return SelectionUtils.getResultBasedOnRect(rect, local);
+  }
+
+  /// The edge of the word at [position] a word-wise drag moves to: away
+  /// from [other], the selection's other edge, or the nearer edge.
+  TextPosition _wordEdge(TextPosition position, TextPosition? other) {
+    final TextRange word = _flow._wordBoundaryAt(position);
+    final int wordStart = word.start.clamp(start, end);
+    final int wordEnd = word.end.clamp(start, end);
+    final int at = position.offset;
+    if (other != null && at < other.offset) {
+      return _at(wordStart);
+    }
+    if (other != null && at > other.offset) {
+      return _at(wordEnd);
+    }
+    return _at(at - wordStart <= wordEnd - at ? wordStart : wordEnd);
+  }
+
+  /// Whether [position] lies inside the selection.
+  bool _holds(TextPosition position) {
+    final (int, int)? range = _selectedRange;
+    return range != null &&
+        position.offset >= range.$1 &&
+        position.offset <= range.$2;
+  }
+
+  /// Selects `[from, to)` held inside the run, or answers where the
+  /// boundary lies when it is wholly before or after the run.
+  SelectionResult _selectBoundary(int from, int to) {
+    if (from < start && to <= start) {
+      return SelectionResult.previous;
+    }
+    if (from >= end && to > end) {
+      return SelectionResult.next;
+    }
+    _selectionStart = _at(math.max(from, start));
+    _selectionEnd = _at(math.min(to, end));
+    return to > end ? SelectionResult.next : SelectionResult.end;
+  }
+
+  SelectionResult _selectWord(Offset globalPosition) {
+    final Offset? local = _toLocal(globalPosition);
+    if (local == null) {
+      return SelectionResult.none;
+    }
+    final TextPosition position = _flow.getPositionForOffset(local);
+    if (_holds(position)) {
+      return SelectionResult.end;
+    }
+    final TextRange word = _flow._wordBoundaryAt(position);
+    if (position.offset > word.end) {
+      return _selectBoundary(position.offset, position.offset);
+    }
+    final SelectionResult result = _selectBoundary(word.start, word.end);
+    return result == SelectionResult.next && word.start < end
+        ? SelectionResult.end
+        : result;
+  }
+
+  SelectionResult _selectParagraph(Offset globalPosition) {
+    final Offset? local = _toLocal(globalPosition);
+    if (local == null) {
+      return SelectionResult.none;
+    }
+    final TextPosition position = _flow.getPositionForOffset(local);
+    final ParagraphBoundary boundary = ParagraphBoundary(_text);
+    final int at = position.offset;
+    final int from =
+        boundary.getLeadingTextBoundaryAt(
+          at == _text.length || position.affinity == TextAffinity.upstream
+              ? at - 1
+              : at,
+        ) ??
+        0;
+    final int to = boundary.getTrailingTextBoundaryAt(at) ?? _text.length;
+    return at > to ? _selectBoundary(at, at) : _selectBoundary(from, to);
+  }
+
+  SelectionResult _extendGranularly(GranularlyExtendSelectionEvent event) {
+    final bool forward = event.forward;
+    _selectionEnd ??= forward ? _at(start) : _at(end);
+    _selectionStart ??= _selectionEnd;
+    final TextPosition edge = event.isEnd ? _selectionEnd! : _selectionStart!;
+    final int at = edge.offset;
+    if (forward && at >= end) {
+      return SelectionResult.next;
+    }
+    if (!forward && at <= start) {
+      return SelectionResult.previous;
+    }
+    SelectionResult result = SelectionResult.end;
+    final int next;
+    switch (event.granularity) {
+      case TextGranularity.character:
+        final CharacterBoundary characters = CharacterBoundary(_text);
+        next = forward
+            ? characters.getTrailingTextBoundaryAt(at) ?? end
+            : characters.getLeadingTextBoundaryAt(at - 1) ?? start;
+      case TextGranularity.word:
+        if (forward) {
+          final TextRange word = _flow._wordBoundaryAt(
+            TextPosition(offset: at),
+          );
+          next = word.end > at ? word.end : at + 1;
+        } else {
+          final TextRange word = _flow._wordBoundaryAt(
+            TextPosition(offset: at - 1),
+          );
+          next = word.start < at ? word.start : at - 1;
+        }
+      case TextGranularity.paragraph:
+        final ParagraphBoundary paragraphs = ParagraphBoundary(_text);
+        next = forward
+            ? paragraphs.getTrailingTextBoundaryAt(at) ?? end
+            : paragraphs.getLeadingTextBoundaryAt(at - 1) ?? start;
+      case TextGranularity.line:
+        final TextRange line = _flow._lineBoundaryAt(edge);
+        next = forward ? line.end : line.start;
+      case TextGranularity.document:
+        next = forward ? end : start;
+        result = forward ? SelectionResult.next : SelectionResult.previous;
+    }
+    _setEdge(_at(next), isEnd: event.isEnd);
+    return result;
+  }
+
+  SelectionResult _extendDirectionally(
+    DirectionallyExtendSelectionEvent event,
+  ) {
+    final bool towardEnd = switch (event.direction) {
+      SelectionExtendDirection.nextLine ||
+      SelectionExtendDirection.forward => true,
+      SelectionExtendDirection.previousLine ||
+      SelectionExtendDirection.backward => false,
+    };
+    final Offset? local = _toLocal(Offset(event.dx, 0.0));
+    if (local == null) {
+      return towardEnd ? SelectionResult.next : SelectionResult.previous;
+    }
+    _selectionEnd ??= towardEnd ? _at(start) : _at(end);
+    _selectionStart ??= _selectionEnd;
+    final TextPosition edge = event.isEnd ? _selectionEnd! : _selectionStart!;
+    final TextPosition next;
+    final SelectionResult result;
+    switch (event.direction) {
+      case SelectionExtendDirection.previousLine:
+      case SelectionExtendDirection.nextLine:
+        (next, result) = _moveVertically(edge, local.dx, below: towardEnd);
+      case SelectionExtendDirection.forward:
+      case SelectionExtendDirection.backward:
+        final double middle =
+            _flow._caretTopAt(edge).dy + _flow._caretHeightAt(edge) / 2;
+        next = _clamp(_flow.getPositionForOffset(Offset(local.dx, middle)));
+        result = SelectionResult.end;
+    }
+    _setEdge(next, isEnd: event.isEnd);
+    return result;
+  }
+
+  /// The position on the line above or [below] the line of [position], at
+  /// [x] in the flow text's coordinates, and where it leaves the selection.
+  (TextPosition, SelectionResult) _moveVertically(
+    TextPosition position,
+    double x, {
+    required bool below,
+  }) {
+    final List<ui.LineMetrics> lines = _flow._layout.lineMetrics;
+    if (lines.isEmpty) {
+      return (
+        below ? _at(end) : _at(start),
+        below ? SelectionResult.next : SelectionResult.previous,
+      );
+    }
+    final double originY = _flow._contentOrigin.dy;
+    final double caretY = _flow._caretTopAt(position).dy - originY;
+    int current = lines.length - 1;
+    for (int i = 0; i < lines.length; i++) {
+      if (lines[i].baseline > caretY) {
+        current = i;
+        break;
+      }
+    }
+    final TextPosition next;
+    if (below && current == lines.length - 1) {
+      next = _at(end);
+    } else if (!below && current == 0) {
+      next = _at(start);
+    } else {
+      final ui.LineMetrics line = lines[below ? current + 1 : current - 1];
+      next = _clamp(
+        _flow.getPositionForOffset(Offset(x, line.baseline + originY)),
+      );
+    }
+    final SelectionResult result = next.offset == start
+        ? SelectionResult.previous
+        : next.offset == end
+        ? SelectionResult.next
+        : SelectionResult.end;
+    return (next, result);
+  }
+}
 
 /// A [PaintingContext] that forwards everything to [_inner] and hands out
 /// its canvas wrapped by [_wrap].
@@ -5058,10 +6045,10 @@ bool debugHasStrongDirInRange(
   TextDirection targetDir,
 ) => hasStrongDirInRange(plainText, start, end, targetDir);
 
-final class _SafeRichText extends RichText {
+final class _SafeRichText extends RichText implements _ParagraphHostWidget {
   _SafeRichText({
-    super.key,
     required InlineSpan text,
+    this.selectionHost,
     super.textAlign = TextAlign.start,
     super.textDirection,
     super.softWrap = true,
@@ -5083,6 +6070,9 @@ final class _SafeRichText extends RichText {
     this.focusBorderRadius = 4.0,
     this.onDidLayout,
   }) : super(text: _wrapMixedAlignmentWidgetSpans(text));
+
+  @override
+  final _SafeRichTextSelectionContainerDelegate? selectionHost;
 
   final VoidCallback? onDidLayout;
 
@@ -5107,6 +6097,9 @@ final class _SafeRichText extends RichText {
 
   /// Corner radius of the inline control focus ring.
   final double focusBorderRadius;
+
+  @override
+  _ParagraphHostElement createElement() => _ParagraphHostElement(this);
 
   @override
   _SafeRenderParagraph createRenderObject(BuildContext context) {
@@ -5372,25 +6365,31 @@ final class MarkdownRichText extends Text {
             DefaultSelectionStyle.of(context).mouseCursor ??
             SystemMouseCursors.text,
         child: _SafeSelectableTextContainer(
-          textAlign: resolvedTextAlign,
-          textDirection: textDirection,
-          locale: locale,
-          softWrap: resolvedSoftWrap,
-          overflow: resolvedOverflow,
-          textScaler: resolvedTextScaler,
-          maxLines: resolvedMaxLines,
-          strutStyle: effectiveStrutStyle,
-          textWidthBasis: resolvedTextWidthBasis,
-          textHeightBehavior: resolvedTextHeightBehavior,
-          selectionColor: resolvedSelectionColor,
-          codeTabStops: codeTabStops,
-          tables: _tables,
-          focusedControlId: _focusedControlId,
-          focusState: _focusState,
-          focusBorderColor: _focusBorderColor,
-          focusBorderWidth: _focusBorderWidth,
-          focusBorderRadius: _focusBorderRadius,
-          text: effectiveTextSpan,
+          buildHost: (_SafeRichTextSelectionContainerDelegate delegate) =>
+              _SafeRichText(
+                selectionHost: delegate,
+                selectionRegistrar: delegate,
+                onDidLayout: delegate._handleParagraphDidLayout,
+                textAlign: resolvedTextAlign,
+                textDirection: textDirection,
+                locale: locale,
+                softWrap: resolvedSoftWrap,
+                overflow: resolvedOverflow,
+                textScaler: resolvedTextScaler,
+                maxLines: resolvedMaxLines,
+                strutStyle: effectiveStrutStyle,
+                textWidthBasis: resolvedTextWidthBasis,
+                textHeightBehavior: resolvedTextHeightBehavior,
+                selectionColor: resolvedSelectionColor,
+                codeTabStops: codeTabStops,
+                tables: _tables,
+                focusedControlId: _focusedControlId,
+                focusState: _focusState,
+                focusBorderColor: _focusBorderColor,
+                focusBorderWidth: _focusBorderWidth,
+                focusBorderRadius: _focusBorderRadius,
+                text: effectiveTextSpan,
+              ),
         ),
       );
     } else {
@@ -5485,48 +6484,18 @@ MarkdownRichText createMarkdownRichText(
   focusBorderRadius: focusBorderRadius,
 );
 
+/// A paragraph host ([MarkdownParagraphHost]) under its own selection
+/// container, whose delegate selects the host's text and the selectables its
+/// inline widgets draw.
+///
+/// [buildHost] builds the host for the delegate, which the host's widget
+/// binds itself to ([_ParagraphHostElement]).
 final class _SafeSelectableTextContainer extends StatefulWidget {
-  const _SafeSelectableTextContainer({
-    required this.text,
-    required this.textAlign,
-    this.textDirection,
-    required this.softWrap,
-    required this.overflow,
-    required this.textScaler,
-    this.maxLines,
-    this.locale,
-    this.strutStyle,
-    required this.textWidthBasis,
-    this.textHeightBehavior,
-    required this.selectionColor,
-    this.codeTabStops = false,
-    this.tables = InlineRunTables.empty,
-    this.focusedControlId,
-    this.focusState,
-    this.focusBorderColor = const Color(0xFF000000),
-    this.focusBorderWidth = 0.0,
-    this.focusBorderRadius = 4.0,
-  });
+  const _SafeSelectableTextContainer({required this.buildHost});
 
-  final TextSpan text;
-  final TextAlign textAlign;
-  final TextDirection? textDirection;
-  final bool softWrap;
-  final TextOverflow overflow;
-  final TextScaler textScaler;
-  final int? maxLines;
-  final Locale? locale;
-  final StrutStyle? strutStyle;
-  final TextWidthBasis textWidthBasis;
-  final ui.TextHeightBehavior? textHeightBehavior;
-  final Color selectionColor;
-  final bool codeTabStops;
-  final InlineRunTables tables;
-  final ValueListenable<String?>? focusedControlId;
-  final InlineControlFocusState? focusState;
-  final Color focusBorderColor;
-  final double focusBorderWidth;
-  final double focusBorderRadius;
+  /// Builds the paragraph host that the given delegate serves.
+  final Widget Function(_SafeRichTextSelectionContainerDelegate delegate)
+  buildHost;
 
   @override
   State<_SafeSelectableTextContainer> createState() =>
@@ -5535,14 +6504,8 @@ final class _SafeSelectableTextContainer extends StatefulWidget {
 
 final class _SafeSelectableTextContainerState
     extends State<_SafeSelectableTextContainer> {
-  late final _SafeRichTextSelectionContainerDelegate _selectionDelegate;
-  final GlobalKey _textKey = GlobalKey();
-
-  @override
-  void initState() {
-    super.initState();
-    _selectionDelegate = _SafeRichTextSelectionContainerDelegate(_textKey);
-  }
+  final _SafeRichTextSelectionContainerDelegate _selectionDelegate =
+      _SafeRichTextSelectionContainerDelegate();
 
   @override
   void dispose() {
@@ -5551,110 +6514,56 @@ final class _SafeSelectableTextContainerState
   }
 
   @override
-  Widget build(BuildContext context) {
-    return SelectionContainer(
-      delegate: _selectionDelegate,
-      child: _SafeRichTextScope(
-        textKey: _textKey,
-        textAlign: widget.textAlign,
-        textDirection: widget.textDirection,
-        locale: widget.locale,
-        softWrap: widget.softWrap,
-        overflow: widget.overflow,
-        textScaler: widget.textScaler,
-        maxLines: widget.maxLines,
-        strutStyle: widget.strutStyle,
-        textWidthBasis: widget.textWidthBasis,
-        textHeightBehavior: widget.textHeightBehavior,
-        selectionColor: widget.selectionColor,
-        codeTabStops: widget.codeTabStops,
-        tables: widget.tables,
-        focusedControlId: widget.focusedControlId,
-        focusState: widget.focusState,
-        focusBorderColor: widget.focusBorderColor,
-        focusBorderWidth: widget.focusBorderWidth,
-        focusBorderRadius: widget.focusBorderRadius,
-        text: widget.text,
-        onDidLayout: _selectionDelegate._handleParagraphDidLayout,
-      ),
-    );
-  }
+  Widget build(BuildContext context) => SelectionContainer(
+    delegate: _selectionDelegate,
+    child: widget.buildHost(_selectionDelegate),
+  );
 }
 
-final class _SafeRichTextScope extends StatelessWidget {
-  const _SafeRichTextScope({
-    this.textKey,
-    required this.text,
-    required this.textAlign,
-    this.textDirection,
-    required this.softWrap,
-    required this.overflow,
-    required this.textScaler,
-    this.maxLines,
-    this.locale,
-    this.strutStyle,
-    required this.textWidthBasis,
-    this.textHeightBehavior,
-    required this.selectionColor,
-    this.codeTabStops = false,
-    this.tables = InlineRunTables.empty,
-    this.focusedControlId,
-    this.focusState,
-    this.focusBorderColor = const Color(0xFF000000),
-    this.focusBorderWidth = 0.0,
-    this.focusBorderRadius = 4.0,
-    this.onDidLayout,
-  });
+/// A widget whose render object is a paragraph host, bound by its element
+/// ([_ParagraphHostElement]) to the selection delegate it serves.
+abstract interface class _ParagraphHostWidget {
+  /// The delegate the host serves, or `null` outside a selection.
+  _SafeRichTextSelectionContainerDelegate? get selectionHost;
+}
 
-  final GlobalKey? textKey;
-  final InlineSpan text;
-  final TextAlign textAlign;
-  final TextDirection? textDirection;
-  final bool softWrap;
-  final TextOverflow overflow;
-  final TextScaler textScaler;
-  final int? maxLines;
-  final Locale? locale;
-  final StrutStyle? strutStyle;
-  final TextWidthBasis textWidthBasis;
-  final ui.TextHeightBehavior? textHeightBehavior;
-  final Color selectionColor;
-  final bool codeTabStops;
-  final InlineRunTables tables;
-  final ValueListenable<String?>? focusedControlId;
-  final InlineControlFocusState? focusState;
-  final Color focusBorderColor;
-  final double focusBorderWidth;
-  final double focusBorderRadius;
-  final VoidCallback? onDidLayout;
+/// The element of a paragraph host's widget ([_ParagraphHostWidget]): it
+/// binds the delegate the widget names to itself while it is mounted, so the
+/// delegate reads the host's render object and the elements of its
+/// placeholders directly.
+final class _ParagraphHostElement extends MultiChildRenderObjectElement {
+  _ParagraphHostElement(super.widget);
+
+  _SafeRichTextSelectionContainerDelegate? _boundTo;
+
+  void _bind() {
+    final _SafeRichTextSelectionContainerDelegate? next =
+        (widget as _ParagraphHostWidget).selectionHost;
+    if (identical(next, _boundTo)) {
+      return;
+    }
+    _boundTo?._unbindHost(this);
+    _boundTo = next;
+    next?._bindHost(this);
+  }
 
   @override
-  Widget build(BuildContext context) {
-    final SelectionRegistrar? registrar = SelectionContainer.maybeOf(context);
-    return _SafeRichText(
-      key: textKey,
-      textAlign: textAlign,
-      textDirection: textDirection,
-      locale: locale,
-      softWrap: softWrap,
-      overflow: overflow,
-      textScaler: textScaler,
-      maxLines: maxLines,
-      strutStyle: strutStyle,
-      textWidthBasis: textWidthBasis,
-      textHeightBehavior: textHeightBehavior,
-      selectionRegistrar: registrar,
-      selectionColor: selectionColor,
-      codeTabStops: codeTabStops,
-      tables: tables,
-      focusedControlId: focusedControlId,
-      focusState: focusState,
-      focusBorderColor: focusBorderColor,
-      focusBorderWidth: focusBorderWidth,
-      focusBorderRadius: focusBorderRadius,
-      text: text,
-      onDidLayout: onDidLayout,
-    );
+  void mount(Element? parent, Object? newSlot) {
+    super.mount(parent, newSlot);
+    _bind();
+  }
+
+  @override
+  void update(MultiChildRenderObjectWidget newWidget) {
+    super.update(newWidget);
+    _bind();
+  }
+
+  @override
+  void unmount() {
+    _boundTo?._unbindHost(this);
+    _boundTo = null;
+    super.unmount();
   }
 }
 
@@ -5717,7 +6626,7 @@ int _compareScreenOrderHorizontally(Rect a, Rect b) {
 
 typedef _SafeSelectionInfo = ({int contentLength, SelectedContentRange? range});
 
-/// What a rich paragraph's selection holds, in its content text.
+/// What a paragraph host's selection holds, in its content text.
 final class _RichSelection {
   _RichSelection(this.content, this.placeholderOffsets);
 
@@ -5751,14 +6660,14 @@ final class _RichSelection {
   }
 }
 
-/// The selection of the rich paragraph that [selectable] selects, in that
-/// paragraph's content offsets (see
+/// The selection of the paragraph host ([MarkdownParagraphHost]) that
+/// [selectable] selects, in that host's content offsets (see
 /// `_SafeRichTextSelectionContainerDelegate.selectedBaseRange`), or `null`
 /// for any other [Selectable] or when nothing in it is selected.
 (int, int)? selectedBaseRangeOf(Selectable selectable) =>
     _richDelegateOf(selectable)?.selectedBaseRange();
 
-/// One placeholder of a rich paragraph: the element child that draws its
+/// One placeholder of a paragraph host: the element child that draws its
 /// inline widget, and the nested selectables that widget draws, in the
 /// paragraph's selection order.
 ///
@@ -5769,7 +6678,7 @@ typedef MarkdownPlaceholderSelectables = ({
   List<Selectable> selectables,
 });
 
-/// The placeholders of the rich paragraph that [selectable] selects, by
+/// The placeholders of the paragraph host that [selectable] selects, by
 /// index in [MarkdownTextLeaf.leafPlaceholders], each with the nested
 /// selectables assigned to it; `null` for any other [Selectable] or before
 /// the paragraph is mounted.
@@ -5780,11 +6689,17 @@ List<MarkdownPlaceholderSelectables>? placeholderSelectablesOf(
   Selectable selectable,
 ) => _richDelegateOf(selectable)?.placeholderSelectables();
 
+/// The delegate of a paragraph host's selection container: it selects the
+/// host's own fragments and the selectables the host's inline widgets draw,
+/// for a rich paragraph and a flow text alike, reading the host it is bound
+/// to ([MarkdownParagraphHost]).
 final class _SafeRichTextSelectionContainerDelegate
     extends StaticSelectionContainerDelegate {
-  _SafeRichTextSelectionContainerDelegate(this._textKey);
+  _SafeRichTextSelectionContainerDelegate();
 
-  final GlobalKey _textKey;
+  /// The element of the paragraph host this delegate serves, bound while it
+  /// is mounted ([_ParagraphHostElement]).
+  RenderObjectElement? _hostElement;
   final Map<Selectable, int> _registrationOrder =
       Map<Selectable, int>.identity();
   final Set<Selectable> _trackedSelectables = <Selectable>{};
@@ -5805,13 +6720,30 @@ final class _SafeRichTextSelectionContainerDelegate
     super.pushHandleLayers(startHandle, endHandle);
   }
 
-  _SafeRenderParagraph? get _paragraph {
-    final RenderObject? ro = _textKey.currentContext?.findRenderObject();
-    return ro is _SafeRenderParagraph ? ro : null;
+  /// Binds the host that [element] draws as the paragraph this delegate
+  /// serves.
+  void _bindHost(RenderObjectElement element) {
+    _hostElement = element;
+  }
+
+  /// Unbinds [element] if it is the bound host.
+  void _unbindHost(RenderObjectElement element) {
+    if (identical(_hostElement, element)) {
+      _hostElement = null;
+    }
+  }
+
+  /// The paragraph host this delegate serves, or `null` while none is
+  /// mounted.
+  MarkdownParagraphHost? get _paragraph {
+    if (_hostElement?.renderObject case final MarkdownParagraphHost host) {
+      return host;
+    }
+    return null;
   }
 
   bool _isSubtreeLayoutReady() {
-    final _SafeRenderParagraph? p = _paragraph;
+    final MarkdownParagraphHost? p = _paragraph;
     if (p == null || !p.isLayoutClean) {
       return false;
     }
@@ -5850,7 +6782,7 @@ final class _SafeRichTextSelectionContainerDelegate
   }
 
   (int start, int end)? _captureParagraphSelection(
-    _SafeRenderParagraph paragraph,
+    MarkdownParagraphHost paragraph,
   ) {
     if (!value.hasSelection) {
       return null;
@@ -6000,9 +6932,10 @@ final class _SafeRichTextSelectionContainerDelegate
   @override
   SelectionGeometry getSelectionGeometry() {
     if (_pendingSelectAll) {
-      final _SafeRenderParagraph? p = _paragraph;
-      final Offset endPos = (p != null && p.hasSize)
-          ? Offset(p.size.width, p.size.height)
+      final MarkdownParagraphHost? p = _paragraph;
+      final RenderBox? box = p?.leafBox;
+      final Offset endPos = (box != null && box.hasSize)
+          ? Offset(box.size.width, box.size.height)
           : Offset.zero;
       return SelectionGeometry(
         status: SelectionStatus.uncollapsed,
@@ -6123,7 +7056,7 @@ final class _SafeRichTextSelectionContainerDelegate
     }
     if (valueChanged ||
         (event is SelectionEdgeUpdateEvent && nextValue.hasSelection)) {
-      final _SafeRenderParagraph? host = _paragraph;
+      final RenderBox? host = _paragraph?.leafBox;
       if (host != null &&
           revealSelectionEdgeInHorizontalOverflow(host, event, nextValue)) {
         layoutDidChange();
@@ -6218,7 +7151,7 @@ final class _SafeRichTextSelectionContainerDelegate
   }
 
   SelectionResult _handleSelectParagraph(SelectParagraphSelectionEvent event) {
-    final _SafeRenderParagraph? p = _paragraph;
+    final MarkdownParagraphHost? p = _paragraph;
     if (p == null || selectables.isEmpty) {
       return SelectionResult.none;
     }
@@ -6461,7 +7394,7 @@ final class _SafeRichTextSelectionContainerDelegate
           rangeAtSelectableInSelection.endOffset >=
           rangeAtSelectableInSelection.startOffset;
     }
-    final _SafeRenderParagraph? p = layoutReady ? _paragraph : null;
+    final MarkdownParagraphHost? p = layoutReady ? _paragraph : null;
     for (int index = 0; index < selections.length; index++) {
       final _SafeSelectionInfo selection = selections[index];
       if (selection.range == null) {
@@ -6524,10 +7457,7 @@ final class _SafeRichTextSelectionContainerDelegate
     if (_pendingSelectAll) {
       final int len = contentLength > 0
           ? contentLength
-          : (_paragraph?.text
-                    .toPlainText(includeSemanticsLabels: false)
-                    .length ??
-                0);
+          : (_paragraph?.textLayout.textLength ?? 0);
       return SelectedContentRange(startOffset: 0, endOffset: len);
     }
     if (currentSelectionStartIndex == -1 ||
@@ -6580,7 +7510,7 @@ final class _SafeRichTextSelectionContainerDelegate
   /// Rendered copy over a paragraph with inline widgets and the find paint's
   /// selected ranges read the paragraph's selection in this range.
   (int, int)? selectedBaseRange() {
-    final _SafeRenderParagraph? paragraph = _paragraph;
+    final MarkdownParagraphHost? paragraph = _paragraph;
     if (paragraph == null) {
       return null;
     }
@@ -6689,7 +7619,7 @@ final class _SafeRichTextSelectionContainerDelegate
   /// Records a selection of the whole paragraph.
   void _recordWholeParagraph() {
     _forgetEdges();
-    final _SafeRenderParagraph? paragraph = _paragraph;
+    final MarkdownParagraphHost? paragraph = _paragraph;
     if (paragraph != null) {
       _startEdge = 0;
       _endEdge = paragraph.leafText.length;
@@ -6699,19 +7629,17 @@ final class _SafeRichTextSelectionContainerDelegate
   /// The content offset in the paragraph's text that a selection edge at
   /// [globalPosition] selects, or `null` before the paragraph's layout.
   int? _contentOffsetAtEdge(Offset globalPosition) {
-    final _SafeRenderParagraph? paragraph = _paragraph;
-    if (paragraph == null ||
-        !paragraph.attached ||
-        !paragraph.hasSize ||
-        !paragraph.isLayoutClean) {
+    final MarkdownParagraphHost? paragraph = _paragraph;
+    if (paragraph == null || !paragraph.isLayoutClean) {
       return null;
     }
-    final Matrix4? toLocal = Matrix4.tryInvert(paragraph.getTransformTo(null));
+    final RenderBox box = paragraph.leafBox;
+    final Matrix4? toLocal = Matrix4.tryInvert(box.getTransformTo(null));
     if (toLocal == null) {
       return null;
     }
     final Offset at = SelectionUtils.adjustDragOffset(
-      Offset.zero & paragraph.size,
+      Offset.zero & box.size,
       MatrixUtils.transformPoint(toLocal, globalPosition),
       direction: paragraph.textDirection,
     );
@@ -6732,7 +7660,7 @@ final class _SafeRichTextSelectionContainerDelegate
   /// the recorded edges. Only the parts of the extent that [covered] leaves
   /// out are read.
   List<int> _typedObjectCharactersHeld(
-    _SafeRenderParagraph paragraph,
+    MarkdownParagraphHost paragraph,
     List<(int, int)> covered, [
     String? content,
   ]) {
@@ -6800,7 +7728,7 @@ final class _SafeRichTextSelectionContainerDelegate
   /// the engine inserted is written. Under [all] every own run is whole and
   /// each nested selectable contributes all of its text.
   String? _composeCopy({required bool all}) {
-    final _SafeRenderParagraph? paragraph = _paragraph;
+    final MarkdownParagraphHost? paragraph = _paragraph;
     if (paragraph == null) {
       return null;
     }
@@ -6842,14 +7770,14 @@ final class _SafeRichTextSelectionContainerDelegate
   /// holds is in no entry. The element child is `null` when the paragraph's
   /// element children do not number its placeholders.
   List<MarkdownPlaceholderSelectables>? placeholderSelectables() {
-    final _SafeRenderParagraph? paragraph = _paragraph;
-    final BuildContext? context = _textKey.currentContext;
-    if (paragraph == null || context == null) {
+    final MarkdownParagraphHost? paragraph = _paragraph;
+    final RenderObjectElement? element = _hostElement;
+    if (paragraph == null || element == null) {
       return null;
     }
     final int count = paragraph.leafPlaceholders.length;
     final List<Element> children = <Element>[];
-    (context as Element).visitChildren(children.add);
+    element.visitChildren(children.add);
     final bool numbered = children.length == count;
     final List<MarkdownPlaceholderSelectables> out =
         <MarkdownPlaceholderSelectables>[
@@ -6866,7 +7794,7 @@ final class _SafeRichTextSelectionContainerDelegate
   /// [paragraph]'s [MarkdownTextLeaf.leafPlaceholders], in [selectables]
   /// order, by the rule [_placeholderOf] states. The paragraph's own
   /// fragments and the nested selectables no placeholder holds are absent.
-  Map<Selectable, int> _placeholderAssignment(_SafeRenderParagraph paragraph) {
+  Map<Selectable, int> _placeholderAssignment(MarkdownParagraphHost paragraph) {
     final Map<Selectable, int> out = Map<Selectable, int>.identity();
     final int count = paragraph.leafPlaceholders.length;
     Map<RenderObject, int>? children;
@@ -6887,7 +7815,7 @@ final class _SafeRichTextSelectionContainerDelegate
   /// nothing in it is selected. Under [all] every own run and every nested
   /// selectable counts as wholly selected.
   _RichSelection? _collectSelection(
-    _SafeRenderParagraph paragraph, {
+    MarkdownParagraphHost paragraph, {
     required bool all,
   }) {
     final String content = paragraph.leafText;
@@ -6964,7 +7892,7 @@ final class _SafeRichTextSelectionContainerDelegate
   }
 
   /// All the text [selectable] copies when it is wholly selected, for a
-  /// Select All held until layout: a nested rich paragraph composes its own
+  /// Select All held until layout: a nested paragraph host composes its own
   /// whole copy and a fast leaf gives its content text.
   ///
   /// Any other selectable (such as a fragment of a text widget a builder
@@ -6987,7 +7915,7 @@ final class _SafeRichTextSelectionContainerDelegate
   /// [paragraph]'s children, each with the index of the placeholder it
   /// draws (the children follow the placeholders in text order).
   static Map<RenderObject, int> _placeholderChildren(
-    _SafeRenderParagraph paragraph,
+    MarkdownParagraphHost paragraph,
   ) {
     final Map<RenderObject, int> out = Map<RenderObject, int>.identity();
     RenderBox? child = paragraph.firstChild;
@@ -7006,7 +7934,7 @@ final class _SafeRichTextSelectionContainerDelegate
   /// text widget a builder draws) by the child that holds the centre of its
   /// first bounding box.
   static int? _placeholderOf(
-    _SafeRenderParagraph paragraph,
+    MarkdownParagraphHost paragraph,
     Selectable selectable,
     Map<RenderObject, int> children,
   ) {
@@ -7019,7 +7947,7 @@ final class _SafeRichTextSelectionContainerDelegate
     if (node != null) {
       while (node != null) {
         final RenderObject? parent = node.parent;
-        if (identical(parent, paragraph)) {
+        if (identical(parent, paragraph.leafBox)) {
           return children[node];
         }
         node = parent;
@@ -7027,11 +7955,11 @@ final class _SafeRichTextSelectionContainerDelegate
       return null;
     }
     final List<Rect> boxes = selectable.boundingBoxes;
-    if (boxes.isEmpty || !paragraph.hasSize) {
+    if (boxes.isEmpty || !paragraph.leafBox.hasSize) {
       return null;
     }
     final Offset at = MatrixUtils.transformPoint(
-      selectable.getTransformTo(paragraph),
+      selectable.getTransformTo(paragraph.leafBox),
       boxes.first.center,
     );
     for (final MapEntry<RenderObject, int> entry in children.entries) {
@@ -7575,29 +8503,30 @@ final class FastMarkdownText extends Text {
       final TextSpan selectableSpan = activeSpan is TextSpan
           ? activeSpan
           : TextSpan(children: <InlineSpan>[activeSpan]);
+      final Color resolvedSelectionColor =
+          selectionColor ??
+          DefaultSelectionStyle.of(context).selectionColor ??
+          DefaultSelectionStyle.defaultColor;
       return MouseRegion(
         cursor:
             selectionMouseCursor ??
             DefaultSelectionStyle.of(context).mouseCursor ??
             SystemMouseCursors.text,
         child: _SafeSelectableTextContainer(
-          textAlign: resolvedTextAlign,
-          textDirection: resolvedTextDirection,
-          locale: resolvedLocale,
-          softWrap: true,
-          overflow: TextOverflow.clip,
-          textScaler: resolvedTextScaler,
-          maxLines: null,
-          strutStyle: null,
-          textWidthBasis: TextWidthBasis.parent,
-          textHeightBehavior: null,
-          selectionColor:
-              selectionColor ??
-              DefaultSelectionStyle.of(context).selectionColor ??
-              DefaultSelectionStyle.defaultColor,
-          codeTabStops: codeTabStops,
-          tables: tables,
-          text: selectableSpan,
+          buildHost: (_SafeRichTextSelectionContainerDelegate delegate) =>
+              _SafeRichText(
+                selectionHost: delegate,
+                selectionRegistrar: delegate,
+                onDidLayout: delegate._handleParagraphDidLayout,
+                textAlign: resolvedTextAlign,
+                textDirection: resolvedTextDirection,
+                locale: resolvedLocale,
+                textScaler: resolvedTextScaler,
+                selectionColor: resolvedSelectionColor,
+                codeTabStops: codeTabStops,
+                tables: tables,
+                text: selectableSpan,
+              ),
         ),
       );
     }
@@ -7796,6 +8725,7 @@ final class RenderMarkdownParagraph extends RenderBox
     implements
         MouseTrackerAnnotation,
         MarkdownTextLeaf,
+        MarkdownLayoutReadiness,
         MarkdownFillSource,
         DirectAlphabeticBaselineBox,
         MarkdownLastBaselineBox {
@@ -8302,6 +9232,7 @@ final class RenderMarkdownParagraph extends RenderBox
 
   /// Whether this paragraph is attached, sized, and has clean layout state in
   /// debug, profile, and release builds.
+  @override
   bool get isLayoutClean =>
       attached && hasSize && !_needsLayoutFlag && !debugNeedsLayout;
 
@@ -9449,26 +10380,9 @@ final class _MarkdownTextSelectable extends ChangeNotifier
     final String text = _box._plainText;
     final int a = math.min(_start!, _end!).clamp(0, text.length);
     final int b = math.max(_start!, _end!).clamp(0, text.length);
-    final Int32List? inserted = _box._tables.insertedOffsets;
-    if (inserted == null) {
-      return SelectedContent(plainText: text.substring(a, b));
-    }
-    // The selected layout slice with the inserted units inside it dropped.
-    final StringBuffer out = StringBuffer();
-    int from = a;
-    for (int i = 0; i < inserted.length; i++) {
-      final int at = inserted[i];
-      if (at < a) {
-        continue;
-      }
-      if (at >= b) {
-        break;
-      }
-      out.write(text.substring(from, at));
-      from = at + 1;
-    }
-    out.write(text.substring(from, b));
-    return SelectedContent(plainText: out.toString());
+    return SelectedContent(
+      plainText: _contentSliceOf(_box._tables, text, a, b),
+    );
   }
 
   /// The selection in content offsets: the layout endpoints with the
@@ -9826,6 +10740,30 @@ final class _MarkdownTextSelectable extends ChangeNotifier
 }
 
 void _paintNothing(PaintingContext context, Offset offset) {}
+
+/// The content text of the layout slice `[a, b)` of [text]: the slice with
+/// every code unit [tables] lists as inserted dropped.
+String _contentSliceOf(InlineRunTables tables, String text, int a, int b) {
+  final Int32List? inserted = tables.insertedOffsets;
+  if (inserted == null) {
+    return text.substring(a, b);
+  }
+  final StringBuffer out = StringBuffer();
+  int from = a;
+  for (int i = 0; i < inserted.length; i++) {
+    final int at = inserted[i];
+    if (at < a) {
+      continue;
+    }
+    if (at >= b) {
+      break;
+    }
+    out.write(text.substring(from, at));
+    from = at + 1;
+  }
+  out.write(text.substring(from, b));
+  return out.toString();
+}
 
 /// Axis-lock travel threshold in logical pixels for horizontal overflow pans.
 const double horizontalOverflowAxisLockSlop = 4.0;

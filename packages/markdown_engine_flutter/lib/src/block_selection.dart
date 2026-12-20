@@ -359,8 +359,9 @@ final class MarkdownBlockSelectionContainerDelegate
   }
 
   /// The text leaves [selectable] selects: its own leaf, with the leaves each
-  /// placeholder of a rich paragraph draws, or the leaves of a nested block
-  /// container; `null` for a selectable of another kind.
+  /// placeholder of a paragraph host (a rich paragraph or a flow text)
+  /// draws, or the leaves of a nested block container; `null` for a
+  /// selectable of another kind.
   ///
   /// A placeholder's leaves are the nested selectables the paragraph assigns
   /// to it ([placeholderSelectablesOf]); a placeholder that draws a
@@ -434,12 +435,13 @@ final class MarkdownBlockSelectionContainerDelegate
   /// The copy of the slice of [rendered], the block's rendered text, that
   /// this delegate's selection covers, or `null` when it cannot be placed.
   ///
-  /// Each leaf's selection is read in its content offsets: a rich
-  /// paragraph's through [selectedBaseRangeOf], any other leaf's through its
-  /// selectable. The leaves are placed in the rendered text with the
-  /// leaves their placeholders draw ([placeNestedPieces], with the block's
-  /// recorded atoms), so an edge inside a nested leaf maps to that leaf's
-  /// own rendered offset; with no nested leaf, or when the nested placement
+  /// Each leaf's selection is read in its content offsets: a paragraph
+  /// host's (a rich paragraph's or a flow text's) through
+  /// [selectedBaseRangeOf], any other leaf's through its selectable. The
+  /// leaves are placed in the rendered text with the leaves their
+  /// placeholders draw ([placeNestedPieces], with the block's recorded
+  /// atoms), so an edge inside a nested leaf maps to that leaf's own
+  /// rendered offset; with no nested leaf, or when the nested placement
   /// fails, they are placed flat ([alignLeavesToRenderedText]), and an edge
   /// inside a placeholder maps to the start or end of its run. The copy
   /// leaves out the quotation marks a `<q>` draws ([renderedCopyText]).
@@ -1331,7 +1333,7 @@ typedef _CopySlot = ({AtomKind kind, List<_CopyLeaf> leaves});
 
 /// A text leaf under a block's selection delegate, the selectable that
 /// selects it, and one slot for each of its placeholders (none when the
-/// leaf is not a rich paragraph).
+/// leaf is not a paragraph host).
 final class _CopyLeaf {
   _CopyLeaf(this.leaf, this.selectable, this.slots);
 
@@ -1362,11 +1364,11 @@ final class _CopyLeaf {
   );
 
   /// The leaf's selection in its content offsets as `(start, end)` with
-  /// `start < end`, or `null` when nothing in it is selected: a rich
-  /// paragraph's through [selectedBaseRangeOf], any other leaf's through its
-  /// selectable.
+  /// `start < end`, or `null` when nothing in it is selected: a paragraph
+  /// host's (a rich paragraph's or a flow text's) through
+  /// [selectedBaseRangeOf], any other leaf's through its selectable.
   ///
-  /// A rich paragraph registers the state of its selection container, whose
+  /// A paragraph host registers the state of its selection container, whose
   /// own selection is not in content offsets; a fast leaf registers a
   /// selectable that reports content offsets.
   (int, int)? selectedRange() {
