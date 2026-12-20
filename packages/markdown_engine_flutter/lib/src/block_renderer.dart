@@ -1911,12 +1911,15 @@ bool blockMayOpenBlockLink(MarkdownBlockNode block) {
 ///
 /// This is the one rule of which blocks may form one link run: a column's
 /// [_blockLinkRuns] extends a run only across a pair it holds for, and the
-/// row table keeps every such run in one row, so no run a column draws
-/// crosses a row.
+/// row table keeps every such run in one row, inside a container and among
+/// the top-level blocks alike, so no run a column draws crosses a row.
 bool blocksMayShareBlockLink(MarkdownBlockNode a, MarkdownBlockNode b) {
   final HtmlInheritedContext? first = htmlInheritedContextOf(a);
+  if (first == null) {
+    return false;
+  }
   final HtmlInheritedContext? second = htmlInheritedContextOf(b);
-  if (first == null || second == null) {
+  if (second == null) {
     return false;
   }
   for (final HtmlWrapperEntry x in first.wrappers) {
@@ -3773,6 +3776,171 @@ List<_BlockLinkRun>? _blockLinkRuns(
   return runs;
 }
 
+/// The column of [children], each link run of [runs] drawn with its
+/// children, the gaps between them included, inside one block link target.
+///
+/// [owners] holds, for each child, the index in [blocks] of the block it
+/// draws, or -1 for a gap; it is read only when [runs] is not `null`. The
+/// first-baseline child stays the same block.
+Widget _linkRunColumn(
+  List<Widget> children,
+  int firstBaselineChildIndex, {
+  required List<MarkdownBlockNode> blocks,
+  required List<_BlockLinkRun>? runs,
+  required List<int>? owners,
+  required MarkdownThemeData theme,
+  required CrossAxisAlignment crossAxisAlignment,
+  required TextDirection? textDirection,
+}) {
+  if (runs == null) {
+    return FirstChildBaselineColumn(
+      crossAxisAlignment: crossAxisAlignment,
+      textDirection: textDirection,
+      mainAxisSize: MainAxisSize.min,
+      firstBaselineChildIndex: firstBaselineChildIndex,
+      children: children,
+    );
+  }
+  final List<int> drawn = owners!;
+  final List<Widget> grouped = <Widget>[];
+  int groupedBaseline = 0;
+  int r = 0;
+  int c = 0;
+  while (c < children.length) {
+    if (r < runs.length && drawn[c] == runs[r].start) {
+      final _BlockLinkRun run = runs[r++];
+      int last = c;
+      while (drawn[last] != run.end) {
+        last++;
+      }
+      final bool holdsBaseline =
+          firstBaselineChildIndex >= c && firstBaselineChildIndex <= last;
+      if (holdsBaseline) {
+        groupedBaseline = grouped.length;
+      }
+      grouped.add(
+        MarkdownBlockLinkTarget(
+          key: ValueKey<(String, Type)>((
+            blocks[run.start].blockId,
+            MarkdownBlockLinkTarget,
+          )),
+          destination: run.link.destination,
+          title: run.link.entry.title,
+          onTap: run.link.onTap,
+          theme: theme,
+          child: FirstChildBaselineColumn(
+            crossAxisAlignment: crossAxisAlignment,
+            textDirection: textDirection,
+            mainAxisSize: MainAxisSize.min,
+            firstBaselineChildIndex: holdsBaseline
+                ? firstBaselineChildIndex - c
+                : 0,
+            children: children.sublist(c, last + 1),
+          ),
+        ),
+      );
+      c = last + 1;
+      continue;
+    }
+    if (c == firstBaselineChildIndex) {
+      groupedBaseline = grouped.length;
+    }
+    grouped.add(children[c]);
+    c++;
+  }
+  return FirstChildBaselineColumn(
+    crossAxisAlignment: crossAxisAlignment,
+    textDirection: textDirection,
+    mainAxisSize: MainAxisSize.min,
+    firstBaselineChildIndex: groupedBaseline,
+    children: grouped,
+  );
+}
+
+/// Builds the consecutive top-level [blocks] one sliver row holds because
+/// they may share one link ([blocksMayShareBlockLink]): one column with
+/// [gapAfter] below each block but the last, in which each run of them that
+/// opens the same live link of one HTML `<a>` is drawn inside one block link
+/// target, as a container's column draws it, so the run is one Tab stop and
+/// one link node.
+///
+/// [buildMember] builds the block at an index of [blocks] with the render
+/// context it is given: inside its run's link, so it opens no target of its
+/// own, or [renderContext] for a block in no run. [memberFacts] gives what
+/// else a member's widget reads, so a row rebuilt for a content change
+/// hands back each member whose content, context and facts are unchanged.
+Widget buildMarkdownLinkRunRow(
+  BuildContext context,
+  List<MarkdownBlockNode> blocks,
+  MarkdownBlockRenderContext renderContext, {
+  required double Function(int index) gapAfter,
+  required Widget Function(int index, MarkdownBlockRenderContext memberContext)
+  buildMember,
+  Object? Function(int index)? memberFacts,
+}) {
+  final VisibleBlocks visible = VisibleBlocks(
+    blocks,
+    showFrontmatter: false,
+    fallbackOptions: renderContext.documentOptions,
+  );
+  final List<_BlockLinkRun>? runs = _blockLinkRuns(
+    blocks,
+    renderContext,
+    visible,
+  );
+  final List<int>? runOfBlock = runs == null
+      ? null
+      : List<int>.filled(blocks.length, -1);
+  if (runs != null) {
+    for (int r = 0; r < runs.length; r++) {
+      for (int i = runs[r].start; i <= runs[r].end; i++) {
+        runOfBlock![i] = r;
+      }
+    }
+  }
+  final int firstVisible = math.max(0, visible.firstVisibleIndex);
+  final List<Widget> children = <Widget>[];
+  final List<int>? owners = runs == null ? null : <int>[];
+  int baseline = 0;
+  for (int i = 0; i < blocks.length; i++) {
+    final MarkdownBlockNode block = blocks[i];
+    final int run = runOfBlock == null ? -1 : runOfBlock[i];
+    final MarkdownBlockRenderContext memberContext = run < 0
+        ? renderContext
+        : runs![run].memberContext;
+    if (i == firstVisible) {
+      baseline = children.length;
+    }
+    owners?.add(i);
+    children.add(
+      KeyedSubtree(
+        key: ValueKey<String>(block.blockId),
+        child: _buildNestedBlock(
+          memberContext,
+          block,
+          memberFacts?.call(i),
+          () => buildMember(i, memberContext),
+        ),
+      ),
+    );
+    final double gap = i < blocks.length - 1 ? gapAfter(i) : 0.0;
+    if (gap > 0.0) {
+      owners?.add(-1);
+      children.add(SizedBox(height: gap));
+    }
+  }
+  return _linkRunColumn(
+    children,
+    baseline,
+    blocks: blocks,
+    runs: runs,
+    owners: owners,
+    theme: renderContext.theme,
+    crossAxisAlignment: CrossAxisAlignment.stretch,
+    textDirection: null,
+  );
+}
+
 /// The part of a block split into sliver rows that one row builds, read by
 /// the block's builder in place of the whole block.
 @immutable
@@ -4250,75 +4418,17 @@ Widget _buildBlockColumn(
     into.add(SizedBox(height: height));
   }
 
-  // The column of [children], each link run's children, with the gaps
-  // between them, inside one block link target. The first-baseline child
-  // stays the same block.
-  Widget columnOf(List<Widget> children, int firstBaselineChildIndex) {
-    final List<_BlockLinkRun>? runs = linkRuns;
-    if (runs == null) {
-      return FirstChildBaselineColumn(
+  Widget columnOf(List<Widget> children, int firstBaselineChildIndex) =>
+      _linkRunColumn(
+        children,
+        firstBaselineChildIndex,
+        blocks: blocks,
+        runs: linkRuns,
+        owners: childBlocks,
+        theme: theme,
         crossAxisAlignment: crossAxisAlignment,
         textDirection: textDirection,
-        mainAxisSize: MainAxisSize.min,
-        firstBaselineChildIndex: firstBaselineChildIndex,
-        children: children,
       );
-    }
-    final List<int> owners = childBlocks!;
-    final List<Widget> grouped = <Widget>[];
-    int groupedBaseline = 0;
-    int r = 0;
-    int c = 0;
-    while (c < children.length) {
-      if (r < runs.length && owners[c] == runs[r].start) {
-        final _BlockLinkRun run = runs[r++];
-        int last = c;
-        while (owners[last] != run.end) {
-          last++;
-        }
-        final bool holdsBaseline =
-            firstBaselineChildIndex >= c && firstBaselineChildIndex <= last;
-        if (holdsBaseline) {
-          groupedBaseline = grouped.length;
-        }
-        grouped.add(
-          MarkdownBlockLinkTarget(
-            key: ValueKey<(String, Type)>((
-              blocks[run.start].blockId,
-              MarkdownBlockLinkTarget,
-            )),
-            destination: run.link.destination,
-            title: run.link.entry.title,
-            onTap: run.link.onTap,
-            theme: theme,
-            child: FirstChildBaselineColumn(
-              crossAxisAlignment: crossAxisAlignment,
-              textDirection: textDirection,
-              mainAxisSize: MainAxisSize.min,
-              firstBaselineChildIndex: holdsBaseline
-                  ? firstBaselineChildIndex - c
-                  : 0,
-              children: children.sublist(c, last + 1),
-            ),
-          ),
-        );
-        c = last + 1;
-        continue;
-      }
-      if (c == firstBaselineChildIndex) {
-        groupedBaseline = grouped.length;
-      }
-      grouped.add(children[c]);
-      c++;
-    }
-    return FirstChildBaselineColumn(
-      crossAxisAlignment: crossAxisAlignment,
-      textDirection: textDirection,
-      mainAxisSize: MainAxisSize.min,
-      firstBaselineChildIndex: groupedBaseline,
-      children: grouped,
-    );
-  }
 
   final MarkdownColumnGaps gaps = facts.gaps;
   if (slice != null) {

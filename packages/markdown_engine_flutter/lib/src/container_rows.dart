@@ -1,4 +1,5 @@
 import 'dart:collection' show ListBase;
+import 'dart:math' as math;
 import 'dart:typed_data' show Int32List, Uint8List;
 
 import 'package:flutter/foundation.dart' show immutable, visibleForTesting;
@@ -241,8 +242,9 @@ final class MarkdownRowDescriptor {
   final List<MarkdownBlockNode> path;
 
   /// The blocks this row builds, in order: `path.last` alone, or the run of
-  /// consecutive children of `path[path.length - 2]` that may share one link
-  /// and so stay one row.
+  /// consecutive blocks from `path.last` that may share one link and so stay
+  /// one row: children of `path[path.length - 2]`, or, when [path] holds
+  /// one block, top-level blocks from [visibleIndex] on.
   final List<MarkdownBlockNode> blocks;
 
   /// For each ancestor `path[j]`, the index of `path[j + 1]` among its
@@ -282,7 +284,7 @@ final class MarkdownRowDescriptor {
   bool closes(int level) => level >= path.length - 1 - closedAncestors;
 
   /// Index among the [rowChildrenOf] of `path[path.length - 2]` of the last
-  /// block this row builds.
+  /// block this row builds; read only on a row of a split block.
   int get lastChildIndex => childIndices.last + blocks.length - 1;
 
   /// Whether this row builds the block whose id is [blockId].
@@ -300,8 +302,9 @@ final class MarkdownRowDescriptor {
 }
 
 /// The sliver rows of a view's visible top-level blocks: one row per block,
-/// and, for each block that splits into rows, one row per row unit of its
-/// children at every depth.
+/// one row per run of consecutive blocks that may share one link, and, for
+/// each block that splits into rows, one row per row unit of its children
+/// at every depth.
 ///
 /// Built by [rowTableOf]; the sliver and the controller attached to it read
 /// the same table.
@@ -318,7 +321,7 @@ final class MarkdownRowTable {
   final List<MarkdownBlockNode> _blocks;
 
   /// First row of each block, with the row count at the end, or `null` when
-  /// no block splits and rows equal blocks.
+  /// rows equal blocks. The blocks of one link run share their run's row.
   final Int32List? _starts;
 
   /// How each block splits, `null` for a block that is one row; `null` when
@@ -341,31 +344,37 @@ final class MarkdownRowTable {
       debugScanCount++;
       return true;
     }());
-    if (!virtualize) {
-      return MarkdownRowTable._(
-        blocks,
-        null,
-        null,
-        fallbackOptions,
-        virtualize,
-        blocks.length,
-      );
-    }
     Int32List? starts;
     List<_SplitBlock?>? splits;
     int rows = 0;
-    for (int i = 0; i < blocks.length; i++) {
-      final _SplitBlock? split = _splitOf(blocks[i], fallbackOptions);
-      if (split != null && starts == null) {
+    int i = 0;
+    while (i < blocks.length) {
+      // A run of consecutive blocks that may share one link is one row, so
+      // the link stays one target, as inside a container.
+      int end = i + 1;
+      while (end < blocks.length &&
+          blocksMayShareBlockLink(blocks[end - 1], blocks[end])) {
+        end++;
+      }
+      final _SplitBlock? split = virtualize && end == i + 1
+          ? _splitOf(blocks[i], fallbackOptions)
+          : null;
+      if (starts == null && (split != null || end > i + 1)) {
         starts = Int32List(blocks.length + 1);
-        splits = List<_SplitBlock?>.filled(blocks.length, null);
         for (int j = 0; j < i; j++) {
           starts[j] = j;
         }
       }
-      starts?[i] = rows;
-      splits?[i] = split;
+      if (split != null) {
+        (splits ??= List<_SplitBlock?>.filled(blocks.length, null))[i] = split;
+      }
+      if (starts != null) {
+        for (int j = i; j < end; j++) {
+          starts[j] = rows;
+        }
+      }
       rows += split?.rowCount ?? 1;
+      i = end;
     }
     starts?[blocks.length] = rows;
     return MarkdownRowTable._(
@@ -382,7 +391,16 @@ final class MarkdownRowTable {
   final int rowCount;
 
   /// Whether some block splits into rows.
-  bool get hasSplitBlocks => _starts != null;
+  bool get hasSplitBlocks => _splits != null;
+
+  /// Whether every row builds exactly one whole block: no block splits and
+  /// no run of blocks shares a row.
+  bool get rowsAreBlocks => _starts == null;
+
+  /// Whether the table was built with
+  /// [MarkdownRenderOptions.virtualizeContainerItems] on, so blocks may
+  /// split.
+  bool get virtualizesContainerItems => _virtualize;
 
   /// Every row, in order. A row's descriptor is made when it is first read.
   late final List<MarkdownRowDescriptor> rows = _RowList(this);
@@ -397,18 +415,28 @@ final class MarkdownRowTable {
 
   MarkdownRowDescriptor _describe(int row) {
     final Int32List? starts = _starts;
-    final int block = starts == null ? row : _blockOfRow(starts, row);
-    final MarkdownBlockNode top = _blocks[block];
+    int block = starts == null ? row : _blockOfRow(starts, row);
     _SplitBlock? split = _splits?[block];
     if (split == null) {
+      // [_blockOfRow] gives the last block of a link run's row.
+      final int last = block;
+      while (starts != null && block > 0 && starts[block - 1] == row) {
+        block--;
+      }
       final List<MarkdownBlockNode> whole =
-          List<MarkdownBlockNode>.unmodifiable(<MarkdownBlockNode>[top]);
+          List<MarkdownBlockNode>.unmodifiable(<MarkdownBlockNode>[
+            _blocks[block],
+          ]);
       return MarkdownRowDescriptor._(
         this,
         row,
         visibleIndex: block,
         path: whole,
-        blocks: whole,
+        blocks: last == block
+            ? whole
+            : List<MarkdownBlockNode>.unmodifiable(
+                _blocks.sublist(block, last + 1),
+              ),
         childIndices: const <int>[],
         rowInBlock: null,
         listItemIndex: null,
@@ -417,6 +445,7 @@ final class MarkdownRowTable {
         closedAncestors: 0,
       );
     }
+    final MarkdownBlockNode top = _blocks[block];
     final int rowInBlock = row - starts![block];
     final List<MarkdownBlockNode> path = <MarkdownBlockNode>[top];
     final List<int> childIndices = <int>[];
@@ -488,17 +517,21 @@ final class MarkdownRowTable {
   }
 
   /// Number of rows of the visible block at [visibleIndex]: more than one
-  /// exactly when the block splits.
+  /// exactly when the block splits; one for a block of a link run, which
+  /// shares its row with the run.
   int rowCountOfBlock(int visibleIndex) {
     final Int32List? starts = _starts;
-    return starts == null ? 1 : starts[visibleIndex + 1] - starts[visibleIndex];
+    return starts == null
+        ? 1
+        : math.max(1, starts[visibleIndex + 1] - starts[visibleIndex]);
   }
 
   Map<String, int>? _rowOfId;
 
   /// Row of the block whose [MarkdownBlockNode.blockId] is [id], or `null`:
-  /// the row of an unsplit top block, the first row of a split block at any
-  /// depth, and the row of every block a row builds.
+  /// the row of an unsplit top block, the row of a link run for each of its
+  /// blocks, the first row of a split block at any depth, and the row of
+  /// every block a row builds.
   int? rowOfId(String id) {
     Map<String, int>? map = _rowOfId;
     if (map == null) {
@@ -610,7 +643,9 @@ final Expando<MarkdownRowTable> _tablesByBlocks = Expando<MarkdownRowTable>(
 
 /// The rows of [visibleBlocks], a view's visible top-level blocks.
 ///
-/// With [virtualizeContainerItems] on, a block whose rows reach
+/// A maximal run of consecutive blocks that may share one link
+/// ([blocksMayShareBlockLink]) is one row under either flag, so the link is
+/// one target. With [virtualizeContainerItems] on, a block whose rows reach
 /// [MarkdownRenderOptions.virtualizedListMinItems] gives one row per row
 /// unit of its [rowChildrenOf], each child splitting again by the same rule;
 /// every other block, and every block with the flag off, gives one row. The

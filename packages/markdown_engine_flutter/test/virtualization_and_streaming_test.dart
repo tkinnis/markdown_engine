@@ -6,7 +6,14 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:markdown_engine/markdown_engine.dart' show AlignedBlockNode;
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
+import 'package:markdown_engine_flutter/src/block_renderer.dart'
+    show MarkdownBlockLinkTarget;
+import 'package:markdown_engine_flutter/src/container_rows.dart'
+    show MarkdownRowTable;
+import 'package:markdown_engine_flutter/src/controller.dart'
+    show debugControllerRowTables;
 import 'package:markdown_engine_flutter/src/fast_text.dart';
 import 'package:markdown_engine_flutter/src/isolate_parse_io.dart';
 import 'package:markdown_engine_flutter/src/render_options.dart';
@@ -314,6 +321,155 @@ void main() {
         expect(viewController.document.blocks.length, 3);
       },
     );
+
+    // Mutations: build rows while the stream is live (the sliver's live
+    // slots read a row table); build the finished stream's rows with the
+    // flag off (all 400 paragraphs mount).
+    testWidgets('a div across blank lines streamed in 40 chunks builds no '
+        'row table while live, and once finished the streaming view builds '
+        'the rows a fresh view of the same source builds', (
+      WidgetTester tester,
+    ) async {
+      final String source =
+          '<div>\n\n${<String>[for (int k = 0; k < 400; k++) 'para $k'].join('\n\n')}'
+          '\n\n</div>\n';
+      final StreamingMarkdownController stream = StreamingMarkdownController(
+        options: const MarkdownOptions.github(),
+      );
+      addTearDown(stream.dispose);
+      final MarkdownController viewController = MarkdownController();
+      addTearDown(viewController.dispose);
+      final ScrollController streamScroll = ScrollController();
+      addTearDown(streamScroll.dispose);
+      Widget host(Widget view) => MaterialApp(
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(width: 600, height: 300, child: view),
+          ),
+        ),
+      );
+      Map<String, Rect> mounted() => <String, Rect>{
+        for (final RenderObject ro
+            in Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+          if (ro case final MarkdownTextLeaf leaf
+              when leaf.isContentLeaf && leaf.leafText.startsWith('para '))
+            leaf.leafText:
+                leaf.leafBox.localToGlobal(Offset.zero) & leaf.leafBox.size,
+      };
+
+      await tester.pumpWidget(
+        host(
+          MarkdownView.streaming(
+            controller: stream,
+            markdownController: viewController,
+            scrollController: streamScroll,
+          ),
+        ),
+      );
+      final int before = MarkdownRowTable.debugScanCount;
+      final int chunk = (source.length / 40).ceil();
+      for (int at = 0; at < source.length; at += chunk) {
+        stream.append(
+          source.substring(
+            at,
+            at + chunk > source.length ? source.length : at + chunk,
+          ),
+        );
+        await tester.pump(const Duration(milliseconds: 50));
+        expect(MarkdownRowTable.debugScanCount, before, reason: 'at $at');
+      }
+      stream.finish();
+      await tester.pumpAndSettle();
+      final MarkdownDocument streamedDoc = viewController.document;
+      final MarkdownDocument freshDoc = const MarkdownEngine().parse(
+        source,
+        options: const MarkdownOptions.github(),
+      );
+      final AlignedBlockNode streamedDiv =
+          streamedDoc.blocks.single as AlignedBlockNode;
+      final AlignedBlockNode freshDiv =
+          freshDoc.blocks.single as AlignedBlockNode;
+      expect(streamedDiv.children, hasLength(400));
+      expect(
+        <String>[
+          for (final MarkdownBlockNode b in streamedDiv.children)
+            streamedDoc.renderedTextOf(b).text,
+        ],
+        <String>[
+          for (final MarkdownBlockNode b in freshDiv.children)
+            freshDoc.renderedTextOf(b).text,
+        ],
+      );
+
+      streamScroll.jumpTo(0);
+      await tester.pumpAndSettle();
+      expect(
+        debugControllerRowTables(viewController).single.rows,
+        hasLength(400),
+      );
+      final Map<String, Rect> streamed = mounted();
+      expect(streamed.length, inExclusiveRange(1, 40));
+
+      final MarkdownController freshController = MarkdownController();
+      addTearDown(freshController.dispose);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pumpWidget(
+        host(
+          MarkdownView.document(
+            document: freshDoc,
+            controller: freshController,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(
+        debugControllerRowTables(freshController).single.rows,
+        hasLength(400),
+      );
+      expect(mounted(), streamed);
+    });
+
+    // Mutation: build no rows in a sliver a streaming host gives slots,
+    // finished or not (thirty targets after finish).
+    testWidgets('the blocks one <a> holds across blank lines are one link '
+        'target in a streaming view once its stream has finished', (
+      WidgetTester tester,
+    ) async {
+      final StreamingMarkdownController stream = StreamingMarkdownController(
+        options: const MarkdownOptions.github(),
+      );
+      addTearDown(stream.dispose);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SizedBox(
+              width: 600,
+              height: 300,
+              child: MarkdownView.streaming(
+                controller: stream,
+                delegates: MarkdownBuilderDelegates(
+                  onTapLink: (String destination, String? title) {},
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      stream.append(
+        '<a href="https://example.com/u">\n\n'
+        '${<String>[for (int k = 0; k < 30; k++) 'para $k'].join('\n\n')}'
+        '\n\n</a>\n\nafter\n',
+      );
+      await tester.pump(const Duration(milliseconds: 50));
+      stream.finish();
+      await tester.pumpAndSettle();
+      expect(
+        find.byType(MarkdownBlockLinkTarget, skipOffstage: false),
+        findsOneWidget,
+      );
+      expect(find.text('para 29', skipOffstage: false), findsOneWidget);
+    });
 
     testWidgets('supports external Listenable without polling', (
       WidgetTester tester,

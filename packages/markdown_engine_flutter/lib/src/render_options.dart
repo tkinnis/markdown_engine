@@ -105,9 +105,11 @@ final class MarkdownRenderOptions {
   /// its row. Blocks inside one HTML `<a>` stay one row, so the link keeps
   /// one target.
   ///
-  /// Ignored by non-scrolling views and by streaming views. A list or
-  /// container nested in a list item, a quote or any block other than these
-  /// containers is built whole inside its row.
+  /// Ignored by non-scrolling views, and by a streaming view until its
+  /// stream has finished, after which it builds the rows a view of the
+  /// finished document builds. A list or container nested in a list item, a
+  /// quote or any block other than these containers is built whole inside
+  /// its row.
   ///
   /// Defaults to `true`; pass `false` to build every list and container
   /// whole.

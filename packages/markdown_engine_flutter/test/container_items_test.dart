@@ -594,18 +594,17 @@ void main() {
       expect(_text('Item 20'), findsNothing);
     });
 
-    testWidgets('streaming and non-scrolling views build the list whole', (
-      WidgetTester tester,
-    ) async {
-      // Mutation that fails this test: drop the slotListenableFor == null
-      // condition from the rows decision.
+    testWidgets('a streaming view builds the list whole while its stream is '
+        'live and item by item once it has finished, and a non-scrolling '
+        'view builds it whole', (WidgetTester tester) async {
+      // Mutations that fail this test: build rows while the stream is live;
+      // build the finished stream's rows with the flag off.
       final StreamingMarkdownController stream = StreamingMarkdownController(
         options: const MarkdownOptions.gfm(),
       );
+      addTearDown(stream.dispose);
       final MarkdownController streamView = MarkdownController();
       addTearDown(streamView.dispose);
-      stream.append(_listSource(60));
-      stream.finish();
       await tester.pumpWidget(
         MaterialApp(
           home: Scaffold(
@@ -620,9 +619,14 @@ void main() {
           ),
         ),
       );
-      await tester.pumpAndSettle();
-      expect(_text('Item 59'), findsOneWidget);
+      stream.append('${_listSource(60)}\n\nafter\n');
+      await tester.pump(const Duration(milliseconds: 50));
       expect(find.byType(MarkdownContainerItemWidget), findsNothing);
+      stream.finish();
+      await tester.pumpAndSettle();
+      expect(find.byType(MarkdownContainerItemWidget), findsWidgets);
+      expect(_text('Item 0'), findsOneWidget);
+      expect(_text('Item 59'), findsNothing);
 
       await tester.pumpWidget(
         _app(_doc(_listSource(60)), options: _virtual, scrollable: false),
@@ -2117,7 +2121,7 @@ void main() {
         );
         expect(
           findAnchorBlockPath(MarkdownController(initialDocument: d), 'hid'),
-          isNotNull,
+          contains(isA<DetailsBlockNode>()),
         );
         final List<List<bool>> results = <List<bool>>[];
         for (final MarkdownRenderOptions options in <MarkdownRenderOptions>[
@@ -2147,7 +2151,9 @@ void main() {
           results.add(<bool>[closedResult, await opened]);
           await tester.pumpWidget(const SizedBox.shrink());
         }
-        expect(results.first, everyElement(isTrue));
+        // The details element holds the anchor's paragraph across the
+        // blank lines, so the anchor is hidden until the disclosure opens.
+        expect(results.first, <bool>[false, true]);
         expect(results.last, results.first);
       },
     );

@@ -297,6 +297,11 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
   bool? _cachedKeepAlives;
   bool? _cachedRepaintBoundaries;
   bool? _cachedAdaptiveRows;
+  bool? _cachedStreamLive;
+
+  /// The activity of the stream whose host gives this sliver its block
+  /// slots, followed so the sliver builds its rows once the stream ends.
+  ValueListenable<bool>? _streamActivity;
 
   MarkdownBlockRenderContext? _blockCacheContext;
 
@@ -320,10 +325,15 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
   _RenderMarkdownSliverList? _listRender;
   MarkdownController? _blockRegistry;
 
-  // Container-item state: all null unless a virtualizing render option is on
-  // and some visible block splits into rows.
+  // Row state: all null unless some visible block splits into rows under a
+  // virtualizing render option, or a run of visible blocks that may share
+  // one link is one row.
   MarkdownRowTable? _rows;
   Map<String, _ItemCacheEntry>? _cachedItemNodes;
+
+  /// The rows built for runs of top-level blocks that share one link, keyed
+  /// by the id of each run's first block.
+  Map<String, _RunCacheEntry>? _cachedRunRows;
   MarkdownBlockSelectionBook? _itemSelectionBook;
   Map<String, ({Object identity, MarkdownListRowPlan plan})>? _listPlans;
 
@@ -577,6 +587,23 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     return null;
   }
 
+  void _followStreamActivity(ValueListenable<bool>? activity) {
+    if (identical(activity, _streamActivity)) {
+      return;
+    }
+    _streamActivity?.removeListener(_handleStreamActivity);
+    _streamActivity = activity;
+    activity?.addListener(_handleStreamActivity);
+  }
+
+  void _handleStreamActivity() {
+    if (mounted) {
+      setState(() {
+        _cachedSliver = null;
+      });
+    }
+  }
+
   void _syncWidgetStreamActiveNotifier() {
     final bool active = widget.streamingNormalizedSource != null;
     if (active) {
@@ -694,9 +721,12 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     }
     if (oldWidget.renderOptions != widget.renderOptions) {
       _cachedSliver = null;
-      if (_rows != null && (!widget.renderOptions.virtualizeContainerItems)) {
+      if (_rows != null &&
+          oldWidget.renderOptions.virtualizeContainerItems !=
+              widget.renderOptions.virtualizeContainerItems) {
         _rows = null;
         _cachedItemNodes?.clear();
+        _cachedRunRows?.clear();
         _listPlans?.clear();
         _rowPlans?.clear();
         _itemSelectionBook?.clear();
@@ -745,6 +775,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       registry.dispose();
     }
     _layoutSettledCallback = null;
+    _followStreamActivity(null);
     _standaloneStreamEndFollower?.dispose();
     _standaloneStreamEndFollower = null;
     _standaloneFollowActive = false;
@@ -767,6 +798,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     _itemSelectionBook?.dispose();
     _itemSelectionBook = null;
     _cachedItemNodes = null;
+    _cachedRunRows = null;
     _listPlans = null;
     _rowPlans = null;
     _rows = null;
@@ -817,6 +849,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     _cachedBlockNodes.clear();
     _rowBottomSpacings.clear();
     _cachedItemNodes?.clear();
+    _cachedRunRows?.clear();
     _listPlans?.clear();
     _rowPlans?.clear();
     _nestedReuse.clear();
@@ -876,20 +909,25 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     _extentCache.resetForBlocks(_visibleBlocks.length);
   }
 
-  /// The row table of [blocks] when some block splits into rows, or `null`
-  /// when every block is one row and the sliver builds a row per block.
+  /// Whether this sliver's rows split blocks under
+  /// [MarkdownRenderOptions.virtualizeContainerItems].
+  bool get _virtualizesRows => widget.renderOptions.virtualizeContainerItems;
+
+  /// The row table of [blocks] when some row is not one whole block, or
+  /// `null` when the sliver builds a row per block.
   MarkdownRowTable? _splitRowTableOf(List<MarkdownBlockNode> blocks) {
     final MarkdownRowTable table = rowTableOf(
       blocks,
       fallbackOptions: widget.document.options,
-      virtualizeContainerItems: widget.renderOptions.virtualizeContainerItems,
+      virtualizeContainerItems: _virtualizesRows,
     );
-    return table.hasSplitBlocks ? table : null;
+    return table.rowsAreBlocks ? null : table;
   }
 
   MarkdownRowTable? _containerRowsOf(List<MarkdownBlockNode> blocks) {
     final MarkdownRowTable? cached = _rows;
-    if (cached != null) {
+    if (cached != null &&
+        cached.virtualizesContainerItems == _virtualizesRows) {
       return cached;
     }
     return _rows = _splitRowTableOf(blocks);
@@ -906,6 +944,16 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       } else {
         items.removeWhere(
           (String id, _ItemCacheEntry _) => next.rowOfId(id) == null,
+        );
+      }
+    }
+    final Map<String, _RunCacheEntry>? runs = _cachedRunRows;
+    if (runs != null && runs.isNotEmpty) {
+      if (next == null) {
+        runs.clear();
+      } else {
+        runs.removeWhere(
+          (String id, _RunCacheEntry _) => next.rowOfId(id) == null,
         );
       }
     }
@@ -1106,16 +1154,23 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     ];
   }
 
-  /// Row builder of a document with split blocks: each row of [rows] reads
-  /// its descriptor, building a whole top block through [buildBlock] and a
-  /// row of a split block through [buildMarkdownBlockWidget] with the slice
-  /// of each split ancestor the row builds: an item of a list through
-  /// [buildMarkdownListItemRow], any other row as its blocks inside the
-  /// columns and wrappers of the containers above it.
+  /// Row builder of a document whose rows are not all whole blocks: each
+  /// row of [rows] reads its descriptor, building a whole top block through
+  /// [buildBlock], a run of top blocks that may share one link through
+  /// [buildLinkRun], and a row of a split block through
+  /// [buildMarkdownBlockWidget] with the slice of each split ancestor the
+  /// row builds: an item of a list through [buildMarkdownListItemRow], any
+  /// other row as its blocks inside the columns and wrappers of the
+  /// containers above it.
   NullableIndexedWidgetBuilder _virtualRowBuilder({
     required MarkdownRowTable rows,
     required List<MarkdownBlockNode> blocks,
     required NullableIndexedWidgetBuilder buildBlock,
+    required Widget Function(
+      BuildContext itemContext,
+      MarkdownRowDescriptor row,
+    )
+    buildLinkRun,
     required MarkdownBlockRenderContext renderContext,
     required MarkdownBlockSelectionBook? itemBook,
     required bool trailingSpacing,
@@ -1129,7 +1184,9 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       final MarkdownRowDescriptor descriptor = rows.rows[row];
       final List<MarkdownBlockNode> path = descriptor.path;
       if (path.length == 1) {
-        return buildBlock(itemContext, descriptor.visibleIndex);
+        return descriptor.blocks.length == 1
+            ? buildBlock(itemContext, descriptor.visibleIndex)
+            : buildLinkRun(itemContext, descriptor);
       }
       final List<MarkdownBlockNode> rowBlocks = descriptor.blocks;
       final MarkdownBlockNode rowBlock = path.last;
@@ -1307,6 +1364,13 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       }
       final MarkdownRowDescriptor? descriptor = rows?.rows[row];
       final int? rowInBlock = descriptor?.rowInBlock;
+      if (descriptor != null && descriptor.blocks.length > 1) {
+        // Each block of a run sharing one link is a row anchor of its own
+        // inside the run's row, so it paints its own box.
+        return repaintBoundary
+            ? RepaintBoundary(key: child.key, child: child)
+            : child;
+      }
       if (descriptor == null || rowInBlock == null) {
         final int blockIndex = descriptor?.visibleIndex ?? row;
         return MarkdownRowDecorationAnchor(
@@ -1409,6 +1473,17 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     final bool adaptiveRows = renderContext.adaptiveRowBoundaries;
     final bool delegateBoundaries =
         widget.addRepaintBoundaries && !hostAdaptiveRows;
+    // A streaming host gives each block a slot of its own and builds no rows
+    // while its stream is live; once the stream has finished, its rows are
+    // the rows a view of the finished document builds.
+    final ValueListenable<MarkdownBlockNode> Function(MarkdownBlockNode block)?
+    slotListenableFor = streamScope?.slotListenableFor;
+    final ValueListenable<bool>? streamActivity = slotListenableFor == null
+        ? null
+        : streamScope!.streamActiveListenable;
+    _followStreamActivity(streamActivity);
+    final bool streamLive =
+        slotListenableFor != null && (streamActivity?.value ?? true);
     final Widget? cached = _cachedSliver;
     if (cached != null &&
         _cachedRenderContext == renderContext &&
@@ -1416,7 +1491,8 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
         _cachedTrailingBlockSpacing == widget.trailingBlockSpacing &&
         _cachedKeepAlives == widget.addAutomaticKeepAlives &&
         _cachedRepaintBoundaries == delegateBoundaries &&
-        _cachedAdaptiveRows == adaptiveRows) {
+        _cachedAdaptiveRows == adaptiveRows &&
+        _cachedStreamLive == streamLive) {
       return cached;
     }
 
@@ -1429,13 +1505,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
         : null;
 
     final bool trailingSpacing = widget.trailingBlockSpacing;
-    final ValueListenable<MarkdownBlockNode> Function(MarkdownBlockNode block)?
-    slotListenableFor = streamScope?.slotListenableFor;
-    final MarkdownRowTable? rows =
-        widget.renderOptions.virtualizeContainerItems &&
-            slotListenableFor == null
-        ? _containerRowsOf(blocks)
-        : null;
+    final MarkdownRowTable? rows = streamLive ? null : _containerRowsOf(blocks);
     if (rows != null || _virtualHostController != null) {
       _syncVirtualHost(rows);
     }
@@ -1458,8 +1528,8 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
           widget.renderOptions.copyTextStyle == MarkdownTextStyle.rendered;
       _containerRule = selectionContainerRuleFor(widget.renderOptions);
       _extentCache.resetForBlocks(rows?.rowCount ?? blocks.length);
-    } else if (rows != null && _extentCache.blockCount != rows.rowCount) {
-      _extentCache.resetForBlocks(rows.rowCount);
+    } else if (_extentCache.blockCount != (rows?.rowCount ?? blocks.length)) {
+      _extentCache.resetForBlocks(rows?.rowCount ?? blocks.length);
     }
     final double blockSpacing = resolvedTheme.blockSpacing;
     final bool latePositions = widget.delegates.buildersReadPositionsLate;
@@ -1657,12 +1727,159 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       return top;
     }
 
+    // The registry each block of a link run registers its own decoration
+    // anchor in, while the host decorates blocks.
+    final MarkdownBlockAnchorRegistry? runDecorations =
+        _anchorRegistry?.decorations == null ? null : _anchorRegistry;
+
+    // A row of consecutive top-level blocks that may share one link: the
+    // blocks in one column inside their run's link target, each built as a
+    // top-level block (registered with the controller, selectable, with its
+    // own span scope and, while the host decorates blocks, its own row
+    // anchor) inside that link, with the spacing each takes below it; reused
+    // while its blocks' content and facts are the same.
+    Widget buildLinkRun(BuildContext itemContext, MarkdownRowDescriptor row) {
+      final List<MarkdownBlockNode> members = row.blocks;
+      final int first = row.visibleIndex;
+      final String rowId = members.first.blockId;
+      final List<double> spacings = <double>[];
+      final List<_RunMemberFacts> memberFacts = <_RunMemberFacts>[];
+      final List<MarkdownBlockSelectionContainerDelegate?> delegates =
+          <MarkdownBlockSelectionContainerDelegate?>[];
+      final List<RootBlockSpanHandle?> handles = <RootBlockSpanHandle?>[];
+      for (int i = 0; i < members.length; i++) {
+        final int index = first + i;
+        final MarkdownBlockNode block = members[i];
+        final String blockId = block.blockId;
+        spacings.add(
+          topLevelBlockBottomSpacing(
+            blocks,
+            index,
+            visible: visible,
+            theme: resolvedTheme,
+            trailingSpacing: trailingSpacing,
+            showFrontmatter: widget.showFrontmatter,
+            fallbackOptions: widget.document.options,
+          ),
+        );
+        final bool contained =
+            selectionBook != null &&
+            _containerRule(
+              block,
+              widget.delegates,
+              showFrontmatter: widget.showFrontmatter,
+              fallbackOptions: widget.document.options,
+            );
+        final MarkdownBlockSelectionContainerDelegate? delegate = selectionBook
+            ?.delegateFor(blockId, needsContainer: contained);
+        if (delegate != null && _copiesRenderedBlocks) {
+          final MarkdownDocument document = widget.document;
+          delegate.copyBinding = markdownCopyBindingFor(
+            block,
+            () => document.renderedTextOf(block).text,
+            widget.delegates,
+          );
+        }
+        delegates.add(delegate);
+        final bool scoped =
+            baseNeedsScope ||
+            (_spanHandles != null && _spanHandles!.containsKey(blockId));
+        handles.add(scoped ? _spanHandleFor(blockId, block, index) : null);
+        memberFacts.add((
+          scoped: scoped,
+          epoch: selectionBook?.epochFor(blockId, index) ?? 0,
+          contained: contained,
+          decorations: runDecorations,
+        ));
+      }
+      final List<Object?> facts = <Object?>[...spacings, ...memberFacts];
+      final Map<String, _RunCacheEntry> cache = _cachedRunRows ??=
+          <String, _RunCacheEntry>{};
+      final _RunCacheEntry? entry = cache[rowId];
+      bool same =
+          entry != null &&
+          entry.blocks.length == members.length &&
+          listEquals(entry.facts, facts);
+      for (int i = 0; same && i < members.length; i++) {
+        same = identical(
+          entry!.blocks[i].contentIdentity,
+          members[i].contentIdentity,
+        );
+      }
+      if (same) {
+        entry!.blocks = members;
+        return entry.top;
+      }
+
+      Widget member(int i, MarkdownBlockRenderContext memberContext) {
+        final MarkdownBlockNode block = members[i];
+        final RootBlockSpanHandle? spanHandle = handles[i];
+        final MarkdownBlockSelectionContainerDelegate? delegate = delegates[i];
+        final MarkdownBlockRenderContext selectionContext =
+            delegate?.deriveRenderContext(memberContext) ?? memberContext;
+        final MarkdownBlockRenderContext blockRenderContext = spanHandle != null
+            ? selectionContext.withSpanRoot(spanHandle)
+            : selectionContext;
+        final Widget built = buildTopLevelMarkdownBlockWidget(
+          node: block,
+          renderContext: blockRenderContext,
+          bottomSpacing: 0.0,
+          prebuiltInner: wrapBlockForSelection(
+            buildMarkdownBlockWidget(
+              itemContext,
+              block,
+              blockRenderContext,
+              isTopLevel: true,
+            ),
+            delegate,
+            memberFacts[i].epoch,
+          ),
+          spanHandle: spanHandle,
+        );
+        final MarkdownBlockAnchorRegistry? decorations =
+            memberFacts[i].decorations;
+        return decorations == null
+            ? built
+            : MarkdownRowDecorationAnchor(
+                registry: decorations,
+                blockId: block.blockId,
+                bottomSpacing: 0.0,
+                isRepaintBoundary: false,
+                child: built,
+              );
+      }
+
+      Widget buildInner() => buildMarkdownLinkRunRow(
+        itemContext,
+        members,
+        renderContext,
+        gapAfter: (int i) => spacings[i],
+        buildMember: member,
+        memberFacts: (int i) => memberFacts[i],
+      );
+      final Widget inner = entry == null
+          ? buildInner()
+          : _nestedReuse.rebuild(rowId, buildInner);
+      final double bottomSpacing = spacings.last;
+      final Widget top = MarkdownRowPadding(
+        key: ValueKey<String>(rowId),
+        padding: bottomSpacing <= 0.0
+            ? EdgeInsets.zero
+            : EdgeInsets.only(bottom: bottomSpacing),
+        adaptive: renderContext.adaptiveRowBoundaries,
+        child: inner,
+      );
+      cache[rowId] = _RunCacheEntry(blocks: members, facts: facts, top: top);
+      return top;
+    }
+
     final NullableIndexedWidgetBuilder baseRow = rows == null
         ? buildBlock
         : _virtualRowBuilder(
             rows: rows,
             blocks: blocks,
             buildBlock: buildBlock,
+            buildLinkRun: buildLinkRun,
             renderContext: renderContext,
             itemBook: itemBook,
             trailingSpacing: trailingSpacing,
@@ -1707,8 +1924,19 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
             childCount: rows.rowCount,
             addAutomaticKeepAlives: widget.addAutomaticKeepAlives,
             addRepaintBoundaries: delegateBoundaries,
-            findChildIndexCallback: (Key key) =>
-                key is ValueKey<String> ? rows.rowOfId(key.value) : null,
+            // A row is keyed by the first block it builds, so a key finds
+            // the row that block starts; a block that joined another row
+            // (a link run, a split block's own id) keeps no element.
+            findChildIndexCallback: (Key key) {
+              if (key is! ValueKey<String>) {
+                return null;
+              }
+              final int? row = rows.rowOfId(key.value);
+              return row != null &&
+                      rows.rows[row].path.last.blockId == key.value
+                  ? row
+                  : null;
+            },
           );
 
     final Widget listSliver = _MarkdownSliverList(
@@ -1731,8 +1959,40 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     _cachedKeepAlives = widget.addAutomaticKeepAlives;
     _cachedRepaintBoundaries = delegateBoundaries;
     _cachedAdaptiveRows = adaptiveRows;
+    _cachedStreamLive = streamLive;
     return built;
   }
+}
+
+/// What a block of a link run's row reads beyond its content: whether it
+/// has a span scope, its selection epoch, whether it has a selection
+/// container, and the registry its own decoration anchor registers in, or
+/// `null` while the host decorates no block.
+typedef _RunMemberFacts = ({
+  bool scoped,
+  int epoch,
+  bool contained,
+  MarkdownBlockAnchorRegistry? decorations,
+});
+
+/// Cache entry of one row of consecutive top-level blocks that share one
+/// link.
+final class _RunCacheEntry {
+  _RunCacheEntry({
+    required this.blocks,
+    required this.facts,
+    required this.top,
+  });
+
+  /// Latest blocks of the row matched to this entry.
+  List<MarkdownBlockNode> blocks;
+
+  /// The spacing below each block, then what each block's widget reads
+  /// beyond its content.
+  final List<Object?> facts;
+
+  /// Row widget built last.
+  final Widget top;
 }
 
 /// Cache entry of one row of a split block.
