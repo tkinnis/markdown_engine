@@ -142,7 +142,7 @@ void main() {
       expect(a.toLeafRanges(1, 0, 2), isEmpty);
     });
 
-    test('an alert title equal to the paragraph text is ambiguous', () {
+    test('a leaf equal to two stretches of the rendered text is ambiguous', () {
       expect(alignLeavesToRenderedText('Note\nNote', <String>['Note']), isNull);
     });
 

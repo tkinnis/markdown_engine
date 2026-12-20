@@ -59,7 +59,8 @@ MarkdownCopyBinding markdownCopyBindingFor(
 ///
 /// A block that answers `false` registers at most one [Selectable] with the
 /// enclosing registrar, so it needs no container of its own. An alert with an
-/// [MarkdownBuilderDelegates.alertBuilder] always needs one.
+/// [MarkdownBuilderDelegates.alertBuilder] always needs one, and so does an
+/// alert with a title and any body, since its title is a text leaf of its own.
 bool blockNeedsOwnSelectionContainer(
   MarkdownBlockNode block,
   MarkdownBuilderDelegates delegates, {
@@ -83,12 +84,14 @@ bool blockNeedsOwnSelectionContainer(
     ),
     AlertNode() =>
       delegates.alertBuilder != null ||
-          _blockListNeedsContainer(
-            block.children,
-            delegates,
-            showFrontmatter,
-            fallbackOptions: fallbackOptions,
-          ),
+          (block.title.isEmpty
+              ? _blockListNeedsContainer(
+                  block.children,
+                  delegates,
+                  showFrontmatter,
+                  fallbackOptions: fallbackOptions,
+                )
+              : block.children.isNotEmpty),
     ListNode() =>
       block.items.length > 1 ||
           (block.items.length == 1 &&

@@ -5763,26 +5763,35 @@ Widget _buildAlert(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
         children: <Widget>[
-          SelectionContainer.disabled(
-            child: ExcludeSemantics(
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: <Widget>[
-                  MarkdownSuppressBaseline(child: iconBadge),
-                  bm.alertHeaderGap == 8.0
-                      ? const SizedBox(width: 8.0)
-                      : SizedBox(width: bm.alertHeaderGap),
-                  Text(
-                    node.title,
-                    style: TextStyle(
-                      color: colors.foreground,
-                      fontSize: theme.fontSize * bm.alertTitleFontScale,
-                      fontWeight: alertTitleFontWeight,
-                      fontFamily: theme.fontFamily,
-                    ),
+          // The title is a text leaf: selectable and painted by find, at its
+          // place in the alert's rendered text by leaf order. The alert's
+          // Semantics label names it, so it is read from there alone.
+          ExcludeSemantics(
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                SelectionContainer.disabled(
+                  child: MarkdownSuppressBaseline(child: iconBadge),
+                ),
+                bm.alertHeaderGap == 8.0
+                    ? const SizedBox(width: 8.0)
+                    : SizedBox(width: bm.alertHeaderGap),
+                buildFastOrRichInlineText(
+                  context,
+                  nodes: <MarkdownInlineNode>[TextNode(node.title)],
+                  baseStyle: TextStyle(
+                    color: colors.foreground,
+                    fontSize: theme.fontSize * bm.alertTitleFontScale,
+                    fontWeight: alertTitleFontWeight,
+                    fontFamily: theme.fontFamily,
                   ),
-                ],
-              ),
+                  theme: theme,
+                  delegates: effectiveContext.delegates,
+                  urlPolicy: effectiveContext.urlPolicy,
+                  environment: effectiveContext.environment,
+                  selectionToken: _selectionTokenOf(node, effectiveContext),
+                ),
+              ],
             ),
           ),
           if (node.children.isNotEmpty) ...<Widget>[

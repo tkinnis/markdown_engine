@@ -1105,7 +1105,7 @@ void main() {
         expect(hosts(), hasLength(1));
         final MarkdownBlockSelectionContainerDelegate alert =
             hosts().first.delegate;
-        expect(alert.selectables, hasLength(2));
+        expect(alert.selectables, hasLength(3));
 
         stream.finish();
         await tester.pump();

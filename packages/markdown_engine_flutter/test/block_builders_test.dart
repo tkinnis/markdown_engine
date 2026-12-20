@@ -280,8 +280,8 @@ void main() {
       expect(calls, 1);
     });
 
-    test('an alert builder gives a one-paragraph alert its own selection '
-        'container', () {
+    test('a titled alert with a body has its own selection container, and '
+        'an alert builder gives a title-only alert one', () {
       // Mutation that fails this test: drop `alertBuilder != null ||` from
       // the AlertNode rule.
       final MarkdownDocument doc = const MarkdownEngine().parse(
@@ -296,11 +296,25 @@ void main() {
           const MarkdownBuilderDelegates(),
           showFrontmatter: true,
         ),
+        isTrue,
+      );
+      final MarkdownBlockNode titleOnly = const MarkdownEngine()
+          .parse('> [!NOTE]\n', options: MarkdownOptions.github())
+          .blocks
+          .single;
+      expect(titleOnly, isA<AlertNode>());
+      expect((titleOnly as AlertNode).children, isEmpty);
+      expect(
+        blockNeedsOwnSelectionContainer(
+          titleOnly,
+          const MarkdownBuilderDelegates(),
+          showFrontmatter: true,
+        ),
         isFalse,
       );
       expect(
         blockNeedsOwnSelectionContainer(
-          alert,
+          titleOnly,
           MarkdownBuilderDelegates(
             alertBuilder: (BuildContext c, AlertNode n, Widget b) => b,
           ),

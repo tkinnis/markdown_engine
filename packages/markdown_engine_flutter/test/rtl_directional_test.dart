@@ -298,7 +298,8 @@ void main() {
 
         // Nested blockquote and H1 inside an RTL alert expand to cappedMaxW
         // and must lay out TextPainter at minWidth == textMaxW so RTL glyphs
-        // align to the right edge rather than painting at dx == 0.
+        // align to the right edge rather than painting at dx == 0. The
+        // alert's title leaf takes its own width in the header row.
         await tester.pumpWidget(
           _wrapRtl(
             const MarkdownView(
@@ -314,6 +315,7 @@ void main() {
             .renderObjectList<RenderMarkdownParagraph>(
               find.byType(MarkdownParagraphLeaf),
             )
+            .where((RenderMarkdownParagraph p) => p.leafText != 'Note')
             .toList();
         expect(paras, hasLength(2));
         for (final RenderMarkdownParagraph para in paras) {

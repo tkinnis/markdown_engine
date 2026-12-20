@@ -64,6 +64,7 @@ Widget _view(
   MarkdownOptions options = const MarkdownOptions(),
   Key? key,
   double? fontSize,
+  MarkdownBuilderDelegates delegates = const MarkdownBuilderDelegates(),
 }) => _app(
   Builder(
     builder: (BuildContext context) => MarkdownView(
@@ -71,6 +72,7 @@ Widget _view(
       key: key,
       options: options,
       controller: controller,
+      delegates: delegates,
       theme: fontSize == null
           ? _theme(context)
           : _theme(context).copyWith(fontSize: fontSize),
@@ -343,16 +345,20 @@ void main() {
       // setHighlights.
     });
 
-    testWidgets('an alert title equal to the paragraph text paints nothing', (
+    testWidgets('a leaf whose text occurs twice in its block paints nothing', (
       WidgetTester tester,
     ) async {
       final MarkdownController controller = MarkdownController();
       addTearDown(controller.dispose);
       await tester.pumpWidget(
         _view(
-          '> [!NOTE]\n> Note\n',
+          '> ```\n> Note\n> ```\n>\n> Note\n',
           controller,
           options: const MarkdownOptions(),
+          delegates: MarkdownBuilderDelegates(
+            codeBlockBuilder: (BuildContext context, CodeBlockNode node) =>
+                Text(node.literal),
+          ),
         ),
       );
       await _settle(tester);

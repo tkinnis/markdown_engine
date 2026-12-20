@@ -1088,7 +1088,6 @@ Inside details body[^1].
           'Copy',
           'dart',
           '✓',
-          'Note',
           '▾',
           'Load remote images',
         ]) {
@@ -1106,6 +1105,17 @@ Inside details body[^1].
                 'Chrome "$chrome" must be inside SelectionContainer.disabled',
           );
         }
+
+        // An alert's title is a text leaf, selectable as its body is.
+        expect(
+          find.ancestor(
+            of: find.text('Note'),
+            matching: find.byWidgetPredicate(
+              (Widget w) => w is SelectionContainer && w.delegate == null,
+            ),
+          ),
+          findsNothing,
+        );
 
         // Select All + Copy via focusNode Actions exports exact document plain text.
         focusNode.requestFocus();

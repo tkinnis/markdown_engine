@@ -1713,9 +1713,8 @@ final class MarkdownController extends ChangeNotifier {
   /// including the text inside keycaps, abbreviation labels an `abbrBuilder`
   /// wraps and inline math chips. Text a builder draws is painted where it
   /// draws engine text leaves (`MarkdownRichText`) whose text places in the
-  /// block's rendered text. Alert titles are found and revealable but not
-  /// painted. A block whose text leaves cannot be placed in its rendered text
-  /// unambiguously is not painted.
+  /// block's rendered text. A block whose text leaves cannot be placed in its
+  /// rendered text unambiguously is not painted.
   void setHighlights(
     Iterable<MarkdownTextMatch> matches, {
     MarkdownTextMatch? current,

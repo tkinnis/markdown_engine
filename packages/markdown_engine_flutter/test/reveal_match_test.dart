@@ -187,8 +187,12 @@ void main() {
       await tester.pumpWidget(
         _app(
           MarkdownView(
-            '$filler\n\n> [!NOTE]\n> Note\n',
+            '$filler\n\n> ```\n> Note\n> ```\n>\n> Note\n',
             controller: controller,
+            delegates: MarkdownBuilderDelegates(
+              codeBlockBuilder: (BuildContext context, CodeBlockNode node) =>
+                  Text(node.literal),
+            ),
           ),
         ),
       );
