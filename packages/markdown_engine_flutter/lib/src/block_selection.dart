@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:math' as math;
+import 'dart:typed_data' show Int32List;
 
 import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart';
@@ -8,8 +10,13 @@ import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart'
     show rawTableCellBlocks, tableHoldsBlocks;
 // ignore: implementation_imports
+import 'package:markdown_engine/src/drawn_inline.dart' show AtomKind;
+// ignore: implementation_imports
 import 'package:markdown_engine/src/html_block_parser.dart'
     show ResolvedHtmlFragment;
+// ignore: implementation_imports
+import 'package:markdown_engine/src/rendered_text.dart'
+    show renderedAtomsOf, renderedCopyText;
 
 import 'block_renderer.dart';
 import 'delegates.dart';
@@ -18,18 +25,26 @@ import 'render_options.dart';
 import 'rendered_alignment.dart';
 
 /// What a block's selection container needs to copy rendered text: the
-/// block's id, a provider of its rendered text, and how a selection inside it
-/// maps to that text.
+/// block's id, a provider of its rendered text (with the atoms it records),
+/// and how a selection inside it maps to that text.
 ///
 /// An `atomic` block copies the whole rendered text from any non-empty
 /// selection. A `wholeOnMiss` block copies the aligned slice when its leaves
 /// can be placed in the rendered text and the whole rendered text otherwise.
+/// Every copy leaves out the quotation marks a `<q>` draws
+/// ([renderedCopyText]).
 typedef MarkdownCopyBinding = ({
   String blockId,
-  String Function() renderedText,
+  MarkdownRenderedText Function() renderedText,
   bool atomic,
   bool wholeOnMiss,
 });
+
+/// The copy of a whole block whose rendered text is [rendered] when
+/// `copyTextStyle` is rendered: the text without the quotation marks a `<q>`
+/// draws ([renderedCopyText]).
+String renderedBlockCopy(MarkdownRenderedText rendered) =>
+    renderedCopyText(rendered.text, renderedAtomsOf(rendered));
 
 /// The copy binding for [block] when `copyTextStyle` is rendered.
 ///
@@ -39,7 +54,7 @@ typedef MarkdownCopyBinding = ({
 /// the builder's subtree is unknown, so its leaves may not be placeable.
 MarkdownCopyBinding markdownCopyBindingFor(
   MarkdownBlockNode block,
-  String Function() renderedText,
+  MarkdownRenderedText Function() renderedText,
   MarkdownBuilderDelegates delegates,
 ) => (
   blockId: block.blockId,
@@ -327,34 +342,67 @@ final class MarkdownBlockSelectionContainerDelegate
   MarkdownCopyBinding? copyBinding;
 
   /// The text leaves under this delegate in order, each with the selectable
-  /// that selects it, or `null` when a selectable of another kind is
-  /// registered, whose text this delegate cannot map.
-  List<(MarkdownTextLeaf, Selectable)>? _flattenLeaves() {
-    final List<(MarkdownTextLeaf, Selectable)> out =
-        <(MarkdownTextLeaf, Selectable)>[];
+  /// that selects it and the leaves its placeholders draw, or `null` when a
+  /// selectable of another kind is registered, whose text this delegate
+  /// cannot map.
+  List<_CopyLeaf>? _flattenLeaves() {
+    final List<_CopyLeaf> out = <_CopyLeaf>[];
     for (final Selectable s in selectables) {
-      final MarkdownTextLeaf? leaf = markdownTextLeafOf(s);
-      if (leaf != null) {
-        out.add((leaf, s));
-        continue;
+      final List<_CopyLeaf>? leaves = _copyLeavesOf(s);
+      if (leaves == null) {
+        return null;
       }
-      if (s case final State state) {
-        final Widget widget = state.widget;
-        if (widget is SelectionContainer &&
-            widget.delegate is MarkdownBlockSelectionContainerDelegate) {
-          final List<(MarkdownTextLeaf, Selectable)>? nested =
-              (widget.delegate! as MarkdownBlockSelectionContainerDelegate)
-                  ._flattenLeaves();
-          if (nested == null) {
-            return null;
-          }
-          out.addAll(nested);
-          continue;
-        }
-      }
-      return null;
+      out.addAll(leaves);
     }
     return out;
+  }
+
+  /// The text leaves [selectable] selects: its own leaf, with the leaves each
+  /// placeholder of a rich paragraph draws, or the leaves of a nested block
+  /// container; `null` for a selectable of another kind.
+  ///
+  /// A placeholder's leaves are the nested selectables the paragraph assigns
+  /// to it ([placeholderSelectablesOf]); a placeholder that draws a
+  /// selectable of another kind has none, so its text is the placeholder's
+  /// whole run.
+  static List<_CopyLeaf>? _copyLeavesOf(Selectable selectable) {
+    final MarkdownTextLeaf? leaf = markdownTextLeafOf(selectable);
+    if (leaf != null) {
+      final List<MarkdownPlaceholderSelectables>? placeholders =
+          placeholderSelectablesOf(selectable);
+      return <_CopyLeaf>[
+        _CopyLeaf(leaf, selectable, <_CopySlot>[
+          for (final MarkdownPlaceholderSelectables p
+              in placeholders ?? const <MarkdownPlaceholderSelectables>[])
+            _slotOf(p),
+        ]),
+      ];
+    }
+    if (selectable case final State state) {
+      final Widget widget = state.widget;
+      if (widget is SelectionContainer &&
+          widget.delegate is MarkdownBlockSelectionContainerDelegate) {
+        return (widget.delegate! as MarkdownBlockSelectionContainerDelegate)
+            ._flattenLeaves();
+      }
+    }
+    return null;
+  }
+
+  static _CopySlot _slotOf(MarkdownPlaceholderSelectables placeholder) {
+    final Element? child = placeholder.child;
+    final AtomKind kind = child == null
+        ? AtomKind.none
+        : atomKindOfPlaceholder(child);
+    final List<_CopyLeaf> leaves = <_CopyLeaf>[];
+    for (final Selectable s in placeholder.selectables) {
+      final List<_CopyLeaf>? nested = _copyLeavesOf(s);
+      if (nested == null) {
+        return (kind: kind, leaves: const <_CopyLeaf>[]);
+      }
+      leaves.addAll(nested);
+    }
+    return (kind: kind, leaves: leaves);
   }
 
   @override
@@ -367,85 +415,182 @@ final class MarkdownBlockSelectionContainerDelegate
       final SelectedContent? own = super.getSelectedContent();
       return own == null || own.plainText.isEmpty
           ? own
-          : SelectedContent(plainText: binding.renderedText());
+          : SelectedContent(
+              plainText: renderedBlockCopy(binding.renderedText()),
+            );
     }
-    final String? text = _renderedSelection(binding.renderedText());
+    final MarkdownRenderedText rendered = binding.renderedText();
+    final String? text = _renderedSelection(rendered);
     if (text != null) {
       return SelectedContent(plainText: text);
     }
     final SelectedContent? own = super.getSelectedContent();
     return binding.wholeOnMiss && own != null && own.plainText.isNotEmpty
-        ? SelectedContent(plainText: binding.renderedText())
+        ? SelectedContent(plainText: renderedBlockCopy(rendered))
         : own;
   }
 
-  /// The slice of [rendered], the block's rendered text, that this delegate's
-  /// selection covers, or `null` when it cannot be placed.
-  String? _renderedSelection(String rendered) {
-    final List<(MarkdownTextLeaf, Selectable)>? leaves = _flattenLeaves();
+  /// The copy of the slice of [rendered], the block's rendered text, that
+  /// this delegate's selection covers, or `null` when it cannot be placed.
+  ///
+  /// Each leaf's selection is read in its content offsets: a rich
+  /// paragraph's through [selectedBaseRangeOf], any other leaf's through its
+  /// selectable. The leaves are placed in the rendered text with the
+  /// leaves their placeholders draw ([placeNestedPieces], with the block's
+  /// recorded atoms), so an edge inside a nested leaf maps to that leaf's
+  /// own rendered offset; with no nested leaf, or when the nested placement
+  /// fails, they are placed flat ([alignLeavesToRenderedText]), and an edge
+  /// inside a placeholder maps to the start or end of its run. The copy
+  /// leaves out the quotation marks a `<q>` draws ([renderedCopyText]).
+  String? _renderedSelection(MarkdownRenderedText rendered) {
+    final List<_CopyLeaf>? leaves = _flattenLeaves();
     if (leaves == null || leaves.isEmpty) {
       return null;
     }
-    final RenderedAlignment? alignment = alignLeavesToRenderedText(
-      rendered,
-      <String>[
-        for (final (MarkdownTextLeaf l, Selectable _) in leaves) l.leafText,
-      ],
-      placeholderOffsets: <List<int>?>[
-        for (final (MarkdownTextLeaf l, Selectable _) in leaves)
-          l.leafPlaceholders,
-      ],
-    );
-    if (alignment == null) {
-      return null;
+    final String text = rendered.text;
+    final Int32List atoms = renderedAtomsOf(rendered);
+    final List<PlacedPiece?>? placed =
+        leaves.any((_CopyLeaf l) => l.holdsNestedLeaf)
+        ? placeNestedPieces(
+            text,
+            0,
+            text.length,
+            <LeafPiece>[for (final _CopyLeaf l in leaves) l.piece],
+            const <GraphicAnchor>[],
+            atoms: atoms,
+          )
+        : null;
+    final RenderedAlignment? alignment;
+    if (placed == null || placed.contains(null)) {
+      alignment = alignLeavesToRenderedText(
+        text,
+        <String>[for (final _CopyLeaf l in leaves) l.leaf.leafText],
+        placeholderOffsets: <List<int>?>[
+          for (final _CopyLeaf l in leaves) l.leaf.leafPlaceholders,
+        ],
+      );
+      if (alignment == null) {
+        return null;
+      }
+    } else {
+      alignment = null;
     }
-    int? firstLeaf;
-    int? lastLeaf;
-    int firstOffset = 0;
-    int lastOffset = 0;
+    int? start;
+    int? end;
     for (int i = 0; i < leaves.length; i++) {
-      final SelectedContentRange? range = leaves[i].$2.getSelection();
-      if (range == null) {
-        continue;
-      }
-      final int lo = range.startOffset < range.endOffset
-          ? range.startOffset
-          : range.endOffset;
-      final int hi = range.startOffset < range.endOffset
-          ? range.endOffset
-          : range.startOffset;
-      final String text = leaves[i].$1.leafText;
-      if (hi > text.length) {
+      final _CopyLeaf leaf = leaves[i];
+      final PlacedPiece? piece = alignment == null ? placed![i] : null;
+      final _Edges? edges = _edgesOf(
+        leaf,
+        (int offset, {required bool isEnd}) => piece != null
+            ? piece.toRendered(offset, isEnd: isEnd)
+            : alignment!.toRendered(i, offset, isEnd: isEnd),
+        piece?.perPlaceholder,
+        startsBlock: i == 0 ? 0 : null,
+        endsBlock: i == leaves.length - 1 ? text.length : null,
+      );
+      if (edges == null) {
         return null;
       }
-      if (lo == hi) {
+      final (int? from, int? to) = edges;
+      if (from != null) {
+        start = start == null ? from : math.min(start, from);
+      }
+      if (to != null) {
+        end = end == null ? to : math.max(end, to);
+      }
+    }
+    if (start == null || end == null || end <= start) {
+      return null;
+    }
+    return renderedCopyText(text, atoms, start: start, end: end);
+  }
+
+  /// The rendered offsets of the start and end of [leaf]'s selection and of
+  /// the selections of the leaves its placeholders draw, each `null` when
+  /// nothing there is selected, or `null` when a selection lies outside its
+  /// leaf's text.
+  ///
+  /// [toRendered] maps a content offset of [leaf] to a rendered offset, and
+  /// [perPlaceholder] gives the placement of each placeholder's leaves, or
+  /// is `null` when they are not placed. An edge of [leaf]'s own selection
+  /// at a placeholder whose placed leaves hold a selection is left to those
+  /// leaves, so a selection that starts or ends inside a nested leaf maps to
+  /// that leaf's own offset. [startsBlock] and [endsBlock], when set, are
+  /// the rendered offsets a selection from the start or to the end of
+  /// [leaf]'s text maps to.
+  static _Edges? _edgesOf(
+    _CopyLeaf leaf,
+    int Function(int offset, {required bool isEnd}) toRendered,
+    List<List<PlacedPiece>?>? perPlaceholder, {
+    int? startsBlock,
+    int? endsBlock,
+  }) {
+    int? start;
+    int? end;
+    final List<int>? nestedStart = perPlaceholder == null
+        ? null
+        : List<int>.filled(perPlaceholder.length, -1);
+    final List<int>? nestedEnd = perPlaceholder == null
+        ? null
+        : List<int>.filled(perPlaceholder.length, -1);
+    for (int k = 0; k < (perPlaceholder?.length ?? 0); k++) {
+      final List<PlacedPiece>? pieces = perPlaceholder![k];
+      if (pieces == null || k >= leaf.slots.length) {
         continue;
       }
-      if (leaves[i].$1.leafPlaceholders.isNotEmpty) {
-        return null;
+      final List<_CopyLeaf> nested = leaf.slots[k].leaves;
+      if (pieces.length != nested.length) {
+        continue;
       }
-      if (firstLeaf == null) {
-        firstLeaf = i;
-        firstOffset = lo;
+      for (int j = 0; j < nested.length; j++) {
+        final PlacedPiece piece = pieces[j];
+        final _Edges? edges = _edgesOf(
+          nested[j],
+          piece.toRendered,
+          piece.perPlaceholder,
+        );
+        if (edges == null) {
+          return null;
+        }
+        final (int? from, int? to) = edges;
+        if (from != null) {
+          nestedStart![k] = nestedStart[k] < 0
+              ? from
+              : math.min(nestedStart[k], from);
+          start = start == null ? from : math.min(start, from);
+        }
+        if (to != null) {
+          nestedEnd![k] = math.max(nestedEnd[k], to);
+          end = end == null ? to : math.max(end, to);
+        }
       }
-      lastLeaf = i;
-      lastOffset = hi;
     }
-    if (firstLeaf == null || lastLeaf == null) {
+    final (int, int)? range = leaf.selectedRange();
+    if (range == null) {
+      return (start, end);
+    }
+    final (int lo, int hi) = range;
+    final String text = leaf.leaf.leafText;
+    if (hi > text.length) {
       return null;
     }
-    final int start = firstLeaf == 0 && firstOffset == 0
-        ? 0
-        : alignment.toRendered(firstLeaf, firstOffset, isEnd: false);
-    final int end =
-        lastLeaf == leaves.length - 1 &&
-            lastOffset == leaves[lastLeaf].$1.leafText.length
-        ? rendered.length
-        : alignment.toRendered(lastLeaf, lastOffset, isEnd: true);
-    if (end <= start) {
-      return null;
+    final List<int> placeholders = leaf.leaf.leafPlaceholders;
+    final int startAt = placeholders.indexOf(lo);
+    final int endAt = placeholders.indexOf(hi - 1);
+    if (startAt < 0 || nestedStart == null || nestedStart[startAt] < 0) {
+      final int from = startsBlock != null && lo == 0
+          ? startsBlock
+          : toRendered(lo, isEnd: false);
+      start = start == null ? from : math.min(start, from);
     }
-    return rendered.substring(start, end);
+    if (endAt < 0 || nestedEnd == null || nestedEnd[endAt] < 0) {
+      final int to = endsBlock != null && hi == text.length
+          ? endsBlock
+          : toRendered(hi, isEnd: true);
+      end = end == null ? to : math.max(end, to);
+    }
+    return (start, end);
   }
 
   /// Returns [base] with its selection registrar replaced by this delegate, so
@@ -1172,4 +1317,66 @@ Widget wrapBlockForSelection(
     return KeyedSubtree(key: ValueKey<int>(epoch), child: inner);
   }
   return inner;
+}
+
+/// The rendered offsets of a selection's start and end, each `null` when
+/// nothing is selected.
+typedef _Edges = (int?, int?);
+
+/// One placeholder of a [_CopyLeaf]: its atom kind
+/// ([atomKindOfPlaceholder]) and the leaves its inline widget draws.
+typedef _CopySlot = ({AtomKind kind, List<_CopyLeaf> leaves});
+
+/// A text leaf under a block's selection delegate, the selectable that
+/// selects it, and one slot for each of its placeholders (none when the
+/// leaf is not a rich paragraph).
+final class _CopyLeaf {
+  _CopyLeaf(this.leaf, this.selectable, this.slots);
+
+  final MarkdownTextLeaf leaf;
+  final Selectable selectable;
+  final List<_CopySlot> slots;
+
+  /// Whether a placeholder of this leaf draws a text leaf.
+  bool get holdsNestedLeaf =>
+      slots.any((_CopySlot slot) => slot.leaves.isNotEmpty);
+
+  /// The leaf and the leaves its placeholders draw, for [placeNestedPieces];
+  /// a leaf whose slots do not number its placeholders places flat.
+  LeafPiece get piece => LeafPiece(
+    leaf.leafText,
+    slots.length == leaf.leafPlaceholders.length
+        ? <PlaceholderSlot>[
+            for (final _CopySlot slot in slots)
+              PlaceholderSlot(slot.kind, <LeafPiece>[
+                for (final _CopyLeaf nested in slot.leaves) nested.piece,
+              ]),
+          ]
+        : <PlaceholderSlot>[
+            for (int i = 0; i < leaf.leafPlaceholders.length; i++)
+              const PlaceholderSlot(AtomKind.none, <LeafPiece>[]),
+          ],
+    placeholderOffsets: leaf.leafPlaceholders,
+  );
+
+  /// The leaf's selection in its content offsets as `(start, end)` with
+  /// `start < end`, or `null` when nothing in it is selected: a rich
+  /// paragraph's through [selectedBaseRangeOf], any other leaf's through its
+  /// selectable.
+  ///
+  /// A rich paragraph registers the state of its selection container, whose
+  /// own selection is not in content offsets; a fast leaf registers a
+  /// selectable that reports content offsets.
+  (int, int)? selectedRange() {
+    if (selectable is State) {
+      return selectedBaseRangeOf(selectable);
+    }
+    final SelectedContentRange? range = selectable.getSelection();
+    if (range == null) {
+      return null;
+    }
+    final int lo = math.min(range.startOffset, range.endOffset);
+    final int hi = math.max(range.startOffset, range.endOffset);
+    return lo < hi ? (lo, hi) : null;
+  }
 }

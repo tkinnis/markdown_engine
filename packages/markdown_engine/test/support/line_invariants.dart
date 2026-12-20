@@ -3,7 +3,11 @@
 // word names the invariant, so a fuzz run can count failure classes.
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/rendered_text.dart'
-    show renderBlockPlainText, renderedTextRulesOf;
+    show
+        renderBlockPlainText,
+        renderedAtomsOf,
+        renderedCopyText,
+        renderedTextRulesOf;
 
 import 'line_oracle.dart' show blockChildren;
 
@@ -184,8 +188,13 @@ List<String> renderedTextFailures(MarkdownDocument doc, String label) {
       out.add('crash $label ${_ids(path)} $e');
       continue;
     }
-    if (path.length == 1 && rt.text.isNotEmpty) {
-      parts.add(rt.text);
+    if (path.length == 1) {
+      // The document's rendered plain text leaves out the quotation marks a
+      // `<q>` draws, which the block's rendered text keeps.
+      final String copied = renderedCopyText(rt.text, renderedAtomsOf(rt));
+      if (copied.isNotEmpty) {
+        parts.add(copied);
+      }
     }
     if (rt.text !=
         renderBlockPlainText(b, rules: renderedTextRulesOf(doc.options))) {

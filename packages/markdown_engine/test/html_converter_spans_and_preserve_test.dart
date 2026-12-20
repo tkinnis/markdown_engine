@@ -1648,22 +1648,20 @@ void main() {
             'a 1\nb',
           );
           // <q> draws its quote marks as non-space content, matching Markdown.
-          final String htmlQuote = _engine
-              .parse('<p><q> a </q></p>\n', options: options)
-              .toPlainText(style: MarkdownTextStyle.rendered);
-          final String mdQuote = _engine
-              .parse('<q> a </q>\n', options: options)
-              .toPlainText(style: MarkdownTextStyle.rendered);
+          String drawn(String source) {
+            final MarkdownDocument doc = _engine.parse(
+              source,
+              options: options,
+            );
+            return doc.renderedTextOf(doc.blocks.single).text;
+          }
+
+          final String htmlQuote = drawn('<p><q> a </q></p>\n');
           expect(htmlQuote, '“ a ”');
-          expect(htmlQuote, mdQuote);
+          expect(htmlQuote, drawn('<q> a </q>\n'));
 
           // Empty <q></q> stays mounted and draws its quote marks.
-          expect(
-            _engine
-                .parse('<p><q></q></p>\n', options: options)
-                .toPlainText(style: MarkdownTextStyle.rendered),
-            '“”',
-          );
+          expect(drawn('<p><q></q></p>\n'), '“”');
 
           // Empty raw formatting pairs are dropped; under resolveHtml the
           // enclosing explicit `<p>` remains as an empty paragraph.

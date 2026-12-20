@@ -4309,6 +4309,28 @@ final class _RichSelection {
 (int, int)? selectedBaseRangeOf(Selectable selectable) =>
     _richDelegateOf(selectable)?.selectedBaseRange();
 
+/// One placeholder of a rich paragraph: the element child that draws its
+/// inline widget, and the nested selectables that widget draws, in the
+/// paragraph's selection order.
+///
+/// `child` is `null` when the paragraph's element children do not number
+/// its placeholders, as for a run built outside the engine's inline builders.
+typedef MarkdownPlaceholderSelectables = ({
+  Element? child,
+  List<Selectable> selectables,
+});
+
+/// The placeholders of the rich paragraph that [selectable] selects, by
+/// index in [MarkdownTextLeaf.leafPlaceholders], each with the nested
+/// selectables assigned to it; `null` for any other [Selectable] or before
+/// the paragraph is mounted.
+///
+/// The assignment is the one the paragraph's own copy reads (see
+/// `_SafeRichTextSelectionContainerDelegate.placeholderSelectables`).
+List<MarkdownPlaceholderSelectables>? placeholderSelectablesOf(
+  Selectable selectable,
+) => _richDelegateOf(selectable)?.placeholderSelectables();
+
 final class _SafeRichTextSelectionContainerDelegate
     extends StaticSelectionContainerDelegate {
   _SafeRichTextSelectionContainerDelegate(this._textKey);
@@ -5361,6 +5383,57 @@ final class _SafeRichTextSelectionContainerDelegate
     return out.toString();
   }
 
+  /// The placeholders of the paragraph, by index in its
+  /// [MarkdownTextLeaf.leafPlaceholders], each with the element child that
+  /// draws its inline widget and the nested selectables assigned to it in
+  /// [selectables] order, or `null` before the paragraph is mounted.
+  ///
+  /// The assignment is [_placeholderAssignment], the one [_collectSelection]
+  /// reads for the paragraph's own copy; a nested selectable no placeholder
+  /// holds is in no entry. The element child is `null` when the paragraph's
+  /// element children do not number its placeholders.
+  List<MarkdownPlaceholderSelectables>? placeholderSelectables() {
+    final _SafeRenderParagraph? paragraph = _paragraph;
+    final BuildContext? context = _textKey.currentContext;
+    if (paragraph == null || context == null) {
+      return null;
+    }
+    final int count = paragraph.leafPlaceholders.length;
+    final List<Element> children = <Element>[];
+    (context as Element).visitChildren(children.add);
+    final bool numbered = children.length == count;
+    final List<MarkdownPlaceholderSelectables> out =
+        <MarkdownPlaceholderSelectables>[
+          for (int i = 0; i < count; i++)
+            (child: numbered ? children[i] : null, selectables: <Selectable>[]),
+        ];
+    _placeholderAssignment(paragraph).forEach((Selectable s, int placeholder) {
+      out[placeholder].selectables.add(s);
+    });
+    return out;
+  }
+
+  /// The placeholder each nested selectable is drawn in, by index in
+  /// [paragraph]'s [MarkdownTextLeaf.leafPlaceholders], in [selectables]
+  /// order, by the rule [_placeholderOf] states. The paragraph's own
+  /// fragments and the nested selectables no placeholder holds are absent.
+  Map<Selectable, int> _placeholderAssignment(_SafeRenderParagraph paragraph) {
+    final Map<Selectable, int> out = Map<Selectable, int>.identity();
+    final int count = paragraph.leafPlaceholders.length;
+    Map<RenderObject, int>? children;
+    for (final Selectable s in selectables) {
+      if (paragraph.selectableBelongsToParagraph(s)) {
+        continue;
+      }
+      children ??= _placeholderChildren(paragraph);
+      final int? placeholder = _placeholderOf(paragraph, s, children);
+      if (placeholder != null && placeholder < count) {
+        out[s] = placeholder;
+      }
+    }
+    return out;
+  }
+
   /// What the selection holds in [paragraph]'s content text, or `null` when
   /// nothing in it is selected. Under [all] every own run and every nested
   /// selectable counts as wholly selected.
@@ -5380,7 +5453,7 @@ final class _SafeRichTextSelectionContainerDelegate
       selected = true;
     }
     final List<(int, int)> covered = <(int, int)>[];
-    Map<RenderObject, int>? children;
+    Map<Selectable, int>? assignment;
     for (final Selectable s in selectables) {
       if (paragraph.selectableBelongsToParagraph(s)) {
         if (all) {
@@ -5414,9 +5487,9 @@ final class _SafeRichTextSelectionContainerDelegate
         continue;
       }
       selected = true;
-      children ??= _placeholderChildren(paragraph);
-      final int? placeholder = _placeholderOf(paragraph, s, children);
-      if (placeholder == null || placeholder >= placeholderOffsets.length) {
+      assignment ??= _placeholderAssignment(paragraph);
+      final int? placeholder = assignment[s];
+      if (placeholder == null) {
         selection.unplaced.add(text);
       } else {
         (selection.nested[placeholder] ??= <String>[]).add(text);

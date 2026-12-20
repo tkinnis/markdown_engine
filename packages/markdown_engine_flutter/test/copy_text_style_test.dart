@@ -5,12 +5,15 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart' show MethodCall, SystemChannels;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:markdown_engine/markdown_engine.dart' show MarkdownRenderedText;
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/block_selection.dart';
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show MarkdownTextLeaf;
 import 'package:markdown_engine_flutter/src/find_highlight.dart'
     show MarkdownFindPaint;
+import 'package:markdown_engine_flutter/src/inline_controls.dart'
+    show InlineRunTables;
 
 const MarkdownRenderOptions _rendered = MarkdownRenderOptions(
   copyTextStyle: MarkdownTextStyle.rendered,
@@ -74,6 +77,7 @@ Future<void> _pumpView(
   FocusNode focus,
   String source, {
   MarkdownRenderOptions options = _rendered,
+  MarkdownOptions? parseOptions,
   bool scrollable = true,
 }) async {
   await tester.binding.setSurfaceSize(const Size(800, 2000));
@@ -83,6 +87,7 @@ Future<void> _pumpView(
       home: Scaffold(
         body: MarkdownView(
           source,
+          options: parseOptions,
           focusNode: focus,
           renderOptions: options,
           scrollable: scrollable,
@@ -465,7 +470,7 @@ void main() {
           MarkdownBlockSelectionContainerDelegate()
             ..copyBinding = (
               blockId: 'b',
-              renderedText: () => 'rendered',
+              renderedText: () => MarkdownRenderedText(text: 'rendered'),
               atomic: false,
               wholeOnMiss: false,
             );
@@ -806,6 +811,188 @@ void main() {
       // builder-drawn decoration's text enters the copy.
     });
   });
+
+  group('rendered copy over inline widgets', () {
+    testWidgets('a drag over a footnote whose paragraph holds an image copies '
+        'the rendered slice, and Select All the whole document', (
+      WidgetTester tester,
+    ) async {
+      _mockClipboard();
+      const String source = 'x[^1]\n\n[^1]: see ![alt](a.png)\n';
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      await _pumpView(tester, focus, source);
+      final MarkdownTextLeaf note = _leafHolding(tester, 'see');
+      expect(note.leafPlaceholders, isNotEmpty);
+      await _drag(tester, _beforeGlyph(note, 1), _pastEnd(note));
+      expect(await _copy(tester, focus), 'ee alt \u21A9');
+
+      await _drag(
+        tester,
+        _beforeGlyph(_leafHolding(tester, 'x[1]'), 0),
+        _pastEnd(note),
+      );
+      final String whole = await _copy(tester, focus);
+      expect(whole, 'x[1]\n\nsee alt \u21A9');
+      expect(await _selectAllCopy(tester, focus), whole);
+      // Mutation that fails this test: keep the rejection of a selected leaf
+      // that holds a placeholder in the composer (the copy falls back to the
+      // paragraph's own text, without the image's alt text).
+    });
+
+    testWidgets('a drag over a paragraph whose keycap is flanked by inserted '
+        'marks copies the rendered slice with no inserted mark', (
+      WidgetTester tester,
+    ) async {
+      _mockClipboard();
+      const String source = 'Hello مرحبا <kbd>x</kbd> שלום tail\n';
+      final MarkdownOptions options = MarkdownOptions.github();
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      await _pumpView(tester, focus, source, parseOptions: options);
+      final MarkdownTextLeaf leaf = _leafHolding(tester, 'Hello');
+      final InlineRunTables tables =
+          (leaf as dynamic).tables as InlineRunTables;
+      expect(tables.insertedOffsets, isNotNull);
+      final MarkdownDocument doc = const MarkdownEngine().parse(
+        source,
+        options: options,
+      );
+      final String rendered = doc.renderedTextOf(doc.blocks.single).text;
+      await _drag(tester, _beforeGlyph(leaf, 1), _pastEnd(leaf));
+      final String copied = await _copy(tester, focus);
+      expect(copied, rendered.substring(1));
+      expect(copied, isNot(contains('\u200F')));
+      // Mutation that fails this test: read the paragraph's selection from
+      // its selectables' getSelection() offsets as content offsets in place
+      // of selectedBaseRange() (the copy starts one unit late).
+    });
+
+    testWidgets('a drag that starts inside a keycap copies from that point', (
+      WidgetTester tester,
+    ) async {
+      _mockClipboard();
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      await _pumpView(tester, focus, 'a <kbd>Ctrl</kbd> b\n');
+      final MarkdownTextLeaf paragraph = _leafHolding(tester, ' b');
+      expect(paragraph.leafPlaceholders, hasLength(1));
+      final MarkdownTextLeaf keycap = _leafOf(tester, 'Ctrl');
+      await _drag(tester, _beforeGlyph(keycap, 1), _pastEnd(paragraph));
+      expect(await _copy(tester, focus), 'trl b');
+      // Mutation that fails this test: append the keycap's selectable after
+      // its paragraph's pieces in place of placing it with
+      // placeNestedPieces (the copy starts at the keycap's placeholder and
+      // holds `Ctrl b`).
+    });
+
+    testWidgets('a drag that ends inside a keycap copies to that point', (
+      WidgetTester tester,
+    ) async {
+      _mockClipboard();
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      await _pumpView(tester, focus, 'a <kbd>Ctrl</kbd> b\n');
+      final MarkdownTextLeaf paragraph = _leafHolding(tester, ' b');
+      final MarkdownTextLeaf keycap = _leafOf(tester, 'Ctrl');
+      await _drag(tester, _beforeGlyph(paragraph, 0), _beforeGlyph(keycap, 2));
+      expect(await _copy(tester, focus), 'a Ct');
+
+      await _drag(tester, _beforeGlyph(keycap, 1), _beforeGlyph(keycap, 3));
+      expect(await _copy(tester, focus), 'tr');
+      // Mutation that fails this test: take the paragraph's own end at the
+      // keycap's placeholder whatever the keycap's selected end (the copy
+      // holds the whole keycap, `a Ctrl`).
+    });
+
+    testWidgets('a drag from inside one keycap to inside another copies '
+        'between those points', (WidgetTester tester) async {
+      _mockClipboard();
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      await _pumpView(tester, focus, 'a <kbd>Ctrl</kbd> b <kbd>Alt</kbd> c\n');
+      final MarkdownTextLeaf paragraph = _leafHolding(tester, ' c');
+      expect(paragraph.leafPlaceholders, hasLength(2));
+      await _drag(
+        tester,
+        _beforeGlyph(_leafOf(tester, 'Ctrl'), 1),
+        _beforeGlyph(_leafOf(tester, 'Alt'), 1),
+      );
+      expect(await _copy(tester, focus), 'trl b A');
+      // Mutation that fails this test: take the paragraph's own end at the
+      // second keycap's placeholder whatever that keycap's selected end (the
+      // copy holds `trl b Alt`).
+    });
+
+    testWidgets('rendered copy leaves out the marks a <q> draws and source '
+        'copy keeps them', (WidgetTester tester) async {
+      _mockClipboard();
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      for (final (String source, String expected) in <(String, String)>[
+        ('He said <q>hi</q> there\n', 'He said hi there'),
+        ('He said <q>hi</q> there <kbd>x</kbd>\n', 'He said hi there x'),
+      ]) {
+        await _pumpView(tester, focus, source);
+        final MarkdownTextLeaf leaf = _leafHolding(tester, 'He said');
+        await _drag(tester, _beforeGlyph(leaf, 0), _pastEnd(leaf));
+        expect(await _copy(tester, focus), expected, reason: source);
+        expect(await _selectAllCopy(tester, focus), expected, reason: source);
+      }
+
+      // The source style copies the leaves' own text, the marks included.
+      for (final (String source, String expected) in <(String, String)>[
+        ('He said <q>hi</q> there\n', 'He said \u201Chi\u201D there'),
+        (
+          'He said <q>hi</q> there <kbd>x</kbd>\n',
+          'He said \u201Chi\u201D there x',
+        ),
+      ]) {
+        await _pumpView(
+          tester,
+          focus,
+          source,
+          options: const MarkdownRenderOptions(),
+        );
+        final MarkdownTextLeaf leaf = _leafHolding(tester, 'He said');
+        await _drag(tester, _beforeGlyph(leaf, 0), _pastEnd(leaf));
+        expect(await _copy(tester, focus), expected, reason: source);
+      }
+      // Mutation that fails this test: slice the block's rendered text
+      // without leaving out its quotation-mark atoms.
+    });
+  });
+}
+
+/// Every text leaf drawn, each once (the tree walk can visit a render object
+/// more than once).
+List<MarkdownTextLeaf> _leaves(WidgetTester tester) =>
+    (Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+        .whereType<MarkdownTextLeaf>()
+        .toList();
+
+/// The one text leaf whose content text is [text].
+MarkdownTextLeaf _leafOf(WidgetTester tester, String text) =>
+    _leaves(tester).singleWhere((MarkdownTextLeaf l) => l.leafText == text);
+
+/// The one text leaf whose content text holds [text].
+MarkdownTextLeaf _leafHolding(WidgetTester tester, String text) =>
+    _leaves(tester)
+        .singleWhere((MarkdownTextLeaf l) => l.leafText.contains(text));
+
+/// A global point just inside the leading side of the glyph at [offset] of
+/// [leaf], where a drag that starts selects from [offset].
+Offset _beforeGlyph(MarkdownTextLeaf leaf, int offset) {
+  final Rect box = leaf.textRangeRect(offset, offset + 1)!;
+  return leaf.leafBox.localToGlobal(box.centerLeft + const Offset(1, 0));
+}
+
+/// A global point past the end of [leaf]'s last line, where a drag that ends
+/// selects to the end of the leaf.
+Offset _pastEnd(MarkdownTextLeaf leaf) {
+  final int last = leaf.leafText.length;
+  final Rect box = leaf.textRangeRect(last - 1, last)!;
+  return leaf.leafBox.localToGlobal(box.centerRight + const Offset(6, 0));
 }
 
 final class _UnknownSelectable extends ChangeNotifier with Selectable {

@@ -2391,7 +2391,8 @@ final class _MarkdownSelectionContainerDelegate
   /// The copy of the current selection as the rendered text of the blocks it
   /// touches, joined by blank lines: the selected part of the first and last
   /// block, and the whole rendered text of every block between them, built or
-  /// not. `null` when a selected block cannot be mapped.
+  /// not, each without the quotation marks a `<q>` draws. `null` when a
+  /// selected block cannot be mapped.
   String? _composeRenderedCopy(
     MarkdownDocument document,
     bool showFrontmatter,
@@ -2432,7 +2433,7 @@ final class _MarkdownSelectionContainerDelegate
         if (block is FrontmatterNode && !showFrontmatter) {
           continue;
         }
-        final String text = document.renderedTextOf(block).text;
+        final String text = renderedBlockCopy(document.renderedTextOf(block));
         if (text.isNotEmpty) {
           parts.add(text);
         }
@@ -3066,7 +3067,7 @@ final class _NonScrollingPayloadHostState
         final MarkdownDocument document = p.document;
         selectionDelegate.copyBinding = markdownCopyBindingFor(
           block,
-          () => document.renderedTextOf(block).text,
+          () => document.renderedTextOf(block),
           p.delegates,
         );
       }

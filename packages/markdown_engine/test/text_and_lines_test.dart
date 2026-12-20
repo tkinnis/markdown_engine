@@ -638,7 +638,7 @@ footnote line two.
     test(
       'copy-frontmatter-and-footnote-backlinks gates frontmatter on showFrontmatter and keeps backlink arrows',
       () {
-        // Mutation: ignore showFrontmatter on MarkdownDocument.toPlainText, return '' from FrontmatterNode in .rendered, keep '1. ' footnote prefixes, drop '↩' backlinks, or write no `<q>` marks in rendered text. The source style keeps `inline quote` bare: the marks are drawn content, not source.
+        // Mutation: ignore showFrontmatter on MarkdownDocument.toPlainText, return '' from FrontmatterNode in .rendered, keep '1. ' footnote prefixes, drop '↩' backlinks, write no `<q>` marks in rendered text, or keep them in the rendered plain text. The source style keeps `inline quote` bare: the marks are drawn content, not source, and the rendered plain text leaves them out as a copy does.
         // Cites corpus/github fixtures: `copy-frontmatter-and-footnote-backlinks` and `look-footnote-section-muted-gutter`.
         final MarkdownDocument doc = engine.parse(
           _copyFrontmatterAndFootnoteBacklinksInput,
@@ -657,7 +657,7 @@ footnote line two.
           doc.toPlainText(style: MarkdownTextStyle.rendered),
           equals(
             'title: Copy Document\n\n'
-            'Paragraph with footnote citation[1] and “inline quote”.\n\n'
+            'Paragraph with footnote citation[1] and inline quote.\n\n'
             'Footnote body with soft break inside note. ↩',
           ),
         );
@@ -668,7 +668,7 @@ footnote line two.
             showFrontmatter: false,
           ),
           equals(
-            'Paragraph with footnote citation[1] and “inline quote”.\n\n'
+            'Paragraph with footnote citation[1] and inline quote.\n\n'
             'Footnote body with soft break inside note. ↩',
           ),
         );
@@ -680,9 +680,14 @@ footnote line two.
             showFrontmatter: false,
           ),
           equals(
-            'Paragraph with footnote citation[1] and “inline quote”.\n\n'
+            'Paragraph with footnote citation[1] and inline quote.\n\n'
             'Footnote body with soft break inside note. ↩',
           ),
+        );
+
+        expect(
+          doc.renderedTextOf(doc.blocks.whereType<ParagraphNode>().first).text,
+          'Paragraph with footnote citation[1] and “inline quote”.',
         );
 
         final MarkdownDocument multiDoc = engine.parse(

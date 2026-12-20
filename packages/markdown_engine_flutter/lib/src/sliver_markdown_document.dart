@@ -1641,7 +1641,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
         final MarkdownDocument document = widget.document;
         selectionDelegate.copyBinding = markdownCopyBindingFor(
           block,
-          () => document.renderedTextOf(block).text,
+          () => document.renderedTextOf(block),
           widget.delegates,
         );
       }
@@ -1786,7 +1786,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
           final MarkdownDocument document = widget.document;
           delegate.copyBinding = markdownCopyBindingFor(
             block,
-            () => document.renderedTextOf(block).text,
+            () => document.renderedTextOf(block),
             widget.delegates,
           );
         }
@@ -2194,7 +2194,7 @@ final class _StreamingBlockSlotState extends State<_StreamingBlockSlot>
                     MarkdownTextStyle.rendered
             ? markdownCopyBindingFor(
                 node,
-                () => blockController.document.renderedTextOf(node).text,
+                () => blockController.document.renderedTextOf(node),
                 widget.renderContext.delegates,
               )
             : null;

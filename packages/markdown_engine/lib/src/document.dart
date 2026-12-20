@@ -331,7 +331,9 @@ final class MarkdownDocument {
   /// Extracts normalized plain text from this document using [style].
   ///
   /// When [style] is [MarkdownTextStyle.rendered], leading [FrontmatterNode]
-  /// blocks are included only when [showFrontmatter] is `true`.
+  /// blocks are included only when [showFrontmatter] is `true`, and the text
+  /// leaves out the quotation marks a `<q>` draws, as a browser's copy does
+  /// ([renderedTextOf] keeps them, as drawn text).
   ///
   /// Each omission notice is a paragraph of its own. Under
   /// [MarkdownTextStyle.rendered] the text carries a notice wherever a limit
@@ -371,7 +373,8 @@ final class MarkdownDocument {
   /// keep it. A node built through a public constructor keeps the span it was
   /// given, [SourceSpan.zero] by default, which maps to no source position.
   /// `toPlainText(style: MarkdownTextStyle.rendered)` is the same walk without
-  /// the map.
+  /// the map, and its text also leaves out the quotation marks a `<q>` draws,
+  /// which this text keeps.
   MarkdownRenderedText renderedTextOf(MarkdownBlockNode block) =>
       buildRenderedText(block, rules: renderedTextRulesOf(options));
 

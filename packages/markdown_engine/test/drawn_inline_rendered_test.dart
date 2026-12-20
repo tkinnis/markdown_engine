@@ -3,6 +3,7 @@ import 'package:markdown_engine/src/ast.dart';
 import 'package:markdown_engine/src/block_direction.dart';
 import 'package:markdown_engine/src/drawn_inline.dart';
 import 'package:markdown_engine/src/raw_inline_directive.dart';
+import 'package:markdown_engine/src/rendered_text.dart' show renderedAtomsOf;
 import 'package:test/test.dart';
 
 import 'support/repo_root.dart';
@@ -859,5 +860,68 @@ void main() {
         }
       },
     );
+  });
+
+  group('rendered plain text and quotation marks', () {
+    // Mutation: leave the quotation-mark ranges out only in the Flutter copy
+    // composer, so toPlainText(style: MarkdownTextStyle.rendered) keeps the
+    // marks.
+    test('toPlainText under the rendered style leaves out the marks a <q> '
+        'draws and renderedTextOf keeps them', () {
+      final MarkdownDocument doc = _parse(
+        'He said <q>hi</q> there\n',
+        options: _github,
+      );
+      expect(
+        doc.toPlainText(style: MarkdownTextStyle.rendered),
+        'He said hi there',
+      );
+      expect(doc.renderedTextOf(doc.blocks.single).text, 'He said “hi” there');
+    });
+
+    // Mutation: skip writing the marks in the plain walk instead of cutting
+    // their ranges, so a block-quote paragraph that holds only `<q></q>` also
+    // loses the blank line before it.
+    test('the rendered plain text is the rendered text with every '
+        'quotation-mark range left out', () {
+      for (final MarkdownOptions options in const <MarkdownOptions>[
+        _defaults,
+        _github,
+      ]) {
+        for (final String source in const <String>[
+          'He said <q>hi</q> there <kbd>x</kbd>\n',
+          'a <q>b <q>c</q> d</q> e\n',
+          'open <q>never closed\n',
+          '- a\n- <q></q>\n',
+          '> a\n>\n> <q></q>\n',
+          '<p><q> a </q></p>\n',
+          '> quoted <q>q</q>\n>\n> next\n',
+        ]) {
+          final MarkdownDocument doc = _parse(source, options: options);
+          final List<String> parts = <String>[];
+          for (final MarkdownBlockNode block in doc.blocks) {
+            final MarkdownRenderedText rendered = doc.renderedTextOf(block);
+            final StringBuffer kept = StringBuffer();
+            final List<int> atoms = renderedAtomsOf(rendered);
+            int at = 0;
+            for (int i = 0; i < atoms.length; i += 3) {
+              if (atoms[i + 2] == AtomKind.quoteMark.index) {
+                kept.write(rendered.text.substring(at, atoms[i]));
+                at = atoms[i + 1];
+              }
+            }
+            kept.write(rendered.text.substring(at));
+            if (kept.isNotEmpty) {
+              parts.add(kept.toString());
+            }
+          }
+          expect(
+            doc.toPlainText(style: MarkdownTextStyle.rendered),
+            parts.join('\n\n'),
+            reason: '$source (${options.resolveHtml})',
+          );
+        }
+      }
+    });
   });
 }

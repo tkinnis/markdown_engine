@@ -35,6 +35,48 @@ final class RenderedBlockRange {
 /// in rendered UTF-16 offsets, pre-order sorted by `(start, -end)`.
 Int32List renderedAtomsOf(MarkdownRenderedText r) => r._atoms;
 
+/// Package-internal: `text[start, end)` with every [AtomKind.quoteMark] range
+/// of [atoms] left out, the text a copy under [MarkdownTextStyle.rendered]
+/// holds for that range of a block's rendered text.
+///
+/// [atoms] holds packed `(start, end, kind.index)` triples in rendered
+/// offsets of [text], sorted by start ([renderedAtomsOf] gives them). The
+/// quotation marks a `<q>` draws are drawn text that a copy leaves out, as a
+/// browser's copy does; every other range is kept.
+String renderedCopyText(
+  String text,
+  List<int> atoms, {
+  int start = 0,
+  int? end,
+}) {
+  final int to = end ?? text.length;
+  final int quoteMark = AtomKind.quoteMark.index;
+  StringBuffer? out;
+  int at = start;
+  for (int i = 0; i + 2 < atoms.length; i += 3) {
+    final int atomStart = atoms[i];
+    if (atomStart >= to) {
+      break;
+    }
+    if (atoms[i + 2] != quoteMark) {
+      continue;
+    }
+    final int lo = atomStart < at ? at : atomStart;
+    final int hi = atoms[i + 1] < to ? atoms[i + 1] : to;
+    if (lo >= hi) {
+      continue;
+    }
+    out ??= StringBuffer();
+    out.write(text.substring(at, lo));
+    at = hi;
+  }
+  if (out == null) {
+    return start == 0 && to == text.length ? text : text.substring(start, to);
+  }
+  out.write(text.substring(at, to));
+  return out.toString();
+}
+
 /// Returns the non-empty descendant block ranges (`start < end`) recorded for
 /// [r] in pre-order.
 List<RenderedBlockRange> renderedBlockRangesOf(MarkdownRenderedText r) =>
@@ -328,8 +370,9 @@ RenderedTextRules renderedTextRulesOf(MarkdownOptions options) =>
 /// Package-internal rendered-style plain text of a document's top-level
 /// [blocks] (`MarkdownDocument.toPlainText(style: MarkdownTextStyle.rendered)`):
 /// each block's text from the rendered-text builder with its omission
-/// notices, joined by blank lines, then the notice for [omittedRest] when it
-/// is set. [omissionText] words every notice.
+/// notices and without the quotation marks a `<q>` draws, joined by blank
+/// lines, then the notice for [omittedRest] when it is set. [omissionText]
+/// words every notice.
 String renderDocumentPlainText(
   List<MarkdownBlockNode> blocks, {
   required RenderedTextRules rules,
@@ -351,6 +394,7 @@ String renderDocumentPlainText(
       rules: rules,
       includeOmissions: true,
       omissionText: omissionText,
+      omitQuoteMarks: true,
     );
     if (text.isNotEmpty) {
       parts.add(text);
@@ -366,21 +410,28 @@ String renderDocumentPlainText(
 /// [buildRenderedText] gives, built by the same walk without the map. With
 /// [includeOmissions] the walk also writes each omission notice as a
 /// paragraph of its own where the content is missing, worded by
-/// [omissionText].
+/// [omissionText]. With [omitQuoteMarks] the text leaves out the quotation
+/// marks a `<q>` draws, as [renderedCopyText] leaves them out of the text
+/// [buildRenderedText] gives.
 String renderBlockPlainText(
   MarkdownBlockNode block, {
   required RenderedTextRules rules,
   bool includeOmissions = false,
   MarkdownOmissionText? omissionText,
+  bool omitQuoteMarks = false,
 }) {
   final _RenderedTextAstBuilder builder = _RenderedTextAstBuilder(
     withSpans: false,
     rules: rules,
     includeOmissions: includeOmissions,
     omissionText: omissionText,
+    recordsQuoteMarks: omitQuoteMarks,
   );
   builder._writeBlock(block, 0, 0);
-  return builder.text;
+  final List<int>? quoteMarks = builder._atoms;
+  return quoteMarks == null
+      ? builder.text
+      : renderedCopyText(builder.text, quoteMarks);
 }
 
 final DebugCounterSlot<DebugStepCount> _renderedTextVisits =
@@ -499,12 +550,19 @@ final class _RenderedTextAstBuilder {
     required this.rules,
     this.includeOmissions = false,
     this.omissionText,
-  }) : assert(
+    bool recordsQuoteMarks = false,
+  }) : _recordsQuoteMarks = withSpans || recordsQuoteMarks,
+       assert(
          !withSpans || !includeOmissions,
          'A walk with spans writes no omission notices.',
        );
 
   final bool withSpans;
+
+  /// Whether the walk records the [AtomKind.quoteMark] atoms: always with
+  /// [withSpans], and in a walk without spans for the plain text that leaves
+  /// them out, where they are the only atoms recorded.
+  final bool _recordsQuoteMarks;
   final RenderedTextRules rules;
 
   /// Whether the walk writes omission notices.
@@ -1098,14 +1156,14 @@ final class _RenderedTextAstBuilder {
             walker.pushRawTag(directive);
             final int start = _renderedLen;
             _emitRun(quoteOpenMark);
-            if (withSpans) {
+            if (_recordsQuoteMarks) {
               _recordAtom(start, _renderedLen, AtomKind.quoteMark);
             }
           case RawInlineDirectiveKind.closeQuote:
             if (walker.popRawTag(directive.kind) != null) {
               final int start = _renderedLen;
               _emitRun(quoteCloseMark);
-              if (withSpans) {
+              if (_recordsQuoteMarks) {
                 _recordAtom(start, _renderedLen, AtomKind.quoteMark);
               }
             }
@@ -1178,7 +1236,7 @@ final class _RenderedTextAstBuilder {
         if (closed.kind == RawInlineDirectiveKind.openQuote) {
           final int start = _renderedLen;
           _emitRun(quoteCloseMark);
-          if (withSpans) {
+          if (_recordsQuoteMarks) {
             _recordAtom(start, _renderedLen, AtomKind.quoteMark);
           }
         }
