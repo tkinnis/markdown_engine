@@ -21,7 +21,31 @@ import 'package:markdown_engine_flutter/src/block_scope.dart'
 import 'package:markdown_engine_flutter/src/controller.dart'
     show findAnchorBlockPath;
 import 'package:markdown_engine_flutter/src/fast_text.dart'
-    show FastMarkdownText;
+    show FastMarkdownText, MarkdownFlowText;
+
+/// The widgets that draw exactly [text]: a text or rich text, or the flow
+/// text a run is drawn by where floats may reach it.
+Finder _drawnText(String text) => find.byWidgetPredicate(
+  (Widget w) =>
+      (w is Text && w.data == text) ||
+      (w is RichText && w.text.toPlainText() == text) ||
+      (w is MarkdownFlowText && w.span.toPlainText() == text),
+);
+
+/// The span tree of the one leaf whose text holds [text]: a fast text's,
+/// or a flow text's where floats may reach the run.
+InlineSpan _drawnSpanHolding(WidgetTester tester, String text) {
+  final Widget leaf = tester.widget(
+    find.byWidgetPredicate(
+      (Widget w) =>
+          (w is FastMarkdownText && w.plainText.contains(text)) ||
+          (w is MarkdownFlowText && w.span.toPlainText().contains(text)),
+    ),
+  );
+  return leaf is MarkdownFlowText
+      ? leaf.span
+      : (leaf as FastMarkdownText).textSpan!;
+}
 
 Future<bool> _scrollAnchor(
   WidgetTester tester,
@@ -604,18 +628,17 @@ void main() {
         expect(percentImg.widthText, '50%');
         expect(percentImg.align, 'right');
 
-        // Summary-less <details> shows 'Details' fallback under resolveHtml: true.
-        expect(find.text('Details'), findsOneWidget);
+        // Summary-less <details> shows 'Details' fallback under resolveHtml:
+        // true. The floated image before it may reach it, so its summary is
+        // a flow text.
+        expect(_drawnText('Details'), findsOneWidget);
 
         // <tt>mono</tt> uses monospace code font under resolveHtml: true.
         final MarkdownThemeData lightTheme = const MarkdownThemeData.light();
         String? ttFontFamilyResolved;
-        final FastMarkdownText ttRichResolved = tester.widget<FastMarkdownText>(
-          find.byWidgetPredicate(
-            (Widget w) => w is FastMarkdownText && w.plainText.contains('mono'),
-          ),
-        );
-        ttRichResolved.textSpan!.visitChildren((InlineSpan span) {
+        // The floated image before the paragraph may reach it, so a flow
+        // text draws it.
+        _drawnSpanHolding(tester, 'mono').visitChildren((InlineSpan span) {
           if (span is TextSpan && span.text == 'mono') {
             ttFontFamilyResolved = span.style?.fontFamily;
           }
@@ -684,7 +707,7 @@ void main() {
         expect(defaultBlockPic.widthText, isNull);
         expect(defaultBlockPic.align, isNull);
 
-        expect(find.text('Details'), findsNothing);
+        expect(_drawnText('Details'), findsNothing);
 
         String? ttFontFamilyDefault;
         final FastMarkdownText ttRichDefault = tester.widget<FastMarkdownText>(

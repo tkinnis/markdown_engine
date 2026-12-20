@@ -20,7 +20,7 @@ import 'package:markdown_engine/markdown_engine.dart'
 import 'package:markdown_engine/src/drawn_inline.dart' show AtomKind;
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/fast_text.dart'
-    show MarkdownTextLeaf;
+    show MarkdownTextLeaf, RenderMarkdownFlowText;
 import 'package:markdown_engine_flutter/src/find_highlight.dart';
 import 'package:markdown_engine_flutter/src/rendered_alignment.dart';
 import 'package:tex_math_flutter/tex_math_flutter.dart' show TexMathFontBundle;
@@ -87,8 +87,11 @@ List<Element> _richTextLeaves(WidgetTester tester) {
   final List<Element> out = <Element>[];
   void walk(Element element) {
     if (element is RenderObjectElement &&
-        element.renderObject is MarkdownTextLeaf &&
-        element.widget is RichText) {
+        ((element.renderObject is MarkdownTextLeaf &&
+                element.widget is RichText) ||
+            // A run that holds a floated image is a flow text, whose
+            // children are its placeholders as a rich paragraph's are.
+            element.renderObject is RenderMarkdownFlowText)) {
       out.add(element);
     }
     element.visitChildren(walk);

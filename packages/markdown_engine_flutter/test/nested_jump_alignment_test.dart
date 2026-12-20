@@ -1781,11 +1781,15 @@ void main() {
       await tester.pumpAndSettle();
       final ListNode shown = controller.document.blocks[1] as ListNode;
       expect(shown.items, hasLength(60));
-      final RenderBox box = tester.renderObject<RenderBox>(
-        find.byKey(ValueKey<String>(shown.blockId)),
-      );
-      final double pitch = box.size.height / 60;
-      expect(scroll.offset, closeTo(_boxTop(box) + 40 * pitch, pitch));
+      // A finished stream builds the rows a view of the finished document
+      // builds, its long list item by item, so the jump lands on item 40's
+      // own row.
+      final RenderBox item = tester
+          .renderObjectList<RenderBox>(
+            find.byKey(ValueKey<String>(shown.items[40].blockId)),
+          )
+          .lastWhere((RenderBox box) => box.attached && box.hasSize);
+      expect(scroll.offset, closeTo(_boxTop(item), item.size.height));
       // Mutation that fails this test: `_hasPlaceTargetArrived` ignoring the
       // item fields (the jump runs once the list arrives and lands at the
       // end of its first ten items).

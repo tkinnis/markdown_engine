@@ -405,7 +405,8 @@ void main() {
 
   // The anchor search reads an HTML block's fragment only with `resolveHtml`
   // on, so the HTML form runs under the GitHub preset with the engine tag
-  // set, where a `<figure>` written as HTML holds its parts as HTML blocks.
+  // set, where a `<figure>` written as one HTML block resolves to a figure
+  // that holds its parts.
   for (final c in _anchorConfigurations) {
     group('anchors in a figure under ${c.name}', () {
       const Size viewport = Size(600.0, 300.0);
@@ -465,10 +466,16 @@ void main() {
             'x',
           );
           expect(path, isNotNull, reason: f.name);
-          expect(path!.first, isA<FigureBlockNode>(), reason: f.name);
+          // The path from the figure: an HTML block that resolves to it
+          // comes first when the figure is written as HTML.
+          final List<MarkdownBlockNode> inFigure =
+              c.html && path!.first is HtmlBlockNode ? path.sublist(1) : path!;
+          expect(inFigure.first, isA<FigureBlockNode>(), reason: f.name);
           expect(
-            path.last,
-            f.captionFirst ? same(path.first) : isNot(isA<FigureBlockNode>()),
+            inFigure.last,
+            f.captionFirst
+                ? same(inFigure.first)
+                : isNot(isA<FigureBlockNode>()),
             reason:
                 '${f.name}: the caption is the figure itself, a child is '
                 'a later step of the path',

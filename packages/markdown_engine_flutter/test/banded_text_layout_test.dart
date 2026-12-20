@@ -503,7 +503,8 @@ void main() {
       );
       final BandedTextLayout layout = _lay(noFloat);
       expect(layout.lineMetrics, hasLength(2));
-      expect(layout.dryLayout(noFloat), layout.size);
+      expect(layout.dryLayout(noFloat).size, layout.size);
+      expect(layout.dryLayout(noFloat).placed.floats, isEmpty);
       const TextSpan floated = TextSpan(
         style: _style,
         children: <InlineSpan>[
@@ -526,7 +527,11 @@ void main() {
         floatGap: 20,
       );
       final BandedTextLayout floatLayout = _lay(withFloat);
-      expect(floatLayout.dryLayout(withFloat), floatLayout.size);
+      final ({Size size, FloatExclusions placed}) dry = floatLayout.dryLayout(
+        withFloat,
+      );
+      expect(dry.size, floatLayout.size);
+      expect(dry.placed.floats, floatLayout.placedFloats.floats);
       expect(floatLayout.debugBandLayouts, greaterThan(0));
       // Mutation that fails this test: the dry layout without the pass on
       // its scratch painters.
