@@ -3,6 +3,13 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
 import 'block_decorations.dart';
+import 'float_flow.dart'
+    show
+        FloatExclusions,
+        MarkdownFlowBox,
+        decorationExclusionsOf,
+        flowChildOf,
+        paintOutsideFloats;
 import 'flow_transparent.dart' show MarkdownFlowTransparent;
 
 /// Package-internal book of the render boxes of the blocks one host builds,
@@ -357,12 +364,34 @@ final class _RenderBlockAnchor extends RenderProxyBox
       return;
     }
     if (!decorations.paintAboveContent) {
-      decorations.painter(context.canvas, details);
+      _paintDecoration(context.canvas, decorations, details, offset);
     }
     super.paint(context, offset);
     if (decorations.paintAboveContent) {
-      decorations.painter(context.canvas, details);
+      _paintDecoration(context.canvas, decorations, details, offset);
     }
+  }
+
+  /// Paints the host's decoration of this block outside the images of the
+  /// floats beside it: those this anchor's constraints carry, which are its
+  /// child's, and those its content placed, read through the transparent
+  /// proxies below it ([flowChildOf]), which share its coordinates.
+  void _paintDecoration(
+    Canvas canvas,
+    MarkdownBlockDecorations decorations,
+    MarkdownBlockDecorationDetails details,
+    Offset offset,
+  ) {
+    final RenderBox? child = this.child;
+    final RenderBox? flow = child == null ? null : flowChildOf(child);
+    final FloatExclusions placed = flow is MarkdownFlowBox
+        ? (flow as MarkdownFlowBox).placedFloats
+        : FloatExclusions.none;
+    paintOutsideFloats(
+      canvas,
+      decorationExclusionsOf(constraints, placed).translate(offset),
+      () => decorations.painter(canvas, details),
+    );
   }
 
   /// The details of this decorated block painted at [offset]: its own box,

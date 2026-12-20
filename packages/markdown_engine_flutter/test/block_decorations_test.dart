@@ -16,13 +16,17 @@ import 'package:markdown_engine_flutter/src/block_anchor_registry.dart';
 import 'package:markdown_engine_flutter/src/controller.dart'
     show debugControllerAnchorRegistryCount;
 import 'package:markdown_engine_flutter/src/fast_text.dart'
-    show MarkdownTextLeaf;
+    show MarkdownTextLeaf, RenderMarkdownFlowText;
+import 'package:markdown_engine_flutter/src/float_flow.dart'
+    show FloatExclusion;
 import 'package:markdown_engine_flutter/src/row_repaint.dart'
     show RenderMarkdownRowBox;
 import 'package:markdown_engine_flutter/src/sliver_markdown_document.dart'
     show MarkdownStreamingHostScope;
 import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
     show MarkdownStreamingCanvasLeaf;
+
+import 'support/png_data_url.dart';
 
 const Size _viewport = Size(600.0, 300.0);
 const MarkdownEngine _engine = MarkdownEngine();
@@ -2347,6 +2351,122 @@ void main() {
     // site (the definition paints nothing); the row lookup stopping at the
     // nearest anchor of any kind (`rowRect` is then the definition's own
     // box).
+  });
+
+  group('beside a float', () {
+    const MarkdownOptions github = MarkdownOptions.github(
+      urlPolicy: MarkdownUrlPolicy.strict(allowSafeImageDataUrls: true),
+    );
+    const Color grey = Color(0xFF808080);
+    const Color fill = Color(0xFF00C853);
+    void fillBlock(Canvas canvas, MarkdownBlockDecorationDetails d) =>
+        canvas.drawRect(d.rect, Paint()..color = fill);
+
+    for (final bool above in <bool>[false, true]) {
+      // Mutations: paint a decoration without paintOutsideFloats (the
+      // paragraph after the float, and above its content the float's own
+      // paragraph, cover the image); clip it to the float's margin box (the
+      // gap shows no decoration).
+      testWidgets(
+        'a decorated row beside a float, and the row that holds it, are '
+        'painted outside its image and show in its gap, '
+        '${above ? 'above' : 'under'} the content',
+        (WidgetTester tester) async {
+          final MarkdownDocument doc = _engine.parse(
+            '<img align="left" width="100" height="100" alt="" '
+            'src="${pngDataUrl(0x80, 0x80, 0x80)}">Host.\n\n'
+            'Beside.\n\n'
+            'Third.\n',
+            options: github,
+          );
+          final String host = doc.blocks[0].blockId;
+          final String beside = doc.blocks[1].blockId;
+          final ValueNotifier<Set<String>> ids = ValueNotifier<Set<String>>(
+            <String>{host, beside},
+          );
+          addTearDown(ids.dispose);
+          const Key probe = ValueKey<String>('probe');
+          await tester.pumpWidget(
+            _app(
+              RepaintBoundary(
+                key: probe,
+                child: MarkdownView.document(
+                  document: doc,
+                  padding: EdgeInsets.zero,
+                  blockDecorations: MarkdownBlockDecorations(
+                    blockIds: ids,
+                    painter: fillBlock,
+                    paintAboveContent: above,
+                  ),
+                ),
+              ),
+            ),
+          );
+          await tester.pump();
+          final List<(ImageProvider, BuildContext)> images =
+              <(ImageProvider, BuildContext)>[
+                for (final Element element in find.byType(Image).evaluate())
+                  ((element.widget as Image).image, element),
+              ];
+          expect(images, hasLength(1));
+          await tester.runAsync(() async {
+            for (final (ImageProvider provider, BuildContext context)
+                in images) {
+              await precacheImage(provider, context);
+            }
+          });
+          await tester.pump();
+          final RenderMarkdownFlowText flow =
+              (Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+                  .whereType<RenderMarkdownFlowText>()
+                  .singleWhere(
+                    (RenderMarkdownFlowText box) => !box.placedFloats.isEmpty,
+                  );
+          final FloatExclusion float = flow.placedFloats.floats.single;
+          final Rect image = float.imageRect.shift(
+            flow.localToGlobal(Offset.zero),
+          );
+          final RenderRepaintBoundary boundary = tester.renderObject(
+            find.byKey(probe),
+          );
+          final Offset origin = boundary.localToGlobal(Offset.zero);
+          final ByteData bytes = (await tester.runAsync<ByteData?>(() async {
+            final ui.Image captured = await boundary.toImage();
+            final ByteData? data = await captured.toByteData();
+            captured.dispose();
+            return data;
+          }))!;
+          Color at(double x, double y) {
+            final Offset p = Offset(x, y) - origin;
+            final int i =
+                (p.dy.floor() * boundary.size.width.toInt() + p.dx.floor()) * 4;
+            return Color.fromARGB(
+              bytes.getUint8(i + 3),
+              bytes.getUint8(i),
+              bytes.getUint8(i + 1),
+              bytes.getUint8(i + 2),
+            );
+          }
+
+          final Rect besideRect = _registry(tester)
+              .debugDecorationDetailsOf(beside)
+              .single
+              .rect;
+          final Rect hostRect = _registry(tester)
+              .debugDecorationDetailsOf(host)
+              .single
+              .rect;
+          expect(besideRect.top, greaterThan(image.top));
+          expect(besideRect.bottom, lessThan(image.bottom));
+          final double y = besideRect.center.dy;
+          expect(at(image.center.dx, y), grey, reason: 'beside, under image');
+          expect(at(image.right + 10, y), fill, reason: 'beside, in the gap');
+          final double hostY = hostRect.top + 2;
+          expect(at(image.center.dx, hostY), grey, reason: 'host, under image');
+          expect(at(image.right + 10, hostY), fill, reason: 'host, in the gap');
+        },
+      );
+    }
   });
 
   group('with nested jump alignment', () {

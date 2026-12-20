@@ -35,7 +35,10 @@ typedef MarkdownBlockDecorationPainter = void Function(
 /// block that is not built (scrolled out of a virtualized view, inside a
 /// closed `<details>`, hidden frontmatter) paints nothing until it is built.
 /// A footnote definition is marked where it is drawn, in the footnote
-/// section at the end of the document.
+/// section at the end of the document. A decorated block beside a floated
+/// image (`<img align="left">` or `align="right"` under `resolveHtml`) is
+/// painted outside the image, so the decoration shows in the gap between
+/// the image and the text but never over the image.
 ///
 /// Create one instance for the life of the view (for example in
 /// `State.initState`) with a stable [painter], and change [blockIds]'s value

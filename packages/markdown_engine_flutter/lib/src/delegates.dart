@@ -453,8 +453,9 @@ final class MarkdownBuilderDelegates {
   /// Optional custom renderer for images permitted by [imagePolicy] and
   /// [MarkdownUrlPolicy]. [imageRequestBuilder] runs first when set.
   ///
-  /// The engine places a standalone image by its `align` but does not size
-  /// builder output: a builder sizes its child with [sizeMarkdownImage]. When
+  /// The engine floats builder output for an image whose `align` reads as
+  /// `left` or `right` but does not size it: a builder sizes its child with
+  /// [sizeMarkdownImage]. When
   /// the node has a percentage width, the builder's child takes no pixel width
   /// or height of its own, because [sizeMarkdownImage] applies `height` as a
   /// cap.
@@ -513,8 +514,9 @@ final class MarkdownBuilderDelegates {
   /// for refused images too, with [MarkdownImageRequest.refusal] set. It
   /// replaces nothing when unset.
   ///
-  /// The engine places a standalone image by its `align` but does not size
-  /// builder output: a builder sizes its child with [sizeMarkdownImage]. When
+  /// The engine floats builder output for an image whose `align` reads as
+  /// `left` or `right` but does not size it: a builder sizes its child with
+  /// [sizeMarkdownImage]. When
   /// the node has a percentage width, the builder's child takes no pixel width
   /// or height of its own, because [sizeMarkdownImage] applies `height` as a
   /// cap; a builder applies `node.width` and `node.height` itself only when

@@ -3,7 +3,13 @@ import 'package:flutter/widgets.dart';
 
 import 'find_highlight.dart' show MarkdownFillSource;
 import 'float_flow.dart'
-    show FloatExclusions, MarkdownFlowBox, MarkdownFlowConstraints, flowChildOf;
+    show
+        FloatExclusions,
+        MarkdownFlowBox,
+        MarkdownFlowConstraints,
+        decorationExclusionsOf,
+        flowChildOf,
+        paintOutsideFloats;
 import 'row_repaint.dart'
     show
         MarkdownLastBaselineBox,
@@ -107,7 +113,9 @@ ImageConfiguration _configurationFor(
 ///
 /// Under [MarkdownFlowConstraints] it is a block container of a flow of
 /// floats: it passes the floats it receives on to its child, moved by its
-/// padding, and reports the floats its child placed ([placedFloats]).
+/// padding, and reports the floats its child placed ([placedFloats]). Its
+/// [decoration] is painted outside the images of the floats it received and
+/// of those its child placed ([paintOutsideFloats]).
 class RenderMarkdownFlowPadding extends RenderPadding
     implements MarkdownFillSource, MarkdownLastBaselineBox, MarkdownFlowBox {
   /// Creates the render box of a container inset by [padding].
@@ -267,11 +275,18 @@ class RenderMarkdownFlowPadding extends RenderPadding
   void paint(PaintingContext context, Offset offset) {
     final BoxDecoration? decoration = _decoration;
     if (decoration != null) {
-      _painter ??= decoration.createBoxPainter(markNeedsPaint);
-      _painter!.paint(
-        context.canvas,
-        offset,
-        _configuration.copyWith(size: size, textDirection: textDirection),
+      final BoxPainter painter = _painter ??= decoration.createBoxPainter(
+        markNeedsPaint,
+      );
+      final Canvas canvas = context.canvas;
+      final ImageConfiguration configuration = _configuration.copyWith(
+        size: size,
+        textDirection: textDirection,
+      );
+      paintOutsideFloats(
+        canvas,
+        decorationExclusionsOf(constraints, _placedFloats).translate(offset),
+        () => painter.paint(canvas, offset, configuration),
       );
       if (decoration.isComplex) {
         context.setIsComplexHint();
@@ -313,5 +328,50 @@ class RenderMarkdownFlowPadding extends RenderPadding
           ifTrue: 'expands width',
         ),
       );
+  }
+}
+
+/// A rule its container draws across the width it is given, such as a
+/// heading's divider, the line between a `details` summary and its body or
+/// the footnote section's rule, painted outside the images of the floats
+/// beside it.
+///
+/// [child] draws the rule. To a flow of floats this box is a block that lays
+/// itself out beside them at its full width and places none, so the rule
+/// spans the column as without floats, and the floats' images are drawn above
+/// it, as a browser draws a float above a block's border.
+class MarkdownFlowRule extends SingleChildRenderObjectWidget {
+  /// Creates the box around the rule [child].
+  const MarkdownFlowRule({super.key, required Widget super.child});
+
+  @override
+  RenderMarkdownFlowRule createRenderObject(BuildContext context) =>
+      RenderMarkdownFlowRule();
+}
+
+/// The render box of [MarkdownFlowRule]: a proxy that lays its child out
+/// with its own constraints and paints it outside the images of the floats
+/// those constraints carry.
+class RenderMarkdownFlowRule extends RenderProxyBox implements MarkdownFlowBox {
+  /// Creates the render box around a rule.
+  RenderMarkdownFlowRule();
+
+  @override
+  FloatExclusions get placedFloats => FloatExclusions.none;
+
+  @override
+  double get firstLineStartInset => 0.0;
+
+  @override
+  void paint(PaintingContext context, Offset offset) {
+    final RenderBox? child = this.child;
+    if (child == null) {
+      return;
+    }
+    paintOutsideFloats(
+      context.canvas,
+      decorationExclusionsOf(constraints).translate(offset),
+      () => context.paintChild(child, offset),
+    );
   }
 }

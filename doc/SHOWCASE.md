@@ -523,6 +523,12 @@ An HTML image at half width: <img src="showcase/gradient.png" width="50%" alt="H
 
 A local SVG image: ![Vector shape](showcase/shape.svg)
 
+<img src="showcase/blue.png" align="left" alt="Floated left"> Text beside a left-aligned image wraps around it, as a browser draws it. At a narrow width the lines beside the image are shorter, and once the text passes the image's lower edge it runs the full width of the column again.
+
+<img src="showcase/gradient.png" align="right" alt="Floated right on its own line">
+
+A right-aligned image written on its own line floats into the paragraph after it, which wraps around it on the left ([floating images](API_MANUAL.md#floating-images)).
+
 Local, SVG and remote images draw as the image settings allow, and an image is not a link ([differences](API_MANUAL.md#differences-from-github)).
 
 ## 10. HTML

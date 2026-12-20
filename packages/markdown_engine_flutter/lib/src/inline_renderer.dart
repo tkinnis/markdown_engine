@@ -441,17 +441,18 @@ final class _LinkFocusRingPainter extends CustomPainter {
 
   @override
   void paint(Canvas canvas, Size size) {
-    if (!themeDrawsLine(ring.width)) {
-      return;
+    if (themeDrawsLine(ring.width)) {
+      final Rect rect = ring.outsets
+          .inflateRect(Offset.zero & size)
+          .inflate(1.0);
+      canvas.drawRRect(
+        RRect.fromRectAndRadius(rect, Radius.circular(ring.radius)),
+        Paint()
+          ..style = PaintingStyle.stroke
+          ..strokeWidth = ring.width
+          ..color = ring.color,
+      );
     }
-    final Rect rect = ring.outsets.inflateRect(Offset.zero & size).inflate(1.0);
-    canvas.drawRRect(
-      RRect.fromRectAndRadius(rect, Radius.circular(ring.radius)),
-      Paint()
-        ..style = PaintingStyle.stroke
-        ..strokeWidth = ring.width
-        ..color = ring.color,
-    );
   }
 
   @override
@@ -4914,9 +4915,9 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
 /// alignment when [resolveHtml] is `true` and the value does not float.
 ///
 /// Matches the eleven HTML `img` `align` keywords without regard to ASCII case
-/// through [htmlImgAlignOf] and [floatSideOf]. Non-standalone float keywords
-/// (`left`, `right`) fall back to [InlineMediaVAlign.baseline] on the inline
-/// span path.
+/// through [htmlImgAlignOf] and [floatSideOf]. The float keywords (`left`,
+/// `right`) give [InlineMediaVAlign.baseline]: the flow places the float, and
+/// only a float past the cap of one flow is drawn inline, on the baseline.
 InlineMediaVAlign inlineMediaVAlignOf(
   String? rawAlign, {
   required bool resolveHtml,

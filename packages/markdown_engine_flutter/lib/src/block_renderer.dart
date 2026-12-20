@@ -1941,18 +1941,22 @@ bool _hasWrapperAnchor(List<HtmlWrapperEntry> wrappers) {
   return false;
 }
 
-List<Widget> _headingRuleWidgets(FastTextChrome chrome, Color ruleColor) =>
-    <Widget>[
-      chrome.dividerSpacing == 6.0
-          ? const SizedBox(height: 6.0)
-          : SizedBox(height: chrome.dividerSpacing),
-      ColoredBox(
-        color: ruleColor,
-        child: chrome.dividerThickness == 1.0
-            ? const SizedBox(width: double.infinity, height: 1.0)
-            : SizedBox(width: double.infinity, height: chrome.dividerThickness),
-      ),
-    ];
+List<Widget> _headingRuleWidgets(
+  FastTextChrome chrome,
+  Color ruleColor,
+) => <Widget>[
+  chrome.dividerSpacing == 6.0
+      ? const SizedBox(height: 6.0)
+      : SizedBox(height: chrome.dividerSpacing),
+  MarkdownFlowRule(
+    child: ColoredBox(
+      color: ruleColor,
+      child: chrome.dividerThickness == 1.0
+          ? const SizedBox(width: double.infinity, height: 1.0)
+          : SizedBox(width: double.infinity, height: chrome.dividerThickness),
+    ),
+  ),
+];
 
 typedef _ResolvedHtmlInherited = ({
   MarkdownBlockRenderContext childRenderContext,
@@ -7682,7 +7686,12 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
             ),
           ),
           if (isOpen) ...<Widget>[
-            Container(height: chrome.cardBorderWidth, color: theme.border),
+            MarkdownFlowRule(
+              child: Container(
+                height: chrome.cardBorderWidth,
+                color: theme.border,
+              ),
+            ),
             MarkdownFlowPadding(
               padding: _detailsBodyPadding(chrome),
               child: _buildBlockColumn(
@@ -8228,16 +8237,22 @@ Widget _buildFootnoteSection(
     mainAxisSize: MainAxisSize.min,
     mayReceiveFloats: renderContext.mayReceiveFloats,
     children: <Widget>[
-      Padding(
-        padding:
-            bm.footnoteRuleTopPadding == 8.0 &&
-                bm.footnoteRuleBottomPadding == 10.0
-            ? const EdgeInsets.only(top: 8.0, bottom: 10.0)
-            : EdgeInsets.only(
-                top: bm.footnoteRuleTopPadding,
-                bottom: bm.footnoteRuleBottomPadding,
-              ),
-        child: Container(height: bm.footnoteRuleThickness, color: theme.border),
+      // The rule spans the column beside a float, painted outside its image.
+      MarkdownFlowRule(
+        child: Padding(
+          padding:
+              bm.footnoteRuleTopPadding == 8.0 &&
+                  bm.footnoteRuleBottomPadding == 10.0
+              ? const EdgeInsets.only(top: 8.0, bottom: 10.0)
+              : EdgeInsets.only(
+                  top: bm.footnoteRuleTopPadding,
+                  bottom: bm.footnoteRuleBottomPadding,
+                ),
+          child: Container(
+            height: bm.footnoteRuleThickness,
+            color: theme.border,
+          ),
+        ),
       ),
       for (int i = 0; i < definitions.length; i++)
         MarkdownFlowPadding(

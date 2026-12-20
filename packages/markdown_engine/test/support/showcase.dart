@@ -4,6 +4,8 @@
 import 'dart:io';
 
 import 'package:markdown_engine/markdown_engine.dart';
+import 'package:markdown_engine/src/float_hosts.dart'
+    show MarkdownFloatSide, floatSideOf;
 
 import 'repo_root.dart';
 
@@ -263,6 +265,19 @@ final List<ShowcaseCombination> showcaseCombinations = <ShowcaseCombination>[
     'a footnote reference in a table cell',
     (List<Object> a, Object n) =>
         n is FootnoteRefNode && _within<TableCellNode>(a),
+  ),
+  // The "both floats" pair: an image floated left beside its paragraph's
+  // text, and one floated right on its own line. One predicate sees one
+  // node, so the pair is two combinations, each found on its own.
+  ShowcaseCombination(
+    'an image floated left',
+    (List<Object> a, Object n) =>
+        n is ImageNode && floatSideOf(n.align) == MarkdownFloatSide.left,
+  ),
+  ShowcaseCombination(
+    'an image floated right',
+    (List<Object> a, Object n) =>
+        n is ImageNode && floatSideOf(n.align) == MarkdownFloatSide.right,
   ),
   ShowcaseCombination(
     'an image in a heading',

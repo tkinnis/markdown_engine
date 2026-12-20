@@ -1401,6 +1401,7 @@ final class BandedTextLayout implements MarkdownTextLayout {
       final int firstAnchor = _lowerBound(anchors, start);
       int painterOffsetOf(int offset) =>
           _painterOffsetOf(offset, start, mark.length, anchors, firstAnchor);
+      final int floatsBefore = nextFloat;
 
       double height = lineHeight;
       int tries = 0;
@@ -1478,7 +1479,10 @@ final class BandedTextLayout implements MarkdownTextLayout {
               to: lineEnd(i),
             );
           }
-          final double next = placed.nextEdgeBelow(top);
+          // Below the band's top too: a first line's box may start a
+          // fraction above the band, at a float bottom the band already
+          // starts at.
+          final double next = placed.nextEdgeBelow(math.max(top, y));
           if (!fits && next.isFinite) {
             cut = i;
             moveTo = next;
@@ -1536,9 +1540,16 @@ final class BandedTextLayout implements MarkdownTextLayout {
         // Nothing kept: lay the band out again beside the float placed at
         // its first line, or lower down where its first line fits.
         painter.dispose();
+        final double bandTop = y;
         if (moveTo != null) {
           y = moveTo;
         }
+        // A band that keeps no line moves down or places a float, so the
+        // layout ends; a debug build stops on a band that would repeat.
+        assert(
+          y > bandTop || nextFloat > floatsBefore,
+          'A band at $y kept no line, moved no lower and placed no float.',
+        );
         continue;
       }
       int end = cut < lineCount

@@ -487,8 +487,9 @@ Widget percentSizedImage(
 /// size is known, then
 /// [BoxConstraints.constrainSizeAndAttemptToPreserveAspectRatio]).
 ///
-/// This helper sizes only. A standalone image paragraph already places builder
-/// output by the image's `align`; wrapping [child] in an [Align] is not needed.
+/// This helper sizes only. Builder output for an image whose `align` reads as
+/// `left` or `right` floats as the engine's image does; wrapping [child] in an
+/// [Align] is not needed.
 /// Wrap a child once, and only the image the builder draws
 /// ([MarkdownImageRequest.refusal] is `null`) to match the engine's refusal
 /// placeholder sizing.

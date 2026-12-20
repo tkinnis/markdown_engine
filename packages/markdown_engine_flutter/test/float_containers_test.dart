@@ -12,19 +12,29 @@
 // Each test names the mutation that fails it.
 import 'dart:convert';
 import 'dart:io';
-import 'dart:typed_data' show BytesBuilder;
+import 'dart:typed_data' show ByteData, Uint8List;
+import 'dart:ui' as ui;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter_test/flutter_test.dart';
+// ignore: implementation_imports
+import 'package:markdown_engine/src/float_hosts.dart' show MarkdownFloatSide;
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/fast_text.dart'
-    show MarkdownTextLeaf, RenderHorizontalOverflowBox, RenderMarkdownFlowText;
+    show
+        MarkdownTextLeaf,
+        RenderHorizontalOverflowBox,
+        RenderLinelessInlines,
+        RenderMarkdownFlowText;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/float_flow.dart'
-    show FloatExclusion, MarkdownFlowBox;
+    show FloatExclusion, FloatExclusions, MarkdownFlowBox, paintOutsideFloats;
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/flow_padding.dart'
+    show RenderMarkdownFlowPadding;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/flow_transparent.dart'
     show isFlowTransparent;
@@ -34,6 +44,8 @@ import 'package:markdown_engine_flutter/src/row_repaint.dart'
         RenderFirstChildBaselineColumn,
         RenderMarkdownItemRow,
         RenderMarkdownRowBox;
+
+import 'support/png_data_url.dart';
 
 const String _png =
     'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADU'
@@ -72,50 +84,21 @@ String _markdownOf(Map<String, Object?> c) => (c['markdown']! as String)
       return tag.replaceFirst(RegExp(r'src="[a-z]\.png"'), 'src="$source"');
     });
 
-/// A PNG data URL of one opaque colour whose shape is [width] by [height]
-/// reduced by their greatest common divisor: an image whose own shape is
-/// the one its attributes give, so a float's size is the same before and
-/// after the image decodes, whichever test decoded it first.
-String _pngShaped(int width, int height) {
+/// A PNG data URL of one grey whose shape is [width] by [height] reduced by
+/// their greatest common divisor: an image whose own shape is the one its
+/// attributes give, so a float's size is the same before and after the
+/// image decodes, whichever test decoded it first. The grey is opaque, or
+/// with [alpha] `0` fully transparent.
+String _pngShaped(int width, int height, {int alpha = 0xff}) {
   final int d = width.gcd(height);
-  final int w = width ~/ d;
-  final int h = height ~/ d;
-  final BytesBuilder pixels = BytesBuilder();
-  for (int y = 0; y < h; y++) {
-    pixels.addByte(0);
-    for (int x = 0; x < w; x++) {
-      pixels.add(const <int>[0x80, 0x80, 0x80, 0xff]);
-    }
-  }
-  List<int> bigEndian(int value) => <int>[
-    (value >> 24) & 0xff,
-    (value >> 16) & 0xff,
-    (value >> 8) & 0xff,
-    value & 0xff,
-  ];
-  List<int> chunk(String type, List<int> data) {
-    final List<int> body = <int>[...ascii.encode(type), ...data];
-    int crc = 0xffffffff;
-    for (final int byte in body) {
-      crc ^= byte;
-      for (int k = 0; k < 8; k++) {
-        crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xedb88320 : crc >> 1;
-      }
-    }
-    return <int>[
-      ...bigEndian(data.length),
-      ...body,
-      ...bigEndian(crc ^ 0xffffffff),
-    ];
-  }
-
-  final List<int> png = <int>[
-    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, //
-    ...chunk('IHDR', <int>[...bigEndian(w), ...bigEndian(h), 8, 6, 0, 0, 0]),
-    ...chunk('IDAT', zlib.encode(pixels.takeBytes())),
-    ...chunk('IEND', const <int>[]),
-  ];
-  return 'data:image/png;base64,${base64Encode(png)}';
+  return pngDataUrl(
+    0x80,
+    0x80,
+    0x80,
+    alpha: alpha,
+    width: width ~/ d,
+    height: height ~/ d,
+  );
 }
 
 Rect _rect(Object? raw) {
@@ -158,9 +141,9 @@ MarkdownThemeData _theme({double? floatGap}) =>
           : const MarkdownBlockMetrics().copyWith(floatGap: floatGap),
     );
 
-String _img(String align, int width, int height) =>
+String _img(String align, int width, int height, {int alpha = 0xff}) =>
     '<img align="$align" width="$width" height="$height" alt="" '
-    'src="${_pngShaped(width, height)}">';
+    'src="${_pngShaped(width, height, alpha: alpha)}">';
 
 /// The two hosts every case runs in.
 enum _Host { scrolling, nonScrolling }
@@ -179,6 +162,7 @@ Future<void> _pump(
   MarkdownRenderOptions renderOptions = const MarkdownRenderOptions(),
   MarkdownBlockDecorations? blockDecorations,
   FocusNode? focusNode,
+  GlobalKey? boundary,
 }) async {
   await tester.binding.setSurfaceSize(const Size(800, 2400));
   addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -202,12 +186,15 @@ Future<void> _pump(
             style: const TextStyle(),
             child: Align(
               alignment: Alignment.topLeft,
-              child: SizedBox(
-                width: width,
-                height: 2200.0,
-                child: host == _Host.scrolling
-                    ? view
-                    : SingleChildScrollView(child: view),
+              child: RepaintBoundary(
+                key: boundary,
+                child: SizedBox(
+                  width: width,
+                  height: 2200.0,
+                  child: host == _Host.scrolling
+                      ? view
+                      : SingleChildScrollView(child: view),
+                ),
               ),
             ),
           ),
@@ -1255,7 +1242,426 @@ void main() {
       },
     );
   });
+
+  group('a band too narrow for a word', () {
+    // Mutation: move a line that does not fit to the next float bottom
+    // below the line's own top (a first line whose box starts a fraction
+    // above its band, as the half-leading rounds, moves to the float bottom
+    // the band already starts at, and the band layout's debug guard stops
+    // the band that would repeat).
+    testWidgets(
+      'moves the text below the floats whose bottom the band starts at, when '
+      'the first line\'s box starts above the band',
+      (WidgetTester tester) async {
+        await _pump(
+          tester,
+          '${_img('left', 100, 40)}${_img('left', 100, 60)}'
+          '${_img('right', 100, 80)}Three floats, two on the left and one on '
+          'the right, with the text between them.\n',
+          host: _Host.scrolling,
+          width: 396,
+          theme: const MarkdownThemeData.light(
+            fontSize: 15.0,
+            blockSpacing: 10.0,
+          ),
+        );
+        final List<Rect> floats = _floats(tester);
+        expect(floats, hasLength(3));
+        // The band beside all three floats is narrower than "Three", and so
+        // is the band beside the second and third below the first float's
+        // bottom; the text starts where only the right float is left.
+        final Rect first = _firstLine(tester, 'Three');
+        expect(first.top, greaterThanOrEqualTo(floats[1].bottom - 1));
+        expect(first.left, closeTo(0, 1));
+        expect(first.right, lessThanOrEqualTo(floats[2].left - 20 + 1));
+      },
+    );
+  });
+
+  group('painting outside floats', () {
+    // Mutation: cut the floats' images out of the canvas's clip without
+    // reading the area (a float that ends above the box splits its painter
+    // into one call per rectangle around the image).
+    test('runs a painter once, unclipped, when no image overlaps the area it '
+        'paints, and cuts out an image that overlaps it', () {
+      final FloatExclusions floats = FloatExclusions.none.adding(
+        FloatExclusion.ofImage(
+          side: MarkdownFloatSide.left,
+          imageRect: const Rect.fromLTWH(0, 0, 100, 50),
+          gap: 20,
+        ),
+      );
+      final ui.PictureRecorder recorder = ui.PictureRecorder();
+      final Canvas canvas = Canvas(
+        recorder,
+        const Rect.fromLTWH(0, 0, 600, 400),
+      );
+      int calls = 0;
+      paintOutsideFloats(
+        canvas,
+        floats,
+        () => calls++,
+        area: const Rect.fromLTWH(0, 60, 600, 40),
+      );
+      expect(calls, 1, reason: 'a float that ends above the area');
+      calls = 0;
+      paintOutsideFloats(
+        canvas,
+        floats,
+        () => calls++,
+        area: const Rect.fromLTWH(0, 20, 600, 40),
+      );
+      expect(calls, greaterThan(1), reason: 'a float beside the area');
+      recorder.endRecording().dispose();
+    });
+  });
+
+  group('decorations beside a float', () {
+    // Mutations: paint a decoration without paintOutsideFloats (the quote,
+    // alert, card and divider pixels cover the image); clip it to the
+    // float's margin box (the gap shows no decoration).
+    _bothHosts(
+      '[difference: float-decoration-under-image] a quote, an alert, a '
+      'details card and both heading dividers beside a float are painted '
+      'outside its image and show in its gap',
+      (WidgetTester tester, _Host host) async {
+        final GlobalKey key = GlobalKey();
+        await _pump(
+          tester,
+          '${_img('left', 100, 1000)}Before.\n\n'
+          '> Fast quote.\n\n'
+          '> First of two.\n>\n> Second of two.\n\n'
+          '> [!NOTE]\n> Alert body.\n\n'
+          '<details open>\n<summary>Summary</summary>\n\nInside.\n\n'
+          '</details>\n\n'
+          '## Fast heading\n\n'
+          '## Rich *heading*\n\n'
+          '<h2>Group <table><tr><td>c</td></tr></table></h2>\n\n'
+          '>\n\n'
+          '##\n\n'
+          'After.\n',
+          host: host,
+          theme: _decorationTheme(),
+          boundary: key,
+        );
+        final Rect float = _float(tester);
+        final Uint8List pixels = await _decodedPixels(tester, key);
+        Color at(double x, double y) => _pixelAt(tester, pixels, key, x, y);
+        final double under = float.left + 50;
+        final double gap = float.right + 10;
+
+        final Rect fastQuote = _rectOf(
+          tester,
+          _leafHolding(tester, 'Fast quote') as RenderBox,
+        );
+        final Rect paddedQuote = _paddingBoxFilled(tester, _quoteFill);
+        final Rect alert = _paddingBoxFilled(tester, _alertFill);
+        for (final (String name, Rect box, Color fill, Color bar)
+            in <(String, Rect, Color, Color)>[
+              ('fast quote', fastQuote, _quoteFill, _quoteBar),
+              ('padded quote', paddedQuote, _quoteFill, _quoteBar),
+              ('alert', alert, _alertFill, _alertBorder),
+            ]) {
+          expect(box.bottom, lessThan(float.bottom), reason: name);
+          final double y = box.center.dy;
+          expect(at(box.left + 1, y), _grey, reason: '$name bar');
+          expect(at(under, y), _grey, reason: '$name fill');
+          expect(at(gap, y), fill, reason: '$name fill in the gap');
+          expect(bar, isNot(fill));
+        }
+
+        final Rect card = _detailsCard(tester);
+        expect(card.bottom, lessThan(float.bottom));
+        expect(at(under, card.top + 0.5), _grey, reason: 'card border');
+        expect(at(gap, card.top + 0.5), _rule, reason: 'card border in gap');
+        final Rect separator = _rules(
+          tester,
+        ).singleWhere((Rect r) => r.top > card.top && r.bottom < card.bottom);
+        expect(at(under, separator.center.dy), _grey, reason: 'separator');
+        expect(at(gap, separator.center.dy), _rule, reason: 'separator gap');
+
+        final Rect fastHeading = _rectOf(
+          tester,
+          _leafHolding(tester, 'Fast heading') as RenderBox,
+        );
+        final Rect richHeading = _rectOf(
+          tester,
+          _leafHolding(tester, 'Rich') as RenderBox,
+        );
+        final Rect groupRule = _rules(tester)
+            .singleWhere((Rect r) => r.top > richHeading.bottom);
+        // An empty quote draws its padding box alone; an empty heading
+        // draws its divider from a leaf with no line.
+        final Rect emptyQuote = _paddingBoxesFilled(tester, _quoteFill).last;
+        expect(emptyQuote.top, greaterThan(groupRule.bottom));
+        expect(at(under, emptyQuote.center.dy), _grey, reason: 'empty quote');
+        expect(at(gap, emptyQuote.center.dy), _quoteFill, reason: 'its gap');
+        final Rect emptyHeading = _rectOf(
+          tester,
+          (Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+              .whereType<RenderLinelessInlines>()
+              .single,
+        );
+        expect(emptyHeading.left, 0, reason: 'the empty heading spans');
+        for (final (String name, double y) in <(String, double)>[
+          ('fast heading divider', fastHeading.bottom - 0.5),
+          ('rich heading divider', richHeading.bottom - 0.5),
+          ('heading group divider', groupRule.center.dy),
+          ('empty heading divider', emptyHeading.bottom - 0.5),
+        ]) {
+          expect(y, lessThan(float.bottom), reason: name);
+          expect(at(under, y), _grey, reason: name);
+          expect(at(gap, y), _rule, reason: '$name in the gap');
+        }
+      },
+    );
+
+    // Mutation: clip a container's decoration only to the floats it
+    // receives (the fill shows through the transparent image of a float the
+    // quote holds, and the divider covers its own heading's float).
+    _bothHosts(
+      '[difference: float-decoration-under-image] a quote and a heading clip '
+      'their decorations under a float they hold, and a transparent image '
+      'shows no decoration through it',
+      (WidgetTester tester, _Host host) async {
+        final GlobalKey key = GlobalKey();
+        await _pump(
+          tester,
+          '> ${_img('left', 100, 60, alpha: 0)}Own fast quote.\n\n'
+          'Between.\n\n'
+          'More between.\n\n'
+          '> ${_img('left', 100, 60, alpha: 0)}Own first.\n>\n'
+          '> Own second.\n\n'
+          'Between again.\n\n'
+          'More between again.\n\n'
+          '## ${_img('right', 100, 80)}Heading text\n\n'
+          'After.\n',
+          host: host,
+          theme: _decorationTheme(),
+          boundary: key,
+        );
+        final List<Rect> floats = _floats(tester);
+        expect(floats, hasLength(3));
+        final Uint8List pixels = await _decodedPixels(tester, key);
+        Color at(double x, double y) => _pixelAt(tester, pixels, key, x, y);
+        final Color page = at(590, 2190);
+        expect(page, isNot(_quoteFill));
+
+        final Rect fastQuote = _rectOf(
+          tester,
+          _leafHolding(tester, 'Own fast quote') as RenderBox,
+        );
+        final Rect paddedQuote = _paddingBoxFilled(tester, _quoteFill);
+        for (final (String name, Rect box, Rect float)
+            in <(String, Rect, Rect)>[
+              ('fast quote', fastQuote, floats[0]),
+              ('padded quote', paddedQuote, floats[1]),
+            ]) {
+          expect(float.top, closeTo(box.top, 12), reason: name);
+          final double y = float.top + 4;
+          expect(y, lessThan(box.bottom), reason: name);
+          // The float lies inside the quote's padding, beside its bar.
+          expect(float.left, greaterThan(box.left + 2), reason: name);
+          expect(at(box.left + 1, y), _quoteBar, reason: '$name bar');
+          expect(at(float.center.dx, y), page, reason: '$name fill');
+          expect(at(float.right + 10, y), _quoteFill, reason: '$name gap');
+        }
+
+        final Rect heading = _rectOf(
+          tester,
+          _leafHolding(tester, 'Heading text') as RenderBox,
+        );
+        final Rect own = floats[2];
+        final double rule = heading.bottom - 0.5;
+        expect(own.bottom, greaterThan(rule + 2));
+        expect(at(own.center.dx, rule), _grey, reason: 'divider under image');
+        expect(at(own.left - 10, rule), _rule, reason: 'divider in the gap');
+      },
+    );
+
+    // Mutation: draw the footnote section's rule as a block that avoids the
+    // float (it starts beside the float's gap, so neither the gap nor the
+    // column under the image holds it).
+    _bothHosts(
+      '[difference: float-decoration-under-image] the footnote section\'s rule '
+      'beside a float spans the column, painted outside its image and in its '
+      'gap',
+      (WidgetTester tester, _Host host) async {
+        final GlobalKey key = GlobalKey();
+        await _pump(
+          tester,
+          '${_img('left', 100, 1000)}Before.[^1]\n\n[^1]: The note.\n',
+          host: host,
+          theme: _decorationTheme(),
+          boundary: key,
+        );
+        final Rect float = _float(tester);
+        final Uint8List pixels = await _decodedPixels(tester, key);
+        Color at(double x, double y) => _pixelAt(tester, pixels, key, x, y);
+        final Rect rule = _rules(tester).single;
+        expect(rule.bottom, lessThan(float.bottom));
+        expect(rule.left, lessThanOrEqualTo(float.left));
+        expect(at(float.left + 50, rule.center.dy), _grey, reason: 'image');
+        expect(at(float.right + 10, rule.center.dy), _rule, reason: 'gap');
+      },
+    );
+
+    // Mutation: paint the flow text's chrome background (or its start
+    // border) without paintOutsideFloats.
+    _bothHosts(
+      'the background and start border of a quote drawn as one flow text, and '
+      'a padded alert, are painted outside the image beside a float and whole '
+      'below it',
+      (WidgetTester tester, _Host host) async {
+        final GlobalKey key = GlobalKey();
+        await _pump(
+          tester,
+          '${_img('left', 100, 120)}Before.\n\n'
+          '> Quote text long enough to wrap beside and then below the float '
+          'here, and on for a few more lines to reach well below it.\n\n'
+          '${_img('left', 100, 120)}Again.\n\n'
+          '> [!NOTE]\n> Alert body text long enough to wrap onto several '
+          'lines beside and below the float here and there again, and on '
+          'for a few more lines, and more, and more again, and further on '
+          'for a good few more lines to reach well below the float.\n',
+          host: host,
+          theme: _decorationTheme(),
+          boundary: key,
+        );
+        final List<Rect> floats = _floats(tester);
+        expect(floats, hasLength(2));
+        final Uint8List pixels = await _decodedPixels(tester, key);
+        Color at(double x, double y) => _pixelAt(tester, pixels, key, x, y);
+        final Rect quote = _rectOf(
+          tester,
+          _leafHolding(tester, 'Quote text') as RenderBox,
+        );
+        final Rect alert = _paddingBoxFilled(tester, _alertFill);
+        for (final (String name, Rect box, Rect float, Color fill, Color bar)
+            in <(String, Rect, Rect, Color, Color)>[
+              ('quote', quote, floats[0], _quoteFill, _quoteBar),
+              ('alert', alert, floats[1], _alertFill, _alertBorder),
+            ]) {
+          expect(box.top, lessThan(float.bottom - 8), reason: name);
+          expect(box.bottom, greaterThan(float.bottom + 8), reason: name);
+          final double beside = (box.top + float.bottom) / 2;
+          expect(at(box.left + 1, beside), _grey, reason: '$name bar');
+          expect(at(float.center.dx, beside), _grey, reason: '$name fill');
+          expect(at(float.right + 10, beside), fill, reason: '$name gap');
+          final double below = box.bottom - 3;
+          expect(at(box.left + 1, below), bar, reason: '$name bar below');
+          expect(at(float.center.dx, below), fill, reason: '$name fill below');
+        }
+      },
+    );
+  });
 }
+
+/// The opaque grey of the test images.
+const Color _grey = Color(0xFF808080);
+
+const Color _clear = Color(0x00000000);
+const Color _quoteFill = Color(0xFFFFE000);
+const Color _quoteBar = Color(0xFFE00000);
+const Color _alertFill = Color(0xFF00E0E0);
+const Color _alertBorder = Color(0xFF0000E0);
+const Color _rule = Color(0xFFE000E0);
+
+/// The fixture's type with every text transparent and every decoration in an
+/// opaque colour of its own, so a pixel reads either one decoration, the
+/// image, or nothing.
+MarkdownThemeData _decorationTheme() => _theme().copyWith(
+  foreground: _clear,
+  muted: _clear,
+  accent: _clear,
+  blockquoteForeground: _clear,
+  blockquoteBackground: _quoteFill,
+  blockquoteBorder: _quoteBar,
+  border: _rule,
+  alertPalette: const MarkdownAlertPalette.light().copyWith(
+    note: const MarkdownAlertColors(
+      border: _alertBorder,
+      background: _alertFill,
+      foreground: _clear,
+    ),
+  ),
+);
+
+/// Decodes the view's images and captures the boundary [key].
+Future<Uint8List> _decodedPixels(WidgetTester tester, GlobalKey key) async {
+  final List<(ImageProvider, BuildContext)> images =
+      <(ImageProvider, BuildContext)>[
+        for (final Element element in find.byType(Image).evaluate())
+          ((element.widget as Image).image, element),
+      ];
+  expect(images, isNotEmpty);
+  await tester.runAsync(() async {
+    for (final (ImageProvider provider, BuildContext context) in images) {
+      await precacheImage(provider, context);
+    }
+  });
+  await tester.pump();
+  final RenderRepaintBoundary boundary =
+      key.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+  final ByteData bytes = (await tester.runAsync<ByteData?>(() async {
+    final ui.Image image = await boundary.toImage();
+    final ByteData? data = await image.toByteData();
+    image.dispose();
+    return data;
+  }))!;
+  return bytes.buffer.asUint8List();
+}
+
+/// The colour at ([x], [y]), relative to the view, in [pixels], a capture of
+/// the boundary [key].
+Color _pixelAt(
+  WidgetTester tester,
+  Uint8List pixels,
+  GlobalKey key,
+  double x,
+  double y,
+) {
+  final RenderBox box = key.currentContext!.findRenderObject()! as RenderBox;
+  final Offset p =
+      Offset(x, y) + _viewOrigin(tester) - box.localToGlobal(Offset.zero);
+  final int i = (p.dy.floor() * box.size.width.round() + p.dx.floor()) * 4;
+  return Color.fromARGB(pixels[i + 3], pixels[i], pixels[i + 1], pixels[i + 2]);
+}
+
+/// The container padding boxes filled with [fill], relative to the view, in
+/// document order.
+List<Rect> _paddingBoxesFilled(WidgetTester tester, Color fill) => <Rect>[
+  for (final RenderMarkdownFlowPadding box
+      in (Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+          .whereType<RenderMarkdownFlowPadding>())
+    if (box.decoration?.color == fill) _rectOf(tester, box),
+]..sort((Rect a, Rect b) => a.top.compareTo(b.top));
+
+/// The first container padding box filled with [fill], relative to the view.
+Rect _paddingBoxFilled(WidgetTester tester, Color fill) =>
+    _paddingBoxesFilled(tester, fill).first;
+
+/// The one `details` card, relative to the view.
+Rect _detailsCard(WidgetTester tester) => _rectOf(
+  tester,
+  (Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+      .whereType<RenderMarkdownFlowPadding>()
+      .singleWhere(
+        (RenderMarkdownFlowPadding box) =>
+            box.decoration?.color == null && box.decoration?.border != null,
+      ),
+);
+
+/// The rules drawn in [_rule] by a box of their own (a heading's divider on
+/// its rich path, the line between a `details` summary and its body),
+/// relative to the view, in document order.
+List<Rect> _rules(WidgetTester tester) => <Rect>[
+  for (final Element element
+      in find
+          .byWidgetPredicate((Widget w) => w is ColoredBox && w.color == _rule)
+          .evaluate())
+    _rectOf(tester, element.renderObject! as RenderBox),
+]..sort((Rect a, Rect b) => a.top.compareTo(b.top));
 
 /// A left float 100 px wide and 300 px tall whose image has that shape, so
 /// its size is the same before and after the image decodes.

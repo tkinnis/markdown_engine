@@ -688,6 +688,107 @@ double floatBottomOf(RenderBox row) {
   return bottom;
 }
 
+/// The floats whose images the decorations a box paints stay outside: those
+/// its [constraints] carry ([MarkdownFlowConstraints]) united with those the
+/// box placed itself, [placed], both in the box's coordinates.
+///
+/// So a quote's fill is clipped under a float placed before it and under a
+/// float its own content holds. One type test when no float reaches the box.
+FloatExclusions decorationExclusionsOf(
+  BoxConstraints constraints, [
+  FloatExclusions placed = FloatExclusions.none,
+]) => constraints is MarkdownFlowConstraints
+    ? constraints.exclusions.union(placed)
+    : placed;
+
+/// Calls [painter], which paints a decoration on [canvas], so that it draws
+/// nothing inside the image rectangles of [exclusions], given in [canvas]'s
+/// coordinates, and draws everywhere else as it would alone.
+///
+/// The area outside the images, within the canvas's clip, is cut into
+/// rectangles ([rectsOutside]) and [painter] runs once under each as a hard
+/// clip, so the rectangles meet without a seam and no pixel is painted twice.
+/// The gap on a float's text side lies outside its image, so a decoration
+/// shows in it, as a browser draws a block's background under the margin box
+/// of a float. With no float, [painter] runs once, unclipped.
+///
+/// When [area] is given, [painter] draws only within it, and only the images
+/// that overlap it are cut out: when no image overlaps [area], as for a float
+/// that ends above it, [painter] runs once, unclipped.
+void paintOutsideFloats(
+  Canvas canvas,
+  FloatExclusions exclusions,
+  void Function() painter, {
+  Rect? area,
+}) {
+  if (exclusions.isEmpty) {
+    painter();
+    return;
+  }
+  Rect bounds = canvas.getLocalClipBounds();
+  if (area != null) {
+    if (!area.overlaps(bounds)) {
+      painter();
+      return;
+    }
+    bounds = bounds.intersect(area);
+  }
+  final List<Rect> clips = rectsOutside(bounds, exclusions.imageRects);
+  if (clips.length == 1 && clips.first == bounds) {
+    painter();
+    return;
+  }
+  for (final Rect clip in clips) {
+    canvas
+      ..save()
+      ..clipRect(clip, doAntiAlias: false);
+    painter();
+    canvas.restore();
+  }
+}
+
+/// The part of [bounds] outside every rectangle of [holes], as rectangles
+/// that do not overlap, in horizontal slabs from top to bottom and, within a
+/// slab, from left to right; [bounds] alone when no hole overlaps it.
+///
+/// Each slab lies between two consecutive top or bottom edges of the holes
+/// that overlap [bounds], so a hole crosses a slab from its top to its
+/// bottom or not at all.
+List<Rect> rectsOutside(Rect bounds, List<Rect> holes) {
+  final List<Rect> cut = <Rect>[
+    for (final Rect hole in holes)
+      if (hole.overlaps(bounds)) hole.intersect(bounds),
+  ];
+  if (cut.isEmpty) {
+    return <Rect>[bounds];
+  }
+  final List<double> edges = <double>{
+    bounds.top,
+    bounds.bottom,
+    for (final Rect hole in cut) ...<double>[hole.top, hole.bottom],
+  }.toList()..sort();
+  final List<Rect> outside = <Rect>[];
+  for (int i = 0; i + 1 < edges.length; i++) {
+    final double top = edges[i];
+    final double bottom = edges[i + 1];
+    final List<Rect> crossing = <Rect>[
+      for (final Rect hole in cut)
+        if (hole.top <= top && hole.bottom >= bottom) hole,
+    ]..sort((Rect a, Rect b) => a.left.compareTo(b.left));
+    double x = bounds.left;
+    for (final Rect hole in crossing) {
+      if (hole.left > x) {
+        outside.add(Rect.fromLTRB(x, top, hole.left, bottom));
+      }
+      x = math.max(x, hole.right);
+    }
+    if (x < bounds.right) {
+      outside.add(Rect.fromLTRB(x, top, bounds.right, bottom));
+    }
+  }
+  return outside;
+}
+
 /// The room beside the floats where a line or a float goes: its `top` and
 /// the `left` and `right` edges of the room, within the containing block.
 typedef FloatBand = ({double top, double left, double right});

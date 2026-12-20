@@ -1,4 +1,3 @@
-import 'dart:convert' show base64Encode;
 import 'dart:io';
 import 'dart:typed_data';
 import 'dart:ui' as ui;
@@ -20,6 +19,8 @@ import 'package:markdown_engine_flutter/src/table_span_layout.dart'
 import 'package:tex_math_flutter/tex_math_flutter.dart'
     show TexMath, TexMathErrorWidget;
 import 'package:vector_graphics/vector_graphics.dart' show VectorGraphic;
+
+import 'support/png_data_url.dart';
 
 bool _goldenFontsLoaded = false;
 
@@ -451,76 +452,10 @@ Future<void> _decodeGoldenImages(WidgetTester tester) async {
   await tester.pumpAndSettle();
 }
 
-String _makeSolidPngDataUri(
-  int r,
-  int g,
-  int b, {
-  int width = 1,
-  int height = 1,
-}) {
-  int crc32(List<int> type, List<int> data) {
-    int crc = 0xFFFFFFFF;
-    for (final int byte in type) {
-      crc ^= byte;
-      for (int k = 0; k < 8; k++) {
-        crc = (crc & 1) != 0 ? (crc >>> 1) ^ 0xEDB88320 : (crc >>> 1);
-      }
-    }
-    for (final int byte in data) {
-      crc ^= byte;
-      for (int k = 0; k < 8; k++) {
-        crc = (crc & 1) != 0 ? (crc >>> 1) ^ 0xEDB88320 : (crc >>> 1);
-      }
-    }
-    return (crc ^ 0xFFFFFFFF) & 0xFFFFFFFF;
-  }
-
-  void writeUint32(BytesBuilder out, int value) {
-    out.add(<int>[
-      (value >> 24) & 0xFF,
-      (value >> 16) & 0xFF,
-      (value >> 8) & 0xFF,
-      value & 0xFF,
-    ]);
-  }
-
-  void writeChunk(BytesBuilder out, String typeName, List<int> data) {
-    final List<int> type = typeName.codeUnits;
-    writeUint32(out, data.length);
-    out.add(type);
-    out.add(data);
-    writeUint32(out, crc32(type, data));
-  }
-
-  final BytesBuilder out = BytesBuilder(copy: false);
-  out.add(const <int>[0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]);
-  final ByteData ihdr = ByteData(13)
-    ..setUint32(0, width)
-    ..setUint32(4, height)
-    ..setUint8(8, 8)
-    ..setUint8(9, 2)
-    ..setUint8(10, 0)
-    ..setUint8(11, 0)
-    ..setUint8(12, 0);
-  writeChunk(out, 'IHDR', ihdr.buffer.asUint8List());
-  writeChunk(
-    out,
-    'IDAT',
-    zlib.encode(<int>[
-      for (int y = 0; y < height; y++) ...<int>[
-        0,
-        for (int x = 0; x < width; x++) ...<int>[r, g, b],
-      ],
-    ]),
-  );
-  writeChunk(out, 'IEND', const <int>[]);
-  return 'data:image/png;base64,${base64Encode(out.toBytes())}';
-}
-
 String _buildInlineImagesVAlignGoldenMarkdown() {
-  final String ref = _makeSolidPngDataUri(0x3B, 0x82, 0xF6);
-  final String accent = _makeSolidPngDataUri(0xEF, 0x44, 0x44);
-  final String teal = _makeSolidPngDataUri(0x14, 0xB8, 0xA6);
+  final String ref = pngDataUrl(0x3B, 0x82, 0xF6);
+  final String accent = pngDataUrl(0xEF, 0x44, 0x44);
+  final String teal = pngDataUrl(0x14, 0xB8, 0xA6);
   return '''
 # Inline Image Vertical Alignment
 
@@ -553,13 +488,7 @@ Water is H<sub>2</sub>O and energy is mc<sup>2</sup>, written H~2~O and x^2^ in 
 ''';
 
 String _buildFootnoteImageLastGoldenMarkdown() {
-  final String image = _makeSolidPngDataUri(
-    0x3B,
-    0x82,
-    0xF6,
-    width: 48,
-    height: 32,
-  );
+  final String image = pngDataUrl(0x3B, 0x82, 0xF6, width: 48, height: 32);
   return '''
 # Footnote Back-Links
 
@@ -1444,6 +1373,34 @@ void main() {
     }
   });
 
+  // Floated images (`img align="left|right"` under `resolveHtml`): the text
+  // and blocks after each float wrap around it, and a quote's or an alert's
+  // decoration is painted outside the float's image, so it shows in the gap
+  // between the image and the text.
+  //
+  // Mutations that must redden these goldens: end a float at its host (the
+  // blocks after it run under the image), stack floats vertically, keep the
+  // single-image `Align` branch for a floated image, or paint a decoration
+  // over the float's image.
+  group('floated images', () {
+    for (final bool isDark in <bool>[false, true]) {
+      for (final double width in <double>[900.0, 420.0]) {
+        final String name =
+            'float_flow_${isDark ? 'dark' : 'light'}_${width.round()}';
+        testWidgets(name, (WidgetTester tester) async {
+          addTearDown(MarkdownBuiltInRenderers.clearCaches);
+          addTearDown(MarkdownBuiltInRenderers.dispose);
+          await _pumpFloatFlowGolden(tester, width: width, isDark: isDark);
+          await _decodeGoldenImages(tester);
+          await _expectGolden(
+            find.byKey(const Key('golden-root')),
+            'goldens/$name.png',
+          );
+        });
+      }
+    }
+  });
+
   group('HTML tables with rowspan, block cells, captions, and mixed-tightness '
       'lists', () {
     const MarkdownOptions github = MarkdownOptions.github();
@@ -1499,6 +1456,115 @@ void main() {
       );
     });
   });
+}
+
+/// A floated image of [width] by [height] in one colour, on [side], whose
+/// picture has that shape, so its box is the same before and after it
+/// decodes.
+String _floatImg(String side, int width, int height, int r, int g, int b) =>
+    '<img align="$side" width="$width" height="$height" alt="" '
+    'src="${pngDataUrl(r, g, b, width: width, height: height)}">';
+
+/// The float cases the goldens draw, each its own flow: the blocks after a
+/// float (A), the boxes that avoid it (B), a float at a tight list item's
+/// start (E), three floats on one line (G), a root `<img align>` block (H), a
+/// tall alert beside a short float, and a two-paragraph quote after a float.
+List<String> _floatFlowGoldenCases() => <String>[
+  '${_floatImg('left', 100, 120, 0x2F, 0x81, 0xF7)}First paragraph text that '
+      'is short.\n\nSecond paragraph.\n\n- List item one\n\n> Quote text\n\n'
+      '```\ncode\n```\n\nAfter.\n',
+  '${_floatImg('left', 100, 120, 0x1A, 0x7F, 0x37)}Text.\n\n| H |\n| --- |\n'
+      '| cell one two three |\n\n---\n\n## Heading\n\nAfter heading.\n',
+  '- ${_floatImg('left', 100, 120, 0x82, 0x50, 0xDF)}Item A\n- Item B\n\n'
+      'After list.\n',
+  '${_floatImg('left', 100, 40, 0xD2, 0x99, 0x22)}'
+      '${_floatImg('left', 100, 60, 0xCF, 0x22, 0x2E)}'
+      '${_floatImg('right', 100, 80, 0x0E, 0x8A, 0x8A)}Three floats, two on '
+      'the left and one on the right, with the text between them.\n',
+  '${_floatImg('right', 100, 120, 0x2F, 0x81, 0xF7)}\n\nText beside the root '
+      'float that is long enough to wrap onto more than one line here, and on '
+      'past the image.\n',
+  '${_floatImg('left', 100, 40, 0x1A, 0x7F, 0x37)}Before.\n\n> [!NOTE]\n> '
+      'Alert body text long enough to wrap onto several lines beside and '
+      'below the float here, and on for another line or two.\n',
+  '${_floatImg('left', 100, 120, 0x82, 0x50, 0xDF)}Before.\n\n> First quote '
+      'paragraph.\n>\n> Second quote paragraph that wraps below the float, '
+      'with words enough to run on to the column\'s end.\n',
+];
+
+/// Pumps the float cases, each a view of its own, one below the other in a
+/// column [width] wide.
+Future<void> _pumpFloatFlowGolden(
+  WidgetTester tester, {
+  required double width,
+  required bool isDark,
+}) async {
+  final Size viewportSize = Size(width, width > 600.0 ? 1240.0 : 1320.0);
+  tester.view.physicalSize = viewportSize;
+  tester.view.devicePixelRatio = 1.0;
+  addTearDown(tester.view.reset);
+  await _ensureGoldenFontsLoaded(tester);
+  final Color canvasColor = isDark
+      ? const Color(0xFF0B1120)
+      : const Color(0xFFFFFFFF);
+  final MarkdownThemeData mdTheme = isDark
+      ? const MarkdownThemeData.dark(fontSize: 15.0, blockSpacing: 10.0)
+      : const MarkdownThemeData.light(fontSize: 15.0, blockSpacing: 10.0);
+  const MarkdownOptions options = MarkdownOptions.github(
+    urlPolicy: MarkdownUrlPolicy.strict(allowSafeImageDataUrls: true),
+  );
+  await tester.pumpWidget(
+    MaterialApp(
+      debugShowCheckedModeBanner: false,
+      theme: ThemeData(
+        brightness: isDark ? Brightness.dark : Brightness.light,
+        fontFamily: 'Roboto',
+        platform: TargetPlatform.macOS,
+        useMaterial3: true,
+      ),
+      home: Scaffold(
+        backgroundColor: canvasColor,
+        body: RepaintBoundary(
+          key: const Key('golden-root'),
+          child: Container(
+            width: viewportSize.width,
+            height: viewportSize.height,
+            color: canvasColor,
+            alignment: Alignment.topLeft,
+            child: DefaultTextStyle(
+              style: TextStyle(
+                fontFamily: 'Roboto',
+                fontSize: mdTheme.fontSize,
+                color: mdTheme.foreground,
+              ),
+              child: MarkdownTheme(
+                data: mdTheme,
+                child: Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: <Widget>[
+                    for (final String markdown in _floatFlowGoldenCases())
+                      MarkdownView(
+                        markdown,
+                        options: options,
+                        scrollable: false,
+                        selectable: false,
+                        padding: const EdgeInsets.all(12.0),
+                        delegates: const MarkdownBuilderDelegates(
+                          imagePolicy: MarkdownImagePolicy.ask,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pumpAndSettle();
+  expect(tester.takeException(), isNull);
 }
 
 final class _TolerantGoldenFileComparator extends LocalFileComparator {

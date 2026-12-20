@@ -76,7 +76,9 @@ import 'float_flow.dart'
         MarkdownFlowBox,
         MarkdownFlowConstraints,
         debugFlowBreakAbove,
-        debugReceivesNoCrossingFloats;
+        debugReceivesNoCrossingFloats,
+        decorationExclusionsOf,
+        paintOutsideFloats;
 import 'forwarding_canvas.dart' show ForwardingCanvas;
 import 'inline_controls.dart'
     show
@@ -4359,21 +4361,23 @@ final class RenderMarkdownFlowText extends RenderBox
 
   @override
   void paint(PaintingContext context, Offset offset) {
+    // The chrome is painted outside the images of the floats this run
+    // received and of those it placed.
+    final bool paintsChrome =
+        _chrome.backgroundColor != null ||
+        (_chrome.startBorderColor != null &&
+            themeDrawsLine(_chrome.startBorderWidth)) ||
+        (_chrome.dividerColor != null && _chrome.dividerThickness > 0.0);
+    final FloatExclusions floats = paintsChrome
+        ? decorationExclusionsOf(constraints, placedFloats).translate(offset)
+        : FloatExclusions.none;
     final Canvas canvas = context.canvas;
-    final Color? bgColor = _chrome.backgroundColor;
-    if (bgColor != null) {
-      canvas.drawRect(offset & size, Paint()..color = bgColor);
-    }
-    final Color? barColor = _chrome.startBorderColor;
-    if (barColor != null && themeDrawsLine(_chrome.startBorderWidth)) {
-      final double barX = _textDirection == TextDirection.rtl
-          ? offset.dx + size.width - _chrome.startBorderWidth
-          : offset.dx;
-      canvas.drawRect(
-        Rect.fromLTWH(barX, offset.dy, _chrome.startBorderWidth, size.height),
-        Paint()..color = barColor,
-      );
-    }
+    paintOutsideFloats(
+      canvas,
+      floats,
+      () => _paintChromeBackground(canvas, offset),
+      area: offset & size,
+    );
     // Floats are drawn before the lines beside them, as a browser draws
     // floats before inline content.
     _paintChildren(context, offset, floats: true);
@@ -4381,22 +4385,22 @@ final class RenderMarkdownFlowText extends RenderBox
     _paintText(context.canvas, offset + _contentOrigin);
     _paintChildren(context, offset, floats: false);
     _paintFocusedControlRing(context.canvas, offset + _contentOrigin);
-    final Color? ruleColor = _chrome.dividerColor;
-    if (ruleColor != null && _chrome.dividerThickness > 0.0) {
-      context.canvas.drawRect(
-        Rect.fromLTWH(
-          offset.dx,
-          offset.dy + size.height - _chrome.dividerThickness,
-          size.width,
-          _chrome.dividerThickness,
-        ),
-        Paint()..color = ruleColor,
+    if (_chrome.dividerColor != null && _chrome.dividerThickness > 0.0) {
+      final Canvas ruleCanvas = context.canvas;
+      paintOutsideFloats(
+        ruleCanvas,
+        floats,
+        () => paintChromeDivider(ruleCanvas, offset, size, _chrome),
+        area: offset & size,
       );
     }
     _fragments?.forEach(
       (_FlowTextFragment f) => f._pushLeaderLayers(context, offset),
     );
   }
+
+  void _paintChromeBackground(Canvas canvas, Offset offset) =>
+      paintChromeBackground(canvas, offset, size, _chrome, _textDirection);
 
   void _paintChildren(
     PaintingContext context,
@@ -4497,33 +4501,33 @@ final class RenderMarkdownFlowText extends RenderBox
 
   void _paintFocusedControlRing(Canvas canvas, Offset textOffset) {
     final String? activeId = _focusedControlId?.value;
-    if (activeId == null ||
-        _tables.controls.isEmpty ||
-        !themeDrawsLine(_focusBorderWidth)) {
+    if (activeId == null || _tables.controls.isEmpty) {
       return;
     }
-    InlineRunControl? target;
-    for (final InlineRunControl control in _tables.controls) {
-      if (control.id == activeId) {
-        target = control;
-        break;
+    if (themeDrawsLine(_focusBorderWidth)) {
+      InlineRunControl? target;
+      for (final InlineRunControl control in _tables.controls) {
+        if (control.id == activeId) {
+          target = control;
+          break;
+        }
       }
-    }
-    if (target == null || target.end <= target.start) {
-      return;
-    }
-    final Paint paint = Paint()
-      ..style = PaintingStyle.stroke
-      ..strokeWidth = _focusBorderWidth
-      ..color = _focusBorderColor;
-    final Radius radius = Radius.circular(_focusBorderRadius);
-    for (final ui.TextBox box in _boxesWithFloats(
-      target.start,
-      target.end,
-      margin: true,
-    )) {
-      final Rect rect = box.toRect().shift(textOffset).inflate(1.0);
-      canvas.drawRRect(RRect.fromRectAndRadius(rect, radius), paint);
+      if (target == null || target.end <= target.start) {
+        return;
+      }
+      final Paint paint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = _focusBorderWidth
+        ..color = _focusBorderColor;
+      final Radius radius = Radius.circular(_focusBorderRadius);
+      for (final ui.TextBox box in _boxesWithFloats(
+        target.start,
+        target.end,
+        margin: true,
+      )) {
+        final Rect rect = box.toRect().shift(textOffset).inflate(1.0);
+        canvas.drawRRect(RRect.fromRectAndRadius(rect, radius), paint);
+      }
     }
   }
 
@@ -8121,6 +8125,55 @@ final class _SafeRichTextSelectionContainerDelegate
   }
 }
 
+/// Paints [chrome]'s background across the box of [size] at [offset] and
+/// its start border on the start side for [direction], the parts of the
+/// chrome a text leaf paints under its text.
+void paintChromeBackground(
+  Canvas canvas,
+  Offset offset,
+  Size size,
+  FastTextChrome chrome,
+  TextDirection direction,
+) {
+  final Color? bgColor = chrome.backgroundColor;
+  if (bgColor != null) {
+    canvas.drawRect(offset & size, Paint()..color = bgColor);
+  }
+  final Color? barColor = chrome.startBorderColor;
+  if (barColor != null && themeDrawsLine(chrome.startBorderWidth)) {
+    final double barX = direction == TextDirection.rtl
+        ? offset.dx + size.width - chrome.startBorderWidth
+        : offset.dx;
+    canvas.drawRect(
+      Rect.fromLTWH(barX, offset.dy, chrome.startBorderWidth, size.height),
+      Paint()..color = barColor,
+    );
+  }
+}
+
+/// Paints [chrome]'s divider along the bottom of the box of [size] at
+/// [offset], when it has one.
+void paintChromeDivider(
+  Canvas canvas,
+  Offset offset,
+  Size size,
+  FastTextChrome chrome,
+) {
+  final Color? ruleColor = chrome.dividerColor;
+  if (ruleColor == null || chrome.dividerThickness <= 0.0) {
+    return;
+  }
+  canvas.drawRect(
+    Rect.fromLTWH(
+      offset.dx,
+      offset.dy + size.height - chrome.dividerThickness,
+      size.width,
+      chrome.dividerThickness,
+    ),
+    Paint()..color = ruleColor,
+  );
+}
+
 /// What the text leaf ([RenderMarkdownParagraph]) draws around its text: top
 /// padding, a bottom rule, content padding, a background, a start-edge
 /// border, and the width rules.
@@ -8271,8 +8324,12 @@ final class LinelessMarkdownInlines extends LeafRenderObjectWidget {
 /// and painting around zero text dimensions without allocating a [TextPainter],
 /// registering a `Selectable`, implementing [MarkdownTextLeaf], or emitting a
 /// semantics configuration.
+///
+/// To a flow of floats it is a block that lets them pass, as a paragraph or
+/// heading does: it takes its width as without floats, places none, and
+/// paints its chrome outside the images of the floats it receives.
 final class RenderLinelessInlines extends RenderBox
-    implements DirectAlphabeticBaselineBox {
+    implements DirectAlphabeticBaselineBox, MarkdownFlowBox {
   /// Creates a [RenderLinelessInlines].
   RenderLinelessInlines({
     FastTextChrome chrome = FastTextChrome.none,
@@ -8435,6 +8492,12 @@ final class RenderLinelessInlines extends RenderBox
   }
 
   @override
+  FloatExclusions get placedFloats => FloatExclusions.none;
+
+  @override
+  double get firstLineStartInset => 0.0;
+
+  @override
   void paint(PaintingContext context, Offset offset) {
     final Color? bgColor = _chrome.backgroundColor;
     final Color? barColor = _chrome.startBorderColor;
@@ -8446,29 +8509,17 @@ final class RenderLinelessInlines extends RenderBox
       return;
     }
     final Canvas canvas = context.canvas;
-    if (bgColor != null) {
-      canvas.drawRect(offset & size, Paint()..color = bgColor);
-    }
-    if (drawBar) {
-      final double barX = _textDirection == TextDirection.rtl
-          ? offset.dx + size.width - _chrome.startBorderWidth
-          : offset.dx;
-      canvas.drawRect(
-        Rect.fromLTWH(barX, offset.dy, _chrome.startBorderWidth, size.height),
-        Paint()..color = barColor,
-      );
-    }
-    if (drawRule) {
-      canvas.drawRect(
-        Rect.fromLTWH(
-          offset.dx,
-          offset.dy + size.height - _chrome.dividerThickness,
-          size.width,
-          _chrome.dividerThickness,
-        ),
-        Paint()..color = ruleColor,
-      );
-    }
+    paintOutsideFloats(
+      canvas,
+      decorationExclusionsOf(constraints).translate(offset),
+      () {
+        paintChromeBackground(canvas, offset, size, _chrome, _textDirection);
+        if (drawRule) {
+          paintChromeDivider(canvas, offset, size, _chrome);
+        }
+      },
+      area: offset & size,
+    );
   }
 }
 
@@ -10049,20 +10100,24 @@ final class RenderMarkdownParagraph extends RenderBox
   void paint(PaintingContext context, Offset offset) {
     _layoutFor(constraints.minWidth, constraints.maxWidth);
     final Canvas canvas = context.canvas;
-    final Color? bgColor = _chrome.backgroundColor;
-    if (bgColor != null) {
-      canvas.drawRect(offset & size, Paint()..color = bgColor);
-    }
-    final Color? barColor = _chrome.startBorderColor;
-    if (barColor != null && themeDrawsLine(_chrome.startBorderWidth)) {
-      final double barX = textDirection == TextDirection.rtl
-          ? offset.dx + size.width - _chrome.startBorderWidth
-          : offset.dx;
-      canvas.drawRect(
-        Rect.fromLTWH(barX, offset.dy, _chrome.startBorderWidth, size.height),
-        Paint()..color = barColor,
-      );
-    }
+    // The chrome is painted outside the images of the floats the paragraph
+    // received. A paragraph built without `mayReceiveFloats` receives none
+    // that crosses its box (a debug assertion checks it), so its chrome is
+    // painted once, unclipped, also when a float ends above it.
+    final bool paintsChrome =
+        _chrome.backgroundColor != null ||
+        (_chrome.startBorderColor != null &&
+            themeDrawsLine(_chrome.startBorderWidth)) ||
+        (_chrome.dividerColor != null && _chrome.dividerThickness > 0.0);
+    final FloatExclusions floats = paintsChrome
+        ? decorationExclusionsOf(constraints).translate(offset)
+        : FloatExclusions.none;
+    paintOutsideFloats(
+      canvas,
+      floats,
+      () => paintChromeBackground(canvas, offset, size, _chrome, textDirection),
+      area: offset & size,
+    );
 
     final double padLeft = _padLeft;
     final double padTop = _padTop;
@@ -10095,17 +10150,12 @@ final class RenderMarkdownParagraph extends RenderBox
       );
     }
 
-    final Color? ruleColor = _chrome.dividerColor;
-    if (ruleColor != null && _chrome.dividerThickness > 0.0) {
-      final Paint rulePaint = Paint()..color = ruleColor;
-      canvas.drawRect(
-        Rect.fromLTWH(
-          offset.dx,
-          offset.dy + size.height - _chrome.dividerThickness,
-          size.width,
-          _chrome.dividerThickness,
-        ),
-        rulePaint,
+    if (_chrome.dividerColor != null && _chrome.dividerThickness > 0.0) {
+      paintOutsideFloats(
+        canvas,
+        floats,
+        () => paintChromeDivider(canvas, offset, size, _chrome),
+        area: offset & size,
       );
     }
 
