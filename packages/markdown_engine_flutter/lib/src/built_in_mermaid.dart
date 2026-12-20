@@ -2175,7 +2175,7 @@ final class _BuiltInMermaidDiagramState extends State<BuiltInMermaidDiagram> {
             else
               Padding(
                 padding: bodyPadding,
-                child: MarkdownRichText(
+                child: Text(
                   'Waiting for diagram definition...',
                   style: TextStyle(
                     color: theme.muted,

@@ -648,8 +648,8 @@ final MarkdownOptions _engineTags = MarkdownOptions.github().copyWith(
 );
 
 /// The constructs matched over the page. A keycap's text, nested at any
-/// depth, is drawn inside the keycap's widget, where find reaches it but
-/// paints nothing, so no construct here has a keycap fill under the match.
+/// depth, is drawn over the keycap's fill, so no construct here holds a
+/// keycap.
 final List<_FindConstruct> _pageConstructs = <_FindConstruct>[
   (
     name: 'heading',

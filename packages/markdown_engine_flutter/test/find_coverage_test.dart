@@ -1,4 +1,7 @@
 import 'dart:async' show unawaited;
+import 'dart:math' as math;
+import 'dart:typed_data' show ByteData;
+import 'dart:ui' as ui;
 
 import 'package:flutter/gestures.dart' show GestureRecognizer;
 import 'package:flutter/material.dart';
@@ -11,6 +14,10 @@ import 'package:markdown_engine/markdown_engine.dart'
         ListNode,
         ParagraphNode,
         PictureInlineNode;
+// The one-walk case counts the rendered-text builder's node visits.
+// ignore: implementation_imports
+import 'package:markdown_engine/src/rendered_text.dart'
+    show countRenderedTextNodeVisits;
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/block_renderer.dart'
     show
@@ -20,7 +27,7 @@ import 'package:markdown_engine_flutter/src/block_renderer.dart'
 import 'package:markdown_engine_flutter/src/delegates.dart'
     show bindDocumentImagePolicy;
 import 'package:markdown_engine_flutter/src/fast_text.dart'
-    show RenderMarkdownParagraph;
+    show MarkdownTextLeaf, RenderMarkdownParagraph;
 
 const Color _matchColor = Color(0xFF00AA00);
 const Color _currentColor = Color(0xFFAA0000);
@@ -125,6 +132,178 @@ Map<Color, List<String>> _painted(WidgetTester tester) {
   }
   return out;
 }
+
+const Color _darkPage = Color(0xFF0F172A);
+const Color _darkFill = Color(0x99FFC107);
+const Color _darkCurrent = Color(0x99FF5722);
+
+/// The dark theme over [_darkPage] with translucent find fills, so a fill's
+/// pixel tells which surface it was composited over.
+final MarkdownThemeData _darkTheme = const MarkdownThemeData.dark().copyWith(
+  findMatchColor: _darkFill,
+  currentFindMatchColor: _darkCurrent,
+);
+
+/// A faint find fill over [_darkPage] with a light code background, so the
+/// glyph colour on a match tells the keycap's surface from the page: the fill
+/// over the page takes white text and the fill over the keycap black.
+const Color _faintFill = Color(0x40FFC107);
+final MarkdownThemeData _lightKeycapTheme = _darkTheme.copyWith(
+  codeBackground: const Color(0xFFF0F0F0),
+  findMatchColor: _faintFill,
+);
+
+/// Pumps a [MarkdownView] of [data] under [theme], [_darkTheme] by default,
+/// over a [ColoredBox] of [_darkPage] inside a [RepaintBoundary] keyed
+/// [boundaryKey].
+Future<void> _pumpDark(
+  WidgetTester tester,
+  String data,
+  MarkdownController controller, {
+  required GlobalKey boundaryKey,
+  MarkdownOptions options = const MarkdownOptions(),
+  MarkdownBuilderDelegates delegates = const MarkdownBuilderDelegates(),
+  MarkdownThemeData? theme,
+}) async {
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: RepaintBoundary(
+          key: boundaryKey,
+          child: ColoredBox(
+            color: _darkPage,
+            child: MarkdownView(
+              data,
+              controller: controller,
+              options: options,
+              delegates: delegates,
+              theme: theme ?? _darkTheme,
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  await _settle(tester);
+}
+
+/// The colour of the pixel at the centre of the character at content
+/// [offset] of [leaf], read from the [RepaintBoundary] keyed [boundaryKey].
+Future<Color> _pixelAtCharacter(
+  WidgetTester tester,
+  GlobalKey boundaryKey,
+  MarkdownTextLeaf leaf,
+  int offset,
+) async {
+  final RenderRepaintBoundary boundary =
+      boundaryKey.currentContext!.findRenderObject()! as RenderRepaintBoundary;
+  final Rect rect = leaf.textRangeRect(offset, offset + 1)!;
+  final Offset at = boundary.globalToLocal(
+    leaf.leafBox.localToGlobal(rect.center),
+  );
+  return (await tester.runAsync(() async {
+    final ui.Image image = await boundary.toImage();
+    try {
+      final ByteData? bytes = await image.toByteData(
+        format: ui.ImageByteFormat.rawRgba,
+      );
+      final int i = (at.dy.floor() * image.width + at.dx.floor()) * 4;
+      return Color.fromARGB(
+        bytes!.getUint8(i + 3),
+        bytes.getUint8(i),
+        bytes.getUint8(i + 1),
+        bytes.getUint8(i + 2),
+      );
+    } finally {
+      image.dispose();
+    }
+  }))!;
+}
+
+/// Whether every channel of [a] and [b] is within one 8-bit step.
+bool _within1(Color a, Color b) {
+  final int x = a.toARGB32();
+  final int y = b.toARGB32();
+  for (int shift = 0; shift < 32; shift += 8) {
+    if ((((x >> shift) & 0xFF) - ((y >> shift) & 0xFF)).abs() > 1) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// The WCAG 2 contrast ratio of two opaque colours.
+double _contrast(Color a, Color b) {
+  final double la = a.computeLuminance();
+  final double lb = b.computeLuminance();
+  return (math.max(la, lb) + 0.05) / (math.min(la, lb) + 0.05);
+}
+
+/// Every mounted content leaf, in tree order.
+List<MarkdownTextLeaf> _contentLeaves(WidgetTester tester) =>
+    <MarkdownTextLeaf>[
+      for (final RenderObject ro
+          in Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+        if (ro case final MarkdownTextLeaf leaf when leaf.isContentLeaf) leaf,
+    ];
+
+/// The one mounted content leaf whose content text is [text].
+MarkdownTextLeaf _leafOf(WidgetTester tester, String text) {
+  final List<MarkdownTextLeaf> leaves = <MarkdownTextLeaf>[
+    for (final MarkdownTextLeaf leaf in _contentLeaves(tester))
+      if (leaf.leafText == text) leaf,
+  ];
+  expect(leaves, hasLength(1), reason: 'one content leaf reads "$text"');
+  return leaves.single;
+}
+
+/// The characters of [leaf] a find fill covers, in order.
+String _filledText(MarkdownTextLeaf leaf) {
+  final String text = leaf.leafText;
+  final StringBuffer out = StringBuffer();
+  for (int o = 0; o < text.length; o++) {
+    if (leaf.debugFindFillAt(o) != null) {
+      out.write(text[o]);
+    }
+  }
+  return out.toString();
+}
+
+/// [_filledText] of every mounted content leaf that paints a find fill,
+/// keyed by the leaf's content text.
+Map<String, String> _filledLeaves(WidgetTester tester) => <String, String>{
+  for (final MarkdownTextLeaf leaf in _contentLeaves(tester))
+    if (_filledText(leaf) case final String filled when filled.isNotEmpty)
+      leaf.leafText: filled,
+};
+
+/// Highlights [matches], the first of them current, and lets the highlight
+/// install.
+Future<void> _highlightAll(
+  WidgetTester tester,
+  MarkdownController controller,
+  List<MarkdownTextMatch> matches,
+) async {
+  controller.setHighlights(matches, current: matches.first);
+  await _settle(tester);
+}
+
+/// An abbreviation builder that pads the engine's label.
+Widget _paddedAbbr(BuildContext _, AbbrInlineNode _, Widget child) =>
+    Padding(padding: const EdgeInsets.all(2), child: child);
+
+/// An inline math builder that draws the formula's source in an engine text
+/// leaf.
+InlineSpan _richTextInlineMath(
+  BuildContext _,
+  MathInlineNode node,
+  TextStyle style,
+  GestureRecognizer? _,
+) => WidgetSpan(
+  alignment: PlaceholderAlignment.baseline,
+  baseline: TextBaseline.alphabetic,
+  child: MarkdownRichText(node.latex, style: style),
+);
 
 void main() {
   tearDownAll(() async {
@@ -1032,5 +1211,527 @@ void main() {
         // groupEnd) in _applyHighlight and revealMatch.
       },
     );
+  });
+
+  group('find coverage: text leaves inside inline widgets', () {
+    testWidgets('a keycap paints its match over the keycap fill and reveals '
+        'it', (WidgetTester tester) async {
+      final GlobalKey boundaryKey = GlobalKey();
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      await _pumpDark(
+        tester,
+        'x <kbd>Ctrl K</kbd> y\n',
+        controller,
+        boundaryKey: boundaryKey,
+        theme: _lightKeycapTheme,
+      );
+      final List<MarkdownTextMatch> found = controller.find('Ctrl K');
+      expect(found, hasLength(1));
+      controller.setHighlights(found);
+      await _settle(tester);
+
+      final MarkdownTextLeaf keycap = _leafOf(tester, 'Ctrl K');
+      expect(_filledLeaves(tester), <String, String>{'Ctrl K': 'Ctrl K'});
+      final Color surface = Color.alphaBlend(
+        _lightKeycapTheme.codeBackground,
+        _darkPage,
+      );
+      // The FlutterTest font draws each glyph as a solid box, so the fill is
+      // read at the space inside the match.
+      final Color pixel = await _pixelAtCharacter(
+        tester,
+        boundaryKey,
+        keycap,
+        4,
+      );
+      final Color want = Color.alphaBlend(_faintFill, surface);
+      expect(
+        _within1(pixel, want),
+        isTrue,
+        reason:
+            'pixel ${pixel.toARGB32().toRadixString(16)} where '
+            '${want.toARGB32().toRadixString(16)}',
+      );
+      final Color onKeycap = markdownTextOnFill(
+        fill: _faintFill,
+        surface: surface,
+      );
+      expect(
+        onKeycap,
+        isNot(markdownTextOnFill(fill: _faintFill, surface: _darkPage)),
+        reason: 'the glyph colour tells the keycap from the page',
+      );
+      expect(keycap.debugFindTextColorAt(0), onKeycap);
+
+      final MarkdownRevealResult result = await _reveal(
+        tester,
+        controller.revealMatch(found.single, duration: Duration.zero),
+      );
+      expect(result, MarkdownRevealResult.matchShown);
+      // Mutations that fail this test: the walk returns at the first leaf
+      // (nothing painted, the reveal reaches only the block), and the surface
+      // resolver starts at the paragraph (the fill over the page).
+    });
+
+    testWidgets('a keycap deep in a tall paragraph is revealed by its own '
+        'rect', (WidgetTester tester) async {
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      final String filler = List<String>.filled(300, 'word').join(' ');
+      await tester.pumpWidget(
+        _view('lead $filler <kbd>Ctrl K</kbd> tail\n', controller),
+      );
+      await _settle(tester);
+      final Rect viewport = tester.getRect(find.byType(MarkdownView));
+
+      /// The global rect of [leaf]'s content range `[start, end)`.
+      Rect globalRect(MarkdownTextLeaf leaf, int start, int end) =>
+          MatrixUtils.transformRect(
+            leaf.leafBox.getTransformTo(null),
+            leaf.textRangeRect(start, end)!,
+          );
+
+      final MarkdownTextLeaf paragraph = _leafOf(tester, 'lead $filler ￼ tail');
+      final Rect before = globalRect(
+        paragraph,
+        paragraph.leafText.length - 6,
+        paragraph.leafText.length - 5,
+      );
+      expect(
+        viewport.overlaps(before),
+        isFalse,
+        reason: 'the keycap starts below the viewport',
+      );
+      final List<MarkdownTextMatch> found = controller.find('Ctrl K');
+      expect(found, hasLength(1));
+      final MarkdownRevealResult result = await _reveal(
+        tester,
+        controller.revealMatch(found.single, duration: Duration.zero),
+      );
+      expect(result, MarkdownRevealResult.matchShown);
+      await _settle(tester);
+      final Rect shown = globalRect(_leafOf(tester, 'Ctrl K'), 0, 6);
+      expect(
+        viewport.inflate(0.5).contains(shown.topLeft) &&
+            viewport.inflate(0.5).contains(shown.bottomRight),
+        isTrue,
+        reason: 'keycap match at $shown inside the viewport $viewport',
+      );
+      // Mutation that fails this test: showing the keycap's rect from the
+      // paragraph's box (the reveal stays at the paragraph's top).
+    });
+
+    testWidgets('builder labels and math chips paint their own matches', (
+      WidgetTester tester,
+    ) async {
+      final MarkdownController abbr = MarkdownController();
+      addTearDown(abbr.dispose);
+      await tester.pumpWidget(
+        _view(
+          '<abbr title="t">HTML</abbr>s\n',
+          abbr,
+          delegates: const MarkdownBuilderDelegates(abbrBuilder: _paddedAbbr),
+        ),
+      );
+      await _settle(tester);
+      await _highlightAll(tester, abbr, abbr.find('HTML'));
+      expect(_filledLeaves(tester), <String, String>{'HTML': 'HTML'});
+      final List<MarkdownTextMatch> across = abbr.find('HTMLs');
+      expect(across, hasLength(1));
+      await _highlightAll(tester, abbr, across);
+      expect(_filledLeaves(tester), <String, String>{
+        'HTML': 'HTML',
+        '￼s': 's',
+      });
+
+      final GlobalKey boundaryKey = GlobalKey();
+      final MarkdownController chip = MarkdownController();
+      addTearDown(chip.dispose);
+      await _pumpDark(
+        tester,
+        'a \$x y\$ b\n',
+        chip,
+        boundaryKey: boundaryKey,
+        delegates: const MarkdownBuilderDelegates(enableBuiltInMath: false),
+      );
+      final List<MarkdownTextMatch> formula = chip.find('x y');
+      expect(formula, hasLength(1));
+      chip.setHighlights(formula);
+      await _settle(tester);
+      expect(_filledLeaves(tester), <String, String>{'x y': 'x y'});
+      final Color pixel = await _pixelAtCharacter(
+        tester,
+        boundaryKey,
+        _leafOf(tester, 'x y'),
+        1,
+      );
+      final Color want = Color.alphaBlend(
+        _darkFill,
+        Color.alphaBlend(_darkTheme.effectiveInlineCodeBackground, _darkPage),
+      );
+      expect(
+        _within1(pixel, want),
+        isTrue,
+        reason:
+            'pixel ${pixel.toARGB32().toRadixString(16)} where '
+            '${want.toARGB32().toRadixString(16)}',
+      );
+
+      final MarkdownController nested = MarkdownController();
+      addTearDown(nested.dispose);
+      await tester.pumpWidget(
+        _view(
+          '<abbr title="t">a <kbd>K</kbd></abbr>\n',
+          nested,
+          delegates: const MarkdownBuilderDelegates(abbrBuilder: _paddedAbbr),
+        ),
+      );
+      await _settle(tester);
+      await _highlightAll(tester, nested, <MarkdownTextMatch>[
+        ...nested.find('K'),
+        ...nested.find('a'),
+      ]);
+      expect(_filledLeaves(tester), <String, String>{'a ￼': 'a', 'K': 'K'});
+      // Mutations that fail this test: skipping a consumer widget's subtree
+      // in the walk, recording an edge at a consumer widget's ends (red on
+      // `HTMLs`), classifying math by node kind instead of the drawing choice
+      // (the chip finds nothing), compositing the chip as opaque
+      // `codeBackground` (red on the chip pixel), and pairing only a run's
+      // own slots without descending through `none` slots (red on `K` and
+      // `a`).
+    });
+
+    const String census =
+        'lead <kbd>capw</kbd> mid <kbd>Kone <kbd>Ktwo <kbd>Kthree</kbd>'
+        '</kbd></kbd> <sup>supw</sup> <sub>subw</sub> ^cart^ ~tild~ fn[^1] '
+        '<abbr title="t">abru</abbr> [linkw](https://example.com) '
+        '\$mathw\$ ![altw](x.png) '
+        '<picture><img alt="picw" src="x.png"></picture>\n\n'
+        '[^1]: notew\n';
+    const List<String> censusWords = <String>[
+      'capw',
+      'Kone',
+      'Ktwo',
+      'Kthree',
+      'supw',
+      'subw',
+      'cart',
+      'tild',
+      '1',
+      'abru',
+      'linkw',
+      'notew',
+      '↩',
+    ];
+    for (final (String name, MarkdownBuilderDelegates delegates, bool formula)
+        in <(String, MarkdownBuilderDelegates, bool)>[
+          (
+            'the default builders',
+            const MarkdownBuilderDelegates(
+              imagePolicy: MarkdownImagePolicy.block,
+            ),
+            false,
+          ),
+          (
+            'an abbreviation builder',
+            const MarkdownBuilderDelegates(
+              imagePolicy: MarkdownImagePolicy.block,
+              abbrBuilder: _paddedAbbr,
+            ),
+            false,
+          ),
+          (
+            'built-in math off',
+            const MarkdownBuilderDelegates(
+              imagePolicy: MarkdownImagePolicy.block,
+              enableBuiltInMath: false,
+            ),
+            true,
+          ),
+          (
+            'an inline math builder drawing engine text',
+            const MarkdownBuilderDelegates(
+              imagePolicy: MarkdownImagePolicy.block,
+              mathInlineBuilder: _richTextInlineMath,
+            ),
+            true,
+          ),
+        ]) {
+      testWidgets('every text kind under $name paints and reveals its match', (
+        WidgetTester tester,
+      ) async {
+        final MarkdownController controller = MarkdownController();
+        addTearDown(controller.dispose);
+        await tester.pumpWidget(
+          _view(
+            census,
+            controller,
+            options: MarkdownOptions.github().copyWith(
+              superscript: true,
+              subscript: true,
+            ),
+            delegates: delegates,
+          ),
+        );
+        await _settle(tester);
+        expect(controller.find('altw'), isEmpty);
+        expect(controller.find('picw'), isEmpty);
+        for (final String word in <String>[
+          ...censusWords,
+          if (formula) 'mathw',
+        ]) {
+          final List<MarkdownTextMatch> found = controller.find(word);
+          expect(found, hasLength(1), reason: word);
+          await _highlightAll(tester, controller, found);
+          expect(
+            _filledLeaves(tester).values.join(),
+            word,
+            reason: 'painted for "$word"',
+          );
+          final MarkdownRevealResult result = await _reveal(
+            tester,
+            controller.revealMatch(found.single, duration: Duration.zero),
+          );
+          expect(result, MarkdownRevealResult.matchShown, reason: word);
+        }
+        // Mutations that fail this test: adding an image's alt to the find
+        // text without painting it, and leaving keycaps out of the walk.
+      });
+    }
+
+    testWidgets('each match paints at its own place', (
+      WidgetTester tester,
+    ) async {
+      final MarkdownController same = MarkdownController();
+      addTearDown(same.dispose);
+      await tester.pumpWidget(_view('a <kbd>a</kbd> a\n', same));
+      await _settle(tester);
+      final List<MarkdownTextMatch> found = same.find('a');
+      expect(found, hasLength(3));
+      same.setHighlights(found, current: found[1]);
+      await _settle(tester);
+      final MarkdownTextLeaf paragraph = _leafOf(tester, 'a ￼ a');
+      final MarkdownTextLeaf keycap = _leafOf(tester, 'a');
+      expect(keycap.debugFindFillAt(0), _currentColor);
+      expect(paragraph.debugFindFillAt(0), _matchColor);
+      expect(paragraph.debugFindFillAt(4), _matchColor);
+      same.setHighlights(found, current: found[2]);
+      await _settle(tester);
+      expect(keycap.debugFindFillAt(0), _matchColor);
+      expect(paragraph.debugFindFillAt(0), _matchColor);
+      expect(paragraph.debugFindFillAt(4), _currentColor);
+
+      final MarkdownController pair = MarkdownController();
+      addTearDown(pair.dispose);
+      await tester.pumpWidget(_view('<kbd>A</kbd><kbd>B</kbd>\n', pair));
+      await _settle(tester);
+      final List<MarkdownTextMatch> both = <MarkdownTextMatch>[
+        ...pair.find('A'),
+        ...pair.find('B'),
+      ];
+      expect(both, hasLength(2));
+      pair.setHighlights(both, current: both.last);
+      await _settle(tester);
+      expect(_leafOf(tester, 'A').debugFindFillAt(0), _matchColor);
+      expect(_leafOf(tester, 'B').debugFindFillAt(0), _currentColor);
+
+      final MarkdownController replaced = MarkdownController();
+      addTearDown(replaced.dispose);
+      await tester.pumpWidget(
+        _view(
+          '<abbr title="t">HTML</abbr> word\n',
+          replaced,
+          delegates: MarkdownBuilderDelegates(
+            abbrBuilder: (BuildContext _, AbbrInlineNode _, Widget _) =>
+                const MarkdownRichText('X'),
+          ),
+        ),
+      );
+      await _settle(tester);
+      await _highlightAll(tester, replaced, replaced.find('word'));
+      expect(_filledLeaves(tester), <String, String>{'￼ word': 'word'});
+      // Mutation that fails this test: appending the nested pieces after
+      // their parent's in one flat list (red on `a <kbd>a</kbd> a`).
+    });
+
+    testWidgets('a keycap holding right-to-left text paints its logical match '
+        'with contrast', (WidgetTester tester) async {
+      final GlobalKey boundaryKey = GlobalKey();
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      const String word = 'مفتاح';
+      await _pumpDark(
+        tester,
+        'مرحبا <kbd>Key <span dir="rtl">$word</span>'
+        '</kbd> عالم\n',
+        controller,
+        boundaryKey: boundaryKey,
+        options: MarkdownOptions.github(),
+        theme: _lightKeycapTheme,
+      );
+      final List<MarkdownTextMatch> found = controller.find(word);
+      expect(found, hasLength(1));
+      controller.setHighlights(found);
+      await _settle(tester);
+      final MarkdownTextLeaf keycap = _leafOf(tester, 'Key $word');
+      expect(_filledLeaves(tester), <String, String>{'Key $word': word});
+      final Color surface = Color.alphaBlend(
+        _lightKeycapTheme.codeBackground,
+        _darkPage,
+      );
+      for (int o = 4; o < 4 + word.length; o++) {
+        final Color fill = keycap.debugFindFillAt(o)!;
+        final Color text = keycap.debugFindTextColorAt(o)!;
+        expect(
+          _contrast(text, Color.alphaBlend(fill, surface)),
+          greaterThanOrEqualTo(4.5),
+          reason: 'glyph at $o',
+        );
+      }
+      expect(keycap.textRangeRect(4, 4 + word.length), isNotNull);
+      // Mutations that fail this test: the walk reads the leaf's layout text
+      // instead of its content text (the range shifts by the inserted unit),
+      // and the surface resolver starts at the paragraph (white text over the
+      // light keycap).
+    });
+
+    testWidgets('a streamed keycap keeps its highlight across chunks that '
+        'leave it unchanged', (WidgetTester tester) async {
+      final StreamingMarkdownController stream = StreamingMarkdownController()
+        ..append('intro\n\nx <kbd>Ctrl</kbd> y');
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _app(
+          Builder(
+            builder: (BuildContext context) => MarkdownView.streaming(
+              controller: stream,
+              markdownController: controller,
+              theme: _theme(context),
+            ),
+          ),
+        ),
+      );
+      await _settle(tester);
+      await _highlightAll(tester, controller, controller.find('Ctrl'));
+      expect(_filledLeaves(tester), <String, String>{'Ctrl': 'Ctrl'});
+
+      int applied = controller.debugHighlightApplications;
+      stream.append(' z');
+      await _settle(tester);
+      expect(controller.debugHighlightApplications, greaterThan(applied));
+      expect(controller.highlights.value.matches, isEmpty);
+      expect(_filledLeaves(tester), isEmpty);
+      // The changed block, highlighted again, paints in its keycap's leaf.
+      await _highlightAll(tester, controller, controller.find('Ctrl'));
+      expect(_filledLeaves(tester), <String, String>{'Ctrl': 'Ctrl'});
+
+      stream.append('\n\nlast');
+      await _settle(tester);
+      await _highlightAll(tester, controller, controller.find('Ctrl'));
+      expect(_filledLeaves(tester), <String, String>{'Ctrl': 'Ctrl'});
+      for (int chunk = 0; chunk < 3; chunk++) {
+        applied = controller.debugHighlightApplications;
+        stream.append(' more');
+        await _settle(tester);
+        expect(
+          controller.debugHighlightApplications,
+          applied,
+          reason: 'chunk $chunk',
+        );
+        expect(_filledLeaves(tester), <String, String>{'Ctrl': 'Ctrl'});
+      }
+
+      final MarkdownController reading = MarkdownController();
+      addTearDown(reading.dispose);
+      await tester.pumpWidget(_view('x <kbd>Ctrl</kbd> y\n\nother\n', reading));
+      await _settle(tester);
+      await _highlightAll(tester, reading, reading.find('Ctrl'));
+      applied = reading.debugHighlightApplications;
+      await tester.pumpWidget(
+        _view('x <kbd>Ctrl</kbd> y\n\nother edited\n', reading),
+      );
+      await _settle(tester);
+      expect(reading.debugHighlightApplications, applied);
+      expect(_filledLeaves(tester), <String, String>{'Ctrl': 'Ctrl'});
+      // Mutation that fails this test: re-applying every highlighted block
+      // on any document change.
+    });
+
+    testWidgets('a streaming diagram hint leaves the quote around it painted', (
+      WidgetTester tester,
+    ) async {
+      final StreamingMarkdownController stream = StreamingMarkdownController()
+        ..append('intro\n\n> word\n>\n> ```mermaid\n\nafter\n');
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _app(
+          Builder(
+            builder: (BuildContext context) => MarkdownView.streaming(
+              controller: stream,
+              markdownController: controller,
+              theme: _theme(context),
+            ),
+          ),
+        ),
+      );
+      await _settle(tester);
+      expect(find.text('Waiting for diagram definition...'), findsOneWidget);
+      await _highlightAll(tester, controller, controller.find('word'));
+      expect(_filledLeaves(tester), <String, String>{'word': 'word'});
+      // Mutation that fails this test: drawing the hint as `MarkdownRichText`
+      // (the quote's group does not place).
+    });
+
+    testWidgets('an author-typed object replacement character keeps the '
+        'paragraph painted and the keycap unpainted', (
+      WidgetTester tester,
+    ) async {
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(_view('a ￼ b <kbd>K</kbd> c\n', controller));
+      await _settle(tester);
+      final List<MarkdownTextMatch> found = <MarkdownTextMatch>[
+        ...controller.find('K'),
+        ...controller.find('c'),
+      ];
+      expect(found, hasLength(2));
+      controller.setHighlights(found);
+      await _settle(tester);
+      expect(tester.takeException(), isNull);
+      expect(_filledLeaves(tester), <String, String>{'a ￼ b ￼ c': 'c'});
+      // Mutation that fails this test: asserting that a leaf's element
+      // children match its object replacement characters.
+    });
+
+    testWidgets('one highlight application walks the rendered text once', (
+      WidgetTester tester,
+    ) async {
+      final MarkdownController controller = MarkdownController();
+      addTearDown(controller.dispose);
+      await tester.pumpWidget(
+        _view('> one\n>\n> two\n>\n> three\n', controller),
+      );
+      await _settle(tester);
+      final MarkdownDocument document = controller.document;
+      final MarkdownBlockNode block = document.blocks.single;
+      final int oneWalk = countRenderedTextNodeVisits(
+        () => document.renderedTextOf(block),
+      ).$2;
+      expect(oneWalk, greaterThan(0));
+      final List<MarkdownTextMatch> found = controller.find('two');
+      expect(found, hasLength(1));
+      final int applied = controller.debugHighlightApplications;
+      final int visits = countRenderedTextNodeVisits(
+        () => controller.setHighlights(found),
+      ).$2;
+      expect(controller.debugHighlightApplications, applied + 1);
+      // One walk checks the matches' ranges and one serves the application.
+      expect(visits, 2 * oneWalk);
+      // Mutation that fails this test: taking the application's find text and
+      // its groups from two rendered-text walks (three walks).
+    });
   });
 }

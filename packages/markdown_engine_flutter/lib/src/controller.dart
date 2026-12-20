@@ -39,10 +39,16 @@ import 'package:markdown_engine/src/ast.dart'
         rawPreResolvedHtmlFragment,
         resolveBlockPathToId,
         tableHoldsBlocks;
+// The find target walk reads each placeholder's atom kind, and placement
+// reads the block's recorded rendered atoms.
+// ignore: implementation_imports
+import 'package:markdown_engine/src/drawn_inline.dart' show AtomKind;
 // The lookup reads the author-id rule the parser applies.
 // ignore: implementation_imports
 import 'package:markdown_engine/src/raw_inline_directive.dart'
     show parseRawInlineDirective;
+// ignore: implementation_imports
+import 'package:markdown_engine/src/rendered_text.dart' show renderedAtomsOf;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/security.dart'
     show githubAuthorIdOf, lowercasesAuthorIds;
@@ -1702,11 +1708,13 @@ final class MarkdownController extends ChangeNotifier {
   /// remaining matches. The highlights are painted on mounted blocks and on
   /// blocks that mount later.
   ///
-  /// Text drawn by widgets inside a paragraph (keyboard keys, custom math or
-  /// abbreviation widgets), alert titles, footnote back-links and the
-  /// disclosure arrow are found and revealable but not painted. A block whose
-  /// text leaves cannot be placed in its rendered text unambiguously is not
-  /// painted either.
+  /// Matches are painted in every text leaf the view draws for the block,
+  /// including the text inside keycaps, abbreviation labels an `abbrBuilder`
+  /// wraps and inline math chips. Text a builder draws is painted where it
+  /// draws engine text leaves (`MarkdownRichText`) whose text places in the
+  /// block's rendered text. Alert titles are found and revealable but not
+  /// painted. A block whose text leaves cannot be placed in its rendered text
+  /// unambiguously is not painted.
   void setHighlights(
     Iterable<MarkdownTextMatch> matches, {
     MarkdownTextMatch? current,
@@ -1924,26 +1932,73 @@ final class MarkdownController extends ChangeNotifier {
     _applyHighlight(blockId);
   }
 
-  /// The mounted content leaves under [context], a block host, in document
-  /// order.
-  List<MarkdownTextLeaf> _contentLeavesOf(BuildContext context) {
-    final List<MarkdownTextLeaf> leaves = <MarkdownTextLeaf>[];
-    void visit(Element element) {
+  /// The find targets under [host], a block host: its mounted content
+  /// leaves in tree order, each with the targets its inline widgets draw.
+  ///
+  /// The element child k of a content leaf draws the k-th U+FFFC of the
+  /// leaf's content text, and [atomKindOfPlaceholder] of that child is the
+  /// slot's kind. A leaf whose element children do not number its U+FFFCs
+  /// (an author-typed U+FFFC is kept in content text) gets one empty
+  /// [AtomKind.none] slot per U+FFFC and no nested targets. A leaf that is
+  /// not a content leaf is skipped with its subtree.
+  List<_LeafTarget> _findTargetsOf(BuildContext host) {
+    void visit(Element element, List<_LeafTarget> into) {
       if (element is RenderObjectElement) {
         final RenderObject renderObject = element.renderObject;
         if (renderObject is MarkdownTextLeaf) {
           final MarkdownTextLeaf leaf = renderObject as MarkdownTextLeaf;
           if (leaf.isContentLeaf) {
-            leaves.add(leaf);
+            into.add(_leafTargetOf(element, leaf, visit));
           }
           return;
         }
       }
-      element.visitChildren(visit);
+      element.visitChildren((Element child) => visit(child, into));
     }
 
-    (context as Element).visitChildren(visit);
-    return leaves;
+    final List<_LeafTarget> targets = <_LeafTarget>[];
+    (host as Element).visitChildren((Element child) => visit(child, targets));
+    return targets;
+  }
+
+  /// The target of [leaf], drawn by [element], with the slots of its
+  /// U+FFFCs filled by [visit] over the element's children.
+  _LeafTarget _leafTargetOf(
+    Element element,
+    MarkdownTextLeaf leaf,
+    void Function(Element element, List<_LeafTarget> into) visit,
+  ) {
+    final String text = leaf.leafText;
+    int placeholders = 0;
+    for (
+      int at = text.indexOf(markdownPlaceholderCharacter);
+      at >= 0;
+      at = text.indexOf(markdownPlaceholderCharacter, at + 1)
+    ) {
+      placeholders++;
+    }
+    if (placeholders == 0) {
+      return _LeafTarget(leaf, text, const <_TargetSlot>[]);
+    }
+    final List<Element> children = <Element>[];
+    element.visitChildren(children.add);
+    if (children.length != placeholders) {
+      return _LeafTarget(
+        leaf,
+        text,
+        List<_TargetSlot>.filled(placeholders, (
+          kind: AtomKind.none,
+          targets: const <_LeafTarget>[],
+        )),
+      );
+    }
+    final List<_TargetSlot> slots = <_TargetSlot>[];
+    for (final Element child in children) {
+      final List<_LeafTarget> nested = <_LeafTarget>[];
+      visit(child, nested);
+      slots.add((kind: atomKindOfPlaceholder(child), targets: nested));
+    }
+    return _LeafTarget(leaf, text, slots);
   }
 
   int _debugHighlightApplications = 0;
@@ -1975,13 +2030,16 @@ final class MarkdownController extends ChangeNotifier {
         ? null
         : _document.blocks[index];
     final List<MarkdownTextMatch>? matches = _matchesByBlock?[blockId];
-    final List<_LeafGroup> groups = _leafGroupsOf(blockId, block);
+    final MarkdownRenderedText? rendered = block == null
+        ? null
+        : _document.renderedTextOf(block);
+    final List<_LeafGroup> groups = _leafGroupsOf(blockId, block, rendered);
     if (groups.isEmpty) {
       return;
     }
-    final MarkdownFindText? findText = block == null || matches == null
+    final MarkdownFindText? findText = rendered == null || matches == null
         ? null
-        : _findTextFor(block);
+        : _findTextForRendered(rendered);
     final Widget host = (context as Element).widget;
     final MarkdownThemeData theme = switch (host) {
       MarkdownTopLevelBlockWidget() => host.renderContext.theme,
@@ -1992,36 +2050,31 @@ final class MarkdownController extends ChangeNotifier {
     final MarkdownFindPass pass = MarkdownFindPass();
     final MarkdownTextMatch? current = _highlightState.current;
     for (final _LeafGroup group in groups) {
-      final RenderedAlignment? alignment = matches == null
+      final List<PlacedPiece?>? placements = matches == null
           ? null
-          : group.alignment;
-      if (alignment == null || findText == null) {
+          : group.placements;
+      if (placements == null || findText == null) {
         for (final MarkdownTextLeaf leaf in group.leaves) {
           leaf.clearHighlightRanges();
           leaf.onHighlightDropped = null;
         }
         continue;
       }
-      final int groupEnd = group.base + group.length;
       RenderObject? host;
       for (int i = 0; i < group.leaves.length; i++) {
         final List<(int, int)> normal = <(int, int)>[];
         final List<(int, int)> marked = <(int, int)>[];
-        for (final MarkdownTextMatch m in matches!) {
-          final List<(int, int)> target = m == current ? marked : normal;
-          findText.forEachTextRenderedRange(m.start, m.end, (
-            int rStart,
-            int rEnd,
-          ) {
-            final int lo = math.max(rStart, group.base);
-            final int hi = math.min(rEnd, groupEnd);
-            if (lo >= hi) {
-              return;
-            }
-            target.addAll(
-              alignment.toLeafRanges(i, lo - group.base, hi - group.base),
-            );
-          });
+        final PlacedPiece? placed = placements[i];
+        if (placed != null) {
+          for (final MarkdownTextMatch m in matches!) {
+            final List<(int, int)> target = m == current ? marked : normal;
+            findText.forEachTextRenderedRange(m.start, m.end, (
+              int rStart,
+              int rEnd,
+            ) {
+              target.addAll(placed.toLeafRanges(rStart, rEnd));
+            });
+          }
         }
         final MarkdownTextLeaf leaf = group.leaves[i];
         if (normal.isEmpty && marked.isEmpty) {
@@ -2049,50 +2102,42 @@ final class MarkdownController extends ChangeNotifier {
     _debugSurfaceResolutions += pass.resolutions;
   }
 
-  /// The mounted content leaves of block [blockId], grouped by the stretch of
-  /// the block's rendered text each group sits in.
+  /// The mounted find targets of block [blockId], grouped by the stretch of
+  /// the block's rendered text, [rendered], that each group sits in.
   ///
   /// A block built as one widget is a single group over the whole rendered
-  /// text. A block split into rows is a group for each mounted row, placed
-  /// at the offset the row's rendered text has inside the block's. A group
-  /// whose leaves cannot be placed uniquely has no alignment.
-  List<_LeafGroup> _leafGroupsOf(String blockId, MarkdownBlockNode? block) {
+  /// text. A block split into rows is a group for each mounted row, over the
+  /// range the row's rendered text has inside the block's. A group whose
+  /// targets cannot be placed has no placements.
+  List<_LeafGroup> _leafGroupsOf(
+    String blockId,
+    MarkdownBlockNode? block,
+    MarkdownRenderedText? rendered,
+  ) {
     final List<BuildContext>? contexts = _blockContexts[blockId];
     final Map<BuildContext, ({String itemId, int itemIndex})>? itemOf =
         _itemOfContext;
     if (contexts == null || contexts.isEmpty) {
       return const <_LeafGroup>[];
     }
-    final String? whole = block == null
-        ? null
-        : _document.renderedTextOf(block).text;
     final _SplitRows? split = block == null ? null : _splitOf(block);
     if (itemOf == null ||
         split == null ||
-        whole == null ||
+        rendered == null ||
         !contexts.any(itemOf.containsKey)) {
       final BuildContext? context = _activeContext(_blockContexts, blockId);
       if (context == null) {
         return const <_LeafGroup>[];
       }
-      final List<MarkdownTextLeaf> leaves = _contentLeavesOf(context);
-      if (leaves.isEmpty) {
-        return const <_LeafGroup>[];
-      }
-      return <_LeafGroup>[
-        _LeafGroup(
-          leaves,
-          whole == null
-              ? null
-              : alignLeavesToRenderedText(whole, <String>[
-                  for (final MarkdownTextLeaf l in leaves) l.leafText,
-                ]),
-          0,
-          whole?.length ?? 0,
-          context,
-        ),
-      ];
+      final _LeafGroup? group = _leafGroupOf(
+        context,
+        rendered,
+        0,
+        rendered?.text.length ?? 0,
+      );
+      return group == null ? const <_LeafGroup>[] : <_LeafGroup>[group];
     }
+    final String whole = rendered.text;
     final List<({int itemIndex, BuildContext context})> mounted =
         <({int itemIndex, BuildContext context})>[
           for (final BuildContext c in contexts)
@@ -2112,43 +2157,79 @@ final class MarkdownController extends ChangeNotifier {
         continue;
       }
       for (; placed <= entry.itemIndex; placed++) {
-        final ({String text, int at}) found = _rowTextIn(
+        final ({int at, int length}) found = _rowRangeIn(
           whole,
           split.rowAt(placed).blocks,
           cursor,
         );
-        final String text = found.text;
         final int at = found.at;
         if (placed == entry.itemIndex) {
-          final List<MarkdownTextLeaf> leaves = _contentLeavesOf(entry.context);
-          if (leaves.isNotEmpty) {
-            groups.add(
-              _LeafGroup(
-                leaves,
-                at < 0
-                    ? null
-                    : alignLeavesToRenderedText(text, <String>[
-                        for (final MarkdownTextLeaf l in leaves) l.leafText,
-                      ]),
-                at < 0 ? 0 : at,
-                text.length,
-                entry.context,
-              ),
-            );
+          final _LeafGroup? group = at < 0
+              ? _leafGroupOf(entry.context, null, 0, 0)
+              : _leafGroupOf(entry.context, rendered, at, at + found.length);
+          if (group != null) {
+            groups.add(group);
           }
         }
         if (at >= 0) {
-          cursor = at + text.length;
+          cursor = at + found.length;
         }
       }
     }
     return groups;
   }
 
-  /// The rendered text of a row that builds [rowBlocks] and where it starts
-  /// in [whole], its top block's rendered text, at or after [from]: `-1`
-  /// when it is empty or not found.
-  ({String text, int at}) _rowTextIn(
+  /// The group of the find targets under [host] over `[from, to)` of
+  /// [rendered], placed there with the block's recorded atoms, or `null`
+  /// when [host] draws no content leaf.
+  ///
+  /// The group has no placements when [rendered] is `null` or its targets do
+  /// not place; a nested level that does not place leaves only its own
+  /// leaves without a placement.
+  _LeafGroup? _leafGroupOf(
+    BuildContext host,
+    MarkdownRenderedText? rendered,
+    int from,
+    int to,
+  ) {
+    final List<_LeafTarget> targets = _findTargetsOf(host);
+    if (targets.isEmpty) {
+      return null;
+    }
+    final List<PlacedPiece?>? top = rendered == null
+        ? null
+        : placeNestedPieces(
+            rendered.text,
+            from,
+            to,
+            <LeafPiece>[for (final _LeafTarget t in targets) t.piece],
+            const <GraphicAnchor>[],
+            atoms: renderedAtomsOf(rendered),
+          );
+    final List<MarkdownTextLeaf> leaves = <MarkdownTextLeaf>[];
+    final List<PlacedPiece?>? placements = top == null
+        ? null
+        : <PlacedPiece?>[];
+    void flatten(List<_LeafTarget> level, List<PlacedPiece?>? placedLevel) {
+      for (int i = 0; i < level.length; i++) {
+        final _LeafTarget target = level[i];
+        final PlacedPiece? placed = placedLevel?[i];
+        leaves.add(target.leaf);
+        placements?.add(placed);
+        for (int k = 0; k < target.slots.length; k++) {
+          flatten(target.slots[k].targets, placed?.perPlaceholder[k]);
+        }
+      }
+    }
+
+    flatten(targets, top);
+    return _LeafGroup(leaves, placements, from, to, host);
+  }
+
+  /// Where the rendered text of a row that builds [rowBlocks] starts in
+  /// [whole], its top block's rendered text, at or after [from], and how
+  /// long it is: `at` is `-1` when it is empty or not found.
+  ({int at, int length}) _rowRangeIn(
     String whole,
     List<MarkdownBlockNode> rowBlocks,
     int from,
@@ -2156,13 +2237,13 @@ final class MarkdownController extends ChangeNotifier {
     final String first = _document.renderedTextOf(rowBlocks.first).text;
     final int at = first.isEmpty ? -1 : whole.indexOf(first, from);
     if (rowBlocks.length == 1 || at < 0) {
-      return (text: first, at: at);
+      return (at: at, length: first.length);
     }
     final String last = _document.renderedTextOf(rowBlocks.last).text;
     final int lastAt = last.isEmpty ? -1 : whole.indexOf(last, at);
     return lastAt < 0
-        ? (text: first, at: at)
-        : (text: whole.substring(at, lastAt + last.length), at: at);
+        ? (at: at, length: first.length)
+        : (at: at, length: lastAt + last.length - at);
   }
 
   /// Id of the block of the row [path] passes through: the split row the
@@ -2210,7 +2291,7 @@ final class MarkdownController extends ChangeNotifier {
       return MarkdownRevealResult.notFound;
     }
     MarkdownBlockNode block = _document.blocks[index];
-    final MarkdownRenderedText rendered = _document.renderedTextOf(block);
+    MarkdownRenderedText rendered = _document.renderedTextOf(block);
     MarkdownFindText findText = _findTextForRendered(rendered);
     if (match.start < 0 ||
         match.end <= match.start ||
@@ -2251,9 +2332,9 @@ final class MarkdownController extends ChangeNotifier {
       located = _document;
       blockIndex = now;
       block = _document.blocks[now];
-      final MarkdownRenderedText nextRendered = _document.renderedTextOf(block);
-      findText = _findTextForRendered(nextRendered);
-      path = nextRendered.blockPathAt(findText.toRendered(match.start));
+      rendered = _document.renderedTextOf(block);
+      findText = _findTextForRendered(rendered);
+      path = rendered.blockPathAt(findText.toRendered(match.start));
       return true;
     }
 
@@ -2285,12 +2366,15 @@ final class MarkdownController extends ChangeNotifier {
     if (context == null) {
       return MarkdownRevealResult.blockReached;
     }
-    for (final _LeafGroup group in _leafGroupsOf(match.blockId, block)) {
-      final RenderedAlignment? alignment = group.alignment;
-      if (alignment == null) {
+    for (final _LeafGroup group in _leafGroupsOf(
+      match.blockId,
+      block,
+      rendered,
+    )) {
+      final List<PlacedPiece?>? placements = group.placements;
+      if (placements == null) {
         continue;
       }
-      final int groupEnd = group.base + group.length;
       Rect? shownRect;
       MarkdownTextLeaf? shownLeaf;
       findText.forEachTextRenderedRange(match.start, match.end, (
@@ -2300,17 +2384,9 @@ final class MarkdownController extends ChangeNotifier {
         if (shownRect != null) {
           return;
         }
-        final int lo = math.max(rStart, group.base);
-        final int hi = math.min(rEnd, groupEnd);
-        if (lo >= hi) {
-          return;
-        }
         for (int i = 0; i < group.leaves.length; i++) {
-          final List<(int, int)> ranges = alignment.toLeafRanges(
-            i,
-            lo - group.base,
-            hi - group.base,
-          );
+          final List<(int, int)> ranges =
+              placements[i]?.toLeafRanges(rStart, rEnd) ?? const <(int, int)>[];
           if (ranges.isEmpty) {
             continue;
           }
@@ -5323,8 +5399,34 @@ final class _MountedItemMetrics {
   final double height;
 }
 
-/// Mounted text leaves that sit in one stretch of a block's rendered text,
-/// starting at [base] and [length] long, with their [alignment] to it.
+/// The kind of the placeholder behind one U+FFFC of a leaf's content text,
+/// and the targets that placeholder draws, in tree order.
+typedef _TargetSlot = ({AtomKind kind, List<_LeafTarget> targets});
+
+/// A mounted content leaf of a block, its content [text], and one slot for
+/// each U+FFFC of that text.
+final class _LeafTarget {
+  _LeafTarget(this.leaf, this.text, this.slots);
+
+  final MarkdownTextLeaf leaf;
+  final String text;
+  final List<_TargetSlot> slots;
+
+  /// The leaf and the pieces its placeholders draw, for [placeNestedPieces].
+  LeafPiece get piece => LeafPiece(text, <PlaceholderSlot>[
+    for (final _TargetSlot slot in slots)
+      PlaceholderSlot(slot.kind, <LeafPiece>[
+        for (final _LeafTarget nested in slot.targets) nested.piece,
+      ]),
+  ]);
+}
+
+/// The mounted text leaves of one stretch `[from, to)` of a block's rendered
+/// text, nested ones included, in tree order, with the placement of each.
+///
+/// [placements] runs beside [leaves]: an entry is `null` where the leaf's
+/// level did not place, and the list is `null` when the group's top level
+/// did not place. Placements are in the block's rendered offsets.
 ///
 /// [hostContext] is the context the group is built from, the row host its
 /// leaves sit under: the block's context for a group over the whole block,
@@ -5333,16 +5435,16 @@ final class _MountedItemMetrics {
 final class _LeafGroup {
   const _LeafGroup(
     this.leaves,
-    this.alignment,
-    this.base,
-    this.length,
+    this.placements,
+    this.from,
+    this.to,
     this.hostContext,
   );
 
   final List<MarkdownTextLeaf> leaves;
-  final RenderedAlignment? alignment;
-  final int base;
-  final int length;
+  final List<PlacedPiece?>? placements;
+  final int from;
+  final int to;
   final BuildContext hostContext;
 }
 
