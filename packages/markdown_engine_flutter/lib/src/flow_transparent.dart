@@ -22,7 +22,8 @@ abstract interface class MarkdownFlowTransparent {}
 ///   [RenderSemanticsAnnotations], [RenderExcludeSemantics],
 ///   [RenderMergeSemantics], [RenderIgnorePointer], [RenderMouseRegion],
 ///   [RenderPointerListener], [RenderSemanticsGestureHandler] and
-///   [RenderRepaintBoundary];
+///   [RenderRepaintBoundary], and [RenderIndexedSemantics], which a sliver's
+///   child delegate puts around each row;
 /// - a [RenderDecoratedBox] whose position is
 ///   [DecorationPosition.foreground]: it lays its child out as any proxy
 ///   does, and its decoration is drawn above the content, as a focus ring
@@ -66,7 +67,8 @@ bool isFlowTransparent(RenderBox box) {
       type == RenderMouseRegion ||
       type == RenderPointerListener ||
       type == RenderSemanticsGestureHandler ||
-      type == RenderRepaintBoundary) {
+      type == RenderRepaintBoundary ||
+      type == RenderIndexedSemantics) {
     return true;
   }
   return type == RenderDecoratedBox &&

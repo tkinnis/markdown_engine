@@ -1,0 +1,1285 @@
+// Floats reach the blocks after them: a floated image
+// (`img align="left|right"`) under `MarkdownOptions.github()` carries its
+// room through every container (lists, quotes, alerts, `details`, definition
+// lists, footnote definitions, aligned blocks) and the top-level flow of both
+// hosts, compared with Chrome's layout of GitHub's markup in Ahem at 16 px
+// (test/fixtures/chrome/float_layout_chrome.json).
+//
+// Where the engine draws its own chrome (a `details` card, an alert card, a
+// quote's padding), a line is compared with the float's margin edge or with
+// the same block drawn without the float.
+//
+// Each test names the mutation that fails it.
+import 'dart:convert';
+import 'dart:io';
+import 'dart:typed_data' show BytesBuilder;
+
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
+import 'package:flutter_test/flutter_test.dart';
+import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/fast_text.dart'
+    show MarkdownTextLeaf, RenderHorizontalOverflowBox, RenderMarkdownFlowText;
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/float_flow.dart'
+    show FloatExclusion, MarkdownFlowBox;
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/flow_transparent.dart'
+    show isFlowTransparent;
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/row_repaint.dart'
+    show
+        RenderFirstChildBaselineColumn,
+        RenderMarkdownItemRow,
+        RenderMarkdownRowBox;
+
+const String _png =
+    'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADU'
+    'lEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+
+const MarkdownOptions _github = MarkdownOptions.github(
+  urlPolicy: MarkdownUrlPolicy.strict(allowSafeImageDataUrls: true),
+);
+
+/// The Chrome measurements of GitHub's markup for the float cases.
+final Map<String, Object?> _fixture = () {
+  const String fromPackage = 'test/fixtures/chrome/float_layout_chrome.json';
+  File file = File(fromPackage);
+  if (!file.existsSync()) {
+    file = File('packages/markdown_engine_flutter/$fromPackage');
+  }
+  return jsonDecode(file.readAsStringSync()) as Map<String, Object?>;
+}();
+
+Map<String, Object?> _case(String name) => (_fixture['cases']! as List<Object?>)
+    .cast<Map<String, Object?>>()
+    .singleWhere((Map<String, Object?> c) => c['name'] == name);
+
+/// The case's Markdown with its image sources as data URLs, each image
+/// shaped as its `width` and `height` attributes are ([_pngShaped]).
+String _markdownOf(Map<String, Object?> c) => (c['markdown']! as String)
+    .replaceAllMapped(RegExp('<img [^>]*>'), (Match m) {
+      final String tag = m[0]!;
+      int? attribute(String name) =>
+          int.tryParse(RegExp('$name="(\\d+)"').firstMatch(tag)?[1] ?? '');
+      final int? width = attribute('width');
+      final int? height = attribute('height');
+      final String source = width != null && height != null
+          ? _pngShaped(width, height)
+          : _png;
+      return tag.replaceFirst(RegExp(r'src="[a-z]\.png"'), 'src="$source"');
+    });
+
+/// A PNG data URL of one opaque colour whose shape is [width] by [height]
+/// reduced by their greatest common divisor: an image whose own shape is
+/// the one its attributes give, so a float's size is the same before and
+/// after the image decodes, whichever test decoded it first.
+String _pngShaped(int width, int height) {
+  final int d = width.gcd(height);
+  final int w = width ~/ d;
+  final int h = height ~/ d;
+  final BytesBuilder pixels = BytesBuilder();
+  for (int y = 0; y < h; y++) {
+    pixels.addByte(0);
+    for (int x = 0; x < w; x++) {
+      pixels.add(const <int>[0x80, 0x80, 0x80, 0xff]);
+    }
+  }
+  List<int> bigEndian(int value) => <int>[
+    (value >> 24) & 0xff,
+    (value >> 16) & 0xff,
+    (value >> 8) & 0xff,
+    value & 0xff,
+  ];
+  List<int> chunk(String type, List<int> data) {
+    final List<int> body = <int>[...ascii.encode(type), ...data];
+    int crc = 0xffffffff;
+    for (final int byte in body) {
+      crc ^= byte;
+      for (int k = 0; k < 8; k++) {
+        crc = (crc & 1) != 0 ? (crc >> 1) ^ 0xedb88320 : crc >> 1;
+      }
+    }
+    return <int>[
+      ...bigEndian(data.length),
+      ...body,
+      ...bigEndian(crc ^ 0xffffffff),
+    ];
+  }
+
+  final List<int> png = <int>[
+    0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, //
+    ...chunk('IHDR', <int>[...bigEndian(w), ...bigEndian(h), 8, 6, 0, 0, 0]),
+    ...chunk('IDAT', zlib.encode(pixels.takeBytes())),
+    ...chunk('IEND', const <int>[]),
+  ];
+  return 'data:image/png;base64,${base64Encode(png)}';
+}
+
+Rect _rect(Object? raw) {
+  final List<double> v = <double>[
+    for (final Object? n in raw! as List<Object?>) (n! as num).toDouble(),
+  ];
+  return Rect.fromLTWH(v[0], v[1], v[2], v[3]);
+}
+
+Rect _box(Map<String, Object?> c, String name) =>
+    _rect((c['boxes']! as Map<String, Object?>)[name]);
+
+Rect _image(Map<String, Object?> c, String name) =>
+    _rect((c['images']! as Map<String, Object?>)[name]);
+
+/// The leftmost glyph x of the fixture's line [index] of [name].
+double _lineX(Map<String, Object?> c, String name, [int index = 0]) =>
+    (((c['lines']! as Map<String, Object?>)[name]! as List<Object?>)[index]!
+                as List<Object?>)
+            .first!
+        as double;
+
+/// The rightmost glyph x of the fixture's line [index] of [name].
+double _lineRight(Map<String, Object?> c, String name, [int index = 0]) =>
+    (((c['lines']! as Map<String, Object?>)[name]! as List<Object?>)[index]!
+                as List<Object?>)
+            .last!
+        as double;
+
+/// The fixture's type: Ahem at 16 px and the stylesheet's line height.
+MarkdownThemeData _theme({double? floatGap}) =>
+    const MarkdownThemeData.light().copyWith(
+      fontFamily: 'Ahem',
+      codeFontFamily: 'Ahem',
+      fontSize: 16.0,
+      lineHeight: 1.5,
+      blockSpacing: 16.0,
+      blockMetrics: floatGap == null
+          ? null
+          : const MarkdownBlockMetrics().copyWith(floatGap: floatGap),
+    );
+
+String _img(String align, int width, int height) =>
+    '<img align="$align" width="$width" height="$height" alt="" '
+    'src="${_pngShaped(width, height)}">';
+
+/// The two hosts every case runs in.
+enum _Host { scrolling, nonScrolling }
+
+final GlobalKey _viewKey = GlobalKey();
+
+/// Pumps [source] in [host], [width] wide, in [direction].
+Future<void> _pump(
+  WidgetTester tester,
+  String source, {
+  required _Host host,
+  double width = 600,
+  MarkdownThemeData? theme,
+  MarkdownOptions options = _github,
+  TextDirection direction = TextDirection.ltr,
+  MarkdownRenderOptions renderOptions = const MarkdownRenderOptions(),
+  MarkdownBlockDecorations? blockDecorations,
+  FocusNode? focusNode,
+}) async {
+  await tester.binding.setSurfaceSize(const Size(800, 2400));
+  addTearDown(() => tester.binding.setSurfaceSize(null));
+  final Widget view = MarkdownView(
+    source,
+    key: _viewKey,
+    theme: theme ?? _theme(),
+    options: options,
+    padding: EdgeInsets.zero,
+    scrollable: host == _Host.scrolling,
+    renderOptions: renderOptions,
+    blockDecorations: blockDecorations,
+    focusNode: focusNode,
+  );
+  await tester.pumpWidget(
+    MaterialApp(
+      home: Scaffold(
+        body: Directionality(
+          textDirection: direction,
+          child: DefaultTextStyle(
+            style: const TextStyle(),
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: width,
+                height: 2200.0,
+                child: host == _Host.scrolling
+                    ? view
+                    : SingleChildScrollView(child: view),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+  await tester.pump();
+  expect(tester.takeException(), isNull);
+}
+
+List<RenderMarkdownFlowText> _flowTexts(WidgetTester tester) =>
+    (Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+        .whereType<RenderMarkdownFlowText>()
+        .toList();
+
+/// The global origin of the view's content.
+Offset _viewOrigin(WidgetTester tester) =>
+    tester.getTopLeft(find.byKey(_viewKey));
+
+/// The text leaf whose leaf text holds [text].
+MarkdownTextLeaf _leafHolding(WidgetTester tester, String text) =>
+    (Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+        .whereType<MarkdownTextLeaf>()
+        .where((MarkdownTextLeaf leaf) => leaf.isContentLeaf)
+        .singleWhere((MarkdownTextLeaf leaf) => leaf.leafText.contains(text));
+
+/// The rectangle, relative to the view, of the glyphs of [text] in the leaf
+/// that holds it.
+Rect _glyphs(WidgetTester tester, String text) {
+  final MarkdownTextLeaf leaf = _leafHolding(tester, text);
+  final int start = leaf.leafText.indexOf(text);
+  final RenderBox box = leaf as RenderBox;
+  Rect? all;
+  for (int i = start; i < start + text.length; i++) {
+    if (text[i - start].trim().isEmpty) {
+      continue;
+    }
+    final Rect? r = leaf.textRangeRect(i, i + 1);
+    if (r == null) {
+      continue;
+    }
+    all = all == null ? r : all.expandToInclude(r);
+  }
+  return all!.shift(box.localToGlobal(Offset.zero) - _viewOrigin(tester));
+}
+
+/// The glyphs of the first line of the text leaf that holds [text],
+/// relative to the view.
+Rect _firstLine(WidgetTester tester, String text) {
+  final MarkdownTextLeaf leaf = _leafHolding(tester, text);
+  final Offset origin =
+      (leaf as RenderBox).localToGlobal(Offset.zero) - _viewOrigin(tester);
+  Rect? line;
+  for (int i = 0; i < leaf.leafText.length; i++) {
+    final Rect? r = leaf.textRangeRect(i, i + 1);
+    if (r == null || leaf.leafText[i].trim().isEmpty) {
+      continue;
+    }
+    if (line != null && r.top > line.top - origin.dy) {
+      break;
+    }
+    line = line == null
+        ? r.shift(origin)
+        : line.expandToInclude(r.shift(origin));
+  }
+  return line!;
+}
+
+/// The box of the text leaf that holds [text], relative to the view.
+Rect _leafBox(WidgetTester tester, String text) =>
+    _rectOf(tester, _leafHolding(tester, text) as RenderBox);
+
+/// The x a line at [top] starts at beside [float], a left float: its margin
+/// edge while the line lies beside it, the content edge [x0] below it.
+double _besideOrBelow(Rect float, double top, {double x0 = 0}) =>
+    top < float.bottom ? float.right + 20 : x0;
+
+/// The floats placed in the view, relative to it, from every flow text.
+List<Rect> _floats(WidgetTester tester) => <Rect>[
+  for (final RenderMarkdownFlowText box in _flowTexts(tester))
+    for (final FloatExclusion float in box.placedFloats.floats)
+      float.imageRect.shift(
+        box.localToGlobal(Offset.zero) - _viewOrigin(tester),
+      ),
+];
+
+/// The one float placed in the view.
+Rect _float(WidgetTester tester) => _floats(tester).single;
+
+/// The rectangle of [box] relative to the view.
+Rect _rectOf(WidgetTester tester, RenderBox box) =>
+    (box.localToGlobal(Offset.zero) - _viewOrigin(tester)) & box.size;
+
+/// How far the document extends, from the view's top: the scrolling host's
+/// scroll extent, or the non-scrolling host's row column.
+double _documentExtent(WidgetTester tester, _Host host) {
+  final Set<RenderObject> all = Set<RenderObject>.identity()
+    ..addAll(tester.allRenderObjects);
+  if (host == _Host.scrolling) {
+    return all.whereType<RenderSliverList>().single.geometry!.scrollExtent;
+  }
+  final RenderFirstChildBaselineColumn rows = all
+      .whereType<RenderFirstChildBaselineColumn>()
+      .singleWhere(
+        (RenderFirstChildBaselineColumn c) => c.floatHostRows.isNotEmpty,
+      );
+  return _rectOf(tester, rows).bottom;
+}
+
+/// Runs [body] in each host.
+void _bothHosts(
+  String description,
+  Future<void> Function(WidgetTester tester, _Host host) body,
+) {
+  for (final _Host host in _Host.values) {
+    testWidgets('$description (${host.name})', (WidgetTester tester) async {
+      await body(tester, host);
+    });
+  }
+}
+
+/// Every render box between a flow text built to receive floats and its row,
+/// read up from the flow text, that neither carries floats on
+/// ([MarkdownFlowBox]) nor is transparent to them ([isFlowTransparent]); a
+/// table's subtree, which avoids floats as a whole, is not walked.
+List<String> _flowCensus(WidgetTester tester) {
+  final List<String> breaks = <String>[];
+  for (final RenderMarkdownFlowText leaf in _flowTexts(tester)) {
+    if (!leaf.mayReceiveFloats) {
+      continue;
+    }
+    final List<RenderObject> path = <RenderObject>[];
+    RenderObject? node = leaf.parent;
+    bool inTable = false;
+    while (node is RenderBox && node is! RenderMarkdownRowBox) {
+      if (node is RenderHorizontalOverflowBox && node.shrinksToFit) {
+        inTable = true;
+        break;
+      }
+      path.add(node);
+      node = node.parent;
+    }
+    if (inTable) {
+      continue;
+    }
+    for (final RenderObject box in path) {
+      if (box is! MarkdownFlowBox && !isFlowTransparent(box as RenderBox)) {
+        breaks.add('${box.runtimeType} above "${leaf.leafText}"');
+      }
+    }
+  }
+  return breaks;
+}
+
+void main() {
+  group('the blocks after a float against the Chrome fixture', () {
+    // Mutation: end the float at its host (a row hands no floats on).
+    _bothHosts(
+      'A: the next paragraph, list item and quote lie beside the float, the '
+      'code block below it',
+      (WidgetTester tester, _Host host) async {
+        final Map<String, Object?> c = _case('a_paragraph_then_blocks');
+        await _pump(tester, _markdownOf(c), host: host);
+        final Rect float = _float(tester);
+        expect(float.left, closeTo(_image(c, 'float').left, 1));
+        expect(float.top, closeTo(_image(c, 'float').top, 1));
+        expect(_glyphs(tester, 'Second').left, closeTo(_lineX(c, 'second'), 1));
+        expect(_glyphs(tester, 'List').left, closeTo(_lineX(c, 'item'), 1));
+        // The quote lies below the float in both; its text returns to the
+        // quote's padding.
+        final Rect quote = _glyphs(tester, 'Quote');
+        expect(quote.top, greaterThanOrEqualTo(float.bottom));
+        // The code block lies below the float too (Chrome: its box at 184,
+        // the float's bottom at 120), its text at the block's own padding.
+        expect(
+          _box(c, 'code').top,
+          greaterThanOrEqualTo(_image(c, 'float').bottom),
+        );
+        final Rect code = _glyphs(tester, 'code');
+        expect(
+          _leafBox(tester, 'code').top,
+          greaterThanOrEqualTo(float.bottom),
+        );
+        await _pump(tester, '> Quote text\n', host: host);
+        final double quoteX = _glyphs(tester, 'Quote').left;
+        expect(quote.left, closeTo(quoteX, 1));
+        await _pump(tester, '```\ncode\n```\n', host: host);
+        expect(code.left, closeTo(_glyphs(tester, 'code').left, 1));
+      },
+    );
+
+    // Mutation: end the float at its host (the next paragraph lies beside
+    // the float's margin edge or at its old top).
+    _bothHosts(
+      'C, D and H: the paragraph after a float wider than the column, a '
+      'mid-line float and a root float block',
+      (WidgetTester tester, _Host host) async {
+        // C: the float takes the whole 300 px column; the host's text and
+        // the next paragraph lie below it, at the column's start.
+        final Map<String, Object?> wide = _case('c_float_wider_than_column');
+        await _pump(tester, _markdownOf(wide), host: host, width: 300);
+        final Rect wideFloat = _float(tester);
+        expect(wideFloat.width, closeTo(_image(wide, 'float').width, 1));
+        final Rect next = _glyphs(tester, 'Next');
+        expect(next.left, closeTo(_lineX(wide, 'next'), 1));
+        expect(
+          _leafBox(tester, 'Next').top,
+          greaterThanOrEqualTo(wideFloat.bottom),
+        );
+
+        // D: a float anchored mid-line starts on the line after its anchor;
+        // the paragraph after the host lies beside it while it reaches.
+        final Map<String, Object?> mid = _case('d_mid_line_anchor');
+        await _pump(
+          tester,
+          '${_markdownOf(mid)}\nNext ${'z' * 40}.\n',
+          host: host,
+        );
+        final Rect midFloat = _float(tester);
+        expect(midFloat.left, closeTo(_image(mid, 'float').left, 1));
+        expect(midFloat.top, closeTo(_image(mid, 'float').top, 1));
+        expect(_glyphs(tester, 'xxxx').left, closeTo(_lineX(mid, 'host'), 1));
+        // The host's last line (Chrome: at 76) lies below the float (64), so
+        // the next paragraph starts at the column's start below it.
+        expect(
+          _leafBox(tester, 'Next').top,
+          greaterThanOrEqualTo(midFloat.bottom),
+        );
+        expect(_glyphs(tester, 'Next').left, 0);
+
+        // H: a block whose only content is a right float, then a paragraph
+        // that wraps beside it from the float's top.
+        final Map<String, Object?> root = _case('h_root_float_block');
+        await _pump(tester, _markdownOf(root), host: host);
+        final Rect rootFloat = _float(tester);
+        expect(rootFloat.left, closeTo(_image(root, 'float').left, 1));
+        expect(rootFloat.top, closeTo(_image(root, 'float').top, 1));
+        final Rect text = _leafBox(tester, 'Text beside');
+        expect(text.top, closeTo(_box(root, 'text').top, 1));
+        final Rect firstLine = _firstLine(tester, 'Text beside');
+        expect(firstLine.left, closeTo(_lineX(root, 'text'), 1));
+        expect(firstLine.right, closeTo(_lineRight(root, 'text'), 1));
+      },
+    );
+
+    // Mutations: shrink tables to the band; put `hr` below the float;
+    // classify the table's overflow box as shrinking to the band.
+    _bothHosts(
+      'B: a table sits beside the float when it fits and below it when it '
+      'does not, and a thematic break shrinks to the band',
+      (WidgetTester tester, _Host host) async {
+        final Map<String, Object?> c = _case('b_boxes_after_float');
+        await _pump(tester, _markdownOf(c), host: host);
+        final RenderHorizontalOverflowBox table =
+            (Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+                .whereType<RenderHorizontalOverflowBox>()
+                .single;
+        final Rect tableRect = _rectOf(tester, table);
+        final Rect fxTable = _box(c, 'table');
+        expect(tableRect.left, closeTo(fxTable.left, 1));
+        // Chrome's table is 314 px wide; the engine's cells are its own, so
+        // the width is compared with the same table drawn alone.
+        expect(tableRect.width, closeTo(fxTable.width, 2));
+        expect(tableRect.width, lessThan(600 - 120));
+        expect(_glyphs(tester, 'cell').left, closeTo(_lineX(c, 'cell'), 1));
+        expect(
+          _glyphs(tester, 'Heading').left,
+          closeTo(_lineX(c, 'heading'), 1),
+        );
+        expect(_glyphs(tester, 'After').left, closeTo(_lineX(c, 'after'), 1));
+
+        // A table wider than the band goes below the float.
+        await _pump(
+          tester,
+          '${_img('left', 100, 120)}Text.\n\n'
+          '| H |\n| --- |\n| ${'wide ' * 26}|\n',
+          host: host,
+        );
+        final Rect wide = _rectOf(
+          tester,
+          (Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+              .whereType<RenderHorizontalOverflowBox>()
+              .single,
+        );
+        expect(wide.top, greaterThanOrEqualTo(_float(tester).bottom - 0.5));
+        expect(wide.left, 0);
+
+        // A thematic break beside the float takes the band's width.
+        await _pump(
+          tester,
+          '${_img('left', 100, 120)}Text.\n\n---\n\nAfter.\n',
+          host: host,
+        );
+        final Rect float = _float(tester);
+        final RenderBox rule = tester.renderObject<RenderBox>(
+          find.byWidgetPredicate(
+            (Widget w) =>
+                w is ColoredBox &&
+                w.child is SizedBox &&
+                (w.child! as SizedBox).height ==
+                    const MarkdownBlockMetrics().thematicBreakThickness,
+          ),
+        );
+        final Rect ruleRect = _rectOf(tester, rule);
+        expect(ruleRect.top, lessThan(float.bottom));
+        expect(ruleRect.left, closeTo(float.right + 20, 1));
+        expect(ruleRect.right, closeTo(600, 1));
+      },
+    );
+
+    // Mutation: a list item holds its floats (the item row hands none on).
+    _bothHosts(
+      'E: a float at a tight list item\'s start reaches the next item and the '
+      'paragraph after the list',
+      (WidgetTester tester, _Host host) async {
+        final Map<String, Object?> c = _case('e_tight_item_start');
+        await _pump(tester, _markdownOf(c), host: host);
+        final Rect float = _float(tester);
+        // Chrome's item content starts 32 px in; the engine's marker gutter
+        // is its own, so the float stands at the item's content edge and each
+        // line is compared with the float's margin edge.
+        final Rect fxFloat = _image(c, 'float');
+        expect(float.left, _leafBox(tester, 'Item A').left);
+        expect(float.top, closeTo(fxFloat.top, 1));
+        expect(
+          _glyphs(tester, 'Item A').left - float.right,
+          closeTo(_lineX(c, 'itemA') - fxFloat.right, 1),
+        );
+        expect(
+          _glyphs(tester, 'Item B').left - float.right,
+          closeTo(_lineX(c, 'itemB') - fxFloat.right, 1),
+        );
+        expect(
+          _glyphs(tester, 'After list').left - float.right,
+          closeTo(_lineX(c, 'after') - fxFloat.right, 1),
+        );
+      },
+    );
+
+    // Mutation: stack the floats of one paragraph vertically.
+    _bothHosts('G: three floats stack left, left and right', (
+      WidgetTester tester,
+      _Host host,
+    ) async {
+      final Map<String, Object?> c = _case('g_three_floats');
+      await _pump(tester, '${_markdownOf(c)}\nNext paragraph.\n', host: host);
+      final List<Rect> floats = _floats(tester);
+      expect(floats, hasLength(3));
+      for (final (int i, String name) in <(int, String)>[
+        (0, 'first'),
+        (1, 'second'),
+        (2, 'third'),
+      ]) {
+        expect(floats[i].left, closeTo(_image(c, name).left, 1));
+        expect(floats[i].top, closeTo(_image(c, name).top, 1));
+      }
+      expect(_glyphs(tester, 'Three').left, closeTo(_lineX(c, 'host'), 1));
+      // The next paragraph lies between the first left float's bottom and
+      // the right float's margin edge: below the 40 px float, beside the
+      // 60 px one.
+      final Rect next = _glyphs(tester, 'Next');
+      expect(next.left, closeTo(floats[1].right + 20, 1));
+      expect(next.right, lessThanOrEqualTo(floats[2].left - 20 + 0.5));
+    });
+  });
+
+  group('headings and markers beside a float', () {
+    // Mutation: build the heading's fast path FastMarkdownText under the
+    // flag (the heading avoids the float as a whole).
+    _bothHosts('a heading beside a float, on both heading paths', (
+      WidgetTester tester,
+      _Host host,
+    ) async {
+      final Map<String, Object?> c = _case('heading_beside_float');
+      await _pump(tester, _markdownOf(c), host: host);
+      expect(_glyphs(tester, 'Heading').left, closeTo(_lineX(c, 'heading'), 1));
+      // The engine's heading is taller than GitHub's (its own top padding and
+      // rule), so the paragraph after it may lie below the float.
+      final Rect after = _glyphs(tester, 'After');
+      expect(
+        after.left,
+        closeTo(
+          _besideOrBelow(_float(tester), _leafBox(tester, 'After').top),
+          1,
+        ),
+      );
+      expect(_leafHolding(tester, 'Heading'), isA<RenderMarkdownFlowText>());
+      // The rich path: a heading whose inlines are not plain text.
+      await _pump(
+        tester,
+        _markdownOf(c).replaceFirst('## Heading', '## Head*ing*'),
+        host: host,
+      );
+      expect(_glyphs(tester, 'Head').left, closeTo(_lineX(c, 'heading'), 1));
+    });
+
+    // Mutation: keep the marker in its column (the marker stays at the
+    // item's start edge while its first line moves beside the float).
+    _bothHosts('a list marker sits just before its shortened first line', (
+      WidgetTester tester,
+      _Host host,
+    ) async {
+      final Map<String, Object?> c = _case('list_beside_float');
+      await _pump(tester, _markdownOf(c), host: host);
+      expect(_glyphs(tester, 'one').left, closeTo(_lineX(c, 'one'), 1));
+      expect(_glyphs(tester, 'two').left, closeTo(_lineX(c, 'two'), 1));
+      final List<RenderMarkdownItemRow> rows =
+          (Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+              .whereType<RenderMarkdownItemRow>()
+              .toList();
+      expect(rows, hasLength(2));
+      for (final RenderMarkdownItemRow row in rows) {
+        final Rect rowRect = _rectOf(tester, row);
+        final Rect marker = _rectOf(tester, row.firstChild!);
+        final Rect content = _rectOf(tester, row.lastChild!);
+        // Without a float the marker starts at the row's start edge and the
+        // content one gutter later; beside the float the marker moves with
+        // the first line, one gutter before it.
+        final double gutter = content.left - rowRect.left;
+        expect(gutter, greaterThan(0));
+        expect(marker.left, closeTo(_lineX(c, 'one') - gutter, 1));
+      }
+    });
+
+    // Mutation: place the marker of a right-to-left item by the
+    // left-to-right rule.
+    _bothHosts(
+      'a right-to-left item beside a right float puts its marker just before '
+      'the shortened first line, on the right',
+      (WidgetTester tester, _Host host) async {
+        await _pump(
+          tester,
+          '${_img('right', 100, 120)}שלום.\n\n- אחד\n- שתיים\n',
+          host: host,
+          direction: TextDirection.rtl,
+        );
+        final Rect float = _float(tester);
+        expect(float.right, closeTo(600, 1));
+        final List<RenderMarkdownItemRow> rows =
+            (Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+                .whereType<RenderMarkdownItemRow>()
+                .toList();
+        expect(rows, hasLength(2));
+        for (final RenderMarkdownItemRow row in rows) {
+          final Rect rowRect = _rectOf(tester, row);
+          final Rect marker = _rectOf(tester, row.firstChild!);
+          final Rect content = _rectOf(tester, row.lastChild!);
+          // Without a float the marker ends at the row's right edge and the
+          // content one gutter before it; beside the right float the first
+          // line ends at the float's margin edge and the marker one gutter
+          // after it.
+          final double gutter = rowRect.right - content.right;
+          expect(gutter, greaterThan(0));
+          expect(marker.right, closeTo(float.left - 20 + gutter, 1));
+        }
+      },
+    );
+  });
+
+  group('containers beside a float', () {
+    // Mutation: lay the alert card out as a box that avoids floats (it
+    // shrinks to the band).
+    _bothHosts(
+      'a tall alert beside a short float keeps its card, and its lines below '
+      'the float return to its padding',
+      (WidgetTester tester, _Host host) async {
+        const String alert =
+            '> [!NOTE]\n> Alert body text long enough to wrap onto several '
+            'lines beside and below the float here and there again, and on '
+            'for two more lines below the float to close the body.\n';
+        await _pump(tester, alert, host: host);
+        final Rect plainAlert = _rectOf(
+          tester,
+          tester.renderObject<RenderBox>(
+            find
+                .byWidgetPredicate(
+                  (Widget w) =>
+                      w is Semantics && w.properties.label == 'Note alert',
+                )
+                .first,
+          ),
+        );
+        final double bodyX = _glyphs(tester, 'Alert').left;
+        await _pump(
+          tester,
+          '${_img('left', 100, 160)}Before.\n\n$alert',
+          host: host,
+        );
+        final Rect float = _float(tester);
+        final RenderBox card = tester.renderObject<RenderBox>(
+          find
+              .byWidgetPredicate(
+                (Widget w) =>
+                    w is Semantics && w.properties.label == 'Note alert',
+              )
+              .first,
+        );
+        final Rect cardRect = _rectOf(tester, card);
+        expect(cardRect.top, lessThan(float.bottom));
+        expect(cardRect.left, plainAlert.left);
+        expect(cardRect.width, plainAlert.width);
+        final RenderMarkdownFlowText body =
+            _leafHolding(tester, 'Alert') as RenderMarkdownFlowText;
+        final Rect first = _glyphs(tester, 'Alert');
+        expect(first.left, closeTo(float.right + 20, 1));
+        // The body's last line lies below the float, at the body's own
+        // padding.
+        final String text = body.leafText;
+        final Rect last = body
+            .textRangeRect(text.length - 1, text.length)!
+            .shift(body.localToGlobal(Offset.zero) - _viewOrigin(tester));
+        expect(last.top, greaterThanOrEqualTo(float.bottom));
+        // The last line starts at the body's padding.
+        double lastLineLeft = last.left;
+        for (int i = 0; i < text.length; i++) {
+          final Rect? r = body
+              .textRangeRect(i, i + 1)
+              ?.shift(body.localToGlobal(Offset.zero) - _viewOrigin(tester));
+          if (r != null && r.top == last.top && r.left < lastLineLeft) {
+            lastLineLeft = r.left;
+          }
+        }
+        expect(lastLineLeft, closeTo(bodyX, 1));
+
+        // Chrome's case: the card starts at the float's bottom, at the
+        // column's start and full width, its body lines at its padding.
+        final Map<String, Object?> c = _case('tall_alert_beside_short_float');
+        await _pump(tester, _markdownOf(c), host: host);
+        final Rect fixtureCard = _rectOf(
+          tester,
+          tester.renderObject<RenderBox>(
+            find
+                .byWidgetPredicate(
+                  (Widget w) =>
+                      w is Semantics && w.properties.label == 'Note alert',
+                )
+                .first,
+          ),
+        );
+        expect(fixtureCard.left, closeTo(_box(c, 'alert').left, 1));
+        expect(fixtureCard.top, closeTo(_box(c, 'alert').top, 1));
+        expect(fixtureCard.width, closeTo(_box(c, 'alert').width, 1));
+        expect(_glyphs(tester, 'Alert').left, closeTo(bodyX, 1));
+      },
+    );
+
+    // Mutation: make `details` a root of its floats (it hands none on).
+    _bothHosts('a float inside an open details reaches the next paragraph', (
+      WidgetTester tester,
+      _Host host,
+    ) async {
+      final Map<String, Object?> c = _case('float_in_open_details');
+      await _pump(tester, _markdownOf(c), host: host);
+      final Rect float = _float(tester);
+      expect(_glyphs(tester, 'Inside').left, closeTo(float.right + 20, 1));
+      final Rect after = _glyphs(tester, 'After');
+      expect(after.top, lessThan(float.bottom));
+      // Chrome: the paragraph after the details starts at the float's margin
+      // edge (120 for the float at 0).
+      expect(after.left - float.right, closeTo(_lineX(c, 'after') - 100, 1));
+    });
+
+    // Mutation: keep the quote's fast path FastMarkdownText under the flag.
+    _bothHosts(
+      'a one-paragraph quote and a two-paragraph quote after a float: lines '
+      'beside it start at its edge, lines below return to the quote padding',
+      (WidgetTester tester, _Host host) async {
+        final Map<String, Object?> one = _case(
+          'quote_one_paragraph_after_float',
+        );
+        await _pump(tester, _markdownOf(one), host: host);
+        expect(_leafHolding(tester, 'Quote'), isA<RenderMarkdownFlowText>());
+        expect(_glyphs(tester, 'Quote').left, closeTo(_lineX(one, 'text'), 1));
+        final Map<String, Object?> two = _case(
+          'quote_two_paragraphs_after_float',
+        );
+        await _pump(tester, _markdownOf(two), host: host);
+        expect(_glyphs(tester, 'First').left, closeTo(_lineX(two, 'first'), 1));
+        expect(
+          _glyphs(tester, 'Second quote').left,
+          closeTo(_lineX(two, 'second'), 1),
+        );
+
+        // A short float: the quote's later lines lie below it, at the quote's
+        // own padding.
+        const String quote =
+            '> Quote text long enough to wrap beside and then below the '
+            'float here, and on for one more line after that one.\n';
+        await _pump(tester, quote, host: host);
+        final double plainX = _glyphs(tester, 'Quote').left;
+        await _pump(
+          tester,
+          '${_img('left', 100, 80)}Before.\n\n$quote',
+          host: host,
+        );
+        final Rect float = _float(tester);
+        final RenderMarkdownFlowText leaf =
+            _leafHolding(tester, 'Quote') as RenderMarkdownFlowText;
+        expect(_glyphs(tester, 'Quote').left, closeTo(float.right + 20, 1));
+        final String text = leaf.leafText;
+        final Offset origin =
+            leaf.localToGlobal(Offset.zero) - _viewOrigin(tester);
+        final int afterStart = text.indexOf('after');
+        final Rect below = leaf
+            .textRangeRect(afterStart, afterStart + 1)!
+            .shift(origin);
+        expect(below.top, greaterThanOrEqualTo(float.bottom));
+        // The line that holds "after" starts at the quote's padding.
+        double lineLeft = below.left;
+        for (int i = 0; i < text.length; i++) {
+          final Rect? r = leaf.textRangeRect(i, i + 1);
+          if (r != null && r.shift(origin).top == below.top) {
+            lineLeft = r.shift(origin).left < lineLeft
+                ? r.shift(origin).left
+                : lineLeft;
+          }
+        }
+        expect(lineLeft, closeTo(plainX, 1));
+      },
+    );
+
+    // Mutation: build the footnote inline group's leaf without asking
+    // inlineLeafFor for a flow text (the group's list runs under the float).
+    _bothHosts('a footnote inline group lies beside the float its definition '
+        'holds', (WidgetTester tester, _Host host) async {
+      await _pump(
+        tester,
+        'Text[^1]\n\n[^1]: ${_img('left', 72, 80)}\n\n'
+        '    - alpha\n      - beta\n',
+        host: host,
+      );
+      final Rect float = _float(tester);
+      final Rect alpha = _glyphs(tester, 'alpha');
+      expect(alpha.top, lessThan(float.bottom));
+      expect(alpha.left, greaterThanOrEqualTo(float.right + 20 - 0.5));
+      final Rect beta = _glyphs(tester, 'beta');
+      expect(
+        beta.left,
+        greaterThan(alpha.left),
+        reason: 'the nested item lies inside the group, after its marker',
+      );
+      // The group's leaf is a flow text built to receive floats, holding
+      // the list as an inline block.
+      RenderObject? group = (_leafHolding(tester, 'alpha') as RenderBox).parent;
+      while (group != null &&
+          !(group is RenderMarkdownFlowText && group.mayReceiveFloats)) {
+        group = group.parent;
+      }
+      expect(group, isNotNull);
+    });
+
+    // Mutation: lay a definition's body out as a box that avoids floats.
+    _bothHosts(
+      'a definition list, a footnote definition and an aligned block',
+      (WidgetTester tester, _Host host) async {
+        final Map<String, Object?> dl = _case('definition_list_after_float');
+        await _pump(tester, _markdownOf(dl), host: host);
+        expect(_glyphs(tester, 'Term').left, closeTo(_lineX(dl, 'term'), 1));
+        expect(
+          _glyphs(tester, 'Definition').left,
+          closeTo(_lineX(dl, 'definition'), 1),
+        );
+
+        final Map<String, Object?> aligned = _case('aligned_block_after_float');
+        await _pump(tester, _markdownOf(aligned), host: host);
+        expect(
+          _glyphs(tester, 'Centered').left,
+          closeTo(_lineX(aligned, 'text'), 1),
+        );
+
+        // The back-links are their own line after the block that holds the
+        // float, beside it at its margin edge.
+        final Map<String, Object?> note = _case('footnote_definition_float');
+        await _pump(tester, _markdownOf(note), host: host);
+        final Rect float = _float(tester);
+        final Rect fxFloat = _image(note, 'float');
+        final Rect arrow = _glyphs(tester, '↩');
+        expect(
+          arrow.left - float.right,
+          closeTo(_box(note, 'backLink').left - fxFloat.right, 1),
+        );
+      },
+    );
+
+    // Mutations: place a box that avoids floats against the band's left
+    // edge in a right-to-left flow; lay a top-level row or a column with no
+    // direction of its own out left to right.
+    for (final (String name, String table) in <(String, String)>[
+      ('at the top level', '| H |\n| --- |\n| c |\n'),
+      ('in a quote', '> | H |\n> | --- |\n> | c |\n'),
+      ('in an alert', '> [!NOTE]\n> x\n>\n> | H |\n> | --- |\n> | c |\n'),
+    ]) {
+      _bothHosts(
+        'a right-to-left table $name after a left float sits against the '
+        'band\'s start edge, on the right',
+        (WidgetTester tester, _Host host) async {
+          Rect tableRect() => _rectOf(
+            tester,
+            (Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+                .whereType<RenderHorizontalOverflowBox>()
+                .single,
+          );
+          await _pump(
+            tester,
+            'שלום.\n\n$table',
+            host: host,
+            direction: TextDirection.rtl,
+          );
+          final Rect plain = tableRect();
+          await _pump(
+            tester,
+            '$_tallFloatשלום.\n\n$table',
+            host: host,
+            direction: TextDirection.rtl,
+          );
+          final Rect float = _float(tester);
+          expect(float.left, 0);
+          final Rect beside = tableRect();
+          expect(beside.top, lessThan(float.bottom));
+          expect(beside.right, closeTo(plain.right, 1));
+          expect(beside.left, greaterThanOrEqualTo(float.right + 20 - 0.5));
+        },
+      );
+    }
+
+    // Mutation: hard-code a 20 px gap in the containers' float path.
+    _bothHosts('floatGap: 0 beside a container puts its lines at the image '
+        'edge', (WidgetTester tester, _Host host) async {
+      await _pump(
+        tester,
+        '${_img('left', 100, 120)}Intro.\n\n- one\n\n> quote\n',
+        host: host,
+        theme: _theme(floatGap: 0),
+      );
+      final Rect float = _float(tester);
+      expect(_glyphs(tester, 'one').left, closeTo(float.right, 1));
+      expect(_glyphs(tester, 'quote').left, closeTo(float.right, 1));
+    });
+  });
+
+  group('a block whose only content is a float', () {
+    // Mutations: classify the float as drawing a line; count a float-only
+    // block as empty; give it a gap of its own.
+    _bothHosts(
+      'between two paragraphs: one gap between them, and the second starts '
+      'beside the float at its top',
+      (WidgetTester tester, _Host host) async {
+        await _pump(
+          tester,
+          'Before.\n\n<p>${_img('right', 100, 40)}</p>\n\nAfter.\n',
+          host: host,
+        );
+        final Rect float = _float(tester);
+        final Rect before = _leafBox(tester, 'Before');
+        final Rect after = _leafBox(tester, 'After');
+        expect(after.top - before.bottom, closeTo(16, 1));
+        expect(float.top, closeTo(after.top, 1));
+        expect(
+          _glyphs(tester, 'After').right,
+          lessThanOrEqualTo(float.left - 20 + 0.5),
+        );
+      },
+    );
+
+    // Mutation: give a float-only block a gap of its own inside a container
+    // column (the quote's and the loose item's gaps double).
+    for (final (String name, String plain, String floated)
+        in <(String, String, String)>[
+          (
+            'a quote',
+            '> Before.\n>\n> After.\n',
+            '> Before.\n>\n> <p>${_img('right', 100, 40)}</p>\n>\n> After.\n',
+          ),
+          (
+            'a loose list item',
+            '- Before.\n\n  After.\n',
+            '- Before.\n\n  <p>${_img('right', 100, 40)}</p>\n\n  After.\n',
+          ),
+        ]) {
+      _bothHosts(
+        'between two paragraphs of $name: the gap between them is the one '
+        'they take without it, and the second starts at the float\'s top',
+        (WidgetTester tester, _Host host) async {
+          await _pump(tester, plain, host: host);
+          final double plainGap =
+              _leafBox(tester, 'After').top - _leafBox(tester, 'Before').bottom;
+          await _pump(tester, floated, host: host);
+          final Rect float = _float(tester);
+          final Rect before = _leafBox(tester, 'Before');
+          final Rect after = _leafBox(tester, 'After');
+          expect(after.top - before.bottom, closeTo(plainGap, 1));
+          expect(float.top, closeTo(after.top, 1));
+        },
+      );
+    }
+
+    // Mutations: skip building empty blocks; count a float-only block as
+    // empty; let the document end at its last line.
+    _bothHosts(
+      'as the last block: one gap below the paragraph, and the document ends '
+      'at the float\'s bottom',
+      (WidgetTester tester, _Host host) async {
+        await _pump(
+          tester,
+          'Before.\n\n<p>${_img('right', 100, 200)}</p>\n',
+          host: host,
+        );
+        final Rect float = _float(tester);
+        final Rect before = _leafBox(tester, 'Before');
+        expect(float.top, closeTo(before.bottom + 16, 1));
+        expect(_documentExtent(tester, host), closeTo(float.bottom, 1));
+      },
+    );
+
+    // Mutation: count a float-only block as empty (the alert drops the
+    // spacing above its body).
+    _bothHosts('an alert whose body is only a floated image keeps the body '
+        'spacing', (WidgetTester tester, _Host host) async {
+      await _pump(tester, '> [!NOTE]\n> x\n', host: host);
+      final double textTop =
+          _leafBox(tester, 'x').top -
+          _rectOf(
+            tester,
+            tester.renderObject<RenderBox>(
+              find
+                  .byWidgetPredicate(
+                    (Widget w) =>
+                        w is Semantics && w.properties.label == 'Note alert',
+                  )
+                  .first,
+            ),
+          ).top;
+      await _pump(
+        tester,
+        '> [!NOTE]\n> <img align="left" width="40" height="40" src="$_png">\n',
+        host: host,
+      );
+      final double floatTop =
+          _float(tester).top -
+          _rectOf(
+            tester,
+            tester.renderObject<RenderBox>(
+              find
+                  .byWidgetPredicate(
+                    (Widget w) =>
+                        w is Semantics && w.properties.label == 'Note alert',
+                  )
+                  .first,
+            ),
+          ).top;
+      expect(floatTop, closeTo(textTop, 1));
+    });
+
+    // Mutation: let the document end at its last row's own extent (the
+    // scrolling host hides its zero-extent row, and the float's node with
+    // it).
+    _bothHosts('a document whose only block is a float in an abbreviation '
+        'extends to the float and draws it', (
+      WidgetTester tester,
+      _Host host,
+    ) async {
+      final SemanticsHandle semantics = tester.ensureSemantics();
+      await _pump(
+        tester,
+        '<abbr title="T"><img src="$_png" align="left" width="40" '
+        'height="40"></abbr>\n',
+        host: host,
+      );
+      final Rect float = _float(tester);
+      expect(float.size, const Size(40, 40));
+      expect(_documentExtent(tester, host), closeTo(float.bottom, 1));
+      expect(
+        find.semantics.byPredicate(
+          (SemanticsNode node) =>
+              node.getSemanticsData().flagsCollection.isImage &&
+              node.rect.size == const Size(40, 40),
+        ),
+        findsOne,
+      );
+      semantics.dispose();
+    });
+
+    // Mutation: contain the floats in the scrolling host only (the
+    // non-scrolling notice overlaps the float).
+    _bothHosts('the document\'s notice lies below the floats it holds', (
+      WidgetTester tester,
+      _Host host,
+    ) async {
+      await _pump(
+        tester,
+        'Last kept ${_img('right', 100, 200)}paragraph.\n\nCut.\n\nCut.\n',
+        host: host,
+        options: const MarkdownOptions.github(
+          urlPolicy: MarkdownUrlPolicy.strict(allowSafeImageDataUrls: true),
+          budgets: MarkdownBudgets(maxBlocks: 1),
+        ),
+      );
+      final Rect float = _float(tester);
+      final Rect notice = _rectOf(
+        tester,
+        tester.renderObject<RenderBox>(
+          host == _Host.scrolling
+              ? find
+                    .descendant(
+                      of: find.byType(SliverMarkdownOmissionNotice),
+                      matching: find.byType(Padding),
+                    )
+                    .first
+              : find.byType(MarkdownOmissionNotice),
+        ),
+      );
+      expect(notice.top, greaterThanOrEqualTo(float.bottom - 0.5));
+    });
+  });
+
+  group('every container after a float', () {
+    /// A kitchen sink of every block kind, after a floated image tall enough
+    /// to reach the first few of them.
+    String kitchenSink({required bool float}) =>
+        '${float ? _tallFloat : ''}Intro.\n\n'
+        '- item one\n- item two\n  - nested item\n\n'
+        '<details open>\n<summary>Summary line</summary>\n\nDetails body.\n\n'
+        '</details>\n\n'
+        '> [!NOTE]\n> Alert body.\n\n'
+        '## Fast heading\n\n'
+        '## Rich *heading*\n\n'
+        '> Fast quote.\n\n'
+        '> First of two.\n>\n> Second of two.\n\n'
+        '1. ordered one\n2. ordered two\n\n'
+        '<dl>\n<dt>Term</dt>\n<dd>Definition text.</dd>\n</dl>\n\n'
+        '<div align="center">\n\nCentered text.\n\n</div>\n\n'
+        '<figure>\n\nFigure body.\n\n<figcaption>Caption</figcaption>\n'
+        '</figure>\n\n'
+        '| H |\n| --- |\n| cell |\n\n'
+        '```\ncode\n```\n\n'
+        '---\n\n'
+        'Note[^1].\n\n'
+        '[^1]: Footnote text.\n';
+
+    const MarkdownRenderOptions rendered = MarkdownRenderOptions(
+      copyTextStyle: MarkdownTextStyle.rendered,
+    );
+    // Every block is decorated, so every row is a decoration anchor.
+    final MarkdownBlockDecorations decorations = MarkdownBlockDecorations(
+      blockIds: ValueNotifier<Set<String>>(<String>{
+        for (final MarkdownBlockNode block
+            in const MarkdownEngine()
+                .parse(kitchenSink(float: true), options: _github)
+                .blocks)
+          block.blockId,
+      }),
+      painter: (Canvas canvas, MarkdownBlockDecorationDetails details) {},
+    );
+
+    // Mutations: replace one RenderFirstChildBaselineColumn by a stock
+    // Column; drop a proxy from isFlowTransparent; let RenderMarkdownItemRow
+    // use super.performLayout() under floats; treat a bordered foreground
+    // RenderDecoratedBox as not transparent (the focused summary).
+    _bothHosts(
+      'a kitchen sink of every block after a float runs with every debug '
+      'assertion on, its lines below the float at their own padding, and the '
+      'summary beside the float takes focus and toggles',
+      (WidgetTester tester, _Host host) async {
+        await _pump(
+          tester,
+          kitchenSink(float: false),
+          host: host,
+          renderOptions: rendered,
+          blockDecorations: decorations,
+        );
+        final Map<String, double> plainX = <String, double>{
+          for (final String text in _sinkTexts)
+            text: _glyphs(tester, text).left,
+        };
+        final FocusNode focus = FocusNode();
+        addTearDown(focus.dispose);
+        await _pump(
+          tester,
+          kitchenSink(float: true),
+          host: host,
+          renderOptions: rendered,
+          blockDecorations: decorations,
+          focusNode: focus,
+        );
+        final Rect float = _float(tester);
+        expect(float.size, const Size(100, 300));
+        // The list, the details and the alert lie beside the float.
+        for (final String text in <String>['item one', 'Summary line']) {
+          expect(_leafBox(tester, text).top, lessThan(float.bottom));
+        }
+        for (final String text in _sinkTexts) {
+          final Rect glyphs = _glyphs(tester, text);
+          // A line lies beside the float while its line box, from its leaf's
+          // top, crosses the float's margin box.
+          if (_leafBox(tester, text).top >= float.bottom) {
+            expect(glyphs.left, closeTo(plainX[text]!, 1), reason: text);
+          } else {
+            expect(
+              glyphs.left,
+              greaterThanOrEqualTo(float.right + 20 - 0.5),
+              reason: text,
+            );
+          }
+        }
+        expect(_flowCensus(tester), isEmpty);
+
+        // The summary beside the float takes focus and toggles.
+        final Rect summary = _glyphs(tester, 'Summary');
+        expect(summary.top, lessThan(float.bottom));
+        expect(summary.left, greaterThanOrEqualTo(float.right + 20 - 0.5));
+        for (int i = 0; i < 40; i++) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+          await tester.pump();
+          final RenderDecoratedBox? ring =
+              (Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+                  .whereType<RenderDecoratedBox>()
+                  .where(
+                    (RenderDecoratedBox box) =>
+                        box.position == DecorationPosition.foreground &&
+                        (box.decoration as BoxDecoration).border != null,
+                  )
+                  .firstOrNull;
+          if (ring != null && _rectOf(tester, ring).overlaps(summary)) {
+            break;
+          }
+        }
+        expect(tester.takeException(), isNull);
+        expect(_leafHolding(tester, 'Details body'), isNotNull);
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        expect(
+          (Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+              .whereType<MarkdownTextLeaf>()
+              .where(
+                (MarkdownTextLeaf l) => l.leafText.contains('Details body'),
+              )
+              .isEmpty,
+          isTrue,
+        );
+        final Rect toggled = _glyphs(tester, 'Summary');
+        expect(toggled.left, greaterThanOrEqualTo(float.right + 20 - 0.5));
+        expect(_flowCensus(tester), isEmpty);
+      },
+    );
+  });
+}
+
+/// A left float 100 px wide and 300 px tall whose image has that shape, so
+/// its size is the same before and after the image decodes.
+const String _tallFloat =
+    '<img align="left" width="100" height="300" alt="" '
+    'src="data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAADCAYAAABS3WWC'
+    'AAAAD0lEQVR4nGNgYGD4zwAnABH9Av6L3EWHAAAAAElFTkSuQmCC">';
+
+/// The texts of the kitchen sink whose first glyph is compared.
+const List<String> _sinkTexts = <String>[
+  'Summary line',
+  'Details body',
+  'Alert body',
+  'Fast heading',
+  'Rich',
+  'Fast quote',
+  'First of two',
+  'Second of two',
+  'item one',
+  'nested item',
+  'ordered one',
+  'Term',
+  'Definition text',
+  'Centered text',
+  'Figure body',
+  'Footnote text',
+];

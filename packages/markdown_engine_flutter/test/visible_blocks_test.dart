@@ -9,6 +9,7 @@ import 'package:markdown_engine/markdown_engine.dart'
         MarkdownBlockNode,
         MarkdownDocument,
         MarkdownEngine,
+        MarkdownOptions,
         MarkdownTextEdit,
         ParagraphNode,
         RawHtmlInlineNode,
@@ -1381,4 +1382,62 @@ void main() {
       );
     },
   );
+
+  // Mutations: answer the float rule in a second predicate outside
+  // VisibleBlocks (the alert body loses its spacing); count a float-only
+  // block as empty; give it a gap of its own.
+  test('a block whose only content is a float is not empty and takes no gap '
+      'of its own, unless it is the first block that draws', () {
+    const MarkdownOptions github = MarkdownOptions.github();
+    for (final String float in <String>[
+      '<p><img align="right" width="40" height="40" src="a.png"></p>',
+      '<img align="left" width="40" height="40" src="a.png">',
+    ]) {
+      final List<MarkdownBlockNode> between = const MarkdownEngine()
+          .parse('Before.\n\n$float\n\nAfter.\n', options: github)
+          .blocks;
+      expect(between, hasLength(3), reason: float);
+      final VisibleBlocks visible = VisibleBlocks(
+        between,
+        showFrontmatter: false,
+        fallbackOptions: github,
+      );
+      expect(visible.isEmptyAt(1), isFalse, reason: float);
+      expect(visible.anyVisible(1, 2), isTrue, reason: float);
+      expect(visible.takesGapAfter(0, trailingSpacing: false), isTrue);
+      expect(
+        visible.takesGapAfter(1, trailingSpacing: true),
+        isFalse,
+        reason: float,
+      );
+
+      final List<MarkdownBlockNode> first = const MarkdownEngine()
+          .parse('$float\n\nAfter.\n', options: github)
+          .blocks;
+      expect(
+        VisibleBlocks(
+          first,
+          showFrontmatter: false,
+          fallbackOptions: github,
+        ).takesGapAfter(0, trailingSpacing: false),
+        isTrue,
+        reason: float,
+      );
+    }
+    // A float in a paragraph with text draws its line and takes its gap.
+    final List<MarkdownBlockNode> text = const MarkdownEngine()
+        .parse(
+          'Before.\n\n<img align="left" src="a.png">Text.\n\nAfter.\n',
+          options: github,
+        )
+        .blocks;
+    expect(
+      VisibleBlocks(
+        text,
+        showFrontmatter: false,
+        fallbackOptions: github,
+      ).takesGapAfter(1, trailingSpacing: false),
+      isTrue,
+    );
+  });
 }

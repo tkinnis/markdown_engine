@@ -1183,7 +1183,12 @@ typedef InlineRunInputs = ({
 ///   inline block ([inlineBlocks]) after them, are a chrome-only
 ///   [LinelessMarkdownInlines] box (wrapped directly in
 ///   [MarkdownAnchorTarget] when [controller] is non-null and [nodes]
-///   contain inline anchor targets).
+///   contain inline anchor targets);
+/// * in a block that [mayReceiveFloats] from the blocks before it, any other
+///   run is a [MarkdownInlineText] whose leaf is a [MarkdownFlowText]
+///   carrying [chrome], as for a run that holds a floated image, so its
+///   lines lie beside those floats; a caller with a fast path of its own
+///   takes this leaf instead.
 ///
 /// A run that holds an inline block always draws a line: the footnote inline
 /// group of a bullet list (see [MarkdownInlineText.inlineBlocks]).
@@ -1191,6 +1196,7 @@ Widget? inlineLeafFor(
   BuildContext context, {
   required List<MarkdownInlineNode> nodes,
   FastTextChrome chrome = FastTextChrome.none,
+  bool mayReceiveFloats = false,
   FootnoteBackLinkRun? backLinkRun,
   List<Widget> inlineBlocks = const <Widget>[],
   MarkdownController? controller,
@@ -1200,29 +1206,31 @@ Widget? inlineLeafFor(
   bool softBreakAsHardBreak = false,
   required InlineRunInputs run,
 }) {
+  Widget flowText() => MarkdownInlineText(
+    nodes: nodes,
+    baseStyle: run.baseStyle,
+    theme: run.theme,
+    delegates: run.delegates,
+    urlPolicy: run.urlPolicy,
+    controller: controller,
+    textAlign: run.textAlign,
+    remoteImagesApproved: run.remoteImagesApproved,
+    onRequestLoadRemoteImages: run.onRequestLoadRemoteImages,
+    environment: environment,
+    backLinkRun: backLinkRun,
+    inlineBlocks: inlineBlocks,
+    positionSpan: run.positionSpan,
+    resolveHtml: resolveHtml,
+    lowercaseAuthorIds: lowercaseAuthorIds,
+    softBreakAsHardBreak: softBreakAsHardBreak,
+    selectionToken: run.selectionToken,
+    insideBlockLinkTarget: run.insideBlockLinkTarget,
+    flowText: true,
+    flowChrome: chrome,
+    mayReceiveFloats: mayReceiveFloats,
+  );
   if (resolveHtml && _containsFloatedMediaInline(nodes)) {
-    return MarkdownInlineText(
-      nodes: nodes,
-      baseStyle: run.baseStyle,
-      theme: run.theme,
-      delegates: run.delegates,
-      urlPolicy: run.urlPolicy,
-      controller: controller,
-      textAlign: run.textAlign,
-      remoteImagesApproved: run.remoteImagesApproved,
-      onRequestLoadRemoteImages: run.onRequestLoadRemoteImages,
-      environment: environment,
-      backLinkRun: backLinkRun,
-      inlineBlocks: inlineBlocks,
-      positionSpan: run.positionSpan,
-      resolveHtml: resolveHtml,
-      lowercaseAuthorIds: lowercaseAuthorIds,
-      softBreakAsHardBreak: softBreakAsHardBreak,
-      selectionToken: run.selectionToken,
-      insideBlockLinkTarget: run.insideBlockLinkTarget,
-      flowText: true,
-      flowChrome: chrome,
-    );
+    return flowText();
   }
   if (backLinkRun != null ||
       inlineBlocks.isNotEmpty ||
@@ -1231,7 +1239,7 @@ Widget? inlineLeafFor(
         resolveHtml: resolveHtml,
         softBreakAsHardBreak: softBreakAsHardBreak,
       )) {
-    return null;
+    return mayReceiveFloats ? flowText() : null;
   }
   final TextDirection textDirection =
       environment?.textDirection ??
@@ -1435,6 +1443,7 @@ Widget inlineRunLeafOf(
   TextAlign? textAlign,
   Object? selectionToken,
   FastTextChrome flowChrome = FastTextChrome.none,
+  bool mayReceiveFloats = false,
 }) {
   final bool holdsTabs = tables.codeTabOffsets != null;
   if (env == null) {
@@ -1469,6 +1478,7 @@ Widget inlineRunLeafOf(
         textAlign: textAlign ?? DefaultTextStyle.of(context).textAlign,
         selectionToken: selectionToken,
         flowChrome: flowChrome,
+        mayReceiveFloats: mayReceiveFloats,
       ),
     );
   }
@@ -1509,6 +1519,7 @@ Widget inlineRunLeafOf(
             env: env,
             textAlign: textAlign,
             chrome: flowText ? flowChrome : FastTextChrome.none,
+            mayReceiveFloats: mayReceiveFloats,
             focusedControlId: focusedControlId,
             focusState: focusState,
           )
@@ -1570,6 +1581,7 @@ Widget _flowRunLeaf(
   required MarkdownRenderEnvironment env,
   required TextAlign? textAlign,
   required FastTextChrome chrome,
+  required bool mayReceiveFloats,
   required ValueListenable<String?>? focusedControlId,
   required InlineControlFocusState? focusState,
 }) {
@@ -1583,6 +1595,7 @@ Widget _flowRunLeaf(
     locale: env.locale,
     chrome: chrome,
     floatGap: theme.blockMetrics.floatGap,
+    mayReceiveFloats: mayReceiveFloats,
     selectionColor: env.selectionColor,
     focusedControlId: focusedControlId,
     focusState: focusState,
@@ -1661,11 +1674,13 @@ Widget buildFastOrRichInlineText(
   bool softBreakAsHardBreak = false,
   Object? selectionToken,
   bool insideBlockLinkTarget = false,
+  bool mayReceiveFloats = false,
 }) {
   final Widget? lineless = inlineLeafFor(
     context,
     nodes: nodes,
     chrome: chrome,
+    mayReceiveFloats: mayReceiveFloats,
     backLinkRun: backLinkRun,
     inlineBlocks: inlineBlocks,
     controller: controller,
@@ -1981,6 +1996,7 @@ final class MarkdownInlineText extends StatefulWidget {
     this.insideBlockLinkTarget = false,
     this.flowText = false,
     this.flowChrome = FastTextChrome.none,
+    this.mayReceiveFloats = false,
   });
 
   /// Inline AST nodes to render.
@@ -2060,6 +2076,10 @@ final class MarkdownInlineText extends StatefulWidget {
   /// What the [MarkdownFlowText] draws around the text when [flowText] is
   /// set.
   final FastTextChrome flowChrome;
+
+  /// Whether the run lies in a block that may receive floats from the blocks
+  /// before it ([inlineLeafFor] sets it with [flowText]).
+  final bool mayReceiveFloats;
 
   @override
   State<MarkdownInlineText> createState() => _MarkdownInlineTextState();
@@ -2902,6 +2922,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
   Object? _cachedSelectionToken;
   bool? _cachedFlowText;
   FastTextChrome? _cachedFlowChrome;
+  bool? _cachedMayReceiveFloats;
 
   @override
   void didChangeDependencies() {
@@ -2971,7 +2992,8 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         widget.insideBlockLinkTarget == _cachedInsideBlockLinkTarget &&
         identical(widget.selectionToken, _cachedSelectionToken) &&
         widget.flowText == _cachedFlowText &&
-        widget.flowChrome == _cachedFlowChrome) {
+        widget.flowChrome == _cachedFlowChrome &&
+        widget.mayReceiveFloats == _cachedMayReceiveFloats) {
       return cached;
     }
 
@@ -3069,6 +3091,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       textAlign: widget.textAlign,
       selectionToken: widget.selectionToken,
       flowChrome: widget.flowChrome,
+      mayReceiveFloats: widget.mayReceiveFloats,
     );
     _cachedRichText = appendsAfterNodes ? null : built;
     _cachedNodes = widget.nodes;
@@ -3089,6 +3112,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     _cachedSelectionToken = widget.selectionToken;
     _cachedFlowText = widget.flowText;
     _cachedFlowChrome = widget.flowChrome;
+    _cachedMayReceiveFloats = widget.mayReceiveFloats;
     return built;
   }
 

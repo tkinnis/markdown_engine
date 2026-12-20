@@ -736,7 +736,14 @@ double topLevelBlockBottomSpacing(
   final double blockSpacing = theme.blockSpacing;
   final MarkdownBlockNode block = blocks[index];
 
-  if (visible.isEmptyAt(index)) {
+  // Asks whether the block takes a gap of its own before whether it is
+  // empty, so a block that draws is read once.
+  if (!visible.takesGapAfter(index, trailingSpacing: true)) {
+    if (!visible.isEmptyAt(index)) {
+      // A visible block that takes no gap of its own wherever it lies: one
+      // whose only content is floats, after a visible block.
+      return 0.0;
+    }
     final int firstVis = visible.firstVisibleIndex;
     if (firstVis < 0) {
       if (index == blocks.length - 1) {

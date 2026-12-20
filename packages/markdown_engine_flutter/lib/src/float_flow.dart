@@ -4,10 +4,14 @@
 import 'dart:math' as math;
 
 import 'package:flutter/foundation.dart'
-    show debugPrint, immutable, listEquals, visibleForTesting;
+    show FlutterError, debugPrint, immutable, listEquals, visibleForTesting;
 import 'package:flutter/rendering.dart';
 // ignore: implementation_imports
 import 'package:markdown_engine/src/float_hosts.dart' show MarkdownFloatSide;
+
+import 'fast_text.dart' show RenderHorizontalOverflowBox;
+import 'flow_transparent.dart';
+import 'row_repaint.dart' show RenderMarkdownRowBox;
 
 /// The most floated images one flow places; the floats after them in the
 /// same flow are drawn as inline images on the baseline.
@@ -17,6 +21,33 @@ import 'package:markdown_engine/src/float_hosts.dart' show MarkdownFloatSide;
 const int maxFloatsPerFlow = 256;
 
 bool _debugFloatCapLogged = false;
+
+/// How many rows after a row that hosts a float the top-level flow carries
+/// that float: the blocks of the rows within this reach may receive floats
+/// and are built to lay their lines out beside them.
+const int maxFloatReachRows = 128;
+
+/// Whether the top-level [row] may receive floats: it hosts one, or it lies
+/// within [maxFloatReachRows] rows after a row of [hostRows], the ascending
+/// rows that host floats.
+///
+/// One empty check when no row hosts a float; a binary search otherwise.
+bool rowMayReceiveFloats(List<int> hostRows, int row) {
+  if (hostRows.isEmpty || row < hostRows.first) {
+    return false;
+  }
+  int low = 0;
+  int high = hostRows.length;
+  while (low < high) {
+    final int mid = (low + high) >> 1;
+    if (hostRows[mid] <= row) {
+      low = mid + 1;
+    } else {
+      high = mid;
+    }
+  }
+  return row - hostRows[low - 1] <= maxFloatReachRows;
+}
 
 /// How many of the [floats] floated images of one flow are placed as floats:
 /// all of them up to [maxFloatsPerFlow], and that many past it.
@@ -365,6 +396,296 @@ abstract interface class MarkdownFlowBox {
   /// How far a float pushes the start of the box's first line in from its
   /// start edge, where a list marker beside that line is drawn.
   double get firstLineStartInset;
+}
+
+/// The box a container places for [box]: [box] itself or, through the
+/// layout-transparent proxies above it ([isFlowTransparent]), the first
+/// descendant that is not one. A proxy lays its child out with its own
+/// constraints at offset zero, so that descendant receives the constraints
+/// [box] receives, and its floats are in [box]'s coordinates.
+RenderBox flowChildOf(RenderBox box) {
+  RenderBox current = box;
+  while (isFlowTransparent(current) &&
+      current is RenderObjectWithChildMixin<RenderBox>) {
+    final RenderBox? child =
+        (current as RenderObjectWithChildMixin<RenderBox>).child;
+    if (child == null) {
+      return current;
+    }
+    current = child;
+  }
+  return current;
+}
+
+/// How a box that does not lay its content out beside floats avoids them,
+/// as CSS 2.1 §9.5 places a box that establishes a block formatting context.
+enum FloatAvoidance {
+  /// The box takes the width of the band beside the floats, at the first
+  /// band where it fits: a code block, display math, a diagram, a thematic
+  /// break, an HTML or consumer widget, a frontmatter card.
+  shrinkToBand,
+
+  /// The box keeps its own width and goes beside the floats when it fits
+  /// there, and below them otherwise: a table.
+  besideIfFits,
+}
+
+/// How [box] avoids floats: through [flowChildOf] and through a horizontal
+/// overflow box to its content, a table is [FloatAvoidance.besideIfFits]
+/// and every other box [FloatAvoidance.shrinkToBand].
+FloatAvoidance floatAvoidanceOf(RenderBox box) {
+  final RenderBox content = flowChildOf(box);
+  return content is RenderHorizontalOverflowBox && content.shrinksToFit
+      ? FloatAvoidance.besideIfFits
+      : FloatAvoidance.shrinkToBand;
+}
+
+/// Where a flow container placed a child, and the floats the child placed,
+/// in the container's coordinates.
+typedef FlowChildLayout = ({Offset offset, FloatExclusions placed});
+
+/// Lays [child] out as a block of a flow container, with its top at [top]
+/// and its start edge at [left], beside the floats of [exclusions] (the
+/// floats the container received united with those its children placed
+/// before [child], in the container's coordinates), and returns where it
+/// goes and the floats it placed.
+///
+/// [constraints] are the plain constraints the container gives [child]
+/// without floats; their width is bounded.
+///
+/// * A child whose [flowChildOf] is a [MarkdownFlowBox] lays its lines and
+///   children out beside the floats: it receives [constraints] as
+///   [MarkdownFlowConstraints] carrying [exclusions] moved into its
+///   coordinates, at ([left], [top]).
+/// * Any other child avoids the floats that cross it ([floatAvoidanceOf]):
+///   it is laid out under plain constraints at the first band at or below
+///   [top] where it fits, against the band's start edge in [textDirection].
+///   A child that no float crosses is laid out under [constraints] at
+///   ([left], [top]).
+FlowChildLayout layoutFlowChild(
+  RenderBox child, {
+  required BoxConstraints constraints,
+  required FloatExclusions exclusions,
+  required double left,
+  required double top,
+  required TextDirection textDirection,
+}) {
+  final RenderBox flow = flowChildOf(child);
+  if (flow is MarkdownFlowBox) {
+    final Offset offset = Offset(left, top);
+    child.layout(
+      MarkdownFlowConstraints.from(
+        constraints,
+        exclusions: exclusions.translate(-offset),
+      ),
+      parentUsesSize: true,
+    );
+    return (
+      offset: offset,
+      placed: (flow as MarkdownFlowBox).placedFloats.translate(offset),
+    );
+  }
+  final double width = constraints.maxWidth;
+  if (exclusions.isEmpty || exclusions.bottom <= top || !width.isFinite) {
+    child.layout(constraints, parentUsesSize: true);
+    return (offset: Offset(left, top), placed: FloatExclusions.none);
+  }
+  final FloatExclusions local = exclusions.translate(Offset(-left, 0));
+  BoxConstraints at(double w) => BoxConstraints(
+    minWidth: math.min(constraints.minWidth, w),
+    maxWidth: w,
+    minHeight: constraints.minHeight,
+    maxHeight: constraints.maxHeight,
+  );
+  FloatBand band;
+  switch (floatAvoidanceOf(child)) {
+    case FloatAvoidance.besideIfFits:
+      child.layout(at(width).loosen(), parentUsesSize: true);
+      band = nextBandFor(
+        local,
+        top: top,
+        height: child.size.height,
+        width: width,
+        minWidth: child.size.width,
+      );
+    case FloatAvoidance.shrinkToBand:
+      child.layout(constraints, parentUsesSize: true);
+      double height = child.size.height;
+      double y = top;
+      band = nextBandFor(
+        local,
+        top: y,
+        height: height,
+        width: width,
+        minWidth: _minAvoiderWidth,
+      );
+      for (int tries = 0; tries <= local.length; tries++) {
+        final double room = band.right - band.left;
+        if (room >= width - _fitTolerance) {
+          break;
+        }
+        child.layout(at(room), parentUsesSize: true);
+        if (child.size.height <= height + _fitTolerance) {
+          break;
+        }
+        height = child.size.height;
+        y = band.top;
+        band = nextBandFor(
+          local,
+          top: y,
+          height: height,
+          width: width,
+          minWidth: _minAvoiderWidth,
+        );
+      }
+  }
+  if (band.left <= _fitTolerance && band.right >= width - _fitTolerance) {
+    // No float crosses the band: the child is laid out as without floats.
+    child.layout(constraints, parentUsesSize: true);
+    return (offset: Offset(left, band.top), placed: FloatExclusions.none);
+  }
+  final double dx = switch (textDirection) {
+    TextDirection.ltr => band.left,
+    TextDirection.rtl => band.right - child.size.width,
+  };
+  return (offset: Offset(left + dx, band.top), placed: FloatExclusions.none);
+}
+
+/// In a debug build, the ancestor of [leaf] that breaks the flow of floats
+/// to it, for a leaf built to receive floats that received plain
+/// [BoxConstraints]; `null` when nothing breaks it.
+///
+/// The walk goes up from [leaf] to its row (the nearest
+/// [RenderMarkdownRowBox], or the nearest ancestor that is not a
+/// [RenderBox]) through transparent proxies ([isFlowTransparent]) and
+/// [MarkdownFlowBox]es, which pass floats on. The first other ancestor
+/// breaks the flow unless it lies inside a box its flow container places by
+/// [FloatAvoidance.besideIfFits] (a table, whose cells hold their own
+/// lines), which is meant to avoid floats.
+RenderBox? debugFlowBreakAbove(RenderBox leaf) {
+  RenderBox? breaking;
+  RenderObject? node = leaf.parent;
+  RenderBox below = leaf;
+  while (node is RenderBox) {
+    if (node is MarkdownFlowBox) {
+      if (breaking != null) {
+        return floatAvoidanceOf(below) == FloatAvoidance.besideIfFits
+            ? null
+            : breaking;
+      }
+      if (node is RenderMarkdownRowBox) {
+        return null;
+      }
+    } else if (!isFlowTransparent(node) && breaking == null) {
+      breaking = node;
+    }
+    below = node;
+    node = node.parent;
+  }
+  return breaking;
+}
+
+/// In a debug build, whether [constraints], the constraints of a paragraph
+/// built without `mayReceiveFloats`, carry no float that reaches below the
+/// paragraph's top: its block was not built to lay its lines out beside
+/// floats, so the containers above it must not hand it any.
+bool debugReceivesNoCrossingFloats(BoxConstraints constraints) {
+  if (constraints is MarkdownFlowConstraints &&
+      constraints.exclusions.bottom > 0) {
+    throw FlutterError(
+      'A paragraph built without mayReceiveFloats received '
+      'MarkdownFlowConstraints whose floats cross it: '
+      '${constraints.exclusions}.',
+    );
+  }
+  return true;
+}
+
+/// The narrowest band a box that avoids floats is placed in; a narrower one
+/// moves it down to the next float bottom.
+const double _minAvoiderWidth = 1.0;
+
+/// Whether [hostRows], ascending, holds [row].
+bool _holdsRow(List<int> hostRows, int row) {
+  int low = 0;
+  int high = hostRows.length;
+  while (low < high) {
+    final int mid = (low + high) >> 1;
+    final int at = hostRows[mid];
+    if (at == row) {
+      return true;
+    }
+    if (at < row) {
+      low = mid + 1;
+    } else {
+      high = mid;
+    }
+  }
+  return false;
+}
+
+/// The constraints the top-level flow lays [row] out under, laid out forward
+/// after [previous], the row before it, or first when [previous] is `null`:
+/// [plain] carrying the floats [previous] hands on ([outgoingFloatsOf], moved
+/// by its extent), as [MarkdownFlowConstraints], for a row that may receive
+/// floats ([rowMayReceiveFloats]) and either receives some or hosts one of
+/// its own; [plain] for any other row.
+///
+/// One empty check when [hostRows], the ascending rows that host floats, is
+/// empty.
+BoxConstraints topLevelRowConstraints(
+  BoxConstraints plain, {
+  required List<int> hostRows,
+  required int row,
+  required RenderBox? previous,
+}) {
+  if (hostRows.isEmpty || !rowMayReceiveFloats(hostRows, row)) {
+    return plain;
+  }
+  final FloatExclusions incoming = previous == null || !previous.hasSize
+      ? FloatExclusions.none
+      : outgoingFloatsOf(previous, extent: previous.size.height);
+  if (incoming.isEmpty && !_holdsRow(hostRows, row)) {
+    return plain;
+  }
+  return MarkdownFlowConstraints.from(plain, exclusions: incoming);
+}
+
+/// The floats a top-level [row] laid out at the top of its flow carries to
+/// the row after it, which starts [extent] below the row's top: those it
+/// received ([MarkdownFlowConstraints]) and those it placed, moved by
+/// [extent], less those that end above that row.
+FloatExclusions outgoingFloatsOf(RenderBox row, {required double extent}) {
+  final BoxConstraints constraints = row.constraints;
+  FloatExclusions all = constraints is MarkdownFlowConstraints
+      ? constraints.exclusions
+      : FloatExclusions.none;
+  final RenderBox flow = flowChildOf(row);
+  if (flow is MarkdownFlowBox) {
+    all = all.union((flow as MarkdownFlowBox).placedFloats);
+  }
+  if (all.isEmpty || all.bottom <= extent) {
+    return FloatExclusions.none;
+  }
+  return FloatExclusions(<FloatExclusion>[
+    for (final FloatExclusion float in all.floats)
+      if (float.marginRect.bottom > extent) float.translate(Offset(0, -extent)),
+  ]);
+}
+
+/// The lowest float bottom a top-level [row] reaches, below its own top:
+/// that of the floats it received and placed, or negative infinity for
+/// none. The document's last row extends to it.
+double floatBottomOf(RenderBox row) {
+  final BoxConstraints constraints = row.constraints;
+  double bottom = constraints is MarkdownFlowConstraints
+      ? constraints.exclusions.bottom
+      : double.negativeInfinity;
+  final RenderBox flow = flowChildOf(row);
+  if (flow is MarkdownFlowBox) {
+    bottom = math.max(bottom, (flow as MarkdownFlowBox).placedFloats.bottom);
+  }
+  return bottom;
 }
 
 /// The room beside the floats where a line or a float goes: its `top` and

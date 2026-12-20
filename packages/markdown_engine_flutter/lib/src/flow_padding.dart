@@ -2,9 +2,12 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
 import 'find_highlight.dart' show MarkdownFillSource;
+import 'float_flow.dart'
+    show FloatExclusions, MarkdownFlowBox, MarkdownFlowConstraints, flowChildOf;
 import 'row_repaint.dart'
     show
         MarkdownLastBaselineBox,
+        layoutPaddedInFlow,
         markdownDryPaddedLastBaseline,
         markdownLastBaselineOf;
 
@@ -101,8 +104,12 @@ ImageConfiguration _configurationFor(
 /// width, layout is [RenderPadding]'s. Intrinsic widths are always
 /// [RenderPadding]'s: the child's intrinsic width plus the horizontal
 /// [padding].
+///
+/// Under [MarkdownFlowConstraints] it is a block container of a flow of
+/// floats: it passes the floats it receives on to its child, moved by its
+/// padding, and reports the floats its child placed ([placedFloats]).
 class RenderMarkdownFlowPadding extends RenderPadding
-    implements MarkdownFillSource, MarkdownLastBaselineBox {
+    implements MarkdownFillSource, MarkdownLastBaselineBox, MarkdownFlowBox {
   /// Creates the render box of a container inset by [padding].
   RenderMarkdownFlowPadding({
     required super.padding,
@@ -171,9 +178,38 @@ class RenderMarkdownFlowPadding extends RenderPadding
     TextBaseline baseline,
   ) => super.computeDryBaseline(_effective(constraints), baseline);
 
+  FloatExclusions _placedFloats = FloatExclusions.none;
+
+  @override
+  FloatExclusions get placedFloats => _placedFloats;
+
+  @override
+  double get firstLineStartInset {
+    final RenderBox? child = this.child;
+    if (child == null) {
+      return 0.0;
+    }
+    final RenderBox flow = flowChildOf(child);
+    return flow is MarkdownFlowBox
+        ? (flow as MarkdownFlowBox).firstLineStartInset
+        : 0.0;
+  }
+
   @override
   void performLayout() {
     final BoxConstraints constraints = this.constraints;
+    if (constraints is MarkdownFlowConstraints && constraints.hasBoundedWidth) {
+      final ({Size size, FloatExclusions placed}) laid = layoutPaddedInFlow(
+        this,
+        constraints,
+        _resolved,
+        expandWidth: _expandWidth,
+      );
+      size = laid.size;
+      _placedFloats = laid.placed;
+      return;
+    }
+    _placedFloats = FloatExclusions.none;
     if (!_expandWidth || !constraints.hasBoundedWidth) {
       super.performLayout();
       return;

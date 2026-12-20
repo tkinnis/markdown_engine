@@ -926,9 +926,11 @@ void main() {
           tester,
           _case('nested_and_adjacent')['markdown']! as String,
         );
+        // The list items' rows; a footnote definition's row, whose number
+        // keeps the row's top, is not a list's.
         final List<RenderMarkdownItemRow> rows = <RenderMarkdownItemRow>[
           for (final RenderObject ro in tester.allRenderObjects)
-            if (ro is RenderMarkdownItemRow) ro,
+            if (ro is RenderMarkdownItemRow && ro.alignsBaselines) ro,
         ];
         expect(rows, isNotEmpty);
         for (final RenderMarkdownItemRow row in rows) {

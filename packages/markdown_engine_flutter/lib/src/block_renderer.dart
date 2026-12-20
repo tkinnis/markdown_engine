@@ -126,6 +126,7 @@ final class MarkdownBlockRenderContext {
     this.inheritedWrapperStyle,
     this.mountedWrapperAnchors,
     this.inFootnote = false,
+    this.mayReceiveFloats = false,
   }) : nestedBlockWrap =
            (spanRoot != null && !suppressNestedBlockScope ? 1 : 0) |
            (blockAnchors != null && !suppressNestedBlockScope ? 2 : 0);
@@ -257,6 +258,13 @@ final class MarkdownBlockRenderContext {
   /// where a bullet list is an inline block ([isFootnoteInlineBlockList]).
   final bool inFootnote;
 
+  /// Whether the blocks may receive floats: they lie inside a block that
+  /// holds a floated image, or in a row within reach after a row that holds
+  /// one (`maxFloatReachRows`). Their paragraphs, headings and quotes are
+  /// built to lay their lines out beside floats, and their containers to
+  /// carry floats on to the blocks inside and after them.
+  final bool mayReceiveFloats;
+
   /// What wraps a block built inside another block, from this context's own
   /// fields: bit `1` a [MarkdownBlockScope] on [spanRoot], bit `2` a
   /// [MarkdownBlockAnchor] in [blockAnchors]; `0` when nothing does.
@@ -271,6 +279,7 @@ final class MarkdownBlockRenderContext {
     TextStyle? resolvedBodyStyle,
     MarkdownRenderEnvironment? environment,
     bool? inFootnote,
+    bool? mayReceiveFloats,
   }) {
     final MarkdownThemeData nextTheme = theme ?? this.theme;
     final MarkdownRenderEnvironment? nextEnvironment =
@@ -310,6 +319,7 @@ final class MarkdownBlockRenderContext {
       inheritedWrapperStyle: inheritedWrapperStyle,
       mountedWrapperAnchors: mountedWrapperAnchors,
       inFootnote: inFootnote ?? this.inFootnote,
+      mayReceiveFloats: mayReceiveFloats ?? this.mayReceiveFloats,
     );
   }
 
@@ -357,6 +367,7 @@ final class MarkdownBlockRenderContext {
       inheritedWrapperStyle: inheritedWrapperStyle,
       mountedWrapperAnchors: mountedWrapperAnchors,
       inFootnote: inFootnote,
+      mayReceiveFloats: mayReceiveFloats,
     );
   }
 
@@ -396,6 +407,7 @@ final class MarkdownBlockRenderContext {
       inheritedWrapperStyle: inheritedWrapperStyle,
       mountedWrapperAnchors: mountedWrapperAnchors,
       inFootnote: inFootnote,
+      mayReceiveFloats: mayReceiveFloats,
     );
   }
 
@@ -435,6 +447,7 @@ final class MarkdownBlockRenderContext {
       inheritedWrapperStyle: inheritedWrapperStyle,
       mountedWrapperAnchors: mountedWrapperAnchors,
       inFootnote: inFootnote,
+      mayReceiveFloats: mayReceiveFloats,
     );
   }
 
@@ -477,6 +490,7 @@ final class MarkdownBlockRenderContext {
       inheritedWrapperStyle: inheritedWrapperStyle,
       mountedWrapperAnchors: mountedWrapperAnchors,
       inFootnote: inFootnote,
+      mayReceiveFloats: mayReceiveFloats,
     );
   }
 
@@ -515,6 +529,7 @@ final class MarkdownBlockRenderContext {
       inheritedWrapperStyle: inheritedWrapperStyle,
       mountedWrapperAnchors: mountedWrapperAnchors,
       inFootnote: inFootnote,
+      mayReceiveFloats: mayReceiveFloats,
     );
   }
 
@@ -554,6 +569,7 @@ final class MarkdownBlockRenderContext {
       inheritedWrapperStyle: inheritedWrapperStyle,
       mountedWrapperAnchors: mountedWrapperAnchors,
       inFootnote: inFootnote,
+      mayReceiveFloats: mayReceiveFloats,
     );
   }
 
@@ -595,6 +611,7 @@ final class MarkdownBlockRenderContext {
       inheritedWrapperStyle: inheritedWrapperStyle,
       mountedWrapperAnchors: mountedWrapperAnchors,
       inFootnote: inFootnote,
+      mayReceiveFloats: mayReceiveFloats,
     );
   }
 
@@ -630,7 +647,8 @@ final class MarkdownBlockRenderContext {
           inheritedHeadingLevel == other.inheritedHeadingLevel &&
           inheritedWrapperStyle == other.inheritedWrapperStyle &&
           listEquals(mountedWrapperAnchors, other.mountedWrapperAnchors) &&
-          inFootnote == other.inFootnote;
+          inFootnote == other.inFootnote &&
+          mayReceiveFloats == other.mayReceiveFloats;
 
   @override
   int get hashCode => Object.hash(
@@ -666,6 +684,7 @@ final class MarkdownBlockRenderContext {
           ? 0
           : Object.hashAll(mountedWrapperAnchors!),
       inFootnote,
+      mayReceiveFloats,
     ),
   );
 }
@@ -1245,6 +1264,7 @@ Widget buildMarkdownListItemRow(
       built = FirstChildBaselineColumn(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
+        mayReceiveFloats: effectiveContext.mayReceiveFloats,
         children: <Widget>[built, ...items],
       );
     }
@@ -1269,6 +1289,7 @@ Widget buildMarkdownListItemRow(
   return FirstChildBaselineColumn(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     mainAxisSize: MainAxisSize.min,
+    mayReceiveFloats: effectiveContext.mayReceiveFloats,
     children: <Widget>[built, ...rest],
   );
 }
@@ -2221,9 +2242,10 @@ Widget _wrapHtmlInheritedBlock({
     );
     final Color? ruleColor = groupChrome.dividerColor;
     if (ruleColor != null) {
-      result = Column(
+      result = FirstChildBaselineColumn(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
+        mayReceiveFloats: renderContext.mayReceiveFloats,
         children: <Widget>[
           result,
           ..._headingRuleWidgets(groupChrome, ruleColor),
@@ -2415,6 +2437,7 @@ Widget buildMarkdownBlockWidget(
       : FirstChildBaselineColumn(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
+          mayReceiveFloats: renderContext.mayReceiveFloats,
           children: <Widget>[
             wrapped,
             for (int i = 0; i < below.length; i++)
@@ -2639,6 +2662,60 @@ bool isVisuallyEmptyBlock(
 final Expando<({MarkdownOptions? options, bool empty})> _visuallyEmptyExpando =
     Expando<({MarkdownOptions? options, bool empty})>();
 
+/// Whether [block] draws no line and holds a floated image: a paragraph
+/// whose only drawn content is floats, or an HTML or aligned block whose
+/// blocks are such paragraphs or draw nothing. A float is out of flow, so
+/// such a block takes no room of its own.
+bool _holdsOnlyFloats(
+  MarkdownBlockNode block, {
+  required MarkdownOptions fallbackOptions,
+}) {
+  if ((block is! ParagraphNode &&
+          block is! AlignedBlockNode &&
+          block is! HtmlBlockNode) ||
+      floatCountOf(block, fallbackOptions: fallbackOptions) == 0 ||
+      block.omissions.isNotEmpty) {
+    return false;
+  }
+  bool onlyFloatsOrEmpty(
+    List<MarkdownBlockNode> children,
+    MarkdownOptions options,
+  ) {
+    for (final MarkdownBlockNode child in children) {
+      if (!isVisuallyEmptyBlock(
+            child,
+            showFrontmatter: false,
+            fallbackOptions: options,
+          ) &&
+          !_holdsOnlyFloats(child, fallbackOptions: options)) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  return switch (block) {
+    ParagraphNode() => !inlinesDrawLine(
+      block.children,
+      resolveHtml: true,
+      softBreakAsHardBreak: fallbackOptions.softBreakAsHardBreak,
+    ),
+    AlignedBlockNode() => onlyFloatsOrEmpty(block.children, fallbackOptions),
+    HtmlBlockNode() => () {
+      final ResolvedHtmlFragment fragment = resolveHtmlBlockForRender(
+        block,
+        fallbackOptions: fallbackOptions,
+      );
+      return omissionsOfFragment(fragment).isEmpty &&
+          onlyFloatsOrEmpty(
+            fragment.blocks,
+            htmlBlockResolutionOptions(block, fallbackOptions),
+          );
+    }(),
+    _ => false,
+  };
+}
+
 /// With [restDraws] off, the rest of an HTML conversion that [block] carries
 /// counts as no content, which tells whether [block]'s own builder draws
 /// anything above that rest's notice.
@@ -2818,10 +2895,40 @@ final class VisibleBlocks {
 
   /// Whether the block at [index] takes bottom spacing.
   ///
+  /// A block whose only drawn content is floated images draws no line, so
+  /// its margins collapse through it and it takes no gap of its own, unless
+  /// no visible block comes before it: the gap above the block after it is
+  /// then its own. So between two paragraphs around it there is one gap, and
+  /// its float's top is the second paragraph's top.
+  ///
+  /// With [trailingSpacing], the last visible block takes the gap below it
+  /// that its column gives it; a reader asking only whether the block takes
+  /// a gap of its own, wherever it lies, passes `true`.
+  ///
   /// Evaluates [isEmptyAt] before [lastVisibleIndex] so visually empty blocks
   /// never trigger a trailing scan.
   bool takesGapAfter(int index, {required bool trailingSpacing}) =>
-      !isEmptyAt(index) && (trailingSpacing || index < lastVisibleIndex);
+      !isEmptyAt(index) &&
+      (trailingSpacing || index < lastVisibleIndex) &&
+      !(_holdsOnlyFloatsAt(index) && index > firstVisibleIndex);
+
+  Map<int, bool>? _onlyFloats;
+
+  /// Whether the block at [index] draws no line and holds a float, read
+  /// once per index that holds a float.
+  bool _holdsOnlyFloatsAt(int index) {
+    final MarkdownOptions? options = fallbackOptions;
+    if (options == null ||
+        !options.resolveHtml ||
+        floatCountOf(blocks[index], fallbackOptions: options) == 0) {
+      return false;
+    }
+    final Map<int, bool> cache = _onlyFloats ??= <int, bool>{};
+    return cache[index] ??= _holdsOnlyFloats(
+      blocks[index],
+      fallbackOptions: options,
+    );
+  }
 
   /// Whether any block in `[start, end)` draws content.
   ///
@@ -3870,6 +3977,7 @@ Widget _linkRunColumn(
   required MarkdownThemeData theme,
   required CrossAxisAlignment crossAxisAlignment,
   required TextDirection? textDirection,
+  required bool mayReceiveFloats,
 }) {
   if (runs == null) {
     return FirstChildBaselineColumn(
@@ -3877,6 +3985,7 @@ Widget _linkRunColumn(
       textDirection: textDirection,
       mainAxisSize: MainAxisSize.min,
       firstBaselineChildIndex: firstBaselineChildIndex,
+      mayReceiveFloats: mayReceiveFloats,
       children: children,
     );
   }
@@ -3919,6 +4028,7 @@ Widget _linkRunColumn(
             firstBaselineChildIndex: holdsBaseline
                 ? firstBaselineChildIndex - c
                 : 0,
+            mayReceiveFloats: mayReceiveFloats,
             children: children.sublist(c, last + 1),
           ),
         ),
@@ -3937,6 +4047,7 @@ Widget _linkRunColumn(
     textDirection: textDirection,
     mainAxisSize: MainAxisSize.min,
     firstBaselineChildIndex: groupedBaseline,
+    mayReceiveFloats: mayReceiveFloats,
     children: grouped,
   );
 }
@@ -4022,6 +4133,7 @@ Widget buildMarkdownLinkRunRow(
     theme: renderContext.theme,
     crossAxisAlignment: CrossAxisAlignment.stretch,
     textDirection: null,
+    mayReceiveFloats: renderContext.mayReceiveFloats,
   );
 }
 
@@ -4252,7 +4364,9 @@ final class _ColumnFacts {
     int firstBaseline = 0;
     if (!hasEmpty) {
       for (int i = 0; i < n - 1; i++) {
-        after[i] = isLinelessSplitLeadHeadingAt(i)
+        after[i] =
+            isLinelessSplitLeadHeadingAt(i) ||
+                !reader.takesGapAfter(i, trailingSpacing: false)
             ? 0.0
             : _gap(blocks[i], const <MarkdownBlockNode>[], blocks[i + 1]);
         if (i > 0 && isLinelessSplitLeadHeadingAt(i - 1)) {
@@ -4299,7 +4413,9 @@ final class _ColumnFacts {
       }
       final int next = reader.nextVisibleIndex(current);
       if (next < n) {
-        after[next - 1] = isLinelessLead
+        after[next - 1] =
+            isLinelessLead ||
+                !reader.takesGapAfter(current, trailingSpacing: false)
             ? 0.0
             : _gap(
                 blocks[current],
@@ -4310,7 +4426,10 @@ final class _ColumnFacts {
               );
         current = next;
       } else {
-        if (current + 1 < n) {
+        // The gap the empty blocks after the last visible one leave, which
+        // that block takes as its own.
+        if (current + 1 < n &&
+            reader.takesGapAfter(current, trailingSpacing: true)) {
           after[n - 1] = _gap(
             blocks[current],
             blocks.sublist(current + 1),
@@ -4583,6 +4702,7 @@ Widget _buildBlockColumn(
         theme: theme,
         crossAxisAlignment: crossAxisAlignment,
         textDirection: textDirection,
+        mayReceiveFloats: renderContext.mayReceiveFloats,
       );
 
   final MarkdownColumnGaps gaps = facts.gaps;
@@ -4611,6 +4731,7 @@ Widget _buildBlockColumn(
         crossAxisAlignment: crossAxisAlignment,
         textDirection: textDirection,
         mainAxisSize: MainAxisSize.min,
+        mayReceiveFloats: renderContext.mayReceiveFloats,
         children: <Widget>[
           KeyedSubtree(
             key: ValueKey<String>(blocks.first.blockId),
@@ -4631,6 +4752,7 @@ Widget _buildBlockColumn(
         mainAxisSize: MainAxisSize.min,
         spacing: firstGap,
         firstBaselineChildIndex: gaps.firstBaselineBlock,
+        mayReceiveFloats: renderContext.mayReceiveFloats,
         children: <Widget>[
           for (int i = 0; i < blocks.length; i++)
             KeyedSubtree(
@@ -4797,12 +4919,19 @@ Widget _buildFootnoteInlineGroup(
       i <= group.end;
       i++
     )
-      _footnoteInlineList(blocks[i], renderContext),
+      _footnoteInlineList(
+        blocks[i],
+        // An inline block holds its own floats and lets none in.
+        renderContext.mayReceiveFloats
+            ? renderContext.copyWith(mayReceiveFloats: false)
+            : renderContext,
+      ),
   ];
   final MarkdownThemeData theme = renderContext.theme;
   final int? headingLevel = renderContext.inheritedHeadingLevel;
   final Widget leaf = buildFastOrRichInlineText(
     context,
+    mayReceiveFloats: renderContext.mayReceiveFloats,
     nodes: text?.children ?? const <MarkdownInlineNode>[],
     baseStyle: headingLevel != null
         ? theme.headingTextStyle(headingLevel)
@@ -5205,6 +5334,7 @@ Widget _buildHeading(
     context,
     nodes: node.children,
     chrome: chrome,
+    mayReceiveFloats: renderContext.mayReceiveFloats,
     controller: renderContext.controller,
     environment: renderContext.environment,
     resolveHtml: renderContext.resolveHtml,
@@ -5261,7 +5391,8 @@ Widget _buildHeading(
     final Color? ruleColor = chrome.dividerColor;
     headingCore = MarkdownFlowPadding(
       padding: EdgeInsets.only(top: chrome.topPadding),
-      child: Column(
+      child: FirstChildBaselineColumn(
+        mayReceiveFloats: renderContext.mayReceiveFloats,
         crossAxisAlignment: _crossAxisForTextAlign(renderContext.textAlign),
         textDirection:
             renderContext.textAlign == TextAlign.left ||
@@ -5413,6 +5544,7 @@ Widget _buildParagraph(
 
   return buildFastOrRichInlineText(
     context,
+    mayReceiveFloats: renderContext.mayReceiveFloats,
     nodes: node.children,
     baseStyle: baseStyle,
     theme: theme,
@@ -5840,6 +5972,7 @@ Widget _buildBlockQuote(
       context,
       nodes: para.children,
       chrome: quoteChrome,
+      mayReceiveFloats: effectiveContext.mayReceiveFloats,
       controller: effectiveContext.controller,
       environment: effectiveContext.environment,
       resolveHtml: effectiveContext.resolveHtml,
@@ -6062,9 +6195,10 @@ Widget _buildAlert(
           start: themeBorderSide(colors.border, bm.alertBorderWidth),
         ),
       ),
-      child: Column(
+      child: FirstChildBaselineColumn(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
+        mayReceiveFloats: effectiveContext.mayReceiveFloats,
         children: <Widget>[
           // The title is a text leaf: selectable and painted by find, at its
           // place in the alert's rendered text by leaf order. The alert's
@@ -6265,6 +6399,7 @@ Widget _buildList(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       spacing: itemGap,
+      mayReceiveFloats: effectiveContext.mayReceiveFloats,
       children: <Widget>[for (int i = 0; i < items.length; i++) item(i)],
     );
   } else {
@@ -6286,6 +6421,7 @@ Widget _buildList(
     listWidget = FirstChildBaselineColumn(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
+      mayReceiveFloats: effectiveContext.mayReceiveFloats,
       children: listChildren,
     );
   }
@@ -6294,6 +6430,7 @@ Widget _buildList(
       : FirstChildBaselineColumn(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
+          mayReceiveFloats: effectiveContext.mayReceiveFloats,
           children: <Widget>[
             listWidget,
             _listItemsNotice(
@@ -6532,6 +6669,7 @@ Widget _buildListItem(
 
   return MarkdownItemRow(
     key: key,
+    mayReceiveFloats: renderContext.mayReceiveFloats,
     children: <Widget>[
       marker,
       gapBox,
@@ -7463,9 +7601,10 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
         borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
         border: themeBorderAll(theme.border, chrome.cardBorderWidth),
       ),
-      child: Column(
+      child: FirstChildBaselineColumn(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
+        mayReceiveFloats: widget.renderContext.mayReceiveFloats,
         children: <Widget>[
           MarkdownInteractiveAction(
             onActivate: _toggle,
@@ -7509,6 +7648,7 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
                   Expanded(
                     child: buildFastOrRichInlineText(
                       context,
+                      mayReceiveFloats: widget.renderContext.mayReceiveFloats,
                       nodes: summaryNodes,
                       baseStyle: theme.bodyTextStyle().copyWith(
                         fontWeight: bodyRunFontWeight,
@@ -7729,7 +7869,7 @@ Widget _buildFigureBlock(
         figureContext,
         crossAxisAlignment: CrossAxisAlignment.center,
       ),
-    ]);
+    ], mayReceiveFloats: figureContext.mayReceiveFloats);
   }
 
   // The parts draw in source order: the children before the caption, the
@@ -7791,6 +7931,7 @@ Widget _buildFigureBlock(
       SizedBox(height: bodyGapHeight),
     buildFastOrRichInlineText(
       context,
+      mayReceiveFloats: figureContext.mayReceiveFloats,
       nodes: captionNodes,
       baseStyle: theme
           .bodyTextStyle(color: theme.muted)
@@ -7815,15 +7956,16 @@ Widget _buildFigureBlock(
     ),
     if (captionDraws && afterDraws) gap,
     if (after.isNotEmpty) column(after),
-  ]);
+  ], mayReceiveFloats: figureContext.mayReceiveFloats);
 }
 
 /// The bordered card a figure draws its [parts] in, top to bottom.
 Widget _buildFigureCard(
   MarkdownChromeMetrics chrome,
   MarkdownThemeData theme,
-  List<Widget> parts,
-) {
+  List<Widget> parts, {
+  required bool mayReceiveFloats,
+}) {
   return MarkdownFlowPadding(
     expandWidth: true,
     padding: _figureCardPadding(chrome),
@@ -7831,9 +7973,10 @@ Widget _buildFigureCard(
       borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
       border: themeBorderAll(theme.border, chrome.cardBorderWidth),
     ),
-    child: Column(
+    child: FirstChildBaselineColumn(
       crossAxisAlignment: CrossAxisAlignment.center,
       mainAxisSize: MainAxisSize.min,
+      mayReceiveFloats: mayReceiveFloats,
       children: parts,
     ),
   );
@@ -7955,9 +8098,10 @@ Widget _buildDefinitionList(
     );
   }
 
-  final Widget listWidget = Column(
+  final Widget listWidget = FirstChildBaselineColumn(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     mainAxisSize: MainAxisSize.min,
+    mayReceiveFloats: effectiveContext.mayReceiveFloats,
     children: <Widget>[
       for (int g = 0; g < groups.length; g++)
         MarkdownFlowPadding(
@@ -8002,12 +8146,14 @@ Widget _buildDefinitionGroup(
 ) {
   final MarkdownThemeData theme = renderContext.theme;
   final MarkdownBlockMetrics bm = theme.blockMetrics;
-  return Column(
+  return FirstChildBaselineColumn(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     mainAxisSize: MainAxisSize.min,
+    mayReceiveFloats: renderContext.mayReceiveFloats,
     children: <Widget>[
       buildFastOrRichInlineText(
         context,
+        mayReceiveFloats: renderContext.mayReceiveFloats,
         nodes: group.term,
         baseStyle: theme.bodyTextStyle().copyWith(
           fontWeight: definitionTermFontWeight,
@@ -8077,9 +8223,10 @@ Widget _buildFootnoteSection(
         ),
     ]);
   }
-  return Column(
+  return FirstChildBaselineColumn(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     mainAxisSize: MainAxisSize.min,
+    mayReceiveFloats: renderContext.mayReceiveFloats,
     children: <Widget>[
       Padding(
         padding:
@@ -8198,6 +8345,8 @@ Widget _buildFootnoteDefinition(
     lowercaseAuthorIds: noteContext.lowercaseAuthorIds,
     softBreakAsHardBreak: noteContext.softBreakAsHardBreak,
     insideBlockLinkTarget: noteContext.enclosingBlockLink != null,
+    flowText: noteContext.mayReceiveFloats,
+    mayReceiveFloats: noteContext.mayReceiveFloats,
   );
 
   final Widget bodyContent;
@@ -8209,6 +8358,7 @@ Widget _buildFootnoteDefinition(
         lastBlock,
         buildFastOrRichInlineText(
           context,
+          mayReceiveFloats: noteContext.mayReceiveFloats,
           nodes: lastBlock.children,
           baseStyle: noteTheme.bodyTextStyle(),
           theme: noteTheme,
@@ -8246,9 +8396,10 @@ Widget _buildFootnoteDefinition(
           showFrontmatter: false,
           fallbackOptions: noteContext.documentOptions,
         ).anyVisible();
-        bodyContent = Column(
+        bodyContent = FirstChildBaselineColumn(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
+          mayReceiveFloats: noteContext.mayReceiveFloats,
           children: <Widget>[
             if (hasVisibleLeading)
               MarkdownFlowPadding(
@@ -8274,9 +8425,10 @@ Widget _buildFootnoteDefinition(
         trailingBackLinks: backLinkRun(leadingSpace: false),
       );
     case FootnoteBackrefPlacement.afterLastBlock:
-      bodyContent = Column(
+      bodyContent = FirstChildBaselineColumn(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
+        mayReceiveFloats: noteContext.mayReceiveFloats,
         children: <Widget>[
           _buildBlockColumn(context, node.children, noteContext),
           bm.footnoteTrailingWrapTopGap == 2.0
@@ -8292,8 +8444,10 @@ Widget _buildFootnoteDefinition(
   return MarkdownAnchorTarget(
     slugs: <String>['fn-${node.label}'],
     controller: renderContext.controller,
-    child: Row(
-      crossAxisAlignment: CrossAxisAlignment.start,
+    // The number is the definition's marker, as an ordered list item's is.
+    child: MarkdownItemRow(
+      mayReceiveFloats: noteContext.mayReceiveFloats,
+      alignsBaselines: false,
       children: <Widget>[
         SizedBox(
           width: bm.footnoteGutterWidth,
@@ -8408,6 +8562,7 @@ Widget _buildHtmlBlockFallback(
     return FirstChildBaselineColumn(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
+      mayReceiveFloats: renderContext.mayReceiveFloats,
       children: <Widget>[
         part,
         for (int i = 0; i < notices.length; i++)
@@ -8446,6 +8601,7 @@ Widget _buildHtmlBlockFallback(
   return FirstChildBaselineColumn(
     crossAxisAlignment: CrossAxisAlignment.stretch,
     mainAxisSize: MainAxisSize.min,
+    mayReceiveFloats: renderContext.mayReceiveFloats,
     children: <Widget>[
       _buildHtmlFragmentBlocks(
         context,

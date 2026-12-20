@@ -74,7 +74,9 @@ import 'float_flow.dart'
         FloatExclusion,
         FloatExclusions,
         MarkdownFlowBox,
-        MarkdownFlowConstraints;
+        MarkdownFlowConstraints,
+        debugFlowBreakAbove,
+        debugReceivesNoCrossingFloats;
 import 'forwarding_canvas.dart' show ForwardingCanvas;
 import 'inline_controls.dart'
     show
@@ -2171,6 +2173,7 @@ final class _SafeRenderParagraph extends RenderParagraph
 
   @override
   void performLayout() {
+    assert(debugReceivesNoCrossingFloats(constraints));
     _codeTabStopsWidth = null;
     _codeTabStopsFinite = false;
     if (!_codeTabStops || !codeTabStopsInsetsLines(text)) {
@@ -2903,6 +2906,7 @@ final class MarkdownFlowText extends StatelessWidget {
     this.locale,
     this.chrome = FastTextChrome.none,
     this.floatGap = 20.0,
+    this.mayReceiveFloats = false,
     this.selectionColor,
     this.focusedControlId,
     this.focusState,
@@ -2935,6 +2939,10 @@ final class MarkdownFlowText extends StatelessWidget {
   /// The gap a float leaves on its text side
   /// (`MarkdownBlockMetrics.floatGap`).
   final double floatGap;
+
+  /// Whether the run was built in a block that may receive floats from the
+  /// blocks before it, so the containers above it carry those floats to it.
+  final bool mayReceiveFloats;
 
   /// The colour of the selection.
   final Color? selectionColor;
@@ -3019,6 +3027,7 @@ final class _MarkdownFlowTextLeaf extends MultiChildRenderObjectWidget
           locale: flow.locale,
           chrome: flow.chrome,
           floatGap: flow.floatGap,
+          mayReceiveFloats: flow.mayReceiveFloats,
           selectionColor: selectionColor,
           focusedControlId: flow.focusedControlId,
           focusState: flow.focusState,
@@ -3044,6 +3053,7 @@ final class _MarkdownFlowTextLeaf extends MultiChildRenderObjectWidget
       ..locale = flow.locale
       ..chrome = flow.chrome
       ..floatGap = flow.floatGap
+      ..mayReceiveFloats = flow.mayReceiveFloats
       ..selectionColor = selectionColor
       ..focusedControlId = flow.focusedControlId
       ..focusState = flow.focusState
@@ -3108,6 +3118,7 @@ final class RenderMarkdownFlowText extends RenderBox
     this._locale,
     this._chrome = FastTextChrome.none,
     this._floatGap = 20.0,
+    this.mayReceiveFloats = false,
     this._selectionColor,
     this._focusedControlId,
     this._focusState,
@@ -3154,6 +3165,12 @@ final class RenderMarkdownFlowText extends RenderBox
 
   @override
   VoidCallback? onDidLayout;
+
+  /// Whether the run was built in a block that may receive floats; in a
+  /// debug build, such a run that receives plain [BoxConstraints] asserts
+  /// that every ancestor up to its row carries floats on
+  /// ([debugFlowBreakAbove]).
+  bool mayReceiveFloats;
 
   /// The registrar the text's fragments register with: the delegate of the
   /// flow text's selection container, or `null` outside a selection.
@@ -3598,6 +3615,19 @@ final class RenderMarkdownFlowText extends RenderBox
   @override
   void performLayout() {
     final BoxConstraints constraints = this.constraints;
+    assert(() {
+      if (mayReceiveFloats && constraints is! MarkdownFlowConstraints) {
+        final RenderBox? breaking = debugFlowBreakAbove(this);
+        if (breaking != null) {
+          throw FlutterError(
+            'A text run built to receive floats received plain constraints: '
+            '${breaking.runtimeType} between it and its row carries no '
+            'floats on.',
+          );
+        }
+      }
+      return true;
+    }());
     final double contentWidth = _contentWidthFor(constraints);
     final BandedTextInput input = _inputFor(
       constraints,
@@ -9964,6 +9994,7 @@ final class RenderMarkdownParagraph extends RenderBox
 
   @override
   void performLayout() {
+    assert(debugReceivesNoCrossingFloats(constraints));
     _layoutFor(constraints.minWidth, constraints.maxWidth);
     size = _sizeFor(constraints, _textPainter);
     _needsLayoutFlag = false;
@@ -12057,6 +12088,10 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
   bool _showScrollbar;
   double? _focusBorderRadius;
   _OverflowWidthPolicy _policy;
+
+  /// Whether the content shrinks to fit up to its max-content width, as a
+  /// table does, instead of taking an unbounded width as a code block does.
+  bool get shrinksToFit => _policy is _ShrinkToFitOverflowPolicy;
 
   static int _activeOverflowingBoxCount = 0;
 

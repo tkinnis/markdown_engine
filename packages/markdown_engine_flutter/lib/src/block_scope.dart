@@ -702,6 +702,7 @@ final class CachedBlockEntry {
     required this.hasBlockScope,
     this.hasSelectionContainer = false,
     this.builtSelectionEpoch = 0,
+    this.mayReceiveFloats = false,
   });
 
   /// Latest [MarkdownBlockNode] matched to this entry.
@@ -730,6 +731,10 @@ final class CachedBlockEntry {
 
   /// Selection reorder epoch baked into [top].
   int builtSelectionEpoch;
+
+  /// Whether [inner] was built to receive floats, which a build of the
+  /// block with the other answer does not reuse.
+  final bool mayReceiveFloats;
 }
 
 /// Tracks retired top-level [RootBlockSpanHandle]s until a post-frame

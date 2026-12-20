@@ -10,6 +10,8 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/scheduler.dart' show SchedulerBinding;
 import 'package:flutter/widgets.dart';
 import 'package:markdown_engine/markdown_engine.dart';
+// ignore: implementation_imports
+import 'package:markdown_engine/src/float_hosts.dart' show floatCountOf;
 
 import 'block_anchor_registry.dart';
 import 'block_decorations.dart';
@@ -20,6 +22,7 @@ import 'block_selection.dart';
 import 'controller.dart';
 import 'delegates.dart';
 import 'fast_text.dart';
+import 'float_flow.dart' show rowMayReceiveFloats;
 import 'omission_notice.dart';
 import 'render_options.dart';
 import 'row_repaint.dart';
@@ -2998,6 +3001,18 @@ final class _NonScrollingPayloadHostState
       showFrontmatter: p.showFrontmatter,
       fallbackOptions: p.document.options,
     );
+    // The rows that host floats; each row is one visible block.
+    final List<int> floatHostRows = !p.document.options.resolveHtml
+        ? const <int>[]
+        : <int>[
+            for (int i = 0; i < visibleBlocks.length; i++)
+              if (floatCountOf(
+                    visibleBlocks[i],
+                    fallbackOptions: p.document.options,
+                  ) >
+                  0)
+                i,
+          ];
 
     final MarkdownBlockAnchorRegistry? anchors = _anchorRegistry;
     final bool decorateRows = anchors != null && anchors.decorations != null;
@@ -3009,6 +3024,10 @@ final class _NonScrollingPayloadHostState
     ) {
       final MarkdownBlockNode block = visibleBlocks[index];
       final String blockId = block.blockId;
+      final bool receivesFloats = rowMayReceiveFloats(floatHostRows, index);
+      final MarkdownBlockRenderContext rowContext = receivesFloats
+          ? renderContext.copyWith(mayReceiveFloats: true)
+          : renderContext;
       final double bottomSpacing = topLevelBlockBottomSpacing(
         visibleBlocks,
         index,
@@ -3074,6 +3093,7 @@ final class _NonScrollingPayloadHostState
       final bool canReuseCached =
           sameContent &&
           entry.hasBlockScope == (spanHandle != null) &&
+          entry.mayReceiveFloats == receivesFloats &&
           (latePositions ||
               identical(entry.node, block) ||
               !entry.usesConsumerNodeBuilder);
@@ -3091,8 +3111,8 @@ final class _NonScrollingPayloadHostState
           return entry.top!;
         }
         final MarkdownBlockRenderContext blockRenderContext = spanHandle != null
-            ? renderContext.withSpanRoot(spanHandle)
-            : renderContext;
+            ? rowContext.withSpanRoot(spanHandle)
+            : rowContext;
         final Widget rebuiltTop = buildTopLevelMarkdownBlockWidget(
           key: ValueKey<String>(blockId),
           node: block,
@@ -3114,8 +3134,8 @@ final class _NonScrollingPayloadHostState
 
       final MarkdownBlockRenderContext selectionContext =
           selectionDelegate != null
-          ? selectionDelegate.deriveRenderContext(renderContext)
-          : renderContext;
+          ? selectionDelegate.deriveRenderContext(rowContext)
+          : rowContext;
       final MarkdownBlockRenderContext blockRenderContext = spanHandle != null
           ? selectionContext.withSpanRoot(spanHandle)
           : selectionContext;
@@ -3153,6 +3173,7 @@ final class _NonScrollingPayloadHostState
         hasBlockScope: spanHandle != null,
         hasSelectionContainer: needsSelectionContainer,
         builtSelectionEpoch: selectionEpoch,
+        mayReceiveFloats: receivesFloats,
       );
       _rowBottomSpacings.record(blockId, bottomSpacing, blockSpacing);
       return top;
@@ -3174,9 +3195,10 @@ final class _NonScrollingPayloadHostState
       }
     }
 
-    return Column(
+    return FirstChildBaselineColumn(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
+      floatHostRows: floatHostRows,
       children: children,
     );
   }

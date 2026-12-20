@@ -667,8 +667,9 @@ void main() {
         'Before.\n\n<p>${_img('right', 100, 40)}</p>\n\nAfter.\n',
       );
       expect(find.byType(Image), findsOneWidget);
-      final RenderMarkdownFlowText box = _flowTexts(tester).single;
-      expect(box.leafText, '￼');
+      // The paragraph after the float lies beside it, as a flow text too.
+      final RenderMarkdownFlowText box = _flowTexts(tester)
+          .singleWhere((RenderMarkdownFlowText box) => box.leafText == '￼');
       expect(box.size.height, 0);
       expect(box.textLayout.lineMetrics, isEmpty);
       expect(
@@ -1366,8 +1367,8 @@ void main() {
     // Mutation: bind the selection delegate to its paragraph through a
     // GlobalKey.
     testWidgets(
-      'a page of 50 flow-text and 50 rich paragraphs mounts no GlobalKey '
-      'for their selection',
+      'a page of 50 paragraphs holding a float and 50 beside them, each a '
+      'flow text, mounts no GlobalKey for their selection',
       (WidgetTester tester) async {
         Future<int> globalKeysFor(int count) async {
           final String source = <String>[
@@ -1395,11 +1396,10 @@ void main() {
             ),
           );
           await tester.pump();
-          expect(_flowTexts(tester), hasLength(count));
-          expect(
-            find.byType(MarkdownRichText),
-            findsAtLeastNWidgets(2 * count),
-          );
+          // Each paragraph after a float lies within its reach, so it is a
+          // flow text too; each keycap's label is a rich paragraph.
+          expect(_flowTexts(tester), hasLength(2 * count));
+          expect(find.byType(MarkdownRichText), findsAtLeastNWidgets(count));
           return WidgetsBinding.instance.buildOwner!.globalKeyCount;
         }
 

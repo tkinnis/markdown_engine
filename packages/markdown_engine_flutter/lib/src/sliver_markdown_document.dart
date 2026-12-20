@@ -23,6 +23,12 @@ import 'controller.dart';
 import 'delegates.dart';
 import 'fast_text.dart';
 import 'find_text.dart' show findDrawingOf;
+import 'float_flow.dart'
+    show
+        MarkdownFlowConstraints,
+        floatBottomOf,
+        rowMayReceiveFloats,
+        topLevelRowConstraints;
 import 'render_options.dart';
 import 'row_repaint.dart';
 import 'theme.dart';
@@ -1131,9 +1137,15 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
 
   /// What a split row's built widget reads beyond its blocks and [plan]:
   /// where the row sits in each ancestor, the blocks beside it, whose
-  /// heading-group facts its children read, and the notices of the
-  /// ancestors it closes.
-  List<Object?> _rowFactsOf(MarkdownRowDescriptor row, MarkdownRowPlan plan) {
+  /// heading-group facts its children read, the notices of the ancestors it
+  /// closes, and whether it was built to receive floats ([mayReceiveFloats],
+  /// which turns as a row that hosts a float comes within reach or leaves
+  /// it).
+  List<Object?> _rowFactsOf(
+    MarkdownRowDescriptor row,
+    MarkdownRowPlan plan, {
+    required bool mayReceiveFloats,
+  }) {
     final List<MarkdownBlockNode> path = row.path;
     if (path.length == 2 && plan.listPlan != null) {
       // An item of a top-level list reads its index for its ordered marker.
@@ -1144,6 +1156,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       return <Object?>[
         if (plan.listPlan!.ordered) row.listItemIndex,
         ...row.trailingNotices,
+        mayReceiveFloats,
       ];
     }
     final List<MarkdownBlockNode>? siblings = rowChildrenOf(
@@ -1158,6 +1171,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       row.openedAncestors,
       row.closedAncestors,
       ...row.trailingNotices,
+      mayReceiveFloats,
       if (siblings != null && first > 0) siblings[first - 1].contentIdentity,
       if (siblings != null && last + 1 < siblings.length)
         siblings[last + 1].contentIdentity,
@@ -1187,6 +1201,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     required bool anyConsumerBuilder,
     required bool baseNeedsScope,
     required VisibleBlocks visible,
+    required List<int> floatHostRows,
   }) {
     final Map<String, _ItemCacheEntry> cache = _cachedItemNodes ??=
         <String, _ItemCacheEntry>{};
@@ -1211,12 +1226,20 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       final RootBlockSpanHandle? spanHandle = needsBlockScope
           ? _spanHandleFor(topId, topBlock, blockIndex)
           : null;
+      final bool receivesFloats = rowMayReceiveFloats(floatHostRows, row);
       final MarkdownRowPlan plan = _rowPlanFor(
         itemContext,
         descriptor,
         renderContext,
       );
-      final List<Object?> facts = _rowFactsOf(descriptor, plan);
+      final List<Object?> facts = _rowFactsOf(
+        descriptor,
+        plan,
+        mayReceiveFloats: receivesFloats,
+      );
+      final MarkdownBlockRenderContext rowContext = receivesFloats
+          ? renderContext.copyWith(mayReceiveFloats: true)
+          : renderContext;
       final double bottomSpacing = _splitRowBottomSpacing(
         row: descriptor,
         plan: plan,
@@ -1271,8 +1294,8 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
 
       final MarkdownBlockRenderContext selectionContext =
           selectionDelegate != null
-          ? selectionDelegate.deriveRenderContext(renderContext)
-          : renderContext;
+          ? selectionDelegate.deriveRenderContext(rowContext)
+          : rowContext;
       final MarkdownBlockRenderContext itemRenderContext = spanHandle != null
           ? selectionContext.withSpanRoot(spanHandle)
           : selectionContext;
@@ -1546,10 +1569,31 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     final bool anyConsumerBuilder = hasConsumerNodeBuilders(widget.delegates);
     final bool baseNeedsScope = latePositions || anyConsumerBuilder;
     final VisibleBlocks visible = _resolvedVisibleBlocks();
+    // The rows that host floats, in row space; none while a stream is live,
+    // whose rows are the stream's slots.
+    final List<int> floatHostRows =
+        streamLive || !widget.document.options.resolveHtml
+        ? const <int>[]
+        : (rows ??
+                  rowTableOf(
+                    blocks,
+                    fallbackOptions: widget.document.options,
+                    virtualizeContainerItems: _virtualizesRows,
+                  ))
+              .floatHostRows;
 
     Widget? buildBlock(BuildContext itemContext, int index) {
       final MarkdownBlockNode block = blocks[index];
       final String blockId = block.blockId;
+      final bool receivesFloats =
+          floatHostRows.isNotEmpty &&
+          rowMayReceiveFloats(
+            floatHostRows,
+            rows == null ? index : rows.rowOfVisibleIndex(index),
+          );
+      final MarkdownBlockRenderContext rowContext = receivesFloats
+          ? renderContext.copyWith(mayReceiveFloats: true)
+          : renderContext;
       final double bottomSpacing = topLevelBlockBottomSpacing(
         blocks,
         index,
@@ -1652,7 +1696,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
             builtFrom: entry.node,
             node: block,
             sameContext: entry.hasBlockScope == (spanHandle != null),
-            sameFacts: true,
+            sameFacts: entry.mayReceiveFloats == receivesFloats,
             readsSpanWhileBuilding: entry.usesConsumerNodeBuilder,
           );
 
@@ -1670,8 +1714,8 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
           return entry.top!;
         }
         final MarkdownBlockRenderContext blockRenderContext = spanHandle != null
-            ? renderContext.withSpanRoot(spanHandle)
-            : renderContext;
+            ? rowContext.withSpanRoot(spanHandle)
+            : rowContext;
         final Widget rebuiltTop = buildTopLevelMarkdownBlockWidget(
           key: ValueKey<String>(blockId),
           node: block,
@@ -1693,8 +1737,8 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
 
       final MarkdownBlockRenderContext selectionContext =
           selectionDelegate != null
-          ? selectionDelegate.deriveRenderContext(renderContext)
-          : renderContext;
+          ? selectionDelegate.deriveRenderContext(rowContext)
+          : rowContext;
       final MarkdownBlockRenderContext blockRenderContext = spanHandle != null
           ? selectionContext.withSpanRoot(spanHandle)
           : selectionContext;
@@ -1732,6 +1776,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
         hasBlockScope: spanHandle != null,
         hasSelectionContainer: needsSelectionContainer,
         builtSelectionEpoch: selectionEpoch,
+        mayReceiveFloats: receivesFloats,
       );
       _rowBottomSpacings.record(blockId, bottomSpacing, blockSpacing);
       return top;
@@ -1752,6 +1797,13 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       final List<MarkdownBlockNode> members = row.blocks;
       final int first = row.visibleIndex;
       final String rowId = members.first.blockId;
+      final bool receivesFloats =
+          floatHostRows.isNotEmpty &&
+          rows != null &&
+          rowMayReceiveFloats(floatHostRows, rows.rowOfVisibleIndex(first));
+      final MarkdownBlockRenderContext runContext = receivesFloats
+          ? renderContext.copyWith(mayReceiveFloats: true)
+          : renderContext;
       final List<double> spacings = <double>[];
       final List<_RunMemberFacts> memberFacts = <_RunMemberFacts>[];
       final List<MarkdownBlockSelectionContainerDelegate?> delegates =
@@ -1802,7 +1854,11 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
           decorations: runDecorations,
         ));
       }
-      final List<Object?> facts = <Object?>[...spacings, ...memberFacts];
+      final List<Object?> facts = <Object?>[
+        ...spacings,
+        ...memberFacts,
+        receivesFloats,
+      ];
       final Map<String, _RunCacheEntry> cache = _cachedRunRows ??=
           <String, _RunCacheEntry>{};
       final _RunCacheEntry? entry = cache[rowId];
@@ -1862,7 +1918,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       Widget buildInner() => buildMarkdownLinkRunRow(
         itemContext,
         members,
-        renderContext,
+        runContext,
         gapAfter: (int i) => spacings[i],
         buildMember: member,
         memberFacts: (int i) => memberFacts[i],
@@ -1896,6 +1952,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
             anyConsumerBuilder: anyConsumerBuilder,
             baseNeedsScope: baseNeedsScope,
             visible: visible,
+            floatHostRows: floatHostRows,
           );
     final MarkdownBlockAnchorRegistry? anchors = _anchorRegistry;
     final NullableIndexedWidgetBuilder decoratedRow =
@@ -1952,6 +2009,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     final Widget listSliver = _MarkdownSliverList(
       extentCache: _extentCache,
       cacheGeneration: _extentCache.generation,
+      floatHostRows: floatHostRows,
       onScrollExtentIncreased:
           _standaloneStreamEndFollower?.scheduleFollowFromLayout,
       delegate: delegate,
@@ -2401,12 +2459,16 @@ final class _MarkdownSliverList extends SliverList {
     required super.delegate,
     required this.extentCache,
     required this.cacheGeneration,
+    required this.floatHostRows,
     this.onScrollExtentIncreased,
   });
 
   final _MarkdownSliverExtentCache extentCache;
   final int cacheGeneration;
   final VoidCallback? onScrollExtentIncreased;
+
+  /// The ascending rows that host floats.
+  final List<int> floatHostRows;
 
   @override
   SliverMultiBoxAdaptorElement createElement() =>
@@ -2419,7 +2481,7 @@ final class _MarkdownSliverList extends SliverList {
       cacheGeneration,
       onScrollExtentIncreased,
       childManager: context as SliverMultiBoxAdaptorElement,
-    );
+    )..floatHostRows = floatHostRows;
   }
 
   @override
@@ -2427,11 +2489,13 @@ final class _MarkdownSliverList extends SliverList {
     BuildContext context,
     _RenderMarkdownSliverList renderObject,
   ) {
-    renderObject.updateExtentCache(
-      extentCache,
-      cacheGeneration,
-      onScrollExtentIncreased: onScrollExtentIncreased,
-    );
+    renderObject
+      ..updateExtentCache(
+        extentCache,
+        cacheGeneration,
+        onScrollExtentIncreased: onScrollExtentIncreased,
+      )
+      ..floatHostRows = floatHostRows;
   }
 
   @override
@@ -2513,6 +2577,36 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
   /// Run after every layout that reports an extent, set only while a
   /// [MarkdownController] tracks the visible blocks.
   VoidCallback? onLayoutSettled;
+
+  /// The ascending rows that host floats: a row laid out forward after the
+  /// row before it receives the floats that row hands on
+  /// ([topLevelRowConstraints]), and the document's last row extends to its
+  /// lowest float.
+  List<int> get floatHostRows => _floatHostRows;
+  List<int> _floatHostRows = const <int>[];
+  set floatHostRows(List<int> value) {
+    if (listEquals(value, _floatHostRows)) {
+      return;
+    }
+    _floatHostRows = value;
+    markNeedsLayout();
+  }
+
+  /// The constraints of row [index], laid out forward after [previous], or
+  /// laid out with no row before it in this layout when [previous] is
+  /// `null`: [plain] for every row while no row hosts a float.
+  BoxConstraints _rowConstraints(
+    BoxConstraints plain,
+    int index,
+    RenderBox? previous,
+  ) => _floatHostRows.isEmpty
+      ? plain
+      : topLevelRowConstraints(
+          plain,
+          hostRows: _floatHostRows,
+          row: index,
+          previous: previous,
+        );
   double _lastReportedScrollExtent = 0.0;
   int _consecutiveCorrectionCycles = 0;
 
@@ -2684,7 +2778,7 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
       earliestScrollOffset = childScrollOffset(earliestUsefulChild)!
     ) {
       earliestUsefulChild = insertAndLayoutLeadingChild(
-        childConstraints,
+        _rowConstraints(childConstraints, indexOf(firstChild!) - 1, null),
         parentUsesSize: true,
       );
       if (earliestUsefulChild == null) {
@@ -2693,7 +2787,10 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
         childParentData.layoutOffset = 0.0;
 
         if (scrollOffset == 0.0) {
-          firstChild!.layout(childConstraints, parentUsesSize: true);
+          firstChild!.layout(
+            _rowConstraints(childConstraints, indexOf(firstChild!), null),
+            parentUsesSize: true,
+          );
           earliestUsefulChild = firstChild;
           leadingChildWithLayout = earliestUsefulChild;
           trailingChildWithLayout ??= earliestUsefulChild;
@@ -2751,7 +2848,7 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
       while (indexOf(firstChild!) > 0) {
         final double earliestScrollOffset = childScrollOffset(firstChild!)!;
         final RenderBox? leading = insertAndLayoutLeadingChild(
-          childConstraints,
+          _rowConstraints(childConstraints, indexOf(firstChild!) - 1, null),
           parentUsesSize: true,
         );
         if (leading == null) {
@@ -2790,7 +2887,10 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
     assert(childScrollOffset(earliestUsefulChild!)! <= scrollOffset);
 
     if (leadingChildWithLayout == null) {
-      earliestUsefulChild!.layout(childConstraints, parentUsesSize: true);
+      earliestUsefulChild!.layout(
+        _rowConstraints(childConstraints, indexOf(earliestUsefulChild), null),
+        parentUsesSize: true,
+      );
       leadingChildWithLayout = earliestUsefulChild;
       trailingChildWithLayout = earliestUsefulChild;
     }
@@ -2805,15 +2905,23 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
       if (child == trailingChildWithLayout) {
         inLayoutRange = false;
       }
+      final RenderBox previous = child!;
       child = childAfter(child!);
       if (child == null) {
         inLayoutRange = false;
       }
       index += 1;
       if (!inLayoutRange) {
+        // Row r + 1, laid out forward after row r, receives the floats row r
+        // hands on.
+        final BoxConstraints rowConstraints = _rowConstraints(
+          childConstraints,
+          index,
+          previous,
+        );
         if (child == null || indexOf(child!) != index) {
           child = insertAndLayoutChild(
-            childConstraints,
+            rowConstraints,
             after: trailingChildWithLayout,
             parentUsesSize: true,
           );
@@ -2821,7 +2929,7 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
             return false;
           }
         } else {
-          child!.layout(childConstraints, parentUsesSize: true);
+          child!.layout(rowConstraints, parentUsesSize: true);
         }
         trailingChildWithLayout = child;
       }
@@ -2855,6 +2963,28 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
       if (!advance()) {
         reachedEnd = true;
         break;
+      }
+    }
+    if (reachedEnd && _floatHostRows.isNotEmpty) {
+      // The document holds its floats: its last row extends to the lowest
+      // float bottom.
+      final RenderBox last = lastChild!;
+      final double bottom = floatBottomOf(last);
+      if (bottom > paintExtentOf(last) + precisionErrorTolerance) {
+        final BoxConstraints rowConstraints = last.constraints;
+        final BoxConstraints taller = rowConstraints.copyWith(
+          minHeight: math.min(bottom, rowConstraints.maxHeight),
+        );
+        last.layout(
+          rowConstraints is MarkdownFlowConstraints
+              ? MarkdownFlowConstraints.from(
+                  taller,
+                  exclusions: rowConstraints.exclusions,
+                )
+              : taller,
+          parentUsesSize: true,
+        );
+        endScrollOffset = childScrollOffset(last)! + paintExtentOf(last);
       }
     }
 
