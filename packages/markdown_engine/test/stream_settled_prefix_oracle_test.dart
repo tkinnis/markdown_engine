@@ -4,6 +4,7 @@ import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/streaming.dart';
 import 'package:test/test.dart';
 
+import 'support/chunks.dart';
 import 'support/streamed_table_oracle.dart';
 
 enum _CallKind {
@@ -14,6 +15,25 @@ enum _CallKind {
   repeatedFinish,
   reset,
 }
+
+/// Chunkings the randomized oracle streams after its seeded documents, each
+/// under its options with plain appends, for paths a seeded split reaches
+/// only by chance.
+final List<({MarkdownOptions options, List<String> chunks})> _pinnedChunkings =
+    <({MarkdownOptions options, List<String> chunks})>[
+      // The definition completes the reference of the settled paragraph,
+      // whose run is written in place, then changes its destination: each
+      // append announces the block written in place through the discard pair.
+      (
+        options: const MarkdownOptions(),
+        chunks: <String>[
+          'Para [ref] x\n\n## T\n\n',
+          '[ref]',
+          ': ht',
+          'tp://e.com\n\n',
+        ],
+      ),
+    ];
 
 bool _sameBlockAst(
   MarkdownBlockNode a,
@@ -379,91 +399,6 @@ String _generateCliffDocument(Random rng) {
   return doc;
 }
 
-bool _looksLikeTableDelimiterLineStart(String text, int lineStart) {
-  int i = lineStart;
-  final int len = text.length;
-  while (i < len) {
-    final int cu = text.codeUnitAt(i);
-    if (cu == 0x20 || cu == 0x09 || cu == 0x3E) {
-      i++;
-    } else {
-      break;
-    }
-  }
-  if (i >= len) {
-    return false;
-  }
-  final int first = text.codeUnitAt(i);
-  if (first != 0x7C && first != 0x2D && first != 0x3A) {
-    return false;
-  }
-  int lineEnd = i;
-  bool sawDash = false;
-  while (lineEnd < len) {
-    final int cu = text.codeUnitAt(lineEnd);
-    if (cu == 0x0A || cu == 0x0D) {
-      break;
-    }
-    if (cu == 0x2D) {
-      sawDash = true;
-    }
-    lineEnd++;
-  }
-  return sawDash;
-}
-
-List<String> _splitRandomChunks(String text, Random rng, int splitIndex) {
-  if (text.isEmpty) {
-    return const <String>[];
-  }
-  final List<String> out = <String>[];
-  int cursor = 0;
-  while (cursor < text.length) {
-    final int maxStep = splitIndex == 0 ? 4 : (splitIndex == 1 ? 16 : 64);
-    final int step = 1 + rng.nextInt(maxStep);
-    int next = cursor + step < text.length ? cursor + step : text.length;
-    if (splitIndex >= 1 && rng.nextBool()) {
-      if (_looksLikeTableDelimiterLineStart(text, cursor)) {
-        // Sometimes end the chunk on the unterminated delimiter row before its
-        // line ending or trailing suffix so confirmation/reversion arrives in
-        // the next chunk.
-        int eol = cursor;
-        while (eol < next) {
-          final int cu = text.codeUnitAt(eol);
-          if (cu == 0x0A || cu == 0x0D) {
-            break;
-          }
-          eol++;
-        }
-        if (eol > cursor && eol < next) {
-          int cut = eol;
-          if (cut >= cursor + 2 &&
-              text.codeUnitAt(cut - 1) == 0x78 &&
-              text.codeUnitAt(cut - 2) == 0x20) {
-            cut -= 2;
-          }
-          if (cut > cursor) {
-            next = cut;
-          }
-        }
-      } else {
-        // Cut immediately before a table delimiter row so the delimiter row
-        // arrives in a later chunk.
-        for (int p = cursor; p + 1 < next; p++) {
-          if (text.codeUnitAt(p) == 0x0A &&
-              _looksLikeTableDelimiterLineStart(text, p + 1)) {
-            next = p + 1;
-            break;
-          }
-        }
-      }
-    }
-    out.add(text.substring(cursor, next));
-    cursor = next;
-  }
-  return out;
-}
-
 /// The two GitHub presets, under which every parse reads raw HTML and the
 /// Markdown around it as one HTML5 document.
 final List<(String, MarkdownEngine)> _githubEngines =
@@ -655,20 +590,34 @@ void main() {
       final Random rng = Random(20261202);
       final StreamOracleTally tally = StreamOracleTally();
 
-      for (int docIdx = 0; docIdx < 1500; docIdx++) {
+      const int seededDocuments = 1500;
+      for (
+        int docIdx = 0;
+        docIdx < seededDocuments + _pinnedChunkings.length;
+        docIdx++
+      ) {
+        // The pinned chunkings run after the seeded documents, so the seeded
+        // draws are the same with or without them.
+        final ({MarkdownOptions options, List<String> chunks})? pinned =
+            docIdx < seededDocuments
+            ? null
+            : _pinnedChunkings[docIdx - seededDocuments];
         final MarkdownOptions options =
-            optionsPool[docIdx % optionsPool.length];
+            pinned?.options ?? optionsPool[docIdx % optionsPool.length];
         final MarkdownEngine engine = MarkdownEngine(defaultOptions: options);
         final HtmlRenderer htmlRenderer = HtmlRenderer(options: options);
-        final String baseDoc = (docIdx % 5 == 0)
+        final String baseDoc = pinned != null
+            ? pinned.chunks.join()
+            : (docIdx % 5 == 0)
             ? randomOracleDocument(rng)
             : _generateCliffDocument(rng);
         if (baseDoc.isEmpty) {
           continue;
         }
 
-        for (int split = 0; split < 3; split++) {
-          final List<String> chunks = _splitRandomChunks(baseDoc, rng, split);
+        for (int split = 0; split < (pinned == null ? 3 : 1); split++) {
+          final List<String> chunks =
+              pinned?.chunks ?? splitRandomChunks(baseDoc, rng, split);
           final StreamingMarkdownController c = StreamingMarkdownController(
             engine: engine,
           );
@@ -676,7 +625,12 @@ void main() {
           _CallKind activeCall = _CallKind.append;
           int restartsBeforeCall = 0;
           int definitionDiscardsBeforeCall = 0;
+          int replacedRunsBeforeCall = 0;
           int prevPrefix = 0;
+          // The kind and block id at each settled index when a discard pair
+          // announced only settled runs a definition wrote in place: the
+          // pair's second notification holds the same kinds and ids.
+          List<(Type, String)>? keptInPlace;
           bool hadSettledInEpoch = false;
           // The first node seen at each settled index, and the first item
           // seen at each frozen position, in the current epoch. Every frame
@@ -708,7 +662,13 @@ void main() {
             final bool closedOnLastLine = debugStreamingEndsOnFrontmatterCloser(
               c,
             );
-            final bool allowedDiscardCause =
+            // A definition changed what a settled run read and the run was
+            // written in place, its blocks keeping their kinds, spans and
+            // block ids: the replacement is announced through the discard
+            // pair.
+            final bool writtenInPlace =
+                debugStreamingReplacedRuns > replacedRunsBeforeCall;
+            final bool discardsBlocks =
                 activeCall == _CallKind.reset ||
                 activeCall == _CallKind.replaceText ||
                 activeCall == _CallKind.postFinishAppend ||
@@ -716,6 +676,7 @@ void main() {
                 enteredDefs ||
                 restarted ||
                 closedOnLastLine;
+            final bool allowedDiscardCause = discardsBlocks || writtenInPlace;
 
             final bool isDiscardSignal = prefix == 0 && prevPrefix > 0;
             final int frozenCount =
@@ -730,10 +691,35 @@ void main() {
                 reason:
                     'unexpected settled discard on doc=$docIdx split=$split call=$activeCall',
               );
+              if (!discardsBlocks) {
+                keptInPlace = <(Type, String)>[
+                  for (final MarkdownBlockNode block in epochSettled)
+                    (block.runtimeType, block.blockId),
+                ];
+              }
               epochSettled.clear();
               epochFrozen.clear();
               epochFrozenIdx = -1;
               hadSettledInEpoch = false;
+            }
+
+            final List<(Type, String)>? kept = keptInPlace;
+            if (!isDiscardSignal && kept != null) {
+              keptInPlace = null;
+              expect(
+                prefix,
+                greaterThanOrEqualTo(kept.length),
+                reason:
+                    'a settled run written in place shrank the settled prefix on doc=$docIdx split=$split',
+              );
+              for (int k = 0; k < kept.length; k++) {
+                expect(
+                  (docBlocks[k].runtimeType, docBlocks[k].blockId),
+                  kept[k],
+                  reason:
+                      'a settled block written in place changed its kind or block id at k=$k doc=$docIdx split=$split',
+                );
+              }
             }
 
             // Frozen items vanished while their list is still the first active
@@ -846,11 +832,12 @@ void main() {
             activeCall = kind;
             restartsBeforeCall = debugStreamingRestarts;
             definitionDiscardsBeforeCall = debugStreamingDefinitionDiscards;
+            replacedRunsBeforeCall = debugStreamingReplacedRuns;
             fn();
           }
 
           debugResetStreamingCounters();
-          final int lifecycle = (docIdx + split) % 8;
+          final int lifecycle = pinned != null ? 0 : (docIdx + split) % 8;
           if (lifecycle == 1 && chunks.length >= 3) {
             final int cut = chunks.length >> 1;
             for (int i = 0; i < cut; i++) {

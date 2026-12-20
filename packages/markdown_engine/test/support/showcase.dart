@@ -330,12 +330,13 @@ final List<ShowcaseCombination> showcaseCombinations = <ShowcaseCombination>[
   ),
   ShowcaseCombination(
     'a summary holding <b>',
-    // A summary's inline tags stay raw tag pairs among its inlines.
+    // Under resolveHtml a summary's `<b>` element is a strong node among the
+    // summary's inlines, whose source is its text between `<b>` and `</b>`.
     (List<Object> a, Object n) =>
-        n is RawHtmlInlineNode &&
-        n.html == '<b>' &&
+        n is StrongNode &&
         a.isNotEmpty &&
-        a.last is DetailsBlockNode,
+        a.last is DetailsBlockNode &&
+        n.span.endOffset - n.span.startOffset == n.toPlainText().length + 7,
   ),
   ShowcaseCombination(
     'an <a name> anchor',

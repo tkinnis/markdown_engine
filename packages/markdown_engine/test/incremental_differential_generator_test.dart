@@ -13,6 +13,7 @@ import 'package:test/test.dart';
 
 import 'support/outline_oracle.dart';
 import 'support/repo_root.dart';
+import 'support/showcase.dart';
 
 /// Deterministic Park-Miller (`MINSTD`, `a = 48271, m = 2^31 - 1`) PRNG so
 /// every seed produces identical edit sequences across all Dart runtimes.
@@ -538,6 +539,21 @@ String _pickInitialDocument(_ParkMillerRng rng, _CorpusPools pools) {
   final String c = pools.specDocs[rng.nextInt(pools.specDocs.length)];
   return '$a\n\n$b\n\n$c';
 }
+
+/// The name of the preset whose seeds start from a showcase document.
+const String _showcasePresetName = 'showcase';
+
+/// A seed's initial document under the preset named [presetName]: one of
+/// [showcaseSources] under the showcase preset, [_pickInitialDocument]'s
+/// corpus pick under every other.
+String _pickPresetDocument(
+  String presetName,
+  _ParkMillerRng rng,
+  _CorpusPools pools,
+  List<String> showcaseSources,
+) => presetName == _showcasePresetName
+    ? showcaseSources[rng.nextInt(showcaseSources.length)]
+    : _pickInitialDocument(rng, pools);
 
 /// Small documents whose expanded reference bytes, inline tokens, and block
 /// counts sit near the tight budgets in [_budgetPresets], so seeded edits
@@ -1530,6 +1546,12 @@ void main() {
         // (stopping at the first shifted old boundary without requiring an idle
         // parser state in the new parse) or drop sub-parse heading/definition
         // propagation — collects every failing (seed, step, getter) line and fails.
+        // The showcase preset reaches ground the others do not:
+        // `rebindMatchedBlock`'s `FigureBlockNode` branch keeping the previous
+        // figure's content identity while taking the next figure's children
+        // with their fresh ids fails under it alone, on repeated block ids.
+        // Keeping that identity with the rebound children passes, as no
+        // generated edit changes a figure's children.
         final String? extraSeedsRaw =
             Platform.environment['MARKDOWN_DIFF_SEEDS'];
         final int extraSeedCount = extraSeedsRaw == null
@@ -1540,18 +1562,28 @@ void main() {
           for (int s = 1000; s < 1000 + extraSeedCount; s++) s,
         ];
 
-        const List<(String, MarkdownOptions)>
-        presets = <(String, MarkdownOptions)>[
-          ('default', MarkdownOptions()),
-          ('gfm', MarkdownOptions.gfm()),
-          (
-            'github-slugs-normalized-footnotes',
-            MarkdownOptions(
-              headingSlugStyle: MarkdownSlugStyle.github,
-              footnoteLabelMatching: MarkdownFootnoteLabelMatching.normalized,
-            ),
-          ),
-          ('mathBoth', MarkdownOptions(mathSyntax: MarkdownMathSyntax.both)),
+        final List<(String, MarkdownOptions)> presets =
+            <(String, MarkdownOptions)>[
+              ('default', const MarkdownOptions()),
+              ('gfm', const MarkdownOptions.gfm()),
+              (
+                'github-slugs-normalized-footnotes',
+                const MarkdownOptions(
+                  headingSlugStyle: MarkdownSlugStyle.github,
+                  footnoteLabelMatching:
+                      MarkdownFootnoteLabelMatching.normalized,
+                ),
+              ),
+              (
+                'mathBoth',
+                const MarkdownOptions(mathSyntax: MarkdownMathSyntax.both),
+              ),
+              (_showcasePresetName, showcaseOptions),
+            ];
+        final List<String> showcaseSources = <String>[
+          for (final (path: _, :MarkdownDocument document)
+              in showcaseDocuments())
+            document.source,
         ];
 
         final List<String> failures = <String>[];
@@ -1564,7 +1596,12 @@ void main() {
 
           for (final int seed in seeds) {
             final _ParkMillerRng rng = _ParkMillerRng(seed);
-            String source = _pickInitialDocument(rng, pools);
+            String source = _pickPresetDocument(
+              presetName,
+              rng,
+              pools,
+              showcaseSources,
+            );
             if (source.length > options.maxInputLength ~/ 2) {
               source = source.substring(
                 0,

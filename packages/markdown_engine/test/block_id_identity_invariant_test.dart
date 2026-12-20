@@ -9,9 +9,12 @@ import 'dart:io';
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:test/test.dart';
 
+import 'support/showcase.dart';
+
 /// Every `corpus/github` input, the extension fixtures and the deep nesting
 /// fixture, named rather than globbed so a fixture added elsewhere does not
-/// join this test.
+/// join this test. The showcase documents join by listing, because the
+/// showcase is the document that holds every construct.
 const List<String> _githubFixtures = <String>[
   'abbreviations-literal',
   'alert-lowercase-marker',
@@ -121,19 +124,43 @@ const List<String> _extensionFixtures = <String>[
   'math',
 ];
 
-List<(String, String)> _fixtures() => <(String, String)>[
-  for (final String name in _githubFixtures)
-    (name, File('../../corpus/github/inputs/$name.md').readAsStringSync()),
-  for (final String name in _extensionFixtures)
-    (
-      'extensions/$name',
-      File('../../corpus/extensions/$name.md').readAsStringSync(),
-    ),
-  (
-    'security/deep_nesting',
-    File('../../corpus/security/deep_nesting.md').readAsStringSync(),
-  ),
+/// The options every corpus fixture runs under, one case each.
+const List<MarkdownOptions> _corpusOptions = <MarkdownOptions>[
+  MarkdownOptions(),
+  MarkdownOptions(resolveHtml: true),
 ];
+
+/// Every case: a label, its source and the options it runs under. A corpus
+/// fixture runs under [_corpusOptions]; a showcase document runs under
+/// [showcaseOptions] and under the same options with `resolveHtml` off, since
+/// the corpus options read none of the showcase's extensions.
+List<(String, String, MarkdownOptions)> _fixtures() {
+  final List<(String, String)> corpus = <(String, String)>[
+    for (final String name in _githubFixtures)
+      (name, File('../../corpus/github/inputs/$name.md').readAsStringSync()),
+    for (final String name in _extensionFixtures)
+      (
+        'extensions/$name',
+        File('../../corpus/extensions/$name.md').readAsStringSync(),
+      ),
+    (
+      'security/deep_nesting',
+      File('../../corpus/security/deep_nesting.md').readAsStringSync(),
+    ),
+  ];
+  return <(String, String, MarkdownOptions)>[
+    for (final (String label, String source) in corpus)
+      for (final MarkdownOptions options in _corpusOptions)
+        (label, source, options),
+    for (final (:String path, :MarkdownDocument document)
+        in showcaseDocuments())
+      for (final MarkdownOptions options in <MarkdownOptions>[
+        showcaseOptions,
+        showcaseOptions.copyWith(resolveHtml: false),
+      ])
+        (path, document.source, options),
+  ];
+}
 
 /// The blocks directly inside [node], fragment children only under
 /// [resolveHtml].
@@ -329,54 +356,52 @@ String _pasteLastBlockAfterFirst(String source) {
 }
 
 void main() {
-  for (final (String label, String source) in _fixtures()) {
-    for (final bool resolveHtml in <bool>[false, true]) {
-      test('$label, resolveHtml $resolveHtml', () {
-        final MarkdownOptions options = MarkdownOptions(
-          resolveHtml: resolveHtml,
-        );
-        const MarkdownEngine engine = MarkdownEngine();
-        const IncrementalMarkdownParser incremental =
-            IncrementalMarkdownParser();
-        MarkdownDocument edited = engine.parse(source, options: options);
-        MarkdownDocument reconciled = edited;
-        String current = source;
-        for (final (String step, String Function(String) apply) in _script) {
-          final String next = apply(current);
-          if (next == current) {
-            continue;
-          }
-          final MarkdownDocument editedNext = incremental
-              .parseIncremental(
-                next,
-                previousDocument: edited,
-                options: options,
-              )
-              .document;
-          _expectInvariant(
-            edited,
-            editedNext,
-            resolveHtml: resolveHtml,
-            step: 'incremental $step',
-          );
-          final MarkdownDocument reconciledNext = reconcileBlockIds(
-            reconciled,
-            engine.parse(next, options: options),
-          );
-          _expectInvariant(
-            reconciled,
-            reconciledNext,
-            resolveHtml: resolveHtml,
-            step: 'reconciled $step',
-          );
-          edited = editedNext;
-          reconciled = reconciledNext;
-          current = next;
+  for (final (String label, String source, MarkdownOptions options)
+      in _fixtures()) {
+    final bool resolveHtml = options.resolveHtml;
+    test('$label, resolveHtml $resolveHtml', () {
+      const MarkdownEngine engine = MarkdownEngine();
+      const IncrementalMarkdownParser incremental = IncrementalMarkdownParser();
+      MarkdownDocument edited = engine.parse(source, options: options);
+      MarkdownDocument reconciled = edited;
+      String current = source;
+      for (final (String step, String Function(String) apply) in _script) {
+        final String next = apply(current);
+        if (next == current) {
+          continue;
         }
-        // Mutation that fails this test: `rebindMatchedBlock`'s `ListNode`
-        // branch keeping the previous list's content identity while taking
-        // the next list's items with their fresh ids.
-      });
-    }
+        final MarkdownDocument editedNext = incremental
+            .parseIncremental(next, previousDocument: edited, options: options)
+            .document;
+        _expectInvariant(
+          edited,
+          editedNext,
+          resolveHtml: resolveHtml,
+          step: 'incremental $step',
+        );
+        final MarkdownDocument reconciledNext = reconcileBlockIds(
+          reconciled,
+          engine.parse(next, options: options),
+        );
+        _expectInvariant(
+          reconciled,
+          reconciledNext,
+          resolveHtml: resolveHtml,
+          step: 'reconciled $step',
+        );
+        edited = editedNext;
+        reconciled = reconciledNext;
+        current = next;
+      }
+      // Mutation that fails this test: `rebindMatchedBlock`'s `ListNode`
+      // branch keeping the previous list's content identity while taking
+      // the next list's items with their fresh ids. The same change to its
+      // `FigureBlockNode` branch (the previous figure's content identity, the
+      // next figure's children with their fresh ids) fails the showcase
+      // cases alone, since only the showcase holds figures the script's edits
+      // rebind. Keeping the previous content identity while taking the
+      // rebound children passes: no edit in the script changes a figure's
+      // children.
+    });
   }
 }
