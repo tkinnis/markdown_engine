@@ -102,6 +102,7 @@ import 'text_layout.dart'
     show
         MarkdownMirroredText,
         MarkdownTextLayout,
+        ParagraphLayoutInputs,
         RenderParagraphLayout,
         RtlPlaceholderPermutationResult,
         TextPainterLayout,
@@ -973,7 +974,11 @@ final class _SafeRenderParagraph extends RenderParagraph
     final bool codeTabStops = probe != null;
     probe ??= (_dryLastBaselineProbe ??= TextPainter())..text = text;
     if (!codeTabStops) {
-      configureParagraphPainter(probe, this, dimensions: null);
+      configureParagraphPainter(
+        probe,
+        ParagraphLayoutInputs.of(this),
+        dimensions: null,
+      );
     }
     probe.setPlaceholderDimensions(
       layoutInlineChildren(
@@ -2130,7 +2135,11 @@ final class _SafeRenderParagraph extends RenderParagraph
     }
     final TextPainter probe = (_codeTabStopsProbe ??= TextPainter())
       ..text = text;
-    configureParagraphPainter(probe, this, dimensions: null);
+    configureParagraphPainter(
+      probe,
+      ParagraphLayoutInputs.of(this),
+      dimensions: null,
+    );
     return probe;
   }
 
@@ -2324,7 +2333,11 @@ final class _SafeRenderParagraph extends RenderParagraph
         : permutePlaceholderDimensions(probeDims, sigma);
     final TextPainter probe = TextPainter(text: text);
     try {
-      configureParagraphPainter(probe, this, dimensions: skiaProbeDims);
+      configureParagraphPainter(
+        probe,
+        ParagraphLayoutInputs.of(this),
+        dimensions: skiaProbeDims,
+      );
       probe.layout(minWidth: minWidth, maxWidth: maxWidth);
 
       final List<ui.LineMetrics> lineMetrics = probe.computeLineMetrics();

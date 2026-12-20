@@ -287,7 +287,8 @@ bool themeDrawsLine(double width) => width > 0;
 
 /// Spacing, border-width, rule, and callout geometry for block-level Markdown
 /// elements (headings, thematic breaks, blockquotes, alerts, definition lists,
-/// and footnote sections).
+/// and footnote sections), and the gap between a floated image and the text
+/// beside it.
 @immutable
 final class MarkdownBlockMetrics {
   /// Creates a [MarkdownBlockMetrics] specification with built-in defaults.
@@ -330,6 +331,7 @@ final class MarkdownBlockMetrics {
     this.footnoteGutterGap = 8.0,
     this.footnoteTrailingWrapTopGap = 2.0,
     this.minNestedContentEm = 12.0,
+    this.floatGap = 20.0,
   });
 
   /// Multiplier applied to [MarkdownThemeData.blockSpacing] inside nested
@@ -466,6 +468,14 @@ final class MarkdownBlockMetrics {
   /// overflowing nested container activates horizontal scrolling.
   final double minNestedContentEm;
 
+  /// The space between a floated image (`<img align="left">` or
+  /// `align="right"` under `MarkdownOptions.resolveHtml`) and the text
+  /// beside it, added to the image on the side the text runs.
+  ///
+  /// Text, list markers and the blocks beside the float keep this far from
+  /// the image; decorations behind them show in the gap.
+  final double floatGap;
+
   /// Effective minimum readable content width (in logical pixels) inside
   /// deeply nested containers for body [fontSize] and [textScaler].
   double effectiveMinNestedContentWidth(
@@ -513,6 +523,7 @@ final class MarkdownBlockMetrics {
     double? footnoteGutterGap,
     double? footnoteTrailingWrapTopGap,
     double? minNestedContentEm,
+    double? floatGap,
   }) {
     return MarkdownBlockMetrics(
       nestedBlockSpacingFactor:
@@ -571,6 +582,7 @@ final class MarkdownBlockMetrics {
       footnoteTrailingWrapTopGap:
           footnoteTrailingWrapTopGap ?? this.footnoteTrailingWrapTopGap,
       minNestedContentEm: minNestedContentEm ?? this.minNestedContentEm,
+      floatGap: floatGap ?? this.floatGap,
     );
   }
 
@@ -753,6 +765,7 @@ final class MarkdownBlockMetrics {
         b.minNestedContentEm,
         t,
       ),
+      floatGap: _lerpDouble(a.floatGap, b.floatGap, t),
     );
   }
 
@@ -798,7 +811,8 @@ final class MarkdownBlockMetrics {
           footnoteGutterWidth == other.footnoteGutterWidth &&
           footnoteGutterGap == other.footnoteGutterGap &&
           footnoteTrailingWrapTopGap == other.footnoteTrailingWrapTopGap &&
-          minNestedContentEm == other.minNestedContentEm;
+          minNestedContentEm == other.minNestedContentEm &&
+          floatGap == other.floatGap;
 
   @override
   int get hashCode => Object.hash(
@@ -843,6 +857,7 @@ final class MarkdownBlockMetrics {
       footnoteGutterGap,
       footnoteTrailingWrapTopGap,
       minNestedContentEm,
+      floatGap,
     ),
   );
 }

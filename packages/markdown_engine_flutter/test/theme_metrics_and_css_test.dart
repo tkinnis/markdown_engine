@@ -6,10 +6,13 @@ import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart' show FontLoader;
 import 'package:flutter_test/flutter_test.dart';
+// ignore: implementation_imports
+import 'package:markdown_engine/src/float_hosts.dart' show MarkdownFloatSide;
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/design_values.dart';
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show FastMarkdownText;
+import 'package:markdown_engine_flutter/src/float_flow.dart' show FloatBox;
 import 'package:markdown_engine_flutter/src/flow_padding.dart';
 import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
     show MarkdownStreamingCanvasLeaf, RenderMarkdownStreamingCanvas;
@@ -386,6 +389,51 @@ void _verifyFieldContracts<T>({
 
 void main() {
   group('Theme metrics, typography, color tokens, and CSS export', () {
+    test(
+      'a float\'s margin box adds the theme\'s floatGap on its text side',
+      () {
+        final RenderBox box = RenderConstrainedBox(
+          additionalConstraints: const BoxConstraints.tightFor(
+            width: 100,
+            height: 50,
+          ),
+        );
+        const Rect image = Rect.fromLTWH(10, 0, 100, 50);
+        FloatBox floatFor(MarkdownThemeData theme, MarkdownFloatSide side) =>
+            FloatBox(
+              side: side,
+              imageRect: image,
+              gap: theme.blockMetrics.floatGap,
+              box: box,
+            );
+        final MarkdownThemeData defaults = MarkdownThemeData.light();
+        expect(defaults.blockMetrics.floatGap, 20.0);
+        expect(
+          floatFor(defaults, MarkdownFloatSide.left).marginRect,
+          const Rect.fromLTWH(10, 0, 120, 50),
+        );
+        expect(
+          floatFor(defaults, MarkdownFloatSide.right).marginRect,
+          const Rect.fromLTWH(-10, 0, 120, 50),
+        );
+        final MarkdownThemeData none = defaults.copyWith(
+          blockMetrics: const MarkdownBlockMetrics(floatGap: 0),
+        );
+        final FloatBox flush = floatFor(none, MarkdownFloatSide.left);
+        expect(flush.marginRect, image);
+        expect(flush.imageRect, image);
+        final MarkdownThemeData wide = defaults.copyWith(
+          blockMetrics: const MarkdownBlockMetrics(floatGap: 32),
+        );
+        expect(
+          floatFor(wide, MarkdownFloatSide.right).marginRect,
+          const Rect.fromLTWH(-22, 0, 132, 50),
+        );
+        // Mutation that fails this test: a margin box 20 wider than the image
+        // whatever the theme's floatGap.
+      },
+    );
+
     test('metrics classes and MarkdownThemeData copyWith, lerp, equality, and hashCode', () {
       // Mutation that must fail this test: changing any 0.2.1 default literal
       // (such as blockquoteBorderWidth: 4.0 -> 5.0), omitting any field from
@@ -689,8 +737,15 @@ void main() {
               (MarkdownBlockMetrics m, double v) =>
                   m.copyWith(footnoteTrailingWrapTopGap: v),
             ),
+            _doubleField(
+              'floatGap',
+              20.0,
+              24.0,
+              (MarkdownBlockMetrics m) => m.floatGap,
+              (MarkdownBlockMetrics m, double v) => m.copyWith(floatGap: v),
+            ),
           ];
-      expect(blockFields, hasLength(37));
+      expect(blockFields, hasLength(38));
       _verifyFieldContracts<MarkdownBlockMetrics>(
         className: 'MarkdownBlockMetrics',
         defaults: const MarkdownBlockMetrics(),

@@ -156,25 +156,29 @@ double nextCodeTabStop(double x, double unit, double halfCh) {
 
 /// Where a tab ends and the letter spacing that ends it there.
 ///
-/// [x] is the tab's start from its line's start edge, counting how far
-/// earlier tabs on the line moved it, [bare] its advance with no letter
-/// spacing, and [unit] and [halfCh] as [nextCodeTabStop] takes them.
-/// [lineStartInset] says the tab starts a line that the layout insets at its
-/// start edge ([codeTabStopsInsetsLineStart]): that line starts half the
-/// tab's letter spacing in, so a spacing `s` ends the tab at
-/// `s / 2 + bare + s`, and the stop is the first one past the line's start.
-/// Otherwise the spacing ends the tab at the first stop past [x]. The spacing
-/// may be negative.
+/// [x] is the tab's start from the edge its stops are measured from,
+/// counting how far earlier tabs on the line moved it, [bare] its advance
+/// with no letter spacing, and [unit] and [halfCh] as [nextCodeTabStop] takes
+/// them. [origin] is where the tab's line starts from that same edge: 0 when
+/// stops are measured from the line's start edge, and the distance between
+/// the two edges when a line starts further in. [lineStartInset] says the tab
+/// starts a line that the layout insets at its start edge
+/// ([codeTabStopsInsetsLineStart]): that line starts half the tab's letter
+/// spacing in, so a spacing `s` ends the tab at `s / 2 + bare + s` from the
+/// line's start, and the stop is the first one past [origin]. Otherwise the
+/// spacing ends the tab at the first stop past [x]. The stop is measured
+/// from the same edge as [x], and the spacing may be negative.
 ({double stop, double spacing}) codeTabLetterSpacing({
   required double x,
   required double bare,
   required double unit,
   required double halfCh,
   required bool lineStartInset,
+  double origin = 0,
 }) {
   if (lineStartInset) {
-    final double stop = nextCodeTabStop(0, unit, halfCh);
-    return (stop: stop, spacing: (stop - bare) * 2 / 3);
+    final double stop = nextCodeTabStop(origin, unit, halfCh);
+    return (stop: stop, spacing: (stop - origin - bare) * 2 / 3);
   }
   final double stop = nextCodeTabStop(x, unit, halfCh);
   return (stop: stop, spacing: stop - x - bare);
@@ -218,11 +222,16 @@ int debugCodeTabLayouts = 0;
 /// the style of the span that held it and carries the letter spacing that
 /// ends it at its stop.
 ///
-/// Each tab's cluster ends at [nextCodeTabStop] of its start: the distance
-/// from the start edge of its line (the line's left edge in a left-to-right
-/// paragraph, its right edge in a right-to-left one, so the alignment moves
-/// no stop) to the tab's leading edge, read from the tab's own box, plus how
-/// far the earlier tabs on the line moved it. The unit and the least gap come
+/// Each tab's cluster ends at [nextCodeTabStop] of its start: [origin] plus
+/// the distance from the start edge of its line (the line's left edge in a
+/// left-to-right paragraph, its right edge in a right-to-left one, so the
+/// alignment moves no stop) to the tab's leading edge, read from the tab's
+/// own box, plus how far the earlier tabs on the line moved it. [origin] is
+/// how far the lines of [painter] start from the paragraph's starting content
+/// edge, which a float beside them moves them in by, so the stops stay
+/// multiples of the stop interval from that edge (CSS Text 3 §4.2); it is 0
+/// for a painter whose lines start at that edge, and applies to every line
+/// of [painter]. The unit and the least gap come
 /// from the tab's own style ([codeTabMetricsOf]) and the spacing from
 /// [codeTabLetterSpacing], with a tab that starts a line the layout insets
 /// ([codeTabStopsInsetsLineStart]) spaced from the line's start.
@@ -239,6 +248,7 @@ TextSpan layoutInlineCodeTabs(
   required Int32List tabOffsets,
   required double minWidth,
   required double maxWidth,
+  double origin = 0,
 }) {
   final _FlatText flat = _inlineFlatTexts[content] ??= _FlatText.of(content);
   final TextDirection direction = painter.textDirection!;
@@ -248,6 +258,7 @@ TextSpan layoutInlineCodeTabs(
     textScaler: painter.textScaler,
     ltr: direction == TextDirection.ltr,
     insetsLineStart: codeTabStopsInsetsLineStart(painter.textAlign, direction),
+    origin: origin,
   );
   TextSpan spaced = _SpacedSpanBuilder(<int, double>{
     for (final int tab in tabOffsets) tab: 0.0,
@@ -284,12 +295,17 @@ final class _InlineTabSolver {
     required this.textScaler,
     required this.ltr,
     required this.insetsLineStart,
+    required this.origin,
   }) : bare = List<double>.filled(tabs.length, 0);
 
   final _FlatText flat;
   final Int32List tabs;
   final TextScaler textScaler;
   final bool ltr;
+
+  /// How far each line starts from the paragraph's starting content edge,
+  /// which the stops are measured from.
+  final double origin;
 
   /// Whether the layout insets each line at its start edge
   /// ([codeTabStopsInsetsLineStart]).
@@ -369,8 +385,10 @@ final class _InlineTabSolver {
       final double leading = box.direction == TextDirection.ltr
           ? box.left
           : box.right;
-      // The tab's start with no tab before it on the line spaced.
+      // The tab's start from the paragraph's starting content edge, with no
+      // tab before it on the line spaced.
       final double start =
+          origin +
           (ltr
               ? leading - metrics.left
               : metrics.left + metrics.width - leading) -
@@ -393,6 +411,7 @@ final class _InlineTabSolver {
         unit: metricsOfTab.unit,
         halfCh: metricsOfTab.halfCh,
         lineStartInset: inset,
+        origin: origin,
       );
       next[tab] = placed.spacing;
       shift = placed.stop - (start + bare[i]);

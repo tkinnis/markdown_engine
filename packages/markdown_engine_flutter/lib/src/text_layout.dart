@@ -4,16 +4,39 @@ import 'dart:ui'
     as ui
     show BoxHeightStyle, BoxWidthStyle, GlyphInfo, LineMetrics, TextBox;
 
-import 'package:flutter/foundation.dart' show visibleForTesting;
+import 'package:flutter/foundation.dart'
+    show clampDouble, immutable, listEquals, visibleForTesting;
 import 'package:flutter/rendering.dart';
+import 'package:flutter/services.dart' show CharacterBoundary;
+// ignore: implementation_imports
+import 'package:markdown_engine/src/float_hosts.dart' show MarkdownFloatSide;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/unicode_bidi.dart'
     show
+        bidiClassAL,
+        bidiClassL,
+        bidiClassOf,
+        bidiClassR,
         firstStrongDirection,
         neutralContextDirection,
         neutralContextEuropeanNumber;
 
-import 'code_tab_stops.dart' show layoutCodeTabStopsText;
+import 'code_tab_stops.dart'
+    show
+        codeTabStopsMinIntrinsicWidth,
+        layoutCodeTabStopsText,
+        layoutInlineCodeTabs;
+import 'float_flow.dart'
+    show
+        FloatBand,
+        FloatExclusion,
+        FloatExclusions,
+        floatFitsAt,
+        floatedCountOf,
+        maxFloatsPerFlow,
+        nextBandFor,
+        placeFloat;
+import 'inline_controls.dart' show InlineRunTables;
 
 /// Package-internal text-layout seam exposing unshifted paragraph geometry
 /// queries, a mirrored layout of a recoloured span that paints and reports
@@ -74,18 +97,58 @@ abstract interface class MarkdownTextLayout {
 
 /// A laid-out copy of a paragraph's text in other colours, returned by
 /// [MarkdownTextLayout.mirror].
+///
+/// A paragraph laid out in one painter has one copy; a paragraph laid out in
+/// bands ([BandedTextLayout]) has one copy per band, each drawn at its band's
+/// place and cut at the bottom of the band's last line.
 final class MarkdownMirroredText {
-  MarkdownMirroredText._(this._painter);
+  MarkdownMirroredText._(TextPainter painter)
+    : _bands = <_MirrorBand>[_MirrorBand(painter, Offset.zero, null)],
+      _boxes = null;
 
-  final TextPainter _painter;
+  MarkdownMirroredText._banded(this._bands, this._boxes);
+
+  final List<_MirrorBand> _bands;
+  final List<ui.TextBox> Function(
+    int start,
+    int end,
+    ui.BoxHeightStyle boxHeightStyle,
+    ui.BoxWidthStyle boxWidthStyle,
+  )?
+  _boxes;
 
   /// Paints the copy onto [canvas] with its top-left corner at [offset].
-  void paint(Canvas canvas, Offset offset) => _painter.paint(canvas, offset);
+  void paint(Canvas canvas, Offset offset) {
+    for (final _MirrorBand band in _bands) {
+      final double? bottom = band.clipBottom;
+      if (bottom == null) {
+        band.painter.paint(canvas, offset + band.origin);
+        continue;
+      }
+      canvas
+        ..save()
+        ..clipRect(
+          Rect.fromLTRB(
+            -_unboundedClipExtent,
+            -_unboundedClipExtent,
+            _unboundedClipExtent,
+            offset.dy + bottom,
+          ),
+        );
+      band.painter.paint(canvas, offset + band.origin);
+      canvas.restore();
+    }
+  }
 
-  /// Whether the painter behind the copy has been disposed, which
+  /// Whether every painter behind the copy has been disposed, which
   /// [MarkdownTextLayout.releaseMirror] does.
   @visibleForTesting
-  bool get debugDisposed => _painter.debugDisposed;
+  bool get debugDisposed =>
+      _bands.every((_MirrorBand band) => band.painter.debugDisposed);
+
+  /// The number of painters behind the copy: one per band.
+  @visibleForTesting
+  int get debugBandCount => _bands.length;
 
   /// The copy's boxes covering UTF-16 range `[start, end)`.
   List<ui.TextBox> boxesForRange(
@@ -93,11 +156,26 @@ final class MarkdownMirroredText {
     int end, {
     ui.BoxHeightStyle boxHeightStyle = ui.BoxHeightStyle.tight,
     ui.BoxWidthStyle boxWidthStyle = ui.BoxWidthStyle.tight,
-  }) => _painter.getBoxesForSelection(
-    TextSelection(baseOffset: start, extentOffset: end),
-    boxHeightStyle: boxHeightStyle,
-    boxWidthStyle: boxWidthStyle,
-  );
+  }) =>
+      _boxes?.call(start, end, boxHeightStyle, boxWidthStyle) ??
+      _bands.single.painter.getBoxesForSelection(
+        TextSelection(baseOffset: start, extentOffset: end),
+        boxHeightStyle: boxHeightStyle,
+        boxWidthStyle: boxWidthStyle,
+      );
+}
+
+/// A clip extent past any painted text, for a clip that cuts one edge only.
+const double _unboundedClipExtent = 1e9;
+
+/// One painter of a [MarkdownMirroredText], drawn at [origin] and cut below
+/// [clipBottom] when that is not `null`.
+final class _MirrorBand {
+  const _MirrorBand(this.painter, this.origin, this.clipBottom);
+
+  final TextPainter painter;
+  final Offset origin;
+  final double? clipBottom;
 }
 
 /// The width [paragraph] lays its text out at under a box width of
@@ -108,30 +186,118 @@ double paragraphLayoutMaxWidth(RenderParagraph paragraph, double maxWidth) =>
     ? maxWidth
     : double.infinity;
 
-/// Gives [painter] the layout inputs of [paragraph]: its alignment,
-/// direction, text scaler, maximum lines, ellipsis, locale, strut, width
-/// basis and height behaviour, and [dimensions] as its placeholder
-/// dimensions when they are not `null`.
+/// The layout inputs a paragraph gives every painter that lays out a copy of
+/// its text: its alignment, direction, text scaler, maximum lines, ellipsis,
+/// locale, strut, width basis and height behaviour.
+///
+/// A [RenderParagraph] gives them through [ParagraphLayoutInputs.of]; a
+/// paragraph render object that lays its text out in painters of its own
+/// gives them directly.
+@immutable
+final class ParagraphLayoutInputs {
+  /// Creates the layout inputs of a paragraph.
+  const ParagraphLayoutInputs({
+    required this.textDirection,
+    this.textAlign = TextAlign.start,
+    this.textScaler = TextScaler.noScaling,
+    this.maxLines,
+    this.ellipsis,
+    this.locale,
+    this.strutStyle,
+    this.textWidthBasis = TextWidthBasis.parent,
+    this.textHeightBehavior,
+  });
+
+  /// The layout inputs of [paragraph], whose ellipsis is `U+2026` when it
+  /// ends an overflowing text with one.
+  ParagraphLayoutInputs.of(RenderParagraph paragraph)
+    : textAlign = paragraph.textAlign,
+      textDirection = paragraph.textDirection,
+      textScaler = paragraph.textScaler,
+      maxLines = paragraph.maxLines,
+      ellipsis = paragraph.overflow == TextOverflow.ellipsis ? '\u2026' : null,
+      locale = paragraph.locale,
+      strutStyle = paragraph.strutStyle,
+      textWidthBasis = paragraph.textWidthBasis,
+      textHeightBehavior = paragraph.textHeightBehavior;
+
+  /// How the lines align.
+  final TextAlign textAlign;
+
+  /// The paragraph's direction.
+  final TextDirection textDirection;
+
+  /// The text scaler.
+  final TextScaler textScaler;
+
+  /// The most lines laid out, or `null` for no limit.
+  final int? maxLines;
+
+  /// The string that ends a text cut at [maxLines], or `null` for none.
+  final String? ellipsis;
+
+  /// The locale that selects region-specific glyphs.
+  final Locale? locale;
+
+  /// The strut, or `null` for none.
+  final StrutStyle? strutStyle;
+
+  /// How the paragraph's width is measured.
+  final TextWidthBasis textWidthBasis;
+
+  /// How the first line's ascent and the last line's descent are applied.
+  final TextHeightBehavior? textHeightBehavior;
+
+  @override
+  bool operator ==(Object other) =>
+      other is ParagraphLayoutInputs &&
+      other.textAlign == textAlign &&
+      other.textDirection == textDirection &&
+      other.textScaler == textScaler &&
+      other.maxLines == maxLines &&
+      other.ellipsis == ellipsis &&
+      other.locale == locale &&
+      other.strutStyle == strutStyle &&
+      other.textWidthBasis == textWidthBasis &&
+      other.textHeightBehavior == textHeightBehavior;
+
+  @override
+  int get hashCode => Object.hash(
+    textAlign,
+    textDirection,
+    textScaler,
+    maxLines,
+    ellipsis,
+    locale,
+    strutStyle,
+    textWidthBasis,
+    textHeightBehavior,
+  );
+}
+
+/// Gives [painter] the layout [inputs] of a paragraph, and [dimensions] as
+/// its placeholder dimensions when they are not `null`.
 ///
 /// The one owner of a paragraph's layout inputs for every painter that lays
 /// out a copy of its text. The caller sets [painter]'s text first, since the
-/// placeholder dimensions are checked against it, and lays it out after,
+/// placeholder dimensions are checked against it, and lays it out after; a
+/// [RenderParagraph] passes [ParagraphLayoutInputs.of] itself and lays out
 /// with [paragraphLayoutMaxWidth] as the width rule.
 void configureParagraphPainter(
   TextPainter painter,
-  RenderParagraph paragraph, {
+  ParagraphLayoutInputs inputs, {
   required List<PlaceholderDimensions>? dimensions,
 }) {
   painter
-    ..textAlign = paragraph.textAlign
-    ..textDirection = paragraph.textDirection
-    ..textScaler = paragraph.textScaler
-    ..maxLines = paragraph.maxLines
-    ..ellipsis = paragraph.overflow == TextOverflow.ellipsis ? '\u2026' : null
-    ..locale = paragraph.locale
-    ..strutStyle = paragraph.strutStyle
-    ..textWidthBasis = paragraph.textWidthBasis
-    ..textHeightBehavior = paragraph.textHeightBehavior;
+    ..textAlign = inputs.textAlign
+    ..textDirection = inputs.textDirection
+    ..textScaler = inputs.textScaler
+    ..maxLines = inputs.maxLines
+    ..ellipsis = inputs.ellipsis
+    ..locale = inputs.locale
+    ..strutStyle = inputs.strutStyle
+    ..textWidthBasis = inputs.textWidthBasis
+    ..textHeightBehavior = inputs.textHeightBehavior;
   if (dimensions != null) {
     painter.setPlaceholderDimensions(dimensions);
   }
@@ -280,6 +446,1569 @@ final class TextPainterLayout implements MarkdownTextLayout {
   void dispose() => releaseMirror();
 }
 
+/// A floated image of a paragraph laid out in bands: the layout offset of
+/// its anchor (the U+FFFC its placeholder takes in the paragraph's text),
+/// the side it floats to and the size of its image.
+@immutable
+final class FlowFloat {
+  /// Creates a float anchored at [anchor].
+  const FlowFloat({
+    required this.anchor,
+    required this.side,
+    required this.imageSize,
+  });
+
+  /// The layout offset of the float's placeholder.
+  final int anchor;
+
+  /// The edge the float sits against, the same in either direction.
+  final MarkdownFloatSide side;
+
+  /// The size the image is drawn at.
+  final Size imageSize;
+
+  @override
+  bool operator ==(Object other) =>
+      other is FlowFloat &&
+      other.anchor == anchor &&
+      other.side == side &&
+      other.imageSize == imageSize;
+
+  @override
+  int get hashCode => Object.hash(anchor, side, imageSize);
+}
+
+/// What a paragraph laid out in bands gives its [BandedTextLayout].
+@immutable
+final class BandedTextInput {
+  /// Creates the input of one layout.
+  const BandedTextInput({
+    required this.text,
+    required this.paragraph,
+    required this.contentWidth,
+    this.tables = InlineRunTables.empty,
+    this.placeholderDimensions = const <PlaceholderDimensions>[],
+    this.floats = const <FlowFloat>[],
+    this.floatGap = 0,
+    this.exclusions = FloatExclusions.none,
+    this.minWidth = 0,
+  });
+
+  /// The paragraph's span tree. Its text is the paragraph's layout text, as
+  /// [InlineRunTables] counts it: each placeholder, a float's included, is
+  /// one U+FFFC.
+  final InlineSpan text;
+
+  /// The run's tables; [InlineRunTables.codeTabOffsets] are the tabs the
+  /// code-tab pass spaces.
+  final InlineRunTables tables;
+
+  /// The dimensions of each placeholder of [text] that is not a float, in
+  /// text order.
+  final List<PlaceholderDimensions> placeholderDimensions;
+
+  /// The floated images, by ascending anchor. The first [maxFloatsPerFlow]
+  /// are placed as floats ([floatedCountOf]) and the rest are drawn as
+  /// inline images on the baseline.
+  final List<FlowFloat> floats;
+
+  /// The gap a float's margin box adds on its text side
+  /// (`MarkdownBlockMetrics.floatGap`).
+  final double floatGap;
+
+  /// The floats placed before the paragraph in its flow, in its content
+  /// coordinates.
+  final FloatExclusions exclusions;
+
+  /// The width of the paragraph's content box.
+  final double contentWidth;
+
+  /// The least width a paragraph with no float and no exclusion crossing it
+  /// is laid out at.
+  final double minWidth;
+
+  /// The paragraph's layout inputs, given to every painter.
+  final ParagraphLayoutInputs paragraph;
+}
+
+/// One band of a paragraph laid out in bands: a painter holding the text
+/// from [start] to the paragraph's end, of which the lines from [start] to
+/// [end] are kept, drawn with its top-left corner at [origin].
+final class TextBand {
+  TextBand._({
+    required this.painter,
+    required this.start,
+    required this.end,
+    required this.origin,
+    required this.keptRect,
+    required this.lineCount,
+    required this.painterText,
+    required this.mark,
+    required this.layoutMinWidth,
+    required this.layoutWidth,
+    required this.tabOrigin,
+    required this.firstDrawnPlaceholder,
+    required this._anchors,
+    required this._firstAnchor,
+  });
+
+  /// The band's painter, laid out at [layoutWidth].
+  final TextPainter painter;
+
+  /// The layout offset where the band's text starts.
+  final int start;
+
+  /// The layout offset where the band's kept lines end.
+  final int end;
+
+  /// Where the painter's top-left corner is drawn in the paragraph.
+  final Offset origin;
+
+  /// The band's kept lines, in the paragraph's coordinates: the band's width
+  /// between the floats, and its kept lines' height.
+  final Rect keptRect;
+
+  /// The number of kept lines.
+  final int lineCount;
+
+  /// The painter's text: the context mark, then the paragraph's text from
+  /// [start] without the float anchors.
+  final String painterText;
+
+  /// The code unit before the band's text in [painterText]: a bidi context
+  /// mark, or nothing in a band that starts the paragraph
+  /// or opens with an inline box wider than the content box.
+  final String mark;
+
+  /// The least width the painter is laid out at.
+  final double layoutMinWidth;
+
+  /// The width the painter is laid out at.
+  final double layoutWidth;
+
+  /// How far the band's lines start from the paragraph's starting content
+  /// edge, which the code-tab pass measures stops from.
+  final double tabOrigin;
+
+  /// The index, among the placeholders the paragraph draws in its text, of
+  /// the band's first placeholder.
+  final int firstDrawnPlaceholder;
+
+  final List<int> _anchors;
+  final int _firstAnchor;
+
+  /// The offset in [painterText] of the layout offset [offset], which is
+  /// not before [start]. A float anchor and the offset after it map to the
+  /// same place.
+  int painterOffsetOf(int offset) =>
+      _painterOffsetOf(offset, start, mark.length, _anchors, _firstAnchor);
+
+  /// The layout offset of [painterOffset], an offset in [painterText]: the
+  /// one before any float anchors that stand there.
+  int layoutOffsetOf(int painterOffset) => _layoutOffsetOf(
+    painterOffset,
+    start,
+    mark.length,
+    _anchors,
+    _firstAnchor,
+  );
+
+  /// The layout offset of the code unit at [painterOffset] in
+  /// [painterText], after any float anchors that stand before it.
+  int layoutOffsetOfUnit(int painterOffset) =>
+      layoutOffsetOf(painterOffset + 1) - 1;
+}
+
+/// The offset, in the painter of a band that starts at layout offset
+/// [start] after [markLength] mark units, of the layout offset [offset];
+/// [firstAnchor] is the index of the band's first anchor in [anchors].
+int _painterOffsetOf(
+  int offset,
+  int start,
+  int markLength,
+  List<int> anchors,
+  int firstAnchor,
+) => markLength + offset - start - (_lowerBound(anchors, offset) - firstAnchor);
+
+/// The layout offset of [painterOffset] in the painter of a band that
+/// starts at layout offset [start] after [markLength] mark units: the one
+/// before any float anchors that stand there.
+int _layoutOffsetOf(
+  int painterOffset,
+  int start,
+  int markLength,
+  List<int> anchors,
+  int firstAnchor,
+) {
+  int offset = start + math.max(0, painterOffset - markLength);
+  for (int i = firstAnchor; i < anchors.length; i++) {
+    if (anchors[i] >= offset) {
+      break;
+    }
+    offset++;
+  }
+  return offset;
+}
+
+/// The index of the first value of the ascending [values] that is not less
+/// than [value].
+int _lowerBound(List<int> values, int value) {
+  int low = 0;
+  int high = values.length;
+  while (low < high) {
+    final int mid = (low + high) >> 1;
+    if (values[mid] < value) {
+      low = mid + 1;
+    } else {
+      high = mid;
+    }
+  }
+  return low;
+}
+
+/// The facts of an input that its layouts share: the text, its
+/// placeholders, which of them float and the dimensions of the others.
+final class _BandedText {
+  _BandedText(BandedTextInput input)
+    : root = input.text is TextSpan
+          ? input.text as TextSpan
+          : TextSpan(children: <InlineSpan>[input.text]),
+      text = input.text.toPlainText(includeSemanticsLabels: false) {
+    final List<int> placeholders = <int>[];
+    int offset = 0;
+    input.text.visitChildren((InlineSpan span) {
+      if (span is PlaceholderSpan) {
+        placeholders.add(offset);
+        offset++;
+      } else if (span is TextSpan) {
+        offset += span.text?.length ?? 0;
+      }
+      return true;
+    });
+    final List<FlowFloat> all = input.floats;
+    final int floatedCount = floatedCountOf(all.length);
+    floated = all.sublist(0, floatedCount);
+    anchors = <int>[for (final FlowFloat float in floated) float.anchor];
+    int nextFloat = 0;
+    int nextAtom = 0;
+    for (final int at in placeholders) {
+      while (nextFloat < all.length && all[nextFloat].anchor < at) {
+        nextFloat++;
+      }
+      if (nextFloat < all.length && all[nextFloat].anchor == at) {
+        if (nextFloat >= floatedCount) {
+          // A float past the cap is an inline image on the baseline.
+          final Size size = all[nextFloat].imageSize;
+          drawn.add(at);
+          drawnDimensions.add(
+            PlaceholderDimensions(
+              size: size,
+              alignment: PlaceholderAlignment.baseline,
+              baseline: TextBaseline.alphabetic,
+              baselineOffset: size.height,
+            ),
+          );
+        }
+        continue;
+      }
+      drawn.add(at);
+      drawnDimensions.add(input.placeholderDimensions[nextAtom++]);
+    }
+    final Int32List? tabs = input.tables.codeTabOffsets;
+    codeTabs = tabs == null || tabs.isEmpty ? null : tabs;
+  }
+
+  /// The paragraph's span tree as a [TextSpan].
+  final TextSpan root;
+
+  /// The paragraph's layout text.
+  final String text;
+
+  /// The floats placed as floats.
+  late final List<FlowFloat> floated;
+
+  /// The anchors of [floated], ascending; the painters leave them out.
+  late final List<int> anchors;
+
+  /// The layout offsets of the placeholders the painters draw.
+  final List<int> drawn = <int>[];
+
+  /// The dimensions of the placeholders at [drawn].
+  final List<PlaceholderDimensions> drawnDimensions = <PlaceholderDimensions>[];
+
+  /// The tabs the code-tab pass spaces, or `null` for none.
+  late final Int32List? codeTabs;
+
+  /// Whether the painters draw some unit of the text from [start] on.
+  bool drawsFrom(int start) =>
+      text.length - start > anchors.length - _lowerBound(anchors, start);
+
+  /// Whether the layout offset [offset] is a float anchor.
+  bool isAnchor(int offset) {
+    final int i = _lowerBound(anchors, offset);
+    return i < anchors.length && anchors[i] == offset;
+  }
+}
+
+/// Builds a painter's span: the units of a span tree from [start] to [end]
+/// without the placeholders at the ascending [omitted] offsets, preceded by
+/// [mark] in the style of the first unit kept. Spans wholly kept are reused.
+final class _SpanSlicer {
+  _SpanSlicer(this.start, this.end, this.omitted, this.mark);
+
+  final int start;
+  final int end;
+  final List<int> omitted;
+  String? mark;
+  int _offset = 0;
+  int _omittedIndex = 0;
+
+  static const TextStyle _markStyle = TextStyle(
+    letterSpacing: 0,
+    wordSpacing: 0,
+  );
+
+  static TextSpan slice(
+    TextSpan root,
+    int start,
+    int end,
+    List<int> omitted, {
+    String? mark,
+  }) {
+    final InlineSpan? sliced = _SpanSlicer(
+      start,
+      end,
+      omitted,
+      mark,
+    )._visit(root);
+    return switch (sliced) {
+      final TextSpan span => span,
+      null => const TextSpan(text: ''),
+      final InlineSpan span => TextSpan(children: <InlineSpan>[span]),
+    };
+  }
+
+  bool _isOmitted(int at) {
+    while (_omittedIndex < omitted.length && omitted[_omittedIndex] < at) {
+      _omittedIndex++;
+    }
+    return _omittedIndex < omitted.length && omitted[_omittedIndex] == at;
+  }
+
+  InlineSpan? _visit(InlineSpan span) {
+    if (span is PlaceholderSpan) {
+      final int at = _offset++;
+      if (at < start || at >= end || _isOmitted(at)) {
+        return null;
+      }
+      final String? m = mark;
+      if (m == null) {
+        return span;
+      }
+      mark = null;
+      return TextSpan(
+        children: <InlineSpan>[
+          TextSpan(text: m, style: _markStyle),
+          span,
+        ],
+      );
+    }
+    if (span is! TextSpan) {
+      return null;
+    }
+    bool changed = false;
+    String? kept;
+    final String? text = span.text;
+    if (text != null) {
+      final int spanStart = _offset;
+      _offset += text.length;
+      final int from = math.max(start, spanStart) - spanStart;
+      final int to = math.min(end, spanStart + text.length) - spanStart;
+      if (text.isEmpty) {
+        kept = text;
+      } else if (from < to) {
+        kept = from == 0 && to == text.length ? text : text.substring(from, to);
+      }
+      changed = !identical(kept, text);
+    }
+    String? markHere;
+    if (kept != null && kept.isNotEmpty && mark != null) {
+      markHere = mark;
+      mark = null;
+      changed = true;
+    }
+    List<InlineSpan>? children;
+    final List<InlineSpan>? original = span.children;
+    if (original != null) {
+      children = <InlineSpan>[];
+      for (final InlineSpan child in original) {
+        final InlineSpan? result = _visit(child);
+        if (!identical(result, child)) {
+          changed = true;
+        }
+        if (result != null) {
+          children.add(result);
+        }
+      }
+    }
+    if (!changed) {
+      return span;
+    }
+    if ((kept == null || kept.isEmpty) && (children?.isEmpty ?? true)) {
+      return null;
+    }
+    if (markHere != null) {
+      return TextSpan(
+        style: span.style,
+        recognizer: span.recognizer,
+        mouseCursor: span.mouseCursor,
+        onEnter: span.onEnter,
+        onExit: span.onExit,
+        locale: span.locale,
+        spellOut: span.spellOut,
+        children: <InlineSpan>[
+          TextSpan(text: markHere, style: _markStyle),
+          TextSpan(
+            text: kept,
+            recognizer: span.recognizer,
+            mouseCursor: span.mouseCursor,
+            onEnter: span.onEnter,
+            onExit: span.onExit,
+            locale: span.locale,
+            spellOut: span.spellOut,
+          ),
+          ...?children,
+        ],
+      );
+    }
+    return TextSpan(
+      text: kept,
+      style: span.style,
+      recognizer: span.recognizer,
+      mouseCursor: span.mouseCursor,
+      onEnter: span.onEnter,
+      onExit: span.onExit,
+      semanticsLabel: identical(kept, text) ? span.semanticsLabel : null,
+      locale: span.locale,
+      spellOut: span.spellOut,
+      children: children,
+    );
+  }
+}
+
+/// Whether the first unit [text] draws from layout offset [start] is an
+/// inline box wider than [width].
+bool _opensWithBoxWiderThan(_BandedText text, int start, double width) {
+  int first = start;
+  while (first < text.text.length && text.isAnchor(first)) {
+    first++;
+  }
+  final int k = _lowerBound(text.drawn, first);
+  return k < text.drawn.length &&
+      text.drawn[k] == first &&
+      text.drawnDimensions[k].size.width > width + 0.5;
+}
+
+/// The zero-width mark that gives a band starting at [start] the bidi
+/// context of the text before it: LRM, RLM or ALM for the class of the
+/// nearest strong character before [start], or the paragraph's own
+/// direction when none comes before it.
+String _contextMarkAt(String text, int start, TextDirection direction) {
+  for (int i = start - 1; i >= 0; i--) {
+    int codePoint = text.codeUnitAt(i);
+    if (codePoint >= 0xDC00 && codePoint <= 0xDFFF && i > 0) {
+      final int high = text.codeUnitAt(i - 1);
+      if (high >= 0xD800 && high <= 0xDBFF) {
+        codePoint = 0x10000 + ((high - 0xD800) << 10) + (codePoint - 0xDC00);
+        i--;
+      }
+    }
+    final int bidiClass = bidiClassOf(codePoint);
+    if (bidiClass == bidiClassL) {
+      return '\u200E';
+    }
+    if (bidiClass == bidiClassR) {
+      return '\u200F';
+    }
+    if (bidiClass == bidiClassAL) {
+      return '\u061C';
+    }
+  }
+  return direction == TextDirection.ltr ? '\u200E' : '\u200F';
+}
+
+bool _isHardLineBreak(int codeUnit) =>
+    (codeUnit >= 0x0A && codeUnit <= 0x0D) ||
+    codeUnit == 0x85 ||
+    codeUnit == 0x2028 ||
+    codeUnit == 0x2029;
+
+/// Whether a line that ends with [codeUnit] ends at white space, a break
+/// the text allows.
+bool _isBreakSpace(int codeUnit) =>
+    codeUnit == 0x20 ||
+    codeUnit == 0x09 ||
+    codeUnit == 0x1680 ||
+    (codeUnit >= 0x2000 && codeUnit <= 0x200B && codeUnit != 0x2007) ||
+    codeUnit == 0x205F ||
+    codeUnit == 0x3000 ||
+    _isHardLineBreak(codeUnit);
+
+/// The offset in [text] where each of [painter]'s [lineCount] lines starts.
+List<int> _lineStartsOf(TextPainter painter, String text, int lineCount) {
+  final List<int> starts = List<int>.filled(lineCount, 0);
+  int start = 0;
+  for (int i = 0; i < lineCount; i++) {
+    starts[i] = start;
+    if (i == lineCount - 1) {
+      break;
+    }
+    // A line's range ends before the line break that ends it.
+    int next = painter.getLineBoundary(TextPosition(offset: start)).end;
+    if (next < text.length) {
+      final int unit = text.codeUnitAt(next);
+      if (unit == 0x0D &&
+          next + 1 < text.length &&
+          text.codeUnitAt(next + 1) == 0x0A) {
+        next += 2;
+      } else if (_isHardLineBreak(unit)) {
+        next++;
+      }
+    }
+    start = math.min(text.length, math.max(next, start + 1));
+  }
+  return starts;
+}
+
+ui.TextBox _shiftBox(ui.TextBox box, Offset offset) => ui.TextBox.fromLTRBD(
+  box.left + offset.dx,
+  box.top + offset.dy,
+  box.right + offset.dx,
+  box.bottom + offset.dy,
+  box.direction,
+);
+
+/// One layout of a paragraph in bands.
+final class _BandRun {
+  _BandRun(this.bands, this.floats, this.size);
+
+  final List<TextBand> bands;
+  final List<FloatExclusion> floats;
+  final Size size;
+  int bandLayouts = 0;
+  int probes = 0;
+  int floatPlacements = 0;
+
+  void dispose() {
+    for (final TextBand band in bands) {
+      band.painter.dispose();
+    }
+  }
+}
+
+/// [MarkdownTextLayout] of a paragraph laid out in bands beside floats: the
+/// layout of a paragraph that holds a floated image or that floats placed
+/// before it reach, and of a run whose inline-code tabs take stops.
+///
+/// **Text.** The layout text is the span tree's text, each float's U+FFFC
+/// kept, and every answer of the seam is in its offsets. A band's painter
+/// leaves the float anchors out, so a float adds no break opportunity, and a
+/// band that does not start the paragraph starts with a zero-width bidi
+/// context mark (LRM, RLM or ALM, by the class of the nearest strong
+/// character before the band). A band that opens with an inline box wider
+/// than the content box takes no mark: the paragraph layout breaks before
+/// an inline box, so the box stands alone on the band's first line and a
+/// mark would hold a line of its own. The mark gives the band's
+/// first characters the strong context the text before them gave, so rules
+/// W2, W7 and N1/N2 of the bidi algorithm resolve them as in the unsplit
+/// paragraph. It carries one character's class only: European-number
+/// separator context (rules W4 and W6, a separator between two numbers) does
+/// not cross a band cut. The marks and the omitted anchors are internal to
+/// the bands and never reach the layout offsets [InlineRunTables] counts.
+///
+/// **Layout.** With no float and no exclusion reaching the paragraph, the
+/// text is one painter at the content width. Otherwise each band's painter
+/// holds the text from the band's start to the end, so the lines a band
+/// keeps break, justify and resolve their bidi as in the unsplit text, and is
+/// laid out in the room the floats leave at the band's top; the band keeps
+/// lines while each crosses the same floats, places a float anchored in a
+/// kept line at that line's top when it fits beside the content before its
+/// anchor (laying the line out again beside it) and at the line's bottom
+/// otherwise, and moves down to the next float bottom when a line does not
+/// fit its band.
+///
+/// **Code tabs.** When [InlineRunTables.codeTabOffsets] holds tabs, every
+/// painter the layout lays out runs the inline-code tab pass
+/// ([layoutInlineCodeTabs]) at its width, measuring stops from the
+/// paragraph's starting content edge.
+final class BandedTextLayout implements MarkdownTextLayout {
+  /// Creates a layout with no text laid out.
+  BandedTextLayout();
+
+  BandedTextInput? _input;
+  _BandedText? _text;
+  BandedTextInput? _preparedFor;
+  _BandedText? _prepared;
+  _BandRun? _run;
+  int _layoutVersion = 0;
+
+  Map<ParagraphLayoutInputs, ({double min, double max})> _unsplitWidths =
+      <ParagraphLayoutInputs, ({double min, double max})>{};
+  _BandedText? _unsplitWidthsText;
+
+  List<TextBand>? _mirrorBands;
+  InlineSpan? _mirrorSpan;
+  int _mirrorVersion = -1;
+  MarkdownMirroredText? _mirror;
+
+  /// The input of the last [layout].
+  BandedTextInput get input => _input!;
+
+  /// The number of band painter layouts the last [layout] made, the
+  /// code-tab pass counted once per band layout.
+  int get debugBandLayouts => _run?.bandLayouts ?? 0;
+
+  /// The number of break probes the last [layout] made.
+  int get debugProbes => _run?.probes ?? 0;
+
+  /// The number of floats the last [layout] placed with `placeFloat`, one
+  /// call each.
+  int get debugFloatPlacements => _run?.floatPlacements ?? 0;
+
+  /// The bands of the last [layout], top to bottom.
+  List<TextBand> get bands => _run?.bands ?? const <TextBand>[];
+
+  /// The floats the last [layout] placed, by anchor, in the paragraph's
+  /// content coordinates.
+  List<FloatExclusion> get floats => _run?.floats ?? const <FloatExclusion>[];
+
+  /// The floats the last [layout] placed, as the flow reads them.
+  FloatExclusions get placedFloats => FloatExclusions(floats);
+
+  /// The size of the last [layout]: the content width and the height of the
+  /// kept lines, or the single painter's size for a paragraph laid out in
+  /// one painter.
+  Size get size => _run?.size ?? Size.zero;
+
+  /// How far a float moves the start of the first line in from the start
+  /// edge of the content box.
+  double get firstLineStartInset {
+    final _BandRun? run = _run;
+    if (run == null || run.bands.isEmpty) {
+      return 0;
+    }
+    final Rect kept = run.bands.first.keptRect;
+    return input.paragraph.textDirection == TextDirection.ltr
+        ? kept.left
+        : run.size.width - kept.right;
+  }
+
+  _BandedText _prepare(BandedTextInput input) {
+    final BandedTextInput? previous = _preparedFor;
+    final _BandedText? prepared = _prepared;
+    if (prepared != null &&
+        previous != null &&
+        identical(previous.text, input.text) &&
+        identical(previous.tables, input.tables) &&
+        listEquals(previous.floats, input.floats) &&
+        listEquals(
+          previous.placeholderDimensions,
+          input.placeholderDimensions,
+        )) {
+      return prepared;
+    }
+    _preparedFor = input;
+    return _prepared = _BandedText(input);
+  }
+
+  /// Lays [input] out, replacing the bands of the last layout.
+  void layout(BandedTextInput input) {
+    final _BandedText text = _prepare(input);
+    final _BandRun run = _layOut(input, text);
+    _run?.dispose();
+    releaseMirror();
+    _run = run;
+    _input = input;
+    _text = text;
+    _layoutVersion++;
+  }
+
+  /// The size [layout] would give [input], from scratch painters; the last
+  /// layout is left as it is.
+  Size dryLayout(BandedTextInput input) {
+    final _BandRun run = _layOut(input, _prepare(input));
+    run.dispose();
+    return run.size;
+  }
+
+  /// The min-content width of [input]: the larger of the text's own
+  /// min-content width, its floats left out, and the widest float margin
+  /// box.
+  double minIntrinsicWidth(BandedTextInput input) {
+    final _BandedText text = _prepare(input);
+    double width = _unsplitWidthsOf(input, text).min;
+    for (final FlowFloat float in text.floated) {
+      width = math.max(width, float.imageSize.width + input.floatGap);
+    }
+    return width;
+  }
+
+  /// The max-content width of [input]: the text's own max-content width, its
+  /// floats left out, plus every float's margin width, since floats share a
+  /// line with the text.
+  double maxIntrinsicWidth(BandedTextInput input) {
+    final _BandedText text = _prepare(input);
+    double width = _unsplitWidthsOf(input, text).max;
+    for (final FlowFloat float in text.floated) {
+      width += float.imageSize.width + input.floatGap;
+    }
+    return width;
+  }
+
+  /// The min- and max-content widths of the text with its floats left out,
+  /// from one painter that runs the code-tab pass at no width and at no
+  /// width limit; kept per layout inputs while the text is the same.
+  ({double min, double max}) _unsplitWidthsOf(
+    BandedTextInput input,
+    _BandedText text,
+  ) {
+    if (!identical(_unsplitWidthsText, text)) {
+      _unsplitWidths = <ParagraphLayoutInputs, ({double min, double max})>{};
+      _unsplitWidthsText = text;
+    }
+    return _unsplitWidths[input.paragraph] ??= () {
+      final TextSpan span = _SpanSlicer.slice(
+        text.root,
+        0,
+        text.text.length,
+        text.anchors,
+      );
+      final TextPainter painter = TextPainter(text: span);
+      try {
+        configureParagraphPainter(
+          painter,
+          input.paragraph,
+          dimensions: text.drawnDimensions,
+        );
+        final Int32List? tabs = _bandTabs(text, 0, text.anchors, 0);
+        if (tabs == null) {
+          painter.layout();
+          return (
+            min: painter.minIntrinsicWidth,
+            max: painter.maxIntrinsicWidth,
+          );
+        }
+        layoutInlineCodeTabs(
+          painter,
+          content: span,
+          tabOffsets: tabs,
+          minWidth: 0,
+          maxWidth: double.infinity,
+        );
+        final double max = math.max(painter.maxIntrinsicWidth, painter.width);
+        layoutInlineCodeTabs(
+          painter,
+          content: span,
+          tabOffsets: tabs,
+          minWidth: 0,
+          maxWidth: 0,
+        );
+        return (
+          min: codeTabStopsMinIntrinsicWidth(
+            painter,
+            painter.minIntrinsicWidth,
+          ),
+          max: max,
+        );
+      } finally {
+        painter.dispose();
+      }
+    }();
+  }
+
+  /// The tabs of [text] from [start] on, as offsets in a band's painter
+  /// whose text starts with [markLength] mark units, or `null` for none.
+  static Int32List? _bandTabs(
+    _BandedText text,
+    int start,
+    List<int> anchors,
+    int markLength,
+  ) {
+    final Int32List? tabs = text.codeTabs;
+    if (tabs == null) {
+      return null;
+    }
+    final int first = _lowerBound(tabs, start);
+    if (first == tabs.length) {
+      return null;
+    }
+    final int firstAnchor = _lowerBound(anchors, start);
+    return Int32List.fromList(<int>[
+      for (int i = first; i < tabs.length; i++)
+        markLength +
+            tabs[i] -
+            start -
+            (_lowerBound(anchors, tabs[i]) - firstAnchor),
+    ]);
+  }
+
+  /// Lays [painter] out between [minWidth] and [maxWidth] for a band whose
+  /// lines start [origin] in from the starting content edge, through the
+  /// code-tab pass when [tabs] is not `null`.
+  static void _layOutPainter(
+    TextPainter painter,
+    TextSpan content,
+    Int32List? tabs, {
+    required double minWidth,
+    required double maxWidth,
+    required double origin,
+  }) {
+    if (tabs == null) {
+      painter.layout(minWidth: minWidth, maxWidth: maxWidth);
+      return;
+    }
+    layoutInlineCodeTabs(
+      painter,
+      content: content,
+      tabOffsets: tabs,
+      minWidth: minWidth,
+      maxWidth: maxWidth,
+      origin: origin,
+    );
+  }
+
+  /// The height of a line in the paragraph's own style.
+  static double _styleLineHeight(BandedTextInput input, _BandedText text) {
+    final TextPainter painter = TextPainter(
+      text: TextSpan(text: '', style: text.root.style),
+    );
+    try {
+      configureParagraphPainter(painter, input.paragraph, dimensions: null);
+      return painter.preferredLineHeight;
+    } finally {
+      painter.dispose();
+    }
+  }
+
+  _BandRun _layOut(BandedTextInput input, _BandedText text) {
+    final ParagraphLayoutInputs paragraph = input.paragraph;
+    final int length = text.text.length;
+    if (text.anchors.isEmpty && !(input.exclusions.bottom > 0)) {
+      // One band at the content width: the layout a RenderParagraph does.
+      final TextPainter painter = TextPainter(text: text.root);
+      configureParagraphPainter(
+        painter,
+        paragraph,
+        dimensions: text.drawnDimensions,
+      );
+      final double maxWidth = input.contentWidth;
+      _layOutPainter(
+        painter,
+        text.root,
+        text.codeTabs,
+        minWidth: math.min(input.minWidth, maxWidth),
+        maxWidth: maxWidth,
+        origin: 0,
+      );
+      final TextBand band = TextBand._(
+        painter: painter,
+        start: 0,
+        end: length,
+        origin: Offset.zero,
+        keptRect: Offset.zero & painter.size,
+        lineCount: painter.computeLineMetrics().length,
+        painterText: text.text,
+        mark: '',
+        layoutMinWidth: math.min(input.minWidth, maxWidth),
+        layoutWidth: maxWidth,
+        tabOrigin: 0,
+        anchors: const <int>[],
+        firstAnchor: 0,
+        firstDrawnPlaceholder: 0,
+      );
+      return _BandRun(<TextBand>[band], const <FloatExclusion>[], painter.size)
+        ..bandLayouts = 1;
+    }
+    final double width = input.contentWidth.isFinite
+        ? input.contentWidth
+        : maxIntrinsicWidth(input);
+    final bool ltr = paragraph.textDirection == TextDirection.ltr;
+    final List<int> anchors = text.anchors;
+    final List<FlowFloat> floated = text.floated;
+    final List<TextBand> bands = <TextBand>[];
+    final List<FloatExclusion> own = <FloatExclusion>[];
+    int bandLayouts = 0;
+    int probes = 0;
+    FloatExclusions placed = input.exclusions;
+    int nextFloat = 0;
+
+    void place(double top) {
+      final FlowFloat float = floated[nextFloat++];
+      final FloatExclusion exclusion = placeFloat(
+        placed: placed,
+        side: float.side,
+        imageSize: float.imageSize,
+        gap: input.floatGap,
+        top: top,
+        width: width,
+      );
+      own.add(exclusion);
+      placed = placed.adding(exclusion);
+    }
+
+    // Floats with nothing drawn before them are placed first, at the top.
+    while (nextFloat < anchors.length && anchors[nextFloat] - nextFloat == 0) {
+      place(0);
+    }
+    double y = 0;
+    int start = 0;
+    double? lineHeight;
+    while (start < length && text.drawsFrom(start)) {
+      lineHeight ??= _styleLineHeight(input, text);
+      // The paragraph layout breaks before an inline box whatever text
+      // comes before it, so a box wider than the content box takes no mark:
+      // the box stands alone on the band's first line, with nothing there
+      // for a mark to order, and a mark would hold a line of its own.
+      final String mark =
+          start == 0 || _opensWithBoxWiderThan(text, start, width)
+          ? ''
+          : _contextMarkAt(text.text, start, paragraph.textDirection);
+      final TextSpan span = _SpanSlicer.slice(
+        text.root,
+        start,
+        length,
+        anchors,
+        mark: mark.isEmpty ? null : mark,
+      );
+      final int firstDrawn = _lowerBound(text.drawn, start);
+      final TextPainter painter = TextPainter(text: span);
+      configureParagraphPainter(
+        painter,
+        paragraph,
+        dimensions: text.drawnDimensions.sublist(firstDrawn),
+      );
+      final Int32List? tabs = _bandTabs(text, start, anchors, mark.length);
+      final String painterText = span.toPlainText(
+        includeSemanticsLabels: false,
+      );
+      final int firstAnchor = _lowerBound(anchors, start);
+      int painterOffsetOf(int offset) =>
+          _painterOffsetOf(offset, start, mark.length, anchors, firstAnchor);
+
+      double height = lineHeight;
+      int tries = 0;
+      FloatBand band;
+      List<ui.LineMetrics> lines;
+      while (true) {
+        band = nextBandFor(placed, top: y, height: height, width: width);
+        // A band too narrow for anything starts lower down, at the next
+        // float bottom with room beside it.
+        y = band.top;
+        final double bandWidth = band.right - band.left;
+        _layOutPainter(
+          painter,
+          span,
+          tabs,
+          minWidth: bandWidth,
+          maxWidth: bandWidth,
+          origin: ltr ? band.left : width - band.right,
+        );
+        bandLayouts++;
+        lines = painter.computeLineMetrics();
+        if (lines.isEmpty || tries > placed.length) {
+          break;
+        }
+        // A first line taller than the band crosses other floats: lay the
+        // band out again at that line's height.
+        final double first = lines.first.height;
+        if (first == height ||
+            listEquals(
+              placed.crossing(y, y + height),
+              placed.crossing(y, y + first),
+            )) {
+          break;
+        }
+        height = first;
+        tries++;
+      }
+      final int lineCount = lines.length;
+      if (lineCount == 0) {
+        painter.dispose();
+        break;
+      }
+      final double bandWidth = band.right - band.left;
+      final bool narrowed = bandWidth < width - 0.5;
+      final List<int> starts = _lineStartsOf(painter, painterText, lineCount);
+      double lineTop(int i) => lines[i].baseline - lines[i].ascent;
+      double lineBottom(int i) => lineTop(i) + lines[i].height;
+      int lineEnd(int i) =>
+          i + 1 < lineCount ? starts[i + 1] : painterText.length;
+      int cut = lineCount;
+      double? moveTo;
+      final List<int> firstSet = placed.crossing(
+        y + lineTop(0),
+        y + lineBottom(0),
+      );
+      for (int i = 0; i < lineCount; i++) {
+        final double top = y + lineTop(i);
+        final double bottom = y + lineBottom(i);
+        if (i > 0 && !listEquals(placed.crossing(top, bottom), firstSet)) {
+          cut = i;
+          break;
+        }
+        if (narrowed) {
+          bool fits = lines[i].width <= bandWidth + 0.5;
+          if (fits &&
+              !lines[i].hardBreak &&
+              lineEnd(i) > starts[i] &&
+              !_isBreakSpace(painterText.codeUnitAt(lineEnd(i) - 1))) {
+            probes++;
+            fits = !_isUnbreakable(
+              input,
+              text,
+              band: (start: start, mark: mark.length, firstAnchor: firstAnchor),
+              from: math.max(starts[i], mark.length),
+              to: lineEnd(i),
+            );
+          }
+          final double next = placed.nextEdgeBelow(top);
+          if (!fits && next.isFinite) {
+            cut = i;
+            moveTo = next;
+            break;
+          }
+        }
+        // The floats anchored in this line.
+        bool restart = false;
+        bool atBottom = false;
+        while (nextFloat < anchors.length) {
+          final int at = painterOffsetOf(anchors[nextFloat]);
+          final bool inLine =
+              at >= starts[i] &&
+              (at < lineEnd(i) || (i == lineCount - 1 && at <= lineEnd(i)));
+          if (!inLine) {
+            break;
+          }
+          if (!atBottom) {
+            final FlowFloat float = floated[nextFloat];
+            double before = 0;
+            final int from = math.max(starts[i], mark.length);
+            if (at > from) {
+              for (final ui.TextBox box in painter.getBoxesForSelection(
+                TextSelection(baseOffset: from, extentOffset: at),
+              )) {
+                before += box.right - box.left;
+              }
+            }
+            if (floatFitsAt(
+              placed,
+              imageSize: float.imageSize,
+              gap: input.floatGap,
+              top: top,
+              width: width,
+              reserve: before,
+            )) {
+              place(top);
+              restart = true;
+              break;
+            }
+          }
+          place(bottom);
+          atBottom = true;
+        }
+        if (restart) {
+          cut = i;
+          break;
+        }
+        if (atBottom) {
+          cut = i + 1;
+          break;
+        }
+      }
+      if (cut == 0) {
+        // Nothing kept: lay the band out again beside the float placed at
+        // its first line, or lower down where its first line fits.
+        painter.dispose();
+        if (moveTo != null) {
+          y = moveTo;
+        }
+        continue;
+      }
+      int end = cut < lineCount
+          ? _layoutOffsetOf(
+              starts[cut],
+              start,
+              mark.length,
+              anchors,
+              firstAnchor,
+            )
+          : length;
+      if (end <= start) {
+        cut = lineCount;
+        end = length;
+      }
+      final double keptBottom = lineBottom(cut - 1);
+      bands.add(
+        TextBand._(
+          painter: painter,
+          start: start,
+          end: end,
+          origin: Offset(band.left, y),
+          keptRect: Rect.fromLTRB(band.left, y, band.right, y + keptBottom),
+          lineCount: cut,
+          painterText: painterText,
+          mark: mark,
+          layoutMinWidth: bandWidth,
+          layoutWidth: bandWidth,
+          tabOrigin: ltr ? band.left : width - band.right,
+          anchors: anchors,
+          firstAnchor: firstAnchor,
+          firstDrawnPlaceholder: firstDrawn,
+        ),
+      );
+      if (cut == lineCount) {
+        y += keptBottom;
+        break;
+      }
+      start = end;
+      y = moveTo ?? y + lineTop(cut);
+    }
+    // Floats anchored after the last drawn unit go below the text.
+    while (nextFloat < anchors.length) {
+      place(y);
+    }
+    final double height = bands.isEmpty ? 0 : bands.last.keptRect.bottom;
+    return _BandRun(bands, own, Size(width, height))
+      ..bandLayouts = bandLayouts
+      ..probes = probes
+      ..floatPlacements = own.length;
+  }
+
+  /// Whether the line of a band from painter offset [from] to [to] is one
+  /// unit the text cannot break, which the paragraph layout broke only
+  /// because it does not fit.
+  ///
+  /// The line's text and the grapheme cluster after it are laid out after a
+  /// short word and a zero-width space, just narrower than all of them: a
+  /// line may break after a zero-width space whatever follows it (UAX #14
+  /// LB8, before LB13 forbids a break before closing punctuation), so the
+  /// slice moves to the next line whole when no break opportunity lies
+  /// inside it. The paragraph layout's min-content width cannot decide
+  /// this, because it counts only the breaks at spaces, not those between
+  /// ideographs or after a hyphen.
+  bool _isUnbreakable(
+    BandedTextInput input,
+    _BandedText text, {
+    required ({int start, int mark, int firstAnchor}) band,
+    required int from,
+    required int to,
+  }) {
+    final int logicalFrom = _layoutOffsetOf(
+      from,
+      band.start,
+      band.mark,
+      text.anchors,
+      band.firstAnchor,
+    );
+    int next = _layoutOffsetOf(
+      to,
+      band.start,
+      band.mark,
+      text.anchors,
+      band.firstAnchor,
+    );
+    while (next < text.text.length && text.isAnchor(next)) {
+      next++;
+    }
+    if (next >= text.text.length) {
+      return false;
+    }
+    final int clusterEnd =
+        CharacterBoundary(text.text).getTrailingTextBoundaryAt(next) ??
+        next + 1;
+    final TextSpan slice = _SpanSlicer.slice(
+      text.root,
+      logicalFrom,
+      clusterEnd,
+      text.anchors,
+    );
+    const String prefix = '0\u200B';
+    final TextPainter probe = TextPainter(
+      text: TextSpan(
+        style: text.root.style,
+        children: <InlineSpan>[
+          const TextSpan(text: prefix),
+          slice,
+        ],
+      ),
+      textDirection: input.paragraph.textDirection,
+      textScaler: input.paragraph.textScaler,
+      locale: input.paragraph.locale,
+    );
+    try {
+      probe.setPlaceholderDimensions(<PlaceholderDimensions>[
+        for (
+          int k = _lowerBound(text.drawn, logicalFrom);
+          k < text.drawn.length && text.drawn[k] < clusterEnd;
+          k++
+        )
+          text.drawnDimensions[k],
+      ]);
+      probe.layout();
+      probe.layout(maxWidth: math.max(0.0, probe.width - 0.5));
+      return probe.getLineBoundary(const TextPosition(offset: 0)).end <=
+          prefix.length;
+    } finally {
+      probe.dispose();
+    }
+  }
+
+  /// The band whose kept lines hold the vertical position [dy], or the
+  /// nearest band.
+  TextBand? _bandAtY(double dy) {
+    final List<TextBand> all = bands;
+    if (all.isEmpty) {
+      return null;
+    }
+    for (final TextBand band in all) {
+      if (dy < band.keptRect.bottom) {
+        return band;
+      }
+    }
+    return all.last;
+  }
+
+  /// The band that draws the caret at [position].
+  TextBand? _bandOf(TextPosition position) {
+    final List<TextBand> all = bands;
+    for (int i = 0; i < all.length; i++) {
+      final TextBand band = all[i];
+      if (position.offset < band.end ||
+          (position.offset == band.end &&
+              (position.affinity == TextAffinity.upstream ||
+                  i == all.length - 1))) {
+        return band;
+      }
+    }
+    return all.isEmpty ? null : all.last;
+  }
+
+  /// [offset] in [band]'s painter, its vertical position held to the band's
+  /// kept lines.
+  static Offset _localOffset(TextBand band, Offset offset) {
+    final Offset local = offset - band.origin;
+    final double keptHeight = band.keptRect.height;
+    return Offset(
+      local.dx,
+      clampDouble(local.dy, 0, math.max(0.0, keptHeight - 0.01)),
+    );
+  }
+
+  List<ui.TextBox> _boxesIn(
+    List<TextBand> painted,
+    int start,
+    int end,
+    ui.BoxHeightStyle boxHeightStyle,
+    ui.BoxWidthStyle boxWidthStyle,
+  ) {
+    final List<ui.TextBox> boxes = <ui.TextBox>[];
+    for (final TextBand band in painted) {
+      final int from = math.max(start, band.start);
+      final int to = math.min(end, band.end);
+      if (from >= to) {
+        continue;
+      }
+      for (final ui.TextBox box in band.painter.getBoxesForSelection(
+        TextSelection(
+          baseOffset: band.painterOffsetOf(from),
+          extentOffset: band.painterOffsetOf(to),
+        ),
+        boxHeightStyle: boxHeightStyle,
+        boxWidthStyle: boxWidthStyle,
+      )) {
+        boxes.add(_shiftBox(box, band.origin));
+      }
+    }
+    return boxes;
+  }
+
+  @override
+  List<ui.TextBox> boxesForRange(
+    int start,
+    int end, {
+    ui.BoxHeightStyle boxHeightStyle = ui.BoxHeightStyle.tight,
+    ui.BoxWidthStyle boxWidthStyle = ui.BoxWidthStyle.tight,
+  }) => _boxesIn(bands, start, end, boxHeightStyle, boxWidthStyle);
+
+  @override
+  TextPosition positionForOffset(Offset offset) {
+    final TextBand? band = _bandAtY(offset.dy);
+    if (band == null) {
+      return const TextPosition(offset: 0);
+    }
+    final TextPosition position = band.painter.getPositionForOffset(
+      _localOffset(band, offset),
+    );
+    return TextPosition(
+      offset: _clampInt(
+        band.layoutOffsetOf(position.offset),
+        band.start,
+        band.end,
+      ),
+      affinity: position.affinity,
+    );
+  }
+
+  @override
+  ui.GlyphInfo? glyphAt(Offset offset) {
+    final TextBand? band = _bandAtY(offset.dy);
+    if (band == null) {
+      return null;
+    }
+    final ui.GlyphInfo? glyph = band.painter.getClosestGlyphForOffset(
+      _localOffset(band, offset),
+    );
+    if (glyph == null) {
+      return null;
+    }
+    final TextRange range = glyph.graphemeClusterCodeUnitRange;
+    final int start = band.layoutOffsetOfUnit(
+      math.max(range.start, band.mark.length),
+    );
+    final int end = math.max(start, band.layoutOffsetOf(range.end));
+    return ui.GlyphInfo(
+      glyph.graphemeClusterLayoutBounds.shift(band.origin),
+      TextRange(start: start, end: end),
+      glyph.writingDirection,
+    );
+  }
+
+  @override
+  Offset caretOffset(TextPosition position, [Rect caretPrototype = Rect.zero]) {
+    final TextBand? band = _bandOf(position);
+    if (band == null) {
+      return Offset.zero;
+    }
+    final int offset = _clampInt(position.offset, band.start, band.end);
+    return band.painter.getOffsetForCaret(
+          TextPosition(
+            offset: band.painterOffsetOf(offset),
+            affinity: position.affinity,
+          ),
+          caretPrototype,
+        ) +
+        band.origin;
+  }
+
+  @override
+  double caretHeight(TextPosition position) {
+    final TextBand? band = _bandOf(position);
+    if (band == null) {
+      return 0;
+    }
+    final int offset = _clampInt(position.offset, band.start, band.end);
+    return band.painter.getFullHeightForCaret(
+      TextPosition(
+        offset: band.painterOffsetOf(offset),
+        affinity: position.affinity,
+      ),
+      Rect.zero,
+    );
+  }
+
+  @override
+  List<ui.LineMetrics> get lineMetrics {
+    final List<ui.LineMetrics> out = <ui.LineMetrics>[];
+    for (final TextBand band in bands) {
+      final List<ui.LineMetrics> lines = band.painter.computeLineMetrics();
+      for (int i = 0; i < band.lineCount && i < lines.length; i++) {
+        final ui.LineMetrics line = lines[i];
+        out.add(
+          ui.LineMetrics(
+            hardBreak: line.hardBreak,
+            ascent: line.ascent,
+            descent: line.descent,
+            unscaledAscent: line.unscaledAscent,
+            height: line.height,
+            width: line.width,
+            left: line.left + band.origin.dx,
+            baseline: line.baseline + band.origin.dy,
+            lineNumber: out.length,
+          ),
+        );
+      }
+    }
+    return out;
+  }
+
+  /// One box for each placeholder of the text, in text order: a drawn
+  /// placeholder's box in the band that keeps it, in that band's painter
+  /// order, and a float's image rectangle.
+  @override
+  List<ui.TextBox> get placeholderBoxes {
+    final _BandedText? text = _text;
+    if (text == null) {
+      return const <ui.TextBox>[];
+    }
+    final List<ui.TextBox> out = <ui.TextBox>[];
+    int drawnIndex = 0;
+    int floatIndex = 0;
+    final List<FloatExclusion> placedFloats = floats;
+    final List<int> anchors = text.anchors;
+    while (drawnIndex < text.drawn.length || floatIndex < anchors.length) {
+      final bool floatNext =
+          floatIndex < anchors.length &&
+          (drawnIndex >= text.drawn.length ||
+              anchors[floatIndex] < text.drawn[drawnIndex]);
+      if (floatNext) {
+        final Rect image = placedFloats[floatIndex++].imageRect;
+        out.add(
+          ui.TextBox.fromLTRBD(
+            image.left,
+            image.top,
+            image.right,
+            image.bottom,
+            TextDirection.ltr,
+          ),
+        );
+        continue;
+      }
+      final int at = text.drawn[drawnIndex];
+      for (final TextBand band in bands) {
+        if (at < band.start || at >= band.end) {
+          continue;
+        }
+        final List<ui.TextBox>? boxes = band.painter.inlinePlaceholderBoxes;
+        final int index = drawnIndex - band.firstDrawnPlaceholder;
+        if (boxes != null && index < boxes.length) {
+          out.add(_shiftBox(boxes[index], band.origin));
+        }
+        break;
+      }
+      drawnIndex++;
+    }
+    return out;
+  }
+
+  @override
+  int get textLength => _text?.text.length ?? 0;
+
+  @override
+  TextScaler get textScaler => input.paragraph.textScaler;
+
+  @override
+  TextDirection get textDirection => input.paragraph.textDirection;
+
+  /// Lays [span] out in one painter per band, each at its band's width and
+  /// with its band's context mark, through the code-tab pass when the text
+  /// holds tabs; each copy is drawn at its band's place and cut below the
+  /// band's kept lines.
+  @override
+  MarkdownMirroredText mirror(InlineSpan span) {
+    final MarkdownMirroredText? cached = _mirror;
+    if (cached != null &&
+        identical(_mirrorSpan, span) &&
+        _mirrorVersion == _layoutVersion) {
+      return cached;
+    }
+    releaseMirror();
+    final _BandedText text = _text!;
+    final TextSpan root = span is TextSpan
+        ? span
+        : TextSpan(children: <InlineSpan>[span]);
+    final List<TextBand> copies = <TextBand>[];
+    final List<_MirrorBand> painted = <_MirrorBand>[];
+    final List<TextBand> laidOut = bands;
+    for (int i = 0; i < laidOut.length; i++) {
+      final TextBand band = laidOut[i];
+      final TextSpan bandSpan = _SpanSlicer.slice(
+        root,
+        band.start,
+        text.text.length,
+        text.anchors,
+        mark: band.mark.isEmpty ? null : band.mark,
+      );
+      final TextPainter painter = TextPainter(text: bandSpan);
+      configureParagraphPainter(
+        painter,
+        input.paragraph,
+        dimensions: text.drawnDimensions.sublist(band.firstDrawnPlaceholder),
+      );
+      _layOutPainter(
+        painter,
+        bandSpan,
+        _bandTabs(text, band.start, text.anchors, band.mark.length),
+        minWidth: band.layoutMinWidth,
+        maxWidth: band.layoutWidth,
+        origin: band.tabOrigin,
+      );
+      copies.add(
+        TextBand._(
+          painter: painter,
+          start: band.start,
+          end: band.end,
+          origin: band.origin,
+          keptRect: band.keptRect,
+          lineCount: band.lineCount,
+          painterText: band.painterText,
+          mark: band.mark,
+          layoutMinWidth: band.layoutMinWidth,
+          layoutWidth: band.layoutWidth,
+          tabOrigin: band.tabOrigin,
+          anchors: text.anchors,
+          firstAnchor: _lowerBound(text.anchors, band.start),
+          firstDrawnPlaceholder: band.firstDrawnPlaceholder,
+        ),
+      );
+      painted.add(
+        _MirrorBand(
+          painter,
+          band.origin,
+          i == laidOut.length - 1 ? null : band.keptRect.bottom,
+        ),
+      );
+    }
+    final MarkdownMirroredText mirror = MarkdownMirroredText._banded(
+      painted,
+      (
+        int start,
+        int end,
+        ui.BoxHeightStyle boxHeightStyle,
+        ui.BoxWidthStyle boxWidthStyle,
+      ) => _boxesIn(copies, start, end, boxHeightStyle, boxWidthStyle),
+    );
+    _mirrorBands = copies;
+    _mirrorSpan = span;
+    _mirrorVersion = _layoutVersion;
+    _mirror = mirror;
+    return mirror;
+  }
+
+  @override
+  void releaseMirror() {
+    final List<TextBand>? copies = _mirrorBands;
+    if (copies != null) {
+      for (final TextBand band in copies) {
+        band.painter.dispose();
+      }
+    }
+    _mirrorBands = null;
+    _mirrorSpan = null;
+    _mirror = null;
+    _mirrorVersion = -1;
+  }
+
+  /// Releases every painter the layout holds.
+  void dispose() {
+    releaseMirror();
+    _run?.dispose();
+    _run = null;
+  }
+}
+
+int _clampInt(int value, int min, int max) =>
+    value < min ? min : (value > max ? max : value);
+
 /// [MarkdownTextLayout] backed by a [RenderParagraph] subclass that exposes
 /// unshifted (`σ`-routed) geometry queries and captures post-`σ` logical
 /// placeholder boxes and dimensions.
@@ -340,7 +2069,7 @@ final class RenderParagraphLayout implements MarkdownTextLayout {
     painter.text = span;
     configureParagraphPainter(
       painter,
-      _paragraph,
+      ParagraphLayoutInputs.of(_paragraph),
       dimensions: _placeholderDimensions(),
     );
     painter.layout(
@@ -557,7 +2286,11 @@ RtlPlaceholderPermutationResult computeRtlPlaceholderPermutation({
   _BidiScopeTree? scopes;
   bool scopesResolved = false;
   try {
-    configureParagraphPainter(probe, paragraph, dimensions: probeDims);
+    configureParagraphPainter(
+      probe,
+      ParagraphLayoutInputs.of(paragraph),
+      dimensions: probeDims,
+    );
     probe.layout(minWidth: minWidth, maxWidth: maxWidth);
 
     final List<ui.TextBox>? rawInlineBoxes = probe.inlinePlaceholderBoxes;
