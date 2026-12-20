@@ -2126,6 +2126,23 @@ final class _HtmlRenderState {
       if (_outputBudgetReached) {
         break;
       }
+      if (options.resolveHtml) {
+        // The blocks a run of the document stream maps inside the
+        // definition are written once, from the run's tree.
+        final ({String html, int end})? run = _splitOpenBlockRun(children, i);
+        if (run != null) {
+          buffer.write(run.html);
+          if (run.html.isNotEmpty && !run.html.endsWith('\n')) {
+            buffer.writeln();
+          }
+          if (run.end == children.length) {
+            writeFootnoteBackrefsHtml(buffer, def, escapedLabel);
+            buffer.writeln();
+          }
+          i = run.end - 1;
+          continue;
+        }
+      }
       final MarkdownBlockNode child = children[i];
       final bool isLast = i == children.length - 1;
       if (isLast && child is ParagraphNode) {

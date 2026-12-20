@@ -9,6 +9,7 @@
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart'
     show HtmlWrapperEntry, HtmlWrapperKind, htmlInheritedContextOf;
+import 'package:markdown_engine/src/document.dart' show documentRunIndex;
 import 'package:markdown_engine/src/html_fold.dart';
 import 'package:test/test.dart';
 
@@ -630,5 +631,92 @@ void main() {
       expect(reconciled.toHtml(), b.toHtml(), reason: run);
       expect(reconciled.toHtml(), contains('href="/b"'), reason: run);
     }
+  });
+
+  group('a parse under resolveHtml', () {
+    MarkdownDocument parse(String source, MarkdownOptions options) =>
+        const MarkdownEngine().parse(source, options: options);
+
+    // A raw `<div>` inside a paragraph closes the paragraph's `p`, so the
+    // `p` holds the text before it and the rest of the paragraph goes into
+    // the `div`; the `p` stands for that text alone, not for the whole
+    // paragraph. Mutation: let an element that holds only Markdown text
+    // stand for its block whatever closed it (red: the first paragraph
+    // reads `a b`, and the export writes `b` twice).
+    test('a paragraph a raw div closes stands for the text before the div', () {
+      const String source = 'a <div>\nb\n</div> c\n';
+      for (final ({String name, MarkdownOptions options}) preset in _presets) {
+        final MarkdownDocument doc = parse(source, preset.options);
+        final ParagraphNode first = doc.blocks.first as ParagraphNode;
+        expect(first.toPlainText(), 'a ', reason: preset.name);
+        expect(
+          doc.toHtml(),
+          preset.options.githubSurface != MarkdownGithubSurface.comment
+              ? '<p>a </p><div>\nb<p></p>\n</div> c\n'
+              : '<p>a </p><div><br />\nb<p></p>\n</div> c\n',
+          reason: preset.name,
+        );
+      }
+    });
+
+    // The footnote section is fed as the `section` cmark-gfm writes, so a
+    // raw `</div>` inside a definition closes nothing, and a run inside a
+    // definition is written from its tree, with the definition's
+    // indentation left out as cmark-gfm leaves it out. Mutations: feed the
+    // section as a `div` (red: the `</div>` closes the section and starts
+    // a run); write a definition's blocks one by one (red: the HTML block
+    // a run maps writes its source, `    d`).
+    test('a raw div end tag inside a footnote definition leaves the section '
+        'open, and a run inside a definition writes its own text', () {
+      for (final ({String name, MarkdownOptions options}) preset in _presets) {
+        final MarkdownDocument stray = parse(
+          '[^n]: x\n\n    </div>\n\nCite [^n].\n',
+          preset.options,
+        );
+        expect(documentRunIndex(stray).isEmpty, isTrue, reason: preset.name);
+        expect(stray.blocks.last, isA<FootnoteSectionNode>());
+
+        final MarkdownDocument split = parse(
+          '[^n]: intro\n\n    a <div>\n    b\n    </div> c\n    d\n\n'
+          'Cite [^n].\n',
+          preset.options,
+        );
+        expect(split.blocks, hasLength(2), reason: preset.name);
+        final String html = split.toHtml();
+        expect(html, contains('</div> c\nd\n<a href="#fnref-n"'));
+        expect(html, isNot(contains('    d')), reason: preset.name);
+        expect(
+          html.indexOf('</div> c'),
+          lessThan(html.indexOf('</li>')),
+          reason: preset.name,
+        );
+      }
+    });
+
+    // The last step of the pipeline gives an image left at the root a
+    // paragraph of its own, so it is no inline content a later block
+    // joins: a root image alone is no run, and the HTML block after it
+    // stays a block of its own. Mutation: count a root image as pending
+    // inline content (red: one run maps both blocks to one HTML block).
+    test('a root image keeps the stream at base', () {
+      for (final ({String name, MarkdownOptions options}) preset in _presets) {
+        final MarkdownDocument alone = parse(
+          '<img src="a.png">\n',
+          preset.options,
+        );
+        expect(documentRunIndex(alone).isEmpty, isTrue, reason: preset.name);
+        final MarkdownDocument doc = parse(
+          '<img src="a.png">\n\n<span>\nb</span>\n',
+          preset.options,
+        );
+        expect(doc.blocks, hasLength(2), reason: preset.name);
+        expect(doc.blocks, everyElement(isA<HtmlBlockNode>()));
+        expect(
+          doc.toHtml(),
+          startsWith('<p><img src="a.png"></p>\n<span>\nb</span>'),
+          reason: preset.name,
+        );
+      }
+    });
   });
 }

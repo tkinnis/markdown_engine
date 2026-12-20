@@ -18,6 +18,7 @@ import 'html_block_parser.dart'
         copyHtmlElementWith,
         htmlUnwrapCanMoveNodes,
         isHtmlModelPhrasingTag,
+        isMarkdownOriginHtmlElement,
         isHtmlModelTagId,
         joinHtmlTexts,
         ownedHtmlTextCopy;
@@ -1649,7 +1650,8 @@ final class HtmlInsertionSanitizer {
       return;
     }
     final int tagId = element.tagId;
-    if (htmlRemovesWithContent(tagId, surface) || !_rules._keeps(tagId)) {
+    if (!isMarkdownOriginHtmlElement(element) &&
+        (htmlRemovesWithContent(tagId, surface) || !_rules._keeps(tagId))) {
       _walks = true;
       return;
     }
@@ -1973,12 +1975,13 @@ final class _HtmlTreeSanitizer {
           }
         case HtmlElement():
           final int tagId = node.tagId;
-          if (htmlRemovesWithContent(tagId, surface)) {
+          final bool markdownOrigin = isMarkdownOriginHtmlElement(node);
+          if (!markdownOrigin && htmlRemovesWithContent(tagId, surface)) {
             filtered = true;
             out ??= nodes.sublist(0, i);
             continue;
           }
-          if (_keeps(tagId)) {
+          if (markdownOrigin || _keeps(tagId)) {
             final String tag = _lowerNameOf(tagId);
             final List<HtmlAttribute> attrs = _attributes(tag, node.attrs);
             if (tag != 'a' || _holdsAnchorAttribute(attrs)) {

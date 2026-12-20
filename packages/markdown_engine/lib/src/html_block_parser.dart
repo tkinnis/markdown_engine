@@ -12803,6 +12803,12 @@ final class _MarkdownBlockMark {
   /// The Markdown block the element's start tag came from.
   final MarkdownBlockNode block;
 
+  /// Whether something the block fed closed the element before the block's
+  /// own end tag (a raw `<div>` inside a paragraph closes its `p`): the
+  /// content fed after that went elsewhere, so the element holds only part
+  /// of the block and does not stand for it whole.
+  bool closedBeforeEnd = false;
+
   /// Whether the element stands for [block] whole: an atomic element token,
   /// or a block whose fed content holds nothing but its own Markdown nodes,
   /// so the element keeps none of it.
@@ -20893,7 +20899,10 @@ final class HtmlTreeBuilder {
       framesetOk: _framesetOk,
       sawAbbrElement: _sawAbbrElement,
       sawImgWithoutSrc: _sawImgWithoutSrc,
-      pendingInline: _holdsPendingInline(_current),
+      pendingInline: _holdsPendingInline(
+        _current,
+        atRoot: identical(_current, _stack.first),
+      ),
       offsetDelta: 0,
       lineDelta: 0,
     );
@@ -21460,15 +21469,18 @@ final class HtmlTreeBuilder {
         return false;
       }
     }
-    return !_holdsPendingInline(_current);
+    return !_holdsPendingInline(_current, atRoot: containers.isEmpty);
   }
 
   /// Whether [parent] ends with anonymous inline content a block has not
   /// ended yet: text that is not white space, or an inline element that
   /// draws something, after the last block among its children. White
   /// space, and inline elements that hold only white space (a reconstructed
-  /// `<i>\n</i>`), keep nothing pending.
-  static bool _holdsPendingInline(HtmlElement parent) {
+  /// `<i>\n</i>`), keep nothing pending. When [parent] is the tree's root
+  /// ([atRoot]), an `img` child is passed over as white space is: the last
+  /// step of the pipeline gives each image left at the root a paragraph of
+  /// its own ([wrapRootImagesInParagraphs]), so no later block joins it.
+  static bool _holdsPendingInline(HtmlElement parent, {required bool atRoot}) {
     final List<HtmlNode> children = parent.children;
     for (int i = children.length - 1; i >= 0; i--) {
       final HtmlNode node = children[i];
@@ -21481,6 +21493,11 @@ final class HtmlTreeBuilder {
           if (_htmlTagFactsOf(node.tagId) & _phrasingFact == 0) {
             return false;
           }
+        case HtmlElement()
+            when atRoot &&
+                node.tagId == _HtmlTag.img.index &&
+                node.namespace == HtmlNamespace.html:
+          continue;
         case HtmlElement():
           final _MarkdownBlockMark? mark = node._isMarkdownOrigin
               ? _markdownBlockMarks[node]
@@ -21528,10 +21545,11 @@ final class HtmlTreeBuilder {
   /// The tag id of the element cmark-gfm writes around [block]
   /// ([markdownBlockElementTagOf]), or `null` for a block it writes bare.
   ///
-  /// An element the run's tag set drops is fed as a `div`: tree
-  /// construction takes `section`, `figure` and `center` as it takes
-  /// `div`, so the stand-in builds the same tree, and the element that
-  /// records the block stays through the sanitizer.
+  /// The element takes its own name whatever the run's tag set drops, since
+  /// an end tag closes an element by its name (a raw `</div>` inside a
+  /// footnote definition leaves the `section` around it open), and the
+  /// sanitizer keeps every element a Markdown block opened
+  /// ([isMarkdownOriginHtmlElement]).
   int? _markdownTagIdOf(
     MarkdownBlockNode block, {
     bool tightItemParagraph = false,
@@ -21543,8 +21561,7 @@ final class HtmlTreeBuilder {
     if (tag == null) {
       return null;
     }
-    final String fed = keepsHtmlElement(_runOptions!, tag) ? tag : 'div';
-    return _knownHtmlTagAt(fed, 0, fed.length)!.index;
+    return _knownHtmlTagAt(tag, 0, tag.length)!.index;
   }
 
   /// Feeds the start tag [tagId] of a Markdown block at [at], recording
@@ -21973,12 +21990,16 @@ final class HtmlTreeBuilder {
       );
       return null;
     }
+    final _MarkdownBlockMark mark = _MarkdownBlockMark(block);
     final HtmlElement? element = _feedMarkdownStartTag(
       tagId,
       block.span.startOffset,
-      mark: _MarkdownBlockMark(block),
+      mark: mark,
     );
     _feedLeafContent(block);
+    if (element != null && !element._open && tagId != _HtmlTag.hr.index) {
+      mark.closedBeforeEnd = true;
+    }
     _feedLeafEnd(block, tagId);
     return element;
   }
@@ -22235,7 +22256,8 @@ final class HtmlTreeBuilder {
 
   /// Makes [element], the element a leaf block fed since [start] opened,
   /// stand for its block whole when the block maps back to itself: when its
-  /// content holds nothing but the block's own Markdown nodes, or when the
+  /// content holds nothing but the block's own Markdown nodes and nothing
+  /// closed it before the block's end tag, or when the
   /// stream was at base before the block ([baseBefore]) and is at base
   /// after it with the element the one node the block put there. Answers
   /// whether it does.
@@ -22251,7 +22273,7 @@ final class HtmlTreeBuilder {
     if (mark.carrier) {
       return true;
     }
-    if (!_holdsOnlyMarkdown(element) &&
+    if ((mark.closedBeforeEnd || !_holdsOnlyMarkdown(element)) &&
         !(baseBefore && isAtRunBase() && _aloneSince(start, element))) {
       return false;
     }
@@ -22307,6 +22329,14 @@ final class HtmlTreeBuilder {
     return true;
   }
 }
+
+/// Package-internal: whether [element] is one a Markdown block or inline
+/// node opened in a run of the document stream, as cmark-gfm writes it,
+/// rather than one raw HTML opened. The sanitizer keeps such an element
+/// whatever the tag set says, as GitHub's pipeline keeps the elements its
+/// own Markdown renderer writes.
+bool isMarkdownOriginHtmlElement(HtmlElement element) =>
+    element._isMarkdownOrigin;
 
 /// Tag id of `<p>` in [HtmlTreeBuilder], for open-block paragraph pairing.
 final int htmlParagraphTagId = _HtmlTag.p.index;
