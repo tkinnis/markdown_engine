@@ -751,16 +751,6 @@ bool _rawTreeMatchesBlock(RawBlock raw, MarkdownBlockNode prev) {
   }
 }
 
-/// The fold of a resolved Markdown layer: the fold layer, the Markdown
-/// layer it was folded from, the index of its runs, and the "holds raw
-/// HTML" bit of each Markdown-layer block (`null` outside `resolveHtml`).
-typedef _Folded = ({
-  List<MarkdownBlockNode> blocks,
-  List<MarkdownBlockNode> markdownLayer,
-  HtmlRunIndex runIndex,
-  List<bool>? holdsRawHtml,
-});
-
 /// Phase 2 resolution output containing finalized immutable AST blocks,
 /// ordered footnotes, and document-wide inline budget counters.
 final class Phase2Result {
@@ -2613,8 +2603,10 @@ final class _InlineResolver {
     final FallbackIdCarryOver? carry = idCarryOver;
     final List<MarkdownBlockNode> resolvedBlocks;
     _CarryContext? suffixCarry;
-    _topRawHtml = options.resolveHtml ? <bool>[] : null;
-    _sc.sawRawInlineHtml = false;
+    if (options.resolveHtml) {
+      _topRawHtml = <bool>[];
+      _sc.sawRawInlineHtml = false;
+    }
     if (carry == null) {
       resolvedBlocks = records == null
           ? _resolveTopLevelBlocksFresh(rawBlocks)
@@ -2634,18 +2626,10 @@ final class _InlineResolver {
       );
     }
     if (rawFootnotes.isEmpty) {
-      final _Folded folded = _foldDocument(resolvedBlocks, carry);
-      return Phase2Result(
-        blocks: _applyCustomHeadingSlugs(folded.blocks),
-        markdownLayer: folded.markdownLayer,
-        runIndex: folded.runIndex,
-        holdsRawHtml: folded.holdsRawHtml,
-        footnotes: const <FootnoteDefinitionNode>[],
-        undefinedFootnoteReferences: _finalizeUndefinedFootnoteRefs(),
-        totalTokens: _totalTokens,
-        expandedOutputBytes: _expandedOutputBytes,
-        budgetTruncated: _budgetTruncated,
-        headingCount: _resolvedHeadingCount,
+      return _finishDocument(
+        resolvedBlocks,
+        const <FootnoteDefinitionNode>[],
+        carry,
       );
     }
 
@@ -2654,13 +2638,28 @@ final class _InlineResolver {
       carry,
       suffixCarry,
     );
-    final _Folded folded = _foldDocument(step.blocks, carry);
+    return _finishDocument(step.blocks, step.footnotes, carry);
+  }
+
+  /// The result of a resolution whose Markdown layer, its resolved
+  /// top-level blocks with the footnote section last, is [markdownLayer]:
+  /// under `resolveHtml` its blocks are the fold layer [_foldDocument]
+  /// folds it into; otherwise they are the Markdown layer itself, and no
+  /// fold runs.
+  Phase2Result _finishDocument(
+    List<MarkdownBlockNode> markdownLayer,
+    List<FootnoteDefinitionNode> footnotes,
+    FallbackIdCarryOver? carry,
+  ) {
+    final List<bool>? bits = _topRawHtml;
+    final ({List<MarkdownBlockNode> blocks, HtmlRunIndex runIndex})? folded =
+        bits == null ? null : _foldDocument(markdownLayer, bits, carry);
     return Phase2Result(
-      blocks: _applyCustomHeadingSlugs(folded.blocks),
-      markdownLayer: folded.markdownLayer,
-      runIndex: folded.runIndex,
-      holdsRawHtml: folded.holdsRawHtml,
-      footnotes: step.footnotes,
+      blocks: _applyCustomHeadingSlugs(folded?.blocks ?? markdownLayer),
+      markdownLayer: markdownLayer,
+      runIndex: folded?.runIndex ?? HtmlRunIndex.empty,
+      holdsRawHtml: bits,
+      footnotes: footnotes,
       undefinedFootnoteReferences: _finalizeUndefinedFootnoteRefs(),
       totalTokens: _totalTokens,
       expandedOutputBytes: _expandedOutputBytes,
@@ -2670,24 +2669,17 @@ final class _InlineResolver {
   }
 
   /// Folds [markdownLayer], the resolved top-level blocks with the footnote
-  /// section last, into the fold layer under `resolveHtml`; with [carry],
-  /// writes the carry's fold-view fields through both documents' run
-  /// indexes. A resolution of a range of a document (a source base past 0)
-  /// is not folded: its caller folds the document it splices.
-  _Folded _foldDocument(
+  /// section last, into the fold layer under `resolveHtml`, [bits] the
+  /// "holds raw HTML" bit of each block the top-level loops resolved; with
+  /// [carry], writes the carry's fold-view fields through both documents'
+  /// run indexes. A resolution of a range of a document (a source base past
+  /// 0) is not folded: its caller folds the document it splices.
+  ({List<MarkdownBlockNode> blocks, HtmlRunIndex runIndex}) _foldDocument(
     List<MarkdownBlockNode> markdownLayer,
+    List<bool> bits,
     FallbackIdCarryOver? carry,
   ) {
-    final List<bool>? bits = _topRawHtml;
     _topRawHtml = null;
-    if (bits == null) {
-      return (
-        blocks: markdownLayer,
-        markdownLayer: markdownLayer,
-        runIndex: HtmlRunIndex.empty,
-        holdsRawHtml: null,
-      );
-    }
     while (bits.length < markdownLayer.length) {
       // The footnote section, which no top-level loop resolved.
       bits.add(blockHoldsRawHtml(markdownLayer[bits.length]));
@@ -2699,12 +2691,7 @@ final class _InlineResolver {
           nextRunIndex: HtmlRunIndex.empty,
         );
       }
-      return (
-        blocks: markdownLayer,
-        markdownLayer: markdownLayer,
-        runIndex: HtmlRunIndex.empty,
-        holdsRawHtml: bits,
-      );
+      return (blocks: markdownLayer, runIndex: HtmlRunIndex.empty);
     }
     final ({List<MarkdownBlockNode> blocks, HtmlRunIndex runIndex}) folded =
         foldMarkdownLayer(
@@ -2726,12 +2713,7 @@ final class _InlineResolver {
     if (folded.runIndex.convertsHeadings) {
       _sc.hasCustomHeadingSlugs = true;
     }
-    return (
-      blocks: folded.blocks,
-      markdownLayer: markdownLayer,
-      runIndex: folded.runIndex,
-      holdsRawHtml: bits,
-    );
+    return folded;
   }
 
   /// The footnote step of a resolution whose document defines a footnote,

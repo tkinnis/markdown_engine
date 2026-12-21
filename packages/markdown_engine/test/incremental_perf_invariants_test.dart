@@ -7,6 +7,9 @@ import 'package:markdown_engine/src/block_parser.dart'
         TopLevelFinalizeProbe,
         parseBlocks;
 import 'package:markdown_engine/src/document.dart';
+import 'package:markdown_engine/src/html_fold.dart'
+    show countFoldSplitGroupLookups;
+import 'package:markdown_engine/src/incremental.dart' show fellBackToFullParse;
 import 'package:test/test.dart';
 
 import '../../../tool/src/benchmark_workloads.dart'
@@ -625,5 +628,171 @@ void main() {
         expect(TopLevelFinalizeProbe.calls, 0);
       },
     );
+  });
+
+  group('Split-group upkeep without resolveHtml', () {
+    // A document with headings a slug pass renames, raw HTML inside
+    // paragraphs and a footnote: the shapes whose blocks a parse or an edit
+    // rebuilds, and the raw tags a resolution under resolveHtml splits.
+    const String source =
+        '# Title\n'
+        '\n'
+        'Intro <b>bold\n'
+        '\n'
+        'text</b> after.\n'
+        '\n'
+        '# Title\n'
+        '\n'
+        'Body paragraph one.\n'
+        '\n'
+        'Body <div>inner</div> paragraph two.\n'
+        '\n'
+        '## Section\n'
+        '\n'
+        'Last paragraph.\n';
+    const String withFootnote = '$source\nSee[^n].\n\n[^n]: A note.\n';
+
+    ({String next, int start, int oldEnd, int newEnd}) replace(
+      String text,
+      String from,
+      String to,
+    ) {
+      final int at = text.indexOf(from);
+      return (
+        next: text.replaceRange(at, at + from.length, to),
+        start: at,
+        oldEnd: at + from.length,
+        newEnd: at + to.length,
+      );
+    }
+
+    for (final (String preset, MarkdownOptions options)
+        in <(String, MarkdownOptions)>[
+          ('default', const MarkdownOptions()),
+          ('gfm', const MarkdownOptions.gfm()),
+          ('extended', const MarkdownOptions.extended()),
+        ]) {
+      // Only a resolution under resolveHtml records a split group, so a
+      // document without it carries none from one block list to the next.
+      // Mutation: carry the split groups in a document's creation whatever
+      // its options (red: every parse and edit looks up its rebuilt
+      // blocks).
+      test('$preset: a parse and its edits look up no split group', () {
+        expect(options.resolveHtml, isFalse);
+        final MarkdownEngine engine = MarkdownEngine(defaultOptions: options);
+        final IncrementalMarkdownParser parser = IncrementalMarkdownParser(
+          engine: engine,
+        );
+        for (final String text in <String>[source, withFootnote]) {
+          final (MarkdownDocument doc, int parsed) = countFoldSplitGroupLookups(
+            () => engine.parse(text),
+          );
+          expect(parsed, 0, reason: '$preset parse');
+          expect(doc.outline, isNotEmpty);
+          for (final (String from, String to) in <(String, String)>[
+            ('Body paragraph one.', 'Body paragraph *one* edited.'),
+            ('## Section', '## Renamed section'),
+            ('Last paragraph.', '# Title\n\nLast paragraph.'),
+          ]) {
+            final edit = replace(text, from, to);
+            final (
+              IncrementalParseResult result,
+              int edited,
+            ) = countFoldSplitGroupLookups(
+              () => parser.parseIncremental(
+                edit.next,
+                previousDocument: doc,
+                editStartOffset: edit.start,
+                editOldEndOffset: edit.oldEnd,
+                editNewEndOffset: edit.newEnd,
+              ),
+            );
+            expect(edited, 0, reason: '$preset edit "$from"');
+            expect(
+              result.document.toHtml(),
+              engine.parse(edit.next).toHtml(),
+              reason: '$preset edit "$from"',
+            );
+          }
+        }
+      });
+
+      // An edit whose previous document was parsed under other options is a
+      // full reparse whose blocks are reconciled with the previous
+      // document's, and the document the reconciled blocks make stands for
+      // a Markdown layer only under resolveHtml.
+      // Mutation: write the reconciled blocks back into a Markdown layer
+      // whatever the options (red: the reparse looks up every block the
+      // reconciliation rebuilt).
+      test('$preset: a full reparse looks up no split group', () {
+        expect(options.resolveHtml, isFalse);
+        final MarkdownEngine engine = MarkdownEngine(defaultOptions: options);
+        final IncrementalMarkdownParser parser = IncrementalMarkdownParser(
+          engine: engine,
+        );
+        final MarkdownOptions previousOptions =
+            options == const MarkdownOptions()
+            ? const MarkdownOptions.gfm()
+            : const MarkdownOptions();
+        final MarkdownDocument previous = MarkdownEngine(
+          defaultOptions: previousOptions,
+        ).parse(withFootnote);
+        for (final (String from, String to) in <(String, String)>[
+          ('Body paragraph one.', 'Body paragraph *one* edited.'),
+          ('## Section', '## Renamed section'),
+          ('[^n]: A note.', '[^n]: A rewritten note.'),
+        ]) {
+          final edit = replace(withFootnote, from, to);
+          final (
+            IncrementalParseResult result,
+            int lookups,
+          ) = countFoldSplitGroupLookups(
+            () => parser.parseIncremental(
+              edit.next,
+              previousDocument: previous,
+              options: options,
+              editStartOffset: edit.start,
+              editOldEndOffset: edit.oldEnd,
+              editNewEndOffset: edit.newEnd,
+            ),
+          );
+          expect(fellBackToFullParse(result), isTrue);
+          expect(lookups, 0, reason: '$preset reparse "$from"');
+          expect(
+            result.document.toHtml(),
+            engine.parse(edit.next).toHtml(),
+            reason: '$preset reparse "$from"',
+          );
+        }
+      });
+    }
+
+    // The counter's positive control: under resolveHtml a heading edit
+    // rebuilds the headings for their slugs, and the rebuilt blocks carry
+    // the split groups recorded on the blocks they stand for.
+    test('github: a heading edit looks up the blocks it rebuilt', () {
+      const MarkdownOptions options = MarkdownOptions.github();
+      final MarkdownEngine engine = MarkdownEngine(defaultOptions: options);
+      final IncrementalMarkdownParser parser = IncrementalMarkdownParser(
+        engine: engine,
+      );
+      final MarkdownDocument doc = engine.parse(source);
+      expect(doc.outline, isNotEmpty);
+      final edit = replace(source, '## Section', '# Title');
+      final (
+        IncrementalParseResult result,
+        int edited,
+      ) = countFoldSplitGroupLookups(
+        () => parser.parseIncremental(
+          edit.next,
+          previousDocument: doc,
+          editStartOffset: edit.start,
+          editOldEndOffset: edit.oldEnd,
+          editNewEndOffset: edit.newEnd,
+        ),
+      );
+      expect(edited, greaterThan(0));
+      expect(result.document.toHtml(), engine.parse(edit.next).toHtml());
+    });
   });
 }

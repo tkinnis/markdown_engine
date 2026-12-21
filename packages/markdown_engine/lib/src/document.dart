@@ -1293,25 +1293,34 @@ void _storeDocumentLayers(
     return;
   }
   if (runIndex == null || runIndex.isEmpty) {
-    // One layer: the blocks a heading slug pass rebuilt keep the split
-    // groups the next edit's fold feeds as one block.
-    transferFoldSplitGroups(markdownLayer, doc._blocks);
+    // One layer: under resolveHtml the blocks a heading slug pass rebuilt
+    // keep the split groups the next edit's fold feeds as one block.
+    // Without it the resolution recorded none.
+    if (doc.options.resolveHtml) {
+      transferFoldSplitGroups(markdownLayer, doc._blocks);
+    }
     return;
   }
+  // Only a fold under resolveHtml finds a run, and the layer accessors read
+  // an entry only for a document under it.
+  assert(doc.options.resolveHtml, 'a run index stored without resolveHtml');
   _documentLayers[doc] = (markdownLayer: markdownLayer, runIndex: runIndex);
 }
 
 /// Package-internal: the Markdown layer of [doc], the top-level blocks the
 /// block parser and the inline resolver made, which the document stream
 /// folded into [MarkdownDocument.blocks]; the blocks themselves when the
-/// fold found no run.
+/// fold found no run. Only a document under `resolveHtml` is folded, so
+/// only one under it can hold two layers.
 List<MarkdownBlockNode> documentMarkdownLayer(MarkdownDocument doc) =>
-    _documentLayers[doc]?.markdownLayer ?? doc._blocks;
+    (doc.options.resolveHtml ? _documentLayers[doc]?.markdownLayer : null) ??
+    doc._blocks;
 
 /// Package-internal: the runs the document stream's fold found in [doc],
 /// empty when its blocks are its Markdown layer.
 HtmlRunIndex documentRunIndex(MarkdownDocument doc) =>
-    _documentLayers[doc]?.runIndex ?? HtmlRunIndex.empty;
+    (doc.options.resolveHtml ? _documentLayers[doc]?.runIndex : null) ??
+    HtmlRunIndex.empty;
 
 /// Package-internal accessor returning the raw outline list of [doc].
 List<MarkdownOutlineItem> rawDocumentOutline(MarkdownDocument doc) =>
@@ -1406,8 +1415,10 @@ MarkdownDocument replaceDocumentBlocks(
     inlineTokenCount: doc._effectiveTotals?.inlineTokenCount ?? 0,
     omittedFrom: documentOmittedFrom(doc),
     // Reconciled blocks stand for the fold layer node for node; their
-    // nodes outside every run are written into the Markdown layer.
-    markdownLayer: blocks.length == doc._blocks.length
+    // nodes outside every run are written into the Markdown layer. Without
+    // resolveHtml the blocks are the one layer.
+    markdownLayer:
+        doc.options.resolveHtml && blocks.length == doc._blocks.length
         ? writeBackFoldBlocks(
             documentMarkdownLayer(doc),
             documentRunIndex(doc),

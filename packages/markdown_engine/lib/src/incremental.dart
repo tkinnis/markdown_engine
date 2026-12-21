@@ -650,9 +650,11 @@ final class IncrementalMarkdownParser {
             windowBlockId: windowBlockId,
             dirtyIdPrefix: dirtyIdPrefix,
           );
-      // The window's blocks rebuilt for their ids keep the split groups
-      // the fold feeds as one block.
-      transferFoldSplitGroups(dirtyBlocks, resolved.blocks);
+      // Under resolveHtml the window's blocks rebuilt for their ids keep
+      // the split groups the fold feeds as one block.
+      if (effective.resolveHtml) {
+        transferFoldSplitGroups(dirtyBlocks, resolved.blocks);
+      }
       dirtyBlocks = resolved.blocks;
       nextIdGen = resolved.nextIdGen;
     } else if (dirtyBlocks.isEmpty) {
@@ -771,9 +773,10 @@ final class IncrementalMarkdownParser {
         break;
       }
     }
-    final bool headingsChanged =
-        oldMiddleHadHeading ||
-        containsHeadingInBlocks(foldBlocks.sublist(foldStart, foldEnd));
+    bool headingsChanged = oldMiddleHadHeading;
+    for (int i = foldStart; !headingsChanged && i < foldEnd; i++) {
+      headingsChanged = blockContainsHeading(foldBlocks[i]);
+    }
 
     final List<MarkdownBlockNode> finalBlocks;
     final List<MarkdownOutlineItem>? outline;
@@ -794,7 +797,7 @@ final class IncrementalMarkdownParser {
       })
       rebuilt = recomputeSlugsAndOutline(foldBlocks, effective);
       finalBlocks = rebuilt.blocks;
-      if (runIndex.isEmpty) {
+      if (effective.resolveHtml && runIndex.isEmpty) {
         // The one layer's headings rebuilt for their slugs keep the split
         // groups the next edit's fold feeds as one block.
         transferFoldSplitGroups(foldBlocks, finalBlocks);
@@ -812,8 +815,10 @@ final class IncrementalMarkdownParser {
       remoteImages = null;
     } else {
       final List<String> prevRemoteImages = rawDocumentRemoteImages(prevDoc);
-      final List<String> dirtyImages = collectRemoteImagesFromBlocks(
-        finalBlocks.sublist(foldStart, foldEnd),
+      final List<String> dirtyImages = collectRemoteImagesFromBlockRange(
+        finalBlocks,
+        foldStart,
+        foldEnd,
         options: effective,
       );
       if (prevRemoteImages.isEmpty && dirtyImages.isEmpty) {
@@ -964,18 +969,20 @@ final class IncrementalMarkdownParser {
             )
           : 0,
     );
+    final List<MarkdownBlockNode> prevLayer = documentMarkdownLayer(prevDoc);
+    final HtmlRunIndex prevRunIndex = documentRunIndex(prevDoc);
     final FallbackIdCarryOver carry = FallbackIdCarryOver(
-      prevBlocks: documentMarkdownLayer(prevDoc),
+      prevBlocks: prevLayer,
       prevFoldBlocks: rawDocumentBlocks(prevDoc),
-      prevRunIndex: documentRunIndex(prevDoc),
+      prevRunIndex: prevRunIndex,
       prevLinkDefinitions: linkDefinitionsForLookup(prevDoc.linkDefinitions),
       prevAbbreviations: prevDoc.abbreviations,
       // The resolver reads the Markdown layer's definitions, the ones a
-      // run's context has not rebuilt.
-      prevFootnotes: footnotesOfSectionIn(
-        prevDoc.footnotes,
-        documentMarkdownLayer(prevDoc),
-      ),
+      // run's context has not rebuilt; a document without a run holds the
+      // section's definitions as its footnotes.
+      prevFootnotes: prevRunIndex.isEmpty
+          ? prevDoc.footnotes
+          : footnotesOfSectionIn(prevDoc.footnotes, prevLayer),
       nextLinkDefinitions: linkDefinitionsForLookup(phase1.linkDefinitions),
       nextAbbreviations: phase1.abbreviations,
       nextRawFootnotes: phase1.footnoteDefinitions,
@@ -1021,12 +1028,15 @@ final class IncrementalMarkdownParser {
       inlineTokenCount: phase2.totalTokens,
       omittedFrom: phase1.omittedFrom,
       // The reconciled fold nodes outside every run stand for their
-      // Markdown-layer blocks, which the next carry reads.
-      markdownLayer: writeBackFoldBlocks(
-        phase2.markdownLayer,
-        phase2.runIndex,
-        reconciled.blocks,
-      ),
+      // Markdown-layer blocks, which the next carry reads. Without
+      // resolveHtml the reconciled blocks are the one layer.
+      markdownLayer: effective.resolveHtml
+          ? writeBackFoldBlocks(
+              phase2.markdownLayer,
+              phase2.runIndex,
+              reconciled.blocks,
+            )
+          : null,
       runIndex: phase2.runIndex,
     );
     return IncrementalParseResult._(

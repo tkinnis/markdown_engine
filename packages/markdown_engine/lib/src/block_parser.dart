@@ -3224,9 +3224,10 @@ final class _BlockEngine {
   /// [rawBlockMayHoistLists].
   bool _anyMayHoistLists = false;
 
-  /// Whether an HTML block was built since the top-level build loop last
-  /// cleared it: the loop clears it before each top-level block, so after
-  /// the block it tells whether the block holds an HTML block at any depth.
+  /// Under `resolveHtml`, whether an HTML block was built since the
+  /// top-level build loop last read it: the loop reads and clears it after
+  /// each top-level block, so it tells whether the block holds an HTML
+  /// block at any depth. Never set without `resolveHtml`.
   bool _builtHtmlBlock = false;
 
   /// Whether any top-level block of the last build holds an HTML block.
@@ -4409,6 +4410,7 @@ final class _BlockEngine {
     _anyMayHoistLists = false;
     _anyDefinitionMayHoistLists = false;
     _anyHoldsHtmlBlock = false;
+    _builtHtmlBlock = false;
     final List<RawBlock> topBlocks = <RawBlock>[];
     final List<_OpenBlock> rootChildren = _root.children;
     Int32List? entryRoots;
@@ -4451,8 +4453,14 @@ final class _BlockEngine {
         break;
       }
       final _OpenBlock root = rootChildren[i];
-      _builtHtmlBlock = false;
       final RawBlock? built = _buildBlock(root, isTopLevel: true);
+      if (_builtHtmlBlock) {
+        _builtHtmlBlock = false;
+        if (built != null) {
+          _rawHoldsHtmlBlock[built] = true;
+          _anyHoldsHtmlBlock = true;
+        }
+      }
       if (built != null) {
         if (entryRoots != null) {
           entryRoots[topBlocks.length] = i;
@@ -4460,10 +4468,6 @@ final class _BlockEngine {
         if (root.mayHoistLists) {
           _rawMayHoistLists[built] = true;
           _anyMayHoistLists = true;
-        }
-        if (_builtHtmlBlock && options.resolveHtml) {
-          _rawHoldsHtmlBlock[built] = true;
-          _anyHoldsHtmlBlock = true;
         }
         topBlocks.add(built);
         if (built is RawHtmlBlock) {
@@ -7175,10 +7179,12 @@ final class _BlockEngine {
     }
 
     if (block is _HtmlOpenBlock) {
-      _builtHtmlBlock = true;
       final String literal = block.materializeLiteral(source);
-      if (options.resolveHtml && _containsHtmlHeadingTag(literal)) {
-        _hasHeading = true;
+      if (options.resolveHtml) {
+        _builtHtmlBlock = true;
+        if (_containsHtmlHeadingTag(literal)) {
+          _hasHeading = true;
+        }
       }
       return RawHtmlBlock(
         blockId: block.blockId,

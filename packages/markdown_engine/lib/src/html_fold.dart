@@ -444,7 +444,9 @@ void recordFoldSplitGroup(
 /// [before] records ([recordFoldSplitGroup]), at any depth: [after] is
 /// [before] with its blocks rebuilt for their ids (a reconcile's output,
 /// the same blocks in the same places), whose fragments are new instances
-/// with other content identities.
+/// with other content identities. A block [after] shares with [before]
+/// keeps its own record. Only a resolution under `resolveHtml` records a
+/// split group, so only one under `resolveHtml` has any to carry.
 void transferFoldSplitGroups(
   List<MarkdownBlockNode> before,
   List<MarkdownBlockNode> after,
@@ -455,14 +457,16 @@ void transferFoldSplitGroups(
   for (int i = 0; i < before.length; i++) {
     final MarkdownBlockNode from = before[i];
     final MarkdownBlockNode to = after[i];
-    final _SplitGroup? group = _foldSplitGroups[from];
-    if (group != null &&
-        !identical(from, to) &&
-        i + group.size <= after.length) {
-      recordFoldSplitGroup(after.sublist(i, i + group.size), group.feed);
-    }
     if (identical(from, to)) {
       continue;
+    }
+    assert(() {
+      _splitGroupLookups.current?.count++;
+      return true;
+    }());
+    final _SplitGroup? group = _foldSplitGroups[from];
+    if (group != null && i + group.size <= after.length) {
+      recordFoldSplitGroup(after.sublist(i, i + group.size), group.feed);
     }
     final List<List<MarkdownBlockNode>> fromLists = childBlockListsOf(
       from,
@@ -603,6 +607,20 @@ final DebugCounterSlot<DebugStepCount> _foldWalkedBlocks =
 
 final DebugCounterSlot<DebugStepCount> _foldSnapshotsTaken =
     DebugCounterSlot<DebugStepCount>();
+
+final DebugCounterSlot<DebugStepCount> _splitGroupLookups =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of blocks
+/// [transferFoldSplitGroups] looked up a split group for inside [action]:
+/// each block of a rebuilt list that is not the block it stands for, at
+/// any depth. Counted in debug builds only.
+@visibleForTesting
+(T, int) countFoldSplitGroupLookups<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _splitGroupLookups.run(counter, action);
+  return (result, counter.count);
+}
 
 /// Runs [action] and returns its result paired with the number of
 /// snapshots ([HtmlFoldSnapshot]) the fold took inside [action]: one at
