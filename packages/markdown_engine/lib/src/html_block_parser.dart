@@ -3272,6 +3272,10 @@ final class _HtmlAstBuilder {
   HtmlTree? _foldTree;
   String Function()? _foldNextId;
 
+  /// In a fold conversion, the elements at the top level of the run's
+  /// tree, gathered when an alert first asks whether it is one of them.
+  Set<HtmlElement>? _foldRootElements;
+
   /// In a fold conversion: the blocks that are fold-layer nodes of their
   /// own at a Markdown container's level (Markdown parts and containers,
   /// the nodes rule 4 maps, and the HTML blocks other content gathers
@@ -4352,9 +4356,15 @@ final class _HtmlAstBuilder {
     }
   }
 
+  /// Whether [prev] and [next], adjacent texts, read as one text: never a
+  /// text a Markdown inline maps back to, and never two texts apart in the
+  /// source where either one's written form holds a character reference,
+  /// whose written spaces then stay. An open block's tree reads no literal,
+  /// so only a fold conversion, which reads the document, finds that form.
   bool _canCoalesceAdjacentHtmlText(HtmlText prev, HtmlText next) {
-    if (openBlockSpan != null) {
-      return prev._mdOrigin == null && next._mdOrigin == null;
+    if (openBlockSpan != null &&
+        (prev._mdOrigin != null || next._mdOrigin != null)) {
+      return false;
     }
     if (prev.literalEnd == next.literalStart) {
       return true;
@@ -5646,10 +5656,10 @@ final class _HtmlAstBuilder {
         case FootnoteSectionNode():
           parts.add(_foldSection(elem, mark, block, idPrefix: idPrefix));
         case FootnoteDefinitionNode():
-          out.addAll(<MarkdownBlockNode>[
-            ..._foldKept(mark, block.children),
-            ..._convertFoldChildList(elem.children, idPrefix: idPrefix),
-          ]);
+          // An item a raw end tag moved out of the section: the HTML parser
+          // keeps it, so it stays a definition, with its id and back
+          // references.
+          parts.add(_foldDefinition(elem, mark, block, idPrefix: idPrefix));
         case ParagraphNode():
           parts.add(_foldParagraph(elem, block));
         case HeadingNode():
@@ -5879,8 +5889,38 @@ final class _HtmlAstBuilder {
       ...kept,
       ..._convertFoldChildList(elem.children, idPrefix: idPrefix),
     ];
+    final AlertMarkerLine? marker = mark.alertMarker;
     final MarkdownBlockNode node;
-    if (_sameBlocks(children, own)) {
+    if (marker != null &&
+        !(_foldRootElements ??= _rootElementsOf(_foldTree!)).contains(elem)) {
+      // GitHub draws an alert only from a blockquote its HTML leaves at the
+      // top level; any other is a blockquote that starts with the marker.
+      final MarkdownBlockNode? first = children.isEmpty ? null : children.first;
+      if (marker.continues && first is ParagraphNode) {
+        children[0] = createFrozenParagraphNode(
+          blockId: first.blockId,
+          children: freezeFreshList<MarkdownInlineNode>(<MarkdownInlineNode>[
+            ...marker.inlines,
+            ...first.children,
+          ]),
+          span: first.span,
+        );
+      } else {
+        children.insert(
+          0,
+          createFrozenParagraphNode(
+            blockId: _foldNextId!(),
+            children: freezeFreshList<MarkdownInlineNode>(marker.inlines),
+            span: marker.lineSpan,
+          ),
+        );
+      }
+      node = createFrozenBlockQuoteNode(
+        blockId: quote.blockId,
+        children: _freezeBlocks(children),
+        span: _foldSpanOf(quote, elem, kept: kept.isEmpty ? null : kept.last),
+      );
+    } else if (_sameBlocks(children, own)) {
       node = quote;
     } else {
       final SourceSpan span = _foldSpanOf(
@@ -5934,30 +5974,8 @@ final class _HtmlAstBuilder {
         }
         final MarkdownBlockNode def = childMark.block;
         if (def is FootnoteDefinitionNode) {
-          final List<MarkdownBlockNode> defChildren = def.children;
-          final List<MarkdownBlockNode> kept = _foldKept(
-            childMark,
-            defChildren,
-          );
-          final List<MarkdownBlockNode> children = <MarkdownBlockNode>[
-            ...kept,
-            ..._convertFoldChildList(node.children, idPrefix: idPrefix),
-          ];
           definitions.add(
-            _sameBlocks(children, defChildren)
-                ? def
-                : createFrozenFootnoteDefinitionNode(
-                    blockId: def.blockId,
-                    label: def.label,
-                    index: def.index,
-                    referenceCount: def.referenceCount,
-                    children: _freezeBlocks(children),
-                    span: _foldSpanOf(
-                      def,
-                      node,
-                      kept: kept.isEmpty ? null : kept.last,
-                    ),
-                  ),
+            _foldDefinition(node, childMark, def, idPrefix: idPrefix),
           );
         }
       }
@@ -5977,6 +5995,37 @@ final class _HtmlAstBuilder {
           );
     _attachFoldContext(node, section);
     return node;
+  }
+
+  /// The definition [elem], the element [definition]'s start tag opened,
+  /// maps to: its children before the run, then its element's children
+  /// (rule 1).
+  FootnoteDefinitionNode _foldDefinition(
+    HtmlElement elem,
+    _MarkdownBlockMark mark,
+    FootnoteDefinitionNode definition, {
+    required String idPrefix,
+  }) {
+    final List<MarkdownBlockNode> own = definition.children;
+    final List<MarkdownBlockNode> kept = _foldKept(mark, own);
+    final List<MarkdownBlockNode> children = <MarkdownBlockNode>[
+      ...kept,
+      ..._convertFoldChildList(elem.children, idPrefix: idPrefix),
+    ];
+    return _sameBlocks(children, own)
+        ? definition
+        : createFrozenFootnoteDefinitionNode(
+            blockId: definition.blockId,
+            label: definition.label,
+            index: definition.index,
+            referenceCount: definition.referenceCount,
+            children: _freezeBlocks(children),
+            span: _foldSpanOf(
+              definition,
+              elem,
+              kept: kept.isEmpty ? null : kept.last,
+            ),
+          );
   }
 
   /// The one-item list a Markdown item's element [elem] maps to when no
@@ -12788,6 +12837,77 @@ final class HtmlText extends HtmlNode {
   }
 }
 
+/// Package-internal: writes the opening of [alert] as the HTML export
+/// writes it, up to and including its title paragraph and the line feed
+/// after it.
+void writeAlertStartHtml(StringBuffer out, AlertNode alert) {
+  out
+    ..write('<div class="markdown-alert markdown-alert-')
+    ..write(alert.kind.name)
+    ..write('">\n<p class="markdown-alert-title">');
+  writeEscapedHtml(out, alert.title);
+  out.write('</p>\n');
+}
+
+/// The elements [tree]'s root holds: the top level GitHub draws an alert
+/// at. An element's parent link is no guide, since the sanitizer shares
+/// the children of an element it unwraps with the tree it returns.
+Set<HtmlElement> _rootElementsOf(HtmlTree tree) =>
+    Set<HtmlElement>.identity()
+      ..addAll(tree.root.children.whereType<HtmlElement>());
+
+/// The marker line of an alert under [MarkdownAlertPlacement.topLevel],
+/// which the alert's parse form leaves out: GitHub draws an alert only from
+/// a blockquote its HTML leaves at the top level, and any other keeps the
+/// line as the text its first paragraph starts with.
+@immutable
+final class AlertMarkerLine {
+  /// Creates the record of an alert's marker line.
+  const AlertMarkerLine({
+    required this.marker,
+    required this.hardBreak,
+    required this.continues,
+    required this.markerSpan,
+    required this.lineSpan,
+  });
+
+  /// The marker as written (`[!note]`).
+  final String marker;
+
+  /// Whether two or more spaces end the marker line, so the break after it
+  /// is a hard one.
+  final bool hardBreak;
+
+  /// Whether the alert's first child is the paragraph the marker line
+  /// starts, so the marker and its line break lead that paragraph's
+  /// content; otherwise the marker is a paragraph of its own.
+  final bool continues;
+
+  /// The span of the marker, and of its whole line.
+  final SourceSpan markerSpan;
+  final SourceSpan lineSpan;
+
+  /// The inline nodes the blockquote's first paragraph starts with: the
+  /// marker as text, then the line break after it when [continues].
+  List<MarkdownInlineNode> get inlines => <MarkdownInlineNode>[
+    TextNode(marker, span: markerSpan),
+    if (continues) hardBreak ? const HardBreakNode() : const SoftBreakNode(),
+  ];
+
+  /// This record in a source with [offsetDelta] more code units and
+  /// [lineDelta] more lines before it.
+  AlertMarkerLine shifted(int offsetDelta, int lineDelta) =>
+      offsetDelta == 0 && lineDelta == 0
+      ? this
+      : AlertMarkerLine(
+          marker: marker,
+          hardBreak: hardBreak,
+          continues: continues,
+          markerSpan: markerSpan.shift(offsetDelta, lineDelta),
+          lineSpan: lineSpan.shift(offsetDelta, lineDelta),
+        );
+}
+
 /// What an element a Markdown block's parse-form tag opened in a run of the
 /// document stream records: the block, and how the element maps back to it
 /// ([convertFoldRunTree]).
@@ -12798,6 +12918,8 @@ final class _MarkdownBlockMark {
     this.prefixCount = 0,
     this.isSectionList = false,
     this.firstFragment = false,
+    this.leadsWithLineFeed = false,
+    this.alertMarker,
   });
 
   /// The Markdown block the element's start tag came from.
@@ -12822,6 +12944,18 @@ final class _MarkdownBlockMark {
   /// Whether the element is the list a footnote section writes around its
   /// definitions.
   final bool isSectionList;
+
+  /// For a Markdown container's element, whether the parse form wrote a
+  /// line feed right after its start tag, as cmark-gfm writes one after
+  /// every container's tag but a tight item's whose first child is a
+  /// paragraph: the export writes that line feed with the container's own
+  /// tag when the container holds a run.
+  final bool leadsWithLineFeed;
+
+  /// For an alert's element under [MarkdownAlertPlacement.topLevel], the
+  /// marker line its parse form leaves out, which the blockquote it is
+  /// where the tree does not leave it at the top level starts with.
+  final AlertMarkerLine? alertMarker;
 
   /// Whether the element is the empty one that marks where the first
   /// fragment of [block], a tight item's paragraph whose content left the
@@ -13461,6 +13595,8 @@ HtmlNode _shiftedSubtreeCopy(HtmlNode node, int offsetDelta, int lineDelta) {
             prefixCount: mark.prefixCount,
             isSectionList: mark.isSectionList,
             firstFragment: mark.firstFragment,
+            leadsWithLineFeed: mark.leadsWithLineFeed,
+            alertMarker: mark.alertMarker?.shifted(offsetDelta, lineDelta),
           );
         }
         copies[node] = copy;
@@ -14842,6 +14978,51 @@ bool _isFoldLeafMark(_MarkdownBlockMark mark) => switch (mark.block) {
   _ => true,
 };
 
+/// The footnote section [blocks] or their descendants hold, searched from
+/// the last block back, as the section is the last block a run is fed; or
+/// `null` when they hold none.
+FootnoteSectionNode? _lastFootnoteSectionIn(List<MarkdownBlockNode> blocks) {
+  for (int i = blocks.length - 1; i >= 0; i--) {
+    final MarkdownBlockNode block = blocks[i];
+    if (block is FootnoteSectionNode) {
+      return block;
+    }
+    final List<List<MarkdownBlockNode>> lists = childBlockListsOf(
+      block,
+    ).toList();
+    for (int k = lists.length - 1; k >= 0; k--) {
+      final FootnoteSectionNode? found = _lastFootnoteSectionIn(lists[k]);
+      if (found != null) {
+        return found;
+      }
+    }
+  }
+  return null;
+}
+
+/// The definition whose block id is [blockId] that [blocks] or their
+/// descendants hold, or `null` when they hold none.
+FootnoteDefinitionNode? _footnoteDefinitionIn(
+  List<MarkdownBlockNode> blocks,
+  String blockId,
+) {
+  for (final MarkdownBlockNode block in blocks) {
+    if (block is FootnoteDefinitionNode && block.blockId == blockId) {
+      return block;
+    }
+    for (final List<MarkdownBlockNode> list in childBlockListsOf(block)) {
+      final FootnoteDefinitionNode? found = _footnoteDefinitionIn(
+        list,
+        blockId,
+      );
+      if (found != null) {
+        return found;
+      }
+    }
+  }
+  return null;
+}
+
 /// Package-internal: serializes the children `[startNodeIndex,
 /// endNodeIndex)` of [home], an element of [tree], the tree of a run of
 /// the document stream, as the HTML export writes a run: raw HTML through
@@ -14849,6 +15030,11 @@ bool _isFoldLeafMark(_MarkdownBlockMark mark) => switch (mark.block) {
 /// Markdown leaf block the run holds whole through [writeMarkdownBlock],
 /// and each Markdown inline node fed as its parse form through
 /// [writeMarkdownInline].
+///
+/// A [home] below the root is a Markdown container the run was seeded
+/// with, whose start tag the export writes itself, with the line feed the
+/// parse form wrote after it: a range from its first child leaves that
+/// line feed out, so the run starts on the line after the block before it.
 String serializeFoldRunChildren(
   HtmlTree tree,
   HtmlElement home,
@@ -14867,10 +15053,11 @@ String serializeFoldRunChildren(
   bool inAnchor = false,
 }) {
   final List<HtmlNode> children = home.children;
+  final int start = startNodeIndex < 0 ? 0 : startNodeIndex;
   return _serializeResolvedHtmlNodes(
     tree,
     children,
-    startNodeIndex < 0 ? 0 : startNodeIndex,
+    start,
     endNodeIndex > children.length ? children.length : endNodeIndex,
     options: options,
     blocks: blocks,
@@ -14885,6 +15072,10 @@ String serializeFoldRunChildren(
     inAnchor: inAnchor,
     writeMarkdownInline: writeMarkdownInline,
     writeMarkdownBlock: writeMarkdownBlock,
+    dropsLeadingLineFeed:
+        start == 0 &&
+        !identical(home, tree.root) &&
+        (_markdownBlockMarks[home]?.leadsWithLineFeed ?? false),
   );
 }
 
@@ -14906,6 +15097,7 @@ String _serializeResolvedHtmlNodes(
   required bool trimAllAsciiWs,
   required bool inAnchor,
   required OpenBlockMarkdownInlineWriter? writeMarkdownInline,
+  bool dropsLeadingLineFeed = false,
 }) {
   if (start >= end) {
     return '';
@@ -15242,6 +15434,58 @@ String _serializeResolvedHtmlNodes(
       ..write('>');
   }
 
+  // An alert a run's tree holds under [MarkdownAlertPlacement.topLevel]:
+  // at the tree's top level it is written as the export writes an alert,
+  // its content from the tree; anywhere else it is the blockquote GitHub
+  // draws, whose first paragraph starts with the marker line. The line
+  // feed after the parse form's start tag is the one each form writes
+  // after its own opening.
+  Set<HtmlElement>? rootElements;
+  void writeFoldAlert(HtmlElement node, _MarkdownBlockMark mark) {
+    final AlertMarkerLine marker = mark.alertMarker!;
+    final List<HtmlNode> children = node.children;
+    int i = 0;
+    if (children.isNotEmpty) {
+      final HtmlNode lead = children[0];
+      if (lead is HtmlText && lead.text == '\n') {
+        i = 1;
+      }
+    }
+    if ((rootElements ??= _rootElementsOf(tree)).contains(node)) {
+      writeAlertStartHtml(out, mark.block as AlertNode);
+      for (; i < children.length; i++) {
+        writeNode(children[i]);
+      }
+      out.write('</div>');
+      return;
+    }
+    out.write('<blockquote>\n<p>');
+    for (final MarkdownInlineNode inline in marker.inlines) {
+      writeMarkdownInline!(out, inline, null);
+    }
+    final HtmlNode? first = i < children.length ? children[i] : null;
+    if (marker.continues &&
+        first is HtmlElement &&
+        first.tagId == _HtmlTag.p.index) {
+      final _MarkdownBlockMark? firstMark = _markdownBlockMarks[first];
+      if (firstMark != null && firstMark.carrier) {
+        writeMarkdownBlock!(out, firstMark.block, true);
+      } else {
+        for (final HtmlNode child in first.children) {
+          writeNode(child);
+        }
+      }
+      i++;
+      out.write('</p>');
+    } else {
+      out.write('</p>\n');
+    }
+    for (; i < children.length; i++) {
+      writeNode(children[i]);
+    }
+    out.write('</blockquote>');
+  }
+
   writeNode = (HtmlNode node) {
     switch (node) {
       case HtmlText():
@@ -15309,13 +15553,36 @@ String _serializeResolvedHtmlNodes(
               return;
             }
           }
+          if (blockMark != null && blockMark.alertMarker != null) {
+            writeFoldAlert(node, blockMark);
+            return;
+          }
           if (blockMark != null &&
               blockMark.block is FootnoteSectionNode &&
               !blockMark.isSectionList) {
             // The footnote section a run took in is written as the export
             // writes the section: its numbers, ids and back references
-            // come from the document, not from its parse form.
-            writeMarkdownBlock(out, blockMark.block, false);
+            // come from the document, not from its parse form. Its
+            // definitions are those the fold layer holds, which keep only
+            // what the run's tree left in the section.
+            writeMarkdownBlock(
+              out,
+              _lastFootnoteSectionIn(blocks) ?? blockMark.block,
+              false,
+            );
+            return;
+          }
+          final MarkdownBlockNode? definition = blockMark?.block;
+          if (definition is FootnoteDefinitionNode) {
+            // A definition's item the tree holds outside the section, which
+            // the section writes whole: a raw end tag moved it out. It is
+            // written as the export writes a definition, with its id and
+            // back references, from the fold layer's definition.
+            writeMarkdownBlock(
+              out,
+              _footnoteDefinitionIn(blocks, definition.blockId) ?? definition,
+              false,
+            );
             return;
           }
           if (blockMark != null &&
@@ -15533,9 +15800,21 @@ String _serializeResolvedHtmlNodes(
     }
   };
 
+  int from = start;
+  if (dropsLeadingLineFeed) {
+    final HtmlNode first = nodes[start];
+    if (first is HtmlText && first.text.startsWith('\n')) {
+      // The line feed after the home container's start tag, which the
+      // export writes with the tag.
+      if (first.text.length > 1) {
+        writeTextNode(HtmlText(first.text.substring(1)));
+      }
+      from++;
+    }
+  }
   writeChildrenRange(
     nodes,
-    start,
+    from,
     end,
     allowWholeDisplayMath: rawHtmlTextTransforms,
   );
@@ -21704,6 +21983,7 @@ final class HtmlTreeBuilder {
     MarkdownBlockNode block, {
     int prefixCount = 0,
     bool bareStart = false,
+    AlertMarkerLine? alertMarker,
   }) {
     final int at = block.span.startOffset;
     final bool section = block is FootnoteSectionNode;
@@ -21723,7 +22003,12 @@ final class HtmlTreeBuilder {
       _feedMarkdownStartTag(
         _markdownTagIdOf(block)!,
         at,
-        mark: _MarkdownBlockMark(block, prefixCount: prefixCount),
+        mark: _MarkdownBlockMark(
+          block,
+          prefixCount: prefixCount,
+          leadsWithLineFeed: !bareStart,
+          alertMarker: alertMarker,
+        ),
       ),
     );
     if (section) {

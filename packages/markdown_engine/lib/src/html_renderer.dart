@@ -1309,12 +1309,7 @@ final class _HtmlRenderState {
         renderBlocks(rawBlockQuoteChildren(block));
         buffer.write('</blockquote>\n');
       case AlertNode():
-        buffer
-          ..write('<div class="markdown-alert markdown-alert-')
-          ..write(block.kind.name)
-          ..write('">\n<p class="markdown-alert-title">');
-        writeEscapedHtml(buffer, block.title);
-        buffer.write('</p>\n');
+        writeAlertStartHtml(buffer, block);
         renderBlocks(rawAlertChildren(block));
         buffer.write('</div>\n');
       case ListNode():
@@ -2016,7 +2011,16 @@ final class _HtmlRenderState {
         if (options.resolveHtml) {
           final ({String html, int end})? run = _splitOpenBlockRun(children, i);
           if (run != null) {
-            if (isFirst) {
+            if (isFirst && child is! ParagraphNode) {
+              // A run's tree leaves out the line feed after the item's
+              // start tag, which the item writes as it does before any
+              // first block other than a paragraph.
+              _writeWithDir('<li>\n', '<li', direction);
+              if (item.taskState != null) {
+                writeTaskCheckboxHtml(buffer, checked: item.taskState!);
+                buffer.writeln();
+              }
+            } else if (isFirst) {
               _writeWithDir('<li>', '<li', direction);
               if (item.taskState != null) {
                 writeTaskCheckboxHtml(buffer, checked: item.taskState!);

@@ -842,11 +842,14 @@ void main() {
 
     // Under `resolveHtml` the block parser reads the Markdown alone, so a
     // quote between raw container tags is a top-level block and its alert
-    // is extracted; the document stream's fold then places the alert inside
-    // the element the raw tags make. A quote inside a Markdown container
-    // stays a quote. Mutation: extract alerts at any depth (red: the quote
-    // inside the list item is an alert).
-    test('a top-level alert stays an alert inside raw HTML containers', () {
+    // is extracted; GitHub's file view draws an alert only from a
+    // blockquote its HTML leaves at the top level, so the document
+    // stream's fold maps one the raw tags take in to a blockquote. A quote
+    // inside a Markdown container stays a quote. Mutations: extract alerts
+    // at any depth (red: the quote inside the list item is an alert); keep
+    // every alert the Markdown layer read (red: the details hold one).
+    test('a top-level alert is an alert only where raw HTML leaves it at '
+        'the top level', () {
       for (final (String source, MarkdownOptions options, Type container)
           in <(String, MarkdownOptions, Type)>[
             (
@@ -870,7 +873,7 @@ void main() {
             .parse(source, options: options)
             .blocks;
         expect(blocks.single.runtimeType, container, reason: source);
-        expect(hasAlert(blocks), isTrue, reason: source);
+        expect(hasAlert(blocks), isFalse, reason: source);
       }
       // GitHub's tag set drops `<figure>`, so it holds nothing and the
       // quote between its tags is a top-level alert.

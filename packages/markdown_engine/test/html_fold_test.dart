@@ -718,5 +718,259 @@ void main() {
         );
       }
     });
+
+    // A run inside a quote, a footnote definition or a loose item is
+    // written from its tree after the container's start tag and the
+    // children before the run, each of which the export ends with its own
+    // line feed, so the line feed the parse form wrote after the
+    // container's start tag is not written again. Mutations: write a run
+    // from its home's first child (red: a blank line before the run);
+    // drop a line feed that starts a tight item's run (red: the item's
+    // text loses the line feed its character reference writes).
+    test('a run inside a container starts on the line after the block '
+        'before it', () {
+      const String div = '<div>\n<p>b</p>\n</div>\n';
+      for (final ({String name, MarkdownOptions options}) preset in _presets) {
+        expect(
+          parse(
+            '> x\n>\n> <div>\n>\n> b\n>\n> </div>\n',
+            preset.options,
+          ).toHtml(),
+          '<blockquote>\n<p>x</p>\n$div</blockquote>\n',
+          reason: preset.name,
+        );
+        expect(
+          parse('> <div>\n>\n> b\n>\n> </div>\n', preset.options).toHtml(),
+          '<blockquote>\n$div</blockquote>\n',
+          reason: preset.name,
+        );
+        expect(
+          parse('- x\n\n  <div>\n\n  b\n\n  </div>\n', preset.options).toHtml(),
+          '<ul>\n<li>\n<p>x</p>\n$div</li>\n</ul>\n',
+          reason: preset.name,
+        );
+        expect(
+          parse(
+            '[^n]: intro\n\n    a <div>\n    b\n    </div> c\n\nCite [^n].\n',
+            preset.options,
+          ).toHtml(),
+          contains('<li id="fn-n">\n<p>intro</p>\n<p>a </p><div>'),
+          reason: preset.name,
+        );
+        // A tight item whose first block is a paragraph writes it on the
+        // item's line, with no line feed after the start tag: the run
+        // starts with the paragraph's own text, here a line feed a
+        // character reference writes, which stays.
+        expect(
+          parse(
+            '- &#10;a <div>\n  b\n  </div>\n- d\n',
+            preset.options,
+          ).toHtml(),
+          startsWith('<ul>\n<li>\na <div>'),
+          reason: preset.name,
+        );
+      }
+    });
+
+    // A raw `</section>` inside a definition closes the footnote section,
+    // so the text after it lands after the section, as GitHub draws it.
+    // The definition keeps the text before it alone: in the fold layer,
+    // in the document's footnotes, which read the section through its
+    // holder, and in the export, which writes the fold layer's section.
+    // Mutations: write the section a run took in from the Markdown layer
+    // (red: the definition writes `a  b`); look for the section in the
+    // last block alone (red: the footnotes read `a  b`).
+    test('a raw section end tag inside a footnote definition leaves the '
+        'text after it outside the section', () {
+      for (final ({String name, MarkdownOptions options}) preset in _presets) {
+        final MarkdownDocument doc = parse(
+          'Cite [^n].\n\n[^n]: a </section> b\n',
+          preset.options,
+        );
+        final FootnoteSectionNode section =
+            doc.blocks[1] as FootnoteSectionNode;
+        final ParagraphNode held =
+            section.definitions.single.children.single as ParagraphNode;
+        expect(held.toPlainText(), 'a ', reason: preset.name);
+        expect(
+          doc.footnotes.single.children.single.toPlainText(),
+          'a ',
+          reason: preset.name,
+        );
+        expect(doc.blocks.last.toPlainText(), contains('b'));
+        final String html = doc.toHtml();
+        expect(html, contains('<p>a  <a href="#fnref-n"'), reason: preset.name);
+        expect(html, contains('</section> b<p></p>'), reason: preset.name);
+        expect(' b'.allMatches(html), hasLength(1), reason: preset.name);
+      }
+    });
+
+    // A definition after the one that holds a raw `</section>` lands after
+    // the section, where the HTML parser keeps its item: GitHub writes it
+    // with its id and back references, so every reference to it still
+    // reaches it. The fold layer keeps it a definition, and the export
+    // writes it as the export writes any definition. Mutations: map a
+    // definition's element outside the section to its children (red: no
+    // definition after the section, and the item has no id); write that
+    // element from its parse form (red: `<li>` with no id).
+    test('a definition a raw section end tag moves out of the section keeps '
+        'its id and back references', () {
+      const Map<String, String> bodies = <String, String>{
+        'paragraph': 'a </section> b',
+        'quote': '> a </section> b',
+      };
+      for (final ({String name, MarkdownOptions options}) preset in _presets) {
+        for (final MapEntry<String, String> body in bodies.entries) {
+          final String reason = '${preset.name}, ${body.key}';
+          final MarkdownDocument doc = parse(
+            'Cite [^n] and [^m].\n\n[^n]: ${body.value}\n\n[^m]: second\n\n'
+            'See [^m].\n',
+            preset.options,
+          );
+          final FootnoteSectionNode section = doc.blocks
+              .whereType<FootnoteSectionNode>()
+              .single;
+          expect(
+            section.definitions.map((FootnoteDefinitionNode d) => d.label),
+            <String>['n'],
+            reason: reason,
+          );
+          final FootnoteDefinitionNode moved =
+              doc.blocks.last as FootnoteDefinitionNode;
+          expect(moved.label, 'm', reason: reason);
+          expect(moved.toPlainText(), 'second', reason: reason);
+          expect(
+            doc.footnotes.map((FootnoteDefinitionNode d) => d.label),
+            <String>['n', 'm'],
+            reason: reason,
+          );
+          final String html = doc.toHtml();
+          final int sectionEnd = html.indexOf('</section>');
+          final int item = html.indexOf(
+            '<li id="fn-m">\n<p>second <a href="#fnref-m" ',
+          );
+          expect(item, greaterThan(sectionEnd), reason: reason);
+          expect(
+            html.indexOf('<a href="#fnref-m-2" ', item),
+            greaterThan(item),
+            reason: reason,
+          );
+          expect('second'.allMatches(html), hasLength(1), reason: reason);
+          expect(
+            html.substring(item).trimRight(),
+            endsWith('</a></p>\n</li>'),
+            reason: reason,
+          );
+        }
+      }
+    });
+  });
+
+  // GitHub draws an alert only from a blockquote its HTML leaves at the
+  // top level. Inside a raw `<details>` or `<div>` the alert is a
+  // blockquote whose first paragraph starts with the marker line as
+  // written; a `<figure>` the tag set removes leaves it at the top level,
+  // an alert. Mutations: keep every alert the Markdown layer read (red:
+  // the details hold an alert); leave the marker out of the blockquote
+  // (red: its paragraph reads `Inside.` alone); write an alert a run's
+  // tree holds as its parse-form blockquote (red: the figure's alert is
+  // written as a blockquote); read one trailing space as a hard break
+  // (red: `[!TIP]<hard>` after one space).
+  group('an alert under raw HTML', () {
+    String inlinesOf(MarkdownBlockNode block) => <String>[
+      for (final MarkdownInlineNode node in (block as ParagraphNode).children)
+        switch (node) {
+          TextNode(:final String text) => text,
+          SoftBreakNode() => '<soft>',
+          HardBreakNode() => '<hard>',
+          _ => node.runtimeType.toString(),
+        },
+    ].join();
+    const String quoteHtml =
+        '<blockquote>\n<p>[!NOTE]\nInside.</p>\n</blockquote>\n';
+    const String noteHtml =
+        '<div class="markdown-alert markdown-alert-note">\n'
+        '<p class="markdown-alert-title">Note</p>\n<p>Inside.</p>\n</div>\n';
+
+    for (final ({String name, MarkdownOptions options}) preset in _presets) {
+      final MarkdownOptions options = preset.options;
+      test('${preset.name}: inside details or a div it is a blockquote', () {
+        final MarkdownDocument details = const MarkdownEngine().parse(
+          '<details>\n<summary>S</summary>\n\n> [!NOTE]\n> Inside.\n\n'
+          '</details>\n',
+          options: options,
+        );
+        final BlockQuoteNode inDetails =
+            (details.blocks.single as DetailsBlockNode).children.single
+                as BlockQuoteNode;
+        expect(inlinesOf(inDetails.children.single), '[!NOTE]<soft>Inside.');
+        final String soft = options.softBreakAsHardBreak ? '<br />\n' : '\n';
+        expect(
+          details.toHtml(),
+          contains(quoteHtml.replaceFirst('\n', soft, 15)),
+        );
+
+        final MarkdownDocument div = const MarkdownEngine().parse(
+          '<div>\n\n> [!note]\n>\n> Inside.\n\n</div>\n',
+          options: options,
+        );
+        final BlockQuoteNode inDiv =
+            (div.blocks.single as AlignedBlockNode).children.single
+                as BlockQuoteNode;
+        expect(
+          <String>[
+            for (final MarkdownBlockNode b in inDiv.children) inlinesOf(b),
+          ],
+          <String>['[!note]', 'Inside.'],
+        );
+        expect(
+          div.toHtml(),
+          '<div>\n<blockquote>\n<p>[!note]</p>\n<p>Inside.</p>\n'
+          '</blockquote>\n</div>\n',
+        );
+
+        final MarkdownDocument hard = const MarkdownEngine().parse(
+          '<div>\n\n> [!TIP]  \n> Inside.\n\n</div>\n',
+          options: options,
+        );
+        final BlockQuoteNode hardQuote =
+            (hard.blocks.single as AlignedBlockNode).children.single
+                as BlockQuoteNode;
+        expect(inlinesOf(hardQuote.children.single), '[!TIP]<hard>Inside.');
+
+        // One trailing space is no hard break: the marker line ends in a
+        // soft one, as GitHub reads it.
+        final MarkdownDocument oneSpace = const MarkdownEngine().parse(
+          '<div>\n\n> [!TIP] \n> Inside.\n\n</div>\n',
+          options: options,
+        );
+        final BlockQuoteNode oneSpaceQuote =
+            (oneSpace.blocks.single as AlignedBlockNode).children.single
+                as BlockQuoteNode;
+        expect(inlinesOf(oneSpaceQuote.children.single), '[!TIP]<soft>Inside.');
+      });
+
+      test('${preset.name}: inside a removed figure it stays an alert', () {
+        final MarkdownDocument doc = const MarkdownEngine().parse(
+          '<figure>\n\n> [!NOTE]\n> Inside.\n\n</figure>\n',
+          options: options,
+        );
+        expect(doc.blocks.first, isA<AlertNode>());
+        expect(doc.toHtml(), contains(noteHtml));
+      });
+    }
+
+    test('anyDepth keeps the alert inside a div', () {
+      final MarkdownDocument doc = const MarkdownEngine().parse(
+        '<div>\n\n> [!NOTE]\n> Inside.\n\n</div>\n',
+        options: const MarkdownOptions.github().copyWith(
+          alertPlacement: MarkdownAlertPlacement.anyDepth,
+        ),
+      );
+      expect(
+        (doc.blocks.single as AlignedBlockNode).children.single,
+        isA<AlertNode>(),
+      );
+    });
   });
 }

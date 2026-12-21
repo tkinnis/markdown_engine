@@ -12,6 +12,7 @@ import 'package:markdown_engine/markdown_engine.dart'
         HtmlBlockNode,
         MarkdownBlockNode,
         MarkdownBudgets,
+        MarkdownDocument,
         MarkdownEngine,
         MarkdownGithubSurface,
         MarkdownHtmlTagSet,
@@ -332,8 +333,10 @@ void main() {
     // before it. GitHub's sanitizer leaves the texts of its last tree as
     // they stand, so the two stay two texts, and the paragraph reads each
     // one's written form: the spaces its character references write stay.
-    // Mutation: join texts in the filter after pass 2 (red: one text over
-    // both runs, and a paragraph whose spaces collapse to "a x& y").
+    // Mutations: join texts in the filter after pass 2 (red: one text over
+    // both runs, and a paragraph whose spaces collapse to "a x& y"); let a
+    // fold conversion join two texts apart in the source whatever their
+    // written form (red: the parsed document's paragraph reads "a x& y").
     test('two texts brought together past the depth bound stay two', () {
       final String html =
           '<p>${'<span>' * 61}a&#32;&#32;x<small><a><math><a title=t>'
@@ -353,17 +356,23 @@ void main() {
         ],
         <(String, int, int)>[('a  x', 369, 381), ('&  y', 408, 424)],
       );
-      // The block's own resolution, which the Markdown layer holds: the
-      // `p` it leaves open reads to the end of the document, so the
-      // document stream also reads it as a run.
-      final HtmlBlockNode block =
-          documentMarkdownLayer(
-                MarkdownEngine().parse(html, options: _github),
-              ).single
-              as HtmlBlockNode;
-      final ParagraphNode paragraph =
-          block.resolvedBlocks.single as ParagraphNode;
-      expect((paragraph.children.single as TextNode).text, 'a  x&  y');
+      // The `p` left open reads to the end of the document, so the
+      // document stream reads it as a run: the parsed document and the
+      // block's own resolution, which the Markdown layer holds, both keep
+      // the two texts' written spaces.
+      final MarkdownDocument doc = MarkdownEngine().parse(
+        html,
+        options: _github,
+      );
+      for (final List<MarkdownBlockNode> layer in <List<MarkdownBlockNode>>[
+        doc.blocks,
+        documentMarkdownLayer(doc),
+      ]) {
+        final HtmlBlockNode block = layer.single as HtmlBlockNode;
+        final ParagraphNode paragraph =
+            block.resolvedBlocks.single as ParagraphNode;
+        expect((paragraph.children.single as TextNode).text, 'a  x&  y');
+      }
     });
   });
 

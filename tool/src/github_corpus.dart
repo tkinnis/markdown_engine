@@ -360,7 +360,10 @@ GithubCorpusManifest loadGithubCorpusManifest(String manifestPath) {
   return GithubCorpusManifest.fromJson(decoded);
 }
 
-/// Writes [manifest] formatted with 2-space indentation to [manifestPath].
+/// Writes [manifest] formatted with 2-space indentation to [manifestPath],
+/// as ASCII: every code unit past U+007F, which only a string holds, is
+/// written as a `\uXXXX` escape, so the file keeps one form whatever wrote
+/// it last.
 void saveGithubCorpusManifest(
   String manifestPath,
   GithubCorpusManifest manifest,
@@ -368,7 +371,18 @@ void saveGithubCorpusManifest(
   final String encoded = const JsonEncoder.withIndent(
     '  ',
   ).convert(manifest.toJson());
-  File(manifestPath).writeAsStringSync('$encoded\n');
+  final StringBuffer out = StringBuffer();
+  for (final int unit in encoded.codeUnits) {
+    if (unit > 0x7F) {
+      out
+        ..write(r'\u')
+        ..write(unit.toRadixString(16).padLeft(4, '0'));
+    } else {
+      out.writeCharCode(unit);
+    }
+  }
+  out.write('\n');
+  File(manifestPath).writeAsStringSync(out.toString());
 }
 
 /// Extracts all GitHub corpus rows under [githubReferenceHeading] from

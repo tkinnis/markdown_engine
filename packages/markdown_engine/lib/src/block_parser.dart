@@ -9797,6 +9797,28 @@ final RegExp _alertLinePattern = RegExp(
   r'^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*$',
   caseSensitive: false,
 );
+
+/// Package-internal: the alert marker [line] holds, as an alert's first
+/// paragraph opens with one ([MarkdownOptions.alerts]): the marker as
+/// written, and whether two or more spaces end the line, which makes the
+/// line break after it a hard one; `null` when [line], a quote's content
+/// line with its leading white space and its line ending removed, is no
+/// marker line.
+({String marker, bool hardBreak})? alertMarkerOfLine(String line) {
+  if (_alertLinePattern.firstMatch(line) == null) {
+    return null;
+  }
+  int spaces = 0;
+  while (spaces < line.length &&
+      line.codeUnitAt(line.length - 1 - spaces) == 0x20) {
+    spaces++;
+  }
+  return (
+    marker: line.substring(0, line.indexOf(']') + 1),
+    hardBreak: spaces >= 2,
+  );
+}
+
 final RegExp _divAlignPattern = RegExp(
   r'''^<div\s+align\s*=\s*["']?(left|center|right)["']?\s*>$''',
   caseSensitive: false,

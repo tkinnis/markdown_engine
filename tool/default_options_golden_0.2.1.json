@@ -4,7 +4,7 @@
   "originMainCommit": "3ab36c9",
   "generatedBy": "dart run tool/generate_default_options_golden.dart",
   "generatorEngineRef": "3ab36c9e372340ef56d8ff76daa57993f4a82bd7",
-  "entryCount": 1625,
+  "entryCount": 1631,
   "intendedDifferences": {
     "corpus/extensions/definition_list_bodies.md": {
       "changelog": "A definition's body parses as blocks: a list, quote, heading or indented code after a definition's `:` marker draws as that block, the four-column continuation lines included, and a body split by a blank line before indented continuation lines is one run of blocks (Fixed).",
@@ -211,6 +211,9 @@
     "corpus/github/inputs/html-type6-no-markdown.md": "<p align=\"center\">**x** and [docs](https://example.org)</p>\n",
     "corpus/github/inputs/html-unknown-block-elements.md": "<p><video src=\"demo.mp4\">Video fallback text</video></p>\n<p><custom-el data-x=\"1\">Custom element text</custom-el></p>\n",
     "corpus/github/inputs/html5-after-td.md": "<table><tr><td>a</td>stray text<td>b</td></tr></table>\n",
+    "corpus/github/inputs/html5-alert-in-details.md": "<details>\n<summary>More</summary>\n<div class=\"markdown-alert markdown-alert-note\">\n<p class=\"markdown-alert-title\">Note</p>\n<p>Inside details.</p>\n</div>\n</details>\n<div class=\"markdown-alert markdown-alert-tip\">\n<p class=\"markdown-alert-title\">Tip</p>\n<p>At the top level.</p>\n</div>\n",
+    "corpus/github/inputs/html5-alert-in-div.md": "<div>\n<div class=\"markdown-alert markdown-alert-note\">\n<p class=\"markdown-alert-title\">Note</p>\n<p>Inside a div.</p>\n</div>\n</div>\n<div class=\"markdown-alert markdown-alert-tip\">\n<p class=\"markdown-alert-title\">Tip</p>\n<p>At the top level.</p>\n</div>\n",
+    "corpus/github/inputs/html5-alert-in-figure.md": "<figure>\n<div class=\"markdown-alert markdown-alert-note\">\n<p class=\"markdown-alert-title\">Note</p>\n<p>Inside a figure.</p>\n</div>\n</figure>\n<div class=\"markdown-alert markdown-alert-tip\">\n<p class=\"markdown-alert-title\">Tip</p>\n<p>At the top level.</p>\n</div>\n",
     "corpus/github/inputs/html5-align-center-math-p.md": "<p align=center>text</p>\n<div class=\"math math-display\">$$\nx\n$$</div>\n<p>After.</p>\n",
     "corpus/github/inputs/html5-align-center-math-tight.md": "<p align=center>\n$$x$$\n<p>After.</p>\n",
     "corpus/github/inputs/html5-align-center-math.md": "<p align=center>\n<div class=\"math math-display\">$$\nx\n$$</div>\n<p>After.</p>\n",
@@ -266,6 +269,9 @@
     "corpus/github/inputs/html5-raw-end-ul.md": "<ul>\n<li>outer\n<ul>\n<li>inner\n</ul>\nstill\n</li>\n</ul>\n</li>\n<li>next</li>\n</ul>\n<p>after</p>\n",
     "corpus/github/inputs/html5-real-element-autolink.md": "<div>https://example.com/x and www.example.com</div>\n<p>https://example.com/p and www.example.org</p>\n<p>Inline <span><a href=\"https://example.com/s\">https://example.com/s</a> and <a href=\"http://www.example.net\">www.example.net</a></span> end.</p>\n<p>After.</p>\n",
     "corpus/github/inputs/html5-rowspan.md": "<table>\n<tr><td rowspan=\"2\">a</td><td>b</td></tr>\n<tr><td>c</td></tr>\n<tr><td rowspan=\"0\">d</td><td>e</td></tr>\n<tr><td>f</td></tr>\n</table>\n",
+    "corpus/github/inputs/html5-section-end-before-footnote.md": "<p>Cite <sup class=\"footnote-ref\"><a href=\"#fn-n\" id=\"fnref-n\" data-footnote-ref>1</a></sup> and <sup class=\"footnote-ref\"><a href=\"#fn-m\" id=\"fnref-m\" data-footnote-ref>2</a></sup>.</p>\n<section class=\"footnotes\" data-footnotes>\n<ol>\n<li id=\"fn-n\">\n<p>a </section> b <a href=\"#fnref-n\" class=\"footnote-backref\" data-footnote-backref data-footnote-backref-idx=\"1\" aria-label=\"Back to reference 1\">↩</a></p>\n</li>\n<li id=\"fn-m\">\n<p>second <a href=\"#fnref-m\" class=\"footnote-backref\" data-footnote-backref data-footnote-backref-idx=\"2\" aria-label=\"Back to reference 2\">↩</a></p>\n</li>\n</ol>\n</section>\n",
+    "corpus/github/inputs/html5-section-end-in-footnote.md": "<p>Cite <sup class=\"footnote-ref\"><a href=\"#fn-n\" id=\"fnref-n\" data-footnote-ref>1</a></sup>.</p>\n<section class=\"footnotes\" data-footnotes>\n<ol>\n<li id=\"fn-n\">\n<p>a </section> b <a href=\"#fnref-n\" class=\"footnote-backref\" data-footnote-backref data-footnote-backref-idx=\"1\" aria-label=\"Back to reference 1\">↩</a></p>\n</li>\n</ol>\n</section>\n",
+    "corpus/github/inputs/html5-section-end-in-quoted-footnote.md": "<p>Cite <sup class=\"footnote-ref\"><a href=\"#fn-n\" id=\"fnref-n\" data-footnote-ref>1</a></sup> and <sup class=\"footnote-ref\"><a href=\"#fn-m\" id=\"fnref-m\" data-footnote-ref>2</a></sup>.</p>\n<section class=\"footnotes\" data-footnotes>\n<ol>\n<li id=\"fn-n\">\n<blockquote>\n<p>a </section> b</p>\n</blockquote>\n<a href=\"#fnref-n\" class=\"footnote-backref\" data-footnote-backref data-footnote-backref-idx=\"1\" aria-label=\"Back to reference 1\">↩</a>\n</li>\n<li id=\"fn-m\">\n<p>second <a href=\"#fnref-m\" class=\"footnote-backref\" data-footnote-backref data-footnote-backref-idx=\"2\" aria-label=\"Back to reference 2\">↩</a></p>\n</li>\n</ol>\n</section>\n",
     "corpus/github/inputs/html5-select.md": "<p><select><option>a</option><b>bold</b><div>d</div><p>p</p></select> after</p>\n<p>Next paragraph.</p>\n",
     "corpus/github/inputs/html5-selfclose.md": "<p>a <kbd/>y z</p>\n<p>a <b><kbd/>y</b> z</p>\n<p>a <a name=\"x\"/>text and <a href=\"https://example.com\">link</a> end</p>\n",
     "corpus/github/inputs/html5-star-b.md": "<p><em>a <b>b</em> c</p>\n<p>Next paragraph.</p>\n",

@@ -47,7 +47,7 @@ The official CommonMark 0.31.2 JSON test suite covers:
 
 | Suite | Path | Scope |
 | :--- | :--- | :--- |
-| **GitHub Renderer** | `corpus/github/` | `342` recorded GitHub renderer fixtures (the repository file view, read back through the contents API (`Accept: application/vnd.github.html`) for `file` rows and `POST /markdown` with `mode=gfm` for `gfm` rows) captured via `tool/capture_github_corpus.dart` and evaluated via `tool/verify_spec.dart --github`. |
+| **GitHub Renderer** | `corpus/github/` | `354` recorded GitHub renderer fixtures (the repository file view, read back through the contents API (`Accept: application/vnd.github.html`) for `file` rows and `POST /markdown` with `mode=gfm` for `gfm` rows) captured via `tool/capture_github_corpus.dart` and evaluated via `tool/verify_spec.dart --github`. |
 | **Extensions** | `corpus/extensions/` | GitHub alerts, YAML/TOML frontmatter, footnotes, definition lists, inline/display math in each math syntax, subscript/superscript/highlight/emoji/smartypants formatting, heading slugs, HTML blocks, and the tags and table captions each `htmlTagSet` keeps. |
 | **Security** | `corpus/security/` | XSS HTML injection vectors, unsafe URL schemes (`javascript:`, `vbscript:`, `data:`), deep block, Markdown inline and inline HTML nesting stress tests, large GFM (`large_table.md`) and HTML (`html_large_table.md`) table bounds, and handler, style and URL vectors on the tags `MarkdownHtmlTagSet.engine` adds. |
 | **Streaming** | `corpus/streaming/` | Chunked streaming response sequences and incremental editor diff updates. |
@@ -57,7 +57,7 @@ The official CommonMark 0.31.2 JSON test suite covers:
 
 ## GitHub Renderer Corpus (`corpus/github/`)
 
-`tool/capture_github_corpus.dart` records verbatim GitHub HTML — the repository file view, read back through the contents API (`Accept: application/vnd.github.html`) for `file` rows and `POST /markdown` with `mode=gfm` for `gfm` rows (`X-GitHub-Api-Version: 2022-11-28`) — across `342` fixtures (`342` captured, `0` pending), and `tool/sync_reference.dart --verify --require-github-captured` validates every captured digest below:
+`tool/capture_github_corpus.dart` records verbatim GitHub HTML — the repository file view, read back through the contents API (`Accept: application/vnd.github.html`) for `file` rows and `POST /markdown` with `mode=gfm` for `gfm` rows (`X-GitHub-Api-Version: 2022-11-28`) — across `354` fixtures (`354` captured, `0` pending), and `tool/sync_reference.dart --verify --require-github-captured` validates every captured digest below:
 
 | Fixture ID | Mode | Authority | Capture Date | Expected HTML SHA-256 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -323,6 +323,18 @@ The official CommonMark 0.31.2 JSON test suite covers:
 | `html5-table-wrapper-caption-comment` | `gfm` | `github` | `2026-12-12` | `5c134c1a22830c3b9380665a77e9f25519edd7750eb6cf171c677081c4ef1256` |
 | `html5-table-wrapper` | `file` | `github` | `2026-12-12` | `eccd82140540e73e259d3c01c6f1ac21ba025b4ad16e233bdb31cfe23c9983f7` |
 | `html5-table-wrapper-comment` | `gfm` | `github` | `2026-12-12` | `4517c7d574bae40cceaba9a348ca54170d1db03a3a0dbd1012d0fac1f2f3dc4e` |
+| `html5-alert-in-details` | `file` | `github` | `2026-12-21` | `719e61acf8dce73cfbb19a9282c38484392589034ba58fe49a8ab31a8f3eacb1` |
+| `html5-alert-in-details-comment` | `gfm` | `github` | `2026-12-21` | `5a411da6f6c8191402450578dc5bf18fdb82661f142ed2a44d77b3824f9ebb34` |
+| `html5-alert-in-div` | `file` | `github` | `2026-12-21` | `0aa9366bc3d87dd7e06c41d0c7107331db7d0e1d0cece933522220db24fe79b6` |
+| `html5-alert-in-div-comment` | `gfm` | `github` | `2026-12-21` | `54bcda0c486a1081c8472180f255675d5c76f357139ed0a8c6995537011df022` |
+| `html5-alert-in-figure` | `file` | `github` | `2026-12-21` | `7fe10770df1ca0c3fcc83654c6535ff7ceb07cbf65cf2190576d614faa69d78a` |
+| `html5-alert-in-figure-comment` | `gfm` | `github` | `2026-12-21` | `2cb0b904c92d8add92e883b65fc07397e7ef53d50ab59e005522dee68dc6613b` |
+| `html5-section-end-in-footnote` | `file` | `github` | `2026-12-21` | `f7dc6fd80f3c1af8e5082e95cd5e5f0be0c8a22b2f754de05a1c46e5c093633b` |
+| `html5-section-end-in-footnote-comment` | `gfm` | `github` | `2026-12-21` | `96966ea348662c35548d378d2f5874b4c89c39630ddf50fc3b024e4538b58ced` |
+| `html5-section-end-before-footnote` | `file` | `github` | `2026-12-21` | `15359aae6d6205ac914c066cbe8e01e51e6edaef41255503658b6d7524edd94f` |
+| `html5-section-end-before-footnote-comment` | `gfm` | `github` | `2026-12-21` | `e6f7c4233a1a525a5010a56ba808151535f85802386308863aec86bc1d232197` |
+| `html5-section-end-in-quoted-footnote` | `file` | `github` | `2026-12-21` | `0626691017b603c6b2a9ed41566dc6b0a58e7bfb9ab88a48edcc6724f77094fc` |
+| `html5-section-end-in-quoted-footnote-comment` | `gfm` | `github` | `2026-12-21` | `a894ec205868050d9ad5d6d2901701812e34bb997dcb16dfde2b0caf55f0661a` |
 | `html-tag-set-center-img` | `file` | `github` | `2026-12-12` | `a3b37eb77781e93c00822eaaaedfae47ea568fff48c0fe6a0d8332af195d9055` |
 | `html-tag-set-center-img-comment` | `gfm` | `github` | `2026-12-12` | `27cd016d5c81e77b41e115fb8c3a03aff3090ee16edcffefddb8955d5f8b1e46` |
 | `html-tag-set-figure-between` | `file` | `github` | `2026-12-12` | `9c39071eb06605550d59b4724c8e06fada4ffe0ebfcda6f4b3088d6fe97deb71` |
@@ -416,6 +428,12 @@ Fixtures whose engine output differs from GitHub's recording. Each carries its e
 | `fence-languages` | `engine-flutter-render-options-theme` | GitHub names a highlighted fence by its grammar scope, so `Dart` and `DART` are `dart`, `py` and `python3` are `python`, `rb` and `ruby,linenos` are `ruby`, `C#` is `cs`, `objective-c` is `objc` and `txt` takes a text scope with no source name, and draws `geojson`, `topojson` and `stl` as diagram placeholders; the engine writes each fence as `<pre><code class="language-…">` with its info string as written. |
 | `copy-frontmatter-and-footnote-backlinks` | `engine-text-and-lines` | GitHub's file view draws the YAML frontmatter as a table above the body; `github()` extracts it as a `FrontmatterNode`, which `toHtml` does not write. |
 | `frontmatter-nested-yaml` | `engine-flutter-block-builders` | GitHub's file view draws the YAML frontmatter as a table, the nested map as a nested table; `github()` extracts it as a `FrontmatterNode`, which `toHtml` does not write. |
+| `html5-section-end-in-footnote` | `engine-html-semantics` | GitHub's back reference follows the text a raw </section> moves out of the footnote section, as cmark-gfm writes it inside the definition's last paragraph; the engine writes a definition's back reference from the document, inside the definition, and keeps only the text before the </section> there. |
+| `html5-section-end-in-footnote-comment` | `engine-html-semantics` | GitHub's back reference follows the text a raw </section> moves out of the footnote section, as cmark-gfm writes it inside the definition's last paragraph; the engine writes a definition's back reference from the document, inside the definition, and keeps only the text before the </section> there. |
+| `html5-section-end-before-footnote` | `engine-html-semantics` | GitHub's back reference follows the text a raw </section> moves out of the footnote section, as cmark-gfm writes it inside the definition's last paragraph; the engine writes a definition's back reference from the document, inside the definition, and keeps only the text before the </section> there. The definition after it lands after the section with its id and back reference, as GitHub writes it. |
+| `html5-section-end-before-footnote-comment` | `engine-html-semantics` | GitHub's back reference follows the text a raw </section> moves out of the footnote section, as cmark-gfm writes it inside the definition's last paragraph; the engine writes a definition's back reference from the document, inside the definition, and keeps only the text before the </section> there. The definition after it lands after the section with its id and back reference, as GitHub writes it. |
+| `html5-section-end-in-quoted-footnote` | `engine-html-semantics` | GitHub's back reference follows the text a raw </section> moves out of the footnote section, as cmark-gfm writes it after the definition's last block; the engine writes a definition's back reference from the document, inside the definition, and keeps only the text before the </section> there. The definition after it lands after the section with its id and back reference, as GitHub writes it. |
+| `html5-section-end-in-quoted-footnote-comment` | `engine-html-semantics` | GitHub's back reference follows the text a raw </section> moves out of the footnote section, as cmark-gfm writes it after the definition's last block; the engine writes a definition's back reference from the document, inside the definition, and keeps only the text before the </section> there. The definition after it lands after the section with its id and back reference, as GitHub writes it. |
 | `list-nesting-parent-tail` | `engine-list-nesting` | GitHub draws `L11` as an item of the tenth list, right after `L10`, and leaves `Tail of L10.` as a bare paragraph in that list after it; the engine moves the paragraph into `L11`, the last item spliced in, and draws `L11` with paragraphs as an item of the loose tenth list. |
 | `list-nesting-parent-tail-comment` | `engine-list-nesting` | GitHub draws `L11` as an item of the tenth list, right after `L10`, and leaves `Tail of L10.` as a bare paragraph in that list after it; the engine moves the paragraph into `L11`, the last item spliced in, and draws `L11` with paragraphs as an item of the loose tenth list. |
 | `list-nesting-quote-host` | `engine-list-nesting` | GitHub drops the eleventh list inside the quote in `L10` and draws `Q11` and `Q12` as bare items in the quote; the engine keeps the `ul` around them. |

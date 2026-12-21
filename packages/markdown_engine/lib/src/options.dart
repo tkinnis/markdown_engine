@@ -72,9 +72,12 @@ enum MarkdownAlertPlacement {
   /// or definition lists as `BlockQuoteNode`s. With
   /// [MarkdownOptions.resolveHtml] off, a blockquote inside a `<details>`,
   /// `<figure>` or `<div align>` container the block parser folds stays a
-  /// `BlockQuoteNode` too; with it on, raw HTML does not nest the Markdown
-  /// around it, so a top-level blockquote between such tags is extracted
-  /// and the alert sits inside the element.
+  /// `BlockQuoteNode` too. With it on, a top-level blockquote stays an
+  /// alert only where the raw HTML around it leaves it at the top level, as
+  /// GitHub draws it: between `<details>` or `<div>` tags it is a
+  /// `BlockQuoteNode` whose first paragraph starts with the marker line as
+  /// written, and between `<figure>` tags the tag set removes it stays an
+  /// alert.
   topLevel,
 }
 

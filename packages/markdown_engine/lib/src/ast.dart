@@ -1469,6 +1469,7 @@ final class HtmlRunAttachment {
     this.startNodeIndex = 0,
     this.endNodeIndex = 0,
     this.footnoteSectionPath,
+    this.footnoteSectionBack = 0,
     this.partToPath,
     this.headingBindings,
     this.offsetDelta = 0,
@@ -1478,7 +1479,14 @@ final class HtmlRunAttachment {
   final Object? runTree;
   final int startNodeIndex;
   final int endNodeIndex;
+
+  /// On the last node of a run that took the footnote section in, the
+  /// child-index path to the section from the node that holds it, which is
+  /// [footnoteSectionBack] nodes before this one in the same list: the
+  /// section itself when the path is empty. A raw `</section>` inside a
+  /// definition closes the section, and what follows it lands after it.
   final List<int>? footnoteSectionPath;
+  final int footnoteSectionBack;
   final List<({SourceSpan span, List<int> path})>? partToPath;
   final List<({Object element, List<int> path})>? headingBindings;
   final int offsetDelta;
@@ -1496,6 +1504,7 @@ final class HtmlRunAttachment {
       startNodeIndex: startNodeIndex,
       endNodeIndex: endNodeIndex,
       footnoteSectionPath: footnoteSectionPath,
+      footnoteSectionBack: footnoteSectionBack,
       partToPath: partToPath,
       headingBindings: headingBindings,
       offsetDelta: offsetDelta + addOffsetDelta,
@@ -9761,28 +9770,55 @@ Iterable<List<MarkdownBlockNode>> childBlockListsOf(
   return found;
 }
 
+/// Package-internal: the index of the top-level block of [blocks] that is
+/// or holds the document's [FootnoteSectionNode], or -1 when there is none:
+/// the last block when it is the section, and otherwise the block the last
+/// block's [HtmlRunAttachment] names, `footnoteSectionBack` blocks before
+/// it, when a run took the section in.
+int footnoteSectionHolderIndexOf(List<MarkdownBlockNode> blocks) {
+  if (blocks.isEmpty) {
+    return -1;
+  }
+  final int lastIndex = blocks.length - 1;
+  final MarkdownBlockNode last = blocks[lastIndex];
+  if (last is FootnoteSectionNode) {
+    return lastIndex;
+  }
+  final HtmlRunAttachment? att = htmlRunAttachmentOf(last);
+  if (att == null || att.footnoteSectionPath == null) {
+    return -1;
+  }
+  final int holder = lastIndex - att.footnoteSectionBack;
+  return holder < 0 ? -1 : holder;
+}
+
 /// Package-internal lookup locating the document's [FootnoteSectionNode] and
 /// the outer-to-inner containers enclosing it, or `null` when absent.
 ///
 /// Returns an empty `containers` list when the last top-level block is itself
 /// a [FootnoteSectionNode]. When the last top-level block carries an
-/// [HtmlRunAttachment] with a non-empty `footnoteSectionPath`, follows that
-/// child-index path to the nested [FootnoteSectionNode].
+/// [HtmlRunAttachment] with a `footnoteSectionPath`, follows that
+/// child-index path from the top-level block that holds the section
+/// ([footnoteSectionHolderIndexOf]) to the [FootnoteSectionNode]; an empty
+/// path names that block itself.
 ({FootnoteSectionNode section, List<MarkdownBlockNode> containers})?
 footnoteSectionOf(List<MarkdownBlockNode> blocks) {
-  if (blocks.isEmpty) {
+  final int holder = footnoteSectionHolderIndexOf(blocks);
+  if (holder < 0) {
     return null;
   }
-  final MarkdownBlockNode last = blocks[blocks.length - 1];
-  if (last is FootnoteSectionNode) {
-    return (section: last, containers: const <MarkdownBlockNode>[]);
+  final MarkdownBlockNode top = blocks[holder];
+  if (top is FootnoteSectionNode) {
+    return (section: top, containers: const <MarkdownBlockNode>[]);
   }
-  final List<int>? path = htmlRunAttachmentOf(last)?.footnoteSectionPath;
-  if (path == null || path.isEmpty) {
+  final List<int> path = htmlRunAttachmentOf(
+    blocks[blocks.length - 1],
+  )!.footnoteSectionPath!;
+  if (path.isEmpty) {
     return null;
   }
   final List<MarkdownBlockNode> containers = <MarkdownBlockNode>[];
-  MarkdownBlockNode current = last;
+  MarkdownBlockNode current = top;
   int offD = 0;
   int lineD = 0;
   for (int i = 0; i < path.length; i++) {

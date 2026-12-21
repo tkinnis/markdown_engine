@@ -9,6 +9,7 @@ import 'dart:typed_data';
 import 'package:meta/meta.dart';
 
 import 'ast.dart';
+import 'block_parser.dart' show alertMarkerOfLine;
 import 'debug_counters.dart';
 import 'html_block_parser.dart';
 import 'list_nesting.dart' show ListAncestry;
@@ -1594,7 +1595,11 @@ final class _HtmlFoldWalk {
 
   void _enter(MarkdownBlockNode container, {bool bareStart = false}) {
     if (_running) {
-      _builder!.feedMarkdownContainerStart(container, bareStart: bareStart);
+      _builder!.feedMarkdownContainerStart(
+        container,
+        bareStart: bareStart,
+        alertMarker: _alertMarkerOf(container),
+      );
       _lastExited = null;
     }
     _open.add(_OpenContainer(container, _runs.length));
@@ -1719,6 +1724,7 @@ final class _HtmlFoldWalk {
         block,
         prefixCount: open.childIndex,
         bareStart: bareStart,
+        alertMarker: _alertMarkerOf(block),
       );
     }
   }
@@ -1922,7 +1928,10 @@ final class _HtmlFoldWalk {
   /// them, so the export writes the run once from its tree; every later
   /// node's range is empty at their end), the heading bindings of each
   /// node, the source-ordered paths to the Markdown parts [parts] hold, and
-  /// on the last node the path to a footnote section the run took in.
+  /// on the last node the path to a footnote section the run took in, from
+  /// the node that holds it: the section is fed last, but a raw
+  /// `</section>` inside a definition closes it, and what follows lands in
+  /// nodes after it.
   static List<MarkdownBlockNode> _attachRunNodes(
     List<MarkdownBlockNode> nodes,
     HtmlTree tree,
@@ -1949,6 +1958,18 @@ final class _HtmlFoldWalk {
     parts.forEach(collect);
     final HtmlFoldRunTree runTree = HtmlFoldRunTree(tree, home, lineage);
     final int count = home.children.length;
+    // Only a run whose last Markdown part is the section took it in.
+    List<int>? sectionPath;
+    int sectionBack = 0;
+    if (parts.isNotEmpty && parts.last is FootnoteSectionNode) {
+      for (int i = nodes.length - 1; i >= 0 && sectionPath == null; i--) {
+        final MarkdownBlockNode node = nodes[i];
+        sectionPath = node is FootnoteSectionNode
+            ? const <int>[]
+            : _footnoteSectionPathIn(node);
+        sectionBack = nodes.length - 1 - i;
+      }
+    }
     final List<MarkdownBlockNode> out = <MarkdownBlockNode>[];
     for (int i = 0; i < nodes.length; i++) {
       final MarkdownBlockNode node = nodes[i];
@@ -1972,9 +1993,8 @@ final class _HtmlFoldWalk {
             endNodeIndex: count,
             headingBindings: bindings.isEmpty ? null : bindings,
             partToPath: partPaths.isEmpty ? null : partPaths,
-            footnoteSectionPath: i == nodes.length - 1
-                ? _footnoteSectionPathIn(node)
-                : null,
+            footnoteSectionPath: i == nodes.length - 1 ? sectionPath : null,
+            footnoteSectionBack: i == nodes.length - 1 ? sectionBack : 0,
           ),
         ),
       );
@@ -2068,6 +2088,75 @@ final class _HtmlFoldWalk {
 
   /// The source line, from 1, of [offset] in [source].
   int _lineOf(int offset) => source.lineOf(offset);
+
+  /// The marker line of [container] when it is an alert that only the top
+  /// level keeps ([MarkdownAlertPlacement.topLevel]): the first line of
+  /// its quote that holds more than the quote marker and white space.
+  AlertMarkerLine? _alertMarkerOf(MarkdownBlockNode container) {
+    if (container is! AlertNode ||
+        options.alertPlacement != MarkdownAlertPlacement.topLevel) {
+      return null;
+    }
+    final FoldSource text = source;
+    final int end = container.span.endOffset < text.end
+        ? container.span.endOffset
+        : text.end;
+    int lineStart = container.span.startOffset;
+    while (lineStart < end) {
+      int lineEnd = lineStart;
+      while (lineEnd < end && text.codeUnitAt(lineEnd) != 0x0A) {
+        lineEnd++;
+      }
+      // The quote marker: up to three spaces of indentation, then `>`.
+      int at = lineStart;
+      while (at < lineEnd && text.codeUnitAt(at) == 0x20) {
+        at++;
+      }
+      if (at < lineEnd && text.codeUnitAt(at) == 0x3E) {
+        at++;
+      }
+      while (at < lineEnd &&
+          (text.codeUnitAt(at) == 0x20 || text.codeUnitAt(at) == 0x09)) {
+        at++;
+      }
+      int contentEnd = lineEnd;
+      if (contentEnd > at && text.codeUnitAt(contentEnd - 1) == 0x0D) {
+        contentEnd--;
+      }
+      if (at < contentEnd) {
+        final ({String marker, bool hardBreak})? read = alertMarkerOfLine(
+          text.substring(at, contentEnd),
+        );
+        if (read == null) {
+          return null;
+        }
+        final int line = _lineOf(lineStart);
+        final List<MarkdownBlockNode> children = container.children;
+        return AlertMarkerLine(
+          marker: read.marker,
+          hardBreak: read.hardBreak,
+          continues:
+              children.isNotEmpty &&
+              children.first is ParagraphNode &&
+              children.first.span.startLine == line,
+          markerSpan: createUncheckedSpan(
+            startOffset: at,
+            endOffset: at + read.marker.length,
+            startLine: line,
+            endLine: line,
+          ),
+          lineSpan: createUncheckedSpan(
+            startOffset: lineStart,
+            endOffset: lineEnd < end ? lineEnd + 1 : lineEnd,
+            startLine: line,
+            endLine: line,
+          ),
+        );
+      }
+      lineStart = lineEnd + 1;
+    }
+    return null;
+  }
 
   /// The fold layer: [layer] with each run's range of its home's child list
   /// given to its nodes, every container on the path to a home rebuilt

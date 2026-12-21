@@ -1086,6 +1086,14 @@ reconcileFallbackWindow({
       nextBlocks.isNotEmpty && nextBlocks.last is FootnoteSectionNode;
   final ({FootnoteSectionNode section, List<MarkdownBlockNode> containers})?
   nextFn = footnoteSectionOf(nextBlocks);
+  // The top-level block that is or holds the section: the last one, but
+  // for the text a raw `</section>` moves after it.
+  final int sectionHolder = footnoteSectionHolderIndexOf(nextBlocks);
+  // A section below the top level, or one with blocks after it, is a
+  // regular block of the top-level window.
+  final bool sectionInWindow =
+      nextFn != null &&
+      (nextFn.containers.isNotEmpty || sectionHolder != nextBlocks.length - 1);
   if (carry.foldUncarriedTopCount == 0 &&
       carry.uncarriedFootnoteCount == 0 &&
       (nextFn == null || carry.carriedFootnoteSectionId)) {
@@ -1108,10 +1116,9 @@ reconcileFallbackWindow({
       ? nextBlocks.length - 1
       : nextBlocks.length;
   final bool nestedFnReconciledInFoldPass =
-      nextFn != null &&
-      nextFn.containers.isNotEmpty &&
+      sectionInWindow &&
       carry.foldUncarriedTopCount > 0 &&
-      carry.foldCarriedTopMask[nextBlocks.length - 1] == 0;
+      carry.foldCarriedTopMask[sectionHolder] == 0;
   List<MarkdownBlockNode>? outBlocks;
 
   if (carry.foldUncarriedTopCount > 0 && nonFnNextLen > 0) {
@@ -1346,13 +1353,9 @@ reconcileFallbackWindow({
       : freezeFreshList(outFootnotes);
 
   final bool nestedContainerRebuilt =
-      nextFn != null &&
-      nextFn.containers.isNotEmpty &&
+      sectionInWindow &&
       outBlocks != null &&
-      !identical(
-        outBlocks[nextBlocks.length - 1],
-        nextBlocks[nextBlocks.length - 1],
-      );
+      !identical(outBlocks[sectionHolder], nextBlocks[sectionHolder]);
 
   if (!nestedFnReconciledInFoldPass &&
       nextFn != null &&
@@ -1401,16 +1404,14 @@ reconcileFallbackWindow({
       ),
     );
     outBlocks ??= List<MarkdownBlockNode>.of(nextBlocks);
-    final int lastIdx = nextBlocks.length - 1;
     if (nextFn.containers.isEmpty) {
-      outBlocks[lastIdx] = rebuiltSection;
+      outBlocks[sectionHolder] = rebuiltSection;
     } else {
-      final MarkdownBlockNode currentLast = outBlocks[lastIdx];
       final List<int> sectionPath = htmlRunAttachmentOf(
-        currentLast,
+        outBlocks[nextBlocks.length - 1],
       )!.footnoteSectionPath!;
-      outBlocks[lastIdx] = _replaceBlockAtIndexPath(
-        currentLast,
+      outBlocks[sectionHolder] = _replaceBlockAtIndexPath(
+        outBlocks[sectionHolder],
         sectionPath,
         0,
         rebuiltSection,

@@ -99,12 +99,12 @@ void main() {
   final String manifestPath = '$repoRoot/corpus/github/manifest.json';
 
   group('GitHub corpus manifest, modes, inputs, and targetCards', () {
-    test('manifest declares 342 unique fixtures with existing inputs', () {
+    test('manifest declares 354 unique fixtures with existing inputs', () {
       // Mutation: drop a fixture, duplicate an ID, reference a missing .md file, or record a fixture in a mode other than file or gfm.
       final GithubCorpusManifest manifest = loadGithubCorpusManifest(
         manifestPath,
       );
-      expect(manifest.fixtures.length, 342);
+      expect(manifest.fixtures.length, 354);
       final Set<String> ids = <String>{};
       final Set<String> diffIds = <String>{};
       for (final GithubCorpusFixture f in manifest.fixtures) {
@@ -174,7 +174,7 @@ void main() {
           twins++;
         }
         expect(singleFileRecordings, 82);
-        expect(twins, 121);
+        expect(twins, 127);
         for (final String id in singleRecordingAllowlist.keys) {
           expect(byId[id]?.mode, 'file', reason: id);
         }
@@ -306,7 +306,7 @@ void main() {
           workspaceRoot: repoRoot,
           requireAllCaptured: true,
         );
-        expect(result.totalFixtures, 342);
+        expect(result.totalFixtures, 354);
         expect(result.pendingFixtures, 0);
         expect(result.errors, isEmpty);
       },
@@ -487,6 +487,37 @@ void main() {
         }
       },
     );
+
+    // The manifest is ASCII: the writer escapes every code unit past
+    // U+007F, so a capture leaves the entries it does not touch byte for
+    // byte. Mutation: write the encoder's output as it is (red: the file
+    // holds `Straße`).
+    test('saveGithubCorpusManifest escapes every non-ASCII code unit', () {
+      final Directory temp = Directory.systemTemp.createTempSync(
+        'gh_manifest_ascii_test_',
+      );
+      try {
+        final String path = '${temp.path}/manifest.json';
+        const String description = 'Straße, ↩ and 😀 in "quotes"\n';
+        saveGithubCorpusManifest(
+          path,
+          const GithubCorpusManifest(
+            schemaVersion: 1,
+            description: description,
+            fixtures: <GithubCorpusFixture>[],
+          ),
+        );
+        final String written = File(path).readAsStringSync();
+        expect(written.codeUnits.where((int u) => u > 0x7F), isEmpty);
+        expect(
+          written,
+          contains(r'"Stra\u00dfe, \u21a9 and \ud83d\ude00 in \"quotes\"\n"'),
+        );
+        expect(loadGithubCorpusManifest(path).description, description);
+      } finally {
+        temp.deleteSync(recursive: true);
+      }
+    });
 
     test(
       'renderGithubReferenceSection and updateReferenceMarkdownGithubSection describe only manifest modes in map order',
@@ -3796,7 +3827,7 @@ final class ExtraTableNode extends TableNode {
         );
         // The one copy of the corpus count: the key checks above pass when a
         // corpus file and its golden entry are deleted together; this does not.
-        expect(rawGolden['entryCount'], 1625);
+        expect(rawGolden['entryCount'], 1631);
         // Each step that changes default output lists its keys here in its
         // own commit.
         expect(
@@ -5548,7 +5579,7 @@ final class ExtraTableNode extends TableNode {
     });
 
     // Mutation: delete one recorded exception, or restore MarkdownOptions().
-    test('the corpus is green with 330 passed and 12 recorded exceptions', () {
+    test('the corpus is green with 336 passed and 18 recorded exceptions', () {
       final GithubCorpusEvaluation e = evaluateGithubCorpus(
         manifestPath: manifestPath,
         workspaceRoot: repoRoot,
@@ -5557,8 +5588,8 @@ final class ExtraTableNode extends TableNode {
       expect(e.isGreen, isTrue);
       expect(e.failed, 0);
       expect(e.uncaptured, 0);
-      expect(e.passed, 330);
-      expect(e.recordedExceptions, 12);
+      expect(e.passed, 336);
+      expect(e.recordedExceptions, 18);
     });
 
     // Mutation: add an exception with neither engine HTML nor a digest.
@@ -5611,7 +5642,7 @@ final class ExtraTableNode extends TableNode {
           workspaceRoot: repoRoot,
         );
         expect(passing.failed, 0);
-        expect(passing.recordedExceptions, 12);
+        expect(passing.recordedExceptions, 18);
         fixture['expectedEngineSha256'] = '1' * 64;
         final File changed = File('${temp.path}/manifest.json')
           ..writeAsStringSync(jsonEncode(json));
@@ -5622,7 +5653,7 @@ final class ExtraTableNode extends TableNode {
         expect(e.failed, 1);
         expect(e.failures.single.id, id);
         expect(e.failures.single.reason, 'recorded_exception_mismatch');
-        expect(e.recordedExceptions, 11);
+        expect(e.recordedExceptions, 17);
       } finally {
         temp.deleteSync(recursive: true);
       }
