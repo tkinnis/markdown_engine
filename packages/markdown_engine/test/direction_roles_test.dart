@@ -74,6 +74,28 @@ T _first<T extends MarkdownBlockNode>(
   return found.first as T;
 }
 
+/// The first block of type [T] in [source] that [where] accepts, with the
+/// placement the Markdown containers around it give it.
+({T node, GithubBlockPlacement placement}) _placedFirst<
+  T extends MarkdownBlockNode
+>(String source, {bool Function(T block)? where}) {
+  ({T node, GithubBlockPlacement placement})? found;
+  visitShowcaseNodes(_parse(source), (List<Object> ancestors, Object node) {
+    if (found != null || node is! T || (where != null && !where(node))) {
+      return;
+    }
+    GithubBlockPlacement placement = GithubBlockPlacement.topLevel;
+    for (final Object ancestor in ancestors) {
+      if (ancestor is MarkdownBlockNode) {
+        placement = placement.within(ancestor);
+      }
+    }
+    found = (node: node, placement: placement);
+  });
+  expect(found, isNotNull, reason: 'no $T in $source');
+  return found!;
+}
+
 String _describe(GithubDrawnElement e) =>
     '${e.tag} ${e.mark.name} ${e.wrapper?.name ?? '-'}';
 
@@ -256,6 +278,12 @@ const Map<String, String> _treeExceptions = <String, String>{
       'the raw `</ul>` leaves `<li>next</li>` bare at the top level, which the '
       'engine draws as a one-item bullet list where GitHub writes the bare '
       'item',
+  'frontmatter-toml':
+      'GitHub draws the leading `+++` block as a paragraph, which the engine '
+      'reads as a frontmatter node',
+  'math-in-footnote-fence':
+      'GitHub draws the `math` fence inside the footnote as a `<pre>`, which '
+      'the engine draws as display math',
 };
 
 /// Fixtures where GitHub draws a block in an element the documented table
@@ -358,6 +386,7 @@ final class _Pairing {
   void siblings(
     List<MarkdownBlockNode> blocks,
     DirectionSlot slot,
+    GithubBlockPlacement placement,
     List<HtmlElement> recorded,
     String where,
   ) {
@@ -365,7 +394,7 @@ final class _Pairing {
     final List<HtmlElement> elements = _blockElements(recorded);
     if (units.length == elements.length) {
       for (int i = 0; i < units.length; i++) {
-        block(units[i].node, units[i].slot, elements[i]);
+        block(units[i].node, units[i].slot, placement, elements[i]);
       }
       return;
     }
@@ -381,24 +410,29 @@ final class _Pairing {
     int head = 0;
     while (head < units.length &&
         head < elements.length &&
-        _drawsAs(units[head].node, elements[head])) {
-      block(units[head].node, units[head].slot, elements[head]);
+        _drawsAs(units[head].node, placement, elements[head])) {
+      block(units[head].node, units[head].slot, placement, elements[head]);
       head++;
     }
     int unit = units.length - 1;
     int element = elements.length - 1;
     while (unit >= head &&
         element >= head &&
-        _drawsAs(units[unit].node, elements[element])) {
-      block(units[unit].node, units[unit].slot, elements[element]);
+        _drawsAs(units[unit].node, placement, elements[element])) {
+      block(units[unit].node, units[unit].slot, placement, elements[element]);
       unit--;
       element--;
     }
   }
 
-  /// Whether [node] draws the element [element] records, by tag.
-  bool _drawsAs(MarkdownBlockNode node, HtmlElement element) =>
-      githubDrawnElementOf(node, options: options).tag ==
+  /// Whether [node], sitting in [placement], draws the element [element]
+  /// records, by tag.
+  bool _drawsAs(
+    MarkdownBlockNode node,
+    GithubBlockPlacement placement,
+    HtmlElement element,
+  ) =>
+      githubDrawnElementOf(node, options: options, placement: placement).tag ==
       recording.tagOf(_drawnIn(node, element));
 
   /// The element of [element], GitHub's element for a block, that carries
@@ -439,10 +473,15 @@ final class _Pairing {
     }
   }
 
-  void _checkDrawn(MarkdownBlockNode node, HtmlElement element) {
+  void _checkDrawn(
+    MarkdownBlockNode node,
+    GithubBlockPlacement placement,
+    HtmlElement element,
+  ) {
     final GithubDrawnElement drawn = githubDrawnElementOf(
       node,
       options: options,
+      placement: placement,
     );
     final HtmlElement recorded = _drawnIn(node, element);
     final String recordedTag = recording.tagOf(recorded);
@@ -469,8 +508,14 @@ final class _Pairing {
     }
   }
 
-  void block(MarkdownBlockNode node, DirectionSlot slot, HtmlElement element) {
-    _checkDrawn(node, element);
+  void block(
+    MarkdownBlockNode node,
+    DirectionSlot slot,
+    GithubBlockPlacement placement,
+    HtmlElement element,
+  ) {
+    _checkDrawn(node, placement, element);
+    final GithubBlockPlacement inner = placement.within(node);
     final DirectionRole role = directionRoleOf(node, slot, options: options);
     if (_isEnrichedFenceDrawnAsCode(node)) {
       // A highlighted fence to the engine, `own` by its wrapper; GitHub's
@@ -486,12 +531,14 @@ final class _Pairing {
           block(
             node.children.single,
             DirectionSlot(presented: rawAlignedDirection(node)),
+            inner,
             element,
           );
         } else {
           siblings(
             node.children,
             DirectionSlot.root,
+            inner,
             _Recording.elementsOf(element),
             where,
           );
@@ -500,6 +547,7 @@ final class _Pairing {
         siblings(
           node.children,
           DirectionSlot.root,
+          inner,
           _Recording.elementsOf(element),
           where,
         );
@@ -512,7 +560,7 @@ final class _Pairing {
           title,
           'alert title',
         );
-        siblings(node.children, DirectionSlot.root, parts, where);
+        siblings(node.children, DirectionSlot.root, inner, parts, where);
       case DetailsBlockNode():
         final List<HtmlElement> parts = _Recording.elementsOf(element);
         if (parts.isNotEmpty && recording.tagOf(parts.first) == 'summary') {
@@ -525,7 +573,7 @@ final class _Pairing {
             'summary',
           );
         }
-        siblings(node.children, DirectionSlot.root, parts, where);
+        siblings(node.children, DirectionSlot.root, inner, parts, where);
       case ListNode():
         final List<HtmlElement> items = _Recording.elementsOf(
           element,
@@ -544,6 +592,7 @@ final class _Pairing {
           siblings(
             item.children,
             DirectionSlot(inTightItem: node.isItemTight(i)),
+            inner.within(item),
             _Recording.elementsOf(items[i]),
             '$where item $i',
           );
@@ -565,6 +614,7 @@ final class _Pairing {
           siblings(
             def.children,
             DirectionSlot.root,
+            inner.within(def),
             _Recording.elementsOf(items[i]),
             '$where footnote $i',
           );
@@ -582,12 +632,15 @@ final class _Pairing {
           }
         }
 
-        // The table inside the accessibility wrapper; a table nested in a
-        // cell holds cells of its own and is not read.
+        // The table inside the accessibility wrapper, or the recorded
+        // element itself where the file view draws the table bare; a table
+        // nested in a cell holds cells of its own and is not read.
         collect(
-          _Recording.elementsOf(
-            element,
-          ).firstWhere((HtmlElement e) => recording.tagOf(e) == 'table'),
+          recording.tagOf(element) == 'table'
+              ? element
+              : _Recording.elementsOf(
+                  element,
+                ).firstWhere((HtmlElement e) => recording.tagOf(e) == 'table'),
         );
         final List<TableCellNode> engineCells = <TableCellNode>[
           ...node.headers,
@@ -668,6 +721,7 @@ _PairingReport _pairEveryFileFixture({Set<String>? only}) {
     _Pairing(fixture.id, recording, options, report).siblings(
       document.blocks,
       DirectionSlot.root,
+      GithubBlockPlacement.topLevel,
       _Recording.elementsOf(recording.tree.root),
       'top level',
     );
@@ -1070,6 +1124,124 @@ void main() {
         ).wrapper,
         GithubFileViewWrapper.highlightedFence,
       );
+    });
+
+    test('a Markdown table inside a quote, an alert, a list item or a '
+        'footnote draws bare; a table at the top level, in a disclosure or '
+        'written in HTML draws in the wrapper', () {
+      // Mutations: draw every table in the wrapper; draw an HTML table
+      // inside a list item bare; leave the alert out of `within`.
+      const String table = '| A |\n|---|\n| 1 |\n';
+      final List<(String, String, String)> cases = <(String, String, String)>[
+        ('top level', table, 'markdown-accessiblity-table none table'),
+        (
+          'disclosure',
+          '<details>\n<summary>s</summary>\n\n$table\n</details>\n',
+          'markdown-accessiblity-table none table',
+        ),
+        ('quote', '> | A |\n> |---|\n> | 1 |\n', 'table byTag -'),
+        (
+          'alert',
+          '> [!CAUTION]\n> Text.\n>\n> | A |\n> |---|\n> | 1 |\n',
+          'table byTag -',
+        ),
+        ('list item', '- item\n\n  | A |\n  |---|\n  | 1 |\n', 'table byTag -'),
+        (
+          'quote in a disclosure',
+          '<details>\n<summary>s</summary>\n\n> | A |\n> |---|\n> | 1 |\n'
+              '\n</details>\n',
+          'table byTag -',
+        ),
+        (
+          'footnote',
+          'Text[^n].\n\n[^n]: Note:\n\n    | A |\n    |---|\n    | 1 |\n',
+          'table byTag -',
+        ),
+        (
+          'HTML table in a list item',
+          '- tight <table><tr><td>x</td></tr></table>\n',
+          'markdown-accessiblity-table none table',
+        ),
+      ];
+      for (final (String what, String source, String want) in cases) {
+        final (:TableNode node, :GithubBlockPlacement placement) =
+            _placedFirst<TableNode>(source);
+        expect(
+          _describe(
+            githubDrawnElementOf(node, options: _github, placement: placement),
+          ),
+          want,
+          reason: what,
+        );
+      }
+    });
+
+    test('a plain fence and indented code inside a footnote draw a bare pre; '
+        'in a quote or a list item they draw in the snippet wrapper', () {
+      // Mutations: draw a footnote's fence in the snippet wrapper; draw
+      // every nested plain fence bare; draw a highlighted fence in a
+      // footnote bare.
+      final List<(String, String, String)> cases = <(String, String, String)>[
+        (
+          'footnote fence',
+          'Text[^n].\n\n[^n]: Note:\n\n    ```text\n    code\n    ```\n',
+          'pre byTag -',
+        ),
+        (
+          'footnote indented code',
+          'Text[^n].\n\n[^n]: Note:\n\n        code\n',
+          'pre byTag -',
+        ),
+        (
+          'footnote highlighted fence',
+          'Text[^n].\n\n[^n]: Note:\n\n    ```dart\n    void f() {}\n    ```\n',
+          'div auto highlightedFence',
+        ),
+        ('quote fence', '> ```text\n> code\n> ```\n', 'div none plainFence'),
+        (
+          'list item fence',
+          '- item\n\n  ```text\n  code\n  ```\n',
+          'div none plainFence',
+        ),
+      ];
+      for (final (String what, String source, String want) in cases) {
+        final (:CodeBlockNode node, :GithubBlockPlacement placement) =
+            _placedFirst<CodeBlockNode>(source);
+        expect(
+          _describe(
+            githubDrawnElementOf(node, options: _github, placement: placement),
+          ),
+          want,
+          reason: what,
+        );
+      }
+    });
+
+    test('the mark of the drawn element is the same in every placement', () {
+      // Mutation: mark the bare table or the bare pre `auto`.
+      for (final String source in <String>[
+        '| A |\n|---|\n| 1 |\n',
+        '```text\ncode\n```\n',
+        '    code\n',
+        '```dart\nvoid f() {}\n```\n',
+      ]) {
+        final MarkdownBlockNode node = _first<MarkdownBlockNode>(
+          source,
+          where: (MarkdownBlockNode b) => b is TableNode || b is CodeBlockNode,
+        );
+        expect(
+          <bool>{
+            for (final GithubBlockPlacement p in GithubBlockPlacement.values)
+              githubDrawnElementOf(
+                node,
+                options: _github,
+                placement: p,
+              ).marksAuto,
+          },
+          hasLength(1),
+          reason: source,
+        );
+      }
     });
 
     test('equals the recorded outer element of every block of every file '

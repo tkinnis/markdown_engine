@@ -1,0 +1,210 @@
+<h2>7. Tables</h2>
+<markdown-accessiblity-table><table role="table">
+<thead>
+<tr>
+<th align="left">Left</th>
+<th align="center">Center</th>
+<th align="right">Right</th>
+<th>Default</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td align="left">a</td>
+<td align="center">b</td>
+<td align="right">c</td>
+<td>d</td>
+</tr>
+<tr>
+<td align="left">longer cell text</td>
+<td align="center"><code class="notranslate">code</code></td>
+<td align="right"><strong>bold</strong></td>
+<td><a href="https://example.org" rel="nofollow">link</a></td>
+</tr>
+<tr>
+<td align="left">escaped | pipe</td>
+<td align="center">🎉</td>
+<td align="right">1,234.56</td>
+<td><del>struck</del></td>
+</tr>
+<tr>
+<td align="left"></td>
+<td align="center">empty first cell</td>
+<td align="right"></td>
+<td></td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<p>Markdown inside cells, in the header row and the body:</p>
+<markdown-accessiblity-table><table role="table">
+<thead>
+<tr>
+<th><strong>Bold header</strong></th>
+<th><em>Em header</em></th>
+<th><code class="notranslate">code header</code></th>
+<th><a href="https://example.org" rel="nofollow">Link header</a></th>
+<th><del>Struck</del></th>
+<th><math-renderer class="js-inline-math" style="display: inline-block" data-run-id="0a25a4aa9a7f0d5121309278338746e9">$x^2$</math-renderer></th>
+<th>🎉</th>
+<th><b>HTML</b></th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><strong>bold</strong></td>
+<td><em>em</em></td>
+<td><code class="notranslate">a | b</code></td>
+<td><a target="_blank" rel="noopener noreferrer" href="showcase/blue.png"><img src="showcase/blue.png" alt="Blue" style="max-width: 100%;"></a></td>
+<td><kbd>K</kbd></td>
+<td>line one<br>line two</td>
+<td>==mark==</td>
+<td>H<del>2</del>O</td>
+</tr>
+<tr>
+<td><em><strong>both</strong></em></td>
+<td><a href="https://example.org" rel="nofollow"><strong>bold link</strong></a></td>
+<td><code class="notranslate">`</code></td>
+<td><a href="https://example.org" rel="nofollow">https://example.org</a></td>
+<td><sub>sub</sub></td>
+<td>(y_1)</td>
+<td>👍🏽</td>
+<td><a href="https://example.org" rel="nofollow">HTML link</a></td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<p>An HTML table whose cells hold Markdown: on the line of an opening tag it stays literal, and after a blank line inside the cell it is Markdown, drawn inside the cell:</p>
+<markdown-accessiblity-table><table role="table">
+<tbody><tr><th>**literal on the tag's line**</th><th>Second header</th></tr>
+<tr>
+<td>
+<p><strong>Bold</strong> paragraph inside the cell, with a list:</p>
+<ul>
+<li>one</li>
+<li>two</li>
+</ul>
+</td>
+<td>
+<pre lang="text" class="notranslate"><code class="notranslate">code inside a cell
+</code></pre>
+</td>
+</tr>
+</tbody></table></markdown-accessiblity-table>
+<p>A wide table that must scroll sideways, with a scrollbar:</p>
+<markdown-accessiblity-table><table role="table">
+<thead>
+<tr>
+<th>Column 1</th>
+<th>Column 2</th>
+<th>Column 3</th>
+<th>Column 4</th>
+<th>Column 5</th>
+<th>Column 6</th>
+<th>Column 7</th>
+<th>Column 8</th>
+<th>Column 9</th>
+<th>Column 10</th>
+<th>Column 11</th>
+<th>Column 12</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>value one</td>
+<td>value two</td>
+<td>value three</td>
+<td>value four</td>
+<td>value five</td>
+<td>value six</td>
+<td>value seven</td>
+<td>value eight</td>
+<td>value nine</td>
+<td>value ten</td>
+<td>value eleven</td>
+<td>value twelve</td>
+</tr>
+<tr>
+<td>a much longer cell that keeps going</td>
+<td>b</td>
+<td>c</td>
+<td>d</td>
+<td>e</td>
+<td>f</td>
+<td>g</td>
+<td>h</td>
+<td>i</td>
+<td>j</td>
+<td>k</td>
+<td>l</td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<p>Math, a footnote, long code and an image in cells. A <code class="notranslate">|</code> inside a cell is escaped, inside math too:</p>
+<markdown-accessiblity-table><table role="table">
+<thead>
+<tr>
+<th>Math with escaped pipes</th>
+<th>Footnote</th>
+<th>Long code</th>
+<th>Image</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><math-renderer class="js-inline-math" style="display: inline-block" data-run-id="0a25a4aa9a7f0d5121309278338746e9">$|x| + |y|$</math-renderer></td>
+<td>note<sup><a href="#user-content-fn-cell-0a25a4aa9a7f0d5121309278338746e9" id="user-content-fnref-cell-0a25a4aa9a7f0d5121309278338746e9" data-footnote-ref="" aria-describedby="footnote-label">1</a></sup>
+</td>
+<td><code class="notranslate">an_extremely_long_identifier_without_any_break_opportunity_at_all_0123456789</code></td>
+<td><a target="_blank" rel="noopener noreferrer" href="showcase/gradient.png"><img src="showcase/gradient.png" alt="Gradient" style="max-width: 100%;"></a></td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<p>An unescaped <code class="notranslate">|</code> ends the cell, inside math too, so this cell holds only <code class="notranslate">$</code>:</p>
+<markdown-accessiblity-table><table role="table">
+<thead>
+<tr>
+<th>Unescaped pipe in math</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>$</td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<p>A table with a header row only:</p>
+<markdown-accessiblity-table><table role="table">
+<thead>
+<tr>
+<th>Only</th>
+<th>Header</th>
+</tr>
+</thead>
+</table></markdown-accessiblity-table>
+<p>A table cell with a very long word:</p>
+<markdown-accessiblity-table><table role="table">
+<thead>
+<tr>
+<th>x</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>Supercalifragilisticexpialidocious-and-then-some-more-text-without-spaces</td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<p>An HTML table whose cells span rows and columns. The last row spans five columns, so the table is five columns wide and the shorter rows end early, as a browser draws it:</p>
+<markdown-accessiblity-table><table role="table">
+  <tbody><tr><th rowspan="3">Tall</th><th colspan="2">Wide</th><th>Last</th></tr>
+  <tr><td rowspan="2" colspan="2">Both spans</td><td>c</td></tr>
+  <tr><td>d</td></tr>
+  <tr><td>e</td><td colspan="3">Spans the last three columns</td></tr>
+  <tr><td colspan="5">Spans five columns</td></tr>
+</tbody></table></markdown-accessiblity-table>
+<section data-footnotes="" class="footnotes"><h2 id="footnote-label" class="sr-only">Footnotes</h2>
+<ol>
+<li id="user-content-fn-cell-0a25a4aa9a7f0d5121309278338746e9">
+<p>A footnote referenced from a table cell. <a href="#user-content-fnref-cell-0a25a4aa9a7f0d5121309278338746e9" data-footnote-backref="" aria-label="Back to reference 1" class="data-footnote-backref">↩</a></p>
+</li>
+</ol>
+</section>

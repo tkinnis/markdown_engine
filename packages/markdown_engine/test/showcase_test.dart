@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:test/test.dart';
 
+import '../../../tool/src/github_corpus.dart';
 import 'support/repo_root.dart';
 import 'support/showcase.dart';
 
@@ -350,6 +351,47 @@ String _yamlBody(String source) {
 List<Type> _blockTypes(MarkdownDocument document) => <Type>[
   for (final MarkdownBlockNode block in document.blocks) block.runtimeType,
 ];
+
+/// The blocks of [source] split at blank lines, with a fenced code block,
+/// opened by three or more backticks or tildes after any indentation,
+/// quote markers and list markers, kept whole to its closing fence (or to
+/// the end of [source] when it never closes).
+List<String> _blankLineBlocks(String source) {
+  final RegExp lead = RegExp(r'^(?:[ \t>]|[-*+][ \t]|[0-9]+[.)][ \t])*');
+  final RegExp opener = RegExp(r'^(`{3,}|~{3,})');
+  final List<String> blocks = <String>[];
+  final List<String> current = <String>[];
+  String? fence;
+  for (final String line in source.split('\n')) {
+    final String body = line.substring(lead.firstMatch(line)!.end);
+    if (fence != null) {
+      current.add(line);
+      final String trimmed = body.trimRight();
+      if (trimmed.startsWith(fence) &&
+          trimmed.split('').every((String c) => c == fence![0])) {
+        fence = null;
+      }
+      continue;
+    }
+    if (line.trim().isEmpty) {
+      if (current.isNotEmpty) {
+        blocks.add(current.join('\n'));
+        current.clear();
+      }
+      continue;
+    }
+    final RegExpMatch? open = opener.firstMatch(body);
+    if (open != null &&
+        !(open[1]![0] == '`' && body.substring(open.end).contains('`'))) {
+      fence = open[1];
+    }
+    current.add(line);
+  }
+  if (current.isNotEmpty) {
+    blocks.add(current.join('\n'));
+  }
+  return blocks;
+}
 
 /// The alt text of the image SHOWCASE.md draws to show how a missing local
 /// image looks: the one relative image path that has no file.
@@ -814,6 +856,87 @@ void main() {
         expect(document.toHtml, returnsNormally, reason: '$path under $key');
       }
     }
+  });
+
+  test('each showcase corpus fixture is one whole numbered section of '
+      'SHOWCASE.md followed by whole blocks of it, one file fixture per '
+      'section', () {
+    // Mutation: edit one word in the footnote definition appended to
+    // showcase-headings' input, delete the last line of a block or a whole
+    // block from a section's input, or drop a section's fixture (each red).
+    final String showcase = readRepoFile(showcaseMainPath);
+    final List<String> lines = showcase.split('\n');
+    final RegExp sectionHeading = RegExp(r'^## [0-9]+\. ');
+    final Map<String, String> sectionText = <String, String>{};
+    String? openHeading;
+    final List<String> openLines = <String>[];
+    void closeSection() {
+      if (openHeading != null) {
+        sectionText[openHeading] = openLines.join('\n').trim();
+      }
+      openLines.clear();
+    }
+
+    for (final String line in lines) {
+      if (sectionHeading.hasMatch(line)) {
+        closeSection();
+        openHeading = line;
+      }
+      if (openHeading != null) {
+        openLines.add(line);
+      }
+    }
+    closeSection();
+    final List<String> sections = sectionText.keys.toList();
+    expect(sections, hasLength(18));
+    final Set<String> showcaseBlocks = _blankLineBlocks(showcase).toSet();
+    final Map<String, String> fixtureOfSection = <String, String>{};
+    for (final GithubCorpusFixture fixture in loadGithubCorpusManifest(
+      repoPath('corpus/github/manifest.json'),
+    ).fixtures) {
+      if (!fixture.id.startsWith('showcase-') || fixture.mode != 'file') {
+        continue;
+      }
+      final String input = readRepoFile(fixture.inputPath);
+      for (final String block in _blankLineBlocks(input)) {
+        expect(
+          showcaseBlocks,
+          contains(block),
+          reason:
+              '${fixture.id} holds a block that is not a whole block of '
+              '$showcaseMainPath:\n$block',
+        );
+      }
+      final String heading = input.split('\n').first;
+      expect(sections, contains(heading), reason: fixture.id);
+      expect(
+        input.startsWith(sectionText[heading]!),
+        isTrue,
+        reason: '${fixture.id} does not start with the whole of "$heading".',
+      );
+      expect(
+        fixtureOfSection[heading],
+        isNull,
+        reason:
+            '${fixture.id} and ${fixtureOfSection[heading]} both record '
+            '"$heading".',
+      );
+      fixtureOfSection[heading] = fixture.id;
+    }
+    expect(fixtureOfSection.keys, unorderedEquals(sections));
+  });
+
+  test('the duplicate-key frontmatter corpus input is the showcase edge '
+      'document byte for byte', () {
+    // Mutation: change the duplicate key's second value in the corpus input.
+    expect(
+      File(
+        repoPath('corpus/github/inputs/frontmatter-duplicate-key.md'),
+      ).readAsBytesSync(),
+      File(
+        repoPath('$showcaseDirectoryPath/frontmatter-duplicate-key.md'),
+      ).readAsBytesSync(),
+    );
   });
 
   group('the edge documents', () {

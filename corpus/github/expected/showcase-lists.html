@@ -1,0 +1,185 @@
+<div id="file" class="md" data-path="engine-corpus/showcase-lists.md"><article class="markdown-body entry-content container-lg" itemprop="text"><div class="markdown-heading" dir="auto"><h2 class="heading-element" dir="auto">5. Lists</h2><a id="user-content-5-lists" class="anchor" aria-label="Permalink: 5. Lists" href="#5-lists"><svg data-component="Octicon" class="octicon octicon-link" viewBox="0 0 16 16" version="1.1" width="16" height="16" aria-hidden="true"><path d="m7.775 3.275 1.25-1.25a3.5 3.5 0 1 1 4.95 4.95l-2.5 2.5a3.5 3.5 0 0 1-4.95 0 .751.751 0 0 1 .018-1.042.751.751 0 0 1 1.042-.018 1.998 1.998 0 0 0 2.83 0l2.5-2.5a2.002 2.002 0 0 0-2.83-2.83l-1.25 1.25a.751.751 0 0 1-1.042-.018.751.751 0 0 1-.018-1.042Zm-4.69 9.64a1.998 1.998 0 0 0 2.83 0l1.25-1.25a.751.751 0 0 1 1.042.018.751.751 0 0 1 .018 1.042l-1.25 1.25a3.5 3.5 0 1 1-4.95-4.95l2.5-2.5a3.5 3.5 0 0 1 4.95 0 .751.751 0 0 1-.018 1.042.751.751 0 0 1-1.042.018 1.998 1.998 0 0 0-2.83 0l-2.5 2.5a1.998 1.998 0 0 0 0 2.83Z"></path></svg></a></div>
+<ul dir="auto">
+<li>Bullet one</li>
+<li>Bullet two with a long line that wraps onto the next line at a narrow width so the hanging indent can be checked
+<ul dir="auto">
+<li>Nested bullet
+<ul dir="auto">
+<li>Third level
+<ul dir="auto">
+<li>Fourth level</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+<li>Bullet three</li>
+</ul>
+<ul dir="auto">
+<li>Star bullets</li>
+</ul>
+<ul dir="auto">
+<li>Plus bullets start a new list</li>
+</ul>
+<ol dir="auto">
+<li>
+<p dir="auto">First</p>
+</li>
+<li>
+<p dir="auto">Second</p>
+</li>
+<li>
+<p dir="auto">Third</p>
+<ol dir="auto">
+<li>Nested ordered</li>
+<li>Second nested</li>
+</ol>
+</li>
+<li>
+<p dir="auto">A list starting at seven</p>
+</li>
+<li>
+<p dir="auto">Eight</p>
+</li>
+<li>
+<p dir="auto">Nine</p>
+</li>
+<li>
+<p dir="auto">Ten, which widens the marker column</p>
+</li>
+<li>
+<p dir="auto">Eleven</p>
+</li>
+</ol>
+<ol dir="auto">
+<li>Parenthesis delimiters</li>
+<li>Second</li>
+</ol>
+<ul class="contains-task-list">
+<li>
+<p dir="auto">Loose list item one</p>
+</li>
+<li>
+<p dir="auto">Loose list item two, with a second paragraph:</p>
+<p dir="auto">The second paragraph of item two.</p>
+</li>
+<li>
+<p dir="auto">Item with a code block:</p>
+<div class="highlight highlight-source-dart notranslate position-relative overflow-auto" dir="auto" data-snippet-clipboard-copy-content="void main() =&gt; print('in a list');"><pre><span class="pl-k">void</span> <span class="pl-en">main</span>() <span class="pl-k">=&gt;</span> <span class="pl-en">print</span>(<span class="pl-s">'in a list'</span>);</pre></div>
+</li>
+<li>
+<p dir="auto">Item with a quote:</p>
+<blockquote>
+<p dir="auto">Quoted inside a list item.</p>
+</blockquote>
+</li>
+<li class="task-list-item">
+<p dir="auto"><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" aria-label="Incomplete task"> Task to do</p>
+</li>
+<li class="task-list-item">
+<p dir="auto"><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" aria-label="Completed task" checked=""> Task done</p>
+</li>
+<li class="task-list-item">
+<p dir="auto"><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" aria-label="Incomplete task"> Task with <strong>formatting</strong> and a <a href="https://example.org" rel="nofollow">link</a></p>
+<ul class="contains-task-list">
+<li class="task-list-item"><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" aria-label="Completed task" checked=""> Nested done task</li>
+<li class="task-list-item"><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" aria-label="Incomplete task"> Nested open task</li>
+</ul>
+</li>
+</ul>
+<p dir="auto">Ordered task items (<code>gfmTaskLists</code>):</p>
+<ol class="contains-task-list">
+<li class="task-list-item"><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" aria-label="Incomplete task"> Ordered open task</li>
+<li class="task-list-item"><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" aria-label="Completed task" checked=""> Ordered done task, long enough to wrap at a narrow width so the text lines up after the checkbox</li>
+<li class="task-list-item"><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" aria-label="Incomplete task"> <code>code</code> first, then <a href="https://example.org" rel="nofollow">a link</a></li>
+</ol>
+<p dir="auto">A start of seven digits widens the marker column:</p>
+<ol start="1234567" dir="auto">
+<li>Seven digits</li>
+<li>Next</li>
+</ol>
+<p dir="auto">Nine digits is the most CommonMark reads as a start:</p>
+<ol start="123456789" dir="auto">
+<li>Nine digits</li>
+</ol>
+<p dir="auto">1234567890. Ten digits is a paragraph, not a list item.</p>
+<p dir="auto">An empty item, then items that open with a heading and with a fence:</p>
+<ul dir="auto">
+<li></li>
+<li>The item above is empty.</li>
+</ul>
+<ul dir="auto">
+<li>
+<div class="markdown-heading" dir="auto"><h1 class="heading-element" dir="auto">A heading opening a list item</h1><a id="user-content-a-heading-opening-a-list-item" class="anchor" aria-label="Permalink: A heading opening a list item" href="#a-heading-opening-a-list-item"><svg data-component="Octicon" class="octicon octicon-link" viewBox="0 0 16 16" version="1.1" width="16" height="16" aria-hidden="true"><path d="m7.775 3.275 1.25-1.25a3.5 3.5 0 1 1 4.95 4.95l-2.5 2.5a3.5 3.5 0 0 1-4.95 0 .751.751 0 0 1 .018-1.042.751.751 0 0 1 1.042-.018 1.998 1.998 0 0 0 2.83 0l2.5-2.5a2.002 2.002 0 0 0-2.83-2.83l-1.25 1.25a.751.751 0 0 1-1.042-.018.751.751 0 0 1-.018-1.042Zm-4.69 9.64a1.998 1.998 0 0 0 2.83 0l1.25-1.25a.751.751 0 0 1 1.042.018.751.751 0 0 1 .018 1.042l-1.25 1.25a3.5 3.5 0 1 1-4.95-4.95l2.5-2.5a3.5 3.5 0 0 1 4.95 0 .751.751 0 0 1-.018 1.042.751.751 0 0 1-1.042.018 1.998 1.998 0 0 0-2.83 0l-2.5 2.5a1.998 1.998 0 0 0 0 2.83Z"></path></svg></a></div>
+</li>
+<li>
+<div class="snippet-clipboard-content notranslate position-relative overflow-auto" data-snippet-clipboard-copy-content="A fence opening a list item"><pre lang="text" class="notranslate"><code>A fence opening a list item
+</code></pre></div>
+</li>
+</ul>
+<p dir="auto">Ordered lists inside ordered lists and bullets:</p>
+<ol dir="auto">
+<li>Ordered
+<ol dir="auto">
+<li>Ordered in ordered
+<ol dir="auto">
+<li>Third level</li>
+</ol>
+</li>
+</ol>
+<ul dir="auto">
+<li>Bullet in ordered
+<ol dir="auto">
+<li>Ordered in a bullet</li>
+</ol>
+</li>
+</ul>
+</li>
+</ol>
+<p dir="auto">A bullet list nested eleven levels; the eleventh level draws as an item of the tenth list, as GitHub draws it:</p>
+<ul dir="auto">
+<li>1
+<ul dir="auto">
+<li>2
+<ul dir="auto">
+<li>3
+<ul dir="auto">
+<li>4
+<ul dir="auto">
+<li>5
+<ul dir="auto">
+<li>6
+<ul dir="auto">
+<li>7
+<ul dir="auto">
+<li>8
+<ul dir="auto">
+<li>9
+<ul dir="auto">
+<li>10
+
+</li><li>11</li>
+
+
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+<p dir="auto">List markers are drawn in the engine's style (<a href="API_MANUAL.md#differences-from-github">differences</a>).</p>
+</article></div>

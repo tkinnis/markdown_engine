@@ -99,12 +99,12 @@ void main() {
   final String manifestPath = '$repoRoot/corpus/github/manifest.json';
 
   group('GitHub corpus manifest, modes, inputs, and targetCards', () {
-    test('manifest declares 354 unique fixtures with existing inputs', () {
+    test('manifest declares 396 unique fixtures with existing inputs', () {
       // Mutation: drop a fixture, duplicate an ID, reference a missing .md file, or record a fixture in a mode other than file or gfm.
       final GithubCorpusManifest manifest = loadGithubCorpusManifest(
         manifestPath,
       );
-      expect(manifest.fixtures.length, 354);
+      expect(manifest.fixtures.length, 396);
       final Set<String> ids = <String>{};
       final Set<String> diffIds = <String>{};
       for (final GithubCorpusFixture f in manifest.fixtures) {
@@ -124,7 +124,7 @@ void main() {
     });
 
     test(
-      'every imported file fixture has a gfm -comment twin with the same input bytes, and the 82 single file recordings are the fixtures outside the imported groups',
+      'every imported file fixture has a gfm -comment twin with the same input bytes, and the 84 single file recordings are the fixtures outside the imported groups',
       () {
         // Mutations: delete one imported `-comment` fixture (red); point a twin at other input bytes (red); record a twin in file mode (red).
         const List<String> importedGroupPrefixes = <String>[
@@ -132,6 +132,8 @@ void main() {
           'github-text-',
           'html-tag-set-',
           'list-nesting-',
+          'showcase-',
+          'math-in-footnote',
         ];
         // Imported `file` fixtures recorded once, each with the reason it has
         // no comment twin.
@@ -173,8 +175,8 @@ void main() {
           );
           twins++;
         }
-        expect(singleFileRecordings, 82);
-        expect(twins, 127);
+        expect(singleFileRecordings, 84);
+        expect(twins, 147);
         for (final String id in singleRecordingAllowlist.keys) {
           expect(byId[id]?.mode, 'file', reason: id);
         }
@@ -227,6 +229,10 @@ void main() {
         // The file view parses frontmatter (mode=gfm does not), so the frontmatter fixtures record the file view.
         expect(byId['frontmatter-nested-yaml']!.mode, 'file');
         expect(byId['copy-frontmatter-and-footnote-backlinks']!.mode, 'file');
+        expect(byId['frontmatter-toml']!.mode, 'file');
+        expect(byId['frontmatter-duplicate-key']!.mode, 'file');
+        expect(byId['frontmatter-toml-comment'], isNull);
+        expect(byId['frontmatter-duplicate-key-comment'], isNull);
       },
     );
 
@@ -306,7 +312,7 @@ void main() {
           workspaceRoot: repoRoot,
           requireAllCaptured: true,
         );
-        expect(result.totalFixtures, 354);
+        expect(result.totalFixtures, 396);
         expect(result.pendingFixtures, 0);
         expect(result.errors, isEmpty);
       },
@@ -1002,6 +1008,34 @@ void main() {
             '<source media="(prefers-color-scheme: light)" srcset="https://example.org/logo-light.png">',
           ),
           isTrue,
+        );
+      },
+    );
+
+    test(
+      '[difference: image-link] Rule 5 unwraps a lightbox link with an empty href around an image GitHub writes with no source, and keeps one around an image with a source',
+      () {
+        // Mutations: unwrap only where the href equals the source; unwrap an
+        // empty href around an image that keeps its source.
+        const String lightbox =
+            '<a target="_blank" rel="noopener noreferrer" href="">'
+            '<img alt="Data image" style="max-width: 100%;"></a>';
+        expect(
+          stripCamoAndLightboxChrome('<p>$lightbox</p>'),
+          '<p><img alt="Data image" style="max-width: 100%;"></p>',
+        );
+        const String sourced =
+            '<a target="_blank" rel="noopener noreferrer" href="">'
+            '<img src="a.png" alt="A"></a>';
+        expect(
+          stripCamoAndLightboxChrome('<p>$sourced</p>'),
+          '<p>$sourced</p>',
+        );
+        const String noLightboxRel =
+            '<a target="_blank" href=""><img alt="B"></a>';
+        expect(
+          stripCamoAndLightboxChrome('<p>$noLightboxRel</p>'),
+          '<p>$noLightboxRel</p>',
         );
       },
     );
@@ -3940,7 +3974,7 @@ final class ExtraTableNode extends TableNode {
         );
         // The one copy of the corpus count: the key checks above pass when a
         // corpus file and its golden entry are deleted together; this does not.
-        expect(rawGolden['entryCount'], 1631);
+        expect(rawGolden['entryCount'], 1653);
         // Each step that changes default output lists its keys here in its
         // own commit.
         expect(
@@ -3952,6 +3986,9 @@ final class ExtraTableNode extends TableNode {
             'corpus/github/inputs/html-tag-set-figure-first.md',
             'corpus/github/inputs/html5-entities.md',
             'corpus/github/inputs/inline-kbd-bare-vs-attributed.md',
+            'corpus/github/inputs/showcase-definitions-abbreviations-emoji.md',
+            'corpus/github/inputs/showcase-html.md',
+            'corpus/github/inputs/showcase-inline-formatting.md',
             'corpus/github/inputs/superscript-spaces-and-brackets.md',
             'corpus/github/inputs/tilde-spaced-strikethrough.md',
             'corpus/spec/commonmark_0.31.2.json#106',
@@ -5692,7 +5729,7 @@ final class ExtraTableNode extends TableNode {
     });
 
     // Mutation: delete one recorded exception, or restore MarkdownOptions().
-    test('the corpus is green with 336 passed and 18 recorded exceptions', () {
+    test('the corpus is green with 364 passed and 32 recorded exceptions', () {
       final GithubCorpusEvaluation e = evaluateGithubCorpus(
         manifestPath: manifestPath,
         workspaceRoot: repoRoot,
@@ -5701,8 +5738,8 @@ final class ExtraTableNode extends TableNode {
       expect(e.isGreen, isTrue);
       expect(e.failed, 0);
       expect(e.uncaptured, 0);
-      expect(e.passed, 336);
-      expect(e.recordedExceptions, 18);
+      expect(e.passed, 364);
+      expect(e.recordedExceptions, 32);
     });
 
     // Mutation: add an exception with neither engine HTML nor a digest.
@@ -5755,7 +5792,7 @@ final class ExtraTableNode extends TableNode {
           workspaceRoot: repoRoot,
         );
         expect(passing.failed, 0);
-        expect(passing.recordedExceptions, 18);
+        expect(passing.recordedExceptions, 32);
         fixture['expectedEngineSha256'] = '1' * 64;
         final File changed = File('${temp.path}/manifest.json')
           ..writeAsStringSync(jsonEncode(json));
@@ -5766,7 +5803,7 @@ final class ExtraTableNode extends TableNode {
         expect(e.failed, 1);
         expect(e.failures.single.id, id);
         expect(e.failures.single.reason, 'recorded_exception_mismatch');
-        expect(e.recordedExceptions, 17);
+        expect(e.recordedExceptions, 31);
       } finally {
         temp.deleteSync(recursive: true);
       }

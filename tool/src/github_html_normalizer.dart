@@ -24,7 +24,9 @@ import 'package:markdown_engine/src/block_direction.dart'
 ///    PrettyLights `<span class="pl-*">` tokens, and a highlighted fence's
 ///    trailing code newline.
 /// 5. [stripCamoAndLightboxChrome]: `<themed-picture>`, automatic image
-///    lightbox `<a target="_blank">`, `<img data-canonical-src>` and responsive
+///    lightbox `<a target="_blank">` (its `href` the image's source, or empty
+///    around an image GitHub writes with no source), `<img data-canonical-src>`
+///    and responsive
 ///    `style`, sized-image fallback `class="js-gh-image-fallback"` and fallback
 ///    `style` declarations (`aspect-ratio`, `background-color: var(--bgColor-muted)`,
 ///    `border-radius: 6px`), and `<source srcset data-canonical-src>`.
@@ -562,7 +564,9 @@ String stripFootnoteRefCellLineFeed(String html) => html.replaceAllMapped(
 );
 
 /// Rule 5: Unwraps `<themed-picture>` and GitHub's automatic image lightbox
-/// `<a target="_blank" rel="noopener noreferrer..." href="...">`, restores
+/// `<a target="_blank" rel="noopener noreferrer..." href="...">` whose
+/// `href` is the image's source, or is empty around an image with no
+/// source, restores
 /// `data-canonical-src` on Camo-proxied `<img>` and `<source>` elements, and
 /// strips file-view fallback `class="js-gh-image-fallback"` and fallback
 /// `style` declarations on sized `<img>` elements (those with both `width` and
@@ -590,9 +594,13 @@ String stripCamoAndLightboxChrome(String html) {
       'data-canonical-src',
     );
     final bool hasLightboxRel = rel != null && rel.contains('noopener');
+    // GitHub writes the link's address from the source it keeps: an image
+    // whose source it drops (a `data:` URI) has no `src` and an empty `href`.
     if (href != null &&
         hasLightboxRel &&
-        (href == rawSrc || (canonicalSrc != null && href == canonicalSrc))) {
+        (href == rawSrc ||
+            (canonicalSrc != null && href == canonicalSrc) ||
+            (rawSrc == null && href.isEmpty))) {
       return imgTag;
     }
     return m.group(0)!;

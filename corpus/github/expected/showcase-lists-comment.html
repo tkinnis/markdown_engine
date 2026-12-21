@@ -1,0 +1,184 @@
+<h2>5. Lists</h2>
+<ul>
+<li>Bullet one</li>
+<li>Bullet two with a long line that wraps onto the next line at a narrow width so the hanging indent can be checked
+<ul>
+<li>Nested bullet
+<ul>
+<li>Third level
+<ul>
+<li>Fourth level</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+<li>Bullet three</li>
+</ul>
+<ul>
+<li>Star bullets</li>
+</ul>
+<ul>
+<li>Plus bullets start a new list</li>
+</ul>
+<ol>
+<li>
+<p>First</p>
+</li>
+<li>
+<p>Second</p>
+</li>
+<li>
+<p>Third</p>
+<ol>
+<li>Nested ordered</li>
+<li>Second nested</li>
+</ol>
+</li>
+<li>
+<p>A list starting at seven</p>
+</li>
+<li>
+<p>Eight</p>
+</li>
+<li>
+<p>Nine</p>
+</li>
+<li>
+<p>Ten, which widens the marker column</p>
+</li>
+<li>
+<p>Eleven</p>
+</li>
+</ol>
+<ol>
+<li>Parenthesis delimiters</li>
+<li>Second</li>
+</ol>
+<ul class="contains-task-list">
+<li>
+<p>Loose list item one</p>
+</li>
+<li>
+<p>Loose list item two, with a second paragraph:</p>
+<p>The second paragraph of item two.</p>
+</li>
+<li>
+<p>Item with a code block:</p>
+<div class="highlight highlight-source-dart"><pre class="notranslate"><span class="pl-k">void</span> <span class="pl-en">main</span>() <span class="pl-k">=&gt;</span> <span class="pl-en">print</span>(<span class="pl-s">'in a list'</span>);</pre></div>
+</li>
+<li>
+<p>Item with a quote:</p>
+<blockquote>
+<p>Quoted inside a list item.</p>
+</blockquote>
+</li>
+<li class="task-list-item">
+<p><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" aria-label="Incomplete task"> Task to do</p>
+</li>
+<li class="task-list-item">
+<p><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" aria-label="Completed task" checked=""> Task done</p>
+</li>
+<li class="task-list-item">
+<p><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" aria-label="Incomplete task"> Task with <strong>formatting</strong> and a <a href="https://example.org" rel="nofollow">link</a></p>
+<ul class="contains-task-list">
+<li class="task-list-item"><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" aria-label="Completed task" checked=""> Nested done task</li>
+<li class="task-list-item"><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" aria-label="Incomplete task"> Nested open task</li>
+</ul>
+</li>
+</ul>
+<p>Ordered task items (<code class="notranslate">gfmTaskLists</code>):</p>
+<ol class="contains-task-list">
+<li class="task-list-item"><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" aria-label="Incomplete task"> Ordered open task</li>
+<li class="task-list-item"><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" aria-label="Completed task" checked=""> Ordered done task, long enough to wrap at a narrow width so the text lines up after the checkbox</li>
+<li class="task-list-item"><input type="checkbox" id="" disabled="" class="task-list-item-checkbox" aria-label="Incomplete task"> <code class="notranslate">code</code> first, then <a href="https://example.org" rel="nofollow">a link</a></li>
+</ol>
+<p>A start of seven digits widens the marker column:</p>
+<ol start="1234567">
+<li>Seven digits</li>
+<li>Next</li>
+</ol>
+<p>Nine digits is the most CommonMark reads as a start:</p>
+<ol start="123456789">
+<li>Nine digits</li>
+</ol>
+<p>1234567890. Ten digits is a paragraph, not a list item.</p>
+<p>An empty item, then items that open with a heading and with a fence:</p>
+<ul>
+<li></li>
+<li>The item above is empty.</li>
+</ul>
+<ul>
+<li>
+<h1>A heading opening a list item</h1>
+</li>
+<li>
+<pre lang="text" class="notranslate"><code class="notranslate">A fence opening a list item
+</code></pre>
+</li>
+</ul>
+<p>Ordered lists inside ordered lists and bullets:</p>
+<ol>
+<li>Ordered
+<ol>
+<li>Ordered in ordered
+<ol>
+<li>Third level</li>
+</ol>
+</li>
+</ol>
+<ul>
+<li>Bullet in ordered
+<ol>
+<li>Ordered in a bullet</li>
+</ol>
+</li>
+</ul>
+</li>
+</ol>
+<p>A bullet list nested eleven levels; the eleventh level draws as an item of the tenth list, as GitHub draws it:</p>
+<ul>
+<li>1
+<ul>
+<li>2
+<ul>
+<li>3
+<ul>
+<li>4
+<ul>
+<li>5
+<ul>
+<li>6
+<ul>
+<li>7
+<ul>
+<li>8
+<ul>
+<li>9
+<ul>
+<li>10
+
+</li><li>11</li>
+
+
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+<p>List markers are drawn in the engine's style (<a href="API_MANUAL.md#differences-from-github">differences</a>).</p>

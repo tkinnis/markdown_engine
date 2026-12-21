@@ -1,0 +1,47 @@
+<h2>13. Math</h2>
+<p>Inline <math-renderer class="js-inline-math" style="display: inline-block" data-run-id="71ffd23eff0ac458ac555e2b4a3715fb">$E = mc^2$</math-renderer>, <math-renderer class="js-inline-math" style="display: inline-block" data-run-id="71ffd23eff0ac458ac555e2b4a3715fb">$a^2 + b^2$</math-renderer>, (x_i) (<code class="notranslate">mathSyntax: both</code>), and display blocks (the <code class="notranslate">\[</code> form needs <code class="notranslate">mathSyntax: both</code>):</p>
+<p><math-renderer class="js-display-math" style="display: block" data-run-id="71ffd23eff0ac458ac555e2b4a3715fb">$$
+\int_{-\infty}^{\infty} e^{-x^2},dx = \sqrt{\pi}
+$$</math-renderer></p>
+<p>[<br>
+\begin{pmatrix} a &amp; b \ c &amp; d \end{pmatrix}<br>
+]</p>
+<math-renderer class="js-display-math" style="display: block" data-run-id="71ffd23eff0ac458ac555e2b4a3715fb">$$\frac{a}{b} + \sqrt[3]{x} \ne \sum_{n=0}^{\infty} \frac{x^n}{n!}$$</math-renderer>
+<p>Math in a table:</p>
+<markdown-accessiblity-table><table role="table">
+<thead>
+<tr>
+<th>Formula</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><math-renderer class="js-inline-math" style="display: inline-block" data-run-id="71ffd23eff0ac458ac555e2b4a3715fb">$\pi$</math-renderer></td>
+<td>3.14159</td>
+</tr>
+<tr>
+<td><math-renderer class="js-inline-math" style="display: inline-block" data-run-id="71ffd23eff0ac458ac555e2b4a3715fb">$\sqrt{2}$</math-renderer></td>
+<td>1.41421</td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<ul>
+<li>Math in a list item: <math-renderer class="js-inline-math" style="display: inline-block" data-run-id="71ffd23eff0ac458ac555e2b4a3715fb">$a \le b$</math-renderer>, and in a heading below.</li>
+</ul>
+<h3>The formula <math-renderer class="js-inline-math" style="display: inline-block" data-run-id="71ffd23eff0ac458ac555e2b4a3715fb">$e^{i\pi}$</math-renderer> in a heading</h3>
+<p>Long inline math stays one formula; the line breaks before or after it, not inside: <math-renderer class="js-inline-math" style="display: inline-block" data-run-id="71ffd23eff0ac458ac555e2b4a3715fb">$a_1 + a_2 + a_3 + a_4 + a_5 + a_6 + a_7 + a_8 + a_9 + a_{10} + a_{11} + a_{12} + a_{13} + a_{14}$</math-renderer> then text.</p>
+<p>A display formula wider than the column scrolls sideways:</p>
+<p><math-renderer class="js-display-math" style="display: block" data-run-id="71ffd23eff0ac458ac555e2b4a3715fb">$$
+f(x) = a_0 + a_1x + a_2x^2 + a_3x^3 + a_4x^4 + a_5x^5 + a_6x^6 + a_7x^7 + a_8x^8 + a_9x^9 + a_{10}x^{10} + a_{11}x^{11}
+$$</math-renderer></p>
+<p>A <code class="notranslate">multline</code> formula:</p>
+<p>$$<br>
+\begin{multline}<br>
+a + b + c + d \</p>
+<ul>
+<li>e + f + g + h \</li>
+<li>i + j + k + l<br>
+\end{multline}<br>
+$$</li>
+</ul>

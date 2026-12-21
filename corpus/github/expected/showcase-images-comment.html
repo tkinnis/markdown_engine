@@ -1,0 +1,18 @@
+<h2>9. Images</h2>
+<p>A local image: <a target="_blank" rel="noopener noreferrer" href="showcase/gradient.png"><img src="showcase/gradient.png" alt="Gradient" style="max-width: 100%;"></a></p>
+<p>A local image with a title: <a target="_blank" rel="noopener noreferrer" href="showcase/blue.png"><img src="showcase/blue.png" alt="Blue box" title="A title" style="max-width: 100%;"></a></p>
+<p>A data image: <a target="_blank" rel="noopener noreferrer" href=""><img alt="Data image" style="max-width: 100%;"></a></p>
+<p>A missing local image: <a target="_blank" rel="noopener noreferrer" href="showcase/does-not-exist.png"><img src="showcase/does-not-exist.png" alt="Missing image alt text" style="max-width: 100%;"></a></p>
+<p>A remote image: <a target="_blank" rel="noopener noreferrer nofollow" href="https://camo.githubusercontent.com/c4ea856c769b36ee829e4b7a35cc4d730396f7191170b102b1d3f925ec4daf3c/68747470733a2f2f75706c6f61642e77696b696d656469612e6f72672f77696b6970656469612f636f6d6d6f6e732f342f34372f504e475f7472616e73706172656e63795f64656d6f6e7374726174696f6e5f312e706e67"><img src="https://camo.githubusercontent.com/c4ea856c769b36ee829e4b7a35cc4d730396f7191170b102b1d3f925ec4daf3c/68747470733a2f2f75706c6f61642e77696b696d656469612e6f72672f77696b6970656469612f636f6d6d6f6e732f342f34372f504e475f7472616e73706172656e63795f64656d6f6e7374726174696f6e5f312e706e67" alt="Remote image" data-canonical-src="https://upload.wikimedia.org/wikipedia/commons/4/47/PNG_transparency_demonstration_1.png" style="max-width: 100%;"></a></p>
+<p>An HTML image with a width: <a target="_blank" rel="noopener noreferrer" href="showcase/gradient.png"><img src="showcase/gradient.png" width="120" alt="Sized" style="max-width: 100%;"></a></p>
+<p>An HTML image at half width: <a target="_blank" rel="noopener noreferrer" href="showcase/gradient.png"><img src="showcase/gradient.png" width="50%" alt="Half width" style="max-width: 100%;"></a></p>
+<p align="center"><a target="_blank" rel="noopener noreferrer" href="showcase/blue.png"><img src="showcase/blue.png" alt="Centred image" style="max-width: 100%;"></a></p>
+<themed-picture data-catalyst-inline="true"><picture>
+  <source media="(prefers-color-scheme: dark)" srcset="showcase/blue.png">
+  <img alt="Picture element" src="showcase/gradient.png">
+</picture></themed-picture>
+<p>A local SVG image: <a target="_blank" rel="noopener noreferrer" href="showcase/shape.svg"><img src="showcase/shape.svg" alt="Vector shape" style="max-width: 100%;"></a></p>
+<p><a target="_blank" rel="noopener noreferrer" href="showcase/blue.png"><img src="showcase/blue.png" align="left" alt="Floated left" style="max-width: 100%;"></a> Text beside a left-aligned image wraps around it, as a browser draws it. At a narrow width the lines beside the image are shorter, and once the text passes the image's lower edge it runs the full width of the column again.</p>
+<p><a target="_blank" rel="noopener noreferrer" href="showcase/gradient.png"><img src="showcase/gradient.png" align="right" alt="Floated right on its own line" style="max-width: 100%;"></a></p>
+<p>A right-aligned image written on its own line floats into the paragraph after it, which wraps around it on the left (<a href="API_MANUAL.md#floating-images">floating images</a>).</p>
+<p>Local, SVG and remote images draw as the image settings allow, and an image is not a link (<a href="API_MANUAL.md#differences-from-github">differences</a>).</p>

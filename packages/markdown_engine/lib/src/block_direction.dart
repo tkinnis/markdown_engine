@@ -584,7 +584,7 @@ enum GithubFileViewWrapper {
   ),
 
   /// `div.snippet-clipboard-content` around any other fence and around
-  /// indented code.
+  /// indented code, outside a footnote.
   plainFence(
     tag: 'div',
     className: 'snippet-clipboard-content',
@@ -598,8 +598,9 @@ enum GithubFileViewWrapper {
     mark: GithubDirectionMark.auto,
   ),
 
-  /// `markdown-accessiblity-table` around every table, frontmatter's
-  /// included.
+  /// `markdown-accessiblity-table` around a table no block quote, alert,
+  /// list item or footnote holds, around a table an HTML element wrote, and
+  /// around frontmatter's table.
   table(
     tag: 'markdown-accessiblity-table',
     className: null,
@@ -720,8 +721,36 @@ GithubDrawnElement _wrapperElement(GithubFileViewWrapper wrapper) {
 GithubDrawnElement _byTag(String tag) =>
     GithubDrawnElement._(tag, GithubDirectionMark.byTag);
 
+/// Where a block sits among the Markdown containers that hold it, as GitHub's
+/// file view reads it for the table and fence wrappers it adds.
+enum GithubBlockPlacement {
+  /// In no block quote, alert, list item or footnote.
+  topLevel,
+
+  /// Inside a block quote, an alert or a list item, and in no footnote.
+  nested,
+
+  /// Inside a footnote.
+  footnote;
+
+  /// The placement of a block that [parent] holds, when [parent] sits in
+  /// this placement.
+  ///
+  /// A footnote, and the footnote section, place what they hold in
+  /// [footnote]; a block quote, an alert and a list item place it in
+  /// [nested] unless it is in a footnote already; every other block holds
+  /// its blocks where it sits itself.
+  GithubBlockPlacement within(MarkdownBlockNode parent) => switch (parent) {
+    FootnoteSectionNode() || FootnoteDefinitionNode() => footnote,
+    BlockQuoteNode() ||
+    AlertNode() ||
+    ListItemNode() when this == topLevel => nested,
+    _ => this,
+  };
+}
+
 /// The outermost element that carries [block]'s own content in GitHub's
-/// file view, read under [options].
+/// file view, read under [options] for a block sitting in [placement].
 ///
 /// It is the wrapper of [githubFileViewWrappers] that the file view adds
 /// around the block or draws in its place (the footnotes list for a footnote
@@ -739,26 +768,37 @@ GithubDrawnElement _byTag(String tag) =>
 /// as a diagram under [options] ([isMermaidFence]); a fence GitHub would
 /// enrich that the engine draws as code is a highlighted fence. A list
 /// holding a task item draws its `ul` or `ol` with no `dir`, as the file
-/// view writes a task list. The result is never `null`.
+/// view writes a task list. A Markdown table that a block quote, an alert, a
+/// list item or a footnote holds draws a bare `table`, and a table an HTML
+/// element wrote draws in the wrapper wherever it sits. A fence or indented
+/// code that would draw in the snippet wrapper draws a bare `pre` inside a
+/// footnote. A bare `table` and a bare `pre` carry no `dir`, as their
+/// wrappers carry none, so the mark of the result does not depend on
+/// [placement]. The result is never `null`.
 GithubDrawnElement githubDrawnElementOf(
   MarkdownBlockNode block, {
   required MarkdownOptions options,
+  GithubBlockPlacement placement = GithubBlockPlacement.topLevel,
 }) => switch (block) {
   HeadingNode() => _wrapperElement(GithubFileViewWrapper.heading),
   AlertNode() => _wrapperElement(GithubFileViewWrapper.alert),
+  TableNode()
+      when placement != GithubBlockPlacement.topLevel &&
+          !rawTableIsHtml(block) =>
+    _byTag('table'),
   TableNode() ||
   FrontmatterNode() => _wrapperElement(GithubFileViewWrapper.table),
   FootnoteSectionNode() => _wrapperElement(
     GithubFileViewWrapper.footnoteSection,
   ),
-  CodeBlockNode() => _codeBlockElement(block, options),
+  CodeBlockNode() => _codeBlockElement(block, options, placement),
   MathBlockNode() =>
     rawMathBlockIsFenced(block)
         ? _wrapperElement(GithubFileViewWrapper.fencedMath)
         : _byTag('p'),
   ParagraphNode() => _byTag('p'),
   DefinitionListNode() => _byTag(rawDefinitionListFromHtml(block) ? 'dl' : 'p'),
-  AlignedBlockNode() => _alignedElement(block, options),
+  AlignedBlockNode() => _alignedElement(block, options, placement),
   HtmlBlockNode() => _byTag(_firstStartTagOf(block.literal)),
   ListNode() => _listElement(block),
   BlockQuoteNode() ||
@@ -782,14 +822,16 @@ GithubDrawnElement _listElement(ListNode block) {
   return _byTag(tag);
 }
 
-/// The element a code block draws: an HTML `pre` holding no `code` as
-/// itself, a fence the engine draws as a diagram in the enrichment wrapper,
-/// a fence GitHub highlights in the highlight wrapper, and every other
-/// fence, indented code and an HTML `pre` holding `code` in the snippet
-/// wrapper.
+/// The element a code block sitting in [placement] draws: an HTML `pre`
+/// holding no `code` as itself, a fence the engine draws as a diagram in the
+/// enrichment wrapper, a fence GitHub highlights in the highlight wrapper,
+/// and every other fence, indented code and an HTML `pre` holding `code` in
+/// the snippet wrapper, or as a bare `pre` inside a footnote, where the file
+/// view adds no snippet wrapper.
 GithubDrawnElement _codeBlockElement(
   CodeBlockNode block,
   MarkdownOptions options,
+  GithubBlockPlacement placement,
 ) {
   if (rawCodeBlockIsBarePre(block)) {
     return _byTag('pre');
@@ -797,11 +839,12 @@ GithubDrawnElement _codeBlockElement(
   if (block.isFenced && isMermaidFence(block, options: options)) {
     return _wrapperElement(GithubFileViewWrapper.enrichedFence);
   }
-  return _wrapperElement(
-    githubHighlightsFence(block)
-        ? GithubFileViewWrapper.highlightedFence
-        : GithubFileViewWrapper.plainFence,
-  );
+  if (githubHighlightsFence(block)) {
+    return _wrapperElement(GithubFileViewWrapper.highlightedFence);
+  }
+  return placement == GithubBlockPlacement.footnote
+      ? _byTag('pre')
+      : _wrapperElement(GithubFileViewWrapper.plainFence);
 }
 
 /// The element an [AlignedBlockNode] draws, by its scope.
@@ -815,6 +858,7 @@ GithubDrawnElement _codeBlockElement(
 GithubDrawnElement _alignedElement(
   AlignedBlockNode block,
   MarkdownOptions options,
+  GithubBlockPlacement placement,
 ) {
   final List<MarkdownBlockNode> children = block.children;
   switch (rawAlignedScope(block)) {
@@ -823,7 +867,11 @@ GithubDrawnElement _alignedElement(
     case AlignedBlockScope.presentation:
       // The converter gives a `presentation` scope exactly one child; a
       // wrapper over several converted blocks is a `container`.
-      return githubDrawnElementOf(children.single, options: options);
+      return githubDrawnElementOf(
+        children.single,
+        options: options,
+        placement: placement,
+      );
     case AlignedBlockScope.container:
       if (rawAlignedIsCenterTag(block)) {
         return _byTag('center');
@@ -1065,7 +1113,8 @@ DirectionRole directionRoleOfPart(
 ///   own: an anonymous paragraph, and a paragraph or `$$` display math in a
 ///   tight item or a Markdown definition group.
 /// - Otherwise own when GitHub marks the element the block draws
-///   ([githubDrawnElementOf]) `dir="auto"`, and parent when it does not:
+///   ([githubDrawnElementOf], whose mark is the same in every
+///   [GithubBlockPlacement]) `dir="auto"`, and parent when it does not:
 ///   plain fences, fences drawn as diagrams, math fences, task lists,
 ///   quotes, tables, details and the rest.
 DirectionRole directionRoleOf(

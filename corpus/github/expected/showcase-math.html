@@ -1,0 +1,48 @@
+<div id="file" class="md" data-path="engine-corpus/showcase-math.md"><article class="markdown-body entry-content container-lg" itemprop="text"><div class="markdown-heading" dir="auto"><h2 class="heading-element" dir="auto">13. Math</h2><a id="user-content-13-math" class="anchor" aria-label="Permalink: 13. Math" href="#13-math"><svg data-component="Octicon" class="octicon octicon-link" viewBox="0 0 16 16" version="1.1" width="16" height="16" aria-hidden="true"><path d="m7.775 3.275 1.25-1.25a3.5 3.5 0 1 1 4.95 4.95l-2.5 2.5a3.5 3.5 0 0 1-4.95 0 .751.751 0 0 1 .018-1.042.751.751 0 0 1 1.042-.018 1.998 1.998 0 0 0 2.83 0l2.5-2.5a2.002 2.002 0 0 0-2.83-2.83l-1.25 1.25a.751.751 0 0 1-1.042-.018.751.751 0 0 1-.018-1.042Zm-4.69 9.64a1.998 1.998 0 0 0 2.83 0l1.25-1.25a.751.751 0 0 1 1.042.018.751.751 0 0 1 .018 1.042l-1.25 1.25a3.5 3.5 0 1 1-4.95-4.95l2.5-2.5a3.5 3.5 0 0 1 4.95 0 .751.751 0 0 1-.018 1.042.751.751 0 0 1-1.042.018 1.998 1.998 0 0 0-2.83 0l-2.5 2.5a1.998 1.998 0 0 0 0 2.83Z"></path></svg></a></div>
+<p dir="auto">Inline <math-renderer class="js-inline-math" style="display: inline-block" data-run-id="846d5a7b4fecc23afc91f7dd769fb574">$E = mc^2$</math-renderer>, <math-renderer class="js-inline-math" style="display: inline-block" data-run-id="846d5a7b4fecc23afc91f7dd769fb574">$a^2 + b^2$</math-renderer>, (x_i) (<code>mathSyntax: both</code>), and display blocks (the <code>\[</code> form needs <code>mathSyntax: both</code>):</p>
+<p dir="auto"><math-renderer class="js-display-math" style="display: block" data-run-id="846d5a7b4fecc23afc91f7dd769fb574">$$
+\int_{-\infty}^{\infty} e^{-x^2},dx = \sqrt{\pi}
+$$</math-renderer></p>
+<p dir="auto">[
+\begin{pmatrix} a &amp; b \ c &amp; d \end{pmatrix}
+]</p>
+<math-renderer class="js-display-math" style="display: block" data-run-id="846d5a7b4fecc23afc91f7dd769fb574">$$\frac{a}{b} + \sqrt[3]{x} \ne \sum_{n=0}^{\infty} \frac{x^n}{n!}$$</math-renderer>
+<p dir="auto">Math in a table:</p>
+<markdown-accessiblity-table><table>
+<thead>
+<tr>
+<th>Formula</th>
+<th>Value</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td><math-renderer class="js-inline-math" style="display: inline-block" data-run-id="846d5a7b4fecc23afc91f7dd769fb574">$\pi$</math-renderer></td>
+<td>3.14159</td>
+</tr>
+<tr>
+<td><math-renderer class="js-inline-math" style="display: inline-block" data-run-id="846d5a7b4fecc23afc91f7dd769fb574">$\sqrt{2}$</math-renderer></td>
+<td>1.41421</td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<ul dir="auto">
+<li>Math in a list item: <math-renderer class="js-inline-math" style="display: inline-block" data-run-id="846d5a7b4fecc23afc91f7dd769fb574">$a \le b$</math-renderer>, and in a heading below.</li>
+</ul>
+<div class="markdown-heading" dir="auto"><h3 class="heading-element" dir="auto">The formula <math-renderer class="js-inline-math" style="display: inline-block" data-run-id="846d5a7b4fecc23afc91f7dd769fb574">$e^{i\pi}$</math-renderer> in a heading</h3><a id="user-content-the-formula-eipi-in-a-heading" class="anchor" aria-label="Permalink: The formula $e^{i\pi}$ in a heading" href="#the-formula-eipi-in-a-heading"><svg data-component="Octicon" class="octicon octicon-link" viewBox="0 0 16 16" version="1.1" width="16" height="16" aria-hidden="true"><path d="m7.775 3.275 1.25-1.25a3.5 3.5 0 1 1 4.95 4.95l-2.5 2.5a3.5 3.5 0 0 1-4.95 0 .751.751 0 0 1 .018-1.042.751.751 0 0 1 1.042-.018 1.998 1.998 0 0 0 2.83 0l2.5-2.5a2.002 2.002 0 0 0-2.83-2.83l-1.25 1.25a.751.751 0 0 1-1.042-.018.751.751 0 0 1-.018-1.042Zm-4.69 9.64a1.998 1.998 0 0 0 2.83 0l1.25-1.25a.751.751 0 0 1 1.042.018.751.751 0 0 1 .018 1.042l-1.25 1.25a3.5 3.5 0 1 1-4.95-4.95l2.5-2.5a3.5 3.5 0 0 1 4.95 0 .751.751 0 0 1-.018 1.042.751.751 0 0 1-1.042.018 1.998 1.998 0 0 0-2.83 0l-2.5 2.5a1.998 1.998 0 0 0 0 2.83Z"></path></svg></a></div>
+<p dir="auto">Long inline math stays one formula; the line breaks before or after it, not inside: <math-renderer class="js-inline-math" style="display: inline-block" data-run-id="846d5a7b4fecc23afc91f7dd769fb574">$a_1 + a_2 + a_3 + a_4 + a_5 + a_6 + a_7 + a_8 + a_9 + a_{10} + a_{11} + a_{12} + a_{13} + a_{14}$</math-renderer> then text.</p>
+<p dir="auto">A display formula wider than the column scrolls sideways:</p>
+<p dir="auto"><math-renderer class="js-display-math" style="display: block" data-run-id="846d5a7b4fecc23afc91f7dd769fb574">$$
+f(x) = a_0 + a_1x + a_2x^2 + a_3x^3 + a_4x^4 + a_5x^5 + a_6x^6 + a_7x^7 + a_8x^8 + a_9x^9 + a_{10}x^{10} + a_{11}x^{11}
+$$</math-renderer></p>
+<p dir="auto">A <code>multline</code> formula:</p>
+<p dir="auto">$$
+\begin{multline}
+a + b + c + d \</p>
+<ul dir="auto">
+<li>e + f + g + h \</li>
+<li>i + j + k + l
+\end{multline}
+$$</li>
+</ul>
+</article></div>

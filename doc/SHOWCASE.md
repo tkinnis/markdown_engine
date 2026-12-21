@@ -673,7 +673,7 @@ A footnote reference[^1], a named one[^named], the same one again[^1], and one w
     footnote code
     ```
 
-A footnote holding a list, a table and display math[^rich]. A reference stays with the word before it when the line wraps, as this one does at the end of a long line of text in a narrow column[^1].
+A footnote holding a list, a table and display math[^rich]. A reference stays with the word before it when the line wraps, as this one does at the end of a long line of text in a narrow column[^1]. The footnote section is drawn in the engine's style, and math inside a footnote draws ([differences](API_MANUAL.md#differences-from-github)).
 
 [^cell]: A footnote referenced from a table cell.
 

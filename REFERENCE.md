@@ -47,7 +47,7 @@ The official CommonMark 0.31.2 JSON test suite covers:
 
 | Suite | Path | Scope |
 | :--- | :--- | :--- |
-| **GitHub Renderer** | `corpus/github/` | `354` recorded GitHub renderer fixtures (the repository file view, read back through the contents API (`Accept: application/vnd.github.html`) for `file` rows and `POST /markdown` with `mode=gfm` for `gfm` rows) captured via `tool/capture_github_corpus.dart` and evaluated via `tool/verify_spec.dart --github`. |
+| **GitHub Renderer** | `corpus/github/` | `396` recorded GitHub renderer fixtures (the repository file view, read back through the contents API (`Accept: application/vnd.github.html`) for `file` rows and `POST /markdown` with `mode=gfm` for `gfm` rows) captured via `tool/capture_github_corpus.dart` and evaluated via `tool/verify_spec.dart --github`. |
 | **Extensions** | `corpus/extensions/` | GitHub alerts, YAML/TOML frontmatter, footnotes, definition lists, inline/display math in each math syntax, subscript/superscript/highlight/emoji/smartypants formatting, heading slugs, HTML blocks, and the tags and table captions each `htmlTagSet` keeps. |
 | **Security** | `corpus/security/` | XSS HTML injection vectors, unsafe URL schemes (`javascript:`, `vbscript:`, `data:`), deep block, Markdown inline and inline HTML nesting stress tests, large GFM (`large_table.md`) and HTML (`html_large_table.md`) table bounds, and handler, style and URL vectors on the tags `MarkdownHtmlTagSet.engine` adds. |
 | **Streaming** | `corpus/streaming/` | Chunked streaming response sequences and incremental editor diff updates. |
@@ -57,7 +57,7 @@ The official CommonMark 0.31.2 JSON test suite covers:
 
 ## GitHub Renderer Corpus (`corpus/github/`)
 
-`tool/capture_github_corpus.dart` records verbatim GitHub HTML — the repository file view, read back through the contents API (`Accept: application/vnd.github.html`) for `file` rows and `POST /markdown` with `mode=gfm` for `gfm` rows (`X-GitHub-Api-Version: 2022-11-28`) — across `354` fixtures (`354` captured, `0` pending), and `tool/sync_reference.dart --verify --require-github-captured` validates every captured digest below:
+`tool/capture_github_corpus.dart` records verbatim GitHub HTML — the repository file view, read back through the contents API (`Accept: application/vnd.github.html`) for `file` rows and `POST /markdown` with `mode=gfm` for `gfm` rows (`X-GitHub-Api-Version: 2022-11-28`) — across `396` fixtures (`396` captured, `0` pending), and `tool/sync_reference.dart --verify --require-github-captured` validates every captured digest below:
 
 | Fixture ID | Mode | Authority | Capture Date | Expected HTML SHA-256 |
 | :--- | :--- | :--- | :--- | :--- |
@@ -415,6 +415,48 @@ The official CommonMark 0.31.2 JSON test suite covers:
 | `list-nesting-html-top-in-item-comment` | `gfm` | `github` | `2026-12-14` | `f6b3b35843df8addf65ed38774c21ee6de0eeb9e52cbd14d25ae4a0a1d6a5021` |
 | `list-nesting-loose-into-tight` | `file` | `github` | `2026-12-14` | `44bf281b600356d53f295a469230f941c7efde4c6946296665cd6d3ba8844b43` |
 | `list-nesting-loose-into-tight-comment` | `gfm` | `github` | `2026-12-14` | `d7058145887710e6282b0f5b465d175b5c503521c8571bcc49d6ac4aff18be26` |
+| `showcase-headings` | `file` | `github` | `2026-12-20` | `119925caacfec6f0bbca6ddc405f54e81a92a5c8d70c8346c8e5a278acefdfc2` |
+| `showcase-headings-comment` | `gfm` | `github` | `2026-12-20` | `6ea946e1bd76f08b04f0bbda6ad187a2511224c6120f855ad963af608a0881f4` |
+| `showcase-paragraphs-breaks-rules` | `file` | `github` | `2026-12-20` | `d7042f149e632d2f5ee1a8f5913e4f99158319902a1b80a98a750e85954650ed` |
+| `showcase-paragraphs-breaks-rules-comment` | `gfm` | `github` | `2026-12-20` | `53faf070b4075921d95f8e419cbe2f6403b2e73d67e81a2eb96ee06eb8391e51` |
+| `showcase-inline-formatting` | `file` | `github` | `2026-12-20` | `dd5117177536a51b891ae392f97bfaf1fffafbe36b264c90de0a2c1b22d351da` |
+| `showcase-inline-formatting-comment` | `gfm` | `github` | `2026-12-20` | `0b857fa87b0645a5cd035f8563e243d532480bdd968ccaab2eccd3b1624bcb8d` |
+| `showcase-links` | `file` | `github` | `2026-12-20` | `d9d0f55ff66c4dbd6be0119a7b2450fe894f32a5a98088b8a845ebd4414a365d` |
+| `showcase-links-comment` | `gfm` | `github` | `2026-12-20` | `3b8771e2e166e37469434bc6212b60b7bf7564edbda548fca27a17c92d3f7e63` |
+| `showcase-lists` | `file` | `github` | `2026-12-20` | `0f3a558985057f2d9d00c0536c9cec919ef226733a3b4d82beb208dad888d390` |
+| `showcase-lists-comment` | `gfm` | `github` | `2026-12-20` | `a742c77febf230b9c343e3c2b8e5badbfaf9f234f710b04d937b76ea36905d1e` |
+| `showcase-quotes-alerts` | `file` | `github` | `2026-12-20` | `98bd744b76d625c4a996d435cc086f3eb9044cfe14ce3b573e9728cd955a3e84` |
+| `showcase-quotes-alerts-comment` | `gfm` | `github` | `2026-12-20` | `8d8aa0672485e978d907a9c03dbb777a1a040e939241a961f05805f5b35e821c` |
+| `showcase-tables` | `file` | `github` | `2026-12-20` | `92b2a57869d63203a45578faa182c29210b52e9630e5e93a8ea4634cb758b557` |
+| `showcase-tables-comment` | `gfm` | `github` | `2026-12-20` | `b5bf3230f4ea27ccc46e45a8c047ba553aaca8e3c7997594d407e67102759d22` |
+| `showcase-code` | `file` | `github` | `2026-12-20` | `3431757ed19b502bf10023252381e5b0bf10e50a224b26c9eb54c7481051c248` |
+| `showcase-code-comment` | `gfm` | `github` | `2026-12-20` | `b47b00a2894e0a024ebc95084df4ee47ed322108d475266875bd8493cc685585` |
+| `showcase-images` | `file` | `github` | `2026-12-20` | `db38b5a96003c55d817c981054f64bfb61698019092ab29ec284f18673583626` |
+| `showcase-images-comment` | `gfm` | `github` | `2026-12-20` | `2b311ab36646d1af1c413e2159f8bf943ea37fa806d3221411417a2d5807b188` |
+| `showcase-html` | `file` | `github` | `2026-12-21` | `1cac03fa90372f0ac9f246f66c81debadb72ad444caa78a8e20f41adc2c6405c` |
+| `showcase-html-comment` | `gfm` | `github` | `2026-12-21` | `cb3b8b5d3de0482be42e1726350db0e23d8159517a86ca0a53a73aae7829f15a` |
+| `showcase-footnotes` | `file` | `github` | `2026-12-20` | `a83979d3299d94905acacd0ec7566547b1f219bf83f03c23ddf871761789c4ea` |
+| `showcase-footnotes-comment` | `gfm` | `github` | `2026-12-20` | `0bb0f7adcbb9ab0d349c699380dbc58784cff0cba20f19ad95a1f8a82bd473ba` |
+| `showcase-definitions-abbreviations-emoji` | `file` | `github` | `2026-12-20` | `4fc9cdb1ca8b4718034f9422727b55d359f8618c78428e8f6971aa8e6d80adfa` |
+| `showcase-definitions-abbreviations-emoji-comment` | `gfm` | `github` | `2026-12-20` | `c24a52985329574acc29e5c4f90859aaaca70eff56cf3e0c3625226d3a63db95` |
+| `showcase-math` | `file` | `github` | `2026-12-20` | `0cfb23d61355ebd190cbabf3b5707a7fa1ae6f3bc42b23713c2f09ff4aa3151e` |
+| `showcase-math-comment` | `gfm` | `github` | `2026-12-20` | `a2114c661c344162f11175977d1bd891e6d7b907e924076833f5e67978c6b7d1` |
+| `showcase-diagrams` | `file` | `github` | `2026-12-20` | `0161aa17b14e3170ec86e3b2b94b4350ba62051aa0e22a48bec5d81f12bc92a6` |
+| `showcase-diagrams-comment` | `gfm` | `github` | `2026-12-20` | `76233be1c2054bce56521ee1daf1b337734c22d75582c0faa610bfc05d3ff251` |
+| `showcase-deep-nesting` | `file` | `github` | `2026-12-20` | `6d8f3455ba852b76653bb9a5191fdaa351d42eb43164c39d0abc4b9418661fb0` |
+| `showcase-deep-nesting-comment` | `gfm` | `github` | `2026-12-20` | `730c81b4ab876f94378990a36d2e1afc959ba1328ca49fe8cebe156c22262472` |
+| `showcase-rtl-mixed-text` | `file` | `github` | `2026-12-20` | `01226f419b41f967cd45469734f90243dc27376b9be1a61997fbf24bee950866` |
+| `showcase-rtl-mixed-text-comment` | `gfm` | `github` | `2026-12-20` | `a85e50613ba570e9f8f04c803ad37678f1469291e325681651923abf30d190a5` |
+| `showcase-navigation-targets` | `file` | `github` | `2026-12-20` | `4936bb6f67d97316cea6b592ff2902269ebf6707e9634bdec7274d59586b2ff7` |
+| `showcase-navigation-targets-comment` | `gfm` | `github` | `2026-12-20` | `622e4cd077960bbc9ed31b3707fa536edad35f73ef4ec377587d86b8b1ee23c2` |
+| `showcase-edge-cases` | `file` | `github` | `2026-12-20` | `83bf5455809ac008236249f596a7e5ba316d39774834b2f81ea83344891fe8ec` |
+| `showcase-edge-cases-comment` | `gfm` | `github` | `2026-12-20` | `f2e0579f6b4403c72c9dfb7d548b970b48d42c86aa469c59dc1eb6dc31c56b2a` |
+| `math-in-footnote` | `file` | `github` | `2026-12-20` | `df2d4a7a2422928519e811357b40498926407dd80a6c949788b698260a61e273` |
+| `math-in-footnote-comment` | `gfm` | `github` | `2026-12-20` | `1b1f5b3fa8b7bdab88a25d7bf88a876e3a0b722e1268ac608bdf3ffcb0ce6177` |
+| `math-in-footnote-fence` | `file` | `github` | `2026-12-20` | `2a79e5a1dcaaf440a9906521bd436e4d3d816b7aeeb8661a7ca83bd2ef4a6d81` |
+| `math-in-footnote-fence-comment` | `gfm` | `github` | `2026-12-20` | `c880f0a8843d20c9a5ca58e76a315065f17559052ea965ad4a63d09c63329d76` |
+| `frontmatter-toml` | `file` | `github` | `2026-12-20` | `8c5579b3ef82481c4b13f04b1e6ed122a47514450bc804632fd2ec50cea1e996` |
+| `frontmatter-duplicate-key` | `file` | `github` | `2026-12-20` | `9c6d79ae45d3310ae300cb9eb98e4343bd154d6ceb33e9eb4c771fcfb209b0eb` |
 
 ### Recorded Exceptions
 
@@ -440,6 +482,20 @@ Fixtures whose engine output differs from GitHub's recording. Each carries its e
 | `list-nesting-quote-host-comment` | `engine-list-nesting` | GitHub drops the eleventh list inside the quote in `L10` and draws `Q11` and `Q12` as bare items in the quote; the engine keeps the `ul` around them. |
 | `list-nesting-html-top-in-item` | `engine-list-nesting` | GitHub draws the raw `R1` and `R2` as items of the tenth list, right after `L10`; the engine keeps their `ul` inside `L10`. |
 | `list-nesting-html-top-in-item-comment` | `engine-list-nesting` | GitHub draws the raw `R1` and `R2` as items of the tenth list, right after `L10`; the engine keeps their `ul` inside `L10`. |
+| `showcase-quotes-alerts` | `engine-showcase` | GitHub draws the `$$` display math on the indented lines of the list item as paragraph text; the engine typesets it in the item. |
+| `showcase-quotes-alerts-comment` | `engine-showcase` | GitHub draws the `$$` display math on the indented lines of the list item as paragraph text; the engine typesets it in the item. |
+| `showcase-code` | `engine-showcase` | GitHub names each highlighted fence by its grammar scope, so `bash` and `sh` are `shell` and `yml` is `yaml`, and gives the `markdown` fence a text scope with no source name; the engine writes each fence with its info string as written. |
+| `showcase-code-comment` | `engine-showcase` | GitHub names each highlighted fence by its grammar scope, so `bash` and `sh` are `shell` and `yml` is `yaml`, and gives the `markdown` fence a text scope with no source name; the engine writes each fence with its info string as written. |
+| `showcase-footnotes` | `engine-showcase` | GitHub draws the `$$` display math in the `[^rich]` footnote as source text in a paragraph that ends with the back reference; the engine typesets it as display math, as outside footnotes. |
+| `showcase-footnotes-comment` | `engine-showcase` | GitHub draws the `$$` display math in the `[^rich]` footnote as source text in a paragraph that ends with the back reference; the engine typesets it as display math, as outside footnotes. |
+| `showcase-math` | `engine-showcase` | GitHub applies the Markdown escapes inside the `$$` integral, so `\,dx` reaches the typesetter as `,dx`, and the `+ ` lines of the `multline` formula start a list that leaves the lines before them a paragraph (row `math-display-list-lines`); the engine keeps both formulas whole and typesets them as written. |
+| `showcase-math-comment` | `engine-showcase` | GitHub applies the Markdown escapes inside the `$$` integral, so `\,dx` reaches the typesetter as `,dx`, and the `+ ` lines of the `multline` formula start a list that leaves the lines before them a paragraph (row `math-display-list-lines`); the engine keeps both formulas whole and typesets them as written. |
+| `math-in-footnote` | `engine-showcase` | GitHub draws the inline `$x^2$` and the `$$` block inside the footnote as source text in paragraphs; the engine typesets both as math, as outside footnotes. |
+| `math-in-footnote-comment` | `engine-showcase` | GitHub draws the inline `$x^2$` and the `$$` block inside the footnote as source text in paragraphs; the engine typesets both as math, as outside footnotes. |
+| `math-in-footnote-fence` | `engine-showcase` | GitHub draws the `math` fence inside the footnote as `<pre lang="math">` while typesetting the same math outside it; the engine typesets the fence as display math, as outside footnotes. |
+| `math-in-footnote-fence-comment` | `engine-showcase` | GitHub draws the `math` fence inside the footnote as `<pre lang="math">` while typesetting the same math outside it; the engine typesets the fence as display math, as outside footnotes. |
+| `frontmatter-toml` | `engine-showcase` | GitHub's file view draws the leading `+++` block as a paragraph of its lines; `github()` parses it into a `FrontmatterNode`, which `toHtml` does not write. |
+| `frontmatter-duplicate-key` | `engine-showcase` | GitHub's file view draws the YAML frontmatter as a table holding the duplicate key once, with its second value; `github()` extracts it as a `FrontmatterNode`, which `toHtml` does not write. |
 
 ### Comparison Normalizer Rules
 

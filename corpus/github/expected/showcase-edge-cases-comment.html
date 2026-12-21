@@ -1,0 +1,29 @@
+<h2>18. Edge cases</h2>
+<p>An empty link <a href="https://example.org" rel="nofollow"></a>, an empty image <a target="_blank" rel="noopener noreferrer" href="showcase/blue.png"><img src="showcase/blue.png" alt="" style="max-width: 100%;"></a>, empty emphasis ** **, and a lone backtick `.</p>
+<p>A line ending in a backslash at the end of a paragraph\</p>
+<p><a href="https://example.org/trailing?query=1&amp;b=2#frag" rel="nofollow">https://example.org/trailing?query=1&amp;b=2#frag</a></p>
+<p>Text immediately after a table:</p>
+<markdown-accessiblity-table><table role="table">
+<thead>
+<tr>
+<th>a</th>
+<th>b</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>2</td>
+</tr>
+<tr>
+<td>Lazy continuation line after the table.</td>
+<td></td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<ol>
+<li>List</li>
+<li>Then a paragraph without a blank line<br>
+Lazy continuation of item two.</li>
+</ol>
+<div class="highlight highlight-source-dart"><pre class="notranslate"><span class="pl-c1">An</span> unclosed fence runs to the end of the document.</pre></div>

@@ -1,0 +1,15 @@
+<h2>14. Diagrams</h2>
+<div class="highlight highlight-source-mermaid"><pre class="notranslate"><span class="pl-k">flowchart</span> <span class="pl-c1">LR</span>
+  <span class="pl-ent">A</span><span class="pl-s"><span class="pl-pds"><span class="pl-sg">[</span></span>Start<span class="pl-pds"><span class="pl-sg">]</span></span></span> <span class="pl-k">--&gt;</span> <span class="pl-ent">B</span><span class="pl-s"><span class="pl-pds"><span class="pl-sg">{</span></span>Choice<span class="pl-pds"><span class="pl-sg">}</span></span></span>
+  <span class="pl-ent">B</span> <span class="pl-k">--&gt;</span><span class="pl-k">|</span><span class="pl-s">yes</span><span class="pl-k">|</span> <span class="pl-ent">C</span><span class="pl-s"><span class="pl-pds"><span class="pl-sg">[</span></span>Done<span class="pl-pds"><span class="pl-sg">]</span></span></span>
+  <span class="pl-ent">B</span> <span class="pl-k">--&gt;</span><span class="pl-k">|</span><span class="pl-s">no</span><span class="pl-k">|</span> <span class="pl-ent">D</span><span class="pl-s"><span class="pl-pds"><span class="pl-sg">[</span></span>Retry<span class="pl-pds"><span class="pl-sg">]</span></span></span>
+  <span class="pl-ent">D</span> <span class="pl-k">--&gt;</span> <span class="pl-ent">A</span></pre></div>
+<div class="highlight highlight-source-mermaid"><pre class="notranslate"><span class="pl-k">sequenceDiagram</span>
+  <span class="pl-ent">Alice</span><span class="pl-k">-&gt;&gt;</span><span class="pl-ent">Bob</span><span class="pl-k">:</span> <span class="pl-s">Hello</span>
+  <span class="pl-ent">Bob</span><span class="pl-k">--&gt;&gt;</span><span class="pl-ent">Alice</span><span class="pl-k">:</span> <span class="pl-s">Hi</span></pre></div>
+<div class="highlight highlight-source-mermaid"><pre class="notranslate"><span class="pl-k">pie</span> <span class="pl-k">title</span> <span class="pl-s">Shares</span>
+  <span class="pl-s">"A<span class="pl-pds">"</span></span> <span class="pl-k">:</span> <span class="pl-c1">40</span>
+  <span class="pl-s">"B<span class="pl-pds">"</span></span> <span class="pl-k">:</span> <span class="pl-c1">35</span>
+  <span class="pl-s">"C<span class="pl-pds">"</span></span> <span class="pl-k">:</span> <span class="pl-c1">25</span></pre></div>
+<div class="highlight highlight-source-mermaid"><pre class="notranslate">this is not a valid diagram</pre></div>
+<p>A diagram wider than the column is scaled to fit it; its viewer shows it at full size. Some diagram layouts have known limitations (<a href="API_MANUAL.md#differences-from-github">differences</a>).</p>

@@ -1,0 +1,94 @@
+<h2>10. HTML</h2>
+<details>
+<summary>A closed disclosure with <b>formatting</b></summary>
+<p>Hidden content with a list:</p>
+<ul>
+<li>one</li>
+<li>two</li>
+</ul>
+</details>
+<details open="">
+<summary>An open disclosure</summary>
+<p>Visible content, with a nested disclosure:</p>
+<details>
+<summary>Nested</summary>
+<p>Nested content.</p>
+</details>
+</details>
+<details open="">
+<summary>Details with <code class="notranslate">code</code>, <kbd>K</kbd>, <b>bold</b> and a <a href="https://example.org" rel="nofollow">link</a> in the summary</summary>
+<p>A table, a code block and a diagram inside a disclosure:</p>
+<markdown-accessiblity-table><table role="table">
+<thead>
+<tr>
+<th>A</th>
+<th>B</th>
+</tr>
+</thead>
+<tbody>
+<tr>
+<td>1</td>
+<td>2</td>
+</tr>
+</tbody>
+</table></markdown-accessiblity-table>
+<pre lang="text" class="notranslate"><code class="notranslate">code in a disclosure
+</code></pre>
+<div class="highlight highlight-source-mermaid"><pre class="notranslate"><span class="pl-k">pie</span> <span class="pl-k">title</span> <span class="pl-s">In a disclosure</span>
+  <span class="pl-s">"A<span class="pl-pds">"</span></span> <span class="pl-k">:</span> <span class="pl-c1">60</span>
+  <span class="pl-s">"B<span class="pl-pds">"</span></span> <span class="pl-k">:</span> <span class="pl-c1">40</span></pre></div>
+</details>
+<details>
+<summary>A closed disclosure holding a jump target</summary>
+<h3>A heading inside a closed disclosure</h3>
+<p>Section 17 links here; following the link opens this disclosure.</p>
+</details>
+<p>Three nested keys: <kbd><kbd><kbd>K</kbd> inner</kbd> outer</kbd>, and <a name="user-content-named-anchor"></a>a named anchor.</p>
+<div align="center">
+<p><strong>A centred block</strong> with a <a href="https://example.org" rel="nofollow">link</a>.</p>
+</div>
+<div align="right">Right-aligned text.</div>
+Centre tag text.
+
+  <p><a target="_blank" rel="noopener noreferrer" href="showcase/blue.png"><img src="showcase/blue.png" alt="Figure image" style="max-width: 100%;"></a></p>
+  A caption written last.
+
+
+  A caption written <b>first</b>, with a <a href="https://example.org" rel="nofollow">link</a>
+  <p><a target="_blank" rel="noopener noreferrer" href="showcase/gradient.png"><img src="showcase/gradient.png" alt="Figure with the caption first" style="max-width: 100%;"></a></p>
+
+
+  <p><a target="_blank" rel="noopener noreferrer" href="showcase/blue.png"><img src="showcase/blue.png" alt="Before the caption" style="max-width: 100%;"></a></p>
+  A caption written between two images.
+  <p><a target="_blank" rel="noopener noreferrer" href="showcase/gradient.png"><img src="showcase/gradient.png" alt="After the caption" style="max-width: 100%;"></a></p>
+
+
+  <p><a target="_blank" rel="noopener noreferrer" href="showcase/blue.png"><img src="showcase/blue.png" alt="Figure without a caption" style="max-width: 100%;"></a></p>
+
+
+<p><a target="_blank" rel="noopener noreferrer" href="showcase/gradient.png"><img src="showcase/gradient.png" alt="Markdown image in a figure" style="max-width: 100%;"></a></p>
+A caption after Markdown content.
+
+<p>Each caption sits where it is written. Under GitHub's tag set a figure is not a card: its image and its caption are paragraphs in source order.</p>
+<p>Inline tags (<code class="notranslate">&lt;abbr&gt;</code>, <code class="notranslate">&lt;u&gt;</code>, <code class="notranslate">&lt;small&gt;</code>, <code class="notranslate">&lt;cite&gt;</code>, <code class="notranslate">&lt;dfn&gt;</code>, <code class="notranslate">&lt;caption&gt;</code> and <code class="notranslate">&lt;center&gt;</code> need <code class="notranslate">htmlTagSet: engine</code>): <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>, <kbd><kbd>Cmd</kbd>+<kbd>K</kbd></kbd>, <sub>sub</sub>, <sup>sup</sup>, <mark>mark</mark>, underline, <del>del</del>, <ins>ins</ins>, <s>s</s>, HTML, small, <q>quote</q>, <samp>samp</samp>, <var>var</var>, cite, dfn, <b>b</b>, <i>i</i>, <strong>strong</strong>, <em>em</em>, <code class="notranslate">code</code>, <a href="https://example.org" rel="nofollow">HTML link</a>, <a id="user-content-anchor-here"></a>an anchor, <span>span</span>, and  a comment.</p>
+<markdown-accessiblity-table>
+  An HTML table with a caption
+  <table role="table"><thead>
+    <tr><th>Name</th><th colspan="2">Spanning header</th></tr>
+  </thead>
+  <tbody>
+    <tr><td rowspan="2">Row span</td><td>a</td><td>b</td></tr>
+    <tr><td>c</td><td align="right">d</td></tr>
+  </tbody>
+</table></markdown-accessiblity-table>
+<ul>
+<li><p>An item written as a paragraph</p></li>
+<li>A bare item</li>
+<li><p>Another paragraph item</p></li>
+</ul>
+<p>Only the items written as paragraphs are spaced, as a browser draws them.</p>
+<p>An HTML paragraph with <em>emphasis</em> and *Markdown that is not parsed here*.</p>
+&lt;script&gt;alert('script must not run or show as code')&lt;/script&gt;
+&lt;style&gt;body { color: red; }&lt;/style&gt;
+&lt;iframe src="https://example.org"&gt;&lt;/iframe&gt;
+<p>Disclosures, figure cards, <code class="notranslate">&lt;samp&gt;</code> and nested <code class="notranslate">&lt;kbd&gt;</code> are drawn in the engine's style (<a href="API_MANUAL.md#differences-from-github">differences</a>).</p>
