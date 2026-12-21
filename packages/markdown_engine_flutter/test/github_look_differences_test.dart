@@ -3063,10 +3063,7 @@ final List<_LookRow> _lookRows = <_LookRow>[
       await _pumpLookView(
         tester,
         'Plain <mark>htmlmark</mark> text',
-        options: const MarkdownOptions(
-          resolveHtml: true,
-          htmlTagSet: MarkdownHtmlTagSet.engine,
-        ),
+        options: const MarkdownOptions.github(),
       );
       final _Leaf htmlMark = _leafWithText(_widgetLeaves(tester), 'htmlmark');
       expect(htmlMark.style.backgroundColor, const Color(0x66FDE047));

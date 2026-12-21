@@ -72,6 +72,21 @@ import 'package:markdown_engine/src/block_direction.dart'
 ///    a `<pre>` takes in from a later block is a paragraph of the document,
 ///    so its mark is chrome there too. A `dir="auto"` on any other element
 ///    inside `<pre>` stays compared.
+/// 12. [stripBareTaggedFenceChrome]: a `<pre lang="...">` holding one
+///    `<code>` outside the clipboard wrapper, as the comment view writes an
+///    unhighlighted tagged fence and the file view writes one inside a
+///    footnote, written as the `<pre><code class="language-...">` rule 4
+///    gives inside the wrapper. Only GitHub's `notranslate` class may stand
+///    beside `lang` on the `pre` and alone on the `code`; any other
+///    attribute keeps the element compared (applied after rule 4).
+/// 13. [decodePreTextQuotes]: `&quot;` in the text inside a `<pre>` becomes
+///    `"`, as rule 7a does outside it, because GitHub writes a quote in code
+///    as written and the engine escapes it. Attribute values keep `&quot;`.
+/// 14. [stripFootnoteRefCellLineFeed]: the line feed GitHub writes between a
+///    footnote reference's `</sup>` and the `</td>` that closes its cell,
+///    white space at the end of the cell's last line that a browser does not
+///    draw. The reference is read by its `data-footnote-ref` attribute, so
+///    the rule runs before rule 6 removes it.
 ///
 /// [keepListItemWhiteSpace] skips rule 7c, for a caller that builds a tree
 /// from the result and compares its text nodes, white space ones included.
@@ -88,9 +103,12 @@ String normalizeGithubHtmlForComparison(
   out = stripAlertTitleOcticonAndWhitespace(out);
   out = stripMathRendererChrome(out);
   out = stripHighlightCodeFenceChrome(out);
+  out = stripBareTaggedFenceChrome(out);
   out = stripCamoAndLightboxChrome(out);
   out = stripFootnoteSectionHeadingChrome(out);
   out = stripPreParagraphAutoDirection(out);
+  out = decodePreTextQuotes(out);
+  out = stripFootnoteRefCellLineFeed(out);
   out = _transformOutsidePre(out, canonicalizeElementChrome);
   out = _transformOutsidePre(out, decodeTextNodeQuotes);
   out = _transformOutsidePre(out, _normalizeInterBlockBlankLines);
@@ -467,6 +485,81 @@ String stripHighlightCodeFenceChrome(String html) {
   });
   return out;
 }
+
+final RegExp _bareTaggedFence = RegExp(
+  r'<pre\b([^>]*)>(\s*)<code\b([^>]*)>([\s\S]*?)</code>(\s*)</pre>',
+  caseSensitive: false,
+);
+
+/// Whether [attrs] holds only `class` attributes whose tokens are all
+/// `notranslate`, the class GitHub adds to a fence's `pre` and `code`.
+bool _holdsOnlyNotranslateClass(List<_HtmlAttr> attrs) => attrs.every(
+  (_HtmlAttr a) =>
+      a.name.toLowerCase() == 'class' &&
+      (a.value ?? '')
+          .split(RegExp(r'\s+'))
+          .where((String token) => token.isNotEmpty)
+          .every((String token) => token == 'notranslate'),
+);
+
+/// Rule 12: writes each `<pre lang="X"><code>TEXT</code></pre>` outside
+/// GitHub's clipboard wrapper as `<pre><code class="language-X">TEXT</code>`
+/// `</pre>`, the form [stripHighlightCodeFenceChrome] gives the same fence
+/// inside the wrapper, with TEXT and the white space around the `code` kept
+/// as written.
+///
+/// The `pre` holds one `lang` with a value and at most `class="notranslate"`
+/// beside it, and the `code` nothing but `class="notranslate"`; a `pre` with
+/// any other attribute, a `code` with a class of its own, and a `pre`
+/// holding more than one `code` are returned as written.
+String stripBareTaggedFenceChrome(String html) =>
+    html.replaceAllMapped(_bareTaggedFence, (Match m) {
+      final String inner = m.group(4)!;
+      if (inner.contains(RegExp(r'<(?:/?pre|code)\b', caseSensitive: false))) {
+        return m.group(0)!;
+      }
+      final List<_HtmlAttr> preAttrs = _parseAttributes(m.group(1)!);
+      final List<_HtmlAttr> langs = <_HtmlAttr>[
+        for (final _HtmlAttr a in preAttrs)
+          if (a.name.toLowerCase() == 'lang') a,
+      ];
+      final String? lang = langs.length == 1 ? langs.single.value : null;
+      if (lang == null ||
+          lang.isEmpty ||
+          !_holdsOnlyNotranslateClass(<_HtmlAttr>[
+            for (final _HtmlAttr a in preAttrs)
+              if (a.name.toLowerCase() != 'lang') a,
+          ]) ||
+          !_holdsOnlyNotranslateClass(_parseAttributes(m.group(3)!))) {
+        return m.group(0)!;
+      }
+      return '<pre>${m.group(2)}<code class="language-$lang">$inner</code>'
+          '${m.group(5)}</pre>';
+    });
+
+/// Rule 13: decodes `&quot;` to `"` in the text inside each `<pre>` element
+/// ([decodeTextNodeQuotes] over the element), leaving every attribute value
+/// and everything outside `<pre>` as written.
+String decodePreTextQuotes(String html) => _applyOutsidePre(
+  html,
+  (String outside) => outside,
+  onPre: decodeTextNodeQuotes,
+);
+
+final RegExp _footnoteRefCellLineFeed = RegExp(
+  r'(<sup\b[^>]*>\s*<a\b[^>]*\sdata-footnote-ref\b[^>]*>[^<]*</a>\s*</sup>)'
+  r'\n(</td>)',
+  caseSensitive: false,
+);
+
+/// Rule 14: removes the one line feed between a footnote reference's
+/// `</sup>` and a `</td>` right after it. The reference is a `sup` holding
+/// one `<a data-footnote-ref>`; a line feed after any other element, and
+/// any other white space, stays compared.
+String stripFootnoteRefCellLineFeed(String html) => html.replaceAllMapped(
+  _footnoteRefCellLineFeed,
+  (Match m) => '${m.group(1)}${m.group(2)}',
+);
 
 /// Rule 5: Unwraps `<themed-picture>` and GitHub's automatic image lightbox
 /// `<a target="_blank" rel="noopener noreferrer..." href="...">`, restores

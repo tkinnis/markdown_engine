@@ -268,6 +268,49 @@ void main() {
     });
   });
 
+  // GitHub's file view and comments break three display math shapes that
+  // the engine keeps whole under `MarkdownOptions.github()`; each is a row
+  // of the manual's differences from GitHub.
+  group('display math kept whole', () {
+    const MarkdownOptions github = MarkdownOptions.github();
+    String display(String latex) =>
+        '<div class="math math-display">\$\$\n$latex\n\$\$</div>';
+
+    // Mutation: apply backslash escapes to display math source (the `\,`
+    // loses its backslash).
+    test('[difference: math-display-escapes] Markdown escapes stay in the '
+        'formula', () {
+      expect(
+        _html('\$\$\n\\int e^{-x^2}\\,dx \\\\ y\n\$\$\n', github),
+        display('\\int e^{-x^2}\\,dx \\\\ y'),
+      );
+    });
+
+    // Mutation: let a list marker line close the display math block.
+    test('[difference: math-display-list-lines] a line starting with a list '
+        'marker stays in the formula', () {
+      expect(
+        _html(
+          '\$\$\n\\begin{multline}\na + b \\\\\n+ e + f \\\\\n- i\n'
+          '\\end{multline}\n\$\$\n',
+          github,
+        ),
+        display(
+          '\\begin{multline}\na + b \\\\\n+ e + f \\\\\n- i\n\\end{multline}',
+        ),
+      );
+    });
+
+    // Mutation: read indented `$$` lines in a list item as a paragraph.
+    test('[difference: math-display-in-list-item] display math in a list '
+        'item is typeset', () {
+      expect(
+        _html('- Item:\n\n  \$\$\n  a^2 + b^2 = c^2\n  \$\$\n', github),
+        '<ul>\n<li>\n<p>Item:</p>\n${display('a^2 + b^2 = c^2')}\n</li>\n</ul>',
+      );
+    });
+  });
+
   group('undefined footnotes', () {
     List<String> undefined(String s) => _engine
         .parse(s, options: _both)

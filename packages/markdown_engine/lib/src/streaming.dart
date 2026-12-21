@@ -3124,7 +3124,7 @@ final class StreamingMarkdownController {
         }
       } else if (block is HeadingNode) {
         if (!(opts.explicitHeadingIds && block.explicitId != null)) {
-          texts.add(block.text);
+          texts.add(headingSlugBaseOf(block));
         }
       } else if (block is! ParagraphNode &&
           block is! CodeBlockNode &&
@@ -6508,7 +6508,7 @@ final class StreamingMarkdownController {
     if (candidate is HeadingNode) {
       if (opts.headingSlugs &&
           !(opts.explicitHeadingIds && candidate.explicitId != null)) {
-        out.add(candidate.text);
+        out.add(headingSlugBaseOf(candidate));
       }
     } else if (candidate is! ParagraphNode &&
         candidate is! CodeBlockNode &&

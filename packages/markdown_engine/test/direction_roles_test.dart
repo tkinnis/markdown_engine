@@ -886,6 +886,12 @@ void main() {
         ('alert', _first<AlertNode>('> [!NOTE]\n> n\n'), 'div auto alert'),
         ('bullet list', _first<ListNode>('- a\n'), 'ul byTag -'),
         ('ordered list', _first<ListNode>('1. a\n'), 'ol byTag -'),
+        ('task list', _first<ListNode>('- [ ] a\n'), 'ul none -'),
+        (
+          'ordered list holding a task item',
+          _first<ListNode>('1. a\n2. [x] b\n'),
+          'ol none -',
+        ),
         ('list item', _first<ListItemNode>('- a\n'), 'li byTag -'),
         (
           'table',
@@ -1265,6 +1271,37 @@ void main() {
       expect(
         _roleOfFirst<MathBlockNode>('Term\n: \$\$x\$\$\n', options: _defaults),
         DirectionRole.parent,
+      );
+    });
+  });
+
+  group('task lists', () {
+    test('a list holding a task item takes its parent\'s direction, and '
+        'every other list its own', () {
+      // GitHub's file view writes a list holding a task item as
+      // `<ul class="contains-task-list">` with no `dir`, and every other
+      // list `dir="auto"`. Mutations: drop the task check from the list's
+      // drawn element (the task lists red); read only the first item (the
+      // list whose task item comes second red).
+      expect(
+        _roleOfFirst<ListNode>('- [ ] a\n- [x] b\n'),
+        DirectionRole.parent,
+      );
+      expect(_roleOfFirst<ListNode>('- a\n\n- [ ] b\n'), DirectionRole.parent);
+      expect(_roleOfFirst<ListNode>('- a\n- b\n'), DirectionRole.own);
+      // The nested list holds no task item of its own: its mark is its tag's.
+      final List<ListNode> lists = _blocksWhere(
+        _parse('- [ ] a\n  - b\n'),
+        (MarkdownBlockNode b) => b is ListNode,
+      ).cast<ListNode>();
+      expect(lists, hasLength(2));
+      expect(
+        githubDrawnElementOf(lists.last, options: _github).marksAuto,
+        isTrue,
+      );
+      expect(
+        githubDrawnElementOf(lists.first, options: _github).marksAuto,
+        isFalse,
       );
     });
   });

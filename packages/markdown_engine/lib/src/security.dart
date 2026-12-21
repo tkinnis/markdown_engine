@@ -1289,6 +1289,8 @@ String _trimLeadingAsciiWhitespace(String s) {
   return start == 0 ? s : s.substring(start);
 }
 
+/// The tags [MarkdownHtmlTagSet.github] keeps: GitHub's `html-pipeline`
+/// allowlist and `mark`, which GitHub's file view and comments keep.
 const Set<String> _githubAllowedHtmlTags = <String>{
   'h1',
   'h2',
@@ -1326,6 +1328,7 @@ const Set<String> _githubAllowedHtmlTags = <String>{
   'q',
   'samp',
   'var',
+  'mark',
   'hr',
   'ruby',
   'rt',
@@ -1352,7 +1355,6 @@ const Set<String> engineHtmlPhrasingTags = <String>{
   'bdo',
   'cite',
   'dfn',
-  'mark',
   'small',
   'u',
 };

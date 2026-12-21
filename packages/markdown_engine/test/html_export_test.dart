@@ -1504,8 +1504,8 @@ void main() {
       'suppresses each open wrapper once while preserving authored inner tags of the same kind',
       () {
         const MarkdownOptions githubOpts = MarkdownOptions.github();
-        // `mark`, `abbr`, and `u` are excluded by GitHub's tag allowlist, so
-        // those rows enable `MarkdownHtmlTagSet.engine`.
+        // `abbr` and `u` are excluded by GitHub's tag allowlist, so those
+        // rows enable `MarkdownHtmlTagSet.engine`.
         final MarkdownOptions engineOpts = githubOpts.copyWith(
           htmlTagSet: MarkdownHtmlTagSet.engine,
         );
@@ -1576,7 +1576,7 @@ void main() {
               (
                 open: '<mark>',
                 close: '</mark>',
-                engineOnly: true,
+                engineOnly: false,
                 expected:
                     '<mark><p>outer <mark>inner</mark></p>\n'
                     '<pre><code>x</code></pre></mark>\n',

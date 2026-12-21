@@ -737,8 +737,9 @@ GithubDrawnElement _byTag(String tag) =>
 /// block draws the first element its source opens, `#text` when it opens
 /// none. A fence draws the diagram placeholder only when the engine draws it
 /// as a diagram under [options] ([isMermaidFence]); a fence GitHub would
-/// enrich that the engine draws as code is a highlighted fence. The result
-/// is never `null`.
+/// enrich that the engine draws as code is a highlighted fence. A list
+/// holding a task item draws its `ul` or `ol` with no `dir`, as the file
+/// view writes a task list. The result is never `null`.
 GithubDrawnElement githubDrawnElementOf(
   MarkdownBlockNode block, {
   required MarkdownOptions options,
@@ -759,14 +760,27 @@ GithubDrawnElement githubDrawnElementOf(
   DefinitionListNode() => _byTag(rawDefinitionListFromHtml(block) ? 'dl' : 'p'),
   AlignedBlockNode() => _alignedElement(block, options),
   HtmlBlockNode() => _byTag(_firstStartTagOf(block.literal)),
+  ListNode() => _listElement(block),
   BlockQuoteNode() ||
-  ListNode() ||
   ListItemNode() ||
   ThematicBreakNode() ||
   DetailsBlockNode() ||
   FigureBlockNode() ||
   FootnoteDefinitionNode() => _byTag(markdownBlockElementTagOf(block)!),
 };
+
+/// The element a list draws: its `ul` or `ol`, which the file view marks
+/// by its tag, except a list holding a task item, which it writes as a
+/// `contains-task-list` list with no `dir`.
+GithubDrawnElement _listElement(ListNode block) {
+  final String tag = markdownBlockElementTagOf(block)!;
+  for (final ListItemNode item in rawListItems(block)) {
+    if (item.isTaskItem) {
+      return GithubDrawnElement._(tag, GithubDirectionMark.none);
+    }
+  }
+  return _byTag(tag);
+}
 
 /// The element a code block draws: an HTML `pre` holding no `code` as
 /// itself, a fence the engine draws as a diagram in the enrichment wrapper,
@@ -1052,8 +1066,8 @@ DirectionRole directionRoleOfPart(
 ///   tight item or a Markdown definition group.
 /// - Otherwise own when GitHub marks the element the block draws
 ///   ([githubDrawnElementOf]) `dir="auto"`, and parent when it does not:
-///   plain fences, fences drawn as diagrams, math fences, quotes, tables,
-///   details and the rest.
+///   plain fences, fences drawn as diagrams, math fences, task lists,
+///   quotes, tables, details and the rest.
 DirectionRole directionRoleOf(
   MarkdownBlockNode node,
   DirectionSlot slot, {

@@ -113,44 +113,49 @@ bool htmlRestFollowsFragment(ResolvedHtmlFragment fragment) {
       !(htmlInheritedContextOf(kept.last)?.restOmitted ?? false);
 }
 
-bool _anyHeadingGroupSlugTextWritten = false;
-final Expando<String> _headingGroupSlugTextExpando = Expando<String>(
-  'HeadingGroupSlugText',
+bool _anyHeadingSlugTextWritten = false;
+final Expando<String> _headingSlugTextExpando = Expando<String>(
+  'HeadingSlugText',
 );
 
-/// Package-internal reader returning the whole-element slug base text attached
-/// to [heading]'s [MarkdownBlockNode.contentIdentity] for a heading group, or
-/// `null` when [HeadingNode.text] is itself the slug base.
+/// Package-internal reader returning the slug base text attached to
+/// [heading]'s [MarkdownBlockNode.contentIdentity], or `null` when
+/// [HeadingNode.text] is itself the slug base.
+///
+/// A heading group's base is the text of its whole element; under
+/// [MarkdownSlugStyle.github] a heading whose text differs from what GitHub
+/// slugs ([githubHeadingSlugTextOf]: an image's alt text, an emoji written as
+/// a shortcode) carries GitHub's text.
 @pragma('vm:prefer-inline')
-String? htmlHeadingGroupSlugTextOf(HeadingNode heading) {
-  if (!_anyHeadingGroupSlugTextWritten) {
+String? headingSlugTextOf(HeadingNode heading) {
+  if (!_anyHeadingSlugTextWritten) {
     return null;
   }
   try {
-    return _headingGroupSlugTextExpando[heading.contentIdentity];
+    return _headingSlugTextExpando[heading.contentIdentity];
   } on ArgumentError {
     return null;
   }
 }
 
-/// Package-internal writer binding whole-element [slugText] to [heading]'s
-/// [MarkdownBlockNode.contentIdentity].
-void attachHtmlHeadingGroupSlugText(HeadingNode heading, String slugText) {
-  _anyHeadingGroupSlugTextWritten = true;
-  _headingGroupSlugTextExpando[heading.contentIdentity] = slugText;
+/// Package-internal writer binding [slugText], the slug base of [heading]
+/// ([headingSlugTextOf]), to its [MarkdownBlockNode.contentIdentity].
+void attachHeadingSlugText(HeadingNode heading, String slugText) {
+  _anyHeadingSlugTextWritten = true;
+  _headingSlugTextExpando[heading.contentIdentity] = slugText;
 }
 
-/// Package-internal helper copying any attached heading-group slug base from
-/// [source] to [target] when their identities differ.
+/// Package-internal helper copying any attached slug base from [source] to
+/// [target] when their identities differ.
 @pragma('vm:prefer-inline')
-void carryHtmlHeadingGroupSlugText(HeadingNode source, HeadingNode target) {
-  if (!_anyHeadingGroupSlugTextWritten ||
+void carryHeadingSlugText(HeadingNode source, HeadingNode target) {
+  if (!_anyHeadingSlugTextWritten ||
       identical(source.contentIdentity, target.contentIdentity)) {
     return;
   }
-  final String? slugText = htmlHeadingGroupSlugTextOf(source);
+  final String? slugText = headingSlugTextOf(source);
   if (slugText != null) {
-    _headingGroupSlugTextExpando[target.contentIdentity] = slugText;
+    _headingSlugTextExpando[target.contentIdentity] = slugText;
   }
 }
 
@@ -4345,7 +4350,7 @@ final class _HtmlAstBuilder {
   }
 
   void _carryHeadingMetadata(HeadingNode source, HeadingNode target) {
-    carryHtmlHeadingGroupSlugText(source, target);
+    carryHeadingSlugText(source, target);
     final Map<Object, HtmlElement>? bindings = _headingElementByIdentity;
     if (bindings != null &&
         !identical(source.contentIdentity, target.contentIdentity)) {
@@ -5747,7 +5752,7 @@ final class _HtmlAstBuilder {
           block,
           children: inlines(block.children),
         );
-        carryHtmlHeadingGroupSlugText(block, next);
+        carryHeadingSlugText(block, next);
         return next;
       }(),
       CodeBlockNode() => createFrozenCodeBlockNode(
@@ -6354,7 +6359,7 @@ final class _HtmlAstBuilder {
       block,
       children: _applyActiveWrappers(_coalesceOpenBlockTextNodes(mapped)),
     );
-    carryHtmlHeadingGroupSlugText(block, heading);
+    carryHeadingSlugText(block, heading);
     _attachActiveContext(heading);
     out.add(heading);
     if (split == elem.children.length || _stopped) {
@@ -6785,13 +6790,21 @@ final class _HtmlAstBuilder {
     final String? slug;
     final HeadingSlugBatch? slugBatch;
     final bool usesCustomSlugText;
+    String? customSlugText = wholeElementSlugText;
     if (_resolveHtml) {
       final bool hasExplicit = effectiveExplicitId != null;
+      // GitHub slugs the element's text, in which an image holds none.
+      if (customSlugText == null &&
+          !hasExplicit &&
+          options.headingSlugs &&
+          options.headingSlugStyle == MarkdownSlugStyle.github) {
+        customSlugText = githubHeadingSlugTextOf(inlines);
+      }
       usesCustomSlugText =
           !hasExplicit &&
           options.headingSlugs &&
-          wholeElementSlugText != null &&
-          wholeElementSlugText != plainText;
+          customSlugText != null &&
+          customSlugText != plainText;
       slug = hasExplicit ? effectiveExplicitId : null;
       slugBatch = (!hasExplicit && !usesCustomSlugText && options.headingSlugs)
           ? (obtainSlugBatch != null
@@ -6822,10 +6835,10 @@ final class _HtmlAstBuilder {
       isSetext: primaryMeta?.isSetext ?? false,
       span: primaryMeta == null ? span : _openBlockLeadSpan(span),
     );
-    if (usesCustomSlugText && wholeElementSlugText != null) {
+    if (usesCustomSlugText && customSlugText != null) {
       _hasCustomHeadingSlugs = true;
       _unitHasCustomSlugs = true;
-      attachHtmlHeadingGroupSlugText(heading, wholeElementSlugText);
+      attachHeadingSlugText(heading, customSlugText);
     }
     if (_resolveHtml) {
       _recordHeadingBinding(heading, elem);
@@ -12090,7 +12103,7 @@ rebindCarriedHtmlFragmentHeadings(
         if (!headingsStable) {
           allSafe = false;
         }
-        final String? customSlugText = htmlHeadingGroupSlugTextOf(block);
+        final String? customSlugText = headingSlugTextOf(block);
         final HeadingNode rebound = createFrozenHeadingNode(
           blockId: block.blockId,
           level: block.level,
@@ -12102,7 +12115,7 @@ rebindCarriedHtmlFragmentHeadings(
           span: block.span,
           contentIdentity: headingsStable ? block.contentIdentity : null,
         );
-        carryHtmlHeadingGroupSlugText(block, rebound);
+        carryHeadingSlugText(block, rebound);
         return rebound;
       }(),
       BlockQuoteNode() => () {
@@ -22736,6 +22749,7 @@ const Set<String> _openBlockPhrasingTags = <String>{
   'tt',
   'samp',
   'var',
+  'mark',
   'q',
   'span',
   'ruby',
@@ -23730,8 +23744,13 @@ void _mapOpenBlockNodes(
             final String sanitizedOpen;
             if (node.attrs.isEmpty) {
               sanitizedOpen = _openBlockPhrasingOpens[tagId]!;
-            } else if (engineTagSet &&
-                engineHtmlPhrasingTags.contains(tagName)) {
+            } else {
+              // An `id` on a kept tag is a navigation target, as an element's
+              // `id` is in an HTML block. A tag GitHub keeps holds its `id`
+              // in the export, as GitHub writes it; a tag only the engine set
+              // keeps gives it to an empty anchor before the tag.
+              final bool splitsId =
+                  engineTagSet && engineHtmlPhrasingTags.contains(tagName);
               final String? anchorId = cleanAttrId(node.attrs, 'id');
               if (anchorId != null) {
                 target.add(
@@ -23741,6 +23760,7 @@ void _mapOpenBlockNodes(
                     children: emptyFrozenInlineList,
                     hasExplicitId: true,
                     span: openSpan,
+                    idOnTag: !splitsId,
                   ),
                 );
               }
@@ -23749,14 +23769,7 @@ void _mapOpenBlockNodes(
                 node.attrs,
                 options: options,
                 controlFree: controlFree,
-                omitId: true,
-              );
-            } else {
-              sanitizedOpen = _formatSanitizedOpenBlockTag(
-                tagName,
-                node.attrs,
-                options: options,
-                controlFree: controlFree,
+                omitId: splitsId,
               );
             }
             target.add(RawHtmlInlineNode(sanitizedOpen, span: openSpan));

@@ -325,6 +325,169 @@ void main() {
     );
   });
 
+  group('GitHub slugs read no image alt text and a shortcode by its name', () {
+    const MarkdownOptions github = MarkdownOptions.github();
+    const MarkdownEngine engine = MarkdownEngine(defaultOptions: github);
+    List<String?> slugs(MarkdownDocument d) =>
+        d.outline.map((MarkdownOutlineItem i) => i.slug).toList();
+
+    // GitHub's file view: `Heading with an image <img alt="Blue">` takes
+    // `heading-with-an-image-`, and `... and :rocket:` takes `...-and-rocket`
+    // while a literal 🚀 adds nothing. Mutations: write an image's alt text
+    // in `githubHeadingSlugTextOf` (the image cases red); keep the heading's
+    // inlines after the emoji pass in place of before it (the shortcode
+    // cases red); leave the HTML heading on its plain text (the `<h2>` case
+    // red).
+    test('a full parse slugs the text GitHub reads', () {
+      const String source =
+          '### Heading with an image ![Blue](showcase/blue.png)\n\n'
+          '### a [link](https://example.org) and :rocket:\n\n'
+          '# Literal 🚀 rocket\n\n'
+          '<h2>Go :rocket: <img alt="Blue" src="b.png"></h2>\n\n'
+          '## Raw <img alt="Blue" src="b.png"> :tada:\n\n'
+          '- ## [![Blue](b.png) link](u) *:rocket:*\n';
+      final MarkdownDocument doc = engine.parse(source);
+      expect(slugs(doc), <String>[
+        'heading-with-an-image-',
+        'a-link-and-rocket',
+        'literal--rocket',
+        'go-rocket-',
+        'raw--tada',
+        '-link-rocket',
+      ]);
+      final String html = doc.toHtml();
+      expect(html, contains('id="user-content-heading-with-an-image-"'));
+      expect(html, contains('id="user-content-a-link-and-rocket"'));
+      // The drawn text keeps the alt text and the emoji.
+      expect(doc.outline.first.text, 'Heading with an image Blue');
+      expect(doc.outline[1].text, 'a link and 🚀');
+    });
+
+    // The engine style slugs the heading's text, alt text and the drawn
+    // emoji included. Mutation: compute the slug text under every style.
+    test('the engine style slugs the drawn text', () {
+      final MarkdownDocument doc = const MarkdownEngine().parse(
+        '# Pic ![a](b) :rocket:\n',
+        options: const MarkdownOptions(emoji: true),
+      );
+      expect(slugs(doc), <String>['pic-a-']);
+    });
+
+    // GitHub has no smart punctuation, so a GitHub slug reads the text as
+    // written. Mutation: keep the slug source only for the emoji pass (the
+    // en dash is removed and the slug is `a--b`).
+    test('a GitHub slug reads text before smart punctuation', () {
+      final MarkdownDocument doc = const MarkdownEngine().parse(
+        '# a -- b\n',
+        options: const MarkdownOptions(
+          smartPunctuation: true,
+          headingSlugStyle: MarkdownSlugStyle.github,
+        ),
+      );
+      expect(doc.outline.single.text, 'a \u2013 b');
+      expect(slugs(doc), <String>['a----b']);
+    });
+
+    // Mutation: leave the slug text out of the slug walks the stream replays
+    // (the streamed slugs differ).
+    test('an edit and a stream slug as the full parse does', () {
+      const String before = '# Go :rocket:\n\n# Go\n\n# Go rocket\n';
+      const String after = '# Go 🚀\n\n# Go\n\n# Go rocket\n';
+      final MarkdownDocument base = engine.parse(before);
+      expect(slugs(base), <String>['go-rocket', 'go', 'go-rocket-1']);
+      final IncrementalParseResult edited =
+          IncrementalMarkdownParser(engine: engine).parseIncremental(
+            after,
+            previousDocument: base,
+            edit: const MarkdownTextEdit(
+              startOffset: 5,
+              oldEndOffset: 13,
+              newEndOffset: 7,
+            ),
+          );
+      expect(slugs(edited.document), slugs(engine.parse(after)));
+      expect(slugs(edited.document), <String>['go-', 'go', 'go-rocket']);
+      // The drawn text is the same, the slug base is not, so the slugs after
+      // the edited heading move: the heading whose slug moved from
+      // `go-rocket-1` to `go-rocket` is new content.
+      expect(edited.document.blocks.first.toPlainText(), 'Go 🚀');
+      expect(
+        identical(
+          edited.document.blocks.last.contentIdentity,
+          base.blocks.last.contentIdentity,
+        ),
+        isFalse,
+      );
+      final IncrementalParseResult back =
+          IncrementalMarkdownParser(engine: engine).parseIncremental(
+            before,
+            previousDocument: edited.document,
+            edit: const MarkdownTextEdit(
+              startOffset: 5,
+              oldEndOffset: 7,
+              newEndOffset: 13,
+            ),
+          );
+      expect(slugs(back.document), slugs(base));
+
+      const String streamed =
+          '# A ![x](y)\n\n# A\n\n- # B :tada:\n- # B tada\n\n# A x\n';
+      final MarkdownDocument full = engine.parse(streamed);
+      expect(slugs(full), <String>['a-', 'a', 'b-tada', 'b-tada-1', 'a-x']);
+      for (int size = 1; size <= 4; size++) {
+        final StreamingMarkdownController stream = StreamingMarkdownController(
+          engine: engine,
+          options: github,
+        );
+        for (int i = 0; i < streamed.length; i += size) {
+          final int end = i + size > streamed.length
+              ? streamed.length
+              : i + size;
+          stream.append(streamed.substring(i, end));
+          expect(
+            stream.currentDocument.outline,
+            engine.parse(stream.buffer).outline,
+            reason: 'size $size at $end',
+          );
+        }
+        expect(stream.finish().outline, full.outline, reason: 'size $size');
+      }
+
+      // A footnote body's heading slugs after the main-body headings a run
+      // holds open, which seed it by their slug text.
+      const String footnote = '[^n]: # Go rocket\n\nref[^n]\n\n# Go :rocket:\n';
+      List<String?> ids(MarkdownDocument doc) => RegExp(
+        r'<h1 id="([^"]*)"',
+      ).allMatches(doc.toHtml()).map((RegExpMatch m) => m.group(1)).toList();
+      expect(ids(engine.parse(footnote)), <String>[
+        'user-content-go-rocket',
+        'user-content-go-rocket-1',
+      ]);
+      for (int size = 1; size <= 4; size++) {
+        final StreamingMarkdownController stream = StreamingMarkdownController(
+          engine: engine,
+          options: github,
+        );
+        for (int i = 0; i < footnote.length; i += size) {
+          final int end = i + size > footnote.length
+              ? footnote.length
+              : i + size;
+          stream.append(footnote.substring(i, end));
+          expect(
+            ids(stream.currentDocument),
+            ids(engine.parse(stream.buffer)),
+            reason: 'size $size at $end',
+          );
+        }
+        expect(
+          ids(stream.finish()),
+          ids(engine.parse(footnote)),
+          reason: 'size $size',
+        );
+      }
+    });
+  });
+
   group('Test 2: Slug parity across full, streaming, and parseIncremental', () {
     test(
       'streaming chunks, frozen list items, replaceText, finish(), and parseIncremental match full parse under .github',

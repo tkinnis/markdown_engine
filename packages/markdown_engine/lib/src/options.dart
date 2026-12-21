@@ -121,29 +121,31 @@ enum MarkdownEmojiSet {
 /// a tag in a paragraph, heading or table cell, and when it exports an HTML
 /// block. Ignored when `resolveHtml` is `false`.
 enum MarkdownHtmlTagSet {
-  /// GitHub's `html-pipeline` tag allowlist. In paragraphs, headings, table
+  /// GitHub's tag allowlist: the `html-pipeline` tags and `<mark>`, which
+  /// GitHub's file view and comments keep. In paragraphs, headings, table
   /// cells and the HTML export, a tag outside it is dropped and its content
   /// kept. When an HTML block is resolved into blocks, `<abbr>` keeps its
   /// text without its title, `<cite>`, `<dfn>` and `<u>` keep their text
   /// unstyled, `<center>` does not centre, and a table's `<caption>` text
-  /// becomes a paragraph before the table; `<mark>` and `<small>` there
-  /// resolve as they do with `resolveHtml` off. `<figure>` and
+  /// becomes a paragraph before the table; `<small>` there resolves as it
+  /// does with `resolveHtml` off. `<figure>` and
   /// `<figcaption>` are dropped with their content kept, and an `<img>` left
   /// at the fragment root is its own paragraph.
   github,
 
   /// [github]'s allowlist plus the phrasing tags `<abbr>`, `<bdi>`, `<bdo>`,
-  /// `<cite>`, `<dfn>`, `<mark>`, `<small>` and `<u>`, a table's `<caption>`,
+  /// `<cite>`, `<dfn>`, `<small>` and `<u>`, a table's `<caption>`,
   /// `<center>`, `<figure>` and `<figcaption>`. In paragraphs, headings and
   /// table cells the phrasing tags stay tag pairs, as with `resolveHtml` off.
   /// When an HTML block is resolved into blocks, each of them resolves as it
   /// does with `resolveHtml` off, and a table's first `<caption>` becomes a
   /// centred paragraph directly before the table. Attribute, URL and
   /// dangerous-element rules are those of [github]. An `id` on a kept phrasing
-  /// tag is an anchor target; in a paragraph, heading or table cell the HTML
-  /// export writes it as an empty `<a id>` before the tag, or as an empty
-  /// `<span id>` inside a link, where an `<a>` cannot nest. An `id` on a
-  /// `<caption>` is not written.
+  /// tag is an anchor target, under both sets; in a paragraph, heading or
+  /// table cell the HTML export writes it on a tag [github] keeps, as GitHub
+  /// does, and for a tag only this set adds as an empty `<a id>` before the
+  /// tag, or as an empty `<span id>` inside a link, where an `<a>` cannot
+  /// nest. An `id` on a `<caption>` is not written.
   engine,
 }
 

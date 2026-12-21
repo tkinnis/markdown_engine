@@ -146,8 +146,9 @@ final class MarkdownBudgets {
   /// `MarkdownOptions.resolveHtml`.
   ///
   /// Every `<a>`, `<kbd>` and phrasing element that
-  /// `MarkdownOptions.htmlTagSet` keeps (`<b>`, `<i>`, `<sub>`, `<span>` and
-  /// the rest, and `<abbr>`, `<cite>`, `<dfn>`, `<mark>`, `<small>` and `<u>`
+  /// `MarkdownOptions.htmlTagSet` keeps (`<b>`, `<i>`, `<mark>`, `<sub>`,
+  /// `<span>` and
+  /// the rest, and `<abbr>`, `<cite>`, `<dfn>`, `<small>` and `<u>`
   /// under `MarkdownHtmlTagSet.engine`) that is open counts one level, whether
   /// or not its closing tag follows. An opening tag that would open an element
   /// deeper than this creates no element: a skipped-tag marker stands in its

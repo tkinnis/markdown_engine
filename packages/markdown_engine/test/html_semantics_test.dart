@@ -2963,36 +2963,36 @@ void main() {
 
     test('engine tag set phrasing ids in open blocks split into empty anchor '
         'or span targets without duplicating id', () {
-      // Mutation: write `id` directly on `<mark>`/`<abbr>` in open-block
+      // Mutation: write `id` directly on `<small>`/`<abbr>` in open-block
       // serialization, or emit `<a>` inside a link.
       final MarkdownOptions engineSet = github.copyWith(
         htmlTagSet: MarkdownHtmlTagSet.engine,
       );
       expect(
-        engine.parse('<mark id="m">M</mark>\n', options: engineSet).toHtml(),
-        '<p><a id="user-content-m"></a><mark>M</mark></p>\n',
+        engine.parse('<small id="m">M</small>\n', options: engineSet).toHtml(),
+        '<p><a id="user-content-m"></a><small>M</small></p>\n',
       );
       expect(
         engine
             .parse(
-              '[see <mark id="x">here</mark> and '
+              '[see <small id="x">here</small> and '
               '<abbr id="y" title="t">Y</abbr>](https://example.com)\n',
               options: engineSet,
             )
             .toHtml(),
         '<p><a href="https://example.com">see '
-        '<span id="user-content-x"></span><mark>here</mark> and '
+        '<span id="user-content-x"></span><small>here</small> and '
         '<span id="user-content-y"></span><abbr title="t">Y</abbr></a></p>\n',
       );
       expect(
         engine
             .parse(
-              '<a href="https://example.com">a <mark id="x">b</mark></a>\n',
+              '<a href="https://example.com">a <small id="x">b</small></a>\n',
               options: engineSet,
             )
             .toHtml(),
         '<p><a href="https://example.com">a '
-        '<span id="user-content-x"></span><mark>b</mark></a></p>\n',
+        '<span id="user-content-x"></span><small>b</small></a></p>\n',
       );
       expect(
         engine

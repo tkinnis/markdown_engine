@@ -2663,6 +2663,10 @@ final class _HtmlRenderState {
           buffer.write('</abbr>');
         }
       case AnchorInlineNode():
+        if (anchorIdOnTag(node)) {
+          // The raw start tag after it writes the id.
+          return;
+        }
         if (options.resolveHtml) {
           if (_inAnchorElement || _openLinkWrapperCount > 0) {
             _writeAnchorSpan(node);

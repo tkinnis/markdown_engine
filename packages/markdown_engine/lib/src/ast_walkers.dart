@@ -176,7 +176,7 @@ void _walkSettledHeadingTexts(
               (inHtmlBlock && options.resolveHtml)) &&
           b.explicitId != null;
       if (!hasExplicit) {
-        onHeadingText(htmlHeadingGroupSlugTextOf(b) ?? b.text);
+        onHeadingText(headingSlugBaseOf(b));
       }
       return;
     }
@@ -202,6 +202,12 @@ void _walkSettledHeadingTexts(
   walkBlock(block, inHtmlBlock: false);
 }
 
+/// The text [heading]'s slug is made from: its attached slug base
+/// ([headingSlugTextOf]) when it has one, else [HeadingNode.text]. Every slug
+/// walk, the stream's heading-text replays included, reads it here.
+String headingSlugBaseOf(HeadingNode heading) =>
+    headingSlugTextOf(heading) ?? heading.text;
+
 MarkdownOutlineItem _outlineItemForHeading(
   HeadingNode heading, {
   String? slug,
@@ -214,7 +220,7 @@ MarkdownOutlineItem _outlineItemForHeading(
     slug:
         slug ??
         heading.slug ??
-        slugifyHeadingText(heading.text, style: slugStyle),
+        slugifyHeadingText(headingSlugBaseOf(heading), style: slugStyle),
     span: heading.span,
   );
 }
@@ -328,7 +334,7 @@ final class _OutlineCollector {
         slug:
             b.slug ??
             slugifyHeadingText(
-              htmlHeadingGroupSlugTextOf(b) ?? b.text,
+              headingSlugBaseOf(b),
               style: options.headingSlugStyle,
             ),
         span: span,
@@ -441,7 +447,7 @@ List<MarkdownBlockNode> recomputeResolvedHtmlBlockSlugs(
         final bool hasExplicit =
             (options.resolveHtml || options.explicitHeadingIds) &&
             child.explicitId != null;
-        final String slugBase = htmlHeadingGroupSlugTextOf(child) ?? child.text;
+        final String slugBase = headingSlugBaseOf(child);
         final String? slug = hasExplicit
             ? child.explicitId!
             : (options.headingSlugs ? slugGenerator.generate(slugBase) : null);
@@ -474,7 +480,7 @@ List<MarkdownBlockNode> recomputeResolvedHtmlBlockSlugs(
           isSetext: child.isSetext,
           span: child.span,
         );
-        carryHtmlHeadingGroupSlugText(child, rebuiltHeading);
+        carryHeadingSlugText(child, rebuiltHeading);
         onHeadingRebuilt?.call(child, rebuiltHeading);
         return rebuiltHeading;
       }(),
@@ -733,7 +739,7 @@ recomputeSlugsAndOutline(
       HeadingNode() => () {
         final bool hasExplicit =
             options.explicitHeadingIds && b.explicitId != null;
-        final String slugBase = htmlHeadingGroupSlugTextOf(b) ?? b.text;
+        final String slugBase = headingSlugBaseOf(b);
         final String? slug = hasExplicit
             ? b.explicitId!
             : (options.headingSlugs ? gen.generate(slugBase) : null);
@@ -759,7 +765,7 @@ recomputeSlugsAndOutline(
           isSetext: b.isSetext,
           span: b.span,
         );
-        carryHtmlHeadingGroupSlugText(b, rebuiltHeading);
+        carryHeadingSlugText(b, rebuiltHeading);
         return rebuiltHeading;
       }(),
       FrontmatterNode() ||

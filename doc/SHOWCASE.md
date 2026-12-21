@@ -628,7 +628,7 @@ Three nested keys: <kbd><kbd><kbd>K</kbd> inner</kbd> outer</kbd>, and <a name="
 
 Each caption sits where it is written. Under GitHub's tag set a figure is not a card: its image and its caption are paragraphs in source order.
 
-Inline tags (`<abbr>`, `<mark>`, `<u>`, `<small>`, `<cite>`, `<dfn>`, `<caption>` and `<center>` need `htmlTagSet: engine`): <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>, <kbd><kbd>Cmd</kbd>+<kbd>K</kbd></kbd>, <sub>sub</sub>, <sup>sup</sup>, <mark>mark</mark>, <u>underline</u>, <del>del</del>, <ins>ins</ins>, <s>s</s>, <abbr title="HyperText Markup Language">HTML</abbr>, <small>small</small>, <q>quote</q>, <samp>samp</samp>, <var>var</var>, <cite>cite</cite>, <dfn>dfn</dfn>, <b>b</b>, <i>i</i>, <strong>strong</strong>, <em>em</em>, <code>code</code>, <a href="https://example.org">HTML link</a>, <a id="anchor-here"></a>an anchor, <span>span</span>, and <!-- a comment --> a comment.
+Inline tags (`<abbr>`, `<u>`, `<small>`, `<cite>`, `<dfn>`, `<caption>` and `<center>` need `htmlTagSet: engine`): <kbd>Ctrl</kbd>+<kbd>Shift</kbd>+<kbd>P</kbd>, <kbd><kbd>Cmd</kbd>+<kbd>K</kbd></kbd>, <sub>sub</sub>, <sup>sup</sup>, <mark>mark</mark>, <u>underline</u>, <del>del</del>, <ins>ins</ins>, <s>s</s>, <abbr title="HyperText Markup Language">HTML</abbr>, <small>small</small>, <q>quote</q>, <samp>samp</samp>, <var>var</var>, <cite>cite</cite>, <dfn>dfn</dfn>, <b>b</b>, <i>i</i>, <strong>strong</strong>, <em>em</em>, <code>code</code>, <a href="https://example.org">HTML link</a>, <a id="anchor-here"></a>an anchor, <span>span</span>, and <!-- a comment --> a comment.
 
 <table>
   <caption>An HTML table with a caption</caption>

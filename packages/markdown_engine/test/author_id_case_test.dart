@@ -306,7 +306,7 @@ void main() {
             idNameCase,
             options: options,
           );
-          expect(anchorsOf(doc), <String>['setup', 'setup', 'mixedcase']);
+          expect(anchorsOf(doc), <String>['setup', 'setup', 'mixedcase', 'ab']);
           final String html = doc.toHtml();
           expect(html.trim(), idNameCaseGithub);
         });
@@ -317,7 +317,12 @@ void main() {
             idUnicode,
             options: options,
           );
-          expect(anchorsOf(doc), <String>['été', 'été', 'àçñ σασ i̇i']);
+          expect(anchorsOf(doc), <String>[
+            'été',
+            'été',
+            'àçñ σασ i̇i',
+            'straße',
+          ]);
           expect(doc.toHtml().trim(), idUnicodeGithub);
           final MarkdownDocument sigma = engine.parse(
             '<a id="ΟΔΟΣ"></a>\n',
@@ -373,9 +378,8 @@ void main() {
         });
 
         // Mutations: read the raw attribute at the block parser's `div` or
-        // `center` id, or at the engine set's phrasing-tag anchor.
-        test('aligned blocks and engine-set phrasing anchors read the '
-            'lowercased id', () {
+        // `center` id, or at a kept phrasing tag's anchor.
+        test('aligned blocks and phrasing anchors read the lowercased id', () {
           final MarkdownDocument aligned = engine.parse(
             '<div align="center" id="Hero">\n\nHero\n\n</div>\n',
             options: options,
@@ -392,16 +396,34 @@ void main() {
             options: engineSet,
           );
           expect(anchorsOf(center), <String>['mid']);
-          final MarkdownDocument mark = engine.parse(
-            'Marked <mark id="Here">here</mark>.\n',
+          final MarkdownDocument small = engine.parse(
+            'Marked <small id="Here">here</small>.\n',
             options: engineSet,
           );
-          expect(anchorsOf(mark), <String>['here']);
-          final MarkdownDocument blockMark = engine.parse(
-            '<p>Marked <mark id="Here">here</mark>.</p>\n',
+          expect(anchorsOf(small), <String>['here']);
+          final MarkdownDocument blockSmall = engine.parse(
+            '<p>Marked <small id="Here">here</small>.</p>\n',
             options: engineSet,
           );
-          expect(anchorsOf(blockMark), <String>['here']);
+          expect(anchorsOf(blockSmall), <String>['here']);
+          for (final MarkdownOptions set in <MarkdownOptions>[
+            options,
+            engineSet,
+          ]) {
+            final MarkdownDocument mark = engine.parse(
+              'Marked <mark id="Here">here</mark>.\n',
+              options: set,
+            );
+            expect(anchorsOf(mark), <String>['here']);
+            expect(attributeValues(mark.toHtml(), 'id'), <String>[
+              'user-content-here',
+            ]);
+            final MarkdownDocument blockMark = engine.parse(
+              '<p>Marked <mark id="Here">here</mark>.</p>\n',
+              options: set,
+            );
+            expect(anchorsOf(blockMark), <String>['here']);
+          }
         });
       });
     });

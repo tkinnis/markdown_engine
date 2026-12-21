@@ -1143,9 +1143,10 @@ void main() {
     });
 
     // Mutations: build the aligned block with `anchorId: null`; emit no
-    // anchor for an engine-kept paragraph tag; emit none for one inside an
-    // open link (the `lm` and `hu` slugs fail).
-    testWidgets('scrollToAnchor reaches each engine-set id', (
+    // anchor for a kept paragraph tag (the `m`, `mk` and `bx` slugs fail);
+    // emit none for one inside an open link (the `lm`, `lmk` and `hu` slugs
+    // fail).
+    testWidgets('scrollToAnchor reaches each kept phrasing tag id', (
       WidgetTester tester,
     ) async {
       final StringBuffer buf = StringBuffer();
@@ -1153,9 +1154,14 @@ void main() {
         buf.writeln('Spacer paragraph $i.\n');
       }
       buf.writeln('<center id="c">Mid</center>\n');
-      buf.writeln('Marked <mark id="m">here</mark>.\n');
-      buf.writeln('[Linked <mark id="lm">here</mark>](https://example.com)\n');
+      buf.writeln('Small <small id="m">here</small>.\n');
+      buf.writeln(
+        '[Linked <small id="lm">here</small>](https://example.com)\n',
+      );
       buf.writeln('<a href="https://example.com">a <u id="hu">b</u></a>\n');
+      buf.writeln('Marked <mark id="mk">here</mark>.\n');
+      buf.writeln('[Linked <mark id="lmk">here</mark>](https://example.com)\n');
+      buf.writeln('Bold <b id="bx">here</b>.\n');
       final MarkdownController controller = MarkdownController();
       final ScrollController scrollController = ScrollController();
       addTearDown(() {
@@ -1169,7 +1175,15 @@ void main() {
         controller: controller,
         scrollController: scrollController,
       );
-      for (final String slug in <String>['c', 'm', 'lm', 'hu']) {
+      for (final String slug in <String>[
+        'c',
+        'm',
+        'lm',
+        'hu',
+        'mk',
+        'lmk',
+        'bx',
+      ]) {
         scrollController.jumpTo(0.0);
         await tester.pumpAndSettle();
         expect(await _scrollAnchor(tester, controller, slug), isTrue);

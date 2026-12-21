@@ -1645,7 +1645,7 @@ T _runTreeCopyOf<T extends MarkdownBlockNode>(T block) {
       }
     }
     if (block is HeadingNode) {
-      carryHtmlHeadingGroupSlugText(block, copy as HeadingNode);
+      carryHeadingSlugText(block, copy as HeadingNode);
     }
   }
   return copy as T;
@@ -2076,9 +2076,9 @@ final class HeadingNode extends MarkdownBlockNode {
     h = _hashCombine(h, _nullableStringHash(explicitId));
     h = _hashCombine(h, isSetext ? 1 : 0);
     h = _hashCombine(h, _inlinesContentHash(_children));
-    // A heading group's slug base, the text of its whole element, is the
-    // group's content too.
-    final String? groupText = htmlHeadingGroupSlugTextOf(this);
+    // A slug base that differs from the heading's text (a heading group's
+    // whole element, or the text GitHub slugs) is the heading's content too.
+    final String? groupText = headingSlugTextOf(this);
     if (groupText != null) {
       h = _hashCombine(h, groupText.hashCode);
     }
@@ -2128,7 +2128,7 @@ final class HeadingNode extends MarkdownBlockNode {
         slug != other.slug ||
         explicitId != other.explicitId ||
         isSetext != other.isSetext ||
-        htmlHeadingGroupSlugTextOf(this) != htmlHeadingGroupSlugTextOf(other) ||
+        headingSlugTextOf(this) != headingSlugTextOf(other) ||
         !_sameHtmlInheritedContext(this, other)) {
       return false;
     }
@@ -6534,6 +6534,7 @@ final class AnchorInlineNode extends MarkdownInlineNode {
     // ignore: prefer_initializing_formals
   }) : _children = children,
        _hasExplicitId = true,
+       _idOnTag = false,
        _frozen = false;
 
   const AnchorInlineNode._frozen({
@@ -6542,8 +6543,10 @@ final class AnchorInlineNode extends MarkdownInlineNode {
     required List<MarkdownInlineNode> children,
     required bool hasExplicitId,
     required super.span,
+    bool idOnTag = false,
   }) : _children = children,
        _hasExplicitId = hasExplicitId,
+       _idOnTag = idOnTag,
        _frozen = true;
 
   /// Anchor identifier string.
@@ -6555,6 +6558,10 @@ final class AnchorInlineNode extends MarkdownInlineNode {
 
   final List<MarkdownInlineNode> _children;
   final bool _hasExplicitId;
+
+  /// Whether this anchor stands for the `id` on the raw start tag after it
+  /// ([anchorIdOnTag]), which the HTML export writes in its place.
+  final bool _idOnTag;
   final bool _frozen;
 
   /// Inline child nodes wrapped inside `<a name="...">...</a>` or
@@ -6576,6 +6583,7 @@ final class AnchorInlineNode extends MarkdownInlineNode {
       children: _shiftInlines(_children, offsetDelta, lineDelta),
       hasExplicitId: _hasExplicitId,
       span: span.shift(offsetDelta, lineDelta),
+      idOnTag: _idOnTag,
     );
   }
 
@@ -6586,12 +6594,19 @@ final class AnchorInlineNode extends MarkdownInlineNode {
           id == other.id &&
           name == other.name &&
           _hasExplicitId == other._hasExplicitId &&
+          _idOnTag == other._idOnTag &&
           span == other.span &&
           _listEquals(_children, other._children);
 
   @override
-  int get hashCode =>
-      Object.hash(id, name, _hasExplicitId, span, Object.hashAll(_children));
+  int get hashCode => Object.hash(
+    id,
+    name,
+    _hasExplicitId,
+    _idOnTag,
+    span,
+    Object.hashAll(_children),
+  );
 }
 
 /// Theme-aware `<picture>` element with light and dark image sources.
@@ -6838,6 +6853,62 @@ bool _hasNonEmptyInlinePlainText(List<MarkdownInlineNode> nodes) {
     }
   }
   return false;
+}
+
+/// The text GitHub's heading slug reads from [nodes], a heading's inlines:
+/// their plain text with images and pictures contributing nothing, as an
+/// `img` holds no text in the element GitHub reads the slug from.
+///
+/// [MarkdownSlugStyle.github] slugs a heading from this text; a caller that
+/// has the inlines from before the emoji pass passes those, so a shortcode
+/// such as `:rocket:` contributes its name.
+String githubHeadingSlugTextOf(List<MarkdownInlineNode> nodes) {
+  final StringBuffer out = StringBuffer();
+  _writeGithubHeadingSlugText(out, nodes);
+  return out.toString();
+}
+
+void _writeGithubHeadingSlugText(
+  StringBuffer out,
+  List<MarkdownInlineNode> nodes,
+) {
+  for (int i = 0; i < nodes.length; i++) {
+    final MarkdownInlineNode node = nodes[i];
+    switch (node) {
+      case ImageNode():
+      case PictureInlineNode():
+        break;
+      case EmphasisNode():
+        _writeGithubHeadingSlugText(out, node._children);
+      case StrongNode():
+        _writeGithubHeadingSlugText(out, node._children);
+      case StrikethroughNode():
+        _writeGithubHeadingSlugText(out, node._children);
+      case HighlightNode():
+        _writeGithubHeadingSlugText(out, node._children);
+      case SubscriptNode():
+        _writeGithubHeadingSlugText(out, node._children);
+      case SuperscriptNode():
+        _writeGithubHeadingSlugText(out, node._children);
+      case LinkNode():
+        _writeGithubHeadingSlugText(out, node._children);
+      case KbdInlineNode():
+        _writeGithubHeadingSlugText(out, node._children);
+      case AbbrInlineNode():
+        _writeGithubHeadingSlugText(out, node._children);
+      case AnchorInlineNode():
+        _writeGithubHeadingSlugText(out, node._children);
+      case TextNode() ||
+          SoftBreakNode() ||
+          HardBreakNode() ||
+          InlineBreakNode() ||
+          CodeSpanNode() ||
+          MathInlineNode() ||
+          FootnoteRefNode() ||
+          RawHtmlInlineNode():
+        out.write(node.toPlainText());
+    }
+  }
 }
 
 void _writeInlinesPlainText(StringBuffer out, List<MarkdownInlineNode> nodes) {
@@ -7581,10 +7652,14 @@ bool isAnonymousParagraph(ParagraphNode node) =>
 bool isEmptyParagraphNode(ParagraphNode node) =>
     node._kindCode == _paragraphKindEmpty;
 
+/// A frozen heading. [slugText], when given, is the text its slug reads in
+/// place of [text]: [slugBatch] registers it, and it is attached to the
+/// heading ([attachHeadingSlugText]) for every later slug walk.
 HeadingNode createFrozenHeadingNode({
   required String blockId,
   required int level,
   required String text,
+  String? slugText,
   String? slug,
   HeadingSlugBatch? slugBatch,
   String? explicitId,
@@ -7593,19 +7668,25 @@ HeadingNode createFrozenHeadingNode({
   required SourceSpan span,
   Object? contentIdentity,
   bool hasRunTree = false,
-}) => HeadingNode._frozen(
-  blockId: blockId,
-  level: level,
-  text: text,
-  slug: slug,
-  lazySlug: slugBatch?._register(text),
-  explicitId: explicitId,
-  children: children,
-  isSetext: isSetext,
-  span: span,
-  contentIdentity: contentIdentity,
-  hasRunTree: hasRunTree,
-);
+}) {
+  final HeadingNode heading = HeadingNode._frozen(
+    blockId: blockId,
+    level: level,
+    text: text,
+    slug: slug,
+    lazySlug: slugBatch?._register(slugText ?? text),
+    explicitId: explicitId,
+    children: children,
+    isSetext: isSetext,
+    span: span,
+    contentIdentity: contentIdentity,
+    hasRunTree: hasRunTree,
+  );
+  if (slugText != null) {
+    attachHeadingSlugText(heading, slugText);
+  }
+  return heading;
+}
 
 /// Package-internal helper copying [node] while preserving its `_slug` and
 /// `_lazySlug` without triggering [HeadingSlugBatch.resolveAll].
@@ -9300,18 +9381,22 @@ AbbrInlineNode createFrozenAbbrInlineNode({
   required SourceSpan span,
 }) => AbbrInlineNode._frozen(title: title, children: children, span: span);
 
+/// A frozen [AnchorInlineNode]; [idOnTag] makes it the navigation target of
+/// the `id` on the raw start tag after it ([anchorIdOnTag]).
 AnchorInlineNode createFrozenAnchorInlineNode({
   required String id,
   required String? name,
   required List<MarkdownInlineNode> children,
   required bool hasExplicitId,
   required SourceSpan span,
+  bool idOnTag = false,
 }) => AnchorInlineNode._frozen(
   id: id,
   name: name,
   children: children,
   hasExplicitId: hasExplicitId,
   span: span,
+  idOnTag: idOnTag,
 );
 
 /// Returns whether [node]'s original destination was cleared by URL policy.
@@ -9939,6 +10024,11 @@ List<MarkdownInlineNode> rawKbdChildren(KbdInlineNode n) => n._children;
 List<MarkdownInlineNode> rawAbbrChildren(AbbrInlineNode n) => n._children;
 List<MarkdownInlineNode> rawAnchorChildren(AnchorInlineNode n) => n._children;
 bool rawAnchorHasExplicitId(AnchorInlineNode n) => n._hasExplicitId;
+
+/// Whether [n] is the navigation target of the `id` written on the raw
+/// start tag after it, a kept phrasing tag the HTML export writes with that
+/// `id` as GitHub does, so the export writes no element for [n].
+bool anchorIdOnTag(AnchorInlineNode n) => n._idOnTag;
 
 /// Formats GitHub-style footnote back-reference arrows (`'↩'`, `'↩ ↩2'`, ...).
 String formatFootnoteBackrefs(int referenceCount) {
@@ -11394,6 +11484,7 @@ int _inlineContentHash(MarkdownInlineNode node) {
       int h = _hashCombine(117, node.id.hashCode);
       h = _hashCombine(h, _nullableStringHash(node.name));
       h = _hashCombine(h, node._hasExplicitId ? 1 : 0);
+      h = _hashCombine(h, node._idOnTag ? 1 : 0);
       h = _hashCombine(h, _inlinesContentHash(node._children));
       return _hashFinish(h);
     case PictureInlineNode():
@@ -11507,6 +11598,7 @@ bool _inlineContentEqual(MarkdownInlineNode a, MarkdownInlineNode b) {
           a.id == b.id &&
           a.name == b.name &&
           a._hasExplicitId == b._hasExplicitId &&
+          a._idOnTag == b._idOnTag &&
           _inlinesContentEqual(a._children, b._children);
     case PictureInlineNode():
       return b is PictureInlineNode &&
@@ -11763,7 +11855,7 @@ bool _blockFieldsContentEqual(
           (!compareHeadingSlugs || a.slug == b.slug) &&
           a.explicitId == b.explicitId &&
           a.isSetext == b.isSetext &&
-          htmlHeadingGroupSlugTextOf(a) == htmlHeadingGroupSlugTextOf(b) &&
+          headingSlugTextOf(a) == headingSlugTextOf(b) &&
           _inlinesContentEqual(a._children, b._children);
     case ParagraphNode():
       return b is ParagraphNode &&

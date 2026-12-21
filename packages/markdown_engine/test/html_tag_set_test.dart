@@ -389,7 +389,128 @@ void main() {
   });
 
   group('phrasing tags', () {
-    // Mutation: remove `mark` from `engineHtmlPhrasingTags`.
+    // GitHub's file view and comments keep `<mark>`, with its `id`, in
+    // paragraphs and HTML blocks. Mutation: leave `mark` out of
+    // `_githubAllowedHtmlTags` (every GitHub preset drops the element).
+    test('the GitHub tag set keeps <mark> on every path', () {
+      for (final MarkdownOptions options in <MarkdownOptions>[
+        const MarkdownOptions.github(),
+        const MarkdownOptions.githubComment(),
+        const MarkdownOptions(resolveHtml: true),
+      ]) {
+        expect(
+          _engine
+              .parse('a <mark id="m">b</mark> c\n', options: options)
+              .toHtml(),
+          '<p>a <mark id="user-content-m">b</mark> c</p>\n',
+          reason: '$options',
+        );
+        expect(
+          _engine
+              .parse('<div><mark>b</mark></div>\n', options: options)
+              .toHtml(),
+          '<div><mark>b</mark></div>\n',
+          reason: '$options',
+        );
+        expect(keepsHtmlElement(options, 'mark'), isTrue, reason: '$options');
+      }
+      expect(engineHtmlPhrasingTags, isNot(contains('mark')));
+    });
+
+    // GitHub's file view scrolls `#x` to the element holding
+    // `id="user-content-x"`, whichever kept tag holds it. Mutations: no
+    // anchor for a GitHub tag's `id` in a paragraph, heading or cell (the
+    // view loses the target); `HtmlRenderer` writing that anchor as well as
+    // the tag's `id` (two ids in the paragraph written from its nodes).
+    test('an id on a GitHub phrasing tag is an anchor the export writes on '
+        'the tag', () {
+      const String source =
+          'a <b id="x">b</b> <mark id="m">M</mark> <span id="s">s</span>\n'
+          '\n'
+          '## H <sup id="h">1</sup>\n'
+          '\n'
+          '| <em id="c">c</em> |\n'
+          '| --- |\n'
+          '| [l <code id="k">k</code>](https://example.com) |\n';
+      for (final MarkdownOptions options in <MarkdownOptions>[
+        _github,
+        const MarkdownOptions.githubComment(),
+        _engineSet,
+      ]) {
+        final MarkdownDocument doc = _engine.parse(source, options: options);
+        final List<String> anchors = <String>[];
+        void collect(List<MarkdownInlineNode> inlines) {
+          for (final MarkdownInlineNode n in inlines) {
+            if (n is AnchorInlineNode) {
+              anchors.add(n.id);
+            } else if (n is LinkNode) {
+              collect(n.children);
+            }
+          }
+        }
+
+        for (final MarkdownBlockNode b in doc.blocks) {
+          switch (b) {
+            case ParagraphNode(:final List<MarkdownInlineNode> children):
+              collect(children);
+            case HeadingNode(:final List<MarkdownInlineNode> children):
+              collect(children);
+            case TableNode(
+              :final List<TableCellNode> headers,
+              :final List<List<TableCellNode>> rows,
+            ):
+              for (final List<TableCellNode> row in <List<TableCellNode>>[
+                headers,
+                ...rows,
+              ]) {
+                for (final TableCellNode cell in row) {
+                  collect(cell.children);
+                }
+              }
+            default:
+          }
+        }
+        expect(anchors, <String>[
+          'x',
+          'm',
+          's',
+          'h',
+          'c',
+          'k',
+        ], reason: '$options');
+        final String html = doc.toHtml();
+        for (final (String tag, String id) in <(String, String)>[
+          ('b', 'x'),
+          ('mark', 'm'),
+          ('span', 's'),
+          ('sup', 'h'),
+          ('em', 'c'),
+          ('code', 'k'),
+        ]) {
+          expect(
+            RegExp('id="user-content-$id"').allMatches(html),
+            hasLength(1),
+            reason: '$options $id: $html',
+          );
+          expect(
+            html,
+            contains('<$tag id="user-content-$id">'),
+            reason: '$options $id',
+          );
+        }
+        final ParagraphNode paragraph = doc.blocks.first as ParagraphNode;
+        expect(
+          HtmlRenderer(options: options).render(<MarkdownBlockNode>[
+            ParagraphNode(blockId: 'p', children: paragraph.children),
+          ]),
+          '<p>a <b id="user-content-x">b</b> <mark id="user-content-m">M</mark> '
+          '<span id="user-content-s">s</span></p>\n',
+          reason: '$options',
+        );
+      }
+    });
+
+    // Mutation: remove `u` from `engineHtmlPhrasingTags`.
     test('a paragraph keeps the pairs resolveHtml off keeps', () {
       final String source = _case('paragraph-phrasing');
       List<String> shape(MarkdownOptions options) => _inlineShape(
@@ -406,7 +527,7 @@ void main() {
         ),
         off,
       );
-      expect(off, contains('Raw(<mark>)'));
+      expect(off, contains('Raw(<u>)'));
       expect(shape(const MarkdownOptions(resolveHtml: true)), isNot(off));
     });
 
@@ -447,9 +568,10 @@ void main() {
       expect(span.endOffset, greaterThan(span.startOffset));
     });
 
-    // Mutations: the opposite choice (no anchor, `id` kept on the tag, as
-    // for `<span id>`); in paragraphs, emit the anchor while the open tag
-    // keeps `id` (two ids in the export).
+    // Mutations: the opposite choice (no anchor, `id` kept on the tag);
+    // in paragraphs, emit the anchor while the open tag keeps `id` (two ids
+    // in the export). `<mark>` is a GitHub tag: its `id` is an anchor the
+    // export writes on the tag, as GitHub writes it.
     test('each id is one anchor and one exported id', () {
       for (final String name in <String>['paragraph-ids', 'block-ids']) {
         final MarkdownDocument doc = _engine.parse(
@@ -477,12 +599,13 @@ void main() {
       }
       expect(
         _engine.parse(_case('paragraph-ids'), options: _engineSet).toHtml(),
-        contains('<a id="user-content-m"></a><mark>M</mark>'),
+        contains('<mark id="user-content-m">M</mark>'),
       );
     });
 
     // Mutation: the HTML export writing an anchor inside a link as `<a id>`,
-    // as it does outside one (an `<a>` nests in the `<a href>`).
+    // as it does outside one (an `<a>` nests in the `<a href>`). The `id` on
+    // a `<mark>`, a GitHub tag, stays on the tag inside a link too.
     test('an id inside a link is an anchor the export writes as a span', () {
       const Map<String, List<String>> ids = <String, List<String>>{
         'id-in-markdown-link': <String>['x', 'y'],
@@ -498,7 +621,12 @@ void main() {
         final String html = doc.toHtml();
         expect(_maxAnchorElementDepth(html), 1, reason: '${e.key}: $html');
         expect(_anchorIdsInsideLinks(doc.blocks), e.value, reason: e.key);
-        for (final String id in e.value) {
+        expect(
+          RegExp('<mark id="user-content-x">').allMatches(html),
+          hasLength(e.value.contains('x') ? 1 : 0),
+          reason: '${e.key}: $html',
+        );
+        for (final String id in e.value.where((String id) => id != 'x')) {
           expect(
             RegExp('<span id="user-content-$id"></span>').allMatches(html),
             hasLength(1),
@@ -510,8 +638,8 @@ void main() {
         _engine
             .parse(_case('id-in-markdown-link'), options: _engineSet)
             .toHtml(),
-        '<p><a href="https://example.com">see <span id="user-content-x">'
-        '</span><mark>here</mark> and <span id="user-content-y"></span>'
+        '<p><a href="https://example.com">see <mark id="user-content-x">'
+        'here</mark> and <span id="user-content-y"></span>'
         '<abbr title="t">Y</abbr></a></p>\n',
       );
     });
@@ -2079,8 +2207,8 @@ void main() {
           .toList();
     }
 
-    // Mutation: put `mark` in GitHub's tag allowlist (the GitHub set keeps
-    // it on every path).
+    // Mutation: put `u` in GitHub's tag allowlist (the GitHub set keeps it
+    // on every path).
     test('every engine tag is kept on every path, and only there', () {
       final Set<String> union = <String>{
         ...engineHtmlPhrasingTags,

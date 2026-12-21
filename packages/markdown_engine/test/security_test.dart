@@ -290,7 +290,6 @@ void main() {
         'dfn',
         'figcaption',
         'figure',
-        'mark',
         'small',
         'u',
       });

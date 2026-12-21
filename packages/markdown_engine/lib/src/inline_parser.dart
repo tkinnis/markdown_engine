@@ -2381,6 +2381,16 @@ final class _InlineResolver {
   bool _headingsStable = true;
   bool _carryKept = true;
 
+  /// Set by [_resolveHeading] while it resolves the inlines of a heading
+  /// GitHub slugs ([MarkdownSlugStyle.github]): the post passes then keep
+  /// the inlines they start from in [_headingSlugSource].
+  bool _keepHeadingSlugSource = false;
+
+  /// The heading's inlines as the emoji and smart punctuation passes found
+  /// them, before they rewrite text GitHub's slug reads as written (an emoji
+  /// shortcode, a `--` or a straight quote); `null` when neither pass ran.
+  List<MarkdownInlineNode>? _headingSlugSource;
+
   /// Headings resolved for the current document; [_resolveHeading] is the
   /// only place Phase 2 creates one.
   int _resolvedHeadingCount = 0;
@@ -3771,6 +3781,14 @@ final class _InlineResolver {
     if (resolveHtml) {
       _sc.beginOpenBlockCapture(headingTagId);
     }
+    final String? explicitId = raw.explicitId;
+    final bool hasExplicit = options.explicitHeadingIds && explicitId != null;
+    final bool githubSlugs =
+        !hasExplicit &&
+        options.headingSlugs &&
+        options.headingSlugStyle == MarkdownSlugStyle.github;
+    _keepHeadingSlugSource = githubSlugs;
+    _headingSlugSource = null;
     final List<MarkdownInlineNode> children = _resolveInline(
       raw.rawText,
       raw.span,
@@ -3778,6 +3796,9 @@ final class _InlineResolver {
       recordedTextMapBase(raw.span, raw.textStartRel, raw.textSegs),
       raw.textSegs,
     );
+    _keepHeadingSlugSource = false;
+    final List<MarkdownInlineNode>? slugSource = _headingSlugSource;
+    _headingSlugSource = null;
     final HtmlTree? openBlockTree = resolveHtml
         ? _sc.takeOpenBlockCapture()
         : null;
@@ -3831,8 +3852,19 @@ final class _InlineResolver {
     final String plain = children.length == 1 && children[0] is TextNode
         ? (children[0] as TextNode).text
         : _extractPlainText(children);
-    final String? explicitId = raw.explicitId;
-    final bool hasExplicit = options.explicitHeadingIds && explicitId != null;
+    // GitHub slugs the heading's text with no image alt text and with each
+    // emoji shortcode and smart punctuation source as written; a heading
+    // holding none of them slugs [plain].
+    String? slugText;
+    if (githubSlugs &&
+        (slugSource != null ||
+            children.length != 1 ||
+            children[0] is! TextNode)) {
+      final String github = githubHeadingSlugTextOf(slugSource ?? children);
+      if (github != plain) {
+        slugText = github;
+      }
+    }
     String? slug;
     HeadingSlugBatch? slugBatch;
     if (hasExplicit) {
@@ -3852,6 +3884,7 @@ final class _InlineResolver {
         span: raw.span,
         level: raw.level,
         text: plain,
+        slugText: slugText,
         slug: slug,
         slugBatch: slugBatch,
         explicitId: explicitId,
@@ -3861,6 +3894,8 @@ final class _InlineResolver {
       );
     } else {
       prev as HeadingNode;
+      // A carried heading's source is unchanged, so the text its slug reads
+      // ([slugText]) is too whenever its plain text is.
       final bool samePlain = plain == prev.text;
       if (!samePlain && !hasExplicit) {
         _headingsStable = false;
@@ -3874,6 +3909,7 @@ final class _InlineResolver {
         span: raw.span,
         level: raw.level,
         text: plain,
+        slugText: slugText,
         slug: slug,
         slugBatch: slugBatch,
         explicitId: explicitId,
@@ -7372,6 +7408,9 @@ final class _InlineScanner {
     _runsReadLater = runAbbr;
     if (runAutolinks) {
       nodes = _applyGfmAutolinks(nodes);
+    }
+    if (resolver._keepHeadingSlugSource && (runEmoji || runSmart)) {
+      resolver._headingSlugSource = nodes;
     }
     if (runEmoji) {
       nodes = _applyEmojiShortcodes(nodes);

@@ -1672,9 +1672,127 @@ void main() {
     );
 
     test(
-      '[difference: export-page-chrome] Rule 4 (stripHighlightCodeFenceChrome) unwraps snippet-clipboard-content plain fences and keeps unwrapped <pre lang>',
+      '[difference: export-page-chrome] Rule 12 (stripBareTaggedFenceChrome) writes a bare <pre lang> holding one <code> as the fence rule 4 writes and keeps every other pre',
       () {
-        // Mutation: remove the clipboard-fence step, drop class="language-..." for every fence, rewrite unwrapped <pre lang>, append a trailing newline to the clipboard wrapper's code, or delete the snippet-clipboard-content / data-snippet-clipboard-copy-content guard (wrapped-div negatives red).
+        // Mutations: remove the call from normalizeGithubHtmlForComparison
+        // (the comment and footnote fences red); drop the attribute check
+        // (the id, class and lang-free negatives red); drop the nested pre or
+        // code check (the two-code negative red); accept more than one `lang`
+        // (the two-lang negative red).
+        const String commentFence =
+            '<pre lang="text" class="notranslate">'
+            '<code class="notranslate">quoted code\n</code></pre>';
+        const String footnoteFence =
+            '<pre lang="text"><code>footnote code\n</code></pre>';
+        final String engineFence = const MarkdownEngine().renderToHtml(
+          '```text\nquoted code\n```\n',
+          options: const MarkdownOptions.github(),
+        );
+        expect(
+          normalizeGithubHtmlForComparison(commentFence, mode: 'gfm'),
+          normalizeGithubHtmlForComparison(engineFence, mode: 'gfm'),
+        );
+        expect(
+          normalizeGithubHtmlForComparison(footnoteFence, mode: 'file'),
+          '<pre><code class="language-text">footnote code\n</code></pre>',
+        );
+        // The same fence inside the clipboard wrapper: rule 4 gives the form
+        // rule 12 gives outside it.
+        const String wrappedFence =
+            '<div class="snippet-clipboard-content notranslate position-relative overflow-auto" '
+            'data-snippet-clipboard-copy-content="footnote code">'
+            '<pre lang="text" class="notranslate"><code>footnote code\n</code></pre>'
+            '</div>';
+        expect(
+          normalizeGithubHtmlForComparison(wrappedFence, mode: 'file'),
+          normalizeGithubHtmlForComparison(footnoteFence, mode: 'file'),
+        );
+        for (final String kept in <String>[
+          '<pre lang="x" id="a"><code>t\n</code></pre>',
+          '<pre lang="x" class="wide"><code>t\n</code></pre>',
+          '<pre lang="x"><code class="language-y">t\n</code></pre>',
+          '<pre lang=""><code>t\n</code></pre>',
+          '<pre><code>t\n</code></pre>',
+          '<pre lang="mermaid">graph LR\n</pre>',
+          '<pre lang="x"><code>a</code><code>b\n</code></pre>',
+          '<pre lang="x" lang="y"><code>t\n</code></pre>',
+        ]) {
+          expect(stripBareTaggedFenceChrome(kept), kept, reason: kept);
+        }
+      },
+    );
+
+    test(
+      '[difference: export-page-chrome] Rule 13 (decodePreTextQuotes) compares a quote and &quot; inside <pre> as equal and keeps attribute values',
+      () {
+        // Mutations: remove the call from normalizeGithubHtmlForComparison
+        // (the fence and diagram cases red); decode the whole element (the
+        // attribute case red).
+        const String github =
+            '<pre><code class="language-json">{"ok": true}\n</code></pre>';
+        final String engine = const MarkdownEngine().renderToHtml(
+          '```json\n{"ok": true}\n```\n',
+          options: const MarkdownOptions.github(),
+        );
+        expect(engine, contains('&quot;ok&quot;'));
+        expect(
+          normalizeGithubHtmlForComparison(engine, mode: 'file'),
+          normalizeGithubHtmlForComparison(github, mode: 'file'),
+        );
+        expect(
+          normalizeGithubHtmlForComparison(
+            '<pre><code class="language-mermaid">pie\n  &quot;A&quot; : 60\n</code></pre>',
+            mode: 'file',
+          ),
+          '<pre><code class="language-mermaid">pie\n  "A" : 60\n</code></pre>',
+        );
+        expect(
+          decodePreTextQuotes('<pre title="&quot;"><code>&quot;</code></pre>'),
+          '<pre title="&quot;"><code>"</code></pre>',
+        );
+        expect(
+          decodePreTextQuotes('<p title="&quot;">&quot;</p>'),
+          '<p title="&quot;">&quot;</p>',
+        );
+      },
+    );
+
+    test(
+      '[difference: export-page-chrome] Rule 14 (stripFootnoteRefCellLineFeed) drops the line feed after a footnote reference that ends a cell and keeps every other',
+      () {
+        // Mutations: remove the call from normalizeGithubHtmlForComparison
+        // (the recorded cell red); run it after rule 6 (the reference has no
+        // data-footnote-ref left and the cell red); match any `</sup>` (the
+        // plain superscript case red).
+        const String hex = 'e303d03161b12628c884a858b9287797';
+        const String github =
+            '<table>\n<tbody>\n<tr>\n'
+            '<td>note<sup><a href="#user-content-fn-cell-$hex" '
+            'id="user-content-fnref-cell-$hex" data-footnote-ref="" '
+            'aria-describedby="footnote-label">1</a></sup>\n</td>\n'
+            '</tr>\n</tbody>\n</table>';
+        const String engine =
+            '<table>\n<tbody>\n<tr>\n'
+            '<td>note<sup><a href="#fn-cell" id="fnref-cell">1</a></sup></td>\n'
+            '</tr>\n</tbody>\n</table>';
+        expect(
+          normalizeGithubHtmlForComparison(github, mode: 'file'),
+          normalizeGithubHtmlForComparison(engine, mode: 'file'),
+        );
+        for (final String kept in <String>[
+          '<td>x<sup>2</sup>\n</td>',
+          '<td>x<sup><a href="#n" data-footnote-ref="">1</a></sup> \n</td>',
+          '<p>x<sup><a href="#n" data-footnote-ref="">1</a></sup>\n</p>',
+        ]) {
+          expect(stripFootnoteRefCellLineFeed(kept), kept, reason: kept);
+        }
+      },
+    );
+
+    test(
+      '[difference: export-page-chrome] Rule 4 (stripHighlightCodeFenceChrome) unwraps snippet-clipboard-content plain fences and keeps a wrapper div without both clipboard marks',
+      () {
+        // Mutation: remove the clipboard-fence step, drop class="language-..." for every fence, append a trailing newline to the clipboard wrapper's code, or delete the snippet-clipboard-content / data-snippet-clipboard-copy-content guard (wrapped-div negatives red: the div goes).
         const String ghTaggedPlainFence =
             '<div class="snippet-clipboard-content notranslate position-relative overflow-auto" '
             'data-snippet-clipboard-copy-content="final int x = 1;">'
@@ -1733,13 +1851,8 @@ void main() {
           '<pre><code>plain line\n</code></pre>',
         );
 
-        const String rawPreWithLang =
-            '<pre lang="x"><code>raw line\n</code></pre>';
-        expect(
-          normalizeGithubHtmlForComparison(rawPreWithLang, mode: 'markdown'),
-          rawPreWithLang,
-        );
-
+        // A div without both clipboard marks stays; the `pre` inside it is
+        // rule 12's.
         const String plainDivPreWithLang =
             '<div><pre lang="x"><code>raw line\n</code></pre></div>';
         expect(
@@ -1747,7 +1860,7 @@ void main() {
             plainDivPreWithLang,
             mode: 'markdown',
           ),
-          '<div><pre lang="x"><code>raw line\n</code></pre></div>',
+          '<div><pre><code class="language-x">raw line\n</code></pre></div>',
         );
 
         const String classOnlyDivPreWithLang =
@@ -1759,7 +1872,7 @@ void main() {
             mode: 'markdown',
           ),
           '<div class="snippet-clipboard-content">'
-          '<pre lang="x"><code>raw line\n</code></pre></div>',
+          '<pre><code class="language-x">raw line\n</code></pre></div>',
         );
 
         const String copyAttrOnlyDivPreWithLang =
@@ -1771,7 +1884,7 @@ void main() {
             mode: 'markdown',
           ),
           '<div data-snippet-clipboard-copy-content="raw line">'
-          '<pre lang="x"><code>raw line\n</code></pre></div>',
+          '<pre><code class="language-x">raw line\n</code></pre></div>',
         );
       },
     );
@@ -5681,10 +5794,6 @@ final class ExtraTableNode extends TableNode {
           normalizeGithubHtmlForComparison(h, mode: 'markdown');
       expect(n('<p>"q"</p>'), n('<p>&quot;q&quot;</p>'));
       expect(n('<a title="&quot;">x</a>'), contains('title="&quot;"'));
-      expect(
-        n('<pre><code>&quot;</code></pre>'),
-        '<pre><code>&quot;</code></pre>',
-      );
     });
 
     // Mutation: strip every `user-content-` id.

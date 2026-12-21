@@ -14,6 +14,13 @@ enum MarkdownSlugStyle {
   /// characters (`\p{Word}`), `-`, and ASCII space (`' '`), converts each
   /// ASCII space to `-`, and returns `''` (no anchor) when empty.
   ///
+  /// A heading's slug reads the text GitHub reads: an image contributes no
+  /// alt text, and an emoji written as a shortcode contributes the shortcode
+  /// (`:rocket:` slugs as `rocket`), while an emoji written as the character
+  /// is removed with the other non-word characters. Text that
+  /// `MarkdownOptions.smartPunctuation` rewrites is read as written
+  /// (`a -- b` slugs as `a----b`), as GitHub has no smart punctuation.
+  ///
   /// Under `MarkdownOptions.resolveHtml`, author `id` and `name` values
   /// follow this style too and are lowercased, as GitHub writes them.
   github,
