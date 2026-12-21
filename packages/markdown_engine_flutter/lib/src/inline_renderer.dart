@@ -66,7 +66,8 @@ import 'inline_controls.dart'
         InlineControlScope,
         InlineRunTables,
         InlineRunTablesBuilder,
-        MarkdownLinkFocus;
+        MarkdownLinkFocus,
+        MarkdownTitleTooltip;
 import 'link_resolver.dart';
 import 'rendered_alignment.dart' show MarkdownAtomKey;
 import 'row_repaint.dart'
@@ -247,7 +248,7 @@ final class _MarkdownInteractiveActionState
 /// target, and whether the paragraph's text run holds the link's focus.
 ///
 /// Every widget built inside the link shares one instance, so the link's
-/// [text] is built once for all of them. Two links with the same six fields
+/// [text] is built once for all of them. Two links with the same seven fields
 /// are equal, which lets a semantics node handed an equal link skip its
 /// update.
 final class _EnclosingLink {
@@ -280,6 +281,21 @@ final class _EnclosingLink {
   /// is a stop of its own between the link's pieces.
   late final bool inTextRun;
 
+  /// Whether the paragraph's text run carries the link's title (a browser
+  /// shows a link's `title` on hover, with or without an action): on the
+  /// link's control when [inTextRun], and otherwise as a titled range over
+  /// the link's content when the content is not exactly one inline widget or
+  /// the link lies inside a block link target. A titled link whose run does
+  /// not carry its title shows it on the link node of each inline widget
+  /// inside it.
+  ///
+  /// It is set with [inTextRun], before any widget inside the link builds.
+  late final bool titleInRun;
+
+  /// Whether the link node of an inline widget inside the link shows the
+  /// link's title: the link has one and the run does not carry it.
+  bool get widgetShowsTitle => !titleInRun && (node.title?.isNotEmpty ?? false);
+
   /// Whether the widgets inside the link take no focus of their own: the
   /// text run or a block link target holds the link's one Tab stop.
   bool get focusHeldOutside => inTextRun || insideBlockLinkTarget;
@@ -301,7 +317,8 @@ final class _EnclosingLink {
       other.url == url &&
       other.onTap == onTap &&
       other.insideBlockLinkTarget == insideBlockLinkTarget &&
-      other.inTextRun == inTextRun;
+      other.inTextRun == inTextRun &&
+      other.titleInRun == titleInRun;
 
   @override
   int get hashCode => Object.hash(
@@ -311,6 +328,7 @@ final class _EnclosingLink {
     onTap,
     insideBlockLinkTarget,
     inTextRun,
+    titleInRun,
   );
 }
 
@@ -375,11 +393,15 @@ final class _InlineLink extends StatefulWidget {
     super.key,
     required this.link,
     required this.content,
+    required this.theme,
     this.ring,
   });
 
   final _EnclosingLink link;
   final _LinkContentBuilder content;
+
+  /// The theme the link's title tooltip is drawn in.
+  final MarkdownThemeData theme;
   final _LinkFocusRing? ring;
 
   @override
@@ -540,6 +562,15 @@ final class _InlineLinkState extends State<_InlineLink> {
         child: current,
       );
     }
+    if (mode == _LinkNodeMode.merged && link.widgetShowsTitle) {
+      current = MarkdownTitleTooltip(
+        title: link.node.title!,
+        backgroundColor: _titleTooltipFill(widget.theme),
+        textStyle: _titleTooltipTextStyle(widget.theme),
+        includeSemantics: false,
+        child: current,
+      );
+    }
     return _LinkSemantics(mode: mode, link: link, child: current);
   }
 }
@@ -602,6 +633,9 @@ final class _RenderLinkSemantics extends RenderProxyBox
       ..isMergingSemanticsOfDescendants = true
       ..isLink = true
       ..linkUrl = _link.url;
+    if (_link.widgetShowsTitle) {
+      config.tooltip = _link.node.title!;
+    }
     final VoidCallback? onTap = _link.onTap;
     if (onTap != null) {
       config.onTap = onTap;
@@ -1557,14 +1591,8 @@ Widget _runLeafWithControls(
     tables: tables,
     controller: controller,
     resolveHtml: resolveHtml,
-    tooltipBackgroundColor: theme.foreground.withValues(
-      alpha: _abbrTooltipFillAlpha,
-    ),
-    tooltipTextStyle: TextStyle(
-      color: theme.effectivePageBackground,
-      fontSize: theme.fontSize * _abbrTooltipFontScale,
-      fontFamily: theme.fontFamily,
-    ),
+    tooltipBackgroundColor: _titleTooltipFill(theme),
+    tooltipTextStyle: _titleTooltipTextStyle(theme),
     builder: (
       BuildContext context,
       ValueListenable<String?> focusedControlId,
@@ -4395,6 +4423,23 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     );
   }
 
+  /// Records [span], a link's built span, as a titled range of the run: a
+  /// node with [title] as its tooltip, and the tooltip under a hover or a
+  /// touch long press, as a browser shows the `title` of a link that has no
+  /// action of its own.
+  void _recordTitledRange(
+    TextSpan span,
+    String title,
+    _InlineBuildAccumulator acc,
+  ) {
+    acc.tables.recordControl(
+      span,
+      kind: InlineControlKind.abbr,
+      key: title,
+      tooltip: title,
+    );
+  }
+
   /// The live link whose children are being built, or `null` outside one.
   ///
   /// It is the one carrier of the link for everything built inside it: the
@@ -4456,12 +4501,19 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
         nextRecognizers: nextRecognizers,
         acc: acc,
       );
-      return TextSpan(
+      final TextSpan blockedSpan = TextSpan(
         style: style,
         children: anchorSpan == null
             ? blockedChildren
             : <InlineSpan>[anchorSpan, ...blockedChildren],
       );
+      final String? title = node.title;
+      if (title != null &&
+          title.isNotEmpty &&
+          _drawnLinkContentOf(blockedChildren) != _DrawnLinkContent.nothing) {
+        _recordTitledRange(blockedSpan, title, acc);
+      }
+      return blockedSpan;
     }
 
     final bool isFragment = destination.startsWith('#');
@@ -4557,17 +4609,29 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     // widget keeps that widget's own link focus; one that draws nothing has
     // no stop; every other live link is one control of the text run, read
     // from the built spans before the paragraph's flank marks exist.
+    final _DrawnLinkContent drawn = _drawnLinkContentOf(linkChildren);
     link.inTextRun =
         !link.insideBlockLinkTarget &&
         onTap != null &&
-        _drawnLinkContentOf(linkChildren) == _DrawnLinkContent.more;
+        drawn == _DrawnLinkContent.more;
+    final String? title = node.title;
+    link.titleInRun =
+        title != null &&
+        title.isNotEmpty &&
+        (link.inTextRun ||
+            (drawn != _DrawnLinkContent.nothing &&
+                (link.insideBlockLinkTarget ||
+                    drawn == _DrawnLinkContent.more)));
     if (link.inTextRun) {
       acc.tables.recordControl(
         linkSpan,
         kind: InlineControlKind.link,
         key: linkKey,
         onActivate: onTap,
+        tooltip: link.titleInRun ? title : null,
       );
+    } else if (link.titleInRun) {
+      _recordTitledRange(linkSpan, title!, acc);
     }
     return linkSpan;
   }
@@ -4769,6 +4833,7 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
     return _InlineLink(
       key: key,
       link: link,
+      theme: widget.theme,
       content: (BuildContext _, FocusNode? Function() _) => (
         child: atom,
         mode: link.focusHeldOutside
@@ -4898,15 +4963,20 @@ final class _MarkdownInlineTextState extends State<MarkdownInlineText> {
       remoteImagesApproved: widget.remoteImagesApproved,
       textStyle: style,
     );
-    return _drawLinkedImage(
+    return _withImageTitle(
+      (Key? key) => _drawLinkedImage(
+        key: key,
+        context: context,
+        node: node,
+        link: link,
+        image: image,
+        theme: widget.theme,
+        delegates: widget.delegates,
+        onRequestLoadRemoteImages: widget.onRequestLoadRemoteImages,
+      ),
+      node,
+      widget.theme,
       key: key,
-      context: context,
-      node: node,
-      link: link,
-      image: image,
-      theme: widget.theme,
-      delegates: widget.delegates,
-      onRequestLoadRemoteImages: widget.onRequestLoadRemoteImages,
     );
   }
 }
@@ -4995,16 +5065,21 @@ Widget buildMarkdownImageWidget({
   final MarkdownImageRequestBuilder? requestBuilder =
       delegates.imageRequestBuilder;
   if (requestBuilder == null) {
-    return _drawImage(
+    return _withImageTitle(
+      (Key? key) => _drawImage(
+        key: key,
+        context: context,
+        node: node,
+        theme: theme,
+        delegates: delegates,
+        destination: destination,
+        isRemote: isRemote,
+        refusal: refusal,
+        onRequestLoadRemoteImages: onRequestLoadRemoteImages,
+      ),
+      node,
+      theme,
       key: key,
-      context: context,
-      node: node,
-      theme: theme,
-      delegates: delegates,
-      destination: destination,
-      isRemote: isRemote,
-      refusal: refusal,
-      onRequestLoadRemoteImages: onRequestLoadRemoteImages,
     );
   }
   final MarkdownImageRequest request = MarkdownImageRequest(
@@ -5014,20 +5089,25 @@ Widget buildMarkdownImageWidget({
     refusal: refusal,
     textStyle: textStyle,
   );
-  return Builder(
+  return _withImageTitle(
+    (Key? key) => Builder(
+      key: key,
+      builder: (BuildContext scopedContext) =>
+          requestBuilder(scopedContext, request) ??
+          _drawImage(
+            context: scopedContext,
+            node: node,
+            theme: theme,
+            delegates: delegates,
+            destination: destination,
+            isRemote: isRemote,
+            refusal: refusal,
+            onRequestLoadRemoteImages: onRequestLoadRemoteImages,
+          ),
+    ),
+    node,
+    theme,
     key: key,
-    builder: (BuildContext scopedContext) =>
-        requestBuilder(scopedContext, request) ??
-        _drawImage(
-          context: scopedContext,
-          node: node,
-          theme: theme,
-          delegates: delegates,
-          destination: destination,
-          isRemote: isRemote,
-          refusal: refusal,
-          onRequestLoadRemoteImages: onRequestLoadRemoteImages,
-        ),
   );
 }
 
@@ -5237,6 +5317,7 @@ Widget _buildLinkedImageWidget({
   return _InlineLink(
     key: key,
     link: link,
+    theme: theme,
     ring: floatSide == null ? null : _LinkFocusRing.float(floatSide, theme),
     content: (BuildContext context, FocusNode? Function() focusNode) {
       final _LinkedImage image = _requestLinkedImage(
@@ -5251,15 +5332,21 @@ Widget _buildLinkedImageWidget({
       final bool besideLink =
           !link.insideBlockLinkTarget && _drawsHeldBackCard(image);
       return (
-        child: _drawLinkedImage(
-          context: context,
-          node: node,
-          link: link,
-          image: image,
-          theme: theme,
-          delegates: delegates,
-          onRequestLoadRemoteImages: onRequestLoadRemoteImages,
-          siblingLink: besideLink ? (link: link, focusNode: focusNode()) : null,
+        child: _withImageTitle(
+          (Key? _) => _drawLinkedImage(
+            context: context,
+            node: node,
+            link: link,
+            image: image,
+            theme: theme,
+            delegates: delegates,
+            onRequestLoadRemoteImages: onRequestLoadRemoteImages,
+            siblingLink: besideLink
+                ? (link: link, focusNode: focusNode())
+                : null,
+          ),
+          node,
+          theme,
         ),
         mode: besideLink
             ? _LinkNodeMode.siblings
@@ -5271,6 +5358,69 @@ Widget _buildLinkedImageWidget({
   );
 }
 
+/// Whether the image [node], drawn outside any link, may draw a focus stop:
+/// a builder of [delegates] draws it, or it waits for approval behind the
+/// held-back card's Load remote images button.
+bool unlinkedImageMayDrawStop(
+  ImageNode node, {
+  required MarkdownBuilderDelegates delegates,
+  required MarkdownUrlPolicy urlPolicy,
+  required bool remoteImagesApproved,
+}) =>
+    _imageBuildersSet(delegates) ||
+    _waitsForApproval(
+      node.destination,
+      delegates: delegates,
+      urlPolicy: urlPolicy,
+      remoteImagesApproved: remoteImagesApproved,
+    );
+
+/// [unlinkedImageMayDrawStop] for the picture [node], read for each source
+/// it may draw in either brightness, with HTML resolved or not.
+bool unlinkedPictureMayDrawStop(
+  PictureInlineNode node, {
+  required MarkdownBuilderDelegates delegates,
+  required MarkdownUrlPolicy urlPolicy,
+  required bool remoteImagesApproved,
+}) {
+  if (_imageBuildersSet(delegates)) {
+    return true;
+  }
+  for (final String source in <String>{
+    selectPictureSource(node, Brightness.light),
+    selectPictureSource(node, Brightness.dark),
+    node.lightSource.isNotEmpty ? node.lightSource : node.darkSource,
+    node.darkSource.isNotEmpty ? node.darkSource : node.lightSource,
+  }) {
+    if (_waitsForApproval(
+      source,
+      delegates: delegates,
+      urlPolicy: urlPolicy,
+      remoteImagesApproved: remoteImagesApproved,
+    )) {
+      return true;
+    }
+  }
+  return false;
+}
+
+bool _imageBuildersSet(MarkdownBuilderDelegates delegates) =>
+    delegates.imageRequestBuilder != null || delegates.imageBuilder != null;
+
+bool _waitsForApproval(
+  String destination, {
+  required MarkdownBuilderDelegates delegates,
+  required MarkdownUrlPolicy urlPolicy,
+  required bool remoteImagesApproved,
+}) =>
+    _resolveImageDestination(
+      destination,
+      delegates: delegates,
+      urlPolicy: urlPolicy,
+      remoteImagesApproved: remoteImagesApproved,
+    ).refusal ==
+    MarkdownImageRefusal.remoteNeedsApproval;
+
 /// The one judgement of an image's destination: [ImageNode.destination]
 /// stripped of control characters and whitespace, whether it is remote, and
 /// why the engine would not draw it (`null` when it would).
@@ -5280,8 +5430,22 @@ _resolveImage(
   required MarkdownBuilderDelegates delegates,
   required MarkdownUrlPolicy urlPolicy,
   required bool remoteImagesApproved,
+}) => _resolveImageDestination(
+  node.destination,
+  delegates: delegates,
+  urlPolicy: urlPolicy,
+  remoteImagesApproved: remoteImagesApproved,
+);
+
+/// [_resolveImage] for an image whose destination is [written].
+({String destination, bool isRemote, MarkdownImageRefusal? refusal})
+_resolveImageDestination(
+  String written, {
+  required MarkdownBuilderDelegates delegates,
+  required MarkdownUrlPolicy urlPolicy,
+  required bool remoteImagesApproved,
 }) {
-  final String destination = stripUrlControlAndWhitespace(node.destination);
+  final String destination = stripUrlControlAndWhitespace(written);
   final MarkdownUrlPolicy imagePolicy = delegates.imageUrlPolicy ?? urlPolicy;
   final bool disallowed =
       destination.isEmpty || !imagePolicy.isAllowed(destination);
@@ -5925,16 +6089,55 @@ String _displayHostOrPath(String url) {
   return url;
 }
 
-/// Opacity of the abbreviation tooltip's fill, drawn in the theme's text
-/// colour so the pill contrasts with the page in either brightness.
-const double _abbrTooltipFillAlpha = 0.9;
+/// Opacity of the title tooltip's fill, drawn in the theme's text colour so
+/// the pill contrasts with the page in either brightness.
+const double _titleTooltipFillAlpha = 0.9;
+
+/// The fill of the tooltip that shows a title (of an abbreviation, a link or
+/// an image) in [theme].
+Color _titleTooltipFill(MarkdownThemeData theme) =>
+    theme.foreground.withValues(alpha: _titleTooltipFillAlpha);
+
+/// The text style of the tooltip that shows a title in [theme].
+TextStyle _titleTooltipTextStyle(MarkdownThemeData theme) => TextStyle(
+  color: theme.effectivePageBackground,
+  fontSize: theme.fontSize * _titleTooltipFontScale,
+  fontFamily: theme.fontFamily,
+);
+
+/// [image] with [node]'s title shown as a browser shows an image's `title`
+/// ([MarkdownTitleTooltip]), keyed [key]; [image] keyed [key] alone when the
+/// image has no title.
+///
+/// The title is the tooltip of a node of its own only for an image named by
+/// its alt: an empty alt makes the image decorative, so it adds no node, and
+/// inside a link with no words the title already names the link.
+Widget _withImageTitle(
+  Widget Function(Key? key) image,
+  ImageNode node,
+  MarkdownThemeData theme, {
+  Key? key,
+}) {
+  final String? title = node.title;
+  if (title == null || title.isEmpty) {
+    return image(key);
+  }
+  return MarkdownTitleTooltip(
+    key: key,
+    title: title,
+    backgroundColor: _titleTooltipFill(theme),
+    textStyle: _titleTooltipTextStyle(theme),
+    includeSemantics: node.alt.isNotEmpty,
+    child: image(null),
+  );
+}
 
 /// The space above a bullet list drawn as an inline block in a footnote,
 /// before the list metrics' scale: GitHub's 16-px top margin on such a list.
 const double _footnoteInlineListTopMargin = 16.0;
 
-/// Size of the abbreviation tooltip's text relative to the body font size.
-const double _abbrTooltipFontScale = 0.75;
+/// Size of the title tooltip's text relative to the body font size.
+const double _titleTooltipFontScale = 0.75;
 
 const int _maxDataImageCacheEntries = 64;
 const int _maxCachedDataImageBytes = 512 * 1024;

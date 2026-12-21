@@ -3024,6 +3024,14 @@ bool _containerHasPotentialChildContainer(MarkdownBlockNode node) {
   return found;
 }
 
+/// Whether the container [node] nests deeply enough that a narrow view may
+/// let a nested part of it scroll sideways, which only its layout decides;
+/// read under [fallbackOptions] as the renderer reads it.
+bool containerNestsDeeply(
+  MarkdownBlockNode node, {
+  MarkdownOptions? fallbackOptions,
+}) => _checkDeepNesting(node, fallbackOptions: fallbackOptions);
+
 final Expando<({MarkdownOptions? options, bool deep})> _deepNestingExpando =
     Expando<({MarkdownOptions? options, bool deep})>();
 

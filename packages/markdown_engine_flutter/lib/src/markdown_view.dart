@@ -27,6 +27,7 @@ import 'float_flow.dart' show rowMayReceiveFloats;
 import 'omission_notice.dart';
 import 'render_options.dart';
 import 'row_repaint.dart';
+import 'scroll_focus_reveal.dart';
 import 'sliver_markdown_document.dart';
 import 'streaming_canvas.dart';
 import 'theme.dart';
@@ -358,6 +359,11 @@ final class _MarkdownViewState extends State<MarkdownView>
   bool? _cachedHasSelectableRegionEnv;
   bool? _cachedHasStreamingController;
   bool? _cachedFollowStreamEnd;
+
+  /// Tab and Shift+Tab across the rows the scrolling shell has not built.
+  late final ScrollFocusReveal _focusReveal = ScrollFocusReveal(
+    () => _effectiveScrollController,
+  );
 
   ScrollController get _effectiveScrollController {
     final ScrollController? external = widget.scrollController;
@@ -1461,6 +1467,7 @@ final class _MarkdownViewState extends State<MarkdownView>
     _selectionDelegate = null;
     _ownedScrollController?.dispose();
     _ownedScrollController = null;
+    _focusReveal.dispose();
     _cachedRootContent = null;
     super.dispose();
   }
@@ -1783,12 +1790,17 @@ final class _MarkdownViewState extends State<MarkdownView>
         ),
       ],
     );
+    final Widget stops = Focus(
+      focusNode: _focusReveal.node,
+      includeSemantics: false,
+      child: ScrollFocusRevealScope(reveal: _focusReveal, child: scrollView),
+    );
     if (!widget.renderOptions.followStreamEnd) {
-      return scrollView;
+      return stops;
     }
     return NotificationListener<ScrollMetricsNotification>(
       onNotification: _handleScrollMetricsNotification,
-      child: scrollView,
+      child: stops,
     );
   }
 
@@ -1898,7 +1910,7 @@ final class _MarkdownViewState extends State<MarkdownView>
       ),
     );
 
-    final Widget built;
+    Widget built;
     if (!widget.selectable) {
       built = scopedContent;
     } else {
@@ -1922,6 +1934,9 @@ final class _MarkdownViewState extends State<MarkdownView>
       } else {
         built = scopedContent;
       }
+    }
+    if (widget.scrollable) {
+      built = Actions(actions: _focusReveal.actions, child: built);
     }
 
     _cachedRootContent = built;

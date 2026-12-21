@@ -59,6 +59,7 @@ import 'package:flutter/widgets.dart'
     show
         BoxConstraints,
         BuildContext,
+        Builder,
         Center,
         Color,
         ConstrainedBox,
@@ -82,6 +83,7 @@ import 'package:flutter/widgets.dart'
         OverlayPortal,
         OverlayPortalController,
         Padding,
+        Positioned,
         Rect,
         ScrollPosition,
         Scrollable,
@@ -90,6 +92,8 @@ import 'package:flutter/widgets.dart'
         SingleChildRenderObjectWidget,
         Size,
         SizedBox,
+        Stack,
+        StackFit,
         State,
         StatefulWidget,
         TargetPlatform,
@@ -154,12 +158,12 @@ void debugResetInlineSemanticsAttributeCopyCount() {
   debugInlineSemanticsAttributeCopyCount = 0;
 }
 
-/// Number of abbreviation tooltip hover regions mounted in assert-enabled
+/// Number of title tooltip hover regions mounted in assert-enabled
 /// builds since the last [debugResetInlineTooltipCounts] call.
 @visibleForTesting
 int debugInlineTooltipRegionCount = 0;
 
-/// Number of abbreviation tooltip long-press recognizers created in
+/// Number of title tooltip long-press recognizers created in
 /// assert-enabled builds since the last [debugResetInlineTooltipCounts] call.
 @visibleForTesting
 int debugInlineTooltipLongPressCount = 0;
@@ -184,7 +188,8 @@ enum InlineControlKind {
   /// Live text link spanning run content.
   link,
 
-  /// Inline abbreviation (`<abbr title="...">`).
+  /// A titled range with no action of its own: an inline abbreviation
+  /// (`<abbr title="...">`), or a link with a title and no action.
   abbr,
 
   /// Inline HTML anchor target (`<a id>`, `<a name>`, `<a id href>`).
@@ -229,7 +234,8 @@ final class InlineRunControl {
   /// Explicit spoken label announced by screen readers when present.
   final String? semanticsLabel;
 
-  /// Optional tooltip text for [InlineControlKind.abbr] controls.
+  /// The title an [InlineControlKind.abbr] or [InlineControlKind.link]
+  /// control shows as its tooltip, as a browser shows an element's `title`.
   final String? tooltip;
 
   /// Converted anchor slugs registered with [MarkdownController] for this
@@ -363,13 +369,14 @@ final class InlineRunTables {
     return false;
   }
 
-  /// Whether [controls] holds a non-empty [InlineControlKind.abbr] entry with
-  /// a tooltip below [maxControlsPerParagraph], which is when
-  /// [InlineControlScope] mounts its tooltip gestures.
-  bool get hasAbbrControl {
+  /// Whether [controls] holds a non-empty entry that shows a tooltip (a
+  /// titled [InlineControlKind.abbr] or [InlineControlKind.link] control)
+  /// below [maxControlsPerParagraph], which is when [InlineControlScope]
+  /// mounts its tooltip gestures.
+  bool get hasTooltipControl {
     final int limit = math.min(controls.length, maxControlsPerParagraph);
     for (int i = 0; i < limit; i++) {
-      if (_isTooltipAbbr(controls[i])) {
+      if (_showsTooltip(controls[i])) {
         return true;
       }
     }
@@ -942,6 +949,7 @@ final class InlineRunTablesBuilder {
             end: end,
             kind: InlineControlKind.link,
             onActivate: control.onActivate,
+            tooltip: control.tooltip,
           ),
         );
       }
@@ -975,9 +983,12 @@ final class InlineRunTablesBuilder {
   }
 }
 
-bool _isTooltipAbbr(InlineRunControl control) {
+/// Whether [control] shows its title as a tooltip: a non-empty titled
+/// abbreviation or link.
+bool _showsTooltip(InlineRunControl control) {
   final String? tooltip = control.tooltip;
-  return control.kind == InlineControlKind.abbr &&
+  return (control.kind == InlineControlKind.abbr ||
+          control.kind == InlineControlKind.link) &&
       control.end > control.start &&
       tooltip != null &&
       tooltip.isNotEmpty;
@@ -985,7 +996,7 @@ bool _isTooltipAbbr(InlineRunControl control) {
 
 /// Package-internal view of a paragraph render object that maps a point to
 /// the glyph drawn there, read by [InlineControlScope] to find the
-/// abbreviation under a hover or a long press.
+/// titled range under a hover or a long press.
 abstract interface class InlineRunHitSource {
   /// Returns the UTF-16 layout offset of the glyph drawn at [localPosition],
   /// mapping the point through any vertically shifted run first, or `null`
@@ -1330,11 +1341,11 @@ final class _RenderLinkFocusSemantics extends RenderProxyBox
 /// notifications for focus-ring painting, line-accurate `showOnScreen(rect:)`
 /// reveal on focus gain, anchor registration / [MarkdownAnchorRectSource]
 /// queries for [MarkdownController], and, only when
-/// [InlineRunTables.hasAbbrControl] holds and an [Overlay] is present, the
-/// abbreviation tooltip: a hover region and one touch and stylus long-press
-/// recognizer that map the pointer to the innermost abbreviation under it and
-/// show its title in an [OverlayPortal] under the range, styled from
-/// [TooltipTheme].
+/// [InlineRunTables.hasTooltipControl] holds and an [Overlay] is present, the
+/// title tooltip: a hover region and one touch and stylus long-press
+/// recognizer that map the pointer to the innermost titled abbreviation or
+/// link under it and show its title in an [OverlayPortal] under the range,
+/// styled from [TooltipTheme].
 final class InlineControlScope extends StatefulWidget {
   /// Creates an [InlineControlScope].
   const InlineControlScope({
@@ -1359,11 +1370,11 @@ final class InlineControlScope extends StatefulWidget {
   /// Whether the active document resolves HTML attributes and prefixes.
   final bool resolveHtml;
 
-  /// Fill of the abbreviation tooltip when [TooltipTheme] sets no
+  /// Fill of the title tooltip when [TooltipTheme] sets no
   /// decoration.
   final Color tooltipBackgroundColor;
 
-  /// Text style of the abbreviation tooltip, which [TooltipTheme]'s text
+  /// Text style of the title tooltip, which [TooltipTheme]'s text
   /// style is merged onto.
   final TextStyle tooltipTextStyle;
 
@@ -1711,10 +1722,10 @@ final class _InlineControlScopeState extends State<InlineControlScope>
     _focusEntries[controlId]?.requestFocus();
   }
 
-  /// Returns the innermost abbreviation control with a tooltip whose range
-  /// holds the glyph drawn at [globalPosition], or `null` when the point is
-  /// on no glyph or on a glyph outside every abbreviation.
-  InlineRunControl? _abbrAtGlobalPosition(Offset globalPosition) {
+  /// Returns the innermost control with a tooltip (a titled abbreviation or
+  /// link) whose range holds the glyph drawn at [globalPosition], or `null`
+  /// when the point is on no glyph or on a glyph outside every such range.
+  InlineRunControl? _titleAtGlobalPosition(Offset globalPosition) {
     final RenderBox? paragraph = _findParagraph();
     if (paragraph == null ||
         !paragraph.attached ||
@@ -1734,7 +1745,7 @@ final class _InlineControlScopeState extends State<InlineControlScope>
       InlineRunControl? innermost;
       for (int i = 0; i < limit; i++) {
         final InlineRunControl control = controls[i];
-        if (!_isTooltipAbbr(control) ||
+        if (!_showsTooltip(control) ||
             offset < control.start ||
             offset >= control.end) {
           continue;
@@ -1775,12 +1786,12 @@ final class _InlineControlScopeState extends State<InlineControlScope>
   Widget build(BuildContext context) {
     _reparentFocusNodes();
     final Widget paragraph = widget.builder(context, _focusedControlId, this);
-    if (!widget.tables.hasAbbrControl || Overlay.maybeOf(context) == null) {
+    if (!widget.tables.hasTooltipControl || Overlay.maybeOf(context) == null) {
       return paragraph;
     }
-    return _AbbrTooltipLayer(
+    return _TitleTooltipLayer(
       controls: widget.tables.controls,
-      abbrAt: _abbrAtGlobalPosition,
+      titleAt: _titleAtGlobalPosition,
       drawnRangeOf: _drawnRangeOf,
       backgroundColor: widget.tooltipBackgroundColor,
       textStyle: widget.tooltipTextStyle,
@@ -1789,58 +1800,66 @@ final class _InlineControlScopeState extends State<InlineControlScope>
   }
 }
 
-/// Gap between an abbreviation's drawn range and its tooltip when
+/// Gap between a titled range's drawn bounds and its tooltip when
 /// [TooltipThemeData.verticalOffset] is unset.
-const double _abbrTooltipGap = 4.0;
+const double _titleTooltipGap = 4.0;
 
-/// The pointer kinds the abbreviation long press is offered: those that
+/// The pointer kinds the title long press is offered: those that
 /// cannot hover. A mouse or trackpad shows the title on hover, so its press,
 /// however long, stays a click on an enclosing link or the start of a
 /// selection.
-const Set<PointerDeviceKind> _abbrLongPressDevices = <PointerDeviceKind>{
+const Set<PointerDeviceKind> _titleLongPressDevices = <PointerDeviceKind>{
   PointerDeviceKind.touch,
   PointerDeviceKind.stylus,
   PointerDeviceKind.invertedStylus,
   PointerDeviceKind.unknown,
 };
 
-/// The hover region, long-press recognizer and [OverlayPortal] that show an
-/// abbreviation's title, mounted by [InlineControlScope] only around a
-/// paragraph holding an abbreviation.
+/// The hover region, long-press recognizer and [OverlayPortal] that show the
+/// title of the titled range under the pointer, mounted by
+/// [InlineControlScope] only around a paragraph holding a titled abbreviation
+/// or link, and by [MarkdownTitleTooltip] around a titled image.
 ///
 /// The region's cursor defers, so text and link cursors pass through, and the
 /// long-press recognizer is offered only touch and stylus pointers that go
-/// down on an abbreviation, so a short tap or any mouse press still reaches
+/// down on a titled range, so a short tap or any mouse press still reaches
 /// an enclosing link and a long press elsewhere still reaches text
 /// selection.
 ///
 /// The tooltip is placed during layout, after the paragraph has laid out, so
 /// an edit or a reflow while it shows moves it with its range.
-final class _AbbrTooltipLayer extends StatefulWidget {
-  const _AbbrTooltipLayer({
+final class _TitleTooltipLayer extends StatefulWidget {
+  const _TitleTooltipLayer({
     required this.controls,
-    required this.abbrAt,
+    required this.titleAt,
     required this.drawnRangeOf,
     required this.backgroundColor,
     required this.textStyle,
+    this.portalBesideChild = false,
     required this.child,
   });
 
   final List<InlineRunControl> controls;
-  final InlineRunControl? Function(Offset globalPosition) abbrAt;
+  final InlineRunControl? Function(Offset globalPosition) titleAt;
   final ({RenderBox box, Rect rect})? Function(InlineRunControl control)
   drawnRangeOf;
   final Color backgroundColor;
   final TextStyle textStyle;
+
+  /// Whether the [OverlayPortal] stands beside [child], over its box and
+  /// outside the semantics tree, rather than around it: the portal tags the
+  /// semantics of the child it wraps, which would give a widget that has no
+  /// node of its own (a decorative image) one inside its paragraph's node.
+  final bool portalBesideChild;
   final Widget child;
 
   @override
-  State<_AbbrTooltipLayer> createState() => _AbbrTooltipLayerState();
+  State<_TitleTooltipLayer> createState() => _TitleTooltipLayerState();
 }
 
-final class _AbbrTooltipLayerState extends State<_AbbrTooltipLayer> {
+final class _TitleTooltipLayerState extends State<_TitleTooltipLayer> {
   final OverlayPortalController _portal = OverlayPortalController(
-    debugLabel: 'abbreviation tooltip',
+    debugLabel: 'title tooltip',
   );
   late final LongPressGestureRecognizer _longPress;
   InlineRunControl? _shown;
@@ -1857,12 +1876,12 @@ final class _AbbrTooltipLayerState extends State<_AbbrTooltipLayer> {
     }());
     _longPress = LongPressGestureRecognizer(
       debugOwner: this,
-      supportedDevices: _abbrLongPressDevices,
+      supportedDevices: _titleLongPressDevices,
     )..onLongPressStart = _handleLongPressStart;
   }
 
   @override
-  void didUpdateWidget(covariant _AbbrTooltipLayer oldWidget) {
+  void didUpdateWidget(covariant _TitleTooltipLayer oldWidget) {
     super.didUpdateWidget(oldWidget);
     final InlineRunControl? shown = _shown;
     if (shown == null || identical(oldWidget.controls, widget.controls)) {
@@ -1875,7 +1894,7 @@ final class _AbbrTooltipLayerState extends State<_AbbrTooltipLayer> {
         break;
       }
     }
-    if (current != null && _isTooltipAbbr(current)) {
+    if (current != null && _showsTooltip(current)) {
       _shown = current;
       return;
     }
@@ -1945,7 +1964,7 @@ final class _AbbrTooltipLayerState extends State<_AbbrTooltipLayer> {
   }
 
   void _showAt(Offset globalPosition) {
-    final InlineRunControl? control = widget.abbrAt(globalPosition);
+    final InlineRunControl? control = widget.titleAt(globalPosition);
     if (control == null) {
       _hide();
     } else {
@@ -1960,13 +1979,13 @@ final class _AbbrTooltipLayerState extends State<_AbbrTooltipLayer> {
   void _handleExit(PointerExitEvent event) => _hide();
 
   void _handlePointerDown(PointerDownEvent event) {
-    if (widget.abbrAt(event.position) != null) {
+    if (widget.titleAt(event.position) != null) {
       _longPress.addPointer(event);
     }
   }
 
   void _handleLongPressStart(LongPressStartDetails details) {
-    final InlineRunControl? control = widget.abbrAt(details.globalPosition);
+    final InlineRunControl? control = widget.titleAt(details.globalPosition);
     if (control == null) {
       return;
     }
@@ -2021,10 +2040,10 @@ final class _AbbrTooltipLayerState extends State<_AbbrTooltipLayer> {
     return IgnorePointer(
       child: ExcludeSemantics(
         child: CustomSingleChildLayout(
-          delegate: _AbbrTooltipPositionDelegate(
+          delegate: _TitleTooltipPositionDelegate(
             target: target,
             verticalOffset:
-                theme.verticalOffset ?? target.height / 2.0 + _abbrTooltipGap,
+                theme.verticalOffset ?? target.height / 2.0 + _titleTooltipGap,
             preferBelow: theme.preferBelow ?? true,
           ),
           child: Padding(
@@ -2055,26 +2074,155 @@ final class _AbbrTooltipLayerState extends State<_AbbrTooltipLayer> {
 
   @override
   Widget build(BuildContext context) {
+    Widget region(Widget child) => MouseRegion(
+      onEnter: _handleEnter,
+      onHover: _handleHover,
+      onExit: _handleExit,
+      child: Listener(
+        behavior: HitTestBehavior.deferToChild,
+        onPointerDown: _handlePointerDown,
+        child: child,
+      ),
+    );
+    if (widget.portalBesideChild) {
+      return region(
+        Stack(
+          fit: StackFit.passthrough,
+          children: <Widget>[
+            widget.child,
+            Positioned.fill(
+              child: ExcludeSemantics(
+                child: OverlayPortal.overlayChildLayoutBuilder(
+                  controller: _portal,
+                  overlayChildBuilder: _buildTooltip,
+                  child: const SizedBox.expand(),
+                ),
+              ),
+            ),
+          ],
+        ),
+      );
+    }
     return OverlayPortal.overlayChildLayoutBuilder(
       controller: _portal,
       overlayChildBuilder: _buildTooltip,
-      child: _OverlayPortalContent(
-        child: MouseRegion(
-          onEnter: _handleEnter,
-          onHover: _handleHover,
-          onExit: _handleExit,
-          child: Listener(
-            behavior: HitTestBehavior.deferToChild,
-            onPointerDown: _handlePointerDown,
-            child: widget.child,
-          ),
-        ),
-      ),
+      child: _OverlayPortalContent(child: region(widget.child)),
     );
   }
 }
 
-/// The child of the abbreviation layer's [OverlayPortal]: a proxy that names
+/// The title of a drawn widget (an image, or a link around one inline
+/// widget), shown as a browser shows an element's `title`: with
+/// [includeSemantics], the node around [child]'s nodes carries [title] as its
+/// tooltip, and, when an [Overlay] is present, a hover over [child] or a
+/// touch long press on it shows [title] under it in the tooltip a titled
+/// abbreviation or link shows.
+final class MarkdownTitleTooltip extends StatefulWidget {
+  /// Creates a [MarkdownTitleTooltip] showing [title] for [child].
+  const MarkdownTitleTooltip({
+    super.key,
+    required this.title,
+    required this.backgroundColor,
+    required this.textStyle,
+    this.includeSemantics = true,
+    required this.child,
+  });
+
+  /// The title shown, not empty.
+  final String title;
+
+  /// Whether a node around [child]'s nodes carries [title]; `false` where
+  /// the node [child] sits in carries it already, such as a link's, or where
+  /// [child] is decorative.
+  final bool includeSemantics;
+
+  /// Fill of the tooltip when [TooltipTheme] sets no decoration.
+  final Color backgroundColor;
+
+  /// Text style of the tooltip, which [TooltipTheme]'s text style is merged
+  /// onto.
+  final TextStyle textStyle;
+
+  /// The drawn image.
+  final Widget child;
+
+  @override
+  State<MarkdownTitleTooltip> createState() => _MarkdownTitleTooltipState();
+}
+
+final class _MarkdownTitleTooltipState extends State<MarkdownTitleTooltip> {
+  /// The one titled range: the whole of [MarkdownTitleTooltip.child].
+  late List<InlineRunControl> _controls = _controlsFor(widget.title);
+  BuildContext? _childContext;
+
+  static List<InlineRunControl> _controlsFor(String title) =>
+      <InlineRunControl>[
+        InlineRunControl(
+          id: '${InlineControlKind.abbr.name}:$title:0',
+          start: 0,
+          end: 1,
+          kind: InlineControlKind.abbr,
+          tooltip: title,
+        ),
+      ];
+
+  @override
+  void didUpdateWidget(covariant MarkdownTitleTooltip oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.title != widget.title) {
+      _controls = _controlsFor(widget.title);
+    }
+  }
+
+  RenderBox? get _childBox {
+    final BuildContext? context = _childContext;
+    final RenderObject? box = context != null && context.mounted
+        ? context.findRenderObject()
+        : null;
+    return box is RenderBox && box.attached && box.hasSize ? box : null;
+  }
+
+  InlineRunControl? _titleAt(Offset globalPosition) {
+    final RenderBox? box = _childBox;
+    if (box == null) {
+      return null;
+    }
+    return (Offset.zero & box.size).contains(box.globalToLocal(globalPosition))
+        ? _controls.first
+        : null;
+  }
+
+  ({RenderBox box, Rect rect})? _drawnRangeOf(InlineRunControl _) {
+    final RenderBox? box = _childBox;
+    return box == null ? null : (box: box, rect: Offset.zero & box.size);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final Widget child = Builder(
+      builder: (BuildContext childContext) {
+        _childContext = childContext;
+        return widget.child;
+      },
+    );
+    final Widget shown = Overlay.maybeOf(context) == null
+        ? child
+        : _TitleTooltipLayer(
+            controls: _controls,
+            titleAt: _titleAt,
+            drawnRangeOf: _drawnRangeOf,
+            backgroundColor: widget.backgroundColor,
+            textStyle: widget.textStyle,
+            portalBesideChild: true,
+            child: child,
+          );
+    return widget.includeSemantics
+        ? Semantics(container: true, tooltip: widget.title, child: shown)
+        : shown;
+  }
+}
+
+/// The child of the title layer's [OverlayPortal]: a proxy that names
 /// the portal's own render object, a layout surrogate that lays its child
 /// out as a proxy does, transparent to floats ([MarkdownOverlayPortalContent]),
 /// so a paragraph under the layer receives the floats of its container.
@@ -2089,10 +2237,10 @@ final class _OverlayPortalContent extends SingleChildRenderObjectWidget {
 final class _RenderOverlayPortalContent extends RenderProxyBox
     implements MarkdownFlowTransparent, MarkdownOverlayPortalContent {}
 
-/// Places the abbreviation tooltip under its range, or above it when it does
+/// Places the title tooltip under its range, or above it when it does
 /// not fit below, centred on the range and kept inside the overlay.
-final class _AbbrTooltipPositionDelegate extends SingleChildLayoutDelegate {
-  const _AbbrTooltipPositionDelegate({
+final class _TitleTooltipPositionDelegate extends SingleChildLayoutDelegate {
+  const _TitleTooltipPositionDelegate({
     required this.target,
     required this.verticalOffset,
     required this.preferBelow,
@@ -2116,7 +2264,7 @@ final class _AbbrTooltipPositionDelegate extends SingleChildLayoutDelegate {
   );
 
   @override
-  bool shouldRelayout(_AbbrTooltipPositionDelegate oldDelegate) =>
+  bool shouldRelayout(_TitleTooltipPositionDelegate oldDelegate) =>
       target != oldDelegate.target ||
       verticalOffset != oldDelegate.verticalOffset ||
       preferBelow != oldDelegate.preferBelow;
@@ -2405,13 +2553,17 @@ void _applyRecognizerToConfiguration(
   }
 }
 
-/// Writes [control]'s link node flags: a link with its activation, and the
-/// focus flags of a focusable control.
+/// Writes [control]'s link node flags: a link with its activation, the
+/// focus flags of a focusable control, and its title as the node's tooltip.
 void _applyLinkToConfiguration(
   SemanticsConfiguration configuration,
   InlineRunControl control,
   InlineControlFocusState? focusState,
 ) {
+  final String? tooltip = control.tooltip;
+  if (tooltip != null && tooltip.isNotEmpty) {
+    configuration.tooltip = tooltip;
+  }
   MarkdownLinkFocus.applyLinkSemantics(
     configuration,
     onTap: control.onActivate,

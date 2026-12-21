@@ -902,7 +902,7 @@ void main() {
               in tester.widgetList<InlineControlScope>(
                 find.byType(InlineControlScope),
               )) {
-            expect(scope.tables.hasAbbrControl, isFalse, reason: source);
+            expect(scope.tables.hasTooltipControl, isFalse, reason: source);
           }
           expect(controller.scrollController!.offset, 0.0, reason: source);
 

@@ -4147,7 +4147,7 @@ void main() {
         }
 
         final Finder layer = find.byWidgetPredicate(
-          (Widget w) => w.runtimeType.toString() == '_AbbrTooltipLayer',
+          (Widget w) => w.runtimeType.toString() == '_TitleTooltipLayer',
         );
 
         // The abbreviation keeps its title and moves along the line: the

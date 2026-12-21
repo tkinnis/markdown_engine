@@ -12,6 +12,7 @@
 // Each test names the mutation that fails it.
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math' as math;
 import 'dart:typed_data' show ByteData, Uint8List;
 import 'dart:ui' as ui;
 
@@ -1250,6 +1251,131 @@ void main() {
         );
         final Rect toggled = _glyphs(tester, 'Summary');
         expect(toggled.left, greaterThanOrEqualTo(float.right + 20 - 0.5));
+        expect(_flowCensus(tester), isEmpty);
+      },
+    );
+  });
+
+  group('a container nested deep enough to scroll at its own level', () {
+    /// The boxes around nested containers that scroll them at their own
+    /// level when the column is narrower than they need.
+    List<RenderHorizontalOverflowBox> nestedBoxes(WidgetTester tester) =>
+        (Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+            .whereType<RenderHorizontalOverflowBox>()
+            .where((RenderHorizontalOverflowBox box) => !box.shrinksToFit)
+            .toList();
+
+    /// Pumps [blocks] after a paragraph, with and without a left float
+    /// before it, and checks that the first line of [text] starts beside
+    /// the float where the float reaches it, as GitHub lays it out.
+    Future<void> besideTheFloat(
+      WidgetTester tester,
+      _Host host,
+      String blocks,
+      String text,
+    ) async {
+      await _pump(tester, 'Text.\n\n$blocks', host: host);
+      final double plainX = _glyphs(tester, text).left;
+      await _pump(
+        tester,
+        '${_img('left', 100, 200)} Text.\n\n$blocks',
+        host: host,
+      );
+      final Rect float = _float(tester);
+      final Rect glyphs = _glyphs(tester, text);
+      expect(glyphs.top, lessThan(float.bottom));
+      expect(glyphs.left, closeTo(math.max(plainX, float.right + 20), 1));
+      expect(_flowCensus(tester), isEmpty);
+    }
+
+    // Mutation: lay a nested container's box out under plain constraints
+    // (its content, built to receive floats, receives none, and the debug
+    // assertion names the box).
+    for (int depth = 1; depth <= 8; depth++) {
+      _bothHosts(
+        'a quote $depth deep after a float lays its line beside the float',
+        (WidgetTester tester, _Host host) async {
+          await besideTheFloat(tester, host, '${'> ' * depth}deep\n', 'deep');
+          expect(nestedBoxes(tester), depth >= 3 ? isNotEmpty : isEmpty);
+        },
+      );
+    }
+
+    // Mutation: as above.
+    _bothHosts(
+      'a list four deep after a float lays its line beside the float',
+      (WidgetTester tester, _Host host) async {
+        await besideTheFloat(
+          tester,
+          host,
+          '- a\n  - b\n    - c\n      - deep\n',
+          'deep',
+        );
+        expect(nestedBoxes(tester), isNotEmpty);
+      },
+    );
+
+    // Mutation: report no placed floats from a nested container's box (the
+    // paragraph after the quote starts at the content edge, under the
+    // float).
+    _bothHosts(
+      'a float inside a quote three deep reaches the paragraph after it, and '
+      'the box\'s dry layout matches its layout',
+      (WidgetTester tester, _Host host) async {
+        await _pump(
+          tester,
+          '> > > ${_img('left', 100, 200)} deep\n\nAfter.\n',
+          host: host,
+        );
+        final Rect float = _float(tester);
+        final Rect after = _glyphs(tester, 'After');
+        expect(after.top, lessThan(float.bottom));
+        expect(after.left, closeTo(float.right + 20, 1));
+        expect(
+          _documentExtent(tester, host),
+          greaterThanOrEqualTo(float.bottom - 0.5),
+        );
+        expect(_flowCensus(tester), isEmpty);
+        final RenderHorizontalOverflowBox box = nestedBoxes(tester).first;
+        final MarkdownFlowBox flow = box as MarkdownFlowBox;
+        expect(flow.placedFloats.isEmpty, isFalse);
+        expect(box.getDryLayout(box.constraints), box.size);
+        expect(flow.getDryPlacedFloats(box.constraints), flow.placedFloats);
+      },
+    );
+
+    // Mutation: hand the floats on through a nested container's box while
+    // it scrolls (its first line is laid out beside the float before it,
+    // which stays put while the content scrolls).
+    _bothHosts(
+      'a quote eight deep in a column narrower than it needs scrolls at its '
+      'own level below the float before it and contains its own float',
+      (WidgetTester tester, _Host host) async {
+        await _pump(
+          tester,
+          '${_img('left', 100, 200)} Text.\n\n'
+          '${'> ' * 8}deep ${_img('left', 40, 300)} x\n\nAfter.\n',
+          host: host,
+          width: 220,
+        );
+        final List<Rect> floats = _floats(tester)
+          ..sort((Rect a, Rect b) => a.top.compareTo(b.top));
+        expect(floats, hasLength(2));
+        final RenderHorizontalOverflowBox box = nestedBoxes(tester)
+            .firstWhere((RenderHorizontalOverflowBox b) => b.isOverflowing);
+        final MarkdownFlowBox flow = box as MarkdownFlowBox;
+        expect(
+          _glyphs(tester, 'deep').top,
+          greaterThanOrEqualTo(floats.first.bottom - 0.5),
+        );
+        final Rect boxRect = _rectOf(tester, box);
+        expect(boxRect.bottom, greaterThanOrEqualTo(floats.last.bottom - 0.5));
+        expect(flow.placedFloats.isEmpty, isTrue);
+        expect(
+          _glyphs(tester, 'After').top,
+          greaterThanOrEqualTo(boxRect.bottom - 0.5),
+        );
+        expect(box.getDryLayout(box.constraints), box.size);
         expect(_flowCensus(tester), isEmpty);
       },
     );

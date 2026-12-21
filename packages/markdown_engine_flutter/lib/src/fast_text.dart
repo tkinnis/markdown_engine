@@ -72,13 +72,19 @@ import 'find_highlight.dart';
 import 'float_flow.dart'
     show
         DryPlacedFloats,
+        FloatBand,
         FloatExclusion,
         FloatExclusions,
+        FlowChildLayout,
         MarkdownFlowBox,
         MarkdownFlowConstraints,
         debugFlowBreakAbove,
         debugReceivesNoCrossingFloats,
         decorationExclusionsOf,
+        flowChildOf,
+        hitTestRowFloats,
+        layoutFlowChild,
+        nextBandFor,
         paintOutsideFloats;
 import 'forwarding_canvas.dart' show ForwardingCanvas;
 import 'inline_controls.dart'
@@ -11784,14 +11790,26 @@ final class MarkdownHorizontalOverflowBox
 
   @override
   RenderBox createRenderObject(BuildContext context) {
+    final TextDirection direction =
+        textDirection ?? Directionality.maybeOf(context) ?? TextDirection.ltr;
+    final _OverflowWidthPolicy policy = _policy;
+    if (policy is _ThresholdOverflowPolicy) {
+      return _RenderNestedContainerOverflowBox(
+        padding: padding,
+        textDirection: direction,
+        theme: theme,
+        showScrollbar: showScrollbar,
+        focusBorderRadius: focusBorderRadius,
+        policy: policy,
+      );
+    }
     return RenderHorizontalOverflowBox._withPolicy(
       padding: padding,
-      textDirection:
-          textDirection ?? Directionality.maybeOf(context) ?? TextDirection.ltr,
+      textDirection: direction,
       theme: theme,
       showScrollbar: showScrollbar,
       focusBorderRadius: focusBorderRadius,
-      policy: _policy,
+      policy: policy,
     );
   }
 
@@ -11815,7 +11833,16 @@ final class MarkdownHorizontalOverflowBox
 /// takes the available width while it meets [triggerWidth], and
 /// [expandedChildWidth] below it, so a deep container scrolls at its own level
 /// (see [resolveNestedContainerOverflowWidth]).
-MarkdownHorizontalOverflowBox nestedContainerOverflowBox({
+///
+/// To a flow of floats the box is a container: while [child] fits, it hands
+/// the floats it receives on to [child] and the floats [child] places on to
+/// the blocks after it; while [child] scrolls, it lies below the floats that
+/// reach it and contains the floats [child] places.
+///
+/// [key] keys the box. The box sits inside a widget of its own, so the
+/// element of a nested container's box is never reused for a box of another
+/// kind, whose render object does not carry floats.
+Widget nestedContainerOverflowBox({
   Key? key,
   TextDirection? textDirection,
   required MarkdownThemeData theme,
@@ -11824,17 +11851,31 @@ MarkdownHorizontalOverflowBox nestedContainerOverflowBox({
   required double expandedChildWidth,
   required Widget child,
 }) {
-  return MarkdownHorizontalOverflowBox._withPolicy(
-    key: key,
-    textDirection: textDirection,
-    theme: theme,
-    showScrollbar: showScrollbar,
-    policy: _ThresholdOverflowPolicy(
-      triggerWidth: triggerWidth,
-      expandedChildWidth: expandedChildWidth,
+  return _NestedContainerOverflow(
+    child: MarkdownHorizontalOverflowBox._withPolicy(
+      key: key,
+      textDirection: textDirection,
+      theme: theme,
+      showScrollbar: showScrollbar,
+      policy: _ThresholdOverflowPolicy(
+        triggerWidth: triggerWidth,
+        expandedChildWidth: expandedChildWidth,
+      ),
+      child: child,
     ),
-    child: child,
   );
+}
+
+/// The slot of a nested container's [MarkdownHorizontalOverflowBox]: a widget
+/// of its own type, so the box's element, and with it its render object that
+/// carries floats, is reused only for another nested container's box.
+final class _NestedContainerOverflow extends StatelessWidget {
+  const _NestedContainerOverflow({required this.child});
+
+  final MarkdownHorizontalOverflowBox child;
+
+  @override
+  Widget build(BuildContext context) => child;
 }
 
 /// Builds a [MarkdownHorizontalOverflowBox] with the shrink-to-fit child-width
@@ -12381,6 +12422,12 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
     if (_policy == value) {
       return;
     }
+    assert(
+      (value is _ThresholdOverflowPolicy) ==
+          (this is _RenderNestedContainerOverflowBox),
+      'A horizontal overflow box keeps the kind of its policy: only a nested '
+      'container\'s box carries floats.',
+    );
     _policy = value;
     markNeedsLayout();
   }
@@ -12454,10 +12501,8 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
     _scrollOffset = next;
     final RenderBox? c = child;
     if (c != null) {
-      (c.parentData! as BoxParentData).offset = Offset(
-        _childOffsetX(c.size.width),
-        _padTop,
-      );
+      final BoxParentData data = c.parentData! as BoxParentData;
+      data.offset = Offset(_childOffsetX(c.size.width), data.offset.dy);
     }
     _markNeedsScrollPaint();
     markNeedsSemanticsUpdate();
@@ -13120,5 +13165,252 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
         );
       }
     }
+  }
+}
+
+/// How a nested container's box lays its child out in a flow of floats: its
+/// size, where its child goes, the floats it hands on, how far its child
+/// scrolls, and whether its child scrolls and contains floats of its own.
+typedef _NestedFlowLayout = ({
+  Size size,
+  Offset childOffset,
+  FloatExclusions placed,
+  double maxScroll,
+  bool scrolls,
+  bool containsFloats,
+});
+
+/// The render box of a nested container's [MarkdownHorizontalOverflowBox]
+/// ([nestedContainerOverflowBox]), which carries floats as the container it
+/// holds does.
+///
+/// Under [MarkdownFlowConstraints] of a bounded width:
+///
+/// * while its child fits the width, the box lays the child out beside the
+///   floats it receives, moved by its padding ([layoutFlowChild]), and hands
+///   the floats the child places on ([placedFloats]), so the lines of a
+///   container nested deep lie beside a float as those of one nested less
+///   deep do;
+/// * while its child is wider than the width and scrolls, the box is a
+///   scroll container, which establishes a block formatting context (CSS 2.1
+///   §9.4.1): the child is laid out under constraints that carry no floats,
+///   so a float inside places itself and scrolls with the child; the box
+///   grows to contain those floats and hands none on; and the child starts
+///   below the floats that cross the box, since it is too wide to go beside
+///   them.
+///
+/// Under any other constraints it lays its child out as every horizontal
+/// overflow box does. Its dry layout answers the same flow, and records the
+/// floats it hands on ([getDryPlacedFloats]).
+final class _RenderNestedContainerOverflowBox
+    extends RenderHorizontalOverflowBox
+    implements MarkdownFlowBox {
+  _RenderNestedContainerOverflowBox({
+    super.padding,
+    required super.textDirection,
+    required super.theme,
+    required super.showScrollbar,
+    super.focusBorderRadius,
+    required _ThresholdOverflowPolicy policy,
+  }) : super._withPolicy(policy: policy);
+
+  final DryPlacedFloats _dryFloats = DryPlacedFloats();
+
+  FloatExclusions _placedFloats = FloatExclusions.none;
+
+  /// Whether the child scrolls and placed floats of its own, which the box
+  /// contains.
+  bool _containsFloats = false;
+
+  @override
+  FloatExclusions get placedFloats => _placedFloats;
+
+  @override
+  FloatExclusions getDryPlacedFloats(BoxConstraints constraints) =>
+      _dryFloats.read(this, constraints);
+
+  @override
+  double get firstLineStartInset {
+    final RenderBox? child = this.child;
+    if (child == null || isOverflowing) {
+      return 0.0;
+    }
+    final RenderBox flow = flowChildOf(child);
+    return flow is MarkdownFlowBox
+        ? (flow as MarkdownFlowBox).firstLineStartInset
+        : 0.0;
+  }
+
+  @override
+  void markNeedsLayout() {
+    _dryFloats.clear();
+    super.markNeedsLayout();
+  }
+
+  /// Whether [constraints] are a flow's of a bounded width, which the box
+  /// lays its child out in as a flow container.
+  static bool _inFlow(BoxConstraints constraints) =>
+      constraints is MarkdownFlowConstraints && constraints.hasBoundedWidth;
+
+  /// Lays [child] out in the flow of [constraints], or with [dry] measures
+  /// it without laying anything out.
+  _NestedFlowLayout _layoutInFlow(
+    RenderBox child,
+    MarkdownFlowConstraints constraints, {
+    required bool dry,
+  }) {
+    final BoxConstraints inner = _childConstraints(child, constraints);
+    final bool scrolls = _policy
+        .resolve(child, constraints, horizontalPadding: _hPad)
+        .overflows;
+    if (!scrolls) {
+      final FlowChildLayout laid = layoutFlowChild(
+        child,
+        constraints: inner,
+        exclusions: constraints.exclusions,
+        left: _padLeft,
+        top: _padTop,
+        textDirection: textDirection,
+        dry: dry,
+      );
+      final double totalW = inner.maxWidth + _hPad;
+      return (
+        size: constraints.constrain(
+          Size(totalW, laid.offset.dy + laid.size.height + _padBottom),
+        ),
+        childOffset: laid.offset,
+        placed: laid.placed,
+        maxScroll: horizontalOverflowExtent(
+          totalW,
+          constraints.constrainWidth(totalW),
+        ),
+        scrolls: false,
+        containsFloats: false,
+      );
+    }
+    final MarkdownFlowConstraints contained = MarkdownFlowConstraints.from(
+      inner,
+      exclusions: FloatExclusions.none,
+    );
+    final RenderBox flow = flowChildOf(child);
+    final Size childSize;
+    final FloatExclusions own;
+    if (dry) {
+      childSize = child.getDryLayout(contained);
+      own = flow is MarkdownFlowBox
+          ? (flow as MarkdownFlowBox).getDryPlacedFloats(contained)
+          : FloatExclusions.none;
+    } else {
+      child.layout(contained, parentUsesSize: true);
+      childSize = child.size;
+      own = flow is MarkdownFlowBox
+          ? (flow as MarkdownFlowBox).placedFloats
+          : FloatExclusions.none;
+    }
+    double contentW = childSize.width;
+    double contentH = childSize.height;
+    for (final FloatExclusion float in own.floats) {
+      contentW = math.max(contentW, float.marginRect.right);
+      contentH = math.max(contentH, float.marginRect.bottom);
+    }
+    final double totalW = contentW + _hPad;
+    final double width = constraints.constrainWidth(totalW);
+    final double maxScroll = horizontalOverflowExtent(totalW, width);
+    final double boxH = contentH + _vPad + _extraBottomFor(maxScroll > 0.0);
+    final FloatBand band = nextBandFor(
+      constraints.exclusions,
+      top: 0.0,
+      height: boxH,
+      width: width,
+      minWidth: width,
+    );
+    return (
+      size: constraints.constrain(Size(totalW, band.top + boxH)),
+      childOffset: Offset(_padLeft, band.top + _padTop),
+      placed: FloatExclusions.none,
+      maxScroll: maxScroll,
+      scrolls: true,
+      containsFloats: !own.isEmpty,
+    );
+  }
+
+  @override
+  void performLayout() {
+    final BoxConstraints constraints = this.constraints;
+    final RenderBox? child = this.child;
+    if (child == null || !_inFlow(constraints)) {
+      _placedFloats = FloatExclusions.none;
+      _containsFloats = false;
+      super.performLayout();
+      return;
+    }
+    final _NestedFlowLayout laid = _layoutInFlow(
+      child,
+      constraints as MarkdownFlowConstraints,
+      dry: false,
+    );
+    size = laid.size;
+    _updateOverflowMetrics(laid.maxScroll);
+    _placedFloats = laid.placed;
+    _containsFloats = laid.containsFloats;
+    (child.parentData! as BoxParentData).offset = laid.scrolls
+        ? Offset(_childOffsetX(child.size.width), laid.childOffset.dy)
+        : laid.childOffset;
+  }
+
+  @override
+  Size computeDryLayout(covariant BoxConstraints constraints) {
+    final RenderBox? child = this.child;
+    if (child == null || !_inFlow(constraints)) {
+      return super.computeDryLayout(constraints);
+    }
+    final _NestedFlowLayout laid = _layoutInFlow(
+      child,
+      constraints as MarkdownFlowConstraints,
+      dry: true,
+    );
+    _dryFloats.record(constraints, laid.placed);
+    return laid.size;
+  }
+
+  @override
+  double? computeDryBaseline(
+    covariant BoxConstraints constraints,
+    TextBaseline baseline,
+  ) {
+    final RenderBox? child = this.child;
+    if (child == null || !_inFlow(constraints)) {
+      return super.computeDryBaseline(constraints, baseline);
+    }
+    final MarkdownFlowConstraints flow = constraints as MarkdownFlowConstraints;
+    final _NestedFlowLayout laid = _layoutInFlow(child, flow, dry: true);
+    final BoxConstraints inner = _childConstraints(child, flow);
+    final double? result = child.getDryBaseline(
+      MarkdownFlowConstraints.from(
+        inner,
+        exclusions: laid.scrolls
+            ? FloatExclusions.none
+            : flow.exclusions.translate(-laid.childOffset),
+      ),
+      baseline,
+    );
+    return result == null ? null : result + laid.childOffset.dy;
+  }
+
+  @override
+  bool hitTestChildren(BoxHitTestResult result, {required Offset position}) {
+    final RenderBox? child = this.child;
+    if (child != null && _containsFloats && !_isInScrollbarBand(position)) {
+      final Offset offset = (child.parentData! as BoxParentData).offset;
+      if (result.addWithPaintOffset(
+        offset: offset,
+        position: position,
+        hitTest: (BoxHitTestResult result, Offset local) =>
+            hitTestRowFloats(result, row: child, position: local),
+      )) {
+        return true;
+      }
+    }
+    return super.hitTestChildren(result, position: position);
   }
 }

@@ -39,6 +39,9 @@ import 'float_flow.dart'
         topLevelRowConstraints;
 import 'render_options.dart';
 import 'row_repaint.dart';
+import 'row_stops.dart';
+import 'scroll_focus_reveal.dart'
+    show ScrollFocusReveal, ScrollFocusRevealScope;
 import 'theme.dart';
 
 /// Package-internal scope supplying active-stream status and per-block
@@ -297,7 +300,8 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
         BlockSpanLookupHost,
         BlockVisibilitySource,
         BlockVisibilityLookupHost,
-        BlockAnchorHostDebug {
+        BlockAnchorHostDebug,
+        MarkdownStopRows {
   late List<MarkdownBlockNode> _visibleBlocks;
   Map<String, int>? _idToIndex;
   VisibleBlocks? _visibleBlocksReader;
@@ -651,11 +655,170 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     _ambientTheme = widget.theme == null ? MarkdownTheme.of(context) : null;
     _ambientEnvironment = MarkdownRenderEnvironment.resolve(context);
     _cachedSliver = null;
+    // The theme and environment lay the rows out: a row built without a
+    // stop may draw one under the new ones.
+    _stopSettings = null;
+    final ScrollFocusReveal? reveal = ScrollFocusRevealScope.maybeOf(context);
+    if (!identical(reveal, _reveal)) {
+      _reveal?.removeRows(this);
+      _reveal = reveal?..addRows(this);
+    }
+  }
+
+  /// The Tab reveal of the scrolling view this sliver's rows are in, which
+  /// reads them through [MarkdownStopRows].
+  ScrollFocusReveal? _reveal;
+
+  /// The row table the list builds its rows from, or `null` while each row
+  /// is one of [_listBlocks].
+  MarkdownRowTable? _listRows;
+
+  /// The visible blocks the list builds its rows from.
+  List<MarkdownBlockNode> _listBlocks = const <MarkdownBlockNode>[];
+
+  /// Whether the list builds its rows from the slots of a live stream, whose
+  /// blocks change while the list stays.
+  bool _listLive = false;
+
+  /// Whether each row may hold a focus stop, read once per row list and
+  /// settings, and the rows built and found without one.
+  final RowStopBook _stopBook = RowStopBook();
+
+  /// The settings [_stopBook] reads rows under, or `null` until read again
+  /// after a setting that decides a row's stops, or its layout, changed.
+  RowStopSettings? _stopSettings;
+
+  RowStopSettings get _stopSettingsNow => _stopSettings ??= RowStopSettings(
+    delegates: bindDocumentImagePolicy(
+      widget.delegates,
+      widget.document.options,
+    ),
+    urlPolicy: widget.delegates.resolveUrlPolicy(
+      widget.document.options.urlPolicy,
+    ),
+    remoteImagesApproved: widget.remoteImagesApproved,
+    documentOptions: widget.document.options,
+  );
+
+  /// The width the rows lay out at, or `null` while none is laid out.
+  double? get _stopRowsWidth {
+    final _RenderMarkdownSliverList? list = _laidOutList;
+    return list == null || list.geometry == null
+        ? null
+        : list.constraints.crossAxisExtent;
+  }
+
+  /// The sliver list that lays the rows out, or `null` while none is.
+  _RenderMarkdownSliverList? get _laidOutList {
+    if (!mounted) {
+      return null;
+    }
+    RenderObject? ro = context.findRenderObject();
+    while (ro != null && ro is! _RenderMarkdownSliverList) {
+      if (ro is! RenderSliverPadding) {
+        return null;
+      }
+      ro = ro.child;
+    }
+    return ro is _RenderMarkdownSliverList && ro.attached ? ro : null;
+  }
+
+  @override
+  RenderSliver? get stopRowsSliver => _laidOutList;
+
+  @override
+  int get stopRowCount =>
+      _laidOutList == null ? 0 : _listRows?.rowCount ?? _listBlocks.length;
+
+  @override
+  bool rowMayHoldStop(int row) {
+    // A decoration may draw a control around any block, a live slot's block
+    // changes under the same list, and rows not laid out have no width.
+    final double? width = _stopRowsWidth;
+    if (widget.blockDecorations != null || _listLive || width == null) {
+      return true;
+    }
+    final RowStopSettings settings = _stopSettingsNow;
+    final MarkdownRowTable? rows = _listRows;
+    return rows == null
+        ? _stopBook.mayHoldStop(
+            _listBlocks,
+            settings,
+            _listBlocks.length,
+            row,
+            width,
+            (int row) => blockMayHoldStop(_listBlocks[row], settings),
+          )
+        : _stopBook.mayHoldStop(
+            rows,
+            settings,
+            rows.rowCount,
+            row,
+            width,
+            (int row) => rowBlocksMayHoldStop(rows.rows[row], settings),
+          );
+  }
+
+  @override
+  void recordNoStop(int row) {
+    final double? width = _stopRowsWidth;
+    if (widget.blockDecorations != null || _listLive || width == null) {
+      return;
+    }
+    final MarkdownRowTable? rows = _listRows;
+    _stopBook.recordNoStop(
+      rows ?? _listBlocks,
+      _stopSettingsNow,
+      rows?.rowCount ?? _listBlocks.length,
+      row,
+      width,
+    );
+  }
+
+  @override
+  int? rowDrawing(RenderObject object) {
+    final _RenderMarkdownSliverList? list = _laidOutList;
+    if (list == null) {
+      return null;
+    }
+    RenderObject child = object;
+    RenderObject? parent = child.parent;
+    while (parent != null && !identical(parent, list)) {
+      child = parent;
+      parent = child.parent;
+    }
+    final ParentData? data = child.parentData;
+    return parent != null && data is SliverMultiBoxAdaptorParentData
+        ? data.index
+        : null;
+  }
+
+  @override
+  List<({int row, RenderBox box})> get laidOutRows {
+    final _RenderMarkdownSliverList? list = _laidOutList;
+    if (list == null) {
+      return const <({int row, RenderBox box})>[];
+    }
+    return <({int row, RenderBox box})>[
+      for (
+        RenderBox? box = list.firstChild;
+        box != null;
+        box = list.childAfter(box)
+      )
+        if (box.hasSize) (row: list.indexOf(box), box: box),
+    ];
   }
 
   @override
   void didUpdateWidget(SliverMarkdownDocument oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.delegates != widget.delegates ||
+        oldWidget.remoteImagesApproved != widget.remoteImagesApproved ||
+        oldWidget.document.options != widget.document.options ||
+        !identical(oldWidget.theme, widget.theme) ||
+        oldWidget.renderOptions != widget.renderOptions) {
+      _stopSettings = null;
+    }
     _syncWidgetStreamActiveNotifier();
     if (!identical(_attachedController, widget.controller)) {
       final MarkdownController? previous = _attachedController;
@@ -764,6 +927,9 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
 
   @override
   void dispose() {
+    _reveal?.removeRows(this);
+    _reveal = null;
+    _stopBook.clear();
     final MarkdownBlockAnchorRegistry? anchorRegistry = _anchorRegistry;
     if (anchorRegistry != null) {
       final MarkdownController? anchorController = _anchorController;
@@ -1584,6 +1750,9 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
 
     final bool trailingSpacing = widget.trailingBlockSpacing;
     final MarkdownRowTable? rows = streamLive ? null : _containerRowsOf(blocks);
+    _listRows = rows;
+    _listBlocks = blocks;
+    _listLive = streamLive;
     if (rows != null || _virtualHostController != null) {
       _syncVirtualHost(rows);
     }
