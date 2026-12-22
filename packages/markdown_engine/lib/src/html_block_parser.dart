@@ -6214,9 +6214,23 @@ final class _HtmlAstBuilder {
     // The blocks from [keptFrom] on each hold what rebinding the block
     // they move gives ([rebindMatchedBlockKeepsNext]).
     int keptFrom = end;
+    final HtmlMovedLayer? layer = splice.movedLayer;
+    final _MovedLayerReader? moved = layer == null || (d == 0 && ld == 0)
+        ? null
+        : _MovedLayerReader(layer);
+    final List<int> flags = old.flags;
     for (int p = old.outBase + oldPos; p < old.outBase + old.endPos; p++) {
       final MarkdownBlockNode was = from[p];
-      final MarkdownBlockNode part = _shiftedFlowPart(was, d, ld);
+      // A node of the Markdown layer is in the new layer too, moved.
+      final MarkdownBlockNode? taken =
+          moved != null && flags[p - old.outBase] & 2 != 0
+          ? moved.movedFrom(was)
+          : null;
+      assert(
+        taken == null || isMovedPart(taken, was, d, ld),
+        'the Markdown layer moves its blocks as the edit moves the source',
+      );
+      final MarkdownBlockNode part = taken ?? shiftedFoldPart(was, d, ld);
       out.add(part);
       if (!identical(part, was) && !_movedKeepsBinding(was, part)) {
         keptFrom = out.length;
@@ -6856,9 +6870,8 @@ final class _HtmlAstBuilder {
   /// [HtmlInheritedContext].
   MarkdownBlockNode _foldLeaf(MarkdownBlockNode block) {
     if (_activeWrappers.isEmpty && _activeHeadingLevel == null) {
-      final MarkdownBlockNode part = foldPartWithSettledChildren(block);
-      (_foldOriginals ??= Set<MarkdownBlockNode>.identity()).add(part);
-      return part;
+      (_foldOriginals ??= Set<MarkdownBlockNode>.identity()).add(block);
+      return block;
     }
     final MarkdownBlockNode fresh = _freshFoldCopy(block, wrap: true);
     _attachActiveContext(fresh);
@@ -14461,19 +14474,12 @@ final class _FoldUnitMemo {
 
   /// This memo for a copy of its unit moved by [offsetDelta] and
   /// [lineDelta]. Its parts are moved as the Markdown layer moves a block,
-  /// their inline children read through the move, but for a heading: the
-  /// slug recompute rebuilds a heading from its inline children as its own
-  /// list holds them, so a moved heading holds them moved
-  /// ([foldPartWithSettledChildren]).
+  /// their inline children read through the move.
   _FoldUnitMemo _shifted(int offsetDelta, int lineDelta) => _FoldUnitMemo(
     admits: admits,
     parts: List<MarkdownBlockNode>.unmodifiable(<MarkdownBlockNode>[
       for (final MarkdownBlockNode part in parts)
-        part is HeadingNode
-            ? foldPartWithSettledChildren(
-                part.shiftSpan(offsetDelta, lineDelta),
-              )
-            : part.shiftSpan(offsetDelta, lineDelta),
+        part.shiftSpan(offsetDelta, lineDelta),
     ]),
     units: units,
     originals: originals,
@@ -15038,7 +15044,88 @@ final class _FlowSplice {
   int suffixNew = -1;
   int offsetDelta = 0;
   int lineDelta = 0;
+
+  /// The Markdown layer the children gained after the boundary were fed
+  /// from and the one that holds its blocks moved by the deltas, or `null`
+  /// when the deltas are not those the layer's blocks moved by.
+  HtmlMovedLayer? movedLayer;
 }
+
+/// The Markdown layers of a document before an edit (`from`) and after it
+/// (`to`): each block of `from` from place `first` on is in `to`, moved with
+/// the source, `indexShift` places on.
+typedef HtmlMovedLayer = ({
+  List<MarkdownBlockNode> from,
+  List<MarkdownBlockNode> to,
+  int first,
+  int indexShift,
+});
+
+/// Finds, for blocks of a [HtmlMovedLayer]'s `from` asked for in source
+/// order, the same blocks in its `to`. It searches for the place of the
+/// first one and goes on from there, so reading a list's blocks costs at
+/// most the blocks between the first and the last of them.
+final class _MovedLayerReader {
+  _MovedLayerReader(this._layer) : _end = _layer.from.length;
+
+  final HtmlMovedLayer _layer;
+
+  /// The length of the layer's `from`.
+  final int _end;
+
+  /// The place in the layer's `from` the next block is looked for at, or
+  /// -1 before the first.
+  int _at = -1;
+
+  /// The node of `to` that is [block] moved, or `null` when `from` does not
+  /// hold [block] at or after the place of the last one.
+  MarkdownBlockNode? movedFrom(MarkdownBlockNode block) {
+    final List<MarkdownBlockNode> from = _layer.from;
+    for (int at = _at < 0 ? _placeOf(block) : _at; at < _end; at++) {
+      final MarkdownBlockNode held = from[at];
+      if (identical(held, block)) {
+        _at = at + 1;
+        return _layer.to[at + _layer.indexShift];
+      }
+      if (held.span.startOffset >= block.span.startOffset) {
+        _at = at;
+        return null;
+      }
+    }
+    _at = _end;
+    return null;
+  }
+
+  /// The first place of `from`, from the layer's `first` on, whose block
+  /// starts where [block] does or after it.
+  int _placeOf(MarkdownBlockNode block) {
+    final List<MarkdownBlockNode> from = _layer.from;
+    final int start = block.span.startOffset;
+    int low = _layer.first;
+    int high = _end;
+    while (low < high) {
+      final int middle = (low + high) >> 1;
+      if (from[middle].span.startOffset < start) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+    return low;
+  }
+}
+
+/// Whether [part] is what moving [was] by [offsetDelta] and [lineDelta]
+/// gives ([shiftedFoldPart]).
+bool isMovedPart(
+  MarkdownBlockNode part,
+  MarkdownBlockNode was,
+  int offsetDelta,
+  int lineDelta,
+) =>
+    part == was.shiftSpan(offsetDelta, lineDelta) &&
+    part.blockId == was.blockId &&
+    identical(part.contentIdentity, was.contentIdentity);
 
 /// The conversion of one flow list that records or reads a [_FlowRecord]:
 /// the record it makes, the plan it reads, the children it reads, the
@@ -15159,6 +15246,21 @@ final DebugCounterSlot<DebugStepCount> _foldUnitReads =
   return (result, counter.count);
 }
 
+final DebugCounterSlot<DebugStepCount> _shiftedFoldParts =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of blocks of
+/// the fold layer an edit inside [action] moved itself ([shiftedFoldPart]),
+/// where the Markdown layer holds no moved node for them: those a conversion
+/// took from a record, and those outside the run it converted. Counted in
+/// debug builds only.
+@visibleForTesting
+(T, int) countShiftedFoldParts<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _shiftedFoldParts.run(counter, action);
+  return (result, counter.count);
+}
+
 /// Lets go of the [_FlowSplice] plans [elements] hold, which
 /// [HtmlTreeBuilder.takeFlowSplices] gave for a run's tree, once the tree
 /// was converted.
@@ -15168,10 +15270,10 @@ void releaseFlowSplices(List<HtmlElement> elements) {
   }
 }
 
-/// [part], a block of a flow list's conversion, for a copy of its element
-/// moved by [offsetDelta] and [lineDelta], as [_FoldUnitMemo._shifted]
-/// moves a memo's parts.
-MarkdownBlockNode _shiftedFlowPart(
+/// [part], a block of the fold layer, moved by [offsetDelta] and
+/// [lineDelta] as the Markdown layer moves a block: its inline children are
+/// read through the move.
+MarkdownBlockNode shiftedFoldPart(
   MarkdownBlockNode part,
   int offsetDelta,
   int lineDelta,
@@ -15179,34 +15281,11 @@ MarkdownBlockNode _shiftedFlowPart(
   if (offsetDelta == 0 && lineDelta == 0) {
     return part;
   }
-  return part is HeadingNode
-      ? foldPartWithSettledChildren(part.shiftSpan(offsetDelta, lineDelta))
-      : part.shiftSpan(offsetDelta, lineDelta);
-}
-
-/// [block], a Markdown part a run holds, with the inline children a later
-/// parse moved it by read into its own list: a part moved with its source
-/// reads its children through a delta, which every reader of a run's parts
-/// (the slug recompute among them) would otherwise have to follow. The
-/// node keeps [block]'s content identity, so it stands for the same content.
-MarkdownBlockNode foldPartWithSettledChildren(MarkdownBlockNode block) {
-  final (int offsetDelta, int lineDelta) = rawInlineChildShift(block);
-  if (offsetDelta == 0 && lineDelta == 0) {
-    return block;
-  }
-  return switch (block) {
-    ParagraphNode() => rebindFrozenParagraphNode(
-      block,
-      children: block.children,
-      contentIdentity: block.contentIdentity,
-    ),
-    HeadingNode() => rebindFrozenHeadingNode(
-      block,
-      children: block.children,
-      contentIdentity: block.contentIdentity,
-    ),
-    _ => block,
-  };
+  assert(() {
+    _shiftedFoldParts.current?.count++;
+    return true;
+  }());
+  return part.shiftSpan(offsetDelta, lineDelta);
 }
 
 final DebugCounterSlot<DebugStepCount> _foldUnitConversions =
@@ -23548,12 +23627,18 @@ final class HtmlTreeBuilder {
           );
           (builder._flowSpliced ??= <HtmlElement>[]).add(copy);
         }
-        // The copy's children are made at once, a list of [count] of the
-        // element's, and each is then replaced in place where the copy holds
-        // another node.
-        final List<HtmlNode> into = copy._children = children.sublist(0, count);
+        if (count == 0) {
+          continue;
+        }
+        // The copy's children are made at once, with room for those the run
+        // goes on to add, so adding them copies the list no second time.
+        final List<HtmlNode> into = copy._children = List<HtmlNode>.filled(
+          count + _resumedChildRoom,
+          children[0],
+          growable: true,
+        )..length = count;
         for (int c = 0; c < count; c++) {
-          HtmlNode child = into[c];
+          HtmlNode child = children[c];
           // An open element's copy, read from the element itself.
           final HtmlElement? open = child is HtmlElement
               ? child._resumeCopy
@@ -23567,10 +23652,11 @@ final class HtmlTreeBuilder {
             // The text a later feed appends to is the builder's own copy.
             final HtmlText text = _textCopyAt(entry, d);
             textCopies[entry.text!] = text;
-            into[c] = child = text;
+            child = text;
           } else if (d != 0 || ld != 0) {
-            into[c] = child = _shiftedSubtreeCopy(child, d, ld);
+            child = _shiftedSubtreeCopy(child, d, ld);
           }
+          into[c] = child;
           child._parent = copy;
           child._fosteredBefore = null;
         }
@@ -23779,6 +23865,10 @@ final class HtmlTreeBuilder {
     );
   }
 
+  /// How many children a resumed run's copy of an open element takes before
+  /// its list grows: more than the blocks an edit usually writes.
+  static const int _resumedChildRoom = 16;
+
   /// [token], a pending table character token, moved by [d].
   static _HtmlToken _shiftedTextToken(_HtmlToken token, int d) =>
       _SpannedHtmlToken.text(
@@ -23803,6 +23893,10 @@ final class HtmlTreeBuilder {
   /// source: what the previous run built after it lies at or past it, but
   /// for an element's end, which can be its last content's before it.
   ///
+  /// [movedLayer] names the Markdown blocks after the boundary in both
+  /// documents, moved by [offsetDelta] and [lineDelta] between them, which
+  /// the conversion takes in place of moving the previous run's.
+  ///
   /// [previousTree] is the tree the previous run ended with ([endRun]),
   /// whose repairs and element kinds include those of the tree its builder
   /// built. Answers the tree through the pipeline [endRun] names, whether
@@ -23815,6 +23909,7 @@ final class HtmlTreeBuilder {
     required int offsetDelta,
     required int lineDelta,
     required int boundaryOffset,
+    required HtmlMovedLayer movedLayer,
   }) {
     final MarkdownOptions options = _runOptions!;
     final HtmlInsertionSanitizer sanitizer = _insertionSanitizer!;
@@ -23894,7 +23989,10 @@ final class HtmlTreeBuilder {
         ..suffixOld = entry.childCount
         ..suffixNew = ownCount
         ..offsetDelta = d
-        ..lineDelta = ld;
+        ..lineDelta = ld
+        ..movedLayer = converged.offsetDelta == 0 && converged.lineDelta == 0
+            ? movedLayer
+            : null;
       // The children gained after the boundary are taken when a reader
       // first asks for them ([HtmlElement._tailFrom]).
       final int gainedCount = element._childCount - entry.childCount;

@@ -767,18 +767,21 @@ void main() {
       });
     }
 
-    // The counter's positive control: under resolveHtml a heading edit
-    // rebuilds the headings for their slugs, and the rebuilt blocks carry
-    // the split groups recorded on the blocks they stand for.
+    // The counter's positive control: under resolveHtml, in a document whose
+    // raw tags all close in their own block, a heading edit rebuilds the
+    // headings for their slugs, and the rebuilt blocks carry the split
+    // groups recorded on the blocks they stand for.
     test('github: a heading edit looks up the blocks it rebuilt', () {
       const MarkdownOptions options = MarkdownOptions.github();
       final MarkdownEngine engine = MarkdownEngine(defaultOptions: options);
       final IncrementalMarkdownParser parser = IncrementalMarkdownParser(
         engine: engine,
       );
-      final MarkdownDocument doc = engine.parse(source);
+      final String text = source.replaceFirst('bold\n\ntext', 'bold text');
+      expect(text, isNot(source));
+      final MarkdownDocument doc = engine.parse(text);
       expect(doc.outline, isNotEmpty);
-      final edit = replace(source, '## Section', '# Title');
+      final edit = replace(text, '## Section', '# Title');
       final (
         IncrementalParseResult result,
         int edited,

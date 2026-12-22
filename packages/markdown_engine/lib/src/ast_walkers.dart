@@ -475,7 +475,7 @@ List<MarkdownBlockNode> recomputeResolvedHtmlBlockSlugs(
           text: child.text,
           slug: slug,
           explicitId: child.explicitId,
-          children: rawHeadingInlines(child),
+          children: child.children,
           isSetext: child.isSetext,
           span: child.span,
         );

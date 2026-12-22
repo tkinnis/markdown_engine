@@ -26,6 +26,7 @@ import 'package:markdown_engine/src/html_block_parser.dart'
         countListNestingVisits,
         countMovedHtmlNodes,
         countNotedFlowParts,
+        countShiftedFoldParts,
         countStandaloneHtmlResolutions,
         debugEagerHtmlBlockResolution;
 import 'package:markdown_engine/src/html_fold.dart'
@@ -87,14 +88,17 @@ List<String> _outline(List<MarkdownBlockNode> blocks) => <String>[
   ],
 ];
 
-/// [_outline] of [blocks], each paragraph with the kinds and spans of its
-/// inline nodes.
+/// [_outline] of [blocks], each paragraph and heading with the kinds and
+/// spans of its inline nodes.
 List<String> _shapes(List<MarkdownBlockNode> blocks) => <String>[
   for (final MarkdownBlockNode block in blocks) ...<String>[
     '${block.runtimeType} ${block.span}',
-    if (block is ParagraphNode)
-      for (final MarkdownInlineNode inline in block.children)
-        '  ${inline.runtimeType} ${inline.span}',
+    for (final MarkdownInlineNode inline in switch (block) {
+      ParagraphNode() => block.children,
+      HeadingNode() => block.children,
+      _ => const <MarkdownInlineNode>[],
+    })
+      '  ${inline.runtimeType} ${inline.span}',
     for (final List<MarkdownBlockNode> list in childBlockListsOf(block))
       ..._shapes(list),
   ],
@@ -712,6 +716,76 @@ void main() {
         );
         expect(work.first.$1, lessThanOrEqualTo(4));
         expect(work.first.$2, lessThanOrEqualTo(2));
+      }
+    }
+  });
+
+  // The parser moves the Markdown blocks after an edit into the new
+  // Markdown layer, and the fold layer holds those blocks, in the run the
+  // edit is in and at base after it: the fold takes each one moved from that
+  // layer, a paragraph or a heading, and moves none itself. A block an edit
+  // wrote stands in the run as a node equal to the layer's and not the same
+  // one, so a later edit before it moves that one: at most one for each edit
+  // made, however long the document.
+  // Mutations: move each block of a run's record in the conversion (red: the
+  // count is the blocks after the edit in the run, which doubles with the
+  // document); move each block outside every run in the fold (red the same
+  // way, for the blocks at base after the run); take a heading with its
+  // inline nodes read into a list of its own (red: each edit but the first
+  // moves every heading after it).
+  test('an edit takes the moved Markdown blocks after it from the Markdown '
+      'layer, in its run and at base', () {
+    String headings(int count) => _divDocument(
+      count,
+    ).replaceAll(RegExp('^Paragraph', multiLine: true), '## Paragraph');
+    String base(int count) =>
+        '<div>\n\n${<String>[for (int i = 1; i <= count; i++) '${i.isEven ? '## ' : ''}Paragraph $i with *some* text.${i == count ~/ 2 + 10 ? '\n\n</div>' : ''}'].join('\n\n')}\n';
+    for (final MarkdownOptions options in _presets) {
+      final MarkdownEngine engine = MarkdownEngine(defaultOptions: options);
+      for (final (String kind, String Function(int) documentOf)
+          in <(String, String Function(int))>[
+            ('paragraphs in a run', _divDocument),
+            ('headings in a run', headings),
+            ('blocks at base after a run', base),
+          ]) {
+        for (final int count in <int>[100, 200, 400]) {
+          String source = documentOf(count);
+          MarkdownDocument doc = engine.parse(source);
+          int edits = 0;
+          for (final (String from, String to) in <(String, String)>[
+            ('Paragraph ${count ~/ 2} ', 'Paragraph ${count ~/ 2} now '),
+            (
+              'Paragraph ${count ~/ 2 - 1} ',
+              'Added.\n\nParagraph ${count ~/ 2 - 1} ',
+            ),
+            (
+              'Paragraph ${count ~/ 2 + 9} ',
+              'Paragraph ${count ~/ 2 + 9} too ',
+            ),
+          ]) {
+            final String edited = source.replaceFirst(from, to);
+            expect(edited, isNot(source));
+            final ((IncrementalParseResult, int), int) edit = countFlowSplices(
+              () => countShiftedFoldParts(
+                () =>
+                    IncrementalMarkdownParser(engine: engine).parseIncremental(
+                      edited,
+                      previousDocument: doc,
+                      edit: _editOf(source, edited),
+                    ),
+              ),
+            );
+            final String reason = '${options.githubSurface} $kind $count $to';
+            expect(edit.$2, greaterThanOrEqualTo(2), reason: reason);
+            expect(edit.$1.$2, lessThanOrEqualTo(edits), reason: reason);
+            edits++;
+            source = edited;
+            doc = edit.$1.$1.document;
+            final MarkdownDocument parsed = engine.parse(source);
+            expect(doc.toHtml(), parsed.toHtml(), reason: reason);
+            expect(_shapes(doc.blocks), _shapes(parsed.blocks), reason: reason);
+          }
+        }
       }
     }
   });

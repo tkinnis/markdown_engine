@@ -273,6 +273,133 @@ void main() {
       }
     });
 
+    // An edit moves what the run holds after its convergence: headings,
+    // whose slugs the document numbers, lists nested in lists, and
+    // paragraphs, in the run and in the runs and at base after it, each
+    // taken from the Markdown layer the parser moved.
+    // Mutation: take the block after each moved one from the Markdown layer
+    // (red: the blocks after the edit are one off).
+    test('an edit before a run\'s convergence moves headings and lists inside '
+        'the run', () {
+      const String tail =
+          '# Head\n\n- one\n  - two\n    - three\n\nBetween *these*.\n\n'
+          '## Head\n\n1. first\n\n   - inner **bold**\n\nLast `one`.\n\n'
+          '```dart\ncode\n```\n\nEnd.';
+      for (final MarkdownOptions options in _presets) {
+        for (final (String open, String close) in <(String, String)>[
+          ('<div>', '</div>'),
+          (
+            '<div>\n\n<div align="center">',
+            '</div>\n\nIn the outer.\n\n</div>',
+          ),
+        ]) {
+          String sourceOf(String edited) =>
+              'Before.\n\n$open\n\nLead.\n\n$edited\n\n$tail\n\n$close\n\n'
+              'At base.\n\n# Head\n\n- base\n  - nested\n\n'
+              '<div>\n\nAnother run.\n\n# Head\n\n</div>\n\nAfter.\n';
+          MarkdownDocument doc = _engine.parse(
+            sourceOf('Edited.'),
+            options: options,
+          );
+          for (final String edited in <String>[
+            'Edited more.',
+            'Edited more.\n\nAnd a block.',
+            'Edited.\nOver\nlines.\n\n- and\n  - a list',
+            '# Head\n\nEdited.',
+            'Short.',
+            'Shirt.',
+          ]) {
+            final String next = sourceOf(edited);
+            final (IncrementalParseResult, int) result = countFlowSplices(
+              () => _edit(doc, next, options),
+            );
+            final String why = '${options.githubSurface} $open: $edited';
+            expect(result.$2, greaterThan(0), reason: why);
+            _expectFull(result.$1, next, options, why);
+            expect(
+              <String>[
+                for (final MarkdownOutlineItem item
+                    in result.$1.document.outline)
+                  '${item.slug} ${item.span}',
+              ],
+              <String>[
+                for (final MarkdownOutlineItem item
+                    in _engine.parse(next, options: options).outline)
+                  '${item.slug} ${item.span}',
+              ],
+              reason: why,
+            );
+            doc = result.$1.document;
+          }
+        }
+      }
+    });
+
+    // A heading the run holds moves with its inline content, and one the
+    // document numbers again after an edit is built again for its slug with
+    // that content where the edit moved it to: in the element the edit is
+    // in, in a list item around it, and beside headings with formatting,
+    // code and links of their own, edit after edit.
+    // Mutation: build the heading again from its inline nodes as its own
+    // list holds them, before the move (red: the text of the heading after
+    // the edit keeps the span it had).
+    test('a heading numbered again after an edit before it keeps its inline '
+        'content where the edit moved it', () {
+      List<String> headingsOf(MarkdownDocument doc) {
+        final List<String> out = <String>[];
+        void visit(MarkdownBlockNode block) {
+          if (block is HeadingNode) {
+            out.add(
+              '${block.slug} ${block.span} '
+              '${block.children.map((MarkdownInlineNode n) => n.span)}',
+            );
+          }
+          _childrenOf(block).forEach(visit);
+        }
+
+        doc.blocks.forEach(visit);
+        return out;
+      }
+
+      const String table = '|a|b|\n|-|-|\n|x|y|';
+      final List<(String, List<String>)> cases = <(String, List<String>)>[
+        (
+          '<ul><li>\n\n<div>\n\n@$table\n\n# Head\n',
+          <String>['# Head\n\n', '# Head\n\n# Head\n\n', '', 'Text.\n\n'],
+        ),
+        (
+          '<div>\n\nLead.\n\n@Middle.\n\n# Head *em* `code`\n\nText.\n\n'
+              '## Head *em* `code`\n\n## [Link](/l) and **bold**\n\n</div>\n',
+          <String>[
+            '# Head *em* `code`\n\n',
+            'Longer text.\n\n# Head *em* `code`\n\n',
+            '## [Link](/l) and **bold**\n\n',
+            '',
+          ],
+        ),
+      ];
+      for (final MarkdownOptions options in _presets) {
+        for (final (String template, List<String> edits) in cases) {
+          MarkdownDocument doc = _engine.parse(
+            template.replaceFirst('@', ''),
+            options: options,
+          );
+          for (final String edit in edits) {
+            final String next = template.replaceFirst('@', edit);
+            final IncrementalParseResult result = _edit(doc, next, options);
+            final String why = '${options.githubSurface}:\n$next';
+            expect(
+              headingsOf(result.document),
+              headingsOf(_engine.parse(next, options: options)),
+              reason: why,
+            );
+            _expectFull(result, next, options, why);
+            doc = result.document;
+          }
+        }
+      }
+    });
+
     // A document whose raw tags all close resumes at the boundary before
     // its edit: the fold walks the edited blocks and converges after them,
     // and the converter converts the edited blocks and the open elements

@@ -723,6 +723,7 @@ final class IncrementalMarkdownParser {
         nextId: () => '${dirtyIdPrefix}fold-${nextFoldId++}',
         controlFree: controlSite < 0,
         previousBlocks: prevBlocks,
+        previousMarkdownLayer: prevLayer,
         previousRunIndex: prevRunIndex,
         editIndex: prefixCount,
         convergeIndex: prefixCount + dirtyCount,

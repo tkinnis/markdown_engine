@@ -803,28 +803,37 @@ bool blockHoldsRawHtml(MarkdownBlockNode block) => switch (block) {
 /// [runIndex] lists, the index of the Markdown-layer block it is when it
 /// lies outside every run (the two layers share that node), or -1 for a
 /// node a run mapped or a container rebuilt around a run inside it.
-Int32List foldTopLevelOrigins(HtmlRunIndex runIndex, int foldLength) {
-  final Int32List out = Int32List(foldLength);
+///
+/// With [foldStart] and [markdownStart], the same boundary at base in the
+/// two layers, the answer is for the nodes from [foldStart] on, the first
+/// at its index 0.
+Int32List foldTopLevelOrigins(
+  HtmlRunIndex runIndex,
+  int foldLength, {
+  int foldStart = 0,
+  int markdownStart = 0,
+}) {
+  final Int32List out = Int32List(foldLength - foldStart);
   final Set<int> rebuilt = <int>{
     for (final HtmlFoldRun run in runIndex.runs)
       if (run.foldHomePath.isNotEmpty) run.foldHomePath[0],
   };
   final List<HtmlFoldRun> top = <HtmlFoldRun>[
     for (final HtmlFoldRun run in runIndex.runs)
-      if (run.homePath.isEmpty) run,
+      if (run.homePath.isEmpty && run.markdownStart >= markdownStart) run,
   ];
   int next = 0;
-  int m = 0;
-  for (int k = 0; k < foldLength;) {
+  int m = markdownStart;
+  for (int k = foldStart; k < foldLength;) {
     if (next < top.length && top[next].foldStart == k) {
       final HtmlFoldRun run = top[next++];
       for (; k < run.foldEnd; k++) {
-        out[k] = -1;
+        out[k - foldStart] = -1;
       }
       m = run.markdownEnd;
       continue;
     }
-    out[k] = rebuilt.contains(k) ? -1 : m;
+    out[k - foldStart] = rebuilt.contains(k) ? -1 : m;
     m++;
     k++;
   }
@@ -1093,7 +1102,9 @@ typedef HtmlRefold = ({
 /// state ([HtmlRunBuilderState.sameAs]); else to the end.
 ///
 /// The fold layer is the previous fold's nodes before the refolded range,
-/// the refolded nodes, and the previous fold's nodes after it, moved. A run
+/// the refolded nodes, and the previous fold's nodes after it, moved: a
+/// Markdown block of [previousMarkdownLayer], the previous document's
+/// Markdown layer, is taken from [layer], which holds it moved. A run
 /// that converged off base takes the previous run's tree after the
 /// convergence boundary ([HtmlTreeBuilder.endRunConverged]); each closed
 /// unit it shares with the previous tree converts through its memo, so the
@@ -1120,6 +1131,7 @@ HtmlRefold refoldMarkdownLayer(
   required String Function() nextId,
   bool controlFree = false,
   required List<MarkdownBlockNode> previousBlocks,
+  required List<MarkdownBlockNode> previousMarkdownLayer,
   required HtmlRunIndex previousRunIndex,
   required int editIndex,
   required int convergeIndex,
@@ -1141,6 +1153,7 @@ HtmlRefold refoldMarkdownLayer(
         atomicFeeding: true,
       )._refold(
         previousBlocks: previousBlocks,
+        previousMarkdownLayer: previousMarkdownLayer,
         previous: previousRunIndex,
         editIndex: editIndex,
         convergeIndex: convergeIndex,
@@ -1234,6 +1247,7 @@ HtmlStreamFold foldStreamLayer(
     holdsRawHtml: holdsRawHtml,
     nextId: nextId,
     previousBlocks: previous.blocks,
+    previousMarkdownLayer: previous.layer,
     previousRunIndex: previous.runIndex,
     editIndex: from,
     convergeIndex: layer.length,
@@ -1628,6 +1642,7 @@ final class _HtmlFoldWalk {
   /// from the snapshot's tree.
   HtmlRefold? _refold({
     required List<MarkdownBlockNode> previousBlocks,
+    required List<MarkdownBlockNode> previousMarkdownLayer,
     required HtmlRunIndex previous,
     required int editIndex,
     required int convergeIndex,
@@ -1770,6 +1785,12 @@ final class _HtmlFoldWalk {
           offsetDelta: offsetDelta,
           lineDelta: lineDelta,
           boundaryOffset: layer[convergedAt].span.startOffset - offsetDelta,
+          movedLayer: (
+            from: previousMarkdownLayer,
+            to: layer,
+            first: convergedAt - indexShift,
+            indexShift: indexShift,
+          ),
         );
         final List<HtmlElement> spliced = _builder!.takeFlowSplices();
         _builder = null;
@@ -1844,8 +1865,16 @@ final class _HtmlFoldWalk {
     final List<MarkdownBlockNode> blocks = <MarkdownBlockNode>[
       ...previousBlocks.take(foldStart),
       ...window,
-      for (int i = previousFoldEnd; i < previousBlocks.length; i++)
-        previousBlocks[i].shiftSpan(offsetDelta, lineDelta),
+      ..._movedAfterWindow(
+        previousBlocks,
+        previousMarkdownLayer,
+        previous,
+        foldStart: previousFoldEnd,
+        markdownStart: previousEnd,
+        indexShift: indexShift,
+        offsetDelta: offsetDelta,
+        lineDelta: lineDelta,
+      ),
     ];
     List<int> shiftPath(List<int> path, int by) => by == 0
         ? path
@@ -1911,9 +1940,9 @@ final class _HtmlFoldWalk {
       ),
     ]);
     return (
-      // With no run left, the blocks outside the window are still the
-      // previous fold layer's: its headings hold the slugs a slug pass gave
-      // them, which the Markdown layer's can lack.
+      // With no run left, the headings outside the window are still the
+      // previous fold layer's, which hold the slugs a slug pass gave them;
+      // the Markdown layer's can lack them.
       blocks: freezeFreshList<MarkdownBlockNode>(blocks),
       runIndex: runs.isEmpty
           ? HtmlRunIndex.empty
@@ -1927,6 +1956,50 @@ final class _HtmlFoldWalk {
       foldEnd: foldEnd,
       childEnds: _childEnds,
     );
+  }
+
+  /// The nodes of [previousBlocks] from [foldStart] on, a boundary at base
+  /// that stands before block [markdownStart] of [previousMarkdownLayer],
+  /// moved by [offsetDelta] and [lineDelta]. A node the two layers share is
+  /// in [layer] moved, [indexShift] places on from its place there, and is
+  /// taken from it; a run's node, a container rebuilt around a run and a
+  /// heading a slug pass rebuilt are the fold layer's own.
+  List<MarkdownBlockNode> _movedAfterWindow(
+    List<MarkdownBlockNode> previousBlocks,
+    List<MarkdownBlockNode> previousMarkdownLayer,
+    HtmlRunIndex previous, {
+    required int foldStart,
+    required int markdownStart,
+    required int indexShift,
+    required int offsetDelta,
+    required int lineDelta,
+  }) {
+    if (offsetDelta == 0 && lineDelta == 0) {
+      return previousBlocks.sublist(foldStart);
+    }
+    final Int32List origins = foldTopLevelOrigins(
+      previous,
+      previousBlocks.length,
+      foldStart: foldStart,
+      markdownStart: markdownStart,
+    );
+    MarkdownBlockNode movedAt(int k) {
+      final MarkdownBlockNode node = previousBlocks[foldStart + k];
+      final int m = origins[k];
+      if (m < 0 || !identical(node, previousMarkdownLayer[m])) {
+        return shiftedFoldPart(node, offsetDelta, lineDelta);
+      }
+      final MarkdownBlockNode taken = layer[m + indexShift];
+      assert(
+        isMovedPart(taken, node, offsetDelta, lineDelta),
+        'the Markdown layer moves its blocks as the edit moves the source',
+      );
+      return taken;
+    }
+
+    return <MarkdownBlockNode>[
+      for (int k = 0; k < origins.length; k++) movedAt(k),
+    ];
   }
 
   /// The index of the last top-level block that writes anything, or -1.
