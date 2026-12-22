@@ -175,6 +175,42 @@ void main() {
       }
     }
 
+    test('a definition after a container that leaves an inline tag open: '
+        'the tag goes on in the block after it', () {
+      // Mutation that must fail this test: let the fold go on from the end
+      // of a layer whose last block holds a run that ends off base.
+      for (final (String presetName, MarkdownOptions options) in _presets) {
+        final MarkdownEngine engine = MarkdownEngine(defaultOptions: options);
+        for (final String text in <String>[
+          '> <b>r\n\n[l]: /u\n\npara\n',
+          '> <b>r\n>\n> s\n\n[^n]: note\n\npara[^n]\n',
+          '> <b>r</b>\n\n[l]: /u\n\npara\n',
+        ]) {
+          for (final int size in <int>[1, 3, 7]) {
+            _expectStreamMatchesFreshParse(
+              engine,
+              options,
+              text,
+              size,
+              '$text $presetName size $size',
+            );
+          }
+        }
+      }
+    });
+
+    test('a container that closes its inline tags settles before a '
+        'definition', () {
+      // Mutation that must fail this test: hold every block a run ends
+      // inside, at base or not.
+      final StreamingMarkdownController c = StreamingMarkdownController(
+        options: const MarkdownOptions.github(),
+      );
+      addTearDown(c.dispose);
+      c.append('> x\n>\n> <b>r\n>\n> s</b>\n\n[l]: /u\n\n');
+      expect(c.settledBlocks, hasLength(1));
+    });
+
     test('a non-container HTML block settles mid-stream under every '
         'preset, and under resolveHtml one whose element stays open does '
         'not', () {

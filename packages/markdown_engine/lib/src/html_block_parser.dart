@@ -16385,8 +16385,9 @@ final class HtmlTree {
   /// stood at base once it had taken the whole fragment, before the end of
   /// the input closed anything ([HtmlTreeBuilder.isAtRunBase]): a run of the
   /// document stream that feeds the fragment from base at the top level is
-  /// at base after it, and the fragment maps back to its own block. `false`
-  /// for a tree no such reading marked.
+  /// at base after it, and the fragment maps back to its own block. For a
+  /// run's tree, whether the run ended at base ([HtmlTreeBuilder.endRun]).
+  /// `false` for a tree neither marked.
   bool get endsAtRunBase => _endsAtRunBase;
   bool _endsAtRunBase = false;
 }
@@ -23301,11 +23302,18 @@ final class HtmlTreeBuilder {
   ({HtmlTree tree, bool kept}) endRun() {
     final MarkdownOptions options = _runOptions!;
     final HtmlInsertionSanitizer sanitizer = _insertionSanitizer!;
+    final bool endsAtRunBase = isAtRunBase();
     _flushTableText();
     _endOfFile();
     final HtmlTree built = HtmlTree._(root, names, _repairs, _elementKinds);
     _release();
-    return _finishRunTree(built, sanitizer, options);
+    final ({HtmlTree tree, bool kept}) ended = _finishRunTree(
+      built,
+      sanitizer,
+      options,
+    );
+    ended.tree._endsAtRunBase = endsAtRunBase;
+    return ended;
   }
 
   /// [built], a run's tree as the builder built it, through the pipeline

@@ -594,7 +594,8 @@ final class HtmlRunIndex {
   /// there, or a run is open there and the fold took its snapshot. A run
   /// that reaches the layer's end may be open there, and no snapshot is
   /// taken at the end, so the end is no such boundary while a run reaches
-  /// it.
+  /// it, nor while a run whose home is inside the last block ends off base:
+  /// the formatting elements it leaves open go on in the block after.
   ///
   /// This is the fold's fact a stream reads of each top-level block it
   /// would settle: a block after which a fold-layer node is open where the
@@ -603,7 +604,9 @@ final class HtmlRunIndex {
   bool resumesAt(int index, int length) {
     if (index >= length) {
       for (final HtmlFoldRun run in runs) {
-        if (run.homePath.isEmpty && run.markdownEnd >= length) {
+        if (run.homePath.isEmpty
+            ? run.markdownEnd >= length
+            : run.homePath[0] >= length - 1 && !run.tree.endsAtRunBase) {
           return false;
         }
       }
