@@ -3748,6 +3748,9 @@ final class _HtmlAstBuilder {
         _hasCustomHeadingSlugs = true;
         _unitHasCustomSlugs = true;
       }
+      if (memo.holdsIds) {
+        _holdsIds = true;
+      }
       if (memo.headingElements.isNotEmpty) {
         _stretchHeadings = true;
         final Map<Object, HtmlElement> map = _headingElementByIdentity ??=
@@ -3820,6 +3823,7 @@ final class _HtmlAstBuilder {
       maxOlDepth: _unitMaxOl,
       hasHeadings: _unitHasHeadings,
       hasCustomHeadingSlugs: _unitHasCustomSlugs,
+      holdsIds: _holdsIds,
       wrappers: List<HtmlWrapperEntry>.of(_activeWrappers),
       headingLevel: _activeHeadingLevel,
       ulDepth: _ulDepth,
@@ -3831,6 +3835,7 @@ final class _HtmlAstBuilder {
     _unitMaxOl = _olDepth;
     _unitHasHeadings = false;
     _unitHasCustomSlugs = false;
+    _holdsIds = false;
     return recording;
   }
 
@@ -3847,6 +3852,7 @@ final class _HtmlAstBuilder {
     final int maxOl = _unitMaxOl;
     final bool hasHeadings = _unitHasHeadings;
     final bool hasCustom = _unitHasCustomSlugs;
+    final bool holdsIds = _holdsIds;
     // The unit around this one reached what this one did.
     if (recording.maxUlDepth > _unitMaxUl) {
       _unitMaxUl = recording.maxUlDepth;
@@ -3856,6 +3862,7 @@ final class _HtmlAstBuilder {
     }
     _unitHasHeadings = recording.hasHeadings || hasHeadings;
     _unitHasCustomSlugs = recording.hasCustomHeadingSlugs || hasCustom;
+    _holdsIds = recording.holdsIds || holdsIds;
     final bool admits =
         _blockCount != recording.blockCount ||
         _inlineCount != recording.inlineCount ||
@@ -3912,6 +3919,7 @@ final class _HtmlAstBuilder {
       maxOlDepth: maxOl,
       hasHeadings: hasHeadings,
       hasCustomHeadingSlugs: hasCustom,
+      holdsIds: holdsIds,
       headingElements: headingElements,
       wrappers: recording.wrappers,
       headingLevel: recording.headingLevel,
@@ -3971,6 +3979,11 @@ final class _HtmlAstBuilder {
   int _unitMaxOl = 0;
   bool _unitHasHeadings = false;
   bool _unitHasCustomSlugs = false;
+
+  /// Whether the unit being converted, or the conversion outside every
+  /// unit, holds a node [_foldNextId] gave its id, here or in the earlier
+  /// conversion a memo or a flow list's record is from.
+  bool _holdsIds = false;
 
   /// What the conversion reached since the last mark of the flow list
   /// being recorded ([_FlowRecord]): the deepest lists it entered, and
@@ -4159,6 +4172,12 @@ final class _HtmlAstBuilder {
     if (!_stopped) {
       _blockCount--;
     }
+  }
+
+  /// The id of a node the run adds at a Markdown container's level.
+  String _nextFoldNodeId() {
+    _holdsIds = true;
+    return _foldNextId!();
   }
 
   String _nextNestedBlockId(String prefix) {
@@ -6100,6 +6119,7 @@ final class _HtmlAstBuilder {
     _blockCount += blocks;
     _inlineCount += inlines;
     _listItemCount += items;
+    _holdsIds = _holdsIds || old.holdsIds;
     _reachFlow(run, ul, ol);
     final _FlowRecord? record = run.record;
     if (record != null) {
@@ -6271,6 +6291,7 @@ final class _HtmlAstBuilder {
     _blockCount += blocks;
     _inlineCount += inlines;
     _listItemCount += items;
+    _holdsIds = _holdsIds || old.holdsIds;
     _admittedSlots = old.endAdmitted;
     _reachFlow(run, ul, ol);
     return true;
@@ -6406,7 +6427,8 @@ final class _HtmlAstBuilder {
           ..endInlines = _inlineCount - run.inlines
           ..endItems = _listItemCount - run.items
           ..endNested = _nestedOutsideMemos - run.nested
-          ..endAdmitted = _admittedSlots;
+          ..endAdmitted = _admittedSlots
+          ..holdsIds = _holdsIds;
         owner._flowRecord = record;
         owner._standsFor?._flowRecord = record;
       }
@@ -6646,7 +6668,7 @@ final class _HtmlAstBuilder {
     // The blocks converted from HTML take the group node's id as the prefix
     // of theirs, as an HTML block's resolved blocks do; Markdown parts keep
     // their own ids.
-    final String blockId = _foldNextId!();
+    final String blockId = _nextFoldNodeId();
     final List<MarkdownBlockNode> blocks = idPrefix == blockId
         ? converted
         : rebindResolvedHtmlFragmentIds(
@@ -7060,7 +7082,7 @@ final class _HtmlAstBuilder {
         children.insert(
           0,
           createFrozenParagraphNode(
-            blockId: _foldNextId!(),
+            blockId: _nextFoldNodeId(),
             children: freezeFreshList<MarkdownInlineNode>(marker.inlines),
             span: marker.lineSpan,
           ),
@@ -14417,6 +14439,7 @@ final class _FoldUnitMemo {
     required this.maxOlDepth,
     required this.hasHeadings,
     required this.hasCustomHeadingSlugs,
+    required this.holdsIds,
     required this.headingElements,
     required this.wrappers,
     required this.headingLevel,
@@ -14438,6 +14461,10 @@ final class _FoldUnitMemo {
   final int maxOlDepth;
   final bool hasHeadings;
   final bool hasCustomHeadingSlugs;
+
+  /// Whether the unit holds a node whose id a conversion made, which a
+  /// conversion that does not read this memo makes again.
+  final bool holdsIds;
   final List<(Object, HtmlElement)> headingElements;
   final List<HtmlWrapperEntry> wrappers;
   final int? headingLevel;
@@ -14489,6 +14516,7 @@ final class _FoldUnitMemo {
     maxOlDepth: maxOlDepth,
     hasHeadings: hasHeadings,
     hasCustomHeadingSlugs: hasCustomHeadingSlugs,
+    holdsIds: holdsIds,
     headingElements: headingElements,
     wrappers: wrappers,
     headingLevel: headingLevel,
@@ -14516,6 +14544,7 @@ final class _FoldUnitRecording {
     required this.maxOlDepth,
     required this.hasHeadings,
     required this.hasCustomHeadingSlugs,
+    required this.holdsIds,
     required this.wrappers,
     required this.headingLevel,
     required this.ulDepth,
@@ -14538,6 +14567,7 @@ final class _FoldUnitRecording {
   final int maxOlDepth;
   final bool hasHeadings;
   final bool hasCustomHeadingSlugs;
+  final bool holdsIds;
   final List<HtmlWrapperEntry> wrappers;
   final int? headingLevel;
   final int ulDepth;
@@ -14741,6 +14771,10 @@ final class _FlowRecord {
   int endItems = 0;
   int endNested = 0;
   int endAdmitted = 0;
+
+  /// Whether the unit the list is in held, by the list's end, a node whose
+  /// id a conversion made ([_HtmlAstBuilder._holdsIds]).
+  bool holdsIds = false;
 
   /// The greatest index of [out] whose block holds child blocks, which a
   /// move does not shift whole ([_FoldUnitMemo._movable]); -1 for none.
@@ -18932,6 +18966,14 @@ final class HtmlTreeBuilder {
   /// attribute (used by open-block map-back to distinguish source `<img>` tags
   /// lacking `src` from those whose `src` was dropped by the URL policy).
   bool _sawImgWithoutSrc = false;
+
+  /// Whether the last Markdown leaf fed stands in the tree as one element
+  /// that maps to one node with the block's own id and takes nothing from
+  /// an HTML budget but for the wrappers around it: the element records the
+  /// block whole, or it holds a paragraph's inline content and the paragraph
+  /// left what is open as it was.
+  bool get leafStandsWhole => _leafStandsWhole;
+  bool _leafStandsWhole = false;
 
   /// HTML5's frameset-ok flag.
   bool _framesetOk = true;
@@ -23364,6 +23406,69 @@ final class HtmlTreeBuilder {
     );
   }
 
+  /// How many formatting elements wrap the next leaf at most while
+  /// [opensOnlyFormatting] holds: those open and those it reconstructs.
+  int get formattingDepth {
+    int depth = _stack.length - 1;
+    for (final HtmlElement? entry in _formatting) {
+      if (entry != null && !entry._open) {
+        depth++;
+      }
+    }
+    return depth;
+  }
+
+  /// Whether every element open inside the run is one HTML5 formatting
+  /// element inside another, the builder has repaired nothing, and nothing
+  /// waits in a table, a template or a raw-text element: ending the run
+  /// here closes those elements and does nothing else.
+  bool get opensOnlyFormatting {
+    if (_mode != _HtmlInsertionMode.inBody ||
+        _repairs != 0 ||
+        _readsRawText ||
+        _templateModes.isNotEmpty ||
+        _pendingTableText.isNotEmpty) {
+      return false;
+    }
+    for (int i = 1; i < _stack.length; i++) {
+      final HtmlElement element = _stack[i];
+      if (element is _SkippedRun ||
+          element.namespace != HtmlNamespace.html ||
+          _htmlTagFactsOf(element.tagId) & _formattingFact == 0) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Whether an element that keeps white space, a `code` or a `tt`, is
+  /// open: the line feeds the Markdown layer writes around its containers
+  /// and between its blocks then stand in the tree as text of their own,
+  /// each a paragraph with the wrappers of every open element, where they
+  /// otherwise take nothing. Where [opensOnlyFormatting] holds between two
+  /// blocks, the line feed after the first has reconstructed every
+  /// formatting element, so none waits outside the open ones.
+  bool get keepsWhiteSpace {
+    bool keeps(HtmlElement element) =>
+        element.namespace == HtmlNamespace.html &&
+        (element.tagId == _HtmlTag.code.index ||
+            element.tagId == _HtmlTag.tt.index);
+    assert(
+      !opensOnlyFormatting ||
+          _formatting.every(
+            (HtmlElement? entry) =>
+                entry == null || entry._open || !keeps(entry),
+          ),
+      'no element that keeps white space waits to be reconstructed',
+    );
+    for (int i = 1; i < _stack.length; i++) {
+      if (keeps(_stack[i])) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /// Gives the builder back with no tree: a run whose one block mapped back
   /// to its own node.
   void discardRun() {
@@ -24379,6 +24484,10 @@ final class HtmlTreeBuilder {
     );
   }
 
+  /// Feeds the line feed after the last leaf block fed, which ends at [at]
+  /// and was fed without it.
+  void feedLineFeedAfter(int at) => _feedNewline(at);
+
   /// Feeds the line feed cmark-gfm writes after a block, at [at].
   void _feedNewline(int at) {
     if (_readsRawText) {
@@ -24608,6 +24717,7 @@ final class HtmlTreeBuilder {
   }) {
     final SourceSpan span = block.span;
     _openBlockEnd = span.endOffset;
+    _leafStandsWhole = false;
     if (_readsRawText) {
       _feedParseFormText(
         HtmlParseFormEmitter(options: _runOptions!).emitBlock(
@@ -24639,6 +24749,13 @@ final class HtmlTreeBuilder {
     }
     final bool own =
         element != null && _settleLeaf(start, element, baseBefore: baseBefore);
+    _leafStandsWhole =
+        own ||
+        (element != null &&
+            block is ParagraphNode &&
+            !element._blockMark!.closedBeforeEnd &&
+            _aloneSince(start, element) &&
+            !_reconstructsAfterLastMarker());
     if (trailingNewline) {
       _feedNewline(span.endOffset);
     }
@@ -25711,7 +25828,10 @@ List<MarkdownInlineNode> foldFeedInlinesOf(List<MarkdownInlineNode> nodes) =>
 /// A run is one fragment for the HTML budgets: the first refusal stops the
 /// conversion, what was built is kept, and the run's last top-level node
 /// records the rest ([HtmlInheritedContext.restOmitted]), a run cut to
-/// nothing mapping to one [HtmlBlockNode] over the run that carries it.
+/// nothing mapping to one [HtmlBlockNode] over the run that carries it. The
+/// inlines the budget admitted are counted in the answer, which tells too
+/// whether a node of it has an id of its own, given by [nextId] in this
+/// conversion or an earlier one.
 ///
 /// Each unit of the tree (a Markdown part, or a block element at a fold
 /// list's level) converts through the memo an earlier conversion recorded
@@ -25723,6 +25843,8 @@ List<MarkdownInlineNode> foldFeedInlinesOf(List<MarkdownInlineNode> nodes) =>
   bool restOmitted,
   List<({HtmlElement element, List<int> path})> headingBindings,
   Map<List<MarkdownBlockNode>, KnownChildEnds>? childEnds,
+  int inlines,
+  bool holdsIds,
 })
 convertFoldRunTree(
   HtmlTree tree, {
@@ -25806,6 +25928,8 @@ convertFoldRunTree(
     restOmitted: builder._stopped,
     headingBindings: builder._collectHeadingBindings(frozen),
     childEnds: builder._childEnds,
+    inlines: builder._inlineCount,
+    holdsIds: builder._holdsIds,
   );
 }
 

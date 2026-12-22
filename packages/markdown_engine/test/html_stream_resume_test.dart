@@ -559,6 +559,8 @@ void main() {
         bool restOmitted,
         List<({HtmlElement element, List<int> path})> headingBindings,
         Map<List<MarkdownBlockNode>, KnownChildEnds>? childEnds,
+        int inlines,
+        bool holdsIds,
       })
       again = convertFoldRunTree(
         run.tree,
@@ -577,6 +579,42 @@ void main() {
         fresh.resolvedBlocks.length,
       );
     });
+
+    // A conversion that reads a closed element through its memo makes none
+    // of the ids the element's nodes hold, and still tells of them.
+    // Mutation: drop the read of `_FoldUnitMemo.holdsIds` in
+    // `_foldUnitFromMemo` (red: the conversion tells of no such id).
+    test(
+      'a tree converted again tells of an id an earlier conversion made',
+      () {
+        const MarkdownOptions options = MarkdownOptions.github();
+        for (final (String source, bool holds) in const <(String, bool)>[
+          ('<code>\n\n> [!TIP]\n>\n> a\n\nx\n', true),
+          ('<code>\n\n> a\n\nx\n', false),
+        ]) {
+          final MarkdownDocument doc = _engine.parse(source, options: options);
+          final HtmlFoldRun run = documentRunIndex(doc).runs.single;
+          expect(run.holdsIds, holds, reason: source);
+          int ids = 0;
+          final bool again = convertFoldRunTree(
+            run.tree,
+            options: options,
+            source: FoldSource(source),
+            runSpan: SourceSpan(
+              startOffset: 0,
+              endOffset: source.length,
+              startLine: 1,
+              endLine: '\n'.allMatches(source).length,
+            ),
+            lineOf: (int offset) => 1,
+            nextId: () => 'again-${ids++}',
+            htmlBlocks: const <HtmlBlockNode>[],
+          ).holdsIds;
+          expect(ids, 1, reason: source);
+          expect(again, holds, reason: source);
+        }
+      },
+    );
   });
 
   group('cache context', () {

@@ -11,8 +11,10 @@
 // its place where the element around them writes its id into them; and a
 // parse, an edit and a stream read each HTML block a run takes in once, in
 // the run, and give the documents resolving every HTML block as it is met
-// gives.
+// gives; and a stream's chunk ends the run open at its end once, and copies
+// none of its settled text for it.
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart'
@@ -30,11 +32,17 @@ import 'package:markdown_engine/src/html_block_parser.dart'
         countStandaloneHtmlResolutions,
         debugEagerHtmlBlockResolution;
 import 'package:markdown_engine/src/html_fold.dart'
-    show countFoldRunsBegun, countRunNodeBindings, countSnapshotsCarried;
+    show
+        countFoldRunEnds,
+        countFoldRunsBegun,
+        countRunNodeBindings,
+        countSnapshotsCarried;
 import 'package:markdown_engine/src/incremental.dart'
     show countWindowHeadingVisits;
 import 'package:markdown_engine/src/reconcile.dart' show countSharedChildPairs;
 import 'package:markdown_engine/src/security.dart' show countSanitizedChildren;
+import 'package:markdown_engine/src/streaming.dart'
+    show debugResetStreamingCounters, debugStreamingDefinitionSteps;
 import 'package:test/test.dart';
 
 import '../../../tool/src/benchmark_workloads.dart'
@@ -1340,6 +1348,116 @@ void main() {
         expect(
           <String>[for (final i in document.outline) i.slug],
           <String>[for (final i in parsed.outline) i.slug],
+        );
+      }
+    }
+  });
+
+  // A chunk of a stream under an unclosed inline tag: the settle loop reads a
+  // walk that leaves the run open, and the published document's fold, which
+  // adds the footnote section, goes on from it and ends the run. The chunk
+  // the tag opens in ends the run for the settle loop too: how the run ends
+  // is known once a fold of the stream has ended it.
+  // Mutation: let `HtmlStreamWalk.endIsKnown` answer false (red: 2 an
+  // append).
+  test('a stream chunk after an unclosed inline tag ends its run once', () {
+    final StringBuffer out = StringBuffer('<b>stray[^n]\n\n[^n]: Note.\n\n');
+    for (int i = 1; i <= 80; i++) {
+      out.write('Paragraph $i with **strong** text.\n\n- one $i\n- two $i\n\n');
+    }
+    final String source = out.toString();
+    for (final MarkdownOptions options in _presets) {
+      final StreamingMarkdownController controller =
+          StreamingMarkdownController(options: options);
+      addTearDown(controller.dispose);
+      final List<int> ended = <int>[];
+      for (int i = 0; i < 60; i++) {
+        final String chunk = source.substring(
+          (i * source.length) ~/ 60,
+          ((i + 1) * source.length) ~/ 60,
+        );
+        ended.add(countFoldRunEnds(() => controller.append(chunk)).$2);
+      }
+      expect(ended, <int>[
+        2,
+        for (int i = 1; i < 60; i++) 1,
+      ], reason: '${options.githubSurface}');
+      expect(controller.settledPrefixBlockCount, greaterThan(100));
+      expect(
+        controller.finish().toHtml(),
+        MarkdownEngine(defaultOptions: options).parse(source).toHtml(),
+      );
+    }
+  });
+
+  // The settle loop's walk reads its source before the blocks it walked
+  // settle, while the stream holds their text, so a stream that needs none
+  // of its settled text copies none.
+  // Mutation: drop the `holdSource` call in `_foldForSettle` (red: definition
+  // steps are counted).
+  test('a stream under an unclosed inline tag copies no settled text', () {
+    final StringBuffer out = StringBuffer('<b>stray\n\n');
+    for (int i = 1; i <= 40; i++) {
+      out.write('Paragraph $i with **strong** text.\n\n- one $i\n- two $i\n\n');
+    }
+    final String source = out.toString();
+    for (final MarkdownOptions options in _presets) {
+      final StreamingMarkdownController controller =
+          StreamingMarkdownController(options: options);
+      addTearDown(controller.dispose);
+      debugResetStreamingCounters();
+      for (int i = 0; i < source.length; i += 100) {
+        controller.append(
+          source.substring(i, math.min(i + 100, source.length)),
+        );
+      }
+      expect(controller.settledPrefixBlockCount, greaterThan(50));
+      expect(
+        debugStreamingDefinitionSteps,
+        0,
+        reason: '${options.githubSurface}',
+      );
+      expect(
+        controller.finish().toHtml(),
+        MarkdownEngine(defaultOptions: options).parse(source).toHtml(),
+      );
+    }
+  });
+
+  // A fold of the stream takes one id for the run it ends, and a published
+  // document that adds a footnote section is folded after the layer the
+  // settle loop reads, so such a chunk takes two ids whether or not the
+  // settle loop had to end the run. The id shows on the `<div>` of the last
+  // chunk.
+  // Mutation: take no id for the settle loop's walk in `_foldStream` when
+  // the published layer is longer (red: 5 for 7).
+  test('a stream names a run the same whether the settle loop ended it or '
+      'left it open', () {
+    const List<String> body = <String>[
+      '<b>\n\none[^n]\n\n',
+      'two\n\n',
+      'three\n\n',
+      '<div>x</div>\n\n',
+    ];
+    for (final MarkdownOptions options in _presets) {
+      for (final (String definition, String id) in const <(String, String)>[
+        ('', 'stream-h-3'),
+        ('[^n]: Note.\n\n', 'stream-h-7'),
+      ]) {
+        final StreamingMarkdownController controller =
+            StreamingMarkdownController(options: options);
+        addTearDown(controller.dispose);
+        controller.append(definition);
+        body.forEach(controller.append);
+        expect(
+          <String>{
+            for (final MarkdownBlockNode block in controller.document.blocks)
+              ...RegExp(
+                r'stream-h-\d+',
+              ).allMatches(block.blockId).map((Match m) => m[0]!),
+          },
+          <String>{id},
+          reason: '${options.githubSurface} "$definition"',
         );
       }
     }

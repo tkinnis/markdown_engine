@@ -228,6 +228,22 @@ Post-`warmUp()` concurrent dispatch (`Future.wait`) over the same 10 diagrams:
 
 `tool/benchmark_suite.dart` also registers stable incremental regression IDs for `incremental_plan_routing` (`<= 5.000 ms`), `incremental_top_paragraph_edit` (`<= 25.000 ms`), `incremental_footnote_doc_edit` (`<= 25.000 ms`), and `incremental_metadata_edit` (`<= 25.000 ms`), refreshed on an idle reference host via `--update-baseline`.
 
+## What the GitHub Presets Cost
+
+`MarkdownOptions.github()` and `MarkdownOptions.githubComment()` turn on `resolveHtml`: the whole document goes through one HTML tree builder, so a tag opened in one block holds the blocks after it, as on GitHub. That work comes on top of the Markdown parse, and only documents that hold raw HTML pay it. Native AOT medians on an Apple M4, on the workloads `tool/release_compare.dart` counts:
+
+| Workload | `MarkdownOptions.gfm()` | `MarkdownOptions.github()` | `MarkdownOptions.githubComment()` |
+| :--- | ---: | ---: | ---: |
+| HTML-heavy README (20 KB), parse + `toHtml()` | 0.19 ms | 1.10 ms (5.9x) | 1.07 ms (5.7x) |
+| `doc/SHOWCASE.md`, parse + `toHtml()` | 0.37 ms | 0.83 ms (2.2x) | 0.77 ms (2.1x) |
+| 5,000-line document, parse + `toHtml()` | 2.14 ms | 2.72 ms (1.3x) | 2.54 ms (1.2x) |
+| One edit inside a `<div>` around 1,000 paragraphs | 10.0 us | 38.0 us (3.8x) | 37.9 us (3.8x) |
+| README after a `<b>` that never closes, streamed in 200 chunks, per chunk | 6.3 us | 73.0 us (12x) | 71.2 us (11x) |
+
+* **Streaming under an unclosed inline tag**: while a tag such as `<b>` stays open, everything after it belongs to one HTML tree, and each chunk turns that whole tree into document blocks again. A chunk therefore costs more as the stream grows: with chunks of the same size, 0.07 ms per chunk over 200 chunks, 0.12 ms over 400 and 0.19 ms over 800 under `MarkdownOptions.github()`, against 6 to 8 us at every length under `MarkdownOptions.gfm()`. Once the tree holds more than `MarkdownBudgets.maxHtmlInlines` inlines (4,000 by default, reached after about 220 KB of this text), each chunk also reads the tree again from the tag that opened it: over 1,600 chunks (250 KB) the average is 1.2 ms per chunk. An unclosed `<code>` or `<tt>` costs more, since the white space between blocks is text under it and takes inlines of its own: 0.28 ms per chunk over 200 chunks, 0.50 ms over 400, 2.7 ms over 800 and 8.7 ms over 1,600. Closing the tag takes the blocks after it out of the tree: with the tag closed after one paragraph, the same streams cost 0.02 to 0.04 ms per chunk.
+* **The other rows**: a full parse, and an edit inside a long HTML container, also cost more than under `MarkdownOptions.gfm()` or `MarkdownOptions()`. The more raw HTML a document holds, the larger the difference.
+* **Turning it off**: `const MarkdownOptions.github().copyWith(resolveHtml: false)` keeps the preset's other choices and streams and edits at the `MarkdownOptions.gfm()` figures. Each raw HTML block is then read on its own, so a tag does not reach past its block.
+
 ## Release Regression Gate Against Published 0.2.1 (`tool/release_compare.dart`)
 
 `dart run tool/release_compare.dart` enforces head-to-head non-regression against the published `v0.2.1` release on the same host, complementing the relative baseline checks in `tool/benchmark_suite.dart`. `tool/release_compare/README.md` holds the full protocol; in short:

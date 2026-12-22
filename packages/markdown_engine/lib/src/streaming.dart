@@ -480,6 +480,17 @@ final class StreamingMarkdownController {
   /// written over in place too.
   int _foldSettledEnd = 0;
 
+  /// Under `resolveHtml`, between the settle loop and the document of the
+  /// same call, the walk the loop read: the settled blocks and the tail's
+  /// folded from [_fold], the run at their end still open. The fold of the
+  /// published document ends it and becomes [_fold]; `null` outside such a
+  /// call, and where the loop had to end the run to read its fold
+  /// ([HtmlStreamWalk.endIsKnown]).
+  HtmlStreamWalk? _walk;
+
+  /// How many settled blocks the stream held when it made [_walk].
+  int _walkSettledLen = 0;
+
   /// Under `resolveHtml`, the settled fold-layer nodes once a fold found a
   /// run: the settled prefix the controller publishes. `null` while it is
   /// [_settledBlocks] itself, every settled block mapping to itself.
@@ -1435,6 +1446,7 @@ final class StreamingMarkdownController {
 
   /// Clears the fold cursor and the settled fold-layer nodes.
   void _clearFold() {
+    _walk = null;
     _fold = null;
     _foldKept = 0;
     _foldSettledEnd = 0;
@@ -1709,24 +1721,52 @@ final class StreamingMarkdownController {
   /// Folds [layer], a Markdown layer of the stream whose first [settledLen]
   /// blocks are settled, from the fold cursor: the stream's last fold, from
   /// the first block of [layer] that is not the one that fold read at its
-  /// index, past the settled blocks it still holds ([_foldKept]). The fold
-  /// becomes the cursor's.
+  /// index, past the settled blocks it still holds ([_foldKept]). A walk the
+  /// settle loop left open ([_walk]) goes on to the end of [layer] instead,
+  /// which starts with the blocks it walked. The fold becomes the cursor's.
   HtmlStreamFold _foldStream(List<MarkdownBlockNode> layer, int settledLen) {
-    final HtmlStreamFold fold = foldStreamLayer(
-      layer,
-      previous: _fold,
-      kept: _fold == null ? settledLen : _foldKept,
-      options: effectiveOptions,
-      sourceOf: _normalizedBuffer,
-      sourceFrom: _normalizedFrom,
-      holdsRawHtml: (int index) => blockHoldsRawHtml(layer[index]),
-      nextId: () => 'stream-h-${_foldNextId++}',
-    );
+    bool holdsRawHtml(int index) => blockHoldsRawHtml(layer[index]);
+    final HtmlStreamWalk? walk = _walk;
+    final HtmlStreamFold fold;
+    if (walk != null) {
+      final bool walked = layer.length == walk.length;
+      if (!walked) {
+        // The fold of the walk's own layer takes an id for its run, and the
+        // fold of [layer] the next one: an id does not depend on whether
+        // the settle loop had to end the run.
+        _nextFoldId();
+      }
+      fold = walk.complete(layer, holdsRawHtml: holdsRawHtml);
+      _walk = null;
+      assert(
+        !walked || fold.runIndex.resumesAt(settledLen, layer.length),
+        'the fold goes on from where the settle loop cut',
+      );
+    } else {
+      fold = foldStreamLayer(
+        layer,
+        previous: _fold,
+        kept: _fold == null ? settledLen : _foldKept,
+        options: effectiveOptions,
+        sourceOf: _normalizedBuffer,
+        sourceFrom: _normalizedFrom,
+        holdsRawHtml: holdsRawHtml,
+        nextId: _nextFoldId,
+      );
+    }
+    _setFold(fold, settledLen);
+    return fold;
+  }
+
+  /// Makes [fold], whose layer's first [settledLen] blocks are settled, the
+  /// one the fold cursor goes on from.
+  void _setFold(HtmlStreamFold fold, int settledLen) {
     _fold = fold;
     _foldKept = settledLen;
     _foldSettledEnd = settledLen;
-    return fold;
   }
+
+  String _nextFoldId() => 'stream-h-${_foldNextId++}';
 
   /// Under `resolveHtml`, the fold layer of the stream: the settled
   /// fold-layer nodes, then the fold of [active] after the [settledLen]
@@ -1845,6 +1885,7 @@ final class StreamingMarkdownController {
         (!_foldHoldsRun && !_anyHoldsRawHtml(settled, settledBase))) {
       return settled;
     }
+    assert(_walk == null, 'the call that settled the blocks ends its walk');
     final HtmlStreamFold fold = foldStreamLayer(
       settled,
       previous: _fold,
@@ -1855,46 +1896,89 @@ final class StreamingMarkdownController {
       sourceOf: _normalizedBuffer,
       sourceFrom: _normalizedFrom,
       holdsRawHtml: (int index) => blockHoldsRawHtml(settled[index]),
-      nextId: () => 'stream-h-${_foldNextId++}',
+      nextId: _nextFoldId,
     );
-    _fold = fold;
-    _foldKept = settled.length;
-    _foldSettledEnd = settled.length;
+    _setFold(fold, settled.length);
     if (fold.runIndex.isEmpty && _foldSettled == null) {
       return settled;
     }
     return _publishFold(fold, settled.length, finished: true);
   }
 
-  /// Under `resolveHtml`, the fold of the Markdown layer the settle loop
-  /// reads: the settled blocks, then [tailBlocks], folded from the cursor;
-  /// `null` while no block the stream holds takes the fold off base.
-  HtmlStreamFold? _foldForSettle(List<MarkdownBlockNode> tailBlocks) {
+  /// Under `resolveHtml`, folds the Markdown layer the settle loop reads
+  /// ([_foldStopsAt]): the settled blocks, then [tailBlocks], from the
+  /// cursor. The run at their end stays open for the published document's
+  /// fold to end ([_walk]) where the walk knows what ending it here gives,
+  /// and is ended here otherwise. Nothing is folded while no block the
+  /// stream holds takes the fold off base.
+  void _foldForSettle(List<MarkdownBlockNode> tailBlocks) {
+    assert(_walk == null, 'the call that made a walk ends it');
     if (!_foldHoldsRun && !_anyHoldsRawHtml(tailBlocks, 0)) {
-      return null;
+      return;
     }
     final int settledLen = _settledBlocks.length;
-    return _foldStream(_streamLayer(settledLen, tailBlocks), settledLen);
+    final List<MarkdownBlockNode> layer = _streamLayer(settledLen, tailBlocks);
+    final HtmlStreamWalk walk = walkStreamLayer(
+      layer,
+      previous: _fold,
+      kept: _fold == null ? settledLen : _foldKept,
+      options: effectiveOptions,
+      sourceOf: _normalizedBuffer,
+      sourceFrom: _normalizedFrom,
+      holdsRawHtml: (int index) => blockHoldsRawHtml(layer[index]),
+      nextId: _nextFoldId,
+    );
+    if (walk.endIsKnown) {
+      walk.holdSource();
+      _walk = walk;
+      _walkSettledLen = settledLen;
+    } else {
+      _setFold(walk.end(), settledLen);
+    }
+  }
+
+  /// Ends the walk a call left open whose document no fold is published
+  /// for, where its layer ends, so the next call's fold goes on from it.
+  void _endWalk() {
+    final HtmlStreamWalk? walk = _walk;
+    if (walk == null) {
+      return;
+    }
+    _walk = null;
+    _setFold(walk.end(), _walkSettledLen);
   }
 
   /// Under `resolveHtml`, whether the fold could not go on from the boundary
   /// before Markdown-layer block [index]: a fold-layer node is open there
-  /// and the fold took no snapshot ([HtmlRunIndex.resumesAt]).
+  /// and the fold took no snapshot ([HtmlRunIndex.resumesAt]). Read from the
+  /// settle loop's walk while the call holds one.
   bool _foldStopsAt(int index) {
+    if (!effectiveOptions.resolveHtml) {
+      return false;
+    }
+    final HtmlStreamWalk? walk = _walk;
+    if (walk != null) {
+      return !walk.resumesAt(index);
+    }
     final HtmlStreamFold? fold = _fold;
-    return effectiveOptions.resolveHtml &&
-        fold != null &&
+    return fold != null &&
         index <= fold.layer.length &&
         !fold.runIndex.resumesAt(index, fold.layer.length);
   }
 
   /// Whether the fold is off base at the boundary before Markdown-layer
-  /// block [index], one the cursor holds: a run is open there.
+  /// block [index], one the cursor holds: a run is open there. Read from
+  /// the settle loop's walk while the call holds one.
   bool _foldOpenAt(int index) {
+    final HtmlStreamWalk? walk = _walk;
+    if (walk != null) {
+      assert(walk.holdsOpenAt(index) && index < walk.length);
+      return true;
+    }
     final HtmlStreamFold? fold = _fold;
     return fold != null &&
         index <= fold.layer.length &&
-        fold.runIndex.openAt(index);
+        fold.runIndex.openAt(index, fold.layer.length);
   }
 
   @pragma('vm:never-inline')
@@ -2663,6 +2747,7 @@ final class StreamingMarkdownController {
     MarkdownOptions opts, {
     String? normalizedSource,
   }) {
+    _endWalk();
     final MarkdownEngine e = engine;
     _currentDocument = createDeferredParseDocument(
       sourceChunks: _rawChunks,
@@ -4279,7 +4364,7 @@ final class StreamingMarkdownController {
       options: effectiveOptions,
       sourceOf: () => '',
       holdsRawHtml: (int index) => blockHoldsRawHtml(blocks[index]),
-      nextId: () => 'stream-h-${_foldNextId++}',
+      nextId: _nextFoldId,
       mapRuns: false,
     ).runIndex.isEmpty;
   }
@@ -6012,9 +6097,9 @@ final class StreamingMarkdownController {
     bool bestAfterBlank = false;
     final bool closeLogReadable =
         !bp.lastHadUnclosedFrontmatter && !phase1.budgetExceeded;
-    final HtmlStreamFold? fold = opts.resolveHtml
-        ? _foldForSettle(tailBlocks)
-        : null;
+    if (opts.resolveHtml) {
+      _foldForSettle(tailBlocks);
+    }
     final int foldBase = _settledBlocks.length;
 
     for (int i = 0; i < pairCount; i++) {
@@ -6028,7 +6113,6 @@ final class StreamingMarkdownController {
             candidate,
             opts,
             closeLogReadable,
-            fold: fold,
             foldIndex: foldBase + i + 1,
           )) {
         break;
@@ -6405,13 +6489,11 @@ final class StreamingMarkdownController {
   /// waits.
   ///
   /// Under `resolveHtml` the document stream's fold owns HTML containers,
-  /// and the block reads the fold's fact instead: [fold], the fold of the
-  /// settled blocks and the tail, at the boundary [foldIndex] after the
-  /// block. A block settles while the stream is at base after it, or while
-  /// the fold-layer node it belongs to is open there and the fold took its
-  /// snapshot, which the fold cursor goes on from
-  /// ([HtmlRunIndex.resumesAt]); a block after which the fold could not go
-  /// on waits.
+  /// and the block reads the fold's fact instead ([_foldStopsAt]), at the
+  /// boundary [foldIndex] after the block. A block settles while the stream
+  /// is at base after it, or while the fold-layer node it belongs to is open
+  /// there and the fold took its snapshot, which the fold cursor goes on
+  /// from; a block after which the fold could not go on waits.
   ///
   /// A block that holds a definition list always waits
   /// ([_holdsDefinitionList]).
@@ -6421,14 +6503,12 @@ final class StreamingMarkdownController {
     MarkdownBlockNode candidate,
     MarkdownOptions opts,
     bool closeLogReadable, {
-    HtmlStreamFold? fold,
-    int foldIndex = 0,
+    required int foldIndex,
   }) {
     if (opts.resolveHtml) {
       // The fold's fact: after the block a fold-layer node is open where
       // the fold took no state, so the fold could not go on from there.
-      return (fold != null &&
-              !fold.runIndex.resumesAt(foldIndex, fold.layer.length)) ||
+      return _foldStopsAt(foldIndex) ||
           (opts.definitionLists && _holdsDefinitionList(candidate));
     }
     if (candidate is HtmlBlockNode) {

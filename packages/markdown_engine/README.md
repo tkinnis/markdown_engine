@@ -209,6 +209,8 @@ Verified against the vendored CommonMark 0.31.2 and `github/cmark-gfm` 0.29.0.gf
 
 The repository's native AOT benchmark suite (`tool/benchmark_suite.dart`) times these workloads under `MarkdownOptions.gfm()` and fails CI when a median passes its ceiling. Measured figures, hardware, methodology and head-to-head comparisons are in the [Benchmarks report](https://github.com/tkinnis/markdown_engine/blob/main/doc/BENCHMARKS.md).
 
+The GitHub presets (`MarkdownOptions.github()` and `MarkdownOptions.githubComment()`) resolve raw HTML across blocks, which costs more than `MarkdownOptions.gfm()` on documents that hold raw HTML. While a stream sits under an inline tag that never closes, such as a stray `<b>`, each chunk costs more as the stream grows; the report's section "What the GitHub Presets Cost" has the figures and the option that turns it off.
+
 | Workload | Payload | Measures | CI ceiling (median) |
 | :--- | ---: | :--- | ---: |
 | `small_doc_parse_and_html` | 937 B (18 lines) | Full GFM parse + `toHtml()` | 2 ms |

@@ -31,11 +31,18 @@ const Object _finish = #finish;
 MarkdownEngine _budget({
   int maxBlocks = MarkdownBudgets.defaultMaxBlocks,
   int maxTokens = MarkdownBudgets.defaultMaxTokens,
+  int maxHtmlBlocks = MarkdownBudgets.defaultMaxHtmlBlocks,
+  int maxHtmlInlines = MarkdownBudgets.defaultMaxHtmlInlines,
   bool resolveHtml = false,
 }) => MarkdownEngine(
   defaultOptions: MarkdownOptions(
     resolveHtml: resolveHtml,
-    budgets: MarkdownBudgets(maxBlocks: maxBlocks, maxTokens: maxTokens),
+    budgets: MarkdownBudgets(
+      maxBlocks: maxBlocks,
+      maxTokens: maxTokens,
+      maxHtmlBlocks: maxHtmlBlocks,
+      maxHtmlInlines: maxHtmlInlines,
+    ),
   ),
 );
 
@@ -703,6 +710,66 @@ void main() {
         expect(afterStop, greaterThan(0));
       },
     );
+  });
+
+  // The budget runs out while a run is open: the published fold, which the
+  // settle loop's walk goes on to, leaves out what the stop leaves out, and
+  // the next chunk goes on from the settled blocks alone.
+  // Mutation: count every block of the published layer as one the cursor
+  // stands after (red: a snapshot differs from the parse).
+  test('a budget stop inside an open run', () {
+    final String body = <String>[
+      for (int i = 1; i <= 12; i++) 'Paragraph $i.\n\n- item $i\n\n',
+    ].join();
+    for (final int maxBlocks in const <int>[4, 9, 16]) {
+      for (final String source in <String>[
+        '<b>\n\n$body',
+        '<b>\n\none\n\n<div>x</b>y</div>\n\n$body',
+        '<div>\n\n<b>\n\n$body</div>\n\n$body',
+      ]) {
+        final MarkdownEngine e = _budget(
+          maxBlocks: maxBlocks,
+          resolveHtml: true,
+        );
+        for (final int size in const <int>[5, 7, 24]) {
+          _expectExactStream(e, <String>[
+            for (int i = 0; i < source.length; i += size)
+              source.substring(i, min(i + size, source.length)),
+          ]);
+        }
+      }
+    }
+  });
+
+  // The wrappers an open inline tag puts around the inline content of each
+  // block take inlines of the HTML budget, so the budget runs out in a chunk
+  // that writes no tag, and what the run's end leaves out decides where the
+  // stream can settle.
+  // Mutation: drop the `maxHtmlInlines` test from `HtmlStreamWalk.endIsKnown`
+  // (red: the run does not end as the walk said).
+  test('an HTML budget that runs out under an open inline tag', () {
+    final String body = <String>[
+      for (int i = 1; i <= 8; i++) 'Paragraph $i, *em*.\n\n- item $i\n\n',
+    ].join();
+    for (final int budget in const <int>[2, 5, 12, 20]) {
+      for (final MarkdownEngine e in <MarkdownEngine>[
+        _budget(maxHtmlInlines: budget, resolveHtml: true),
+        _budget(maxHtmlBlocks: budget, resolveHtml: true),
+      ]) {
+        for (final String source in <String>[
+          '<b>\n\n$body',
+          '<code>\n\n<i>\n\n$body',
+          '<b>\n\none\n\n<div>x</div>\n\n$body',
+        ]) {
+          for (final int size in const <int>[5, 24, 60]) {
+            _expectExactStream(e, <String>[
+              for (int i = 0; i < source.length; i += size)
+                source.substring(i, min(i + size, source.length)),
+            ]);
+          }
+        }
+      }
+    }
   });
 
   group('a closer after a budget stop restarts at the document start', () {
