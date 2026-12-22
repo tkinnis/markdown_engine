@@ -4063,8 +4063,7 @@ final class StreamingMarkdownController {
       phase1,
       _sliceRecords,
       blockUse: bp.lastBlockUse!,
-      seedHeadingTexts:
-          opts.headingSlugs && phase1.hasHeading && headingsBefore > 0
+      seedHeadingTexts: opts.headingSlugs && headingsBefore > 0
           ? _settledHeadingTexts
           : null,
       seedHeadingCount: headingsBefore,
@@ -4087,10 +4086,10 @@ final class StreamingMarkdownController {
     _collectCitations(logs, fresh);
     final List<MarkdownBlockNode> blocks = phase2.blocks;
 
-    // A settle records the headings of a parse that holds a heading under
+    // A settle records the headings of a parse that may hold a heading under
     // slugs, so a resolution that holds none has none to compare.
     final List<String> texts = <String>[];
-    if (opts.headingSlugs && phase1.hasHeading) {
+    if (_mayRecordHeadings(phase1, opts)) {
       for (final MarkdownBlockNode block in blocks) {
         _collectHeadingTexts(block, opts, texts);
       }
@@ -5358,8 +5357,7 @@ final class StreamingMarkdownController {
       _tailRecords,
       blockUse: bp.lastBlockUse!,
       trailingListMeta: bp.trailingListMeta,
-      seedHeadingTexts:
-          slugs && phase1.hasHeading && _settledHeadingTexts.isNotEmpty
+      seedHeadingTexts: slugs && _settledHeadingTexts.isNotEmpty
           ? _settledHeadingTexts
           : null,
       seedHeadingCount: _settledHeadingTexts.length,
@@ -5449,7 +5447,7 @@ final class StreamingMarkdownController {
       _fmCheckFrom = -1;
     }
 
-    final bool trackHeadings = opts.headingSlugs && phase1.hasHeading;
+    final bool trackHeadings = _mayRecordHeadings(phase1, opts);
     final List<MarkdownBlockNode> tailBlocks = phase2.blocks;
 
     if (tailBlocks.length > 1 ||
@@ -6491,6 +6489,13 @@ final class StreamingMarkdownController {
         return false;
     }
   }
+
+  /// Whether the blocks of [phase1] may hold a heading that takes a slug in
+  /// the settled headings' order: Phase 1 saw one, or raw tags make headings
+  /// (`resolveHtml`), which only the resolution of the inlines around them
+  /// shows.
+  static bool _mayRecordHeadings(Phase1Result phase1, MarkdownOptions opts) =>
+      opts.headingSlugs && (phase1.hasHeading || opts.resolveHtml);
 
   @pragma('vm:never-inline')
   void _recordSettledBlockHeadings(
