@@ -960,6 +960,48 @@ void main() {
       });
     }
 
+    // Mutations: give the break after the marker no span (red: the soft
+    // and hard breaks span nothing); span the blockquote of a marker line
+    // with no paragraph after it from its element alone (red: the quote
+    // ends before the marker paragraph it holds).
+    test('the marker line spans the source it is read from', () {
+      for (final (String source, String breakText) in <(String, String)>[
+        ('<div>\n\n> [!NOTE]\n> Inside.\n\n</div>\n', '\n'),
+        ('<div>\n\n> [!TIP]  \n> Inside.\n\n</div>\n', '\n'),
+        ('<div>\n\n> [!NOTE]\n\n> Next.\n\n</div>\n', ''),
+      ]) {
+        final MarkdownDocument doc = const MarkdownEngine().parse(
+          source,
+          options: const MarkdownOptions.github(),
+        );
+        final BlockQuoteNode quote =
+            (doc.blocks.single as AlignedBlockNode).children.first
+                as BlockQuoteNode;
+        final int markerAt = source.indexOf('[!');
+        final ParagraphNode first = quote.children.first as ParagraphNode;
+        final MarkdownInlineNode marker = first.children.first;
+        expect(marker.span.startOffset, markerAt, reason: source);
+        if (breakText.isNotEmpty) {
+          final MarkdownInlineNode lineBreak = first.children[1];
+          final int lineFeed = source.indexOf('\n', markerAt);
+          expect(lineBreak.span.startOffset, lineFeed, reason: source);
+          expect(lineBreak.span.endOffset, lineFeed + 1, reason: source);
+        }
+        for (final MarkdownBlockNode child in quote.children) {
+          expect(
+            quote.span.startOffset,
+            lessThanOrEqualTo(child.span.startOffset),
+            reason: source,
+          );
+          expect(
+            quote.span.endOffset,
+            greaterThanOrEqualTo(child.span.endOffset),
+            reason: source,
+          );
+        }
+      }
+    });
+
     test('anyDepth keeps the alert inside a div', () {
       final MarkdownDocument doc = const MarkdownEngine().parse(
         '<div>\n\n> [!NOTE]\n> Inside.\n\n</div>\n',

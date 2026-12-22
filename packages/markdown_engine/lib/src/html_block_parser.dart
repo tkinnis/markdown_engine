@@ -5920,10 +5920,18 @@ final class _HtmlAstBuilder {
           ),
         );
       }
+      // The quote holds the marker's paragraph, which an element holding
+      // no content of its own does not reach.
+      final SourceSpan span = _foldSpanOf(
+        quote,
+        elem,
+        kept: kept.isEmpty ? null : kept.last,
+      );
+      final int markerEnd = children.first.span.endOffset;
       node = createFrozenBlockQuoteNode(
         blockId: quote.blockId,
         children: _freezeBlocks(children),
-        span: _foldSpanOf(quote, elem, kept: kept.isEmpty ? null : kept.last),
+        span: span.endOffset < markerEnd ? _foldSpanTo(quote, markerEnd) : span,
       );
     } else if (_sameBlocks(children, own)) {
       node = quote;
@@ -12901,11 +12909,28 @@ final class AlertMarkerLine {
   final SourceSpan lineSpan;
 
   /// The inline nodes the blockquote's first paragraph starts with: the
-  /// marker as text, then the line break after it when [continues].
-  List<MarkdownInlineNode> get inlines => <MarkdownInlineNode>[
-    TextNode(marker, span: markerSpan),
-    if (continues) hardBreak ? const HardBreakNode() : const SoftBreakNode(),
-  ];
+  /// marker as text, then the line break after it when [continues], which
+  /// spans the line feed ending [lineSpan], as a break the inline parser
+  /// reads does.
+  List<MarkdownInlineNode> get inlines {
+    final TextNode text = TextNode(marker, span: markerSpan);
+    if (!continues) {
+      return <MarkdownInlineNode>[text];
+    }
+    final SourceSpan lineFeed = createUncheckedSpan(
+      startOffset: lineSpan.endOffset - 1,
+      endOffset: lineSpan.endOffset,
+      startLine: lineSpan.startLine,
+      endLine: lineSpan.startLine,
+    );
+    return <MarkdownInlineNode>[
+      text,
+      if (hardBreak)
+        HardBreakNode(span: lineFeed)
+      else
+        SoftBreakNode(span: lineFeed),
+    ];
+  }
 
   /// This record in a source with [offsetDelta] more code units and
   /// [lineDelta] more lines before it.

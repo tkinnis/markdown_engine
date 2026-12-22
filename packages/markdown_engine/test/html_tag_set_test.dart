@@ -1491,7 +1491,7 @@ void main() {
     // builder's "in body" end-tag arm (no `_popUntil`) -> the inner
     // `<center>` takes in `After inner.`.
     test(
-      'nested split <center> preserves depth and keeps a top-level alert inside it an alert',
+      'nested split <center> preserves depth, and an alert inside it is a blockquote under topLevel and an alert under anyDepth',
       () {
         const String nestedSrc =
             '<center id="outer">\n\nOuter.\n\n<center id="inner">\n\n*inner*\n\n</center>\n\nAfter inner.\n\n</center>\n';
@@ -1529,12 +1529,19 @@ void main() {
           alertSrc,
           options: _engineSet,
         );
-        // The alert is a top-level Markdown block, which the `<center>` run
-        // takes in as GitHub's file view draws it: an alert inside the
-        // element under either placement.
+        // The engine tag set keeps `<center>`, so the quote is not at the
+        // top level of the run's HTML, and GitHub draws an alert only from a
+        // blockquote its HTML leaves there: under topLevel the quote inside
+        // the element starts with the marker line as written, as one inside
+        // a raw `<div>` does; anyDepth keeps it an alert.
         expect(
           (topLevelAlert.blocks.single as AlignedBlockNode).children.single,
-          isA<AlertNode>(),
+          isA<BlockQuoteNode>(),
+        );
+        expect(
+          topLevelAlert.toHtml(),
+          '<center>\n<blockquote>\n<p>[!NOTE]\nInside center.</p>\n'
+          '</blockquote>\n</center>\n',
         );
 
         final MarkdownDocument anyDepthAlert = _engine.parse(
