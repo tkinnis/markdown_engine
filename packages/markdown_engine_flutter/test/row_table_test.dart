@@ -1911,4 +1911,189 @@ void main() {
       );
     });
   });
+
+  group('a table after an edit', () {
+    const IncrementalMarkdownParser parser = IncrementalMarkdownParser(
+      engine: MarkdownEngine(defaultOptions: MarkdownOptions.github()),
+    );
+
+    /// The document [r] holds with [text] typed at the end of the first
+    /// line that reads [at].
+    IncrementalParseResult typeAfter(
+      IncrementalParseResult r,
+      String at,
+      String text,
+    ) {
+      final String source = r.document.source;
+      final int offset = source.indexOf(at) + at.length;
+      return parser.parseIncremental(
+        '${source.substring(0, offset)}$text${source.substring(offset)}',
+        previousResult: r,
+        editStartOffset: offset,
+        editOldEndOffset: offset,
+        editNewEndOffset: offset + text.length,
+      );
+    }
+
+    /// The table a scan of [blocks] gives, read from a copy of the list so
+    /// no table kept on [blocks] answers.
+    MarkdownRowTable scanned(List<MarkdownBlockNode> blocks) => rowTableOf(
+      List<MarkdownBlockNode>.of(blocks),
+      fallbackOptions: const MarkdownOptions.github(),
+      virtualizeContainerItems: true,
+    );
+
+    void expectSameRows(MarkdownRowTable table, MarkdownRowTable expected) {
+      expect(table.rowCount, expected.rowCount);
+      expect(table.rowsAreBlocks, expected.rowsAreBlocks);
+      expect(table.hasSplitBlocks, expected.hasSplitBlocks);
+      for (int r = 0; r < expected.rowCount; r++) {
+        expect(table.rows[r].blocks, expected.rows[r].blocks, reason: '$r');
+        expect(table.rows[r].path, expected.rows[r].path, reason: '$r');
+      }
+    }
+
+    // Mutation: scan every edited list (drop the `previous` table in
+    // `rowTableOf`).
+    test('typing in a paragraph of a long document reads the table from the '
+        'table before the edit, with the rows a scan gives', () {
+      IncrementalParseResult r = parser.parseIncremental(
+        '${_blankParas(300)}\n',
+      );
+      MarkdownRowTable table = _table(r.document.blocks);
+      final int before = MarkdownRowTable.debugScanCount;
+      for (int i = 0; i < 3; i++) {
+        r = typeAfter(r, 'para 150', 'x');
+        table = rowTableOf(
+          r.document.blocks,
+          fallbackOptions: const MarkdownOptions.github(),
+          virtualizeContainerItems: true,
+          previous: table,
+        );
+      }
+      expect(MarkdownRowTable.debugScanCount, before);
+      expect(table.rowsAreBlocks, isTrue);
+      expect(table.rowCount, 300);
+      expect(table.rows[150].blocks.single, same(r.document.blocks[150]));
+      expectSameRows(table, scanned(r.document.blocks));
+    });
+
+    // Mutation: read no edited block for a split (drop the `_splitOf` check
+    // in `_wholeRowsAfterEdit`), so the long list stays one row.
+    test('an edit that makes a paragraph a long list splits its rows as a '
+        'scan does', () {
+      IncrementalParseResult r = parser.parseIncremental(
+        '${_blankParas(40)}\n',
+      );
+      final MarkdownRowTable whole = _table(r.document.blocks);
+      final String source = r.document.source;
+      final int start = source.indexOf('para 20');
+      final int end = start + 'para 20'.length;
+      final String list = _items(20);
+      r = parser.parseIncremental(
+        '${source.substring(0, start)}$list${source.substring(end)}',
+        previousResult: r,
+        editStartOffset: start,
+        editOldEndOffset: end,
+        editNewEndOffset: start + list.length,
+      );
+      final MarkdownRowTable table = rowTableOf(
+        r.document.blocks,
+        fallbackOptions: const MarkdownOptions.github(),
+        virtualizeContainerItems: true,
+        previous: whole,
+      );
+      expect(r.document.blocks[20], isA<ListNode>());
+      expect(table.hasSplitBlocks, isTrue);
+      expect(table.rowCount, 39 + 20);
+      expectSameRows(table, scanned(r.document.blocks));
+    });
+
+    // Mutation: start the pair loop in `_wholeRowsAfterEdit` after the
+    // first edited block (`math.max(1, start + 1)`), so the two blocks a
+    // removal brings together stay two rows.
+    test('removing the block between two blocks one link holds makes them '
+        'the one row a scan gives', () {
+      final MarkdownDocument linked = _github(
+        '<a href="https://example.com/u">\n\n${_blankParas(2)}\n\n</a>\n',
+      );
+      final MarkdownBlockNode first = linked.blocks[0];
+      final MarkdownBlockNode second = linked.blocks[1];
+      final MarkdownBlockNode other = _github('other\n').blocks.single;
+      final MarkdownRowTable apart = rowTableOf(
+        <MarkdownBlockNode>[first, other, second],
+        fallbackOptions: const MarkdownOptions.github(),
+        virtualizeContainerItems: true,
+      );
+      expect(apart.rowsAreBlocks, isTrue);
+      final MarkdownRowTable together = rowTableOf(
+        <MarkdownBlockNode>[first, second],
+        fallbackOptions: const MarkdownOptions.github(),
+        virtualizeContainerItems: true,
+        previous: apart,
+      );
+      expect(together.rowCount, 1);
+      expect(together.rows.single.blocks, <MarkdownBlockNode>[first, second]);
+    });
+
+    /// The first two blocks of a document one link holds across them.
+    (MarkdownBlockNode, MarkdownBlockNode) linkedPair() {
+      final MarkdownDocument linked = _github(
+        '<a href="https://example.com/u">\n\n${_blankParas(2)}\n\n</a>\n',
+      );
+      return (linked.blocks[0], linked.blocks[1]);
+    }
+
+    // Mutation: stop the pair loop in `_wholeRowsAfterEdit` before the pair
+    // of the last replaced block and the kept block after it
+    // (`lastPair = math.min(count - 1, start == end ? end : end - 1)`), so
+    // the replaced block and the kept one stay two rows.
+    test('replacing a block with one that shares a link with the kept block '
+        'after it makes them the one row a scan gives', () {
+      final (MarkdownBlockNode first, MarkdownBlockNode second) = linkedPair();
+      final MarkdownBlockNode other = _github('other\n').blocks.single;
+      final MarkdownRowTable apart = rowTableOf(
+        <MarkdownBlockNode>[other, second],
+        fallbackOptions: const MarkdownOptions.github(),
+        virtualizeContainerItems: true,
+      );
+      expect(apart.rowsAreBlocks, isTrue);
+      final List<MarkdownBlockNode> edited = <MarkdownBlockNode>[first, second];
+      final MarkdownRowTable together = rowTableOf(
+        edited,
+        fallbackOptions: const MarkdownOptions.github(),
+        virtualizeContainerItems: true,
+        previous: apart,
+      );
+      expect(together.rowCount, 1);
+      expect(together.rows.single.blocks, <MarkdownBlockNode>[first, second]);
+      expectSameRows(together, scanned(edited));
+    });
+
+    // Mutation: start the pair loop in `_wholeRowsAfterEdit` after the pair
+    // of the kept block before the edit and the first replaced block
+    // (`math.max(1, start == end ? start : start + 1)`), so the kept block
+    // and the replaced one stay two rows.
+    test('replacing a block with one that shares a link with the kept block '
+        'before it makes them the one row a scan gives', () {
+      final (MarkdownBlockNode first, MarkdownBlockNode second) = linkedPair();
+      final MarkdownBlockNode other = _github('other\n').blocks.single;
+      final MarkdownRowTable apart = rowTableOf(
+        <MarkdownBlockNode>[first, other],
+        fallbackOptions: const MarkdownOptions.github(),
+        virtualizeContainerItems: true,
+      );
+      expect(apart.rowsAreBlocks, isTrue);
+      final List<MarkdownBlockNode> edited = <MarkdownBlockNode>[first, second];
+      final MarkdownRowTable together = rowTableOf(
+        edited,
+        fallbackOptions: const MarkdownOptions.github(),
+        virtualizeContainerItems: true,
+        previous: apart,
+      );
+      expect(together.rowCount, 1);
+      expect(together.rows.single.blocks, <MarkdownBlockNode>[first, second]);
+      expectSameRows(together, scanned(edited));
+    });
+  });
 }

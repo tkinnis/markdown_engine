@@ -1761,34 +1761,45 @@ final class _MarkdownViewState extends State<MarkdownView>
 
   Widget _buildScrollableShell() {
     final bool hasStreamingCtrl = widget.streamingController != null;
-    final Widget scrollView = CustomScrollView(
-      controller: _effectiveScrollController,
-      physics: widget.physics,
-      shrinkWrap: widget.shrinkWrap,
-      // Keeps compatibility down to Flutter 3.32 before scrollCacheExtent.
-      // ignore: deprecated_member_use
-      cacheExtent: widget.cacheExtent,
-      slivers: <Widget>[
-        _SliverPayloadHost(payloadListenable: _payloadNotifier),
-        if (hasStreamingCtrl && _tailPayloadNotifier != null)
-          _SliverPayloadHost(
+    final Widget payloadHost = _SliverPayloadHost(
+      payloadListenable: _payloadNotifier,
+    );
+    final Widget? tailHost = hasStreamingCtrl && _tailPayloadNotifier != null
+        ? _SliverPayloadHost(
             payloadListenable: _tailPayloadNotifier!,
             isTail: true,
+          )
+        : null;
+    final Widget notice = ListenableBuilder(
+      listenable: _noticeSource,
+      builder: (BuildContext context, Widget? _) {
+        final _DocumentNoticeSource source = _noticeSource;
+        return SliverMarkdownOmissionNotice(
+          document: source.document,
+          theme: source.theme,
+          delegates: source.delegates,
+          showFrontmatter: source.showFrontmatter,
+          padding: source.padding,
+        );
+      },
+    );
+    // The notice sliver is mounted only while it draws, so the viewport lays
+    // out no empty sliver after the document on every frame; the payload
+    // hosts are the same widgets whether it is mounted or not, so mounting
+    // or dropping it builds neither again.
+    final Widget scrollView = ValueListenableBuilder<bool>(
+      valueListenable: _noticeSource.draws,
+      builder: (BuildContext context, bool noticeDraws, Widget? _) =>
+          CustomScrollView(
+            controller: _effectiveScrollController,
+            physics: widget.physics,
+            shrinkWrap: widget.shrinkWrap,
+            // Keeps compatibility down to Flutter 3.32 before
+            // scrollCacheExtent.
+            // ignore: deprecated_member_use
+            cacheExtent: widget.cacheExtent,
+            slivers: <Widget>[payloadHost, ?tailHost, if (noticeDraws) notice],
           ),
-        ListenableBuilder(
-          listenable: _noticeSource,
-          builder: (BuildContext context, Widget? _) {
-            final _DocumentNoticeSource source = _noticeSource;
-            return SliverMarkdownOmissionNotice(
-              document: source.document,
-              theme: source.theme,
-              delegates: source.delegates,
-              showFrontmatter: source.showFrontmatter,
-              padding: source.padding,
-            );
-          },
-        ),
-      ],
     );
     final Widget stops = Focus(
       focusNode: _focusReveal.node,
@@ -1804,8 +1815,9 @@ final class _MarkdownViewState extends State<MarkdownView>
     );
   }
 
-  /// The non-scrolling shell: the payload host and the document notice in
-  /// one column inside the view's padding, which this shell alone draws.
+  /// The non-scrolling shell: the payload host and, while the rest is
+  /// omitted, the document notice in one column inside the view's padding,
+  /// which this shell alone draws.
   Widget _buildNonScrollingShell(
     ValueListenable<bool>? streamActiveListenable,
   ) => ListenableBuilder(
@@ -1819,14 +1831,15 @@ final class _MarkdownViewState extends State<MarkdownView>
           mainAxisSize: MainAxisSize.min,
           children: <Widget>[
             _FillBoundedWidth(child: payloadHost!),
-            _FillBoundedWidth(
-              child: MarkdownOmissionNotice(
-                document: source.document,
-                theme: source.theme,
-                delegates: source.delegates,
-                showFrontmatter: source.showFrontmatter,
+            if (source.document.omittedRest != null)
+              _FillBoundedWidth(
+                child: MarkdownOmissionNotice(
+                  document: source.document,
+                  theme: source.theme,
+                  delegates: source.delegates,
+                  showFrontmatter: source.showFrontmatter,
+                ),
               ),
-            ),
           ],
         ),
       );
@@ -2505,6 +2518,11 @@ final class _MarkdownSelectionContainerDelegate
 /// What the view's document notice is drawn from: the view's document and
 /// settings, notifying only when the notice draws differently, so a streamed
 /// append that keeps the facts rebuilds nothing.
+///
+/// [draws] tells whether the notice draws anything at all: the notice while
+/// the rest is omitted, or the padding's bottom inset. A view mounts the
+/// notice only while it does, so a view showing a whole document with no
+/// bottom inset lays out no notice on any frame.
 final class _DocumentNoticeSource extends ChangeNotifier {
   _DocumentNoticeSource({
     required this.document,
@@ -2516,7 +2534,25 @@ final class _DocumentNoticeSource extends ChangeNotifier {
        _drawsBlock = documentHasVisibleBlock(
          document,
          showFrontmatter: showFrontmatter,
+       ),
+       draws = ValueNotifier<bool>(
+         _drawsAnything(
+           omitted: document.omittedRest != null,
+           padding: padding,
+         ),
        );
+
+  /// Whether the notice draws anything, as the class documentation
+  /// describes.
+  final ValueNotifier<bool> draws;
+
+  /// Whether a notice for a document whose rest is [omitted] or not, inside
+  /// [padding], draws anything; the bottom inset reads the same in either
+  /// text direction.
+  static bool _drawsAnything({
+    required bool omitted,
+    required EdgeInsetsGeometry padding,
+  }) => omitted || padding.resolve(TextDirection.ltr).bottom != 0.0;
 
   MarkdownDocument document;
   MarkdownThemeData? theme;
@@ -2538,15 +2574,16 @@ final class _DocumentNoticeSource extends ChangeNotifier {
       document,
       showFrontmatter: showFrontmatter,
     );
-    // The frontmatter setting reaches the notice only through whether a
-    // block draws, so the second clause decides it; the padding is read by
-    // the non-scrolling shell and the notice sliver's bottom inset whether
-    // the rest is omitted or not.
+    // The notice reads the theme, the delegates and whether a block draws
+    // (the frontmatter setting reaches it only through that) only while the
+    // rest is omitted; the padding is read by the non-scrolling shell and
+    // the notice sliver's bottom inset whether the rest is omitted or not.
     final bool changed =
         omitted != _omitted ||
-        (omitted && drawsBlock != _drawsBlock) ||
-        theme != this.theme ||
-        delegates != this.delegates ||
+        (omitted &&
+            (drawsBlock != _drawsBlock ||
+                theme != this.theme ||
+                delegates != this.delegates)) ||
         padding != this.padding;
     this.document = document;
     this.theme = theme;
@@ -2556,8 +2593,15 @@ final class _DocumentNoticeSource extends ChangeNotifier {
     _omitted = omitted;
     _drawsBlock = drawsBlock;
     if (changed) {
+      draws.value = _drawsAnything(omitted: omitted, padding: padding);
       notifyListeners();
     }
+  }
+
+  @override
+  void dispose() {
+    draws.dispose();
+    super.dispose();
   }
 }
 

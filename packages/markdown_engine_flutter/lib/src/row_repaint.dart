@@ -555,8 +555,11 @@ final class FirstChildBaselineColumn extends Column {
 
   /// The column's text direction, read from the ambient [Directionality]
   /// even where its cross alignment does not need one: a child that avoids
-  /// floats sits against the start edge of the band beside them.
-  TextDirection? _flowTextDirection(BuildContext context) =>
+  /// floats sits against the start edge of the band beside them. Creating
+  /// and updating the column both read it here, so an update that keeps the
+  /// direction leaves the column's layout as it is.
+  @override
+  TextDirection? getEffectiveTextDirection(BuildContext context) =>
       textDirection ?? Directionality.maybeOf(context);
 
   /// Whether the column's blocks were built to receive floats, so the
@@ -577,7 +580,7 @@ final class FirstChildBaselineColumn extends Column {
         mainAxisAlignment: mainAxisAlignment,
         mainAxisSize: mainAxisSize,
         crossAxisAlignment: crossAxisAlignment,
-        textDirection: _flowTextDirection(context),
+        textDirection: getEffectiveTextDirection(context),
         verticalDirection: verticalDirection,
         textBaseline: textBaseline,
         clipBehavior: clipBehavior,
@@ -594,7 +597,6 @@ final class FirstChildBaselineColumn extends Column {
   ) {
     super.updateRenderObject(context, renderObject);
     renderObject
-      ..textDirection = _flowTextDirection(context)
       ..firstBaselineChildIndex = firstBaselineChildIndex
       ..mayReceiveFloats = mayReceiveFloats
       ..floatHostRows = floatHostRows;

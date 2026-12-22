@@ -183,7 +183,11 @@ final class SliverMarkdownOmissionNotice extends StatelessWidget {
             Directionality.maybeOf(context) ?? TextDirection.ltr,
           );
     if (document.omittedRest == null) {
-      return SliverToBoxAdapter(child: SizedBox(height: pad.bottom));
+      // With no bottom inset the sliver holds no box, so the layout each
+      // change above it causes lays no box out.
+      return pad.bottom == 0.0
+          ? const SliverToBoxAdapter()
+          : SliverToBoxAdapter(child: SizedBox(height: pad.bottom));
     }
     final bool drawsBlock = documentHasVisibleBlock(
       document,

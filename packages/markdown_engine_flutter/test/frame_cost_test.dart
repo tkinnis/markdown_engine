@@ -3,7 +3,11 @@
 // so after two frames a scroll frame paints only the rows entering the
 // viewport and an edit paints only the edited block, while a first build and
 // a theme change add no layer, a decorated row's anchor is its boundary, and
-// the non-scrolling column host keeps its rows in one layer.
+// the non-scrolling column host keeps its rows in one layer. An edit to a
+// long document reads no block it keeps to find its rows, a theme change
+// with no rest omitted leaves the document notice as it is, a view mounts
+// the notice only while it draws, and a block column built again unchanged
+// keeps its layout.
 //
 // Each test names the mutation that fails it.
 import 'package:flutter/material.dart';
@@ -11,10 +15,18 @@ import 'package:flutter/rendering.dart'
     show RenderAbstractViewport, RenderObject, debugOnProfilePaint;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
+import 'package:markdown_engine_flutter/src/container_rows.dart'
+    show MarkdownRowTable;
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show MarkdownParagraphLeaf, RenderMarkdownParagraph;
 import 'package:markdown_engine_flutter/src/row_repaint.dart'
-    show MarkdownRowPadding, RenderMarkdownRowBox;
+    show
+        FirstChildBaselineColumn,
+        MarkdownRowPadding,
+        RenderFirstChildBaselineColumn,
+        RenderMarkdownRowBox;
+import 'package:markdown_engine_flutter/src/sliver_markdown_document.dart'
+    show debugBlockIdMapCount;
 
 const IncrementalMarkdownParser _parser = IncrementalMarkdownParser();
 
@@ -214,6 +226,172 @@ void main() {
     expect(painted.map((RenderMarkdownParagraph p) => p.leafText), <String>[
       'Paragraph 5xxxx holds a line of words.',
     ]);
+  });
+
+  // Mutations: read the row table without the table before the edit
+  // (`previous` left out in the sliver's `_splitRowTableOf`), so every edit
+  // scans the document; find a kept row's index in a map of every block id
+  // (the cached row index left unread in `_visibleIndexOf`).
+  testWidgets('an edit to one paragraph of a 600-paragraph document scans '
+      'no block list for its rows and maps no block id to find the rows it '
+      'keeps', (WidgetTester tester) async {
+    IncrementalParseResult r = _parser.parseIncremental(_paragraphs(600));
+    await tester.pumpWidget(_app(MarkdownView.document(document: r.document)));
+    final int scans = MarkdownRowTable.debugScanCount;
+    final int maps = debugBlockIdMapCount;
+    for (int i = 0; i < 4; i++) {
+      final int at =
+          r.document.source.indexOf('Paragraph 3') + 'Paragraph 3'.length;
+      r = _parser.parseIncremental(
+        '${r.document.source.substring(0, at)}x'
+        '${r.document.source.substring(at)}',
+        previousResult: r,
+        editStartOffset: at,
+        editOldEndOffset: at,
+        editNewEndOffset: at + 1,
+      );
+      await tester.pumpWidget(
+        _app(MarkdownView.document(document: r.document)),
+      );
+    }
+    expect(MarkdownRowTable.debugScanCount, scans);
+    expect(debugBlockIdMapCount, maps);
+    expect(
+      _leaves(tester).map((RenderMarkdownParagraph p) => p.leafText),
+      contains('Paragraph 3xxxx holds a line of words.'),
+    );
+  });
+
+  // Mutation: notify the notice of every theme change
+  // (`_DocumentNoticeSource.update` compares the theme whether or not the
+  // rest is omitted).
+  testWidgets('eight theme toggles of a view with no rest omitted rebuild no '
+      'document notice', (WidgetTester tester) async {
+    final MarkdownDocument doc = const MarkdownEngine().parse(_paragraphs(60));
+    final ValueNotifier<bool> dark = ValueNotifier<bool>(false);
+    addTearDown(dark.dispose);
+    await tester.pumpWidget(
+      _app(
+        ValueListenableBuilder<bool>(
+          valueListenable: dark,
+          builder: (BuildContext context, bool isDark, Widget? _) =>
+              MarkdownView.document(
+                document: doc,
+                theme: isDark
+                    ? const MarkdownThemeData.dark()
+                    : const MarkdownThemeData.light(),
+              ),
+        ),
+      ),
+    );
+    int notices = 0;
+    debugOnRebuildDirtyWidget = (Element element, bool builtOnce) {
+      if (element.widget is SliverMarkdownOmissionNotice) {
+        notices++;
+      }
+    };
+    try {
+      for (int i = 0; i < 8; i++) {
+        dark.value = !dark.value;
+        await tester.pump();
+      }
+    } finally {
+      debugOnRebuildDirtyWidget = null;
+    }
+    expect(_leaves(tester).length, greaterThan(10));
+    expect(notices, 0);
+  });
+
+  // Mutations: mount the notice sliver whether or not it draws
+  // (`if (noticeDraws) notice` in `_buildScrollableShell` made
+  // unconditional), or the non-scrolling shell's notice whether or not the
+  // rest is omitted.
+  testWidgets('a view mounts its document notice only while the notice '
+      'draws', (WidgetTester tester) async {
+    final MarkdownDocument whole = const MarkdownEngine().parse(_paragraphs(6));
+    final MarkdownDocument cut = MarkdownEngine(
+      defaultOptions: MarkdownOptions(
+        budgets: const MarkdownBudgets(maxBlocks: 2),
+      ),
+    ).parse(_paragraphs(6));
+    expect(whole.omittedRest, isNull);
+    expect(cut.omittedRest, isNotNull);
+    // An empty notice sliver has no extent, so offstage widgets are found
+    // too.
+    final Finder sliverNotice = find.byType(
+      SliverMarkdownOmissionNotice,
+      skipOffstage: false,
+    );
+    final Finder boxNotice = find.byType(
+      MarkdownOmissionNotice,
+      skipOffstage: false,
+    );
+
+    await tester.pumpWidget(_app(MarkdownView.document(document: whole)));
+    expect(sliverNotice, findsNothing);
+    await tester.pumpWidget(
+      _app(
+        MarkdownView.document(
+          document: whole,
+          padding: const EdgeInsets.only(bottom: 24.0),
+        ),
+      ),
+    );
+    expect(sliverNotice, findsOneWidget);
+    await tester.pumpWidget(_app(MarkdownView.document(document: cut)));
+    expect(sliverNotice, findsOneWidget);
+    await tester.pumpWidget(_app(MarkdownView.document(document: whole)));
+    expect(sliverNotice, findsNothing);
+
+    await tester.pumpWidget(
+      _app(MarkdownView.document(document: whole, scrollable: false)),
+    );
+    expect(boxNotice, findsNothing);
+    await tester.pumpWidget(
+      _app(MarkdownView.document(document: cut, scrollable: false)),
+    );
+    expect(boxNotice, findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+
+    final StreamingMarkdownController stream = StreamingMarkdownController();
+    addTearDown(stream.dispose);
+    await tester.pumpWidget(_app(MarkdownView.streaming(controller: stream)));
+    for (final String chunk in <String>['# Title\n\n', 'Some ', 'words.']) {
+      stream.append(chunk);
+      await tester.pump();
+      expect(find.byType(MarkdownView), findsOneWidget);
+      expect(sliverNotice, findsNothing);
+    }
+    stream.finish();
+    await tester.pump();
+    expect(sliverNotice, findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  // Mutation: set the column's direction after `Flex.updateRenderObject`
+  // has set the one `Flex` reads (null for a centred column), so every
+  // update turns it twice and lays the column out again.
+  testWidgets('a block column built again unchanged keeps its layout', (
+    WidgetTester tester,
+  ) async {
+    // A new column each pump, so the second pump updates its box.
+    Widget column() => Directionality(
+      textDirection: TextDirection.ltr,
+      child: Center(
+        child: FirstChildBaselineColumn(
+          children: <Widget>[const SizedBox(width: 40, height: 10)],
+        ),
+      ),
+    );
+    await tester.pumpWidget(column());
+    final RenderFirstChildBaselineColumn box = tester
+        .renderObject<RenderFirstChildBaselineColumn>(
+          find.byType(FirstChildBaselineColumn),
+        );
+    expect(box.textDirection, TextDirection.ltr);
+    await tester.pumpWidget(column(), phase: EnginePhase.build);
+    expect(box.debugNeedsLayout, isFalse);
+    expect(box.textDirection, TextDirection.ltr);
   });
 
   // A decorated row's anchor is its boundary from the first frame, and its

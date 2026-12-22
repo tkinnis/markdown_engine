@@ -571,12 +571,8 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       if (cached != null) {
         revived.updateNode(cached.node, nextBlockIndex: cached.blockIndex);
       } else {
-        final Map<String, int> idToIndex = _idToIndex ??= <String, int>{
-          for (int i = 0; i < _visibleBlocks.length; i++)
-            _visibleBlocks[i].blockId: i,
-        };
-        final int? index = idToIndex[blockId];
-        if (index != null && index >= 0 && index < _visibleBlocks.length) {
+        final int? index = _visibleIndexOf(blockId);
+        if (index != null) {
           revived.updateNode(_visibleBlocks[index], nextBlockIndex: index);
         } else if (fallbackNode != null) {
           revived.updateNode(fallbackNode, nextBlockIndex: -1);
@@ -589,12 +585,8 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       return (_spanHandles ??= <String, RootBlockSpanHandle>{})[blockId] =
           RootBlockSpanHandle(cached.node, blockIndex: cached.blockIndex);
     }
-    final Map<String, int> idToIndex = _idToIndex ??= <String, int>{
-      for (int i = 0; i < _visibleBlocks.length; i++)
-        _visibleBlocks[i].blockId: i,
-    };
-    final int? index = idToIndex[blockId];
-    if (index != null && index >= 0 && index < _visibleBlocks.length) {
+    final int? index = _visibleIndexOf(blockId);
+    if (index != null) {
       return (_spanHandles ??= <String, RootBlockSpanHandle>{})[blockId] =
           RootBlockSpanHandle(_visibleBlocks[index], blockIndex: index);
     }
@@ -982,6 +974,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     _listPlans = null;
     _rowPlans = null;
     _rows = null;
+    _lastRowTable = null;
     _widgetStreamActiveNotifier?.dispose();
     _widgetStreamActiveNotifier = null;
     _extentCache.release();
@@ -1074,6 +1067,32 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     return handles[blockId] = RootBlockSpanHandle(block, blockIndex: index);
   }
 
+  /// The visible index of the block whose id is [id], or `null` when no
+  /// visible block has it.
+  ///
+  /// A block with a built row is read at the index its row was last given,
+  /// which the sliver keeps across edits, so finding the rows a rebuild
+  /// keeps reads no other block; any other id is read from a map of every
+  /// visible block's id, made once per block list.
+  ///
+  /// Every change of the visible block list either brings each cached
+  /// index up to date or clears the cache before a row is looked up, so the
+  /// check that the block at the cached index carries [id] is defensive: an
+  /// index that missed an update falls through to the map instead of
+  /// placing a row at another block's index.
+  int? _visibleIndexOf(String id) {
+    final List<MarkdownBlockNode> blocks = _visibleBlocks;
+    final CachedBlockEntry? cached = _cachedBlockNodes[id];
+    if (cached != null) {
+      final int index = cached.blockIndex;
+      if (index >= 0 && index < blocks.length && blocks[index].blockId == id) {
+        return index;
+      }
+    }
+    final Map<String, int> map = _idToIndex ??= _indexBlockIds(blocks);
+    return map[id];
+  }
+
   void _rebuildIndexCache() {
     _visibleBlocks = SliverMarkdownDocument.visibleBlocksFor(
       widget.document,
@@ -1084,6 +1103,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     _idToIndex = null;
     _visibleBlocksReader = null;
     _rows = null;
+    _lastRowTable = null;
     _cachedSliver = null;
     _clearPerBlockCache();
     _extentCache.resetForBlocks(_visibleBlocks.length);
@@ -1100,9 +1120,15 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       blocks,
       fallbackOptions: widget.document.options,
       virtualizeContainerItems: _virtualizesRows,
+      previous: _lastRowTable,
     );
+    _lastRowTable = table;
     return table.rowsAreBlocks ? null : table;
   }
+
+  /// The row table this sliver read last, whole rows or split, which the
+  /// table of the next block list is read from after an edit.
+  MarkdownRowTable? _lastRowTable;
 
   MarkdownRowTable? _containerRowsOf(List<MarkdownBlockNode> blocks) {
     final MarkdownRowTable? cached = _rows;
@@ -2199,15 +2225,8 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
             childCount: blocks.length,
             addAutomaticKeepAlives: widget.addAutomaticKeepAlives,
             addRepaintBoundaries: delegateBoundaries,
-            findChildIndexCallback: (Key key) {
-              if (key is ValueKey<String>) {
-                final Map<String, int> map = _idToIndex ??= <String, int>{
-                  for (int i = 0; i < blocks.length; i++) blocks[i].blockId: i,
-                };
-                return map[key.value];
-              }
-              return null;
-            },
+            findChildIndexCallback: (Key key) =>
+                key is ValueKey<String> ? _visibleIndexOf(key.value) : null,
           )
         : SliverChildBuilderDelegate(
             rowBuilder,
@@ -2809,6 +2828,24 @@ int get debugFloatChainLongestMaterialization =>
 /// assert-enabled builds since the last [debugResetFloatChainCounters].
 @visibleForTesting
 int get debugFloatChainSearches => _debugChainSearches;
+
+int _debugBlockIdMaps = 0;
+
+/// The maps of every visible block's id that document slivers have made,
+/// counted in debug builds only.
+@visibleForTesting
+int get debugBlockIdMapCount => _debugBlockIdMaps;
+
+/// A map of the id of each of [blocks] to its index.
+Map<String, int> _indexBlockIds(List<MarkdownBlockNode> blocks) {
+  assert(() {
+    _debugBlockIdMaps++;
+    return true;
+  }());
+  return <String, int>{
+    for (int i = 0; i < blocks.length; i++) blocks[i].blockId: i,
+  };
+}
 
 /// Resets the float chain counters to `0`.
 @visibleForTesting

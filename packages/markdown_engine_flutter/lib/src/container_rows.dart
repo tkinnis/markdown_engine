@@ -350,7 +350,9 @@ final class MarkdownRowTable {
   final MarkdownOptions _options;
   final bool _virtualize;
 
-  /// Tables built so far, counted in debug builds only.
+  /// Tables built by a scan of their whole block list so far, counted in
+  /// debug builds only; a table read from the table of the block list an
+  /// edit replaced is not counted.
   @visibleForTesting
   static int debugScanCount = 0;
 
@@ -403,6 +405,61 @@ final class MarkdownRowTable {
       fallbackOptions,
       virtualize,
       rows,
+    );
+  }
+
+  /// The table of [blocks], the block list that replaces [previous]'s, read
+  /// from [previous] without a scan when its rows are whole blocks and the
+  /// edit keeps them whole, or `null` when the edit may not.
+  ///
+  /// The blocks the two lists start with and end with as the same block
+  /// instances keep their rows; they are matched by identity alone. The
+  /// edit keeps every row whole when no block between them splits and no
+  /// pair of neighbours that holds one of those blocks, or that the edit
+  /// brought together, may share a link; only those blocks are read for a
+  /// split and only those pairs for a link.
+  static MarkdownRowTable? _wholeRowsAfterEdit(
+    MarkdownRowTable previous,
+    List<MarkdownBlockNode> blocks,
+  ) {
+    if (!previous.rowsAreBlocks) {
+      return null;
+    }
+    final List<MarkdownBlockNode> before = previous._blocks;
+    final int count = blocks.length;
+    final int shorter = math.min(count, before.length);
+    int start = 0;
+    while (start < shorter && identical(before[start], blocks[start])) {
+      start++;
+    }
+    int end = count;
+    int beforeEnd = before.length;
+    while (end > start &&
+        beforeEnd > start &&
+        identical(before[beforeEnd - 1], blocks[end - 1])) {
+      end--;
+      beforeEnd--;
+    }
+    if (previous._virtualize) {
+      for (int i = start; i < end; i++) {
+        if (_splitOf(blocks[i], previous._options) != null) {
+          return null;
+        }
+      }
+    }
+    final int lastPair = math.min(count - 1, end);
+    for (int i = math.max(1, start); i <= lastPair; i++) {
+      if (blocksMayShareBlockLink(blocks[i - 1], blocks[i])) {
+        return null;
+      }
+    }
+    return MarkdownRowTable._(
+      blocks,
+      null,
+      null,
+      previous._options,
+      previous._virtualize,
+      count,
     );
   }
 
@@ -680,10 +737,19 @@ final Expando<MarkdownRowTable> _tablesByBlocks = Expando<MarkdownRowTable>(
 /// table is kept on the [visibleBlocks] list and built again only for
 /// another [fallbackOptions] instance or flag, so every host that shows one
 /// block list scans it once.
+///
+/// A host that shows an edited document passes the table of the block list
+/// the edit replaced as [previous]: when that table's rows are whole blocks
+/// under the same options instance and flag, and the edit keeps them whole,
+/// the table is read from it. The blocks the edit kept are matched to the
+/// previous list by identity alone; only the blocks it changed are read for
+/// splits, and only the neighbour pairs at the edit's ends for a shared
+/// link, so an edit to a long document reads no kept block's content.
 MarkdownRowTable rowTableOf(
   List<MarkdownBlockNode> visibleBlocks, {
   required MarkdownOptions fallbackOptions,
   required bool virtualizeContainerItems,
+  MarkdownRowTable? previous,
 }) {
   final MarkdownRowTable? known = _tablesByBlocks[visibleBlocks];
   if (known != null &&
@@ -691,11 +757,17 @@ MarkdownRowTable rowTableOf(
       known._virtualize == virtualizeContainerItems) {
     return known;
   }
-  final MarkdownRowTable table = MarkdownRowTable._build(
-    visibleBlocks,
-    fallbackOptions,
-    virtualizeContainerItems,
-  );
+  final MarkdownRowTable table =
+      (previous != null &&
+              identical(previous._options, fallbackOptions) &&
+              previous._virtualize == virtualizeContainerItems
+          ? MarkdownRowTable._wholeRowsAfterEdit(previous, visibleBlocks)
+          : null) ??
+      MarkdownRowTable._build(
+        visibleBlocks,
+        fallbackOptions,
+        virtualizeContainerItems,
+      );
   _tablesByBlocks[visibleBlocks] = table;
   return table;
 }
