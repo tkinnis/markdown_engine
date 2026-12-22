@@ -280,7 +280,7 @@ void main() {
       expect(full.toPlainText(), contains('\u{1F44E}'));
       expect(full.toHtml(), contains('\u{1F44D}'));
       expect(full.toHtml(), contains('\u{1F44E}'));
-      expect(full.outline.single.slug, '-title');
+      expect(full.outline.single.slug, 'sparkles-title');
       for (final int size in <int>[1, 2, 3, 7]) {
         final StreamingMarkdownController c = StreamingMarkdownController(
           options: gh,
@@ -298,7 +298,7 @@ void main() {
         expect(done.toPlainText(), full.toPlainText(), reason: 'chunk $size');
         expect(done.toPlainText(), contains('\u{1F44D}'));
         expect(done.toPlainText(), contains('\u{1F44E}'));
-        expect(done.outline.single.slug, '-title');
+        expect(done.outline.single.slug, 'sparkles-title');
       }
     });
 
@@ -358,7 +358,8 @@ void main() {
 
     // Mutation: pass `const MarkdownOptions.github()` instead of the parse's
     // options to the streamed or incremental path; the union-only codes then
-    // stay typed and the slug becomes `pin-notes`.
+    // stay typed, which the HTML and plain text comparisons find. The slug
+    // reads a shortcode by its name, typed or drawn, as GitHub's does.
     test(
       'union streamed chunks and incremental edits equal the full parse',
       () {
@@ -370,7 +371,7 @@ void main() {
         expect(full.toPlainText(), contains('\u{1F4CC}'));
         expect(full.toPlainText(), contains('✔️'));
         expect(full.toPlainText(), contains('✨'));
-        expect(full.outline.single.slug, '-notes');
+        expect(full.outline.single.slug, 'pin-notes');
         for (final int size in <int>[1, 2, 3, 7]) {
           final StreamingMarkdownController c = StreamingMarkdownController(
             options: ghUnion,
@@ -383,7 +384,7 @@ void main() {
           final MarkdownDocument done = c.finish();
           expect(done.toHtml(), full.toHtml(), reason: 'chunk $size');
           expect(done.toPlainText(), full.toPlainText(), reason: 'chunk $size');
-          expect(done.outline.single.slug, '-notes', reason: 'chunk $size');
+          expect(done.outline.single.slug, 'pin-notes', reason: 'chunk $size');
         }
 
         const IncrementalMarkdownParser parser = IncrementalMarkdownParser();

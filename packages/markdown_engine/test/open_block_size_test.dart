@@ -111,14 +111,16 @@ void main() {
   // details blocks a citation's position is mapped through on its span
   // context; and the abbreviation keys a reused footnote body is checked
   // against on the stream's body cache. An incremental parse's id carry-over
-  // is an argument of the one call that reads it. Under `resolveHtml` the
-  // resolver holds the "holds raw HTML" bits of the top-level blocks it
-  // resolved, which the document stream's fold reads, and at 29 fields it
-  // fills the limit. Mutations: put the footnote state back on the resolver
-  // (red: 35 fields, 288 bytes); put the details frames, the pipe map
-  // builder or the id carry-over back on it (red: 30 fields, 256 bytes);
-  // add any field to it (red: the count moves, and with it the size this
-  // test states).
+  // is an argument of the one call that reads it, and the inlines a
+  // heading's GitHub slug reads before the emoji and smart punctuation passes
+  // are kept on its span context. Under `resolveHtml` the resolver holds the
+  // "holds raw HTML" bits of the top-level blocks it resolved, which the
+  // document stream's fold reads, and at 29 fields it fills the limit.
+  // Mutations: put the footnote state back on the resolver (red: 35 fields,
+  // 288 bytes); put the details frames, the pipe map builder, the id
+  // carry-over or the heading slug source back on it (red: 30 or 31 fields,
+  // 256 bytes); add any field to it (red: the count moves, and with it the
+  // size this test states).
   test('an inline resolver declares 29 fields, 240 bytes, within the inline '
       'allocation limit', () {
     final List<String> fields = _declaredFields(

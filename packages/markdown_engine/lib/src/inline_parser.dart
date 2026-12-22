@@ -1945,6 +1945,16 @@ final class _SpanContext {
   /// whose slug base differs from [HeadingNode.text].
   bool hasCustomHeadingSlugs = false;
 
+  /// Set by [_InlineResolver._resolveHeading] while it resolves the inlines
+  /// of a heading GitHub slugs ([MarkdownSlugStyle.github]): the post passes
+  /// then keep the inlines they start from in [headingSlugSource].
+  bool keepHeadingSlugSource = false;
+
+  /// The heading's inlines as the emoji and smart punctuation passes found
+  /// them, before they rewrite text GitHub's slug reads as written (an emoji
+  /// shortcode, a `--` or a straight quote); `null` when neither pass ran.
+  List<MarkdownInlineNode>? headingSlugSource;
+
   /// Open-block container HTML tag ID for the inline parse currently in flight
   /// (paragraph by default, or `h1`..`h6` for a heading).
   int openBlockTagId = htmlParagraphTagId;
@@ -2380,16 +2390,6 @@ final class _InlineResolver {
   bool _blockCreatedHeading = false;
   bool _headingsStable = true;
   bool _carryKept = true;
-
-  /// Set by [_resolveHeading] while it resolves the inlines of a heading
-  /// GitHub slugs ([MarkdownSlugStyle.github]): the post passes then keep
-  /// the inlines they start from in [_headingSlugSource].
-  bool _keepHeadingSlugSource = false;
-
-  /// The heading's inlines as the emoji and smart punctuation passes found
-  /// them, before they rewrite text GitHub's slug reads as written (an emoji
-  /// shortcode, a `--` or a straight quote); `null` when neither pass ran.
-  List<MarkdownInlineNode>? _headingSlugSource;
 
   /// Headings resolved for the current document; [_resolveHeading] is the
   /// only place Phase 2 creates one.
@@ -3787,8 +3787,9 @@ final class _InlineResolver {
         !hasExplicit &&
         options.headingSlugs &&
         options.headingSlugStyle == MarkdownSlugStyle.github;
-    _keepHeadingSlugSource = githubSlugs;
-    _headingSlugSource = null;
+    final _SpanContext sc = _sc
+      ..keepHeadingSlugSource = githubSlugs
+      ..headingSlugSource = null;
     final List<MarkdownInlineNode> children = _resolveInline(
       raw.rawText,
       raw.span,
@@ -3796,9 +3797,9 @@ final class _InlineResolver {
       recordedTextMapBase(raw.span, raw.textStartRel, raw.textSegs),
       raw.textSegs,
     );
-    _keepHeadingSlugSource = false;
-    final List<MarkdownInlineNode>? slugSource = _headingSlugSource;
-    _headingSlugSource = null;
+    sc.keepHeadingSlugSource = false;
+    final List<MarkdownInlineNode>? slugSource = sc.headingSlugSource;
+    sc.headingSlugSource = null;
     final HtmlTree? openBlockTree = resolveHtml
         ? _sc.takeOpenBlockCapture()
         : null;
@@ -7409,8 +7410,9 @@ final class _InlineScanner {
     if (runAutolinks) {
       nodes = _applyGfmAutolinks(nodes);
     }
-    if (resolver._keepHeadingSlugSource && (runEmoji || runSmart)) {
-      resolver._headingSlugSource = nodes;
+    final _SpanContext sc = resolver._sc;
+    if (sc.keepHeadingSlugSource && (runEmoji || runSmart)) {
+      sc.headingSlugSource = nodes;
     }
     if (runEmoji) {
       nodes = _applyEmojiShortcodes(nodes);
