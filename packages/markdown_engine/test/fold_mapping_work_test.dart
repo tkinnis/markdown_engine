@@ -8,7 +8,12 @@
 // for headings and carries snapshots where it changed alone; an alert an
 // edit moves keeps its marker line; and the blocks an edit or a chunk takes
 // from an element nested in another stand as the kinds they were, each at
-// its place where the element around them writes its id into them.
+// its place where the element around them writes its id into them; and a
+// parse, an edit and a stream read each HTML block a run takes in once, in
+// the run, and give the documents resolving every HTML block as it is met
+// gives.
+import 'dart:io';
+
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart'
     show childBlockListsOf, countChildPairsCompared, countRunPartPathWalks;
@@ -20,7 +25,9 @@ import 'package:markdown_engine/src/html_block_parser.dart'
         countFoldUnitReads,
         countListNestingVisits,
         countMovedHtmlNodes,
-        countNotedFlowParts;
+        countNotedFlowParts,
+        countStandaloneHtmlResolutions,
+        debugEagerHtmlBlockResolution;
 import 'package:markdown_engine/src/html_fold.dart'
     show countFoldRunsBegun, countRunNodeBindings, countSnapshotsCarried;
 import 'package:markdown_engine/src/incremental.dart'
@@ -28,6 +35,10 @@ import 'package:markdown_engine/src/incremental.dart'
 import 'package:markdown_engine/src/reconcile.dart' show countSharedChildPairs;
 import 'package:markdown_engine/src/security.dart' show countSanitizedChildren;
 import 'package:test/test.dart';
+
+import '../../../tool/src/benchmark_workloads.dart'
+    show buildHtmlHeavyReadmeDocument;
+import 'support/repo_root.dart';
 
 const List<MarkdownOptions> _presets = <MarkdownOptions>[
   MarkdownOptions.github(),
@@ -99,6 +110,114 @@ List<String> _hashes(List<MarkdownBlockNode> blocks) => <String>[
   ],
 ];
 
+/// Each of [blocks], at any depth, as its kind, id, span, content hash,
+/// slug and omissions, and the id of the block its content identity is.
+List<String> _details(List<MarkdownBlockNode> blocks) => <String>[
+  for (final MarkdownBlockNode block in blocks) ...<String>[
+    '${block.runtimeType} ${block.blockId} ${block.span} '
+        '${block.contentHash} ${block is HeadingNode ? block.slug : ''} '
+        '${block.omissions} '
+        '${(block.contentIdentity as MarkdownBlockNode).blockId}',
+    for (final List<MarkdownBlockNode> list in childBlockListsOf(block))
+      ..._details(list),
+  ],
+];
+
+/// What a reader of [doc] sees: its HTML, its outline, and its blocks in the
+/// fold layer and in the Markdown layer.
+({
+  String html,
+  List<String> outline,
+  List<String> blocks,
+  List<String> markdownLayer,
+})
+_reading(MarkdownDocument doc) => (
+  html: doc.toHtml(),
+  outline: <String>[
+    for (final MarkdownOutlineItem item in doc.outline)
+      '${item.level} ${item.slug} ${item.text} ${item.span}',
+  ],
+  blocks: _details(doc.blocks),
+  markdownLayer: _details(documentMarkdownLayer(doc)),
+);
+
+/// Expects [parse] to give one document whether the HTML blocks resolve as
+/// the parse meets them or when they are first read.
+void _expectSameAsEager(MarkdownDocument Function() parse, String reason) {
+  final lazy = _reading(parse());
+  debugEagerHtmlBlockResolution = true;
+  try {
+    final eager = _reading(parse());
+    expect(lazy.html, eager.html, reason: reason);
+    expect(lazy.outline, eager.outline, reason: reason);
+    expect(lazy.blocks, eager.blocks, reason: reason);
+    expect(lazy.markdownLayer, eager.markdownLayer, reason: reason);
+  } finally {
+    debugEagerHtmlBlockResolution = false;
+  }
+}
+
+/// The documents [sources] give under [options]: the first by a parse, each
+/// other by the edit that turns the source before it into it.
+List<MarkdownDocument> _editChain(
+  List<String> sources,
+  MarkdownOptions options,
+) {
+  final MarkdownEngine engine = MarkdownEngine(defaultOptions: options);
+  final List<MarkdownDocument> docs = <MarkdownDocument>[
+    engine.parse(sources.first),
+  ];
+  for (int i = 1; i < sources.length; i++) {
+    docs.add(
+      IncrementalMarkdownParser(engine: engine)
+          .parseIncremental(
+            sources[i],
+            previousDocument: docs.last,
+            edit: _editOf(sources[i - 1], sources[i]),
+          )
+          .document,
+    );
+  }
+  return docs;
+}
+
+/// The documents a stream of [source] publishes under [options], one for
+/// each chunk of [size] code units, then the finished one.
+List<MarkdownDocument> _streamOf(
+  String source,
+  int size,
+  MarkdownOptions options,
+) {
+  final StreamingMarkdownController controller = StreamingMarkdownController(
+    options: options,
+  );
+  return <MarkdownDocument>[
+    for (int at = 0; at < source.length; at += size)
+      controller.append(
+        source.substring(
+          at,
+          at + size < source.length ? at + size : source.length,
+        ),
+      ),
+    controller.finish(),
+  ];
+}
+
+/// The ends of three documents whose first line cites a note and a link:
+/// one that defines neither, one that defines the note, so an edit resolves
+/// the whole document and carries over the blocks outside it, and one that
+/// defines the link, so a stream resolves again what it had settled.
+const List<String> _tails = <String>[
+  '',
+  '\n[^1]: Note.\n',
+  '\n[ref]: https://example.com\n',
+];
+
+/// [count] HTML blocks, each with a paragraph after it.
+String _rawBlocks(int count) => <String>[
+  for (int i = 0; i < count; i++) '<p>raw $i</p>\n\nParagraph $i.\n\n',
+].join();
+
 void main() {
   // An HTML block whose elements all close, at the top level, is read to
   // base by its own resolution, so the fold starts no run for it; one that
@@ -130,6 +249,269 @@ void main() {
         isA<AlignedBlockNode>(),
         reason: '${options.githubSurface}',
       );
+    }
+  });
+
+  // The run's builder reads the HTML blocks a run takes in, so the parse
+  // reads alone only the block that opens the run, to find that it leaves an
+  // element open. A block read to base alone keeps that reading.
+  // Mutation: resolve every top-level HTML block with the document's inlines
+  // (red: every block of the run is read alone too).
+  test('a parse reads each HTML block a run takes in once', () {
+    for (final MarkdownOptions options in _presets) {
+      final MarkdownEngine engine = MarkdownEngine(defaultOptions: options);
+      for (final int count in <int>[10, 20, 40]) {
+        final StringBuffer blocks = StringBuffer();
+        for (int i = 0; i < count; i++) {
+          blocks
+            ..write('<p>raw $i</p>\n\n')
+            ..write('Paragraph $i\n\n');
+        }
+        final String reason = '$count blocks, ${options.githubSurface}';
+        final (MarkdownDocument, int) inRun = countStandaloneHtmlResolutions(
+          () => engine.parse('<div>\n\n$blocks</div>\n'),
+        );
+        expect(inRun.$2, 1, reason: reason);
+        final ((MarkdownDocument, int), int) alone = countFoldRunsBegun(
+          () => countStandaloneHtmlResolutions(() => engine.parse('$blocks')),
+        );
+        expect(alone.$1.$2, count, reason: reason);
+        expect(alone.$2, 0, reason: reason);
+      }
+    }
+  });
+
+  // Heading slugs are numbered in source order, over Markdown headings and
+  // the headings of HTML blocks alike, inside a run and outside one.
+  // Every level, in either letter case, takes its number.
+  // Mutation: leave a block that holds a heading, or one that holds an `h6`,
+  // to its first reader (red: the HTML heading takes no number before the
+  // Markdown heading after it).
+  test('slugs number HTML headings and Markdown headings in source order', () {
+    final String headings = <String>[
+      for (int level = 1; level <= 6; level++)
+        for (final String tag in <String>['h$level', 'H$level'])
+          '# A\n\n<$tag>A</$tag>\n\n',
+      '# A\n\n',
+    ].join();
+    for (final MarkdownOptions options in _presets) {
+      final MarkdownEngine engine = MarkdownEngine(defaultOptions: options);
+      for (final String source in <String>[
+        headings,
+        '<div>\n\n$headings</div>\n\n# A\n',
+        '$headings<div>\n\n$headings</div>\n\n$headings',
+      ]) {
+        // The comment surface numbers no heading, so its outline is empty.
+        final int count = options.headingSlugs
+            ? RegExp('A').allMatches(source).length
+            : 0;
+        expect(
+          <String>[
+            for (final MarkdownOutlineItem item in engine.parse(source).outline)
+              item.slug,
+          ],
+          <String>[for (int i = 0; i < count; i++) i == 0 ? 'a' : 'a-$i'],
+          reason: source,
+        );
+        _expectSameAsEager(() => engine.parse(source), source);
+      }
+    }
+  });
+
+  // Mutation: resolve a fragment left to its first reader at the zero span
+  // (red: the blocks of every HTML block stand at no source).
+  test(
+    'a parse gives the document resolving every HTML block at once gives',
+    () {
+      final Map<String, String> sources = <String, String>{
+        'html heavy': buildHtmlHeavyReadmeDocument(),
+        'doc/SHOWCASE.md': readRepoFile('doc/SHOWCASE.md'),
+        for (final File file
+            in Directory('$repoRoot/corpus/github/inputs')
+                .listSync()
+                .whereType<File>()
+                .where((File file) => file.path.endsWith('.md')))
+          file.uri.pathSegments.last: file.readAsStringSync(),
+      };
+      expect(sources.length, greaterThan(200));
+      for (final MarkdownOptions options in _presets) {
+        final MarkdownEngine engine = MarkdownEngine(defaultOptions: options);
+        for (final MapEntry<String, String> source in sources.entries) {
+          _expectSameAsEager(
+            () => engine.parse(source.value),
+            '${source.key}, ${options.githubSurface}',
+          );
+        }
+      }
+    },
+  );
+
+  // An edit of a document that defines a footnote or a link folds the whole
+  // document again, and the block that opens a run, which the edit carries
+  // over, answers from the reading the parse gave it.
+  // Mutation: keep no answer for a block that leaves the builder off base
+  // (red: every edit reads the opener again).
+  test('a series of edits reads the block that opens a run no more', () {
+    for (final MarkdownOptions options in _presets) {
+      for (final String tail in _tails) {
+        String sourceOf(String second) =>
+            'Lead[^1] [ref].\n\n$second.\n\n'
+            '<div>\n<p>opener</p>\n\n${_rawBlocks(6)}</div>\n$tail';
+        final MarkdownEngine engine = MarkdownEngine(defaultOptions: options);
+        final String reason = '${options.githubSurface}, $tail';
+        String source = sourceOf('Second');
+        final (MarkdownDocument, int) parsed = countStandaloneHtmlResolutions(
+          () => engine.parse(source),
+        );
+        expect(parsed.$2, 1, reason: reason);
+        MarkdownDocument doc = parsed.$1;
+        final List<int> readings = <int>[];
+        for (int i = 0; i < 8; i++) {
+          final String edited = sourceOf('Second $i');
+          final (IncrementalParseResult, int) edit =
+              countStandaloneHtmlResolutions(
+                () =>
+                    IncrementalMarkdownParser(engine: engine).parseIncremental(
+                      edited,
+                      previousDocument: doc,
+                      edit: _editOf(source, edited),
+                    ),
+              );
+          readings.add(edit.$2);
+          doc = edit.$1.document;
+          source = edited;
+        }
+        expect(readings, everyElement(0), reason: '$reason: $readings');
+        expect(doc.toHtml(), engine.parse(source).toHtml(), reason: reason);
+      }
+    }
+  });
+
+  // The blocks an edit writes and the blocks a stream's chunks bring are
+  // left to the fold as a parse's are, so neither reads alone the HTML
+  // blocks its run takes in.
+  // Mutation: resolve the blocks of an edit or a chunk with their inlines
+  // (red: the readings grow with the blocks of the run).
+  test('an edit and a stream read alone no HTML block a run takes in', () {
+    for (final MarkdownOptions options in _presets) {
+      final MarkdownEngine engine = MarkdownEngine(defaultOptions: options);
+      for (final String tail in _tails) {
+        final List<int> pasted = <int>[];
+        final List<int> streamed = <int>[];
+        for (final int count in <int>[5, 10, 20]) {
+          final String run = '<div>\n\n${_rawBlocks(count)}</div>\n\n';
+          const String lead = 'Lead[^1] [ref].\n\nSecond.\n\n';
+          final String before = '${lead}End.\n$tail';
+          final String after = '$lead${run}End.\n$tail';
+          final MarkdownDocument previous = engine.parse(before);
+          pasted.add(
+            countStandaloneHtmlResolutions(
+              () => IncrementalMarkdownParser(engine: engine).parseIncremental(
+                after,
+                previousDocument: previous,
+                edit: _editOf(before, after),
+              ),
+            ).$2,
+          );
+          streamed.add(
+            countStandaloneHtmlResolutions(
+              () => _streamOf(after, 24, options),
+            ).$2,
+          );
+        }
+        final String reason = '${options.githubSurface}, $tail';
+        expect(pasted, <int>[1, 1, 1], reason: 'edit, $reason');
+        expect(streamed, <int>[1, 1, 1], reason: 'stream, $reason');
+      }
+    }
+  });
+
+  // A document reads the same whatever is parsed after it, and whichever
+  // way its HTML blocks resolved: the documents of a chain of edits and of
+  // a stream are all read once the last is made. A block that takes a new id
+  // keeps the content identity of the block the parse made.
+  // Mutation: resolve a block that takes a new id under that id, from its
+  // literal (red: its blocks are their own content identity).
+  // Mutation: keep the whole reading of a block that leaves the builder off
+  // base as an answer that it stands at base (red: no run starts at it).
+  test('edits and a stream give the documents resolving at once gives', () {
+    final String opened =
+        'Lead[^1] [ref].\n\n<div>\n<p>opener</p>\n\n${_rawBlocks(4)}'
+        '<h3>Raw</h3>\n\n> <p>quoted</p>\n\n'
+        '- <p>item</p>\n\n</div>\n\nTail.\n\n<p>alone</p>\n\n### Raw\n';
+    final List<String> sources = <String>[opened];
+    for (final (String, String) change in const <(String, String)>[
+      ('Lead', 'Lead now'),
+      ('raw 2', 'raw two'),
+      ('<div>\n', ''),
+      ('Paragraph 1.', '<b>\n\nParagraph 1.'),
+      ('alone', 'alone now'),
+      ('Lead now', '<div>\n\nLead'),
+      ('</div>\n\nTail', 'Tail'),
+      ('<b>\n\n', ''),
+      ('Tail', '<p>one</p>\n\n<section>\n\n<p>two</p>\n\nTail'),
+    ]) {
+      expect(sources.last, contains(change.$1));
+      sources.add(sources.last.replaceFirst(change.$1, change.$2));
+    }
+    for (final MarkdownOptions options in _presets) {
+      for (final List<MarkdownDocument> Function() documents
+          in <List<MarkdownDocument> Function()>[
+            for (final String tail
+                in _tails) ...<List<MarkdownDocument> Function()>[
+              () => _editChain(<String>[
+                for (final String source in sources) '$source$tail',
+              ], options),
+              for (final int size in <int>[1, 7, 24])
+                () => _streamOf('${sources.last}$tail', size, options),
+            ],
+          ]) {
+        final List<MarkdownDocument> lazy = documents();
+        final List<MarkdownDocument> eager;
+        debugEagerHtmlBlockResolution = true;
+        try {
+          eager = documents();
+        } finally {
+          debugEagerHtmlBlockResolution = false;
+        }
+        expect(lazy, hasLength(eager.length));
+        for (int i = 0; i < lazy.length; i++) {
+          final String reason = '${options.githubSurface}, document $i';
+          final expected = _reading(eager[i]);
+          final got = _reading(lazy[i]);
+          expect(got.html, expected.html, reason: reason);
+          expect(got.outline, expected.outline, reason: reason);
+          expect(got.blocks, expected.blocks, reason: reason);
+          expect(got.markdownLayer, expected.markdownLayer, reason: reason);
+        }
+      }
+    }
+  });
+
+  // Reading a returned document resolves nothing: each HTML block that
+  // stands in the fold layer resolved when the walk placed it there,
+  // whether its own reading ended at base or, for a last block the comment
+  // surface feeds without its line feed, the run it was fed to did.
+  // Mutation: place a block a discarded run read without resolving it (red:
+  // the first reader of the comment surface's document reads it).
+  test('the blocks of a returned document are resolved', () {
+    const String source =
+        'Para.\n\n<p>one</p>\n\n<div>\n\n<p>two</p>\n\n</div>\n\n'
+        '> <p>three</p>\n\n<p>last</p>\n';
+    for (final MarkdownOptions options in _presets) {
+      final MarkdownEngine engine = MarkdownEngine(defaultOptions: options);
+      for (final MarkdownDocument doc in <MarkdownDocument>[
+        engine.parse(source),
+        _editChain(<String>['Para.\n', source], options).last,
+        _streamOf(source, 7, options).last,
+      ]) {
+        expect(
+          countStandaloneHtmlResolutions(() => _details(doc.blocks)).$2,
+          0,
+          reason: '${options.githubSurface}',
+        );
+        expect(doc.toHtml(), endsWith('<p>last</p>\n'));
+      }
     }
   });
 

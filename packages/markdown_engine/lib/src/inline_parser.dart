@@ -1285,7 +1285,7 @@ final class ReusableBlockInlineResolver {
         );
       } else {
         final MarkdownBlockNode resolved = carry == null
-            ? r._resolveBlockFresh(b)
+            ? r._resolveBlockFresh(b, topLevel: true)
             : r._resolveInPlace(b, carry);
         final List<MarkdownBlockNode>? split = r._sc.pendingSplitBlocks;
         if (split != null) {
@@ -3318,7 +3318,10 @@ final class _InlineResolver {
     final List<MarkdownBlockNode> out = <MarkdownBlockNode>[];
     for (int i = 0; i < len; i++) {
       final RawBlock raw = rawBlocks[i];
-      final MarkdownBlockNode resolved = _resolveBlockFresh(raw);
+      final MarkdownBlockNode resolved = _resolveBlockFresh(
+        raw,
+        topLevel: true,
+      );
       final List<MarkdownBlockNode>? split = _sc.pendingSplitBlocks;
       if (split != null) {
         _sc.pendingSplitBlocks = null;
@@ -3360,7 +3363,10 @@ final class _InlineResolver {
         );
         nextOffset = slot < end ? records[slot] : _noRecordOffset;
       }
-      final MarkdownBlockNode resolved = _resolveBlockFresh(raw);
+      final MarkdownBlockNode resolved = _resolveBlockFresh(
+        raw,
+        topLevel: true,
+      );
       final List<MarkdownBlockNode>? split = _sc.pendingSplitBlocks;
       if (split != null) {
         _sc.pendingSplitBlocks = null;
@@ -3434,7 +3440,12 @@ final class _InlineResolver {
           _rawTreeMatchesBlock(raw, prev)) {
         over.usedPrevMask[p] = 1;
         over._searchCursor = p + 1;
-        final MarkdownBlockNode resolved = _resolveBlock(raw, carry, prev);
+        final MarkdownBlockNode resolved = _resolveBlock(
+          raw,
+          carry,
+          prev,
+          topLevel: true,
+        );
         if (_sc.pendingSplitBlocks != null) {
           over.usedPrevMask[p] = 0;
         }
@@ -3442,7 +3453,7 @@ final class _InlineResolver {
       }
     }
     _blockCreatedHeading = false;
-    final MarkdownBlockNode resolved = _resolveBlockFresh(raw);
+    final MarkdownBlockNode resolved = _resolveBlockFresh(raw, topLevel: true);
     if (_blockCreatedHeading) {
       _headingsStable = false;
     }
@@ -3524,7 +3535,10 @@ final class _InlineResolver {
 
       if (matchedPrevIdx < 0) {
         _blockCreatedHeading = false;
-        final MarkdownBlockNode resolved = _resolveBlockFresh(raw);
+        final MarkdownBlockNode resolved = _resolveBlockFresh(
+          raw,
+          topLevel: true,
+        );
         final List<MarkdownBlockNode>? split = _sc.pendingSplitBlocks;
         if (split != null) {
           _sc.pendingSplitBlocks = null;
@@ -3569,6 +3583,7 @@ final class _InlineResolver {
         raw,
         isPrefixOutside ? prefixCarry : suffixCarry,
         carry.prevBlocks[matchedPrevIdx],
+        topLevel: true,
       );
       final List<MarkdownBlockNode>? split = _sc.pendingSplitBlocks;
       if (split != null) {
@@ -4018,21 +4033,68 @@ final class _InlineResolver {
   /// details and figure blocks resolve their parts through one shared helper
   /// either way, and both paths resolve a list's items and each item's
   /// children in source order, so each type resolves its parts in one order.
+  /// [topLevel] is [_htmlFragmentOf]'s.
   @pragma('vm:never-inline')
   MarkdownBlockNode _resolveBlock(
     RawBlock raw,
     _CarryContext? carry,
-    MarkdownBlockNode? prev,
-  ) {
+    MarkdownBlockNode? prev, {
+    bool topLevel = false,
+  }) {
     if (prev != null) {
-      return _resolveCarriedBlock(raw, carry!, prev);
+      return _resolveCarriedBlock(raw, carry!, prev, topLevel: topLevel);
     }
-    return _resolveBlockFresh(raw);
+    return _resolveBlockFresh(raw, topLevel: topLevel);
+  }
+
+  /// The lists around [raw] that its fragment nests under.
+  ListAncestry _htmlListAncestryOf(RawHtmlBlock raw) => _nestsLists
+      ? (raw.listAncestry ?? _sc.footnoteListAncestry ?? ListAncestry.none)
+      : ListAncestry.none;
+
+  /// The fragment of [raw], whose blocks take their ids from
+  /// [parentBlockId], or null when the parse attaches none. The fragment of
+  /// a [topLevel] block whose literal holds no heading is left to the fold,
+  /// which resolves it unless a run takes the block in
+  /// ([DeferredHtmlFragment]).
+  HtmlFragmentSource? _htmlFragmentOf(
+    RawHtmlBlock raw, {
+    required String parentBlockId,
+    required bool topLevel,
+  }) {
+    if (!options.resolveHtml) {
+      return null;
+    }
+    if (topLevel && defersHtmlFragment(raw.literal, options)) {
+      return DeferredHtmlFragment(
+        raw.literal,
+        parentBlockId: parentBlockId,
+        options: options,
+        baseSpan: raw.span,
+        literalMap: raw.literalMap,
+        controlFree: _controlFree,
+      );
+    }
+    final ResolvedHtmlFragment fragment = parseHtmlBlockFragment(
+      raw.literal,
+      parentBlockId: parentBlockId,
+      options: options,
+      baseSpan: raw.span,
+      literalMap: raw.literalMap,
+      inheritedListAncestry: _htmlListAncestryOf(raw),
+      obtainSlugBatch: _obtainSlugBatch,
+      onHeadingCreated: _onHtmlHeadingCreated,
+      controlFree: _controlFree,
+    );
+    if (fragment.hasCustomHeadingSlugs) {
+      _sc.hasCustomHeadingSlugs = true;
+    }
+    return fragment;
   }
 
   /// Resolves [raw] into its block node with no previous document to carry
-  /// from.
-  MarkdownBlockNode _resolveBlockFresh(RawBlock raw) {
+  /// from. [topLevel] is [_htmlFragmentOf]'s.
+  MarkdownBlockNode _resolveBlockFresh(RawBlock raw, {bool topLevel = false}) {
     switch (raw) {
       case RawFrontmatter():
         return raw.node;
@@ -4078,27 +4140,6 @@ final class _InlineResolver {
           span: raw.span,
         );
       case RawHtmlBlock():
-        final ListAncestry inheritedAncestry = _nestsLists
-            ? (raw.listAncestry ??
-                  _sc.footnoteListAncestry ??
-                  ListAncestry.none)
-            : ListAncestry.none;
-        final ResolvedHtmlFragment? preResolved = options.resolveHtml
-            ? parseHtmlBlockFragment(
-                raw.literal,
-                parentBlockId: raw.blockId,
-                options: options,
-                baseSpan: raw.span,
-                literalMap: raw.literalMap,
-                inheritedListAncestry: inheritedAncestry,
-                obtainSlugBatch: _obtainSlugBatch,
-                onHeadingCreated: _onHtmlHeadingCreated,
-                controlFree: _controlFree,
-              )
-            : null;
-        if (preResolved != null && preResolved.hasCustomHeadingSlugs) {
-          _sc.hasCustomHeadingSlugs = true;
-        }
         return createFrozenHtmlBlockNode(
           blockId: raw.blockId,
           span: raw.span,
@@ -4106,7 +4147,11 @@ final class _InlineResolver {
           literalMap: raw.literalMap,
           blockType: raw.blockType,
           options: options,
-          preResolved: preResolved,
+          preResolved: _htmlFragmentOf(
+            raw,
+            parentBlockId: raw.blockId,
+            topLevel: topLevel,
+          ),
         );
       case RawMathBlock():
         return createFrozenMathBlockNode(
@@ -4215,13 +4260,15 @@ final class _InlineResolver {
 
   /// Resolves [raw] against the previous document's matching block [prev]:
   /// the result keeps [prev]'s block ID, keeps its content identity when
-  /// [_carryKept] holds, and sets [_carryKept] for the caller.
+  /// [_carryKept] holds, and sets [_carryKept] for the caller. [topLevel] is
+  /// [_htmlFragmentOf]'s.
   @pragma('vm:never-inline')
   MarkdownBlockNode _resolveCarriedBlock(
     RawBlock raw,
     _CarryContext carry,
-    MarkdownBlockNode prev,
-  ) {
+    MarkdownBlockNode prev, {
+    required bool topLevel,
+  }) {
     switch (raw) {
       case RawFrontmatter():
         _carryKept = true;
@@ -4292,7 +4339,7 @@ final class _InlineResolver {
       case RawHtmlBlock():
         prev as HtmlBlockNode;
         final bool sameConfig = sameHtmlResolutionOptions(prev, options);
-        final ResolvedHtmlFragment? prevPre = rawPreResolvedHtmlFragment(prev);
+        final HtmlFragmentSource? prevPre = htmlBlockFragmentSource(prev);
         // [prev]'s fragment and spans stand for [raw] only when its literal
         // maps to the source as [raw]'s does; otherwise the block resolves
         // afresh, as under a configuration change.
@@ -4300,37 +4347,16 @@ final class _InlineResolver {
           htmlBlockLiteralMapOf(prev),
           raw.literalMap,
         );
-        final ListAncestry inheritedAncestry = _nestsLists
-            ? (raw.listAncestry ??
-                  _sc.footnoteListAncestry ??
-                  ListAncestry.none)
-            : ListAncestry.none;
         final bool sameAncestry =
             !options.resolveHtml ||
             !_nestsLists ||
             (prevPre != null &&
-                prevPre.inheritedListAncestry == inheritedAncestry);
+                prevPre.inheritedListAncestry == _htmlListAncestryOf(raw));
         if (!sameConfig ||
             !sameMap ||
             !sameAncestry ||
             (options.resolveHtml && prevPre == null)) {
           _carryKept = false;
-          final ResolvedHtmlFragment? freshPre = options.resolveHtml
-              ? parseHtmlBlockFragment(
-                  raw.literal,
-                  parentBlockId: prev.blockId,
-                  options: options,
-                  baseSpan: raw.span,
-                  literalMap: raw.literalMap,
-                  inheritedListAncestry: inheritedAncestry,
-                  obtainSlugBatch: _obtainSlugBatch,
-                  onHeadingCreated: _onHtmlHeadingCreated,
-                  controlFree: _controlFree,
-                )
-              : null;
-          if (freshPre != null && freshPre.hasCustomHeadingSlugs) {
-            _sc.hasCustomHeadingSlugs = true;
-          }
           return createFrozenHtmlBlockNode(
             blockId: prev.blockId,
             span: raw.span,
@@ -4339,7 +4365,11 @@ final class _InlineResolver {
             blockType: raw.blockType,
             contentIdentity: null,
             options: options,
-            preResolved: freshPre,
+            preResolved: _htmlFragmentOf(
+              raw,
+              parentBlockId: prev.blockId,
+              topLevel: topLevel,
+            ),
           );
         }
         final int childOffD =
@@ -4368,7 +4398,7 @@ final class _InlineResolver {
         }
         final ({ResolvedHtmlFragment fragment, bool allHeadingsSlugSafe}) res =
             rebindCarriedHtmlFragmentHeadings(
-              prevPre,
+              prevPre.fragment,
               options: options,
               headingsStable: _headingsStable,
               obtainSlugBatch: _obtainSlugBatch,

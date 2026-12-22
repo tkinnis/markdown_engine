@@ -4001,8 +4001,21 @@ bool sameHtmlResolutionOptions(HtmlBlockNode prev, MarkdownOptions options) =>
 
 /// Package-internal accessor returning any pre-attached fragment on [node]
 /// without triggering lazy HTML parsing or `Expando` lookups.
+///
+/// A fragment left to its first reader ([DeferredHtmlFragment]) resolves
+/// here; [htmlBlockFragmentSource] reads what is known of it without that.
 ResolvedHtmlFragment? rawPreResolvedHtmlFragment(HtmlBlockNode node) =>
     node._preResolved;
+
+/// Package-internal accessor returning the fragment attached to [node]
+/// resolved or not, or `null` when the parse attached none.
+HtmlFragmentSource? htmlBlockFragmentSource(HtmlBlockNode node) =>
+    node._fragmentSource;
+
+/// Package-internal: whether the fragment attached to [node] holds a
+/// [HeadingNode] at any depth, read without resolving it.
+bool htmlBlockHoldsHeadings(HtmlBlockNode node) =>
+    node._fragmentSource?.hasHeadings ?? false;
 
 /// Package-internal accessor returning the map from positions of [node]'s
 /// `literal` to source offsets, as `TextSourceMap.segs` relative to
@@ -4041,7 +4054,7 @@ ResolvedHtmlFragment? peekHtmlBlockFragment(
   HtmlBlockNode block,
   MarkdownOptions documentOptions,
 ) {
-  if (block._preResolved != null) {
+  if (block._fragmentSource != null) {
     return null;
   }
   return _validHtmlMemo(
@@ -4130,7 +4143,7 @@ final class HtmlBlockNode extends MarkdownBlockNode {
     this.blockType = 6,
     super.span,
   }) : _options = null,
-       _preResolved = null,
+       _fragmentSource = null,
        _literalMap = null,
        _childOffsetDelta = 0,
        _childLineDelta = 0;
@@ -4143,9 +4156,9 @@ final class HtmlBlockNode extends MarkdownBlockNode {
     required Int32List? literalMap,
     super.contentIdentity,
     MarkdownOptions? options,
-    ResolvedHtmlFragment? preResolved,
+    HtmlFragmentSource? preResolved,
   }) : _options = options,
-       _preResolved = preResolved,
+       _fragmentSource = preResolved,
        _literalMap = literalMap,
        _childOffsetDelta = 0,
        _childLineDelta = 0;
@@ -4160,9 +4173,9 @@ final class HtmlBlockNode extends MarkdownBlockNode {
     required int childLineDelta,
     super.contentIdentity,
     MarkdownOptions? options,
-    ResolvedHtmlFragment? preResolved,
+    HtmlFragmentSource? preResolved,
   }) : _options = options,
-       _preResolved = preResolved,
+       _fragmentSource = preResolved,
        _literalMap = literalMap,
        _childOffsetDelta = childOffsetDelta,
        _childLineDelta = childLineDelta;
@@ -4171,7 +4184,7 @@ final class HtmlBlockNode extends MarkdownBlockNode {
   /// [attachHtmlRunAttachment] binds an attachment to it.
   HtmlBlockNode._runTreeCopy(HtmlBlockNode super.source)
     : _options = source._options,
-      _preResolved = source._preResolved,
+      _fragmentSource = source._fragmentSource,
       _literalMap = source._literalMap,
       _childOffsetDelta = source._childOffsetDelta,
       _childLineDelta = source._childLineDelta,
@@ -4180,7 +4193,13 @@ final class HtmlBlockNode extends MarkdownBlockNode {
       super._runTreeCopy();
 
   final MarkdownOptions? _options;
-  final ResolvedHtmlFragment? _preResolved;
+
+  /// The fragment the parse attached, or `null` when it attached none and
+  /// the block resolves through its memo.
+  final HtmlFragmentSource? _fragmentSource;
+
+  /// The attached fragment, resolved.
+  ResolvedHtmlFragment? get _preResolved => _fragmentSource?.fragment;
 
   /// The map from positions of [literal] to source offsets, as
   /// `TextSourceMap.segs` relative to [span]'s start offset; null when
@@ -4319,7 +4338,7 @@ final class HtmlBlockNode extends MarkdownBlockNode {
   int _computeContentHash() {
     int h = _hashCombine(11, blockType);
     h = _hashCombine(h, literal.hashCode);
-    final ResolvedHtmlFragment? pre = _preResolved;
+    final HtmlFragmentSource? pre = _fragmentSource;
     if (_options?.resolveHtml ?? false) {
       // The context the block was resolved in: the map the containers
       // around it write from its literal to the source, and the lists
@@ -4333,13 +4352,13 @@ final class HtmlBlockNode extends MarkdownBlockNode {
       }
     }
     if (pre != null && pre.hasHeadings) {
-      h = _hashCombine(h, hashResolvedHtmlHeadingSlugs(pre));
+      h = _hashCombine(h, hashResolvedHtmlHeadingSlugs(pre.fragment));
     }
     // A node a run of the document stream maps holds Markdown parts, whose
     // content reads more than the literal: a link or footnote definition
     // outside the run, for one.
     if (pre != null && _hasRunTree) {
-      final List<MarkdownBlockNode> blocks = pre.blocks;
+      final List<MarkdownBlockNode> blocks = pre.fragment.blocks;
       for (int i = 0; i < blocks.length; i++) {
         h = _hashCombine(h, blocks[i].contentHash);
       }
@@ -4402,8 +4421,8 @@ bool _sameHtmlBlockContext(HtmlBlockNode a, HtmlBlockNode b) {
     return true;
   }
   return literalMapsEqual(a._literalMap, b._literalMap) &&
-      a._preResolved?.inheritedListAncestry ==
-          b._preResolved?.inheritedListAncestry;
+      a._fragmentSource?.inheritedListAncestry ==
+          b._fragmentSource?.inheritedListAncestry;
 }
 
 /// Whether [a] and [b], HTML blocks with equal literals, hold equal
@@ -7887,7 +7906,7 @@ HtmlBlockNode createFrozenHtmlBlockNode({
   required Int32List? literalMap,
   Object? contentIdentity,
   MarkdownOptions? options,
-  ResolvedHtmlFragment? preResolved,
+  HtmlFragmentSource? preResolved,
 }) => HtmlBlockNode._frozen(
   blockId: blockId,
   literal: literal,
@@ -7910,7 +7929,7 @@ HtmlBlockNode createShiftedHtmlBlockNode({
   required Int32List? literalMap,
   Object? contentIdentity,
   MarkdownOptions? options,
-  ResolvedHtmlFragment? preResolved,
+  HtmlFragmentSource? preResolved,
   required int childOffsetDelta,
   required int childLineDelta,
 }) {
@@ -7953,7 +7972,7 @@ HtmlBlockNode rebindFrozenHtmlBlock(
   SourceSpan? span,
   int? childOffsetDelta,
   int? childLineDelta,
-  ResolvedHtmlFragment? preResolved,
+  HtmlFragmentSource? preResolved,
   required Object? contentIdentity,
 }) => createShiftedHtmlBlockNode(
   blockId: blockId ?? node.blockId,
@@ -7963,7 +7982,7 @@ HtmlBlockNode rebindFrozenHtmlBlock(
   literalMap: node._literalMap,
   contentIdentity: contentIdentity,
   options: node._options,
-  preResolved: preResolved ?? node._preResolved,
+  preResolved: preResolved ?? node._fragmentSource,
   childOffsetDelta: childOffsetDelta ?? node._childOffsetDelta,
   childLineDelta: childLineDelta ?? node._childLineDelta,
 );
@@ -12029,20 +12048,20 @@ bool _blockFieldsContentEqual(
           !_sameHtmlBlockContext(a, b)) {
         return false;
       }
-      final ResolvedHtmlFragment? aPre = a._preResolved;
-      final ResolvedHtmlFragment? bPre = b._preResolved;
+      final HtmlFragmentSource? aPre = a._fragmentSource;
+      final HtmlFragmentSource? bPre = b._fragmentSource;
       if (a._hasRunTree || b._hasRunTree) {
         // The Markdown parts of a node a run maps read more than its
         // literal.
         if (aPre == null || bPre == null) {
           return identical(aPre, bPre);
         }
-        return blocksEq(aPre.blocks, bPre.blocks);
+        return blocksEq(aPre.fragment.blocks, bPre.fragment.blocks);
       }
       if (aPre != null &&
           bPre != null &&
           (aPre.hasHeadings || bPre.hasHeadings)) {
-        return sameResolvedHtmlHeadingSlugs(aPre, bPre);
+        return sameResolvedHtmlHeadingSlugs(aPre.fragment, bPre.fragment);
       }
       return true;
     case DetailsBlockNode():
@@ -12785,11 +12804,17 @@ MarkdownBlockNode _rebindMatchedBlockBody(
       // free to differ, so [prev] stands for [next] only when their literal
       // maps also agree.
       final bool sameMap = literalMapsEqual(prev._literalMap, next._literalMap);
-      if (next._preResolved != null) {
+      final HtmlFragmentSource? nextSource = next._fragmentSource;
+      if (nextSource != null) {
+        final HtmlFragmentSource? prevSource = prev._fragmentSource;
         final bool slugsMatch =
             sameConfig &&
-            prev._preResolved != null &&
-            sameResolvedHtmlHeadingSlugs(prev._preResolved, next._preResolved);
+            prevSource != null &&
+            (!prevSource.hasHeadings && !nextSource.hasHeadings ||
+                sameResolvedHtmlHeadingSlugs(
+                  prevSource.fragment,
+                  nextSource.fragment,
+                ));
         if (!hasAttachment && slugsMatch && sameMap && prev.span == next.span) {
           return prev;
         }
@@ -12798,17 +12823,10 @@ MarkdownBlockNode _rebindMatchedBlockBody(
             prev.span == next.span) {
           return next;
         }
-        final ResolvedHtmlFragment reboundPre = prev.blockId == next.blockId
-            ? next._preResolved
-            : rebindResolvedHtmlFragmentIds(
-                next._preResolved,
-                next.blockId,
-                prev.blockId,
-              );
         return rebindFrozenHtmlBlock(
           next,
           blockId: prev.blockId,
-          preResolved: reboundPre,
+          preResolved: nextSource.withBlockIds(next.blockId, prev.blockId),
           contentIdentity: slugsMatch
               ? prev.contentIdentity
               : next.contentIdentity,
@@ -13262,17 +13280,13 @@ MarkdownBlockNode? _rebindLeafBlockIdBody(
       if (assignedId == node.blockId) {
         return node;
       }
-      final ResolvedHtmlFragment? reboundPre = node._preResolved == null
-          ? null
-          : rebindResolvedHtmlFragmentIds(
-              node._preResolved,
-              node.blockId,
-              assignedId,
-            );
       return rebindFrozenHtmlBlock(
         node,
         blockId: assignedId,
-        preResolved: reboundPre,
+        preResolved: node._fragmentSource?.withBlockIds(
+          node.blockId,
+          assignedId,
+        ),
         contentIdentity: node.contentIdentity,
       );
     case MathBlockNode():

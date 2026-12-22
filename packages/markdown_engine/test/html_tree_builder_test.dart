@@ -2,11 +2,12 @@ import 'dart:io';
 import 'dart:math';
 
 import 'package:markdown_engine/markdown_engine.dart'
-    show MarkdownBudgets, MarkdownGithubSurface;
+    show MarkdownBudgets, MarkdownGithubSurface, MarkdownOptions, SourceSpan;
 import 'package:markdown_engine/src/entities.dart'
     show replaceGithubControlCharacters;
 import 'package:markdown_engine/src/html_block_parser.dart'
     show
+        DeferredHtmlFragment,
         HtmlBuilderFacts,
         HtmlElement,
         HtmlTagNames,
@@ -1683,6 +1684,32 @@ void main() {
         trackLines: true,
       );
       expect(tree.root.children, isNotEmpty);
+      final Map<String, int> holdings = debugHtmlTreeBuilderSpareHoldings();
+      expect(holdings, isNotEmpty);
+      expect(holdings, <String, int>{
+        for (final String holding in holdings.keys) holding: 0,
+      });
+    });
+
+    // The block that opens a run is read alone until it is known to leave
+    // the builder off base, and the reading stops there.
+    // Mutation: stop without giving the builder back (red: no builder is
+    // spare).
+    test('a reading that stops off base gives its builder back', () {
+      build('<p>x</p>');
+      final DeferredHtmlFragment opener = DeferredHtmlFragment(
+        '<div><table><tr><td><b>open\n',
+        parentBlockId: 'b',
+        options: const MarkdownOptions.github(),
+        baseSpan: SourceSpan.zero,
+        literalMap: null,
+        controlFree: true,
+      );
+      final (bool atBase, int created) = countHtmlTreeBuilderCreations(
+        opener.resolvesToRunBase,
+      );
+      expect(atBase, isFalse);
+      expect(created, 0);
       final Map<String, int> holdings = debugHtmlTreeBuilderSpareHoldings();
       expect(holdings, isNotEmpty);
       expect(holdings, <String, int>{

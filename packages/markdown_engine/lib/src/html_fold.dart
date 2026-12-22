@@ -759,6 +759,12 @@ void transferFoldSplitGroups(
     if (group != null && i + group.size <= after.length) {
       recordFoldSplitGroup(after.sublist(i, i + group.size), group.feed);
     }
+    if (from is HtmlBlockNode &&
+        htmlBlockFragmentSource(from) is DeferredHtmlFragment) {
+      // Its blocks come from its literal alone, which records no group, and
+      // a walk of them would resolve a block a run may take in.
+      continue;
+    }
     final List<List<MarkdownBlockNode>> fromLists = childBlockListsOf(
       from,
     ).toList();
@@ -2113,6 +2119,9 @@ final class _HtmlFoldWalk {
         // split it, fed from base and back at base after it, keep the
         // reading of the block alone, which is the inline resolver's. Off
         // base, the block starts a run whatever its own element holds.
+        if (block is HtmlBlockNode) {
+          htmlBlockFragmentSource(block)?.fragment;
+        }
         _discardRun();
         return;
       }
@@ -2122,8 +2131,8 @@ final class _HtmlFoldWalk {
   }
 
   /// Whether [block], a top-level block, maps back to its own node fed
-  /// alone from base: an HTML block whose own resolution read its literal
-  /// to base ([HtmlTree.endsAtRunBase]), as a run's builder seeded with no
+  /// alone from base: an HTML block whose own resolution reads its literal
+  /// to base ([_resolveAloneAtBase]), as a run's builder seeded with no
   /// container reads it. A run feeds the literal whole when the line feed
   /// after the block is fed ([trailingNewline]) or the literal ends without
   /// one; otherwise it feeds the literal without its last line feed, which
@@ -2135,7 +2144,19 @@ final class _HtmlFoldWalk {
   }) =>
       block is HtmlBlockNode &&
       (trailingNewline || !block.literal.endsWith('\n')) &&
-      (rawPreResolvedHtmlFragment(block)?.tree?.endsAtRunBase ?? false);
+      _resolveAloneAtBase(block);
+
+  /// Whether [block]'s own resolution reads its literal to base. A fragment
+  /// left to its first reader resolves here when it does, since the block
+  /// then stands in the fold layer as its own node; when it does not, a run
+  /// takes the block in and nothing resolves it alone.
+  static bool _resolveAloneAtBase(HtmlBlockNode block) =>
+      switch (htmlBlockFragmentSource(block)) {
+        final DeferredHtmlFragment source => source.resolvesToRunBase(),
+        final ResolvedHtmlFragment fragment =>
+          fragment.tree?.endsAtRunBase ?? false,
+        null => false,
+      };
 
   /// Places a run's builder, seeded with the Markdown containers the walk
   /// holds open: each one's start tag, with the count of its children that

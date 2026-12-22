@@ -28,7 +28,7 @@ bool blockContainsHeading(MarkdownBlockNode block) {
     return true;
   }
   if (block is HtmlBlockNode) {
-    return rawPreResolvedHtmlFragment(block)?.hasHeadings ?? false;
+    return htmlBlockHoldsHeadings(block);
   }
   if (!holdsChildBlockLists(block)) {
     return false;
@@ -74,7 +74,7 @@ final class _HeadingSearch {
       return true;
     }
     if (block is HtmlBlockNode) {
-      return rawPreResolvedHtmlFragment(block)?.hasHeadings ?? false;
+      return htmlBlockHoldsHeadings(block);
     }
     if (!holdsChildBlockLists(block)) {
       return false;
@@ -181,8 +181,8 @@ void _walkSettledHeadingTexts(
       return;
     }
     if (b is HtmlBlockNode) {
-      final ResolvedHtmlFragment? pre = rawPreResolvedHtmlFragment(b);
-      if (pre != null && pre.hasHeadings) {
+      if (htmlBlockHoldsHeadings(b)) {
+        final ResolvedHtmlFragment pre = rawPreResolvedHtmlFragment(b)!;
         for (int i = 0; i < pre.blocks.length; i++) {
           walkBlock(pre.blocks[i], inHtmlBlock: true);
         }
@@ -297,8 +297,7 @@ final class _OutlineCollector {
       }
       final bool isHtmlBlock = b is HtmlBlockNode;
       if (isHtmlBlock) {
-        final ResolvedHtmlFragment? pre = rawPreResolvedHtmlFragment(b);
-        if (pre == null || !pre.hasHeadings) {
+        if (!htmlBlockHoldsHeadings(b)) {
           continue;
         }
       } else if (!holdsChildBlockLists(b)) {
@@ -494,10 +493,10 @@ List<MarkdownBlockNode> recomputeResolvedHtmlBlockSlugs(
             ? _visitTableNode(child, visitHtmlChild, raw: true)
             : child,
       HtmlBlockNode() => () {
-        final ResolvedHtmlFragment? pre = rawPreResolvedHtmlFragment(child);
-        if (pre == null || !pre.hasHeadings) {
+        if (!htmlBlockHoldsHeadings(child)) {
           return child;
         }
+        final ResolvedHtmlFragment pre = rawPreResolvedHtmlFragment(child)!;
         final List<MarkdownBlockNode> updatedInner =
             recomputeResolvedHtmlBlockSlugs(
               pre.blocks,
@@ -775,10 +774,10 @@ recomputeSlugsAndOutline(
       MathBlockNode() => b,
       TableNode() => _visitTableNode(b, visitBlock, raw: false),
       HtmlBlockNode() => () {
-        final ResolvedHtmlFragment? pre = rawPreResolvedHtmlFragment(b);
-        if (pre == null || !pre.hasHeadings) {
+        if (!htmlBlockHoldsHeadings(b)) {
           return b;
         }
+        final ResolvedHtmlFragment pre = rawPreResolvedHtmlFragment(b)!;
         final List<MarkdownBlockNode> updatedInner =
             recomputeResolvedHtmlBlockSlugs(
               pre.blocks,

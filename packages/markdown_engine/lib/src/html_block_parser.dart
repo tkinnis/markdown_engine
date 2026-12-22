@@ -23,9 +23,32 @@ import 'text_source_map.dart';
 import 'unicode.dart';
 import 'url_utils.dart' show writeEscapedHtml;
 
+/// The fragment an [HtmlBlockNode] stands for: resolved
+/// ([ResolvedHtmlFragment]), or resolved when it is first read
+/// ([DeferredHtmlFragment]).
+sealed class HtmlFragmentSource {
+  const HtmlFragmentSource();
+
+  /// The resolved fragment.
+  ResolvedHtmlFragment get fragment;
+
+  /// Whether the fragment's blocks contain at least one [HeadingNode] at any
+  /// depth, read without resolving it.
+  bool get hasHeadings;
+
+  /// The surrounding list ancestry the fragment resolves under when GitHub
+  /// list nesting is active, read without resolving it.
+  ListAncestry get inheritedListAncestry;
+
+  /// This fragment for a block whose id is [newPrefix] in place of
+  /// [oldPrefix]: each `[oldPrefix]-*` id of its blocks is `[newPrefix]-*`.
+  /// One not resolved yet stays so.
+  HtmlFragmentSource withBlockIds(String oldPrefix, String newPrefix);
+}
+
 /// Cached result of resolving an [HtmlBlockNode] fragment in a single pass.
 @immutable
-final class ResolvedHtmlFragment {
+final class ResolvedHtmlFragment extends HtmlFragmentSource {
   /// Creates a [ResolvedHtmlFragment].
   const ResolvedHtmlFragment({
     required this.blocks,
@@ -49,7 +72,15 @@ final class ResolvedHtmlFragment {
   /// Frozen top-level AST blocks (`HtmlBlockNode.resolvedBlocks`).
   final List<MarkdownBlockNode> blocks;
 
+  @override
+  ResolvedHtmlFragment get fragment => this;
+
+  @override
+  ResolvedHtmlFragment withBlockIds(String oldPrefix, String newPrefix) =>
+      rebindResolvedHtmlFragmentIds(this, oldPrefix, newPrefix);
+
   /// Whether [blocks] contains at least one [HeadingNode] at any depth.
+  @override
   final bool hasHeadings;
 
   /// The deepest nesting of `ul` elements the converter read in the
@@ -62,6 +93,7 @@ final class ResolvedHtmlFragment {
 
   /// The surrounding list ancestry under which this fragment was resolved
   /// when GitHub list nesting is active.
+  @override
   final ListAncestry inheritedListAncestry;
 
   /// Child-index paths from [blocks] to each [HeadingNode] produced from an
@@ -84,6 +116,208 @@ final class ResolvedHtmlFragment {
   /// It is `false` when the budgets ran out exactly at the fragment's last
   /// node, or when only white space or comments followed it.
   final bool restOmitted;
+}
+
+/// The fragment of a top-level HTML block under
+/// [MarkdownOptions.resolveHtml], resolved when it is first read, from the
+/// inputs the parse that made the block gives it: every node that stands for
+/// the block, at any span, shares it and so the blocks it resolves to.
+///
+/// It stands only for a literal that holds no heading start tag
+/// ([mayHoldHtmlHeading]), since the parse numbers the slugs of a fragment's
+/// headings as it resolves them, and for a block inside no list, whose list
+/// ancestry is [ListAncestry.none].
+final class DeferredHtmlFragment extends HtmlFragmentSource {
+  /// Creates the fragment of the block [parentBlockId] at [baseSpan], whose
+  /// [literal] maps to the source through [literalMap].
+  DeferredHtmlFragment(
+    this.literal, {
+    required this.parentBlockId,
+    required this.options,
+    required this.baseSpan,
+    required this.literalMap,
+    required this.controlFree,
+  }) : _source = null,
+       assert(options.resolveHtml),
+       assert(!mayHoldHtmlHeading(literal));
+
+  /// The fragment of [source]'s block under the id [parentBlockId].
+  DeferredHtmlFragment._withIds(
+    DeferredHtmlFragment source, {
+    required this.parentBlockId,
+  }) : _source = source,
+       literal = source.literal,
+       options = source.options,
+       baseSpan = source.baseSpan,
+       literalMap = source.literalMap,
+       controlFree = source.controlFree;
+
+  /// The fragment the parse made, when this one stands for its block under
+  /// another id: it is the one that reads [literal], and [fragment] is its
+  /// blocks under the ids of this one, which keep their content identity.
+  final DeferredHtmlFragment? _source;
+
+  /// The block's literal.
+  final String literal;
+
+  /// The id the ids of the fragment's blocks start with.
+  final String parentBlockId;
+
+  /// The options the block was parsed under.
+  final MarkdownOptions options;
+
+  /// The block's span where the parse made it.
+  final SourceSpan baseSpan;
+
+  /// The map from positions of [literal] to source offsets, relative to
+  /// [baseSpan]'s start offset.
+  final Int32List? literalMap;
+
+  /// Whether the document the block comes from holds no control site.
+  final bool controlFree;
+
+  ResolvedHtmlFragment? _resolved;
+
+  /// Whether a reading of [literal] alone left the builder off base, so
+  /// [resolvesToRunBase] answers for every later walk that meets the block
+  /// without another.
+  bool _leavesRunBase = false;
+
+  @override
+  bool get hasHeadings => false;
+
+  @override
+  ListAncestry get inheritedListAncestry => ListAncestry.none;
+
+  @override
+  ResolvedHtmlFragment get fragment => _resolved ??=
+      _source?.fragment.withBlockIds(_source.parentBlockId, parentBlockId) ??
+      parseHtmlBlockFragment(
+        literal,
+        parentBlockId: parentBlockId,
+        options: options,
+        baseSpan: baseSpan,
+        literalMap: literalMap,
+        controlFree: controlFree,
+      );
+
+  @override
+  HtmlFragmentSource withBlockIds(String oldPrefix, String newPrefix) {
+    if (oldPrefix == newPrefix) {
+      return this;
+    }
+    if (_resolved != null || parentBlockId != oldPrefix) {
+      return fragment.withBlockIds(oldPrefix, newPrefix);
+    }
+    return DeferredHtmlFragment._withIds(
+      _source ?? this,
+      parentBlockId: newPrefix,
+    );
+  }
+
+  /// Whether the HTML tree builder that reads [literal] alone stands at base
+  /// after it ([HtmlTree.endsAtRunBase]). When it does, the tree it built is
+  /// converted and kept as [fragment]; otherwise the reading stops there and
+  /// that answer alone is kept.
+  bool resolvesToRunBase() {
+    final DeferredHtmlFragment? source = _source;
+    if (source != null) {
+      return source.resolvesToRunBase();
+    }
+    if (_leavesRunBase) {
+      return false;
+    }
+    final ResolvedHtmlFragment? resolved = _resolved;
+    if (resolved != null) {
+      return resolved.tree?.endsAtRunBase ?? false;
+    }
+    if (literal.trim().isEmpty) {
+      return false;
+    }
+    assert(() {
+      _standaloneHtmlResolutions.current?.count++;
+      return true;
+    }());
+    final HtmlTree? tree = _resolveHtmlTree(
+      literal,
+      options,
+      trackLines: baseSpan != SourceSpan.zero,
+      controlFree: controlFree,
+      onlyAtRunBase: true,
+    );
+    if (tree == null) {
+      _leavesRunBase = true;
+      return false;
+    }
+    assert(() {
+      _debugHtmlFragmentParseCount++;
+      return true;
+    }());
+    _resolved = _convertHtmlLiteralTree(
+      tree,
+      literal,
+      parentBlockId: parentBlockId,
+      options: options,
+      spans: _htmlLiteralSpans(
+        literal,
+        resolveHtml: true,
+        baseSpan: baseSpan,
+        literalMap: literalMap,
+      ),
+      controlFree: controlFree,
+    );
+    return true;
+  }
+}
+
+/// Whether [literal] holds the start of an `h1` to `h6` start tag, without
+/// regard to ASCII case: a literal that holds none resolves to no
+/// [HeadingNode].
+bool mayHoldHtmlHeading(String literal) {
+  for (
+    int at = literal.indexOf('<');
+    at >= 0 && at + 2 < literal.length;
+    at = literal.indexOf('<', at + 1)
+  ) {
+    final int level = literal.codeUnitAt(at + 2);
+    if ((literal.codeUnitAt(at + 1) | 0x20) == 0x68 &&
+        level >= 0x31 &&
+        level <= 0x36) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// Whether a parse resolves every HTML block as it meets it, in place of
+/// leaving a top-level block's fragment to its first reader. Read in debug
+/// builds only.
+@visibleForTesting
+bool debugEagerHtmlBlockResolution = false;
+
+/// Whether a parse under [options] leaves the fragment of a top-level HTML
+/// block of [literal] to its first reader ([DeferredHtmlFragment]).
+bool defersHtmlFragment(String literal, MarkdownOptions options) {
+  bool eager = false;
+  assert(() {
+    eager = debugEagerHtmlBlockResolution;
+    return true;
+  }());
+  return !eager && options.resolveHtml && !mayHoldHtmlHeading(literal);
+}
+
+final DebugCounterSlot<DebugStepCount> _standaloneHtmlResolutions =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of HTML block
+/// literals read into a tree of their own under
+/// [MarkdownOptions.resolveHtml] inside [action]. Counted in debug builds
+/// only.
+@visibleForTesting
+(T, int) countStandaloneHtmlResolutions<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _standaloneHtmlResolutions.run(counter, action);
+  return (result, counter.count);
 }
 
 /// Package-internal: what the limits left out of [fragment] as a whole, in
@@ -199,7 +433,8 @@ HeadingNode? resolveHeadingAtPath(
 
 int _debugHtmlFragmentParseCount = 0;
 
-/// Number of [parseHtmlBlockFragment] calls executed in assert-enabled builds
+/// Number of HTML block literals converted alone, by [parseHtmlBlockFragment]
+/// or by [DeferredHtmlFragment.resolvesToRunBase], in assert-enabled builds
 /// since the most recent [debugResetHtmlFragmentParseCount] call.
 @visibleForTesting
 int get debugHtmlFragmentParseCount => _debugHtmlFragmentParseCount;
@@ -418,32 +653,12 @@ ResolvedHtmlFragment _parseHtmlBlockFragmentBody(
   }
   final String parseSource = options.resolveHtml ? rawHtml : trimmed;
   final bool trackSpans = baseSpan != SourceSpan.zero;
-  _HtmlLiteralSpans? spans;
-  if (trackSpans) {
+  assert(() {
     if (options.resolveHtml) {
-      spans = _HtmlLiteralSpans(
-        TextSourceMap(baseSpan.startOffset, literalMap),
-        0,
-        baseSpan.startLine,
-      );
-    } else {
-      // Element offsets index [trimmed], which starts [leadOffset] units into
-      // [rawHtml] and [leadLines] lines below its first.
-      final int leadOffset = rawHtml.length - rawHtml.trimLeft().length;
-      int leadLines = 0;
-      for (int i = 0; i < leadOffset; i++) {
-        if (rawHtml.codeUnitAt(i) == 0x0A) {
-          leadLines++;
-        }
-      }
-      spans = _HtmlLiteralSpans(
-        TextSourceMap(baseSpan.startOffset, literalMap),
-        leadOffset,
-        baseSpan.startLine + leadLines,
-      );
+      _standaloneHtmlResolutions.current?.count++;
     }
-  }
-  final MarkdownBudgets budgets = options.effectiveBudgets;
+    return true;
+  }());
   // Under resolveHtml GitHub's pipeline builds and filters the tree; with it
   // off the legacy profile builds it, with no filter. Every node records its
   // literal offsets, and its lines when the fragment's spans are tracked.
@@ -462,16 +677,83 @@ ResolvedHtmlFragment _parseHtmlBlockFragmentBody(
           profile: HtmlTokenProfile.legacy,
           gfmTagFilter: false,
           facts: HtmlBuilderFacts.legacy,
-          budgets: budgets,
+          budgets: options.effectiveBudgets,
           surface: null,
           trackLines: trackSpans,
           controlFree: controlFree,
         );
+  return _convertHtmlLiteralTree(
+    tree,
+    parseSource,
+    parentBlockId: parentBlockId,
+    options: options,
+    spans: _htmlLiteralSpans(
+      rawHtml,
+      resolveHtml: options.resolveHtml,
+      baseSpan: baseSpan,
+      literalMap: literalMap,
+    ),
+    inheritedListAncestry: inheritedListAncestry,
+    obtainSlugBatch: obtainSlugBatch,
+    onHeadingCreated: onHeadingCreated,
+    controlFree: controlFree,
+  );
+}
+
+/// The spans of the tree nodes read from [rawHtml], a block's literal at
+/// [baseSpan] that [literalMap] maps to the source, or null when [baseSpan]
+/// is [SourceSpan.zero]. Under [resolveHtml] element offsets index
+/// [rawHtml]; otherwise they index it trimmed.
+_HtmlLiteralSpans? _htmlLiteralSpans(
+  String rawHtml, {
+  required bool resolveHtml,
+  required SourceSpan baseSpan,
+  required Int32List? literalMap,
+}) {
+  if (baseSpan == SourceSpan.zero) {
+    return null;
+  }
+  if (resolveHtml) {
+    return _HtmlLiteralSpans(
+      TextSourceMap(baseSpan.startOffset, literalMap),
+      0,
+      baseSpan.startLine,
+    );
+  }
+  // The trimmed literal starts [leadOffset] units into [rawHtml] and
+  // [leadLines] lines below its first.
+  final int leadOffset = rawHtml.length - rawHtml.trimLeft().length;
+  int leadLines = 0;
+  for (int i = 0; i < leadOffset; i++) {
+    if (rawHtml.codeUnitAt(i) == 0x0A) {
+      leadLines++;
+    }
+  }
+  return _HtmlLiteralSpans(
+    TextSourceMap(baseSpan.startOffset, literalMap),
+    leadOffset,
+    baseSpan.startLine + leadLines,
+  );
+}
+
+/// The fragment [tree], read from [parseSource] alone, converts to, its
+/// nodes at the source [spans] maps them to.
+ResolvedHtmlFragment _convertHtmlLiteralTree(
+  HtmlTree tree,
+  String parseSource, {
+  required String parentBlockId,
+  required MarkdownOptions options,
+  required _HtmlLiteralSpans? spans,
+  ListAncestry inheritedListAncestry = ListAncestry.none,
+  HeadingSlugBatch Function()? obtainSlugBatch,
+  void Function()? onHeadingCreated,
+  required bool controlFree,
+}) {
   if (tree.root.children.isNotEmpty) {
     final _HtmlAstBuilder builder = _HtmlAstBuilder(
       parentBlockId: parentBlockId,
       options: options,
-      budgets: budgets,
+      budgets: options.effectiveBudgets,
       literal: parseSource,
       names: tree.names,
       spans: spans,
@@ -16313,6 +16595,24 @@ HtmlTree resolveHtmlTree(
   bool trackLines = false,
   bool controlFree = false,
   ListAncestry inheritedListAncestry = ListAncestry.none,
+}) => _resolveHtmlTree(
+  html,
+  options,
+  trackLines: trackLines,
+  controlFree: controlFree,
+  inheritedListAncestry: inheritedListAncestry,
+)!;
+
+/// [resolveHtmlTree], or, with [onlyAtRunBase], null when the builder does
+/// not stand at base once it has read [html] ([HtmlTree.endsAtRunBase]): the
+/// steps after pass 1 then run for no tree.
+HtmlTree? _resolveHtmlTree(
+  String html,
+  MarkdownOptions options, {
+  required bool trackLines,
+  required bool controlFree,
+  ListAncestry inheritedListAncestry = ListAncestry.none,
+  bool onlyAtRunBase = false,
 }) {
   final MarkdownGithubSurface surface = options.githubSurface;
   final HtmlTreeBuilder builder = HtmlTreeBuilder._obtain()
@@ -16328,6 +16628,10 @@ HtmlTree resolveHtmlTree(
     );
   builder._takeInput();
   final bool endsAtRunBase = builder.isAtRunBase();
+  if (onlyAtRunBase && !endsAtRunBase) {
+    builder._release();
+    return null;
+  }
   builder._endOfFile();
   final HtmlTree built = HtmlTree._(
     builder.root,

@@ -260,13 +260,15 @@ void main() {
       // Direct parse on main isolate.
       debugResetHtmlFragmentParseCount();
       final MarkdownDocument directDoc = engine.parse(src, options: opts);
-      expect(debugHtmlFragmentParseCount, 4);
+      // Three blocks convert alone. The picture leaves inline content open for
+      // the heading after it to end, so a run takes both in and converts it.
+      expect(debugHtmlFragmentParseCount, 3);
       expect(directDoc.blocks.whereType<HtmlBlockNode>().length, 4);
       expect(
         directDoc.outline.map((MarkdownOutlineItem o) => o.slug).toList(),
         <String>['html-head', 'html-head-1'],
       );
-      expect(debugHtmlFragmentParseCount, 4);
+      expect(debugHtmlFragmentParseCount, 3);
 
       // Worker isolate parse + transfer to receiving isolate.
       final (
@@ -280,7 +282,7 @@ void main() {
         );
         return (parsed, debugHtmlFragmentParseCount);
       });
-      expect(workerParseCount, 4);
+      expect(workerParseCount, 3);
 
       debugResetHtmlFragmentParseCount();
       final List<HtmlBlockNode> htmlBlocks = doc.blocks
