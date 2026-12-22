@@ -164,18 +164,24 @@ void collectSettledHeadingTexts(
   _walkSettledHeadingTexts(block, options, out.add);
 }
 
+/// Whether [heading] carries an author explicit ID active under [options]:
+/// either Markdown explicit heading IDs (`{#id}`) are enabled or `resolveHtml`
+/// is on (under which HTML `<h1..h6 id="…">` sets [HeadingNode.explicitId]
+/// while Markdown `{#id}` is only extracted when
+/// [MarkdownOptions.explicitHeadingIds] is true).
+@pragma('vm:prefer-inline')
+bool headingHasExplicitId(HeadingNode heading, MarkdownOptions options) =>
+    (options.explicitHeadingIds || options.resolveHtml) &&
+    heading.explicitId != null;
+
 void _walkSettledHeadingTexts(
   MarkdownBlockNode block,
   MarkdownOptions options,
   void Function(String) onHeadingText,
 ) {
-  void walkBlock(MarkdownBlockNode b, {required bool inHtmlBlock}) {
+  void walkBlock(MarkdownBlockNode b) {
     if (b is HeadingNode) {
-      final bool hasExplicit =
-          (options.explicitHeadingIds ||
-              (inHtmlBlock && options.resolveHtml)) &&
-          b.explicitId != null;
-      if (!hasExplicit) {
+      if (!headingHasExplicitId(b, options)) {
         onHeadingText(headingSlugBaseOf(b));
       }
       return;
@@ -184,7 +190,7 @@ void _walkSettledHeadingTexts(
       if (htmlBlockHoldsHeadings(b)) {
         final ResolvedHtmlFragment pre = rawPreResolvedHtmlFragment(b)!;
         for (int i = 0; i < pre.blocks.length; i++) {
-          walkBlock(pre.blocks[i], inHtmlBlock: true);
+          walkBlock(pre.blocks[i]);
         }
       }
       return;
@@ -194,12 +200,12 @@ void _walkSettledHeadingTexts(
     }
     forEachChildBlockList(b, (List<MarkdownBlockNode> children) {
       for (int i = 0; i < children.length; i++) {
-        walkBlock(children[i], inHtmlBlock: inHtmlBlock);
+        walkBlock(children[i]);
       }
     });
   }
 
-  walkBlock(block, inHtmlBlock: false);
+  walkBlock(block);
 }
 
 /// The text [heading]'s slug is made from: its attached slug base
@@ -251,8 +257,7 @@ List<MarkdownOutlineItem>? collectTopLevelOutline(
     final MarkdownBlockNode b = blocks[i];
     if (b is HeadingNode) {
       found++;
-      if (options.headingSlugs ||
-          (options.explicitHeadingIds && b.explicitId != null)) {
+      if (options.headingSlugs || headingHasExplicitId(b, options)) {
         (out ??= <MarkdownOutlineItem>[]).add(
           _outlineItemForHeading(b, slugStyle: options.headingSlugStyle),
         );
@@ -280,9 +285,6 @@ final class _OutlineCollector {
   final MarkdownOptions options;
   final List<MarkdownOutlineItem> out;
 
-  /// Whether the list being walked sits inside an HTML block.
-  bool _inHtmlBlock = false;
-
   late final void Function(List<MarkdownBlockNode>, int, int) _visitChildren =
       collect;
 
@@ -295,31 +297,24 @@ final class _OutlineCollector {
         _add(b, offsetDelta, lineDelta);
         continue;
       }
-      final bool isHtmlBlock = b is HtmlBlockNode;
-      if (isHtmlBlock) {
+      if (b is HtmlBlockNode) {
         if (!htmlBlockHoldsHeadings(b)) {
           continue;
         }
       } else if (!holdsChildBlockLists(b)) {
         continue;
       }
-      final bool outer = _inHtmlBlock;
-      _inHtmlBlock = outer || isHtmlBlock;
       forEachChildBlockListWithDeltas(
         b,
         offsetDelta,
         lineDelta,
         _visitChildren,
       );
-      _inHtmlBlock = outer;
     }
   }
 
   void _add(HeadingNode b, int offsetDelta, int lineDelta) {
-    final bool hasExplicit =
-        (options.explicitHeadingIds || (_inHtmlBlock && options.resolveHtml)) &&
-        b.explicitId != null;
-    if (!options.headingSlugs && !hasExplicit) {
+    if (!options.headingSlugs && !headingHasExplicitId(b, options)) {
       return;
     }
     final SourceSpan span = (offsetDelta == 0 && lineDelta == 0)
@@ -443,9 +438,7 @@ List<MarkdownBlockNode> recomputeResolvedHtmlBlockSlugs(
   MarkdownBlockNode visitHtmlChild(MarkdownBlockNode child) {
     final MarkdownBlockNode visitedChild = switch (child) {
       HeadingNode() => () {
-        final bool hasExplicit =
-            (options.resolveHtml || options.explicitHeadingIds) &&
-            child.explicitId != null;
+        final bool hasExplicit = headingHasExplicitId(child, options);
         final String slugBase = headingSlugBaseOf(child);
         final String? slug = hasExplicit
             ? child.explicitId!
@@ -736,8 +729,7 @@ recomputeSlugsAndOutline(
   MarkdownBlockNode visitBlock(MarkdownBlockNode b) {
     final MarkdownBlockNode rebuilt = switch (b) {
       HeadingNode() => () {
-        final bool hasExplicit =
-            options.explicitHeadingIds && b.explicitId != null;
+        final bool hasExplicit = headingHasExplicitId(b, options);
         final String slugBase = headingSlugBaseOf(b);
         final String? slug = hasExplicit
             ? b.explicitId!

@@ -801,8 +801,8 @@ final class Phase2Result {
   /// Whether `maxTokens` or `maxOutputBytes` truncated inline resolution.
   final bool budgetTruncated;
 
-  /// Headings Phase 2 resolved, footnote bodies included, or `-1` when
-  /// unknown.
+  /// Headings in the finished [blocks] (footnote bodies included), or `-1`
+  /// when an HTML fold run may have changed the count.
   final int headingCount;
 }
 
@@ -2664,17 +2664,21 @@ final class _InlineResolver {
     final List<bool>? bits = _topRawHtml;
     final ({List<MarkdownBlockNode> blocks, HtmlRunIndex runIndex})? folded =
         bits == null ? null : _foldDocument(markdownLayer, bits, carry);
+    final HtmlRunIndex runIndex = folded?.runIndex ?? HtmlRunIndex.empty;
+    final int headingCount = runIndex.isEmpty
+        ? _resolvedHeadingCount
+        : (_resolvedHeadingCount == 0 && !runIndex.convertsHeadings ? 0 : -1);
     return Phase2Result(
       blocks: _applyCustomHeadingSlugs(folded?.blocks ?? markdownLayer),
       markdownLayer: markdownLayer,
-      runIndex: folded?.runIndex ?? HtmlRunIndex.empty,
+      runIndex: runIndex,
       holdsRawHtml: bits,
       footnotes: footnotes,
       undefinedFootnoteReferences: _finalizeUndefinedFootnoteRefs(),
       totalTokens: _totalTokens,
       expandedOutputBytes: _expandedOutputBytes,
       budgetTruncated: _budgetTruncated,
-      headingCount: _resolvedHeadingCount,
+      headingCount: headingCount,
     );
   }
 

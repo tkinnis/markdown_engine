@@ -1467,6 +1467,7 @@ final List<bool> _removedWithContentModelTags = () {
 /// The tag id of `video`, which the file view removes together with its
 /// content (`removesVideo` of [githubSurfaceFacts]).
 final int _videoTagId = htmlModelTagIdOf('video');
+final int _anchorTagId = htmlModelTagIdOf('a');
 
 /// Whether the element whose tag id is [tagId] is removed together with its
 /// content, under [surface] or, when it is `null`, where no surface
@@ -1668,15 +1669,27 @@ final class HtmlInsertionSanitizer {
     if (_walks) {
       return;
     }
+    final bool markdownOrigin = isMarkdownOriginHtmlElement(element);
     final int tagId = element.tagId;
-    if (!isMarkdownOriginHtmlElement(element) &&
-        (htmlRemovesWithContent(tagId, surface) || !_rules._keeps(tagId))) {
+    if (!markdownOrigin && htmlRemovesWithContent(tagId, surface)) {
       _walks = true;
       return;
     }
-    if (element.attrs.isNotEmpty) {
-      _withAttributes.add(element);
+    if (element.attrs.isEmpty) {
+      if (!_rules._keepsFilteredTag(
+        tagId,
+        const <HtmlAttribute>[],
+        markdownOrigin: markdownOrigin,
+      )) {
+        _walks = true;
+      }
+      return;
     }
+    if (!markdownOrigin && !_rules._keeps(tagId)) {
+      _walks = true;
+      return;
+    }
+    _withAttributes.add(element);
   }
 
   /// Leaves the tree to the walk: the builder placed a node whose filter
@@ -1706,9 +1719,14 @@ final class HtmlInsertionSanitizer {
     List<List<HtmlAttribute>?>? filtered;
     for (int i = 0; i < count; i++) {
       final HtmlElement element = elements[i];
-      final String tag = _rules._lowerNameOf(element.tagId);
+      final int tagId = element.tagId;
+      final String tag = _rules._lowerNameOf(tagId);
       final List<HtmlAttribute> attrs = _rules._attributes(tag, element.attrs);
-      if (tag == 'a' && !_HtmlTreeSanitizer._holdsAnchorAttribute(attrs)) {
+      if (!_rules._keepsFilteredTag(
+        tagId,
+        attrs,
+        markdownOrigin: isMarkdownOriginHtmlElement(element),
+      )) {
         return _walk(tree);
       }
       if (!identical(attrs, element.attrs)) {
@@ -2162,7 +2180,11 @@ final class _HtmlTreeSanitizer {
           if (markdownOrigin || _keeps(tagId)) {
             final String tag = _lowerNameOf(tagId);
             final List<HtmlAttribute> attrs = _attributes(tag, node.attrs);
-            if (tag != 'a' || _holdsAnchorAttribute(attrs)) {
+            if (_keepsFilteredTag(
+              tagId,
+              attrs,
+              markdownOrigin: markdownOrigin,
+            )) {
               final HtmlElement kept = keptElement(node, attrs);
               if (out != null) {
                 out.add(kept);
@@ -2258,6 +2280,20 @@ final class _HtmlTreeSanitizer {
           ? allowedModelTags[tagId]
           : allowedTags.contains(_lowerNameOf(tagId))) ||
       tagId == _videoTagId;
+
+  /// Whether an element of [tagId] that is not removed stays once its
+  /// attributes have been filtered to [filteredAttrs]: allowed by [_keeps],
+  /// and an `a` only when [filteredAttrs] holds an anchor attribute
+  /// ([_holdsAnchorAttribute]), unless it came from a Markdown node
+  /// ([markdownOrigin]).
+  bool _keepsFilteredTag(
+    int tagId,
+    List<HtmlAttribute> filteredAttrs, {
+    bool markdownOrigin = false,
+  }) =>
+      markdownOrigin ||
+      (_keeps(tagId) &&
+          (tagId != _anchorTagId || _holdsAnchorAttribute(filteredAttrs)));
 
   /// Whether [attrs], an `a`'s filtered attributes, hold an `href`, a bare
   /// `name`/`id`, or a `name`/`id` whose cleaned value is non-empty, which keep

@@ -787,14 +787,12 @@ final class _DocumentLazyState {
     this.sourceLength = 0,
     required bool lazyOutline,
     required bool lazyRemoteImages,
-    bool knownNoHeadings = false,
     int headingCount = -1,
     MarkdownDocument Function(String source)? parse,
   }) : sourceChunks = sourceChunks ?? _emptySourceChunks,
        _bits =
            (lazyOutline ? _lazyOutlineBit : 0) |
            (lazyRemoteImages ? _lazyRemoteImagesBit : 0) |
-           (knownNoHeadings ? _knownNoHeadingsBit : 0) |
            ((headingCount + 1) << _headingCountShift),
        _deferred = parse == null ? null : _DeferredParse(parse);
 
@@ -802,14 +800,13 @@ final class _DocumentLazyState {
 
   static const int _lazyOutlineBit = 1;
   static const int _lazyRemoteImagesBit = 2;
-  static const int _knownNoHeadingsBit = 4;
 
   /// Set once [isCleanLfChunks] has scanned the chunks.
-  static const int _cleanLfKnownBit = 8;
+  static const int _cleanLfKnownBit = 4;
 
   /// The scanned chunks hold no carriage return and no NUL.
-  static const int _cleanLfBit = 16;
-  static const int _headingCountShift = 5;
+  static const int _cleanLfBit = 8;
+  static const int _headingCountShift = 4;
 
   final List<String> sourceChunks;
   final int sourceChunkCount;
@@ -826,15 +823,14 @@ final class _DocumentLazyState {
 
   bool get lazyOutline => (_bits & _lazyOutlineBit) != 0;
   bool get lazyRemoteImages => (_bits & _lazyRemoteImagesBit) != 0;
-  bool get knownNoHeadings => (_bits & _knownNoHeadingsBit) != 0;
+  bool get knownNoHeadings => _headingCount == 0;
 
   /// For a deferred parse ([createDeferredParseDocument]), the parse of the
   /// source whose blocks, frontmatter and omitted rest the document holds;
   /// null otherwise.
   MarkdownDocument Function(String source)? get parse => _deferred?.parse;
 
-  /// Headings in the whole document, or `-1` when unknown. Only a fresh
-  /// `MarkdownEngine.parse` knows it.
+  /// Headings in the whole document, or `-1` when unknown.
   int get _headingCount => (_bits >> _headingCountShift) - 1;
 
   bool isCleanLfChunks() {
@@ -949,7 +945,6 @@ MarkdownDocument createFrozenDocument({
   List<MarkdownBlockNode>? blocks,
   MarkdownFrontmatter? frontmatter,
   List<MarkdownOutlineItem>? outline,
-  bool knownNoHeadings = false,
   int headingCount = -1,
   List<FootnoteDefinitionNode> footnotes = const <FootnoteDefinitionNode>[],
   List<MarkdownFootnoteReference> undefinedFootnoteReferences =
@@ -1016,7 +1011,6 @@ MarkdownDocument createFrozenDocument({
             sourceLength: sourceLength,
             lazyOutline: lazyOutline,
             lazyRemoteImages: lazyRemoteImages,
-            knownNoHeadings: knownNoHeadings,
             headingCount: headingCount,
           )
         : null,
@@ -1393,9 +1387,6 @@ MarkdownDocument replaceDocumentBlocks(
     blocks: blocks,
     frontmatter: doc.frontmatter,
     outline: resolvedOutline,
-    knownNoHeadings:
-        blocks.isEmpty ||
-        (preserveHeadingCounts && (prevLazy?.knownNoHeadings ?? false)),
     headingCount: blocks.isEmpty
         ? 0
         : (preserveHeadingCounts ? (prevLazy?._headingCount ?? -1) : -1),

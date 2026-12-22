@@ -58,7 +58,6 @@ final class MarkdownEngine {
       options: effective,
       blocks: phase2.blocks,
       frontmatter: phase1.frontmatter?.frontmatter,
-      knownNoHeadings: !phase1.hasHeading,
       headingCount: phase2.headingCount,
       footnotes: phase2.footnotes,
       undefinedFootnoteReferences: phase2.undefinedFootnoteReferences,

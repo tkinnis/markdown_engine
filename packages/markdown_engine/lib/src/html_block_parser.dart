@@ -5,7 +5,10 @@ import 'package:meta/meta.dart';
 
 import 'ast.dart';
 import 'ast_walkers.dart'
-    show containsHeadingInBlocks, recomputeResolvedHtmlBlockSlugs;
+    show
+        containsHeadingInBlocks,
+        headingHasExplicitId,
+        recomputeResolvedHtmlBlockSlugs;
 import 'block_direction.dart';
 import 'budgets.dart';
 import 'debug_counters.dart';
@@ -13300,9 +13303,7 @@ rebindCarriedHtmlFragmentHeadings(
     final MarkdownBlockNode updated = switch (block) {
       HeadingNode() => () {
         onHeadingCreated();
-        final bool hasExplicit =
-            (options.resolveHtml || options.explicitHeadingIds) &&
-            block.explicitId != null;
+        final bool hasExplicit = headingHasExplicitId(block, options);
         if (hasExplicit) {
           return block;
         }
@@ -24172,7 +24173,7 @@ final class HtmlTreeBuilder {
           // The run's own last text, which no other tree holds, goes on with
           // the text the previous run's gained, as "insert a character"
           // appended it; the states the walk took hold it.
-          _appendTextOrigin(own, _gainedOrigins(text._mdOrigin, entry));
+          _appendTextOrigin(own, _gainedOrigins(text._mdOrigin, entry, d, ld));
           own._append(all.substring(entry.textLength));
           own.literalEnd = text.literalEnd >= boundary
               ? text.literalEnd + d
@@ -24314,20 +24315,37 @@ final class HtmlTreeBuilder {
     );
   }
 
-  /// The origins the text [entry]'s last text records gained after the
-  /// boundary, [previous] being that text's origins now.
-  static Object? _gainedOrigins(Object? previous, _OpenEntryState entry) {
-    final List<TextNode> gained = switch (previous) {
-      null => const <TextNode>[],
-      final List<TextNode> list => list.sublist(
-        entry.textOrigins < 0 ? 1 : entry.textOrigins,
-      ),
-      final Object single =>
-        entry.textOrigins == 0
-            ? <TextNode>[single as TextNode]
-            : const <TextNode>[],
-    };
-    return gained.isEmpty ? null : gained;
+  /// The origins [entry]'s last text gained after the boundary from
+  /// [previous], shifted by [offsetDelta] and [lineDelta].
+  static Object? _gainedOrigins(
+    Object? previous,
+    _OpenEntryState entry,
+    int offsetDelta,
+    int lineDelta,
+  ) {
+    final bool shifts = offsetDelta != 0 || lineDelta != 0;
+    switch (previous) {
+      case null:
+        return null;
+      case final List<TextNode> list:
+        final int start = entry.textOrigins < 0 ? 1 : entry.textOrigins;
+        if (start >= list.length) {
+          return null;
+        }
+        if (!shifts) {
+          return list.sublist(start);
+        }
+        return <TextNode>[
+          for (int i = start; i < list.length; i++)
+            list[i].shiftSpan(offsetDelta, lineDelta),
+        ];
+      case final Object single:
+        if (entry.textOrigins != 0) {
+          return null;
+        }
+        final TextNode node = single as TextNode;
+        return shifts ? node.shiftSpan(offsetDelta, lineDelta) : node;
+    }
   }
 
   /// Whether the tokenizer reads the text of a raw-text element, where the
