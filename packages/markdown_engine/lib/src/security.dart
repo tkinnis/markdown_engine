@@ -12,8 +12,12 @@ import 'html_block_parser.dart'
         HtmlText,
         HtmlTokenProfile,
         HtmlTree,
+        copyHtmlFlowFacts,
         copyHtmlSkippedTag,
+        htmlFilterRecordOf,
         htmlModelTagIdOf,
+        htmlPendingTailOf,
+        htmlSharedPrefixOf,
         htmlSkippedTagOf,
         copyHtmlElementWith,
         htmlUnwrapCanMoveNodes,
@@ -21,7 +25,8 @@ import 'html_block_parser.dart'
         isMarkdownOriginHtmlElement,
         isHtmlModelTagId,
         joinHtmlTexts,
-        ownedHtmlTextCopy;
+        ownedHtmlTextCopy,
+        setHtmlFilterRecord;
 import 'options.dart';
 import 'slugs.dart' show MarkdownSlugStyle;
 import 'unicode.dart';
@@ -1578,6 +1583,18 @@ HtmlTree sanitizeHtmlTree(
 final DebugCounterSlot<DebugStepCount> _htmlTreeSanitizerWalks =
     DebugCounterSlot<DebugStepCount>();
 
+final DebugCounterSlot<DebugStepCount> _sanitizedChildren =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of children
+/// the sanitizer walks inside [action] read. Counted in debug builds only.
+@visibleForTesting
+(T, int) countSanitizedChildren<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _sanitizedChildren.run(counter, action);
+  return (result, counter.count);
+}
+
 /// Runs [action] and returns its result paired with the number of trees
 /// [sanitizeHtmlTree] walked inside [action]. Counted in debug builds only.
 @visibleForTesting
@@ -1821,9 +1838,47 @@ final class _FilteredChildren {
   HtmlElement? kept;
 }
 
-final Expando<_FilteredChildren> _filteredChildren = Expando<_FilteredChildren>(
-  'filtered children',
-);
+/// The record a walk left on [element], or `null`.
+_FilteredChildren? _recordOf(HtmlElement element) =>
+    htmlFilterRecordOf(element) as _FilteredChildren?;
+
+/// Gives [to], a moved copy of an element of a tree [sanitizer]'s walk left
+/// as it is, the record of a walk that leaves its children as they are:
+/// the children are moved copies of children that walk left.
+void setCleanHtmlFilterRecord(
+  HtmlInsertionSanitizer sanitizer,
+  HtmlElement to,
+) {
+  setHtmlFilterRecord(
+    to,
+    _FilteredChildren(
+      sanitizer._rules._ruleKey,
+      null,
+      filtered: false,
+      moves: false,
+    ),
+  );
+}
+
+/// Gives [to], a moved copy of [from] whose children are moved copies of
+/// [from]'s, the record a walk left on [from] when that walk left [from]'s
+/// children as they are: a later walk under the same rules leaves the
+/// copy's as they are too, reading the record in place of the subtree.
+void carryHtmlFilterRecord(HtmlElement from, HtmlElement to) {
+  final _FilteredChildren? record = _recordOf(from);
+  if (record == null || record.children != null || record.kept != null) {
+    return;
+  }
+  setHtmlFilterRecord(
+    to,
+    _FilteredChildren(
+      record.rules,
+      null,
+      filtered: record.filtered,
+      moves: record.moves,
+    ),
+  );
+}
 
 final class _HtmlTreeSanitizer {
   _HtmlTreeSanitizer(
@@ -1913,10 +1968,10 @@ final class _HtmlTreeSanitizer {
     }
     // An element with children holds the record [_filteredCopy] read or
     // made under these rules; one with none holds its copy alone.
-    _FilteredChildren? record = _filteredChildren[element];
+    _FilteredChildren? record = _recordOf(element);
     if (record == null || record.rules != _ruleKey) {
       record = _FilteredChildren(_ruleKey, null, filtered: false, moves: false);
-      _filteredChildren[element] = record;
+      setHtmlFilterRecord(element, record);
     }
     return record.kept ??= copyHtmlElementWith(
       element,
@@ -1929,32 +1984,146 @@ final class _HtmlTreeSanitizer {
   /// it leaves each as it is, written nowhere; under [memoizes], read from
   /// and recorded on [element].
   List<HtmlNode>? _filteredCopy(HtmlElement element) {
+    // A record is read before the children, which a moved copy takes only
+    // when they are read ([carryHtmlFilterRecord]).
+    final _FilteredChildren? record = memoizes ? _recordOf(element) : null;
+    if (record != null && record.rules == _ruleKey) {
+      filtered = filtered || record.filtered;
+      replayCanChange = replayCanChange || record.moves;
+      return record.children;
+    }
+    if (memoizes &&
+        (_leavesOwnAndTail(element) || _leavesSharedAndOwn(element))) {
+      return null;
+    }
     if (element.children.isEmpty) {
       return null;
     }
     if (!memoizes) {
       return _filtered(element);
     }
-    final _FilteredChildren? record = _filteredChildren[element];
-    if (record != null && record.rules == _ruleKey) {
-      filtered = filtered || record.filtered;
-      replayCanChange = replayCanChange || record.moves;
-      return record.children;
-    }
     final bool wasFiltered = filtered;
     final bool wasMoving = replayCanChange;
     filtered = false;
     replayCanChange = false;
     final List<HtmlNode>? out = _filtered(element);
-    _filteredChildren[element] = _FilteredChildren(
-      _ruleKey,
-      out,
-      filtered: filtered,
-      moves: replayCanChange,
+    setHtmlFilterRecord(
+      element,
+      _FilteredChildren(
+        _ruleKey,
+        out,
+        filtered: filtered,
+        moves: replayCanChange,
+      ),
     );
     filtered = filtered || wasFiltered;
     replayCanChange = replayCanChange || wasMoving;
     return out;
+  }
+
+  /// Whether [element], whose children after its own are those of an
+  /// element of a previous run not taken yet ([htmlPendingTailOf]), keeps
+  /// its children as they are: a walk under these rules left those of the
+  /// previous run as they are, and this walk leaves the element's own as
+  /// they are. Records that on [element], with its own children read and
+  /// the others not.
+  bool _leavesOwnAndTail(HtmlElement element) {
+    final ({
+      List<HtmlNode> own,
+      HtmlElement from,
+      HtmlInsertionSanitizer? clean,
+      HtmlElement? sharedFrom,
+      int shared,
+    })?
+    tail = htmlPendingTailOf(element);
+    if (tail == null) {
+      return false;
+    }
+    final HtmlInsertionSanitizer? clean = tail.clean;
+    final bool cleanRules = clean != null && clean._rules._ruleKey == _ruleKey;
+    if (!cleanRules && !_leftAsIs(tail.from)) {
+      return false;
+    }
+    // The children the element shares with the one a resumed run copied it
+    // from are those a walk left as they are there.
+    final HtmlElement? sharedFrom = tail.sharedFrom;
+    final List<HtmlNode> own = tail.own;
+    final int shared =
+        sharedFrom != null &&
+            tail.shared <= own.length &&
+            (cleanRules || _leftAsIs(sharedFrom))
+        ? tail.shared
+        : 0;
+    final bool wasFiltered = filtered;
+    final bool wasMoving = replayCanChange;
+    filtered = false;
+    replayCanChange = false;
+    final List<HtmlNode>? out = _filteredNodes(
+      element,
+      shared == 0 ? own : own.sublist(shared),
+    );
+    if (out != null || filtered || replayCanChange) {
+      filtered = wasFiltered;
+      replayCanChange = wasMoving;
+      return false;
+    }
+    setHtmlFilterRecord(
+      element,
+      _FilteredChildren(_ruleKey, null, filtered: false, moves: false),
+    );
+    filtered = wasFiltered;
+    replayCanChange = wasMoving;
+    return true;
+  }
+
+  /// Whether [element], a copy a resumed run made of an element whose first
+  /// children it shares ([htmlSharedPrefixOf]), keeps its children as they
+  /// are: a walk under these rules left the children of the element it was
+  /// copied from as they are, and this walk leaves the copy's own children
+  /// after the shared ones as they are. Records that on [element], with
+  /// only its own children read.
+  bool _leavesSharedAndOwn(HtmlElement element) {
+    final ({HtmlElement from, int shared})? prefix = htmlSharedPrefixOf(
+      element,
+    );
+    if (prefix == null ||
+        prefix.shared == 0 ||
+        prefix.shared > element.children.length ||
+        !_leftAsIs(prefix.from)) {
+      return false;
+    }
+    final bool wasFiltered = filtered;
+    final bool wasMoving = replayCanChange;
+    filtered = false;
+    replayCanChange = false;
+    final List<HtmlNode>? out = _filteredNodes(
+      element,
+      element.children.sublist(prefix.shared),
+    );
+    if (out != null || filtered || replayCanChange) {
+      filtered = wasFiltered;
+      replayCanChange = wasMoving;
+      return false;
+    }
+    setHtmlFilterRecord(
+      element,
+      _FilteredChildren(_ruleKey, null, filtered: false, moves: false),
+    );
+    filtered = wasFiltered;
+    replayCanChange = wasMoving;
+    return true;
+  }
+
+  /// Whether a walk under these rules left the children of [element], an
+  /// element of a previous run's tree, as they are.
+  bool _leftAsIs(HtmlElement element) {
+    final _FilteredChildren? record = _recordOf(element);
+    return record != null &&
+        record.rules == _ruleKey &&
+        record.children == null &&
+        record.kept == null &&
+        !record.filtered &&
+        !record.moves;
   }
 
   /// The children of [parent] as the filter leaves them, or `null` when it
@@ -1963,11 +2132,18 @@ final class _HtmlTreeSanitizer {
   /// texts brought together are joined under [joinTexts]. Under
   /// [writesTree] each kept element and the texts joined are written in
   /// place; else no node is, a joined text being a new one.
-  List<HtmlNode>? _filtered(HtmlElement parent) {
-    final List<HtmlNode> nodes = parent.children;
+  List<HtmlNode>? _filtered(HtmlElement parent) =>
+      _filteredNodes(parent, parent.children);
+
+  /// [_filtered] over [nodes], the children of [parent] it reads.
+  List<HtmlNode>? _filteredNodes(HtmlElement parent, List<HtmlNode> nodes) {
     List<HtmlNode>? out;
     // The text this walk made by joining, which no other list holds.
     HtmlText? owned;
+    assert(() {
+      _sanitizedChildren.current?.count += nodes.length;
+      return true;
+    }());
     for (int i = 0; i < nodes.length; i++) {
       final HtmlNode node = nodes[i];
       switch (node) {
@@ -2210,6 +2386,7 @@ HtmlTree wrapRootImagesInParagraphs(HtmlTree tree) {
     return tree;
   }
   final HtmlElement root = _copyOfElement(tree.root, tree.root.attrs);
+  copyHtmlFlowFacts(tree.root, root);
   for (final HtmlNode node in children) {
     if (_isHtmlImage(node)) {
       final HtmlElement paragraph = HtmlElement(

@@ -9,6 +9,7 @@ import 'dart:typed_data';
 import 'package:meta/meta.dart';
 
 import 'ast.dart';
+import 'ast_walkers.dart' show blockContainsHeading;
 import 'block_parser.dart' show alertMarkerOfLine;
 import 'debug_counters.dart';
 import 'html_block_parser.dart';
@@ -33,6 +34,8 @@ final class HtmlFoldRun {
     required this.tree,
     required this.restOmitted,
     this.lineage,
+    this.converted = const <MarkdownBlockNode>[],
+    this.bindsHeadings = false,
   });
 
   /// The path of the run's home in the Markdown layer: empty when the home
@@ -69,6 +72,12 @@ final class HtmlFoldRun {
   /// fold that walks the run again from its start keeps; `null` for a run
   /// that maps no node.
   final Object? lineage;
+
+  /// The nodes the run's tree converted to, each of which the node at its
+  /// place in the fold layer binds ([HtmlRunAttachment]), and whether the
+  /// conversion bound a heading to its element.
+  final List<MarkdownBlockNode> converted;
+  final bool bindsHeadings;
 }
 
 /// The tree a run of the document stream maps from, with the element whose
@@ -102,15 +111,21 @@ final class HtmlFoldRunTree {
 /// ([HtmlRunBuilderState]), where the run started, and the HTML blocks it
 /// fed before the boundary. At base the stream's state is one shared fact
 /// (no run is open) and no snapshot is kept.
-@immutable
 final class HtmlFoldSnapshot {
-  const HtmlFoldSnapshot._({
+  HtmlFoldSnapshot._({
     required this.runStart,
-    required this.state,
+    required HtmlRunBuilderState? state,
     required List<HtmlBlockNode> htmlBlocks,
     required int htmlBlockCount,
     required this.lineage,
-  }) : _htmlBlocks = htmlBlocks,
+    HtmlFoldSnapshot? from,
+    HtmlRunBuilderState? Function(HtmlRunBuilderState state)? via,
+    HtmlResumedCopies? copies,
+  }) : _state = state,
+       _from = from,
+       _via = via,
+       _copies = copies,
+       _htmlBlocks = htmlBlocks,
        _htmlBlockCount = htmlBlockCount;
 
   /// The Markdown-layer index of the top-level block the run started at.
@@ -120,8 +135,71 @@ final class HtmlFoldSnapshot {
   /// from this snapshot keeps.
   final Object lineage;
 
-  /// The run's builder state at the boundary.
-  final HtmlRunBuilderState state;
+  /// The run's builder state at the boundary, made when it is first read
+  /// from the snapshot this one stands for in a later fold ([_from]), as
+  /// [_via] makes it from that one's: an edit carries the snapshots of the
+  /// run around it with no work for each, and one whose state the later
+  /// fold cannot stand for has none ([state]).
+  HtmlRunBuilderState? _state;
+  HtmlFoldSnapshot? _from;
+  HtmlRunBuilderState? Function(HtmlRunBuilderState state)? _via;
+
+  /// In place of [_via], the copies a run resumed from a later boundary
+  /// made, through which the state reads as that run holds it: a chain of
+  /// such carries makes one state ([HtmlTreeBuilder.stateThroughCopies]).
+  HtmlResumedCopies? _copies;
+
+  /// How many folds' carrying stand between [_from]'s chain and a made
+  /// state: a snapshot carried that far is made first, so a chain of
+  /// unread snapshots holds no more than that many earlier folds.
+  int _depth = 0;
+
+  static const int _maxDepth = 8;
+
+  HtmlFoldSnapshot _carry(HtmlFoldSnapshot snapshot) {
+    assert(() {
+      _snapshotsCarried.current?.count++;
+      return true;
+    }());
+    if (_from != null && _depth >= _maxDepth) {
+      state;
+    }
+    snapshot._depth = _from == null ? 1 : _depth + 1;
+    return snapshot;
+  }
+
+  /// The run's builder state at the boundary, or `null` when the fold that
+  /// carried the snapshot over cannot stand for it: no run resumes there.
+  HtmlRunBuilderState? get state {
+    final HtmlFoldSnapshot? from = _from;
+    if (from != null) {
+      if (_copies == null) {
+        final HtmlRunBuilderState? base = from.state;
+        _state = base == null ? null : _via!(base);
+      } else {
+        // The carries through resumed runs' copies down the chain, the
+        // latest first, read in one state.
+        final List<HtmlResumedCopies> chain = <HtmlResumedCopies>[];
+        HtmlFoldSnapshot at = this;
+        while (at._from != null && at._copies != null) {
+          chain.add(at._copies!);
+          at = at._from!;
+        }
+        final HtmlRunBuilderState? base = at.state;
+        _state = base == null
+            ? null
+            : HtmlTreeBuilder.stateThroughCopies(
+                chain.reversed.toList(growable: false),
+                base,
+              );
+      }
+      _from = null;
+      _via = null;
+      _copies = null;
+      _depth = 0;
+    }
+    return _state;
+  }
 
   /// The run's list of fed HTML blocks, which goes on growing after the
   /// boundary, and how many of them were fed before it. The blocks are at
@@ -130,25 +208,62 @@ final class HtmlFoldSnapshot {
   final List<HtmlBlockNode> _htmlBlocks;
   final int _htmlBlockCount;
 
+  /// This snapshot as a later fold holds it, its state made by [via] when
+  /// first read, with [htmlBlocks] as the run's list of fed HTML blocks, of
+  /// which [htmlBlockCount] were fed before the boundary, and [runStart].
+  HtmlFoldSnapshot _carried(
+    HtmlRunBuilderState? Function(HtmlRunBuilderState state)? via, {
+    HtmlResumedCopies? copies,
+    required int runStart,
+    required List<HtmlBlockNode> htmlBlocks,
+    required int htmlBlockCount,
+    required Object lineage,
+  }) => _carry(
+    HtmlFoldSnapshot._(
+      runStart: runStart,
+      state: null,
+      htmlBlocks: htmlBlocks,
+      htmlBlockCount: htmlBlockCount,
+      lineage: lineage,
+      from: this,
+      via: via,
+      copies: copies,
+    ),
+  );
+
   /// This snapshot in a document whose Markdown layer has [indexShift] more
   /// blocks before it and whose source has [offsetDelta] more code units
   /// and [lineDelta] more lines before it.
   HtmlFoldSnapshot _shifted(int indexShift, int offsetDelta, int lineDelta) =>
       indexShift == 0 && offsetDelta == 0 && lineDelta == 0
       ? this
-      : HtmlFoldSnapshot._(
+      : offsetDelta == 0 && lineDelta == 0
+      ? _carry(
+          HtmlFoldSnapshot._(
+            runStart: runStart + indexShift,
+            state: null,
+            htmlBlocks: _htmlBlocks,
+            htmlBlockCount: _htmlBlockCount,
+            lineage: lineage,
+            from: this,
+            via: _same,
+          ),
+        )
+      : _carried(
+          (HtmlRunBuilderState state) => state.shifted(offsetDelta, lineDelta),
           runStart: runStart + indexShift,
-          state: state.shifted(offsetDelta, lineDelta),
           htmlBlocks: _htmlBlocks,
           htmlBlockCount: _htmlBlockCount,
           lineage: lineage,
         );
 
+  static HtmlRunBuilderState? _same(HtmlRunBuilderState state) => state;
+
   /// The HTML blocks the run fed before the boundary, at the document's
   /// offsets.
   List<HtmlBlockNode> _blocksBefore() {
-    final int d = state.offsetDelta;
-    final int ld = state.lineDelta;
+    final int d = state!.offsetDelta;
+    final int ld = state!.lineDelta;
     return <HtmlBlockNode>[
       for (int i = 0; i < _htmlBlockCount; i++)
         d == 0 && ld == 0 ? _htmlBlocks[i] : _htmlBlocks[i].shiftSpan(d, ld),
@@ -158,12 +273,72 @@ final class HtmlFoldSnapshot {
   /// The HTML blocks the run fed from the boundary on, at the source moved
   /// by [offsetDelta] and [lineDelta] more.
   List<HtmlBlockNode> _blocksAfter(int offsetDelta, int lineDelta) {
-    final int d = state.offsetDelta + offsetDelta;
-    final int ld = state.lineDelta + lineDelta;
+    final int d = state!.offsetDelta + offsetDelta;
+    final int ld = state!.lineDelta + lineDelta;
     return <HtmlBlockNode>[
       for (int i = _htmlBlockCount; i < _htmlBlocks.length; i++)
         d == 0 && ld == 0 ? _htmlBlocks[i] : _htmlBlocks[i].shiftSpan(d, ld),
     ];
+  }
+}
+
+/// A stretch of the snapshot table a fold makes: the snapshots [from] to
+/// [to] of [source], a run's own or a previous fold's, each key moved by
+/// [keyShift] and each snapshot carried into the fold by [carry] when one
+/// is given.
+final class _SnapshotStretch {
+  _SnapshotStretch(
+    this.source,
+    this.from,
+    this.to, {
+    this.keyShift = 0,
+    this.carry,
+  });
+
+  final HtmlFoldSnapshots source;
+  final int from;
+  final int to;
+  final int keyShift;
+  final HtmlFoldSnapshot Function(HtmlFoldSnapshot snapshot)? carry;
+
+  int get length => to - from;
+
+  /// The table of [stretches], in order: a stretch that is a whole table
+  /// as it stands is that table; otherwise a table that reads each stretch
+  /// from its source, carrying a snapshot when first read, as long as no
+  /// more than [HtmlFoldSnapshots._maxDepth] tables stand between it and
+  /// its snapshots, and one made whole otherwise.
+  static HtmlFoldSnapshots table(List<_SnapshotStretch> stretches) {
+    final List<_SnapshotStretch> held = <_SnapshotStretch>[
+      for (final _SnapshotStretch stretch in stretches)
+        if (stretch.length > 0) stretch,
+    ];
+    if (held.isEmpty) {
+      return HtmlFoldSnapshots.empty;
+    }
+    if (held.length == 1) {
+      final _SnapshotStretch only = held.first;
+      if (only.from == 0 &&
+          only.to == only.source.length &&
+          only.keyShift == 0 &&
+          only.carry == null) {
+        return only.source;
+      }
+    }
+    final List<int> starts = List<int>.filled(held.length + 1, 0);
+    int depth = 0;
+    for (int k = 0; k < held.length; k++) {
+      starts[k + 1] = starts[k] + held[k].length;
+      if (held[k].source._depth > depth) {
+        depth = held[k].source._depth;
+      }
+    }
+    final HtmlFoldSnapshots lazy = HtmlFoldSnapshots._stretched(
+      held,
+      starts,
+      depth + 1,
+    );
+    return lazy._depth > HtmlFoldSnapshots._maxDepth ? lazy._whole() : lazy;
   }
 }
 
@@ -176,7 +351,24 @@ final class HtmlFoldSnapshot {
 /// budget's stop: none of those is a resume point.
 @immutable
 final class HtmlFoldSnapshots {
-  const HtmlFoldSnapshots._(this._keys, this._values);
+  const HtmlFoldSnapshots._(List<int> keys, List<HtmlFoldSnapshot> values)
+    : _keys = keys,
+      _values = values,
+      _stretches = null,
+      _starts = null,
+      _depth = 0,
+      _made = null;
+
+  HtmlFoldSnapshots._stretched(
+    List<_SnapshotStretch> stretches,
+    List<int> starts,
+    int depth,
+  ) : _keys = null,
+      _values = null,
+      _stretches = stretches,
+      _starts = starts,
+      _depth = depth,
+      _made = <int, HtmlFoldSnapshot>{};
 
   /// No snapshot.
   static const HtmlFoldSnapshots empty = HtmlFoldSnapshots._(
@@ -184,35 +376,129 @@ final class HtmlFoldSnapshots {
     <HtmlFoldSnapshot>[],
   );
 
-  final List<int> _keys;
-  final List<HtmlFoldSnapshot> _values;
+  /// The boundaries and snapshots of a table made whole.
+  final List<int>? _keys;
+  final List<HtmlFoldSnapshot>? _values;
+
+  /// The stretches of a table that reads its snapshots from the tables
+  /// before it, with where each one starts in this table, and the
+  /// snapshots read from them, each carried when first read.
+  final List<_SnapshotStretch>? _stretches;
+  final List<int>? _starts;
+  final Map<int, HtmlFoldSnapshot>? _made;
+
+  /// How many tables stand between this one and the snapshots it reads:
+  /// 0 for a table made whole.
+  final int _depth;
+
+  /// The most tables a table reads its snapshots through: a fold whose
+  /// table would read through more makes its table whole, so a table holds
+  /// no more than that many earlier tables.
+  static const int _maxDepth = 8;
 
   /// How many boundaries hold a snapshot.
-  int get length => _keys.length;
+  int get length => _keys?.length ?? _starts!.last;
 
-  /// The boundaries that hold one, in order.
-  List<int> get boundaries => _keys;
+  /// The [i]th boundary that holds a snapshot.
+  int keyAt(int i) {
+    final List<int>? keys = _keys;
+    if (keys != null) {
+      return keys[i];
+    }
+    final int k = _stretchAt(i);
+    final _SnapshotStretch stretch = _stretches![k];
+    return stretch.source.keyAt(stretch.from + i - _starts![k]) +
+        stretch.keyShift;
+  }
+
+  /// The snapshot at the [i]th boundary that holds one, the same each
+  /// time it is asked for.
+  HtmlFoldSnapshot valueAt(int i) {
+    final List<HtmlFoldSnapshot>? values = _values;
+    if (values != null) {
+      return values[i];
+    }
+    return _made![i] ??= _read(i);
+  }
+
+  /// The snapshot at the [i]th boundary, read from its stretch's source
+  /// and carried; a table this one reads keeps no snapshot it read for it.
+  HtmlFoldSnapshot _read(int i) {
+    final List<HtmlFoldSnapshot>? values = _values;
+    if (values != null) {
+      return values[i];
+    }
+    final HtmlFoldSnapshot? made = _made![i];
+    if (made != null) {
+      return made;
+    }
+    final int k = _stretchAt(i);
+    final _SnapshotStretch stretch = _stretches![k];
+    final HtmlFoldSnapshot read = stretch.source._read(
+      stretch.from + i - _starts![k],
+    );
+    final HtmlFoldSnapshot Function(HtmlFoldSnapshot snapshot)? carry =
+        stretch.carry;
+    return carry == null ? read : carry(read);
+  }
+
+  /// The stretch that holds the [i]th boundary.
+  int _stretchAt(int i) {
+    final List<int> starts = _starts!;
+    int lo = 0;
+    int hi = starts.length - 2;
+    while (lo < hi) {
+      final int mid = (lo + hi + 1) >> 1;
+      if (starts[mid] <= i) {
+        lo = mid;
+      } else {
+        hi = mid - 1;
+      }
+    }
+    return lo;
+  }
+
+  /// This table made whole: every boundary and every snapshot read.
+  HtmlFoldSnapshots _whole() {
+    final int count = length;
+    return HtmlFoldSnapshots._(
+      List<int>.generate(count, keyAt, growable: false),
+      List<HtmlFoldSnapshot>.generate(count, _read, growable: false),
+    );
+  }
 
   /// The snapshot at the boundary before Markdown-layer block [index], or
   /// `null`.
   HtmlFoldSnapshot? at(int index) {
     final int i = _lowerBound(index);
-    return i < _keys.length && _keys[i] == index ? _values[i] : null;
+    if (i >= length || keyAt(i) != index) {
+      return null;
+    }
+    final HtmlFoldSnapshot snapshot = valueAt(i);
+    return snapshot.state != null ? snapshot : null;
   }
 
   /// The greatest boundary in ([after], [atMost]] that holds a snapshot,
   /// or -1.
   int lastIn(int after, int atMost) {
-    final int i = _lowerBound(atMost + 1) - 1;
-    return i >= 0 && _keys[i] > after ? _keys[i] : -1;
+    for (int i = _lowerBound(atMost + 1) - 1; i >= 0; i--) {
+      final int key = keyAt(i);
+      if (key <= after) {
+        return -1;
+      }
+      if (valueAt(i).state != null) {
+        return key;
+      }
+    }
+    return -1;
   }
 
   int _lowerBound(int index) {
     int lo = 0;
-    int hi = _keys.length;
+    int hi = length;
     while (lo < hi) {
       final int mid = (lo + hi) >> 1;
-      if (_keys[mid] < index) {
+      if (keyAt(mid) < index) {
         lo = mid + 1;
       } else {
         hi = mid;
@@ -261,15 +547,15 @@ final class HtmlRunIndex {
         List<int>.unmodifiable(<int>[path[0] + count, ...path.skip(1)]);
     return HtmlRunIndex._(
       convertsHeadings: convertsHeadings,
-      snapshots: HtmlFoldSnapshots._(
-        List<int>.unmodifiable(<int>[
-          for (final int key in snapshots._keys) key + count,
-        ]),
-        List<HtmlFoldSnapshot>.unmodifiable(<HtmlFoldSnapshot>[
-          for (final HtmlFoldSnapshot snapshot in snapshots._values)
-            snapshot._shifted(count, 0, 0),
-        ]),
-      ),
+      snapshots: _SnapshotStretch.table(<_SnapshotStretch>[
+        _SnapshotStretch(
+          snapshots,
+          0,
+          snapshots.length,
+          keyShift: count,
+          carry: (HtmlFoldSnapshot snapshot) => snapshot._shifted(count, 0, 0),
+        ),
+      ]),
       List<HtmlFoldRun>.unmodifiable(<HtmlFoldRun>[
         for (final HtmlFoldRun run in runs)
           run.homePath.isEmpty
@@ -283,6 +569,8 @@ final class HtmlRunIndex {
                   tree: run.tree,
                   restOmitted: run.restOmitted,
                   lineage: run.lineage,
+                  converted: run.converted,
+                  bindsHeadings: run.bindsHeadings,
                 )
               : HtmlFoldRun(
                   homePath: shiftPath(run.homePath),
@@ -294,6 +582,8 @@ final class HtmlRunIndex {
                   tree: run.tree,
                   restOmitted: run.restOmitted,
                   lineage: run.lineage,
+                  converted: run.converted,
+                  bindsHeadings: run.bindsHeadings,
                 ),
       ]),
     );
@@ -612,6 +902,50 @@ final DebugCounterSlot<DebugStepCount> _foldSnapshotsTaken =
 final DebugCounterSlot<DebugStepCount> _splitGroupLookups =
     DebugCounterSlot<DebugStepCount>();
 
+final DebugCounterSlot<DebugStepCount> _runNodeBindings =
+    DebugCounterSlot<DebugStepCount>();
+
+final DebugCounterSlot<DebugStepCount> _foldRunsBegun =
+    DebugCounterSlot<DebugStepCount>();
+
+final DebugCounterSlot<DebugStepCount> _snapshotsCarried =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of
+/// snapshots a fold inside [action] carried from a previous fold's table
+/// into its own ([HtmlFoldSnapshot]): a table reads the previous one's
+/// snapshots and carries each one when it is first read. Counted in debug
+/// builds only.
+@visibleForTesting
+(T, int) countSnapshotsCarried<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _snapshotsCarried.run(counter, action);
+  return (result, counter.count);
+}
+
+/// Runs [action] and returns its result paired with the number of runs the
+/// folds inside [action] began from base, each with a builder fed from the
+/// block that started it; a run discarded when its one block maps back to
+/// its own node counts too. Counted in debug builds only.
+@visibleForTesting
+(T, int) countFoldRunsBegun<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _foldRunsBegun.run(counter, action);
+  return (result, counter.count);
+}
+
+/// Runs [action] and returns its result paired with the number of
+/// fold-layer nodes the folds inside [action] bound to their runs afresh
+/// ([HtmlRunAttachment]): a node a resumed run converts to the node the
+/// previous fold bound at its place keeps that binding and is not counted.
+/// Counted in debug builds only.
+@visibleForTesting
+(T, int) countRunNodeBindings<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _runNodeBindings.run(counter, action);
+  return (result, counter.count);
+}
+
 /// Runs [action] and returns its result paired with the number of blocks
 /// [transferFoldSplitGroups] looked up a split group for inside [action]:
 /// each block of a rebuilt list that is not the block it stands for, at
@@ -734,6 +1068,7 @@ typedef HtmlRefold = ({
   int foldStart,
   int previousFoldEnd,
   int foldEnd,
+  Map<List<MarkdownBlockNode>, KnownChildEnds>? childEnds,
 });
 
 /// Folds [layer], the Markdown layer of a document an edit changed, from
@@ -762,6 +1097,13 @@ typedef HtmlRefold = ({
 /// [source] is the normalized source of [layer]; a caller that holds it in
 /// pieces passes [sourceOf] instead, which the fold calls once, when a run
 /// first needs it, or [sourceFrom] as well ([foldMarkdownLayer]).
+///
+/// With [keepsBindings], a run resumed from a snapshot keeps the previous
+/// fold's node at each place before its last where it converts to the
+/// node that fold bound there ([_HtmlFoldWalk._attachRunNodes]): a stream
+/// publishes the nodes it settled as they were, so its later folds keep
+/// them. An edit binds each node afresh, as its reconcile pairs them with
+/// the previous document's.
 HtmlRefold refoldMarkdownLayer(
   List<MarkdownBlockNode> layer, {
   required MarkdownOptions options,
@@ -778,6 +1120,7 @@ HtmlRefold refoldMarkdownLayer(
   required int indexShift,
   required int offsetDelta,
   required int lineDelta,
+  bool keepsBindings = false,
 }) {
   HtmlRefold? attempt({required bool resume}) =>
       _HtmlFoldWalk(
@@ -799,6 +1142,7 @@ HtmlRefold refoldMarkdownLayer(
         offsetDelta: offsetDelta,
         lineDelta: lineDelta,
         resume: resume,
+        keepsBindings: keepsBindings,
       );
   return attempt(resume: true) ?? attempt(resume: false)!;
 }
@@ -890,6 +1234,7 @@ HtmlStreamFold foldStreamLayer(
     indexShift: layer.length - previous.layer.length,
     offsetDelta: 0,
     lineDelta: 0,
+    keepsBindings: true,
   );
   return (layer: layer, blocks: refold.blocks, runIndex: refold.runIndex);
 }
@@ -948,6 +1293,59 @@ int settledFoldCount(
   return run.foldStart + (closed > 0 ? closed - 1 : 0);
 }
 
+/// For each fold-layer node a run bound ([_HtmlFoldWalk._attachRunNodes]),
+/// the node the run's conversion gave, which the binding copied.
+final Expando<MarkdownBlockNode> _boundFrom = Expando<MarkdownBlockNode>(
+  'fold run nodes bound',
+);
+
+/// The ids of the Markdown parts the blocks of a run's range hold: each
+/// leaf block, and each paragraph and heading, at any depth. The set is
+/// made when a lookup first asks.
+final class _RunPartIds {
+  _RunPartIds(this._siblings, this._start, this._end);
+
+  final List<MarkdownBlockNode> _siblings;
+  final int _start;
+  final int _end;
+  Set<String>? _ids;
+  bool? _holdsHeading;
+
+  /// Whether a block of the run's range holds a heading, at any depth:
+  /// read once, when a lookup first asks.
+  bool holdsHeading() => _holdsHeading ??= () {
+    for (int i = _start; i < _end; i++) {
+      if (blockContainsHeading(_siblings[i])) {
+        return true;
+      }
+    }
+    return false;
+  }();
+
+  /// Whether [block] is one of the run's Markdown parts, by its id.
+  bool holds(MarkdownBlockNode block) =>
+      (_ids ??= _make()).contains(block.blockId);
+
+  Set<String> _make() {
+    final Set<String> ids = <String>{};
+    void collect(MarkdownBlockNode block) {
+      bool holds = false;
+      for (final List<MarkdownBlockNode> list in childBlockListsOf(block)) {
+        holds = true;
+        list.forEach(collect);
+      }
+      if (!holds || block is ParagraphNode || block is HeadingNode) {
+        ids.add(block.blockId);
+      }
+    }
+
+    for (int i = _start; i < _end; i++) {
+      collect(_siblings[i]);
+    }
+    return ids;
+  }
+}
+
 /// A Markdown container the walk holds open, the index of its child the
 /// walk is at, and, once a run left it, whether it is intact.
 final class _OpenContainer {
@@ -975,6 +1373,8 @@ typedef _EndedRun = ({
   HtmlTree tree,
   bool restOmitted,
   Object? lineage,
+  List<MarkdownBlockNode> converted,
+  bool bindsHeadings,
 });
 
 /// One fold of a Markdown layer.
@@ -1018,9 +1418,9 @@ final class _HtmlFoldWalk {
         offset: span.startOffset,
         line: span.startLine,
         whole: _sourceOf,
-      );
+      )..anchors = layer;
     }
-    return FoldSource(_sourceOf());
+    return FoldSource(_sourceOf())..anchors = layer;
   }();
   final bool Function(int index) holdsRawHtml;
   final String Function() nextId;
@@ -1077,18 +1477,37 @@ final class _HtmlFoldWalk {
   /// The snapshots the running run took, each with the index of the block
   /// it stands before; the run keeps them when it ends with the tree its
   /// builder built and no budget stopped its conversion.
-  List<(int, HtmlFoldSnapshot)> _runSnapshots = <(int, HtmlFoldSnapshot)>[];
+  List<int> _runSnapshotKeys = <int>[];
+  List<HtmlFoldSnapshot> _runSnapshotValues = <HtmlFoldSnapshot>[];
+
+  /// For a run resumed from a previous fold's snapshot, that fold's
+  /// snapshots of the run before the one it resumed from, and those after
+  /// the boundary it converged at, each carried into this fold when the
+  /// fold's table is made.
+  _SnapshotStretch? _runEarlier;
+  _SnapshotStretch? _runLater;
 
   /// The builder state the running run took at the boundary the walk last
   /// stood on, or `null` when it took none there.
   HtmlRunBuilderState? _boundaryState;
 
   /// The snapshots of the runs that ended and kept theirs, in order.
-  final List<int> _snapshotKeys = <int>[];
-  final List<HtmlFoldSnapshot> _snapshotValues = <HtmlFoldSnapshot>[];
+  final List<_SnapshotStretch> _snapshotStretches = <_SnapshotStretch>[];
 
   /// Whether the running run was resumed from a previous parse's snapshot.
   bool _resumed = false;
+
+  /// The previous fold layer and the range of it the run the walk resumed
+  /// mapped to, while the walk is in that run, when the refold keeps the
+  /// previous fold's bindings ([refoldMarkdownLayer]'s `keepsBindings`).
+  ({
+    List<MarkdownBlockNode> blocks,
+    int start,
+    int end,
+    List<MarkdownBlockNode> converted,
+    bool bindsHeadings,
+  })?
+  _resumedNodes;
 
   /// Asked at each top-level boundary from where the walk starts: answers
   /// `true` to stop the walk there.
@@ -1108,6 +1527,11 @@ final class _HtmlFoldWalk {
 
   /// Whether a run's conversion bound a heading element of its tree.
   bool _convertsHeadings = false;
+
+  /// The child lists the runs' conversions made that share children with
+  /// the lists of the previous fold, with what each knows of them
+  /// ([KnownChildEnds]); `null` while there are none.
+  Map<List<MarkdownBlockNode>, KnownChildEnds>? _childEnds;
 
   ({List<MarkdownBlockNode> blocks, HtmlRunIndex runIndex}) fold() {
     _walkFrom(0);
@@ -1181,8 +1605,8 @@ final class _HtmlFoldWalk {
       return true;
     }());
     _boundaryState = state;
-    _runSnapshots.add((
-      index,
+    _runSnapshotKeys.add(index);
+    _runSnapshotValues.add(
       HtmlFoldSnapshot._(
         runStart: _runStart,
         state: state,
@@ -1190,7 +1614,7 @@ final class _HtmlFoldWalk {
         htmlBlockCount: _runHtmlBlocks.length,
         lineage: _lineage,
       ),
-    ));
+    );
   }
 
   /// [refoldMarkdownLayer]'s walk, resuming the run around the edit from a
@@ -1205,6 +1629,7 @@ final class _HtmlFoldWalk {
     required int offsetDelta,
     required int lineDelta,
     required bool resume,
+    required bool keepsBindings,
   }) {
     // A run that reached the previous document's end may have ended off
     // base, so blocks added after it go on in it.
@@ -1238,7 +1663,7 @@ final class _HtmlFoldWalk {
       final HtmlTreeBuilder? builder = from == null
           ? null
           : HtmlTreeBuilder.resumeRun(
-              from.state,
+              from.state!,
               options: options,
               controlFree: controlFree,
             );
@@ -1247,6 +1672,15 @@ final class _HtmlFoldWalk {
         _builder = builder;
         _running = true;
         _resumed = true;
+        _resumedNodes = !keepsBindings
+            ? null
+            : (
+                blocks: previousBlocks,
+                start: around.foldStart,
+                end: around.foldEnd,
+                converted: around.converted,
+                bindsHeadings: around.bindsHeadings,
+              );
         _seed = const <_OpenContainer>[];
         _startPath = <int>[windowStart];
         _floor = 0;
@@ -1255,31 +1689,31 @@ final class _HtmlFoldWalk {
         _lineage = from.lineage;
         _continuedLineage = null;
         _runHtmlBlocks = from._blocksBefore();
-        final List<int> keys = previousSnapshots.boundaries;
         // The run's earlier snapshots stand for this run's tree, its copies
-        // in place of the elements still open at [key]; the walk takes the
-        // snapshot at [key] itself.
-        _runSnapshots = <(int, HtmlFoldSnapshot)>[];
-        for (int i = 0; i < keys.length; i++) {
-          if (keys[i] <= windowStart || keys[i] >= key) {
-            continue;
-          }
-          final HtmlFoldSnapshot earlier = previousSnapshots._values[i];
-          final HtmlRunBuilderState? state = builder.earlierStateAsResumed(
-            earlier.state,
+        // in place of the elements still open at [key], each state made
+        // when first read; the walk takes the snapshot at [key] itself.
+        _runSnapshotKeys = <int>[];
+        _runSnapshotValues = <HtmlFoldSnapshot>[];
+        _runLater = null;
+        final HtmlResumedCopies? copies = builder.resumedCopies();
+        if (copies != null) {
+          final List<HtmlBlockNode> htmlBlocks = _runHtmlBlocks;
+          final Object lineage = _lineage;
+          _runEarlier = _SnapshotStretch(
+            previousSnapshots,
+            previousSnapshots._lowerBound(windowStart + 1),
+            previousSnapshots._lowerBound(key),
+            carry: (HtmlFoldSnapshot earlier) => earlier._carried(
+              null,
+              copies: copies,
+              runStart: earlier.runStart,
+              htmlBlocks: htmlBlocks,
+              htmlBlockCount: earlier._htmlBlockCount,
+              lineage: lineage,
+            ),
           );
-          if (state != null) {
-            _runSnapshots.add((
-              keys[i],
-              HtmlFoldSnapshot._(
-                runStart: earlier.runStart,
-                state: state,
-                htmlBlocks: _runHtmlBlocks,
-                htmlBlockCount: earlier._htmlBlockCount,
-                lineage: _lineage,
-              ),
-            ));
-          }
+        } else {
+          _runEarlier = null;
         }
       }
     }
@@ -1306,7 +1740,7 @@ final class _HtmlFoldWalk {
       final HtmlFoldSnapshot? was = previousSnapshots.at(old);
       if (was == null ||
           was.runStart != _runStart ||
-          !state.sameAs(was.state)) {
+          !state.sameAs(was.state!)) {
         return false;
       }
       convergedAt = index;
@@ -1325,12 +1759,13 @@ final class _HtmlFoldWalk {
         )!;
         final ({HtmlTree tree, bool kept, HtmlRunConvergence convergence})
         ended = _builder!.endRunConverged(
-          was.state,
+          was.state!,
           run.tree,
           offsetDelta: offsetDelta,
           lineDelta: lineDelta,
           boundaryOffset: layer[convergedAt].span.startOffset - offsetDelta,
         );
+        final List<HtmlElement> spliced = _builder!.takeFlowSplices();
         _builder = null;
         _running = false;
         if (!ended.kept) {
@@ -1345,31 +1780,24 @@ final class _HtmlFoldWalk {
           ..addAll(was._blocksAfter(offsetDelta, lineDelta));
         // The previous run's states after the boundary stand for this run's,
         // its elements there being this run's.
-        final List<int> keys = previousSnapshots.boundaries;
-        for (int i = 0; i < keys.length; i++) {
-          final int key = keys[i];
-          if (key <= convergedAt - indexShift || key >= run.markdownEnd) {
-            continue;
-          }
-          final HtmlFoldSnapshot later = previousSnapshots._values[i];
-          final HtmlRunBuilderState? state = ended.convergence.translate(
-            later.state,
-          );
-          if (state == null) {
-            continue;
-          }
-          _runSnapshots.add((
-            key + indexShift,
-            HtmlFoldSnapshot._(
-              runStart: _runStart,
-              state: state,
-              htmlBlocks: blocks,
-              htmlBlockCount:
-                  fedAtBoundary + later._htmlBlockCount - was._htmlBlockCount,
-              lineage: _lineage,
-            ),
-          ));
-        }
+        // Each state is made when first read.
+        final HtmlRunConvergence convergence = ended.convergence;
+        final int runStart = _runStart;
+        final Object lineage = _lineage;
+        final int wasCount = was._htmlBlockCount;
+        _runLater = _SnapshotStretch(
+          previousSnapshots,
+          previousSnapshots._lowerBound(convergedAt - indexShift + 1),
+          previousSnapshots._lowerBound(run.markdownEnd),
+          keyShift: indexShift,
+          carry: (HtmlFoldSnapshot later) => later._carried(
+            convergence.translate,
+            runStart: runStart,
+            htmlBlocks: blocks,
+            htmlBlockCount: fedAtBoundary + later._htmlBlockCount - wasCount,
+            lineage: lineage,
+          ),
+        );
         _top = windowEnd - 1;
         _mapRun(
           ended.tree,
@@ -1379,6 +1807,7 @@ final class _HtmlFoldWalk {
           end: windowEnd,
           kept: true,
         );
+        releaseFlowSplices(spliced);
       } else if (convergedAt >= 0) {
         windowEnd = convergedAt;
         previousFoldEnd = previous._foldIndexOf(convergedAt - indexShift);
@@ -1437,6 +1866,8 @@ final class _HtmlFoldWalk {
                   tree: run.tree,
                   restOmitted: run.restOmitted,
                   lineage: run.lineage,
+                  converted: run.converted,
+                  bindsHeadings: run.bindsHeadings,
                 )
               : HtmlFoldRun(
                   homePath: shiftPath(run.homePath, indexShift),
@@ -1448,47 +1879,47 @@ final class _HtmlFoldWalk {
                   tree: run.tree,
                   restOmitted: run.restOmitted,
                   lineage: run.lineage,
+                  converted: run.converted,
+                  bindsHeadings: run.bindsHeadings,
                 ),
     ];
-    final List<int> keys = previousSnapshots.boundaries;
-    final List<int> snapshotKeys = <int>[];
-    final List<HtmlFoldSnapshot> snapshotValues = <HtmlFoldSnapshot>[];
-    for (int i = 0; i < keys.length && keys[i] < windowStart; i++) {
-      snapshotKeys.add(keys[i]);
-      snapshotValues.add(previousSnapshots._values[i]);
-    }
-    snapshotKeys.addAll(_snapshotKeys);
-    snapshotValues.addAll(_snapshotValues);
-    for (int i = 0; i < keys.length; i++) {
-      if (keys[i] >= previousEnd) {
-        snapshotKeys.add(keys[i] + indexShift);
-        snapshotValues.add(
-          previousSnapshots._values[i]._shifted(
-            indexShift,
-            offsetDelta,
-            lineDelta,
-          ),
-        );
-      }
-    }
+    // The previous snapshots before the window, the window's, and the
+    // previous ones after it, shifted.
+    final bool moved = indexShift != 0 || offsetDelta != 0 || lineDelta != 0;
+    final HtmlFoldSnapshots table = _SnapshotStretch.table(<_SnapshotStretch>[
+      _SnapshotStretch(
+        previousSnapshots,
+        0,
+        previousSnapshots._lowerBound(windowStart),
+      ),
+      ..._snapshotStretches,
+      _SnapshotStretch(
+        previousSnapshots,
+        previousSnapshots._lowerBound(previousEnd),
+        previousSnapshots.length,
+        keyShift: indexShift,
+        carry: moved
+            ? (HtmlFoldSnapshot snapshot) =>
+                  snapshot._shifted(indexShift, offsetDelta, lineDelta)
+            : null,
+      ),
+    ]);
     return (
-      // With no run the fold layer is the Markdown layer itself.
-      blocks: runs.isEmpty ? layer : freezeFreshList<MarkdownBlockNode>(blocks),
+      // With no run left, the blocks outside the window are still the
+      // previous fold layer's: its headings hold the slugs a slug pass gave
+      // them, which the Markdown layer's can lack.
+      blocks: freezeFreshList<MarkdownBlockNode>(blocks),
       runIndex: runs.isEmpty
           ? HtmlRunIndex.empty
           : HtmlRunIndex._(
               List<HtmlFoldRun>.unmodifiable(runs),
               convertsHeadings: previous.convertsHeadings || _convertsHeadings,
-              snapshots: snapshotKeys.isEmpty
-                  ? HtmlFoldSnapshots.empty
-                  : HtmlFoldSnapshots._(
-                      List<int>.unmodifiable(snapshotKeys),
-                      List<HtmlFoldSnapshot>.unmodifiable(snapshotValues),
-                    ),
+              snapshots: table,
             ),
       foldStart: foldStart,
       previousFoldEnd: previousFoldEnd,
       foldEnd: foldEnd,
+      childEnds: _childEnds,
     );
   }
 
@@ -1637,6 +2068,13 @@ final class _HtmlFoldWalk {
       if (!isHtml && !isOpen) {
         return;
       }
+      if (group == null &&
+          _open.isEmpty &&
+          _mapsBackAlone(block, trailingNewline: trailingNewline)) {
+        // Fed from base at the top level it would be at base after it, and
+        // map back to its own node: no run starts there.
+        return;
+      }
       _beginRun();
     }
     if (group != null) {
@@ -1683,10 +2121,30 @@ final class _HtmlFoldWalk {
     _atBoundary();
   }
 
+  /// Whether [block], a top-level block, maps back to its own node fed
+  /// alone from base: an HTML block whose own resolution read its literal
+  /// to base ([HtmlTree.endsAtRunBase]), as a run's builder seeded with no
+  /// container reads it. A run feeds the literal whole when the line feed
+  /// after the block is fed ([trailingNewline]) or the literal ends without
+  /// one; otherwise it feeds the literal without its last line feed, which
+  /// the tokenizer can read differently (`</` then the end of the input is
+  /// text, `</` then a line feed a comment), so the block is fed.
+  static bool _mapsBackAlone(
+    MarkdownBlockNode block, {
+    required bool trailingNewline,
+  }) =>
+      block is HtmlBlockNode &&
+      (trailingNewline || !block.literal.endsWith('\n')) &&
+      (rawPreResolvedHtmlFragment(block)?.tree?.endsAtRunBase ?? false);
+
   /// Places a run's builder, seeded with the Markdown containers the walk
   /// holds open: each one's start tag, with the count of its children that
   /// come before the run.
   void _beginRun() {
+    assert(() {
+      _foldRunsBegun.current?.count++;
+      return true;
+    }());
     final HtmlTreeBuilder builder = _builder = HtmlTreeBuilder.beginRun(
       options: options,
       controlFree: controlFree,
@@ -1705,7 +2163,10 @@ final class _HtmlFoldWalk {
         ? continued
         : Object();
     _continuedLineage = null;
-    _runSnapshots = <(int, HtmlFoldSnapshot)>[];
+    _runSnapshotKeys = <int>[];
+    _runSnapshotValues = <HtmlFoldSnapshot>[];
+    _runEarlier = null;
+    _runLater = null;
     _resumed = false;
     for (int i = 0; i < _open.length; i++) {
       final _OpenContainer open = _open[i];
@@ -1733,7 +2194,10 @@ final class _HtmlFoldWalk {
     _builder!.discardRun();
     _builder = null;
     _runHtmlBlocks = <HtmlBlockNode>[];
-    _runSnapshots = <(int, HtmlFoldSnapshot)>[];
+    _runSnapshotKeys = <int>[];
+    _runSnapshotValues = <HtmlFoldSnapshot>[];
+    _runEarlier = null;
+    _runLater = null;
   }
 
   /// Ends the running run at this block boundary when the stream is at base
@@ -1805,7 +2269,9 @@ final class _HtmlFoldWalk {
   /// Ends the running run, at a block boundary or where the document ends
   /// ([atDocumentEnd]), and maps its tree at its home.
   void _endRun({required bool atDocumentEnd}) {
-    final ({HtmlTree tree, bool kept}) ended = _builder!.endRun();
+    final HtmlTreeBuilder builder = _builder!;
+    final ({HtmlTree tree, bool kept}) ended = builder.endRun();
+    final List<HtmlElement> spliced = builder.takeFlowSplices();
     final HtmlTree tree = ended.tree;
     _builder = null;
     _running = false;
@@ -1823,6 +2289,7 @@ final class _HtmlFoldWalk {
       end = siblings.length;
     }
     if (!mapRuns) {
+      releaseFlowSplices(spliced);
       _runHtmlBlocks = <HtmlBlockNode>[];
       _lastExited = null;
       _runs.add((
@@ -1833,6 +2300,8 @@ final class _HtmlFoldWalk {
         tree: tree,
         restOmitted: false,
         lineage: null,
+        converted: const <MarkdownBlockNode>[],
+        bindsHeadings: false,
       ));
       return;
     }
@@ -1844,6 +2313,7 @@ final class _HtmlFoldWalk {
       end: end,
       kept: ended.kept,
     );
+    releaseFlowSplices(spliced);
   }
 
   /// Maps [tree], the tree of the run that just ended at home depth
@@ -1869,6 +2339,7 @@ final class _HtmlFoldWalk {
       List<MarkdownBlockNode> blocks,
       bool restOmitted,
       List<({HtmlElement element, List<int> path})> headingBindings,
+      Map<List<MarkdownBlockNode>, KnownChildEnds>? childEnds,
     })
     converted = convertFoldRunTree(
       tree,
@@ -1890,14 +2361,49 @@ final class _HtmlFoldWalk {
       controlFree: controlFree,
     );
     if (kept && !converted.restOmitted && depth == 0) {
-      for (final (int key, HtmlFoldSnapshot snapshot) in _runSnapshots) {
-        _snapshotKeys.add(key);
-        _snapshotValues.add(snapshot);
+      final _SnapshotStretch? earlier = _runEarlier;
+      if (earlier != null && earlier.length > 0) {
+        _snapshotStretches.add(earlier);
+      }
+      if (_runSnapshotKeys.isNotEmpty) {
+        _snapshotStretches.add(
+          _SnapshotStretch(
+            HtmlFoldSnapshots._(_runSnapshotKeys, _runSnapshotValues),
+            0,
+            _runSnapshotKeys.length,
+          ),
+        );
+      }
+      final _SnapshotStretch? later = _runLater;
+      if (later != null && later.length > 0) {
+        _snapshotStretches.add(later);
       }
     }
-    _runSnapshots = <(int, HtmlFoldSnapshot)>[];
+    _runSnapshotKeys = <int>[];
+    _runSnapshotValues = <HtmlFoldSnapshot>[];
+    _runEarlier = null;
+    _runLater = null;
     _runHtmlBlocks = <HtmlBlockNode>[];
+    final Map<List<MarkdownBlockNode>, KnownChildEnds>? childEnds =
+        converted.childEnds;
+    if (childEnds != null) {
+      final Map<List<MarkdownBlockNode>, KnownChildEnds>? had = _childEnds;
+      if (had == null) {
+        _childEnds = childEnds;
+      } else {
+        had.addAll(childEnds);
+      }
+    }
+    final ({
+      List<MarkdownBlockNode> blocks,
+      int start,
+      int end,
+      List<MarkdownBlockNode> converted,
+      bool bindsHeadings,
+    })?
+    previous = _resumed ? _resumedNodes : null;
     _resumed = false;
+    _resumedNodes = null;
     _lastExited = null;
     if (converted.headingBindings.isNotEmpty) {
       _convertsHeadings = true;
@@ -1914,11 +2420,16 @@ final class _HtmlFoldWalk {
         ]),
         lineage: _lineage,
         headingBindings: converted.headingBindings,
-        parts: siblings.sublist(start, end),
+        siblings: siblings,
+        start: start,
+        end: end,
+        previous: previous,
       ),
       tree: tree,
       restOmitted: converted.restOmitted,
       lineage: _lineage,
+      converted: converted.blocks,
+      bindsHeadings: converted.headingBindings.isNotEmpty,
     ));
   }
 
@@ -1927,41 +2438,50 @@ final class _HtmlFoldWalk {
   /// children the nodes map from (the first node's range takes in all of
   /// them, so the export writes the run once from its tree; every later
   /// node's range is empty at their end), the heading bindings of each
-  /// node, the source-ordered paths to the Markdown parts [parts] hold, and
-  /// on the last node the path to a footnote section the run took in, from
-  /// the node that holds it: the section is fed last, but a raw
-  /// `</section>` inside a definition closes it, and what follows lands in
-  /// nodes after it.
+  /// node, the source-ordered paths to the Markdown parts the blocks of
+  /// [siblings] from [start] to [end] hold, made when a lookup first reads
+  /// them ([HtmlRunPartPaths]), and on the last node the path to a
+  /// footnote section the run took in, from the node that holds it: the
+  /// section is fed last, but a raw `</section>` inside a definition closes
+  /// it, and what follows lands in nodes after it.
+  ///
+  /// A run resumed from a previous fold's snapshot shares the closed
+  /// subtrees before it with that fold's run, and converts each of them
+  /// through its memo to the node it converted to then: each node but the
+  /// last that is the node the previous run bound at the same place
+  /// ([previous]) keeps that binding, whose tree is one of the run's lineage
+  /// and whose range stands as the export reads a lineage's nodes. The last
+  /// node binds the run's tree as it is now.
   static List<MarkdownBlockNode> _attachRunNodes(
     List<MarkdownBlockNode> nodes,
     HtmlTree tree,
     HtmlElement home, {
     required Object lineage,
     required List<({HtmlElement element, List<int> path})> headingBindings,
-    required List<MarkdownBlockNode> parts,
+    required List<MarkdownBlockNode> siblings,
+    required int start,
+    required int end,
+    ({
+      List<MarkdownBlockNode> blocks,
+      int start,
+      int end,
+      List<MarkdownBlockNode> converted,
+      bool bindsHeadings,
+    })?
+    previous,
   }) {
     if (nodes.isEmpty) {
       return nodes;
     }
-    final Set<String> partIds = <String>{};
-    void collect(MarkdownBlockNode block) {
-      bool holds = false;
-      for (final List<MarkdownBlockNode> list in childBlockListsOf(block)) {
-        holds = true;
-        list.forEach(collect);
-      }
-      if (!holds || block is ParagraphNode || block is HeadingNode) {
-        partIds.add(block.blockId);
-      }
-    }
-
-    parts.forEach(collect);
+    final _RunPartIds partIds = _RunPartIds(siblings, start, end);
+    // The block parser puts the footnote section last, so a run takes one
+    // in only as the last block of its range at the top level.
+    final bool takesSection = siblings[end - 1] is FootnoteSectionNode;
     final HtmlFoldRunTree runTree = HtmlFoldRunTree(tree, home, lineage);
-    final int count = home.children.length;
-    // Only a run whose last Markdown part is the section took it in.
+    final int count = htmlChildCountOf(home);
     List<int>? sectionPath;
     int sectionBack = 0;
-    if (parts.isNotEmpty && parts.last is FootnoteSectionNode) {
+    if (takesSection) {
       for (int i = nodes.length - 1; i >= 0 && sectionPath == null; i--) {
         final MarkdownBlockNode node = nodes[i];
         sectionPath = node is FootnoteSectionNode
@@ -1971,70 +2491,100 @@ final class _HtmlFoldWalk {
       }
     }
     final List<MarkdownBlockNode> out = <MarkdownBlockNode>[];
+    int binding = 0;
     for (int i = 0; i < nodes.length; i++) {
       final MarkdownBlockNode node = nodes[i];
-      final List<({Object element, List<int> path})> bindings =
-          <({Object element, List<int> path})>[
-            for (final ({HtmlElement element, List<int> path}) binding
-                in headingBindings)
-              if (binding.path.isNotEmpty && binding.path[0] == i)
-                (element: binding.element, path: binding.path),
-          ];
-      final List<({SourceSpan span, List<int> path})> partPaths = _partPathsOf(
+      // The converter binds headings node by node, in order.
+      List<({Object element, List<int> path})>? bindings;
+      while (binding < headingBindings.length &&
+          (headingBindings[binding].path.isEmpty ||
+              headingBindings[binding].path[0] <= i)) {
+        final ({HtmlElement element, List<int> path}) next =
+            headingBindings[binding++];
+        if (next.path.isNotEmpty && next.path[0] == i) {
+          (bindings ??= <({Object element, List<int> path})>[]).add((
+            element: next.element,
+            path: next.path,
+          ));
+        }
+      }
+      if (previous != null &&
+          i < nodes.length - 1 &&
+          previous.start + i < previous.end) {
+        // The node the previous run bound at this place binds the node its
+        // conversion gave there; with no heading bound by either run, the
+        // bindings are the same.
+        final MarkdownBlockNode bound = previous.blocks[previous.start + i];
+        final List<MarkdownBlockNode> was = previous.converted;
+        if ((i < was.length
+                ? identical(was[i], node)
+                : identical(_boundFrom[bound], node)) &&
+            ((!previous.bindsHeadings && bindings == null) ||
+                _sameBindings(
+                  htmlRunAttachmentOf(bound)?.headingBindings,
+                  bindings,
+                ))) {
+          assert(identical(_boundFrom[bound], node));
+          out.add(bound);
+          continue;
+        }
+      }
+      assert(() {
+        _runNodeBindings.current?.count++;
+        return true;
+      }());
+      final MarkdownBlockNode bound = attachHtmlRunAttachment(
         node,
-        partIds,
-      );
-      out.add(
-        attachHtmlRunAttachment(
-          node,
-          HtmlRunAttachment(
-            runTree: runTree,
-            startNodeIndex: i == 0 ? 0 : count,
-            endNodeIndex: count,
-            headingBindings: bindings.isEmpty ? null : bindings,
-            partToPath: partPaths.isEmpty ? null : partPaths,
-            footnoteSectionPath: i == nodes.length - 1 ? sectionPath : null,
-            footnoteSectionBack: i == nodes.length - 1 ? sectionBack : 0,
+        HtmlRunAttachment(
+          runTree: runTree,
+          startNodeIndex: i == 0 ? 0 : count,
+          endNodeIndex: count,
+          headingBindings: bindings,
+          partPaths: HtmlRunPartPaths(
+            node,
+            partIds.holds,
+            partIds.holdsHeading,
           ),
+          footnoteSectionPath: i == nodes.length - 1 ? sectionPath : null,
+          footnoteSectionBack: i == nodes.length - 1 ? sectionBack : 0,
         ),
       );
+      _boundFrom[bound] = node;
+      out.add(bound);
     }
     return out;
   }
 
-  /// The child-index paths from [node] to the Markdown parts below it whose
-  /// ids [partIds] holds, in source order.
-  static List<({SourceSpan span, List<int> path})> _partPathsOf(
-    MarkdownBlockNode node,
-    Set<String> partIds,
+  /// Whether [a] and [b] bind the same elements at the same paths.
+  static bool _sameBindings(
+    List<({Object element, List<int> path})>? a,
+    List<({Object element, List<int> path})>? b,
   ) {
-    final List<({SourceSpan span, List<int> path})> out =
-        <({SourceSpan span, List<int> path})>[];
-    final List<int> path = <int>[];
-    void walk(MarkdownBlockNode block) {
-      int index = 0;
-      for (final List<MarkdownBlockNode> list in childBlockListsOf(block)) {
-        for (final MarkdownBlockNode child in list) {
-          path.add(index++);
-          if (partIds.contains(child.blockId) &&
-              child.span != SourceSpan.zero) {
-            out.add((span: child.span, path: List<int>.unmodifiable(path)));
-          } else {
-            walk(child);
-          }
-          path.removeLast();
-        }
+    if (a == null || b == null) {
+      return a == null && b == null;
+    }
+    if (a.length != b.length) {
+      return false;
+    }
+    for (int k = 0; k < a.length; k++) {
+      if (!identical(a[k].element, b[k].element) ||
+          !_sameInts(a[k].path, b[k].path)) {
+        return false;
       }
     }
+    return true;
+  }
 
-    walk(node);
-    out.sort(
-      (
-        ({SourceSpan span, List<int> path}) a,
-        ({SourceSpan span, List<int> path}) b,
-      ) => a.span.startOffset.compareTo(b.span.startOffset),
-    );
-    return out;
+  static bool _sameInts(List<int> a, List<int> b) {
+    if (a.length != b.length) {
+      return false;
+    }
+    for (int k = 0; k < a.length; k++) {
+      if (a[k] != b[k]) {
+        return false;
+      }
+    }
+    return true;
   }
 
   /// The child-index path from [node] to a footnote section it holds, or
@@ -2182,12 +2732,7 @@ final class _HtmlFoldWalk {
       // later run's node keeps ([_keptChildrenBelow]).
       runIndex: HtmlRunIndex._(
         convertsHeadings: _convertsHeadings,
-        snapshots: _snapshotKeys.isEmpty
-            ? HtmlFoldSnapshots.empty
-            : HtmlFoldSnapshots._(
-                List<int>.unmodifiable(_snapshotKeys),
-                List<HtmlFoldSnapshot>.unmodifiable(_snapshotValues),
-              ),
+        snapshots: _SnapshotStretch.table(_snapshotStretches),
         List<HtmlFoldRun>.unmodifiable(<HtmlFoldRun>[
           for (final HtmlFoldRun? run in runs) ?run,
         ]),
@@ -2239,6 +2784,8 @@ final class _HtmlFoldWalk {
           tree: run.tree,
           restOmitted: run.restOmitted,
           lineage: run.lineage,
+          converted: run.converted,
+          bindsHeadings: run.bindsHeadings,
         );
         c = run.end;
         continue;

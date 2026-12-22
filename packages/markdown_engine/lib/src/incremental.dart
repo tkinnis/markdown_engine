@@ -6,6 +6,7 @@ import 'ast.dart';
 import 'ast_walkers.dart';
 import 'block_parser.dart';
 import 'budgets.dart';
+import 'debug_counters.dart';
 import 'document.dart';
 import 'engine.dart';
 import 'entities.dart' show githubControlSiteAfterEdit;
@@ -701,8 +702,13 @@ final class IncrementalMarkdownParser {
     int prevFoldEnd = suffixStartIdx;
     int foldEnd = prefixCount + dirtyCount;
     final List<bool>? dirtyBits = dirtyPhase2.holdsRawHtml;
+    // The children each container the fold window's reconcile rebuilt
+    // shares with its previous one, which the heading check passes over.
+    // `null` when no fold ran, and the window is the parsed blocks alone.
+    Map<List<MarkdownBlockNode>, SharedChildEnds>? sharedEnds;
     if (effective.resolveHtml &&
         (!prevRunIndex.isEmpty || (dirtyBits?.contains(true) ?? false))) {
+      sharedEnds = Map<List<MarkdownBlockNode>, SharedChildEnds>.identity();
       int nextFoldId = 0;
       final HtmlRefold refold = refoldMarkdownLayer(
         combined,
@@ -747,6 +753,11 @@ final class IncrementalMarkdownParser {
                 prevEnd: prevFoldEnd,
                 nextBlocks: window,
                 initialMaxGen: nextIdGen,
+                // The previous document's ids are of generations up to
+                // [baseGen], and this edit's of [baseGen] + 1.
+                generationsBelow: nextIdGen > baseGen,
+                sharedEnds: sharedEnds,
+                knownEnds: refold.childEnds,
               );
         if (paired.nextIdGen > nextIdGen) {
           nextIdGen = paired.nextIdGen;
@@ -766,17 +777,26 @@ final class IncrementalMarkdownParser {
       }
     }
 
-    bool oldMiddleHadHeading = false;
-    for (int i = foldStart; i < prevFoldEnd; i++) {
-      if (blockContainsHeading(prevBlocks[i])) {
-        oldMiddleHadHeading = true;
-        break;
-      }
-    }
-    bool headingsChanged = oldMiddleHadHeading;
-    for (int i = foldStart; !headingsChanged && i < foldEnd; i++) {
-      headingsChanged = blockContainsHeading(foldBlocks[i]);
-    }
+    // The fold window's blocks the edit left as they were, at its ends and
+    // inside a container it rebuilt, hold the headings they held; a window
+    // no fold widened is searched whole.
+    final bool headingsChanged = sharedEnds == null
+        ? _rangeHoldsHeading(prevBlocks, foldStart, prevFoldEnd) ||
+              _rangeHoldsHeading(foldBlocks, foldStart, foldEnd)
+        : windowHeadingsDiffer(
+            prevBlocks,
+            foldStart,
+            prevFoldEnd,
+            foldBlocks,
+            foldStart,
+            foldEnd,
+            move: (
+              oldEnd: dirtyOldEnd,
+              offsetDelta: offsetDelta,
+              lineDelta: lineDelta,
+            ),
+            sharedEnds: sharedEnds,
+          );
 
     final List<MarkdownBlockNode> finalBlocks;
     final List<MarkdownOutlineItem>? outline;
@@ -2093,3 +2113,158 @@ bool _holdsBlockId(MarkdownBlockNode block, String id) {
 /// The allocator of a one-block window: a nested block left unmatched keeps
 /// the dirty parse's id, which no other block of the document holds.
 String _keepDirtyId(String id) => id;
+
+final DebugCounterSlot<DebugStepCount> _windowHeadingVisits =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of blocks
+/// [windowHeadingsDiffer] searched for a heading inside [action], at any
+/// depth. Counted in debug builds only.
+@visibleForTesting
+(T, int) countWindowHeadingVisits<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _windowHeadingVisits.run(counter, action);
+  return (result, counter.count);
+}
+
+/// How an edit moved the blocks after its window: the end of the window
+/// in the previous source and the offset and line deltas, as the outline
+/// kept for an edit that changed no heading moves its items
+/// ([IncrementalMarkdownParser._shiftUnchangedOutline]).
+typedef EditMove = ({int oldEnd, int offsetDelta, int lineDelta});
+
+/// Whether a block of [prev] from [prevStart] to [prevEnd] or of [next]
+/// from [nextStart] to [nextEnd], the two sides of an edit's window, that
+/// is not on the other side holds a heading.
+///
+/// The blocks the two sides share at their ends are passed over: the same
+/// node, or a node that holds its block's id and content identity (a copy
+/// a move made), whose content and so whose headings are its block's, when
+/// [move] moved it, so the outline kept for the edit moves its headings'
+/// items with it. One block left on each side, a container of the same
+/// kind holding as many child lists, is compared by its child lists in the
+/// same way, from the ends a reconcile found the two lists share
+/// ([sharedEnds]) on.
+@visibleForTesting
+bool windowHeadingsDiffer(
+  List<MarkdownBlockNode> prev,
+  int prevStart,
+  int prevEnd,
+  List<MarkdownBlockNode> next,
+  int nextStart,
+  int nextEnd, {
+  required EditMove move,
+  Map<List<MarkdownBlockNode>, SharedChildEnds>? sharedEnds,
+}) {
+  final SharedChildEnds? ends = sharedEnds?[next];
+  if (ends != null &&
+      identical(ends.prev, prev) &&
+      prevStart == 0 &&
+      nextStart == 0 &&
+      prevEnd == prev.length &&
+      nextEnd == next.length &&
+      (ends.tail == 0 ||
+          (_sameWindowBlock(
+                prev[prevEnd - ends.tail],
+                next[nextEnd - ends.tail],
+                move,
+              ) &&
+              _sameWindowBlock(prev[prevEnd - 1], next[nextEnd - 1], move)))) {
+    prevStart = ends.head;
+    nextStart = ends.head;
+    prevEnd -= ends.tail;
+    nextEnd -= ends.tail;
+  }
+  while (prevStart < prevEnd &&
+      nextStart < nextEnd &&
+      _sameWindowBlock(prev[prevStart], next[nextStart], move)) {
+    prevStart++;
+    nextStart++;
+  }
+  while (prevEnd > prevStart &&
+      nextEnd > nextStart &&
+      _sameWindowBlock(prev[prevEnd - 1], next[nextEnd - 1], move)) {
+    prevEnd--;
+    nextEnd--;
+  }
+  if (prevEnd - prevStart == 1 && nextEnd - nextStart == 1) {
+    final MarkdownBlockNode was = prev[prevStart];
+    final MarkdownBlockNode now = next[nextStart];
+    if (was.runtimeType == now.runtimeType &&
+        was is! HtmlBlockNode &&
+        holdsChildBlockLists(was) &&
+        holdsChildBlockLists(now)) {
+      final List<List<MarkdownBlockNode>> wasLists = childBlockListsOf(
+        was,
+      ).toList(growable: false);
+      final List<List<MarkdownBlockNode>> nowLists = childBlockListsOf(
+        now,
+      ).toList(growable: false);
+      if (wasLists.length == nowLists.length) {
+        for (int k = 0; k < wasLists.length; k++) {
+          if (windowHeadingsDiffer(
+            wasLists[k],
+            0,
+            wasLists[k].length,
+            nowLists[k],
+            0,
+            nowLists[k].length,
+            move: move,
+            sharedEnds: sharedEnds,
+          )) {
+            return true;
+          }
+        }
+        return false;
+      }
+    }
+  }
+  return _rangeHoldsHeading(prev, prevStart, prevEnd) ||
+      _rangeHoldsHeading(next, nextStart, nextEnd);
+}
+
+/// Whether a block of [blocks] from [start] to [end] holds a heading.
+bool _rangeHoldsHeading(List<MarkdownBlockNode> blocks, int start, int end) {
+  for (int i = start; i < end; i++) {
+    if (_holdsHeading(blocks[i])) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/// [blockContainsHeading] for [windowHeadingsDiffer], which counts, in
+/// debug builds, every block the search reads.
+bool _holdsHeading(MarkdownBlockNode block) {
+  assert(() {
+    final DebugStepCount? counter = _windowHeadingVisits.current;
+    if (counter != null) {
+      counter.count += countTotalBlocks(<MarkdownBlockNode>[block]);
+    }
+    return true;
+  }());
+  return blockContainsHeading(block);
+}
+
+/// Whether [now] stands for [was] with the same content and headings at
+/// the places the outline kept for the edit gives them: the same node, or
+/// one holding its id and content identity, which nodes of equal content
+/// alone share, that [move] moved from after the edit's window.
+bool _sameWindowBlock(
+  MarkdownBlockNode was,
+  MarkdownBlockNode now,
+  EditMove move,
+) {
+  if (identical(was, now)) {
+    return true;
+  }
+  if (!identical(was.contentIdentity, now.contentIdentity) ||
+      was.blockId != now.blockId) {
+    return false;
+  }
+  final SourceSpan from = was.span;
+  final SourceSpan to = now.span;
+  return from.startOffset >= move.oldEnd &&
+      to.startOffset == from.startOffset + move.offsetDelta &&
+      to.startLine == from.startLine + move.lineDelta;
+}

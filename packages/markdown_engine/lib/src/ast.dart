@@ -1470,11 +1470,13 @@ final class HtmlRunAttachment {
     this.endNodeIndex = 0,
     this.footnoteSectionPath,
     this.footnoteSectionBack = 0,
-    this.partToPath,
+    List<({SourceSpan span, List<int> path})>? partToPath,
+    HtmlRunPartPaths? partPaths,
     this.headingBindings,
     this.offsetDelta = 0,
     this.lineDelta = 0,
-  });
+  }) : _partToPath = partToPath,
+       _partPaths = partPaths;
 
   final Object? runTree;
   final int startNodeIndex;
@@ -1487,7 +1489,25 @@ final class HtmlRunAttachment {
   /// definition closes the section, and what follows it lands after it.
   final List<int>? footnoteSectionPath;
   final int footnoteSectionBack;
-  final List<({SourceSpan span, List<int> path})>? partToPath;
+  final List<({SourceSpan span, List<int> path})>? _partToPath;
+
+  /// The source-ordered paths to the node's Markdown parts, made when first
+  /// read, standing in for [_partToPath] when the binding was made with
+  /// them.
+  final HtmlRunPartPaths? _partPaths;
+
+  /// The child-index paths from the node to the Markdown parts below it,
+  /// each with its span at the node's own offsets, in source order; `null`
+  /// when it holds none.
+  List<({SourceSpan span, List<int> path})>? get partToPath =>
+      _partToPath ?? _partPaths?.paths;
+
+  /// Whether a Markdown part below the node can be a heading
+  /// ([HtmlRunPartPaths.mayHoldHeadings]): a reader looking for one reads
+  /// [partToPath] only then.
+  bool get partsMayHoldHeadings =>
+      _partToPath != null || (_partPaths?.mayHoldHeadings ?? false);
+
   final List<({Object element, List<int> path})>? headingBindings;
   final int offsetDelta;
   final int lineDelta;
@@ -1505,11 +1525,103 @@ final class HtmlRunAttachment {
       endNodeIndex: endNodeIndex,
       footnoteSectionPath: footnoteSectionPath,
       footnoteSectionBack: footnoteSectionBack,
-      partToPath: partToPath,
+      partToPath: _partToPath,
+      partPaths: _partPaths,
       headingBindings: headingBindings,
       offsetDelta: offsetDelta + addOffsetDelta,
       lineDelta: lineDelta + addLineDelta,
     );
+  }
+}
+
+final DebugCounterSlot<DebugStepCount> _runPartPathWalks =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of run nodes
+/// whose paths to their Markdown parts ([HtmlRunPartPaths]) were walked
+/// inside [action]. Counted in debug builds only.
+@visibleForTesting
+(T, int) countRunPartPathWalks<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _runPartPathWalks.run(counter, action);
+  return (result, counter.count);
+}
+
+/// The child-index paths from a run's fold-layer node to the Markdown parts
+/// below it, in source order, made from the node when a lookup first reads
+/// them ([HtmlRunAttachment.partToPath]): a parse, an edit and a stream's
+/// chunk read none of them.
+final class HtmlRunPartPaths {
+  /// The paths from `node` to the blocks below it that `isPart` names;
+  /// `holdsHeading`, when given, answers whether any part can be a heading.
+  HtmlRunPartPaths(this._node, this._isPart, [this._holdsHeading]);
+
+  final MarkdownBlockNode _node;
+  final bool Function(MarkdownBlockNode block) _isPart;
+  final bool Function()? _holdsHeading;
+
+  /// Whether a part below the node can be a heading: `false` only when the
+  /// blocks the parts are read from hold none, so no path is walked to
+  /// find one.
+  bool get mayHoldHeadings => _holdsHeading?.call() ?? true;
+  List<({SourceSpan span, List<int> path})>? _paths;
+  bool _made = false;
+
+  /// The paths, each with its part's span, in source order; `null` when
+  /// the node holds no part.
+  List<({SourceSpan span, List<int> path})>? get paths {
+    if (!_made) {
+      _paths = _make();
+      _made = true;
+    }
+    return _paths;
+  }
+
+  List<({SourceSpan span, List<int> path})>? _make() {
+    assert(() {
+      _runPartPathWalks.current?.count++;
+      return true;
+    }());
+    final List<({SourceSpan span, List<int> path})> out =
+        <({SourceSpan span, List<int> path})>[];
+    final List<int> path = <int>[];
+    bool ordered = true;
+    int lastStart = -1;
+    void walk(MarkdownBlockNode block) {
+      int index = 0;
+      for (final List<MarkdownBlockNode> list in childBlockListsOf(block)) {
+        for (final MarkdownBlockNode child in list) {
+          path.add(index++);
+          if (child.span != SourceSpan.zero && _isPart(child)) {
+            final int start = child.span.startOffset;
+            if (start <= lastStart) {
+              ordered = false;
+            }
+            lastStart = start;
+            out.add((span: child.span, path: List<int>.unmodifiable(path)));
+          } else {
+            walk(child);
+          }
+          path.removeLast();
+        }
+      }
+    }
+
+    walk(_node);
+    if (out.isEmpty) {
+      return null;
+    }
+    // Tree construction can move a part before an earlier one (fostering,
+    // the adoption agency); the walk's order is source order otherwise.
+    if (!ordered) {
+      out.sort(
+        (
+          ({SourceSpan span, List<int> path}) a,
+          ({SourceSpan span, List<int> path}) b,
+        ) => a.span.startOffset.compareTo(b.span.startOffset),
+      );
+    }
+    return List<({SourceSpan span, List<int> path})>.unmodifiable(out);
   }
 }
 
@@ -11793,7 +11905,14 @@ bool _blocksContentEqualNoHash(
   if (a.length != b.length) {
     return false;
   }
-  for (int i = 0; i < a.length; i++) {
+  final ({int head, int tail})? ends = sharedChildEndsOf(a, b);
+  final int from = ends?.head ?? 0;
+  final int to = a.length - (ends?.tail ?? 0);
+  for (int i = from; i < to; i++) {
+    assert(() {
+      _childPairsCompared.current?.count++;
+      return true;
+    }());
     if (!blockContentEqualsNoHash(a[i], b[i])) {
       return false;
     }
@@ -11811,7 +11930,14 @@ bool _blocksContentEqualNoHashNoSlug(
   if (a.length != b.length) {
     return false;
   }
-  for (int i = 0; i < a.length; i++) {
+  final ({int head, int tail})? ends = sharedChildEndsOf(a, b);
+  final int from = ends?.head ?? 0;
+  final int to = a.length - (ends?.tail ?? 0);
+  for (int i = from; i < to; i++) {
+    assert(() {
+      _childPairsCompared.current?.count++;
+      return true;
+    }());
     if (!blockContentEqualsNoHash(a[i], b[i], compareHeadingSlugs: false)) {
       return false;
     }
@@ -12147,10 +12273,175 @@ MarkdownBlockNode rebindMatchedBlock(
   }
   final bool hasAttachment =
       htmlRunAttachmentOf(next) != null || htmlRunAttachmentOf(prev) != null;
+  if (!hasAttachment && _carriesBindingOf(next, prev)) {
+    return next;
+  }
   return carryRunAttachment(
     next,
     _rebindMatchedBlockBody(prev, next, hasAttachment),
   );
+}
+
+/// What a fold that converted a container's child list knows of the
+/// children it shares with the list of the node it stands for in the
+/// previous fold: its first `head` children are those of `headOf`, and its
+/// last `tail` children each hold what rebinding the child of `tailOf` at
+/// the same place from the end gives ([rebindMatchedBlockKeepsNext]).
+typedef KnownChildEnds = ({
+  List<MarkdownBlockNode>? headOf,
+  int head,
+  List<MarkdownBlockNode>? tailOf,
+  int tail,
+});
+
+/// The child lists a fold converted, each with what it knows of the
+/// children it shares with a previous list, while a reconcile of the fold
+/// reads them ([withKnownChildEnds]); `null` otherwise.
+Map<List<MarkdownBlockNode>, KnownChildEnds>? _knownChildEnds;
+
+/// Runs [action] with [ends], the child lists a fold converted and what it
+/// knows of each, read by [sharedChildEndsOf].
+T withKnownChildEnds<T>(
+  Map<List<MarkdownBlockNode>, KnownChildEnds>? ends,
+  T Function() action,
+) {
+  final Map<List<MarkdownBlockNode>, KnownChildEnds>? outer = _knownChildEnds;
+  _knownChildEnds = ends;
+  try {
+    return action();
+  } finally {
+    _knownChildEnds = outer;
+  }
+}
+
+/// For a child list a reconcile made from a fold's converted list `from`
+/// by replacing the children from `start` to `end`: the list it made
+/// stands for `from` outside that range.
+typedef ReplacedChildRange = ({
+  List<MarkdownBlockNode> from,
+  int start,
+  int end,
+});
+
+final Expando<ReplacedChildRange> _replacedChildRanges =
+    Expando<ReplacedChildRange>('replacedChildRange');
+
+/// Records that [made], a child list of the same length as [from], holds
+/// [from]'s children outside the range from [start] to [end].
+void noteReplacedChildRange(
+  List<MarkdownBlockNode> made,
+  List<MarkdownBlockNode> from,
+  int start,
+  int end,
+) {
+  _replacedChildRanges[made] = (from: from, start: start, end: end);
+}
+
+/// How many children at their start [prev] and [next] share as the same
+/// node, and how many at their end hold in [next] what rebinding [prev]'s
+/// gives, when a fold that converted [next] knows them
+/// ([withKnownChildEnds]) for [prev] or for the list [prev] was made from
+/// ([noteReplacedChildRange]); `null` when it knows neither end. An end
+/// the fold does not know counts as no child.
+({int head, int tail})? sharedChildEndsOf(
+  List<MarkdownBlockNode> prev,
+  List<MarkdownBlockNode> next,
+) {
+  final Map<List<MarkdownBlockNode>, KnownChildEnds>? known = _knownChildEnds;
+  if (known == null) {
+    return null;
+  }
+  final KnownChildEnds? ends = known[next];
+  if (ends == null) {
+    return null;
+  }
+  int head = 0;
+  int tail = 0;
+  if (identical(ends.headOf, prev)) {
+    head = ends.head;
+  }
+  if (identical(ends.tailOf, prev)) {
+    tail = ends.tail;
+  }
+  if (head == 0 && tail == 0) {
+    final ReplacedChildRange? replaced = _replacedChildRanges[prev];
+    if (replaced != null) {
+      if (identical(ends.headOf, replaced.from)) {
+        head = ends.head < replaced.start ? ends.head : replaced.start;
+      }
+      if (identical(ends.tailOf, replaced.from)) {
+        final int after = prev.length - replaced.end;
+        tail = ends.tail < after ? ends.tail : after;
+      }
+    }
+  }
+  if (head == 0 && tail == 0) {
+    return null;
+  }
+  final int most = prev.length < next.length ? prev.length : next.length;
+  if (head > most) {
+    head = most;
+  }
+  if (head + tail > most) {
+    tail = most - head;
+  }
+  return (head: head, tail: tail);
+}
+
+final DebugCounterSlot<DebugStepCount> _childPairsCompared =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Counts [count] pairs of children a reconcile compared or scanned, in
+/// debug builds.
+void noteChildPairsCompared(int count) {
+  assert(() {
+    _childPairsCompared.current?.count += count;
+    return true;
+  }());
+}
+
+/// Runs [action] and returns its result paired with the number of child
+/// pairs the reconciles inside [action] compared for content or scanned
+/// for the children two child lists share at their ends. Counted in debug
+/// builds only.
+@visibleForTesting
+(T, int) countChildPairsCompared<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _childPairsCompared.run(counter, action);
+  return (result, counter.count);
+}
+
+/// Whether [rebindMatchedBlock] of [prev] and [next] gives [next] itself:
+/// the same node, or a leaf of [prev]'s kind at another span holding
+/// [prev]'s `blockId` and `contentIdentity`, with no [HtmlRunAttachment] on
+/// either.
+@pragma('vm:prefer-inline')
+bool rebindMatchedBlockKeepsNext(
+  MarkdownBlockNode prev,
+  MarkdownBlockNode next,
+) =>
+    identical(prev, next) ||
+    (_carriesBindingOf(next, prev) && !prev._hasRunTree && !next._hasRunTree);
+
+/// Whether [next] already holds what rebinding [prev] onto it gives: a
+/// leaf block of [prev]'s kind at another span, whose rebind takes from
+/// [prev] its `blockId` and `contentIdentity` alone, holding both, as a
+/// copy [MarkdownBlockNode.shiftSpan] moved does. At [prev]'s own span the
+/// rebind can answer [prev] itself.
+bool _carriesBindingOf(MarkdownBlockNode next, MarkdownBlockNode prev) {
+  if (!identical(next.contentIdentity, prev.contentIdentity) ||
+      next.blockId != prev.blockId ||
+      next.span == prev.span) {
+    return false;
+  }
+  return switch (next) {
+    ParagraphNode() => prev is ParagraphNode,
+    HeadingNode() => prev is HeadingNode,
+    CodeBlockNode() => prev is CodeBlockNode,
+    MathBlockNode() => prev is MathBlockNode,
+    ThematicBreakNode() => prev is ThematicBreakNode,
+    _ => false,
+  };
 }
 
 MarkdownBlockNode _rebindMatchedBlockBody(

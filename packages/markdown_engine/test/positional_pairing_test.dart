@@ -173,15 +173,36 @@ void main() {
 
     // Mutation: build the paired copy with an identity of its own (pass
     // `contentIdentity: null`), so the hash the matcher computed is lost.
+    // The block left out of the edited text moves the ones after it, so the
+    // matcher hashes them and the paired block is copied under another id.
     test('a paired block reuses the content hash the matcher computed', () {
-      const String a = '# Title\n\nalpha\n\nlast\n';
+      const String a = 'intro\n\n# Title\n\nalpha\n\nlast\n';
       const String b = '# Title\n\nalphax\n\nlast\n';
       final MarkdownDocument prev = _engine.parse(a);
-      final MarkdownDocument rec = reconcileBlockIds(prev, _engine.parse(b));
-      _expectPaired(prev.blocks[1], rec.blocks[1]);
+      final MarkdownDocument next = _engine.parse(b);
+      final MarkdownDocument rec = reconcileBlockIds(prev, next);
+      expect(next.blocks[1].blockId, isNot(prev.blocks[2].blockId));
+      _expectPaired(prev.blocks[2], rec.blocks[1]);
       final (_, int computed) = countBlockContentHashComputations(
         () => rec.blocks[1].contentHash,
       );
+      expect(computed, 0);
+    });
+
+    // Mutation: look the one pair left up by its hash (drop the test for it
+    // before the index buckets are built), so the reconcile hashes it.
+    test('a reconcile hashes no block when one unequal pair is left', () {
+      const String a = '# Title\n\nalpha\n\nlast\n';
+      const String b = '# Title\n\nalphax\n\nlast\n';
+      final MarkdownDocument prev = _engine.parse(a);
+      final MarkdownDocument next = _engine.parse(b);
+      final (
+        MarkdownDocument rec,
+        int computed,
+      ) = countBlockContentHashComputations(
+        () => reconcileBlockIds(prev, next),
+      );
+      _expectPaired(prev.blocks[1], rec.blocks[1]);
       expect(computed, 0);
     });
 

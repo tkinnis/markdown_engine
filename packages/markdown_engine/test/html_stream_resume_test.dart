@@ -431,6 +431,7 @@ void main() {
         List<MarkdownBlockNode> blocks,
         bool restOmitted,
         List<({HtmlElement element, List<int> path})> headingBindings,
+        Map<List<MarkdownBlockNode>, KnownChildEnds>? childEnds,
       })
       again = convertFoldRunTree(
         run.tree,

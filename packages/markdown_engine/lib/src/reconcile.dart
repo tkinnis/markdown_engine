@@ -4,6 +4,7 @@ import 'package:meta/meta.dart';
 
 import 'ast.dart';
 import 'ast_walkers.dart' show blockContainsHeading;
+import 'debug_counters.dart';
 import 'document.dart';
 import 'html_block_parser.dart'
     show ResolvedHtmlFragment, withResolvedHtmlFragmentBlocks;
@@ -242,8 +243,11 @@ _matchPrefixSuffixHash<T extends MarkdownBlockNode>({
 
   int prevEnd = prevLen - 1;
   int nextEnd = nextLen - 1;
+  // The pair the prefix stopped at is not compared again: when it is the
+  // last of both windows the suffix stops at it too.
   while (prevEnd >= prefixLen &&
       nextEnd >= prefixLen &&
+      !(prevEnd == prefixLen && nextEnd == prefixLen && prefixLen < minLen) &&
       _compareBlocksNoHash(
         prevNodes[prevStart + prevEnd],
         nextNodes[nextEnd],
@@ -287,7 +291,14 @@ _matchPrefixSuffixHash<T extends MarkdownBlockNode>({
     }
   }
 
-  if (prefixLen <= prevEnd && prefixLen <= nextEnd) {
+  // One block left on each side is the pair the prefix stopped at, which
+  // is not equal.
+  if (prefixLen <= prevEnd &&
+      prefixLen <= nextEnd &&
+      !(prevEnd == prefixLen &&
+          nextEnd == prefixLen &&
+          prefixLen < minLen &&
+          prebuiltPrevBuckets == null)) {
     final Map<int, _IndexBucket> buckets =
         prebuiltPrevBuckets ??
         _buildIndexBuckets(
@@ -422,8 +433,9 @@ MarkdownBlockNode _pairChangedBlock(
   MarkdownBlockNode prev,
   MarkdownBlockNode next,
   String Function(String) allocateId,
-  ReconcileTelemetry? telemetry,
-) {
+  ReconcileTelemetry? telemetry, {
+  Map<List<MarkdownBlockNode>, SharedChildEnds>? sharedEnds,
+}) {
   final MarkdownBlockNode? leaf = rebindLeafBlockId(next, prev.blockId);
   if (leaf != null) {
     return leaf;
@@ -447,8 +459,114 @@ MarkdownBlockNode _pairChangedBlock(
     next,
     allocateId: allocateId,
     children: (List<MarkdownBlockNode> p, List<MarkdownBlockNode> n) =>
-        _planChildBlocks(p, n, telemetry).materialize(allocateId, telemetry),
+        _reconcileChildBlocks(p, n, allocateId, telemetry, sharedEnds),
   );
+}
+
+/// The children two child lists of a changed container share, as
+/// [reconcileBlockSlice] found them for the list it gave the container:
+/// the previous list, and how many children the lists share at their start
+/// (the same node) and at their end (a node that holds its pair's id and
+/// content identity).
+typedef SharedChildEnds = ({List<MarkdownBlockNode> prev, int head, int tail});
+
+/// The child blocks [nextChildren] of a changed container reconciled with
+/// its previous ones, [prevChildren].
+///
+/// The children the two lists share at their start (the same node) and at
+/// their end (a node [rebindMatchedBlock] keeps, as for a copy a move made)
+/// are the pairs [_planChildBlocks] matches first and rebinds to the next
+/// node: they are taken as they are, and the children between them are
+/// planned alone.
+List<MarkdownBlockNode> _reconcileChildBlocks(
+  List<MarkdownBlockNode> prevChildren,
+  List<MarkdownBlockNode> nextChildren,
+  String Function(String) allocateId,
+  ReconcileTelemetry? telemetry,
+  Map<List<MarkdownBlockNode>, SharedChildEnds>? sharedEnds,
+) {
+  final int prevLen = prevChildren.length;
+  final int nextLen = nextChildren.length;
+  final int most = prevLen < nextLen ? prevLen : nextLen;
+  // The ends a fold that converted the next list knows it shares with the
+  // previous one are taken as they are; the scans go on past them.
+  final ({int head, int tail})? known = sharedChildEndsOf(
+    prevChildren,
+    nextChildren,
+  );
+  final int knownHead = known?.head ?? 0;
+  int head = knownHead;
+  while (head < most && identical(prevChildren[head], nextChildren[head])) {
+    head++;
+  }
+  final int knownTail = known == null
+      ? 0
+      : (known.tail < most - head ? known.tail : most - head);
+  int tail = knownTail;
+  while (tail < most - head &&
+      rebindMatchedBlockKeepsNext(
+        prevChildren[prevLen - 1 - tail],
+        nextChildren[nextLen - 1 - tail],
+      )) {
+    tail++;
+  }
+  noteChildPairsCompared(head - knownHead + tail - knownTail + 2);
+  if (head == 0 && tail == 0) {
+    return _planChildBlocks(
+      prevChildren,
+      nextChildren,
+      telemetry,
+    ).materialize(allocateId, telemetry);
+  }
+  assert(() {
+    _sharedChildPairs.current?.count += head + tail;
+    return true;
+  }());
+  final List<MarkdownBlockNode> middle = head + tail == nextLen
+      ? const <MarkdownBlockNode>[]
+      : _planChildBlocks(
+          copyListRange(prevChildren, head, prevLen - tail),
+          copyListRange(nextChildren, head, nextLen - tail),
+          telemetry,
+        ).materialize(allocateId, telemetry);
+  int changed = 0;
+  while (changed < middle.length &&
+      identical(middle[changed], nextChildren[head + changed])) {
+    changed++;
+  }
+  final List<MarkdownBlockNode> children;
+  if (changed == middle.length) {
+    // Every child is the next list's own: the list stands as it is.
+    children = nextChildren;
+  } else {
+    final List<MarkdownBlockNode> out = copyListRange(nextChildren, 0);
+    for (int i = changed; i < middle.length; i++) {
+      out[head + i] = middle[i];
+    }
+    children = freezeFreshList(out);
+    noteReplacedChildRange(
+      children,
+      nextChildren,
+      head + changed,
+      head + middle.length,
+    );
+  }
+  sharedEnds?[children] = (prev: prevChildren, head: head, tail: tail);
+  return children;
+}
+
+final DebugCounterSlot<DebugStepCount> _sharedChildPairs =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of child
+/// pairs the reconcile of a changed container took as they are inside
+/// [action]: the children its two lists share at their ends. Counted in
+/// debug builds only.
+@visibleForTesting
+(T, int) countSharedChildPairs<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _sharedChildPairs.run(counter, action);
+  return (result, counter.count);
 }
 
 /// The reconciliation of one container's child blocks: exact matches,
@@ -658,13 +776,36 @@ final class _IdReservationState {
 /// Package-internal slice reconciler matching `prevBlocks[prevStart .. prevEnd)`
 /// against [nextBlocks] without allocating temporary [MarkdownDocument] wrappers
 /// or `sublist` copies.
+///
+/// With [generationsBelow], every id [prevBlocks] holds has a generation
+/// below [initialMaxGen] and every id [nextBlocks] holds one at or below
+/// it, so a fresh id, of the generation after [initialMaxGen], meets none
+/// of them: no id is reserved, and the generation stays [initialMaxGen]
+/// unless a fresh id is made.
 ({List<MarkdownBlockNode> blocks, int nextIdGen}) reconcileBlockSlice({
   required List<MarkdownBlockNode> prevBlocks,
   required int prevStart,
   required int prevEnd,
   required List<MarkdownBlockNode> nextBlocks,
   required int initialMaxGen,
+  bool generationsBelow = false,
+  Map<List<MarkdownBlockNode>, SharedChildEnds>? sharedEnds,
+  Map<List<MarkdownBlockNode>, KnownChildEnds>? knownEnds,
 }) {
+  if (knownEnds != null) {
+    return withKnownChildEnds(
+      knownEnds,
+      () => reconcileBlockSlice(
+        prevBlocks: prevBlocks,
+        prevStart: prevStart,
+        prevEnd: prevEnd,
+        nextBlocks: nextBlocks,
+        initialMaxGen: initialMaxGen,
+        generationsBelow: generationsBelow,
+        sharedEnds: sharedEnds,
+      ),
+    );
+  }
   final int prevLen = prevEnd - prevStart;
   final int nextLen = nextBlocks.length;
   if (prevLen <= 0 || nextLen == 0) {
@@ -733,17 +874,24 @@ final class _IdReservationState {
   }
 
   final _IdReservationState state = _IdReservationState(initialMaxGen);
-  for (int n = 0; n < nextLen; n++) {
-    final int p = matchPrevForNext[n];
-    if (p >= 0) {
-      state.collect(prevBlocks[p]);
-    } else if (p != _unmatched) {
-      state.collect(prevBlocks[_pairedPrev(p)]);
+  assert(
+    !generationsBelow ||
+        _generationsBelow(prevBlocks, prevStart, prevEnd, initialMaxGen),
+    'the previous blocks hold ids of earlier generations alone',
+  );
+  if (!generationsBelow) {
+    for (int n = 0; n < nextLen; n++) {
+      final int p = matchPrevForNext[n];
+      if (p >= 0) {
+        state.collect(prevBlocks[p]);
+      } else if (p != _unmatched) {
+        state.collect(prevBlocks[_pairedPrev(p)]);
+      }
     }
-  }
-  if (listPlans != null) {
-    for (final _PendingListReconcile plan in listPlans.values) {
-      plan.reservePreservedIds(state);
+    if (listPlans != null) {
+      for (final _PendingListReconcile plan in listPlans.values) {
+        plan.reservePreservedIds(state);
+      }
     }
   }
   state.nextIdGen = state.maxGen + 1;
@@ -761,6 +909,7 @@ final class _IdReservationState {
         nextBlock,
         state.allocator,
         null,
+        sharedEnds: sharedEnds,
       );
     } else if (listPlans != null && listPlans.containsKey(n)) {
       resolved = listPlans[n]!.materialize(state.allocator);
@@ -784,6 +933,20 @@ final class _IdReservationState {
       ? state.nextIdGen
       : state.maxGen;
   return (blocks: finalBlocks, nextIdGen: effectiveGen);
+}
+
+bool _generationsBelow(
+  List<MarkdownBlockNode> blocks,
+  int start,
+  int end,
+  int generation,
+) {
+  for (int i = start; i < end; i++) {
+    if (maxIdGenerationInBlock(blocks[i]) >= generation) {
+      return false;
+    }
+  }
+  return true;
 }
 
 MarkdownBlockNode _replaceBlockAtIndexPath(

@@ -995,6 +995,11 @@ final class _HtmlRenderState {
                 att.offsetDelta] =
             node;
       }
+      // A part a heading the run converted holds, or one of its Markdown
+      // headings, is found through the paths; with neither, none is walked.
+      if (att.headingBindings == null && !att.partsMayHoldHeadings) {
+        continue;
+      }
       final List<({SourceSpan span, List<int> path})>? paths = att.partToPath;
       if (paths == null) {
         continue;

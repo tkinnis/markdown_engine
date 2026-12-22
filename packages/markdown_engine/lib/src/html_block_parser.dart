@@ -1,3 +1,4 @@
+import 'dart:collection';
 import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
@@ -545,9 +546,22 @@ final class FoldSource {
   int _line;
   final String Function()? _whole;
 
-  /// The offset of each line start of [_text] past its first, built when
-  /// a line is first read.
+  /// The offset of each line start of [_text] past its first, built once
+  /// the lines read have cost as many code units as building it does.
   List<int>? _lineStarts;
+
+  /// Blocks of the source in document order: a line is counted from the
+  /// start of the nearest one before it that holds text and starts a line,
+  /// which is on the line its span names.
+  List<MarkdownBlockNode>? anchors;
+
+  /// The position in [_text] and the line of the last line read, from which
+  /// a later one is counted.
+  int _lastAt = -1;
+  int _lastLine = 0;
+
+  /// The code units counted since [_text] was last made.
+  int _counted = 0;
 
   /// The offset just past the source.
   int get end => _offset + _text.length;
@@ -566,6 +580,8 @@ final class FoldSource {
     _offset = 0;
     _line = 1;
     _lineStarts = null;
+    _lastAt = -1;
+    _counted = 0;
   }
 
   /// The source from [start] to [end].
@@ -587,10 +603,52 @@ final class FoldSource {
   }
 
   /// The source line, from 1, of [offset].
+  ///
+  /// The line is counted from the nearest place before [offset] whose line
+  /// is known: the line read last, an anchor block's start, or the start
+  /// of the text. Once the lines read have counted as many code units as
+  /// the text holds, every line start is indexed and each later line is
+  /// looked up.
   int lineOf(int offset) {
     _widen(offset);
     final String text = _text;
+    final int at = offset - _offset;
+    if (_lineStarts == null) {
+      int from = 0;
+      int line = _line;
+      if (_lastAt >= 0 && _lastAt <= at) {
+        from = _lastAt;
+        line = _lastLine;
+      }
+      final MarkdownBlockNode? anchor = _anchorBefore(offset);
+      if (anchor != null) {
+        final int start = anchor.span.startOffset - _offset;
+        if (start > from) {
+          from = start;
+          line = anchor.span.startLine;
+        }
+      }
+      if (_counted + at - from <= text.length) {
+        _counted += at - from;
+        assert(() {
+          _foldLineUnits.current?.count += at - from;
+          return true;
+        }());
+        for (int i = from; i < at; i++) {
+          if (text.codeUnitAt(i) == 0x0A) {
+            line++;
+          }
+        }
+        _lastAt = at;
+        _lastLine = line;
+        return line;
+      }
+    }
     final List<int> starts = _lineStarts ??= () {
+      assert(() {
+        _foldLineUnits.current?.count += text.length;
+        return true;
+      }());
       final List<int> out = <int>[0];
       for (int i = 0; i < text.length; i++) {
         if (text.codeUnitAt(i) == 0x0A) {
@@ -599,7 +657,6 @@ final class FoldSource {
       }
       return out;
     }();
-    final int at = offset - _offset;
     int lo = 0;
     int hi = starts.length - 1;
     while (lo < hi) {
@@ -612,10 +669,59 @@ final class FoldSource {
     }
     return _line + lo;
   }
+
+  /// An anchor block that starts a line at or before [offset] inside the
+  /// text and holds text, found by bisection over the anchors' starts;
+  /// `null` when none is found.
+  MarkdownBlockNode? _anchorBefore(int offset) {
+    final List<MarkdownBlockNode>? blocks = anchors;
+    if (blocks == null) {
+      return null;
+    }
+    MarkdownBlockNode? found;
+    int lo = 0;
+    int hi = blocks.length;
+    while (lo < hi) {
+      final int mid = (lo + hi) >> 1;
+      final SourceSpan span = blocks[mid].span;
+      if (span == SourceSpan.zero) {
+        return found;
+      }
+      if (span.startOffset <= offset) {
+        // A block whose span holds text and starts a line starts on the
+        // line its span names; an empty span takes the line before.
+        final int start = span.startOffset - _offset;
+        if (start >= 0 &&
+            span.endOffset > span.startOffset &&
+            (start == 0 || _text.codeUnitAt(start - 1) == 0x0A)) {
+          found = blocks[mid];
+        }
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return found;
+  }
 }
 
 final DebugCounterSlot<DebugStepCount> _foldSourceUnits =
     DebugCounterSlot<DebugStepCount>();
+
+final DebugCounterSlot<DebugStepCount> _foldLineUnits =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of code
+/// units the folds inside [action] read to find source lines
+/// ([FoldSource.lineOf]): those counted from a known line to a line read,
+/// and the whole text where its line starts were indexed. Counted in debug
+/// builds only.
+@visibleForTesting
+(T, int) countFoldLineUnits<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _foldLineUnits.run(counter, action);
+  return (result, counter.count);
+}
 
 /// Runs [action] and returns its result paired with the number of code
 /// units of the source texts the folds inside [action] made: each window,
@@ -3288,6 +3394,21 @@ final class _HtmlAstBuilder {
   Set<MarkdownBlockNode>? _foldUnits;
   Set<MarkdownBlockNode>? _foldOriginals;
 
+  /// The output whose blocks the inline element around the flow list being
+  /// converted changes once its content is converted: it writes its id into
+  /// them, by which they can change their places. A list converted into it
+  /// is not recorded.
+  List<MarkdownBlockNode>? _changedOut;
+
+  /// The flow list whose conversion ended last ([_endFlowList]).
+  _FlowListRun? _endedFlowRun;
+
+  /// The child lists this conversion made that share children with the
+  /// list of the node they stand for in the fold they were spliced from,
+  /// each with what it knows of those children ([KnownChildEnds]); `null`
+  /// while there are none.
+  Map<List<MarkdownBlockNode>, KnownChildEnds>? _childEnds;
+
   /// In a fold conversion, for a Markdown container the run was seeded
   /// with whose children before the run hold the nodes of an earlier run,
   /// those children as the fold layer holds them.
@@ -3298,7 +3419,11 @@ final class _HtmlAstBuilder {
   /// conversion stands in, appending what it maps to to [out], and answers
   /// whether it did.
   bool _foldUnitFromMemo(HtmlElement elem, List<MarkdownBlockNode> out) {
-    final _FoldUnitMemo? memo = _foldUnitMemos[elem];
+    assert(() {
+      _foldUnitReads.current?.count++;
+      return true;
+    }());
+    final _FoldUnitMemo? memo = elem._foldMemo;
     if (memo != null && _foldMemoFits(memo)) {
       final Set<MarkdownBlockNode> units = _foldUnits ??=
           Set<MarkdownBlockNode>.identity();
@@ -3326,15 +3451,23 @@ final class _HtmlAstBuilder {
       if (memo.maxOlDepth > _unitMaxOl) {
         _unitMaxOl = memo.maxOlDepth;
       }
+      if (memo.maxUlDepth > _stretchUl) {
+        _stretchUl = memo.maxUlDepth;
+      }
+      if (memo.maxOlDepth > _stretchOl) {
+        _stretchOl = memo.maxOlDepth;
+      }
       if (memo.hasHeadings) {
         _hasHeadings = true;
         _unitHasHeadings = true;
+        _stretchHeadings = true;
       }
       if (memo.hasCustomHeadingSlugs) {
         _hasCustomHeadingSlugs = true;
         _unitHasCustomSlugs = true;
       }
       if (memo.headingElements.isNotEmpty) {
+        _stretchHeadings = true;
         final Map<Object, HtmlElement> map = _headingElementByIdentity ??=
             Map<Object, HtmlElement>.identity();
         for (final (Object identity, HtmlElement element)
@@ -3399,6 +3532,8 @@ final class _HtmlAstBuilder {
       blockCount: _blockCount,
       inlineCount: _inlineCount,
       headingElements: _headingElementByIdentity?.length ?? 0,
+      nestedIds: _nestedIdCounter,
+      nestedInMemos: _nestedInMemos,
       maxUlDepth: _unitMaxUl,
       maxOlDepth: _unitMaxOl,
       hasHeadings: _unitHasHeadings,
@@ -3467,7 +3602,18 @@ final class _HtmlAstBuilder {
     final Set<MarkdownBlockNode>? units = _foldUnits;
     final Set<MarkdownBlockNode>? originals = _foldOriginals;
     final Map<Object, HtmlElement>? headings = _headingElementByIdentity;
-    _foldUnitMemos[elem] = _FoldUnitMemo(
+    final List<(Object, HtmlElement)> headingElements = headings == null
+        ? const <(Object, HtmlElement)>[]
+        : <(Object, HtmlElement)>[
+            for (final MapEntry<Object, HtmlElement> entry
+                in headings.entries.skip(recording.headingElements))
+              (entry.key, entry.value),
+          ];
+    // A later conversion reads the unit through its memo, which makes no
+    // id.
+    _nestedInMemos =
+        recording.nestedInMemos + _nestedIdCounter - recording.nestedIds;
+    elem._foldMemo = _FoldUnitMemo(
       admits: admits,
       parts: parts,
       units: <bool>[
@@ -3484,18 +3630,13 @@ final class _HtmlAstBuilder {
       maxOlDepth: maxOl,
       hasHeadings: hasHeadings,
       hasCustomHeadingSlugs: hasCustom,
-      headingElements: headings == null
-          ? const <(Object, HtmlElement)>[]
-          : <(Object, HtmlElement)>[
-              for (final MapEntry<Object, HtmlElement> entry
-                  in headings.entries.skip(recording.headingElements))
-                (entry.key, entry.value),
-            ],
+      headingElements: headingElements,
       wrappers: recording.wrappers,
       headingLevel: recording.headingLevel,
       ulDepth: recording.ulDepth,
       olDepth: recording.olDepth,
       enclosingListOrdered: recording.enclosingListOrdered,
+      movable: _FoldUnitMemo._movableParts(parts, headingElements),
     );
   }
 
@@ -3549,6 +3690,13 @@ final class _HtmlAstBuilder {
   bool _unitHasHeadings = false;
   bool _unitHasCustomSlugs = false;
 
+  /// What the conversion reached since the last mark of the flow list
+  /// being recorded ([_FlowRecord]): the deepest lists it entered, and
+  /// whether it made a heading.
+  int _stretchUl = 0;
+  int _stretchOl = 0;
+  bool _stretchHeadings = false;
+
   /// The block and inline slots the conversion has admitted, which
   /// `MarkdownBudgets.maxHtmlBlocks` and `MarkdownBudgets.maxHtmlInlines`
   /// bound. [_admit] alone adds to them.
@@ -3556,6 +3704,14 @@ final class _HtmlAstBuilder {
   int _inlineCount = 0;
   int _listItemCount = 0;
   int _nestedIdCounter = 0;
+
+  /// How many of the nested ids made ([_nestedIdCounter]) were made inside
+  /// units whose memo was recorded: the rest a later conversion of the
+  /// same tree makes again.
+  int _nestedInMemos = 0;
+
+  /// The nested ids a later conversion of the same tree makes again.
+  int get _nestedOutsideMemos => _nestedIdCounter - _nestedInMemos;
 
   /// Whether a budget refused a node. Once set, every admission is refused
   /// and every walker returns, so the conversion holds the part of the
@@ -4142,7 +4298,11 @@ final class _HtmlAstBuilder {
       }
     }
     bool found = false;
-    for (final HtmlNode child in elem.children) {
+    // The children are read one at a time, so a child found early leaves
+    // the children a convergence gained untaken.
+    final int count = elem._childCount;
+    for (int i = 0; i < count; i++) {
+      final HtmlNode child = elem._childAt(i);
       if (child is HtmlElement) {
         if (_isStructuralBlockTag(child.tagId) ||
             _isFoldPart(child) ||
@@ -4163,7 +4323,7 @@ final class _HtmlAstBuilder {
       _fold &&
       node is HtmlElement &&
       node._isMarkdownOrigin &&
-      !(_markdownBlockMarks[node]?.firstFragment ?? true);
+      !(node._blockMark?.firstFragment ?? true);
 
   /// In a fold conversion, the tight item's paragraph whose first fragment
   /// [node] marks ([HtmlTreeBuilder._markFirstFragment]), or `null`.
@@ -4171,7 +4331,7 @@ final class _HtmlAstBuilder {
     if (!_fold || node is! HtmlElement || !node._isMarkdownOrigin) {
       return null;
     }
-    final _MarkdownBlockMark? mark = _markdownBlockMarks[node];
+    final _MarkdownBlockMark? mark = node._blockMark;
     if (mark == null || !mark.firstFragment) {
       return null;
     }
@@ -4344,6 +4504,7 @@ final class _HtmlAstBuilder {
   }
 
   void _recordHeadingBinding(HeadingNode heading, HtmlElement elem) {
+    _stretchHeadings = true;
     (_headingElementByIdentity ??=
             Map<Object, HtmlElement>.identity())[heading.contentIdentity] =
         elem;
@@ -5134,14 +5295,24 @@ final class _HtmlAstBuilder {
     if (info.entry != null) {
       _activeWrappers.add(info.entry!);
     }
+    // An anchor the element carries is written into the blocks after they
+    // are converted, so neither they nor the blocks of an element nested in
+    // it that stand in the same output are recorded.
+    final bool anchors = info.anchorId != null && !anchorConsumed;
+    final List<MarkdownBlockNode>? outerChanged = _changedOut;
+    if (anchors) {
+      _changedOut = out;
+    }
     _convertFlowNodes(
-      node.children,
+      anchors ? node.children : node._flowChildren,
       out: out,
       idPrefix: idPrefix,
       isTopLevel: isTopLevel,
       skipLeadingInlines: alreadyConsumedLeading || mergeLeading,
       skipTrailingInlines: deferTrailingToParent || mergeTrailing,
+      owner: anchors ? null : node,
     );
+    _changedOut = outerChanged;
     if (info.entry != null) {
       _activeWrappers.removeLast();
     }
@@ -5167,6 +5338,9 @@ final class _HtmlAstBuilder {
   /// After each step that may append blocks, [onEmitted] receives the index
   /// one past the last node those blocks came from, so a caller can map each
   /// block to the range of [nodes] it stands for.
+  ///
+  /// [contained] says that a node of [owner]'s own holds the blocks as its
+  /// children ([_FlowListRun.contained]).
   void _convertFlowNodes(
     List<HtmlNode> nodes, {
     required List<MarkdownBlockNode> out,
@@ -5175,6 +5349,8 @@ final class _HtmlAstBuilder {
     bool skipLeadingInlines = false,
     bool skipTrailingInlines = false,
     void Function(int nodeEnd)? onEmitted,
+    HtmlElement? owner,
+    bool contained = false,
   }) {
     if (_stopped || nodes.isEmpty) {
       return;
@@ -5199,10 +5375,46 @@ final class _HtmlAstBuilder {
       }
     }
     final List<HtmlNode> pendingInlines = <HtmlNode>[];
+    // The children of an element open on a run's spine record what they
+    // convert to, and a copy of such an element takes what the children it
+    // shares with it converted to ([_FlowRecord], [_FlowSplice]).
+    final _FlowListRun? run =
+        owner != null &&
+            _fold &&
+            onEmitted == null &&
+            !skipLeadingInlines &&
+            !skipTrailingInlines &&
+            !identical(out, _changedOut) &&
+            !_hasActiveCodePreserveWrapper()
+        ? _beginFlowList(
+            owner,
+            startIdx,
+            endIdx,
+            isTopLevel: isTopLevel,
+            contained: contained,
+            outBase: out.length,
+          )
+        : null;
+    int first = startIdx;
+    if (run != null && run.splice != null) {
+      first = _spliceFlowPrefix(run, out, startIdx, endIdx);
+    }
+    bool spliced = false;
 
-    for (int i = startIdx; i <= endIdx; i++) {
+    for (int i = first; i <= endIdx; i++) {
       if (_stopped) {
         break;
+      }
+      if (run != null &&
+          pendingInlines.isEmpty &&
+          _foldFirstFragment == null &&
+          _pendingSpaceSlots == 0) {
+        _markFlow(run, i, out.length - run.outBase);
+        if (run.splice?.suffixFrom != null &&
+            _spliceFlowSuffix(run, out, i, endIdx)) {
+          spliced = true;
+          break;
+        }
       }
       _countHtmlConversionStep();
       final HtmlNode node = nodes[i];
@@ -5344,10 +5556,597 @@ final class _HtmlAstBuilder {
           pendingInlines.add(node);
       }
     }
-    _flushPendingInlinesTo(pendingInlines, out, idPrefix: idPrefix);
+    if (!spliced) {
+      _flushPendingInlinesTo(pendingInlines, out, idPrefix: idPrefix);
+    }
     // A first fragment ends with the flow it starts in.
     _foldFirstFragment = null;
     onEmitted?.call(endIdx + 1);
+    if (run != null) {
+      _endFlowList(run, owner!, out, spliced: spliced);
+    }
+  }
+
+  /// Starts recording the conversion of [owner]'s children, the flow list
+  /// from [startIdx] to [endIdx], when [owner] is open on a run's spine,
+  /// and takes the plan of [owner], a copy a resumed run made, to read what
+  /// the children it shares converted to; `null` when neither applies.
+  _FlowListRun? _beginFlowList(
+    HtmlElement owner,
+    int startIdx,
+    int endIdx, {
+    required bool isTopLevel,
+    required bool contained,
+    required int outBase,
+  }) {
+    HtmlElement? original = owner._standsFor;
+    (int, int)? copied;
+    if (original != null) {
+      copied = _copiedChildren(original, owner);
+      if (copied == null) {
+        // The step that copied it changed its children's places.
+        owner
+          .._standsFor = null
+          .._spine = false;
+        original = null;
+      }
+    }
+    // A copy reads the plan of the element it stands for, which the run's
+    // end lets go of ([releaseFlowSplices]).
+    final _FlowSplice? splice = owner._flowSplice ?? original?._flowSplice;
+    owner._flowSplice = null;
+    if (splice == null && !owner._spine) {
+      return null;
+    }
+    final _FlowListRun run = _FlowListRun(
+      record: owner._spine
+          ? _FlowRecord(
+              startIdx: startIdx,
+              endIdx: endIdx,
+              isTopLevel: isTopLevel,
+              wrappers: List<HtmlWrapperEntry>.of(_activeWrappers),
+              headingLevel: _activeHeadingLevel,
+              ulDepth: _ulDepth,
+              olDepth: _olDepth,
+              enclosingListOrdered: List<bool>.of(_enclosingListOrdered),
+            )
+          : null,
+      splice: splice,
+      startIdx: startIdx,
+      endIdx: endIdx,
+      isTopLevel: isTopLevel,
+      contained: contained,
+      outBase: outBase,
+      blocks: _blockCount,
+      inlines: _inlineCount,
+      items: _listItemCount,
+      nested: _nestedOutsideMemos,
+      outerUl: _stretchUl,
+      outerOl: _stretchOl,
+      outerHeadings: _stretchHeadings,
+    );
+    run.convertedFrom = outBase;
+    if (copied != null && copied.$1 < copied.$2 && splice != null) {
+      // A child the step copied is one a later conversion reads only when
+      // the step gives the same copy again, as the sanitizer does for a
+      // subtree its record covers: the blocks taken from a record stand
+      // before and after the children that are not those of the element
+      // the record was made for.
+      final HtmlElement? prefixOwner = splice.prefixFrom?._flowRecord?.owner;
+      int before = 0;
+      if (prefixOwner != null) {
+        final int limit = prefixOwner._childCount < owner._childCount
+            ? prefixOwner._childCount
+            : owner._childCount;
+        while (before < limit &&
+            identical(owner._childAt(before), prefixOwner._childAt(before))) {
+          before++;
+        }
+      }
+      run.sharedBefore = before;
+      final HtmlElement? suffixOwner = splice.suffixFrom?._flowRecord?.owner;
+      int from = owner._childCount;
+      if (suffixOwner != null && splice.suffixNew >= 0) {
+        final int by = splice.suffixOld - splice.suffixNew;
+        while (from > splice.suffixNew &&
+            from - 1 + by < suffixOwner._childCount &&
+            identical(
+              owner._childAt(from - 1),
+              suffixOwner._childAt(from - 1 + by),
+            )) {
+          from--;
+        }
+      }
+      run.sharedFrom = from;
+    }
+    _stretchUl = 0;
+    _stretchOl = 0;
+    _stretchHeadings = false;
+    return run;
+  }
+
+  /// For [copy], a copy a step after the builder made of [original] that
+  /// holds at each place a child of the same kind and tag as [original]
+  /// does there (the step left each child where it was): the range of the
+  /// children the step copied, from the first to one past the last (empty
+  /// when it copied none); `null` when a place holds another kind.
+  static (int, int)? _copiedChildren(HtmlElement original, HtmlElement copy) {
+    final int count = copy._childCount;
+    if (original._childCount != count) {
+      return null;
+    }
+    int first = count;
+    int end = 0;
+    for (int i = 0; i < count; i++) {
+      final HtmlNode a = original._childAt(i);
+      final HtmlNode b = copy._childAt(i);
+      if (identical(a, b)) {
+        continue;
+      }
+      if (a is HtmlElement) {
+        if (b is! HtmlElement || a.tagId != b.tagId) {
+          return null;
+        }
+      } else if (a.runtimeType != b.runtimeType) {
+        return null;
+      }
+      if (i < first) {
+        first = i;
+      }
+      end = i + 1;
+    }
+    return (first, end);
+  }
+
+  /// Whether [record] was converted in the context the list [run] is being
+  /// converted in, over children that start where [run]'s do.
+  bool _flowContextIs(_FlowRecord record, _FlowListRun run) {
+    if (record.startIdx != run.startIdx ||
+        record.isTopLevel != run.isTopLevel ||
+        record.headingLevel != _activeHeadingLevel ||
+        record.ulDepth != _ulDepth ||
+        record.olDepth != _olDepth ||
+        record.wrappers.length != _activeWrappers.length ||
+        record.enclosingListOrdered.length != _enclosingListOrdered.length) {
+      return false;
+    }
+    for (int i = 0; i < record.wrappers.length; i++) {
+      if (record.wrappers[i] != _activeWrappers[i]) {
+        return false;
+      }
+    }
+    for (int i = 0; i < record.enclosingListOrdered.length; i++) {
+      if (record.enclosingListOrdered[i] != _enclosingListOrdered[i]) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  /// Applies what a stretch of a recorded list reached, [ul] and [ol], to
+  /// the conversion's deepest lists, as the units of the stretch did.
+  void _reachFlow(_FlowListRun run, int ul, int ol) {
+    if (ul > _maxUlDepth) {
+      _maxUlDepth = ul;
+    }
+    if (ol > _maxOlDepth) {
+      _maxOlDepth = ol;
+    }
+    if (ul > _unitMaxUl) {
+      _unitMaxUl = ul;
+    }
+    if (ol > _unitMaxOl) {
+      _unitMaxOl = ol;
+    }
+    if (ul > run.ul) {
+      run.ul = ul;
+    }
+    if (ol > run.ol) {
+      run.ol = ol;
+    }
+  }
+
+  /// Takes, for the list [run] converts, what its children before the last
+  /// mark of the plan's [_FlowSplice.prefixFrom] record at or before the
+  /// children it shares converted to, and answers the child the conversion
+  /// goes on from.
+  int _spliceFlowPrefix(
+    _FlowListRun run,
+    List<MarkdownBlockNode> out,
+    int startIdx,
+    int endIdx,
+  ) {
+    final _FlowSplice splice = run.splice!;
+    final _FlowRecord? old = splice.prefixFrom?._flowRecord;
+    if (old == null || !_flowContextIs(old, run)) {
+      return startIdx;
+    }
+    int limit = splice.prefixLength < endIdx ? splice.prefixLength : endIdx;
+    if (run.sharedBefore < limit) {
+      limit = run.sharedBefore;
+    }
+    int k = old.markAtOrBefore(limit);
+    // A stretch whose conversion made a node an id of the conversion's
+    // own names converts again, as a conversion with no record does: the
+    // blocks taken are those before the first such stretch.
+    if (k >= 0 && old.nested(k) > 0) {
+      int lo = 0;
+      int hi = k;
+      while (lo < hi) {
+        final int mid = (lo + hi) >> 1;
+        if (old.nested(mid) > 0) {
+          hi = mid;
+        } else {
+          lo = mid + 1;
+        }
+      }
+      k = lo - 1;
+    }
+    if (k < 0) {
+      return startIdx;
+    }
+    final int at = old.index(k);
+    final int admitted = old.admitted(k);
+    if (at <= startIdx ||
+        admitted < _admittedSlots ||
+        admitted > _openSlots.length) {
+      return startIdx;
+    }
+    final (int ul, int ol, bool headings) = old.reached(0, k + 1);
+    final int blocks = old.blocks(k);
+    final int inlines = old.inlines(k);
+    final int items = old.items(k);
+    if (headings ||
+        _blockCount + blocks > budgets.maxHtmlBlocks ||
+        _inlineCount + inlines > budgets.maxHtmlInlines ||
+        _listItemCount + items > budgets.maxHtmlListItems) {
+      return startIdx;
+    }
+    assert(() {
+      _flowSplicedParts.current?.count++;
+      return true;
+    }());
+    final int pos = old.pos(k);
+    // The blocks go in at once, the output grown once to hold them.
+    out.addAll(old.out.sublist(old.outBase, old.outBase + pos));
+    if (!run.contained) {
+      _noteFlowParts(old, 0, pos);
+    }
+    // The blocks before the mark took the slots the containers open around
+    // them held there.
+    _admittedSlots = admitted;
+    _blockCount += blocks;
+    _inlineCount += inlines;
+    _listItemCount += items;
+    _reachFlow(run, ul, ol);
+    final _FlowRecord? record = run.record;
+    if (record != null) {
+      record._addMarksOf(old, 0, k + 1);
+      if (old.lastFixed < pos) {
+        record.lastFixed = old.lastFixed;
+      } else {
+        // A block before the mark that holds child blocks: the last one
+        // before it.
+        for (int p = pos - 1; p >= 0; p--) {
+          if (_holdsChildBlocks(old.out[old.outBase + p])) {
+            record.lastFixed = p;
+            break;
+          }
+        }
+      }
+    }
+    run
+      ..convertedFrom = out.length
+      ..prefixFrom = old
+      ..prefixParts = pos;
+    return at;
+  }
+
+  /// Marks child [at] of the list [run] converts, where its state is its
+  /// context alone, with [outLength] blocks converted.
+  void _markFlow(_FlowListRun run, int at, int outLength) {
+    final _FlowRecord? record = run.record;
+    if (record == null ||
+        (record.marks > 0 && record.index(record.marks - 1) == at)) {
+      return;
+    }
+    record._addMark(
+      at,
+      outLength,
+      _blockCount - run.blocks,
+      _inlineCount - run.inlines,
+      _listItemCount - run.items,
+      _nestedOutsideMemos - run.nested,
+      _admittedSlots,
+      _stretchUl,
+      _stretchOl,
+      _stretchHeadings,
+    );
+    if (_stretchUl > run.ul) {
+      run.ul = _stretchUl;
+    }
+    if (_stretchOl > run.ol) {
+      run.ol = _stretchOl;
+    }
+    run.headings = run.headings || _stretchHeadings;
+    _stretchUl = 0;
+    _stretchOl = 0;
+    _stretchHeadings = false;
+  }
+
+  /// At child [at] of the list [run] converts, a mark from the plan's
+  /// [_FlowSplice.suffixNew] on: takes what the children of the plan's
+  /// [_FlowSplice.suffixFrom] from the same child on converted to, moved,
+  /// when its record marks that child in the same context and state and
+  /// nothing after it made a heading, a move can shift each block whole,
+  /// and the budgets have room; answers whether it did.
+  bool _spliceFlowSuffix(
+    _FlowListRun run,
+    List<MarkdownBlockNode> out,
+    int at,
+    int endIdx,
+  ) {
+    final _FlowSplice splice = run.splice!;
+    if (at < splice.suffixNew || at < run.sharedFrom) {
+      return false;
+    }
+    final _FlowRecord? old = splice.suffixFrom!._flowRecord;
+    final int was = at - splice.suffixNew + splice.suffixOld;
+    if (old == null ||
+        old.endIdx - was != endIdx - at ||
+        old.endAdmitted > _openSlots.length ||
+        !(run.suffixContext ??= _flowContextIs(old, run))) {
+      return false;
+    }
+    final int k = old.markAtOrBefore(was);
+    if (k < 0 || old.index(k) != was || old.admitted(k) != _admittedSlots) {
+      return false;
+    }
+    final int marks = old.marks;
+    final (int ul, int ol, bool headings) = old.reached(k + 1, marks + 1);
+    final int d = splice.offsetDelta;
+    final int ld = splice.lineDelta;
+    final int oldPos = old.pos(k);
+    final int oldBlocks = old.blocks(k);
+    final int oldInlines = old.inlines(k);
+    final int oldItems = old.items(k);
+    final int oldNested = old.nested(k);
+    final int blocks = old.endBlocks - oldBlocks;
+    final int inlines = old.endInlines - oldInlines;
+    final int items = old.endItems - oldItems;
+    if (headings ||
+        old.endNested != oldNested ||
+        ((d != 0 || ld != 0) && old.lastFixed >= oldPos) ||
+        _blockCount + blocks > budgets.maxHtmlBlocks ||
+        _inlineCount + inlines > budgets.maxHtmlInlines ||
+        _listItemCount + items > budgets.maxHtmlListItems) {
+      return false;
+    }
+    assert(() {
+      _flowSplicedParts.current?.count++;
+      return true;
+    }());
+    final int end = out.length;
+    final int base = end - run.outBase;
+    final List<MarkdownBlockNode> from = old.out;
+    // The blocks from [keptFrom] on each hold what rebinding the block
+    // they move gives ([rebindMatchedBlockKeepsNext]).
+    int keptFrom = end;
+    for (int p = old.outBase + oldPos; p < old.outBase + old.endPos; p++) {
+      final MarkdownBlockNode was = from[p];
+      final MarkdownBlockNode part = _shiftedFlowPart(was, d, ld);
+      out.add(part);
+      if (!identical(part, was) && !_movedKeepsBinding(was, part)) {
+        keptFrom = out.length;
+      }
+    }
+    run.keptTailFrom = keptFrom - run.outBase;
+    if (!run.contained) {
+      _noteFlowParts(old, oldPos, old.endPos, into: out, at: end);
+    }
+    run
+      ..convertedTo = end
+      ..suffixFrom = old
+      ..suffixPos = base
+      ..suffixFromPos = oldPos;
+    final _FlowRecord? record = run.record;
+    if (record != null) {
+      _scanFlowFixed(run, out, end);
+      final int byPos = base - oldPos;
+      record._addMarksOf(
+        old,
+        k + 1,
+        marks - k - 1,
+        byIndex: at - was,
+        byPos: byPos,
+        byBlocks: _blockCount - run.blocks - oldBlocks,
+        byInlines: _inlineCount - run.inlines - oldInlines,
+        byItems: _listItemCount - run.items - oldItems,
+        byNested: _nestedOutsideMemos - run.nested - oldNested,
+      );
+      record
+        ..finalUl = old.finalUl
+        ..finalOl = old.finalOl
+        ..finalHeadings = old.finalHeadings;
+      if (old.lastFixed >= oldPos) {
+        record.lastFixed = old.lastFixed + byPos;
+      }
+    }
+    _blockCount += blocks;
+    _inlineCount += inlines;
+    _listItemCount += items;
+    _admittedSlots = old.endAdmitted;
+    _reachFlow(run, ul, ol);
+    return true;
+  }
+
+  /// Whether [part], [was] moved to another span, holds what rebinding
+  /// [was] onto it gives: a leaf whose move kept its id and content
+  /// identity, with no run's tree on either.
+  static bool _movedKeepsBinding(
+    MarkdownBlockNode was,
+    MarkdownBlockNode part,
+  ) {
+    final bool keeps =
+        (part is ParagraphNode ||
+            part is HeadingNode ||
+            part is CodeBlockNode ||
+            part is MathBlockNode ||
+            part is ThematicBreakNode) &&
+        !hasHtmlRunAttachment(was) &&
+        !hasHtmlRunAttachment(part) &&
+        part.span != was.span;
+    assert(
+      keeps == rebindMatchedBlockKeepsNext(was, part),
+      'a moved leaf keeps its id and content identity',
+    );
+    return keeps;
+  }
+
+  /// Records in [run]'s record the last block of [out] from the one the
+  /// conversion made first up to [end] that holds child blocks.
+  void _scanFlowFixed(_FlowListRun run, List<MarkdownBlockNode> out, int end) {
+    final _FlowRecord record = run.record!;
+    for (int p = end - 1; p >= run.convertedFrom; p--) {
+      if (_holdsChildBlocks(out[p])) {
+        record.lastFixed = p - run.outBase;
+        return;
+      }
+    }
+  }
+
+  /// Notes the blocks of [record]'s list from [from] to [to] (places in
+  /// the list's own output), which a conversion took from the record at
+  /// place [at] of its output [into] (moved there; the record's own blocks
+  /// with no [into]), as the units and Markdown-layer nodes they
+  /// were in the conversion that recorded them ([_FlowRecord.flags]), for
+  /// the lists that read them: a fold list, the memo of a unit and the
+  /// record of the list around it, all of which read the output the blocks
+  /// stand in. A list whose blocks a node of its own holds has no such
+  /// reader ([_FlowListRun.contained]).
+  void _noteFlowParts(
+    _FlowRecord record,
+    int from,
+    int to, {
+    List<MarkdownBlockNode>? into,
+    int at = 0,
+  }) {
+    assert(() {
+      _flowNotedParts.current?.count += to - from;
+      return true;
+    }());
+    final List<int> flags = record.flags;
+    final List<MarkdownBlockNode> out = record.out;
+    for (int p = from; p < to; p++) {
+      final int flag = flags[p];
+      if (flag == 0) {
+        continue;
+      }
+      final MarkdownBlockNode part = into == null
+          ? out[record.outBase + p]
+          : into[at + p - from];
+      if (flag & 1 != 0) {
+        (_foldUnits ??= Set<MarkdownBlockNode>.identity()).add(part);
+      }
+      if (flag & 2 != 0) {
+        (_foldOriginals ??= Set<MarkdownBlockNode>.identity()).add(part);
+      }
+    }
+  }
+
+  static bool _holdsChildBlocks(MarkdownBlockNode block) {
+    if (!holdsChildBlockLists(block)) {
+      return false;
+    }
+    for (final List<MarkdownBlockNode> list in childBlockListsOf(block)) {
+      if (list.isNotEmpty) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Ends the list [run] converted into [out], [spliced] when its last
+  /// children's blocks came from a record: records [owner]'s record when
+  /// no budget refused a node, and gives what the list reached to the
+  /// list around it.
+  void _endFlowList(
+    _FlowListRun run,
+    HtmlElement owner,
+    List<MarkdownBlockNode> out, {
+    required bool spliced,
+  }) {
+    final _FlowRecord? record = run.record;
+    if (!spliced) {
+      if (_stretchUl > run.ul) {
+        run.ul = _stretchUl;
+      }
+      if (_stretchOl > run.ol) {
+        run.ol = _stretchOl;
+      }
+      run.headings = run.headings || _stretchHeadings;
+    }
+    if (record != null) {
+      if (_stopped) {
+        owner._flowRecord = null;
+      } else {
+        if (!spliced) {
+          record
+            ..finalUl = _stretchUl
+            ..finalOl = _stretchOl
+            ..finalHeadings = _stretchHeadings;
+          _scanFlowFixed(run, out, out.length);
+        }
+        if (record.finalUl > 0 || record.finalOl > 0 || record.finalHeadings) {
+          record.reaches = true;
+        }
+        record
+          ..flags = _flowFlags(run, out)
+          ..owner = owner
+          ..out = out
+          ..outBase = run.outBase
+          ..endPos = out.length - run.outBase
+          ..endBlocks = _blockCount - run.blocks
+          ..endInlines = _inlineCount - run.inlines
+          ..endItems = _listItemCount - run.items
+          ..endNested = _nestedOutsideMemos - run.nested
+          ..endAdmitted = _admittedSlots;
+        owner._flowRecord = record;
+        owner._standsFor?._flowRecord = record;
+      }
+    }
+    _stretchUl = run.ul > run.outerUl ? run.ul : run.outerUl;
+    _stretchOl = run.ol > run.outerOl ? run.ol : run.outerOl;
+    _stretchHeadings = run.headings || run.outerHeadings;
+    _endedFlowRun = run;
+  }
+
+  /// Whether each block of the output [out] of the list [run] converted is
+  /// a unit (bit 0) or a node of the Markdown layer (bit 1): read from the
+  /// records the list took blocks from, and from the sets for those it
+  /// converted. A fold list's mapping reads the blocks of its own list and
+  /// those of the lists of elements nested in it alike.
+  List<int> _flowFlags(_FlowListRun run, List<MarkdownBlockNode> out) {
+    final int count = out.length - run.outBase;
+    final List<int> flags = List<int>.filled(count, 0);
+    final _FlowRecord? prefix = run.prefixFrom;
+    if (prefix != null) {
+      flags.setRange(0, run.prefixParts, prefix.flags);
+    }
+    final int convertedEnd = run.convertedTo < 0 ? out.length : run.convertedTo;
+    final Set<MarkdownBlockNode>? units = _foldUnits;
+    final Set<MarkdownBlockNode>? originals = _foldOriginals;
+    for (int p = run.convertedFrom; p < convertedEnd; p++) {
+      final MarkdownBlockNode part = out[p];
+      flags[p - run.outBase] =
+          ((units?.contains(part) ?? false) ? 1 : 0) |
+          ((originals?.contains(part) ?? false) ? 2 : 0);
+    }
+    final _FlowRecord? suffix = run.suffixFrom;
+    if (suffix != null) {
+      flags.setRange(run.suffixPos, count, suffix.flags, run.suffixFromPos);
+    }
+    return flags;
   }
 
   void _collectTopLevelBlocks(
@@ -5409,9 +6208,12 @@ final class _HtmlAstBuilder {
     );
   }
 
+  /// Converts [nodes] into a child list of its own. With an [owner], a node
+  /// the caller makes for it holds the list as its children.
   List<MarkdownBlockNode> _convertBlockChildren(
     List<HtmlNode> nodes, {
     required String idPrefix,
+    HtmlElement? owner,
   }) {
     if (_stopped) {
       return emptyFrozenBlockList;
@@ -5424,8 +6226,54 @@ final class _HtmlAstBuilder {
       return _freezeBlocks(<MarkdownBlockNode>[wholeMath]);
     }
     final List<MarkdownBlockNode> out = <MarkdownBlockNode>[];
-    _convertFlowNodes(nodes, out: out, idPrefix: idPrefix, isTopLevel: false);
-    return _freezeBlocks(out);
+    _endedFlowRun = null;
+    _convertFlowNodes(
+      nodes,
+      out: out,
+      idPrefix: idPrefix,
+      isTopLevel: false,
+      owner: owner,
+      contained: owner != null,
+    );
+    final List<MarkdownBlockNode> frozen = _freezeBlocks(out);
+    final _FlowListRun? run = _endedFlowRun;
+    final _FlowRecord? record = run?.record;
+    if (run != null &&
+        record != null &&
+        run.outBase == 0 &&
+        identical(record.out, out)) {
+      _noteChildEnds(run, record, frozen);
+    }
+    return frozen;
+  }
+
+  /// Records [frozen], the child list [run] converted into the output its
+  /// [record] holds, as the list the record's blocks stand in, and, when
+  /// the list took children from the records of the lists of the previous
+  /// fold, what it shares with each ([_childEnds]): the blocks taken before
+  /// the edit are that list's own, and the blocks moved after it hold what
+  /// a rebind of that list's gives.
+  void _noteChildEnds(
+    _FlowListRun run,
+    _FlowRecord record,
+    List<MarkdownBlockNode> frozen,
+  ) {
+    record.view = frozen;
+    final List<MarkdownBlockNode>? headOf = run.prefixFrom?.view;
+    final List<MarkdownBlockNode>? tailOf = run.suffixFrom?.view;
+    final int head = headOf == null ? 0 : run.prefixParts;
+    final int tail = tailOf == null || run.keptTailFrom < 0
+        ? 0
+        : frozen.length - run.keptTailFrom;
+    if (head > 0 || tail > 0) {
+      (_childEnds ??=
+          Map<List<MarkdownBlockNode>, KnownChildEnds>.identity())[frozen] = (
+        headOf: headOf,
+        head: head,
+        tailOf: tailOf,
+        tail: tail,
+      );
+    }
   }
 
   // Mapping a run of the document stream at its home: the converter's
@@ -5453,6 +6301,7 @@ final class _HtmlAstBuilder {
     List<HtmlNode> nodes, {
     required String idPrefix,
     bool root = false,
+    HtmlElement? owner,
   }) {
     final List<MarkdownBlockNode> converted = <MarkdownBlockNode>[];
     _convertFlowNodes(
@@ -5460,6 +6309,7 @@ final class _HtmlAstBuilder {
       out: converted,
       idPrefix: idPrefix,
       isTopLevel: true,
+      owner: owner,
     );
     final Set<MarkdownBlockNode> units = _foldUnits ??=
         Set<MarkdownBlockNode>.identity();
@@ -5600,7 +6450,7 @@ final class _HtmlAstBuilder {
     if (_stopped) {
       return;
     }
-    final _MarkdownBlockMark mark = _markdownBlockMarks[elem]!;
+    final _MarkdownBlockMark mark = elem._blockMark!;
     final MarkdownBlockNode block = mark.block;
     // A list reads the blocks before it, and a container the run was
     // seeded with the children it kept, so neither converts through a memo.
@@ -5615,6 +6465,7 @@ final class _HtmlAstBuilder {
     if (!memoable) {
       assert(() {
         _foldUnitConversions.current?.count++;
+        _foldUnitReads.current?.count++;
         return true;
       }());
     }
@@ -5977,7 +6828,7 @@ final class _HtmlAstBuilder {
         if (node is! HtmlElement || !node._isMarkdownOrigin) {
           continue;
         }
-        final _MarkdownBlockMark? childMark = _markdownBlockMarks[node];
+        final _MarkdownBlockMark? childMark = node._blockMark;
         if (childMark == null) {
           continue;
         }
@@ -6243,7 +7094,7 @@ final class _HtmlAstBuilder {
       }
       final HtmlElement li = pending.elem;
       final _MarkdownBlockMark? itemMark = li._isMarkdownOrigin
-          ? _markdownBlockMarks[li]
+          ? li._blockMark
           : null;
       final MarkdownBlockNode? markdownItem = itemMark?.block;
       if (itemMark != null && markdownItem is ListItemNode) {
@@ -6382,19 +7233,51 @@ final class _HtmlAstBuilder {
     _activeHeadingLevel = saved;
     for (int i = 0; i < rest.length; i++) {
       final MarkdownBlockNode member = rest[i];
-      if (i == rest.length - 1) {
-        final HtmlInheritedContext? prev = htmlInheritedContextOf(member);
-        attachHtmlInheritedContext(
-          member,
-          HtmlInheritedContext(
-            wrappers: prev?.wrappers ?? const <HtmlWrapperEntry>[],
-            headingLevel: block.level,
-            endsHeadingGroup: true,
-          ),
-        );
-      }
-      out.add(member);
+      out.add(
+        i == rest.length - 1
+            ? _endingHeadingGroup(
+                member,
+                level: block.level,
+                wrappers: const <HtmlWrapperEntry>[],
+              )
+            : member,
+      );
     }
+  }
+
+  /// [block], the last block of a heading element of [level] that holds
+  /// blocks, as the heading's group holds it: a copy that records it ends
+  /// the group, under the wrappers [block] stands in, or [wrappers] when it
+  /// records none.
+  ///
+  /// The mark holds for the heading's content as it stands, and a unit's
+  /// memo ([_FoldUnitMemo]) or a list's record ([_FlowRecord]) gives [block]
+  /// itself to a conversion in which other content follows it, so [block]
+  /// stays as it was.
+  MarkdownBlockNode _endingHeadingGroup(
+    MarkdownBlockNode block, {
+    required int level,
+    required List<HtmlWrapperEntry> wrappers,
+  }) {
+    final MarkdownBlockNode copy = carryRunAttachment(
+      block,
+      _freshFoldCopy(block, wrap: false),
+    );
+    if (block is HeadingNode) {
+      _carryHeadingMetadata(block, copy as HeadingNode);
+    }
+    if (_foldUnits?.contains(block) ?? false) {
+      _foldUnits!.add(copy);
+    }
+    attachHtmlInheritedContext(
+      copy,
+      HtmlInheritedContext(
+        wrappers: htmlInheritedContextOf(block)?.wrappers ?? wrappers,
+        headingLevel: level,
+        endsHeadingGroup: true,
+      ),
+    );
+    return copy;
   }
 
   ParagraphNode? _createAnchorFallbackParagraph(
@@ -6826,6 +7709,7 @@ final class _HtmlAstBuilder {
           : null;
       _hasHeadings = true;
       _unitHasHeadings = true;
+      _stretchHeadings = true;
       onHeadingCreated?.call();
     } else {
       usesCustomSlugText = false;
@@ -7170,27 +8054,19 @@ final class _HtmlAstBuilder {
           if (restBlocks.isNotEmpty) {
             for (int i = 0; i < restBlocks.length; i++) {
               final MarkdownBlockNode block = restBlocks[i];
-              final bool isLast = i == restBlocks.length - 1;
-              if (isLast) {
-                final HtmlInheritedContext? prevCtx = htmlInheritedContextOf(
-                  block,
-                );
-                attachHtmlInheritedContext(
-                  block,
-                  HtmlInheritedContext(
-                    wrappers:
-                        prevCtx?.wrappers ??
-                        (_activeWrappers.isEmpty
+              groupBlocks.add(
+                i == restBlocks.length - 1
+                    ? _endingHeadingGroup(
+                        block,
+                        level: level,
+                        wrappers: _activeWrappers.isEmpty
                             ? const <HtmlWrapperEntry>[]
                             : freezeFreshList<HtmlWrapperEntry>(
                                 List<HtmlWrapperEntry>.of(_activeWrappers),
-                              )),
-                    headingLevel: level,
-                    endsHeadingGroup: true,
-                  ),
-                );
-              }
-              groupBlocks.add(block);
+                              ),
+                      )
+                    : block,
+              );
             }
           }
         }
@@ -7411,8 +8287,9 @@ final class _HtmlAstBuilder {
       final String? anchorId = _extractCleanId(elem);
       final int div = _openContainer(0);
       final List<MarkdownBlockNode> children = _convertBlockChildren(
-        elem.children,
+        elem._flowChildren,
         idPrefix: idPrefix,
+        owner: elem,
       );
       if (!_keepBlockContainer(
         _closeContainer(div),
@@ -7670,12 +8547,18 @@ final class _HtmlAstBuilder {
       if (_olDepth > _unitMaxOl) {
         _unitMaxOl = _olDepth;
       }
+      if (_olDepth > _stretchOl) {
+        _stretchOl = _olDepth;
+      }
     } else {
       if (++_ulDepth > _maxUlDepth) {
         _maxUlDepth = _ulDepth;
       }
       if (_ulDepth > _unitMaxUl) {
         _unitMaxUl = _ulDepth;
+      }
+      if (_ulDepth > _stretchUl) {
+        _stretchUl = _ulDepth;
       }
     }
     _enclosingListOrdered.add(ordered);
@@ -7928,12 +8811,18 @@ final class _HtmlAstBuilder {
       if (_olDepth > _unitMaxOl) {
         _unitMaxOl = _olDepth;
       }
+      if (_olDepth > _stretchOl) {
+        _stretchOl = _olDepth;
+      }
     } else {
       if (++_ulDepth > _maxUlDepth) {
         _maxUlDepth = _ulDepth;
       }
       if (_ulDepth > _unitMaxUl) {
         _unitMaxUl = _ulDepth;
+      }
+      if (_ulDepth > _stretchUl) {
+        _stretchUl = _ulDepth;
       }
     }
     _enclosingListOrdered.add(ordered);
@@ -12793,10 +13682,214 @@ final class HtmlElement extends HtmlNode {
   final bool _isMdAtom;
 
   /// The element's children in document order.
-  final List<HtmlNode> children = <HtmlNode>[];
+  List<HtmlNode> get children {
+    if (_pendingChildren) {
+      if (_movedFrom != null) {
+        _takeMovedChildren();
+      } else {
+        _takeTail();
+      }
+    }
+    return _children;
+  }
+
+  /// Whether children no reader has asked for yet are pending, from
+  /// [_movedFrom] or [_tailFrom].
+  bool _pendingChildren = false;
+
+  /// How many children the element holds, with no child taken.
+  int get _childCount {
+    final HtmlElement? moved = _movedFrom;
+    return moved != null ? moved._childCount : _children.length + _tailCount;
+  }
+
+  /// The child at [index], taking from the children gained after a
+  /// convergence ([_tailFrom]) that one child alone, the same node each
+  /// time it is asked for.
+  HtmlNode _childAt(int index) {
+    if (_movedFrom != null) {
+      return children[index];
+    }
+    final int own = _children.length;
+    if (index < own || _tailFrom == null) {
+      return _children[index];
+    }
+    final int at = index - own;
+    final Map<int, HtmlNode> taken = _tailTaken ??= <int, HtmlNode>{};
+    return taken[at] ??= _tailNode(at);
+  }
+
+  /// The children as a flow list reads them: [children], or, while the
+  /// children gained after a convergence are not taken, a view that takes
+  /// each one a reader asks for ([_childAt]).
+  List<HtmlNode> get _flowChildren =>
+      _tailFrom == null ? children : _TailedChildren(this);
+
+  /// The children the element holds; a resumed run's copy of an open
+  /// element takes a list of its own made at once ([HtmlTreeBuilder.resumeRun]).
+  List<HtmlNode> _children = <HtmlNode>[];
+
+  /// What the element a Markdown block's parse-form tag opened in a run
+  /// records ([_MarkdownBlockMark]), or `null` for any other element.
+  _MarkdownBlockMark? _blockMark;
+
+  /// The memo a fold conversion recorded for the element, a unit of a
+  /// run's tree ([_FoldUnitMemo]).
+  _FoldUnitMemo? _foldMemo;
+
+  /// What a sanitizer walk that writes no node made of the element's
+  /// children ([carryHtmlFilterRecord]), read and written through
+  /// [htmlFilterRecordOf] and [setHtmlFilterRecord].
+  Object? _filterRecord;
+
+  /// For an element whose flow a run's conversion records ([_ElementFlow]):
+  /// the list ancestry under which the list nesting left it as it is
+  /// ([nestResolvedHtmlLists]), or `null`.
+  ListAncestry? get _nestedAs => _flowFacts?.nestedAs;
+  set _nestedAs(ListAncestry? value) => _flowFacts?.nestedAs = value;
+
+  /// For a moved copy of a closed element ([_shiftedSubtreeCopy]) whose
+  /// children no reader has asked for yet: the element whose children the
+  /// copy's are, moved by [_movedBy] and [_movedLines]. The copy's children
+  /// are made the first time they are read, so a moved subtree nobody
+  /// descends into costs one node.
+  HtmlElement? _movedFrom;
+  int _movedBy = 0;
+  int _movedLines = 0;
+
+  /// For such a copy of an element of a tree a sanitizer walk under this
+  /// sanitizer's rules left as it is, the sanitizer: the copies of the
+  /// children are left as they are too ([_shiftedSubtreeCopy]).
+  HtmlInsertionSanitizer? _movedClean;
+
+  /// Whether the element was open at a boundary where its run's builder
+  /// took a state ([HtmlTreeBuilder.captureRunState]): a later run resumed
+  /// from that state holds a copy of it that shares its children, so the
+  /// conversion of its children records what they converted to
+  /// ([_FlowRecord]).
+  bool get _spine => _flowFacts?.spine ?? false;
+  set _spine(bool value) {
+    if (value || _flowFacts != null) {
+      (_flowFacts ??= _ElementFlow()).spine = value;
+    }
+  }
+
+  /// [_spine], [_flowRecord], [_flowSplice] and [_standsFor], which few
+  /// elements hold, kept apart so an element holds one field for them.
+  _ElementFlow? _flowFacts;
+
+  /// What the conversion of the element's children as one flow list
+  /// recorded, for a [_spine] element.
+  _FlowRecord? get _flowRecord => _flowFacts?.record;
+  set _flowRecord(_FlowRecord? value) {
+    if (value != null || _flowFacts != null) {
+      (_flowFacts ??= _ElementFlow()).record = value;
+    }
+  }
+
+  /// For a copy a resumed run made of an element open in its state: which
+  /// of its children are those of the element it copies, and of the
+  /// element whose children it took after a convergence, so its conversion
+  /// reads what those converted to ([_FlowSplice]). The conversion takes it.
+  _FlowSplice? get _flowSplice => _flowFacts?.splice;
+  set _flowSplice(_FlowSplice? value) {
+    if (value != null || _flowFacts != null) {
+      (_flowFacts ??= _ElementFlow()).splice = value;
+    }
+  }
+
+  /// For a copy a step after the builder made of an element open on a
+  /// run's spine (the list nesting, the root image wrap), with the same
+  /// number of children: that element, whose record the copy's conversion
+  /// records too, as a later run resumed from a state holding that element
+  /// reads it.
+  HtmlElement? get _standsFor => _flowFacts?.standsFor;
+  set _standsFor(HtmlElement? value) {
+    if (value != null || _flowFacts != null) {
+      (_flowFacts ??= _ElementFlow()).standsFor = value;
+    }
+  }
+
+  /// For an element a run that converged ended with
+  /// ([HtmlTreeBuilder.endRunConverged]): the element of the previous run
+  /// whose children from [_tailStart] on, [_tailCount] of them, come after
+  /// the element's own, moved by [_tailBy] and [_tailLines] (copies with
+  /// [_tailClean] as [_shiftedSubtreeCopy] makes them, or the same nodes
+  /// with no move), until a reader asks for them: a subtree the conversion
+  /// and the sanitizer take from records is never read.
+  HtmlElement? get _tailFrom => _tail?.from;
+  set _tailFrom(HtmlElement? value) => _tailFacts.from = value;
+  int get _tailStart => _tail?.start ?? 0;
+  set _tailStart(int value) => _tailFacts.start = value;
+  int get _tailCount => _tail?.count ?? 0;
+  set _tailCount(int value) => _tailFacts.count = value;
+  int get _tailBy => _tail?.by ?? 0;
+  set _tailBy(int value) => _tailFacts.by = value;
+  int get _tailLines => _tail?.lines ?? 0;
+  set _tailLines(int value) => _tailFacts.lines = value;
+  HtmlInsertionSanitizer? get _tailClean => _tail?.clean;
+  set _tailClean(HtmlInsertionSanitizer? value) => _tailFacts.clean = value;
+
+  /// The facts of [_tailFrom], kept apart so an element holds one field
+  /// for them.
+  _ChildTail? _tail;
+  _ChildTail get _tailFacts => _tail ??= _ChildTail();
+
+  /// The children of [_tailFrom] a reader asked for one at a time, by
+  /// their place after the element's own.
+  Map<int, HtmlNode>? get _tailTaken => _tail?.taken;
+  set _tailTaken(Map<int, HtmlNode>? value) => _tailFacts.taken = value;
+
+  /// How many elements, this one's [_tailFrom] among them, stand between
+  /// this one and an element that holds the children it reads.
+  int get _tailDepth => _tail?.depth ?? 0;
+  set _tailDepth(int value) => _tailFacts.depth = value;
+
+  HtmlNode _tailNode(int at) {
+    final HtmlNode child = _tailFrom!._childAt(_tailStart + at);
+    final HtmlNode moved = _tailBy == 0 && _tailLines == 0
+        ? child
+        : _shiftedSubtreeCopy(child, _tailBy, _tailLines, clean: _tailClean);
+    moved._parent = this;
+    return moved;
+  }
+
+  static const int _maxTailDepth = 8;
+
+  void _takeTail() {
+    final Map<int, HtmlNode>? taken = _tailTaken;
+    for (int at = 0; at < _tailCount; at++) {
+      _children.add(taken?[at] ?? _tailNode(at));
+    }
+    _tail = null;
+    _pendingChildren = false;
+  }
+
+  void _takeMovedChildren() {
+    final HtmlElement from = _movedFrom!;
+    _movedFrom = null;
+    _pendingChildren = false;
+    final HtmlInsertionSanitizer? clean = _movedClean;
+    _movedClean = null;
+    for (final HtmlNode child in from.children) {
+      final HtmlNode copy = _shiftedSubtreeCopy(
+        child,
+        _movedBy,
+        _movedLines,
+        clean: clean,
+      );
+      copy._parent = this;
+      _children.add(copy);
+    }
+  }
 
   /// Whether the element is on the builder's stack of open elements.
   bool _open = false;
+
+  /// While [HtmlTreeBuilder.resumeRun] copies the elements open in a state
+  /// it places, the copy it made of this element, which it reads for each
+  /// child it copies; `null` otherwise.
+  HtmlElement? _resumeCopy;
 
   /// The element's place in the order of the builder's stack of open
   /// elements, which the entries past the depth bounds share: an entry
@@ -12987,7 +14080,11 @@ final class _MarkdownBlockMark {
   /// line feed right after its start tag, as cmark-gfm writes one after
   /// every container's tag but a tight item's whose first child is a
   /// paragraph: the export writes that line feed with the container's own
-  /// tag when the container holds a run.
+  /// tag when the container holds a run. A run that starts inside a
+  /// container builds that container's element itself, and a run resumed
+  /// from a state maps at the root, so the element the export reads this
+  /// from is never a moved copy ([_shiftedSubtreeCopy]); a moved copy
+  /// carries it with the rest of the mark.
   final bool leadsWithLineFeed;
 
   /// For an alert's element under [MarkdownAlertPlacement.topLevel], the
@@ -13031,7 +14128,8 @@ final class _FoldUnitMemo {
     required this.ulDepth,
     required this.olDepth,
     required this.enclosingListOrdered,
-  });
+    required bool movable,
+  }) : _movable = movable;
 
   /// Whether the unit admitted a node against the HTML budgets: only then
   /// does its memo stand where every open container holds its slot.
@@ -13056,7 +14154,19 @@ final class _FoldUnitMemo {
   /// leaf blocks, which a move shifts whole. A part that holds blocks reads
   /// them, and the paths to the Markdown parts among them, at the offsets it
   /// was built at, so a moved copy of a unit that made one converts again.
-  bool get _movable {
+  final bool _movable;
+
+  /// Whether a memo of [parts] and [headingElements] stands for a moved
+  /// copy of its unit ([_movable]).
+  static bool _movableParts(
+    List<MarkdownBlockNode> parts,
+    List<(Object, HtmlElement)> headingElements,
+  ) {
+    // A heading element the unit bound is an element of the unit's subtree,
+    // which a moved copy holds a copy of.
+    if (headingElements.isNotEmpty) {
+      return false;
+    }
     for (final MarkdownBlockNode part in parts) {
       for (final List<MarkdownBlockNode> list in childBlockListsOf(part)) {
         if (list.isNotEmpty) {
@@ -13068,16 +14178,20 @@ final class _FoldUnitMemo {
   }
 
   /// This memo for a copy of its unit moved by [offsetDelta] and
-  /// [lineDelta], whose elements [copies] gives for the unit's.
-  _FoldUnitMemo _shifted(
-    int offsetDelta,
-    int lineDelta,
-    Map<HtmlElement, HtmlElement> copies,
-  ) => _FoldUnitMemo(
+  /// [lineDelta]. Its parts are moved as the Markdown layer moves a block,
+  /// their inline children read through the move, but for a heading: the
+  /// slug recompute rebuilds a heading from its inline children as its own
+  /// list holds them, so a moved heading holds them moved
+  /// ([foldPartWithSettledChildren]).
+  _FoldUnitMemo _shifted(int offsetDelta, int lineDelta) => _FoldUnitMemo(
     admits: admits,
     parts: List<MarkdownBlockNode>.unmodifiable(<MarkdownBlockNode>[
       for (final MarkdownBlockNode part in parts)
-        foldPartWithSettledChildren(part.shiftSpan(offsetDelta, lineDelta)),
+        part is HeadingNode
+            ? foldPartWithSettledChildren(
+                part.shiftSpan(offsetDelta, lineDelta),
+              )
+            : part.shiftSpan(offsetDelta, lineDelta),
     ]),
     units: units,
     originals: originals,
@@ -13087,15 +14201,13 @@ final class _FoldUnitMemo {
     maxOlDepth: maxOlDepth,
     hasHeadings: hasHeadings,
     hasCustomHeadingSlugs: hasCustomHeadingSlugs,
-    headingElements: <(Object, HtmlElement)>[
-      for (final (Object identity, HtmlElement element) in headingElements)
-        (identity, copies[element] ?? element),
-    ],
+    headingElements: headingElements,
     wrappers: wrappers,
     headingLevel: headingLevel,
     ulDepth: ulDepth,
     olDepth: olDepth,
     enclosingListOrdered: enclosingListOrdered,
+    movable: true,
   );
 }
 
@@ -13103,6 +14215,8 @@ final class _FoldUnitMemo {
 /// memo is recorded against ([_HtmlAstBuilder._endFoldUnit]).
 final class _FoldUnitRecording {
   _FoldUnitRecording({
+    required this.nestedIds,
+    required this.nestedInMemos,
     required this.outLength,
     required this.admittedSlots,
     required this.pendingSpaceSlots,
@@ -13121,6 +14235,10 @@ final class _FoldUnitRecording {
     required this.enclosingListOrdered,
   });
 
+  /// The nested ids made, and those made inside units whose memo was
+  /// recorded, when the unit began.
+  final int nestedIds;
+  final int nestedInMemos;
   final int outLength;
   final int admittedSlots;
   final int pendingSpaceSlots;
@@ -13137,6 +14255,651 @@ final class _FoldUnitRecording {
   final int ulDepth;
   final int olDepth;
   final List<bool> enclosingListOrdered;
+}
+
+/// The facts of an [HtmlElement] open on a run's spine
+/// ([HtmlElement._spine]).
+final class _ElementFlow {
+  bool spine = false;
+  _FlowRecord? record;
+  _FlowSplice? splice;
+  HtmlElement? standsFor;
+  ListAncestry? nestedAs;
+}
+
+/// The facts of the children an [HtmlElement] takes from another after a
+/// convergence ([HtmlElement._tailFrom]).
+final class _ChildTail {
+  HtmlElement? from;
+  int start = 0;
+  int count = 0;
+  int by = 0;
+  int lines = 0;
+  HtmlInsertionSanitizer? clean;
+  Map<int, HtmlNode>? taken;
+  int depth = 0;
+}
+
+/// The children of an element whose children gained after a convergence
+/// are not taken yet ([HtmlElement._tailFrom]), read one at a time.
+final class _TailedChildren extends ListBase<HtmlNode> {
+  _TailedChildren(this._element);
+
+  final HtmlElement _element;
+
+  @override
+  int get length => _element._childCount;
+
+  @override
+  set length(int value) => throw UnsupportedError('the children are read only');
+
+  @override
+  HtmlNode operator [](int index) => _element._childAt(index);
+
+  @override
+  void operator []=(int index, HtmlNode value) =>
+      throw UnsupportedError('the children are read only');
+}
+
+/// For [element], whose children after its own are those of an element of
+/// a previous run not taken yet ([HtmlElement._tailFrom]): its own
+/// children, that element, and the sanitizer whose walk left that
+/// element's tree as it is, when there is one; `null` for any other
+/// element.
+///
+/// When a resumed run copied [element] from another element and holds
+/// that element's first children as they are ([_FlowSplice]), that element
+/// and how many: `sharedFrom` and `shared`.
+({
+  List<HtmlNode> own,
+  HtmlElement from,
+  HtmlInsertionSanitizer? clean,
+  HtmlElement? sharedFrom,
+  int shared,
+})?
+htmlPendingTailOf(HtmlElement element) {
+  final HtmlElement? from = element._tailFrom;
+  if (from == null) {
+    return null;
+  }
+  final _FlowSplice? splice = element._flowSplice;
+  return (
+    own: element._children,
+    from: from,
+    clean: element._tailClean,
+    sharedFrom: splice?.prefixFrom,
+    shared: splice?.prefixLength ?? 0,
+  );
+}
+
+/// For [element], a copy a resumed run made of an open element whose
+/// first children it holds as they are ([_FlowSplice]): that element and
+/// how many of its children the copy shares; `null` for any other element.
+({HtmlElement from, int shared})? htmlSharedPrefixOf(HtmlElement element) {
+  final HtmlElement? from = element._flowSplice?.prefixFrom;
+  if (from == null || element._tailFrom != null) {
+    return null;
+  }
+  return (from: from, shared: element._flowSplice!.prefixLength);
+}
+
+/// How many children [element] holds, with no child taken.
+int htmlChildCountOf(HtmlElement element) => element._childCount;
+
+/// Makes [copy], a copy a step after the builder made of [element] with
+/// children at the same places, stand for [element] in the conversion of
+/// a run's tree ([HtmlElement._standsFor]).
+void copyHtmlFlowFacts(HtmlElement element, HtmlElement copy) {
+  if (!element._spine) {
+    return;
+  }
+  copy
+    .._spine = true
+    .._standsFor = element._standsFor ?? element;
+}
+
+/// What the conversion of the children of an element open on a run's
+/// spine as one flow list recorded ([_HtmlAstBuilder._convertFlowNodes]),
+/// so that the conversion of a copy of the element that shares children
+/// with it takes what those converted to in place of converting them again
+/// ([_FlowSplice]).
+///
+/// A mark stands before a child where the converter's state is the list's
+/// context alone: no inline content waits, no first fragment is pending,
+/// every open container holds its slot, no white space waits for one, and
+/// no budget refused a node. From a mark on, what the list converts to
+/// depends on the children from the mark on, the context and the budgets'
+/// room alone. Each mark holds the child's index, how many blocks the list
+/// held there, and the budget, list-item and id counters the list used
+/// from its start; each stretch before a mark, and the one after the last,
+/// holds the deepest lists it entered and whether it made a heading.
+final class _FlowRecord {
+  _FlowRecord({
+    required this.startIdx,
+    required this.endIdx,
+    required this.isTopLevel,
+    required this.wrappers,
+    required this.headingLevel,
+    required this.ulDepth,
+    required this.olDepth,
+    required this.enclosingListOrdered,
+  });
+
+  /// The children the list read: from [startIdx] to [endIdx] inclusive.
+  final int startIdx;
+  final int endIdx;
+
+  /// The context the list was converted in.
+  final bool isTopLevel;
+  final List<HtmlWrapperEntry> wrappers;
+  final int? headingLevel;
+  final int ulDepth;
+  final int olDepth;
+  final List<bool> enclosingListOrdered;
+
+  /// The marks, as stretches of the marks of this record and of the
+  /// records it took marks from ([_FlowMarks]), in child order: a list
+  /// that takes another's children before and after the children it
+  /// converted holds that list's marks there by reference.
+  final List<_FlowMarks> _parts = <_FlowMarks>[];
+
+  /// The marks of this record's own, read through a part of [_parts].
+  final List<int> _index = <int>[];
+  final List<int> _pos = <int>[];
+  final List<int> _blocks = <int>[];
+  final List<int> _inlines = <int>[];
+  final List<int> _items = <int>[];
+  final List<int> _nested = <int>[];
+  final List<int> _admitted = <int>[];
+  final List<int> _ul = <int>[];
+  final List<int> _ol = <int>[];
+  final List<bool> _headings = <bool>[];
+
+  /// How many marks the record holds.
+  int marks = 0;
+
+  /// How many records stand between this one and the marks it holds by
+  /// reference, at most.
+  int _depth = 0;
+
+  static const int _maxDepth = 8;
+
+  /// What the stretch after the last mark reached.
+  int finalUl = 0;
+  int finalOl = 0;
+  bool finalHeadings = false;
+
+  /// Whether a stretch entered a list or made a heading.
+  bool reaches = false;
+
+  /// The element whose children the marks index.
+  HtmlElement? owner;
+
+  /// What the list converted to: the blocks of [out] from [outBase] on,
+  /// [endPos] of them; and the counters at its end.
+  List<MarkdownBlockNode> out = const <MarkdownBlockNode>[];
+  int outBase = 0;
+  int endPos = 0;
+
+  /// The child list a node holds of [out]'s blocks, when the list is a
+  /// container's children whole ([_HtmlAstBuilder._noteChildEnds]).
+  List<MarkdownBlockNode>? view;
+
+  /// Whether each of the list's blocks is a unit (bit 0) or a node of the
+  /// Markdown layer (bit 1) ([_HtmlAstBuilder._flowFlags]).
+  List<int> flags = const <int>[];
+  int endBlocks = 0;
+  int endInlines = 0;
+  int endItems = 0;
+  int endNested = 0;
+  int endAdmitted = 0;
+
+  /// The greatest index of [out] whose block holds child blocks, which a
+  /// move does not shift whole ([_FoldUnitMemo._movable]); -1 for none.
+  int lastFixed = -1;
+
+  _FlowMarks _partOf(int m) {
+    final List<_FlowMarks> parts = _parts;
+    for (int i = parts.length - 1; i > 0; i--) {
+      if (parts[i].first <= m) {
+        return parts[i];
+      }
+    }
+    return parts[0];
+  }
+
+  int index(int m) {
+    final _FlowMarks part = _partOf(m);
+    final _FlowRecord? source = part.source;
+    return source == null
+        ? _index[part.from + m - part.first]
+        : source.index(part.from + m - part.first) + part.byIndex;
+  }
+
+  int pos(int m) {
+    final _FlowMarks part = _partOf(m);
+    final _FlowRecord? source = part.source;
+    return source == null
+        ? _pos[part.from + m - part.first]
+        : source.pos(part.from + m - part.first) + part.byPos;
+  }
+
+  int blocks(int m) {
+    final _FlowMarks part = _partOf(m);
+    final _FlowRecord? source = part.source;
+    return source == null
+        ? _blocks[part.from + m - part.first]
+        : source.blocks(part.from + m - part.first) + part.byBlocks;
+  }
+
+  int inlines(int m) {
+    final _FlowMarks part = _partOf(m);
+    final _FlowRecord? source = part.source;
+    return source == null
+        ? _inlines[part.from + m - part.first]
+        : source.inlines(part.from + m - part.first) + part.byInlines;
+  }
+
+  int items(int m) {
+    final _FlowMarks part = _partOf(m);
+    final _FlowRecord? source = part.source;
+    return source == null
+        ? _items[part.from + m - part.first]
+        : source.items(part.from + m - part.first) + part.byItems;
+  }
+
+  int nested(int m) {
+    final _FlowMarks part = _partOf(m);
+    final _FlowRecord? source = part.source;
+    return source == null
+        ? _nested[part.from + m - part.first]
+        : source.nested(part.from + m - part.first) + part.byNested;
+  }
+
+  int admitted(int m) {
+    final _FlowMarks part = _partOf(m);
+    final _FlowRecord? source = part.source;
+    return source == null
+        ? _admitted[part.from + m - part.first]
+        : source.admitted(part.from + m - part.first);
+  }
+
+  /// What the stretch before mark [m] reached, or the one after the last
+  /// mark for [m] equal to [marks].
+  (int, int, bool) stretch(int m) {
+    if (m == marks) {
+      return (finalUl, finalOl, finalHeadings);
+    }
+    final _FlowMarks part = _partOf(m);
+    final _FlowRecord? source = part.source;
+    if (source != null) {
+      return source.stretch(part.from + m - part.first);
+    }
+    final int at = part.from + m - part.first;
+    return (_ul[at], _ol[at], _headings[at]);
+  }
+
+  /// The last mark at or before child [at], or -1.
+  int markAtOrBefore(int at) {
+    int lo = 0;
+    int hi = marks;
+    while (lo < hi) {
+      final int mid = (lo + hi) >> 1;
+      if (index(mid) <= at) {
+        lo = mid + 1;
+      } else {
+        hi = mid;
+      }
+    }
+    return lo - 1;
+  }
+
+  void _addMark(
+    int at,
+    int outPos,
+    int blockCount,
+    int inlineCount,
+    int itemCount,
+    int nestedCount,
+    int admittedSlots,
+    int ul,
+    int ol,
+    bool headings,
+  ) {
+    final List<_FlowMarks> parts = _parts;
+    if (parts.isEmpty || parts.last.source != null) {
+      parts.add(_FlowMarks(first: marks, from: _index.length));
+    }
+    parts.last.count++;
+    _index.add(at);
+    _pos.add(outPos);
+    _blocks.add(blockCount);
+    _inlines.add(inlineCount);
+    _items.add(itemCount);
+    _nested.add(nestedCount);
+    _admitted.add(admittedSlots);
+    _ul.add(ul);
+    _ol.add(ol);
+    _headings.add(headings);
+    marks++;
+    if (ul > 0 || ol > 0 || headings) {
+      reaches = true;
+    }
+  }
+
+  /// Takes [count] marks of [source] from mark [from] on by reference, each
+  /// child index, block count and counter moved by the deltas given.
+  void _addMarksOf(
+    _FlowRecord source,
+    int from,
+    int count, {
+    int byIndex = 0,
+    int byPos = 0,
+    int byBlocks = 0,
+    int byInlines = 0,
+    int byItems = 0,
+    int byNested = 0,
+  }) {
+    if (count <= 0) {
+      return;
+    }
+    if (source._depth >= _maxDepth) {
+      source._flatten();
+    }
+    _parts.add(
+      _FlowMarks(
+        first: marks,
+        from: from,
+        source: source,
+        byIndex: byIndex,
+        byPos: byPos,
+        byBlocks: byBlocks,
+        byInlines: byInlines,
+        byItems: byItems,
+        byNested: byNested,
+      )..count = count,
+    );
+    marks += count;
+    if (source._depth + 1 > _depth) {
+      _depth = source._depth + 1;
+    }
+    if (source.reaches) {
+      reaches = true;
+    }
+  }
+
+  /// Holds every mark as its own.
+  void _flatten() {
+    final int count = marks;
+    final List<int> index = <int>[
+      for (int m = 0; m < count; m++) this.index(m),
+    ];
+    final List<int> pos = <int>[for (int m = 0; m < count; m++) this.pos(m)];
+    final List<int> blocks = <int>[
+      for (int m = 0; m < count; m++) this.blocks(m),
+    ];
+    final List<int> inlines = <int>[
+      for (int m = 0; m < count; m++) this.inlines(m),
+    ];
+    final List<int> items = <int>[
+      for (int m = 0; m < count; m++) this.items(m),
+    ];
+    final List<int> nested = <int>[
+      for (int m = 0; m < count; m++) this.nested(m),
+    ];
+    final List<int> admitted = <int>[
+      for (int m = 0; m < count; m++) this.admitted(m),
+    ];
+    final List<(int, int, bool)> stretches = <(int, int, bool)>[
+      for (int m = 0; m < count; m++) stretch(m),
+    ];
+    _parts
+      ..clear()
+      ..add(_FlowMarks(first: 0, from: 0)..count = count);
+    _index
+      ..clear()
+      ..addAll(index);
+    _pos
+      ..clear()
+      ..addAll(pos);
+    _blocks
+      ..clear()
+      ..addAll(blocks);
+    _inlines
+      ..clear()
+      ..addAll(inlines);
+    _items
+      ..clear()
+      ..addAll(items);
+    _nested
+      ..clear()
+      ..addAll(nested);
+    _admitted
+      ..clear()
+      ..addAll(admitted);
+    _ul.clear();
+    _ol.clear();
+    _headings.clear();
+    for (final (int ul, int ol, bool headings) in stretches) {
+      _ul.add(ul);
+      _ol.add(ol);
+      _headings.add(headings);
+    }
+    _depth = 0;
+  }
+
+  /// The deepest lists the stretches from [from] to [to] (exclusive)
+  /// entered, and whether one made a heading.
+  (int, int, bool) reached(int from, int to) {
+    if (!reaches) {
+      return (0, 0, false);
+    }
+    int ul = 0;
+    int ol = 0;
+    bool headings = false;
+    for (int k = from; k < to; k++) {
+      final (int u, int o, bool h) = stretch(k);
+      if (u > ul) {
+        ul = u;
+      }
+      if (o > ol) {
+        ol = o;
+      }
+      headings = headings || h;
+    }
+    return (ul, ol, headings);
+  }
+}
+
+/// A stretch of the marks of a [_FlowRecord]: [count] marks from its mark
+/// [first] on, which are the marks of [source] from [from] on moved by the
+/// deltas, or, with no [source], the record's own from [from] on.
+final class _FlowMarks {
+  _FlowMarks({
+    required this.first,
+    required this.from,
+    this.source,
+    this.byIndex = 0,
+    this.byPos = 0,
+    this.byBlocks = 0,
+    this.byInlines = 0,
+    this.byItems = 0,
+    this.byNested = 0,
+  });
+
+  final int first;
+  final int from;
+  final _FlowRecord? source;
+  final int byIndex;
+  final int byPos;
+  final int byBlocks;
+  final int byInlines;
+  final int byItems;
+  final int byNested;
+  int count = 0;
+}
+
+/// Which children of an element a resumed run copied it with are those of
+/// the element it copies ([prefixFrom]'s first [prefixLength]), and, once
+/// the run converged ([HtmlTreeBuilder.endRunConverged]), which are those
+/// [suffixFrom] gained after the boundary: its children from [suffixNew]
+/// on are [suffixFrom]'s from [suffixOld] on, moved by [offsetDelta] and
+/// [lineDelta]. The conversion of the element's children reads what those
+/// converted to from their [_FlowRecord].
+final class _FlowSplice {
+  _FlowSplice({this.prefixFrom, this.prefixLength = 0});
+
+  final HtmlElement? prefixFrom;
+  final int prefixLength;
+  HtmlElement? suffixFrom;
+  int suffixOld = 0;
+  int suffixNew = -1;
+  int offsetDelta = 0;
+  int lineDelta = 0;
+}
+
+/// The conversion of one flow list that records or reads a [_FlowRecord]:
+/// the record it makes, the plan it reads, the children it reads, the
+/// counters when it began, what the enclosing list's stretch had reached
+/// then, and what this list reached in the stretches it marked.
+final class _FlowListRun {
+  _FlowListRun({
+    required this.record,
+    required this.splice,
+    required this.startIdx,
+    required this.endIdx,
+    required this.isTopLevel,
+    required this.contained,
+    required this.outBase,
+    required this.blocks,
+    required this.inlines,
+    required this.items,
+    required this.nested,
+    required this.outerUl,
+    required this.outerOl,
+    required this.outerHeadings,
+  });
+
+  final _FlowRecord? record;
+  final _FlowSplice? splice;
+  final int startIdx;
+  final int endIdx;
+  final bool isTopLevel;
+
+  /// Whether a node of the owner's own holds the list's blocks as its
+  /// children, so that no list around it holds them: which of them are
+  /// units is read from the list's record alone.
+  final bool contained;
+
+  /// How many blocks the output held when the list began: the list's own
+  /// are those after them.
+  final int outBase;
+  final int blocks;
+  final int inlines;
+  final int items;
+  final int nested;
+  final int outerUl;
+  final int outerOl;
+  final bool outerHeadings;
+  int ul = 0;
+  int ol = 0;
+  bool headings = false;
+
+  /// For a copy a step after the builder made, the children before
+  /// [sharedBefore] and from [sharedFrom] on are those of the element it
+  /// stands for; every child for any other element.
+  int sharedBefore = 1 << 62;
+  int sharedFrom = 0;
+
+  /// The first block of the output the list converted itself, and the one
+  /// after the last, as places in the output.
+  int convertedFrom = 0;
+  int convertedTo = -1;
+
+  /// Where the list's flags came from a record: the first [prefixParts]
+  /// blocks from [prefixFrom]'s, and those from [suffixPos] on from
+  /// [suffixFrom]'s from [suffixFromPos] on.
+  _FlowRecord? prefixFrom;
+  int prefixParts = 0;
+  _FlowRecord? suffixFrom;
+  int suffixPos = 0;
+  int suffixFromPos = 0;
+
+  /// The place in the list's own output from which every block the list
+  /// took from [suffixFrom]'s holds what rebinding the block it moves
+  /// gives; -1 while the list took none.
+  int keptTailFrom = -1;
+
+  /// Whether the plan's suffix record was converted in this context, once
+  /// asked.
+  bool? suffixContext;
+}
+
+final DebugCounterSlot<DebugStepCount> _flowSplicedParts =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of times a
+/// conversion inside [action] took a stretch of a flow list's blocks from
+/// the record of the element whose children it shares ([_FlowRecord]).
+/// Counted in debug builds only.
+@visibleForTesting
+(T, int) countFlowSplices<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _flowSplicedParts.run(counter, action);
+  return (result, counter.count);
+}
+
+final DebugCounterSlot<DebugStepCount> _flowNotedParts =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of blocks a
+/// conversion inside [action] took from a record and looked up the kind of
+/// for the lists around the one it converted
+/// ([_HtmlAstBuilder._noteFlowParts]). Counted in debug builds only.
+@visibleForTesting
+(T, int) countNotedFlowParts<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _flowNotedParts.run(counter, action);
+  return (result, counter.count);
+}
+
+final DebugCounterSlot<DebugStepCount> _foldUnitReads =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of units of
+/// runs' trees (a Markdown part, or a block element at a fold list's level)
+/// the fold conversions inside [action] converted, through a memo or not.
+/// Counted in debug builds only.
+@visibleForTesting
+(T, int) countFoldUnitReads<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _foldUnitReads.run(counter, action);
+  return (result, counter.count);
+}
+
+/// Lets go of the [_FlowSplice] plans [elements] hold, which
+/// [HtmlTreeBuilder.takeFlowSplices] gave for a run's tree, once the tree
+/// was converted.
+void releaseFlowSplices(List<HtmlElement> elements) {
+  for (final HtmlElement element in elements) {
+    element._flowSplice = null;
+  }
+}
+
+/// [part], a block of a flow list's conversion, for a copy of its element
+/// moved by [offsetDelta] and [lineDelta], as [_FoldUnitMemo._shifted]
+/// moves a memo's parts.
+MarkdownBlockNode _shiftedFlowPart(
+  MarkdownBlockNode part,
+  int offsetDelta,
+  int lineDelta,
+) {
+  if (offsetDelta == 0 && lineDelta == 0) {
+    return part;
+  }
+  return part is HeadingNode
+      ? foldPartWithSettledChildren(part.shiftSpan(offsetDelta, lineDelta))
+      : part.shiftSpan(offsetDelta, lineDelta);
 }
 
 /// [block], a Markdown part a run holds, with the inline children a later
@@ -13164,12 +14927,6 @@ MarkdownBlockNode foldPartWithSettledChildren(MarkdownBlockNode block) {
   };
 }
 
-/// The memo of each unit element a fold conversion converted
-/// ([_FoldUnitMemo]).
-final Expando<_FoldUnitMemo> _foldUnitMemos = Expando<_FoldUnitMemo>(
-  'fold unit memos',
-);
-
 final DebugCounterSlot<DebugStepCount> _foldUnitConversions =
     DebugCounterSlot<DebugStepCount>();
 
@@ -13184,9 +14941,15 @@ final DebugCounterSlot<DebugStepCount> _foldUnitConversions =
   return (result, counter.count);
 }
 
-/// The mark of each element a Markdown block's tag opened in a run.
-final Expando<_MarkdownBlockMark> _markdownBlockMarks =
-    Expando<_MarkdownBlockMark>('MarkdownBlockMark');
+/// Package-internal: the record a sanitizer walk left on [element]
+/// ([setHtmlFilterRecord]), or `null`.
+Object? htmlFilterRecordOf(HtmlElement element) => element._filterRecord;
+
+/// Package-internal: records what a sanitizer walk that writes no node made
+/// of [element]'s children.
+void setHtmlFilterRecord(HtmlElement element, Object record) {
+  element._filterRecord = record;
+}
 
 /// Package-internal: the Markdown block whose parse-form tag opened
 /// [element] in a run of the document stream, and whether [element] stands
@@ -13197,7 +14960,7 @@ final Expando<_MarkdownBlockMark> _markdownBlockMarks =
   if (!element._isMarkdownOrigin) {
     return null;
   }
-  final _MarkdownBlockMark? mark = _markdownBlockMarks[element];
+  final _MarkdownBlockMark? mark = element._blockMark;
   return mark == null || mark.firstFragment
       ? null
       : (block: mark.block, carrier: mark.carrier);
@@ -13293,10 +15056,11 @@ HtmlElement copyHtmlElementWith(
         .._endTagStart = element._endTagStart
         .._seq = element._seq;
   copy.children.addAll(children);
-  final _MarkdownBlockMark? mark = _markdownBlockMarks[element];
+  final _MarkdownBlockMark? mark = element._blockMark;
   if (mark != null) {
-    _markdownBlockMarks[copy] = mark;
+    copy._blockMark = mark;
   }
+  copyHtmlFlowFacts(element, copy);
   return copy;
 }
 
@@ -13571,90 +15335,134 @@ HtmlElement htmlElementOrigin(HtmlElement element) =>
 /// a closed subtree of a previous parse's run tree at the offsets of the
 /// source a resumed run is folded from. The copy's elements record the
 /// marks and memos of the elements they copy, moved with them, so the
-/// copy converts as the subtree did ([_FoldUnitMemo]).
-HtmlNode _shiftedSubtreeCopy(HtmlNode node, int offsetDelta, int lineDelta) {
-  final Map<HtmlElement, HtmlElement> copies =
-      Map<HtmlElement, HtmlElement>.identity();
-  HtmlNode copyOf(HtmlNode node) {
-    switch (node) {
-      case HtmlText():
-        return HtmlText(
-          node.text,
-          literalStart: node.literalStart + offsetDelta,
-          literalEnd: node.literalEnd + offsetDelta,
-          startLineDelta: node.startLineDelta,
-          endLineDelta: node.endLineDelta,
-          mdOrigin: switch (node._mdOrigin) {
-            null => null,
-            final List<TextNode> list => <TextNode>[
-              for (final TextNode text in list)
-                text.shiftSpan(offsetDelta, lineDelta),
-            ],
-            final Object single => (single as TextNode).shiftSpan(
-              offsetDelta,
-              lineDelta,
-            ),
-          },
-        );
-      case _HtmlSkippedTag():
-        return _HtmlSkippedTag(
-          node.tagId,
-          node.attrs,
-          isEnd: node.isEnd,
-          literalStart: node.literalStart + offsetDelta,
-          literalEnd: node.literalEnd + offsetDelta,
-          startLineDelta: node.startLineDelta,
-          endLineDelta: node.endLineDelta,
-        );
-      case HtmlElement():
-        final HtmlElement copy = HtmlElement(
-          node.tagId,
-          node.attrs,
-          namespace: node.namespace,
-          literalStart: node.literalStart + offsetDelta,
-          literalEnd: node.literalEnd + offsetDelta,
-          startLineDelta: node.startLineDelta,
-          endLineDelta: node.endLineDelta,
-          startTagEnd: node._startTagEnd + offsetDelta,
-          isMarkdownOrigin: node._isMarkdownOrigin,
-          mdOrigin: node._mdOrigin?.shiftSpan(offsetDelta, lineDelta),
-          isMdAtom: node._isMdAtom,
-        );
+/// copy converts as the subtree did ([_FoldUnitMemo]), and the record of
+/// a sanitizer walk that left the subtree as it is, so a later walk reads
+/// the record in place of the subtree.
+///
+/// An element's copy takes the element's children when a reader first asks
+/// for them ([HtmlElement._movedFrom]): a subtree that converts through its
+/// memo and that the sanitizer leaves through its record is one node. With
+/// [clean], the sanitizer whose rules a walk of [node]'s tree left that
+/// tree as it is under, each element copy holds the record of a walk that
+/// leaves its children as they are.
+HtmlNode _shiftedSubtreeCopy(
+  HtmlNode node,
+  int offsetDelta,
+  int lineDelta, {
+  HtmlInsertionSanitizer? clean,
+}) {
+  assert(() {
+    _movedHtmlNodes.current?.count++;
+    return true;
+  }());
+  switch (node) {
+    case HtmlText():
+      return HtmlText(
+        node.text,
+        literalStart: node.literalStart + offsetDelta,
+        literalEnd: node.literalEnd + offsetDelta,
+        startLineDelta: node.startLineDelta,
+        endLineDelta: node.endLineDelta,
+        mdOrigin: switch (node._mdOrigin) {
+          null => null,
+          final List<TextNode> list => <TextNode>[
+            for (final TextNode text in list)
+              text.shiftSpan(offsetDelta, lineDelta),
+          ],
+          final Object single => (single as TextNode).shiftSpan(
+            offsetDelta,
+            lineDelta,
+          ),
+        },
+      );
+    case _HtmlSkippedTag():
+      return _HtmlSkippedTag(
+        node.tagId,
+        node.attrs,
+        isEnd: node.isEnd,
+        literalStart: node.literalStart + offsetDelta,
+        literalEnd: node.literalEnd + offsetDelta,
+        startLineDelta: node.startLineDelta,
+        endLineDelta: node.endLineDelta,
+      );
+    case HtmlElement():
+      final HtmlElement copy = HtmlElement(
+        node.tagId,
+        node.attrs,
+        namespace: node.namespace,
+        literalStart: node.literalStart + offsetDelta,
+        literalEnd: node.literalEnd + offsetDelta,
+        startLineDelta: node.startLineDelta,
+        endLineDelta: node.endLineDelta,
+        startTagEnd: node._startTagEnd + offsetDelta,
+        isMarkdownOrigin: node._isMarkdownOrigin,
+        mdOrigin: node._mdOrigin?.shiftSpan(offsetDelta, lineDelta),
+        isMdAtom: node._isMdAtom,
+      );
+      copy
+        .._endTagStart = node._endTagStart < 0
+            ? -1
+            : node._endTagStart + offsetDelta
+        .._seq = node._seq;
+      final HtmlElement? pending = node._movedFrom;
+      if (pending != null) {
+        // A copy whose children were never read moves the same children
+        // on, by both moves.
         copy
-          .._endTagStart = node._endTagStart < 0
-              ? -1
-              : node._endTagStart + offsetDelta
-          .._seq = node._seq;
-        final _MarkdownBlockMark? mark = _markdownBlockMarks[node];
-        if (mark != null) {
-          _markdownBlockMarks[copy] = _MarkdownBlockMark(
-            mark.block.shiftSpan(offsetDelta, lineDelta),
-            carrier: mark.carrier,
-            prefixCount: mark.prefixCount,
-            isSectionList: mark.isSectionList,
-            firstFragment: mark.firstFragment,
-            leadsWithLineFeed: mark.leadsWithLineFeed,
-            alertMarker: mark.alertMarker?.shifted(offsetDelta, lineDelta),
-          );
-        }
-        copies[node] = copy;
-        for (final HtmlNode child in node.children) {
-          final HtmlNode childCopy = copyOf(child);
-          childCopy._parent = copy;
-          copy.children.add(childCopy);
-        }
+          .._movedFrom = pending
+          .._pendingChildren = true
+          .._movedBy = node._movedBy + offsetDelta
+          .._movedLines = node._movedLines + lineDelta
+          .._movedClean = clean ?? node._movedClean;
+      } else if (node._children.isNotEmpty) {
+        copy
+          .._movedFrom = node
+          .._pendingChildren = true
+          .._movedBy = offsetDelta
+          .._movedLines = lineDelta
+          .._movedClean = clean;
+      }
+      final _MarkdownBlockMark? mark = node._blockMark;
+      if (mark != null) {
+        copy._blockMark = _MarkdownBlockMark(
+          mark.block.shiftSpan(offsetDelta, lineDelta),
+          carrier: mark.carrier,
+          prefixCount: mark.prefixCount,
+          isSectionList: mark.isSectionList,
+          firstFragment: mark.firstFragment,
+          leadsWithLineFeed: mark.leadsWithLineFeed,
+          alertMarker: mark.alertMarker?.shifted(offsetDelta, lineDelta),
+        );
+      }
+      final _FoldUnitMemo? memo = node._foldMemo;
+      if (memo != null && memo._movable) {
+        copy._foldMemo = memo._shifted(offsetDelta, lineDelta);
+      }
+      // A walk reads a record for an element with children only.
+      if (copy._movedFrom == null) {
         return copy;
-    }
+      }
+      if (clean != null && htmlFilterRecordOf(node) == null) {
+        setCleanHtmlFilterRecord(clean, copy);
+      } else {
+        carryHtmlFilterRecord(node, copy);
+      }
+      return copy;
   }
+}
 
-  final HtmlNode out = copyOf(node);
-  copies.forEach((HtmlElement from, HtmlElement to) {
-    final _FoldUnitMemo? memo = _foldUnitMemos[from];
-    if (memo != null && memo._movable) {
-      _foldUnitMemos[to] = memo._shifted(offsetDelta, lineDelta, copies);
-    }
-  });
-  return out;
+final DebugCounterSlot<DebugStepCount> _movedHtmlNodes =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of nodes of
+/// runs' trees copied moved ([_shiftedSubtreeCopy]) inside [action],
+/// counting each child a moved copy takes when a reader first asks for it.
+/// Counted in debug builds only.
+@visibleForTesting
+(T, int) countMovedHtmlNodes<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _movedHtmlNodes.run(counter, action);
+  return (result, counter.count);
 }
 
 /// One open element of a run's state ([HtmlRunBuilderState]): the element,
@@ -13942,6 +15750,16 @@ final class HtmlRunBuilderState {
   }
 }
 
+/// The copies a run [HtmlTreeBuilder.resumeRun] placed with no offset
+/// delta made of the elements open in its state and of their last texts
+/// ([HtmlTreeBuilder.resumedCopies]).
+final class HtmlResumedCopies {
+  HtmlResumedCopies._(this._elements, this._texts);
+
+  final Map<HtmlElement, HtmlElement> _elements;
+  final Map<HtmlText, HtmlText> _texts;
+}
+
 /// How the elements of a run's state at its convergence boundary went into
 /// the run that converged ([HtmlTreeBuilder.endRunConverged]), so that the
 /// states the previous run took after that boundary can stand for the
@@ -13950,7 +15768,6 @@ final class HtmlRunConvergence {
   HtmlRunConvergence._(
     this._into,
     this._formatting,
-    this._copies,
     this._boundary,
     this._offsetDelta,
     this._stateOffsetDelta,
@@ -13966,10 +15783,6 @@ final class HtmlRunConvergence {
   /// The previous run's active formatting entries at the boundary, each
   /// with the entry the converged run held for it.
   final Map<HtmlElement, HtmlElement> _formatting;
-
-  /// The previous run's children gained after the boundary, each with the
-  /// copy the converged run holds for it when the copy moved it.
-  final Map<HtmlNode, HtmlNode> _copies;
 
   /// The boundary in the offsets of the previous run's tree.
   final int _boundary;
@@ -14022,7 +15835,9 @@ final class HtmlRunConvergence {
       if (continued && (into.textHasOrigins || entry.textOrigins != 0)) {
         return null;
       }
-      final HtmlNode? copied = text == null || continued ? null : _copies[text];
+      final HtmlNode? copied = text == null || continued
+          ? null
+          : into.gainedAt(entry.childCount - 1);
       entries.add(
         _OpenEntryState(
           into.into,
@@ -14085,6 +15900,8 @@ final class _ConvergedEntry {
     this.fromTextEnd = 0,
     this.intoTextEnd = 0,
     this.textHasOrigins = false,
+    this.gainedFrom = 0,
+    this.movesGained = false,
   });
 
   final HtmlElement into;
@@ -14097,6 +15914,18 @@ final class _ConvergedEntry {
   final int fromTextEnd;
   final int intoTextEnd;
   final bool textHasOrigins;
+
+  /// The index of the first child the element gained after the boundary,
+  /// and whether [into] holds moved copies of those children.
+  final int gainedFrom;
+  final bool movesGained;
+
+  /// The moved copy [into] holds of the child at [index] of the element,
+  /// one it gained after the boundary; `null` when that child is not one,
+  /// or [into] holds it as it is.
+  HtmlNode? gainedAt(int index) => movesGained && index >= gainedFrom
+      ? into._childAt(index + childOffset)
+      : null;
 }
 
 /// The tree [buildHtmlTree] builds from one HTML fragment, or a tree made
@@ -14190,6 +16019,15 @@ final class HtmlTree {
   /// once texts the filter brings together are joined as "insert a
   /// character" joins them, which the sanitizer does; the third sets this.
   final bool replayCanChange;
+
+  /// Whether the builder that read the tree's fragment ([resolveHtmlTree])
+  /// stood at base once it had taken the whole fragment, before the end of
+  /// the input closed anything ([HtmlTreeBuilder.isAtRunBase]): a run of the
+  /// document stream that feeds the fragment from base at the top level is
+  /// at base after it, and the fragment maps back to its own block. `false`
+  /// for a tree no such reading marked.
+  bool get endsAtRunBase => _endsAtRunBase;
+  bool _endsAtRunBase = false;
 }
 
 /// The facts on which the tree builder's rows differ: GitHub's parser, the
@@ -14477,16 +16315,27 @@ HtmlTree resolveHtmlTree(
   ListAncestry inheritedListAncestry = ListAncestry.none,
 }) {
   final MarkdownGithubSurface surface = options.githubSurface;
-  final HtmlTree built = buildHtmlTree(
-    html,
-    profile: HtmlTokenProfile.html5,
-    gfmTagFilter: options.gfmTagFilter,
-    facts: HtmlBuilderFacts.github,
-    budgets: options.budgets,
-    surface: surface,
-    trackLines: trackLines,
-    controlFree: controlFree,
+  final HtmlTreeBuilder builder = HtmlTreeBuilder._obtain()
+    ..reset(
+      html,
+      profile: HtmlTokenProfile.html5,
+      gfmTagFilter: options.gfmTagFilter,
+      facts: HtmlBuilderFacts.github,
+      budgets: options.budgets,
+      surface: surface,
+      trackLines: trackLines,
+      controlFree: controlFree,
+    );
+  builder._takeInput();
+  final bool endsAtRunBase = builder.isAtRunBase();
+  builder._endOfFile();
+  final HtmlTree built = HtmlTree._(
+    builder.root,
+    builder.names,
+    builder._repairs,
+    builder._elementKinds,
   );
+  builder._release();
   HtmlTree tree = sanitizeHtmlTree(
     built,
     tagSet: options.htmlTagSet,
@@ -14516,6 +16365,9 @@ HtmlTree resolveHtmlTree(
   if (options.listNesting == MarkdownListNesting.github) {
     tree = nestResolvedHtmlLists(tree, inheritedListAncestry);
   }
+  // Every step of the pipeline gives a tree of this reading's own, or the
+  // one it was given.
+  tree._endsAtRunBase = endsAtRunBase;
   return tree;
 }
 
@@ -14529,6 +16381,19 @@ final DebugCounterSlot<DebugStepCount> _resolvedListNestingWalks =
 (T, int) countResolvedListNestingWalks<T>(T Function() action) {
   final DebugStepCount counter = DebugStepCount();
   final T result = _resolvedListNestingWalks.run(counter, action);
+  return (result, counter.count);
+}
+
+final DebugCounterSlot<DebugStepCount> _listNestingVisits =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of elements
+/// [nestResolvedHtmlLists] read the children of inside [action]. Counted in
+/// debug builds only.
+@visibleForTesting
+(T, int) countListNestingVisits<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _listNestingVisits.run(counter, action);
   return (result, counter.count);
 }
 
@@ -14585,7 +16450,7 @@ HtmlTree nestResolvedHtmlLists(
     // takes its new children (or, for an item split at an over-deep list,
     // its first fragment), so it still maps back to its block.
     final _MarkdownBlockMark? mark = keepMark && elem._isMarkdownOrigin
-        ? _markdownBlockMarks[elem]
+        ? elem._blockMark
         : null;
     final HtmlElement copy = HtmlElement(
       elem.tagId,
@@ -14598,8 +16463,9 @@ HtmlTree nestResolvedHtmlLists(
       isMarkdownOrigin: mark != null,
     );
     if (mark != null) {
-      _markdownBlockMarks[copy] = mark;
+      copy._blockMark = mark;
     }
+    copyHtmlFlowFacts(elem, copy);
     return copy;
   }
 
@@ -14704,7 +16570,40 @@ HtmlTree nestResolvedHtmlLists(
     }
   }
 
+  // An element whose flow a run records ([_ElementFlow]) and which the
+  // nesting left as it is under an ancestry is left so by a later walk under
+  // the same ancestry, its subtree being the same: a walk records the
+  // ancestry on the element and a later one reads it. A copy a resumed run
+  // made of such an element shares that element's first children, which
+  // the nesting left as they are when it left the element as it is.
+  late final HtmlElement Function(HtmlElement elem, ListAncestry ancestry) nest;
+  int sharedAs(HtmlElement elem, ListAncestry ancestry) {
+    final ({HtmlElement from, int shared})? prefix = htmlSharedPrefixOf(elem);
+    if (prefix == null) {
+      return 0;
+    }
+    return prefix.from._nestedAs == ancestry &&
+            prefix.shared <= elem.children.length
+        ? prefix.shared
+        : 0;
+  }
+
   transform = (HtmlElement elem, ListAncestry ancestry) {
+    if (elem._nestedAs == ancestry) {
+      return elem;
+    }
+    final HtmlElement nested = nest(elem, ancestry);
+    if (identical(nested, elem)) {
+      elem._nestedAs = ancestry;
+    }
+    return nested;
+  };
+
+  nest = (HtmlElement elem, ListAncestry ancestry) {
+    assert(() {
+      _listNestingVisits.current?.count++;
+      return true;
+    }());
     final List<HtmlNode> children = elem.children;
     if (children.isEmpty) {
       return elem;
@@ -14713,7 +16612,7 @@ HtmlTree nestResolvedHtmlLists(
       final bool ordered = elem.tagId == _HtmlTag.ol.index;
       final ListAncestry inside = ancestry.enter(ordered: ordered);
       List<HtmlNode>? newChildren;
-      for (int i = 0; i < children.length; i++) {
+      for (int i = sharedAs(elem, ancestry); i < children.length; i++) {
         final HtmlNode child = children[i];
         if (isHtmlTag(child, _HtmlTag.li)) {
           final HtmlElement li = child as HtmlElement;
@@ -14750,7 +16649,7 @@ HtmlTree nestResolvedHtmlLists(
         ? ListAncestry.none
         : ancestry;
     List<HtmlNode>? newChildren;
-    for (int i = 0; i < children.length; i++) {
+    for (int i = sharedAs(elem, ancestry); i < children.length; i++) {
       final HtmlNode child = children[i];
       if (child is HtmlElement) {
         final HtmlElement next = transform(child, childAncestry);
@@ -15113,7 +17012,7 @@ String serializeFoldRunChildren(
     dropsLeadingLineFeed:
         start == 0 &&
         !identical(home, tree.root) &&
-        (_markdownBlockMarks[home]?.leadsWithLineFeed ?? false),
+        (home._blockMark?.leadsWithLineFeed ?? false),
   );
 }
 
@@ -15442,9 +17341,7 @@ String _serializeResolvedHtmlNodes(
       bool tight = false;
       if (block is ListItemNode) {
         final HtmlElement? parent = node._parent;
-        final MarkdownBlockNode? list = parent == null
-            ? null
-            : _markdownBlockMarks[parent]?.block;
+        final MarkdownBlockNode? list = parent?._blockMark?.block;
         if (list is ListNode) {
           final int index = list.items.indexOf(block);
           tight = index >= 0 && list.isItemTight(index);
@@ -15505,7 +17402,7 @@ String _serializeResolvedHtmlNodes(
     if (marker.continues &&
         first is HtmlElement &&
         first.tagId == _HtmlTag.p.index) {
-      final _MarkdownBlockMark? firstMark = _markdownBlockMarks[first];
+      final _MarkdownBlockMark? firstMark = first._blockMark;
       if (firstMark != null && firstMark.carrier) {
         writeMarkdownBlock!(out, firstMark.block, true);
       } else {
@@ -15572,7 +17469,7 @@ String _serializeResolvedHtmlNodes(
         }
       case HtmlElement():
         if (writeMarkdownBlock != null && node._isMarkdownOrigin) {
-          final _MarkdownBlockMark? blockMark = _markdownBlockMarks[node];
+          final _MarkdownBlockMark? blockMark = node._blockMark;
           if (blockMark != null && blockMark.firstFragment) {
             return;
           }
@@ -16706,6 +18603,13 @@ final class HtmlTreeBuilder {
 
   /// Builds the fragment's tree.
   HtmlTree build() {
+    _takeInput();
+    _endOfFile();
+    return HtmlTree._(root, names, _repairs, _elementKinds);
+  }
+
+  /// Takes every token of the input, with no end of input after them.
+  void _takeInput() {
     int pos = 0;
     final List<_HtmlToken> tokens = _tokenizer.tokens;
     while (pos < html.length) {
@@ -16719,8 +18623,6 @@ final class HtmlTreeBuilder {
         _takeComment();
       }
     }
-    _endOfFile();
-    return HtmlTree._(root, names, _repairs, _elementKinds);
   }
 
   /// Takes a comment or DOCTYPE token, which the tree does not hold: like
@@ -16910,7 +18812,7 @@ final class HtmlTreeBuilder {
               startTagEnd: node._startTagEnd,
               isMarkdownOrigin: node._isMarkdownOrigin,
               mdOrigin: node._mdOrigin,
-              mdMark: node._isMarkdownOrigin ? _markdownBlockMarks[node] : null,
+              mdMark: node._isMarkdownOrigin ? node._blockMark : null,
             ),
           );
           if (node.namespace == HtmlNamespace.html &&
@@ -17797,7 +19699,7 @@ final class HtmlTreeBuilder {
     );
     final _MarkdownBlockMark? mark = tag.mdMark;
     if (mark != null) {
-      _markdownBlockMarks[element] = mark;
+      element._blockMark = mark;
     }
     _insertionSanitizer?.noteElement(element);
     return element;
@@ -20992,7 +22894,8 @@ final class HtmlTreeBuilder {
         keepsTree: true,
       )
       .._runOptions = options
-      .._openBlockEnd = 0;
+      .._openBlockEnd = 0
+      .._flowSpliced = null;
     return builder;
   }
 
@@ -21141,6 +23044,7 @@ final class HtmlTreeBuilder {
           return null;
         }
       }
+      element._spine = true;
       final List<HtmlNode> children = element.children;
       final HtmlNode? last = children.isEmpty ? null : children.last;
       HtmlText? text;
@@ -21308,42 +23212,68 @@ final class HtmlTreeBuilder {
       copy
         .._seq = element._seq
         .._open = true;
-      final _MarkdownBlockMark? mark = _markdownBlockMarks[element];
+      final _MarkdownBlockMark? mark = element._blockMark;
       if (mark != null) {
-        _markdownBlockMarks[copy] = mark;
+        copy._blockMark = mark;
       }
       _restoredOrigins[copy] = htmlElementOrigin(element);
       copies[element] = copy;
+      element._resumeCopy = copy;
       made.add(copy);
     }
-    for (int i = 0; i < entries.length; i++) {
-      final _OpenEntryState entry = entries[i];
-      final HtmlElement element = entry.element;
-      if (element is _SkippedRun) {
-        continue;
-      }
-      final HtmlElement copy = copies[element]!;
-      final List<HtmlNode> children = element.children;
-      final int count = entry.childCount;
-      for (int c = 0; c < count; c++) {
-        HtmlNode child = children[c];
-        final HtmlElement? open = child is HtmlElement ? copies[child] : null;
-        if (open != null) {
-          copy.children.add(open);
-          open._parent = copy;
+    try {
+      for (int i = 0; i < entries.length; i++) {
+        final _OpenEntryState entry = entries[i];
+        final HtmlElement element = entry.element;
+        if (element is _SkippedRun) {
           continue;
         }
-        if (c == count - 1 && entry.text != null) {
-          // The text a later feed appends to is the builder's own copy.
-          final HtmlText text = _textCopyAt(entry, d);
-          textCopies[entry.text!] = text;
-          child = text;
-        } else if (d != 0 || ld != 0) {
-          child = _shiftedSubtreeCopy(child, d, ld);
+        final HtmlElement copy = element._resumeCopy!;
+        final List<HtmlNode> children = element.children;
+        final int count = entry.childCount;
+        if (d == 0 && ld == 0) {
+          // The children before the last are the element's own; the last,
+          // an open element or the text a later feed appends to, is a copy.
+          final HtmlNode? last = count == 0 ? null : children[count - 1];
+          final bool lastCopied =
+              entry.text != null ||
+              (last is HtmlElement && last._resumeCopy != null);
+          copy._flowSplice = _FlowSplice(
+            prefixFrom: element,
+            prefixLength: lastCopied ? count - 1 : count,
+          );
+          (builder._flowSpliced ??= <HtmlElement>[]).add(copy);
         }
-        copy.children.add(child);
-        child._parent = copy;
-        child._fosteredBefore = null;
+        // The copy's children are made at once, a list of [count] of the
+        // element's, and each is then replaced in place where the copy holds
+        // another node.
+        final List<HtmlNode> into = copy._children = children.sublist(0, count);
+        for (int c = 0; c < count; c++) {
+          HtmlNode child = into[c];
+          // An open element's copy, read from the element itself.
+          final HtmlElement? open = child is HtmlElement
+              ? child._resumeCopy
+              : null;
+          if (open != null) {
+            into[c] = open;
+            open._parent = copy;
+            continue;
+          }
+          if (c == count - 1 && entry.text != null) {
+            // The text a later feed appends to is the builder's own copy.
+            final HtmlText text = _textCopyAt(entry, d);
+            textCopies[entry.text!] = text;
+            into[c] = child = text;
+          } else if (d != 0 || ld != 0) {
+            into[c] = child = _shiftedSubtreeCopy(child, d, ld);
+          }
+          child._parent = copy;
+          child._fosteredBefore = null;
+        }
+      }
+    } finally {
+      for (final _OpenEntryState entry in entries) {
+        entry.element._resumeCopy = null;
       }
     }
     final HtmlElement root = made.first;
@@ -21435,36 +23365,72 @@ final class HtmlTreeBuilder {
   ({Map<HtmlElement, HtmlElement> elements, Map<HtmlText, HtmlText> texts})?
   _resumedFrom;
 
-  /// [state], a state the run [resumeRun] resumed from took at an earlier
-  /// boundary, as the resumed run's tree holds it: each element open then
-  /// that is still open is the copy the resumed run made of it, its last
-  /// text too when it is the text the copy holds; every other node is
-  /// shared. `null` when the run was resumed moved by an offset delta,
-  /// whose copies this does not follow.
-  HtmlRunBuilderState? earlierStateAsResumed(HtmlRunBuilderState state) {
+  /// The elements of the running run that hold a [_FlowSplice] plan.
+  List<HtmlElement>? _flowSpliced;
+
+  /// The elements of the run that ended last that hold a [_FlowSplice]
+  /// plan for the conversion of its tree, which the caller lets go of once
+  /// it has converted the tree ([releaseFlowSplices]).
+  List<HtmlElement> takeFlowSplices() {
+    final List<HtmlElement> taken = _flowSpliced ?? const <HtmlElement>[];
+    _flowSpliced = null;
+    return taken;
+  }
+
+  /// The copies this run made of the elements open in the state
+  /// [resumeRun] placed it in, and of their last texts, which hold what
+  /// they read past the run's end; `null` for a run [resumeRun] did not
+  /// place with no offset delta.
+  HtmlResumedCopies? resumedCopies() {
     final ({
       Map<HtmlElement, HtmlElement> elements,
       Map<HtmlText, HtmlText> texts,
     })?
     from = _resumedFrom;
-    if (from == null || state.offsetDelta != 0 || state.lineDelta != 0) {
+    return from == null ? null : HtmlResumedCopies._(from.elements, from.texts);
+  }
+
+  /// [state], a state a run took at a boundary before the one each run of
+  /// [chain] resumed from in turn (the earliest first), as the last of them
+  /// holds it: each element open then that is still open is the copy the
+  /// runs made of it, its last text too when it is the text the copy
+  /// holds; every other node is shared. One state is made for the whole
+  /// chain. `null` when [state] was moved by an offset delta, whose copies
+  /// no run follows.
+  static HtmlRunBuilderState? stateThroughCopies(
+    List<HtmlResumedCopies> chain,
+    HtmlRunBuilderState state,
+  ) {
+    if (state.offsetDelta != 0 || state.lineDelta != 0) {
       return null;
     }
-    final Map<HtmlElement, HtmlElement> elements = from.elements;
-    final Map<HtmlText, HtmlText> texts = from.texts;
+    HtmlElement element(HtmlElement element) {
+      HtmlElement at = element;
+      for (final HtmlResumedCopies copies in chain) {
+        at = copies._elements[at] ?? at;
+      }
+      return at;
+    }
+
+    HtmlText text(HtmlText text) {
+      HtmlText at = text;
+      for (final HtmlResumedCopies copies in chain) {
+        at = copies._texts[at] ?? at;
+      }
+      return at;
+    }
+
     return state._copy(
       entries: <_OpenEntryState>[
         for (final _OpenEntryState entry in state._entries)
           _OpenEntryState(
-            elements[entry.element] ?? entry.element,
+            element(entry.element),
             attrs: entry.attrs,
             childCount: entry.childCount,
             literalEnd: entry.literalEnd,
             skippedCount: entry.skippedCount,
             skippedMarker: entry.skippedMarker,
-            text: entry.text == null
-                ? null
-                : (texts[entry.text!] ?? entry.text),
+            text: entry.text == null ? null : text(entry.text!),
             textLength: entry.textLength,
             textEnd: entry.textEnd,
             textOrigins: entry.textOrigins,
@@ -21475,12 +23441,12 @@ final class HtmlTreeBuilder {
           state._formatting[i] == null
               ? null
               : state._formattingOpen[i]
-              ? (elements[state._formatting[i]!] ?? state._formatting[i])
+              ? element(state._formatting[i]!)
               : state._formatting[i],
       ],
       containers: <HtmlElement?>[
         for (final HtmlElement? container in state._containers)
-          container == null ? null : (elements[container] ?? container),
+          container == null ? null : element(container),
       ],
       offsetDelta: 0,
       lineDelta: 0,
@@ -21554,10 +23520,14 @@ final class HtmlTreeBuilder {
     assert(old.length == _stack.length, 'converged states hold one stack');
     final int d = offsetDelta + converged.offsetDelta;
     final int ld = lineDelta + converged.lineDelta;
+    // The previous run's sanitizer walk left its tree as it is when the tree
+    // it gave keeps the builder's root: no element of it was copied.
+    final HtmlInsertionSanitizer? clean =
+        old.isNotEmpty && identical(previousTree.root, old.first.element)
+        ? sanitizer
+        : null;
     final Map<HtmlElement, _ConvergedEntry> into =
         Map<HtmlElement, _ConvergedEntry>.identity();
-    final Map<HtmlNode, HtmlNode> suffixCopies =
-        Map<HtmlNode, HtmlNode>.identity();
     for (int i = 0; i < old.length; i++) {
       final _OpenEntryState entry = old[i];
       final HtmlElement element = entry.element;
@@ -21573,7 +23543,6 @@ final class HtmlTreeBuilder {
       }
       final int ownCount = target.children.length;
       final int intoLiteralEnd = target.literalEnd;
-      final List<HtmlNode> gained = element.children;
       final HtmlText? text = entry.text;
       HtmlText? intoText;
       int textOffset = 0;
@@ -21608,17 +23577,56 @@ final class HtmlTreeBuilder {
         fromTextEnd: entry.textEnd,
         intoTextEnd: intoTextEnd,
         textHasOrigins: textHasOrigins,
+        gainedFrom: entry.childCount,
+        movesGained: d != 0 || ld != 0,
       );
-      for (int c = entry.childCount; c < gained.length; c++) {
-        final HtmlNode child = gained[c];
-        final HtmlNode moved = d == 0 && ld == 0
-            ? child
-            : _shiftedSubtreeCopy(child, d, ld);
-        if (!identical(moved, child)) {
-          suffixCopies[child] = moved;
+      _FlowSplice? splice = target._flowSplice;
+      if (splice == null) {
+        splice = target._flowSplice = _FlowSplice();
+        (_flowSpliced ??= <HtmlElement>[]).add(target);
+      }
+      splice
+        ..suffixFrom = element
+        ..suffixOld = entry.childCount
+        ..suffixNew = ownCount
+        ..offsetDelta = d
+        ..lineDelta = ld;
+      // The children gained after the boundary are taken when a reader
+      // first asks for them ([HtmlElement._tailFrom]).
+      final int gainedCount = element._childCount - entry.childCount;
+      if (gainedCount > 0) {
+        target._tailCount = gainedCount;
+        final HtmlElement? further = element._tailFrom;
+        final int own = element._children.length;
+        if (further != null && entry.childCount >= own) {
+          // They are children [element] itself has not taken: taken from
+          // where its own come from, the moves added.
+          target
+            .._tailFrom = further
+            .._pendingChildren = true
+            .._tailStart = element._tailStart + entry.childCount - own
+            .._tailBy = element._tailBy + d
+            .._tailLines = element._tailLines + ld
+            .._tailClean = clean ?? element._tailClean
+            .._tailDepth = element._tailDepth;
+        } else {
+          if (further != null &&
+              element._tailDepth >= HtmlElement._maxTailDepth) {
+            // A chain of elements each taking the children of the one
+            // before stays short: the earliest takes its own.
+            element.children;
+          }
+          target
+            .._tailFrom = element
+            .._pendingChildren = true
+            .._tailStart = entry.childCount
+            .._tailBy = d
+            .._tailLines = ld
+            .._tailClean = clean
+            .._tailDepth = element._tailFrom == null
+                ? 1
+                : element._tailDepth + 1;
         }
-        target.children.add(moved);
-        moved._parent = target;
       }
       if (element.endLineDelta > target.endLineDelta) {
         target.endLineDelta = element.endLineDelta;
@@ -21643,11 +23651,12 @@ final class HtmlTreeBuilder {
         if (element.literalEnd + d > target.literalEnd) {
           target.literalEnd = element.literalEnd + d;
         }
-      } else if (target.children.isNotEmpty &&
-          target.children.last.literalEnd > target.literalEnd) {
+      } else if (target._childCount > 0 &&
+          target._childAt(target._childCount - 1).literalEnd >
+              target.literalEnd) {
         // It ended where its content before the boundary did, which this
         // run holds as it is here.
-        target.literalEnd = target.children.last.literalEnd;
+        target.literalEnd = target._childAt(target._childCount - 1).literalEnd;
       }
     }
     final Map<HtmlElement, HtmlElement> formatting =
@@ -21681,7 +23690,6 @@ final class HtmlTreeBuilder {
       convergence: HtmlRunConvergence._(
         into,
         formatting,
-        suffixCopies,
         boundary,
         d,
         converged.offsetDelta,
@@ -21817,7 +23825,7 @@ final class HtmlTreeBuilder {
           continue;
         case HtmlElement():
           final _MarkdownBlockMark? mark = node._isMarkdownOrigin
-              ? _markdownBlockMarks[node]
+              ? node._blockMark
               : null;
           if (mark != null) {
             if (mark.firstFragment) {
@@ -22492,7 +24500,7 @@ final class HtmlTreeBuilder {
       startTagEnd: span.startOffset,
       isMarkdownOrigin: true,
     );
-    _markdownBlockMarks[element] = _MarkdownBlockMark(block, carrier: carrier);
+    element._blockMark = _MarkdownBlockMark(block, carrier: carrier);
     if (!carrier) {
       for (final HtmlNode node in nodes) {
         element.children.add(node);
@@ -22569,10 +24577,7 @@ final class HtmlTreeBuilder {
       startTagEnd: offset,
       isMarkdownOrigin: true,
     );
-    _markdownBlockMarks[marker] = _MarkdownBlockMark(
-      block,
-      firstFragment: true,
-    );
+    marker._blockMark = _MarkdownBlockMark(block, firstFragment: true);
     marker._parent = parent;
     children.insert(at, marker);
   }
@@ -22589,7 +24594,7 @@ final class HtmlTreeBuilder {
     HtmlElement element, {
     required bool baseBefore,
   }) {
-    final _MarkdownBlockMark? mark = _markdownBlockMarks[element];
+    final _MarkdownBlockMark? mark = element._blockMark;
     if (mark == null) {
       return false;
     }
@@ -23307,6 +25312,7 @@ List<MarkdownInlineNode> foldFeedInlinesOf(List<MarkdownInlineNode> nodes) =>
   List<MarkdownBlockNode> blocks,
   bool restOmitted,
   List<({HtmlElement element, List<int> path})> headingBindings,
+  Map<List<MarkdownBlockNode>, KnownChildEnds>? childEnds,
 })
 convertFoldRunTree(
   HtmlTree tree, {
@@ -23348,9 +25354,10 @@ convertFoldRunTree(
     }
   }
   List<MarkdownBlockNode> blocks = builder._convertFoldChildList(
-    home.children,
+    home._flowChildren,
     idPrefix: runId,
     root: true,
+    owner: home,
   );
   assert(builder._openSlots.isEmpty, 'every container closed');
   if (builder._stopped) {
@@ -23388,6 +25395,7 @@ convertFoldRunTree(
     blocks: frozen,
     restOmitted: builder._stopped,
     headingBindings: builder._collectHeadingBindings(frozen),
+    childEnds: builder._childEnds,
   );
 }
 
@@ -23415,7 +25423,7 @@ HtmlElement _foldHomeChild(HtmlElement parent, MarkdownBlockNode container) {
     if (node is! HtmlElement || !node._isMarkdownOrigin) {
       continue;
     }
-    final _MarkdownBlockMark? mark = _markdownBlockMarks[node];
+    final _MarkdownBlockMark? mark = node._blockMark;
     if (mark == null) {
       continue;
     }
