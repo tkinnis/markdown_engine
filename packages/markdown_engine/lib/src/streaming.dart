@@ -3238,7 +3238,7 @@ final class StreamingMarkdownController {
           collectSettledHeadingTexts(items[j], opts, texts);
         }
       } else if (block is HeadingNode) {
-        if (!headingHasExplicitId(block, opts)) {
+        if (headingTakesGeneratedSlug(block, opts)) {
           texts.add(headingSlugBaseOf(block));
         }
       } else if (block is! ParagraphNode &&
@@ -6657,7 +6657,7 @@ final class StreamingMarkdownController {
     List<String> out,
   ) {
     if (candidate is HeadingNode) {
-      if (opts.headingSlugs && !headingHasExplicitId(candidate, opts)) {
+      if (headingTakesGeneratedSlug(candidate, opts)) {
         out.add(headingSlugBaseOf(candidate));
       }
     } else if (candidate is! ParagraphNode &&

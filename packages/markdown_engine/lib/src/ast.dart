@@ -1574,8 +1574,8 @@ final class HtmlRunPartPaths {
   List<({SourceSpan span, List<int> path})>? _paths;
   bool _made = false;
 
-  /// The paths, each with its part's span, in source order; `null` when
-  /// the node holds no part.
+  /// The paths, each with its part's span in the document the node was read
+  /// from, in source order; `null` when the node holds no part.
   List<({SourceSpan span, List<int> path})>? get paths {
     if (!_made) {
       _paths = _make();
@@ -1594,27 +1594,36 @@ final class HtmlRunPartPaths {
     final List<int> path = <int>[];
     bool ordered = true;
     int lastStart = -1;
-    void walk(MarkdownBlockNode block) {
+    // A container an edit moved holds its children where they were, with the
+    // distance to add: the walk adds it on the way down.
+    void walk(MarkdownBlockNode block, int offsetDelta, int lineDelta) {
       int index = 0;
-      for (final List<MarkdownBlockNode> list in childBlockListsOf(block)) {
+      forEachChildBlockListWithDeltas(block, offsetDelta, lineDelta, (
+        List<MarkdownBlockNode> list,
+        int childOffsetDelta,
+        int childLineDelta,
+      ) {
         for (final MarkdownBlockNode child in list) {
           path.add(index++);
           if (child.span != SourceSpan.zero && _isPart(child)) {
-            final int start = child.span.startOffset;
-            if (start <= lastStart) {
+            final SourceSpan span = child.span.shift(
+              childOffsetDelta,
+              childLineDelta,
+            );
+            if (span.startOffset <= lastStart) {
               ordered = false;
             }
-            lastStart = start;
-            out.add((span: child.span, path: List<int>.unmodifiable(path)));
+            lastStart = span.startOffset;
+            out.add((span: span, path: List<int>.unmodifiable(path)));
           } else {
-            walk(child);
+            walk(child, childOffsetDelta, childLineDelta);
           }
           path.removeLast();
         }
-      }
+      });
     }
 
-    walk(_node);
+    walk(_node, 0, 0);
     if (out.isEmpty) {
       return null;
     }
@@ -1652,6 +1661,12 @@ HtmlInheritedContext? htmlInheritedContextOf(MarkdownBlockNode block) {
     return null;
   }
 }
+
+/// Package-internal: whether [heading] stands inside an enclosing heading
+/// element under `MarkdownOptions.resolveHtml`.
+@pragma('vm:prefer-inline')
+bool isNestedHeading(HeadingNode heading) =>
+    htmlInheritedContextOf(heading)?.headingLevel != null;
 
 /// Package-internal writer binding [context] to [block]'s
 /// [MarkdownBlockNode.contentIdentity].

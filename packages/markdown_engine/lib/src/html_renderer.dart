@@ -3,6 +3,7 @@ import 'dart:typed_data';
 import 'package:meta/meta.dart' show visibleForTesting;
 
 import 'ast.dart';
+import 'ast_walkers.dart' show rebuildContainerBlock;
 import 'block_direction.dart' show HtmlDirection, htmlDirectionOfCode;
 import 'budgets.dart';
 import 'entities.dart' show firstGithubControlSite;
@@ -1010,6 +1011,7 @@ final class _HtmlRenderState {
       idPrefix: _idPrefix,
       linkFilter: _linkFilter,
       injectHeadingSlugIds: _slugIds,
+      injectExplicitHeadingIds: _explicitIds,
       controlFree: _controlFree,
       inAnchor: _inAnchorElement || _openLinkWrapperCount > 0,
       writeMarkdownInline: _writeOpenBlockMarkdownInline,
@@ -1017,13 +1019,7 @@ final class _HtmlRenderState {
       writeMarkdownBlock: headings == null
           ? _writeFoldRunBlock
           : (StringBuffer out, MarkdownBlockNode block, bool bare) =>
-                _writeFoldRunBlock(
-                  out,
-                  block is HeadingNode
-                      ? _withHeldSlug(block, headings[block.span.startOffset])
-                      : block,
-                  bare,
-                ),
+                _writeFoldRunBlock(out, _withHeldSlugs(block, headings), bare),
     );
     return (
       html: html,
@@ -1031,6 +1027,19 @@ final class _HtmlRenderState {
       holdsBackrefs: runTree.tree.elementKinds & HtmlTree.footnoteBackrefs != 0,
     );
   }
+
+  /// [recorded], a block as a run's tree records it, with the slug each
+  /// heading it is or holds has in [held] ([_foldRunHeadings]).
+  static MarkdownBlockNode _withHeldSlugs(
+    MarkdownBlockNode recorded,
+    Map<int, HeadingNode> held,
+  ) => recorded is HeadingNode
+      ? _withHeldSlug(recorded, held[recorded.span.startOffset])
+      : rebuildContainerBlock(
+          recorded,
+          (MarkdownBlockNode child) => _withHeldSlugs(child, held),
+          raw: false,
+        );
 
   /// [recorded], a heading part as a run's tree records it, with the slug
   /// of [held], the heading the run holds for it: its inline content is
@@ -1538,10 +1547,9 @@ final class _HtmlRenderState {
               writeHtmlDirAttr(buffer, direction);
               buffer.write('>');
             }
-            final ({HtmlTree tree, HtmlElement cell})? cellTree = cellTrees
-                ?.cellAt(0, col);
+            final GfmTableCellTree? cellTree = cellTrees?.cellAt(0, col);
             if (cellTree != null) {
-              _writeGfmCellTree(cellTree);
+              _writeGfmCellTree(cellTree, header);
             } else {
               renderInlines(rawTableCellInlines(header));
             }
@@ -1584,10 +1592,12 @@ final class _HtmlRenderState {
                   writeHtmlDirAttr(buffer, direction);
                   buffer.write('>');
                 }
-                final ({HtmlTree tree, HtmlElement cell})? cellTree = cellTrees
-                    ?.cellAt(r + 1, col);
+                final GfmTableCellTree? cellTree = cellTrees?.cellAt(
+                  r + 1,
+                  col,
+                );
                 if (cellTree != null) {
-                  _writeGfmCellTree(cellTree);
+                  _writeGfmCellTree(cellTree, cell);
                 } else {
                   renderInlines(rawTableCellInlines(cell));
                 }
@@ -2062,15 +2072,20 @@ final class _HtmlRenderState {
     return trees is GfmTableCellTrees ? trees : null;
   }
 
-  /// Writes the content of a GFM pipe-table cell from its resolved tree.
-  void _writeGfmCellTree(({HtmlTree tree, HtmlElement cell}) cellTree) {
+  /// Writes the content of the GFM pipe-table cell [cell] from [cellTree], its
+  /// resolved tree.
+  void _writeGfmCellTree(GfmTableCellTree cellTree, TableCellNode cell) {
     buffer.write(
       serializeResolvedHtmlChildren(
         cellTree.tree,
         cellTree.cell,
         options: options,
+        blocks: rawTableCellBlocks(cell),
+        headingBindings: cellTree.headingBindings,
         idPrefix: _idPrefix,
         linkFilter: _linkFilter,
+        injectHeadingSlugIds: _slugIds,
+        injectExplicitHeadingIds: _explicitIds,
         controlFree: _controlFree,
         inAnchor: _inAnchorElement || _openLinkWrapperCount > 0,
         writeMarkdownInline: _writeOpenBlockMarkdownInline,
@@ -2111,13 +2126,13 @@ final class _HtmlRenderState {
           ..write('"');
       }
       writeHtmlDirAttr(buffer, _exportedDirection(rawTableCellDirection(cell)));
-      final ({HtmlTree tree, HtmlElement cell})? cellTree = cellTrees?.cellAt(
+      final GfmTableCellTree? cellTree = cellTrees?.cellAt(
         placed.row,
         placed.col,
       );
       if (cellTree != null) {
         buffer.write('>');
-        _writeGfmCellTree(cellTree);
+        _writeGfmCellTree(cellTree, cell);
         buffer
           ..write('</')
           ..write(cellTag)
@@ -3169,6 +3184,7 @@ final class _HtmlRenderState {
       idPrefix: _idPrefix,
       linkFilter: _linkFilter,
       injectHeadingSlugIds: _slugIds,
+      injectExplicitHeadingIds: _explicitIds,
       controlFree: _controlFree,
     );
     if (output.isEmpty) {

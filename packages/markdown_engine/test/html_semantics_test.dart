@@ -536,7 +536,10 @@ void main() {
         <String>['cell', 'after', ''],
       );
       final String cellHtml = cellAndEmptyDoc.toHtml();
-      expect(cellHtml, contains('<td><h2>Cell</h2></td>'));
+      expect(
+        cellHtml,
+        contains('<td><h2 id="user-content-cell">Cell</h2></td>'),
+      );
       expect(cellHtml, contains('<h2 id="user-content-after">After</h2>'));
       expect(cellHtml, contains('<h2>!</h2>'));
       expect(cellHtml, isNot(contains('id="user-content-"')));

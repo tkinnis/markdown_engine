@@ -1778,12 +1778,14 @@ void main() {
     /// rtl, definitions ltr and none) holds a disclosure block (summary ltr)
     /// over a paragraph or heading and an HTML table ([_twoRowScopes]); its
     /// second group's term is auto and its definitions none and rtl.
-    /// With [heading], the paragraph is a heading with no slug, so a slug
-    /// walk rebuilds the group, the disclosure block and the list.
+    /// With [heading], the paragraph is a heading with [slug], so a slug walk
+    /// that gives it another one rebuilds the group, the disclosure block and
+    /// the list.
     DefinitionListNode dlTree({
       String suffix = '',
       String text = 'a',
       bool heading = false,
+      String? slug,
     }) {
       final MarkdownBlockNode body = heading
           ? createFrozenHeadingNode(
@@ -1792,6 +1794,7 @@ void main() {
               text: text,
               children: freezeFreshList(<MarkdownInlineNode>[TextNode(text)]),
               isSetext: false,
+              slug: slug,
               span: _bodySpan,
             )
           : _para('p$suffix', text);
@@ -2057,7 +2060,7 @@ void main() {
       // rebuilt, so the walk rebuilds every level above it.
       final ResolvedHtmlFragment fragment = ResolvedHtmlFragment(
         blocks: freezeFreshList(<MarkdownBlockNode>[
-          dlTree(heading: true, text: 'Carried'),
+          dlTree(heading: true, text: 'Carried', slug: 'earlier'),
         ]),
         hasHeadings: true,
         headingBindings: const <({HtmlElement element, List<int> path})>[],

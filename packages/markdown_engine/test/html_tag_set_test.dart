@@ -823,20 +823,29 @@ void main() {
       );
     });
 
-    // Mutation: do not count caption frames as cells.
-    test('heading inside caption keeps block node while export skips id', () {
-      final MarkdownDocument doc = _engine.parse(
-        _case('caption-heading'),
-        options: _engineSet,
-      );
-      final String out = doc.toHtml();
-      expect(doc.outline.map((MarkdownOutlineItem o) => o.slug), <String>[
-        'caption-heading',
-        'after',
-      ]);
-      expect(out, contains('<caption><h2>Caption heading</h2></caption>'));
-      expect(out, contains('<h2 id="user-content-after">After</h2>'));
-    });
+    // Mutation: write no generated id on a heading inside a caption.
+    test(
+      'a heading inside a caption keeps its block node and exports its id',
+      () {
+        final MarkdownDocument doc = _engine.parse(
+          _case('caption-heading'),
+          options: _engineSet,
+        );
+        final String out = doc.toHtml();
+        expect(doc.outline.map((MarkdownOutlineItem o) => o.slug), <String>[
+          'caption-heading',
+          'after',
+        ]);
+        expect(
+          out,
+          contains(
+            '<caption><h2 id="user-content-caption-heading">Caption heading</h2>'
+            '</caption>',
+          ),
+        );
+        expect(out, contains('<h2 id="user-content-after">After</h2>'));
+      },
+    );
 
     // Mutation: keep only the first caption in `_convertTable`.
     test('every caption is kept in DOM order in both export and AST', () {

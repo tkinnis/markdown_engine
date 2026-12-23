@@ -3243,8 +3243,8 @@ void main() {
     //     instead of reading `boundHeading.slug` via `resolveHeadingAtPath` ->
     //     duplicate `# Foo` deduplication and incremental edit above the HTML
     //     block fail.
-    // (b) emit `id=` on a heading inside `<td>` -> table-cell heading gets an
-    //     `id=` attribute.
+    // (b) write no `id=` on a heading inside `<td>` -> the outline's slug for a
+    //     table-cell heading has no element to lead to.
     // (c) strip author `id` under `MarkdownHtmlHeadingIds.none` -> author id
     //     disappears.
     test(
@@ -3480,7 +3480,7 @@ void main() {
 
     test(
       'preserves heading-group slugs, author ids, headingIds: none, table-cell '
-      'suppression, custom idPrefix, and past-bound no-shift',
+      'ids, custom idPrefix, and past-bound no-shift',
       () {
         const MarkdownEngine engine = MarkdownEngine();
         const MarkdownOptions github = MarkdownOptions.github();
@@ -3538,13 +3538,15 @@ void main() {
           '<div><h2>Generated</h2></div>\n',
         );
 
-        // Heading inside a table cell emits no id attribute.
+        // A heading inside a table cell takes its id as any other does.
         final String cellHeadingHtml = engine.renderToHtml(
           '<table><tr><td><h1>In Cell</h1></td></tr></table>\n',
           options: github,
         );
-        expect(cellHeadingHtml, contains('<h1>In Cell</h1>'));
-        expect(cellHeadingHtml, isNot(contains('id=')));
+        expect(
+          cellHeadingHtml,
+          contains('<td><h1 id="user-content-in-cell">In Cell</h1></td>'),
+        );
 
         // Custom idPrefix applies to bound heading ids.
         final MarkdownDocument prefixDoc = engine.parse(
@@ -3557,13 +3559,16 @@ void main() {
         expect(prefixedHtml, contains('<h1 id="p-foo">Foo</h1>'));
         expect(prefixedHtml, contains('<div><h1 id="p-foo-1">Foo</h1></div>'));
 
-        // A suppressed table-cell heading emits no id and does not shift a
-        // later bound heading's id.
+        // A table-cell heading and the heading after the table each take their
+        // own id.
         final String cellThenTopHtml = engine.renderToHtml(
           '<table><tr><td><h2>In Cell</h2></td></tr></table><h2>Top</h2>\n',
           options: github,
         );
-        expect(cellThenTopHtml, contains('<td><h2>In Cell</h2></td>'));
+        expect(
+          cellThenTopHtml,
+          contains('<td><h2 id="user-content-in-cell">In Cell</h2></td>'),
+        );
         expect(cellThenTopHtml, contains('<h2 id="user-content-top">Top</h2>'));
 
         // At maxHtmlBlockDepth, leaf headings still bind to their own

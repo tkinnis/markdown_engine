@@ -6,8 +6,13 @@ import 'package:meta/meta.dart';
 import 'ast.dart';
 import 'ast_walkers.dart'
     show
+        blockContainsHeading,
         containsHeadingInBlocks,
+        fixedHeadingSlug,
+        headingAllowsGeneratedSlug,
         headingHasExplicitId,
+        headingTakesGeneratedSlug,
+        rebuildContainerBlock,
         recomputeResolvedHtmlBlockSlugs;
 import 'block_direction.dart';
 import 'budgets.dart';
@@ -7466,12 +7471,35 @@ final class _HtmlAstBuilder {
         wrap ? _applyActiveWrappers(nodes) : nodes;
     TableCellNode cell(TableCellNode c) =>
         wrap ? rebindFrozenTableCell(c, children: inlines(c.children)) : c;
-    return switch (block) {
+    final MarkdownBlockNode copied = switch (block) {
       ParagraphNode() => rebindFrozenParagraphNode(
         block,
         children: inlines(block.children),
       ),
       HeadingNode() => () {
+        final bool hasExplicit = headingHasExplicitId(block, options);
+        if (_activeHeadingLevel != null &&
+            !headingAllowsGeneratedSlug(
+              options,
+              hasExplicitId: hasExplicit,
+              isNested: true,
+            )) {
+          return createFrozenHeadingNode(
+            blockId: block.blockId,
+            level: block.level,
+            text: block.text,
+            outlineText: headingOutlineTextOf(block),
+            slug: fixedHeadingSlug(
+              options,
+              explicitId: block.explicitId,
+              hasExplicitId: hasExplicit,
+            ),
+            explicitId: block.explicitId,
+            children: inlines(block.children),
+            isSetext: block.isSetext,
+            span: block.span,
+          );
+        }
         final HeadingNode next = rebindFrozenHeadingNode(
           block,
           children: inlines(block.children),
@@ -7538,6 +7566,96 @@ final class _HtmlAstBuilder {
       DefinitionListNode() => _withBlockId(block, block.blockId),
       FrontmatterNode() || ListItemNode() || FootnoteDefinitionNode() => block,
     };
+    if (_activeHeadingLevel != null &&
+        copied is! HeadingNode &&
+        blockContainsHeading(copied)) {
+      return _markNestedHeadings(copied, level: _activeHeadingLevel!);
+    }
+    return copied;
+  }
+
+  /// Marks every [HeadingNode] inside a carried container [block] under an
+  /// enclosing heading of [level] so inner headings carry [level] in their
+  /// [HtmlInheritedContext] and take no generated slug.
+  MarkdownBlockNode _markNestedHeadings(
+    MarkdownBlockNode block, {
+    required int level,
+  }) {
+    final List<HtmlWrapperEntry> wrappers = _activeWrappers.isEmpty
+        ? const <HtmlWrapperEntry>[]
+        : freezeFreshList<HtmlWrapperEntry>(
+            List<HtmlWrapperEntry>.of(_activeWrappers),
+          );
+
+    late final MarkdownBlockNode Function(MarkdownBlockNode) walkBlock;
+
+    List<MarkdownBlockNode> walkList(List<MarkdownBlockNode> blocks) {
+      List<MarkdownBlockNode>? out;
+      for (int i = 0; i < blocks.length; i++) {
+        final MarkdownBlockNode b = blocks[i];
+        final MarkdownBlockNode updated = walkBlock(b);
+        if (!identical(updated, b)) {
+          out ??= List<MarkdownBlockNode>.of(blocks);
+          out[i] = updated;
+        }
+      }
+      return out == null ? blocks : _freezeBlocks(out);
+    }
+
+    walkBlock = (MarkdownBlockNode node) {
+      if (node is HeadingNode) {
+        final bool hasExplicit = headingHasExplicitId(node, options);
+        final HeadingNode created = createFrozenHeadingNode(
+          blockId: node.blockId,
+          level: node.level,
+          text: node.text,
+          outlineText: headingOutlineTextOf(node),
+          slug: fixedHeadingSlug(
+            options,
+            explicitId: node.explicitId,
+            hasExplicitId: hasExplicit,
+          ),
+          explicitId: node.explicitId,
+          children: node.children,
+          isSetext: node.isSetext,
+          span: node.span,
+        );
+        final HeadingNode carried = carryRunAttachment(node, created);
+        final HtmlInheritedContext? prev = htmlInheritedContextOf(node);
+        attachHtmlInheritedContext(
+          carried,
+          HtmlInheritedContext(
+            wrappers: prev != null && prev.wrappers.isNotEmpty
+                ? prev.wrappers
+                : wrappers,
+            headingLevel: level,
+            endsHeadingGroup: prev?.endsHeadingGroup ?? false,
+            restOmitted: prev?.restOmitted ?? false,
+          ),
+        );
+        return carried;
+      }
+      if (node is! HtmlBlockNode) {
+        return rebuildContainerBlock(node, walkBlock, raw: false);
+      }
+      final ResolvedHtmlFragment? pre = rawPreResolvedHtmlFragment(node);
+      if (pre == null || !pre.hasHeadings) {
+        return node;
+      }
+      final List<MarkdownBlockNode> next = walkList(pre.blocks);
+      return identical(next, pre.blocks)
+          ? node
+          : carryRunAttachment(
+              node,
+              rebindFrozenHtmlBlock(
+                node,
+                preResolved: withResolvedHtmlFragmentBlocks(pre, next),
+                contentIdentity: null,
+              ),
+            );
+    };
+
+    return walkBlock(block);
   }
 
   /// Whether [a] holds the instances [b] holds, in order.
@@ -8571,22 +8689,30 @@ final class _HtmlAstBuilder {
     final String? slug;
     final HeadingSlugBatch? slugBatch;
     final bool usesCustomSlugText;
+    final bool nested = _activeHeadingLevel != null;
+    final bool hasExplicit = effectiveExplicitId != null;
     String? customSlugText = wholeElementSlugText;
     if (_resolveHtml) {
-      final bool hasExplicit = effectiveExplicitId != null;
-      if (customSlugText == null &&
-          !hasExplicit &&
-          options.headingSlugs &&
+      final bool takesSlug = headingAllowsGeneratedSlug(
+        options,
+        hasExplicitId: hasExplicit,
+        isNested: nested,
+      );
+      if (takesSlug &&
+          customSlugText == null &&
           options.headingSlugStyle == MarkdownSlugStyle.github) {
         customSlugText = _headingElementText(elem, wantOutline: false).slugText;
       }
       usesCustomSlugText =
-          !hasExplicit &&
-          options.headingSlugs &&
-          customSlugText != null &&
-          customSlugText != plainText;
-      slug = hasExplicit ? effectiveExplicitId : null;
-      slugBatch = (!hasExplicit && !usesCustomSlugText && options.headingSlugs)
+          takesSlug && customSlugText != null && customSlugText != plainText;
+      slug = takesSlug
+          ? null
+          : fixedHeadingSlug(
+              options,
+              explicitId: effectiveExplicitId,
+              hasExplicitId: hasExplicit,
+            );
+      slugBatch = (takesSlug && !usesCustomSlugText)
           ? (obtainSlugBatch != null
                 ? obtainSlugBatch!()
                 : (_localSlugBatch ??= HeadingSlugBatch(
@@ -14008,213 +14134,61 @@ rebindCarriedHtmlFragmentHeadings(
   }
 
   walkBlock = (MarkdownBlockNode block) {
-    final MarkdownBlockNode updated = switch (block) {
-      HeadingNode() => () {
-        onHeadingCreated();
-        final bool hasExplicit = headingHasExplicitId(block, options);
-        if (hasExplicit) {
+    if (block is! HeadingNode) {
+      return switch (block) {
+        HtmlBlockNode() ||
+        FootnoteDefinitionNode() ||
+        FootnoteSectionNode() => block,
+        _ => rebuildContainerBlock(block, walkBlock, raw: false),
+      };
+    }
+    final HeadingNode updated = () {
+      onHeadingCreated();
+      final bool hasExplicit = headingHasExplicitId(block, options);
+      if (hasExplicit) {
+        return block;
+      }
+      if (!headingTakesGeneratedSlug(block, options)) {
+        final String? slug = fixedHeadingSlug(
+          options,
+          explicitId: block.explicitId,
+          hasExplicitId: false,
+        );
+        if (isHeadingSlugResolved(block) && block.slug == slug) {
           return block;
         }
-        if (!options.headingSlugs) {
-          return createFrozenHeadingNode(
-            blockId: block.blockId,
-            level: block.level,
-            text: block.text,
-            slug: null,
-            explicitId: block.explicitId,
-            children: block.children,
-            isSetext: block.isSetext,
-            span: block.span,
-            contentIdentity: block.contentIdentity,
-          );
-        }
-        if (!headingsStable) {
-          allSafe = false;
-        }
-        final String? customSlugText = headingSlugTextOf(block);
         final HeadingNode rebound = createFrozenHeadingNode(
           blockId: block.blockId,
           level: block.level,
           text: block.text,
-          slugBatch: customSlugText == null ? obtainSlugBatch() : null,
+          slug: slug,
           explicitId: block.explicitId,
           children: block.children,
           isSetext: block.isSetext,
           span: block.span,
-          contentIdentity: headingsStable ? block.contentIdentity : null,
+          contentIdentity: block.contentIdentity,
         );
         carryHeadingSlugText(block, rebound);
         return rebound;
-      }(),
-      BlockQuoteNode() => () {
-        final List<MarkdownBlockNode> children = block.children;
-        final List<MarkdownBlockNode> updated = walkList(children);
-        return identical(updated, children)
-            ? block
-            : createFrozenBlockQuoteNode(
-                blockId: block.blockId,
-                children: updated,
-                span: block.span,
-              );
-      }(),
-      AlertNode() => () {
-        final List<MarkdownBlockNode> children = rawAlertChildren(block);
-        final List<MarkdownBlockNode> updated = walkList(children);
-        return identical(updated, children)
-            ? block
-            : createFrozenAlertNode(
-                blockId: block.blockId,
-                kind: block.kind,
-                title: block.title,
-                children: updated,
-                span: block.span,
-              );
-      }(),
-      ListNode() => () {
-        final List<ListItemNode> items = block.items;
-        List<ListItemNode>? outItems;
-        for (int i = 0; i < items.length; i++) {
-          final ListItemNode item = items[i];
-          final ListItemNode updatedItem = walkBlock(item) as ListItemNode;
-          if (!identical(updatedItem, item)) {
-            outItems ??= List<ListItemNode>.of(items);
-            outItems[i] = updatedItem;
-          }
-        }
-        return outItems == null
-            ? block
-            : rebindFrozenListNode(
-                block,
-                items: freezeFreshList<ListItemNode>(outItems),
-              );
-      }(),
-      ListItemNode() => () {
-        final List<MarkdownBlockNode> children = block.children;
-        final List<MarkdownBlockNode> updated = walkList(children);
-        return identical(updated, children)
-            ? block
-            : rebindFrozenListItem(block, children: updated);
-      }(),
-      DetailsBlockNode() => () {
-        final List<MarkdownBlockNode> children = block.children;
-        final List<MarkdownBlockNode> updated = walkList(children);
-        return identical(updated, children)
-            ? block
-            : rebindFrozenDetailsBlock(
-                block,
-                summaryInlines: block.summaryInlines,
-                children: updated,
-              );
-      }(),
-      AlignedBlockNode() => () {
-        final List<MarkdownBlockNode> children = block.children;
-        final List<MarkdownBlockNode> updated = walkList(children);
-        return identical(updated, children)
-            ? block
-            : rebindFrozenAlignedBlock(block, children: updated);
-      }(),
-      FigureBlockNode() => () {
-        final List<MarkdownBlockNode> children = block.children;
-        final List<MarkdownBlockNode> updated = walkList(children);
-        return identical(updated, children)
-            ? block
-            : rebindFrozenFigure(
-                block,
-                children: updated,
-                captionInlines: block.captionInlines,
-              );
-      }(),
-      DefinitionListNode() => () {
-        final List<DefinitionGroup> groups = block.groups;
-        List<DefinitionGroup>? outGroups;
-        for (int g = 0; g < groups.length; g++) {
-          final DefinitionGroup group = groups[g];
-          final List<List<MarkdownBlockNode>> defs = group.definitions;
-          List<List<MarkdownBlockNode>>? outDefs;
-          for (int d = 0; d < defs.length; d++) {
-            final List<MarkdownBlockNode> updated = walkList(defs[d]);
-            if (!identical(updated, defs[d])) {
-              outDefs ??= List<List<MarkdownBlockNode>>.of(defs);
-              outDefs[d] = updated;
-            }
-          }
-          if (outDefs != null) {
-            outGroups ??= List<DefinitionGroup>.of(groups);
-            outGroups[g] = rebindFrozenDefinitionGroup(
-              group,
-              term: group.term,
-              definitions: freezeFreshList<List<MarkdownBlockNode>>(outDefs),
-            );
-          }
-        }
-        return outGroups == null
-            ? block
-            : rebindFrozenDefinitionList(
-                block,
-                groups: freezeFreshList<DefinitionGroup>(outGroups),
-              );
-      }(),
-      TableNode() => () {
-        List<TableCellNode> walkCells(List<TableCellNode> cells) {
-          List<TableCellNode>? outCells;
-          for (int c = 0; c < cells.length; c++) {
-            final TableCellNode cell = cells[c];
-            final List<MarkdownBlockNode> cellBlocks = rawTableCellBlocks(cell);
-            if (cellBlocks.isEmpty) {
-              continue;
-            }
-            final List<MarkdownBlockNode> updated = walkList(cellBlocks);
-            if (!identical(updated, cellBlocks)) {
-              outCells ??= List<TableCellNode>.of(cells);
-              outCells[c] = rebindFrozenTableCell(cell, blocks: updated);
-            }
-          }
-          return outCells == null ? cells : _freezeCells(outCells);
-        }
-
-        final List<List<MarkdownBlockNode>> captions = block.captions;
-        List<List<MarkdownBlockNode>>? outCaptions;
-        for (int c = 0; c < captions.length; c++) {
-          final List<MarkdownBlockNode> updated = walkList(captions[c]);
-          if (!identical(updated, captions[c])) {
-            outCaptions ??= List<List<MarkdownBlockNode>>.of(captions);
-            outCaptions[c] = updated;
-          }
-        }
-        final List<TableCellNode> headers = block.headers;
-        final List<TableCellNode> updatedHeaders = walkCells(headers);
-        final List<List<TableCellNode>> rows = block.rows;
-        List<List<TableCellNode>>? outRows;
-        for (int r = 0; r < rows.length; r++) {
-          final List<TableCellNode> updatedRow = walkCells(rows[r]);
-          if (!identical(updatedRow, rows[r])) {
-            outRows ??= List<List<TableCellNode>>.of(rows);
-            outRows[r] = updatedRow;
-          }
-        }
-        if (outCaptions == null &&
-            identical(updatedHeaders, headers) &&
-            outRows == null) {
-          return block;
-        }
-        return rebindFrozenTable(
-          block,
-          headers: updatedHeaders,
-          rows: outRows == null ? rows : _freezeRows(outRows),
-          captions: outCaptions == null
-              ? captions
-              : freezeFreshList<List<MarkdownBlockNode>>(outCaptions),
-        );
-      }(),
-      FrontmatterNode() ||
-      ParagraphNode() ||
-      CodeBlockNode() ||
-      ThematicBreakNode() ||
-      HtmlBlockNode() ||
-      MathBlockNode() ||
-      FootnoteDefinitionNode() ||
-      FootnoteSectionNode() => block,
-    };
+      }
+      if (!headingsStable) {
+        allSafe = false;
+      }
+      final String? customSlugText = headingSlugTextOf(block);
+      final HeadingNode rebound = createFrozenHeadingNode(
+        blockId: block.blockId,
+        level: block.level,
+        text: block.text,
+        slugBatch: customSlugText == null ? obtainSlugBatch() : null,
+        explicitId: block.explicitId,
+        children: block.children,
+        isSetext: block.isSetext,
+        span: block.span,
+        contentIdentity: headingsStable ? block.contentIdentity : null,
+      );
+      carryHeadingSlugText(block, rebound);
+      return rebound;
+    }();
     return identical(updated, block)
         ? block
         : carryRunAttachment(block, updated);
@@ -18045,8 +18019,13 @@ String serializeResolvedHtmlChildren(
   HtmlTree tree,
   HtmlElement container, {
   required MarkdownOptions options,
+  List<MarkdownBlockNode> blocks = const <MarkdownBlockNode>[],
+  List<({HtmlElement element, List<int> path})> headingBindings =
+      const <({HtmlElement element, List<int> path})>[],
   String idPrefix = userContentIdPrefix,
   MarkdownLinkFilter? linkFilter,
+  bool injectHeadingSlugIds = false,
+  bool injectExplicitHeadingIds = false,
   bool controlFree = false,
   bool inAnchor = false,
   OpenBlockMarkdownInlineWriter? writeMarkdownInline,
@@ -18056,8 +18035,12 @@ String serializeResolvedHtmlChildren(
   0,
   container.children.length,
   options: options,
+  blocks: blocks,
+  headingBindings: headingBindings,
   idPrefix: idPrefix,
   linkFilter: linkFilter,
+  injectHeadingSlugIds: injectHeadingSlugIds,
+  injectExplicitHeadingIds: injectExplicitHeadingIds,
   controlFree: controlFree,
   inAnchor: inAnchor,
   writeMarkdownInline: writeMarkdownInline,
@@ -18110,10 +18093,13 @@ String serializeResolvedHtmlChildrenRange(
 /// Serializes a resolved [HtmlTree] (or the root child slice
 /// `[startNodeIndex, endNodeIndex)`) to HTML matching GitHub's export pipeline.
 ///
-/// Heading elements (`h1`..`h6`) without an explicit author `id` read their
-/// deduplicated slug from the [HeadingNode] bound to the element in
-/// [headingBindings] against [blocks] via [resolveHeadingAtPath], skipping
-/// headings inside table cells (`td`, `th`, kept `caption`). Elements without
+/// A heading element (`h1`..`h6`) with no author `id` attribute takes its id
+/// from the [HeadingNode] bound to it in [headingBindings], read against
+/// [blocks] via [resolveHeadingAtPath], wherever the element stands, table
+/// cells and captions included: the heading's own `{#id}` under
+/// [MarkdownOptions.explicitHeadingIds] when [injectExplicitHeadingIds] is set,
+/// otherwise its deduplicated slug when [injectHeadingSlugIds] is set. A
+/// heading inside another heading takes no slug. Elements without
 /// an explicit `<summary>` inside `<details>` receive the default
 /// [detailsDefaultSummaryLabel] summary. Text nodes run the raw-HTML dollar
 /// math pass before escaped-form GFM autolinking on surfaces where raw-HTML
@@ -18128,6 +18114,7 @@ String serializeResolvedHtml(
   String idPrefix = userContentIdPrefix,
   MarkdownLinkFilter? linkFilter,
   bool injectHeadingSlugIds = true,
+  bool injectExplicitHeadingIds = true,
   bool controlFree = false,
   int startNodeIndex = 0,
   int? endNodeIndex,
@@ -18148,7 +18135,7 @@ String serializeResolvedHtml(
     idPrefix: idPrefix,
     linkFilter: linkFilter,
     injectHeadingSlugIds: injectHeadingSlugIds,
-    injectExplicitHeadingIds: false,
+    injectExplicitHeadingIds: injectExplicitHeadingIds,
     controlFree: controlFree,
     rawHtmlTextTransforms: true,
     trimAllAsciiWs: true,
@@ -18213,6 +18200,7 @@ String serializeFoldRunChildren(
   String idPrefix = userContentIdPrefix,
   MarkdownLinkFilter? linkFilter,
   bool injectHeadingSlugIds = true,
+  bool injectExplicitHeadingIds = true,
   bool controlFree = false,
   bool inAnchor = false,
 }) {
@@ -18229,7 +18217,7 @@ String serializeFoldRunChildren(
     idPrefix: idPrefix,
     linkFilter: linkFilter,
     injectHeadingSlugIds: injectHeadingSlugIds,
-    injectExplicitHeadingIds: false,
+    injectExplicitHeadingIds: injectExplicitHeadingIds,
     controlFree: controlFree,
     rawHtmlTextTransforms: true,
     trimAllAsciiWs: true,
@@ -18302,7 +18290,6 @@ String _serializeResolvedHtmlNodes(
   final StringBuffer out = StringBuffer();
   int autolinkSkipDepth = 0;
   int foreignDepth = 0;
-  int tableCellDepth = 0;
   int anchorDepth = inAnchor ? 1 : 0;
 
   bool isHeadingTagId(int tagId) =>
@@ -18812,12 +18799,6 @@ String _serializeResolvedHtmlNodes(
             if (anchorDepth > 0 && lowerTag == 'a') {
               anchorDepth--;
             }
-            if (tableCellDepth > 0 &&
-                (lowerTag == 'td' ||
-                    lowerTag == 'th' ||
-                    (engineCaptionKept && lowerTag == 'caption'))) {
-              tableCellDepth--;
-            }
           }
           return;
         }
@@ -18833,9 +18814,6 @@ String _serializeResolvedHtmlNodes(
           }
           if (lowerTag == 'a') {
             anchorDepth++;
-          }
-          if (lowerTag == 'td' || lowerTag == 'th' || isKeptCaption) {
-            tableCellDepth++;
           }
         }
       case HtmlElement():
@@ -18976,16 +18954,15 @@ String _serializeResolvedHtmlNodes(
           isKeptCaption: isKeptCaption,
           omitId: splitAnchorId != null,
         );
-        if (isHtml &&
-            isHeadingTagId(node.tagId) &&
-            !emittedIdAttr &&
-            tableCellDepth == 0) {
+        if (isHtml && isHeadingTagId(node.tagId) && !emittedIdAttr) {
           final HeadingNode? boundHeading = headingByElement?[node];
-          final String? resolvedId =
-              (injectExplicitHeadingIds &&
-                  options.explicitHeadingIds &&
-                  boundHeading?.explicitId != null)
-              ? boundHeading!.explicitId
+          final bool hasExplicit =
+              boundHeading != null &&
+              options.explicitHeadingIds &&
+              boundHeading.explicitId != null &&
+              injectExplicitHeadingIds;
+          final String? resolvedId = hasExplicit
+              ? boundHeading.explicitId
               : (injectHeadingSlugIds && options.headingSlugs
                     ? boundHeading?.slug
                     : null);
@@ -19027,7 +19004,6 @@ String _serializeResolvedHtmlNodes(
 
         final int savedSkip = autolinkSkipDepth;
         final int savedForeign = foreignDepth;
-        final int savedCell = tableCellDepth;
         final int savedAnchor = anchorDepth;
         if (!isHtml) {
           foreignDepth++;
@@ -19037,11 +19013,6 @@ String _serializeResolvedHtmlNodes(
           }
           if (node.tagId == _HtmlTag.a.index) {
             anchorDepth++;
-          }
-          if (node.tagId == _HtmlTag.td.index ||
-              node.tagId == _HtmlTag.th.index ||
-              isKeptCaption) {
-            tableCellDepth++;
           }
         }
         if (isHtml && node.tagId == _HtmlTag.details.index) {
@@ -19101,7 +19072,6 @@ String _serializeResolvedHtmlNodes(
         }
         autolinkSkipDepth = savedSkip;
         foreignDepth = savedForeign;
-        tableCellDepth = savedCell;
         anchorDepth = savedAnchor;
         out
           ..write('</')
@@ -27865,6 +27835,15 @@ HtmlElement _foldHomeChild(HtmlElement parent, MarkdownBlockNode container) {
   throw StateError('an intact container holds its element in the run tree');
 }
 
+/// The resolved tree of a GFM pipe-table cell that holds raw HTML, its `<td>`
+/// or `<th>` element, and the headings of its [TableCellNode.blocks] with the
+/// elements they were made from, each path starting at a block of the cell.
+typedef GfmTableCellTree = ({
+  HtmlTree tree,
+  HtmlElement cell,
+  List<({HtmlElement element, List<int> path})> headingBindings,
+});
+
 /// The resolved trees of the cells of one GFM pipe table that hold raw HTML,
 /// carried as the table's [HtmlRunAttachment.runTree] so the HTML export
 /// writes each such cell's content from the tree the view's cell came from.
@@ -27875,10 +27854,7 @@ final class GfmTableCellTrees {
   /// Creates an empty record for a table of [rowCount] rows (the header row
   /// included) and [columnCount] columns.
   GfmTableCellTrees(this.rowCount, this.columnCount)
-    : _cells = List<({HtmlTree tree, HtmlElement cell})?>.filled(
-        rowCount * columnCount,
-        null,
-      );
+    : _cells = List<GfmTableCellTree?>.filled(rowCount * columnCount, null);
 
   /// Number of rows, the header row included.
   final int rowCount;
@@ -27886,20 +27862,19 @@ final class GfmTableCellTrees {
   /// Number of columns.
   final int columnCount;
 
-  final List<({HtmlTree tree, HtmlElement cell})?> _cells;
+  final List<GfmTableCellTree?> _cells;
 
-  /// Records [cell], the `<td>` or `<th>` element of [tree], for the cell at
-  /// [row] and [column].
-  void record(int row, int column, HtmlTree tree, HtmlElement cell) {
+  /// Records [cellTree] for the cell at [row] and [column].
+  void record(int row, int column, GfmTableCellTree cellTree) {
     if (row < 0 || row >= rowCount || column < 0 || column >= columnCount) {
       return;
     }
-    _cells[row * columnCount + column] = (tree: tree, cell: cell);
+    _cells[row * columnCount + column] = cellTree;
   }
 
-  /// The tree and cell element recorded for the cell at [row] and [column],
-  /// or null when that cell holds no raw HTML.
-  ({HtmlTree tree, HtmlElement cell})? cellAt(int row, int column) {
+  /// The tree recorded for the cell at [row] and [column], or null when that
+  /// cell holds no raw HTML.
+  GfmTableCellTree? cellAt(int row, int column) {
     if (row < 0 || row >= rowCount || column < 0 || column >= columnCount) {
       return null;
     }
@@ -27912,14 +27887,14 @@ final class GfmTableCellTrees {
 /// element or whole-element display math, whose [TableCellNode.blocks] come
 /// from the HTML converter (inline runs between blocks becoming anonymous
 /// paragraphs) and whose children are the converter's inline projection;
-/// otherwise an inline cell holding [inlines]. Also returns the cell element,
-/// null when raw HTML broke the cell out of its table, in which case the cell
-/// holds [inlines], and whether a budget stopped the cell's conversion before
+/// otherwise an inline cell holding [inlines]. Also returns the cell's tree for
+/// the export, null when raw HTML broke the cell out of its table, in which
+/// case the cell holds [inlines], and whether a budget stopped the cell's conversion before
 /// it kept a block, so that no block of the cell can carry the rest
 /// ([HtmlInheritedContext.restOmitted]) and the table carries it.
 ({
   TableCellNode cell,
-  HtmlElement? cellElement,
+  GfmTableCellTree? cellTree,
   bool holdsBlocks,
   bool hasCustomHeadingSlugs,
   bool restOmitted,
@@ -27949,7 +27924,7 @@ resolveOpenTableCellFromTree(
   if (cellElem == null) {
     return (
       cell: inlineCell(),
-      cellElement: null,
+      cellTree: null,
       holdsBlocks: false,
       hasCustomHeadingSlugs: false,
       restOmitted: false,
@@ -27972,7 +27947,11 @@ resolveOpenTableCellFromTree(
       !astBuilder._isWholeDisplayMath(cellElem.children)) {
     return (
       cell: inlineCell(),
-      cellElement: cellElem,
+      cellTree: (
+        tree: tree,
+        cell: cellElem,
+        headingBindings: const <({HtmlElement element, List<int> path})>[],
+      ),
       holdsBlocks: false,
       hasCustomHeadingSlugs: false,
       restOmitted: false,
@@ -28001,7 +27980,11 @@ resolveOpenTableCellFromTree(
       span: cellSpan,
       direction: HtmlDirection.none,
     ),
-    cellElement: cellElem,
+    cellTree: (
+      tree: tree,
+      cell: cellElem,
+      headingBindings: astBuilder._collectHeadingBindings(cellBlocks),
+    ),
     holdsBlocks: cellBlocks.isNotEmpty,
     hasCustomHeadingSlugs: astBuilder._hasCustomHeadingSlugs,
     restOmitted: astBuilder._stopped && cellBlocks.isEmpty,

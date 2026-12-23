@@ -825,50 +825,51 @@ void main() {
       expect(fileVideoHtml, isNot(contains('video-body')));
     });
 
-    // Mutation: delete `tableCellDepth` or `autolinkSkipDepth` updates in the
-    // `_HtmlSkippedTag` arm -> `<h2>In Cell</h2>` inside a past-limit skipped
-    // `<td>` gets an `id=`, `<h2>After</h2>` loses its `id=`, `$x$` inside a
-    // past-limit skipped `<code>` gets math markup, or the URL after `</code>`
-    // fails to autolink.
-    test(
-      'tracks tableCellDepth and autolinkSkipDepth across skipped-tag markers',
-      () {
-        const MarkdownOptions tightBlockDepth = MarkdownOptions.github(
-          budgets: MarkdownBudgets(maxHtmlBlockDepth: 4),
-        );
-        const String cellHeadingSource =
-            '<div><div><div><div><table><tbody><tr>'
-            '<td><h2>In Cell</h2></td>'
-            '</tr></tbody></table><h2>After</h2>'
-            '</div></div></div></div>\n';
-        final String cellHeadingHtml = _engine.renderToHtml(
-          cellHeadingSource,
-          options: tightBlockDepth,
-        );
-        expect(cellHeadingHtml, contains('<td><h2>In Cell</h2></td>'));
-        expect(
-          cellHeadingHtml,
-          contains('<h2 id="user-content-after">After</h2>'),
-        );
+    // Mutation: delete the `autolinkSkipDepth` updates in the
+    // `_HtmlSkippedTag` arm -> `$x$` inside a past-limit skipped `<code>` gets
+    // math markup, or the URL after `</code>` fails to autolink. Binding no
+    // heading inside a past-limit skipped `<td>` -> `<h2>In Cell</h2>` loses
+    // its `id=`.
+    test('writes heading ids and tracks autolinkSkipDepth across skipped-tag '
+        'markers', () {
+      const MarkdownOptions tightBlockDepth = MarkdownOptions.github(
+        budgets: MarkdownBudgets(maxHtmlBlockDepth: 4),
+      );
+      const String cellHeadingSource =
+          '<div><div><div><div><table><tbody><tr>'
+          '<td><h2>In Cell</h2></td>'
+          '</tr></tbody></table><h2>After</h2>'
+          '</div></div></div></div>\n';
+      final String cellHeadingHtml = _engine.renderToHtml(
+        cellHeadingSource,
+        options: tightBlockDepth,
+      );
+      expect(
+        cellHeadingHtml,
+        contains('<td><h2 id="user-content-in-cell">In Cell</h2></td>'),
+      );
+      expect(
+        cellHeadingHtml,
+        contains('<h2 id="user-content-after">After</h2>'),
+      );
 
-        const MarkdownOptions tightInlineDepth = MarkdownOptions.github(
-          budgets: MarkdownBudgets(maxHtmlInlineDepth: 4),
-        );
-        const String codeMathSource =
-            '<div><b><b><b><b><code>\$x\$</code>https://example.com'
-            '</b></b></b></b></div>\n';
-        final String codeMathHtml = _engine.renderToHtml(
-          codeMathSource,
-          options: tightInlineDepth,
-        );
-        expect(
-          codeMathHtml,
-          '<div><b><b><b><b><code>\$x\$</code>'
-          '<a href="https://example.com">https://example.com</a>'
-          '</b></b></b></b></div>\n',
-        );
-      },
-    );
+      const MarkdownOptions tightInlineDepth = MarkdownOptions.github(
+        budgets: MarkdownBudgets(maxHtmlInlineDepth: 4),
+      );
+      const String codeMathSource =
+          '<div><b><b><b><b><code>\$x\$</code>https://example.com'
+          '</b></b></b></b></div>\n';
+      final String codeMathHtml = _engine.renderToHtml(
+        codeMathSource,
+        options: tightInlineDepth,
+      );
+      expect(
+        codeMathHtml,
+        '<div><b><b><b><b><code>\$x\$</code>'
+        '<a href="https://example.com">https://example.com</a>'
+        '</b></b></b></b></div>\n',
+      );
+    });
   });
 
   group('slicing, referenced whitespace, and valueless or empty id/name', () {

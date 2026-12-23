@@ -8,7 +8,8 @@ enum MarkdownSlugStyle {
   /// returns `'section'` when empty.
   ///
   /// Under `MarkdownOptions.resolveHtml`, a heading written as a raw HTML
-  /// element slugs the drawn text of every block the element holds.
+  /// element slugs the drawn text of every block the element holds, and a
+  /// heading inside another heading takes no generated slug.
   engine,
 
   /// GitHub (`html-pipeline` `TableOfContentsFilter`) slug normalization:
@@ -28,7 +29,8 @@ enum MarkdownSlugStyle {
   /// element reads the text of every block the element holds, untrimmed and
   /// with nothing between two blocks: a task item reads its `[x]` or `[ ]`
   /// marker, an alert its title and then its body, a footnote reference its
-  /// number, and code and math their source.
+  /// number, and code and math their source. A heading inside another
+  /// heading takes no generated slug and uses no duplicate number.
   ///
   /// Under `MarkdownOptions.resolveHtml`, author `id` and `name` values
   /// follow this style too and are lowercased, as GitHub writes them.

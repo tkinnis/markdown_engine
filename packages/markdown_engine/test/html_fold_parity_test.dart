@@ -2254,14 +2254,18 @@ void main() {
         const String source =
             '| a </th><th> b | d |\n|---|---|\n| <h4>q</h4> | <div>r</div> s <hr> |\n| <ul><li>c</li></ul> | <hr> |\n';
         const String expected =
-            '<table>\n<thead>\n<tr>\n<th>a </th><th> b</th>\n<th>d</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><h4>q</h4></td>\n<td><div>r</div> s <hr></td>\n</tr>\n<tr>\n<td><ul><li>c</li></ul></td>\n<td><hr></td>\n</tr>\n</tbody>\n</table>\n';
+            '<table>\n<thead>\n<tr>\n<th>a </th><th> b</th>\n<th>d</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><h4 id="user-content-q">q</h4></td>\n<td><div>r</div> s <hr></td>\n</tr>\n<tr>\n<td><ul><li>c</li></ul></td>\n<td><hr></td>\n</tr>\n</tbody>\n</table>\n';
+        final String comment = expected.replaceFirst(
+          ' id="user-content-q"',
+          '',
+        );
         expectCases(<_PartCase>[
-          (source: source, github: expected, comment: null),
+          (source: source, github: expected, comment: comment),
           for (final String tag in const <String>['div', 'em'])
             (
               source: '<$tag>\n\n$source\n</$tag>',
               github: '<$tag>\n$expected</$tag>\n',
-              comment: null,
+              comment: '<$tag>\n$comment</$tag>\n',
             ),
         ], options);
       });

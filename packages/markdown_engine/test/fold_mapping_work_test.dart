@@ -599,6 +599,39 @@ void main() {
     }
   });
 
+  // An edit before a run moves the containers inside it and leaves their
+  // children as stored; a line lookup finds each of them on its new line.
+  // Mutation: read the parts' spans without the distance their container
+  // moved (red: the lookup misses the definition's paragraph), or without it
+  // for the blocks a quote or a list inside the definition holds (red: the
+  // lookup misses the quote's paragraph).
+  test('a line lookup finds the parts of a container an edit moved', () {
+    const String source =
+        '<div>\n\nTerm\n: one\n\n    > two\n\n    - three\n\n</div>\n';
+    const String edited = '# a\n\n$source';
+    for (final MarkdownOptions preset in _presets) {
+      final MarkdownOptions options = preset.copyWith(definitionLists: true);
+      final MarkdownEngine engine = MarkdownEngine(defaultOptions: options);
+      final MarkdownDocument moved = IncrementalMarkdownParser(engine: engine)
+          .parseIncremental(
+            edited,
+            previousDocument: engine.parse(source),
+            edit: _editOf(source, edited),
+          )
+          .document;
+      final MarkdownDocument fresh = engine.parse(edited);
+      List<List<String>> paths(MarkdownDocument doc) => <List<String>>[
+        for (int line = 1; line <= '\n'.allMatches(edited).length; line++)
+          <String>[
+            for (final MarkdownBlockNode block in doc.blockPathAtLine(line))
+              '${block.runtimeType} ${block.toPlainText()}',
+          ],
+      ];
+      expect(paths(fresh)[5].last, 'ParagraphNode one');
+      expect(paths(moved), paths(fresh), reason: '${options.githubSurface}');
+    }
+  });
+
   // A stray `<b>` keeps the stream off base to its end, so every chunk
   // refolds the one run: each node the chunk did not change converts to
   // the node the previous fold bound at its place, which keeps that

@@ -4780,7 +4780,7 @@ final class _InlineResolver {
     final int column = _sc.activeTableColIndex;
     final ({
       TableCellNode cell,
-      HtmlElement? cellElement,
+      GfmTableCellTree? cellTree,
       bool holdsBlocks,
       bool hasCustomHeadingSlugs,
       bool restOmitted,
@@ -4800,13 +4800,13 @@ final class _InlineResolver {
       obtainSlugBatch: _obtainSlugBatch,
       onHeadingCreated: _onHtmlHeadingCreated,
     );
-    final HtmlElement? cellElement = resolved.cellElement;
-    if (cellElement != null) {
+    final GfmTableCellTree? resolvedTree = resolved.cellTree;
+    if (resolvedTree != null) {
       final GfmTableCellTrees trees = _sc.tableCellTrees ??= GfmTableCellTrees(
         _sc.activeTableRowCount,
         _sc.activeTableColumnCount,
       );
-      trees.record(row, column, cellTree, cellElement);
+      trees.record(row, column, resolvedTree);
     }
     if (resolved.holdsBlocks) {
       _sc.tableHasBlockCells = true;

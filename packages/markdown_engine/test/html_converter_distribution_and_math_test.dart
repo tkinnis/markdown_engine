@@ -1338,8 +1338,8 @@ void main() {
           <String>['same', 'same-1'],
         );
 
-        // Export skips ids inside table cells/captions while keeping
-        // `headingSlugs` aligned for fostered and following headings.
+        // Export writes each heading's own slug, in the table cell and on the
+        // fostered and following headings.
         // Mutations: dropping `deferredCellHeadings` shifts `After`'s id to
         // `user-content-cell`; advancing eagerly instead of deferring to
         // `</table>` shifts `Fostered`'s id to `user-content-cell`.
@@ -1358,7 +1358,10 @@ void main() {
           fosterCellHtml,
           contains('<h2 id="user-content-fostered">Fostered</h2>'),
         );
-        expect(fosterCellHtml, contains('<td><h2>Cell</h2></td>'));
+        expect(
+          fosterCellHtml,
+          contains('<td><h2 id="user-content-cell">Cell</h2></td>'),
+        );
         expect(
           fosterCellHtml,
           contains('<h2 id="user-content-after">After</h2>'),

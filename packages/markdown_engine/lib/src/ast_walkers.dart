@@ -175,6 +175,50 @@ bool headingHasExplicitId(HeadingNode heading, MarkdownOptions options) =>
     (options.explicitHeadingIds || options.resolveHtml) &&
     heading.explicitId != null;
 
+/// Whether a heading under [options], with [hasExplicitId] and [isNested],
+/// takes a generated slug from the document's [HeadingSlugGenerator].
+@pragma('vm:prefer-inline')
+bool headingAllowsGeneratedSlug(
+  MarkdownOptions options, {
+  required bool hasExplicitId,
+  required bool isNested,
+}) => options.headingSlugs && !hasExplicitId && !isNested;
+
+/// Whether [heading] takes a generated slug from the document's
+/// [HeadingSlugGenerator] under [options].
+@pragma('vm:prefer-inline')
+bool headingTakesGeneratedSlug(HeadingNode heading, MarkdownOptions options) =>
+    headingAllowsGeneratedSlug(
+      options,
+      hasExplicitId: headingHasExplicitId(heading, options),
+      isNested: isNestedHeading(heading),
+    );
+
+/// The slug a heading carries without running a [HeadingSlugGenerator]
+/// when it takes no generated slug: its active explicit ID, `''` when
+/// [MarkdownOptions.headingSlugs] is on, or `null` when heading slugs are off.
+@pragma('vm:prefer-inline')
+String? fixedHeadingSlug(
+  MarkdownOptions options, {
+  required String? explicitId,
+  required bool hasExplicitId,
+}) => hasExplicitId ? explicitId : (options.headingSlugs ? '' : null);
+
+/// Resolves [heading]'s slug under [options], advancing [generator] only
+/// when [headingTakesGeneratedSlug] holds.
+@pragma('vm:prefer-inline')
+String? resolveHeadingSlug(
+  HeadingNode heading,
+  MarkdownOptions options,
+  HeadingSlugGenerator generator,
+) => headingTakesGeneratedSlug(heading, options)
+    ? generator.generate(headingSlugBaseOf(heading))
+    : fixedHeadingSlug(
+        options,
+        explicitId: heading.explicitId,
+        hasExplicitId: headingHasExplicitId(heading, options),
+      );
+
 void _walkSettledHeadingTexts(
   MarkdownBlockNode block,
   MarkdownOptions options,
@@ -182,7 +226,7 @@ void _walkSettledHeadingTexts(
 ) {
   void walkBlock(MarkdownBlockNode b) {
     if (b is HeadingNode) {
-      if (!headingHasExplicitId(b, options)) {
+      if (headingTakesGeneratedSlug(b, options)) {
         onHeadingText(headingSlugBaseOf(b));
       }
       return;
@@ -343,9 +387,6 @@ TableNode _visitTableNode(
   MarkdownBlockNode Function(MarkdownBlockNode) visitChild, {
   required bool raw,
 }) {
-  if (!blockContainsHeading(table)) {
-    return table;
-  }
   final List<List<MarkdownBlockNode>> prevCaptions = raw
       ? rawTableCaptions(table)
       : table.captions;
@@ -408,18 +449,174 @@ TableNode _visitTableNode(
   if (nextCaptions == null && !visitedHeaders.changed && nextRows == null) {
     return table;
   }
-  return carryRunAttachment(
+  return rebindFrozenTable(
     table,
-    rebindFrozenTable(
-      table,
-      headers: visitedHeaders.cells,
-      rows: nextRows == null ? prevRows : freezeFreshList(nextRows),
-      captions: nextCaptions == null
-          ? prevCaptions
-          : freezeFreshList(nextCaptions),
-      contentIdentity: null,
-    ),
+    headers: visitedHeaders.cells,
+    rows: nextRows == null ? prevRows : freezeFreshList(nextRows),
+    captions: nextCaptions == null
+        ? prevCaptions
+        : freezeFreshList(nextCaptions),
+    contentIdentity: null,
   );
+}
+
+/// [block] with [visit] applied to each block it holds directly, for a walk
+/// that changes headings: a container that holds none, and every block that
+/// is not a container, is returned as it is, and so is a container whose
+/// blocks [visit] returns unchanged. A rebuilt container keeps its id, its
+/// span and the run tree [block] carries.
+///
+/// The children are read as stored when [raw], which spares a moved
+/// container the copies its shifted spans need, and with the spans the
+/// document gives them otherwise. An [HtmlBlockNode] holds its blocks in a
+/// fragment, whose rebuild the caller owns, so it is returned as it is.
+MarkdownBlockNode rebuildContainerBlock(
+  MarkdownBlockNode block,
+  MarkdownBlockNode Function(MarkdownBlockNode) visit, {
+  required bool raw,
+}) {
+  if (block is HeadingNode ||
+      block is HtmlBlockNode ||
+      !blockContainsHeading(block)) {
+    return block;
+  }
+
+  // The rebuilt container, or [block] when no child in [children] changed.
+  MarkdownBlockNode rebuiltWith(
+    List<MarkdownBlockNode> children,
+    MarkdownBlockNode Function(List<MarkdownBlockNode> children) rebuild,
+  ) {
+    final List<MarkdownBlockNode> next = _visitBlockList(children, visit);
+    return identical(next, children) ? block : rebuild(next);
+  }
+
+  final MarkdownBlockNode rebuilt = switch (block) {
+    HeadingNode() ||
+    HtmlBlockNode() ||
+    FrontmatterNode() ||
+    ParagraphNode() ||
+    CodeBlockNode() ||
+    ThematicBreakNode() ||
+    MathBlockNode() => block,
+    TableNode() => _visitTableNode(block, visit, raw: raw),
+    BlockQuoteNode() => rebuiltWith(
+      raw ? rawBlockQuoteChildren(block) : block.children,
+      (List<MarkdownBlockNode> children) => createFrozenBlockQuoteNode(
+        blockId: block.blockId,
+        children: children,
+        span: block.span,
+      ),
+    ),
+    AlertNode() => rebuiltWith(
+      raw ? rawAlertChildren(block) : block.children,
+      (List<MarkdownBlockNode> children) => createFrozenAlertNode(
+        blockId: block.blockId,
+        kind: block.kind,
+        title: block.title,
+        children: children,
+        span: block.span,
+      ),
+    ),
+    ListNode() => () {
+      final List<ListItemNode> items = raw ? rawListItems(block) : block.items;
+      final List<ListItemNode> next = _visitEach(items, visit);
+      return identical(next, items)
+          ? block
+          : rebindFrozenListNode(block, items: next);
+    }(),
+    ListItemNode() => rebuiltWith(
+      raw ? rawListItemChildren(block) : block.children,
+      (List<MarkdownBlockNode> children) =>
+          rebindFrozenListItem(block, children: children),
+    ),
+    DetailsBlockNode() => rebuiltWith(
+      raw ? rawDetailsChildren(block) : block.children,
+      (List<MarkdownBlockNode> children) => rebindFrozenDetailsBlock(
+        block,
+        children: children,
+        summaryInlines: raw
+            ? rawDetailsSummaryInlines(block)
+            : block.summaryInlines,
+      ),
+    ),
+    AlignedBlockNode() => rebuiltWith(
+      raw ? rawAlignedChildren(block) : block.children,
+      (List<MarkdownBlockNode> children) =>
+          rebindFrozenAlignedBlock(block, children: children),
+    ),
+    FigureBlockNode() => rebuiltWith(
+      raw ? rawFigureChildren(block) : block.children,
+      (List<MarkdownBlockNode> children) => rebindFrozenFigure(
+        block,
+        children: children,
+        captionInlines: raw
+            ? rawFigureCaptionInlines(block)
+            : block.captionInlines,
+      ),
+    ),
+    DefinitionListNode() => _rebuildDefinitionList(block, visit, raw: raw),
+    FootnoteDefinitionNode() => rebuiltWith(
+      raw ? rawFootnoteDefChildren(block) : block.children,
+      (List<MarkdownBlockNode> children) => createFrozenFootnoteDefinitionNode(
+        blockId: block.blockId,
+        label: block.label,
+        index: block.index,
+        referenceCount: block.referenceCount,
+        children: children,
+        span: block.span,
+      ),
+    ),
+    FootnoteSectionNode() => () {
+      final List<FootnoteDefinitionNode> definitions = raw
+          ? rawFootnoteSectionDefs(block)
+          : block.definitions;
+      final List<FootnoteDefinitionNode> next = _visitEach(definitions, visit);
+      return identical(next, definitions)
+          ? block
+          : createFrozenFootnoteSectionNode(
+              blockId: block.blockId,
+              definitions: next,
+              span: block.span,
+            );
+    }(),
+  };
+  return identical(rebuilt, block) ? block : carryRunAttachment(block, rebuilt);
+}
+
+MarkdownBlockNode _rebuildDefinitionList(
+  DefinitionListNode list,
+  MarkdownBlockNode Function(MarkdownBlockNode) visit, {
+  required bool raw,
+}) {
+  final List<DefinitionGroup> groups = raw
+      ? rawDefinitionGroups(list)
+      : list.groups;
+  List<DefinitionGroup>? nextGroups;
+  for (int g = 0; g < groups.length; g++) {
+    final DefinitionGroup group = groups[g];
+    final List<List<MarkdownBlockNode>> bodies = raw
+        ? rawDefinitionBodies(group)
+        : group.definitions;
+    List<List<MarkdownBlockNode>>? nextBodies;
+    for (int b = 0; b < bodies.length; b++) {
+      final List<MarkdownBlockNode> next = _visitBlockList(bodies[b], visit);
+      if (!identical(next, bodies[b])) {
+        nextBodies ??= List<List<MarkdownBlockNode>>.of(bodies);
+        nextBodies[b] = next;
+      }
+    }
+    if (nextBodies != null) {
+      nextGroups ??= List<DefinitionGroup>.of(groups);
+      nextGroups[g] = rebindFrozenDefinitionGroup(
+        group,
+        term: raw ? rawDefinitionTerm(group) : group.term,
+        definitions: freezeFreshList(nextBodies),
+      );
+    }
+  }
+  return nextGroups == null
+      ? list
+      : rebindFrozenDefinitionList(list, groups: freezeFreshList(nextGroups));
 }
 
 /// Recomputes deduplicated heading slugs across resolved HTML [blocks] using
@@ -437,13 +634,13 @@ List<MarkdownBlockNode> recomputeResolvedHtmlBlockSlugs(
   onHeadingRebuilt,
 }) {
   MarkdownBlockNode visitHtmlChild(MarkdownBlockNode child) {
+    if (child is! HeadingNode && child is! HtmlBlockNode) {
+      return rebuildContainerBlock(child, visitHtmlChild, raw: true);
+    }
     final MarkdownBlockNode visitedChild = switch (child) {
       HeadingNode() => () {
         final bool hasExplicit = headingHasExplicitId(child, options);
-        final String slugBase = headingSlugBaseOf(child);
-        final String? slug = hasExplicit
-            ? child.explicitId!
-            : (options.headingSlugs ? slugGenerator.generate(slugBase) : null);
+        final String? slug = resolveHeadingSlug(child, options, slugGenerator);
         if (outline != null && (options.headingSlugs || hasExplicit)) {
           final SourceSpan span = (offsetDelta == 0 && lineDelta == 0)
               ? child.span
@@ -455,7 +652,10 @@ List<MarkdownBlockNode> recomputeResolvedHtmlBlockSlugs(
               line: span.startLine,
               slug:
                   slug ??
-                  slugifyHeadingText(slugBase, style: options.headingSlugStyle),
+                  slugifyHeadingText(
+                    headingSlugBaseOf(child),
+                    style: options.headingSlugStyle,
+                  ),
               span: span,
             ),
           );
@@ -477,15 +677,6 @@ List<MarkdownBlockNode> recomputeResolvedHtmlBlockSlugs(
         onHeadingRebuilt?.call(child, rebuiltHeading);
         return rebuiltHeading;
       }(),
-      FrontmatterNode() ||
-      ParagraphNode() ||
-      CodeBlockNode() ||
-      ThematicBreakNode() ||
-      MathBlockNode() => child,
-      TableNode() =>
-        blockContainsHeading(child)
-            ? _visitTableNode(child, visitHtmlChild, raw: true)
-            : child,
       HtmlBlockNode() => () {
         if (!htmlBlockHoldsHeadings(child)) {
           return child;
@@ -510,202 +701,7 @@ List<MarkdownBlockNode> recomputeResolvedHtmlBlockSlugs(
           contentIdentity: null,
         );
       }(),
-      BlockQuoteNode() => () {
-        if (!blockContainsHeading(child)) {
-          return child;
-        }
-        final List<MarkdownBlockNode> prevC = rawBlockQuoteChildren(child);
-        final List<MarkdownBlockNode> nextC = _visitBlockList(
-          prevC,
-          visitHtmlChild,
-        );
-        return identical(nextC, prevC)
-            ? child
-            : createFrozenBlockQuoteNode(
-                blockId: child.blockId,
-                children: nextC,
-                span: child.span,
-              );
-      }(),
-      AlertNode() => () {
-        if (!blockContainsHeading(child)) {
-          return child;
-        }
-        final List<MarkdownBlockNode> prevC = rawAlertChildren(child);
-        final List<MarkdownBlockNode> nextC = _visitBlockList(
-          prevC,
-          visitHtmlChild,
-        );
-        return identical(nextC, prevC)
-            ? child
-            : createFrozenAlertNode(
-                blockId: child.blockId,
-                kind: child.kind,
-                title: child.title,
-                children: nextC,
-                span: child.span,
-              );
-      }(),
-      ListNode() => () {
-        if (!blockContainsHeading(child)) {
-          return child;
-        }
-        final List<ListItemNode> prevItems = rawListItems(child);
-        List<ListItemNode>? nextItems;
-        for (int i = 0; i < prevItems.length; i++) {
-          final ListItemNode item = prevItems[i];
-          final ListItemNode visitedItem = visitHtmlChild(item) as ListItemNode;
-          if (!identical(visitedItem, item)) {
-            nextItems ??= List<ListItemNode>.of(prevItems);
-            nextItems[i] = visitedItem;
-          }
-        }
-        return nextItems == null
-            ? child
-            : rebindFrozenListNode(child, items: freezeFreshList(nextItems));
-      }(),
-      ListItemNode() => () {
-        if (!blockContainsHeading(child)) {
-          return child;
-        }
-        final List<MarkdownBlockNode> prevC = rawListItemChildren(child);
-        final List<MarkdownBlockNode> nextC = _visitBlockList(
-          prevC,
-          visitHtmlChild,
-        );
-        return identical(nextC, prevC)
-            ? child
-            : rebindFrozenListItem(child, children: nextC);
-      }(),
-      DetailsBlockNode() => () {
-        if (!blockContainsHeading(child)) {
-          return child;
-        }
-        final List<MarkdownBlockNode> prevC = rawDetailsChildren(child);
-        final List<MarkdownBlockNode> nextC = _visitBlockList(
-          prevC,
-          visitHtmlChild,
-        );
-        return identical(nextC, prevC)
-            ? child
-            : rebindFrozenDetailsBlock(
-                child,
-                children: nextC,
-                summaryInlines: rawDetailsSummaryInlines(child),
-              );
-      }(),
-      AlignedBlockNode() => () {
-        if (!blockContainsHeading(child)) {
-          return child;
-        }
-        final List<MarkdownBlockNode> prevC = rawAlignedChildren(child);
-        final List<MarkdownBlockNode> nextC = _visitBlockList(
-          prevC,
-          visitHtmlChild,
-        );
-        return identical(nextC, prevC)
-            ? child
-            : rebindFrozenAlignedBlock(child, children: nextC);
-      }(),
-      FigureBlockNode() => () {
-        if (!blockContainsHeading(child)) {
-          return child;
-        }
-        final List<MarkdownBlockNode> prevC = rawFigureChildren(child);
-        final List<MarkdownBlockNode> nextC = _visitBlockList(
-          prevC,
-          visitHtmlChild,
-        );
-        return identical(nextC, prevC)
-            ? child
-            : rebindFrozenFigure(
-                child,
-                children: nextC,
-                captionInlines: rawFigureCaptionInlines(child),
-              );
-      }(),
-      DefinitionListNode() => () {
-        if (!blockContainsHeading(child)) {
-          return child;
-        }
-        final List<DefinitionGroup> prevGroups = rawDefinitionGroups(child);
-        List<DefinitionGroup>? nextGroups;
-        for (int gi = 0; gi < prevGroups.length; gi++) {
-          final DefinitionGroup g = prevGroups[gi];
-          final List<List<MarkdownBlockNode>> prevDefs = rawDefinitionBodies(g);
-          List<List<MarkdownBlockNode>>? nextDefs;
-          for (int di = 0; di < prevDefs.length; di++) {
-            final List<MarkdownBlockNode> def = prevDefs[di];
-            final List<MarkdownBlockNode> visitedDef = _visitBlockList(
-              def,
-              visitHtmlChild,
-            );
-            if (!identical(visitedDef, def)) {
-              nextDefs ??= List<List<MarkdownBlockNode>>.of(prevDefs);
-              nextDefs[di] = visitedDef;
-            }
-          }
-          if (nextDefs != null) {
-            nextGroups ??= List<DefinitionGroup>.of(prevGroups);
-            nextGroups[gi] = rebindFrozenDefinitionGroup(
-              g,
-              term: rawDefinitionTerm(g),
-              definitions: freezeFreshList(nextDefs),
-            );
-          }
-        }
-        return nextGroups == null
-            ? child
-            : rebindFrozenDefinitionList(
-                child,
-                groups: freezeFreshList(nextGroups),
-              );
-      }(),
-      FootnoteDefinitionNode() => () {
-        if (!blockContainsHeading(child)) {
-          return child;
-        }
-        final List<MarkdownBlockNode> prevC = rawFootnoteDefChildren(child);
-        final List<MarkdownBlockNode> nextC = _visitBlockList(
-          prevC,
-          visitHtmlChild,
-        );
-        return identical(nextC, prevC)
-            ? child
-            : createFrozenFootnoteDefinitionNode(
-                blockId: child.blockId,
-                label: child.label,
-                index: child.index,
-                referenceCount: child.referenceCount,
-                children: nextC,
-                span: child.span,
-              );
-      }(),
-      FootnoteSectionNode() => () {
-        if (!blockContainsHeading(child)) {
-          return child;
-        }
-        final List<FootnoteDefinitionNode> prevDefs = rawFootnoteSectionDefs(
-          child,
-        );
-        List<FootnoteDefinitionNode>? nextDefs;
-        for (int i = 0; i < prevDefs.length; i++) {
-          final FootnoteDefinitionNode d = prevDefs[i];
-          final FootnoteDefinitionNode visited =
-              visitHtmlChild(d) as FootnoteDefinitionNode;
-          if (!identical(visited, d)) {
-            nextDefs ??= List<FootnoteDefinitionNode>.of(prevDefs);
-            nextDefs[i] = visited;
-          }
-        }
-        return nextDefs == null
-            ? child
-            : createFrozenFootnoteSectionNode(
-                blockId: child.blockId,
-                definitions: freezeFreshList(nextDefs),
-                span: child.span,
-              );
-      }(),
+      _ => child,
     };
     return identical(visitedChild, child)
         ? child
@@ -731,13 +727,13 @@ recomputeSlugsAndOutline(
   final List<MarkdownOutlineItem> outline = <MarkdownOutlineItem>[];
 
   MarkdownBlockNode visitBlock(MarkdownBlockNode b) {
+    if (b is! HeadingNode && b is! HtmlBlockNode) {
+      return rebuildContainerBlock(b, visitBlock, raw: false);
+    }
     final MarkdownBlockNode rebuilt = switch (b) {
       HeadingNode() => () {
         final bool hasExplicit = headingHasExplicitId(b, options);
-        final String slugBase = headingSlugBaseOf(b);
-        final String? slug = hasExplicit
-            ? b.explicitId!
-            : (options.headingSlugs ? gen.generate(slugBase) : null);
+        final String? slug = resolveHeadingSlug(b, options, gen);
         if (options.headingSlugs || hasExplicit) {
           outline.add(
             _outlineItemForHeading(
@@ -763,12 +759,6 @@ recomputeSlugsAndOutline(
         carryHeadingSlugText(b, rebuiltHeading);
         return rebuiltHeading;
       }(),
-      FrontmatterNode() ||
-      ParagraphNode() ||
-      CodeBlockNode() ||
-      ThematicBreakNode() ||
-      MathBlockNode() => b,
-      TableNode() => _visitTableNode(b, visitBlock, raw: false),
       HtmlBlockNode() => () {
         if (!htmlBlockHoldsHeadings(b)) {
           return b;
@@ -792,210 +782,7 @@ recomputeSlugsAndOutline(
           contentIdentity: null,
         );
       }(),
-      BlockQuoteNode() => () {
-        if (!blockContainsHeading(b)) {
-          return b;
-        }
-        final List<MarkdownBlockNode> prevChildren = b.children;
-        final List<MarkdownBlockNode> updated = _visitBlockList(
-          prevChildren,
-          visitBlock,
-        );
-        if (identical(updated, prevChildren)) {
-          return b;
-        }
-        return createFrozenBlockQuoteNode(
-          blockId: b.blockId,
-          children: updated,
-          span: b.span,
-        );
-      }(),
-      AlertNode() => () {
-        if (!blockContainsHeading(b)) {
-          return b;
-        }
-        final List<MarkdownBlockNode> prevChildren = b.children;
-        final List<MarkdownBlockNode> updated = _visitBlockList(
-          prevChildren,
-          visitBlock,
-        );
-        if (identical(updated, prevChildren)) {
-          return b;
-        }
-        return createFrozenAlertNode(
-          blockId: b.blockId,
-          kind: b.kind,
-          title: b.title,
-          children: updated,
-          span: b.span,
-        );
-      }(),
-      ListNode() => () {
-        if (!blockContainsHeading(b)) {
-          return b;
-        }
-        final List<ListItemNode> prevItems = b.items;
-        List<ListItemNode>? nextItems;
-        for (int i = 0; i < prevItems.length; i++) {
-          final ListItemNode item = prevItems[i];
-          final ListItemNode visitedItem = visitBlock(item) as ListItemNode;
-          if (!identical(visitedItem, item)) {
-            nextItems ??= List<ListItemNode>.of(prevItems);
-            nextItems[i] = visitedItem;
-          }
-        }
-        if (nextItems == null) {
-          return b;
-        }
-        return rebindFrozenListNode(b, items: freezeFreshList(nextItems));
-      }(),
-      ListItemNode() => () {
-        if (!blockContainsHeading(b)) {
-          return b;
-        }
-        final List<MarkdownBlockNode> prevChildren = b.children;
-        final List<MarkdownBlockNode> updated = _visitBlockList(
-          prevChildren,
-          visitBlock,
-        );
-        if (identical(updated, prevChildren)) {
-          return b;
-        }
-        return rebindFrozenListItem(b, children: updated);
-      }(),
-      DetailsBlockNode() => () {
-        if (!blockContainsHeading(b)) {
-          return b;
-        }
-        final List<MarkdownBlockNode> prevChildren = b.children;
-        final List<MarkdownBlockNode> updated = _visitBlockList(
-          prevChildren,
-          visitBlock,
-        );
-        if (identical(updated, prevChildren)) {
-          return b;
-        }
-        return rebindFrozenDetailsBlock(
-          b,
-          children: updated,
-          summaryInlines: b.summaryInlines,
-        );
-      }(),
-      AlignedBlockNode() => () {
-        if (!blockContainsHeading(b)) {
-          return b;
-        }
-        final List<MarkdownBlockNode> prevChildren = b.children;
-        final List<MarkdownBlockNode> updated = _visitBlockList(
-          prevChildren,
-          visitBlock,
-        );
-        if (identical(updated, prevChildren)) {
-          return b;
-        }
-        return rebindFrozenAlignedBlock(b, children: updated);
-      }(),
-      FigureBlockNode() => () {
-        if (!blockContainsHeading(b)) {
-          return b;
-        }
-        final List<MarkdownBlockNode> prevChildren = b.children;
-        final List<MarkdownBlockNode> updated = _visitBlockList(
-          prevChildren,
-          visitBlock,
-        );
-        if (identical(updated, prevChildren)) {
-          return b;
-        }
-        return rebindFrozenFigure(
-          b,
-          children: updated,
-          captionInlines: b.captionInlines,
-        );
-      }(),
-      DefinitionListNode() => () {
-        if (!blockContainsHeading(b)) {
-          return b;
-        }
-        final List<DefinitionGroup> prevGroups = b.groups;
-        List<DefinitionGroup>? nextGroups;
-        for (int gi = 0; gi < prevGroups.length; gi++) {
-          final DefinitionGroup g = prevGroups[gi];
-          final List<List<MarkdownBlockNode>> prevDefs = g.definitions;
-          List<List<MarkdownBlockNode>>? nextDefs;
-          for (int di = 0; di < prevDefs.length; di++) {
-            final List<MarkdownBlockNode> def = prevDefs[di];
-            final List<MarkdownBlockNode> visitedDef = _visitBlockList(
-              def,
-              visitBlock,
-            );
-            if (!identical(visitedDef, def)) {
-              nextDefs ??= List<List<MarkdownBlockNode>>.of(prevDefs);
-              nextDefs[di] = visitedDef;
-            }
-          }
-          if (nextDefs != null) {
-            nextGroups ??= List<DefinitionGroup>.of(prevGroups);
-            nextGroups[gi] = rebindFrozenDefinitionGroup(
-              g,
-              term: g.term,
-              definitions: freezeFreshList(nextDefs),
-            );
-          }
-        }
-        if (nextGroups == null) {
-          return b;
-        }
-        return rebindFrozenDefinitionList(
-          b,
-          groups: freezeFreshList(nextGroups),
-        );
-      }(),
-      FootnoteDefinitionNode() => () {
-        if (!blockContainsHeading(b)) {
-          return b;
-        }
-        final List<MarkdownBlockNode> prevChildren = b.children;
-        final List<MarkdownBlockNode> updated = _visitBlockList(
-          prevChildren,
-          visitBlock,
-        );
-        if (identical(updated, prevChildren)) {
-          return b;
-        }
-        return createFrozenFootnoteDefinitionNode(
-          blockId: b.blockId,
-          label: b.label,
-          index: b.index,
-          referenceCount: b.referenceCount,
-          children: updated,
-          span: b.span,
-        );
-      }(),
-      FootnoteSectionNode() => () {
-        if (!blockContainsHeading(b)) {
-          return b;
-        }
-        final List<FootnoteDefinitionNode> prevDefs = b.definitions;
-        List<FootnoteDefinitionNode>? nextDefs;
-        for (int i = 0; i < prevDefs.length; i++) {
-          final FootnoteDefinitionNode d = prevDefs[i];
-          final FootnoteDefinitionNode visited =
-              visitBlock(d) as FootnoteDefinitionNode;
-          if (!identical(visited, d)) {
-            nextDefs ??= List<FootnoteDefinitionNode>.of(prevDefs);
-            nextDefs[i] = visited;
-          }
-        }
-        if (nextDefs == null) {
-          return b;
-        }
-        return createFrozenFootnoteSectionNode(
-          blockId: b.blockId,
-          definitions: freezeFreshList(nextDefs),
-          span: b.span,
-        );
-      }(),
+      _ => b,
     };
     return identical(rebuilt, b) ? b : carryRunAttachment(b, rebuilt);
   }
@@ -1017,14 +804,22 @@ recomputeSlugsAndOutline(
 List<MarkdownBlockNode> _visitBlockList(
   List<MarkdownBlockNode> list,
   MarkdownBlockNode Function(MarkdownBlockNode) visit,
+) => _visitEach(list, visit);
+
+/// [list] with [visit] applied to each block, or [list] itself when every
+/// block came back as it was. [visit] returns a block of the kind it is
+/// given.
+List<T> _visitEach<T extends MarkdownBlockNode>(
+  List<T> list,
+  MarkdownBlockNode Function(MarkdownBlockNode) visit,
 ) {
-  List<MarkdownBlockNode>? copy;
+  List<T>? copy;
   for (int i = 0; i < list.length; i++) {
-    final MarkdownBlockNode orig = list[i];
+    final T orig = list[i];
     final MarkdownBlockNode next = visit(orig);
     if (!identical(next, orig)) {
-      copy ??= List<MarkdownBlockNode>.of(list);
-      copy[i] = next;
+      copy ??= List<T>.of(list);
+      copy[i] = next as T;
     }
   }
   return copy == null ? list : freezeFreshList(copy);
