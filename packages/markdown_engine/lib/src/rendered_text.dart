@@ -191,8 +191,9 @@ final class MarkdownRenderedText {
 
   /// Returns the block nodes whose rendered range contains [renderedOffset],
   /// outermost first, or an empty list when [renderedOffset] is outside
-  /// `[0, text.length)`, falls on a separator that belongs to no block, or
-  /// this instance was not built by `MarkdownDocument.renderedTextOf`.
+  /// `[0, text.length)` or this instance was not built by
+  /// `MarkdownDocument.renderedTextOf`. On a separator between two child
+  /// blocks the path ends at their container.
   ///
   /// A match in a `<details>` summary yields a path ending at the details
   /// node; a match in its body yields a path that continues into the child
