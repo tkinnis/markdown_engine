@@ -5151,7 +5151,7 @@ Widget _footnoteInlineList(
   key: ValueKey<String>(list.blockId),
   builder: (BuildContext inner) {
     // The footnote definition around the list is its branch's outermost
-    // container or lies inside it, so the branch is measured by now.
+    // container or lies inside it, so it measures the branch first.
     assert(
       renderContext.nestedInsetMemo != null ||
           renderContext.nestedInsetCheckedShallow,
