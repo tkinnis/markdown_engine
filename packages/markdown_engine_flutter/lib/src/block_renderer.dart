@@ -1609,8 +1609,9 @@ _NestedBuildScope? _activeNestedScope;
 /// so that the next rebuild of that row hands back every nested block whose
 /// content, context and facts are unchanged instead of building it again.
 ///
-/// A row's first build records nothing; one slot holds one row, so memory
-/// is bounded by the largest row edited last.
+/// One slot holds one row, so memory is bounded by the largest row edited
+/// last. A host with many rows leaves a row's first build out of its slot; a
+/// host of one streamed block passes every build through its own.
 final class NestedReuseSlot {
   String? _rowId;
   Map<String, _NestedBuilt>? _built;
@@ -2523,6 +2524,16 @@ int debugNestedInsetPrePassCount = 0;
 @visibleForTesting
 int debugDeepNestingCheckCount = 0;
 
+/// Count of the blocks the deep-nesting structural walks have read in debug
+/// builds.
+@visibleForTesting
+int debugDeepNestingVisitCount = 0;
+
+bool _countDeepNestingVisit() {
+  debugDeepNestingVisitCount++;
+  return true;
+}
+
 /// Count of [isVisuallyEmptyBlock] evaluations executed in debug builds; an
 /// answer kept for the block's content and options is not an evaluation.
 @visibleForTesting
@@ -2996,6 +3007,7 @@ bool _isPotentialNestedContainer(MarkdownBlockNode node) =>
 
 bool _listHasPotentialContainer(List<MarkdownBlockNode> blocks) {
   for (int i = 0; i < blocks.length; i++) {
+    assert(_countDeepNestingVisit());
     if (_isPotentialNestedContainer(blocks[i])) {
       return true;
     }
@@ -3100,6 +3112,7 @@ bool _hasDeepNesting(
   int remaining = 2,
   MarkdownOptions? fallbackOptions,
 }) {
+  assert(_countDeepNestingVisit());
   switch (node) {
     case BlockQuoteNode():
       if (remaining <= 0) {

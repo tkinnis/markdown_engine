@@ -2389,6 +2389,10 @@ final class _StreamingBlockSlotState extends State<_StreamingBlockSlot>
   MarkdownBlockSelectionContainerDelegate? _selectionDelegate;
   RootBlockSpanHandle? _resolvedFallbackSpanHandle;
 
+  /// The nested blocks of this block as built last, so that a chunk added to
+  /// a long container builds the nested blocks it changes and no other.
+  final NestedReuseSlot _nestedReuse = NestedReuseSlot();
+
   @override
   bool get usesOwnBlockKey => true;
 
@@ -2521,11 +2525,14 @@ final class _StreamingBlockSlotState extends State<_StreamingBlockSlot>
       inner = _cachedInner!;
       _cachedNode = node;
     } else {
-      inner = buildMarkdownBlockWidget(
-        context,
-        node,
-        effectiveContext,
-        isTopLevel: true,
+      inner = _nestedReuse.rebuild(
+        node.blockId,
+        () => buildMarkdownBlockWidget(
+          context,
+          node,
+          effectiveContext,
+          isTopLevel: true,
+        ),
       );
       _cachedNode = node;
       _cachedRenderContext = widget.renderContext;

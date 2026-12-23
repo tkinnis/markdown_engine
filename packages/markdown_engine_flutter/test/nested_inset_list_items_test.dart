@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
+import 'package:markdown_engine_flutter/src/block_renderer.dart';
 import 'package:markdown_engine_flutter/src/fast_text.dart';
 import 'package:markdown_engine_flutter/src/streaming_canvas.dart';
 
@@ -16,7 +17,7 @@ Future<void> _pump(
   required double width,
   required TextDirection textDirection,
 }) async {
-  tester.view.physicalSize = const Size(1000.0, 3000.0);
+  tester.view.physicalSize = const Size(1000.0, 12000.0);
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.reset);
   await tester.pumpWidget(
@@ -352,4 +353,75 @@ void main() {
       expect(grown.texts.keys, <String>['First', '+Second']);
     },
   );
+
+  for (final String host in <String>[
+    'the streaming canvas',
+    'a streamed widget view',
+    'an edited view',
+    'an edited view that scrolls',
+  ]) {
+    testWidgets(
+      'a token added to the end of a long shallow list in $host reads the '
+      'nesting of the item it lands in and of no other item',
+      (WidgetTester tester) async {
+        // The blocks the nesting checks read for one token, once the list is
+        // mounted.
+        Future<int> visitsForOneToken(String item, int length) async {
+          final bool streams =
+              host == 'the streaming canvas' ||
+              host == 'a streamed widget view';
+          // A link keeps a list off the canvas.
+          String source =
+              '${item * length}- '
+              '${host == 'the streaming canvas' ? '' : '[link](/url) '}tail';
+          final StreamingMarkdownController controller =
+              StreamingMarkdownController()..append(source);
+          addTearDown(controller.dispose);
+          final Key key = UniqueKey();
+          Future<void> pump() => _pump(
+            tester,
+            streams
+                ? MarkdownView.streaming(
+                    key: key,
+                    controller: controller,
+                    theme: const MarkdownThemeData.light(),
+                  )
+                : MarkdownView(
+                    source,
+                    key: key,
+                    theme: const MarkdownThemeData.light(),
+                    scrollable: host == 'an edited view that scrolls',
+                  ),
+            width: 300.0,
+            textDirection: TextDirection.ltr,
+          );
+          Future<void> addToken() {
+            source += ' word';
+            controller.append(' word');
+            return streams ? tester.pump() : pump();
+          }
+
+          await pump();
+          await addToken();
+          debugDeepNestingVisitCount = 0;
+          await addToken();
+          expect(
+            find.byType(MarkdownStreamingCanvasLeaf),
+            host == 'the streaming canvas' ? findsOneWidget : findsNothing,
+          );
+          return debugDeepNestingVisitCount;
+        }
+
+        for (final String item in <String>[
+          '- Item\n',
+          '- Item\n  - Inner\n',
+          '- > Quoted\n',
+        ]) {
+          final int visits = await visitsForOneToken(item, 20);
+          expect(visits, lessThan(12), reason: item);
+          expect(await visitsForOneToken(item, 100), visits, reason: item);
+        }
+      },
+    );
+  }
 }
