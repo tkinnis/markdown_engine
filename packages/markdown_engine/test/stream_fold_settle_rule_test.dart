@@ -575,6 +575,20 @@ void main() {
               '<b id="k"></label>\n\n',
           '[^a]: note</div>\n\n\n\n',
         ],
+        'a reference settled while the text ends on a closer of a +++ opener':
+            <String>[
+              '+++\n\n[f][b]\n\na\n',
+              '\n<div>\n\n+++',
+              'x\n\n[b]: /u\n',
+              '\ny\n\n',
+            ],
+        'a reference settled while the text ends on a closer of a --- opener':
+            <String>[
+              '---\nk: v\n\n[f][b]\n\na\n',
+              '\n<div>\n\n---',
+              'x\n\n[b]: /u\n',
+              '\ny\n\n',
+            ],
       };
       const Map<String, MarkdownOptions> presets = <String, MarkdownOptions>{
         'github': MarkdownOptions.github(),

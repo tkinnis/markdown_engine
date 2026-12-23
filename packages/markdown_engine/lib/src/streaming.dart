@@ -4539,27 +4539,37 @@ final class StreamingMarkdownController {
   /// Markdown layer, where no run holds them ([_foldKeepsRunInPlace]). The
   /// cursor's snapshots and the runs after them stand, so the next fold goes
   /// on from where the cursor stood: a run after them that the stream
-  /// settled nodes of is not folded again into another tree. The fold's own
-  /// blocks keep the nodes written over: the stream publishes its settled
-  /// nodes in their place ([_publishFold]).
+  /// settled nodes of is not folded again into another tree.
+  ///
+  /// The stream publishes its settled nodes in place of the fold's own
+  /// ([_publishFold]), so the fold's blocks keep the nodes written over up to
+  /// there. A block past the settled nodes, one a fold settled without
+  /// publishing it ([_endsOnFrontmatterCloser]), is published from the fold's
+  /// blocks and is written there too.
   void _writeFoldInPlace(int b0, List<MarkdownBlockNode> blocks) {
     final HtmlStreamFold? fold = _fold;
     if (fold == null || fold.runIndex.isEmpty) {
       return;
     }
-    assert(
-      fold.runIndex.foldIndexOf(b0) + blocks.length <= _foldSettled!.length,
-      'a settled block at base is a settled node',
-    );
-    if (!_foldOwnsLayer) {
+    final int foldAt = fold.runIndex.foldIndexOf(b0);
+    final int settled = _foldSettled?.length ?? 0;
+    final bool pastSettled = foldAt + blocks.length > settled;
+    if (!_foldOwnsLayer || pastSettled) {
       _fold = (
-        layer: List<MarkdownBlockNode>.of(fold.layer),
-        blocks: fold.blocks,
+        layer: _foldOwnsLayer
+            ? fold.layer
+            : List<MarkdownBlockNode>.of(fold.layer),
+        blocks: pastSettled
+            ? List<MarkdownBlockNode>.of(fold.blocks)
+            : fold.blocks,
         runIndex: fold.runIndex,
       );
       _foldOwnsLayer = true;
     }
     _fold!.layer.setRange(b0, b0 + blocks.length, blocks);
+    if (pastSettled) {
+      _fold!.blocks.setRange(foldAt, foldAt + blocks.length, blocks);
+    }
   }
 
   /// Writes the inline token and expanded-byte totals of every boundary
