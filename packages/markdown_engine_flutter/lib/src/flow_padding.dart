@@ -157,10 +157,11 @@ ImageConfiguration _configurationFor(
 /// padding even when [expandWidth] is `false`. With an unbounded incoming
 /// width, or when both [expandWidth] is `false` and [yieldSpec] is `null`,
 /// layout keeps the full [padding] through [RenderPadding]. Maximum intrinsic
-/// width always keeps the full horizontal [padding], while minimum intrinsic
-/// width, intrinsic heights, dry layout, dry baselines,
+/// width always keeps the full horizontal [padding]. With [yieldSpec] set,
+/// minimum intrinsic width is the narrowest width whose resolved padding leaves
+/// the child its own minimum, and intrinsic heights, dry layout, dry baselines,
 /// [computeDryLastAlphabeticBaseline], and layout use the width-resolved
-/// padding when [yieldSpec] is set.
+/// padding.
 ///
 /// Under [MarkdownFlowConstraints] it is a block container of a flow of
 /// floats: it passes the floats it receives on to its child, moved by its
@@ -238,8 +239,7 @@ class RenderMarkdownFlowPadding extends RenderPadding
 
   /// The effective padding at incoming width [maxWidth]: [_resolved] when
   /// [_yieldSpec] is unset, [maxWidth] is unbounded, or [resolveNestedInset]
-  /// keeps the end inset; otherwise [_resolved] with its directional end side
-  /// clamped down to the decoration's own end border inset.
+  /// keeps the end inset; otherwise [_yielded].
   EdgeInsets _paddingForWidth(double maxWidth) {
     final MarkdownFlowYieldSpec? spec = _yieldSpec;
     if (spec == null || !maxWidth.isFinite) {
@@ -252,9 +252,14 @@ class RenderMarkdownFlowPadding extends RenderPadding
       yieldable: spec.decisionYieldable,
       requiredBelow: spec.requiredBelow,
     );
-    if (decision.keepsEnd) {
-      return resolved;
-    }
+    return decision.keepsEnd ? resolved : _yielded;
+  }
+
+  /// [_resolved] with its directional end side clamped down to the
+  /// decoration's own end border inset: the padding of this box once it gives
+  /// up its end padding.
+  EdgeInsets get _yielded {
+    final EdgeInsets resolved = _resolved;
     final TextDirection direction = textDirection ?? TextDirection.ltr;
     final EdgeInsets borderInsets = _decoration == null
         ? EdgeInsets.zero
@@ -304,12 +309,14 @@ class RenderMarkdownFlowPadding extends RenderPadding
     if (_yieldSpec == null) {
       return super.computeMinIntrinsicWidth(height);
     }
-    final EdgeInsets base = _resolved;
-    final RenderBox? child = this.child;
-    final double childMin = child == null
-        ? 0.0
-        : child.getMinIntrinsicWidth(math.max(0.0, height - base.vertical));
-    return _paddingForWidth(base.horizontal + childMin).horizontal + childMin;
+    final EdgeInsets yielded = _yielded;
+    final double childMin =
+        child?.getMinIntrinsicWidth(math.max(0.0, height - yielded.vertical)) ??
+        0.0;
+    // The narrowest width that leaves the child its minimum: the one with the
+    // end padding given up, unless this box keeps its end padding there.
+    return _paddingForWidth(yielded.horizontal + childMin).horizontal +
+        childMin;
   }
 
   @override

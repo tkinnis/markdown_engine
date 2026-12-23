@@ -1294,8 +1294,8 @@ void main() {
                 actualLastBaseline,
                 reason: label,
               );
-              // Min intrinsic width evaluates _paddingForWidth(30 + 96 = 126),
-              // which yields to 18 + 96 = 114; max intrinsic width keeps full
+              // At 18 + 96 = 114 the end padding is given up, so that is the
+              // narrowest width that leaves the text its 96; max intrinsic width keeps full
               // padding: 30 + 208 = 238.
               expect(
                 box.getMinIntrinsicWidth(double.infinity),
@@ -1312,7 +1312,7 @@ void main() {
         }
 
         // Minimum intrinsic width keeps the end border when yielding, and
-        // keeps full padding when base.horizontal + childMin meets threshold.
+        // keeps full padding when the threshold is met at that width.
         for (final ({double requiredBelow, double expectedMin}) scenario
             in <({double requiredBelow, double expectedMin})>[
               (requiredBelow: 200.0, expectedMin: 112.0),
