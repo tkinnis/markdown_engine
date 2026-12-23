@@ -33,6 +33,8 @@ import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
 import 'package:markdown_engine_flutter/src/table_span_layout.dart'
     show MarkdownTable;
 
+import 'support/top_level_block.dart';
+
 const MarkdownThemeData _theme = MarkdownThemeData.light();
 
 const String _table =
@@ -475,10 +477,7 @@ void _expectDocumentNoticePlacement(
     expect(notice.top - view.top, _noticePadding.top, reason: label);
     return;
   }
-  final Finder lastBlock = find.byKey(
-    ValueKey<String>(drawn.last.blockId),
-    skipOffstage: false,
-  );
+  final Finder lastBlock = findTopLevelBlock(drawn.last, skipOffstage: false);
   final double contentBottom = lastBlock.evaluate().isNotEmpty
       ? tester.getRect(lastBlock.first).bottom
       : tester.getRect(find.byType(MarkdownStreamingCanvasLeaf).last).bottom;

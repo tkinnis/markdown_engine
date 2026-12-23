@@ -15,6 +15,9 @@ import 'package:markdown_engine/markdown_engine.dart';
 // ignore: implementation_imports
 import 'package:markdown_engine/src/ast.dart'
     show rawPreResolvedHtmlFragment, tableHoldsBlocks;
+// ignore: implementation_imports
+import 'package:markdown_engine/src/stream_text_revisions.dart'
+    show StreamTextRevisions;
 
 import 'block_selection.dart';
 
@@ -127,32 +130,94 @@ Widget buildHandledMarkdownBlockScope({
   return MarkdownBlockScope._fromHandle(handle, key: key, child: child);
 }
 
-/// Returns the slot identity of a top-level [list]: its starting source offset
-/// in a stream ([isStream]) when parsed from source, so unfreezing or
-/// finishing an open list keeps the list's mounted slot across tail-group
-/// [ListNode.blockId] prefix changes, and [ListNode.blockId] otherwise.
-String streamTopListId(ListNode list, {required bool isStream}) =>
-    isStream && list.span != SourceSpan.zero
-    ? 'list@${list.span.startOffset}'
-    : list.blockId;
+/// The stream the blocks of a view are read from: whether it is live, which
+/// it reports as a listenable, and which revision of the text each block
+/// belongs to. A render context without one draws a static document.
+///
+/// It is immutable, so the ids a block takes under it ([streamedBlockId])
+/// never change; a view hands out another one, with the same [activity], when
+/// text of the stream is replaced.
+@immutable
+final class MarkdownStreamIdentity implements ValueListenable<bool> {
+  /// Creates the identity of the stream [activity] reports on.
+  const MarkdownStreamIdentity(
+    this.activity, {
+    this.revisions = StreamTextRevisions.initial,
+  });
 
-/// Returns the top-level host slot identity of [block]: [streamTopListId] for
-/// a [ListNode], and [MarkdownBlockNode.blockId] for every other block.
-String topLevelSlotIdOf(MarkdownBlockNode block, {required bool isStream}) =>
-    block is ListNode
-    ? streamTopListId(block, isStream: isStream)
-    : block.blockId;
+  /// Whether the stream is live. One stream of one view has one such object
+  /// throughout.
+  final ValueListenable<bool> activity;
+
+  /// Which blocks of the stream stand in for others that were replaced.
+  final StreamTextRevisions revisions;
+
+  @override
+  bool get value => activity.value;
+
+  @override
+  void addListener(VoidCallback listener) => activity.addListener(listener);
+
+  @override
+  void removeListener(VoidCallback listener) =>
+      activity.removeListener(listener);
+
+  /// What tells a block that starts at [offset] from one the text held there
+  /// earlier: nothing while the text before it was only appended to.
+  String _revisionSuffix(int offset) {
+    final int revision = revisions.revisionAt(offset);
+    return revision == 0 ? '' : '~$revision';
+  }
+}
+
+/// The identity the view keeps [block] under in a [stream]: its type, the
+/// source offset it starts at and the revision of the text there, and its
+/// [MarkdownBlockNode.blockId] in a static document or without a parsed span.
+///
+/// A streamed block keeps its start while text is appended after it, but its
+/// block id changes when a block above it settles or the open tail is parsed
+/// again. No two top-level blocks of one type start at the same offset.
+String streamedBlockId(
+  MarkdownBlockNode block, {
+  required MarkdownStreamIdentity? stream,
+}) {
+  if (stream == null || block.span == SourceSpan.zero) {
+    return block.blockId;
+  }
+  final int start = block.span.startOffset;
+  return '${block.runtimeType}@$start${stream._revisionSuffix(start)}';
+}
+
+/// Returns the top-level host slot identity of [block], the one key every
+/// host, cache and comparison of top-level blocks goes by:
+/// [streamedBlockId], and [MarkdownBlockNode.blockId] for the footnote
+/// section, whose start moves with the first footnote cited.
+String topLevelSlotIdOf(
+  MarkdownBlockNode block, {
+  required MarkdownStreamIdentity? stream,
+}) => streamedBlockId(
+  block,
+  stream: block is FootnoteSectionNode ? null : stream,
+);
 
 /// Returns the branch identity of item [index] in [list]: its slot within
-/// [streamTopListId] in a stream ([isStream]), so leading items freezing,
-/// unfreezing or finishing preserve scroll offset, active drags, focus and
-/// uncontrolled `<details>` open state across tail-group id prefix rotations,
-/// and the item's own [ListItemNode.blockId] in an edited or static document
-/// so inserted or removed items above follow content.
-String listItemBranchId(ListNode list, int index, {required bool isStream}) =>
-    isStream
-    ? '${streamTopListId(list, isStream: true)}#$index'
-    : list.items[index].blockId;
+/// [streamedBlockId] in a [stream], with the revision of the text the item
+/// starts in, so leading items freezing, unfreezing or finishing preserve
+/// scroll offset, active drags, focus and uncontrolled `<details>` open state
+/// across tail-group id prefix rotations, and the item's own
+/// [ListItemNode.blockId] in an edited or static document so inserted or
+/// removed items above follow content.
+String listItemBranchId(
+  ListNode list,
+  int index, {
+  required MarkdownStreamIdentity? stream,
+}) {
+  final ListItemNode item = list.items[index];
+  return stream == null
+      ? item.blockId
+      : '${streamedBlockId(list, stream: stream)}#$index'
+            '${stream._revisionSuffix(item.span.startOffset)}';
+}
 
 /// Package-internal interface implemented by top-level block hosts so
 /// [MarkdownBlockScope.maybeSpanOf] resolves top-level block spans lazily
@@ -173,7 +238,7 @@ sealed class BlockSpanHandle {
   ValueListenable<SourceSpan> get listenable;
 }
 
-/// Persistent top-level span handle keyed by [MarkdownBlockNode.blockId].
+/// Persistent top-level span handle keyed by [topLevelSlotIdOf].
 ///
 /// Survives widget cache clears (such as theme or environment updates) and
 /// owns canonical [ChildBlockSpanHandle] instances for nested blocks inside
@@ -716,7 +781,7 @@ bool blockListsIdentical(List<MarkdownBlockNode> a, List<MarkdownBlockNode> b) {
   return true;
 }
 
-/// Cached per-block build entry keyed by [MarkdownBlockNode.blockId].
+/// Cached per-block build entry keyed by [topLevelSlotIdOf].
 final class CachedBlockEntry {
   /// Creates a [CachedBlockEntry].
   CachedBlockEntry({
@@ -779,7 +844,7 @@ final class RetiredSpanHandleTracker {
   /// Whether any handles are pending disposal.
   bool get isNotEmpty => _pending.isNotEmpty;
 
-  /// Pending retired handles keyed by [MarkdownBlockNode.blockId].
+  /// Pending retired handles keyed by [topLevelSlotIdOf].
   Iterable<MapEntry<String, RootBlockSpanHandle>> get entries =>
       _pending.entries;
 
@@ -792,8 +857,8 @@ final class RetiredSpanHandleTracker {
     return null;
   }
 
-  /// Retires [retired] handles keyed by `blockId` and schedules one post-frame
-  /// snapshot flush into a microtask so unmounting child widgets finish
+  /// Retires [retired] handles keyed by [topLevelSlotIdOf] and schedules one
+  /// post-frame snapshot flush into a microtask so unmounting child widgets finish
   /// removing listeners before `ValueNotifier.dispose` runs.
   void retireAll(
     Iterable<MapEntry<String, RootBlockSpanHandle>> retired, {
@@ -867,7 +932,7 @@ void reconcileCachedBlocksAndSpanHandles({
   required Map<String, RootBlockSpanHandle>? spanHandles,
   required RetiredSpanHandleTracker? retiredSpanHandles,
   MarkdownBlockSelectionBook? selectionBook,
-  bool isStream = false,
+  MarkdownStreamIdentity? stream,
 }) {
   final bool hasHandles = spanHandles != null && spanHandles.isNotEmpty;
   final bool hasRetired =
@@ -878,7 +943,7 @@ void reconcileCachedBlocksAndSpanHandles({
   }
 
   String slotIdOf(MarkdownBlockNode block) =>
-      topLevelSlotIdOf(block, isStream: isStream);
+      topLevelSlotIdOf(block, stream: stream);
 
   final int prevLen = prevBlocks.length;
   final int nextLen = nextBlocks.length;

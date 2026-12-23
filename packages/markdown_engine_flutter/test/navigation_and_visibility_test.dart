@@ -8,6 +8,8 @@ import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/streaming_canvas.dart';
 
+import 'support/top_level_block.dart';
+
 const Size _viewport = Size(600.0, 300.0);
 
 String _tallDocument({int blocks = 120}) {
@@ -46,13 +48,13 @@ Widget _app(Widget child) => MaterialApp(
   ),
 );
 
-/// Scroll-offset top and height of the mounted top-level block [blockId].
+/// Scroll-offset top and height of the mounted top-level [block].
 ({double top, double height}) _blockExtent(
   WidgetTester tester,
-  String blockId,
+  MarkdownBlockNode block,
 ) {
   final RenderBox box = tester.renderObject<RenderBox>(
-    find.byKey(ValueKey<String>(blockId)),
+    findTopLevelBlock(block),
   );
   final RenderAbstractViewport viewport = RenderAbstractViewport.of(box);
   return (
@@ -105,7 +107,7 @@ void main() {
         final String tallId = doc.blocks[1].blockId;
         final ({double top, double height}) extent = _blockExtent(
           tester,
-          tallId,
+          doc.blocks[1],
         );
         expect(extent.height, greaterThan(_viewport.height));
         final double savedOffset = extent.top + extent.height * 0.4;
@@ -168,7 +170,10 @@ void main() {
       );
       await _settle(tester);
       expect(await jump, isTrue);
-      final ({double top, double height}) extent = _blockExtent(tester, id);
+      final ({double top, double height}) extent = _blockExtent(
+        tester,
+        doc.blocks[115],
+      );
       final double wanted = (extent.top + 0.6 * extent.height).clamp(
         0.0,
         scroll.position.maxScrollExtent,
@@ -209,7 +214,10 @@ void main() {
       );
       await _settle(tester);
       expect(await jump, isTrue);
-      final ({double top, double height}) extent = _blockExtent(tester, id);
+      final ({double top, double height}) extent = _blockExtent(
+        tester,
+        docB.blocks[15],
+      );
       final double wanted = (extent.top + 0.5 * extent.height).clamp(
         0.0,
         scroll.position.maxScrollExtent,
@@ -237,7 +245,7 @@ void main() {
     ) {
       final ({double top, double height}) extent = _blockExtent(
         tester,
-        doc.blocks[targetIndex].blockId,
+        doc.blocks[targetIndex],
       );
       expect(
         scroll.offset,
@@ -511,7 +519,7 @@ void main() {
         expect(controller.readingPlace.blockIndex, 99);
         final ({double top, double height}) extent = _blockExtent(
           tester,
-          full.blocks[99].blockId,
+          full.blocks[99],
         );
         expect(scroll.offset, closeTo(extent.top + 0.5 * extent.height, 0.5));
         // Mutation that fails this test: consuming the pending place while no
@@ -559,7 +567,7 @@ void main() {
       final MarkdownDocument doc = controller.document;
       final ({double top, double height}) extent = _blockExtent(
         tester,
-        doc.blocks[targetIndex].blockId,
+        doc.blocks[targetIndex],
       );
       expect(
         scroll.offset,
@@ -747,7 +755,7 @@ void main() {
         }
         final ({double top, double height}) extent = _blockExtent(
           tester,
-          m.doc.blocks[0].blockId,
+          m.doc.blocks[0],
         );
         expect(m.scroll.offset, lessThan(extent.top + extent.height));
         // Mutation that fails this test: encoding the last line as
@@ -801,7 +809,7 @@ void main() {
       await _settle(tester);
       final double sectionHeight = _blockExtent(
         tester,
-        m.doc.blocks.last.blockId,
+        m.doc.blocks.last,
       ).height;
       expect(sectionHeight, greaterThan(_viewport.height));
       final Map<int, double> offsets = <int, double>{};

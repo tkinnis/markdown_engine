@@ -2,8 +2,7 @@ import 'dart:async';
 import 'dart:math' as math;
 import 'dart:typed_data' show Float64List, Int32List;
 
-import 'package:flutter/foundation.dart'
-    show ValueListenable, immutable, listEquals;
+import 'package:flutter/foundation.dart' show immutable, listEquals;
 import 'package:flutter/rendering.dart'
     show
         BoxHitTestResult,
@@ -115,7 +114,7 @@ final class MarkdownBlockRenderContext {
     this.listDepth = 0,
     this.remoteImagesApproved = false,
     this.onRequestLoadRemoteImages,
-    this.streamActiveListenable,
+    this.streamIdentity,
     this.environment,
     this.resolvedBodyStyle,
     this.spanRoot,
@@ -190,10 +189,9 @@ final class MarkdownBlockRenderContext {
   /// Callback invoked when the user approves remote images in `ask` mode.
   final VoidCallback? onRequestLoadRemoteImages;
 
-  /// Optional listenable reporting whether an enclosing stream is currently
-  /// active (`true` while unfinished, `false` once finished), or `null` on
+  /// The enclosing stream, whose value is whether it is live, or `null` on
   /// non-streaming views.
-  final ValueListenable<bool>? streamActiveListenable;
+  final MarkdownStreamIdentity? streamIdentity;
 
   /// Pre-resolved ambient Flutter environment hoisted at the document root.
   final MarkdownRenderEnvironment? environment;
@@ -243,7 +241,7 @@ final class MarkdownBlockRenderContext {
   final bool nestedInsetCheckedShallow;
 
   /// Whether the blocks come from a stream, running or finished.
-  bool get isStream => streamActiveListenable != null;
+  bool get isStream => streamIdentity != null;
 
   /// Whether a container above the blocks built with this context has decided
   /// on the branch they are in.
@@ -327,7 +325,7 @@ final class MarkdownBlockRenderContext {
       listDepth: listDepth ?? this.listDepth,
       remoteImagesApproved: remoteImagesApproved,
       onRequestLoadRemoteImages: onRequestLoadRemoteImages,
-      streamActiveListenable: streamActiveListenable,
+      streamIdentity: streamIdentity,
       environment: nextEnvironment,
       resolvedBodyStyle: nextBodyStyle,
       spanRoot: spanRoot,
@@ -376,7 +374,7 @@ final class MarkdownBlockRenderContext {
       listDepth: listDepth,
       remoteImagesApproved: remoteImagesApproved,
       onRequestLoadRemoteImages: onRequestLoadRemoteImages,
-      streamActiveListenable: streamActiveListenable,
+      streamIdentity: streamIdentity,
       environment: environment,
       resolvedBodyStyle: resolvedBodyStyle,
       spanRoot: spanRoot,
@@ -417,7 +415,7 @@ final class MarkdownBlockRenderContext {
       listDepth: listDepth,
       remoteImagesApproved: remoteImagesApproved,
       onRequestLoadRemoteImages: onRequestLoadRemoteImages,
-      streamActiveListenable: streamActiveListenable,
+      streamIdentity: streamIdentity,
       environment: environment,
       resolvedBodyStyle: resolvedBodyStyle,
       spanRoot: spanRoot,
@@ -459,7 +457,7 @@ final class MarkdownBlockRenderContext {
       listDepth: listDepth,
       remoteImagesApproved: remoteImagesApproved,
       onRequestLoadRemoteImages: onRequestLoadRemoteImages,
-      streamActiveListenable: streamActiveListenable,
+      streamIdentity: streamIdentity,
       environment: environment,
       resolvedBodyStyle: resolvedBodyStyle,
       spanRoot: spanRoot,
@@ -503,7 +501,7 @@ final class MarkdownBlockRenderContext {
       listDepth: listDepth,
       remoteImagesApproved: remoteImagesApproved,
       onRequestLoadRemoteImages: onRequestLoadRemoteImages,
-      streamActiveListenable: streamActiveListenable,
+      streamIdentity: streamIdentity,
       environment: env.withSelectionRegistrar(registrar),
       resolvedBodyStyle: resolvedBodyStyle,
       spanRoot: spanRoot,
@@ -543,7 +541,7 @@ final class MarkdownBlockRenderContext {
       listDepth: listDepth,
       remoteImagesApproved: remoteImagesApproved,
       onRequestLoadRemoteImages: onRequestLoadRemoteImages,
-      streamActiveListenable: streamActiveListenable,
+      streamIdentity: streamIdentity,
       environment: environment,
       resolvedBodyStyle: resolvedBodyStyle,
       spanRoot: spanRoot,
@@ -584,7 +582,7 @@ final class MarkdownBlockRenderContext {
       listDepth: listDepth,
       remoteImagesApproved: remoteImagesApproved,
       onRequestLoadRemoteImages: onRequestLoadRemoteImages,
-      streamActiveListenable: streamActiveListenable,
+      streamIdentity: streamIdentity,
       environment: environment,
       resolvedBodyStyle: resolvedBodyStyle,
       spanRoot: spanRoot,
@@ -627,7 +625,7 @@ final class MarkdownBlockRenderContext {
       listDepth: listDepth,
       remoteImagesApproved: remoteImagesApproved,
       onRequestLoadRemoteImages: onRequestLoadRemoteImages,
-      streamActiveListenable: streamActiveListenable,
+      streamIdentity: streamIdentity,
       environment: environment,
       resolvedBodyStyle: resolvedBodyStyle,
       spanRoot: spanRoot,
@@ -665,7 +663,7 @@ final class MarkdownBlockRenderContext {
           listDepth == other.listDepth &&
           remoteImagesApproved == other.remoteImagesApproved &&
           onRequestLoadRemoteImages == other.onRequestLoadRemoteImages &&
-          identical(streamActiveListenable, other.streamActiveListenable) &&
+          identical(streamIdentity, other.streamIdentity) &&
           environment == other.environment &&
           resolvedBodyStyle == other.resolvedBodyStyle &&
           identical(spanRoot, other.spanRoot) &&
@@ -703,7 +701,7 @@ final class MarkdownBlockRenderContext {
     listDepth,
     remoteImagesApproved,
     onRequestLoadRemoteImages,
-    streamActiveListenable,
+    streamIdentity,
     environment,
     resolvedBodyStyle,
     spanRoot,
@@ -1189,7 +1187,9 @@ final class MarkdownListRowPlan implements MarkdownRowPlanLink {
 /// container, [build] gets [renderContext] itself. [key] keys the box, or,
 /// handed on to [build], the item when there is no box; an item that holds
 /// details blocks is built again as one opens or closes ([_DetailsBranch]),
-/// and [key] keys that.
+/// and [key] keys that. In a stream the widget that holds the branch takes a
+/// key from [branchId], the [listItemBranchId] of the item, instead
+/// ([_branchKeyOf]).
 ///
 /// The item and not its list is the branch, so an item is laid out from
 /// itself and the list's marker column alone: a virtualized list lays out
@@ -1209,6 +1209,7 @@ Widget _buildListItemBranch(
     Key? itemKey,
   )
   build,
+  required String branchId,
   Key? key,
 }) {
   if (renderContext.decidedOnNestedBranch ||
@@ -1220,6 +1221,7 @@ Widget _buildListItemBranch(
   }
   final MarkdownThemeData theme = renderContext.theme;
   final MarkdownListMetrics lm = theme.listMetrics;
+  final Key? branchKey = _branchKeyOf(renderContext, branchId) ?? key;
   Widget branchOf(
     BuildContext context, {
     Key? key,
@@ -1260,12 +1262,12 @@ Widget _buildListItemBranch(
   }
 
   if (!_startsDetailsBranch(item, renderContext)) {
-    return branchOf(context, key: key);
+    return branchOf(context, key: branchKey);
   }
   return _DetailsBranch(
-    key: key,
+    key: branchKey,
     controller: renderContext.controller,
-    isStream: renderContext.isStream,
+    stream: renderContext.streamIdentity,
     build: (BuildContext context, DetailsDisclosures disclosures) =>
         branchOf(context, disclosures: disclosures),
   );
@@ -1317,6 +1319,11 @@ Widget buildMarkdownListItemRow(
     ordered: plan.ordered,
     orderedWidth: plan.orderedWidth,
     env: plan.env,
+    branchId: listItemBranchId(
+      list,
+      index,
+      stream: effectiveContext.streamIdentity,
+    ),
     build:
         (
           BuildContext context,
@@ -1710,29 +1717,23 @@ final class NestedReuseSlot {
   }
 }
 
-/// The identity [node] keeps its state under inside a container: its type and
-/// start offset in a stream ([isStream]), whose block ids change as leading
-/// blocks freeze, and its [MarkdownBlockNode.blockId] otherwise or without a
-/// parsed span.
-String _nestedBlockViewId(MarkdownBlockNode node, {required bool isStream}) =>
-    isStream && node.span != SourceSpan.zero
-    ? '${node.runtimeType}@${node.span.startOffset}'
-    : node.blockId;
-
-/// The [_nestedBlockViewId] of each of [blocks], the children of one column
+/// The [streamedBlockId] of each of [blocks], the children of one column
 /// in a stream.
 ///
 /// Blocks parsed from HTML can start at the same offset, so a block that does
 /// not start after every block before it goes by its
 /// [MarkdownBlockNode.blockId].
-List<String> _streamedSiblingIds(List<MarkdownBlockNode> blocks) {
+List<String> _streamedSiblingIds(
+  List<MarkdownBlockNode> blocks,
+  MarkdownStreamIdentity stream,
+) {
   int furthest = -1;
   return <String>[
     for (final MarkdownBlockNode block in blocks)
       if (block.span.startOffset > furthest)
         () {
           furthest = block.span.startOffset;
-          return _nestedBlockViewId(block, isStream: true);
+          return streamedBlockId(block, stream: stream);
         }()
       else
         block.blockId,
@@ -2537,7 +2538,7 @@ Widget buildMarkdownBlockWidget(
       );
     case DetailsBlockNode():
       final Key detailsKey = ValueKey<String>(
-        'details-${_nestedBlockViewId(node, isStream: childRenderContext.isStream)}',
+        'details-${streamedBlockId(node, stream: childRenderContext.streamIdentity)}',
       );
       built = _buildContainerBranch(
         context,
@@ -4041,7 +4042,9 @@ ListItemBranch? listItemBranchFor(
 ///
 /// When [node] is the outermost container of a branch that holds details
 /// blocks, the branch is built again as one of them opens or closes
-/// ([_DetailsBranch]). [key] keys the widget that holds the branch then.
+/// ([_DetailsBranch]). [key] keys the widget that holds the branch then. In a
+/// stream the outermost container of any branch takes the key [_branchKeyOf]
+/// gives it instead.
 Widget _buildContainerBranch(
   BuildContext context,
   MarkdownBlockNode node,
@@ -4053,13 +4056,28 @@ Widget _buildContainerBranch(
   build, {
   Key? key,
 }) {
+  Key? branchKey() => _branchKeyOf(
+    renderContext,
+    streamedBlockId(node, stream: renderContext.streamIdentity),
+  );
   if (!_startsDetailsBranch(node, renderContext)) {
-    return build(context, renderContext);
+    final Widget built = build(context, renderContext);
+    final Key? holderKey =
+        !renderContext.decidedOnNestedBranch &&
+            _nestingFactsOf(
+              node,
+              fallbackOptions: renderContext.documentOptions,
+            ).hasChildContainer
+        ? branchKey()
+        : null;
+    return holderKey == null
+        ? built
+        : KeyedSubtree(key: holderKey, child: built);
   }
   return _DetailsBranch(
-    key: key,
+    key: branchKey() ?? key,
     controller: renderContext.controller,
-    isStream: renderContext.isStream,
+    stream: renderContext.streamIdentity,
     build: (BuildContext context, DetailsDisclosures disclosures) => build(
       context,
       _ensureNestedInsetContext(
@@ -4070,6 +4088,41 @@ Widget _buildContainerBranch(
       ),
     ),
   );
+}
+
+/// The key of the widget that holds the state of the outermost branch
+/// [branchId] of a stream, or `null` in a static document.
+///
+/// A streamed block moves between hosts as the stream settles and ends: from
+/// the tail sliver to the sliver of settled blocks, and from a slot of its own
+/// to a row of a virtualized list. The key finds the branch's element in the
+/// host it leaves, so its open details, focus and scroll offset move with it.
+/// A branch is drawn once in a view, and [branchId] is unique in a stream.
+Key? _branchKeyOf(MarkdownBlockRenderContext renderContext, String branchId) {
+  final MarkdownStreamIdentity? stream = renderContext.streamIdentity;
+  return stream == null ? null : _StreamBranchKey(stream.activity, branchId);
+}
+
+/// See [_branchKeyOf]. It compares the stream by the object that reports its
+/// activity, which stays the same while text of the stream is replaced; the
+/// revision of the text is part of [branchId].
+final class _StreamBranchKey extends GlobalKey {
+  const _StreamBranchKey(this.stream, this.branchId) : super.constructor();
+
+  final Object stream;
+  final String branchId;
+
+  @override
+  bool operator ==(Object other) =>
+      other is _StreamBranchKey &&
+      identical(stream, other.stream) &&
+      branchId == other.branchId;
+
+  @override
+  int get hashCode => Object.hash(identityHashCode(stream), branchId);
+
+  @override
+  String toString() => '[_StreamBranchKey $branchId]';
 }
 
 /// Whether [node] is the outermost container of a branch that holds details
@@ -4094,12 +4147,12 @@ final class _DetailsBranch extends StatefulWidget {
   const _DetailsBranch({
     super.key,
     required this.controller,
-    required this.isStream,
+    required this.stream,
     required this.build,
   });
 
   final MarkdownController? controller;
-  final bool isStream;
+  final MarkdownStreamIdentity? stream;
 
   /// Builds the branch as the given disclosures draw it.
   final Widget Function(BuildContext context, DetailsDisclosures disclosures)
@@ -4117,7 +4170,7 @@ final class _DetailsBranchState extends State<_DetailsBranch>
       <String, ({bool initiallyOpen, bool isOpen})>{};
 
   String _stateKeyOf(DetailsBlockNode node) =>
-      _nestedBlockViewId(node, isStream: widget.isStream);
+      streamedBlockId(node, stream: widget.stream);
 
   @override
   bool isOpen(DetailsBlockNode node) {
@@ -4973,9 +5026,10 @@ Widget _buildBlockColumn(
     isMarginTransparentContainer: isMarginTransparentContainer,
   );
   final MarkdownThemeData theme = renderContext.theme;
-  final List<String>? streamedIds = renderContext.isStream
-      ? _streamedSiblingIds(blocks)
-      : null;
+  final MarkdownStreamIdentity? stream = renderContext.streamIdentity;
+  final List<String>? streamedIds = stream == null
+      ? null
+      : _streamedSiblingIds(blocks, stream);
   String idOf(int index) => streamedIds?[index] ?? blocks[index].blockId;
 
   Widget buildChildAt(int index, {double extraTopPadding = 0.0}) {
@@ -5344,7 +5398,7 @@ Widget _footnoteInlineList(
   MarkdownBlockRenderContext renderContext,
 ) => Builder(
   key: ValueKey<String>(
-    _nestedBlockViewId(list, isStream: renderContext.isStream),
+    streamedBlockId(list, stream: renderContext.streamIdentity),
   ),
   builder: (BuildContext inner) {
     // The footnote definition around the list is its branch's outermost
@@ -5862,7 +5916,7 @@ Widget _buildHeading(
 Object? _selectionTokenOf(
   MarkdownBlockNode node,
   MarkdownBlockRenderContext renderContext,
-) => renderContext.streamActiveListenable == null ? node.contentIdentity : null;
+) => renderContext.streamIdentity == null ? node.contentIdentity : null;
 
 Widget _buildParagraph(
   BuildContext context,
@@ -5998,20 +6052,19 @@ Widget _buildDefaultCodeBlock(
 ) {
   if (renderContext.delegates.enableBuiltInMermaid &&
       isMermaidFence(node, options: renderContext.documentOptions)) {
-    final ValueListenable<bool>? streamActiveListenable =
-        renderContext.streamActiveListenable;
+    final MarkdownStreamIdentity? streamIdentity = renderContext.streamIdentity;
     final bool isStreamingIncomplete =
         node.isFenced &&
         !node.isFenceClosed &&
-        (streamActiveListenable?.value ?? false);
+        (streamIdentity?.value ?? false);
     return BuiltInMermaidDiagram(
       key: ValueKey<String>(
-        'mermaid-${_nestedBlockViewId(node, isStream: renderContext.isStream)}',
+        'mermaid-${streamedBlockId(node, stream: renderContext.streamIdentity)}',
       ),
       node: node,
       theme: renderContext.theme,
       isStreamingIncomplete: isStreamingIncomplete,
-      streamActiveListenable: streamActiveListenable,
+      streamActiveListenable: streamIdentity,
       onTapMermaid: renderContext.delegates.onTapMermaid,
       diagramViewer: renderContext.renderOptions.diagramViewer,
     );
@@ -6019,7 +6072,7 @@ Widget _buildDefaultCodeBlock(
 
   return _MarkdownCodeBlock(
     key: ValueKey<String>(
-      'code-${_nestedBlockViewId(node, isStream: renderContext.isStream)}',
+      'code-${streamedBlockId(node, stream: renderContext.streamIdentity)}',
     ),
     node: node,
     theme: renderContext.theme,
@@ -6813,7 +6866,7 @@ Widget _buildList(
     sharedShape,
     env,
   );
-  final bool isStream = renderContext.isStream;
+  final MarkdownStreamIdentity? stream = renderContext.streamIdentity;
   final bool singleItemStartsBranch =
       items.length == 1 && _itemStartsBranch(items[0], renderContext);
   // A list of two or more items, or a one-item list whose item starts a
@@ -6822,7 +6875,7 @@ Widget _buildList(
   final bool keyed = items.length > 1 || singleItemStartsBranch;
   Widget item(int i) {
     final bool itemTight = node.isItemTight(i);
-    final String itemId = listItemBranchId(node, i, isStream: isStream);
+    final String itemId = listItemBranchId(node, i, stream: stream);
     final Key? itemKey = keyed ? ValueKey<String>(itemId) : null;
     return _buildNestedBlock(
       renderContext,
@@ -6840,6 +6893,7 @@ Widget _buildList(
           ordered: node.ordered,
           orderedWidth: orderedWidth,
           env: env,
+          branchId: itemId,
           key: itemKey,
           build:
               (

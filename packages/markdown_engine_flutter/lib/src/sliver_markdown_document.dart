@@ -51,18 +51,18 @@ final class MarkdownStreamingHostScope extends InheritedWidget {
   /// Creates a [MarkdownStreamingHostScope].
   const MarkdownStreamingHostScope({
     super.key,
-    required this.streamActiveListenable,
+    required this.streamIdentity,
     this.slotListenableFor,
     this.blockRegistry,
     required super.child,
   });
 
-  /// Optional listenable reporting whether the enclosing stream is currently
-  /// active (`true` while unfinished, `false` once finished), or `null` on
-  /// non-streaming views.
-  final ValueListenable<bool>? streamActiveListenable;
+  /// The stream of the enclosing view, whose value is whether it is live, or
+  /// `null` on non-streaming views.
+  final MarkdownStreamIdentity? streamIdentity;
 
-  /// Optional provider returning a per-block listenable keyed by `blockId`.
+  /// Optional provider returning a per-block listenable keyed by
+  /// [topLevelSlotIdOf].
   final ValueListenable<MarkdownBlockNode> Function(MarkdownBlockNode block)?
   slotListenableFor;
 
@@ -78,7 +78,7 @@ final class MarkdownStreamingHostScope extends InheritedWidget {
 
   @override
   bool updateShouldNotify(MarkdownStreamingHostScope oldWidget) =>
-      !identical(streamActiveListenable, oldWidget.streamActiveListenable) ||
+      !identical(streamIdentity, oldWidget.streamIdentity) ||
       slotListenableFor != oldWidget.slotListenableFor ||
       !identical(blockRegistry, oldWidget.blockRegistry);
 }
@@ -160,7 +160,8 @@ final class MarkdownBlockVisibility extends InheritedWidget {
 /// top-level block, or each item row of a top-level list virtualized by
 /// [MarkdownRenderOptions.virtualizeContainerItems]) on demand via
 /// [SliverChildBuilderDelegate], keyed by [MarkdownBlockNode.blockId] for
-/// state preservation across incremental edits.
+/// state preservation across incremental edits, or in a stream by the type and
+/// the start of the block, which stay as it settles.
 ///
 /// Under a `SelectionArea` each mounted sliver row registers at most one
 /// selectable with the enclosing registrar: a row holding several selectable
@@ -321,12 +322,13 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
   /// slots, followed so the sliver builds its rows once the stream ends.
   ValueListenable<bool>? _streamActivity;
 
-  bool get _isStream =>
-      _widgetStreamActiveNotifier != null ||
-      (mounted &&
-          MarkdownStreamingHostScope.readOnly(context)
-                  ?.streamActiveListenable !=
-              null);
+  /// The stream this sliver draws blocks of, the enclosing view's before its
+  /// own, or `null` when it draws a static document.
+  MarkdownStreamIdentity? get _stream =>
+      (mounted
+          ? MarkdownStreamingHostScope.readOnly(context)?.streamIdentity
+          : null) ??
+      _widgetStream;
 
   MarkdownBlockRenderContext? _blockCacheContext;
 
@@ -342,6 +344,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
   RetiredSpanHandleTracker? _retiredSpanHandles;
   MarkdownBlockSelectionBook? _selectionBook;
   ValueNotifier<bool>? _widgetStreamActiveNotifier;
+  MarkdownStreamIdentity? _widgetStream;
   final _MarkdownSliverExtentCache _extentCache = _MarkdownSliverExtentCache();
   MarkdownStreamEndFollower? _standaloneStreamEndFollower;
   bool _standaloneFollowActive = false;
@@ -626,7 +629,9 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     if (active) {
       final ValueNotifier<bool>? existing = _widgetStreamActiveNotifier;
       if (existing == null) {
-        _widgetStreamActiveNotifier = ValueNotifier<bool>(true);
+        _widgetStream = MarkdownStreamIdentity(
+          _widgetStreamActiveNotifier = ValueNotifier<bool>(true),
+        );
       } else if (!existing.value) {
         existing.value = true;
       }
@@ -881,7 +886,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
             spanHandles: _spanHandles,
             retiredSpanHandles: tracker,
             selectionBook: _selectionBook,
-            isStream: _isStream,
+            stream: _stream,
           );
           _rowBottomSpacings.retainWhere(_cachedBlockNodes.containsKey);
         }
@@ -986,6 +991,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     _lastRowTable = null;
     _widgetStreamActiveNotifier?.dispose();
     _widgetStreamActiveNotifier = null;
+    _widgetStream = null;
     _extentCache.release();
     super.dispose();
   }
@@ -1091,19 +1097,19 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
   /// placing a row at another block's index.
   int? _visibleIndexOf(String id) {
     final List<MarkdownBlockNode> blocks = _visibleBlocks;
-    final bool isStream = _isStream;
+    final MarkdownStreamIdentity? stream = _stream;
     final CachedBlockEntry? cached = _cachedBlockNodes[id];
     if (cached != null) {
       final int index = cached.blockIndex;
       if (index >= 0 &&
           index < blocks.length &&
-          topLevelSlotIdOf(blocks[index], isStream: isStream) == id) {
+          topLevelSlotIdOf(blocks[index], stream: stream) == id) {
         return index;
       }
     }
     final Map<String, int> map = _idToIndex ??= _indexBlockIds(
       blocks,
-      isStream: isStream,
+      stream: stream,
     );
     return map[id];
   }
@@ -1211,7 +1217,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
         runs.clear();
       } else {
         runs.removeWhere(
-          (String id, _RunCacheEntry _) => next.rowOfId(id) == null,
+          (String id, _RunCacheEntry _) => _visibleIndexOf(id) == null,
         );
       }
     }
@@ -1471,7 +1477,10 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       final MarkdownBlockNode topBlock = path.first;
       final int blockIndex = descriptor.visibleIndex;
       final String itemId = rowBlock.blockId;
-      final String topId = topBlock.blockId;
+      final String topId = topLevelSlotIdOf(
+        topBlock,
+        stream: renderContext.streamIdentity,
+      );
       final bool needsBlockScope =
           baseNeedsScope ||
           (_spanHandles != null && _spanHandles!.containsKey(topId));
@@ -1722,8 +1731,8 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     final MarkdownUrlPolicy resolvedPolicy = widget.delegates.resolveUrlPolicy(
       widget.document.options.urlPolicy,
     );
-    final ValueListenable<bool>? streamActiveListenable =
-        streamScope?.streamActiveListenable ?? _widgetStreamActiveNotifier;
+    final MarkdownStreamIdentity? streamIdentity =
+        streamScope?.streamIdentity ?? _widgetStream;
     final bool hostAdaptiveRows = MarkdownRowBoundaryScope.adaptiveOf(context);
     final MarkdownBlockRenderContext renderContext = MarkdownBlockRenderContext(
       theme: resolvedTheme,
@@ -1741,7 +1750,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
           : null,
       remoteImagesApproved: widget.remoteImagesApproved,
       onRequestLoadRemoteImages: widget.onRequestLoadRemoteImages,
-      streamActiveListenable: streamActiveListenable,
+      streamIdentity: streamIdentity,
       environment: env,
       resolvedBodyStyle: env.resolveTextStyle(resolvedTheme.bodyTextStyle()),
       softBreakAsHardBreak: widget.document.options.softBreakAsHardBreak,
@@ -1765,7 +1774,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     slotListenableFor = streamScope?.slotListenableFor;
     final ValueListenable<bool>? streamActivity = slotListenableFor == null
         ? null
-        : streamScope!.streamActiveListenable;
+        : streamScope!.streamIdentity;
     _followStreamActivity(streamActivity);
     final bool streamLive =
         slotListenableFor != null && (streamActivity?.value ?? true);
@@ -1844,10 +1853,9 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
         ? null
         : _FloatChainRows(floatTable, renderContext);
 
-    final bool isStream = streamActiveListenable != null;
     Widget? buildBlock(BuildContext itemContext, int index) {
       final MarkdownBlockNode block = blocks[index];
-      final String blockId = topLevelSlotIdOf(block, isStream: isStream);
+      final String blockId = topLevelSlotIdOf(block, stream: streamIdentity);
       final bool receivesFloats =
           floatHostRows.isNotEmpty &&
           rowMayReceiveFloats(
@@ -2061,7 +2069,10 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     Widget buildLinkRun(BuildContext itemContext, MarkdownRowDescriptor row) {
       final List<MarkdownBlockNode> members = row.blocks;
       final int first = row.visibleIndex;
-      final String rowId = members.first.blockId;
+      final String rowId = topLevelSlotIdOf(
+        members.first,
+        stream: streamIdentity,
+      );
       final bool receivesFloats =
           floatHostRows.isNotEmpty &&
           rows != null &&
@@ -2077,7 +2088,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       for (int i = 0; i < members.length; i++) {
         final int index = first + i;
         final MarkdownBlockNode block = members[i];
-        final String blockId = block.blockId;
+        final String blockId = topLevelSlotIdOf(block, stream: streamIdentity);
         spacings.add(
           topLevelBlockBottomSpacing(
             blocks,
@@ -2249,15 +2260,27 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
             childCount: rows.rowCount,
             addAutomaticKeepAlives: widget.addAutomaticKeepAlives,
             addRepaintBoundaries: delegateBoundaries,
-            // A row is keyed by the first block it builds, so a key finds
-            // the row that block starts; a block that joined another row
-            // (a link run, a split block's own id) keeps no element.
+            // A row is keyed by the first block it builds, a top-level block
+            // by its slot and a block inside a split one by its block id, so
+            // a key finds the row that block starts; a block that joined
+            // another row (a link run, a split block's own id) keeps no
+            // element.
             findChildIndexCallback: (Key key) {
               if (key is! ValueKey<String>) {
                 return null;
               }
+              final int? index = _visibleIndexOf(key.value);
+              if (index != null) {
+                final int row = rows.rowOfVisibleIndex(index);
+                final MarkdownRowDescriptor descriptor = rows.rows[row];
+                return descriptor.path.length == 1 &&
+                        descriptor.visibleIndex == index
+                    ? row
+                    : null;
+              }
               final int? row = rows.rowOfId(key.value);
               return row != null &&
+                      rows.rows[row].path.length > 1 &&
                       rows.rows[row].path.last.blockId == key.value
                   ? row
                   : null;
@@ -2541,9 +2564,8 @@ final class _StreamingBlockSlotState extends State<_StreamingBlockSlot>
       inner = _cachedInner!;
       _cachedNode = node;
     } else {
-      final bool isStream = widget.renderContext.streamActiveListenable != null;
       inner = _nestedReuse.rebuild(
-        topLevelSlotIdOf(node, isStream: isStream),
+        topLevelSlotIdOf(node, stream: widget.renderContext.streamIdentity),
         () => buildMarkdownBlockWidget(
           context,
           node,
@@ -2863,7 +2885,7 @@ int get debugBlockIdMapCount => _debugBlockIdMaps;
 /// A map of the slot id of each of [blocks] to its index.
 Map<String, int> _indexBlockIds(
   List<MarkdownBlockNode> blocks, {
-  bool isStream = false,
+  required MarkdownStreamIdentity? stream,
 }) {
   assert(() {
     _debugBlockIdMaps++;
@@ -2871,7 +2893,7 @@ Map<String, int> _indexBlockIds(
   }());
   return <String, int>{
     for (int i = 0; i < blocks.length; i++)
-      topLevelSlotIdOf(blocks[i], isStream: isStream): i,
+      topLevelSlotIdOf(blocks[i], stream: stream): i,
   };
 }
 

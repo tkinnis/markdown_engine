@@ -1973,7 +1973,7 @@ void main() {
     testWidgets(
       'non-streaming MarkdownView with built-in Mermaid mounts 0 MarkdownBlockScopes and reuses BuiltInMermaidDiagram across top prepends',
       (WidgetTester tester) async {
-        // Mutation that fails this test: pass a non-null streamActiveListenable
+        // Mutation that fails this test: pass a non-null streamIdentity
         // on non-streaming views or fail to reuse BuiltInMermaidDiagram across
         // top prepends.
         const MarkdownEngine engine = MarkdownEngine();
@@ -2030,7 +2030,7 @@ void main() {
         'multi-chunk nested Mermaid into _StreamingBlockSlot stays in preview across 1-byte chunks with 0 MarkdownBlockScopes and resolves on fence close or stream.finish() (scrollable: $scrollable)',
         (WidgetTester tester) async {
           // Mutations that fail this test:
-          // 1. Ignore `node.isFenceClosed` or `streamActiveListenable` in
+          // 1. Ignore `node.isFenceClosed` or `streamIdentity` in
           //    `_buildDefaultCodeBlock` / `_BuiltInMermaidDiagramState`.
           // 2. Flip `isFenceClosed` to true on `' '` / `'>'` intermediate
           //    1-byte chunks before `' ```\n'`.
@@ -2126,7 +2126,7 @@ void main() {
       (WidgetTester tester) async {
         // Mutations that fail this test:
         // 1. Fail to subscribe `_BuiltInMermaidDiagramState` to
-        //    `streamActiveListenable` when `!node.isFenceClosed` (settled
+        //    `streamIdentity` when `!node.isFenceClosed` (settled
         //    containers stay stuck on preview after `stream.finish()`).
         // 2. Reuse a cached `_StreamingBlockSlot` without checking
         //    `identical(existingSlot.blockListenable, resolvedListenable)` on

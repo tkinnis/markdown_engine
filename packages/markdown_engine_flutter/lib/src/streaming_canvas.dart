@@ -61,7 +61,8 @@ import 'block_renderer.dart'
         listItemBranchFor,
         nestedInsetMemoFor,
         resolveCanvasNestedContainerOverflow;
-import 'block_scope.dart' show listItemBranchId;
+import 'block_scope.dart'
+    show MarkdownStreamIdentity, listItemBranchId, streamedBlockId;
 import 'code_tab_stops.dart'
     show
         applyMarkdownCodeTabStops,
@@ -102,6 +103,9 @@ final class MarkdownStreamingCanvasPayload {
     this.includeTopPadding = true,
     this.includeBottomPadding = true,
     this.settledPrefixCount = 0,
+    this.stream = const MarkdownStreamIdentity(
+      AlwaysStoppedAnimation<bool>(true),
+    ),
   });
 
   /// Latest parsed Markdown document.
@@ -142,10 +146,15 @@ final class MarkdownStreamingCanvasPayload {
   /// streaming controller so layout sync can skip re-scanning them.
   final int settledPrefixCount;
 
+  /// The stream [document] is read from, which the canvas keeps the state of
+  /// its blocks under.
+  final MarkdownStreamIdentity stream;
+
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
       other is MarkdownStreamingCanvasPayload &&
+          identical(stream, other.stream) &&
           revision == other.revision &&
           startBlockIndex == other.startBlockIndex &&
           includeTopPadding == other.includeTopPadding &&
@@ -160,6 +169,7 @@ final class MarkdownStreamingCanvasPayload {
   @override
   int get hashCode => Object.hash(
     revision,
+    identityHashCode(stream),
     startBlockIndex,
     includeTopPadding,
     includeBottomPadding,
@@ -1160,6 +1170,7 @@ final class _CanvasTableLayout extends _CanvasNodeLayout {
 
 final class _CanvasTopBlockEntry {
   _CanvasTopBlockEntry({
+    required this.id,
     required this.block,
     required this.top,
     required this.layout,
@@ -1186,6 +1197,8 @@ final class _CanvasTopBlockEntry {
     return prevTotal > 0 ? prevTotal + 1 + charCount : charCount;
   }
 
+  /// The [_ResolvedCanvasStyles.idOf] of [block].
+  String id;
   MarkdownBlockNode block;
   double top;
   _CanvasNodeLayout layout;
@@ -2110,6 +2123,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
 
     final bool stylesInvalid =
         _laidOutTheme != theme ||
+        !identical(_styles?.stream, payload.stream) ||
         _laidOutEnv != env ||
         _laidOutSoftBreakAsHardBreak != softBreakAsHardBreak ||
         _laidOutHorizontalScrollbar != horizontalScrollbar;
@@ -2123,6 +2137,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
       _styles = _ResolvedCanvasStyles(
         theme: theme,
         env: env,
+        stream: payload.stream,
         softBreakAsHardBreak: softBreakAsHardBreak,
         horizontalScrollbar: horizontalScrollbar,
       );
@@ -2291,19 +2306,12 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
       final _CanvasTopBlockEntry? oldSlot = visibleIdx < prevEntriesLen
           ? _entries[visibleIdx]
           : null;
-      final _CanvasTopBlockEntry? rawPrev = _entriesById[b.blockId];
+      final String id = styles.idOf(b);
+      final _CanvasTopBlockEntry? rawPrev = _entriesById[id];
       final _CanvasTopBlockEntry? prev =
-          (rawPrev != null &&
-              rawPrev.slotIndex >= visibleIdx &&
-              rawPrev.block.blockId == b.blockId)
+          rawPrev != null && rawPrev.slotIndex >= visibleIdx && rawPrev.id == id
           ? rawPrev
-          : (b is ListNode &&
-                    oldSlot != null &&
-                    oldSlot.block is ListNode &&
-                    b.span != SourceSpan.zero &&
-                    oldSlot.block.span.startOffset == b.span.startOffset
-                ? oldSlot
-                : null);
+          : null;
       final _CanvasNodeLayout layout;
       if (!configInvalid &&
           prev != null &&
@@ -2324,12 +2332,12 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
       if (oldSlot != null &&
           identical(layout, oldSlot.layout) &&
           oldSlot.top == y &&
-          oldSlot.block.blockId == b.blockId) {
+          oldSlot.id == id) {
         oldSlot
           ..block = b
           ..slotIndex = visibleIdx;
         totalLen = oldSlot.cumulativeEndChars;
-        _entriesById[b.blockId] = oldSlot;
+        _entriesById[id] = oldSlot;
       } else {
         anyVisualChange = true;
         if (y < dirtyMinTop) {
@@ -2381,6 +2389,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
             }
           }
           oldSlot
+            ..id = id
             ..block = b
             ..top = y
             ..layout = layout
@@ -2388,9 +2397,10 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
             ..charCount = charCount
             ..cumulativeEndChars = totalLen
             ..slotIndex = visibleIdx;
-          _entriesById[b.blockId] = oldSlot;
+          _entriesById[id] = oldSlot;
         } else {
           final _CanvasTopBlockEntry entry = _CanvasTopBlockEntry(
+            id: id,
             block: b,
             top: y,
             layout: layout,
@@ -2401,7 +2411,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
             _overflowingEntryCount++;
           }
           _entries.add(entry);
-          _entriesById[b.blockId] = entry;
+          _entriesById[id] = entry;
         }
       }
       y += layout.height;
@@ -2443,7 +2453,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
       _entriesById.clear();
       for (int i = 0; i < _entries.length; i++) {
         final _CanvasTopBlockEntry entry = _entries[i];
-        _entriesById[entry.block.blockId] = entry;
+        _entriesById[entry.id] = entry;
       }
     }
 
@@ -3634,6 +3644,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         (_styles = _ResolvedCanvasStyles(
           theme: _effectiveTheme,
           env: _environment,
+          stream: _listenable.value.stream,
           softBreakAsHardBreak:
               _listenable.value.document.options.softBreakAsHardBreak,
           horizontalScrollbar:
@@ -4629,6 +4640,7 @@ final class _ResolvedCanvasStyles {
   _ResolvedCanvasStyles({
     required this.theme,
     required this.env,
+    required this.stream,
     required this.softBreakAsHardBreak,
     required this.horizontalScrollbar,
   });
@@ -4639,8 +4651,15 @@ final class _ResolvedCanvasStyles {
 
   final MarkdownThemeData theme;
   final MarkdownRenderEnvironment env;
+
+  /// The stream the blocks are read from.
+  final MarkdownStreamIdentity stream;
   final bool softBreakAsHardBreak;
   final bool horizontalScrollbar;
+
+  /// The id the canvas keeps the scroll offset and the copy state of [node]
+  /// under.
+  String idOf(MarkdownBlockNode node) => streamedBlockId(node, stream: stream);
 
   TextStyle? _bodyStyle;
   TextStyle get bodyStyle =>
@@ -5318,10 +5337,10 @@ final class _ResolvedCanvasStyles {
                 dy: cy + run.dy,
                 plainText: run.plainText,
                 overflowBlockId: startsHScroll
-                    ? (innerOverflow ?? node.blockId)
+                    ? (innerOverflow ?? idOf(node))
                     : innerOverflow,
                 outerOverflowBlockId: startsHScroll && innerOverflow != null
-                    ? node.blockId
+                    ? idOf(node)
                     : run.outerOverflowBlockId,
               ),
             );
@@ -5361,7 +5380,7 @@ final class _ResolvedCanvasStyles {
         return _CanvasBlockQuoteLayout(
           height: totalHeight,
           textRuns: allRuns,
-          blockId: node.blockId,
+          blockId: idOf(node),
           width: maxWidth,
           contentWidth: contentWidth,
           contentHeight: contentHeight,
@@ -5450,8 +5469,8 @@ final class _ResolvedCanvasStyles {
   }
 
   /// Item [index] of [list] as a list of one with the item's own number.
-  static ListNode _listOfItem(ListNode list, int index) => ListNode(
-    blockId: listItemBranchId(list, index, isStream: true),
+  ListNode _listOfItem(ListNode list, int index) => ListNode(
+    blockId: listItemBranchId(list, index, stream: stream),
     items: <ListItemNode>[list.items[index]],
     ordered: list.ordered,
     start: list.start + index,
@@ -5955,7 +5974,7 @@ final class _ResolvedCanvasStyles {
       prefixHasHorizontalOverflow: prefixHasOverflow,
       tailItems: tailItems,
       orderedMarkerWidth: orderedWidth,
-      blockId: node.blockId,
+      blockId: idOf(node),
       viewportWidth: maxWidth,
       contentWidth: layoutWidth,
       contentHeight: y,
@@ -6061,10 +6080,10 @@ final class _ResolvedCanvasStyles {
           dx: codeDx,
           dy: codeTop,
           plainText: trimmed,
-          overflowBlockId: clipCode ? node.blockId : null,
+          overflowBlockId: clipCode ? idOf(node) : null,
         ),
       ],
-      blockId: node.blockId,
+      blockId: idOf(node),
       width: maxWidth,
       headerHeight: headerHeight,
       badgeText: badgeText,
@@ -6111,7 +6130,7 @@ final class _ResolvedCanvasStyles {
     if (columnCount == 0 || totalRows == 0) {
       return _CanvasTableLayout(
         height: 0.0,
-        blockId: node.blockId,
+        blockId: idOf(node),
         gridHeight: 0.0,
         textRuns: const <_CanvasTextRun>[],
         totalWidth: 0.0,
@@ -6383,7 +6402,7 @@ final class _ResolvedCanvasStyles {
     final double tableStartX = isRtl ? maxWidth - totalWidth : 0.0;
     final double maxScroll = horizontalOverflowExtent(totalWidth, maxWidth);
     final bool tableOverflows = maxScroll > 0.0;
-    final String? overflowBlockId = tableOverflows ? node.blockId : null;
+    final String? overflowBlockId = tableOverflows ? idOf(node) : null;
 
     // Pass 3: update cell painter wrap widths only when targetWrapW changes,
     // position cells, record skipped interior borders, and resolve one fill
@@ -6508,7 +6527,7 @@ final class _ResolvedCanvasStyles {
 
     return _CanvasTableLayout(
       height: y + extraBottom,
-      blockId: node.blockId,
+      blockId: idOf(node),
       gridHeight: y,
       textRuns: allRuns,
       totalWidth: totalWidth,

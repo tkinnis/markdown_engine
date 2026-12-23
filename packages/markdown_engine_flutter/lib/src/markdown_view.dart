@@ -13,6 +13,11 @@ import 'package:markdown_engine/markdown_engine.dart';
 // ignore: implementation_imports
 import 'package:markdown_engine/src/float_hosts.dart'
     show floatCountOf, floatHostIndicesOf, hasFloatHosts;
+// ignore: implementation_imports
+import 'package:markdown_engine/src/stream_text_revisions.dart'
+    show StreamTextRevisions;
+// ignore: implementation_imports
+import 'package:markdown_engine/src/streaming.dart' show streamTextRevisionsOf;
 
 import 'block_anchor_registry.dart';
 import 'block_decorations.dart';
@@ -323,6 +328,7 @@ final class _MarkdownViewState extends State<MarkdownView>
   bool _hadNonScrollingFallback = false;
   bool _hasMountedContent = false;
   bool? _lastPayloadStreamActive;
+  MarkdownStreamIdentity? _lastPayloadStream;
   MarkdownOptions? _lastPayloadDocOptions;
   MarkdownThemeData? _lastPayloadTheme;
   MarkdownBuilderDelegates? _lastPayloadDelegates;
@@ -389,7 +395,7 @@ final class _MarkdownViewState extends State<MarkdownView>
   }
 
   ValueNotifier<MarkdownBlockNode> _slotListenableFor(MarkdownBlockNode block) {
-    final String slotId = topLevelSlotIdOf(block, isStream: true);
+    final String slotId = topLevelSlotIdOf(block, stream: _stream);
     final ValueNotifier<MarkdownBlockNode>? existing = _slotNotifiers[slotId];
     if (existing != null) {
       if (!identical(existing.value, block)) {
@@ -399,6 +405,31 @@ final class _MarkdownViewState extends State<MarkdownView>
     }
     return _slotNotifiers[slotId] = ValueNotifier<MarkdownBlockNode>(block);
   }
+
+  /// Drops the slots of blocks [_document] does not hold, which text the
+  /// stream replaced leaves behind.
+  ///
+  /// A mounted slot may listen to one until the view is built again, so the
+  /// notifiers are let go, not disposed.
+  void _dropReplacedSlots() {
+    if (_slotNotifiers.isEmpty) {
+      return;
+    }
+    final Set<String> held = <String>{
+      for (final MarkdownBlockNode block in _document.blocks)
+        topLevelSlotIdOf(block, stream: _stream),
+    };
+    _slotNotifiers.removeWhere((String id, _) => !held.contains(id));
+  }
+
+  /// Whether [a] and [b], blocks at one index of two snapshots of the stream,
+  /// draw in the same slot, so the slot's notifier hands the later one on.
+  ///
+  /// Both are read under the identity the stream has once it gave out the
+  /// later snapshot; a payload is built again when that identity changes.
+  bool _sameSlot(MarkdownBlockNode a, MarkdownBlockNode b) =>
+      topLevelSlotIdOf(a, stream: _stream) ==
+      topLevelSlotIdOf(b, stream: _stream);
 
   void _syncSlotNotifiersInRange(
     List<MarkdownBlockNode> blocks,
@@ -410,7 +441,7 @@ final class _MarkdownViewState extends State<MarkdownView>
     for (int i = clampedEnd - 1; i >= clampedStart; i--) {
       final MarkdownBlockNode block = blocks[i];
       final ValueNotifier<MarkdownBlockNode>? slot =
-          _slotNotifiers[topLevelSlotIdOf(block, isStream: true)];
+          _slotNotifiers[topLevelSlotIdOf(block, stream: _stream)];
       if (slot != null && !identical(slot.value, block)) {
         slot.value = block;
       }
@@ -450,6 +481,7 @@ final class _MarkdownViewState extends State<MarkdownView>
     includeTopPadding: !isTail && _documentDrawsBlock,
     includeBottomPadding: false,
     settledPrefixCount: settledPrefixCount,
+    stream: _stream!,
   );
 
   bool get _canUseStreamingCanvasDelegates {
@@ -511,9 +543,7 @@ final class _MarkdownViewState extends State<MarkdownView>
           _settledCanvasCheckedCount++;
           continue;
         }
-        if (block is ListNode &&
-            prev is ListNode &&
-            prev.blockId == block.blockId) {
+        if (block is ListNode && prev is ListNode && _sameSlot(prev, block)) {
           startItemIndex = sharedListItemPrefix(prev.items, block.items);
         }
       }
@@ -537,9 +567,7 @@ final class _MarkdownViewState extends State<MarkdownView>
         if (identical(block, prev)) {
           continue;
         }
-        if (block is ListNode &&
-            prev is ListNode &&
-            prev.blockId == block.blockId) {
+        if (block is ListNode && prev is ListNode && _sameSlot(prev, block)) {
           startItemIndex = sharedListItemPrefix(prev.items, block.items);
         }
       }
@@ -582,9 +610,7 @@ final class _MarkdownViewState extends State<MarkdownView>
         if (identical(block, prev)) {
           continue;
         }
-        if (block is ListNode &&
-            prev is ListNode &&
-            prev.blockId == block.blockId) {
+        if (block is ListNode && prev is ListNode && _sameSlot(prev, block)) {
           startItemIndex = sharedListItemPrefix(prev.items, block.items);
         }
       }
@@ -748,6 +774,7 @@ final class _MarkdownViewState extends State<MarkdownView>
     _lastPayloadBlockDecorations = widget.blockDecorations;
     _lastPayloadPadding = widget.padding;
     _lastPayloadStreamActive = isActiveStream;
+    _lastPayloadStream = _stream;
     _lastPayloadDocOptions = _document.options;
     _lastStreamMode = mode;
     _lastStreamFloatHosts = floatHostIndicesOf(_document);
@@ -786,6 +813,7 @@ final class _MarkdownViewState extends State<MarkdownView>
         _hadNonScrollingFallback ||
         _lastPayloadDelegates != widget.delegates ||
         !identical(_lastPayloadController, _activeController) ||
+        !identical(_lastPayloadStream, _stream) ||
         _lastPayloadShowFrontmatter != widget.showFrontmatter ||
         _lastPayloadRemoteImagesApproved != approved ||
         _lastPayloadBlockDecorations != widget.blockDecorations ||
@@ -949,7 +977,7 @@ final class _MarkdownViewState extends State<MarkdownView>
           !listEquals(floatHostIndicesOf(_document), _lastStreamFloatHosts);
       if (!tailStructuralChange && newLen > settledCount) {
         for (int i = newLen - 1; i >= settledCount; i--) {
-          if (blocks[i].blockId != _lastStreamBlocks[i].blockId) {
+          if (!_sameSlot(blocks[i], _lastStreamBlocks[i])) {
             tailStructuralChange = true;
             break;
           }
@@ -995,7 +1023,7 @@ final class _MarkdownViewState extends State<MarkdownView>
     // Single-sliver widget mode (`widgetFull`).
     final int updateScanStart = _lastSettledScanStart.clamp(0, newLen);
     bool prefixIdentityChanged = false;
-    bool prefixBlockIdChanged = false;
+    bool prefixSlotChanged = false;
     if (updateScanStart > 0 &&
         _lastStreamMode == _StreamRenderMode.widgetFull) {
       if (settledCount < _lastSettledScanStart ||
@@ -1003,13 +1031,13 @@ final class _MarkdownViewState extends State<MarkdownView>
         prefixIdentityChanged = true;
       }
       if (prevLen < updateScanStart) {
-        prefixBlockIdChanged = true;
+        prefixSlotChanged = true;
       } else {
         for (int i = updateScanStart - 1; i >= 0; i--) {
           if (!identical(blocks[i], _lastStreamBlocks[i])) {
             prefixIdentityChanged = true;
-            if (blocks[i].blockId != _lastStreamBlocks[i].blockId) {
-              prefixBlockIdChanged = true;
+            if (!_sameSlot(blocks[i], _lastStreamBlocks[i])) {
+              prefixSlotChanged = true;
               break;
             }
           }
@@ -1021,12 +1049,12 @@ final class _MarkdownViewState extends State<MarkdownView>
         configChanged ||
         _lastStreamMode != _StreamRenderMode.widgetFull ||
         newLen != prevLen ||
-        prefixBlockIdChanged ||
+        prefixSlotChanged ||
         !listEquals(floatHostIndicesOf(_document), _lastStreamFloatHosts);
     if (!structuralChange && newLen > 0) {
       final int scanFrom = updateScanStart.clamp(0, newLen - 1);
       for (int i = newLen - 1; i >= scanFrom; i--) {
-        if (blocks[i].blockId != _lastStreamBlocks[i].blockId) {
+        if (!_sameSlot(blocks[i], _lastStreamBlocks[i])) {
           structuralChange = true;
           break;
         }
@@ -1066,19 +1094,37 @@ final class _MarkdownViewState extends State<MarkdownView>
 
   ValueNotifier<bool>? _streamActiveNotifier;
 
-  void _syncStreamActiveNotifier() {
+  /// The stream [_document] is a snapshot of, or `null` before the view read
+  /// one: [_streamActiveNotifier] and the revisions of the text at that
+  /// snapshot.
+  MarkdownStreamIdentity? _stream;
+
+  /// Brings [_stream] up to date with the streaming controller, together with
+  /// [_document], and returns whether the stream has another identity then:
+  /// text of it was replaced, or [swapped] says it is another stream.
+  bool _syncStreamIdentity({bool swapped = false}) {
     final StreamingMarkdownController? streamCtrl = widget.streamingController;
-    if (streamCtrl != null) {
-      final bool active = !streamCtrl.isFinished;
-      final ValueNotifier<bool>? existing = _streamActiveNotifier;
-      if (existing == null) {
-        _streamActiveNotifier = ValueNotifier<bool>(active);
-      } else if (existing.value != active) {
-        existing.value = active;
+    if (swapped || streamCtrl == null) {
+      _streamActiveNotifier?.dispose();
+      _streamActiveNotifier = null;
+      if (streamCtrl == null) {
+        _stream = null;
+        return false;
       }
-    } else if (_streamActiveNotifier != null && _streamActiveNotifier!.value) {
-      _streamActiveNotifier!.value = false;
     }
+    final bool active = !streamCtrl.isFinished;
+    final ValueNotifier<bool> activity = _streamActiveNotifier ??=
+        ValueNotifier<bool>(active);
+    activity.value = active;
+    final StreamTextRevisions revisions = streamTextRevisionsOf(streamCtrl);
+    final MarkdownStreamIdentity? stream = _stream;
+    if (stream != null &&
+        identical(stream.activity, activity) &&
+        identical(stream.revisions, revisions)) {
+      return false;
+    }
+    _stream = MarkdownStreamIdentity(activity, revisions: revisions);
+    return true;
   }
 
   bool get _copiesRendered =>
@@ -1117,7 +1163,7 @@ final class _MarkdownViewState extends State<MarkdownView>
     final StreamingMarkdownController? streamCtrl = widget.streamingController;
     _lastStreamFinished = streamCtrl?.isFinished ?? false;
     _lastStreamSettledPrefix = streamCtrl?.settledPrefixBlockCount ?? 0;
-    _syncStreamActiveNotifier();
+    _syncStreamIdentity();
     if (streamCtrl == null) {
       _lastUsedStreamingCanvas = false;
       _lastStreamMode = _StreamRenderMode.widgetFull;
@@ -1330,7 +1376,14 @@ final class _MarkdownViewState extends State<MarkdownView>
       _attachStreamListeners();
     }
 
-    _syncStreamActiveNotifier();
+    if (_syncStreamIdentity(
+      swapped: !identical(
+        oldWidget.streamingController,
+        widget.streamingController,
+      ),
+    )) {
+      _cachedRootContent = null;
+    }
 
     if (widget.data != null) {
       final bool compatibleForIncremental =
@@ -1725,10 +1778,16 @@ final class _MarkdownViewState extends State<MarkdownView>
       showFrontmatter: widget.showFrontmatter,
     );
 
-    _syncStreamActiveNotifier();
+    final bool identityChanged = _syncStreamIdentity();
     _syncControllerStreamingFlag();
-    if (!_hasMountedContent && _mountsContent(latest)) {
-      _hasMountedContent = true;
+    final bool mountsFirst = !_hasMountedContent && _mountsContent(latest);
+    if (identityChanged) {
+      _dropReplacedSlots();
+    }
+    if (identityChanged || mountsFirst) {
+      if (mountsFirst) {
+        _hasMountedContent = true;
+      }
       setState(() {
         _cachedRootContent = null;
         _pushPayload();
@@ -1821,37 +1880,36 @@ final class _MarkdownViewState extends State<MarkdownView>
   /// The non-scrolling shell: the payload host and, while the rest is
   /// omitted, the document notice in one column inside the view's padding,
   /// which this shell alone draws.
-  Widget _buildNonScrollingShell(
-    ValueListenable<bool>? streamActiveListenable,
-  ) => ListenableBuilder(
-    listenable: _noticeSource,
-    builder: (BuildContext context, Widget? payloadHost) {
-      final _DocumentNoticeSource source = _noticeSource;
-      return Padding(
-        padding: source.padding,
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            _FillBoundedWidth(child: payloadHost!),
-            if (source.document.omittedRest != null)
-              _FillBoundedWidth(
-                child: MarkdownOmissionNotice(
-                  document: source.document,
-                  theme: source.theme,
-                  delegates: source.delegates,
-                  showFrontmatter: source.showFrontmatter,
-                ),
-              ),
-          ],
+  Widget _buildNonScrollingShell(MarkdownStreamIdentity? streamIdentity) =>
+      ListenableBuilder(
+        listenable: _noticeSource,
+        builder: (BuildContext context, Widget? payloadHost) {
+          final _DocumentNoticeSource source = _noticeSource;
+          return Padding(
+            padding: source.padding,
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: <Widget>[
+                _FillBoundedWidth(child: payloadHost!),
+                if (source.document.omittedRest != null)
+                  _FillBoundedWidth(
+                    child: MarkdownOmissionNotice(
+                      document: source.document,
+                      theme: source.theme,
+                      delegates: source.delegates,
+                      showFrontmatter: source.showFrontmatter,
+                    ),
+                  ),
+              ],
+            ),
+          );
+        },
+        child: _NonScrollingPayloadHost(
+          payloadListenable: _payloadNotifier,
+          streamIdentity: streamIdentity,
         ),
       );
-    },
-    child: _NonScrollingPayloadHost(
-      payloadListenable: _payloadNotifier,
-      streamActiveListenable: streamActiveListenable,
-    ),
-  );
 
   @override
   Widget build(BuildContext context) {
@@ -1898,12 +1956,12 @@ final class _MarkdownViewState extends State<MarkdownView>
       return cached;
     }
 
-    final ValueListenable<bool>? streamActiveListenable = hasStreamingCtrl
-        ? _streamActiveNotifier
+    final MarkdownStreamIdentity? streamIdentity = hasStreamingCtrl
+        ? _stream
         : null;
     final Widget content;
     if (!widget.scrollable) {
-      content = _buildNonScrollingShell(streamActiveListenable);
+      content = _buildNonScrollingShell(streamIdentity);
     } else {
       content = LayoutBuilder(
         builder: (BuildContext layoutContext, BoxConstraints constraints) {
@@ -1911,13 +1969,13 @@ final class _MarkdownViewState extends State<MarkdownView>
             return _buildScrollableShell();
           }
           _hadNonScrollingFallback = true;
-          return _buildNonScrollingShell(streamActiveListenable);
+          return _buildNonScrollingShell(streamIdentity);
         },
       );
     }
 
     final Widget scopedContent = MarkdownStreamingHostScope(
-      streamActiveListenable: streamActiveListenable,
+      streamIdentity: streamIdentity,
       slotListenableFor: hasStreamingCtrl ? _slotListenableFor : null,
       blockRegistry: widget.controller == null ? _blockRegistry : null,
       child: MarkdownRowBoundaryScope(
@@ -2764,11 +2822,11 @@ final class _SliverPayloadHostState extends State<_SliverPayloadHost> {
 final class _NonScrollingPayloadHost extends StatefulWidget {
   const _NonScrollingPayloadHost({
     required this.payloadListenable,
-    required this.streamActiveListenable,
+    required this.streamIdentity,
   });
 
   final ValueListenable<_MarkdownViewPayload> payloadListenable;
-  final ValueListenable<bool>? streamActiveListenable;
+  final MarkdownStreamIdentity? streamIdentity;
 
   @override
   State<_NonScrollingPayloadHost> createState() =>
@@ -2866,7 +2924,7 @@ final class _NonScrollingPayloadHostState
     if (blockId == null) {
       return null;
     }
-    final bool isStream = widget.streamActiveListenable != null;
+    final MarkdownStreamIdentity? stream = widget.streamIdentity;
     final RootBlockSpanHandle? existing = _spanHandles?[blockId];
     if (existing != null) {
       return existing.listenable;
@@ -2881,7 +2939,7 @@ final class _NonScrollingPayloadHostState
         final List<MarkdownBlockNode>? visible = _lastVisibleBlocks;
         if (visible != null) {
           for (int i = 0; i < visible.length; i++) {
-            if (topLevelSlotIdOf(visible[i], isStream: isStream) == blockId) {
+            if (topLevelSlotIdOf(visible[i], stream: stream) == blockId) {
               revived.updateNode(visible[i], nextBlockIndex: i);
               break;
             }
@@ -2899,7 +2957,7 @@ final class _NonScrollingPayloadHostState
     final List<MarkdownBlockNode>? visible = _lastVisibleBlocks;
     if (visible != null) {
       for (int i = 0; i < visible.length; i++) {
-        if (topLevelSlotIdOf(visible[i], isStream: isStream) == blockId) {
+        if (topLevelSlotIdOf(visible[i], stream: stream) == blockId) {
           return ((_spanHandles ??= <String, RootBlockSpanHandle>{})[blockId] =
                   RootBlockSpanHandle(visible[i], blockIndex: i))
               .listenable;
@@ -3009,7 +3067,7 @@ final class _NonScrollingPayloadHostState
           p.document,
           showFrontmatter: p.showFrontmatter,
         );
-    final bool isStream = widget.streamActiveListenable != null;
+    final MarkdownStreamIdentity? stream = widget.streamIdentity;
     final List<MarkdownBlockNode>? prevBlocks = _lastVisibleBlocks;
     if (prevBlocks != null && !blockListsIdentical(prevBlocks, visibleBlocks)) {
       final bool hasActiveHandles =
@@ -3032,7 +3090,7 @@ final class _NonScrollingPayloadHostState
           spanHandles: _spanHandles,
           retiredSpanHandles: tracker,
           selectionBook: _selectionBook,
-          isStream: isStream,
+          stream: stream,
         );
         _rowBottomSpacings.retainWhere(_cachedBlockNodes.containsKey);
       }
@@ -3054,7 +3112,7 @@ final class _NonScrollingPayloadHostState
       controller: p.controller,
       remoteImagesApproved: p.remoteImagesApproved,
       onRequestLoadRemoteImages: p.onRequestLoadRemoteImages,
-      streamActiveListenable: widget.streamActiveListenable,
+      streamIdentity: widget.streamIdentity,
       environment: env,
       resolvedBodyStyle: env.resolveTextStyle(resolvedTheme.bodyTextStyle()),
       softBreakAsHardBreak: p.document.options.softBreakAsHardBreak,
@@ -3110,7 +3168,7 @@ final class _NonScrollingPayloadHostState
       int index,
     ) {
       final MarkdownBlockNode block = visibleBlocks[index];
-      final String blockId = topLevelSlotIdOf(block, isStream: isStream);
+      final String blockId = topLevelSlotIdOf(block, stream: stream);
       final bool receivesFloats = rowMayReceiveFloats(floatHostRows, index);
       final MarkdownBlockRenderContext rowContext = receivesFloats
           ? renderContext.copyWith(mayReceiveFloats: true)

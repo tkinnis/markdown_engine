@@ -318,9 +318,9 @@ void main() {
     },
   );
 
-  // Mutation: return `list.blockId` from `streamTopListId` or read
-  // `renderContext.streamActiveListenable?.value ?? false` instead of
-  // `renderContext.streamActiveListenable != null` in `_buildList`, unmounting
+  // Mutation: return `list.blockId` from `streamedBlockId` or read
+  // `renderContext.streamIdentity?.value ?? false` instead of
+  // `renderContext.streamIdentity != null` in `_buildList`, unmounting
   // the item's overflow box on unfreeze or `finish()`.
   testWidgets(
     'a streamed deep item on the widget path keeps its scroll offset, focus, '
@@ -540,7 +540,7 @@ void main() {
   );
 
   // Mutation: key non-streamed list item branches by slot index
-  // (`'${streamTopListId(list, isStream: true)}#$index'`) in `listItemBranchId`
+  // (`'${list.blockId}#$index'`) in `listItemBranchId`
   // so inserting or removing items above transfers state to the wrong item.
   testWidgets(
     'an edited list keeps scroll offset, focus, and open details state on '
