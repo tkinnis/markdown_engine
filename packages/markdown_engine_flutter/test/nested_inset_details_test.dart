@@ -15,30 +15,30 @@ final String _deepBody = '${'> ' * 16}$_body';
 
 /// The containers a details block lies in, none deep without the body of the
 /// details block.
-final Map<String, String Function(String body, {bool open})> _sources =
-    <String, String Function(String body, {bool open})>{
-      'a quote': (String body, {bool open = false}) =>
-          '> <details${open ? ' open' : ''}>\n> <summary>Summary</summary>\n'
-          '>\n> $body\n>\n> </details>\n',
-      'an alert': (String body, {bool open = false}) =>
-          '> [!NOTE]\n> <details${open ? ' open' : ''}>\n'
-          '> <summary>Summary</summary>\n>\n> $body\n>\n> </details>\n',
-      'no container': (String body, {bool open = false}) =>
-          '<details${open ? ' open' : ''}>\n<summary>Summary</summary>\n\n'
-          '$body\n\n</details>\n',
-      'an item beside another': (String body, {bool open = false}) =>
-          '- Item\n\n  <details${open ? ' open' : ''}>\n'
-          '  <summary>Summary</summary>\n\n  $body\n\n  </details>\n- Other\n',
-      'a footnote': (String body, {bool open = false}) =>
-          'Ref[^1]\n\n[^1]: Note\n\n    <details${open ? ' open' : ''}>\n'
-          '    <summary>Summary</summary>\n\n    $body\n\n    </details>\n',
-    };
+final Map<String, String Function(String body, {bool open})>
+_sources = <String, String Function(String body, {bool open})>{
+  'a quote': (String body, {bool open = false}) =>
+      '> <details${open ? ' open' : ''}>\n> <summary>Summary line</summary>\n'
+      '>\n> $body\n>\n> </details>\n',
+  'an alert': (String body, {bool open = false}) =>
+      '> [!NOTE]\n> <details${open ? ' open' : ''}>\n'
+      '> <summary>Summary line</summary>\n>\n> $body\n>\n> </details>\n',
+  'no container': (String body, {bool open = false}) =>
+      '<details${open ? ' open' : ''}>\n<summary>Summary line</summary>\n\n'
+      '$body\n\n</details>\n',
+  'an item beside another': (String body, {bool open = false}) =>
+      '- Item\n\n  <details${open ? ' open' : ''}>\n'
+      '  <summary>Summary line</summary>\n\n  $body\n\n  </details>\n- Other\n',
+  'a footnote': (String body, {bool open = false}) =>
+      'Ref[^1]\n\n[^1]: Note\n\n    <details${open ? ' open' : ''}>\n'
+      '    <summary>Summary line</summary>\n\n    $body\n\n    </details>\n',
+};
 
 /// A list in a footnote is an inline box in the branch the footnote starts,
 /// which is three levels deep with the details block closed.
 String _inlineListSource(String body, {bool open = false}) =>
     'Ref[^1]\n\n[^1]: - Note\n\n      <details${open ? ' open' : ''}>\n'
-    '      <summary>Summary</summary>\n\n      $body\n\n      </details>\n';
+    '      <summary>Summary line</summary>\n\n      $body\n\n      </details>\n';
 
 Future<void> _pump(
   WidgetTester tester,
@@ -121,7 +121,7 @@ String _detailsId(WidgetTester tester) {
 
 Future<void> _tapSummary(WidgetTester tester) async {
   await tester.tapAt(
-    _drawn(tester).texts['Summary']!.topLeft + const Offset(5.0, 5.0),
+    _drawn(tester).texts['Summary line']!.topLeft + const Offset(5.0, 5.0),
   );
   await tester.pumpAndSettle();
 }
@@ -135,7 +135,7 @@ void main() {
     testWidgets('a closed details block in ${entry.key} reserves nothing for '
         'the containers in its body, and the containers around it follow it '
         'as it opens and closes', (WidgetTester tester) async {
-      for (final double width in <double>[420.0, 200.0]) {
+      for (final double width in <double>[420.0, 230.0, 200.0]) {
         for (final String owner in <String>['none', 'tap', 'call']) {
           final String at = '$width px, $owner';
           await _pump(tester, entry.value(_body), width: width);
@@ -197,7 +197,9 @@ void main() {
     for (final MapEntry<String, String Function(String body, {bool open})> entry
         in _sources.entries) {
       await _pump(tester, entry.value(_deepBody), width: 200.0);
-      final FocusNode focus = Focus.of(tester.element(find.text('Summary')));
+      final FocusNode focus = Focus.of(
+        tester.element(find.text('Summary line')),
+      );
       focus.requestFocus();
       await tester.pump();
       expect(focus.hasPrimaryFocus, isTrue, reason: entry.key);
@@ -214,8 +216,10 @@ void main() {
     }
   });
 
-  testWidgets('a details block opened by the reader stays open as its text is '
-      'edited', (WidgetTester tester) async {
+  testWidgets('a details block the reader opened or closed keeps its state as '
+      'its text is edited, until its source starts it out another way', (
+    WidgetTester tester,
+  ) async {
     const Key key = ValueKey<String>('view');
     final String Function(String body, {bool open}) source =
         _sources['a quote']!;
@@ -223,6 +227,12 @@ void main() {
     await _tapSummary(tester);
     await _pump(tester, source('$_deepBody edited'), width: 200.0, key: key);
     expect(_drawn(tester).texts, contains('$_body edited'));
+    expect(_drawn(tester).boxes, hasLength(1));
+    await _tapSummary(tester);
+    await _pump(tester, source(_deepBody), width: 200.0, key: key);
+    expect(_drawn(tester).texts, isNot(contains(_body)));
+    await _pump(tester, source(_deepBody, open: true), width: 200.0, key: key);
+    expect(_drawn(tester).texts, contains(_body));
     expect(_drawn(tester).boxes, hasLength(1));
   });
 
