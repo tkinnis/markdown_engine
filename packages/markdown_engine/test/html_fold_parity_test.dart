@@ -3,6 +3,8 @@ import 'package:markdown_engine/src/ast.dart'
     show createBlockedLinkNode, htmlInheritedContextOf;
 import 'package:markdown_engine/src/document.dart'
     show debugDocumentHeadingCount, debugDocumentKnownNoHeadings;
+import 'package:markdown_engine/src/html_parse_form.dart'
+    show HtmlParseFormEmitter;
 import 'package:markdown_engine/src/incremental.dart' show fellBackToFullParse;
 import 'package:markdown_engine/src/security.dart'
     show countHtmlTreeSanitizerWalks;
@@ -1883,9 +1885,9 @@ void main() {
           (
             source: '- [x] <i><h3>x</h3></i>\n  ***\n  </li>\n- c',
             github:
-                '<ul>\n<li><input type="checkbox" checked="" disabled="" />\n<i><h3 id="user-content-x">x</h3></i>\n<hr />\n</li>\n\n<li>c</li>\n</ul>\n',
+                '<ul>\n<li><input type="checkbox" checked="" disabled="" /> <i><h3 id="user-content-x">x</h3></i>\n<hr />\n</li>\n\n<li>c</li>\n</ul>\n',
             comment:
-                '<ul>\n<li><input type="checkbox" checked="" disabled="" />\n<i><h3>x</h3></i>\n<hr />\n</li>\n\n<li>c</li>\n</ul>\n',
+                '<ul>\n<li><input type="checkbox" checked="" disabled="" /> <i><h3>x</h3></i>\n<hr />\n</li>\n\n<li>c</li>\n</ul>\n',
           ),
           (
             source: '- [x] <div>q</div> r\n- d',
@@ -2143,7 +2145,228 @@ void main() {
           }
         },
       );
+
+      test('$name: a block whose own raw end tags leave it nothing still closes '
+          'the elements around it', () {
+        expectCases(const <_PartCase>[
+          (
+            source: '<em>\n\n# </em>\n\nw',
+            github: '<em>\n</em><h1><em></em></h1>\n<p>w</p>\n',
+            comment: null,
+          ),
+          (
+            source: '<em>\n\n</em></b>\n: d\n\nw',
+            github:
+                '<em>\n</em><dl><em>\n</em><dt><em></em></dt>\n<dd>d</dd>\n</dl>\n<p>w</p>\n',
+            comment: null,
+          ),
+          (
+            source: '<em>\n\nt\n: </em></b>\n\nw',
+            github:
+                '<em>\n</em><dl><em>\n<dt>t</dt>\n</em><dd><em></em></dd>\n</dl>\n<p>w</p>\n',
+            comment: null,
+          ),
+        ], options);
+      });
+
+      test('$name: a raw-text element open across cells, bodies or inline '
+          'nodes takes the tags inside it as text', () {
+        expectCases(const <_PartCase>[
+          (
+            source:
+                'a <textarea>q\n\n| </textarea> | *e* |\n|---|---|\n| c | d |\n\nw',
+            github: '<p>a \n<em>e</em>\n\n\n\n\nc\nd\n\n\n\n</p><p>w</p>\n',
+            comment: null,
+          ),
+          (
+            source:
+                '<em>\n\na <textarea>q\n\n| h |\n|---|\n| b</textarea> *e* |',
+            github: '<em>\n<p>a  <em>e</em>\n\n\n\n</p></em>\n',
+            comment: '<em>\n<p>a  <em>e</em>\n\n\n</p></em>\n',
+          ),
+          (
+            source: '<em>\n\nt\n: d <xmp> e *k </xmp> l* m\n: v\n\n</em>',
+            github:
+                '<em>\n</em><dl><em>\n<dt>t</dt>\n</em><dd><em>d  l</em> m</dd>\n<dd>v</dd>\n</dl>\n',
+            comment: null,
+          ),
+          (
+            source: '<em>p <textarea> *k </textarea> l* m',
+            github: '<p><em>p  l</em> m</p>\n',
+            comment: null,
+          ),
+        ], options.copyWith(gfmTagFilter: false));
+      });
+
+      test('$name: raw cell tags inside a cell make cells of their own, and '
+          'raw blocks inside one stay in it', () {
+        const String body =
+            '</tr>\n</thead>\n<tbody>\n<tr>\n<td>c</td>\n<td>d</td>\n</tr>\n</tbody>\n</table>\n';
+        for (final (String cells, String html, bool carried)
+            in const <(String, String, bool)>[
+              (
+                'a </th><th>z | b',
+                '<th>a </th><th>z</th>\n<th>b</th>\n',
+                false,
+              ),
+              (
+                '<ul><li>c</li></ul> | <b>d',
+                '<th><ul><li>c</li></ul></th>\n<th><b>d</b></th>\n',
+                true,
+              ),
+              (
+                '<table><tr><td>c</td></tr></table> | d',
+                '<th><table><tbody><tr><td>c</td></tr></tbody></table></th>\n<th>d</th>\n',
+                true,
+              ),
+            ]) {
+          final String source = '| $cells |\n|---|---|\n| c | d |\n';
+          final String expected = '<table>\n<thead>\n<tr>\n$html$body';
+          final MarkdownBlockNode block = _engine
+              .parse(source, options: options)
+              .blocks
+              .single;
+          final TableNode table = block as TableNode;
+          expect(table.headers, hasLength(carried ? 2 : 3), reason: cells);
+          expectCases(<_PartCase>[
+            (source: source, github: expected, comment: null),
+            (
+              source: '<div>\n\n$source\n</div>',
+              github: '<div>\n$expected</div>\n',
+              comment: null,
+            ),
+          ], options);
+        }
+      });
+
+      test('$name: a table whose raw cell tags split it keeps the blocks its '
+          'other cells hold', () {
+        const String source =
+            '| a </th><th> b | d |\n|---|---|\n| <h4>q</h4> | <div>r</div> s <hr> |\n| <ul><li>c</li></ul> | <hr> |\n';
+        const String expected =
+            '<table>\n<thead>\n<tr>\n<th>a </th><th> b</th>\n<th>d</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td><h4>q</h4></td>\n<td><div>r</div> s <hr></td>\n</tr>\n<tr>\n<td><ul><li>c</li></ul></td>\n<td><hr></td>\n</tr>\n</tbody>\n</table>\n';
+        expectCases(<_PartCase>[
+          (source: source, github: expected, comment: null),
+          for (final String tag in const <String>['div', 'em'])
+            (
+              source: '<$tag>\n\n$source\n</$tag>',
+              github: '<$tag>\n$expected</$tag>\n',
+              comment: null,
+            ),
+        ], options);
+      });
+
+      test('$name: an end tag in a body leaves the blocks after it in that '
+          'body', () {
+        const String source =
+            '<p><em><h1>\n\n<!-- -->H</h1>\n\nt\n:   x</em></dl>\n\n    <div><h1>H</h1></div>\n';
+        final MarkdownDocument document = _engine.parse(
+          source,
+          options: options,
+        );
+        expect(document.blocks.last, isA<AlignedBlockNode>());
+        expect(<String>[
+          for (final MarkdownOutlineItem e in document.outline) e.slug,
+        ], name == 'githubComment' ? isEmpty : <String>['h', 'h-1']);
+        _expectStreamParity(source, options: options, presetName: name);
+        _expectEditParity(source, options: options, label: name);
+      });
+
+      test('$name: a tight item that starts with a paragraph its raw tags '
+          'split writes no line feed before it, in every context', () {
+        for (final (String item, String html) in const <(String, String)>[
+          ('- <i><h3>x</h3></i>', '<i><h3>x</h3></i>'),
+          ('- <i><h3>x</h3></i> y\n  ***', '<i><h3>x</h3></i> y\n<hr />\n'),
+          ('- <span></span><div>x</div>', '<span></span><div>x</div>'),
+          (
+            '- [x] <i><h3>x</h3></i>\n  ***',
+            '<input type="checkbox" checked="" disabled="" /> <i><h3>x</h3></i>\n<hr />\n',
+          ),
+          (
+            '- [x] <i><h3>x</h3></i>\n  ***\n  </li>',
+            '<input type="checkbox" checked="" disabled="" /> <i><h3>x</h3></i>\n<hr />\n',
+          ),
+        ]) {
+          // The stray end tag of the last case closes the item before the
+          // line feed after it.
+          final String gap = item.endsWith('</li>') ? '\n' : '';
+          String list(String heading) =>
+              '<ul>\n<li>${html.replaceAll('<h3>', heading)}</li>\n$gap<li>c</li>\n</ul>\n';
+          final String github = list('<h3 id="user-content-x">');
+          final String comment = list('<h3>');
+          final String source = '$item\n- c';
+          expectCases(<_PartCase>[
+            (source: source, github: github, comment: comment),
+            for (final String tag in const <String>['div', 'em'])
+              (
+                source: '<$tag>\n\n$source\n\n</$tag>',
+                github: '<$tag>\n$github</$tag>\n',
+                comment: '<$tag>\n$comment</$tag>\n',
+              ),
+          ], options);
+        }
+      });
+
+      test('$name: a definition list around raw elements gains no anchor of '
+          'its own', () {
+        final MarkdownDocument document = _engine.parse(
+          '<dl><a id="k">\n<dt>a</dt><dd>b</dd></a></dl>',
+          options: options,
+        );
+        final HtmlBlockNode block = document.blocks.single as HtmlBlockNode;
+        expect(block.resolvedBlocks.single, isA<DefinitionListNode>());
+      });
     }
+
+    test('an edit that moves a block keeps the raw tags its inline nodes were '
+        'read from', () {
+      const MarkdownOptions options = MarkdownOptions.github();
+      const HtmlParseFormEmitter emitter = HtmlParseFormEmitter(
+        options: options,
+      );
+      String formOf(MarkdownDocument document) => <String>[
+        for (final MarkdownBlockNode b in document.blocks)
+          if (b is ParagraphNode)
+            emitter.emitInlines(b.children)
+          else if (b is TableNode)
+            for (final List<TableCellNode> r in <List<TableCellNode>>[
+              b.headers,
+              ...b.rows,
+            ])
+              for (final TableCellNode c in r) emitter.emitInlines(c.children),
+      ].join('|');
+      const String source =
+          'p <b>q</b> r </i>\n\n| a </i> | <b>b</b> |\n|---|---|\n| c </u> | </b> |\n';
+      final MarkdownDocument full = _engine.parse(
+        'xx\n\n$source',
+        options: options,
+      );
+      final MarkdownDocument edited = _applyEdit(
+        source,
+        start: 0,
+        oldEnd: 0,
+        insert: 'xx\n\n',
+        expectedAfter: 'xx\n\n$source',
+        options: options,
+      ).document;
+      expect(formOf(edited), formOf(full));
+      expect(formOf(full), contains('</i>'));
+    });
+
+    test('a block whose heading id changes keeps its split parts together '
+        'when a later edit puts it in an element', () {
+      for (final MarkdownOptions options in const <MarkdownOptions>[
+        MarkdownOptions.github(),
+        MarkdownOptions.githubComment(),
+      ]) {
+        const String tail = 'p <div><h1>H</h1></div> y\n';
+        _expectChainParity(<String>[
+          'a\n\nb\n\n$tail',
+          '# H\n\nb\n\n$tail',
+          '# H\n\n<em>\n\n$tail',
+        ], options: options);
+      }
+    });
 
     // Mutations: let `_settleLeaf` carry a paragraph or heading that holds a
     // block (red: the forms after a split item lose their raw tags), or map a

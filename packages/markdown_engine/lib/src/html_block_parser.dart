@@ -19110,6 +19110,7 @@ final class HtmlTreeBuilder {
     _resumedFrom = null;
     inFootnoteSection = false;
     _runContainers.clear();
+    _openDefinitionBodies = 0;
     root = _placeholderRoot;
     names = _placeholderNames;
     html = '';
@@ -23689,6 +23690,10 @@ final class HtmlTreeBuilder {
     return true;
   }
 
+  /// Feeds [node], a Markdown inline node with [children], as the element
+  /// [tagId] cmark-gfm writes for it. While a raw-text element is open its
+  /// tags are text, so an element opened in one that closes within [children]
+  /// leaves its end tag to act on what is open around the raw-text element.
   void _feedOpenBlockContainer(
     MarkdownInlineNode node, {
     required int tagId,
@@ -23698,38 +23703,37 @@ final class HtmlTreeBuilder {
     required MarkdownOptions options,
     void Function([int count])? onStep,
   }) {
-    if (_mode == _HtmlInsertionMode.text) {
-      _feedOpenBlockList(
-        children,
-        blockSpan: blockSpan,
-        options: options,
-        onStep: onStep,
+    if (_readsRawText) {
+      _feedPartStart(tagId, node.span.startOffset);
+    } else {
+      _at = node.span.startOffset;
+      _atLine = 0;
+      _lineFeedsToDrop = 0;
+      _flushTableText();
+      _startTag(
+        _BuilderTag(
+          tagId,
+          attrs,
+          selfClosing: false,
+          start: node.span.startOffset,
+          end: node.span.endOffset,
+          startLine: 0,
+          endLine: 0,
+          isMarkdownOrigin: true,
+          mdOrigin: node,
+        ),
       );
-      return;
     }
-    _at = node.span.startOffset;
-    _atLine = 0;
-    _lineFeedsToDrop = 0;
-    _flushTableText();
-    _startTag(
-      _BuilderTag(
-        tagId,
-        attrs,
-        selfClosing: false,
-        start: node.span.startOffset,
-        end: node.span.endOffset,
-        startLine: 0,
-        endLine: 0,
-        isMarkdownOrigin: true,
-        mdOrigin: node,
-      ),
-    );
     _feedOpenBlockList(
       children,
       blockSpan: blockSpan,
       options: options,
       onStep: onStep,
     );
+    if (_readsRawText) {
+      _feedPartEnd(tagId, node.span.endOffset);
+      return;
+    }
     _at = node.span.endOffset;
     _atLine = 0;
     _lineFeedsToDrop = 0;
@@ -23812,6 +23816,11 @@ final class HtmlTreeBuilder {
   /// The parse-form elements of the Markdown containers the run holds open,
   /// outermost first: `null` for one whose start tag opened no element.
   final List<HtmlElement?> _runContainers = <HtmlElement?>[];
+
+  /// How many definition bodies are being fed: their blocks lie inside a leaf
+  /// block, so the stream is not at base between them whatever its tags
+  /// closed.
+  int _openDefinitionBodies = 0;
 
   /// Places a run of the document stream under [options], with an empty
   /// tree under a `body` context: the builder [feedMarkdownContainerStart],
@@ -24839,10 +24848,12 @@ final class HtmlTreeBuilder {
   /// Whether the stream is at base: the open elements are exactly the
   /// parse-form elements of the Markdown containers the run holds open, no
   /// active formatting entry is open or waits to be reconstructed, nothing
-  /// is pending in a table, a template or a raw-text element, and no
-  /// anonymous inline content waits for a block to end it.
+  /// is pending in a table, a template or a raw-text element, no anonymous
+  /// inline content waits for a block to end it, and no definition body is
+  /// being fed.
   bool isAtRunBase() {
-    if (_mode != _HtmlInsertionMode.inBody ||
+    if (_openDefinitionBodies != 0 ||
+        _mode != _HtmlInsertionMode.inBody ||
         _formatting.isNotEmpty ||
         _templateModes.isNotEmpty ||
         _pendingTableText.isNotEmpty ||
@@ -25457,8 +25468,9 @@ final class HtmlTreeBuilder {
   /// does. The inline parser pairs the raw tags of one inline list, so the
   /// node of a block with several (a table's cells, a definition list's
   /// terms and definitions) misses a tag that acts past its own list: in a
-  /// table a raw-text element alone, since a cell bounds every other, and in
-  /// a definition list any raw tag, which can also close the part it is in.
+  /// table one that leaves a raw-text element open or closes the cell it is
+  /// in, and in a definition list any raw tag, which can also close the part
+  /// it is in.
   bool _feedLeafContent(MarkdownBlockNode block) {
     final MarkdownOptions options = _runOptions!;
     final SourceSpan span = block.span;
@@ -25504,12 +25516,13 @@ final class HtmlTreeBuilder {
                       HtmlAttribute('align', cell.alignment.name),
                     ],
             );
+            final HtmlElement opened = _current;
             _feedPartInlines(
               foldFeedInlinesOfHolder(cell),
               blockSpan: cellSpan,
               options: options,
             );
-            whole = whole && !_readsRawText;
+            whole = whole && !_readsRawText && _stack.contains(opened);
             _feedPartEnd(cellTagId, cellSpan.endOffset);
             _feedNewline(cellSpan.endOffset);
           }
@@ -25638,6 +25651,7 @@ final class HtmlTreeBuilder {
   /// block's element (a [DefinitionListNode] definition body), through
   /// [walkFoldBlock] without touching `_runContainers`.
   void _feedNestedBlockList(List<MarkdownBlockNode> blocks) {
+    _openDefinitionBodies++;
     for (int k = 0; k < blocks.length;) {
       final MarkdownBlockNode child = blocks[k];
       final ({int size, MarkdownBlockNode feed})? group = foldSplitGroupAt(
@@ -25687,6 +25701,7 @@ final class HtmlTreeBuilder {
       );
       k += group?.size ?? 1;
     }
+    _openDefinitionBodies--;
   }
 
   /// Where the nodes of the block about to be fed go: the current node,
@@ -26547,15 +26562,30 @@ convertSplitOpenBlockTree(
 final Expando<List<MarkdownInlineNode>> _foldFeedInlines =
     Expando<List<MarkdownInlineNode>>('fold feed inlines');
 
-/// Package-internal: records [original], the inline nodes of an open block
-/// with its raw tags as written and its text as the text passes left it, for
-/// [paired], the list the block holds once its raw tags are paired. The
-/// document stream feeds the block from them ([foldFeedInlinesOf]).
+/// Package-internal: freezes [paired], the fresh inline list an open block
+/// holds once its raw tags are paired, and records for it [original], the
+/// block's inline nodes with its raw tags as written and its text as the text
+/// passes left it. The document stream feeds the block from them
+/// ([foldFeedInlinesOf]). A block whose raw tags draw nothing holds an empty
+/// list of its own, so that they are found by it too.
+List<MarkdownInlineNode> freezeFedInlines(
+  List<MarkdownInlineNode> paired,
+  List<MarkdownInlineNode> original,
+) {
+  final List<MarkdownInlineNode> frozen = paired.isEmpty && original.isNotEmpty
+      ? UnmodifiableListView<MarkdownInlineNode>(<MarkdownInlineNode>[])
+      : freezeFreshList(paired);
+  recordFoldFeedInlines(frozen, original);
+  return frozen;
+}
+
+/// Package-internal: records [original] for [paired] as [freezeFedInlines]
+/// does, where [paired] is a list it froze, or a list of the same nodes.
 void recordFoldFeedInlines(
   List<MarkdownInlineNode> paired,
   List<MarkdownInlineNode> original,
 ) {
-  if (paired.isNotEmpty && !identical(paired, original)) {
+  if (original.isNotEmpty && !identical(paired, original)) {
     _foldFeedInlines[paired] = original;
   }
 }
@@ -26573,11 +26603,8 @@ List<MarkdownInlineNode> foldFeedInlinesOfHolder(Object holder) {
     DefinitionGroup() => rawDefinitionTerm(holder),
     _ => const <MarkdownInlineNode>[],
   };
-  final List<MarkdownInlineNode>? original = own.isEmpty
-      ? null
-      : _foldFeedInlines[own];
   final (int offsetDelta, int lineDelta) = rawInlineChildShift(holder);
-  final List<MarkdownInlineNode> written = original ?? own;
+  final List<MarkdownInlineNode> written = foldFeedInlinesOf(own);
   if (offsetDelta == 0 && lineDelta == 0) {
     return written;
   }
@@ -26636,7 +26663,11 @@ bool startsFoldSplitGroup(MarkdownBlockNode block) =>
     final MarkdownBlockNode fragment = siblings[index + k];
     final (int at, MarkdownBlockNode recorded) = group.fragments[k];
     if (fragment.span.startOffset - first.span.startOffset != at ||
-        !blockContentEqualsNoHash(fragment, recorded)) {
+        !blockContentEqualsNoHash(
+          fragment,
+          recorded,
+          compareHeadingSlugs: false,
+        )) {
       return null;
     }
   }
@@ -26827,7 +26858,7 @@ void walkFoldBlock(
 /// it, else [nodes].
 @pragma('vm:prefer-inline')
 List<MarkdownInlineNode> foldFeedInlinesOf(List<MarkdownInlineNode> nodes) =>
-    nodes.isEmpty ? nodes : (_foldFeedInlines[nodes] ?? nodes);
+    _foldFeedInlines[nodes] ?? nodes;
 
 /// Package-internal: maps [tree], the tree of one run of the document
 /// stream ([HtmlTreeBuilder.endRun]), to the fold-layer nodes that take the
@@ -27151,7 +27182,9 @@ resolveOpenTableCellFromTree(
   astBuilder._endInlines();
   return (
     cell: createHtmlTableCellNode(
-      children: inlineProjection,
+      // The projection has no blocks, so the document stream feeds the cell
+      // from the nodes it was read from.
+      children: freezeFedInlines(inlineProjection, foldFeedInlinesOf(inlines)),
       blocks: cellBlocks,
       alignment: alignment,
       span: cellSpan,

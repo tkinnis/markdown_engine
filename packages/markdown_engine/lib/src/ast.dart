@@ -131,12 +131,17 @@ final List<List<MarkdownBlockNode>> _emptyFrozenDefBodies =
 final List<FootnoteDefinitionNode> _emptyFrozenFootnoteDefs =
     UnmodifiableListView<FootnoteDefinitionNode>(<FootnoteDefinitionNode>[]);
 
+/// Returns an unmodifiable [UnmodifiableListView] of [list], or [emptyView]
+/// when it is empty. A list that is such a view already comes back as it is,
+/// empty or not: an empty one can be the inline list of a block whose raw tags
+/// draw nothing, which the document stream finds them by
+/// ([freezeFedInlines]).
 List<T> _toUniformFrozenList<T>(List<T> list, List<T> emptyView) {
-  if (list.isEmpty) {
-    return emptyView;
-  }
   if (list is UnmodifiableListView<T>) {
     return list;
+  }
+  if (list.isEmpty) {
+    return emptyView;
   }
   return UnmodifiableListView<T>(List<T>.of(list, growable: false));
 }
@@ -7504,14 +7509,15 @@ List<MarkdownInlineNode> _movedInlines(
   int offsetDelta,
   int lineDelta,
 ) {
-  final List<MarkdownInlineNode> moved = freezeFreshList(
-    _shiftInlines(inlines, offsetDelta, lineDelta),
+  final List<MarkdownInlineNode> moved = _shiftInlines(
+    inlines,
+    offsetDelta,
+    lineDelta,
   );
   final List<MarkdownInlineNode> feed = foldFeedInlinesOf(inlines);
-  if (!identical(feed, inlines)) {
-    recordFoldFeedInlines(moved, _shiftInlines(feed, offsetDelta, lineDelta));
-  }
-  return moved;
+  return identical(feed, inlines)
+      ? freezeFreshList(moved)
+      : freezeFedInlines(moved, _shiftInlines(feed, offsetDelta, lineDelta));
 }
 
 List<MarkdownInlineNode> _shiftInlines(

@@ -858,14 +858,19 @@ final class _HtmlRenderState {
   /// tree, consecutive in [blocks]), written as one range of that tree so
   /// the elements they share are written once, and the index after them.
   /// Null when `blocks[start]` is not the first of such blocks.
-  ({String html, int end})? _splitOpenBlockRun(
+  ///
+  /// `startsParagraph` is whether the split block is the paragraph a tight
+  /// list item starts with, which stands right after the item's start tag
+  /// whatever block its raw tags put first.
+  ({String html, int end, bool startsParagraph})? _splitOpenBlockRun(
     List<MarkdownBlockNode> blocks,
     int start,
   ) {
     final HtmlRunAttachment? first = _runAttachment(blocks[start]);
     final Object? tree = first?.runTree;
     if (tree is HtmlFoldRunTree && first!.startNodeIndex < first.endNodeIndex) {
-      return _foldRun(blocks, start, first, tree);
+      final ({String html, int end}) run = _foldRun(blocks, start, first, tree);
+      return (html: run.html, end: run.end, startsParagraph: false);
     }
     if (first == null ||
         tree is! HtmlTree ||
@@ -873,7 +878,8 @@ final class _HtmlRenderState {
       return null;
     }
     final HtmlElement container;
-    if (isOpenBlockSplitListItemTree(tree)) {
+    final bool startsParagraph = isOpenBlockSplitListItemTree(tree);
+    if (startsParagraph) {
       container = tree.root.children[0] as HtmlElement;
     } else if (isOpenBlockHeadingGroupTree(tree) ||
         !isOpenBlockHtmlTree(tree)) {
@@ -915,7 +921,7 @@ final class _HtmlRenderState {
       inAnchor: _inAnchorElement || _openLinkWrapperCount > 0,
       writeMarkdownInline: _writeOpenBlockMarkdownInline,
     );
-    return (html: html, end: end);
+    return (html: html, end: end, startsParagraph: startsParagraph);
   }
 
   /// The HTML of the run of the document stream whose first fold-layer node
@@ -1120,18 +1126,20 @@ final class _HtmlRenderState {
 
   /// Writes [kept], the first children of a tight item, each ending its
   /// line: a run as a run, a paragraph as its inline content. The checkbox
-  /// of a task item in [taskState] comes first.
+  /// of a task item in [taskState] comes first, a space after it, since the
+  /// item starts with a paragraph whatever its raw tags split that into.
   void _renderTightKept(
     List<MarkdownBlockNode> kept, {
     required bool? taskState,
   }) {
     if (taskState != null) {
       writeTaskCheckboxHtml(buffer, checked: taskState);
-      buffer.write(kept.first is ParagraphNode ? ' ' : '\n');
+      buffer.write(' ');
     }
     int i = 0;
     while (i < kept.length && !_outputBudgetReached) {
-      final ({String html, int end})? run = _splitOpenBlockRun(kept, i);
+      final ({String html, int end, bool startsParagraph})? run =
+          _splitOpenBlockRun(kept, i);
       if (run != null) {
         buffer.writeln(run.html);
         i = run.end;
@@ -1241,7 +1249,8 @@ final class _HtmlRenderState {
           return;
         }
         if (options.resolveHtml) {
-          final ({String html, int end})? run = _splitOpenBlockRun(blocks, i);
+          final ({String html, int end, bool startsParagraph})? run =
+              _splitOpenBlockRun(blocks, i);
           if (run != null) {
             buffer.write(run.html);
             if (run.html.isNotEmpty && !run.html.endsWith('\n')) {
@@ -2126,12 +2135,16 @@ final class _HtmlRenderState {
         final MarkdownBlockNode child = children[i];
         final bool isFirst = i == 0;
         if (options.resolveHtml) {
-          final ({String html, int end})? run = _splitOpenBlockRun(children, i);
+          final ({String html, int end, bool startsParagraph})? run =
+              _splitOpenBlockRun(children, i);
           if (run != null) {
-            if (isFirst && child is! ParagraphNode && item.taskState == null) {
+            if (isFirst &&
+                child is! ParagraphNode &&
+                !run.startsParagraph &&
+                item.taskState == null) {
               // A run's tree leaves out the line feed after the item's
               // start tag, which the item writes as it does before any
-              // first block other than a paragraph.
+              // first block other than the paragraph it starts with.
               _writeWithDir('<li>\n', '<li', direction);
             } else if (isFirst) {
               _writeWithDir('<li>', '<li', direction);
@@ -2260,7 +2273,8 @@ final class _HtmlRenderState {
       if (options.resolveHtml) {
         // The blocks a run of the document stream maps inside the
         // definition are written once, from the run's tree.
-        final ({String html, int end})? run = _splitOpenBlockRun(children, i);
+        final ({String html, int end, bool startsParagraph})? run =
+            _splitOpenBlockRun(children, i);
         if (run != null) {
           buffer.write(run.html);
           if (run.html.isNotEmpty && !run.html.endsWith('\n')) {

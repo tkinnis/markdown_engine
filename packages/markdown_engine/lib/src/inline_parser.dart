@@ -7480,18 +7480,15 @@ final class _InlineScanner {
     if (resolver._sc.captureOpenBlockTree) {
       resolver._sc.lastOpenBlockTree = openBlockTree;
     }
-    final List<MarkdownInlineNode> out = freezeFreshList(
-      _coalesceTextNodes(nodes),
-    );
-    if (runHtmlPairing) {
-      recordFoldFeedInlines(
-        out,
-        replacements == null
-            ? unpaired
-            : _withPostPassReplacements(unpaired, replacements),
-      );
-    }
-    return out;
+    final List<MarkdownInlineNode> out = _coalesceTextNodes(nodes);
+    return runHtmlPairing
+        ? freezeFedInlines(
+            out,
+            replacements == null
+                ? unpaired
+                : _withPostPassReplacements(unpaired, replacements),
+          )
+        : freezeFreshList(out);
   }
 
   int _scanPlainText(int start) {
