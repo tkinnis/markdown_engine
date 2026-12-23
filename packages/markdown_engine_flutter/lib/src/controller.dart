@@ -845,6 +845,11 @@ final class MarkdownController extends ChangeNotifier {
   /// it is and returns `false`. A document that changes during every one of
   /// four consecutive final scrolls also returns `false`.
   ///
+  /// The anchor is at the top of the viewport when the scroll ends. Content
+  /// above it that changes height after that, such as a Mermaid diagram that
+  /// finishes compiling, moves the anchor by as much; calling this method
+  /// again once that content has settled puts the anchor back at the top.
+  ///
   /// A target nested inside another block is put at the top of the viewport
   /// whether or not `MarkdownRenderOptions.alignNestedBlocks` is set, because
   /// the anchor's own widget is scrolled. With the option, [readingPlace]
