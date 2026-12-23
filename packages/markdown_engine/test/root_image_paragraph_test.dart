@@ -7,6 +7,19 @@
 library;
 
 import 'package:markdown_engine/markdown_engine.dart';
+import 'package:markdown_engine/src/ast.dart'
+    show
+        blockContentEquals,
+        createFrozenHtmlBlockNode,
+        htmlBlockLiteralMapOf,
+        rawPreResolvedHtmlFragment,
+        resolveHtmlBlockFragmentTransient;
+import 'package:markdown_engine/src/document.dart' show documentMarkdownLayer;
+import 'package:markdown_engine/src/html_block_parser.dart'
+    show
+        ResolvedHtmlFragment,
+        shiftResolvedHtmlFragment,
+        withResolvedHtmlFragmentBlocks;
 import 'package:test/test.dart';
 
 import 'support/resolved_body.dart';
@@ -138,6 +151,11 @@ void main() {
         '- <div></div>$_raw b\n',
         '<ul>\n<li>\n<div></div>$_raw b\n</li>\n</ul>',
       ),
+      'in an item whose nested item ends the list': (
+        '- <div>x</div>$_raw</p>\n\n  - </ul>\n',
+        '<ul>\n<li>\n<div>x</div>$_raw<p></p>\n<ul>\n<li>\n</li></ul>\n</li>\n'
+            '</ul>',
+      ),
       'in a table cell': (
         '| a |\n|---|\n| $_raw |\n',
         '<table>\n<thead>\n<tr>\n<th>a</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n'
@@ -192,5 +210,71 @@ void main() {
         }
       }
     }
+  });
+
+  group('A block keeps whether its root images are wrapped', () {
+    final MarkdownDocument document = const MarkdownEngine().parse(
+      '<div>x</div>$_raw\n\n> <div>x</div>$_raw\n',
+      options: const MarkdownOptions.github(),
+    );
+    final List<MarkdownBlockNode> layer = documentMarkdownLayer(document);
+    final HtmlBlockNode bare = layer[0] as HtmlBlockNode;
+    final HtmlBlockNode quoted =
+        (layer[1] as BlockQuoteNode).children.single as HtmlBlockNode;
+
+    test('and two blocks that differ in it are not one content', () {
+      HtmlBlockNode holding(HtmlBlockNode block) => createFrozenHtmlBlockNode(
+        blockId: 'b-1',
+        literal: bare.literal,
+        span: bare.span,
+        literalMap: htmlBlockLiteralMapOf(bare),
+        options: const MarkdownOptions.github(),
+        preResolved: rawPreResolvedHtmlFragment(block),
+      );
+      expect(quoted.literal, bare.literal);
+      expect(blockContentEquals(bare, quoted), isFalse);
+      expect(blockContentEquals(holding(bare), holding(bare)), isTrue);
+      expect(blockContentEquals(holding(bare), holding(quoted)), isFalse);
+      expect(blockContentEquals(quoted, quoted.shiftSpan(3, 1)), isTrue);
+    });
+
+    test('through a shift and through new children', () {
+      for (final (HtmlBlockNode block, bool wraps) in <(HtmlBlockNode, bool)>[
+        (bare, true),
+        (quoted, false),
+      ]) {
+        final ResolvedHtmlFragment fragment = rawPreResolvedHtmlFragment(
+          block,
+        )!;
+        expect(fragment.wrapsRootImages, wraps);
+        expect(
+          shiftResolvedHtmlFragment(fragment, 3, 1).wrapsRootImages,
+          wraps,
+        );
+        expect(
+          withResolvedHtmlFragmentBlocks(
+            fragment,
+            fragment.blocks,
+          ).wrapsRootImages,
+          wraps,
+        );
+      }
+    });
+
+    test('when its literal is converted once more', () {
+      for (final (HtmlBlockNode block, bool wraps) in <(HtmlBlockNode, bool)>[
+        (bare, true),
+        (quoted, false),
+      ]) {
+        expect(
+          resolveHtmlBlockFragmentTransient(
+            block,
+            options: const MarkdownOptions.github(),
+            trackSpans: false,
+          ).wrapsRootImages,
+          wraps,
+        );
+      }
+    });
   });
 }
