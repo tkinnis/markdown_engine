@@ -3861,6 +3861,7 @@ final class _InlineResolver {
         blockId: converted.blocks[0].blockId,
         level: raw.level,
         text: '',
+        explicitId: raw.explicitId,
         children: children,
         isSetext: raw.isSetext,
         span: raw.span,
@@ -7051,6 +7052,10 @@ final class _InlineScanner {
   /// [_postPassReplacements], which keep an open-block [HtmlTree] and the
   /// inlines the document stream feeds for the block in step with the text.
   bool _trackPostPassReplacements = false;
+
+  /// Whether [_recordPostPassReplacement] records what each replaced text
+  /// stood for as typed ([typedInlineTextOf]).
+  bool _recordTypedTexts = false;
   Map<TextNode, List<MarkdownInlineNode>>? _postPassReplacements;
 
   /// Reads raw tags in place under the options' profile, made when the
@@ -7452,6 +7457,12 @@ final class _InlineScanner {
       nodes = _applyGfmAutolinks(nodes);
     }
     final _SpanContext sc = resolver._sc;
+    // A raw heading's slug reads the text of every block it holds as typed.
+    _recordTypedTexts =
+        (runEmoji || runSmart) &&
+        options.resolveHtml &&
+        options.headingSlugs &&
+        options.headingSlugStyle == MarkdownSlugStyle.github;
     if (sc.keepHeadingSlugSource && (runEmoji || runSmart)) {
       sc.headingSlugSource = nodes;
     }
@@ -7466,6 +7477,7 @@ final class _InlineScanner {
       _runsReadLater = false;
       nodes = _applyAbbreviations(nodes);
     }
+    _recordTypedTexts = false;
     final Map<TextNode, List<MarkdownInlineNode>>? replacements =
         _postPassReplacements;
     if (replacements != null &&
@@ -11796,6 +11808,13 @@ final class _InlineScanner {
   ) {
     _keepSuppressed(_noAbbrTextNodes, oldNode, replacement);
     _keepSuppressed(_noEmojiTextNodes, oldNode, replacement);
+    if (_recordTypedTexts) {
+      // One text node stands before the pieces, so the first holds it all.
+      final String typed = typedInlineTextOf(oldNode) ?? oldNode.text;
+      for (int i = 0; i < replacement.length; i++) {
+        recordTypedInlineText(replacement[i], i == 0 ? typed : '');
+      }
+    }
     if (_trackPostPassReplacements) {
       (_postPassReplacements ??=
               Map<TextNode, List<MarkdownInlineNode>>.identity())[oldNode] =
@@ -12370,6 +12389,7 @@ List<MarkdownInlineNode> _coalesceTextNodes(List<MarkdownInlineNode> nodes) {
   TextNode? pending;
   StringBuffer? buf;
   SourceSpan? pendingSpan;
+  int first = 0;
 
   for (int i = 0; i < len; i++) {
     final MarkdownInlineNode node = nodes[i];
@@ -12398,11 +12418,14 @@ List<MarkdownInlineNode> _coalesceTextNodes(List<MarkdownInlineNode> nodes) {
         pending = null;
       } else {
         pending = node;
+        first = i;
         pendingSpan = node.span;
       }
     } else {
       if (buf != null) {
-        out.add(TextNode(buf.toString(), span: pendingSpan!));
+        final TextNode joined = TextNode(buf.toString(), span: pendingSpan!);
+        joinTypedInlineTexts(nodes, first, i, joined);
+        out.add(joined);
         buf = null;
         pending = null;
         pendingSpan = null;
@@ -12415,7 +12438,9 @@ List<MarkdownInlineNode> _coalesceTextNodes(List<MarkdownInlineNode> nodes) {
     }
   }
   if (buf != null) {
-    out.add(TextNode(buf.toString(), span: pendingSpan!));
+    final TextNode joined = TextNode(buf.toString(), span: pendingSpan!);
+    joinTypedInlineTexts(nodes, first, len, joined);
+    out.add(joined);
   } else if (pending != null) {
     out.add(pending);
   }

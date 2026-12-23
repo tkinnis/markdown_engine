@@ -678,6 +678,9 @@ final class MarkdownOutlineItem {
   });
 
   /// Plain-text heading label.
+  ///
+  /// For a raw HTML heading that holds blocks, the drawn text of the whole
+  /// element, with one space between two blocks.
   final String text;
 
   /// Heading level (`1` through `6`).
@@ -2194,11 +2197,15 @@ final class HeadingNode extends MarkdownBlockNode {
     h = _hashCombine(h, _nullableStringHash(explicitId));
     h = _hashCombine(h, isSetext ? 1 : 0);
     h = _hashCombine(h, _inlinesContentHash(_children));
-    // A slug base that differs from the heading's text (a heading group's
-    // whole element, or the text GitHub slugs) is the heading's content too.
+    // A slug base or outline label that differs from the heading's text is
+    // part of the heading's content.
     final String? groupText = headingSlugTextOf(this);
     if (groupText != null) {
       h = _hashCombine(h, groupText.hashCode);
+    }
+    final String? outlineText = headingOutlineTextOf(this);
+    if (outlineText != null) {
+      h = _hashCombine(h, _hashCombine(0x5F17, outlineText.hashCode));
     }
     return _hashFinish(h);
   }
@@ -2247,6 +2254,7 @@ final class HeadingNode extends MarkdownBlockNode {
         explicitId != other.explicitId ||
         isSetext != other.isSetext ||
         headingSlugTextOf(this) != headingSlugTextOf(other) ||
+        headingOutlineTextOf(this) != headingOutlineTextOf(other) ||
         !_sameHtmlInheritedContext(this, other)) {
       return false;
     }
@@ -5799,7 +5807,12 @@ final class TextNode extends MarkdownInlineNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
-    return TextNode(text, span: span.shift(offsetDelta, lineDelta));
+    final TextNode shifted = TextNode(
+      text,
+      span: span.shift(offsetDelta, lineDelta),
+    );
+    _carryTypedInlineText(this, shifted);
+    return shifted;
   }
 
   @override
@@ -6639,11 +6652,13 @@ final class AbbrInlineNode extends MarkdownInlineNode {
     if (offsetDelta == 0 && lineDelta == 0) {
       return this;
     }
-    return AbbrInlineNode._frozen(
+    final AbbrInlineNode shifted = AbbrInlineNode._frozen(
       title: title,
       children: _shiftInlines(_children, offsetDelta, lineDelta),
       span: span.shift(offsetDelta, lineDelta),
     );
+    _carryTypedInlineText(this, shifted);
+    return shifted;
   }
 
   @override
@@ -6990,6 +7005,76 @@ bool _hasNonEmptyInlinePlainText(List<MarkdownInlineNode> nodes) {
   return false;
 }
 
+bool _anyTypedInlineTextWritten = false;
+final Expando<String> _typedInlineTextExpando = Expando<String>(
+  'typedInlineText',
+);
+
+/// Whether a parse has recorded a typed text ([typedInlineTextOf]) since the
+/// last [debugResetTypedInlineTexts].
+@visibleForTesting
+bool get debugAnyTypedInlineTextWritten => _anyTypedInlineTextWritten;
+
+/// Clears [debugAnyTypedInlineTextWritten], for a test that reads whether a
+/// parse records.
+@visibleForTesting
+void debugResetTypedInlineTexts() {
+  _anyTypedInlineTextWritten = false;
+}
+
+/// The text [node] stood for before emoji shortcodes and smart punctuation
+/// were converted (`:rocket:`, `"`), or null when neither changed it.
+///
+/// A parse records it under `resolveHtml` with GitHub heading slugs, on the
+/// text node the pass makes. Text the abbreviation pass then cuts into
+/// several nodes is recorded whole on the first of them, the others holding
+/// the empty string. A copy of the node that moves its span, and a node
+/// that joins it to the text beside it, carry it along.
+@pragma('vm:prefer-inline')
+String? typedInlineTextOf(MarkdownInlineNode node) =>
+    _anyTypedInlineTextWritten ? _typedInlineTextExpando[node] : null;
+
+/// Records [text] as what [node] stood for ([typedInlineTextOf]).
+void recordTypedInlineText(MarkdownInlineNode node, String text) {
+  _anyTypedInlineTextWritten = true;
+  _typedInlineTextExpando[node] = text;
+}
+
+@pragma('vm:prefer-inline')
+void _carryTypedInlineText(MarkdownInlineNode from, MarkdownInlineNode to) {
+  final String? text = typedInlineTextOf(from);
+  if (text != null) {
+    _typedInlineTextExpando[to] = text;
+  }
+}
+
+/// Records on [joined], the text node that joins the text nodes of [nodes]
+/// from [start] to [end], what they stood for ([typedInlineTextOf]), when
+/// one of them records it.
+void joinTypedInlineTexts(
+  List<MarkdownInlineNode> nodes,
+  int start,
+  int end,
+  TextNode joined,
+) {
+  if (!_anyTypedInlineTextWritten) {
+    return;
+  }
+  bool any = false;
+  for (int i = start; i < end && !any; i++) {
+    any = _typedInlineTextExpando[nodes[i]] != null;
+  }
+  if (!any) {
+    return;
+  }
+  final StringBuffer out = StringBuffer();
+  for (int i = start; i < end; i++) {
+    final TextNode node = nodes[i] as TextNode;
+    out.write(_typedInlineTextExpando[node] ?? node.text);
+  }
+  _typedInlineTextExpando[joined] = out.toString();
+}
+
 /// The text GitHub's heading slug reads from [nodes], a heading's inlines:
 /// their plain text with images and pictures contributing nothing, as an
 /// `img` holds no text in the element GitHub reads the slug from.
@@ -6999,50 +7084,64 @@ bool _hasNonEmptyInlinePlainText(List<MarkdownInlineNode> nodes) {
 /// such as `:rocket:` contributes its name.
 String githubHeadingSlugTextOf(List<MarkdownInlineNode> nodes) {
   final StringBuffer out = StringBuffer();
-  _writeGithubHeadingSlugText(out, nodes);
+  writeGithubHeadingSlugInlines(out, nodes);
   return out.toString();
 }
 
-void _writeGithubHeadingSlugText(
+/// Appends the text GitHub's heading slug reads from [nodes] to [out] (see
+/// [githubHeadingSlugTextOf]).
+void writeGithubHeadingSlugInlines(
   StringBuffer out,
   List<MarkdownInlineNode> nodes,
 ) {
   for (int i = 0; i < nodes.length; i++) {
-    final MarkdownInlineNode node = nodes[i];
-    switch (node) {
-      case ImageNode():
-      case PictureInlineNode():
-        break;
-      case EmphasisNode():
-        _writeGithubHeadingSlugText(out, node._children);
-      case StrongNode():
-        _writeGithubHeadingSlugText(out, node._children);
-      case StrikethroughNode():
-        _writeGithubHeadingSlugText(out, node._children);
-      case HighlightNode():
-        _writeGithubHeadingSlugText(out, node._children);
-      case SubscriptNode():
-        _writeGithubHeadingSlugText(out, node._children);
-      case SuperscriptNode():
-        _writeGithubHeadingSlugText(out, node._children);
-      case LinkNode():
-        _writeGithubHeadingSlugText(out, node._children);
-      case KbdInlineNode():
-        _writeGithubHeadingSlugText(out, node._children);
-      case AbbrInlineNode():
-        _writeGithubHeadingSlugText(out, node._children);
-      case AnchorInlineNode():
-        _writeGithubHeadingSlugText(out, node._children);
-      case TextNode() ||
-          SoftBreakNode() ||
-          HardBreakNode() ||
-          InlineBreakNode() ||
-          CodeSpanNode() ||
-          MathInlineNode() ||
-          FootnoteRefNode() ||
-          RawHtmlInlineNode():
-        out.write(node.toPlainText());
-    }
+    writeGithubHeadingSlugInline(out, nodes[i]);
+  }
+}
+
+/// Appends the text GitHub's heading slug reads from [node] to [out]: text
+/// whose shortcodes and smart punctuation were converted contributes what
+/// was typed ([typedInlineTextOf]).
+void writeGithubHeadingSlugInline(StringBuffer out, MarkdownInlineNode node) {
+  switch (node) {
+    case ImageNode():
+    case PictureInlineNode():
+      break;
+    case EmphasisNode():
+      writeGithubHeadingSlugInlines(out, node._children);
+    case StrongNode():
+      writeGithubHeadingSlugInlines(out, node._children);
+    case StrikethroughNode():
+      writeGithubHeadingSlugInlines(out, node._children);
+    case HighlightNode():
+      writeGithubHeadingSlugInlines(out, node._children);
+    case SubscriptNode():
+      writeGithubHeadingSlugInlines(out, node._children);
+    case SuperscriptNode():
+      writeGithubHeadingSlugInlines(out, node._children);
+    case LinkNode():
+      writeGithubHeadingSlugInlines(out, node._children);
+    case KbdInlineNode():
+      writeGithubHeadingSlugInlines(out, node._children);
+    case AbbrInlineNode():
+      final String? typed = typedInlineTextOf(node);
+      if (typed != null) {
+        out.write(typed);
+      } else {
+        writeGithubHeadingSlugInlines(out, node._children);
+      }
+    case AnchorInlineNode():
+      writeGithubHeadingSlugInlines(out, node._children);
+    case TextNode():
+      out.write(typedInlineTextOf(node) ?? node.text);
+    case SoftBreakNode() ||
+        HardBreakNode() ||
+        InlineBreakNode() ||
+        CodeSpanNode() ||
+        MathInlineNode() ||
+        FootnoteRefNode() ||
+        RawHtmlInlineNode():
+      out.write(node.toPlainText());
   }
 }
 
@@ -7809,12 +7908,14 @@ bool isEmptyParagraphNode(ParagraphNode node) =>
 
 /// A frozen heading. [slugText], when given, is the text its slug reads in
 /// place of [text]: [slugBatch] registers it, and it is attached to the
-/// heading ([attachHeadingSlugText]) for every later slug walk.
+/// heading ([attachHeadingTextMeta]) for every later slug walk. [outlineText],
+/// when given, is the readable whole-element label its outline item reads.
 HeadingNode createFrozenHeadingNode({
   required String blockId,
   required int level,
   required String text,
   String? slugText,
+  String? outlineText,
   String? slug,
   HeadingSlugBatch? slugBatch,
   String? explicitId,
@@ -7837,8 +7938,12 @@ HeadingNode createFrozenHeadingNode({
     contentIdentity: contentIdentity,
     hasRunTree: hasRunTree,
   );
-  if (slugText != null) {
-    attachHeadingSlugText(heading, slugText);
+  if (slugText != null || outlineText != null) {
+    attachHeadingTextMeta(
+      heading,
+      slugText: slugText,
+      outlineText: outlineText,
+    );
   }
   return heading;
 }
@@ -12026,6 +12131,7 @@ bool _blockFieldsContentEqual(
           a.explicitId == b.explicitId &&
           a.isSetext == b.isSetext &&
           headingSlugTextOf(a) == headingSlugTextOf(b) &&
+          headingOutlineTextOf(a) == headingOutlineTextOf(b) &&
           _inlinesContentEqual(a._children, b._children);
     case ParagraphNode():
       return b is ParagraphNode &&

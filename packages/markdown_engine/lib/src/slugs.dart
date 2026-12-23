@@ -6,6 +6,9 @@ enum MarkdownSlugStyle {
   /// case-folds Unicode text, converts spaces and tabs to `-`, preserves
   /// ASCII alphanumerics, `-`, `_`, and non-ASCII letters and digits, and
   /// returns `'section'` when empty.
+  ///
+  /// Under `MarkdownOptions.resolveHtml`, a heading written as a raw HTML
+  /// element slugs the drawn text of every block the element holds.
   engine,
 
   /// GitHub (`html-pipeline` `TableOfContentsFilter`) slug normalization:
@@ -20,6 +23,12 @@ enum MarkdownSlugStyle {
   /// is removed with the other non-word characters. Text that
   /// `MarkdownOptions.smartPunctuation` rewrites is read as written
   /// (`a -- b` slugs as `a----b`), as GitHub has no smart punctuation.
+  ///
+  /// Under `MarkdownOptions.resolveHtml`, a heading written as a raw HTML
+  /// element reads the text of every block the element holds, untrimmed and
+  /// with nothing between two blocks: a task item reads its `[x]` or `[ ]`
+  /// marker, an alert its title and then its body, a footnote reference its
+  /// number, and code and math their source.
   ///
   /// Under `MarkdownOptions.resolveHtml`, author `id` and `name` values
   /// follow this style too and are lowercased, as GitHub writes them.

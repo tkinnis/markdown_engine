@@ -177,8 +177,11 @@ void main() {
       '<em>\n\n$source\n</em>\n',
     ]) {
       final String html = _engine.parse(document, options: _github).toHtml();
+      const String id = ' id="user-content-h-11a-after"';
+      expect(html, contains('<h1$id>'));
+      final String drawn = html.replaceAll(id, '');
       for (final String text in <String>['H ', ' after', '10b', '11a', '11b']) {
-        expect(text.allMatches(html), hasLength(1), reason: text);
+        expect(text.allMatches(drawn), hasLength(1), reason: text);
       }
     }
   });

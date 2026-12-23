@@ -211,10 +211,10 @@ void main() {
         final ({MarkdownDocument finished, List<int> prefixCounts})
         leadingDigit = _streamSingleChars('<h1>5\n\ne\n\n1', github);
         expect(leadingDigit.prefixCounts, everyElement(0));
-        expect(leadingDigit.finished.outline.single.slug, '5');
+        expect(leadingDigit.finished.outline.single.slug, '5e1');
         expect(
           leadingDigit.finished.toHtml(),
-          startsWith('<h1 id="user-content-5">5'),
+          startsWith('<h1 id="user-content-5e1">5'),
         );
 
         final ({MarkdownDocument finished, List<int> prefixCounts})
@@ -235,10 +235,10 @@ void main() {
               const MarkdownOptions(resolveHtml: true),
             );
         expect(engineSlug.prefixCounts, everyElement(0));
-        expect(engineSlug.finished.outline.single.slug, 'section');
+        expect(engineSlug.finished.outline.single.slug, 'c');
         expect(
           engineSlug.finished.toHtml(),
-          startsWith('<h1 id="user-content-section">'),
+          startsWith('<h1 id="user-content-c">'),
         );
       },
     );

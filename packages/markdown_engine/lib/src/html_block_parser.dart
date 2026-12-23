@@ -356,10 +356,17 @@ bool htmlRestFollowsFragment(ResolvedHtmlFragment fragment) {
       !(htmlInheritedContextOf(kept.last)?.restOmitted ?? false);
 }
 
+@immutable
+final class _HeadingTextMeta {
+  const _HeadingTextMeta({this.slugText, this.outlineText});
+
+  final String? slugText;
+  final String? outlineText;
+}
+
 bool _anyHeadingSlugTextWritten = false;
-final Expando<String> _headingSlugTextExpando = Expando<String>(
-  'HeadingSlugText',
-);
+final Expando<_HeadingTextMeta> _headingTextMetaExpando =
+    Expando<_HeadingTextMeta>('HeadingTextMeta');
 
 /// Package-internal reader returning the slug base text attached to
 /// [heading]'s [MarkdownBlockNode.contentIdentity], or `null` when
@@ -375,30 +382,60 @@ String? headingSlugTextOf(HeadingNode heading) {
     return null;
   }
   try {
-    return _headingSlugTextExpando[heading.contentIdentity];
+    return _headingTextMetaExpando[heading.contentIdentity]?.slugText;
   } on ArgumentError {
     return null;
   }
 }
 
-/// Package-internal writer binding [slugText], the slug base of [heading]
-/// ([headingSlugTextOf]), to its [MarkdownBlockNode.contentIdentity].
-void attachHeadingSlugText(HeadingNode heading, String slugText) {
-  _anyHeadingSlugTextWritten = true;
-  _headingSlugTextExpando[heading.contentIdentity] = slugText;
+/// Package-internal reader returning the readable whole-element outline label
+/// attached to [heading]'s [MarkdownBlockNode.contentIdentity], or `null` when
+/// [HeadingNode.text] is used directly.
+@pragma('vm:prefer-inline')
+String? headingOutlineTextOf(HeadingNode heading) {
+  if (!_anyHeadingSlugTextWritten) {
+    return null;
+  }
+  try {
+    return _headingTextMetaExpando[heading.contentIdentity]?.outlineText;
+  } on ArgumentError {
+    return null;
+  }
 }
 
-/// Package-internal helper copying any attached slug base from [source] to
-/// [target] when their identities differ.
+/// Package-internal writer binding [slugText] and [outlineText] to [heading]'s
+/// [MarkdownBlockNode.contentIdentity].
+void attachHeadingTextMeta(
+  HeadingNode heading, {
+  String? slugText,
+  String? outlineText,
+}) {
+  if (slugText == null && outlineText == null) {
+    return;
+  }
+  _anyHeadingSlugTextWritten = true;
+  _headingTextMetaExpando[heading.contentIdentity] = _HeadingTextMeta(
+    slugText: slugText,
+    outlineText: outlineText,
+  );
+}
+
+/// Package-internal helper copying any attached slug base and outline label
+/// from [source] to [target] when their identities differ.
 @pragma('vm:prefer-inline')
 void carryHeadingSlugText(HeadingNode source, HeadingNode target) {
   if (!_anyHeadingSlugTextWritten ||
       identical(source.contentIdentity, target.contentIdentity)) {
     return;
   }
-  final String? slugText = headingSlugTextOf(source);
-  if (slugText != null) {
-    _headingSlugTextExpando[target.contentIdentity] = slugText;
+  try {
+    final _HeadingTextMeta? meta =
+        _headingTextMetaExpando[source.contentIdentity];
+    if (meta != null) {
+      _headingTextMetaExpando[target.contentIdentity] = meta;
+    }
+  } on ArgumentError {
+    return;
   }
 }
 
@@ -5070,30 +5107,334 @@ final class _HtmlAstBuilder {
   bool _isWholeDisplayMath(List<HtmlNode> nodes) =>
       _matchWholeDisplayMath(nodes) != null;
 
-  String _wholeElementText(HtmlElement elem) {
-    final StringBuffer sb = StringBuffer();
-    void walk(HtmlElement e) {
-      for (final HtmlNode child in e.children) {
-        switch (child) {
-          case HtmlText():
-            sb.write(child.text);
-          case HtmlElement():
-            if (child._isMdAtom) {
-              final MarkdownInlineNode? origin = child._mdOrigin;
-              if (origin != null) {
-                sb.write(origin.toPlainText());
-              }
-            } else {
-              walk(child);
-            }
-          case _HtmlSkippedTag():
-            break;
+  /// Computes the slug base text and optional outline label of [elem], an
+  /// HTML `<h1>`–`<h6>` element or open Markdown heading element.
+  ///
+  /// When [elem] sits on an active fold run's spine, 64-child chunks from a
+  /// prior conversion are reused through [HtmlElement._flowSplice] so settled
+  /// children are not walked again as new blocks stream in.
+  ({String slugText, String? outlineText}) _headingElementText(
+    HtmlElement elem, {
+    required bool wantOutline,
+  }) {
+    final bool githubStyle =
+        options.headingSlugStyle == MarkdownSlugStyle.github;
+    // A copy with its children in the same places reads and keeps the chunks
+    // of the element it stands for: a child gives the same text each time.
+    // The places a splice counts are not those of a copy that moved them, so
+    // such a copy is read whole.
+    HtmlElement? original = elem._standsFor;
+    if (original != null && _copiedChildren(original, elem) == null) {
+      original = null;
+    }
+    final _FlowSplice? splice = elem._flowSplice ?? original?._flowSplice;
+    final _HeadingTextRecord? prior = splice?.prefixFrom?._headingTextRecord;
+    final int childCount = elem._childCount;
+    int fullChunks = 0;
+    if (prior != null && prior.wantOutline == wantOutline) {
+      fullChunks = splice!.prefixLength >> 6;
+      assert(
+        fullChunks <= prior.chunks.length && splice.prefixLength <= childCount,
+        'an element holds the children it shares with its copy',
+      );
+    }
+
+    final List<_HeadingTextChunk> chunks = <_HeadingTextChunk>[
+      for (int c = 0; c < fullChunks; c++) prior!.chunks[c],
+    ];
+
+    final StringBuffer slug = StringBuffer();
+    final StringBuffer? outline = wantOutline ? StringBuffer() : null;
+    for (int i = fullChunks << 6; i < childCount; i++) {
+      assert(() {
+        _headingElementTextChildWalks.current?.count++;
+        return true;
+      }());
+      _writeHeadingTreeNode(
+        elem._childAt(i),
+        slug,
+        outline,
+        githubStyle: githubStyle,
+      );
+      if ((i + 1) & 63 == 0) {
+        chunks.add(
+          _HeadingTextChunk(
+            slugText: slug.toString(),
+            outlineText: outline?.toString(),
+          ),
+        );
+        slug.clear();
+        outline?.clear();
+      }
+    }
+    if (elem._spine) {
+      (original ?? elem)._headingTextRecord = _HeadingTextRecord(
+        wantOutline: wantOutline,
+        chunks: chunks,
+      );
+    }
+
+    String slugText = slug.toString();
+    String? outlineText = outline?.toString();
+    if (chunks.isNotEmpty) {
+      slugText = <String>[
+        for (final _HeadingTextChunk chunk in chunks) chunk.slugText,
+        slugText,
+      ].join();
+      outlineText = wantOutline
+          ? <String>[
+              for (final _HeadingTextChunk chunk in chunks) chunk.outlineText!,
+              outlineText!,
+            ].join()
+          : null;
+    }
+    return (
+      slugText: githubStyle ? slugText : slugText.trim(),
+      outlineText: outlineText == null
+          ? null
+          : _collapseWhiteSpace(outlineText),
+    );
+  }
+
+  /// Appends the text of [node], a node of a heading element, to [slugOut]
+  /// and, with a space at each end of a block, to [outlineOut].
+  void _writeHeadingTreeNode(
+    HtmlNode node,
+    StringBuffer slugOut,
+    StringBuffer? outlineOut, {
+    required bool githubStyle,
+  }) {
+    switch (node) {
+      case _HtmlSkippedTag():
+        if (_isBlockLevelSkippedTag(node)) {
+          outlineOut?.write(' ');
         }
+      case HtmlText():
+        _writeHtmlTextSlug(node, slugOut);
+        outlineOut?.write(node.text);
+      case HtmlElement():
+        if (node._isMdAtom) {
+          final MarkdownInlineNode? origin = node._mdOrigin;
+          if (origin != null) {
+            _writeHeadingInline(
+              origin,
+              slugOut,
+              outlineOut,
+              githubStyle: githubStyle,
+            );
+          }
+          return;
+        }
+        final _MarkdownBlockMark? mark = node._isMarkdownOrigin
+            ? node._blockMark
+            : null;
+        bool breaks = false;
+        if (mark != null) {
+          if (mark.carrier) {
+            _writeHeadingBlock(
+              mark.block,
+              slugOut,
+              outlineOut,
+              githubStyle: githubStyle,
+            );
+            return;
+          }
+          breaks = true;
+          _writeHeadingBlockLead(
+            mark.block,
+            slugOut,
+            outlineOut,
+            alertMarker: mark.alertMarker,
+            githubStyle: githubStyle,
+          );
+        } else {
+          final int tagId = node.tagId;
+          if (tagId == _HtmlTag.img.index) {
+            final String alt = node.attr('alt') ?? '';
+            if (!githubStyle) {
+              slugOut.write(alt);
+            }
+            outlineOut?.write(alt);
+            return;
+          }
+          breaks =
+              tagId == _HtmlTag.br.index ||
+              tagId == _HtmlTag.td.index ||
+              tagId == _HtmlTag.th.index ||
+              tagId == _HtmlTag.caption.index ||
+              tagId == _HtmlTag.summary.index ||
+              tagId == _HtmlTag.figcaption.index ||
+              tagId == _HtmlTag.dt.index ||
+              tagId == _HtmlTag.dd.index ||
+              _isStructuralBlockTag(tagId);
+        }
+        if (breaks) {
+          outlineOut?.write(' ');
+        }
+        final List<HtmlNode> children = node.children;
+        for (int i = 0; i < children.length; i++) {
+          _writeHeadingTreeNode(
+            children[i],
+            slugOut,
+            outlineOut,
+            githubStyle: githubStyle,
+          );
+        }
+        if (breaks) {
+          outlineOut?.write(' ');
+        }
+    }
+  }
+
+  static void _writeHeadingInline(
+    MarkdownInlineNode node,
+    StringBuffer slugOut,
+    StringBuffer? outlineOut, {
+    required bool githubStyle,
+  }) {
+    if (githubStyle) {
+      writeGithubHeadingSlugInline(slugOut, node);
+    } else {
+      slugOut.write(node.toPlainText());
+    }
+    outlineOut?.write(node.toPlainText());
+  }
+
+  /// Appends what [node] stood for as typed ([typedInlineTextOf]) to
+  /// [slugOut].
+  ///
+  /// A text node of the tree joins the Markdown texts it was filled from with
+  /// the raw text beside them, so each Markdown text is found in it in order,
+  /// one with no text as typed too, as a later one can read the same. What
+  /// stands between two of them is raw text, written as it is.
+  static void _writeHtmlTextSlug(HtmlText node, StringBuffer slugOut) {
+    final String text = node.text;
+    int written = 0;
+    void write(TextNode origin) {
+      final int at = text.indexOf(origin.text, written);
+      if (at >= 0) {
+        slugOut
+          ..write(text.substring(written, at))
+          ..write(typedInlineTextOf(origin) ?? origin.text);
+        written = at + origin.text.length;
       }
     }
 
-    walk(elem);
-    return sb.toString().trim();
+    switch (node._mdOrigin) {
+      case final TextNode origin:
+        write(origin);
+      case final List<TextNode> origins:
+        for (int i = 0; i < origins.length; i++) {
+          write(origins[i]);
+        }
+      default:
+    }
+    slugOut.write(written == 0 ? text : text.substring(written));
+  }
+
+  /// Appends what is drawn before the content of [block] and is no node of
+  /// it: an alert's title, or the line [alertMarker] of one that is a quote
+  /// here, and under [githubStyle] a task item's marker, which GitHub's id
+  /// reads.
+  static void _writeHeadingBlockLead(
+    MarkdownBlockNode block,
+    StringBuffer slugOut,
+    StringBuffer? outlineOut, {
+    required AlertMarkerLine? alertMarker,
+    required bool githubStyle,
+  }) {
+    if (block is AlertNode) {
+      final String title = alertMarker?.marker ?? block.title;
+      slugOut.write(title);
+      outlineOut
+        ?..write(title)
+        ..write(' ');
+    } else if (githubStyle && block is ListItemNode) {
+      final bool? checked = block.taskState;
+      if (checked != null) {
+        slugOut.write(checked ? '[x] ' : '[ ] ');
+      }
+    }
+  }
+
+  /// Appends the text of [block], which an element of the tree stands for
+  /// whole and so holds none of, as [_writeHeadingTreeNode] does.
+  void _writeHeadingBlock(
+    MarkdownBlockNode block,
+    StringBuffer slugOut,
+    StringBuffer? outlineOut, {
+    required bool githubStyle,
+  }) {
+    void writeInlines(List<MarkdownInlineNode> inlines) {
+      for (int i = 0; i < inlines.length; i++) {
+        _writeHeadingInline(
+          inlines[i],
+          slugOut,
+          outlineOut,
+          githubStyle: githubStyle,
+        );
+      }
+      outlineOut?.write(' ');
+    }
+
+    switch (block) {
+      case HeadingNode():
+        writeInlines(rawHeadingInlines(block));
+      case ParagraphNode():
+        writeInlines(rawParagraphInlines(block));
+      case CodeBlockNode():
+        slugOut.write(block.literal);
+        outlineOut?.write(block.literal);
+      case MathBlockNode():
+        slugOut.write(block.latex);
+        outlineOut?.write(block.latex);
+      case TableNode():
+        for (final TableCellNode cell in rawTableHeaders(block)) {
+          writeInlines(rawTableCellInlines(cell));
+        }
+        for (final List<TableCellNode> row in rawTableRows(block)) {
+          for (final TableCellNode cell in row) {
+            writeInlines(rawTableCellInlines(cell));
+          }
+        }
+      case DefinitionListNode():
+        for (final DefinitionGroup group in rawDefinitionGroups(block)) {
+          writeInlines(rawDefinitionTerm(group));
+          for (final List<MarkdownBlockNode> body in rawDefinitionBodies(
+            group,
+          )) {
+            for (final MarkdownBlockNode child in body) {
+              _writeHeadingBlock(
+                child,
+                slugOut,
+                outlineOut,
+                githubStyle: githubStyle,
+              );
+            }
+          }
+        }
+      default:
+        // A container in a definition's body. The tree holds the elements of
+        // one anywhere else.
+        _writeHeadingBlockLead(
+          block,
+          slugOut,
+          outlineOut,
+          alertMarker: null,
+          githubStyle: githubStyle,
+        );
+        for (final List<MarkdownBlockNode> list in childBlockListsOf(block)) {
+          for (final MarkdownBlockNode child in list) {
+            _writeHeadingBlock(
+              child,
+              slugOut,
+              outlineOut,
+              githubStyle: githubStyle,
+            );
+          }
+        }
+    }
+    outlineOut?.write(' ');
   }
 
   List<({HtmlElement element, List<int> path})> _collectHeadingBindings(
@@ -7690,8 +8031,9 @@ final class _HtmlAstBuilder {
     required List<MarkdownBlockNode> out,
     required String idPrefix,
   }) {
+    final bool hasBlocks = _containsBlockDescendant(elem);
     int split = elem.children.length;
-    if (_containsBlockDescendant(elem)) {
+    if (hasBlocks) {
       split = 0;
       while (split < elem.children.length &&
           !_nodeIsBlockBoundary(elem.children[split])) {
@@ -7709,11 +8051,23 @@ final class _HtmlAstBuilder {
       noSrcImgStarts: null,
       out: mapped,
     );
-    final HeadingNode heading = rebindFrozenHeadingNode(
-      block,
-      children: _applyActiveWrappers(_coalesceOpenBlockTextNodes(mapped)),
+    final List<MarkdownInlineNode> inlines = _applyActiveWrappers(
+      _coalesceOpenBlockTextNodes(mapped),
     );
-    carryHeadingSlugText(block, heading);
+    final ({String slugText, String? outlineText})? groupText = hasBlocks
+        ? _headingElementText(elem, wantOutline: true)
+        : null;
+    final HeadingNode heading = _buildHeadingNode(
+      elem: elem,
+      level: block.level,
+      inlines: inlines,
+      explicitId: block.explicitId,
+      span: block.span,
+      idPrefix: idPrefix,
+      markdownHeading: block,
+      wholeElementSlugText: groupText?.slugText,
+      wholeElementOutlineText: groupText?.outlineText,
+    );
     _attachActiveContext(heading);
     out.add(heading);
     if (split == elem.children.length || _stopped) {
@@ -8152,7 +8506,9 @@ final class _HtmlAstBuilder {
 
   /// The heading [elem] converts to, whose block slot the caller holds:
   /// building it registers it for its slug, so a heading the budgets
-  /// refused is never built.
+  /// refused is never built. With [markdownHeading], the heading a fold's
+  /// element stands for, it keeps that block's id and the form it is
+  /// written in.
   HeadingNode _buildHeadingNode({
     required HtmlElement elem,
     required int level,
@@ -8160,7 +8516,9 @@ final class _HtmlAstBuilder {
     required String? explicitId,
     required SourceSpan span,
     required String idPrefix,
+    HeadingNode? markdownHeading,
     String? wholeElementSlugText,
+    String? wholeElementOutlineText,
   }) {
     final String plainText = inlines
         .map((MarkdownInlineNode n) => n.toPlainText())
@@ -8179,12 +8537,11 @@ final class _HtmlAstBuilder {
     String? customSlugText = wholeElementSlugText;
     if (_resolveHtml) {
       final bool hasExplicit = effectiveExplicitId != null;
-      // GitHub slugs the element's text, in which an image holds none.
       if (customSlugText == null &&
           !hasExplicit &&
           options.headingSlugs &&
           options.headingSlugStyle == MarkdownSlugStyle.github) {
-        customSlugText = githubHeadingSlugTextOf(inlines);
+        customSlugText = _headingElementText(elem, wantOutline: false).slugText;
       }
       usesCustomSlugText =
           !hasExplicit &&
@@ -8211,21 +8568,29 @@ final class _HtmlAstBuilder {
       slug = null;
       slugBatch = null;
     }
+    final String? resolvedSlugText = usesCustomSlugText ? customSlugText : null;
+    final String? resolvedOutlineText = wholeElementOutlineText != plainText
+        ? wholeElementOutlineText
+        : null;
     final HeadingNode heading = createFrozenHeadingNode(
-      blockId: primaryMeta?.blockId ?? _nextNestedBlockId(idPrefix),
+      blockId:
+          markdownHeading?.blockId ??
+          primaryMeta?.blockId ??
+          _nextNestedBlockId(idPrefix),
       level: level,
       text: plainText,
+      slugText: resolvedSlugText,
+      outlineText: resolvedOutlineText,
       slug: slug,
       slugBatch: slugBatch,
       explicitId: primaryMeta != null ? primaryMeta.explicitId : explicitId,
       children: inlines,
-      isSetext: primaryMeta?.isSetext ?? false,
+      isSetext: markdownHeading?.isSetext ?? primaryMeta?.isSetext ?? false,
       span: primaryMeta == null ? span : _openBlockLeadSpan(span),
     );
-    if (usesCustomSlugText && customSlugText != null) {
+    if (resolvedSlugText != null) {
       _hasCustomHeadingSlugs = true;
       _unitHasCustomSlugs = true;
-      attachHeadingSlugText(heading, customSlugText);
     }
     if (_resolveHtml) {
       _recordHeadingBinding(heading, elem);
@@ -8486,7 +8851,8 @@ final class _HtmlAstBuilder {
           : _openContainer(0);
 
       if (_resolveHtml && _containsBlockDescendant(elem)) {
-        final String wholeText = _wholeElementText(elem);
+        final ({String slugText, String? outlineText}) headingText =
+            _headingElementText(elem, wantOutline: true);
         int splitIndex = 0;
         while (splitIndex < elem.children.length) {
           final HtmlNode c = elem.children[splitIndex];
@@ -8532,7 +8898,8 @@ final class _HtmlAstBuilder {
             explicitId: explicitId,
             span: headingSpan,
             idPrefix: idPrefix,
-            wholeElementSlugText: wholeText,
+            wholeElementSlugText: headingText.slugText,
+            wholeElementOutlineText: headingText.outlineText,
           );
           _attachActiveContext(headingNode);
           groupBlocks.add(headingNode);
@@ -14452,6 +14819,14 @@ final class HtmlElement extends HtmlNode {
     }
   }
 
+  /// Cached 64-child heading text chunks recorded on a [_spine] heading.
+  _HeadingTextRecord? get _headingTextRecord => _flowFacts?.headingText;
+  set _headingTextRecord(_HeadingTextRecord? value) {
+    if (value != null || _flowFacts != null) {
+      (_flowFacts ??= _ElementFlow()).headingText = value;
+    }
+  }
+
   /// For an element a run that converged ended with
   /// ([HtmlTreeBuilder.endRunConverged]): the element of the previous run
   /// whose children from [_tailStart] on, [_tailCount] of them, come after
@@ -14928,6 +15303,46 @@ final class _ElementFlow {
   _FlowSplice? splice;
   HtmlElement? standsFor;
   ListAncestry? nestedAs;
+  _HeadingTextRecord? headingText;
+}
+
+/// [text] with each run of white space one space, and none at either end.
+///
+/// [text] is text of the tree, which reads a carriage return as a line feed.
+String _collapseWhiteSpace(String text) {
+  final StringBuffer out = StringBuffer();
+  bool space = false;
+  for (int i = 0; i < text.length; i++) {
+    final int cu = text.codeUnitAt(i);
+    if (cu == 0x20 || cu == 0x09 || cu == 0x0A || cu == 0x0C) {
+      space = true;
+    } else {
+      if (space && out.isNotEmpty) {
+        out.writeCharCode(0x20);
+      }
+      space = false;
+      out.writeCharCode(cu);
+    }
+  }
+  return out.toString();
+}
+
+/// The texts of 64 children of a heading element, side by side.
+@immutable
+final class _HeadingTextChunk {
+  const _HeadingTextChunk({required this.slugText, required this.outlineText});
+
+  final String slugText;
+  final String? outlineText;
+}
+
+@immutable
+final class _HeadingTextRecord {
+  const _HeadingTextRecord({required this.wantOutline, required this.chunks});
+
+  /// Whether each chunk holds an outline text.
+  final bool wantOutline;
+  final List<_HeadingTextChunk> chunks;
 }
 
 /// The facts of the children an [HtmlElement] takes from another after a
@@ -15585,6 +16000,19 @@ final class _FlowListRun {
   /// Whether the plan's suffix record was converted in this context, once
   /// asked.
   bool? suffixContext;
+}
+
+final DebugCounterSlot<DebugStepCount> _headingElementTextChildWalks =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of direct
+/// heading children walked by raw-heading text extraction inside [action].
+/// Counted in debug builds only.
+@visibleForTesting
+(T, int) countHeadingElementTextChildWalks<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _headingElementTextChildWalks.run(counter, action);
+  return (result, counter.count);
 }
 
 final DebugCounterSlot<DebugStepCount> _flowSplicedParts =
@@ -26427,21 +26855,20 @@ List<MarkdownInlineNode> _coalesceOpenBlockTextNodes(
       lastSpan = next.span;
       j++;
     }
-    out.add(
-      TextNode(
-        sb.toString(),
-        span: SourceSpan(
-          startOffset: firstSpan.startOffset,
-          endOffset: lastSpan.endOffset >= firstSpan.startOffset
-              ? lastSpan.endOffset
-              : firstSpan.startOffset,
-          startLine: firstSpan.startLine,
-          endLine: lastSpan.endLine >= firstSpan.startLine
-              ? lastSpan.endLine
-              : firstSpan.startLine,
-        ),
+    final TextNode joined = TextNode(
+      sb.toString(),
+      span: SourceSpan(
+        startOffset: firstSpan.startOffset,
+        endOffset: lastSpan.endOffset >= firstSpan.startOffset
+            ? lastSpan.endOffset
+            : firstSpan.startOffset,
+        startLine: firstSpan.startLine,
+        endLine: lastSpan.endLine >= firstSpan.startLine
+            ? lastSpan.endLine
+            : firstSpan.startLine,
       ),
     );
+    out.add(joined);
     i = j;
   }
   return out;

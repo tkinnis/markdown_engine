@@ -221,7 +221,7 @@ MarkdownOutlineItem _outlineItemForHeading(
   MarkdownSlugStyle slugStyle = MarkdownSlugStyle.engine,
 }) {
   return MarkdownOutlineItem(
-    text: heading.text,
+    text: headingOutlineTextOf(heading) ?? heading.text,
     level: heading.level,
     line: heading.span.startLine,
     slug:
@@ -323,7 +323,7 @@ final class _OutlineCollector {
         : b.span.shift(offsetDelta, lineDelta);
     out.add(
       MarkdownOutlineItem(
-        text: b.text,
+        text: headingOutlineTextOf(b) ?? b.text,
         level: b.level,
         line: span.startLine,
         slug:
@@ -450,7 +450,7 @@ List<MarkdownBlockNode> recomputeResolvedHtmlBlockSlugs(
               : child.span.shift(offsetDelta, lineDelta);
           outline.add(
             MarkdownOutlineItem(
-              text: child.text,
+              text: headingOutlineTextOf(child) ?? child.text,
               level: child.level,
               line: span.startLine,
               slug:
