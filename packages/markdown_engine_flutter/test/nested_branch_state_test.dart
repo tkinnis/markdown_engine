@@ -1061,8 +1061,8 @@ void main() {
     },
   );
 
-  // Mutation: count one child too few in `_SettledNesting`, or drop the
-  // `documentExtends` check from `carryNestingFacts`.
+  // Mutation: let `_SettledNesting.leads` hold for every list that is long
+  // enough, whatever block ends the part the fold covers.
   test('the nesting facts a stream carries over are those of a fresh walk', () {
     final math.Random random = math.Random(7);
     int deep = 0;
@@ -1106,12 +1106,13 @@ void main() {
   // Mutation: drop the `documentExtends` check from `carryNestingFacts`.
   test('text that replaces a stream takes no nesting facts over', () {
     final StreamingMarkdownController controller = StreamingMarkdownController()
-      ..append('> - a\n>\n> text');
+      ..append('> - abc\n>\n> middle\n>\n> text');
     addTearDown(controller.dispose);
     final MarkdownDocument before = controller.document;
     expect(containerNestsDeeply(before.blocks.single), isFalse);
 
-    controller.replaceText('> > > b\n>\n> text');
+    // The middle paragraph, the last of the settled children, is the same.
+    controller.replaceText('> > > b\n>\n> middle\n>\n> text');
     final MarkdownDocument after = controller.document;
     carryNestingFacts(before, after);
     expect(containerNestsDeeply(after.blocks.single), isTrue);
