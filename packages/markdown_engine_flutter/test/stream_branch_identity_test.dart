@@ -348,6 +348,55 @@ void main() {
     }
   }
 
+  // Mutation: leave the scroll offsets alone in `_ensureLayoutSynced` where the
+  // payload is of another stream.
+  testWidgets('a region of the streaming canvas starts afresh when the view '
+      'takes another stream', (WidgetTester tester) async {
+    await _pumpStream(tester, _streamOf('- Plain\n- > > > > > > Deep 1'));
+    double offset() =>
+        _canvas(tester).debugHorizontalScrollRegions.single.scrollOffset;
+    final RenderMarkdownStreamingCanvas canvas = _canvas(tester);
+    await _panBy(
+      tester,
+      canvas.localToGlobal(
+        canvas.debugHorizontalScrollRegions.single.blockRect.center,
+      ),
+      -60.0,
+    );
+    expect(offset(), 60.0);
+
+    await _pumpStream(tester, _streamOf('- Other\n- > > > > > > Deep 2'));
+    await tester.pump();
+    expect(offset(), 0.0);
+  });
+
+  // Mutation: drop the check for an empty span from `streamedBlockId`.
+  for (final bool scrollable in <bool>[true, false]) {
+    testWidgets('an empty block that starts where the next block does has a '
+        'place of its own (scrollable: $scrollable)', (
+      WidgetTester tester,
+    ) async {
+      final StreamingMarkdownController controller = _streamOf(
+        '<section>\n\nx</section><div></div>\n'
+        '<section><details><summary>Summary</summary>y</details></section>',
+      );
+      final List<MarkdownBlockNode> blocks = controller.document.blocks;
+      expect(
+        blocks.where(
+          (MarkdownBlockNode b) =>
+              b.span.startOffset == blocks.last.span.startOffset &&
+              b.runtimeType == blocks.last.runtimeType,
+        ),
+        hasLength(2),
+        reason: 'the source puts two blocks of one type at one offset',
+      );
+
+      await _pumpStream(tester, controller, scrollable: scrollable);
+      expect(tester.takeException(), isNull);
+      expect(_drawnTexts(tester), contains('Summary'));
+    });
+  }
+
   // Mutation: leave the revision of the item's text out of `listItemBranchId`,
   // where the list itself starts before the replaced text.
   for (final (String name, String first) in <(String, String)>[

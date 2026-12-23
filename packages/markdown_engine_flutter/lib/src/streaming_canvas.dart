@@ -2132,6 +2132,11 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         _laidOutContentWidth != contentWidth ||
         _laidOutPadding != pad;
 
+    final MarkdownStreamIdentity? drawnStream = _styles?.stream;
+    if (drawnStream != null &&
+        !identical(drawnStream.activity, payload.stream.activity)) {
+      _disposeHorizontalScrollStates();
+    }
     if (stylesInvalid || _styles == null) {
       _styles?.dispose();
       _styles = _ResolvedCanvasStyles(

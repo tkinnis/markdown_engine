@@ -172,16 +172,19 @@ final class MarkdownStreamIdentity implements ValueListenable<bool> {
 
 /// The identity the view keeps [block] under in a [stream]: its type, the
 /// source offset it starts at and the revision of the text there, and its
-/// [MarkdownBlockNode.blockId] in a static document or without a parsed span.
+/// [MarkdownBlockNode.blockId] in a static document or without any source of
+/// its own.
 ///
 /// A streamed block keeps its start while text is appended after it, but its
 /// block id changes when a block above it settles or the open tail is parsed
-/// again. No two top-level blocks of one type start at the same offset.
+/// again. No two top-level blocks of one type that have source start at the
+/// same offset; an empty paragraph HTML implies starts where the next block
+/// does.
 String streamedBlockId(
   MarkdownBlockNode block, {
   required MarkdownStreamIdentity? stream,
 }) {
-  if (stream == null || block.span == SourceSpan.zero) {
+  if (stream == null || block.span.length == 0) {
     return block.blockId;
   }
   final int start = block.span.startOffset;
