@@ -1238,6 +1238,55 @@ void main() {
       }
     }
   });
+
+  group('an edit before a raw heading', () {
+    void expectEdit(String before, String from, String to) {
+      final MarkdownDocument previous = _engine.parse(before, options: _github);
+      final int at = before.indexOf(from);
+      final MarkdownDocument edited = _edit(previous, at, at + from.length, to);
+      // Reconciled before either is drawn: drawing settles the ids.
+      final MarkdownDocument reconciled = reconcileBlockIds(previous, edited);
+      final String fresh = _engine
+          .parse(edited.source, options: _github)
+          .toHtml();
+      expect(reconciled.toHtml(), fresh);
+      expect(edited.toHtml(), fresh);
+    }
+
+    // Mutation: drop the check of `_headingsStable` from `_resolveTable`.
+    for (final String quote in <String>['', '> ']) {
+      test('renumbers a heading in a cell of a '
+          '${quote.isEmpty ? '' : 'quoted '}Markdown table', () {
+        expectEdit(
+          '# a\n\np[^a]\n\n$quote| <h2>x</h2> |\n$quote|---|\n\n[^a]: note\n',
+          '# a',
+          '# x',
+        );
+      });
+    }
+
+    // Mutation: drop the fostered repair from the fold's `_mapRun`.
+    for (final String after in <String>['# a\n', '<div>\n\n# a\n\n</div>\n']) {
+      test('numbers headings as drawn once an unclosed table moves '
+          '${after.startsWith('#') ? 'one' : 'one in a container'}', () {
+        expectEdit(
+          '<table><tr><td>\n\n# a\n\n</td></tr></table>\n\n$after',
+          '/table',
+          '/tbble',
+        );
+      });
+    }
+
+    // Mutation: ask only for `options.headingSlugs` in
+    // `rebindCarriedHtmlFragmentHeadings`.
+    test('leaves a heading inside another one without an id', () {
+      expectEdit(
+        '<h2 id="top"><div><h1>qd</h1></div></h2>\n\np\n\n# qd\n\n[^a]: note\n',
+        '\np\n',
+        '\nq\n',
+      );
+    });
+  });
 }
 
 List<(String?, String)> _slugs(MarkdownDocument document) =>

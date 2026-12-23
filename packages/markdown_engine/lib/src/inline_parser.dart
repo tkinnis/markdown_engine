@@ -5023,8 +5023,11 @@ final class _InlineResolver {
         hasRunTree: cellTrees != null,
       );
     } else {
+      // A block cell can hold a heading, whose slug follows the headings
+      // before it.
       final bool keepId =
           allKept &&
+          (!holdsBlocks || _headingsStable || !options.headingSlugs) &&
           tableHoldsBlocks(prev as TableNode) == holdsBlocks &&
           (htmlInheritedContextOf(prev)?.restOmitted ?? false) == restOmitted;
       _carryKept = keptIdentity = keepId;

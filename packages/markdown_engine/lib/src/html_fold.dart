@@ -1808,7 +1808,8 @@ final class _HtmlFoldWalk {
 
   final List<_EndedRun> _runs = <_EndedRun>[];
 
-  /// Whether a run's conversion bound a heading element of its tree.
+  /// Whether a run's conversion bound a heading element of its tree, or moved
+  /// a node before its table.
   bool _convertsHeadings = false;
 
   /// Whether the walk is currently feeding [FootnoteSectionNode].
@@ -2909,7 +2910,10 @@ final class _HtmlFoldWalk {
     _resumed = false;
     _resumedNodes = null;
     _lastExited = null;
-    if (converted.headingBindings.isNotEmpty) {
+    // A node fostered before its table can be a heading, or stand before one,
+    // so the source's order is not the order they are drawn in.
+    if (converted.headingBindings.isNotEmpty ||
+        tree.repairs & HtmlTree.fosteredRepair != 0) {
       _convertsHeadings = true;
     }
     _runs.add((
