@@ -818,11 +818,6 @@ final class IncrementalMarkdownParser {
       })
       rebuilt = recomputeSlugsAndOutline(foldBlocks, effective);
       finalBlocks = rebuilt.blocks;
-      if (effective.resolveHtml && runIndex.isEmpty) {
-        // The one layer's headings rebuilt for their slugs keep the split
-        // groups the next edit's fold feeds as one block.
-        transferFoldSplitGroups(foldBlocks, finalBlocks);
-      }
       outline = hasResolvedDocumentOutline(prevDoc) ? rebuilt.outline : null;
     } else {
       finalBlocks = wrapFixedUnmodifiableList(foldBlocks);

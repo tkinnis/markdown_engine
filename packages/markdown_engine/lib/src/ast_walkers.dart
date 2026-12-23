@@ -1,5 +1,6 @@
 import 'ast.dart';
 import 'html_block_parser.dart';
+import 'html_fold.dart' show transferFoldSplitGroups;
 import 'options.dart';
 import 'security.dart';
 import 'slugs.dart';
@@ -716,6 +717,9 @@ List<MarkdownBlockNode> recomputeResolvedHtmlBlockSlugs(
 
 /// Recomputes deduplicated heading slugs and outline items recursively across
 /// all container blocks in [blocks], reusing unchanged containers by reference.
+/// Under `resolveHtml` the rebuilt blocks keep the split groups [blocks] record
+/// ([transferFoldSplitGroups]), which the fold feeds, and the HTML export
+/// writes, as one block.
 ({List<MarkdownBlockNode> blocks, List<MarkdownOutlineItem> outline})
 recomputeSlugsAndOutline(
   List<MarkdownBlockNode> blocks,
@@ -1001,6 +1005,9 @@ recomputeSlugsAndOutline(
     debugVerifyAttachmentsCarried(blocks, updated),
     'recomputeSlugsAndOutline must preserve run attachments and inherited contexts',
   );
+  if (options.resolveHtml) {
+    transferFoldSplitGroups(blocks, updated);
+  }
   return (
     blocks: wrapFixedUnmodifiableList(updated),
     outline: freezeFreshList(outline),

@@ -257,9 +257,9 @@ void main() {
     // 11 (ten-per-kind red); reset the count in quotes (through-quote red);
     // start a footnote definition at `none` (footnote-ordered red); pass
     // `ListAncestry.none` to the export's scanner (html-in-markdown red: the
-    // nine Markdown lists around its HTML lists go uncounted); let the end
-    // tag a spliced list owes close the written host list (html-tail red:
-    // `tail of H10` and `H10b` leave the tenth list).
+    // nine Markdown lists around its HTML lists go uncounted); leave
+    // out the replay of a tree whose list lost its tags (html-tail red:
+    // `H11a` stays inside `H10`).
     for (final String name in const <String>[
       'list-nesting-ten-per-kind',
       'list-nesting-mixed-kinds-22',
@@ -268,6 +268,7 @@ void main() {
       'list-nesting-html-lists',
       'list-nesting-html-in-markdown',
       'list-nesting-html-tail',
+      'list-nesting-html-top-in-item',
       'list-nesting-loose-into-tight',
     ]) {
       for (final String id in <String>[name, '$name-comment']) {
@@ -294,6 +295,7 @@ void main() {
         'list-nesting-html-lists': <String>['H10', 'H11', 'H12', 'H13', 'H14'],
         'list-nesting-html-in-markdown': <String>['H1', 'H2', 'H3'],
         'list-nesting-html-tail': <String>['H10', 'H11a', 'H11b', 'H10b'],
+        'list-nesting-html-top-in-item': <String>['L10', 'R1', 'R2'],
       };
       for (final MapEntry<String, List<String>> row in tenthLists.entries) {
         for (final MarkdownOptions options in const <MarkdownOptions>[
@@ -399,7 +401,6 @@ void main() {
     for (final String name in const <String>[
       'list-nesting-parent-tail',
       'list-nesting-quote-host',
-      'list-nesting-html-top-in-item',
     ]) {
       for (final String id in <String>[name, '$name-comment']) {
         test('$id draws its recorded engine HTML', () {
@@ -418,19 +419,6 @@ void main() {
         });
       }
     }
-
-    // Mutation: none of the rule's; the tree the edge's recorded HTML stands
-    // for drifting.
-    test('a raw list opening an HTML block in an item stays a list', () {
-      final MarkdownDocument doc = _engine.parse(
-        _input('list-nesting-html-top-in-item'),
-        options: _github,
-      );
-      expect(_siblingsOf(doc.blocks, 'R1'), <String>['R1', 'R2']);
-      expect(_siblingsOf(doc.blocks, 'L10'), <String>['L10']);
-      final ListItemNode l10 = _itemNamed(doc.blocks, 'L10');
-      expect(l10.children.last, isA<HtmlBlockNode>());
-    });
 
     // Mutation: the rule off in `.github()`.
     test(
@@ -536,15 +524,16 @@ void main() {
         final String indent = ' ' * 22;
         final String source =
             '${_bulletLevels(11)}'
-            '$indent<ul><li>A<ul><li>B\n'
-            '$indent</li></ul></li></ul>\n';
+            '$indent<ol><li>A<ol><li>B\n'
+            '$indent</li></ol></li></ol>\n';
         final MarkdownDocument doc = _engine.parse(source, options: _github);
         final MarkdownDocument asWritten = _engine.parse(
           source,
           options: _githubAsWritten,
         );
         expect(_siblingsOf(doc.blocks, 'L10'), <String>['L10', 'L11']);
-        expect(_siblingsOf(doc.blocks, 'A'), <String>['A', 'B']);
+        expect(_siblingsOf(doc.blocks, 'A'), <String>['A']);
+        expect(_siblingsOf(doc.blocks, 'B'), <String>['B']);
         expect(_siblingsOf(asWritten.blocks, 'B'), <String>['B']);
         final HtmlBlockNode block = _htmlBlocks(doc.blocks).single;
         final HtmlBlockNode before = _htmlBlocks(asWritten.blocks).single;
@@ -1216,9 +1205,8 @@ void main() {
       expect(editReads(_github), greaterThan(0));
     });
 
-    // Mutation: skip recursing into an over-deep `ul`/`ol` child inside
-    // `spliceOverDeepList` -> `<ul><li>A<ul><ul><li>B</li></ul></ul></li></ul>`
-    // leaves an 11th nested `<ul>` inside `<li>A`.
+    // Mutation: in `_appendListContent`, keep a list directly inside a list
+    // that lost its tags (red: `<li>A` still holds a `<ul>`).
     test(
       'splices an over-deep list directly inside an over-deep list while host li is open',
       () {

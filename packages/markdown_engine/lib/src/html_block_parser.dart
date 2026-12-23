@@ -6994,7 +6994,16 @@ final class _HtmlAstBuilder {
           // references.
           parts.add(_foldDefinition(elem, mark, block, idPrefix: idPrefix));
         case ParagraphNode():
-          parts.add(_foldParagraph(elem, block));
+          if (_containsBlockDescendant(elem)) {
+            // A tight item's paragraph whose raw tags opened blocks: its
+            // first fragment is the paragraph, the blocks are the item's.
+            _foldFirstFragment = block;
+            parts.addAll(
+              _convertFoldChildList(elem.children, idPrefix: idPrefix),
+            );
+          } else {
+            parts.add(_foldParagraph(elem, block));
+          }
         case HeadingNode():
           _foldHeading(elem, block, out: parts, idPrefix: idPrefix);
         case TableNode():
@@ -16997,12 +17006,13 @@ final DebugCounterSlot<DebugStepCount> _atomicBlockFeeds =
 
 /// Where the nodes of a block the document stream is about to feed go: the
 /// current node, how many children it holds, the depth of the stack of open
-/// elements, and the text the block's first text may join (its length, end
+/// elements, how many over-deep lists the run has started, and the text the block's first text may join (its length, end
 /// and Markdown origin before the block).
 typedef _BlockStart = ({
   HtmlElement parent,
   int before,
   int depth,
+  int overDeepLists,
   HtmlText? lastText,
   int lastTextLength,
   int lastTextEnd,
@@ -17185,7 +17195,12 @@ HtmlTree? _resolveHtmlTree(
   }
   tree = wrapRootImagesInParagraphs(tree);
   if (options.listNesting == MarkdownListNesting.github) {
-    tree = nestResolvedHtmlLists(tree, inheritedListAncestry);
+    tree = nestResolvedHtmlLists(
+      tree,
+      options: options,
+      budgets: options.budgets,
+      inheritedListAncestry: inheritedListAncestry,
+    );
   }
   // Every step of the pipeline gives a tree of this reading's own, or the
   // one it was given.
@@ -17219,22 +17234,31 @@ final DebugCounterSlot<DebugStepCount> _listNestingVisits =
   return (result, counter.count);
 }
 
-/// Applies GitHub's list-nesting depth cap to [tree], returning a derived
-/// tree when any over-deep `ul` or `ol` splices into its parent list, or
-/// returning [tree] unchanged when no list splices, with no walk when its
-/// builder created no list ([HtmlTree.listElements]).
+/// Applies GitHub's list-nesting depth cap to [tree]: the tags of a `ul` or
+/// `ol` inside [ListAncestry.limit] lists of its own kind are taken out, and
+/// what is left is read again by HTML5's rules ([replayHtmlTree]), as GitHub
+/// parses what its filter leaves. Those rules place the items: a `<li>`
+/// start tag closes the item around it through formatting elements, `div`,
+/// `p` and `address`, so the items join the outer list and what followed
+/// the inner list stands in the outer list, while inside any other element,
+/// a heading or a `blockquote`, an item stays with no list around it.
+/// Returns [tree] itself when it holds no over-deep list, with no walk when
+/// its builder created no list ([HtmlTree.listElements]).
 ///
 /// Counts open `ul` and `ol` elements separately from [inheritedListAncestry],
-/// resetting the count inside `table`, `td`, `th`, `caption`, and `dl`. An
-/// over-deep `ul` or `ol` whose parent in [tree] is an `li` inside a host `ul`
-/// or `ol` ([ListPlacement.spliceIntoParentList]) splits that `li` at the first
-/// spliced `li` child and hoists its items (and any trailing tail of the split
-/// `li`) directly into the host list; any other over-deep list stays in place
-/// ([ListPlacement.keepAsHost]).
+/// resetting the count inside `table`, `td`, `th`, `caption`, and `dl`. Two
+/// over-deep lists stay: a Markdown list no item holds directly
+/// ([ListPlacement.keepAsHost]), and a raw list with nothing but the root
+/// around it that keeps its items where they are, whose place in an outer
+/// item [tree] does not hold.
+///
+/// [options] and [budgets] are those [tree] was built and sanitized under.
 HtmlTree nestResolvedHtmlLists(
-  HtmlTree tree, [
+  HtmlTree tree, {
+  required MarkdownOptions options,
+  required MarkdownBudgets budgets,
   ListAncestry inheritedListAncestry = ListAncestry.none,
-]) {
+}) {
   if ((tree.elementKinds & HtmlTree.listElements) == 0) {
     return tree;
   }
@@ -17242,269 +17266,166 @@ HtmlTree nestResolvedHtmlLists(
     _resolvedListNestingWalks.current?.count++;
     return true;
   }());
-  bool anyChanged = false;
-
-  bool isHtmlTag(HtmlNode node, _HtmlTag tag) =>
-      node is HtmlElement &&
-      node.namespace == HtmlNamespace.html &&
-      node.tagId == tag.index;
-
-  bool isHtmlList(HtmlNode node) =>
-      node is HtmlElement &&
-      node.namespace == HtmlNamespace.html &&
-      (node.tagId == _HtmlTag.ul.index || node.tagId == _HtmlTag.ol.index);
-
-  bool resetsListAncestry(HtmlElement elem) =>
-      elem.namespace == HtmlNamespace.html &&
-      (elem.tagId == _HtmlTag.table.index ||
-          elem.tagId == _HtmlTag.td.index ||
-          elem.tagId == _HtmlTag.th.index ||
-          elem.tagId == _HtmlTag.caption.index ||
-          elem.tagId == _HtmlTag.dl.index);
-
-  HtmlElement copyShallow(
-    HtmlElement elem, {
-    int? literalEnd,
-    int? endLineDelta,
-    bool keepMark = false,
-  }) {
-    // A run's Markdown container keeps its mark through the copy that
-    // takes its new children (or, for an item split at an over-deep list,
-    // its first fragment), so it still maps back to its block.
-    final _MarkdownBlockMark? mark = keepMark && elem._isMarkdownOrigin
-        ? elem._blockMark
-        : null;
-    final HtmlElement copy = HtmlElement(
-      elem.tagId,
-      elem.attrs,
-      namespace: elem.namespace,
-      literalStart: elem.literalStart,
-      literalEnd: literalEnd ?? elem.literalEnd,
-      startLineDelta: elem.startLineDelta,
-      endLineDelta: endLineDelta ?? elem.endLineDelta,
-      isMarkdownOrigin: mark != null,
-    ).._footnoteFlags = elem._footnoteFlags;
-    if (mark != null) {
-      copy._blockMark = mark;
-    }
-    copyHtmlFlowFacts(elem, copy);
-    return copy;
-  }
-
-  late HtmlElement Function(HtmlElement elem, ListAncestry ancestry) transform;
-
-  bool hasDirectOverDeepList(HtmlElement li, ListAncestry hostAncestry) {
-    final List<HtmlNode> children = li.children;
-    for (int i = 0; i < children.length; i++) {
-      final HtmlNode child = children[i];
-      if (isHtmlList(child)) {
-        final HtmlElement childList = child as HtmlElement;
-        final bool childOrdered = childList.tagId == _HtmlTag.ol.index;
-        if (hostAncestry.overDeep(ordered: childOrdered) &&
-            placementOf(parentIsItem: true) ==
-                ListPlacement.spliceIntoParentList) {
-          return true;
-        }
-      }
-    }
-    return false;
-  }
-
-  void appendListItem(
-    HtmlElement li,
-    ListAncestry hostAncestry,
-    List<HtmlNode> hostOut,
-  ) {
-    if (!hasDirectOverDeepList(li, hostAncestry)) {
-      hostOut.add(transform(li, hostAncestry));
-      return;
-    }
-
-    anyChanged = true;
-    // The item's first fragment keeps a run's Markdown item mark, so it
-    // still maps back to its item.
-    HtmlElement? openLi = copyShallow(li, keepMark: true);
-    final List<HtmlNode> openLiChildren = openLi.children;
-
-    void closeOpenLiBefore(HtmlNode splitNode) {
-      if (openLi == null) {
-        return;
-      }
-      final HtmlElement closed = copyShallow(
-        openLi!,
-        literalEnd: splitNode.literalStart,
-        endLineDelta: splitNode.startLineDelta,
-        keepMark: true,
-      );
-      closed.children.addAll(openLiChildren);
-      hostOut.add(closed);
-      openLi = null;
-    }
-
-    void emitNonListNode(HtmlNode node) {
-      final HtmlNode transformed = node is HtmlElement
-          ? transform(node, hostAncestry)
-          : node;
-      if (openLi != null) {
-        openLiChildren.add(transformed);
-      } else {
-        hostOut.add(transformed);
-      }
-    }
-
-    void spliceOverDeepList(HtmlElement overDeepList) {
-      for (final HtmlNode grand in overDeepList.children) {
-        if (isHtmlTag(grand, _HtmlTag.li)) {
-          closeOpenLiBefore(grand);
-          appendListItem(grand as HtmlElement, hostAncestry, hostOut);
-        } else if (openLi != null && isHtmlList(grand)) {
-          final HtmlElement grandList = grand as HtmlElement;
-          final bool grandOrdered = grandList.tagId == _HtmlTag.ol.index;
-          if (hostAncestry.overDeep(ordered: grandOrdered) &&
-              placementOf(parentIsItem: true) ==
-                  ListPlacement.spliceIntoParentList) {
-            spliceOverDeepList(grandList);
-            continue;
-          }
-          emitNonListNode(grand);
-        } else {
-          emitNonListNode(grand);
-        }
-      }
-    }
-
-    for (final HtmlNode child in li.children) {
-      if (isHtmlList(child)) {
-        final HtmlElement childList = child as HtmlElement;
-        final bool childOrdered = childList.tagId == _HtmlTag.ol.index;
-        if (hostAncestry.overDeep(ordered: childOrdered) &&
-            placementOf(parentIsItem: true) ==
-                ListPlacement.spliceIntoParentList) {
-          spliceOverDeepList(childList);
-          continue;
-        }
-      }
-      emitNonListNode(child);
-    }
-
-    if (openLi != null) {
-      hostOut.add(openLi!);
-    }
-  }
-
-  // An element whose flow a run records ([_ElementFlow]) and which the
-  // nesting left as it is under an ancestry is left so by a later walk under
-  // the same ancestry, its subtree being the same: a walk records the
-  // ancestry on the element and a later one reads it. A copy a resumed run
-  // made of such an element shares that element's first children, which
-  // the nesting left as they are when it left the element as it is.
-  late final HtmlElement Function(HtmlElement elem, ListAncestry ancestry) nest;
-  int sharedAs(HtmlElement elem, ListAncestry ancestry) {
-    final ({HtmlElement from, int shared})? prefix = htmlSharedPrefixOf(elem);
-    if (prefix == null) {
-      return 0;
-    }
-    return prefix.from._nestedAs == ancestry &&
-            prefix.shared <= elem.children.length
-        ? prefix.shared
-        : 0;
-  }
-
-  transform = (HtmlElement elem, ListAncestry ancestry) {
-    if (elem._nestedAs == ancestry) {
-      return elem;
-    }
-    final HtmlElement nested = nest(elem, ancestry);
-    if (identical(nested, elem)) {
-      elem._nestedAs = ancestry;
-    }
-    return nested;
-  };
-
-  nest = (HtmlElement elem, ListAncestry ancestry) {
-    assert(() {
-      _listNestingVisits.current?.count++;
-      return true;
-    }());
-    final List<HtmlNode> children = elem.children;
-    if (children.isEmpty) {
-      return elem;
-    }
-    if (isHtmlList(elem)) {
-      final bool ordered = elem.tagId == _HtmlTag.ol.index;
-      final ListAncestry inside = ancestry.enter(ordered: ordered);
-      List<HtmlNode>? newChildren;
-      for (int i = sharedAs(elem, ancestry); i < children.length; i++) {
-        final HtmlNode child = children[i];
-        if (isHtmlTag(child, _HtmlTag.li)) {
-          final HtmlElement li = child as HtmlElement;
-          if (hasDirectOverDeepList(li, inside)) {
-            newChildren ??= List<HtmlNode>.of(children.sublist(0, i));
-            appendListItem(li, inside, newChildren);
-          } else {
-            final HtmlElement next = transform(li, inside);
-            if (newChildren == null && !identical(next, li)) {
-              newChildren = List<HtmlNode>.of(children.sublist(0, i));
-            }
-            newChildren?.add(next);
-          }
-        } else if (child is HtmlElement) {
-          final HtmlElement next = transform(child, inside);
-          if (newChildren == null && !identical(next, child)) {
-            newChildren = List<HtmlNode>.of(children.sublist(0, i));
-          }
-          newChildren?.add(next);
-        } else {
-          newChildren?.add(child);
-        }
-      }
-      if (newChildren == null) {
-        return elem;
-      }
-      anyChanged = true;
-      final HtmlElement copy = copyShallow(elem, keepMark: true);
-      copy.children.addAll(newChildren);
-      return copy;
-    }
-
-    final ListAncestry childAncestry = resetsListAncestry(elem)
-        ? ListAncestry.none
-        : ancestry;
-    List<HtmlNode>? newChildren;
-    for (int i = sharedAs(elem, ancestry); i < children.length; i++) {
-      final HtmlNode child = children[i];
-      if (child is HtmlElement) {
-        final HtmlElement next = transform(child, childAncestry);
-        if (newChildren == null && !identical(next, child)) {
-          newChildren = List<HtmlNode>.of(children.sublist(0, i));
-        }
-        newChildren?.add(next);
-      } else {
-        newChildren?.add(child);
-      }
-    }
-    if (newChildren == null) {
-      return elem;
-    }
-    anyChanged = true;
-    final HtmlElement copy = copyShallow(elem, keepMark: true);
-    copy.children.addAll(newChildren);
-    return copy;
-  };
-
-  final HtmlElement newRoot = transform(tree.root, inheritedListAncestry);
-  if (!anyChanged || identical(newRoot, tree.root)) {
+  final HtmlElement root = tree.root;
+  final HtmlElement nested = _withoutOverDeepLists(
+    root,
+    inheritedListAncestry,
+    _ListHost.root,
+  );
+  if (identical(nested, root)) {
     return tree;
   }
-  return HtmlTree.derived(
-    newRoot,
-    tree.names,
-    repairs: tree.repairs,
-    elementKinds: tree.elementKinds,
-    filteredElements: tree.filteredElements,
-    replayCanChange: tree.replayCanChange,
+  final MarkdownGithubSurface surface = options.githubSurface;
+  return sanitizeHtmlTree(
+    replayHtmlTree(
+      HtmlTree.derived(
+        nested,
+        tree.names,
+        repairs: tree.repairs,
+        elementKinds: tree.elementKinds,
+        filteredElements: tree.filteredElements,
+        replayCanChange: tree.replayCanChange,
+      ),
+      facts: HtmlBuilderFacts.github,
+      budgets: budgets,
+      surface: surface,
+    ),
+    tagSet: options.htmlTagSet,
+    surface: surface,
+    options: options,
+    joinTexts: false,
   );
 }
+
+/// The element a `<li>` start tag's walk of the open elements stops at from
+/// where a list stands: an item, which the tag closes, the root of the tree,
+/// or another special element, in which the item stays.
+enum _ListHost { item, root, other }
+
+bool _isHtmlListTag(HtmlElement element) =>
+    element.namespace == HtmlNamespace.html &&
+    (element.tagId == _HtmlTag.ul.index || element.tagId == _HtmlTag.ol.index);
+
+/// Whether [list] is a `ul` or `ol` that loses its tags
+/// ([nestResolvedHtmlLists]) with [ancestry] around it and [host] the
+/// element that takes its items.
+bool _dropsListTags(HtmlElement list, ListAncestry ancestry, _ListHost host) {
+  if (!_isHtmlListTag(list) ||
+      !ancestry.overDeep(ordered: list.tagId == _HtmlTag.ol.index)) {
+    return false;
+  }
+  return list._isMarkdownOrigin
+      ? placementOf(parentIsItem: host == _ListHost.item) ==
+            ListPlacement.spliceIntoParentList
+      : host != _ListHost.root;
+}
+
+/// [element] with the tags of each over-deep list below it taken out, or
+/// [element] itself when it holds none. [ancestry] counts the lists around
+/// [element] and [host] is what a list standing where [element] stands has
+/// around it. No node of [element]'s tree is written but for the record
+/// below.
+///
+/// An element whose flow a run records ([_ElementFlow]) that holds no such
+/// list under an ancestry holds none in a later walk under the same one,
+/// its subtree being the same: a walk records the ancestry on the element
+/// and a later one reads it. A copy a resumed run made of such an element
+/// shares that element's first children, which hold none either.
+HtmlElement _withoutOverDeepLists(
+  HtmlElement element,
+  ListAncestry ancestry,
+  _ListHost host,
+) {
+  if (element._nestedAs == ancestry) {
+    return element;
+  }
+  assert(() {
+    _listNestingVisits.current?.count++;
+    return true;
+  }());
+  final List<HtmlNode> children = element.children;
+  if (children.isEmpty) {
+    return element;
+  }
+  final int tagId = element.tagId;
+  ListAncestry inside = ancestry;
+  _ListHost innerHost = host;
+  if (element.namespace == HtmlNamespace.html) {
+    if (_isHtmlListTag(element)) {
+      inside = ancestry.enter(ordered: tagId == _HtmlTag.ol.index);
+    } else if (_resetsListAncestryTagIds.contains(tagId)) {
+      inside = ListAncestry.none;
+    }
+    if (tagId == _HtmlTag.li.index) {
+      innerHost = _ListHost.item;
+    } else if (tagId != _HtmlTag.html.index &&
+        _htmlTagFactsOf(tagId) & _specialFact != 0 &&
+        !_walkPassesTagIds.contains(tagId)) {
+      innerHost = _ListHost.other;
+    }
+  }
+  final ({HtmlElement from, int shared})? prefix = htmlSharedPrefixOf(element);
+  final int shared =
+      prefix != null &&
+          prefix.from._nestedAs == ancestry &&
+          prefix.shared <= children.length
+      ? prefix.shared
+      : 0;
+  List<HtmlNode>? out;
+  for (int i = shared; i < children.length; i++) {
+    final HtmlNode child = children[i];
+    if (child is! HtmlElement) {
+      out?.add(child);
+      continue;
+    }
+    if (_dropsListTags(child, inside, innerHost)) {
+      out ??= List<HtmlNode>.of(children.sublist(0, i));
+      _appendListContent(child, inside, innerHost, out);
+      continue;
+    }
+    final HtmlElement kept = _withoutOverDeepLists(child, inside, innerHost);
+    if (out == null && !identical(kept, child)) {
+      out = List<HtmlNode>.of(children.sublist(0, i));
+    }
+    out?.add(kept);
+  }
+  if (out == null) {
+    element._nestedAs = ancestry;
+    return element;
+  }
+  return copyHtmlElementWith(element, element.attrs, out);
+}
+
+/// Appends to [out] what is inside [list], a list that loses its tags, with
+/// the tags of each over-deep list below it taken out.
+void _appendListContent(
+  HtmlElement list,
+  ListAncestry ancestry,
+  _ListHost host,
+  List<HtmlNode> out,
+) {
+  for (final HtmlNode node in list.children) {
+    if (node is! HtmlElement) {
+      out.add(node);
+    } else if (_dropsListTags(node, ancestry, host)) {
+      _appendListContent(node, ancestry, host, out);
+    } else {
+      out.add(_withoutOverDeepLists(node, ancestry, host));
+    }
+  }
+}
+
+/// The tag ids of the elements inside which lists count from none again.
+final Set<int> _resetsListAncestryTagIds = <int>{
+  for (final String name in const <String>[
+    'table',
+    'td',
+    'th',
+    'caption',
+    'dl',
+  ])
+    htmlModelTagIdOf(name),
+};
 
 /// Callback writing a Markdown-origin inline element carried inside an
 /// open-block [HtmlTree], invoking [writeChildren] to serialize its tree
@@ -19181,6 +19102,7 @@ final class HtmlTreeBuilder {
     _rawTextSkipped = null;
     _sawAbbrElement = false;
     _sawPreElement = false;
+    _overDeepLists = 0;
     _sawImgWithoutSrc = false;
     _openBlockEnd = -1;
     _insertionSanitizer = null;
@@ -19319,6 +19241,7 @@ final class HtmlTreeBuilder {
     _fragmentEndLineCount = null;
     _sawAbbrElement = false;
     _sawPreElement = false;
+    _overDeepLists = 0;
     _sawImgWithoutSrc = false;
     _openBlockEnd = -1;
     _insertionSanitizer = null;
@@ -19487,6 +19410,21 @@ final class HtmlTreeBuilder {
   /// open-block emoji suppression). [resolveOpenBlockInlines] alone reads it,
   /// after the one build it makes.
   bool _sawPreElement = false;
+
+  /// How many lists started inside [ListAncestry.limit] lists of their kind,
+  /// counting the ones a table in between keeps out of GitHub's nesting rule.
+  int _overDeepLists = 0;
+
+  /// Whether the run holds a list GitHub's nesting rule may take the tags of
+  /// ([nestResolvedHtmlLists]), so that a block's place in the run's tree and
+  /// its own node differ.
+  bool get holdsOverDeepList =>
+      _overDeepLists != 0 &&
+      _runOptions!.listNesting == MarkdownListNesting.github;
+
+  /// Whether the block fed since [start] started such a list.
+  bool _startedOverDeepList(_BlockStart start) =>
+      _overDeepLists != start.overDeepLists && holdsOverDeepList;
 
   /// Whether pass 1 created any non-Markdown `<img>` element without a `src`
   /// attribute (used by open-block map-back to distinguish source `<img>` tags
@@ -20747,6 +20685,10 @@ final class HtmlTreeBuilder {
     if (!tag.isMarkdownOrigin && !_hasRoomFor(tag.tagId, HtmlNamespace.html)) {
       _skip(tag, tag.tagId, HtmlNamespace.html);
       return null;
+    }
+    if ((tag.tagId == _HtmlTag.ul.index || tag.tagId == _HtmlTag.ol.index) &&
+        _openCount(tag.tagId) >= ListAncestry.limit) {
+      _overDeepLists++;
     }
     if (!tag.isMarkdownOrigin) {
       if (tag.tagId == _HtmlTag.abbr.index) {
@@ -23969,7 +23911,11 @@ final class HtmlTreeBuilder {
     }
     tree = wrapRootImagesInParagraphs(tree);
     if (options.listNesting == MarkdownListNesting.github) {
-      tree = nestResolvedHtmlLists(tree);
+      tree = nestResolvedHtmlLists(
+        tree,
+        options: options,
+        budgets: options.effectiveBudgets,
+      );
     }
     final int repairs = tree.repairs | built.repairs;
     final int elementKinds = tree.elementKinds | built.elementKinds;
@@ -25271,7 +25217,8 @@ final class HtmlTreeBuilder {
   ///
   /// Answers whether the block maps back to its own node: the stream was at
   /// base before it and is at base after it, with its nodes where it put
-  /// them, which one element standing for the block then replaces.
+  /// them, which one element standing for the block then replaces. A block
+  /// with a list GitHub moves out of the item around it never does.
   bool feedHtmlBlock(HtmlBlockNode block, {required bool trailingNewline}) {
     final SourceSpan span = block.span;
     final bool baseBefore = isAtRunBase();
@@ -25286,7 +25233,7 @@ final class HtmlTreeBuilder {
       TextSourceMap(span.startOffset, htmlBlockLiteralMapOf(block)),
     );
     bool own = false;
-    if (baseBefore && isAtRunBase()) {
+    if (baseBefore && isAtRunBase() && !_startedOverDeepList(start)) {
       final List<HtmlNode>? nodes = _detachBlockNodes(start);
       if (nodes != null) {
         _appendBlockCarrier(start.parent, block, nodes, carrier: true);
@@ -25401,7 +25348,8 @@ final class HtmlTreeBuilder {
             block is ParagraphNode &&
             !element._blockMark!.closedBeforeEnd &&
             _aloneSince(start, element) &&
-            !_reconstructsAfterLastMarker());
+            !_reconstructsAfterLastMarker() &&
+            !_holdsBlockElement(element));
     if (trailingNewline) {
       _feedNewline(span.endOffset);
     }
@@ -25753,6 +25701,7 @@ final class HtmlTreeBuilder {
       parent: parent,
       before: children.length,
       depth: _stack.length,
+      overDeepLists: _overDeepLists,
       lastText: lastText,
       lastTextLength: lastText?.text.length ?? 0,
       lastTextEnd: lastText?.literalEnd ?? 0,
@@ -25857,6 +25806,17 @@ final class HtmlTreeBuilder {
     return _appendBlockCarrier(start.parent, block, nodes, carrier: false);
   }
 
+  /// Whether [element]'s subtree holds an element that maps to a block.
+  static bool _holdsBlockElement(HtmlElement element) {
+    for (final HtmlNode child in element.children) {
+      if (child is HtmlElement &&
+          (_isStructuralBlockTag(child.tagId) || _holdsBlockElement(child))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
   /// Puts an empty element that records [block], a tight item's paragraph
   /// whose content left the node it started in (an element it opened is
   /// still open, or a tag in it closed the node), before the first node the
@@ -25925,7 +25885,10 @@ final class HtmlTreeBuilder {
   /// stream was at base before the block ([baseBefore]) and is at base
   /// after it with the element the one node the block put there. A block
   /// whose own node misreads its raw tags ([_MarkdownBlockMark.readsAlone])
-  /// never does. Answers whether it does.
+  /// never does, nor does a paragraph or heading that holds blocks, which its
+  /// own node, holding inlines alone, can't. A list in a table or definition
+  /// list starts GitHub's nesting count again, so one there stays in its item.
+  /// Answers whether it does.
   bool _settleLeaf(
     _BlockStart start,
     HtmlElement element, {
@@ -25943,6 +25906,10 @@ final class HtmlTreeBuilder {
     }
     if ((mark.closedBeforeEnd || !_holdsOnlyMarkdown(element)) &&
         !(baseBefore && isAtRunBase() && _aloneSince(start, element))) {
+      return false;
+    }
+    if ((mark.block is ParagraphNode || mark.block is HeadingNode) &&
+        _holdsBlockElement(element)) {
       return false;
     }
     for (final HtmlNode child in element.children) {
@@ -26349,7 +26316,12 @@ OpenBlockInlineResolution resolveOpenBlockInlines(
     tree = wrapRootImagesInParagraphs(tree);
   }
   if (options.listNesting == MarkdownListNesting.github) {
-    tree = nestResolvedHtmlLists(tree, inheritedListAncestry);
+    tree = nestResolvedHtmlLists(
+      tree,
+      options: options,
+      budgets: options.budgets,
+      inheritedListAncestry: inheritedListAncestry,
+    );
   }
 
   if (isTableCell) {

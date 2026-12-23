@@ -5729,7 +5729,7 @@ final class ExtraTableNode extends TableNode {
     });
 
     // Mutation: delete one recorded exception, or restore MarkdownOptions().
-    test('the corpus is green with 364 passed and 32 recorded exceptions', () {
+    test('the corpus is green with 366 passed and 30 recorded exceptions', () {
       final GithubCorpusEvaluation e = evaluateGithubCorpus(
         manifestPath: manifestPath,
         workspaceRoot: repoRoot,
@@ -5738,8 +5738,8 @@ final class ExtraTableNode extends TableNode {
       expect(e.isGreen, isTrue);
       expect(e.failed, 0);
       expect(e.uncaptured, 0);
-      expect(e.passed, 364);
-      expect(e.recordedExceptions, 32);
+      expect(e.passed, 366);
+      expect(e.recordedExceptions, 30);
     });
 
     // Mutation: add an exception with neither engine HTML nor a digest.
@@ -5792,7 +5792,7 @@ final class ExtraTableNode extends TableNode {
           workspaceRoot: repoRoot,
         );
         expect(passing.failed, 0);
-        expect(passing.recordedExceptions, 32);
+        expect(passing.recordedExceptions, 30);
         fixture['expectedEngineSha256'] = '1' * 64;
         final File changed = File('${temp.path}/manifest.json')
           ..writeAsStringSync(jsonEncode(json));
@@ -5803,7 +5803,7 @@ final class ExtraTableNode extends TableNode {
         expect(e.failed, 1);
         expect(e.failures.single.id, id);
         expect(e.failures.single.reason, 'recorded_exception_mismatch');
-        expect(e.recordedExceptions, 31);
+        expect(e.recordedExceptions, 29);
       } finally {
         temp.deleteSync(recursive: true);
       }

@@ -2139,7 +2139,9 @@ final class _HtmlRenderState {
                 writeTaskCheckboxHtml(buffer, checked: item.taskState!);
                 buffer.write(' ');
               }
-            } else if (children[i - 1] is ParagraphNode) {
+            } else if (child is ParagraphNode &&
+                children[i - 1] is ParagraphNode) {
+              // A paragraph before any other block ends its own line.
               buffer.writeln();
             }
             buffer.write(run.html);

@@ -2565,12 +2565,15 @@ final class _HtmlFoldWalk {
         builder.leafStandsWhole;
     _lastExited = null;
     if (!_running) {
-      if ((own || group != null) && builder.isAtRunBase()) {
+      if ((own || group != null) &&
+          builder.isAtRunBase() &&
+          !builder.holdsOverDeepList) {
         // At base again with its structure intact: the block keeps its own
         // node, and no run started. The fragments of a block whose raw tags
         // split it, fed from base and back at base after it, keep the
         // reading of the block alone, which is the inline resolver's. Off
-        // base, the block starts a run whatever its own element holds.
+        // base, the block starts a run whatever its own element holds, and
+        // so does one with a list GitHub moves out of the item around it.
         if (block is HtmlBlockNode) {
           htmlBlockFragmentSource(block)?.fragment;
         }

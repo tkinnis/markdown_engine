@@ -2145,6 +2145,72 @@ void main() {
       );
     }
 
+    // Mutations: let `_settleLeaf` carry a paragraph or heading that holds a
+    // block (red: the forms after a split item lose their raw tags), or map a
+    // tight item's paragraph that holds one as inline content alone (red: the
+    // `<em>` form's item is one paragraph).
+    test('an item whose raw tags open blocks keeps them in a list that raw '
+        'HTML holds or splits', () {
+      const List<({String source, String html})>
+      cases = <({String source, String html})>[
+        (
+          source: '- a </li><li> b\n- p *k* <div>x *y*</div> after\n',
+          html:
+              '<ul>\n<li>a </li><li> b</li>\n'
+              '<li>p <em>k</em> <div>x <em>y</em></div> after</li>\n</ul>\n',
+        ),
+        (
+          source: '- a </li><li> b\n- p <ul><li>c</li></ul> after\n',
+          html:
+              '<ul>\n<li>a </li><li> b</li>\n'
+              '<li>p <ul><li>c</li></ul> after</li>\n</ul>\n',
+        ),
+        (
+          source: '- a </li><li> b\n- # H <div>x</div> z\n',
+          html:
+              '<ul>\n<li>a </li><li> b</li>\n'
+              '<li>\n<h1>H <div>x</div> z</h1>\n</li>\n</ul>\n',
+        ),
+        (
+          source: '<em>\n\n- p <div>x</div> after\n- q\n\n</em>\n',
+          html:
+              '<em>\n<ul>\n<li>p <div>x</div> after</li>\n'
+              '<li>q</li>\n</ul>\n</em>\n',
+        ),
+      ];
+      // Heading ids aside: they are the slug tests' subject.
+      final RegExp id = RegExp(' id="[^"]*"');
+      for (final (:name, :options) in _presets) {
+        for (final (:source, :html) in cases) {
+          final MarkdownDocument document = _engine.parse(
+            source,
+            options: options,
+          );
+          expect(
+            document.toHtml().replaceAll(id, ''),
+            html,
+            reason: '$name: $source',
+          );
+          final ListNode list = document.blocks.whereType<ListNode>().single;
+          final ListItemNode item = source.startsWith('<em>')
+              ? list.items.first
+              : list.items.last;
+          expect(
+            item.children.length,
+            greaterThan(1),
+            reason: '$name: the blocks of $source',
+          );
+          for (final int chunkSize in _chunkSizes) {
+            expect(
+              _stream(source, options: options, chunkSize: chunkSize).toHtml(),
+              document.toHtml(),
+              reason: '$name: $source in chunks of $chunkSize',
+            );
+          }
+        }
+      }
+    });
+
     test('a heading an edit renumbers and moves keeps the raw end tag in its '
         'text', () {
       const MarkdownOptions options = MarkdownOptions(
