@@ -730,7 +730,6 @@ final class _CanvasBlockQuoteLayout extends _CanvasNodeLayout {
     required this.contentHeight,
     required this.childDx,
     required this.childMaxW,
-    required this.childInsideHScroll,
     required this.childInMemoMode,
     required this.childOffsetsY,
     required this.children,
@@ -751,7 +750,6 @@ final class _CanvasBlockQuoteLayout extends _CanvasNodeLayout {
   final double contentHeight;
   final double childDx;
   final double childMaxW;
-  final bool childInsideHScroll;
   final bool childInMemoMode;
   final List<double> childOffsetsY;
   final List<_CanvasNodeLayout> children;
@@ -839,7 +837,6 @@ final class _CanvasListLayout extends _CanvasNodeLayout {
     this.contentWidth = 0.0,
     this.contentHeight = 0.0,
     this.isRtl = false,
-    this.childInsideHScroll = false,
     this.childInMemoMode = false,
     this.hasHorizontalOverflow = false,
     required super.totalRunCount,
@@ -870,7 +867,6 @@ final class _CanvasListLayout extends _CanvasNodeLayout {
   final double contentWidth;
   final double contentHeight;
   final bool isRtl;
-  final bool childInsideHScroll;
   final bool childInMemoMode;
   @override
   final bool hasHorizontalOverflow;
@@ -5161,7 +5157,6 @@ final class _ResolvedCanvasStyles {
                 previousLayout.contentWidth == contentWidth &&
                 previousLayout.width == maxWidth &&
                 previousLayout.childMaxW == childMaxW &&
-                previousLayout.childInsideHScroll == childInsideHScroll &&
                 previousLayout.childInMemoMode == childInMemoMode
             ? previousLayout
             : null;
@@ -5301,7 +5296,6 @@ final class _ResolvedCanvasStyles {
           contentHeight: contentHeight,
           childDx: childDx,
           childMaxW: childMaxW,
-          childInsideHScroll: childInsideHScroll,
           childInMemoMode: childInMemoMode,
           childOffsetsY: childOffsetsY,
           children: childLayouts,
@@ -5447,7 +5441,6 @@ final class _ResolvedCanvasStyles {
         previousNode.tight == node.tight &&
         previousLayout.contentWidth == layoutWidth &&
         previousLayout.viewportWidth == maxWidth &&
-        previousLayout.childInsideHScroll == childInsideHScroll &&
         previousLayout.childInMemoMode == childInMemoMode &&
         (!node.ordered || previousLayout.orderedMarkerWidth == orderedWidth);
 
@@ -5841,7 +5834,6 @@ final class _ResolvedCanvasStyles {
       contentWidth: layoutWidth,
       contentHeight: y,
       isRtl: isRtl,
-      childInsideHScroll: childInsideHScroll,
       childInMemoMode: childInMemoMode,
       hasHorizontalOverflow:
           horizontalOverflowExtent(layoutWidth, maxWidth) > 0.0 ||
