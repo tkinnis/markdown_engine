@@ -56,7 +56,10 @@ import 'package:markdown_engine/src/security.dart'
 
 import 'block_anchor_registry.dart';
 import 'block_renderer.dart'
-    show MarkdownContainerItemWidget, MarkdownTopLevelBlockWidget;
+    show
+        MarkdownContainerItemWidget,
+        MarkdownTopLevelBlockWidget,
+        rebuildDetailsBlock;
 import 'container_rows.dart';
 import 'fast_text.dart' show MarkdownTextLeaf, hasOverflowingHorizontalAncestor;
 import 'find_highlight.dart'
@@ -3864,16 +3867,10 @@ final class MarkdownController extends ChangeNotifier {
     if (entry == null) {
       return;
     }
-    void mark(BuildContext context) {
-      if (context.mounted) {
-        (context as Element).markNeedsBuild();
-      }
-    }
-
     if (entry is List<BuildContext>) {
-      entry.toList(growable: false).forEach(mark);
+      entry.toList(growable: false).forEach(rebuildDetailsBlock);
     } else {
-      mark(entry as BuildContext);
+      rebuildDetailsBlock(entry as BuildContext);
     }
   }
 

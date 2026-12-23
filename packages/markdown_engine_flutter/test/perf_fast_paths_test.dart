@@ -950,7 +950,7 @@ void main() {
       );
 
       // Virtualized lists (>= 16 items) route through
-      // `buildMarkdownListItemRow`: flat items skip `_checkDeepNesting` via
+      // `buildMarkdownListItemRow`: flat items skip `_nestingFactsOf` via
       // `_listHasPotentialContainer(item.children)` and depth-2 items mark
       // their subtree shallow via `withShallowNestedSubtree()`.
       final String flatVirtualMd = List<String>.generate(
@@ -987,8 +987,7 @@ void main() {
   );
 
   // Mutations:
-  // (a) drop `&& cached.options == fallbackOptions` in `_checkDeepNesting`
-  //     (`block_renderer.dart:1640`);
+  // (a) drop `&& cached.options == fallbackOptions` in `_nestingFactsOf`;
   // (b) drop `_lastVisibleOptions == widget.document.options` in
   //     `_resolvedLastVisibleBlockIndex` (`sliver_markdown_document.dart:923`).
   testWidgets(

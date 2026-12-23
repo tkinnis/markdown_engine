@@ -11645,11 +11645,52 @@ sealed class _OverflowWidthPolicy {
     bool computeOverflows = true,
   });
 
+  /// The max-content width of a box with this policy, and its min-content
+  /// width too unless [minIntrinsicWidth] answers another.
   double intrinsicWidth(
     RenderBox? child,
     double innerHeight, {
     required double horizontalPadding,
   });
+
+  double minIntrinsicWidth(
+    RenderBox? child,
+    double innerHeight, {
+    required double horizontalPadding,
+  }) =>
+      intrinsicWidth(child, innerHeight, horizontalPadding: horizontalPadding);
+}
+
+/// The policy of a nested container's box that never scrolls: the child is
+/// laid out as if the box were not there.
+final class _FittingOverflowPolicy extends _OverflowWidthPolicy {
+  const _FittingOverflowPolicy();
+
+  @override
+  _ResolvedOverflowWidth resolve(
+    RenderBox child,
+    BoxConstraints parent, {
+    required double horizontalPadding,
+    bool computeOverflows = true,
+  }) => (
+    layoutWidth: math.max(0.0, parent.maxWidth - horizontalPadding),
+    minChildWidth: math.max(0.0, parent.minWidth - horizontalPadding),
+    overflows: false,
+  );
+
+  @override
+  double intrinsicWidth(
+    RenderBox? child,
+    double innerHeight, {
+    required double horizontalPadding,
+  }) => (child?.getMaxIntrinsicWidth(innerHeight) ?? 0.0) + horizontalPadding;
+
+  @override
+  double minIntrinsicWidth(
+    RenderBox? child,
+    double innerHeight, {
+    required double horizontalPadding,
+  }) => (child?.getMinIntrinsicWidth(innerHeight) ?? 0.0) + horizontalPadding;
 }
 
 final class _UnboundedOverflowPolicy extends _OverflowWidthPolicy {
@@ -11990,7 +12031,8 @@ final class MarkdownHorizontalOverflowBox
     final TextDirection direction =
         textDirection ?? Directionality.maybeOf(context) ?? TextDirection.ltr;
     final _OverflowWidthPolicy policy = _policy;
-    if (policy is _ThresholdOverflowPolicy) {
+    if (policy is _ThresholdOverflowPolicy ||
+        policy is _FittingOverflowPolicy) {
       return _RenderNestedContainerOverflowBox(
         padding: padding,
         textDirection: direction,
@@ -12037,7 +12079,8 @@ final class MarkdownHorizontalOverflowBox
 /// Builds the [MarkdownHorizontalOverflowBox] of a nested container: [child]
 /// takes the available width while it meets [triggerWidth], and
 /// [expandedChildWidth] below it, so a deep container scrolls at its own level
-/// (see [resolveNestedContainerOverflowWidth]).
+/// (see [resolveNestedContainerOverflowWidth]). Without [scrolls], [child] is
+/// laid out as it would be with no box around it.
 ///
 /// To a flow of floats the box is a container: while [child] fits, it hands
 /// the floats it receives on to [child] and the floats [child] places on to
@@ -12052,6 +12095,7 @@ Widget nestedContainerOverflowBox({
   TextDirection? textDirection,
   required MarkdownThemeData theme,
   required bool showScrollbar,
+  bool scrolls = true,
   required double triggerWidth,
   required double expandedChildWidth,
   required Widget child,
@@ -12062,10 +12106,12 @@ Widget nestedContainerOverflowBox({
       textDirection: textDirection,
       theme: theme,
       showScrollbar: showScrollbar,
-      policy: _ThresholdOverflowPolicy(
-        triggerWidth: triggerWidth,
-        expandedChildWidth: expandedChildWidth,
-      ),
+      policy: scrolls
+          ? _ThresholdOverflowPolicy(
+              triggerWidth: triggerWidth,
+              expandedChildWidth: expandedChildWidth,
+            )
+          : const _FittingOverflowPolicy(),
       child: child,
     ),
   );
@@ -12653,7 +12699,7 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
       return;
     }
     assert(
-      (value is _ThresholdOverflowPolicy) ==
+      (value is _ThresholdOverflowPolicy || value is _FittingOverflowPolicy) ==
           (this is _RenderNestedContainerOverflowBox),
       'A horizontal overflow box keeps the kind of its policy: only a nested '
       'container\'s box carries floats.',
@@ -13042,7 +13088,7 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
     final double innerH = height.isFinite
         ? math.max(0.0, height - _vPad)
         : double.infinity;
-    return _policy.intrinsicWidth(child, innerH, horizontalPadding: _hPad);
+    return _policy.minIntrinsicWidth(child, innerH, horizontalPadding: _hPad);
   }
 
   @override
@@ -13488,8 +13534,8 @@ final class _RenderNestedContainerOverflowBox
     required super.theme,
     required super.showScrollbar,
     super.focusBorderRadius,
-    required _ThresholdOverflowPolicy policy,
-  }) : super._withPolicy(policy: policy);
+    required super.policy,
+  }) : super._withPolicy();
 
   final DryPlacedFloats _dryFloats = DryPlacedFloats();
 

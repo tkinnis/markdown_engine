@@ -228,10 +228,9 @@ final class MarkdownBlockRenderContext {
   /// options.
   final MarkdownOptions? documentOptions;
 
-  /// Subtree-scoped memo of total descendant container horizontal insets
-  /// (keyed by `node.contentIdentity`), populated in a single pre-pass on any
-  /// container reaching nesting depth `>= 3` and `null` on shallow subtrees.
-  final Map<Object, double>? nestedInsetMemo;
+  /// The room the containers of the enclosing deep branch need, measured once
+  /// at the branch's outermost container, or `null` outside a deep branch.
+  final NestedInsetMemo? nestedInsetMemo;
 
   /// Whether an enclosing container has already verified that this subtree
   /// stays below the deep-nesting threshold, avoiding redundant descendant
@@ -388,7 +387,7 @@ final class MarkdownBlockRenderContext {
 
   /// Returns a derived context carrying [memo] for a deeply nested container
   /// subtree.
-  MarkdownBlockRenderContext withNestedInsetMemo(Map<Object, double> memo) {
+  MarkdownBlockRenderContext withNestedInsetMemo(NestedInsetMemo memo) {
     if (identical(nestedInsetMemo, memo)) {
       return this;
     }
@@ -1170,7 +1169,9 @@ final class MarkdownListRowPlan implements MarkdownRowPlanLink {
 /// branch's context, or the context of a shallow subtree when the item nests
 /// too few levels to scroll. Inside a branch, or in an item that holds no
 /// container, [build] gets [renderContext] itself. [key] keys the box, or,
-/// handed on to [build], the item when there is no box.
+/// handed on to [build], the item when there is no box; an item that holds
+/// details blocks is built again as one opens or closes ([_DetailsBranch]),
+/// and [key] keys that.
 ///
 /// The item and not its list is the branch, so an item is laid out from
 /// itself and the list's marker column alone: a virtualized list lays out
@@ -1178,47 +1179,74 @@ final class MarkdownListRowPlan implements MarkdownRowPlanLink {
 /// it as it is, and an item streamed onto a long list costs no walk of the
 /// items above it.
 Widget _buildListItemBranch(
+  BuildContext context,
   ListItemNode item,
   MarkdownBlockRenderContext renderContext, {
   required bool ordered,
   required double orderedWidth,
   required MarkdownRenderEnvironment env,
-  required Widget Function(MarkdownBlockRenderContext itemContext, Key? itemKey)
+  required Widget Function(
+    BuildContext context,
+    MarkdownBlockRenderContext itemContext,
+    Key? itemKey,
+  )
   build,
   Key? key,
 }) {
   if (renderContext.nestedInsetMemo != null ||
       renderContext.nestedInsetCheckedShallow ||
       !_containerHasPotentialChildContainer(item)) {
-    return build(renderContext, key);
+    return build(context, renderContext, key);
   }
   final MarkdownThemeData theme = renderContext.theme;
   final MarkdownListMetrics lm = theme.listMetrics;
-  final ListItemBranch? branch = listItemBranchFor(
-    item,
-    gutterWidth:
-        (item.isTaskItem
-            ? lm.effectiveCheckboxSize(theme.fontSize)
-            : (ordered
-                  ? orderedWidth
-                  : lm.effectiveUnorderedMarkerWidth(theme.fontSize))) +
-        lm.effectiveMarkerGap(theme.fontSize),
-    theme: theme,
-    textScaler: env.textScaler,
-    fallbackOptions: renderContext.documentOptions,
-    alertYields: renderContext.delegates.alertBuilder == null,
-  );
-  if (branch == null) {
-    return build(renderContext.withShallowNestedSubtree(), key);
+  Widget branchOf(
+    BuildContext context,
+    Key? key,
+    DetailsDisclosures? disclosures,
+  ) {
+    final ListItemBranch? branch = listItemBranchFor(
+      item,
+      gutterWidth:
+          (item.isTaskItem
+              ? lm.effectiveCheckboxSize(theme.fontSize)
+              : (ordered
+                    ? orderedWidth
+                    : lm.effectiveUnorderedMarkerWidth(theme.fontSize))) +
+          lm.effectiveMarkerGap(theme.fontSize),
+      theme: theme,
+      textScaler: env.textScaler,
+      fallbackOptions: renderContext.documentOptions,
+      alertYields: renderContext.delegates.alertBuilder == null,
+      disclosures: disclosures,
+    );
+    if (branch == null) {
+      return build(context, renderContext.withShallowNestedSubtree(), key);
+    }
+    return nestedContainerOverflowBox(
+      key: key,
+      textDirection: env.textDirection,
+      theme: theme,
+      showScrollbar: renderContext.renderOptions.horizontalScrollbar,
+      scrolls: branch.memo.isDeep,
+      triggerWidth: branch.triggerWidth,
+      expandedChildWidth: branch.expandedChildWidth,
+      child: build(
+        context,
+        renderContext.withNestedInsetMemo(branch.memo),
+        null,
+      ),
+    );
   }
-  return nestedContainerOverflowBox(
+
+  if (!_startsDetailsBranch(item, renderContext)) {
+    return branchOf(context, key, null);
+  }
+  return _DetailsBranch(
     key: key,
-    textDirection: env.textDirection,
-    theme: theme,
-    showScrollbar: renderContext.renderOptions.horizontalScrollbar,
-    triggerWidth: branch.triggerWidth,
-    expandedChildWidth: branch.expandedChildWidth,
-    child: build(renderContext.withNestedInsetMemo(branch.memo), null),
+    controller: renderContext.controller,
+    build: (BuildContext context, DetailsDisclosures disclosures) =>
+        branchOf(context, null, disclosures),
   );
 }
 
@@ -1245,13 +1273,18 @@ Widget buildMarkdownListItemRow(
   final MarkdownBlockRenderContext effectiveContext =
       resolved.childRenderContext;
   Widget built = _buildListItemBranch(
+    context,
     item,
     effectiveContext,
     ordered: plan.ordered,
     orderedWidth: plan.orderedWidth,
     env: plan.env,
-    build: (MarkdownBlockRenderContext itemContext, Key? itemKey) =>
-        _buildListItem(
+    build:
+        (
+          BuildContext context,
+          MarkdownBlockRenderContext itemContext,
+          Key? itemKey,
+        ) => _buildListItem(
           context,
           item,
           itemContext,
@@ -2379,9 +2412,21 @@ Widget buildMarkdownBlockWidget(
     case CodeBlockNode():
       built = _buildCodeBlock(context, node, childRenderContext);
     case BlockQuoteNode():
-      built = _buildBlockQuote(context, node, childRenderContext);
+      built = _buildContainerBranch(
+        context,
+        node,
+        childRenderContext,
+        (BuildContext context, MarkdownBlockRenderContext branchContext) =>
+            _buildBlockQuote(context, node, branchContext),
+      );
     case AlertNode():
-      built = _buildAlert(context, node, childRenderContext);
+      built = _buildContainerBranch(
+        context,
+        node,
+        childRenderContext,
+        (BuildContext context, MarkdownBlockRenderContext branchContext) =>
+            _buildAlert(context, node, branchContext),
+      );
     case ListNode():
       built = _buildList(context, node, childRenderContext);
     case ListItemNode():
@@ -2422,10 +2467,18 @@ Widget buildMarkdownBlockWidget(
         slice: slice,
       );
     case DetailsBlockNode():
-      built = _MarkdownDetailsBlock(
-        key: ValueKey<String>('details-${node.blockId}'),
-        node: node,
-        renderContext: childRenderContext,
+      final Key detailsKey = ValueKey<String>('details-${node.blockId}');
+      built = _buildContainerBranch(
+        context,
+        node,
+        childRenderContext,
+        key: detailsKey,
+        (BuildContext context, MarkdownBlockRenderContext branchContext) =>
+            _MarkdownDetailsBlock(
+              key: detailsKey,
+              node: node,
+              renderContext: branchContext,
+            ),
       );
     case AlignedBlockNode():
       built = _buildAlignedBlock(
@@ -2435,13 +2488,31 @@ Widget buildMarkdownBlockWidget(
         slice: slice,
       );
     case FigureBlockNode():
-      built = _buildFigureBlock(context, node, childRenderContext);
+      built = _buildContainerBranch(
+        context,
+        node,
+        childRenderContext,
+        (BuildContext context, MarkdownBlockRenderContext branchContext) =>
+            _buildFigureBlock(context, node, branchContext),
+      );
     case MathBlockNode():
       built = _buildMathBlock(context, node, childRenderContext);
     case DefinitionListNode():
-      built = _buildDefinitionList(context, node, childRenderContext);
+      built = _buildContainerBranch(
+        context,
+        node,
+        childRenderContext,
+        (BuildContext context, MarkdownBlockRenderContext branchContext) =>
+            _buildDefinitionList(context, node, branchContext),
+      );
     case FootnoteDefinitionNode():
-      built = _buildFootnoteDefinition(context, node, childRenderContext);
+      built = _buildContainerBranch(
+        context,
+        node,
+        childRenderContext,
+        (BuildContext context, MarkdownBlockRenderContext branchContext) =>
+            _buildFootnoteDefinition(context, node, branchContext),
+      );
     case FootnoteSectionNode():
       built = _buildFootnoteSection(context, node, childRenderContext);
   }
@@ -3070,227 +3141,150 @@ bool _containerHasPotentialChildContainer(MarkdownBlockNode node) {
 }
 
 /// Whether the container [node] nests deeply enough that a narrow view may
-/// let a nested part of it scroll sideways, which only its layout decides;
-/// read under [fallbackOptions] as the renderer reads it.
+/// let a nested part of it scroll sideways, which only its layout and its
+/// open details blocks decide; read under [fallbackOptions] as the renderer
+/// reads it.
 bool containerNestsDeeply(
   MarkdownBlockNode node, {
   MarkdownOptions? fallbackOptions,
-}) => _checkDeepNesting(node, fallbackOptions: fallbackOptions);
+}) => _nestingFactsOf(node, fallbackOptions: fallbackOptions).deep;
 
-final Expando<({MarkdownOptions? options, bool deep})> _deepNestingExpando =
-    Expando<({MarkdownOptions? options, bool deep})>();
+/// What a container nests with every details block in it open: whether it is
+/// `deep`, and whether a deep one `holdsDetails`, so that how deep its drawn
+/// part is depends on which details blocks are open.
+typedef _NestingFacts = ({
+  MarkdownOptions? options,
+  bool deep,
+  bool holdsDetails,
+});
 
-bool _checkDeepNesting(
+final Expando<_NestingFacts> _nestingFactsExpando = Expando<_NestingFacts>();
+
+_NestingFacts _nestingFactsOf(
   MarkdownBlockNode node, {
   MarkdownOptions? fallbackOptions,
 }) {
   final Object key = node.contentIdentity;
-  ({MarkdownOptions? options, bool deep})? cached;
+  _NestingFacts? cached;
   try {
-    cached = _deepNestingExpando[key];
+    cached = _nestingFactsExpando[key];
   } on ArgumentError {
     cached = null;
   }
   if (cached != null && cached.options == fallbackOptions) {
-    return cached.deep;
+    return cached;
   }
   assert(() {
     debugDeepNestingCheckCount++;
     return true;
   }());
   final bool deep = _hasDeepNesting(node, fallbackOptions: fallbackOptions);
+  final _NestingFacts facts = (
+    options: fallbackOptions,
+    deep: deep,
+    holdsDetails: deep && _holdsDetails(node, fallbackOptions: fallbackOptions),
+  );
   try {
-    _deepNestingExpando[key] = (options: fallbackOptions, deep: deep);
+    _nestingFactsExpando[key] = facts;
   } on ArgumentError {
     // Compile-time const nodes cannot host Expando values on all runtimes.
   }
-  return deep;
+  return facts;
 }
 
+/// Whether [node] is, or holds at any depth, a details block.
+bool _holdsDetails(MarkdownBlockNode node, {MarkdownOptions? fallbackOptions}) {
+  if (node is DetailsBlockNode) {
+    return true;
+  }
+  if (!_isPotentialNestedContainer(node)) {
+    return false;
+  }
+  bool anyIn(List<MarkdownBlockNode> blocks) => blocks.any(
+    (MarkdownBlockNode block) =>
+        _holdsDetails(block, fallbackOptions: fallbackOptions),
+  );
+  if (node is HtmlBlockNode) {
+    return anyIn(
+      resolveHtmlBlockForRender(node, fallbackOptions: fallbackOptions).blocks,
+    );
+  }
+  bool found = false;
+  forEachChildBlockList(node, (List<MarkdownBlockNode> children) {
+    found = found || anyIn(children);
+  });
+  return found;
+}
+
+/// Whether more than [remaining] inset-bearing containers nest from [node]
+/// down, itself counted.
+///
+/// The body of a details block counts while [disclosures] says it is open, and
+/// always without [disclosures].
 bool _hasDeepNesting(
   MarkdownBlockNode node, {
   int remaining = 2,
   MarkdownOptions? fallbackOptions,
+  DetailsDisclosures? disclosures,
 }) {
   assert(_countDeepNestingVisit());
-  switch (node) {
-    case BlockQuoteNode():
-      if (remaining <= 0) {
-        return true;
-      }
-      for (int i = 0; i < node.children.length; i++) {
-        if (_hasDeepNesting(
-          node.children[i],
-          remaining: remaining - 1,
-          fallbackOptions: fallbackOptions,
-        )) {
-          return true;
-        }
-      }
-      return false;
-    case AlertNode():
-      if (remaining <= 0) {
-        return true;
-      }
-      for (int i = 0; i < node.children.length; i++) {
-        if (_hasDeepNesting(
-          node.children[i],
-          remaining: remaining - 1,
-          fallbackOptions: fallbackOptions,
-        )) {
-          return true;
-        }
-      }
-      return false;
-    case ListNode():
-      if (remaining <= 0) {
-        return true;
-      }
-      for (int i = 0; i < node.items.length; i++) {
-        final List<MarkdownBlockNode> children = node.items[i].children;
-        for (int j = 0; j < children.length; j++) {
-          if (_hasDeepNesting(
-            children[j],
-            remaining: remaining - 1,
-            fallbackOptions: fallbackOptions,
-          )) {
-            return true;
-          }
-        }
-      }
-      return false;
-    case ListItemNode():
-      if (remaining <= 0) {
-        return true;
-      }
-      for (int i = 0; i < node.children.length; i++) {
-        if (_hasDeepNesting(
-          node.children[i],
-          remaining: remaining - 1,
-          fallbackOptions: fallbackOptions,
-        )) {
-          return true;
-        }
-      }
-      return false;
-    case DefinitionListNode():
-      if (remaining <= 0) {
-        return true;
-      }
-      for (int g = 0; g < node.groups.length; g++) {
-        final List<List<MarkdownBlockNode>> defs = node.groups[g].definitions;
-        for (int d = 0; d < defs.length; d++) {
-          final List<MarkdownBlockNode> children = defs[d];
-          for (int j = 0; j < children.length; j++) {
-            if (_hasDeepNesting(
-              children[j],
-              remaining: remaining - 1,
-              fallbackOptions: fallbackOptions,
-            )) {
-              return true;
-            }
-          }
-        }
-      }
-      return false;
-    case DetailsBlockNode():
-      if (remaining <= 0) {
-        return true;
-      }
-      for (int i = 0; i < node.children.length; i++) {
-        if (_hasDeepNesting(
-          node.children[i],
-          remaining: remaining - 1,
-          fallbackOptions: fallbackOptions,
-        )) {
-          return true;
-        }
-      }
-      return false;
-    case AlignedBlockNode():
-      for (int i = 0; i < node.children.length; i++) {
-        if (_hasDeepNesting(
-          node.children[i],
-          remaining: remaining,
-          fallbackOptions: fallbackOptions,
-        )) {
-          return true;
-        }
-      }
-      return false;
-    case FigureBlockNode():
-      if (remaining <= 0) {
-        return true;
-      }
-      for (int i = 0; i < node.children.length; i++) {
-        if (_hasDeepNesting(
-          node.children[i],
-          remaining: remaining - 1,
-          fallbackOptions: fallbackOptions,
-        )) {
-          return true;
-        }
-      }
-      return false;
-    case HtmlBlockNode():
-      final List<MarkdownBlockNode> resolved = resolveHtmlBlockForRender(
-        node,
+  bool anyIn(List<MarkdownBlockNode> blocks, int remaining) {
+    for (int i = 0; i < blocks.length; i++) {
+      if (_hasDeepNesting(
+        blocks[i],
+        remaining: remaining,
         fallbackOptions: fallbackOptions,
-      ).blocks;
-      for (int i = 0; i < resolved.length; i++) {
-        if (_hasDeepNesting(
-          resolved[i],
-          remaining: remaining,
-          fallbackOptions: fallbackOptions,
-        )) {
-          return true;
-        }
-      }
-      return false;
-    case FootnoteSectionNode():
-      for (int i = 0; i < node.definitions.length; i++) {
-        if (_hasDeepNesting(
-          node.definitions[i],
-          remaining: remaining,
-          fallbackOptions: fallbackOptions,
-        )) {
-          return true;
-        }
-      }
-      return false;
-    case FootnoteDefinitionNode():
-      if (remaining <= 0) {
+        disclosures: disclosures,
+      )) {
         return true;
       }
-      for (int i = 0; i < node.children.length; i++) {
-        if (_hasDeepNesting(
-          node.children[i],
-          remaining: remaining - 1,
+    }
+    return false;
+  }
+
+  switch (node) {
+    case BlockQuoteNode(:final List<MarkdownBlockNode> children):
+    case AlertNode(:final List<MarkdownBlockNode> children):
+    case ListItemNode(:final List<MarkdownBlockNode> children):
+    case FigureBlockNode(:final List<MarkdownBlockNode> children):
+    case FootnoteDefinitionNode(:final List<MarkdownBlockNode> children):
+      return remaining <= 0 || anyIn(children, remaining - 1);
+    case DetailsBlockNode():
+      return remaining <= 0 ||
+          ((disclosures?.isOpen(node) ?? true) &&
+              anyIn(node.children, remaining - 1));
+    case ListNode():
+      return remaining <= 0 ||
+          node.items.any(
+            (ListItemNode item) => anyIn(item.children, remaining - 1),
+          );
+    case DefinitionListNode():
+      return remaining <= 0 ||
+          node.groups.any(
+            (DefinitionGroup group) => group.definitions.any(
+              (List<MarkdownBlockNode> children) =>
+                  anyIn(children, remaining - 1),
+            ),
+          );
+    case AlignedBlockNode():
+      return anyIn(node.children, remaining);
+    case FootnoteSectionNode():
+      return anyIn(node.definitions, remaining);
+    case HtmlBlockNode():
+      return anyIn(
+        resolveHtmlBlockForRender(
+          node,
           fallbackOptions: fallbackOptions,
-        )) {
-          return true;
-        }
-      }
-      return false;
+        ).blocks,
+        remaining,
+      );
     case TableNode():
       if (!tableHoldsBlocks(node)) {
         return false;
       }
       bool found = false;
       forEachChildBlockList(node, (List<MarkdownBlockNode> children) {
-        if (found) {
-          return;
-        }
-        for (int i = 0; i < children.length; i++) {
-          if (_hasDeepNesting(
-            children[i],
-            remaining: remaining,
-            fallbackOptions: fallbackOptions,
-          )) {
-            found = true;
-            return;
-          }
-        }
+        found = found || anyIn(children, remaining);
       });
       return found;
     case FrontmatterNode():
@@ -3550,396 +3544,243 @@ EdgeInsetsDirectional _definitionContentPadding(MarkdownBlockMetrics bm) {
   };
 }
 
-/// Sentinel key holding the branch root's minimum nested content width inside
-/// a deep-branch inset memo map.
-final Object _branchMinContentWidthKey = Object();
-
-double _branchMinContentWidth(
-  Map<Object, double> memo,
-  MarkdownThemeData theme,
-  TextScaler textScaler,
-) =>
-    memo[_branchMinContentWidthKey] ??
-    theme.blockMetrics.effectiveMinNestedContentWidth(
-      theme.fontSize,
-      textScaler: textScaler,
-    );
-
-/// Computes and memoizes the deepest total fixed horizontal nesting inset from
-/// [node] down to any leaf block in one bottom-up pass.
+/// Which details blocks of a deep branch are open, and what opens and closes
+/// them.
 ///
-/// Only the fixed portion of each container's horizontal inset (borders, start
-/// padding, gutters) is accumulated. When [alertYields] is `false`, an
-/// [AlertNode]'s full horizontal inset is treated as fixed.
-double populateNestedInsetMemo(
-  MarkdownBlockNode node,
-  MarkdownThemeData theme,
-  double fontSize,
-  TextScaler textScaler,
-  Map<Object, double> memo, {
-  MarkdownOptions? fallbackOptions,
-  bool alertYields = true,
-}) {
-  final double? existing = memo[node.contentIdentity];
-  if (existing != null) {
-    return existing;
-  }
-  final MarkdownBlockMetrics bm = theme.blockMetrics;
-  final double total;
-  switch (node) {
-    case BlockQuoteNode():
-      final double own = containerHorizontalInsets(
-        node,
-        theme,
-        fontSize,
-        textScaler,
-        alertYields: alertYields,
-      ).fixed;
-      double childMax = 0.0;
-      for (int i = 0; i < node.children.length; i++) {
-        final double c = populateNestedInsetMemo(
-          node.children[i],
-          theme,
-          fontSize,
-          textScaler,
-          memo,
-          fallbackOptions: fallbackOptions,
-          alertYields: alertYields,
-        );
-        if (c > childMax) {
-          childMax = c;
-        }
-      }
-      total = own + childMax;
-    case AlertNode():
-      final double own = containerHorizontalInsets(
-        node,
-        theme,
-        fontSize,
-        textScaler,
-        alertYields: alertYields,
-      ).fixed;
-      double childMax = 0.0;
-      for (int i = 0; i < node.children.length; i++) {
-        final double c = populateNestedInsetMemo(
-          node.children[i],
-          theme,
-          fontSize,
-          textScaler,
-          memo,
-          fallbackOptions: fallbackOptions,
-          alertYields: alertYields,
-        );
-        if (c > childMax) {
-          childMax = c;
-        }
-      }
-      total = own + childMax;
-    case ListNode():
-      final double own = containerHorizontalInsets(
-        node,
-        theme,
-        fontSize,
-        textScaler,
-        alertYields: alertYields,
-      ).fixed;
-      double childMax = 0.0;
-      for (int i = 0; i < node.items.length; i++) {
-        final List<MarkdownBlockNode> children = node.items[i].children;
-        for (int j = 0; j < children.length; j++) {
-          final double c = populateNestedInsetMemo(
-            children[j],
-            theme,
-            fontSize,
-            textScaler,
-            memo,
-            fallbackOptions: fallbackOptions,
-            alertYields: alertYields,
-          );
-          if (c > childMax) {
-            childMax = c;
-          }
-        }
-      }
-      total = own + childMax;
-    case ListItemNode():
-      double childMax = 0.0;
-      for (int i = 0; i < node.children.length; i++) {
-        final double c = populateNestedInsetMemo(
-          node.children[i],
-          theme,
-          fontSize,
-          textScaler,
-          memo,
-          fallbackOptions: fallbackOptions,
-          alertYields: alertYields,
-        );
-        if (c > childMax) {
-          childMax = c;
-        }
-      }
-      total = childMax;
-    case DefinitionListNode():
-      final double own = containerHorizontalInsets(
-        node,
-        theme,
-        fontSize,
-        textScaler,
-        alertYields: alertYields,
-      ).fixed;
-      double childMax = 0.0;
-      for (int g = 0; g < node.groups.length; g++) {
-        final List<List<MarkdownBlockNode>> defs = node.groups[g].definitions;
-        for (int d = 0; d < defs.length; d++) {
-          final List<MarkdownBlockNode> children = defs[d];
-          for (int j = 0; j < children.length; j++) {
-            final double c = populateNestedInsetMemo(
-              children[j],
-              theme,
-              fontSize,
-              textScaler,
-              memo,
-              fallbackOptions: fallbackOptions,
-              alertYields: alertYields,
-            );
-            if (c > childMax) {
-              childMax = c;
-            }
-          }
-        }
-      }
-      total = own + childMax;
-    case DetailsBlockNode():
-      final double own = containerHorizontalInsets(
-        node,
-        theme,
-        fontSize,
-        textScaler,
-        alertYields: alertYields,
-      ).fixed;
-      double childMax = 0.0;
-      for (int i = 0; i < node.children.length; i++) {
-        final double c = populateNestedInsetMemo(
-          node.children[i],
-          theme,
-          fontSize,
-          textScaler,
-          memo,
-          fallbackOptions: fallbackOptions,
-          alertYields: alertYields,
-        );
-        if (c > childMax) {
-          childMax = c;
-        }
-      }
-      total = own + childMax;
-    case AlignedBlockNode():
-      double childMax = 0.0;
-      for (int i = 0; i < node.children.length; i++) {
-        final double c = populateNestedInsetMemo(
-          node.children[i],
-          theme,
-          fontSize,
-          textScaler,
-          memo,
-          fallbackOptions: fallbackOptions,
-          alertYields: alertYields,
-        );
-        if (c > childMax) {
-          childMax = c;
-        }
-      }
-      total = childMax;
-    case FigureBlockNode():
-      final double own = containerHorizontalInsets(
-        node,
-        theme,
-        fontSize,
-        textScaler,
-        alertYields: alertYields,
-      ).fixed;
-      double childMax = 0.0;
-      for (int i = 0; i < node.children.length; i++) {
-        final double c = populateNestedInsetMemo(
-          node.children[i],
-          theme,
-          fontSize,
-          textScaler,
-          memo,
-          fallbackOptions: fallbackOptions,
-          alertYields: alertYields,
-        );
-        if (c > childMax) {
-          childMax = c;
-        }
-      }
-      total = own + childMax;
-    case HtmlBlockNode():
-      final List<MarkdownBlockNode> resolved = resolveHtmlBlockForRender(
-        node,
-        fallbackOptions: fallbackOptions,
-      ).blocks;
-      double childMax = 0.0;
-      for (int i = 0; i < resolved.length; i++) {
-        final double c = populateNestedInsetMemo(
-          resolved[i],
-          theme,
-          fontSize,
-          textScaler,
-          memo,
-          fallbackOptions: fallbackOptions,
-          alertYields: alertYields,
-        );
-        if (c > childMax) {
-          childMax = c;
-        }
-      }
-      total = childMax;
-    case FootnoteSectionNode():
-      double childMax = 0.0;
-      for (int i = 0; i < node.definitions.length; i++) {
-        final double c = populateNestedInsetMemo(
-          node.definitions[i],
-          theme,
-          fontSize,
-          textScaler,
-          memo,
-          fallbackOptions: fallbackOptions,
-          alertYields: alertYields,
-        );
-        if (c > childMax) {
-          childMax = c;
-        }
-      }
-      total = childMax;
-    case FootnoteDefinitionNode():
-      final double own = containerHorizontalInsets(
-        node,
-        theme,
-        fontSize,
-        textScaler,
-        alertYields: alertYields,
-      ).fixed;
-      final double noteFont = fontSize * bm.footnoteFontScale;
-      double childMax = 0.0;
-      for (int i = 0; i < node.children.length; i++) {
-        final double c = populateNestedInsetMemo(
-          node.children[i],
-          theme,
-          noteFont,
-          textScaler,
-          memo,
-          fallbackOptions: fallbackOptions,
-          alertYields: alertYields,
-        );
-        if (c > childMax) {
-          childMax = c;
-        }
-      }
-      total = own + childMax;
-    case TableNode():
-      if (!tableHoldsBlocks(node)) {
-        total = 0.0;
-      } else {
-        double childMax = 0.0;
-        forEachChildBlockList(node, (List<MarkdownBlockNode> children) {
-          for (int i = 0; i < children.length; i++) {
-            final double c = populateNestedInsetMemo(
-              children[i],
-              theme,
-              fontSize,
-              textScaler,
-              memo,
-              fallbackOptions: fallbackOptions,
-              alertYields: alertYields,
-            );
-            if (c > childMax) {
-              childMax = c;
-            }
-          }
-        });
-        total = childMax;
-      }
-    case FrontmatterNode():
-    case HeadingNode():
-    case ParagraphNode():
-    case CodeBlockNode():
-    case ThematicBreakNode():
-    case MathBlockNode():
-      total = 0.0;
-  }
-  memo[node.contentIdentity] = total;
-  return total;
+/// How deep the drawn part of a branch nests, and so whether its containers
+/// give up end padding, depends on its open details blocks, so one owner
+/// answers for the whole branch: the containers around a details block are
+/// built from the state it draws.
+abstract interface class DetailsDisclosures {
+  /// Whether [node] draws its body.
+  bool isOpen(DetailsBlockNode node);
+
+  /// Opens [node] when it is closed, and closes it when it is open.
+  void toggle(DetailsBlockNode node);
+
+  /// Builds the whole branch again, after an open state changed.
+  void rebuildBranch();
 }
 
-/// Returns the bottom-up fixed-inset memo for a deeply nested container branch
-/// rooted at [node], or `null` when [node] has fewer than three inset-bearing
-/// container levels.
+/// The horizontal room the containers of one deep branch need, measured once
+/// for the branch: the single source of what every container in it reserves
+/// for the ones below.
+final class NestedInsetMemo {
+  NestedInsetMemo._(
+    this._fixedInsets, {
+    required this.minContentWidth,
+    required this.isDeep,
+    this.disclosures,
+  });
+
+  /// The deepest total of fixed insets from a block down to any leaf, its own
+  /// included, keyed by [MarkdownBlockNode.contentIdentity].
+  final Map<Object, double> _fixedInsets;
+
+  /// The least width the deepest content keeps, measured at the branch root,
+  /// so blocks drawn at a smaller font size (such as footnote definitions)
+  /// read the root's.
+  final double minContentWidth;
+
+  /// Whether the part of the branch that is drawn nests three or more
+  /// inset-bearing levels.
+  ///
+  /// It is `false` only while closed details blocks fold the deeper part away.
+  /// The containers then keep their end padding and never scroll, as in a
+  /// shallow branch, but mount the same boxes, so a details block keeps its
+  /// place in the tree, and its focus, as it opens and closes.
+  final bool isDeep;
+
+  /// The open states the branch was measured with, or `null` when it does not
+  /// depend on any.
+  final DetailsDisclosures? disclosures;
+
+  /// Whether the drawn part of [node], a block of the branch, nests three or
+  /// more inset-bearing levels, itself counted.
+  bool drawsDeep(MarkdownBlockNode node, {MarkdownOptions? fallbackOptions}) =>
+      containerNestsDeeply(node, fallbackOptions: fallbackOptions) &&
+      (disclosures == null ||
+          _hasDeepNesting(
+            node,
+            fallbackOptions: fallbackOptions,
+            disclosures: disclosures,
+          ));
+
+  /// The deepest total of fixed insets from [node] down, its own included.
+  double fixedInsetOf(MarkdownBlockNode node) =>
+      _fixedInsets[node.contentIdentity]!;
+
+  /// The width the content of [node] needs inside [ownFixed], its own fixed
+  /// inset: the fixed insets below it and [minContentWidth].
+  double requiredBelow(MarkdownBlockNode node, {required double ownFixed}) =>
+      math.max(0.0, fixedInsetOf(node) - ownFixed) + minContentWidth;
+}
+
+/// The one bottom-up pass that measures the fixed insets of a branch.
+final class _NestedInsetPass {
+  _NestedInsetPass({
+    required this.theme,
+    required this.textScaler,
+    required this.fallbackOptions,
+    required this.alertYields,
+    required this.disclosures,
+  });
+
+  final MarkdownThemeData theme;
+  final TextScaler textScaler;
+  final MarkdownOptions? fallbackOptions;
+
+  /// Whether an alert gives up its end padding; when not, its whole inset is
+  /// fixed.
+  final bool alertYields;
+
+  final DetailsDisclosures? disclosures;
+
+  final Map<Object, double> fixedInsets = <Object, double>{};
+
+  double _deepestOf(List<MarkdownBlockNode> blocks, double fontSize) {
+    double deepest = 0.0;
+    for (int i = 0; i < blocks.length; i++) {
+      deepest = math.max(deepest, measure(blocks[i], fontSize));
+    }
+    return deepest;
+  }
+
+  /// The deepest total of fixed insets from [node], drawn at [fontSize], down
+  /// to any leaf that is drawn: the body of a closed details block takes no
+  /// room.
+  double measure(MarkdownBlockNode node, double fontSize) {
+    final double? existing = fixedInsets[node.contentIdentity];
+    if (existing != null) {
+      return existing;
+    }
+    double below = 0.0;
+    switch (node) {
+      case BlockQuoteNode(:final List<MarkdownBlockNode> children):
+      case AlertNode(:final List<MarkdownBlockNode> children):
+      case ListItemNode(:final List<MarkdownBlockNode> children):
+      case AlignedBlockNode(:final List<MarkdownBlockNode> children):
+      case FigureBlockNode(:final List<MarkdownBlockNode> children):
+        below = _deepestOf(children, fontSize);
+      case DetailsBlockNode():
+        if (disclosures?.isOpen(node) ?? true) {
+          below = _deepestOf(node.children, fontSize);
+        }
+      case ListNode():
+        for (int i = 0; i < node.items.length; i++) {
+          below = math.max(below, _deepestOf(node.items[i].children, fontSize));
+        }
+      case DefinitionListNode():
+        for (final DefinitionGroup group in node.groups) {
+          for (final List<MarkdownBlockNode> children in group.definitions) {
+            below = math.max(below, _deepestOf(children, fontSize));
+          }
+        }
+      case HtmlBlockNode():
+        below = _deepestOf(
+          resolveHtmlBlockForRender(
+            node,
+            fallbackOptions: fallbackOptions,
+          ).blocks,
+          fontSize,
+        );
+      case FootnoteSectionNode():
+        below = _deepestOf(node.definitions, fontSize);
+      case FootnoteDefinitionNode():
+        below = _deepestOf(
+          node.children,
+          fontSize * theme.blockMetrics.footnoteFontScale,
+        );
+      case TableNode():
+        if (tableHoldsBlocks(node)) {
+          forEachChildBlockList(node, (List<MarkdownBlockNode> children) {
+            below = math.max(below, _deepestOf(children, fontSize));
+          });
+        }
+      case FrontmatterNode():
+      case HeadingNode():
+      case ParagraphNode():
+      case CodeBlockNode():
+      case ThematicBreakNode():
+      case MathBlockNode():
+        break;
+    }
+    return fixedInsets[node.contentIdentity] =
+        below +
+        containerHorizontalInsets(
+          node,
+          theme,
+          fontSize,
+          textScaler,
+          alertYields: alertYields,
+        ).fixed;
+  }
+}
+
+/// Measures the branch rooted at [node], or returns `null` when [node] has
+/// fewer than three inset-bearing container levels, whatever details blocks in
+/// it are open.
 ///
-/// The returned map maps each descendant container's
-/// [MarkdownBlockNode.contentIdentity] to the deepest total fixed horizontal
-/// inset from that node down to any leaf, and stores the branch root's minimum
-/// nested content width so descendants rendered at a smaller font size (such as
-/// footnote definitions) read the branch root's width budget directly.
-Map<Object, double>? nestedInsetMemoFor(
+/// [disclosures] says which details blocks draw their bodies; without it, the
+/// branch is measured with every one open.
+NestedInsetMemo? nestedInsetMemoFor(
   MarkdownBlockNode node, {
   required MarkdownThemeData theme,
   required TextScaler textScaler,
   MarkdownOptions? fallbackOptions,
   bool alertYields = true,
+  DetailsDisclosures? disclosures,
 }) {
-  if (!_containerHasPotentialChildContainer(node)) {
+  if (!_containerHasPotentialChildContainer(node) ||
+      !containerNestsDeeply(node, fallbackOptions: fallbackOptions)) {
     return null;
   }
-  if (!_checkDeepNesting(node, fallbackOptions: fallbackOptions)) {
-    return null;
-  }
-  final Map<Object, double> memo = <Object, double>{};
   assert(() {
     debugNestedInsetPrePassCount++;
     return true;
   }());
-  populateNestedInsetMemo(
-    node,
-    theme,
-    theme.fontSize,
-    textScaler,
-    memo,
+  final _NestedInsetPass pass = _NestedInsetPass(
+    theme: theme,
+    textScaler: textScaler,
     fallbackOptions: fallbackOptions,
     alertYields: alertYields,
+    disclosures: disclosures,
+  )..measure(node, theme.fontSize);
+  return NestedInsetMemo._(
+    pass.fixedInsets,
+    minContentWidth: theme.blockMetrics.effectiveMinNestedContentWidth(
+      theme.fontSize,
+      textScaler: textScaler,
+    ),
+    isDeep:
+        disclosures == null ||
+        _hasDeepNesting(
+          node,
+          fallbackOptions: fallbackOptions,
+          disclosures: disclosures,
+        ),
+    disclosures: disclosures,
   );
-  memo[_branchMinContentWidthKey] = theme.blockMetrics
-      .effectiveMinNestedContentWidth(theme.fontSize, textScaler: textScaler);
-  return memo;
 }
 
 /// Computes the horizontal-overflow activation threshold and expanded child
-/// width for a nested container node.
+/// width for a nested container whose own fixed inset is [ownInset] and whose
+/// fixed insets down to its deepest leaf are [totalInset].
 ({double triggerWidth, double expandedChildWidth})
 nestedContainerOverflowThresholds({
   required double ownInset,
   required double totalInset,
-  required MarkdownThemeData theme,
-  required TextScaler textScaler,
-  double? minContentWidth,
-}) {
-  final double minContentW =
-      minContentWidth ??
-      theme.blockMetrics.effectiveMinNestedContentWidth(
-        theme.fontSize,
-        textScaler: textScaler,
-      );
-  return (
-    triggerWidth: ownInset + minContentW,
-    expandedChildWidth: math.max(ownInset, totalInset) + minContentW,
-  );
-}
+  required double minContentWidth,
+}) => (
+  triggerWidth: ownInset + minContentWidth,
+  expandedChildWidth: math.max(ownInset, totalInset) + minContentWidth,
+);
 
 /// The deep branch an item of an outermost list starts: the fixed-inset
 /// [nestedInsetMemoFor] memo below the item, and the
 /// [nestedContainerOverflowThresholds] of the item with its marker column.
 typedef ListItemBranch = ({
-  Map<Object, double> memo,
+  NestedInsetMemo memo,
   double triggerWidth,
   double expandedChildWidth,
 });
@@ -3955,13 +3796,15 @@ ListItemBranch? listItemBranchFor(
   required TextScaler textScaler,
   MarkdownOptions? fallbackOptions,
   bool alertYields = true,
+  DetailsDisclosures? disclosures,
 }) {
-  final Map<Object, double>? memo = nestedInsetMemoFor(
+  final NestedInsetMemo? memo = nestedInsetMemoFor(
     item,
     theme: theme,
     textScaler: textScaler,
     fallbackOptions: fallbackOptions,
     alertYields: alertYields,
+    disclosures: disclosures,
   );
   if (memo == null) {
     return null;
@@ -3969,10 +3812,8 @@ ListItemBranch? listItemBranchFor(
   final ({double triggerWidth, double expandedChildWidth}) thresholds =
       nestedContainerOverflowThresholds(
         ownInset: gutterWidth,
-        totalInset: gutterWidth + memo[item.contentIdentity]!,
-        theme: theme,
-        textScaler: textScaler,
-        minContentWidth: _branchMinContentWidth(memo, theme, textScaler),
+        totalInset: gutterWidth + memo.fixedInsetOf(item),
+        minContentWidth: memo.minContentWidth,
       );
   return (
     memo: memo,
@@ -3984,45 +3825,23 @@ ListItemBranch? listItemBranchFor(
 /// Resolves nested-container horizontal overflow activation and finite layout
 /// width for direct canvas renderers using the branch root's [nestedInsetMemo].
 ///
-/// Creates no memo: returns non-overflowing [availableWidth] whenever
-/// [insideContainerHScroll] is `true` or [nestedInsetMemo] is `null`.
+/// Returns non-overflowing [availableWidth] whenever [insideContainerHScroll]
+/// is `true` or [nestedInsetMemo] is `null`.
 ({bool overflows, double layoutWidth}) resolveCanvasNestedContainerOverflow({
   required MarkdownBlockNode node,
   required double availableWidth,
-  required MarkdownThemeData theme,
-  required TextScaler textScaler,
   required bool insideContainerHScroll,
-  required Map<Object, double>? nestedInsetMemo,
-  double? ownFixed,
-  MarkdownOptions? fallbackOptions,
+  required NestedInsetMemo? nestedInsetMemo,
+  required double ownFixed,
 }) {
   if (insideContainerHScroll || nestedInsetMemo == null) {
     return (overflows: false, layoutWidth: availableWidth);
   }
-  final double ownInset =
-      ownFixed ??
-      containerHorizontalInsets(node, theme, theme.fontSize, textScaler).fixed;
-  final double totalInset =
-      nestedInsetMemo[node.contentIdentity] ??
-      populateNestedInsetMemo(
-        node,
-        theme,
-        theme.fontSize,
-        textScaler,
-        nestedInsetMemo,
-        fallbackOptions: fallbackOptions,
-      );
   final ({double triggerWidth, double expandedChildWidth}) thresholds =
       nestedContainerOverflowThresholds(
-        ownInset: ownInset,
-        totalInset: totalInset,
-        theme: theme,
-        textScaler: textScaler,
-        minContentWidth: _branchMinContentWidth(
-          nestedInsetMemo,
-          theme,
-          textScaler,
-        ),
+        ownInset: ownFixed,
+        totalInset: nestedInsetMemo.fixedInsetOf(node),
+        minContentWidth: nestedInsetMemo.minContentWidth,
       );
   return resolveNestedContainerOverflowWidth(
     availableWidth: availableWidth,
@@ -4031,50 +3850,143 @@ ListItemBranch? listItemBranchFor(
   );
 }
 
-/// Returns the horizontal width that [node]'s descendants require below [node]
-/// in a deep container branch memoized in [memo]: the deepest descendant fixed
-/// horizontal inset below [ownFixed] plus the branch root's minimum nested
-/// content width.
-double nestedInsetRequiredBelow(
+/// Builds the container [node] through [build], which gets the context to
+/// build it with.
+///
+/// When [node] is the outermost container of a deep branch that holds details
+/// blocks, the branch is built again as one of them opens or closes
+/// ([_DetailsBranch]). [key] keys the widget that holds the branch then.
+Widget _buildContainerBranch(
+  BuildContext context,
   MarkdownBlockNode node,
-  Map<Object, double> memo, {
-  required double ownFixed,
-  required MarkdownThemeData theme,
-  TextScaler? textScaler,
-  BuildContext? context,
-  MarkdownOptions? fallbackOptions,
-  bool alertYields = true,
+  MarkdownBlockRenderContext renderContext,
+  Widget Function(
+    BuildContext context,
+    MarkdownBlockRenderContext renderContext,
+  )
+  build, {
+  Key? key,
 }) {
-  double? totalFixed = memo[node.contentIdentity];
-  double? branchMinW = memo[_branchMinContentWidthKey];
-  if (totalFixed == null || branchMinW == null) {
-    final TextScaler resolvedScaler =
-        textScaler ??
-        (context != null
-            ? MarkdownRenderEnvironment.resolve(context).textScaler
-            : TextScaler.noScaling);
-    totalFixed ??= populateNestedInsetMemo(
-      node,
-      theme,
-      theme.fontSize,
-      resolvedScaler,
-      memo,
-      fallbackOptions: fallbackOptions,
-      alertYields: alertYields,
-    );
-    branchMinW ??= theme.blockMetrics.effectiveMinNestedContentWidth(
-      theme.fontSize,
-      textScaler: resolvedScaler,
-    );
+  if (!_startsDetailsBranch(node, renderContext)) {
+    return build(context, renderContext);
   }
-  return math.max(0.0, totalFixed - ownFixed) + branchMinW;
+  return _DetailsBranch(
+    key: key,
+    controller: renderContext.controller,
+    build: (BuildContext context, DetailsDisclosures disclosures) => build(
+      context,
+      _ensureNestedInsetContext(
+        context,
+        node,
+        renderContext,
+        disclosures: disclosures,
+      ),
+    ),
+  );
+}
+
+/// Whether [node] is the outermost container of a deep branch that holds
+/// details blocks.
+bool _startsDetailsBranch(
+  MarkdownBlockNode node,
+  MarkdownBlockRenderContext renderContext,
+) =>
+    renderContext.nestedInsetMemo == null &&
+    !renderContext.nestedInsetCheckedShallow &&
+    _containerHasPotentialChildContainer(node) &&
+    _nestingFactsOf(
+      node,
+      fallbackOptions: renderContext.documentOptions,
+    ).holdsDetails;
+
+/// Holds a deep branch with details blocks in it, and builds the whole branch
+/// again when one of them opens or closes.
+///
+/// With a [controller] the open states are the controller's; without one they
+/// are kept here.
+final class _DetailsBranch extends StatefulWidget {
+  const _DetailsBranch({
+    super.key,
+    required this.controller,
+    required this.build,
+  });
+
+  final MarkdownController? controller;
+
+  /// Builds the branch as the given disclosures draw it.
+  final Widget Function(BuildContext context, DetailsDisclosures disclosures)
+  build;
+
+  @override
+  State<_DetailsBranch> createState() => _DetailsBranchState();
+}
+
+final class _DetailsBranchState extends State<_DetailsBranch>
+    implements DetailsDisclosures {
+  /// The states set without a controller, by block id. One holds only while
+  /// its details block says the same about how it starts out.
+  final Map<String, ({bool initiallyOpen, bool isOpen})> _states =
+      <String, ({bool initiallyOpen, bool isOpen})>{};
+
+  @override
+  bool isOpen(DetailsBlockNode node) {
+    final MarkdownController? controller = widget.controller;
+    if (controller != null) {
+      return resolveControllerDetailsNodeOpen(controller, node);
+    }
+    final ({bool initiallyOpen, bool isOpen})? state = _states[node.blockId];
+    return state != null && state.initiallyOpen == node.initiallyOpen
+        ? state.isOpen
+        : node.initiallyOpen;
+  }
+
+  @override
+  void toggle(DetailsBlockNode node) {
+    final bool open = !isOpen(node);
+    final MarkdownController? controller = widget.controller;
+    if (controller != null) {
+      controller.setDetailsOpen(node.blockId, open);
+      return;
+    }
+    setState(() {
+      _states[node.blockId] = (initiallyOpen: node.initiallyOpen, isOpen: open);
+    });
+  }
+
+  @override
+  void rebuildBranch() {
+    if (mounted) {
+      setState(() {});
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => widget.build(context, this);
+}
+
+/// Builds the mounted details block of [context] again after its open state
+/// changed, together with the deep branch whose containers measure its body.
+void rebuildDetailsBlock(BuildContext context) {
+  if (!context.mounted) {
+    return;
+  }
+  final Element element = context as Element;
+  final Widget widget = element.widget;
+  final DetailsDisclosures? disclosures = widget is _MarkdownDetailsBlock
+      ? widget.renderContext.nestedInsetMemo?.disclosures
+      : null;
+  if (disclosures != null) {
+    disclosures.rebuildBranch();
+  } else {
+    element.markNeedsBuild();
+  }
 }
 
 MarkdownBlockRenderContext _ensureNestedInsetContext(
   BuildContext context,
   MarkdownBlockNode node,
   MarkdownBlockRenderContext renderContext, {
-  MarkdownRenderEnvironment? env,
+  DetailsDisclosures? disclosures,
 }) {
   if (renderContext.nestedInsetMemo != null ||
       renderContext.nestedInsetCheckedShallow) {
@@ -4084,15 +3996,14 @@ MarkdownBlockRenderContext _ensureNestedInsetContext(
     return renderContext;
   }
   final MarkdownRenderEnvironment resolvedEnv =
-      env ??
-      renderContext.environment ??
-      MarkdownRenderEnvironment.resolve(context);
-  final Map<Object, double>? memo = nestedInsetMemoFor(
+      renderContext.environment ?? MarkdownRenderEnvironment.resolve(context);
+  final NestedInsetMemo? memo = nestedInsetMemoFor(
     node,
     theme: renderContext.theme,
     textScaler: resolvedEnv.textScaler,
     fallbackOptions: renderContext.documentOptions,
     alertYields: renderContext.delegates.alertBuilder == null,
+    disclosures: disclosures,
   );
   if (memo == null) {
     return renderContext.withShallowNestedSubtree();
@@ -4101,33 +4012,23 @@ MarkdownBlockRenderContext _ensureNestedInsetContext(
 }
 
 /// Returns the [MarkdownFlowYieldSpec] for [node] in a deep container branch,
-/// or `null` when [renderContext] is not in memo mode.
+/// or `null` when [renderContext] is not in memo mode or the part of the
+/// branch that is drawn is shallow.
 MarkdownFlowYieldSpec? _yieldSpecFor(
-  BuildContext context,
   MarkdownBlockNode node,
   MarkdownBlockRenderContext renderContext, {
   required double ownFixed,
   required double decisionFixed,
   required double decisionYieldable,
-  MarkdownRenderEnvironment? env,
 }) {
-  final Map<Object, double>? memo = renderContext.nestedInsetMemo;
-  if (memo == null) {
+  final NestedInsetMemo? memo = renderContext.nestedInsetMemo;
+  if (memo == null || !memo.isDeep) {
     return null;
   }
   return (
     decisionFixed: decisionFixed,
     decisionYieldable: decisionYieldable,
-    requiredBelow: nestedInsetRequiredBelow(
-      node,
-      memo,
-      ownFixed: ownFixed,
-      theme: renderContext.theme,
-      textScaler: (env ?? renderContext.environment)?.textScaler,
-      context: context,
-      fallbackOptions: renderContext.documentOptions,
-      alertYields: renderContext.delegates.alertBuilder == null,
-    ),
+    requiredBelow: memo.requiredBelow(node, ownFixed: ownFixed),
     shrinkToFit: renderContext.insideInlineList,
   );
 }
@@ -4144,7 +4045,7 @@ Widget _maybeWrapNestedContainerOverflow(
   MarkdownRenderEnvironment? env,
   required Widget child,
 }) {
-  final Map<Object, double>? memo = renderContext.nestedInsetMemo;
+  final NestedInsetMemo? memo = renderContext.nestedInsetMemo;
   if (memo == null || renderContext.insideInlineList) {
     return child;
   }
@@ -4153,33 +4054,17 @@ Widget _maybeWrapNestedContainerOverflow(
       env ??
       renderContext.environment ??
       MarkdownRenderEnvironment.resolve(context);
-  final double totalInset =
-      memo[node.contentIdentity] ??
-      populateNestedInsetMemo(
-        node,
-        theme,
-        theme.fontSize,
-        resolvedEnv.textScaler,
-        memo,
-        fallbackOptions: renderContext.documentOptions,
-        alertYields: renderContext.delegates.alertBuilder == null,
-      );
   final ({double triggerWidth, double expandedChildWidth}) thresholds =
       nestedContainerOverflowThresholds(
         ownInset: ownInset,
-        totalInset: totalInset,
-        theme: theme,
-        textScaler: resolvedEnv.textScaler,
-        minContentWidth: _branchMinContentWidth(
-          memo,
-          theme,
-          resolvedEnv.textScaler,
-        ),
+        totalInset: memo.fixedInsetOf(node),
+        minContentWidth: memo.minContentWidth,
       );
   return nestedContainerOverflowBox(
     textDirection: resolvedEnv.textDirection,
     theme: theme,
     showScrollbar: renderContext.renderOptions.horizontalScrollbar,
+    scrolls: memo.isDeep,
     triggerWidth: thresholds.triggerWidth,
     expandedChildWidth: thresholds.expandedChildWidth,
     child: child,
@@ -5265,49 +5150,39 @@ Widget _footnoteInlineList(
 ) => Builder(
   key: ValueKey<String>(list.blockId),
   builder: (BuildContext inner) {
-    final MarkdownBlockRenderContext branchContext = _ensureNestedInsetContext(
-      inner,
-      list,
-      renderContext,
+    // The footnote definition around the list is its branch's outermost
+    // container or lies inside it, so the branch is measured by now.
+    assert(
+      renderContext.nestedInsetMemo != null ||
+          renderContext.nestedInsetCheckedShallow,
+      'A footnote definition decides on its branch before its lists are built.',
     );
-    final Map<Object, double>? memo = branchContext.nestedInsetMemo;
+    final NestedInsetMemo? memo = renderContext.nestedInsetMemo;
     final Widget built = buildMarkdownBlockWidget(
       inner,
       list,
       (memo == null
-              ? branchContext
-              : branchContext.copyWith(insideInlineList: true))
+              ? renderContext
+              : renderContext.copyWith(insideInlineList: true))
           .withSelectionRegistrar(SelectionContainer.maybeOf(inner)),
     );
+    final MarkdownOptions? options = renderContext.documentOptions;
     if (memo == null ||
-        branchContext.insideInlineList ||
-        !containerNestsDeeply(
-          list,
-          fallbackOptions: branchContext.documentOptions,
-        )) {
+        renderContext.insideInlineList ||
+        !containerNestsDeeply(list, fallbackOptions: options)) {
       return built;
     }
-    final MarkdownThemeData theme = branchContext.theme;
-    final MarkdownRenderEnvironment environment =
-        branchContext.environment ?? MarkdownRenderEnvironment.resolve(inner);
     return inlineListOverflowBox(
-      textDirection: environment.textDirection,
-      theme: theme,
-      showScrollbar: branchContext.renderOptions.horizontalScrollbar,
-      requiredWidth: nestedInsetRequiredBelow(
-        list,
-        memo,
-        ownFixed: 0.0,
-        theme: theme,
-        textScaler: environment.textScaler,
-        fallbackOptions: branchContext.documentOptions,
-        alertYields: branchContext.delegates.alertBuilder == null,
-      ),
-      leastTextWidth: _branchMinContentWidth(
-        memo,
-        theme,
-        environment.textScaler,
-      ),
+      textDirection:
+          (renderContext.environment ??
+                  MarkdownRenderEnvironment.resolve(inner))
+              .textDirection,
+      theme: renderContext.theme,
+      showScrollbar: renderContext.renderOptions.horizontalScrollbar,
+      requiredWidth: memo.drawsDeep(list, fallbackOptions: options)
+          ? memo.requiredBelow(list, ownFixed: 0.0)
+          : 0.0,
+      leastTextWidth: memo.minContentWidth,
       child: built,
     );
   },
@@ -6397,7 +6272,6 @@ Widget _buildBlockQuote(
   final MarkdownFlowYieldSpec? yieldSpec = ownInsets == null
       ? null
       : _yieldSpecFor(
-          context,
           node,
           effectiveContext,
           ownFixed: ownInsets.fixed,
@@ -6509,7 +6383,6 @@ Widget _buildAlert(
   final MarkdownFlowYieldSpec? yieldSpec = ownInsets == null
       ? null
       : _yieldSpecFor(
-          context,
           node,
           effectiveContext,
           ownFixed: ownInsets.fixed,
@@ -6701,14 +6574,19 @@ Widget _buildList(
         items[i],
         key: keyed ? ValueKey<String>(items[i].blockId) : null,
         _buildListItemBranch(
+          context,
           items[i],
           renderContext,
           ordered: node.ordered,
           orderedWidth: orderedWidth,
           env: env,
           key: keyed ? ValueKey<String>(items[i].blockId) : null,
-          build: (MarkdownBlockRenderContext itemContext, Key? itemKey) =>
-              _buildListItem(
+          build:
+              (
+                BuildContext context,
+                MarkdownBlockRenderContext itemContext,
+                Key? itemKey,
+              ) => _buildListItem(
                 context,
                 items[i],
                 itemContext,
@@ -7850,7 +7728,8 @@ final class _MarkdownDetailsBlock extends StatefulWidget {
 }
 
 final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
-  /// Open state used only when no [MarkdownController] owns it.
+  /// Open state used only when neither a [MarkdownController] nor the branch
+  /// around the block owns it.
   late bool _uncontrolledIsOpen;
 
   @override
@@ -7906,7 +7785,15 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
     super.dispose();
   }
 
+  /// The owner of the open states of the deep branch around the block.
+  DetailsDisclosures? get _disclosures =>
+      widget.renderContext.nestedInsetMemo?.disclosures;
+
   bool get _isOpen {
+    final DetailsDisclosures? disclosures = _disclosures;
+    if (disclosures != null) {
+      return disclosures.isOpen(widget.node);
+    }
     final MarkdownController? controller = widget.renderContext.controller;
     return controller != null
         ? resolveControllerDetailsNodeOpen(controller, widget.node)
@@ -7914,6 +7801,11 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
   }
 
   void _toggle() {
+    final DetailsDisclosures? disclosures = _disclosures;
+    if (disclosures != null) {
+      disclosures.toggle(widget.node);
+      return;
+    }
     final MarkdownController? controller = widget.renderContext.controller;
     if (controller != null) {
       controller.setDetailsOpen(widget.node.blockId, !_isOpen);
@@ -7947,7 +7839,6 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
     final MarkdownFlowYieldSpec? rowYieldSpec = ownInsets == null
         ? null
         : _yieldSpecFor(
-            context,
             widget.node,
             effectiveContext,
             ownFixed: ownInsets.fixed,
@@ -8270,7 +8161,6 @@ Widget _buildFigureBlock(
   final MarkdownFlowYieldSpec? yieldSpec = ownInsets == null
       ? null
       : _yieldSpecFor(
-          context,
           node,
           effectiveContext,
           ownFixed: ownInsets.fixed,
@@ -8737,12 +8627,18 @@ Widget _buildFootnoteNote(
 ) => _wrapNestedBlockScope(
   renderContext,
   definition,
-  _buildFootnoteDefinition(
+  _buildContainerBranch(
     context,
     definition,
     renderContext,
-    noteThemeOverride: noteTheme,
-    noteContextOverride: noteContext,
+    (BuildContext context, MarkdownBlockRenderContext branchContext) =>
+        _buildFootnoteDefinition(
+          context,
+          definition,
+          branchContext,
+          noteThemeOverride: noteTheme,
+          noteContextOverride: noteContext,
+        ),
   ),
 );
 
@@ -8769,8 +8665,7 @@ Widget _buildFootnoteDefinition(
       );
   MarkdownBlockRenderContext noteContext =
       noteContextOverride ?? _footnoteNoteContext(effectiveContext, noteTheme);
-  if (noteContextOverride != null &&
-      !identical(effectiveContext, renderContext)) {
+  if (noteContextOverride != null) {
     if (effectiveContext.nestedInsetMemo != null) {
       noteContext = noteContext.withNestedInsetMemo(
         effectiveContext.nestedInsetMemo!,

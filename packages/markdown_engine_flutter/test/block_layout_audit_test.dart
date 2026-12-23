@@ -764,7 +764,7 @@ void main() {
         // Mutations:
         // (a) assign 0.0 own inset to FigureBlockNode, DetailsBlockNode,
         //     AlertNode, DefinitionListNode, or FootnoteDefinitionNode in
-        //     populateNestedInsetMemo -> expandedChildWidth under-expands and
+        //     containerHorizontalInsets -> expandedChildWidth under-expands and
         //     leaf width drops below 12 em (192 px);
         // (b) return false in _hasDeepNesting or omit
         //     _maybeWrapNestedContainerOverflow in _buildAlert or
@@ -2559,7 +2559,7 @@ void main() {
       'footnote inside a deep quote keeps the branch root minimum width across its inner quotes',
       (WidgetTester tester) async {
         // Mutation: compute minContentW from noteTheme.fontSize (14 px -> 168)
-        // in _yieldSpecFor instead of reading memo[_branchMinContentWidthKey]
+        // in _yieldSpecFor instead of reading memo.minContentWidth
         // (192.0) -> two inner quotes keep 12 px end padding and leaf width
         // shrinks from 192.0 to 168.0.
         final MarkdownDocument doc = MarkdownDocument(
@@ -3690,7 +3690,7 @@ void main() {
       (WidgetTester tester) async {
         // Negative cardBorderWidth (-2) draws no line:
         // fixed = 2 * 0 + 12 = 12, yieldable = 12.
-        // For 3 nested closed details at 200 px (minContentW = 12 * 16 = 192):
+        // For 3 nested open details at 200 px (minContentW = 12 * 16 = 192):
         // triggerWidth = 12 + 192 = 204 > 200 (overflows),
         // expandedChildWidth = 3 * 12 + 192 = 228.
         const MarkdownThemeData negCardTheme = MarkdownThemeData.light(
@@ -3722,7 +3722,7 @@ void main() {
           chain = DetailsBlockNode(
             blockId: 'neg-d-$i',
             summary: 'S$i',
-            initiallyOpen: false,
+            initiallyOpen: true,
             children: <MarkdownBlockNode>[chain],
           );
         }

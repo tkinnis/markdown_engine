@@ -29,7 +29,7 @@ import 'package:markdown_engine/src/document.dart' show createFrozenDocument;
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/block_renderer.dart'
-    show MarkdownBlockRenderContext;
+    show MarkdownBlockRenderContext, nestedInsetMemoFor;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/block_scope.dart'
     show RootBlockSpanHandle;
@@ -1053,7 +1053,26 @@ void main() {
             <(String, MarkdownBlockRenderContext)>[
               (
                 'withNestedInsetMemo',
-                baseCtx.withNestedInsetMemo(<Object, double>{Object(): 12.0}),
+                baseCtx.withNestedInsetMemo(
+                  nestedInsetMemoFor(
+                    const BlockQuoteNode(
+                      blockId: 'q1',
+                      children: <MarkdownBlockNode>[
+                        BlockQuoteNode(
+                          blockId: 'q2',
+                          children: <MarkdownBlockNode>[
+                            BlockQuoteNode(
+                              blockId: 'q3',
+                              children: <MarkdownBlockNode>[],
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                    theme: baseCtx.theme,
+                    textScaler: TextScaler.noScaling,
+                  )!,
+                ),
               ),
               ('withShallowNestedSubtree', baseCtx.withShallowNestedSubtree()),
               (
