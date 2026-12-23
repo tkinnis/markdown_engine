@@ -1014,5 +1014,358 @@ void main() {
         isA<AlertNode>(),
       );
     });
+
+    /// The export of [source] under [options], read from a parse, through
+    /// the render options, after a stream that ends its chunks inside the
+    /// raw elements, and after an edit that types the last character.
+    String exported(String source, MarkdownOptions options) {
+      final MarkdownDocument doc = const MarkdownEngine().parse(
+        source,
+        options: options,
+      );
+      final String html = doc.toHtml();
+      expect(
+        doc.toHtml(render: const MarkdownHtmlRenderOptions()),
+        html,
+        reason: 'through render options: $source',
+      );
+      final StreamingMarkdownController stream = StreamingMarkdownController(
+        options: options,
+      );
+      for (int at = 0; at < source.length; at += 7) {
+        final int end = at + 7 < source.length ? at + 7 : source.length;
+        stream.append(source.substring(at, end));
+      }
+      expect(stream.finish().toHtml(), html, reason: 'streamed: $source');
+      final int cut = source.lastIndexOf('Inside') + 3;
+      final MarkdownDocument before = const MarkdownEngine().parse(
+        source.replaceRange(cut, cut + 1, ''),
+        options: options,
+      );
+      expect(
+        const IncrementalMarkdownParser()
+            .parseIncremental(
+              source,
+              previousDocument: before,
+              options: options,
+            )
+            .document
+            .toHtml(),
+        html,
+        reason: 'edited: $source',
+      );
+      return html;
+    }
+
+    // Mutation: write an alert a run's tree holds with no marker line as
+    // its parse-form blockquote (red: every anyDepth export).
+    test('anyDepth exports the alert inside the elements the tag set keeps, '
+        'and topLevel the blockquote', () {
+      const MarkdownOptions engine = MarkdownOptions(
+        resolveHtml: true,
+        htmlTagSet: MarkdownHtmlTagSet.engine,
+      );
+      const String quote = '> [!NOTE]\n> Inside.\n';
+      for (final (String source, String before, String after)
+          in <(String, String, String)>[
+            ('<center>\n\n$quote\n</center>\n', '<center>\n', '</center>\n'),
+            ('<div>\n\n$quote\n</div>\n', '<div>\n', '</div>\n'),
+            (
+              '<details>\n<summary>S</summary>\n\n$quote\n</details>\n',
+              '<details>\n<summary>S</summary>\n',
+              '</details>\n',
+            ),
+            ('<figure>\n\n$quote\n</figure>\n', '<figure>\n', '</figure>\n'),
+            (
+              '<table><tr><td>\n\n$quote\n</td></tr></table>\n',
+              '<table><tbody><tr><td>\n',
+              '</td></tr></tbody></table>\n',
+            ),
+            (
+              '<center>\n\n<div>\n\n$quote\n</div>\n\n</center>\n',
+              '<center>\n<div>\n',
+              '</div>\n</center>\n',
+            ),
+            (
+              '- <center>\n\n  > [!NOTE]\n  > Inside.\n\n  </center>\n',
+              '<ul>\n<li>\n<center>\n',
+              '</center>\n</li>\n</ul>\n',
+            ),
+          ]) {
+        expect(
+          exported(source, engine),
+          '$before$noteHtml$after',
+          reason: source,
+        );
+        expect(
+          exported(
+            source,
+            engine.copyWith(alertPlacement: MarkdownAlertPlacement.topLevel),
+          ),
+          '$before$quoteHtml$after',
+          reason: source,
+        );
+      }
+    });
+
+    // Mutation: as above (red: both alerts of each are blockquotes).
+    test('anyDepth exports an alert inside an alert, a quote or a list the '
+        'raw element holds', () {
+      const MarkdownOptions engine = MarkdownOptions(
+        resolveHtml: true,
+        htmlTagSet: MarkdownHtmlTagSet.engine,
+      );
+      const String tipStart =
+          '<div class="markdown-alert markdown-alert-tip">\n'
+          '<p class="markdown-alert-title">Tip</p>\n';
+      expect(
+        exported(
+          '<center>\n\n> [!TIP]\n> Out.\n>\n> > [!NOTE]\n> > Inside.\n\n'
+          '</center>\n',
+          engine,
+        ),
+        '<center>\n$tipStart<p>Out.</p>\n$noteHtml</div>\n</center>\n',
+      );
+      expect(
+        exported('<center>\n\n> > [!NOTE]\n> > Inside.\n\n</center>\n', engine),
+        '<center>\n<blockquote>\n$noteHtml</blockquote>\n</center>\n',
+      );
+      expect(
+        exported('<center>\n\n- > [!NOTE]\n  > Inside.\n\n</center>\n', engine),
+        '<center>\n<ul>\n<li>\n$noteHtml</li>\n</ul>\n</center>\n',
+      );
+    });
+
+    // A raw tag that starts inside an alert and stays open past it seeds
+    // the run with the alert, whose children before the tag the run's tree
+    // does not hold. Mutation: write the alert's element without the
+    // children its node keeps (red: `First.` is missing).
+    test('an alert an element inside it leaves open keeps the blocks before '
+        'that element in the export', () {
+      const String source =
+          '> [!NOTE]\n> First.\n>\n> - item\n>\n> <b>\n>\n> Inside.\n\nafter\n';
+      const String html =
+          '<div class="markdown-alert markdown-alert-note">\n'
+          '<p class="markdown-alert-title">Note</p>\n<p>First.</p>\n'
+          '<ul>\n<li>item</li>\n</ul>\n<b>\n<p>Inside.</p>\n</b></div>';
+      for (final MarkdownOptions options in <MarkdownOptions>[
+        const MarkdownOptions(resolveHtml: true),
+        const MarkdownOptions.github(),
+        const MarkdownOptions.githubComment(),
+      ]) {
+        final MarkdownDocument doc = const MarkdownEngine().parse(
+          source,
+          options: options,
+        );
+        expect((doc.blocks.first as AlertNode).children, hasLength(3));
+        expect(exported(source, options), startsWith(html));
+      }
+      expect(
+        exported(
+          '- > [!NOTE]\n  > First.\n  >\n  > <b>\n  >\n  > Inside.\n\nafter\n',
+          const MarkdownOptions(resolveHtml: true),
+        ),
+        startsWith(
+          '<ul>\n<li>\n<div class="markdown-alert markdown-alert-note">\n'
+          '<p class="markdown-alert-title">Note</p>\n<p>First.</p>\n'
+          '<b>\n<p>Inside.</p>\n</b></div>',
+        ),
+      );
+    });
+
+    // The blocks a container keeps from before a run are the nodes of the
+    // fold layer, where an earlier closed raw element holds the blocks
+    // between its tags. Mutation: write them one at a time from the Markdown
+    // layer (red: the element is closed before `hidden`).
+    test('a container an element inside it leaves open keeps an earlier '
+        'closed raw element whole in the export', () {
+      const String alertStart =
+          '<div class="markdown-alert markdown-alert-note">\n'
+          '<p class="markdown-alert-title">Note</p>\n';
+      for (final (String open, String held) in <(String, String)>[
+        (
+          '<details>\n<summary>S</summary>',
+          '<details>\n<summary>S</summary>\n<p>hidden</p>\n</details>\n',
+        ),
+        ('<div>', '<div>\n<p>hidden</p>\n</div>\n'),
+      ]) {
+        final String close = open.startsWith('<div') ? '</div>' : '</details>';
+        final String body =
+            'First.\n\n$open\n\nhidden\n\n$close\n\nmid\n\n<b>\n\nInside.\n';
+        String prefixed(String first, String rest) =>
+            '$first${body.trimRight().split('\n').join('\n$rest')}\n\nafter\n';
+        final String kept =
+            '<p>First.</p>\n$held<p>mid</p>\n<b>\n<p>Inside.</p>\n</b>';
+        for (final MarkdownOptions options in <MarkdownOptions>[
+          const MarkdownOptions(resolveHtml: true),
+          const MarkdownOptions.github(),
+          const MarkdownOptions.githubComment(),
+        ]) {
+          for (final (String source, String html) in <(String, String)>[
+            (prefixed('> [!NOTE]\n> ', '> '), '$alertStart$kept</div>'),
+            (prefixed('> ', '> '), '<blockquote>\n$kept</blockquote>'),
+            (prefixed('- ', '  '), '<ul>\n<li>\n$kept</li>'),
+          ]) {
+            expect(exported(source, options), startsWith(html), reason: source);
+            final MarkdownBlockNode first = const MarkdownEngine()
+                .parse(source, options: options)
+                .blocks
+                .first;
+            final List<MarkdownBlockNode> children = switch (first) {
+              AlertNode() => first.children,
+              BlockQuoteNode() => first.children,
+              ListNode() => first.items.single.children,
+              _ => const <MarkdownBlockNode>[],
+            };
+            // `First.`, the element with `hidden` in it, `mid`, `Inside.`.
+            expect(children, hasLength(4), reason: source);
+          }
+        }
+      }
+    });
+
+    // A raw element the tag set drops before the one left open: the tree
+    // the export reads is then filtered into new elements. Each source nests
+    // a container in one of its own kind, each with blocks before the run.
+    // Mutation: read a seeded container's node as the outermost one's (red:
+    // the inner container holds `Outer.` and `Kept.` is missing).
+    test('a container inside one of its kind exports its own blocks before '
+        'an element left open after a dropped one', () {
+      String alertStart(String kind, String title) =>
+          '<div class="markdown-alert markdown-alert-$kind">\n'
+          '<p class="markdown-alert-title">$title</p>\n';
+      for (final String dropped in <String>[
+        '<center>',
+        '<section>',
+        '<x-foo>',
+      ]) {
+        for (final (String source, String html) in <(String, String)>[
+          (
+            '> Outer.\n>\n> > Kept.\n> >\n> > $dropped\n> >\n> > <b>\n> >\n'
+                '> > Inside.\n\nafter\n',
+            '<blockquote>\n<p>Outer.</p>\n<blockquote>\n<p>Kept.</p>\n',
+          ),
+          (
+            '- Outer.\n- second\n\n  - Kept.\n  - $dropped\n\n    <b>\n\n'
+                '    Inside.\n\nafter\n',
+            '<ul>\n<li>\n<p>Outer.</p>\n</li>\n<li>\n<p>second</p>\n'
+                '<ul>\n<li>\n<p>Kept.</p>\n</li>\n<li>',
+          ),
+          (
+            '1. Outer.\n2. second\n\n   1. Kept.\n   2. $dropped\n\n'
+                '      <b>\n\n      Inside.\n\nafter\n',
+            '<ol>\n<li>\n<p>Outer.</p>\n</li>\n<li>\n<p>second</p>\n'
+                '<ol>\n<li>\n<p>Kept.</p>\n</li>\n<li>',
+          ),
+        ]) {
+          for (final MarkdownOptions options in <MarkdownOptions>[
+            const MarkdownOptions(resolveHtml: true),
+            const MarkdownOptions.github(),
+            const MarkdownOptions.githubComment(),
+          ]) {
+            final String out = exported(source, options);
+            expect(out, startsWith(html), reason: source);
+            expect('Outer.'.allMatches(out), hasLength(1), reason: source);
+          }
+        }
+        const String kept = '<p>Kept.</p>\n';
+        final String nested =
+            '> [!NOTE]\n> Outer.\n>\n> > [!TIP]\n> > Kept.\n> >\n'
+            '> > $dropped\n> >\n> > <b>\n> >\n> > Inside.\n\nafter\n';
+        for (final MarkdownOptions options in <MarkdownOptions>[
+          const MarkdownOptions(resolveHtml: true),
+          const MarkdownOptions.github().copyWith(
+            alertPlacement: MarkdownAlertPlacement.anyDepth,
+          ),
+        ]) {
+          expect(
+            exported(nested, options),
+            startsWith(
+              '${alertStart('note', 'Note')}<p>Outer.</p>\n'
+              '${alertStart('tip', 'Tip')}$kept',
+            ),
+          );
+        }
+        expect(
+          exported(nested, const MarkdownOptions.github()),
+          startsWith(
+            '${alertStart('note', 'Note')}<p>Outer.</p>\n'
+            '<blockquote>\n<p>[!TIP]\nKept.</p>\n',
+          ),
+        );
+      }
+    });
+
+    // Mutation: as above (red: the element is closed before `hidden`, and
+    // the tight item's text is in a paragraph).
+    test('a list item exports an earlier closed raw element whole before an '
+        'element left open after a dropped one', () {
+      for (final (String open, String held) in <(String, String)>[
+        (
+          '<details>',
+          '<details><summary>Details</summary>\n<p>hidden</p>\n</details>\n',
+        ),
+        ('<div>', '<div>\n<p>hidden</p>\n</div>\n'),
+      ]) {
+        final String close = open.replaceFirst('<', '</');
+        for (final MarkdownOptions options in <MarkdownOptions>[
+          const MarkdownOptions(resolveHtml: true),
+          const MarkdownOptions.github(),
+          const MarkdownOptions.githubComment(),
+        ]) {
+          final String loose =
+              '- $open\n\n  hidden\n\n  $close\n\n  <center>\n\n  <b>\n\n'
+              '  Inside.\n\nafter\n';
+          expect(
+            exported(loose, options),
+            startsWith('<ul>\n<li>\n$held'),
+            reason: loose,
+          );
+          final String inner =
+              '- Outer.\n- second\n\n'
+              '  - Kept.\n\n    $open\n\n    hidden\n\n    $close\n\n'
+              '    <center>\n\n    <b>\n\n    Inside.\n\nafter\n';
+          expect(
+            exported(inner, options),
+            startsWith(
+              '<ul>\n<li>\n<p>Outer.</p>\n</li>\n<li>\n<p>second</p>\n'
+              '<ul>\n<li>\n<p>Kept.</p>\n$held',
+            ),
+            reason: inner,
+          );
+          const String tight =
+              '- kept\n  # Title\n  <center>\n  <b>\n\nafter\n\nInside.\n';
+          expect(
+            exported(tight, options),
+            startsWith('<ul>\n<li>kept\n<h1'),
+            reason: tight,
+          );
+        }
+      }
+    });
+
+    // The parse form writes one line feed after a container's start tag,
+    // which joins the text after it. Mutation: skip the first text only
+    // where it is that line feed alone (red: a second line feed).
+    test('an alert whose first text goes on past its start line feed writes '
+        'that line feed once', () {
+      const String body = '>\n> </li></ul>';
+      const MarkdownOptions engine = MarkdownOptions(
+        resolveHtml: true,
+        htmlTagSet: MarkdownHtmlTagSet.engine,
+      );
+      String inside(String source, String start, String end) {
+        final String html = const MarkdownEngine()
+            .parse(source, options: engine)
+            .toHtml();
+        final int from = html.indexOf(start) + start.length;
+        return html.substring(from, html.indexOf(end, from));
+      }
+
+      expect(
+        inside('<i>\n\n> [!NOTE]\n$body', 'Note</p>\n', '</div>'),
+        inside('<i>\n\n$body', '<blockquote>\n', '</blockquote>'),
+      );
+    });
   });
 }

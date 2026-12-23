@@ -944,6 +944,7 @@ final class _HtmlRenderState {
       controlFree: _controlFree,
       inAnchor: _inAnchorElement || _openLinkWrapperCount > 0,
       writeMarkdownInline: _writeOpenBlockMarkdownInline,
+      writeKeptChildren: _writeFoldKeptChildren,
       writeMarkdownBlock: headings == null
           ? _writeFoldRunBlock
           : (StringBuffer out, MarkdownBlockNode block, bool bare) =>
@@ -1034,6 +1035,58 @@ final class _HtmlRenderState {
     // The line feed after the block is the run tree's own text, as cmark-gfm
     // writes it for the surface.
     out.write(html.endsWith('\n') ? html.substring(0, html.length - 1) : html);
+  }
+
+  /// Writes the first [count] children of [container], the children a
+  /// container's node keeps from before the run that starts inside it, into
+  /// [out], as this renderer writes them inside the container: the nodes of
+  /// an earlier run among them as that run, a [tight] item's paragraphs as
+  /// their inline content.
+  void _writeFoldKeptChildren(
+    StringBuffer out,
+    MarkdownBlockNode container,
+    int count, {
+    required bool tight,
+  }) {
+    final _HtmlRenderState sub = _openSubBuffer();
+    if (container is ListNode) {
+      final List<ListItemNode> items = rawListItems(container);
+      for (int i = 0; i < count && !sub._outputBudgetReached; i++) {
+        sub._renderListItem(items[i], tight: container.isItemTight(i));
+      }
+    } else {
+      final List<MarkdownBlockNode> kept = childBlockListsOf(
+        container,
+      ).first.sublist(0, count);
+      if (tight) {
+        sub._renderTightKept(kept);
+      } else {
+        sub.renderBlocks(kept);
+      }
+    }
+    out.write(_takeSubBuffer(sub));
+  }
+
+  /// Writes [kept], the first children of a tight item, each ending its
+  /// line: a run as a run, a paragraph as its inline content.
+  void _renderTightKept(List<MarkdownBlockNode> kept) {
+    int i = 0;
+    while (i < kept.length && !_outputBudgetReached) {
+      final ({String html, int end})? run = _splitOpenBlockRun(kept, i);
+      if (run != null) {
+        buffer.writeln(run.html);
+        i = run.end;
+        continue;
+      }
+      final MarkdownBlockNode child = kept[i];
+      if (child is ParagraphNode) {
+        _renderOpenBlockInlines(child, rawParagraphInlines(child));
+        buffer.writeln();
+      } else {
+        renderBlock(child);
+      }
+      i++;
+    }
   }
 
   /// [bindings] with the heading bindings of [attachment], the attachment of

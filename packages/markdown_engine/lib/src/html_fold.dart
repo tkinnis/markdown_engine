@@ -2718,6 +2718,7 @@ final class _HtmlFoldWalk {
       }
       builder.feedMarkdownContainerStart(
         block,
+        seeded: true,
         prefixCount: open.childIndex,
         bareStart: bareStart,
         alertMarker: _alertMarkerOf(block),

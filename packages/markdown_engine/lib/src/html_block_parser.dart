@@ -3936,7 +3936,12 @@ final class _HtmlAstBuilder {
   List<MarkdownBlockNode> _foldKept(
     _MarkdownBlockMark mark,
     List<MarkdownBlockNode> own,
-  ) => _foldKeptChildren?[mark.block] ?? own.take(mark.prefixCount).toList();
+  ) {
+    final List<MarkdownBlockNode> kept =
+        _foldKeptChildren?[mark.block] ?? own.take(mark.prefixCount).toList();
+    mark.keptCount = kept.length;
+    return kept;
+  }
 
   /// In a fold conversion, the tight item's paragraph whose first fragment
   /// the next paragraph of inline content is, from its marker
@@ -14364,6 +14369,7 @@ final class _MarkdownBlockMark {
     this.block, {
     this.carrier = false,
     this.prefixCount = 0,
+    this.seededIn,
     this.isSectionList = false,
     this.firstFragment = false,
     this.leadsWithLineFeed = false,
@@ -14388,6 +14394,19 @@ final class _MarkdownBlockMark {
   /// before the child that holds the run's start: they were never fed, and
   /// the container's node keeps them as they are.
   final int prefixCount;
+
+  /// For a container the run was seeded with, the record of the container
+  /// around it, which the run was seeded with too; `null` for the outermost
+  /// one, and for any element the run was not seeded with. The elements do
+  /// not say: a filter that gives a tree new elements leaves
+  /// [HtmlElement._parent] to the tree it read.
+  final _MarkdownBlockMark? seededIn;
+
+  /// How many of the first children of the container's node come from before
+  /// the run: [prefixCount], or fewer or more when they hold the nodes of an
+  /// earlier run, each of which may stand for several of the blocks. The
+  /// conversion that makes the node writes it, and the export reads it.
+  late int keptCount = prefixCount;
 
   /// Whether the element is the list a footnote section writes around its
   /// definitions.
@@ -15072,7 +15091,7 @@ final class _FlowSplice {
   _FlowSplice({this.prefixFrom, this.prefixLength = 0});
 
   final HtmlElement? prefixFrom;
-  final int prefixLength;
+  int prefixLength;
   HtmlElement? suffixFrom;
   int suffixOld = 0;
   int suffixNew = -1;
@@ -15823,11 +15842,12 @@ HtmlNode _shiftedSubtreeCopy(
           mark.block.shiftSpan(offsetDelta, lineDelta),
           carrier: mark.carrier,
           prefixCount: mark.prefixCount,
+          seededIn: mark.seededIn,
           isSectionList: mark.isSectionList,
           firstFragment: mark.firstFragment,
           leadsWithLineFeed: mark.leadsWithLineFeed,
           alertMarker: mark.alertMarker?.shifted(offsetDelta, lineDelta),
-        );
+        )..keptCount = mark.keptCount;
       }
       final _FoldUnitMemo? memo = node._foldMemo;
       if (memo != null && memo._movable) {
@@ -17322,6 +17342,18 @@ String serializeResolvedHtml(
 typedef FoldMarkdownBlockWriter =
     void Function(StringBuffer out, MarkdownBlockNode block, bool bare);
 
+/// Writes the first [count] children (a list's items) of [container], a
+/// Markdown container's node in the fold layer, as the export writes them
+/// inside that container, the last one's line feed included: [tight] for a
+/// tight item, whose paragraphs are written without their `<p>`.
+typedef FoldKeptChildrenWriter =
+    void Function(
+      StringBuffer out,
+      MarkdownBlockNode container,
+      int count, {
+      required bool tight,
+    });
+
 /// Whether [mark] records a Markdown leaf block, not a container.
 bool _isFoldLeafMark(_MarkdownBlockMark mark) => switch (mark.block) {
   ListNode() ||
@@ -17397,6 +17429,7 @@ String serializeFoldRunChildren(
   int endNodeIndex, {
   required MarkdownOptions options,
   required FoldMarkdownBlockWriter writeMarkdownBlock,
+  required FoldKeptChildrenWriter writeKeptChildren,
   required OpenBlockMarkdownInlineWriter writeMarkdownInline,
   List<MarkdownBlockNode> blocks = const <MarkdownBlockNode>[],
   List<({HtmlElement element, List<int> path})> headingBindings =
@@ -17427,6 +17460,8 @@ String serializeFoldRunChildren(
     inAnchor: inAnchor,
     writeMarkdownInline: writeMarkdownInline,
     writeMarkdownBlock: writeMarkdownBlock,
+    writeKeptChildren: writeKeptChildren,
+    foldHome: home._blockMark,
     dropsLeadingLineFeed:
         start == 0 &&
         !identical(home, tree.root) &&
@@ -17440,6 +17475,8 @@ String _serializeResolvedHtmlNodes(
   int start,
   int end, {
   FoldMarkdownBlockWriter? writeMarkdownBlock,
+  FoldKeptChildrenWriter? writeKeptChildren,
+  _MarkdownBlockMark? foldHome,
   required MarkdownOptions options,
   required List<MarkdownBlockNode> blocks,
   required List<({HtmlElement element, List<int> path})> headingBindings,
@@ -17725,14 +17762,74 @@ String _serializeResolvedHtmlNodes(
     }
   }
 
+  // The node in [blocks] of the Markdown container [mark] records, which the
+  // run was seeded with, or `null` when the conversion made none. The
+  // containers a run is seeded with are nested ([_MarkdownBlockMark.seededIn]),
+  // each the first thing the one around it holds after the children from
+  // before the run, and no raw tag moves them, as every raw tag of the run
+  // is inside the innermost. A place and not a block id finds the node: the
+  // pairing of two documents' blocks gives a top-level node another id.
+  MarkdownBlockNode? seededNodeOf(_MarkdownBlockMark mark) {
+    final _MarkdownBlockMark? around = mark.seededIn;
+    final MarkdownBlockNode? found;
+    if (around == null || identical(around, foldHome)) {
+      found = blocks.isEmpty ? null : blocks.first;
+    } else {
+      final MarkdownBlockNode? container = seededNodeOf(around);
+      final List<MarkdownBlockNode> children = container == null
+          ? const <MarkdownBlockNode>[]
+          : childBlockListsOf(container).first;
+      found = around.keptCount < children.length
+          ? children[around.keptCount]
+          : null;
+    }
+    return found.runtimeType == mark.block.runtimeType ? found : null;
+  }
+
+  // The children a Markdown container a run was seeded with, which [mark]
+  // records, keeps from before the run: never fed, so not in the tree, and
+  // written from the container's node in the fold layer, where they hold the
+  // nodes of the runs before this one. A container whose node a budget left
+  // out of the fold layer has them in the Markdown layer alone. Writes
+  // nothing for a container the run entered itself.
+  void writeFoldPrefix(_MarkdownBlockMark mark) {
+    if (mark.prefixCount == 0) {
+      return;
+    }
+    // The item a run was seeded with is the one after those its list keeps.
+    final _MarkdownBlockMark? around = mark.seededIn;
+    final MarkdownBlockNode? list = around?.block;
+    final MarkdownBlockNode? held = seededNodeOf(mark);
+    writeKeptChildren!(
+      out,
+      held ?? mark.block,
+      held == null ? mark.prefixCount : mark.keptCount,
+      tight: list is ListNode && list.isItemTight(around!.prefixCount),
+    );
+  }
+
+  // Where the content of the Markdown container [mark] records starts in
+  // [children], its element's children, past the line feed the parse form
+  // writes after the start tag: the index of the first child after the text
+  // that starts with it, and the rest of that text. `null` when the parse
+  // form writes none, as for a tight item that starts with a paragraph: a
+  // line feed that comes first there is the content's own.
+  ({int next, String rest})? afterStartLineFeed(
+    _MarkdownBlockMark mark,
+    List<HtmlNode> children,
+  ) {
+    final HtmlNode? lead = children.isEmpty || !mark.leadsWithLineFeed
+        ? null
+        : children.first;
+    return lead is HtmlText && lead.text.startsWith('\n')
+        ? (next: 1, rest: lead.text.substring(1))
+        : null;
+  }
+
   // A Markdown container a run was seeded with: its start tag, the children
   // its node keeps from before the run (never fed, so not in the tree),
   // then what the run put in it.
-  void writeFoldContainerWithPrefix(
-    HtmlElement node,
-    _MarkdownBlockMark mark,
-    FoldMarkdownBlockWriter writeBlock,
-  ) {
+  void writeFoldContainerWithPrefix(HtmlElement node, _MarkdownBlockMark mark) {
     final String tag = htmlTagNameOf(node.tagId, names);
     out
       ..write('<')
@@ -17740,45 +17837,18 @@ String _serializeResolvedHtmlNodes(
     writeAttrs(tag, node.attrs, isKeptCaption: false);
     out.write('>');
     final List<HtmlNode> children = node.children;
-    int first = 0;
-    if (children.isNotEmpty) {
-      final HtmlNode lead = children[0];
-      if (lead is HtmlText && lead.text == '\n') {
-        writeNode(lead);
-        first = 1;
-      }
+    final ({int next, String rest})? content = afterStartLineFeed(
+      mark,
+      children,
+    );
+    if (content != null) {
+      out.write('\n');
     }
-    final MarkdownBlockNode block = mark.block;
-    final int count = mark.prefixCount;
-    if (block is ListNode) {
-      for (int i = 0; i < count && i < block.items.length; i++) {
-        writeBlock(out, block.items[i], block.isItemTight(i));
-        out.write('\n');
-      }
-    } else {
-      bool tight = false;
-      if (block is ListItemNode) {
-        final HtmlElement? parent = node._parent;
-        final MarkdownBlockNode? list = parent?._blockMark?.block;
-        if (list is ListNode) {
-          final int index = list.items.indexOf(block);
-          tight = index >= 0 && list.isItemTight(index);
-        }
-      }
-      final List<MarkdownBlockNode> kept = switch (block) {
-        ListItemNode() => block.children,
-        BlockQuoteNode() => block.children,
-        AlertNode() => block.children,
-        FootnoteDefinitionNode() => block.children,
-        _ => const <MarkdownBlockNode>[],
-      };
-      for (int i = 0; i < count && i < kept.length; i++) {
-        final MarkdownBlockNode child = kept[i];
-        writeBlock(out, child, tight && child is ParagraphNode);
-        out.write('\n');
-      }
+    writeFoldPrefix(mark);
+    if (content != null) {
+      writeTextNode(HtmlText(content.rest));
     }
-    for (int i = first; i < children.length; i++) {
+    for (int i = content?.next ?? 0; i < children.length; i++) {
       writeNode(children[i]);
     }
     out
@@ -17787,31 +17857,41 @@ String _serializeResolvedHtmlNodes(
       ..write('>');
   }
 
-  // An alert a run's tree holds under [MarkdownAlertPlacement.topLevel]:
-  // at the tree's top level it is written as the export writes an alert,
-  // its content from the tree; anywhere else it is the blockquote GitHub
-  // draws, whose first paragraph starts with the marker line. The line
-  // feed after the parse form's start tag is the one each form writes
-  // after its own opening.
+  // An alert a run's tree holds, written as the node it maps to
+  // ([_HtmlAstBuilder._foldQuote]): as the export writes an alert, with the
+  // children its node keeps from before the run and then its content from
+  // the tree. Under [MarkdownAlertPlacement.topLevel], which records the
+  // marker line, only the tree's top level holds an alert, and any other is
+  // the blockquote GitHub draws, whose first paragraph starts with that
+  // line. The line feed after the parse form's start tag is the one each
+  // form writes after its own opening.
   Set<HtmlElement>? rootElements;
   void writeFoldAlert(HtmlElement node, _MarkdownBlockMark mark) {
-    final AlertMarkerLine marker = mark.alertMarker!;
+    final AlertMarkerLine? marker = mark.alertMarker;
     final List<HtmlNode> children = node.children;
-    int i = 0;
-    if (children.isNotEmpty) {
-      final HtmlNode lead = children[0];
-      if (lead is HtmlText && lead.text == '\n') {
-        i = 1;
-      }
-    }
-    if ((rootElements ??= _rootElementsOf(tree)).contains(node)) {
+    final ({int next, String rest})? content = afterStartLineFeed(
+      mark,
+      children,
+    );
+    final HtmlText rest = HtmlText(content?.rest ?? '');
+    int i = content?.next ?? 0;
+    if (marker == null ||
+        (rootElements ??= _rootElementsOf(tree)).contains(node)) {
       writeAlertStartHtml(out, mark.block as AlertNode);
+      writeFoldPrefix(mark);
+      writeTextNode(rest);
       for (; i < children.length; i++) {
         writeNode(children[i]);
       }
       out.write('</div>');
       return;
     }
+    // Only a top-level blockquote is an alert here, so a run seeded inside
+    // one holds its element at the tree's top level.
+    assert(
+      mark.prefixCount == 0,
+      'an alert that seeds a run stays at the top level of its tree',
+    );
     out.write('<blockquote>\n<p>');
     for (final MarkdownInlineNode inline in marker.inlines) {
       writeMarkdownInline!(out, inline, null);
@@ -17832,6 +17912,7 @@ String _serializeResolvedHtmlNodes(
       out.write('</p>');
     } else {
       out.write('</p>\n');
+      writeTextNode(rest);
     }
     for (; i < children.length; i++) {
       writeNode(children[i]);
@@ -17906,7 +17987,7 @@ String _serializeResolvedHtmlNodes(
               return;
             }
           }
-          if (blockMark != null && blockMark.alertMarker != null) {
+          if (blockMark != null && blockMark.block is AlertNode) {
             writeFoldAlert(node, blockMark);
             return;
           }
@@ -17941,7 +18022,7 @@ String _serializeResolvedHtmlNodes(
           if (blockMark != null &&
               blockMark.prefixCount > 0 &&
               !_isFoldLeafMark(blockMark)) {
-            writeFoldContainerWithPrefix(node, blockMark, writeMarkdownBlock);
+            writeFoldContainerWithPrefix(node, blockMark);
             return;
           }
         }
@@ -20089,8 +20170,9 @@ final class HtmlTreeBuilder {
     int from = 0;
     final HtmlNode first = fostered.first;
     if (at > 0 && first is HtmlText) {
-      final HtmlNode before = children[at - 1];
-      if (before is HtmlText) {
+      final HtmlNode last = children[at - 1];
+      if (last is HtmlText) {
+        final HtmlText before = _ownedTextAt(parent, at - 1, last);
         _appendTextOrigin(before, first._mdOrigin);
         before._append(first.text);
         _extend(before, first.literalEnd, first.endLineDelta);
@@ -20101,6 +20183,25 @@ final class HtmlTreeBuilder {
       at < 0 ? children.length : at,
       from == 0 ? fostered : fostered.sublist(from),
     );
+  }
+
+  /// [text], the child of [parent] at [index], or, in a run that shares the
+  /// closed nodes before its boundary with the tree it was resumed from
+  /// ([resumeRun]), a copy that takes its place: the run may write the
+  /// answer, and the other tree keeps its text. [parent] then shares only
+  /// the children before it ([_FlowSplice.prefixLength]).
+  HtmlText _ownedTextAt(HtmlElement parent, int index, HtmlText text) {
+    final Map<HtmlText, HtmlText>? copied = _resumedFrom?.texts;
+    if (copied == null || copied.containsValue(text)) {
+      return text;
+    }
+    final HtmlText own = ownedHtmlTextCopy(text).._parent = parent;
+    parent.children[index] = own;
+    final _FlowSplice? splice = parent._flowSplice;
+    if (splice != null && splice.prefixLength > index) {
+      splice.prefixLength = index;
+    }
+    return own;
   }
 
   /// Creates the element [tag] starts, recording its kind in
@@ -24543,9 +24644,10 @@ final class HtmlTreeBuilder {
   ///
   /// [prefixCount] is, for a container the run is seeded with, how many of
   /// its children come before the run; the container's node keeps them as
-  /// they are.
+  /// they are. [seeded] says the run is seeded with [block].
   void feedMarkdownContainerStart(
     MarkdownBlockNode block, {
+    bool seeded = false,
     int prefixCount = 0,
     bool bareStart = false,
     AlertMarkerLine? alertMarker,
@@ -24571,6 +24673,7 @@ final class HtmlTreeBuilder {
         mark: _MarkdownBlockMark(
           block,
           prefixCount: prefixCount,
+          seededIn: seeded ? _innermostContainerMark() : null,
           leadsWithLineFeed: !bareStart,
           alertMarker: alertMarker,
         ),
@@ -24589,6 +24692,18 @@ final class HtmlTreeBuilder {
     if (!bareStart) {
       _feedNewline(at);
     }
+  }
+
+  /// The record of the innermost Markdown container the run holds open, or
+  /// `null` when it holds none open.
+  _MarkdownBlockMark? _innermostContainerMark() {
+    for (int i = _runContainers.length - 1; i >= 0; i--) {
+      final _MarkdownBlockMark? mark = _runContainers[i]?._blockMark;
+      if (mark != null && !mark.isSectionList) {
+        return mark;
+      }
+    }
+    return null;
   }
 
   /// Feeds the end tag of [block], the Markdown container the run leaves,

@@ -1709,9 +1709,11 @@ bool debugHtmlRunAttachmentStored(MarkdownBlockNode block) =>
 /// of the attachment store and of the bit [hasHtmlRunAttachment] reads.
 ///
 /// Returns the node the attachment is bound to: [block] itself when it was
-/// built with the bit (as the parser builds a block it binds one to), else
-/// a copy of [block] with the bit set that stands for it, with the same
-/// [MarkdownBlockNode.blockId] and span. The copy keeps [block]'s
+/// built with the bit (as the parser builds a block it binds one to) and
+/// holds no attachment, else a copy of [block] with the bit set that stands
+/// for it, with the same [MarkdownBlockNode.blockId] and span. A node's
+/// attachment is therefore written once: a document that shares the node
+/// with a later one keeps the tree it was parsed with. The copy keeps [block]'s
 /// [MarkdownBlockNode.contentIdentity] when that is another node's; when
 /// [block] is its own identity, the copy is its own and takes over what is
 /// bound to [block]'s identity: its [HtmlInheritedContext] and its
@@ -1720,7 +1722,9 @@ T attachHtmlRunAttachment<T extends MarkdownBlockNode>(
   T block,
   HtmlRunAttachment attachment,
 ) {
-  final T bound = block._hasRunTree ? block : _runTreeCopyOf(block);
+  final T bound = block._hasRunTree && _htmlRunAttachmentExpando[block] == null
+      ? block
+      : _runTreeCopyOf(block);
   _htmlRunAttachmentExpando[bound] = attachment;
   return bound;
 }

@@ -1554,6 +1554,12 @@ void main() {
           (anyDepthAlert.blocks.single as AlignedBlockNode).children.single,
           isA<AlertNode>(),
         );
+        expect(
+          anyDepthAlert.toHtml(),
+          '<center>\n<div class="markdown-alert markdown-alert-note">\n'
+          '<p class="markdown-alert-title">Note</p>\n<p>Inside center.</p>\n'
+          '</div>\n</center>\n',
+        );
       },
     );
 

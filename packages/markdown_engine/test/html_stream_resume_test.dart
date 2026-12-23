@@ -507,6 +507,72 @@ void main() {
       expect(walked.$2, 1);
     });
 
+    // A run resumed at an edit shares its closed nodes with the document the
+    // edit started from. Mutations: append fostered text to the shared text
+    // before the table (red: the table edits); bind a resumed run's
+    // attachment to a node that holds one (red: the others).
+    test('an edit leaves the document it started from as it was', () {
+      for (final MarkdownOptions options in <MarkdownOptions>[
+        ..._presets,
+        const MarkdownOptions(resolveHtml: true),
+      ]) {
+        for (final (String before, int at, String inserted)
+            in <(String, int, String)>[
+              (
+                '<div>\n\n<table><tr><td>\n\nx\n\n</td></tr></table>\n',
+                32,
+                '<',
+              ),
+              ('<option>\n\nx</b>\n\n', 17, '</i>\n\n'),
+              ('<ul>\n\n<</a>\n\n', 13, 'y\n\n'),
+              ('<center>\n\n</code></b>\n\n', 23, '<b>\n\n'),
+            ]) {
+          final MarkdownDocument held = _engine.parse(before, options: options);
+          final String html = held.toHtml();
+          final List<String> shapes = held.blocks.map(_shapeOf).toList();
+          final String after = before.replaceRange(at, at, inserted);
+          final IncrementalParseResult result = _edit(held, after, options);
+          _expectFull(result, after, options, after);
+          expect(held.toHtml(), html, reason: after);
+          expect(held.blocks.map(_shapeOf).toList(), shapes, reason: after);
+        }
+      }
+    });
+
+    // Mutations: as above, each red here too.
+    test('a stream leaves every document it published as it was', () {
+      for (final MarkdownOptions options in <MarkdownOptions>[
+        ..._presets,
+        const MarkdownOptions(resolveHtml: true),
+      ]) {
+        for (final String source in <String>[
+          '<div>\n\n<table><tr><td>\n\nx\n\n</td></tr></table>\n',
+          '<ul>\n\n<</a>\n\n</code>\n\ny\n\n',
+          '<option>\n\nx</b>\n\n</i>\n\ny\n\n',
+          '<ul>\n\n<select><tr>\n\n<span>\n\n</b>\n\n',
+        ]) {
+          final StreamingMarkdownController controller =
+              StreamingMarkdownController(
+                engine: MarkdownEngine(defaultOptions: options),
+              );
+          final List<(MarkdownDocument, String)> published =
+              <(MarkdownDocument, String)>[];
+          for (int i = 0; i < source.length; i++) {
+            final MarkdownDocument document = controller.append(source[i]);
+            published.add((document, document.toHtml()));
+          }
+          for (final (MarkdownDocument document, String html) in published) {
+            expect(document.toHtml(), html, reason: document.source);
+          }
+          expect(
+            published.last.$1.toHtml(),
+            _engine.parse(source, options: options).toHtml(),
+          );
+          controller.dispose();
+        }
+      }
+    });
+
     // A run is one fragment for the HTML budgets, and its tree converts
     // again whole, so a closed subtree it shares with a previous tree
     // admits what its memo recorded only while the budgets have room: the
