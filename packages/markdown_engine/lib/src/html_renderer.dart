@@ -245,12 +245,15 @@ final class HtmlRenderer {
 /// `startsParagraph` is whether the block is the paragraph a tight list item
 /// starts with, which stands right after the item's start tag whatever block
 /// its raw tags put first. `isHeading` is whether it is a heading, which ends
-/// its own line in a tight item, as a paragraph doesn't.
+/// its own line in a tight item, as a paragraph doesn't. `holdsBackrefs` is
+/// whether `html` holds the back references of the footnote definition the
+/// run ends.
 typedef _SplitBlockHtml = ({
   String html,
   int end,
   bool startsParagraph,
   bool isHeading,
+  bool holdsBackrefs,
 });
 
 final class _HtmlRenderState {
@@ -880,12 +883,18 @@ final class _HtmlRenderState {
     final HtmlRunAttachment? first = _runAttachment(blocks[start]);
     final Object? tree = first?.runTree;
     if (tree is HtmlFoldRunTree && first!.startNodeIndex < first.endNodeIndex) {
-      final ({String html, int end}) run = _foldRun(blocks, start, first, tree);
+      final ({String html, int end, bool holdsBackrefs}) run = _foldRun(
+        blocks,
+        start,
+        first,
+        tree,
+      );
       return (
         html: run.html,
         end: run.end,
         startsParagraph: false,
         isHeading: false,
+        holdsBackrefs: run.holdsBackrefs,
       );
     }
     if (first == null ||
@@ -942,6 +951,7 @@ final class _HtmlRenderState {
       end: end,
       startsParagraph: startsParagraph,
       isHeading: isHeading,
+      holdsBackrefs: false,
     );
   }
 
@@ -957,7 +967,7 @@ final class _HtmlRenderState {
   /// the same places, so the run is written from the tree of its last
   /// node, the latest, paired with that tree's own
   /// [HtmlFoldRunTree.headingBindings].
-  ({String html, int end}) _foldRun(
+  ({String html, int end, bool holdsBackrefs}) _foldRun(
     List<MarkdownBlockNode> blocks,
     int start,
     HtmlRunAttachment first,
@@ -1015,7 +1025,11 @@ final class _HtmlRenderState {
                   bare,
                 ),
     );
-    return (html: html, end: end);
+    return (
+      html: html,
+      end: end,
+      holdsBackrefs: runTree.tree.elementKinds & HtmlTree.footnoteBackrefs != 0,
+    );
   }
 
   /// [recorded], a heading part as a run's tree records it, with the slug
@@ -2296,12 +2310,16 @@ final class _HtmlRenderState {
         final _SplitBlockHtml? run = _splitOpenBlockRun(children, i);
         if (run != null) {
           buffer.write(run.html);
-          if (run.html.isNotEmpty && !run.html.endsWith('\n')) {
-            buffer.writeln();
-          }
-          if (run.end == children.length) {
-            writeFootnoteBackrefsHtml(buffer, def, escapedLabel);
-            buffer.writeln();
+          // A tree with the back references holds the line feeds after its
+          // blocks too, wherever its raw tags put them.
+          if (!run.holdsBackrefs) {
+            if (run.html.isNotEmpty && !run.html.endsWith('\n')) {
+              buffer.writeln();
+            }
+            if (run.end == children.length) {
+              writeFootnoteBackrefsHtml(buffer, def, escapedLabel);
+              buffer.writeln();
+            }
           }
           i = run.end - 1;
           continue;

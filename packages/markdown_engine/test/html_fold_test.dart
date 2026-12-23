@@ -776,7 +776,8 @@ void main() {
     // so the text after it lands after the section, as GitHub draws it.
     // The definition keeps the text before it alone: in the fold layer,
     // in the document's footnotes, which read the section through its
-    // holder, and in the export, which writes the fold layer's section.
+    // holder, and in the export, where the back references follow the text
+    // that ended up outside it.
     // Mutations: write the section a run took in from the Markdown layer
     // (red: the definition writes `a  b`); look for the section in the
     // last block alone (red: the footnotes read `a  b`).
@@ -799,8 +800,12 @@ void main() {
         );
         expect(doc.blocks.last.toPlainText(), contains('b'));
         final String html = doc.toHtml();
-        expect(html, contains('<p>a  <a href="#fnref-n"'), reason: preset.name);
-        expect(html, contains('</section> b<p></p>'), reason: preset.name);
+        expect(
+          html,
+          contains('<p>a </p></li></ol></section> b <a href="#fnref-n"'),
+          reason: preset.name,
+        );
+        expect(html, contains('</a><p></p>'), reason: preset.name);
         expect(' b'.allMatches(html), hasLength(1), reason: preset.name);
       }
     });

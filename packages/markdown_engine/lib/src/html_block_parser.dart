@@ -21,6 +21,9 @@ import 'html_parse_form.dart'
         HtmlParseFormEmitter,
         markdownBlockElementTagOf,
         markdownElementTags,
+        footnoteBackrefCount,
+        writeFootnoteBackrefHtml,
+        writeFootnoteBackrefsHtml,
         writeTaskCheckboxHtml;
 import 'list_nesting.dart' show ListAncestry, ListPlacement, placementOf;
 import 'options.dart';
@@ -29,7 +32,7 @@ import 'security.dart';
 import 'slugs.dart';
 import 'text_source_map.dart';
 import 'unicode.dart';
-import 'url_utils.dart' show writeEscapedHtml;
+import 'url_utils.dart' show percentEncodeHrefFragment, writeEscapedHtml;
 
 /// The fragment an [HtmlBlockNode] stands for: resolved
 /// ([ResolvedHtmlFragment]), or resolved when it is first read
@@ -4731,7 +4734,8 @@ final class _HtmlAstBuilder {
       _fold &&
       node is HtmlElement &&
       node._isMarkdownOrigin &&
-      !(node._blockMark?.firstFragment ?? true);
+      !(node._blockMark?.firstFragment ?? true) &&
+      !_isBackref(node);
 
   /// In a fold conversion, the tight item's paragraph whose first fragment
   /// [node] marks ([HtmlTreeBuilder._markFirstFragment]), or `null`.
@@ -6177,6 +6181,8 @@ final class _HtmlAstBuilder {
           _foldFirstFragment = _firstFragmentOf(node);
           _firstFragmentFootnote =
               _tracksFootnoteStart && node._footnoteFlags != 0;
+          continue;
+        case HtmlElement() when _isBackref(node):
           continue;
         case HtmlElement() when _isFoldPart(node):
           _flushPendingInlinesTo(pendingInlines, out, idPrefix: idPrefix);
@@ -7665,7 +7671,7 @@ final class _HtmlAstBuilder {
           continue;
         }
         final _MarkdownBlockMark? childMark = node._blockMark;
-        if (childMark == null) {
+        if (childMark == null || childMark.backref > 0) {
           continue;
         }
         if (childMark.isSectionList) {
@@ -15056,6 +15062,11 @@ final class AlertMarkerLine {
         );
 }
 
+/// Whether [element] stands for a back reference of a footnote definition
+/// ([_MarkdownBlockMark.backref]), which no node of the tree's conversion
+/// holds: the definition's node counts them.
+bool _isBackref(HtmlElement element) => (element._blockMark?.backref ?? 0) > 0;
+
 /// What an element a Markdown block's parse-form tag opened in a run of the
 /// document stream records: the block, and how the element maps back to it
 /// ([convertFoldRunTree]).
@@ -15069,6 +15080,9 @@ final class _MarkdownBlockMark {
     this.firstFragment = false,
     this.leadsWithLineFeed = false,
     this.alertMarker,
+    this.backref = 0,
+    this.leadsWithSpace = false,
+    this.endsDefinition,
   });
 
   /// The Markdown block the element's start tag came from.
@@ -15132,6 +15146,22 @@ final class _MarkdownBlockMark {
   /// node it started in, starts: no block of its own, the inline content
   /// after it up to the next block maps to [block]'s own node.
   final bool firstFragment;
+
+  /// For the empty `a` that stands for a back reference of [block], a
+  /// footnote definition, the number of the reference it leads to, from 1;
+  /// 0 for any other element. GitHub's tree construction reads the back
+  /// references with the definition's content, so a raw tag the definition
+  /// leaves open takes them too.
+  final int backref;
+
+  /// Whether the export writes a space before the back reference the
+  /// element stands for.
+  final bool leadsWithSpace;
+
+  /// For the last paragraph of a footnote definition, the definition, whose
+  /// back references a carrier writes after the paragraph's content: it
+  /// holds no children, so not the element that stands for them.
+  final FootnoteDefinitionNode? endsDefinition;
 }
 
 /// What the conversion of one unit of a run's tree (a Markdown part, or a
@@ -16608,6 +16638,12 @@ HtmlNode _shiftedSubtreeCopy(
           firstFragment: mark.firstFragment,
           leadsWithLineFeed: mark.leadsWithLineFeed,
           alertMarker: mark.alertMarker?.shifted(offsetDelta, lineDelta),
+          backref: mark.backref,
+          leadsWithSpace: mark.leadsWithSpace,
+          endsDefinition: mark.endsDefinition?.shiftSpan(
+            offsetDelta,
+            lineDelta,
+          ),
         )..keptCount = mark.keptCount;
       }
       final _FoldUnitMemo? memo = node._foldMemo;
@@ -17210,11 +17246,11 @@ final class HtmlTree {
   static const int tableClosedByTableRepair = 1 << 2;
 
   /// The kinds of element the builder created while building the tree, one
-  /// bit each: [listElements] and [imageElements]; 0 when it created
-  /// neither. A clear bit says the tree holds no element of that kind,
-  /// since every other node of a tree is the builder's element or a copy of
-  /// one; a set bit says only that the builder created one, which a filter
-  /// may have removed since.
+  /// bit each: [listElements], [imageElements], [footnoteSectionNodes] and
+  /// [footnoteBackrefs]; 0 when it created none. A clear bit says the tree
+  /// holds no element of that kind, since every other node of a tree is the
+  /// builder's element or a copy of one; a set bit says only that the builder
+  /// created one, which a filter may have removed since.
   final int elementKinds;
 
   /// The bit of [elementKinds] for an HTML `ul` or `ol`.
@@ -17226,6 +17262,11 @@ final class HtmlTree {
   /// The bit of [elementKinds] for a node built or closed while feeding a
   /// footnote section.
   static const int footnoteSectionNodes = 1 << 2;
+
+  /// The bit of [elementKinds] for the back references of a footnote
+  /// definition: an element that stands for them, or the definition's last
+  /// paragraph.
+  static const int footnoteBackrefs = 1 << 3;
 
   /// Whether [sanitizeHtmlTree] unwrapped or removed an element, or dropped
   /// the marker of a tag it unwraps, when it made this tree; `false` for a
@@ -18100,51 +18141,6 @@ bool _isFoldLeafMark(_MarkdownBlockMark mark) => switch (mark.block) {
   _ => true,
 };
 
-/// The footnote section [blocks] or their descendants hold, searched from
-/// the last block back, as the section is the last block a run is fed; or
-/// `null` when they hold none.
-FootnoteSectionNode? _lastFootnoteSectionIn(List<MarkdownBlockNode> blocks) {
-  for (int i = blocks.length - 1; i >= 0; i--) {
-    final MarkdownBlockNode block = blocks[i];
-    if (block is FootnoteSectionNode) {
-      return block;
-    }
-    final List<List<MarkdownBlockNode>> lists = childBlockListsOf(
-      block,
-    ).toList();
-    for (int k = lists.length - 1; k >= 0; k--) {
-      final FootnoteSectionNode? found = _lastFootnoteSectionIn(lists[k]);
-      if (found != null) {
-        return found;
-      }
-    }
-  }
-  return null;
-}
-
-/// The definition whose block id is [blockId] that [blocks] or their
-/// descendants hold, or `null` when they hold none.
-FootnoteDefinitionNode? _footnoteDefinitionIn(
-  List<MarkdownBlockNode> blocks,
-  String blockId,
-) {
-  for (final MarkdownBlockNode block in blocks) {
-    if (block is FootnoteDefinitionNode && block.blockId == blockId) {
-      return block;
-    }
-    for (final List<MarkdownBlockNode> list in childBlockListsOf(block)) {
-      final FootnoteDefinitionNode? found = _footnoteDefinitionIn(
-        list,
-        blockId,
-      );
-      if (found != null) {
-        return found;
-      }
-    }
-  }
-  return null;
-}
-
 /// Package-internal: serializes the children `[startNodeIndex,
 /// endNodeIndex)` of [home], an element of [tree], the tree of a run of
 /// the document stream, as the HTML export writes a run: raw HTML through
@@ -18592,6 +18588,31 @@ String _serializeResolvedHtmlNodes(
     out.write(' ');
   }
 
+  // The children of [node], a container's element [mark] records, with the
+  // children [kept]'s node keeps from before the run after the line feed the
+  // parse form starts them with.
+  void writeFoldContent(
+    HtmlElement node,
+    _MarkdownBlockMark mark, {
+    required _MarkdownBlockMark kept,
+  }) {
+    final List<HtmlNode> children = node.children;
+    final ({int next, String rest})? content = afterStartLineFeed(
+      mark,
+      children,
+    );
+    if (content != null) {
+      out.write('\n');
+    }
+    writeFoldPrefix(kept);
+    if (content != null) {
+      writeTextNode(HtmlText(content.rest));
+    }
+    for (int i = content?.next ?? 0; i < children.length; i++) {
+      writeNode(children[i]);
+    }
+  }
+
   // A Markdown container a run was seeded with: its start tag, the children
   // its node keeps from before the run (never fed, so not in the tree),
   // then what the run put in it.
@@ -18602,21 +18623,7 @@ String _serializeResolvedHtmlNodes(
       ..write(tag);
     writeAttrs(tag, node.attrs, isKeptCaption: false);
     out.write('>');
-    final List<HtmlNode> children = node.children;
-    final ({int next, String rest})? content = afterStartLineFeed(
-      mark,
-      children,
-    );
-    if (content != null) {
-      out.write('\n');
-    }
-    writeFoldPrefix(mark);
-    if (content != null) {
-      writeTextNode(HtmlText(content.rest));
-    }
-    for (int i = content?.next ?? 0; i < children.length; i++) {
-      writeNode(children[i]);
-    }
+    writeFoldContent(node, mark, kept: mark);
     out
       ..write('</')
       ..write(tag)
@@ -18686,6 +18693,60 @@ String _serializeResolvedHtmlNodes(
     out.write('</blockquote>');
   }
 
+  void writeBackrefs(FootnoteDefinitionNode definition) =>
+      writeFootnoteBackrefsHtml(
+        out,
+        definition,
+        percentEncodeHrefFragment(definition.label),
+      );
+
+  // The record of the footnote section being written, whose list writes the
+  // definitions the section keeps from before the run.
+  _MarkdownBlockMark? openSection;
+
+  // Writes [node] when it is an element of a footnote section a run's tree
+  // holds: with the tags and ids the export gives the section, its list and
+  // its definitions, wherever a raw tag left them, and the content the tree
+  // gives them.
+  bool writeFootnotePart(HtmlElement node, _MarkdownBlockMark mark) {
+    switch (mark.block) {
+      case final FootnoteSectionNode _ when mark.isSectionList:
+        out.write('<ol>');
+        writeFoldContent(node, openSection ?? mark, kept: openSection ?? mark);
+        out.write('</ol>');
+      case FootnoteSectionNode():
+        openSection = mark;
+        out.write('<section class="footnotes" data-footnotes>');
+        for (int i = 0; i < node.children.length; i++) {
+          writeNode(node.children[i]);
+        }
+        out.write('</section>');
+        openSection = null;
+      case final FootnoteDefinitionNode definition:
+        if (mark.backref > 0) {
+          if (mark.leadsWithSpace) {
+            out.write(' ');
+          }
+          writeFootnoteBackrefHtml(
+            out,
+            definition,
+            percentEncodeHrefFragment(definition.label),
+            mark.backref,
+          );
+          return true;
+        }
+        out
+          ..write('<li id="fn-')
+          ..write(percentEncodeHrefFragment(definition.label))
+          ..write('">');
+        writeFoldContent(node, mark, kept: mark);
+        out.write('</li>');
+      default:
+        return false;
+    }
+    return true;
+  }
+
   writeNode = (HtmlNode node) {
     switch (node) {
       case HtmlText():
@@ -18752,6 +18813,15 @@ String _serializeResolvedHtmlNodes(
                 out.write('</p>');
                 return;
               }
+              final FootnoteDefinitionNode? ended = blockMark.endsDefinition;
+              if (ended != null) {
+                out.write('<p>');
+                writeMarkdownBlock(out, blockMark.block, true);
+                out.write(' ');
+                writeBackrefs(ended);
+                out.write('</p>');
+                return;
+              }
               writeMarkdownBlock(out, blockMark.block, bare);
               return;
             }
@@ -18766,32 +18836,7 @@ String _serializeResolvedHtmlNodes(
             writeFoldAlert(node, blockMark);
             return;
           }
-          if (blockMark != null &&
-              blockMark.block is FootnoteSectionNode &&
-              !blockMark.isSectionList) {
-            // The footnote section a run took in is written as the export
-            // writes the section: its numbers, ids and back references
-            // come from the document, not from its parse form. Its
-            // definitions are those the fold layer holds, which keep only
-            // what the run's tree left in the section.
-            writeMarkdownBlock(
-              out,
-              _lastFootnoteSectionIn(blocks) ?? blockMark.block,
-              false,
-            );
-            return;
-          }
-          final MarkdownBlockNode? definition = blockMark?.block;
-          if (definition is FootnoteDefinitionNode) {
-            // A definition's item the tree holds outside the section, which
-            // the section writes whole: a raw end tag moved it out. It is
-            // written as the export writes a definition, with its id and
-            // back references, from the fold layer's definition.
-            writeMarkdownBlock(
-              out,
-              _footnoteDefinitionIn(blocks, definition.blockId) ?? definition,
-              false,
-            );
+          if (blockMark != null && writeFootnotePart(node, blockMark)) {
             return;
           }
           if (blockMark != null &&
@@ -21068,6 +21113,9 @@ final class HtmlTreeBuilder {
     final _MarkdownBlockMark? mark = tag.mdMark;
     if (mark != null) {
       element._blockMark = mark;
+      if (mark.endsDefinition != null) {
+        _elementKinds |= HtmlTree.footnoteBackrefs;
+      }
     }
     _insertionSanitizer?.noteElement(element);
     return element;
@@ -23484,6 +23532,8 @@ final class HtmlTreeBuilder {
           },
       ];
     }
+    // A back reference stands for its link wherever the tree puts it.
+    final bool isBackref = (tag.mdMark?.backref ?? 0) > 0;
     final HtmlElement foreign = HtmlElement(
       tagId,
       attrs,
@@ -23492,7 +23542,11 @@ final class HtmlTreeBuilder {
       literalEnd: tag.end,
       startLineDelta: tag.startLine,
       endLineDelta: tag.endLine,
+      isMarkdownOrigin: isBackref,
     );
+    if (isBackref) {
+      foreign._blockMark = tag.mdMark;
+    }
     _insertionSanitizer?.noteElement(foreign);
     final HtmlElement element = _insert(foreign);
     _lastInserted = element;
@@ -25478,18 +25532,22 @@ final class HtmlTreeBuilder {
   void feedLineFeedAfter(int at) => _feedNewline(at);
 
   /// Feeds the line feed cmark-gfm writes after a block, at [at].
-  void _feedNewline(int at) {
+  void _feedNewline(int at) => _feedWhitespace('\n', at);
+
+  /// Feeds [whitespace], which cmark-gfm writes between the blocks and tags of
+  /// its output and no source stands for, at [at].
+  void _feedWhitespace(String whitespace, int at) {
     if (_readsRawText) {
-      _feedParseFormText('\n', at);
+      _feedParseFormText(whitespace, at);
       return;
     }
     _at = at;
     _atLine = 0;
     _lineFeedsToDrop = 0;
     _text(
-      '\n',
+      whitespace,
       _SpannedHtmlToken.text(
-        '\n',
+        whitespace,
         startOffset: at,
         endOffset: at,
         startLineDelta: 0,
@@ -25615,10 +25673,15 @@ final class HtmlTreeBuilder {
   /// name that closed it in another container's place each leave it not
   /// intact. Pass `trackRunContainer: false` matching the paired
   /// [feedMarkdownContainerStart] for a container nested inside a leaf block.
+  ///
+  /// Pass [fedBackrefs] for a footnote definition whose last paragraph was
+  /// fed with its back references ([feedOpenBlock]'s `endsDefinition`); any
+  /// other definition's are fed here, on a line of their own.
   bool feedMarkdownContainerEnd(
     MarkdownBlockNode block, {
     required bool trailingNewline,
     bool trackRunContainer = true,
+    bool fedBackrefs = false,
   }) {
     final int at = block.span.endOffset;
     final bool section = block is FootnoteSectionNode;
@@ -25638,6 +25701,10 @@ final class HtmlTreeBuilder {
       );
       return false;
     }
+    if (block is FootnoteDefinitionNode && !fedBackrefs) {
+      _feedBackrefs(block, at);
+      _feedNewline(at);
+    }
     if (section) {
       _feedMarkdownEndTag(_HtmlTag.ol.index, at);
       _feedNewline(at);
@@ -25648,6 +25715,57 @@ final class HtmlTreeBuilder {
       _feedNewline(at);
     }
     return intact;
+  }
+
+  /// Feeds the back references of [definition] at [at], as cmark-gfm writes
+  /// them with the definition's content: [inParagraph] at the end of its
+  /// last paragraph, after a space, or else on a line of their own. Each is
+  /// an empty `a` that stands for it. A `select` takes their characters
+  /// alone. A raw-text element left open reads them as text, and holds none.
+  ///
+  /// The space before a back reference is part of the element, and no text
+  /// of the paragraph, unless it goes elsewhere than the element: an open
+  /// table keeps white space where it is and moves the element before
+  /// itself, and an open link ends at the element's tag.
+  void _feedBackrefs(
+    FootnoteDefinitionNode definition,
+    int at, {
+    bool inParagraph = false,
+  }) {
+    _elementKinds |= HtmlTree.footnoteBackrefs;
+    if (_readsRawText) {
+      return;
+    }
+    final int count = footnoteBackrefCount(definition);
+    if (_mode == _HtmlInsertionMode.inSelect ||
+        _mode == _HtmlInsertionMode.inSelectInTable) {
+      _feedWhitespace(
+        '${inParagraph ? ' ' : ''}${formatFootnoteBackrefs(count)}',
+        at,
+      );
+      return;
+    }
+    for (int backref = 1; backref <= count; backref++) {
+      final bool spaced = inParagraph || backref > 1;
+      final bool feedsSpace =
+          spaced &&
+          (_mode == _HtmlInsertionMode.inColumnGroup ||
+              _isFosterTarget(_current) ||
+              _lastFormattingAfterMarker(_HtmlTag.a.index) >= 0);
+      if (feedsSpace) {
+        _feedWhitespace(' ', at);
+      }
+      _feedMarkdownStartTag(
+        _HtmlTag.a.index,
+        at,
+        mark: _MarkdownBlockMark(
+          definition,
+          backref: backref,
+          leadsWithSpace: spaced && !feedsSpace,
+        ),
+      );
+      _feedMarkdownEndTag(_HtmlTag.a.index, at);
+    }
   }
 
   /// Feeds [block], an HTML block of the Markdown layer: its literal's
@@ -25693,29 +25811,35 @@ final class HtmlTreeBuilder {
   /// nodes, raw tags taken as tokens, then the line feed after it when
   /// [trailingNewline] holds.
   ///
+  /// The back references of [endsDefinition], the footnote definition whose
+  /// last paragraph [block] is, are fed after its content.
+  ///
   /// Answers whether the block maps back to its own node, as
   /// [feedHtmlBlock] does.
   bool feedOpenBlock(
     MarkdownBlockNode block, {
     required bool tightParagraph,
     required bool trailingNewline,
+    FootnoteDefinitionNode? endsDefinition,
   }) => _feedLeafBlock(
     block,
     tightParagraph: tightParagraph,
     trailingNewline: trailingNewline,
     atomic: false,
+    endsDefinition: endsDefinition,
   );
 
   /// Feeds [block], a closed Markdown leaf block: one atomic element token
   /// when [atomic] allows it and [canFeedAtomically] holds, its full parse
   /// form otherwise (every tag cmark-gfm writes for it, its text as
   /// character tokens), then the line feed after it when [trailingNewline]
-  /// holds.
+  /// holds. [endsDefinition] is as [feedOpenBlock] takes it.
   void feedClosedBlock(
     MarkdownBlockNode block, {
     required bool tightParagraph,
     required bool trailingNewline,
     bool atomic = true,
+    FootnoteDefinitionNode? endsDefinition,
   }) {
     if (block is FrontmatterNode) {
       return;
@@ -25725,6 +25849,7 @@ final class HtmlTreeBuilder {
       tightParagraph: tightParagraph,
       trailingNewline: trailingNewline,
       atomic: atomic,
+      endsDefinition: endsDefinition,
     );
   }
 
@@ -25733,6 +25858,7 @@ final class HtmlTreeBuilder {
     required bool tightParagraph,
     required bool trailingNewline,
     required bool atomic,
+    FootnoteDefinitionNode? endsDefinition,
   }) {
     final SourceSpan span = block.span;
     _openBlockEnd = span.endOffset;
@@ -25774,9 +25900,9 @@ final class HtmlTreeBuilder {
       final int? tagId = _markdownTagIdOf(block);
       if (tagId != null) {
         if (atomic && canFeedAtomically) {
-          element = _feedAtomicBlock(block, tagId);
+          element = _feedAtomicBlock(block, tagId, endsDefinition);
         } else {
-          element = _feedLeafTokens(block, tagId);
+          element = _feedLeafTokens(block, tagId, endsDefinition);
         }
       }
     }
@@ -25808,8 +25934,16 @@ final class HtmlTreeBuilder {
   /// reconstruct: when an entry after the last marker is off the stack once
   /// the start tag is taken, the block's content is fed as its parse form
   /// instead, and the element records the block as a token-fed one.
-  HtmlElement? _feedAtomicBlock(MarkdownBlockNode block, int tagId) {
-    final _MarkdownBlockMark mark = _MarkdownBlockMark(block, carrier: true);
+  HtmlElement? _feedAtomicBlock(
+    MarkdownBlockNode block,
+    int tagId,
+    FootnoteDefinitionNode? endsDefinition,
+  ) {
+    final _MarkdownBlockMark mark = _MarkdownBlockMark(
+      block,
+      carrier: true,
+      endsDefinition: endsDefinition,
+    );
     final HtmlElement? element = _feedMarkdownStartTag(
       tagId,
       block.span.startOffset,
@@ -25820,6 +25954,9 @@ final class HtmlTreeBuilder {
         _reconstructsAfterLastMarker()) {
       mark.carrier = false;
       _feedLeafContent(block);
+      if (endsDefinition != null) {
+        _feedBackrefs(endsDefinition, _inlinesEnd(block), inParagraph: true);
+      }
     } else {
       assert(() {
         _atomicBlockFeeds.current?.count++;
@@ -25864,8 +26001,15 @@ final class HtmlTreeBuilder {
   /// Feeds [block], a leaf block whose outer element is [tagId], as its full
   /// parse form and answers the element its outer start tag opened, which
   /// records the block, or `null` when that tag opened none.
-  HtmlElement? _feedLeafTokens(MarkdownBlockNode block, int tagId) {
-    final _MarkdownBlockMark mark = _MarkdownBlockMark(block);
+  HtmlElement? _feedLeafTokens(
+    MarkdownBlockNode block,
+    int tagId,
+    FootnoteDefinitionNode? endsDefinition,
+  ) {
+    final _MarkdownBlockMark mark = _MarkdownBlockMark(
+      block,
+      endsDefinition: endsDefinition,
+    );
     final HtmlElement? element = _feedMarkdownStartTag(
       tagId,
       block.span.startOffset,
@@ -25875,9 +26019,17 @@ final class HtmlTreeBuilder {
     if (element != null && !element._open && tagId != _HtmlTag.hr.index) {
       mark.closedBeforeEnd = true;
     }
+    if (endsDefinition != null) {
+      _feedBackrefs(endsDefinition, _inlinesEnd(block), inParagraph: true);
+    }
     _feedLeafEnd(block, tagId);
     return element;
   }
+
+  /// Where the inline content of [block], a paragraph, ends: before the
+  /// white space the paragraph's own span can end in.
+  static int _inlinesEnd(MarkdownBlockNode block) =>
+      (foldFeedInlinesOfHolder(block).lastOrNull?.span ?? block.span).endOffset;
 
   /// Feeds the outer end tag [tagId] of [block], a leaf block, unless its
   /// element is void.
@@ -26356,6 +26508,10 @@ final class HtmlTreeBuilder {
         _holdsBlockElement(element)) {
       return false;
     }
+    final FootnoteDefinitionNode? ended = mark.endsDefinition;
+    if (ended != null && !_endsInBackrefs(element)) {
+      return false;
+    }
     for (final HtmlNode child in element.children) {
       child._parent = null;
     }
@@ -26364,6 +26520,17 @@ final class HtmlTreeBuilder {
     // It ends where its block ends, as an atomic element token does.
     _endCarrierAtBlockEnd(element, mark.block);
     return true;
+  }
+
+  /// Whether the back references of the definition [element], its last
+  /// paragraph, ends are its last children, each after its own space, which
+  /// is where the export writes them for a paragraph that stands for its
+  /// block whole. They are fed together, so the last one tells for all.
+  static bool _endsInBackrefs(HtmlElement element) {
+    final HtmlNode? last = element.children.lastOrNull;
+    return last is HtmlElement &&
+        _isBackref(last) &&
+        last._blockMark!.leadsWithSpace;
   }
 
   /// Whether [element] is the one node the block fed since [start] put
@@ -27831,6 +27998,7 @@ void _mapOpenBlockNodes(
           final _HtmlTag tag = _HtmlTag.values[tagId];
           final String? phrasingClose = _openBlockPhrasingCloses[tagId];
           if (phrasingClose != null) {
+            final int before = target.length;
             final String tagName = tag.tagName;
             final SourceSpan openSpan = spanOf(
               node.literalStart,
@@ -27871,7 +28039,16 @@ void _mapOpenBlockNodes(
               );
             }
             target.add(RawHtmlInlineNode(sanitizedOpen, span: openSpan));
+            final int content = target.length;
             walkList(node.children, target);
+            // An element the tree builder reopened around back references
+            // alone is no node, as they are none.
+            if (target.length == content &&
+                node.children.isNotEmpty &&
+                node.literalStart == node._startTagEnd) {
+              target.length = before;
+              continue;
+            }
             target.add(RawHtmlInlineNode(phrasingClose, span: closeSpan));
             continue;
           }

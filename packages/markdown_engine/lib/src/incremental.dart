@@ -1020,7 +1020,11 @@ final class IncrementalMarkdownParser {
     reconciled = reconcileFallbackWindow(
       previous: prevDoc,
       nextBlocks: phase2.blocks,
-      nextFootnotes: phase2.footnotes,
+      // The section of the fold layer holds the definitions as its runs
+      // rebuilt them, which the reconcile pairs and puts back.
+      nextFootnotes: phase2.runIndex.isEmpty
+          ? phase2.footnotes
+          : footnotesOfSectionIn(phase2.footnotes, phase2.blocks),
       carry: carry,
     );
     final MarkdownDocument resolved = createFrozenDocument(

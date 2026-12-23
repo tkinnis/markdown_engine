@@ -162,6 +162,11 @@ void main() {
         'a q<xtable><select>\n\n[k]: /u\n',
       ),
       (
+        'a document with a footnote',
+        'x[^a]\n\n[^a]: a q<table><select>\n',
+        'x[^a]\n\n[^a]: a q<xtable><select>\n',
+      ),
+      (
         'a definition term',
         'q<table><select>\n: d\n\nb\n',
         'q<xtable><select>\n: d\n\nb\n',

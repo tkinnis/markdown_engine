@@ -197,45 +197,61 @@ void writeFootnoteBackrefsHtml(
   FootnoteDefinitionNode def,
   String escapedLabel,
 ) {
-  final int count = def.referenceCount > 0 ? def.referenceCount : 1;
+  final int count = footnoteBackrefCount(def);
   for (int occ = 1; occ <= count; occ++) {
     if (occ > 1) {
       buffer.write(' ');
     }
-    buffer
-      ..write('<a href="#fnref-')
-      ..write(escapedLabel);
-    if (occ > 1) {
-      buffer
-        ..write('-')
-        ..write(occ);
-    }
-    buffer
-      ..write('" class="footnote-backref" data-footnote-backref ')
-      ..write('data-footnote-backref-idx="')
-      ..write(def.index);
-    if (occ > 1) {
-      buffer
-        ..write('-')
-        ..write(occ);
-    }
-    buffer
-      ..write('" aria-label="Back to reference ')
-      ..write(def.index);
-    if (occ > 1) {
-      buffer
-        ..write('-')
-        ..write(occ);
-    }
-    buffer.write('">↩');
-    if (occ > 1) {
-      buffer
-        ..write('<sup class="footnote-ref">')
-        ..write(occ)
-        ..write('</sup>');
-    }
-    buffer.write('</a>');
+    writeFootnoteBackrefHtml(buffer, def, escapedLabel, occ);
   }
+}
+
+/// How many back references [def] has: one for each reference to it, and
+/// one when nothing refers to it.
+int footnoteBackrefCount(FootnoteDefinitionNode def) =>
+    def.referenceCount > 0 ? def.referenceCount : 1;
+
+/// Writes the back reference of [def] to its reference number [occ], from 1,
+/// with percent-encoded [escapedLabel] directly to [buffer].
+void writeFootnoteBackrefHtml(
+  StringBuffer buffer,
+  FootnoteDefinitionNode def,
+  String escapedLabel,
+  int occ,
+) {
+  buffer
+    ..write('<a href="#fnref-')
+    ..write(escapedLabel);
+  if (occ > 1) {
+    buffer
+      ..write('-')
+      ..write(occ);
+  }
+  buffer
+    ..write('" class="footnote-backref" data-footnote-backref ')
+    ..write('data-footnote-backref-idx="')
+    ..write(def.index);
+  if (occ > 1) {
+    buffer
+      ..write('-')
+      ..write(occ);
+  }
+  buffer
+    ..write('" aria-label="Back to reference ')
+    ..write(def.index);
+  if (occ > 1) {
+    buffer
+      ..write('-')
+      ..write(occ);
+  }
+  buffer.write('">↩');
+  if (occ > 1) {
+    buffer
+      ..write('<sup class="footnote-ref">')
+      ..write(occ)
+      ..write('</sup>');
+  }
+  buffer.write('</a>');
 }
 
 bool _emitsNothingInParseForm(MarkdownBlockNode block) =>

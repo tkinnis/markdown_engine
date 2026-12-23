@@ -851,17 +851,17 @@ List<FootnoteDefinitionNode> footnotesOfSectionIn(
   if (section == null) {
     return footnotes;
   }
-  final List<FootnoteDefinitionNode> cited = section.definitions;
+  final Map<String, FootnoteDefinitionNode> cited =
+      <String, FootnoteDefinitionNode>{
+        for (final FootnoteDefinitionNode held in section.definitions)
+          held.label: held,
+      };
   List<FootnoteDefinitionNode>? out;
   for (int i = 0; i < footnotes.length; i++) {
     final FootnoteDefinitionNode def = footnotes[i];
-    for (final FootnoteDefinitionNode held in cited) {
-      if (held.label == def.label) {
-        if (!identical(held, def)) {
-          (out ??= List<FootnoteDefinitionNode>.of(footnotes))[i] = held;
-        }
-        break;
-      }
+    final FootnoteDefinitionNode? held = cited[def.label];
+    if (held != null && !identical(held, def)) {
+      (out ??= List<FootnoteDefinitionNode>.of(footnotes))[i] = held;
     }
   }
   return out == null ? footnotes : freezeFreshList(out);
@@ -1605,6 +1605,10 @@ final class _OpenContainer {
   /// Whether the end tag a run fed for it closed exactly its own element,
   /// with nothing closing that element earlier.
   bool intact = false;
+
+  /// Whether the running run took the back references of [block], a footnote
+  /// definition, with its last paragraph.
+  bool fedBackrefs = false;
 }
 
 /// A run the walk ended: its home, its range of the home's child list in
@@ -2447,6 +2451,7 @@ final class _HtmlFoldWalk {
     left.intact = _builder!.feedMarkdownContainerEnd(
       container,
       trailingNewline: trailingNewline,
+      fedBackrefs: left.fedBackrefs,
     );
     if (_open.length < _floor) {
       _floor = _open.length;
@@ -2537,6 +2542,18 @@ final class _HtmlFoldWalk {
         _mostInlines += 2 * (block.span.endOffset - block.span.startOffset);
       }
     }
+    // The footnote definition [block] is the last paragraph of, whose back
+    // references are fed with its content.
+    final MarkdownBlockNode? holder = _open.isEmpty ? null : _open.last.block;
+    final FootnoteDefinitionNode? endsDefinition =
+        block is ParagraphNode &&
+            holder is FootnoteDefinitionNode &&
+            _open.last.childIndex == holder.children.length - 1
+        ? holder
+        : null;
+    if (endsDefinition != null) {
+      _open.last.fedBackrefs = true;
+    }
     final bool own;
     if (block is HtmlBlockNode) {
       _runHtmlBlocks.add(block);
@@ -2546,6 +2563,7 @@ final class _HtmlFoldWalk {
         block,
         tightParagraph: tightParagraph,
         trailingNewline: trailingNewline,
+        endsDefinition: endsDefinition,
       );
     } else {
       builder.feedClosedBlock(
@@ -2553,6 +2571,7 @@ final class _HtmlFoldWalk {
         tightParagraph: tightParagraph,
         trailingNewline: trailingNewline,
         atomic: atomicFeeding,
+        endsDefinition: endsDefinition,
       );
       own = false;
     }
@@ -2563,7 +2582,7 @@ final class _HtmlFoldWalk {
         builder.leafStandsWhole;
     _lastExited = null;
     if (!_running) {
-      if ((own || group != null) &&
+      if ((own || (group != null && endsDefinition == null)) &&
           builder.isAtRunBase() &&
           !builder.holdsOverDeepList) {
         // At base again with its structure intact: the block keeps its own
@@ -2571,7 +2590,9 @@ final class _HtmlFoldWalk {
         // split it, fed from base and back at base after it, keep the
         // reading of the block alone, which is the inline resolver's. Off
         // base, the block starts a run whatever its own element holds, and
-        // so does one with a list GitHub moves out of the item around it.
+        // so does one with a list GitHub moves out of the item around it. A
+        // footnote definition's last paragraph that split is a run too: its
+        // tree says which of the fragments takes the back references.
         if (block is HtmlBlockNode) {
           htmlBlockFragmentSource(block)?.fragment;
         }
