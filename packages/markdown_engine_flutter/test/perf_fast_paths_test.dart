@@ -55,6 +55,9 @@ import 'package:markdown_engine_flutter/src/fast_text.dart'
 import 'package:markdown_engine_flutter/src/find_highlight.dart'
     show MarkdownFindPaint;
 // ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/flow_padding.dart'
+    show MarkdownFlowPadding, RenderMarkdownFlowPadding;
+// ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/inline_renderer.dart'
     show MarkdownInteractiveAction;
 // ignore: implementation_imports
@@ -819,9 +822,11 @@ void main() {
     },
   );
 
-  // Mutation: remove `_containerHasPotentialChildContainer`,
-  // `nestedInsetCheckedShallow`, or `_deepNestingExpando` memoization in
-  // `block_renderer.dart`.
+  // Mutation: leave `DetailsBlockNode`, `FigureBlockNode`, or
+  // `FootnoteDefinitionNode` returning `true` in
+  // `_containerHasPotentialChildContainer`, remove
+  // `nestedInsetCheckedShallow` / `_deepNestingExpando`, or attach `yieldSpec`
+  // outside memo mode in `block_renderer.dart`.
   testWidgets(
     'shallow leaf containers skip deep-nesting walks and depth-2 containers scan once across rebuilds',
     (WidgetTester tester) async {
@@ -833,16 +838,48 @@ void main() {
           '- Flat item 2\n'
           '- Flat item 3\n\n'
           'Term A\n'
-          ': Single paragraph definition.\n';
+          ': Single paragraph definition.\n\n'
+          '<details open>\n'
+          '<summary>Shallow summary</summary>\n\n'
+          'Single paragraph details.\n\n'
+          '</details>\n\n'
+          '<figure>\n\n'
+          'Single paragraph figure.\n\n'
+          '<figcaption>Shallow caption</figcaption>\n\n'
+          '</figure>\n\n'
+          'Text with note[^1].\n\n'
+          '[^1]: Single paragraph footnote.\n';
 
       debugDeepNestingCheckCount = 0;
       debugNestedInsetPrePassCount = 0;
       await tester.pumpWidget(
-        _wrapViewport(child: const MarkdownView(shallowMd, theme: lightTheme)),
+        _wrapViewport(
+          size: const Size(800.0, 2000.0),
+          child: const MarkdownView(
+            shallowMd,
+            theme: lightTheme,
+            selectable: false,
+          ),
+        ),
       );
       await tester.pump();
+      expect(find.text('Single paragraph details.'), findsOneWidget);
+      expect(find.text('Single paragraph figure.'), findsOneWidget);
+      expect(
+        find.textContaining('Single paragraph footnote.', findRichText: true),
+        findsOneWidget,
+      );
       expect(debugDeepNestingCheckCount, 0);
       expect(debugNestedInsetPrePassCount, 0);
+      final List<RenderMarkdownFlowPadding> shallowFlowBoxes = tester
+          .renderObjectList<RenderMarkdownFlowPadding>(
+            find.byType(MarkdownFlowPadding),
+          )
+          .toList();
+      expect(shallowFlowBoxes, isNotEmpty);
+      for (final RenderMarkdownFlowPadding box in shallowFlowBoxes) {
+        expect(box.yieldSpec, isNull);
+      }
 
       // Depth-2 container (blockquote holding a list): checked once on outer
       // blockquote, inner list skipped via nestedInsetCheckedShallow, and
@@ -860,6 +897,12 @@ void main() {
       await tester.pump();
       expect(debugDeepNestingCheckCount, 1);
       expect(debugNestedInsetPrePassCount, 0);
+      for (final RenderMarkdownFlowPadding box
+          in tester.renderObjectList<RenderMarkdownFlowPadding>(
+            find.byType(MarkdownFlowPadding),
+          )) {
+        expect(box.yieldSpec, isNull);
+      }
 
       await tester.pumpWidget(
         _wrapViewport(
@@ -872,6 +915,39 @@ void main() {
       await tester.pump();
       expect(debugDeepNestingCheckCount, 1);
       expect(debugNestedInsetPrePassCount, 0);
+
+      // Depth-2 blockquote preserves the single-paragraph fast path and
+      // attaches no yieldSpec.
+      debugDeepNestingCheckCount = 0;
+      debugNestedInsetPrePassCount = 0;
+      await tester.pumpWidget(
+        _wrapViewport(
+          child: const MarkdownView(
+            '> > Depth 2 quote\n',
+            theme: lightTheme,
+            selectable: false,
+          ),
+        ),
+      );
+      await tester.pump();
+      expect(debugDeepNestingCheckCount, 1);
+      expect(debugNestedInsetPrePassCount, 0);
+      expect(find.byType(MarkdownHorizontalOverflowBox), findsNothing);
+      for (final RenderMarkdownFlowPadding box
+          in tester.renderObjectList<RenderMarkdownFlowPadding>(
+            find.byType(MarkdownFlowPadding),
+          )) {
+        expect(box.yieldSpec, isNull);
+      }
+      expect(
+        tester
+            .widgetList<MarkdownParagraphLeaf>(
+              find.byType(MarkdownParagraphLeaf),
+            )
+            .where((MarkdownParagraphLeaf l) => l.chrome.startBorderWidth > 0.0)
+            .length,
+        1,
+      );
 
       // Virtualized lists (>= 16 items) route through
       // `buildMarkdownListItemRow`: flat items skip `_checkDeepNesting` via

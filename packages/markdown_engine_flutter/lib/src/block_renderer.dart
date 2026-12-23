@@ -412,10 +412,12 @@ final class MarkdownBlockRenderContext {
     );
   }
 
-  /// Returns a derived context marking this subtree as already verified shallow
-  /// so descendant containers skip deep-nesting scans.
+  /// Returns a derived context whose containers neither scan for deep nesting
+  /// nor scroll or yield insets of their own: the subtree is shallow, or a box
+  /// around it already decides its width ([_footnoteInlineList]). The derived
+  /// context carries no [nestedInsetMemo].
   MarkdownBlockRenderContext withShallowNestedSubtree() {
-    if (nestedInsetCheckedShallow || nestedInsetMemo != null) {
+    if (nestedInsetCheckedShallow) {
       return this;
     }
     return MarkdownBlockRenderContext(
@@ -1164,12 +1166,15 @@ Widget buildMarkdownListItemRow(
   double? itemExpandedWidth;
   if (effectiveContext.nestedInsetMemo == null &&
       !effectiveContext.nestedInsetCheckedShallow &&
-      _listHasPotentialContainer(item.children)) {
-    final bool deep = _checkDeepNesting(
+      _containerHasPotentialChildContainer(item)) {
+    final Map<Object, double>? memo = nestedInsetMemoFor(
       item,
+      theme: effectiveContext.theme,
+      textScaler: plan.env.textScaler,
       fallbackOptions: effectiveContext.documentOptions,
+      alertYields: effectiveContext.delegates.alertBuilder == null,
     );
-    if (deep) {
+    if (memo != null) {
       final MarkdownThemeData theme = effectiveContext.theme;
       final MarkdownListMetrics lm = theme.listMetrics;
       final double ownInset =
@@ -1179,32 +1184,21 @@ Widget buildMarkdownListItemRow(
                     ? plan.orderedWidth
                     : lm.effectiveUnorderedMarkerWidth(theme.fontSize))) +
           lm.effectiveMarkerGap(theme.fontSize);
-      final Map<Object, double> memo = <Object, double>{};
-      assert(() {
-        debugNestedInsetPrePassCount++;
-        return true;
-      }());
-      double maxChildInset = 0.0;
-      for (int i = 0; i < item.children.length; i++) {
-        final double childInset = populateNestedInsetMemo(
-          item.children[i],
-          theme,
-          theme.fontSize,
-          plan.env.textScaler,
-          memo,
-          fallbackOptions: effectiveContext.documentOptions,
-        );
-        if (childInset > maxChildInset) {
-          maxChildInset = childInset;
-        }
-      }
-      final double minContentW = theme.blockMetrics
-          .effectiveMinNestedContentWidth(
-            theme.fontSize,
+      final double maxChildInset = memo[item.contentIdentity] ?? 0.0;
+      final ({double triggerWidth, double expandedChildWidth}) thresholds =
+          nestedContainerOverflowThresholds(
+            ownInset: ownInset,
+            totalInset: ownInset + maxChildInset,
+            theme: theme,
             textScaler: plan.env.textScaler,
+            minContentWidth: _branchMinContentWidth(
+              memo,
+              theme,
+              plan.env.textScaler,
+            ),
           );
-      itemTriggerWidth = ownInset + minContentW;
-      itemExpandedWidth = ownInset + maxChildInset + minContentW;
+      itemTriggerWidth = thresholds.triggerWidth;
+      itemExpandedWidth = thresholds.expandedChildWidth;
       effectiveContext = effectiveContext.withNestedInsetMemo(memo);
     } else {
       effectiveContext = effectiveContext.withShallowNestedSubtree();
@@ -2972,12 +2966,9 @@ bool _listHasPotentialContainer(List<MarkdownBlockNode> blocks) {
 
 bool _containerHasPotentialChildContainer(MarkdownBlockNode node) {
   switch (node) {
-    case DetailsBlockNode():
     case AlignedBlockNode():
-    case FigureBlockNode():
     case HtmlBlockNode():
     case FootnoteSectionNode():
-    case FootnoteDefinitionNode():
       return true;
     case FrontmatterNode():
     case HeadingNode():
@@ -3013,6 +3004,9 @@ bool _containerHasPotentialChildContainer(MarkdownBlockNode node) {
     case AlertNode():
     case ListItemNode():
     case DefinitionListNode():
+    case DetailsBlockNode():
+    case FigureBlockNode():
+    case FootnoteDefinitionNode():
       break;
   }
   bool found = false;
@@ -3148,10 +3142,13 @@ bool _hasDeepNesting(
       }
       return false;
     case DetailsBlockNode():
+      if (remaining <= 0) {
+        return true;
+      }
       for (int i = 0; i < node.children.length; i++) {
         if (_hasDeepNesting(
           node.children[i],
-          remaining: remaining,
+          remaining: remaining - 1,
           fallbackOptions: fallbackOptions,
         )) {
           return true;
@@ -3170,10 +3167,13 @@ bool _hasDeepNesting(
       }
       return false;
     case FigureBlockNode():
+      if (remaining <= 0) {
+        return true;
+      }
       for (int i = 0; i < node.children.length; i++) {
         if (_hasDeepNesting(
           node.children[i],
-          remaining: remaining,
+          remaining: remaining - 1,
           fallbackOptions: fallbackOptions,
         )) {
           return true;
@@ -3207,10 +3207,13 @@ bool _hasDeepNesting(
       }
       return false;
     case FootnoteDefinitionNode():
+      if (remaining <= 0) {
+        return true;
+      }
       for (int i = 0; i < node.children.length; i++) {
         if (_hasDeepNesting(
           node.children[i],
-          remaining: remaining,
+          remaining: remaining - 1,
           fallbackOptions: fallbackOptions,
         )) {
           return true;
@@ -3433,34 +3436,108 @@ EdgeInsetsDirectional _definitionContentPadding(MarkdownBlockMetrics bm) {
         );
 }
 
-/// Own horizontal inset (borders, padding, and gutter) consumed by [node] at
-/// its own nesting level.
-double containerOwnHorizontalInset(
+/// Own horizontal inset consumed by [node] at its own nesting level, split
+/// into the `fixed` portion that always remains (borders, start padding,
+/// gutters) and the `yieldable` end padding that deep branches drop when
+/// horizontal room is tight.
+///
+/// When [alertYields] is `false` (for a host-supplied
+/// [MarkdownBuilderDelegates.alertBuilder] whose widget keeps its whole
+/// padding), an [AlertNode]'s full horizontal inset is reported as `fixed`.
+({double fixed, double yieldable}) containerHorizontalInsets(
   MarkdownBlockNode node,
   MarkdownThemeData theme,
   double fontSize,
-  TextScaler textScaler,
-) {
+  TextScaler textScaler, {
+  bool alertYields = true,
+}) {
   final MarkdownBlockMetrics bm = theme.blockMetrics;
   final MarkdownChromeMetrics chrome = theme.chromeMetrics;
   return switch (node) {
-    BlockQuoteNode() => _blockQuoteContainerPadding(bm).horizontal,
-    AlertNode() => _alertContainerPadding(bm).horizontal,
-    ListNode() => _listOwnInset(node, theme, fontSize, textScaler),
-    DefinitionListNode() =>
-      _definitionIndentPadding(bm).horizontal +
+    BlockQuoteNode() => (
+      fixed:
+          _drawnBorderWidth(bm.blockquoteBorderWidth) +
+          bm.blockquotePaddingStart,
+      yieldable: bm.blockquotePaddingEnd,
+    ),
+    AlertNode() =>
+      alertYields
+          ? (
+              fixed:
+                  _drawnBorderWidth(bm.alertBorderWidth) + bm.alertPaddingStart,
+              yieldable: bm.alertPaddingEnd,
+            )
+          : (fixed: _alertContainerPadding(bm).horizontal, yieldable: 0.0),
+    ListNode() => (
+      fixed: _listOwnInset(node, theme, fontSize, textScaler),
+      yieldable: 0.0,
+    ),
+    DefinitionListNode() => (
+      fixed:
+          _definitionIndentPadding(bm).horizontal +
           _definitionContentPadding(bm).horizontal,
-    DetailsBlockNode() =>
-      _detailsCardPadding(chrome).horizontal +
-          _detailsBodyPadding(chrome).horizontal,
-    FigureBlockNode() => _figureCardPadding(chrome).horizontal,
-    FootnoteDefinitionNode() => bm.footnoteGutterWidth + bm.footnoteGutterGap,
-    _ => 0.0,
+      yieldable: 0.0,
+    ),
+    DetailsBlockNode() => (
+      fixed:
+          2.0 * _drawnBorderWidth(chrome.cardBorderWidth) +
+          chrome.detailsBodyPadding,
+      yieldable: chrome.detailsBodyPadding,
+    ),
+    FigureBlockNode() => (
+      fixed:
+          2.0 * _drawnBorderWidth(chrome.cardBorderWidth) +
+          chrome.figurePadding,
+      yieldable: chrome.figurePadding,
+    ),
+    FootnoteDefinitionNode() => (
+      fixed: bm.footnoteGutterWidth + bm.footnoteGutterGap,
+      yieldable: 0.0,
+    ),
+    _ => (fixed: 0.0, yieldable: 0.0),
   };
 }
 
-/// Computes and memoizes the deepest total horizontal nesting inset from [node]
-/// down to any leaf block in one bottom-up pass.
+double _memoOwnInset(
+  MarkdownBlockNode node,
+  MarkdownThemeData theme,
+  double fontSize,
+  TextScaler textScaler, {
+  required bool alertYields,
+  required bool includeYieldable,
+}) {
+  final ({double fixed, double yieldable}) insets = containerHorizontalInsets(
+    node,
+    theme,
+    fontSize,
+    textScaler,
+    alertYields: alertYields,
+  );
+  return includeYieldable ? insets.fixed + insets.yieldable : insets.fixed;
+}
+
+/// Sentinel key holding the branch root's minimum nested content width inside
+/// a deep-branch inset memo map.
+final Object _branchMinContentWidthKey = Object();
+
+double _branchMinContentWidth(
+  Map<Object, double> memo,
+  MarkdownThemeData theme,
+  TextScaler textScaler,
+) =>
+    memo[_branchMinContentWidthKey] ??
+    theme.blockMetrics.effectiveMinNestedContentWidth(
+      theme.fontSize,
+      textScaler: textScaler,
+    );
+
+/// Computes and memoizes the deepest total fixed horizontal nesting inset from
+/// [node] down to any leaf block in one bottom-up pass.
+///
+/// Only the fixed portion of each container's horizontal inset (borders, start
+/// padding, gutters) is accumulated unless [includeYieldable] is `true`. When
+/// [alertYields] is `false`, an [AlertNode]'s full horizontal inset is treated
+/// as fixed.
 double populateNestedInsetMemo(
   MarkdownBlockNode node,
   MarkdownThemeData theme,
@@ -3468,6 +3545,8 @@ double populateNestedInsetMemo(
   TextScaler textScaler,
   Map<Object, double> memo, {
   MarkdownOptions? fallbackOptions,
+  bool alertYields = true,
+  bool includeYieldable = false,
 }) {
   final double? existing = memo[node.contentIdentity];
   if (existing != null) {
@@ -3477,11 +3556,13 @@ double populateNestedInsetMemo(
   final double total;
   switch (node) {
     case BlockQuoteNode():
-      final double own = containerOwnHorizontalInset(
+      final double own = _memoOwnInset(
         node,
         theme,
         fontSize,
         textScaler,
+        alertYields: alertYields,
+        includeYieldable: includeYieldable,
       );
       double childMax = 0.0;
       for (int i = 0; i < node.children.length; i++) {
@@ -3492,6 +3573,8 @@ double populateNestedInsetMemo(
           textScaler,
           memo,
           fallbackOptions: fallbackOptions,
+          alertYields: alertYields,
+          includeYieldable: includeYieldable,
         );
         if (c > childMax) {
           childMax = c;
@@ -3499,11 +3582,13 @@ double populateNestedInsetMemo(
       }
       total = own + childMax;
     case AlertNode():
-      final double own = containerOwnHorizontalInset(
+      final double own = _memoOwnInset(
         node,
         theme,
         fontSize,
         textScaler,
+        alertYields: alertYields,
+        includeYieldable: includeYieldable,
       );
       double childMax = 0.0;
       for (int i = 0; i < node.children.length; i++) {
@@ -3514,6 +3599,8 @@ double populateNestedInsetMemo(
           textScaler,
           memo,
           fallbackOptions: fallbackOptions,
+          alertYields: alertYields,
+          includeYieldable: includeYieldable,
         );
         if (c > childMax) {
           childMax = c;
@@ -3521,11 +3608,13 @@ double populateNestedInsetMemo(
       }
       total = own + childMax;
     case ListNode():
-      final double own = containerOwnHorizontalInset(
+      final double own = _memoOwnInset(
         node,
         theme,
         fontSize,
         textScaler,
+        alertYields: alertYields,
+        includeYieldable: includeYieldable,
       );
       double childMax = 0.0;
       for (int i = 0; i < node.items.length; i++) {
@@ -3538,6 +3627,8 @@ double populateNestedInsetMemo(
             textScaler,
             memo,
             fallbackOptions: fallbackOptions,
+            alertYields: alertYields,
+            includeYieldable: includeYieldable,
           );
           if (c > childMax) {
             childMax = c;
@@ -3555,6 +3646,8 @@ double populateNestedInsetMemo(
           textScaler,
           memo,
           fallbackOptions: fallbackOptions,
+          alertYields: alertYields,
+          includeYieldable: includeYieldable,
         );
         if (c > childMax) {
           childMax = c;
@@ -3562,11 +3655,13 @@ double populateNestedInsetMemo(
       }
       total = childMax;
     case DefinitionListNode():
-      final double own = containerOwnHorizontalInset(
+      final double own = _memoOwnInset(
         node,
         theme,
         fontSize,
         textScaler,
+        alertYields: alertYields,
+        includeYieldable: includeYieldable,
       );
       double childMax = 0.0;
       for (int g = 0; g < node.groups.length; g++) {
@@ -3581,6 +3676,8 @@ double populateNestedInsetMemo(
               textScaler,
               memo,
               fallbackOptions: fallbackOptions,
+              alertYields: alertYields,
+              includeYieldable: includeYieldable,
             );
             if (c > childMax) {
               childMax = c;
@@ -3590,11 +3687,13 @@ double populateNestedInsetMemo(
       }
       total = own + childMax;
     case DetailsBlockNode():
-      final double own = containerOwnHorizontalInset(
+      final double own = _memoOwnInset(
         node,
         theme,
         fontSize,
         textScaler,
+        alertYields: alertYields,
+        includeYieldable: includeYieldable,
       );
       double childMax = 0.0;
       for (int i = 0; i < node.children.length; i++) {
@@ -3605,6 +3704,8 @@ double populateNestedInsetMemo(
           textScaler,
           memo,
           fallbackOptions: fallbackOptions,
+          alertYields: alertYields,
+          includeYieldable: includeYieldable,
         );
         if (c > childMax) {
           childMax = c;
@@ -3621,6 +3722,8 @@ double populateNestedInsetMemo(
           textScaler,
           memo,
           fallbackOptions: fallbackOptions,
+          alertYields: alertYields,
+          includeYieldable: includeYieldable,
         );
         if (c > childMax) {
           childMax = c;
@@ -3628,11 +3731,13 @@ double populateNestedInsetMemo(
       }
       total = childMax;
     case FigureBlockNode():
-      final double own = containerOwnHorizontalInset(
+      final double own = _memoOwnInset(
         node,
         theme,
         fontSize,
         textScaler,
+        alertYields: alertYields,
+        includeYieldable: includeYieldable,
       );
       double childMax = 0.0;
       for (int i = 0; i < node.children.length; i++) {
@@ -3643,6 +3748,8 @@ double populateNestedInsetMemo(
           textScaler,
           memo,
           fallbackOptions: fallbackOptions,
+          alertYields: alertYields,
+          includeYieldable: includeYieldable,
         );
         if (c > childMax) {
           childMax = c;
@@ -3663,6 +3770,8 @@ double populateNestedInsetMemo(
           textScaler,
           memo,
           fallbackOptions: fallbackOptions,
+          alertYields: alertYields,
+          includeYieldable: includeYieldable,
         );
         if (c > childMax) {
           childMax = c;
@@ -3679,6 +3788,8 @@ double populateNestedInsetMemo(
           textScaler,
           memo,
           fallbackOptions: fallbackOptions,
+          alertYields: alertYields,
+          includeYieldable: includeYieldable,
         );
         if (c > childMax) {
           childMax = c;
@@ -3686,11 +3797,13 @@ double populateNestedInsetMemo(
       }
       total = childMax;
     case FootnoteDefinitionNode():
-      final double own = containerOwnHorizontalInset(
+      final double own = _memoOwnInset(
         node,
         theme,
         fontSize,
         textScaler,
+        alertYields: alertYields,
+        includeYieldable: includeYieldable,
       );
       final double noteFont = fontSize * bm.footnoteFontScale;
       double childMax = 0.0;
@@ -3702,6 +3815,8 @@ double populateNestedInsetMemo(
           textScaler,
           memo,
           fallbackOptions: fallbackOptions,
+          alertYields: alertYields,
+          includeYieldable: includeYieldable,
         );
         if (c > childMax) {
           childMax = c;
@@ -3722,6 +3837,8 @@ double populateNestedInsetMemo(
               textScaler,
               memo,
               fallbackOptions: fallbackOptions,
+              alertYields: alertYields,
+              includeYieldable: includeYieldable,
             );
             if (c > childMax) {
               childMax = c;
@@ -3742,6 +3859,47 @@ double populateNestedInsetMemo(
   return total;
 }
 
+/// Returns the bottom-up fixed-inset memo for a deeply nested container branch
+/// rooted at [node], or `null` when [node] has fewer than three inset-bearing
+/// container levels.
+///
+/// The returned map maps each descendant container's
+/// [MarkdownBlockNode.contentIdentity] to the deepest total fixed horizontal
+/// inset from that node down to any leaf, and stores the branch root's minimum
+/// nested content width so descendants rendered at a smaller font size (such as
+/// footnote definitions) read the branch root's width budget directly.
+Map<Object, double>? nestedInsetMemoFor(
+  MarkdownBlockNode node, {
+  required MarkdownThemeData theme,
+  required TextScaler textScaler,
+  MarkdownOptions? fallbackOptions,
+  bool alertYields = true,
+}) {
+  if (!_containerHasPotentialChildContainer(node)) {
+    return null;
+  }
+  if (!_checkDeepNesting(node, fallbackOptions: fallbackOptions)) {
+    return null;
+  }
+  final Map<Object, double> memo = <Object, double>{};
+  assert(() {
+    debugNestedInsetPrePassCount++;
+    return true;
+  }());
+  populateNestedInsetMemo(
+    node,
+    theme,
+    theme.fontSize,
+    textScaler,
+    memo,
+    fallbackOptions: fallbackOptions,
+    alertYields: alertYields,
+  );
+  memo[_branchMinContentWidthKey] = theme.blockMetrics
+      .effectiveMinNestedContentWidth(theme.fontSize, textScaler: textScaler);
+  return memo;
+}
+
 /// Computes the horizontal-overflow activation threshold and expanded child
 /// width for a nested container node.
 ({double triggerWidth, double expandedChildWidth})
@@ -3750,11 +3908,14 @@ nestedContainerOverflowThresholds({
   required double totalInset,
   required MarkdownThemeData theme,
   required TextScaler textScaler,
+  double? minContentWidth,
 }) {
-  final double minContentW = theme.blockMetrics.effectiveMinNestedContentWidth(
-    theme.fontSize,
-    textScaler: textScaler,
-  );
+  final double minContentW =
+      minContentWidth ??
+      theme.blockMetrics.effectiveMinNestedContentWidth(
+        theme.fontSize,
+        textScaler: textScaler,
+      );
   return (
     triggerWidth: ownInset + minContentW,
     expandedChildWidth: math.max(ownInset, totalInset) + minContentW,
@@ -3762,8 +3923,7 @@ nestedContainerOverflowThresholds({
 }
 
 /// Resolves nested-container horizontal overflow activation and finite layout
-/// width for direct canvas renderers using the same threshold and inset rules
-/// as widget mode.
+/// width for direct canvas renderers.
 ({bool overflows, double layoutWidth, Map<Object, double>? memo})
 resolveCanvasNestedContainerOverflow({
   required MarkdownBlockNode node,
@@ -3780,12 +3940,13 @@ resolveCanvasNestedContainerOverflow({
       memo: nestedInsetMemo,
     );
   }
-  final double ownInset = containerOwnHorizontalInset(
+  final ({double fixed, double yieldable}) insets = containerHorizontalInsets(
     node,
     theme,
     theme.fontSize,
     textScaler,
   );
+  final double ownInset = insets.fixed + insets.yieldable;
   final double minContentW = theme.blockMetrics.effectiveMinNestedContentWidth(
     theme.fontSize,
     textScaler: textScaler,
@@ -3804,6 +3965,7 @@ resolveCanvasNestedContainerOverflow({
     theme.fontSize,
     textScaler,
     memo,
+    includeYieldable: true,
   );
   final ({double triggerWidth, double expandedChildWidth}) thresholds =
       nestedContainerOverflowThresholds(
@@ -3838,30 +4000,66 @@ MarkdownBlockRenderContext _ensureNestedInsetContext(
   if (!_containerHasPotentialChildContainer(node)) {
     return renderContext;
   }
-  if (!_checkDeepNesting(
-    node,
-    fallbackOptions: renderContext.documentOptions,
-  )) {
-    return renderContext.withShallowNestedSubtree();
-  }
   final MarkdownRenderEnvironment resolvedEnv =
       env ??
       renderContext.environment ??
       MarkdownRenderEnvironment.resolve(context);
-  final Map<Object, double> memo = <Object, double>{};
-  assert(() {
-    debugNestedInsetPrePassCount++;
-    return true;
-  }());
-  populateNestedInsetMemo(
+  final Map<Object, double>? memo = nestedInsetMemoFor(
     node,
-    renderContext.theme,
-    renderContext.theme.fontSize,
-    resolvedEnv.textScaler,
-    memo,
+    theme: renderContext.theme,
+    textScaler: resolvedEnv.textScaler,
     fallbackOptions: renderContext.documentOptions,
+    alertYields: renderContext.delegates.alertBuilder == null,
   );
+  if (memo == null) {
+    return renderContext.withShallowNestedSubtree();
+  }
   return renderContext.withNestedInsetMemo(memo);
+}
+
+/// Returns the [MarkdownFlowYieldSpec] for [node] in a deep container branch,
+/// or `null` when [renderContext] is not in memo mode.
+MarkdownFlowYieldSpec? _yieldSpecFor(
+  BuildContext context,
+  MarkdownBlockNode node,
+  MarkdownBlockRenderContext renderContext, {
+  required double ownFixed,
+  required double decisionFixed,
+  required double decisionYieldable,
+  MarkdownRenderEnvironment? env,
+}) {
+  final Map<Object, double>? memo = renderContext.nestedInsetMemo;
+  if (memo == null) {
+    return null;
+  }
+  double? totalFixed = memo[node.contentIdentity];
+  double? branchMinW = memo[_branchMinContentWidthKey];
+  if (totalFixed == null || branchMinW == null) {
+    final MarkdownThemeData theme = renderContext.theme;
+    final TextScaler textScaler =
+        (env ??
+                renderContext.environment ??
+                MarkdownRenderEnvironment.resolve(context))
+            .textScaler;
+    totalFixed ??= populateNestedInsetMemo(
+      node,
+      theme,
+      theme.fontSize,
+      textScaler,
+      memo,
+      fallbackOptions: renderContext.documentOptions,
+      alertYields: renderContext.delegates.alertBuilder == null,
+    );
+    branchMinW ??= theme.blockMetrics.effectiveMinNestedContentWidth(
+      theme.fontSize,
+      textScaler: textScaler,
+    );
+  }
+  return (
+    decisionFixed: decisionFixed,
+    decisionYieldable: decisionYieldable,
+    requiredBelow: math.max(0.0, totalFixed - ownFixed) + branchMinW,
+  );
 }
 
 Widget _maybeWrapNestedContainerOverflow(
@@ -3890,6 +4088,7 @@ Widget _maybeWrapNestedContainerOverflow(
         resolvedEnv.textScaler,
         memo,
         fallbackOptions: renderContext.documentOptions,
+        alertYields: renderContext.delegates.alertBuilder == null,
       );
   final ({double triggerWidth, double expandedChildWidth}) thresholds =
       nestedContainerOverflowThresholds(
@@ -3897,6 +4096,11 @@ Widget _maybeWrapNestedContainerOverflow(
         totalInset: totalInset,
         theme: theme,
         textScaler: resolvedEnv.textScaler,
+        minContentWidth: _branchMinContentWidth(
+          memo,
+          theme,
+          resolvedEnv.textScaler,
+        ),
       );
   return nestedContainerOverflowBox(
     textDirection: resolvedEnv.textDirection,
@@ -4974,17 +5178,69 @@ Widget _buildFootnoteInlineGroup(
 /// The bullet list [list] of a footnote inline group, built inside its
 /// inline block with the selection registrar found there, the enclosing
 /// paragraph's own selection delegate when the view is selectable.
+///
+/// An inline block is as wide as its content, so its containers can't tell
+/// from the width they are given how much room their line has. The outermost
+/// inline list of a deep branch therefore decides once for all of them
+/// ([inlineListOverflowBox]), against the width the line offers, and what it
+/// holds is built with no nested inset memo.
 Widget _footnoteInlineList(
   MarkdownBlockNode list,
   MarkdownBlockRenderContext renderContext,
 ) => Builder(
   key: ValueKey<String>(list.blockId),
-  builder: (BuildContext inner) => buildMarkdownBlockWidget(
-    inner,
-    list,
-    renderContext.withSelectionRegistrar(SelectionContainer.maybeOf(inner)),
-  ),
+  builder: (BuildContext inner) {
+    final MarkdownBlockRenderContext branchContext = _ensureNestedInsetContext(
+      inner,
+      list,
+      renderContext,
+    );
+    final Widget built = buildMarkdownBlockWidget(
+      inner,
+      list,
+      branchContext.withShallowNestedSubtree().withSelectionRegistrar(
+        SelectionContainer.maybeOf(inner),
+      ),
+    );
+    if (branchContext.nestedInsetMemo == null) {
+      return built;
+    }
+    final MarkdownRenderEnvironment environment =
+        branchContext.environment ?? MarkdownRenderEnvironment.resolve(inner);
+    return inlineListOverflowBox(
+      textDirection: environment.textDirection,
+      theme: branchContext.theme,
+      showScrollbar: branchContext.renderOptions.horizontalScrollbar,
+      requiredWidth: _requiredNestedWidth(
+        list,
+        branchContext,
+        environment.textScaler,
+      ),
+      child: built,
+    );
+  },
 );
+
+/// The width at which the deepest content of [node] keeps the least width
+/// nested content is given, under the nested inset memo of [renderContext].
+double _requiredNestedWidth(
+  MarkdownBlockNode node,
+  MarkdownBlockRenderContext renderContext,
+  TextScaler textScaler,
+) {
+  final Map<Object, double> memo = renderContext.nestedInsetMemo!;
+  final MarkdownThemeData theme = renderContext.theme;
+  final double totalInset = populateNestedInsetMemo(
+    node,
+    theme,
+    theme.fontSize,
+    textScaler,
+    memo,
+    fallbackOptions: renderContext.documentOptions,
+    alertYields: renderContext.delegates.alertBuilder == null,
+  );
+  return totalInset + _branchMinContentWidth(memo, theme, textScaler);
+}
 
 /// The gaps of the column [container] lays its row children out in, built
 /// with [renderContext] as the context reaching [container]: one owner with
@@ -5957,7 +6213,8 @@ Widget _buildBlockQuote(
     theme,
     foreground: theme.effectiveBlockquoteForeground,
   );
-  if (effectiveContext.nestedBlockWrap & 2 == 0 &&
+  if (effectiveContext.nestedInsetMemo == null &&
+      effectiveContext.nestedBlockWrap & 2 == 0 &&
       effectiveContext.inheritedHeadingLevel == null &&
       node.children.length == 1 &&
       node.children.first is ParagraphNode &&
@@ -6005,24 +6262,7 @@ Widget _buildBlockQuote(
       ),
     );
     if (linelessQuote != null) {
-      if (effectiveContext.nestedInsetMemo == null) {
-        return linelessQuote;
-      }
-      return _maybeWrapNestedContainerOverflow(
-        context,
-        node,
-        effectiveContext,
-        ownInset: containerOwnHorizontalInset(
-          node,
-          theme,
-          theme.fontSize,
-          TextScaler.noScaling,
-        ),
-        env:
-            effectiveContext.environment ??
-            MarkdownRenderEnvironment.resolve(context),
-        child: linelessQuote,
-      );
+      return linelessQuote;
     }
     if (canBuildFastSimpleInlines(para.children)) {
       final MarkdownRenderEnvironment env =
@@ -6038,7 +6278,7 @@ Widget _buildBlockQuote(
         quoteTheme,
         softBreakAsHardBreak: effectiveContext.softBreakAsHardBreak,
       );
-      final Widget fastQuote = FastMarkdownText(
+      return FastMarkdownText(
         span: built.span,
         plainText: built.plainText,
         effectiveStyle: effectiveStyle,
@@ -6054,22 +6294,6 @@ Widget _buildBlockQuote(
         tables: built.codeTabOffsets == null
             ? InlineRunTables.empty
             : InlineRunTables(codeTabOffsets: built.codeTabOffsets),
-      );
-      if (effectiveContext.nestedInsetMemo == null) {
-        return fastQuote;
-      }
-      return _maybeWrapNestedContainerOverflow(
-        context,
-        node,
-        effectiveContext,
-        ownInset: containerOwnHorizontalInset(
-          node,
-          theme,
-          theme.fontSize,
-          TextScaler.noScaling,
-        ),
-        env: env,
-        child: fastQuote,
       );
     }
   }
@@ -6090,6 +6314,25 @@ Widget _buildBlockQuote(
     fallbackOptions: columnOptions,
     visible: visible,
   );
+  final ({double fixed, double yieldable})? ownInsets =
+      effectiveContext.nestedInsetMemo == null
+      ? null
+      : containerHorizontalInsets(
+          node,
+          theme,
+          theme.fontSize,
+          TextScaler.noScaling,
+        );
+  final MarkdownFlowYieldSpec? yieldSpec = ownInsets == null
+      ? null
+      : _yieldSpecFor(
+          context,
+          node,
+          effectiveContext,
+          ownFixed: ownInsets.fixed,
+          decisionFixed: ownInsets.fixed,
+          decisionYieldable: ownInsets.yieldable,
+        );
   final Widget container = MarkdownFlowPadding(
     expandWidth: true,
     padding: _blockQuoteContainerPadding(
@@ -6106,6 +6349,7 @@ Widget _buildBlockQuote(
         ),
       ),
     ),
+    yieldSpec: yieldSpec,
     child: _buildBlockColumn(
       context,
       children,
@@ -6113,19 +6357,14 @@ Widget _buildBlockQuote(
       visibleBlocks: visible,
     ),
   );
-  if (effectiveContext.nestedInsetMemo == null) {
+  if (ownInsets == null) {
     return container;
   }
   return _maybeWrapNestedContainerOverflow(
     context,
     node,
     effectiveContext,
-    ownInset: containerOwnHorizontalInset(
-      node,
-      theme,
-      theme.fontSize,
-      TextScaler.noScaling,
-    ),
+    ownInset: ownInsets.fixed,
     child: container,
   );
 }
@@ -6156,12 +6395,13 @@ Widget _buildAlert(
       context,
       node,
       effectiveContext,
-      ownInset: containerOwnHorizontalInset(
+      ownInset: containerHorizontalInsets(
         node,
         theme,
         theme.fontSize,
         TextScaler.noScaling,
-      ),
+        alertYields: false,
+      ).fixed,
       child: customAlert,
     );
   }
@@ -6186,6 +6426,26 @@ Widget _buildAlert(
     ),
   );
 
+  final ({double fixed, double yieldable})? ownInsets =
+      effectiveContext.nestedInsetMemo == null
+      ? null
+      : containerHorizontalInsets(
+          node,
+          theme,
+          theme.fontSize,
+          TextScaler.noScaling,
+        );
+  final MarkdownFlowYieldSpec? yieldSpec = ownInsets == null
+      ? null
+      : _yieldSpecFor(
+          context,
+          node,
+          effectiveContext,
+          ownFixed: ownInsets.fixed,
+          decisionFixed: ownInsets.fixed,
+          decisionYieldable: ownInsets.yieldable,
+        );
+
   final Widget alertWidget = Semantics(
     container: true,
     label: '${node.title} alert',
@@ -6208,6 +6468,7 @@ Widget _buildAlert(
           start: themeBorderSide(colors.border, bm.alertBorderWidth),
         ),
       ),
+      yieldSpec: yieldSpec,
       child: FirstChildBaselineColumn(
         crossAxisAlignment: CrossAxisAlignment.start,
         mainAxisSize: MainAxisSize.min,
@@ -6259,19 +6520,14 @@ Widget _buildAlert(
       ),
     ),
   );
-  if (effectiveContext.nestedInsetMemo == null) {
+  if (ownInsets == null) {
     return alertWidget;
   }
   return _maybeWrapNestedContainerOverflow(
     context,
     node,
     effectiveContext,
-    ownInset: containerOwnHorizontalInset(
-      node,
-      theme,
-      theme.fontSize,
-      TextScaler.noScaling,
-    ),
+    ownInset: ownInsets.fixed,
     child: alertWidget,
   );
 }
@@ -6464,12 +6720,12 @@ Widget _buildList(
     context,
     node,
     effectiveContext,
-    ownInset: containerOwnHorizontalInset(
+    ownInset: containerHorizontalInsets(
       node,
       theme,
       theme.fontSize,
       env.textScaler,
-    ),
+    ).fixed,
     env: env,
     child: listContent,
   );
@@ -7594,13 +7850,34 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
 
   @override
   Widget build(BuildContext context) {
-    final MarkdownThemeData theme = widget.renderContext.theme;
+    final MarkdownBlockRenderContext effectiveContext =
+        _ensureNestedInsetContext(context, widget.node, widget.renderContext);
+    final MarkdownThemeData theme = effectiveContext.theme;
     final MarkdownChromeMetrics chrome = theme.chromeMetrics;
     final bool isOpen = _isOpen;
     final TextDirection textDir =
-        widget.renderContext.environment?.textDirection ??
+        effectiveContext.environment?.textDirection ??
         Directionality.maybeOf(context) ??
         TextDirection.ltr;
+    final ({double fixed, double yieldable})? ownInsets =
+        effectiveContext.nestedInsetMemo == null
+        ? null
+        : containerHorizontalInsets(
+            widget.node,
+            theme,
+            theme.fontSize,
+            TextScaler.noScaling,
+          );
+    final MarkdownFlowYieldSpec? rowYieldSpec = ownInsets == null
+        ? null
+        : _yieldSpecFor(
+            context,
+            widget.node,
+            effectiveContext,
+            ownFixed: ownInsets.fixed,
+            decisionFixed: chrome.detailsBodyPadding,
+            decisionYieldable: chrome.detailsBodyPadding,
+          );
     final ({
       List<MarkdownInlineNode> inlines,
       String? label,
@@ -7608,7 +7885,7 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
     })
     summary = detailsSummaryOf(
       widget.node,
-      resolveHtml: widget.renderContext.resolveHtml,
+      resolveHtml: effectiveContext.resolveHtml,
     );
     final List<MarkdownInlineNode> summaryInlines = widget.node.summaryInlines;
     final List<MarkdownInlineNode> summaryNodes;
@@ -7623,7 +7900,7 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
       ];
     }
 
-    return MarkdownFlowPadding(
+    final Widget card = MarkdownFlowPadding(
       expandWidth: true,
       padding: _detailsCardPadding(chrome),
       decoration: BoxDecoration(
@@ -7633,7 +7910,7 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
       child: FirstChildBaselineColumn(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         mainAxisSize: MainAxisSize.min,
-        mayReceiveFloats: widget.renderContext.mayReceiveFloats,
+        mayReceiveFloats: effectiveContext.mayReceiveFloats,
         children: <Widget>[
           MarkdownInteractiveAction(
             onActivate: _toggle,
@@ -7651,6 +7928,7 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
                       horizontal: chrome.detailsSummaryPaddingHorizontal,
                       vertical: chrome.detailsSummaryPaddingVertical,
                     ),
+              yieldSpec: rowYieldSpec,
               child: MarkdownBaselineLeaderRow(
                 children: <Widget>[
                   SelectionContainer.disabled(
@@ -7677,32 +7955,31 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
                   Expanded(
                     child: buildFastOrRichInlineText(
                       context,
-                      mayReceiveFloats: widget.renderContext.mayReceiveFloats,
+                      mayReceiveFloats: effectiveContext.mayReceiveFloats,
                       nodes: summaryNodes,
                       baseStyle: theme.bodyTextStyle().copyWith(
                         fontWeight: bodyRunFontWeight,
                       ),
                       theme: theme,
-                      delegates: widget.renderContext.delegates,
-                      urlPolicy: widget.renderContext.urlPolicy,
-                      controller: widget.renderContext.controller,
+                      delegates: effectiveContext.delegates,
+                      urlPolicy: effectiveContext.urlPolicy,
+                      controller: effectiveContext.controller,
                       remoteImagesApproved:
-                          widget.renderContext.remoteImagesApproved,
+                          effectiveContext.remoteImagesApproved,
                       onRequestLoadRemoteImages:
-                          widget.renderContext.onRequestLoadRemoteImages,
-                      environment: widget.renderContext.environment
+                          effectiveContext.onRequestLoadRemoteImages,
+                      environment: effectiveContext.environment
                           ?.withSelectionMouseCursor(SystemMouseCursors.click),
-                      positionSpan: widget.renderContext.inlinePositionSpan,
-                      resolveHtml: widget.renderContext.resolveHtml,
-                      lowercaseAuthorIds:
-                          widget.renderContext.lowercaseAuthorIds,
+                      positionSpan: effectiveContext.inlinePositionSpan,
+                      resolveHtml: effectiveContext.resolveHtml,
+                      lowercaseAuthorIds: effectiveContext.lowercaseAuthorIds,
                       softBreakAsHardBreak:
-                          widget.renderContext.softBreakAsHardBreak,
+                          effectiveContext.softBreakAsHardBreak,
                       insideBlockLinkTarget:
-                          widget.renderContext.enclosingBlockLink != null,
+                          effectiveContext.enclosingBlockLink != null,
                       selectionToken: _selectionTokenOf(
                         widget.node,
-                        widget.renderContext,
+                        effectiveContext,
                       ),
                     ),
                   ),
@@ -7719,15 +7996,26 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
             ),
             MarkdownFlowPadding(
               padding: _detailsBodyPadding(chrome),
+              yieldSpec: rowYieldSpec,
               child: _buildBlockColumn(
                 context,
                 widget.node.children,
-                widget.renderContext,
+                effectiveContext,
               ),
             ),
           ],
         ],
       ),
+    );
+    if (ownInsets == null) {
+      return card;
+    }
+    return _maybeWrapNestedContainerOverflow(
+      context,
+      widget.node,
+      effectiveContext,
+      ownInset: ownInsets.fixed,
+      child: card,
     );
   }
 }
@@ -7884,113 +8172,163 @@ Widget _buildFigureBlock(
   FigureBlockNode node,
   MarkdownBlockRenderContext renderContext,
 ) {
-  final MarkdownThemeData theme = renderContext.theme;
+  final MarkdownBlockRenderContext effectiveContext = _ensureNestedInsetContext(
+    context,
+    node,
+    renderContext,
+  );
+  final MarkdownThemeData theme = effectiveContext.theme;
   final MarkdownChromeMetrics chrome = theme.chromeMetrics;
-  final MarkdownBlockRenderContext figureContext = renderContext.copyWith(
+  final MarkdownBlockRenderContext figureContext = effectiveContext.copyWith(
     textAlign: TextAlign.center,
   );
+  final ({double fixed, double yieldable})? ownInsets =
+      effectiveContext.nestedInsetMemo == null
+      ? null
+      : containerHorizontalInsets(
+          node,
+          theme,
+          theme.fontSize,
+          TextScaler.noScaling,
+        );
+  final MarkdownFlowYieldSpec? yieldSpec = ownInsets == null
+      ? null
+      : _yieldSpecFor(
+          context,
+          node,
+          effectiveContext,
+          ownFixed: ownInsets.fixed,
+          decisionFixed: ownInsets.fixed,
+          decisionYieldable: ownInsets.yieldable,
+        );
   final List<MarkdownInlineNode> captionNodes = node.captionInlines.isNotEmpty
       ? node.captionInlines
       : (node.caption != null && node.caption!.isNotEmpty
             ? <MarkdownInlineNode>[TextNode(node.caption!)]
             : const <MarkdownInlineNode>[]);
   final List<MarkdownBlockNode> children = node.children;
+  final Widget card;
   if (captionNodes.isEmpty) {
-    return _buildFigureCard(chrome, theme, <Widget>[
-      _buildBlockColumn(
-        context,
-        children,
-        figureContext,
-        crossAxisAlignment: CrossAxisAlignment.center,
-      ),
-    ], mayReceiveFloats: figureContext.mayReceiveFloats);
-  }
-
-  // The parts draw in source order: the children before the caption, the
-  // caption, the children after it. The walk visits the stored children; the
-  // view builds the (possibly shifted) children at the same indices.
-  int split = children.length;
-  int visited = 0;
-  forEachFigurePart(
-    node,
-    onChild: (MarkdownBlockNode _) => visited++,
-    onCaption: () => split = visited,
-  );
-  final List<MarkdownBlockNode> before = split == children.length
-      ? children
-      : children.sublist(0, split);
-  final List<MarkdownBlockNode> after = split == children.length
-      ? const <MarkdownBlockNode>[]
-      : children.sublist(split);
-  final MarkdownOptions? fallbackOptions = renderContext.documentOptions;
-  final bool beforeDraws =
-      before.isNotEmpty &&
-      VisibleBlocks(
-        before,
-        showFrontmatter: false,
-        fallbackOptions: fallbackOptions,
-      ).anyVisible();
-  final bool afterDraws =
-      after.isNotEmpty &&
-      VisibleBlocks(
-        after,
-        showFrontmatter: false,
-        fallbackOptions: fallbackOptions,
-      ).anyVisible();
-  final bool captionDraws = inlinesDrawLine(
-    captionNodes,
-    resolveHtml: renderContext.resolveHtml,
-    softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
-  );
-  final double bodyGapHeight =
-      theme.blockSpacing * theme.blockMetrics.nestedBlockSpacingFactor;
-  final Widget gap = chrome.figureCaptionTopSpacing == 8.0
-      ? const SizedBox(height: 8.0)
-      : SizedBox(height: chrome.figureCaptionTopSpacing);
-  Widget column(List<MarkdownBlockNode> run) => _buildBlockColumn(
-    context,
-    run,
-    figureContext,
-    crossAxisAlignment: CrossAxisAlignment.center,
-  );
-
-  return _buildFigureCard(chrome, theme, <Widget>[
-    if (before.isNotEmpty) column(before),
-    // The caption gap sits between a drawing caption and a drawing body run
-    // beside it; a lineless caption between two drawing body runs keeps one
-    // nested body gap between them while still mounting its anchors.
-    if (captionDraws && beforeDraws)
-      gap
-    else if (!captionDraws && beforeDraws && afterDraws && bodyGapHeight > 0.0)
-      SizedBox(height: bodyGapHeight),
-    buildFastOrRichInlineText(
-      context,
+    card = _buildFigureCard(
+      chrome,
+      theme,
+      <Widget>[
+        _buildBlockColumn(
+          context,
+          children,
+          figureContext,
+          crossAxisAlignment: CrossAxisAlignment.center,
+        ),
+      ],
       mayReceiveFloats: figureContext.mayReceiveFloats,
-      nodes: captionNodes,
-      baseStyle: theme
-          .bodyTextStyle(color: theme.muted)
-          .copyWith(
-            fontSize: theme.fontSize * chrome.figureCaptionFontScale,
-            fontStyle: FontStyle.italic,
-          ),
-      theme: theme,
-      delegates: renderContext.delegates,
-      urlPolicy: renderContext.urlPolicy,
-      controller: renderContext.controller,
-      textAlign: TextAlign.center,
-      remoteImagesApproved: renderContext.remoteImagesApproved,
-      onRequestLoadRemoteImages: renderContext.onRequestLoadRemoteImages,
-      environment: renderContext.environment,
-      positionSpan: renderContext.inlinePositionSpan,
-      resolveHtml: renderContext.resolveHtml,
-      lowercaseAuthorIds: renderContext.lowercaseAuthorIds,
-      softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
-      insideBlockLinkTarget: renderContext.enclosingBlockLink != null,
-      selectionToken: _selectionTokenOf(node, renderContext),
-    ),
-    if (captionDraws && afterDraws) gap,
-    if (after.isNotEmpty) column(after),
-  ], mayReceiveFloats: figureContext.mayReceiveFloats);
+      yieldSpec: yieldSpec,
+    );
+  } else {
+    // The parts draw in source order: the children before the caption, the
+    // caption, the children after it. The walk visits the stored children; the
+    // view builds the (possibly shifted) children at the same indices.
+    int split = children.length;
+    int visited = 0;
+    forEachFigurePart(
+      node,
+      onChild: (MarkdownBlockNode _) => visited++,
+      onCaption: () => split = visited,
+    );
+    final List<MarkdownBlockNode> before = split == children.length
+        ? children
+        : children.sublist(0, split);
+    final List<MarkdownBlockNode> after = split == children.length
+        ? const <MarkdownBlockNode>[]
+        : children.sublist(split);
+    final MarkdownOptions? fallbackOptions = effectiveContext.documentOptions;
+    final bool beforeDraws =
+        before.isNotEmpty &&
+        VisibleBlocks(
+          before,
+          showFrontmatter: false,
+          fallbackOptions: fallbackOptions,
+        ).anyVisible();
+    final bool afterDraws =
+        after.isNotEmpty &&
+        VisibleBlocks(
+          after,
+          showFrontmatter: false,
+          fallbackOptions: fallbackOptions,
+        ).anyVisible();
+    final bool captionDraws = inlinesDrawLine(
+      captionNodes,
+      resolveHtml: effectiveContext.resolveHtml,
+      softBreakAsHardBreak: effectiveContext.softBreakAsHardBreak,
+    );
+    final double bodyGapHeight =
+        theme.blockSpacing * theme.blockMetrics.nestedBlockSpacingFactor;
+    final Widget gap = chrome.figureCaptionTopSpacing == 8.0
+        ? const SizedBox(height: 8.0)
+        : SizedBox(height: chrome.figureCaptionTopSpacing);
+    Widget column(List<MarkdownBlockNode> run) => _buildBlockColumn(
+      context,
+      run,
+      figureContext,
+      crossAxisAlignment: CrossAxisAlignment.center,
+    );
+
+    card = _buildFigureCard(
+      chrome,
+      theme,
+      <Widget>[
+        if (before.isNotEmpty) column(before),
+        // The caption gap sits between a drawing caption and a drawing body run
+        // beside it; a lineless caption between two drawing body runs keeps one
+        // nested body gap between them while still mounting its anchors.
+        if (captionDraws && beforeDraws)
+          gap
+        else if (!captionDraws &&
+            beforeDraws &&
+            afterDraws &&
+            bodyGapHeight > 0.0)
+          SizedBox(height: bodyGapHeight),
+        buildFastOrRichInlineText(
+          context,
+          mayReceiveFloats: figureContext.mayReceiveFloats,
+          nodes: captionNodes,
+          baseStyle: theme
+              .bodyTextStyle(color: theme.muted)
+              .copyWith(
+                fontSize: theme.fontSize * chrome.figureCaptionFontScale,
+                fontStyle: FontStyle.italic,
+              ),
+          theme: theme,
+          delegates: effectiveContext.delegates,
+          urlPolicy: effectiveContext.urlPolicy,
+          controller: effectiveContext.controller,
+          textAlign: TextAlign.center,
+          remoteImagesApproved: effectiveContext.remoteImagesApproved,
+          onRequestLoadRemoteImages: effectiveContext.onRequestLoadRemoteImages,
+          environment: effectiveContext.environment,
+          positionSpan: effectiveContext.inlinePositionSpan,
+          resolveHtml: effectiveContext.resolveHtml,
+          lowercaseAuthorIds: effectiveContext.lowercaseAuthorIds,
+          softBreakAsHardBreak: effectiveContext.softBreakAsHardBreak,
+          insideBlockLinkTarget: effectiveContext.enclosingBlockLink != null,
+          selectionToken: _selectionTokenOf(node, effectiveContext),
+        ),
+        if (captionDraws && afterDraws) gap,
+        if (after.isNotEmpty) column(after),
+      ],
+      mayReceiveFloats: figureContext.mayReceiveFloats,
+      yieldSpec: yieldSpec,
+    );
+  }
+  if (ownInsets == null) {
+    return card;
+  }
+  return _maybeWrapNestedContainerOverflow(
+    context,
+    node,
+    effectiveContext,
+    ownInset: ownInsets.fixed,
+    child: card,
+  );
 }
 
 /// The bordered card a figure draws its [parts] in, top to bottom.
@@ -7999,6 +8337,7 @@ Widget _buildFigureCard(
   MarkdownThemeData theme,
   List<Widget> parts, {
   required bool mayReceiveFloats,
+  MarkdownFlowYieldSpec? yieldSpec,
 }) {
   return MarkdownFlowPadding(
     expandWidth: true,
@@ -8007,6 +8346,7 @@ Widget _buildFigureCard(
       borderRadius: BorderRadius.circular(chrome.cardBorderRadius),
       border: themeBorderAll(theme.border, chrome.cardBorderWidth),
     ),
+    yieldSpec: yieldSpec,
     child: FirstChildBaselineColumn(
       crossAxisAlignment: CrossAxisAlignment.center,
       mainAxisSize: MainAxisSize.min,
@@ -8122,12 +8462,12 @@ Widget _buildDefinitionList(
       context,
       node,
       effectiveContext,
-      ownInset: containerOwnHorizontalInset(
+      ownInset: containerHorizontalInsets(
         node,
         theme,
         theme.fontSize,
         TextScaler.noScaling,
-      ),
+      ).fixed,
       child: customDefList,
     );
   }
@@ -8160,12 +8500,12 @@ Widget _buildDefinitionList(
     context,
     node,
     effectiveContext,
-    ownInset: containerOwnHorizontalInset(
+    ownInset: containerHorizontalInsets(
       node,
       theme,
       theme.fontSize,
       TextScaler.noScaling,
-    ),
+    ).fixed,
     child: listWidget,
   );
 }
@@ -8337,7 +8677,12 @@ Widget _buildFootnoteDefinition(
   MarkdownThemeData? noteThemeOverride,
   MarkdownBlockRenderContext? noteContextOverride,
 }) {
-  final MarkdownThemeData theme = renderContext.theme;
+  final MarkdownBlockRenderContext effectiveContext = _ensureNestedInsetContext(
+    context,
+    node,
+    renderContext,
+  );
+  final MarkdownThemeData theme = effectiveContext.theme;
   final MarkdownBlockMetrics bm = theme.blockMetrics;
   final MarkdownThemeData noteTheme =
       noteThemeOverride ??
@@ -8346,17 +8691,27 @@ Widget _buildFootnoteDefinition(
         foreground: theme.effectiveFootnoteForeground,
         fontSize: theme.fontSize * bm.footnoteFontScale,
       );
-  final MarkdownBlockRenderContext noteContext =
-      noteContextOverride ?? _footnoteNoteContext(renderContext, noteTheme);
+  MarkdownBlockRenderContext noteContext =
+      noteContextOverride ?? _footnoteNoteContext(effectiveContext, noteTheme);
+  if (noteContextOverride != null &&
+      !identical(effectiveContext, renderContext)) {
+    if (effectiveContext.nestedInsetMemo != null) {
+      noteContext = noteContext.withNestedInsetMemo(
+        effectiveContext.nestedInsetMemo!,
+      );
+    } else if (effectiveContext.nestedInsetCheckedShallow) {
+      noteContext = noteContext.withShallowNestedSubtree();
+    }
+  }
 
   void navigateBack(int occurrence) {
     final String suffix = occurrence > 1 ? '-$occurrence' : '';
     final String refSlug = 'fnref-${node.label}$suffix';
-    final MarkdownController? ctrl = renderContext.controller;
+    final MarkdownController? ctrl = effectiveContext.controller;
     if (ctrl != null) {
       unawaited(ctrl.scrollToAnchor(refSlug, revealCollapsed: true));
     } else {
-      renderContext.delegates.onTapLink?.call('#$refSlug', null);
+      effectiveContext.delegates.onTapLink?.call('#$refSlug', null);
     }
   }
 
@@ -8481,9 +8836,9 @@ Widget _buildFootnoteDefinition(
       bodyContent = backLinkLine();
   }
 
-  return MarkdownAnchorTarget(
+  final Widget anchor = MarkdownAnchorTarget(
     slugs: <String>['fn-${node.label}'],
-    controller: renderContext.controller,
+    controller: effectiveContext.controller,
     // The number is the definition's marker, as an ordered list item's is.
     child: MarkdownItemRow(
       mayReceiveFloats: noteContext.mayReceiveFloats,
@@ -8491,7 +8846,7 @@ Widget _buildFootnoteDefinition(
       children: <Widget>[
         SizedBox(
           width: bm.footnoteGutterWidth,
-          child: _footnoteOrdinal(context, node, renderContext, noteTheme),
+          child: _footnoteOrdinal(context, node, effectiveContext, noteTheme),
         ),
         bm.footnoteGutterGap == 8.0
             ? const SizedBox(width: 8.0)
@@ -8499,6 +8854,21 @@ Widget _buildFootnoteDefinition(
         Expanded(child: bodyContent),
       ],
     ),
+  );
+  if (effectiveContext.nestedInsetMemo == null) {
+    return anchor;
+  }
+  return _maybeWrapNestedContainerOverflow(
+    context,
+    node,
+    effectiveContext,
+    ownInset: containerHorizontalInsets(
+      node,
+      theme,
+      theme.fontSize,
+      TextScaler.noScaling,
+    ).fixed,
+    child: anchor,
   );
 }
 

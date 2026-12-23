@@ -15,7 +15,7 @@ import 'package:markdown_engine_flutter/src/block_renderer.dart'
     show
         MarkdownBlockRenderContext,
         buildMarkdownBlockWidget,
-        containerOwnHorizontalInset;
+        containerHorizontalInsets;
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show MarkdownFlowText, MarkdownParagraphLeaf, resolveNestedInset;
 import 'package:markdown_engine_flutter/src/float_flow.dart'
@@ -634,9 +634,9 @@ void main() {
       }
     });
 
-    // Mutation: leave the end padding out of the quote's own inset in
-    // containerOwnHorizontalInset -> the own inset falls short of the drawn
-    // one by the quote's end padding.
+    // Mutation: leave the end padding out of the quote's yieldable inset in
+    // containerHorizontalInsets -> fixed + yieldable falls short of the drawn
+    // inset by the quote's end padding.
     testWidgets("each container's own horizontal inset is the inset its box "
         'draws', (WidgetTester tester) async {
       const MarkdownEngine engine = MarkdownEngine();
@@ -678,14 +678,16 @@ void main() {
             continue;
           }
           covered.add(node.runtimeType);
+          final ({double fixed, double yieldable}) insets =
+              containerHorizontalInsets(
+                node,
+                theme,
+                theme.fontSize,
+                TextScaler.noScaling,
+              );
           expect(
             await _horizontalInset(tester, node, theme),
-            containerOwnHorizontalInset(
-              node,
-              theme,
-              theme.fontSize,
-              TextScaler.noScaling,
-            ),
+            insets.fixed + insets.yieldable,
             reason:
                 '${node.runtimeType} at border '
                 '${theme.chromeMetrics.cardBorderWidth}',
@@ -694,6 +696,99 @@ void main() {
       }
       expect(covered, hasLength(5));
     });
+
+    // Mutation: ignore alertYields or treat <details>/<figure> end borders as
+    // yieldable in containerHorizontalInsets -> fixed or yieldable disagrees
+    // with the expected split.
+    test(
+      'containerHorizontalInsets splits fixed and yieldable horizontal insets '
+      'for each container kind',
+      () {
+        const MarkdownThemeData theme = MarkdownThemeData.light();
+        const BlockQuoteNode quote = BlockQuoteNode(
+          blockId: 'q',
+          children: <MarkdownBlockNode>[],
+        );
+        const AlertNode alert = AlertNode(
+          blockId: 'a',
+          kind: AlertKind.note,
+          title: 'Note',
+          children: <MarkdownBlockNode>[],
+        );
+        const DetailsBlockNode details = DetailsBlockNode(
+          blockId: 'd',
+          summary: 'S',
+          initiallyOpen: true,
+          children: <MarkdownBlockNode>[],
+        );
+        const FigureBlockNode figure = FigureBlockNode(
+          blockId: 'f',
+          children: <MarkdownBlockNode>[],
+        );
+        const DefinitionListNode defList = DefinitionListNode(
+          blockId: 'dl',
+          groups: <DefinitionGroup>[],
+        );
+        const FootnoteDefinitionNode footnote = FootnoteDefinitionNode(
+          blockId: 'fn',
+          label: '1',
+          index: 1,
+          referenceCount: 1,
+          children: <MarkdownBlockNode>[],
+        );
+        const ListNode list = ListNode(
+          blockId: 'l',
+          ordered: false,
+          items: <ListItemNode>[
+            ListItemNode(blockId: 'li', children: <MarkdownBlockNode>[]),
+          ],
+        );
+
+        expect(
+          containerHorizontalInsets(quote, theme, 16.0, TextScaler.noScaling),
+          (fixed: 18.0, yieldable: 12.0),
+        );
+        expect(
+          containerHorizontalInsets(alert, theme, 16.0, TextScaler.noScaling),
+          (fixed: 18.0, yieldable: 14.0),
+        );
+        expect(
+          containerHorizontalInsets(
+            alert,
+            theme,
+            16.0,
+            TextScaler.noScaling,
+            alertYields: false,
+          ),
+          (fixed: 32.0, yieldable: 0.0),
+        );
+        expect(
+          containerHorizontalInsets(details, theme, 16.0, TextScaler.noScaling),
+          (fixed: 14.0, yieldable: 12.0),
+        );
+        expect(
+          containerHorizontalInsets(figure, theme, 16.0, TextScaler.noScaling),
+          (fixed: 14.0, yieldable: 12.0),
+        );
+        expect(
+          containerHorizontalInsets(defList, theme, 16.0, TextScaler.noScaling),
+          (fixed: 28.0, yieldable: 0.0),
+        );
+        expect(
+          containerHorizontalInsets(
+            footnote,
+            theme,
+            16.0,
+            TextScaler.noScaling,
+          ),
+          (fixed: 32.0, yieldable: 0.0),
+        );
+        expect(
+          containerHorizontalInsets(list, theme, 16.0, TextScaler.noScaling),
+          (fixed: 26.0, yieldable: 0.0),
+        );
+      },
+    );
 
     // Mutations: return false from hitTestSelf (a tap on the alert's start
     // padding reaches no box of the alert); return true from hitTestSelf (a

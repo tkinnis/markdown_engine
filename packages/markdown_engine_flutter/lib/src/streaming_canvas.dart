@@ -55,7 +55,7 @@ import 'block_renderer.dart'
     show
         VisibleBlocks,
         blockquoteVerticalPadding,
-        containerOwnHorizontalInset,
+        containerHorizontalInsets,
         resolveCanvasNestedContainerOverflow;
 import 'code_tab_stops.dart'
     show
@@ -5071,12 +5071,14 @@ final class _ResolvedCanvasStyles {
             ? quoteBodyStyle
             : env.resolveTextStyle(quoteThemeResolved.bodyTextStyle());
         final bool isRtl = env.textDirection == TextDirection.rtl;
-        final double ownInset = containerOwnHorizontalInset(
-          node,
-          activeTheme,
-          activeTheme.fontSize,
-          env.textScaler,
-        );
+        final ({double fixed, double yieldable}) ownInsets =
+            containerHorizontalInsets(
+              node,
+              activeTheme,
+              activeTheme.fontSize,
+              env.textScaler,
+            );
+        final double ownInset = ownInsets.fixed + ownInsets.yieldable;
         final ({bool overflows, double layoutWidth, Map<Object, double>? memo})
         overflowPlan = resolveCanvasNestedContainerOverflow(
           node: node,

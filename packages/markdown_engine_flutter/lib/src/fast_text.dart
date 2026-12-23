@@ -104,6 +104,8 @@ import 'row_repaint.dart'
     show
         DirectAlphabeticBaselineBox,
         MarkdownLastBaselineBox,
+        markdownDryLastBaselineOf,
+        markdownLastBaselineOf,
         paintInsideHorizontalScroll;
 import 'shifted_runs.dart'
     show
@@ -11714,6 +11716,70 @@ final class _ThresholdOverflowPolicy extends _OverflowWidthPolicy {
       Object.hash(_ThresholdOverflowPolicy, triggerWidth, expandedChildWidth);
 }
 
+/// The policy of a list drawn as an inline block ([inlineListOverflowBox]),
+/// whose own width is shrink-to-fit.
+///
+/// The child takes the width offered while its max-content width fits it, or
+/// while the width offered covers [requiredWidth], and scrolls otherwise, laid
+/// out at the narrower of its max-content width and [requiredWidth].
+final class _InlineListOverflowPolicy extends _OverflowWidthPolicy {
+  const _InlineListOverflowPolicy({required this.requiredWidth});
+
+  /// The width at which the list's deepest item keeps the least width nested
+  /// content is given.
+  final double requiredWidth;
+
+  @override
+  _ResolvedOverflowWidth resolve(
+    RenderBox child,
+    BoxConstraints parent, {
+    required double horizontalPadding,
+    bool computeOverflows = true,
+  }) {
+    final double availableWidth = math.max(
+      0.0,
+      parent.maxWidth - horizontalPadding,
+    );
+    double layoutWidth = availableWidth;
+    if (!availableWidth.isFinite ||
+        horizontalOverflowExtent(requiredWidth, availableWidth) > 0.0) {
+      final double needed = math.min(
+        requiredWidth,
+        child.getMaxIntrinsicWidth(double.infinity),
+      );
+      if (!availableWidth.isFinite ||
+          horizontalOverflowExtent(needed, availableWidth) > 0.0) {
+        layoutWidth = needed;
+      }
+    }
+    return (
+      layoutWidth: layoutWidth,
+      minChildWidth: layoutWidth,
+      overflows: layoutWidth > availableWidth,
+    );
+  }
+
+  @override
+  double intrinsicWidth(
+    RenderBox? child,
+    double innerHeight, {
+    required double horizontalPadding,
+  }) {
+    if (child == null) {
+      return horizontalPadding;
+    }
+    return child.getMaxIntrinsicWidth(innerHeight) + horizontalPadding;
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is _InlineListOverflowPolicy &&
+      other.requiredWidth == requiredWidth;
+
+  @override
+  int get hashCode => Object.hash(_InlineListOverflowPolicy, requiredWidth);
+}
+
 /// Single-child box that scrolls content wider than its column sideways,
 /// without mounting an inner `Scrollable` or `Viewport`.
 ///
@@ -11823,6 +11889,14 @@ final class MarkdownHorizontalOverflowBox
         policy: policy,
       );
     }
+    if (policy is _InlineListOverflowPolicy) {
+      return _RenderInlineListOverflowBox(
+        textDirection: direction,
+        theme: theme,
+        showScrollbar: showScrollbar,
+        policy: policy,
+      );
+    }
     return RenderHorizontalOverflowBox._withPolicy(
       padding: padding,
       textDirection: direction,
@@ -11920,6 +11994,26 @@ MarkdownHorizontalOverflowBox shrinkToFitOverflowBox({
     showScrollbar: showScrollbar,
     focusBorderRadius: focusBorderRadius,
     policy: const _ShrinkToFitOverflowPolicy(),
+    child: child,
+  );
+}
+
+/// Builds the [MarkdownHorizontalOverflowBox] of a deep list drawn as an
+/// inline block: the box is as wide as the list's max-content width, up to the
+/// width its line offers, and scrolls the list sideways only when that width
+/// is less than both the list's max-content width and [requiredWidth].
+MarkdownHorizontalOverflowBox inlineListOverflowBox({
+  TextDirection? textDirection,
+  required MarkdownThemeData theme,
+  required bool showScrollbar,
+  required double requiredWidth,
+  required Widget child,
+}) {
+  return MarkdownHorizontalOverflowBox._withPolicy(
+    textDirection: textDirection,
+    theme: theme,
+    showScrollbar: showScrollbar,
+    policy: _InlineListOverflowPolicy(requiredWidth: requiredWidth),
     child: child,
   );
 }
@@ -12447,6 +12541,12 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
           (this is _RenderNestedContainerOverflowBox),
       'A horizontal overflow box keeps the kind of its policy: only a nested '
       'container\'s box carries floats.',
+    );
+    assert(
+      (value is _InlineListOverflowPolicy) ==
+          (this is _RenderInlineListOverflowBox),
+      'A horizontal overflow box keeps the kind of its policy: only an inline '
+      'list\'s box reports the baseline of its last line.',
     );
     _policy = value;
     markNeedsLayout();
@@ -13199,6 +13299,40 @@ typedef _NestedFlowLayout = ({
   bool scrolls,
   bool containsFloats,
 });
+
+/// The render box of an inline list's [MarkdownHorizontalOverflowBox]
+/// ([inlineListOverflowBox]), which reports the baseline of the list's last
+/// line, the one its inline block is placed on the run by.
+final class _RenderInlineListOverflowBox extends RenderHorizontalOverflowBox
+    implements MarkdownLastBaselineBox {
+  _RenderInlineListOverflowBox({
+    required super.textDirection,
+    required super.theme,
+    required super.showScrollbar,
+    required _InlineListOverflowPolicy policy,
+  }) : super._withPolicy(policy: policy);
+
+  @override
+  double? get lastAlphabeticBaseline {
+    final RenderBox? child = this.child;
+    final double? last = child == null ? null : markdownLastBaselineOf(child);
+    return last == null
+        ? null
+        : (child!.parentData! as BoxParentData).offset.dy + last;
+  }
+
+  @override
+  double? computeDryLastAlphabeticBaseline(BoxConstraints constraints) {
+    final RenderBox? child = this.child;
+    final double? last = child == null
+        ? null
+        : markdownDryLastBaselineOf(
+            child,
+            _childConstraints(child, constraints),
+          );
+    return last == null ? null : _padTop + last;
+  }
+}
 
 /// The render box of a nested container's [MarkdownHorizontalOverflowBox]
 /// ([nestedContainerOverflowBox]), which carries floats as the container it

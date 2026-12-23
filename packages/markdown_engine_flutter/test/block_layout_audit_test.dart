@@ -23,16 +23,33 @@ import 'package:markdown_engine/src/html_block_parser.dart'
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/block_renderer.dart'
-    show VisibleBlocks, debugNestedInsetPrePassCount, isVisuallyEmptyBlock;
+    show
+        VisibleBlocks,
+        containerHorizontalInsets,
+        debugNestedInsetPrePassCount,
+        isVisuallyEmptyBlock;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show
         MarkdownHorizontalOverflowBox,
+        MarkdownParagraphLeaf,
         MarkdownRenderEnvironment,
+        MarkdownTextLeaf,
         RenderHorizontalOverflowBox,
+        RenderMarkdownParagraph,
         isLocalPointInHorizontalBand,
         nestedContainerOverflowBox,
         revealSelectionEndpointInHorizontalOverflow;
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/flow_padding.dart'
+    show
+        MarkdownFlowPadding,
+        MarkdownFlowRule,
+        RenderMarkdownFlowPadding,
+        RenderMarkdownFlowRule;
+// ignore: implementation_imports
+import 'package:markdown_engine_flutter/src/inline_renderer.dart'
+    show MarkdownInteractiveAction;
 // ignore: implementation_imports
 import 'package:markdown_engine_flutter/src/list_bullet.dart'
     show
@@ -58,6 +75,8 @@ import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
         MarkdownStreamingCanvasLeaf,
         MarkdownStreamingCanvasPayload,
         RenderMarkdownStreamingCanvas;
+
+import 'support/png_data_url.dart';
 
 String _resolveRepoRoot() {
   if (File('corpus/github/manifest.json').existsSync()) {
@@ -306,7 +325,7 @@ void main() {
         expect(find.byType(MarkdownHorizontalOverflowBox), findsNothing);
         expect(debugNestedInsetPrePassCount, 0);
 
-        // Single 64-level quote at 420 px: level 8 (index 7) is the sole
+        // Single 64-level quote at 420 px: level 13 (index 12) is the sole
         // overflowing box, pre-pass runs exactly once.
         debugNestedInsetPrePassCount = 0;
         await tester.pumpWidget(
@@ -332,10 +351,10 @@ void main() {
           for (int i = 0; i < boxes420.length; i++)
             if (boxes420[i].debugIsOverflowing) i,
         ];
-        expect(overflowingAt420, <int>[7]);
+        expect(overflowingAt420, <int>[12]);
 
         // Resize to 900 px: single layout pass moves the sole overflowing box
-        // to level 24 (index 23).
+        // to level 40 (index 39).
         await tester.pumpWidget(
           _wrapViewport(
             size: const Size(900.0, 600.0),
@@ -357,7 +376,7 @@ void main() {
           for (int i = 0; i < boxes900.length; i++)
             if (boxes900[i].debugIsOverflowing) i,
         ];
-        expect(overflowingAt900, <int>[23]);
+        expect(overflowingAt900, <int>[39]);
 
         // Full corpus fixtures render cleanly at 420 px and 900 px across
         // MarkdownView (virtualizeContainerItems true & false) and
@@ -749,12 +768,12 @@ void main() {
         //     overflow / crushed leaf.
         const double minContentW = 192.0;
 
-        // 1. FigureBlockNode inside deep quotes (Finding 7): 26 px own inset.
+        // 1. FigureBlockNode inside deep quotes: 14 px fixed inset.
         final MarkdownDocument figDoc = MarkdownDocument(
           source: '',
           blocks: <MarkdownBlockNode>[
             _wrapQuotes(
-              10,
+              15,
               FigureBlockNode(
                 blockId: 'fig-1',
                 children: <MarkdownBlockNode>[
@@ -795,7 +814,7 @@ void main() {
         expect(figOverflows, hasLength(1));
         expect(
           figOverflows.single.child!.size.width,
-          closeTo(6 * 30.0 + 26.0 + minContentW, 0.5),
+          closeTo(6 * 18.0 + 14.0 + minContentW, 0.5),
         );
         expect(
           tester
@@ -805,12 +824,12 @@ void main() {
           greaterThanOrEqualTo(minContentW - 0.5),
         );
 
-        // 2. DetailsBlockNode inside deep quotes: 26 px own inset.
+        // 2. DetailsBlockNode inside deep quotes: 14 px fixed inset.
         final MarkdownDocument detailsDoc = MarkdownDocument(
           source: '',
           blocks: <MarkdownBlockNode>[
             _wrapQuotes(
-              10,
+              15,
               DetailsBlockNode(
                 blockId: 'det-1',
                 summary: 'Deep details',
@@ -853,7 +872,7 @@ void main() {
         expect(detailsOverflows, hasLength(1));
         expect(
           detailsOverflows.single.child!.size.width,
-          closeTo(6 * 30.0 + 26.0 + minContentW, 0.5),
+          closeTo(6 * 18.0 + 14.0 + minContentW, 0.5),
         );
         expect(
           tester
@@ -868,7 +887,7 @@ void main() {
           blockId: 'al-leaf',
           children: <MarkdownInlineNode>[TextNode('Deep alert leaf')],
         );
-        for (int i = 11; i >= 0; i--) {
+        for (int i = 13; i >= 0; i--) {
           alertChain = AlertNode(
             blockId: 'al-$i',
             kind: AlertKind.note,
@@ -978,7 +997,7 @@ void main() {
           source: '',
           blocks: <MarkdownBlockNode>[
             _wrapQuotes(
-              10,
+              15,
               FootnoteSectionNode(
                 blockId: 'fn-sec',
                 definitions: <FootnoteDefinitionNode>[
@@ -1027,7 +1046,7 @@ void main() {
         expect(fnOverflows, hasLength(1));
         expect(
           fnOverflows.single.child!.size.width,
-          closeTo(6 * 30.0 + expectedFnInset + minContentW, 0.5),
+          closeTo(6 * 18.0 + expectedFnInset + minContentW, 0.5),
         );
         expect(
           tester.renderObject<RenderBox>(find.text('Deep fn leaf')).size.width,
@@ -1044,8 +1063,8 @@ void main() {
         // or isLocalPointInHorizontalBand -> outerBox stays at 0.0 on reveal
         // and band check returns true when outerBox clips the inner start edge.
         final String wideCode = 'final String wide = "${'a' * 100}";';
-        final MarkdownBlockNode level7Content = BlockQuoteNode(
-          blockId: 'q7',
+        final MarkdownBlockNode level12Content = BlockQuoteNode(
+          blockId: 'q12',
           children: <MarkdownBlockNode>[
             _wrapQuotes(
               3,
@@ -1057,7 +1076,7 @@ void main() {
               'branch-a',
             ),
             _wrapQuotes(
-              10,
+              12,
               const ParagraphNode(
                 blockId: 'deep-leaf',
                 children: <MarkdownInlineNode>[TextNode('Deep sibling leaf')],
@@ -1068,7 +1087,7 @@ void main() {
         );
         final MarkdownDocument doc = MarkdownDocument(
           source: '',
-          blocks: <MarkdownBlockNode>[_wrapQuotes(7, level7Content, 'outer')],
+          blocks: <MarkdownBlockNode>[_wrapQuotes(12, level12Content, 'outer')],
         );
         await tester.pumpWidget(
           _wrapViewport(
@@ -1436,6 +1455,1269 @@ void main() {
           expect(rule.width, closeTo(390.0, 0.01));
           expect(rule.right, lessThan(416.0));
         }
+      },
+    );
+
+    testWidgets(
+      'deep quote overflow box extends flush to the column end in LTR and RTL at 420 and 900 px',
+      (WidgetTester tester) async {
+        // Mutation: omit yieldSpec on _buildBlockQuote's MarkdownFlowPadding ->
+        // outer levels keep 12 px end padding so LTR box right stops short of
+        // the column end (336.0 at 420 px) and RTL box left sits at 84.0.
+        tester.view.physicalSize = const Size(960.0, 600.0);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final String deepNestingMd = _readCorpusFile(
+          'corpus/security/deep_nesting.md',
+        );
+        const List<(double, double, double)> cases = <(double, double, double)>[
+          (420.0, 216.0, 204.0),
+          (900.0, 702.0, 198.0),
+        ];
+        for (final (double width, double startInset, double bandWidth)
+            in cases) {
+          for (final TextDirection dir in <TextDirection>[
+            TextDirection.ltr,
+            TextDirection.rtl,
+          ]) {
+            await tester.pumpWidget(
+              _wrapViewport(
+                size: Size(width, 600.0),
+                textDirection: dir,
+                child: MarkdownView(
+                  deepNestingMd,
+                  key: ValueKey<String>('t24a-$width-${dir.name}'),
+                  padding: EdgeInsets.zero,
+                  theme: lightTheme,
+                ),
+              ),
+            );
+            await tester.pump();
+            expect(tester.takeException(), isNull);
+
+            final RenderHorizontalOverflowBox quoteBox = tester
+                .renderObjectList<RenderHorizontalOverflowBox>(
+                  find.ancestor(
+                    of: find.textContaining('Deep blockquote leaf'),
+                    matching: find.byType(MarkdownHorizontalOverflowBox),
+                  ),
+                )
+                .singleWhere(
+                  (RenderHorizontalOverflowBox b) => b.debugIsOverflowing,
+                );
+            final Rect rect =
+                quoteBox.localToGlobal(Offset.zero) & quoteBox.size;
+            expect(rect.width, closeTo(bandWidth, 0.01));
+            if (dir == TextDirection.ltr) {
+              expect(rect.left, closeTo(startInset, 0.01));
+              expect(rect.right, closeTo(width, 0.01));
+            } else {
+              expect(rect.left, closeTo(0.0, 0.01));
+              expect(rect.right, closeTo(bandWidth, 0.01));
+            }
+          }
+        }
+      },
+    );
+
+    testWidgets(
+      'deep quote leaf sits flush with the column end at maxScrollOffset without trailing end padding in LTR and RTL',
+      (WidgetTester tester) async {
+        // Mutation: remove `effectiveContext.nestedInsetMemo == null &&` from
+        // the single-paragraph fast path in _buildBlockQuote -> level 64 keeps
+        // 12 px trailing end padding inside FastTextChrome and leaf right/left
+        // misses the column end by 12 px.
+        final String deepNestingMd = _readCorpusFile(
+          'corpus/security/deep_nesting.md',
+        );
+        for (final TextDirection dir in <TextDirection>[
+          TextDirection.ltr,
+          TextDirection.rtl,
+        ]) {
+          await tester.pumpWidget(
+            _wrapViewport(
+              size: const Size(420.0, 600.0),
+              textDirection: dir,
+              child: MarkdownView(
+                deepNestingMd,
+                key: ValueKey<String>('t24b-${dir.name}'),
+                padding: EdgeInsets.zero,
+                theme: lightTheme,
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(tester.takeException(), isNull);
+
+          final Finder leafFinder = find.textContaining('Deep blockquote leaf');
+          final RenderHorizontalOverflowBox quoteBox = tester
+              .renderObjectList<RenderHorizontalOverflowBox>(
+                find.ancestor(
+                  of: leafFinder,
+                  matching: find.byType(MarkdownHorizontalOverflowBox),
+                ),
+              )
+              .singleWhere(
+                (RenderHorizontalOverflowBox b) => b.debugIsOverflowing,
+              );
+          expect(quoteBox.debugMaxScrollOffset, closeTo(924.0, 0.01));
+
+          // Level 64 skipped the single-paragraph fast path and uses
+          // MarkdownFlowPadding.
+          expect(
+            tester
+                .renderObjectList<RenderMarkdownFlowPadding>(
+                  find.ancestor(
+                    of: leafFinder,
+                    matching: find.byType(MarkdownFlowPadding),
+                  ),
+                )
+                .length,
+            64,
+          );
+          expect(
+            tester
+                .widgetList<MarkdownParagraphLeaf>(
+                  find.descendant(
+                    of: leafFinder,
+                    matching: find.byType(MarkdownParagraphLeaf),
+                  ),
+                )
+                .every(
+                  (MarkdownParagraphLeaf l) => l.chrome.startBorderWidth == 0.0,
+                ),
+            isTrue,
+          );
+
+          quoteBox.scrollBy(quoteBox.debugMaxScrollOffset);
+          await tester.pump();
+
+          final RenderBox leafBox = tester.renderObject<RenderBox>(leafFinder);
+          final Rect leafRect =
+              leafBox.localToGlobal(Offset.zero) & leafBox.size;
+          expect(leafRect.width, closeTo(192.0, 0.01));
+          if (dir == TextDirection.ltr) {
+            expect(leafRect.left, closeTo(228.0, 0.01));
+            expect(leafRect.right, closeTo(420.0, 0.01));
+          } else {
+            expect(leafRect.left, closeTo(0.0, 0.01));
+            expect(leafRect.right, closeTo(192.0, 0.01));
+          }
+        }
+      },
+    );
+
+    testWidgets(
+      'outer deep quote bar ends flush with the overflowing box bottom when the horizontal scrollbar is shown',
+      (WidgetTester tester) async {
+        // Mutation: pass `bottom: bm.blockquotePaddingVertical` instead of
+        // `bottom: vertical.bottom` in _buildBlockQuote -> outerQuote bottom
+        // sits 120 px below overflowBox bottom.
+        final String quoteOnly64 = '${'> ' * 68}Deep quote leaf text.';
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 600.0),
+            child: MarkdownView(
+              quoteOnly64,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+              renderOptions: const MarkdownRenderOptions(
+                horizontalScrollbar: true,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        final RenderHorizontalOverflowBox overflowBox = tester
+            .renderObjectList<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            )
+            .singleWhere(
+              (RenderHorizontalOverflowBox b) => b.debugIsOverflowing,
+            );
+        final RenderMarkdownFlowPadding outerQuote = tester
+            .renderObjectList<RenderMarkdownFlowPadding>(
+              find.byType(MarkdownFlowPadding),
+            )
+            .first;
+        final double overflowBottom = overflowBox
+            .localToGlobal(Offset(0.0, overflowBox.size.height))
+            .dy;
+        final double outerBottom = outerQuote
+            .localToGlobal(Offset(0.0, outerQuote.size.height))
+            .dy;
+        expect(overflowBottom, closeTo(outerBottom, 0.01));
+      },
+    );
+
+    testWidgets(
+      'six-level quote at 900 px keeps full end padding at every level and mounts zero overflowing boxes',
+      (WidgetTester tester) async {
+        // Mutation: ignore `decision.keepsEnd` in RenderMarkdownFlowPadding ->
+        // all six levels drop 12 px end padding and leaf width widens to 792.0.
+        tester.view.physicalSize = const Size(960.0, 600.0);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(900.0, 600.0),
+            child: MarkdownView(
+              '${'> ' * 6}Six level quote',
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        expect(
+          tester
+              .renderObjectList<RenderHorizontalOverflowBox>(
+                find.byType(MarkdownHorizontalOverflowBox),
+              )
+              .where((RenderHorizontalOverflowBox b) => b.debugIsOverflowing),
+          isEmpty,
+        );
+        final List<RenderMarkdownFlowPadding> quoteBoxes = tester
+            .renderObjectList<RenderMarkdownFlowPadding>(
+              find.byType(MarkdownFlowPadding),
+            )
+            .toList();
+        expect(quoteBoxes, hasLength(6));
+        for (final RenderMarkdownFlowPadding box in quoteBoxes) {
+          expect(box.size.width - box.child!.size.width, closeTo(30.0, 0.01));
+        }
+        expect(
+          tester
+              .renderObject<RenderBox>(find.text('Six level quote'))
+              .size
+              .width,
+          closeTo(720.0, 0.01),
+        );
+      },
+    );
+
+    testWidgets(
+      'controller.find and revealMatch bring deep quote leaf into the yielded visible band in LTR and RTL',
+      (WidgetTester tester) async {
+        // Mutation: pass full 30 px inset as ownInset in _buildBlockQuote ->
+        // LTR visible band starts at 210.0 instead of 216.0 or reveal fails to
+        // scroll the overflowing box into the [216, 420] / [0, 204] band.
+        final String deepNestingMd = _readCorpusFile(
+          'corpus/security/deep_nesting.md',
+        );
+        for (final TextDirection dir in <TextDirection>[
+          TextDirection.ltr,
+          TextDirection.rtl,
+        ]) {
+          final MarkdownController controller = MarkdownController();
+          addTearDown(controller.dispose);
+
+          await tester.pumpWidget(
+            _wrapViewport(
+              size: const Size(420.0, 600.0),
+              textDirection: dir,
+              child: MarkdownView(
+                deepNestingMd,
+                key: ValueKey<String>('t24e-${dir.name}'),
+                controller: controller,
+                padding: EdgeInsets.zero,
+                theme: lightTheme,
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(tester.takeException(), isNull);
+
+          final List<MarkdownTextMatch> matches = controller.find(
+            'Deep blockquote leaf',
+          );
+          expect(matches, hasLength(1));
+          final Future<MarkdownRevealResult> revealFuture = controller
+              .revealMatch(matches.single);
+          await tester.pumpAndSettle();
+          expect(await revealFuture, MarkdownRevealResult.matchShown);
+
+          final Finder leafFinder = find.textContaining('Deep blockquote leaf');
+          final RenderHorizontalOverflowBox quoteBox = tester
+              .renderObjectList<RenderHorizontalOverflowBox>(
+                find.ancestor(
+                  of: leafFinder,
+                  matching: find.byType(MarkdownHorizontalOverflowBox),
+                ),
+              )
+              .singleWhere(
+                (RenderHorizontalOverflowBox b) => b.debugIsOverflowing,
+              );
+          expect(quoteBox.debugScrollOffset, greaterThan(0.0));
+
+          // The leaf holds the markers past the nesting cap before its
+          // words, and the reveal shows the match, not the whole leaf.
+          final RenderMarkdownParagraph leaf = tester
+              .renderObject<RenderMarkdownParagraph>(
+                find.byWidgetPredicate(
+                  (Widget w) =>
+                      w is MarkdownParagraphLeaf &&
+                      w.plainText.endsWith('Deep blockquote leaf'),
+                ),
+              );
+          final int matchEnd = leaf.leafText.length;
+          final Rect matchRect = MatrixUtils.transformRect(
+            leaf.getTransformTo(null),
+            leaf.textRangeRect(
+              matchEnd - 'Deep blockquote leaf'.length,
+              matchEnd,
+            )!,
+          );
+          final Rect visibleBand = dir == TextDirection.ltr
+              ? const Rect.fromLTWH(216.0, 0.0, 204.0, 600.0)
+              : const Rect.fromLTWH(0.0, 0.0, 204.0, 600.0);
+          expect(matchRect.overlaps(visibleBand), isTrue);
+          expect(matchRect.left, greaterThanOrEqualTo(visibleBand.left - 0.5));
+          expect(matchRect.right, lessThanOrEqualTo(visibleBand.right + 0.5));
+        }
+      },
+    );
+
+    testWidgets(
+      'alert, details, and figure inside 14 outer quotes drop end padding while keeping every border',
+      (WidgetTester tester) async {
+        // Mutation: omit yieldSpec on the details summary padding (summary text
+        // right edge sits 13.0 px inside card right instead of 1.0 px), or drop
+        // figure's end border alongside its end padding (figRight - childRight
+        // becomes 0.0 instead of 1.0).
+        final String q14 = '> ' * 14;
+        final String q15 = '> ' * 15;
+
+        // (a) AlertNode inside 14 outer quotes.
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 600.0),
+            child: MarkdownView(
+              '$q15[!NOTE]\n${q15}Alert body',
+              options: const MarkdownOptions(),
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        final RenderMarkdownFlowPadding alertPadding = tester
+            .renderObjectList<RenderMarkdownFlowPadding>(
+              find.ancestor(
+                of: find.text('Alert body'),
+                matching: find.byType(MarkdownFlowPadding),
+              ),
+            )
+            .first;
+        final Rect alertRect =
+            alertPadding.localToGlobal(Offset.zero) & alertPadding.size;
+        final Rect alertChildRect =
+            alertPadding.child!.localToGlobal(Offset.zero) &
+            alertPadding.child!.size;
+        expect(alertRect.width, closeTo(210.0, 0.01));
+        expect(alertChildRect.left - alertRect.left, closeTo(18.0, 0.01));
+        expect(alertRect.right - alertChildRect.right, closeTo(0.0, 0.01));
+        expect(alertChildRect.width, closeTo(192.0, 0.01));
+
+        // (b) DetailsBlockNode inside 14 outer quotes.
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 600.0),
+            child: MarkdownView(
+              '$q14<details open>\n'
+              '$q14<summary>Sum</summary>\n'
+              '$q14\n'
+              '${q14}Body\n'
+              '$q14\n'
+              '$q14</details>',
+              options: const MarkdownOptions(
+                resolveHtml: true,
+                htmlTagSet: MarkdownHtmlTagSet.engine,
+              ),
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        final List<RenderMarkdownFlowPadding> bodyAncestors = tester
+            .renderObjectList<RenderMarkdownFlowPadding>(
+              find.ancestor(
+                of: find.text('Body'),
+                matching: find.byType(MarkdownFlowPadding),
+              ),
+            )
+            .toList();
+        final RenderMarkdownFlowPadding detailsBodyPadding = bodyAncestors[0];
+        final RenderMarkdownFlowPadding detailsCardPadding = bodyAncestors[1];
+        final Rect detailsCardRect =
+            detailsCardPadding.localToGlobal(Offset.zero) &
+            detailsCardPadding.size;
+        final Rect summaryTextRect = tester.getRect(find.text('Sum'));
+        final Rect bodyTextRect = tester.getRect(find.text('Body'));
+        expect(detailsCardRect.width, closeTo(206.0, 0.01));
+        expect(
+          detailsCardRect.right - summaryTextRect.right,
+          closeTo(1.0, 0.01),
+        );
+        expect(detailsCardRect.right - bodyTextRect.right, closeTo(1.0, 0.01));
+        expect(summaryTextRect.right, closeTo(bodyTextRect.right, 0.01));
+        expect(detailsBodyPadding.child!.size.width, closeTo(192.0, 0.01));
+
+        // (c) FigureBlockNode inside 14 outer quotes.
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 600.0),
+            child: MarkdownView(
+              '$q14<figure>\n'
+              '$q14\n'
+              '${q14}FigBody\n'
+              '$q14\n'
+              '$q14<figcaption>Cap</figcaption>\n'
+              '$q14</figure>',
+              options: const MarkdownOptions(
+                resolveHtml: true,
+                htmlTagSet: MarkdownHtmlTagSet.engine,
+              ),
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        final RenderMarkdownFlowPadding figPadding = tester
+            .renderObjectList<RenderMarkdownFlowPadding>(
+              find.ancestor(
+                of: find.text('FigBody'),
+                matching: find.byType(MarkdownFlowPadding),
+              ),
+            )
+            .first;
+        final Rect figRect =
+            figPadding.localToGlobal(Offset.zero) & figPadding.size;
+        final Rect figChildRect =
+            figPadding.child!.localToGlobal(Offset.zero) &
+            figPadding.child!.size;
+        expect(figRect.width, closeTo(206.0, 0.01));
+        expect(figChildRect.left - figRect.left, closeTo(13.0, 0.01));
+        expect(figRect.right - figChildRect.right, closeTo(1.0, 0.01));
+        expect(figChildRect.width, closeTo(figRect.width - 14.0, 0.01));
+        expect(figChildRect.width, closeTo(192.0, 0.01));
+      },
+    );
+
+    testWidgets(
+      '30-level quote at 900 px partially yields on levels 14..29 with zero overflows in LTR and RTL',
+      (WidgetTester tester) async {
+        // Mutation: drop end padding unconditionally in memo mode -> levels
+        // 0..13 drop to 18.0 inset instead of 30.0 and leaf width becomes
+        // 360.0 instead of 192.0.
+        tester.view.physicalSize = const Size(960.0, 600.0);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final String quote30 = '${'> ' * 30}Thirty level leaf';
+        for (final TextDirection dir in <TextDirection>[
+          TextDirection.ltr,
+          TextDirection.rtl,
+        ]) {
+          await tester.pumpWidget(
+            _wrapViewport(
+              size: const Size(900.0, 600.0),
+              textDirection: dir,
+              child: MarkdownView(
+                quote30,
+                key: ValueKey<String>('t24h-${dir.name}'),
+                padding: EdgeInsets.zero,
+                theme: lightTheme,
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(tester.takeException(), isNull);
+
+          expect(
+            tester
+                .renderObjectList<RenderHorizontalOverflowBox>(
+                  find.byType(MarkdownHorizontalOverflowBox),
+                )
+                .where((RenderHorizontalOverflowBox b) => b.debugIsOverflowing),
+            isEmpty,
+          );
+          final List<RenderMarkdownFlowPadding> quoteBoxes = tester
+              .renderObjectList<RenderMarkdownFlowPadding>(
+                find.byType(MarkdownFlowPadding),
+              )
+              .toList();
+          expect(quoteBoxes, hasLength(30));
+          for (int i = 0; i < 14; i++) {
+            expect(
+              quoteBoxes[i].size.width - quoteBoxes[i].child!.size.width,
+              closeTo(30.0, 0.01),
+              reason: 'level $i keeps end padding',
+            );
+          }
+          expect(quoteBoxes[13].child!.size.width, closeTo(480.0, 0.01));
+          for (int i = 14; i < 30; i++) {
+            expect(
+              quoteBoxes[i].size.width - quoteBoxes[i].child!.size.width,
+              closeTo(18.0, 0.01),
+              reason: 'level $i yields end padding',
+            );
+          }
+          final RenderBox leafBox = tester.renderObject<RenderBox>(
+            find.text('Thirty level leaf'),
+          );
+          final Rect leafRect =
+              leafBox.localToGlobal(Offset.zero) & leafBox.size;
+          expect(leafRect.width, closeTo(192.0, 0.01));
+          if (dir == TextDirection.ltr) {
+            expect(leafRect.left, closeTo(540.0, 0.01));
+            expect(leafRect.right, closeTo(732.0, 0.01));
+          } else {
+            expect(leafRect.left, closeTo(168.0, 0.01));
+            expect(leafRect.right, closeTo(360.0, 0.01));
+          }
+        }
+      },
+    );
+
+    testWidgets(
+      '32 nested details, 32 nested figures, and 10 nested footnote definitions count as levels and overflow at the exact threshold',
+      (WidgetTester tester) async {
+        // Mutation: keep `remaining` unchanged in `_hasDeepNesting` for
+        // DetailsBlockNode, FigureBlockNode, or FootnoteDefinitionNode -> zero
+        // overflowing boxes mount and innermost content collapses below 192 px.
+        //
+        // (a) 32 nested DetailsBlockNodes at 420 px: index 16 overflows
+        // (420 - 16 * 14 = 196 < 206), expandedChildWidth = 16 * 14 + 192 = 416.
+        MarkdownBlockNode detailsChain = const ParagraphNode(
+          blockId: 't24k-det-leaf',
+          children: <MarkdownInlineNode>[TextNode('Deep details leaf text')],
+        );
+        for (int i = 31; i >= 0; i--) {
+          detailsChain = DetailsBlockNode(
+            blockId: 't24k-det-$i',
+            summary: 'S$i',
+            initiallyOpen: true,
+            children: <MarkdownBlockNode>[detailsChain],
+          );
+        }
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 600.0),
+            child: MarkdownView.document(
+              document: MarkdownDocument(
+                source: '',
+                blocks: <MarkdownBlockNode>[detailsChain],
+              ),
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        final List<RenderHorizontalOverflowBox> detBoxes = tester
+            .renderObjectList<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            )
+            .toList();
+        expect(
+          <int>[
+            for (int i = 0; i < detBoxes.length; i++)
+              if (detBoxes[i].debugIsOverflowing) i,
+          ],
+          <int>[16],
+        );
+        expect(detBoxes[16].child!.size.width, closeTo(416.0, 0.01));
+        expect(
+          tester
+              .renderObject<RenderBox>(find.text('Deep details leaf text'))
+              .size
+              .width,
+          closeTo(192.0, 0.01),
+        );
+        final List<RenderMarkdownFlowPadding> detCards = tester
+            .renderObjectList<RenderMarkdownFlowPadding>(
+              find.byType(MarkdownFlowPadding),
+            )
+            .where((RenderMarkdownFlowPadding b) => b.decoration != null)
+            .toList();
+        expect(detCards, hasLength(32));
+        for (int i = 1; i < 16; i++) {
+          expect(
+            detCards[i].localToGlobal(Offset.zero).dx -
+                detCards[i - 1].localToGlobal(Offset.zero).dx,
+            closeTo(13.0, 0.01),
+            reason: 'details card $i start border pitch',
+          );
+        }
+
+        // (b) 32 nested FigureBlockNodes at 420 px: index 16 overflows
+        // (420 - 16 * 14 = 196 < 206), expandedChildWidth = 16 * 14 + 192 = 416.
+        MarkdownBlockNode figChain = const ParagraphNode(
+          blockId: 't24k-fig-leaf',
+          children: <MarkdownInlineNode>[TextNode('DeepFigureLeaf12')],
+        );
+        for (int i = 31; i >= 0; i--) {
+          figChain = FigureBlockNode(
+            blockId: 't24k-fig-$i',
+            children: <MarkdownBlockNode>[figChain],
+          );
+        }
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 600.0),
+            child: MarkdownView.document(
+              document: MarkdownDocument(
+                source: '',
+                blocks: <MarkdownBlockNode>[figChain],
+              ),
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        final List<RenderHorizontalOverflowBox> figBoxes = tester
+            .renderObjectList<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            )
+            .toList();
+        expect(
+          <int>[
+            for (int i = 0; i < figBoxes.length; i++)
+              if (figBoxes[i].debugIsOverflowing) i,
+          ],
+          <int>[16],
+        );
+        expect(figBoxes[16].child!.size.width, closeTo(416.0, 0.01));
+        final List<RenderMarkdownFlowPadding> figCards = tester
+            .renderObjectList<RenderMarkdownFlowPadding>(
+              find.byType(MarkdownFlowPadding),
+            )
+            .toList();
+        expect(figCards, hasLength(32));
+        expect(figCards.last.child!.size.width, closeTo(192.0, 0.01));
+        expect(
+          tester
+              .renderObject<RenderBox>(find.text('DeepFigureLeaf12'))
+              .size
+              .width,
+          closeTo(192.0, 0.01),
+        );
+        for (int i = 1; i < 16; i++) {
+          expect(
+            figCards[i].localToGlobal(Offset.zero).dx -
+                figCards[i - 1].localToGlobal(Offset.zero).dx,
+            closeTo(13.0, 0.01),
+            reason: 'figure card $i start border pitch',
+          );
+        }
+
+        // (c) 10 nested FootnoteDefinitionNodes at 420 px: index 7 overflows
+        // (420 - 7 * 32 = 196 < 224), expandedChildWidth = 3 * 32 + 192 = 288.
+        MarkdownBlockNode fnChain = const ParagraphNode(
+          blockId: 't24k-fn-leaf',
+          children: <MarkdownInlineNode>[TextNode('Deep footnote leaf text')],
+        );
+        for (int i = 9; i >= 0; i--) {
+          fnChain = FootnoteDefinitionNode(
+            blockId: 't24k-fn-$i',
+            label: '${i + 1}',
+            index: i + 1,
+            referenceCount: 1,
+            children: <MarkdownBlockNode>[fnChain],
+          );
+        }
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 600.0),
+            child: MarkdownView.document(
+              document: MarkdownDocument(
+                source: '',
+                blocks: <MarkdownBlockNode>[
+                  FootnoteSectionNode(
+                    blockId: 't24k-fn-sec',
+                    definitions: <FootnoteDefinitionNode>[
+                      fnChain as FootnoteDefinitionNode,
+                    ],
+                  ),
+                ],
+              ),
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        final List<RenderHorizontalOverflowBox> fnBoxes = tester
+            .renderObjectList<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            )
+            .toList();
+        expect(
+          <int>[
+            for (int i = 0; i < fnBoxes.length; i++)
+              if (fnBoxes[i].debugIsOverflowing) i,
+          ],
+          <int>[7],
+        );
+        expect(fnBoxes[7].child!.size.width, closeTo(288.0, 0.01));
+        expect(
+          tester
+              .renderObject<RenderBox>(
+                find.textContaining(
+                  'Deep footnote leaf text',
+                  findRichText: true,
+                ),
+              )
+              .size
+              .width,
+          closeTo(192.0, 0.01),
+        );
+      },
+    );
+
+    testWidgets(
+      'three-level blockquote start inset matches containerHorizontalInsets.fixed at 4 px and 0 px borders',
+      (WidgetTester tester) async {
+        // Mutation: add blockquoteBorderWidth twice or skip _drawnBorderWidth
+        // in containerHorizontalInsets -> drawn start inset disagrees with
+        // containerHorizontalInsets.fixed.
+        const BlockQuoteNode probe = BlockQuoteNode(
+          blockId: 't24l-probe',
+          children: <MarkdownBlockNode>[],
+        );
+        const List<(double, double)> cases = <(double, double)>[
+          (4.0, 18.0),
+          (0.0, 14.0),
+        ];
+        for (final (double border, double expectedFixed) in cases) {
+          final MarkdownThemeData theme = MarkdownThemeData.light(
+            blockMetrics: MarkdownBlockMetrics(
+              blockquoteBorderWidth: border,
+              blockquotePaddingStart: 14.0,
+              blockquotePaddingEnd: 12.0,
+            ),
+          );
+          final ({double fixed, double yieldable}) insets =
+              containerHorizontalInsets(
+                probe,
+                theme,
+                theme.fontSize,
+                TextScaler.noScaling,
+              );
+          expect(insets.fixed, expectedFixed);
+          expect(insets.yieldable, 12.0);
+
+          await tester.pumpWidget(
+            _wrapViewport(
+              size: const Size(420.0, 600.0),
+              child: MarkdownView(
+                '> > > Leaf',
+                key: ValueKey<double>(border),
+                padding: EdgeInsets.zero,
+                theme: theme,
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(tester.takeException(), isNull);
+
+          final List<RenderMarkdownFlowPadding> boxes = tester
+              .renderObjectList<RenderMarkdownFlowPadding>(
+                find.byType(MarkdownFlowPadding),
+              )
+              .toList();
+          expect(boxes, hasLength(3));
+          for (final RenderMarkdownFlowPadding box in boxes) {
+            final double drawnStart =
+                box.child!.localToGlobal(Offset.zero).dx -
+                box.localToGlobal(Offset.zero).dx;
+            expect(drawnStart, closeTo(insets.fixed, 0.01));
+          }
+        }
+      },
+    );
+
+    testWidgets(
+      'details divider and action span the card inner width and summary/body end edges match on yielded levels even with distinct summary padding',
+      (WidgetTester tester) async {
+        // Mutation: omit yieldSpec on the details summary padding (summary end
+        // edge sits 17.0 px inside card edge instead of 1.0 px), or subtract
+        // decisionYieldable (12) instead of clamping summary end padding (16)
+        // to 0 (summary end edge misses body end edge by 4.0 px).
+        const MarkdownThemeData customTheme = MarkdownThemeData.light(
+          chromeMetrics: MarkdownChromeMetrics(
+            cardBorderWidth: 1.0,
+            detailsSummaryPaddingHorizontal: 16.0,
+            detailsBodyPadding: 12.0,
+          ),
+        );
+        final StringBuffer openBuf = StringBuffer();
+        final StringBuffer closeBuf = StringBuffer();
+        for (int i = 0; i < 16; i++) {
+          openBuf.write('<details open>\n<summary>S$i</summary>\n\n');
+          closeBuf.write('\n\n</details>');
+        }
+        final String details16 = '${openBuf}Deep details body$closeBuf';
+
+        // At 434 px: level 0 keeps end padding (432 >= 426), levels 1..15 yield.
+        for (final TextDirection dir in <TextDirection>[
+          TextDirection.ltr,
+          TextDirection.rtl,
+        ]) {
+          await tester.pumpWidget(
+            _wrapViewport(
+              size: const Size(434.0, 600.0),
+              textDirection: dir,
+              child: MarkdownView(
+                details16,
+                key: ValueKey<String>('t24m-${dir.name}'),
+                options: const MarkdownOptions(
+                  resolveHtml: true,
+                  htmlTagSet: MarkdownHtmlTagSet.engine,
+                ),
+                padding: EdgeInsets.zero,
+                theme: customTheme,
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(tester.takeException(), isNull);
+
+          final List<RenderMarkdownFlowPadding> cards = tester
+              .renderObjectList<RenderMarkdownFlowPadding>(
+                find.byType(MarkdownFlowPadding),
+              )
+              .where((RenderMarkdownFlowPadding b) => b.decoration != null)
+              .toList();
+          final List<RenderMarkdownFlowRule> dividers = tester
+              .renderObjectList<RenderMarkdownFlowRule>(
+                find.byType(MarkdownFlowRule),
+              )
+              .toList();
+          final List<RenderBox> actions = tester
+              .renderObjectList<RenderBox>(
+                find.byType(MarkdownInteractiveAction),
+              )
+              .toList();
+          final List<RenderMarkdownFlowPadding> innerPaddings = tester
+              .renderObjectList<RenderMarkdownFlowPadding>(
+                find.byType(MarkdownFlowPadding),
+              )
+              .where((RenderMarkdownFlowPadding b) => b.decoration == null)
+              .toList();
+
+          expect(cards, hasLength(16));
+          expect(dividers, hasLength(16));
+          expect(actions, hasLength(16));
+          expect(innerPaddings, hasLength(32));
+
+          for (int i = 0; i < 16; i++) {
+            final Rect cardRect =
+                cards[i].localToGlobal(Offset.zero) & cards[i].size;
+            expect(
+              dividers[i].size.width,
+              closeTo(cardRect.width - 2.0, 0.01),
+              reason: 'level $i divider width',
+            );
+            expect(
+              actions[i].size.width,
+              closeTo(cardRect.width - 2.0, 0.01),
+              reason: 'level $i action width',
+            );
+            final RenderMarkdownFlowPadding summaryPad = innerPaddings[2 * i];
+            final RenderMarkdownFlowPadding bodyPad = innerPaddings[2 * i + 1];
+            final Rect summaryChildRect =
+                summaryPad.child!.localToGlobal(Offset.zero) &
+                summaryPad.child!.size;
+            final Rect bodyChildRect =
+                bodyPad.child!.localToGlobal(Offset.zero) & bodyPad.child!.size;
+            final double summaryEndInset = dir == TextDirection.ltr
+                ? cardRect.right - summaryChildRect.right
+                : summaryChildRect.left - cardRect.left;
+            final double bodyEndInset = dir == TextDirection.ltr
+                ? cardRect.right - bodyChildRect.right
+                : bodyChildRect.left - cardRect.left;
+            if (i == 0) {
+              expect(summaryEndInset, closeTo(17.0, 0.01));
+              expect(bodyEndInset, closeTo(13.0, 0.01));
+            } else {
+              expect(
+                summaryEndInset,
+                closeTo(1.0, 0.01),
+                reason: 'yielded level $i summary end edge',
+              );
+              expect(
+                bodyEndInset,
+                closeTo(1.0, 0.01),
+                reason: 'yielded level $i body end edge',
+              );
+            }
+          }
+        }
+      },
+    );
+
+    testWidgets(
+      'float beside deep quote preserves float flow when partially yielding at 900 px and drops below float when overflowing at 420 px',
+      (WidgetTester tester) async {
+        // Mutation: wrap MarkdownFlowPadding in a non-MarkdownFlowBox shifted
+        // box -> debugFlowBreakAbove throws a FlutterError, or the overflowing
+        // box at 420 px fails to clear below the 200 px float.
+        tester.view.physicalSize = const Size(960.0, 600.0);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final String imgUrl = pngDataUrl(0x80, 0x80, 0x80, width: 1, height: 1);
+        final String md =
+            '<img align="left" width="240" height="200" alt="" src="$imgUrl">'
+            ' Lead.\n\n'
+            '${'> ' * 26}Float beside deep quote text';
+        const MarkdownOptions githubDataImages = MarkdownOptions.github(
+          urlPolicy: MarkdownUrlPolicy.strict(allowSafeImageDataUrls: true),
+        );
+
+        // At 900 px: 26 quotes partially yield (levels 20..25 drop end padding)
+        // with zero overflowing boxes; leaf text sits beside the 200 px float.
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(900.0, 600.0),
+            child: MarkdownView(
+              md,
+              key: const ValueKey<String>('t24n-900'),
+              options: githubDataImages,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        expect(
+          tester
+              .renderObjectList<RenderHorizontalOverflowBox>(
+                find.byType(MarkdownHorizontalOverflowBox),
+              )
+              .where((RenderHorizontalOverflowBox b) => b.debugIsOverflowing),
+          isEmpty,
+        );
+        final MarkdownTextLeaf leafAt900Node =
+            (Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+                .whereType<MarkdownTextLeaf>()
+                .singleWhere(
+                  (MarkdownTextLeaf l) =>
+                      l.leafText.contains('Float beside deep quote'),
+                );
+        final RenderBox leafAt900 = leafAt900Node as RenderBox;
+        expect(leafAt900.localToGlobal(Offset.zero).dy, lessThan(200.0));
+        expect(leafAt900.size.width, closeTo(192.0, 0.01));
+
+        // At 420 px: level 12 overflows at [216, 420], crossing the [0, 260]
+        // float exclusion, so its child clears below the 200 px float as a
+        // block formatting context.
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 600.0),
+            child: MarkdownView(
+              md,
+              key: const ValueKey<String>('t24n-420'),
+              options: githubDataImages,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        final RenderHorizontalOverflowBox overflowAt420 = tester
+            .renderObjectList<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            )
+            .singleWhere(
+              (RenderHorizontalOverflowBox b) => b.debugIsOverflowing,
+            );
+        final Rect overflowRect =
+            overflowAt420.localToGlobal(Offset.zero) & overflowAt420.size;
+        expect(overflowRect.left, closeTo(216.0, 0.01));
+        expect(overflowRect.right, closeTo(420.0, 0.01));
+        expect(
+          overflowAt420.child!.localToGlobal(Offset.zero).dy,
+          greaterThanOrEqualTo(199.5),
+        );
+        final MarkdownTextLeaf leafAt420Node =
+            (Set<RenderObject>.identity()..addAll(tester.allRenderObjects))
+                .whereType<MarkdownTextLeaf>()
+                .singleWhere(
+                  (MarkdownTextLeaf l) =>
+                      l.leafText.contains('Float beside deep quote'),
+                );
+        final RenderBox leafAt420 = leafAt420Node as RenderBox;
+        expect(
+          leafAt420.localToGlobal(Offset.zero).dy,
+          greaterThanOrEqualTo(199.5),
+        );
+      },
+    );
+
+    testWidgets(
+      'virtualized and plain 20-item lists agree on a deep item at 420 px and 200 px',
+      (WidgetTester tester) async {
+        // Mutation: populate buildMarkdownListItemRow with yieldable insets
+        // instead of nestedInsetMemoFor -> at 200 px virtualized
+        // expandedChildWidth becomes 1178.0 instead of 794.0.
+        final StringBuffer md = StringBuffer();
+        for (int i = 1; i <= 20; i++) {
+          if (i == 2) {
+            md.writeln('- ${'> ' * 32}Deep virtual agreement leaf');
+          } else {
+            md.writeln('- Plain item $i');
+          }
+        }
+        final String source = md.toString();
+
+        const List<(double, double, double, double, double)> cases =
+            <(double, double, double, double, double)>[
+              (420.0, 224.0, 420.0, 570.0, 374.0),
+              (200.0, 0.0, 200.0, 794.0, 594.0),
+            ];
+        for (final (
+              double width,
+              double boxLeft,
+              double boxRight,
+              double childWidth,
+              double maxScroll,
+            )
+            in cases) {
+          for (final bool virtualize in <bool>[false, true]) {
+            await tester.pumpWidget(
+              _wrapViewport(
+                size: Size(width, 600.0),
+                child: MarkdownView(
+                  source,
+                  key: ValueKey<String>('list20-$width-$virtualize'),
+                  padding: EdgeInsets.zero,
+                  theme: lightTheme,
+                  renderOptions: MarkdownRenderOptions(
+                    virtualizeContainerItems: virtualize,
+                  ),
+                ),
+              ),
+            );
+            await tester.pump();
+            expect(tester.takeException(), isNull);
+
+            final RenderHorizontalOverflowBox box = tester
+                .renderObjectList<RenderHorizontalOverflowBox>(
+                  find.byType(MarkdownHorizontalOverflowBox),
+                )
+                .singleWhere(
+                  (RenderHorizontalOverflowBox b) => b.debugIsOverflowing,
+                );
+            final Rect rect = box.localToGlobal(Offset.zero) & box.size;
+            expect(rect.left, closeTo(boxLeft, 0.01));
+            expect(rect.right, closeTo(boxRight, 0.01));
+            expect(box.child!.size.width, closeTo(childWidth, 0.01));
+            expect(box.debugMaxScrollOffset, closeTo(maxScroll, 0.01));
+            expect(
+              tester
+                  .renderObject<RenderBox>(
+                    find.text('Deep virtual agreement leaf'),
+                  )
+                  .size
+                  .width,
+              closeTo(192.0, 0.01),
+            );
+          }
+        }
+      },
+    );
+
+    testWidgets(
+      'footnote inside a deep quote keeps the branch root minimum width across its inner quotes',
+      (WidgetTester tester) async {
+        // Mutation: compute minContentW from noteTheme.fontSize (14 px -> 168)
+        // in _yieldSpecFor instead of reading memo[_branchMinContentWidthKey]
+        // (192.0) -> two inner quotes keep 12 px end padding and leaf width
+        // shrinks from 192.0 to 168.0.
+        final MarkdownDocument doc = MarkdownDocument(
+          source: '',
+          blocks: <MarkdownBlockNode>[
+            _wrapQuotes(
+              15,
+              FootnoteSectionNode(
+                blockId: 'fn-branch-sec',
+                definitions: <FootnoteDefinitionNode>[
+                  FootnoteDefinitionNode(
+                    blockId: 'fn-branch-def',
+                    label: '1',
+                    index: 1,
+                    referenceCount: 1,
+                    children: <MarkdownBlockNode>[
+                      _wrapQuotes(
+                        3,
+                        const ParagraphNode(
+                          blockId: 'fn-branch-leaf',
+                          children: <MarkdownInlineNode>[
+                            TextNode('Footnote branch min width leaf'),
+                          ],
+                        ),
+                        'fn-branch-in',
+                      ),
+                    ],
+                  ),
+                ],
+              ),
+              'fn-branch-out',
+            ),
+          ],
+        );
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 600.0),
+            child: MarkdownView.document(
+              document: doc,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        final RenderHorizontalOverflowBox box = tester
+            .renderObjectList<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            )
+            .singleWhere(
+              (RenderHorizontalOverflowBox b) => b.debugIsOverflowing,
+            );
+        expect(box.child!.size.width, closeTo(332.0, 0.01));
+        expect(box.debugMaxScrollOffset, closeTo(128.0, 0.01));
+        expect(
+          tester
+              .renderObject<RenderBox>(
+                find.text('Footnote branch min width leaf'),
+              )
+              .size
+              .width,
+          closeTo(192.0, 0.01),
+        );
+      },
+    );
+
+    testWidgets(
+      'deep alert with a host alertBuilder keeps its whole inset as fixed while default alert yields',
+      (WidgetTester tester) async {
+        // Mutation: pass `alertYields: true` unconditionally when
+        // `delegates.alertBuilder != null` -> zero overflow boxes mount for the
+        // 12-level host alert chain and leaf width collapses from 192.0 to 36.0.
+        MarkdownBlockNode alertChain = const ParagraphNode(
+          blockId: 'host-al-leaf',
+          children: <MarkdownInlineNode>[TextNode('Host alert leaf text')],
+        );
+        for (int i = 11; i >= 0; i--) {
+          alertChain = AlertNode(
+            blockId: 'host-al-$i',
+            kind: AlertKind.note,
+            title: 'Note',
+            children: <MarkdownBlockNode>[alertChain],
+          );
+        }
+        final MarkdownDocument doc = MarkdownDocument(
+          source: '',
+          blocks: <MarkdownBlockNode>[alertChain],
+        );
+
+        // Default alert yields 14 px end padding on all 12 levels:
+        // 12 * 18 + 192 = 408 <= 420 -> zero overflow boxes, leaf width 204.0.
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 600.0),
+            child: MarkdownView.document(
+              key: const ValueKey<String>('alert-default-12'),
+              document: doc,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        expect(
+          tester
+              .renderObjectList<RenderHorizontalOverflowBox>(
+                find.byType(MarkdownHorizontalOverflowBox),
+              )
+              .where((RenderHorizontalOverflowBox b) => b.debugIsOverflowing),
+          isEmpty,
+        );
+        expect(
+          tester
+              .renderObject<RenderBox>(find.text('Host alert leaf text'))
+              .size
+              .width,
+          closeTo(204.0, 0.01),
+        );
+
+        // Host alertBuilder keeps its whole 32 px inset fixed: index 7
+        // overflows (420 - 7 * 32 = 196 < 224), expandedChildWidth = 352.0,
+        // leaf width = 192.0.
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 600.0),
+            child: MarkdownView.document(
+              key: const ValueKey<String>('alert-host-12'),
+              document: doc,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+              delegates: MarkdownBuilderDelegates(
+                alertBuilder: (BuildContext ctx, AlertNode node, Widget body) =>
+                    Container(
+                      padding: const EdgeInsets.only(left: 18.0, right: 14.0),
+                      child: body,
+                    ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        final List<RenderHorizontalOverflowBox> hostBoxes = tester
+            .renderObjectList<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            )
+            .toList();
+        expect(
+          <int>[
+            for (int i = 0; i < hostBoxes.length; i++)
+              if (hostBoxes[i].debugIsOverflowing) i,
+          ],
+          <int>[7],
+        );
+        expect(hostBoxes[7].child!.size.width, closeTo(352.0, 0.01));
+        expect(hostBoxes[7].debugMaxScrollOffset, closeTo(156.0, 0.01));
+        expect(
+          tester
+              .renderObject<RenderBox>(find.text('Host alert leaf text'))
+              .size
+              .width,
+          closeTo(192.0, 0.01),
+        );
       },
     );
   });

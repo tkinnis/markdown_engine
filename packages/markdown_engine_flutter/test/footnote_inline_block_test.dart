@@ -14,7 +14,9 @@ import 'package:markdown_engine_flutter/src/fast_text.dart'
     show
         FastMarkdownText,
         FastTextChrome,
+        MarkdownHorizontalOverflowBox,
         MarkdownTextLeaf,
+        RenderHorizontalOverflowBox,
         markdownTextLayoutOf;
 import 'package:markdown_engine_flutter/src/flow_padding.dart'
     show MarkdownFlowPadding;
@@ -86,6 +88,7 @@ Future<void> _pump(
   MarkdownRenderOptions renderOptions = const MarkdownRenderOptions(),
   MarkdownOptions? options,
   MarkdownBuilderDelegates delegates = const MarkdownBuilderDelegates(),
+  double? width,
 }) async {
   await tester.binding.setSurfaceSize(const Size(800, 1200));
   addTearDown(() => tester.binding.setSurfaceSize(null));
@@ -95,7 +98,7 @@ Future<void> _pump(
         body: Align(
           alignment: Alignment.topLeft,
           child: SizedBox(
-            width: (_fixture['columnWidthPx']! as num).toDouble(),
+            width: width ?? (_fixture['columnWidthPx']! as num).toDouble(),
             height: 1000.0,
             child: MarkdownView(
               source,
@@ -583,6 +586,77 @@ void main() {
           arrow.left - _globalRect(_arrowParagraph(tester)).left,
           closeTo(0.0, 0.5),
         );
+      },
+    );
+  });
+
+  group('lists nested three or more deep', () {
+    const String deep =
+        'Ref[^1]\n\n[^1]: - aa\n      - bb\n        - cc\n          - dd\n';
+
+    // Mutations: build the list with the branch's nested inset memo; answer
+    // the box's intrinsic width with the required width; drop the last
+    // baseline of the box.
+    testWidgets(
+      'a deep list starts each nested list on its parent item line and is as wide as its text',
+      (WidgetTester tester) async {
+        await _pump(tester, deep);
+        final List<MarkdownTextLeaf> leaves = <MarkdownTextLeaf>[
+          for (final String text in <String>['aa', 'bb', 'cc'])
+            _leafHolding(tester, text),
+          _leafOf(tester, 'dd'),
+        ];
+        for (int i = 1; i < leaves.length; i++) {
+          final RenderBox outer = leaves[i - 1].leafBox;
+          final RenderBox inner = leaves[i].leafBox;
+          expect(
+            _placeholderParagraphOf(leaves[i] as RenderObject),
+            same(outer),
+          );
+          expect(
+            _glyph(leaves[i], 0).top,
+            closeTo(_glyph(leaves[0], 0).top, 1.0),
+            reason: 'level $i',
+          );
+          expect(
+            _glyph(leaves[i], 0).left,
+            greaterThan(_glyph(leaves[i - 1], 1).right),
+            reason: 'level $i',
+          );
+          expect(inner.size.width, lessThan(outer.size.width));
+        }
+        expect(_arrowRect(tester).top, closeTo(_glyph(leaves[3], 0).top, 1.0));
+        final Iterable<RenderHorizontalOverflowBox> boxes = tester
+            .renderObjectList<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            );
+        for (final RenderHorizontalOverflowBox box in boxes) {
+          expect(box.isOverflowing, isFalse);
+        }
+      },
+    );
+
+    // Mutations: never scroll an inline list (its deepest text falls below
+    // the least width); let the lists inside decide again (more than one box
+    // scrolls).
+    testWidgets(
+      'a deep list with long text in a narrow column scrolls in one box, and its deepest text keeps the least nested width',
+      (WidgetTester tester) async {
+        await _pump(
+          tester,
+          deep.replaceFirst('dd', 'dd ${'word ' * 30}'.trimRight()),
+          width: 220.0,
+        );
+        final List<RenderHorizontalOverflowBox> scrolling = tester
+            .renderObjectList<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            )
+            .where((RenderHorizontalOverflowBox box) => box.isOverflowing)
+            .toList();
+        expect(scrolling, hasLength(1));
+        final MarkdownTextLeaf dd = _leafHolding(tester, 'dd');
+        expect(dd.leafBox.size.width, greaterThanOrEqualTo(150.0));
+        expect(tester.takeException(), isNull);
       },
     );
   });
