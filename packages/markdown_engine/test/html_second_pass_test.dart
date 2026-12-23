@@ -60,6 +60,7 @@ HtmlTree _replay(HtmlTree tree) => replayHtmlTree(
   facts: HtmlBuilderFacts.github,
   budgets: const MarkdownBudgets(),
   surface: MarkdownGithubSurface.fileView,
+  softBreakAsHardBreak: false,
 );
 
 /// [tree] as [dumpHtmlTree] writes it, each node followed by its literal

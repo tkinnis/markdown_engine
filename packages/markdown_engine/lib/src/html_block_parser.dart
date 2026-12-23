@@ -21,6 +21,7 @@ import 'html_parse_form.dart'
         HtmlParseFormEmitter,
         markdownBlockElementTagOf,
         markdownElementTags,
+        markdownInlineElementTagOf,
         footnoteBackrefCount,
         writeFootnoteBackrefHtml,
         writeFootnoteBackrefsHtml,
@@ -1127,8 +1128,9 @@ final class _HtmlToken {
   /// the tree builder reads.
   int get tagId => -1;
 
-  /// Original Markdown inline text node (or list of nodes) represented by a
-  /// text token fed from an open Markdown block, or `null` for raw HTML blocks.
+  /// Original Markdown inline text node (or list of nodes), or line break
+  /// read as a line feed, represented by a text token fed from an open
+  /// Markdown block, or `null` for raw HTML blocks.
   Object? get mdOrigin => null;
 }
 
@@ -17429,6 +17431,7 @@ HtmlTree replayHtmlTree(
   required HtmlBuilderFacts facts,
   required MarkdownBudgets budgets,
   required MarkdownGithubSurface? surface,
+  required bool softBreakAsHardBreak,
 }) {
   assert(() {
     _htmlTreeReplays.current?.count++;
@@ -17446,7 +17449,10 @@ HtmlTree replayHtmlTree(
       controlFree: false,
       names: sanitized.names,
     );
-  final HtmlTree tree = builder._replay(sanitized);
+  final HtmlTree tree = builder._replay(
+    sanitized,
+    softBreakAsHardBreak: softBreakAsHardBreak,
+  );
   builder._release();
   return tree;
 }
@@ -17651,6 +17657,7 @@ HtmlTree? _resolveHtmlTree(
         facts: HtmlBuilderFacts.github,
         budgets: options.budgets,
         surface: surface,
+        softBreakAsHardBreak: options.softBreakAsHardBreak,
       ),
       tagSet: options.htmlTagSet,
       surface: surface,
@@ -17759,6 +17766,7 @@ HtmlTree nestResolvedHtmlLists(
       facts: HtmlBuilderFacts.github,
       budgets: budgets,
       surface: surface,
+      softBreakAsHardBreak: options.softBreakAsHardBreak,
     ),
     tagSet: options.htmlTagSet,
     surface: surface,
@@ -19193,6 +19201,7 @@ bool _replaysToItself(HtmlTree tree, MarkdownOptions options) {
         facts: HtmlBuilderFacts.github,
         budgets: options.budgets,
         surface: surface,
+        softBreakAsHardBreak: options.softBreakAsHardBreak,
       ),
       tagSet: options.htmlTagSet,
       surface: surface,
@@ -20147,7 +20156,8 @@ final class HtmlTreeBuilder {
   /// content. Each element's children hold balanced markers, so every
   /// skipped entry the replay opens is closed by the end marker the tree
   /// holds for it, at that marker's offsets.
-  HtmlTree _replay(HtmlTree tree) {
+  HtmlTree _replay(HtmlTree tree, {required bool softBreakAsHardBreak}) {
+    _replaysSoftBreakAsTag = softBreakAsHardBreak;
     _replayNodes(tree.root.children);
     _endOfFile();
     return HtmlTree._(root, names, _repairs, _elementKinds);
@@ -20225,31 +20235,27 @@ final class HtmlTreeBuilder {
     }
   }
 
+  /// Whether a soft line break of the tree [_replay] reads is written as a
+  /// `br` tag.
+  bool _replaysSoftBreakAsTag = false;
+
+  /// Takes an atom of the tree read again where [_takeAtom] puts it.
   void _replayMdAtom(HtmlElement node) {
     _at = node.literalStart;
     _atLine = node.startLineDelta;
     _lineFeedsToDrop = 0;
-    _flushTableText();
     if (_removingUnits > 0) {
       return;
     }
-    if (_mode == _HtmlInsertionMode.inBody && !_isForeignFor(text: true)) {
-      _reconstructFormatting();
-    }
-    _place(
-      HtmlElement(
-        node.tagId,
-        const <HtmlAttribute>[],
-        namespace: node.namespace,
-        literalStart: node.literalStart,
-        literalEnd: node.literalEnd,
-        startLineDelta: node.startLineDelta,
-        endLineDelta: node.endLineDelta,
-        startTagEnd: node._startTagEnd,
-        isMarkdownOrigin: true,
-        mdOrigin: node._mdOrigin,
-        isMdAtom: true,
+    _takeAtom(
+      _atomOf(
+        node._mdOrigin!,
+        start: node.literalStart,
+        end: node.literalEnd,
+        startLine: node.startLineDelta,
+        endLine: node.endLineDelta,
       ),
+      softBreakAsHardBreak: _replaysSoftBreakAsTag,
     );
   }
 
@@ -21225,6 +21231,9 @@ final class HtmlTreeBuilder {
     if (origin is TextNode) {
       return text == origin.text ? origin : TextNode(text, span: origin.span);
     }
+    if (origin is SoftBreakNode) {
+      return TextNode(text, span: origin.span);
+    }
     return origin;
   }
 
@@ -22142,8 +22151,7 @@ final class HtmlTreeBuilder {
       case _HtmlInsertionMode.inTable ||
           _HtmlInsertionMode.inTableBody ||
           _HtmlInsertionMode.inRow:
-        final HtmlElement current = _current;
-        if (_isFosterTarget(current) || _isHtml(current, _HtmlTag.template)) {
+        if (_takesTableText(_current)) {
           _originalMode = _mode;
           _mode = _HtmlInsertionMode.inTableText;
           _pendingTableText.add((text, token));
@@ -22191,6 +22199,11 @@ final class HtmlTreeBuilder {
     }
   }
 
+  /// Whether the characters that follow in [current], in a table's insertion
+  /// modes, are read by "in table text".
+  static bool _takesTableText(HtmlElement current) =>
+      _isFosterTarget(current) || _isHtml(current, _HtmlTag.template);
+
   /// Ends "in table text": inserts the pending characters, fostered when
   /// any is not white space, and goes back to the original insertion mode.
   void _flushTableText() {
@@ -22211,6 +22224,17 @@ final class HtmlTreeBuilder {
         if (kept.isNotEmpty) {
           _insertText(kept, token);
         }
+      } else if (token.mdOrigin case final MarkdownInlineNode node
+          when node is! TextNode) {
+        _fosterAtom(
+          _atomOf(
+            node,
+            start: token.startOffset,
+            end: token.endOffset,
+            startLine: token.startLineDelta,
+            endLine: token.endLineDelta,
+          ),
+        );
       } else {
         _fosterParenting = true;
         _bodyText(text, token);
@@ -23456,11 +23480,16 @@ final class HtmlTreeBuilder {
       default:
         mode = _HtmlInsertionMode.inBody;
     }
+    _setTemplateMode(mode);
+    _startTag(tag);
+  }
+
+  /// Reads the content of the open `template` that follows in [mode].
+  void _setTemplateMode(_HtmlInsertionMode mode) {
     _templateModes
       ..removeLast()
       ..add(mode);
     _mode = mode;
-    _startTag(tag);
   }
 
   // Foreign content.
@@ -23978,7 +24007,7 @@ final class HtmlTreeBuilder {
             AnchorInlineNode() ||
             KbdInlineNode() ||
             PictureInlineNode():
-          _feedOpenBlockAtom(node, blockSpan: blockSpan);
+          _feedOpenBlockAtom(node, options: options);
       }
     }
   }
@@ -24236,9 +24265,13 @@ final class HtmlTreeBuilder {
     );
   }
 
+  /// Takes an inline [node] that holds no nodes of its own for the builder
+  /// (a line break, a code span, an image): as one element where HTML5 puts
+  /// the tag [node] is written with, or, for a line break written as a line
+  /// feed, where it puts that character.
   void _feedOpenBlockAtom(
     MarkdownInlineNode node, {
-    required SourceSpan blockSpan,
+    required MarkdownOptions options,
   }) {
     if (_removingUnits > 0) {
       return;
@@ -24270,20 +24303,131 @@ final class HtmlTreeBuilder {
     _at = node.span.startOffset;
     _atLine = 0;
     _lineFeedsToDrop = 0;
-    _flushTableText();
-    if (_mode == _HtmlInsertionMode.inBody && !_isForeignFor(text: true)) {
-      _reconstructFormatting();
-    }
-    final HtmlElement atom = HtmlElement(
-      _HtmlTag.span.index,
-      const <HtmlAttribute>[],
-      literalStart: node.span.startOffset,
-      literalEnd: node.span.endOffset,
-      startTagEnd: node.span.endOffset,
-      isMarkdownOrigin: true,
-      mdOrigin: node,
-      isMdAtom: true,
+    _takeAtom(
+      _atomOf(
+        node,
+        start: node.span.startOffset,
+        end: node.span.endOffset,
+        startLine: 0,
+        endLine: 0,
+      ),
+      softBreakAsHardBreak: options.softBreakAsHardBreak,
     );
+  }
+
+  /// The element that stands for [node] in the tree.
+  HtmlElement _atomOf(
+    MarkdownInlineNode node, {
+    required int start,
+    required int end,
+    required int startLine,
+    required int endLine,
+  }) => HtmlElement(
+    _HtmlTag.span.index,
+    const <HtmlAttribute>[],
+    literalStart: start,
+    literalEnd: end,
+    startLineDelta: startLine,
+    endLineDelta: endLine,
+    startTagEnd: end,
+    isMarkdownOrigin: true,
+    mdOrigin: node,
+    isMdAtom: true,
+  );
+
+  /// Puts [atom] where HTML5 puts what its Markdown node is written as: a
+  /// tag, or characters for a line break written as a line feed and for a
+  /// formula, whose dollars GitHub reads after the HTML.
+  void _takeAtom(HtmlElement atom, {required bool softBreakAsHardBreak}) {
+    final MarkdownInlineNode node = atom._mdOrigin!;
+    final String? tag = node is MathInlineNode
+        ? null
+        : markdownInlineElementTagOf(
+            node,
+            softBreakAsHardBreak: softBreakAsHardBreak,
+          );
+    if (tag == null && _readsTableText()) {
+      // All a table reads of a formula is that it is no white space.
+      _text(node is SoftBreakNode ? '\n' : r'$', _atomToken(atom, node));
+      return;
+    }
+    _flushTableText();
+    if (_mode == _HtmlInsertionMode.inTemplate && tag != null) {
+      _setTemplateMode(_HtmlInsertionMode.inBody);
+    }
+    switch (_mode) {
+      case _HtmlInsertionMode.inColumnGroup:
+        if (_leaveColumnGroup()) {
+          _fosterAtom(atom);
+        }
+      case _HtmlInsertionMode.inTable ||
+          _HtmlInsertionMode.inTableBody ||
+          _HtmlInsertionMode.inRow:
+        _fosterAtom(atom);
+      case _HtmlInsertionMode.inSelect || _HtmlInsertionMode.inSelectInTable:
+        _placeAtomInSelect(atom, node);
+      default:
+        _reconstructFormatting();
+        _placeAtom(atom);
+    }
+  }
+
+  /// The characters [atom], which stands for [node], is read as.
+  static _SpannedHtmlToken _atomToken(HtmlElement atom, Object node) =>
+      _SpannedHtmlToken.text(
+        '',
+        startOffset: atom.literalStart,
+        endOffset: atom.literalEnd,
+        startLineDelta: atom.startLineDelta,
+        endLineDelta: atom.endLineDelta,
+        mdOrigin: node,
+      );
+
+  /// Whether the next character is one of a table's own: read by "in table
+  /// text", or by "in column group", which keeps white space.
+  bool _readsTableText() => switch (_mode) {
+    _HtmlInsertionMode.inTableText || _HtmlInsertionMode.inColumnGroup => true,
+    _HtmlInsertionMode.inTable ||
+    _HtmlInsertionMode.inTableBody ||
+    _HtmlInsertionMode.inRow => _takesTableText(_current),
+    _ => false,
+  };
+
+  /// Places [atom] as "in table" places what is no part of a table: in front
+  /// of the table while the current node is of the table.
+  void _fosterAtom(HtmlElement atom) {
+    _fosterParenting = true;
+    _reconstructFormatting();
+    _placeAtom(atom);
+    _fosterParenting = false;
+  }
+
+  /// Takes [atom], which stands for [node], as "in select" takes it: the tag
+  /// is ignored and the characters it holds are inserted.
+  void _placeAtomInSelect(HtmlElement atom, MarkdownInlineNode node) {
+    final String text;
+    switch (node) {
+      case CodeSpanNode():
+        text = node.literal;
+      case AbbrInlineNode() || KbdInlineNode():
+        text = node.toPlainText();
+      case FootnoteRefNode():
+        text = '${node.index}';
+      case SoftBreakNode() || HardBreakNode():
+        text = '\n';
+      case ImageNode() || PictureInlineNode() || InlineBreakNode():
+        return;
+      default:
+        _placeAtom(atom);
+        return;
+    }
+    if (text.isNotEmpty) {
+      _insertText(text, _atomToken(atom, TextNode(text, span: node.span)));
+    }
+  }
+
+  /// Places [atom] at the current insertion place.
+  void _placeAtom(HtmlElement atom) {
     _insertionSanitizer?.noteElement(atom);
     _place(atom);
   }
@@ -24394,6 +24538,7 @@ final class HtmlTreeBuilder {
           facts: HtmlBuilderFacts.github,
           budgets: options.effectiveBudgets,
           surface: surface,
+          softBreakAsHardBreak: options.softBreakAsHardBreak,
         ),
         tagSet: options.htmlTagSet,
         surface: surface,
@@ -26912,6 +27057,7 @@ OpenBlockInlineResolution resolveOpenBlockInlines(
         facts: HtmlBuilderFacts.github,
         budgets: budgets,
         surface: surface,
+        softBreakAsHardBreak: options.softBreakAsHardBreak,
       ),
       tagSet: options.htmlTagSet,
       surface: surface,

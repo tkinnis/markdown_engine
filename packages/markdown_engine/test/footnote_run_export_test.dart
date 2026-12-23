@@ -454,6 +454,14 @@ void main() {
         '<p>x[REF a 1]</p>\n[SECTION]\n[LI a]\n<p>t ↩\n\n\n\n</p></li></ol>'
             '</section>',
       );
+      _expectBody(
+        '<select>[^a]\n\n[^a]: note\n',
+        '<p>1\n\n\n\nnote ↩\n\n\n\n</p>',
+      );
+      _expectBody(
+        '<table><select>\n\n[^a]\n\n[^a]: note\n',
+        '\n1\n\n\n\nnote ↩\n\n\n\n<table></table>',
+      );
     });
   });
 
