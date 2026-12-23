@@ -3256,17 +3256,48 @@ void _keepFor<T extends Object>(
 /// holds for them, so this passes it down the open containers, one step per
 /// nesting level, and the walk of [next] reads as many blocks under a long
 /// container as under a short one. It does nothing unless [next] is
-/// [previous] with text appended to it.
+/// [previous] with text appended to it that leaves the blocks before it as
+/// they are.
 void carryNestingFacts(MarkdownDocument previous, MarkdownDocument next) {
   if (!documentExtends(next, previous)) {
     return;
   }
   final List<MarkdownBlockNode> before = previous.blocks;
   final List<MarkdownBlockNode> after = next.blocks;
-  for (int i = math.min(before.length, after.length) - 1; i >= 0; i--) {
+  // The footnote section stands after the open block, wherever its
+  // definitions are written.
+  final FootnoteSectionNode? sectionBefore = _footnoteSectionOf(before);
+  final FootnoteSectionNode? sectionAfter = _footnoteSectionOf(after);
+  if (sectionBefore != null && sectionAfter != null) {
+    _carryFootnoteNesting(sectionBefore, sectionAfter);
+  }
+  final int bodyBefore = before.length - (sectionBefore == null ? 0 : 1);
+  final int bodyAfter = after.length - (sectionAfter == null ? 0 : 1);
+  for (int i = math.min(bodyBefore, bodyAfter) - 1; i >= 0; i--) {
     if (identical(before[i].contentIdentity, after[i].contentIdentity)) {
       return;
     }
+    _carrySettledNesting(before[i], after[i]);
+  }
+}
+
+FootnoteSectionNode? _footnoteSectionOf(List<MarkdownBlockNode> blocks) {
+  final MarkdownBlockNode? last = blocks.lastOrNull;
+  return last is FootnoteSectionNode ? last : null;
+}
+
+/// [carryNestingFacts] for the definitions of two footnote sections, which
+/// stand in the order they are cited in, so the open one can be any of them.
+void _carryFootnoteNesting(
+  FootnoteSectionNode previous,
+  FootnoteSectionNode next,
+) {
+  if (identical(previous.contentIdentity, next.contentIdentity)) {
+    return;
+  }
+  final List<FootnoteDefinitionNode> before = previous.definitions;
+  final List<FootnoteDefinitionNode> after = next.definitions;
+  for (int i = math.min(before.length, after.length) - 1; i >= 0; i--) {
     _carrySettledNesting(before[i], after[i]);
   }
 }
@@ -3295,7 +3326,9 @@ void _carrySettledNesting(MarkdownBlockNode previous, MarkdownBlockNode next) {
 }
 
 /// The children of [node] when it holds one list of blocks whatever its
-/// content, and `null` for a leaf and for a container of several lists.
+/// content that grows at its end, and `null` for a leaf, for a container of
+/// several lists and for a footnote section, whose definitions stand in the
+/// order they are cited in.
 List<MarkdownBlockNode>? _soleChildListOf(MarkdownBlockNode node) =>
     switch (node) {
       BlockQuoteNode(:final List<MarkdownBlockNode> children) ||
@@ -3308,7 +3341,6 @@ List<MarkdownBlockNode>? _soleChildListOf(MarkdownBlockNode node) =>
         :final List<MarkdownBlockNode> children,
       ) => children,
       ListNode() => node.items,
-      FootnoteSectionNode() => node.definitions,
       _ => null,
     };
 
@@ -4164,8 +4196,8 @@ final class _DetailsBranch extends StatefulWidget {
 
 final class _DetailsBranchState extends State<_DetailsBranch>
     implements DetailsDisclosures {
-  /// The states set without a controller, by details identity. One holds only
-  /// while its details block says the same about how it starts out.
+  /// The states set without a controller, by details identity. One ends when
+  /// its details block says something else about how it starts out.
   final Map<String, ({bool initiallyOpen, bool isOpen})> _states =
       <String, ({bool initiallyOpen, bool isOpen})>{};
 
@@ -4178,11 +4210,16 @@ final class _DetailsBranchState extends State<_DetailsBranch>
     if (controller != null) {
       return resolveControllerDetailsNodeOpen(controller, node);
     }
-    final ({bool initiallyOpen, bool isOpen})? state =
-        _states[_stateKeyOf(node)];
-    return state != null && state.initiallyOpen == node.initiallyOpen
-        ? state.isOpen
-        : node.initiallyOpen;
+    final String key = _stateKeyOf(node);
+    final ({bool initiallyOpen, bool isOpen})? state = _states[key];
+    if (state == null) {
+      return node.initiallyOpen;
+    }
+    if (state.initiallyOpen != node.initiallyOpen) {
+      _states.remove(key);
+      return node.initiallyOpen;
+    }
+    return state.isOpen;
   }
 
   @override

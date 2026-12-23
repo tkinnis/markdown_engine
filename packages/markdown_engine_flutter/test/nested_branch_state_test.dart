@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart' show forEachChildBlockList;
+import 'package:markdown_engine/src/document.dart' show replaceDocumentBlocks;
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/block_renderer.dart'
     show carryNestingFacts, containerNestsDeeply, debugDeepNestingVisitCount;
@@ -145,6 +146,16 @@ const List<String> _nestingPieces = <String>[
   '[^1]',
   '\n[^1]: note\n',
   '```\n',
+  '[^2]',
+  '\n[^2]: > note\n',
+  '    > > deep\n',
+  '\n\n    > > > deep\n',
+  '![<blockquote><blockquote>Deep</blockquote></blockquote>][ref]\n',
+  '\n[ref]: /a\n',
+  '> \n> [ref]: /a\n',
+  '> middle\n',
+  'HTML ',
+  '\n*[HTML]: x\n',
 ];
 
 /// Whether each container in [blocks] nests deeply, in document order, each
@@ -1102,6 +1113,107 @@ void main() {
     }
     expect(deep, greaterThan(1000));
   });
+
+  // Mutation: carry the facts of a footnote section as those of a container
+  // whose children grow at its end; for the late definition, drop
+  // `_resolution++` from `StreamingMarkdownController._takeTailDefinitions`.
+  for (final (String name, String source, String more)
+      in <(String, String, String)>[
+        (
+          'a definition that arrives after the image that reads it',
+          '> - ![<blockquote><blockquote>Deep</blockquote></blockquote>][ref]\n'
+              '>\n> middle\n>\n> tail',
+          '\n>\n> [ref]: /a.png\n>\n> more',
+        ),
+        (
+          'text in a footnote that is cited before others',
+          'Cite [^1], [^2], [^3].\n\n[^2]: plain\n\n[^3]: plain\n\n'
+              '[^1]: start',
+          '\n\n    > > deep',
+        ),
+      ]) {
+    test('$name takes part in the nesting facts of the blocks before it', () {
+      final StreamingMarkdownController carried = StreamingMarkdownController(
+        options: _htmlOptions,
+      )..append(source);
+      final StreamingMarkdownController fresh = StreamingMarkdownController(
+        options: _htmlOptions,
+      )..append(source);
+      addTearDown(carried.dispose);
+      addTearDown(fresh.dispose);
+      final MarkdownDocument before = carried.document;
+      final List<bool> shallow = _deepContainers(before.blocks);
+
+      carried.append(more);
+      fresh.append(more);
+      carryNestingFacts(before, carried.document);
+      final List<bool> expected = _deepContainers(fresh.document.blocks);
+      expect(shallow, isNot(expected));
+      expect(_deepContainers(carried.document.blocks), expected);
+    });
+  }
+
+  // Mutation: give the new document the resolution of the old one in
+  // `replaceDocumentBlocks`.
+  test('replaced blocks of a document take no nesting facts over', () {
+    final StreamingMarkdownController controller = StreamingMarkdownController()
+      ..append('> - abc\n>\n> middle\n>\n> text');
+    addTearDown(controller.dispose);
+    final MarkdownDocument before = controller.document;
+    expect(containerNestsDeeply(before.blocks.single), isFalse);
+
+    final BlockQuoteNode quote = before.blocks.single as BlockQuoteNode;
+    final BlockQuoteNode deep =
+        const MarkdownEngine().parse('> > > b').blocks.single as BlockQuoteNode;
+    final MarkdownDocument after = replaceDocumentBlocks(
+      before,
+      blocks: <MarkdownBlockNode>[
+        BlockQuoteNode(
+          blockId: quote.blockId,
+          span: quote.span,
+          children: <MarkdownBlockNode>[
+            deep.children.single,
+            ...quote.children.skip(1),
+          ],
+        ),
+      ],
+    );
+    carryNestingFacts(before, after);
+    expect(containerNestsDeeply(after.blocks.single), isTrue);
+  });
+
+  // Mutation: walk the blocks of both documents to the end in
+  // `carryNestingFacts`, where the footnote section stops the walk.
+  for (final (String name, String lead, String quote)
+      in <(String, String, String)>[
+        ('without footnotes', '', '> '),
+        ('after a cited footnote', 'See [^1].\n\n[^1]: Note.\n\n', '> '),
+        (
+          'in the open footnote',
+          'See [^1] and [^2].\n\n[^2]: Other.\n\n[^1]: > x\n',
+          '    > ',
+        ),
+      ]) {
+    test('a token under a long container $name reads a few blocks', () {
+      final StreamingMarkdownController controller =
+          StreamingMarkdownController(options: _htmlOptions)..append(
+            '$lead$quote> lead\n$quote\n${'$quote- item\n' * 200}$quote- tail',
+          );
+      addTearDown(controller.dispose);
+      MarkdownDocument before = controller.document;
+      _deepContainers(before.blocks);
+      for (int i = 0; i < 4; i++) {
+        controller.append(' word');
+        carryNestingFacts(before, controller.document);
+        before = controller.document;
+        final int visits = debugDeepNestingVisitCount;
+        for (final MarkdownBlockNode block in before.blocks) {
+          containerNestsDeeply(block, fallbackOptions: _htmlOptions);
+        }
+        expect(debugDeepNestingVisitCount - visits, lessThan(20));
+      }
+    });
+  }
 
   // Mutation: drop the `documentExtends` check from `carryNestingFacts`.
   test('text that replaces a stream takes no nesting facts over', () {

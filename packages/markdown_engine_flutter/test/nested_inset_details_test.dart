@@ -236,6 +236,23 @@ void main() {
     expect(_drawn(tester).boxes, hasLength(1));
   });
 
+  // Mutation: keep the state in `_DetailsBranchState.isOpen` when the block
+  // says something else about how it starts out.
+  testWidgets('a details block the reader closed starts out open again once '
+      'its source said otherwise in between', (WidgetTester tester) async {
+    const Key key = ValueKey<String>('view');
+    final String Function(String body, {bool open}) source =
+        _sources['a quote']!;
+    final String open = source(_body, open: true);
+    await _pump(tester, open, width: 200.0, key: key);
+    await _tapSummary(tester);
+    expect(_drawn(tester).texts, isNot(contains(_body)));
+    await _pump(tester, source(_body), width: 200.0, key: key);
+    expect(_drawn(tester).texts, isNot(contains(_body)));
+    await _pump(tester, open, width: 200.0, key: key);
+    expect(_drawn(tester).texts, contains(_body));
+  });
+
   testWidgets('the intrinsic widths of a branch whose closed details block '
       'folds its deep part away are those of a shallow branch', (
     WidgetTester tester,
