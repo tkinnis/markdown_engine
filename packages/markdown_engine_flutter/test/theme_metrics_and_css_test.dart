@@ -3164,6 +3164,40 @@ Body
           contains('padding-inline-start: 35px;'),
           reason: 'orderedMarkerMinWidth + markerGap',
         );
+        final MarkdownThemeData base = MarkdownThemeData.fromColorScheme(
+          const ColorScheme.light(),
+        );
+        final String scaledCss = base
+            .copyWith(
+              fontSize: 32.0,
+              blockMetrics: base.blockMetrics.copyWith(floatGap: 7.0),
+              listMetrics: base.listMetrics.copyWith(
+                scaleWithFontSize: true,
+                unorderedMarkerWidth: 18.0,
+                orderedMarkerMinWidth: 24.0,
+                markerGap: 6.0,
+              ),
+            )
+            .toCss();
+        expect(
+          _cssRuleBody(scaledCss, 'ul'),
+          contains('padding-inline-start: 48px;'),
+          reason: 'the bullet box and gap scale with the font, as in the view',
+        );
+        expect(
+          _cssRuleBody(scaledCss, 'ol'),
+          contains('padding-inline-start: 60px;'),
+          reason: 'the number box and gap scale with the font, as in the view',
+        );
+        expect(
+          scaledCss,
+          contains('img[align="right"] { padding-left: 7px; }'),
+          reason: 'a floated image keeps the theme\'s own gap',
+        );
+        expect(
+          scaledCss,
+          contains('img[align="left"] { padding-right: 7px; }'),
+        );
         expect(_cssSelectorsNaming(css, 'ul'), <String>['ul']);
         expect(_cssSelectorsNaming(css, 'ol'), <String>['ol']);
 

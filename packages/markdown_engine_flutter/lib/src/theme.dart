@@ -3783,13 +3783,13 @@ final class MarkdownThemeData {
     css.writeln('ul {');
     css.writeln('  margin: 0 0 ${_cssPx(blockSpacing)};');
     css.writeln(
-      '  padding-inline-start: ${_cssPx(lm.unorderedMarkerWidth + lm.markerGap)};',
+      '  padding-inline-start: ${_cssPx(lm.effectiveUnorderedMarkerWidth(fontSize) + lm.effectiveMarkerGap(fontSize))};',
     );
     css.writeln('}');
     css.writeln('ol {');
     css.writeln('  margin: 0 0 ${_cssPx(blockSpacing)};');
     css.writeln(
-      '  padding-inline-start: ${_cssPx(lm.orderedMarkerMinWidth + lm.markerGap)};',
+      '  padding-inline-start: ${_cssPx(lm.orderedMarkerMinWidth * lm.scaleFactorFor(fontSize) + lm.effectiveMarkerGap(fontSize))};',
     );
     css.writeln('}');
     css.writeln('li { margin: ${_cssPx(lm.tightItemSpacing)} 0; }');
@@ -3968,12 +3968,8 @@ final class MarkdownThemeData {
     css.writeln(
       'img { max-width: 100%; height: auto; box-sizing: content-box; }',
     );
-    css.writeln(
-      'img[align="right"] { padding-left: ${_cssPx(defaultFloatGap)}; }',
-    );
-    css.writeln(
-      'img[align="left"] { padding-right: ${_cssPx(defaultFloatGap)}; }',
-    );
+    css.writeln('img[align="right"] { padding-left: ${_cssPx(bm.floatGap)}; }');
+    css.writeln('img[align="left"] { padding-right: ${_cssPx(bm.floatGap)}; }');
 
     css.writeln('.math-inline {');
     css.writeln('  font-family: $codeFont;');
