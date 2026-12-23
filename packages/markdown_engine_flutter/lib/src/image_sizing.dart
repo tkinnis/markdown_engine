@@ -494,6 +494,11 @@ Widget percentSizedImage(
 /// ([MarkdownImageRequest.refusal] is `null`) to match the engine's refusal
 /// placeholder sizing.
 ///
+/// `MarkdownTheme.of(context)` in a builder reads the `MarkdownTheme` around
+/// the view, not the view's own `theme` argument. Give a view with custom
+/// colors its theme through a `MarkdownTheme`, or pass [theme] the same
+/// [MarkdownThemeData] the view was given.
+///
 /// ```dart
 /// imageRequestBuilder: (BuildContext context, MarkdownImageRequest request) =>
 ///     request.refusal != null

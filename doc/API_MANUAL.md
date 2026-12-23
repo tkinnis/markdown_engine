@@ -890,7 +890,7 @@ Widget buildIntegratedMarkdownView(
 }
 ```
 
-An image builder that matches the engine's GitHub file-view image box wraps the image it draws in `sizeMarkdownImage` with `markdownImageFit` and no pixel `width` or `height` on the child:
+An image builder that matches the engine's GitHub file-view image box wraps the image it draws in `sizeMarkdownImage` with `markdownImageFit` and no pixel `width` or `height` on the child. `MarkdownTheme.of(context)` in a builder reads the `MarkdownTheme` around the view, not the view's own `theme:` argument, so a view with custom colours is wrapped in a `MarkdownTheme`, or the builder passes the same `MarkdownThemeData` the view was given:
 
 ```dart
 MarkdownBuilderDelegates(
