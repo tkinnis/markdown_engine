@@ -2013,13 +2013,20 @@ final class _SpanContext {
   /// Column of the GFM table cell being resolved.
   int activeTableColIndex = 0;
 
+  /// Whether the block whose inlines resolve stands at the top level of the
+  /// document, where an image a tag leaves beside it has a paragraph of its
+  /// own.
+  bool openBlockAtTopLevel = false;
+
   /// Starts capturing the open-block [HtmlTree] of the block whose inlines
-  /// resolve next, whose element is [tagId], and returns [tagId]. Called
+  /// resolve next, whose element is [tagId] and which stands at the top
+  /// level of the document when [topLevel], and returns [tagId]. Called
   /// under `resolveHtml` alone; [takeOpenBlockCapture] ends the capture.
   @pragma('vm:prefer-inline')
-  int beginOpenBlockCapture(int tagId) {
+  int beginOpenBlockCapture(int tagId, {bool topLevel = false}) {
     _countHtmlResolutionStateWrite();
     openBlockTagId = tagId;
+    openBlockAtTopLevel = topLevel;
     captureOpenBlockTree = true;
     lastOpenBlockTree = null;
     return tagId;
@@ -2032,12 +2039,14 @@ final class _SpanContext {
     final HtmlTree? tree = lastOpenBlockTree;
     lastOpenBlockTree = null;
     openBlockTagId = htmlParagraphTagId;
+    openBlockAtTopLevel = false;
     captureOpenBlockTree = false;
     return tree;
   }
 
-  /// Restores [openBlockTagId], [captureOpenBlockTree] and
-  /// [lastOpenBlockTree] to their values between blocks.
+  /// Restores [openBlockTagId], [openBlockAtTopLevel],
+  /// [captureOpenBlockTree] and [lastOpenBlockTree] to their values between
+  /// blocks.
   ///
   /// Only [beginOpenBlockCapture] sets them, under `resolveHtml`, and the
   /// HTML pairing that reads them runs under `resolveHtml` alone, so a
@@ -2046,6 +2055,7 @@ final class _SpanContext {
   void clearOpenBlockCapture() {
     _countHtmlResolutionStateWrite();
     openBlockTagId = htmlParagraphTagId;
+    openBlockAtTopLevel = false;
     captureOpenBlockTree = false;
     lastOpenBlockTree = null;
   }
@@ -3791,14 +3801,15 @@ final class _InlineResolver {
   MarkdownBlockNode _resolveHeading(
     RawHeading raw,
     _CarryContext? carry,
-    MarkdownBlockNode? prev,
-  ) {
+    MarkdownBlockNode? prev, {
+    required bool topLevel,
+  }) {
     _blockCreatedHeading = true;
     _resolvedHeadingCount++;
     final int headingTagId = htmlHeadingTagIdOf(raw.level);
     final bool resolveHtml = options.resolveHtml;
     if (resolveHtml) {
-      _sc.beginOpenBlockCapture(headingTagId);
+      _sc.beginOpenBlockCapture(headingTagId, topLevel: topLevel);
     }
     final String? explicitId = raw.explicitId;
     final bool hasExplicit = options.explicitHeadingIds && explicitId != null;
@@ -4087,6 +4098,7 @@ final class _InlineResolver {
       baseSpan: raw.span,
       literalMap: raw.literalMap,
       inheritedListAncestry: _htmlListAncestryOf(raw),
+      wrapsRootImages: topLevel,
       obtainSlugBatch: _obtainSlugBatch,
       onHeadingCreated: _onHtmlHeadingCreated,
       controlFree: _controlFree,
@@ -4108,6 +4120,7 @@ final class _InlineResolver {
         final int expectedTagId = resolveHtml
             ? _sc.beginOpenBlockCapture(
                 _sc.inTightListItem ? htmlListItemTagId : htmlParagraphTagId,
+                topLevel: topLevel,
               )
             : htmlParagraphTagId;
         final List<MarkdownInlineNode> ch = _parseInlineString(
@@ -4127,7 +4140,7 @@ final class _InlineResolver {
           null,
         );
       case RawHeading():
-        return _resolveHeading(raw, null, null);
+        return _resolveHeading(raw, null, null, topLevel: topLevel);
       case RawCodeBlock():
         return createFrozenCodeBlockNode(
           blockId: raw.blockId,
@@ -4291,6 +4304,7 @@ final class _InlineResolver {
         final int expectedTagId = resolveHtml
             ? _sc.beginOpenBlockCapture(
                 _sc.inTightListItem ? htmlListItemTagId : htmlParagraphTagId,
+                topLevel: topLevel,
               )
             : htmlParagraphTagId;
         final List<MarkdownInlineNode> ch = _parseInlineStringWithCarry(
@@ -4311,7 +4325,7 @@ final class _InlineResolver {
           prev,
         );
       case RawHeading():
-        return _resolveHeading(raw, carry, prev);
+        return _resolveHeading(raw, carry, prev, topLevel: topLevel);
       case RawCodeBlock():
         prev as CodeBlockNode;
         _carryKept = true;
@@ -4352,14 +4366,15 @@ final class _InlineResolver {
           htmlBlockLiteralMapOf(prev),
           raw.literalMap,
         );
-        final bool sameAncestry =
+        final bool samePlace =
             !options.resolveHtml ||
-            !_nestsLists ||
             (prevPre != null &&
-                prevPre.inheritedListAncestry == _htmlListAncestryOf(raw));
+                prevPre.wrapsRootImages == topLevel &&
+                (!_nestsLists ||
+                    prevPre.inheritedListAncestry == _htmlListAncestryOf(raw)));
         if (!sameConfig ||
             !sameMap ||
-            !sameAncestry ||
+            !samePlace ||
             (options.resolveHtml && prevPre == null)) {
           _carryKept = false;
           return createFrozenHtmlBlockNode(
@@ -7438,6 +7453,7 @@ final class _InlineScanner {
         inheritedListAncestry: resolver._nestsLists
             ? resolver._sc.activeListAncestry
             : ListAncestry.none,
+        wrapsRootImages: resolver._sc.openBlockAtTopLevel,
         onStep: _countInlineHtmlPairingSteps,
       );
       nodes = resolved.inlines;

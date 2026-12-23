@@ -52,6 +52,12 @@ sealed class HtmlFragmentSource {
   /// list nesting is active, read without resolving it.
   ListAncestry get inheritedListAncestry;
 
+  /// Whether an image left at the root of the fragment's tree has a
+  /// paragraph of its own ([wrapRootImagesInParagraphs]), read without
+  /// resolving it: true for a block at the top level of the document, false
+  /// for one inside a container, whose root is the container's place.
+  bool get wrapsRootImages;
+
   /// This fragment for a block whose id is [newPrefix] in place of
   /// [oldPrefix]: each `[oldPrefix]-*` id of its blocks is `[newPrefix]-*`.
   /// One not resolved yet stays so.
@@ -68,6 +74,7 @@ final class ResolvedHtmlFragment extends HtmlFragmentSource {
     this.maxUlDepth = 0,
     this.maxOlDepth = 0,
     this.inheritedListAncestry = ListAncestry.none,
+    this.wrapsRootImages = true,
     required this.headingBindings,
     this.hasCustomHeadingSlugs = false,
     this.tree,
@@ -107,6 +114,9 @@ final class ResolvedHtmlFragment extends HtmlFragmentSource {
   /// when GitHub list nesting is active.
   @override
   final ListAncestry inheritedListAncestry;
+
+  @override
+  final bool wrapsRootImages;
 
   /// Child-index paths from [blocks] to each [HeadingNode] produced from an
   /// [HtmlElement] in this fragment.
@@ -200,6 +210,9 @@ final class DeferredHtmlFragment extends HtmlFragmentSource {
 
   @override
   ListAncestry get inheritedListAncestry => ListAncestry.none;
+
+  @override
+  bool get wrapsRootImages => true;
 
   @override
   ResolvedHtmlFragment get fragment => _resolved ??=
@@ -634,6 +647,7 @@ ResolvedHtmlFragment parseHtmlBlockFragment(
   SourceSpan baseSpan = SourceSpan.zero,
   Int32List? literalMap,
   ListAncestry inheritedListAncestry = ListAncestry.none,
+  bool wrapsRootImages = true,
   HeadingSlugBatch Function()? obtainSlugBatch,
   void Function()? onHeadingCreated,
   bool controlFree = false,
@@ -649,6 +663,7 @@ ResolvedHtmlFragment parseHtmlBlockFragment(
     baseSpan: baseSpan,
     literalMap: literalMap,
     inheritedListAncestry: inheritedListAncestry,
+    wrapsRootImages: wrapsRootImages,
     obtainSlugBatch: obtainSlugBatch,
     onHeadingCreated: onHeadingCreated,
     controlFree: controlFree,
@@ -670,6 +685,7 @@ ResolvedHtmlFragment parseHtmlBlockFragmentTransient(
   required SourceSpan baseSpan,
   Int32List? literalMap,
   ListAncestry inheritedListAncestry = ListAncestry.none,
+  bool wrapsRootImages = true,
 }) {
   assert(() {
     _debugTransientHtmlFragmentParseCount++;
@@ -682,6 +698,7 @@ ResolvedHtmlFragment parseHtmlBlockFragmentTransient(
     baseSpan: baseSpan,
     literalMap: literalMap,
     inheritedListAncestry: inheritedListAncestry,
+    wrapsRootImages: wrapsRootImages,
   );
 }
 
@@ -692,6 +709,7 @@ ResolvedHtmlFragment _parseHtmlBlockFragmentBody(
   required SourceSpan baseSpan,
   Int32List? literalMap,
   ListAncestry inheritedListAncestry = ListAncestry.none,
+  bool wrapsRootImages = true,
   HeadingSlugBatch Function()? obtainSlugBatch,
   void Function()? onHeadingCreated,
   bool controlFree = false,
@@ -720,6 +738,7 @@ ResolvedHtmlFragment _parseHtmlBlockFragmentBody(
           trackLines: trackSpans,
           controlFree: controlFree,
           inheritedListAncestry: inheritedListAncestry,
+          wrapsRootImages: wrapsRootImages,
         )
       : buildHtmlTree(
           parseSource,
@@ -743,6 +762,7 @@ ResolvedHtmlFragment _parseHtmlBlockFragmentBody(
       literalMap: literalMap,
     ),
     inheritedListAncestry: inheritedListAncestry,
+    wrapsRootImages: wrapsRootImages,
     obtainSlugBatch: obtainSlugBatch,
     onHeadingCreated: onHeadingCreated,
     controlFree: controlFree,
@@ -794,6 +814,7 @@ ResolvedHtmlFragment _convertHtmlLiteralTree(
   required MarkdownOptions options,
   required _HtmlLiteralSpans? spans,
   ListAncestry inheritedListAncestry = ListAncestry.none,
+  bool wrapsRootImages = true,
   HeadingSlugBatch Function()? obtainSlugBatch,
   void Function()? onHeadingCreated,
   required bool controlFree,
@@ -814,6 +835,7 @@ ResolvedHtmlFragment _convertHtmlLiteralTree(
     final ResolvedHtmlFragment? converted = builder.convertRoot(
       tree.root,
       tree: options.resolveHtml ? tree : null,
+      wrapsRootImages: wrapsRootImages,
     );
     if (converted != null) {
       return converted;
@@ -825,6 +847,7 @@ ResolvedHtmlFragment _convertHtmlLiteralTree(
       ? ResolvedHtmlFragment(
           blocks: emptyFrozenBlockList,
           inheritedListAncestry: inheritedListAncestry,
+          wrapsRootImages: wrapsRootImages,
           headingBindings: const <({HtmlElement element, List<int> path})>[],
           tree: tree,
           restOmitted: false,
@@ -5490,7 +5513,11 @@ final class _HtmlAstBuilder {
 
   /// The fragment [root] converts to, or null when it converts to no block
   /// and no budget refused a node.
-  ResolvedHtmlFragment? convertRoot(HtmlElement root, {HtmlTree? tree}) {
+  ResolvedHtmlFragment? convertRoot(
+    HtmlElement root, {
+    HtmlTree? tree,
+    bool wrapsRootImages = true,
+  }) {
     final List<MarkdownBlockNode> rawBlocks = <MarkdownBlockNode>[];
     _collectTopLevelBlocks(root.children, out: rawBlocks);
     assert(_openSlots.isEmpty, 'every container closed');
@@ -5499,6 +5526,7 @@ final class _HtmlAstBuilder {
           ? ResolvedHtmlFragment(
               blocks: emptyFrozenBlockList,
               inheritedListAncestry: inheritedListAncestry,
+              wrapsRootImages: wrapsRootImages,
               headingBindings:
                   const <({HtmlElement element, List<int> path})>[],
               tree: tree,
@@ -5532,6 +5560,7 @@ final class _HtmlAstBuilder {
       maxUlDepth: _maxUlDepth,
       maxOlDepth: _maxOlDepth,
       inheritedListAncestry: inheritedListAncestry,
+      wrapsRootImages: wrapsRootImages,
       headingBindings: headingBindings,
       hasCustomHeadingSlugs: _hasCustomHeadingSlugs,
       tree: tree,
@@ -13885,6 +13914,7 @@ ResolvedHtmlFragment shiftResolvedHtmlFragment(
     maxUlDepth: fragment.maxUlDepth,
     maxOlDepth: fragment.maxOlDepth,
     inheritedListAncestry: fragment.inheritedListAncestry,
+    wrapsRootImages: fragment.wrapsRootImages,
     headingBindings: fragment.headingBindings,
     hasCustomHeadingSlugs: fragment.hasCustomHeadingSlugs,
     tree: fragment.tree,
@@ -13894,8 +13924,8 @@ ResolvedHtmlFragment shiftResolvedHtmlFragment(
 
 /// [fragment] holding [blocks] in place of its own blocks, one for one, with
 /// every other field kept: the heading flag, the list depths, the inherited
-/// list ancestry, the heading binding paths, the custom-heading-slug flag,
-/// the resolved HTML tree and the omitted rest.
+/// list ancestry, whether root images are wrapped, the heading binding paths,
+/// the custom-heading-slug flag, the resolved HTML tree and the omitted rest.
 ResolvedHtmlFragment withResolvedHtmlFragmentBlocks(
   ResolvedHtmlFragment fragment,
   List<MarkdownBlockNode> blocks,
@@ -13907,6 +13937,7 @@ ResolvedHtmlFragment withResolvedHtmlFragmentBlocks(
     maxUlDepth: fragment.maxUlDepth,
     maxOlDepth: fragment.maxOlDepth,
     inheritedListAncestry: fragment.inheritedListAncestry,
+    wrapsRootImages: fragment.wrapsRootImages,
     headingBindings: fragment.headingBindings,
     hasCustomHeadingSlugs: fragment.hasCustomHeadingSlugs,
     tree: fragment.tree,
@@ -17258,7 +17289,7 @@ final class HtmlTree {
   /// The bit of [elementKinds] for an HTML `ul` or `ol`.
   static const int listElements = 1 << 0;
 
-  /// The bit of [elementKinds] for an HTML `img`.
+  /// The bit of [elementKinds] for an image ([isHtmlImage]).
   static const int imageElements = 1 << 1;
 
   /// The bit of [elementKinds] for a node built or closed while feeding a
@@ -17587,7 +17618,8 @@ Map<String, int> debugHtmlTreeBuilderSpareHoldings() =>
 ///    joins the texts it brings together, as pass 2's builder would; the
 ///    filter after pass 2 leaves them two texts, as GitHub's sanitizer
 ///    leaves its last tree.
-/// 4. [wrapRootImagesInParagraphs].
+/// 4. [wrapRootImagesInParagraphs], when [wrapsRootImages]: the root is the
+///    top level of the document, not the place of a block in a container.
 /// 5. [nestResolvedHtmlLists] when `options.listNesting == MarkdownListNesting.github`.
 ///
 /// [trackLines] records the lines of each node in pass 1, which pass 2
@@ -17599,12 +17631,14 @@ HtmlTree resolveHtmlTree(
   bool trackLines = false,
   bool controlFree = false,
   ListAncestry inheritedListAncestry = ListAncestry.none,
+  bool wrapsRootImages = true,
 }) => _resolveHtmlTree(
   html,
   options,
   trackLines: trackLines,
   controlFree: controlFree,
   inheritedListAncestry: inheritedListAncestry,
+  wrapsRootImages: wrapsRootImages,
 )!;
 
 /// [resolveHtmlTree], or, with [onlyAtRunBase], null when the builder does
@@ -17616,6 +17650,7 @@ HtmlTree? _resolveHtmlTree(
   required bool trackLines,
   required bool controlFree,
   ListAncestry inheritedListAncestry = ListAncestry.none,
+  bool wrapsRootImages = true,
   bool onlyAtRunBase = false,
 }) {
   final MarkdownGithubSurface surface = options.githubSurface;
@@ -17670,7 +17705,9 @@ HtmlTree? _resolveHtmlTree(
       'a tree filtered where no node can move replays to itself',
     );
   }
-  tree = wrapRootImagesInParagraphs(tree);
+  if (wrapsRootImages) {
+    tree = wrapRootImagesInParagraphs(tree);
+  }
   if (options.listNesting == MarkdownListNesting.github) {
     tree = nestResolvedHtmlLists(
       tree,
@@ -24322,18 +24359,23 @@ final class HtmlTreeBuilder {
     required int end,
     required int startLine,
     required int endLine,
-  }) => HtmlElement(
-    _HtmlTag.span.index,
-    const <HtmlAttribute>[],
-    literalStart: start,
-    literalEnd: end,
-    startLineDelta: startLine,
-    endLineDelta: endLine,
-    startTagEnd: end,
-    isMarkdownOrigin: true,
-    mdOrigin: node,
-    isMdAtom: true,
-  );
+  }) {
+    if (node is ImageNode) {
+      _elementKinds |= HtmlTree.imageElements;
+    }
+    return HtmlElement(
+      _HtmlTag.span.index,
+      const <HtmlAttribute>[],
+      literalStart: start,
+      literalEnd: end,
+      startLineDelta: startLine,
+      endLineDelta: endLine,
+      startTagEnd: end,
+      isMarkdownOrigin: true,
+      mdOrigin: node,
+      isMdAtom: true,
+    );
+  }
 
   /// Puts [atom] where HTML5 puts what its Markdown node is written as: a
   /// tag, or characters for a line break written as a line feed and for a
@@ -25505,7 +25547,7 @@ final class HtmlTreeBuilder {
   /// draws something, after the last block among its children. White
   /// space, and inline elements that hold only white space (a reconstructed
   /// `<i>\n</i>`), keep nothing pending. When [parent] is the tree's root
-  /// ([atRoot]), an `img` child is passed over as white space is: the last
+  /// ([atRoot]), an image child is passed over as white space is: the last
   /// step of the pipeline gives each image left at the root a paragraph of
   /// its own ([wrapRootImagesInParagraphs]), so no later block joins it.
   static bool _holdsPendingInline(HtmlElement parent, {required bool atRoot}) {
@@ -25521,10 +25563,7 @@ final class HtmlTreeBuilder {
           if (_htmlTagFactsOf(node.tagId) & _phrasingFact == 0) {
             return false;
           }
-        case HtmlElement()
-            when atRoot &&
-                node.tagId == _HtmlTag.img.index &&
-                node.namespace == HtmlNamespace.html:
+        case HtmlElement() when atRoot && isHtmlImage(node):
           continue;
         case HtmlElement():
           final _MarkdownBlockMark? mark = node._isMarkdownOrigin
@@ -26729,6 +26768,15 @@ final class HtmlTreeBuilder {
 bool isMarkdownOriginHtmlElement(HtmlElement element) =>
     element._isMarkdownOrigin;
 
+/// Package-internal: whether [node] is an image: an HTML `img`, or the
+/// element that stands for a Markdown image.
+bool isHtmlImage(HtmlNode node) =>
+    node is HtmlElement &&
+    (node._isMdAtom
+        ? node._mdOrigin is ImageNode
+        : node.tagId == _HtmlTag.img.index &&
+              node.namespace == HtmlNamespace.html);
+
 /// Tag id of `<p>` in [HtmlTreeBuilder], for open-block paragraph pairing.
 final int htmlParagraphTagId = _HtmlTag.p.index;
 
@@ -26977,6 +27025,10 @@ HtmlElement? _extractOpenTableCellElement(
 /// ([HtmlInsertionSanitizer]), and conditional [replayHtmlTree], then maps
 /// the surviving children back to inline AST nodes without collapsing
 /// whitespace.
+///
+/// [wrapsRootImages] says the block stands at the top level of the document,
+/// where an image a tag leaves beside it has a paragraph of its own
+/// ([wrapRootImagesInParagraphs]).
 OpenBlockInlineResolution resolveOpenBlockInlines(
   List<MarkdownInlineNode> nodes, {
   required int containerTagId,
@@ -26986,6 +27038,7 @@ OpenBlockInlineResolution resolveOpenBlockInlines(
   required bool trackAbbrSuppression,
   required bool trackEmojiSuppression,
   ListAncestry inheritedListAncestry = ListAncestry.none,
+  bool wrapsRootImages = false,
   void Function([int count])? onStep,
 }) {
   final MarkdownBudgets budgets = options.effectiveBudgets;
@@ -27069,7 +27122,7 @@ OpenBlockInlineResolution resolveOpenBlockInlines(
   final bool isTableCell =
       containerTagId == htmlTableDataTagId ||
       containerTagId == htmlTableHeaderTagId;
-  if (!isTableCell) {
+  if (wrapsRootImages) {
     tree = wrapRootImagesInParagraphs(tree);
   }
   if (options.listNesting == MarkdownListNesting.github) {

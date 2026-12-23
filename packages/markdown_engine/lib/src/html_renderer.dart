@@ -3134,6 +3134,7 @@ final class _HtmlRenderState {
     final ListAncestry effectiveAncestry = _nestsLists
         ? _listAncestry
         : ListAncestry.none;
+    final bool wrapsRootImages = pre?.wrapsRootImages ?? true;
     ResolvedHtmlFragment fragment;
     if (pre != null &&
         pre.tree != null &&
@@ -3147,6 +3148,7 @@ final class _HtmlRenderState {
         parentBlockId: block.blockId,
         options: options,
         inheritedListAncestry: effectiveAncestry,
+        wrapsRootImages: wrapsRootImages,
         controlFree: _controlFree,
       );
     }
@@ -3157,6 +3159,7 @@ final class _HtmlRenderState {
           options,
           controlFree: _controlFree,
           inheritedListAncestry: effectiveAncestry,
+          wrapsRootImages: wrapsRootImages,
         );
     final String output = serializeResolvedHtml(
       tree,

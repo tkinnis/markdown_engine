@@ -4114,6 +4114,7 @@ ResolvedHtmlFragment _convertHtmlBlock(
   bool trackSpans = true,
 }) {
   final SourceSpan baseSpan = trackSpans ? block.span : SourceSpan.zero;
+  final bool wrapsRootImages = block._fragmentSource?.wrapsRootImages ?? true;
   return transient
       ? parseHtmlBlockFragmentTransient(
           block.literal,
@@ -4121,6 +4122,7 @@ ResolvedHtmlFragment _convertHtmlBlock(
           options: options,
           baseSpan: baseSpan,
           literalMap: block._literalMap,
+          wrapsRootImages: wrapsRootImages,
         )
       : parseHtmlBlockFragment(
           block.literal,
@@ -4128,6 +4130,7 @@ ResolvedHtmlFragment _convertHtmlBlock(
           options: options,
           baseSpan: baseSpan,
           literalMap: block._literalMap,
+          wrapsRootImages: wrapsRootImages,
         );
 }
 
@@ -4424,9 +4427,10 @@ final class HtmlBlockNode extends MarkdownBlockNode {
 /// Whether [a] and [b], HTML blocks with equal literals, were resolved in
 /// the same context under `resolveHtml`: the same map from their literal to
 /// the source, which the containers around a block write (a quote's `>`
-/// markers, an item's indent), and the same lists around them. A block's
-/// resolution reads both, so two blocks resolved in different contexts are
-/// never one block's content.
+/// markers, an item's indent), the same lists around them, and both or
+/// neither at the top level of the document. A block's resolution reads all
+/// three, so two blocks resolved in different contexts are never one block's
+/// content.
 bool _sameHtmlBlockContext(HtmlBlockNode a, HtmlBlockNode b) {
   if (!(a._options?.resolveHtml ?? false) &&
       !(b._options?.resolveHtml ?? false)) {
@@ -4434,7 +4438,8 @@ bool _sameHtmlBlockContext(HtmlBlockNode a, HtmlBlockNode b) {
   }
   return literalMapsEqual(a._literalMap, b._literalMap) &&
       a._fragmentSource?.inheritedListAncestry ==
-          b._fragmentSource?.inheritedListAncestry;
+          b._fragmentSource?.inheritedListAncestry &&
+      a._fragmentSource?.wrapsRootImages == b._fragmentSource?.wrapsRootImages;
 }
 
 /// Whether [a] and [b], HTML blocks with equal literals, hold equal

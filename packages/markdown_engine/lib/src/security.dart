@@ -6,7 +6,6 @@ import 'html_block_parser.dart'
     show
         HtmlAttribute,
         HtmlElement,
-        HtmlNamespace,
         HtmlNode,
         HtmlTagNames,
         HtmlText,
@@ -22,6 +21,7 @@ import 'html_block_parser.dart'
         htmlSharedPrefixOf,
         htmlSkippedTagOf,
         htmlUnwrapCanMoveNodes,
+        isHtmlImage,
         isHtmlModelPhrasingTag,
         isMarkdownOriginHtmlElement,
         isHtmlModelTagId,
@@ -2387,15 +2387,15 @@ final DebugCounterSlot<DebugStepCount> _rootImageScans =
   return (result, counter.count);
 }
 
-/// The tag ids of `img` and `p`, which [wrapRootImagesInParagraphs] reads.
-final int _imgTagId = htmlModelTagIdOf('img');
+/// The tag id of the `p` [wrapRootImagesInParagraphs] creates.
 final int _paragraphTagId = htmlModelTagIdOf('p');
 
-/// [tree] with every `img` whose parent is the root moved into a new `p`
-/// element of its own at its place, at the image's offsets and lines, as
-/// GitHub's pipeline wraps an image left at the top level after its tag
-/// filter: the last step of the resolved-HTML pipeline, under every tag
-/// set.
+/// [tree], whose root is the top level of the document, with every image
+/// ([isHtmlImage]: an HTML `img` or a Markdown image) whose parent is the
+/// root moved into a new `p` element of its own at its place, at the image's
+/// offsets and lines, as GitHub's pipeline wraps an image left at the top
+/// level after its tag filter: the last step of the resolved-HTML pipeline,
+/// under every tag set.
 ///
 /// Text beside such an image stays bare, and two images give two
 /// paragraphs. An image whose parent is any element is not wrapped: one
@@ -2414,7 +2414,7 @@ HtmlTree wrapRootImagesInParagraphs(HtmlTree tree) {
   final List<HtmlNode> children = tree.root.children;
   bool any = false;
   for (final HtmlNode node in children) {
-    if (_isHtmlImage(node)) {
+    if (isHtmlImage(node)) {
       any = true;
       break;
     }
@@ -2426,7 +2426,7 @@ HtmlTree wrapRootImagesInParagraphs(HtmlTree tree) {
   copyHtmlFlowFacts(tree.root, root);
   copyHtmlFootnoteFlags(tree.root, root);
   for (final HtmlNode node in children) {
-    if (_isHtmlImage(node)) {
+    if (isHtmlImage(node)) {
       final HtmlElement paragraph = HtmlElement(
         _paragraphTagId,
         const <HtmlAttribute>[],
@@ -2451,11 +2451,6 @@ HtmlTree wrapRootImagesInParagraphs(HtmlTree tree) {
     replayCanChange: tree.replayCanChange,
   );
 }
-
-bool _isHtmlImage(HtmlNode node) =>
-    node is HtmlElement &&
-    node.tagId == _imgTagId &&
-    node.namespace == HtmlNamespace.html;
 
 /// Package-internal HTML boolean attributes written with an empty value
 /// (`name=""`) when present without an explicit value in raw HTML.

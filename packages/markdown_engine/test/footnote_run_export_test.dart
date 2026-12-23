@@ -277,6 +277,15 @@ void main() {
       );
     });
 
+    test('has them after an image that a tag leaves outside the section, in '
+        'a paragraph of its own', () {
+      _expectBody(
+        'x[^a]\n\n[^a]: t </section>![i](/i.png) b\n',
+        '<p>x[REF a 1]</p>\n[SECTION]\n[LI a]\n<p>t </p></li></ol></section>'
+            '<p><img src="/i.png" alt="i" /></p> b [BR a 1]<p></p>',
+      );
+    });
+
     test('keeps the space before them out of its text', () {
       for (final ({String name, MarkdownOptions options}) preset in _presets) {
         for (final (String source, String text) in const <(String, String)>[
