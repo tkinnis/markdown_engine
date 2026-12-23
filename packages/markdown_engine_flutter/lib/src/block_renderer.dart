@@ -7961,7 +7961,7 @@ final class _MarkdownDetailsBlockState extends State<_MarkdownDetailsBlock> {
           if (isOpen) ...<Widget>[
             MarkdownFlowRule(
               child: Container(
-                height: chrome.cardBorderWidth,
+                height: _drawnBorderWidth(chrome.cardBorderWidth),
                 color: theme.border,
               ),
             ),

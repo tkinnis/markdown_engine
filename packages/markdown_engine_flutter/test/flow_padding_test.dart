@@ -460,6 +460,25 @@ void main() {
       }
     });
 
+    // Mutation: give the rule under an open details summary the theme's width
+    // as written -> a width under zero fails its layout.
+    testWidgets('a details card whose border width is zero or less draws no '
+        'line between its summary and its body', (WidgetTester tester) async {
+      for (final double width in <double>[0.0, -4.0]) {
+        await _pumpView(
+          tester,
+          '<details open><summary>Summary</summary>\n\nBody\n\n</details>',
+          theme: MarkdownThemeData.light(
+            chromeMetrics: MarkdownChromeMetrics(cardBorderWidth: width),
+          ),
+        );
+        expect(tester.takeException(), isNull, reason: '$width');
+        final Finder rule = find.byType(MarkdownFlowRule);
+        expect(rule, findsOneWidget, reason: '$width');
+        expect(tester.getSize(rule).height, 0.0, reason: '$width');
+      }
+    });
+
     // Mutation: keep SizedBox(width: double.infinity) in _buildAlignedBlock
     // -> no expanding padding box mounts for the aligned block.
     testWidgets('an aligned block takes the offered width and answers its '
