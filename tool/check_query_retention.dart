@@ -1,7 +1,9 @@
 // Retention gate for the query APIs: the heap after GC, read through the VM
-// service, must not grow when documents are queried. Each check runs in one
-// process with every code path warmed first, so compiled code does not
-// count. Run on an idle host:
+// service, must not grow when documents are queried. The heap leaves out the
+// VM's own objects for compiled code: the compiler works in the background
+// for as long as the process runs, whatever the documents hold. Every code
+// path is warmed first all the same, so that what a first call sets up is
+// not counted either. Run on an idle host:
 //
 //   dart run --enable-vm-service=0 --enable-asserts \
 //       tool/check_query_retention.dart
@@ -29,6 +31,26 @@ late String isolateId;
 
 Map<String, int> lastByClass = <String, int>{};
 
+/// The VM's classes for compiled code and what the compiler records about
+/// it. They belong to no library, which tells them from a class of the same
+/// name in a package.
+const Set<String> compiledCodeClasses = <String>{
+  'Code',
+  'CodeSourceMap',
+  'CompressedStackMaps',
+  'Field',
+  'ICData',
+  'Instructions',
+  'ObjectPool',
+  'PcDescriptors',
+};
+
+bool isCompiledCode(ClassRef? type) =>
+    (type?.library?.name ?? '').isEmpty &&
+    compiledCodeClasses.contains(type?.name);
+
+/// The bytes the isolate's objects take after a GC, without compiled code,
+/// as the least of three readings.
 Future<int> heap() async {
   int best = 1 << 62;
   for (int i = 0; i < 3; i++) {
@@ -39,6 +61,9 @@ Future<int> heap() async {
     int bytes = 0;
     final Map<String, int> by = <String, int>{};
     for (final ClassHeapStats c in p.members!) {
+      if (isCompiledCode(c.classRef)) {
+        continue;
+      }
       bytes += c.bytesCurrent ?? 0;
       by['${c.classRef?.library?.name}:${c.classRef?.name}'] =
           c.bytesCurrent ?? 0;
