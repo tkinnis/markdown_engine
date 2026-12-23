@@ -25468,9 +25468,9 @@ final class HtmlTreeBuilder {
   /// does. The inline parser pairs the raw tags of one inline list, so the
   /// node of a block with several (a table's cells, a definition list's
   /// terms and definitions) misses a tag that acts past its own list: in a
-  /// table one that leaves a raw-text element open or closes the cell it is
-  /// in, and in a definition list any raw tag, which can also close the part
-  /// it is in.
+  /// table one that closes the cell it is in or a raw-text element an earlier
+  /// cell opened, and in a definition list any raw tag, which can also close
+  /// the part it is in.
   bool _feedLeafContent(MarkdownBlockNode block) {
     final MarkdownOptions options = _runOptions!;
     final SourceSpan span = block.span;
@@ -25522,7 +25522,7 @@ final class HtmlTreeBuilder {
               blockSpan: cellSpan,
               options: options,
             );
-            whole = whole && !_readsRawText && _stack.contains(opened);
+            whole = whole && _stack.contains(opened);
             _feedPartEnd(cellTagId, cellSpan.endOffset);
             _feedNewline(cellSpan.endOffset);
           }

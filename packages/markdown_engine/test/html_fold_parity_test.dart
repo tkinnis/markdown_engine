@@ -2195,6 +2195,16 @@ void main() {
             github: '<p><em>p  l</em> m</p>\n',
             comment: null,
           ),
+          (
+            source: '*k <textarea> z* more </textarea> w',
+            github: '<p><em>k  w</em></p><em>\n</em>\n',
+            comment: '<p><em>k  w</em></p>\n',
+          ),
+          (
+            source: '~~k <textarea> z~~ m\n\nnext </textarea> w',
+            github: '<p><del>k  w</del></p>\n',
+            comment: null,
+          ),
         ], options.copyWith(gfmTagFilter: false));
       });
 
@@ -2303,6 +2313,38 @@ void main() {
                 github: '<$tag>\n$github</$tag>\n',
                 comment: '<$tag>\n$comment</$tag>\n',
               ),
+          ], options);
+        }
+      });
+
+      test('$name: a tight item that starts with another block its raw tags '
+          'split writes a line feed before it, and after a heading', () {
+        String heading(String id) => name == 'github' ? ' id="$id"' : '';
+        for (final (String item, String html) in <(String, String)>[
+          (
+            '- # a <div>b</div> c',
+            '\n<h1${heading('user-content-a-b-c')}>a <div>b</div> c</h1>\n',
+          ),
+          (
+            '- t\n  # a <div>b</div> c',
+            't\n<h1${heading('user-content-a-b-c')}>a <div>b</div> c</h1>\n',
+          ),
+          (
+            '- # a <div>b</div> c\n  t',
+            '\n<h1${heading('user-content-a-b-c')}>a <div>b</div> c</h1>\nt',
+          ),
+          ('- <div>b</div> c', '\n<div>b</div> c\n'),
+          (
+            '- [x] <div>b',
+            '<input type="checkbox" checked="" disabled="" /> <div>b</div>',
+          ),
+        ]) {
+          expectCases(<_PartCase>[
+            (
+              source: item,
+              github: '<ul>\n<li>$html</li>\n</ul>\n',
+              comment: null,
+            ),
           ], options);
         }
       });

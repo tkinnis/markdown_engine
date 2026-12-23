@@ -239,6 +239,20 @@ final class HtmlRenderer {
   ).html;
 }
 
+/// The HTML of one open block that raw block elements split, or of one run
+/// of the document stream, and the index of the block after it.
+///
+/// `startsParagraph` is whether the block is the paragraph a tight list item
+/// starts with, which stands right after the item's start tag whatever block
+/// its raw tags put first. `isHeading` is whether it is a heading, which ends
+/// its own line in a tight item, as a paragraph doesn't.
+typedef _SplitBlockHtml = ({
+  String html,
+  int end,
+  bool startsParagraph,
+  bool isHeading,
+});
+
 final class _HtmlRenderState {
   _HtmlRenderState({
     required this.options,
@@ -859,10 +873,7 @@ final class _HtmlRenderState {
   /// the elements they share are written once, and the index after them.
   /// Null when `blocks[start]` is not the first of such blocks.
   ///
-  /// `startsParagraph` is whether the split block is the paragraph a tight
-  /// list item starts with, which stands right after the item's start tag
-  /// whatever block its raw tags put first.
-  ({String html, int end, bool startsParagraph})? _splitOpenBlockRun(
+  _SplitBlockHtml? _splitOpenBlockRun(
     List<MarkdownBlockNode> blocks,
     int start,
   ) {
@@ -870,7 +881,12 @@ final class _HtmlRenderState {
     final Object? tree = first?.runTree;
     if (tree is HtmlFoldRunTree && first!.startNodeIndex < first.endNodeIndex) {
       final ({String html, int end}) run = _foldRun(blocks, start, first, tree);
-      return (html: run.html, end: run.end, startsParagraph: false);
+      return (
+        html: run.html,
+        end: run.end,
+        startsParagraph: false,
+        isHeading: false,
+      );
     }
     if (first == null ||
         tree is! HtmlTree ||
@@ -879,10 +895,10 @@ final class _HtmlRenderState {
     }
     final HtmlElement container;
     final bool startsParagraph = isOpenBlockSplitListItemTree(tree);
+    final bool isHeading = isOpenBlockHeadingGroupTree(tree);
     if (startsParagraph) {
       container = tree.root.children[0] as HtmlElement;
-    } else if (isOpenBlockHeadingGroupTree(tree) ||
-        !isOpenBlockHtmlTree(tree)) {
+    } else if (isHeading || !isOpenBlockHtmlTree(tree)) {
       container = tree.root;
     } else {
       return null;
@@ -921,7 +937,12 @@ final class _HtmlRenderState {
       inAnchor: _inAnchorElement || _openLinkWrapperCount > 0,
       writeMarkdownInline: _writeOpenBlockMarkdownInline,
     );
-    return (html: html, end: end, startsParagraph: startsParagraph);
+    return (
+      html: html,
+      end: end,
+      startsParagraph: startsParagraph,
+      isHeading: isHeading,
+    );
   }
 
   /// The HTML of the run of the document stream whose first fold-layer node
@@ -1138,8 +1159,7 @@ final class _HtmlRenderState {
     }
     int i = 0;
     while (i < kept.length && !_outputBudgetReached) {
-      final ({String html, int end, bool startsParagraph})? run =
-          _splitOpenBlockRun(kept, i);
+      final _SplitBlockHtml? run = _splitOpenBlockRun(kept, i);
       if (run != null) {
         buffer.writeln(run.html);
         i = run.end;
@@ -1249,8 +1269,7 @@ final class _HtmlRenderState {
           return;
         }
         if (options.resolveHtml) {
-          final ({String html, int end, bool startsParagraph})? run =
-              _splitOpenBlockRun(blocks, i);
+          final _SplitBlockHtml? run = _splitOpenBlockRun(blocks, i);
           if (run != null) {
             buffer.write(run.html);
             if (run.html.isNotEmpty && !run.html.endsWith('\n')) {
@@ -2127,6 +2146,9 @@ final class _HtmlRenderState {
     }
 
     if (tight) {
+      // Whether the block before ends without a line feed, as a paragraph
+      // does: the line feed is written once another block follows.
+      bool lineOpen = false;
       int i = 0;
       while (i < children.length) {
         if (_outputBudgetReached) {
@@ -2134,9 +2156,11 @@ final class _HtmlRenderState {
         }
         final MarkdownBlockNode child = children[i];
         final bool isFirst = i == 0;
+        if (lineOpen) {
+          buffer.writeln();
+        }
         if (options.resolveHtml) {
-          final ({String html, int end, bool startsParagraph})? run =
-              _splitOpenBlockRun(children, i);
+          final _SplitBlockHtml? run = _splitOpenBlockRun(children, i);
           if (run != null) {
             if (isFirst &&
                 child is! ParagraphNode &&
@@ -2152,16 +2176,14 @@ final class _HtmlRenderState {
                 writeTaskCheckboxHtml(buffer, checked: item.taskState!);
                 buffer.write(' ');
               }
-            } else if (child is ParagraphNode &&
-                children[i - 1] is ParagraphNode) {
-              // A paragraph before any other block ends its own line.
-              buffer.writeln();
             }
             buffer.write(run.html);
+            lineOpen = !run.isHeading;
+            if (!lineOpen) {
+              buffer.writeln();
+            }
             if (run.end == children.length) {
               buffer.write('</li>\n');
-            } else {
-              buffer.writeln();
             }
             i = run.end;
             continue;
@@ -2175,14 +2197,11 @@ final class _HtmlRenderState {
               writeTaskCheckboxHtml(buffer, checked: item.taskState!);
               buffer.write(' ');
             }
-          } else if (children[i - 1] is ParagraphNode) {
-            buffer.writeln();
           }
           _renderOpenBlockInlines(child, rawParagraphInlines(child));
+          lineOpen = true;
           if (isLast) {
             buffer.write('</li>\n');
-          } else if (children[i + 1] is! ParagraphNode) {
-            buffer.writeln();
           }
         } else {
           if (isFirst) {
@@ -2193,6 +2212,7 @@ final class _HtmlRenderState {
             }
           }
           renderBlock(child);
+          lineOpen = false;
           if (isLast) {
             buffer.write('</li>\n');
           }
@@ -2273,8 +2293,7 @@ final class _HtmlRenderState {
       if (options.resolveHtml) {
         // The blocks a run of the document stream maps inside the
         // definition are written once, from the run's tree.
-        final ({String html, int end, bool startsParagraph})? run =
-            _splitOpenBlockRun(children, i);
+        final _SplitBlockHtml? run = _splitOpenBlockRun(children, i);
         if (run != null) {
           buffer.write(run.html);
           if (run.html.isNotEmpty && !run.html.endsWith('\n')) {
