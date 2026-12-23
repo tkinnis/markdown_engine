@@ -2732,8 +2732,8 @@ final class _InlineResolver {
         nextRunIndex: folded.runIndex,
       );
     }
-    // A heading a run converted from its tree takes its slug in the fold
-    // layer's order, with every heading around it.
+    // A heading a run converted from its tree, or moved before a table, takes
+    // its slug in the fold layer's order, with every heading around it.
     if (folded.runIndex.convertsHeadings) {
       _sc.hasCustomHeadingSlugs = true;
     }

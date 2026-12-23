@@ -567,9 +567,9 @@ final class HtmlRunIndex {
   bool get isEmpty => runs.isEmpty;
 
   /// Whether a run converted a heading element of its tree to a
-  /// [HeadingNode]: a heading no resolution of the Markdown layer gave its
-  /// slug in the fold layer's order, so the fold layer's heading slugs are
-  /// recomputed in that order.
+  /// [HeadingNode], or moved a node before its table: no resolution of the
+  /// Markdown layer gave such a heading its slug in the fold layer's order,
+  /// so the fold layer's heading slugs are recomputed in that order.
   final bool convertsHeadings;
 
   /// The fold's snapshots at the boundaries inside its runs, which

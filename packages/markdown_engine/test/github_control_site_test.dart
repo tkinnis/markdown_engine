@@ -619,7 +619,7 @@ void main() {
         // Mutations: break any part of the fast path: report no site for a
         // reference, skip the delete or C1 test, or skip the replacement in
         // a place whose site the parse did not find.
-        final Random random = Random(opts.hashCode ^ 20261213);
+        final Random random = Random(20261213);
         int clean = 0;
         int withSite = 0;
         for (int doc = 0; doc < 400; doc++) {
