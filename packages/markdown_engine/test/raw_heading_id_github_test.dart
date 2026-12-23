@@ -354,6 +354,31 @@ void _expectIds(
 }
 
 void main() {
+  // Mutations: walk a raw summary's blocks for the outline; give an HTML
+  // heading in a summary an id.
+  test('[difference: summary-heading] a heading in a raw summary is not in '
+      'the outline, and only a Markdown one has an id', () {
+    MarkdownDocument parse(String summary) => const MarkdownEngine().parse(
+      '<details>\n<summary>$summary</summary>\n\nBody\n\n</details>\n\n'
+      '## Setup\n',
+      options: const MarkdownOptions.github(),
+    );
+    List<String> slugs(MarkdownDocument document) => <String>[
+      for (final MarkdownOutlineItem item in document.outline) item.slug,
+    ];
+
+    final MarkdownDocument html = parse('<h2>Setup</h2>');
+    expect(slugs(html), <String>['setup']);
+    expect(html.toHtml(), contains('<summary><h2>Setup</h2></summary>'));
+
+    final MarkdownDocument markdown = parse('\n\n## Setup\n\n');
+    expect(slugs(markdown), <String>['setup-1']);
+    expect(
+      markdown.toHtml(),
+      contains('<summary>\n<h2 id="user-content-setup">Setup</h2>'),
+    );
+  });
+
   group('the ids github.com gives:', () {
     for (final HeadingIdRow row in headingIdRows) {
       test(row.name, () => _expectIds(row.source, row.ids));
