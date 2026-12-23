@@ -1215,7 +1215,54 @@ final class RenderMarkdownItemRow extends RenderFlex
       _dryFloats.record(constraints, laid.placed);
       return laid.size;
     }
-    return super.computeDryLayout(constraints);
+    final Size drySize = super.computeDryLayout(constraints);
+    final double rowHeight = _dryAlignment(constraints)?.rowHeight ?? 0.0;
+    return rowHeight <= drySize.height
+        ? drySize
+        : constraints.constrain(Size(drySize.width, rowHeight));
+  }
+
+  /// Where [performLayout] puts the marker and the content under
+  /// [constraints] so that they meet on their first baselines, computed from
+  /// dry layouts alone; `null` when the row aligns no baselines, or either
+  /// child has none.
+  ({
+    double markerDy,
+    double contentDy,
+    double alignedBaseline,
+    double rowHeight,
+  })?
+  _dryAlignment(BoxConstraints constraints) {
+    final RenderBox? marker = firstChild;
+    final RenderBox? content = lastChild;
+    if (!_alignsBaselines ||
+        marker == null ||
+        content == null ||
+        identical(marker, content)) {
+      return null;
+    }
+    final BoxConstraints Function(RenderBox) constraintsFor =
+        _dryHorizontalChildConstraints(this, constraints);
+    final double? markerBaseline = marker.getDryBaseline(
+      constraintsFor(marker),
+      TextBaseline.alphabetic,
+    );
+    if (markerBaseline == null) {
+      return null;
+    }
+    final double? contentBaseline = content.getDryBaseline(
+      constraintsFor(content),
+      TextBaseline.alphabetic,
+    );
+    if (contentBaseline == null) {
+      return null;
+    }
+    return alignBaselinePair(
+      markerBaseline: markerBaseline,
+      contentBaseline: contentBaseline,
+      markerHeight: marker.getDryLayout(constraintsFor(marker)).height,
+      contentHeight: content.getDryLayout(constraintsFor(content)).height,
+    );
   }
 
   @override
@@ -1241,11 +1288,10 @@ final class RenderMarkdownItemRow extends RenderFlex
     covariant BoxConstraints constraints,
     TextBaseline baseline,
   ) {
-    if (_alignsBaselines && baseline == TextBaseline.alphabetic) {
-      final ({double? leaderBaseline, double? contentBaseline}) pair =
-          _dryHorizontalEndChildBaselines(this, constraints, baseline);
-      if (pair.leaderBaseline != null && pair.contentBaseline != null) {
-        return math.max(pair.leaderBaseline!, pair.contentBaseline!);
+    if (baseline == TextBaseline.alphabetic) {
+      final double? aligned = _dryAlignment(constraints)?.alignedBaseline;
+      if (aligned != null) {
+        return aligned;
       }
     }
     return super.computeDryBaseline(constraints, baseline);
@@ -1278,50 +1324,19 @@ final class RenderMarkdownItemRow extends RenderFlex
     }
     final BoxConstraints Function(RenderBox) constraintsFor =
         _dryHorizontalChildConstraints(this, constraints);
-    double markerDy = 0.0;
-    double contentDy = 0.0;
-    if (_alignsBaselines && !identical(marker, content)) {
-      final double? markerBaseline = marker.getDryBaseline(
-        constraintsFor(marker),
-        TextBaseline.alphabetic,
-      );
-      final double? contentBaseline = markerBaseline == null
-          ? null
-          : content.getDryBaseline(
-              constraintsFor(content),
-              TextBaseline.alphabetic,
-            );
-      if (markerBaseline != null &&
-          contentBaseline != null &&
-          markerBaseline != contentBaseline) {
-        final ({
-          double markerDy,
-          double contentDy,
-          double alignedBaseline,
-          double rowHeight,
-        })
-        aligned = alignBaselinePair(
-          markerBaseline: markerBaseline,
-          contentBaseline: contentBaseline,
-          markerHeight: marker.getDryLayout(constraintsFor(marker)).height,
-          contentHeight: content.getDryLayout(constraintsFor(content)).height,
-        );
-        markerDy = aligned.markerDy;
-        contentDy = aligned.contentDy;
-      }
-    }
+    final aligned = _dryAlignment(constraints);
     for (RenderBox? child = content; child != null;) {
       final double? baseline = markdownDryLastBaselineOf(
         child,
         constraintsFor(child),
       );
       if (baseline != null) {
-        final double dy = identical(child, content)
-            ? contentDy
+        final double? dy = identical(child, content)
+            ? aligned?.contentDy
             : identical(child, marker)
-            ? markerDy
-            : 0.0;
-        return dy + baseline;
+            ? aligned?.markerDy
+            : null;
+        return (dy ?? 0.0) + baseline;
       }
       child = (child.parentData! as FlexParentData).previousSibling;
     }
