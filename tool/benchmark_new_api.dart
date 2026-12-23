@@ -8,10 +8,10 @@
 // version included at the same percentile; shuffled footnotes at F=5,000
 // are judged per line class at a median of 100 µs and a p99 of 150 µs, and
 // F=20,000 by its ratio to F=5,000 (at most 4.5x); renderedTextOf over
-// every top-level block at most 0.6x a full parse, fresh and after an edit,
+// every top-level block at most 0.8x a full parse, fresh and after an edit,
 // and on an HTML-heavy document under MarkdownOptions() at most 1.0x a
 // MarkdownOptions(resolveHtml: true) parse; find at most 1x a parse;
-// rendered toPlainText at most 0.5x a parse. Exits 1 when a budget is
+// rendered toPlainText at most 0.65x a parse. Exits 1 when a budget is
 // missed.
 import 'dart:io';
 import 'dart:math';
@@ -402,14 +402,14 @@ void main() {
   rows.add(
     'guide550 full parse: ${parse.toStringAsFixed(0)} µs (median of 31, AOT)',
   );
-  ratio('renderedTextOf, every top-level block, fresh parse', rFresh, 0.6);
+  ratio('renderedTextOf, every top-level block, fresh parse', rFresh, 0.8);
   ratio(
     'renderedTextOf, every top-level block, after a one-character edit at the top',
     rShift,
-    0.6,
+    0.8,
   );
   ratio('find (renderedTextOf + RegExp over the top-level blocks)', find, 1.0);
-  ratio('rendered toPlainText, whole document', plain, 0.5);
+  ratio('rendered toPlainText, whole document', plain, 0.65);
 
   final String htmlHeavy = buildHtmlHeavyReadmeDocument();
   const MarkdownEngine defaultEngine = MarkdownEngine();

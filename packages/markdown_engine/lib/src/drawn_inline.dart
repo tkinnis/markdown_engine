@@ -384,6 +384,7 @@ enum _LookaheadResult { drawn, forcedBreak, contextEnd }
 
 final class _DrawnFrame {
   _DrawnFrame({
+    required this.parent,
     required this.nodes,
     required this.start,
     required this.end,
@@ -395,6 +396,8 @@ final class _DrawnFrame {
   }) : _cursor = start - 1,
        _widgetPairCloses = widgetPairCloses;
 
+  /// The frame this one was entered from, or `null` for the root list's.
+  final _DrawnFrame? parent;
   final List<MarkdownInlineNode> nodes;
   final int start;
   final int end;
@@ -443,7 +446,9 @@ final class DrawnInline {
   /// Whether [SoftBreakNode] acts as a forced line break.
   final bool softBreakAsHardBreak;
 
-  final List<_DrawnFrame> _frames = <_DrawnFrame>[];
+  /// The innermost open frame; the others follow through
+  /// [_DrawnFrame.parent].
+  _DrawnFrame? _top;
   bool _atLineStart = true;
   bool _afterCollapsibleSpace = false;
   _LookaheadResult? _tailResult;
@@ -451,7 +456,7 @@ final class DrawnInline {
   /// Drops every frame and returns the walker to the state of a new one, so
   /// one walker serves one inline list after another.
   void reset() {
-    _frames.clear();
+    _top = null;
     _atLineStart = true;
     _afterCollapsibleSpace = false;
     _tailResult = null;
@@ -459,7 +464,7 @@ final class DrawnInline {
 
   /// Whether the active frame is inside a preserve region (its own open raw
   /// `<code>`/`<tt>` or an ancestor frame's).
-  bool get inPreserve => _frames.isNotEmpty && _frames.last.inPreserve;
+  bool get inPreserve => _top?.inPreserve ?? false;
 
   /// Whether the active frame has drawn any visible content or emitted a line
   /// break.
@@ -468,11 +473,10 @@ final class DrawnInline {
   /// draws after it in its formatting context) draws no line feed and leaves
   /// `drewContent` `false`, unlike [inlinesDrawLine], which answers whether a
   /// line box exists.
-  bool get drewContent => _frames.isNotEmpty && _frames.last.drewContent;
+  bool get drewContent => _top?.drewContent ?? false;
 
   /// Whether the active frame has any raw style, quote, or code tag still open.
-  bool get hasOpenRawTags =>
-      _frames.isNotEmpty && (_frames.last._rawTags?.hasOpenTags ?? false);
+  bool get hasOpenRawTags => _top?._rawTags?.hasOpenTags ?? false;
 
   /// Pushes a sibling-list frame covering `[start, end)` of [nodes].
   ///
@@ -496,11 +500,10 @@ final class DrawnInline {
       debugDrawnInlineSteps++;
       return true;
     }());
-    final bool hasParent = _frames.isNotEmpty;
+    final _DrawnFrame? parent = _top;
     bool parentInPreserve = false;
     Map<int, int>? sharedCloses;
-    if (hasParent) {
-      final _DrawnFrame parent = _frames.last;
+    if (parent != null) {
       parentInPreserve = parent.inPreserve;
       final bool sameList = identical(nodes, parent.nodes);
       assert(
@@ -518,19 +521,18 @@ final class DrawnInline {
         sharedCloses = parent._widgetPairCloses;
       }
     }
-    _frames.add(
-      _DrawnFrame(
-        nodes: nodes,
-        start: start,
-        end: end,
-        ownContext: ownContext,
-        parentInPreserve: parentInPreserve,
-        inlineHtmlDepth: inlineHtmlDepth,
-        kbdDepth: kbdDepth,
-        widgetPairCloses: sharedCloses,
-      ),
+    _top = _DrawnFrame(
+      parent: parent,
+      nodes: nodes,
+      start: start,
+      end: end,
+      ownContext: ownContext,
+      parentInPreserve: parentInPreserve,
+      inlineHtmlDepth: inlineHtmlDepth,
+      kbdDepth: kbdDepth,
+      widgetPairCloses: sharedCloses,
     );
-    if (!hasParent || ownContext) {
+    if (parent == null || ownContext) {
       _atLineStart = true;
       _afterCollapsibleSpace = false;
       _tailResult = null;
@@ -546,18 +548,20 @@ final class DrawnInline {
   /// leaves `drewContent` `false`, unlike [inlinesDrawLine], which answers
   /// whether a line box exists.
   bool exitList() {
-    final _DrawnFrame popped = _frames.removeLast();
+    final _DrawnFrame popped = _top!;
+    final _DrawnFrame? parent = popped.parent;
+    _top = parent;
     final bool drew = popped.drewContent;
-    if (_frames.isEmpty) {
+    if (parent == null) {
       return drew;
     }
     if (popped.ownContext) {
       _atLineStart = false;
       _afterCollapsibleSpace = false;
       _tailResult = null;
-      _frames.last.drewContent = true;
+      parent.drewContent = true;
     } else if (drew) {
-      _frames.last.drewContent = true;
+      parent.drewContent = true;
     }
     return drew;
   }
@@ -571,7 +575,7 @@ final class DrawnInline {
   ///
   /// Opening `<q>` draws its opening mark and marks non-space content drawn.
   RawOpenTag? pushRawTag(RawInlineDirective directive) {
-    final _DrawnFrame frame = _frames.last;
+    final _DrawnFrame frame = _top!;
     final RawTagScope scope = frame._rawTags ??= RawTagScope(
       resolveHtml: resolveHtml,
     );
@@ -589,7 +593,7 @@ final class DrawnInline {
   /// Closing a matched `<q>` draws its closing mark and marks non-space
   /// content drawn.
   RawOpenTag? popRawTag(RawInlineDirectiveKind closeKind) {
-    final _DrawnFrame frame = _frames.last;
+    final _DrawnFrame frame = _top!;
     final RawTagScope? scope = frame._rawTags;
     if (scope == null) {
       return null;
@@ -607,7 +611,7 @@ final class DrawnInline {
   ///
   /// If any implicitly closed tag is `<q>`, non-space content is marked drawn.
   List<RawOpenTag> closeOpenRawTags() {
-    final _DrawnFrame frame = _frames.last;
+    final _DrawnFrame frame = _top!;
     final RawTagScope? scope = frame._rawTags;
     if (scope == null || !scope.hasOpenTags) {
       return const <RawOpenTag>[];
@@ -625,7 +629,7 @@ final class DrawnInline {
   /// tag at [index] within the active frame, or `null` when unmatched or at or
   /// past [maxInlineHtmlWidgetDepth].
   int? widgetPairCloseAt(int index) {
-    final _DrawnFrame frame = _frames.last;
+    final _DrawnFrame frame = _top!;
     if (frame.inlineHtmlDepth >= maxInlineHtmlWidgetDepth) {
       return null;
     }
@@ -651,7 +655,7 @@ final class DrawnInline {
       debugDrawnInlineSteps++;
       return true;
     }());
-    final _DrawnFrame frame = _frames.last;
+    final _DrawnFrame frame = _top!;
     frame._cursor = index;
     final TextNode node = nodes[index] as TextNode;
     final String raw = node.text;
@@ -659,30 +663,29 @@ final class DrawnInline {
     if (len == 0) {
       return raw;
     }
-    if (whitespaceEffectOf(classify(node, inPreserve: frame.inPreserve)) ==
-        InlineWhitespaceEffect.preserveRegion) {
+    if (frame.inPreserve &&
+        whitespaceEffectOf(classify(node, inPreserve: true)) ==
+            InlineWhitespaceEffect.preserveRegion) {
       _markNonSpaceDrawn();
       return raw;
     }
 
     // Fast path: scan once to check whether raw can be returned unchanged.
-    bool inSpace = _atLineStart || _afterCollapsibleSpace;
+    int lastSpace = _atLineStart || _afterCollapsibleSpace ? -1 : -2;
     bool needsRewrite = false;
     for (int i = 0; i < len; i++) {
       final int cu = raw.codeUnitAt(i);
       if (cu <= 0x20 && isCollapsibleInlineWhitespace(cu)) {
-        if (inSpace || cu != 0x20) {
+        if (lastSpace == i - 1 || cu != 0x20) {
           needsRewrite = true;
           break;
         }
-        inSpace = true;
-      } else {
-        inSpace = false;
+        lastSpace = i;
       }
     }
 
     if (!needsRewrite) {
-      if (!inSpace) {
+      if (lastSpace != len - 1) {
         _markNonSpaceDrawn();
         return raw;
       }
@@ -776,7 +779,7 @@ final class DrawnInline {
   /// Returns the drawn string (`' '`, `'\n'`, or `''`) of the [SoftBreakNode]
   /// at [index] in [nodes].
   String softBreak(List<MarkdownInlineNode> nodes, int index) {
-    final _DrawnFrame frame = _frames.last;
+    final _DrawnFrame frame = _top!;
     final InlineWhitespaceEffect effect = whitespaceEffectOf(
       classify(
         nodes[index],
@@ -821,7 +824,7 @@ final class DrawnInline {
       debugDrawnInlineSteps++;
       return true;
     }());
-    final _DrawnFrame frame = _frames.last;
+    final _DrawnFrame frame = _top!;
     frame._cursor = index;
     _tailResult = null;
     final _LookaheadResult next = _nextDrawn(index + 1);
@@ -870,9 +873,7 @@ final class DrawnInline {
     _atLineStart = false;
     _afterCollapsibleSpace = false;
     _tailResult = null;
-    if (_frames.isNotEmpty) {
-      _frames.last.drewContent = true;
-    }
+    _top?.drewContent = true;
   }
 
   _LookaheadResult _lookaheadAfter(int nextIndex) {
@@ -884,10 +885,9 @@ final class DrawnInline {
   }
 
   _LookaheadResult _nextDrawn(int startIndex) {
-    int frameIdx = _frames.length - 1;
+    _DrawnFrame? frame = _top;
     int scanFrom = startIndex;
-    while (frameIdx >= 0) {
-      final _DrawnFrame frame = _frames[frameIdx];
+    while (frame != null) {
       final _LookaheadResult result = _scanNextDrawn(
         frame.nodes,
         scanFrom,
@@ -904,11 +904,13 @@ final class DrawnInline {
       if (result != _LookaheadResult.contextEnd) {
         return result;
       }
-      if (frame.ownContext || frameIdx == 0) {
+      if (frame.ownContext) {
         return _LookaheadResult.contextEnd;
       }
-      frameIdx--;
-      scanFrom = _frames[frameIdx]._cursor + 1;
+      frame = frame.parent;
+      if (frame != null) {
+        scanFrom = frame._cursor + 1;
+      }
     }
     return _LookaheadResult.contextEnd;
   }

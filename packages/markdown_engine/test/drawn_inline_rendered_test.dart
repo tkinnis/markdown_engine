@@ -882,6 +882,8 @@ void main() {
     // Mutation: skip writing the marks in the plain walk instead of cutting
     // their ranges, so a block-quote paragraph that holds only `<q></q>` also
     // loses the blank line before it.
+    // Mutation: keep the blank line written before a top-level block that
+    // holds only `<q></q>`.
     test('the rendered plain text is the rendered text with every '
         'quotation-mark range left out', () {
       for (final MarkdownOptions options in const <MarkdownOptions>[
@@ -896,6 +898,8 @@ void main() {
           '> a\n>\n> <q></q>\n',
           '<p><q> a </q></p>\n',
           '> quoted <q>q</q>\n>\n> next\n',
+          'a\n\n<q></q>\n\nb\n',
+          '<q></q>\n\n***\n\nb <q>c</q>\n',
         ]) {
           final MarkdownDocument doc = _parse(source, options: options);
           final List<String> parts = <String>[];

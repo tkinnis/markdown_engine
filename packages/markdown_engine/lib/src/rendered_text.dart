@@ -383,55 +383,37 @@ String renderDocumentPlainText(
   if (blocks.isEmpty && omittedRest == null) {
     return '';
   }
-  final List<String> parts = <String>[];
+  final _RenderedTextAstBuilder builder = _RenderedTextAstBuilder(
+    withSpans: false,
+    rules: rules,
+    includeOmissions: true,
+    omissionText: omissionText,
+    recordsQuoteMarks: true,
+  );
   for (int i = 0; i < blocks.length; i++) {
     final MarkdownBlockNode block = blocks[i];
-    if (!showFrontmatter && block is FrontmatterNode) {
-      continue;
-    }
-    final String text = renderBlockPlainText(
-      block,
-      rules: rules,
-      includeOmissions: true,
-      omissionText: omissionText,
-      omitQuoteMarks: true,
-    );
-    if (text.isNotEmpty) {
-      parts.add(text);
+    if (showFrontmatter || block is! FrontmatterNode) {
+      builder._writeTopLevelBlock(block);
     }
   }
-  final String text = parts.join('\n\n');
+  final String text = builder.copyText;
   return omittedRest == null
       ? text
       : withDocumentRestNotice(text, omissionText);
 }
 
 /// Package-internal rendered-style plain text of [block]: the text
-/// [buildRenderedText] gives, built by the same walk without the map. With
-/// [includeOmissions] the walk also writes each omission notice as a
-/// paragraph of its own where the content is missing, worded by
-/// [omissionText]. With [omitQuoteMarks] the text leaves out the quotation
-/// marks a `<q>` draws, as [renderedCopyText] leaves them out of the text
-/// [buildRenderedText] gives.
+/// [buildRenderedText] gives, built by the same walk without the map.
 String renderBlockPlainText(
   MarkdownBlockNode block, {
   required RenderedTextRules rules,
-  bool includeOmissions = false,
-  MarkdownOmissionText? omissionText,
-  bool omitQuoteMarks = false,
 }) {
   final _RenderedTextAstBuilder builder = _RenderedTextAstBuilder(
     withSpans: false,
     rules: rules,
-    includeOmissions: includeOmissions,
-    omissionText: omissionText,
-    recordsQuoteMarks: omitQuoteMarks,
   );
   builder._writeBlock(block, 0, 0);
-  final List<int>? quoteMarks = builder._atoms;
-  return quoteMarks == null
-      ? builder.text
-      : renderedCopyText(builder.text, quoteMarks);
+  return builder.text;
 }
 
 final DebugCounterSlot<DebugStepCount> _renderedTextVisits =
@@ -583,6 +565,12 @@ final class _RenderedTextAstBuilder {
 
   String get text => _chunks.isEmpty ? '' : _chunks.join();
 
+  /// [text] without the quotation marks a `<q>` draws ([renderedCopyText]).
+  String get copyText {
+    final List<int>? atoms = _atoms;
+    return atoms == null ? text : renderedCopyText(text, atoms);
+  }
+
   MarkdownRenderedText finish(
     SourceSpan blockSpan, {
     MarkdownBlockNode? block,
@@ -701,6 +689,29 @@ final class _RenderedTextAstBuilder {
     final int afterSepLen = _renderedLen;
     writeBody();
     if (_renderedLen == afterSepLen) {
+      _rollback(mark);
+    }
+  }
+
+  /// Writes [block] as the next top-level block of a document's text, after a
+  /// blank line when an earlier block left text in [copyText]. A block that
+  /// writes nothing, or only quotation marks a copy leaves out, leaves no
+  /// trace.
+  void _writeTopLevelBlock(MarkdownBlockNode block) {
+    final _RenderedTextMark mark = _mark();
+    if (_renderedLen > 0) {
+      _emitRun('\n\n');
+    }
+    final int start = _renderedLen;
+    _writeBlock(block, 0, 0);
+    int kept = _renderedLen - start;
+    final List<int>? atoms = _atoms;
+    if (atoms != null) {
+      for (int i = mark.atoms; i < atoms.length; i += 3) {
+        kept -= atoms[i + 1] - atoms[i];
+      }
+    }
+    if (kept == 0) {
       _rollback(mark);
     }
   }
