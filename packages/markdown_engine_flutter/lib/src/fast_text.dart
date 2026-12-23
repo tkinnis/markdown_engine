@@ -11504,6 +11504,26 @@ double horizontalOverflowExtent(double contentWidth, double viewportWidth) {
   );
 }
 
+/// Resolves whether a nested container at [width] keeps its [yieldable] end
+/// inset and the finite content width handed to its child.
+///
+/// The container keeps [yieldable] when [width] covers
+/// `fixed + yieldable + requiredBelow` within [precisionErrorTolerance], and
+/// drops [yieldable] otherwise while always keeping [fixed].
+({double childWidth, bool keepsEnd}) resolveNestedInset({
+  required double width,
+  required double fixed,
+  required double yieldable,
+  required double requiredBelow,
+}) {
+  final bool keepsEnd =
+      horizontalOverflowExtent(fixed + yieldable + requiredBelow, width) == 0.0;
+  return (
+    childWidth: math.max(0.0, width - fixed - (keepsEnd ? yieldable : 0.0)),
+    keepsEnd: keepsEnd,
+  );
+}
+
 typedef _ResolvedOverflowWidth = ({
   double layoutWidth,
   double minChildWidth,

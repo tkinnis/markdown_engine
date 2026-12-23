@@ -1,6 +1,9 @@
+import 'dart:math' as math;
+
 import 'package:flutter/rendering.dart';
 import 'package:flutter/widgets.dart';
 
+import 'fast_text.dart' show resolveNestedInset;
 import 'find_highlight.dart' show MarkdownFillSource;
 import 'float_flow.dart'
     show
@@ -15,12 +18,23 @@ import 'row_repaint.dart'
     show
         MarkdownLastBaselineBox,
         layoutPaddedInFlow,
+        markdownDryLastBaselineOf,
         markdownDryPaddedLastBaseline,
         markdownLastBaselineOf;
 
+/// The horizontal inset budget a container uses to decide whether a
+/// [MarkdownFlowPadding] keeps its end padding at a given width.
+typedef MarkdownFlowYieldSpec = ({
+  double decisionFixed,
+  double decisionYieldable,
+  double requiredBelow,
+});
+
 /// The one box a block container draws its inset and chrome with: the space
 /// between its edge and its content, the decoration painted behind that
-/// content, and whether it takes the full width it is offered.
+/// content, whether it takes the full width it is offered, and an optional
+/// [yieldSpec] that lets it give up its end padding when horizontal room is
+/// tight while keeping any end border drawn by [decoration].
 ///
 /// [padding] is the whole inset. A border drawn by [decoration] lies inside
 /// that inset, so its width is counted once, in [padding], and is not added a
@@ -32,6 +46,7 @@ class MarkdownFlowPadding extends SingleChildRenderObjectWidget {
     required this.padding,
     this.decoration,
     this.expandWidth = false,
+    this.yieldSpec,
     super.child,
   });
 
@@ -47,12 +62,17 @@ class MarkdownFlowPadding extends SingleChildRenderObjectWidget {
   /// its child's width plus [padding].
   final bool expandWidth;
 
+  /// The horizontal budget that determines whether this box drops its end
+  /// padding at tight widths, or `null` to always keep the full [padding].
+  final MarkdownFlowYieldSpec? yieldSpec;
+
   @override
   RenderMarkdownFlowPadding createRenderObject(BuildContext context) =>
       RenderMarkdownFlowPadding(
         padding: padding,
         decoration: decoration,
         expandWidth: expandWidth,
+        yieldSpec: yieldSpec,
         textDirection: Directionality.maybeOf(context),
         configuration: _configurationFor(context, decoration),
       );
@@ -66,6 +86,7 @@ class MarkdownFlowPadding extends SingleChildRenderObjectWidget {
       ..padding = padding
       ..decoration = decoration
       ..expandWidth = expandWidth
+      ..yieldSpec = yieldSpec
       ..textDirection = Directionality.maybeOf(context)
       ..configuration = _configurationFor(context, decoration);
   }
@@ -88,6 +109,13 @@ class MarkdownFlowPadding extends SingleChildRenderObjectWidget {
           value: expandWidth,
           ifTrue: 'expands width',
         ),
+      )
+      ..add(
+        DiagnosticsProperty<MarkdownFlowYieldSpec>(
+          'yieldSpec',
+          yieldSpec,
+          defaultValue: null,
+        ),
       );
   }
 }
@@ -103,14 +131,17 @@ ImageConfiguration _configurationFor(
     : ImageConfiguration.empty;
 
 /// The render box of [MarkdownFlowPadding]: a [RenderPadding] that paints an
-/// optional [decoration] behind its child and, with [expandWidth], takes the
-/// full bounded width it is offered.
+/// optional [decoration] behind its child, optionally takes the full bounded
+/// width it is offered with [expandWidth], and optionally gives up its end
+/// padding under [yieldSpec] while retaining any end border inset of
+/// [decoration].
 ///
 /// With [expandWidth] and a bounded incoming width, the child is laid out at
-/// that width less the horizontal [padding]; with an unbounded incoming
-/// width, layout is [RenderPadding]'s. Intrinsic widths are always
-/// [RenderPadding]'s: the child's intrinsic width plus the horizontal
-/// [padding].
+/// that width less the effective horizontal padding; with an unbounded
+/// incoming width and no [yieldSpec], layout is [RenderPadding]'s. Maximum
+/// intrinsic width always keeps the full horizontal [padding], while minimum
+/// intrinsic width, intrinsic heights, dry layout, dry baselines, and layout
+/// use the width-resolved padding when [yieldSpec] is set.
 ///
 /// Under [MarkdownFlowConstraints] it is a block container of a flow of
 /// floats: it passes the floats it receives on to its child, moved by its
@@ -124,6 +155,7 @@ class RenderMarkdownFlowPadding extends RenderPadding
     required super.padding,
     this._decoration,
     this._expandWidth = false,
+    this._yieldSpec,
     super.textDirection,
     this._configuration = ImageConfiguration.empty,
     super.child,
@@ -138,9 +170,13 @@ class RenderMarkdownFlowPadding extends RenderPadding
     if (value == _decoration) {
       return;
     }
+    final EdgeInsetsGeometry? previousPadding = _decoration?.padding;
     _painter?.dispose();
     _painter = null;
     _decoration = value;
+    if (_yieldSpec != null && value?.padding != previousPadding) {
+      markNeedsLayout();
+    }
     markNeedsPaint();
   }
 
@@ -152,6 +188,18 @@ class RenderMarkdownFlowPadding extends RenderPadding
       return;
     }
     _expandWidth = value;
+    markNeedsLayout();
+  }
+
+  /// The horizontal budget that determines whether this box drops its end
+  /// padding at tight widths, or `null` to always keep the full [padding].
+  MarkdownFlowYieldSpec? get yieldSpec => _yieldSpec;
+  MarkdownFlowYieldSpec? _yieldSpec;
+  set yieldSpec(MarkdownFlowYieldSpec? value) {
+    if (value == _yieldSpec) {
+      return;
+    }
+    _yieldSpec = value;
     markNeedsLayout();
   }
 
@@ -169,12 +217,81 @@ class RenderMarkdownFlowPadding extends RenderPadding
 
   EdgeInsets get _resolved => padding.resolve(textDirection);
 
+  /// The effective padding at incoming width [maxWidth]: [_resolved] when
+  /// [_yieldSpec] is unset, [maxWidth] is unbounded, or [resolveNestedInset]
+  /// keeps the end inset; otherwise [_resolved] with its directional end side
+  /// clamped down to the decoration's own end border inset.
+  EdgeInsets _paddingForWidth(double maxWidth) {
+    final MarkdownFlowYieldSpec? spec = _yieldSpec;
+    if (spec == null || !maxWidth.isFinite) {
+      return _resolved;
+    }
+    final EdgeInsets resolved = _resolved;
+    final ({double childWidth, bool keepsEnd}) decision = resolveNestedInset(
+      width: maxWidth,
+      fixed: spec.decisionFixed,
+      yieldable: spec.decisionYieldable,
+      requiredBelow: spec.requiredBelow,
+    );
+    if (decision.keepsEnd) {
+      return resolved;
+    }
+    final TextDirection direction = textDirection ?? TextDirection.ltr;
+    final EdgeInsets borderInsets = _decoration == null
+        ? EdgeInsets.zero
+        : _decoration!.padding.resolve(direction);
+    return switch (direction) {
+      TextDirection.ltr => resolved.copyWith(
+        right: math.min(resolved.right, borderInsets.right),
+      ),
+      TextDirection.rtl => resolved.copyWith(
+        left: math.min(resolved.left, borderInsets.left),
+      ),
+    };
+  }
+
   /// [constraints] with the width tightened to its maximum when this box
   /// expands and that maximum is bounded, and [constraints] itself otherwise.
   BoxConstraints _effective(BoxConstraints constraints) =>
       _expandWidth && constraints.hasBoundedWidth
       ? constraints.tighten(width: constraints.maxWidth)
       : constraints;
+
+  /// The child constraints matching [performLayout] for [child] under
+  /// [constraints] with effective [resolved] padding.
+  BoxConstraints _dryChildConstraints(
+    RenderBox child,
+    BoxConstraints constraints,
+    EdgeInsets resolved,
+  ) {
+    if (constraints is MarkdownFlowConstraints && constraints.hasBoundedWidth) {
+      final double width = math.max(
+        0.0,
+        constraints.maxWidth - resolved.horizontal,
+      );
+      final BoxConstraints inner = constraints
+          .deflate(resolved)
+          .copyWith(minHeight: 0.0);
+      final bool flows = flowChildOf(child) is MarkdownFlowBox;
+      final BoxConstraints plain = flows || _expandWidth
+          ? BoxConstraints(
+              minWidth: width,
+              maxWidth: width,
+              maxHeight: inner.maxHeight,
+            )
+          : inner;
+      if (flows) {
+        return MarkdownFlowConstraints.from(
+          plain,
+          exclusions: constraints.exclusions.translate(
+            -Offset(resolved.left, resolved.top),
+          ),
+        );
+      }
+      return plain;
+    }
+    return _effective(constraints).deflate(resolved);
+  }
 
   final DryPlacedFloats _dryFloats = DryPlacedFloats();
 
@@ -189,27 +306,110 @@ class RenderMarkdownFlowPadding extends RenderPadding
   }
 
   @override
+  double computeMinIntrinsicWidth(double height) {
+    if (_yieldSpec == null) {
+      return super.computeMinIntrinsicWidth(height);
+    }
+    final EdgeInsets base = _resolved;
+    final RenderBox? child = this.child;
+    final double childMin = child == null
+        ? 0.0
+        : child.getMinIntrinsicWidth(math.max(0.0, height - base.vertical));
+    return _paddingForWidth(base.horizontal + childMin).horizontal + childMin;
+  }
+
+  @override
+  double computeMinIntrinsicHeight(double width) {
+    if (_yieldSpec == null) {
+      return super.computeMinIntrinsicHeight(width);
+    }
+    final EdgeInsets resolved = _paddingForWidth(width);
+    final RenderBox? child = this.child;
+    if (child == null) {
+      return resolved.vertical;
+    }
+    return child.getMinIntrinsicHeight(
+          math.max(0.0, width - resolved.horizontal),
+        ) +
+        resolved.vertical;
+  }
+
+  @override
+  double computeMaxIntrinsicHeight(double width) {
+    if (_yieldSpec == null) {
+      return super.computeMaxIntrinsicHeight(width);
+    }
+    final EdgeInsets resolved = _paddingForWidth(width);
+    final RenderBox? child = this.child;
+    if (child == null) {
+      return resolved.vertical;
+    }
+    return child.getMaxIntrinsicHeight(
+          math.max(0.0, width - resolved.horizontal),
+        ) +
+        resolved.vertical;
+  }
+
+  @override
   @protected
   Size computeDryLayout(covariant BoxConstraints constraints) {
     if (constraints is MarkdownFlowConstraints && constraints.hasBoundedWidth) {
       final ({Size size, FloatExclusions placed}) laid = layoutPaddedInFlow(
         this,
         constraints,
-        _resolved,
+        _paddingForWidth(constraints.maxWidth),
         expandWidth: _expandWidth,
         dry: true,
       );
       _dryFloats.record(constraints, laid.placed);
       return laid.size;
     }
-    return super.computeDryLayout(_effective(constraints));
+    final BoxConstraints effective = _effective(constraints);
+    if (_yieldSpec == null || !effective.hasBoundedWidth) {
+      return super.computeDryLayout(effective);
+    }
+    final EdgeInsets resolved = _paddingForWidth(effective.maxWidth);
+    final RenderBox? child = this.child;
+    if (child == null) {
+      return effective.constrain(Size(resolved.horizontal, resolved.vertical));
+    }
+    final Size childSize = child.getDryLayout(effective.deflate(resolved));
+    return effective.constrain(
+      Size(
+        resolved.horizontal + childSize.width,
+        resolved.vertical + childSize.height,
+      ),
+    );
   }
 
   @override
   double? computeDryBaseline(
     covariant BoxConstraints constraints,
     TextBaseline baseline,
-  ) => super.computeDryBaseline(_effective(constraints), baseline);
+  ) {
+    final RenderBox? child = this.child;
+    if (child == null) {
+      return null;
+    }
+    if (constraints is MarkdownFlowConstraints && constraints.hasBoundedWidth) {
+      final EdgeInsets resolved = _paddingForWidth(constraints.maxWidth);
+      final double? result = child.getDryBaseline(
+        _dryChildConstraints(child, constraints, resolved),
+        baseline,
+      );
+      return result == null ? null : resolved.top + result;
+    }
+    final BoxConstraints effective = _effective(constraints);
+    if (_yieldSpec == null || !effective.hasBoundedWidth) {
+      return super.computeDryBaseline(effective, baseline);
+    }
+    final EdgeInsets resolved = _paddingForWidth(effective.maxWidth);
+    final double? result = child.getDryBaseline(
+      effective.deflate(resolved),
+      baseline,
+    );
+    return result == null ? null : resolved.top + result;
+  }
 
   FloatExclusions _placedFloats = FloatExclusions.none;
 
@@ -235,7 +435,7 @@ class RenderMarkdownFlowPadding extends RenderPadding
       final ({Size size, FloatExclusions placed}) laid = layoutPaddedInFlow(
         this,
         constraints,
-        _resolved,
+        _paddingForWidth(constraints.maxWidth),
         expandWidth: _expandWidth,
       );
       size = laid.size;
@@ -243,12 +443,12 @@ class RenderMarkdownFlowPadding extends RenderPadding
       return;
     }
     _placedFloats = FloatExclusions.none;
-    if (!_expandWidth || !constraints.hasBoundedWidth) {
+    if ((!_expandWidth && _yieldSpec == null) || !constraints.hasBoundedWidth) {
       super.performLayout();
       return;
     }
     final BoxConstraints effective = _effective(constraints);
-    final EdgeInsets resolved = _resolved;
+    final EdgeInsets resolved = _paddingForWidth(effective.maxWidth);
     final RenderBox? child = this.child;
     if (child == null) {
       size = effective.constrain(Size(resolved.horizontal, resolved.vertical));
@@ -293,8 +493,25 @@ class RenderMarkdownFlowPadding extends RenderPadding
   }
 
   @override
-  double? computeDryLastAlphabeticBaseline(BoxConstraints constraints) =>
-      markdownDryPaddedLastBaseline(child, _resolved, _effective(constraints));
+  double? computeDryLastAlphabeticBaseline(BoxConstraints constraints) {
+    final RenderBox? child = this.child;
+    if (child == null) {
+      return null;
+    }
+    final EdgeInsets resolved = _paddingForWidth(constraints.maxWidth);
+    if (constraints is MarkdownFlowConstraints && constraints.hasBoundedWidth) {
+      final double? baseline = markdownDryLastBaselineOf(
+        child,
+        _dryChildConstraints(child, constraints, resolved),
+      );
+      return baseline == null ? null : resolved.top + baseline;
+    }
+    return markdownDryPaddedLastBaseline(
+      child,
+      resolved,
+      _effective(constraints),
+    );
+  }
 
   @override
   void paint(PaintingContext context, Offset offset) {
@@ -318,6 +535,33 @@ class RenderMarkdownFlowPadding extends RenderPadding
       }
     }
     super.paint(context, offset);
+  }
+
+  @override
+  void debugPaintSize(PaintingContext context, Offset offset) {
+    if (_yieldSpec == null &&
+        !_expandWidth &&
+        constraints is! MarkdownFlowConstraints) {
+      super.debugPaintSize(context, offset);
+      return;
+    }
+    assert(() {
+      final Rect outerRect = offset & size;
+      final Paint paint = Paint()
+        ..style = PaintingStyle.stroke
+        ..strokeWidth = 1.0
+        ..color = const Color(0xFF00FFFF);
+      context.canvas.drawRect(outerRect.deflate(0.5), paint);
+      final RenderBox? child = this.child;
+      debugPaintPadding(
+        context.canvas,
+        outerRect,
+        child != null
+            ? _paddingForWidth(constraints.maxWidth).deflateRect(outerRect)
+            : null,
+      );
+      return true;
+    }());
   }
 
   @override
@@ -351,6 +595,13 @@ class RenderMarkdownFlowPadding extends RenderPadding
           'expandWidth',
           value: _expandWidth,
           ifTrue: 'expands width',
+        ),
+      )
+      ..add(
+        DiagnosticsProperty<MarkdownFlowYieldSpec>(
+          'yieldSpec',
+          _yieldSpec,
+          defaultValue: null,
         ),
       );
   }

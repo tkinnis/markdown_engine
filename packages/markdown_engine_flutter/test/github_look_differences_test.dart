@@ -208,6 +208,12 @@ const List<_StrokeSite> _strokesOutsideDrawsLine = <_StrokeSite>[
     'the circle bullet strokes a sixteenth of the font size, not a theme '
         'width',
   ),
+  _StrokeSite(
+    'lib/src/flow_padding.dart',
+    '..strokeWidth = 1.0',
+    'the outline debugPaintSizeEnabled asks for is a debugging aid of a fixed '
+        'width, not a theme width',
+  ),
 ];
 
 /// [source] with every comment and string literal blanked to spaces, so a

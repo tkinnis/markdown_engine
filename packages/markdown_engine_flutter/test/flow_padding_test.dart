@@ -1,10 +1,13 @@
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart' show precisionErrorTolerance;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine/markdown_engine.dart';
+// ignore: implementation_imports
+import 'package:markdown_engine/src/float_hosts.dart' show MarkdownFloatSide;
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/block_gap.dart'
     show BlockEdge, marginTransparentAt;
@@ -14,8 +17,18 @@ import 'package:markdown_engine_flutter/src/block_renderer.dart'
         buildMarkdownBlockWidget,
         containerOwnHorizontalInset;
 import 'package:markdown_engine_flutter/src/fast_text.dart'
-    show MarkdownParagraphLeaf;
+    show MarkdownFlowText, MarkdownParagraphLeaf, resolveNestedInset;
+import 'package:markdown_engine_flutter/src/float_flow.dart'
+    show
+        FloatExclusion,
+        FloatExclusions,
+        MarkdownFlowBox,
+        MarkdownFlowConstraints;
 import 'package:markdown_engine_flutter/src/flow_padding.dart';
+import 'package:markdown_engine_flutter/src/inline_controls.dart'
+    show InlineRunTables;
+import 'package:markdown_engine_flutter/src/row_repaint.dart'
+    show MarkdownLastBaselineBox;
 
 final MarkdownOptions _engineOptions = const MarkdownOptions.github().copyWith(
   htmlTagSet: MarkdownHtmlTagSet.engine,
@@ -776,6 +789,1012 @@ void main() {
       );
     });
   });
+
+  group('end-padding yielding', () {
+    const MarkdownFlowYieldSpec defaultSpec = (
+      decisionFixed: 18.0,
+      decisionYieldable: 12.0,
+      requiredBelow: 204.0,
+    );
+    const EdgeInsetsDirectional defaultPadding = EdgeInsetsDirectional.fromSTEB(
+      18.0,
+      10.0,
+      12.0,
+      10.0,
+    );
+    const TextStyle ahem16 = TextStyle(fontFamily: 'Ahem', fontSize: 16.0);
+
+    // Mutation: replace `horizontalOverflowExtent(...) == 0.0` with
+    // `width > fixed + yieldable + requiredBelow` in resolveNestedInset ->
+    // fails exact-threshold and precisionErrorTolerance cases.
+    test('resolveNestedInset yields below threshold within '
+        'precisionErrorTolerance', () {
+      const double threshold = 18.0 + 12.0 + 204.0;
+      expect(
+        resolveNestedInset(
+          width: threshold + 1.0,
+          fixed: 18.0,
+          yieldable: 12.0,
+          requiredBelow: 204.0,
+        ),
+        (childWidth: 205.0, keepsEnd: true),
+      );
+      expect(
+        resolveNestedInset(
+          width: threshold,
+          fixed: 18.0,
+          yieldable: 12.0,
+          requiredBelow: 204.0,
+        ),
+        (childWidth: 204.0, keepsEnd: true),
+      );
+      const double withinTolerance = threshold - precisionErrorTolerance / 2;
+      expect(
+        resolveNestedInset(
+          width: withinTolerance,
+          fixed: 18.0,
+          yieldable: 12.0,
+          requiredBelow: 204.0,
+        ),
+        (childWidth: withinTolerance - 30.0, keepsEnd: true),
+      );
+      const double pastTolerance = threshold - precisionErrorTolerance * 2;
+      expect(
+        resolveNestedInset(
+          width: pastTolerance,
+          fixed: 18.0,
+          yieldable: 12.0,
+          requiredBelow: 204.0,
+        ),
+        (childWidth: pastTolerance - 18.0, keepsEnd: false),
+      );
+      expect(
+        resolveNestedInset(
+          width: threshold - 1.0,
+          fixed: 18.0,
+          yieldable: 12.0,
+          requiredBelow: 204.0,
+        ),
+        (childWidth: 215.0, keepsEnd: false),
+      );
+      expect(
+        resolveNestedInset(
+          width: 10.0,
+          fixed: 18.0,
+          yieldable: 12.0,
+          requiredBelow: 204.0,
+        ),
+        (childWidth: 0.0, keepsEnd: false),
+      );
+      expect(
+        resolveNestedInset(
+          width: double.infinity,
+          fixed: 18.0,
+          yieldable: 12.0,
+          requiredBelow: 204.0,
+        ),
+        (childWidth: double.infinity, keepsEnd: true),
+      );
+    });
+
+    // Mutation: skip _paddingForWidth when `!_expandWidth` in performLayout
+    // (or in computeDryLayout) -> non-expanding boxes keep the 12 px end
+    // padding at width 233 and their size and dry size disagree with the
+    // yielded dimensions.
+    testWidgets(
+      'threshold boundary, direction, expansion, and dry size without border',
+      (WidgetTester tester) async {
+        const double threshold = 234.0;
+        const List<({double width, bool keepsEnd})> widths =
+            <({double width, bool keepsEnd})>[
+              (width: threshold - 1.0, keepsEnd: false),
+              (width: threshold - precisionErrorTolerance * 2, keepsEnd: false),
+              (width: threshold - precisionErrorTolerance / 2, keepsEnd: true),
+              (width: threshold, keepsEnd: true),
+              (width: threshold + 1.0, keepsEnd: true),
+            ];
+        for (final TextDirection direction in TextDirection.values) {
+          for (final ({bool expandWidth, bool tight}) mode
+              in <({bool expandWidth, bool tight})>[
+                (expandWidth: true, tight: false),
+                (expandWidth: false, tight: false),
+                (expandWidth: false, tight: true),
+              ]) {
+            for (final ({double width, bool keepsEnd}) entry in widths) {
+              await tester.pumpWidget(
+                Directionality(
+                  textDirection: direction,
+                  child: Align(
+                    alignment: Alignment.topLeft,
+                    child: ConstrainedBox(
+                      constraints: mode.tight
+                          ? BoxConstraints.tightFor(width: entry.width)
+                          : BoxConstraints(maxWidth: entry.width),
+                      child: MarkdownFlowPadding(
+                        padding: defaultPadding,
+                        expandWidth: mode.expandWidth,
+                        yieldSpec: defaultSpec,
+                        child: const SizedBox(width: 100.0, height: 20.0),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+              final RenderMarkdownFlowPadding box = tester
+                  .renderObject<RenderMarkdownFlowPadding>(
+                    find.byType(MarkdownFlowPadding),
+                  );
+              final RenderBox child = box.child!;
+              final double hPad = entry.keepsEnd ? 30.0 : 18.0;
+              final bool fillsWidth = mode.expandWidth || mode.tight;
+              final double expectedBoxWidth = fillsWidth
+                  ? entry.width
+                  : hPad + 100.0;
+              final double expectedChildWidth = fillsWidth
+                  ? entry.width - hPad
+                  : 100.0;
+              final double expectedDx = switch (direction) {
+                TextDirection.ltr => 18.0,
+                TextDirection.rtl => entry.keepsEnd ? 12.0 : 0.0,
+              };
+              final String label =
+                  '$direction expand=${mode.expandWidth} tight=${mode.tight} '
+                  'w=${entry.width}';
+              expect(box.size, Size(expectedBoxWidth, 40.0), reason: label);
+              expect(
+                box.getDryLayout(box.constraints),
+                box.size,
+                reason: label,
+              );
+              expect(child.size, Size(expectedChildWidth, 20.0), reason: label);
+              expect(
+                (child.parentData! as BoxParentData).offset,
+                Offset(expectedDx, 10.0),
+                reason: label,
+              );
+            }
+          }
+        }
+      },
+    );
+
+    // Mutation: clamp the yielded end side to 0.0 instead of
+    // `_decoration.padding`'s end side -> the 2 px end border is dropped on
+    // yielding boxes (child widens by 2 px and sits at dx = 0 in RTL).
+    testWidgets(
+      'a yielding box keeps its end border and drops only end padding',
+      (WidgetTester tester) async {
+        final BoxDecoration allBorder = BoxDecoration(
+          border: Border.all(color: const Color(0xFF000000), width: 2.0),
+        );
+        const BoxDecoration startOnlyBorder = BoxDecoration(
+          border: BorderDirectional(
+            start: BorderSide(color: Color(0xFF000000), width: 4.0),
+          ),
+        );
+        const MarkdownFlowYieldSpec cardSpec = (
+          decisionFixed: 16.0,
+          decisionYieldable: 12.0,
+          requiredBelow: 200.0,
+        );
+        for (final TextDirection direction in TextDirection.values) {
+          for (final bool expandWidth in <bool>[true, false]) {
+            for (final ({double width, bool keepsEnd}) entry
+                in <({double width, bool keepsEnd})>[
+                  (width: 227.0, keepsEnd: false),
+                  (width: 228.0, keepsEnd: true),
+                  (width: 229.0, keepsEnd: true),
+                ]) {
+              await tester.pumpWidget(
+                Directionality(
+                  textDirection: direction,
+                  child: Align(
+                    alignment: Alignment.topLeft,
+                    child: ConstrainedBox(
+                      constraints: BoxConstraints(maxWidth: entry.width),
+                      child: MarkdownFlowPadding(
+                        padding: const EdgeInsetsDirectional.fromSTEB(
+                          14.0,
+                          10.0,
+                          14.0,
+                          10.0,
+                        ),
+                        decoration: allBorder,
+                        expandWidth: expandWidth,
+                        yieldSpec: cardSpec,
+                        child: const SizedBox(width: 100.0, height: 20.0),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+              final RenderMarkdownFlowPadding box = tester
+                  .renderObject<RenderMarkdownFlowPadding>(
+                    find.byType(MarkdownFlowPadding),
+                  );
+              final RenderBox child = box.child!;
+              final double hPad = entry.keepsEnd ? 28.0 : 16.0;
+              final double expectedBoxWidth = expandWidth
+                  ? entry.width
+                  : hPad + 100.0;
+              final double expectedChildWidth = expandWidth
+                  ? entry.width - hPad
+                  : 100.0;
+              final double expectedDx = switch (direction) {
+                TextDirection.ltr => 14.0,
+                TextDirection.rtl => entry.keepsEnd ? 14.0 : 2.0,
+              };
+              final String label =
+                  'allBorder $direction expand=$expandWidth w=${entry.width}';
+              expect(box.size, Size(expectedBoxWidth, 40.0), reason: label);
+              expect(
+                box.getDryLayout(box.constraints),
+                box.size,
+                reason: label,
+              );
+              expect(child.size, Size(expectedChildWidth, 20.0), reason: label);
+              expect(
+                (child.parentData! as BoxParentData).offset,
+                Offset(expectedDx, 10.0),
+                reason: label,
+              );
+            }
+          }
+
+          // Start-only border has 0 end border inset, so end drops to 0.
+          await tester.pumpWidget(
+            Directionality(
+              textDirection: direction,
+              child: Align(
+                alignment: Alignment.topLeft,
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 233.0),
+                  child: const MarkdownFlowPadding(
+                    padding: defaultPadding,
+                    decoration: startOnlyBorder,
+                    expandWidth: true,
+                    yieldSpec: defaultSpec,
+                    child: SizedBox(width: 100.0, height: 20.0),
+                  ),
+                ),
+              ),
+            ),
+          );
+          final RenderMarkdownFlowPadding startBox = tester
+              .renderObject<RenderMarkdownFlowPadding>(
+                find.byType(MarkdownFlowPadding),
+              );
+          expect(startBox.size, const Size(233.0, 40.0));
+          expect(startBox.child!.size, const Size(215.0, 20.0));
+          expect(
+            (startBox.child!.parentData! as BoxParentData).offset,
+            Offset(direction == TextDirection.ltr ? 18.0 : 0.0, 10.0),
+          );
+        }
+      },
+    );
+
+    // Mutations: omit _paddingForWidth in computeMinIntrinsicHeight,
+    // computeMaxIntrinsicHeight, computeMinIntrinsicWidth, computeDryLayout,
+    // computeDryLastAlphabeticBaseline, or performLayout -> at width 228 the
+    // wrapping text measures 52 px (2 lines) or 126 px min width instead of
+    // 36 px (1 line) and 114 px min width.
+    testWidgets(
+      'wrapping text intrinsics, layout, dry layout, and baselines agree',
+      (WidgetTester tester) async {
+        // Two 6-glyph Ahem words at 16 px: min word width 96, unwrapped 208.
+        // At width 228 (yielded: 228 - 18 = 210 >= 208) it stays on 1 line
+        // (height 36); at width 234 (unyielded: 234 - 30 = 204 < 208) it wraps
+        // to 2 lines (height 52).
+        for (final TextDirection direction in TextDirection.values) {
+          for (final bool expandWidth in <bool>[false, true]) {
+            for (final ({double width, bool yielded}) entry
+                in <({double width, bool yielded})>[
+                  (width: 228.0, yielded: true),
+                  (width: 234.0, yielded: false),
+                ]) {
+              double? actualFirstBaseline;
+              await tester.pumpWidget(
+                Directionality(
+                  textDirection: direction,
+                  child: Align(
+                    alignment: Alignment.topLeft,
+                    child: ConstrainedBox(
+                      constraints: expandWidth
+                          ? BoxConstraints(maxWidth: entry.width)
+                          : BoxConstraints.tightFor(width: entry.width),
+                      child: _ActualBaselineProbe(
+                        onBaseline: (double? b) => actualFirstBaseline = b,
+                        child: MarkdownFlowPadding(
+                          padding: defaultPadding,
+                          expandWidth: expandWidth,
+                          yieldSpec: defaultSpec,
+                          child: MarkdownParagraphLeaf(
+                            text: const TextSpan(
+                              text: 'AAAAAA AAAAAA',
+                              style: ahem16,
+                            ),
+                            plainText: 'AAAAAA AAAAAA',
+                            textAlign: TextAlign.start,
+                            textDirection: direction,
+                            textScaler: TextScaler.noScaling,
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              );
+              final RenderMarkdownFlowPadding box = tester
+                  .renderObject<RenderMarkdownFlowPadding>(
+                    find.byType(MarkdownFlowPadding),
+                  );
+              final double expectedHeight = entry.yielded ? 36.0 : 52.0;
+              final double expectedDx = switch (direction) {
+                TextDirection.ltr => 18.0,
+                TextDirection.rtl => entry.yielded ? 0.0 : 12.0,
+              };
+              final String label =
+                  '$direction expand=$expandWidth w=${entry.width}';
+              expect(
+                box.size,
+                Size(entry.width, expectedHeight),
+                reason: label,
+              );
+              expect(
+                box.getDryLayout(box.constraints),
+                Size(entry.width, expectedHeight),
+                reason: label,
+              );
+              expect(
+                (box.child!.parentData! as BoxParentData).offset,
+                Offset(expectedDx, 10.0),
+                reason: label,
+              );
+              expect(
+                box.getMinIntrinsicHeight(entry.width),
+                expectedHeight,
+                reason: label,
+              );
+              expect(
+                box.getMaxIntrinsicHeight(entry.width),
+                expectedHeight,
+                reason: label,
+              );
+              expect(actualFirstBaseline, isNotNull, reason: label);
+              expect(
+                box.getDryBaseline(box.constraints, TextBaseline.alphabetic),
+                actualFirstBaseline,
+                reason: label,
+              );
+              final double? actualLastBaseline = box.lastAlphabeticBaseline;
+              expect(
+                actualLastBaseline,
+                entry.yielded
+                    ? actualFirstBaseline
+                    : actualFirstBaseline! + 16.0,
+                reason: label,
+              );
+              expect(
+                box.computeDryLastAlphabeticBaseline(box.constraints),
+                actualLastBaseline,
+                reason: label,
+              );
+              // Min intrinsic width evaluates _paddingForWidth(30 + 96 = 126),
+              // which yields to 18 + 96 = 114; max intrinsic width keeps full
+              // padding: 30 + 208 = 238.
+              expect(
+                box.getMinIntrinsicWidth(double.infinity),
+                114.0,
+                reason: label,
+              );
+              expect(
+                box.getMaxIntrinsicWidth(double.infinity),
+                238.0,
+                reason: label,
+              );
+            }
+          }
+        }
+
+        // Minimum intrinsic width keeps the end border when yielding, and
+        // keeps full padding when base.horizontal + childMin meets threshold.
+        for (final ({double requiredBelow, double expectedMin}) scenario
+            in <({double requiredBelow, double expectedMin})>[
+              (requiredBelow: 200.0, expectedMin: 112.0),
+              (requiredBelow: 50.0, expectedMin: 124.0),
+            ]) {
+          await tester.pumpWidget(
+            Directionality(
+              textDirection: TextDirection.ltr,
+              child: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: 300.0,
+                  child: MarkdownFlowPadding(
+                    padding: const EdgeInsetsDirectional.fromSTEB(
+                      14.0,
+                      10.0,
+                      14.0,
+                      10.0,
+                    ),
+                    decoration: BoxDecoration(
+                      border: Border.all(
+                        color: const Color(0xFF000000),
+                        width: 2.0,
+                      ),
+                    ),
+                    yieldSpec: (
+                      decisionFixed: 16.0,
+                      decisionYieldable: 12.0,
+                      requiredBelow: scenario.requiredBelow,
+                    ),
+                    child: const MarkdownParagraphLeaf(
+                      text: TextSpan(text: 'AAAAAA AAAAAA', style: ahem16),
+                      plainText: 'AAAAAA AAAAAA',
+                      textAlign: TextAlign.start,
+                      textDirection: TextDirection.ltr,
+                      textScaler: TextScaler.noScaling,
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          final RenderMarkdownFlowPadding box = tester
+              .renderObject<RenderMarkdownFlowPadding>(
+                find.byType(MarkdownFlowPadding),
+              );
+          expect(
+            box.getMinIntrinsicWidth(double.infinity),
+            scenario.expectedMin,
+          );
+          expect(box.getMaxIntrinsicWidth(double.infinity), 236.0);
+        }
+      },
+    );
+
+    // Mutation: compute computeDryBaseline from `_resolved` instead of
+    // `_paddingForWidth` -> at width 233 the dry first baseline returns
+    // 10 + 20.3 = 30.3 instead of 10 + 21.5 = 31.5.
+    testWidgets(
+      'first and last dry baselines match actual baselines at yielding widths',
+      (WidgetTester tester) async {
+        for (final bool expandWidth in <bool>[true, false]) {
+          for (final ({double width, double childMaxW}) entry
+              in <({double width, double childMaxW})>[
+                (width: 233.0, childMaxW: 215.0),
+                (width: 234.0, childMaxW: 204.0),
+              ]) {
+            double? actualFirst;
+            await tester.pumpWidget(
+              Directionality(
+                textDirection: TextDirection.ltr,
+                child: Align(
+                  alignment: Alignment.topLeft,
+                  child: ConstrainedBox(
+                    constraints: expandWidth
+                        ? BoxConstraints(maxWidth: entry.width)
+                        : BoxConstraints.tightFor(width: entry.width),
+                    child: _ActualBaselineProbe(
+                      onBaseline: (double? b) => actualFirst = b,
+                      child: MarkdownFlowPadding(
+                        padding: defaultPadding,
+                        expandWidth: expandWidth,
+                        yieldSpec: defaultSpec,
+                        child: const _MaxWidthBaselineBox(),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+            final RenderMarkdownFlowPadding box = tester
+                .renderObject<RenderMarkdownFlowPadding>(
+                  find.byType(MarkdownFlowPadding),
+                );
+            final double expectedFirst = 10.0 + entry.childMaxW / 10.0;
+            final double expectedLast = 10.0 + entry.childMaxW / 5.0;
+            expect(actualFirst, expectedFirst);
+            expect(
+              box.getDryBaseline(box.constraints, TextBaseline.alphabetic),
+              expectedFirst,
+            );
+            expect(box.lastAlphabeticBaseline, expectedLast);
+            expect(
+              box.computeDryLastAlphabeticBaseline(box.constraints),
+              expectedLast,
+            );
+          }
+        }
+      },
+    );
+
+    // Mutations: pass `_resolved` instead of `_paddingForWidth` to
+    // layoutPaddedInFlow in performLayout or computeDryLayout (box grows to
+    // 52 px instead of 36 px at width 228); omit flow exclusion translation in
+    // computeDryBaseline or computeDryLastAlphabeticBaseline (dry baselines
+    // disagree with laid-out baselines beside the float).
+    testWidgets(
+      'yields end padding under MarkdownFlowConstraints with a float beside it',
+      (WidgetTester tester) async {
+        // 'AAAA BBBB' at 16 px Ahem is 144 px wide (1 line when room >= 144,
+        // 2 lines when room < 144). A 60 px float with 20 px gap leaves an
+        // 80 px margin band: at width 228 (yielded: child 210, float protrudes
+        // 62 into child -> 148 >= 144 -> 1 line, height 36); at width 234
+        // (unyielded: child 204, float protrudes 62 -> 142 < 144 -> 2 lines,
+        // height 52).
+        for (final TextDirection direction in TextDirection.values) {
+          for (final ({double width, bool yielded}) entry
+              in <({double width, bool yielded})>[
+                (width: 228.0, yielded: true),
+                (width: 234.0, yielded: false),
+              ]) {
+            final FloatExclusion float = direction == TextDirection.ltr
+                ? const FloatExclusion(
+                    side: MarkdownFloatSide.left,
+                    imageRect: Rect.fromLTWH(0.0, 0.0, 60.0, 60.0),
+                    marginRect: Rect.fromLTWH(0.0, 0.0, 80.0, 60.0),
+                  )
+                : FloatExclusion(
+                    side: MarkdownFloatSide.right,
+                    imageRect: Rect.fromLTWH(
+                      entry.width - 60.0,
+                      0.0,
+                      60.0,
+                      60.0,
+                    ),
+                    marginRect: Rect.fromLTWH(
+                      entry.width - 80.0,
+                      0.0,
+                      80.0,
+                      60.0,
+                    ),
+                  );
+            final FloatExclusions exclusions = FloatExclusions(<FloatExclusion>[
+              float,
+            ]);
+            double? actualFirst;
+            await tester.pumpWidget(
+              Directionality(
+                textDirection: direction,
+                child: Align(
+                  alignment: Alignment.topLeft,
+                  child: SizedBox(
+                    width: entry.width,
+                    child: _FlowHost(
+                      exclusions: exclusions,
+                      onActualBaseline: (double? b) => actualFirst = b,
+                      child: MarkdownFlowPadding(
+                        padding: defaultPadding,
+                        yieldSpec: defaultSpec,
+                        child: MarkdownFlowText(
+                          span: const TextSpan(
+                            text: 'AAAA BBBB',
+                            style: ahem16,
+                          ),
+                          tables: InlineRunTables.empty,
+                          textDirection: direction,
+                          mayReceiveFloats: true,
+                        ),
+                      ),
+                    ),
+                  ),
+                ),
+              ),
+            );
+            final RenderMarkdownFlowPadding box = tester
+                .renderObject<RenderMarkdownFlowPadding>(
+                  find.byType(MarkdownFlowPadding),
+                );
+            final double expectedHeight = entry.yielded ? 36.0 : 52.0;
+            final double expectedDx = switch (direction) {
+              TextDirection.ltr => 18.0,
+              TextDirection.rtl => entry.yielded ? 0.0 : 12.0,
+            };
+            final String label = 'flow $direction w=${entry.width}';
+            expect(box.size, Size(entry.width, expectedHeight), reason: label);
+            expect(
+              box.getDryLayout(box.constraints),
+              Size(entry.width, expectedHeight),
+              reason: label,
+            );
+            expect(
+              (box.child!.parentData! as BoxParentData).offset,
+              Offset(expectedDx, 10.0),
+              reason: label,
+            );
+            expect(actualFirst, isNotNull, reason: label);
+            expect(
+              box.getDryBaseline(box.constraints, TextBaseline.alphabetic),
+              actualFirst,
+              reason: label,
+            );
+            final double? actualLast = box.lastAlphabeticBaseline;
+            expect(
+              actualLast,
+              entry.yielded ? actualFirst : actualFirst! + 16.0,
+              reason: label,
+            );
+            expect(
+              box.computeDryLastAlphabeticBaseline(box.constraints),
+              actualLast,
+              reason: label,
+            );
+          }
+
+          // Flow first-baseline check with a flow child whose first baseline
+          // depends directly on translated float exclusions and maxWidth.
+          const FloatExclusions leftExclusions = FloatExclusions(
+            <FloatExclusion>[
+              FloatExclusion(
+                side: MarkdownFloatSide.left,
+                imageRect: Rect.fromLTWH(0.0, 0.0, 60.0, 40.0),
+                marginRect: Rect.fromLTWH(0.0, 0.0, 80.0, 40.0),
+              ),
+            ],
+          );
+          double? probeFirst;
+          await tester.pumpWidget(
+            Directionality(
+              textDirection: direction,
+              child: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: 233.0,
+                  child: _FlowHost(
+                    exclusions: leftExclusions,
+                    onActualBaseline: (double? b) => probeFirst = b,
+                    child: const MarkdownFlowPadding(
+                      padding: defaultPadding,
+                      yieldSpec: defaultSpec,
+                      child: _MaxWidthBaselineBox(),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          final RenderMarkdownFlowPadding probeBox = tester
+              .renderObject<RenderMarkdownFlowPadding>(
+                find.byType(MarkdownFlowPadding),
+              );
+          final double childLeft = direction == TextDirection.ltr ? 18.0 : 0.0;
+          final double expectedProbeFirst =
+              10.0 + 215.0 / 10.0 + (80.0 - childLeft);
+          expect(probeFirst, expectedProbeFirst);
+          expect(
+            probeBox.getDryBaseline(
+              probeBox.constraints,
+              TextBaseline.alphabetic,
+            ),
+            expectedProbeFirst,
+          );
+        }
+      },
+    );
+
+    // Mutations: omit markNeedsLayout() in set yieldSpec (updating yieldSpec
+    // leaves child at unyielded width 198); omit markNeedsLayout() in set
+    // decoration when decoration.padding changes while yieldSpec != null
+    // (removing the 2 px border leaves child at 208 instead of 210).
+    testWidgets(
+      'changing yieldSpec or decoration border padding marks layout',
+      (WidgetTester tester) async {
+        Future<RenderMarkdownFlowPadding> pump({
+          required TextDirection direction,
+          required MarkdownFlowYieldSpec? yieldSpec,
+          BoxDecoration? decoration,
+        }) async {
+          await tester.pumpWidget(
+            Directionality(
+              textDirection: direction,
+              child: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: 228.0,
+                  child: MarkdownFlowPadding(
+                    padding: defaultPadding,
+                    decoration: decoration,
+                    expandWidth: true,
+                    yieldSpec: yieldSpec,
+                    child: const SizedBox(height: 20.0),
+                  ),
+                ),
+              ),
+            ),
+          );
+          return tester.renderObject<RenderMarkdownFlowPadding>(
+            find.byType(MarkdownFlowPadding),
+          );
+        }
+
+        for (final TextDirection direction in TextDirection.values) {
+          final RenderMarkdownFlowPadding box = await pump(
+            direction: direction,
+            yieldSpec: null,
+          );
+          expect(box.child!.size.width, 198.0);
+          expect(
+            (box.child!.parentData! as BoxParentData).offset.dx,
+            direction == TextDirection.ltr ? 18.0 : 12.0,
+          );
+
+          // Enabling a yielding spec on the same render object relayouts it.
+          final RenderMarkdownFlowPadding afterYield = await pump(
+            direction: direction,
+            yieldSpec: defaultSpec,
+          );
+          expect(identical(afterYield, box), isTrue);
+          expect(box.child!.size.width, 210.0);
+          expect(
+            (box.child!.parentData! as BoxParentData).offset.dx,
+            direction == TextDirection.ltr ? 18.0 : 0.0,
+          );
+
+          // Assigning an equal spec does not mark layout; changing it does.
+          box.yieldSpec = (
+            decisionFixed: 18.0,
+            decisionYieldable: 12.0,
+            requiredBelow: 204.0,
+          );
+          expect(box.debugNeedsLayout, isFalse);
+          box.yieldSpec = (
+            decisionFixed: 18.0,
+            decisionYieldable: 12.0,
+            requiredBelow: 100.0,
+          );
+          expect(box.debugNeedsLayout, isTrue);
+
+          // Updating to a non-yielding spec restores full end padding.
+          await pump(
+            direction: direction,
+            yieldSpec: (
+              decisionFixed: 18.0,
+              decisionYieldable: 12.0,
+              requiredBelow: 100.0,
+            ),
+          );
+          expect(box.child!.size.width, 198.0);
+          expect(
+            (box.child!.parentData! as BoxParentData).offset.dx,
+            direction == TextDirection.ltr ? 18.0 : 12.0,
+          );
+
+          // Adding and removing a bordered decoration while yielding marks
+          // layout so the preserved end border inset updates.
+          await pump(
+            direction: direction,
+            yieldSpec: defaultSpec,
+            decoration: BoxDecoration(
+              border: Border.all(color: const Color(0xFF000000), width: 2.0),
+            ),
+          );
+          expect(box.child!.size.width, 208.0);
+          expect(
+            (box.child!.parentData! as BoxParentData).offset.dx,
+            direction == TextDirection.ltr ? 18.0 : 2.0,
+          );
+
+          await pump(direction: direction, yieldSpec: defaultSpec);
+          expect(box.child!.size.width, 210.0);
+          expect(
+            (box.child!.parentData! as BoxParentData).offset.dx,
+            direction == TextDirection.ltr ? 18.0 : 0.0,
+          );
+        }
+      },
+    );
+
+    // Mutations: leave RenderPadding.debugPaintSize unoverridden, which reads
+    // a padding cache only RenderPadding's own layout fills and throws; pass
+    // _resolved instead of _paddingForWidth to debugPaintPadding, which marks
+    // the reclaimed end band as padding.
+    testWidgets(
+      'hit testing and debug size painting match the yielded child rect',
+      (WidgetTester tester) async {
+        for (final TextDirection direction in TextDirection.values) {
+          const ValueKey<String> childKey = ValueKey<String>('yielded-child');
+          await tester.pumpWidget(
+            Directionality(
+              textDirection: direction,
+              child: Align(
+                alignment: Alignment.topLeft,
+                child: SizedBox(
+                  width: 228.0,
+                  child: const MarkdownFlowPadding(
+                    padding: defaultPadding,
+                    yieldSpec: defaultSpec,
+                    child: MetaData(
+                      key: childKey,
+                      behavior: HitTestBehavior.opaque,
+                      child: SizedBox(height: 20.0),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+          );
+          final RenderBox childBox = tester.renderObject<RenderBox>(
+            find.byKey(childKey),
+          );
+          // Point inside the reclaimed 12 px end band hits the child.
+          final Offset reclaimedEndPoint = Offset(
+            direction == TextDirection.ltr ? 222.0 : 6.0,
+            20.0,
+          );
+          expect(
+            tester
+                .hitTestOnBinding(reclaimedEndPoint)
+                .path
+                .map((HitTestEntry e) => e.target),
+            contains(childBox),
+          );
+          final RenderMarkdownFlowPadding box = tester
+              .renderObject<RenderMarkdownFlowPadding>(
+                find.byType(MarkdownFlowPadding),
+              );
+          expect(
+            (PaintingContext context, Offset offset) =>
+                box.debugPaintSize(context, offset),
+            paints..path(
+              includes: <Offset>[
+                Offset(direction == TextDirection.ltr ? 9.0 : 219.0, 20.0),
+              ],
+              excludes: <Offset>[reclaimedEndPoint],
+            ),
+          );
+        }
+      },
+    );
+  });
+}
+
+class _ActualBaselineProbe extends SingleChildRenderObjectWidget {
+  const _ActualBaselineProbe({required this.onBaseline, required super.child});
+
+  final ValueChanged<double?> onBaseline;
+
+  @override
+  _RenderActualBaselineProbe createRenderObject(BuildContext context) =>
+      _RenderActualBaselineProbe(onBaseline);
+
+  @override
+  void updateRenderObject(
+    BuildContext context,
+    _RenderActualBaselineProbe renderObject,
+  ) {
+    renderObject.onBaseline = onBaseline;
+  }
+}
+
+class _RenderActualBaselineProbe extends RenderProxyBox {
+  _RenderActualBaselineProbe(this.onBaseline);
+
+  ValueChanged<double?> onBaseline;
+
+  @override
+  void performLayout() {
+    super.performLayout();
+    onBaseline(
+      child?.getDistanceToBaseline(TextBaseline.alphabetic, onlyReal: true),
+    );
+  }
+}
+
+class _FlowHost extends SingleChildRenderObjectWidget {
+  const _FlowHost({
+    required this.exclusions,
+    required this.onActualBaseline,
+    super.child,
+  });
+
+  final FloatExclusions exclusions;
+  final ValueChanged<double?> onActualBaseline;
+
+  @override
+  _RenderFlowHost createRenderObject(BuildContext context) => _RenderFlowHost(
+    exclusions: exclusions,
+    onActualBaseline: onActualBaseline,
+  );
+
+  @override
+  void updateRenderObject(BuildContext context, _RenderFlowHost renderObject) {
+    renderObject
+      ..exclusions = exclusions
+      ..onActualBaseline = onActualBaseline;
+  }
+}
+
+class _RenderFlowHost extends RenderProxyBox {
+  _RenderFlowHost({required this._exclusions, required this.onActualBaseline});
+
+  FloatExclusions _exclusions;
+  set exclusions(FloatExclusions value) {
+    if (value == _exclusions) {
+      return;
+    }
+    _exclusions = value;
+    markNeedsLayout();
+  }
+
+  ValueChanged<double?> onActualBaseline;
+
+  @override
+  void performLayout() {
+    final RenderBox? child = this.child;
+    if (child == null) {
+      size = constraints.smallest;
+      return;
+    }
+    final MarkdownFlowConstraints flowConstraints =
+        MarkdownFlowConstraints.from(constraints, exclusions: _exclusions);
+    child.layout(flowConstraints, parentUsesSize: true);
+    size = child.size;
+    onActualBaseline(
+      child.getDistanceToBaseline(TextBaseline.alphabetic, onlyReal: true),
+    );
+  }
+}
+
+/// A flow-capable probe box whose first baseline depends on incoming max width
+/// and any translated left float exclusion, and whose last baseline is twice
+/// the width component.
+class _MaxWidthBaselineBox extends LeafRenderObjectWidget {
+  const _MaxWidthBaselineBox();
+
+  @override
+  RenderObject createRenderObject(BuildContext context) =>
+      _RenderMaxWidthBaselineBox();
+}
+
+class _RenderMaxWidthBaselineBox extends RenderBox
+    implements MarkdownFlowBox, MarkdownLastBaselineBox {
+  double _firstBaselineFor(BoxConstraints c) {
+    final double floatShift =
+        c is MarkdownFlowConstraints && !c.exclusions.isEmpty
+        ? c.exclusions.floats.first.marginRect.right
+        : 0.0;
+    return c.maxWidth / 10.0 + floatShift;
+  }
+
+  double _lastBaselineFor(BoxConstraints c) => c.maxWidth / 5.0;
+
+  @override
+  FloatExclusions get placedFloats => FloatExclusions.none;
+
+  @override
+  FloatExclusions getDryPlacedFloats(BoxConstraints constraints) =>
+      FloatExclusions.none;
+
+  @override
+  double get firstLineStartInset => 0.0;
+
+  @override
+  Size computeDryLayout(covariant BoxConstraints constraints) =>
+      constraints.constrain(Size(constraints.maxWidth, 40.0));
+
+  @override
+  double? computeDryBaseline(
+    covariant BoxConstraints constraints,
+    TextBaseline baseline,
+  ) => _firstBaselineFor(constraints);
+
+  @override
+  double? computeDryLastAlphabeticBaseline(BoxConstraints constraints) =>
+      _lastBaselineFor(constraints);
+
+  @override
+  double? get lastAlphabeticBaseline => _lastBaselineFor(constraints);
+
+  @override
+  void performLayout() {
+    size = computeDryLayout(constraints);
+  }
+
+  @override
+  double? computeDistanceToActualBaseline(TextBaseline baseline) =>
+      _firstBaselineFor(constraints);
 }
 
 /// A box whose baseline sits a tenth of its minimum width below its top, so
