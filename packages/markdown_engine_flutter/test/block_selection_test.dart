@@ -1232,4 +1232,48 @@ void main() {
       },
     );
   });
+
+  // Mutation: dispose the view's selection delegate in `didUpdateWidget`
+  // instead of after the frame -> each text unmounted by that build removes
+  // itself from an emptied registrar and the framework asserts.
+  testWidgets(
+    'a mounted view turned from selectable to not selectable unmounts its texts without an error, and turns back',
+    (WidgetTester tester) async {
+      _mockClipboard();
+      final FocusNode focus = FocusNode();
+      addTearDown(focus.dispose);
+      Future<void> pump(String source, {required bool selectable}) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MarkdownView(
+                source,
+                selectable: selectable,
+                focusNode: focus,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull, reason: source);
+      }
+
+      for (final String source in <String>[
+        'Plain text\n',
+        '> Quote\n',
+        '> - Nested item 1\n> - Nested item 2\n',
+      ]) {
+        await pump(source, selectable: true);
+        await pump(source, selectable: false);
+        await pump('Other text\n', selectable: false);
+        await pump(source, selectable: true);
+        Actions.invoke(
+          focus.context!,
+          const SelectAllTextIntent(SelectionChangedCause.keyboard),
+        );
+        await tester.pump();
+        expect(await _copy(tester, focus), isNotEmpty, reason: source);
+      }
+    },
+  );
 }

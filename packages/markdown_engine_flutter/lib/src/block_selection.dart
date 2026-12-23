@@ -1105,10 +1105,9 @@ final class RetiredSelectionDelegateTracker {
   }
 }
 
-/// Retires a single delegate owned by one widget state.
-void retireSingleSelectionDelegate(
-  MarkdownBlockSelectionContainerDelegate delegate,
-) {
+/// Retires a single delegate owned by one widget state: it is disposed after
+/// the frame, once the texts the frame unmounts have left its registrar.
+void retireSingleSelectionDelegate(StaticSelectionContainerDelegate delegate) {
   SchedulerBinding.instance.addPostFrameCallback((Duration _) {
     scheduleMicrotask(delegate.dispose);
   });

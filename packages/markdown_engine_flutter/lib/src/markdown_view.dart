@@ -1298,8 +1298,11 @@ final class _MarkdownViewState extends State<MarkdownView>
     }
 
     if (oldWidget.selectable && !widget.selectable) {
-      _selectionDelegate?.dispose();
-      _selectionDelegate = null;
+      final _MarkdownSelectionContainerDelegate? delegate = _selectionDelegate;
+      if (delegate != null) {
+        _selectionDelegate = null;
+        retireSingleSelectionDelegate(delegate);
+      }
     }
 
     if (!identical(oldWidget.streamListenable, widget.streamListenable) ||
