@@ -416,7 +416,8 @@ void main() {
         ),
       );
       expect(out, isNot(contains('href="http://blocked.example')));
-      expect(out, contains('>a</a>'));
+      expect(out, contains('<p>a</p>\n'));
+      expect(out, isNot(contains('<a>a</a>')));
       expect(out, contains('>h</a>'));
       expect(out, contains('>i</a>'));
       expect(out, contains('http://blocked.example/ext'));

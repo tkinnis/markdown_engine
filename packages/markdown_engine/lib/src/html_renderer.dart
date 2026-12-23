@@ -491,6 +491,38 @@ final class _HtmlRenderState {
     return _sanitizedLinkWrapperHref(entry) != null;
   }
 
+  /// Whether [node]'s destination is refused during HTML export: already
+  /// marked blocked at parse time, disallowed by [MarkdownOptions.urlPolicy]
+  /// when [MarkdownOptions.sanitizeUrls] is true, or rejected by
+  /// [_linkFilter]. An empty destination is not blocked.
+  @pragma('vm:prefer-inline')
+  bool _isLinkBlocked(LinkNode node) =>
+      isBlockedLinkNode(node) ||
+      (options.sanitizeUrls &&
+          node.destination.isNotEmpty &&
+          !options.urlPolicy.isAllowed(node.destination)) ||
+      (_linkFilter != null &&
+          node.destination.isNotEmpty &&
+          !_linkFilter(node.destination));
+
+  /// Whether a [LinkNode] emits an `<a>` element given its [blocked] state
+  /// and anchor attributes [anchorId] and [anchorName].
+  ///
+  /// With `options.resolveHtml` off every [LinkNode] emits `<a>`. Under
+  /// `options.resolveHtml`, a blocked link carrying neither a non-empty
+  /// [anchorId] nor a non-empty [anchorName] writes its children without an
+  /// `<a>` element or `title`.
+  @pragma('vm:prefer-inline')
+  bool _shouldEmitLinkElement({
+    required bool blocked,
+    required String? anchorId,
+    required String? anchorName,
+  }) =>
+      !options.resolveHtml ||
+      !blocked ||
+      (anchorId != null && anchorId.isNotEmpty) ||
+      (anchorName != null && anchorName.isNotEmpty);
+
   /// Consumes and returns `true` for one pending wrapper with [kind] in
   /// [_pendingWrappers], or returns `false` when none remains.
   bool _consumePendingWrapperKind(HtmlWrapperKind kind) {
@@ -2263,7 +2295,7 @@ final class _HtmlRenderState {
   void _writeOpenBlockMarkdownInline(
     StringBuffer out,
     MarkdownInlineNode node,
-    void Function()? writeChildren,
+    void Function({bool inAnchor})? writeChildren,
   ) {
     if (writeChildren == null) {
       final StringBuffer saved = buffer;
@@ -2311,22 +2343,23 @@ final class _HtmlRenderState {
         writeChildren();
         out.write('</sup>');
       case LinkNode():
-        final bool blocked =
-            isBlockedLinkNode(node) ||
-            (options.sanitizeUrls &&
-                node.destination.isNotEmpty &&
-                !options.urlPolicy.isAllowed(node.destination)) ||
-            (_linkFilter != null &&
-                node.destination.isNotEmpty &&
-                !_linkFilter(node.destination));
-        out.write('<a');
+        final bool blocked = _isLinkBlocked(node);
         final String? anchorId = rawLinkAnchorId(node);
+        final String? anchorName = rawLinkAnchorName(node);
+        if (!_shouldEmitLinkElement(
+          blocked: blocked,
+          anchorId: anchorId,
+          anchorName: anchorName,
+        )) {
+          writeChildren();
+          return;
+        }
+        out.write('<a');
         if (anchorId != null && anchorId.isNotEmpty) {
           out.write(' id="');
           writeEscapedHtml(out, _prefixed(anchorId));
           out.write('"');
         }
-        final String? anchorName = rawLinkAnchorName(node);
         if (anchorName != null && anchorName.isNotEmpty) {
           out.write(' name="');
           writeEscapedHtml(out, _prefixed(anchorName));
@@ -2346,7 +2379,7 @@ final class _HtmlRenderState {
         out.write('>');
         final bool outer = _inAnchorElement;
         _inAnchorElement = true;
-        writeChildren();
+        writeChildren(inAnchor: true);
         _inAnchorElement = outer;
         out.write('</a>');
       default:
@@ -2576,24 +2609,25 @@ final class _HtmlRenderState {
           }
           return;
         }
-        final bool blocked =
-            isBlockedLinkNode(node) ||
-            (options.sanitizeUrls &&
-                node.destination.isNotEmpty &&
-                !options.urlPolicy.isAllowed(node.destination)) ||
-            (_linkFilter != null &&
-                node.destination.isNotEmpty &&
-                !_linkFilter(node.destination));
-        buffer.write('<a');
+        final bool blocked = _isLinkBlocked(node);
         final bool resolveHtml = options.resolveHtml;
+        final String? anchorId = resolveHtml ? rawLinkAnchorId(node) : null;
+        final String? anchorName = resolveHtml ? rawLinkAnchorName(node) : null;
+        if (!_shouldEmitLinkElement(
+          blocked: blocked,
+          anchorId: anchorId,
+          anchorName: anchorName,
+        )) {
+          renderInlines(node.children);
+          return;
+        }
+        buffer.write('<a');
         if (resolveHtml) {
-          final String? anchorId = rawLinkAnchorId(node);
           if (anchorId != null && anchorId.isNotEmpty) {
             buffer.write(' id="');
             writeEscapedHtml(buffer, _prefixed(anchorId));
             buffer.write('"');
           }
-          final String? anchorName = rawLinkAnchorName(node);
           if (anchorName != null && anchorName.isNotEmpty) {
             buffer.write(' name="');
             writeEscapedHtml(buffer, _prefixed(anchorName));

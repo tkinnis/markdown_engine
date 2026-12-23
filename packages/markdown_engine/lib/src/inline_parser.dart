@@ -801,8 +801,8 @@ final class Phase2Result {
   /// Whether `maxTokens` or `maxOutputBytes` truncated inline resolution.
   final bool budgetTruncated;
 
-  /// Headings in the finished [blocks] (footnote bodies included), or `-1`
-  /// when an HTML fold run may have changed the count.
+  /// Headings in the finished [blocks] and uncited [footnotes], or `-1` when
+  /// an HTML fold run may have changed the count.
   final int headingCount;
 }
 

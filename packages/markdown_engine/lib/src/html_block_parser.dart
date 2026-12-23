@@ -17125,12 +17125,13 @@ HtmlTree nestResolvedHtmlLists(
 
 /// Callback writing a Markdown-origin inline element carried inside an
 /// open-block [HtmlTree], invoking [writeChildren] to serialize its tree
-/// children in place when it is a container.
+/// children in place when it is a container. Pass `inAnchor: true` when the
+/// callback writes an `<a>` element around [writeChildren].
 typedef OpenBlockMarkdownInlineWriter =
     void Function(
       StringBuffer out,
       MarkdownInlineNode node,
-      void Function()? writeChildren,
+      void Function({bool inAnchor})? writeChildren,
     );
 
 /// Whether [tree] is a single-container open-block HTML tree produced by
@@ -18029,17 +18030,14 @@ String _serializeResolvedHtmlNodes(
         }
         final MarkdownInlineNode? mdOrigin = node._mdOrigin;
         if (mdOrigin != null && writeMarkdownInline != null) {
-          final bool entersAnchor =
-              !node._isMdAtom &&
-              (mdOrigin is LinkNode || mdOrigin is AnchorInlineNode);
           writeMarkdownInline(
             out,
             mdOrigin,
             node._isMdAtom
                 ? null
-                : () {
+                : ({bool inAnchor = false}) {
                     final int savedAnchor = anchorDepth;
-                    if (entersAnchor) {
+                    if (inAnchor) {
                       anchorDepth++;
                     }
                     for (int i = 0; i < node.children.length; i++) {

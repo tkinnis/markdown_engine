@@ -1,4 +1,5 @@
 import 'package:markdown_engine/markdown_engine.dart';
+import 'package:markdown_engine/src/ast.dart' show createBlockedLinkNode;
 import 'package:markdown_engine/src/document.dart'
     show debugDocumentHeadingCount, debugDocumentKnownNoHeadings;
 import 'package:markdown_engine/src/incremental.dart' show fellBackToFullParse;
@@ -18,6 +19,13 @@ const List<({String name, MarkdownOptions options})> _presets =
     ];
 
 const List<int> _chunkSizes = <int>[1, 3];
+
+/// Parses [source] under [options] and exports HTML with optional [render].
+String _html(
+  String source,
+  MarkdownOptions options, {
+  MarkdownHtmlRenderOptions? render,
+}) => _engine.parse(source, options: options).toHtml(render: render);
 
 /// Streams [source] in fixed code-unit chunks of [chunkSize] and returns the
 /// finished document.
@@ -444,6 +452,30 @@ void main() {
           _expectStreamParity(source, options: options, presetName: name);
         }
       });
+
+      test('$name: Markdown-origin elements avoid sanitizer walks', () {
+        // Catches markdownOrigin: false in HtmlInsertionSanitizer.noteElement
+        // (FootnoteSectionNode feeds a Markdown-origin <section> with empty
+        // attributes inside an open <div>).
+        final (String fnHtml, int fnWalks) = countHtmlTreeSanitizerWalks(
+          () => _html('<div>\n\na[^1]\n\n[^1]: b\n', options),
+        );
+        expect(fnWalks, 0);
+        expect(fnHtml, contains('<div>'));
+        expect(fnHtml, contains('data-footnotes'));
+
+        // Catches markdownOrigin: false in HtmlInsertionSanitizer.finish
+        // (LinkNode feeds a Markdown-origin <a href=""> whose dummy href is
+        // stripped under allowRelative: false).
+        final MarkdownOptions noRelative = options.copyWith(
+          urlPolicy: const MarkdownUrlPolicy(allowRelative: false),
+        );
+        final (String linkHtml, int linkWalks) = countHtmlTreeSanitizerWalks(
+          () => _html('<b>[x](https://example.com)</b>', noRelative),
+        );
+        expect(linkWalks, 0);
+        expect(linkHtml, '<p><b><a href="https://example.com">x</a></b></p>\n');
+      });
     }
   });
 
@@ -463,6 +495,7 @@ void main() {
           expectedAfter: after,
           options: options,
         );
+        expect(fellBackToFullParse(edited), isFalse);
         final MarkdownDocument full = _engine.parse(after, options: options);
         _expectDocumentParity(edited.document, full, '$name edit select list');
 
@@ -482,16 +515,19 @@ void main() {
       });
 
       test('$name: single-node gained origin shifts offset and line', () {
-        const String before = '<select>\n\n\nk';
-        const String after = '<select>\n\n5\n\nk';
+        // Catches returning unshifted node (or zeroing offsetDelta/lineDelta)
+        // in the single-node branch of _gainedOrigins.
+        const String before = '<select>\na\n\n\nk';
+        const String after = '<select>\na\n\n5\n\nk';
         final IncrementalParseResult edited = _applyEdit(
           before,
-          start: 10,
-          oldEnd: 10,
+          start: 12,
+          oldEnd: 12,
           insert: '5\n',
           expectedAfter: after,
           options: options,
         );
+        expect(fellBackToFullParse(edited), isFalse);
         final MarkdownDocument full = _engine.parse(after, options: options);
         _expectDocumentParity(
           edited.document,
@@ -503,8 +539,81 @@ void main() {
           edited.document.blocks,
         );
         expect(spans, isNotEmpty);
-        expect(spans.last.endOffset, 14);
-        expect(spans.last.endLine, 5);
+        expect(spans.last.endOffset, 16);
+        expect(spans.last.endLine, 6);
+        _expectStreamParity(after, options: options, presetName: name);
+      });
+
+      test('$name: zero-offset line-only delta shifts gained origins', () {
+        // Catches dropping `|| lineDelta != 0` from `shifts` in _gainedOrigins.
+        const String before = '<select>a\n\n56\n\nk';
+        const String after = '<select>a\n\n5\n\n\nk';
+        final IncrementalParseResult edited = _applyEdit(
+          before,
+          start: 12,
+          oldEnd: 13,
+          insert: '\n',
+          expectedAfter: after,
+          options: options,
+        );
+        expect(fellBackToFullParse(edited), isFalse);
+        final MarkdownDocument full = _engine.parse(after, options: options);
+        _expectDocumentParity(
+          edited.document,
+          full,
+          '$name edit select line-only',
+        );
+
+        final ParagraphNode para =
+            edited.document.blocks.single as ParagraphNode;
+        final TextNode text = para.children.single as TextNode;
+        expect(text.text, 'a5k');
+        expect(
+          text.span,
+          const SourceSpan(
+            startOffset: 8,
+            endOffset: 16,
+            startLine: 1,
+            endLine: 6,
+          ),
+        );
+        _expectStreamParity(after, options: options, presetName: name);
+      });
+
+      test('$name: multi-origin boundary slices at entry.textOrigins', () {
+        // Catches replacing `entry.textOrigins < 0 ? 1 : entry.textOrigins`
+        // with `1` in _gainedOrigins when entry.textOrigins == 2.
+        const String before = '<select>a\n\nb\n\n\nk';
+        const String after = '<select>a\n\nb\n\n5\n\nk';
+        final IncrementalParseResult edited = _applyEdit(
+          before,
+          start: 14,
+          oldEnd: 14,
+          insert: '5\n',
+          expectedAfter: after,
+          options: options,
+        );
+        expect(fellBackToFullParse(edited), isFalse);
+        final MarkdownDocument full = _engine.parse(after, options: options);
+        _expectDocumentParity(
+          edited.document,
+          full,
+          '$name edit select multi-origin',
+        );
+
+        final ParagraphNode para =
+            edited.document.blocks.single as ParagraphNode;
+        final TextNode text = para.children.single as TextNode;
+        expect(text.text, 'ab5k');
+        expect(
+          text.span,
+          const SourceSpan(
+            startOffset: 8,
+            endOffset: 18,
+            startLine: 1,
+            endLine: 7,
+          ),
+        );
         _expectStreamParity(after, options: options, presetName: name);
       });
     }
@@ -688,6 +797,297 @@ void main() {
         expect(debugDocumentHeadingCount(headingsDoc), 2);
         _expectStreamParity(plainHeadings, options: options, presetName: name);
       });
+
+      test(
+        '$name: nested explicit HTML heading id does not collide when streamed',
+        () {
+          // Catches keeping inHtmlBlock in _walkSettledHeadingTexts.
+          const String source = '> x<h1 id="a">y</h1>\n\n# y';
+          final List<String> expectedSlugs = slugsOn
+              ? <String>['a', 'y']
+              : <String>['a'];
+          final MarkdownDocument full = _engine.parse(source, options: options);
+          expect(
+            full.outline.map((MarkdownOutlineItem o) => o.slug).toList(),
+            expectedSlugs,
+          );
+          for (final int chunkSize in _chunkSizes) {
+            final MarkdownDocument streamed = _stream(
+              source,
+              options: options,
+              chunkSize: chunkSize,
+            );
+            expect(
+              streamed.outline.map((MarkdownOutlineItem o) => o.slug).toList(),
+              expectedSlugs,
+              reason: '$name stream($chunkSize)',
+            );
+            _expectDocumentParity(streamed, full, '$name stream($chunkSize)');
+          }
+        },
+      );
+
+      test(
+        '$name: active explicit HTML heading id does not seed footnote slugs',
+        () {
+          // Catches reverting _activeHeadingTexts to opts.explicitHeadingIds.
+          const String source = '[^a]: # y\n\np\n\nx<h1 id="a">y</h1> [^a]';
+          final List<String> expectedSlugs = slugsOn
+              ? <String>['a', 'y']
+              : <String>['a'];
+          final MarkdownDocument full = _engine.parse(source, options: options);
+          expect(
+            full.outline.map((MarkdownOutlineItem o) => o.slug).toList(),
+            expectedSlugs,
+          );
+          for (final int chunkSize in _chunkSizes) {
+            final MarkdownDocument streamed = _stream(
+              source,
+              options: options,
+              chunkSize: chunkSize,
+            );
+            expect(
+              streamed.outline.map((MarkdownOutlineItem o) => o.slug).toList(),
+              expectedSlugs,
+              reason: '$name stream($chunkSize)',
+            );
+            _expectDocumentParity(streamed, full, '$name stream($chunkSize)');
+          }
+        },
+      );
+
+      test(
+        '$name: heading inside removed HTML container marks heading count unknown',
+        () {
+          // Catches mutating `_resolvedHeadingCount == 0 && !runIndex.convertsHeadings`
+          // to `!runIndex.convertsHeadings ? _resolvedHeadingCount : -1`.
+          const String source = '<video>\n\n# H\n</video>\n\np';
+          final MarkdownDocument full = _engine.parse(source, options: options);
+          expect(debugDocumentHeadingCount(full), -1);
+          expect(debugDocumentKnownNoHeadings(full), isFalse);
+          if (options.githubSurface == MarkdownGithubSurface.fileView) {
+            expect(full.outline, isEmpty);
+          }
+          _expectStreamParity(source, options: options, presetName: name);
+        },
+      );
+
+      test(
+        '$name: heading-free footnote fallback edit keeps known-no-headings fact',
+        () {
+          // Catches omitting headingCount: phase2.headingCount in
+          // IncrementalMarkdownParser._fullReparseWithWindow.
+          const String before = '[^a]\n\n[^a]: note\n\nx';
+          const String after = '[^a]\n\n[^a]: note\n\nxy';
+          final IncrementalParseResult edited = _applyEdit(
+            before,
+            start: before.length,
+            oldEnd: before.length,
+            insert: 'y',
+            expectedAfter: after,
+            options: options,
+          );
+          expect(fellBackToFullParse(edited), isTrue);
+          expect(debugDocumentKnownNoHeadings(edited.document), isTrue);
+          expect(debugDocumentHeadingCount(edited.document), 0);
+          expect(edited.document.outline, isEmpty);
+        },
+      );
     }
+  });
+
+  group('refused Markdown links', () {
+    for (final ({String name, MarkdownOptions options}) preset in _presets) {
+      final MarkdownOptions options = preset.options;
+      final String name = preset.name;
+
+      test('$name: refused destination unwraps <a> and title', () {
+        const String plain = 'x [y](javascript:f(1)) z';
+        final MarkdownDocument plainDoc = _engine.parse(
+          plain,
+          options: options,
+        );
+        expect(plainDoc.toHtml(), '<p>x y z</p>\n');
+        final ParagraphNode plainPara = plainDoc.blocks.single as ParagraphNode;
+        expect(plainPara.children[1], isA<LinkNode>());
+        _expectStreamParity(plain, options: options, presetName: name);
+
+        const String openBlock = '<b>x [y](javascript:f(1)) z</b>';
+        final MarkdownDocument openDoc = _engine.parse(
+          openBlock,
+          options: options,
+        );
+        expect(openDoc.toHtml(), '<p><b>x y z</b></p>\n');
+        final ParagraphNode openPara = openDoc.blocks.single as ParagraphNode;
+        expect(openPara.children.whereType<LinkNode>(), hasLength(1));
+        _expectStreamParity(openBlock, options: options, presetName: name);
+
+        expect(
+          _html('x [y](javascript:f(1) "tip") z', options),
+          '<p>x y z</p>\n',
+        );
+        expect(
+          _html('<b>x [y](javascript:f(1) "tip") z</b>', options),
+          '<p><b>x y z</b></p>\n',
+        );
+      });
+
+      test('$name: linkFilter refusal unwraps <a> and title', () {
+        final MarkdownHtmlRenderOptions render = MarkdownHtmlRenderOptions(
+          linkFilter: (String u) => !u.contains('blocked.example'),
+        );
+        expect(
+          _html(
+            'x [y](https://blocked.example/a "tip") [ok](https://ok.example) z',
+            options,
+            render: render,
+          ),
+          '<p>x y <a href="https://ok.example">ok</a> z</p>\n',
+        );
+        expect(
+          _html(
+            '<b>x [y](https://blocked.example/a "tip") z</b>',
+            options,
+            render: render,
+          ),
+          '<p><b>x y z</b></p>\n',
+        );
+      });
+
+      test('$name: refused link keeps emphasis and image children', () {
+        expect(
+          _html('x [*y*](javascript:f(1)) z', options),
+          '<p>x <em>y</em> z</p>\n',
+        );
+        expect(
+          _html('<b>x [*y*](javascript:f(1)) z</b>', options),
+          '<p><b>x <em>y</em> z</b></p>\n',
+        );
+        expect(
+          _html('[a ![i](https://e.org/i.png)](javascript:x)', options),
+          '<p>a <img src="https://e.org/i.png" alt="i" /></p>\n',
+        );
+        expect(
+          _html('<b>[a ![i](https://e.org/i.png)](javascript:x)</b>', options),
+          '<p><b>a <img src="https://e.org/i.png" alt="i" /></b></p>\n',
+        );
+      });
+
+      test('$name: refused link children are not treated as inside <a>', () {
+        final ParagraphNode directPara = ParagraphNode(
+          blockId: 'p-blocked',
+          children: const <MarkdownInlineNode>[
+            LinkNode(
+              destination: 'javascript:x',
+              children: <MarkdownInlineNode>[
+                AnchorInlineNode('k'),
+                LinkNode(
+                  destination: 'https://e.org',
+                  children: <MarkdownInlineNode>[TextNode('inner')],
+                ),
+              ],
+            ),
+          ],
+        );
+        final HtmlRenderer renderer = HtmlRenderer(options: options);
+        expect(
+          renderer.render(<MarkdownBlockNode>[directPara]),
+          '<p><a id="user-content-k"></a><a href="https://e.org">inner</a></p>\n',
+        );
+
+        final MarkdownOptions engineTagSet = options.copyWith(
+          htmlTagSet: MarkdownHtmlTagSet.engine,
+        );
+        expect(
+          _html('<b>[a <u id="k">b</u>](javascript:x)</b>', engineTagSet),
+          '<p><b>a <a id="user-content-k"></a><u>b</u></b></p>\n',
+        );
+      });
+
+      test('$name: refused link with id or name keeps <a>', () {
+        expect(
+          _html('<a href="javascript:x" id="k">y</a>', options),
+          '<p><a id="user-content-k">y</a></p>\n',
+        );
+        expect(
+          _html('<a href="javascript:x" name="n">y</a>', options),
+          '<p><a name="user-content-n">y</a></p>\n',
+        );
+        final HtmlRenderer renderer = HtmlRenderer(options: options);
+        expect(
+          renderer.render(<MarkdownBlockNode>[
+            ParagraphNode(
+              blockId: 'p-id',
+              children: <MarkdownInlineNode>[
+                createBlockedLinkNode(
+                  anchorId: 'k',
+                  anchorName: null,
+                  children: const <MarkdownInlineNode>[TextNode('y')],
+                ),
+              ],
+            ),
+          ]),
+          '<p><a id="user-content-k">y</a></p>\n',
+        );
+        expect(
+          renderer.render(<MarkdownBlockNode>[
+            ParagraphNode(
+              blockId: 'p-name',
+              children: <MarkdownInlineNode>[
+                createBlockedLinkNode(
+                  anchorId: null,
+                  anchorName: 'n',
+                  children: const <MarkdownInlineNode>[TextNode('y')],
+                ),
+              ],
+            ),
+          ]),
+          '<p><a name="user-content-n">y</a></p>\n',
+        );
+      });
+
+      test('$name: empty destination keeps <a href="">', () {
+        expect(_html('[x]()', options), '<p><a href="">x</a></p>\n');
+        expect(
+          _html('<b>[x]()</b>', options),
+          '<p><b><a href="">x</a></b></p>\n',
+        );
+      });
+
+      test('$name: definition list agrees inside and outside HTML', () {
+        final MarkdownOptions withDl = options.copyWith(definitionLists: true);
+        expect(
+          _html('t\n: [x](javascript:x)', withDl),
+          '<dl>\n<dt>t</dt>\n<dd>x</dd>\n</dl>\n',
+        );
+        expect(
+          _html('<div>\n\nt\n: [x](javascript:x)\n\n</div>', withDl),
+          '<div>\n<dl>\n<dt>t</dt>\n<dd>x</dd>\n</dl>\n</div>\n',
+        );
+      });
+    }
+
+    test('resolveHtml: false keeps <a> on refused links', () {
+      final MarkdownHtmlRenderOptions render = MarkdownHtmlRenderOptions(
+        linkFilter: (String u) => !u.contains('blocked.example'),
+      );
+      for (final MarkdownOptions options in const <MarkdownOptions>[
+        MarkdownOptions(),
+        MarkdownOptions.gfm(),
+      ]) {
+        expect(
+          _html('x [y](javascript:f(1)) z', options),
+          '<p>x <a>y</a> z</p>\n',
+        );
+        expect(
+          _html('x [y](javascript:f(1) "tip") z', options),
+          '<p>x <a title="tip">y</a> z</p>\n',
+        );
+        expect(
+          _html('x [y](https://blocked.example/a) z', options, render: render),
+          '<p>x <a>y</a> z</p>\n',
+        );
+      }
+    });
   });
 }
