@@ -16375,10 +16375,11 @@ final class HtmlRunBuilderState {
   /// `null` when every open element on the stack is a transparent phrasing
   /// wrapper.
   int? settleBarrierOffset(MarkdownOptions options) {
-    if (_mode != _HtmlInsertionMode.inBody ||
-        _templateModes.isNotEmpty ||
-        _pendingTableText.isNotEmpty ||
-        _removingUnits > 0) {
+    assert(
+      !holdsPendingTableText || _mode == _HtmlInsertionMode.inTableText,
+      'table text waits only where the builder reads it',
+    );
+    if (_mode != _HtmlInsertionMode.inBody || _templateModes.isNotEmpty) {
       return 0;
     }
     for (int i = 1; i < _entries.length; i++) {
@@ -16390,24 +16391,24 @@ final class HtmlRunBuilderState {
     return null;
   }
 
+  /// Whether [element], open with [attrs], is a phrasing element around
+  /// whose content the converted blocks before the boundary stand as they
+  /// are however it closes.
+  ///
+  /// A Markdown container is a special element, and foreign content stands
+  /// inside a `math` or an `svg`, whose unwrapping moves nodes, so neither
+  /// is one.
   static bool _isTransparentSettleWrapper(
     HtmlElement element,
     List<HtmlAttribute> attrs,
     MarkdownOptions options,
   ) {
-    if (element is _SkippedRun ||
-        element._isMarkdownOrigin ||
-        element.namespace != HtmlNamespace.html) {
-      return false;
-    }
     final int tagId = element.tagId;
-    if ((_htmlTagFactsOf(tagId) & (_phrasingFact | _specialFact)) !=
-        _phrasingFact) {
-      return false;
-    }
-    if (_unwrapMovesTagIds.contains(tagId) ||
-        tagId == _HtmlTag.picture.index ||
-        htmlRemovesWithContent(tagId, options.githubSurface)) {
+    if (element is _SkippedRun ||
+        (_htmlTagFactsOf(tagId) & (_phrasingFact | _specialFact)) !=
+            _phrasingFact ||
+        _unwrapMovesTagIds.contains(tagId) ||
+        tagId == _HtmlTag.picture.index) {
       return false;
     }
     if (attrs.isNotEmpty) {

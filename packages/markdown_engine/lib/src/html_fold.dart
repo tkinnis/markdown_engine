@@ -1460,15 +1460,13 @@ final class HtmlStreamWalk {
 ///   discarded the run's snapshots, and [settled] stands before a block that
 ///   writes content);
 /// - the node lies strictly before [HtmlFoldRun.sectionFoldOffset], the
-///   first fold-layer node of the run touched by the unsettled footnote
-///   section;
+///   first fold-layer node of the run the footnote section touches;
 /// - the node starts strictly before
 ///   [HtmlRunBuilderState.settleBarrierOffset] (the earliest open element
 ///   that is not a transparent anchor-free phrasing wrapper, or offset `0`
-///   outside `inBody` mode or with pending table text, template modes, or
-///   removing skipped entries);
-/// - the node's span is non-zero and ends at or before both the settled
-///   Markdown boundary and any open settle barrier; and
+///   outside `inBody` mode or inside an open `template`);
+/// - the node ends at or before both the settled Markdown boundary and any
+///   open settle barrier; and
 /// - at least one closed node before that horizon is still held back, so
 ///   pending inline content, an adjacent non-unit group merge, or a budget
 ///   omission notice on the last node before the barrier never mutates an
@@ -1477,7 +1475,7 @@ final class HtmlStreamWalk {
 /// Scan work starts from [alreadySettled], the caller's existing settled
 /// prefix length; when no snapshot state stands at [settled], the count is
 /// `run.foldStart` and the caller retains any prefix already settled. Once
-/// the stream has [finished] and [settled] covers the Markdown layer, every
+/// the stream has [finished], [settled] covers the Markdown layer and every
 /// fold-layer node has settled.
 int settledFoldCount(
   HtmlStreamFold fold,
@@ -1491,7 +1489,8 @@ int settledFoldCount(
     return settled;
   }
   final List<MarkdownBlockNode> layer = fold.layer;
-  if (finished && settled >= layer.length) {
+  if (finished) {
+    assert(settled == layer.length, 'a finished stream settles every block');
     return fold.blocks.length;
   }
   HtmlFoldRun? run = runIndex._topRunAround(settled);
@@ -1518,9 +1517,9 @@ int settledFoldCount(
   final int horizon = openBarrier != null && openBarrier < boundary
       ? openBarrier
       : boundary;
-  final int limit =
-      !finished && settled < layer.length && run.sectionFoldOffset != null
-      ? run.foldStart + run.sectionFoldOffset!
+  final int? sectionFoldOffset = run.sectionFoldOffset;
+  final int limit = sectionFoldOffset != null
+      ? run.foldStart + sectionFoldOffset
       : run.foldEnd;
   final int start = alreadySettled <= run.foldStart
       ? run.foldStart
@@ -1529,8 +1528,7 @@ int settledFoldCount(
   int closed = start - run.foldStart;
   for (int i = start; i < limit; i++) {
     final SourceSpan span = blocks[i].span;
-    if (span == SourceSpan.zero ||
-        span.endOffset > horizon ||
+    if (span.endOffset > horizon ||
         (openBarrier != null && span.startOffset >= openBarrier)) {
       break;
     }

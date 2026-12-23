@@ -1878,13 +1878,8 @@ final class StreamingMarkdownController {
     if (!opts.headingSlugs) {
       return blocks;
     }
-    HeadingSlugGenerator? cached = _foldSettledSlugs;
-    if (cached == null || cached.style != opts.headingSlugStyle) {
-      cached = _foldSettledSlugs = HeadingSlugGenerator(
-        style: opts.headingSlugStyle,
-      );
-      _foldSettledSlugsUpTo = 0;
-    }
+    final HeadingSlugGenerator cached = _foldSettledSlugs ??=
+        HeadingSlugGenerator(style: opts.headingSlugStyle);
     if (_foldSettledSlugsUpTo < settled.length) {
       final List<String> added = <String>[];
       for (int i = _foldSettledSlugsUpTo; i < settled.length; i++) {

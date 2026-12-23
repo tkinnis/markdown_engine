@@ -646,5 +646,208 @@ void main() {
 
       expect(walked(200), walked(20));
     });
+
+    test('each part of the settle rule holds back exactly the blocks it '
+        'names', () {
+      const MarkdownOptions github = MarkdownOptions.github();
+      const MarkdownOptions comment = MarkdownOptions.githubComment();
+      const MarkdownOptions engine = MarkdownOptions(resolveHtml: true);
+      final MarkdownOptions unfiltered = github.copyWith(gfmTagFilter: false);
+      const List<String> four = <String>['a', 'b', 'c', 'd'];
+      const List<int> none = <int>[0, 0, 0, 0, 0];
+      const List<int> allButTwo = <int>[0, 0, 0, 1, 2];
+      final List<(String, MarkdownOptions, List<String>, List<int>)> rows =
+          <(String, MarkdownOptions, List<String>, List<int>)>[
+            ('a phrasing wrapper', github, <String>['<b>', ...four], allButTwo),
+            ('a special element', github, <String>['<object>', ...four], none),
+            ('an unwrap that moves', github, <String>['<ruby>', ...four], none),
+            ('a picture', github, <String>['<picture>', ...four], none),
+            ('an author id', github, <String>['<b id="k">', ...four], none),
+            ('an anchor name', github, <String>['<a name="k">', ...four], none),
+            (
+              'a name on another element',
+              github,
+              <String>['<b name="k">', ...four],
+              allButTwo,
+            ),
+            ('an empty id', github, <String>['<b id="">', ...four], allButTwo),
+            (
+              'an empty anchor name',
+              github,
+              <String>['<a name="">', ...four],
+              allButTwo,
+            ),
+            (
+              'the deepest inline element kept',
+              github,
+              <String>['</div>${'<b>' * 64}', ...four],
+              allButTwo,
+            ),
+            (
+              'an element past the inline depth',
+              github,
+              <String>['</div>${'<b>' * 65}', ...four],
+              none,
+            ),
+            (
+              'an open table cell',
+              engine,
+              <String>['<b>\n\na\n\nb\n\nc\n\n<table><tr><td>\n\nd'],
+              <int>[0],
+            ),
+            (
+              'an open template',
+              github,
+              <String>['<b>\n\na\n\nb\n\n<template>\n\nc\n\nd'],
+              <int>[0],
+            ),
+            (
+              'a block that ends after the barrier',
+              comment,
+              <String>['<em>x\n\n<a name="n">\n\n<body>'],
+              <int>[0],
+            ),
+            (
+              'a block that starts at the barrier',
+              comment,
+              <String>['b *c* d<b id="k">\n\n</ol>'],
+              <int>[0],
+            ),
+            (
+              'a run inside a list item',
+              unfiltered,
+              <String>['- l1\n- l2<a href="/u" name="">\n\n[^a]: note'],
+              <int>[1],
+            ),
+            (
+              'a footnote section the run holds',
+              github,
+              <String>[
+                '[^b]: x <b>y<details>\n\n[^b]\n\n<em>x\n\n<a href="/u">',
+              ],
+              <int>[1],
+            ),
+            (
+              'a raw element that closed',
+              unfiltered,
+              <String>['<pre>', '</pre>', 'a'],
+              <int>[0, 0, 1],
+            ),
+          ];
+      for (final (
+            String name,
+            MarkdownOptions options,
+            List<String> chunks,
+            List<int> counts,
+          )
+          in rows) {
+        final StreamingMarkdownController controller =
+            StreamingMarkdownController(options: options);
+        addTearDown(controller.dispose);
+        final StringBuffer source = StringBuffer();
+        final List<int> settled = <int>[];
+        for (final String chunk in chunks) {
+          controller.append('$chunk\n\n');
+          source.write('$chunk\n\n');
+          settled.add(controller.settledPrefixBlockCount);
+        }
+        expect(settled, counts, reason: name);
+        _expectMatchesFreshParse(controller.finish(), '$source', options);
+      }
+    });
+
+    test('a run that reaches the end of the text holds its blocks back after '
+        'a cut', () {
+      const MarkdownOptions github = MarkdownOptions.github();
+      final StreamingMarkdownController controller =
+          StreamingMarkdownController(options: github);
+      addTearDown(controller.dispose);
+      controller.append('<div>b *c* d\n\na\n\n');
+      expect(controller.settledPrefixBlockCount, 0);
+      controller.replaceText('<div>b *c* d\n\n');
+      expect(controller.settledPrefixBlockCount, 0);
+      controller.append('</div>\n\n');
+      _expectMatchesFreshParse(
+        controller.finish(),
+        '<div>b *c* d\n\n</div>\n\n',
+        github,
+      );
+    });
+
+    test('a heading after settled HTML headings takes the slug a fresh parse '
+        'gives it, after more text, a cut and an in-place change', () {
+      final Map<String, (MarkdownOptions, List<String>)> streams =
+          <String, (MarkdownOptions, List<String>)>{
+            'more text': (
+              const MarkdownOptions(resolveHtml: true),
+              <String>[
+                '## H one\n\n<h2>[^a]: note</div>\n\n</a>\n<h3>t</h3>\n\n',
+                '## H one\n\n<h2>[^a]: note</div>\n\n</a>\n<h3>t</h3>\n\n'
+                    '## H one\n\n',
+              ],
+            ),
+            'a cut': (
+              const MarkdownOptions.github().copyWith(gfmTagFilter: false),
+              <String>[
+                'new\n\nnew\n\n# H one\n<q>\n\n<h3>t</h3>\n\nnew\n\n'
+                    '- l1\n- l2\n\n<b id="k">\n\n',
+                'new\n\nnew\n\n# H one\n<q>\n\n<h3>t</h3>\n\nnew\n\n'
+                    '- l1\n- l2\n\n<b id="k">\n\n\n\n',
+                'new\n\nnew\n\n# H one\n<q>\n\n<h3>t</h3>\n\nnew\n\n'
+                    '- l1\n- l2\n\nnew\n\n<b id="k">\n\n\n\n',
+              ],
+            ),
+            'a late footnote that reopens a settled heading': (
+              const MarkdownOptions.github().copyWith(gfmTagFilter: false),
+              <String>[
+                '<h2>\n\n[^a]\n\n<h2>\n\na\n\n',
+                '<h2>\n\n[^a]\n\n<h2>\n\na\n\nb\n\n',
+                '<h2>\n\n[^a]\n\n<h2>\n\na\n\nb\n\n[^a]: note\n\n',
+              ],
+            ),
+            'an in-place change': (
+              const MarkdownOptions.github(),
+              <String>[
+                for (final int count in <int>[8, 9, 10, 11, 12])
+                  <String>[
+                    'x',
+                    '# [foo][bar]',
+                    'p',
+                    '<b>',
+                    '<h1>y</h1>',
+                    'q',
+                    'r',
+                    's',
+                    '[bar]: /u',
+                    '<h1>foo</h1>',
+                    's',
+                    't',
+                  ].take(count).map((String block) => '$block\n\n').join(),
+              ],
+            ),
+          };
+      for (final MapEntry<String, (MarkdownOptions, List<String>)> stream
+          in streams.entries) {
+        final (MarkdownOptions options, List<String> sources) = stream.value;
+        final StreamingMarkdownController controller =
+            StreamingMarkdownController(options: options);
+        addTearDown(controller.dispose);
+        String shown = '';
+        for (final String source in sources) {
+          if (source.startsWith(shown)) {
+            controller.append(source.substring(shown.length));
+          } else {
+            controller.replaceText(source);
+          }
+          shown = source;
+          expect(
+            controller.document.toHtml(),
+            _engine.parse(source, options: options).toHtml(),
+            reason: '${stream.key}: $source',
+          );
+        }
+        _expectMatchesFreshParse(controller.finish(), sources.last, options);
+      }
+    });
   });
 }
