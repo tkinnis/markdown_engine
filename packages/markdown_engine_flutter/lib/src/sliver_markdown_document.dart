@@ -811,6 +811,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
   @override
   void didUpdateWidget(SliverMarkdownDocument oldWidget) {
     super.didUpdateWidget(oldWidget);
+    carryNestingFacts(oldWidget.document, widget.document);
     if (oldWidget.delegates != widget.delegates ||
         oldWidget.remoteImagesApproved != widget.remoteImagesApproved ||
         oldWidget.document.options != widget.document.options ||
@@ -2012,13 +2013,6 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
         blockRenderContext,
         isTopLevel: true,
       );
-      if (entry != null && isStream) {
-        seedUnchangedNestingFacts(
-          entry.node,
-          block,
-          fallbackOptions: widget.document.options,
-        );
-      }
       final Widget inner = entry == null
           ? buildInner()
           : _nestedReuse.rebuild(blockId, buildInner);
@@ -2548,13 +2542,6 @@ final class _StreamingBlockSlotState extends State<_StreamingBlockSlot>
       _cachedNode = node;
     } else {
       final bool isStream = widget.renderContext.streamActiveListenable != null;
-      if (_cachedNode != null && isStream) {
-        seedUnchangedNestingFacts(
-          _cachedNode!,
-          node,
-          fallbackOptions: effectiveContext.documentOptions,
-        );
-      }
       inner = _nestedReuse.rebuild(
         topLevelSlotIdOf(node, isStream: isStream),
         () => buildMarkdownBlockWidget(

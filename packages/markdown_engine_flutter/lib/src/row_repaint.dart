@@ -135,7 +135,7 @@ double markdownLeastWidthOf(RenderBox box, double leastTextWidth) {
 /// The [MarkdownLeastWidthBox.leastWidthFor] of the flex [flex]: its widest
 /// child's in a column, and in a row its flexible children's beside the full
 /// width of the others.
-double _leastWidthOfFlex(RenderFlex flex, double leastTextWidth) {
+double leastWidthOfFlex(RenderFlex flex, double leastTextWidth) {
   final bool row = flex.direction == Axis.horizontal;
   double width = row ? flex.spacing * math.max(0, flex.childCount - 1) : 0.0;
   for (
@@ -796,7 +796,7 @@ final class RenderFirstChildBaselineColumn extends RenderFlex
 
   @override
   double leastWidthFor(double leastTextWidth) =>
-      _leastWidthOfFlex(this, leastTextWidth);
+      leastWidthOfFlex(this, leastTextWidth);
 
   FloatExclusions _placedFloats = FloatExclusions.none;
 
@@ -1159,7 +1159,7 @@ final class RenderMarkdownBaselineLeaderRow extends RenderFlex
 
   @override
   double leastWidthFor(double leastTextWidth) =>
-      _leastWidthOfFlex(this, leastTextWidth);
+      leastWidthOfFlex(this, leastTextWidth);
 
   FloatExclusions _placedFloats = FloatExclusions.none;
 
@@ -1389,7 +1389,7 @@ final class RenderMarkdownItemRow extends RenderFlex
 
   @override
   double leastWidthFor(double leastTextWidth) =>
-      _leastWidthOfFlex(this, leastTextWidth);
+      leastWidthOfFlex(this, leastTextWidth);
 
   FloatExclusions _placedFloats = FloatExclusions.none;
 

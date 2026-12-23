@@ -900,14 +900,15 @@ void main() {
       (WidgetTester tester) async {
         const String wideCode =
             'Ref[^1]\n\n[^1]: - aa\n        - bb\n          - cc\n'
-            '            - dd\n      - ```\n'
-            "        const String longLine = '0123456789012345678901234567890123456789';\n"
-            '        ```\n';
+            '            - dd\n    - ```\n'
+            "      const String longLine = '0123456789012345678901234567890123456789';\n"
+            '      ```\n';
         await _pump(tester, wideCode, width: 280.0);
         final List<RenderHorizontalOverflowBox> scrolling = scrollingBoxes(
           tester,
         );
         expect(scrolling, hasLength(1));
+        // The note's 248, less the item's 26 gutter and the card's two borders.
         expect(scrolling.single.size.width, closeTo(220.0, 0.01));
         expect(
           _inside(_leafOf(tester, 'dd').leafBox, scrolling.single),
@@ -916,9 +917,9 @@ void main() {
 
         const String wideHeader =
             'Ref[^1]\n\n[^1]: - aa\n        - bb\n          - cc\n'
-            '            - dd\n      - ```aaaaaaaaaaaaaaa\n'
-            '        x\n'
-            '        ```\n';
+            '            - dd\n    - ```aaaaaaaaaaaaaaa\n'
+            '      x\n'
+            '      ```\n';
         await _pump(tester, wideHeader, width: 280.0);
         final List<RenderHorizontalOverflowBox> headerScrolling =
             scrollingBoxes(tester);
@@ -928,7 +929,9 @@ void main() {
           isTrue,
         );
         expect(headerScrolling.single.size.width, closeTo(248.0, 0.01));
-        expect(headerScrolling.single.child!.size.width, closeTo(279.94, 2.0));
+        // The gutter 26, the card's borders 2, the header's padding 24, and the
+        // language 171.76 and "Copy" 38.43 wide in badges padded by 12 each.
+        expect(headerScrolling.single.child!.size.width, closeTo(286.19, 0.1));
       },
     );
 
@@ -959,8 +962,13 @@ void main() {
         expect(scrolling.single.child!.size.width, closeTo(224.0, 0.5));
         expect(scrolling.single.debugMaxScrollOffset, closeTo(16.0, 0.5));
         final MarkdownTextLeaf text = _leafHolding(tester, 'aaaaaaaa');
-        expect(_glyph(text, 0).left, closeTo(158.0, 0.5));
-        expect(_glyph(text, 7).top, closeTo(_glyph(text, 0).top, 0.01));
+        final int first = text.leafText.indexOf('aaaaaaaa');
+        // The note's 32 and the item's 26, the image 80 and its gap 20.
+        expect(_glyph(text, first).left, closeTo(158.0, 0.5));
+        expect(
+          _glyph(text, first + 7).top,
+          closeTo(_glyph(text, first).top, 0.01),
+        );
       },
     );
   });

@@ -85,6 +85,7 @@ import 'float_flow.dart'
         flowChildOf,
         hitTestRowFloats,
         layoutFlowChild,
+        maxFloatsPerFlow,
         nextBandFor,
         paintOutsideFloats;
 import 'forwarding_canvas.dart' show ForwardingCanvas;
@@ -1109,12 +1110,29 @@ final class _SafeRenderParagraph extends RenderParagraph
 
   @override
   double leastWidthFor(double leastTextWidth) => _leastRunWidth(
-    this,
     firstChild: firstChild,
     childAfter: childAfter,
-    text: text,
-    inputs: ParagraphLayoutInputs.of(this),
+    oneLine: getMaxIntrinsicWidth(double.infinity),
     leastTextWidth: leastTextWidth,
+    layOutLines:
+        (
+          List<PlaceholderDimensions> dimensions,
+          double maxWidth,
+          void Function(TextPainter painter) read,
+        ) {
+          final TextPainter painter = TextPainter(text: text);
+          try {
+            configureParagraphPainter(
+              painter,
+              ParagraphLayoutInputs.of(this),
+              dimensions: dimensions,
+            );
+            painter.layout(maxWidth: maxWidth);
+            read(painter);
+          } finally {
+            painter.dispose();
+          }
+        },
   );
 
   /// The baseline of the paragraph's last line.
@@ -3762,52 +3780,27 @@ final class RenderMarkdownFlowText extends RenderBox
   @override
   double leastWidthFor(double leastTextWidth) {
     final BandedTextInput input = _intrinsicInput(min: false);
-    final double blockLine = _layout.maxIntrinsicWidth(input) + 1.0;
-    final List<PlaceholderDimensions> drawnDimensions =
-        <PlaceholderDimensions>[];
-    double blocks = 0.0;
-    bool holdsBlocks = false;
-    int i = 0;
-    for (
-      RenderBox? child = firstChild;
-      child != null;
-      child = childAfter(child), i++
-    ) {
-      if (i < _placeholderSides.length && _placeholderSides[i] != null) {
-        continue;
-      }
-      final double width = child.getMaxIntrinsicWidth(double.infinity);
-      final MarkdownInlineBlockBox? block =
-          _findInPlaceholder<MarkdownInlineBlockBox>(child);
-      if (block != null) {
-        holdsBlocks = true;
-        final double own = (block as RenderBox).getMaxIntrinsicWidth(
-          double.infinity,
-        );
-        final double scale = own > 0.0 ? width / own : 1.0;
-        blocks = math.max(
-          blocks,
-          scale * block.leastWidthFor(leastTextWidth / scale),
-        );
-      }
-      drawnDimensions.add(
-        PlaceholderDimensions(
-          size: Size(block == null ? width : blockLine, 0.0),
-          alignment: ui.PlaceholderAlignment.baseline,
-          baseline: TextBaseline.alphabetic,
-          baselineOffset: 0.0,
-        ),
-      );
-    }
-    return _layout.leastWidth(
-          input,
-          drawnDimensions: drawnDimensions,
-          blockLine: blockLine,
-          blocksLeastWidth: blocks,
-          holdsBlocks: holdsBlocks,
+    final double floatMargins = _layout.floatMarginsOf(input);
+    return _horizontalPad +
+        _leastRunWidth(
+          firstChild: firstChild,
+          childAfter: childAfter,
+          placedFloats: _placeholderSides,
+          floatMargins: floatMargins,
+          oneLine: _layout.maxIntrinsicWidth(input) - floatMargins,
           leastTextWidth: leastTextWidth,
-        ) +
-        _horizontalPad;
+          layOutLines:
+              (
+                List<PlaceholderDimensions> dimensions,
+                double maxWidth,
+                void Function(TextPainter painter) read,
+              ) => _layout.layOutUnsplit(
+                input,
+                dimensions: dimensions,
+                maxWidth: maxWidth,
+                read: read,
+              ),
+        );
   }
 
   @override
@@ -6120,31 +6113,45 @@ T? _findInPlaceholder<T extends Object>(RenderBox root) {
   return null;
 }
 
-/// The [MarkdownLeastWidthBox.leastWidthFor] of the paragraph [box] of [text],
-/// laid out with [inputs], whose placeholder children start at [firstChild].
+/// The [MarkdownLeastWidthBox.leastWidthFor] of a paragraph [oneLine] wide on
+/// one line without its floats, whose placeholder children start at
+/// [firstChild].
 ///
 /// Each inline block among them ([MarkdownInlineBlockBox]) needs its own least
 /// width; the text around the blocks needs its longest line's, up to
-/// [leastTextWidth]. The lines are those of [text] laid out with every block
-/// too wide to share one.
-double _leastRunWidth(
-  RenderBox box, {
+/// [leastTextWidth], beside the [floatMargins] of the images that float
+/// ([placedFloats], by child). The lines are those [layOutLines] lays out with
+/// every block too wide to share one.
+double _leastRunWidth({
   required RenderBox? firstChild,
   required RenderBox? Function(RenderBox child) childAfter,
-  required InlineSpan text,
-  required ParagraphLayoutInputs inputs,
+  required double oneLine,
   required double leastTextWidth,
+  required void Function(
+    List<PlaceholderDimensions> dimensions,
+    double maxWidth,
+    void Function(TextPainter painter) read,
+  )
+  layOutLines,
+  List<MarkdownFloatSide?> placedFloats = const <MarkdownFloatSide?>[],
+  double floatMargins = 0.0,
 }) {
-  final double oneLine = box.getMaxIntrinsicWidth(double.infinity);
   final double blockLine = oneLine + 1.0;
   final List<PlaceholderDimensions> dimensions = <PlaceholderDimensions>[];
   double blocks = 0.0;
   bool holdsBlocks = false;
+  int floats = 0;
+  int index = 0;
   for (
     RenderBox? child = firstChild;
     child != null;
-    child = childAfter(child)
+    child = childAfter(child), index++
   ) {
+    if (index < placedFloats.length &&
+        placedFloats[index] != null &&
+        floats++ < maxFloatsPerFlow) {
+      continue;
+    }
     final double width = child.getMaxIntrinsicWidth(double.infinity);
     final MarkdownInlineBlockBox? block =
         _findInPlaceholder<MarkdownInlineBlockBox>(child);
@@ -6169,23 +6176,18 @@ double _leastRunWidth(
       ),
     );
   }
-  if (!holdsBlocks) {
-    return math.min(oneLine, leastTextWidth);
-  }
-  final TextPainter painter = TextPainter(text: text);
-  double longestLine = 0.0;
-  try {
-    configureParagraphPainter(painter, inputs, dimensions: dimensions);
-    painter.layout(maxWidth: blockLine);
-    for (final ui.LineMetrics line in painter.computeLineMetrics()) {
-      if (line.width < blockLine - precisionErrorTolerance) {
-        longestLine = math.max(longestLine, line.width);
+  double longestLine = oneLine;
+  if (holdsBlocks) {
+    longestLine = 0.0;
+    layOutLines(dimensions, blockLine, (TextPainter painter) {
+      for (final ui.LineMetrics line in painter.computeLineMetrics()) {
+        if (line.width < blockLine - precisionErrorTolerance) {
+          longestLine = math.max(longestLine, line.width);
+        }
       }
-    }
-  } finally {
-    painter.dispose();
+    });
   }
-  return math.max(blocks, math.min(longestLine, leastTextWidth));
+  return math.max(blocks, floatMargins + math.min(longestLine, leastTextWidth));
 }
 
 /// [WidgetSpan] subclass that forwards [PlaceholderDimensions.alignment] to

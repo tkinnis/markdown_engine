@@ -1,12 +1,14 @@
+import 'dart:math' as math;
+
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
-import 'package:markdown_engine/markdown_engine.dart'
-    show DetailsBlockNode, ListNode;
+import 'package:markdown_engine/markdown_engine.dart';
+import 'package:markdown_engine/src/ast.dart' show forEachChildBlockList;
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 import 'package:markdown_engine_flutter/src/block_renderer.dart'
-    show debugDeepNestingVisitCount;
+    show carryNestingFacts, containerNestsDeeply, debugDeepNestingVisitCount;
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show
         MarkdownHorizontalOverflowBox,
@@ -23,8 +25,9 @@ Future<void> _pumpHost(
   WidgetTester tester,
   Widget view, {
   required double width,
+  double height = 4000.0,
 }) async {
-  tester.view.physicalSize = const Size(1000.0, 4000.0);
+  tester.view.physicalSize = Size(1000.0, height);
   tester.view.devicePixelRatio = 1.0;
   addTearDown(tester.view.reset);
   await tester.pumpWidget(
@@ -57,6 +60,9 @@ List<RenderHorizontalOverflowBox> _overflowingBoxes(WidgetTester tester) =>
         .where((RenderHorizontalOverflowBox box) => box.debugIsOverflowing)
         .toList();
 
+Offset _centerOf(RenderBox box) =>
+    box.localToGlobal(box.size.center(Offset.zero));
+
 FocusNode _overflowBoxFocusNode() =>
     FocusManager.instance.rootScope.descendants.singleWhere(
       (FocusNode node) => node.debugLabel == 'MarkdownHorizontalOverflowBox',
@@ -87,6 +93,73 @@ Future<void> _panBy(
   );
   await tester.sendEventToBinding(trackpad.panZoomEnd());
   await tester.pump();
+}
+
+/// Sources with a container in which two blocks of one type start at the same
+/// offset.
+const List<String> _sharedOffsetSources = <String>[
+  '> </p>\n> \n> </li>x',
+  'x<li>\n<p>',
+];
+
+/// The most blocks of one type any one container in [blocks] has at one
+/// source offset.
+int _mostAtOneOffset(List<MarkdownBlockNode> blocks) {
+  int most = 0;
+  void visit(List<MarkdownBlockNode> children) {
+    final Map<String, int> counts = <String, int>{};
+    for (final MarkdownBlockNode child in children) {
+      final String start = '${child.runtimeType}@${child.span.startOffset}';
+      final int count = counts[start] = (counts[start] ?? 0) + 1;
+      most = math.max(most, count);
+      forEachChildBlockList(child, visit);
+    }
+  }
+
+  visit(blocks);
+  return most;
+}
+
+const List<String> _nestingPieces = <String>[
+  '> ',
+  '> > ',
+  '- ',
+  '  - ',
+  '    ',
+  '1. ',
+  'word ',
+  'word\n',
+  '\n',
+  '\n\n',
+  '>\n',
+  '> - item\n',
+  '> > > deep\n',
+  '- > quote\n',
+  '> [!NOTE]\n',
+  '<details>\n<summary>s</summary>\n\n',
+  '</details>\n\n',
+  '<div>',
+  '</div>\n',
+  '<blockquote>',
+  '</blockquote>\n',
+  '[^1]',
+  '\n[^1]: note\n',
+  '```\n',
+];
+
+/// Whether each container in [blocks] nests deeply, in document order, each
+/// asked before the ones inside it.
+List<bool> _deepContainers(List<MarkdownBlockNode> blocks) {
+  final List<bool> deep = <bool>[];
+  void visit(List<MarkdownBlockNode> children) {
+    for (final MarkdownBlockNode child in children) {
+      deep.add(containerNestsDeeply(child, fallbackOptions: _htmlOptions));
+      forEachChildBlockList(child, visit);
+    }
+  }
+
+  visit(blocks);
+  return deep;
 }
 
 void main() {
@@ -134,18 +207,19 @@ void main() {
       expect(canvas.debugHorizontalScrollRegions.single.scrollOffset, 60.0);
       expect(viewFocus.hasPrimaryFocus, isTrue);
 
-      // First freeze: `Plain < 0` freezes and rotates `Deep 1`'s blockId.
+      // `Plain < 0` freezes, so the next parse starts at `Deep 1`.
       controller.append('\n- Plain 2');
+      await tester.pump();
+      expect(canvas.debugHorizontalScrollRegions.single.scrollOffset, 60.0);
+      expect(viewFocus.hasPrimaryFocus, isTrue);
+
+      // That parse gives `Deep 1` another block id, then freezes it and
+      // `Plain 2`.
+      controller.append('\n- Plain 3\n');
       await tester.pump();
       final String afterFirstFreezeId =
           (controller.document.blocks.single as ListNode).items[1].blockId;
       expect(afterFirstFreezeId, isNot(initialItemId));
-      expect(canvas.debugHorizontalScrollRegions.single.scrollOffset, 60.0);
-      expect(viewFocus.hasPrimaryFocus, isTrue);
-
-      // Second freeze: `Deep 1` and `Plain 2` freeze into `_openListItems`.
-      controller.append('\n- Plain 3\n');
-      await tester.pump();
       expect(
         (controller.document.blocks.single as ListNode).items,
         hasLength(4),
@@ -281,23 +355,21 @@ void main() {
       await tester.pump();
       expect(boxFocus.hasPrimaryFocus, isTrue);
 
-      final Offset center = tester.getCenter(
-        find.byType(MarkdownHorizontalOverflowBox),
-      );
+      final Offset center = _centerOf(_overflowingBoxes(tester).single);
       await _panBy(tester, center, -60.0, pointer: 3);
       expect(box.debugScrollOffset, 60.0);
       expect(boxFocus.hasPrimaryFocus, isTrue);
 
       controller.append('\n- Plain 2');
       await tester.pump();
-      final String afterFirstFreezeId =
-          (controller.document.blocks.single as ListNode).items[1].blockId;
-      expect(afterFirstFreezeId, isNot(initialItemId));
       expect(_overflowingBoxes(tester).single.debugScrollOffset, 60.0);
       expect(boxFocus.hasPrimaryFocus, isTrue);
 
       controller.append('\n- Plain 3\n');
       await tester.pump();
+      final String afterFirstFreezeId =
+          (controller.document.blocks.single as ListNode).items[1].blockId;
+      expect(afterFirstFreezeId, isNot(initialItemId));
       expect(_overflowingBoxes(tester).single.debugScrollOffset, 60.0);
       expect(boxFocus.hasPrimaryFocus, isTrue);
 
@@ -335,9 +407,7 @@ void main() {
         ),
         width: 200.0,
       );
-      final Offset dragCenter = tester.getCenter(
-        find.byType(MarkdownHorizontalOverflowBox),
-      );
+      final Offset dragCenter = _centerOf(_overflowingBoxes(tester).single);
       final TestPointer drag = TestPointer(4, PointerDeviceKind.trackpad);
       await tester.sendEventToBinding(drag.panZoomStart(dragCenter));
       await tester.sendEventToBinding(
@@ -436,9 +506,7 @@ void main() {
       expect(summaryFocus.hasPrimaryFocus, isTrue);
       expect(_overflowingBoxes(tester).single.debugMaxScrollOffset, 68.0);
 
-      final Offset center = tester.getCenter(
-        find.byType(MarkdownHorizontalOverflowBox),
-      );
+      final Offset center = _centerOf(_overflowingBoxes(tester).single);
       await _panBy(tester, center, -60.0, pointer: 5);
       expect(_overflowingBoxes(tester).single.debugScrollOffset, 60.0);
       expect(summaryFocus.hasPrimaryFocus, isTrue);
@@ -490,6 +558,7 @@ void main() {
       Widget buildView(String source) => MarkdownView(
         source,
         key: viewKey,
+        options: _htmlOptions,
         theme: const MarkdownThemeData.light(),
         padding: EdgeInsets.zero,
       );
@@ -514,9 +583,7 @@ void main() {
 
       final List<RenderHorizontalOverflowBox> boxes = _overflowingBoxes(tester);
       expect(maxScrolls(), <double>[126.0, 68.0]);
-      final Offset detailsBoxCenter = boxes[1].localToGlobal(
-        boxes[1].size.center(Offset.zero),
-      );
+      final Offset detailsBoxCenter = _centerOf(boxes[1]);
       await _panBy(tester, detailsBoxCenter, -60.0, pointer: 6);
       expect(scrollOffsets(), <double>[0.0, 60.0]);
 
@@ -571,7 +638,7 @@ void main() {
 
         await _panBy(
           tester,
-          tester.getCenter(find.byType(MarkdownHorizontalOverflowBox)),
+          _centerOf(_overflowingBoxes(tester).single),
           -60.0,
           pointer: staysFirst ? 10 : 11,
         );
@@ -592,6 +659,7 @@ void main() {
         Widget detailsView(String source) => MarkdownView(
           source,
           key: detailsKey,
+          options: _htmlOptions,
           theme: const MarkdownThemeData.light(),
           padding: EdgeInsets.zero,
         );
@@ -608,7 +676,7 @@ void main() {
 
         await _panBy(
           tester,
-          tester.getCenter(find.byType(MarkdownHorizontalOverflowBox)),
+          _centerOf(_overflowingBoxes(tester).single),
           -60.0,
           pointer: staysFirst ? 12 : 13,
         );
@@ -672,10 +740,10 @@ void main() {
     },
   );
 
-  // Mutation: gate `_NestingFacts.holdsDetails` on `depth >= 3` (or omit
-  // `detailsDisclosures` from `MarkdownBlockRenderContext`), swapping
-  // `_DetailsBranch` across the 2-level / 3-level threshold and closing the
-  // uncontrolled `<details>` block.
+  // Mutation: let `_startsDetailsBranch` also ask for a depth of three, or let
+  // `nestedInsetMemoFor` return `null` for a shallow branch, so an edit across
+  // the threshold swaps the widgets above the details block and drops its open
+  // state and focus.
   testWidgets(
     'an edit taking a container with an uncontrolled details block across '
     'the depth threshold in either direction keeps it open and focused',
@@ -710,6 +778,7 @@ void main() {
         Widget upView(String source) => MarkdownView(
           source,
           key: upKey,
+          options: _htmlOptions,
           theme: const MarkdownThemeData.light(),
           padding: EdgeInsets.zero,
         );
@@ -745,6 +814,7 @@ void main() {
         Widget downView(String source) => MarkdownView(
           source,
           key: downKey,
+          options: _htmlOptions,
           theme: const MarkdownThemeData.light(),
           padding: EdgeInsets.zero,
         );
@@ -782,9 +852,9 @@ void main() {
     },
   );
 
-  // Mutation: omit `seedUnchangedNestingFacts` or skip `_nestingFactsExpando`
-  // child memoization in `_nestingFactsOf` so appending one token to a
-  // 200-block shallow quote walks all 200 children instead of matching 20.
+  // Mutation: do nothing in `carryNestingFacts`, so a stream walks every item
+  // again for each token, or ignore the facts kept for a child in
+  // `_walkNesting`, so an edited view does.
   testWidgets(
     'a token appended to a shallow two-level quote of 200 blocks walks the '
     'same constant node count as one of 20 blocks',
@@ -810,7 +880,7 @@ void main() {
         String source = buffer.toString();
 
         final StreamingMarkdownController controller =
-            StreamingMarkdownController()..append(source);
+            StreamingMarkdownController(options: _htmlOptions)..append(source);
         addTearDown(controller.dispose);
         final Key key = UniqueKey();
         Future<void> pump() => _pumpHost(
@@ -824,10 +894,13 @@ void main() {
               : MarkdownView(
                   source,
                   key: key,
+                  options: _htmlOptions,
                   theme: const MarkdownThemeData.light(),
                   scrollable: host == 'an edited view that scrolls',
                 ),
           width: 300.0,
+          // Tall enough for 200 blocks in a view that does not scroll.
+          height: 12000.0,
         );
         Future<void> addToken() {
           source += ' word';
@@ -867,8 +940,9 @@ void main() {
           tailPrefix: '>\n> ',
           blockCount: 200,
         );
-        expect(paragraph20, 2, reason: '$host paragraphs');
-        expect(paragraph200, 2, reason: '$host paragraphs');
+        // The quote itself: a paragraph is no container to walk.
+        expect(paragraph20, 1, reason: '$host paragraphs');
+        expect(paragraph200, 1, reason: '$host paragraphs');
 
         final int list20 = await visitsForQuote(
           host: host,
@@ -884,8 +958,9 @@ void main() {
           tailPrefix: '> - ',
           blockCount: 200,
         );
-        expect(list20, 4, reason: '$host list items');
-        expect(list200, 4, reason: '$host list items');
+        // The quote, its list and the item the token is in.
+        expect(list20, 3, reason: '$host list items');
+        expect(list200, 3, reason: '$host list items');
       }
 
       const String detailsLead =
@@ -910,9 +985,135 @@ void main() {
           tailPrefix: '>\n> ',
           blockCount: 200,
         );
-        expect(details20, 2, reason: '$host details');
-        expect(details200, 2, reason: '$host details');
+        // The closed details block keeps its body out of what is drawn.
+        expect(_drawnTexts(tester), isNot(contains('Plain')), reason: host);
+        expect(details20, 1, reason: '$host details');
+        expect(details200, 1, reason: '$host details');
       }
     },
   );
+
+  // Mutation: answer `block.children.isNotEmpty` for a `DetailsBlockNode` in
+  // `blockNeedsOwnSelectionContainer`, so the first text below the summary
+  // mounts a selection container above the block.
+  testWidgets(
+    'a streamed details block opened before its body arrives stays open and '
+    'focused as the body does',
+    (WidgetTester tester) async {
+      const Map<String, (String, String)> cases = <String, (String, String)>{
+        'in a quote': ('> ', '> '),
+        'in a list item': ('- ', '  '),
+      };
+      for (final MapEntry<String, (String, String)> entry in cases.entries) {
+        final (String first, String rest) = entry.value;
+        final StreamingMarkdownController controller =
+            StreamingMarkdownController(options: _htmlOptions)..append(
+              '$first<details>\n$rest<summary>Summary</summary>\n$rest\n',
+            );
+        addTearDown(controller.dispose);
+        await _pumpHost(
+          tester,
+          MarkdownView.streaming(
+            key: ValueKey<String>(entry.key),
+            controller: controller,
+            theme: const MarkdownThemeData.light(),
+            padding: EdgeInsets.zero,
+          ),
+          width: 300.0,
+        );
+        final FocusNode focus = Focus.of(tester.element(find.text('Summary')));
+        focus.requestFocus();
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+        await tester.pumpAndSettle();
+        expect(focus.hasPrimaryFocus, isTrue, reason: entry.key);
+
+        controller.append('${rest}Body');
+        await tester.pump();
+        expect(_drawnTexts(tester), contains('Body'), reason: entry.key);
+        expect(focus.hasPrimaryFocus, isTrue, reason: entry.key);
+      }
+    },
+  );
+
+  // Mutation: return the start offset id of every block in
+  // `_streamedSiblingIds`, so two blocks of one column get one key.
+  testWidgets(
+    'streamed HTML blocks that start at one offset inside a container get '
+    'keys of their own',
+    (WidgetTester tester) async {
+      for (final String source in _sharedOffsetSources) {
+        final StreamingMarkdownController controller =
+            StreamingMarkdownController(options: _htmlOptions)..append(source);
+        addTearDown(controller.dispose);
+        expect(_mostAtOneOffset(controller.document.blocks), 2, reason: source);
+
+        await _pumpHost(
+          tester,
+          MarkdownView.streaming(
+            key: ValueKey<String>(source),
+            controller: controller,
+            theme: const MarkdownThemeData.light(),
+          ),
+          width: 300.0,
+        );
+      }
+    },
+  );
+
+  // Mutation: count one child too few in `_SettledNesting`, or drop the
+  // `documentExtends` check from `carryNestingFacts`.
+  test('the nesting facts a stream carries over are those of a fresh walk', () {
+    final math.Random random = math.Random(7);
+    int deep = 0;
+    for (int run = 0; run < 400; run++) {
+      final StreamingMarkdownController carried = StreamingMarkdownController(
+        options: _htmlOptions,
+      );
+      final StreamingMarkdownController fresh = StreamingMarkdownController(
+        options: _htmlOptions,
+      );
+      MarkdownDocument previous = carried.document;
+      final StringBuffer source = StringBuffer();
+      for (int step = 0; step < 24; step++) {
+        final String piece =
+            _nestingPieces[random.nextInt(_nestingPieces.length)];
+        if (step == 12 && run.isOdd) {
+          source.clear();
+          carried.reset();
+          fresh.reset();
+        }
+        source.write(piece);
+        carried.append(piece);
+        fresh.append(piece);
+        final MarkdownDocument next = carried.document;
+        carryNestingFacts(previous, next);
+        previous = next;
+        final List<bool> expected = _deepContainers(fresh.document.blocks);
+        expect(
+          _deepContainers(next.blocks),
+          expected,
+          reason: source.toString(),
+        );
+        deep += expected.where((bool isDeep) => isDeep).length;
+      }
+      carried.dispose();
+      fresh.dispose();
+    }
+    expect(deep, greaterThan(1000));
+  });
+
+  // Mutation: drop the `documentExtends` check from `carryNestingFacts`.
+  test('text that replaces a stream takes no nesting facts over', () {
+    final StreamingMarkdownController controller = StreamingMarkdownController()
+      ..append('> - a\n>\n> text');
+    addTearDown(controller.dispose);
+    final MarkdownDocument before = controller.document;
+    expect(containerNestsDeeply(before.blocks.single), isFalse);
+
+    controller.replaceText('> > > b\n>\n> text');
+    final MarkdownDocument after = controller.document;
+    carryNestingFacts(before, after);
+    expect(containerNestsDeeply(after.blocks.single), isTrue);
+  });
 }

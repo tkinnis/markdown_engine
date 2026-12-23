@@ -1419,6 +1419,7 @@ final class _MarkdownViewState extends State<MarkdownView>
           streamDocChanged ||
           !identical(oldWidget.controller, widget.controller) ||
           oldWidget.showFrontmatter != widget.showFrontmatter) {
+        carryNestingFacts(_document, latest);
         _document = latest;
         _activeController?.updateDocument(
           _document,
@@ -1711,6 +1712,7 @@ final class _MarkdownViewState extends State<MarkdownView>
 
     final bool wasReset = latest.blocks.isEmpty && _document.blocks.isNotEmpty;
 
+    carryNestingFacts(_document, latest);
     _document = latest;
     _lastStreamFinished = finished;
     _lastStreamSettledPrefix = settledPrefix;
@@ -3230,13 +3232,6 @@ final class _NonScrollingPayloadHostState
         blockRenderContext,
         isTopLevel: true,
       );
-      if (entry != null && isStream) {
-        seedUnchangedNestingFacts(
-          entry.node,
-          block,
-          fallbackOptions: p.document.options,
-        );
-      }
       final Widget inner = entry == null
           ? buildInner()
           : _nestedReuse.rebuild(blockId, buildInner);

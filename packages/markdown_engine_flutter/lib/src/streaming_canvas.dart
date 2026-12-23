@@ -60,8 +60,7 @@ import 'block_renderer.dart'
         containerHorizontalInsets,
         listItemBranchFor,
         nestedInsetMemoFor,
-        resolveCanvasNestedContainerOverflow,
-        seedUnchangedNestingFacts;
+        resolveCanvasNestedContainerOverflow;
 import 'block_scope.dart' show listItemBranchId;
 import 'code_tab_stops.dart'
     show
@@ -5162,16 +5161,6 @@ final class _ResolvedCanvasStyles {
         final MarkdownOptions? fallbackOptions = softBreakAsHardBreak
             ? _softBreakHardOptions
             : null;
-        if (previousNode != null &&
-            nestedInsetMemo == null &&
-            !nestedInsetChecked &&
-            !insideContainerHScroll) {
-          seedUnchangedNestingFacts(
-            previousNode,
-            node,
-            fallbackOptions: fallbackOptions,
-          );
-        }
         final NestedInsetMemo? branchMemo =
             nestedInsetMemo ??
             ((!nestedInsetChecked && !insideContainerHScroll)

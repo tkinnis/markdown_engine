@@ -77,12 +77,19 @@ MarkdownCopyBinding markdownCopyBindingFor(
 /// enclosing registrar, so it needs no container of its own. An alert with an
 /// [MarkdownBuilderDelegates.alertBuilder] always needs one, and so does an
 /// alert with a title and any body, since its title is a text leaf of its own.
+///
+/// A block that holds state has one whatever it draws, so the part of it that
+/// stays keeps its state as text joins or leaves: a container that nests
+/// deeply keeps its scroll offset, and a details block its open state.
 bool blockNeedsOwnSelectionContainer(
   MarkdownBlockNode block,
   MarkdownBuilderDelegates delegates, {
   required bool showFrontmatter,
   MarkdownOptions? fallbackOptions,
 }) {
+  if (containerNestsDeeply(block, fallbackOptions: fallbackOptions)) {
+    return true;
+  }
   return switch (block) {
     FrontmatterNode() => showFrontmatter,
     ThematicBreakNode() => false,
@@ -129,7 +136,7 @@ bool blockNeedsOwnSelectionContainer(
       showFrontmatter,
       fallbackOptions: fallbackOptions,
     ),
-    DetailsBlockNode() => block.children.isNotEmpty,
+    DetailsBlockNode() => true,
     AlignedBlockNode() => _blockListNeedsContainer(
       block.children,
       delegates,

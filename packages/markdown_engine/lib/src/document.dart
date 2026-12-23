@@ -1194,6 +1194,23 @@ String? eagerDocumentSource(MarkdownDocument doc) {
 int documentSourceLength(MarkdownDocument doc) =>
     doc._sourceDeferred ? doc._lazy!.sourceLength : doc._source.length;
 
+/// Package-internal check returning whether [doc] is a snapshot of the stream
+/// [earlier] is one of, taken when nothing but more text had been appended.
+///
+/// A stream adds each piece of text to one list its snapshots share, and
+/// starts another list when it is reset or its text is replaced. The answer
+/// is `false` for a document that does not read that list, such as the one a
+/// finished stream publishes.
+bool documentExtends(MarkdownDocument doc, MarkdownDocument earlier) {
+  final _DocumentLazyState? lazy = doc._lazy;
+  final _DocumentLazyState? earlierLazy = earlier._lazy;
+  return lazy != null &&
+      earlierLazy != null &&
+      earlierLazy.sourceChunkCount > 0 &&
+      lazy.sourceChunkCount >= earlierLazy.sourceChunkCount &&
+      identical(lazy.sourceChunks, earlierLazy.sourceChunks);
+}
+
 /// Package-internal check returning whether [doc]'s deferred source chunks
 /// contain neither `\r` nor `\u0000`, caching the result without concatenating
 /// chunks.
