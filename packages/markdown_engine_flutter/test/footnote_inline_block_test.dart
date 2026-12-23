@@ -659,6 +659,67 @@ void main() {
         expect(tester.takeException(), isNull);
       },
     );
+
+    testWidgets(
+      'a deep inline list reports its content width as its intrinsic width rather than its required width',
+      (WidgetTester tester) async {
+        // 4 bullet levels * (18 + 8) = 104 px gutters; minContentW = 12 * 16 =
+        // 192 -> requiredWidth = 104 + 192 = 296.
+        // Content width: 104 + 11 chars ('aa ', 'bb ', 'cc ', 'dd') * 12.25
+        // (12 px Ahem + 0.25 px Material letter spacing) = 104 + 134.75 =
+        // 238.75 px, so the back-link sits one space (12.25 px) after 'dd'.
+        await _pump(tester, deep);
+        final RenderParagraph group = _arrowParagraph(tester);
+        final RenderHorizontalOverflowBox overflowBox = tester
+            .renderObjectList<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            )
+            .singleWhere((RenderHorizontalOverflowBox b) => _inside(b, group));
+        expect(
+          overflowBox.getMaxIntrinsicWidth(double.infinity),
+          closeTo(238.75, 2.0),
+        );
+        expect(overflowBox.size.width, closeTo(238.75, 2.0));
+        expect(
+          _arrowRect(tester).left - _glyph(_leafOf(tester, 'dd'), 1).right,
+          closeTo(12.25, 1.0),
+        );
+      },
+    );
+
+    testWidgets(
+      'a deep inline list in a non-overflowing footnote scrolls at requiredWidth rather than collapsing or expanding to max-content width',
+      (WidgetTester tester) async {
+        // Footnote gutter = 24 + 8 = 32, minContentW = 12 * 16 = 192 ->
+        // FootnoteDefinitionNode triggerWidth = 32 + 192 = 224 <= 240, so the
+        // footnote keeps its width and hands 240 - 32 = 208 px to its body.
+        // 4 bullet levels * (18 + 8) = 104 -> requiredWidth = 104 + 192 = 296.
+        // Leaf text 'dd ' + 16 'w' + ' ' + 16 'w' (36 chars * 12.25 = 441 px)
+        // gives max-content width 104 + (9 + 36) * 12.25 = 655.25 >> 296.
+        // The inline list box scrolls at 296 px (maxScrollOffset = 296 - 208 =
+        // 88.0), and the deepest leaf keeps 296 - 104 = 192.0 px.
+        await _pump(
+          tester,
+          deep.replaceFirst('dd', 'dd ${'w' * 16} ${'w' * 16}'),
+          width: 240.0,
+        );
+        final List<RenderHorizontalOverflowBox> scrolling = tester
+            .renderObjectList<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            )
+            .where((RenderHorizontalOverflowBox box) => box.isOverflowing)
+            .toList();
+        expect(scrolling, hasLength(1));
+        expect(_inside(scrolling.single, _arrowParagraph(tester)), isTrue);
+        expect(scrolling.single.size.width, closeTo(208.0, 0.01));
+        expect(scrolling.single.child!.size.width, closeTo(296.0, 0.01));
+        expect(scrolling.single.debugMaxScrollOffset, closeTo(88.0, 0.01));
+        expect(
+          _leafHolding(tester, 'dd').leafBox.size.width,
+          closeTo(192.0, 0.01),
+        );
+      },
+    );
   });
 
   group('lists under HTML wrappers', () {
@@ -1016,6 +1077,54 @@ void main() {
         expect(
           itemA.getMaxIntrinsicHeight(itemA.size.width),
           itemA.size.height,
+        );
+      },
+    );
+
+    testWidgets(
+      'an inline list overflow box reports its dry last baseline so its inline block and paragraph match laid-out geometry',
+      (WidgetTester tester) async {
+        // The box's last baseline is that of `dd`, the innermost item, where
+        // the layout put it; the inline block around the box adds its 16 px
+        // top margin.
+        await _pump(
+          tester,
+          'Ref[^1]\n\n[^1]: - aa\n      - bb\n        - cc\n          - dd\n',
+        );
+        final RenderParagraph arrowParagraph = _arrowParagraph(tester);
+        final RenderHorizontalOverflowBox overflowBox = tester
+            .renderObjectList<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            )
+            .singleWhere(
+              (RenderHorizontalOverflowBox b) => _inside(b, arrowParagraph),
+            );
+        final RenderBox inlineBlock = overflowBox.parent! as RenderBox;
+        final RenderBox ddBox = _leafOf(tester, 'dd').leafBox;
+        final double ddBaseline = lineBaselines(ddBox).single;
+        final double? laidOutLast = markdownLastBaselineOf(overflowBox);
+        expect(laidOutLast, isNotNull);
+        final double ddTop = ddBox
+            .localToGlobal(Offset.zero, ancestor: overflowBox)
+            .dy;
+        expect(ddTop, greaterThan(40.0));
+        expect(laidOutLast, closeTo(ddTop + ddBaseline, 0.01));
+        expect(
+          markdownDryLastBaselineOf(overflowBox, overflowBox.constraints),
+          laidOutLast,
+        );
+        // Query getDryBaseline under fresh constraints (maxWidth 500 < 568)
+        // so the inline block exercises computeDryBaseline through the
+        // overflow box's dry last-baseline path.
+        final double? dryInlineBaseline = inlineBlock.getDryBaseline(
+          const BoxConstraints(maxWidth: 500.0),
+          TextBaseline.alphabetic,
+        );
+        expect(dryInlineBaseline, closeTo(16.0 + laidOutLast!, 0.01));
+        expect(dryInlineBaseline, lessThan(inlineBlock.size.height - 3.0));
+        expect(
+          arrowParagraph.getMaxIntrinsicHeight(500.0),
+          closeTo(arrowParagraph.size.height, 0.01),
         );
       },
     );

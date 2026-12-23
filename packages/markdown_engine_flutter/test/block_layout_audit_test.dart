@@ -3389,6 +3389,544 @@ void main() {
         }
       },
     );
+
+    testWidgets(
+      'streaming canvas invalidates quote child reuse when childMaxW changes while memo mode stays active',
+      (WidgetTester tester) async {
+        // Default quote metrics: border 4 + start 14 = 18 fixed, end 12
+        // yieldable, minContentW = 12 * 16 = 192, triggerWidth = 18 + 192 = 210.
+        // At 300 px both chunks stay in memo mode with contentWidth = 300:
+        // Chunk 1 has 3 levels: totalFixed = 3 * 18 = 54,
+        // requiredBelow = (54 - 18) + 192 = 228; 18 + 12 + 228 = 258 <= 300,
+        // so keepsEnd = true and childMaxW = 300 - 30 = 270.
+        // 'aaaaaaaaaaaa bbbb' (17 chars * 16.25 = 276.25 px) wraps to 2 lines.
+        // Chunk 2 adds a 6-level sibling: totalFixed = 6 * 18 = 108,
+        // requiredBelow = (108 - 18) + 192 = 282; 18 + 12 + 282 = 312 > 300,
+        // so keepsEnd = false and childMaxW = 300 - 18 = 282 (1 line).
+        const String chunk1 = '> aaaaaaaaaaaa bbbb\n>\n> > > s\n';
+        const String chunk2 = '>\n> > > > > > deep\n';
+
+        final StreamingMarkdownController streamCtrl =
+            StreamingMarkdownController();
+        addTearDown(streamCtrl.dispose);
+        streamCtrl.append(chunk1);
+
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(300.0, 600.0),
+            child: MarkdownView.streaming(
+              key: const ValueKey<String>('canvas-quote-childmaxw-stream'),
+              controller: streamCtrl,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        final RenderMarkdownStreamingCanvas streamedCanvas = tester
+            .renderObject<RenderMarkdownStreamingCanvas>(
+              find.byType(MarkdownStreamingCanvasLeaf),
+            );
+        expect(streamedCanvas.debugTextRuns, hasLength(2));
+        expect(streamedCanvas.debugTextRuns[0].width, closeTo(270.0, 0.01));
+        expect(streamedCanvas.debugTextRuns[0].lineCount, 2);
+
+        streamCtrl.append(chunk2);
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        final Size streamedSize = streamedCanvas.size;
+        final streamedRuns = streamedCanvas.debugTextRuns;
+        expect(streamedRuns, hasLength(3));
+        expect(streamedRuns[0].width, closeTo(282.0, 0.01));
+        expect(streamedRuns[0].lineCount, 1);
+
+        final StreamingMarkdownController freshCtrl =
+            StreamingMarkdownController();
+        addTearDown(freshCtrl.dispose);
+        freshCtrl.append(chunk1 + chunk2);
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(300.0, 600.0),
+            child: MarkdownView.streaming(
+              key: const ValueKey<String>('canvas-quote-childmaxw-fresh'),
+              controller: freshCtrl,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        final RenderMarkdownStreamingCanvas freshCanvas = tester
+            .renderObject<RenderMarkdownStreamingCanvas>(
+              find.byType(MarkdownStreamingCanvasLeaf),
+            );
+        final freshRuns = freshCanvas.debugTextRuns;
+        expect(streamedSize.width, closeTo(freshCanvas.size.width, 0.01));
+        expect(streamedSize.height, closeTo(freshCanvas.size.height, 0.01));
+        expect(streamedRuns.length, freshRuns.length);
+        for (int i = 0; i < streamedRuns.length; i++) {
+          expect(streamedRuns[i].plainText, freshRuns[i].plainText);
+          expect(streamedRuns[i].span, freshRuns[i].span);
+          expect(
+            streamedRuns[i].offset.dx,
+            closeTo(freshRuns[i].offset.dx, 0.01),
+          );
+          expect(
+            streamedRuns[i].offset.dy,
+            closeTo(freshRuns[i].offset.dy, 0.01),
+          );
+          expect(streamedRuns[i].width, closeTo(freshRuns[i].width, 0.01));
+          expect(streamedRuns[i].lineCount, freshRuns[i].lineCount);
+        }
+      },
+    );
+
+    testWidgets(
+      'streaming canvas invalidates quote child reuse when memo mode activates while outer childMaxW stays unchanged',
+      (WidgetTester tester) async {
+        // Quote metrics: border 4 + start 14 = 18 fixed, end 24 yieldable
+        // (full 42), minContentW = 12 * 16 = 192.
+        // At 272 px:
+        // Chunk 1 has 2 levels (shallow, childInMemoMode = false):
+        //   outer childMaxW = 272 - 42 = 230;
+        //   inner text width = 230 - 42 = 188.
+        //   'aaaaaaaa bbb' (12 chars * 16.25 = 195 px) wraps to 2 lines.
+        // Chunk 2 adds a 2-level sibling (3 levels total, childInMemoMode = true):
+        //   outer totalFixed = 3 * 18 = 54, requiredBelow = (54 - 18) + 192 = 228;
+        //   18 + 24 + 228 = 270 <= 272, so outer keepsEnd = true and
+        //   childMaxW stays 230.
+        //   Inner child 0 receives memo mode at 230 with requiredBelow = 192;
+        //   18 + 24 + 192 = 234 > 230, so inner yields to 230 - 18 = 212 (1 line).
+        const MarkdownThemeData wideEndTheme = MarkdownThemeData.light(
+          blockMetrics: MarkdownBlockMetrics(blockquotePaddingEnd: 24.0),
+        );
+        const String chunk1 = '> > aaaaaaaa bbb\n';
+        const String chunk2 = '>\n> > > deep\n';
+
+        debugNestedInsetPrePassCount = 0;
+        final StreamingMarkdownController streamCtrl =
+            StreamingMarkdownController();
+        addTearDown(streamCtrl.dispose);
+        streamCtrl.append(chunk1);
+
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(272.0, 600.0),
+            child: MarkdownView.streaming(
+              key: const ValueKey<String>('canvas-quote-memo-stream'),
+              controller: streamCtrl,
+              padding: EdgeInsets.zero,
+              theme: wideEndTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        expect(debugNestedInsetPrePassCount, 0);
+
+        final RenderMarkdownStreamingCanvas streamedCanvas = tester
+            .renderObject<RenderMarkdownStreamingCanvas>(
+              find.byType(MarkdownStreamingCanvasLeaf),
+            );
+        expect(streamedCanvas.debugTextRuns, hasLength(1));
+        expect(streamedCanvas.debugTextRuns[0].width, closeTo(188.0, 0.01));
+        expect(streamedCanvas.debugTextRuns[0].lineCount, 2);
+
+        streamCtrl.append(chunk2);
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        final Size streamedSize = streamedCanvas.size;
+        final streamedRuns = streamedCanvas.debugTextRuns;
+        expect(streamedRuns, hasLength(2));
+        expect(streamedRuns[0].width, closeTo(212.0, 0.01));
+        expect(streamedRuns[0].lineCount, 1);
+
+        final StreamingMarkdownController freshCtrl =
+            StreamingMarkdownController();
+        addTearDown(freshCtrl.dispose);
+        freshCtrl.append(chunk1 + chunk2);
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(272.0, 600.0),
+            child: MarkdownView.streaming(
+              key: const ValueKey<String>('canvas-quote-memo-fresh'),
+              controller: freshCtrl,
+              padding: EdgeInsets.zero,
+              theme: wideEndTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        final RenderMarkdownStreamingCanvas freshCanvas = tester
+            .renderObject<RenderMarkdownStreamingCanvas>(
+              find.byType(MarkdownStreamingCanvasLeaf),
+            );
+        final freshRuns = freshCanvas.debugTextRuns;
+        expect(streamedSize.width, closeTo(freshCanvas.size.width, 0.01));
+        expect(streamedSize.height, closeTo(freshCanvas.size.height, 0.01));
+        expect(streamedRuns.length, freshRuns.length);
+        for (int i = 0; i < streamedRuns.length; i++) {
+          expect(streamedRuns[i].plainText, freshRuns[i].plainText);
+          expect(streamedRuns[i].span, freshRuns[i].span);
+          expect(
+            streamedRuns[i].offset.dx,
+            closeTo(freshRuns[i].offset.dx, 0.01),
+          );
+          expect(
+            streamedRuns[i].offset.dy,
+            closeTo(freshRuns[i].offset.dy, 0.01),
+          );
+          expect(streamedRuns[i].width, closeTo(freshRuns[i].width, 0.01));
+          expect(streamedRuns[i].lineCount, freshRuns[i].lineCount);
+        }
+      },
+    );
+
+    testWidgets(
+      'streaming canvas quote with negative border width clamps border to zero for childDx',
+      (WidgetTester tester) async {
+        // Negative blockquoteBorderWidth (-4) draws no line, so fixed start
+        // inset is 0 + 14 = 14 (not -4 + 14 = 10) and content width at 420 px
+        // is 420 - 14 - 12 = 394.
+        const MarkdownThemeData negQuoteTheme = MarkdownThemeData.light(
+          blockMetrics: MarkdownBlockMetrics(
+            blockquoteBorderWidth: -4.0,
+            blockquotePaddingStart: 14.0,
+            blockquotePaddingEnd: 12.0,
+          ),
+        );
+        final StreamingMarkdownController streamCtrl =
+            StreamingMarkdownController();
+        addTearDown(streamCtrl.dispose);
+        streamCtrl.append('> Negative border quote');
+        streamCtrl.finish();
+
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(420.0, 200.0),
+            child: MarkdownView.streaming(
+              controller: streamCtrl,
+              padding: EdgeInsets.zero,
+              theme: negQuoteTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        final RenderMarkdownStreamingCanvas canvas = tester
+            .renderObject<RenderMarkdownStreamingCanvas>(
+              find.byType(MarkdownStreamingCanvasLeaf),
+            );
+        final run = canvas.debugTextRuns.single;
+        expect(run.offset.dx, closeTo(14.0, 0.01));
+        expect(run.width, closeTo(394.0, 0.01));
+      },
+    );
+
+    testWidgets(
+      'negative blockquote border width clamps to zero in containerHorizontalInsets and deep quote overflow',
+      (WidgetTester tester) async {
+        // Negative blockquoteBorderWidth (-4) draws no line:
+        // fixed = 0 + 14 = 14, yieldable = 12.
+        // For 3 nested quotes at 200 px (minContentW = 12 * 16 = 192):
+        // triggerWidth = 14 + 192 = 206 > 200 (overflows),
+        // expandedChildWidth = 3 * 14 + 192 = 234, leaf = 234 - 42 = 192.
+        const MarkdownThemeData negQuoteTheme = MarkdownThemeData.light(
+          blockMetrics: MarkdownBlockMetrics(
+            blockquoteBorderWidth: -4.0,
+            blockquotePaddingStart: 14.0,
+            blockquotePaddingEnd: 12.0,
+          ),
+        );
+        const BlockQuoteNode probe = BlockQuoteNode(
+          blockId: 'neg-q-probe',
+          children: <MarkdownBlockNode>[],
+        );
+        final ({double fixed, double yieldable}) insets =
+            containerHorizontalInsets(
+              probe,
+              negQuoteTheme,
+              negQuoteTheme.fontSize,
+              TextScaler.noScaling,
+            );
+        expect(insets.fixed, 14.0);
+        expect(insets.yieldable, 12.0);
+
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(200.0, 300.0),
+            child: const MarkdownView(
+              '> > > Leaf',
+              padding: EdgeInsets.zero,
+              theme: negQuoteTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        final List<RenderHorizontalOverflowBox> overflowing = tester
+            .renderObjectList<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            )
+            .where((RenderHorizontalOverflowBox b) => b.debugIsOverflowing)
+            .toList();
+        expect(overflowing, hasLength(1));
+        expect(overflowing.single.child!.size.width, closeTo(234.0, 0.01));
+        expect(
+          tester.renderObject<RenderBox>(find.text('Leaf')).size.width,
+          closeTo(192.0, 0.01),
+        );
+      },
+    );
+
+    testWidgets(
+      'negative card border width clamps to zero for details in containerHorizontalInsets and deep overflow',
+      (WidgetTester tester) async {
+        // Negative cardBorderWidth (-2) draws no line:
+        // fixed = 2 * 0 + 12 = 12, yieldable = 12.
+        // For 3 nested closed details at 200 px (minContentW = 12 * 16 = 192):
+        // triggerWidth = 12 + 192 = 204 > 200 (overflows),
+        // expandedChildWidth = 3 * 12 + 192 = 228.
+        const MarkdownThemeData negCardTheme = MarkdownThemeData.light(
+          chromeMetrics: MarkdownChromeMetrics(
+            cardBorderWidth: -2.0,
+            detailsBodyPadding: 12.0,
+          ),
+        );
+        const DetailsBlockNode probe = DetailsBlockNode(
+          blockId: 'neg-d-probe',
+          summary: 'S',
+          children: <MarkdownBlockNode>[],
+        );
+        final ({double fixed, double yieldable}) insets =
+            containerHorizontalInsets(
+              probe,
+              negCardTheme,
+              negCardTheme.fontSize,
+              TextScaler.noScaling,
+            );
+        expect(insets.fixed, 12.0);
+        expect(insets.yieldable, 12.0);
+
+        MarkdownBlockNode chain = const ParagraphNode(
+          blockId: 'neg-d-leaf',
+          children: <MarkdownInlineNode>[TextNode('Leaf')],
+        );
+        for (int i = 2; i >= 0; i--) {
+          chain = DetailsBlockNode(
+            blockId: 'neg-d-$i',
+            summary: 'S$i',
+            initiallyOpen: false,
+            children: <MarkdownBlockNode>[chain],
+          );
+        }
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(200.0, 300.0),
+            child: MarkdownView.document(
+              document: MarkdownDocument(
+                source: '',
+                blocks: <MarkdownBlockNode>[chain],
+              ),
+              padding: EdgeInsets.zero,
+              theme: negCardTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        final List<RenderHorizontalOverflowBox> overflowing = tester
+            .renderObjectList<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            )
+            .where((RenderHorizontalOverflowBox b) => b.debugIsOverflowing)
+            .toList();
+        expect(overflowing, hasLength(1));
+        expect(overflowing.single.child!.size.width, closeTo(228.0, 0.01));
+      },
+    );
+
+    testWidgets(
+      'negative card border width clamps to zero for figure in containerHorizontalInsets and deep overflow',
+      (WidgetTester tester) async {
+        // Negative cardBorderWidth (-2) draws no line:
+        // fixed = 2 * 0 + 12 = 12, yieldable = 12.
+        // For 3 nested figures at 200 px (minContentW = 12 * 16 = 192):
+        // triggerWidth = 12 + 192 = 204 > 200 (overflows),
+        // expandedChildWidth = 3 * 12 + 192 = 228,
+        // innermost figure child width = 228 - 3 * 12 = 192.
+        const MarkdownThemeData negCardTheme = MarkdownThemeData.light(
+          chromeMetrics: MarkdownChromeMetrics(
+            cardBorderWidth: -2.0,
+            figurePadding: 12.0,
+          ),
+        );
+        const FigureBlockNode probe = FigureBlockNode(
+          blockId: 'neg-f-probe',
+          children: <MarkdownBlockNode>[],
+        );
+        final ({double fixed, double yieldable}) insets =
+            containerHorizontalInsets(
+              probe,
+              negCardTheme,
+              negCardTheme.fontSize,
+              TextScaler.noScaling,
+            );
+        expect(insets.fixed, 12.0);
+        expect(insets.yieldable, 12.0);
+
+        MarkdownBlockNode chain = const ParagraphNode(
+          blockId: 'neg-f-leaf',
+          children: <MarkdownInlineNode>[TextNode('NegativeBorderFigure')],
+        );
+        for (int i = 2; i >= 0; i--) {
+          chain = FigureBlockNode(
+            blockId: 'neg-f-$i',
+            children: <MarkdownBlockNode>[chain],
+          );
+        }
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(200.0, 300.0),
+            child: MarkdownView.document(
+              document: MarkdownDocument(
+                source: '',
+                blocks: <MarkdownBlockNode>[chain],
+              ),
+              padding: EdgeInsets.zero,
+              theme: negCardTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        final List<RenderHorizontalOverflowBox> overflowing = tester
+            .renderObjectList<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            )
+            .where((RenderHorizontalOverflowBox b) => b.debugIsOverflowing)
+            .toList();
+        expect(overflowing, hasLength(1));
+        expect(overflowing.single.child!.size.width, closeTo(228.0, 0.01));
+        final List<RenderMarkdownFlowPadding> figCards = tester
+            .renderObjectList<RenderMarkdownFlowPadding>(
+              find.byType(MarkdownFlowPadding),
+            )
+            .toList();
+        expect(figCards, hasLength(3));
+        expect(figCards.last.child!.size.width, closeTo(192.0, 0.01));
+      },
+    );
+
+    testWidgets(
+      'virtualized list item row keeps host alertBuilder inset fixed when starting the branch memo',
+      (WidgetTester tester) async {
+        // 20-item virtualized top-level list (>= virtualizedListMinItems 16)
+        // starts the branch memo on item 0 in buildMarkdownListItemRow.
+        // Item 0 holds 3 nested AlertNodes rendered by a host alertBuilder
+        // keeping its full 32 px inset (left 18 + right 14):
+        //   ownInset = 18 (unordered marker) + 8 (marker gap) = 26,
+        //   maxChildInset = 3 * (4 + 14 + 14) = 96,
+        //   minContentW = 12 * 16 = 192,
+        //   triggerWidth = 26 + 192 = 218 > 200 (overflows),
+        //   expandedChildWidth = 26 + 96 + 192 = 314,
+        //   maxScrollOffset = 314 - 200 = 114,
+        //   leaf width = 314 - 26 - 96 = 192.
+        MarkdownBlockNode alertChain = const ParagraphNode(
+          blockId: 'item-row-host-al-leaf',
+          children: <MarkdownInlineNode>[TextNode('Item row host alert leaf')],
+        );
+        for (int i = 2; i >= 0; i--) {
+          alertChain = AlertNode(
+            blockId: 'item-row-host-al-$i',
+            kind: AlertKind.note,
+            title: 'Note',
+            children: <MarkdownBlockNode>[alertChain],
+          );
+        }
+        final List<ListItemNode> items = <ListItemNode>[
+          ListItemNode(
+            blockId: 'item-row-host-0',
+            children: <MarkdownBlockNode>[alertChain],
+          ),
+          for (int i = 1; i < 20; i++)
+            ListItemNode(
+              blockId: 'item-row-host-$i',
+              children: <MarkdownBlockNode>[
+                ParagraphNode(
+                  blockId: 'item-row-host-p-$i',
+                  children: <MarkdownInlineNode>[TextNode('Plain item $i')],
+                ),
+              ],
+            ),
+        ];
+        final MarkdownDocument doc = MarkdownDocument(
+          source: '',
+          blocks: <MarkdownBlockNode>[
+            ListNode(
+              blockId: 'item-row-host-list',
+              items: items,
+              ordered: false,
+              tight: true,
+            ),
+          ],
+        );
+
+        debugNestedInsetPrePassCount = 0;
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(200.0, 600.0),
+            child: MarkdownView.document(
+              document: doc,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+              renderOptions: const MarkdownRenderOptions(
+                virtualizeContainerItems: true,
+              ),
+              delegates: MarkdownBuilderDelegates(
+                alertBuilder: (BuildContext ctx, AlertNode node, Widget body) =>
+                    Container(
+                      padding: const EdgeInsets.only(left: 18.0, right: 14.0),
+                      child: body,
+                    ),
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        expect(debugNestedInsetPrePassCount, 1);
+
+        final List<RenderHorizontalOverflowBox> overflowing = tester
+            .renderObjectList<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            )
+            .where((RenderHorizontalOverflowBox b) => b.debugIsOverflowing)
+            .toList();
+        expect(overflowing, hasLength(1));
+        expect(overflowing.single.child!.size.width, closeTo(314.0, 0.01));
+        expect(overflowing.single.debugMaxScrollOffset, closeTo(114.0, 0.01));
+        expect(
+          tester
+              .renderObject<RenderBox>(find.text('Item row host alert leaf'))
+              .size
+              .width,
+          closeTo(192.0, 0.01),
+        );
+      },
+    );
   });
 
   group('Group 5 — List marker alphabetic baseline alignment', () {
