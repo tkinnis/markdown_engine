@@ -266,7 +266,7 @@ A limit that leaves content out records what it left out on the node it cut. `Ma
 Each output carries a notice exactly where that output lacks content:
 
 * `toPlainText(style: MarkdownTextStyle.rendered)` writes each notice as its own paragraph where the content is missing: a table's notices after its text (rows, then columns), a list's after its last item, an HTML block's rest after its kept blocks, written once, the entries notice after the frontmatter when `showFrontmatter` is `true`, and the document notice last. It reads an HTML block's notices from the fragment it draws, so it parses no fragment it would not draw and keeps none.
-* `toPlainText(style: MarkdownTextStyle.source)` writes HTML blocks as written and leaves frontmatter out, so its one notice is the document notice, last.
+* `toPlainText(style: MarkdownTextStyle.source)` writes HTML blocks as written and leaves frontmatter out, so its one notice is the document notice, last. With `resolveHtml`, loose content beside a raw element that is spread over several blocks is written as its text, without its tags or the markers of the quote or list around it.
 * `toHtml()` and `HtmlRenderer` write one marker, `<p class="markdown-omitted">` holding the escaped notice, after the last block and the footnote section, when `maxBlocks` left the rest of the document out or `maxOutputBytes` cut the export; the empty source renders `''`. The export writes raw HTML in full, so the HTML budgets and the frontmatter budget leave nothing out of it and add no marker.
 * `renderedTextOf`, and find and selection, which read it, hold no notice: a notice has no source position and no inline node.
 

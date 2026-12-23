@@ -4397,7 +4397,9 @@ final class HtmlBlockNode extends MarkdownBlockNode {
   }
 
   @override
-  String toPlainText() => literal.trimRight();
+  String toPlainText() => _hasRunTree
+      ? _blocksToPlainText(resolvedBlocks).trimRight()
+      : literal.trimRight();
 
   @override
   HtmlBlockNode shiftSpan(int offsetDelta, int lineDelta) {
