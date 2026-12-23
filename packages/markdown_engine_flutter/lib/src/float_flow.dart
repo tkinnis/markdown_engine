@@ -500,9 +500,15 @@ FloatAvoidance floatAvoidanceOf(RenderBox box) {
       : FloatAvoidance.shrinkToBand;
 }
 
-/// Where a flow container placed a child, the child's size, and the floats
-/// the child placed, in the container's coordinates.
-typedef FlowChildLayout = ({Offset offset, Size size, FloatExclusions placed});
+/// Where a flow container placed a child, the child's size, the floats the
+/// child placed, in the container's coordinates, and the constraints the
+/// child was laid out under, which its dry baselines are read with.
+typedef FlowChildLayout = ({
+  Offset offset,
+  Size size,
+  FloatExclusions placed,
+  BoxConstraints constraints,
+});
 
 /// Lays [child] out as a block of a flow container, with its top at [top]
 /// and its start edge at [left], beside the floats of [exclusions] (the
@@ -535,7 +541,9 @@ FlowChildLayout layoutFlowChild(
   required TextDirection textDirection,
   bool dry = false,
 }) {
+  BoxConstraints given = constraints;
   Size lay(BoxConstraints constraints) {
+    given = constraints;
     if (dry) {
       return child.getDryLayout(constraints);
     }
@@ -554,7 +562,12 @@ FlowChildLayout layoutFlowChild(
     final FloatExclusions placed = dry
         ? (flow as MarkdownFlowBox).getDryPlacedFloats(inFlow)
         : (flow as MarkdownFlowBox).placedFloats;
-    return (offset: offset, size: size, placed: placed.translate(offset));
+    return (
+      offset: offset,
+      size: size,
+      placed: placed.translate(offset),
+      constraints: inFlow,
+    );
   }
   final double width = constraints.maxWidth;
   if (exclusions.isEmpty || exclusions.bottom <= top || !width.isFinite) {
@@ -562,6 +575,7 @@ FlowChildLayout layoutFlowChild(
       offset: Offset(left, top),
       size: lay(constraints),
       placed: FloatExclusions.none,
+      constraints: constraints,
     );
   }
   final FloatExclusions local = exclusions.translate(Offset(-left, 0));
@@ -620,6 +634,7 @@ FlowChildLayout layoutFlowChild(
       offset: Offset(left, band.top),
       size: lay(constraints),
       placed: FloatExclusions.none,
+      constraints: constraints,
     );
   }
   final double dx = switch (textDirection) {
@@ -630,6 +645,7 @@ FlowChildLayout layoutFlowChild(
     offset: Offset(left + dx, band.top),
     size: size,
     placed: FloatExclusions.none,
+    constraints: given,
   );
 }
 
@@ -1071,6 +1087,12 @@ final class RenderMarkdownFlowRoot extends RenderProxyBox
           : FloatExclusions.none,
     );
   }
+
+  @override
+  double? computeDryBaseline(
+    covariant BoxConstraints constraints,
+    TextBaseline baseline,
+  ) => child?.getDryBaseline(_inFlow(constraints), baseline);
 
   @override
   double computeMinIntrinsicHeight(double width) =>

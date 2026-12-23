@@ -17,8 +17,10 @@ import 'float_flow.dart'
 import 'row_repaint.dart'
     show
         MarkdownLastBaselineBox,
+        PaddedFlowLayout,
+        dryBaselineInFlow,
+        dryLastBaselineInFlow,
         layoutPaddedInFlow,
-        markdownDryLastBaselineOf,
         markdownDryPaddedLastBaseline,
         markdownLastBaselineOf;
 
@@ -274,41 +276,16 @@ class RenderMarkdownFlowPadding extends RenderPadding
       ? constraints.tighten(width: constraints.maxWidth)
       : constraints;
 
-  /// The child constraints matching [performLayout] for [child] under
-  /// [constraints] with effective [resolved] padding.
-  BoxConstraints _dryChildConstraints(
-    RenderBox child,
-    BoxConstraints constraints,
-    EdgeInsets resolved,
-  ) {
-    if (constraints is MarkdownFlowConstraints && constraints.hasBoundedWidth) {
-      final double width = math.max(
-        0.0,
-        constraints.maxWidth - resolved.horizontal,
+  /// Where [performLayout] puts the child beside the floats of
+  /// [constraints], computed without laying it out.
+  PaddedFlowLayout _dryFlow(MarkdownFlowConstraints constraints) =>
+      layoutPaddedInFlow(
+        this,
+        constraints,
+        _paddingForWidth(constraints.maxWidth),
+        expandWidth: _expandWidth,
+        dry: true,
       );
-      final BoxConstraints inner = constraints
-          .deflate(resolved)
-          .copyWith(minHeight: 0.0);
-      final bool flows = flowChildOf(child) is MarkdownFlowBox;
-      final BoxConstraints plain = flows || _expandWidth
-          ? BoxConstraints(
-              minWidth: width,
-              maxWidth: width,
-              maxHeight: inner.maxHeight,
-            )
-          : inner;
-      if (flows) {
-        return MarkdownFlowConstraints.from(
-          plain,
-          exclusions: constraints.exclusions.translate(
-            -Offset(resolved.left, resolved.top),
-          ),
-        );
-      }
-      return plain;
-    }
-    return _effective(constraints).deflate(resolved);
-  }
 
   final DryPlacedFloats _dryFloats = DryPlacedFloats();
 
@@ -371,13 +348,7 @@ class RenderMarkdownFlowPadding extends RenderPadding
   @protected
   Size computeDryLayout(covariant BoxConstraints constraints) {
     if (constraints is MarkdownFlowConstraints && constraints.hasBoundedWidth) {
-      final ({Size size, FloatExclusions placed}) laid = layoutPaddedInFlow(
-        this,
-        constraints,
-        _paddingForWidth(constraints.maxWidth),
-        expandWidth: _expandWidth,
-        dry: true,
-      );
+      final PaddedFlowLayout laid = _dryFlow(constraints);
       _dryFloats.record(constraints, laid.placed);
       return laid.size;
     }
@@ -409,12 +380,7 @@ class RenderMarkdownFlowPadding extends RenderPadding
       return null;
     }
     if (constraints is MarkdownFlowConstraints && constraints.hasBoundedWidth) {
-      final EdgeInsets resolved = _paddingForWidth(constraints.maxWidth);
-      final double? result = child.getDryBaseline(
-        _dryChildConstraints(child, constraints, resolved),
-        baseline,
-      );
-      return result == null ? null : resolved.top + result;
+      return dryBaselineInFlow(this, _dryFlow(constraints).child, baseline);
     }
     final BoxConstraints effective = _effective(constraints);
     if (_yieldSpec == null || !effective.hasBoundedWidth) {
@@ -449,7 +415,7 @@ class RenderMarkdownFlowPadding extends RenderPadding
   void performLayout() {
     final BoxConstraints constraints = this.constraints;
     if (constraints is MarkdownFlowConstraints && constraints.hasBoundedWidth) {
-      final ({Size size, FloatExclusions placed}) laid = layoutPaddedInFlow(
+      final PaddedFlowLayout laid = layoutPaddedInFlow(
         this,
         constraints,
         _paddingForWidth(constraints.maxWidth),
@@ -515,17 +481,12 @@ class RenderMarkdownFlowPadding extends RenderPadding
     if (child == null) {
       return null;
     }
-    final EdgeInsets resolved = _paddingForWidth(constraints.maxWidth);
     if (constraints is MarkdownFlowConstraints && constraints.hasBoundedWidth) {
-      final double? baseline = markdownDryLastBaselineOf(
-        child,
-        _dryChildConstraints(child, constraints, resolved),
-      );
-      return baseline == null ? null : resolved.top + baseline;
+      return dryLastBaselineInFlow(this, _dryFlow(constraints).child);
     }
     return markdownDryPaddedLastBaseline(
       child,
-      resolved,
+      _paddingForWidth(constraints.maxWidth),
       _effective(constraints),
     );
   }

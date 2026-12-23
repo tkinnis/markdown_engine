@@ -13289,11 +13289,12 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
 }
 
 /// How a nested container's box lays its child out in a flow of floats: its
-/// size, where its child goes, the floats it hands on, how far its child
-/// scrolls, and whether its child scrolls and contains floats of its own.
+/// size, where its child goes and the constraints it is laid out under, the
+/// floats it hands on, how far its child scrolls, and whether its child scrolls and contains floats of its own.
 typedef _NestedFlowLayout = ({
   Size size,
   Offset childOffset,
+  BoxConstraints childConstraints,
   FloatExclusions placed,
   double maxScroll,
   bool scrolls,
@@ -13433,6 +13434,7 @@ final class _RenderNestedContainerOverflowBox
           Size(totalW, laid.offset.dy + laid.size.height + _padBottom),
         ),
         childOffset: laid.offset,
+        childConstraints: laid.constraints,
         placed: laid.placed,
         maxScroll: horizontalOverflowExtent(
           totalW,
@@ -13481,6 +13483,7 @@ final class _RenderNestedContainerOverflowBox
     return (
       size: constraints.constrain(Size(totalW, band.top + boxH)),
       childOffset: Offset(_padLeft, band.top + _padTop),
+      childConstraints: contained,
       placed: FloatExclusions.none,
       maxScroll: maxScroll,
       scrolls: true,
@@ -13536,16 +13539,13 @@ final class _RenderNestedContainerOverflowBox
     if (child == null || !_inFlow(constraints)) {
       return super.computeDryBaseline(constraints, baseline);
     }
-    final MarkdownFlowConstraints flow = constraints as MarkdownFlowConstraints;
-    final _NestedFlowLayout laid = _layoutInFlow(child, flow, dry: true);
-    final BoxConstraints inner = _childConstraints(child, flow);
+    final _NestedFlowLayout laid = _layoutInFlow(
+      child,
+      constraints as MarkdownFlowConstraints,
+      dry: true,
+    );
     final double? result = child.getDryBaseline(
-      MarkdownFlowConstraints.from(
-        inner,
-        exclusions: laid.scrolls
-            ? FloatExclusions.none
-            : flow.exclusions.translate(-laid.childOffset),
-      ),
+      laid.childConstraints,
       baseline,
     );
     return result == null ? null : result + laid.childOffset.dy;

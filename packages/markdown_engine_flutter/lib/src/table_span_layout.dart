@@ -755,43 +755,98 @@ final class RenderMarkdownTable extends RenderBox
   double computeMaxIntrinsicHeight(double width) =>
       _computeIntrinsicHeight(width, max: true);
 
-  @override
-  Size computeDryLayout(BoxConstraints constraints) {
-    if (_columnCount <= 0 || _rowCount <= 0) {
-      return constraints.constrain(Size.zero);
-    }
+  /// The column widths and row heights [performLayout] gives the table under
+  /// [constraints], measured with dry layouts alone.
+  ({List<double> widths, List<double> rowHeights}) _dryTracks(
+    BoxConstraints constraints,
+  ) {
     final List<double> widths = _computeColumnWidths(
       available: constraints.maxWidth,
       minTotal: constraints.minWidth,
     );
-    double totalWidth = 0.0;
-    for (int c = 0; c < widths.length; c++) {
-      totalWidth += widths[c];
-    }
     final List<({int row, int rowspan, double height})> measured =
         <({int row, int rowspan, double height})>[];
     RenderBox? child = firstChild;
     while (child != null) {
       final _TableParentData pd = child.parentData! as _TableParentData;
-      if (pd.row >= 0 &&
-          pd.row < _rowCount &&
-          pd.column >= 0 &&
-          pd.column < _columnCount) {
-        final int span = pd.colspan.clamp(1, _columnCount - pd.column);
-        final double cellW = _sumRange(widths, pd.column, span);
-        final double h = child
-            .getDryLayout(BoxConstraints.tightFor(width: cellW))
-            .height;
-        measured.add((row: pd.row, rowspan: pd.rowspan, height: h));
+      if (_inTable(pd)) {
+        measured.add((
+          row: pd.row,
+          rowspan: pd.rowspan,
+          height: child.getDryLayout(_cellConstraints(pd, widths)).height,
+        ));
       }
       child = pd.nextSibling;
     }
-    final List<double> rowHeights = _distributeRowHeights(measured);
-    double totalHeight = 0.0;
-    for (int r = 0; r < rowHeights.length; r++) {
-      totalHeight += rowHeights[r];
+    return (widths: widths, rowHeights: _distributeRowHeights(measured));
+  }
+
+  /// Whether the cell of [pd] starts on a row and a column the table has.
+  bool _inTable(_TableParentData pd) =>
+      pd.row >= 0 &&
+      pd.row < _rowCount &&
+      pd.column >= 0 &&
+      pd.column < _columnCount;
+
+  /// The constraints of the cell of [pd] in columns of [widths].
+  BoxConstraints _cellConstraints(_TableParentData pd, List<double> widths) =>
+      BoxConstraints.tightFor(
+        width: _sumRange(
+          widths,
+          pd.column,
+          pd.colspan.clamp(1, _columnCount - pd.column),
+        ),
+      );
+
+  @override
+  Size computeDryLayout(BoxConstraints constraints) {
+    if (_columnCount <= 0 || _rowCount <= 0) {
+      return constraints.constrain(Size.zero);
     }
-    return constraints.constrain(Size(totalWidth, totalHeight));
+    final ({List<double> widths, List<double> rowHeights}) tracks = _dryTracks(
+      constraints,
+    );
+    return constraints.constrain(
+      Size(
+        _sumRange(tracks.widths, 0, tracks.widths.length),
+        _sumRange(tracks.rowHeights, 0, tracks.rowHeights.length),
+      ),
+    );
+  }
+
+  /// The dry baseline of the first cell that has one, centred in its rows as
+  /// [performLayout] places it.
+  @override
+  double? computeDryBaseline(
+    BoxConstraints constraints,
+    TextBaseline baseline,
+  ) {
+    if (_columnCount <= 0 || _rowCount <= 0) {
+      return null;
+    }
+    final ({List<double> widths, List<double> rowHeights}) tracks = _dryTracks(
+      constraints,
+    );
+    RenderBox? child = firstChild;
+    while (child != null) {
+      final _TableParentData pd = child.parentData! as _TableParentData;
+      if (_inTable(pd)) {
+        final BoxConstraints cell = _cellConstraints(pd, tracks.widths);
+        final double? own = child.getDryBaseline(cell, baseline);
+        if (own != null) {
+          final double top = _sumRange(tracks.rowHeights, 0, pd.row);
+          final double slot = _sumRange(
+            tracks.rowHeights,
+            pd.row,
+            pd.rowspan.clamp(1, _rowCount - pd.row),
+          );
+          final double height = child.getDryLayout(cell).height;
+          return top + math.max(0.0, (slot - height) * 0.5) + own;
+        }
+      }
+      child = pd.nextSibling;
+    }
+    return null;
   }
 
   @override

@@ -270,13 +270,23 @@ double _firstLineStartInsetOf(RenderBox? child) {
       : 0.0;
 }
 
+/// How [layoutPaddedInFlow] lays a padding box out: the box's size, the
+/// floats its child placed, in the box's coordinates, and the child's own
+/// layout, or `null` without a child.
+typedef PaddedFlowLayout = ({
+  Size size,
+  FloatExclusions placed,
+  FlowChildLayout? child,
+});
+
 /// Lays the child of [box], inset by [padding], out beside the floats of
 /// [constraints], which are moved by the padding into the child's
 /// coordinates ([layoutFlowChild]), and returns [box]'s size around it and
-/// the floats the child placed, in [box]'s coordinates. With [expandWidth],
-/// [box] takes the whole width it is offered. With [dry], nothing is laid
-/// out and the answer is [box]'s dry layout under [constraints].
-({Size size, FloatExclusions placed}) layoutPaddedInFlow(
+/// the floats the child placed, in [box]'s coordinates, and the child's own
+/// layout, or `null` without a child. With [expandWidth], [box] takes the
+/// whole width it is offered. With [dry], nothing is laid out and the answer
+/// is [box]'s dry layout under [constraints].
+PaddedFlowLayout layoutPaddedInFlow(
   RenderShiftedBox box,
   MarkdownFlowConstraints constraints,
   EdgeInsets padding, {
@@ -293,6 +303,7 @@ double _firstLineStartInsetOf(RenderBox? child) {
         ),
       ),
       placed: FloatExclusions.none,
+      child: null,
     );
   }
   final double width = math.max(0.0, constraints.maxWidth - padding.horizontal);
@@ -332,7 +343,34 @@ double _firstLineStartInsetOf(RenderBox? child) {
       ),
     ),
     placed: laid.placed,
+    child: laid,
   );
+}
+
+/// The dry baseline [baseline] of the child [layoutPaddedInFlow] placed in
+/// [box] at [laid], from the top of [box].
+double? dryBaselineInFlow(
+  RenderShiftedBox box,
+  FlowChildLayout? laid,
+  TextBaseline baseline,
+) {
+  final RenderBox? child = box.child;
+  if (child == null || laid == null) {
+    return null;
+  }
+  final double? result = child.getDryBaseline(laid.constraints, baseline);
+  return result == null ? null : laid.offset.dy + result;
+}
+
+/// The dry last line box baseline of the child [layoutPaddedInFlow] placed
+/// in [box] at [laid], from the top of [box].
+double? dryLastBaselineInFlow(RenderShiftedBox box, FlowChildLayout? laid) {
+  final RenderBox? child = box.child;
+  if (child == null || laid == null) {
+    return null;
+  }
+  final double? result = markdownDryLastBaselineOf(child, laid.constraints);
+  return result == null ? null : laid.offset.dy + result;
 }
 
 /// Lays the children of the vertical [flex] out in sequence beside the
@@ -341,12 +379,14 @@ double _firstLineStartInsetOf(RenderBox? child) {
 /// moved into its coordinates ([layoutFlowChild]). A child that lays its
 /// lines out beside floats takes the whole width; any other child keeps the
 /// cross alignment of [flex] unless a float moves it. Returns the size of
-/// [flex] and the floats the children placed. With [dry], nothing is laid
-/// out and the answer is [flex]'s dry layout under [constraints].
+/// [flex] and the floats the children placed; [onPlaced] receives each child
+/// with its own layout. With [dry], nothing is laid out and the answer is
+/// [flex]'s dry layout under [constraints].
 ({Size size, FloatExclusions placed}) _layoutColumnInFlow(
   RenderFlex flex,
   MarkdownFlowConstraints constraints, {
   bool dry = false,
+  void Function(RenderBox child, FlowChildLayout laid)? onPlaced,
 }) {
   final double width = constraints.maxWidth;
   final TextDirection direction = flex.textDirection ?? TextDirection.ltr;
@@ -383,6 +423,7 @@ double _firstLineStartInsetOf(RenderBox? child) {
     if (!dry) {
       data.offset = offset;
     }
+    onPlaced?.call(child, laid);
     placed = placed.union(laid.placed);
     y = offset.dy + laid.size.height;
     child = data.nextSibling;
@@ -393,6 +434,18 @@ double _firstLineStartInsetOf(RenderBox? child) {
   return (size: constraints.constrain(Size(width, y)), placed: placed);
 }
 
+/// How [_layoutLeaderRowInFlow] lays a leader row out: the row's size, the
+/// aligned baseline of its leader and its content, or `null` for none, how
+/// far its leader moves down, the constraints of the leader and of any gap
+/// after it, and its content's own layout with the floats it placed.
+typedef _LeaderRowFlowLayout = ({
+  Size size,
+  double? baseline,
+  double leaderDy,
+  BoxConstraints leaderConstraints,
+  FlowChildLayout content,
+});
+
 /// Lays the horizontal [flex] out beside the floats of [constraints] as a
 /// leader row: its first child is the leader (a list marker, a disclosure
 /// arrow), its last child the content, and any child between them a fixed
@@ -402,11 +455,13 @@ double _firstLineStartInsetOf(RenderBox? child) {
 /// [MarkdownFlowBox.firstLineStartInset] on the content's start side, and
 /// [alignBaselines] lines the two up on their first baselines.
 ///
-/// Returns the size of [flex], the floats the content placed and the
-/// aligned baseline, or `null` for none. With [dry], nothing is laid out,
-/// the baselines are dry baselines, and the answer is [flex]'s dry layout
-/// under [constraints].
-({Size size, FloatExclusions placed, double? baseline}) _layoutLeaderRowInFlow(
+/// A content that starts below its row's top, because it avoids a float it
+/// does not fit beside, takes the leader's line down with it.
+///
+/// Returns where everything goes ([_LeaderRowFlowLayout]). With [dry],
+/// nothing is laid out, the baselines are dry baselines, and the answer is
+/// [flex]'s dry layout under [constraints].
+_LeaderRowFlowLayout _layoutLeaderRowInFlow(
   RenderFlex flex,
   MarkdownFlowConstraints constraints, {
   required bool alignBaselines,
@@ -455,51 +510,31 @@ double _firstLineStartInsetOf(RenderBox? child) {
   FlowChildLayout laid = layOutContent(0.0);
   double leaderDy = 0.0;
   double? baseline;
-  double height = math.max(leaderSize.height, laid.size.height);
   if (alignBaselines) {
-    final double? leaderBaseline;
-    final double? contentBaseline;
-    if (dry) {
-      leaderBaseline = leader.getDryBaseline(fixed, TextBaseline.alphabetic);
-      contentBaseline = content.getDryBaseline(
-        flowChildOf(content) is MarkdownFlowBox
-            ? MarkdownFlowConstraints.from(
-                contentConstraints,
-                exclusions: constraints.exclusions.translate(
-                  Offset(-contentLeft, 0.0),
-                ),
-              )
-            : contentConstraints,
-        TextBaseline.alphabetic,
-      );
-    } else {
-      leaderBaseline = _readDirectAlphabeticBaseline(leader);
-      contentBaseline = _readDirectAlphabeticBaseline(
-        content,
-        countFallback: true,
-      );
+    final double? leaderBaseline = dry
+        ? leader.getDryBaseline(fixed, TextBaseline.alphabetic)
+        : _readDirectAlphabeticBaseline(leader);
+    double? contentBaselineOf(FlowChildLayout laid) {
+      final double? own = dry
+          ? content.getDryBaseline(laid.constraints, TextBaseline.alphabetic)
+          : _readDirectAlphabeticBaseline(content, countFallback: true);
+      return own == null ? null : laid.offset.dy + own;
     }
+
+    double? contentBaseline = contentBaselineOf(laid);
     if (leaderBaseline != null && contentBaseline != null) {
-      final ({
-        double markerDy,
-        double contentDy,
-        double alignedBaseline,
-        double rowHeight,
-      })
-      aligned = alignBaselinePair(
-        markerBaseline: leaderBaseline,
-        contentBaseline: contentBaseline,
-        markerHeight: leaderSize.height,
-        contentHeight: laid.size.height,
-      );
-      if (aligned.contentDy != 0.0) {
-        laid = layOutContent(aligned.contentDy);
+      if (contentBaseline < leaderBaseline) {
+        laid = layOutContent(leaderBaseline - contentBaseline);
+        contentBaseline = contentBaselineOf(laid) ?? leaderBaseline;
       }
-      leaderDy = aligned.markerDy;
-      baseline = aligned.alignedBaseline;
-      height = aligned.rowHeight;
+      baseline = math.max(leaderBaseline, contentBaseline);
+      leaderDy = baseline - leaderBaseline;
     }
   }
+  final double height = math.max(
+    leaderDy + leaderSize.height,
+    laid.offset.dy + laid.size.height,
+  );
   if (!dry) {
     (content.parentData! as FlexParentData).offset = laid.offset;
     final double inset = _firstLineStartInsetOf(content);
@@ -524,9 +559,52 @@ double _firstLineStartInsetOf(RenderBox? child) {
   }
   return (
     size: constraints.constrain(Size(width, height)),
-    placed: laid.placed,
     baseline: baseline,
+    leaderDy: leaderDy,
+    leaderConstraints: fixed,
+    content: laid,
   );
+}
+
+/// Whether the leader row [flex] lays its children out beside the floats of
+/// [constraints] itself ([_layoutLeaderRowInFlow]): it holds a leader and a
+/// content, and receives a flow's constraints of a bounded width.
+bool _laysOutInFlow(RenderFlex flex, BoxConstraints constraints) =>
+    constraints is MarkdownFlowConstraints &&
+    constraints.hasBoundedWidth &&
+    flex.firstChild != null &&
+    !identical(flex.firstChild, flex.lastChild);
+
+/// The dry first [baseline] of the leader row [flex] whose children go where
+/// the dry layout [laid] puts them: the line its leader and content share,
+/// or the higher of the two when they share none. With
+/// [leaderFollowsContent], the leader is moved to the content's line after
+/// the layout, so the content's line is the row's when both have one.
+double? _dryLeaderRowBaseline(
+  RenderFlex flex,
+  _LeaderRowFlowLayout laid,
+  TextBaseline baseline, {
+  bool leaderFollowsContent = false,
+}) {
+  final bool alphabetic = baseline == TextBaseline.alphabetic;
+  if (alphabetic && laid.baseline != null) {
+    return laid.baseline;
+  }
+  final double? leader = flex.firstChild!.getDryBaseline(
+    laid.leaderConstraints,
+    baseline,
+  );
+  final double? content = flex.lastChild!.getDryBaseline(
+    laid.content.constraints,
+    baseline,
+  );
+  if (content == null) {
+    return leader == null ? null : laid.leaderDy + leader;
+  }
+  final double contentLine = laid.content.offset.dy + content;
+  return leader == null || (alphabetic && leaderFollowsContent)
+      ? contentLine
+      : math.min(laid.leaderDy + leader, contentLine);
 }
 
 /// Vertical [Column] whose alphabetic baseline comes solely from its first
@@ -801,6 +879,25 @@ final class RenderFirstChildBaselineColumn extends RenderFlex
     covariant BoxConstraints constraints,
     TextBaseline baseline,
   ) {
+    if (_laysColumnInFlow(constraints)) {
+      double? line;
+      int index = 0;
+      _layoutColumnInFlow(
+        this,
+        constraints as MarkdownFlowConstraints,
+        dry: true,
+        onPlaced: (RenderBox child, FlowChildLayout laid) {
+          if (index++ == _firstBaselineChildIndex) {
+            final double? own = child.getDryBaseline(
+              laid.constraints,
+              baseline,
+            );
+            line = own == null ? null : laid.offset.dy + own;
+          }
+        },
+      );
+      return line;
+    }
     final BoxConstraints childConstraints = _dryChildConstraints(constraints);
     RenderBox? child = firstChild;
     double dy = 0.0;
@@ -850,6 +947,24 @@ final class RenderFirstChildBaselineColumn extends RenderFlex
   /// places the first.
   @override
   double? computeDryLastAlphabeticBaseline(BoxConstraints constraints) {
+    if (_laysColumnInFlow(constraints)) {
+      double? line;
+      _layoutColumnInFlow(
+        this,
+        constraints as MarkdownFlowConstraints,
+        dry: true,
+        onPlaced: (RenderBox child, FlowChildLayout laid) {
+          final double? own = markdownDryLastBaselineOf(
+            child,
+            laid.constraints,
+          );
+          if (own != null) {
+            line = laid.offset.dy + own;
+          }
+        },
+      );
+      return line;
+    }
     final BoxConstraints childConstraints = _dryChildConstraints(constraints);
     final List<RenderBox> children = getChildrenAsList();
     final List<double> tops = List<double>.filled(children.length, 0.0);
@@ -871,7 +986,14 @@ final class RenderFirstChildBaselineColumn extends RenderFlex
     return null;
   }
 
-  /// The constraints each child is laid out under, within [constraints].
+  /// Whether the column lays its blocks out in the flow of [constraints].
+  bool _laysColumnInFlow(BoxConstraints constraints) =>
+      direction == Axis.vertical &&
+      constraints is MarkdownFlowConstraints &&
+      constraints.hasBoundedWidth;
+
+  /// The constraints each child is laid out under, within [constraints],
+  /// which carry no floats.
   BoxConstraints _dryChildConstraints(BoxConstraints constraints) {
     final double maxW = constraints.maxWidth;
     return crossAxisAlignment == CrossAxisAlignment.stretch && maxW.isFinite
@@ -988,21 +1110,23 @@ final class RenderMarkdownBaselineLeaderRow extends RenderFlex
   @protected
   Size computeDryLayout(covariant BoxConstraints constraints) {
     if (constraints is MarkdownFlowConstraints &&
-        constraints.hasBoundedWidth &&
-        firstChild != null &&
-        !identical(firstChild, lastChild)) {
-      final ({Size size, FloatExclusions placed, double? baseline}) laid =
-          _layoutLeaderRowInFlow(
-            this,
-            constraints,
-            alignBaselines: false,
-            dry: true,
-          );
-      _dryFloats.record(constraints, laid.placed);
+        _laysOutInFlow(this, constraints)) {
+      final _LeaderRowFlowLayout laid = _dryFlow(constraints);
+      _dryFloats.record(constraints, laid.content.placed);
       return laid.size;
     }
     return super.computeDryLayout(constraints);
   }
+
+  /// Where [performLayout] puts the row's children beside the floats of
+  /// [constraints], computed without laying anything out.
+  _LeaderRowFlowLayout _dryFlow(MarkdownFlowConstraints constraints) =>
+      _layoutLeaderRowInFlow(
+        this,
+        constraints,
+        alignBaselines: false,
+        dry: true,
+      );
 
   @override
   double get firstLineStartInset => _firstLineStartInsetOf(lastChild);
@@ -1012,6 +1136,14 @@ final class RenderMarkdownBaselineLeaderRow extends RenderFlex
     covariant BoxConstraints constraints,
     TextBaseline baseline,
   ) {
+    if (_laysOutInFlow(this, constraints)) {
+      return _dryLeaderRowBaseline(
+        this,
+        _dryFlow(constraints as MarkdownFlowConstraints),
+        baseline,
+        leaderFollowsContent: true,
+      );
+    }
     if (baseline == TextBaseline.alphabetic) {
       final ({double? leaderBaseline, double? contentBaseline}) pair =
           _dryHorizontalEndChildBaselines(this, constraints, baseline);
@@ -1034,13 +1166,14 @@ final class RenderMarkdownBaselineLeaderRow extends RenderFlex
   void performLayout() {
     final BoxConstraints constraints = this.constraints;
     if (constraints is MarkdownFlowConstraints &&
-        constraints.hasBoundedWidth &&
-        firstChild != null &&
-        !identical(firstChild, lastChild)) {
-      final ({Size size, FloatExclusions placed, double? baseline}) laid =
-          _layoutLeaderRowInFlow(this, constraints, alignBaselines: false);
+        _laysOutInFlow(this, constraints)) {
+      final _LeaderRowFlowLayout laid = _layoutLeaderRowInFlow(
+        this,
+        constraints,
+        alignBaselines: false,
+      );
       size = laid.size;
-      _placedFloats = laid.placed;
+      _placedFloats = laid.content.placed;
       _alignedBaseline = null;
       _alignLeaderToContent();
       return;
@@ -1202,17 +1335,9 @@ final class RenderMarkdownItemRow extends RenderFlex
   @protected
   Size computeDryLayout(covariant BoxConstraints constraints) {
     if (constraints is MarkdownFlowConstraints &&
-        constraints.hasBoundedWidth &&
-        firstChild != null &&
-        !identical(firstChild, lastChild)) {
-      final ({Size size, FloatExclusions placed, double? baseline}) laid =
-          _layoutLeaderRowInFlow(
-            this,
-            constraints,
-            alignBaselines: _alignsBaselines,
-            dry: true,
-          );
-      _dryFloats.record(constraints, laid.placed);
+        _laysOutInFlow(this, constraints)) {
+      final _LeaderRowFlowLayout laid = _dryFlow(constraints);
+      _dryFloats.record(constraints, laid.content.placed);
       return laid.size;
     }
     final Size drySize = super.computeDryLayout(constraints);
@@ -1222,8 +1347,18 @@ final class RenderMarkdownItemRow extends RenderFlex
         : constraints.constrain(Size(drySize.width, rowHeight));
   }
 
+  /// Where [performLayout] puts the row's children beside the floats of
+  /// [constraints], computed without laying anything out.
+  _LeaderRowFlowLayout _dryFlow(MarkdownFlowConstraints constraints) =>
+      _layoutLeaderRowInFlow(
+        this,
+        constraints,
+        alignBaselines: _alignsBaselines,
+        dry: true,
+      );
+
   /// Where [performLayout] puts the marker and the content under
-  /// [constraints] so that they meet on their first baselines, computed from
+  /// [constraints], which carry no floats, so that they meet on their first baselines, computed from
   /// dry layouts alone; `null` when the row aligns no baselines, or either
   /// child has none.
   ({
@@ -1288,6 +1423,13 @@ final class RenderMarkdownItemRow extends RenderFlex
     covariant BoxConstraints constraints,
     TextBaseline baseline,
   ) {
+    if (_laysOutInFlow(this, constraints)) {
+      return _dryLeaderRowBaseline(
+        this,
+        _dryFlow(constraints as MarkdownFlowConstraints),
+        baseline,
+      );
+    }
     if (baseline == TextBaseline.alphabetic) {
       final double? aligned = _dryAlignment(constraints)?.alignedBaseline;
       if (aligned != null) {
@@ -1322,6 +1464,23 @@ final class RenderMarkdownItemRow extends RenderFlex
     if (marker == null || content == null) {
       return null;
     }
+    if (_laysOutInFlow(this, constraints)) {
+      final _LeaderRowFlowLayout laid = _dryFlow(
+        constraints as MarkdownFlowConstraints,
+      );
+      final double? contentLast = markdownDryLastBaselineOf(
+        content,
+        laid.content.constraints,
+      );
+      if (contentLast != null) {
+        return laid.content.offset.dy + contentLast;
+      }
+      final double? markerLast = markdownDryLastBaselineOf(
+        marker,
+        laid.leaderConstraints,
+      );
+      return markerLast == null ? null : laid.leaderDy + markerLast;
+    }
     final BoxConstraints Function(RenderBox) constraintsFor =
         _dryHorizontalChildConstraints(this, constraints);
     final aligned = _dryAlignment(constraints);
@@ -1355,22 +1514,19 @@ final class RenderMarkdownItemRow extends RenderFlex
   void performLayout() {
     final BoxConstraints constraints = this.constraints;
     if (constraints is MarkdownFlowConstraints &&
-        constraints.hasBoundedWidth &&
-        firstChild != null &&
-        !identical(firstChild, lastChild)) {
+        _laysOutInFlow(this, constraints)) {
       assert(
         mayReceiveFloats,
         'A list item row built without mayReceiveFloats received '
         'MarkdownFlowConstraints.',
       );
-      final ({Size size, FloatExclusions placed, double? baseline}) laid =
-          _layoutLeaderRowInFlow(
-            this,
-            constraints,
-            alignBaselines: _alignsBaselines,
-          );
+      final _LeaderRowFlowLayout laid = _layoutLeaderRowInFlow(
+        this,
+        constraints,
+        alignBaselines: _alignsBaselines,
+      );
       size = laid.size;
-      _placedFloats = laid.placed;
+      _placedFloats = laid.content.placed;
       _alignedBaseline = laid.baseline;
       return;
     }
@@ -1615,17 +1771,22 @@ final class RenderMarkdownRowBox extends RenderPadding
   @protected
   Size computeDryLayout(covariant BoxConstraints constraints) {
     if (constraints is MarkdownFlowConstraints && constraints.hasBoundedWidth) {
-      final ({Size size, FloatExclusions placed}) laid = layoutPaddedInFlow(
-        this,
-        constraints,
-        padding.resolve(textDirection),
-        dry: true,
-      );
+      final PaddedFlowLayout laid = _dryFlow(constraints);
       _dryFloats.record(constraints, laid.placed);
       return laid.size;
     }
     return super.computeDryLayout(constraints);
   }
+
+  /// Where [performLayout] puts the child beside the floats of
+  /// [constraints], computed without laying it out.
+  PaddedFlowLayout _dryFlow(MarkdownFlowConstraints constraints) =>
+      layoutPaddedInFlow(
+        this,
+        constraints,
+        padding.resolve(textDirection),
+        dry: true,
+      );
 
   @override
   double get firstLineStartInset => _firstLineStartInsetOf(child);
@@ -1634,7 +1795,7 @@ final class RenderMarkdownRowBox extends RenderPadding
   void performLayout() {
     final BoxConstraints constraints = this.constraints;
     if (constraints is MarkdownFlowConstraints && constraints.hasBoundedWidth) {
-      final ({Size size, FloatExclusions placed}) laid = layoutPaddedInFlow(
+      final PaddedFlowLayout laid = layoutPaddedInFlow(
         this,
         constraints,
         padding.resolve(textDirection),
@@ -1646,6 +1807,14 @@ final class RenderMarkdownRowBox extends RenderPadding
     _placedFloats = FloatExclusions.none;
     super.performLayout();
   }
+
+  @override
+  double? computeDryBaseline(
+    covariant BoxConstraints constraints,
+    TextBaseline baseline,
+  ) => constraints is MarkdownFlowConstraints && constraints.hasBoundedWidth
+      ? dryBaselineInFlow(this, _dryFlow(constraints).child, baseline)
+      : super.computeDryBaseline(constraints, baseline);
 
   /// The child's last line box baseline, offset by the top padding.
   @override
@@ -1662,11 +1831,13 @@ final class RenderMarkdownRowBox extends RenderPadding
 
   @override
   double? computeDryLastAlphabeticBaseline(BoxConstraints constraints) =>
-      markdownDryPaddedLastBaseline(
-        child,
-        padding.resolve(textDirection),
-        constraints,
-      );
+      constraints is MarkdownFlowConstraints && constraints.hasBoundedWidth
+      ? dryLastBaselineInFlow(this, _dryFlow(constraints).child)
+      : markdownDryPaddedLastBaseline(
+          child,
+          padding.resolve(textDirection),
+          constraints,
+        );
 
   @override
   void markNeedsPaint() {
