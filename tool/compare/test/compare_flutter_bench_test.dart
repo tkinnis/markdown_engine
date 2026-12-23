@@ -67,7 +67,7 @@ void main() {
 
       stdout.writeln('');
       stdout.writeln(
-        '=== Flutter Test JIT Parser Throughput (interleaved p50 / p95: markdown_engine vs flutter_md 0.3.1 vs package:markdown 7.3.1) ===',
+        '=== Flutter Test JIT Parser Throughput (interleaved p50 / p95: markdown_engine vs flutter_md 0.3.1 vs package:markdown 7.4.0) ===',
       );
       _printParserRows(
         rows: rows,
@@ -87,7 +87,7 @@ void main() {
       final String specDir = resolveCorpusSpecDir();
       final List<SpecFixtureCase> cmCases = loadCommonMarkSpecCases(specDir);
 
-      // Full 652-example check: markdown_engine vs package:markdown 7.3.1.
+      // Full 652-example check: markdown_engine vs package:markdown 7.4.0.
       int enginePassed = 0;
       int pkgPassed = 0;
       final List<int> pkgFailingExamples = <int>[];
@@ -514,7 +514,7 @@ void main() {
 
       stdout.writeln('');
       stdout.writeln(
-        '=== Warmed (steady state) Flutter Test JIT Parser Throughput (interleaved p50 / p95: markdown_engine vs flutter_md 0.3.1 vs package:markdown 7.3.1) ===',
+        '=== Warmed (steady state) Flutter Test JIT Parser Throughput (interleaved p50 / p95: markdown_engine vs flutter_md 0.3.1 vs package:markdown 7.4.0) ===',
       );
       _printParserRows(
         rows: rows,

@@ -602,7 +602,7 @@ void _printReport({
   required _SpecComparisonResult specComparison,
 }) {
   stdout.writeln(
-    '=== Pure-Dart Parser Comparison: markdown_engine vs package:markdown 7.3.1 ===',
+    '=== Pure-Dart Parser Comparison: markdown_engine vs package:markdown 7.4.0 ===',
   );
   stdout.writeln(
     'Host: ${host.cpuBrand} (${host.arch}), ${host.os} ${host.osVersion}, '

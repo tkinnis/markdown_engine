@@ -1,6 +1,6 @@
 # `tool/compare` — Head-to-Head Comparison Benchmarks
 
-`markdown_engine_compare` (`publish_to: none`) compares `markdown_engine` and `markdown_engine_flutter` with `package:markdown` 7.3.1, `flutter_md` 0.3.1 and `flutter_markdown_plus` 1.0.12 on the same fixtures (`lib/compare_fixtures.dart`). `doc/BENCHMARKS.md` holds the published figures.
+`markdown_engine_compare` (`publish_to: none`) compares `markdown_engine` and `markdown_engine_flutter` with `package:markdown` 7.4.0, `flutter_md` 0.3.1 and `flutter_markdown_plus` 1.1.0 on the same fixtures (`lib/compare_fixtures.dart`). `doc/BENCHMARKS.md` holds the published figures.
 
 ## Suites
 
