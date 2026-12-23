@@ -179,13 +179,23 @@ void main() {
     });
 
     test('is a line break of the text in front of the table', () {
-      for (final ({String name, MarkdownOptions options}) preset in _presets) {
+      for (final ({String name, MarkdownOptions options}) preset
+          in <({String name, MarkdownOptions options})>[
+            ..._presets,
+            ..._comment,
+          ]) {
         const String source = '<table>\n\na <div>b</div> c\nd\n';
         final MarkdownDocument document = _engine.parse(
           source,
           options: preset.options,
         );
-        expect(document.toPlainText(), contains('c\nd'), reason: preset.name);
+        // A line break written as a line feed is white space in the text, and
+        // one written as a hard break starts a line.
+        expect(
+          document.toPlainText(),
+          contains(preset.options.softBreakAsHardBreak ? 'c\nd' : 'c d'),
+          reason: preset.name,
+        );
       }
     });
 
