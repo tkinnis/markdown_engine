@@ -86,9 +86,6 @@ bool rowBlocksMayHoldStop(MarkdownRowDescriptor row, RowStopSettings settings) {
       return true;
     }
   }
-  if (path.length > 1 && _nestsDeeply(path.first, settings)) {
-    return true;
-  }
   for (final MarkdownBlockNode block in row.blocks) {
     if (blockMayHoldStop(block, settings)) {
       return true;

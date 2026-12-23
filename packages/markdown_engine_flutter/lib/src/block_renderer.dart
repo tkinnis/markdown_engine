@@ -1162,6 +1162,66 @@ final class MarkdownListRowPlan implements MarkdownRowPlanLink {
   }
 }
 
+/// Builds [item] of a list through [build], in the overflow box of its own
+/// deep branch when it starts one.
+///
+/// An item starts a branch when its list is the outermost container
+/// ([renderContext] has not decided on a branch above it): [build] gets the
+/// branch's context, or the context of a shallow subtree when the item nests
+/// too few levels to scroll. Inside a branch, or in an item that holds no
+/// container, [build] gets [renderContext] itself. [key] keys the box, or,
+/// handed on to [build], the item when there is no box.
+///
+/// The item and not its list is the branch, so an item is laid out from
+/// itself and the list's marker column alone: a virtualized list lays out
+/// only the rows in view, a deep item leaves the width of the items beside
+/// it as it is, and an item streamed onto a long list costs no walk of the
+/// items above it.
+Widget _buildListItemBranch(
+  ListItemNode item,
+  MarkdownBlockRenderContext renderContext, {
+  required bool ordered,
+  required double orderedWidth,
+  required MarkdownRenderEnvironment env,
+  required Widget Function(MarkdownBlockRenderContext itemContext, Key? itemKey)
+  build,
+  Key? key,
+}) {
+  if (renderContext.nestedInsetMemo != null ||
+      renderContext.nestedInsetCheckedShallow ||
+      !_containerHasPotentialChildContainer(item)) {
+    return build(renderContext, key);
+  }
+  final MarkdownThemeData theme = renderContext.theme;
+  final MarkdownListMetrics lm = theme.listMetrics;
+  final ListItemBranch? branch = listItemBranchFor(
+    item,
+    gutterWidth:
+        (item.isTaskItem
+            ? lm.effectiveCheckboxSize(theme.fontSize)
+            : (ordered
+                  ? orderedWidth
+                  : lm.effectiveUnorderedMarkerWidth(theme.fontSize))) +
+        lm.effectiveMarkerGap(theme.fontSize),
+    theme: theme,
+    textScaler: env.textScaler,
+    fallbackOptions: renderContext.documentOptions,
+    alertYields: renderContext.delegates.alertBuilder == null,
+  );
+  if (branch == null) {
+    return build(renderContext.withShallowNestedSubtree(), key);
+  }
+  return nestedContainerOverflowBox(
+    key: key,
+    textDirection: env.textDirection,
+    theme: theme,
+    showScrollbar: renderContext.renderOptions.horizontalScrollbar,
+    triggerWidth: branch.triggerWidth,
+    expandedChildWidth: branch.expandedChildWidth,
+    child: build(renderContext.withNestedInsetMemo(branch.memo), null),
+  );
+}
+
 /// Builds item [index] of [list] with the layout facts of [plan], as
 /// [_buildList] builds it inside the whole list.
 ///
@@ -1182,77 +1242,35 @@ Widget buildMarkdownListItemRow(
     plan.inheritedContext,
     renderContext,
   );
-  MarkdownBlockRenderContext effectiveContext = resolved.childRenderContext;
-  double? itemTriggerWidth;
-  double? itemExpandedWidth;
-  if (effectiveContext.nestedInsetMemo == null &&
-      !effectiveContext.nestedInsetCheckedShallow &&
-      _containerHasPotentialChildContainer(item)) {
-    final Map<Object, double>? memo = nestedInsetMemoFor(
-      item,
-      theme: effectiveContext.theme,
-      textScaler: plan.env.textScaler,
-      fallbackOptions: effectiveContext.documentOptions,
-      alertYields: effectiveContext.delegates.alertBuilder == null,
-    );
-    if (memo != null) {
-      final MarkdownThemeData theme = effectiveContext.theme;
-      final MarkdownListMetrics lm = theme.listMetrics;
-      final double ownInset =
-          (item.isTaskItem
-              ? lm.effectiveCheckboxSize(theme.fontSize)
-              : (plan.ordered
-                    ? plan.orderedWidth
-                    : lm.effectiveUnorderedMarkerWidth(theme.fontSize))) +
-          lm.effectiveMarkerGap(theme.fontSize);
-      final double maxChildInset = memo[item.contentIdentity] ?? 0.0;
-      final ({double triggerWidth, double expandedChildWidth}) thresholds =
-          nestedContainerOverflowThresholds(
-            ownInset: ownInset,
-            totalInset: ownInset + maxChildInset,
-            theme: theme,
-            textScaler: plan.env.textScaler,
-            minContentWidth: _branchMinContentWidth(
-              memo,
-              theme,
-              plan.env.textScaler,
-            ),
-          );
-      itemTriggerWidth = thresholds.triggerWidth;
-      itemExpandedWidth = thresholds.expandedChildWidth;
-      effectiveContext = effectiveContext.withNestedInsetMemo(memo);
-    } else {
-      effectiveContext = effectiveContext.withShallowNestedSubtree();
-    }
-  }
-  Widget built = _buildListItem(
-    context,
+  final MarkdownBlockRenderContext effectiveContext =
+      resolved.childRenderContext;
+  Widget built = _buildListItemBranch(
     item,
     effectiveContext,
     ordered: plan.ordered,
-    index: index,
-    start: plan.start,
-    delimiter: plan.delimiter,
-    tight: list.isItemTight(index),
-    childContextOverride: effectiveContext.copyWith(
-      listDepth: effectiveContext.listDepth + 1,
-    ),
-    envOverride: plan.env,
-    markerStyleOverride: plan.markerStyle,
-    orderedMarkerWidth: plan.orderedWidth,
-    markerGapBoxOverride: plan.markerGapBox,
-    sharedShape: plan.sharedShape,
+    orderedWidth: plan.orderedWidth,
+    env: plan.env,
+    build: (MarkdownBlockRenderContext itemContext, Key? itemKey) =>
+        _buildListItem(
+          context,
+          item,
+          itemContext,
+          ordered: plan.ordered,
+          index: index,
+          start: plan.start,
+          delimiter: plan.delimiter,
+          tight: list.isItemTight(index),
+          childContextOverride: itemContext.copyWith(
+            listDepth: itemContext.listDepth + 1,
+          ),
+          envOverride: plan.env,
+          markerStyleOverride: plan.markerStyle,
+          orderedMarkerWidth: plan.orderedWidth,
+          markerGapBoxOverride: plan.markerGapBox,
+          sharedShape: plan.sharedShape,
+          key: itemKey,
+        ),
   );
-  if (itemTriggerWidth != null && itemExpandedWidth != null) {
-    built = nestedContainerOverflowBox(
-      textDirection: plan.env.textDirection,
-      theme: effectiveContext.theme,
-      showScrollbar: effectiveContext.renderOptions.horizontalScrollbar,
-      triggerWidth: itemTriggerWidth,
-      expandedChildWidth: itemExpandedWidth,
-      child: built,
-    );
-  }
   // The item's own scope holds the item alone, as inside the whole list;
   // the list's notices and wrapper sit around it.
   built = _wrapNestedBlockScope(effectiveContext, item, built);
@@ -3901,6 +3919,52 @@ nestedContainerOverflowThresholds({
   return (
     triggerWidth: ownInset + minContentW,
     expandedChildWidth: math.max(ownInset, totalInset) + minContentW,
+  );
+}
+
+/// The deep branch an item of an outermost list starts: the fixed-inset
+/// [nestedInsetMemoFor] memo below the item, and the
+/// [nestedContainerOverflowThresholds] of the item with its marker column.
+typedef ListItemBranch = ({
+  Map<Object, double> memo,
+  double triggerWidth,
+  double expandedChildWidth,
+});
+
+/// The deep branch [item], an item of a list that is the outermost container,
+/// starts beside a marker column [gutterWidth] wide (the marker and the gap
+/// after it), or `null` when the list and the item's content hold fewer than
+/// three inset-bearing levels.
+ListItemBranch? listItemBranchFor(
+  ListItemNode item, {
+  required double gutterWidth,
+  required MarkdownThemeData theme,
+  required TextScaler textScaler,
+  MarkdownOptions? fallbackOptions,
+  bool alertYields = true,
+}) {
+  final Map<Object, double>? memo = nestedInsetMemoFor(
+    item,
+    theme: theme,
+    textScaler: textScaler,
+    fallbackOptions: fallbackOptions,
+    alertYields: alertYields,
+  );
+  if (memo == null) {
+    return null;
+  }
+  final ({double triggerWidth, double expandedChildWidth}) thresholds =
+      nestedContainerOverflowThresholds(
+        ownInset: gutterWidth,
+        totalInset: gutterWidth + memo[item.contentIdentity]!,
+        theme: theme,
+        textScaler: textScaler,
+        minContentWidth: _branchMinContentWidth(memo, theme, textScaler),
+      );
+  return (
+    memo: memo,
+    triggerWidth: thresholds.triggerWidth,
+    expandedChildWidth: thresholds.expandedChildWidth,
   );
 }
 
@@ -6585,23 +6649,17 @@ Widget _buildList(
   }
   final MarkdownRenderEnvironment env =
       renderContext.environment ?? MarkdownRenderEnvironment.resolve(context);
-  final MarkdownBlockRenderContext effectiveContext = _ensureNestedInsetContext(
-    context,
-    node,
-    renderContext,
-    env: env,
-  );
-  final MarkdownThemeData theme = effectiveContext.theme;
+  final MarkdownThemeData theme = renderContext.theme;
   final MarkdownListMetrics lm = theme.listMetrics;
-  final MarkdownBlockRenderContext childContext = effectiveContext.copyWith(
-    listDepth: effectiveContext.listDepth + 1,
+  final MarkdownBlockRenderContext childContext = renderContext.copyWith(
+    listDepth: renderContext.listDepth + 1,
   );
   final TextStyle markerStyle = _listMarkerStyle(env, theme);
   final double orderedWidth = _listOrderedMarkerWidth(node, lm, env, theme);
   final SizedBox markerGapBox = _listMarkerGapBox(lm, theme);
   final MarkdownBulletShape? sharedShape = node.ordered
       ? null
-      : bulletShapeForDepth(effectiveContext.listDepth);
+      : bulletShapeForDepth(renderContext.listDepth);
 
   // What every item of this list is built from besides its own node and the
   // render context; an ordered item adds its index.
@@ -6622,29 +6680,40 @@ Widget _buildList(
   Widget item(int i) {
     final bool itemTight = node.isItemTight(i);
     return _buildNestedBlock(
-      effectiveContext,
+      renderContext,
       items[i],
       (listFacts, itemTight, node.ordered ? i : -1),
       () => _wrapNestedBlockScope(
-        effectiveContext,
+        renderContext,
         items[i],
         key: keyed ? ValueKey<String>(items[i].blockId) : null,
-        _buildListItem(
-          context,
+        _buildListItemBranch(
           items[i],
-          effectiveContext,
+          renderContext,
           ordered: node.ordered,
-          index: i,
-          start: node.start,
-          delimiter: node.delimiter,
-          tight: itemTight,
-          childContextOverride: childContext,
-          envOverride: env,
-          markerStyleOverride: markerStyle,
-          orderedMarkerWidth: orderedWidth,
-          markerGapBoxOverride: markerGapBox,
-          sharedShape: sharedShape,
+          orderedWidth: orderedWidth,
+          env: env,
           key: keyed ? ValueKey<String>(items[i].blockId) : null,
+          build: (MarkdownBlockRenderContext itemContext, Key? itemKey) =>
+              _buildListItem(
+                context,
+                items[i],
+                itemContext,
+                ordered: node.ordered,
+                index: i,
+                start: node.start,
+                delimiter: node.delimiter,
+                tight: itemTight,
+                childContextOverride: identical(itemContext, renderContext)
+                    ? childContext
+                    : itemContext.copyWith(listDepth: childContext.listDepth),
+                envOverride: env,
+                markerStyleOverride: markerStyle,
+                orderedMarkerWidth: orderedWidth,
+                markerGapBoxOverride: markerGapBox,
+                sharedShape: sharedShape,
+                key: itemKey,
+              ),
         ),
       ),
     );
@@ -6655,14 +6724,14 @@ Widget _buildList(
     listWidget = item(0);
   } else if (listUsesScalarItemGap(
     node,
-    fallbackOptions: effectiveContext.documentOptions,
+    fallbackOptions: renderContext.documentOptions,
   )) {
     final double itemGap = _listItemGap(node, lm);
     listWidget = FirstChildBaselineColumn(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
       spacing: itemGap,
-      mayReceiveFloats: effectiveContext.mayReceiveFloats,
+      mayReceiveFloats: renderContext.mayReceiveFloats,
       children: <Widget>[for (int i = 0; i < items.length; i++) item(i)],
     );
   } else {
@@ -6674,7 +6743,7 @@ Widget _buildList(
           node,
           i,
           theme,
-          fallbackOptions: effectiveContext.documentOptions,
+          fallbackOptions: renderContext.documentOptions,
         );
         if (gap > 0.0) {
           listChildren.add(SizedBox(height: gap));
@@ -6684,7 +6753,7 @@ Widget _buildList(
     listWidget = FirstChildBaselineColumn(
       crossAxisAlignment: CrossAxisAlignment.stretch,
       mainAxisSize: MainAxisSize.min,
-      mayReceiveFloats: effectiveContext.mayReceiveFloats,
+      mayReceiveFloats: renderContext.mayReceiveFloats,
       children: listChildren,
     );
   }
@@ -6693,13 +6762,13 @@ Widget _buildList(
       : FirstChildBaselineColumn(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           mainAxisSize: MainAxisSize.min,
-          mayReceiveFloats: effectiveContext.mayReceiveFloats,
+          mayReceiveFloats: renderContext.mayReceiveFloats,
           children: <Widget>[
             listWidget,
             _listItemsNotice(
               context,
               node,
-              effectiveContext,
+              renderContext,
               env: env,
               markerStyle: markerStyle,
               orderedWidth: orderedWidth,
@@ -6707,13 +6776,13 @@ Widget _buildList(
             ),
           ],
         );
-  if (effectiveContext.nestedInsetMemo == null) {
+  if (renderContext.nestedInsetMemo == null) {
     return listContent;
   }
   return _maybeWrapNestedContainerOverflow(
     context,
     node,
-    effectiveContext,
+    renderContext,
     ownInset: containerHorizontalInsets(
       node,
       theme,

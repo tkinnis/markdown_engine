@@ -3075,16 +3075,12 @@ void main() {
     );
 
     testWidgets(
-      'streaming canvas invalidates quote and list child reuse when a shallow branch turns deep',
+      'streaming canvas invalidates quote child reuse when a shallow branch turns deep, and keeps a shallow list item as it is beside a deep one',
       (WidgetTester tester) async {
-        // Mutations:
-        // (a) omit `previousLayout.childMaxW == childMaxW` (and
-        //     `childInMemoMode`) in `prevQuoteLayout` in streaming_canvas.dart
-        //     -> doc 1 streamed run 0 stays at width 870.0 (2 lines) instead
-        //     of 882.0 (1 line);
-        // (b) omit `previousLayout.childInMemoMode == childInMemoMode` in
-        //     `canReuseItems` in `_layoutList` -> doc 2 streamed run 0 stays
-        //     at width 184.0 (2 lines) instead of 196.0 (1 line).
+        // Mutation: omit `previousLayout.childMaxW == childMaxW` (and
+        // `childInMemoMode`) in `prevQuoteLayout` in streaming_canvas.dart
+        // -> doc 1 streamed run 0 stays at width 870.0 (2 lines) instead of
+        // 882.0 (1 line).
         tester.view.physicalSize = const Size(960.0, 600.0);
         tester.view.devicePixelRatio = 1.0;
         addTearDown(tester.view.reset);
@@ -3175,11 +3171,11 @@ void main() {
           expect(streamedQuoteRuns[i].lineCount, freshQuoteRuns[i].lineCount);
         }
 
-        // Document 2: list transitions from 2-level shallow (`- > ...`) to
-        // 3-level deep (`- > > leaf`) at 240 px while ListNode contentWidth
-        // stays 240.0 and childInsideHScroll stays false.
-        // 12 characters of 16.25 px = 195 px: wraps to 2 lines at 184 px (240 - 26 - 30),
-        // 1 line at 196 px (240 - 26 - 18).
+        // Document 2: a list whose first item nests two levels (`- > ...`)
+        // gains an item that nests three (`- > > leaf`) at 240 px. Each item
+        // is a branch of its own, so the first keeps its end padding.
+        // 12 characters of 16.25 px = 195 px: 2 lines at 184 px
+        // (240 - 26 - 30).
         const String listChunk1 = '- > aaaaaaa bbbb\n';
         const String listChunk2 = '- > > leaf\n';
 
@@ -3218,8 +3214,8 @@ void main() {
 
         final streamedListRuns = listCanvas.debugTextRuns;
         expect(streamedListRuns, hasLength(2));
-        expect(streamedListRuns[0].width, closeTo(196.0, 0.01));
-        expect(streamedListRuns[0].lineCount, 1);
+        expect(streamedListRuns[0].width, closeTo(184.0, 0.01));
+        expect(streamedListRuns[0].lineCount, 2);
         expect(streamedListRuns[1].width, closeTo(192.0, 0.01));
 
         final StreamingMarkdownController listFresh =

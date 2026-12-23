@@ -12044,9 +12044,9 @@ final class MarkdownHorizontalOverflowBox
 /// the blocks after it; while [child] scrolls, it lies below the floats that
 /// reach it and contains the floats [child] places.
 ///
-/// [key] keys the box. The box sits inside a widget of its own, so the
-/// element of a nested container's box is never reused for a box of another
-/// kind, whose render object does not carry floats.
+/// The box sits inside a widget of its own, which [key] keys, so the element
+/// of a nested container's box is never reused for a box of another kind,
+/// whose render object does not carry floats.
 Widget nestedContainerOverflowBox({
   Key? key,
   TextDirection? textDirection,
@@ -12057,8 +12057,8 @@ Widget nestedContainerOverflowBox({
   required Widget child,
 }) {
   return _NestedContainerOverflow(
+    key: key,
     child: MarkdownHorizontalOverflowBox._withPolicy(
-      key: key,
       textDirection: textDirection,
       theme: theme,
       showScrollbar: showScrollbar,
@@ -12075,7 +12075,7 @@ Widget nestedContainerOverflowBox({
 /// of its own type, so the box's element, and with it its render object that
 /// carries floats, is reused only for another nested container's box.
 final class _NestedContainerOverflow extends StatelessWidget {
-  const _NestedContainerOverflow({required this.child});
+  const _NestedContainerOverflow({super.key, required this.child});
 
   final MarkdownHorizontalOverflowBox child;
 

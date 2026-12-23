@@ -56,6 +56,8 @@ import 'block_renderer.dart'
         VisibleBlocks,
         blockquoteVerticalPadding,
         containerHorizontalInsets,
+        ListItemBranch,
+        listItemBranchFor,
         nestedInsetMemoFor,
         nestedInsetRequiredBelow,
         resolveCanvasNestedContainerOverflow;
@@ -798,7 +800,37 @@ final class _CanvasListItemLayout {
     required this.charCount,
     this.alignedBaseline,
     this.hasHorizontalOverflow = false,
-  });
+  }) : branch = null;
+
+  /// An item that starts a deep branch of its own, held whole by [layout],
+  /// its list of one, which draws its marker and scrolls it sideways.
+  _CanvasListItemLayout.branch(
+    _CanvasListLayout layout, {
+    required this.offsetY,
+  }) : branch = layout,
+       height = layout.height,
+       isTaskItem = false,
+       taskChecked = false,
+       checkboxSize = 0.0,
+       checkboxTop = 0.0,
+       bulletShape = null,
+       bulletGeometry = null,
+       bulletCenterY = 0.0,
+       markerPainter = null,
+       markerDx = 0.0,
+       markerDy = 0.0,
+       contentDx = 0.0,
+       childOffsetsY = const <double>[0.0],
+       children = <_CanvasNodeLayout>[layout],
+       firstVisibleChildIndex = 0,
+       runCount = layout.totalRunCount,
+       charCount = layout.totalCharCount,
+       alignedBaseline = layout.firstBaseline,
+       hasHorizontalOverflow = layout.hasHorizontalOverflow;
+
+  /// The list of one that draws an item which starts a deep branch, or `null`
+  /// for an item that draws its own marker beside [children].
+  final _CanvasListLayout? branch;
 
   final double offsetY;
   final double height;
@@ -837,7 +869,6 @@ final class _CanvasListLayout extends _CanvasNodeLayout {
     this.contentWidth = 0.0,
     this.contentHeight = 0.0,
     this.isRtl = false,
-    this.childInMemoMode = false,
     this.hasHorizontalOverflow = false,
     required super.totalRunCount,
     required super.totalCharCount,
@@ -867,7 +898,6 @@ final class _CanvasListLayout extends _CanvasNodeLayout {
   final double contentWidth;
   final double contentHeight;
   final bool isRtl;
-  final bool childInMemoMode;
   @override
   final bool hasHorizontalOverflow;
   List<_CanvasTextRun>? _cachedTextRuns;
@@ -1409,6 +1439,11 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         final int count = layout.itemCount;
         for (int i = 0; i < count; i++) {
           final _CanvasListItemLayout item = layout.itemAt(i);
+          final _CanvasListLayout? branch = item.branch;
+          if (branch != null) {
+            visit(branch);
+            continue;
+          }
           final int firstVis = item.firstVisibleChildIndex;
           final double contentDy =
               firstVis >= 0 && firstVis < item.childOffsetsY.length
@@ -3990,7 +4025,9 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
             break;
           }
           assert(() {
-            debugCanvasPaintedListItems++;
+            if (item.branch == null) {
+              debugCanvasPaintedListItems++;
+            }
             return true;
           }());
           final double itemY = topLeft.dy + item.offsetY;
@@ -5378,6 +5415,16 @@ final class _ResolvedCanvasStyles {
     }
   }
 
+  /// Item [index] of [list] as a list of one with the item's own number.
+  static ListNode _listOfItem(ListNode list, int index) => ListNode(
+    blockId: list.items[index].blockId,
+    items: <ListItemNode>[list.items[index]],
+    ordered: list.ordered,
+    start: list.start + index,
+    delimiter: list.delimiter,
+    tight: list.tight,
+  );
+
   _CanvasListLayout _layoutList(
     ListNode node,
     double maxWidth, {
@@ -5389,6 +5436,7 @@ final class _ResolvedCanvasStyles {
     bool insideContainerHScroll = false,
     Map<Object, double>? nestedInsetMemo,
     bool nestedInsetChecked = false,
+    ({ListItemBranch branch, double orderedMarkerWidth})? itemBranch,
   }) {
     final List<ListItemNode> items = node.items;
     if (items.isEmpty) {
@@ -5398,40 +5446,48 @@ final class _ResolvedCanvasStyles {
     final MarkdownOptions? fallbackOptions = softBreakAsHardBreak
         ? _softBreakHardOptions
         : null;
-    final Map<Object, double>? branchMemo =
-        nestedInsetMemo ??
-        ((!nestedInsetChecked && !insideContainerHScroll)
-            ? nestedInsetMemoFor(
-                node,
-                theme: activeTheme,
-                textScaler: env.textScaler,
-                fallbackOptions: fallbackOptions,
-              )
-            : null);
+    // The items of a list that is the outermost container each start a deep
+    // branch of their own when they nest deeply enough, so an item is laid
+    // out from itself alone and leaves the items beside it as they are.
+    final bool itemsStartBranches =
+        nestedInsetMemo == null &&
+        !nestedInsetChecked &&
+        !insideContainerHScroll;
+    final Map<Object, double>? branchMemo = nestedInsetMemo;
     final MarkdownListMetrics lm = activeTheme.listMetrics;
-    final double orderedWidth = node.ordered
-        ? lm.orderedMarkerWidth(
-            start: node.start,
-            itemCount: items.length,
-            delimiterLength: node.delimiter.length,
-            fontSize: activeTheme.fontSize,
-            textScaler: env.textScaler,
-          )
-        : 0.0;
+    final double orderedWidth = itemBranch != null
+        ? itemBranch.orderedMarkerWidth
+        : (node.ordered
+              ? lm.orderedMarkerWidth(
+                  start: node.start,
+                  itemCount: items.length,
+                  delimiterLength: node.delimiter.length,
+                  fontSize: activeTheme.fontSize,
+                  textScaler: env.textScaler,
+                )
+              : 0.0);
     final ({bool overflows, double layoutWidth}) overflowPlan =
-        resolveCanvasNestedContainerOverflow(
-          node: node,
-          availableWidth: maxWidth,
-          theme: activeTheme,
-          textScaler: env.textScaler,
-          insideContainerHScroll: insideContainerHScroll,
-          nestedInsetMemo: branchMemo,
-          fallbackOptions: fallbackOptions,
-        );
+        itemBranch != null
+        ? resolveNestedContainerOverflowWidth(
+            availableWidth: maxWidth,
+            triggerWidth: itemBranch.branch.triggerWidth,
+            expandedChildWidth: itemBranch.branch.expandedChildWidth,
+          )
+        : resolveCanvasNestedContainerOverflow(
+            node: node,
+            availableWidth: maxWidth,
+            theme: activeTheme,
+            textScaler: env.textScaler,
+            insideContainerHScroll: insideContainerHScroll,
+            nestedInsetMemo: branchMemo,
+            fallbackOptions: fallbackOptions,
+          );
     final bool startsHScroll = overflowPlan.overflows;
     final double layoutWidth = overflowPlan.layoutWidth;
     final bool childInsideHScroll = insideContainerHScroll || startsHScroll;
-    final bool childInMemoMode = branchMemo != null;
+    // An item is reused by its width alone: in an outermost list it is its own
+    // branch, and in a list inside a container an item that holds a container
+    // is three levels deep whatever lies beside it.
     final bool canReuseItems =
         previousNode != null &&
         previousLayout != null &&
@@ -5441,7 +5497,6 @@ final class _ResolvedCanvasStyles {
         previousNode.tight == node.tight &&
         previousLayout.contentWidth == layoutWidth &&
         previousLayout.viewportWidth == maxWidth &&
-        previousLayout.childInMemoMode == childInMemoMode &&
         (!node.ordered || previousLayout.orderedMarkerWidth == orderedWidth);
 
     final bool scalarItemGaps = listUsesScalarItemGap(
@@ -5560,6 +5615,8 @@ final class _ResolvedCanvasStyles {
         final _CanvasListItemLayout prevItem = previousLayout.itemAt(i);
         final _CanvasListItemLayout reused = prevItem.offsetY == y
             ? prevItem
+            : prevItem.branch != null
+            ? _CanvasListItemLayout.branch(prevItem.branch!, offsetY: y)
             : _CanvasListItemLayout(
                 offsetY: y,
                 height: prevItem.height,
@@ -5593,6 +5650,58 @@ final class _ResolvedCanvasStyles {
           tailRuns += reused.runCount;
         }
         y += prevItem.height;
+        continue;
+      }
+
+      final ListItemNode? prevItemNode = hasPrevItem
+          ? previousNode.items[i]
+          : null;
+      final _CanvasListItemLayout? prevItemLayout = hasPrevItem
+          ? previousLayout.itemAt(i)
+          : null;
+      final ListItemBranch? branch = itemsStartBranches
+          ? listItemBranchFor(
+              item,
+              gutterWidth:
+                  (item.isTaskItem
+                      ? checkboxSize
+                      : (node.ordered ? orderedWidth : sharedGeometry!.width)) +
+                  effMarkerGap,
+              theme: activeTheme,
+              textScaler: env.textScaler,
+              fallbackOptions: fallbackOptions,
+            )
+          : null;
+      if (branch != null) {
+        final _CanvasListLayout? prevBranch = prevItemLayout?.branch;
+        final _CanvasListItemLayout branchItem = _CanvasListItemLayout.branch(
+          _layoutList(
+            _listOfItem(node, i),
+            maxWidth,
+            listDepth: listDepth,
+            activeTheme: activeTheme,
+            textAlign: textAlign,
+            previousNode: prevBranch == null
+                ? null
+                : _listOfItem(previousNode!, i),
+            previousLayout: prevBranch,
+            nestedInsetMemo: branch.memo,
+            nestedInsetChecked: true,
+            itemBranch: (branch: branch, orderedMarkerWidth: orderedWidth),
+          ),
+          offsetY: y,
+        );
+        tailItems.add(branchItem);
+        if (branchItem.hasHorizontalOverflow) {
+          tailHasOverflow = true;
+        }
+        if (branchItem.runCount > 0) {
+          tailChars = tailRuns > 0
+              ? tailChars + 1 + branchItem.charCount
+              : branchItem.charCount;
+          tailRuns += branchItem.runCount;
+        }
+        y += branchItem.height;
         continue;
       }
 
@@ -5634,12 +5743,9 @@ final class _ResolvedCanvasStyles {
       final double childMaxW = math.max(0.0, layoutWidth - gutterW);
       final List<_CanvasNodeLayout> childLayouts = <_CanvasNodeLayout>[];
       final List<double> childOffsetsY = <double>[];
-      final ListItemNode? prevItemNode = hasPrevItem
-          ? previousNode.items[i]
-          : null;
-      final _CanvasListItemLayout? prevItemLayout = hasPrevItem
-          ? previousLayout.itemAt(i)
-          : null;
+      // The children of an item that was a branch of its own lie in its list
+      // of one, laid out under other widths.
+      final bool reusesChildren = prevItemLayout?.branch == null;
       final bool itemTight = node.isItemTight(i);
       final BlockGapContext itemChildGapContext = BlockGapContext.listItemChild(
         itemTight: itemTight,
@@ -5682,11 +5788,16 @@ final class _ResolvedCanvasStyles {
           item.children[j],
           childMaxW,
           listDepth: listDepth + 1,
-          previousNode: prevItemNode != null && j < prevItemNode.children.length
+          previousNode:
+              reusesChildren &&
+                  prevItemNode != null &&
+                  j < prevItemNode.children.length
               ? prevItemNode.children[j]
               : null,
           previousLayout:
-              prevItemLayout != null && j < prevItemLayout.children.length
+              reusesChildren &&
+                  prevItemLayout != null &&
+                  j < prevItemLayout.children.length
               ? prevItemLayout.children[j]
               : null,
           textAlign: textAlign,
@@ -5834,7 +5945,6 @@ final class _ResolvedCanvasStyles {
       contentWidth: layoutWidth,
       contentHeight: y,
       isRtl: isRtl,
-      childInMemoMode: childInMemoMode,
       hasHorizontalOverflow:
           horizontalOverflowExtent(layoutWidth, maxWidth) > 0.0 ||
           prefixHasOverflow ||

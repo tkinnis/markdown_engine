@@ -473,10 +473,12 @@ final class MarkdownBlockMetrics {
   /// their end padding while keeping every border and start inset before the
   /// single nested level where remaining content width falls below this
   /// threshold activates horizontal scrolling. Shallow branches of one or two
-  /// container levels keep their full end padding and do not scroll. A bullet
-  /// list of three or more levels inside a footnote flows as one inline box
-  /// and scrolls sideways only when its text does not fit its line and the
-  /// room left is less than its deepest text needs to preserve this width.
+  /// container levels keep their full end padding and do not scroll. Each item
+  /// of an outermost list counts as a branch of its own, and scrolls without
+  /// the items beside it. A bullet list of three or more levels inside a
+  /// footnote flows as one inline box and scrolls sideways only when its text
+  /// does not fit its line and the room left is less than its deepest text
+  /// needs to preserve this width.
   final double minNestedContentEm;
 
   /// The space between a floated image (`<img align="left">` or
