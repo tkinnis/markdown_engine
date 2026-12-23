@@ -19180,6 +19180,7 @@ final class HtmlTreeBuilder {
     _lastSkipped = null;
     _rawTextSkipped = null;
     _sawAbbrElement = false;
+    _sawPreElement = false;
     _sawImgWithoutSrc = false;
     _openBlockEnd = -1;
     _insertionSanitizer = null;
@@ -19317,6 +19318,7 @@ final class HtmlTreeBuilder {
     _atLine = 0;
     _fragmentEndLineCount = null;
     _sawAbbrElement = false;
+    _sawPreElement = false;
     _sawImgWithoutSrc = false;
     _openBlockEnd = -1;
     _insertionSanitizer = null;
@@ -19480,6 +19482,11 @@ final class HtmlTreeBuilder {
   /// Whether pass 1 created any non-Markdown `<abbr>` element (used by
   /// open-block abbreviation suppression before `sanitizeHtmlTree` can unwrap it).
   bool _sawAbbrElement = false;
+
+  /// Whether pass 1 created any non-Markdown `<pre>` element (used by
+  /// open-block emoji suppression). [resolveOpenBlockInlines] alone reads it,
+  /// after the one build it makes.
+  bool _sawPreElement = false;
 
   /// Whether pass 1 created any non-Markdown `<img>` element without a `src`
   /// attribute (used by open-block map-back to distinguish source `<img>` tags
@@ -20744,6 +20751,8 @@ final class HtmlTreeBuilder {
     if (!tag.isMarkdownOrigin) {
       if (tag.tagId == _HtmlTag.abbr.index) {
         _sawAbbrElement = true;
+      } else if (tag.tagId == _HtmlTag.pre.index) {
+        _sawPreElement = true;
       } else if (tag.tagId == _HtmlTag.img.index &&
           !_hasSrcAttribute(tag.attrs)) {
         _sawImgWithoutSrc = true;
@@ -26025,6 +26034,7 @@ typedef OpenBlockInlineResolution = ({
   List<MarkdownInlineNode> inlines,
   HtmlTree? tree,
   Set<TextNode>? noAbbrTextNodes,
+  Set<TextNode>? noEmojiTextNodes,
 });
 
 /// The close tag each element of the element model in
@@ -26119,15 +26129,16 @@ const Set<String> _openBlockPhrasingTags = <String>{
   ...engineHtmlPhrasingTags,
 };
 
-/// Collects every [TextNode] inside any raw `<abbr>` element of [root] into a
-/// set so `*[ABBR]:` expansion skips them even after `sanitizeHtmlTree`
-/// unwraps `<abbr>` under [MarkdownHtmlTagSet.github].
-Set<TextNode> _collectTextNodesInsideAbbr(HtmlElement root) {
+/// Collects every [TextNode] inside a raw element of [root] with [tagId], so
+/// a text pass skips them even when the paired inlines keep no tag of the
+/// element: `sanitizeHtmlTree` unwraps `<abbr>` under
+/// [MarkdownHtmlTagSet.github], and a `<pre>` maps to a code block.
+Set<TextNode> _collectTextNodesInside(HtmlElement root, int tagId) {
   final Set<TextNode> out = Set<TextNode>.identity();
-  void collect(HtmlNode node, bool inAbbr) {
+  void collect(HtmlNode node, bool inside) {
     switch (node) {
       case HtmlText():
-        if (!inAbbr) {
+        if (!inside) {
           return;
         }
         final Object? origin = node._mdOrigin;
@@ -26137,13 +26148,13 @@ Set<TextNode> _collectTextNodesInsideAbbr(HtmlElement root) {
           out.addAll(origin);
         }
       case HtmlElement():
-        final bool nextInAbbr =
-            inAbbr ||
+        final bool nextInside =
+            inside ||
             (!node._isMarkdownOrigin &&
                 node.namespace == HtmlNamespace.html &&
-                node.tagId == _HtmlTag.abbr.index);
+                node.tagId == tagId);
         for (int i = 0; i < node.children.length; i++) {
-          collect(node.children[i], nextInAbbr);
+          collect(node.children[i], nextInside);
         }
       case _HtmlSkippedTag():
         break;
@@ -26250,6 +26261,7 @@ OpenBlockInlineResolution resolveOpenBlockInlines(
   required MarkdownOptions options,
   required bool controlFree,
   required bool trackAbbrSuppression,
+  required bool trackEmojiSuppression,
   ListAncestry inheritedListAncestry = ListAncestry.none,
   void Function([int count])? onStep,
 }) {
@@ -26281,14 +26293,28 @@ OpenBlockInlineResolution resolveOpenBlockInlines(
     onStep: onStep,
   );
   final bool sawAbbr = builder._sawAbbrElement;
+  final bool sawPre = builder._sawPreElement;
   final bool sawImgWithoutSrc = builder._sawImgWithoutSrc;
   builder._release();
 
   Set<TextNode>? noAbbrTextNodes;
   if (trackAbbrSuppression && sawAbbr) {
-    final Set<TextNode> collected = _collectTextNodesInsideAbbr(built.root);
+    final Set<TextNode> collected = _collectTextNodesInside(
+      built.root,
+      _HtmlTag.abbr.index,
+    );
     if (collected.isNotEmpty) {
       noAbbrTextNodes = collected;
+    }
+  }
+  Set<TextNode>? noEmojiTextNodes;
+  if (trackEmojiSuppression && sawPre) {
+    final Set<TextNode> collected = _collectTextNodesInside(
+      built.root,
+      _HtmlTag.pre.index,
+    );
+    if (collected.isNotEmpty) {
+      noEmojiTextNodes = collected;
     }
   }
 
@@ -26345,6 +26371,7 @@ OpenBlockInlineResolution resolveOpenBlockInlines(
       inlines: mapped,
       tree: cellElem != null ? tree : null,
       noAbbrTextNodes: noAbbrTextNodes,
+      noEmojiTextNodes: noEmojiTextNodes,
     );
   }
 
@@ -26364,7 +26391,12 @@ OpenBlockInlineResolution resolveOpenBlockInlines(
     out: mapped,
     onStep: onStep,
   );
-  return (inlines: mapped, tree: tree, noAbbrTextNodes: noAbbrTextNodes);
+  return (
+    inlines: mapped,
+    tree: tree,
+    noAbbrTextNodes: noAbbrTextNodes,
+    noEmojiTextNodes: noEmojiTextNodes,
+  );
 }
 
 List<MarkdownInlineNode> _coalesceOpenBlockTextNodes(
@@ -27262,6 +27294,7 @@ void _mapOpenBlockNodes(
                       options: options,
                       controlFree: controlFree,
                       trackAbbrSuppression: false,
+                      trackEmojiSuppression: false,
                       onStep: onStep,
                     );
                 final List<MarkdownInlineNode> alt = nested.inlines;

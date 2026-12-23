@@ -6799,10 +6799,10 @@ final class _InlineScanner {
   /// attribute-pattern reading refused, or -1.
   int _pictureRefusedClose = -1;
 
-  /// Current nesting depth inside raw `<abbr>...</abbr>` tags during the
-  /// abbreviation post-pass so `*[ABBR]:` definitions never expand inside
-  /// explicit `<abbr>` elements.
-  int _rawAbbrDepth = 0;
+  /// How many of the raw elements a text pass leaves alone are open where
+  /// the pass stands: `<abbr>` for the abbreviation pass, code for the emoji
+  /// pass (see [_mapTextNodes]).
+  int _rawSkipDepth = 0;
 
   MarkdownOptions get options => resolver.options;
   MarkdownBudgets get budgets => resolver.budgets;
@@ -6893,8 +6893,9 @@ final class _InlineScanner {
     _pictureClose.reset();
     _kbdClose.reset();
     _pictureRefusedClose = -1;
-    _rawAbbrDepth = 0;
+    _rawSkipDepth = 0;
     _noAbbrTextNodes = null;
+    _noEmojiTextNodes = null;
     _trackPostPassReplacements = false;
     _postPassReplacements = null;
   }
@@ -7040,6 +7041,11 @@ final class _InlineScanner {
   /// [TextNode]s originally enclosed by a raw `<abbr>` element before
   /// sanitization unwrapped it, skipped by [_applyAbbreviations].
   Set<TextNode>? _noAbbrTextNodes;
+
+  /// [TextNode]s a raw `<pre>` element encloses in the tree of a paired
+  /// block, skipped by [_applyEmojiShortcodes]: the pairing maps a `<pre>` to
+  /// a code block and keeps no tag of it.
+  Set<TextNode>? _noEmojiTextNodes;
 
   /// Whether post-passes should record [TextNode] replacements into
   /// [_postPassReplacements], which keep an open-block [HtmlTree] and the
@@ -7423,6 +7429,7 @@ final class _InlineScanner {
         options: options,
         controlFree: resolver._controlFree,
         trackAbbrSuppression: runAbbr,
+        trackEmojiSuppression: runEmoji,
         inheritedListAncestry: resolver._nestsLists
             ? resolver._sc.activeListAncestry
             : ListAncestry.none,
@@ -7431,6 +7438,7 @@ final class _InlineScanner {
       nodes = resolved.inlines;
       openBlockTree = resolved.tree;
       _noAbbrTextNodes = resolved.noAbbrTextNodes;
+      _noEmojiTextNodes = resolved.noEmojiTextNodes;
       // The pairing may drop or unwrap raw tags, joining the text around
       // them.
       _recorder?.flags |= resolutionDecodedFlag;
@@ -7468,6 +7476,7 @@ final class _InlineScanner {
     _trackPostPassReplacements = false;
     _postPassReplacements = null;
     _noAbbrTextNodes = null;
+    _noEmojiTextNodes = null;
     if (resolver._sc.captureOpenBlockTree) {
       resolver._sc.lastOpenBlockTree = openBlockTree;
     }
@@ -10819,9 +10828,25 @@ final class _InlineScanner {
     return out ?? nodes;
   }
 
-  static int _rawCodeSkipTagDelta(String html) {
+  /// `1` for a raw start tag of code, whose text the autolink pass leaves
+  /// alone, `-1` for its end tag, and `0` for any other raw HTML.
+  static int _rawCodeSkipTagDelta(String html) => switch (_rawTagName(html)) {
+    'code' || 'tt' || 'samp' || 'var' => html.codeUnitAt(1) == 0x2F ? -1 : 1,
+    _ => 0,
+  };
+
+  /// `1` for a raw start tag of code, whose text the emoji pass leaves
+  /// alone, `-1` for its end tag, and `0` for any other raw HTML.
+  static int _emojiSkipTagDelta(String html) => switch (_rawTagName(html)) {
+    'code' || 'tt' || 'pre' => html.codeUnitAt(1) == 0x2F ? -1 : 1,
+    _ => 0,
+  };
+
+  /// The name of the raw tag [html] in lower case, or null when it is a
+  /// comment or another construct with no tag name.
+  static String? _rawTagName(String html) {
     if (html.length < 4 || html.codeUnitAt(0) != 0x3C) {
-      return 0;
+      return null;
     }
     final bool closing = html.codeUnitAt(1) == 0x2F;
     final int start = closing ? 2 : 1;
@@ -10829,14 +10854,7 @@ final class _InlineScanner {
     while (end < html.length && _isHtmlTagNameChar(html.codeUnitAt(end))) {
       end++;
     }
-    if (end == start) {
-      return 0;
-    }
-    final String tag = html.substring(start, end).toLowerCase();
-    if (tag == 'code' || tag == 'tt' || tag == 'samp' || tag == 'var') {
-      return closing ? -1 : 1;
-    }
-    return 0;
+    return end == start ? null : html.substring(start, end).toLowerCase();
   }
 
   /// The nodes [node] becomes when its text holds extended autolinks: the
@@ -11248,14 +11266,17 @@ final class _InlineScanner {
   /// emoji. The rewritten node keeps the node's span and, when the
   /// abbreviation pass reads runs after it, records each replacement as a
   /// run, and keeps the node's escaped smart punctuation outside the
-  /// shortcodes (see [_rewriteRunsOf]).
+  /// shortcodes (see [_rewriteRunsOf]). A shortcode inside a raw `<code>`,
+  /// `<tt>` or `<pre>` stays as typed, as one in a code span does.
   List<MarkdownInlineNode> _applyEmojiShortcodes(
     List<MarkdownInlineNode> nodes,
   ) {
     final String Function(Match) replace = emojiReplacement(options.emojiSet);
+    _rawSkipDepth = 0;
+    final Set<TextNode>? noEmoji = _noEmojiTextNodes;
     return _mapTextNodes(nodes, (TextNode t) {
       final String text = t.text;
-      if (!text.contains(':')) {
+      if (!text.contains(':') || (noEmoji != null && noEmoji.contains(t))) {
         return null;
       }
       final Int32List? literals = _smartLiteralsOf(t);
@@ -11292,7 +11313,7 @@ final class _InlineScanner {
           literals: literals,
         ),
       );
-    }, false);
+    }, _emojiSkipTagDelta);
   }
 
   /// [rewritten], the text node a pass made from [node] by the [edits]
@@ -11754,19 +11775,30 @@ final class _InlineScanner {
       before == 0x5B ||
       (before >= 0 && isUnicodeWhitespace(before));
 
+  /// Adds the text nodes of [replacement] to [suppressed], the text nodes a
+  /// pass leaves alone, when it holds [oldNode].
+  static void _keepSuppressed(
+    Set<TextNode>? suppressed,
+    TextNode oldNode,
+    List<MarkdownInlineNode> replacement,
+  ) {
+    if (suppressed == null || !suppressed.contains(oldNode)) {
+      return;
+    }
+    for (int i = 0; i < replacement.length; i++) {
+      final MarkdownInlineNode piece = replacement[i];
+      if (piece is TextNode) {
+        suppressed.add(piece);
+      }
+    }
+  }
+
   void _recordPostPassReplacement(
     TextNode oldNode,
     List<MarkdownInlineNode> replacement,
   ) {
-    final Set<TextNode>? noAbbr = _noAbbrTextNodes;
-    if (noAbbr != null && noAbbr.contains(oldNode)) {
-      for (int i = 0; i < replacement.length; i++) {
-        final MarkdownInlineNode piece = replacement[i];
-        if (piece is TextNode) {
-          noAbbr.add(piece);
-        }
-      }
-    }
+    _keepSuppressed(_noAbbrTextNodes, oldNode, replacement);
+    _keepSuppressed(_noEmojiTextNodes, oldNode, replacement);
     if (_trackPostPassReplacements) {
       (_postPassReplacements ??=
               Map<TextNode, List<MarkdownInlineNode>>.identity())[oldNode] =
@@ -11803,7 +11835,7 @@ final class _InlineScanner {
         final List<MarkdownInlineNode> out = <MarkdownInlineNode>[];
         addFinal(node, out);
         return out;
-      }, false),
+      }, null),
     );
   }
 
@@ -11844,7 +11876,7 @@ final class _InlineScanner {
     if (abbrPattern == null) {
       return nodes;
     }
-    _rawAbbrDepth = 0;
+    _rawSkipDepth = 0;
     final Set<TextNode>? noAbbr = _noAbbrTextNodes;
     return _mapTextNodes(nodes, (TextNode t) {
       if (noAbbr != null && noAbbr.contains(t)) {
@@ -11888,35 +11920,37 @@ final class _InlineScanner {
         out.add(_cutText(t, reader, last, t.text.length, false));
       }
       return out;
-    }, true);
+    }, _rawAbbrTagDelta);
   }
 
   /// [nodes] with each text node [fn] replaces by its replacement, in every
   /// container a post-pass reads; [nodes] itself when [fn] replaces none.
-  /// Under [skipRawAbbr], the abbreviation pass's, a text inside a raw
-  /// `<abbr>` element is left as it is.
+  ///
+  /// [rawSkipDelta] reads a raw tag as `1` when it opens an element whose
+  /// text the pass leaves as it is, `-1` when it closes one and `0`
+  /// otherwise. An element left open in one list reaches the lists after it.
   List<MarkdownInlineNode> _mapTextNodes(
     List<MarkdownInlineNode> nodes,
     List<MarkdownInlineNode>? Function(TextNode) fn,
-    bool skipRawAbbr,
+    int Function(String rawHtml)? rawSkipDelta,
   ) {
     List<MarkdownInlineNode>? out;
     final int len = nodes.length;
     for (int i = 0; i < len; i++) {
       final MarkdownInlineNode node = nodes[i];
-      if (skipRawAbbr && node is RawHtmlInlineNode) {
-        final int delta = _rawAbbrTagDelta(node.html);
+      if (rawSkipDelta != null && node is RawHtmlInlineNode) {
+        final int delta = rawSkipDelta(node.html);
         if (delta != 0) {
-          _rawAbbrDepth += delta;
-          if (_rawAbbrDepth < 0) {
-            _rawAbbrDepth = 0;
+          _rawSkipDepth += delta;
+          if (_rawSkipDepth < 0) {
+            _rawSkipDepth = 0;
           }
         }
         out?.add(node);
         continue;
       }
       if (node is TextNode) {
-        if (!skipRawAbbr || _rawAbbrDepth == 0) {
+        if (rawSkipDelta == null || _rawSkipDepth == 0) {
           final List<MarkdownInlineNode>? replacement = fn(node);
           if (replacement != null) {
             _recordPostPassReplacement(node, replacement);
@@ -11930,7 +11964,7 @@ final class _InlineScanner {
         final List<MarkdownInlineNode> mapped = _mapTextNodes(
           ch,
           fn,
-          skipRawAbbr,
+          rawSkipDelta,
         );
         if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
@@ -11948,7 +11982,7 @@ final class _InlineScanner {
         final List<MarkdownInlineNode> mapped = _mapTextNodes(
           ch,
           fn,
-          skipRawAbbr,
+          rawSkipDelta,
         );
         if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
@@ -11966,7 +12000,7 @@ final class _InlineScanner {
         final List<MarkdownInlineNode> mapped = _mapTextNodes(
           ch,
           fn,
-          skipRawAbbr,
+          rawSkipDelta,
         );
         if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
@@ -11983,7 +12017,7 @@ final class _InlineScanner {
         final List<MarkdownInlineNode> mapped = _mapTextNodes(
           ch,
           fn,
-          skipRawAbbr,
+          rawSkipDelta,
         );
         if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
@@ -12000,7 +12034,7 @@ final class _InlineScanner {
         final List<MarkdownInlineNode> mapped = _mapTextNodes(
           ch,
           fn,
-          skipRawAbbr,
+          rawSkipDelta,
         );
         if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
@@ -12017,7 +12051,7 @@ final class _InlineScanner {
         final List<MarkdownInlineNode> mapped = _mapTextNodes(
           ch,
           fn,
-          skipRawAbbr,
+          rawSkipDelta,
         );
         if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
@@ -12034,7 +12068,7 @@ final class _InlineScanner {
         final List<MarkdownInlineNode> mapped = _mapTextNodes(
           ch,
           fn,
-          skipRawAbbr,
+          rawSkipDelta,
         );
         if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
@@ -12052,7 +12086,7 @@ final class _InlineScanner {
           final List<MarkdownInlineNode> mapped = _mapTextNodes(
             ch,
             fn,
-            skipRawAbbr,
+            rawSkipDelta,
           );
           if (!identical(mapped, ch)) {
             out ??= nodes.sublist(0, i);
@@ -12074,7 +12108,7 @@ final class _InlineScanner {
           final List<MarkdownInlineNode> mapped = _mapTextNodes(
             ch,
             fn,
-            skipRawAbbr,
+            rawSkipDelta,
           );
           if (!identical(mapped, ch)) {
             out ??= nodes.sublist(0, i);
