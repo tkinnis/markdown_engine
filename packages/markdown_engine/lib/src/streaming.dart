@@ -19,6 +19,7 @@ import 'resolution_log.dart';
 import 'security.dart' show foldsFigureContainers;
 import 'slugs.dart';
 import 'stream_definitions.dart';
+import 'stream_text_revisions.dart';
 import 'unicode.dart';
 
 /// A footnote citation the main body registered: its key, its position in
@@ -172,6 +173,13 @@ int debugStreamingFrozenListItems = 0;
 /// Package-internal.
 @visibleForTesting
 int debugStreamingStopRestUnits = 0;
+
+/// Which of the blocks [controller] publishes stand in for others that a
+/// reset or a replaced text took away. It is up to date whenever listeners
+/// are notified. Package-internal.
+StreamTextRevisions streamTextRevisionsOf(
+  StreamingMarkdownController controller,
+) => controller._textRevisions;
 
 /// Whether [controller] holds omitted-rest bookkeeping, which exists only
 /// while a block-budget stop is recorded. Package-internal.
@@ -874,6 +882,13 @@ final class StreamingMarkdownController {
   /// The lowest offset at which the text may differ from the text the last
   /// tail parse read, which the definition table judges footnote bodies by.
   int _textChangedFrom = 0;
+
+  StreamTextRevisions _textRevisions = StreamTextRevisions.initial;
+
+  /// How often appended text could give the blocks before it another reading:
+  /// by a changed definition, or by closing frontmatter above them. A snapshot
+  /// records it ([documentExtends]).
+  int _resolution = 0;
 
   /// [_textChangedFrom] while no text changed since the last tail parse.
   static const int _noTextChange = 0x7FFFFFFF;
@@ -2994,6 +3009,7 @@ final class StreamingMarkdownController {
         sourceChunks: _rawChunks,
         sourceChunkCount: _rawChunks.length,
         sourceLength: _rawLength,
+        resolution: _resolution,
         options: opts,
         blocks: _buildAllBlocks(),
         markdownLayer: _publishedMarkdownLayer,
@@ -3019,6 +3035,7 @@ final class StreamingMarkdownController {
       sourceChunks: _rawChunks,
       sourceChunkCount: _rawChunks.length,
       sourceLength: _rawLength,
+      resolution: _resolution,
       options: opts,
       blocks: _buildAllBlocks(),
       markdownLayer: _publishedMarkdownLayer,
@@ -3340,15 +3357,11 @@ final class StreamingMarkdownController {
         'Input exceeds maxInputLength (${opts.maxInputLength}).',
       );
     }
-    final String settledPrefix;
-    if (_settledBlocksOffset > 0) {
-      final String baseText = _sawNormalization
-          ? normalizeMarkdownSource(buffer)
-          : buffer;
-      settledPrefix = baseText.substring(0, _settledBlocksOffset);
-    } else {
-      settledPrefix = '';
-    }
+    final String raw = buffer;
+    final String baseText = _sawNormalization
+        ? normalizeMarkdownSource(raw)
+        : raw;
+    final String settledPrefix = baseText.substring(0, _settledBlocksOffset);
     _isFinished = false;
     final String newNorm = normalizeMarkdownSource(fullText);
     _rawChunks = fullText.isEmpty ? <String>[] : <String>[fullText];
@@ -3428,6 +3441,11 @@ final class StreamingMarkdownController {
         );
       }
     }
+    _textRevisions = _textRevisions.afterReplacing(
+      baseText,
+      newNorm,
+      _currentDocument.blocks,
+    );
     _notifyListeners();
     return _currentDocument;
   }
@@ -4854,6 +4872,9 @@ final class StreamingMarkdownController {
 
   /// Clears all buffered text and settled blocks back to an empty state.
   void reset() {
+    if (_rawLength > 0) {
+      _textRevisions = _textRevisions.replacedFrom(0);
+    }
     _rawChunks = <String>[];
     _rawLength = 0;
     _sawNormalization = false;
@@ -5331,6 +5352,7 @@ final class StreamingMarkdownController {
       return true;
     }());
     _clearParsingState();
+    _resolution++;
     _tail = normalized;
   }
 
@@ -5570,7 +5592,11 @@ final class StreamingMarkdownController {
       textChangedFrom: _textChangedFrom,
     );
     _textChangedFrom = _noTextChange;
-    return changes.changesAnswers && _resolveReadersAgain(changes);
+    if (!changes.changesAnswers) {
+      return false;
+    }
+    _resolution++;
+    return _resolveReadersAgain(changes);
   }
 
   bool _reparseTail(MarkdownOptions opts) {

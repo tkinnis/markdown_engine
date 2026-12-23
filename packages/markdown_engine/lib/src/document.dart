@@ -785,6 +785,7 @@ final class _DocumentLazyState {
     List<String>? sourceChunks,
     this.sourceChunkCount = 0,
     this.sourceLength = 0,
+    this.resolution = 0,
     required bool lazyOutline,
     required bool lazyRemoteImages,
     int headingCount = -1,
@@ -811,6 +812,14 @@ final class _DocumentLazyState {
   final List<String> sourceChunks;
   final int sourceChunkCount;
   final int sourceLength;
+
+  /// Which reading of the text before the last append the blocks follow
+  /// ([documentExtends]), or [_replacedBlocks].
+  final int resolution;
+
+  /// The [resolution] of a document whose blocks are not the ones its stream
+  /// published.
+  static const int _replacedBlocks = -1;
 
   /// The flags above, the clean line-feed scan's answer, and from
   /// [_headingCountShift] the document's heading count plus one (`0` when
@@ -941,6 +950,7 @@ MarkdownDocument createFrozenDocument({
   List<String>? sourceChunks,
   int sourceChunkCount = 0,
   int sourceLength = 0,
+  int resolution = 0,
   MarkdownOptions options = const MarkdownOptions(),
   List<MarkdownBlockNode>? blocks,
   MarkdownFrontmatter? frontmatter,
@@ -1009,6 +1019,7 @@ MarkdownDocument createFrozenDocument({
             sourceChunks: sourceChunks,
             sourceChunkCount: sourceChunkCount,
             sourceLength: sourceLength,
+            resolution: resolution,
             lazyOutline: lazyOutline,
             lazyRemoteImages: lazyRemoteImages,
             headingCount: headingCount,
@@ -1026,6 +1037,7 @@ MarkdownDocument createStreamingDocument({
   List<String>? sourceChunks,
   int sourceChunkCount = 0,
   int sourceLength = 0,
+  int resolution = 0,
   required MarkdownOptions options,
   required List<MarkdownBlockNode> blocks,
   required MarkdownFrontmatter? frontmatter,
@@ -1066,6 +1078,7 @@ MarkdownDocument createStreamingDocument({
       sourceChunks: sourceChunks,
       sourceChunkCount: sourceChunkCount,
       sourceLength: sourceLength,
+      resolution: resolution,
       lazyOutline: lazyMeta,
       lazyRemoteImages: lazyMeta,
     ),
@@ -1195,12 +1208,16 @@ int documentSourceLength(MarkdownDocument doc) =>
     doc._sourceDeferred ? doc._lazy!.sourceLength : doc._source.length;
 
 /// Package-internal check returning whether [doc] is a snapshot of the stream
-/// [earlier] is one of, taken when nothing but more text had been appended.
+/// [earlier] is one of, taken when nothing but more text had been appended
+/// and that text left the blocks before it as they were.
 ///
 /// A stream adds each piece of text to one list its snapshots share, and
-/// starts another list when it is reset or its text is replaced. The answer
-/// is `false` for a document that does not read that list, such as the one a
-/// finished stream publishes.
+/// starts another list when it is reset or its text is replaced. It counts
+/// the times appended text could give earlier blocks another reading, as a
+/// link, footnote or abbreviation definition does whether or not one of them
+/// reads it. The answer is `false` for a document that does not read that
+/// list, such as the one a finished stream publishes, and for one whose
+/// blocks were replaced ([replaceDocumentBlocks]).
 bool documentExtends(MarkdownDocument doc, MarkdownDocument earlier) {
   final _DocumentLazyState? lazy = doc._lazy;
   final _DocumentLazyState? earlierLazy = earlier._lazy;
@@ -1208,6 +1225,8 @@ bool documentExtends(MarkdownDocument doc, MarkdownDocument earlier) {
       earlierLazy != null &&
       earlierLazy.sourceChunkCount > 0 &&
       lazy.sourceChunkCount >= earlierLazy.sourceChunkCount &&
+      lazy.resolution == earlierLazy.resolution &&
+      lazy.resolution != _DocumentLazyState._replacedBlocks &&
       identical(lazy.sourceChunks, earlierLazy.sourceChunks);
 }
 
@@ -1400,6 +1419,7 @@ MarkdownDocument replaceDocumentBlocks(
     sourceChunks: sourceChunks,
     sourceChunkCount: sourceChunkCount,
     sourceLength: sourceLength,
+    resolution: _DocumentLazyState._replacedBlocks,
     options: doc.options,
     blocks: blocks,
     frontmatter: doc.frontmatter,
