@@ -17,6 +17,8 @@ import 'list_nesting.dart' show ListAncestry;
 import 'options.dart';
 import 'security.dart' show githubSurfaceFacts;
 
+export 'html_block_parser.dart' show recordFoldSplitGroup;
+
 /// One run of the document stream: a maximal stretch of blocks of the
 /// Markdown layer between the stream leaving base and returning to it, the
 /// child list it maps in (its home), and the fold-layer nodes its tree maps
@@ -693,84 +695,6 @@ final class HtmlRunIndex {
   }
 }
 
-/// The blocks one open block split into when the inline resolver paired
-/// its raw tags alone ([recordFoldSplitGroup]): how many, the block to feed
-/// for them, each fragment's start against the first's and the fragment,
-/// and where the first one started.
-typedef _SplitGroup = ({
-  int size,
-  MarkdownBlockNode feed,
-  List<(int, MarkdownBlockNode)> fragments,
-  int startOffset,
-  int startLine,
-});
-
-/// The split groups keyed on their first fragment, and on its content
-/// identity, which a copy of the fragment an edit moved keeps.
-final Expando<_SplitGroup> _foldSplitGroups = Expando<_SplitGroup>(
-  'fold split groups',
-);
-final Expando<_SplitGroup> _foldSplitGroupsByIdentity = Expando<_SplitGroup>(
-  'fold split groups by identity',
-);
-
-/// The split group whose first fragment is `siblings[index]`, with the
-/// block to feed moved where the fragments are, or `null`: moved copies of
-/// a group's fragments, or fragments rebuilt for their ids, are one when
-/// the blocks from [index] on start where the fragments did against the
-/// first and hold their content.
-({int size, MarkdownBlockNode feed})? _splitGroupAt(
-  List<MarkdownBlockNode> siblings,
-  int index,
-) {
-  final MarkdownBlockNode first = siblings[index];
-  final _SplitGroup? own = _foldSplitGroups[first];
-  if (own != null) {
-    return (size: own.size, feed: own.feed);
-  }
-  final _SplitGroup? group = _foldSplitGroupsByIdentity[first.contentIdentity];
-  if (group == null || index + group.size > siblings.length) {
-    return null;
-  }
-  for (int k = 0; k < group.size; k++) {
-    final MarkdownBlockNode fragment = siblings[index + k];
-    final (int at, MarkdownBlockNode recorded) = group.fragments[k];
-    if (fragment.span.startOffset - first.span.startOffset != at ||
-        !blockContentEqualsNoHash(fragment, recorded)) {
-      return null;
-    }
-  }
-  final int offsetDelta = first.span.startOffset - group.startOffset;
-  final int lineDelta = first.span.startLine - group.startLine;
-  return (size: group.size, feed: group.feed.shiftSpan(offsetDelta, lineDelta));
-}
-
-/// Package-internal: records that [blocks], consecutive in their child list,
-/// are the fragments one open block split into when its raw tags were
-/// paired with the block alone, and [feed], a node of the block's kind over
-/// its span whose inline content is the block's as the inline parser made
-/// it, raw tags as written. The fold feeds [feed] once for the fragments,
-/// and keeps the fragments when the stream is at base on both sides of
-/// them.
-void recordFoldSplitGroup(
-  List<MarkdownBlockNode> blocks,
-  MarkdownBlockNode feed,
-) {
-  final _SplitGroup group = (
-    size: blocks.length,
-    feed: feed,
-    fragments:
-        List<(int, MarkdownBlockNode)>.unmodifiable(<(int, MarkdownBlockNode)>[
-          for (final MarkdownBlockNode block in blocks)
-            (block.span.startOffset - blocks[0].span.startOffset, block),
-        ]),
-    startOffset: blocks[0].span.startOffset,
-    startLine: blocks[0].span.startLine,
-  );
-  _foldSplitGroups[blocks[0]] = group;
-  _foldSplitGroupsByIdentity[blocks[0].contentIdentity] = group;
-}
-
 /// Package-internal: records for the blocks of [after] each split group
 /// [before] records ([recordFoldSplitGroup]), at any depth: [after] is
 /// [before] with its blocks rebuilt for their ids (a reconcile's output,
@@ -795,7 +719,9 @@ void transferFoldSplitGroups(
       _splitGroupLookups.current?.count++;
       return true;
     }());
-    final _SplitGroup? group = _foldSplitGroups[from];
+    final ({int size, MarkdownBlockNode feed})? group = foldSplitGroupDirectOf(
+      from,
+    );
     if (group != null && i + group.size <= after.length) {
       recordFoldSplitGroup(after.sublist(i, i + group.size), group.feed);
     }
@@ -825,9 +751,7 @@ void transferFoldSplitGroups(
 bool blockHoldsRawHtml(MarkdownBlockNode block) => switch (block) {
   HtmlBlockNode() => true,
   ParagraphNode() || HeadingNode() || TableNode() =>
-    _foldSplitGroups[block] != null ||
-        _foldSplitGroupsByIdentity[block.contentIdentity] != null ||
-        _HtmlFoldWalk._isOpenBlock(block),
+    startsFoldSplitGroup(block) || _HtmlFoldWalk._isOpenBlock(block),
   ListNode() => block.items.any(
     (ListItemNode item) => item.children.any(blockHoldsRawHtml),
   ),
@@ -1885,7 +1809,7 @@ final class _HtmlFoldWalk {
       }
       // The fragments of an open block its raw tags split hold raw HTML
       // whatever bit their blocks carry.
-      final ({int size, MarkdownBlockNode feed})? group = _splitGroupAt(
+      final ({int size, MarkdownBlockNode feed})? group = foldSplitGroupAt(
         layer,
         i,
       );
@@ -2400,91 +2324,26 @@ final class _HtmlFoldWalk {
       block is FrontmatterNode ||
       (block is HtmlBlockNode && block.literal.isEmpty);
 
-  /// Walks [block] and what it holds, feeding it while a run is running.
+  /// Walks [block] and what it holds through [walkFoldBlock], feeding it
+  /// while a run is running.
   void _walk(
     MarkdownBlockNode block, {
     required bool trailingNewline,
     bool tightParagraph = false,
     ({int size, MarkdownBlockNode feed})? group,
   }) {
-    switch (block) {
-      case ListNode():
-        _enter(block);
-        final List<ListItemNode> items = block.items;
-        for (int k = 0; k < items.length; k++) {
-          _open.last.childIndex = k;
-          _walkItem(items[k], tight: block.isItemTight(k));
-        }
-        _exit(block, trailingNewline: trailingNewline);
-      case BlockQuoteNode() || AlertNode():
-        _enter(block);
-        final List<MarkdownBlockNode> children = block is AlertNode
-            ? block.children
-            : (block as BlockQuoteNode).children;
-        for (int k = 0; k < children.length; k = _open.last.childIndex + 1) {
-          _open.last.childIndex = k;
-          _walk(
-            children[k],
-            trailingNewline: true,
-            group: _splitGroupAt(children, k),
-          );
-        }
-        _exit(block, trailingNewline: trailingNewline);
-      case FootnoteSectionNode():
-        _enter(block);
-        final List<FootnoteDefinitionNode> definitions = block.definitions;
-        for (int k = 0; k < definitions.length; k++) {
-          _open.last.childIndex = k;
-          final FootnoteDefinitionNode definition = definitions[k];
-          _enter(definition);
-          final List<MarkdownBlockNode> children = definition.children;
-          for (int c = 0; c < children.length; c = _open.last.childIndex + 1) {
-            _open.last.childIndex = c;
-            _walk(
-              children[c],
-              trailingNewline: true,
-              group: _splitGroupAt(children, c),
-            );
-          }
-          _exit(definition, trailingNewline: true);
-        }
-        _exit(block, trailingNewline: trailingNewline);
-      default:
-        _leaf(
-          block,
-          trailingNewline: trailingNewline,
-          tightParagraph: tightParagraph,
-          group: group,
-        );
-    }
-  }
-
-  /// Walks [item], an item of a list whose items are [tight] or loose.
-  void _walkItem(ListItemNode item, {required bool tight}) {
-    final List<MarkdownBlockNode> children = item.children;
-    _enter(
-      item,
-      bareStart: children.isEmpty || (tight && children.first is ParagraphNode),
+    walkFoldBlock(
+      block,
+      trailingNewline: trailingNewline,
+      tightParagraph: tightParagraph,
+      group: group,
+      onEnter: _enter,
+      onExit: _exit,
+      onLeaf: _leaf,
+      onChildIndex: (int index) {
+        _open.last.childIndex = index;
+      },
     );
-    for (int c = 0; c < children.length; c = _open.last.childIndex + 1) {
-      _open.last.childIndex = c;
-      final MarkdownBlockNode child = children[c];
-      final bool tightParagraph = tight && child is ParagraphNode;
-      final ({int size, MarkdownBlockNode feed})? group = _splitGroupAt(
-        children,
-        c,
-      );
-      final int last = c + (group?.size ?? 1) - 1;
-      _walk(
-        child,
-        group: group,
-        tightParagraph: tightParagraph,
-        // A tight item writes its last paragraph's inline content up to its
-        // end tag.
-        trailingNewline: !tightParagraph || last < children.length - 1,
-      );
-    }
-    _exit(item, trailingNewline: true);
   }
 
   void _enter(MarkdownBlockNode container, {bool bareStart = false}) {
@@ -2560,7 +2419,7 @@ final class _HtmlFoldWalk {
   }
 
   /// Walks [first], a leaf block, or the first of the fragments one open
-  /// block split into ([group], [_splitGroupAt]), which the walk feeds as
+  /// block split into ([group], [foldSplitGroupAt]), which the walk feeds as
   /// that block and steps over.
   void _leaf(
     MarkdownBlockNode first, {

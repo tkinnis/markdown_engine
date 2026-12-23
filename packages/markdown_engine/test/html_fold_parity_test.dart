@@ -337,6 +337,102 @@ List<SourceSpan> _textSpansInBlocks(List<MarkdownBlockNode> blocks) {
   return out;
 }
 
+List<LinkNode> _collectLinkNodes(List<MarkdownBlockNode> blocks) {
+  final List<LinkNode> out = <LinkNode>[];
+  void visitInlines(List<MarkdownInlineNode> inlines) {
+    for (final MarkdownInlineNode node in inlines) {
+      if (node is LinkNode) {
+        out.add(node);
+      }
+      visitInlines(_inlinesOf(node));
+    }
+  }
+
+  void visitBlocks(List<MarkdownBlockNode> list) {
+    for (final MarkdownBlockNode block in list) {
+      switch (block) {
+        case ParagraphNode():
+          visitInlines(block.children);
+        case HeadingNode():
+          visitInlines(block.children);
+        case HtmlBlockNode():
+          visitBlocks(block.resolvedBlocks);
+        case BlockQuoteNode():
+          visitBlocks(block.children);
+        case AlertNode():
+          visitBlocks(block.children);
+        case ListNode():
+          visitBlocks(block.items);
+        case ListItemNode():
+          visitBlocks(block.children);
+        case DetailsBlockNode():
+          visitInlines(block.summaryInlines);
+          visitBlocks(block.children);
+        case FigureBlockNode():
+          visitInlines(block.captionInlines);
+          visitBlocks(block.children);
+        case AlignedBlockNode():
+          visitBlocks(block.children);
+        case DefinitionListNode():
+          for (final DefinitionGroup g in block.groups) {
+            visitInlines(g.term);
+            for (final List<MarkdownBlockNode> def in g.definitions) {
+              visitBlocks(def);
+            }
+          }
+        case TableNode():
+          for (final List<MarkdownBlockNode> cap in block.captions) {
+            visitBlocks(cap);
+          }
+          for (final TableCellNode cell in block.headers) {
+            visitInlines(cell.children);
+            visitBlocks(cell.blocks);
+          }
+          for (final List<TableCellNode> row in block.rows) {
+            for (final TableCellNode cell in row) {
+              visitInlines(cell.children);
+              visitBlocks(cell.blocks);
+            }
+          }
+        case FootnoteSectionNode():
+          visitBlocks(block.definitions);
+        case FootnoteDefinitionNode():
+          visitBlocks(block.children);
+        case FrontmatterNode() ||
+            CodeBlockNode() ||
+            ThematicBreakNode() ||
+            MathBlockNode():
+          break;
+      }
+    }
+  }
+
+  visitBlocks(blocks);
+  return out;
+}
+
+String _ddSlice(String html) {
+  final int start = html.indexOf('<dd>');
+  final int end = html.indexOf('</dd>', start < 0 ? 0 : start);
+  expect(start, greaterThanOrEqualTo(0), reason: html);
+  expect(end, greaterThan(start), reason: html);
+  return html.substring(start, end + '</dd>'.length);
+}
+
+MarkdownDocument _streamOneChar(
+  String source, {
+  required MarkdownOptions options,
+}) {
+  final StreamingMarkdownController controller = StreamingMarkdownController(
+    options: options,
+  );
+  for (int i = 0; i < source.length; i++) {
+    controller.append(source[i]);
+  }
+  controller.finish();
+  return controller.document;
+}
+
 void main() {
   group('bare anchors', () {
     for (final ({String name, MarkdownOptions options}) preset in _presets) {
@@ -1065,6 +1161,368 @@ void main() {
           '<div>\n<dl>\n<dt>t</dt>\n<dd>x</dd>\n</dl>\n</div>\n',
         );
       });
+
+      test(
+        '$name: definition list wrappers drop refused links under linkFilter and URL policy',
+        () {
+          final MarkdownOptions withDl = options.copyWith(
+            definitionLists: true,
+          );
+          final MarkdownHtmlRenderOptions render = MarkdownHtmlRenderOptions(
+            linkFilter: (String u) => !u.contains('blocked.example'),
+          );
+          const List<({String open, String close})> wrappers =
+              <({String open, String close})>[
+                (open: 'em', close: 'em'),
+                (open: 'strong', close: 'strong'),
+                (open: 'code', close: 'code'),
+                (open: 'table', close: 'table'),
+                (open: 'a href="https://ok.example/"', close: 'a'),
+                (open: 'div', close: 'div'),
+                (open: 'b', close: 'b'),
+              ];
+          for (final ({String open, String close}) w in wrappers) {
+            final String filterSource =
+                '<${w.open}>\n\nt\n: [x](https://blocked.example/a "tip")\n\n</${w.close}>';
+            final String filteredHtml = _html(
+              filterSource,
+              withDl,
+              render: render,
+            );
+            final String filteredDd = _ddSlice(filteredHtml);
+            expect(filteredDd, isNot(contains('<a')), reason: w.open);
+            expect(filteredDd, isNot(contains('title')), reason: w.open);
+            expect(filteredDd, contains('x'), reason: w.open);
+
+            final String policySource =
+                '<${w.open}>\n\nt\n: [x](javascript:f(1) "tip")\n\n</${w.close}>';
+            final String policyHtml = _html(policySource, withDl);
+            final String policyDd = _ddSlice(policyHtml);
+            expect(policyDd, isNot(contains('<a')), reason: w.open);
+            expect(policyDd, isNot(contains('title')), reason: w.open);
+            expect(policyDd, contains('x'), reason: w.open);
+
+            if (w.open == 'em') {
+              const String expectedEm =
+                  '<em>\n<dl>\n<dt>t</dt>\n<dd>x</dd>\n</dl>\n</em>\n';
+              expect(filteredHtml, expectedEm);
+              expect(policyHtml, expectedEm);
+            }
+          }
+
+          // Disturbed list (raw inline HTML inside <dd>) converts through
+          // _appendDefinitionList and still drops refused Markdown links.
+          const String disturbedFilter =
+              '<em>\n\nt\n: <b>[x](https://blocked.example/a "tip")</b>\n\n</em>';
+          final MarkdownDocument disturbedDoc = _engine.parse(
+            disturbedFilter,
+            options: withDl,
+          );
+          expect(
+            disturbedDoc.toHtml(render: render),
+            '<em>\n<dl>\n<dt>t</dt>\n<dd><b>x</b></dd>\n</dl>\n</em>\n',
+          );
+          expect(disturbedDoc.blocks.single, isA<DefinitionListNode>());
+          final List<LinkNode> disturbedLinks = _collectLinkNodes(
+            disturbedDoc.blocks,
+          );
+          expect(disturbedLinks, hasLength(1));
+          expect(
+            disturbedLinks.single.destination,
+            'https://blocked.example/a',
+          );
+        },
+      );
+
+      test(
+        '$name: definition list inside em keeps the LinkNode of a destination the policy refuses, as outside it',
+        () {
+          final MarkdownOptions withDl = options.copyWith(
+            definitionLists: true,
+          );
+          const String source = '<em>\n\nt\n: [x](javascript:f(1))\n\n</em>';
+          final MarkdownDocument doc = _engine.parse(source, options: withDl);
+          expect(
+            doc.toHtml(),
+            '<em>\n<dl>\n<dt>t</dt>\n<dd>x</dd>\n</dl>\n</em>\n',
+          );
+          final List<LinkNode> links = _collectLinkNodes(doc.blocks);
+          expect(links, hasLength(1));
+          expect(
+            links.single.destination,
+            _collectLinkNodes(
+              _engine
+                  .parse('t\n: [x](javascript:f(1))', options: withDl)
+                  .blocks,
+            ).single.destination,
+          );
+        },
+      );
+
+      test('$name: definition list inside em keeps allowed link', () {
+        final MarkdownOptions withDl = options.copyWith(definitionLists: true);
+        const String source = '<em>\n\nt\n: [x](https://ok.example/)\n\n</em>';
+        expect(
+          _html(source, withDl),
+          '<em>\n<dl>\n<dt>t</dt>\n<dd><a href="https://ok.example/">x</a></dd>\n</dl>\n</em>\n',
+        );
+      });
+
+      test(
+        '$name: the list, quote and paragraph of a definition body drop refused links',
+        () {
+          final MarkdownOptions withDl = options.copyWith(
+            definitionLists: true,
+          );
+          final MarkdownHtmlRenderOptions render = MarkdownHtmlRenderOptions(
+            linkFilter: (String u) => !u.contains('blocked.example'),
+          );
+          const String filterSource =
+              '<em>\n\nt\n:   - [a](https://blocked.example/1 "t1")\n\n'
+              '    > [b](https://blocked.example/2 "t2")\n\n'
+              '    t2\n    : [c](https://blocked.example/3 "t3")\n\n</em>';
+          const String policySource =
+              '<em>\n\nt\n:   - [a](javascript:f(1) "t1")\n\n'
+              '    > [b](javascript:f(2) "t2")\n\n'
+              '    t2\n    : [c](javascript:f(3) "t3")\n\n</em>';
+          final String lineBreak = options.softBreakAsHardBreak
+              ? '<br />\n'
+              : '\n';
+          final String expected =
+              '<em>\n<dl>\n<dt>t</dt>\n<dd>\n'
+              '<ul>\n<li>a</li>\n</ul>\n'
+              '<blockquote>\n<p>b</p>\n</blockquote>\n'
+              '<p>t2$lineBreak: c</p>\n'
+              '</dd>\n</dl>\n</em>\n';
+          final MarkdownDocument filterDoc = _engine.parse(
+            filterSource,
+            options: withDl,
+          );
+          final String filterHtml = filterDoc.toHtml(render: render);
+          expect(filterHtml, expected);
+          expect(filterHtml, isNot(contains('<a')));
+          expect(_collectLinkNodes(filterDoc.blocks), hasLength(3));
+
+          final MarkdownDocument policyDoc = _engine.parse(
+            policySource,
+            options: withDl,
+          );
+          final String policyHtml = policyDoc.toHtml();
+          expect(policyHtml, expected);
+          expect(policyHtml, isNot(contains('<a')));
+          expect(_collectLinkNodes(policyDoc.blocks), hasLength(3));
+        },
+      );
+
+      test('$name: definition list term drops refused link inside em', () {
+        final MarkdownOptions withDl = options.copyWith(definitionLists: true);
+        final MarkdownHtmlRenderOptions render = MarkdownHtmlRenderOptions(
+          linkFilter: (String u) => !u.contains('blocked.example'),
+        );
+        const String filterSource =
+            '<em>\n\n[t](https://blocked.example/t "tip")\n: d\n\n</em>';
+        const String policySource =
+            '<em>\n\n[t](javascript:f(1) "tip")\n: d\n\n</em>';
+        const String expected =
+            '<em>\n<dl>\n<dt>t</dt>\n<dd>d</dd>\n</dl>\n</em>\n';
+
+        final MarkdownDocument filterDoc = _engine.parse(
+          filterSource,
+          options: withDl,
+        );
+        expect(filterDoc.toHtml(render: render), expected);
+        expect(_collectLinkNodes(filterDoc.blocks), hasLength(1));
+
+        final MarkdownDocument policyDoc = _engine.parse(
+          policySource,
+          options: withDl,
+        );
+        expect(policyDoc.toHtml(), expected);
+        expect(_collectLinkNodes(policyDoc.blocks), hasLength(1));
+      });
+
+      test(
+        '$name: definition list inside em followed by paragraph keeps em and nested span',
+        () {
+          final MarkdownOptions withDl = options.copyWith(
+            definitionLists: true,
+          );
+          const String source = '<em>\n\nt\n:   p1\n\n    p2\n\nafter\n\n</em>';
+          final MarkdownDocument doc = _engine.parse(source, options: withDl);
+          expect(
+            doc.toHtml(),
+            '<em>\n<dl>\n<dt>t</dt>\n<dd>\n<p>p1</p>\n<p>p2</p>\n</dd>\n</dl>\n<p>after</p>\n</em>\n',
+          );
+          expect(doc.blocks, hasLength(2));
+          final DefinitionListNode dl = doc.blocks[0] as DefinitionListNode;
+          final ParagraphNode nestedPara =
+              dl.groups.single.definitions.single[1] as ParagraphNode;
+          expect(
+            source.substring(
+              nestedPara.span.startOffset,
+              nestedPara.span.endOffset,
+            ),
+            'p2',
+          );
+          expect(nestedPara.span.startLine, 6);
+          expect(nestedPara.span.endLine, 6);
+          final ParagraphNode afterPara = doc.blocks[1] as ParagraphNode;
+          expect(afterPara.children.single, isA<EmphasisNode>());
+          final EmphasisNode em = afterPara.children.single as EmphasisNode;
+          expect((em.children.single as TextNode).text, 'after');
+
+          const String disturbed =
+              '<em>\n\nt\n:   <b>p1</b>\n\n    <b>p2</b>\n\nafter\n\n</em>';
+          final MarkdownDocument disturbedDoc = _engine.parse(
+            disturbed,
+            options: withDl,
+          );
+          expect(
+            disturbedDoc.toHtml(),
+            '<em>\n<dl>\n<dt>t</dt>\n<dd>\n<p><b>p1</b></p>\n<p><b>p2</b></p>\n</dd>\n</dl>\n<p>after</p>\n</em>\n',
+          );
+          expect(disturbedDoc.blocks, hasLength(2));
+          final DefinitionListNode disturbedDl =
+              disturbedDoc.blocks[0] as DefinitionListNode;
+          final ParagraphNode disturbedNested =
+              disturbedDl.groups.single.definitions.single[1] as ParagraphNode;
+          expect(
+            disturbed.substring(
+              disturbedNested.span.startOffset,
+              disturbedNested.span.endOffset,
+            ),
+            '<b>p2</b>',
+          );
+          expect(disturbedNested.span.startLine, 6);
+          expect(disturbedNested.span.endLine, 6);
+          final ParagraphNode disturbedAfter =
+              disturbedDoc.blocks[1] as ParagraphNode;
+          expect(disturbedAfter.children.single, isA<EmphasisNode>());
+        },
+      );
+
+      test('$name: definition list in HTML preserves exact allowed-link export', () {
+        final MarkdownOptions withDl = options.copyWith(definitionLists: true);
+        final String lineBreak = options.softBreakAsHardBreak
+            ? '<br />\n'
+            : '\n';
+        final List<(String source, String expected)> cases = <(String, String)>[
+          (
+            '<em>\n\nt\n: [x](https://ok.example/a "tip")\n\n</em>',
+            '<em>\n<dl>\n<dt>t</dt>\n<dd><a href="https://ok.example/a" title="tip">x</a></dd>\n</dl>\n</em>\n',
+          ),
+          (
+            '<strong>\n\nt\n: [x](https://ok.example/a "tip")\n\n</strong>',
+            '<strong>\n<dl>\n<dt>t</dt>\n<dd><a href="https://ok.example/a" title="tip">x</a></dd>\n</dl>\n</strong>\n',
+          ),
+          (
+            '<code>\n\nt\n: [x](https://ok.example/a "tip")\n\n</code>',
+            '<code>\n<dl>\n<dt>t</dt>\n<dd><a href="https://ok.example/a" title="tip">x</a></dd>\n</dl>\n</code>\n',
+          ),
+          (
+            '<table>\n\nt\n: [x](https://ok.example/a "tip")\n\n</table>',
+            '<dl>\n<dt>t</dt>\n<dd><a href="https://ok.example/a" title="tip">x</a></dd>\n</dl><table>\n\n</table>\n',
+          ),
+          (
+            '<a href="https://ok.example/">\n\nt\n: [x](https://ok.example/a "tip")\n\n</a>',
+            '<a href="https://ok.example/">\n</a><dl>\n<dt>t</dt>\n<dd><a href="https://ok.example/a" title="tip">x</a></dd>\n</dl>\n',
+          ),
+          (
+            '<div>\n\nt\n: [x](https://ok.example/a "tip")\n\n</div>',
+            '<div>\n<dl>\n<dt>t</dt>\n<dd><a href="https://ok.example/a" title="tip">x</a></dd>\n</dl>\n</div>\n',
+          ),
+          (
+            '<b>\n\nt\n: [x](https://ok.example/a "tip")\n\n</b>',
+            '<b>\n<dl>\n<dt>t</dt>\n<dd><a href="https://ok.example/a" title="tip">x</a></dd>\n</dl>\n</b>\n',
+          ),
+          (
+            '<em>\n\nt\n: <b>[x](https://ok.example/a "tip")</b>\n\n</em>',
+            '<em>\n<dl>\n<dt>t</dt>\n<dd><b><a href="https://ok.example/a" title="tip">x</a></b></dd>\n</dl>\n</em>\n',
+          ),
+          (
+            '<em>\n\nt\n:   - [a](https://ok.example/1 "t1")\n\n'
+                '    > [b](https://ok.example/2 "t2")\n\n'
+                '    t2\n    : [c](https://ok.example/3 "t3")\n\n</em>',
+            '<em>\n<dl>\n<dt>t</dt>\n<dd>\n'
+                '<ul>\n<li><a href="https://ok.example/1" title="t1">a</a></li>\n</ul>\n'
+                '<blockquote>\n<p><a href="https://ok.example/2" title="t2">b</a></p>\n</blockquote>\n'
+                '<p>t2$lineBreak: <a href="https://ok.example/3" title="t3">c</a></p>\n'
+                '</dd>\n</dl>\n</em>\n',
+          ),
+          (
+            '<em>\n\n[t](https://ok.example/t "tip")\n: d\n\n</em>',
+            '<em>\n<dl>\n<dt><a href="https://ok.example/t" title="tip">t</a></dt>\n<dd>d</dd>\n</dl>\n</em>\n',
+          ),
+          (
+            '<em>\n\nt\n:   p1\n\n    [p2](https://ok.example/p2)\n\nafter\n\n</em>',
+            '<em>\n<dl>\n<dt>t</dt>\n<dd>\n<p>p1</p>\n<p><a href="https://ok.example/p2">p2</a></p>\n</dd>\n</dl>\n<p>after</p>\n</em>\n',
+          ),
+        ];
+        for (final (String source, String expected) in cases) {
+          expect(_html(source, withDl), expected, reason: source);
+        }
+      });
+
+      test(
+        '$name: definition list in HTML streams identically one character at a time',
+        () {
+          final MarkdownOptions withDl = options.copyWith(
+            definitionLists: true,
+          );
+          final MarkdownHtmlRenderOptions render = MarkdownHtmlRenderOptions(
+            linkFilter: (String u) => !u.contains('blocked.example'),
+          );
+          const List<String> sources = <String>[
+            '<em>\n\nt\n: [x](https://blocked.example/a "tip")\n\n</em>',
+            '<strong>\n\nt\n: [x](https://blocked.example/a "tip")\n\n</strong>',
+            '<code>\n\nt\n: [x](https://blocked.example/a "tip")\n\n</code>',
+            '<table>\n\nt\n: [x](https://blocked.example/a "tip")\n\n</table>',
+            '<a href="https://ok.example/">\n\nt\n: [x](https://blocked.example/a "tip")\n\n</a>',
+            '<div>\n\nt\n: [x](https://blocked.example/a "tip")\n\n</div>',
+            '<b>\n\nt\n: [x](https://blocked.example/a "tip")\n\n</b>',
+            '<em>\n\nt\n: [x](javascript:f(1) "tip")\n\n</em>',
+            '<strong>\n\nt\n: [x](javascript:f(1) "tip")\n\n</strong>',
+            '<code>\n\nt\n: [x](javascript:f(1) "tip")\n\n</code>',
+            '<table>\n\nt\n: [x](javascript:f(1) "tip")\n\n</table>',
+            '<a href="https://ok.example/">\n\nt\n: [x](javascript:f(1) "tip")\n\n</a>',
+            '<div>\n\nt\n: [x](javascript:f(1) "tip")\n\n</div>',
+            '<b>\n\nt\n: [x](javascript:f(1) "tip")\n\n</b>',
+            '<em>\n\nt\n: [x](javascript:f(1))\n\n</em>',
+            '<em>\n\nt\n: [x](https://ok.example/)\n\n</em>',
+            '<em>\n\nt\n: <b>[x](https://blocked.example/a "tip")</b>\n\n</em>',
+            '<em>\n\nt\n:   - [a](https://blocked.example/1 "t1")\n\n'
+                '    > [b](https://blocked.example/2 "t2")\n\n'
+                '    t2\n    : [c](https://blocked.example/3 "t3")\n\n</em>',
+            '<em>\n\nt\n:   - [a](javascript:f(1) "t1")\n\n'
+                '    > [b](javascript:f(2) "t2")\n\n'
+                '    t2\n    : [c](javascript:f(3) "t3")\n\n</em>',
+            '<em>\n\nt\n:   - [a](https://ok.example/1 "t1")\n\n'
+                '    > [b](https://ok.example/2 "t2")\n\n'
+                '    t2\n    : [c](https://ok.example/3 "t3")\n\n</em>',
+            '<em>\n\n[t](https://blocked.example/t "tip")\n: d\n\n</em>',
+            '<em>\n\n[t](javascript:f(1) "tip")\n: d\n\n</em>',
+            '<em>\n\n[t](https://ok.example/t "tip")\n: d\n\n</em>',
+            '<em>\n\nt\n:   p1\n\n    p2\n\nafter\n\n</em>',
+            '<em>\n\nt\n:   <b>p1</b>\n\n    <b>p2</b>\n\nafter\n\n</em>',
+          ];
+          for (final String source in sources) {
+            final MarkdownDocument full = _engine.parse(
+              source,
+              options: withDl,
+            );
+            final MarkdownDocument streamed = _streamOneChar(
+              source,
+              options: withDl,
+            );
+            expect(streamed.toHtml(), full.toHtml(), reason: source);
+            expect(
+              streamed.toHtml(render: render),
+              full.toHtml(render: render),
+              reason: '$source (linkFilter)',
+            );
+          }
+        },
+      );
     }
 
     test('resolveHtml: false keeps <a> on refused links', () {

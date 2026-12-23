@@ -6853,6 +6853,16 @@ final class _HtmlAstBuilder {
             _attachActiveContext(bound);
             parts.add(bound);
           }
+        case DefinitionListNode():
+          final int before = parts.length;
+          _appendDefinitionList(elem, out: parts, idPrefix: idPrefix);
+          for (int k = parts.length - 1; k >= before; k--) {
+            if (parts[k] is DefinitionListNode) {
+              parts[k] = _withBlockId(parts[k], block.blockId);
+              break;
+            }
+          }
+          _attachActiveContextRange(parts, before);
         default:
           // A leaf whose element holds its content under inline elements
           // tree construction reconstructed there (a fence under a `<b>`
@@ -24627,8 +24637,8 @@ final class HtmlTreeBuilder {
   }
 
   /// Feeds [html], a parse form written as text, through the tokenizer, each
-  /// token at [at]: the parse form of a block the tokenizer meets inside a
-  /// raw-text element, or of a block kind the feed writes no tags for.
+  /// token at [at]: the parse form of a block or tag the tokenizer meets
+  /// inside a raw-text element.
   void _feedParseFormText(String html, int at) {
     _feedRawChunk(html, TextSourceMap(at, null), collapseTo: at);
   }
@@ -24660,13 +24670,17 @@ final class HtmlTreeBuilder {
   ///
   /// [prefixCount] is, for a container the run is seeded with, how many of
   /// its children come before the run; the container's node keeps them as
-  /// they are. [seeded] says the run is seeded with [block].
+  /// they are. [seeded] says the run is seeded with [block]. Set
+  /// [trackRunContainer] to `false` when feeding a container nested inside a
+  /// leaf block (such as a [DefinitionListNode] body) so `_runContainers`
+  /// continues to hold only containers the fold driver holds open.
   void feedMarkdownContainerStart(
     MarkdownBlockNode block, {
     bool seeded = false,
     int prefixCount = 0,
     bool bareStart = false,
     AlertMarkerLine? alertMarker,
+    bool trackRunContainer = true,
   }) {
     final int at = block.span.startOffset;
     final bool section = block is FootnoteSectionNode;
@@ -24676,34 +24690,38 @@ final class HtmlTreeBuilder {
         section ? '<$tag>\n<ol>\n' : (bareStart ? '<$tag>' : '<$tag>\n'),
         at,
       );
-      _runContainers.add(null);
-      if (section) {
+      if (trackRunContainer) {
         _runContainers.add(null);
+        if (section) {
+          _runContainers.add(null);
+        }
       }
       return;
     }
-    _runContainers.add(
-      _feedMarkdownStartTag(
-        _markdownTagIdOf(block)!,
-        at,
-        mark: _MarkdownBlockMark(
-          block,
-          prefixCount: prefixCount,
-          seededIn: seeded ? _innermostContainerMark() : null,
-          leadsWithLineFeed: !bareStart,
-          alertMarker: alertMarker,
-        ),
+    final HtmlElement? outer = _feedMarkdownStartTag(
+      _markdownTagIdOf(block)!,
+      at,
+      mark: _MarkdownBlockMark(
+        block,
+        prefixCount: prefixCount,
+        seededIn: seeded ? _innermostContainerMark() : null,
+        leadsWithLineFeed: !bareStart,
+        alertMarker: alertMarker,
       ),
     );
+    if (trackRunContainer) {
+      _runContainers.add(outer);
+    }
     if (section) {
       _feedNewline(at);
-      _runContainers.add(
-        _feedMarkdownStartTag(
-          _HtmlTag.ol.index,
-          at,
-          mark: _MarkdownBlockMark(block, isSectionList: true),
-        ),
+      final HtmlElement? list = _feedMarkdownStartTag(
+        _HtmlTag.ol.index,
+        at,
+        mark: _MarkdownBlockMark(block, isSectionList: true),
       );
+      if (trackRunContainer) {
+        _runContainers.add(list);
+      }
     }
     if (!bareStart) {
       _feedNewline(at);
@@ -24730,17 +24748,21 @@ final class HtmlTreeBuilder {
   /// end tag closed it. A raw end tag that closed it early, an open element
   /// that keeps this end tag out of scope, and an earlier end tag of its
   /// name that closed it in another container's place each leave it not
-  /// intact.
+  /// intact. Pass `trackRunContainer: false` matching the paired
+  /// [feedMarkdownContainerStart] for a container nested inside a leaf block.
   bool feedMarkdownContainerEnd(
     MarkdownBlockNode block, {
     required bool trailingNewline,
+    bool trackRunContainer = true,
   }) {
     final int at = block.span.endOffset;
     final bool section = block is FootnoteSectionNode;
-    if (section) {
+    if (trackRunContainer && section) {
       _runContainers.removeLast();
     }
-    final HtmlElement? element = _runContainers.removeLast();
+    final HtmlElement? element = trackRunContainer
+        ? _runContainers.removeLast()
+        : null;
     final bool openBefore = element != null && element._open;
     _openBlockEnd = at;
     if (_readsRawText) {
@@ -24872,10 +24894,12 @@ final class HtmlTreeBuilder {
       element = _wrapTightParagraph(start, block);
     } else {
       final int? tagId = _markdownTagIdOf(block);
-      if (atomic && tagId != null && canFeedAtomically) {
-        element = _feedAtomicBlock(block, tagId);
-      } else {
-        element = _feedLeafTokens(block);
+      if (tagId != null) {
+        if (atomic && canFeedAtomically) {
+          element = _feedAtomicBlock(block, tagId);
+        } else {
+          element = _feedLeafTokens(block, tagId);
+        }
       }
     }
     final bool own =
@@ -24890,6 +24914,7 @@ final class HtmlTreeBuilder {
     if (trailingNewline) {
       _feedNewline(span.endOffset);
     }
+    _openBlockEnd = span.endOffset;
     return own;
   }
 
@@ -24957,28 +24982,10 @@ final class HtmlTreeBuilder {
     }
   }
 
-  /// Feeds [block], a leaf block, as its full parse form and answers the
-  /// element its outer tag opened, which records the block, or `null` for
-  /// a block kind fed as text.
-  HtmlElement? _feedLeafTokens(MarkdownBlockNode block) {
-    final int? tagId = switch (block) {
-      ParagraphNode() ||
-      HeadingNode() ||
-      CodeBlockNode() ||
-      MathBlockNode() ||
-      ThematicBreakNode() ||
-      TableNode() => _markdownTagIdOf(block),
-      _ => null,
-    };
-    if (tagId == null) {
-      _feedParseFormText(
-        HtmlParseFormEmitter(
-          options: _runOptions!,
-        ).emitBlock(block, includeTrailingNewline: false),
-        block.span.startOffset,
-      );
-      return null;
-    }
+  /// Feeds [block], a leaf block whose outer element is [tagId], as its full
+  /// parse form and answers the element its outer start tag opened, which
+  /// records the block, or `null` when that tag opened none.
+  HtmlElement? _feedLeafTokens(MarkdownBlockNode block, int tagId) {
     final _MarkdownBlockMark mark = _MarkdownBlockMark(block);
     final HtmlElement? element = _feedMarkdownStartTag(
       tagId,
@@ -24997,13 +25004,22 @@ final class HtmlTreeBuilder {
   /// element is void.
   void _feedLeafEnd(MarkdownBlockNode block, int tagId) {
     if (tagId != _HtmlTag.hr.index) {
-      _feedMarkdownEndTag(tagId, block.span.endOffset);
+      if (_readsRawText) {
+        _feedParseFormText(
+          '</${markdownBlockElementTagOf(block)!}>',
+          block.span.endOffset,
+        );
+      } else {
+        _feedMarkdownEndTag(tagId, block.span.endOffset);
+      }
     }
   }
 
   /// Feeds what cmark-gfm writes inside the outer element of [block], a
-  /// paragraph, heading, code block, math block or GFM table: inline nodes
-  /// as their parse-form tags around their text, text as character tokens.
+  /// paragraph, heading, code block, math block, GFM table or definition
+  /// list: inline nodes as their parse-form tags around their text, text as
+  /// character tokens, and nested blocks of a definition body through the
+  /// shared fold block walk.
   void _feedLeafContent(MarkdownBlockNode block) {
     final MarkdownOptions options = _runOptions!;
     final SourceSpan span = block.span;
@@ -25076,8 +25092,155 @@ final class HtmlTreeBuilder {
           _feedMarkdownEndTag(_HtmlTag.tbody.index, end);
           _feedNewline(end);
         }
+      case DefinitionListNode():
+        _feedNewline(start);
+        final List<DefinitionGroup> groups = block.groups;
+        for (int i = 0; i < groups.length; i++) {
+          final DefinitionGroup group = groups[i];
+          final SourceSpan groupSpan = group.span;
+          final List<MarkdownInlineNode> term = foldFeedInlinesOfHolder(group);
+          int dtStart = groupSpan.startOffset;
+          int dtEnd = dtStart;
+          if (term.isNotEmpty) {
+            final SourceSpan firstSpan = term.first.span;
+            if (firstSpan != SourceSpan.zero) {
+              dtStart = firstSpan.startOffset;
+            }
+            dtEnd = dtStart;
+            for (int t = 0; t < term.length; t++) {
+              final SourceSpan s = term[t].span;
+              if (s != SourceSpan.zero && s.endOffset > dtEnd) {
+                dtEnd = s.endOffset;
+              }
+            }
+          }
+          if (_readsRawText) {
+            _feedParseFormText(
+              '<dt>${HtmlParseFormEmitter(options: options).emitInlines(term)}</dt>\n',
+              dtStart,
+            );
+          } else {
+            _feedMarkdownStartTag(_HtmlTag.dt.index, dtStart);
+            _feedOpenBlockList(term, blockSpan: groupSpan, options: options);
+            if (_readsRawText) {
+              _feedParseFormText('</dt>\n', dtEnd);
+            } else {
+              _feedMarkdownEndTag(_HtmlTag.dt.index, dtEnd);
+              _feedNewline(dtEnd);
+            }
+          }
+          final List<List<MarkdownBlockNode>> defs = group.definitions;
+          for (int j = 0; j < defs.length; j++) {
+            final List<MarkdownBlockNode> def = defs[j];
+            if (def.length == 1 && def.first is ParagraphNode) {
+              final MarkdownBlockNode? splitFeed = foldSplitGroupAt(
+                def,
+                0,
+              )?.feed;
+              final ParagraphNode para = splitFeed is ParagraphNode
+                  ? splitFeed
+                  : def.first as ParagraphNode;
+              final SourceSpan paraSpan = para.span;
+              final List<MarkdownInlineNode> inlines = foldFeedInlinesOfHolder(
+                para,
+              );
+              if (_readsRawText) {
+                _feedParseFormText(
+                  '<dd>${HtmlParseFormEmitter(options: options).emitInlines(inlines)}</dd>\n',
+                  paraSpan.startOffset,
+                );
+              } else {
+                _feedMarkdownStartTag(_HtmlTag.dd.index, paraSpan.startOffset);
+                _feedOpenBlockList(
+                  inlines,
+                  blockSpan: paraSpan,
+                  options: options,
+                );
+                if (_readsRawText) {
+                  _feedParseFormText('</dd>\n', paraSpan.endOffset);
+                } else {
+                  _feedMarkdownEndTag(_HtmlTag.dd.index, paraSpan.endOffset);
+                  _feedNewline(paraSpan.endOffset);
+                }
+              }
+            } else {
+              final int ddStart = def.isEmpty
+                  ? dtEnd
+                  : def.first.span.startOffset;
+              final int ddEnd = def.isEmpty ? ddStart : def.last.span.endOffset;
+              if (_readsRawText) {
+                _feedParseFormText('<dd>\n', ddStart);
+              } else {
+                _feedMarkdownStartTag(_HtmlTag.dd.index, ddStart);
+                _feedNewline(ddStart);
+              }
+              _feedNestedBlockList(def);
+              if (_readsRawText) {
+                _feedParseFormText('</dd>\n', ddEnd);
+              } else {
+                _feedMarkdownEndTag(_HtmlTag.dd.index, ddEnd);
+                _feedNewline(ddEnd);
+              }
+            }
+          }
+        }
       default:
         break;
+    }
+  }
+
+  /// Feeds [blocks], a sequence of Markdown blocks nested inside a leaf
+  /// block's element (a [DefinitionListNode] definition body), through
+  /// [walkFoldBlock] without touching `_runContainers`.
+  void _feedNestedBlockList(List<MarkdownBlockNode> blocks) {
+    for (int k = 0; k < blocks.length;) {
+      final MarkdownBlockNode child = blocks[k];
+      final ({int size, MarkdownBlockNode feed})? group = foldSplitGroupAt(
+        blocks,
+        k,
+      );
+      walkFoldBlock(
+        child,
+        trailingNewline: true,
+        group: group,
+        onEnter: (MarkdownBlockNode container, {bool bareStart = false}) {
+          feedMarkdownContainerStart(
+            container,
+            bareStart: bareStart,
+            trackRunContainer: false,
+          );
+        },
+        onExit: (MarkdownBlockNode container, {required bool trailingNewline}) {
+          feedMarkdownContainerEnd(
+            container,
+            trailingNewline: trailingNewline,
+            trackRunContainer: false,
+          );
+        },
+        onLeaf:
+            (
+              MarkdownBlockNode leaf, {
+              required bool trailingNewline,
+              required bool tightParagraph,
+              required ({int size, MarkdownBlockNode feed})? group,
+            }) {
+              final MarkdownBlockNode block = group?.feed ?? leaf;
+              if (block is FrontmatterNode) {
+                return;
+              }
+              if (block is HtmlBlockNode) {
+                feedHtmlBlock(block, trailingNewline: trailingNewline);
+                return;
+              }
+              _feedLeafBlock(
+                block,
+                tightParagraph: tightParagraph,
+                trailingNewline: trailingNewline,
+                atomic: false,
+              );
+            },
+      );
+      k += group?.size ?? 1;
     }
   }
 
@@ -25884,15 +26047,16 @@ void recordFoldFeedInlines(
 }
 
 /// Package-internal: the inline nodes the document stream feeds for the
-/// inline content of [holder], a paragraph, heading or table cell: its
-/// nodes as the inline parser made them when [recordFoldFeedInlines]
-/// recorded them, moved with [holder] when a later parse shifted it, else
-/// its children.
+/// inline content of [holder], a paragraph, heading, table cell or
+/// definition group: its nodes as the inline parser made them when
+/// [recordFoldFeedInlines] recorded them, moved with [holder] when a later
+/// parse shifted it, else its children.
 List<MarkdownInlineNode> foldFeedInlinesOfHolder(Object holder) {
   final List<MarkdownInlineNode> own = switch (holder) {
     ParagraphNode() => rawParagraphInlines(holder),
     HeadingNode() => rawHeadingInlines(holder),
     TableCellNode() => rawTableCellInlines(holder),
+    DefinitionGroup() => rawDefinitionTerm(holder),
     _ => const <MarkdownInlineNode>[],
   };
   final List<MarkdownInlineNode>? original = own.isEmpty
@@ -25907,6 +26071,223 @@ List<MarkdownInlineNode> foldFeedInlinesOfHolder(Object holder) {
     for (final MarkdownInlineNode node in written)
       node.shiftSpan(offsetDelta, lineDelta),
   ];
+}
+
+/// The blocks one open block split into when the inline resolver paired
+/// its raw tags alone ([recordFoldSplitGroup]): how many, the block to feed
+/// for them, each fragment's start against the first's and the fragment,
+/// and where the first one started.
+typedef _FoldSplitGroup = ({
+  int size,
+  MarkdownBlockNode feed,
+  List<(int, MarkdownBlockNode)> fragments,
+  int startOffset,
+  int startLine,
+});
+
+/// The split groups keyed on their first fragment, and on its content
+/// identity, which a copy of the fragment an edit moved keeps.
+final Expando<_FoldSplitGroup> _foldSplitGroups = Expando<_FoldSplitGroup>(
+  'fold split groups',
+);
+final Expando<_FoldSplitGroup> _foldSplitGroupsByIdentity =
+    Expando<_FoldSplitGroup>('fold split groups by identity');
+
+/// Package-internal: the split group recorded directly on [first], or `null`.
+({int size, MarkdownBlockNode feed})? foldSplitGroupDirectOf(
+  MarkdownBlockNode first,
+) {
+  final _FoldSplitGroup? own = _foldSplitGroups[first];
+  return own == null ? null : (size: own.size, feed: own.feed);
+}
+
+/// Package-internal: whether [block], or the fragment it is a moved copy of,
+/// starts a recorded split group.
+bool startsFoldSplitGroup(MarkdownBlockNode block) =>
+    _foldSplitGroups[block] != null ||
+    _foldSplitGroupsByIdentity[block.contentIdentity] != null;
+
+/// Package-internal: the split group whose first fragment is
+/// `siblings[index]`, with the block to feed moved where the fragments are,
+/// or `null`: moved copies of a group's fragments, or fragments rebuilt for
+/// their ids, are one when the blocks from [index] on start where the
+/// fragments did against the first and hold their content.
+({int size, MarkdownBlockNode feed})? foldSplitGroupAt(
+  List<MarkdownBlockNode> siblings,
+  int index,
+) {
+  final MarkdownBlockNode first = siblings[index];
+  final _FoldSplitGroup? own = _foldSplitGroups[first];
+  if (own != null) {
+    return (size: own.size, feed: own.feed);
+  }
+  final _FoldSplitGroup? group =
+      _foldSplitGroupsByIdentity[first.contentIdentity];
+  if (group == null || index + group.size > siblings.length) {
+    return null;
+  }
+  for (int k = 0; k < group.size; k++) {
+    final MarkdownBlockNode fragment = siblings[index + k];
+    final (int at, MarkdownBlockNode recorded) = group.fragments[k];
+    if (fragment.span.startOffset - first.span.startOffset != at ||
+        !blockContentEqualsNoHash(fragment, recorded)) {
+      return null;
+    }
+  }
+  final int offsetDelta = first.span.startOffset - group.startOffset;
+  final int lineDelta = first.span.startLine - group.startLine;
+  return (size: group.size, feed: group.feed.shiftSpan(offsetDelta, lineDelta));
+}
+
+/// Package-internal: records that [blocks], consecutive in their child list,
+/// are the fragments one open block split into when its raw tags were
+/// paired with the block alone, and [feed], a node of the block's kind over
+/// its span whose inline content is the block's as the inline parser made
+/// it, raw tags as written. The fold feeds [feed] once for the fragments,
+/// and keeps the fragments when the stream is at base on both sides of
+/// them.
+void recordFoldSplitGroup(
+  List<MarkdownBlockNode> blocks,
+  MarkdownBlockNode feed,
+) {
+  final _FoldSplitGroup group = (
+    size: blocks.length,
+    feed: feed,
+    fragments:
+        List<(int, MarkdownBlockNode)>.unmodifiable(<(int, MarkdownBlockNode)>[
+          for (final MarkdownBlockNode block in blocks)
+            (block.span.startOffset - blocks[0].span.startOffset, block),
+        ]),
+    startOffset: blocks[0].span.startOffset,
+    startLine: blocks[0].span.startLine,
+  );
+  _foldSplitGroups[blocks[0]] = group;
+  _foldSplitGroupsByIdentity[blocks[0].contentIdentity] = group;
+}
+
+/// Package-internal: walks [block] in the container-and-leaf order cmark-gfm
+/// writes its parse form — entering and exiting each Markdown container
+/// (`ListNode`, `ListItemNode`, `BlockQuoteNode`, `AlertNode`,
+/// `FootnoteSectionNode`, `FootnoteDefinitionNode`) through [onEnter] and
+/// [onExit], and visiting every other block through [onLeaf].
+///
+/// Both the fold driver (`_HtmlFoldWalk` in `html_fold.dart`) and
+/// [HtmlTreeBuilder] (when feeding the blocks of a [DefinitionListNode]
+/// body) walk blocks through this single owner, so list, item, quote, alert
+/// and footnote feeding live in one place.
+void walkFoldBlock(
+  MarkdownBlockNode block, {
+  required bool trailingNewline,
+  required void Function(MarkdownBlockNode container, {bool bareStart}) onEnter,
+  required void Function(
+    MarkdownBlockNode container, {
+    required bool trailingNewline,
+  })
+  onExit,
+  required void Function(
+    MarkdownBlockNode block, {
+    required bool trailingNewline,
+    required bool tightParagraph,
+    required ({int size, MarkdownBlockNode feed})? group,
+  })
+  onLeaf,
+  void Function(int index)? onChildIndex,
+  bool tightParagraph = false,
+  ({int size, MarkdownBlockNode feed})? group,
+}) {
+  if (group != null) {
+    onLeaf(
+      block,
+      trailingNewline: trailingNewline,
+      tightParagraph: tightParagraph,
+      group: group,
+    );
+    return;
+  }
+
+  void walkChildren(List<MarkdownBlockNode> children, {bool tight = false}) {
+    for (int k = 0; k < children.length;) {
+      onChildIndex?.call(k);
+      final MarkdownBlockNode child = children[k];
+      final ({int size, MarkdownBlockNode feed})? childGroup = foldSplitGroupAt(
+        children,
+        k,
+      );
+      final int last = k + (childGroup?.size ?? 1) - 1;
+      final bool isTightPara = tight && child is ParagraphNode;
+      walkFoldBlock(
+        child,
+        trailingNewline: !isTightPara || last < children.length - 1,
+        tightParagraph: isTightPara,
+        group: childGroup,
+        onEnter: onEnter,
+        onExit: onExit,
+        onLeaf: onLeaf,
+        onChildIndex: onChildIndex,
+      );
+      k = last + 1;
+    }
+  }
+
+  switch (block) {
+    case ListNode():
+      onEnter(block);
+      final List<ListItemNode> items = block.items;
+      for (int k = 0; k < items.length; k++) {
+        onChildIndex?.call(k);
+        final ListItemNode item = items[k];
+        final bool tight = block.isItemTight(k);
+        final List<MarkdownBlockNode> children = item.children;
+        onEnter(
+          item,
+          bareStart:
+              children.isEmpty || (tight && children.first is ParagraphNode),
+        );
+        walkChildren(children, tight: tight);
+        onExit(item, trailingNewline: true);
+      }
+      onExit(block, trailingNewline: trailingNewline);
+    case ListItemNode():
+      final bool tight = block.tight ?? false;
+      final List<MarkdownBlockNode> children = block.children;
+      onEnter(
+        block,
+        bareStart:
+            children.isEmpty || (tight && children.first is ParagraphNode),
+      );
+      walkChildren(children, tight: tight);
+      onExit(block, trailingNewline: trailingNewline);
+    case BlockQuoteNode() || AlertNode():
+      onEnter(block);
+      walkChildren(
+        block is AlertNode
+            ? block.children
+            : (block as BlockQuoteNode).children,
+      );
+      onExit(block, trailingNewline: trailingNewline);
+    case FootnoteSectionNode():
+      onEnter(block);
+      final List<FootnoteDefinitionNode> definitions = block.definitions;
+      for (int k = 0; k < definitions.length; k++) {
+        onChildIndex?.call(k);
+        final FootnoteDefinitionNode definition = definitions[k];
+        onEnter(definition);
+        walkChildren(definition.children);
+        onExit(definition, trailingNewline: true);
+      }
+      onExit(block, trailingNewline: trailingNewline);
+    case FootnoteDefinitionNode():
+      onEnter(block);
+      walkChildren(block.children);
+      onExit(block, trailingNewline: trailingNewline);
+    default:
+      onLeaf(
+        block,
+        trailingNewline: trailingNewline,
+        tightParagraph: tightParagraph,
+        group: null,
+      );
+  }
 }
 
 /// Package-internal: the inline nodes the document stream feeds for

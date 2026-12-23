@@ -9563,13 +9563,14 @@ List<List<TableCellNode>> rawTableRows(TableNode n) => n._rows;
 List<MarkdownInlineNode> rawTableCellInlines(TableCellNode n) => n._children;
 
 /// Package-internal: the offset and line the inline children of [n], a
-/// paragraph, heading or table cell, are moved by from the list its raw
-/// accessor answers ([rawParagraphInlines], [rawHeadingInlines],
-/// [rawTableCellInlines]); `(0, 0)` for any other node.
+/// paragraph, heading, table cell or definition group, are moved by from the
+/// list its raw accessor answers ([rawParagraphInlines], [rawHeadingInlines],
+/// [rawTableCellInlines], [rawDefinitionTerm]); `(0, 0)` for any other node.
 (int, int) rawInlineChildShift(Object n) => switch (n) {
   ParagraphNode() => (n._childOffsetDelta, n._childLineDelta),
   HeadingNode() => (n._childOffsetDelta, n._childLineDelta),
   TableCellNode() => (n._childOffsetDelta, n._childLineDelta),
+  DefinitionGroup() => (n._childOffsetDelta, n._childLineDelta),
   _ => (0, 0),
 };
 List<MarkdownBlockNode> rawTableCellBlocks(TableCellNode n) =>
