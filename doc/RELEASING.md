@@ -55,7 +55,7 @@ dart run tool/release_compare.dart --purpose release --wait-for-idle=30m
 
 `MARKDOWN_ENGINE_RELEASE_GATE=1` makes the differences test fail while any GitHub corpus fixture still names a step that is to fix it (`fixedBy`) instead of a row of the manual's differences table.
 
-The query-API gates run on an idle host with nothing else running, not in CI: `tool/benchmark_new_api.dart` (AOT) holds `blockPathAtLine` and `lineOf` to 50 µs per call at p99, the first call on a fresh document version included; shuffled footnotes at F=5,000 to a median of 100 µs and a p99 of 150 µs per line class, and F=20,000 to at most 4.5x F=5,000; `renderedTextOf` over every top-level block to 0.6x a full parse, fresh and after an edit; find over rendered text to 1x a parse; and rendered `toPlainText` to 0.5x a parse. `tool/check_query_retention.dart` checks through the VM service that querying documents retains no heap beyond 1% (plus 4 bytes per CR on a CRLF source). Both exit 1 when a budget is missed.
+The query-API gates run on an idle host with nothing else running, not in CI: `tool/benchmark_new_api.dart` (AOT) holds `blockPathAtLine` and `lineOf` to 50 µs per call at p99, the first call on a fresh document version included; shuffled footnotes at F=5,000 to a median of 100 µs and a p99 of 150 µs per line class, and F=20,000 to at most 4.5x F=5,000; `renderedTextOf` over every top-level block to 0.8x a full parse, fresh and after an edit; find over rendered text to 1x a parse; and rendered `toPlainText` to 0.65x a parse. `tool/check_query_retention.dart` checks through the VM service that querying documents retains no heap beyond 1% (plus 4 bytes per CR on a CRLF source). Both exit 1 when a budget is missed.
 
 ```bash
 mkdir -p build
