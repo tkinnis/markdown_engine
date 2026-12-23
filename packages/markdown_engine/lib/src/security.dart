@@ -1507,8 +1507,8 @@ bool htmlRemovesWithContent(int tagId, MarkdownGithubSurface? surface) =>
 /// - An element outside [resolvedHtmlAllowedTags] of [tagSet] is unwrapped:
 ///   its children take its place. A `template`'s children are its contents,
 ///   so they stay in its place too. Under [MarkdownGithubSurface.comment] a
-///   `video` is kept (the file view removes it), with its `src` and
-///   `controls` attributes alone.
+///   `video` is kept (the file view removes it), with its `src`,
+///   `controls` and `muted` and the attributes every element keeps.
 /// - Under [joinTexts], two texts a removal or an unwrap brings together
 ///   are joined into the first ([joinHtmlTexts]), as the builder joins a
 ///   run to the text before it when it reads the tree again. Without it
@@ -2348,10 +2348,7 @@ final class _HtmlTreeSanitizer {
   /// is dropped.
   HtmlAttribute? _attribute(String tag, HtmlAttribute attribute) {
     final String name = _lowercased(attribute.name);
-    final bool allowed = tag == 'video'
-        ? name == 'src' || name == 'controls'
-        : isGithubAllowedHtmlAttr(tag, name);
-    if (!allowed) {
+    if (!isGithubAllowedHtmlAttr(tag, name)) {
       return null;
     }
     if (!attribute.hasValue || !isGithubHtmlUrlAttribute(name)) {
@@ -2580,6 +2577,10 @@ bool isGithubAllowedHtmlAttr(String lowerTag, String lowerAttr) {
           lowerAttr == 'srcset';
     case 'source':
       return lowerAttr == 'srcset';
+    case 'video':
+      return lowerAttr == 'src' ||
+          lowerAttr == 'controls' ||
+          lowerAttr == 'muted';
     case 'blockquote':
     case 'q':
     case 'del':

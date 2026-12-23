@@ -847,6 +847,20 @@ void main() {
       );
     });
 
+    // Mutations: keep `src` and `controls` alone (`width`, `height`, `title`
+    // and `muted` go); drop `muted` from the video's own names; keep `loop`.
+    test('githubComment: a video keeps its size, title and muted', () {
+      _expectRendering(
+        '<div><video src="https://example.com/a.mp4" width="320" '
+            'height="180" title="t" controls muted loop autoplay '
+            'preload="none" poster="https://example.com/p.png" class="c">'
+            'v</video></div>\n',
+        _comment,
+        '<div><video src="https://example.com/a.mp4" width="320" '
+            'height="180" title="t" controls="" muted="">v</video></div>',
+      );
+    });
+
     test('githubComment: a javascript: source is dropped', () {
       expect(
         edgeTrimmedDump(

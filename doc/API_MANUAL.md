@@ -201,7 +201,7 @@ Which HTML traits each `MarkdownGithubSurface` selects when `resolveHtml` is `tr
 | :--- | :--- | :--- |
 | Autolinks in raw-HTML text (with `gfmAutolinks`) | Linked, matched in escaped form | Not linked |
 | Final newline of rendered Markdown fed to the HTML stage | Fed | Not fed |
-| `<video>` | Removed from the view with its content | Kept in the view with `src` and `controls` (`src` validated against the URL policy); its fallback content drawn as ordinary content |
+| `<video>` | Removed from the view with its content | Kept in the view with `src`, `controls`, `muted` and the attributes every element keeps, such as `width` and `height` (`src` validated against the URL policy); its fallback content drawn as ordinary content |
 
 The HTML export follows the `<video>` row: under `fileView` it writes no `<video>` and none of its content, and under `comment` it writes the element, `src` through the URL policy, with its fallback content inside it.
 
