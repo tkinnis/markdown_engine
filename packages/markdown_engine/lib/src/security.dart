@@ -12,14 +12,15 @@ import 'html_block_parser.dart'
         HtmlText,
         HtmlTokenProfile,
         HtmlTree,
+        copyHtmlElementWith,
         copyHtmlFlowFacts,
+        copyHtmlFootnoteFlags,
         copyHtmlSkippedTag,
         htmlFilterRecordOf,
         htmlModelTagIdOf,
         htmlPendingTailOf,
         htmlSharedPrefixOf,
         htmlSkippedTagOf,
-        copyHtmlElementWith,
         htmlUnwrapCanMoveNodes,
         isHtmlModelPhrasingTag,
         isMarkdownOriginHtmlElement,
@@ -2423,6 +2424,7 @@ HtmlTree wrapRootImagesInParagraphs(HtmlTree tree) {
   }
   final HtmlElement root = _copyOfElement(tree.root, tree.root.attrs);
   copyHtmlFlowFacts(tree.root, root);
+  copyHtmlFootnoteFlags(tree.root, root);
   for (final HtmlNode node in children) {
     if (_isHtmlImage(node)) {
       final HtmlElement paragraph = HtmlElement(
@@ -2433,6 +2435,7 @@ HtmlTree wrapRootImagesInParagraphs(HtmlTree tree) {
         startLineDelta: node.startLineDelta,
         endLineDelta: node.endLineDelta,
       );
+      copyHtmlFootnoteFlags(node, paragraph);
       paragraph.children.add(node);
       root.children.add(paragraph);
     } else {

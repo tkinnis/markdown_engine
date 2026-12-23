@@ -499,6 +499,12 @@ final class StreamingMarkdownController {
   List<MarkdownBlockNode> _foldSettledSnapshot = emptyFrozenBlockList;
   bool _foldSettledDirty = false;
 
+  /// Incremental slug state for headings in [_foldSettled], collecting each
+  /// settled fold block's heading texts at most once up to
+  /// [_foldSettledSlugsUpTo].
+  HeadingSlugGenerator? _foldSettledSlugs;
+  int _foldSettledSlugsUpTo = 0;
+
   /// The fold-layer nodes after the settled prefix in the document the
   /// controller last published from a fold, or `null` when they are
   /// [_publishedActive].
@@ -1301,9 +1307,10 @@ final class StreamingMarkdownController {
   ///
   /// Under `MarkdownOptions.resolveHtml` the prefix counts the blocks of
   /// `currentDocument`, the fold layer, where one block can stand for many
-  /// Markdown blocks: a block that an HTML element left open holds, or
-  /// that inline content left pending can still join, settles once the
-  /// input that closes it has settled.
+  /// Markdown blocks: a block that an open container, heading, list, removed
+  /// element or anchored inline element can still change, that the unsettled
+  /// footnote section touches, or that inline content left pending can still
+  /// join, settles once the input that finalizes it has settled.
   ///
   /// The controller discards settled blocks only on [reset], on
   /// [replaceText] (with or without a retained prefix, including a trailing
@@ -1454,6 +1461,8 @@ final class StreamingMarkdownController {
     _foldSettledShared = false;
     _foldSettledSnapshot = emptyFrozenBlockList;
     _foldSettledDirty = false;
+    _foldSettledSlugs = null;
+    _foldSettledSlugsUpTo = 0;
     _publishedFoldActive = null;
   }
 
@@ -1527,6 +1536,10 @@ final class StreamingMarkdownController {
     final List<MarkdownBlockNode>? settled = _foldSettled;
     if (settled == null || foldTarget >= settled.length) {
       return;
+    }
+    if (foldTarget < _foldSettledSlugsUpTo) {
+      _foldSettledSlugs = null;
+      _foldSettledSlugsUpTo = 0;
     }
     if (_foldSettledShared) {
       _foldSettled = settled.sublist(0, foldTarget);
@@ -1802,10 +1815,17 @@ final class StreamingMarkdownController {
     final List<MarkdownBlockNode> settled = _foldSettled ??=
         <MarkdownBlockNode>[];
     final int had = settled.length;
-    // A node settled once stays settled: an open node a later block
-    // extends does not count as built from settled input alone, so the
-    // node before it can be the one held back after it settled.
-    int count = settledFoldCount(fold, settledLen, finished: finished);
+    final MarkdownOptions opts = effectiveOptions;
+    // A node settled once stays settled: if a later active-tail repair or
+    // budget stop drops the run's snapshots, settledFoldCount returns
+    // run.foldStart and the prefix retains [had].
+    int count = settledFoldCount(
+      fold,
+      settledLen,
+      options: opts,
+      finished: finished,
+      alreadySettled: had,
+    );
     if (count < had) {
       count = had;
     }
@@ -1813,12 +1833,7 @@ final class StreamingMarkdownController {
         ? emptyFrozenBlockList
         : (had == 0 ? blocks : freezeFreshList(copyListRange(blocks, had)));
     if (fold.runIndex.convertsHeadings) {
-      final MarkdownOptions opts = effectiveOptions;
-      final List<String> before = <String>[];
-      for (final MarkdownBlockNode node in settled) {
-        collectSettledHeadingTexts(node, opts, before);
-      }
-      after = _withFoldSlugs(after, before);
+      after = _withFoldSlugs(after, settled);
     }
     if (count > had) {
       if (_foldSettledShared) {
@@ -1847,25 +1862,39 @@ final class StreamingMarkdownController {
   }
 
   /// [blocks], folded blocks of the stream whose runs converted a heading,
-  /// with every heading slug recomputed in their order after [before], the
-  /// texts of the headings before them, as a full parse recomputes the
-  /// slugs of its fold layer.
+  /// with every heading slug recomputed in their order after the headings in
+  /// [settled], collecting each settled block's heading texts at most once.
   List<MarkdownBlockNode> _withFoldSlugs(
     List<MarkdownBlockNode> blocks,
-    List<String> before,
+    List<MarkdownBlockNode> settled,
   ) {
     final MarkdownOptions opts = effectiveOptions;
     if (!opts.headingSlugs) {
       return blocks;
     }
-    final HeadingSlugGenerator gen = HeadingSlugGenerator(
-      style: opts.headingSlugStyle,
-    );
-    for (final String text in before) {
-      gen.generate(text);
+    HeadingSlugGenerator? cached = _foldSettledSlugs;
+    if (cached == null || cached.style != opts.headingSlugStyle) {
+      cached = _foldSettledSlugs = HeadingSlugGenerator(
+        style: opts.headingSlugStyle,
+      );
+      _foldSettledSlugsUpTo = 0;
+    }
+    if (_foldSettledSlugsUpTo < settled.length) {
+      final List<String> added = <String>[];
+      for (int i = _foldSettledSlugsUpTo; i < settled.length; i++) {
+        collectSettledHeadingTexts(settled[i], opts, added);
+      }
+      for (int i = 0; i < added.length; i++) {
+        cached.generate(added[i]);
+      }
+      _foldSettledSlugsUpTo = settled.length;
     }
     return freezeFreshList(
-      recomputeSlugsAndOutline(blocks, opts, slugGenerator: gen).blocks,
+      recomputeSlugsAndOutline(
+        blocks,
+        opts,
+        slugGenerator: cached.clone(),
+      ).blocks,
     );
   }
 
@@ -4436,6 +4465,10 @@ final class StreamingMarkdownController {
       _discardPending = true;
     }
     if (foldSettled != null && foldAt < foldSettled.length) {
+      if (foldAt < _foldSettledSlugsUpTo) {
+        _foldSettledSlugs = null;
+        _foldSettledSlugsUpTo = 0;
+      }
       final List<MarkdownBlockNode> nodes = _foldSettledShared
           ? List<MarkdownBlockNode>.of(foldSettled)
           : foldSettled;

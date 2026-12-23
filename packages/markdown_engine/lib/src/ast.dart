@@ -1504,6 +1504,9 @@ final class HtmlRunAttachment {
   bool get partsMayHoldHeadings =>
       _partToPath != null || (_partPaths?.mayHoldHeadings ?? false);
 
+  /// Heading element-to-path bindings for a single open Markdown block split
+  /// by its own raw HTML (`convertSplitOpenBlockTree`); `null` on fold-run
+  /// nodes, whose bindings live on their `HtmlFoldRunTree`.
   final List<({Object element, List<int> path})>? headingBindings;
   final int offsetDelta;
   final int lineDelta;

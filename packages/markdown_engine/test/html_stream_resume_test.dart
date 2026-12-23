@@ -627,6 +627,7 @@ void main() {
         Map<List<MarkdownBlockNode>, KnownChildEnds>? childEnds,
         int inlines,
         bool holdsIds,
+        int? sectionFoldStart,
       })
       again = convertFoldRunTree(
         run.tree,

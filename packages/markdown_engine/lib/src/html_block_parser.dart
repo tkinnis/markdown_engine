@@ -3706,6 +3706,59 @@ final class _HtmlAstBuilder {
   /// those children as the fold layer holds them.
   Map<MarkdownBlockNode, List<MarkdownBlockNode>>? _foldKeptChildren;
 
+  /// Whether this fold conversion tracks the earliest root block touched by
+  /// nodes built or closed while feeding the footnote section.
+  bool _tracksFootnoteStart = false;
+
+  /// In a fold conversion tracking [_tracksFootnoteStart], the root
+  /// pre-grouping block list of [_convertFoldChildList], the earliest index
+  /// in it touched by a footnote-section node, and the corresponding 0-based
+  /// fold-layer index in the grouped output.
+  List<MarkdownBlockNode>? _rootConverted;
+  int? _sectionConvertedStart;
+  int? _sectionFoldStart;
+  int _footnoteTouches = 0;
+  bool _firstFragmentFootnote = false;
+  Map<HtmlElement, bool>? _footnoteSubtreeCache;
+
+  bool _subtreeTouchedByFootnote(HtmlNode node) {
+    if (node._footnoteFlags != 0) {
+      return true;
+    }
+    if (node is! HtmlElement) {
+      return false;
+    }
+    final Map<HtmlElement, bool> cache = _footnoteSubtreeCache ??=
+        Map<HtmlElement, bool>.identity();
+    final bool? cached = cache[node];
+    if (cached != null) {
+      return cached;
+    }
+    final List<HtmlNode> children = node.children;
+    for (int i = 0; i < children.length; i++) {
+      if (_subtreeTouchedByFootnote(children[i])) {
+        cache[node] = true;
+        return true;
+      }
+    }
+    cache[node] = false;
+    return false;
+  }
+
+  void _noteFootnoteAt(
+    List<MarkdownBlockNode> out,
+    int index, {
+    required bool emitted,
+  }) {
+    _footnoteTouches++;
+    if (emitted && identical(out, _rootConverted)) {
+      final int? had = _sectionConvertedStart;
+      if (had == null || index < had) {
+        _sectionConvertedStart = index;
+      }
+    }
+  }
+
   /// Converts [elem], a Markdown part or a block element at a fold list's
   /// level, through its memo when one is recorded for the context the
   /// conversion stands in, appending what it maps to to [out], and answers
@@ -3829,6 +3882,7 @@ final class _HtmlAstBuilder {
       headingElements: _headingElementByIdentity?.length ?? 0,
       nestedIds: _nestedIdCounter,
       nestedInMemos: _nestedInMemos,
+      footnoteTouches: _footnoteTouches,
       maxUlDepth: _unitMaxUl,
       maxOlDepth: _unitMaxOl,
       hasHeadings: _unitHasHeadings,
@@ -3879,6 +3933,7 @@ final class _HtmlAstBuilder {
         _admittedSlots != recording.admittedSlots ||
         _pendingSpaceSlots != recording.pendingSpaceSlots;
     if (_stopped ||
+        _footnoteTouches != recording.footnoteTouches ||
         out.length < recording.outLength ||
         (admits &&
             (!recording.settled ||
@@ -4903,8 +4958,11 @@ final class _HtmlAstBuilder {
         out.add(n);
       } else {
         final StringBuffer buf = StringBuffer();
+        int flags = 0;
         for (int k = i; k < j; k++) {
-          buf.write((nodes[k] as HtmlText).text);
+          final HtmlText t = nodes[k] as HtmlText;
+          buf.write(t.text);
+          flags |= t._footnoteFlags;
         }
         final HtmlText last = nodes[j - 1] as HtmlText;
         out.add(
@@ -4914,7 +4972,7 @@ final class _HtmlAstBuilder {
             literalEnd: last.literalEnd,
             startLineDelta: n.startLineDelta,
             endLineDelta: last.endLineDelta,
-          ),
+          ).._footnoteFlags = flags,
         );
       }
       i = j;
@@ -5341,13 +5399,26 @@ final class _HtmlAstBuilder {
   }) {
     if (pendingInlines.isEmpty || _stopped) {
       pendingInlines.clear();
+      _firstFragmentFootnote = false;
       return;
     }
+    bool touchedFootnote = false;
+    if (_tracksFootnoteStart) {
+      touchedFootnote = _firstFragmentFootnote;
+      for (int i = 0; !touchedFootnote && i < pendingInlines.length; i++) {
+        touchedFootnote = _subtreeTouchedByFootnote(pendingInlines[i]);
+      }
+    }
+    _firstFragmentFootnote = false;
     if (!_hasActiveCodePreserveWrapper() &&
         _isAllCollapsibleWhitespaceText(pendingInlines)) {
       pendingInlines.clear();
+      if (touchedFootnote) {
+        _footnoteTouches++;
+      }
       return;
     }
+    final int beforeFlush = out.length;
     final ParagraphNode? fragmentOf = _foldFirstFragment;
     if (fragmentOf != null) {
       // The first fragment of a tight item's paragraph: its own node.
@@ -5361,6 +5432,9 @@ final class _HtmlAstBuilder {
       );
       (_foldUnits ??= Set<MarkdownBlockNode>.identity()).add(paragraph);
       out.add(paragraph);
+      if (touchedFootnote) {
+        _noteFootnoteAt(out, beforeFlush, emitted: true);
+      }
       return;
     }
     final List<HtmlNode> coalesced = _coalesceHtmlTextNodes(pendingInlines);
@@ -5379,6 +5453,9 @@ final class _HtmlAstBuilder {
           normalized.isNotEmpty &&
           (!_resolveHtml || _inlinesHoldContent(normalized)),
     )) {
+      if (touchedFootnote) {
+        _footnoteTouches++;
+      }
       return;
     }
     final List<MarkdownInlineNode> wrapped = _applyActiveWrappers(normalized);
@@ -5389,6 +5466,9 @@ final class _HtmlAstBuilder {
     );
     _attachActiveContext(para);
     out.add(para);
+    if (touchedFootnote) {
+      _noteFootnoteAt(out, beforeFlush, emitted: true);
+    }
   }
 
   bool _isAllCollapsibleWhitespaceText(List<HtmlNode> nodes) {
@@ -5504,7 +5584,7 @@ final class _HtmlAstBuilder {
       literalEnd: last.literalEnd,
       startLineDelta: first.startLineDelta,
       endLineDelta: last.endLineDelta,
-    );
+    ).._footnoteFlags = elem._footnoteFlags & _createdInFootnoteBit;
     copy.children.addAll(children);
     return copy;
   }
@@ -5640,6 +5720,10 @@ final class _HtmlAstBuilder {
         idPrefix: idPrefix,
         span: _spanForElement(node),
       );
+      if (_tracksFootnoteStart &&
+          (node._footnoteFlags & _closedInFootnoteBit) != 0) {
+        _noteFootnoteAt(out, beforeCount, emitted: out.length > beforeCount);
+      }
     }
     if (mergeTrailing && !deferTrailingToParent) {
       final HtmlElement? trailClone = _extractTrailingInlineClone(node);
@@ -5716,12 +5800,14 @@ final class _HtmlAstBuilder {
       first = _spliceFlowPrefix(run, out, startIdx, endIdx);
     }
     bool spliced = false;
+    final int flowTouchesStart = _footnoteTouches;
 
     for (int i = first; i <= endIdx; i++) {
       if (_stopped) {
         break;
       }
       if (run != null &&
+          _footnoteTouches == flowTouchesStart &&
           pendingInlines.isEmpty &&
           _foldFirstFragment == null &&
           _pendingSpaceSlots == 0) {
@@ -5739,19 +5825,36 @@ final class _HtmlAstBuilder {
           if (_isBlockLevelSkippedTag(node)) {
             _flushPendingInlinesTo(pendingInlines, out, idPrefix: idPrefix);
             _foldFirstFragment = null;
+            _firstFragmentFootnote = false;
             onEmitted?.call(i);
+          }
+          if (_tracksFootnoteStart && node._footnoteFlags != 0) {
+            _footnoteTouches++;
           }
           continue;
         case HtmlElement() when _firstFragmentOf(node) != null:
           _foldFirstFragment = _firstFragmentOf(node);
+          _firstFragmentFootnote =
+              _tracksFootnoteStart && node._footnoteFlags != 0;
           continue;
         case HtmlElement() when _isFoldPart(node):
           _flushPendingInlinesTo(pendingInlines, out, idPrefix: idPrefix);
           _foldFirstFragment = null;
+          _firstFragmentFootnote = false;
           onEmitted?.call(i);
+          final int beforePart = out.length;
+          final bool partTouched =
+              _tracksFootnoteStart && _subtreeTouchedByFootnote(node);
           _appendFoldPart(node, out: out, idPrefix: idPrefix);
+          if (partTouched) {
+            _noteFootnoteAt(out, beforePart, emitted: out.length > beforePart);
+          }
           onEmitted?.call(i + 1);
         case HtmlElement() when _shouldDistributeInlineElement(node):
+          final bool createdInFootnote =
+              _tracksFootnoteStart &&
+              (node._footnoteFlags & _createdInFootnoteBit) != 0;
+          final int beforeDist = out.length;
           final bool consumedLeading = skipLeadingInlines && i == startIdx;
           final bool deferredTrailing = skipTrailingInlines && i == endIdx;
           final bool mergeLeading =
@@ -5770,12 +5873,20 @@ final class _HtmlAstBuilder {
             alreadyConsumedLeading: consumedLeading,
             deferTrailingToParent: deferredTrailing,
           );
+          if (createdInFootnote) {
+            _noteFootnoteAt(out, beforeDist, emitted: out.length > beforeDist);
+          }
           _foldFirstFragment = null;
+          _firstFragmentFootnote = false;
           onEmitted?.call(i + 1);
         case HtmlElement() when _isStructuralBlockTag(node.tagId):
           _flushPendingInlinesTo(pendingInlines, out, idPrefix: idPrefix);
           _foldFirstFragment = null;
+          _firstFragmentFootnote = false;
           onEmitted?.call(i);
+          final int beforeBlock = out.length;
+          final bool blockTouched =
+              _tracksFootnoteStart && _subtreeTouchedByFootnote(node);
           final String tag = _nameOf(node);
           if (isTopLevel) {
             if (!_resolveHtml &&
@@ -5866,6 +5977,13 @@ final class _HtmlAstBuilder {
               }
             }
           }
+          if (blockTouched) {
+            _noteFootnoteAt(
+              out,
+              beforeBlock,
+              emitted: out.length > beforeBlock,
+            );
+          }
           onEmitted?.call(i + 1);
         case HtmlElement():
         case HtmlText():
@@ -5877,9 +5995,16 @@ final class _HtmlAstBuilder {
     }
     // A first fragment ends with the flow it starts in.
     _foldFirstFragment = null;
+    _firstFragmentFootnote = false;
     onEmitted?.call(endIdx + 1);
     if (run != null) {
-      _endFlowList(run, owner!, out, spliced: spliced);
+      _endFlowList(
+        run,
+        owner!,
+        out,
+        spliced: spliced,
+        sawFootnote: _footnoteTouches != flowTouchesStart,
+      );
     }
   }
 
@@ -6232,6 +6357,7 @@ final class _HtmlAstBuilder {
     final int inlines = old.endInlines - oldInlines;
     final int items = old.endItems - oldItems;
     if (headings ||
+        old.sawFootnote ||
         old.endNested != oldNested ||
         ((d != 0 || ld != 0) && old.lastFixed >= oldPos) ||
         _blockCount + blocks > budgets.maxHtmlBlocks ||
@@ -6407,6 +6533,7 @@ final class _HtmlAstBuilder {
     HtmlElement owner,
     List<MarkdownBlockNode> out, {
     required bool spliced,
+    bool sawFootnote = false,
   }) {
     final _FlowRecord? record = run.record;
     if (!spliced) {
@@ -6428,6 +6555,9 @@ final class _HtmlAstBuilder {
             ..finalOl = _stretchOl
             ..finalHeadings = _stretchHeadings;
           _scanFlowFixed(run, out, out.length);
+        }
+        if (sawFootnote) {
+          record.sawFootnote = true;
         }
         if (record.finalUl > 0 || record.finalOl > 0 || record.finalHeadings) {
           record.reaches = true;
@@ -6637,6 +6767,10 @@ final class _HtmlAstBuilder {
     HtmlElement? owner,
   }) {
     final List<MarkdownBlockNode> converted = <MarkdownBlockNode>[];
+    final List<MarkdownBlockNode>? outerRoot = _rootConverted;
+    if (root && _tracksFootnoteStart) {
+      _rootConverted = converted;
+    }
     _convertFlowNodes(
       nodes,
       out: converted,
@@ -6644,12 +6778,19 @@ final class _HtmlAstBuilder {
       isTopLevel: true,
       owner: owner,
     );
+    if (root && _tracksFootnoteStart) {
+      _rootConverted = outerRoot;
+    }
     final Set<MarkdownBlockNode> units = _foldUnits ??=
         Set<MarkdownBlockNode>.identity();
     final List<MarkdownBlockNode> out = <MarkdownBlockNode>[];
+    final int? sec = root ? _sectionConvertedStart : null;
     int i = 0;
     while (i < converted.length) {
       if (units.contains(converted[i])) {
+        if (sec != null && _sectionFoldStart == null && i >= sec) {
+          _sectionFoldStart = out.length;
+        }
         out.add(converted[i]);
         i++;
         continue;
@@ -6657,6 +6798,9 @@ final class _HtmlAstBuilder {
       int j = i + 1;
       while (j < converted.length && !units.contains(converted[j])) {
         j++;
+      }
+      if (sec != null && _sectionFoldStart == null && j > sec) {
+        _sectionFoldStart = out.length;
       }
       out.add(
         _foldGroup(
@@ -14058,6 +14202,19 @@ enum HtmlNamespace {
   mathml,
 }
 
+/// The bit of a node's footnote flags set when the node was created (or had text
+/// appended to it) while feeding the footnote section.
+const int _createdInFootnoteBit = 1;
+
+/// The bit of a node's footnote flags set when an element opened before the
+/// footnote section was popped or closed while feeding the footnote section.
+const int _closedInFootnoteBit = 2;
+
+/// Copies the footnote-origin flags of [from] onto [to].
+void copyHtmlFootnoteFlags(HtmlNode from, HtmlNode to) {
+  to._footnoteFlags = from._footnoteFlags;
+}
+
 /// A node of the tree [buildHtmlTree] builds: an [HtmlElement], an
 /// [HtmlText], or the marker of a tag met past one of the HTML depth bounds
 /// ([debugHtmlSkippedTagOf] reads one), which stands in the children of the
@@ -14087,6 +14244,10 @@ sealed class HtmlNode {
 
   /// The line of the literal the node ends on.
   int endLineDelta;
+
+  /// Footnote-section provenance bits ([_createdInFootnoteBit],
+  /// [_closedInFootnoteBit]).
+  int _footnoteFlags = 0;
 
   /// The element whose [HtmlElement.children] hold the node, while one
   /// does, or will once the foster list that holds it is spliced.
@@ -14706,6 +14867,7 @@ final class _FoldUnitRecording {
   _FoldUnitRecording({
     required this.nestedIds,
     required this.nestedInMemos,
+    required this.footnoteTouches,
     required this.outLength,
     required this.admittedSlots,
     required this.pendingSpaceSlots,
@@ -14729,6 +14891,7 @@ final class _FoldUnitRecording {
   /// recorded, when the unit began.
   final int nestedIds;
   final int nestedInMemos;
+  final int footnoteTouches;
   final int outLength;
   final int admittedSlots;
   final int pendingSpaceSlots;
@@ -14922,6 +15085,10 @@ final class _FlowRecord {
 
   /// Whether a stretch entered a list or made a heading.
   bool reaches = false;
+
+  /// Whether any child in the recorded list was touched by the footnote
+  /// section.
+  bool sawFootnote = false;
 
   /// The element whose children the marks index.
   HtmlElement? owner;
@@ -15573,6 +15740,7 @@ void _appendTextOrigin(HtmlText into, Object? nextOrigin) {
 void joinHtmlTexts(HtmlText into, HtmlText next) {
   _appendTextOrigin(into, next._mdOrigin);
   into._append(next.text);
+  into._footnoteFlags |= next._footnoteFlags;
   if (next.literalEnd > into.literalEnd) {
     into.literalEnd = next.literalEnd;
   }
@@ -15593,7 +15761,7 @@ HtmlText ownedHtmlTextCopy(HtmlText text) {
     startLineDelta: text.startLineDelta,
     endLineDelta: text.endLineDelta,
     mdOrigin: origin is List<TextNode> ? List<TextNode>.of(origin) : origin,
-  );
+  ).._footnoteFlags = text._footnoteFlags;
 }
 
 /// A copy of [element] holding [attrs] and [children] in place of its own,
@@ -15622,7 +15790,8 @@ HtmlElement copyHtmlElementWith(
           isMdAtom: element._isMdAtom,
         )
         .._endTagStart = element._endTagStart
-        .._seq = element._seq;
+        .._seq = element._seq
+        .._footnoteFlags = element._footnoteFlags;
   copy.children.addAll(children);
   final _MarkdownBlockMark? mark = element._blockMark;
   if (mark != null) {
@@ -15846,7 +16015,7 @@ HtmlNode copyHtmlSkippedTag(HtmlNode marker, List<HtmlAttribute> attrs) {
     literalEnd: source.literalEnd,
     startLineDelta: source.startLineDelta,
     endLineDelta: source.endLineDelta,
-  );
+  ).._footnoteFlags = source._footnoteFlags;
 }
 
 /// A run of consecutive entries of one tag on [HtmlTreeBuilder]'s stack of
@@ -15942,7 +16111,7 @@ HtmlNode _shiftedSubtreeCopy(
             lineDelta,
           ),
         },
-      );
+      ).._footnoteFlags = node._footnoteFlags;
     case _HtmlSkippedTag():
       return _HtmlSkippedTag(
         node.tagId,
@@ -15952,7 +16121,7 @@ HtmlNode _shiftedSubtreeCopy(
         literalEnd: node.literalEnd + offsetDelta,
         startLineDelta: node.startLineDelta,
         endLineDelta: node.endLineDelta,
-      );
+      ).._footnoteFlags = node._footnoteFlags;
     case HtmlElement():
       final HtmlElement copy = HtmlElement(
         node.tagId,
@@ -15971,7 +16140,8 @@ HtmlNode _shiftedSubtreeCopy(
         .._endTagStart = node._endTagStart < 0
             ? -1
             : node._endTagStart + offsetDelta
-        .._seq = node._seq;
+        .._seq = node._seq
+        .._footnoteFlags = node._footnoteFlags;
       final HtmlElement? pending = node._movedFrom;
       if (pending != null) {
         // A copy whose children were never read moves the same children
@@ -16190,6 +16360,61 @@ final class HtmlRunBuilderState {
   /// Whether character tokens wait in the table text: the builder inserts
   /// them after the boundary, at the offsets they were read at before it.
   bool get holdsPendingTableText => _pendingTableText.isNotEmpty;
+
+  /// The earliest normalized-source offset in this state from which an open
+  /// element or parser state can still change earlier converted output, or
+  /// `null` when every open element on the stack is a transparent phrasing
+  /// wrapper.
+  int? settleBarrierOffset(MarkdownOptions options) {
+    if (_mode != _HtmlInsertionMode.inBody ||
+        _templateModes.isNotEmpty ||
+        _pendingTableText.isNotEmpty ||
+        _removingUnits > 0) {
+      return 0;
+    }
+    for (int i = 1; i < _entries.length; i++) {
+      final _OpenEntryState entry = _entries[i];
+      if (!_isTransparentSettleWrapper(entry.element, entry.attrs, options)) {
+        return entry.element.literalStart + offsetDelta;
+      }
+    }
+    return null;
+  }
+
+  static bool _isTransparentSettleWrapper(
+    HtmlElement element,
+    List<HtmlAttribute> attrs,
+    MarkdownOptions options,
+  ) {
+    if (element is _SkippedRun ||
+        element._isMarkdownOrigin ||
+        element.namespace != HtmlNamespace.html) {
+      return false;
+    }
+    final int tagId = element.tagId;
+    if ((_htmlTagFactsOf(tagId) & (_phrasingFact | _specialFact)) !=
+        _phrasingFact) {
+      return false;
+    }
+    if (_unwrapMovesTagIds.contains(tagId) ||
+        tagId == _HtmlTag.picture.index ||
+        htmlRemovesWithContent(tagId, options.githubSurface)) {
+      return false;
+    }
+    if (attrs.isNotEmpty) {
+      final bool lowercase = lowercasesAuthorIds(options);
+      final bool isAnchor = tagId == _HtmlTag.a.index;
+      for (int i = 0; i < attrs.length; i++) {
+        final HtmlAttribute attr = attrs[i];
+        final String name = attr.name;
+        if ((name == 'id' || (isAnchor && name == 'name')) &&
+            githubAuthorIdOf(attr.value, lowercase: lowercase).isNotEmpty) {
+          return false;
+        }
+      }
+    }
+    return true;
+  }
 
   /// This state moved by [offsetDelta] and [lineDelta] more.
   HtmlRunBuilderState shifted(int offsetDelta, int lineDelta) =>
@@ -16560,6 +16785,10 @@ final class HtmlTree {
   /// The bit of [elementKinds] for an HTML `img`.
   static const int imageElements = 1 << 1;
 
+  /// The bit of [elementKinds] for a node built or closed while feeding a
+  /// footnote section.
+  static const int footnoteSectionNodes = 1 << 2;
+
   /// Whether [sanitizeHtmlTree] unwrapped or removed an element, or dropped
   /// the marker of a tag it unwraps, when it made this tree; `false` for a
   /// tree the builder built.
@@ -16778,6 +17007,7 @@ typedef _BlockStart = ({
   int lastTextLength,
   int lastTextEnd,
   Object? lastTextOrigin,
+  int lastTextFootnoteFlags,
 });
 
 /// By tag id, whether the element is one Markdown inline content writes
@@ -17053,7 +17283,7 @@ HtmlTree nestResolvedHtmlLists(
       startLineDelta: elem.startLineDelta,
       endLineDelta: endLineDelta ?? elem.endLineDelta,
       isMarkdownOrigin: mark != null,
-    );
+    ).._footnoteFlags = elem._footnoteFlags;
     if (mark != null) {
       copy._blockMark = mark;
     }
@@ -18949,6 +19179,7 @@ final class HtmlTreeBuilder {
     _insertionSanitizer = null;
     _runOptions = null;
     _resumedFrom = null;
+    inFootnoteSection = false;
     _runContainers.clear();
     root = _placeholderRoot;
     names = _placeholderNames;
@@ -19083,6 +19314,7 @@ final class HtmlTreeBuilder {
     _sawImgWithoutSrc = false;
     _openBlockEnd = -1;
     _insertionSanitizer = null;
+    inFootnoteSection = false;
     root = HtmlElement(_HtmlTag.html.index, const <HtmlAttribute>[]);
     _push(root);
   }
@@ -19308,6 +19540,17 @@ final class HtmlTreeBuilder {
   /// [sanitizeHtmlTree] walks.
   HtmlInsertionSanitizer? _insertionSanitizer;
 
+  /// Whether the document stream's fold walk is feeding the footnote section
+  /// into this builder.
+  bool inFootnoteSection = false;
+
+  void _noteCreatedInFootnote(HtmlNode node) {
+    if (inFootnoteSection) {
+      node._footnoteFlags |= _createdInFootnoteBit;
+      _elementKinds |= HtmlTree.footnoteSectionNodes;
+    }
+  }
+
   /// Builds the fragment's tree.
   HtmlTree build() {
     _takeInput();
@@ -19486,61 +19729,72 @@ final class HtmlTreeBuilder {
 
   void _replayNodes(List<HtmlNode> nodes) {
     for (final HtmlNode node in nodes) {
-      switch (node) {
-        case HtmlText():
-          _replayText(node);
-        case _HtmlSkippedTag():
-          final _BuilderTag tag = _replayTagOf(
-            node.tagId,
-            node.attrs,
-            start: node.literalStart,
-            end: node.literalEnd,
-            startLine: node.startLineDelta,
-            endLine: node.endLineDelta,
-          );
-          if (node.isEnd) {
-            _replayEndTag(tag);
-          } else {
-            _replayStartTag(tag);
-          }
-        case HtmlElement():
-          if (node._isMdAtom) {
-            _replayMdAtom(node);
-            break;
-          }
-          _replayStartTag(
-            _replayTagOf(
+      final bool prevFootnote = inFootnoteSection;
+      if ((node._footnoteFlags & _createdInFootnoteBit) != 0) {
+        inFootnoteSection = true;
+      }
+      try {
+        switch (node) {
+          case HtmlText():
+            _replayText(node);
+          case _HtmlSkippedTag():
+            final _BuilderTag tag = _replayTagOf(
               node.tagId,
               node.attrs,
               start: node.literalStart,
               end: node.literalEnd,
               startLine: node.startLineDelta,
               endLine: node.endLineDelta,
-              startTagEnd: node._startTagEnd,
-              isMarkdownOrigin: node._isMarkdownOrigin,
-              mdOrigin: node._mdOrigin,
-              mdMark: node._isMarkdownOrigin ? node._blockMark : null,
-            ),
-          );
-          if (node.namespace == HtmlNamespace.html &&
-              _htmlTagFactsOf(node.tagId) & _voidFact != 0) {
-            break;
-          }
-          _replayNodes(node.children);
-          _replayEndTag(
-            _replayTagOf(
-              node.tagId,
-              const <HtmlAttribute>[],
-              start: node._endTagStart >= 0
-                  ? node._endTagStart
-                  : node.literalEnd,
-              end: node.literalEnd,
-              startLine: node.endLineDelta,
-              endLine: node.endLineDelta,
-              syntheticEnd: node._endTagStart < 0,
-              isMarkdownOrigin: node._isMarkdownOrigin,
-            ),
-          );
+            );
+            if (node.isEnd) {
+              _replayEndTag(tag);
+            } else {
+              _replayStartTag(tag);
+            }
+          case HtmlElement():
+            if (node._isMdAtom) {
+              _replayMdAtom(node);
+              break;
+            }
+            _replayStartTag(
+              _replayTagOf(
+                node.tagId,
+                node.attrs,
+                start: node.literalStart,
+                end: node.literalEnd,
+                startLine: node.startLineDelta,
+                endLine: node.endLineDelta,
+                startTagEnd: node._startTagEnd,
+                isMarkdownOrigin: node._isMarkdownOrigin,
+                mdOrigin: node._mdOrigin,
+                mdMark: node._isMarkdownOrigin ? node._blockMark : null,
+              ),
+            );
+            if (node.namespace == HtmlNamespace.html &&
+                _htmlTagFactsOf(node.tagId) & _voidFact != 0) {
+              break;
+            }
+            _replayNodes(node.children);
+            if ((node._footnoteFlags & _closedInFootnoteBit) != 0) {
+              inFootnoteSection = true;
+            }
+            _replayEndTag(
+              _replayTagOf(
+                node.tagId,
+                const <HtmlAttribute>[],
+                start: node._endTagStart >= 0
+                    ? node._endTagStart
+                    : node.literalEnd,
+                end: node.literalEnd,
+                startLine: node.endLineDelta,
+                endLine: node.endLineDelta,
+                syntheticEnd: node._endTagStart < 0,
+                isMarkdownOrigin: node._isMarkdownOrigin,
+              ),
+            );
+        }
+      } finally {
+        inFootnoteSection = prevFootnote;
       }
     }
   }
@@ -19757,6 +20011,10 @@ final class HtmlTreeBuilder {
   /// `selectedcontent` elements.
   void _closed(HtmlElement element) {
     element._open = false;
+    if (inFootnoteSection) {
+      element._footnoteFlags |= _closedInFootnoteBit;
+      _elementKinds |= HtmlTree.footnoteSectionNodes;
+    }
     _realPops++;
     _countOpen(element, -1);
     if (element._fostered != null) {
@@ -20323,6 +20581,7 @@ final class HtmlTreeBuilder {
   /// agency's common ancestor, when a formatting element was reconstructed
   /// above a skipped entry), places [node] where the run's content goes.
   void _place(HtmlNode node, {HtmlElement? target}) {
+    _noteCreatedInFootnote(node);
     final HtmlElement into = target ?? _current;
     if (into is _SkippedRun) {
       final ({HtmlElement? before, HtmlElement parent}) place = _skippedPlace(
@@ -20375,6 +20634,7 @@ final class HtmlTreeBuilder {
         final HtmlText before = _ownedTextAt(parent, at - 1, last);
         _appendTextOrigin(before, first._mdOrigin);
         before._append(first.text);
+        before._footnoteFlags |= first._footnoteFlags;
         _extend(before, first.literalEnd, first.endLineDelta);
         from = 1;
       }
@@ -20446,7 +20706,7 @@ final class HtmlTreeBuilder {
       startTagEnd: _at,
       isMarkdownOrigin: element._isMarkdownOrigin,
       mdOrigin: element._mdOrigin,
-    );
+    ).._footnoteFlags = element._footnoteFlags & _createdInFootnoteBit;
     _insertionSanitizer?.noteElement(copy);
     return copy;
   }
@@ -20556,10 +20816,13 @@ final class HtmlTreeBuilder {
         if (last is HtmlText) {
           _appendTextOrigin(last, origin);
           last._append(text);
+          _noteCreatedInFootnote(last);
           _extend(last, token.endOffset, token.endLineDelta);
           return;
         }
-        _foster(_textNode(text, token, origin), table, parent);
+        final HtmlText node = _textNode(text, token, origin);
+        _noteCreatedInFootnote(node);
+        _foster(node, table, parent);
         return;
       }
       before = parent.children;
@@ -20568,11 +20831,14 @@ final class HtmlTreeBuilder {
     if (last is HtmlText) {
       _appendTextOrigin(last, origin);
       last._append(text);
+      _noteCreatedInFootnote(last);
       _extend(last, token.endOffset, token.endLineDelta);
       _extend(parent, token.endOffset, token.endLineDelta);
       return;
     }
-    _appendChild(parent, _textNode(text, token, origin));
+    final HtmlText node = _textNode(text, token, origin);
+    _noteCreatedInFootnote(node);
+    _appendChild(parent, node);
   }
 
   HtmlText _textNode(String text, _HtmlToken token, Object? origin) => HtmlText(
@@ -20779,6 +21045,7 @@ final class HtmlTreeBuilder {
         startLineDelta: startLine,
         endLineDelta: endTag?.endLine ?? startLine,
       );
+      _noteCreatedInFootnote(marker);
       final ({HtmlElement? before, HtmlElement parent}) place = _skippedPlace(
         run,
       );
@@ -23000,7 +23267,7 @@ final class HtmlTreeBuilder {
           literalEnd: node.literalEnd,
           startLineDelta: node.startLineDelta,
           endLineDelta: node.endLineDelta,
-        );
+        ).._footnoteFlags = node._footnoteFlags;
       case HtmlElement():
         final HtmlElement copy = HtmlElement(
           node.tagId,
@@ -23010,7 +23277,7 @@ final class HtmlTreeBuilder {
           literalEnd: node.literalEnd,
           startLineDelta: node.startLineDelta,
           endLineDelta: node.endLineDelta,
-        );
+        ).._footnoteFlags = node._footnoteFlags;
         for (final HtmlNode child in node.children) {
           final HtmlNode childCopy = _deepCopy(child);
           copy.children.add(childCopy);
@@ -23026,7 +23293,7 @@ final class HtmlTreeBuilder {
           literalEnd: node.literalEnd,
           startLineDelta: node.startLineDelta,
           endLineDelta: node.endLineDelta,
-        );
+        ).._footnoteFlags = node._footnoteFlags;
     }
   }
 
@@ -24374,11 +24641,13 @@ final class HtmlTreeBuilder {
           // appended it; the states the walk took hold it.
           _appendTextOrigin(own, _gainedOrigins(text._mdOrigin, entry, d, ld));
           own._append(all.substring(entry.textLength));
+          own._footnoteFlags |= text._footnoteFlags;
           own.literalEnd = text.literalEnd >= boundary
               ? text.literalEnd + d
               : text.literalEnd;
         }
       }
+      target._footnoteFlags |= element._footnoteFlags & _closedInFootnoteBit;
       into[element] = _ConvergedEntry(
         into: target,
         childOffset: ownCount - entry.childCount,
@@ -25472,6 +25741,7 @@ final class HtmlTreeBuilder {
       lastTextLength: lastText?.text.length ?? 0,
       lastTextEnd: lastText?.literalEnd ?? 0,
       lastTextOrigin: lastText?._mdOrigin,
+      lastTextFootnoteFlags: lastText?._footnoteFlags ?? 0,
     );
   }
 
@@ -25497,15 +25767,20 @@ final class HtmlTreeBuilder {
     children.length = start.before;
     if (split) {
       final String all = joined.text;
-      final HtmlText head = HtmlText(
-        all.substring(start.lastTextLength),
-        literalStart: start.lastTextEnd,
-        literalEnd: joined.literalEnd,
-        mdOrigin: joined._mdOrigin,
-      );
+      final HtmlText head =
+          HtmlText(
+              all.substring(start.lastTextLength),
+              literalStart: start.lastTextEnd,
+              literalEnd: joined.literalEnd,
+              mdOrigin: joined._mdOrigin,
+            )
+            .._footnoteFlags = inFootnoteSection
+                ? (joined._footnoteFlags | _createdInFootnoteBit)
+                : joined._footnoteFlags;
       joined
         .._text = all.substring(0, start.lastTextLength)
         .._mdOrigin = null
+        .._footnoteFlags = start.lastTextFootnoteFlags
         ..literalEnd = start.lastTextEnd;
       taken.insert(0, head);
     }
@@ -25534,11 +25809,17 @@ final class HtmlTreeBuilder {
       isMarkdownOrigin: true,
     );
     element._blockMark = _MarkdownBlockMark(block, carrier: carrier);
+    int flags = inFootnoteSection ? _createdInFootnoteBit : 0;
     if (!carrier) {
       for (final HtmlNode node in nodes) {
+        flags |= node._footnoteFlags & _createdInFootnoteBit;
         element.children.add(node);
         node._parent = element;
       }
+    }
+    if (flags != 0) {
+      element._footnoteFlags = flags;
+      _elementKinds |= HtmlTree.footnoteSectionNodes;
     }
     parent.children.add(element);
     element._parent = parent;
@@ -25588,15 +25869,20 @@ final class HtmlTreeBuilder {
         return;
       }
       final String all = joined.text;
-      final HtmlText tail = HtmlText(
-        all.substring(start.lastTextLength),
-        literalStart: start.lastTextEnd,
-        literalEnd: joined.literalEnd,
-        mdOrigin: joined._mdOrigin,
-      );
+      final HtmlText tail =
+          HtmlText(
+              all.substring(start.lastTextLength),
+              literalStart: start.lastTextEnd,
+              literalEnd: joined.literalEnd,
+              mdOrigin: joined._mdOrigin,
+            )
+            .._footnoteFlags = inFootnoteSection
+                ? (joined._footnoteFlags | _createdInFootnoteBit)
+                : joined._footnoteFlags;
       joined
         .._text = all.substring(0, start.lastTextLength)
         .._mdOrigin = null
+        .._footnoteFlags = start.lastTextFootnoteFlags
         ..literalEnd = start.lastTextEnd;
       tail._parent = parent;
       children.insert(at, tail);
@@ -25610,6 +25896,7 @@ final class HtmlTreeBuilder {
       startTagEnd: offset,
       isMarkdownOrigin: true,
     );
+    _noteCreatedInFootnote(marker);
     marker._blockMark = _MarkdownBlockMark(block, firstFragment: true);
     marker._parent = parent;
     children.insert(at, marker);
@@ -26590,6 +26877,7 @@ List<MarkdownInlineNode> foldFeedInlinesOf(List<MarkdownInlineNode> nodes) =>
   Map<List<MarkdownBlockNode>, KnownChildEnds>? childEnds,
   int inlines,
   bool holdsIds,
+  int? sectionFoldStart,
 })
 convertFoldRunTree(
   HtmlTree tree, {
@@ -26622,7 +26910,10 @@ convertFoldRunTree(
         .._foldHtmlBlocks = htmlBlocks
         .._foldTree = tree
         .._foldNextId = nextId
-        .._foldKeptChildren = keptChildren;
+        .._foldKeptChildren = keptChildren
+        .._tracksFootnoteStart =
+            homeBlocks.isEmpty &&
+            (tree.elementKinds & HtmlTree.footnoteSectionNodes) != 0;
   HtmlElement home = tree.root;
   for (final MarkdownBlockNode container in homeBlocks) {
     home = _foldHomeChild(home, container);
@@ -26668,6 +26959,9 @@ convertFoldRunTree(
     }
   }
   final List<MarkdownBlockNode> frozen = _freezeBlocks(blocks);
+  final int? sectionFoldStart =
+      builder._sectionFoldStart ??
+      (builder._stopped && builder._footnoteTouches > 0 ? 0 : null);
   return (
     blocks: frozen,
     restOmitted: builder._stopped,
@@ -26675,6 +26969,7 @@ convertFoldRunTree(
     childEnds: builder._childEnds,
     inlines: builder._inlineCount,
     holdsIds: builder._holdsIds,
+    sectionFoldStart: sectionFoldStart,
   );
 }
 

@@ -928,15 +928,14 @@ final class _HtmlRenderState {
   /// a stream's settled nodes carry the tree the run had when they
   /// settled, and a later tree of the run holds their closed subtrees at
   /// the same places, so the run is written from the tree of its last
-  /// node, the latest.
+  /// node, the latest, paired with that tree's own
+  /// [HtmlFoldRunTree.headingBindings].
   ({String html, int end}) _foldRun(
     List<MarkdownBlockNode> blocks,
     int start,
     HtmlRunAttachment first,
     HtmlFoldRunTree firstTree,
   ) {
-    List<({HtmlElement element, List<int> path})>? bindings =
-        _withHeadingBindings(null, first, 0);
     HtmlFoldRunTree runTree = firstTree;
     int endNode = first.endNodeIndex;
     int end = start + 1;
@@ -948,16 +947,18 @@ final class _HtmlRenderState {
         break;
       }
       runTree = nextTree;
-      bindings = _withHeadingBindings(bindings, next!, end - start);
-      if (next.endNodeIndex > endNode) {
+      if (next!.endNodeIndex > endNode) {
         endNode = next.endNodeIndex;
       }
       end++;
     }
+    final List<({HtmlElement element, List<int> path})> headingBindings =
+        runTree.headingBindings;
     final Map<int, HeadingNode>? headings = _foldRunHeadings(
       blocks,
       start,
       end,
+      headingBindings,
     );
     final String html = serializeFoldRunChildren(
       runTree.tree,
@@ -968,8 +969,7 @@ final class _HtmlRenderState {
       blocks: start == 0 && end == blocks.length
           ? blocks
           : blocks.sublist(start, end),
-      headingBindings:
-          bindings ?? const <({HtmlElement element, List<int> path})>[],
+      headingBindings: headingBindings,
       idPrefix: _idPrefix,
       linkFilter: _linkFilter,
       injectHeadingSlugIds: _slugIds,
@@ -1015,9 +1015,23 @@ final class _HtmlRenderState {
     List<MarkdownBlockNode> blocks,
     int start,
     int end,
+    List<({HtmlElement element, List<int> path})> headingBindings,
   ) {
     Map<int, HeadingNode>? headings;
+    int binding = 0;
     for (int i = start; i < end; i++) {
+      final int rel = i - start;
+      bool bindsHere = false;
+      while (binding < headingBindings.length) {
+        final List<int> path = headingBindings[binding].path;
+        if (path.isNotEmpty && path[0] > rel) {
+          break;
+        }
+        if (path.isNotEmpty && path[0] == rel) {
+          bindsHere = true;
+        }
+        binding++;
+      }
       final MarkdownBlockNode node = blocks[i];
       final HtmlRunAttachment? att = _runAttachment(node);
       if (att == null) {
@@ -1030,7 +1044,7 @@ final class _HtmlRenderState {
       }
       // A part a heading the run converted holds, or one of its Markdown
       // headings, is found through the paths; with neither, none is walked.
-      if (att.headingBindings == null && !att.partsMayHoldHeadings) {
+      if (!bindsHere && !att.partsMayHoldHeadings) {
         continue;
       }
       final List<({SourceSpan span, List<int> path})>? paths = att.partToPath;
@@ -1135,8 +1149,8 @@ final class _HtmlRenderState {
   }
 
   /// [bindings] with the heading bindings of [attachment], the attachment of
-  /// the block at [index] in its run, added with their paths read from that
-  /// block.
+  /// fragment [index] of a single open block split by its own raw HTML
+  /// ([_splitOpenBlockRun]), added with their paths rooted at that fragment.
   static List<({HtmlElement element, List<int> path})>? _withHeadingBindings(
     List<({HtmlElement element, List<int> path})>? bindings,
     HtmlRunAttachment attachment,
