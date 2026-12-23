@@ -13,7 +13,7 @@
 // document and top-level block collected; a held document queried with the
 // results dropped stays within 1% of the unqueried one, plus 4 bytes per
 // CR on a CRLF source; a 151-version k56 history with 50 blockPathAtLine
-// calls on each stays within 1%; sixteen held HTML-heavy documents under
+// calls on each stays within 1%; sixty-four held HTML-heavy documents under
 // MarkdownOptions() queried with the results dropped grow the heap by at
 // most 1% of what the unqueried documents take. Exits 1 when a check fails.
 import 'dart:developer';
@@ -74,6 +74,13 @@ Future<int> heap() async {
     }
   }
   return best;
+}
+
+/// [heap] read a second time, once the service response of the first, which
+/// the isolate may still hold, is garbage.
+Future<int> settledHeap() async {
+  await heap();
+  return heap();
 }
 
 void diff(Map<String, int> a, Map<String, int> b) {
@@ -285,8 +292,11 @@ Future<void> main(List<String> args) async {
         '(${((k1 - k0) / k0 * 100).toStringAsFixed(2)}%)',
   );
 
-  // 4. Sixteen held HTML-heavy documents under MarkdownOptions(), queried,
-  // results dropped, against the heap the unqueried documents take. Four
+  // 4. Sixty-four held HTML-heavy documents under MarkdownOptions(), queried,
+  // results dropped, against the heap the unqueried documents take. The VM's
+  // own tables grow by a fixed amount when the queries run, whatever the
+  // number of documents, so the documents are many enough for that amount to
+  // stay well under the limit. Four
   // rounds over sixteen other copies run first, here rather than with the
   // warm-up above, so the measured round runs code the compiler optimized
   // after the earlier checks.
@@ -295,15 +305,15 @@ Future<void> main(List<String> args) async {
       queryHtmlHeavy(const MarkdownEngine().parse(htmlHeavy(k)));
     }
   }
-  final int hb = await heap();
+  final int hb = await settledHeap();
   final List<MarkdownDocument> heldHtml = <MarkdownDocument>[
-    for (int k = 0; k < 16; k++) const MarkdownEngine().parse(htmlHeavy(k)),
+    for (int k = 0; k < 64; k++) const MarkdownEngine().parse(htmlHeavy(k)),
   ];
-  final int hh0 = await heap();
+  final int hh0 = await settledHeap();
   for (final MarkdownDocument d in heldHtml) {
     queryHtmlHeavy(d);
   }
-  final int hh1 = await heap();
+  final int hh1 = await settledHeap();
   check(
     'held html-heavy',
     hh1 - hh0,
