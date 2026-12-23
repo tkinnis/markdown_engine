@@ -5,7 +5,12 @@ import 'dart:ui'
     show BoxHeightStyle, BoxWidthStyle, GlyphInfo, LineMetrics, TextBox;
 
 import 'package:flutter/foundation.dart'
-    show clampDouble, immutable, listEquals, visibleForTesting;
+    show
+        clampDouble,
+        immutable,
+        listEquals,
+        precisionErrorTolerance,
+        visibleForTesting;
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart' show CharacterBoundary;
 // ignore: implementation_imports
@@ -32,6 +37,7 @@ import 'float_flow.dart'
         FloatExclusion,
         FloatExclusions,
         floatFitsAt,
+        floatMarginWidthOf,
         floatedCountOf,
         maxFloatsPerFlow,
         nextBandFor,
@@ -1155,7 +1161,10 @@ final class BandedTextLayout implements MarkdownTextLayout {
     final _BandedText text = _prepare(input);
     double width = _unsplitWidthsOf(input, text).min;
     for (final FlowFloat float in text.floated) {
-      width = math.max(width, float.imageSize.width + input.floatGap);
+      width = math.max(
+        width,
+        floatMarginWidthOf(float.imageSize.width, input.floatGap),
+      );
     }
     return width;
   }
@@ -1167,9 +1176,67 @@ final class BandedTextLayout implements MarkdownTextLayout {
     final _BandedText text = _prepare(input);
     double width = _unsplitWidthsOf(input, text).max;
     for (final FlowFloat float in text.floated) {
-      width += float.imageSize.width + input.floatGap;
+      width += floatMarginWidthOf(float.imageSize.width, input.floatGap);
     }
     return width;
+  }
+
+  /// The least width of [input] so each text line beside its floats has up to
+  /// [leastTextWidth] (with every float's margin width from
+  /// [floatMarginWidthOf] added) and every drawn inline block in
+  /// [drawnDimensions] stands on a line of its own at least [blocksLeastWidth]
+  /// wide.
+  double leastWidth(
+    BandedTextInput input, {
+    required List<PlaceholderDimensions> drawnDimensions,
+    required double blockLine,
+    required double blocksLeastWidth,
+    required bool holdsBlocks,
+    required double leastTextWidth,
+  }) {
+    final _BandedText text = _prepare(input);
+    double floatMargins = 0.0;
+    for (final FlowFloat float in text.floated) {
+      floatMargins += floatMarginWidthOf(float.imageSize.width, input.floatGap);
+    }
+    if (!holdsBlocks) {
+      return floatMargins +
+          math.min(_unsplitWidthsOf(input, text).max, leastTextWidth);
+    }
+    final TextSpan span = _SpanSlicer.slice(
+      text.root,
+      0,
+      text.text.length,
+      text.anchors,
+    );
+    final TextPainter painter = TextPainter(text: span);
+    double longestLine = 0.0;
+    try {
+      configureParagraphPainter(
+        painter,
+        input.paragraph,
+        dimensions: drawnDimensions,
+      );
+      _layOutPainter(
+        painter,
+        span,
+        _bandTabs(text, 0, text.anchors, 0),
+        minWidth: 0.0,
+        maxWidth: blockLine,
+        origin: 0.0,
+      );
+      for (final ui.LineMetrics line in painter.computeLineMetrics()) {
+        if (line.width < blockLine - precisionErrorTolerance) {
+          longestLine = math.max(longestLine, line.width);
+        }
+      }
+    } finally {
+      painter.dispose();
+    }
+    return math.max(
+      blocksLeastWidth,
+      floatMargins + math.min(longestLine, leastTextWidth),
+    );
   }
 
   /// The min- and max-content widths of the text with its floats left out,

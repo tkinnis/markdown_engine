@@ -203,6 +203,46 @@ void main() {
     },
   );
 
+  // Mutation: replace `aligned?.contentDy` with `0.0` in
+  // `RenderMarkdownItemRow.computeDryLastAlphabeticBaseline` so the dry last
+  // baseline under plain `BoxConstraints` omits the downward content shift.
+  testWidgets(
+    'an item whose content sits lower than its marker under plain constraints '
+    'answers its dry and laid-out baselines alike',
+    (WidgetTester tester) async {
+      await tester.pumpWidget(
+        const Directionality(
+          textDirection: TextDirection.ltr,
+          child: Align(
+            alignment: Alignment.topLeft,
+            child: SizedBox(
+              width: 300.0,
+              child: MarkdownItemRow(
+                children: <Widget>[
+                  _LineBox(first: 25, last: 25, height: 30),
+                  Expanded(child: _LineBox(first: 10, last: 32, height: 40)),
+                ],
+              ),
+            ),
+          ),
+        ),
+      );
+      final RenderMarkdownItemRow row = tester
+          .renderObject<RenderMarkdownItemRow>(find.byType(MarkdownItemRow));
+      expect(row.constraints, isNot(isA<MarkdownFlowConstraints>()));
+      expect((row.lastChild!.parentData! as BoxParentData).offset.dy, 15.0);
+      expect(row.size, const Size(300.0, 55.0));
+      expect(_laidOutBaseline(row), 25.0);
+      expect(
+        row.getDryBaseline(row.constraints, TextBaseline.alphabetic),
+        25.0,
+      );
+      expect(markdownLastBaselineOf(row), 47.0);
+      expect(markdownDryLastBaselineOf(row, row.constraints), 47.0);
+      _expectDryMatchesLayout(<RenderBox>[row]);
+    },
+  );
+
   testWidgets(
     "a leader row beside a float answers its content's line, to which its "
     'leader moves',

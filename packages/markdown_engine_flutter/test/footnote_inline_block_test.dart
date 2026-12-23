@@ -34,6 +34,8 @@ import 'package:markdown_engine_flutter/src/row_repaint.dart'
         markdownDryLastBaselineOf,
         markdownLastBaselineOf;
 
+import 'support/png_data_url.dart';
+
 const String _arrow = '↩';
 
 const MarkdownEngine _engine = MarkdownEngine();
@@ -883,6 +885,82 @@ void main() {
             reason: '$width',
           );
         }
+      },
+    );
+
+    // Mutations:
+    // (a) omit `_CodeCardBox` (`MarkdownLeastWidthBox`) around `_MarkdownCodeBlock`
+    //     so `markdownLeastWidthOf` falls back to `getMaxIntrinsicWidth` and
+    //     mounts two horizontal scrollbars at width 280.0;
+    // (b) omit the header row from `_RenderCodeCardBox.leastWidthFor` so a wide
+    //     language header overflows instead of scrolling the inline list.
+    testWidgets(
+      'a code block in a deep inline list asks for at most what its header and '
+      'scroll box need, drawing one scrollbar instead of two',
+      (WidgetTester tester) async {
+        const String wideCode =
+            'Ref[^1]\n\n[^1]: - aa\n        - bb\n          - cc\n'
+            '            - dd\n      - ```\n'
+            "        const String longLine = '0123456789012345678901234567890123456789';\n"
+            '        ```\n';
+        await _pump(tester, wideCode, width: 280.0);
+        final List<RenderHorizontalOverflowBox> scrolling = scrollingBoxes(
+          tester,
+        );
+        expect(scrolling, hasLength(1));
+        expect(scrolling.single.size.width, closeTo(220.0, 0.01));
+        expect(
+          _inside(_leafOf(tester, 'dd').leafBox, scrolling.single),
+          isFalse,
+        );
+
+        const String wideHeader =
+            'Ref[^1]\n\n[^1]: - aa\n        - bb\n          - cc\n'
+            '            - dd\n      - ```aaaaaaaaaaaaaaa\n'
+            '        x\n'
+            '        ```\n';
+        await _pump(tester, wideHeader, width: 280.0);
+        final List<RenderHorizontalOverflowBox> headerScrolling =
+            scrollingBoxes(tester);
+        expect(headerScrolling, hasLength(1));
+        expect(
+          _inside(_leafOf(tester, 'dd').leafBox, headerScrolling.single),
+          isTrue,
+        );
+        expect(headerScrolling.single.size.width, closeTo(248.0, 0.01));
+        expect(headerScrolling.single.child!.size.width, closeTo(279.94, 2.0));
+      },
+    );
+
+    // Mutation: return `imageWidth` without `gap` from `floatMarginWidthOf` in
+    // `float_flow.dart` so `RenderMarkdownFlowText.leastWidthFor` omits the
+    // float gap and leaves the inline list un-scrolled at width 240.0.
+    testWidgets(
+      'a floated image in a deep inline list counts its float gap toward the '
+      'paragraph least width',
+      (WidgetTester tester) async {
+        final String source =
+            'Ref[^1]\n\n[^1]: - <img align="left" width="80" height="40" '
+            'alt="" src="${pngDataUrl(0, 0, 255)}"> aaaaaaaa\n'
+            '        - bb\n          - cc\n            - dd\n';
+        await _pump(
+          tester,
+          source,
+          width: 240.0,
+          options: const MarkdownOptions.github(
+            urlPolicy: MarkdownUrlPolicy.strict(allowSafeImageDataUrls: true),
+          ),
+        );
+        final List<RenderHorizontalOverflowBox> scrolling = scrollingBoxes(
+          tester,
+        );
+        expect(scrolling, hasLength(1));
+        expect(scrolling.single.size.width, closeTo(208.0, 0.01));
+        expect(scrolling.single.child!.size.width, closeTo(224.0, 0.5));
+        expect(scrolling.single.debugMaxScrollOffset, closeTo(16.0, 0.5));
+        final MarkdownTextLeaf text = _leafHolding(tester, 'aaaaaaaa');
+        expect(_glyph(text, 0).left, closeTo(158.0, 0.5));
+        expect(_glyph(text, 7).top, closeTo(_glyph(text, 0).top, 0.01));
       },
     );
   });

@@ -389,17 +389,15 @@ final class _MarkdownViewState extends State<MarkdownView>
   }
 
   ValueNotifier<MarkdownBlockNode> _slotListenableFor(MarkdownBlockNode block) {
-    final ValueNotifier<MarkdownBlockNode>? existing =
-        _slotNotifiers[block.blockId];
+    final String slotId = topLevelSlotIdOf(block, isStream: true);
+    final ValueNotifier<MarkdownBlockNode>? existing = _slotNotifiers[slotId];
     if (existing != null) {
       if (!identical(existing.value, block)) {
         existing.value = block;
       }
       return existing;
     }
-    return _slotNotifiers[block.blockId] = ValueNotifier<MarkdownBlockNode>(
-      block,
-    );
+    return _slotNotifiers[slotId] = ValueNotifier<MarkdownBlockNode>(block);
   }
 
   void _syncSlotNotifiersInRange(
@@ -412,7 +410,7 @@ final class _MarkdownViewState extends State<MarkdownView>
     for (int i = clampedEnd - 1; i >= clampedStart; i--) {
       final MarkdownBlockNode block = blocks[i];
       final ValueNotifier<MarkdownBlockNode>? slot =
-          _slotNotifiers[block.blockId];
+          _slotNotifiers[topLevelSlotIdOf(block, isStream: true)];
       if (slot != null && !identical(slot.value, block)) {
         slot.value = block;
       }
@@ -2866,6 +2864,7 @@ final class _NonScrollingPayloadHostState
     if (blockId == null) {
       return null;
     }
+    final bool isStream = widget.streamActiveListenable != null;
     final RootBlockSpanHandle? existing = _spanHandles?[blockId];
     if (existing != null) {
       return existing.listenable;
@@ -2880,7 +2879,7 @@ final class _NonScrollingPayloadHostState
         final List<MarkdownBlockNode>? visible = _lastVisibleBlocks;
         if (visible != null) {
           for (int i = 0; i < visible.length; i++) {
-            if (visible[i].blockId == blockId) {
+            if (topLevelSlotIdOf(visible[i], isStream: isStream) == blockId) {
               revived.updateNode(visible[i], nextBlockIndex: i);
               break;
             }
@@ -2898,7 +2897,7 @@ final class _NonScrollingPayloadHostState
     final List<MarkdownBlockNode>? visible = _lastVisibleBlocks;
     if (visible != null) {
       for (int i = 0; i < visible.length; i++) {
-        if (visible[i].blockId == blockId) {
+        if (topLevelSlotIdOf(visible[i], isStream: isStream) == blockId) {
           return ((_spanHandles ??= <String, RootBlockSpanHandle>{})[blockId] =
                   RootBlockSpanHandle(visible[i], blockIndex: i))
               .listenable;
@@ -3008,6 +3007,7 @@ final class _NonScrollingPayloadHostState
           p.document,
           showFrontmatter: p.showFrontmatter,
         );
+    final bool isStream = widget.streamActiveListenable != null;
     final List<MarkdownBlockNode>? prevBlocks = _lastVisibleBlocks;
     if (prevBlocks != null && !blockListsIdentical(prevBlocks, visibleBlocks)) {
       final bool hasActiveHandles =
@@ -3030,6 +3030,7 @@ final class _NonScrollingPayloadHostState
           spanHandles: _spanHandles,
           retiredSpanHandles: tracker,
           selectionBook: _selectionBook,
+          isStream: isStream,
         );
         _rowBottomSpacings.retainWhere(_cachedBlockNodes.containsKey);
       }
@@ -3107,7 +3108,7 @@ final class _NonScrollingPayloadHostState
       int index,
     ) {
       final MarkdownBlockNode block = visibleBlocks[index];
-      final String blockId = block.blockId;
+      final String blockId = topLevelSlotIdOf(block, isStream: isStream);
       final bool receivesFloats = rowMayReceiveFloats(floatHostRows, index);
       final MarkdownBlockRenderContext rowContext = receivesFloats
           ? renderContext.copyWith(mayReceiveFloats: true)
@@ -3229,6 +3230,13 @@ final class _NonScrollingPayloadHostState
         blockRenderContext,
         isTopLevel: true,
       );
+      if (entry != null && isStream) {
+        seedUnchangedNestingFacts(
+          entry.node,
+          block,
+          fallbackOptions: p.document.options,
+        );
+      }
       final Widget inner = entry == null
           ? buildInner()
           : _nestedReuse.rebuild(blockId, buildInner);

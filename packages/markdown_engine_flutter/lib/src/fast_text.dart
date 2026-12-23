@@ -68,6 +68,7 @@ import 'code_tab_stops.dart'
         codeTabStopsReachesPast,
         layoutCodeTabStopsText,
         layoutInlineCodeTabs;
+import 'design_values.dart' show defaultFloatGap;
 import 'find_highlight.dart';
 import 'float_flow.dart'
     show
@@ -2930,7 +2931,7 @@ final class MarkdownFlowText extends StatelessWidget {
     this.textScaler = TextScaler.noScaling,
     this.locale,
     this.chrome = FastTextChrome.none,
-    this.floatGap = 20.0,
+    this.floatGap = defaultFloatGap,
     this.mayReceiveFloats = false,
     this.selectionColor,
     this.focusedControlId,
@@ -3143,7 +3144,7 @@ final class RenderMarkdownFlowText extends RenderBox
     this._textScaler = TextScaler.noScaling,
     this._locale,
     this._chrome = FastTextChrome.none,
-    this._floatGap = 20.0,
+    this._floatGap = defaultFloatGap,
     this.mayReceiveFloats = false,
     this._selectionColor,
     this._focusedControlId,
@@ -3759,14 +3760,55 @@ final class RenderMarkdownFlowText extends RenderBox
   }
 
   @override
-  double leastWidthFor(double leastTextWidth) => _leastRunWidth(
-    this,
-    firstChild: firstChild,
-    childAfter: childAfter,
-    text: _span,
-    inputs: _intrinsicInput(min: false).paragraph,
-    leastTextWidth: leastTextWidth,
-  );
+  double leastWidthFor(double leastTextWidth) {
+    final BandedTextInput input = _intrinsicInput(min: false);
+    final double blockLine = _layout.maxIntrinsicWidth(input) + 1.0;
+    final List<PlaceholderDimensions> drawnDimensions =
+        <PlaceholderDimensions>[];
+    double blocks = 0.0;
+    bool holdsBlocks = false;
+    int i = 0;
+    for (
+      RenderBox? child = firstChild;
+      child != null;
+      child = childAfter(child), i++
+    ) {
+      if (i < _placeholderSides.length && _placeholderSides[i] != null) {
+        continue;
+      }
+      final double width = child.getMaxIntrinsicWidth(double.infinity);
+      final MarkdownInlineBlockBox? block =
+          _findInPlaceholder<MarkdownInlineBlockBox>(child);
+      if (block != null) {
+        holdsBlocks = true;
+        final double own = (block as RenderBox).getMaxIntrinsicWidth(
+          double.infinity,
+        );
+        final double scale = own > 0.0 ? width / own : 1.0;
+        blocks = math.max(
+          blocks,
+          scale * block.leastWidthFor(leastTextWidth / scale),
+        );
+      }
+      drawnDimensions.add(
+        PlaceholderDimensions(
+          size: Size(block == null ? width : blockLine, 0.0),
+          alignment: ui.PlaceholderAlignment.baseline,
+          baseline: TextBaseline.alphabetic,
+          baselineOffset: 0.0,
+        ),
+      );
+    }
+    return _layout.leastWidth(
+          input,
+          drawnDimensions: drawnDimensions,
+          blockLine: blockLine,
+          blocksLeastWidth: blocks,
+          holdsBlocks: holdsBlocks,
+          leastTextWidth: leastTextWidth,
+        ) +
+        _horizontalPad;
+  }
 
   @override
   double computeMinIntrinsicWidth(double height) =>

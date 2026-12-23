@@ -127,6 +127,33 @@ Widget buildHandledMarkdownBlockScope({
   return MarkdownBlockScope._fromHandle(handle, key: key, child: child);
 }
 
+/// Returns the slot identity of a top-level [list]: its starting source offset
+/// in a stream ([isStream]) when parsed from source, so unfreezing or
+/// finishing an open list keeps the list's mounted slot across tail-group
+/// [ListNode.blockId] prefix changes, and [ListNode.blockId] otherwise.
+String streamTopListId(ListNode list, {required bool isStream}) =>
+    isStream && list.span != SourceSpan.zero
+    ? 'list@${list.span.startOffset}'
+    : list.blockId;
+
+/// Returns the top-level host slot identity of [block]: [streamTopListId] for
+/// a [ListNode], and [MarkdownBlockNode.blockId] for every other block.
+String topLevelSlotIdOf(MarkdownBlockNode block, {required bool isStream}) =>
+    block is ListNode
+    ? streamTopListId(block, isStream: isStream)
+    : block.blockId;
+
+/// Returns the branch identity of item [index] in [list]: its slot within
+/// [streamTopListId] in a stream ([isStream]), so leading items freezing,
+/// unfreezing or finishing preserve scroll offset, active drags, focus and
+/// uncontrolled `<details>` open state across tail-group id prefix rotations,
+/// and the item's own [ListItemNode.blockId] in an edited or static document
+/// so inserted or removed items above follow content.
+String listItemBranchId(ListNode list, int index, {required bool isStream}) =>
+    isStream
+    ? '${streamTopListId(list, isStream: true)}#$index'
+    : list.items[index].blockId;
+
 /// Package-internal interface implemented by top-level block hosts so
 /// [MarkdownBlockScope.maybeSpanOf] resolves top-level block spans lazily
 /// without mounting `InheritedWidget`s on the default path.
@@ -840,6 +867,7 @@ void reconcileCachedBlocksAndSpanHandles({
   required Map<String, RootBlockSpanHandle>? spanHandles,
   required RetiredSpanHandleTracker? retiredSpanHandles,
   MarkdownBlockSelectionBook? selectionBook,
+  bool isStream = false,
 }) {
   final bool hasHandles = spanHandles != null && spanHandles.isNotEmpty;
   final bool hasRetired =
@@ -849,20 +877,23 @@ void reconcileCachedBlocksAndSpanHandles({
     return;
   }
 
+  String slotIdOf(MarkdownBlockNode block) =>
+      topLevelSlotIdOf(block, isStream: isStream);
+
   final int prevLen = prevBlocks.length;
   final int nextLen = nextBlocks.length;
   final int minLen = prevLen < nextLen ? prevLen : nextLen;
   int prefix = 0;
   while (prefix < minLen &&
-      prevBlocks[prefix].blockId == nextBlocks[prefix].blockId) {
+      slotIdOf(prevBlocks[prefix]) == slotIdOf(nextBlocks[prefix])) {
     prefix++;
   }
   int prevDirtyEnd = prevLen;
   int nextDirtyEnd = nextLen;
   while (prevDirtyEnd > prefix &&
       nextDirtyEnd > prefix &&
-      prevBlocks[prevDirtyEnd - 1].blockId ==
-          nextBlocks[nextDirtyEnd - 1].blockId) {
+      slotIdOf(prevBlocks[prevDirtyEnd - 1]) ==
+          slotIdOf(nextBlocks[nextDirtyEnd - 1])) {
     prevDirtyEnd--;
     nextDirtyEnd--;
   }
@@ -870,14 +901,14 @@ void reconcileCachedBlocksAndSpanHandles({
 
   Map<String, int>? dirtyNextIndex;
   int? resolveNewIndex(String id, int oldIdx) {
-    if (oldIdx >= 0 && oldIdx < prefix && nextBlocks[oldIdx].blockId == id) {
+    if (oldIdx >= 0 && oldIdx < prefix && slotIdOf(nextBlocks[oldIdx]) == id) {
       return oldIdx;
     }
     if (oldIdx >= prevDirtyEnd && oldIdx < prevLen) {
       final int shifted = oldIdx + suffixDelta;
       if (shifted >= nextDirtyEnd &&
           shifted < nextLen &&
-          nextBlocks[shifted].blockId == id) {
+          slotIdOf(nextBlocks[shifted]) == id) {
         return shifted;
       }
     }
@@ -887,14 +918,14 @@ void reconcileCachedBlocksAndSpanHandles({
     }
     if (dirtyLen <= 8) {
       for (int i = prefix; i < nextDirtyEnd; i++) {
-        if (nextBlocks[i].blockId == id) {
+        if (slotIdOf(nextBlocks[i]) == id) {
           return i;
         }
       }
       return null;
     }
     final Map<String, int> map = dirtyNextIndex ??= <String, int>{
-      for (int i = prefix; i < nextDirtyEnd; i++) nextBlocks[i].blockId: i,
+      for (int i = prefix; i < nextDirtyEnd; i++) slotIdOf(nextBlocks[i]): i,
     };
     return map[id];
   }

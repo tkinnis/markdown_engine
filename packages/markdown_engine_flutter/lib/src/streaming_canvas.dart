@@ -53,14 +53,16 @@ import 'block_gap.dart'
     show BlockGapContext, blockGap, listItemGapAfter, listUsesScalarItemGap;
 import 'block_renderer.dart'
     show
+        ListItemBranch,
+        NestedInsetMemo,
         VisibleBlocks,
         blockquoteVerticalPadding,
         containerHorizontalInsets,
-        ListItemBranch,
-        NestedInsetMemo,
         listItemBranchFor,
         nestedInsetMemoFor,
-        resolveCanvasNestedContainerOverflow;
+        resolveCanvasNestedContainerOverflow,
+        seedUnchangedNestingFacts;
+import 'block_scope.dart' show listItemBranchId;
 import 'code_tab_stops.dart'
     show
         applyMarkdownCodeTabStops,
@@ -2296,7 +2298,13 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
               rawPrev.slotIndex >= visibleIdx &&
               rawPrev.block.blockId == b.blockId)
           ? rawPrev
-          : null;
+          : (b is ListNode &&
+                    oldSlot != null &&
+                    oldSlot.block is ListNode &&
+                    b.span != SourceSpan.zero &&
+                    oldSlot.block.span.startOffset == b.span.startOffset
+                ? oldSlot
+                : null);
       final _CanvasNodeLayout layout;
       if (!configInvalid &&
           prev != null &&
@@ -5154,6 +5162,16 @@ final class _ResolvedCanvasStyles {
         final MarkdownOptions? fallbackOptions = softBreakAsHardBreak
             ? _softBreakHardOptions
             : null;
+        if (previousNode != null &&
+            nestedInsetMemo == null &&
+            !nestedInsetChecked &&
+            !insideContainerHScroll) {
+          seedUnchangedNestingFacts(
+            previousNode,
+            node,
+            fallbackOptions: fallbackOptions,
+          );
+        }
         final NestedInsetMemo? branchMemo =
             nestedInsetMemo ??
             ((!nestedInsetChecked && !insideContainerHScroll)
@@ -5444,7 +5462,7 @@ final class _ResolvedCanvasStyles {
 
   /// Item [index] of [list] as a list of one with the item's own number.
   static ListNode _listOfItem(ListNode list, int index) => ListNode(
-    blockId: list.items[index].blockId,
+    blockId: listItemBranchId(list, index, isStream: true),
     items: <ListItemNode>[list.items[index]],
     ordered: list.ordered,
     start: list.start + index,

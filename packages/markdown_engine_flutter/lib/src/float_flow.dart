@@ -93,24 +93,30 @@ int floatedCountOf(int floats) {
   return maxFloatsPerFlow;
 }
 
+/// The width a float of [imageWidth] reserves in its line band: its image and
+/// the [gap] on its text side (`MarkdownBlockMetrics.floatGap`).
+double floatMarginWidthOf(double imageWidth, double gap) => imageWidth + gap;
+
 /// The margin box of a float whose image is drawn at [imageRect]: the image
 /// with [gap] added on the side the text beside it runs, the right for a
 /// [MarkdownFloatSide.left] float and the left for a right one.
-Rect floatMarginRectOf(MarkdownFloatSide side, Rect imageRect, double gap) =>
-    switch (side) {
-      MarkdownFloatSide.left => Rect.fromLTRB(
-        imageRect.left,
-        imageRect.top,
-        imageRect.right + gap,
-        imageRect.bottom,
-      ),
-      MarkdownFloatSide.right => Rect.fromLTRB(
-        imageRect.left - gap,
-        imageRect.top,
-        imageRect.right,
-        imageRect.bottom,
-      ),
-    };
+Rect floatMarginRectOf(MarkdownFloatSide side, Rect imageRect, double gap) {
+  final double marginWidth = floatMarginWidthOf(imageRect.width, gap);
+  return switch (side) {
+    MarkdownFloatSide.left => Rect.fromLTRB(
+      imageRect.left,
+      imageRect.top,
+      imageRect.left + marginWidth,
+      imageRect.bottom,
+    ),
+    MarkdownFloatSide.right => Rect.fromLTRB(
+      imageRect.right - marginWidth,
+      imageRect.top,
+      imageRect.right,
+      imageRect.bottom,
+    ),
+  };
+}
 
 /// A placed float as the flow reads it: its side, the rectangle its image is
 /// drawn in and its margin box, in the coordinates of the box that holds it.
@@ -1282,7 +1288,7 @@ bool floatFitsAt(
   final double imageWidth = width.isFinite
       ? math.min(imageSize.width, math.max(0.0, width))
       : imageSize.width;
-  if (room >= imageWidth + gap + reserve - _fitTolerance) {
+  if (room >= floatMarginWidthOf(imageWidth, gap) + reserve - _fitTolerance) {
     return true;
   }
   return reserve <= _fitTolerance &&
@@ -1334,7 +1340,7 @@ FloatExclusion placeFloat({
   final double imageWidth = width.isFinite
       ? math.min(imageSize.width, math.max(0.0, width))
       : imageSize.width;
-  final double marginWidth = imageWidth + gap;
+  final double marginWidth = floatMarginWidthOf(imageWidth, gap);
   final FloatBand band = nextBandFor(
     placed,
     top: math.max(top, placed.lowestTop),

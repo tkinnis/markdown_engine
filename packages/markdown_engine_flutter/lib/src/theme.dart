@@ -331,7 +331,7 @@ final class MarkdownBlockMetrics {
     this.footnoteGutterGap = 8.0,
     this.footnoteTrailingWrapTopGap = 2.0,
     this.minNestedContentEm = 12.0,
-    this.floatGap = 20.0,
+    this.floatGap = defaultFloatGap,
   });
 
   /// Multiplier applied to [MarkdownThemeData.blockSpacing] inside nested

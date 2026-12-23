@@ -321,6 +321,13 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
   /// slots, followed so the sliver builds its rows once the stream ends.
   ValueListenable<bool>? _streamActivity;
 
+  bool get _isStream =>
+      _widgetStreamActiveNotifier != null ||
+      (mounted &&
+          MarkdownStreamingHostScope.readOnly(context)
+                  ?.streamActiveListenable !=
+              null);
+
   MarkdownBlockRenderContext? _blockCacheContext;
 
   /// Whether `copyTextStyle` is rendered, and the container rule that goes
@@ -873,6 +880,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
             spanHandles: _spanHandles,
             retiredSpanHandles: tracker,
             selectionBook: _selectionBook,
+            isStream: _isStream,
           );
           _rowBottomSpacings.retainWhere(_cachedBlockNodes.containsKey);
         }
@@ -1082,14 +1090,20 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
   /// placing a row at another block's index.
   int? _visibleIndexOf(String id) {
     final List<MarkdownBlockNode> blocks = _visibleBlocks;
+    final bool isStream = _isStream;
     final CachedBlockEntry? cached = _cachedBlockNodes[id];
     if (cached != null) {
       final int index = cached.blockIndex;
-      if (index >= 0 && index < blocks.length && blocks[index].blockId == id) {
+      if (index >= 0 &&
+          index < blocks.length &&
+          topLevelSlotIdOf(blocks[index], isStream: isStream) == id) {
         return index;
       }
     }
-    final Map<String, int> map = _idToIndex ??= _indexBlockIds(blocks);
+    final Map<String, int> map = _idToIndex ??= _indexBlockIds(
+      blocks,
+      isStream: isStream,
+    );
     return map[id];
   }
 
@@ -1829,9 +1843,10 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
         ? null
         : _FloatChainRows(floatTable, renderContext);
 
+    final bool isStream = streamActiveListenable != null;
     Widget? buildBlock(BuildContext itemContext, int index) {
       final MarkdownBlockNode block = blocks[index];
-      final String blockId = block.blockId;
+      final String blockId = topLevelSlotIdOf(block, isStream: isStream);
       final bool receivesFloats =
           floatHostRows.isNotEmpty &&
           rowMayReceiveFloats(
@@ -1997,6 +2012,13 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
         blockRenderContext,
         isTopLevel: true,
       );
+      if (entry != null && isStream) {
+        seedUnchangedNestingFacts(
+          entry.node,
+          block,
+          fallbackOptions: widget.document.options,
+        );
+      }
       final Widget inner = entry == null
           ? buildInner()
           : _nestedReuse.rebuild(blockId, buildInner);
@@ -2525,8 +2547,16 @@ final class _StreamingBlockSlotState extends State<_StreamingBlockSlot>
       inner = _cachedInner!;
       _cachedNode = node;
     } else {
+      final bool isStream = widget.renderContext.streamActiveListenable != null;
+      if (_cachedNode != null && isStream) {
+        seedUnchangedNestingFacts(
+          _cachedNode!,
+          node,
+          fallbackOptions: effectiveContext.documentOptions,
+        );
+      }
       inner = _nestedReuse.rebuild(
-        node.blockId,
+        topLevelSlotIdOf(node, isStream: isStream),
         () => buildMarkdownBlockWidget(
           context,
           node,
@@ -2843,14 +2873,18 @@ int _debugBlockIdMaps = 0;
 @visibleForTesting
 int get debugBlockIdMapCount => _debugBlockIdMaps;
 
-/// A map of the id of each of [blocks] to its index.
-Map<String, int> _indexBlockIds(List<MarkdownBlockNode> blocks) {
+/// A map of the slot id of each of [blocks] to its index.
+Map<String, int> _indexBlockIds(
+  List<MarkdownBlockNode> blocks, {
+  bool isStream = false,
+}) {
   assert(() {
     _debugBlockIdMaps++;
     return true;
   }());
   return <String, int>{
-    for (int i = 0; i < blocks.length; i++) blocks[i].blockId: i,
+    for (int i = 0; i < blocks.length; i++)
+      topLevelSlotIdOf(blocks[i], isStream: isStream): i,
   };
 }
 
