@@ -82,7 +82,10 @@ void main() {
         await tester.pumpAndSettle();
         await tester.tap(find.byKey(const Key('step-chunk-button')));
         await tester.pump();
-        expect(find.text('Streaming Assistant Response'), findsOneWidget);
+        expect(
+          find.bySemanticsLabel('Streaming Assistant Response'),
+          findsOneWidget,
+        );
 
         await tester.tap(find.byKey(const Key('step-chunk-button')));
         await tester.pump();
