@@ -18094,6 +18094,12 @@ String _serializeResolvedHtmlNodes(
     if (text.isEmpty) {
       return;
     }
+    if (node._mdOrigin != null) {
+      // The Markdown text passes read this text, so the raw HTML ones,
+      // which would link the text of a Markdown autolink again, do not.
+      _writeEscapedHtmlText(out, text);
+      return;
+    }
     if (canMath && autolinkSkipDepth == 0 && foreignDepth == 0) {
       final List<GithubDollarMathMatch> mathMatches =
           findGithubRawHtmlDollarMath(text);
@@ -23803,6 +23809,7 @@ final class HtmlTreeBuilder {
       final String? text = switch (node) {
         SoftBreakNode() || HardBreakNode() => '\n',
         CodeSpanNode() => node.literal,
+        AbbrInlineNode() => node.toPlainText(),
         _ => null,
       };
       if (text != null && text.isNotEmpty) {
@@ -26537,9 +26544,9 @@ final Expando<List<MarkdownInlineNode>> _foldFeedInlines =
     Expando<List<MarkdownInlineNode>>('fold feed inlines');
 
 /// Package-internal: records [original], the inline nodes of an open block
-/// as the inline parser made them, raw tags as written, for [paired], the
-/// list the block holds once its raw tags are paired. The document stream
-/// feeds the block's raw tags as written ([foldFeedInlinesOf]).
+/// with its raw tags as written and its text as the text passes left it, for
+/// [paired], the list the block holds once its raw tags are paired. The
+/// document stream feeds the block from them ([foldFeedInlinesOf]).
 void recordFoldFeedInlines(
   List<MarkdownInlineNode> paired,
   List<MarkdownInlineNode> original,
@@ -26551,7 +26558,7 @@ void recordFoldFeedInlines(
 
 /// Package-internal: the inline nodes the document stream feeds for the
 /// inline content of [holder], a paragraph, heading, table cell or
-/// definition group: its nodes as the inline parser made them when
+/// definition group: its nodes with raw tags as written when
 /// [recordFoldFeedInlines] recorded them, moved with [holder] when a later
 /// parse shifted it, else its children.
 List<MarkdownInlineNode> foldFeedInlinesOfHolder(Object holder) {
@@ -26811,8 +26818,9 @@ void walkFoldBlock(
 }
 
 /// Package-internal: the inline nodes the document stream feeds for
-/// [nodes], an open block's inline content: the nodes as the inline parser
-/// made them when [recordFoldFeedInlines] recorded them, else [nodes].
+/// [nodes], an open block's inline content: the nodes [recordFoldFeedInlines]
+/// recorded, their raw tags as written and their text as the text passes left
+/// it, else [nodes].
 @pragma('vm:prefer-inline')
 List<MarkdownInlineNode> foldFeedInlinesOf(List<MarkdownInlineNode> nodes) =>
     nodes.isEmpty ? nodes : (_foldFeedInlines[nodes] ?? nodes);

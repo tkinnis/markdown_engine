@@ -7042,7 +7042,8 @@ final class _InlineScanner {
   Set<TextNode>? _noAbbrTextNodes;
 
   /// Whether post-passes should record [TextNode] replacements into
-  /// [_postPassReplacements] to keep an open-block [HtmlTree] synchronized.
+  /// [_postPassReplacements], which keep an open-block [HtmlTree] and the
+  /// inlines the document stream feeds for the block in step with the text.
   bool _trackPostPassReplacements = false;
   Map<TextNode, List<MarkdownInlineNode>>? _postPassReplacements;
 
@@ -7434,9 +7435,7 @@ final class _InlineScanner {
       // them.
       _recorder?.flags |= resolutionDecodedFlag;
       _trackPostPassReplacements =
-          resolver._sc.captureOpenBlockTree &&
-          openBlockTree != null &&
-          (runAutolinks || runEmoji || runSmart || runAbbr);
+          runAutolinks || runEmoji || runSmart || runAbbr;
     }
     // Only the abbreviation pass cuts text after the autolink pass, so the
     // runs of the nodes the passes before it make are kept for it alone.
@@ -7461,7 +7460,9 @@ final class _InlineScanner {
     }
     final Map<TextNode, List<MarkdownInlineNode>>? replacements =
         _postPassReplacements;
-    if (replacements != null && openBlockTree != null) {
+    if (replacements != null &&
+        openBlockTree != null &&
+        sc.captureOpenBlockTree) {
       syncOpenBlockHtmlTree(openBlockTree, replacements);
     }
     _trackPostPassReplacements = false;
@@ -7474,7 +7475,12 @@ final class _InlineScanner {
       _coalesceTextNodes(nodes),
     );
     if (runHtmlPairing) {
-      recordFoldFeedInlines(out, unpaired);
+      recordFoldFeedInlines(
+        out,
+        replacements == null
+            ? unpaired
+            : _withPostPassReplacements(unpaired, replacements),
+      );
     }
     return out;
   }
@@ -11766,6 +11772,39 @@ final class _InlineScanner {
               Map<TextNode, List<MarkdownInlineNode>>.identity())[oldNode] =
           replacement;
     }
+  }
+
+  /// [nodes], a block's inlines before its raw tags were paired, with each
+  /// text node the text passes rewrote after the pairing as they left it:
+  /// [replacements] holds what each pass made of a text node, which a later
+  /// pass may have rewritten in turn.
+  List<MarkdownInlineNode> _withPostPassReplacements(
+    List<MarkdownInlineNode> nodes,
+    Map<TextNode, List<MarkdownInlineNode>> replacements,
+  ) {
+    void addFinal(MarkdownInlineNode node, List<MarkdownInlineNode> out) {
+      final List<MarkdownInlineNode>? next = node is TextNode
+          ? replacements[node]
+          : null;
+      if (next == null) {
+        out.add(node);
+        return;
+      }
+      for (int i = 0; i < next.length; i++) {
+        addFinal(next[i], out);
+      }
+    }
+
+    return freezeFreshList(
+      _mapTextNodes(nodes, (TextNode node) {
+        if (!replacements.containsKey(node)) {
+          return null;
+        }
+        final List<MarkdownInlineNode> out = <MarkdownInlineNode>[];
+        addFinal(node, out);
+        return out;
+      }, false),
+    );
   }
 
   /// Returns `+1` for a non-self-closing `<abbr>` start tag, `-1` for a
