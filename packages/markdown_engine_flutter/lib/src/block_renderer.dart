@@ -3,7 +3,7 @@ import 'dart:math' as math;
 import 'dart:typed_data' show Float64List, Int32List;
 
 import 'package:flutter/foundation.dart'
-    show ValueListenable, immutable, listEquals, precisionErrorTolerance;
+    show ValueListenable, immutable, listEquals;
 import 'package:flutter/rendering.dart'
     show
         BoxHitTestResult,
@@ -3498,24 +3498,6 @@ EdgeInsetsDirectional _definitionContentPadding(MarkdownBlockMetrics bm) {
   };
 }
 
-double _memoOwnInset(
-  MarkdownBlockNode node,
-  MarkdownThemeData theme,
-  double fontSize,
-  TextScaler textScaler, {
-  required bool alertYields,
-  required bool includeYieldable,
-}) {
-  final ({double fixed, double yieldable}) insets = containerHorizontalInsets(
-    node,
-    theme,
-    fontSize,
-    textScaler,
-    alertYields: alertYields,
-  );
-  return includeYieldable ? insets.fixed + insets.yieldable : insets.fixed;
-}
-
 /// Sentinel key holding the branch root's minimum nested content width inside
 /// a deep-branch inset memo map.
 final Object _branchMinContentWidthKey = Object();
@@ -3535,9 +3517,8 @@ double _branchMinContentWidth(
 /// [node] down to any leaf block in one bottom-up pass.
 ///
 /// Only the fixed portion of each container's horizontal inset (borders, start
-/// padding, gutters) is accumulated unless [includeYieldable] is `true`. When
-/// [alertYields] is `false`, an [AlertNode]'s full horizontal inset is treated
-/// as fixed.
+/// padding, gutters) is accumulated. When [alertYields] is `false`, an
+/// [AlertNode]'s full horizontal inset is treated as fixed.
 double populateNestedInsetMemo(
   MarkdownBlockNode node,
   MarkdownThemeData theme,
@@ -3546,7 +3527,6 @@ double populateNestedInsetMemo(
   Map<Object, double> memo, {
   MarkdownOptions? fallbackOptions,
   bool alertYields = true,
-  bool includeYieldable = false,
 }) {
   final double? existing = memo[node.contentIdentity];
   if (existing != null) {
@@ -3556,14 +3536,13 @@ double populateNestedInsetMemo(
   final double total;
   switch (node) {
     case BlockQuoteNode():
-      final double own = _memoOwnInset(
+      final double own = containerHorizontalInsets(
         node,
         theme,
         fontSize,
         textScaler,
         alertYields: alertYields,
-        includeYieldable: includeYieldable,
-      );
+      ).fixed;
       double childMax = 0.0;
       for (int i = 0; i < node.children.length; i++) {
         final double c = populateNestedInsetMemo(
@@ -3574,7 +3553,6 @@ double populateNestedInsetMemo(
           memo,
           fallbackOptions: fallbackOptions,
           alertYields: alertYields,
-          includeYieldable: includeYieldable,
         );
         if (c > childMax) {
           childMax = c;
@@ -3582,14 +3560,13 @@ double populateNestedInsetMemo(
       }
       total = own + childMax;
     case AlertNode():
-      final double own = _memoOwnInset(
+      final double own = containerHorizontalInsets(
         node,
         theme,
         fontSize,
         textScaler,
         alertYields: alertYields,
-        includeYieldable: includeYieldable,
-      );
+      ).fixed;
       double childMax = 0.0;
       for (int i = 0; i < node.children.length; i++) {
         final double c = populateNestedInsetMemo(
@@ -3600,7 +3577,6 @@ double populateNestedInsetMemo(
           memo,
           fallbackOptions: fallbackOptions,
           alertYields: alertYields,
-          includeYieldable: includeYieldable,
         );
         if (c > childMax) {
           childMax = c;
@@ -3608,14 +3584,13 @@ double populateNestedInsetMemo(
       }
       total = own + childMax;
     case ListNode():
-      final double own = _memoOwnInset(
+      final double own = containerHorizontalInsets(
         node,
         theme,
         fontSize,
         textScaler,
         alertYields: alertYields,
-        includeYieldable: includeYieldable,
-      );
+      ).fixed;
       double childMax = 0.0;
       for (int i = 0; i < node.items.length; i++) {
         final List<MarkdownBlockNode> children = node.items[i].children;
@@ -3628,7 +3603,6 @@ double populateNestedInsetMemo(
             memo,
             fallbackOptions: fallbackOptions,
             alertYields: alertYields,
-            includeYieldable: includeYieldable,
           );
           if (c > childMax) {
             childMax = c;
@@ -3647,7 +3621,6 @@ double populateNestedInsetMemo(
           memo,
           fallbackOptions: fallbackOptions,
           alertYields: alertYields,
-          includeYieldable: includeYieldable,
         );
         if (c > childMax) {
           childMax = c;
@@ -3655,14 +3628,13 @@ double populateNestedInsetMemo(
       }
       total = childMax;
     case DefinitionListNode():
-      final double own = _memoOwnInset(
+      final double own = containerHorizontalInsets(
         node,
         theme,
         fontSize,
         textScaler,
         alertYields: alertYields,
-        includeYieldable: includeYieldable,
-      );
+      ).fixed;
       double childMax = 0.0;
       for (int g = 0; g < node.groups.length; g++) {
         final List<List<MarkdownBlockNode>> defs = node.groups[g].definitions;
@@ -3677,7 +3649,6 @@ double populateNestedInsetMemo(
               memo,
               fallbackOptions: fallbackOptions,
               alertYields: alertYields,
-              includeYieldable: includeYieldable,
             );
             if (c > childMax) {
               childMax = c;
@@ -3687,14 +3658,13 @@ double populateNestedInsetMemo(
       }
       total = own + childMax;
     case DetailsBlockNode():
-      final double own = _memoOwnInset(
+      final double own = containerHorizontalInsets(
         node,
         theme,
         fontSize,
         textScaler,
         alertYields: alertYields,
-        includeYieldable: includeYieldable,
-      );
+      ).fixed;
       double childMax = 0.0;
       for (int i = 0; i < node.children.length; i++) {
         final double c = populateNestedInsetMemo(
@@ -3705,7 +3675,6 @@ double populateNestedInsetMemo(
           memo,
           fallbackOptions: fallbackOptions,
           alertYields: alertYields,
-          includeYieldable: includeYieldable,
         );
         if (c > childMax) {
           childMax = c;
@@ -3723,7 +3692,6 @@ double populateNestedInsetMemo(
           memo,
           fallbackOptions: fallbackOptions,
           alertYields: alertYields,
-          includeYieldable: includeYieldable,
         );
         if (c > childMax) {
           childMax = c;
@@ -3731,14 +3699,13 @@ double populateNestedInsetMemo(
       }
       total = childMax;
     case FigureBlockNode():
-      final double own = _memoOwnInset(
+      final double own = containerHorizontalInsets(
         node,
         theme,
         fontSize,
         textScaler,
         alertYields: alertYields,
-        includeYieldable: includeYieldable,
-      );
+      ).fixed;
       double childMax = 0.0;
       for (int i = 0; i < node.children.length; i++) {
         final double c = populateNestedInsetMemo(
@@ -3749,7 +3716,6 @@ double populateNestedInsetMemo(
           memo,
           fallbackOptions: fallbackOptions,
           alertYields: alertYields,
-          includeYieldable: includeYieldable,
         );
         if (c > childMax) {
           childMax = c;
@@ -3771,7 +3737,6 @@ double populateNestedInsetMemo(
           memo,
           fallbackOptions: fallbackOptions,
           alertYields: alertYields,
-          includeYieldable: includeYieldable,
         );
         if (c > childMax) {
           childMax = c;
@@ -3789,7 +3754,6 @@ double populateNestedInsetMemo(
           memo,
           fallbackOptions: fallbackOptions,
           alertYields: alertYields,
-          includeYieldable: includeYieldable,
         );
         if (c > childMax) {
           childMax = c;
@@ -3797,14 +3761,13 @@ double populateNestedInsetMemo(
       }
       total = childMax;
     case FootnoteDefinitionNode():
-      final double own = _memoOwnInset(
+      final double own = containerHorizontalInsets(
         node,
         theme,
         fontSize,
         textScaler,
         alertYields: alertYields,
-        includeYieldable: includeYieldable,
-      );
+      ).fixed;
       final double noteFont = fontSize * bm.footnoteFontScale;
       double childMax = 0.0;
       for (int i = 0; i < node.children.length; i++) {
@@ -3816,7 +3779,6 @@ double populateNestedInsetMemo(
           memo,
           fallbackOptions: fallbackOptions,
           alertYields: alertYields,
-          includeYieldable: includeYieldable,
         );
         if (c > childMax) {
           childMax = c;
@@ -3838,7 +3800,6 @@ double populateNestedInsetMemo(
               memo,
               fallbackOptions: fallbackOptions,
               alertYields: alertYields,
-              includeYieldable: includeYieldable,
             );
             if (c > childMax) {
               childMax = c;
@@ -3923,68 +3884,92 @@ nestedContainerOverflowThresholds({
 }
 
 /// Resolves nested-container horizontal overflow activation and finite layout
-/// width for direct canvas renderers.
-({bool overflows, double layoutWidth, Map<Object, double>? memo})
-resolveCanvasNestedContainerOverflow({
+/// width for direct canvas renderers using the branch root's [nestedInsetMemo].
+///
+/// Creates no memo: returns non-overflowing [availableWidth] whenever
+/// [insideContainerHScroll] is `true` or [nestedInsetMemo] is `null`.
+({bool overflows, double layoutWidth}) resolveCanvasNestedContainerOverflow({
   required MarkdownBlockNode node,
   required double availableWidth,
   required MarkdownThemeData theme,
   required TextScaler textScaler,
   required bool insideContainerHScroll,
-  Map<Object, double>? nestedInsetMemo,
+  required Map<Object, double>? nestedInsetMemo,
+  double? ownFixed,
+  MarkdownOptions? fallbackOptions,
 }) {
-  if (insideContainerHScroll) {
-    return (
-      overflows: false,
-      layoutWidth: availableWidth,
-      memo: nestedInsetMemo,
-    );
+  if (insideContainerHScroll || nestedInsetMemo == null) {
+    return (overflows: false, layoutWidth: availableWidth);
   }
-  final ({double fixed, double yieldable}) insets = containerHorizontalInsets(
-    node,
-    theme,
-    theme.fontSize,
-    textScaler,
-  );
-  final double ownInset = insets.fixed + insets.yieldable;
-  final double minContentW = theme.blockMetrics.effectiveMinNestedContentWidth(
-    theme.fontSize,
-    textScaler: textScaler,
-  );
-  if (availableWidth + precisionErrorTolerance >= ownInset + minContentW) {
-    return (
-      overflows: false,
-      layoutWidth: availableWidth,
-      memo: nestedInsetMemo,
-    );
-  }
-  final Map<Object, double> memo = nestedInsetMemo ?? <Object, double>{};
-  final double totalInset = populateNestedInsetMemo(
-    node,
-    theme,
-    theme.fontSize,
-    textScaler,
-    memo,
-    includeYieldable: true,
-  );
+  final double ownInset =
+      ownFixed ??
+      containerHorizontalInsets(node, theme, theme.fontSize, textScaler).fixed;
+  final double totalInset =
+      nestedInsetMemo[node.contentIdentity] ??
+      populateNestedInsetMemo(
+        node,
+        theme,
+        theme.fontSize,
+        textScaler,
+        nestedInsetMemo,
+        fallbackOptions: fallbackOptions,
+      );
   final ({double triggerWidth, double expandedChildWidth}) thresholds =
       nestedContainerOverflowThresholds(
         ownInset: ownInset,
         totalInset: totalInset,
         theme: theme,
         textScaler: textScaler,
+        minContentWidth: _branchMinContentWidth(
+          nestedInsetMemo,
+          theme,
+          textScaler,
+        ),
       );
-  final ({bool overflows, double layoutWidth}) resolved =
-      resolveNestedContainerOverflowWidth(
-        availableWidth: availableWidth,
-        triggerWidth: thresholds.triggerWidth,
-        expandedChildWidth: thresholds.expandedChildWidth,
-      );
-  return (
-    overflows: resolved.overflows,
-    layoutWidth: resolved.layoutWidth,
-    memo: memo,
+  return resolveNestedContainerOverflowWidth(
+    availableWidth: availableWidth,
+    triggerWidth: thresholds.triggerWidth,
+    expandedChildWidth: thresholds.expandedChildWidth,
   );
+}
+
+/// Returns the horizontal width that [node]'s descendants require below [node]
+/// in a deep container branch memoized in [memo]: the deepest descendant fixed
+/// horizontal inset below [ownFixed] plus the branch root's minimum nested
+/// content width.
+double nestedInsetRequiredBelow(
+  MarkdownBlockNode node,
+  Map<Object, double> memo, {
+  required double ownFixed,
+  required MarkdownThemeData theme,
+  TextScaler? textScaler,
+  BuildContext? context,
+  MarkdownOptions? fallbackOptions,
+  bool alertYields = true,
+}) {
+  double? totalFixed = memo[node.contentIdentity];
+  double? branchMinW = memo[_branchMinContentWidthKey];
+  if (totalFixed == null || branchMinW == null) {
+    final TextScaler resolvedScaler =
+        textScaler ??
+        (context != null
+            ? MarkdownRenderEnvironment.resolve(context).textScaler
+            : TextScaler.noScaling);
+    totalFixed ??= populateNestedInsetMemo(
+      node,
+      theme,
+      theme.fontSize,
+      resolvedScaler,
+      memo,
+      fallbackOptions: fallbackOptions,
+      alertYields: alertYields,
+    );
+    branchMinW ??= theme.blockMetrics.effectiveMinNestedContentWidth(
+      theme.fontSize,
+      textScaler: resolvedScaler,
+    );
+  }
+  return math.max(0.0, totalFixed - ownFixed) + branchMinW;
 }
 
 MarkdownBlockRenderContext _ensureNestedInsetContext(
@@ -4032,33 +4017,19 @@ MarkdownFlowYieldSpec? _yieldSpecFor(
   if (memo == null) {
     return null;
   }
-  double? totalFixed = memo[node.contentIdentity];
-  double? branchMinW = memo[_branchMinContentWidthKey];
-  if (totalFixed == null || branchMinW == null) {
-    final MarkdownThemeData theme = renderContext.theme;
-    final TextScaler textScaler =
-        (env ??
-                renderContext.environment ??
-                MarkdownRenderEnvironment.resolve(context))
-            .textScaler;
-    totalFixed ??= populateNestedInsetMemo(
-      node,
-      theme,
-      theme.fontSize,
-      textScaler,
-      memo,
-      fallbackOptions: renderContext.documentOptions,
-      alertYields: renderContext.delegates.alertBuilder == null,
-    );
-    branchMinW ??= theme.blockMetrics.effectiveMinNestedContentWidth(
-      theme.fontSize,
-      textScaler: textScaler,
-    );
-  }
   return (
     decisionFixed: decisionFixed,
     decisionYieldable: decisionYieldable,
-    requiredBelow: math.max(0.0, totalFixed - ownFixed) + branchMinW,
+    requiredBelow: nestedInsetRequiredBelow(
+      node,
+      memo,
+      ownFixed: ownFixed,
+      theme: renderContext.theme,
+      textScaler: (env ?? renderContext.environment)?.textScaler,
+      context: context,
+      fallbackOptions: renderContext.documentOptions,
+      alertYields: renderContext.delegates.alertBuilder == null,
+    ),
   );
 }
 

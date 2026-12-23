@@ -56,6 +56,8 @@ import 'block_renderer.dart'
         VisibleBlocks,
         blockquoteVerticalPadding,
         containerHorizontalInsets,
+        nestedInsetMemoFor,
+        nestedInsetRequiredBelow,
         resolveCanvasNestedContainerOverflow;
 import 'code_tab_stops.dart'
     show
@@ -727,6 +729,9 @@ final class _CanvasBlockQuoteLayout extends _CanvasNodeLayout {
     required this.contentWidth,
     required this.contentHeight,
     required this.childDx,
+    required this.childMaxW,
+    required this.childInsideHScroll,
+    required this.childInMemoMode,
     required this.childOffsetsY,
     required this.children,
     required this.firstVisibleChildIndex,
@@ -745,6 +750,9 @@ final class _CanvasBlockQuoteLayout extends _CanvasNodeLayout {
   final double contentWidth;
   final double contentHeight;
   final double childDx;
+  final double childMaxW;
+  final bool childInsideHScroll;
+  final bool childInMemoMode;
   final List<double> childOffsetsY;
   final List<_CanvasNodeLayout> children;
   final int firstVisibleChildIndex;
@@ -831,6 +839,8 @@ final class _CanvasListLayout extends _CanvasNodeLayout {
     this.contentWidth = 0.0,
     this.contentHeight = 0.0,
     this.isRtl = false,
+    this.childInsideHScroll = false,
+    this.childInMemoMode = false,
     this.hasHorizontalOverflow = false,
     required super.totalRunCount,
     required super.totalCharCount,
@@ -860,6 +870,8 @@ final class _CanvasListLayout extends _CanvasNodeLayout {
   final double contentWidth;
   final double contentHeight;
   final bool isRtl;
+  final bool childInsideHScroll;
+  final bool childInMemoMode;
   @override
   final bool hasHorizontalOverflow;
   List<_CanvasTextRun>? _cachedTextRuns;
@@ -4908,6 +4920,7 @@ final class _ResolvedCanvasStyles {
     MarkdownThemeData? themeOverride,
     bool insideContainerHScroll = false,
     Map<Object, double>? nestedInsetMemo,
+    bool nestedInsetChecked = false,
   }) {
     final MarkdownThemeData activeTheme = themeOverride ?? theme;
     switch (node) {
@@ -5071,6 +5084,19 @@ final class _ResolvedCanvasStyles {
             ? quoteBodyStyle
             : env.resolveTextStyle(quoteThemeResolved.bodyTextStyle());
         final bool isRtl = env.textDirection == TextDirection.rtl;
+        final MarkdownOptions? fallbackOptions = softBreakAsHardBreak
+            ? _softBreakHardOptions
+            : null;
+        final Map<Object, double>? branchMemo =
+            nestedInsetMemo ??
+            ((!nestedInsetChecked && !insideContainerHScroll)
+                ? nestedInsetMemoFor(
+                    node,
+                    theme: activeTheme,
+                    textScaler: env.textScaler,
+                    fallbackOptions: fallbackOptions,
+                  )
+                : null);
         final ({double fixed, double yieldable}) ownInsets =
             containerHorizontalInsets(
               node,
@@ -5078,24 +5104,50 @@ final class _ResolvedCanvasStyles {
               activeTheme.fontSize,
               env.textScaler,
             );
-        final double ownInset = ownInsets.fixed + ownInsets.yieldable;
-        final ({bool overflows, double layoutWidth, Map<Object, double>? memo})
-        overflowPlan = resolveCanvasNestedContainerOverflow(
-          node: node,
-          availableWidth: maxWidth,
-          theme: activeTheme,
-          textScaler: env.textScaler,
-          insideContainerHScroll: insideContainerHScroll,
-          nestedInsetMemo: nestedInsetMemo,
-        );
+        final ({bool overflows, double layoutWidth}) overflowPlan =
+            resolveCanvasNestedContainerOverflow(
+              node: node,
+              availableWidth: maxWidth,
+              theme: activeTheme,
+              textScaler: env.textScaler,
+              insideContainerHScroll: insideContainerHScroll,
+              nestedInsetMemo: branchMemo,
+              ownFixed: ownInsets.fixed,
+              fallbackOptions: fallbackOptions,
+            );
         final bool startsHScroll = overflowPlan.overflows;
         final double contentWidth = overflowPlan.layoutWidth;
-        final Map<Object, double>? childMemo = overflowPlan.memo;
         final bool childInsideHScroll = insideContainerHScroll || startsHScroll;
+        final bool childInMemoMode = branchMemo != null;
+        final double childMaxW;
+        final bool keepsEnd;
+        if (branchMemo != null) {
+          final ({double childWidth, bool keepsEnd}) insetPlan =
+              resolveNestedInset(
+                width: contentWidth,
+                fixed: ownInsets.fixed,
+                yieldable: ownInsets.yieldable,
+                requiredBelow: nestedInsetRequiredBelow(
+                  node,
+                  branchMemo,
+                  ownFixed: ownInsets.fixed,
+                  theme: activeTheme,
+                  textScaler: env.textScaler,
+                  fallbackOptions: fallbackOptions,
+                ),
+              );
+          childMaxW = insetPlan.childWidth;
+          keepsEnd = insetPlan.keepsEnd;
+        } else {
+          childMaxW = math.max(
+            0.0,
+            contentWidth - ownInsets.fixed - ownInsets.yieldable,
+          );
+          keepsEnd = true;
+        }
         final double childDx = isRtl
-            ? bm.blockquotePaddingEnd
-            : bm.blockquoteBorderWidth + bm.blockquotePaddingStart;
-        final double childMaxW = math.max(0.0, contentWidth - ownInset);
+            ? (keepsEnd ? ownInsets.yieldable : 0.0)
+            : ownInsets.fixed;
         final double gap =
             quoteThemeResolved.blockSpacing * bm.nestedBlockSpacingFactor;
         final List<_CanvasNodeLayout> childLayouts = <_CanvasNodeLayout>[];
@@ -5107,15 +5159,15 @@ final class _ResolvedCanvasStyles {
         final _CanvasBlockQuoteLayout? prevQuoteLayout =
             previousLayout is _CanvasBlockQuoteLayout &&
                 previousLayout.contentWidth == contentWidth &&
-                previousLayout.width == maxWidth
+                previousLayout.width == maxWidth &&
+                previousLayout.childMaxW == childMaxW &&
+                previousLayout.childInsideHScroll == childInsideHScroll &&
+                previousLayout.childInMemoMode == childInMemoMode
             ? previousLayout
             : null;
         final double baseShiftX = (startsHScroll && isRtl)
             ? (maxWidth - contentWidth)
             : 0.0;
-        final MarkdownOptions? fallbackOptions = softBreakAsHardBreak
-            ? _softBreakHardOptions
-            : null;
         final BlockGapContext quoteGapContext = BlockGapContext.blockContainer(
           gap,
           theme: quoteThemeResolved,
@@ -5184,7 +5236,8 @@ final class _ResolvedCanvasStyles {
               paragraphStyleOverride: quoteBodyResolved,
               themeOverride: quoteThemeResolved,
               insideContainerHScroll: childInsideHScroll,
-              nestedInsetMemo: childMemo,
+              nestedInsetMemo: branchMemo,
+              nestedInsetChecked: true,
             );
           }
           childOffsetsY.add(cy);
@@ -5247,6 +5300,9 @@ final class _ResolvedCanvasStyles {
           contentWidth: contentWidth,
           contentHeight: contentHeight,
           childDx: childDx,
+          childMaxW: childMaxW,
+          childInsideHScroll: childInsideHScroll,
+          childInMemoMode: childInMemoMode,
           childOffsetsY: childOffsetsY,
           children: childLayouts,
           firstVisibleChildIndex: visible.firstVisibleIndex,
@@ -5270,6 +5326,7 @@ final class _ResolvedCanvasStyles {
               : null,
           insideContainerHScroll: insideContainerHScroll,
           nestedInsetMemo: nestedInsetMemo,
+          nestedInsetChecked: nestedInsetChecked,
         );
 
       case ListItemNode():
@@ -5286,6 +5343,7 @@ final class _ResolvedCanvasStyles {
           textAlign: textAlign,
           insideContainerHScroll: insideContainerHScroll,
           nestedInsetMemo: nestedInsetMemo,
+          nestedInsetChecked: nestedInsetChecked,
         );
 
       case CodeBlockNode():
@@ -5336,12 +5394,26 @@ final class _ResolvedCanvasStyles {
     _CanvasListLayout? previousLayout,
     bool insideContainerHScroll = false,
     Map<Object, double>? nestedInsetMemo,
+    bool nestedInsetChecked = false,
   }) {
     final List<ListItemNode> items = node.items;
     if (items.isEmpty) {
       return _CanvasListLayout.empty;
     }
 
+    final MarkdownOptions? fallbackOptions = softBreakAsHardBreak
+        ? _softBreakHardOptions
+        : null;
+    final Map<Object, double>? branchMemo =
+        nestedInsetMemo ??
+        ((!nestedInsetChecked && !insideContainerHScroll)
+            ? nestedInsetMemoFor(
+                node,
+                theme: activeTheme,
+                textScaler: env.textScaler,
+                fallbackOptions: fallbackOptions,
+              )
+            : null);
     final MarkdownListMetrics lm = activeTheme.listMetrics;
     final double orderedWidth = node.ordered
         ? lm.orderedMarkerWidth(
@@ -5352,19 +5424,20 @@ final class _ResolvedCanvasStyles {
             textScaler: env.textScaler,
           )
         : 0.0;
-    final ({bool overflows, double layoutWidth, Map<Object, double>? memo})
-    overflowPlan = resolveCanvasNestedContainerOverflow(
-      node: node,
-      availableWidth: maxWidth,
-      theme: activeTheme,
-      textScaler: env.textScaler,
-      insideContainerHScroll: insideContainerHScroll,
-      nestedInsetMemo: nestedInsetMemo,
-    );
+    final ({bool overflows, double layoutWidth}) overflowPlan =
+        resolveCanvasNestedContainerOverflow(
+          node: node,
+          availableWidth: maxWidth,
+          theme: activeTheme,
+          textScaler: env.textScaler,
+          insideContainerHScroll: insideContainerHScroll,
+          nestedInsetMemo: branchMemo,
+          fallbackOptions: fallbackOptions,
+        );
     final bool startsHScroll = overflowPlan.overflows;
     final double layoutWidth = overflowPlan.layoutWidth;
-    final Map<Object, double>? childMemo = overflowPlan.memo;
     final bool childInsideHScroll = insideContainerHScroll || startsHScroll;
+    final bool childInMemoMode = branchMemo != null;
     final bool canReuseItems =
         previousNode != null &&
         previousLayout != null &&
@@ -5374,11 +5447,10 @@ final class _ResolvedCanvasStyles {
         previousNode.tight == node.tight &&
         previousLayout.contentWidth == layoutWidth &&
         previousLayout.viewportWidth == maxWidth &&
+        previousLayout.childInsideHScroll == childInsideHScroll &&
+        previousLayout.childInMemoMode == childInMemoMode &&
         (!node.ordered || previousLayout.orderedMarkerWidth == orderedWidth);
 
-    final MarkdownOptions? fallbackOptions = softBreakAsHardBreak
-        ? _softBreakHardOptions
-        : null;
     final bool scalarItemGaps = listUsesScalarItemGap(
       node,
       fallbackOptions: fallbackOptions,
@@ -5628,7 +5700,8 @@ final class _ResolvedCanvasStyles {
           paragraphStyleOverride: itemParagraphStyle,
           themeOverride: childThemeOverride,
           insideContainerHScroll: childInsideHScroll,
-          nestedInsetMemo: childMemo,
+          nestedInsetMemo: branchMemo,
+          nestedInsetChecked: true,
         );
         childOffsetsY.add(cy);
         childLayouts.add(cl);
@@ -5768,6 +5841,8 @@ final class _ResolvedCanvasStyles {
       contentWidth: layoutWidth,
       contentHeight: y,
       isRtl: isRtl,
+      childInsideHScroll: childInsideHScroll,
+      childInMemoMode: childInMemoMode,
       hasHorizontalOverflow:
           horizontalOverflowExtent(layoutWidth, maxWidth) > 0.0 ||
           prefixHasOverflow ||

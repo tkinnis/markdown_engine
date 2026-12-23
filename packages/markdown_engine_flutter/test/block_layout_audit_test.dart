@@ -670,7 +670,11 @@ void main() {
               );
           final regions = canvas.debugHorizontalScrollRegions;
           expect(regions, hasLength(2));
-          expect(regions[0].maxScrollOffset, greaterThan(1000.0));
+          // 64-level quote at 420 px: levels 0..11 yield 12 px end padding
+          // (420 - 12 * 18 = 204 < 18 + 192), overflowing at level 12 with
+          // expandedChildWidth = 52 * 18 + 192 = 1128 and
+          // maxScrollOffset = 1128 - 204 = 924.0.
+          expect(regions[0].maxScrollOffset, closeTo(924.0, 0.5));
           expect(regions[1].maxScrollOffset, greaterThan(400.0));
 
           final Offset quoteHit = canvas.localToGlobal(
@@ -1161,8 +1165,12 @@ void main() {
           80,
           (int i) => 'word${i.toString().padLeft(2, '0')}',
         ).join(' ');
+        // At 420 px, outerQuoteRegion starts at quote index 12 (viewportLeft
+        // 12 * 18 = 216, viewportWidth 204). Place wideWords at 13 quotes
+        // (dx = 234 inside outerQuoteRegion) and offscreenCode at 26 quotes
+        // (dx = 468 > 420, maxScrollOffset = 14 * 18 + 192 - 204 = 240.0).
         final String deepQuoteLines = List<String>.generate(
-          24,
+          26,
           (_) => '>',
         ).join(' ');
         final String deepListPrefix = List<String>.generate(
@@ -1171,10 +1179,10 @@ void main() {
         ).join('\n');
         final String offscreenCode = 'offscreen_${'q' * 120}';
         final String md =
-            '${'> ' * 8}```\n'
-            '${'> ' * 8}$wideWords\n'
-            '${'> ' * 8}```\n'
-            '${'> ' * 8}\n'
+            '${'> ' * 13}```\n'
+            '${'> ' * 13}$wideWords\n'
+            '${'> ' * 13}```\n'
+            '${'> ' * 13}\n'
             '$deepQuoteLines ```\n'
             '$deepQuoteLines $offscreenCode\n'
             '$deepQuoteLines ```\n'
@@ -2718,6 +2726,667 @@ void main() {
               .width,
           closeTo(192.0, 0.01),
         );
+      },
+    );
+
+    testWidgets(
+      'streaming canvas deep quote overflow region extends flush to the column end in LTR and RTL at 420 and 900 px',
+      (WidgetTester tester) async {
+        // Mutation: omit nestedInsetMemoFor at the BlockQuoteNode root (or use
+        // ownInsets.fixed + ownInsets.yieldable instead of resolveNestedInset)
+        // in streaming_canvas.dart -> LTR region at 420 px overflows at level 7
+        // with right 336.0 instead of 420.0, and RTL viewportLeft sits at 84.0
+        // instead of 0.0.
+        tester.view.physicalSize = const Size(960.0, 600.0);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final String quoteOnly64 = '${'> ' * 68}Deep quote leaf text.';
+        const List<(double, double, double, double)> cases =
+            <(double, double, double, double)>[
+              (420.0, 216.0, 204.0, 924.0),
+              (900.0, 702.0, 198.0, 444.0),
+            ];
+        int pointerId = 40;
+        for (final (
+              double width,
+              double startInset,
+              double bandWidth,
+              double expectedMaxScroll,
+            )
+            in cases) {
+          for (final TextDirection dir in <TextDirection>[
+            TextDirection.ltr,
+            TextDirection.rtl,
+          ]) {
+            final StreamingMarkdownController streamCtrl =
+                StreamingMarkdownController();
+            addTearDown(streamCtrl.dispose);
+            streamCtrl.append(quoteOnly64);
+            streamCtrl.finish();
+
+            await tester.pumpWidget(
+              _wrapViewport(
+                size: Size(width, 600.0),
+                textDirection: dir,
+                child: MarkdownView.streaming(
+                  key: ValueKey<String>('canvas-t24a-$width-${dir.name}'),
+                  controller: streamCtrl,
+                  padding: EdgeInsets.zero,
+                  theme: lightTheme,
+                ),
+              ),
+            );
+            await tester.pump();
+            expect(tester.takeException(), isNull);
+
+            final RenderMarkdownStreamingCanvas canvas = tester
+                .renderObject<RenderMarkdownStreamingCanvas>(
+                  find.byType(MarkdownStreamingCanvasLeaf),
+                );
+            final regions = canvas.debugHorizontalScrollRegions;
+            expect(regions, hasLength(1));
+            final region = regions.single;
+            expect(region.blockRect.width, closeTo(bandWidth, 0.01));
+            expect(region.maxScrollOffset, closeTo(expectedMaxScroll, 0.01));
+            if (dir == TextDirection.ltr) {
+              expect(region.blockRect.left, closeTo(startInset, 0.01));
+              expect(region.blockRect.right, closeTo(width, 0.01));
+            } else {
+              expect(region.blockRect.left, closeTo(0.0, 0.01));
+              expect(region.blockRect.right, closeTo(bandWidth, 0.01));
+            }
+            expect(canvas.debugTextRuns.single.width, closeTo(192.0, 0.01));
+
+            if (width == 420.0) {
+              final Offset hit = canvas.localToGlobal(
+                Offset(region.blockRect.center.dx, region.blockRect.top + 16.0),
+              );
+              final TestPointer pointer = TestPointer(
+                pointerId++,
+                PointerDeviceKind.trackpad,
+              );
+              await tester.sendEventToBinding(pointer.panZoomStart(hit));
+              await tester.sendEventToBinding(
+                pointer.panZoomUpdate(
+                  hit,
+                  pan: Offset(dir == TextDirection.rtl ? 2000.0 : -2000.0, 0.0),
+                ),
+              );
+              await tester.pump();
+              await tester.sendEventToBinding(pointer.panZoomEnd());
+              await tester.pump();
+
+              expect(
+                canvas.debugHorizontalScrollOffsetOf(region.blockId),
+                closeTo(924.0, 0.01),
+              );
+              final scrolledLeaf = canvas.debugTextRuns.single;
+              expect(scrolledLeaf.width, closeTo(192.0, 0.01));
+              if (dir == TextDirection.ltr) {
+                expect(scrolledLeaf.offset.dx, closeTo(228.0, 0.01));
+                expect(
+                  scrolledLeaf.offset.dx + scrolledLeaf.width,
+                  closeTo(420.0, 0.01),
+                );
+              } else {
+                expect(scrolledLeaf.offset.dx, closeTo(0.0, 0.01));
+                expect(
+                  scrolledLeaf.offset.dx + scrolledLeaf.width,
+                  closeTo(192.0, 0.01),
+                );
+              }
+            }
+          }
+        }
+      },
+    );
+
+    testWidgets(
+      'streaming canvas 30-level quote at 900 px partially yields on levels 14..29 with zero overflows in LTR and RTL',
+      (WidgetTester tester) async {
+        // Mutation: set `childDx = ownInsets.yieldable` unconditionally in RTL
+        // (or skip resolveNestedInset) in streaming_canvas.dart -> RTL leaf
+        // offset.dx becomes 360.0 instead of 168.0 (or levels 14..29 fail to
+        // yield and overflow).
+        tester.view.physicalSize = const Size(960.0, 600.0);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final String quote30 = '${'> ' * 30}Thirty level leaf';
+        for (final TextDirection dir in <TextDirection>[
+          TextDirection.ltr,
+          TextDirection.rtl,
+        ]) {
+          final StreamingMarkdownController streamCtrl =
+              StreamingMarkdownController();
+          addTearDown(streamCtrl.dispose);
+          streamCtrl.append(quote30);
+          streamCtrl.finish();
+
+          await tester.pumpWidget(
+            _wrapViewport(
+              size: const Size(900.0, 600.0),
+              textDirection: dir,
+              child: MarkdownView.streaming(
+                key: ValueKey<String>('canvas-t24h-${dir.name}'),
+                controller: streamCtrl,
+                padding: EdgeInsets.zero,
+                theme: lightTheme,
+              ),
+            ),
+          );
+          await tester.pump();
+          expect(tester.takeException(), isNull);
+
+          final RenderMarkdownStreamingCanvas canvas = tester
+              .renderObject<RenderMarkdownStreamingCanvas>(
+                find.byType(MarkdownStreamingCanvasLeaf),
+              );
+          expect(canvas.debugHorizontalScrollRegions, isEmpty);
+          final List<Rect> rects = canvas.debugBlockQuoteRects(0);
+          expect(rects, hasLength(30));
+          for (int i = 0; i < 14; i++) {
+            expect(
+              rects[i].width,
+              closeTo(900.0 - i * 30.0, 0.01),
+              reason: 'level $i width',
+            );
+            expect(
+              rects[i].width - rects[i + 1].width,
+              closeTo(30.0, 0.01),
+              reason: 'level $i keeps end padding',
+            );
+          }
+          expect(rects[14].width, closeTo(480.0, 0.01));
+          for (int i = 14; i < 29; i++) {
+            expect(
+              rects[i].width - rects[i + 1].width,
+              closeTo(18.0, 0.01),
+              reason: 'level $i yields end padding',
+            );
+          }
+          expect(rects[29].width, closeTo(210.0, 0.01));
+
+          final leafRun = canvas.debugTextRuns.single;
+          expect(leafRun.width, closeTo(192.0, 0.01));
+          if (dir == TextDirection.ltr) {
+            expect(leafRun.offset.dx, closeTo(540.0, 0.01));
+            expect(leafRun.offset.dx + leafRun.width, closeTo(732.0, 0.01));
+          } else {
+            for (int i = 14; i < 30; i++) {
+              expect(
+                rects[i].left,
+                closeTo(168.0, 0.01),
+                reason: 'yielded RTL level $i adds zero left shift',
+              );
+            }
+            expect(leafRun.offset.dx, closeTo(168.0, 0.01));
+            expect(leafRun.offset.dx + leafRun.width, closeTo(360.0, 0.01));
+          }
+        }
+      },
+    );
+
+    testWidgets(
+      'streaming canvas and widget view agree on viewportLeft, viewportWidth, and maxScrollOffset for deep quotes and lists in LTR and RTL',
+      (WidgetTester tester) async {
+        // Mutation: keep `insets.fixed + insets.yieldable` in
+        // resolveCanvasNestedContainerOverflow (or omit nestedInsetMemoFor in
+        // streaming_canvas.dart) -> canvas quote region diverges from widget
+        // (126 / 210 / 1692 instead of 216 / 204 / 924 at 420 px).
+        tester.view.physicalSize = const Size(960.0, 1600.0);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        final String quoteOnly64 = '${'> ' * 68}Deep quote leaf text.';
+        // Each list level spends two of the 64 nesting levels (the list and
+        // its item), so 32 of the 35 levels nest.
+        final String list35 = List<String>.generate(
+          35,
+          (int i) => '${'  ' * i}- Level ${i + 1}',
+        ).join('\n');
+        final List<
+          ({
+            String label,
+            String md,
+            double width,
+            double ltrLeft,
+            double bandWidth,
+            double maxScroll,
+          })
+        >
+        cases =
+            <
+              ({
+                String label,
+                String md,
+                double width,
+                double ltrLeft,
+                double bandWidth,
+                double maxScroll,
+              })
+            >[
+              (
+                label: 'quote-420',
+                md: quoteOnly64,
+                width: 420.0,
+                ltrLeft: 216.0,
+                bandWidth: 204.0,
+                maxScroll: 924.0,
+              ),
+              (
+                label: 'quote-900',
+                md: quoteOnly64,
+                width: 900.0,
+                ltrLeft: 702.0,
+                bandWidth: 198.0,
+                maxScroll: 444.0,
+              ),
+              (
+                label: 'list-420',
+                md: list35,
+                width: 420.0,
+                ltrLeft: 208.0,
+                bandWidth: 212.0,
+                maxScroll: 604.0,
+              ),
+              (
+                label: 'list-900',
+                md: list35,
+                width: 900.0,
+                ltrLeft: 702.0,
+                bandWidth: 198.0,
+                maxScroll: 124.0,
+              ),
+            ];
+
+        for (final c in cases) {
+          for (final TextDirection dir in <TextDirection>[
+            TextDirection.ltr,
+            TextDirection.rtl,
+          ]) {
+            final double expectedLeft = dir == TextDirection.ltr
+                ? c.ltrLeft
+                : 0.0;
+
+            await tester.pumpWidget(
+              _wrapViewport(
+                size: Size(c.width, 1600.0),
+                textDirection: dir,
+                child: MarkdownView(
+                  c.md,
+                  key: ValueKey<String>('t24g-widget-${c.label}-${dir.name}'),
+                  padding: EdgeInsets.zero,
+                  theme: lightTheme,
+                ),
+              ),
+            );
+            await tester.pump();
+            expect(tester.takeException(), isNull);
+
+            final RenderHorizontalOverflowBox widgetBox = tester
+                .renderObjectList<RenderHorizontalOverflowBox>(
+                  find.byType(MarkdownHorizontalOverflowBox),
+                )
+                .singleWhere(
+                  (RenderHorizontalOverflowBox b) => b.debugIsOverflowing,
+                );
+            final double widgetLeft = widgetBox.localToGlobal(Offset.zero).dx;
+            final double widgetWidth = widgetBox.size.width;
+            final double widgetMaxScroll = widgetBox.debugMaxScrollOffset;
+
+            final StreamingMarkdownController streamCtrl =
+                StreamingMarkdownController();
+            addTearDown(streamCtrl.dispose);
+            streamCtrl.append(c.md);
+            streamCtrl.finish();
+
+            await tester.pumpWidget(
+              _wrapViewport(
+                size: Size(c.width, 1600.0),
+                textDirection: dir,
+                child: MarkdownView.streaming(
+                  key: ValueKey<String>('t24g-canvas-${c.label}-${dir.name}'),
+                  controller: streamCtrl,
+                  padding: EdgeInsets.zero,
+                  theme: lightTheme,
+                ),
+              ),
+            );
+            await tester.pump();
+            expect(tester.takeException(), isNull);
+
+            final RenderMarkdownStreamingCanvas canvas = tester
+                .renderObject<RenderMarkdownStreamingCanvas>(
+                  find.byType(MarkdownStreamingCanvasLeaf),
+                );
+            final region = canvas.debugHorizontalScrollRegions.single;
+
+            expect(region.blockRect.left, closeTo(expectedLeft, 0.01));
+            expect(region.blockRect.width, closeTo(c.bandWidth, 0.01));
+            expect(region.maxScrollOffset, closeTo(c.maxScroll, 0.01));
+            expect(region.blockRect.left, closeTo(widgetLeft, 0.5));
+            expect(region.blockRect.width, closeTo(widgetWidth, 0.5));
+            expect(region.maxScrollOffset, closeTo(widgetMaxScroll, 0.5));
+          }
+        }
+      },
+    );
+
+    testWidgets(
+      'streaming canvas invalidates quote and list child reuse when a shallow branch turns deep',
+      (WidgetTester tester) async {
+        // Mutations:
+        // (a) omit `previousLayout.childMaxW == childMaxW` (and
+        //     `childInMemoMode`) in `prevQuoteLayout` in streaming_canvas.dart
+        //     -> doc 1 streamed run 0 stays at width 870.0 (2 lines) instead
+        //     of 882.0 (1 line);
+        // (b) omit `previousLayout.childInMemoMode == childInMemoMode` in
+        //     `canReuseItems` in `_layoutList` -> doc 2 streamed run 0 stays
+        //     at width 184.0 (2 lines) instead of 196.0 (1 line).
+        tester.view.physicalSize = const Size(960.0, 600.0);
+        tester.view.devicePixelRatio = 1.0;
+        addTearDown(tester.view.reset);
+
+        // Document 1: blockquote transitions from 1-level shallow to 41-level
+        // deep at 900 px while outer contentWidth stays 900.0.
+        // 54 characters of 16.25 px (16 px glyph, 0.25 px letter spacing) =
+        // 877.5 px: wraps to 2 lines at 870 px, 1 line at 882 px.
+        final String quoteLine1 = '${'a' * 49} bbbb';
+        final String quoteChunk1 = '> $quoteLine1\n';
+        final String quoteChunk2 = '>\n> ${'> ' * 40}deep\n';
+
+        debugNestedInsetPrePassCount = 0;
+        final StreamingMarkdownController quoteStream =
+            StreamingMarkdownController();
+        addTearDown(quoteStream.dispose);
+        quoteStream.append(quoteChunk1);
+
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(900.0, 600.0),
+            child: MarkdownView.streaming(
+              key: const ValueKey<String>('t24i-quote-stream'),
+              controller: quoteStream,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        expect(debugNestedInsetPrePassCount, 0);
+
+        final RenderMarkdownStreamingCanvas quoteCanvas = tester
+            .renderObject<RenderMarkdownStreamingCanvas>(
+              find.byType(MarkdownStreamingCanvasLeaf),
+            );
+        expect(quoteCanvas.debugTextRuns, hasLength(1));
+        expect(quoteCanvas.debugTextRuns.single.width, closeTo(870.0, 0.01));
+        expect(quoteCanvas.debugTextRuns.single.lineCount, 2);
+
+        quoteStream.append(quoteChunk2);
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        final streamedQuoteRuns = quoteCanvas.debugTextRuns;
+        expect(streamedQuoteRuns, hasLength(2));
+        expect(streamedQuoteRuns[0].width, closeTo(882.0, 0.01));
+        expect(streamedQuoteRuns[0].lineCount, 1);
+        expect(streamedQuoteRuns[1].width, closeTo(192.0, 0.01));
+
+        final StreamingMarkdownController quoteFresh =
+            StreamingMarkdownController();
+        addTearDown(quoteFresh.dispose);
+        quoteFresh.append(quoteChunk1 + quoteChunk2);
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(900.0, 600.0),
+            child: MarkdownView.streaming(
+              key: const ValueKey<String>('t24i-quote-fresh'),
+              controller: quoteFresh,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        final freshQuoteRuns = tester
+            .renderObject<RenderMarkdownStreamingCanvas>(
+              find.byType(MarkdownStreamingCanvasLeaf),
+            )
+            .debugTextRuns;
+        expect(streamedQuoteRuns.length, freshQuoteRuns.length);
+        for (int i = 0; i < streamedQuoteRuns.length; i++) {
+          expect(streamedQuoteRuns[i].plainText, freshQuoteRuns[i].plainText);
+          expect(
+            streamedQuoteRuns[i].offset.dx,
+            closeTo(freshQuoteRuns[i].offset.dx, 0.01),
+          );
+          expect(
+            streamedQuoteRuns[i].offset.dy,
+            closeTo(freshQuoteRuns[i].offset.dy, 0.01),
+          );
+          expect(
+            streamedQuoteRuns[i].width,
+            closeTo(freshQuoteRuns[i].width, 0.01),
+          );
+          expect(streamedQuoteRuns[i].lineCount, freshQuoteRuns[i].lineCount);
+        }
+
+        // Document 2: list transitions from 2-level shallow (`- > ...`) to
+        // 3-level deep (`- > > leaf`) at 240 px while ListNode contentWidth
+        // stays 240.0 and childInsideHScroll stays false.
+        // 12 characters of 16.25 px = 195 px: wraps to 2 lines at 184 px (240 - 26 - 30),
+        // 1 line at 196 px (240 - 26 - 18).
+        const String listChunk1 = '- > aaaaaaa bbbb\n';
+        const String listChunk2 = '- > > leaf\n';
+
+        debugNestedInsetPrePassCount = 0;
+        final StreamingMarkdownController listStream =
+            StreamingMarkdownController();
+        addTearDown(listStream.dispose);
+        listStream.append(listChunk1);
+
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(240.0, 600.0),
+            child: MarkdownView.streaming(
+              key: const ValueKey<String>('t24i-list-stream'),
+              controller: listStream,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+        expect(debugNestedInsetPrePassCount, 0);
+
+        final RenderMarkdownStreamingCanvas listCanvas = tester
+            .renderObject<RenderMarkdownStreamingCanvas>(
+              find.byType(MarkdownStreamingCanvasLeaf),
+            );
+        expect(listCanvas.debugTextRuns, hasLength(1));
+        expect(listCanvas.debugTextRuns.single.width, closeTo(184.0, 0.01));
+        expect(listCanvas.debugTextRuns.single.lineCount, 2);
+
+        listStream.append(listChunk2);
+        await tester.pump();
+        expect(tester.takeException(), isNull);
+
+        final streamedListRuns = listCanvas.debugTextRuns;
+        expect(streamedListRuns, hasLength(2));
+        expect(streamedListRuns[0].width, closeTo(196.0, 0.01));
+        expect(streamedListRuns[0].lineCount, 1);
+        expect(streamedListRuns[1].width, closeTo(192.0, 0.01));
+
+        final StreamingMarkdownController listFresh =
+            StreamingMarkdownController();
+        addTearDown(listFresh.dispose);
+        listFresh.append(listChunk1 + listChunk2);
+        await tester.pumpWidget(
+          _wrapViewport(
+            size: const Size(240.0, 600.0),
+            child: MarkdownView.streaming(
+              key: const ValueKey<String>('t24i-list-fresh'),
+              controller: listFresh,
+              padding: EdgeInsets.zero,
+              theme: lightTheme,
+            ),
+          ),
+        );
+        await tester.pump();
+        final freshListRuns = tester
+            .renderObject<RenderMarkdownStreamingCanvas>(
+              find.byType(MarkdownStreamingCanvasLeaf),
+            )
+            .debugTextRuns;
+        expect(streamedListRuns.length, freshListRuns.length);
+        for (int i = 0; i < streamedListRuns.length; i++) {
+          expect(streamedListRuns[i].plainText, freshListRuns[i].plainText);
+          expect(
+            streamedListRuns[i].offset.dx,
+            closeTo(freshListRuns[i].offset.dx, 0.01),
+          );
+          expect(
+            streamedListRuns[i].offset.dy,
+            closeTo(freshListRuns[i].offset.dy, 0.01),
+          );
+          expect(
+            streamedListRuns[i].width,
+            closeTo(freshListRuns[i].width, 0.01),
+          );
+          expect(streamedListRuns[i].lineCount, freshListRuns[i].lineCount);
+        }
+      },
+    );
+
+    testWidgets(
+      'streaming canvas quote with zero-width border starts its text where the widget view does in LTR and RTL',
+      (WidgetTester tester) async {
+        // Mutation: compute `childDx = isRtl ? bm.blockquotePaddingEnd :
+        // bm.blockquoteBorderWidth + bm.blockquotePaddingStart` (or omit
+        // _drawnBorderWidth in containerHorizontalInsets) -> deep RTL text
+        // starts at 12.0 instead of 0.0, and non-zero fallback border shifts
+        // shallow LTR from 14.0 to 18.0.
+        final MarkdownThemeData zeroBorderTheme = lightTheme.copyWith(
+          blockMetrics: lightTheme.blockMetrics.copyWith(
+            blockquoteBorderWidth: 0.0,
+          ),
+        );
+        const List<
+          ({
+            String label,
+            String md,
+            String needle,
+            double width,
+            double ltrLeft,
+            double rtlLeft,
+            double textWidth,
+          })
+        >
+        cases =
+            <
+              ({
+                String label,
+                String md,
+                String needle,
+                double width,
+                double ltrLeft,
+                double rtlLeft,
+                double textWidth,
+              })
+            >[
+              (
+                label: 'shallow',
+                md: '> Zero border shallow\n>\n> Second line',
+                needle: 'Zero border shallow',
+                width: 420.0,
+                ltrLeft: 14.0,
+                rtlLeft: 12.0,
+                textWidth: 394.0,
+              ),
+              (
+                label: 'deep',
+                md: '> > > Zero border deep',
+                needle: 'Zero border deep',
+                width: 240.0,
+                ltrLeft: 42.0,
+                rtlLeft: 0.0,
+                textWidth: 198.0,
+              ),
+            ];
+
+        for (final c in cases) {
+          for (final TextDirection dir in <TextDirection>[
+            TextDirection.ltr,
+            TextDirection.rtl,
+          ]) {
+            final double expectedLeft = dir == TextDirection.ltr
+                ? c.ltrLeft
+                : c.rtlLeft;
+
+            await tester.pumpWidget(
+              _wrapViewport(
+                size: Size(c.width, 400.0),
+                textDirection: dir,
+                child: MarkdownView(
+                  c.md,
+                  key: ValueKey<String>(
+                    'zero-border-widget-${c.label}-${dir.name}',
+                  ),
+                  padding: EdgeInsets.zero,
+                  theme: zeroBorderTheme,
+                ),
+              ),
+            );
+            await tester.pump();
+            expect(tester.takeException(), isNull);
+
+            final RenderBox widgetLeaf = tester.renderObject<RenderBox>(
+              find.text(c.needle),
+            );
+            final double widgetLeft = widgetLeaf.localToGlobal(Offset.zero).dx;
+            final double widgetWidth = widgetLeaf.size.width;
+
+            final StreamingMarkdownController streamCtrl =
+                StreamingMarkdownController();
+            addTearDown(streamCtrl.dispose);
+            streamCtrl.append(c.md);
+            streamCtrl.finish();
+
+            await tester.pumpWidget(
+              _wrapViewport(
+                size: Size(c.width, 400.0),
+                textDirection: dir,
+                child: MarkdownView.streaming(
+                  key: ValueKey<String>(
+                    'zero-border-canvas-${c.label}-${dir.name}',
+                  ),
+                  controller: streamCtrl,
+                  padding: EdgeInsets.zero,
+                  theme: zeroBorderTheme,
+                ),
+              ),
+            );
+            await tester.pump();
+            expect(tester.takeException(), isNull);
+
+            final RenderMarkdownStreamingCanvas canvas = tester
+                .renderObject<RenderMarkdownStreamingCanvas>(
+                  find.byType(MarkdownStreamingCanvasLeaf),
+                );
+            final canvasRun = canvas.debugTextRuns.firstWhere(
+              (r) => r.plainText == c.needle,
+            );
+            expect(canvasRun.offset.dx, closeTo(expectedLeft, 0.01));
+            expect(canvasRun.width, closeTo(c.textWidth, 0.01));
+            expect(canvasRun.offset.dx, closeTo(widgetLeft, 0.01));
+            expect(canvasRun.width, closeTo(widgetWidth, 0.01));
+          }
+        }
       },
     );
   });

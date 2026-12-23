@@ -23,7 +23,15 @@ import 'row_repaint.dart'
         markdownLastBaselineOf;
 
 /// The horizontal inset budget a container uses to decide whether a
-/// [MarkdownFlowPadding] keeps its end padding at a given width.
+/// [MarkdownFlowPadding] keeps its end padding at a given bounded width.
+///
+/// [resolveNestedInset] keeps end padding when the incoming width covers
+/// `decisionFixed + decisionYieldable + requiredBelow`, and drops the box's
+/// own end padding down to any end border inset of
+/// [MarkdownFlowPadding.decoration] otherwise. Separating `decisionFixed` and
+/// `decisionYieldable` from the box's own padding lets sibling rows with
+/// distinct horizontal paddings (such as a `<details>` summary row and its
+/// body row) decide from one shared budget and align their yielded end edges.
 typedef MarkdownFlowYieldSpec = ({
   double decisionFixed,
   double decisionYieldable,
@@ -38,7 +46,12 @@ typedef MarkdownFlowYieldSpec = ({
 ///
 /// [padding] is the whole inset. A border drawn by [decoration] lies inside
 /// that inset, so its width is counted once, in [padding], and is not added a
-/// second time from the decoration's own padding.
+/// second time from the decoration's own padding. When [yieldSpec] is set and
+/// the incoming width is bounded, [resolveNestedInset] decides whether the box
+/// keeps its end padding regardless of [expandWidth]; when it yields, the
+/// directional end side (`right` in left-to-right, `left` in right-to-left)
+/// clamps to the resolved end border inset of [decoration], and unbounded
+/// incoming widths keep the full [padding].
 class MarkdownFlowPadding extends SingleChildRenderObjectWidget {
   /// Creates a container box with the inset [padding].
   const MarkdownFlowPadding({
@@ -137,11 +150,15 @@ ImageConfiguration _configurationFor(
 /// [decoration].
 ///
 /// With [expandWidth] and a bounded incoming width, the child is laid out at
-/// that width less the effective horizontal padding; with an unbounded
-/// incoming width and no [yieldSpec], layout is [RenderPadding]'s. Maximum
-/// intrinsic width always keeps the full horizontal [padding], while minimum
-/// intrinsic width, intrinsic heights, dry layout, dry baselines, and layout
-/// use the width-resolved padding when [yieldSpec] is set.
+/// that width less the effective horizontal padding; with [yieldSpec] set and
+/// a bounded incoming width, the child is laid out with the width-resolved
+/// padding even when [expandWidth] is `false`. With an unbounded incoming
+/// width, or when both [expandWidth] is `false` and [yieldSpec] is `null`,
+/// layout keeps the full [padding] through [RenderPadding]. Maximum intrinsic
+/// width always keeps the full horizontal [padding], while minimum intrinsic
+/// width, intrinsic heights, dry layout, dry baselines,
+/// [computeDryLastAlphabeticBaseline], and layout use the width-resolved
+/// padding when [yieldSpec] is set.
 ///
 /// Under [MarkdownFlowConstraints] it is a block container of a flow of
 /// floats: it passes the floats it receives on to its child, moved by its

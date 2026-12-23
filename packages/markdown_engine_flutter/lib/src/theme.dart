@@ -464,8 +464,19 @@ final class MarkdownBlockMetrics {
 
   /// Minimum readable content width, in multiples of
   /// [MarkdownThemeData.fontSize] (em), preserved inside deeply nested
-  /// containers (blockquotes, alerts, lists, and definition lists) before an
-  /// overflowing nested container activates horizontal scrolling.
+  /// containers (blockquotes, alerts, lists, definition lists, `<details>`,
+  /// `<figure>`, and footnote definitions reaching three or more container
+  /// levels).
+  ///
+  /// When a deep container branch is tight, containers with yieldable end
+  /// padding (blockquotes, default alerts, `<details>`, and `<figure>`) drop
+  /// their end padding while keeping every border and start inset before the
+  /// single nested level where remaining content width falls below this
+  /// threshold activates horizontal scrolling. Shallow branches of one or two
+  /// container levels keep their full end padding and do not scroll. A bullet
+  /// list of three or more levels inside a footnote flows as one inline box
+  /// and scrolls sideways only when its text does not fit its line and the
+  /// room left is less than its deepest text needs to preserve this width.
   final double minNestedContentEm;
 
   /// The space between a floated image (`<img align="left">` or
