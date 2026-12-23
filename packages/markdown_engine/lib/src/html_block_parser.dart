@@ -15,8 +15,13 @@ import 'debug_counters.dart';
 import 'drawn_inline.dart';
 import 'entities.dart';
 import 'github_dollar_math.dart';
+import 'html_fold.dart' show blockHoldsRawHtml;
 import 'html_parse_form.dart'
-    show HtmlParseFormEmitter, markdownBlockElementTagOf, markdownElementTags;
+    show
+        HtmlParseFormEmitter,
+        markdownBlockElementTagOf,
+        markdownElementTags,
+        writeTaskCheckboxHtml;
 import 'list_nesting.dart' show ListAncestry, ListPlacement, placementOf;
 import 'options.dart';
 import 'raw_inline_directive.dart';
@@ -3069,8 +3074,10 @@ final class _HtmlTokenizer {
   }
 
   /// [pull] in [state], a raw-text state: reads the text from [pos] to the
-  /// end tag that ends it, or to the end of [html], as one token, and goes
-  /// back to the data state, in which the next step reads that end tag.
+  /// end tag that ends it, as one token, and goes back to the data state, in
+  /// which the next step reads that end tag. Without one the token is the
+  /// text to the end of [html] and the state stays, so the next chunk
+  /// ([setChunk]) reads on in the same element.
   ///
   /// The RCDATA and RAWTEXT states end at `</` and the element's name,
   /// ASCII case-insensitive, followed by white space, `/` or `>`
@@ -3107,7 +3114,7 @@ final class _HtmlTokenizer {
         end,
       );
     }
-    if (state != HtmlTokenizerState.plaintext) {
+    if (end < len) {
       this.state = HtmlTokenizerState.data;
     }
     return end;
@@ -8942,6 +8949,192 @@ final class _HtmlAstBuilder {
     );
   }
 
+  static bool _isListItemTag(int tagId) => tagId == _HtmlTag.li.index;
+
+  static bool _isDefinitionPartTag(int tagId) =>
+      tagId == _HtmlTag.dt.index || tagId == _HtmlTag.dd.index;
+
+  /// Whether [element], a child of a list's element, is a shell: an element
+  /// that is not itself structure and stands between the list and one of its
+  /// parts, as an inline element left open in one part does around the next.
+  /// [isPart] tells the tags of the list's parts.
+  static bool _isShellOf(HtmlElement element, bool Function(int tagId) isPart) {
+    if (isPart(element.tagId) || _isStructuralBlockTag(element.tagId)) {
+      return false;
+    }
+    for (final HtmlNode child in element.children) {
+      if (child is HtmlElement &&
+          (isPart(child.tagId) || _isShellOf(child, isPart))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Adds the wrapper of each of [shells] to the active ones, and returns
+  /// how many it added and the anchors of the shells not yet in [anchored].
+  ({int pushed, List<({HtmlElement shell, String anchorId})> anchors})
+  _enterShells(List<HtmlElement> shells, Set<HtmlElement> anchored) {
+    final List<({HtmlElement shell, String anchorId})> anchors =
+        <({HtmlElement shell, String anchorId})>[];
+    int pushed = 0;
+    for (int i = 0; i < shells.length; i++) {
+      final HtmlElement shell = shells[i];
+      final ({HtmlWrapperEntry? entry, String? anchorId}) info =
+          _wrapperInfoFor(shell);
+      if (info.entry != null) {
+        _activeWrappers.add(info.entry!);
+        pushed++;
+      }
+      if (info.anchorId != null && !anchored.contains(shell)) {
+        anchors.add((shell: shell, anchorId: info.anchorId!));
+      }
+    }
+    return (pushed: pushed, anchors: anchors);
+  }
+
+  void _leaveShells(int pushed) {
+    for (int i = 0; i < pushed; i++) {
+      _activeWrappers.removeLast();
+    }
+  }
+
+  /// The blocks of [nodes], the content of a list's part, inside [shells],
+  /// the shells that stand around it. The first content of a shell takes the
+  /// shell's anchor, which [anchored] then records; [emitAnchorIfEmpty] says
+  /// whether content with no block takes it too.
+  List<MarkdownBlockNode> _convertUnderShells(
+    List<HtmlNode> nodes,
+    List<HtmlElement> shells, {
+    required Set<HtmlElement> anchored,
+    required String idPrefix,
+    required bool emitAnchorIfEmpty,
+  }) {
+    if (shells.isEmpty) {
+      return _convertBlockChildren(nodes, idPrefix: idPrefix);
+    }
+    final (:int pushed, :List<({HtmlElement shell, String anchorId})> anchors) =
+        _enterShells(shells, anchored);
+    final List<MarkdownBlockNode> converted = _convertBlockChildren(
+      nodes,
+      idPrefix: idPrefix,
+    );
+    _leaveShells(pushed);
+    if (anchors.isEmpty || (converted.isEmpty && !emitAnchorIfEmpty)) {
+      return converted;
+    }
+    final List<MarkdownBlockNode> mutable = List<MarkdownBlockNode>.of(
+      converted,
+    );
+    for (int i = anchors.length - 1; i >= 0; i--) {
+      final ({HtmlElement shell, String anchorId}) anchor = anchors[i];
+      anchored.add(anchor.shell);
+      _attachAnchorToBlocks(
+        mutable,
+        startIndex: 0,
+        anchorId: anchor.anchorId,
+        idPrefix: idPrefix,
+        span: _spanForElement(anchor.shell),
+      );
+    }
+    return _freezeBlocks(mutable);
+  }
+
+  /// The blocks of [bare], content that stands between a list's parts, each
+  /// run of nodes inside the same shells converted together.
+  List<MarkdownBlockNode> _convertBareUnderShells(
+    List<_BareListNode> bare, {
+    required Set<HtmlElement> anchored,
+    required String idPrefix,
+    required bool emitAnchorIfEmpty,
+  }) {
+    if (bare.isEmpty || _stopped) {
+      return emptyFrozenBlockList;
+    }
+    bool sameShells(List<HtmlElement> a, List<HtmlElement> b) {
+      if (a.length != b.length) {
+        return false;
+      }
+      for (int i = 0; i < a.length; i++) {
+        if (!identical(a[i], b[i])) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    final List<MarkdownBlockNode> result = <MarkdownBlockNode>[];
+    int i = 0;
+    while (i < bare.length && !_stopped) {
+      final List<HtmlElement> shells = bare[i].shells;
+      final List<HtmlNode> nodes = <HtmlNode>[bare[i].node];
+      int j = i + 1;
+      while (j < bare.length && sameShells(bare[j].shells, shells)) {
+        nodes.add(bare[j].node);
+        j++;
+      }
+      result.addAll(
+        _convertUnderShells(
+          nodes,
+          shells,
+          anchored: anchored,
+          idPrefix: idPrefix,
+          emitAnchorIfEmpty: emitAnchorIfEmpty,
+        ),
+      );
+      i = j;
+    }
+    return result.isEmpty ? emptyFrozenBlockList : _freezeBlocks(result);
+  }
+
+  /// The inlines of the definition term [dt], which take the lines of
+  /// [holder], inside [shells], as [_convertUnderShells] converts blocks.
+  List<MarkdownInlineNode> _termUnderShells(
+    HtmlElement dt,
+    List<HtmlElement> shells, {
+    required Set<HtmlElement> anchored,
+    required SourceSpan? holder,
+  }) {
+    if (shells.isEmpty) {
+      return _buildNormalizedInlines(dt.children);
+    }
+    final (:int pushed, :List<({HtmlElement shell, String anchorId})> anchors) =
+        _enterShells(shells, anchored);
+    final List<MarkdownInlineNode> inlines = _buildNormalizedInlines(
+      dt.children,
+    );
+    _leaveShells(pushed);
+    if (anchors.isEmpty) {
+      return inlines;
+    }
+    final List<MarkdownInlineNode> out = <MarkdownInlineNode>[];
+    for (int i = 0; i < anchors.length; i++) {
+      if (!_admitInline()) {
+        break;
+      }
+      final HtmlElement shell = anchors[i].shell;
+      anchored.add(shell);
+      final SourceSpan span = _spanForElement(shell);
+      out.add(
+        createFrozenAnchorInlineNode(
+          id: anchors[i].anchorId,
+          name: null,
+          children: emptyFrozenInlineList,
+          hasExplicitId: true,
+          span: span == SourceSpan.zero || holder == null
+              ? span
+              : createUncheckedSpan(
+                  startOffset: span.startOffset,
+                  endOffset: span.endOffset,
+                  startLine: holder.startLine,
+                  endLine: holder.endLine,
+                ),
+        ),
+      );
+    }
+    return _freezeInlines(out..addAll(inlines));
+  }
+
   void _appendList(
     HtmlElement elem, {
     required List<MarkdownBlockNode> out,
@@ -8957,20 +9150,6 @@ final class _HtmlAstBuilder {
 
     final List<_BareListNode> leadingBare = <_BareListNode>[];
     final List<_PendingListItem> pendingItems = <_PendingListItem>[];
-
-    bool hasDirectListItem(HtmlElement container) {
-      for (final HtmlNode c in container.children) {
-        if (c is HtmlElement) {
-          if (c.tagId == _HtmlTag.li.index) {
-            return true;
-          }
-          if (!_isStructuralBlockTag(c.tagId) && hasDirectListItem(c)) {
-            return true;
-          }
-        }
-      }
-      return false;
-    }
 
     void addBareNode(HtmlNode bareNode, List<HtmlElement> shells) {
       final _BareListNode entry = (
@@ -9014,7 +9193,7 @@ final class _HtmlAstBuilder {
             ));
             continue;
           }
-          if (!_isStructuralBlockTag(child.tagId) && hasDirectListItem(child)) {
+          if (_isShellOf(child, _isListItemTag)) {
             shells.add(child);
             collectListNodes(child.children, shells);
             shells.removeLast();
@@ -9027,104 +9206,13 @@ final class _HtmlAstBuilder {
 
     collectListNodes(elem.children, <HtmlElement>[]);
 
-    final Set<HtmlElement> emittedShellAnchors = Set<HtmlElement>.identity();
-
-    List<MarkdownBlockNode> convertWithShells(
-      List<HtmlNode> nodes,
-      List<HtmlElement> shells, {
-      required bool emitAnchorIfEmpty,
-    }) {
-      if (shells.isEmpty) {
-        return _convertBlockChildren(nodes, idPrefix: idPrefix);
-      }
-      final List<({HtmlElement shell, String anchorId})> pendingAnchors =
-          <({HtmlElement shell, String anchorId})>[];
-      int pushed = 0;
-      for (int i = 0; i < shells.length; i++) {
-        final HtmlElement shell = shells[i];
-        final ({HtmlWrapperEntry? entry, String? anchorId}) info =
-            _wrapperInfoFor(shell);
-        if (info.entry != null) {
-          _activeWrappers.add(info.entry!);
-          pushed++;
-        }
-        if (info.anchorId != null && !emittedShellAnchors.contains(shell)) {
-          pendingAnchors.add((shell: shell, anchorId: info.anchorId!));
-        }
-      }
-      final List<MarkdownBlockNode> converted = _convertBlockChildren(
-        nodes,
-        idPrefix: idPrefix,
-      );
-      for (int i = 0; i < pushed; i++) {
-        _activeWrappers.removeLast();
-      }
-      if (pendingAnchors.isEmpty || (converted.isEmpty && !emitAnchorIfEmpty)) {
-        return converted;
-      }
-      final List<MarkdownBlockNode> mutable = List<MarkdownBlockNode>.of(
-        converted,
-      );
-      for (int i = pendingAnchors.length - 1; i >= 0; i--) {
-        final ({HtmlElement shell, String anchorId}) pa = pendingAnchors[i];
-        emittedShellAnchors.add(pa.shell);
-        _attachAnchorToBlocks(
-          mutable,
-          startIndex: 0,
-          anchorId: pa.anchorId,
-          idPrefix: idPrefix,
-          span: _spanForElement(pa.shell),
-        );
-      }
-      return _freezeBlocks(mutable);
-    }
-
-    bool sameShells(List<HtmlElement> a, List<HtmlElement> b) {
-      if (a.length != b.length) {
-        return false;
-      }
-      for (int i = 0; i < a.length; i++) {
-        if (!identical(a[i], b[i])) {
-          return false;
-        }
-      }
-      return true;
-    }
-
-    List<MarkdownBlockNode> convertBareList(
-      List<_BareListNode> bareItems, {
-      required bool emitAnchorIfEmpty,
-    }) {
-      if (bareItems.isEmpty || _stopped) {
-        return emptyFrozenBlockList;
-      }
-      final List<MarkdownBlockNode> result = <MarkdownBlockNode>[];
-      int i = 0;
-      while (i < bareItems.length && !_stopped) {
-        final List<HtmlElement> runShells = bareItems[i].shells;
-        final List<HtmlNode> runNodes = <HtmlNode>[bareItems[i].node];
-        int j = i + 1;
-        while (j < bareItems.length &&
-            sameShells(bareItems[j].shells, runShells)) {
-          runNodes.add(bareItems[j].node);
-          j++;
-        }
-        final List<MarkdownBlockNode> converted = convertWithShells(
-          runNodes,
-          runShells,
-          emitAnchorIfEmpty: emitAnchorIfEmpty,
-        );
-        if (converted.isNotEmpty) {
-          result.addAll(converted);
-        }
-        i = j;
-      }
-      return result.isEmpty ? emptyFrozenBlockList : _freezeBlocks(result);
-    }
+    final Set<HtmlElement> anchoredShells = Set<HtmlElement>.identity();
 
     if (leadingBare.isNotEmpty) {
-      final List<MarkdownBlockNode> leadingBlocks = convertBareList(
+      final List<MarkdownBlockNode> leadingBlocks = _convertBareUnderShells(
         leadingBare,
+        anchored: anchoredShells,
+        idPrefix: idPrefix,
         emitAnchorIfEmpty: pendingItems.isEmpty,
       );
       if (leadingBlocks.isNotEmpty) {
@@ -9179,14 +9267,18 @@ final class _HtmlAstBuilder {
       }
       _listItemCount++;
       final int itemSlot = _openContainer(0);
-      List<MarkdownBlockNode> itemBlocks = convertWithShells(
+      List<MarkdownBlockNode> itemBlocks = _convertUnderShells(
         rawItem.elem.children,
         rawItem.shells,
+        anchored: anchoredShells,
+        idPrefix: idPrefix,
         emitAnchorIfEmpty: true,
       );
       if (rawItem.attachedBare.isNotEmpty && !_stopped) {
-        final List<MarkdownBlockNode> attached = convertBareList(
+        final List<MarkdownBlockNode> attached = _convertBareUnderShells(
           rawItem.attachedBare,
+          anchored: anchoredShells,
+          idPrefix: idPrefix,
           emitAnchorIfEmpty: true,
         );
         if (attached.isNotEmpty) {
@@ -9268,7 +9360,13 @@ final class _HtmlAstBuilder {
     if (_stopped) {
       return;
     }
-    final List<HtmlNode> leadingBare = <HtmlNode>[];
+    final List<_BareListNode> leadingBare = <_BareListNode>[];
+    final Set<HtmlElement> anchoredShells = Set<HtmlElement>.identity();
+    // The shells open around the node the visit below reads, outermost
+    // first, and where each stands: its siblings and its index among them.
+    final List<HtmlElement> shells = <HtmlElement>[];
+    final List<({List<HtmlNode> siblings, int index})> shellPlaces =
+        <({List<HtmlNode> siblings, int index})>[];
     final List<DefinitionGroup> groups = <DefinitionGroup>[];
     // The depth of the list's container once its first group opens: the
     // bare content before that group converts first, as blocks before the
@@ -9282,7 +9380,14 @@ final class _HtmlAstBuilder {
         return;
       }
       if (leadingBare.isNotEmpty) {
-        out.addAll(_convertBlockChildren(leadingBare, idPrefix: idPrefix));
+        out.addAll(
+          _convertBareUnderShells(
+            leadingBare,
+            anchored: anchoredShells,
+            idPrefix: idPrefix,
+            emitAnchorIfEmpty: false,
+          ),
+        );
         leadingBare.clear();
       }
       list = _openContainer(0);
@@ -9302,7 +9407,7 @@ final class _HtmlAstBuilder {
     // walk enters, in tree order, under resolveHtml; a `div` that opens no
     // group keeps a count of `0` and is dropped at the end.
     List<int>? divScopes;
-    final List<HtmlNode> pendingBare = <HtmlNode>[];
+    final List<_BareListNode> pendingBare = <_BareListNode>[];
     HtmlNode? groupFirstNode;
     HtmlNode? groupLastNode;
     HtmlElement? groupWrapperDiv;
@@ -9330,11 +9435,11 @@ final class _HtmlAstBuilder {
       return SourceSpan.zero;
     }
 
-    // The last node of the group the `dt` at [termIndex] of the list's own
-    // children opens, as the visit below records it: the last `dd`, or other
-    // node that is not white space, before the next `dt`, reading each `div`
-    // in place. A `dt` inside a `div` takes that `div` as its group's extent
-    // and never reads this.
+    // The last node of the group the `dt` at [termIndex] of [children] opens,
+    // as the visit below records it: the last `dd`, or other node that is not
+    // white space, before the next `dt`, reading each `div` and shell in
+    // place and then what follows the shells around the `dt`. A `dt` inside
+    // a `div` takes that `div` as its group's extent and never reads this.
     HtmlNode termGroupLastNode(List<HtmlNode> children, int termIndex) {
       HtmlNode last = children[termIndex];
       bool read(List<HtmlNode> nodes, int from) {
@@ -9345,7 +9450,7 @@ final class _HtmlAstBuilder {
             if (tag == 'dt') {
               return false;
             }
-            if (tag == 'div') {
+            if (tag == 'div' || _isShellOf(node, _isDefinitionPartTag)) {
               if (!read(node.children, 0)) {
                 return false;
               }
@@ -9359,7 +9464,10 @@ final class _HtmlAstBuilder {
         return true;
       }
 
-      read(children, termIndex + 1);
+      bool open = read(children, termIndex + 1);
+      for (int i = shellPlaces.length - 1; open && i >= 0; i--) {
+        open = read(shellPlaces[i].siblings, shellPlaces[i].index + 1);
+      }
       return last;
     }
 
@@ -9367,9 +9475,11 @@ final class _HtmlAstBuilder {
       if (pendingBare.isEmpty) {
         return;
       }
-      final List<MarkdownBlockNode> bareBlocks = _convertBlockChildren(
+      final List<MarkdownBlockNode> bareBlocks = _convertBareUnderShells(
         pendingBare,
+        anchored: anchoredShells,
         idPrefix: idPrefix,
+        emitAnchorIfEmpty: true,
       );
       pendingBare.clear();
       if (bareBlocks.isEmpty) {
@@ -9485,7 +9595,12 @@ final class _HtmlAstBuilder {
               termGroupSpan = termSpan;
               _beginInlines(termSpan);
             }
-            currentTerm = _buildNormalizedInlines(child.children);
+            currentTerm = _termUnderShells(
+              child,
+              shells,
+              anchored: anchoredShells,
+              holder: termGroupSpan,
+            );
             _endInlines();
             continue;
           }
@@ -9500,9 +9615,12 @@ final class _HtmlAstBuilder {
               flushPendingBareIntoGroup();
             }
             groupLastNode = child;
-            final List<MarkdownBlockNode> defBlocks = _convertBlockChildren(
+            final List<MarkdownBlockNode> defBlocks = _convertUnderShells(
               child.children,
+              shells,
+              anchored: anchoredShells,
               idPrefix: idPrefix,
+              emitAnchorIfEmpty: true,
             );
             if (defBlocks.isNotEmpty) {
               currentDefs.add(defBlocks);
@@ -9510,9 +9628,23 @@ final class _HtmlAstBuilder {
             }
             continue;
           }
+          if (_isShellOf(child, _isDefinitionPartTag)) {
+            shells.add(child);
+            shellPlaces.add((siblings: children, index: i));
+            visitDlChildren(child.children, wrapperDiv);
+            shells.removeLast();
+            shellPlaces.removeLast();
+            continue;
+          }
         }
+        final _BareListNode bare = (
+          node: child,
+          shells: shells.isEmpty
+              ? const <HtmlElement>[]
+              : List<HtmlElement>.of(shells),
+        );
         if (currentTerm == null && groups.isEmpty) {
-          leadingBare.add(child);
+          leadingBare.add(bare);
         } else {
           final bool isWs =
               child is HtmlText && _isAllCollapsibleWhitespace(child.text);
@@ -9525,7 +9657,7 @@ final class _HtmlAstBuilder {
             groupLastNode = child;
           }
           if (!isWs || currentTerm != null) {
-            pendingBare.add(child);
+            pendingBare.add(bare);
           }
         }
       }
@@ -9538,7 +9670,14 @@ final class _HtmlAstBuilder {
     if (listDepth == null) {
       // No `dt` or `dd`: the content converts as bare blocks alone.
       if (leadingBare.isNotEmpty) {
-        out.addAll(_convertBlockChildren(leadingBare, idPrefix: idPrefix));
+        out.addAll(
+          _convertBareUnderShells(
+            leadingBare,
+            anchored: anchoredShells,
+            idPrefix: idPrefix,
+            emitAnchorIfEmpty: true,
+          ),
+        );
       }
       return;
     }
@@ -14396,6 +14535,10 @@ final class _MarkdownBlockMark {
   /// of the block and does not stand for it whole.
   bool closedBeforeEnd = false;
 
+  /// Whether [block]'s own node reads its raw tags as the document does
+  /// ([HtmlTreeBuilder._feedLeafContent]).
+  bool readsAlone = true;
+
   /// Whether the element stands for [block] whole: an atomic element token,
   /// or a block whose fed content holds nothing but its own Markdown nodes,
   /// so the element keeps none of it.
@@ -17838,6 +17981,31 @@ String _serializeResolvedHtmlNodes(
         : null;
   }
 
+  // The paragraph whose start tag the checkbox of the item being written
+  // follows, and the checkbox's state.
+  HtmlElement? taskParagraph;
+  bool taskChecked = false;
+
+  // The checkbox of [item], a task item whose start tag was just written:
+  // first in the paragraph that starts the item, else first in the item.
+  void startTaskItem(
+    _MarkdownBlockMark mark,
+    ListItemNode item,
+    List<HtmlNode> children,
+  ) {
+    final int i = afterStartLineFeed(mark, children)?.next ?? 0;
+    final HtmlNode? first = i < children.length ? children[i] : null;
+    if (first is HtmlElement &&
+        first.tagId == _HtmlTag.p.index &&
+        first._isMarkdownOrigin) {
+      taskParagraph = first;
+      taskChecked = item.taskState!;
+      return;
+    }
+    writeTaskCheckboxHtml(out, checked: item.taskState!);
+    out.write(' ');
+  }
+
   // A Markdown container a run was seeded with: its start tag, the children
   // its node keeps from before the run (never fed, so not in the tree),
   // then what the run put in it.
@@ -17989,6 +18157,15 @@ String _serializeResolvedHtmlNodes(
             // item's paragraph's content is gathered under writes no tag.
             final bool bare = node.tagId == _HtmlTag.span.index;
             if (blockMark.carrier) {
+              if (identical(node, taskParagraph)) {
+                taskParagraph = null;
+                out.write('<p>');
+                writeTaskCheckboxHtml(out, checked: taskChecked);
+                out.write(' ');
+                writeMarkdownBlock(out, blockMark.block, true);
+                out.write('</p>');
+                return;
+              }
               writeMarkdownBlock(out, blockMark.block, bare);
               return;
             }
@@ -18145,6 +18322,20 @@ String _serializeResolvedHtmlNodes(
         out.write('>');
         if (isHtml && isVoidHtmlElement(lowerTag)) {
           return;
+        }
+        if (identical(node, taskParagraph)) {
+          taskParagraph = null;
+          writeTaskCheckboxHtml(out, checked: taskChecked);
+          out.write(' ');
+        } else if (writeMarkdownBlock != null &&
+            isHtml &&
+            node.tagId == _HtmlTag.li.index &&
+            node._isMarkdownOrigin) {
+          final _MarkdownBlockMark? mark = node._blockMark;
+          final MarkdownBlockNode? item = mark?.block;
+          if (item is ListItemNode && item.taskState != null) {
+            startTaskItem(mark!, item, node.children);
+          }
         }
         final int detailsSummaryIndex =
             isHtml && node.tagId == _HtmlTag.details.index
@@ -24708,6 +24899,9 @@ final class HtmlTreeBuilder {
         leadsWithLineFeed: !bareStart,
         alertMarker: alertMarker,
       ),
+      attrs: block is ListNode && block.ordered && block.start != 1
+          ? <HtmlAttribute>[HtmlAttribute('start', '${block.start}')]
+          : const <HtmlAttribute>[],
     );
     if (trackRunContainer) {
       _runContainers.add(outer);
@@ -24872,6 +25066,18 @@ final class HtmlTreeBuilder {
     _openBlockEnd = span.endOffset;
     _leafStandsWhole = false;
     if (_readsRawText) {
+      if (block is TableNode || block is DefinitionListNode) {
+        // Part by part: the raw-text element can end inside one of them.
+        final int tagId = _markdownTagIdOf(block)!;
+        _feedPartStart(tagId, span.startOffset);
+        _feedLeafContent(block);
+        _feedPartEnd(tagId, span.endOffset);
+        if (trailingNewline) {
+          _feedNewline(span.endOffset);
+        }
+        _openBlockEnd = span.endOffset;
+        return false;
+      }
       _feedParseFormText(
         HtmlParseFormEmitter(options: _runOptions!).emitBlock(
           block,
@@ -24992,7 +25198,7 @@ final class HtmlTreeBuilder {
       block.span.startOffset,
       mark: mark,
     );
-    _feedLeafContent(block);
+    mark.readsAlone = _feedLeafContent(block);
     if (element != null && !element._open && tagId != _HtmlTag.hr.index) {
       mark.closedBeforeEnd = true;
     }
@@ -25004,14 +25210,7 @@ final class HtmlTreeBuilder {
   /// element is void.
   void _feedLeafEnd(MarkdownBlockNode block, int tagId) {
     if (tagId != _HtmlTag.hr.index) {
-      if (_readsRawText) {
-        _feedParseFormText(
-          '</${markdownBlockElementTagOf(block)!}>',
-          block.span.endOffset,
-        );
-      } else {
-        _feedMarkdownEndTag(tagId, block.span.endOffset);
-      }
+      _feedPartEnd(tagId, block.span.endOffset);
     }
   }
 
@@ -25020,7 +25219,14 @@ final class HtmlTreeBuilder {
   /// list: inline nodes as their parse-form tags around their text, text as
   /// character tokens, and nested blocks of a definition body through the
   /// shared fold block walk.
-  void _feedLeafContent(MarkdownBlockNode block) {
+  ///
+  /// Answers whether [block]'s own node reads its raw tags as the document
+  /// does. The inline parser pairs the raw tags of one inline list, so the
+  /// node of a block with several (a table's cells, a definition list's
+  /// terms and definitions) misses a tag that acts past its own list: in a
+  /// table a raw-text element alone, since a cell bounds every other, and in
+  /// a definition list any raw tag, which can also close the part it is in.
+  bool _feedLeafContent(MarkdownBlockNode block) {
     final MarkdownOptions options = _runOptions!;
     final SourceSpan span = block.span;
     final int start = span.startOffset;
@@ -25050,12 +25256,13 @@ final class HtmlTreeBuilder {
         _feedMarkdownEndTag(_HtmlTag.span.index, end);
       case TableNode():
         _feedNewline(start);
+        bool whole = true;
         void feedRow(List<TableCellNode> cells, int cellTagId) {
-          _feedMarkdownStartTag(_HtmlTag.tr.index, start);
+          _feedPartStart(_HtmlTag.tr.index, start);
           _feedNewline(start);
           for (final TableCellNode cell in cells) {
             final SourceSpan cellSpan = cell.span;
-            _feedMarkdownStartTag(
+            _feedPartStart(
               cellTagId,
               cellSpan.startOffset,
               attrs: cell.alignment == TableAlignment.none
@@ -25064,39 +25271,39 @@ final class HtmlTreeBuilder {
                       HtmlAttribute('align', cell.alignment.name),
                     ],
             );
-            _feedOpenBlockList(
+            _feedPartInlines(
               foldFeedInlinesOfHolder(cell),
               blockSpan: cellSpan,
               options: options,
             );
-            _feedMarkdownEndTag(cellTagId, cellSpan.endOffset);
+            whole = whole && !_readsRawText;
+            _feedPartEnd(cellTagId, cellSpan.endOffset);
             _feedNewline(cellSpan.endOffset);
           }
-          _feedMarkdownEndTag(_HtmlTag.tr.index, start);
+          _feedPartEnd(_HtmlTag.tr.index, start);
           _feedNewline(start);
         }
 
         if (block.headers.isNotEmpty) {
-          _feedMarkdownStartTag(_HtmlTag.thead.index, start);
+          _feedPartStart(_HtmlTag.thead.index, start);
           _feedNewline(start);
           feedRow(block.headers, _HtmlTag.th.index);
-          _feedMarkdownEndTag(_HtmlTag.thead.index, start);
+          _feedPartEnd(_HtmlTag.thead.index, start);
           _feedNewline(start);
         }
         if (block.rows.isNotEmpty) {
-          _feedMarkdownStartTag(_HtmlTag.tbody.index, start);
+          _feedPartStart(_HtmlTag.tbody.index, start);
           _feedNewline(start);
           for (final List<TableCellNode> row in block.rows) {
             feedRow(row, _HtmlTag.td.index);
           }
-          _feedMarkdownEndTag(_HtmlTag.tbody.index, end);
+          _feedPartEnd(_HtmlTag.tbody.index, end);
           _feedNewline(end);
         }
+        return whole;
       case DefinitionListNode():
         _feedNewline(start);
-        final List<DefinitionGroup> groups = block.groups;
-        for (int i = 0; i < groups.length; i++) {
-          final DefinitionGroup group = groups[i];
+        for (final DefinitionGroup group in block.groups) {
           final SourceSpan groupSpan = group.span;
           final List<MarkdownInlineNode> term = foldFeedInlinesOfHolder(group);
           int dtStart = groupSpan.startOffset;
@@ -25114,78 +25321,83 @@ final class HtmlTreeBuilder {
               }
             }
           }
-          if (_readsRawText) {
-            _feedParseFormText(
-              '<dt>${HtmlParseFormEmitter(options: options).emitInlines(term)}</dt>\n',
-              dtStart,
-            );
-          } else {
-            _feedMarkdownStartTag(_HtmlTag.dt.index, dtStart);
-            _feedOpenBlockList(term, blockSpan: groupSpan, options: options);
-            if (_readsRawText) {
-              _feedParseFormText('</dt>\n', dtEnd);
-            } else {
-              _feedMarkdownEndTag(_HtmlTag.dt.index, dtEnd);
-              _feedNewline(dtEnd);
-            }
-          }
-          final List<List<MarkdownBlockNode>> defs = group.definitions;
-          for (int j = 0; j < defs.length; j++) {
-            final List<MarkdownBlockNode> def = defs[j];
-            if (def.length == 1 && def.first is ParagraphNode) {
-              final MarkdownBlockNode? splitFeed = foldSplitGroupAt(
-                def,
-                0,
-              )?.feed;
-              final ParagraphNode para = splitFeed is ParagraphNode
-                  ? splitFeed
-                  : def.first as ParagraphNode;
+          _feedPartStart(_HtmlTag.dt.index, dtStart);
+          _feedPartInlines(term, blockSpan: groupSpan, options: options);
+          _feedPartEnd(_HtmlTag.dt.index, dtEnd);
+          _feedNewline(dtEnd);
+          for (final List<MarkdownBlockNode> def in group.definitions) {
+            final ParagraphNode? para = foldOnlyParagraphOf(def);
+            if (para != null) {
               final SourceSpan paraSpan = para.span;
-              final List<MarkdownInlineNode> inlines = foldFeedInlinesOfHolder(
-                para,
+              _feedPartStart(_HtmlTag.dd.index, paraSpan.startOffset);
+              _feedPartInlines(
+                foldFeedInlinesOfHolder(para),
+                blockSpan: paraSpan,
+                options: options,
               );
-              if (_readsRawText) {
-                _feedParseFormText(
-                  '<dd>${HtmlParseFormEmitter(options: options).emitInlines(inlines)}</dd>\n',
-                  paraSpan.startOffset,
-                );
-              } else {
-                _feedMarkdownStartTag(_HtmlTag.dd.index, paraSpan.startOffset);
-                _feedOpenBlockList(
-                  inlines,
-                  blockSpan: paraSpan,
-                  options: options,
-                );
-                if (_readsRawText) {
-                  _feedParseFormText('</dd>\n', paraSpan.endOffset);
-                } else {
-                  _feedMarkdownEndTag(_HtmlTag.dd.index, paraSpan.endOffset);
-                  _feedNewline(paraSpan.endOffset);
-                }
-              }
+              _feedPartEnd(_HtmlTag.dd.index, paraSpan.endOffset);
+              _feedNewline(paraSpan.endOffset);
             } else {
               final int ddStart = def.isEmpty
                   ? dtEnd
                   : def.first.span.startOffset;
               final int ddEnd = def.isEmpty ? ddStart : def.last.span.endOffset;
-              if (_readsRawText) {
-                _feedParseFormText('<dd>\n', ddStart);
-              } else {
-                _feedMarkdownStartTag(_HtmlTag.dd.index, ddStart);
-                _feedNewline(ddStart);
-              }
+              _feedPartStart(_HtmlTag.dd.index, ddStart);
+              _feedNewline(ddStart);
               _feedNestedBlockList(def);
-              if (_readsRawText) {
-                _feedParseFormText('</dd>\n', ddEnd);
-              } else {
-                _feedMarkdownEndTag(_HtmlTag.dd.index, ddEnd);
-                _feedNewline(ddEnd);
-              }
+              _feedPartEnd(_HtmlTag.dd.index, ddEnd);
+              _feedNewline(ddEnd);
             }
           }
         }
+        return !blockHoldsRawHtml(block);
       default:
         break;
+    }
+    return true;
+  }
+
+  /// Feeds the start tag [tagId] of a leaf block or of a part of one, a cell
+  /// or row of a table or a term or definition of a definition list, at
+  /// [at]: as text while a raw-text element opened before it is open. That
+  /// text leaves out [attrs], since no output shows a raw-text element's
+  /// content.
+  void _feedPartStart(
+    int tagId,
+    int at, {
+    List<HtmlAttribute> attrs = const <HtmlAttribute>[],
+  }) {
+    if (_readsRawText) {
+      _feedParseFormText('<${names.nameOf(tagId)}>', at);
+    } else {
+      _feedMarkdownStartTag(tagId, at, attrs: attrs);
+    }
+  }
+
+  /// Feeds [inlines], the inline content of a part of a leaf block, under
+  /// [_feedPartStart]'s rule.
+  void _feedPartInlines(
+    List<MarkdownInlineNode> inlines, {
+    required SourceSpan blockSpan,
+    required MarkdownOptions options,
+  }) {
+    if (_readsRawText) {
+      _feedParseFormText(
+        HtmlParseFormEmitter(options: options).emitInlines(inlines),
+        blockSpan.startOffset,
+      );
+    } else {
+      _feedOpenBlockList(inlines, blockSpan: blockSpan, options: options);
+    }
+  }
+
+  /// Feeds the end tag [tagId] of a part of a leaf block at [at], under
+  /// [_feedPartStart]'s rule.
+  void _feedPartEnd(int tagId, int at) {
+    if (_readsRawText) {
+      _feedParseFormText('</${names.nameOf(tagId)}>', at);
+    } else {
+      _feedMarkdownEndTag(tagId, at);
     }
   }
 
@@ -25408,8 +25620,9 @@ final class HtmlTreeBuilder {
   /// content holds nothing but the block's own Markdown nodes and nothing
   /// closed it before the block's end tag, or when the
   /// stream was at base before the block ([baseBefore]) and is at base
-  /// after it with the element the one node the block put there. Answers
-  /// whether it does.
+  /// after it with the element the one node the block put there. A block
+  /// whose own node misreads its raw tags ([_MarkdownBlockMark.readsAlone])
+  /// never does. Answers whether it does.
   bool _settleLeaf(
     _BlockStart start,
     HtmlElement element, {
@@ -25421,6 +25634,9 @@ final class HtmlTreeBuilder {
     }
     if (mark.carrier) {
       return true;
+    }
+    if (!mark.readsAlone) {
+      return false;
     }
     if ((mark.closedBeforeEnd || !_holdsOnlyMarkdown(element)) &&
         !(baseBefore && isAtRunBase() && _aloneSince(start, element))) {
@@ -26093,14 +26309,6 @@ final Expando<_FoldSplitGroup> _foldSplitGroups = Expando<_FoldSplitGroup>(
 final Expando<_FoldSplitGroup> _foldSplitGroupsByIdentity =
     Expando<_FoldSplitGroup>('fold split groups by identity');
 
-/// Package-internal: the split group recorded directly on [first], or `null`.
-({int size, MarkdownBlockNode feed})? foldSplitGroupDirectOf(
-  MarkdownBlockNode first,
-) {
-  final _FoldSplitGroup? own = _foldSplitGroups[first];
-  return own == null ? null : (size: own.size, feed: own.feed);
-}
-
 /// Package-internal: whether [block], or the fragment it is a moved copy of,
 /// starts a recorded split group.
 bool startsFoldSplitGroup(MarkdownBlockNode block) =>
@@ -26165,6 +26373,38 @@ void recordFoldSplitGroup(
   _foldSplitGroupsByIdentity[blocks[0].contentIdentity] = group;
 }
 
+/// Package-internal: the paragraph that is all a definition body [blocks]
+/// holds, which its `<dd>` takes without a `<p>`, or `null` when the body
+/// holds anything else. A paragraph its raw tags split ([foldSplitGroupAt])
+/// is the one that was split.
+ParagraphNode? foldOnlyParagraphOf(List<MarkdownBlockNode> blocks) {
+  if (blocks.isEmpty) {
+    return null;
+  }
+  final ({int size, MarkdownBlockNode feed})? group = foldSplitGroupAt(
+    blocks,
+    0,
+  );
+  final MarkdownBlockNode only = group?.feed ?? blocks.first;
+  return blocks.length == (group?.size ?? 1) && only is ParagraphNode
+      ? only
+      : null;
+}
+
+/// Package-internal: whether cmark-gfm writes no line feed after the `<li>`
+/// of an item that holds [children]: the item is empty, or it is [tight] and
+/// its first block is a paragraph. A paragraph its raw tags split
+/// ([foldSplitGroupAt]) counts as the paragraph, whatever its first fragment
+/// is.
+bool foldItemStartsBare(
+  List<MarkdownBlockNode> children, {
+  required bool tight,
+}) =>
+    children.isEmpty ||
+    (tight &&
+        (foldSplitGroupAt(children, 0)?.feed ?? children.first)
+            is ParagraphNode);
+
 /// Package-internal: walks [block] in the container-and-leaf order cmark-gfm
 /// writes its parse form — entering and exiting each Markdown container
 /// (`ListNode`, `ListItemNode`, `BlockQuoteNode`, `AlertNode`,
@@ -26214,7 +26454,8 @@ void walkFoldBlock(
         k,
       );
       final int last = k + (childGroup?.size ?? 1) - 1;
-      final bool isTightPara = tight && child is ParagraphNode;
+      final bool isTightPara =
+          tight && (childGroup?.feed ?? child) is ParagraphNode;
       walkFoldBlock(
         child,
         trailingNewline: !isTightPara || last < children.length - 1,
@@ -26238,11 +26479,7 @@ void walkFoldBlock(
         final ListItemNode item = items[k];
         final bool tight = block.isItemTight(k);
         final List<MarkdownBlockNode> children = item.children;
-        onEnter(
-          item,
-          bareStart:
-              children.isEmpty || (tight && children.first is ParagraphNode),
-        );
+        onEnter(item, bareStart: foldItemStartsBare(children, tight: tight));
         walkChildren(children, tight: tight);
         onExit(item, trailingNewline: true);
       }
@@ -26250,11 +26487,7 @@ void walkFoldBlock(
     case ListItemNode():
       final bool tight = block.tight ?? false;
       final List<MarkdownBlockNode> children = block.children;
-      onEnter(
-        block,
-        bareStart:
-            children.isEmpty || (tight && children.first is ParagraphNode),
-      );
+      onEnter(block, bareStart: foldItemStartsBare(children, tight: tight));
       walkChildren(children, tight: tight);
       onExit(block, trailingNewline: trailingNewline);
     case BlockQuoteNode() || AlertNode():

@@ -1073,7 +1073,7 @@ final class _HtmlRenderState {
   /// container's node keeps from before the run that starts inside it, into
   /// [out], as this renderer writes them inside the container: the nodes of
   /// an earlier run among them as that run, a [tight] item's paragraphs as
-  /// their inline content.
+  /// their inline content, a task item's checkbox where the item starts.
   void _writeFoldKeptChildren(
     StringBuffer out,
     MarkdownBlockNode container,
@@ -1090,8 +1090,13 @@ final class _HtmlRenderState {
       final List<MarkdownBlockNode> kept = childBlockListsOf(
         container,
       ).first.sublist(0, count);
+      final bool? taskState = container is ListItemNode
+          ? container.taskState
+          : null;
       if (tight) {
-        sub._renderTightKept(kept);
+        sub._renderTightKept(kept, taskState: taskState);
+      } else if (taskState != null) {
+        sub._renderLooseTaskChildren(kept, taskState);
       } else {
         sub.renderBlocks(kept);
       }
@@ -1100,8 +1105,16 @@ final class _HtmlRenderState {
   }
 
   /// Writes [kept], the first children of a tight item, each ending its
-  /// line: a run as a run, a paragraph as its inline content.
-  void _renderTightKept(List<MarkdownBlockNode> kept) {
+  /// line: a run as a run, a paragraph as its inline content. The checkbox
+  /// of a task item in [taskState] comes first.
+  void _renderTightKept(
+    List<MarkdownBlockNode> kept, {
+    required bool? taskState,
+  }) {
+    if (taskState != null) {
+      writeTaskCheckboxHtml(buffer, checked: taskState);
+      buffer.write(kept.first is ParagraphNode ? ' ' : '\n');
+    }
     int i = 0;
     while (i < kept.length && !_outputBudgetReached) {
       final ({String html, int end})? run = _splitOpenBlockRun(kept, i);
@@ -2101,15 +2114,11 @@ final class _HtmlRenderState {
         if (options.resolveHtml) {
           final ({String html, int end})? run = _splitOpenBlockRun(children, i);
           if (run != null) {
-            if (isFirst && child is! ParagraphNode) {
+            if (isFirst && child is! ParagraphNode && item.taskState == null) {
               // A run's tree leaves out the line feed after the item's
               // start tag, which the item writes as it does before any
               // first block other than a paragraph.
               _writeWithDir('<li>\n', '<li', direction);
-              if (item.taskState != null) {
-                writeTaskCheckboxHtml(buffer, checked: item.taskState!);
-                buffer.writeln();
-              }
             } else if (isFirst) {
               _writeWithDir('<li>', '<li', direction);
               if (item.taskState != null) {
@@ -2166,31 +2175,43 @@ final class _HtmlRenderState {
 
     // Loose list item.
     _writeWithDir('<li>\n', '<li', direction);
-    final MarkdownBlockNode first = children[0];
     final bool? taskState = item.taskState;
-    if (taskState != null && first is ParagraphNode) {
-      buffer.write('<p>');
-      writeTaskCheckboxHtml(buffer, checked: taskState);
-      buffer.write(' ');
-      _renderOpenBlockInlines(first, rawParagraphInlines(first));
-      // A paragraph split by a raw block element writes the rest of its
-      // tree straight after its own element, as the run writer does.
-      if (options.resolveHtml && _continuesOpenBlockRun(children, 0)) {
-        buffer.write('</p>');
-      } else {
-        buffer.write('</p>\n');
-      }
-      if (children.length > 1) {
-        renderBlocks(children.sublist(1));
-      }
+    if (taskState != null) {
+      _renderLooseTaskChildren(children, taskState);
     } else {
-      if (taskState != null) {
-        writeTaskCheckboxHtml(buffer, checked: taskState);
-        buffer.writeln();
-      }
       renderBlocks(children);
     }
     buffer.write('</li>\n');
+  }
+
+  /// Writes [children], the blocks a loose task item starts with, and the
+  /// checkbox in [taskState]: first in the paragraph that starts the item,
+  /// else before its first block.
+  void _renderLooseTaskChildren(
+    List<MarkdownBlockNode> children,
+    bool taskState,
+  ) {
+    final MarkdownBlockNode first = children[0];
+    if (first is! ParagraphNode) {
+      writeTaskCheckboxHtml(buffer, checked: taskState);
+      buffer.writeln();
+      renderBlocks(children);
+      return;
+    }
+    buffer.write('<p>');
+    writeTaskCheckboxHtml(buffer, checked: taskState);
+    buffer.write(' ');
+    _renderOpenBlockInlines(first, rawParagraphInlines(first));
+    // A paragraph split by a raw block element writes the rest of its
+    // tree straight after its own element, as the run writer does.
+    if (options.resolveHtml && _continuesOpenBlockRun(children, 0)) {
+      buffer.write('</p>');
+    } else {
+      buffer.write('</p>\n');
+    }
+    if (children.length > 1) {
+      renderBlocks(children.sublist(1));
+    }
   }
 
   void _renderFootnoteDefinition(FootnoteDefinitionNode def) {

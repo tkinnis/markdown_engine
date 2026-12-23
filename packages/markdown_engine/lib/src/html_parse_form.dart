@@ -1,5 +1,6 @@
 import 'ast.dart';
 import 'block_direction.dart' show HtmlDirection;
+import 'html_block_parser.dart' show foldFeedInlinesOf;
 import 'options.dart';
 import 'security.dart';
 import 'url_utils.dart';
@@ -980,9 +981,13 @@ final class _HtmlParseFormWriter {
     }
   }
 
+  /// Writes [nodes] with their raw tags as the source writes them
+  /// ([foldFeedInlinesOf]): the end tag of a raw-text element that an
+  /// earlier block opened belongs to no pair of its own block.
   void emitInlines(List<MarkdownInlineNode> nodes) {
-    for (int i = 0; i < nodes.length; i++) {
-      _emitInline(nodes[i]);
+    final List<MarkdownInlineNode> written = foldFeedInlinesOf(nodes);
+    for (int i = 0; i < written.length; i++) {
+      _emitInline(written[i]);
     }
   }
 

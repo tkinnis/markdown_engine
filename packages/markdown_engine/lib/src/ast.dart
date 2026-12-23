@@ -901,9 +901,7 @@ final class TableCellNode {
     if (_childOffsetDelta == 0 && _childLineDelta == 0) {
       return _frozen ? _children : _asUnmodifiableListView(_children);
     }
-    return freezeFreshList(
-      _shiftInlines(_children, _childOffsetDelta, _childLineDelta),
-    );
+    return _movedInlines(_children, _childOffsetDelta, _childLineDelta);
   }
 
   /// Block-level children within this cell (`const []` for inline cells).
@@ -1161,9 +1159,7 @@ final class DefinitionGroup {
     if (_childOffsetDelta == 0 && _childLineDelta == 0) {
       return _frozen ? _term : _asUnmodifiableListView(_term);
     }
-    return freezeFreshList(
-      _shiftInlines(_term, _childOffsetDelta, _childLineDelta),
-    );
+    return _movedInlines(_term, _childOffsetDelta, _childLineDelta);
   }
 
   /// Block sequences for each `: ...` definition (`<dd>`) belonging to [term].
@@ -2176,9 +2172,7 @@ final class HeadingNode extends MarkdownBlockNode {
     if (_childOffsetDelta == 0 && _childLineDelta == 0) {
       return _frozen ? _children : _asUnmodifiableListView(_children);
     }
-    return freezeFreshList(
-      _shiftInlines(_children, _childOffsetDelta, _childLineDelta),
-    );
+    return _movedInlines(_children, _childOffsetDelta, _childLineDelta);
   }
 
   /// Whether this heading was parsed from a setext underline (`===` / `---`).
@@ -2363,9 +2357,7 @@ final class ParagraphNode extends MarkdownBlockNode {
     if (_childOffsetDelta == 0 && _childLineDelta == 0) {
       return _frozen ? _children : _asUnmodifiableListView(_children);
     }
-    return freezeFreshList(
-      _shiftInlines(_children, _childOffsetDelta, _childLineDelta),
-    );
+    return _movedInlines(_children, _childOffsetDelta, _childLineDelta);
   }
 
   @override
@@ -7498,6 +7490,25 @@ String _blocksToPlainText(List<MarkdownBlockNode> blocks) {
   final StringBuffer out = StringBuffer();
   _writeBlockListPlainText(out, blocks);
   return out.toString();
+}
+
+/// [inlines], the inline content a moved block, cell or definition term was
+/// parsed with, as the list it hands out where it now is. The list keeps the
+/// nodes the document stream feeds for the content ([recordFoldFeedInlines]),
+/// so a node rebuilt over it feeds what the moved one does.
+List<MarkdownInlineNode> _movedInlines(
+  List<MarkdownInlineNode> inlines,
+  int offsetDelta,
+  int lineDelta,
+) {
+  final List<MarkdownInlineNode> moved = freezeFreshList(
+    _shiftInlines(inlines, offsetDelta, lineDelta),
+  );
+  final List<MarkdownInlineNode> feed = foldFeedInlinesOf(inlines);
+  if (!identical(feed, inlines)) {
+    recordFoldFeedInlines(moved, _shiftInlines(feed, offsetDelta, lineDelta));
+  }
+  return moved;
 }
 
 List<MarkdownInlineNode> _shiftInlines(

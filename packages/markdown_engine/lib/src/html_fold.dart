@@ -719,11 +719,20 @@ void transferFoldSplitGroups(
       _splitGroupLookups.current?.count++;
       return true;
     }());
-    final ({int size, MarkdownBlockNode feed})? group = foldSplitGroupDirectOf(
-      from,
+    final ({int size, MarkdownBlockNode feed})? group = foldSplitGroupAt(
+      before,
+      i,
     );
-    if (group != null && i + group.size <= after.length) {
-      recordFoldSplitGroup(after.sublist(i, i + group.size), group.feed);
+    if (group != null) {
+      // The lists of a moved container hold its blocks where they were
+      // parsed, so the two sides can lie apart.
+      recordFoldSplitGroup(
+        after.sublist(i, i + group.size),
+        group.feed.shiftSpan(
+          to.span.startOffset - from.span.startOffset,
+          to.span.startLine - from.span.startLine,
+        ),
+      );
     }
     if (from is HtmlBlockNode &&
         htmlBlockFragmentSource(from) is DeferredHtmlFragment) {
@@ -745,23 +754,30 @@ void transferFoldSplitGroups(
   }
 }
 
-/// Whether [block] holds raw HTML: an HTML block, or an open block, at any
-/// depth. The document stream's fold reads it for blocks no parser bit
-/// covers: a stream's tail, and the footnote section.
-bool blockHoldsRawHtml(MarkdownBlockNode block) => switch (block) {
-  HtmlBlockNode() => true,
-  ParagraphNode() || HeadingNode() || TableNode() =>
-    startsFoldSplitGroup(block) || _HtmlFoldWalk._isOpenBlock(block),
-  ListNode() => block.items.any(
-    (ListItemNode item) => item.children.any(blockHoldsRawHtml),
-  ),
-  ListItemNode() => block.children.any(blockHoldsRawHtml),
-  BlockQuoteNode() => block.children.any(blockHoldsRawHtml),
-  AlertNode() => block.children.any(blockHoldsRawHtml),
-  FootnoteSectionNode() => block.definitions.any(blockHoldsRawHtml),
-  FootnoteDefinitionNode() => block.children.any(blockHoldsRawHtml),
-  _ => false,
-};
+/// Whether [block] holds raw HTML: an HTML block, an open block, or the
+/// first fragment of one its raw tags split, at any depth. The document
+/// stream's fold reads it for blocks no parser bit covers: a stream's tail,
+/// and the footnote section.
+bool blockHoldsRawHtml(MarkdownBlockNode block) =>
+    // A fragment can be of any kind: a stray `</li>` splits a paragraph into
+    // a list and the text after it.
+    startsFoldSplitGroup(block) ||
+    switch (block) {
+      HtmlBlockNode() => true,
+      ParagraphNode() ||
+      HeadingNode() ||
+      TableNode() ||
+      DefinitionListNode() => _HtmlFoldWalk._isOpenBlock(block),
+      ListNode() => block.items.any(
+        (ListItemNode item) => item.children.any(blockHoldsRawHtml),
+      ),
+      ListItemNode() => block.children.any(blockHoldsRawHtml),
+      BlockQuoteNode() => block.children.any(blockHoldsRawHtml),
+      AlertNode() => block.children.any(blockHoldsRawHtml),
+      FootnoteSectionNode() => block.definitions.any(blockHoldsRawHtml),
+      FootnoteDefinitionNode() => block.children.any(blockHoldsRawHtml),
+      _ => false,
+    };
 
 /// For each top-level node of a fold layer [foldLength] long whose runs
 /// [runIndex] lists, the index of the Markdown-layer block it is when it
@@ -2568,12 +2584,10 @@ final class _HtmlFoldWalk {
       bool bareStart = false;
       if (block is ListItemNode && i > 0) {
         final MarkdownBlockNode list = _open[i - 1].block;
-        final List<MarkdownBlockNode> children = block.children;
-        bareStart =
-            children.isEmpty ||
-            (list is ListNode &&
-                list.isItemTight(_open[i - 1].childIndex) &&
-                children.first is ParagraphNode);
+        bareStart = foldItemStartsBare(
+          block.children,
+          tight: list is ListNode && list.isItemTight(_open[i - 1].childIndex),
+        );
       }
       builder.feedMarkdownContainerStart(
         block,
@@ -3277,7 +3291,8 @@ final class _HtmlFoldWalk {
   }
 
   /// Whether [block] is an open block: a paragraph, heading or GFM table
-  /// whose inline content holds a raw tag.
+  /// whose inline content holds a raw tag, or a definition list one of
+  /// whose terms or bodies holds raw HTML.
   static bool _isOpenBlock(MarkdownBlockNode block) => switch (block) {
     ParagraphNode() ||
     HeadingNode() => _holdsRawInline(foldFeedInlinesOfHolder(block)),
@@ -3292,6 +3307,13 @@ final class _HtmlFoldWalk {
                   _holdsRawInline(foldFeedInlinesOfHolder(cell)),
             ),
           ),
+    DefinitionListNode() => block.groups.any(
+      (DefinitionGroup group) =>
+          _holdsRawInline(foldFeedInlinesOfHolder(group)) ||
+          group.definitions.any(
+            (List<MarkdownBlockNode> body) => body.any(blockHoldsRawHtml),
+          ),
+    ),
     _ => false,
   };
 

@@ -1,5 +1,6 @@
 import 'package:markdown_engine/markdown_engine.dart';
-import 'package:markdown_engine/src/ast.dart' show createBlockedLinkNode;
+import 'package:markdown_engine/src/ast.dart'
+    show createBlockedLinkNode, htmlInheritedContextOf;
 import 'package:markdown_engine/src/document.dart'
     show debugDocumentHeadingCount, debugDocumentKnownNoHeadings;
 import 'package:markdown_engine/src/incremental.dart' show fellBackToFullParse;
@@ -173,6 +174,7 @@ void _expectSameBlocks(
         for (int g = 0; g < a.groups.length; g++) {
           final DefinitionGroup ag = a.groups[g];
           final DefinitionGroup bg = b.groups[g];
+          expect(ag.span, bg.span, reason: '$at/g$g');
           _expectSameInlineSpans(ag.term, bg.term, '$at/g$g/term');
           expect(
             ag.definitions.length,
@@ -431,6 +433,102 @@ MarkdownDocument _streamOneChar(
   }
   controller.finish();
   return controller.document;
+}
+
+/// A source, its export under the github preset, and its export under the
+/// githubComment preset where that differs.
+typedef _PartCase = ({String source, String github, String? comment});
+
+/// The tag names of the raw elements [block] inherits, outermost first.
+List<String> _contextTags(MarkdownBlockNode block) => <String>[
+  for (final wrapper
+      in htmlInheritedContextOf(block)?.wrappers ?? const <Never>[])
+    wrapper.tagName,
+];
+
+/// One line for each of [blocks] with its type, span, lines and block id,
+/// and below a definition list one for each group and each of its blocks.
+List<String> _outlineOfBlocks(
+  List<MarkdownBlockNode> blocks, {
+  String indent = '',
+}) {
+  String at(SourceSpan s) =>
+      '${s.startOffset}..${s.endOffset} L${s.startLine}-${s.endLine}';
+  return <String>[
+    for (final MarkdownBlockNode b in blocks) ...<String>[
+      '$indent${b.runtimeType} ${at(b.span)} ${b.blockId}',
+      if (b is DefinitionListNode)
+        for (final DefinitionGroup g in b.groups) ...<String>[
+          '$indent  group ${at(g.span)}',
+          for (final List<MarkdownBlockNode> d in g.definitions)
+            ..._outlineOfBlocks(d, indent: '$indent    '),
+        ],
+    ],
+  ];
+}
+
+/// Parses the first of [sources], then reaches each later one by an edit of
+/// the document before it, and verifies every result against a full parse.
+void _expectChainParity(
+  List<String> sources, {
+  required MarkdownOptions options,
+}) {
+  MarkdownDocument document = _engine.parse(sources.first, options: options);
+  for (int i = 1; i < sources.length; i++) {
+    final String before = sources[i - 1];
+    final String after = sources[i];
+    final int shorter = before.length < after.length
+        ? before.length
+        : after.length;
+    int start = 0;
+    while (start < shorter &&
+        before.codeUnitAt(start) == after.codeUnitAt(start)) {
+      start++;
+    }
+    int tail = 0;
+    while (tail < shorter - start &&
+        before.codeUnitAt(before.length - 1 - tail) ==
+            after.codeUnitAt(after.length - 1 - tail)) {
+      tail++;
+    }
+    document = _incremental
+        .parseIncremental(
+          after,
+          previousDocument: document,
+          editStartOffset: start,
+          editOldEndOffset: before.length - tail,
+          editNewEndOffset: after.length - tail,
+          options: options,
+        )
+        .document;
+    _expectDocumentParity(
+      document,
+      _engine.parse(after, options: options),
+      'edit $i to "$after"',
+    );
+  }
+}
+
+/// Verifies edits before, inside and after [source] against a full parse:
+/// a paragraph put in front, a letter typed at each line's end and taken
+/// out again, and a paragraph put behind.
+void _expectEditParity(
+  String source, {
+  required MarkdownOptions options,
+  required String label,
+}) {
+  final List<String> sources = <String>[
+    source,
+    'more\n\n$source',
+    source,
+    for (int i = 0; i < source.length; i++)
+      if (source.codeUnitAt(i) == 0x0A) ...<String>[
+        '${source.substring(0, i)}q${source.substring(i)}',
+        source,
+      ],
+    '$source\n\nlast',
+  ];
+  _expectChainParity(sources, options: options);
 }
 
 void main() {
@@ -1545,6 +1643,608 @@ void main() {
           _html('x [y](https://blocked.example/a) z', options, render: render),
           '<p>x <a>y</a> z</p>\n',
         );
+      }
+    });
+  });
+
+  group('A block whose parts raw HTML splits or leaves open', () {
+    for (final ({String name, MarkdownOptions options}) preset in _presets) {
+      final MarkdownOptions options = preset.options.copyWith(
+        definitionLists: true,
+      );
+      final String name = preset.name;
+
+      void expectCases(List<_PartCase> cases, MarkdownOptions options) {
+        for (final _PartCase c in cases) {
+          expect(
+            _html(c.source, options),
+            name == 'githubComment' ? c.comment ?? c.github : c.github,
+            reason: c.source,
+          );
+          _expectStreamParity(c.source, options: options, presetName: name);
+          _expectEditParity(c.source, options: options, label: name);
+        }
+      }
+
+      test('$name: an inline element open in a term or a body goes on through '
+          'the parts and blocks after it, and a stray end tag closes the part '
+          'it is in', () {
+        expectCases(const <_PartCase>[
+          (
+            source: 't\n: d <b>x\n\nw',
+            github:
+                '<dl>\n<dt>t</dt>\n<dd>d <b>x</b></dd><b>\n</b></dl><b>\n<p>w</p>\n</b>\n',
+            comment:
+                '<dl>\n<dt>t</dt>\n<dd>d <b>x</b></dd><b>\n</b></dl><b>\n<p>w</p></b>\n',
+          ),
+          (
+            source: 't <b>x\n: d\n\nw',
+            github:
+                '<dl>\n<dt>t <b>x</b></dt><b>\n<dd>d</dd>\n</b></dl><b>\n<p>w</p>\n</b>\n',
+            comment:
+                '<dl>\n<dt>t <b>x</b></dt><b>\n<dd>d</dd>\n</b></dl><b>\n<p>w</p></b>\n',
+          ),
+          (
+            source: '<div>\n\nt\n: d <b>x\n\nw\n\n</div>',
+            github:
+                '<div>\n<dl>\n<dt>t</dt>\n<dd>d <b>x</b></dd><b>\n</b></dl><b>\n<p>w</p>\n</b></div><b>\n</b>\n',
+            comment:
+                '<div>\n<dl>\n<dt>t</dt>\n<dd>d <b>x</b></dd><b>\n</b></dl><b>\n<p>w</p>\n</b></div>\n',
+          ),
+          (
+            source: '<em>\n\nt\n: d <b>x\n\nw\n\n</em>',
+            github:
+                '<em>\n<dl>\n<dt>t</dt>\n<dd>d <b>x</b></dd><b>\n</b></dl><b>\n<p>w</p>\n</b></em><b>\n</b>\n',
+            comment:
+                '<em>\n<dl>\n<dt>t</dt>\n<dd>d <b>x</b></dd><b>\n</b></dl><b>\n<p>w</p>\n</b></em>\n',
+          ),
+          (
+            source: 't <b>a\n: b</b> *e*\n\nw',
+            github:
+                '<dl>\n<dt>t <b>a</b></dt><b>\n</b><dd><b>b</b> <em>e</em></dd>\n</dl>\n<p>w</p>\n',
+            comment: null,
+          ),
+          (
+            source: 't\n: a <b>x\n: d\n: e</b> f\n\nw',
+            github:
+                '<dl>\n<dt>t</dt>\n<dd>a <b>x</b></dd><b>\n<dd>d</dd>\n</b><dd><b>e</b> f</dd>\n</dl>\n<p>w</p>\n',
+            comment: null,
+          ),
+          (
+            source: 't <b>x\n: d\n\nu\n: v\n\nw',
+            github:
+                '<dl>\n<dt>t <b>x</b></dt><b>\n<dd>d</dd>\n<dt>u</dt>\n<dd>v</dd>\n</b></dl><b>\n<p>w</p>\n</b>\n',
+            comment:
+                '<dl>\n<dt>t <b>x</b></dt><b>\n<dd>d</dd>\n<dt>u</dt>\n<dd>v</dd>\n</b></dl><b>\n<p>w</p></b>\n',
+          ),
+          (
+            source: 't\n: b </dd>x',
+            github: '<dl>\n<dt>t</dt>\n<dd>b </dd>x\n</dl>\n',
+            comment: null,
+          ),
+          (
+            source: 't </dt>x\n: b',
+            github: '<dl>\n<dt>t </dt>x\n<dd>b</dd>\n</dl>\n',
+            comment: null,
+          ),
+          (
+            source: 't\n: b</p>y',
+            github: '<dl>\n<dt>t</dt>\n<dd>b<p></p>y</dd>\n</dl>\n',
+            comment: null,
+          ),
+          (
+            source: 't\n: p <h3>x</h3> y',
+            github:
+                '<dl>\n<dt>t</dt>\n<dd>p <h3 id="user-content-x">x</h3> y</dd>\n</dl>\n',
+            comment: '<dl>\n<dt>t</dt>\n<dd>p <h3>x</h3> y</dd>\n</dl>\n',
+          ),
+          (
+            source: 't\n: b </dl>x\n\nw',
+            github: '<dl>\n<dt>t</dt>\n<dd>b </dd></dl>x\n\n<p>w</p>\n',
+            comment: null,
+          ),
+          (
+            source: '<em>\n\nt</em>\n:   > q\n\n    r\n\n</em>',
+            github:
+                '<em>\n</em><dl><em>\n</em><dt><em>t</em></dt>\n<dd>\n<blockquote>\n<p>q</p>\n</blockquote>\n<p>r</p>\n</dd>\n</dl>\n',
+            comment: null,
+          ),
+          (
+            source: '<em>\n\nt\n:   <div>h</div>\n\n    r\n\n</em>',
+            github:
+                '<em>\n<dl>\n<dt>t</dt>\n<dd>\n<div>h</div>\n<p>r</p>\n</dd>\n</dl>\n</em>\n',
+            comment: null,
+          ),
+          (
+            source: '<em>\n\nt\n: p<p>\n\n</em>',
+            github: '<em>\n<dl>\n<dt>t</dt>\n<dd>p<p></p></dd>\n</dl>\n</em>\n',
+            comment: null,
+          ),
+          (
+            source: '<em>\n\nt</em>\n:   3. item\n',
+            github:
+                '<em>\n</em><dl><em>\n</em><dt><em>t</em></dt>\n<dd>\n<ol start="3">\n<li>item</li>\n</ol>\n</dd>\n</dl>\n',
+            comment: null,
+          ),
+        ], options);
+      });
+
+      test('$name: a list keeps its start number and its task checkboxes when '
+          'raw HTML holds it or splits its items', () {
+        expectCases(const <_PartCase>[
+          (
+            source: '- [x] a <b>q\n- [ ] b\n\nw',
+            github:
+                '<ul>\n<li><input type="checkbox" checked="" disabled="" /> a <b>q</b></li><b>\n<li><input type="checkbox" disabled="" /> b</li>\n</b></ul><b>\n<p>w</p>\n</b>\n',
+            comment:
+                '<ul>\n<li><input type="checkbox" checked="" disabled="" /> a <b>q</b></li><b>\n<li><input type="checkbox" disabled="" /> b</li>\n</b></ul><b>\n<p>w</p></b>\n',
+          ),
+          (
+            source: '- [x] a <b>q\n\n- [ ] b\n\nw',
+            github:
+                '<ul>\n<li>\n<p><input type="checkbox" checked="" disabled="" /> a <b>q</b></p><b>\n</b></li><b>\n<li>\n<p><input type="checkbox" disabled="" /> b</p>\n</li>\n</b></ul><b>\n<p>w</p>\n</b>\n',
+            comment:
+                '<ul>\n<li>\n<p><input type="checkbox" checked="" disabled="" /> a <b>q</b></p><b>\n</b></li><b>\n<li>\n<p><input type="checkbox" disabled="" /> b</p>\n</li>\n</b></ul><b>\n<p>w</p></b>\n',
+          ),
+          (
+            source: '- [x] <h3>x</h3> y\n- [ ] p <h3>z</h3> y',
+            github:
+                '<ul>\n<li><input type="checkbox" checked="" disabled="" /> <h3 id="user-content-x">x</h3> y</li>\n<li><input type="checkbox" disabled="" /> p <h3 id="user-content-z">z</h3> y</li>\n</ul>\n',
+            comment:
+                '<ul>\n<li><input type="checkbox" checked="" disabled="" /> <h3>x</h3> y</li>\n<li><input type="checkbox" disabled="" /> p <h3>z</h3> y</li>\n</ul>\n',
+          ),
+          (
+            source: '- [x] a </li>x\n- [ ] b',
+            github:
+                '<ul>\n<li><input type="checkbox" checked="" disabled="" /> a </li>x\n<li><input type="checkbox" disabled="" /> b</li>\n</ul>\n',
+            comment: null,
+          ),
+          (
+            source: '- [x] a </p>x\n\n- [ ] b',
+            github:
+                '<ul>\n<li>\n<p><input type="checkbox" checked="" disabled="" /> a </p>x<p></p>\n</li>\n<li>\n<p><input type="checkbox" disabled="" /> b</p>\n</li>\n</ul>\n',
+            comment: null,
+          ),
+          (
+            source: '- [x] <div>a</div>\n- [ ] <!-- c --> b\n\nw',
+            github:
+                '<ul>\n<li><input type="checkbox" checked="" disabled="" /> <div>a</div></li>\n<li><input type="checkbox" disabled="" />  b</li>\n</ul>\n<p>w</p>\n',
+            comment: null,
+          ),
+          (
+            source: '3. a <b>x\n4. b\n\nw',
+            github:
+                '<ol start="3">\n<li>a <b>x</b></li><b>\n<li>b</li>\n</b></ol><b>\n<p>w</p>\n</b>\n',
+            comment:
+                '<ol start="3">\n<li>a <b>x</b></li><b>\n<li>b</li>\n</b></ol><b>\n<p>w</p></b>\n',
+          ),
+          (
+            source: '<div>\n\n- [x] a\n- [ ] b\n\n3. q\n4. r\n\n</div>',
+            github:
+                '<div>\n<ul>\n<li><input type="checkbox" checked="" disabled="" /> a</li>\n<li><input type="checkbox" disabled="" /> b</li>\n</ul>\n<ol start="3">\n<li>q</li>\n<li>r</li>\n</ol>\n</div>\n',
+            comment: null,
+          ),
+          (
+            source: '<em>\n\n- [x] a\n  - [ ] b\n    3. [x] c\n\n</em>',
+            github:
+                '<em>\n<ul>\n<li><input type="checkbox" checked="" disabled="" /> a\n<ul>\n<li><input type="checkbox" disabled="" /> b\n3. [x] c</li>\n</ul>\n</li>\n</ul>\n</em>\n',
+            comment:
+                '<em>\n<ul>\n<li><input type="checkbox" checked="" disabled="" /> a\n<ul>\n<li><input type="checkbox" disabled="" /> b<br />\n3. [x] c</li>\n</ul>\n</li>\n</ul>\n</em>\n',
+          ),
+          (
+            source: '- b </li>x\n- c\n\nw',
+            github: '<ul>\n<li>b </li>x\n<li>c</li>\n</ul>\n<p>w</p>\n',
+            comment: null,
+          ),
+          (
+            source: '- b </li>x\n\n- c',
+            github:
+                '<ul>\n<li>\n<p>b </p></li>x<p></p>\n\n<li>\n<p>c</p>\n</li>\n</ul>\n',
+            comment: null,
+          ),
+          (
+            source: '- b </li>x\n  - n\n- c',
+            github:
+                '<ul>\n<li>b </li>x\n<ul>\n<li>n</li>\n</ul>\n\n<li>c</li>\n</ul>\n',
+            comment: null,
+          ),
+          (
+            source: '- b </li>\n- c',
+            github: '<ul>\n<li>b </li>\n<li>c</li>\n</ul>\n',
+            comment: null,
+          ),
+          (
+            source: '- b </ul>x\n- c',
+            github: '<ul>\n<li>b </li></ul>x\n<li>c</li>\n\n',
+            comment: '<ul>\n<li>b </li></ul>x\n<li>c</li>\n',
+          ),
+          (
+            source: '- b </li><b>x</b>\n- c',
+            github: '<ul>\n<li>b </li><b>x</b>\n<li>c</li>\n</ul>\n',
+            comment: null,
+          ),
+          (
+            source: '- t\n- b </li>x',
+            github: '<ul>\n<li>t</li>\n<li>b </li>x\n</ul>\n',
+            comment: null,
+          ),
+          (
+            source: '- [x] a\n  </li>\n- b',
+            github:
+                '<ul>\n<li><input type="checkbox" checked="" disabled="" /> a\n</li>\n\n<li>b</li>\n</ul>\n',
+            comment: null,
+          ),
+          (
+            source: '- [x] a\n\n  </li>\n- b',
+            github:
+                '<ul>\n<li>\n<p><input type="checkbox" checked="" disabled="" /> a</p>\n</li>\n\n<li>\n<p>b</p>\n</li>\n</ul>\n',
+            comment: null,
+          ),
+          (
+            source: '- [x] <i><h3>x</h3></i>\n  ***\n  </li>\n- c',
+            github:
+                '<ul>\n<li><input type="checkbox" checked="" disabled="" />\n<i><h3 id="user-content-x">x</h3></i>\n<hr />\n</li>\n\n<li>c</li>\n</ul>\n',
+            comment:
+                '<ul>\n<li><input type="checkbox" checked="" disabled="" />\n<i><h3>x</h3></i>\n<hr />\n</li>\n\n<li>c</li>\n</ul>\n',
+          ),
+          (
+            source: '- [x] <div>q</div> r\n- d',
+            github:
+                '<ul>\n<li><input type="checkbox" checked="" disabled="" /> <div>q</div> r</li>\n<li>d</li>\n</ul>\n',
+            comment: null,
+          ),
+        ], options);
+      });
+
+      test('$name: raw text reads through the parts of a block up to its end '
+          'tag', () {
+        expectCases(const <_PartCase>[
+          (
+            source: 't <textarea>a\n: b</textarea> *e*\n\nw',
+            github: '<dl>\n<dt>t  <em>e</em>\n</dt></dl>\n<p>w</p>\n',
+            comment: null,
+          ),
+          (
+            source: 't\n: d <textarea>a\n: b</textarea> *e*\n\nw',
+            github:
+                '<dl>\n<dt>t</dt>\n<dd>d  <em>e</em></dd>\n</dl>\n<p>w</p>\n',
+            comment: null,
+          ),
+          (
+            source: 't\n:   d <textarea>a\n\n    b</textarea> *e*',
+            github:
+                '<dl>\n<dt>t</dt>\n<dd>\n<p>d  <em>e</em></p>\n</dd>\n</dl>\n',
+            comment: null,
+          ),
+          (
+            source:
+                '| h | i |\n|---|---|\n| t <textarea>a | b</textarea> *e* |',
+            github:
+                '<table>\n<thead>\n<tr>\n<th>h</th>\n<th>i</th>\n</tr>\n</thead>\n<tbody>\n<tr>\n<td>t  <em>e</em></td>\n</tr>\n</tbody>\n</table>\n',
+            comment: null,
+          ),
+          (
+            source: '- t <textarea>a\n- b</textarea> *e*\n\nw',
+            github: '<ul>\n<li>t  <em>e</em></li>\n</ul>\n<p>w</p>\n',
+            comment: null,
+          ),
+          (
+            source: 't <textarea>a\n\nb</textarea> *e*\n\nw',
+            github: '<p>t  <em>e</em></p>\n<p>w</p>\n',
+            comment: null,
+          ),
+          (
+            source: 'a <textarea>q\n\nt\n: b</textarea> *e* <h3>x</h3>\n\nw',
+            github:
+                '<p>a  <em>e</em> </p><h3 id="user-content-x">x</h3>\n\n<p>w</p>\n',
+            comment: '<p>a  <em>e</em> </p><h3>x</h3>\n\n<p>w</p>\n',
+          ),
+          (
+            source:
+                '<em>\n\nt\n: d <xmp> e\n\n&lt;/xmp> *k </xmp> l* m\n: v\n\n</em>',
+            github:
+                '<em>\n</em><dl><em>\n<dt>t</dt>\n</em><dd><em>d  l</em> m\n</dd><dd>v</dd>\n</dl>\n',
+            comment: null,
+          ),
+          (
+            source:
+                '<em>\n\np <xmp> q\n\n| a | `</xmp>` b |\n|---|---|\n| c </xmp> x | *d* |\n\nq\n\n</em>',
+            github: '<em>\n<p>p </p> x\n<em>d</em>\n\n\n\n<p>q</p>\n</em>\n',
+            comment: null,
+          ),
+        ], options.copyWith(gfmTagFilter: false));
+      });
+
+      test('$name: an alert body that starts with text follows its marker line '
+          'after one line feed', () {
+        expectCases(const <_PartCase>[
+          (
+            source: '<div>\n\n> [!NOTE]\n> </li>x\n\n</div>',
+            github:
+                '<div>\n<blockquote>\n<p>[!NOTE]</p>\nx\n</blockquote>\n</div>\n',
+            comment: null,
+          ),
+        ], options);
+      });
+
+      test('$name: text after a stray end tag stays in the quote or item that '
+          'keeps its earlier blocks', () {
+        expectCases(const <_PartCase>[
+          (
+            source: '> a\n>\n> </td>x</blockquote>w\n\nz',
+            github: '<blockquote>\n<p>a</p>\nx</blockquote>w\n\n<p>z</p>\n',
+            comment: null,
+          ),
+          (
+            source: '- a\n\n  </td>x</li>w\n- b',
+            github:
+                '<ul>\n<li>\n<p>a</p>\nx</li>w\n\n<li>\n<p>b</p>\n</li>\n</ul>\n',
+            comment: null,
+          ),
+        ], options);
+      });
+
+      test('$name: a table whose cell ends the raw text before it spans the '
+          'cells after that end', () {
+        final MarkdownDocument document = _engine.parse(
+          '<em>\n\np <xmp> q\n\n| a | `</xmp>` b |\n|---|---|\n'
+          '| c </xmp> x | *d* |\n\nq\n\n</em>',
+          options: options.copyWith(gfmTagFilter: false),
+        );
+        expect(_outlineOfBlocks(document.blocks), <String>[
+          'ParagraphNode 6..8 L3-3 b-2',
+          'HtmlBlockNode 48..64 L7-7 h-2',
+          'ParagraphNode 68..70 L9-9 b-5',
+        ]);
+      });
+
+      test('$name: a definition list whose term closes the element around it '
+          'keeps its span, its block ids and its place among the blocks', () {
+        final MarkdownDocument quote = _engine.parse(
+          '<em>\n\nt</em>\n:   > q\n\n    r\n\n</em>',
+          options: options,
+        );
+        expect(_outlineOfBlocks(quote.blocks), <String>[
+          'DefinitionListNode 6..27 L3-6 b-5',
+          '  group 6..27 L3-6',
+          '    BlockQuoteNode 17..21 L4-4 dlsub-1-b-1',
+          '    ParagraphNode 26..27 L6-6 dlsub-1-b-3',
+          'HtmlBlockNode 29..34 L8-8 b-4',
+        ]);
+        expect(htmlInheritedContextOf(quote.blocks.first), isNull);
+
+        final MarkdownDocument plain = _engine.parse(
+          '<em>\n\nt</em>\n: d\n\n</em>',
+          options: options,
+        );
+        expect(_outlineOfBlocks(plain.blocks), <String>[
+          'DefinitionListNode 6..16 L3-4 b-4',
+          '  group 6..16 L3-4',
+          '    ParagraphNode 15..16 L4-4 h-1-b0',
+          'HtmlBlockNode 18..23 L6-6 b-3',
+        ]);
+      });
+
+      test('$name: a definition list a raw block splits inside an open element '
+          'spans its own source and inherits that element', () {
+        const List<({String source, List<String> blocks})> cases =
+            <({String source, List<String> blocks})>[
+              (
+                source: '<em>\n\nt\n:   p <h3>x</h3> y\n\n</em>',
+                blocks: <String>[
+                  'DefinitionListNode 6..26 L3-4 b-4',
+                  '  group 6..26 L3-4',
+                  '    ParagraphNode 12..14 L4-4 h-1-b0',
+                  '    HeadingNode 14..24 L4-4 h-1-b1',
+                  '    ParagraphNode 24..26 L4-4 h-1-b2',
+                ],
+              ),
+              (
+                source: '<em>\n\nt\n:   <div>h</div>\n\n    r\n\n</em>',
+                blocks: <String>[
+                  'DefinitionListNode 6..31 L3-6 b-5',
+                  '  group 6..31 L3-6',
+                  '    AlignedBlockNode 12..24 L4-4 h-1-b1',
+                  '    ParagraphNode 30..31 L6-6 dlsub-1-b-2',
+                ],
+              ),
+              (
+                source:
+                    '<em>\n\nt\n:   u\n    :   <b><p>x</p></b>\n\n'
+                    '        y\n\n    r\n\n</em>',
+                blocks: <String>[
+                  'DefinitionListNode 6..55 L3-9 b-5',
+                  '  group 6..55 L3-9',
+                  '    ParagraphNode 12..13 L4-4 h-1-b0',
+                  '    ParagraphNode 22..25 L5-5 dlsub-2-b-1',
+                  '    ParagraphNode 25..33 L5-5 h-1-b1',
+                  '    ParagraphNode 38..38 L6-6 h-1-b2',
+                  '    CodeBlockNode 43..50 L7-8 dlsub-2-b-2',
+                  '    ParagraphNode 54..55 L9-9 dlsub-2-b-3',
+                ],
+              ),
+              (
+                source: '<em>\n\nt\n: p<p>\n\n</em>',
+                blocks: <String>[
+                  'DefinitionListNode 6..14 L3-4 b-4',
+                  '  group 6..14 L3-4',
+                  '    ParagraphNode 10..11 L4-4 h-1-b0',
+                  '    ParagraphNode 11..14 L4-4 h-1-b1',
+                ],
+              ),
+            ];
+        for (final ({String source, List<String> blocks}) c in cases) {
+          final MarkdownDocument document = _engine.parse(
+            c.source,
+            options: options,
+          );
+          expect(_outlineOfBlocks(document.blocks), c.blocks, reason: c.source);
+          expect(_contextTags(document.blocks.single), <String>[
+            'em',
+          ], reason: c.source);
+        }
+      });
+
+      test(
+        '$name: an element a term leaves open is inherited by the bodies and '
+        'the terms after it, not by its own group',
+        () {
+          final MarkdownDocument document = _engine.parse(
+            't <b>x\n: d\n\nu\n: v\n\nw',
+            options: options,
+          );
+          expect(document.blocks, hasLength(2));
+          final DefinitionListNode list =
+              document.blocks.first as DefinitionListNode;
+          expect(list.span.startOffset, 0);
+          expect(list.span.endOffset, 17);
+          expect(_contextTags(list), isEmpty);
+          expect(list.groups, hasLength(2));
+          expect(list.groups.first.term.last, isA<StrongNode>());
+          expect(list.groups.last.term.single, isA<StrongNode>());
+          for (final DefinitionGroup group in list.groups) {
+            expect(_contextTags(group.definitions.single.single), <String>[
+              'b',
+            ]);
+          }
+          expect(_contextTags(document.blocks.last), <String>['b']);
+        },
+      );
+
+      test(
+        '$name: a definition list moved by an edit before it keeps the spans '
+        'of its groups',
+        () {
+          for (final (String body, int listEnd) in const <(String, int)>[
+            (': d', 29),
+            (':   p <h3>x</h3> y', 44),
+          ]) {
+            final String before = '<em>\n\nfirst\n\nt</em>\n$body\n\n</em>';
+            final IncrementalParseResult result = _applyEdit(
+              before,
+              start: 6,
+              oldEnd: 6,
+              insert: 'more\n\n',
+              expectedAfter: '<em>\n\nmore\n\nfirst\n\nt</em>\n$body\n\n</em>',
+              options: options,
+            );
+            final DefinitionListNode list = result.document.blocks
+                .whereType<DefinitionListNode>()
+                .single;
+            for (final SourceSpan span in <SourceSpan>[
+              list.span,
+              list.groups.single.span,
+            ]) {
+              expect(span.startOffset, 19, reason: body);
+              expect(span.endOffset, listEnd, reason: body);
+              expect(span.startLine, 7, reason: body);
+              expect(span.endLine, 8, reason: body);
+            }
+          }
+        },
+      );
+    }
+
+    test('a heading an edit renumbers and moves keeps the raw end tag in its '
+        'text', () {
+      const MarkdownOptions options = MarkdownOptions(
+        resolveHtml: true,
+        definitionLists: true,
+      );
+      for (final String tag in const <String>['b', 'em', 'code']) {
+        for (final String tail in <String>[
+          '# H </$tag>\n',
+          '### H <details>x</details> y\n\n# H </$tag>\n',
+          't\n:   # H\n\n    a </$tag> b\n\nend\n',
+          't </$tag>\n: d\n\n# H\n',
+          '| # H </$tag> | b |\n|---|---|\n| c </$tag> | d |\n\n# H\n',
+          't\n: d <div>x</div> y </$tag>\n\n# H\n',
+        ]) {
+          _expectChainParity(<String>[
+            'a\n\nb\n\n$tail',
+            '# H\n\nb\n\n$tail',
+            '# H\n\n<$tag>\n\n$tail',
+            '# H\n\n<$tag>\n\nmore\n\n$tail',
+          ], options: options);
+        }
+      }
+    });
+
+    test('a block raw HTML splits keeps its source range when an edit gives '
+        'its heading another id and a later one puts it in an element', () {
+      const MarkdownOptions options = MarkdownOptions.github();
+      for (final String tail in const <String>[
+        '- [x] <h3>q</h3>\n\n  r\n\nend',
+        '> - a <h3>q</h3> b\n>\n> r *s*\n\nend',
+      ]) {
+        _expectChainParity(<String>[
+          '# A\n\n$tail',
+          'xx\n\n# A\n\n$tail',
+          '# Q\n\nxx\n\n# A\n\n$tail',
+          '# Q\n\nxx\n\n# A\n\n<em>\n\n$tail',
+          'k\n\n# Q\n\nxx\n\n# A\n\n<em>\n\n$tail',
+        ], options: options);
+      }
+    });
+
+    test('a raw definition list reads its terms and bodies through the inline '
+        'elements around them', () {
+      for (final MarkdownOptions options in const <MarkdownOptions>[
+        MarkdownOptions(),
+        MarkdownOptions.gfm(),
+        MarkdownOptions.github(),
+        MarkdownOptions.githubComment(),
+      ]) {
+        DefinitionListNode listOf(String source) {
+          final HtmlBlockNode block =
+              _engine.parse(source, options: options).blocks.single
+                  as HtmlBlockNode;
+          return block.resolvedBlocks.single as DefinitionListNode;
+        }
+
+        final DefinitionListNode around = listOf(
+          '<dl>\n<b><dt>t</dt>\n<dd>d</dd>\n<dt>u</dt></b>\n<dd>e</dd>\n</dl>',
+        );
+        expect(around.groups, hasLength(2));
+        for (final (int i, String term, int start, int end)
+            in const <(int, String, int, int)>[
+              (0, 't', 8, 29),
+              (1, 'u', 30, 55),
+            ]) {
+          final DefinitionGroup group = around.groups[i];
+          expect(group.term.single, isA<StrongNode>());
+          expect(group.term.single.toPlainText(), term);
+          expect(group.span.startOffset, start);
+          expect(group.span.endOffset, end);
+        }
+        ParagraphNode bodyOf(DefinitionGroup group) =>
+            group.definitions.single.single as ParagraphNode;
+        expect(bodyOf(around.groups[0]).children.single, isA<StrongNode>());
+        expect(bodyOf(around.groups[1]).children.single, isA<TextNode>());
+
+        final ParagraphNode anchored = bodyOf(
+          listOf(
+            '<dl>\n<dt>t</dt>\n<a id="q"><dd>d</dd></a>\n</dl>',
+          ).groups.single,
+        );
+        expect(anchored.children, hasLength(2));
+        expect(anchored.children.first, isA<AnchorInlineNode>());
+        expect(anchored.children.last.toPlainText(), 'd');
+        expect(anchored.span.startOffset, 30);
+        expect(anchored.span.endOffset, 31);
+
+        final DefinitionGroup named = listOf(
+          '<dl><a id="k"><dt>a</dt><dd>b</dd></a></dl>',
+        ).groups.single;
+        expect(named.term, hasLength(2));
+        final MarkdownInlineNode anchor = named.term.first;
+        expect(anchor, isA<AnchorInlineNode>());
+        expect((anchor as AnchorInlineNode).id, 'k');
+        expect(anchor.span.startOffset, 4);
+        expect(anchor.span.endOffset, 38);
+        expect(named.term.last.toPlainText(), 'a');
+        // The element's first content carries its anchor, and only that.
+        expect(bodyOf(named).children.single, isA<TextNode>());
       }
     });
   });
