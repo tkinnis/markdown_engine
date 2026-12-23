@@ -17,12 +17,14 @@ import 'float_flow.dart'
 import 'row_repaint.dart'
     show
         MarkdownLastBaselineBox,
+        MarkdownLeastWidthBox,
         PaddedFlowLayout,
         dryBaselineInFlow,
         dryLastBaselineInFlow,
         layoutPaddedInFlow,
         markdownDryPaddedLastBaseline,
-        markdownLastBaselineOf;
+        markdownLastBaselineOf,
+        markdownLeastWidthOf;
 
 /// The horizontal inset budget a container uses to decide whether a
 /// [MarkdownFlowPadding] keeps its end padding at a given bounded width.
@@ -34,10 +36,15 @@ import 'row_repaint.dart'
 /// `decisionYieldable` from the box's own padding lets sibling rows with
 /// distinct horizontal paddings (such as a `<details>` summary row and its
 /// body row) decide from one shared budget and align their yielded end edges.
+///
+/// With `shrinkToFit`, the box lies in an ancestor that is as wide as its
+/// content, so it requires no more width below than its content takes on one
+/// line: content the ancestor fits exactly leaves every end padding in place.
 typedef MarkdownFlowYieldSpec = ({
   double decisionFixed,
   double decisionYieldable,
   double requiredBelow,
+  bool shrinkToFit,
 });
 
 /// The one box a block container draws its inset and chrome with: the space
@@ -169,7 +176,11 @@ ImageConfiguration _configurationFor(
 /// [decoration] is painted outside the images of the floats it received and
 /// of those its child placed ([paintOutsideFloats]).
 class RenderMarkdownFlowPadding extends RenderPadding
-    implements MarkdownFillSource, MarkdownLastBaselineBox, MarkdownFlowBox {
+    implements
+        MarkdownFillSource,
+        MarkdownLastBaselineBox,
+        MarkdownLeastWidthBox,
+        MarkdownFlowBox {
   /// Creates the render box of a container inset by [padding].
   RenderMarkdownFlowPadding({
     required super.padding,
@@ -250,7 +261,12 @@ class RenderMarkdownFlowPadding extends RenderPadding
       width: maxWidth,
       fixed: spec.decisionFixed,
       yieldable: spec.decisionYieldable,
-      requiredBelow: spec.requiredBelow,
+      requiredBelow: spec.shrinkToFit
+          ? math.min(
+              spec.requiredBelow,
+              child?.getMaxIntrinsicWidth(double.infinity) ?? 0.0,
+            )
+          : spec.requiredBelow,
     );
     return decision.keepsEnd ? resolved : _yielded;
   }
@@ -317,6 +333,13 @@ class RenderMarkdownFlowPadding extends RenderPadding
     // end padding given up, unless this box keeps its end padding there.
     return _paddingForWidth(yielded.horizontal + childMin).horizontal +
         childMin;
+  }
+
+  @override
+  double leastWidthFor(double leastTextWidth) {
+    final RenderBox? child = this.child;
+    return (_yieldSpec == null ? _resolved : _yielded).horizontal +
+        (child == null ? 0.0 : markdownLeastWidthOf(child, leastTextWidth));
   }
 
   @override

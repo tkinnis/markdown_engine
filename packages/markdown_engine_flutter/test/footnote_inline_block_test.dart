@@ -19,7 +19,7 @@ import 'package:markdown_engine_flutter/src/fast_text.dart'
         RenderHorizontalOverflowBox,
         markdownTextLayoutOf;
 import 'package:markdown_engine_flutter/src/flow_padding.dart'
-    show MarkdownFlowPadding;
+    show MarkdownFlowPadding, RenderMarkdownFlowPadding;
 import 'package:markdown_engine_flutter/src/flow_transparent.dart'
     show isFlowTransparent;
 import 'package:markdown_engine_flutter/src/inline_controls.dart'
@@ -718,6 +718,171 @@ void main() {
           _leafHolding(tester, 'dd').leafBox.size.width,
           closeTo(192.0, 0.01),
         );
+      },
+    );
+
+    /// The overflow boxes on screen that scroll.
+    List<RenderHorizontalOverflowBox> scrollingBoxes(WidgetTester tester) =>
+        tester
+            .renderObjectList<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            )
+            .where((RenderHorizontalOverflowBox box) => box.isOverflowing)
+            .toList();
+
+    // Mutations: size the list's box from its own four levels only; build the
+    // quotes in it without the branch's nested insets.
+    testWidgets(
+      'containers inside a deep inline list are part of the width its box scrolls',
+      (WidgetTester tester) async {
+        final String text = 'word ' * 30;
+        for (final (int quotes, double width) in <(int, double)>[
+          (2, 240.0),
+          (16, 420.0),
+        ]) {
+          await _pump(
+            tester,
+            'Ref[^1]\n\n[^1]: - aa\n      - bb\n        - cc\n\n'
+            '          ${'> ' * quotes}$text\n',
+            width: width,
+          );
+          final List<RenderHorizontalOverflowBox> scrolling = scrollingBoxes(
+            tester,
+          );
+          expect(scrolling, hasLength(1), reason: '$quotes quotes');
+          expect(
+            _inside(scrolling.single, _arrowParagraph(tester)) ||
+                _inside(_arrowParagraph(tester), scrolling.single),
+            isTrue,
+            reason: '$quotes quotes',
+          );
+          expect(
+            _leafHolding(tester, 'word').leafBox.size.width,
+            closeTo(192.0, 0.01),
+            reason: '$quotes quotes',
+          );
+        }
+      },
+    );
+
+    // Mutation: mount the box of an inline list whenever its branch is deep.
+    testWidgets(
+      'an inline list of one or two levels wraps its text beside a deep container in the same footnote',
+      (WidgetTester tester) async {
+        final String text = 'word ' * 30;
+        for (final String note in <String>[
+          '- one $text\n\n    > > deep\n',
+          '- aa\n        - bb $text\n',
+          '> > deep\n\n    - one $text\n',
+        ]) {
+          await _pump(tester, 'Ref[^1]\n\n[^1]: $note', width: 230.0);
+          expect(
+            scrollingBoxes(tester).where(
+              (RenderHorizontalOverflowBox box) =>
+                  _inside(box, _arrowParagraph(tester)),
+            ),
+            isEmpty,
+            reason: note,
+          );
+        }
+      },
+    );
+
+    // Mutations: compare the width with the list's max-content width or with
+    // the four levels plus the least nested width.
+    testWidgets(
+      'a deep inline list whose lines all fit wraps its nested lists instead of scrolling',
+      (WidgetTester tester) async {
+        // One line takes 104 + 21 characters * 12.25 = 361.25 px, and four
+        // levels with the least nested width 296 px. With the nested list on
+        // a line of its own the list takes 26 + 176.75 px of the 312 - 32 =
+        // 280 px the footnote gives.
+        await _pump(
+          tester,
+          'Ref[^1]\n\n[^1]: - aaaaaaaaaaaa\n        - bb\n'
+          '          - cc\n            - dd\n',
+          width: 312.0,
+        );
+        expect(scrollingBoxes(tester), isEmpty);
+        final Rect column = tester.getRect(find.byType(MarkdownView));
+        for (final MarkdownTextLeaf leaf in _leaves(tester)) {
+          for (int i = 0; i < leaf.leafText.length; i++) {
+            if (leaf.leafText[i] != markdownPlaceholderCharacter) {
+              expect(_glyph(leaf, i).right, lessThanOrEqualTo(column.right));
+            }
+          }
+        }
+      },
+    );
+
+    // Mutation: let a quote in an inline list require the least nested width
+    // below it whatever its text takes.
+    testWidgets(
+      'a quote in a deep inline list keeps its end padding while its text fits, and gives it up when the list scrolls',
+      (WidgetTester tester) async {
+        String note(String text) =>
+            'Ref[^1]\n\n[^1]: - aa\n      - bb\n\n        > $text\n';
+        List<bool> endPaddings(WidgetTester tester) => <bool>[
+          for (final RenderMarkdownFlowPadding box
+              in tester
+                  .renderObjectList<RenderMarkdownFlowPadding>(
+                    find.byType(MarkdownFlowPadding),
+                  )
+                  .where(
+                    (RenderMarkdownFlowPadding b) =>
+                        b.yieldSpec?.shrinkToFit ?? false,
+                  ))
+            box.size.width - box.child!.size.width > 20.0,
+        ];
+
+        await _pump(tester, note('cc'));
+        expect(endPaddings(tester), <bool>[true]);
+        expect(scrollingBoxes(tester), isEmpty);
+
+        await _pump(tester, note('word ' * 30), width: 230.0);
+        expect(endPaddings(tester), <bool>[false]);
+        expect(scrollingBoxes(tester), hasLength(1));
+      },
+    );
+
+    // Mutation: give the list the least width it can scroll at when the width
+    // is unbounded, instead of its max-content width.
+    testWidgets(
+      "an inline list's intrinsic heights are the height it is laid out at",
+      (WidgetTester tester) async {
+        final String source = deep.replaceFirst('dd', 'dd ${'word ' * 30}');
+        await _pump(tester, source, width: 260.0);
+        final RenderObject box = tester
+            .renderObjectList<RenderHorizontalOverflowBox>(
+              find.byType(MarkdownHorizontalOverflowBox),
+            )
+            .singleWhere(
+              (RenderHorizontalOverflowBox b) =>
+                  _inside(b, _arrowParagraph(tester)),
+            )
+            .parent!;
+        final RenderBox block = box as RenderBox;
+        for (final double width in <double>[
+          120.0,
+          228.0,
+          400.0,
+          3000.0,
+          double.infinity,
+        ]) {
+          final double laid = block
+              .getDryLayout(BoxConstraints(maxWidth: width))
+              .height;
+          expect(
+            block.getMinIntrinsicHeight(width),
+            closeTo(laid, 0.01),
+            reason: '$width',
+          );
+          expect(
+            block.getMaxIntrinsicHeight(width),
+            closeTo(laid, 0.01),
+            reason: '$width',
+          );
+        }
       },
     );
   });

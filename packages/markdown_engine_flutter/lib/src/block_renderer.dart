@@ -122,6 +122,7 @@ final class MarkdownBlockRenderContext {
     this.documentOptions,
     this.nestedInsetMemo,
     this.nestedInsetCheckedShallow = false,
+    this.insideInlineList = false,
     this.enclosingBlockLink,
     this.inheritedHeadingLevel,
     this.inheritedWrapperStyle,
@@ -237,6 +238,16 @@ final class MarkdownBlockRenderContext {
   /// scans.
   final bool nestedInsetCheckedShallow;
 
+  /// Whether the blocks are built inside a bullet list drawn as an inline
+  /// block ([isFootnoteInlineBlockList]) of a deep branch.
+  ///
+  /// An inline block is as wide as its content, so a container in it cannot
+  /// tell from the width it is given how much room its line has. The box of
+  /// the outermost inline list decides that ([inlineListOverflowBox]): the
+  /// containers below it give up end padding as anywhere else, once the width
+  /// is less than their content takes, and mount no overflow box of their own.
+  final bool insideInlineList;
+
   /// Active enclosing HTML `<a>` wrapper already installed by an ancestor
   /// block's link target, or `null` when none is active.
   final HtmlWrapperEntry? enclosingBlockLink;
@@ -281,6 +292,7 @@ final class MarkdownBlockRenderContext {
     MarkdownRenderEnvironment? environment,
     bool? inFootnote,
     bool? mayReceiveFloats,
+    bool? insideInlineList,
   }) {
     final MarkdownThemeData nextTheme = theme ?? this.theme;
     final MarkdownRenderEnvironment? nextEnvironment =
@@ -315,6 +327,7 @@ final class MarkdownBlockRenderContext {
       documentOptions: documentOptions,
       nestedInsetMemo: nestedInsetMemo,
       nestedInsetCheckedShallow: nestedInsetCheckedShallow,
+      insideInlineList: insideInlineList ?? this.insideInlineList,
       enclosingBlockLink: enclosingBlockLink,
       inheritedHeadingLevel: inheritedHeadingLevel,
       inheritedWrapperStyle: inheritedWrapperStyle,
@@ -363,6 +376,7 @@ final class MarkdownBlockRenderContext {
       documentOptions: documentOptions,
       nestedInsetMemo: nestedInsetMemo,
       nestedInsetCheckedShallow: nestedInsetCheckedShallow,
+      insideInlineList: insideInlineList,
       enclosingBlockLink: enclosingBlockLink,
       inheritedHeadingLevel: inheritedHeadingLevel,
       inheritedWrapperStyle: inheritedWrapperStyle,
@@ -403,6 +417,7 @@ final class MarkdownBlockRenderContext {
       documentOptions: documentOptions,
       nestedInsetMemo: memo,
       nestedInsetCheckedShallow: false,
+      insideInlineList: insideInlineList,
       enclosingBlockLink: enclosingBlockLink,
       inheritedHeadingLevel: inheritedHeadingLevel,
       inheritedWrapperStyle: inheritedWrapperStyle,
@@ -413,9 +428,8 @@ final class MarkdownBlockRenderContext {
   }
 
   /// Returns a derived context whose containers neither scan for deep nesting
-  /// nor scroll or yield insets of their own: the subtree is shallow, or a box
-  /// around it already decides its width ([_footnoteInlineList]). The derived
-  /// context carries no [nestedInsetMemo].
+  /// nor scroll or yield insets of their own, because the subtree is shallow.
+  /// The derived context carries no [nestedInsetMemo].
   MarkdownBlockRenderContext withShallowNestedSubtree() {
     if (nestedInsetCheckedShallow) {
       return this;
@@ -445,6 +459,7 @@ final class MarkdownBlockRenderContext {
       documentOptions: documentOptions,
       nestedInsetMemo: null,
       nestedInsetCheckedShallow: true,
+      insideInlineList: insideInlineList,
       enclosingBlockLink: enclosingBlockLink,
       inheritedHeadingLevel: inheritedHeadingLevel,
       inheritedWrapperStyle: inheritedWrapperStyle,
@@ -488,6 +503,7 @@ final class MarkdownBlockRenderContext {
       documentOptions: documentOptions,
       nestedInsetMemo: nestedInsetMemo,
       nestedInsetCheckedShallow: nestedInsetCheckedShallow,
+      insideInlineList: insideInlineList,
       enclosingBlockLink: enclosingBlockLink,
       inheritedHeadingLevel: inheritedHeadingLevel,
       inheritedWrapperStyle: inheritedWrapperStyle,
@@ -527,6 +543,7 @@ final class MarkdownBlockRenderContext {
       documentOptions: documentOptions,
       nestedInsetMemo: nestedInsetMemo,
       nestedInsetCheckedShallow: nestedInsetCheckedShallow,
+      insideInlineList: insideInlineList,
       enclosingBlockLink: enclosingBlockLink,
       inheritedHeadingLevel: inheritedHeadingLevel,
       inheritedWrapperStyle: inheritedWrapperStyle,
@@ -567,6 +584,7 @@ final class MarkdownBlockRenderContext {
       documentOptions: documentOptions,
       nestedInsetMemo: nestedInsetMemo,
       nestedInsetCheckedShallow: nestedInsetCheckedShallow,
+      insideInlineList: insideInlineList,
       enclosingBlockLink: enclosingBlockLink,
       inheritedHeadingLevel: inheritedHeadingLevel,
       inheritedWrapperStyle: inheritedWrapperStyle,
@@ -609,6 +627,7 @@ final class MarkdownBlockRenderContext {
       documentOptions: documentOptions,
       nestedInsetMemo: nestedInsetMemo,
       nestedInsetCheckedShallow: nestedInsetCheckedShallow,
+      insideInlineList: insideInlineList,
       enclosingBlockLink: enclosingBlockLink,
       inheritedHeadingLevel: inheritedHeadingLevel,
       inheritedWrapperStyle: inheritedWrapperStyle,
@@ -646,6 +665,7 @@ final class MarkdownBlockRenderContext {
           documentOptions == other.documentOptions &&
           (nestedInsetMemo != null) == (other.nestedInsetMemo != null) &&
           nestedInsetCheckedShallow == other.nestedInsetCheckedShallow &&
+          insideInlineList == other.insideInlineList &&
           enclosingBlockLink == other.enclosingBlockLink &&
           inheritedHeadingLevel == other.inheritedHeadingLevel &&
           inheritedWrapperStyle == other.inheritedWrapperStyle &&
@@ -680,6 +700,7 @@ final class MarkdownBlockRenderContext {
       documentOptions,
       nestedInsetMemo != null,
       nestedInsetCheckedShallow,
+      insideInlineList,
       enclosingBlockLink,
       inheritedHeadingLevel,
       inheritedWrapperStyle,
@@ -4030,9 +4051,14 @@ MarkdownFlowYieldSpec? _yieldSpecFor(
       fallbackOptions: renderContext.documentOptions,
       alertYields: renderContext.delegates.alertBuilder == null,
     ),
+    shrinkToFit: renderContext.insideInlineList,
   );
 }
 
+/// Wraps [child], the box of the container [node], in the overflow box of a
+/// deep branch, or returns it unwrapped when [renderContext] is not in memo
+/// mode or lies inside an inline list, whose own box decides for all it holds
+/// ([MarkdownBlockRenderContext.insideInlineList]).
 Widget _maybeWrapNestedContainerOverflow(
   BuildContext context,
   MarkdownBlockNode node,
@@ -4042,7 +4068,7 @@ Widget _maybeWrapNestedContainerOverflow(
   required Widget child,
 }) {
   final Map<Object, double>? memo = renderContext.nestedInsetMemo;
-  if (memo == null) {
+  if (memo == null || renderContext.insideInlineList) {
     return child;
   }
   final MarkdownThemeData theme = renderContext.theme;
@@ -5150,11 +5176,12 @@ Widget _buildFootnoteInlineGroup(
 /// inline block with the selection registrar found there, the enclosing
 /// paragraph's own selection delegate when the view is selectable.
 ///
-/// An inline block is as wide as its content, so its containers can't tell
-/// from the width they are given how much room their line has. The outermost
-/// inline list of a deep branch therefore decides once for all of them
-/// ([inlineListOverflowBox]), against the width the line offers, and what it
-/// holds is built with no nested inset memo.
+/// The outermost inline list that nests three or more containers deep, itself
+/// counted, is one box that scrolls sideways when the line it stands on leaves
+/// its text too little width ([inlineListOverflowBox]). A shallower list wraps
+/// its text and never scrolls, also in a branch another list makes deep. What
+/// any of them holds is built with
+/// [MarkdownBlockRenderContext.insideInlineList].
 Widget _footnoteInlineList(
   MarkdownBlockNode list,
   MarkdownBlockRenderContext renderContext,
@@ -5166,52 +5193,48 @@ Widget _footnoteInlineList(
       list,
       renderContext,
     );
+    final Map<Object, double>? memo = branchContext.nestedInsetMemo;
     final Widget built = buildMarkdownBlockWidget(
       inner,
       list,
-      branchContext.withShallowNestedSubtree().withSelectionRegistrar(
-        SelectionContainer.maybeOf(inner),
-      ),
+      (memo == null
+              ? branchContext
+              : branchContext.copyWith(insideInlineList: true))
+          .withSelectionRegistrar(SelectionContainer.maybeOf(inner)),
     );
-    if (branchContext.nestedInsetMemo == null) {
+    if (memo == null ||
+        branchContext.insideInlineList ||
+        !containerNestsDeeply(
+          list,
+          fallbackOptions: branchContext.documentOptions,
+        )) {
       return built;
     }
+    final MarkdownThemeData theme = branchContext.theme;
     final MarkdownRenderEnvironment environment =
         branchContext.environment ?? MarkdownRenderEnvironment.resolve(inner);
     return inlineListOverflowBox(
       textDirection: environment.textDirection,
-      theme: branchContext.theme,
+      theme: theme,
       showScrollbar: branchContext.renderOptions.horizontalScrollbar,
-      requiredWidth: _requiredNestedWidth(
+      requiredWidth: nestedInsetRequiredBelow(
         list,
-        branchContext,
+        memo,
+        ownFixed: 0.0,
+        theme: theme,
+        textScaler: environment.textScaler,
+        fallbackOptions: branchContext.documentOptions,
+        alertYields: branchContext.delegates.alertBuilder == null,
+      ),
+      leastTextWidth: _branchMinContentWidth(
+        memo,
+        theme,
         environment.textScaler,
       ),
       child: built,
     );
   },
 );
-
-/// The width at which the deepest content of [node] keeps the least width
-/// nested content is given, under the nested inset memo of [renderContext].
-double _requiredNestedWidth(
-  MarkdownBlockNode node,
-  MarkdownBlockRenderContext renderContext,
-  TextScaler textScaler,
-) {
-  final Map<Object, double> memo = renderContext.nestedInsetMemo!;
-  final MarkdownThemeData theme = renderContext.theme;
-  final double totalInset = populateNestedInsetMemo(
-    node,
-    theme,
-    theme.fontSize,
-    textScaler,
-    memo,
-    fallbackOptions: renderContext.documentOptions,
-    alertYields: renderContext.delegates.alertBuilder == null,
-  );
-  return totalInset + _branchMinContentWidth(memo, theme, textScaler);
-}
 
 /// The gaps of the column [container] lays its row children out in, built
 /// with [renderContext] as the context reaching [container]: one owner with

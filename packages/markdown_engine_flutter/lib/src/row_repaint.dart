@@ -92,6 +92,69 @@ double? markdownDryLastBaselineOf(RenderBox box, BoxConstraints constraints) {
   }
 }
 
+/// Package-internal interface for the render boxes of an inline list's subtree
+/// that answer how narrow they can be laid out with every text in them
+/// readable: the paragraphs, the block columns, the list item and disclosure
+/// rows, the padding boxes, the inline blocks and the boxes that scroll
+/// sideways on their own.
+abstract interface class MarkdownLeastWidthBox {
+  /// The width this box needs so that each text in it has either the width of
+  /// its longest line or [leastTextWidth], whichever is less, with every end
+  /// padding that can be given up given up and every inline block on a line of
+  /// its own.
+  double leastWidthFor(double leastTextWidth);
+}
+
+/// Package-internal interface for the box of a block drawn inside a line of
+/// text ([MarkdownLeastWidthBox]), which wraps to a line of its own as one
+/// unit.
+abstract interface class MarkdownInlineBlockBox
+    implements MarkdownLeastWidthBox {}
+
+/// The [MarkdownLeastWidthBox.leastWidthFor] of [box], read through the
+/// transparent proxies above it ([isFlowTransparent]). Any other box needs its
+/// max-content width, which no width below it is known to serve.
+double markdownLeastWidthOf(RenderBox box, double leastTextWidth) {
+  RenderBox current = box;
+  while (true) {
+    if (current case final MarkdownLeastWidthBox least) {
+      return least.leastWidthFor(leastTextWidth);
+    }
+    final RenderBox? child =
+        isFlowTransparent(current) &&
+            current is RenderObjectWithChildMixin<RenderBox>
+        ? (current as RenderObjectWithChildMixin<RenderBox>).child
+        : null;
+    if (child == null) {
+      return current.getMaxIntrinsicWidth(double.infinity);
+    }
+    current = child;
+  }
+}
+
+/// The [MarkdownLeastWidthBox.leastWidthFor] of the flex [flex]: its widest
+/// child's in a column, and in a row its flexible children's beside the full
+/// width of the others.
+double _leastWidthOfFlex(RenderFlex flex, double leastTextWidth) {
+  final bool row = flex.direction == Axis.horizontal;
+  double width = row ? flex.spacing * math.max(0, flex.childCount - 1) : 0.0;
+  for (
+    RenderBox? child = flex.firstChild;
+    child != null;
+    child = flex.childAfter(child)
+  ) {
+    if (!row) {
+      width = math.max(width, markdownLeastWidthOf(child, leastTextWidth));
+      continue;
+    }
+    final int flexFactor = (child.parentData! as FlexParentData).flex ?? 0;
+    width += flexFactor > 0
+        ? markdownLeastWidthOf(child, leastTextWidth)
+        : child.getMaxIntrinsicWidth(double.infinity);
+  }
+  return width;
+}
+
 /// The dry last line box baseline of a padding box inset by [padding] under
 /// [constraints], whose [child] is laid out under [constraints] less
 /// [padding], as [RenderPadding] lays it out.
@@ -693,6 +756,7 @@ final class RenderFirstChildBaselineColumn extends RenderFlex
     implements
         DirectAlphabeticBaselineBox,
         MarkdownLastBaselineBox,
+        MarkdownLeastWidthBox,
         MarkdownFlowBox {
   /// Creates a [RenderFirstChildBaselineColumn].
   RenderFirstChildBaselineColumn({
@@ -729,6 +793,10 @@ final class RenderFirstChildBaselineColumn extends RenderFlex
     _floatHostRows = value;
     markNeedsLayout();
   }
+
+  @override
+  double leastWidthFor(double leastTextWidth) =>
+      _leastWidthOfFlex(this, leastTextWidth);
 
   FloatExclusions _placedFloats = FloatExclusions.none;
 
@@ -1073,7 +1141,7 @@ final class MarkdownBaselineLeaderRow extends Row {
 /// floats it receives, with the leader before the content's first line, as
 /// [RenderMarkdownItemRow] places a marker.
 final class RenderMarkdownBaselineLeaderRow extends RenderFlex
-    implements MarkdownFlowBox {
+    implements MarkdownFlowBox, MarkdownLeastWidthBox {
   /// Creates a [RenderMarkdownBaselineLeaderRow].
   RenderMarkdownBaselineLeaderRow({
     super.direction,
@@ -1088,6 +1156,10 @@ final class RenderMarkdownBaselineLeaderRow extends RenderFlex
   });
 
   double? _alignedBaseline;
+
+  @override
+  double leastWidthFor(double leastTextWidth) =>
+      _leastWidthOfFlex(this, leastTextWidth);
 
   FloatExclusions _placedFloats = FloatExclusions.none;
 
@@ -1281,6 +1353,7 @@ final class RenderMarkdownItemRow extends RenderFlex
     implements
         DirectAlphabeticBaselineBox,
         MarkdownLastBaselineBox,
+        MarkdownLeastWidthBox,
         MarkdownFlowBox {
   /// Creates a [RenderMarkdownItemRow].
   RenderMarkdownItemRow({
@@ -1313,6 +1386,10 @@ final class RenderMarkdownItemRow extends RenderFlex
     _alignsBaselines = value;
     markNeedsLayout();
   }
+
+  @override
+  double leastWidthFor(double leastTextWidth) =>
+      _leastWidthOfFlex(this, leastTextWidth);
 
   FloatExclusions _placedFloats = FloatExclusions.none;
 

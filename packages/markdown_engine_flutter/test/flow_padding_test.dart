@@ -909,6 +909,7 @@ void main() {
       decisionFixed: 18.0,
       decisionYieldable: 12.0,
       requiredBelow: 204.0,
+      shrinkToFit: false,
     );
     const EdgeInsetsDirectional defaultPadding = EdgeInsetsDirectional.fromSTEB(
       18.0,
@@ -1090,6 +1091,7 @@ void main() {
           decisionFixed: 16.0,
           decisionYieldable: 12.0,
           requiredBelow: 200.0,
+          shrinkToFit: false,
         );
         for (final TextDirection direction in TextDirection.values) {
           for (final bool expandWidth in <bool>[true, false]) {
@@ -1342,6 +1344,7 @@ void main() {
                       decisionFixed: 16.0,
                       decisionYieldable: 12.0,
                       requiredBelow: scenario.requiredBelow,
+                      shrinkToFit: false,
                     ),
                     child: const MarkdownParagraphLeaf(
                       text: TextSpan(text: 'AAAAAA AAAAAA', style: ahem16),
@@ -1651,12 +1654,14 @@ void main() {
             decisionFixed: 18.0,
             decisionYieldable: 12.0,
             requiredBelow: 204.0,
+            shrinkToFit: false,
           );
           expect(box.debugNeedsLayout, isFalse);
           box.yieldSpec = (
             decisionFixed: 18.0,
             decisionYieldable: 12.0,
             requiredBelow: 100.0,
+            shrinkToFit: false,
           );
           expect(box.debugNeedsLayout, isTrue);
 
@@ -1667,6 +1672,7 @@ void main() {
               decisionFixed: 18.0,
               decisionYieldable: 12.0,
               requiredBelow: 100.0,
+              shrinkToFit: false,
             ),
           );
           expect(box.child!.size.width, 198.0);

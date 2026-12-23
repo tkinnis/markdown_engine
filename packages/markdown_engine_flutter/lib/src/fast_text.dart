@@ -103,9 +103,12 @@ import 'inline_controls.dart'
 import 'row_repaint.dart'
     show
         DirectAlphabeticBaselineBox,
+        MarkdownInlineBlockBox,
         MarkdownLastBaselineBox,
+        MarkdownLeastWidthBox,
         markdownDryLastBaselineOf,
         markdownLastBaselineOf,
+        markdownLeastWidthOf,
         paintInsideHorizontalScroll;
 import 'shifted_runs.dart'
     show
@@ -763,7 +766,8 @@ final class _SafeRenderParagraph extends RenderParagraph
     implements
         MarkdownParagraphHost,
         InlineRunHitSource,
-        MarkdownLastBaselineBox {
+        MarkdownLastBaselineBox,
+        MarkdownLeastWidthBox {
   _SafeRenderParagraph(
     super.text, {
     super.textAlign,
@@ -1101,6 +1105,16 @@ final class _SafeRenderParagraph extends RenderParagraph
   );
 
   bool get debugHasMirrorPainter => _textLayout?.hasMirrorPainter ?? false;
+
+  @override
+  double leastWidthFor(double leastTextWidth) => _leastRunWidth(
+    this,
+    firstChild: firstChild,
+    childAfter: childAfter,
+    text: text,
+    inputs: ParagraphLayoutInputs.of(this),
+    leastTextWidth: leastTextWidth,
+  );
 
   /// The baseline of the paragraph's last line.
   @override
@@ -3117,6 +3131,7 @@ final class RenderMarkdownFlowText extends RenderBox
         MarkdownFillSource,
         MarkdownFlowBox,
         MarkdownLastBaselineBox,
+        MarkdownLeastWidthBox,
         InlineRunHitSource,
         InlineRunGeometrySource {
   /// Creates the render object of a run's flow text.
@@ -3742,6 +3757,16 @@ final class RenderMarkdownFlowText extends RenderBox
     }
     return _inputFor(const BoxConstraints(), double.infinity, dimensions);
   }
+
+  @override
+  double leastWidthFor(double leastTextWidth) => _leastRunWidth(
+    this,
+    firstChild: firstChild,
+    childAfter: childAfter,
+    text: _span,
+    inputs: _intrinsicInput(min: false).paragraph,
+    leastTextWidth: leastTextWidth,
+  );
 
   @override
   double computeMinIntrinsicWidth(double height) =>
@@ -6033,11 +6058,16 @@ final class RenderInlineMediaBaselineBox extends RenderProxyBox {
   }
 }
 
-RenderInlineMediaBaselineBox? _findInlineMediaBaselineBox(RenderBox root) {
+RenderInlineMediaBaselineBox? _findInlineMediaBaselineBox(RenderBox root) =>
+    _findInPlaceholder<RenderInlineMediaBaselineBox>(root);
+
+/// The first [T] at or below [root], the child of a paragraph's placeholder,
+/// through the single-child boxes the framework and the engine put around it.
+T? _findInPlaceholder<T extends Object>(RenderBox root) {
   RenderBox? cursor = root;
   for (int hops = 0; cursor != null && hops < 8; hops++) {
-    if (cursor is RenderInlineMediaBaselineBox) {
-      return cursor;
+    if (cursor case final T found) {
+      return found;
     }
     if (cursor case final RenderObjectWithChildMixin<RenderBox> wrapper) {
       cursor = wrapper.child;
@@ -6046,6 +6076,74 @@ RenderInlineMediaBaselineBox? _findInlineMediaBaselineBox(RenderBox root) {
     }
   }
   return null;
+}
+
+/// The [MarkdownLeastWidthBox.leastWidthFor] of the paragraph [box] of [text],
+/// laid out with [inputs], whose placeholder children start at [firstChild].
+///
+/// Each inline block among them ([MarkdownInlineBlockBox]) needs its own least
+/// width; the text around the blocks needs its longest line's, up to
+/// [leastTextWidth]. The lines are those of [text] laid out with every block
+/// too wide to share one.
+double _leastRunWidth(
+  RenderBox box, {
+  required RenderBox? firstChild,
+  required RenderBox? Function(RenderBox child) childAfter,
+  required InlineSpan text,
+  required ParagraphLayoutInputs inputs,
+  required double leastTextWidth,
+}) {
+  final double oneLine = box.getMaxIntrinsicWidth(double.infinity);
+  final double blockLine = oneLine + 1.0;
+  final List<PlaceholderDimensions> dimensions = <PlaceholderDimensions>[];
+  double blocks = 0.0;
+  bool holdsBlocks = false;
+  for (
+    RenderBox? child = firstChild;
+    child != null;
+    child = childAfter(child)
+  ) {
+    final double width = child.getMaxIntrinsicWidth(double.infinity);
+    final MarkdownInlineBlockBox? block =
+        _findInPlaceholder<MarkdownInlineBlockBox>(child);
+    if (block != null) {
+      holdsBlocks = true;
+      // A placeholder scales its child by the run's text scale.
+      final double own = (block as RenderBox).getMaxIntrinsicWidth(
+        double.infinity,
+      );
+      final double scale = own > 0.0 ? width / own : 1.0;
+      blocks = math.max(
+        blocks,
+        scale * block.leastWidthFor(leastTextWidth / scale),
+      );
+    }
+    dimensions.add(
+      PlaceholderDimensions(
+        size: Size(block == null ? width : blockLine, 0.0),
+        alignment: ui.PlaceholderAlignment.baseline,
+        baseline: TextBaseline.alphabetic,
+        baselineOffset: 0.0,
+      ),
+    );
+  }
+  if (!holdsBlocks) {
+    return math.min(oneLine, leastTextWidth);
+  }
+  final TextPainter painter = TextPainter(text: text);
+  double longestLine = 0.0;
+  try {
+    configureParagraphPainter(painter, inputs, dimensions: dimensions);
+    painter.layout(maxWidth: blockLine);
+    for (final ui.LineMetrics line in painter.computeLineMetrics()) {
+      if (line.width < blockLine - precisionErrorTolerance) {
+        longestLine = math.max(longestLine, line.width);
+      }
+    }
+  } finally {
+    painter.dispose();
+  }
+  return math.max(blocks, math.min(longestLine, leastTextWidth));
 }
 
 /// [WidgetSpan] subclass that forwards [PlaceholderDimensions.alignment] to
@@ -8905,7 +9003,8 @@ final class RenderMarkdownParagraph extends RenderBox
         MarkdownLayoutReadiness,
         MarkdownFillSource,
         DirectAlphabeticBaselineBox,
-        MarkdownLastBaselineBox {
+        MarkdownLastBaselineBox,
+        MarkdownLeastWidthBox {
   /// Creates a [RenderMarkdownParagraph].
   RenderMarkdownParagraph({
     required InlineSpan text,
@@ -9953,6 +10052,10 @@ final class RenderMarkdownParagraph extends RenderBox
         : raw;
     return _chrome.maxWidth != null ? math.min(w, _chrome.maxWidth!) : w;
   }
+
+  @override
+  double leastWidthFor(double leastTextWidth) =>
+      math.min(getMaxIntrinsicWidth(double.infinity), leastTextWidth);
 
   @override
   double computeMinIntrinsicWidth(double height) =>
@@ -11719,15 +11822,21 @@ final class _ThresholdOverflowPolicy extends _OverflowWidthPolicy {
 /// The policy of a list drawn as an inline block ([inlineListOverflowBox]),
 /// whose own width is shrink-to-fit.
 ///
-/// The child takes the width offered while its max-content width fits it, or
-/// while the width offered covers [requiredWidth], and scrolls otherwise, laid
-/// out at the narrower of its max-content width and [requiredWidth].
+/// The list needs the width that leaves each text in it readable
+/// ([markdownLeastWidthOf]), at most [requiredWidth]. The child takes the width
+/// offered while that covers the need, and scrolls otherwise, laid out at the
+/// width it needs. An unbounded width is its max-content width.
 final class _InlineListOverflowPolicy extends _OverflowWidthPolicy {
-  const _InlineListOverflowPolicy({required this.requiredWidth});
+  const _InlineListOverflowPolicy({
+    required this.requiredWidth,
+    required this.leastTextWidth,
+  });
 
-  /// The width at which the list's deepest item keeps the least width nested
-  /// content is given.
+  /// The width at which the list's deepest item keeps [leastTextWidth].
   final double requiredWidth;
+
+  /// The least width nested text is given, unless its longest line is shorter.
+  final double leastTextWidth;
 
   @override
   _ResolvedOverflowWidth resolve(
@@ -11736,19 +11845,19 @@ final class _InlineListOverflowPolicy extends _OverflowWidthPolicy {
     required double horizontalPadding,
     bool computeOverflows = true,
   }) {
-    final double availableWidth = math.max(
-      0.0,
-      parent.maxWidth - horizontalPadding,
-    );
+    // Read first and always: a width read from the texts below has to lay this
+    // box out again when one of them changes, and an intrinsic width does.
+    final double maxContent = child.getMaxIntrinsicWidth(double.infinity);
+    final double availableWidth = parent.maxWidth.isFinite
+        ? math.max(0.0, parent.maxWidth - horizontalPadding)
+        : maxContent;
     double layoutWidth = availableWidth;
-    if (!availableWidth.isFinite ||
-        horizontalOverflowExtent(requiredWidth, availableWidth) > 0.0) {
+    if (horizontalOverflowExtent(requiredWidth, availableWidth) > 0.0) {
       final double needed = math.min(
         requiredWidth,
-        child.getMaxIntrinsicWidth(double.infinity),
+        markdownLeastWidthOf(child, leastTextWidth),
       );
-      if (!availableWidth.isFinite ||
-          horizontalOverflowExtent(needed, availableWidth) > 0.0) {
+      if (horizontalOverflowExtent(needed, availableWidth) > 0.0) {
         layoutWidth = needed;
       }
     }
@@ -11774,10 +11883,12 @@ final class _InlineListOverflowPolicy extends _OverflowWidthPolicy {
   @override
   bool operator ==(Object other) =>
       other is _InlineListOverflowPolicy &&
-      other.requiredWidth == requiredWidth;
+      other.requiredWidth == requiredWidth &&
+      other.leastTextWidth == leastTextWidth;
 
   @override
-  int get hashCode => Object.hash(_InlineListOverflowPolicy, requiredWidth);
+  int get hashCode =>
+      Object.hash(_InlineListOverflowPolicy, requiredWidth, leastTextWidth);
 }
 
 /// Single-child box that scrolls content wider than its column sideways,
@@ -12001,19 +12112,24 @@ MarkdownHorizontalOverflowBox shrinkToFitOverflowBox({
 /// Builds the [MarkdownHorizontalOverflowBox] of a deep list drawn as an
 /// inline block: the box is as wide as the list's max-content width, up to the
 /// width its line offers, and scrolls the list sideways only when that width
-/// is less than both the list's max-content width and [requiredWidth].
+/// is less than [requiredWidth] and leaves a text in the list less than both
+/// its longest line and [leastTextWidth].
 MarkdownHorizontalOverflowBox inlineListOverflowBox({
   TextDirection? textDirection,
   required MarkdownThemeData theme,
   required bool showScrollbar,
   required double requiredWidth,
+  required double leastTextWidth,
   required Widget child,
 }) {
   return MarkdownHorizontalOverflowBox._withPolicy(
     textDirection: textDirection,
     theme: theme,
     showScrollbar: showScrollbar,
-    policy: _InlineListOverflowPolicy(requiredWidth: requiredWidth),
+    policy: _InlineListOverflowPolicy(
+      requiredWidth: requiredWidth,
+      leastTextWidth: leastTextWidth,
+    ),
     child: child,
   );
 }
@@ -12279,7 +12395,7 @@ final class _HorizontalOverflowElement extends SingleChildRenderObjectElement {
 
 /// RenderBox backing [MarkdownHorizontalOverflowBox].
 final class RenderHorizontalOverflowBox extends RenderShiftedBox
-    implements MouseTrackerAnnotation {
+    implements MarkdownLeastWidthBox, MouseTrackerAnnotation {
   /// Creates a [RenderHorizontalOverflowBox] using the unbounded child-width
   /// policy.
   RenderHorizontalOverflowBox({
@@ -12936,6 +13052,12 @@ final class RenderHorizontalOverflowBox extends RenderShiftedBox
         : double.infinity;
     return _policy.intrinsicWidth(child, innerH, horizontalPadding: _hPad);
   }
+
+  /// The box scrolls whatever does not fit it, so its content needs no more
+  /// than the least width of a text.
+  @override
+  double leastWidthFor(double leastTextWidth) =>
+      math.min(getMaxIntrinsicWidth(double.infinity), leastTextWidth);
 
   _ResolvedOverflowWidth _resolveForWidth(RenderBox c, double width) {
     return _policy.resolve(

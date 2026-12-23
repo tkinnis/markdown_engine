@@ -71,7 +71,11 @@ import 'inline_controls.dart'
 import 'link_resolver.dart';
 import 'rendered_alignment.dart' show MarkdownAtomKey;
 import 'row_repaint.dart'
-    show markdownDryLastBaselineOf, markdownLastBaselineOf;
+    show
+        MarkdownInlineBlockBox,
+        markdownDryLastBaselineOf,
+        markdownLastBaselineOf,
+        markdownLeastWidthOf;
 import 'theme.dart';
 
 /// Package-internal keyboard- and pointer-accessible interactive wrapper used
@@ -1875,7 +1879,8 @@ final class _InlineBlockBox extends SingleChildRenderObjectWidget {
 /// baselines in one cache keyed by the constraints, so the paragraph that
 /// lays the box out reads whichever of the two it asked for first.
 final class _RenderInlineBlockBox extends RenderBox
-    with RenderObjectWithChildMixin<RenderBox> {
+    with RenderObjectWithChildMixin<RenderBox>
+    implements MarkdownInlineBlockBox {
   _RenderInlineBlockBox(this._topMargin);
 
   double _topMargin;
@@ -1909,6 +1914,12 @@ final class _RenderInlineBlockBox extends RenderBox
   @override
   double computeMaxIntrinsicWidth(double height) =>
       child?.getMaxIntrinsicWidth(double.infinity) ?? 0.0;
+
+  @override
+  double leastWidthFor(double leastTextWidth) {
+    final RenderBox? child = this.child;
+    return child == null ? 0.0 : markdownLeastWidthOf(child, leastTextWidth);
+  }
 
   @override
   double computeMinIntrinsicHeight(double width) =>
