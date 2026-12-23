@@ -293,34 +293,35 @@ dart run tool/release_compare.dart --purpose card --card <id> --base <base check
 dart run tool/release_compare.dart --purpose release --wait-for-idle=30m
 ```
 
-### Release Run Against 0.2.1 (2026-12-11)
+### Release Run Against 0.2.1 (2026-12-23)
 
-The release run of 2026-12-11 at head `61925cc` is a **DIAGNOSTIC** run, not a gating attempt, because it has no identity guard for R, so R's timed builds are checked only by the layout invariant (pre-flight foreign CPU 0.63 cores; 972 core CPU units, 0 repeated and 0 marked; 256 Flutter CPU units, 1 repeated and 0 marked). Both suites report **BLOCK**: 19 of the 28 core rows pass, 8 block, and 1 needs review; 7 of the 17 Flutter rows pass, 1 is listed, and 9 block, and no Flutter row's peak RSS exceeds `1.10`. The rows over the line are accepted for 0.3.0 and listed here.
+The release run of 2026-12-23 at head `fc82c54` is a **DIAGNOSTIC** run, not a gating attempt, because it has no identity guard for R, so the timed builds are checked only by the layout invariant (pre-flight foreign CPU 0.45 cores; 1,167 core CPU units, 8 repeated and 3 marked; 396 Flutter CPU units, 1 repeated and 0 marked). Both suites report **BLOCK**: 26 of the 29 core rows pass, 1 is listed, 1 blocks, and 1 needs review; 4 of the 17 Flutter rows pass, 2 are listed, and 11 block, and the peak RSS of 7 Flutter rows exceeds `1.10`. Parsing takes less time than `0.2.1` on every full-parse row, and a keystroke rebuild about half; the first build of every document but the medium one, a scroll, a reader update and a mixed stream take longer. The tables hold every core row that does not pass and every Flutter row.
 
 | Core row | Verdict | Work H/R | Time H/R [upper bound] | Peak RSS H/R |
 | :--- | :--- | ---: | ---: | ---: |
-| `core_small_parse_html_gfm` | BLOCK: work | +1.366% | 1.0044x [1.0088x] | 1.009x |
-| `core_medium_parse_html_commonmark` | BLOCK: work | +1.100% | 1.0046x [1.0089x] | 0.998x |
-| `core_medium_parse_html_gfm` | BLOCK: work; listed: time | +1.412% | 1.0149x [1.0199x] | 1.008x |
-| `core_5000_lines_parse_html_default` | BLOCK: work; listed: time | +2.080% | 1.0228x [1.0261x] | 1.024x |
-| `core_5000_lines_parse_html_gfm` | BLOCK: work; listed: time | +1.942% | 1.0127x [1.0168x] | 1.008x |
-| `core_5000_lines_parse_html_extended` | BLOCK: work; listed: time | +2.079% | 1.0236x [1.0265x] | 1.031x |
-| `core_guide_550kb_parse_html_gfm` | BLOCK: work; listed: time | +1.902% | 1.0192x [1.0234x] | 0.972x |
-| `core_streaming_50_chunks` | BLOCK: work; time | +2.136% | 1.0376x [1.0398x] | 1.010x |
-| `core_incremental_first_edit_only` | REVIEW: work void: no step before the steady samples | -5.089% | 0.9705x [0.9793x] | 0.997x |
+| `core_incremental_edit_top` | LISTED: listed: time | -3.629% | 1.0133x [1.0185x] | 1.039x |
+| `core_streaming_50_chunks` | BLOCK: work; time | +1.367% | 1.0670x [1.0703x] | 1.037x |
+| `core_incremental_first_edit_only` | REVIEW: work void: no step before the steady samples | -4.427% | 0.9759x [0.9855x] | 0.994x |
 
-| Flutter row | Verdict | Estimate [95% Wilcoxon CI] | Rounds |
-| :--- | :--- | ---: | ---: |
-| `flutter_html_heavy_view_first_build` | BLOCK | 1.065x [1.059x, 1.070x] | 10 |
-| `flutter_streaming_mixed_30_chunks` | BLOCK | 1.059x [1.055x, 1.061x] | 10 |
-| `flutter_theme_toggle_light_dark` | BLOCK | 1.054x [1.049x, 1.061x] | 10 |
-| `flutter_small_non_scrollable_first_build` | BLOCK | 1.043x [1.036x, 1.049x] | 26 |
-| `flutter_5000_lines_view_first_build` | BLOCK | 1.043x [1.036x, 1.050x] | 10 |
-| `flutter_5000_lines_sliver_first_build` | BLOCK | 1.043x [1.039x, 1.047x] | 30 |
-| `flutter_5000_lines_scroll` | BLOCK | 1.042x [1.035x, 1.049x] | 10 |
-| `flutter_math_mermaid_warm_first_build` | BLOCK | 1.036x [1.028x, 1.041x] | 20 |
-| `flutter_math_mermaid_cold_first_build` | BLOCK | 1.032x [1.024x, 1.037x] | 18 |
-| `flutter_guide_550kb_sliver_first_build` | LISTED | 1.022x [1.018x, 1.026x] | 10 |
+| Flutter row | Verdict | Estimate [95% Wilcoxon CI] | Rounds | Peak RSS H/R |
+| :--- | :--- | ---: | ---: | ---: |
+| `flutter_html_heavy_view_first_build` | BLOCK | 1.224x [1.217x, 1.232x] | 30 | 1.077x |
+| `flutter_streaming_mixed_30_chunks` | BLOCK | 1.154x [1.146x, 1.160x] | 20 | 1.187x (over `1.10`) |
+| `flutter_html_heavy_sliver_first_build` | BLOCK | 1.114x [1.106x, 1.122x] | 18 | 1.136x (over `1.10`) |
+| `flutter_math_mermaid_warm_first_build` | BLOCK | 1.103x [1.099x, 1.114x] | 30 | 1.089x |
+| `flutter_5000_lines_sliver_first_build` | BLOCK | 1.096x [1.090x, 1.102x] | 26 | 1.051x |
+| `flutter_5000_lines_view_first_build` | BLOCK | 1.092x [1.083x, 1.101x] | 18 | 1.097x |
+| `flutter_5000_lines_scroll` | BLOCK | 1.087x [1.081x, 1.094x] | 10 | 1.087x |
+| `flutter_math_mermaid_cold_first_build` | BLOCK | 1.080x [1.073x, 1.087x] | 30 | 1.123x (over `1.10`) |
+| `flutter_guide_550kb_sliver_first_build` | BLOCK | 1.063x [1.058x, 1.071x] | 26 | 1.125x (over `1.10`) |
+| `flutter_small_non_scrollable_first_build` | BLOCK | 1.062x [1.054x, 1.069x] | 30 | 1.068x |
+| `flutter_document_reader_5000_lines_update` | BLOCK | 1.043x [1.034x, 1.052x] | 18 | 1.052x |
+| `flutter_small_view_first_build` | LISTED | 1.024x [1.019x, 1.030x] | 30 | 1.105x (over `1.10`) |
+| `flutter_guide_550kb_view_first_build` | LISTED | 1.014x [1.008x, 1.020x] | 30 | 1.135x (over `1.10`) |
+| `flutter_medium_view_first_build` | PASS | 1.002x [0.996x, 1.008x] | 30 | 1.128x (over `1.10`) |
+| `flutter_theme_toggle_light_dark` | PASS | 0.916x [0.912x, 0.919x] | 30 | 1.091x |
+| `flutter_keystroke_data_rebuild_30_edits` | PASS | 0.536x [0.532x, 0.540x] | 10 | 1.066x |
+| `flutter_keystroke_rebuild_30_edits` | PASS | 0.501x [0.497x, 0.505x] | 10 | 1.087x |
 
 `flutter_container_items_open` and `flutter_container_items_open_virtual` exercise `MarkdownRenderOptions.virtualizeContainerItems`, which `0.2.1` lacks: they are candidate-only, so the run neither builds nor times them and no verdict covers them. `virtualizeContainerItems` is on by default in 0.3.0, but no document a Flutter row renders has a top-level list of 16 or more items (the longest top-level lists hold 4 items in the small document, 3 in the medium and guide documents and 2 in the K56, keystroke and streaming documents; the HTML-heavy and math and Mermaid documents have none), so every Flutter row builds its lists whole under either setting; what the default adds to those rows is the scan of a sliver's top-level blocks for a long list when it first builds a document.
 
