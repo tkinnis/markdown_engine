@@ -338,6 +338,27 @@ GithubCorpusFixture _withoutAttribution(GithubCorpusFixture fixture) {
   return GithubCorpusFixture.fromJson(json);
 }
 
+/// [manifest] with its first recorded exception attributed to [fixedBy] alone.
+GithubCorpusManifest _withFixedBy(
+  GithubCorpusManifest manifest,
+  String fixedBy,
+) {
+  final String id = manifest.fixtures
+      .firstWhere((GithubCorpusFixture f) => f.recordedException != null)
+      .id;
+  return GithubCorpusManifest(
+    schemaVersion: manifest.schemaVersion,
+    description: manifest.description,
+    fixtures: <GithubCorpusFixture>[
+      for (final GithubCorpusFixture f in manifest.fixtures)
+        if (f.id == id)
+          _withoutAttribution(f).copyWith(fixedBy: fixedBy)
+        else
+          f,
+    ],
+  );
+}
+
 void main() {
   late String liveManualText;
   late GithubCorpusManifest liveManifest;
@@ -520,19 +541,22 @@ void main() {
     });
 
     test('release gate fails while any fixedBy entry remains', () {
-      // Mutation: run with isReleaseGate: true while a fixedBy entry remains
-      // in manifest -> reports remaining fixedBy fixtures.
-      final List<String> errors = validateDifferencesRegistry(
-        manualText: liveManualText,
-        manifest: liveManifest,
-        testSources: liveTestSources,
-        flutterPubspecText: liveFlutterPubspecText,
-        isReleaseGate: true,
+      // Mutation: delete the `if (isReleaseGate)` check -> the release gate
+      // accepts a fixture still waiting for a fix.
+      final GithubCorpusManifest waiting = _withFixedBy(liveManifest, 'STEP1');
+      List<String> errorsWith({required bool isReleaseGate}) =>
+          validateDifferencesRegistry(
+            manualText: liveManualText,
+            manifest: waiting,
+            testSources: liveTestSources,
+            flutterPubspecText: liveFlutterPubspecText,
+            isReleaseGate: isReleaseGate,
+          );
+      final Matcher forbidden = contains(
+        contains('Release gate forbids remaining fixedBy "STEP1"'),
       );
-      expect(
-        errors,
-        contains(contains('Release gate forbids remaining fixedBy')),
-      );
+      expect(errorsWith(isReleaseGate: true), forbidden);
+      expect(errorsWith(isReleaseGate: false), isNot(forbidden));
     });
 
     test('reports fixture manualDifference referencing unknown row id', () {
@@ -609,31 +633,15 @@ void main() {
       // Mutation: replace `!_fixedByPattern.hasMatch(fixedBy)` with
       // `if (fixedBy != null)` or delete the pattern check -> malformed fixedBy
       // identifiers are accepted.
-      final GithubCorpusFixture fixedByFixture = liveManifest.fixtures
-          .firstWhere(
-            (GithubCorpusFixture f) =>
-                f.recordedException != null && f.fixedBy != null,
-          );
       for (final String badFixedBy in const <String>[
         'lower',
         'STEP1+STEP2',
         'STEP',
         'STEP1a',
       ]) {
-        final GithubCorpusManifest badFixedByManifest = GithubCorpusManifest(
-          schemaVersion: liveManifest.schemaVersion,
-          description: liveManifest.description,
-          fixtures: <GithubCorpusFixture>[
-            for (final GithubCorpusFixture f in liveManifest.fixtures)
-              if (f.id == fixedByFixture.id)
-                f.copyWith(fixedBy: badFixedBy)
-              else
-                f,
-          ],
-        );
         final List<String> errors = validateDifferencesRegistry(
           manualText: liveManualText,
-          manifest: badFixedByManifest,
+          manifest: _withFixedBy(liveManifest, badFixedBy),
           testSources: liveTestSources,
           flutterPubspecText: liveFlutterPubspecText,
         );

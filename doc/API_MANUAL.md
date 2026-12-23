@@ -730,6 +730,7 @@ The standard is what GitHub draws: `MarkdownOptions.github()` follows GitHub's f
 | `math-display-unclosed` | A `$$` line that no later `$$` line closes | Shows the `$$` as text and reads the blocks after it as usual | The formula runs to the end of its container, as an unclosed code fence does, so a streamed formula is math before its closing line arrives | Math test `[difference: math-display-unclosed]` |
 | `image-only-gemoji` | `:octocat:` and other image-only gemoji shortcodes | Emits a remote `<img>` asset | Kept as literal `:octocat:` text so no network fetch occurs | Corpus fixture `emoji-image-only-octocat` |
 | `empty-slug-heading` | A third heading whose GitHub slug is empty | Emits no permalink anchor | Generates deduplicated `-2` slug anchor | Corpus fixture `heading-slug-empty` |
+| `container-nesting-limit` | Quotes and lists nested more than 64 levels deep | Nests every quote | `MarkdownBudgets.maxNestingDepth` (`64`) stops the nesting: deeper markers show as text, and no text is lost | Corpus fixture `container-nesting-cap` |
 | `list-flattening-edges` | Lists nested past ten levels of one kind (`MarkdownListNesting.github`), in two edge shapes | A parent item's trailing Markdown stays a bare sibling block; an 11th-level Markdown list inside a blockquote unwraps to bare `<li>` items | Trailing Markdown joins the last hoisted item; a blockquote-hosted Markdown list stays a list | Corpus fixtures `list-nesting-parent-tail`, `list-nesting-quote-host` (and `-comment` twins) |
 
 ##### Drawing
