@@ -268,10 +268,10 @@ void main() {
     });
   });
 
-  // GitHub's file view and comments break three display math shapes that
-  // the engine keeps whole under `MarkdownOptions.github()`; each is a row
-  // of the manual's differences from GitHub.
-  group('display math kept whole', () {
+  // GitHub's file view and comments break these math shapes, which the
+  // engine keeps whole under `MarkdownOptions.github()`; each is a row of
+  // the manual's differences from GitHub.
+  group('math kept whole', () {
     const MarkdownOptions github = MarkdownOptions.github();
     String display(String latex) =>
         '<div class="math math-display">\$\$\n$latex\n\$\$</div>';
@@ -307,6 +307,33 @@ void main() {
       expect(
         _html('- Item:\n\n  \$\$\n  a^2 + b^2 = c^2\n  \$\$\n', github),
         '<ul>\n<li>\n<p>Item:</p>\n${display('a^2 + b^2 = c^2')}\n</li>\n</ul>',
+      );
+    });
+
+    // Mutation: read emphasis before the dollars.
+    test('[difference: math-inline-markdown] Markdown syntax stays in an '
+        'inline formula', () {
+      expect(
+        _html(r'$a*b$ and $c*d$', github),
+        '<p>${_math('a*b')} and ${_math('c*d')}</p>',
+      );
+    });
+
+    // Mutation: let a blank line close the display math block.
+    test('[difference: math-display-blank-line] a blank line stays in the '
+        'formula', () {
+      expect(
+        _html('\$\$\nx\n\ny\n\$\$\n\nafter\n', github),
+        '${display('x\n\ny')}\n<p>after</p>',
+      );
+    });
+
+    // Mutation: read an unclosed `$$` line as a paragraph.
+    test('[difference: math-display-unclosed] a formula with no closing line '
+        'runs to the end of its container', () {
+      expect(
+        _html('> \$\$\n> x\n>\n> y\n\nafter\n', github),
+        '<blockquote>\n${display('x\n\ny')}\n</blockquote>\n<p>after</p>',
       );
     });
   });
