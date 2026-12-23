@@ -11091,7 +11091,8 @@ final class _HtmlAstBuilder {
         case HtmlElement():
           break;
       }
-      if (_nameOf(node) == 'pre') {
+      final bool wholeBlock = _wholeMarkdownBlockOf(node) != null;
+      if (!wholeBlock && _nameOf(node) == 'pre') {
         final String text = _extractVerbatimPreText(
           node,
           writtenIn: _resolveHtml ? null : literal,
@@ -11107,7 +11108,7 @@ final class _HtmlAstBuilder {
                   ], span: preSpan),
           );
         }
-      } else if (_nameOf(node) == 'table') {
+      } else if (!wholeBlock && _nameOf(node) == 'table') {
         // Flatten nested tables inside a cell for the inline projection.
         final List<MarkdownInlineNode> nested = _flattenTableInlines(
           node,
@@ -11136,14 +11137,18 @@ final class _HtmlAstBuilder {
                 : InlineBreakNode(span: blockSpan),
           );
         }
-        _appendCellInlines(
-          _coalesceHtmlTextNodes(node.children),
-          out: out,
-          activeLink: activeLink,
-          skipAutolinks: skipAutolinks,
-          skipMath: skipMath,
-          skipEmoji: skipEmoji,
-        );
+        if (wholeBlock) {
+          _appendInlineNode(node, out: out, activeLink: activeLink);
+        } else {
+          _appendCellInlines(
+            _coalesceHtmlTextNodes(node.children),
+            out: out,
+            activeLink: activeLink,
+            skipAutolinks: skipAutolinks,
+            skipMath: skipMath,
+            skipEmoji: skipEmoji,
+          );
+        }
         if (i + 1 < nodes.length &&
             !_stopped &&
             out.isNotEmpty &&
@@ -11668,6 +11673,32 @@ final class _HtmlAstBuilder {
     );
   }
 
+  /// Adds what [block], a Markdown block in a place that holds inline content
+  /// only, says there: the inline nodes of a paragraph or a heading, and the
+  /// text of any other block. The line end between two blocks is a text of
+  /// the tree, so it stands between them here.
+  void _appendBlockInlines(
+    MarkdownBlockNode block,
+    List<MarkdownInlineNode> out,
+  ) {
+    final List<MarkdownInlineNode> nodes = switch (block) {
+      ParagraphNode() => block.children,
+      HeadingNode() => block.children,
+      _ => <MarkdownInlineNode>[
+        TextNode(block.toPlainText(), span: block.span),
+      ],
+    };
+    for (final MarkdownInlineNode node in nodes) {
+      final bool admitted = node is TextNode
+          ? _admitText(node.text)
+          : _admitInline();
+      if (!admitted) {
+        return;
+      }
+      out.add(node);
+    }
+  }
+
   void _appendInlineNode(
     HtmlNode node, {
     required List<MarkdownInlineNode> out,
@@ -11852,6 +11883,11 @@ final class _HtmlAstBuilder {
                 ], span: textNode.span),
         );
         return;
+    }
+    final MarkdownBlockNode? block = _wholeMarkdownBlockOf(node);
+    if (block != null) {
+      _appendBlockInlines(block, out);
+      return;
     }
     if (openBlockSpan != null && node._mdOrigin != null) {
       final MarkdownInlineNode mdOrigin = node._mdOrigin!;
@@ -13961,7 +13997,10 @@ String _extractVerbatimPreText(HtmlElement preElem, {String? writtenIn}) {
         case HtmlText():
           writeText(node.text);
         case HtmlElement():
-          if (node.tagId == _HtmlTag.br.index) {
+          final MarkdownBlockNode? block = _wholeMarkdownBlockOf(node);
+          if (block != null) {
+            writeText(block.toPlainText());
+          } else if (node.tagId == _HtmlTag.br.index) {
             out.write('\n');
             lastCu = 0x0A;
             pendingWordBoundary = false;
@@ -15182,6 +15221,16 @@ final class AlertMarkerLine {
 /// ([_MarkdownBlockMark.backref]), which no node of the tree's conversion
 /// holds: the definition's node counts them.
 bool _isBackref(HtmlElement element) => (element._blockMark?.backref ?? 0) > 0;
+
+/// The Markdown block [element] stands for whole
+/// ([_MarkdownBlockMark.carrier]), whose content the element does not hold;
+/// `null` for any other element.
+MarkdownBlockNode? _wholeMarkdownBlockOf(HtmlElement element) {
+  final _MarkdownBlockMark? mark = element._isMarkdownOrigin
+      ? element._blockMark
+      : null;
+  return mark != null && mark.carrier ? mark.block : null;
+}
 
 /// What an element a Markdown block's parse-form tag opened in a run of the
 /// document stream records: the block, and how the element maps back to it
