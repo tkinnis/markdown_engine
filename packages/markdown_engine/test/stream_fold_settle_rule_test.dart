@@ -1,5 +1,7 @@
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart' show countChildBlockListVisits;
+import 'package:markdown_engine/src/document.dart' show documentMarkdownLayer;
+import 'package:markdown_engine/src/html_fold.dart' show countFoldWalkedBlocks;
 import 'package:test/test.dart';
 
 const MarkdownEngine _engine = MarkdownEngine();
@@ -523,6 +525,126 @@ void main() {
       final int visitsSmall = measureTrailingHeadingVisits(20);
       final int visitsLarge = measureTrailingHeadingVisits(400);
       expect(visitsLarge, visitsSmall);
+    });
+
+    test('a late definition for a block before a raw element whose blocks '
+        'partly settled leaves that element one element', () {
+      const Map<String, List<String>> streams = <String, List<String>>{
+        'a link reference before <b>': <String>[
+          '[f][b]\n\n',
+          '<b>\n\n',
+          'q\n\n',
+          'r\n\n',
+          's\n\n',
+          '[b]: /u\n\n',
+          'v\n\n',
+        ],
+        'a heading reference before <b> with headings': <String>[
+          'x\n\n',
+          '# [foo][bar]\n\n',
+          'p\n\n',
+          '<b>\n\n',
+          '<h1>y</h1>\n\n',
+          'q\n\n',
+          'r\n\n',
+          's\n\n',
+          '[bar]: /u\n\n',
+          '<h1>foo</h1>\n\n',
+          's\n\n',
+          't\n\n',
+        ],
+        'two references before <b>': <String>[
+          '[f][b]\n\n',
+          '[g][b]\n\n',
+          '<b>\n\n',
+          'q\n\n',
+          'r\n\n',
+          's\n\n',
+          '[b]: /u\n\n',
+          'v\n\n',
+        ],
+        'a definition whose destination grows': <String>[
+          '[f][b]\n\n<b>\n\nq\n\nr\n\ns\n\n',
+          '[b]:',
+          ' /',
+          'u',
+          '\n\nv\n\n',
+        ],
+        'a footnote reference before a misnested <nobr>': <String>[
+          'see [^a] now\n\n<nobr>\n\n# H one\n\n<nobr>\n\n</object></li>\n\n'
+              '<b id="k"></label>\n\n',
+          '[^a]: note</div>\n\n\n\n',
+        ],
+      };
+      const Map<String, MarkdownOptions> presets = <String, MarkdownOptions>{
+        'github': MarkdownOptions.github(),
+        'githubComment': MarkdownOptions.githubComment(),
+        'resolveHtml': MarkdownOptions(resolveHtml: true),
+      };
+      for (final MapEntry<String, MarkdownOptions> preset in presets.entries) {
+        for (final MapEntry<String, List<String>> stream in streams.entries) {
+          final StreamingMarkdownController controller =
+              StreamingMarkdownController(options: preset.value);
+          addTearDown(controller.dispose);
+          final StringBuffer source = StringBuffer();
+          for (final String chunk in stream.value) {
+            controller.append(chunk);
+            source.write(chunk);
+            final MarkdownDocument full = _engine.parse(
+              '$source',
+              options: preset.value,
+            );
+            final String reason =
+                '${preset.key}, ${stream.key}, after "$chunk"';
+            expect(controller.document.toHtml(), full.toHtml(), reason: reason);
+            expect(
+              documentMarkdownLayer(
+                controller.document,
+              ).map((MarkdownBlockNode block) => block.contentHash),
+              documentMarkdownLayer(
+                full,
+              ).map((MarkdownBlockNode block) => block.contentHash),
+              reason: reason,
+            );
+          }
+          _expectMatchesFreshParse(
+            controller.finish(),
+            '$source',
+            preset.value,
+          );
+        }
+      }
+    });
+
+    test('a late definition for a block before an open raw element walks no '
+        'settled block of the element again', () {
+      int walked(int count) {
+        const MarkdownOptions github = MarkdownOptions.github();
+        final StreamingMarkdownController controller =
+            StreamingMarkdownController(options: github);
+        addTearDown(controller.dispose);
+        final StringBuffer source = StringBuffer('[f][b]\n\n<b>\n\n');
+        controller.append('$source');
+        for (int i = 0; i < count; i++) {
+          controller.append('q$i\n\n');
+          source.write('q$i\n\n');
+        }
+        final int settled = controller.settledPrefixBlockCount;
+        expect(settled, greaterThan(count ~/ 2));
+        final List<MarkdownBlockNode> before = controller.document.blocks
+            .sublist(1, settled);
+        final (_, int blocks) = countFoldWalkedBlocks(() {
+          controller.append('[b]: /u\n\n');
+        });
+        source.write('[b]: /u\n\n');
+        for (int i = 0; i < before.length; i++) {
+          expect(controller.document.blocks[i + 1], same(before[i]));
+        }
+        _expectMatchesFreshParse(controller.finish(), '$source', github);
+        return blocks;
+      }
+
+      expect(walked(200), walked(20));
     });
   });
 }

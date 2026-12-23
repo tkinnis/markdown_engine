@@ -467,10 +467,15 @@ final class StreamingMarkdownController {
   /// has taken the fold off base.
   HtmlStreamFold? _fold;
 
+  /// Whether [_fold]'s layer is a list of its own, which no published
+  /// document reads ([_writeFoldInPlace]).
+  bool _foldOwnsLayer = false;
+
   /// How many leading blocks of [_fold]'s layer are settled blocks the
   /// stream still holds: the cursor stands after them. Lowered when settled
-  /// blocks are discarded or written in place, so the next fold goes on
-  /// from the snapshot stored with the last block kept.
+  /// blocks are discarded, so the next fold goes on from the snapshot stored
+  /// with the last block kept. A run written in place is written into [_fold]
+  /// too and keeps it ([_writeFoldInPlace]).
   int _foldKept = 0;
 
   /// How many leading Markdown-layer blocks the settled fold-layer nodes
@@ -1775,6 +1780,7 @@ final class StreamingMarkdownController {
   /// one the fold cursor goes on from.
   void _setFold(HtmlStreamFold fold, int settledLen) {
     _fold = fold;
+    _foldOwnsLayer = false;
     _foldKept = settledLen;
     _foldSettledEnd = settledLen;
   }
@@ -4479,10 +4485,7 @@ final class StreamingMarkdownController {
       }
       _foldSettledDirty = true;
     }
-    // The fold goes on from the cursor's state before the run.
-    if (b0 < _foldKept) {
-      _foldKept = b0;
-    }
+    _writeFoldInPlace(b0, blocks);
     _settledSnapshotDirty = true;
     for (int k = 0; k < blocks.length; k++) {
       final int index = b0 + k;
@@ -4535,6 +4538,33 @@ final class StreamingMarkdownController {
     }
     _tbTotalsMoved = true;
     return _budget.replaceRun(b0, own, blocks.length);
+  }
+
+  /// Writes [blocks] over the blocks from [b0] on in the fold cursor's
+  /// Markdown layer, where no run holds them ([_foldKeepsRunInPlace]). The
+  /// cursor's snapshots and the runs after them stand, so the next fold goes
+  /// on from where the cursor stood: a run after them that the stream
+  /// settled nodes of is not folded again into another tree. The fold's own
+  /// blocks keep the nodes written over: the stream publishes its settled
+  /// nodes in their place ([_publishFold]).
+  void _writeFoldInPlace(int b0, List<MarkdownBlockNode> blocks) {
+    final HtmlStreamFold? fold = _fold;
+    if (fold == null || fold.runIndex.isEmpty) {
+      return;
+    }
+    assert(
+      fold.runIndex.foldIndexOf(b0) + blocks.length <= _foldSettled!.length,
+      'a settled block at base is a settled node',
+    );
+    if (!_foldOwnsLayer) {
+      _fold = (
+        layer: List<MarkdownBlockNode>.of(fold.layer),
+        blocks: fold.blocks,
+        runIndex: fold.runIndex,
+      );
+      _foldOwnsLayer = true;
+    }
+    _fold!.layer.setRange(b0, b0 + blocks.length, blocks);
   }
 
   /// Writes the inline token and expanded-byte totals of every boundary
@@ -4660,13 +4690,11 @@ final class StreamingMarkdownController {
       _settledBlocks.addAll(markdownLayer);
       final HtmlRunIndex runIndex = documentRunIndex(finalDoc);
       if (!runIndex.isEmpty) {
-        _fold = (
+        _setFold((
           layer: markdownLayer,
           blocks: finalDoc.blocks,
           runIndex: runIndex,
-        );
-        _foldKept = markdownLayer.length;
-        _foldSettledEnd = markdownLayer.length;
+        ), markdownLayer.length);
         _foldSettled = List<MarkdownBlockNode>.of(finalDoc.blocks);
         _foldSettledDirty = true;
       }
