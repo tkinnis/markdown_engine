@@ -18,6 +18,7 @@ import 'block_direction.dart';
 import 'budgets.dart';
 import 'debug_counters.dart';
 import 'drawn_inline.dart';
+import 'emoji.dart';
 import 'entities.dart';
 import 'github_dollar_math.dart';
 import 'html_fold.dart' show blockHoldsRawHtml;
@@ -3724,6 +3725,22 @@ final class _HtmlAstBuilder {
   /// space stays decoded. Stays `null` when no text node holds `&`.
   Map<TextNode, String>? _decodedTextForWritten;
 
+  /// Raw [TextNode]s whose pre-normalization decoded text may expand emoji
+  /// shortcodes during [_normalizeInlineRange]. Stays `null` when no text
+  /// holds a colon under an active emoji rule.
+  Set<TextNode>? _rawEmojiCandidates;
+
+  void _markRawEmojiCandidate(TextNode node, String decodedSlice) {
+    if (!decodedSlice.contains(':')) {
+      return;
+    }
+    if (options.emojiRule == MarkdownEmojiRule.github &&
+        evalEmojiGatePiece(decodedSlice) != emojiGateOpen) {
+      return;
+    }
+    (_rawEmojiCandidates ??= Set<TextNode>.identity()).add(node);
+  }
+
   /// The name of [element], lowercase for an HTML element.
   String _nameOf(HtmlElement element) => htmlTagNameOf(element.tagId, names);
 
@@ -4818,6 +4835,15 @@ final class _HtmlAstBuilder {
     for (int i = 0; i < _activeWrappers.length; i++) {
       final String tag = _activeWrappers[i].tagName;
       if (tag == 'code' || (_resolveHtml && tag == 'tt')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  bool _hasActiveEmojiSkipWrapper() {
+    for (int i = 0; i < _activeWrappers.length; i++) {
+      if (isEmojiSkipHtmlTag(_activeWrappers[i].tagName)) {
         return true;
       }
     }
@@ -11023,12 +11049,14 @@ final class _HtmlAstBuilder {
     final bool skipLinks =
         _hasActiveLinkWrapper() || _hasActiveSkipTagWrapper();
     final bool skipMath = _hasActiveSkipTagWrapper();
+    final bool skipEmoji = _hasActiveEmojiSkipWrapper();
     _appendCellInlines(
       _coalesceHtmlTextNodes(nodes),
       out: raw,
       activeLink: null,
       skipAutolinks: skipLinks,
       skipMath: skipMath,
+      skipEmoji: skipEmoji,
     );
     return _applyActiveWrappers(_normalizeHtmlInlines(raw));
   }
@@ -11039,6 +11067,7 @@ final class _HtmlAstBuilder {
     required _HtmlLinkContext? activeLink,
     bool skipAutolinks = false,
     bool skipMath = false,
+    bool skipEmoji = false,
   }) {
     for (int i = 0; i < nodes.length; i++) {
       if (_stopped) {
@@ -11056,6 +11085,7 @@ final class _HtmlAstBuilder {
             activeLink: activeLink,
             skipAutolinks: skipAutolinks,
             skipMath: skipMath,
+            skipEmoji: skipEmoji,
           );
           continue;
         case HtmlElement():
@@ -11084,6 +11114,7 @@ final class _HtmlAstBuilder {
           activeLink: activeLink,
           skipAutolinks: skipAutolinks,
           skipMath: skipMath,
+          skipEmoji: skipEmoji,
         );
         if (nested.isNotEmpty) {
           if (out.isNotEmpty && out.last is! InlineBreakNode) {
@@ -11111,6 +11142,7 @@ final class _HtmlAstBuilder {
           activeLink: activeLink,
           skipAutolinks: skipAutolinks,
           skipMath: skipMath,
+          skipEmoji: skipEmoji,
         );
         if (i + 1 < nodes.length &&
             !_stopped &&
@@ -11129,6 +11161,7 @@ final class _HtmlAstBuilder {
           activeLink: activeLink,
           skipAutolinks: skipAutolinks,
           skipMath: skipMath,
+          skipEmoji: skipEmoji,
         );
       }
     }
@@ -11139,13 +11172,14 @@ final class _HtmlAstBuilder {
     required _HtmlLinkContext? activeLink,
     bool skipAutolinks = false,
     bool skipMath = false,
+    bool skipEmoji = false,
   }) {
     if (_stopped) {
       return emptyFrozenInlineList;
     }
     final List<MarkdownInlineNode> out = <MarkdownInlineNode>[];
 
-    void walk(List<HtmlNode> nodes) {
+    void walk(List<HtmlNode> nodes, {required bool localSkipEmoji}) {
       final List<HtmlNode> coalesced = _coalesceHtmlTextNodes(nodes);
       for (final HtmlNode n in coalesced) {
         if (_stopped) {
@@ -11162,12 +11196,20 @@ final class _HtmlAstBuilder {
               activeLink: activeLink,
               skipAutolinks: skipAutolinks,
               skipMath: skipMath,
+              skipEmoji: localSkipEmoji,
             );
             continue;
           case HtmlElement():
             break;
         }
-        if (_nameOf(n) == 'td' || _nameOf(n) == 'th') {
+        final String childTag = _nameOf(n);
+        final bool nextSkipEmoji =
+            localSkipEmoji ||
+            isEmojiSkipHtmlTag(childTag) ||
+            childTag == 'svg' ||
+            childTag == 'math' ||
+            n.namespace != HtmlNamespace.html;
+        if (childTag == 'td' || childTag == 'th') {
           if (out.isNotEmpty && out.last is! InlineBreakNode) {
             final SourceSpan sepSpan = _spanForElement(n);
             out.add(
@@ -11176,8 +11218,8 @@ final class _HtmlAstBuilder {
                   : TextNode(' ', span: sepSpan),
             );
           }
-          walk(n.children);
-        } else if (_nameOf(n) == 'tr') {
+          walk(n.children, localSkipEmoji: nextSkipEmoji);
+        } else if (childTag == 'tr') {
           if (out.isNotEmpty && out.last is! InlineBreakNode) {
             final SourceSpan rowSpan = _spanForElement(n);
             out.add(
@@ -11186,14 +11228,14 @@ final class _HtmlAstBuilder {
                   : InlineBreakNode(span: rowSpan),
             );
           }
-          walk(n.children);
+          walk(n.children, localSkipEmoji: nextSkipEmoji);
         } else {
-          walk(n.children);
+          walk(n.children, localSkipEmoji: nextSkipEmoji);
         }
       }
     }
 
-    walk(tableElem.children);
+    walk(tableElem.children, localSkipEmoji: skipEmoji);
     return out;
   }
 
@@ -11204,6 +11246,7 @@ final class _HtmlAstBuilder {
     final bool skipAutolinks =
         _hasActiveLinkWrapper() || _hasActiveSkipTagWrapper();
     final bool skipMath = _hasActiveSkipTagWrapper();
+    final bool skipEmoji = _hasActiveEmojiSkipWrapper();
     final List<HtmlNode> coalesced = _coalesceHtmlTextNodes(nodes);
     for (final HtmlNode node in coalesced) {
       if (_stopped) {
@@ -11215,6 +11258,7 @@ final class _HtmlAstBuilder {
         activeLink: null,
         skipAutolinks: skipAutolinks,
         skipMath: skipMath,
+        skipEmoji: skipEmoji,
       );
     }
     return _normalizeHtmlInlines(raw);
@@ -11486,6 +11530,7 @@ final class _HtmlAstBuilder {
     List<TextAutolinkMatch> links, {
     required ({List<int>? entityEdits, bool exactWrittenMatch}) mapInfo,
     required List<MarkdownInlineNode> out,
+    required bool scanEmoji,
   }) {
     final String text = node.text;
     int cursor = rangeStart;
@@ -11503,16 +11548,18 @@ final class _HtmlAstBuilder {
         )) {
           return;
         }
-        out.add(
-          _buildTextSliceNode(
-            piece,
-            node,
-            cursor,
-            linkStart,
-            mapInfo.entityEdits,
-            mapInfo.exactWrittenMatch,
-          ),
+        final TextNode sliceNode = _buildTextSliceNode(
+          piece,
+          node,
+          cursor,
+          linkStart,
+          mapInfo.entityEdits,
+          mapInfo.exactWrittenMatch,
         );
+        if (scanEmoji) {
+          _markRawEmojiCandidate(sliceNode, piece);
+        }
+        out.add(sliceNode);
       }
       final SourceSpan linkSpan = _mapTextSlice(
         node,
@@ -11547,16 +11594,18 @@ final class _HtmlAstBuilder {
       tail,
       isWhiteSpace: _isCollapsibleWhitespaceSlice(tail, mapInfo.entityEdits),
     )) {
-      out.add(
-        _buildTextSliceNode(
-          tail,
-          node,
-          cursor,
-          rangeEnd,
-          mapInfo.entityEdits,
-          mapInfo.exactWrittenMatch,
-        ),
+      final TextNode tailNode = _buildTextSliceNode(
+        tail,
+        node,
+        cursor,
+        rangeEnd,
+        mapInfo.entityEdits,
+        mapInfo.exactWrittenMatch,
       );
+      if (scanEmoji) {
+        _markRawEmojiCandidate(tailNode, tail);
+      }
+      out.add(tailNode);
     }
   }
 
@@ -11568,6 +11617,7 @@ final class _HtmlAstBuilder {
     required List<MarkdownInlineNode> out,
     required _HtmlLinkContext? activeLink,
     required bool scanAutolinks,
+    required bool scanEmoji,
   }) {
     if (rangeEnd <= rangeStart || _stopped) {
       return;
@@ -11587,6 +11637,7 @@ final class _HtmlAstBuilder {
           links,
           mapInfo: mapInfo,
           out: out,
+          scanEmoji: scanEmoji,
         );
         return;
       }
@@ -11605,6 +11656,9 @@ final class _HtmlAstBuilder {
       mapInfo.entityEdits,
       mapInfo.exactWrittenMatch,
     );
+    if (scanEmoji) {
+      _markRawEmojiCandidate(sliceNode, sub);
+    }
     out.add(
       activeLink == null
           ? sliceNode
@@ -11620,6 +11674,7 @@ final class _HtmlAstBuilder {
     required _HtmlLinkContext? activeLink,
     bool skipAutolinks = false,
     bool skipMath = false,
+    bool skipEmoji = false,
   }) {
     if (_stopped) {
       return;
@@ -11693,6 +11748,7 @@ final class _HtmlAstBuilder {
             !skipAutolinks &&
             !_hasActiveLinkWrapper() &&
             !_hasActiveSkipTagWrapper();
+        final bool canEmoji = _resolveHtml && options.emoji && !skipEmoji;
         if (canMath) {
           final List<GithubDollarMathMatch> mathMatches =
               findGithubRawHtmlDollarMath(text);
@@ -11710,6 +11766,7 @@ final class _HtmlAstBuilder {
                   out: out,
                   activeLink: activeLink,
                   scanAutolinks: canAutolink,
+                  scanEmoji: canEmoji,
                 );
               }
               if (!_admitInline()) {
@@ -11744,6 +11801,7 @@ final class _HtmlAstBuilder {
                 out: out,
                 activeLink: activeLink,
                 scanAutolinks: canAutolink,
+                scanEmoji: canEmoji,
               );
             }
             return;
@@ -11765,6 +11823,7 @@ final class _HtmlAstBuilder {
               links,
               mapInfo: mapInfo,
               out: out,
+              scanEmoji: canEmoji,
             );
             return;
           }
@@ -11782,6 +11841,9 @@ final class _HtmlAstBuilder {
           node.startLineDelta,
           node.endLineDelta,
         );
+        if (canEmoji) {
+          _markRawEmojiCandidate(textNode, text);
+        }
         out.add(
           activeLink == null
               ? textNode
@@ -11833,6 +11895,7 @@ final class _HtmlAstBuilder {
           activeLink: childLink,
           skipAutolinks: true,
           skipMath: true,
+          skipEmoji: true,
         );
       }
       if (container == null) {
@@ -12001,6 +12064,7 @@ final class _HtmlAstBuilder {
             activeLink: activeLink,
             skipAutolinks: true,
             skipMath: true,
+            skipEmoji: true,
           );
         }
         if (_keepInlineContainer(
@@ -12060,6 +12124,7 @@ final class _HtmlAstBuilder {
             activeLink: null,
             skipAutolinks: true,
             skipMath: true,
+            skipEmoji: skipEmoji,
           );
         }
         if (container == null) {
@@ -12121,6 +12186,7 @@ final class _HtmlAstBuilder {
           out: inner,
           activeLink: null,
           skipAutolinks: true,
+          skipEmoji: skipEmoji,
         );
       }
       if (container == null) {
@@ -12151,6 +12217,12 @@ final class _HtmlAstBuilder {
     final bool childSkipMath =
         skipMath ||
         childSkipAutolinks ||
+        tag == 'svg' ||
+        tag == 'math' ||
+        node.namespace != HtmlNamespace.html;
+    final bool childSkipEmoji =
+        skipEmoji ||
+        isEmojiSkipHtmlTag(tag) ||
         tag == 'svg' ||
         tag == 'math' ||
         node.namespace != HtmlNamespace.html;
@@ -12209,6 +12281,7 @@ final class _HtmlAstBuilder {
         activeLink: null,
         skipAutolinks: childSkipAutolinks,
         skipMath: childSkipMath,
+        skipEmoji: childSkipEmoji,
       );
     }
 
@@ -12398,6 +12471,10 @@ final class _HtmlAstBuilder {
   /// character reference looks none of them up.
   Map<TextNode, String>? _drawnDecodedText;
 
+  /// [_rawEmojiCandidates] while [_normalizeHtmlInlines] walks a list and the
+  /// set holds an entry; `null` otherwise.
+  Set<TextNode>? _drawnEmojiCandidates;
+
   /// Normalizes white space, drops empty inline nodes and containers, and
   /// coalesces adjacent text nodes across one block inline list in a single
   /// forward pass driven by [DrawnInline] and [RawTagScope].
@@ -12405,12 +12482,17 @@ final class _HtmlAstBuilder {
   /// Returns [raw] itself when the pass changes none of its nodes.
   List<MarkdownInlineNode> _normalizeHtmlInlines(List<MarkdownInlineNode> raw) {
     if (raw.isEmpty) {
+      _rawEmojiCandidates?.clear();
       return emptyFrozenInlineList;
     }
     final DrawnInline walker = _drawnInline ??= _createDrawnInline();
     walker.reset();
     final Map<TextNode, String>? decoded = _decodedTextForWritten;
     _drawnDecodedText = decoded == null || decoded.isEmpty ? null : decoded;
+    final Set<TextNode>? emojiCandidates = _rawEmojiCandidates;
+    _drawnEmojiCandidates = emojiCandidates == null || emojiCandidates.isEmpty
+        ? null
+        : emojiCandidates;
     final List<MarkdownInlineNode>? out;
     if (_hasActiveCodePreserveWrapper()) {
       walker.enterList(const <MarkdownInlineNode>[], 0, 0, parentIndex: null);
@@ -12430,8 +12512,10 @@ final class _HtmlAstBuilder {
       );
     }
     _drawnDecodedText = null;
+    _drawnEmojiCandidates = null;
     _mappedTextRanges?.clear();
     decoded?.clear();
+    emojiCandidates?.clear();
     return out ?? raw;
   }
 
@@ -12484,6 +12568,7 @@ final class _HtmlAstBuilder {
       kbdDepth: kbdDepth,
     );
     final Map<TextNode, String>? decoded = _drawnDecodedText;
+    final Set<TextNode>? emojiCandidates = _drawnEmojiCandidates;
     List<MarkdownInlineNode>? out;
     for (int i = start; i < end; i++) {
       _countHtmlInlineTrimSteps();
@@ -12501,7 +12586,9 @@ final class _HtmlAstBuilder {
             _countHtmlInlineDecodeLookup();
             preDecoded = decoded[node];
           }
-          if (preDecoded == null && identical(drawn, raw)) {
+          final bool checkEmoji =
+              emojiCandidates != null && emojiCandidates.contains(node);
+          if (!checkEmoji && preDecoded == null && identical(drawn, raw)) {
             if (out != null) {
               _appendNormalizedText(out, node);
             } else if (i > start && nodes[i - 1] is TextNode) {
@@ -12512,7 +12599,7 @@ final class _HtmlAstBuilder {
             }
             continue;
           }
-          final String finalText;
+          String finalText;
           if (preDecoded != null) {
             finalText = identical(drawn, raw)
                 ? preDecoded
@@ -12524,6 +12611,28 @@ final class _HtmlAstBuilder {
                   );
           } else {
             finalText = drawn;
+          }
+          final ({String text, List<int>? edits})? expanded = checkEmoji
+              ? expandEmojiShortcodes(
+                  finalText,
+                  options.emojiSet,
+                  rule: options.emojiRule,
+                  gateAlreadyOpen: true,
+                )
+              : null;
+          if (expanded == null && preDecoded == null && identical(drawn, raw)) {
+            if (out != null) {
+              _appendNormalizedText(out, node);
+            } else if (i > start && nodes[i - 1] is TextNode) {
+              _appendNormalizedText(
+                out = _copyInlinePrefix(nodes, start, i),
+                node,
+              );
+            }
+            continue;
+          }
+          if (expanded != null) {
+            finalText = expanded.text;
           }
           _appendNormalizedText(
             out ??= _copyInlinePrefix(nodes, start, i),
@@ -18283,12 +18392,14 @@ String _serializeResolvedHtmlNodes(
       rawHtmlTextTransforms &&
       options.math &&
       options.mathSyntax.readsGithubForms;
+  final bool canEmoji = rawHtmlTextTransforms && options.emoji;
   final bool engineCaptionKept =
       options.htmlTagSet == MarkdownHtmlTagSet.engine &&
       engineHtmlBlockTags.contains('caption');
 
   final StringBuffer out = StringBuffer();
   int autolinkSkipDepth = 0;
+  int emojiSkipDepth = 0;
   int foreignDepth = 0;
   int anchorDepth = inAnchor ? 1 : 0;
 
@@ -18429,6 +18540,24 @@ String _serializeResolvedHtmlNodes(
     return emittedIdAttr;
   }
 
+  void writeRawPlainSlice(String slice) {
+    if (slice.isEmpty) {
+      return;
+    }
+    if (canEmoji && emojiSkipDepth == 0 && foreignDepth == 0) {
+      final ({String text, List<int>? edits})? expanded = expandEmojiShortcodes(
+        slice,
+        options.emojiSet,
+        rule: options.emojiRule,
+      );
+      if (expanded != null) {
+        _writeEscapedHtmlText(out, expanded.text);
+        return;
+      }
+    }
+    _writeEscapedHtmlText(out, slice);
+  }
+
   void writeTextSlice(String slice) {
     if (slice.isEmpty) {
       return;
@@ -18437,7 +18566,7 @@ String _serializeResolvedHtmlNodes(
         autolinkSkipDepth > 0 ||
         foreignDepth > 0 ||
         _isAllHtmlAsciiWs(slice)) {
-      _writeEscapedHtmlText(out, slice);
+      writeRawPlainSlice(slice);
       return;
     }
     final List<TextAutolinkMatch> links = findGithubRawHtmlTextAutolinks(
@@ -18447,13 +18576,13 @@ String _serializeResolvedHtmlNodes(
       linkFilter: linkFilter,
     );
     if (links.isEmpty) {
-      _writeEscapedHtmlText(out, slice);
+      writeRawPlainSlice(slice);
       return;
     }
     int cursor = 0;
     for (final TextAutolinkMatch link in links) {
       if (link.start > cursor) {
-        _writeEscapedHtmlText(out, slice.substring(cursor, link.start));
+        writeRawPlainSlice(slice.substring(cursor, link.start));
       }
       out.write('<a href="');
       writeEscapedHtml(out, link.href);
@@ -18463,7 +18592,7 @@ String _serializeResolvedHtmlNodes(
       cursor = link.end;
     }
     if (cursor < slice.length) {
-      _writeEscapedHtmlText(out, slice.substring(cursor));
+      writeRawPlainSlice(slice.substring(cursor));
     }
   }
 
@@ -18796,6 +18925,9 @@ String _serializeResolvedHtmlNodes(
                 githubAutolinkSkipTags.contains(lowerTag)) {
               autolinkSkipDepth--;
             }
+            if (emojiSkipDepth > 0 && isEmojiSkipHtmlTag(lowerTag)) {
+              emojiSkipDepth--;
+            }
             if (anchorDepth > 0 && lowerTag == 'a') {
               anchorDepth--;
             }
@@ -18811,6 +18943,9 @@ String _serializeResolvedHtmlNodes(
         if (!isVoidHtmlElement(lowerTag)) {
           if (githubAutolinkSkipTags.contains(lowerTag)) {
             autolinkSkipDepth++;
+          }
+          if (isEmojiSkipHtmlTag(lowerTag)) {
+            emojiSkipDepth++;
           }
           if (lowerTag == 'a') {
             anchorDepth++;
@@ -19003,6 +19138,7 @@ String _serializeResolvedHtmlNodes(
         }
 
         final int savedSkip = autolinkSkipDepth;
+        final int savedEmojiSkip = emojiSkipDepth;
         final int savedForeign = foreignDepth;
         final int savedAnchor = anchorDepth;
         if (!isHtml) {
@@ -19010,6 +19146,9 @@ String _serializeResolvedHtmlNodes(
         } else {
           if (githubAutolinkSkipTags.contains(lowerTag)) {
             autolinkSkipDepth++;
+          }
+          if (isEmojiSkipHtmlTag(lowerTag)) {
+            emojiSkipDepth++;
           }
           if (node.tagId == _HtmlTag.a.index) {
             anchorDepth++;
@@ -19071,6 +19210,7 @@ String _serializeResolvedHtmlNodes(
           }
         }
         autolinkSkipDepth = savedSkip;
+        emojiSkipDepth = savedEmojiSkip;
         foreignDepth = savedForeign;
         anchorDepth = savedAnchor;
         out

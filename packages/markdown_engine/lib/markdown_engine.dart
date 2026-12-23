@@ -77,6 +77,7 @@ export 'src/incremental.dart'
 export 'src/options.dart'
     show
         MarkdownAlertPlacement,
+        MarkdownEmojiRule,
         MarkdownEmojiSet,
         MarkdownFootnoteLabelMatching,
         MarkdownGithubSurface,

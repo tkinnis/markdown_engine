@@ -4014,6 +4014,9 @@ bool _sameHtmlResolutionConfig(MarkdownOptions a, MarkdownOptions b) {
       a.explicitHeadingIds == b.explicitHeadingIds &&
       a.gfmAutolinks == b.gfmAutolinks &&
       a.gfmTagFilter == b.gfmTagFilter &&
+      a.emoji == b.emoji &&
+      a.emojiSet == b.emojiSet &&
+      a.emojiRule == b.emojiRule &&
       a.htmlTagSet == b.htmlTagSet &&
       a.githubSurface == b.githubSurface;
 }

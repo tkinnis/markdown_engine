@@ -46,6 +46,17 @@ void main() {
     }
     expect(gemojiTableBuilt, isFalse);
 
+    // Mutation: build or read `gemojiShortcodes` before GitHub's gate opens in
+    // Markdown text or resolved raw HTML text.
+    for (final String text in <String>[
+      '(:sparkles:) :rocket:',
+      '<div>(:sparkles:) :rocket:</div>',
+      '<div>a: b</div>',
+    ]) {
+      engine.renderToHtml(text, options: const MarkdownOptions.github());
+    }
+    expect(gemojiTableBuilt, isFalse);
+
     // Mutation: look the code up in the compact table first in the union
     // callback, or map the union to the compact callback; `pin` is then found
     // in the compact table and the gemoji table is never read.

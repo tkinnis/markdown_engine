@@ -10865,10 +10865,13 @@ final class _InlineScanner {
 
   /// `1` for a raw start tag of code, whose text the emoji pass leaves
   /// alone, `-1` for its end tag, and `0` for any other raw HTML.
-  static int _emojiSkipTagDelta(String html) => switch (_rawTagName(html)) {
-    'code' || 'tt' || 'pre' => html.codeUnitAt(1) == 0x2F ? -1 : 1,
-    _ => 0,
-  };
+  static int _emojiSkipTagDelta(String html) {
+    final String? tag = _rawTagName(html);
+    if (tag == null || !isEmojiSkipHtmlTag(tag)) {
+      return 0;
+    }
+    return html.codeUnitAt(1) == 0x2F ? -1 : 1;
+  }
 
   /// The name of the raw tag [html] in lower case, or null when it is a
   /// comment or another construct with no tag name.
@@ -11291,57 +11294,74 @@ final class _InlineScanner {
   // ===========================================================================
 
   /// Replaces each emoji shortcode of the options' set in a text node by its
-  /// emoji. The rewritten node keeps the node's span and, when the
-  /// abbreviation pass reads runs after it, records each replacement as a
-  /// run, and keeps the node's escaped smart punctuation outside the
-  /// shortcodes (see [_rewriteRunsOf]). A shortcode inside a raw `<code>`,
-  /// `<tt>` or `<pre>` stays as typed, as one in a code span does.
+  /// emoji under `options.emojiRule`. The rewritten node keeps the node's span
+  /// and, when the abbreviation pass reads runs after it, records each
+  /// replacement as a run, and keeps the node's escaped smart punctuation
+  /// outside the shortcodes (see [_rewriteRunsOf]). A shortcode inside a raw
+  /// `<code>`, `<tt>` or `<pre>` stays as typed, as one in a code span does.
   List<MarkdownInlineNode> _applyEmojiShortcodes(
     List<MarkdownInlineNode> nodes,
   ) {
-    final String Function(Match) replace = emojiReplacement(options.emojiSet);
     _rawSkipDepth = 0;
     final Set<TextNode>? noEmoji = _noEmojiTextNodes;
-    return _mapTextNodes(nodes, (TextNode t) {
-      final String text = t.text;
-      if (!text.contains(':') || (noEmoji != null && noEmoji.contains(t))) {
-        return null;
-      }
-      final Int32List? literals = _smartLiteralsOf(t);
-      final bool recordEdits = _runsReadLater || literals != null;
-      StringBuffer? out;
-      List<int>? edits;
-      int last = 0;
-      for (final Match m in _emojiShortcodePattern.allMatches(text)) {
-        final String emoji = replace(m);
-        if (emoji == m[0]) {
-          continue;
+    final MarkdownEmojiRule rule = options.emojiRule;
+    // GitHub's rule reads a DOM text, which text nodes that touch and the
+    // line feeds of soft breaks share: its verdict so far and the code unit
+    // before the next node, -1 while the text holds only white space.
+    int gate = emojiGateUndecided;
+    int previous = -1;
+    return _mapTextNodes(
+      nodes,
+      (TextNode t) {
+        if (noEmoji != null && noEmoji.contains(t)) {
+          return null;
         }
-        (out ??= StringBuffer())
-          ..write(text.substring(last, m.start))
-          ..write(emoji);
-        if (recordEdits) {
-          (edits ??= <int>[])
-            ..add(m.start)
-            ..add(m.end)
-            ..add(emoji.length);
+        if (rule == MarkdownEmojiRule.github) {
+          if (gate == emojiGateUndecided) {
+            gate = evalEmojiGatePiece(t.text, prevCodeUnit: previous);
+          }
+          if (gate != emojiGateOpen) {
+            previous = nextEmojiGatePrevCodeUnit(t.text, previous);
+            return null;
+          }
+        } else if (!t.text.contains(':')) {
+          return null;
         }
-        last = m.end;
-      }
-      if (out == null) {
-        return null;
-      }
-      out.write(text.substring(last));
-      _recorder?.flags |= resolutionDecodedFlag;
-      return freezeSingleton<MarkdownInlineNode>(
-        _rewriteRunsOf(
-          t,
-          TextNode(out.toString(), span: t.span),
-          edits,
-          literals: literals,
-        ),
-      );
-    }, _emojiSkipTagDelta);
+        final Int32List? literals = _smartLiteralsOf(t);
+        final ({String text, List<int>? edits})? expanded =
+            expandEmojiShortcodes(
+              t.text,
+              options.emojiSet,
+              gateAlreadyOpen: true,
+              recordEdits: _runsReadLater || literals != null,
+            );
+        if (expanded == null) {
+          return null;
+        }
+        _recorder?.flags |= resolutionDecodedFlag;
+        return freezeSingleton<MarkdownInlineNode>(
+          _rewriteRunsOf(
+            t,
+            TextNode(expanded.text, span: t.span),
+            expanded.edits,
+            literals: literals,
+          ),
+        );
+      },
+      _emojiSkipTagDelta,
+      between: rule == MarkdownEmojiRule.any
+          ? null
+          : (MarkdownInlineNode? node) {
+              if (node is SoftBreakNode && !options.softBreakAsHardBreak) {
+                if (previous != -1) {
+                  previous = 0x0A;
+                }
+                return;
+              }
+              gate = emojiGateUndecided;
+              previous = -1;
+            },
+    );
   }
 
   /// [rewritten], the text node a pass made from [node] by the [edits]
@@ -11964,15 +11984,22 @@ final class _InlineScanner {
   /// [rawSkipDelta] reads a raw tag as `1` when it opens an element whose
   /// text the pass leaves as it is, `-1` when it closes one and `0`
   /// otherwise. An element left open in one list reaches the lists after it.
+  ///
+  /// [between] takes each node that stands between text nodes, before its
+  /// children, and null at the end of a list.
   List<MarkdownInlineNode> _mapTextNodes(
     List<MarkdownInlineNode> nodes,
     List<MarkdownInlineNode>? Function(TextNode) fn,
-    int Function(String rawHtml)? rawSkipDelta,
-  ) {
+    int Function(String rawHtml)? rawSkipDelta, {
+    void Function(MarkdownInlineNode?)? between,
+  }) {
     List<MarkdownInlineNode>? out;
     final int len = nodes.length;
     for (int i = 0; i < len; i++) {
       final MarkdownInlineNode node = nodes[i];
+      if (between != null && node is! TextNode) {
+        between(node);
+      }
       if (rawSkipDelta != null && node is RawHtmlInlineNode) {
         final int delta = rawSkipDelta(node.html);
         if (delta != 0) {
@@ -12000,6 +12027,7 @@ final class _InlineScanner {
           ch,
           fn,
           rawSkipDelta,
+          between: between,
         );
         if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
@@ -12018,6 +12046,7 @@ final class _InlineScanner {
           ch,
           fn,
           rawSkipDelta,
+          between: between,
         );
         if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
@@ -12036,6 +12065,7 @@ final class _InlineScanner {
           ch,
           fn,
           rawSkipDelta,
+          between: between,
         );
         if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
@@ -12053,6 +12083,7 @@ final class _InlineScanner {
           ch,
           fn,
           rawSkipDelta,
+          between: between,
         );
         if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
@@ -12070,6 +12101,7 @@ final class _InlineScanner {
           ch,
           fn,
           rawSkipDelta,
+          between: between,
         );
         if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
@@ -12087,6 +12119,7 @@ final class _InlineScanner {
           ch,
           fn,
           rawSkipDelta,
+          between: between,
         );
         if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
@@ -12104,6 +12137,7 @@ final class _InlineScanner {
           ch,
           fn,
           rawSkipDelta,
+          between: between,
         );
         if (!identical(mapped, ch)) {
           out ??= nodes.sublist(0, i);
@@ -12122,6 +12156,7 @@ final class _InlineScanner {
             ch,
             fn,
             rawSkipDelta,
+            between: between,
           );
           if (!identical(mapped, ch)) {
             out ??= nodes.sublist(0, i);
@@ -12144,6 +12179,7 @@ final class _InlineScanner {
             ch,
             fn,
             rawSkipDelta,
+            between: between,
           );
           if (!identical(mapped, ch)) {
             out ??= nodes.sublist(0, i);
@@ -12159,6 +12195,7 @@ final class _InlineScanner {
       }
       out?.add(node);
     }
+    between?.call(null);
     return out ?? nodes;
   }
 }
@@ -12595,8 +12632,6 @@ final RegExp _uriAutolinkPattern = RegExp(
 final RegExp _emailAutolinkPattern = RegExp(
   r"^[a-zA-Z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$",
 );
-
-final RegExp _emojiShortcodePattern = RegExp(r':([a-z0-9_+-]+):');
 
 final RegExp _anchorTagPattern = RegExp(
   r'''^<a\s+(?:id|name)\s*=\s*(?:"([^"]+)"|'([^']+)')\s*>$''',

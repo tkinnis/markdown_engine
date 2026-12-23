@@ -53,6 +53,7 @@ const MarkdownOptions _expectedGithub = MarkdownOptions(
   alertPlacement: MarkdownAlertPlacement.topLevel,
   scriptRule: MarkdownScriptRule.tight,
   emojiSet: MarkdownEmojiSet.gemoji,
+  emojiRule: MarkdownEmojiRule.github,
   softBreakAsHardBreak: false,
 );
 
@@ -196,6 +197,8 @@ _oneFieldChanged = <String, MarkdownOptions Function(MarkdownOptions)>{
       o.copyWith(softBreakAsHardBreak: !o.softBreakAsHardBreak),
   'emojiSet': (MarkdownOptions o) =>
       o.copyWith(emojiSet: _next(MarkdownEmojiSet.values, o.emojiSet)),
+  'emojiRule': (MarkdownOptions o) =>
+      o.copyWith(emojiRule: _next(MarkdownEmojiRule.values, o.emojiRule)),
 };
 
 /// For every field `MarkdownUrlPolicy.==` compares, keyed by name, a policy
@@ -352,6 +355,45 @@ void main() {
       expect(
         result.document.toHtml(),
         _engine.parse(source, options: tight).toHtml(),
+      );
+    });
+
+    // Mutation: drop `emojiRule` from `MarkdownOptions.==` or from
+    // `_sameHtmlResolutionConfig`, so the incremental parser keeps a block
+    // resolved under the other emoji rule.
+    test('an emojiRule change routes parseIncremental to a full reparse', () {
+      const String source = 'ratio 1:100:2\n\n<div>1:100:2</div>\n';
+      const MarkdownOptions any = MarkdownOptions(
+        resolveHtml: true,
+        emojiRule: MarkdownEmojiRule.any,
+      );
+      final MarkdownOptions github = any.copyWith(
+        emojiRule: MarkdownEmojiRule.github,
+      );
+      final MarkdownDocument previous = _engine.parse(source, options: any);
+      expect(
+        previous.toHtml(),
+        '<p>ratio 1\u{1F4AF}2</p>\n<div>1\u{1F4AF}2</div>\n',
+      );
+      const IncrementalMarkdownParser parser = IncrementalMarkdownParser();
+      expect(
+        parser.plan(previous, source, options: github),
+        MarkdownReparsePlan.full,
+      );
+      final IncrementalParseResult result = parser.parseIncremental(
+        source,
+        previousDocument: previous,
+        options: github,
+      );
+      expect(fellBackToFullParse(result), isTrue);
+      expect(result.document.options, github);
+      expect(
+        result.document.toHtml(),
+        '<p>ratio 1:100:2</p>\n<div>1:100:2</div>\n',
+      );
+      expect(
+        result.document.toPlainText(style: MarkdownTextStyle.rendered),
+        'ratio 1:100:2\n\n1:100:2',
       );
     });
 

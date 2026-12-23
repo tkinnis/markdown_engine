@@ -76,6 +76,13 @@ void main() {
     expect(MarkdownListNesting.values, hasLength(2));
   });
 
+  test('the barrel exports the emoji rule', () {
+    // Mutation: drop MarkdownEmojiRule from the barrel's show list.
+    expect(const MarkdownOptions.github().emojiRule, MarkdownEmojiRule.github);
+    expect(const MarkdownOptions().emojiRule, MarkdownEmojiRule.any);
+    expect(MarkdownEmojiRule.values, hasLength(2));
+  });
+
   test('the barrel exports the link and image delegate types', () {
     // Mutation: drop MarkdownImageRefusal, MarkdownImageRequest,
     // MarkdownImageRequestBuilder or MarkdownLinkFilter from the show list.

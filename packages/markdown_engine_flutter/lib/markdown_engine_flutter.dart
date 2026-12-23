@@ -23,6 +23,7 @@ export 'package:markdown_engine/markdown_engine.dart'
         MarkdownBudgets,
         MarkdownDocument,
         MarkdownDocumentFacet,
+        MarkdownEmojiRule,
         MarkdownEmojiSet,
         MarkdownEngine,
         MarkdownFootnoteLabelMatching,

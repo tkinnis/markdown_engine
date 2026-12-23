@@ -303,6 +303,11 @@ final Map<String, _SnippetOption> _snippetOptions = <String, _SnippetOption>{
     copy: (MarkdownOptions i, MarkdownOptions f) =>
         i.copyWith(emojiSet: f.emojiSet),
   ),
+  'emojiRule': (
+    write: (MarkdownOptions o) => 'MarkdownEmojiRule.${o.emojiRule.name}',
+    copy: (MarkdownOptions i, MarkdownOptions f) =>
+        i.copyWith(emojiRule: f.emojiRule),
+  ),
   'softBreakAsHardBreak': (
     write: (MarkdownOptions o) => '${o.softBreakAsHardBreak}',
     copy: (MarkdownOptions i, MarkdownOptions f) =>

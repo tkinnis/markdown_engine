@@ -117,6 +117,22 @@ enum MarkdownEmojiSet {
   gemojiPlusCompact,
 }
 
+/// Shortcode text rule used when [MarkdownOptions.emoji] is `true`.
+enum MarkdownEmojiRule {
+  /// Expands every known `:shortcode:` in text regardless of what stands
+  /// before it.
+  any,
+
+  /// GitHub's first-shortcode rule on each DOM text.
+  ///
+  /// In one DOM text, the leftmost `:[A-Za-z0-9_+-]+:` token (either case,
+  /// known or unknown) decides for the whole text: it must follow `U+0020`, or
+  /// have nothing other than HTML ASCII white space before it in that text.
+  /// When it does, every known lowercase shortcode in that text converts; when
+  /// it does not, none does.
+  github,
+}
+
 /// Which raw HTML tags [MarkdownOptions.resolveHtml] keeps when it re-emits
 /// a tag in a paragraph, heading or table cell, and when it exports an HTML
 /// block. Ignored when `resolveHtml` is `false`.
@@ -230,6 +246,7 @@ final class MarkdownOptions {
     this.alertPlacement = MarkdownAlertPlacement.anyDepth,
     this.scriptRule = MarkdownScriptRule.tight,
     this.emojiSet = MarkdownEmojiSet.compact,
+    this.emojiRule = MarkdownEmojiRule.any,
     this.softBreakAsHardBreak = false,
   }) : _maxInputLength = maxInputLength,
        _maxNestingDepth = maxNestingDepth,
@@ -286,6 +303,7 @@ final class MarkdownOptions {
        alertPlacement = MarkdownAlertPlacement.anyDepth,
        scriptRule = MarkdownScriptRule.tight,
        emojiSet = MarkdownEmojiSet.compact,
+       emojiRule = MarkdownEmojiRule.any,
        _maxInputLength = maxInputLength,
        _maxNestingDepth = maxNestingDepth,
        assert(
@@ -335,6 +353,7 @@ final class MarkdownOptions {
     this.alertPlacement = MarkdownAlertPlacement.anyDepth,
     this.scriptRule = MarkdownScriptRule.tight,
     this.emojiSet = MarkdownEmojiSet.compact,
+    this.emojiRule = MarkdownEmojiRule.any,
     this.softBreakAsHardBreak = false,
   }) : gfmTables = true,
        gfmStrikethrough = true,
@@ -372,6 +391,7 @@ final class MarkdownOptions {
     this.alertPlacement = MarkdownAlertPlacement.anyDepth,
     this.scriptRule = MarkdownScriptRule.tight,
     this.emojiSet = MarkdownEmojiSet.compact,
+    this.emojiRule = MarkdownEmojiRule.any,
     this.softBreakAsHardBreak = false,
   }) : gfmTables = true,
        gfmStrikethrough = true,
@@ -461,6 +481,7 @@ final class MarkdownOptions {
        alertPlacement = MarkdownAlertPlacement.topLevel,
        scriptRule = MarkdownScriptRule.tight,
        emojiSet = MarkdownEmojiSet.gemoji,
+       emojiRule = MarkdownEmojiRule.github,
        softBreakAsHardBreak = false;
 
   /// GitHub comment rendering.
@@ -511,6 +532,7 @@ final class MarkdownOptions {
        alertPlacement = MarkdownAlertPlacement.topLevel,
        scriptRule = MarkdownScriptRule.tight,
        emojiSet = MarkdownEmojiSet.gemoji,
+       emojiRule = MarkdownEmojiRule.github,
        softBreakAsHardBreak = true;
 
   /// Default maximum input document length in UTF-16 code units (`500000`).
@@ -696,6 +718,13 @@ final class MarkdownOptions {
   /// Shortcode table used when [emoji] is enabled.
   final MarkdownEmojiSet emojiSet;
 
+  /// Shortcode text rule used when [emoji] is enabled.
+  ///
+  /// [MarkdownOptions.github] and [MarkdownOptions.githubComment] select
+  /// [MarkdownEmojiRule.github]; every other constructor defaults it to
+  /// [MarkdownEmojiRule.any].
+  final MarkdownEmojiRule emojiRule;
+
   /// Whether soft line breaks render as hard line breaks (`<br />` in HTML
   /// and `\n` in rendered text and Flutter views).
   final bool softBreakAsHardBreak;
@@ -765,6 +794,7 @@ final class MarkdownOptions {
     MarkdownAlertPlacement? alertPlacement,
     MarkdownScriptRule? scriptRule,
     MarkdownEmojiSet? emojiSet,
+    MarkdownEmojiRule? emojiRule,
     bool? softBreakAsHardBreak,
   }) {
     return MarkdownOptions(
@@ -810,6 +840,7 @@ final class MarkdownOptions {
       alertPlacement: alertPlacement ?? this.alertPlacement,
       scriptRule: scriptRule ?? this.scriptRule,
       emojiSet: emojiSet ?? this.emojiSet,
+      emojiRule: emojiRule ?? this.emojiRule,
       softBreakAsHardBreak: softBreakAsHardBreak ?? this.softBreakAsHardBreak,
     );
   }
@@ -859,7 +890,8 @@ final class MarkdownOptions {
           alertPlacement == other.alertPlacement &&
           scriptRule == other.scriptRule &&
           softBreakAsHardBreak == other.softBreakAsHardBreak &&
-          emojiSet == other.emojiSet;
+          emojiSet == other.emojiSet &&
+          emojiRule == other.emojiRule;
 
   @override
   int get hashCode => Object.hashAll(<Object?>[
@@ -905,6 +937,7 @@ final class MarkdownOptions {
     scriptRule,
     softBreakAsHardBreak,
     emojiSet,
+    emojiRule,
   ]);
 
   /// Names every field [operator ==] compares, in the order it compares them.
@@ -952,5 +985,6 @@ final class MarkdownOptions {
       'alertPlacement: $alertPlacement, '
       'scriptRule: $scriptRule, '
       'softBreakAsHardBreak: $softBreakAsHardBreak, '
-      'emojiSet: $emojiSet)';
+      'emojiSet: $emojiSet, '
+      'emojiRule: $emojiRule)';
 }

@@ -446,8 +446,8 @@ void main() {
           ('**:tada:**', 'tada', '🎉'),
           ('~~:tada:~~', 'tada', '🎉'),
           ('==:tada:==', 'tada', '🎉'),
-          ('H~2:tada:~', 'h2tada', 'H2🎉'),
-          ('x^2:tada:^', 'x2tada', 'x2🎉'),
+          ('H ~:tada:~', 'h-tada', 'H 🎉'),
+          ('x ^:tada:^', 'x-tada', 'x 🎉'),
           ('[:tada:](u)', 'tada', '🎉'),
           ('<kbd>:tada:</kbd>', 'tada', '🎉'),
           ('<a name="n">:tada:</a>', 'tada', '🎉'),
@@ -499,7 +499,7 @@ void main() {
           ('- a **b** <i>c</i>**d**\n- e', 'a-b-cde', 'a b cd e'),
           ('> a <b>b</b>\n\nc', 'a-bc', 'a b c'),
           // An end tag that closes nothing leaves one text of two.
-          ('a</i>:tada:</i>:tada: b', 'atadatada-b', 'a🎉🎉 b'),
+          ('a</i>:tada:</i>:tada: b', 'atadatada-b', 'a:tada::tada: b'),
           ('a<br>b<div>c</div>d', 'abcd', 'a b c d'),
           // The tag set drops the figure, and the paragraph ends before it.
           ('a<figure>b</figure>', 'ab', 'a b'),
