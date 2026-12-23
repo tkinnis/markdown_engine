@@ -111,13 +111,14 @@ Future<RenderMarkdownStreamingCanvas> _pumpCanvas(
   StreamingMarkdownController controller, {
   required double width,
   TextDirection textDirection = TextDirection.ltr,
+  MarkdownThemeData theme = const MarkdownThemeData.light(),
 }) async {
   await _pump(
     tester,
     MarkdownView.streaming(
       key: ValueKey<StreamingMarkdownController>(controller),
       controller: controller,
-      theme: const MarkdownThemeData.light(),
+      theme: theme,
       padding: EdgeInsets.zero,
     ),
     width: width,
@@ -125,6 +126,11 @@ Future<RenderMarkdownStreamingCanvas> _pumpCanvas(
   );
   return _canvas(tester);
 }
+
+/// The numbers a canvas draws beside its list items, `null` beside a bullet.
+List<String?> _markers(RenderMarkdownStreamingCanvas canvas) => <String?>[
+  for (final item in canvas.debugListItemBaselines) item.markerText,
+];
 
 void _expectSameDrawing(_Drawn actual, _Drawn expected, String reason) {
   expect(actual.texts.keys, expected.texts.keys, reason: reason);
@@ -170,7 +176,7 @@ String _mixedList(int length, {required bool ordered}) => <String>[
 
 void main() {
   testWidgets(
-    'a deep item keeps its scroll offset when an item is inserted above it',
+    'a deep item keeps its scroll offset when a deep item is inserted above it',
     (WidgetTester tester) async {
       const String deep = '- > > > > > > Deep text\n';
       Widget view(String source) => MarkdownView(
@@ -180,31 +186,30 @@ void main() {
       );
       await _pump(
         tester,
-        view('- First\n$deep'),
+        view('- > > > > > > First\n$deep'),
         width: 200.0,
         textDirection: TextDirection.ltr,
       );
-      double left() => tester.allRenderObjects
+      Offset place() => tester.allRenderObjects
           .whereType<MarkdownTextLeaf>()
           .firstWhere((MarkdownTextLeaf leaf) => leaf.leafText == 'Deep text')
           .leafBox
-          .localToGlobal(Offset.zero)
-          .dx;
-      final double start = left();
-      await tester.drag(
-        find.byType(MarkdownHorizontalOverflowBox).first,
+          .localToGlobal(Offset.zero);
+      final Offset start = place();
+      await tester.dragFrom(
+        start + const Offset(10.0, 5.0),
         const Offset(-60.0, 0.0),
       );
       await tester.pumpAndSettle();
-      final double scrolled = left();
-      expect(scrolled, lessThan(start - 20.0));
+      final double scrolled = place().dx;
+      expect(scrolled, lessThan(start.dx - 20.0));
       await _pump(
         tester,
-        view('- First\n- Inserted\n$deep'),
+        view('- > > > > > > First\n- > > > > > > Inserted\n$deep'),
         width: 200.0,
         textDirection: TextDirection.ltr,
       );
-      expect(left(), scrolled);
+      expect(place().dx, scrolled);
     },
   );
 
@@ -266,6 +271,9 @@ void main() {
               rows,
               'the streaming canvas, $length items',
             );
+            expect(_markers(_canvas(tester)), <String?>[
+              for (int i = 1; i <= length; i++) ordered ? '$i.' : null,
+            ]);
           }
         },
       );
@@ -306,6 +314,42 @@ void main() {
           'after chunk $i',
         );
       }
+    },
+  );
+
+  testWidgets(
+    'an item that turns shallow lays its lists out from themselves in a theme '
+    'whose markers take no width',
+    (WidgetTester tester) async {
+      const MarkdownThemeData light = MarkdownThemeData.light();
+      final MarkdownThemeData theme = light.copyWith(
+        listMetrics: light.listMetrics.copyWith(
+          unorderedMarkerWidth: 0.0,
+          markerGap: 0.0,
+        ),
+      );
+      const List<String> chunks = <String>['- - First\n  - +', 'Second\n'];
+      final StreamingMarkdownController streamed =
+          StreamingMarkdownController();
+      addTearDown(streamed.dispose);
+      late _Drawn grown;
+      for (final String chunk in chunks) {
+        streamed.append(chunk);
+        grown = _drawnByCanvas(
+          await _pumpCanvas(tester, streamed, width: 300.0, theme: theme),
+        );
+      }
+      final StreamingMarkdownController whole = StreamingMarkdownController()
+        ..append(chunks.join());
+      addTearDown(whole.dispose);
+      _expectSameDrawing(
+        grown,
+        _drawnByCanvas(
+          await _pumpCanvas(tester, whole, width: 300.0, theme: theme),
+        ),
+        'streamed',
+      );
+      expect(grown.texts.keys, <String>['First', '+Second']);
     },
   );
 }

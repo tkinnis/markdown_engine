@@ -800,33 +800,63 @@ final class _CanvasListItemLayout {
     required this.charCount,
     this.alignedBaseline,
     this.hasHorizontalOverflow = false,
-  }) : branch = null;
+    this.branch,
+  });
 
   /// An item that starts a deep branch of its own, held whole by [layout],
   /// its list of one, which draws its marker and scrolls it sideways.
   _CanvasListItemLayout.branch(
     _CanvasListLayout layout, {
-    required this.offsetY,
-  }) : branch = layout,
-       height = layout.height,
-       isTaskItem = false,
-       taskChecked = false,
-       checkboxSize = 0.0,
-       checkboxTop = 0.0,
-       bulletShape = null,
-       bulletGeometry = null,
-       bulletCenterY = 0.0,
-       markerPainter = null,
-       markerDx = 0.0,
-       markerDy = 0.0,
-       contentDx = 0.0,
-       childOffsetsY = const <double>[0.0],
-       children = <_CanvasNodeLayout>[layout],
-       firstVisibleChildIndex = 0,
-       runCount = layout.totalRunCount,
-       charCount = layout.totalCharCount,
-       alignedBaseline = layout.firstBaseline,
-       hasHorizontalOverflow = layout.hasHorizontalOverflow;
+    required double offsetY,
+  }) : this(
+         offsetY: offsetY,
+         height: layout.height,
+         isTaskItem: false,
+         taskChecked: false,
+         checkboxSize: 0.0,
+         checkboxTop: 0.0,
+         bulletShape: null,
+         bulletGeometry: null,
+         bulletCenterY: 0.0,
+         markerPainter: null,
+         markerDx: 0.0,
+         contentDx: 0.0,
+         childOffsetsY: const <double>[0.0],
+         children: <_CanvasNodeLayout>[layout],
+         firstVisibleChildIndex: 0,
+         runCount: layout.totalRunCount,
+         charCount: layout.totalCharCount,
+         alignedBaseline: layout.firstBaseline,
+         hasHorizontalOverflow: layout.hasHorizontalOverflow,
+         branch: layout,
+       );
+
+  /// This item at [offsetY] in its list.
+  _CanvasListItemLayout movedTo(double offsetY) => offsetY == this.offsetY
+      ? this
+      : _CanvasListItemLayout(
+          offsetY: offsetY,
+          height: height,
+          isTaskItem: isTaskItem,
+          taskChecked: taskChecked,
+          checkboxSize: checkboxSize,
+          checkboxTop: checkboxTop,
+          bulletShape: bulletShape,
+          bulletGeometry: bulletGeometry,
+          bulletCenterY: bulletCenterY,
+          markerPainter: markerPainter,
+          markerDx: markerDx,
+          markerDy: markerDy,
+          contentDx: contentDx,
+          childOffsetsY: childOffsetsY,
+          children: children,
+          firstVisibleChildIndex: firstVisibleChildIndex,
+          runCount: runCount,
+          charCount: charCount,
+          alignedBaseline: alignedBaseline,
+          hasHorizontalOverflow: hasHorizontalOverflow,
+          branch: branch,
+        );
 
   /// The list of one that draws an item which starts a deep branch, or `null`
   /// for an item that draws its own marker beside [children].
@@ -1394,6 +1424,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
       double height,
       bool isTaskItem,
       bool isOrdered,
+      String? markerText,
     })
   >
   get debugListItemBaselines {
@@ -1410,6 +1441,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
         double height,
         bool isTaskItem,
         bool isOrdered,
+        String? markerText,
       })
     >
     out =
@@ -1426,6 +1458,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
             double height,
             bool isTaskItem,
             bool isOrdered,
+            String? markerText,
           })
         >[];
     final _ResolvedCanvasStyles? styles = _styles;
@@ -1477,6 +1510,7 @@ final class RenderMarkdownStreamingCanvas extends RenderBox
             height: item.height,
             isTaskItem: item.isTaskItem,
             isOrdered: item.markerPainter != null,
+            markerText: item.markerPainter?.plainText,
           ));
           for (int j = 0; j < item.children.length; j++) {
             visit(item.children[j]);
@@ -5612,33 +5646,9 @@ final class _ResolvedCanvasStyles {
           (identical(previousNode.items[i], item) ||
               (previousNode.items[i].span.length == item.span.length &&
                   _sameCanvasBlock(previousNode.items[i], item)))) {
-        final _CanvasListItemLayout prevItem = previousLayout.itemAt(i);
-        final _CanvasListItemLayout reused = prevItem.offsetY == y
-            ? prevItem
-            : prevItem.branch != null
-            ? _CanvasListItemLayout.branch(prevItem.branch!, offsetY: y)
-            : _CanvasListItemLayout(
-                offsetY: y,
-                height: prevItem.height,
-                isTaskItem: prevItem.isTaskItem,
-                taskChecked: prevItem.taskChecked,
-                checkboxSize: prevItem.checkboxSize,
-                checkboxTop: prevItem.checkboxTop,
-                bulletShape: prevItem.bulletShape,
-                bulletGeometry: prevItem.bulletGeometry,
-                bulletCenterY: prevItem.bulletCenterY,
-                markerPainter: prevItem.markerPainter,
-                markerDx: prevItem.markerDx,
-                markerDy: prevItem.markerDy,
-                contentDx: prevItem.contentDx,
-                childOffsetsY: prevItem.childOffsetsY,
-                children: prevItem.children,
-                firstVisibleChildIndex: prevItem.firstVisibleChildIndex,
-                runCount: prevItem.runCount,
-                charCount: prevItem.charCount,
-                alignedBaseline: prevItem.alignedBaseline,
-                hasHorizontalOverflow: prevItem.hasHorizontalOverflow,
-              );
+        final _CanvasListItemLayout reused = previousLayout
+            .itemAt(i)
+            .movedTo(y);
         tailItems.add(reused);
         if (reused.hasHorizontalOverflow) {
           tailHasOverflow = true;
@@ -5649,7 +5659,7 @@ final class _ResolvedCanvasStyles {
               : reused.charCount;
           tailRuns += reused.runCount;
         }
-        y += prevItem.height;
+        y += reused.height;
         continue;
       }
 
