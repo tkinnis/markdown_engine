@@ -12292,7 +12292,19 @@ Object _reboundContainerIdentity(
   MarkdownBlockNode prev,
   MarkdownBlockNode next,
   bool childrenPreservedIdentity,
-) => childrenPreservedIdentity ? prev.contentIdentity : next.contentIdentity;
+) => childrenPreservedIdentity
+    ? _handedIdentity(prev, next)
+    : next.contentIdentity;
+
+/// The `contentIdentity` a rebind of [prev] onto [next], a block of equal
+/// content, gives: [prev]'s, unless raw tags split the two otherwise. The
+/// document stream finds the tags a block was written with by its identity
+/// ([foldSplitGroupAt]), so a block written with other tags, which can read
+/// the same, keeps the identity its own tags are recorded for.
+Object _handedIdentity(MarkdownBlockNode prev, MarkdownBlockNode next) =>
+    sharesFoldSplitGroup(prev, next)
+    ? prev.contentIdentity
+    : next.contentIdentity;
 
 Object _reboundListContainerIdentity(
   MarkdownBlockNode prev,
@@ -12336,7 +12348,8 @@ _rebindMatchedTableCells(
     final List<MarkdownBlockNode> pBlocks = pCell.blocks;
     final List<MarkdownBlockNode> nBlocks = nCell.blocks;
     if (pBlocks.isEmpty && nBlocks.isEmpty) {
-      if (pCell != nCell) {
+      if (pCell != nCell ||
+          !_sameWrittenInlines(pCell.children, nCell.children)) {
         out ??= List<TableCellNode>.of(prevCells);
         out[i] = nCell;
       }
@@ -12355,7 +12368,8 @@ _rebindMatchedTableCells(
         pCell.alignment != nCell.alignment ||
         pCell.colspan != nCell.colspan ||
         pCell._flagFacts != nCell._flagFacts ||
-        !_listEquals(pCell.children, nCell.children)) {
+        !_listEquals(pCell.children, nCell.children) ||
+        !_sameWrittenInlines(pCell.children, nCell.children)) {
       out ??= List<TableCellNode>.of(prevCells);
       out[i] = rebindFrozenTableCell(
         nCell,
@@ -12413,7 +12427,10 @@ _rebindMatchedTableCells(
 /// An [HtmlRunAttachment] belongs to the node instance and sets what the
 /// export writes for it beyond its content, so [prev] stands for [next] only
 /// when neither carries one; otherwise the result is a node of its own that
-/// carries [next]'s attachment, if any.
+/// carries [next]'s attachment, if any. The raw tags a block was written
+/// with, which its content need not show, are read by a run too, so a block
+/// with other tags is a node of its own; one whose tags split it has
+/// [next]'s `contentIdentity` ([sharesFoldSplitGroup]).
 MarkdownBlockNode rebindMatchedBlock(
   MarkdownBlockNode prev,
   MarkdownBlockNode next,
@@ -12423,6 +12440,10 @@ MarkdownBlockNode rebindMatchedBlock(
   }
   final bool hasAttachment =
       htmlRunAttachmentOf(next) != null || htmlRunAttachmentOf(prev) != null;
+  assert(
+    hasAttachment || _sameWrittenTags(prev, next),
+    'a block written with raw tags carries the run that read them',
+  );
   if (!hasAttachment && _carriesBindingOf(next, prev)) {
     return next;
   }
@@ -12609,7 +12630,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
         blockId: prev.blockId,
         frontmatter: next.frontmatter,
         span: next.span,
-        contentIdentity: prev.contentIdentity,
+        contentIdentity: _handedIdentity(prev, next),
       );
     case HeadingNode():
       next as HeadingNode;
@@ -12632,7 +12653,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
           children: _toUniformFrozenList(next._children, emptyFrozenInlineList),
           isSetext: next.isSetext,
           span: next.span,
-          contentIdentity: prev.contentIdentity,
+          contentIdentity: _handedIdentity(prev, next),
         );
       }
       return HeadingNode._shifted(
@@ -12647,7 +12668,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
         span: next.span,
         childOffsetDelta: next._childOffsetDelta,
         childLineDelta: next._childLineDelta,
-        contentIdentity: prev.contentIdentity,
+        contentIdentity: _handedIdentity(prev, next),
       );
     case ParagraphNode():
       next as ParagraphNode;
@@ -12665,7 +12686,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
           children: _toUniformFrozenList(next._children, emptyFrozenInlineList),
           span: next.span,
           kind: next._kindCode,
-          contentIdentity: prev.contentIdentity,
+          contentIdentity: _handedIdentity(prev, next),
         );
       }
       return ParagraphNode._shifted(
@@ -12675,7 +12696,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
         childOffsetDelta: next._childOffsetDelta,
         childLineDelta: next._childLineDelta,
         flags: next._flags,
-        contentIdentity: prev.contentIdentity,
+        contentIdentity: _handedIdentity(prev, next),
       );
     case CodeBlockNode():
       next as CodeBlockNode;
@@ -12695,7 +12716,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
         codeUnitOffset: next.codeUnitOffset,
         barePre: next._barePre,
         span: next.span,
-        contentIdentity: prev.contentIdentity,
+        contentIdentity: _handedIdentity(prev, next),
       );
     case BlockQuoteNode():
       next as BlockQuoteNode;
@@ -12819,7 +12840,9 @@ MarkdownBlockNode _rebindMatchedBlockBody(
             prev._childLineDelta == next._childLineDelta &&
             _intListsEqual(_tableRowScopesOf(prev), _tableRowScopesOf(next)) &&
             _listEquals(prev._headers, next._headers) &&
-            _nestedCellListEquals(prev._rows, next._rows)) {
+            _nestedCellListEquals(prev._rows, next._rows) &&
+            _sameWrittenCells(prev._headers, next._headers) &&
+            _sameWrittenRows(prev._rows, next._rows)) {
           return prev;
         }
         if (next._childOffsetDelta == 0 && next._childLineDelta == 0) {
@@ -12836,13 +12859,13 @@ MarkdownBlockNode _rebindMatchedBlockBody(
             ),
             rows: _toUniformFrozenTableRows(next._rows),
             captions: _toUniformFrozenNestedBlocks(next._captions),
-            contentIdentity: prev.contentIdentity,
+            contentIdentity: _handedIdentity(prev, next),
           );
         }
         return rebindFrozenTable(
           next,
           blockId: prev.blockId,
-          contentIdentity: prev.contentIdentity,
+          contentIdentity: _handedIdentity(prev, next),
         );
       }
       bool childrenPreservedIdentity = true;
@@ -12923,7 +12946,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
       return ThematicBreakNode._frozen(
         blockId: prev.blockId,
         span: next.span,
-        contentIdentity: prev.contentIdentity,
+        contentIdentity: _handedIdentity(prev, next),
       );
     case HtmlBlockNode():
       next as HtmlBlockNode;
@@ -12959,7 +12982,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
           blockId: prev.blockId,
           preResolved: nextSource.withBlockIds(next.blockId, prev.blockId),
           contentIdentity: slugsMatch
-              ? prev.contentIdentity
+              ? _handedIdentity(prev, next)
               : next.contentIdentity,
         );
       }
@@ -12975,7 +12998,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
         next,
         blockId: prev.blockId,
         contentIdentity: sameConfig
-            ? prev.contentIdentity
+            ? _handedIdentity(prev, next)
             : next.contentIdentity,
       );
     case DetailsBlockNode():
@@ -13074,7 +13097,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
         latex: next.latex,
         fenced: next._fenced,
         span: next.span,
-        contentIdentity: prev.contentIdentity,
+        contentIdentity: _handedIdentity(prev, next),
       );
     case DefinitionListNode():
       next as DefinitionListNode;
@@ -13110,7 +13133,8 @@ MarkdownBlockNode _rebindMatchedBlockBody(
               pg._definitionDirections,
               ng._definitionDirections,
             ) ||
-            !_listEquals(pg.term, nTerm)) {
+            !_listEquals(pg.term, nTerm) ||
+            !_sameWrittenInlines(pg.term, nTerm)) {
           reboundGroups ??= List<DefinitionGroup>.of(prevGroups);
           final List<List<MarkdownBlockNode>> finalDefs = _toUniformFrozenList(
             reboundDefs ?? pDefs,
@@ -13203,6 +13227,57 @@ MarkdownBlockNode _rebindMatchedBlockBody(
         ),
       );
   }
+}
+
+/// Whether [prev] and [next], two blocks of equal content, were written with
+/// the same raw tags, those of a table's cells and a definition list's terms
+/// aside. Read by an assert.
+bool _sameWrittenTags(MarkdownBlockNode prev, MarkdownBlockNode next) =>
+    sharesFoldSplitGroup(prev, next) &&
+    switch ((prev, next)) {
+      (final ParagraphNode a, final ParagraphNode b) =>
+        !_listEquals(a._children, b._children) ||
+            _sameWrittenInlines(a._children, b._children),
+      (final HeadingNode a, final HeadingNode b) =>
+        !_listEquals(a._children, b._children) ||
+            _sameWrittenInlines(a._children, b._children),
+      _ => true,
+    };
+
+/// Whether the document stream feeds the same nodes for [a] and [b], two
+/// equal inline lists: raw tags that draw nothing leave no mark in either.
+bool _sameWrittenInlines(
+  List<MarkdownInlineNode> a,
+  List<MarkdownInlineNode> b,
+) => identical(a, b) || _listEquals(foldFeedInlinesOf(a), foldFeedInlinesOf(b));
+
+/// [_sameWrittenInlines] for the cells of two equal table rows.
+bool _sameWrittenCells(List<TableCellNode> a, List<TableCellNode> b) {
+  if (identical(a, b)) {
+    return true;
+  }
+  for (int i = 0; i < a.length; i++) {
+    if (!_sameWrittenInlines(a[i].children, b[i].children)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/// [_sameWrittenInlines] for the cells of two equal lists of table rows.
+bool _sameWrittenRows(
+  List<List<TableCellNode>> a,
+  List<List<TableCellNode>> b,
+) {
+  if (identical(a, b)) {
+    return true;
+  }
+  for (int i = 0; i < a.length; i++) {
+    if (!_sameWrittenCells(a[i], b[i])) {
+      return false;
+    }
+  }
+  return true;
 }
 
 List<MarkdownBlockNode> _rebindBlockListIds(

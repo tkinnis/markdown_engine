@@ -27062,11 +27062,27 @@ final Expando<_FoldSplitGroup> _foldSplitGroups = Expando<_FoldSplitGroup>(
 final Expando<_FoldSplitGroup> _foldSplitGroupsByIdentity =
     Expando<_FoldSplitGroup>('fold split groups by identity');
 
+/// Whether any split group was recorded, so that a parse without one looks
+/// none up.
+bool _anyFoldSplitGroupRecorded = false;
+
+_FoldSplitGroup? _foldSplitGroupStartedBy(MarkdownBlockNode block) =>
+    _anyFoldSplitGroupRecorded
+    ? _foldSplitGroups[block] ??
+          _foldSplitGroupsByIdentity[block.contentIdentity]
+    : null;
+
 /// Package-internal: whether [block], or the fragment it is a moved copy of,
 /// starts a recorded split group.
 bool startsFoldSplitGroup(MarkdownBlockNode block) =>
-    _foldSplitGroups[block] != null ||
-    _foldSplitGroupsByIdentity[block.contentIdentity] != null;
+    _foldSplitGroupStartedBy(block) != null;
+
+/// Package-internal: whether [a] and [b] start the same recorded split
+/// group, or neither starts one. Two groups are different ones even when
+/// their fragments read the same: the tags that split them can differ, or
+/// stand elsewhere in the source.
+bool sharesFoldSplitGroup(MarkdownBlockNode a, MarkdownBlockNode b) =>
+    identical(_foldSplitGroupStartedBy(a), _foldSplitGroupStartedBy(b));
 
 /// Package-internal: the split group whose first fragment is
 /// `siblings[index]`, with the block to feed moved where the fragments are,
@@ -27126,6 +27142,7 @@ void recordFoldSplitGroup(
     startOffset: blocks[0].span.startOffset,
     startLine: blocks[0].span.startLine,
   );
+  _anyFoldSplitGroupRecorded = true;
   _foldSplitGroups[blocks[0]] = group;
   _foldSplitGroupsByIdentity[blocks[0].contentIdentity] = group;
 }
