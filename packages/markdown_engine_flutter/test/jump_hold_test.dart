@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
+import 'package:markdown_engine_flutter/src/controller.dart'
+    show BlockVisibilitySource, attachControllerHostSource;
 
 /// Two diagrams a view compiles in the background, each far taller drawn
 /// than its placeholder.
@@ -41,6 +43,62 @@ Widget _late(ValueNotifier<double> height) => ValueListenableBuilder<double>(
   builder: (BuildContext context, double value, Widget? _) =>
       SizedBox(height: value, width: 100),
 );
+
+/// A scroll controller whose position counts its listeners.
+final class _CountingScroll extends ScrollController {
+  int get listeners => (position as _CountingPosition).count;
+
+  @override
+  ScrollPosition createScrollPosition(
+    ScrollPhysics physics,
+    ScrollContext context,
+    ScrollPosition? oldPosition,
+  ) => _CountingPosition(
+    physics: physics,
+    context: context,
+    oldPosition: oldPosition,
+  );
+}
+
+final class _CountingPosition extends ScrollPositionWithSingleContext {
+  _CountingPosition({
+    required super.physics,
+    required super.context,
+    super.oldPosition,
+  });
+
+  int count = 0;
+
+  @override
+  void addListener(VoidCallback listener) {
+    count++;
+    super.addListener(listener);
+  }
+
+  @override
+  void removeListener(VoidCallback listener) {
+    count--;
+    super.removeListener(listener);
+  }
+}
+
+/// A host that records what it is asked to report its layouts to.
+final class _RecordingHost implements BlockVisibilitySource {
+  VoidCallback? callback;
+
+  @override
+  BuildContext? get hostContext => null;
+
+  @override
+  String? get firstRenderedBlockId => null;
+
+  @override
+  String? get lastRenderedBlockId => null;
+
+  @override
+  void setLayoutSettledCallback(VoidCallback? callback) =>
+      this.callback = callback;
+}
 
 final class _View {
   _View(this.tester) {
@@ -83,6 +141,34 @@ final class _View {
                     : const MarkdownBuilderDelegates(),
               ),
             ),
+          ),
+        ),
+      ),
+    );
+    await tester.pump();
+  }
+
+  /// [document] as a sliver, [height] sizing its late blocks.
+  Widget sliver(MarkdownDocument document, {Key? key}) =>
+      SliverMarkdownDocument(
+        key: key,
+        document: document,
+        controller: controller,
+        delegates: MarkdownBuilderDelegates(
+          diagramBuilder: (BuildContext _, CodeBlockNode _) => _late(height),
+        ),
+      );
+
+  Future<void> showSlivers(
+    List<Widget> slivers, {
+    ScrollController? controller,
+  }) async {
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(
+          body: CustomScrollView(
+            controller: controller ?? scroll,
+            slivers: slivers,
           ),
         ),
       ),
@@ -295,6 +381,13 @@ void main() {
       return view;
     }
 
+    Future<void> expectReleased(_View view, WidgetTester tester) async {
+      final double offset = view.scroll.offset;
+      await view.grow(200);
+      expect(view.scroll.offset, offset);
+      expect(_topOf(tester, 'Footnotes'), greaterThan(100));
+    }
+
     testWidgets('follows content that grows and shrinks, any number of times', (
       WidgetTester tester,
     ) async {
@@ -312,8 +405,49 @@ void main() {
       await view.grow(3000);
       await view.frames(20);
       expect(_topOf(tester, 'Footnotes'), closeTo(0, 1));
-      // Mutation that fails this test: _checkHold not stepping toward a
-      // target that is not mounted.
+      for (int i = 0; i < 20; i++) {
+        await view.grow(i.isEven ? 40 : 3000);
+        expect(_topOf(tester, 'Footnotes'), closeTo(0, 1), reason: '$i');
+      }
+      // Mutations that fail this test: _checkHold not stepping toward a
+      // target that is not mounted; `steps` not starting over once the
+      // target is reached.
+    });
+
+    testWidgets('follows growth on both sides of the target', (
+      WidgetTester tester,
+    ) async {
+      final _View view = _View(tester);
+      await view.show(
+        '${_paragraphs(30, 'Before')}$_lateBlock${_paragraphs(3, 'Near')}'
+        '## Goal\n\n${_paragraphs(3, 'Next')}$_lateBlock'
+        '${_paragraphs(60, 'After')}',
+      );
+      expect(await view.land(view.controller.scrollToAnchor('goal')), isTrue);
+      await view.grow(60000);
+      await view.frames(30);
+      expect(_topOf(tester, 'Goal'), closeTo(0, 1));
+      // Mutation that fails this test: _checkHold starting a new search with
+      // every step.
+    });
+
+    testWidgets('gives up a target that content pushes away in every frame', (
+      WidgetTester tester,
+    ) async {
+      final _View view = await landed(tester);
+      Future<void> push(int frames) async {
+        for (int i = 0; i < frames; i++) {
+          view.height.value += 3000;
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+      }
+
+      await push(30);
+      final double offset = view.scroll.offset;
+      await push(5);
+      await view.frames();
+      expect(view.scroll.offset, offset);
+      // Mutation that fails this test: no limit on `steps`.
     });
 
     for (final double height in <double>[200, 3000]) {
@@ -338,6 +472,113 @@ void main() {
         // target that is mounted.
       });
     }
+
+    for (final bool toPlace in <bool>[false, true]) {
+      for (final (double from, double to) in <(double, double)>[
+        (40, 440),
+        (440, 340),
+      ]) {
+        testWidgets('lands on ${toPlace ? 'a place' : 'an anchor'} near the '
+            'end of the content when content above it goes from $from to $to '
+            'during the scroll', (WidgetTester tester) async {
+          final _View view = _View(tester);
+          view.height.value = from;
+          // Enough after the heading for its top to be just reachable in the
+          // case that shrinks, and out of reach in the one that grows.
+          await view.show(
+            '${_paragraphs(30, 'Before')}$_lateBlock## Last\n\n'
+            '${_paragraphs(to > from ? 3 : 12, 'End')}',
+          );
+          Future<bool> jump() => toPlace
+              ? view.controller.jumpToPlace(
+                  view.headingPlace,
+                  duration: const Duration(milliseconds: 220),
+                )
+              : view.controller.scrollToAnchor('last');
+          await view.land(
+            view.controller.jumpToPlace(
+              const MarkdownReadingPlace(blockIndex: 20),
+            ),
+          );
+          await view.frames();
+          final Future<bool> first = jump();
+          await tester.pump();
+          await tester.pump(const Duration(milliseconds: 60));
+          view.height.value = to;
+          expect(await view.land(first), isTrue);
+          await view.frames(20);
+          final double top = _topOf(tester, 'Last');
+          final double offset = view.scroll.offset;
+
+          expect(await view.land(jump()), isTrue);
+          await view.frames(20);
+          expect(top, closeTo(_topOf(tester, 'Last'), 1));
+          expect(offset, closeTo(view.scroll.offset, 1));
+          // Mutation that fails the growing cases: _beginHold told the
+          // target's offset within the extents the scroll ended in.
+        });
+      }
+    }
+
+    testWidgets('lands on an anchor moved during the scroll in a view that '
+        'does not scroll itself', (WidgetTester tester) async {
+      final _View view = _View(tester);
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Scaffold(
+            body: SingleChildScrollView(
+              controller: view.scroll,
+              child: MarkdownView(
+                _source(_lateBlock),
+                controller: view.controller,
+                scrollable: false,
+                delegates: MarkdownBuilderDelegates(
+                  diagramBuilder: (BuildContext _, CodeBlockNode _) =>
+                      _late(view.height),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      await tester.pump();
+      final Future<bool> jump = view.controller.scrollToAnchor('footnotes');
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      view.height.value = 200;
+      expect(await view.land(jump), isTrue);
+      await view.frames();
+      expect(_topOf(tester, 'Footnotes'), closeTo(0, 1));
+      // Mutation that fails this test: _beginHold not scheduling the first
+      // check.
+    });
+
+    testWidgets('keeps a match at the bottom of the view below a pinned '
+        'header', (WidgetTester tester) async {
+      final _View view = _View(tester);
+      await view.showSlivers(<Widget>[
+        const SliverAppBar(pinned: true, title: Text('Header')),
+        view.sliver(
+          const MarkdownEngine().parse(
+            '${_paragraphs(30, 'Before')}$_lateBlock${'word ' * 300}goal.\n\n'
+            '# End\n\n${_paragraphs(20, 'After')}',
+          ),
+        ),
+      ]);
+      final MarkdownTextMatch match = view.controller.find('goal').single;
+      expect(
+        await view.land(view.controller.revealMatch(match)),
+        MarkdownRevealResult.matchShown,
+      );
+      await view.frames(20);
+      final double shown = _topOf(tester, 'End');
+      expect(shown, inInclusiveRange(590, 630));
+      expect(_text('Before 29.'), findsOneWidget, reason: 'growth is built');
+      await view.grow(200);
+      expect(_topOf(tester, 'End'), closeTo(shown, 1));
+      // Mutation that fails this test: _nearestShowing leaving out what the
+      // header covers.
+    });
 
     testWidgets('keeps a match whose block an edit gave another index during '
         'the scroll', (WidgetTester tester) async {
@@ -460,6 +701,42 @@ void main() {
       }
     });
 
+    for (final bool match in <bool>[false, true]) {
+      testWidgets('keeps ${match ? 'a match' : 'an anchor'} in an item of a '
+          'list built row by row below growth that moves it out of the built '
+          'range', (WidgetTester tester) async {
+        final _View view = _View(tester);
+        final String items = <String>[
+          for (int i = 0; i < 200; i++)
+            i == 60 ? '- <a id="goal"></a>Goal\n' : '- Item $i\n',
+        ].join();
+        await view.show(
+          '$_lateBlock$items\n${_paragraphs(40, 'After')}',
+          renderOptions: const MarkdownRenderOptions(
+            virtualizeContainerItems: true,
+          ),
+        );
+        if (match) {
+          final MarkdownTextMatch goal = view.controller.find('Goal').single;
+          expect(
+            await view.land(view.controller.revealMatch(goal)),
+            MarkdownRevealResult.matchShown,
+          );
+        } else {
+          expect(
+            await view.land(view.controller.scrollToAnchor('goal')),
+            isTrue,
+          );
+        }
+        await view.frames(20);
+        final double top = _topOf(tester, 'Goal');
+        await view.grow(2500);
+        await view.frames(20);
+        expect(_topOf(tester, 'Goal'), closeTo(top, 1));
+        // Mutation that fails this test: a hold begun without the row.
+      });
+    }
+
     testWidgets('follows an edit above the target', (
       WidgetTester tester,
     ) async {
@@ -516,6 +793,145 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('leaves no listener on a scroll position that outlives the '
+        'controller', (WidgetTester tester) async {
+      final _View view = _View(tester);
+      final _CountingScroll scroll = _CountingScroll();
+      addTearDown(scroll.dispose);
+      const Widget rest = SliverToBoxAdapter(child: SizedBox(height: 9000));
+      await view.showSlivers(<Widget>[rest], controller: scroll);
+      final int before = scroll.listeners;
+      final MarkdownController controller = MarkdownController();
+      await view.showSlivers(<Widget>[
+        SliverMarkdownDocument(
+          document: const MarkdownEngine().parse(_source(_lateBlock)),
+          controller: controller,
+        ),
+        rest,
+      ], controller: scroll);
+      expect(await view.land(controller.scrollToAnchor('footnotes')), isTrue);
+      expect(scroll.listeners, greaterThan(before));
+      await view.showSlivers(<Widget>[rest], controller: scroll);
+      controller.dispose();
+      expect(scroll.listeners, before);
+      // Mutation that fails this test: dispose leaving the hold.
+    });
+
+    testWidgets('leaves no listener on the scroll position of a view that '
+        'takes another controller', (WidgetTester tester) async {
+      final _View view = _View(tester);
+      final _CountingScroll scroll = _CountingScroll();
+      addTearDown(scroll.dispose);
+      final MarkdownController other = MarkdownController();
+      addTearDown(other.dispose);
+      Future<void> showWith(MarkdownController controller) async {
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MarkdownView(
+                _source(_lateBlock),
+                controller: controller,
+                scrollController: scroll,
+              ),
+            ),
+          ),
+        );
+        await tester.pump();
+      }
+
+      await showWith(other);
+      final int before = scroll.listeners;
+      final ScrollPosition position = scroll.position;
+      await showWith(view.controller);
+      expect(
+        await view.land(view.controller.scrollToAnchor('footnotes')),
+        isTrue,
+      );
+      expect(scroll.listeners, before + 1);
+      await showWith(other);
+      expect(scroll.position, same(position));
+      expect(scroll.listeners, before);
+      // Mutation that fails this test: detachScrollController leaving the
+      // hold.
+    });
+
+    testWidgets('asks for layout reports only while it holds', (
+      WidgetTester tester,
+    ) async {
+      final _View view = _View(tester);
+      await view.show(_source(_lateBlock));
+      final _RecordingHost host = _RecordingHost();
+      attachControllerHostSource(view.controller, host);
+      expect(host.callback, isNull);
+      expect(
+        await view.land(view.controller.scrollToAnchor('footnotes')),
+        isTrue,
+      );
+      expect(host.callback, isNotNull);
+      view.scroll.jumpTo(view.scroll.offset + 50);
+      expect(host.callback, isNull);
+      // Mutation that fails this test: _endHold leaving the callbacks.
+    });
+
+    testWidgets('goes on in a sliver that replaces the one it was made in', (
+      WidgetTester tester,
+    ) async {
+      final _View view = _View(tester);
+      final MarkdownDocument document = const MarkdownEngine().parse(
+        _source(_lateBlock),
+      );
+      await view.showSlivers(<Widget>[
+        view.sliver(document, key: const ValueKey<int>(1)),
+      ]);
+      expect(
+        await view.land(view.controller.scrollToAnchor('footnotes')),
+        isTrue,
+      );
+      await view.showSlivers(<Widget>[
+        view.sliver(document, key: const ValueKey<int>(2)),
+      ]);
+      await view.frames(20);
+      expect(_topOf(tester, 'Footnotes'), closeTo(0, 1));
+      await view.grow(200);
+      expect(_topOf(tester, 'Footnotes'), closeTo(0, 1));
+      // Mutation that fails this test: _attachHostSource asking for layout
+      // reports only for visibleBlocks.
+    });
+
+    testWidgets('ends when the scroll view gets another position', (
+      WidgetTester tester,
+    ) async {
+      final _View view = await landed(tester);
+      final ScrollPosition position = view.scroll.position;
+      addTearDown(tester.view.reset);
+      tester.view.physicalSize = tester.view.physicalSize * 2;
+      tester.view.devicePixelRatio = tester.view.devicePixelRatio * 2;
+      await view.frames();
+      expect(view.scroll.position, isNot(same(position)));
+      expect(_topOf(tester, 'Footnotes'), closeTo(0, 1));
+      await expectReleased(view, tester);
+      expect(tester.takeException(), isNull);
+      // Mutation that fails this test: a hold that measures its anchor in
+      // another position than the one it scrolls.
+    });
+
+    testWidgets('does not follow its anchor to another block', (
+      WidgetTester tester,
+    ) async {
+      final _View view = _View(tester);
+      String source(String first) =>
+          '${_paragraphs(30, 'Before')}${first}One.\n\nTwo.\n\n'
+          '<a id="goal"></a>Goal.\n\n${_paragraphs(60, 'After')}';
+      await view.show(source('Zero.\n\n'));
+      expect(await view.land(view.controller.scrollToAnchor('goal')), isTrue);
+      final double offset = view.scroll.offset;
+      await view.show(source('<a id="goal"></a>Zero.\n\n'));
+      await view.frames();
+      expect(view.scroll.offset, offset);
+      // Mutation that fails this test: `offsetOf` in showAnchor measuring
+      // whichever block the anchor resolves to.
+    });
+
     testWidgets('moves nothing when no jump was made', (
       WidgetTester tester,
     ) async {
@@ -531,13 +947,6 @@ void main() {
       // Mutation that fails this test: a hold on readingPlace that needs no
       // jump.
     });
-
-    Future<void> expectReleased(_View view, WidgetTester tester) async {
-      final double offset = view.scroll.offset;
-      await view.grow(200);
-      expect(view.scroll.offset, offset);
-      expect(_topOf(tester, 'Footnotes'), greaterThan(100));
-    }
 
     testWidgets('ends when the reader turns the wheel', (
       WidgetTester tester,
@@ -649,6 +1058,75 @@ void main() {
       expect(view.scroll.offset, offset);
       // Mutation that fails this test: a hold that begins without checking
       // that the scroll ended where it was sent.
+    });
+
+    /// A view whose match is scrolled to over 300 ms, a screen below the top
+    /// of its own block.
+    Future<(_View, Future<MarkdownRevealResult>)> revealing(
+      WidgetTester tester,
+    ) async {
+      final _View view = _View(tester);
+      await view.show(
+        '${_paragraphs(30, 'Before')}$_lateBlock${'word ' * 210}\n\n# End\n\n'
+        '${_paragraphs(20, 'After')}',
+      );
+      final Future<MarkdownRevealResult> reveal = view.controller.revealMatch(
+        view.controller.find('word').last,
+        duration: const Duration(milliseconds: 300),
+      );
+      for (
+        int i = 0;
+        i < 60 && !view.scroll.position.isScrollingNotifier.value;
+        i++
+      ) {
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      expect(view.scroll.position.isScrollingNotifier.value, isTrue);
+      return (view, reveal);
+    }
+
+    testWidgets('does not begin for a match once another navigation started', (
+      WidgetTester tester,
+    ) async {
+      final (_View view, Future<MarkdownRevealResult> reveal) = await revealing(
+        tester,
+      );
+      expect(await view.land(reveal), MarkdownRevealResult.matchShown);
+      expect(view.scroll.position.isScrollingNotifier.value, isTrue);
+      expect(await view.controller.scrollToAnchor('missing'), isFalse);
+      await view.frames(30);
+      final double offset = view.scroll.offset;
+      final double end = _topOf(tester, 'End');
+      expect(end, inInclusiveRange(490, 530));
+      await view.grow(200);
+      expect(view.scroll.offset, offset);
+      // Mutation that fails this test: holdMatch not looking at the
+      // navigation epoch.
+    });
+
+    testWidgets('does not begin again when the reader scrolls back to a '
+        'match', (WidgetTester tester) async {
+      final (_View view, Future<MarkdownRevealResult> reveal) = await revealing(
+        tester,
+      );
+      expect(await view.land(reveal), MarkdownRevealResult.matchShown);
+      await view.frames(30);
+      final double offset = view.scroll.offset;
+      for (final double to in <double>[offset - 60, offset]) {
+        unawaited(
+          view.scroll.animateTo(
+            to,
+            duration: const Duration(milliseconds: 50),
+            curve: Curves.linear,
+          ),
+        );
+        await view.frames(10);
+        expect(view.scroll.offset, to);
+      }
+      await view.grow(200);
+      expect(view.scroll.offset, offset);
+      // Mutation that fails this test: holdMatch staying a listener after the
+      // scroll it waits for.
     });
 
     testWidgets('gives way to the next navigation', (

@@ -850,7 +850,11 @@ final class MarkdownController extends ChangeNotifier {
   /// compiling: the view scrolls by as much after the frame that draws the
   /// change. This ends as soon as the view scrolls for any other reason (the
   /// reader, a [ScrollController], another navigation), a `<details>` is
-  /// opened or closed, or an edit changes the anchor's own top-level block.
+  /// opened or closed, an edit changes the anchor's own top-level block, or
+  /// the scroll view gets another [ScrollPosition], as when its window moves to
+  /// a display with another pixel ratio. A `MarkdownView` with
+  /// `scrollable: false` inside another scroll view checks its anchor once,
+  /// after the frame that ends the scroll, and does not follow later changes.
   ///
   /// A target nested inside another block is put at the top of the viewport
   /// whether or not `MarkdownRenderOptions.alignNestedBlocks` is set, because
@@ -993,6 +997,9 @@ final class MarkdownController extends ChangeNotifier {
     Future<bool?> showAnchor(BuildContext anchor) async {
       _lockedPlace = null;
       final ({ScrollPosition position, double offset})? start = measureAnchor();
+      final double? sentTo = start == null
+          ? null
+          : _clampToExtents(start.position, start.offset);
       await revealAnchorContext(anchor, anchorKey: target.key);
       if (_isDisposed || _navigationEpoch != navEpoch) {
         return false;
@@ -1001,12 +1008,13 @@ final class MarkdownController extends ChangeNotifier {
         if (!_lockNestedAnchorPlace(target)) {
           _syncAnchorReadingPlace(anchor, target);
         }
-        if (start != null) {
+        if (start != null && sentTo != null) {
           final ScrollPosition position = start.position;
           final String blockId = target.topBlockId;
           _beginHold(
             position,
             offset: start.offset,
+            sentTo: sentTo,
             blockIndex: target.topBlockIndex,
             row: _anchorVirtualItem(target)?.itemIndex,
             offsetOf: () {
@@ -2455,23 +2463,25 @@ final class MarkdownController extends ChangeNotifier {
     if (shown == null) {
       return MarkdownRevealResult.blockReached;
     }
-    _endHold();
     final ({ScrollPosition position, double offset})? start = _offsetInBlock(
       match.blockId,
       shown.leaf.leafBox,
       shown.rect,
     );
-    // Where showing the rectangle leaves the scroll: the nearest offset that
-    // has all of it in view.
-    final double? aim = start == null
+    final double? sentTo = start == null
         ? null
-        : _nearestShowing(start.position, start.offset, shown.rect.height);
+        : _offsetShowing(
+            start.position,
+            RenderAbstractViewport.of(context.findRenderObject()),
+            shown.leaf.leafBox,
+            shown.rect,
+          );
     shown.leaf.leafBox.showOnScreen(
       rect: shown.rect,
       duration: duration,
       curve: curve,
     );
-    if (start != null && aim != null) {
+    if (start != null && sentTo != null) {
       final ScrollPosition position = start.position;
       final ValueNotifier<bool> scrolling = position.isScrollingNotifier;
       void holdMatch() {
@@ -2485,7 +2495,7 @@ final class MarkdownController extends ChangeNotifier {
         _beginHold(
           position,
           offset: start.offset,
-          aim: aim,
+          sentTo: sentTo,
           blockIndex: blockIndex,
           row: _rowOfPath(path)?.rowInBlock,
           offsetOf: () {
@@ -2551,9 +2561,9 @@ final class MarkdownController extends ChangeNotifier {
       return true;
     }
 
-    /// Ends the move at the place that was at [offset], measured by the
-    /// nested block at [nestedDepth], when it was sent to.
-    bool finish(double offset, int? nestedDepth) {
+    /// Ends the move that was sent to [sentTo] for the place at [offset],
+    /// measured by the nested block at [nestedDepth].
+    bool finish(double offset, double sentTo, int? nestedDepth) {
       if (!_isDisposed && _navigationEpoch == navEpoch) {
         _setReadingPlace(jump.place);
         _lockedPlace = jump.place;
@@ -2564,6 +2574,7 @@ final class MarkdownController extends ChangeNotifier {
         _beginHold(
           pos,
           offset: offset,
+          sentTo: sentTo,
           blockIndex: jump.docIndex,
           row: jump.wantItem,
           offsetOf: () {
@@ -2598,20 +2609,17 @@ final class MarkdownController extends ChangeNotifier {
       }
       final double? raw = measured.offset;
       if (raw != null) {
-        final double clamped = raw.clamp(
-          pos.minScrollExtent,
-          pos.maxScrollExtent,
-        );
+        final double clamped = _clampToExtents(pos, raw);
         if ((clamped - pos.pixels).abs() <= 0.5) {
           if (clamped != pos.pixels) {
             pos.jumpTo(clamped);
           }
-          return finish(raw, measured.nestedDepth);
+          return finish(raw, clamped, measured.nestedDepth);
         }
         if (duration == Duration.zero) {
           pos.jumpTo(clamped);
           if (hop == 0 || verified) {
-            return finish(raw, measured.nestedDepth);
+            return finish(raw, clamped, measured.nestedDepth);
           }
           verified = true;
           await WidgetsBinding.instance.endOfFrame;
@@ -2620,7 +2628,7 @@ final class MarkdownController extends ChangeNotifier {
         final MarkdownDocument animatedIn = _document;
         await pos.animateTo(clamped, duration: duration, curve: curve);
         if (identical(animatedIn, _document)) {
-          return finish(raw, measured.nestedDepth);
+          return finish(raw, clamped, measured.nestedDepth);
         }
         continue;
       }
@@ -2729,22 +2737,20 @@ final class MarkdownController extends ChangeNotifier {
   /// The target was at [offset] when the jump was sent to it, in the row
   /// [row] of the top-level block at [blockIndex], and [offsetOf] measures
   /// where it is, or is `null` while it is not mounted. The scroll was sent to
-  /// [aim], by default the target's offset within the scroll extents; nothing
-  /// is held when it did not come to rest there, as when the reader took it
-  /// over.
+  /// [sentTo], within the scroll extents of that moment; nothing is held when
+  /// it did not come to rest there, or as near as the extents it ended in
+  /// allow, as when the reader took it over.
   void _beginHold(
     ScrollPosition position, {
     required double offset,
+    required double sentTo,
     required int blockIndex,
     required int? row,
     required double? Function() offsetOf,
-    double? aim,
   }) {
     _endHold();
-    final double sentTo = aim ?? _clampToExtents(position, offset);
     if (_isDisposed ||
-        position.isScrollingNotifier.value ||
-        (position.pixels - sentTo).abs() > 0.5) {
+        (position.pixels - _clampToExtents(position, sentTo)).abs() > 0.5) {
       return;
     }
     final MarkdownBlockNode block = _document.blocks[blockIndex];
@@ -2808,13 +2814,14 @@ final class MarkdownController extends ChangeNotifier {
     final double? next;
     if (offset != null) {
       hold.steps = 0;
+      hold.search = null;
       next = _clampToExtents(position, offset - hold.lead);
       if ((next - position.pixels).abs() <= 0.5) {
         return;
       }
     } else {
       next = hold.steps++ < _JumpHold.maxSteps
-          ? _stepToBlock(position, index, hold.row)
+          ? _stepToHeld(hold, index)
           : null;
       if (next == null) {
         _endHold();
@@ -2826,9 +2833,11 @@ final class MarkdownController extends ChangeNotifier {
     hold.moveTo(next);
   }
 
-  /// The next offset on the way to the top-level block at [docIndex], or to
-  /// its row [row], that is not mounted, or `null` when there is none.
-  double? _stepToBlock(ScrollPosition position, int docIndex, int? row) {
+  /// The next offset on the way to the target of [hold], in the top-level
+  /// block at [docIndex], that is not mounted, or `null` when there is none.
+  double? _stepToHeld(_JumpHold hold, int docIndex) {
+    final ScrollPosition position = hold.position;
+    final int? row = hold.row;
     final List<_MountedBlockMetrics> mounted = _measureMountedBlocks(position);
     for (final _MountedBlockMetrics item in mounted) {
       if (item.blockIndex == docIndex) {
@@ -2843,18 +2852,25 @@ final class MarkdownController extends ChangeNotifier {
     if (mounted.isEmpty || visibleIndex == null) {
       return null;
     }
-    return _BlockSearch(
-      visibleCount: _visibleDocIndices().length,
-      targetVisibleIdx: visibleIndex,
-      regionOf: () => _hostScrollRegion(position),
-      position: position,
-    ).step(mounted, _searchFractionOf(_document.blocks[docIndex], row, 0.0));
+    final int visibleCount = _visibleDocIndices().length;
+    _BlockSearch? search = hold.search;
+    if (search == null || !search.steersToward(visibleIndex, visibleCount)) {
+      search = hold.search = _BlockSearch(
+        visibleCount: visibleCount,
+        targetVisibleIdx: visibleIndex,
+        regionOf: () => _hostScrollRegion(position),
+        position: position,
+      );
+    }
+    return search.step(
+      mounted,
+      _searchFractionOf(_document.blocks[docIndex], row, 0.0),
+    );
   }
 
   /// Where [rect] of [box] is in the scroll view that holds the top-level
   /// block [blockId], as the offset that brings its top to the viewport top.
-  /// `null` when the box is not laid out in that scroll view, or it does not
-  /// scroll vertically.
+  /// `null` when the box is not laid out in that scroll view.
   ({ScrollPosition position, double offset})? _offsetInBlock(
     String blockId,
     RenderBox box,
@@ -2869,7 +2885,6 @@ final class MarkdownController extends ChangeNotifier {
     );
     if (position == null ||
         viewport == null ||
-        position.axis != Axis.vertical ||
         !position.hasContentDimensions ||
         !box.attached ||
         !box.hasSize) {
@@ -2888,19 +2903,23 @@ final class MarkdownController extends ChangeNotifier {
     return offset.isFinite ? (position: position, offset: offset) : null;
   }
 
-  /// The offset nearest to where [position] is that has the [height] pixels
-  /// from [top] in view.
-  static double _nearestShowing(
+  /// Where [RenderObject.showOnScreen] leaves [position], which scrolls
+  /// [viewport], for [rect] of [box]: the nearest offset that has all of it
+  /// in view.
+  static double _offsetShowing(
     ScrollPosition position,
-    double top,
-    double height,
-  ) {
-    final double bottom = top + height - position.viewportDimension;
-    return _clampToExtents(
-      position,
-      position.pixels.clamp(math.min(top, bottom), math.max(top, bottom)),
-    );
-  }
+    RenderAbstractViewport viewport,
+    RenderBox box,
+    Rect rect,
+  ) => _clampToExtents(
+    position,
+    RevealedOffset.clampOffset(
+          leadingEdgeOffset: viewport.getOffsetToReveal(box, 0.0, rect: rect),
+          trailingEdgeOffset: viewport.getOffsetToReveal(box, 1.0, rect: rect),
+          currentOffset: position.pixels,
+        )?.offset ??
+        position.pixels,
+  );
 
   static double _clampToExtents(ScrollPosition position, double offset) =>
       offset.clamp(position.minScrollExtent, position.maxScrollExtent);
@@ -5493,7 +5512,10 @@ final class _JumpHold {
   final double? Function() offsetOf;
   final VoidCallback onScrolled;
 
+  /// Steps taken so far toward a target that is not mounted, and the search
+  /// that finds them.
   int steps = 0;
+  _BlockSearch? search;
   bool _isMoving = false;
 
   void moveTo(double offset) {
