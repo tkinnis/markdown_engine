@@ -169,6 +169,10 @@ final class MarkdownView extends StatefulWidget {
   /// A place given here replaces one set on [controller]. Later changes of this
   /// value do not move the view; use [MarkdownController.jumpToPlace]. A
   /// streamed view waits for the target block to arrive.
+  ///
+  /// With a [controller] the place stays where it was shown while content
+  /// above it changes height, as [MarkdownController.scrollToAnchor]
+  /// describes; a view without one shows the place once.
   final MarkdownReadingPlace? initialPlace;
 
   /// Optional [MarkdownThemeData] overriding the ambient [MarkdownTheme].
