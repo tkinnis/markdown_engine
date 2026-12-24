@@ -2744,6 +2744,8 @@ final class MarkdownController extends ChangeNotifier {
   /// A list built lazily estimates where its content ends, so a scroll can
   /// reach [sentTo] past the end that the next layout finds. The physics then
   /// spring [position] back, which is the layout moving it and not the reader.
+  /// That starts from [sentTo] exactly, where a finished scroll leaves
+  /// [position]; one running from anywhere else belongs to the reader.
   void _beginHold(
     ScrollPosition position, {
     required double offset,
@@ -2757,7 +2759,7 @@ final class MarkdownController extends ChangeNotifier {
     final double pixels = position.pixels;
     final bool cameToRest =
         !position.isScrollingNotifier.value ||
-        (position.outOfRange && isNear(pixels, sentTo));
+        (position.outOfRange && pixels == sentTo);
     if (_isDisposed ||
         !cameToRest ||
         !isNear(

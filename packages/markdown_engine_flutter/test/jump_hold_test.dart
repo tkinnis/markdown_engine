@@ -672,6 +672,39 @@ void main() {
       variant: TargetPlatformVariant.only(TargetPlatform.macOS),
     );
 
+    testWidgets(
+      'gives way to a key pressed in any frame of a scroll past the end of '
+      'the content',
+      (WidgetTester tester) async {
+        final List<int> ignored = <int>[];
+        for (int frame = 1; frame <= 20; frame++) {
+          await tester.pumpWidget(const SizedBox());
+          final _View view = _View(tester);
+          await view.show(pastEnd);
+          final Future<bool> jump = view.controller.scrollToAnchor('last');
+          await tester.pump();
+          await view.frames(frame);
+          final double before = view.scroll.offset;
+          Actions.invoke(
+            tester.element(_text('Last')),
+            const ScrollIntent(
+              direction: AxisDirection.up,
+              type: ScrollIncrementType.page,
+            ),
+          );
+          await view.land(jump);
+          await view.frames(20);
+          if (view.scroll.offset > before - 300) {
+            ignored.add(frame);
+          }
+        }
+        expect(ignored, isEmpty);
+        // Mutation that fails this test: _beginHold taking a scroll that
+        // starts close to `sentTo` for the spring back from it.
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+    );
+
     testWidgets('gives way to a drag that starts on a view held past the end '
         'of the content', (WidgetTester tester) async {
       final _View view = _View(tester);
