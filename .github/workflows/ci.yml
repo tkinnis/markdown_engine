@@ -165,10 +165,13 @@ jobs:
         if: steps.changes.outputs.code_changed == 'true'
         run: flutter pub get
 
-      - name: Install comparison tooling dependencies
-        if: steps.changes.outputs.compare_pkg == 'true'
-        working-directory: tool/compare
-        run: flutter pub get
+      # `dart format` reads a file's language version from its package's
+      # resolution, so every package it covers is resolved first.
+      - name: Install comparison and release harness dependencies
+        if: steps.changes.outputs.code_changed == 'true'
+        run: |
+          (cd tool/compare && flutter pub get)
+          (cd tool/release_compare && flutter pub get)
 
       - name: Verify code formatting
         if: steps.changes.outputs.code_changed == 'true'
