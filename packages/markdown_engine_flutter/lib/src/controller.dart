@@ -2740,6 +2740,10 @@ final class MarkdownController extends ChangeNotifier {
   /// [sentTo], within the scroll extents of that moment; nothing is held when
   /// it did not come to rest there, or as near as the extents it ended in
   /// allow, as when the reader took it over.
+  ///
+  /// A list built lazily estimates where its content ends, so a scroll can
+  /// reach [sentTo] past the end that the next layout finds. The physics then
+  /// spring [position] back, which is the layout moving it and not the reader.
   void _beginHold(
     ScrollPosition position, {
     required double offset,
@@ -2749,8 +2753,17 @@ final class MarkdownController extends ChangeNotifier {
     required double? Function() offsetOf,
   }) {
     _endHold();
+    bool isNear(double a, double b) => (a - b).abs() <= 0.5;
+    final double pixels = position.pixels;
+    final bool cameToRest =
+        !position.isScrollingNotifier.value ||
+        (position.outOfRange && isNear(pixels, sentTo));
     if (_isDisposed ||
-        (position.pixels - _clampToExtents(position, sentTo)).abs() > 0.5) {
+        !cameToRest ||
+        !isNear(
+          _clampToExtents(position, pixels),
+          _clampToExtents(position, sentTo),
+        )) {
       return;
     }
     final MarkdownBlockNode block = _document.blocks[blockIndex];
@@ -2765,6 +2778,7 @@ final class MarkdownController extends ChangeNotifier {
     );
     _hold = hold;
     position.addListener(hold.handleScroll);
+    position.isScrollingNotifier.addListener(hold.handleScrolling);
     _syncLayoutSettledCallbacks();
     _scheduleHoldCheck();
   }
@@ -2776,6 +2790,7 @@ final class MarkdownController extends ChangeNotifier {
     }
     _hold = null;
     hold.position.removeListener(hold.handleScroll);
+    hold.position.isScrollingNotifier.removeListener(hold.handleScrolling);
     _syncLayoutSettledCallbacks();
   }
 
@@ -2801,8 +2816,7 @@ final class MarkdownController extends ChangeNotifier {
     }
     final ScrollPosition position = hold.position;
     final int? index = _indexForBlockId(hold.blockId);
-    if (position.isScrollingNotifier.value ||
-        index == null ||
+    if (index == null ||
         !identical(
           _document.blocks[index].contentIdentity,
           hold.contentIdentity,
@@ -2816,7 +2830,7 @@ final class MarkdownController extends ChangeNotifier {
       hold.steps = 0;
       hold.search = null;
       next = _clampToExtents(position, offset - hold.lead);
-      if ((next - position.pixels).abs() <= 0.5) {
+      if (!position.outOfRange && (next - position.pixels).abs() <= 0.5) {
         return;
       }
     } else {
@@ -5526,6 +5540,15 @@ final class _JumpHold {
 
   void handleScroll() {
     if (!_isMoving) {
+      onScrolled();
+    }
+  }
+
+  /// Ends the hold when a scroll starts, before it moves anything. One that
+  /// starts past the end of the content is the physics springing back from
+  /// where a layout left the position, which the next check settles.
+  void handleScrolling() {
+    if (position.isScrollingNotifier.value && !position.outOfRange) {
       onScrolled();
     }
   }

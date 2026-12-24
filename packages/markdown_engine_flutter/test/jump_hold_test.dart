@@ -44,9 +44,13 @@ Widget _late(ValueNotifier<double> height) => ValueListenableBuilder<double>(
       SizedBox(height: value, width: 100),
 );
 
-/// A scroll controller whose position counts its listeners.
+/// A scroll controller whose position counts its listeners, and those of its
+/// `isScrollingNotifier`.
 final class _CountingScroll extends ScrollController {
-  int get listeners => (position as _CountingPosition).count;
+  int get listeners {
+    final _CountingPosition counted = position as _CountingPosition;
+    return counted.count + counted.scrolling.count;
+  }
 
   @override
   ScrollPosition createScrollPosition(
@@ -60,13 +64,7 @@ final class _CountingScroll extends ScrollController {
   );
 }
 
-final class _CountingPosition extends ScrollPositionWithSingleContext {
-  _CountingPosition({
-    required super.physics,
-    required super.context,
-    super.oldPosition,
-  });
-
+base mixin _CountsListeners on ChangeNotifier {
   int count = 0;
 
   @override
@@ -80,6 +78,22 @@ final class _CountingPosition extends ScrollPositionWithSingleContext {
     count--;
     super.removeListener(listener);
   }
+}
+
+final class _CountingNotifier = ValueNotifier<bool> with _CountsListeners;
+
+final class _CountingPosition extends ScrollPositionWithSingleContext
+    with _CountsListeners {
+  _CountingPosition({
+    required super.physics,
+    required super.context,
+    super.oldPosition,
+  });
+
+  late final _CountingNotifier scrolling = _CountingNotifier(false);
+
+  @override
+  ValueNotifier<bool> get isScrollingNotifier => scrolling;
 }
 
 /// A host that records what it is asked to report its layouts to.
@@ -186,6 +200,32 @@ final class _View {
     expect(result, isNotNull, reason: 'the jump did not end');
     await tester.pump();
     return result as T;
+  }
+
+  /// Pumps the frames of [jump], which goes past the end of the content, and
+  /// returns the furthest offset it reached.
+  Future<double> sentPastEnd(Future<bool> jump) async {
+    double furthest = 0;
+    void record() {
+      if (scroll.position.outOfRange && scroll.offset > furthest) {
+        furthest = scroll.offset;
+      }
+    }
+
+    scroll.addListener(record);
+    // The extents come down in the layout after the scroll.
+    void recordAfterLayout(Duration _) {
+      record();
+      if (furthest == 0) {
+        tester.binding.addPostFrameCallback(recordAfterLayout);
+      }
+    }
+
+    tester.binding.addPostFrameCallback(recordAfterLayout);
+    expect(await land(jump), isTrue);
+    expect(furthest, greaterThan(0), reason: 'the scroll ended in range');
+    scroll.removeListener(record);
+    return furthest;
   }
 
   /// Lets the background compiles of the mounted diagrams finish, and draws
@@ -473,21 +513,25 @@ void main() {
       });
     }
 
+    const TargetPlatformVariant bothPhysics = TargetPlatformVariant(
+      <TargetPlatform>{TargetPlatform.linux, TargetPlatform.macOS},
+    );
     for (final bool toPlace in <bool>[false, true]) {
-      for (final (double from, double to) in <(double, double)>[
-        (40, 440),
-        (440, 340),
+      // With 12 paragraphs after the heading its top is just within reach, and
+      // with 3 it is not.
+      for (final (double from, double to, int after) in <(double, double, int)>[
+        (40, 440, 3),
+        (440, 340, 12),
+        (440, 340, 3),
       ]) {
-        testWidgets('lands on ${toPlace ? 'a place' : 'an anchor'} near the '
-            'end of the content when content above it goes from $from to $to '
+        testWidgets('lands on ${toPlace ? 'a place' : 'an anchor'} with $after '
+            'paragraphs after it when content above it goes from $from to $to '
             'during the scroll', (WidgetTester tester) async {
           final _View view = _View(tester);
           view.height.value = from;
-          // Enough after the heading for its top to be just reachable in the
-          // case that shrinks, and out of reach in the one that grows.
           await view.show(
             '${_paragraphs(30, 'Before')}$_lateBlock## Last\n\n'
-            '${_paragraphs(to > from ? 3 : 12, 'End')}',
+            '${_paragraphs(after, 'End')}',
           );
           Future<bool> jump() => toPlace
               ? view.controller.jumpToPlace(
@@ -516,10 +560,117 @@ void main() {
           expect(offset, closeTo(view.scroll.offset, 1));
           // Mutations that fail this test: _beginHold told the target's
           // offset within the extents the scroll ended in; for the case that
-          // shrinks, `lead` measured from those extents.
-        });
+          // shrinks, `lead` measured from those extents. For the one that
+          // shrinks with 3 paragraphs after it, `pixels` compared with the
+          // extents left out in _beginHold.
+        }, variant: bothPhysics);
       }
     }
+
+    // The tall paragraphs before the heading make the list expect more after
+    // it than there is, so a scroll to it ends past the end of the content.
+    final String pastEnd =
+        '${_paragraphs(30, 'word ' * 30)}$_lateBlock## Last\n\n'
+        '${_paragraphs(12, 'End')}';
+
+    for (final Duration duration in <Duration>[
+      Duration.zero,
+      const Duration(milliseconds: 220),
+    ]) {
+      for (final bool toPlace in <bool>[false, true]) {
+        testWidgets(
+          'keeps ${toPlace ? 'a place' : 'an anchor'} a scroll over '
+          '${duration.inMilliseconds} ms reaches past the end of the content',
+          (WidgetTester tester) async {
+            final _View view = _View(tester);
+            await view.show(pastEnd);
+            final double sentTo = await view.sentPastEnd(
+              toPlace
+                  ? view.controller.jumpToPlace(
+                      view.headingPlace,
+                      duration: duration,
+                    )
+                  : view.controller.scrollToAnchor('last', duration: duration),
+            );
+            await view.frames(60);
+            expect(view.scroll.offset, lessThan(sentTo - 1));
+            final double top = _topOf(tester, 'Last');
+            for (final double height in <double>[340, 60, 2000]) {
+              await view.grow(height);
+              await view.frames(20);
+              expect(_topOf(tester, 'Last'), closeTo(top, 1));
+            }
+            // Mutations that fail this test: `pixels` compared with the
+            // extents left out in _beginHold; handleScrolling taking the
+            // spring back for a scroll of the reader.
+          },
+          variant: TargetPlatformVariant(<TargetPlatform>{
+            // An animation stops at the end of the content on this one.
+            if (duration == Duration.zero) TargetPlatform.linux,
+            TargetPlatform.macOS,
+          }),
+        );
+      }
+    }
+
+    testWidgets(
+      'does not begin when a drag takes over the animation past the end of '
+      'the content',
+      (WidgetTester tester) async {
+        final _View view = _View(tester);
+        await view.show(pastEnd);
+        final Future<bool> jump = view.controller.scrollToAnchor('last');
+        final ScrollPosition position = view.scroll.position;
+        for (
+          int i = 0;
+          i < 60 && position.pixels < position.maxScrollExtent + 1;
+          i++
+        ) {
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        expect(position.outOfRange, isTrue);
+        // As a scrollbar takes hold of its view, in one event.
+        final Drag drag = position.drag(DragStartDetails(), () {});
+        final double before = position.pixels;
+        await view.land(jump);
+        await view.frames();
+        expect(position.pixels, before);
+        drag.update(
+          DragUpdateDetails(
+            globalPosition: Offset.zero,
+            delta: const Offset(0, 40),
+            primaryDelta: 40,
+          ),
+        );
+        expect(position.pixels, lessThan(before - 5));
+        drag.cancel();
+        await view.frames(60);
+        // Mutation that fails this test: _beginHold holding whatever scrolls
+        // past the end of the content.
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+    );
+
+    testWidgets('gives way to a drag that starts on a view held past the end '
+        'of the content', (WidgetTester tester) async {
+      final _View view = _View(tester);
+      await view.show(pastEnd);
+      await view.sentPastEnd(view.controller.scrollToAnchor('last'));
+      final double before = view.scroll.offset;
+      final TestGesture gesture = await tester.startGesture(
+        const Offset(300, 200),
+      );
+      await gesture.moveBy(const Offset(0, 30));
+      await tester.pump();
+      await gesture.moveBy(const Offset(0, 60));
+      await tester.pump();
+      expect(view.scroll.offset, lessThan(before - 40));
+      final double dragged = view.scroll.offset;
+      await view.grow(340);
+      expect(view.scroll.offset, dragged);
+      await gesture.up();
+      await view.frames(60);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.macOS));
 
     testWidgets('lands on an anchor moved during the scroll in a view that '
         'does not scroll itself', (WidgetTester tester) async {
@@ -577,7 +728,7 @@ void main() {
       expect(_text('Before 29.'), findsOneWidget, reason: 'growth is built');
       await view.grow(200);
       expect(_topOf(tester, 'End'), closeTo(shown, 1));
-      // Mutation that fails this test: _nearestShowing leaving out what the
+      // Mutation that fails this test: _offsetShowing leaving out what the
       // header covers.
     });
 
@@ -847,7 +998,7 @@ void main() {
         await view.land(view.controller.scrollToAnchor('footnotes')),
         isTrue,
       );
-      expect(scroll.listeners, before + 1);
+      expect(scroll.listeners, before + 2);
       await showWith(other);
       expect(scroll.position, same(position));
       expect(scroll.listeners, before);
