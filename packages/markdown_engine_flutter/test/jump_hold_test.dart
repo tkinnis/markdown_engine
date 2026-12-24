@@ -514,8 +514,9 @@ void main() {
           await view.frames(20);
           expect(top, closeTo(_topOf(tester, 'Last'), 1));
           expect(offset, closeTo(view.scroll.offset, 1));
-          // Mutation that fails the growing cases: _beginHold told the
-          // target's offset within the extents the scroll ended in.
+          // Mutations that fail this test: _beginHold told the target's
+          // offset within the extents the scroll ended in; for the case that
+          // shrinks, `lead` measured from those extents.
         });
       }
     }
@@ -703,15 +704,14 @@ void main() {
 
     for (final bool match in <bool>[false, true]) {
       testWidgets('keeps ${match ? 'a match' : 'an anchor'} in an item of a '
-          'list built row by row below growth that moves it out of the built '
-          'range', (WidgetTester tester) async {
+          'list built row by row below a growing item that moves it out of '
+          'the built range', (WidgetTester tester) async {
         final _View view = _View(tester);
-        final String items = <String>[
-          for (int i = 0; i < 200; i++)
-            i == 60 ? '- <a id="goal"></a>Goal\n' : '- Item $i\n',
-        ].join();
+        String items(int count) =>
+            <String>[for (int i = 0; i < count; i++) '- Item $i\n'].join();
         await view.show(
-          '$_lateBlock$items\n${_paragraphs(40, 'After')}',
+          '${items(60)}- Late\n\n  ```late\n  x\n  ```\n'
+          '- <a id="goal"></a>Goal\n${items(200)}',
           renderOptions: const MarkdownRenderOptions(
             virtualizeContainerItems: true,
           ),
