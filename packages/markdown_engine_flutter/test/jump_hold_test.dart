@@ -132,6 +132,7 @@ final class _View {
     String source, {
     MarkdownReadingPlace? initialPlace,
     MarkdownRenderOptions renderOptions = const MarkdownRenderOptions(),
+    double viewHeight = 500,
   }) async {
     await tester.pumpWidget(
       MaterialApp(
@@ -140,7 +141,7 @@ final class _View {
             alignment: Alignment.topLeft,
             child: SizedBox(
               width: 700,
-              height: 500,
+              height: viewHeight,
               child: MarkdownView(
                 source,
                 controller: controller,
@@ -612,6 +613,26 @@ void main() {
         );
       }
     }
+
+    testWidgets(
+      'keeps an anchor a scroll reaches less than half a pixel past the end '
+      'of the content',
+      (WidgetTester tester) async {
+        final _View view = _View(tester);
+        await view.show(pastEnd, viewHeight: 491.3);
+        final double sentTo = await view.sentPastEnd(
+          view.controller.scrollToAnchor('last'),
+        );
+        await view.frames(60);
+        expect(sentTo - view.scroll.offset, inExclusiveRange(0, 0.5));
+        final double top = _topOf(tester, 'Last');
+        await view.grow(340);
+        expect(_topOf(tester, 'Last'), closeTo(top, 1));
+        // Mutation that fails this test: _checkHold leaving a small distance
+        // to a spring back that then ends the hold.
+      },
+      variant: TargetPlatformVariant.only(TargetPlatform.macOS),
+    );
 
     testWidgets(
       'does not begin when a drag takes over the animation past the end of '
@@ -1166,8 +1187,7 @@ void main() {
       expect(view.scroll.offset, closeTo(before + 30, 1));
       await gesture.up();
       await view.frames(30);
-      // Mutation that fails this test: _checkHold not looking at
-      // `isScrollingNotifier`.
+      // Mutation that fails this test: no listener on `isScrollingNotifier`.
     });
 
     testWidgets('ends when the reader scrolls with the keyboard', (
