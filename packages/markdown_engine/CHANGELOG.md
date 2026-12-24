@@ -1,3 +1,11 @@
+## 0.3.1
+
+Lockstep patch release aligned with `markdown_engine_flutter` 0.3.1. The public API is unchanged.
+
+### Fixed
+
+- **HTML Table Column Alignments (`TableNode.alignments`)**: In a table converted from HTML, every entry of `TableNode.alignments` is `TableAlignment.none`, and an `align` is only on the `TableCellNode.alignment` of the cell that carries it. A header cell's `align` was also given to its whole column. The alignments of a pipe table's delimiter row are unchanged ([#2](https://github.com/tkinnis/markdown_engine/issues/2)).
+
 ## 0.3.0
 
 Lockstep minor release aligned with `markdown_engine_flutter` 0.3.0. The public API of 0.2.1 is unchanged and 0.3.0 only adds to it. Every new option except `MarkdownOptions.scriptRule` defaults to the 0.2.1 behaviour; the output changes a 0.2.1 user meets with no option set are listed under **Output Differs From 0.2.1** in Changed, and the remote-image contract fix is the first entry under Fixed.

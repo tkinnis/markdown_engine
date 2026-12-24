@@ -1,3 +1,11 @@
+## 0.3.1
+
+Lockstep patch release aligned with `markdown_engine` 0.3.1. The public API is unchanged.
+
+### Fixed
+
+- **HTML Header Cell `align`**: An `align` on a header cell of an HTML table aligns that cell alone, as in a browser. The cells below it that have no `align` of their own are drawn at the start of their column, where they took the header cell's alignment. A pipe table's delimiter row still aligns the whole column ([#2](https://github.com/tkinnis/markdown_engine/issues/2)).
+
 ## 0.3.0
 
 Lockstep minor release aligned with `markdown_engine` 0.3.0. The public API of 0.2.1 is unchanged and 0.3.0 only adds to it. Every new option except `MarkdownRenderOptions.virtualizeContainerItems` (on by default in scrolling reading views at `virtualizedListMinItems` items; pass `false` to build every list whole), `MarkdownRenderOptions.horizontalScrollbar` (on by default for overflowing tables, code blocks and deeply nested containers; pass `false` to hide the bar), and `MarkdownRenderOptions.diagramViewer` (on by default; pass `false` to draw built-in Mermaid diagrams fitted to the column with no zoom, pan or expanded view) defaults to the 0.2.1 behaviour; the output changes a 0.2.1 user meets with no option set are listed under **Output Differs From 0.2.1** in Changed, which also calls out right-to-left layout, and the two contract fixes are the entries marked **Contract Fix** under Fixed.
