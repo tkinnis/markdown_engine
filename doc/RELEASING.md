@@ -85,7 +85,7 @@ Because `markdown_engine_flutter` depends on `markdown_engine: ^X.Y.Z`, **`markd
 
 ### Step 1: Commit & Tag `vX.Y.Z`
 
-1. Commit release metadata changes using Conventional Commits (for example `chore(release): prepare vX.Y.Z`).
+1. Commit release metadata changes using Conventional Commits (for example `chore(release): prepare vX.Y.Z`), push `main` and wait for CI to pass on it. A push runs only the checks its files call for, so when the last push left some out, start a full run with `gh workflow run ci.yml --ref main` and wait for that one. A tag is pushed once.
 2. Create an annotated git tag matching the lockstep version and verify it locally:
 
 ```bash
@@ -93,7 +93,7 @@ git tag -a "vX.Y.Z" -m "Release vX.Y.Z"
 dart run tool/check_versions.dart --tag "vX.Y.Z"
 ```
 
-3. Push the release commit and tag `vX.Y.Z` so `.github/workflows/ci.yml` runs the full CI suite against `--tag vX.Y.Z`.
+3. Push the tag `vX.Y.Z` by name so `.github/workflows/ci.yml` runs the full CI suite against `--tag vX.Y.Z`.
 
 ### Step 2: Publish `packages/markdown_engine` First
 

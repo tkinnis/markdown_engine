@@ -6,6 +6,9 @@ on:
     tags: ["v*"]
   pull_request:
     branches: [main]
+  # A run started by hand has no earlier commit to compare with, so it
+  # covers every scope.
+  workflow_dispatch:
 
 permissions:
   contents: read
