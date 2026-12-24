@@ -182,10 +182,10 @@ void main() {
       final BandedTextLayout layout = layOut(
         const TextSpan(style: _style, text: '中文中文中文中文中文中文'),
       );
-      expect(_box(layout, 0).left, 280);
+      expect(_box(layout, 0).left, _at(280));
       expect(_box(layout, 0).top, 0);
-      expect(_box(layout, 7).left, 280);
-      expect(_box(layout, 7).top, 16);
+      expect(_box(layout, 7).left, _at(280));
+      expect(_box(layout, 7).top, _at(16));
       expect(layout.debugProbes, greaterThan(0));
       // Mutation that fails this test: read the line's word boundary in
       // place of the probe.
@@ -199,7 +199,7 @@ void main() {
         const TextSpan(style: _style, text: url),
       );
       expect(_box(layout, 0).left, 0);
-      expect(_box(layout, 0).top, 200);
+      expect(_box(layout, 0).top, _at(200));
       expect(layout.debugProbes, greaterThan(0));
       // Mutation that fails this test: no probe (an emergency break is kept
       // beside the float).
@@ -209,10 +209,10 @@ void main() {
       final BandedTextLayout layout = layOut(
         const TextSpan(style: _style, text: 'well-known'),
       );
-      expect(_box(layout, 0).left, 280);
+      expect(_box(layout, 0).left, _at(280));
       expect(_box(layout, 0).top, 0);
-      expect(_box(layout, 5).left, 280);
-      expect(_box(layout, 5).top, 16);
+      expect(_box(layout, 5).left, _at(280));
+      expect(_box(layout, 5).top, _at(16));
     });
 
     test('an unbreakable 200-px unit ended by a forced break moves below', () {
@@ -231,9 +231,9 @@ void main() {
           ),
         ],
       );
-      expect(layout.placeholderBoxes.single.top, 200);
+      expect(layout.placeholderBoxes.single.top, _at(200));
       expect(layout.placeholderBoxes.single.left, 0);
-      expect(_box(layout, 2).top, 216);
+      expect(_box(layout, 2).top, _at(216));
       expect(layout.debugProbes, 0);
       // Mutation that fails this test: accept a line wider than its band.
     });
@@ -242,9 +242,9 @@ void main() {
       final BandedTextLayout layout = layOut(
         const TextSpan(style: _style, text: 'ab\ncd\nef\ngh'),
       );
-      expect(_box(layout, 0).left, 280);
-      expect(_box(layout, 9).left, 280);
-      expect(_box(layout, 9).top, 48);
+      expect(_box(layout, 0).left, _at(280));
+      expect(_box(layout, 9).left, _at(280));
+      expect(_box(layout, 9).top, _at(48));
       expect(layout.debugProbes, 0);
       // Mutation that fails this test: probe every line.
     });
@@ -286,8 +286,8 @@ void main() {
     );
     final ui.LineMetrics first = layout.lineMetrics.first;
     expect(first.height, greaterThanOrEqualTo(60));
-    expect(layout.bands.first.keptRect.left, 100);
-    expect(layout.bands.first.keptRect.right, 300);
+    expect(layout.bands.first.keptRect.left, _at(100));
+    expect(layout.bands.first.keptRect.right, _at(300));
     expect(first.left + first.width, lessThanOrEqualTo(300.5));
     expect(layout.debugBandLayouts, lessThan(8));
     // Mutation that fails this test: the band's height from the style's line
@@ -573,7 +573,7 @@ void main() {
           floatGap: 20,
         ),
       );
-      expect(layout.floats.single.marginRect.right, 140);
+      expect(layout.floats.single.marginRect.right, _at(140));
       expect(_box(layout, 1).left, _at(140));
       final double b = _box(layout, 3).left;
       expect(b % (8 * unit), moreOrLessEquals(0, epsilon: 0.01));
@@ -596,7 +596,7 @@ void main() {
       ),
     );
     expect(layout.bands, hasLength(2));
-    expect(layout.bands[0].origin.dx, 240);
+    expect(layout.bands[0].origin.dx, _at(240));
     expect(layout.bands[1].origin.dx, 0);
     expect(layout.bands[1].start, 10);
     // Mutation that fails this test: compare the float's edges with the
@@ -679,7 +679,7 @@ void main() {
         layout.bands.single.keptRect,
         _atRect(const Rect.fromLTRB(0, 100, 400, 116)),
       );
-      expect(layout.size.width, 400);
+      expect(layout.size.width, _at(400));
       expect(layout.size.height, _at(116));
       // Mutation that fails this test: ignore band.top (the line is drawn
       // over the image, at y = 0).
@@ -696,7 +696,7 @@ void main() {
       );
       expect(_box(layout, 0).top, _at(50));
       expect(_box(layout, 0).left, _at(0));
-      expect(layout.size.width, 400);
+      expect(layout.size.width, _at(400));
       expect(layout.size.height, _at(66));
       // Mutation that fails this test: ignore band.top.
     });
@@ -799,7 +799,7 @@ void main() {
           exclusions: _leftFloat(room: 160, bottom: 16),
         ),
       );
-      expect(left.firstLineStartInset, 240);
+      expect(left.firstLineStartInset, _at(240));
       final BandedTextLayout right = _lay(
         BandedTextInput(
           text: const TextSpan(style: _style, text: 'aaaa bbbb cccc dddd'),
@@ -814,8 +814,8 @@ void main() {
           ),
         ),
       );
-      expect(right.bands.first.keptRect.right, 160);
-      expect(right.firstLineStartInset, 240);
+      expect(right.bands.first.keptRect.right, _at(160));
+      expect(right.firstLineStartInset, _at(240));
       // Mutation that fails this test: firstLineStartInset returns 0.
     });
   });
@@ -845,8 +845,8 @@ void main() {
     expect(layout.bands, hasLength(2));
     expect(layout.bands[1].start, 10);
     expect(layout.bands[1].mark, isEmpty);
-    expect(layout.placeholderBoxes.single.top, 16);
-    expect(layout.size.height, 32);
+    expect(layout.placeholderBoxes.single.top, _at(16));
+    expect(layout.size.height, _at(32));
     // Mutation that fails this test: give the band its context mark (the
     // paragraph layout breaks before the box, so a line holding only the
     // mark comes first).
@@ -871,7 +871,7 @@ void main() {
         ),
       );
       expect(_box(layout, 0).top, 0);
-      expect(_box(layout, 25).top, 116);
+      expect(_box(layout, 25).top, _at(116));
       expect(_box(layout, 25).left, 0);
       expect(layout.debugProbes, greaterThan(0));
       // Mutation that fails this test: probe the slice after a short word
@@ -888,8 +888,8 @@ void main() {
           exclusions: _leftFloat(room: 120, bottom: 200),
         ),
       );
-      expect(_box(layout, 15).top, 48);
-      expect(_box(layout, 15).left, 280);
+      expect(_box(layout, 15).top, _at(48));
+      expect(_box(layout, 15).left, _at(280));
       expect(layout.debugProbes, 0);
       // Mutation that fails this test: probe lines that end at a space.
     });
