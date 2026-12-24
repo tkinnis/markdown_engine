@@ -1470,36 +1470,49 @@ void main() {
       expect(table.shiftSpan(4, 1).headers[0].colspan, 2);
     });
 
-    // Mutation: copy `cell.alignment` onto covered colspan filler slots
-    // (`html_block_parser.dart:5340`) or emit spanning header `alignment` in
-    // `TableNode.alignments` (`html_block_parser.dart:5428`) -> covered slots
-    // or `table.alignments` inherit the spanning banner's alignment.
+    // Mutation: copy a header cell's `alignment` into `TableNode.alignments`,
+    // or onto the slots its `colspan` covers. A table's column alignments are
+    // the delimiter row's, and an HTML table has none.
     test(
-      'spanning <th align> keeps covered filler slots and TableNode.alignments '
-      'at TableAlignment.none while preserving single-column header alignment',
+      'an HTML cell keeps its align to itself, with no column alignment',
       () {
-        const String src =
+        for (final bool resolveHtml in <bool>[true, false]) {
+          TableNode tableOf(String src) {
+            final MarkdownDocument doc = engine.parse(
+              src,
+              options: MarkdownOptions(resolveHtml: resolveHtml),
+            );
+            return (doc.blocks.single as HtmlBlockNode).resolvedBlocks.single
+                as TableNode;
+          }
+
+          final TableNode table = tableOf(
             '<table>'
             '<thead><tr><th colspan="2" align="center">Banner</th>'
             '<th align="right">Num</th></tr></thead>'
-            '<tbody><tr><td>A</td><td>B</td><td>1</td></tr></tbody>'
-            '</table>\n';
-        final MarkdownDocument doc = engine.parse(
-          src,
-          options: const MarkdownOptions(resolveHtml: true),
-        );
-        final TableNode table =
-            (doc.blocks.single as HtmlBlockNode).resolvedBlocks.single
-                as TableNode;
-        expect(table.headers[0].alignment, TableAlignment.center);
-        expect(table.headers[0].colspan, 2);
-        expect(table.headers[1].alignment, TableAlignment.none);
-        expect(table.headers[2].alignment, TableAlignment.right);
-        expect(table.alignments, const <TableAlignment>[
-          TableAlignment.none,
-          TableAlignment.none,
-          TableAlignment.right,
-        ]);
+            '<tbody><tr><td>A</td><td align="center">B</td><td>1</td></tr>'
+            '</tbody></table>\n',
+          );
+          final String reason = 'resolveHtml $resolveHtml';
+          expect(table.headers[0].alignment, TableAlignment.center);
+          expect(table.headers[0].colspan, 2);
+          expect(table.headers[1].alignment, TableAlignment.none);
+          expect(table.headers[2].alignment, TableAlignment.right);
+          expect(
+            table.rows.single.map((TableCellNode cell) => cell.alignment),
+            const <TableAlignment>[
+              TableAlignment.none,
+              TableAlignment.center,
+              TableAlignment.none,
+            ],
+            reason: reason,
+          );
+          expect(
+            table.alignments,
+            List<TableAlignment>.filled(3, TableAlignment.none),
+            reason: reason,
+          );
+        }
       },
     );
 

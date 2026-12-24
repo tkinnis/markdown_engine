@@ -1088,6 +1088,62 @@ void main() {
       },
     );
 
+    // Mutation: give an HTML table's columns its header cells' alignment ->
+    // the unaligned body cells are drawn right and centred.
+    testWidgets('an align on an HTML header cell leaves the cells below it at '
+        'the start, and a pipe table aligns its whole column', (
+      WidgetTester tester,
+    ) async {
+      TextAlign? alignOf(String text) =>
+          tester.widget<Text>(find.text(text)).textAlign;
+      const String cells =
+          '<th align="right">HeadA</th><th align="center">HeadB</th>';
+      const String body =
+          '<tr><td>a1</td><td>b1</td></tr>'
+          '<tr><td align="center">a2</td><td>b2</td></tr>';
+      for (final (String name, MarkdownOptions options)
+          in <(String, MarkdownOptions)>[
+            ('default', const MarkdownOptions()),
+            ('github', const MarkdownOptions.github()),
+            ('githubComment', const MarkdownOptions.githubComment()),
+          ]) {
+        for (final String table in <String>[
+          '<table><thead><tr>$cells</tr></thead><tbody>$body</tbody></table>\n',
+          '<table><tr>$cells</tr>$body</table>\n',
+        ]) {
+          await tester.pumpWidget(
+            MaterialApp(
+              home: Scaffold(
+                body: MarkdownView(table, options: options, selectable: false),
+              ),
+            ),
+          );
+          await tester.pumpAndSettle();
+          final String reason = '$name: $table';
+          expect(alignOf('HeadA'), TextAlign.right, reason: reason);
+          expect(alignOf('HeadB'), TextAlign.center, reason: reason);
+          expect(alignOf('a1'), TextAlign.start, reason: reason);
+          expect(alignOf('b1'), TextAlign.start, reason: reason);
+          expect(alignOf('a2'), TextAlign.center, reason: reason);
+          expect(alignOf('b2'), TextAlign.start, reason: reason);
+        }
+        await tester.pumpWidget(
+          MaterialApp(
+            home: Scaffold(
+              body: MarkdownView(
+                '| HeadA | HeadB |\n| ---: | :---: |\n| a1 | b1 |\n',
+                options: options,
+                selectable: false,
+              ),
+            ),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(alignOf('a1'), TextAlign.right, reason: name);
+        expect(alignOf('b1'), TextAlign.center, reason: name);
+      }
+    });
+
     // Mutations:
     // (a) Ignore `cell.colspan` and render through Flutter's `Table` ->
     //     `'Measurements'` shifts to column 0 and row 0 keeps a bisecting

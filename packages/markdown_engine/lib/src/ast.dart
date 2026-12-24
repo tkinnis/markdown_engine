@@ -3486,7 +3486,11 @@ final class TableNode extends MarkdownBlockNode {
     ]);
   }
 
-  /// Column alignment specifications from the delimiter row.
+  /// Column alignment specifications from the delimiter row, one per column.
+  ///
+  /// Every entry is [TableAlignment.none] for a table converted from HTML,
+  /// whose `align` attributes belong to single cells
+  /// ([TableCellNode.alignment]).
   List<TableAlignment> get alignments =>
       _frozen ? _alignments : _asUnmodifiableListView(_alignments);
 

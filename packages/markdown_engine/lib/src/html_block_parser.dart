@@ -10964,23 +10964,10 @@ final class _HtmlAstBuilder {
             ),
         ]);
 
-    final List<TableAlignment> alignmentList = List<TableAlignment>.filled(
-      maxCols,
-      TableAlignment.none,
-    );
-    if (finalHeaders.isNotEmpty) {
-      forEachActiveTableCell(finalHeaders, (
-        TableCellNode cell,
-        int col,
-        int span,
-      ) {
-        if (span == 1) {
-          alignmentList[col] = cell.alignment;
-        }
-      }, maxColumns: maxCols);
-    }
+    // An `align` belongs to the cell that carries it: an HTML table has no
+    // delimiter row to align a whole column.
     final List<TableAlignment> alignments = freezeFreshList<TableAlignment>(
-      alignmentList,
+      List<TableAlignment>.filled(maxCols, TableAlignment.none),
     );
 
     if (_resolveHtml) {
