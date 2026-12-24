@@ -434,8 +434,8 @@ List<String> verifyDefaultOptionsGolden({
 ///   input (a key of [liveOutputs]); its `0.2.1` entry is still in
 ///   [goldenOutputs]; its live output equals its `output`; its `0.2.1` entry
 ///   differs from its `output`; and its `changelog` is, verbatim, one of the
-///   sub-bullets of the `- **Output Differs From 0.2.1**:` bullet in the first
-///   `## ` section of [changelogText] (see [outputDiffersChangelogLines]).
+///   sub-bullets of a `- **Output Differs From 0.2.1**:` bullet of a release
+///   after 0.2.1 in [changelogText] (see [outputDiffersChangelogLines]).
 List<String> checkDefaultOptionsGolden({
   required Map<String, String> goldenOutputs,
   required Map<String, ({String changelog, String output})> intendedDifferences,
@@ -489,29 +489,33 @@ List<String> checkDefaultOptionsGolden({
   return issues;
 }
 
-/// The sub-bullets of the `- **Output Differs From 0.2.1**:` bullet in the
-/// first `## ` section of [changelogText], each without its `  - ` marker.
+/// The sub-bullets of the `- **Output Differs From 0.2.1**:` bullets of the
+/// releases after 0.2.1 in [changelogText], each without its `  - ` marker.
+///
+/// The releases after 0.2.1 are the `## ` sections above the `## 0.2.1` one,
+/// the newest first: a change stays named by the release that made it.
 ///
 /// The bullet is a line that starts with `- **Output Differs From 0.2.1**:`
 /// at column 0; its sub-bullets are the consecutive lines after it that start
 /// with `  - `, and the first line that does not ends them. A line anywhere
-/// else, including a sub-bullet of another bullet or of an older section,
-/// is not read.
+/// else, including a sub-bullet of another bullet or one in the section of
+/// 0.2.1 or of an older release, is not read.
 Set<String> outputDiffersChangelogLines(String changelogText) {
   const String bullet = '- **Output Differs From 0.2.1**:';
   const String subBullet = '  - ';
   final Set<String> lines = <String>{};
-  bool inFirstSection = false;
+  bool inRelease = false;
   bool inBullet = false;
   for (final String raw in const LineSplitter().convert(changelogText)) {
     if (raw.startsWith('## ')) {
-      if (inFirstSection) {
+      if (raw.trimRight() == '## 0.2.1') {
         break;
       }
-      inFirstSection = true;
+      inRelease = true;
+      inBullet = false;
       continue;
     }
-    if (!inFirstSection) {
+    if (!inRelease) {
       continue;
     }
     if (inBullet && raw.startsWith(subBullet)) {

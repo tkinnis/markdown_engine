@@ -4163,11 +4163,45 @@ final class ExtraTableNode extends TableNode {
       );
 
       test(
-        'a listed key whose line is not an Output Differs sub-bullet of the first section names no CHANGELOG entry',
+        'a line of any release after 0.2.1 names the change, whichever release came first in the file',
+        () {
+          // Mutation: read only the first section, or keep only the lines of
+          // the last section read, and one of these reports the key.
+          expect(
+            check(
+              changelogText: '## 0.3.1\n\n### Fixed\n\n- A fix.\n\n$changelog',
+            ),
+            isEmpty,
+          );
+          expect(
+            check(
+              changelogText:
+                  '## 0.4.0\n\n### Changed\n\n'
+                  '- **Output Differs From 0.2.1**: Newer entry.\n'
+                  '  - Another input renders differently (Changed).\n\n'
+                  '$changelog',
+            ),
+            isEmpty,
+          );
+          expect(
+            check(
+              changelogText:
+                  '## 0.4.0\n\n### Changed\n\n'
+                  '- **Output Differs From 0.2.1**: Newer entry.\n'
+                  '  - $listedLine\n\n'
+                  '${changelog.replaceFirst('  - $listedLine\n', '')}',
+            ),
+            isEmpty,
+          );
+        },
+      );
+
+      test(
+        'a listed key whose line is not an Output Differs sub-bullet of a release after 0.2.1 names no CHANGELOG entry',
         () {
           // Mutation: accept the line anywhere in the file, or under the
-          // Output Differs bullet of any section, or as a substring of a
-          // sub-bullet, and a variant below passes.
+          // Output Differs bullet of 0.2.1 or an older release, or as a
+          // substring of a sub-bullet, and a variant below passes.
           const List<String> expected = <String>[
             'intended difference names no CHANGELOG entry: corpus/b.md',
           ];
@@ -4197,7 +4231,7 @@ final class ExtraTableNode extends TableNode {
             ),
             expected,
           );
-          // Under an Output Differs bullet of an older section.
+          // Under an Output Differs bullet of 0.2.1 itself.
           expect(
             check(
               changelogText:
