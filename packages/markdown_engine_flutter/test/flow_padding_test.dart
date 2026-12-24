@@ -918,6 +918,9 @@ void main() {
       10.0,
     );
     const TextStyle ahem16 = TextStyle(fontFamily: 'Ahem', fontSize: 16.0);
+    // A platform's text layout answers Ahem's 16 px to a rounding error.
+    Matcher near(double value) => moreOrLessEquals(value, epsilon: 0.01);
+    Matcher nearSize(Size value) => within<Size>(distance: 0.01, from: value);
 
     // Mutation: replace `horizontalOverflowExtent(...) == 0.0` with
     // `width > fixed + yieldable + requiredBelow` in resolveNestedInset ->
@@ -1254,12 +1257,12 @@ void main() {
                   '$direction expand=$expandWidth w=${entry.width}';
               expect(
                 box.size,
-                Size(entry.width, expectedHeight),
+                nearSize(Size(entry.width, expectedHeight)),
                 reason: label,
               );
               expect(
                 box.getDryLayout(box.constraints),
-                Size(entry.width, expectedHeight),
+                nearSize(Size(entry.width, expectedHeight)),
                 reason: label,
               );
               expect(
@@ -1269,12 +1272,12 @@ void main() {
               );
               expect(
                 box.getMinIntrinsicHeight(entry.width),
-                expectedHeight,
+                near(expectedHeight),
                 reason: label,
               );
               expect(
                 box.getMaxIntrinsicHeight(entry.width),
-                expectedHeight,
+                near(expectedHeight),
                 reason: label,
               );
               expect(actualFirstBaseline, isNotNull, reason: label);
@@ -1286,9 +1289,7 @@ void main() {
               final double? actualLastBaseline = box.lastAlphabeticBaseline;
               expect(
                 actualLastBaseline,
-                entry.yielded
-                    ? actualFirstBaseline
-                    : actualFirstBaseline! + 16.0,
+                near(actualFirstBaseline! + (entry.yielded ? 0.0 : 16.0)),
                 reason: label,
               );
               expect(
@@ -1301,12 +1302,12 @@ void main() {
               // padding: 30 + 208 = 238.
               expect(
                 box.getMinIntrinsicWidth(double.infinity),
-                114.0,
+                near(114.0),
                 reason: label,
               );
               expect(
                 box.getMaxIntrinsicWidth(double.infinity),
-                238.0,
+                near(238.0),
                 reason: label,
               );
             }
@@ -1364,9 +1365,9 @@ void main() {
               );
           expect(
             box.getMinIntrinsicWidth(double.infinity),
-            scenario.expectedMin,
+            near(scenario.expectedMin),
           );
-          expect(box.getMaxIntrinsicWidth(double.infinity), 236.0);
+          expect(box.getMaxIntrinsicWidth(double.infinity), near(236.0));
         }
       },
     );
@@ -1510,10 +1511,14 @@ void main() {
               TextDirection.rtl => entry.yielded ? 0.0 : 12.0,
             };
             final String label = 'flow $direction w=${entry.width}';
-            expect(box.size, Size(entry.width, expectedHeight), reason: label);
+            expect(
+              box.size,
+              nearSize(Size(entry.width, expectedHeight)),
+              reason: label,
+            );
             expect(
               box.getDryLayout(box.constraints),
-              Size(entry.width, expectedHeight),
+              nearSize(Size(entry.width, expectedHeight)),
               reason: label,
             );
             expect(
@@ -1530,7 +1535,7 @@ void main() {
             final double? actualLast = box.lastAlphabeticBaseline;
             expect(
               actualLast,
-              entry.yielded ? actualFirst : actualFirst! + 16.0,
+              near(actualFirst! + (entry.yielded ? 0.0 : 16.0)),
               reason: label,
             );
             expect(

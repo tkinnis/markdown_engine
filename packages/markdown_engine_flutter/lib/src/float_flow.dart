@@ -237,8 +237,12 @@ final class FloatExclusions {
     return FloatExclusions(<FloatExclusion>[...floats, ...other.floats]);
   }
 
+  /// Whether [margin] and the band between [top] and [bottom] share more
+  /// height than [_fitTolerance]: a line that starts a rounding error above a
+  /// float's bottom is below the float.
   static bool _crosses(Rect margin, double top, double bottom) =>
-      margin.top < bottom && margin.bottom > top;
+      margin.top < bottom - _fitTolerance &&
+      margin.bottom > top + _fitTolerance;
 
   /// The room the floats leave between [top] and [bottom]: `left` is the
   /// right edge of the rightmost left float whose margin box crosses that
@@ -271,13 +275,14 @@ final class FloatExclusions {
       if (_crosses(floats[i].marginRect, top, bottom)) i,
   ];
 
-  /// The nearest margin-box bottom below [y], where the room beside the
-  /// floats next grows, or infinity when no float reaches below [y].
+  /// The nearest margin-box bottom more than [_fitTolerance] below [y], where
+  /// the room beside the floats next grows, or infinity when no float reaches
+  /// below it.
   double nextEdgeBelow(double y) {
     double next = double.infinity;
     for (final FloatExclusion float in floats) {
       final double bottom = float.marginRect.bottom;
-      if (bottom > y && bottom < next) {
+      if (bottom > y + _fitTolerance && bottom < next) {
         next = bottom;
       }
     }
@@ -1256,8 +1261,8 @@ FloatBand nextBandFor(
   }
 }
 
-/// How much narrower than the room a float may be and still fit, which
-/// absorbs the single-precision positions of text layout.
+/// How far a box may overrun the room beside or above a float and still fit,
+/// which absorbs the single-precision positions of text layout.
 const double _fitTolerance = 0.01;
 
 /// Whether a floated image of [imageSize], whose margin box adds [gap], fits

@@ -626,7 +626,7 @@ void main() {
       expect(spaced.leafText, 'a ￼b');
       expect(
         _glyph(tester, spaced, 3).left - _glyph(tester, spaced, 0).left,
-        32,
+        moreOrLessEquals(32, epsilon: 0.01),
       );
 
       // Beside the float a band holds 15 glyphs; the 20 of `a…a<img>b…b`
@@ -641,7 +641,7 @@ void main() {
       final Rect first = _glyph(tester, joined, 0);
       final Rect last = _glyph(tester, joined, 20);
       expect(last.top, first.top);
-      expect(last.left - first.left, 19 * 16);
+      expect(last.left - first.left, moreOrLessEquals(19 * 16, epsilon: 0.01));
     });
 
     // Mutation: hard-code the float gap to 20 in the flow text.
@@ -1545,7 +1545,7 @@ void main() {
         final Uint8List pixels = await _pixels(tester, key);
         Color at(int offset) {
           final Rect glyph = _globalGlyph(box, offset).shift(-origin);
-          expect(glyph.width, 16.0);
+          expect(glyph.width, moreOrLessEquals(16, epsilon: 0.01));
           return _pixel(tester, pixels, key, glyph.center);
         }
 
@@ -1648,10 +1648,13 @@ void main() {
         // The glyph below the cut whose left edge is the selection end's x.
         final double lineTop = _globalGlyph(box, cut).top;
         int below = cut;
-        while (_globalGlyph(box, below).left < end.right) {
+        while (_globalGlyph(box, below).left < end.right - 0.01) {
           below++;
         }
-        expect(_globalGlyph(box, below).left, end.right);
+        expect(
+          _globalGlyph(box, below).left,
+          moreOrLessEquals(end.right, epsilon: 0.01),
+        );
         expect(_globalGlyph(box, below).top, lineTop);
         expect(below, greaterThan(cut));
         await _shift(tester, LogicalKeyboardKey.arrowDown);

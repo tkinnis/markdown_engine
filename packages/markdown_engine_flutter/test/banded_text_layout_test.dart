@@ -21,7 +21,9 @@ import 'package:markdown_engine_flutter/src/inline_controls.dart'
 import 'package:markdown_engine_flutter/src/text_layout.dart';
 
 // BandedTextLayout driven directly with real painters, in Ahem at 16 px: one
-// character is 16 px wide, so a line of a 400-px box holds 25.
+// character is 16 px wide, so a line of a 400-px box holds 25. A platform's
+// text layout answers those 16 px to a rounding error, so positions are
+// compared within [_near].
 
 const TextStyle _style = TextStyle(fontFamily: 'Ahem', fontSize: 16);
 const TextStyle _code = TextStyle(
@@ -58,6 +60,16 @@ BandedTextLayout _lay(BandedTextInput input) {
   layout.layout(input);
   return layout;
 }
+
+/// How far a text position may be from the whole pixel it stands for.
+const double _near = 0.01;
+
+Matcher _at(double value) => moreOrLessEquals(value, epsilon: _near);
+
+Matcher _atOffset(Offset value) =>
+    offsetMoreOrLessEquals(value, epsilon: _near);
+
+Matcher _atRect(Rect value) => rectMoreOrLessEquals(value, epsilon: _near);
 
 ui.TextBox _box(MarkdownTextLayout layout, int offset) =>
     layout.boxesForRange(offset, offset + 1).first;
@@ -119,7 +131,7 @@ void main() {
     // 272 px of text precede the anchor, and a 220-px margin box leaves 180
     // beside it: the float goes to the first line's bottom.
     final FloatExclusion float = layout.floats.single;
-    expect(float.imageRect, const Rect.fromLTWH(0, 16, 200, 40));
+    expect(float.imageRect, _atRect(const Rect.fromLTWH(0, 16, 200, 40)));
     // The first line is laid out as the unsplit text lays it out.
     final TextPainter unsplit = TextPainter(
       text: const TextSpan(style: _style, text: before + after),
@@ -141,8 +153,8 @@ void main() {
     // The lines beside the float start at its margin box, and the text
     // below it returns to the content box.
     final int f = before.length + 1 + 'dd eeee '.length;
-    expect(_box(layout, f).left, 220);
-    expect(_box(layout, f).top, 16);
+    expect(_box(layout, f).left, _at(220));
+    expect(_box(layout, f).top, _at(16));
     final List<ui.LineMetrics> lines = layout.lineMetrics;
     expect(lines.last.left, 0);
     expect(lines.last.baseline, greaterThan(56));
@@ -562,13 +574,34 @@ void main() {
         ),
       );
       expect(layout.floats.single.marginRect.right, 140);
-      expect(_box(layout, 1).left, 140);
+      expect(_box(layout, 1).left, _at(140));
       final double b = _box(layout, 3).left;
       expect(b % (8 * unit), moreOrLessEquals(0, epsilon: 0.01));
       expect(b, moreOrLessEquals(16 * unit, epsilon: 0.01));
       // Mutation that fails this test: pass 0 as the origin (the stop moves
       // by the margin box's width, to 268).
     });
+  });
+
+  test('a line that starts a rounding error above a float\'s bottom is below '
+      'the float', () {
+    // Text layout answers single-precision heights, so a line 16 px tall may
+    // end a hair above a float bottom at 16.
+    final BandedTextLayout layout = _lay(
+      BandedTextInput(
+        text: const TextSpan(style: _style, text: 'aaaa bbbb cccc dddd'),
+        paragraph: _ltr,
+        contentWidth: 400,
+        exclusions: _leftFloat(room: 160, bottom: 16.000002),
+      ),
+    );
+    expect(layout.bands, hasLength(2));
+    expect(layout.bands[0].origin.dx, 240);
+    expect(layout.bands[1].origin.dx, 0);
+    expect(layout.bands[1].start, 10);
+    // Mutation that fails this test: compare the float's edges with the
+    // band's exactly in `FloatExclusions` (the second line stays beside the
+    // float).
   });
 
   test('each band has its own mirror, drawn and measured at its place', () {
@@ -586,8 +619,8 @@ void main() {
       ),
     );
     expect(layout.bands, hasLength(2));
-    expect(layout.bands[0].origin, const Offset(240, 0));
-    expect(layout.bands[1].origin, const Offset(0, 16));
+    expect(layout.bands[0].origin, _atOffset(const Offset(240, 0)));
+    expect(layout.bands[1].origin, _atOffset(const Offset(0, 16)));
     final MarkdownMirroredText mirror = layout.mirror(
       text(const Color(0xFFFF0000)),
     );
@@ -601,9 +634,9 @@ void main() {
     }
     final _RecordingCanvas canvas = _RecordingCanvas();
     mirror.paint(canvas, const Offset(5, 7));
-    expect(canvas.paragraphs, <Offset>[
-      const Offset(245, 7),
-      const Offset(5, 23),
+    expect(canvas.paragraphs, <Matcher>[
+      _atOffset(const Offset(245, 7)),
+      _atOffset(const Offset(5, 23)),
     ]);
     layout.releaseMirror();
     expect(mirror.debugDisposed, isTrue);
@@ -638,15 +671,16 @@ void main() {
         const Rect.fromLTWH(0, 0, 390, 100),
       );
       expect(
-        _box(layout, 1),
-        const TextBox.fromLTRBD(0, 100, 16, 116, TextDirection.ltr),
+        _box(layout, 1).toRect(),
+        _atRect(const Rect.fromLTRB(0, 100, 16, 116)),
       );
       expect(layout.bands.single.origin, const Offset(0, 100));
       expect(
         layout.bands.single.keptRect,
-        const Rect.fromLTRB(0, 100, 400, 116),
+        _atRect(const Rect.fromLTRB(0, 100, 400, 116)),
       );
-      expect(layout.size, const Size(400, 116));
+      expect(layout.size.width, 400);
+      expect(layout.size.height, _at(116));
       // Mutation that fails this test: ignore band.top (the line is drawn
       // over the image, at y = 0).
     });
@@ -660,9 +694,10 @@ void main() {
           exclusions: _leftFloat(room: -10, bottom: 50),
         ),
       );
-      expect(_box(layout, 0).top, 50);
-      expect(_box(layout, 0).left, 0);
-      expect(layout.size, const Size(400, 66));
+      expect(_box(layout, 0).top, _at(50));
+      expect(_box(layout, 0).left, _at(0));
+      expect(layout.size.width, 400);
+      expect(layout.size.height, _at(66));
       // Mutation that fails this test: ignore band.top.
     });
   });
@@ -684,7 +719,7 @@ void main() {
       expect(layout.bands[1].mark, hasLength(1));
       const int c = 11;
       final ui.TextBox box = _box(layout, c);
-      expect(box.top, 16);
+      expect(box.top, _at(16));
       expect(layout.positionForOffset(centre(box)).offset, anyOf(c, c + 1));
       expect(
         layout.positionForOffset(Offset(box.left + 2, box.top + 8)).offset,
@@ -699,9 +734,9 @@ void main() {
       // Mutation that fails this: glyphAt returns the painter range start.
       expect(
         layout.caretOffset(const TextPosition(offset: c)),
-        Offset(box.left, box.top),
+        _atOffset(Offset(box.left, box.top)),
       );
-      expect(layout.caretHeight(const TextPosition(offset: c)), 16);
+      expect(layout.caretHeight(const TextPosition(offset: c)), _at(16));
       // Mutation that fails this: caretOffset passes the logical offset to
       // the painter.
     });
@@ -732,7 +767,7 @@ void main() {
       expect(layout.bands.single.painterText, 'abcd');
       const int c = 3;
       final ui.TextBox box = _box(layout, c);
-      expect(box.left, 30 + 32);
+      expect(box.left, _at(30 + 32));
       // The caret before `c` stands before the anchor; after `c` it is 4.
       expect(
         layout.positionForOffset(Offset(box.left + 2, box.top + 8)).offset,
@@ -748,7 +783,7 @@ void main() {
       );
       expect(
         layout.caretOffset(const TextPosition(offset: c)),
-        Offset(box.left, box.top),
+        _atOffset(Offset(box.left, box.top)),
       );
       // Mutations that fail this test: positionForOffset answers in painter
       // offsets; glyphAt maps its range start as a caret position, before

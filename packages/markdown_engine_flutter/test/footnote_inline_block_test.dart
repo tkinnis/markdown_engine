@@ -930,8 +930,15 @@ void main() {
         );
         expect(headerScrolling.single.size.width, closeTo(248.0, 0.01));
         // The gutter 26, the card's borders 2, the header's padding 24, and the
-        // language 171.76 and "Copy" 38.43 wide in badges padded by 12 each.
-        expect(headerScrolling.single.child!.size.width, closeTo(286.19, 0.1));
+        // language and "Copy" in badges padded by 12 each. Each word is as
+        // wide as the platform's text layout measures it.
+        final double words =
+            tester.getSize(find.text('aaaaaaaaaaaaaaa')).width +
+            tester.getSize(find.text('Copy')).width;
+        expect(
+          headerScrolling.single.child!.size.width,
+          closeTo(26 + 2 + 24 + 2 * 12 + words, 0.01),
+        );
       },
     );
 

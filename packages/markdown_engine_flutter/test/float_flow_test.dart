@@ -332,6 +332,10 @@ void main() {
       expect(all.nextEdgeBelow(50), 80);
       expect(all.nextEdgeBelow(80), 110);
       expect(all.nextEdgeBelow(110), double.infinity);
+      // An edge a rounding error past the band's is the band's edge.
+      expect(all.crossing(49.999999, 55), <int>[1, 2]);
+      expect(all.crossing(0, 10.000001), <int>[0]);
+      expect(all.nextEdgeBelow(49.999999), 80);
       expect(all.bottom, 110);
       expect(FloatExclusions.none.bottom, double.negativeInfinity);
       expect(all.imageRects, <Rect>[
