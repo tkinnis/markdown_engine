@@ -61,7 +61,7 @@ The Flutter JIT and widget rows are the warmed (steady state) figures.
 
 ### Tier 2 — Rich Out-of-the-Box Capabilities
 
-The widget rows are the warmed (steady state) figures. The macOS profile rows were measured on 2026-12-11.
+The widget rows are the warmed (steady state) figures.
 
 | Category | Workload | `markdown_engine_flutter` | `flutter_md 0.3.1` | `package:markdown 7.4.0` | `flutter_markdown_plus 1.1.0` |
 | :--- | :--- | ---: | ---: | ---: | ---: |
@@ -70,8 +70,8 @@ The widget rows are the warmed (steady state) figures. The macOS profile rows we
 | **Widget Default** | `B3-Selectable`: 30-chunk prose stream (`selectable: true`, 31 pumps) | **4.87 ms** (p95 5.99 ms, 0.16 ms/chunk; + `finish()` 0.09 ms) | N/A *(see Tier 1 `B3` non-selectable)* | N/A | N/A *(see Tier 1 `B3` non-selectable)* |
 | **Rich Mixed Stream** | `B4b-Cold`: 30-chunk `TexMath` + `VectorGraphic` Mermaid + alerts + hybrid tail (cold LRU) | **8.83 ms** (p95 9.47 ms, 0.29 ms/chunk; + `finish()` 0.31 ms; `mathLayouts=2`, `mermaidRenders=1`) | N/A *(no native math/Mermaid/alerts; see Tier 1 `B4a`)* | N/A | N/A *(no native math/Mermaid/alerts; see Tier 1 `B4a`)* |
 | **Rich Mixed Stream** | `B4b-Warm`: 30-chunk `TexMath` + `VectorGraphic` Mermaid + alerts + hybrid tail (warm LRU) | **7.63 ms** (p95 8.21 ms, 0.25 ms/chunk; + `finish()` 0.31 ms; `mathHits=3`, `mermaidHits=2`, `newLayouts=0`, `newRenders=0`) | N/A *(no native math/Mermaid/alerts; see Tier 1 `B4a`)* | N/A | N/A *(no native math/Mermaid/alerts; see Tier 1 `B4a`)* |
-| **macOS Profile** | 500-section scroll (154 frames, Impeller MetalSDF) | **2.80 ms** build p50 (p95 3.41 ms) / **1.24 ms** raster p50 (p95 1.97 ms, 0 jank) | N/A | N/A | N/A |
-| **macOS Profile** | 60Hz live streaming (48 chunks, 49 frames, Impeller MetalSDF) | **0.99 ms** build p50 (p95 2.14 ms) / **0.98 ms** raster p50 (p95 1.97 ms, 0 jank) | N/A | N/A | N/A |
+| **macOS Profile** | 500-section scroll (154 frames, Impeller MetalSDF) | **1.65 ms** build p50 (p95 3.29 ms) / **1.12 ms** raster p50 (p95 1.83 ms, 0 jank) | N/A | N/A | N/A |
+| **macOS Profile** | 60Hz live streaming (48 chunks, 50 frames, Impeller MetalSDF) | **1.08 ms** build p50 (p95 2.25 ms) / **1.01 ms** raster p50 (p95 1.95 ms, 0 jank) | N/A | N/A | N/A |
 | **Mermaid Isolate** | 10 distinct cold diagrams (`defaultMaxMermaidConcurrentWorkers=4`, `debugForceAsyncMermaidInTests=true`) | **13.72 ms** unwarmed seq / **9.49 ms** warmed seq (persistent) · 4.40 ms lazy burst / **3.76 ms** warm burst / 8.78 ms `cap=1` concurrent vs 4.18 ms one-shot `compute()` | N/A | N/A | N/A |
 
 Key Tier 2 takeaways:
@@ -195,15 +195,15 @@ These rows follow a short warm-up (5 to 8 parser rounds, 2 widget rounds), so th
 
 ## Real macOS `--profile` Impeller Frame Timings (`studio/lib/profile_benchmark_main.dart`)
 
-Measured on 2026-12-11 via `dart run tool/run_macos_profile_benchmark.dart --no-pub --timeout=300` under Impeller MetalSDF after `MarkdownBuiltInRenderers.warmUp()`. Frame timings come from live `SchedulerBinding.instance.addTimingsCallback` across 500-section scrolling, 60Hz streaming and top-of-document keystroke edits with native math, Mermaid, and hybrid canvas rendering.
+Measured via `dart run tool/run_macos_profile_benchmark.dart --no-pub --timeout=300` (of three runs, the one with the median scroll build p50) under Impeller MetalSDF after `MarkdownBuiltInRenderers.warmUp()`. Frame timings come from live `SchedulerBinding.instance.addTimingsCallback` across 500-section scrolling, 60Hz streaming and top-of-document keystroke edits with native math, Mermaid, and hybrid canvas rendering.
 
 | Workload | Frames | Build (p50 / p95 / p99 / max) | Raster (p50 / p95 / p99 / max) | Jank (> 16.67 ms) |
 | :--- | ---: | ---: | ---: | ---: |
-| 500-section scroll (`TexMath` + Mermaid + tables + alerts) | 154 | **2.80 ms** / 3.41 ms / 3.68 ms / 5.30 ms | **1.24 ms** / 1.97 ms / 2.06 ms / 2.15 ms | **0** build, **0** raster, **0** total |
-| 60Hz live streaming (48 chunks with math & Mermaid) | 49 | **0.99 ms** / 2.14 ms / 6.57 ms / 10.56 ms | **0.98 ms** / 1.97 ms / 2.69 ms / 3.09 ms | **0** build, **0** raster, **0** total |
-| Keystroke (30 top-of-document edits, 500 sections) | 34 | **2.37 ms** / 2.93 ms / 3.55 ms / 3.85 ms | **1.62 ms** / 2.16 ms / 2.73 ms / 2.92 ms | **0** build, **0** raster, **0** total |
+| 500-section scroll (`TexMath` + Mermaid + tables + alerts) | 154 | **1.65 ms** / 3.29 ms / 3.41 ms / 3.43 ms | **1.12 ms** / 1.83 ms / 1.98 ms / 2.09 ms | **0** build, **0** raster, **0** total |
+| 60Hz live streaming (48 chunks with math & Mermaid) | 50 | **1.08 ms** / 2.25 ms / 5.27 ms / 7.88 ms | **1.01 ms** / 1.95 ms / 2.76 ms / 3.02 ms | **0** build, **0** raster, **0** total |
+| Keystroke (30 top-of-document edits, 500 sections) | 34 | **2.41 ms** / 2.94 ms / 3.39 ms / 3.59 ms | **1.58 ms** / 2.09 ms / 2.44 ms / 2.58 ms | **0** build, **0** raster, **0** total |
 
-Across the three `--profile` phases (154 scroll frames, 49 streaming frames and 34 keystroke frames), `MarkdownBuiltInRenderers` (with 1,024-entry / 8 MiB math and 128-entry / 16 MiB Mermaid LRU caches) recorded 312 math layouts (31 cache hits) and 12 Mermaid renders (1 cache hit) with zero jank frames against the 60 Hz (16.67 ms) budget. The keystroke phase tracks `codeBlockBuilder` and `imageBuilder` rebuild counts alongside `FrameTiming` percentiles and recorded 0 code-block and 0 image rebuilds.
+Across the three `--profile` phases (154 scroll frames, 50 streaming frames and 34 keystroke frames), `MarkdownBuiltInRenderers` (with 1,024-entry / 8 MiB math and 128-entry / 16 MiB Mermaid LRU caches) recorded 311 math layouts (31 cache hits) and 12 Mermaid renders (1 cache hit) with zero jank frames against the 60 Hz (16.67 ms) budget. The keystroke phase tracks `codeBlockBuilder` and `imageBuilder` rebuild counts alongside `FrameTiming` percentiles and recorded 0 code-block and 0 image rebuilds.
 
 ## Mermaid Worker Isolate (`tool/compare/test/mermaid_worker_bench_test.dart`)
 
