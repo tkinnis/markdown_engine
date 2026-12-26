@@ -1998,6 +1998,20 @@ final DebugCounterSlot<DebugStepCount> _fullDefinitionBodyParses =
   return (result, counter.count);
 }
 
+final DebugCounterSlot<DebugStepCount> _listItemChecks =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of list
+/// items the lists it parsed looked at as they closed, to tell whether a
+/// blank line makes them loose. Debug builds only: items are counted inside
+/// an assertion.
+@visibleForTesting
+(T, int) debugCountListItemChecks<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _listItemChecks.run(counter, action);
+  return (result, counter.count);
+}
+
 /// Counts of top-level finalize work, kept by debug assertions only so
 /// release builds never touch them.
 @visibleForTesting
@@ -2240,6 +2254,12 @@ final class _ListOpenBlock extends _OpenBlock {
   final int bulletChar;
   final List<_ListItemOpenBlock> items = <_ListItemOpenBlock>[];
   bool tight = true;
+
+  /// The index of the first item a close of this list still has to check
+  /// for a blank line that makes it loose. The list closes and opens again
+  /// at each item, and an item with another after it does not change, so
+  /// the items before the last that a close found tight stay so.
+  int firstUnchecked = 0;
 }
 
 final class _ListItemOpenBlock extends _OpenBlock {
@@ -6292,7 +6312,12 @@ final class _BlockEngine {
         block.endsWithBlank = true;
       }
       // Check item-to-item blank lines and internal child blank lines.
-      for (int i = 0; i < block.items.length; i++) {
+      for (int i = block.firstUnchecked; i < block.items.length; i++) {
+        block.firstUnchecked = i;
+        assert(() {
+          _listItemChecks.current?.count++;
+          return true;
+        }());
         final _ListItemOpenBlock item = block.items[i];
         if (item.hasBlankBetweenChildren) {
           block.tight = false;
