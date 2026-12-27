@@ -1,7 +1,61 @@
 import 'dart:isolate';
+import 'dart:math' as math;
 
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:test/test.dart';
+
+/// An input that repeats one construct `size` times, and the options that
+/// reach the scan it is meant for.
+typedef _GrowthCase = ({
+  int size,
+  String Function(int n) input,
+  MarkdownOptions options,
+});
+
+/// Fails when [large], the work of [small] on an input four times as long,
+/// costs eight times as much or more: linear work costs four times as much
+/// and quadratic work sixteen.
+///
+/// Another process on the machine can only make a run slower, so the fastest
+/// of several runs approaches the cost of the work itself. The two sizes take
+/// turns, and while the ratio is at the bound more runs are taken, up to a
+/// fixed count: quadratic work stays above the bound in every one of them.
+void _expectSubquadratic({
+  required void Function() small,
+  required void Function() large,
+}) {
+  const double bound = 8;
+  const int minRounds = 10;
+  const int maxRounds = 30;
+
+  int timed(void Function() work) {
+    final Stopwatch watch = Stopwatch()..start();
+    work();
+    return watch.elapsedMicroseconds;
+  }
+
+  // The first runs include compiling the code they reach.
+  large();
+  small();
+
+  int bestSmall = timed(small);
+  int bestLarge = timed(large);
+  for (
+    int round = 1;
+    round < maxRounds && (round < minRounds || bestLarge >= bound * bestSmall);
+    round++
+  ) {
+    bestSmall = math.min(bestSmall, timed(small));
+    bestLarge = math.min(bestLarge, timed(large));
+  }
+  expect(
+    bestLarge / bestSmall,
+    lessThan(bound),
+    reason:
+        'four times the input took $bestLarge us against $bestSmall us, '
+        'each the fastest of up to $maxRounds runs',
+  );
+}
 
 void main() {
   const MarkdownEngine engine = MarkdownEngine();
@@ -179,32 +233,56 @@ void main() {
   });
 
   group('DoS, ReDoS & Depth Hardening', () {
-    test('eliminates ReDoS and quadratic inline scans', () {
-      // Each input is 4,000 to 50,000 code units, so a quadratic scan takes
-      // seconds; the whole set takes tens of milliseconds alone, and the bound
-      // leaves room for the test files that run beside it.
-      final Stopwatch sw = Stopwatch()..start();
-
-      engine.renderToHtml(
-        '<a ${' ' * 5000}>x',
+    // Each input repeats what makes one scan look ahead over the rest of the
+    // text, so a scan that starts again at every position is quadratic.
+    final Map<String, _GrowthCase> scans = <String, _GrowthCase>{
+      'an open tag with a long run of spaces': (
+        size: 20000,
+        input: (int n) => '<a ${' ' * n}>x',
         options: const MarkdownOptions(sanitizeHtml: true),
-      );
-      engine.renderToHtml(
-        '<script ' * 4000,
+      ),
+      'repeated script openers with no end': (
+        size: 4000,
+        input: (int n) => '<script ' * n,
         options: const MarkdownOptions(sanitizeHtml: true),
-      );
-      engine.renderToHtml(
-        '# a${' ' * 10000}{#bad!',
+      ),
+      'a heading with a long run of spaces before a broken id': (
+        size: 40000,
+        input: (int n) => '# a${' ' * n}{#bad!',
         options: const MarkdownOptions(explicitHeadingIds: true),
-      );
-      engine.renderToHtml('<' * 50000);
-      engine.renderToHtml(r'$a ' * 20000);
-      engine.renderToHtml('*' * 50000);
-      engine.renderToHtml('${'<a x=1 ' * 5000}<b >');
-
-      sw.stop();
-      expect(sw.elapsedMilliseconds, lessThan(1000));
-    });
+      ),
+      'a run of less-than signs': (
+        size: 12500,
+        input: (int n) => '<' * n,
+        options: const MarkdownOptions(),
+      ),
+      'dollar signs that never close': (
+        size: 2000,
+        input: (int n) => r'$a ' * n,
+        options: const MarkdownOptions(),
+      ),
+      'a run of asterisks': (
+        size: 50000,
+        input: (int n) => '*' * n,
+        options: const MarkdownOptions(),
+      ),
+      'tags with attributes that never close': (
+        size: 2500,
+        input: (int n) => '${'<a x=1 ' * n}<b >',
+        options: const MarkdownOptions(),
+      ),
+    };
+    for (final MapEntry<String, _GrowthCase>(key: name, value: scan)
+        in scans.entries) {
+      test('the cost of $name does not grow with its square', () {
+        final String small = scan.input(scan.size);
+        final String large = scan.input(4 * scan.size);
+        _expectSubquadratic(
+          small: () => engine.renderToHtml(small, options: scan.options),
+          large: () => engine.renderToHtml(large, options: scan.options),
+        );
+      });
+    }
 
     test(
       'bounds deep emphasis nesting in Isolate.run without StackOverflowError',
@@ -563,19 +641,26 @@ Foot[^1] and second[^2].
         // the reparsed tail.
         expect(calls, 7);
 
-        // 25 KB / 200-chunk stream scales cleanly without O(N^2) blowup.
-        final StreamingMarkdownController largeStream =
-            StreamingMarkdownController(options: const MarkdownOptions.gfm());
-        final Stopwatch sw = Stopwatch()..start();
-        for (int i = 0; i < 200; i++) {
-          largeStream.append(
-            '## Section $i\n\n```dart\n[0]: inside fence\n```\n\n${'word ' * 12}\n\n',
-          );
+        // A stream of four times the chunks costs about four times as much.
+        StreamingMarkdownController streamOf(int chunks) {
+          final StreamingMarkdownController stream =
+              StreamingMarkdownController(options: const MarkdownOptions.gfm());
+          for (int i = 0; i < chunks; i++) {
+            stream.append(
+              '## Section $i\n\n```dart\n[0]: inside fence\n```\n\n${'word ' * 12}\n\n',
+            );
+          }
+          return stream;
         }
+
+        _expectSubquadratic(
+          small: () => streamOf(100).finish(),
+          large: () => streamOf(400).finish(),
+        );
+
+        final StreamingMarkdownController largeStream = streamOf(200);
         expect(largeStream.settledBlockCount, greaterThan(100));
         final MarkdownDocument finalLarge = largeStream.finish();
-        sw.stop();
-        expect(sw.elapsedMilliseconds, lessThan(200));
         expect(finalLarge.blocks.length, greaterThanOrEqualTo(400));
         expect(finalLarge.toHtml(), engine.renderToHtml(largeStream.buffer));
       },
