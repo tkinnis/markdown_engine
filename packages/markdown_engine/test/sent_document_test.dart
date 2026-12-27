@@ -288,8 +288,9 @@ void main() {
           expect(context.wrappers.single.destination, 'https://example.com');
         }
         final List<HtmlInheritedContext> headed = _contexts(docs[1]);
-        expect(headed, hasLength(2));
-        for (final HtmlInheritedContext context in headed) {
+        expect(headed, hasLength(3));
+        expect(headed.first.leadsHeadingGroup, isTrue);
+        for (final HtmlInheritedContext context in headed.skip(1)) {
           expect(context.headingLevel, 1);
         }
         expect(docs[1].outline.first.text, 'First Second');
