@@ -13191,13 +13191,7 @@ MarkdownBlockNode _rebindMatchedBlockBody(
                   prevSource.fragment,
                   nextSource.fragment,
                 ));
-        // Blocks a run gathered can hold other spans and raw tags where the
-        // literal and its span are the same.
-        if (!hasAttachment &&
-            !nextSource.gathersRunBlocks &&
-            slugsMatch &&
-            sameMap &&
-            prev.span == next.span) {
+        if (!hasAttachment && slugsMatch && sameMap && prev.span == next.span) {
           return prev;
         }
         if (!sameConfig &&
