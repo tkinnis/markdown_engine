@@ -948,10 +948,7 @@ End of document.
         expect(find.text('Mermaid diagram preview'), findsOneWidget);
         expect(find.byType(VectorGraphic), findsNothing);
 
-        await tester.runAsync(() async {
-          await Future<void>.delayed(const Duration(milliseconds: 120));
-        });
-        await tester.pumpAndSettle();
+        await _pumpUntilDiagramSettles(tester);
 
         expect(find.byType(VectorGraphic), findsOneWidget);
         await MarkdownBuiltInRenderers.dispose();
@@ -2308,10 +2305,7 @@ End of document.
         );
         expect(find.text('Mermaid diagram preview'), findsOneWidget);
 
-        await tester.runAsync(() async {
-          await Future<void>.delayed(const Duration(milliseconds: 160));
-        });
-        await tester.pumpAndSettle();
+        await _pumpUntilDiagramSettles(tester);
 
         expect(find.byType(VectorGraphic), findsOneWidget);
         expect(MarkdownBuiltInRenderers.isMermaidWorkerActive, isFalse);
@@ -2397,7 +2391,9 @@ End of document.
               BuiltInMermaidCache.instance.debugWorker.debugIsolateIdentity;
           expect(id1, isNotNull);
 
-          // Kill the isolate directly while a compile is pending to exercise onExit.
+          // Kill the isolate directly while a compile is pending to exercise
+          // onExit. The worker holds the diagram, so it cannot answer first.
+          BuiltInMermaidCache.instance.debugWorker.debugHoldNextJob();
           final Future<BuiltInMermaidResult> killedRender = BuiltInMermaidCache
               .instance
               .render('flowchart LR\n  RecoverA --> RecoverB', lightTheme);
@@ -2422,14 +2418,9 @@ End of document.
 
           // Inject an uncaught worker error to exercise onError recovery.
           BuiltInMermaidCache.instance.debugWorker.debugTriggerUncaughtError();
-          for (
-            int i = 0;
-            i < 40 && MarkdownBuiltInRenderers.isMermaidWorkerActive;
-            i++
-          ) {
-            await Future<void>.delayed(const Duration(milliseconds: 5));
-          }
-          expect(MarkdownBuiltInRenderers.isMermaidWorkerActive, isFalse);
+          await _waitUntil(
+            () => !MarkdownBuiltInRenderers.isMermaidWorkerActive,
+          );
 
           final BuiltInMermaidResult afterError = await BuiltInMermaidCache
               .instance
@@ -2668,14 +2659,9 @@ End of document.
             expect(result, isA<BuiltInMermaidSuccess>());
           }
 
-          for (
-            int i = 0;
-            i < 60 && MarkdownBuiltInRenderers.activeMermaidWorkerCount > 1;
-            i++
-          ) {
-            await Future<void>.delayed(const Duration(milliseconds: 15));
-          }
-
+          await _waitUntil(
+            () => MarkdownBuiltInRenderers.activeMermaidWorkerCount <= 1,
+          );
           expect(MarkdownBuiltInRenderers.activeMermaidWorkerCount, 1);
           expect(MarkdownBuiltInRenderers.isMermaidWorkerActive, isTrue);
           expect(
@@ -2736,6 +2722,11 @@ End of document.
           for (final BuiltInMermaidResult result in results) {
             expect(result, isA<BuiltInMermaidSuccess>());
           }
+          // A burst worker that is still starting when the last diagram is
+          // done closes once it is ready.
+          await _waitUntil(
+            () => MarkdownBuiltInRenderers.activeMermaidWorkerCount <= 1,
+          );
           expect(MarkdownBuiltInRenderers.activeMermaidWorkerCount, 1);
           expect(MarkdownBuiltInRenderers.isMermaidWorkerActive, isTrue);
           expect(
@@ -2861,6 +2852,9 @@ End of document.
               BuiltInMermaidCache.instance.debugWorker.debugIsolateIdentity;
           expect(id1, isNotNull);
 
+          // The primary holds the first diagram, so it is the active job when
+          // the kill lands however long the kill takes.
+          BuiltInMermaidCache.instance.debugWorker.debugHoldNextJob();
           final List<Future<BuiltInMermaidResult>> futures = killDiagrams
               .map(
                 (String code) =>
@@ -2883,13 +2877,18 @@ End of document.
               .instance
               .render(killDiagrams[0], lightTheme);
           expect(retried, isA<BuiltInMermaidSuccess>());
+          // The burst workers may have done all of it, so the primary is
+          // started here at the latest.
+          await MarkdownBuiltInRenderers.warmUp();
           final int? id2 =
               BuiltInMermaidCache.instance.debugWorker.debugIsolateIdentity;
           expect(id2, isNotNull);
           expect(id2, isNot(equals(id1)));
 
-          // Uncaught error injected into primary during a concurrent burst.
+          // Uncaught error injected into primary during a concurrent burst,
+          // while the primary holds the first diagram.
           MarkdownBuiltInRenderers.clearCaches();
+          BuiltInMermaidCache.instance.debugWorker.debugHoldNextJob();
           final List<String> errDiagrams = buildBurstDiagrams(
             10,
             prefix: 'ErrBurst',
@@ -2904,22 +2903,20 @@ End of document.
 
           final List<BuiltInMermaidResult> errResults =
               await Future.wait<BuiltInMermaidResult>(errFutures);
-          for (int i = 0; i < errResults.length; i++) {
-            if (errResults[i] is BuiltInMermaidFailure) {
-              final BuiltInMermaidResult retryOk = await BuiltInMermaidCache
-                  .instance
-                  .render(errDiagrams[i], lightTheme);
-              expect(retryOk, isA<BuiltInMermaidSuccess>());
-            }
+          expect(errResults[0], isA<BuiltInMermaidFailure>());
+          for (int i = 1; i < errResults.length; i++) {
+            expect(errResults[i], isA<BuiltInMermaidSuccess>());
           }
+          final BuiltInMermaidResult retryOk = await BuiltInMermaidCache
+              .instance
+              .render(errDiagrams[0], lightTheme);
+          expect(retryOk, isA<BuiltInMermaidSuccess>());
 
-          // Wait briefly if the fatal uncaught error exit arrives right after
-          // the batch completed, then confirm primary recovers with a fresh id.
-          await Future<void>.delayed(const Duration(milliseconds: 25));
           final BuiltInMermaidResult afterErr = await BuiltInMermaidCache
               .instance
               .render('flowchart LR\n  PostErrA --> PostErrB', lightTheme);
           expect(afterErr, isA<BuiltInMermaidSuccess>());
+          await MarkdownBuiltInRenderers.warmUp();
           final int? id3 =
               BuiltInMermaidCache.instance.debugWorker.debugIsolateIdentity;
           expect(id3, isNotNull);
@@ -3528,16 +3525,7 @@ End of document.
           );
           expect(find.text('Mermaid diagram preview'), findsOneWidget);
 
-          for (int step = 0; step < 400; step++) {
-            if (find.textContaining('timed out').evaluate().isNotEmpty) {
-              break;
-            }
-            await tester.runAsync(
-              () => Future<void>.delayed(const Duration(milliseconds: 15)),
-            );
-            await tester.pump();
-          }
-          await tester.pumpAndSettle();
+          await _pumpUntilDiagramSettles(tester);
 
           expect(find.text('mermaid'), findsOneWidget);
           expect(find.text('Copy'), findsOneWidget);
@@ -4009,6 +3997,27 @@ final class _ManualTimeoutTimer implements Timer {
     _tick++;
     _callback();
   }
+}
+
+/// Waits for [condition] in real time, inside `tester.runAsync`. The time it
+/// takes is the machine's; the test's own timeout ends a wait for something
+/// that never happens.
+Future<void> _waitUntil(bool Function() condition) async {
+  while (!condition()) {
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+  }
+}
+
+/// Lets a worker isolate run and pumps frames until no Mermaid preview card
+/// is left, so the diagram is drawn or its fallback card is.
+Future<void> _pumpUntilDiagramSettles(WidgetTester tester) async {
+  while (find.text('Mermaid diagram preview').evaluate().isNotEmpty) {
+    await tester.runAsync(
+      () => Future<void>.delayed(const Duration(milliseconds: 5)),
+    );
+    await tester.pump();
+  }
+  await tester.pumpAndSettle();
 }
 
 final class _FrameOneAnchorHost extends StatefulWidget {

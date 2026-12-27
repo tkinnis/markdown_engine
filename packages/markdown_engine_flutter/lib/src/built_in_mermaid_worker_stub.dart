@@ -362,6 +362,10 @@ final class PersistentMermaidWorker {
   @visibleForTesting
   void debugTriggerUncaughtError() {}
 
+  /// Test-only hook (no-op on platforms without `dart:isolate`).
+  @visibleForTesting
+  void debugHoldNextJob() {}
+
   /// Test-only callback hook (unused on platforms without `dart:isolate`).
   @visibleForTesting
   Object? Function({required bool isPrimary})? debugSpawnErrorInjector;

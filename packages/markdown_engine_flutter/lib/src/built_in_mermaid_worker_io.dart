@@ -48,6 +48,7 @@ typedef _QueuedMermaidJob = ({
 typedef _ActiveMermaidJob = ({int id, Completer<MermaidWorkerReply> completer});
 
 const String _debugUncaughtErrorTrigger = '__debug_trigger_worker_error__';
+const String _debugHoldNextJobTrigger = '__debug_hold_next_job__';
 
 void _prewarmMermaidEngine() {
   try {
@@ -71,6 +72,8 @@ void _mermaidWorkerEntryPoint((SendPort, bool) args) {
     return true;
   }());
 
+  bool holdNextJob = false;
+
   workerPort.listen((Object? message) {
     if (message == null) {
       workerPort.close();
@@ -79,7 +82,15 @@ void _mermaidWorkerEntryPoint((SendPort, bool) args) {
     if (isDebugMode && message == _debugUncaughtErrorTrigger) {
       throw StateError('Simulated uncaught Mermaid worker error.');
     }
+    if (isDebugMode && message == _debugHoldNextJobTrigger) {
+      holdNextJob = true;
+      return;
+    }
     if (message is (int, String, SerializedPelePalette)) {
+      if (holdNextJob) {
+        holdNextJob = false;
+        return;
+      }
       final (int id, String rawCode, SerializedPelePalette rawPalette) =
           message;
       String code = rawCode;
@@ -762,6 +773,17 @@ final class PersistentMermaidWorker {
   @visibleForTesting
   void debugTriggerUncaughtError() {
     _primarySlot?.sendPort?.send(_debugUncaughtErrorTrigger);
+  }
+
+  /// Test-only helper making the primary worker isolate accept its next
+  /// diagram and never answer it, so that diagram stays the worker's active
+  /// job until the isolate ends.
+  ///
+  /// Only the isolate that is primary at the call holds a diagram; the one
+  /// that replaces it answers every diagram.
+  @visibleForTesting
+  void debugHoldNextJob() {
+    _primarySlot?.sendPort?.send(_debugHoldNextJobTrigger);
   }
 
   /// Test-only callback invoked before spawning a worker [Isolate], returning
