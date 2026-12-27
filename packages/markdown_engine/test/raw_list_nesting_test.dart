@@ -285,9 +285,9 @@ void main() {
     }
   });
 
-  // Mutation: delete the `transferFoldSplitGroups` call of
-  // `recomputeSlugsAndOutline` (red: the heading's parts are written again
-  // after it).
+  // Mutation: in `recomputeSlugsAndOutline`, return the rebuilt block without
+  // `carryRunAttachment` (red: the block does not start its split group, so
+  // the heading ends before the `<div>` its raw tags put inside it).
   test('a streamed split heading in a container is written once', () {
     for (final String source in const <String>[
       '<em>\n\n- # H <div>q</div> after\n- next\n\n</em>\n',

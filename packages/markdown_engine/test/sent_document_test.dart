@@ -47,6 +47,9 @@ const Map<String, String> _wrapped = <String, String>{
   'a link of paragraphs on one line':
       '<a href="https://example.com"><p>First</p><p>Second</p></a>\n\nAfter\n',
   'bold round blocks': '<b>\n\nFirst\n\n- item\n\n```\ncode\n```\n\n</b>\n',
+  'a link round code, a formula and a table':
+      '<a href="https://example.com">\n\n```\ncode\n```\n\n\$\$\nx\n\$\$\n\n'
+      '| A |\n| - |\n| b |\n\n</a>\n\nAfter\n',
   'a link in a quote':
       '> <a href="https://example.com">\n>\n> First\n>\n> Second\n>\n> </a>\n',
   'a heading in a quote': '> <h2>\n>\n> First\n>\n> Second\n>\n> </h2>\n',
