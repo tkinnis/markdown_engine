@@ -1504,7 +1504,7 @@ void _largeDocumentPresetTests() {
     // Mutation: draw the rule of a heading that leads a group and give it the
     // gap of any heading (red: the first line stands a gap and a rule lower).
     await tester.scrollUntilVisible(
-      drawn('Second line of the ruled heading'),
+      drawn('The next heading has one rule, below its second line.'),
       200.0,
       scrollable: find
           .descendant(of: preview, matching: find.byType(Scrollable))
