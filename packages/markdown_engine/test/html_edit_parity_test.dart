@@ -1,6 +1,8 @@
 // An edited document and a full parse of its text are the same document where
 // `resolveHtml` reads HTML around and between Markdown blocks: the export, the
 // blocks with the context each holds, and the raw tags each was written with.
+import 'dart:math' as math;
+
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart';
 import 'package:markdown_engine/src/document.dart' show documentMarkdownLayer;
@@ -155,6 +157,74 @@ MarkdownDocument _expectEdits(
   return document;
 }
 
+const List<String> _tags = <String>[
+  '<ul>',
+  '</ul>',
+  '<ol>',
+  '<li>',
+  '</li>',
+  '<h2>',
+  '</h2>',
+  '<h3>',
+  '<div>',
+  '</div>',
+  '<div align="center">',
+  '<summary>',
+  '</summary>',
+  '<details>',
+  '</details>',
+  '<p>',
+  '</p>',
+  '<b>',
+  '</b>',
+  '<i>',
+  '</i>',
+  '<a href="/u">',
+  '</a>',
+  '<span>',
+  '</span>',
+  '<kbd>',
+  '<blockquote>',
+  '</blockquote>',
+  '<figure>',
+  '<dl>',
+  '<dd>',
+  '<x>',
+  '</x>',
+  '<br>',
+  '<hr>',
+];
+
+const List<String> _blocks = <String>[
+  'a',
+  'b\nc',
+  '-',
+  '- a',
+  '1. a\n2. b',
+  '- a\n\n  b',
+  '>',
+  '> a',
+  '> - a',
+  '# a',
+  '> # a',
+  '***',
+  '```\na\n```',
+  '| a |\n|---|\n| b |',
+  '**a** `b`',
+];
+
+const List<String> _separators = <String>['\n\n', '\n\n', '\n\n\n', '\n'];
+
+String _pick(math.Random random, List<String> from) =>
+    from[random.nextInt(from.length)];
+
+/// A tag, a block, or a block with a tag after its text.
+String _unit(math.Random random) => switch (random.nextInt(4)) {
+  0 => _pick(random, _tags),
+  1 => '${_pick(random, _blocks)}${_pick(random, _tags)}',
+  _ => _pick(random, _blocks),
+};
+
 void main() {
   group('Content after a tag past a depth bound stays in the document', () {
     // Mutation: drop `skippedParent` in `HtmlRunConvergence.translate`.
@@ -267,4 +337,55 @@ void main() {
       ], _options());
     });
   });
+
+  // Mutations: any of those the tests above name for an edit.
+  //
+  // Left out, as an edit and a full parse of them can differ, or an assert
+  // fails, for causes of their own: raw `select`, `pre` and table tags,
+  // Markdown definition lists, text written after a document that ends in a
+  // container with an element left open, and `--` typed into a heading.
+  test('Random edits in turn give what a full parse gives', () {
+    final math.Random random = math.Random(11);
+    final List<MarkdownOptions> options = <MarkdownOptions>[
+      _options(),
+      _options(blockDepth: 1),
+      _options(blockDepth: 2, inlineDepth: 1),
+    ];
+    const String last = '\n\nz';
+    for (int round = 0; round < 1500; round++) {
+      final StringBuffer source = StringBuffer(_pick(random, _tags));
+      for (int i = random.nextInt(5); i >= 0; i--) {
+        source
+          ..write(_pick(random, _separators))
+          ..write(_unit(random));
+      }
+      final String first = '$source$last';
+      int length = source.length;
+      final List<_Edit> edits = <_Edit>[];
+      for (int i = 0; i < 4; i++) {
+        // Half the edits write before the last block, as typing does.
+        final int at = random.nextBool() ? length : random.nextInt(length);
+        final int removed = random.nextBool()
+            ? 0
+            : math.min(length - at, random.nextInt(8));
+        final String insert = switch (random.nextInt(4)) {
+          0 when length > removed => '',
+          1 => _pick(random, _tags),
+          2 => _pick(random, _separators),
+          _ => _unit(random),
+        };
+        edits.add(_edit(at, removed, insert));
+        length += insert.length - removed;
+        if (length == 0) {
+          break;
+        }
+      }
+      _expectEdits(
+        first,
+        edits,
+        options[round % options.length],
+        reason: 'round $round',
+      );
+    }
+  }, timeout: const Timeout(Duration(minutes: 2)));
 }
