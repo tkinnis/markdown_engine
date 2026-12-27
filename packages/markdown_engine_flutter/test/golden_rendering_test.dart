@@ -153,6 +153,7 @@ Future<void> _pumpGoldenDocument(
   MarkdownRenderOptions renderOptions = const MarkdownRenderOptions(),
   MarkdownBlockDecorations? blockDecorations,
   EdgeInsetsGeometry padding = const EdgeInsets.all(20.0),
+  MarkdownDocument? document,
 }) async {
   tester.view.physicalSize = viewportSize;
   tester.view.devicePixelRatio = 1.0;
@@ -183,18 +184,27 @@ Future<void> _pumpGoldenDocument(
         ),
         child: MarkdownTheme(
           data: mdTheme,
-          child: MarkdownView(
-            markdown,
-            options: options,
-            controller: controller,
-            renderOptions: renderOptions,
-            selectable: false,
-            padding: padding,
-            blockDecorations: blockDecorations,
-            delegates: const MarkdownBuilderDelegates(
-              imagePolicy: MarkdownImagePolicy.ask,
-            ),
-          ),
+          child: document != null
+              ? MarkdownView.document(
+                  document: document,
+                  controller: controller,
+                  renderOptions: renderOptions,
+                  selectable: false,
+                  padding: padding,
+                  blockDecorations: blockDecorations,
+                )
+              : MarkdownView(
+                  markdown,
+                  options: options,
+                  controller: controller,
+                  renderOptions: renderOptions,
+                  selectable: false,
+                  padding: padding,
+                  blockDecorations: blockDecorations,
+                  delegates: const MarkdownBuilderDelegates(
+                    imagePolicy: MarkdownImagePolicy.ask,
+                  ),
+                ),
         ),
       ),
     ),
@@ -242,6 +252,50 @@ A top-level paragraph with a bar beside it, long enough to wrap onto a second li
 - First item
 - Second item with a bar
 - Third item
+''';
+
+const String _wrappedBlocksGoldenMarkdown = '''
+<h1 align="center">
+
+First line of the heading
+
+Second line of the heading
+
+</h1>
+
+<a href="https://example.com">
+
+First paragraph of the link
+
+Second paragraph of the link
+
+</a>
+
+<b>
+
+First bold paragraph
+
+- A bold list item
+
+</b>
+
+> <a href="https://example.com">
+>
+> First paragraph of the quoted link
+>
+> Second paragraph of the quoted link
+>
+> </a>
+
+- <h3>
+
+  First line of the item's heading
+
+  Second line of the item's heading
+
+  </h3>
+
+Plain text after them.
 ''';
 
 const String _kitchenSinkGoldenMarkdown = r'''
@@ -1369,6 +1423,43 @@ void main() {
         // its own (every block moves). The bars are too few pixels for the
         // comparator's tolerance; their place and direction are checked
         // pixel by pixel in block_decorations_test.dart.
+      });
+    }
+  });
+
+  // A document `MarkdownDocumentReader` parses in a background isolate, whose
+  // HTML elements hold several blocks each.
+  //
+  // Mutation that must redden these goldens: lose a block's inherited
+  // context on the way from the other isolate (the headings' and the bold
+  // blocks' text is drawn as body text and the links are not coloured).
+  group('HTML elements round blocks, read in the background', () {
+    for (final bool isDark in <bool>[false, true]) {
+      final String name =
+          'html_round_blocks_background_${isDark ? 'dark' : 'light'}';
+      testWidgets(name, (WidgetTester tester) async {
+        addTearDown(MarkdownBuiltInRenderers.clearCaches);
+        addTearDown(MarkdownBuiltInRenderers.dispose);
+        final String source =
+            '$_wrappedBlocksGoldenMarkdown\n<!-- ${'filler ' * 700}-->\n';
+        final MarkdownDocumentReader reader = MarkdownDocumentReader();
+        addTearDown(reader.dispose);
+        await tester.runAsync(
+          () => reader.update(source, options: const MarkdownOptions.github()),
+        );
+        expect(reader.backgroundParseCount, 1);
+        await _pumpGoldenDocument(
+          tester,
+          markdown: source,
+          document: reader.document,
+          viewportSize: const Size(560.0, 620.0),
+          isDark: isDark,
+        );
+        await _expectGolden(
+          find.byKey(const Key('golden-root')),
+          'goldens/$name.png',
+          precisionTolerance: Platform.isMacOS ? 0.002 : 0.06,
+        );
       });
     }
   });
