@@ -1107,17 +1107,18 @@ final class StreamBudgetPrefix {
 
   /// The inline tokens every block used.
   @pragma('vm:prefer-inline')
-  int get totalTokens {
-    assert(_totalTokens == _ownSum(0));
-    return _totalTokens;
-  }
+  int get totalTokens => _totalTokens;
 
   /// The expanded bytes every block used.
   @pragma('vm:prefer-inline')
-  int get totalBytes {
-    assert(_totalBytes == _ownSum(1));
-    return _totalBytes;
-  }
+  int get totalBytes => _totalBytes;
+
+  /// Whether the totals are the sums of every block's use.
+  ///
+  /// It reads every block, so an assertion asks it where the uses change in
+  /// bulk or their capacity doubles, and never for one added block or a read.
+  bool _totalsMatchUses() =>
+      _totalTokens == _ownSum(0) && _totalBytes == _ownSum(1);
 
   /// The sum of slot [slot] of every block's use, read from [_use] alone.
   int _ownSum(int slot) {
@@ -1155,6 +1156,7 @@ final class StreamBudgetPrefix {
 
   /// Doubles the capacity of [_use] and the trees.
   void _grow() {
+    assert(_totalsMatchUses(), 'the totals are not the sums of the uses');
     final int blocks = (_tokenTree.length - 1) * 2;
     _use = Int32List(blocks * _stride)..setRange(0, _length * _stride, _use);
     _tokenTree = Int32List(blocks + 1)
@@ -1234,6 +1236,7 @@ final class StreamBudgetPrefix {
     }
     _totalTokens += tokenDelta;
     _totalBytes += byteDelta;
+    assert(_totalsMatchUses(), 'the totals are not the sums of the uses');
     final int end = start + count;
     int reached = -1;
     if (tokenDelta < 0 || byteDelta < 0) {
@@ -1286,6 +1289,7 @@ final class StreamBudgetPrefix {
     if (_treeLength > length) {
       _treeLength = length;
     }
+    assert(_totalsMatchUses(), 'the totals are not the sums of the uses');
   }
 
   /// Forgets every block.

@@ -1,11 +1,9 @@
-import 'dart:io';
 import 'dart:isolate';
 
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:test/test.dart';
 
 import 'support/growth.dart';
-import 'support/repo_root.dart';
 
 /// An input that repeats one construct `size` times, and the options that
 /// reach the scan it is meant for.
@@ -589,7 +587,7 @@ Foot[^1] and second[^2].
 
     test(
       'StreamingMarkdownController enforces listeners, stability, finish resume & scaling',
-      () async {
+      () {
         final StreamingMarkdownController ctrl = StreamingMarkdownController(
           options: const MarkdownOptions(
             budgets: MarkdownBudgets(maxInputLength: 100),
@@ -641,18 +639,9 @@ Foot[^1] and second[^2].
         // the reparsed tail.
         expect(calls, 7);
 
-        // A stream's cost grows with its chunks, not with their square.
-        final ProcessResult growth =
-            await Process.run(Platform.resolvedExecutable, <String>[
-              '--packages=$repoRoot/.dart_tool/package_config.json',
-              packagePath('test/support/stream_growth.dart'),
-            ]);
-        expect(growth.exitCode, 0, reason: '${growth.stderr}');
-        expect(
-          double.parse((growth.stdout as String).trim()),
-          lessThan(growthBound),
-        );
-
+        // A stream's cost grows with its chunks, not with their square, in a
+        // build that checks its assertions too. Mutation: check the budget
+        // totals against every block's use at each read (red).
         StreamingMarkdownController streamOf(int chunks) {
           final StreamingMarkdownController stream =
               StreamingMarkdownController(options: const MarkdownOptions.gfm());
@@ -663,6 +652,14 @@ Foot[^1] and second[^2].
           }
           return stream;
         }
+
+        expect(
+          measureGrowth(
+            small: () => streamOf(50).finish(),
+            large: () => streamOf(50 * growthFactor).finish(),
+          ),
+          lessThan(growthBound),
+        );
 
         final StreamingMarkdownController largeStream = streamOf(200);
         expect(largeStream.settledBlockCount, greaterThan(100));
