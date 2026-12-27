@@ -68,6 +68,11 @@ sealed class HtmlFragmentSource {
   /// for one inside a container, whose root is the container's place.
   bool get wrapsRootImages;
 
+  /// Whether the fragment's blocks are ones a run of the document stream
+  /// converted, gathered into one node: they read what the run read, as the
+  /// elements left open around them, and not the block's literal alone.
+  bool get gathersRunBlocks;
+
   /// This fragment for a block whose id is [newPrefix] in place of
   /// [oldPrefix]: each `[oldPrefix]-*` id of its blocks is `[newPrefix]-*`.
   /// One not resolved yet stays so.
@@ -88,6 +93,7 @@ final class ResolvedHtmlFragment extends HtmlFragmentSource {
     required this.headingBindings,
     this.hasCustomHeadingSlugs = false,
     this.tree,
+    this.gathersRunBlocks = false,
     required this.restOmitted,
   });
 
@@ -127,6 +133,9 @@ final class ResolvedHtmlFragment extends HtmlFragmentSource {
 
   @override
   final bool wrapsRootImages;
+
+  @override
+  final bool gathersRunBlocks;
 
   /// Child-index paths from [blocks] to each [HeadingNode] produced from an
   /// [HtmlElement] in this fragment.
@@ -223,6 +232,9 @@ final class DeferredHtmlFragment extends HtmlFragmentSource {
 
   @override
   bool get wrapsRootImages => true;
+
+  @override
+  bool get gathersRunBlocks => false;
 
   @override
   ResolvedHtmlFragment get fragment => _resolved ??=
@@ -7254,6 +7266,7 @@ final class _HtmlAstBuilder {
         headingBindings: _collectHeadingBindings(frozen),
         hasCustomHeadingSlugs: _hasCustomHeadingSlugs,
         tree: _foldTree,
+        gathersRunBlocks: true,
         restOmitted: restOmitted,
       ),
     );
@@ -14178,6 +14191,7 @@ ResolvedHtmlFragment shiftResolvedHtmlFragment(
     headingBindings: fragment.headingBindings,
     hasCustomHeadingSlugs: fragment.hasCustomHeadingSlugs,
     tree: fragment.tree,
+    gathersRunBlocks: fragment.gathersRunBlocks,
     restOmitted: fragment.restOmitted,
   );
 }
@@ -14201,6 +14215,7 @@ ResolvedHtmlFragment withResolvedHtmlFragmentBlocks(
     headingBindings: fragment.headingBindings,
     hasCustomHeadingSlugs: fragment.hasCustomHeadingSlugs,
     tree: fragment.tree,
+    gathersRunBlocks: fragment.gathersRunBlocks,
     restOmitted: fragment.restOmitted,
   );
 }
@@ -27892,6 +27907,7 @@ convertFoldRunTree(
           blocks: emptyFrozenBlockList,
           headingBindings: const <({HtmlElement element, List<int> path})>[],
           tree: tree,
+          gathersRunBlocks: true,
           restOmitted: true,
         ),
       );

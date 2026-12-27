@@ -4550,10 +4550,10 @@ final class HtmlBlockNode extends MarkdownBlockNode {
     if (pre != null && pre.hasHeadings) {
       h = _hashCombine(h, hashResolvedHtmlHeadingSlugs(pre.fragment));
     }
-    // A node a run of the document stream maps holds Markdown parts, whose
-    // content reads more than the literal: a link or footnote definition
-    // outside the run, for one.
-    if (pre != null && _hasRunTree) {
+    // The blocks a run of the document stream gathers read more than the
+    // literal: a link or footnote definition, or an element left open before
+    // the literal.
+    if (pre != null && pre.gathersRunBlocks) {
       final List<MarkdownBlockNode> blocks = pre.fragment.blocks;
       for (int i = 0; i < blocks.length; i++) {
         h = _hashCombine(h, blocks[i].contentHash);
@@ -4626,10 +4626,10 @@ bool _sameHtmlBlockContext(HtmlBlockNode a, HtmlBlockNode b) {
 }
 
 /// Whether [a] and [b], HTML blocks with equal literals, hold equal
-/// resolved blocks where either is a node a run of the document stream
-/// maps, whose Markdown parts read more than its literal.
+/// resolved blocks where either gathers blocks of a run of the document
+/// stream, which read more than its literal.
 bool _sameRunParts(HtmlBlockNode a, HtmlBlockNode b) {
-  if (!a._hasRunTree && !b._hasRunTree) {
+  if (!_gathersRunBlocks(a) && !_gathersRunBlocks(b)) {
     return true;
   }
   final ResolvedHtmlFragment? x = a._preResolved;
@@ -4640,6 +4640,11 @@ bool _sameRunParts(HtmlBlockNode a, HtmlBlockNode b) {
   // A node moved by an edit reads its parts moved with it.
   return _listEquals(a.resolvedBlocks, b.resolvedBlocks);
 }
+
+/// Whether [block]'s fragment gathers blocks of a run of the document stream
+/// ([HtmlFragmentSource.gathersRunBlocks]).
+bool _gathersRunBlocks(HtmlBlockNode block) =>
+    block._fragmentSource?.gathersRunBlocks ?? false;
 
 /// The has-`<summary>`-element bit of [DetailsBlockNode._summaryFlags].
 const int _detailsHasSummaryBit = 1;
@@ -12401,9 +12406,8 @@ bool _blockFieldsContentEqual(
       }
       final HtmlFragmentSource? aPre = a._fragmentSource;
       final HtmlFragmentSource? bPre = b._fragmentSource;
-      if (a._hasRunTree || b._hasRunTree) {
-        // The Markdown parts of a node a run maps read more than its
-        // literal.
+      if (_gathersRunBlocks(a) || _gathersRunBlocks(b)) {
+        // They read more than the literal.
         if (aPre == null || bPre == null) {
           return identical(aPre, bPre);
         }
@@ -13187,7 +13191,13 @@ MarkdownBlockNode _rebindMatchedBlockBody(
                   prevSource.fragment,
                   nextSource.fragment,
                 ));
-        if (!hasAttachment && slugsMatch && sameMap && prev.span == next.span) {
+        // Blocks a run gathered can hold other spans and raw tags where the
+        // literal and its span are the same.
+        if (!hasAttachment &&
+            !nextSource.gathersRunBlocks &&
+            slugsMatch &&
+            sameMap &&
+            prev.span == next.span) {
           return prev;
         }
         if (!sameConfig &&

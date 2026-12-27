@@ -258,5 +258,13 @@ void main() {
         expect(_writtenTags(edited.blocks), <String>[inserted]);
       });
     }
+
+    // Mutation: read `_hasRunTree` in place of `_gathersRunBlocks` in
+    // `_blockFieldsContentEqual`.
+    test('with the heading it stands in', () {
+      _expectEdits('<b><tr>\n- <kbd>', <_Edit>[
+        _edit(3, 4, '<h3>'),
+      ], _options());
+    });
   });
 }
