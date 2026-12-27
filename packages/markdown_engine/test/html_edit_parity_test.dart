@@ -314,23 +314,29 @@ void main() {
   group('A block inside a node made from HTML is the edited one', () {
     // Mutation: drop `_sameWrittenInlines` in the paragraph arm of
     // `_rebindMatchedBlockBody`, and for the heading in the heading arm.
-    for (final (String name, String source, String inserted)
-        in <(String, String, String)>[
-          ('a paragraph under a summary', '<div><summary>\n\ne', '</e>'),
-          ('a paragraph in a list item', '<dd>\n\n1. y', '<td>'),
-          ('a paragraph in a quote', '<summary>\n\n> y', '</e>'),
-          ('a heading in a quote', '<summary>\n\n> # y', '</e>'),
+    for (final (String name, String source, String inserted, String other)
+        in <(String, String, String, String)>[
+          (
+            'a paragraph under a summary',
+            '<div><summary>\n\ne',
+            '</e>',
+            '</f>',
+          ),
+          ('a paragraph in a list item', '<dd>\n\n1. y', '<td>', '<tr>'),
+          ('a paragraph in a quote', '<summary>\n\n> y', '</e>', '</f>'),
+          ('a heading in a quote', '<summary>\n\n> # y', '</e>', '</f>'),
         ]) {
       test('with the raw tags it is written with, $name', () {
         final MarkdownDocument edited = _expectEdits(source, <_Edit>[
           _edit(source.length, 0, inserted),
+          // A tag as long leaves the block's span as it is.
+          _edit(source.length, inserted.length, other),
         ], _options());
-        expect(_writtenTags(edited.blocks), <String>[inserted]);
+        expect(_writtenTags(edited.blocks), <String>[other]);
       });
     }
 
-    // Mutation: read `_hasRunTree` in place of `_gathersRunBlocks` in
-    // `_blockFieldsContentEqual`.
+    // Mutation: drop `gathersRunBlocks: true` in `_foldGroup`.
     test('with the heading it stands in', () {
       _expectEdits('<b><tr>\n- <kbd>', <_Edit>[
         _edit(3, 4, '<h3>'),
@@ -343,7 +349,9 @@ void main() {
   // Left out, as an edit and a full parse of them can differ, or an assert
   // fails, for causes of their own: raw `select`, `pre` and table tags,
   // Markdown definition lists, text written after a document that ends in a
-  // container with an element left open, and `--` typed into a heading.
+  // container with an element left open (a paragraph ends each document here),
+  // and text that leaves a heading's anchor as it is (smart punctuation is
+  // off, as it drops the dashes of `--` from the anchor).
   test('Random edits in turn give what a full parse gives', () {
     final math.Random random = math.Random(11);
     final List<MarkdownOptions> options = <MarkdownOptions>[
