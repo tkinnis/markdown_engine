@@ -265,7 +265,7 @@ String _htmlRoundBlocksSource() {
   return out.toString();
 }
 
-const String _htmlRoundBlocksMarkdown = '''
+const String _htmlRoundBlocksMarkdown = r'''
 <h1 align="center">
 
 First line of the heading
@@ -282,9 +282,21 @@ First paragraph of the link
 
 Second paragraph of the link
 
+```dart
+final String what = 'code in the link';
+```
+
+$$
+a^2 + b^2 = c^2
+$$
+
+| Link | Table |
+| - | - |
+| A cell | Another |
+
 </a>
 
-Both paragraphs above are one link: click either one.
+Everything between the heading's text and this line is one link: click a paragraph, the code, the formula or the table.
 
 <div><a href="https://dart.dev"><p>A link written on one line</p><p>Its second paragraph</p></a></div>
 
@@ -294,6 +306,18 @@ First bold paragraph
 
 - A bold list item
 
+```dart
+final String what = 'code in the bold element';
+```
+
+$$
+a^2 + b^2 = c^2
+$$
+
+| Bold element | Table |
+| - | - |
+| A cell | Another |
+
 </b>
 
 > <a href="https://dart.dev">
@@ -301,6 +325,10 @@ First bold paragraph
 > First paragraph of the quoted link
 >
 > Second paragraph of the quoted link
+>
+> ```dart
+> final String what = 'code in the quoted link';
+> ```
 >
 > </a>
 
@@ -320,6 +348,10 @@ A footnote holds a link of two paragraphs[^link].
     First paragraph of the footnote's link
 
     Second paragraph of the footnote's link
+
+    ```dart
+    final String what = 'code in the footnote';
+    ```
 
     </a>
 ''';

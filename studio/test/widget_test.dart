@@ -1434,20 +1434,72 @@ void _largeDocumentPresetTests() {
     );
 
     // Mutation: lose the blocks' inherited context between the isolates
-    // (red: the second line is body text, and the second paragraph of the
-    // link takes no tap).
+    // (red: the heading's second line is body text). Lose only the elements
+    // of it that have a destination (red: the code in the link takes no tap),
+    // or only its `<b>` (red: the code in the bold element is not bold).
     expect(
       tester.getSize(drawn('Second line of the heading')).height,
       greaterThan(
         tester.getSize(drawn("Both lines above are the heading's.")).height,
       ),
     );
-    await tester.tapAt(
-      tester.getTopLeft(drawn('Second paragraph of the link')) +
-          const Offset(4.0, 8.0),
+
+    final Finder banner = find.byKey(const Key('studio-status-banner'));
+    expect(banner, findsNothing);
+    final Finder code = find.descendant(
+      of: preview,
+      matching: find.text(
+        "final String what = 'code in the link';",
+        findRichText: true,
+      ),
+    );
+    await tester.tapAt(tester.getTopLeft(code) + const Offset(4.0, 8.0));
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: banner,
+        matching: find.text('MarkdownUrlPolicy allowed link: https://dart.dev'),
+      ),
+      findsOneWidget,
+    );
+
+    // The weight each run of the code sample of [what] is painted with.
+    Set<FontWeight?> weightsOfCode(String what) {
+      final Finder code = find.descendant(
+        of: preview,
+        matching: find.text(
+          "final String what = 'code in the $what';",
+          findRichText: true,
+        ),
+      );
+      final Set<FontWeight?> weights = <FontWeight?>{};
+      void walk(InlineSpan span, FontWeight? inherited) {
+        final FontWeight? weight = span.style?.fontWeight ?? inherited;
+        if (span is TextSpan) {
+          if (span.text case final String text when text.trim().isNotEmpty) {
+            weights.add(weight);
+          }
+          for (final InlineSpan child in span.children ?? <InlineSpan>[]) {
+            walk(child, weight);
+          }
+        }
+      }
+
+      walk(tester.widget<RichText>(code).text, null);
+      return weights;
+    }
+
+    expect(weightsOfCode('link'), contains(FontWeight.w400));
+    await tester.scrollUntilVisible(
+      drawn('A bold list item'),
+      200.0,
+      scrollable: find
+          .descendant(of: preview, matching: find.byType(Scrollable))
+          .first,
     );
     await tester.pumpAndSettle();
-    expect(find.textContaining('https://dart.dev'), findsWidgets);
+    expect(weightsOfCode('bold element'), isNot(contains(FontWeight.w400)));
+    expect(weightsOfCode('bold element'), contains(FontWeight.w700));
     expect(tester.takeException(), isNull);
   });
 
