@@ -1500,6 +1500,33 @@ void _largeDocumentPresetTests() {
     await tester.pumpAndSettle();
     expect(weightsOfCode('bold element'), isNot(contains(FontWeight.w400)));
     expect(weightsOfCode('bold element'), contains(FontWeight.w700));
+
+    // Mutation: build the paragraph a footnote ends in with the context of its
+    // column in place of the one its inherited context resolves to (red: the
+    // heading's second line is body text). The arrow is the back-link that
+    // follows that line in its text.
+    final Finder second = find.descendant(
+      of: preview,
+      matching: find.text(
+        "Second line of the footnote's heading ↩",
+        findRichText: true,
+      ),
+    );
+    await tester.scrollUntilVisible(
+      second,
+      400.0,
+      scrollable: find
+          .descendant(of: preview, matching: find.byType(Scrollable))
+          .first,
+    );
+    await tester.pumpAndSettle();
+    expect(
+      tester.getSize(second).height,
+      moreOrLessEquals(
+        tester.getSize(drawn("First line of the footnote's heading")).height,
+        epsilon: 2.0,
+      ),
+    );
     expect(tester.takeException(), isNull);
   });
 

@@ -354,6 +354,17 @@ A footnote holds a link of two paragraphs[^link].
     ```
 
     </a>
+
+Another holds a heading of two paragraphs[^heading].
+
+[^heading]:
+    <h3>
+
+    First line of the footnote's heading
+
+    Second line of the footnote's heading
+
+    </h3>
 ''';
 
 String? _cachedLongTightList;
