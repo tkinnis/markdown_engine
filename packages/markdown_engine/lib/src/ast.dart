@@ -1532,41 +1532,67 @@ final class HtmlRunAttachment {
     if (addOffsetDelta == 0 && addLineDelta == 0) {
       return this;
     }
-    return HtmlRunAttachment(
-      runTree: runTree,
-      startNodeIndex: startNodeIndex,
-      endNodeIndex: endNodeIndex,
-      footnoteSectionPath: footnoteSectionPath,
-      footnoteSectionBack: footnoteSectionBack,
-      partToPath: _partToPath,
-      partPaths: _partPaths,
-      headingBindings: headingBindings,
-      splitGroup: splitGroup,
-      offsetDelta: offsetDelta + addOffsetDelta,
-      lineDelta: lineDelta + addLineDelta,
+    return _with(
+      splitGroup,
+      offsetDelta + addOffsetDelta,
+      lineDelta + addLineDelta,
     );
   }
+
+  /// Returns a copy that starts [group].
+  HtmlRunAttachment withSplitGroup(FoldSplitGroup group) =>
+      _with(group, offsetDelta, lineDelta);
+
+  HtmlRunAttachment _with(
+    FoldSplitGroup? splitGroup,
+    int offsetDelta,
+    int lineDelta,
+  ) => HtmlRunAttachment(
+    runTree: runTree,
+    startNodeIndex: startNodeIndex,
+    endNodeIndex: endNodeIndex,
+    footnoteSectionPath: footnoteSectionPath,
+    footnoteSectionBack: footnoteSectionBack,
+    partToPath: _partToPath,
+    partPaths: _partPaths,
+    headingBindings: headingBindings,
+    splitGroup: splitGroup,
+    offsetDelta: offsetDelta,
+    lineDelta: lineDelta,
+  );
 }
 
 /// The blocks one open block split into when the inline resolver paired its
 /// raw tags alone, and the block the document stream feeds for them.
 ///
-/// The conversion that splits the block makes the group with its first
-/// fragment's binding ([HtmlRunAttachment.splitGroup]), and the resolver
-/// fills it once it has built the block to feed
-/// (`recordFoldSplitGroup`).
+/// The conversion that splits the block binds the group to the first of the
+/// blocks ([HtmlRunAttachment.splitGroup]).
+@immutable
 final class FoldSplitGroup {
+  /// The group of [blocks], consecutive in their child list, that [feed]
+  /// stands for.
+  FoldSplitGroup(List<MarkdownBlockNode> blocks, this.feed)
+    : startOffset = blocks[0].span.startOffset,
+      startLine = blocks[0].span.startLine,
+      fragments = List<(int, MarkdownBlockNode)>.unmodifiable(
+        <(int, MarkdownBlockNode)>[
+          for (final MarkdownBlockNode block in blocks)
+            (block.span.startOffset - blocks[0].span.startOffset, block),
+        ],
+      );
+
   /// Each fragment as the conversion gave it, with its start against the
-  /// first one's.
-  late final List<(int, MarkdownBlockNode)> fragments;
+  /// first one's. The first is the block before the group was bound to it, so
+  /// it is never the node that holds the group, only one of equal content.
+  final List<(int, MarkdownBlockNode)> fragments;
 
   /// A node of the split block's kind over its span, holding its inline
   /// content with the raw tags as written.
-  late final MarkdownBlockNode feed;
+  final MarkdownBlockNode feed;
 
   /// Where the first fragment started.
-  late final int startOffset;
-  late final int startLine;
+  final int startOffset;
+  final int startLine;
 }
 
 final DebugCounterSlot<DebugStepCount> _runPartPathWalks =

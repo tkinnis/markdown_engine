@@ -3837,6 +3837,7 @@ final class _InlineResolver {
         openBlockTreeNeedsSplit(openBlockTree, containerTagId: headingTagId)) {
       // The converter counts the heading it builds for this one.
       _resolvedHeadingCount--;
+      final String blockId = prev?.blockId ?? raw.blockId;
       final ({
         List<MarkdownBlockNode> blocks,
         bool hasCustomHeadingSlugs,
@@ -3845,8 +3846,17 @@ final class _InlineResolver {
       converted = convertSplitOpenBlockTree(
         openBlockTree,
         containerTagId: headingTagId,
-        rawBlockId: prev?.blockId ?? raw.blockId,
+        rawBlockId: blockId,
         blockSpan: raw.span,
+        feed: createFrozenHeadingNode(
+          blockId: blockId,
+          level: raw.level,
+          text: '',
+          explicitId: raw.explicitId,
+          children: children,
+          isSetext: raw.isSetext,
+          span: raw.span,
+        ),
         options: options,
         controlFree: _controlFree,
         inheritedListAncestry: _nestsLists
@@ -3868,16 +3878,6 @@ final class _InlineResolver {
       if (converted.blocks.length > 1) {
         _sc.pendingSplitBlocks = converted.blocks;
       }
-      final HeadingNode feed = createFrozenHeadingNode(
-        blockId: converted.blocks[0].blockId,
-        level: raw.level,
-        text: '',
-        explicitId: raw.explicitId,
-        children: children,
-        isSetext: raw.isSetext,
-        span: raw.span,
-      );
-      recordFoldSplitGroup(converted.blocks, feed);
       return converted.blocks[0];
     }
     final String plain = children.length == 1 && children[0] is TextNode
@@ -3967,6 +3967,7 @@ final class _InlineResolver {
   ) {
     if (openBlockTree != null &&
         openBlockTreeNeedsSplit(openBlockTree, containerTagId: expectedTagId)) {
+      final String blockId = prev?.blockId ?? raw.blockId;
       final ({
         List<MarkdownBlockNode> blocks,
         bool hasCustomHeadingSlugs,
@@ -3975,8 +3976,13 @@ final class _InlineResolver {
       converted = convertSplitOpenBlockTree(
         openBlockTree,
         containerTagId: expectedTagId,
-        rawBlockId: prev?.blockId ?? raw.blockId,
+        rawBlockId: blockId,
         blockSpan: raw.span,
+        feed: createFrozenParagraphNode(
+          blockId: blockId,
+          span: raw.span,
+          children: ch,
+        ),
         options: options,
         controlFree: _controlFree,
         inheritedListAncestry: _nestsLists
@@ -3998,12 +4004,6 @@ final class _InlineResolver {
       if (converted.blocks.length > 1) {
         _sc.pendingSplitBlocks = converted.blocks;
       }
-      final ParagraphNode feed = createFrozenParagraphNode(
-        blockId: converted.blocks[0].blockId,
-        span: raw.span,
-        children: ch,
-      );
-      recordFoldSplitGroup(converted.blocks, feed);
       return converted.blocks[0];
     }
     final HtmlRunAttachment? runAttachment = openBlockTree == null

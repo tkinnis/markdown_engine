@@ -17,8 +17,6 @@ import 'list_nesting.dart' show ListAncestry;
 import 'options.dart';
 import 'security.dart' show githubSurfaceFacts;
 
-export 'html_block_parser.dart' show recordFoldSplitGroup;
-
 /// One run of the document stream: a maximal stretch of blocks of the
 /// Markdown layer between the stream leaving base and returning to it, the
 /// child list it maps in (its home), and the fold-layer nodes its tree maps

@@ -27334,6 +27334,12 @@ List<MarkdownInlineNode> _coalesceOpenBlockTextNodes(
 /// Converts a split open Markdown block's post-pass-synchronized [tree] into
 /// its sequence of [MarkdownBlockNode]s, attaching [HtmlRunAttachment] ranges
 /// and heading bindings to each emitted block.
+///
+/// [feed] is a node of the split block's kind over its span whose inline
+/// content is the block's as the inline parser made it, raw tags as written.
+/// The first block emitted starts the group of them all ([FoldSplitGroup]):
+/// the fold feeds [feed] once for the group, and keeps the blocks when the
+/// stream is at base on both sides of them.
 ({
   List<MarkdownBlockNode> blocks,
   bool hasCustomHeadingSlugs,
@@ -27344,6 +27350,7 @@ convertSplitOpenBlockTree(
   required int containerTagId,
   required String rawBlockId,
   required SourceSpan blockSpan,
+  required MarkdownBlockNode feed,
   required MarkdownOptions options,
   required bool controlFree,
   ListAncestry inheritedListAncestry = ListAncestry.none,
@@ -27397,14 +27404,13 @@ convertSplitOpenBlockTree(
         runTree: tree,
         startNodeIndex: 0,
         endNodeIndex: sourceNodes.length,
-        splitGroup: FoldSplitGroup(),
       ),
     );
     if (astBuilder._stopped) {
       fallback = astBuilder._withRest(fallback);
     }
     return (
-      blocks: <MarkdownBlockNode>[fallback],
+      blocks: _startingSplitGroup(<MarkdownBlockNode>[fallback], feed),
       hasCustomHeadingSlugs: astBuilder._hasCustomHeadingSlugs,
       createdHeadings: astBuilder._hasHeadings,
     );
@@ -27431,16 +27437,30 @@ convertSplitOpenBlockTree(
           startNodeIndex: e.startNodeIndex,
           endNodeIndex: e.endNodeIndex,
           headingBindings: bindings.isEmpty ? null : bindings,
-          splitGroup: idx == 0 ? FoldSplitGroup() : null,
         ),
       ),
     );
   }
   return (
-    blocks: out,
+    blocks: _startingSplitGroup(out, feed),
     hasCustomHeadingSlugs: astBuilder._hasCustomHeadingSlugs,
     createdHeadings: astBuilder._hasHeadings,
   );
+}
+
+/// [blocks], the fragments one open block split into, each with its binding,
+/// where the first starts the group of them all, for which the fold feeds
+/// [feed].
+List<MarkdownBlockNode> _startingSplitGroup(
+  List<MarkdownBlockNode> blocks,
+  MarkdownBlockNode feed,
+) {
+  final FoldSplitGroup group = FoldSplitGroup(blocks, feed);
+  blocks[0] = attachHtmlRunAttachment(
+    blocks[0],
+    htmlRunAttachmentOf(blocks[0])!.withSplitGroup(group),
+  );
+  return blocks;
 }
 
 /// The inline list of an open block whose raw tags are paired, holding the
@@ -27519,9 +27539,6 @@ bool sharesFoldSplitGroup(MarkdownBlockNode a, MarkdownBlockNode b) =>
     return null;
   }
   final int size = group.fragments.length;
-  if (identical(first, group.fragments[0].$2)) {
-    return (size: size, feed: group.feed);
-  }
   if (index + size > siblings.length) {
     return null;
   }
@@ -27540,29 +27557,6 @@ bool sharesFoldSplitGroup(MarkdownBlockNode a, MarkdownBlockNode b) =>
   final int offsetDelta = first.span.startOffset - group.startOffset;
   final int lineDelta = first.span.startLine - group.startLine;
   return (size: size, feed: group.feed.shiftSpan(offsetDelta, lineDelta));
-}
-
-/// Package-internal: records that [blocks], consecutive in their child list,
-/// are the fragments one open block split into when its raw tags were
-/// paired with the block alone, and [feed], a node of the block's kind over
-/// its span whose inline content is the block's as the inline parser made
-/// it, raw tags as written. The fold feeds [feed] once for the fragments,
-/// and keeps the fragments when the stream is at base on both sides of
-/// them.
-void recordFoldSplitGroup(
-  List<MarkdownBlockNode> blocks,
-  MarkdownBlockNode feed,
-) {
-  final MarkdownBlockNode first = blocks[0];
-  htmlRunAttachmentOf(first)!.splitGroup!
-    ..feed = feed
-    ..startOffset = first.span.startOffset
-    ..startLine = first.span.startLine
-    ..fragments =
-        List<(int, MarkdownBlockNode)>.unmodifiable(<(int, MarkdownBlockNode)>[
-          for (final MarkdownBlockNode block in blocks)
-            (block.span.startOffset - first.span.startOffset, block),
-        ]);
 }
 
 /// Package-internal: the paragraph that is all a definition body [blocks]

@@ -231,6 +231,32 @@ void main() {
     });
   });
 
+  test('A block its raw tags split is read whole where all its fragments '
+      'stand', () {
+    // Mutation: in `foldSplitGroupAt`, answer from the first fragment alone
+    // (red: a group of two is read from a list that holds one).
+    const String source = 'Lead <div>inside</div> tail\n';
+    final List<MarkdownBlockNode> fragments = _engine
+        .parse(source, options: const MarkdownOptions.github())
+        .blocks;
+    expect(fragments.length, greaterThan(1));
+    final ({MarkdownBlockNode feed, int size}) group = foldSplitGroupAt(
+      fragments,
+      0,
+    )!;
+    expect(group.size, fragments.length);
+    expect(group.feed, isA<ParagraphNode>());
+    expect(group.feed.blockId, fragments.first.blockId);
+    expect(foldSplitGroupAt(fragments, 1), isNull);
+    expect(foldSplitGroupAt(<MarkdownBlockNode>[fragments.first], 0), isNull);
+    expect(
+      foldSplitGroupAt(<MarkdownBlockNode>[
+        for (final MarkdownBlockNode _ in fragments) fragments.first,
+      ], 0),
+      isNull,
+    );
+  });
+
   test('An edit that shortens a quote does not read the longer source', () {
     _expectEdit('> a q<table><select><foobar><foobar>\n', '> a q<foobar>\n');
     _expectEdit(
