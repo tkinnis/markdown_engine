@@ -16650,7 +16650,7 @@ HtmlNode copyHtmlSkippedTag(HtmlNode marker, List<HtmlAttribute> attrs) {
 /// removing entry. Neither writes a marker, and while a removing entry is
 /// open every text, element and marker is discarded. The other runs write
 /// a start marker for each entry pushed and an end marker for each popped,
-/// into the element that holds the last start marker ([startMarker]).
+/// into one place, where the run's first start marker went ([place]).
 final class _SkippedRun extends HtmlElement {
   _SkippedRun(
     super.tagId,
@@ -16668,9 +16668,12 @@ final class _SkippedRun extends HtmlElement {
   /// How many entries the run holds.
   int count = 1;
 
-  /// The start marker of the run's last entry, which every entry's markers
-  /// share a place with.
-  _HtmlSkippedTag? startMarker;
+  /// Where the run's content and its markers go: in the open element
+  /// `parent`, or in the foster list of the open `table` they wait before
+  /// (`before`). `null` while the run writes no markers. Both are elements
+  /// of the run's own tree: a marker is a closed node, which the tree of a
+  /// later parse can share or copy moved.
+  ({HtmlElement? before, HtmlElement parent})? place;
 
   /// Whether the run's entries write markers.
   bool get writesMarkers => !removing && !discarded;
@@ -16836,7 +16839,7 @@ final class _OpenEntryState {
     required this.childCount,
     required this.literalEnd,
     this.skippedCount = 0,
-    this.skippedMarker,
+    this.skippedParent,
     this.text,
     this.textLength = 0,
     this.textEnd = 0,
@@ -16856,10 +16859,11 @@ final class _OpenEntryState {
   /// Where it ended.
   final int literalEnd;
 
-  /// For a skipped run, how many entries it held and the start marker its
-  /// last entry wrote, where its content and end markers go.
+  /// For a skipped run, how many entries it held and the element of the
+  /// state its content and markers go into, `null` when it writes no
+  /// markers.
   final int skippedCount;
-  final _HtmlSkippedTag? skippedMarker;
+  final HtmlElement? skippedParent;
 
   /// Its last child when that child was a text, with the length, end and
   /// count of origins (`-1` for one origin held alone) the text had then:
@@ -17242,6 +17246,7 @@ final class HtmlRunConvergence {
             childCount: 0,
             literalEnd: entry.literalEnd,
             skippedCount: entry.skippedCount,
+            skippedParent: _into[entry.skippedParent]?.into,
           ),
         );
         continue;
@@ -20650,7 +20655,7 @@ final class HtmlTreeBuilder {
       final HtmlElement entry = _stack[i];
       if (entry is _SkippedRun &&
           entry.writesMarkers &&
-          identical(entry.startMarker!._parent, element)) {
+          identical(entry.place!.parent, element)) {
         while (entry._open) {
           _popSkippedUnit(entry);
         }
@@ -21164,18 +21169,6 @@ final class HtmlTreeBuilder {
     return (before: null, parent: root);
   }
 
-  /// Where a node goes when the top of the stack is a skipped run: with
-  /// the run's start markers, in the element that holds them (`parent`),
-  /// or in the foster list of the open `table` they wait before
-  /// (`before`). Every entry above a skipped run is popped before it, so
-  /// its content and its end markers go where its start marker went.
-  static ({HtmlElement? before, HtmlElement parent}) _skippedPlace(
-    _SkippedRun run,
-  ) {
-    final _HtmlSkippedTag marker = run.startMarker!;
-    return (before: marker._fosteredBefore, parent: marker._parent!);
-  }
-
   /// Adds [node] to the foster list of [table], to go into [parent] before
   /// it.
   static void _foster(HtmlNode node, HtmlElement table, HtmlElement parent) {
@@ -21195,9 +21188,7 @@ final class HtmlTreeBuilder {
     _noteCreatedInFootnote(node);
     final HtmlElement into = target ?? _current;
     if (into is _SkippedRun) {
-      final ({HtmlElement? before, HtmlElement parent}) place = _skippedPlace(
-        into,
-      );
+      final ({HtmlElement? before, HtmlElement parent}) place = into.place!;
       final HtmlElement? table = place.before;
       if (table == null) {
         _appendChild(place.parent, node);
@@ -21426,7 +21417,7 @@ final class HtmlTreeBuilder {
     List<HtmlNode> before = current.children;
     final ({HtmlElement? before, HtmlElement parent})? place =
         current is _SkippedRun
-        ? _skippedPlace(current)
+        ? current.place
         : _fosterParenting && _isFosterTarget(current)
         ? _fosterPlace()
         : null;
@@ -21577,7 +21568,9 @@ final class HtmlTreeBuilder {
       discarded: false,
     );
     if (marker != null) {
-      run.startMarker = marker;
+      // Every entry above a skipped run is popped before it, so its content
+      // and its end markers go where its start marker went.
+      run.place ??= (before: marker._fosteredBefore, parent: marker._parent!);
     }
   }
 
@@ -21669,9 +21662,7 @@ final class HtmlTreeBuilder {
         endLineDelta: endTag?.endLine ?? startLine,
       );
       _noteCreatedInFootnote(marker);
-      final ({HtmlElement? before, HtmlElement parent}) place = _skippedPlace(
-        run,
-      );
+      final ({HtmlElement? before, HtmlElement parent}) place = run.place!;
       final HtmlElement? table = place.before;
       if (table == null) {
         _appendChild(place.parent, marker);
@@ -22250,6 +22241,19 @@ final class HtmlTreeBuilder {
         child._parent = copy;
       }
       furthest.children.clear();
+      // The markers of a skipped run that stood in the furthest block went
+      // with its children, and the run's content follows them.
+      for (int i = _skippedRuns.length - 1; i >= 0; i--) {
+        _stackVisits++;
+        final _SkippedRun run = _skippedRuns[i];
+        if (run._seq < furthest._seq) {
+          break;
+        }
+        final ({HtmlElement? before, HtmlElement parent})? place = run.place;
+        if (place != null && identical(place.parent, furthest)) {
+          run.place = (before: place.before, parent: copy);
+        }
+      }
       _appendChild(furthest, copy);
       final int formattingEntry = _formatting.indexOf(formatting);
       _formatting.removeAt(formattingEntry);
@@ -24853,18 +24857,15 @@ final class HtmlTreeBuilder {
       return null;
     }
     final List<HtmlElement> stack = _stack;
-    final Map<HtmlElement, int> index = Map<HtmlElement, int>.identity();
+    final Set<HtmlElement> below = Set<HtmlElement>.identity();
     final List<_OpenEntryState> entries = <_OpenEntryState>[];
     for (int i = 0; i < stack.length; i++) {
       final HtmlElement element = stack[i];
-      index[element] = i;
       if (element is _SkippedRun) {
-        final _HtmlSkippedTag? marker = element.startMarker;
-        if (element.writesMarkers &&
-            (marker == null ||
-                marker._fosteredBefore != null ||
-                marker._parent == null ||
-                !marker._parent!._open)) {
+        final ({HtmlElement? before, HtmlElement parent})? place =
+            element.place;
+        if (place != null &&
+            (place.before != null || !below.contains(place.parent))) {
           return null;
         }
         entries.add(
@@ -24874,11 +24875,12 @@ final class HtmlTreeBuilder {
             childCount: 0,
             literalEnd: element.literalEnd,
             skippedCount: element.count,
-            skippedMarker: marker,
+            skippedParent: place?.parent,
           ),
         );
         continue;
       }
+      below.add(element);
       if (element._fostered != null && element._fostered!.isNotEmpty) {
         return null;
       }
@@ -24917,15 +24919,6 @@ final class HtmlTreeBuilder {
           textOrigins: textOrigins,
         ),
       );
-    }
-    for (final _OpenEntryState entry in entries) {
-      final HtmlElement element = entry.element;
-      if (element is! _SkippedRun ||
-          !element.writesMarkers ||
-          index.containsKey(element.startMarker!._parent)) {
-        continue;
-      }
-      return null;
     }
     final List<HtmlElement?> formatting = <HtmlElement?>[];
     final List<List<HtmlAttribute>?> formattingAttrs = <List<HtmlAttribute>?>[];
@@ -25030,6 +25023,9 @@ final class HtmlTreeBuilder {
       final HtmlElement element = entry.element;
       final HtmlElement copy;
       if (element is _SkippedRun) {
+        // The element the run's content goes into is open below it, so its
+        // copy is made.
+        final HtmlElement? parent = entry.skippedParent;
         copy =
             _SkippedRun(
                 element.tagId,
@@ -25040,7 +25036,9 @@ final class HtmlTreeBuilder {
                 discarded: element.discarded,
               )
               ..count = entry.skippedCount
-              ..startMarker = entry.skippedMarker;
+              ..place = parent == null
+                  ? null
+                  : (before: null, parent: copies[parent]!);
       } else {
         copy = HtmlElement(
           element.tagId,
@@ -25285,7 +25283,9 @@ final class HtmlTreeBuilder {
             childCount: entry.childCount,
             literalEnd: entry.literalEnd,
             skippedCount: entry.skippedCount,
-            skippedMarker: entry.skippedMarker,
+            skippedParent: entry.skippedParent == null
+                ? null
+                : element(entry.skippedParent!),
             text: entry.text == null ? null : text(entry.text!),
             textLength: entry.textLength,
             textEnd: entry.textEnd,

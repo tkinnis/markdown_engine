@@ -1,0 +1,217 @@
+// An edited document and a full parse of its text are the same document where
+// `resolveHtml` reads HTML around and between Markdown blocks: the export, the
+// blocks with the context each holds, and the raw tags each was written with.
+import 'package:markdown_engine/markdown_engine.dart';
+import 'package:markdown_engine/src/ast.dart';
+import 'package:markdown_engine/src/document.dart' show documentMarkdownLayer;
+import 'package:markdown_engine/src/html_block_parser.dart'
+    show
+        HtmlBuilderFacts,
+        HtmlTokenProfile,
+        HtmlTree,
+        buildHtmlTree,
+        foldFeedInlinesOfHolder,
+        foldSplitGroupAt;
+import 'package:test/test.dart';
+
+import 'support/html_tree_dump.dart';
+
+const MarkdownEngine _engine = MarkdownEngine();
+
+/// The replacement of `length` characters at `at` by `insert`.
+typedef _Edit = ({int at, int length, String insert});
+
+_Edit _edit(int at, int length, String insert) =>
+    (at: at, length: length, insert: insert);
+
+MarkdownOptions _options({
+  int blockDepth = MarkdownBudgets.defaultMaxHtmlBlockDepth,
+  int inlineDepth = MarkdownBudgets.defaultMaxHtmlInlineDepth,
+}) => MarkdownOptions(
+  resolveHtml: true,
+  smartPunctuation: false,
+  budgets: MarkdownBudgets(
+    maxHtmlBlockDepth: blockDepth,
+    maxHtmlInlineDepth: inlineDepth,
+  ),
+);
+
+/// Each block of [blocks] on a line of its own, indented under the block that
+/// holds it, with its inherited context.
+String _outline(List<MarkdownBlockNode> blocks) {
+  final StringBuffer out = StringBuffer();
+  void write(MarkdownBlockNode block, String indent) {
+    out.write('$indent${block.runtimeType}');
+    final HtmlInheritedContext? context = htmlInheritedContextOf(block);
+    if (context != null) {
+      out.write(
+        ' under ${context.wrappers.map((HtmlWrapperEntry w) => w.tagName)}'
+        ' heading ${context.headingLevel}'
+        ' leads ${context.leadsHeadingGroup}'
+        ' ends ${context.endsHeadingLevel}'
+        ' rest ${context.restOmitted}',
+      );
+    }
+    out.writeln();
+    for (final List<MarkdownBlockNode> list in childBlockListsOf(block)) {
+      for (final MarkdownBlockNode child in list) {
+        write(child, '$indent  ');
+      }
+    }
+  }
+
+  for (final MarkdownBlockNode block in blocks) {
+    write(block, '');
+  }
+  return out.toString();
+}
+
+/// The raw tags the blocks of [blocks] were written with, in their order.
+List<String> _writtenTags(List<MarkdownBlockNode> blocks) {
+  final List<String> tags = <String>[];
+  void read(Object holder) {
+    for (final MarkdownInlineNode node in foldFeedInlinesOfHolder(holder)) {
+      if (node is RawHtmlInlineNode) {
+        tags.add(node.html);
+      }
+    }
+  }
+
+  void walk(List<MarkdownBlockNode> siblings) {
+    int index = 0;
+    while (index < siblings.length) {
+      final ({MarkdownBlockNode feed, int size})? group = foldSplitGroupAt(
+        siblings,
+        index,
+      );
+      final MarkdownBlockNode block = group?.feed ?? siblings[index];
+      index += group?.size ?? 1;
+      switch (block) {
+        case ParagraphNode() || HeadingNode():
+          read(block);
+        case TableNode():
+          block.headers.forEach(read);
+          for (final List<TableCellNode> row in block.rows) {
+            row.forEach(read);
+          }
+        case DefinitionListNode():
+          block.groups.forEach(read);
+        default:
+      }
+      if (group == null) {
+        childBlockListsOf(block).forEach(walk);
+      }
+    }
+  }
+
+  walk(blocks);
+  return tags;
+}
+
+/// [source] with [edits] made in turn, each compared with a full parse of the
+/// text it gives. Answers the document the last edit gives.
+MarkdownDocument _expectEdits(
+  String source,
+  List<_Edit> edits,
+  MarkdownOptions options, {
+  String? reason,
+}) {
+  String text = source;
+  MarkdownDocument document = _engine.parse(text, options: options);
+  final StringBuffer done = StringBuffer(reason ?? '')
+    ..write(' ${Uri.encodeFull(source)}');
+  for (final _Edit edit in edits) {
+    text = text.replaceRange(edit.at, edit.at + edit.length, edit.insert);
+    done.write(' -> ${Uri.encodeFull(text)}');
+    try {
+      document = const IncrementalMarkdownParser()
+          .parseIncremental(
+            text,
+            previousDocument: document,
+            editStartOffset: edit.at,
+            editOldEndOffset: edit.at + edit.length,
+            editNewEndOffset: edit.at + edit.insert.length,
+            options: options,
+          )
+          .document;
+    } on Object catch (error, stack) {
+      fail('$done threw $error\n$stack');
+    }
+    final MarkdownDocument full = _engine.parse(text, options: options);
+    final String at = done.toString();
+    expect(document.toHtml(), full.toHtml(), reason: at);
+    expect(_outline(document.blocks), _outline(full.blocks), reason: at);
+    expect(
+      _writtenTags(document.blocks),
+      _writtenTags(full.blocks),
+      reason: at,
+    );
+    expect(
+      _writtenTags(documentMarkdownLayer(document)),
+      _writtenTags(documentMarkdownLayer(full)),
+      reason: 'Markdown layer, $at',
+    );
+  }
+  return document;
+}
+
+void main() {
+  group('Content after a tag past a depth bound stays in the document', () {
+    // Mutation: drop `skippedParent` in `HtmlRunConvergence.translate`.
+    test('once an edit ran into the previous parse', () {
+      _expectEdits('<ul>\n\n\n>\n\n\n\n\ne\n\nl two\n', <_Edit>[
+        _edit(6, 7, ''),
+        _edit(11, 4, ''),
+      ], _options(blockDepth: 1));
+    });
+
+    // Mutation: in `HtmlTreeBuilder.resumeRun`, give the run's copy the
+    // element of the state itself in place of its copy.
+    test('once an edit before it moved it', () {
+      final MarkdownDocument edited = _expectEdits(
+        'a\n\n<details>\n\nb\n',
+        <_Edit>[_edit(0, 1, 'cc'), _edit(15, 1, 'd')],
+        _options(blockDepth: 1),
+      );
+      expect(edited.toPlainText(), contains('d'));
+    });
+
+    // Mutation: either of the two above.
+    test('at the default bounds', () {
+      final MarkdownOptions options = _options();
+      final String open =
+          '<div>' * (MarkdownBudgets.defaultMaxHtmlBlockDepth - 1);
+      final int at = open.length + 2;
+      _expectEdits('$open\n\n<ul>\n\n\n>\n\n\n\n\ne\n\nl two\n', <_Edit>[
+        _edit(at + 6, 7, ''),
+        _edit(at + 11, 4, ''),
+      ], options);
+      _expectEdits('a\n\n$open<ul>\n\nb\n', <_Edit>[
+        _edit(0, 1, 'cc'),
+        _edit(open.length + 10, 1, 'd'),
+      ], options);
+    });
+
+    // Mutation: drop the loop over the skipped runs in `_adoptionAgency`.
+    test('in the formatting element a misnested end tag puts around it', () {
+      final HtmlTree tree = buildHtmlTree(
+        '<b><p><span>x</b>y',
+        profile: HtmlTokenProfile.html5,
+        gfmTagFilter: false,
+        facts: HtmlBuilderFacts.github,
+        budgets: const MarkdownBudgets(maxHtmlInlineDepth: 1),
+        surface: null,
+      );
+      expect(
+        dumpHtmlTree(tree),
+        '| <b>\n'
+        '| <p>\n'
+        '|   <b>\n'
+        '|     [skipped <span>]\n'
+        '|     "x"\n'
+        '|     [skipped </span>]\n'
+        '|   "y"',
+      );
+    });
+  });
+}
